@@ -2781,9 +2781,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         // Do NOT copy send-time KB ids onto the session. That field is the
         // composer draft; writing it here remounts chips in ChatComposer after
         // NewTaskPage unmounts. The run reads ids from opts / knowledgeBases.
-        if (opts?.permissionMode) {
-          dispatch({ type: 'session/setPermissionMode', sessionId: sid, permissionMode: opts.permissionMode })
-        }
         if (opts?.projectPath) dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath: opts.projectPath })
         if (preDir) {
           dispatch({
@@ -2796,6 +2793,10 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         }
       } else if (mo) {
         dispatch({ type: 'session/setModelOverride', sessionId: sid, modelOverride: mo })
+      }
+
+      if (opts?.permissionMode) {
+        dispatch({ type: 'session/setPermissionMode', sessionId: sid, permissionMode: opts.permissionMode })
       }
 
       if (justCreated) {

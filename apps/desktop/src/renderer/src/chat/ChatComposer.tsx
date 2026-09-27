@@ -145,6 +145,7 @@ interface ChatComposerProps {
     text: string,
     opts?: {
       modelOverride?: ModelOverride | null
+      permissionMode?: SessionPermissionMode
       knowledgeBases?: { id: string; name: string }[]
       kbSegments?: KBTextSegment[]
       mounts?: Record<string, unknown>
@@ -339,6 +340,16 @@ export default function ChatComposer({
   }, [loadKbs])
 
   const activeSession = store.sessions.find((s) => s.id === store.activeSessionId)
+  const storedApprovals = toPermissionConfig(activeSession?.permissionMode).approvals
+  const permissionModeRef = useRef({ sessionId: store.activeSessionId, approvals: storedApprovals })
+  const lastStoredApprovalsRef = useRef(storedApprovals)
+  if (permissionModeRef.current.sessionId !== store.activeSessionId) {
+    permissionModeRef.current = { sessionId: store.activeSessionId, approvals: storedApprovals }
+    lastStoredApprovalsRef.current = storedApprovals
+  } else if (lastStoredApprovalsRef.current !== storedApprovals) {
+    permissionModeRef.current = { sessionId: store.activeSessionId, approvals: storedApprovals }
+    lastStoredApprovalsRef.current = storedApprovals
+  }
   const kbIds = getKbIds(activeSession)
 
   const handleKbIdsChange = useCallback(
@@ -602,7 +613,7 @@ export default function ChatComposer({
     void Promise.resolve(
       onSend(
         trimmed,
-        { modelOverride: mo, knowledgeBases: sentKbs, kbSegments: segs, mounts: { kb: sentIds }, projectPath: activeSession?.projectPath ?? null },
+        { modelOverride: mo, permissionMode: { approvals: permissionModeRef.current.approvals }, knowledgeBases: sentKbs, kbSegments: segs, mounts: { kb: sentIds }, projectPath: activeSession?.projectPath ?? null },
         atts,
       ),
     ).then((ok) => {
@@ -614,7 +625,7 @@ export default function ChatComposer({
         })
       }
     }).catch(() => { /* send already left the box; no restore, no toast */ })
-  }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments, kbIds, kbOptions, kbFactoryOn])
+  }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments, kbIds, kbOptions, kbFactoryOn, activeSession])
 
   const modelTaken = useSlotHasOccupant('conversation.input.model')
 
@@ -658,6 +669,8 @@ export default function ChatComposer({
                   locale={locale}
                   onChange={(cfg) => {
                     if (!store.activeSessionId) return
+                    permissionModeRef.current = { sessionId: store.activeSessionId, approvals: cfg.approvals }
+                    lastStoredApprovalsRef.current = cfg.approvals
                     dispatch({ type: 'session/setPermissionMode', sessionId: store.activeSessionId, permissionMode: cfg })
                     setLastPermissionMode(cfg)
                   }}

@@ -45,6 +45,11 @@ export const MIN_PLUGIN_INTERVAL_MS = 60_000
 
 const MAX_PLUGIN_RUNS_HISTORY = 50
 
+function isValidPermissionMode(mode) {
+  return !!mode && typeof mode === 'object' && !Array.isArray(mode) &&
+    Object.keys(mode).length === 1 && (mode.approvals === 'auto' || mode.approvals === 'skip')
+}
+
 function capPluginRuns(runs) {
   if (runs.length <= MAX_PLUGIN_RUNS_HISTORY) return runs
   return runs.slice(runs.length - MAX_PLUGIN_RUNS_HISTORY)
@@ -147,6 +152,8 @@ function validatePluginJob(raw) {
 
   // kind === 'agent'
   if (typeof r.goal !== 'string' || r.goal.length === 0 || r.goal.length > 8000) return null
+  const permissionMode = r.permissionMode === undefined ? { approvals: 'skip' } : r.permissionMode
+  if (!isValidPermissionMode(permissionMode)) return null
   // toolName/args are plugin-only; reject if present on an agent row.
   if (r.toolName !== undefined || r.args !== undefined) return null
   if (r.skillSlug !== null && r.skillSlug !== undefined && (typeof r.skillSlug !== 'string' || !isSafeSlug(r.skillSlug)))
@@ -167,6 +174,7 @@ function validatePluginJob(raw) {
     goal: r.goal,
     skillSlug: r.skillSlug ?? null,
     modelOverride: modelOverride === undefined ? null : modelOverride,
+    permissionMode: { approvals: permissionMode.approvals },
     schedule,
     enabled: r.enabled,
     lastRunAt: r.lastRunAt ?? null,
@@ -189,6 +197,17 @@ function clearPluginJobs(dataRoot) {
 }
 
 /**
+ * A persisted agent row with an invalid permissionMode is user data, not
+ * corruption: normalize it to the unattended default on load instead of
+ * dropping the whole row. Writes stay strict (upsertPluginJob validates).
+ */
+function normalizeStoredPermissionMode(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
+  if (raw.permissionMode === undefined || isValidPermissionMode(raw.permissionMode)) return raw
+  return { ...raw, permissionMode: { approvals: 'skip' } }
+}
+
+/**
  * Load + validate. Returns the validated job rows. Corrupt/missing file ⇒ [].
  * Drop-in compatible with the host pluginJobs.json shape: {version:1, items}.
  */
@@ -200,7 +219,7 @@ function loadPluginJobs() {
     if (!Array.isArray(json?.items)) return []
     const items = []
     for (const raw of json.items) {
-      const job = validatePluginJob(raw)
+      const job = validatePluginJob(normalizeStoredPermissionMode(raw))
       if (job) items.push(job)
     }
     return items
@@ -255,6 +274,12 @@ function upsertPluginJob(input) {
     if (typeof input.goal !== 'string' || input.goal.length === 0) {
       throw new Error('agent job requires a non-empty goal')
     }
+    // Default + validate on write. validatePluginJob's default stays as the
+    // tolerant path for rows persisted before the two-mode permission model.
+    const permissionMode = input.permissionMode ?? { approvals: 'skip' }
+    if (!isValidPermissionMode(permissionMode)) {
+      throw new Error('Invalid plugin job permission mode')
+    }
     candidate = {
       id,
       kind: 'agent',
@@ -263,6 +288,7 @@ function upsertPluginJob(input) {
       goal: input.goal,
       skillSlug: input.skillSlug ?? null,
       modelOverride: input.modelOverride ?? null,
+      permissionMode: { approvals: permissionMode.approvals },
       schedule: input.schedule,
       enabled,
       lastRunAt,
@@ -302,6 +328,9 @@ function patchPluginJob(id, patch) {
   if (idx < 0) return null
   // Spread of a PluginJob union widens `kind` to the union type; cast back
   // since base+patch is always a valid row of the preserved kind.
+  if (Object.prototype.hasOwnProperty.call(patch, 'permissionMode') && !isValidPermissionMode(patch.permissionMode)) {
+    throw new Error('Invalid plugin job')
+  }
   const next = {
     ...items[idx],
     ...patch,
@@ -462,6 +491,7 @@ async function upsertJobOp(input) {
     toolName: v.toolName,
     schedule: v.schedule,
     enabled: v.enabled === true,
+    permissionMode: v.permissionMode,
   })
 }
 
@@ -816,9 +846,8 @@ export async function firePluginJob(jobId, opts) {
 }
 
 /**
- * Fire one agent job: run the job's goal in a NEW session each fire with
- * permissionMode 跳过 (skip — the unattended path bypasses the auto-approval
- * reviewer; there is no user to review a denial). Mirrors fireAutomation's
+ * Fire one agent job: run the job's goal in a NEW session each fire with its
+ * stored permission mode. Mirrors fireAutomation's
  * claim-before-await + finalize, writing runs via
  * recordPluginRun so the plugin UI shows the produced sidebar session.
  */
@@ -845,7 +874,8 @@ export async function fireAgentJob(jobId, opts) {
     const maxIdLen = Math.max(8, 128 - prefix.length - 1 - ts.length)
     const shortJobId = job.id.length > maxIdLen ? job.id.slice(0, maxIdLen) : job.id
     const sessionId = `${prefix}${shortJobId}_${ts}`
-    const ensured = await hostCall('ensureSessionDir', { sessionId, firstMessage: sessionTitleForJob(job) })
+    const permissionMode = job.permissionMode ?? { approvals: 'skip' }
+    const ensured = await hostCall('ensureSessionDir', { sessionId, firstMessage: sessionTitleForJob(job), permissionMode })
     // Tombstoned id → ensureSessionDir returns a fresh one; the run must use it
     // (see firePluginJob).
     const runSessionId = ensured && typeof ensured.sessionId === 'string' ? ensured.sessionId : sessionId
@@ -855,10 +885,7 @@ export async function fireAgentJob(jobId, opts) {
       patchPluginJob(jobId, { enabled: false })
     }
 
-    // Unattended: nobody is watching a job, so the run uses 跳过 (skip) — the
-    // auto-approval reviewer is bypassed entirely. Interactive sessions keep the
-    // composer's own run permission.
-    const runOpts = { sessionId: runSessionId, goal: goalStr, permissionMode: { approvals: 'skip' } }
+    const runOpts = { sessionId: runSessionId, goal: goalStr, permissionMode }
     if (job.modelOverride) runOpts.modelOverride = job.modelOverride
     const result = await hostCall('agentRun', runOpts)
     const status = result && result.ok ? 'ok' : 'fail'

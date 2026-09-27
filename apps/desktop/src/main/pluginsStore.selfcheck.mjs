@@ -2176,6 +2176,53 @@ check(badCapMsg.includes('plugin manifest invalid'), 'unknown capability error n
   rmSync(fix11Root, { recursive: true, force: true })
 }
 
+// ── FIFO enable/disable transitions ────────────────────────────────────────
+// A fast disable→enable must not deliver 'plugin-disabled' to the backend the
+// newer enable owns, nor dispose it. Transitions are per-slug FIFO and each
+// re-checks the current state, so the stale disable is a no-op and the final
+// state is enabled with a live backend.
+{
+  const raceRoot = mkdtempSync(join(tmpdir(), 'pluginsToggleRace-'))
+  authorPlugin(raceRoot, {
+    slug: 'race',
+    name: 'Race',
+    description: 'toggle race',
+    tools: [{ name: 'p', description: 'p', kind: 'text', template: 'p' }],
+  })
+  const raceDir = join(raceRoot, 'agent', 'plugins', 'race')
+  fs.writeFileSync(
+    join(raceDir, 'backend.js'),
+    [
+      "import { appendFileSync } from 'node:fs'",
+      "import { fileURLToPath } from 'node:url'",
+      "const log = fileURLToPath(new URL('./lifecycle.log', import.meta.url))",
+      'export function register(bridge) {',
+      "  bridge.registerService('ping', () => 'v2')",
+      '  bridge.onLifecycle(async (ev) => {',
+      "    appendFileSync(log, ev.type + '\\n')",
+      "    if (ev.type === 'plugin-disabled') await new Promise((r) => setTimeout(r, 30))",
+      '  })',
+      '}',
+      '',
+    ].join('\n'),
+    'utf-8',
+  )
+  await loadPackBackend(raceDir, 'race', raceRoot)
+  setPluginEnabled(raceRoot, 'race', false)
+  setPluginEnabled(raceRoot, 'race', true)
+  await new Promise((r) => setTimeout(r, 80))
+  let racePing = null
+  try { racePing = await invokePluginService('race', 'ping', {}) } catch { racePing = null }
+  check(racePing === 'v2', 'FIFO toggle: rapid disable→enable leaves the backend active')
+  const raceEvents = fs.readFileSync(join(raceDir, 'lifecycle.log'), 'utf-8').trim().split('\n')
+  check(
+    raceEvents[raceEvents.length - 1] === 'plugin-enabled',
+    'FIFO toggle: the last lifecycle delivered is plugin-enabled',
+  )
+  await disposePackBackend('race')
+  rmSync(raceRoot, { recursive: true, force: true })
+}
+
 rmSync(dataRoot, { recursive: true, force: true })
 
 console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)

@@ -19,6 +19,8 @@ import { pathToFileURL } from 'node:url'
 
 export type PluginLifecycleEvent = {
   type: 'app-ready' | 'before-quit' | 'plugin-enabled' | 'plugin-disabled'
+  /** When set, deliver only to this pack; absent = broadcast (app-ready / before-quit). */
+  slug?: string
 }
 
 /**
@@ -613,11 +615,11 @@ export function listPackAgentHooks(): Array<{
 
 // ── Lifecycle emit ──
 //
-// Emits a lifecycle event to EVERY active pack backend. Used by the host boot
-// (app-ready), quit (before-quit), and enable/disable paths (plugin-enabled /
-// plugin-disabled) to drive pack-owned behavior such as the automation pack's
-// 15s tick. Each handler is awaited; a throwing handler is logged and skipped
-// so one misbehaving pack can't block the others.
+// Emits a lifecycle event to active pack backends. app-ready / before-quit are
+// broadcasts; plugin-enabled / plugin-disabled carry the toggled slug and must
+// reach ONLY that pack (a broadcast made disabling one plugin stop every other
+// pack's tick). Each handler is awaited; a throwing handler is logged and
+// skipped so one misbehaving pack can't block the others.
 export async function emitHostLifecycle(event: PluginLifecycleEvent): Promise<void> {
   // A pack backend loaded AFTER app-ready (boot raced a workshop import, or a
   // later reload/enable) never sees the event and stays half-initialised — e.g.
@@ -625,7 +627,10 @@ export async function emitHostLifecycle(event: PluginLifecycleEvent): Promise<vo
   // a reload left it reporting 'dataRoot not initialized'. Callers replay the
   // event through `hasHostReadyEmitted()`. (2026-09-25)
   if (event.type === 'app-ready') hostReadyEmitted = true
-  for (const entry of activePackBackends.values()) {
+  const targets = event.slug
+    ? [activePackBackends.get(event.slug)].filter((e): e is PackBackend => !!e)
+    : activePackBackends.values()
+  for (const entry of targets) {
     for (const fn of entry.lifecycle) {
       try {
         await fn(event)

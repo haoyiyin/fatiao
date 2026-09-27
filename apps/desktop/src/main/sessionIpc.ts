@@ -287,13 +287,14 @@ let getMainWindowFn: (() => BrowserWindow | null) | null = null
 export function broadcastSessionChanged(
   sessionId: string,
   deleted = false,
-  extra?: { relativeDir?: string; title?: string },
+  extra?: { relativeDir?: string; title?: string; permissionMode?: { approvals: 'auto' | 'skip' } },
 ): void {
   getMainWindowFn?.()?.webContents.send('session:changed', {
     sessionId,
     ...(deleted ? { deleted: true } : {}),
     ...(extra?.relativeDir ? { relativeDir: extra.relativeDir } : {}),
     ...(extra?.title ? { title: extra.title } : {}),
+    ...(extra?.permissionMode ? { permissionMode: extra.permissionMode } : {}),
   })
 }
 

@@ -28,6 +28,7 @@ import { PLUGIN_ERR, PLUGIN_ERR_ZH } from './pluginHost/pluginErrors'
 import { isSafeSlug, validParamSchema, validatePluginToolSpec } from './pluginToolSpec'
 import { emitHostLifecycle } from './plugins/hostBridge'
 import { cancelAndDrainAll } from './pluginHost/packHooks'
+import { closePackWindows } from './pluginHost/packWindows'
 
 // ── Types ──
 
@@ -1366,6 +1367,18 @@ async function runPurgeHook(dataRoot: string, key: PurgeKey): Promise<void> {
   }
 }
 
+const pluginTransitions = new Map<string, Promise<void>>()
+
+function enqueuePluginTransition(
+  label: string,
+  key: string,
+  fn: () => Promise<void>,
+): void {
+  const run = (pluginTransitions.get(key) ?? Promise.resolve()).then(fn)
+  pluginTransitions.set(key, run.catch(() => {}))
+  run.catch((err) => console.error(`[plugins] transition for ${label} failed:`, err))
+}
+
 export function setPluginEnabled(
   dataRoot: string,
   pluginIdOrSlug: string,
@@ -1398,16 +1411,34 @@ export function setPluginEnabled(
   // stays synchronous (callers expect a PluginRow), so the backend load + emit are
   // fire-and-forget and failures are non-fatal. Dynamic import avoids a static
   // cycle (pluginRuntime imports pluginsStore).
+  //
+  // Per-(dataRoot, slug) FIFO: without it a fast disable→enable delivers
+  // 'plugin-disabled' to the backend the newer enable just loaded, or disposes
+  // it — the pack (e.g. desktop-pet) closes for good while the row reads
+  // enabled. Call order wins; each transition re-checks disabled.json before
+  // acting so a superseded one is a no-op.
+  const transitionKey = `${dataRoot}\u0000${row.slug}`
+  const enabledNow = () => getPlugin(dataRoot, row.slug)?.enabled === true
+
   if (enabled) {
-    void import('./pluginRuntime')
-      .then((rt) => rt.loadPackBackend(join(pluginsRoot(dataRoot), row.slug), row.slug, dataRoot))
-      .then(() => emitHostLifecycle({ type: 'plugin-enabled' }))
-      .catch((err) => console.error(`[plugins] enable backend for ${row.slug} failed:`, err))
+    enqueuePluginTransition(row.slug, transitionKey, async () => {
+      if (!enabledNow()) return // superseded by a newer disable
+      const rt = await import('./pluginRuntime')
+      await rt.loadPackBackend(join(pluginsRoot(dataRoot), row.slug), row.slug, dataRoot)
+      if (!enabledNow()) return
+      await emitHostLifecycle({ type: 'plugin-enabled', slug: row.slug })
+    })
   } else {
-    void import('./pluginRuntime')
-      .then((rt) => rt.disposePackBackend(row.slug))
-      .then(() => emitHostLifecycle({ type: 'plugin-disabled' }))
-      .catch((err) => console.error(`[plugins] disable backend for ${row.slug} failed:`, err))
+    enqueuePluginTransition(row.slug, transitionKey, async () => {
+      if (enabledNow()) return // re-enabled while queued; the newer transition owns it
+      const rt = await import('./pluginRuntime')
+      await emitHostLifecycle({ type: 'plugin-disabled', slug: row.slug })
+      await rt.disposePackBackend(row.slug)
+      if (pluginDir) {
+        const { BrowserWindow } = await import('electron')
+        closePackWindows(() => typeof BrowserWindow?.getAllWindows === 'function' ? BrowserWindow.getAllWindows() : [], pluginDir)
+      }
+    })
   }
 
   return getPlugin(dataRoot, row.slug)!
@@ -1470,14 +1501,13 @@ export async function removePlugin(dataRoot: string, pluginIdOrSlug: string): Pr
     await drainRunningSubagents(dataRoot, 'plugin_uninstall')
   }
 
-  // FIX 10: give the pack its dispose signal — every disposer it registered —
-  // BEFORE its directory is deleted, so it can flush + close native handles
-  // (sqlite on win32 opens without FILE_SHARE_DELETE). Generic per-pack seam:
-  // no slug special-casing. Dynamic import avoids a static cycle with
-  // pluginRuntime.
-  await import('./pluginRuntime')
-    .then((rt) => rt.disposePackBackend(slug))
-    .catch((err) => console.error(`[plugins] dispose backend for ${slug} on uninstall failed:`, err))
+  // Signal the live pack before disposal, then destroy remaining windows from
+  // its directory before deletion (native handles on win32).
+  const rt = await import('./pluginRuntime')
+  await emitHostLifecycle({ type: 'plugin-disabled', slug })
+  await rt.disposePackBackend(slug).catch((err) => console.error(`[plugins] dispose backend for ${slug} on uninstall failed:`, err))
+  const { BrowserWindow } = await import('electron')
+  closePackWindows(() => typeof BrowserWindow?.getAllWindows === 'function' ? BrowserWindow.getAllWindows() : [], pluginDir)
 
   // Dispatch cleanup hooks by declarative purge key. Each hook is non-fatal:
   // log and continue so the uninstall still completes.

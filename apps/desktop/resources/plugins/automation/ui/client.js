@@ -141,6 +141,7 @@ return (ctx) => {
         schedWeeklyDays: s.kind === 'weekly' ? (s.days || []) : [],
         schedWeeklyAt: s.kind === 'weekly' ? (s.at || '09:00') : '09:00',
         enabled: initial ? initial.enabled !== false : true,
+        permissionMode: initial && initial.permissionMode ? initial.permissionMode.approvals : 'skip',
       })
     }, [initial, form])
 
@@ -158,6 +159,7 @@ return (ctx) => {
           goal: vals.goal.trim(),
           schedule,
           enabled: vals.enabled !== false,
+          permissionMode: { approvals: vals.permissionMode === 'auto' ? 'auto' : 'skip' },
         }
         setSaving(true)
         // Pack-owned service (the host IPC shell is gone): resolves the saved job
@@ -200,6 +202,10 @@ return (ctx) => {
           React.createElement(antd.Input, { placeholder: t('plugin.automation.row.name'), maxLength: 200 })),
         item({ name: 'goal', label: t('plugin.automation.row.goal'), rules: [{ required: true, message: t('plugin.automation.row.goal') }, { max: 8000, message: '≤8000' }] },
           React.createElement(antd.Input.TextArea, { rows: 3, maxLength: 8000, showCount: true })),
+        item({ name: 'permissionMode', label: t('plugin.automation.row.permission') },
+          React.createElement(antd.Radio.Group, null,
+            React.createElement(antd.Radio, { value: 'auto' }, t('plugin.automation.form.permissionAuto')),
+            React.createElement(antd.Radio, { value: 'skip' }, t('plugin.automation.form.permissionSkip')))),
         item({ name: 'scheduleType', label: t('plugin.automation.row.schedule'), rules: [{ required: true }] },
           React.createElement(antd.Select, { options: [
             { value: 'once', label: t('plugin.automation.row.scheduleOnce') },
@@ -327,13 +333,16 @@ return (ctx) => {
       )
     }
     const columns = [
-      { title: t('plugin.automation.row.name'), dataIndex: 'name', key: 'name', render: (v, job) => React.createElement(antd.Button, { type: 'link', style: { padding: 0 }, onClick: () => openEdit(job) }, v || '—') },
+      { title: t('plugin.automation.row.name'), dataIndex: 'name', key: 'name', render: (v, job) => React.createElement('div', null,
+        React.createElement(antd.Button, { type: 'link', style: { padding: 0 }, onClick: () => openEdit(job) }, v || '—'),
+        job.kind === 'agent' ? React.createElement('div', { style: { fontSize: 11, color: 'var(--ft-text-muted, #888)' } }, t(job.permissionMode?.approvals === 'auto' ? 'plugin.automation.form.permissionAuto' : 'plugin.automation.form.permissionSkip')) : null) },
       { title: t('plugin.automation.row.goal'), dataIndex: 'goal', key: 'goal', ellipsis: true, render: (v) => React.createElement('span', { title: v }, v || '—') },
       { title: t('plugin.automation.row.schedule'), key: 'schedule', render: (_, job) => schedSummary(job.schedule) },
       { title: t('plugin.automation.row.lastRun'), key: 'lastRun', render: (_, job) => lastRunRender(job) },
       { title: t('plugin.automation.row.enabled'), key: 'enabled', width: 80, render: (_, job) => React.createElement(antd.Switch, { checked: job.enabled !== false, onChange: (c) => handleEnabled(job, c) }) },
       { title: '', key: 'actions', width: 170, render: (_, job) => React.createElement(antd.Space, { size: 4, wrap: false },
-        React.createElement(antd.Button, { type: 'link', size: 'small', disabled: job.lastStatus === 'running', onClick: () => handleRunNow(job) }, t('plugin.automation.btn.runNow')),
+        React.createElement(antd.Tooltip, { title: t('plugin.automation.btn.runNow') },
+          React.createElement(antd.Button, { type: 'text', size: 'small', disabled: job.lastStatus === 'running', onClick: () => handleRunNow(job), 'aria-label': t('plugin.automation.btn.runNow'), icon: React.createElement('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'currentColor', 'aria-hidden': true }, React.createElement('path', { d: 'M4 2.8v10.4L13 8z' })) })),
         React.createElement(antd.Popconfirm, { title: t('plugin.automation.btn.delete'), okText: t('plugin.automation.btn.delete'), okButtonProps: { danger: true }, onConfirm: () => handleDelete(job) },
           React.createElement(antd.Button, { type: 'text', size: 'small', danger: true }, t('plugin.automation.btn.delete')))) },
     ]

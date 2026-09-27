@@ -291,7 +291,7 @@ export async function reloadPackBackend(dataRoot: string, slug: string): Promise
       throw new Error(`[pluginRuntime] native tool '${spec.name}' declared in ${slug}/tools.json but not registered by backend.js`)
     }
   }
-  await emitHostLifecycle({ type: 'plugin-enabled' })
+  await emitHostLifecycle({ type: 'plugin-enabled', slug })
   return true
 }
 
@@ -743,7 +743,7 @@ async function invokePluginToolInner(
 let hostRuntimeHooks: {
   broadcastSessionChanged?: (
     sessionId: string,
-    extra?: { relativeDir?: string; title?: string },
+    extra?: { relativeDir?: string; title?: string; permissionMode?: { approvals: 'auto' | 'skip' } },
   ) => void
 } = {}
 
@@ -769,7 +769,7 @@ export async function provideHostServices(): Promise<void> {
     // firstMessage → index title. Automation fires pass the job title/goal so
     // the run is visible + titled in the left task list immediately, even if a
     // failure means pi never writes a transcript.
-    const a = args as { sessionId: string; firstMessage?: string }
+    const a = args as { sessionId: string; firstMessage?: string; permissionMode?: { approvals: 'auto' | 'skip' } }
     const result = ensureSessionDir(a.sessionId, a.firstMessage)
     // Pack-created sessions (automation plugin jobs, future packs) must reach
     // the renderer LIVE: agentIpc broadcasts its own runs, but a plugin job runs
@@ -779,6 +779,7 @@ export async function provideHostServices(): Promise<void> {
       hostRuntimeHooks.broadcastSessionChanged?.(result.sessionId, {
         relativeDir: result.relativeDir,
         title: a.firstMessage,
+        ...(a.permissionMode ? { permissionMode: a.permissionMode } : {}),
       })
     } catch {
       /* notification only */

@@ -5,7 +5,7 @@
 // validation, and the enabled/interval seeding rule. Runs under plain node with
 // no Electron: the pack backend only needs its own job store plus the host-call
 // bridge (stubbed here — the ops under test never fire the tick).
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { register, MIN_PLUGIN_INTERVAL_MS, fireAgentJob, firePluginJob, sessionTitleForJob } from './backend.js'
@@ -50,6 +50,7 @@ try {
   check('agent job without goal is rejected', !!(await reject('upsertJob', { kind: 'agent' })))
   const job = await call('upsertJob', { kind: 'agent', goal: 'say hi', schedule: { kind: 'interval', intervalMs: 120000 }, name: 'n1' })
   check('agent job created', !!job && job.kind === 'agent' && job.goal === 'say hi')
+  check('new agent job defaults permission to skip', job.permissionMode?.approvals === 'skip')
   check('slug stamped by the pack', job.pluginSlug === 'automation')
   check('enabled defaults false', job.enabled === false)
   check('spoofed pluginSlug ignored', (await call('upsertJob', { kind: 'agent', goal: 'g2', pluginSlug: 'evil', schedule: { kind: 'interval', intervalMs: 120000 } })).pluginSlug === 'automation')
@@ -91,6 +92,17 @@ try {
   check('agent fire session id carries the job id', !!agentEnsure && agentEnsure.args.sessionId.includes(agentJob.id))
   const agentRunCall = hostCalls.find((c) => c.name === 'agentRun')
   check('agent fire requests 跳过 (skip) run permission', !!agentRunCall && agentRunCall.args.permissionMode?.approvals === 'skip')
+  check('agent fire passes skip mode to session creation', !!agentEnsure && agentEnsure.args.permissionMode?.approvals === 'skip')
+
+  const autoJob = await call('upsertJob', { kind: 'agent', name: 'Auto job', goal: 'review', permissionMode: { approvals: 'auto' }, schedule: { kind: 'interval', intervalMs: 120000 } })
+  await call('setJobEnabled', { id: autoJob.id, enabled: true })
+  hostCalls.length = 0
+  await fireAgentJob(autoJob.id)
+  const autoEnsure = hostCalls.find((c) => c.name === 'ensureSessionDir')
+  const autoRun = hostCalls.find((c) => c.name === 'agentRun')
+  check('explicit auto mode accepted and fired', !!autoRun && autoRun.args.permissionMode?.approvals === 'auto')
+  check('ensureSessionDir receives same auto mode', !!autoEnsure && autoEnsure.args.permissionMode?.approvals === autoRun?.args.permissionMode?.approvals)
+  check('invalid permission mode rejected', !!(await reject('upsertJob', { kind: 'agent', goal: 'bad', permissionMode: { approvals: 'never' }, schedule: { kind: 'interval', intervalMs: 120000 } })))
 
   const pluginJob = await call('upsertJob', { kind: 'plugin', toolName: 'ping', schedule: { kind: 'interval', intervalMs: 120000 }, enabled: true })
   hostCalls.length = 0
@@ -130,6 +142,38 @@ try {
     await new Promise((r) => setTimeout(r, 20))
     check('runJobNow reached agentRun despite disabled', hostCalls.some((c) => c.name === 'agentRun'))
     check('runJobNow unknown id rejected', !!(await reject('runJobNow', { id: 'nope' })))
+  }
+
+  // Write path: default + validate before the candidate is built.
+  {
+    const direct = await call('upsertPluginJob', { kind: 'agent', pluginSlug: 'automation', goal: 'direct', schedule: { kind: 'interval', intervalMs: 120000 } })
+    check('upsertPluginJob defaults omitted mode to skip', direct.permissionMode?.approvals === 'skip')
+    check('upsertPluginJob rejects an invalid mode', !!(await reject('upsertPluginJob', {
+      kind: 'agent', pluginSlug: 'automation', goal: 'direct', permissionMode: { approvals: 'never' },
+      schedule: { kind: 'interval', intervalMs: 120000 },
+    })))
+    await call('removePluginJob', { id: direct.id })
+  }
+
+  // Stored rows are user data: an invalid persisted permissionMode is
+  // normalized to the default on load instead of dropping the whole row.
+  {
+    const stored = join(dataRoot, 'pluginJobs.json')
+    const disk = JSON.parse(readFileSync(stored, 'utf-8'))
+    disk.items.push({
+      id: 'legacy-perm',
+      kind: 'agent',
+      pluginSlug: 'automation',
+      goal: 'legacy row',
+      permissionMode: { approvals: 'never' },
+      schedule: { kind: 'interval', intervalMs: 120000 },
+      enabled: false,
+      runs: [],
+    })
+    writeFileSync(stored, JSON.stringify(disk), 'utf-8')
+    const loaded = (await call('listJobs', {})).find((j) => j.id === 'legacy-perm')
+    check('invalid stored permissionMode normalized to skip, row kept', !!loaded && loaded.permissionMode?.approvals === 'skip')
+    await call('removeJob', { id: 'legacy-perm' })
   }
 } finally {
   dispose()

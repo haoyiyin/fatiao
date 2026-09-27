@@ -17,7 +17,20 @@ let petWindow = null
 let state = null
 let shown = true
 let lookId = 'dog'
-let sendPatched = false
+// The ONE wrapper installed on WebContents.prototype.send (all pet windows share
+// the prototype). Kept as a record so the disposer can restore the original.
+let sendPatch = null
+
+// FIFO chain: the LAST requested transition wins. A close no longer destroys
+// the window a newer open just created while waiting (rapid disable→enable),
+// and a later open always runs after an in-flight close.
+let opChain = Promise.resolve()
+
+function enqueuePetOp(fn) {
+  const run = opChain.then(fn)
+  opChain = run.catch(() => {})
+  return run
+}
 
 async function electron() {
   const mod = await hostRequire('electron')
@@ -42,7 +55,7 @@ function clamp(x, y, w, h) {
 }
 
 function paint() {
-  if (!petWindow || petWindow.isDestroyed()) return
+  if (!state || !petWindow || petWindow.isDestroyed()) return
   const { mood } = state.get()
   petWindow.webContents.executeJavaScript('window.setPet&&window.setPet(' + JSON.stringify(mood) + ')').catch(() => {})
 }
@@ -57,16 +70,43 @@ function onLog(event) {
   if (state && state.onLog(event)) paint()
 }
 
+// The host cache-busts backend imports, so a NEW module instance must recognize
+// a wrapper left by a previous load: stacking would keep calling the stale
+// module's onLog for the process lifetime. The original is stored on the
+// wrapper under a cross-instance symbol so a fresh load can unwrap it.
+const SEND_ORIG = Symbol.for('fatiao.desktop-pet.sendOrig')
+
 function patchSend(webContents) {
-  if (sendPatched) return
   const proto = Object.getPrototypeOf(webContents)
-  const orig = proto.send
+  if (sendPatch && sendPatch.proto === proto) return
+  let orig = proto.send
   if (typeof orig !== 'function') return
-  proto.send = function patchedSend(channel, ...args) {
+  while (orig && orig[SEND_ORIG]) orig = orig[SEND_ORIG]
+  const wrapper = function patchedSend(channel, ...args) {
     if (channel === 'agent:log') onLog(args[0])
     return orig.call(this, channel, ...args)
   }
-  sendPatched = true
+  wrapper[SEND_ORIG] = orig
+  proto.send = wrapper
+  sendPatch = { proto, orig, wrapper }
+}
+
+// Restore only if our wrapper is still installed; someone else's replacement
+// must not be clobbered. Idempotent.
+function unpatchSend() {
+  if (sendPatch && sendPatch.proto.send === sendPatch.wrapper) {
+    sendPatch.proto.send = sendPatch.orig
+  }
+  sendPatch = null
+}
+
+// The console handler must follow the LIVE module: on reload a new module
+// adopts the existing window, so detach the previous closure (its reference is
+// kept on the webContents) before attaching ours.
+function attachConsole(wc) {
+  if (wc.__fatiaoPetConsole) wc.removeListener('console-message', wc.__fatiaoPetConsole)
+  wc.__fatiaoPetConsole = onConsole
+  wc.on('console-message', onConsole)
 }
 
 function onConsole(_e, a, b) {
@@ -88,14 +128,44 @@ function onConsole(_e, a, b) {
   }
 }
 
-async function openPet() {
-  if (petWindow && !petWindow.isDestroyed()) {
+// Match only THIS pack's own pet.html. A bare `/pet.html` suffix would adopt or
+// destroy an unrelated window that happens to use the same filename.
+function petPathKey(p) {
+  let n = p.replace(/\\/g, '/').replace('/app.asar.unpacked/', '/app.asar/')
+  if (process.platform === 'win32') n = n.toLowerCase()
+  return n
+}
+
+const PET_HTML_KEY = petPathKey(join(dirname(fileURLToPath(import.meta.url)), 'pet.html'))
+
+function isOwnPetWindow(win) {
+  try {
+    if (win.isDestroyed()) return false
+    const url = new URL(win.webContents.getURL())
+    if (url.protocol !== 'file:') return false
+    return petPathKey(fileURLToPath(url)) === PET_HTML_KEY
+  } catch { return false }
+}
+
+function findPetWindows(BrowserWindow) {
+  return BrowserWindow.getAllWindows().filter(isOwnPetWindow)
+}
+
+async function openPetImpl() {
+  const { BrowserWindow, screen } = await electron()
+  screenApi = screen
+  const existing = findPetWindows(BrowserWindow)
+  petWindow = existing[0] || null
+  for (const extra of existing.slice(1)) extra.destroy()
+  if (petWindow) {
+    // Reload adopt: the previous module's disposer restored
+    // WebContents.prototype.send, so re-install the wrapper before adopting.
+    patchSend(petWindow.webContents)
+    attachConsole(petWindow.webContents)
     pushLook()
     try { petWindow.showInactive() } catch { petWindow.show() }
     return
   }
-  const { BrowserWindow, screen } = await electron()
-  screenApi = screen
   const sf = screen.getPrimaryDisplay().scaleFactor || 1
   // Constant physical size: DIP shrinks as the scale factor grows.
   const cssW = Math.max(96, Math.round(144 / sf))
@@ -131,7 +201,7 @@ async function openPet() {
   petWindow.setAlwaysOnTop(true, 'floating')
   try { petWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }) } catch { /* win32 */ }
   patchSend(petWindow.webContents)
-  petWindow.webContents.on('console-message', onConsole)
+  attachConsole(petWindow.webContents)
   petWindow.on('closed', () => { petWindow = null })
   const html = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), 'pet.html')).href
   await petWindow.loadURL(html)
@@ -142,10 +212,21 @@ async function openPet() {
   }
 }
 
+function openPet() {
+  return enqueuePetOp(openPetImpl)
+}
+
+async function closePetImpl() {
+  try {
+    const { BrowserWindow } = await electron()
+    for (const win of findPetWindows(BrowserWindow)) win.destroy()
+  } catch { /* Electron may already be shutting down */ }
+  petWindow = null
+}
+
 function closePet() {
   state?.stop()
-  if (petWindow && !petWindow.isDestroyed()) petWindow.close()
-  petWindow = null
+  return enqueuePetOp(closePetImpl)
 }
 
 export function register(bridge) {
@@ -166,7 +247,7 @@ export function register(bridge) {
     shown = !(args && args.shown === false)
     await hostBridge.host.call('setPluginConfig', { shown }).catch(() => {})
     if (!shown) {
-      if (petWindow && !petWindow.isDestroyed()) petWindow.hide()
+      await closePet()
       return { shown: false }
     }
     await openPet()
@@ -179,6 +260,14 @@ export function register(bridge) {
       shown = cfg.shown !== false
       if (shown) await openPet().catch((err) => console.error('[desktop-pet] open', err))
     }
-    if (event.type === 'before-quit' || event.type === 'plugin-disabled') closePet()
+    if (event.type === 'before-quit' || event.type === 'plugin-disabled') await closePet()
   })
+  // Host runs this on disable/reload; without it each load would stack another
+  // WebContents.prototype.send wrapper around the previous stale module.
+  return function dispose() {
+    unpatchSend()
+    state?.stop()
+    state = null
+    petWindow = null
+  }
 }

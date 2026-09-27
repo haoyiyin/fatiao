@@ -750,6 +750,13 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           s.id === action.sessionId ? { ...s, title: action.title } : s
         )
       }
+    case 'session/setPermissionMode':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === action.sessionId ? { ...s, permissionMode: action.permissionMode } : s
+        )
+      }
     case 'session/setModelOverride':
       return {
         ...state,
@@ -1051,6 +1058,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         deleted?: boolean
         relativeDir?: string
         title?: string
+        permissionMode?: Session['permissionMode']
       }
       if (!p.sessionId) return
       if (p.deleted) {
@@ -1086,6 +1094,9 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
       }
       if (typeof p.title === 'string' && p.title.trim()) {
         rawDispatch({ type: 'session/rename', sessionId: p.sessionId, title: p.title.trim().slice(0, 60) })
+      }
+      if (p.permissionMode) {
+        rawDispatch({ type: 'session/setPermissionMode', sessionId: p.sessionId, permissionMode: p.permissionMode })
       }
     })
     return unsub
