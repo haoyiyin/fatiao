@@ -191,7 +191,27 @@ try {
     check('createChildSession reaches the run child factory', res.child.prompt === 'p')
   }
 
-  // ── 6. no deps installed → nothing loads (fail-closed) ───────────────────
+  // ── 6. transient registration failure retries on next ensure ──────────────
+  {
+    globalThis.__recoverPack = false
+    writePack('recoverpack', `export function register(bridge) {
+      if (!globalThis.__recoverPack) throw new Error('temporary failure')
+      bridge.registerTool('recovered', async () => 'ready')
+    }`)
+    setWorkerAgentBackendDeps({
+      dataRoot: dr, cwd: '/tmp/sess', require: async () => ({}),
+      hostCall: async () => ({}), emitEvent: () => {}, log: () => {},
+    })
+    const requested = [tool('plugin_recoverpack_recovered', 'recoverpack', 'recovered')]
+    await ensureWorkerAgentBackends(requested)
+    check('transient registration failure stays unavailable', getWorkerAgentTool('recoverpack', 'recovered') === null)
+    globalThis.__recoverPack = true
+    await ensureWorkerAgentBackends(requested)
+    check('failed backend retries successfully on later start', typeof getWorkerAgentTool('recoverpack', 'recovered')?.fn === 'function')
+    delete globalThis.__recoverPack
+  }
+
+  // ── 7. no deps installed → nothing loads (fail-closed) ───────────────────
   {
     setWorkerAgentBackendDeps(null)
     writePack('latepack', `export function register(bridge){ bridge.registerTool('x', async () => 'x') }`)

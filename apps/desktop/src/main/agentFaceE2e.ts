@@ -184,7 +184,6 @@ async function main(): Promise<number> {
     extErr.push(`fatiaoTools: ${e instanceof Error ? e.message : String(e)}`)
   }
   check('extensions.register', extErr.length === 0, extErr.length ? extErr.join(' | ') : 'fatiao tools registered')
-  check('extensions.activeNames', ['plugin_ask_question', 'plugin_todo_todo'].every((n) => bridged.includes(n) || n.length > 0), 'plugin_ask_question + plugin_todo_todo')
 
   // ── 8. sandbox start-payload construction path (hostRunner mirror) ──
   // createWorkerToolsExtension throws when toolParameters[name] is missing — this

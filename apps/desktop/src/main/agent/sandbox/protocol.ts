@@ -26,6 +26,7 @@ export type HostToWorker =
         promptSnippet?: string
         promptGuidelines?: string[]
         silent?: boolean
+        backendHash?: string
       }>
       /** apiName → JSON Schema object for defineTool parameters (from host Zod conversion) */
       toolParameters: Record<string, unknown>

@@ -424,7 +424,7 @@ const stateFor = (ctx, sessionId) => readState(sessionId, hapiFor(ctx))
   await storeA.withStateLock('sess-lock-stale', hapiL, async () => { ranStale = true }, { waitMs: 500, retryMs: 10, staleMs: 1000 })
   check('lock: breaks a stale lock and still runs', ranStale && !existsSync(stalePath))
 
-  // Held (fresh) lock: bounded wait, then the old unlocked write + a log.
+  // Held (fresh) lock: bounded wait rejects mutation and preserves lock.
   const heldDir = sessionDir('sess-lock-held')
   const heldPath = join(heldDir, TODO_LOCK_FILE)
   writeFileSync(heldPath, 'other-seat')
@@ -434,12 +434,55 @@ const stateFor = (ctx, sessionId) => readState(sessionId, hapiFor(ctx))
   ctxHeld.log = (msg) => heldLogs.push(String(msg))
   const hapiHeld = hapiFor(ctxHeld)
   const t0 = Date.now()
-  await storeA.withStateLock('sess-lock-held', hapiHeld, async () => { ranHeld = true }, { waitMs: 40, retryMs: 5, staleMs: 60_000 })
+  let heldError = ''
+  try {
+    await storeA.withStateLock('sess-lock-held', hapiHeld, async () => { ranHeld = true }, { waitMs: 40, retryMs: 5, staleMs: 60_000 })
+  } catch (err) {
+    heldError = err instanceof Error ? err.message : String(err)
+  }
   check(
-    'lock: contention falls back to the unlocked cycle (no hang) + logs',
-    ranHeld && Date.now() - t0 < 2000 && heldLogs.some((m) => m.includes('lock unavailable')),
+    'lock: contention rejects without entering mutation',
+    !ranHeld && Date.now() - t0 < 2000 && heldError.includes('todo lock unavailable'),
   )
-  check("lock: fallback does not delete the other seat's lock", existsSync(heldPath))
+  check("lock: rejection does not delete the other seat's lock", existsSync(heldPath))
+
+  // Two waiters over the SAME dead-holder lock: both must complete without
+  // ever entering the critical section together, and the lock must be released.
+  // (In-process calls cannot interleave between stat and claim — no await
+  // there — so this is a smoke check for reclaim+serialization; the real
+  // cross-process claim window is closed by the atomic rename in acquireLock.)
+  const raceDir = sessionDir('sess-lock-reclaim')
+  const racePath = join(raceDir, TODO_LOCK_FILE)
+  writeFileSync(racePath, 'dead-holder:1')
+  const racePast = new Date(Date.now() - 60_000)
+  utimesSync(racePath, racePast, racePast)
+  let inCritical = 0
+  let overlapped = false
+  let completed = 0
+  const critical = async () => {
+    inCritical++
+    if (inCritical > 1) overlapped = true
+    await new Promise((r) => setTimeout(r, 25))
+    inCritical--
+    completed++
+  }
+  const raceOpts = { waitMs: 1500, retryMs: 5, staleMs: 1000 }
+  const raceHapi = hapiFor(makeCtx('sess-lock-reclaim'))
+  let raceError = ''
+  try {
+    await Promise.all([
+      storeA.withStateLock('sess-lock-reclaim', raceHapi, critical, raceOpts),
+      storeA.withStateLock('sess-lock-reclaim', raceHapi, critical, raceOpts),
+    ])
+  } catch (err) {
+    raceError = err instanceof Error ? err.message : String(err)
+  }
+  check(
+    'lock: concurrent stale reclaim never overlaps critical sections',
+    !overlapped && completed === 2 && !raceError,
+    `overlapped=${overlapped} completed=${completed} err=${raceError}`,
+  )
+  check('lock: reclaimed lock is released on exit', !existsSync(racePath))
 }
 
 // ── backend services (UI half port) ──

@@ -102,7 +102,7 @@ type WorkerAgentRuntime = {
 }
 
 const runtimes = new Map<string, WorkerAgentRuntime>()
-/** Slugs already attempted (success or fail) — load-once, never retried. */
+/** Slugs with successful registration — load-once per worker. */
 const attempted = new Set<string>()
 
 let deps: WorkerAgentBackendDeps | null = null
@@ -126,8 +126,9 @@ export function patchWorkerAgentBackendDeps(patch: Partial<WorkerAgentBackendDep
   deps = { ...deps, ...patch }
 }
 
-function currentDeps(fallback: WorkerAgentBackendDeps): WorkerAgentBackendDeps {
-  return deps ?? fallback
+function currentDeps(): WorkerAgentBackendDeps {
+  if (!deps) throw new Error('[workerAgentBackends] no active run context')
+  return deps
 }
 
 function resolveRegister(mod: unknown): ((bridge: WorkerAgentBridge) => unknown) | undefined {
@@ -156,7 +157,7 @@ function buildBridge(
     dataRoot: loadDeps.dataRoot,
     dataDir: join(pluginsRoot(loadDeps.dataRoot), slug, 'data'),
     get cwd() {
-      return currentDeps(loadDeps).cwd
+      return currentDeps().cwd
     },
     seat: 'worker',
 
@@ -195,24 +196,24 @@ function buildBridge(
     },
 
     host: {
-      call: (name: string, args: unknown) => currentDeps(loadDeps).hostCall(name, args, slug),
+      call: (name: string, args: unknown) => currentDeps().hostCall(name, args, slug),
     },
 
     emitAgentEvent(event) {
-      currentDeps(loadDeps).emitEvent?.(event)
+      if (deps) deps.emitEvent?.(event)
     },
 
     // HITL awaits a HUMAN — the worker hostCall opts into the 600 s ask budget
     // (see workerPackPi.HOST_CALL_ASK_TIMEOUT_MS). Rejections propagate to the
     // pack; a missing run context is the host's problem, never a hang here.
     askRaise(payload) {
-      const d = currentDeps(loadDeps)
+      const d = currentDeps()
       if (d.askRaise) return d.askRaise(payload, slug)
       return d.hostCall('askRaise', payload, slug)
     },
 
     createChildSession(opts) {
-      const fn = currentDeps(loadDeps).createChildSession
+      const fn = currentDeps().createChildSession
       if (!fn) throw new Error(`[workerAgentBackends ${slug}] createChildSession: no active agent run`)
       return fn(opts)
     },
@@ -240,11 +241,11 @@ function buildBridge(
     },
 
     log: (message: string, ...args: unknown[]) =>
-      (currentDeps(loadDeps).log ?? loadLog)(`[${slug}] ${message}`, ...args),
+      (deps?.log ?? loadLog)(`[${slug}] ${message}`, ...args),
   }
 }
 
-async function loadBackendOnce(slug: string, loadDeps: WorkerAgentBackendDeps): Promise<void> {
+async function loadBackendOnce(slug: string, loadDeps: WorkerAgentBackendDeps): Promise<boolean> {
   const runtime: WorkerAgentRuntime = {
     slug,
     tools: new Map(),
@@ -267,16 +268,22 @@ async function loadBackendOnce(slug: string, loadDeps: WorkerAgentBackendDeps): 
     runtimes.set(slug, runtime)
     const extra = await register(buildBridge(slug, loadDeps, runtime))
     if (typeof extra === 'function') runtime.disposers.push(extra as () => void | Promise<void>)
+    return true
   } catch (err) {
     runtimes.delete(slug)
+    for (const dispose of runtime.disposers.reverse()) {
+      try { await dispose() } catch {}
+    }
     log(`pack '${slug}' backend.js skipped: ${err instanceof Error ? err.message : String(err)}`)
+    return false
   }
 }
 
 /**
  * Idempotently materializes every agent-seat tool's owning pack backend.
- * `agentTools` is the start frame's list; a slug loads at most once per worker
- * process (success or failure). No deps installed → nothing loads (fail-closed).
+ * `agentTools` is the start frame's list; a slug loads once per worker after
+ * successful registration. Failed loads can retry on a later start. No deps
+ * installed → nothing loads (fail-closed).
  */
 export async function ensureWorkerAgentBackends(
   agentTools?: Array<{ slug: string }>,
@@ -290,8 +297,7 @@ export async function ensureWorkerAgentBackends(
     if (typeof slug !== 'string' || slug.length === 0 || seen.has(slug)) continue
     seen.add(slug)
     if (runtimes.has(slug) || attempted.has(slug)) continue
-    attempted.add(slug)
-    await loadBackendOnce(slug, loadDeps)
+    if (await loadBackendOnce(slug, loadDeps)) attempted.add(slug)
   }
 }
 

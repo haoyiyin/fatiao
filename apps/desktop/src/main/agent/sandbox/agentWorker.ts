@@ -313,6 +313,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // they are excluded from the host-bridge extension below.
   const agentTools = start.agentTools ?? []
   const agentToolNames = new Set(agentTools.map((t) => t.apiName))
+  const loudAgentToolNames = new Set(agentTools.filter((t) => t.silent === false).map((t) => t.apiName))
   // Bridged (host-executed) tools, i.e. everything NOT agent-seat. Agent-seat
   // names stay in the active/allowed set but never cross the host bridge.
   const bridgedToolNames = toolNames.filter((n) => !agentToolNames.has(n))
@@ -901,7 +902,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     // toolNames and stay silent here.
     if (e.type === 'tool_execution_start') {
       toolStartCount++
-      if (!toolNames.includes(e.toolName)) {
+      if (!toolNames.includes(e.toolName) || loudAgentToolNames.has(e.toolName)) {
         emit({
           sessionId,
           runId,
@@ -920,7 +921,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       }
     }
     if (e.type === 'tool_execution_end') {
-      if (!toolNames.includes(e.toolName)) {
+      if (!toolNames.includes(e.toolName) || loudAgentToolNames.has(e.toolName)) {
         emit({
           sessionId,
           runId,
@@ -980,6 +981,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     // Do NOT null the singleton — keep instance for next run's closure validity.
     // Clear sender so stray late tool_result before next setSender is dropped.
     bridge.clearSender()
+    setWorkerAgentBackendDeps(null)
     activeParentAbort = null
     // Slice 2: drop active run ownership TOGETHER so the resident forwarder
     // (attached once, alive across runs) cannot stamp a later idle/queued

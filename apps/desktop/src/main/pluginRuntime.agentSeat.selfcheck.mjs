@@ -91,6 +91,17 @@ function check(name, cond, detail) {
 }
 
 {
+  // Depth=1: the default inproc child surface must exclude agent-seat tools
+  // (sandbox children already get a filtered list via childActiveTools).
+  const source = readFileSync(new URL('./agent/childSession.ts', import.meta.url), 'utf8')
+  check(
+    'depth-1 inproc children exclude agent-seat tools',
+    source.includes('listAgentSeatToolApiNames(') &&
+      source.includes('.filter((n) => !parentOnly.has(n))'),
+  )
+}
+
+{
   const source = readFileSync(new URL('./agent/piSession.ts', import.meta.url), 'utf8')
   check('run context published after setup reload', source.indexOf('await resourceLoader.reload()') < source.indexOf('beginAgentToolRunContext({'))
 }
@@ -173,7 +184,7 @@ function check(name, cond, detail) {
   const ctx = { sessionId: 'sess-a', runId: 'run-1', emit, cwd: '/tmp/x' }
   beginAgentToolRunContext(ctx)
   check('context resolves by explicit sessionId', getAgentToolRunContext('sess-a')?.runId === 'run-1')
-  check('context resolves via ALS fallback', getAgentToolRunContext() === null || true)
+  check('no session context resolves to null', getAgentToolRunContext() === null)
   await withAgentSessionId('sess-a', async () => {
     check('ALS fallback finds the run context', getAgentToolRunContext()?.runId === 'run-1')
   })
@@ -280,6 +291,8 @@ function check(name, cond, detail) {
     const plain = await invoke('probe', { id: 's1', runId: 'r1' })
     check('invokePluginTool injects toolCtx from active run', plain.ok && plain.value === '{"args":{"n":1},"toolCtx":{"sessionId":"s1","runId":"r1","seat":"main","cwd":"/tmp/session"}}', JSON.stringify(plain))
     check('invokePluginTool passes args to pack handler', plain.ok && plain.value.includes('"n":1'))
+    const forged = await invoke('probe', { id: 's1', runId: 'forged' })
+    check('agent-seat rejects caller-forged run identity', !forged.ok && /active matching run context/.test(forged.message))
     const str = await invoke('string', { id: 's1' })
     check('agent-seat string result passes through verbatim', str.ok && str.value === 'plain text')
     const obj = await invoke('object', { id: 's1' })
@@ -289,8 +302,8 @@ function check(name, cond, detail) {
     endAgentToolRunContext('s1', 'r1')
     const ask = await invoke('ask', { id: 's1' })
     const child = await invoke('child', { id: 's1' })
-    check('invoke askRaise fails closed without run ctx', !ask.ok && /no active ask-user/.test(ask.message))
-    check('invoke createChildSession fails closed without run ctx', !child.ok && /no active agent run context/.test(child.message))
+    check('invoke askRaise fails closed without run ctx', !ask.ok && /active matching run context/.test(ask.message))
+    check('invoke createChildSession fails closed without run ctx', !child.ok && /active matching run context/.test(child.message))
   } finally {
     rmSync(dr, { recursive: true, force: true })
   }

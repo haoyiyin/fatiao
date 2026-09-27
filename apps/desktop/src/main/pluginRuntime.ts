@@ -704,13 +704,15 @@ async function invokePluginToolInner(
     // runs have no main-side ctx on purpose, so ask/subagent fail closed here.
     if (spec.seat === 'agent') {
       const runCtx = getAgentToolRunContext(session?.id)
-      const signal = runCtx?.signal ?? session?.signal
+      if (!runCtx || (session?.runId !== undefined && session.runId !== runCtx.runId)) {
+        return { ok: false, message: 'agent tool requires an active matching run context' }
+      }
       const toolCtx: PluginToolCtx = {
-        sessionId: runCtx?.sessionId ?? session?.id ?? null,
-        runId: runCtx?.runId ?? session?.runId ?? null,
+        sessionId: runCtx.sessionId,
+        runId: runCtx.runId,
         seat: 'main',
-        ...(signal ? { signal } : {}),
-        ...(runCtx?.cwd ? { cwd: runCtx.cwd } : {}),
+        ...(runCtx.signal ? { signal: runCtx.signal } : {}),
+        cwd: runCtx.cwd,
       }
       try {
         const value = await h.fn(argObj, toolCtx)

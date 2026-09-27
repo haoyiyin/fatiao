@@ -24,7 +24,7 @@
 //
 // No host imports: node:fs / node:path only, exactly like every other pack.
 
-import { readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { EMPTY_STATE } from './state-reducer.js'
 
@@ -41,11 +41,29 @@ export const TODO_LOCK_FILE = `${TODO_STATE_FILE}.lock`
 
 const LOCK_DEFAULTS = { waitMs: 1000, retryMs: 20, staleMs: 5000 }
 
+/** Unique rename target for stale-lock reclaim (two calls never collide). */
+let reclaimSeq = 0
+
 function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 /** `true` = created, `false` = held by someone else, `null` = cannot lock at all. */
+function lockOwnerAlive(text) {
+  try {
+    const pid = Number(String(text).split(':', 1)[0])
+    if (!Number.isInteger(pid) || pid <= 0) return false
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch (err) {
+      return err && err.code === 'EPERM'
+    }
+  } catch {
+    return false
+  }
+}
+
 function tryCreateLock(lockPath) {
   try {
     writeFileSync(lockPath, `${process.pid}:${Date.now()}`, { flag: 'wx' })
@@ -57,8 +75,13 @@ function tryCreateLock(lockPath) {
 
 /**
  * Bounded wait for the lock. Never waits forever: a lock older than
- * `staleMs` is treated as a dead holder and broken; on timeout returns null
- * (caller then falls back to the old unlocked write).
+ * `staleMs` whose owner PID is gone is reclaimed; on timeout returns null.
+ *
+ * Reclaim is ATOMIC: the stale file is renamed away first, so of two waiters
+ * that both observed the same dead holder exactly one wins the rename. The
+ * winner re-reads what it moved and puts back anything that is not the exact
+ * lock it observed (i.e. a fresh lock created by another reclaimer), so a
+ * fresh lock can never be silently broken by a second stale takeover.
  */
 async function acquireLock(lockPath, opts) {
   const deadline = Date.now() + opts.waitMs
@@ -66,13 +89,33 @@ async function acquireLock(lockPath, opts) {
     const created = tryCreateLock(lockPath)
     if (created === true) return lockPath
     if (created === null) return null
+    let observed = null
     try {
-      if (Date.now() - statSync(lockPath).mtimeMs > opts.staleMs) {
-        unlinkSync(lockPath)
-        continue
+      const text = readFileSync(lockPath, 'utf8')
+      if (Date.now() - statSync(lockPath).mtimeMs > opts.staleMs && !lockOwnerAlive(text)) {
+        observed = text
       }
     } catch {
       /* released between create and stat → retry below */
+    }
+    if (observed !== null) {
+      const victim = `${lockPath}.reclaim-${process.pid}-${++reclaimSeq}`
+      try {
+        renameSync(lockPath, victim) // atomic claim on the stale file
+        if (readFileSync(victim, 'utf8') === observed) {
+          unlinkSync(victim)
+          continue // path is free again; next iteration creates our lock
+        }
+        // Moved a fresh lock that replaced the stale one: restore it untouched.
+        try {
+          linkSync(victim, lockPath)
+        } catch {
+          /* path retaken meanwhile: the moved file is already stale */
+        }
+        unlinkSync(victim)
+      } catch {
+        /* ENOENT: another waiter claimed the stale lock first */
+      }
     }
     if (Date.now() >= deadline) return null
     await sleepMs(opts.retryMs)
@@ -228,9 +271,8 @@ export function createTodoStore() {
   /**
    * Runs `fn` (a full read-modify-write cycle) under the session's advisory
    * lock so two seats cannot interleave and lose an update. Contention is
-   * bounded: if the lock cannot be taken within `waitMs`, `fn` still runs
-   * unprotected — the caller's old behaviour — after a log line. `opts` is a
-   * test seam only.
+   * bounded: if the lock cannot be taken, reject without running `fn`. `opts`
+   * is a test seam only.
    */
   async function withStateLock(sessionId, api, fn, opts) {
     const o = { ...LOCK_DEFAULTS, ...(opts || {}) }
@@ -238,16 +280,12 @@ export function createTodoStore() {
     let lockPath = null
     try {
       const dir = await sessionDirFor(a, sessionId)
-      if (dir) {
-        lockPath = await acquireLock(join(dir, TODO_LOCK_FILE), o)
-        if (!lockPath) {
-          const msg = `todo lock unavailable for ${sessionId}; writing unlocked`
-          if (typeof a?.log === 'function') a.log(msg)
-          else console.warn(`[todo] ${msg}`)
-        }
-      }
-    } catch {
-      /* locking is best-effort: fall through to the unlocked cycle */
+      if (!dir) throw new Error(`todo session directory unavailable: ${sessionId}`)
+      lockPath = await acquireLock(join(dir, TODO_LOCK_FILE), o)
+      if (!lockPath) throw new Error(`todo lock unavailable: ${sessionId}`)
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('todo ')) throw err
+      throw new Error(`todo lock acquisition failed: ${sessionId}`)
     }
     try {
       return await fn()

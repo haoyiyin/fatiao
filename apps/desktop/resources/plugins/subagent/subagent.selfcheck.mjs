@@ -1,5 +1,5 @@
 // Subagent pack selfcheck. Run: node apps/desktop/resources/plugins/subagent/subagent.selfcheck.mjs
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -74,6 +74,9 @@ try {
   check('validation error wording preserved', invalid === 'Error: name must be a non-empty string')
   const spawned = JSON.parse(await tools.get('agent')({ name: 'Scout', prompt: 'find docs', description: 'search docs' }, { sessionId: 's1', runId: 'r1', cwd: temp }))
   await tick()
+  const snapshotPath = join(temp, SUBAGENT_STATE_FILE)
+  const persisted = JSON.parse(readFileSync(snapshotPath, 'utf8'))
+  check('terminal subagent snapshot omits runId and replays after run end', !Object.hasOwn(persisted, 'runId'))
   check('tool spawns child with run context + cwd', spawned.agent_id.startsWith('sub_') && children.length === 1 && children[0].opts.prompt === 'find docs' && children[0].opts.signal instanceof AbortSignal)
   check('tool emits subagent snapshots', events.some((e) => e.kind === 'subagent' && e.agents.length > 0))
   const steer = JSON.parse(await tools.get('steer')({ agent_id: spawned.agent_id, message: 'focus docs' }, { sessionId: 's1', runId: 'r1', cwd: temp }))

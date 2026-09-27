@@ -1,7 +1,7 @@
 import { join } from 'path'
 import { cpus, homedir, tmpdir } from 'os'
 import { createHash } from 'crypto'
-import { mkdirSync } from 'fs'
+import { mkdirSync, readFileSync } from 'fs'
 import { randomUUID } from 'crypto'
 import * as readline from 'readline'
 import { app } from 'electron'
@@ -29,7 +29,7 @@ import { applyLowIntegrityLabel, cancelHostToolCall, cancelHostToolCallsForRun, 
 import { resolveSessionCwd } from '../../session/store'
 import { getMainSettings } from '../../settings/store'
 import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
-import { listEnabledPluginProviders, listEnabledPluginMetas } from '../../pluginsStore'
+import { listEnabledPluginProviders, listEnabledPluginMetas, pluginsRoot } from '../../pluginsStore'
 import { assertPluginProviderUrl, interpolateProviderBaseUrl } from '../../pluginProviders'
 import { resolvePiSessionDir } from '../piSessionStore'
 import { getPluginToolDef, getPluginToolSchema, readPluginToolSpecs } from '../../pluginRuntime'
@@ -311,6 +311,12 @@ async function computeWorkerIdentity(
     enabledSkillPaths: enabledSkillPaths.join('\n'),
     agentMemory,
     agentSelfImprove,
+    agentTools: collectAgentSeatTools(dr).map((tool) => {
+      const backendPath = join(pluginsRoot(dr), tool.slug, 'backend.js')
+      let backendHash = ''
+      try { backendHash = createHash('sha256').update(readFileSync(backendPath)).digest('hex') } catch {}
+      return { ...tool, backendHash }
+    }),
   })
 }
 

@@ -294,7 +294,6 @@ export class SubagentManager {
         JSON.stringify({
           agents: this.snapshot(),
           ts,
-          runId: this.opts.parentRunId ?? null,
         }),
       )
     } catch {
