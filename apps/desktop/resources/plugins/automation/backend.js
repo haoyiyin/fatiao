@@ -750,7 +750,7 @@ export function sessionTitleForJob(job) {
  * Fire one plugin job: validate the tool still exists in the pack (via the
  * getPluginToolDef host service), invoke it under a synthetic session. Plugin
  * tools are direct host invocations (full trust), so this is the
- * permissionMode 'full' path. A missing/expired tool is warned + skipped.
+ * direct host invocations; agent permission mode does not apply. A missing/expired tool is warned + skipped.
  * Claim (patchPluginJob lastRunAt=-now) happens BEFORE the await so a 15s tick
  * cannot re-fire the same job. 'once' jobs are disabled on claim.
  */
@@ -816,9 +816,9 @@ export async function firePluginJob(jobId, opts) {
 }
 
 /**
- * Fire one agent job: run the job's goal in a NEW session each fire with
- * permissionMode 'full' (unattended — no human to approve a modal). Mirrors
- * fireAutomation's claim-before-await + finalize, writing runs via
+ * Fire one agent job: run the job's goal in a NEW session each fire under the
+ * host's default automatic approval policy. Mirrors fireAutomation's
+ * claim-before-await + finalize, writing runs via
  * recordPluginRun so the plugin UI shows the produced sidebar session.
  */
 export async function fireAgentJob(jobId, opts) {
@@ -854,7 +854,7 @@ export async function fireAgentJob(jobId, opts) {
       patchPluginJob(jobId, { enabled: false })
     }
 
-    const runOpts = { sessionId: runSessionId, goal: goalStr, permissionMode: 'full' }
+    const runOpts = { sessionId: runSessionId, goal: goalStr }
     if (job.modelOverride) runOpts.modelOverride = job.modelOverride
     const result = await hostCall('agentRun', runOpts)
     const status = result && result.ok ? 'ok' : 'fail'

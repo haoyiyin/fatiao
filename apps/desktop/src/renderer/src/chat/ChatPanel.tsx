@@ -6,7 +6,7 @@ import ChatComposer from './ChatComposer'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
-import type { ModelOverride, QueuedMessage, Attachment, KBTextSegment } from '../types/session'
+import type { ModelOverride, QueuedMessage, Attachment, KBTextSegment, SessionPermissionMode } from '../types/session'
 import { PluginAskHost } from './AskUserModal'
 import { HostSlotOutlet } from '../slots/SlotHost'
 
@@ -15,6 +15,7 @@ interface ChatPanelProps {
     text: string,
     opts?: {
       modelOverride?: ModelOverride | null
+      permissionMode?: SessionPermissionMode
       attachments?: Attachment[]
       projectPath?: string | null
       knowledgeBases?: { id: string; name: string }[]

@@ -19,6 +19,7 @@ import {
   // from main — the renderer owns its own copy, so a main refactor cannot break
   // the UI's type surface.
   type TraceCategory,
+  type SessionPermissionMode,
 } from '../types/session'
 /** Snapshot of a session's todo list. */
 export type TodoSnapshot = {
@@ -2177,6 +2178,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     text: string,
     opts?: {
       modelOverride?: import('../types/session').ModelOverride | null
+      permissionMode?: import('../types/session').SessionPermissionMode
       mounts?: Record<string, unknown>
       projectPath?: string | null
     },
@@ -2341,6 +2343,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       const cur3 = storeRef.current
       const session = cur3.sessions.find((s) => s.id === sid)
       const mo = opts?.modelOverride ?? session?.modelOverride ?? undefined
+      const permissionMode = opts?.permissionMode ?? session?.permissionMode ?? { approvals: 'auto' }
       const mounts = opts?.mounts
       if (mo?.providerId && mo?.modelId) {
         setLastChatModelRef.current({
@@ -2377,6 +2380,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         sessionId: sid,
         goal,
         modelOverride: mo,
+        permissionMode,
         ...(mounts && Object.keys(mounts).length ? { mounts } : {}),
         attachments: attachments?.map((a) => ({ name: a.name, relPath: a.relPath, size: a.size })),
       }) as Promise<{
@@ -2625,6 +2629,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       const cur3 = storeRef.current
       const session = cur3.sessions.find((s) => s.id === sessionId)
       const mo = session?.modelOverride ?? undefined
+      const permissionMode = session?.permissionMode ?? { approvals: 'auto' }
       const kbIds = editKbIds ?? getKbIds(session)
       // Carry session mounts (kb + any plugin mounts) and re-pin kb.
       const mounts: Record<string, unknown> = { ...(session?.mounts ?? {}), kb: kbIds }
@@ -2638,6 +2643,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         sessionId,
         goal,
         modelOverride: mo,
+        permissionMode,
         editLastUser: true,
         ...(Object.keys(mounts).length ? { mounts } : {}),
         attachments: editedAtts?.map((a) => ({ name: a.name, relPath: a.relPath, size: a.size })),
@@ -2730,6 +2736,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       text: string,
       opts?: {
         modelOverride?: import('../types/session').ModelOverride | null
+        permissionMode?: SessionPermissionMode
         attachments?: Attachment[]
         knowledgeBases?: { id: string; name: string }[]
         kbSegments?: KBTextSegment[]
@@ -2774,6 +2781,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         // Do NOT copy send-time KB ids onto the session. That field is the
         // composer draft; writing it here remounts chips in ChatComposer after
         // NewTaskPage unmounts. The run reads ids from opts / knowledgeBases.
+        if (opts?.permissionMode) {
+          dispatch({ type: 'session/setPermissionMode', sessionId: sid, permissionMode: opts.permissionMode })
+        }
         if (opts?.projectPath) dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath: opts.projectPath })
         if (preDir) {
           dispatch({

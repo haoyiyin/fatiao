@@ -6,7 +6,7 @@ import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
 import { useChatModelOptions, parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
 import { ContextUsageRing } from './ContextUsageRing'
-import type { ModelOverride, Attachment, KBTextSegment } from '../types/session'
+import type { ModelOverride, Attachment, KBTextSegment, SessionPermissionMode } from '../types/session'
 import {
   FILL_COMPOSER_EVENT,
   scheduleComposerFocus,
@@ -15,7 +15,7 @@ import {
 import { composerRegister, composerApplySetDraft, composerApplyPushAttachment } from './composerBridge'
 import { dropRemovedStaged } from './dropStagedUpload'
 import { shuffleSuggestionKeys } from './suggestionChips'
-import { ProjectSelect, ATTACHMENT_MAX } from './ChatComposer'
+import { PermissionControls, ProjectSelect, ATTACHMENT_MAX } from './ChatComposer'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
@@ -25,6 +25,7 @@ interface NewTaskPageProps {
     text: string,
     opts?: {
       modelOverride?: ModelOverride | null
+      permissionMode?: SessionPermissionMode
       attachments?: Attachment[]
       knowledgeBases?: { id: string; name: string }[]
       kbSegments?: KBTextSegment[]
@@ -36,11 +37,14 @@ interface NewTaskPageProps {
 
 export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element {
   const { settings } = useSettings()
-  const { locale, lastChatModel } = settings
+  const { locale, lastChatModel, lastPermissionMode } = settings
   const textRef = useRef('')
   const [hasText, setHasText] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [projectPath, setProjectPath] = useState<string | null>(null)
+  const [permissionMode, setPermissionMode] = useState<SessionPermissionMode>(
+    lastPermissionMode ?? { approvals: 'auto' },
+  )
   const [modelVal, setModelVal] = useState<string | undefined>(() =>
     modelValueFromOverride(lastChatModel ?? null),
   )
@@ -58,6 +62,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const pendingDraftSidRef = useRef<string | null>(null)
   const { options } = useChatModelOptions()
   const { store, dispatch } = useSession()
+  const { setLastPermissionMode } = useSettings()
   const { message: msg } = App.useApp()
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
   const [kbIds, setKbIds] = useState<string[]>([])
@@ -321,6 +326,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       const mo = resolved ? parseModelValue(resolved) : null
       const ok = await onSubmit(currentTrimmed, {
         modelOverride: mo,
+        permissionMode,
         attachments: atts,
         knowledgeBases: kbFactoryOn
           ? kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested)
@@ -376,6 +382,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       const mo = resolved ? parseModelValue(resolved) : null
       const ok = await onSubmit(trimmed, {
         modelOverride: mo,
+        permissionMode,
         attachments: atts,
         knowledgeBases: kbFactoryOn
           ? kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested)
@@ -416,6 +423,14 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             </div>
             <div className="ft-composer-left-rail-bottom">
               <div className="ft-composer-left-rail-controls">
+                <PermissionControls
+                  value={permissionMode}
+                  locale={locale}
+                  onChange={(cfg) => {
+                    setPermissionMode(cfg)
+                    setLastPermissionMode(cfg)
+                  }}
+                />
                 <ProjectSelect value={projectPath} locale={locale} onChange={setProjectPath} />
               </div>
             </div>

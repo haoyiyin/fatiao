@@ -1,6 +1,6 @@
 import { createContext, useContext, useReducer, useEffect, useRef, type Dispatch, type ReactNode } from 'react'
 import type { SessionAction, SessionsStore, Session, Message, Artifact, ModelOverride, ContextUsage as SessionContextUsage } from '../types/session'
-import { loadSessions, saveSessions, loadSettings } from './storage'
+import { loadSessions, saveSessions, loadSettings, migratePermissionMode } from './storage'
 import { isBackgroundSessionId } from './sessionCap'
 import { projectSessionView } from '@fatiao/shared'
 import { attachArtifactsHeuristic } from './sessionHistory'
@@ -105,6 +105,7 @@ const makeSession = (id?: string, modelOverride?: ModelOverride | null): Session
   createdAt: Date.now(),
   updatedAt: Date.now(),
   modelOverride: modelOverride ?? null,
+  permissionMode: { approvals: 'auto' },
   mounts: {},
   draftAttachments: [],
   draftText: '',
@@ -127,7 +128,10 @@ function createInitialState(): SessionsStore {
     // last open. The list keeps the history; only the selection is cleared.
     activeSessionId: null,
     sessions: loaded.sessions.map((s) => {
-      return drainPendingToExistingAssistants(s)
+      return drainPendingToExistingAssistants({
+        ...s,
+        permissionMode: migratePermissionMode(s.permissionMode),
+      })
     }),
   }
 }

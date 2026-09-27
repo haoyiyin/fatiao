@@ -165,6 +165,12 @@ export type MessageKey =
   | 'toolRow.truncated'
   | 'toolRow.withheld'
   | 'chat.toolFail'
+  | 'chat.permissionMode'
+  | 'chat.permissionAuto'
+  | 'chat.permissionSkip'
+  | 'chat.permissionSkipConfirmTitle'
+  | 'chat.permissionSkipConfirmDesc'
+  | 'chat.permissionSkipConfirmOk'
   | 'chat.name.assistant'
   | 'chat.name.user'
   | 'chat.pending'
@@ -530,6 +536,13 @@ const zh: Record<MessageKey, string> = {
   'toolRow.truncated': '预览已截断，仅显示开头部分',
   'toolRow.withheld': '无预览内容',
   'chat.toolFail': '失败',
+  'chat.permissionMode': '运行权限',
+  'chat.permissionAuto': '自动',
+  'chat.permissionSkip': '跳过',
+  'chat.permissionSkipConfirmTitle': '跳过所有审批？',
+  'chat.permissionSkipConfirmDesc':
+    '跳过之后，fatiao 调用工具前不再经过自动审批，可能直接执行有风险的操作。建议只对可信任务开启。',
+  'chat.permissionSkipConfirmOk': '我已了解风险，跳过',
   'chat.name.assistant': 'Fatiao',
   'chat.name.user': '你',
   'chat.pending': '正在回复…',
@@ -887,6 +900,13 @@ const en: Record<MessageKey, string> = {
   'toolRow.truncated': 'Preview truncated — showing the beginning only',
   'toolRow.withheld': 'No preview content',
   'chat.toolFail': 'Failed',
+  'chat.permissionMode': 'Run permission',
+  'chat.permissionAuto': 'Auto',
+  'chat.permissionSkip': 'Skip',
+  'chat.permissionSkipConfirmTitle': 'Skip all approvals?',
+  'chat.permissionSkipConfirmDesc':
+    'With this on, fatiao no longer reviews tool calls before running them and may execute risky operations directly. Use it only for tasks you trust.',
+  'chat.permissionSkipConfirmOk': 'I understand, skip',
   'chat.name.assistant': 'Fatiao',
   'chat.name.user': 'You',
   'chat.pending': 'Responding…',

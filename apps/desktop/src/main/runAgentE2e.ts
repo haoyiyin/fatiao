@@ -23,9 +23,11 @@ import { setSettingsDataRoot } from './settings/store'
 import { setSessionsDataRoot } from './session/store'
 import { setArtifactDataRoot } from './artifact/store'
 import { registerCoreTools } from './tools/adapters'
+import { rememberRunContext, forgetRun } from './agent/toolApproval'
 import { registerArtifactImportTools } from './tools/artifactImportTools'
 import { syncFamilyRegistrations } from './tools/familyTools'
 import { seedBundledPlugins } from './seedPlugins'
+import { resolveSessionCwd } from './session/store'
 import { runPiGoal } from './agent/piSession'
 import { runSandboxedWorker } from './agent/sandbox/workerHost'
 import { beginAskUserRunContext, endAskUserRunContext } from './agent/askUserUi'
@@ -132,6 +134,20 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
   try {
     // Mirror agentIpc: the agent bridge binds tools to the current session via
     // withAgentSessionId — without it artifact.* see no active session.
+    // Mirror agentIpc.executeGoal: the auto-approval gate reads its run context
+    // (objective, cwd, run permission) from here. E2E_PERMISSION=skip exercises
+    // the 跳过 path.
+    let harnessCwd: string | undefined
+    try {
+      harnessCwd = resolveSessionCwd(sessionId, realDataRoot())
+    } catch {
+      /* no session dir — tier-2 (in-workspace writes) just won't apply */
+    }
+    rememberRunContext(sessionId, runId, {
+      goal,
+      ...(harnessCwd ? { cwd: harnessCwd } : {}),
+      ...(process.env['E2E_PERMISSION'] === 'skip' ? { approvals: 'skip' as const } : {}),
+    })
     result = await withAgentSessionId(sessionId, async () => {
       setCurrentAgentRunId(runId)
       beginAskUserRunContext(sessionId, runId, onEvent)
@@ -157,6 +173,7 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
     result = { ok: false, message: e instanceof Error ? e.message : String(e) }
   } finally {
     clearTimeout(timer)
+    forgetRun(runId)
   }
   const elapsed = ((Date.now() - startedAt) / 1000).toFixed(0)
   // runPiGoal / runSandboxedWorker emit kind:done themselves. No terminal after

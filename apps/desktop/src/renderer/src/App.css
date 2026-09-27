@@ -1447,6 +1447,28 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   color: var(--ft-text-muted);
   background: transparent;
 }
+/* Run-permission picker: embedded inside the input area, left side */
+.ft-composer-card .ft-composer-permission.ant-select {
+  flex: 0 0 auto;
+  width: fit-content !important;
+  min-width: 4em;
+  color: var(--ft-text-muted) !important;
+}
+.ft-composer-card .ft-composer-permission .ant-select-selector {
+  border: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  padding-inline: 4px !important;
+  height: auto !important;
+}
+.ft-composer-card .ft-composer-permission .ant-select-selection-item {
+  font-size: 12px;
+  color: var(--ft-text-muted) !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 8em;
+}
 /* Model picker: size to label, no chrome border; never steal full row */
 .ft-composer-card .ft-composer-model.ant-select {
   flex: 0 0 auto;

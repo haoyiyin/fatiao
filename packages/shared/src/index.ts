@@ -3,6 +3,8 @@ export { FatiaoErrorCode, FatiaoErrorMessageZh } from './errors'
 export type { FatiaoErrorCode as FatiaoErrorCodeType } from './errors'
 export { computeSessionPrune } from './sessionPrune'
 export type { SessionPruneResult } from './sessionPrune'
+export { PermissionConfigSchema, DEFAULT_PERMISSION } from './permissionSchemas'
+export type { PermissionConfig } from './permissionSchemas'
 export { projectSessionView } from './sessionProjection'
 export type { ProjectionMessage, ProjectionAttachment, ProjectionRole, UiEvent, UiEventKind, ProjectInput, ProjectResult, ProjectDiagnostics } from './sessionProjection'
 export {

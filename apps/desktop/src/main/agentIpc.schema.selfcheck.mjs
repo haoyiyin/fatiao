@@ -76,8 +76,12 @@ function deepEq(a, b) {
 async function run_() {
   // ── RunSchema ──
   const defaulted = RunSchema.safeParse({ sessionId: 's' })
-  check(defaulted.success && !Object.hasOwn(defaulted.data, 'permissionMode'), 'RunSchema has no permissionMode field')
+  check(defaulted.success && deepEq(defaulted.data.permissionMode, { approvals: 'auto' }), 'RunSchema defaults permissionMode to auto')
   check(defaulted.success && defaulted.data.attachments.length === 0, 'RunSchema keeps attachment default')
+  const skipMode = RunSchema.safeParse({ sessionId: 's', permissionMode: { approvals: 'skip' } })
+  check(skipMode.success && deepEq(skipMode.data.permissionMode, { approvals: 'skip' }), 'RunSchema accepts skip permissionMode')
+  check(!RunSchema.safeParse({ sessionId: 's', permissionMode: { approvals: 'unknown' } }).success, 'RunSchema rejects unknown permission approval')
+  check(!RunSchema.safeParse({ sessionId: 's', permissionMode: { approval: 'skip' } }).success, 'RunSchema rejects unknown permission key shape')
 
   // ── resolveRunPath: sandbox on → worker; sandbox off → inproc (elevated ignored) ──
   check(resolveRunPath(false, true) === 'inproc', 'sandbox off + elevated → inproc')

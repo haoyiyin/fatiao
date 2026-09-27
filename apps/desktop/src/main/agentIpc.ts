@@ -2,7 +2,8 @@ import { ipcMain, BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { readFileSync } from 'fs'
 import { join } from 'path'
-import { FatiaoErrorCode, FatiaoErrorMessageZh } from '@fatiao/shared'
+import { FatiaoErrorCode, FatiaoErrorMessageZh, PermissionConfigSchema } from '@fatiao/shared'
+import type { PermissionConfig } from '@fatiao/shared'
 import { MountsSchema, normalizeMounts } from './agent/mounts'
 import { run } from './agent/host'
 import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
@@ -119,6 +120,8 @@ export const RunSchema = z.object({
     })
     .optional(),
   editLastUser: z.boolean().optional(),
+  /** Composer run permission: auto (reviewer gate) | skip (bypass the gate). */
+  permissionMode: PermissionConfigSchema.default({ approvals: 'auto' }),
   knowledgeBaseIds: z.array(z.string().min(1)).max(8).optional(),
   mounts: MountsSchema,
   attachments: z
@@ -214,6 +217,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     goalStr: string,
     steps: unknown[] | undefined,
     modelOverride: { providerId: string; modelId: string } | undefined,
+    permissionMode: PermissionConfig = { approvals: 'auto' },
     editLastUser = false,
     knowledgeBaseIds?: string[],
     attachments?: Array<{ name: string; relPath: string; size?: number }>,
@@ -302,9 +306,17 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     }
     // Auto-approval context: the objective + the run's own model override, so the
     // gate's prompt carries what the agent is actually trying to do.
+    let approvalCwd: string | undefined
+    try {
+      approvalCwd = resolveSessionCwd(sessionId, resolveLlmDataRoot())
+    } catch {
+      /* no session dir yet — the reviewer prompt just omits the boundary */
+    }
     rememberRunContext(sessionId, handle.runId, {
       goal: displayGoal,
       ...(effectiveOverride ? { model: effectiveOverride } : {}),
+      ...(approvalCwd ? { cwd: approvalCwd } : {}),
+      approvals: permissionMode.approvals,
     })
 
     if (knowledgeBaseIds && knowledgeBaseIds.length > 0) {
@@ -593,7 +605,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         const item = runRegistry.peekQueue(sessionId)
         if (!item) return
         try {
-          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.editLastUser, item.knowledgeBaseIds, item.attachments)
+          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser, item.knowledgeBaseIds, item.attachments)
           // If beginRun failed (session still running), don't pop — retry next drain
           if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
             return
@@ -616,6 +628,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     goalStr: string,
     steps: unknown[] | undefined,
     modelOverride: { providerId: string; modelId: string } | undefined,
+    permissionMode: PermissionConfig = { approvals: 'auto' },
     editLastUser = false,
     knowledgeBaseIds?: string[],
     attachments?: Array<{ name: string; relPath: string; size?: number }>,
@@ -633,6 +646,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           goal: goalStr,
           steps: steps as { name: string; args?: unknown }[] | undefined,
           modelOverride,
+          permissionMode,
           editLastUser,
           knowledgeBaseIds,
           attachments,
@@ -746,7 +760,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return pending
     }
 
-    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, editLastUser, knowledgeBaseIds, attachments, release)
+    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds, attachments, release)
     if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
       return enqueueAwait()
     }
@@ -776,7 +790,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
 
-    const { sessionId, goal, steps, modelOverride, editLastUser, knowledgeBaseIds, attachments, mounts } = parsed.data
+    const { sessionId, goal, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds, attachments, mounts } = parsed.data
     const norm = normalizeMounts(mounts, knowledgeBaseIds, resolveLlmDataRoot())
     if (!norm.ok) {
       return { ok: false, message: FatiaoErrorMessageZh[FatiaoErrorCode.MOUNT_UNKNOWN], fatiaoCode: FatiaoErrorCode.MOUNT_UNKNOWN }
@@ -786,6 +800,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       goal ?? '',
       steps,
       modelOverride,
+      permissionMode,
       editLastUser ?? false,
       norm.kbIds,
       attachments,

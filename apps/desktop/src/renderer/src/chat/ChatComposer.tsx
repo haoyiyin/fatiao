@@ -14,7 +14,9 @@ import {
   modelValueFromOverride,
   parseModelValue,
 } from '../hooks/useChatModelOptions'
-import { getKbIds, type ModelOverride, QueuedMessage, Attachment, KBTextSegment } from '../types/session'
+import type { PermissionConfig } from '@fatiao/shared'
+import { getKbIds, type ModelOverride, QueuedMessage, Attachment, KBTextSegment, type SessionPermissionMode } from '../types/session'
+import { useConfirmSkipPermission } from './permissionConfirm'
 import {
   FOCUS_COMPOSER_EVENT,
   scheduleComposerFocus,
@@ -37,6 +39,55 @@ export const ATTACHMENT_MAX = 10
 /** Unsent composer body, per session. Survives ChatComposer remount on session switch. */
 type ComposerStash = { text: string; attachments: Attachment[] }
 const composerStash = new Map<string, ComposerStash>()
+
+function toPermissionConfig(pm: SessionPermissionMode | undefined | null): PermissionConfig {
+  if (pm == null) return { approvals: 'auto' }
+  if (typeof pm === 'string') return pm === 'full' ? { approvals: 'skip' } : { approvals: 'auto' }
+  return pm.approvals === 'skip' ? { approvals: 'skip' } : { approvals: 'auto' }
+}
+
+/**
+ * Run permission picker (left rail, next to the project picker).
+ *   auto (default) — the auto-approval reviewer gates tool calls;
+ *   跳过            — the reviewer is bypassed entirely (confirmed first).
+ */
+export function PermissionControls({
+  value,
+  locale,
+  onChange,
+}: {
+  value: SessionPermissionMode | undefined | null
+  locale: AppLocale
+  onChange: (cfg: PermissionConfig) => void
+}): JSX.Element {
+  const cfg = toPermissionConfig(value)
+  const confirmSkip = useConfirmSkipPermission()
+
+  const handle = (approvals: PermissionConfig['approvals']): void => {
+    if (approvals === 'skip' && cfg.approvals !== 'skip') {
+      confirmSkip(locale, () => onChange({ approvals }))
+      return
+    }
+    onChange({ approvals })
+  }
+
+  return (
+    <Select
+      className="ft-composer-permission"
+      size="small"
+      variant="borderless"
+      popupMatchSelectWidth={false}
+      value={cfg.approvals}
+      onChange={handle}
+      options={[
+        { value: 'auto', label: t(locale, 'chat.permissionAuto') },
+        { value: 'skip', label: t(locale, 'chat.permissionSkip') },
+      ]}
+      title={t(locale, 'chat.permissionMode')}
+      aria-label={t(locale, 'chat.permissionMode')}
+    />
+  )
+}
 
 const PICK_PROJECT = '__pick_project_folder__'
 
@@ -131,6 +182,7 @@ export default function ChatComposer({
   storeRef.current = store
   const { settings } = useSettings()
   const { locale, lastChatModel } = settings
+  const { setLastPermissionMode } = useSettings()
   const { message: msg } = App.useApp()
   const textRef = useRef('')
   const [hasText, setHasText] = useState(false)
@@ -601,6 +653,15 @@ export default function ChatComposer({
             </div>
             <div className="ft-composer-left-rail-bottom">
               <div className="ft-composer-left-rail-controls">
+                <PermissionControls
+                  value={activeSession?.permissionMode}
+                  locale={locale}
+                  onChange={(cfg) => {
+                    if (!store.activeSessionId) return
+                    dispatch({ type: 'session/setPermissionMode', sessionId: store.activeSessionId, permissionMode: cfg })
+                    setLastPermissionMode(cfg)
+                  }}
+                />
                 <ProjectSelect
                   value={activeSession?.projectPath}
                   locale={locale}

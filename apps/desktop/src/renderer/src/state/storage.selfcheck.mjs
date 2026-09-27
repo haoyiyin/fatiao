@@ -28,6 +28,10 @@ function check(name, fn) {
   try { fn(); console.log(`PASS ${name}`) } catch (e) { failures++; console.error(`FAIL ${name}: ${e.stack || e.message}`) }
 }
 
+check('legacy approval ask migrates to auto reviewer mode', () => {
+  assert.deepEqual(mod.migratePermissionMode({ approval: 'ask' }), { approvals: 'auto' })
+})
+
 const KEY = 'fatiao.sessions.v1'
 const mkMsg = (id, content = 'hello world') => ({ id, role: 'user', content, createdAt: Date.now() })
 const mkArt = (id) => ({ id, sessionId: 's1', createdAt: Date.now(), kind: 'tool-result', title: 't', summary: '', format: 'file' })

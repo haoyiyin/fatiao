@@ -1,4 +1,5 @@
-import type { Message, SessionsStore, LayoutState, Session } from '../types/session'
+import type { Message, SessionsStore, LayoutState, Session, SessionPermissionMode } from '../types/session'
+import type { PermissionConfig } from '@fatiao/shared'
 import type { AppSettings } from '../types/settings'
 import { defaultSettings } from '../types/settings'
 import { capSessions } from './sessionCap'
@@ -6,6 +7,19 @@ const STORAGE_KEY_SESSIONS = 'fatiao.sessions.v1'
 const STORAGE_KEY_LAYOUT = 'fatiao.layout.v1'
 const STORAGE_KEY_SETTINGS = 'fatiao.settings.v1'
 const MAX_ARTIFACTS = 100
+
+/**
+ * Run permission migration: the pre-2026-09-28 sessions persisted the deleted
+ * ask/never model as { approval: 'ask' | 'never' } or a legacy 'default' | 'full'
+ * string. Both collapse onto the new two-option model (skip = 跳过).
+ */
+export function migratePermissionMode(pm: SessionPermissionMode | undefined | null): PermissionConfig {
+  if (pm == null) return { approvals: 'auto' }
+  if (typeof pm === 'string') return pm === 'full' ? { approvals: 'skip' } : { approvals: 'auto' }
+  const raw = pm as { approvals?: unknown; approval?: unknown }
+  if (raw.approvals === 'skip' || raw.approval === 'never') return { approvals: 'skip' }
+  return { approvals: 'auto' }
+}
 
 /** S1: persisted sessions carry no chat body. Messages are disk SoR
  * (session:loadTranscript). Only metadata + artifact heads are cached.
@@ -66,6 +80,7 @@ function toPersistedSession(s: Session): PersistedSession {
     createdDate: s.createdDate ?? null,
     folderName: s.folderName ?? null,
     modelOverride: s.modelOverride ?? null,
+    permissionMode: migratePermissionMode(s.permissionMode),
     mounts: s.mounts ?? {},
     draftAttachments: s.draftAttachments ?? [],
     artifacts,
@@ -229,6 +244,7 @@ export function loadSessions(): SessionsStore | null {
               createdDate: (s as Session).createdDate ?? null,
               folderName: (s as Session).folderName ?? null,
               modelOverride: (s as Session).modelOverride ?? null,
+              permissionMode: migratePermissionMode((s as Session).permissionMode),
               mounts: (s as Session).mounts ?? {},
               draftAttachments: (s as Session).draftAttachments ?? [],
               artifacts: cappedArts,

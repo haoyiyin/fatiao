@@ -1,8 +1,9 @@
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react'
 import type { AppSettings, ThemeMode, LastChatModel } from '../types/settings'
+import type { SessionPermissionMode } from '../types/session'
 import type { AppLocale } from '../i18n/i18n'
 import { setCurrentLocale, applyDocumentDir } from '../i18n/i18n'
-import { loadSettings, saveSettings } from './storage'
+import { loadSettings, saveSettings, migratePermissionMode } from './storage'
 
 interface SettingsContextValue {
   settings: AppSettings
@@ -12,6 +13,7 @@ interface SettingsContextValue {
   setLocale: (locale: AppLocale) => void
   setAgentSandbox: (on: boolean) => void
   setLastChatModel: (model: LastChatModel | null) => void
+  setLastPermissionMode: (mode: SessionPermissionMode) => void
 }
 
 const SettingsContext = createContext<SettingsContextValue | null>(null)
@@ -21,7 +23,9 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     const loaded = loadSettings()
     setCurrentLocale(loaded.locale)
     applyDocumentDir(loaded.locale)
-    return loaded
+    // Pre-2026-09-28 installs persisted the deleted ask/never model.
+    if (loaded.lastPermissionMode == null) return loaded
+    return { ...loaded, lastPermissionMode: migratePermissionMode(loaded.lastPermissionMode) }
   })
   const [sandboxAvailable, setSandboxAvailable] = useState(false)
   const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
@@ -150,6 +154,14 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
+  const setLastPermissionMode = useCallback((mode: SessionPermissionMode) => {
+    setSettings((prev) => {
+      const next = { ...prev, lastPermissionMode: mode }
+      saveSettings(next)
+      return next
+    })
+  }, [])
+
   return (
     <SettingsContext.Provider
       value={{
@@ -160,6 +172,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         setLocale,
         setAgentSandbox,
         setLastChatModel,
+        setLastPermissionMode,
       }}
     >
       {children}

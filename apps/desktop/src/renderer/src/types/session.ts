@@ -1,6 +1,12 @@
-import type { MessageAnnotation } from '@fatiao/shared'
+import type { PermissionConfig, MessageAnnotation } from '@fatiao/shared'
 
 export type ModelOverride = { providerId: string; modelId: string }
+
+/** Legacy string modes from the deleted ask/never model; migrated on load. */
+export type LegacyPermissionMode = 'default' | 'full'
+
+/** Effective session run permission: auto (reviewer gate) | skip (bypass). */
+export type SessionPermissionMode = PermissionConfig | LegacyPermissionMode
 
 /** Generic inline segment: plain text or a reference chip (KB, etc.). */
 export type RefSegment =
@@ -147,6 +153,8 @@ export interface Session {
   createdDate?: string | null
   folderName?: string | null
   modelOverride?: ModelOverride | null
+  /** Composer run permission for this session (auto | skip). */
+  permissionMode?: SessionPermissionMode
   /** Live context-window gauge (composer ring). Ephemeral — never persisted;
    *  refilled by `context_usage` agent events or by the transcript backfill. */
   contextUsage?: ContextUsage | null
@@ -254,6 +262,7 @@ export type SessionAction =
   | { type: 'session/setDir'; sessionId: string; sessionDir: string; createdDate: string; folderName: string }
   | { type: 'session/setModelOverride'; sessionId: string; modelOverride: ModelOverride | null }
   | { type: 'session/setContextUsage'; sessionId: string; contextUsage: ContextUsage | null }
+  | { type: 'session/setPermissionMode'; sessionId: string; permissionMode: SessionPermissionMode }
   | { type: 'session/setProjectPath'; sessionId: string; projectPath: string | null }
   | { type: 'session/setMounts'; sessionId: string; mounts: Record<string, unknown> }
   | { type: 'session/setDraftAttachments'; sessionId: string; draftAttachments: Attachment[]; draftText?: string }
