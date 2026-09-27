@@ -15,7 +15,7 @@
  * The check also confirms the pixels are monochrome (black shapes, transparent background),
  * which is what lets macOS tint them for light/dark menu bars.
  *
- * tray.ts value-imports electron + approvalQueue; both are stubbed here because only the
+ * tray.ts value-imports electron, which is stubbed here because only the
  * pure top-level helpers (trayIconCandidates) are under test — setupTray() never runs.
  */
 import { registerHooks } from 'node:module'
@@ -30,9 +30,6 @@ const buildDir = join(here, '..', '..', 'build')
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === 'electron') return { url: 'virtual://stub/electron', shortCircuit: true }
-    if (specifier === './agent/approvalQueue') {
-      return { url: 'virtual://stub/approval', shortCircuit: true }
-    }
     if (
       (specifier.startsWith('./') || specifier.startsWith('../')) &&
       !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
@@ -47,16 +44,7 @@ registerHooks({
         format: 'module',
         source:
           'export const app = {}; export const Menu = {}; export const Tray = class Tray {};' +
-          'export const nativeImage = {}; export const Notification = {};',
-        shortCircuit: true,
-      }
-    }
-    if (url === 'virtual://stub/approval') {
-      return {
-        format: 'module',
-        source:
-          'export const setApprovalPendingNotify = () => {};' +
-          'export const setApprovalResolvedNotify = () => {};',
+          'export const nativeImage = {};',
         shortCircuit: true,
       }
     }

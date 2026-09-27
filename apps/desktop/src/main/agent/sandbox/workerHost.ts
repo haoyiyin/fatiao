@@ -18,19 +18,16 @@ import type { QueueSnapshot } from '../queueOps'
 import { appendDiag } from '../agentDiag'
 import type { AgentEvent } from '../types'
 import { classifyAgentError } from '../agentErrors'
-import type { PermissionConfig } from '@fatiao/shared'
 import type { HostToWorker } from './protocol'
 import { encode, parseLine } from './protocol'
 import { mapSandboxError } from './sandboxErrors'
 import { spawnSandboxedWorker, resolveWorkerScriptPath, type SandboxChild } from './spawnSandboxedWorker'
 import { stdinSupportsDrain } from './sandboxStdin'
-import { startEgressProxy } from './egressProxy'
 import { applyLowIntegrityLabel, cancelHostToolCall, cancelHostToolCallsForRun, ensureLowIlLabels, handleHostToolCall } from './hostRunner'
 import { resolveSessionCwd, resolveSessionAbsolutePath } from '../../session/store'
 import { getMainSettings } from '../../settings/store'
 import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
-import { listEnabledPluginProviders, listEnabledPluginMetas, pluginsRoot } from '../../pluginsStore'
-import { assertPluginProviderUrl, interpolateProviderBaseUrl } from '../../pluginProviders'
+import { listEnabledPluginMetas, pluginsRoot } from '../../pluginsStore'
 import { resolvePiSessionDir } from '../piSessionStore'
 import { getPluginToolDef, getPluginToolSchema, readPluginToolSpecs } from '../../pluginRuntime'
 import { callHostService } from '../../plugins/hostBridge'
@@ -78,7 +75,6 @@ export type RunSandboxedWorkerOpts = {
   onEvent: (e: AgentEvent) => void
   dataRoot?: string
   modelOverride?: { providerId: string; modelId: string }
-  permissionMode?: PermissionConfig | 'default' | 'full'
   editLastUser?: boolean
   kbs?: Array<{ id: string; name: string }>
 }
@@ -104,9 +100,6 @@ interface PoolEntry {
   child: SandboxChild
   rl: readline.Interface
   spawnCleanup: () => void
-  egressHandle: { port: number; close: () => Promise<void> } | undefined
-  proxyPort: number | undefined
-  networkAllowlist: string[] | undefined
   privateTmp: string
   identity: string
   inUse: boolean
@@ -222,65 +215,6 @@ function trackWarmupWorker(sessionId: string): void {
 
 const POOL_IDLE_MS = 8 * 60 * 1000
 
-async function startSandboxEgress(
-  dr: string,
-  llm: ReturnType<typeof resolveLlmConfig>,
-): Promise<{
-  egressHandle: { port: number; close: () => Promise<void> } | undefined
-  proxyPort: number | undefined
-  networkAllowlist: string[] | undefined
-}> {
-  if (getMainSettings().sandboxNetwork === 'open') {
-    return { egressHandle: undefined, proxyPort: undefined, networkAllowlist: undefined }
-  }
-  const hosts = new Set<string>(['localhost:443', '127.0.0.1:443'])
-  const addHost = (baseUrl: string): void => {
-    try {
-      const u = new URL(baseUrl)
-      const port = u.port || (u.protocol === 'http:' ? '80' : '443')
-      hosts.add(`${u.hostname}:${port}`)
-    } catch {
-      /* ignore */
-    }
-  }
-  try {
-    const rt = await getModelAuthRuntime()
-    for (const p of rt.getProviders()) {
-      if (p.baseUrl) addHost(p.baseUrl)
-    }
-  } catch {
-    /* catalog hosts unknown */
-  }
-  for (const m of getMainSettings().customModels ?? []) {
-    if (m.baseUrl) addHost(m.baseUrl)
-  }
-  try {
-    for (const row of listEnabledPluginProviders(dr)) {
-      const urlR = interpolateProviderBaseUrl(row.provider.baseUrl, row.config)
-      if (!urlR.ok) continue
-      const safe = assertPluginProviderUrl(urlR.baseUrl)
-      if (!safe.ok) continue
-      addHost(safe.url.href)
-    }
-  } catch {
-    /* plugins store not ready */
-  }
-  const defaults: Record<string, string> = {
-    openai: 'api.openai.com:443',
-    deepseek: 'api.deepseek.com:443',
-    anthropic: 'api.anthropic.com:443',
-    gemini: 'generativelanguage.googleapis.com:443',
-    xai: 'api.x.ai:443',
-    openrouter: 'openrouter.ai:443',
-  }
-  const key =
-    llm.provider.startsWith('custom_') || llm.provider.startsWith('plugin_') ? '' : llm.provider
-  if (key && defaults[key]) hosts.add(defaults[key])
-  const networkAllowlist = [...hosts]
-  const egressHandle = await startEgressProxy(networkAllowlist, dr)
-  return { egressHandle, proxyPort: egressHandle.port, networkAllowlist }
-}
-
 // pool-affecting identity only depends on kbs (narrowed off RunSandboxedWorkerOpts
 // so the warmup path can compute it without a live run context).
 async function computeWorkerIdentity(
@@ -363,11 +297,6 @@ function disposeEntry(sessionId: string, salvage = true): void {
   }
   e.spawnCleanup()
   if (!e.child.exited()) e.child.kill()
-  if (e.egressHandle) {
-    e.egressHandle.close().catch(() => {
-      /* ignore */
-    })
-  }
 }
 
 
@@ -377,9 +306,6 @@ function makeEntry(
   identity: string,
   child: SandboxChild,
   spawnCleanup: () => void,
-  egressHandle: { port: number; close: () => Promise<void> } | undefined,
-  proxyPort: number | undefined,
-  networkAllowlist: string[] | undefined,
   privateTmp: string,
 ): PoolEntry {
   let resolveReady: (() => void) | null = null
@@ -394,9 +320,6 @@ function makeEntry(
     child,
     rl: readline.createInterface({ input: child.stdout, crlfDelay: Infinity }),
     spawnCleanup,
-    egressHandle,
-    proxyPort,
-    networkAllowlist,
     privateTmp,
     identity,
     inUse: false,
@@ -847,8 +770,6 @@ function runOnEntry(
     sessionCwd: string
     piSessionDir: string
     privateTmp: string
-    networkAllowlist: string[] | undefined
-    proxyPort: number | undefined
     reuse: boolean
   },
 ): Promise<{ ok: boolean; message: string; fatiaoCode?: string }> {
@@ -860,8 +781,6 @@ function runOnEntry(
     sessionCwd,
     piSessionDir,
     privateTmp,
-    networkAllowlist,
-    proxyPort,
     reuse,
   } = args
   const { sessionId, runId, signal, onEvent } = opts
@@ -932,8 +851,6 @@ function runOnEntry(
       editLastUser: opts.editLastUser,
       ...(Object.keys(toolTimeouts).length ? { toolTimeouts } : {}),
       ...(opts.kbs ? { kbs: opts.kbs } : {}),
-      ...(networkAllowlist ? { networkAllowlist } : {}),
-      ...(proxyPort ? { proxyPort } : {}),
     }
   }
 
@@ -1158,9 +1075,7 @@ export async function runSandboxedWorker(
     return { ok: false, message: 'cancelled' }
   }
 
-  // 2. Pool first. Reuse keeps the existing egress proxy + privateTmp — the
-  // worker's installNetworkLock / installFsJail are process-global and
-  // idempotent, so a new proxyPort or tmp dir would black-hole the 2nd run.
+  // 2. Pool first. Reuse keeps the existing privateTmp.
   const pooled = workerPool.get(sessionId)
   if (pooled && !pooled.inUse && !pooled.child.exited() && pooled.identity === identity) {
     pooled.inUse = true
@@ -1177,8 +1092,6 @@ export async function runSandboxedWorker(
       sessionCwd,
       piSessionDir,
       privateTmp: pooled.privateTmp,
-      networkAllowlist: pooled.networkAllowlist,
-      proxyPort: pooled.proxyPort,
       reuse: true,
     })
   }
@@ -1211,8 +1124,6 @@ export async function runSandboxedWorker(
     sessionCwd,
     piSessionDir,
     privateTmp: entry.privateTmp,
-    networkAllowlist: entry.networkAllowlist,
-    proxyPort: entry.proxyPort,
     reuse: false,
   })
 }
@@ -1350,7 +1261,7 @@ export async function cancelSubagentsInAllWorkers(reason = 'plugin_disabled'): P
 /**
  * Fresh cold spawn shared by runSandboxedWorker and the warmup pool. Does NOT
  * start a run or arm the idle timer — the caller decides inUse/idle. Throws on
- * spawn failure (after closing the egress proxy) so callers can surface/swallow.
+ * spawn failure so callers can surface/swallow.
  */
 async function spawnFreshWorker(args: {
   workerPath: string
@@ -1363,23 +1274,6 @@ async function spawnFreshWorker(args: {
   sessionId: string
 }): Promise<PoolEntry> {
   const { workerPath, dr, llm, identity, runId, sessionCwd, piSessionDir, sessionId } = args
-  let egressHandle: { port: number; close: () => Promise<void> } | undefined
-  let proxyPort: number | undefined
-  let networkAllowlist: string[] | undefined
-  try {
-    const eg = await startSandboxEgress(dr, llm)
-    egressHandle = eg.egressHandle
-    proxyPort = eg.proxyPort
-    networkAllowlist = eg.networkAllowlist
-  } catch (err) {
-    appendDiag(dr, {
-      phase: 'sandbox.egress.startFailed',
-      ok: false,
-      message: err instanceof Error ? err.message : String(err),
-    })
-    throw err
-  }
-
   const privateTmp = join(tmpdir(), `fatiao-sandbox-${runId}`)
   mkdirSync(privateTmp, { recursive: true })
 
@@ -1437,10 +1331,6 @@ async function spawnFreshWorker(args: {
     envExtra,
     runId,
     cwd: sessionCwd,
-    // darwin: pin the Seatbelt network clause to this run's egress proxy.
-    // With no proxy (sandboxNetwork=open), allow broad outbound instead.
-    proxyPort,
-    allowOutbound: proxyPort === undefined,
   })
   appendDiag(dr, {
     phase: spawned.ok ? 'sandbox.spawn' : spawned.phase,
@@ -1458,7 +1348,6 @@ async function spawnFreshWorker(args: {
     ms: Date.now() - tokenT0,
   })
   if (!spawned.ok) {
-    await egressHandle?.close()
     throw new Error(spawned.message)
   }
 
@@ -1468,9 +1357,6 @@ async function spawnFreshWorker(args: {
     identity,
     spawned.child,
     spawned.cleanup,
-    egressHandle,
-    proxyPort,
-    networkAllowlist,
     privateTmp,
   )
   workerPool.set(sessionId, entry)
@@ -1489,7 +1375,6 @@ export type WarmupPoolOpts = {
   sessionId: string
   dataRoot?: string
   modelOverride?: { providerId: string; modelId: string }
-  permissionMode?: PermissionConfig | 'default' | 'full'
   kbs?: Array<{ id: string; name: string }>
 }
 

@@ -87,8 +87,6 @@ export type AgentEventKind =
   | 'error'
   | 'cancelled'
   | 'ask_user'
-  | 'approval'
-  | 'approval-expired'
   | 'todo'
   | 'follow_ups'
   | 'subagent'
@@ -124,9 +122,8 @@ export type AgentEvent = {
   result?: unknown
   message?: string
   fatiaoCode?: string
-  /** ask_user / approval HITL */
+  /** ask_user HITL */
   requestId?: string
-  risk?: ToolRisk
   askKind?: 'select' | 'input' | 'confirm'
   title?: string
   options?: string[]

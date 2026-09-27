@@ -128,7 +128,6 @@ export type MessageKey =
   | 'titlebar.maximize'
   | 'titlebar.restore'
   | 'titlebar.close'
-  | 'settings.permissionRelaxedNotice'
   | 'chat.thinking.label'
   | 'chat.thinking.expand'
   | 'chat.thinking.collapse'
@@ -173,14 +172,6 @@ export type MessageKey =
   | 'chat.projectNone'
   | 'chat.projectPick'
   | 'chat.projectLocked'
-  | 'chat.permissionMode'
-  | 'chat.permissionDefault'
-  | 'chat.permissionFull'
-  | 'chat.permissionDefaultShort'
-  | 'chat.permissionFullShort'
-  | 'chat.permissionFullConfirmTitle'
-  | 'chat.permissionFullConfirmDesc'
-  | 'chat.permissionFullConfirmOk'
   | 'chat.followUps.label'
   | 'chat.copy'
   | 'chat.edit'
@@ -368,25 +359,6 @@ export type MessageKey =
   | 'askUser.cancel'
   | 'askUser.typeSomething'
   | 'askUser.confirmHint'
-  | 'approval.title'
-  | 'approval.approve'
-  | 'approval.reject'
-  | 'approval.approveAll'
-  | 'approval.rejectAll'
-  | 'approval.tool'
-  | 'approval.risk'
-  | 'approval.args'
-  | 'approval.expiresIn'
-  | 'approval.expired'
-  | 'approval.requestedMode'
-  | 'approval.modeReadOnly'
-  | 'approval.modeWorkspaceWrite'
-  | 'approval.modeDangerFullAccess'
-  | 'approval.modeDefault'
-  | 'approval.modeFull'
-  | 'approval.policyMode'
-  | 'approval.policyAsk'
-  | 'approval.policyNever'
   | 'hooks.trigger.fileWatch'
   | 'hooks.trigger.hotkey'
   | 'hooks.trigger.imap'
@@ -520,7 +492,6 @@ const zh: Record<MessageKey, string> = {
   'titlebar.maximize': '最大化',
   'titlebar.restore': '还原',
   'titlebar.close': '关闭',
-  'settings.permissionRelaxedNotice': '权限模型已更新：默认（需审批）/ 完全（免审批）两档。',
   'chat.thinking.label': '思考过程',
   'chat.thinking.expand': '展开思考',
   'chat.thinking.collapse': '收起思考',
@@ -566,15 +537,6 @@ const zh: Record<MessageKey, string> = {
   'chat.projectNone': '无',
   'chat.projectPick': '选择文件夹…',
   'chat.projectLocked': '当前不可更改项目文件夹',
-  'chat.permissionMode': '运行权限',
-  'chat.permissionDefault': '默认权限',
-  'chat.permissionFull': '完全授权',
-  'chat.permissionDefaultShort': '默认',
-  'chat.permissionFullShort': '完全',
-  'chat.permissionFullConfirmTitle': '开启完全授权？',
-  'chat.permissionFullConfirmDesc':
-    '完全授权后，fatiao 执行敏感操作时将不再逐次询问确认，并可读写本机文件。建议仅对可信任务开启。',
-  'chat.permissionFullConfirmOk': '我已了解风险，开启',
   'chat.followUps.label': '追问建议',
   'chat.copy': '复制',
   'chat.edit': '编辑',
@@ -763,25 +725,6 @@ const zh: Record<MessageKey, string> = {
   'askUser.cancel': '取消',
   'askUser.typeSomething': '或自行输入…',
   'askUser.confirmHint': '确定 = 是，取消 = 否',
-  'approval.title': '批准工具调用',
-  'approval.approve': '批准',
-  'approval.reject': '拒绝',
-  'approval.approveAll': '全部批准',
-  'approval.rejectAll': '全部拒绝',
-  'approval.tool': '工具',
-  'approval.risk': '风险',
-  'approval.args': '参数',
-  'approval.expiresIn': '{seconds} 秒后过期',
-  'approval.expired': '审批请求已超时。',
-  'approval.requestedMode': '请求模式',
-  'approval.modeReadOnly': '只读',
-  'approval.modeWorkspaceWrite': '工作区可写',
-  'approval.modeDangerFullAccess': '完全访问',
-  'approval.modeDefault': '默认',
-  'approval.modeFull': '完全',
-  'approval.policyMode': '审批策略',
-  'approval.policyAsk': '需批准',
-  'approval.policyNever': '自动拒绝',
   'hooks.trigger.fileWatch': '文件监听',
   'hooks.trigger.hotkey': '热键',
   'hooks.trigger.imap': '邮件',
@@ -906,7 +849,6 @@ const en: Record<MessageKey, string> = {
   'titlebar.maximize': 'Maximize',
   'titlebar.restore': 'Restore',
   'titlebar.close': 'Close',
-  'settings.permissionRelaxedNotice': 'Permission model updated: Default (asks approval) / Full (no approval).',
   'chat.thinking.label': 'Thinking',
   'chat.thinking.expand': 'Expand thinking',
   'chat.thinking.collapse': 'Collapse thinking',
@@ -952,15 +894,6 @@ const en: Record<MessageKey, string> = {
   'chat.projectNone': 'None',
   'chat.projectPick': 'Choose folder…',
   'chat.projectLocked': 'Project folder cannot be changed now',
-  'chat.permissionMode': 'Permission',
-  'chat.permissionDefault': 'Default',
-  'chat.permissionFull': 'Full access',
-  'chat.permissionDefaultShort': 'Default',
-  'chat.permissionFullShort': 'Full',
-  'chat.permissionFullConfirmTitle': 'Enable full access?',
-  'chat.permissionFullConfirmDesc':
-    'With full access, fatiao will no longer ask before sensitive operations, and may read/write local files. Only enable for trusted tasks.',
-  'chat.permissionFullConfirmOk': 'I understand the risks, enable',
   'chat.followUps.label': 'Follow-ups',
   'chat.copy': 'Copy',
   'chat.edit': 'Edit',
@@ -1151,25 +1084,6 @@ const en: Record<MessageKey, string> = {
   'askUser.cancel': 'Cancel',
   'askUser.typeSomething': 'Or type something…',
   'askUser.confirmHint': 'OK = yes, Cancel = no',
-  'approval.title': 'Approve tool call',
-  'approval.approve': 'Approve',
-  'approval.reject': 'Reject',
-  'approval.approveAll': 'Approve all',
-  'approval.rejectAll': 'Reject all',
-  'approval.tool': 'Tool',
-  'approval.risk': 'Risk',
-  'approval.args': 'Args',
-  'approval.expiresIn': 'Expires in {seconds}s',
-  'approval.expired': 'Approval request expired.',
-  'approval.requestedMode': 'Requested mode',
-  'approval.modeReadOnly': 'Read-only',
-  'approval.modeWorkspaceWrite': 'Workspace write',
-  'approval.modeDangerFullAccess': 'Full access',
-  'approval.modeDefault': 'Default',
-  'approval.modeFull': 'Full',
-  'approval.policyMode': 'Approval policy',
-  'approval.policyAsk': 'Ask',
-  'approval.policyNever': 'Auto-reject',
   'hooks.trigger.fileWatch': 'File Watch',
   'hooks.trigger.hotkey': 'Hotkey',
   'hooks.trigger.imap': 'Email',

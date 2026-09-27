@@ -79,10 +79,9 @@ function detectCanvas(html: string): { w: number; h: number } {
  * Bridge prepended into the live deck blob.
  *
  * The deck runs in an OPAQUE origin (no allow-same-origin) so its scripts cannot
- * reach window.parent.api - that bridge exposes agentRun with permissionMode
- * 'full', which a downloaded deck must never be able to call. Cost of the opaque
- * origin: the editor can no longer read contentWindow.location, so slide sync
- * and the presenter key travel over postMessage instead.
+ * reach privileged APIs on window.parent. Cost of the opaque origin: the editor
+ * can no longer read contentWindow.location, so slide sync travels over
+ * postMessage instead.
  *
  * Also swallows S/S in the capture phase: runtime.js would otherwise window.open
  * its own presenter window, which Electron's setWindowOpenHandler denies (the user

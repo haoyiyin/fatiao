@@ -6,7 +6,7 @@ import {
   InfoCircleOutlined,
   BgColorsOutlined,
   GlobalOutlined,
-  SafetyCertificateOutlined
+  SafetyCertificateOutlined,
 } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t, listLocales, subscribeLocales, localeDisplayName } from '../i18n/i18n'
@@ -127,9 +127,6 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
 
             {micDenied && (
               <div style={{ marginBottom: 24 }}>
-                <div style={{ marginBottom: 8, fontWeight: 500 }}>
-                  <SafetyCertificateOutlined /> {t(locale, 'chat.permissionMode')}
-                </div>
                 <div style={{ marginBottom: 8, fontSize: 13, color: 'var(--ft-text-secondary)' }}>
                   {t(locale, 'chat.err.E_ACCESS_DENIED')}
                 </div>

@@ -11,7 +11,6 @@ import OutputPanel from '../output/OutputPanel'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { useAgentBridge } from '../hooks/useAgentBridge'
-import ApprovalModal from '../chat/ApprovalModal'
 import { loadLayout, saveLayout } from '../state/storage'
 import type { LayoutState } from '../types/session'
 import { requestComposerFill } from '../chat/composerFocus'
@@ -48,7 +47,7 @@ function clampOverlayPct(pct: number): number {
 export default function AppShell(): JSX.Element {
   const { settings, theme } = useSettings()
   const { store, dispatch } = useSession()
-  const { onSend, onStop, running, messageQueue, updateQueuedMessage, cancelQueuedMessage, approvalPrompt, onApprovalResolve, editAndRerun, promoteQueuedMessage } = useAgentBridge()
+  const { onSend, onStop, running, messageQueue, updateQueuedMessage, cancelQueuedMessage, editAndRerun, promoteQueuedMessage } = useAgentBridge()
   /** Mirror mode: send-now (↑) is always available while the queue has entries. */
   const queueBusy = messageQueue.length > 0
   const [mainView, setMainView] = useState<MainView>('chat')
@@ -319,11 +318,6 @@ export default function AppShell(): JSX.Element {
           </div>
         )}
       </Layout>
-      <ApprovalModal
-        prompt={approvalPrompt}
-        locale={settings.locale}
-        onResolve={onApprovalResolve}
-      />
       </Layout>
     </div>
   )

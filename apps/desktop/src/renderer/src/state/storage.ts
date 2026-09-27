@@ -1,7 +1,6 @@
-import type { Message, SessionsStore, LayoutState, LegacyPermissionMode, Session } from '../types/session'
+import type { Message, SessionsStore, LayoutState, Session } from '../types/session'
 import type { AppSettings } from '../types/settings'
 import { defaultSettings } from '../types/settings'
-import type { PermissionConfig } from '@fatiao/shared'
 import { capSessions } from './sessionCap'
 const STORAGE_KEY_SESSIONS = 'fatiao.sessions.v1'
 const STORAGE_KEY_LAYOUT = 'fatiao.layout.v1'
@@ -46,20 +45,6 @@ function notifySaveFailureOnce(err: unknown): void {
   } catch {}
 }
 
-export function migratePermissionMode(
-  pm: LegacyPermissionMode | PermissionConfig | undefined | null,
-): PermissionConfig | undefined {
-  if (pm == null) return undefined
-  if (typeof pm === 'string') {
-    return pm === 'full' ? { approval: 'never' } : { approval: 'ask' }
-  }
-  const legacy = pm as PermissionConfig & { sandbox?: unknown }
-  if ('sandbox' in legacy) {
-    return { approval: legacy.approval }
-  }
-  return pm
-}
-
 type PersistedSession = Omit<Session, 'messages'> & { messages: [] }
 type CachedPage = { messages: Message[]; hasMore?: boolean; nextBeforeOffset?: number | null }
 type PersistedStore = Omit<SessionsStore, 'sessions'> & { sessions: PersistedSession[]; _shrink?: number; _cacheVersion?: number; _lastPages?: Record<string, CachedPage> }
@@ -81,7 +66,6 @@ function toPersistedSession(s: Session): PersistedSession {
     createdDate: s.createdDate ?? null,
     folderName: s.folderName ?? null,
     modelOverride: s.modelOverride ?? null,
-    permissionMode: s.permissionMode,
     mounts: s.mounts ?? {},
     draftAttachments: s.draftAttachments ?? [],
     artifacts,
@@ -245,7 +229,6 @@ export function loadSessions(): SessionsStore | null {
               createdDate: (s as Session).createdDate ?? null,
               folderName: (s as Session).folderName ?? null,
               modelOverride: (s as Session).modelOverride ?? null,
-              permissionMode: (s as Session).permissionMode,
               mounts: (s as Session).mounts ?? {},
               draftAttachments: (s as Session).draftAttachments ?? [],
               artifacts: cappedArts,
@@ -371,17 +354,12 @@ export function loadSettings(): AppSettings {
         modelId: parsed.lastChatModel.modelId,
       }
     }
-    let lastPermissionMode: AppSettings['lastPermissionMode'] = null
-    if (parsed.lastPermissionMode === 'default' || parsed.lastPermissionMode === 'full') {
-      lastPermissionMode = parsed.lastPermissionMode
-    }
     return {
       version: 1,
       theme: parsed.theme === 'light' || parsed.theme === 'dark' || parsed.theme === 'system' ? parsed.theme : defaultSettings.theme,
       locale: isSavedLocale(parsed.locale) ? parsed.locale : defaultSettings.locale,
       agentSandbox: typeof parsed.agentSandbox === 'boolean' ? parsed.agentSandbox : true,
       lastChatModel,
-      lastPermissionMode,
     }
   } catch {
     return { ...defaultSettings }

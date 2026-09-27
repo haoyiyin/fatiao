@@ -6,7 +6,7 @@ import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
 import { useChatModelOptions, parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
 import { ContextUsageRing } from './ContextUsageRing'
-import type { ModelOverride, SessionPermissionMode, Attachment, KBTextSegment } from '../types/session'
+import type { ModelOverride, Attachment, KBTextSegment } from '../types/session'
 import {
   FILL_COMPOSER_EVENT,
   scheduleComposerFocus,
@@ -15,7 +15,7 @@ import {
 import { composerRegister, composerApplySetDraft, composerApplyPushAttachment } from './composerBridge'
 import { dropRemovedStaged } from './dropStagedUpload'
 import { shuffleSuggestionKeys } from './suggestionChips'
-import { PermissionControls, ProjectSelect, ATTACHMENT_MAX } from './ChatComposer'
+import { ProjectSelect, ATTACHMENT_MAX } from './ChatComposer'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
@@ -25,7 +25,6 @@ interface NewTaskPageProps {
     text: string,
     opts?: {
       modelOverride?: ModelOverride | null
-      permissionMode?: SessionPermissionMode
       attachments?: Attachment[]
       knowledgeBases?: { id: string; name: string }[]
       kbSegments?: KBTextSegment[]
@@ -36,15 +35,12 @@ interface NewTaskPageProps {
 }
 
 export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element {
-  const { settings, setLastPermissionMode } = useSettings()
-  const { locale, lastChatModel, lastPermissionMode } = settings
+  const { settings } = useSettings()
+  const { locale, lastChatModel } = settings
   const textRef = useRef('')
   const [hasText, setHasText] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [projectPath, setProjectPath] = useState<string | null>(null)
-  const [permissionMode, setPermissionMode] = useState<SessionPermissionMode>(
-    lastPermissionMode ?? { approval: 'ask' },
-  )
   const [modelVal, setModelVal] = useState<string | undefined>(() =>
     modelValueFromOverride(lastChatModel ?? null),
   )
@@ -277,7 +273,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       // upload resolved, and hand the draft over atomically (text + files) so the
       // composer never renders an empty hand-off state.
       dispatch({ type: 'session/create', sessionId: sid, modelOverride: null })
-      dispatch({ type: 'session/setPermissionMode', sessionId: sid, permissionMode })
       dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath })
       dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: files, draftText: textRef.current })
       dispatch({
@@ -291,7 +286,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       setPendingAttachments((prev) => [...prev, ...files])
       for (const a of files) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
     }
-  }, [store.activeSessionId, dispatch, permissionMode, kbIds, kbFactoryOn, locale, msg, pendingAttachments])
+  }, [store.activeSessionId, dispatch, kbIds, kbFactoryOn, locale, msg, pendingAttachments])
 
   const send = useCallback(async () => {
     if (submittingRef.current) return
@@ -326,7 +321,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       const mo = resolved ? parseModelValue(resolved) : null
       const ok = await onSubmit(currentTrimmed, {
         modelOverride: mo,
-        permissionMode,
         attachments: atts,
         knowledgeBases: kbFactoryOn
           ? kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested)
@@ -347,7 +341,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         setSubmitting(false)
       })
     }
-  }, [modelVal, onSubmit, options, permissionMode, projectPath, pendingAttachments, kbIds, kbOptions, kbFactoryOn, locale, msg])
+  }, [modelVal, onSubmit, options, projectPath, pendingAttachments, kbIds, kbOptions, kbFactoryOn, locale, msg])
 
   const handleChipSend = useCallback(async (chipText: string) => {
     if (submittingRef.current) return
@@ -382,7 +376,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       const mo = resolved ? parseModelValue(resolved) : null
       const ok = await onSubmit(trimmed, {
         modelOverride: mo,
-        permissionMode,
         attachments: atts,
         knowledgeBases: kbFactoryOn
           ? kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested)
@@ -403,7 +396,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         setSubmitting(false)
       })
     }
-  }, [modelVal, onSubmit, options, permissionMode, projectPath, pendingAttachments, kbIds, kbOptions, kbFactoryOn, locale, msg])
+  }, [modelVal, onSubmit, options, projectPath, pendingAttachments, kbIds, kbOptions, kbFactoryOn, locale, msg])
 
   // Send disabled: empty text + no attachments, submitting, or no model options.
   const sendDisabled = (!hasText && pendingAttachments.length === 0) || submitting || options.length === 0
@@ -423,7 +416,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             </div>
             <div className="ft-composer-left-rail-bottom">
               <div className="ft-composer-left-rail-controls">
-                <PermissionControls value={permissionMode} locale={locale} onChange={(cfg) => { setPermissionMode(cfg); setLastPermissionMode(cfg) }} />
                 <ProjectSelect value={projectPath} locale={locale} onChange={setProjectPath} />
               </div>
             </div>

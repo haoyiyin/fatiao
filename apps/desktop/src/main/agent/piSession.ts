@@ -20,7 +20,6 @@ import { emitContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntrie
 import type { AgentEvent } from './types'
 import { classifyAgentError } from './agentErrors'
 import { runWithAskUserContext } from './askUserUi'
-import type { PermissionConfig } from '@fatiao/shared'
 import {
   HARNESS_TOOL_NAMES,
   MEMORY_TOOL_NAMES,
@@ -92,7 +91,6 @@ export async function runPiGoal(
     onEvent: (e: AgentEvent) => void
     dataRoot?: string
     modelOverride?: { providerId: string; modelId: string }
-    permissionMode?: PermissionConfig | 'default' | 'full'
     editLastUser?: boolean
     kbs?: Array<{ id: string; name: string }>
   },
@@ -109,7 +107,7 @@ export async function runPiGoal(
 
   const llm = resolveLlmConfig({ dataRoot: opts.dataRoot, override: opts.modelOverride })
   const dataRoot = resolveDataRoot(opts.dataRoot)
-  // Run-start wiring: toolCapability/riskForTool read the module-level dataRoot.
+  // Run-start wiring: toolCapability reads the module-level dataRoot.
   // Set before any tool def is built or invoked, so family risk/gates are correct.
   setBridgeDataRoot(dataRoot)
   const bridgedToolNames = listBridgedToolNames()
@@ -345,16 +343,7 @@ export async function runPiGoal(
   // P5.1: mode-aware read/write/edit. In-process runs are always
   // danger-full-access (P4.3).
   const fileTools = wrapFileToolDefinitions({
-    // ponytail: sandbox mode is token-constant; PermissionConfig no longer
-    // carries it, so pin danger-full-access here (in-proc = full access).
-    // VERIFIED INVARIANT (2026-08-27): PermissionConfig only carries
-    // approval:'ask'|'never' (packages/shared/src/permissionSchemas.ts); it has
-    // NO sandbox/read-only field, so no read-only PermissionConfig can ever be
-    // routed here. inproc-vs-sandboxed-worker routing lives in agentIpc.ts
-    // resolveRunPath() and is driven purely by the global agentSandbox setting
-    // + OS elevation (queryProcessElevation), never by the per-request
-    // permissionMode. The sandboxed worker path likewise hardcodes
-    // danger-full-access (spawnSandboxedWorker.ts FATIAO_TOKEN_MODE).
+    // In-process runs use full access; sandbox restrictions are enforced by worker token.
     sandboxMode: 'danger-full-access',
     cwd: sessionCwd,
   })

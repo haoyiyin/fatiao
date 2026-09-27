@@ -6,7 +6,6 @@
 export type RunAgentGoalOpts = {
   sessionId: string
   goal: string
-  permissionMode?: 'default' | 'full'
   modelOverride?: { providerId: string; modelId: string }
 }
 

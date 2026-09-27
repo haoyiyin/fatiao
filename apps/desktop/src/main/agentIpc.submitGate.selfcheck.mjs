@@ -19,7 +19,7 @@ assert(src.includes('submitChains.set(sessionId, chain)'), 'submitGoal registers
 
 // onRunBegun passed to executeGoal
 assert(src.includes('onRunBegun?: () => void'), 'executeGoal has onRunBegun param')
-assert(src.includes('executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds, attachments, release)'), 'submitGoal passes release as onRunBegun')
+assert(src.includes('executeGoal(sessionId, goalStr, steps, modelOverride, editLastUser, knowledgeBaseIds, attachments, release)'), 'submitGoal passes release as onRunBegun')
 
 // executeGoal invokes only after successful beginRun and not on E_SESSION_RUNNING
 // check: beginRun null return is before onRunBegun call

@@ -27,7 +27,6 @@ import { syncFamilyRegistrations } from './tools/familyTools'
 import { seedBundledPlugins } from './seedPlugins'
 import { runPiGoal } from './agent/piSession'
 import { runSandboxedWorker } from './agent/sandbox/workerHost'
-import { beginApprovalRunContext, endApprovalRunContext } from './agent/approvalQueue'
 import { beginAskUserRunContext, endAskUserRunContext } from './agent/askUserUi'
 import type { AgentEvent } from './agent/types'
 
@@ -134,7 +133,6 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
     // withAgentSessionId — without it artifact.* see no active session.
     result = await withAgentSessionId(sessionId, async () => {
       setCurrentAgentRunId(runId)
-      beginApprovalRunContext(sessionId, runId, onEvent, { approval: 'never' })
       beginAskUserRunContext(sessionId, runId, onEvent)
       // todo/subagent run contexts are pack-owned: backend.js agent-seat tools
       // receive run context in main or worker seat.
@@ -143,7 +141,6 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
         runId,
         signal: ac.signal,
         onEvent,
-        permissionMode: { approval: 'never' } as const,
         modelOverride: override,
       }
       try {
@@ -152,7 +149,6 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
           : await runPiGoal(goal, runOpts)
       } finally {
         // Subagent drain is pack-owned (agent_settled in the pack extension).
-        endApprovalRunContext(runId)
         endAskUserRunContext(sessionId)
       }
     })

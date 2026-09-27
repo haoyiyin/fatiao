@@ -236,10 +236,6 @@ export function spawnSandboxedWorker(opts: {
   runId: string
   args?: string[]
   cwd?: string
-  /** darwin only: egress proxy port — pins the Seatbelt network clause to it. */
-  proxyPort?: number
-  /** darwin only: sandboxNetwork=open — allow outbound to any host. */
-  allowOutbound?: boolean
 }): SpawnSandboxedWorkerResult {
   const { workerPath, envExtra, runId, args = [], cwd = process.cwd() } = opts
 
@@ -291,8 +287,6 @@ export function spawnSandboxedWorker(opts: {
       env: childEnv,
       cwd,
       writableRoots,
-      proxyPort: opts.proxyPort,
-      allowOutbound: opts.allowOutbound,
     })
     if (!sb.ok) {
       // FAIL OPEN: this is an opt-in feature and a missing/changed

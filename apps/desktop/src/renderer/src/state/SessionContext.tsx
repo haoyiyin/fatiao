@@ -1,6 +1,6 @@
 import { createContext, useContext, useReducer, useEffect, useRef, type Dispatch, type ReactNode } from 'react'
 import type { SessionAction, SessionsStore, Session, Message, Artifact, ModelOverride, ContextUsage as SessionContextUsage } from '../types/session'
-import { loadSessions, saveSessions, loadSettings, migratePermissionMode } from './storage'
+import { loadSessions, saveSessions, loadSettings } from './storage'
 import { isBackgroundSessionId } from './sessionCap'
 import { projectSessionView } from '@fatiao/shared'
 import { attachArtifactsHeuristic } from './sessionHistory'
@@ -105,7 +105,6 @@ const makeSession = (id?: string, modelOverride?: ModelOverride | null): Session
   createdAt: Date.now(),
   updatedAt: Date.now(),
   modelOverride: modelOverride ?? null,
-  permissionMode: { approval: 'ask' },
   mounts: {},
   draftAttachments: [],
   draftText: '',
@@ -128,9 +127,7 @@ function createInitialState(): SessionsStore {
     // last open. The list keeps the history; only the selection is cleared.
     activeSessionId: null,
     sessions: loaded.sessions.map((s) => {
-      let out = s.permissionMode == null ? s : { ...s, permissionMode: migratePermissionMode(s.permissionMode) }
-      out = drainPendingToExistingAssistants(out)
-      return out
+      return drainPendingToExistingAssistants(s)
     }),
   }
 }
@@ -761,13 +758,6 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
         ...state,
         sessions: state.sessions.map((s) =>
           s.id === action.sessionId ? { ...s, contextUsage: action.contextUsage } : s
-        )
-      }
-    case 'session/setPermissionMode':
-      return {
-        ...state,
-        sessions: state.sessions.map((s) =>
-          s.id === action.sessionId ? { ...s, permissionMode: action.permissionMode } : s
         )
       }
     case 'session/setProjectPath':

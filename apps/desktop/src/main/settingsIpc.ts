@@ -23,7 +23,6 @@ interface SettingsValue {
   agentSandbox: boolean
   agentMemory: boolean
   agentSelfImprove: boolean
-  sandboxNetwork: 'locked' | 'open'
   sandboxHardening: boolean
   platform: NodeJS.Platform
   sandboxAvailable: boolean
@@ -37,7 +36,6 @@ function buildSettingsValue(): SettingsValue {
     agentSandbox: s.agentSandbox,
     agentMemory: capabilityEnabled(getDataRoot() ?? undefined, 'memory'),
     agentSelfImprove: s.agentSelfImprove,
-    sandboxNetwork: s.sandboxNetwork,
     sandboxHardening: s.sandboxHardening,
     platform: process.platform,
     sandboxAvailable: sandboxSupported(),
@@ -49,7 +47,6 @@ function buildSettingsValue(): SettingsValue {
 const SetSettingsSchema = z.object({
   agentSandbox: z.boolean().optional(),
   agentSelfImprove: z.boolean().optional(),
-  sandboxNetwork: z.enum(['locked', 'open']).optional(),
   sandboxHardening: z.boolean().optional(),
 })
 
@@ -78,11 +75,10 @@ export function registerSettingsIpc(getMainWindow?: () => BrowserWindow | null):
       // Only write if there's actually a field to set
       if (Object.keys(parsed.data).length > 0) {
         const prev = getMainSettings()
-        setMainSettings(parsed.data as { agentSandbox?: boolean; agentSelfImprove?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean })
+        setMainSettings(parsed.data)
         const next = parsed.data
         const poolAffectingChanged =
           (next.agentSandbox !== undefined && next.agentSandbox !== prev.agentSandbox) ||
-          (next.sandboxNetwork !== undefined && next.sandboxNetwork !== prev.sandboxNetwork) ||
           (next.sandboxHardening !== undefined && next.sandboxHardening !== prev.sandboxHardening) ||
           (next.agentSelfImprove !== undefined && next.agentSelfImprove !== prev.agentSelfImprove)
         if (poolAffectingChanged) {

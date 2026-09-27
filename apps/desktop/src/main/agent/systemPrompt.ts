@@ -4,13 +4,13 @@
  * Product: task chat → tools do work → ask_user when unclear → artifacts for deliverables.
  *
  * 2026-09 (discuss/tool-stitching-in-prompt): the registry-generated kernel
- * prompt — the “可调工具” tool list, the Stage ladder, the disabled-family
- * attribution lines and the sandbox-permission-model section — is RETIRED.
+ * prompt — the “可调工具” tool list, the Stage ladder and disabled-family
+ * attribution lines — is RETIRED.
  * Rationale:
  * - Tool discovery is owned by the API `tools` array (JSON Schema name +
  *   description per tool); disabled plugins' tools are unregistered
  *   (fail-closed bridge gates), so the model cannot see them at all.
- * - All tools are approval-free; Stage-2/3 were always-empty hooks.
+ * - All tools pass bridge policy; unknown tools are denied.
  * - Sandbox enforcement is 100% code-side (restricted-token worker + fsJail
  *   + token self-test); the prompt described modes that no code path ever
  *   routes to (every path hardcodes danger-full-access).

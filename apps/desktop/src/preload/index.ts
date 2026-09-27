@@ -101,7 +101,7 @@ const api = {
     ipcRenderer.invoke('tools:invoke', { name: 'system.notify', args: args ?? {} }),
 
   // ── Agent ──
-  agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: 'default' | 'full'; editLastUser?: boolean; knowledgeBaseIds?: string[]; attachments?: { name: string; relPath: string; size?: number }[] }): Promise<unknown> =>
+  agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; editLastUser?: boolean; knowledgeBaseIds?: string[]; attachments?: { name: string; relPath: string; size?: number }[] }): Promise<unknown> =>
     ipcRenderer.invoke('agent:run', params),
   agentSteer: (params: { sessionId: string; text: string; attachments?: { name: string; relPath: string; size?: number }[] }): Promise<{ ok: boolean; reason?: string }> =>
     ipcRenderer.invoke('agent:steer', params) as Promise<{ ok: boolean; reason?: string }>,
@@ -121,13 +121,6 @@ const api = {
     ipcRenderer.invoke('agent:answer', params),
   agentWarmup: (params: { sessionId: string; modelOverride?: { providerId: string; modelId: string }; knowledgeBaseIds?: string[] }): Promise<unknown> =>
     ipcRenderer.invoke('agent:warmup', params),
-  agentApprove: (params: {
-    requestId?: string
-    approved: boolean
-    sessionId?: string
-    runId?: string
-    all?: boolean
-  }): Promise<unknown> => ipcRenderer.invoke('agent:approve', params),
   onAgentLog: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)
     ipcRenderer.on('agent:log', handler)
@@ -168,7 +161,7 @@ const api = {
 
   // ── Settings ──
   settingsGet: (): Promise<unknown> => ipcRenderer.invoke('settings:get'),
-  settingsSet: (patch: { agentSandbox?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean }): Promise<unknown> =>
+  settingsSet: (patch: { agentSandbox?: boolean; sandboxHardening?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('settings:set', patch),
   // Deep-link the macOS Microphone privacy pane (deny recovery only; the
   // capability gate in main decides whether media may ever be prompted).

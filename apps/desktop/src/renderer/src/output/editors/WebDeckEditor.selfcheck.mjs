@@ -15,7 +15,7 @@ assert(!/zoom:\s*THUMB_SCALE/.test(src), 'thumb does not use CSS zoom on the ifr
 assert(/transform:scale\(/.test(src), 'thumb scales via inner transform')
 assert(/width=\{thumbW\}/.test(src) && /height=\{thumbH\}/.test(src), 'thumb iframe is thumbW x thumbH')
 assert(/allow-scripts/.test(src), 'live sandbox includes allow-scripts')
-// Opaque origin on purpose: window.parent.api exposes agentRun(permissionMode:'full').
+// Opaque origin on purpose: window.parent.api exposes agentRun.
 assert(!/allow-same-origin/.test((/const LIVE_SANDBOX = '([^']*)'/.exec(src) || [, ''])[1]), 'live sandbox must NOT include allow-same-origin')
 assert(/isLiveDeckHtml/.test(src), 'live vs static detector present')
 assert(/function isLiveDeckHtml/.test(src) && /stripScripts\(doc\)/.test(src), 'stripScripts still used on static path')

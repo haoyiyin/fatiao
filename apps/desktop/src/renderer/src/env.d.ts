@@ -90,7 +90,7 @@ automationPing: () => Promise<unknown>
     toolsList: () => Promise<unknown>
     toolsInvoke: (name: string, args?: unknown) => Promise<unknown>
     // Agent
-    agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: import('./types/session').SessionPermissionMode; editLastUser?: boolean; mounts?: Record<string, unknown>; attachments?: { name: string; relPath: string; size?: number }[] }) => Promise<unknown>
+    agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; editLastUser?: boolean; mounts?: Record<string, unknown>; attachments?: { name: string; relPath: string; size?: number }[] }) => Promise<unknown>
     agentSteer: (params: { sessionId: string; text: string; attachments?: { name: string; relPath: string; size?: number }[] }) => Promise<{ ok: boolean; reason?: string }>
     agentQueuePromote: (params: { sessionId: string; text: string }) => Promise<unknown>
     agentQueueClear: (params: { sessionId: string }) => Promise<unknown>
@@ -99,13 +99,6 @@ automationPing: () => Promise<unknown>
     agentCancel: (params: { sessionId: string }) => Promise<unknown>
     agentSubscribe: (params: { sessionId: string }) => Promise<unknown>
     agentAnswer: (params: { requestId: string; value?: string | boolean | null }) => Promise<unknown>
-    agentApprove: (params: {
-      requestId?: string
-      approved: boolean
-      sessionId?: string
-      runId?: string
-      all?: boolean
-    }) => Promise<unknown>
     onAgentLog: (cb: (payload: unknown) => void) => (() => void)
     onMessageAnnotation: (cb: (payload: unknown) => void) => (() => void)
     messageAnnotationAck: (payload: { id: string; applied: boolean; reason?: string }) => Promise<unknown>
@@ -121,7 +114,7 @@ automationPing: () => Promise<unknown>
     onKbProgress: (cb: (payload: unknown) => void) => (() => void)
     // Settings
     settingsGet: () => Promise<unknown>
-    settingsSet: (patch: { agentSandbox?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean }) => Promise<unknown>
+    settingsSet: (patch: { agentSandbox?: boolean; sandboxHardening?: boolean }) => Promise<unknown>
     themeSet: (mode: 'light' | 'dark' | 'system') => void
     traySetLocale: (locale: string) => Promise<{ ok: boolean; message?: string }>
     // Window

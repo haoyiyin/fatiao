@@ -39,10 +39,6 @@ export type HostToWorker =
       agentMemory: boolean
       agentSelfImprove: boolean
       piSessionDir: string
-      /** Egress proxy port on localhost (0 or absent = no proxy). */
-      proxyPort?: number
-      /** Allowed HTTPS hosts for the sandbox network lock. */
-      networkAllowlist?: string[]
       /** Workspace-write roots for the fs jail: [sessionCwd, piSessionDir, privateTmp]. */
       roots?: string[]
       /** Enable fs write-path jail (default true). */

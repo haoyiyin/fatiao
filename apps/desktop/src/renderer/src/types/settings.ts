@@ -1,6 +1,5 @@
 import type { AppLocale } from '../i18n/i18n'
 import { detectLocale } from '../i18n/i18n'
-import type { SessionPermissionMode } from './session'
 
 export type ThemeMode = 'light' | 'dark' | 'system'
 
@@ -18,8 +17,6 @@ export interface AppSettings {
   agentSelfImprove?: boolean
   /** Last model used in chat (per-task override memory for NewTask default). */
   lastChatModel?: LastChatModel | null
-  /** Last permission mode selected; used as default for new sessions. */
-  lastPermissionMode?: SessionPermissionMode | null
 }
 
 export const defaultSettings: AppSettings = {
@@ -30,5 +27,4 @@ export const defaultSettings: AppSettings = {
   agentMemory: true,
   agentSelfImprove: true,
   lastChatModel: null,
-  lastPermissionMode: null,
 }

@@ -166,10 +166,7 @@ section('Seatbelt profile builder')
   const { buildDarwinProfile } = await import(
     pathToFileURL(join(DESKTOP, 'src/main/agent/sandbox/darwinProfile.ts')).href
   )
-  const p = buildDarwinProfile({
-    writableRoots: ['/tmp/session'],
-    proxyPort: 12345,
-  })
+  const p = buildDarwinProfile({ writableRoots: ['/tmp/session'] })
   check(p.includes('(version 1)'), 'profile declares (version 1)')
   check(
     /^\(deny default\b/m.test(p),
@@ -184,21 +181,11 @@ section('Seatbelt profile builder')
     !/file-write\*[^)]*\(subpath "\/"\)/.test(p),
     'the profile never write-allows / (would be an unrestricted-write no-op)',
   )
-  check(
-    p.includes('network-outbound') && p.includes('12345'),
-    'outbound is limited to the loopback proxy port when a proxy is configured',
-  )
-  check(!/network-outbound\s*\(?allow/.test(p) || !p.includes('(allow network-outbound)'), 'proxy mode does not fall back to broad outbound')
-  check(
-    buildDarwinProfile({ writableRoots: ['/tmp/x'], allowOutbound: true }).includes(
-      '(allow network-outbound)',
-    ),
-    'allowOutbound=true is the explicit opt-in broad-egress path (sandboxNetwork=open)',
-  )
+  check(p.includes('(allow network-outbound)'), 'outbound networking is always allowed')
 
   let threw = false
   try {
-    buildDarwinProfile({ writableRoots: ['/'], proxyPort: 1 })
+    buildDarwinProfile({ writableRoots: ['/'] })
   } catch {
     threw = true
   }
@@ -208,7 +195,6 @@ section('Seatbelt profile builder')
   // because Seatbelt matches resolved paths (measured: a /tmp allow matched nothing).
   const resolved = buildDarwinProfile({
     writableRoots: ['/tmp/session'],
-    proxyPort: 1,
     resolvePath: (x) => x.replace(/^\/tmp\//, '/private/tmp/'),
   })
   check(

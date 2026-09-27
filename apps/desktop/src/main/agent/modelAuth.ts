@@ -133,20 +133,10 @@ export function syncCustomModelsToModelsJson(dataRootOverride?: string): void {
 }
 
 /** Register all custom model providers with the runtime. Idempotent-ish — re-registration overwrites. */
-/**
- * Register custom_* and plugin_* providers with the runtime.
- *
- * `skipDnsCheck` exists for the SANDBOXED WORKER: its network lock (Seatbelt on
- * macOS) permits only the egress proxy port, so `dns.lookup` can never succeed
- * there — the gate would silently drop every plugin provider whose baseUrl is a
- * public host (loopback packs like freeai/deepseek-web are IP literals and pass).
- * Main has already validated the same provider.json rows (and built the worker's
- * egress allowlist from them), so the worker re-checks nothing.
- */
+/** Register custom_* and plugin_* providers with the runtime. */
 export async function ensureCustomProvidersRegistered(
   runtime?: ModelRuntime,
   dataRootOverride?: string,
-  opts?: { skipDnsCheck?: boolean },
 ): Promise<void> {
   const rt = runtime ?? (await getModelAuthRuntime())
 
@@ -214,7 +204,7 @@ export async function ensureCustomProvidersRegistered(
     if (!urlR.ok) continue
     const urlCheck = assertPluginProviderUrl(urlR.baseUrl)
     if (!urlCheck.ok) continue
-    const dns = opts?.skipDnsCheck ? ({ ok: true } as const) : await assertResolvedIp(urlCheck.url.hostname)
+    const dns = await assertResolvedIp(urlCheck.url.hostname)
     if (!dns.ok) continue
     const hdrs = interpolateProviderHeaders(provider.headers, config)
     if (!hdrs.ok) continue
@@ -297,9 +287,8 @@ export async function ensureCustomProvidersRegistered(
 export async function syncPluginProviders(
   dataRoot: string,
   runtime?: ModelRuntime,
-  opts?: { skipDnsCheck?: boolean },
 ): Promise<void> {
-  await ensureCustomProvidersRegistered(runtime, dataRoot, opts)
+  await ensureCustomProvidersRegistered(runtime, dataRoot)
 }
 
 /** Unregister a custom provider. */

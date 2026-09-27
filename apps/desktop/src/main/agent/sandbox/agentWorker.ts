@@ -34,7 +34,6 @@ import {
   HARNESS_TOOL_NAMES,
   MEMORY_TOOL_NAMES,
 } from '../piToolNames'
-import { installNetworkLock } from './networkLock'
 import { installFsJail } from './fsJail'
 import { verifyTokenHardening } from './winToken'
 import { loadPackPiExtensions, listLoadedPackPiModules, resolvePiFactories } from '../../pluginHost/packPiExtensions'
@@ -327,15 +326,6 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   activeRunId = runId
   workerResetTurn(sessionId, runId)
 
-  // ── Network lock: install BEFORE any pi session / model init ──────────
-  if (start.networkAllowlist && start.networkAllowlist.length > 0 && start.proxyPort && start.proxyPort > 0) {
-    installNetworkLock({
-      allowlist: start.networkAllowlist,
-      proxyPort: start.proxyPort,
-    })
-    log('[networkLock] installed for:', start.networkAllowlist.join(', '))
-  }
-
   const llm = resolveLlmConfig()
   const dataRoot = resolveDataRoot()
 
@@ -421,9 +411,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // Register custom model providers so custom_* ids + FATIAO_LLM_* env override work in sandbox
   setSettingsDataRoot(dataRoot)
   try {
-    // skipDnsCheck: the sandbox cannot resolve DNS (only the egress proxy port is
-    // reachable), so the plugin-provider DNS gate would drop every public-host pack.
-    await ensureCustomProvidersRegistered(modelRuntime, dataRoot, { skipDnsCheck: true })
+    // Validate plugin-provider host resolution in the worker too.
+    await ensureCustomProvidersRegistered(modelRuntime, dataRoot)
   } catch {
     // settings not initialized; custom models unavailable in sandbox
   }
@@ -1044,9 +1033,9 @@ function main(): void {
   // overhead. The 'start' handler awaits the shared promise, so by the time
   // runGoal reaches it the module is usually already cached. Awaiting here
   // instead would delay 'ready' and remove the overlap, so eager + early-ready
-  // is the faster choice for first-start latency. (FS jail / network lock stay
-  // per-start in runGoal — they depend on the 'start' message's roots/allowlist
-  // — so they are intentionally NOT moved to boot.)
+  // is the faster choice for first-start latency. (FS jail roots stay per-start
+  // because they depend on the 'start' message, so they are intentionally NOT
+  // moved to boot.)
   startPiImport()
 
   // PORT B: install the worker→host frame sender + reply router for pack

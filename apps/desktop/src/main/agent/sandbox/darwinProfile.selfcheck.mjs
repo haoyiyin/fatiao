@@ -90,21 +90,11 @@ function writeSubpaths(profile) {
   check(threw, 'a bare "/" writable root is rejected')
 }
 
-// (d) the network clause pins a port; with no proxy port, network stays denied
+// (d) outbound networking is always allowed; other Seatbelt restrictions remain
 {
-  const p = buildDarwinProfile({ writableRoots: ['/tmp/foo'], proxyPort: 19090 })
-  check(
-    p.includes('(allow network-outbound (remote ip "localhost:19090"))'),
-    'network clause pins the egress-proxy port',
-  )
-  check(!/(?:^|\n)\(allow network-outbound\)/.test(p), 'no blanket network-outbound when a port is set')
-
-  const noProxy = buildDarwinProfile({ writableRoots: ['/tmp/foo'] })
-  check(!noProxy.includes('network-outbound'), 'no proxy port => no outbound grant')
-
-  const openNet = buildDarwinProfile({ writableRoots: ['/tmp/foo'], allowOutbound: true })
-  check(openNet.includes('(allow network-outbound)'), 'allowOutbound emits the broad grant')
-  check(!openNet.includes('(allow default)'), 'allowOutbound still never emits (allow default)')
+  const p = buildDarwinProfile({ writableRoots: ['/tmp/foo'] })
+  check(p.includes('(allow network-outbound)'), 'broad outbound grant is always emitted')
+  check(!p.includes('(allow default)'), 'builder never emits (allow default)')
 }
 
 // ── 2. fsJail case sensitivity (task 5) ───────────────────────────────────────

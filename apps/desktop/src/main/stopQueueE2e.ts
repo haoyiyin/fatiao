@@ -28,7 +28,6 @@ import { registerArtifactImportTools } from './tools/artifactImportTools'
 import { syncFamilyRegistrations } from './tools/familyTools'
 import { seedBundledPlugins } from './seedPlugins'
 import { runSandboxedWorker, sandboxFollowUp, dispose, setSandboxEventSink } from './agent/sandbox/workerHost'
-import { beginApprovalRunContext, endApprovalRunContext } from './agent/approvalQueue'
 import { beginAskUserRunContext, endAskUserRunContext } from './agent/askUserUi'
 import type { AgentEvent } from './agent/types'
 
@@ -176,7 +175,6 @@ async function main(): Promise<number> {
 
   const runPromise = withAgentSessionId(sessionId, async () => {
     setCurrentAgentRunId(runId)
-    beginApprovalRunContext(sessionId, runId, onEvent, { approval: 'never' })
     beginAskUserRunContext(sessionId, runId, onEvent)
     try {
       return await runSandboxedWorker(SLOW_GOAL, {
@@ -184,12 +182,10 @@ async function main(): Promise<number> {
         runId,
         signal: ac.signal,
         onEvent,
-        permissionMode: { approval: 'never' },
         modelOverride: override,
       })
     } finally {
       // Subagent drain is pack-owned (agent_settled in the pack extension).
-      endApprovalRunContext(runId)
       endAskUserRunContext(sessionId)
     }
   })
@@ -237,7 +233,6 @@ async function main(): Promise<number> {
   userMessages.length = 0
   const result2 = await withAgentSessionId(sessionId, async () => {
     setCurrentAgentRunId(`${sessionId}-2`)
-    beginApprovalRunContext(sessionId, `${sessionId}-2`, onEvent, { approval: 'never' })
     beginAskUserRunContext(sessionId, `${sessionId}-2`, onEvent)
     try {
       return await runSandboxedWorker('用 bash 执行 echo second-run 然后一句话汇报。', {
@@ -245,12 +240,10 @@ async function main(): Promise<number> {
         runId: `${sessionId}-2`,
         signal: ac2.signal,
         onEvent,
-        permissionMode: { approval: 'never' },
         modelOverride: override,
       })
     } finally {
       // Subagent drain is pack-owned (agent_settled in the pack extension).
-      endApprovalRunContext(`${sessionId}-2`)
       endAskUserRunContext(sessionId)
     }
   })

@@ -5,8 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { invokeTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames } from '../piTools'
 import { checkCircuit, recordResult, argsKeyOf } from '../toolCircuitBreaker'
-import { evaluateTool, riskForTool, resolveSessionCaptureFile, isPluginInstanceTool } from '../bridgePolicy'
-import { requestApproval, getRunApproval } from '../approvalQueue'
+import { evaluateTool, resolveSessionCaptureFile, isPluginInstanceTool } from '../bridgePolicy'
 import { FatiaoErrorMessageZh } from '@fatiao/shared'
 import { appendDiag } from '../agentDiag'
 import type { AgentEvent } from '../types'
@@ -178,7 +177,7 @@ export function applyLowIntegrityLabel(dr: string, dir: string): Promise<boolean
 /**
  * Host side of one bridged desktop tool_call. Shared by the sandboxed
  * worker JSONL loop (workerHost) so the policy — allowlist, ask_user_question HITL,
- * approval gate, circuit breaker, invocation, vision.capture rewrite,
+ * bridge gate, circuit breaker, invocation, vision.capture rewrite,
  * tool_start/tool_end synthesis — exists exactly once.
  */
 export function handleHostToolCall(opts: {
@@ -303,43 +302,14 @@ export function handleHostToolCall(opts: {
         safeReply({ ok: false, message: abortMsg })
         return
       }
-      // Phase 2: mode-aware gate — denyList already excluded from allowlist.
-      const gate = evaluateTool(registryName, getRunApproval(runId) ?? 'ask')
+      // Unknown bridged tools fail closed.
+      const gate = evaluateTool(registryName)
       if (gate === 'deny') {
         if (opts.settled()) return
         const denyMsg = FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO
-        onEvent({
-          sessionId,
-          runId,
-          kind: 'tool_end',
-          ts: Date.now(),
-          call: { name: registryName, ...idField, ...catField },
-          ok: false,
-          message: denyMsg,
-        })
+        onEvent({ sessionId, runId, kind: 'tool_end', ts: Date.now(), call: { name: registryName, ...idField, ...catField }, ok: false, message: denyMsg })
         safeReply({ ok: false, message: denyMsg })
         return
-      }
-      if (gate === 'ask') {
-        const decision = await requestApproval(runId, {
-          toolName: registryName,
-          args,
-          risk: riskForTool(registryName),
-        })
-        if (decision !== 'approved') {
-          if (opts.settled()) return
-          onEvent({
-            sessionId,
-            runId,
-            kind: 'tool_end',
-            ts: Date.now(),
-            call: { name: registryName, ...idField, ...catField },
-            ok: false,
-            message: `tool approval rejected: ${registryName}`,
-          })
-          safeReply({ ok: false, message: `tool approval rejected: ${registryName}` })
-          return
-        }
       }
 
       // vision.capture writes under dataRoot; rewrite relative file to the

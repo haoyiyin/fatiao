@@ -111,12 +111,9 @@ try {
   check('capabilityEnabled retrieval true', capabilityEnabled(dataRoot, 'retrieval') === true)
   check('capabilityEnabled sessionContext true', capabilityEnabled(dataRoot, 'sessionContext') === true)
   check('capabilityEnabled artifacts true', capabilityEnabled(dataRoot, 'artifacts') === true)
-  check('capabilityEnabled approval false (none declared)', capabilityEnabled(dataRoot, 'approval') === false)
   check('capabilityEnabled memory false (none declared)', capabilityEnabled(dataRoot, 'memory') === false)
 
   // ── object-typed caps: presence-check ──
-  writePack(dataRoot, 'approvalpack', { capabilities: { approval: { stage: 1 } } })
-  check('capabilityEnabled approval true after approval present', capabilityEnabled(dataRoot, 'approval') === true)
   writePack(dataRoot, 'mempack', { capabilities: { memory: { write: true } } })
   check('capabilityEnabled memory true after memory present', capabilityEnabled(dataRoot, 'memory') === true)
 
@@ -225,11 +222,10 @@ try {
   // `capabilityEnabled(…,'<key>')` literals, the familyTools CAP_TO_OWNER family
   // gates (windowsOps/file/clipboard/systemNotify/browser/web — surface through
   // bridgePolicy.toolCapability → capabilityEnabled), and the `capabilities.<key>`
-  // reads (approval/composer/desktopBridge/…). Each is safeParsed against the
+  // reads (composer/desktopBridge/…). Each is safeParsed against the
   // strict PluginCapabilitiesSchema; unknown keys still throw. Direction used:
-  // consumed ⊆ schema (redundant host-history keys kept).
+  // consumed ⊆ schema.
   const CONSUMED_CAPABILITY_KEYS = {
-    approval: { stage: 1 },
     askUser: true,
     browser: true,
     clipboard: true,

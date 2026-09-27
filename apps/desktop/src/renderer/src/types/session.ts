@@ -1,10 +1,4 @@
-import type { PermissionConfig, MessageAnnotation } from '@fatiao/shared'
-
-/** Legacy string mode, kept for the rollback window; superseded by PermissionConfig. */
-export type LegacyPermissionMode = 'default' | 'full'
-
-/** Effective session permission: canonical object going forward, legacy string during rollback. */
-export type SessionPermissionMode = PermissionConfig | LegacyPermissionMode
+import type { MessageAnnotation } from '@fatiao/shared'
 
 export type ModelOverride = { providerId: string; modelId: string }
 
@@ -153,7 +147,6 @@ export interface Session {
   createdDate?: string | null
   folderName?: string | null
   modelOverride?: ModelOverride | null
-  permissionMode?: SessionPermissionMode
   /** Live context-window gauge (composer ring). Ephemeral — never persisted;
    *  refilled by `context_usage` agent events or by the transcript backfill. */
   contextUsage?: ContextUsage | null
@@ -261,7 +254,6 @@ export type SessionAction =
   | { type: 'session/setDir'; sessionId: string; sessionDir: string; createdDate: string; folderName: string }
   | { type: 'session/setModelOverride'; sessionId: string; modelOverride: ModelOverride | null }
   | { type: 'session/setContextUsage'; sessionId: string; contextUsage: ContextUsage | null }
-  | { type: 'session/setPermissionMode'; sessionId: string; permissionMode: SessionPermissionMode }
   | { type: 'session/setProjectPath'; sessionId: string; projectPath: string | null }
   | { type: 'session/setMounts'; sessionId: string; mounts: Record<string, unknown> }
   | { type: 'session/setDraftAttachments'; sessionId: string; draftAttachments: Attachment[]; draftText?: string }

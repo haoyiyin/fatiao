@@ -2,8 +2,7 @@ import { invokeTool } from '../tools/registry'
 import type { ToolCall, AgentStepResult, AgentResult } from './types'
 import type { Planner } from './planner'
 import { MockPlanner } from './planner'
-import { isDeniedTool, evaluateTool, riskForTool } from './bridgePolicy'
-import { requestApproval, getRunApproval } from './approvalQueue'
+import { isDeniedTool, evaluateTool } from './bridgePolicy'
 import { FatiaoErrorMessageZh } from '@fatiao/shared'
 
 export interface RunOpts {
@@ -29,50 +28,13 @@ export async function run(goal: string, opts?: RunOpts): Promise<AgentResult> {
       throw new Error(`Denied tool: ${call.name}`)
     }
 
-    // P0.2: bridge gate — deny only; approval path kept for back-compat, no tool currently gated.
-    // Approval-aware: 'ask' parks gated tools; 'never' lets them through.
-    const gate = evaluateTool(
-      call.name,
-      opts?.runId ? getRunApproval(opts.runId) ?? 'ask' : 'ask',
-    )
+    // Bridge gate: unknown tools fail closed.
+    const gate = evaluateTool(call.name)
     if (gate === 'deny') {
-      const step: AgentStepResult = {
-        call,
-        ok: false,
-        message: FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO,
-      }
+      const step: AgentStepResult = { call, ok: false, message: FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO }
       results.push(step)
       opts?.onLog?.(step)
-      return {
-        ok: false,
-        goal,
-        steps: results,
-        message: FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO,
-      }
-    }
-    if (gate === 'ask') {
-      const decision = opts?.runId
-        ? await requestApproval(opts.runId, {
-            toolName: call.name,
-            args: call.args ?? {},
-            risk: riskForTool(call.name),
-          })
-        : ('rejected' as const)
-      if (decision !== 'approved') {
-        const step: AgentStepResult = {
-          call,
-          ok: false,
-          message: `Tool '${call.name}' approval rejected`,
-        }
-        results.push(step)
-        opts?.onLog?.(step)
-        return {
-          ok: false,
-          goal,
-          steps: results,
-          message: `Tool '${call.name}' approval rejected`,
-        }
-      }
+      return { ok: false, goal, steps: results, message: FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO }
     }
 
     const obs = await invokeTool(

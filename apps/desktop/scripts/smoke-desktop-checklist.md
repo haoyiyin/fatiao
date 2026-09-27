@@ -76,9 +76,6 @@ The items below are the ones no selfcheck can prove.
 ### Permissions (TCC) — least predictable area for an unsigned bundle
 - [ ] Microphone: first `voice-input` capture shows the prompt once; denying it is
       recoverable from the permission panel's deep link to System Settings.
-- [ ] Notifications: an approval while the window is hidden reaches the user. If the
-      notification silently drops (expected for an unstable code identity), the Dock
-      bounce/badge must still fire.
 - [ ] Screen Recording + Accessibility for `computer-use`: the driver must run through
       `CuaDriver.app` so the grant attributes to `com.trycua.driver` and survives updates.
       Screen Recording additionally needs a process relaunch after granting.

@@ -3,12 +3,8 @@
  * agentIpc schema selfcheck — run:
  *   node apps/desktop/src/main/agentIpc.schema.selfcheck.mjs
  *
- * Exercises the REAL RunSchema + normalizePermissionConfig from agentIpc.ts
- * and requestApproval from approvalQueue.ts via Node typeless ESM. agentIpc.ts
- * value-imports electron + heavy main-process modules (modelAuth/askUserUi);
- * those are stubbed here because only the module *top-level*
- * (RunSchema + normalizePermissionConfig) is under test. The heavy exports are
- * only referenced inside registerAgentIpc/executeGoal, which never run here.
+ * Exercises REAL RunSchema and resolveRunPath from agentIpc.ts.
+ * Heavy main-process imports are stubbed because registration is not under test.
  */
 import { registerHooks } from 'node:module'
 
@@ -20,6 +16,7 @@ const STUBS = {
 export const providerHasPiAuth = () => Promise.resolve(false);
 export const resolveAutoModelOverride = () => undefined;
 export const listRunnableChatOptions = () => Promise.resolve([]);`,
+  './settings/store': 'export const getMainSettings = () => ({}); export const setMainSettings = () => {};',
   './agent/askUserUi': 'export const answerAskUser = () => {}; export const beginAskUserRunContext = () => {}; export const endAskUserRunContext = () => {}; export const setAskUserWindowGetter = () => {}; export const getCurrentAskUserSessionId = () => undefined;',
 }
 
@@ -28,8 +25,14 @@ registerHooks({
     if (Object.prototype.hasOwnProperty.call(STUBS, specifier)) {
       return { url: 'virtual://stub/' + encodeURIComponent(specifier), shortCircuit: true }
     }
+    if (specifier === './settings/store.ts') {
+      return { url: 'virtual://stub/settings-store', shortCircuit: true }
+    }
     if (specifier === '@fatiao/shared') {
       return { url: SHARED_INDEX, shortCircuit: true }
+    }
+    if (specifier === '../settings/store') {
+      return { url: 'virtual://stub/settings-store', shortCircuit: true }
     }
     if (
       (specifier.startsWith('./') || specifier.startsWith('../')) &&
@@ -42,6 +45,9 @@ registerHooks({
     return nextResolve(specifier, context)
   },
   load(url, context, nextLoad) {
+    if (url === 'virtual://stub/settings-store') {
+      return { format: 'module', source: 'export const getMainSettings = () => ({}); export const setMainSettings = () => {};', shortCircuit: true }
+    }
     if (url.startsWith('virtual://stub/')) {
       const key = decodeURIComponent(url.slice('virtual://stub/'.length))
       return { format: 'module', source: STUBS[key], shortCircuit: true }
@@ -50,10 +56,7 @@ registerHooks({
   },
 })
 
-const { normalizePermissionConfig, RunSchema, resolveRunPath } = await import('./agentIpc.ts')
-const { beginApprovalRunContext, endApprovalRunContext, requestApproval } = await import(
-  './agent/approvalQueue.ts'
-)
+const { RunSchema, resolveRunPath } = await import('./agentIpc.ts')
 
 let failed = 0
 
@@ -71,41 +74,10 @@ function deepEq(a, b) {
 }
 
 async function run_() {
-  // ── normalizePermissionConfig ──
-  check(
-    deepEq(normalizePermissionConfig('default'), { approval: 'ask' }),
-    "normalize 'default' → ask",
-  )
-  check(
-    deepEq(normalizePermissionConfig('full'), { approval: 'never' }),
-    "normalize 'full' → never",
-  )
-  const obj = { approval: 'never' }
-  check(normalizePermissionConfig(obj) === obj, 'normalize passes object through by identity')
-
   // ── RunSchema ──
-  const reject = RunSchema.safeParse({ sessionId: 's', permissionMode: 'bogus' })
-  check(reject.success === false, 'RunSchema rejects unknown permissionMode string')
-
-  const legacy = RunSchema.safeParse({ sessionId: 's', permissionMode: 'full' })
-  check(legacy.success === true && legacy.data.permissionMode === 'full', "RunSchema accepts legacy 'full'")
-
-  const newObj = RunSchema.safeParse({
-    sessionId: 's',
-    permissionMode: { approval: 'never' },
-  })
-  check(
-    newObj.success === true &&
-      deepEq(newObj.data.permissionMode, { approval: 'never' }),
-    'RunSchema accepts PermissionConfig object',
-  )
-
   const defaulted = RunSchema.safeParse({ sessionId: 's' })
-  check(
-    defaulted.success === true &&
-      deepEq(defaulted.data.permissionMode, { approval: 'ask' }),
-    'RunSchema default is ask',
-  )
+  check(defaulted.success && !Object.hasOwn(defaulted.data, 'permissionMode'), 'RunSchema has no permissionMode field')
+  check(defaulted.success && defaulted.data.attachments.length === 0, 'RunSchema keeps attachment default')
 
   // ── resolveRunPath: sandbox on → worker; sandbox off → inproc (elevated ignored) ──
   check(resolveRunPath(false, true) === 'inproc', 'sandbox off + elevated → inproc')
@@ -113,41 +85,6 @@ async function run_() {
   check(resolveRunPath(false, false) === 'inproc', 'sandbox disabled → inproc')
   check(resolveRunPath(true, null) === 'sandboxed-worker', 'elevated unknown + sandbox → sandboxed-worker')
   check(resolveRunPath(false, null) === 'inproc', 'elevated unknown + no sandbox → inproc')
-
-  // ── requestApproval: approval 'never' → deterministic reject, no emit ──
-  const emitted = []
-  beginApprovalRunContext('s', 'run-never', (e) => emitted.push(e), {
-    sandbox: 'workspace-write',
-    approval: 'never',
-  })
-  const decision = await requestApproval('run-never', {
-    toolName: 'mouse.moveTo',
-    args: {},
-    risk: 'high',
-  })
-  check(decision === 'rejected', "approval 'never' → rejected")
-  check(emitted.length === 0, "approval 'never' emits nothing")
-  endApprovalRunContext('run-never')
-
-  // ── requestApproval: approval 'ask' still parks + emits ──
-  const emittedAsk = []
-  beginApprovalRunContext('s', 'run-ask', (e) => emittedAsk.push(e), {
-    sandbox: 'workspace-write',
-    approval: 'ask',
-  })
-  let parked = true
-  const p = requestApproval('run-ask', { toolName: 'mouse.moveTo', args: {}, risk: 'high' }).then(
-    (d) => {
-      parked = false
-      return d
-    },
-  )
-  await new Promise((r) => setTimeout(r, 20))
-  check(parked === true, "approval 'ask' parks (promise pending)")
-  check(emittedAsk[0]?.kind === 'approval', "approval 'ask' emits approval event")
-  endApprovalRunContext('run-ask')
-  const settled = await p
-  check(settled === 'rejected', 'end context rejects parked ask')
 
   console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)
   if (failed > 0) process.exit(1)

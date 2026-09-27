@@ -180,7 +180,7 @@ mkPack('deskmiss', { desktopBridge: ['key.press'] }, [
   // target not declared in desktopBridge → gate 1
   { name: 'x', description: 'd', kind: 'desktop', target: 'clipboard.get', parameters: { type: 'object', properties: {} } },
 ])
-mkPack('deskstage', { approval: { stage: 1 }, desktopBridge: ['key.press'] }, [
+mkPack('deskstage', { desktopBridge: ['key.press'] }, [
   { name: 'presser', description: 'd', kind: 'desktop', target: 'key.press', parameters: { type: 'object', properties: {} } },
 ])
 
@@ -218,7 +218,7 @@ check(rDeny.ok === false && rDeny.gate === 3, 'process.kill declared+in registry
 
 // ── stage always 1 for desktop (免批) ──
 check(getPluginToolStage('plugin.desk1.presser', dataRoot) === 1, 'desktop tool → stage 1 (免批)')
-check(getPluginToolStage('plugin.deskstage.presser', dataRoot) === 1, 'desktop tool with approval.stage===1 → stage 1 (免批)')
+check(getPluginToolStage('plugin.deskstage.presser', dataRoot) === 1, 'desktop tool stage does not depend on removed approval capability')
 
 rmSync(dataRoot, { recursive: true, force: true })
 console.log(failed === 0 ? 'ALL PASS' : `${failed} FAILED`)

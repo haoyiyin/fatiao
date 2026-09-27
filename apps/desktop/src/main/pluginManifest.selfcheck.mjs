@@ -410,14 +410,12 @@ check('E_PLUGIN_RESERVED_SLUG exists', PLUGIN_ERR.RESERVED_SLUG === 'E_PLUGIN_RE
         promptAppendix: { template: 'append' },
         artifacts: true,
         sessionFiles: true,
-        approval: { stage: 1 },
-        inputMutex: true,
+            inputMutex: true,
         composer: { draft: 'rw', attachments: true },
         messageStream: true,
         todo: true,
         askUser: true,
-        approvalUi: true,
-        desktopBridge: ['tidy.up', 'clipboard'],
+            desktopBridge: ['tidy.up', 'clipboard'],
         retrieval: true,
         memory: { write: true },
         schedule: true,
@@ -429,39 +427,7 @@ check('E_PLUGIN_RESERVED_SLUG exists', PLUGIN_ERR.RESERVED_SLUG === 'E_PLUGIN_RE
   }
   check('valid capabilities object accepted', validOk)
 
-  let approvalDefault = false
-  try {
-    const p = parsePluginManifest({ id: 'caps', name: 'Caps', version: '0.0.1', api: 2, capabilities: { approval: {} } })
-    approvalDefault = p.capabilities?.approval?.stage === 2
-  } catch {
-    approvalDefault = false
-  }
-  check('capabilities.approval default stage 2', approvalDefault)
-
-  // unknown key rejected
-  let unknownThrew = false
-  try {
-    parsePluginManifest({ id: 'caps', name: 'Caps', version: '0.0.1', api: 2, capabilities: { sessionContext: true, bogusCap: 1 } })
-  } catch {
-    unknownThrew = true
-  }
-  check('capabilities unknown key → parse throws (strict)', unknownThrew)
-
-  // bad stage (0 or 3) rejected
-  let stage0Threw = false
-  try {
-    parsePluginManifest({ id: 'caps', name: 'Caps', version: '0.0.1', api: 2, capabilities: { approval: { stage: 0 } } })
-  } catch {
-    stage0Threw = true
-  }
-  check('capabilities.approval.stage 0 → parse throws', stage0Threw)
-  let stage3Threw = false
-  try {
-    parsePluginManifest({ id: 'caps', name: 'Caps', version: '0.0.1', api: 2, capabilities: { approval: { stage: 3 } } })
-  } catch {
-    stage3Threw = true
-  }
-  check('capabilities.approval.stage 3 → parse throws', stage3Threw)
+  
 
   // bad desktopBridge string rejected
   let badBridgeThrew = false

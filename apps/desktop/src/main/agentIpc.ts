@@ -2,8 +2,7 @@ import { ipcMain, BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { readFileSync } from 'fs'
 import { join } from 'path'
-import { FatiaoErrorCode, FatiaoErrorMessageZh, PermissionConfigSchema } from '@fatiao/shared'
-import type { PermissionConfig } from '@fatiao/shared'
+import { FatiaoErrorCode, FatiaoErrorMessageZh } from '@fatiao/shared'
 import { MountsSchema, normalizeMounts } from './agent/mounts'
 import { run } from './agent/host'
 import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
@@ -28,13 +27,6 @@ import { clearRun } from './agent/toolCircuitBreaker'
 import { pluginEvents } from './agent/pluginEvents'
 import { isAllowedPluginEvent } from './agent/bridgePolicy'
 import { answerAskUser, beginAskUserRunContext, endAskUserRunContext, setAskUserWindowGetter } from './agent/askUserUi'
-import {
-  beginApprovalRunContext,
-  endApprovalRunContext,
-  resolveApproval,
-  resolveAllForRun,
-  setApprovalWindowGetter,
-} from './agent/approvalQueue'
 import { setAgentGoalRunner } from './agent/runAgentGoal'
 import { setResidentEventSink, getResident, followUpResident, promoteResident, clearResidentQueue, removeResidentQueued, editResidentQueued, initialTurnId } from './agent/residentSessions'
 import { setKnowledgeScope, clearKnowledgeScope } from './tools/knowledgeTools'
@@ -125,9 +117,6 @@ export const RunSchema = z.object({
       modelId: z.string().min(1),
     })
     .optional(),
-  permissionMode: z
-    .union([PermissionConfigSchema, z.enum(['default', 'full'])])
-    .default({ approval: 'ask' }),
   editLastUser: z.boolean().optional(),
   knowledgeBaseIds: z.array(z.string().min(1)).max(8).optional(),
   mounts: MountsSchema,
@@ -142,20 +131,6 @@ export const RunSchema = z.object({
     .max(20)
     .default([]),
 })
-
-/**
- * Rollback-window shim: accept legacy 'default'|'full' strings and the new
- * PermissionConfig object, always returning PermissionConfig.
- * 'default' → ask (approval required).
- * 'full'    → never (auto-approve).
- */
-export function normalizePermissionConfig(
-  input: PermissionConfig | 'default' | 'full',
-): PermissionConfig {
-  if (typeof input !== 'string') return input
-  if (input === 'full') return { approval: 'never' }
-  return { approval: 'ask' }
-}
 
 export type ResolvedRunPath = 'inproc' | 'sandboxed-worker'
 
@@ -207,7 +182,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     .then((m) => m.setSandboxEventSink((e) => getMainWindow()?.webContents.send('agent:log', e)))
     .catch(() => {})
   setAskUserWindowGetter(getMainWindow)
-  setApprovalWindowGetter(getMainWindow)
 
   ipcMain.handle('agent:answer', async (e, params: unknown) => {
     if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
@@ -239,7 +213,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     goalStr: string,
     steps: unknown[] | undefined,
     modelOverride: { providerId: string; modelId: string } | undefined,
-    permissionMode: PermissionConfig = { approval: 'ask' },
     editLastUser = false,
     knowledgeBaseIds?: string[],
     attachments?: Array<{ name: string; relPath: string; size?: number }>,
@@ -462,8 +435,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           }
           const path = resolveRunPath(agentSandbox, elevated)
 
-          // Approval/ask contexts are kept for the queue hook and ask_user HITL (independent); plugin instance tools are 免批.
-          beginApprovalRunContext(sessionId, handle.runId, emit, permissionMode)
           beginAskUserRunContext(sessionId, handle.runId, emit)
           try {
             // Sandboxed-worker forwards worker terminal events via onEvent;
@@ -478,7 +449,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
                 signal: handle.controller.signal,
                 onEvent: emit,
                 modelOverride: effectiveOverride ?? undefined,
-                permissionMode,
                 editLastUser,
                 kbs,
               })
@@ -490,7 +460,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
                 signal: handle.controller.signal,
                 onEvent: emit,
                 modelOverride: effectiveOverride ?? undefined,
-                permissionMode,
                 editLastUser,
                 kbs,
               })
@@ -522,8 +491,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
             // Subagent drain is pack-owned: each pack extension cancels +
             // drains its children in its `agent_settled` hook (normal, error
             // and abort all settle), and the sandboxed worker drains inside
-            // the worker. The host drops only its own approval/ask contexts.
-            endApprovalRunContext(handle.runId)
             endAskUserRunContext(sessionId)
           }
         }
@@ -550,9 +517,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           })
         }
 
-        beginApprovalRunContext(sessionId, handle.runId, emit, permissionMode)
-        try {
-          const result = await run(goalStr, { steps: steps as { name: string; args?: unknown }[] | undefined, runId: handle.runId, onLog, signal: handle.controller.signal, kbs })
+        const result = await run(goalStr, { steps: steps as { name: string; args?: unknown }[] | undefined, runId: handle.runId, onLog, signal: handle.controller.signal, kbs })
           const kind: AgentEventKind = handle.controller.signal.aborted
             ? 'cancelled'
             : result.ok
@@ -574,9 +539,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           return result.ok
             ? { ok: true, value: result }
             : { ok: false, message: result.message || 'failed', value: result }
-        } finally {
-          endApprovalRunContext(handle.runId)
-        }
         }),
       )
     } catch (err) {
@@ -623,7 +585,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         const item = runRegistry.peekQueue(sessionId)
         if (!item) return
         try {
-          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser, item.knowledgeBaseIds, item.attachments)
+          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.editLastUser, item.knowledgeBaseIds, item.attachments)
           // If beginRun failed (session still running), don't pop — retry next drain
           if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
             return
@@ -646,7 +608,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     goalStr: string,
     steps: unknown[] | undefined,
     modelOverride: { providerId: string; modelId: string } | undefined,
-    permissionMode: PermissionConfig,
     editLastUser = false,
     knowledgeBaseIds?: string[],
     attachments?: Array<{ name: string; relPath: string; size?: number }>,
@@ -664,7 +625,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           goal: goalStr,
           steps: steps as { name: string; args?: unknown }[] | undefined,
           modelOverride,
-          permissionMode,
           editLastUser,
           knowledgeBaseIds,
           attachments,
@@ -778,7 +738,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return pending
     }
 
-    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds, attachments, release)
+    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, editLastUser, knowledgeBaseIds, attachments, release)
     if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
       return enqueueAwait()
     }
@@ -790,13 +750,12 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     }
   }
 
-  setAgentGoalRunner(async ({ sessionId, goal, permissionMode, modelOverride }) => {
+  setAgentGoalRunner(async ({ sessionId, goal, modelOverride }) => {
     return submitGoal(
       sessionId,
       goal,
       undefined,
       modelOverride,
-      normalizePermissionConfig(permissionMode ?? 'default'),
     )
   })
 
@@ -809,7 +768,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
 
-    const { sessionId, goal, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds, attachments, mounts } = parsed.data
+    const { sessionId, goal, steps, modelOverride, editLastUser, knowledgeBaseIds, attachments, mounts } = parsed.data
     const norm = normalizeMounts(mounts, knowledgeBaseIds, resolveLlmDataRoot())
     if (!norm.ok) {
       return { ok: false, message: FatiaoErrorMessageZh[FatiaoErrorCode.MOUNT_UNKNOWN], fatiaoCode: FatiaoErrorCode.MOUNT_UNKNOWN }
@@ -819,7 +778,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       goal ?? '',
       steps,
       modelOverride,
-      normalizePermissionConfig(permissionMode),
       editLastUser ?? false,
       norm.kbIds,
       attachments,
@@ -893,7 +851,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         appendDiag(resolveLlmDataRoot(), { phase: 'queuePromote.sandbox', ok: sb.ok, reason: sb.reason })
         if (sb.ok) return { ok: true }
         if (sb.reason === 'idle') {
-          return submitGoal(sessionId, text, undefined, undefined, normalizePermissionConfig('default'))
+          return submitGoal(sessionId, text, undefined, undefined)
         }
         if (sb.reason === 'not-found') return { ok: false, message: '队列中无此条' }
         // 以下分支之前会落到 resident 的 r（no-resident 失败），消息误导 —— 改回具体原因。
@@ -1058,37 +1016,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     } catch {
       return { ok: true, ready: false }
     }
-  })
-
-  // ── Approval ──
-  ipcMain.handle('agent:approve', async (e, params: unknown) => {
-    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
-      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
-    }
-    const SingleSchema = z.object({
-      requestId: z.string().min(1),
-      approved: z.boolean(),
-    })
-    const BulkSchema = z.object({
-      sessionId: z.string().min(1),
-      runId: z.string().min(1),
-      approved: z.boolean(),
-      all: z.literal(true),
-    })
-
-    const bulk = BulkSchema.safeParse(params)
-    if (bulk.success) {
-      const { sessionId, runId, approved } = bulk.data
-      const count = resolveAllForRun(sessionId, runId, approved)
-      return { ok: true, value: { resolved: count } }
-    }
-
-    const single = SingleSchema.safeParse(params)
-    if (!single.success) {
-      return { ok: false, message: single.error.issues.map((i) => i.message).join('; ') }
-    }
-    const { requestId, approved } = single.data
-    return resolveApproval(requestId, approved)
   })
 
   /** Cancel current run AND clear the per-session FIFO queue. */

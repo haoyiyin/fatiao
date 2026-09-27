@@ -14,14 +14,12 @@ import {
   QueuedMessage,
   Artifact,
   Attachment,
-  SessionPermissionMode,
   KBTextSegment,
   // Slice 2B: local RENDERER trace taxonomy (types/session.ts). Never imported
   // from main — the renderer owns its own copy, so a main refactor cannot break
   // the UI's type surface.
   type TraceCategory,
 } from '../types/session'
-import type { ApprovalPrompt, ApprovalResolveOpts } from '../chat/ApprovalModal'
 /** Snapshot of a session's todo list. */
 export type TodoSnapshot = {
   tasks: Array<{
@@ -1192,19 +1190,6 @@ export function useAgentBridge() {
   )
   const askUserBySessionRef = useRef(new Map<string, AskUserPrompt>())
   const [askUserTick, setAskUserTick] = useState(0)
-  const [approvalPrompt, setApprovalPrompt] = useState<ApprovalPrompt | null>(null)
-  // Stale guard: approvalPrompt is global (not session-gated); auto-dismiss when
-  // the active session or the live run for that session no longer matches.
-  useEffect(() => {
-    if (!approvalPrompt) return
-    const live = liveRunRef.current.get(approvalPrompt.sessionId)
-    if (
-      approvalPrompt.sessionId !== store.activeSessionId ||
-      (live !== undefined && live !== approvalPrompt.runId)
-    ) {
-      setApprovalPrompt(null)
-    }
-  }, [approvalPrompt, store.activeSessionId])
   const todoBySessionRef = useRef(new Map<string, TodoSnapshot>())
   const [todoTick, setTodoTick] = useState(0)
 type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
@@ -1472,27 +1457,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         setAskUserTick((t) => t + 1)
         return
       }
-      if (event.kind === 'approval' && event.requestId && event.call?.name) {
-        liveRunRef.current.set(event.sessionId, event.runId)
-        setApprovalPrompt({
-          requestId: event.requestId,
-          sessionId: event.sessionId,
-          runId: event.runId,
-          createdAt: event.ts,
-          toolName: event.call.name,
-          args: event.call.args,
-          risk: event.risk,
-          title: event.title,
-        })
-        return
-      }
-      if ((event.kind as string) === 'approval-expired' && event.requestId) {
-        // Mark the modal expired so it closes itself and shows the notice once.
-        setApprovalPrompt((cur) =>
-          cur && cur.requestId === event.requestId ? { ...cur, expired: true } : cur,
-        )
-        return
-      }
       if (event.kind === 'follow_ups') {
         if (!event.options?.length) return
         // Stale guard: only attach to the last assistant in this session
@@ -1573,9 +1537,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             askUserBySessionRef.current.delete(event.sessionId)
             setAskUserTick((t) => t + 1)
           }
-          setApprovalPrompt((cur) =>
-            cur && cur.sessionId === event.sessionId && cur.runId === event.runId ? null : cur,
-          )
           if (abortedPromoteRef.current.has(event.sessionId)) {
             if (releaseAbortedPendingPromote(
               pendingPromoteRef.current,
@@ -1629,9 +1590,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           askUserBySessionRef.current.delete(mapped.sessionId)
           setAskUserTick((t) => t + 1)
         }
-        setApprovalPrompt((cur) =>
-          cur && cur.sessionId === event.sessionId && cur.runId === event.runId ? null : cur,
-        )
         if (abortedPromoteRef.current.has(mapped.sessionId)) {
           if (releaseAbortedPendingPromote(
             pendingPromoteRef.current,
@@ -2383,7 +2341,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       const cur3 = storeRef.current
       const session = cur3.sessions.find((s) => s.id === sid)
       const mo = opts?.modelOverride ?? session?.modelOverride ?? undefined
-      const permissionMode = session?.permissionMode ?? 'default'
       const mounts = opts?.mounts
       if (mo?.providerId && mo?.modelId) {
         setLastChatModelRef.current({
@@ -2420,7 +2377,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         sessionId: sid,
         goal,
         modelOverride: mo,
-        permissionMode,
         ...(mounts && Object.keys(mounts).length ? { mounts } : {}),
         attachments: attachments?.map((a) => ({ name: a.name, relPath: a.relPath, size: a.size })),
       }) as Promise<{
@@ -2669,7 +2625,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       const cur3 = storeRef.current
       const session = cur3.sessions.find((s) => s.id === sessionId)
       const mo = session?.modelOverride ?? undefined
-      const permissionMode = session?.permissionMode ?? 'default'
       const kbIds = editKbIds ?? getKbIds(session)
       // Carry session mounts (kb + any plugin mounts) and re-pin kb.
       const mounts: Record<string, unknown> = { ...(session?.mounts ?? {}), kb: kbIds }
@@ -2683,7 +2638,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         sessionId,
         goal,
         modelOverride: mo,
-        permissionMode,
         editLastUser: true,
         ...(Object.keys(mounts).length ? { mounts } : {}),
         attachments: editedAtts?.map((a) => ({ name: a.name, relPath: a.relPath, size: a.size })),
@@ -2776,7 +2730,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       text: string,
       opts?: {
         modelOverride?: import('../types/session').ModelOverride | null
-        permissionMode?: SessionPermissionMode
         attachments?: Attachment[]
         knowledgeBases?: { id: string; name: string }[]
         kbSegments?: KBTextSegment[]
@@ -2821,9 +2774,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         // Do NOT copy send-time KB ids onto the session. That field is the
         // composer draft; writing it here remounts chips in ChatComposer after
         // NewTaskPage unmounts. The run reads ids from opts / knowledgeBases.
-        if (opts?.permissionMode) {
-          dispatch({ type: 'session/setPermissionMode', sessionId: sid, permissionMode: opts.permissionMode })
-        }
         if (opts?.projectPath) dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath: opts.projectPath })
         if (preDir) {
           dispatch({
@@ -2918,22 +2868,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         }
       }
       void window.api.agentAnswer({ requestId, value })
-    },
-    [],
-  )
-
-  const onApprovalResolve = useCallback(
-    (opts: ApprovalResolveOpts) => {
-      if ('all' in opts) {
-        if (opts.all) {
-          setApprovalPrompt((cur) =>
-            cur && cur.sessionId === opts.sessionId && cur.runId === opts.runId ? null : cur,
-          )
-        }
-      } else {
-        setApprovalPrompt((cur) => (cur?.requestId === opts.requestId ? null : cur))
-      }
-      void window.api.agentApprove(opts)
     },
     [],
   )
@@ -3079,7 +3013,5 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     promoteQueuedMessage,
     updateQueuedMessage,
     cancelQueuedMessage,
-    approvalPrompt,
-    onApprovalResolve,
   }
 }

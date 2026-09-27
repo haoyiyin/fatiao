@@ -1,9 +1,7 @@
-import { app, Menu, Tray, nativeImage, Notification } from 'electron'
+import { app, Menu, Tray, nativeImage } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { join } from 'path'
 import { existsSync } from 'fs'
-import { setApprovalPendingNotify, setApprovalResolvedNotify } from './agent/approvalQueue'
-import { bounce, cancelBounce, setBadge } from './dock'
 
 // Tray owns the native tray. Quit state is owned by index.ts and flows in via
 // requestQuit — the tray never imports index.ts (circular reference).
@@ -16,20 +14,9 @@ let tray: Tray | null = null
 let locale: string | null = null
 let getMainWindowRef: () => BrowserWindow | null = () => null
 let requestQuitRef: () => void = () => {}
-// Guards against stacking multiple approval notifications while the window stays
-// hidden (repeated approving-required events in the hidden state).
-let approvalNotified = false
-
-// macOS Dock attention: a bounce id from dock.bounce() (-1 when none) so the
-// bounce can be cancelled once the user actually sees the window. Off darwin
-// the helpers are no-ops and this stays -1.
-let dockBounceId = -1
-
-// zh/en mini dictionary — 3 keys, no theme pack. locale is assumed zh-prefixed
-// for Chinese, everything else falls back to en; default is app.getLocale().
-const dictionary: Record<'zh' | 'en', { show: string; quit: string; approval: string }> = {
-  zh: { show: '显示主窗', quit: '退出', approval: '有操作等待审批' },
-  en: { show: 'Show', quit: 'Quit', approval: 'Action awaiting approval' },
+const dictionary: Record<'zh' | 'en', { show: string; quit: string }> = {
+  zh: { show: '显示主窗', quit: '退出' },
+  en: { show: 'Show', quit: 'Quit' },
 }
 
 // Platform-explicit tray icon candidates, in priority order.
@@ -102,59 +89,6 @@ function showMainWindow(): void {
   if (win.isMinimized()) win.restore()
   win.show()
   win.focus()
-  clearDockAttention()
-}
-
-// Dock attention is the reliable recall channel on macOS: an unsigned/ad-hoc
-// bundle has an unstable TCC identity, so the OS Notification above can be
-// silently dropped. A 'critical' bounce keeps going until the app is active
-// (or cancelled) and the badge marks that a decision is waiting. Both are
-// no-ops off darwin and never throw (see dock.ts).
-function signalDockAttention(): void {
-  dockBounceId = bounce('critical')
-  setBadge('1')
-}
-
-function clearDockAttention(): void {
-  if (dockBounceId >= 0) cancelBounce(dockBounceId)
-  dockBounceId = -1
-  setBadge('')
-}
-
-// When an approval parks and the window is hidden, the user has no way to see
-// the prompt. Fire an OS notification (plus win32 balloon) to recall attention.
-function notifyApprovalPending(): void {
-  const win = getMainWindowRef()
-  if (win && !win.isDestroyed() && win.isVisible()) return
-  // Notification already on screen for the hidden state; don't stack another.
-  if (approvalNotified) return
-  // Dock attention first and unconditionally: it must fire even when OS
-  // notifications are unsupported, and it is the fallback when they are dropped.
-  signalDockAttention()
-  // OS notifications unsupported (e.g. some headless/CI) → Dock is all we have.
-  if (!Notification.isSupported()) return
-  // Latch only once a Notification actually shows: the unsupported branch above
-  // must not consume the one-shot guard (win32 parity — pre-Dock behaviour).
-  approvalNotified = true
-  const t = dictionary[resolveLocale(locale)]
-  const title = 'Fatiao'
-  const body = t.approval
-  const n = new Notification({ title, body })
-  n.on('click', () => {
-    approvalNotified = false
-    showMainWindow()
-  })
-  n.on('close', () => {
-    approvalNotified = false
-  })
-  n.show()
-  if (process.platform === 'win32') {
-    try {
-      tray?.displayBalloon({ title, content: body, iconType: 'info' })
-    } catch {
-      // balloon unsupported → OS Notification is enough
-    }
-  }
 }
 
 function rebuildMenu(): void {
@@ -172,17 +106,6 @@ function rebuildMenu(): void {
 export function setupTray(opts: TrayOptions): void {
   getMainWindowRef = opts.getMainWindow
   requestQuitRef = opts.requestQuit
-  // Register before the icon early-return so headless-to-tray still recalls the
-  // hidden window via OS Notification even when no tray icon asset exists.
-  setApprovalPendingNotify(notifyApprovalPending)
-  // Darwin Dock attention is raised on pending; cancel it the moment the
-  // approval leaves the queue (approved / rejected / expired / run ended) so a
-  // 'critical' bounce never outlives the decision. No-op off darwin.
-  setApprovalResolvedNotify(clearDockAttention)
-  // Dock-icon click (macOS) activates the app without going through
-  // showMainWindow, so clear the attention badge here too. Harmless off darwin
-  // (setBadge is a no-op) and at launch (nothing set yet).
-  app.on('activate', clearDockAttention)
   const icon = resolveTrayIcon()
   if (!icon) return // no icon asset → no tray; app still runs headless-to-tray
   tray = new Tray(icon)
@@ -198,10 +121,6 @@ export function setTrayLocale(loc: string): void {
 }
 
 export function destroyTray(): void {
-  setApprovalPendingNotify(null)
-  setApprovalResolvedNotify(null)
-  app.removeListener('activate', clearDockAttention)
-  clearDockAttention()
   if (tray) {
     tray.destroy()
     tray = null

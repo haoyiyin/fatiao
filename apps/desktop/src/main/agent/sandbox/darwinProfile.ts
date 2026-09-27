@@ -18,9 +18,8 @@
  *    from a configured path silently denies the very thing it meant to allow.
  *  - Writes are denied except the given roots. Reads are read-all for v1 (this
  *    matches Cursor/Codex, which also read broadly and confine writes).
- *  - The network rule pins the egress-proxy PORT only: Seatbelt's `(remote …)`
- *    accepts just `*` or `localhost`, and `localhost` matches ANY host address,
- *    so this is not host confinement — the proxy allowlist is cooperative.
+ *  - Outbound networking is unrestricted. File writes remain limited to the
+ *    injected roots; process and read rules remain unchanged.
  */
 
 /** Input to the profile builder. `resolvePath` is injected so the builder stays pure. */
@@ -29,10 +28,6 @@ export interface DarwinProfileInput {
   readonly writableRoots: readonly string[]
   /** Extra read roots. Reserved: v1 emits `(allow file-read*)` anyway. */
   readonly readRoots?: readonly string[]
-  /** Loopback egress-proxy port. Absent/<=0 unless `allowOutbound` ⇒ no outbound. */
-  readonly proxyPort?: number
-  /** Emit a broad `(allow network-outbound)` (sandboxNetwork=open). Default false. */
-  readonly allowOutbound?: boolean
   /** Emit read-all (`(allow file-read*)`). Default true (v1 posture). */
   readonly readAll?: boolean
   /**
@@ -67,11 +62,6 @@ export function buildDarwinProfile(input: DarwinProfileInput): string {
   const writableRoots = uniqueSorted(input.writableRoots.map((r) => resolvePath(r)))
   const readRoots = uniqueSorted((input.readRoots ?? []).map((r) => resolvePath(r)))
   const readAll = input.readAll !== false
-  const proxyPort =
-    typeof input.proxyPort === 'number' && Number.isFinite(input.proxyPort) && input.proxyPort > 0
-      ? Math.floor(input.proxyPort)
-      : 0
-
   if (writableRoots.includes('/')) {
     throw new Error(
       'buildDarwinProfile: refusing to emit a bare "/" writable root (would allow all writes)',
@@ -124,17 +114,8 @@ export function buildDarwinProfile(input: DarwinProfileInput): string {
   lines.push('(allow ipc-posix-sem)')
   lines.push('(allow user-preference-read)')
   lines.push('')
-  lines.push(';; ── outbound network ─────────────────────────────────────────────────────')
-  if (input.allowOutbound === true) {
-    lines.push(';; sandboxNetwork=open: broad outbound (Seatbelt has no host/CIDR filter).')
-    lines.push('(allow network-outbound)')
-  } else if (proxyPort > 0) {
-    lines.push(';; Pins the egress-proxy PORT only: `localhost` matches every host address,')
-    lines.push(';; so host confinement is proxy-cooperative, not kernel-enforced.')
-    lines.push(`(allow network-outbound (remote ip ${sbplString(`localhost:${proxyPort}`)}))`)
-  } else {
-    lines.push(';; no proxy port supplied — outbound network stays denied by `(deny default)`.')
-  }
+  lines.push(';; ── outbound network: unrestricted ───────────────────────────────────────')
+  lines.push('(allow network-outbound)')
   lines.push('')
 
   return lines.join('\n')

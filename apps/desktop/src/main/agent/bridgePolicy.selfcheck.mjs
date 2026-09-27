@@ -3,10 +3,10 @@
  * bridgePolicy selfcheck — run:
  *   node apps/desktop/src/main/agent/bridgePolicy.selfcheck.mjs
  *
- * Imports the REAL bridgePolicy.ts + approvalQueue.ts via Node typeless ESM
+ * Imports the REAL bridgePolicy.ts via Node typeless ESM
  * with a resolve hook mapping extensionless relative specifiers to `.ts`
  * (same mechanism as stepsGate.selfcheck.mjs). bridgePolicy pulls path+fs
- * via ../session/store and denyList; approvalQueue pulls crypto only, so no
+ * via ../session/store and denyList; no
  * electron is loaded. familyToolNames is imported from familyTools.ts to assert
  * the declaration-driven family set directly.
  */
@@ -37,11 +37,6 @@ const {
   setBridgeDataRoot,
 } = await import('./bridgePolicy.ts')
 const { familyToolNames } = await import('../tools/familyTools.ts')
-const {
-  beginApprovalRunContext,
-  endApprovalRunContext,
-  getRunApproval,
-} = await import('./approvalQueue.ts')
 const { setPluginDisabledKey } = await import('../pluginsStore.ts')
 
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -96,7 +91,7 @@ function seedFamily(root, slug, cap, tools) {
 const stage1 = STAGE1_FREE_TOOLS[0]
 
 // ── Stage matrix ──
-check(evaluateTool(stage1, 'ask') === 'allow', 'ask × stage1 → allow')
+check(evaluateTool(stage1) === 'allow', 'stage1 → allow')
 check(STAGE1_FREE_TOOLS.length === 7, 'STAGE1_FREE_TOOLS has 7 free tools (families moved to capability gates)')
 check(STAGE2_GATED_TOOLS.length === 0, 'STAGE2_GATED_TOOLS is empty (families moved to capability gates)')
 check(STAGE3_GATED_TOOLS.length === 0, 'STAGE3_GATED_TOOLS is empty (families moved to capability gates)')
@@ -104,9 +99,9 @@ check(STAGE3_GATED_TOOLS.length === 0, 'STAGE3_GATED_TOOLS is empty (families mo
 // ── No dataRoot → family set closed → fail-closed deny ──
 // A missing dataRoot never opens a capability; family names only exist when the
 // owning pack + capability are enabled on disk, so absent → deny.
-check(evaluateTool('mouse.moveTo', 'ask') === 'deny', 'ask × mouse.moveTo (no dataRoot) → deny')
-check(evaluateTool('mouse.moveTo', 'never') === 'deny', 'never × mouse.moveTo (no dataRoot) → deny')
-check(evaluateTool('process.kill', 'ask') === 'deny', 'process.kill deny with no dataRoot')
+check(evaluateTool('mouse.moveTo') === 'deny', 'undeclared family tool without dataRoot → deny')
+check(evaluateTool('mouse.moveTo') === 'deny', 'family tool without dataRoot → deny')
+check(evaluateTool('process.kill') === 'deny', 'process.kill deny with no dataRoot')
 check(isDeniedTool('process.kill') === true, 'denyList process.kill handled by isDeniedTool')
 
 // ── Declared family gate (dataRoot-aware disk packs) ──
@@ -159,20 +154,20 @@ try {
   check(riskForTool('clipboard.get') === 'none', 'riskForTool(clipboard.get) → none')
   check(riskForTool('file.search') === 'none', 'riskForTool(file.search) → none')
 
-  // Enabled family → Stage-1 free (allow), regardless of approval policy.
+  // Enabled family → allow.
   // (system.beep / system.playSound now ride the systemNotify family, not windowsOps.)
-  check(evaluateTool('mouse.moveTo', 'ask', rootA) === 'allow', 'ask × mouse.moveTo (windows enabled) → allow')
-  check(evaluateTool('key.sendText', 'never', rootA) === 'allow', 'never × key.sendText (windows enabled) → allow')
-  check(evaluateTool('window.setTitle', 'ask', rootA) === 'allow', 'ask × window.setTitle (windows enabled) → allow')
+  check(evaluateTool('mouse.moveTo', rootA) === 'allow', 'windows enabled → family tool allow')
+  check(evaluateTool('key.sendText', rootA) === 'allow', 'windows enabled → key tool allow')
+  check(evaluateTool('window.setTitle', rootA) === 'allow', 'windows enabled → window tool allow')
   check(
-  evaluateTool('system.beep', 'ask', rootA) === 'allow',
+  evaluateTool('system.beep', rootA) === 'allow',
   'ask × system.beep (notify enabled, moved off windowsOps) → allow',
 )
-  check(evaluateTool('browser.open', 'ask', rootA) === 'allow', 'ask × browser.open (browser enabled) → allow')
-  check(evaluateTool('web.fetch', 'ask', rootA) === 'allow', 'ask × web.fetch (web enabled) → allow')
-  check(evaluateTool('clipboard.get', 'ask', rootA) === 'allow', 'ask × clipboard.get (clipboard enabled) → allow')
-  check(evaluateTool('system.notify', 'ask', rootA) === 'allow', 'ask × system.notify (notify enabled) → allow')
-  check(evaluateTool('file.search', 'ask', rootA) === 'allow', 'ask × file.search (file enabled) → allow')
+  check(evaluateTool('browser.open', rootA) === 'allow', 'ask × browser.open (browser enabled) → allow')
+  check(evaluateTool('web.fetch', rootA) === 'allow', 'ask × web.fetch (web enabled) → allow')
+  check(evaluateTool('clipboard.get', rootA) === 'allow', 'ask × clipboard.get (clipboard enabled) → allow')
+  check(evaluateTool('system.notify', rootA) === 'allow', 'ask × system.notify (notify enabled) → allow')
+  check(evaluateTool('file.search', rootA) === 'allow', 'ask × file.search (file enabled) → allow')
 
   const bridged = allBridgedRegistryNames(rootA)
   check(bridged.includes('mouse.moveTo'), 'allBridgedRegistryNames includes mouse.moveTo')
@@ -223,8 +218,8 @@ try {
 
   check(!familyToolNames(rootB).has('mouse.moveTo'), 'familyToolNames omits mouse.moveTo when windows pack disabled')
   check(familyToolNames(rootB).has('clipboard.get'), 'familyToolNames still includes clipboard.get when windows pack disabled')
-  check(evaluateTool('mouse.moveTo', 'ask', rootB) === 'deny', 'disabled windows pack → mouse.moveTo deny')
-  check(evaluateTool('clipboard.get', 'ask', rootB) === 'allow', 'clipboard.get still allow when windows pack disabled')
+  check(evaluateTool('mouse.moveTo', rootB) === 'deny', 'disabled windows pack → mouse.moveTo deny')
+  check(evaluateTool('clipboard.get', rootB) === 'allow', 'clipboard.get still allow when windows pack disabled')
   check(!allBridgedRegistryNames(rootB).includes('mouse.moveTo'), 'allBridgedRegistryNames omits mouse.moveTo when windows pack disabled')
 } finally {
   rmSync(rootB, { recursive: true, force: true })
@@ -232,10 +227,10 @@ try {
 
 // ── Static + deny list ──
 // denyList is consulted by callers via isDeniedTool, not inside evaluateTool.
-check(evaluateTool('plugin.list', 'ask') === 'allow', 'ask × plugin.list (static) → allow')
-check(evaluateTool('plugin.weather.get-forecast', 'ask') === 'allow', 'ask × plugin instance tool → allow (免批)')
-check(evaluateTool('plugin.ghost.evil', 'ask') === 'allow', 'bridge allows by NAME SHAPE only; invoke-side enforcement is fail-closed (plugin not found/disabled)')
-check(evaluateTool('process.kill', 'ask') === 'deny', 'process.kill deny')
+check(evaluateTool('plugin.list') === 'allow', 'plugin.list (static) → allow')
+check(evaluateTool('plugin.weather.get-forecast') === 'allow', 'plugin instance tool → allow')
+check(evaluateTool('plugin.ghost.evil') === 'allow', 'bridge allows by NAME SHAPE only; invoke-side enforcement is fail-closed (plugin not found/disabled)')
+check(evaluateTool('process.kill') === 'deny', 'process.kill deny')
 
 // ── Plugin events (always callable by the host) ──
 check(evaluatePluginEvent('tool:call') === 'allow', 'plugin event: tool:call allow (allowlist)')
@@ -247,16 +242,6 @@ check(
   PLUGIN_EVENT_ALLOWLIST.length === 10,
   'PLUGIN_EVENT_ALLOWLIST has 10 events',
 )
-
-// ── Approval context begins/ends and getRunApproval round-trips ──
-const noop = () => {}
-try {
-  beginApprovalRunContext('w1', 'runAsk', noop, { approval: 'ask' })
-  check(getRunApproval('runAsk') === 'ask', 'getRunApproval returns ask after begin')
-} finally {
-  endApprovalRunContext('runAsk')
-}
-check(getRunApproval('runAsk') === undefined, 'getRunApproval undefined after end')
 
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAIL`)
 process.exit(failed === 0 ? 0 : 1)

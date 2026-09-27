@@ -189,14 +189,12 @@ check(
     return staticKeyAt !== -1 && authSwitchAt !== -1 && staticKeyAt < authSwitchAt
   })(),
 )
-// The sandbox cannot resolve DNS (only the egress-proxy port is reachable), so
-// the plugin-provider DNS gate would drop every public-host pack inside the
-// worker — the worker passes skipDnsCheck and main still validates the same rows.
-grepCheck('sandbox worker skips the plugin-provider DNS gate', 'apps/desktop/src/main/agent/sandbox/agentWorker.ts', [
-  'skipDnsCheck: true',
+// Provider DNS validation remains enabled in every runtime, including worker.
+grepCheck('sandbox worker runs plugin-provider DNS validation', 'apps/desktop/src/main/agent/sandbox/agentWorker.ts', [
+  'ensureCustomProvidersRegistered(modelRuntime, dataRoot)',
 ])
-grepCheck('modelAuth exposes the DNS-gate bypass for the worker', 'apps/desktop/src/main/agent/modelAuth.ts', [
-  'skipDnsCheck',
+grepCheck('modelAuth always validates plugin-provider DNS', 'apps/desktop/src/main/agent/modelAuth.ts', [
+  'await assertResolvedIp(urlCheck.url.hostname)',
 ])
 grepCheck('modelAuth persistApiKey guards plugin_', 'apps/desktop/src/main/agent/modelAuth.ts', [
   "startsWith('plugin_')",
@@ -213,10 +211,8 @@ grepCheck('llmConfig isolates plugin_', 'apps/desktop/src/main/agent/llmConfig.t
 grepCheck('childSession passes dataRoot', 'apps/desktop/src/main/agent/childSession.ts', [
   'ensureCustomProvidersRegistered(rt, dataRoot)',
 ])
-grepCheck('workerHost wires plugins + isolates key', 'apps/desktop/src/main/agent/sandbox/workerHost.ts', [
-  'listEnabledPluginProviders',
-  'plugin_',
-  'interpolateProviderBaseUrl',
+grepCheck('workerHost registers providers with DNS validation', 'apps/desktop/src/main/agent/sandbox/workerHost.ts', [
+  'ensureCustomProvidersRegistered(rt)',
 ])
 
 console.log(`\n${passed} passed, ${failed} failed (behavior + grep)`)

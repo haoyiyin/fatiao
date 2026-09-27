@@ -120,10 +120,6 @@ export interface SeatbeltSpawnOpts {
   writableRoots: readonly string[]
   /** Extra read roots (v1 reads all, this is reserved). */
   readRoots?: readonly string[]
-  /** Loopback egress-proxy port (sandboxNetwork=locked). Undefined ⇒ no outbound allow. */
-  proxyPort?: number
-  /** sandboxNetwork=open: allow outbound to any host (the profile cannot pin it). */
-  allowOutbound?: boolean
 }
 
 export type SeatbeltSpawnResult =
@@ -177,8 +173,6 @@ function buildProfile(opts: SeatbeltSpawnOpts): string {
   return buildDarwinProfile({
     writableRoots: opts.writableRoots,
     readRoots: opts.readRoots,
-    proxyPort: opts.proxyPort,
-    allowOutbound: opts.allowOutbound,
     // Inject the realpath resolver: every emitted root is resolved, never the
     // path the app was configured with.
     resolvePath: resolveRealRoot,

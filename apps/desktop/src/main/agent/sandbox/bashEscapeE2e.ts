@@ -1,5 +1,5 @@
 /**
- * P10.2a permission-rework e2e: prove the sandboxed worker's bash subprocess
+ * Sandbox bash e2e: prove the sandboxed worker's bash subprocess
  * cannot escape the workspace-write roots, observe whether it CAN write inside
  * the session workspace, and run a host-side token-hardening self-test on the
  * real restricted token.

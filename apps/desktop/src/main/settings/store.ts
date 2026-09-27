@@ -1,8 +1,6 @@
 import { join } from 'path'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, renameSync, statSync } from 'fs'
 import { z } from 'zod'
-import { PermissionConfigSchema } from '@fatiao/shared'
-import type { PermissionConfig } from '@fatiao/shared'
 
 // ── Schema ──
 
@@ -25,12 +23,8 @@ const MainSettingsSchema = z.object({
   version: z.number().default(2),
   agentSandbox: z.boolean().default(true),
   agentSelfImprove: z.boolean().default(true),
-  /** Sandbox network egress: 'locked' = allowlist via main-side proxy; 'open' = unrestricted. */
-  sandboxNetwork: z.enum(['locked', 'open']).default('locked'),
-  /** Worker fs write-path jail: true = writes outside sandbox roots throw E_ACCESS_DENIED. */
+  /** Worker fs write-path jail: true = writes outside sandbox roots throw E_SANDBOX_DENIED. */
   sandboxHardening: z.boolean().default(true),
-  /** Default per-session permission config (v2). */
-  defaultPermission: PermissionConfigSchema.default({ approval: 'ask' }),
   llmProvider: z.string().optional(),
   llmModel: z.string().optional(),
   /** Last model used by an agent:run — carried into runs without explicit modelOverride. */
@@ -45,9 +39,7 @@ export type MainSettings = z.infer<typeof MainSettingsSchema>
 
 // ── Default ──
 
-const DEFAULT_PERMISSION: PermissionConfig = Object.freeze({ approval: 'ask' })
-
-const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox: true, agentSelfImprove: true, sandboxNetwork: 'locked', sandboxHardening: true, defaultPermission: DEFAULT_PERMISSION, customModels: [], lastModel: null })
+const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox: true, agentSelfImprove: true, sandboxHardening: true, customModels: [], lastModel: null })
 
 // ── Internal state ──
 
@@ -85,19 +77,9 @@ function loadFromDisk(): MainSettings {
     if (!existsSync(fp)) return DEFAULT_SETTINGS
     const raw = readFileSync(fp, 'utf-8')
     const json = JSON.parse(raw)
-    // v1 → v2 additive migration: pre-v2/versionless files get version 2 so the schema
-    // fills defaultPermission. Unknown future keys are dropped by zod (N-1 safe).
+    // v1 → v2 additive migration: pre-v2/versionless files get version 2. Unknown future keys are dropped by zod (N-1 safe).
     const legacy = json == null || json.version == null || json.version < 2
     const migrated = legacy ? { ...(json ?? {}), version: 2 } : json
-
-    // v2 → v3 permission migration: three-tier PermissionConfig (sandbox + approval)
-    // collapses to two-tier (approval only). Drop the sandbox key in-memory only
-    // (no saveToDisk side effect — idempotent, re-runs until the next save writes
-    // the cleaned shape).
-    const dp = migrated?.defaultPermission
-    if (dp && typeof dp === 'object' && !Array.isArray(dp) && 'sandbox' in dp) {
-      delete dp.sandbox
-    }
 
     return MainSettingsSchema.parse(migrated) as MainSettings
   } catch {
@@ -150,9 +132,7 @@ function settingsFileMtimeMs(): number {
 
 export function setMainSettings(partial: {
   agentSandbox?: boolean
-  sandboxNetwork?: 'locked' | 'open'
   sandboxHardening?: boolean
-  defaultPermission?: PermissionConfig
   llmProvider?: string
   llmModel?: string
   lastModel?: { providerId: string; modelId: string } | null

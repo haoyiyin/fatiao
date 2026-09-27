@@ -1,7 +1,7 @@
 /**
  * Agent bridge policy: tool allowlist stages, risk classification, and gating.
  *
- * Stage-1 (free):     read-only / safe desktop actions — no approval.
+ * Stage-1 (free):     static tools allowed.
  * Stage-2 (mutators): empty — hook point, no tool currently gated.
  * Stage-3 (injectors): empty — hook point, no tool currently gated.
  * Deny:              process.kill must NEVER be bridged.
@@ -11,7 +11,6 @@ import { join, isAbsolute } from 'path'
 import { resolveSessionCwd } from '../session/store'
 import type { CapabilityKey } from '../pluginHost/capabilityRegistry'
 import type { ToolRisk } from './types'
-import type { ApprovalPolicy } from '@fatiao/shared'
 import { familyToolNames, familyRiskMap, readFamilyDecls } from '../tools/familyTools'
 import { getTool } from '../tools/registry'
 
@@ -171,21 +170,18 @@ export function isAgentBridgedTool(name: string, dataRoot: string | undefined = 
 }
 
 /**
- * Approval-aware gate decision. denyList is intentionally NOT consulted here —
- * callers must check isDeniedTool first (process.kill never reaches this).
+ * Gate decision. denyList is intentionally NOT consulted here — callers check isDeniedTool first.
  */
-export type ToolGateDecision = 'allow' | 'ask' | 'deny'
+export type ToolGateDecision = 'allow' | 'deny'
 
-export function evaluateTool(name: string, approval: ApprovalPolicy, dataRoot: string | undefined = process.env.FATIAO_DATA_ROOT ?? undefined): ToolGateDecision {
+// Future ask decisions will route through a subagent auto-approver.
+export function evaluateTool(name: string, dataRoot: string | undefined = process.env.FATIAO_DATA_ROOT ?? undefined): ToolGateDecision {
   if (familySet(dataRoot).has(name)) return 'allow'
   const instance = isPluginInstanceTool(name)
-  // ponytail: plugin instance tools are always Stage-1 (免批). Plugin
-  // enablement is the sole trust gate. Static lists stay (empty) as hooks.
-  const gated = stage2Set.has(name) || stage3Set.has(name)
-  const known = stage1Set.has(name) || gated || instance
-  if (!known) return 'deny'
-  if (!gated) return 'allow'
-  return approval === 'ask' ? 'ask' : 'allow'
+  // ponytail: plugin instance tools are always allowed. Plugin
+  // enablement is the sole trust gate. Static lists remain empty.
+  const known = stage1Set.has(name) || stage2Set.has(name) || stage3Set.has(name) || instance
+  return known ? 'allow' : 'deny'
 }
 
 export function riskForTool(name: string, dataRoot?: string): ToolRisk {

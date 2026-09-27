@@ -7,11 +7,9 @@ import {
   isDeniedTool,
   isAgentBridgedTool,
   evaluateTool,
-  riskForTool,
   allBridgedRegistryNames,
   resolveSessionCaptureFile,
 } from "./bridgePolicy";
-import { requestApproval, getRunApproval } from "./approvalQueue";
 import { listEnabledPluginToolDefs, invokePluginTool } from "../pluginRuntime";
 import { FatiaoErrorMessageZh } from "@fatiao/shared";
 
@@ -88,22 +86,8 @@ function bridgePluginTool(def: {
       }
 
       // Phase 2: mode-aware gate — denyList already filtered at registration.
-      const gate = evaluateTool(def.name, getRunApproval(rid ?? "") ?? "ask", dataRoot);
-      if (gate === "deny") {
-        throw new Error(FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO);
-      }
-      if (gate === "ask") {
-        const decision = rid
-          ? await requestApproval(rid, {
-              toolName: def.name,
-              args: params,
-              risk: riskForTool(def.name, dataRoot),
-            })
-          : 'rejected'
-        if (decision !== 'approved') {
-          throw new Error(`tool approval rejected: ${def.name}`);
-        }
-      }
+      const gate = evaluateTool(def.name, dataRoot);
+      if (gate === "deny") throw new Error(FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO);
 
       const session = sid ? { id: sid, runId: rid ?? undefined, ...(signal ? { signal } : {}) } : undefined
       const observation = await invokePluginTool(dataRoot ?? '', def.name, params, session);
@@ -159,22 +143,8 @@ function bridgeTool(def: { name: string; description: string }) {
       }
 
       // Phase 2: mode-aware gate — denyList already filtered at registration.
-      const gate = evaluateTool(def.name, getRunApproval(rid ?? "") ?? "ask", dataRoot);
-      if (gate === "deny") {
-        throw new Error(FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO);
-      }
-      if (gate === "ask") {
-        const decision = rid
-          ? await requestApproval(rid, {
-              toolName: def.name,
-              args: params,
-              risk: riskForTool(def.name, dataRoot),
-            })
-          : 'rejected'
-        if (decision !== 'approved') {
-          throw new Error(`tool approval rejected: ${def.name}`);
-        }
-      }
+      const gate = evaluateTool(def.name, dataRoot);
+      if (gate === "deny") throw new Error(FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO);
 
       // vision.capture writes under dataRoot; rewrite relative file to the
       // session cwd so the agent can read it back with its builtin read/bash.
@@ -232,9 +202,8 @@ export const AGENT_BRIDGED_REGISTRY_NAMES = allBridgedRegistryNames(
 
 /**
  * Register Fatiao tools with pi agent.
- * Core registry tools: Stage-1 free, Stage-2/3 gated by approval queue;
- * plugin instance tools 免批 (enablement is the trust gate); evaluateTool
- * keeps the empty static hook lists. koffi family gated by the windowsOps
+ * Core registry tools: Stage-1 free, unknown tools denied by bridge policy;
+ * plugin instance tools are allowed when declared. koffi family is gated by the windowsOps
  * capability. process.kill is denied — never bridged.
  *
  * Must be called after {@link registerCoreTools}.

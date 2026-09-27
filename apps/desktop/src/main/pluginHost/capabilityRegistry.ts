@@ -40,7 +40,7 @@ export function listPluginCapabilities(
  * Whether `cap` is enabled. Without a dataRoot (no user data dir) every
  * capability is closed (fail-closed): a missing dataRoot must never open a
  * capability. Otherwise true only if some enabled plugin has a truthy value
- * for `cap`. Object-typed capabilities (approval/memory/composer/
+ * for `cap`. Object-typed capabilities (memory/composer/
  * promptAppendix) are presence-checked.
  */
 export function capabilityEnabled(
