@@ -1,3 +1,25 @@
+export function isProjectSelectionLocked(session: { firstMessageAt?: number; messages?: readonly { role: string }[] } | null | undefined): boolean {
+  return !!session && (!!session.firstMessageAt || (session.messages ?? []).some((message) => message.role === 'user'))
+}
+
+export function projectSelectValue(projectPath?: string | null): string {
+  return projectPath ?? ''
+}
+
+/**
+ * Send-time project binding gate: only a session that is not materialized on
+ * disk yet (`sessionDir`) may bind a project. Do NOT test messages — runOne
+ * appends the optimistic user bubble before the first ensureDir, so "has a user
+ * message" is already true by the time the run preflight reads it (React
+ * re-render during `await prevFire`), which silently dropped the project.
+ */
+export function shouldBindProjectPath(
+  session: { sessionDir?: string | null } | null | undefined,
+  requested?: string | null,
+): string | undefined {
+  return !session?.sessionDir && requested ? requested : undefined
+}
+
 export interface AdoptIndexEntry {
   sessionId: string
   relativeDir?: string
@@ -8,6 +30,7 @@ export interface AdoptIndexEntry {
   title?: string
   /** When the first user message was sent (display/sort time). */
   firstMessageAt?: number
+  projectPath?: string
 }
 
 /**
@@ -24,6 +47,7 @@ export function isAutoSessionId(id: string): boolean {
 export interface AdoptOpen {
   title: string
   createdAt?: number
+  projectPath?: string
 }
 
 /**
@@ -70,7 +94,11 @@ export function adoptEntryToOpen(e: AdoptIndexEntry): AdoptOpen {
       : typeof e.createdAt === 'number'
         ? e.createdAt
         : undefined
-  return createdAt !== undefined ? { title, createdAt } : { title }
+  return {
+    title,
+    ...(createdAt !== undefined ? { createdAt } : {}),
+    ...(typeof e.projectPath === 'string' ? { projectPath: e.projectPath } : {}),
+  }
 }
 
 /**

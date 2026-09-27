@@ -369,6 +369,10 @@
     "global.errorReload": "Recargar",
     "browser.history": "Historial",
     "browser.history.empty": "Sin historial",
-    "browser.history.clear": "Borrar"
+    "browser.history.clear": "Borrar",
+    "chat.project": "Project folder",
+    "chat.projectNone": "None",
+    "chat.projectPick": "Choose folder…",
+    "chat.projectLocked": "Project folder cannot be changed now"
   }
 }

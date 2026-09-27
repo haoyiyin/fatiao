@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { mergeMessageAnnotation, pickAnnotationTarget, sanitizeAnnotationList, type MessageAnnotation } from '@fatiao/shared'
 import { kbAnnotationFrom } from '../chat/messageAnnotations'
 import { useSession } from '../state/SessionContext'
+import { shouldBindProjectPath } from '../state/sessionAdopt'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { AppLocale, MessageKey } from '../i18n/i18n'
@@ -2216,6 +2217,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     opts?: {
       modelOverride?: import('../types/session').ModelOverride | null
       mounts?: Record<string, unknown>
+      projectPath?: string | null
     },
     attachments?: Attachment[],
     knowledgeBases?: { id: string; name: string }[],
@@ -2311,15 +2313,22 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     try {
     // Ensure per-session disk folder before agent:run
     try {
+      const existingSession = storeRef.current.sessions.find((s) => s.id === sid)
+      // Bind the project only while the session is not materialized on disk yet.
+      // See shouldBindProjectPath: never gate on messages — the optimistic user
+      // bubble already exists here (React re-render during `await prevFire`).
+      const projectPath = shouldBindProjectPath(existingSession, opts?.projectPath)
       const dirRes = (await window.api.sessionEnsureDir({
         sessionId: sid,
         firstMessage: text,
+        ...(projectPath ? { projectPath } : {}),
       })) as {
         ok?: boolean
         message?: string
         value?: { relativeDir: string; createdDate: string; folderName: string }
       }
       if (dirRes?.ok && dirRes.value) {
+        if (projectPath) dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath })
         dispatch({
           type: 'session/setDir',
           sessionId: sid,
@@ -2769,6 +2778,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         knowledgeBases?: { id: string; name: string }[]
         kbSegments?: KBTextSegment[]
         mounts?: Record<string, unknown>
+        projectPath?: string | null
       },
       attachments?: Attachment[],
     ): Promise<boolean> => {
@@ -2785,12 +2795,41 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       const mo = opts?.modelOverride
       if (!sid) {
         sid = uuid()
+        // Bind the project on disk BEFORE the row appears in the renderer store.
+        // Mounting ChatComposer right after this dispatch triggers background
+        // readers (the todo dock's state read, the composer warmup) that resolve
+        // the session dir through the host's ensureSessionDir service WITHOUT a
+        // projectPath — whoever writes first wins, so the user's pick must land
+        // first (the store also promotes a still-unused entry, belt and braces).
+        let preDir: { relativeDir: string; createdDate: string; folderName: string } | undefined
+        if (opts?.projectPath) {
+          try {
+            const pre = (await window.api.sessionEnsureDir({
+              sessionId: sid,
+              firstMessage: trimmed,
+              projectPath: opts.projectPath,
+            })) as { ok?: boolean; value?: { relativeDir: string; createdDate: string; folderName: string } }
+            if (pre?.ok && pre.value) preDir = pre.value
+          } catch {
+            /* fall through — runOne retries the same call */
+          }
+        }
         dispatch({ type: 'session/create', sessionId: sid, modelOverride: mo ?? null })
         // Do NOT copy send-time KB ids onto the session. That field is the
         // composer draft; writing it here remounts chips in ChatComposer after
         // NewTaskPage unmounts. The run reads ids from opts / knowledgeBases.
         if (opts?.permissionMode) {
           dispatch({ type: 'session/setPermissionMode', sessionId: sid, permissionMode: opts.permissionMode })
+        }
+        if (opts?.projectPath) dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath: opts.projectPath })
+        if (preDir) {
+          dispatch({
+            type: 'session/setDir',
+            sessionId: sid,
+            sessionDir: preDir.relativeDir,
+            createdDate: preDir.createdDate,
+            folderName: preDir.folderName,
+          })
         }
       } else if (mo) {
         dispatch({ type: 'session/setModelOverride', sessionId: sid, modelOverride: mo })

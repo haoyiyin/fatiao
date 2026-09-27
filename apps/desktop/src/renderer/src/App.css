@@ -1227,10 +1227,10 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   flex-direction: column;
   align-items: flex-start;
   justify-content: flex-start;
-  flex: 0 0 72px;
-  width: 72px;
-  max-width: 72px;
-  min-width: 72px;
+  flex: 0 0 148px;
+  width: 148px;
+  max-width: 148px;
+  min-width: 148px;
   align-self: stretch;
   min-height: 0;
   gap: 4px;
@@ -1247,13 +1247,13 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
-  /* One row = 2 uniform occupants; overflow scrolls vertically. */
+  /* One row = 3 compact icon occupants; overflow scrolls vertically. */
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, 34px);
   grid-auto-rows: 34px;
   gap: 4px;
   align-content: start;
-  justify-content: stretch;
+  justify-content: start;
   overflow-y: auto;
   overflow-x: hidden;
 }
@@ -1276,23 +1276,21 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   flex-shrink: 0;
   margin-top: auto;
 }
-.ft-composer-left-rail-actions {
+.ft-composer-left-rail-controls {
   display: flex;
   align-items: center;
-  gap: 0;
-}
-.ft-composer-left-rail .ft-composer-rail-perm {
+  gap: 2px;
   width: 100%;
   min-width: 0;
-  max-width: 72px;
-  flex-shrink: 0;
 }
-.ft-composer-left-rail .ft-composer-permission.ant-select {
+.ft-composer-left-rail .ft-composer-project.ant-select {
   width: 72px !important;
   max-width: 72px !important;
   min-width: 0 !important;
+  flex: 0 0 72px;
+  color: var(--ft-text-muted) !important;
 }
-.ft-composer-left-rail .ft-composer-permission .ant-select-selection-item {
+.ft-composer-left-rail .ft-composer-project .ant-select-selection-item {
   max-width: 64px;
 }
 .ft-composer-main {
@@ -1322,11 +1320,10 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   justify-content: flex-end;
   gap: 8px;
 }
-.ft-composer-bottom-left {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
+/* Paperclip: top-right corner of the input box, out of the text flow. */
+.ft-composer-card .ft-composer-input-wrap > .ft-composer-upload-corner {
+  align-self: flex-start;
+  flex: 0 0 auto;
 }
 .ft-composer-bottom-left-top {
   display: flex;

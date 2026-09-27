@@ -169,6 +169,10 @@ export type MessageKey =
   | 'chat.name.assistant'
   | 'chat.name.user'
   | 'chat.pending'
+  | 'chat.project'
+  | 'chat.projectNone'
+  | 'chat.projectPick'
+  | 'chat.projectLocked'
   | 'chat.permissionMode'
   | 'chat.permissionDefault'
   | 'chat.permissionFull'
@@ -558,6 +562,10 @@ const zh: Record<MessageKey, string> = {
   'chat.name.assistant': 'Fatiao',
   'chat.name.user': '你',
   'chat.pending': '正在回复…',
+  'chat.project': '项目文件夹',
+  'chat.projectNone': '无',
+  'chat.projectPick': '选择文件夹…',
+  'chat.projectLocked': '当前不可更改项目文件夹',
   'chat.permissionMode': '运行权限',
   'chat.permissionDefault': '默认权限',
   'chat.permissionFull': '完全授权',
@@ -940,6 +948,10 @@ const en: Record<MessageKey, string> = {
   'chat.name.assistant': 'Fatiao',
   'chat.name.user': 'You',
   'chat.pending': 'Responding…',
+  'chat.project': 'Project folder',
+  'chat.projectNone': 'None',
+  'chat.projectPick': 'Choose folder…',
+  'chat.projectLocked': 'Project folder cannot be changed now',
   'chat.permissionMode': 'Permission',
   'chat.permissionDefault': 'Default',
   'chat.permissionFull': 'Full access',

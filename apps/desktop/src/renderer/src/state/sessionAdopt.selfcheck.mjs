@@ -10,7 +10,7 @@ registerHooks({
     return n(s, c)
   },
 })
-const { computeAdoptEntries, isAutoSessionId, adoptEntryToOpen, isHistoryRow, rehydrateAction } = await import('./sessionAdopt.ts')
+const { computeAdoptEntries, isAutoSessionId, adoptEntryToOpen, isHistoryRow, rehydrateAction, isProjectSelectionLocked, projectSelectValue, shouldBindProjectPath } = await import('./sessionAdopt.ts')
 let failed = 0
 function check(name, cond) { if (cond) console.log(`PASS  ${name}`); else { failed++; console.log(`FAIL  ${name}`) } }
 
@@ -98,6 +98,19 @@ function check(name, cond) { if (cond) console.log(`PASS  ${name}`); else { fail
   check('adopt ignores a blank title', blank.title === 'id-5'.slice(0, 8), blank.title)
   const mutated = adoptEntryToOpen({ sessionId: 'id-1', firstMessageAt: 1789278407757, folderName: '20260913201144' }).title
   check('mutation: dropping the index title changes the label', mutated !== sent.title, mutated)
+}
+
+// Project selection locks only after the first user message; null means no folder.
+{
+  check('unsent session keeps project selection editable', !isProjectSelectionLocked({ messages: [] }))
+  check('session with a user message locks project selection', isProjectSelectionLocked({ messages: [{ role: 'user' }] }))
+  check('null projectPath renders as no selection', projectSelectValue(null) === '')
+  // Regression: the optimistic user bubble is appended before the first ensureDir,
+  // so the binding gate must look at sessionDir — never at messages.
+  check('optimistic user bubble does not drop the project binding', shouldBindProjectPath({ messages: [{ role: 'user' }] }, '/proj') === '/proj')
+  check('unsent session binds the requested project', shouldBindProjectPath({ messages: [] }, '/proj') === '/proj')
+  check('materialized session never re-binds', shouldBindProjectPath({ sessionDir: '20260927/120000' }, '/proj') === undefined)
+  check('no request → no binding', shouldBindProjectPath(undefined, null) === undefined)
 }
 
 // isHistoryRow — never-sent drafts are not history (attach-only must not add a row)

@@ -16,7 +16,7 @@ import {
   type ArtifactDocumentType,
   type ArtifactMetaType,
 } from './schema'
-import { resolveSessionCwd } from '../session/store'
+import { resolveSessionCwd, getSessionEntry } from '../session/store'
 
 // ── Slides → document migration (存量数据自动迁移) ──
 
@@ -126,6 +126,35 @@ export function resolveArtifactPath(userPath: string): string {
 }
 
 /**
+ * Jail-resolve an artifact file path for its owning session.
+ *
+ * Project-bound sessions live OUTSIDE dataRoot and store their file paths
+ * relative to the project folder (or as an absolute path inside it). Normal
+ * sessions store dataRoot-relative paths. Either way the resolved file must
+ * land inside the session cwd — never the whole disk. Legacy callers with no
+ * index entry (tooling tests) keep the old dataRoot-relative resolution.
+ */
+export function resolveArtifactPathForSession(userPath: string, sessionId: string): string {
+  const dataRoot = ensureDataRoot()
+  let entry: ReturnType<typeof getSessionEntry> = null
+  try {
+    entry = getSessionEntry(sessionId)
+  } catch {
+    entry = null
+  }
+  // No entry (legacy / tooling): resolve the historical dataRoot-relative way.
+  if (!entry) return resolveArtifactPath(userPath)
+  const sessionCwd = resolveSessionCwd(sessionId, dataRoot)
+  const abs = entry.projectPath
+    ? (isAbsolute(userPath) ? normalize(userPath) : resolve(sessionCwd, userPath))
+    : resolveArtifactPath(userPath)
+  if (abs !== sessionCwd && !abs.startsWith(sessionCwd + sep)) {
+    throw new Error('Path escapes session directory')
+  }
+  return abs
+}
+
+/**
  * Jail-resolve a file artifact's content.path under its session cwd.
  * Shared jail logic (mirrors ipc.ts); kept here for future office preview resolution.
  */
@@ -137,13 +166,7 @@ export function resolveFileArtifactAbs(doc: ArtifactDocumentType): string {
   if (raw.includes('\0') || raw.startsWith('\\\\') || raw.startsWith('//')) {
     throw new Error('Invalid file path')
   }
-  const dataRoot = process.env['FATIAO_DATA_ROOT']
-  if (!dataRoot) throw new Error('data root not initialized')
-  const jailed = resolveArtifactPath(raw)
-  const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
-  if (jailed !== sessionCwd && !jailed.startsWith(sessionCwd + sep)) {
-    throw new Error('Path escapes session directory')
-  }
+  const jailed = resolveArtifactPathForSession(raw, doc.sessionId)
   if (!existsSync(jailed) || !statSync(jailed).isFile()) {
     throw new Error('File not found')
   }

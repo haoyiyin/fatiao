@@ -166,6 +166,8 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
               // updatedAt, so bumping it rewrote every history row to "now"
               // the moment it was clicked.
               ...(action.title !== undefined ? { title: action.title } : {}),
+              ...(action.projectPath !== undefined ? { projectPath: action.projectPath } : {}),
+              ...(action.firstMessageAt !== undefined ? { firstMessageAt: action.firstMessageAt } : {}),
               ...(action.messages !== undefined ? { messages: action.messages } : {}),
               ...(action.artifacts !== undefined ? { artifacts: action.artifacts } : {}),
             }
@@ -176,6 +178,8 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
       }
       const created = makeSession(action.sessionId)
       if (action.title !== undefined) created.title = action.title
+      if (action.projectPath !== undefined) created.projectPath = action.projectPath
+      if (action.firstMessageAt !== undefined) created.firstMessageAt = action.firstMessageAt
       if (action.messages !== undefined) created.messages = action.messages
       if (action.artifacts !== undefined) created.artifacts = action.artifacts
       created.updatedAt = now
@@ -759,6 +763,13 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           s.id === action.sessionId ? { ...s, permissionMode: action.permissionMode } : s
         )
       }
+    case 'session/setProjectPath':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === action.sessionId ? { ...s, projectPath: action.projectPath } : s
+        )
+      }
     case 'session/setMounts':
       return {
         ...state,
@@ -1149,6 +1160,16 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
       const { computeAdoptEntries, adoptEntryToOpen } = await import('./sessionAdopt')
       const localIds = new Set(storeRef.current.sessions.map((s) => s.id))
       const deleted = new Set(Array.isArray(deletedArr) ? deletedArr.filter((x): x is string => typeof x === 'string') : [])
+      for (const entry of entries as { sessionId?: string; title?: string; projectPath?: string; firstMessageAt?: number }[]) {
+        if (typeof entry?.sessionId !== 'string' || !localIds.has(entry.sessionId)) continue
+        rawDispatch({
+          type: 'session/open',
+          sessionId: entry.sessionId,
+          title: typeof entry.title === 'string' ? entry.title : undefined,
+          ...(typeof entry.projectPath === 'string' ? { projectPath: entry.projectPath } : {}),
+          ...(typeof entry.firstMessageAt === 'number' ? { firstMessageAt: entry.firstMessageAt } : {}),
+        } as import('../types/session').SessionAction)
+      }
       const toAdopt = computeAdoptEntries(localIds, entries as never, deleted)
       if (!toAdopt.length) return
       for (const e of toAdopt) {
@@ -1162,6 +1183,8 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
           // Boot adopt must not steal focus (the app lands on the new-task hero).
           activate: false,
           ...(opened.createdAt !== undefined ? { createdAt: opened.createdAt } : {}),
+          ...(typeof e.firstMessageAt === 'number' ? { firstMessageAt: e.firstMessageAt } : {}),
+          ...(typeof e.projectPath === 'string' ? { projectPath: e.projectPath } : {}),
         } as unknown as import('../types/session').SessionAction)
         if (typeof e.relativeDir === 'string' && e.relativeDir) {
           const parts = e.relativeDir.split('/')

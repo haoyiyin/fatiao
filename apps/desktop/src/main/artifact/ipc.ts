@@ -17,12 +17,13 @@ import {
   deleteArtifact,
   assertSafeArtifactId,
   resolveArtifactPath,
+  resolveArtifactPathForSession,
 } from './store'
 import { exportArtifactFile, exportFileName, resolveExportFormat } from './export'
 import { ingestOffice, officeFileContent, persistDeckMedia, type OfficeExt } from './officeIngest'
 import { ensurePdfGenerated } from './pdf/generate'
 import { readFileSync, statSync, existsSync, writeFileSync, copyFileSync } from 'fs'
-import { extname, basename, sep } from 'path'
+import { extname, basename } from 'path'
 import { isTrustedSender } from '../agentIpc'
 import { readMediaFile } from './pptxMedia'
 import { CURRENT_PIPELINE_VERSION } from './officeModel'
@@ -45,7 +46,6 @@ async function cachedIngestOffice(opts: { abs: string; ext: OfficeExt; relPath: 
   } catch { return ingestOffice(opts) }
 }
 import { onImportJobDone } from '../agent/sandbox/importJobRegistry'
-import { resolveSessionCwd } from '../session/store'
 import { appendDiag } from '../agent/agentDiag'
 
 
@@ -619,7 +619,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       if (!doc.content.path) {
         return failure('Image artifact has no source', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
       }
-      const abs = resolveArtifactPath(doc.content.path)
+      const abs = resolveArtifactPathForSession(doc.content.path, doc.sessionId)
       if (!existsSync(abs)) return failure('图片文件不存在。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
       const MAX_IMG = 12 * 1024 * 1024
       const size = statSync(abs).size
@@ -778,13 +778,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
     if (raw.includes('\0') || raw.startsWith('\\\\') || raw.startsWith('//')) {
       throw new Error('Invalid file path')
     }
-    const dataRoot = process.env['FATIAO_DATA_ROOT']
-    if (!dataRoot) throw new Error('data root not initialized')
-    const jailed = resolveArtifactPath(raw)
-    const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
-    if (jailed !== sessionCwd && !jailed.startsWith(sessionCwd + sep)) {
-      throw new Error('Path escapes session directory')
-    }
+    const jailed = resolveArtifactPathForSession(raw, doc.sessionId)
     if (!existsSync(jailed) || !statSync(jailed).isFile()) {
       throw new Error('File not found')
     }
@@ -795,11 +789,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
     const raw = doc.sourcePath
     if (typeof raw !== 'string' || !raw) throw new Error('Not a file artifact')
     if (raw.includes('\0') || raw.startsWith('\\\\') || raw.startsWith('//')) throw new Error('Invalid file path')
-    const dataRoot = process.env['FATIAO_DATA_ROOT']
-    if (!dataRoot) throw new Error('data root not initialized')
-    const jailed = resolveArtifactPath(raw)
-    const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
-    if (jailed !== sessionCwd && !jailed.startsWith(sessionCwd + sep)) throw new Error('Path escapes session directory')
+    const jailed = resolveArtifactPathForSession(raw, doc.sessionId)
     if (!existsSync(jailed) || !statSync(jailed).isFile()) throw new Error('File not found')
     return jailed
   }
@@ -930,47 +920,11 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       try {
         if (doc.content.format === 'office') {
           abs = resolveArtifactPath(raw)
-        } else if (doc.content.format === 'file') {
-          abs = resolveFileArtifactAbs(doc as ArtifactDocumentType & { content: { format: 'file'; path: string } })
-          // if sourcePath was the resolved source and differs from content.path, re-resolve sourcePath via session jail
-          if (raw !== (doc.content as { path: string }).path) {
-            // raw is sourcePath (session-cwd-relative); resolve via session cwd
-            const dataRoot = process.env['FATIAO_DATA_ROOT']
-            if (!dataRoot) throw new Error('data root not initialized')
-            const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
-            const cand = resolveArtifactPath(raw)
-            // if raw was session-relative, cand is dataRoot/raw — not inside sessionCwd, try sessionCwd join
-            if (cand !== sessionCwd && !cand.startsWith(sessionCwd + sep)) {
-              const alt = resolveArtifactPath(sessionCwd.replace(process.env['FATIAO_DATA_ROOT']!, '').replace(/^[/\\]+/, '') + sep + raw)
-              // fallback: direct join under sessionCwd
-              const { join: pjoin2 } = await import('path')
-              const direct = pjoin2(sessionCwd, raw)
-              const { existsSync: ex2, statSync: st2 } = await import('fs')
-              if (ex2(direct) && st2(direct).isFile()) abs = direct
-              else if (ex2(alt) && st2(alt).isFile()) abs = alt
-              else if (ex2(cand) && st2(cand).isFile()) abs = cand
-              else throw new Error('File not found')
-            }
-          }
         } else {
-          // deck/doc/sheet with sourcePath: try office resolve then session jail
-          try {
-            abs = resolveArtifactPath(raw)
-            if (!existsSync(abs)) throw new Error('not found')
-          } catch {
-            const dataRoot = process.env['FATIAO_DATA_ROOT']
-            if (!dataRoot) throw new Error('data root not initialized')
-            const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
-            const { join: pjoin3 } = await import('path')
-            const direct = pjoin3(sessionCwd, raw)
-            if (existsSync(direct)) abs = direct
-            else {
-              // also try dataRoot-relative
-              const cand2 = resolveArtifactPath(raw)
-              if (existsSync(cand2)) abs = cand2
-              else throw new Error('File not found')
-            }
-          }
+          // file / deck / doc / sheet: jail the source path to the session cwd.
+          // sourcePath is stored session-cwd-relative (project sessions live
+          // outside dataRoot), so this never assumes dataRoot containment.
+          abs = resolveArtifactPathForSession(raw, doc.sessionId)
         }
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err))

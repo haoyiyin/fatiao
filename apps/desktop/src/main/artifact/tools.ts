@@ -1,7 +1,7 @@
 import {
   genArtifactId,
   saveArtifact,
-  resolveArtifactPath,
+  resolveArtifactPathForSession,
   pdfPath,
   tryUnlinkPreviewFile,
 } from './store'
@@ -20,7 +20,7 @@ import { appendDiag } from '../agent/agentDiag'
 
 const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp']
 
-function validateImageContent(content: { path?: string; dataUrl?: string }): void {
+function validateImageContent(content: { path?: string; dataUrl?: string }, sessionId: string): void {
   if (content.dataUrl !== undefined) {
     if (!/^data:image\/[a-z0-9.+-]+;base64,/.test(content.dataUrl)) {
       throw new Error('Image dataUrl must be a base64 data:image/ URL')
@@ -30,7 +30,7 @@ function validateImageContent(content: { path?: string; dataUrl?: string }): voi
   if (typeof content.path !== 'string' || !content.path) {
     throw new Error('Image artifact needs a dataUrl or a path')
   }
-  const resolved = resolveArtifactPath(content.path)
+  const resolved = resolveArtifactPathForSession(content.path, sessionId)
   if (!existsSync(resolved)) {
     throw new Error(`Image file not found: ${content.path}`)
   }
@@ -45,7 +45,7 @@ function isUncOrDevicePath(p: string): boolean {
   return false
 }
 
-/** Jail file artifact path to session cwd + dataRoot; stamp name/size. */
+/** Jail file artifact path to the owning session cwd (never wider); stamp name/size. */
 function validateFileContent(
   content: { path: string; name?: string; mime?: string; size?: number },
   sessionId: string,
@@ -62,19 +62,24 @@ function validateFileContent(
   if (abs !== sessionCwd && !abs.startsWith(sessionCwd + sep)) {
     throw new Error('ARTIFACT_VALIDATION: path escapes session directory')
   }
+  // Store dataRoot-relative when under dataRoot (legacy normal sessions);
+  // project sessions live outside dataRoot, so store the session-cwd-relative
+  // path. Both forms re-resolve through resolveArtifactPathForSession, which
+  // keeps the file inside the session cwd either way.
   const relToRoot = relative(dataRoot, abs)
-  if (!relToRoot || relToRoot.startsWith('..') || isAbsolute(relToRoot)) {
-    throw new Error('ARTIFACT_VALIDATION: path escapes data root')
+  const underDataRoot = Boolean(relToRoot) && !relToRoot.startsWith('..') && !isAbsolute(relToRoot)
+  const stored = (underDataRoot ? relToRoot : relative(sessionCwd, abs)).replace(/\\/g, '/')
+  if (!stored || stored.startsWith('..') || isAbsolute(stored)) {
+    throw new Error('ARTIFACT_VALIDATION: path escapes session directory')
   }
-  const jailed = resolveArtifactPath(relToRoot)
-  if (!existsSync(jailed)) {
+  if (!existsSync(abs)) {
     throw new Error(`ARTIFACT_VALIDATION: File not found: ${content.path}`)
   }
-  const st = statSync(jailed)
+  const st = statSync(abs)
   if (!st.isFile()) throw new Error('ARTIFACT_VALIDATION: path is not a file')
   return {
-    path: relToRoot.replace(/\\/g, '/'),
-    name: content.name ?? basename(jailed),
+    path: stored,
+    name: content.name ?? basename(abs),
     ...(typeof content.mime === 'string' ? { mime: content.mime } : {}),
     size: content.size ?? st.size,
   }
@@ -123,6 +128,15 @@ function relToDataRoot(absPath: string): string | null {
   const rel = relative(dataRoot, absPath)
   if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null
   return rel.replace(/\\/g, '/')
+}
+
+/**
+ * Path to store in an image artifact's `content.path`: dataRoot-relative when
+ * the file lives under dataRoot (legacy normal sessions), else the session-cwd-
+ * relative path (project-bound sessions live outside dataRoot).
+ */
+function storedArtifactPath(absPath: string, relFromCwd: string): string {
+  return relToDataRoot(absPath) ?? relFromCwd.replace(/\\/g, '/')
 }
 
 function pathHasIgnoredSegment(relFromCwd: string): boolean {
@@ -220,14 +234,13 @@ async function buildImportedContent(
     }
   }
   if (AUTO_CARD_IMAGE_EXT.has(ext)) {
-    const rel = relToDataRoot(abs)
-    if (!rel) return null
+    const stored = storedArtifactPath(abs, relFromCwd)
     try {
-      validateImageContent({ path: rel })
+      validateImageContent({ path: stored }, sessionId)
     } catch {
       return null
     }
-    return { content: { format: 'image', path: rel }, format: 'image' }
+    return { content: { format: 'image', path: stored }, format: 'image' }
   }
   if (ext === '.txt' || ext === '.json' || ext === '.js') {
     let text: string
@@ -370,7 +383,6 @@ export async function importSessionCwdFile(opts: {
     const cwd = resolve(opts.sessionCwd)
     extLocal = extname(abs).toLowerCase()
     if (abs !== cwd && !abs.startsWith(cwd + sep)) { emit({ reason: 'jail' }); return null }
-    if (relToDataRoot(abs) == null) { emit({ reason: 'dataRoot' }); return null }
     const base = basename(abs)
     if (!base || base.startsWith('.') || base.startsWith('~$')) { emit({ reason: 'basename' }); return null }
     const relFromCwd = relative(cwd, abs)
