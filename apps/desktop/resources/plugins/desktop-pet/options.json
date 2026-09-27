@@ -1,0 +1,14 @@
+{
+  "options": [
+    {
+      "key": "look",
+      "type": "select",
+      "label": "形象",
+      "labelEn": "Look",
+      "choices": ["dog", "cat", "panda"]
+    },
+    { "key": "shown", "type": "boolean", "label": "显示", "labelEn": "Show" },
+    { "key": "x", "type": "number", "label": "x", "labelEn": "x" },
+    { "key": "y", "type": "number", "label": "y", "labelEn": "y" }
+  ]
+}
