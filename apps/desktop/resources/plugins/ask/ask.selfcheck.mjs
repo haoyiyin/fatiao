@@ -11,7 +11,8 @@ import {
   executeAskUserQuestion,
   formatForModel,
   ASK_USER_QUESTION_TOOL_NAME,
-} from './pi-extension.js'
+  register,
+} from './backend.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 
@@ -21,7 +22,7 @@ const check = (name, cond) => {
   else { console.log('FAIL ', name); failures += 1 }
 }
 
-const text = (res) => res.content[0].text
+const text = (res) => res
 const q = (extra) => ({
   questions: [
     {
@@ -64,30 +65,37 @@ const apiReturning = (values) => {
 
 const optionCase = apiReturning(['1. A — first'])
 const r1 = await executeAskUserQuestion(optionCase, q())
-check('option pick resolves to its label', r1.details.answers[0].kind === 'option' && r1.details.answers[0].answer === 'A')
+check('option pick resolves to its label', /Q1 \[Pick one\]: option → A/.test(r1))
 check('select payload carries the options', optionCase.calls[0].kind === 'select' && optionCase.calls[0].options.length === 2)
 check('model text lists the answer', /User answers:\nQ1 \[Pick One\]/.test(text(r1).replace('Pick one', 'Pick One')))
 
 const customCase = apiReturning(['something else'])
 const r2 = await executeAskUserQuestion(customCase, q())
-check('free text is kept as custom', r2.details.answers[0].kind === 'custom' && r2.details.answers[0].answer === 'something else')
+check('free text is kept as custom', /Q1 \[Pick one\]: custom → something else/.test(r2))
 
 const multiCase = apiReturning(['1,2'])
 const r3 = await executeAskUserQuestion(multiCase, q({ multiSelect: true }))
-check('multi input maps to labels', r3.details.answers[0].kind === 'multi' && r3.details.answers[0].selected.join(',') === 'A,B')
+check('multi input maps to labels', /Q1 \[Pick one\]: multi → A, B/.test(r3))
 check('multi uses the input prompt kind', multiCase.calls[0].kind === 'input')
 
 const cancelCase = apiReturning([undefined])
 const r4 = await executeAskUserQuestion(cancelCase, q())
-check('cancel marks the result cancelled', r4.details.cancelled === true)
 check('cancel text tells the model not to treat it as an answer', /DECLINE/.test(text(r4)))
 
 const badCase = apiReturning([])
 const r5 = await executeAskUserQuestion(badCase, { questions: [] })
-check('invalid params never call the host', badCase.calls.length === 0 && r5.details.error === 'no_questions')
+check('invalid params never call the host', badCase.calls.length === 0 && /invalid questionnaire \(no_questions\)/.test(r5))
 
 check('formatForModel reports errors', formatForModel({ answers: [], cancelled: true, error: 'x' }) === 'Error: x')
-check('tool name is stable', ASK_USER_QUESTION_TOOL_NAME === 'ask_user_question')
+check('tool name is stable', ASK_USER_QUESTION_TOOL_NAME === 'question')
+
+const registered = new Map()
+register({
+  askRaise: async () => '1. A — first',
+  registerTool: (name, fn) => registered.set(name, fn),
+})
+check('backend registers question handler', registered.has('question'))
+check('registered handler executes questionnaire', /option → A/.test(await registered.get('question')(q())))
 
 // ── dock card: ONE global FIFO, but each session renders its OWN first ask ──
 //

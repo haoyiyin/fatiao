@@ -96,7 +96,7 @@ export function checkCircuit(
             : `CIRCUIT_OPEN: ${toolName} failed ${CIRCUIT_THRESHOLD}x with the SAME arguments. `) +
           `Do NOT retry that call. A retry with different arguments is allowed, and so is fixing the cause first ` +
           `(the error text names it: copy the file into the session cwd, create the missing dir, ...). ` +
-          `Explain to user in their language; use ask_user_question if a missing param would unblock; ` +
+          `Explain to user in their language; use plugin_ask_question if a missing param would unblock; ` +
           `if capability missing, say so. (fingerprint: ${fp})`,
       }
     }

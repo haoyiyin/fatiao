@@ -30,18 +30,12 @@ import { agentDir as resolveAgentDir, authPath, modelsPath } from '../agentPaths
 import { Type } from 'typebox'
 import { randomUUID } from 'crypto'
 import {
-  AGENT_TOOL_NAME,
-  ASK_USER_QUESTION_TOOL_NAME,
-  GET_SUBAGENT_RESULT_TOOL_NAME,
   HARNESS_TOOL_NAMES,
   MEMORY_TOOL_NAMES,
-  STEER_SUBAGENT_TOOL_NAME,
-  TODO_TOOL_NAME,
 } from '../piToolNames'
 import { installNetworkLock } from './networkLock'
 import { installFsJail } from './fsJail'
 import { verifyTokenHardening } from './winToken'
-import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
 import { loadPackPiExtensions, listLoadedPackPiModules, resolvePiFactories } from '../../pluginHost/packPiExtensions'
 import {
   HOST_CALL_ASK_TIMEOUT_MS,
@@ -51,6 +45,15 @@ import {
   rejectAllWorkerHostCalls,
   setWorkerHostCallSender,
 } from './workerPackPi'
+import {
+  ensureWorkerAgentBackends,
+  setWorkerAgentBackendDeps,
+  patchWorkerAgentBackendDeps,
+  getWorkerAgentTool,
+  listWorkerAgentHooks,
+  listLoadedWorkerAgentBackends,
+  type WorkerAgentToolCtx,
+} from './workerAgentBackends'
 
 // ─── stderr logger ────────────────────────────────────────────────────────────
 const log = (...args: unknown[]) =>
@@ -108,6 +111,16 @@ function resolveDataRoot(): string {
 
 function send(msg: WorkerToHost): void {
   process.stdout.write(encode(msg))
+}
+
+/**
+ * Pack return value → pi tool result text (mirrors invokePluginTool's agent-seat
+ * wrapper): string verbatim, undefined → 'ok', anything else JSON.
+ */
+function wrapWorkerAgentToolResult(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (value === undefined) return 'ok'
+  return JSON.stringify(value)
 }
 
 // ── Slice 3.1: resident forwarder (session lives across runs) ────────────────
@@ -294,6 +307,15 @@ function startPiImport(): Promise<PiModule> {
 
 async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEvent | void> {
   const { goal, sessionId, runId, toolNames, toolParameters, toolDescriptions, provider, model: modelId } = start
+  // Agent-seat tools (plan §4): their api names stay in `toolNames` (allowed
+  // set / active tools / builtin-row suppression) but they register from
+  // start.agentTools and execute the worker-loaded pack backend locally, so
+  // they are excluded from the host-bridge extension below.
+  const agentTools = start.agentTools ?? []
+  const agentToolNames = new Set(agentTools.map((t) => t.apiName))
+  // Bridged (host-executed) tools, i.e. everything NOT agent-seat. Agent-seat
+  // names stay in the active/allowed set but never cross the host bridge.
+  const bridgedToolNames = toolNames.filter((n) => !agentToolNames.has(n))
   // Queue lock identity survives run teardown because session remains resident.
   residentSessionId = sessionId
   // Per-run: an abort of a previous run must not leak into a reused worker's next run.
@@ -363,6 +385,37 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     log('[fsJail] installed for roots:', ...sandboxRoots)
   }
 
+  // ── Agent-seat pack backends (plan §4): load the owning pack's backend.js
+  // for every start.agentTools entry, once per worker process per slug. Deps are
+  // armed first (call-time ports), then the (idempotent) load runs AFTER the fs
+  // jail so a backend that reads its own files is subject to the same jail as
+  // everything else. Fail-closed per pack: a bad backend only loses its tools.
+  setWorkerAgentBackendDeps({
+    dataRoot,
+    cwd: sessionCwd,
+    require: (id, slug) => workerPackRequire(slug)(id),
+    hostCall: (name, args, slug) => makeWorkerHostCall(slug)(name, args),
+    askRaise: (payload, slug) => makeWorkerHostCall(slug)('askRaise', payload, HOST_CALL_ASK_TIMEOUT_MS),
+    // Floor on send (module-level) instead of the run-scoped emit closure, which
+    // is declared later in runGoal; workerStampEvent keeps turn-marker parity.
+    // Identity fields applied AFTER the pack event so a pack cannot spoof
+    // another session/run by supplying its own sessionId/runId/ts.
+    emitEvent: (event) =>
+      send({
+        type: 'event',
+        event: workerStampEvent(sessionId, runId, {
+          ...(event as object),
+          sessionId,
+          runId,
+          ts: Date.now(),
+        } as AgentEvent),
+      }),
+    // Filled in below once workerCreateChildSession exists (setWorkerAgentBackendDeps
+    // is re-invoked there with the run's child factory).
+    log: (...a) => log('[workerAgentBackends]', ...a),
+  })
+  await ensureWorkerAgentBackends(agentTools)
+
   // Register custom model providers so custom_* ids + FATIAO_LLM_* env override work in sandbox
   setSettingsDataRoot(dataRoot)
   try {
@@ -419,17 +472,94 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   )
 
   const childFactories: Array<(pi: any) => void> = [
-    createWorkerToolsExtension(toolNames, bridge, toolParameters, toolDescriptions, (start as { toolTimeouts?: Record<string, number> }).toolTimeouts),
+    createWorkerToolsExtension(bridgedToolNames, bridge, toolParameters, toolDescriptions, (start as { toolTimeouts?: Record<string, number> }).toolTimeouts),
     (pi: any) => pi.registerTool(createBashWithHardTimeout(sessionCwd, shellRuntime.shellPath ?? undefined)),
   ]
-  const childActiveTools = ['read', 'bash', 'edit', 'write', ...toolNames]
+  const childActiveTools = ['read', 'bash', 'edit', 'write', ...bridgedToolNames]
 
   // Sandbox token is constant full-access (Step 2); file tools pass through raw.
   const fileTools = wrapFileToolDefinitions({ sandboxMode: 'danger-full-access', cwd: sessionCwd })
 
+  // Agent-seat tools execute the worker-loaded pack backend locally (never the
+  // host bridge). One pi tool per start.agentTools entry; the rich schema /
+  // description / prompt fields come from the frame. A missing local impl (the
+  // pack backend failed to load) throws the documented fail-closed error.
+  const workerAgentToolsFactory = (pi: any): void => {
+    for (const t of agentTools) {
+      pi.registerTool(
+        defineTool({
+          name: t.apiName,
+          label: t.registryName,
+          description: t.description,
+          ...(t.promptSnippet !== undefined ? { promptSnippet: t.promptSnippet } : {}),
+          ...(t.promptGuidelines !== undefined ? { promptGuidelines: t.promptGuidelines } : {}),
+          parameters: t.parameters as any,
+          async execute(_toolCallId: string, params: any, signal?: AbortSignal) {
+            const impl = getWorkerAgentTool(t.slug, t.tool)
+            if (!impl) {
+              throw new Error(`agent tool unavailable in sandbox worker: ${t.registryName}`)
+            }
+            const toolCtx: WorkerAgentToolCtx = {
+              sessionId: activeSessionId,
+              runId: activeRunId,
+              seat: 'worker',
+              ...(signal ? { signal } : {}),
+              ...(activeSessionCwd ? { cwd: activeSessionCwd } : {}),
+            }
+            const value = await impl.fn(params, toolCtx)
+            return {
+              content: [{ type: 'text' as const, text: wrapWorkerAgentToolResult(value) }],
+              details: value,
+            }
+          },
+        }),
+      )
+    }
+  }
+
+  // Agent-seat pack hooks (plan §4): one factory fanning out before_agent_start
+  // (chain systemPrompt, in slug load order) and agent_settled. The hook list is
+  // resolved at CALL time so a backend loaded on a later run is still observed
+  // by the resident session's factory; identity comes from the live run globals.
+  const workerAgentHooksFactory = (pi: any): void => {
+    pi.on('before_agent_start', async (event: { systemPrompt?: string }) => {
+      const before = listWorkerAgentHooks().filter((h) => h.beforeAgentStart.length > 0)
+      if (before.length === 0) return undefined
+      const base = typeof event?.systemPrompt === 'string' ? event.systemPrompt : ''
+      let systemPrompt = base
+      const sid = activeSessionId ?? residentSessionId ?? sessionId
+      for (const { slug, beforeAgentStart } of before) {
+        for (const fn of beforeAgentStart) {
+          try {
+            const res = await fn({ sessionId: sid, runId: activeRunId ?? undefined, systemPrompt })
+            if (res && typeof res.systemPrompt === 'string') systemPrompt = res.systemPrompt
+          } catch (err) {
+            log(`[sandbox.worker] pack '${slug}' before_agent_start failed:`, err instanceof Error ? err.message : String(err))
+          }
+        }
+      }
+      return systemPrompt === base ? undefined : { systemPrompt }
+    })
+    pi.on('agent_settled', async () => {
+      const settled = listWorkerAgentHooks().filter((h) => h.settled.length > 0)
+      const sid = activeSessionId ?? residentSessionId ?? sessionId
+      for (const { slug, settled: hooks } of settled) {
+        for (const fn of hooks) {
+          try {
+            await fn({ sessionId: sid, runId: activeRunId ?? undefined })
+          } catch (err) {
+            log(`[sandbox.worker] pack '${slug}' agent_settled failed:`, err instanceof Error ? err.message : String(err))
+          }
+        }
+      }
+    })
+  }
+
   // ask_user_question is parent-only — NOT in childFactories / childActiveTools
   const factories: Array<(pi: any) => void> = [
     ...childFactories,
+    workerAgentToolsFactory,
+    workerAgentHooksFactory,
     (pi: any) => pi.registerTool(fileTools.read),
     (pi: any) => pi.registerTool(fileTools.write),
     (pi: any) => pi.registerTool(fileTools.edit),
@@ -466,6 +596,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       activeToolNames: childActiveTools,
     })
   }
+  // Publish the run's child factory to the agent-seat backends (the port did
+  // not exist when deps were armed above).
+  patchWorkerAgentBackendDeps({ createChildSession: workerCreateChildSession })
   // PORT B: pack-owned pi extensions, api built from the worker runtime. The
   // SAME loader runs in Electron main (piSession.ts); a pack's pi-extension.js
   // is therefore active in BOTH the in-process and sandboxed paths. require is
@@ -508,12 +641,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   if (agentMemoryWanted) factories.push(...resolvePiFactories(loadedPackPi, 'memory'))
   const selfImproveWanted = start.agentSelfImprove === true
   if (selfImproveWanted) factories.push(...resolvePiFactories(loadedPackPi, 'selfImprove'))
-  if (capabilityEnabled(dataRoot, 'todo')) factories.push(...resolvePiFactories(loadedPackPi, 'todo'))
-  const subagentCap = capabilityEnabled(dataRoot, 'subagent')
-  if (subagentCap) factories.push(...resolvePiFactories(loadedPackPi, 'subagent'))
-  // ask_user_question is pack-owned (ask/pi-extension.js) and registered by the
-  // loader below; children never receive it (parent-only HITL surface).
-  if (capabilityEnabled(dataRoot, 'askUser')) factories.push(...resolvePiFactories(loadedPackPi, 'askUser'))
+  // todo / ask / subagent no longer go through PORT B here: their tools are
+  // agent-seat tools registered by the pack backend, and the worker-side wiring
+  // is the next stage. Only the hook-heavy packs remain on this path.
 
   // Slice 2A: single source of truth for the composed system prompt (mirrors
   // piSession). Declared after every input above is assigned; consumed by
@@ -682,11 +812,6 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     'edit',
     'write',
     ...toolNames,
-    ASK_USER_QUESTION_TOOL_NAME,
-    ...(capabilityEnabled(dataRoot, 'todo') ? [TODO_TOOL_NAME] : []),
-    ...(capabilityEnabled(dataRoot, 'subagent')
-      ? [AGENT_TOOL_NAME, GET_SUBAGENT_RESULT_TOOL_NAME, STEER_SUBAGENT_TOOL_NAME]
-      : []),
     ...(agentMemoryWanted ? [...MEMORY_TOOL_NAMES] : []),
     ...(selfImproveWanted ? [...HARNESS_TOOL_NAMES] : []),
   ])
@@ -772,17 +897,11 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     // Builtin tools (read/bash/edit/write) execute inside the worker; bridged
     // tools execute on the host which synthesizes their tool_start/tool_end.
     // Forward builtin tool events only so the UI/e2e can observe them without
-    // double-emitting bridged ones. HITL/subagent tools stay silent.
-    const silentBuiltins = new Set([
-      ASK_USER_QUESTION_TOOL_NAME,
-      TODO_TOOL_NAME,
-      AGENT_TOOL_NAME,
-      GET_SUBAGENT_RESULT_TOOL_NAME,
-      STEER_SUBAGENT_TOOL_NAME,
-    ])
+    // double-emitting bridged ones. Agent-seat tools (todo/ask/subagent) are in
+    // toolNames and stay silent here.
     if (e.type === 'tool_execution_start') {
       toolStartCount++
-      if (!toolNames.includes(e.toolName) && !silentBuiltins.has(e.toolName)) {
+      if (!toolNames.includes(e.toolName)) {
         emit({
           sessionId,
           runId,
@@ -801,7 +920,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       }
     }
     if (e.type === 'tool_execution_end') {
-      if (!toolNames.includes(e.toolName) && !silentBuiltins.has(e.toolName)) {
+      if (!toolNames.includes(e.toolName)) {
         emit({
           sessionId,
           runId,
@@ -1025,6 +1144,18 @@ function main(): void {
                 // both logged as 'plugin_disabled'.
                 await fn.call(mod, msg.reason ?? 'plugin_disabled')
               }
+            } catch {
+              /* one bad pack must not block the others */
+            }
+          }
+          // Agent-seat pack backends (subagent moved off PORT B): reach their
+          // registered `cancelAndDrain` service the same way the host reaches
+          // the main-seat backend. Slug-free — walk whatever loaded here.
+          for (const { services } of listLoadedWorkerAgentBackends()) {
+            const fn = services.get('cancelAndDrain')
+            if (typeof fn !== 'function') continue
+            try {
+              await fn({ reason: msg.reason ?? 'plugin_disabled' })
             } catch {
               /* one bad pack must not block the others */
             }

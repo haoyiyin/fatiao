@@ -120,7 +120,7 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
   const [open, setOpen] = useState(false)
   const running = message.toolRunning === true
   const ok = message.toolOk === true
-  const isAsk = message.toolName === 'ask_user_question'
+  const isAsk = message.toolName === 'plugin.ask.question' || message.toolName === 'ask_user_question'
   const cat = traceCategoryOf(message)
   const argsText = (() => {
     try {

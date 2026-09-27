@@ -138,7 +138,9 @@ for (const slug of slugs) {
         if (tool.kind === 'native') {
           assert(backend.includes(`registerTool('${tool.name}'`), `${tool.name}: native tool not registered in backend.js`)
         }
-        if (!PARAM_SHAPE_EXEMPT.has(tool.kind) && tool.parameters !== undefined) {
+        if (tool.kind === 'native' && tool.seat === 'agent' && tool.parameters !== undefined) {
+          assert(tool.parameters?.type === 'object', `${tool.name}: agent-seat parameters must be an object schema`)
+        } else if (!PARAM_SHAPE_EXEMPT.has(tool.kind) && tool.parameters !== undefined) {
           assert(flatSchemaOk(tool.parameters), `${tool.name}: parameters must be a flat schema`)
         }
       }

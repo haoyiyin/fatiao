@@ -82,14 +82,14 @@ function idSpreadMatches(body) {
 
 // ── Behavioral mirror of agentWorker.ts built-in tool forwarding (Slice 1A) ────
 // Replicates the worker's per-event branch verbatim:
-//   - silent builtins + bridged (toolNames) names emit nothing
+//   - silent agent-seat + bridged (toolNames) names emit nothing
 //   - tool_execution_start  → { kind:'tool_start', call:{ name, args, ...idField } }
 //   - tool_execution_end    → { kind:'tool_end',   call:{ name, ...idField }, ok, result, message }
 //   - idField = builtinToolCallIdField(e.toolCallId) → {} unless a non-empty string
 //   - the event is then stamped with the current turn (emit → workerStampEvent)
 function makeBuiltinForwarder() {
-  // mirrors agentWorker.ts: const silentBuiltins = new Set([...])
-  const silentBuiltins = new Set(['ask_user_question', 'todo', 'agent', 'get_subagent_result', 'steer_subagent'])
+  // Mirrors agentWorker.ts: agent-seat names are silent via toolNames.
+  const silentBuiltins = new Set(['plugin_ask_question', 'plugin_todo_todo', 'plugin_subagent_agent', 'plugin_subagent_result', 'plugin_subagent_steer'])
   // mirrors agentWorker.ts: toolNames (worker-side bridged tools)
   const toolNames = ['bridged_tool']
   // mirrors agentWorker.ts: builtinToolCallIdField()
@@ -253,8 +253,8 @@ async function run() {
 
     // (F) silent builtins / bridged names are still filtered out (unchanged)
     const f5 = makeBuiltinForwarder()
-    f5.onPiEvent({ type: 'tool_execution_start', toolCallId: 'tc_silent', toolName: 'ask_user_question', args: {} })
-    f5.onPiEvent({ type: 'tool_execution_end', toolCallId: 'tc_silent', toolName: 'ask_user_question', result: {}, isError: false })
+    f5.onPiEvent({ type: 'tool_execution_start', toolCallId: 'tc_silent', toolName: 'plugin_ask_question', args: {} })
+    f5.onPiEvent({ type: 'tool_execution_end', toolCallId: 'tc_silent', toolName: 'plugin_ask_question', result: {}, isError: false })
     f5.onPiEvent({ type: 'tool_execution_start', toolCallId: 'tc_bridge', toolName: 'bridged_tool', args: {} })
     check(f5.events.length === 0,
       'silent + bridged tool names still emit nothing (no double-emit regression)')

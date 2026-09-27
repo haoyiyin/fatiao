@@ -4,7 +4,7 @@
 // no top-level await). It exports
 //
 //   export function createPiExtensions(api) {
-//     return { memory: [(pi) => pi.registerTool(...)], todo: [...], ... }
+//     return { memory: [(pi) => pi.registerTool(...)], selfImprove: [...] }
 //   }
 //
 // returning an object keyed by capability. Each factory is `(pi) => void` and runs
@@ -32,6 +32,12 @@
 // slug up front. `seat` is always set by the loader's caller (main = 'inproc',
 // sandbox worker = 'worker').
 //
+// PORT B TODAY: only the hook-heavy packs (`memory`, `selfImprove`) still ship a
+// pi-extension.js. todo / ask / subagent moved to the generic agent-seat
+// mechanism (`tools.json` seat:'agent' + backend.js registerTool + the
+// hostBridge / worker-agent-backends ports), so their keys are no longer
+// accepted here.
+//
 // Fail-closed contract (this module never throws into a run):
 //   * no pi-extension.js          → that pack contributes nothing (silent)
 //   * no createPiExtensions export → logged, pack skipped
@@ -53,7 +59,7 @@ import { listEnabledPluginMetas, pluginsRoot } from '../pluginsStore'
 export const PACK_PI_EXTENSION_FILE = 'pi-extension.js'
 
 /** Capability keys a pack's pi extension may contribute factories for. */
-export const PACK_PI_CAPABILITIES = ['memory', 'todo', 'askUser', 'subagent', 'selfImprove'] as const
+export const PACK_PI_CAPABILITIES = ['memory', 'selfImprove'] as const
 export type PackPiCapability = (typeof PACK_PI_CAPABILITIES)[number]
 
 export type PackPiExtensionFactory = (pi: any) => void | Promise<void>

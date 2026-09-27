@@ -7,19 +7,44 @@
  * and proves the REAL guard path (callHostService → callLlmHostService) accepts a
  * legitimate run-end burst (review + flush + consolidate + refineOnce) while
  * still failing closed above the cap. Imported standalone: hostBridge.ts has no
- * runtime repo imports (electron/pluginManifest are `import type` only), so no
- * electron stub is needed.
+ * runtime electron/pluginManifest imports (`import type` only) and its one
+ * runtime repo import (agent/agentToolRunContext) is resolved through the shim
+ * below, so no electron stub is needed.
  *
  * Regression: with the old cap of 2 the memory pack's run-end learn burst hit
  * "[hostBridge] completeOnce busy: 2 LLM host call(s) already in flight …";
  * this selfcheck fails if the cap is lowered back.
  */
-import {
+import { registerHooks } from 'node:module'
+
+// hostBridge.ts imports agent/agentToolRunContext.ts at runtime (agent-seat
+// ports); resolve the extensionless relative specifier to its TS source. The
+// agent-seat ports themselves are not exercised by this selfcheck.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
+    ) {
+      return nextResolve(specifier + '.ts', context)
+    }
+    return nextResolve(specifier, context)
+  },
+})
+
+import { pathToFileURL } from 'node:url'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+// hostBridge.ts now imports agent/agentToolRunContext.ts at runtime (agent-seat
+// ports). Static imports link BEFORE registerHooks runs, so load it dynamically
+// after the resolve hook is installed (same idiom as the sibling selfchecks).
+const {
   callHostService,
   provideHostService,
   inflightLlmHostCalls,
   MAX_LLM_HOST_INFLIGHT_PER_PACK,
-} from './hostBridge.ts'
+} = await import(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), 'hostBridge.ts')).href)
 
 let failed = 0
 function check(name, cond) {

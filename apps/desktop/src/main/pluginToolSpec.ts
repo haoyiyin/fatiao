@@ -40,6 +40,29 @@ export function validParamSchema(schema: unknown): boolean {
   return true
 }
 
+// Agent-seat JSON-Schema gate: the pack owns the executor, so nested
+// arrays/objects are allowed. Still a plain object schema with type:'object'
+// and no `$ref`/`anyOf` anywhere (pi/provider tool conversion cannot express
+// them, and the host refuses to interpret them).
+export function validAgentParamSchema(schema: unknown): boolean {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return false
+  const s = schema as Record<string, unknown>
+  if (s.type !== 'object') return false
+  return !hasRefOrAnyOf(schema, new Set())
+}
+
+function hasRefOrAnyOf(node: unknown, seen: Set<unknown>): boolean {
+  if (!node || typeof node !== 'object') return false
+  if (seen.has(node)) return false
+  seen.add(node)
+  if (Array.isArray(node)) return node.some((n) => hasRefOrAnyOf(n, seen))
+  const o = node as Record<string, unknown>
+  if (o['$ref'] !== undefined || o['anyOf'] !== undefined) return true
+  return Object.values(o).some((v) => hasRefOrAnyOf(v, seen))
+}
+
+export type PluginToolSeat = 'host' | 'agent'
+
 export type PluginToolSpec = {
   name: string
   description: string
@@ -47,6 +70,14 @@ export type PluginToolSpec = {
   kind: PluginToolKind
   target?: string
   risk?: 'none' | 'mutate' | 'input' | 'network'
+  /** Native only: which seat executes the tool (default 'host'). */
+  seat?: PluginToolSeat
+  /** Native only: one-line pi system-prompt snippet (≤300 chars). */
+  promptSnippet?: string
+  /** Native only: pi guideline bullets forwarded to defineTool (each ≤2000). */
+  promptGuidelines?: string[]
+  /** Native only: suppress tool_start/tool_end UI rows (default true for seat:'agent'). */
+  silent?: boolean
   fileName?: string
   content?: string
   encoding?: 'utf8'
@@ -89,11 +120,22 @@ export function validatePluginToolSpec(tool: unknown): {
     return { ok: false, message: 'tool description is required' }
   }
   const parameters = (t.parameters ?? { type: 'object', properties: {} }) as Record<string, unknown>
+  // Native agent-seat specs opt into a rich (nested) JSON Schema; every other
+  // kind/seat keeps the flat-schema gate below unchanged.
+  const nativeAgentSeat = t.kind === 'native' && t.seat === 'agent'
   // retrieval params carry an array (kbIds); desktop params are an arbitrary
   // object validated by the referenced registry tool at execute time — both
   // bypass the flat-schema gate.
-  if (t.kind !== 'retrieval' && t.kind !== 'desktop' && !validParamSchema(parameters)) {
+  if (
+    t.kind !== 'retrieval' &&
+    t.kind !== 'desktop' &&
+    !nativeAgentSeat &&
+    !validParamSchema(parameters)
+  ) {
     return { ok: false, message: 'tool parameters must be a flat JSON Schema object (string|number|integer|boolean)' }
+  }
+  if (nativeAgentSeat && !validAgentParamSchema(parameters)) {
+    return { ok: false, message: "agent-seat tool parameters must be a JSON Schema object with type:'object' and no $ref/anyOf" }
   }
   if (!(PLUGIN_TOOL_KINDS as readonly string[]).includes(t.kind as string)) {
     return { ok: false, message: 'tool kind must be http, text, artifact, retrieval, desktop, or native' }
@@ -180,7 +222,41 @@ export function validatePluginToolSpec(tool: unknown): {
   }
 
   if (t.kind === 'native') {
-    return { ok: true, tool: { name: t.name, description: t.description, parameters, kind: 'native' } }
+    const seatRaw = t.seat
+    if (seatRaw !== undefined && seatRaw !== 'host' && seatRaw !== 'agent') {
+      return { ok: false, message: "native seat must be 'host' or 'agent'" }
+    }
+    if (t.promptSnippet !== undefined) {
+      if (typeof t.promptSnippet !== 'string' || t.promptSnippet.length > 300) {
+        return { ok: false, message: 'native promptSnippet must be a string of at most 300 chars' }
+      }
+    }
+    let promptGuidelines: string[] | undefined
+    if (t.promptGuidelines !== undefined) {
+      if (
+        !Array.isArray(t.promptGuidelines) ||
+        !t.promptGuidelines.every((g) => typeof g === 'string' && g.length <= 2000)
+      ) {
+        return { ok: false, message: 'native promptGuidelines must be an array of strings, each at most 2000 chars' }
+      }
+      promptGuidelines = t.promptGuidelines as string[]
+    }
+    if (t.silent !== undefined && typeof t.silent !== 'boolean') {
+      return { ok: false, message: 'native silent must be a boolean' }
+    }
+    return {
+      ok: true,
+      tool: {
+        name: t.name,
+        description: t.description,
+        parameters,
+        kind: 'native',
+        ...(seatRaw !== undefined ? { seat: seatRaw as PluginToolSeat } : {}),
+        ...(t.promptSnippet !== undefined ? { promptSnippet: t.promptSnippet as string } : {}),
+        ...(promptGuidelines !== undefined ? { promptGuidelines } : {}),
+        ...(t.silent !== undefined ? { silent: t.silent as boolean } : {}),
+      },
+    }
   }
 
   const template = typeof t.template === 'string' ? t.template : typeof t.text === 'string' ? t.text : null

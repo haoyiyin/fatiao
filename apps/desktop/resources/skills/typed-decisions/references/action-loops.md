@@ -57,7 +57,7 @@ Notes that make this work:
   A low top probability with two close options means the observation is
   ambiguous — better to re-observe (or screenshot) than to act.
 - `gate` (0-1) moves uncertain answers into `review`, which is a convenient way
-  to make the loop ask for help (`ask_user_question`) instead of guessing.
+  to make the loop ask for help (`plugin_ask_question`) instead of guessing.
 - Log `choice`, top probability and the observation for **every** step. When a
   run goes wrong, that log is the only way to tell "the model chose badly" from
   "the observation was wrong" from "the action did not execute".
@@ -134,7 +134,7 @@ prototype, so `Object.keys()` on the object looks empty — check with `typeof`.
 - Ask for one step at a time and re-observe after each action; do not chain
   three actions on a stale observation.
 - Irreversible actions (delete, purchase, send) must be gated by
-  `ask_user_question`, regardless of how confident the model is.
+  `plugin_ask_question`, regardless of how confident the model is.
 
 ## What this pattern is not
 

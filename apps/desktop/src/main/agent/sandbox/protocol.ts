@@ -8,6 +8,25 @@ export type HostToWorker =
       runId: string
       sessionCwd: string
       toolNames: string[]
+      /**
+       * Agent-seat tools (plan §4): native specs with seat:'agent'. Their api
+       * names are ALSO in `toolNames` (allowed set / active tools / row
+       * suppression), but their executors live in the worker's pack backend
+       * (workerAgentBackends) instead of crossing the host bridge — so the
+       * worker registers them via defineTool with the rich schema/description
+       * carried here, never through createWorkerToolsExtension.
+       */
+      agentTools?: Array<{
+        apiName: string
+        registryName: string
+        slug: string
+        tool: string
+        parameters: Record<string, unknown>
+        description: string
+        promptSnippet?: string
+        promptGuidelines?: string[]
+        silent?: boolean
+      }>
       /** apiName → JSON Schema object for defineTool parameters (from host Zod conversion) */
       toolParameters: Record<string, unknown>
       /** optional apiName → description */

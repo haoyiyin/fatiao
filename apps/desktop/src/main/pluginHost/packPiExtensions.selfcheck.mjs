@@ -9,7 +9,8 @@
  *
  * Assertion groups:
  *   - a valid pack's pi-extension.js loads and is keyed by capability
- *   - capability keying (memory / todo / askUser / subagent / selfImprove)
+ *   - capability keying (memory / selfImprove; todo/askUser/subagent keys are
+ *     now dropped — those packs moved to the agent-seat mechanism)
  *   - multiple factories per capability preserve author order
  *   - packs without pi-extension.js contribute nothing
  *   - unknown capability keys + non-array values + non-function entries drop safely
@@ -154,17 +155,17 @@ export function createPiExtensions(api) {
   globalThis.__alphaApi = api
   return {
     memory: [(pi) => pi.registerTool({ name: 'm1' })],
-    todo: [(pi) => pi.registerTool({ name: 't1' })],
+    selfImprove: [(pi) => pi.registerTool({ name: 't1' })],
   }
 }
 `,
-        capabilities: { memory: { write: true }, todo: true },
+        capabilities: { memory: { write: true }, selfImprove: true },
       })
       const { template } = recordingTemplate()
       const loaded = await loadPackPiExtensions(dr, template)
       check('S1 valid pack loads memory factory', Array.isArray(loaded.memory) && loaded.memory.length === 1)
-      check('S1 valid pack loads todo factory', Array.isArray(loaded.todo) && loaded.todo.length === 1)
-      check('S1 absent capability yields no key', loaded.askUser === undefined)
+      check('S1 valid pack loads selfImprove factory', Array.isArray(loaded.selfImprove) && loaded.selfImprove.length === 1)
+      check('S1 retired capability key dropped', loaded.todo === undefined && loaded.askUser === undefined)
 
       // factories are callable with a pi-like object
       const calls = []
@@ -184,7 +185,7 @@ export function createPiExtensions(api) {
   {
     const dr = makeRoot()
     try {
-      writePack(dr, 'nofile', { capabilities: { todo: true } })
+      writePack(dr, 'nofile', { capabilities: { selfImprove: true } })
       const { template } = recordingTemplate()
       const loaded = await loadPackPiExtensions(dr, template)
       check('S2 pack without pi-extension.js → empty', Object.keys(loaded).length === 0)
@@ -199,15 +200,15 @@ export function createPiExtensions(api) {
     try {
       writePack(dr, 'nomaker', {
         extension: `export const notAFactory = 1\n`,
-        capabilities: { todo: true },
+        capabilities: { selfImprove: true },
       })
       writePack(dr, 'good', {
-        extension: `export function createPiExtensions() { return { todo: [() => {}] } }`,
-        capabilities: { todo: true },
+        extension: `export function createPiExtensions() { return { selfImprove: [() => {}] } }`,
+        capabilities: { selfImprove: true },
       })
       const { template } = recordingTemplate()
       const loaded = await loadPackPiExtensions(dr, template)
-      check('S3 malformed export skipped, sibling loaded', loaded.todo?.length === 1)
+      check('S3 malformed export skipped, sibling loaded', loaded.selfImprove?.length === 1)
     } finally {
       rmSync(dr, { recursive: true, force: true })
     }
@@ -219,15 +220,15 @@ export function createPiExtensions(api) {
     try {
       writePack(dr, 'throws', {
         extension: `export function createPiExtensions() { throw new Error('boom') }`,
-        capabilities: { todo: true },
+        capabilities: { selfImprove: true },
       })
       writePack(dr, 'good', {
-        extension: `export function createPiExtensions() { return { todo: [() => {}] } }`,
-        capabilities: { todo: true },
+        extension: `export function createPiExtensions() { return { selfImprove: [() => {}] } }`,
+        capabilities: { selfImprove: true },
       })
       const { template } = recordingTemplate()
       const loaded = await loadPackPiExtensions(dr, template)
-      check('S4 throwing factory creation skipped', loaded.todo?.length === 1)
+      check('S4 throwing factory creation skipped', loaded.selfImprove?.length === 1)
     } finally {
       rmSync(dr, { recursive: true, force: true })
     }
@@ -239,7 +240,7 @@ export function createPiExtensions(api) {
     try {
       writePack(dr, 'syntaxerror', {
         extension: `export function createPiExtensions( { oops`,
-        capabilities: { todo: true },
+        capabilities: { selfImprove: true },
       })
       const { template } = recordingTemplate()
       let threw = false
@@ -264,20 +265,20 @@ export function createPiExtensions(api) {
         extension: `
 export function createPiExtensions() {
   return {
-    todo: 'not-an-array',
     memory: [() => {}, 42, null, 'x'],
-    askUser: [() => {}, () => {}],
+    selfImprove: [() => {}, () => {}],
+    todo: [() => {}],
     unknownCapability: [() => {}],
   }
 }
 `,
-        capabilities: { todo: true, memory: { write: true }, askUser: true },
+        capabilities: { memory: { write: true }, selfImprove: true },
       })
       const { template } = recordingTemplate()
       const loaded = await loadPackPiExtensions(dr, template)
-      check('S6 non-array capability dropped', loaded.todo === undefined)
+      check('S6 retired capability key dropped', loaded.todo === undefined)
       check('S6 non-function entries filtered, fn kept', loaded.memory?.length === 1)
-      check('S6 multiple functions preserved', loaded.askUser?.length === 2)
+      check('S6 multiple functions preserved', loaded.selfImprove?.length === 2)
       check('S6 unknown capability key ignored', loaded.unknownCapability === undefined)
     } finally {
       rmSync(dr, { recursive: true, force: true })
@@ -290,7 +291,7 @@ export function createPiExtensions() {
     try {
       writePack(dr, 'retstring', {
         extension: `export function createPiExtensions() { return 'nope' }`,
-        capabilities: { todo: true },
+        capabilities: { selfImprove: true },
       })
       const { template } = recordingTemplate()
       const loaded = await loadPackPiExtensions(dr, template)
@@ -315,7 +316,7 @@ export async function createPiExtensions(api) {
   return {}
 }
 `,
-        capabilities: { todo: true },
+        capabilities: { selfImprove: true },
       })
       const { template, calls } = recordingTemplate()
       await loadPackPiExtensions(dr, template)
@@ -336,8 +337,8 @@ export async function createPiExtensions(api) {
     const dr = makeRoot()
     try {
       writePack(dr, 'off', {
-        extension: `export function createPiExtensions() { return { todo: [() => {}] } }`,
-        capabilities: { todo: true },
+        extension: `export function createPiExtensions() { return { selfImprove: [() => {}] } }`,
+        capabilities: { selfImprove: true },
         disabled: true,
       })
       writePack(dr, 'on', {
@@ -346,7 +347,7 @@ export async function createPiExtensions(api) {
       })
       const { template } = recordingTemplate()
       const loaded = await loadPackPiExtensions(dr, template)
-      check('S9 disabled pack ignored', loaded.todo === undefined)
+      check('S9 disabled pack ignored', loaded.selfImprove === undefined)
       check('S9 enabled sibling loaded', loaded.memory?.length === 1)
     } finally {
       rmSync(dr, { recursive: true, force: true })
@@ -359,16 +360,16 @@ export async function createPiExtensions(api) {
     const hostFn = () => {}
     check(
       'S10 pack factories preferred over host builtin',
-      resolvePiFactories({ todo: [packFn] }, 'todo', hostFn)[0] === packFn,
+      resolvePiFactories({ selfImprove: [packFn] }, 'selfImprove', hostFn)[0] === packFn,
     )
     check(
       'S10 missing capability falls back to host builtin',
-      resolvePiFactories({}, 'todo', hostFn)[0] === hostFn,
+      resolvePiFactories({}, 'selfImprove', hostFn)[0] === hostFn,
     )
-    check('S10 neither pack nor builtin → empty', resolvePiFactories({}, 'todo', null).length === 0)
+    check('S10 neither pack nor builtin → empty', resolvePiFactories({}, 'selfImprove', null).length === 0)
     check(
       'S10 empty pack array falls back to host builtin',
-      resolvePiFactories({ todo: [] }, 'todo', hostFn)[0] === hostFn,
+      resolvePiFactories({ selfImprove: [] }, 'selfImprove', hostFn)[0] === hostFn,
     )
   }
 
@@ -443,7 +444,7 @@ export async function createPiExtensions(api) {
   return {}
 }
 `,
-        capabilities: { todo: true },
+        capabilities: { selfImprove: true },
       })
       const { template, calls } = recordingTemplate()
       await loadPackPiExtensions(dr, template)
@@ -682,7 +683,7 @@ export async function createPiExtensions(api) {
     try {
       writePack(regRoot, 'registry-probe', {
         extension: 'export function createPiExtensions() { return {} }',
-        capabilities: { todo: true },
+        capabilities: { selfImprove: true },
       })
       await loadPackPiExtensions(regRoot, recordingTemplate().template)
       check(

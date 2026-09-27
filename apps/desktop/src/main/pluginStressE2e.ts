@@ -120,8 +120,7 @@ async function main(): Promise<number> {
   ensureSessionDir(stressSessionId)
   setCurrentAgentSessionId(stressSessionId)
   setCurrentAgentRunId(stressRunId)
-  // todo state is pack-owned (todo/pi-extension.js + session todo-state.json);
-  // no host run context exists any more.
+  // Todo state remains pack-owned; agent-seat backend receives run context.
   beginAskUserRunContext(stressSessionId, stressRunId, () => {})
 
   registerCoreTools(() => null)
@@ -412,19 +411,16 @@ async function main(): Promise<number> {
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // 6) todo  (pack `todo` / pi-extension.js). The host kind:'todo' instance
-  // tool is retired; the registry exposes NO todo tool, so this probe is
-  // expected to block. The pack tool surface is covered by
-  // resources/plugins/todo/todo.selfcheck.mjs (runs in CI via run-selfchecks).
+  // 6) todo agent-seat native tool (`plugin.todo.todo`). The pack selfcheck
+  // covers full executor behavior; this stress probe only runs when enabled.
   // ═══════════════════════════════════════════════════════════════
   {
     const s = familyStart()
-    // probe both names: host exposes `todo` (TodoParamsSchema), pack exposes `plugin.todo.todo`
-    const todoNames = listed.filter(n => n === 'todo' || n === 'plugin.todo.todo')
+    const todoNames = listed.filter(n => n === 'plugin.todo.todo')
     if (todoNames.length === 0) {
       markBlocked('todo', 'no todo tool registered (todo capability not enabled or family not synced)', 'todo round-trip')
     } else {
-      const todoName = todoNames.includes('todo') ? 'todo' : todoNames[0]
+      const todoName = todoNames[0]
       console.log(`todo tool name: ${todoName}`)
 
       // clear first (idempotent start)
@@ -432,7 +428,7 @@ async function main(): Promise<number> {
       // create
       const c1 = await runCase(todoName, { action: 'create', subject: 'stress task A' }, o => {
         const v = (o as Observation & { value?: unknown }).value as { tasks?: unknown[]; nextId?: number } | undefined
-        // host todo returns {content:[{text}], details:{tasks,nextId}} via pi bridge but via invokeTool it's {ok,value:{tasks,nextId}} or similar — accept either
+        // Agent-seat executor returns pack-owned data through invokeTool; accept its value envelope.
         if (!o.ok) return false
         const val = (o as Observation & { value?: unknown }).value as unknown
         if (val && typeof val === 'object' && 'tasks' in (val as object)) return true
@@ -458,17 +454,16 @@ async function main(): Promise<number> {
         await runCase(other, { action: 'list' }, o => typeof o.ok === 'boolean', `list via ${other} (smoke)`)
       }
     }
-    familyEnd('todo', s, 'host todo / plugin.todo.todo via todoStore ALS+single-context fallback')
+    familyEnd('todo', s, 'plugin.todo.todo backend agent-seat execution; pack selfcheck covers store semantics')
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // 7) ask.question  — the host kind:'ask' instance tool is retired; the pack's
-  // native ask_user_question (pi-extension) is not a registry tool, so this
-  // probe blocks by design. Covered by resources/plugins/ask/ask.selfcheck.mjs.
+  // 7) ask.question — backend agent-seat registry tool. Headless still has no
+  // renderer Modal, so preserve controlled timeout/cancel behavior checks.
   // ═══════════════════════════════════════════════════════════════
   {
     const s = familyStart()
-    const askNames = listed.filter(n => n === 'ask_user_question' || n.startsWith('plugin.ask.'))
+    const askNames = listed.filter(n => n === 'plugin.ask.question')
     if (askNames.length === 0) {
       markBlocked('ask.question', 'no ask tool registered (askUser capability not enabled)', 'HITL prompt')
     } else {
@@ -476,8 +471,8 @@ async function main(): Promise<number> {
       console.log(`ask tool name: ${askName}`)
       // ask requires session+runId — we have stressSessionId/stressRunId already
       // it would block forever headless (no renderer to answer). Use a timeout.
-      // The builtin ask_user_question waits on renderer IPC; in headless it hangs until
-      // endAskUserRunContext cancels. So we withTimeout 2500ms and expect blocked/cancel semantics.
+      // plugin.ask.question raises HITL through the shared registry; in headless it
+      // settles via endAskUserRunContext cancellation. Keep timeout guard.
       try {
         const obs = await withTimeout(
           invokeTool(askName, { questions: [{ question: 'stress ask?', header: 'Q', options: [{ label: 'Yes', description: 'yes' }, { label: 'No', description: 'no' }] }] }),
