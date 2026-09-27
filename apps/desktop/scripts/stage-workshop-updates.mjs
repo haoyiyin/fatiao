@@ -62,6 +62,15 @@ const TARGETS = [
   { slug: 'models', itemId: '3790848182', fromRepo: true, descFromRepo: true },
   { slug: 'fatiao-ai', itemId: '3807101354', fromRepo: true, descFromRepo: true },
   { slug: 'desktop-pet', itemId: '3808948886', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/desktop-pet/preview.png' },
+  // Language packs are pure data shipped from resources/plugins/locale-*; their
+  // hostLocales.json changed with the run-permission keys (2026-09-28).
+  { slug: 'locale-ar', itemId: '3796972427', fromRepo: true },
+  { slug: 'locale-es', itemId: '3790848680', fromRepo: true },
+  { slug: 'locale-ja', itemId: '3790848742', fromRepo: true },
+  { slug: 'locale-ko', itemId: '3790845424', fromRepo: true },
+  { slug: 'locale-ru', itemId: '3790848870', fromRepo: true },
+  { slug: 'locale-vi', itemId: '3790848939', fromRepo: true },
+  { slug: 'locale-zh-hant', itemId: '3790848986', fromRepo: true },
 ]
 
 const repoDir = (slug) => join(REPO, 'apps', 'desktop', 'resources', 'plugins', slug)
