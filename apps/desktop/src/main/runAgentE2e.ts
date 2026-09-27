@@ -22,7 +22,8 @@ import { setCurrentAgentRunId, withAgentSessionId } from './agent/runContext'
 import { setSettingsDataRoot } from './settings/store'
 import { setSessionsDataRoot } from './session/store'
 import { setArtifactDataRoot } from './artifact/store'
-import { registerSkillTools, registerPluginTools } from './tools'
+import { registerCoreTools } from './tools/adapters'
+import { registerArtifactImportTools } from './tools/artifactImportTools'
 import { syncFamilyRegistrations } from './tools/familyTools'
 import { seedBundledPlugins } from './seedPlugins'
 import { runPiGoal } from './agent/piSession'
@@ -227,15 +228,18 @@ async function main(): Promise<number> {
   process.env['FATIAO_DATA_ROOT'] = dr
   // This harness asserts tool sequencing, not the auto-approval gate (which needs
   // a live model round-trip per non-read-only call).
-  process.env['FATIAO_TOOL_APPROVAL'] = '0'
+  if (process.env['FATIAO_TOOL_APPROVAL'] === undefined) process.env['FATIAO_TOOL_APPROVAL'] = '0'
   setModelAuthDataRoot(dr)
   setSettingsDataRoot(dr)
   setArtifactDataRoot(dr)
   setSessionsDataRoot(dr)
   // Same init as apps/desktop/src/main/index.ts — the agent bridge + hostRunner
   // build tool schemas from the registry; without this every bridged schema throws.
-  registerSkillTools()
-  registerPluginTools()
+  // registerCoreTools covers skill+plugin tools too (it registers the whole
+  // core surface); calling registerSkillTools/registerPluginTools as well would
+  // double-register ('Tool already registered: skill.list').
+  registerCoreTools(() => null)
+  registerArtifactImportTools()
   // Mirror the real boot path (index.ts): seed the family-tool owner packs to
   // disk, then sync registrations from the enabled packs. registerFamilyToolsForTest
   // filled the registry but NOT the bridge manifest, because allBridgedRegistryNames

@@ -199,7 +199,19 @@ const defaultCompleter: ApprovalCompleter = async (prompt, opts) => {
   const { createRunModelRuntime } = await import('./modelAuth')
   const { resolveModel } = await import('./resolveModel')
   const dataRoot = resolveLlmDataRoot()
-  const llm = resolveLlmConfig({ dataRoot, ...(opts.model ? { override: opts.model } : {}) })
+  // Prefer the run's own model; fall back to the last model the app ran so
+  // harnesses/paths that bypass executeGoal still get a verdict.
+  let override = opts.model
+  if (!override) {
+    try {
+      const { getMainSettings } = await import('../settings/store')
+      const last = getMainSettings().lastModel
+      if (last?.providerId && last.modelId) override = last
+    } catch {
+      /* settings not ready — resolveLlmConfig still gets a chance via env */
+    }
+  }
+  const llm = resolveLlmConfig({ dataRoot, ...(override ? { override } : {}) })
   if (!llm.provider || !llm.model) throw new Error('no model configured for auto-approval')
   const runtime = await createRunModelRuntime(dataRoot)
   const model = resolveModel(runtime, llm.provider, llm.model)
