@@ -197,22 +197,25 @@ check(
   'mac.extendInfo.NSMicrophoneUsageDescription is a quoted one-line string',
 )
 
-// (e) extraResources filter still contains !windows{,/**} in BOTH files, and windows
-//     stays the ONLY exclusion — every other repo pack (e.g. fatiao-ai) must ride along.
+// (e) extraResources filter excludes the workshop-only packs in BOTH files — and
+//     they stay the ONLY exclusions: every other repo pack (e.g. fatiao-ai) must
+//     ride along in the installer.
 for (const [label, text] of [
   ['electron-builder.yml', baseText],
   ['electron-builder.arm64.yml', arm64Text],
 ]) {
   const block = extractBlock(text, 'extraResources')
-  const hasFilter = block.some((l) => /filter:/.test(l) && l.includes('!windows{,/**}'))
-  check(hasFilter, `${label}: extraResources filter still contains '!windows{,/**}' (windows plugin excluded)`)
+  const filterOf = (l) => /filter:/.test(l) && l.includes('!windows{,/**}') && l.includes('!desktop-pet{,/**}')
+  check(block.some(filterOf), `${label}: extraResources filter excludes both workshop-only packs (windows, desktop-pet)`)
   const filterLine = block.find((l) => /filter:/.test(l)) ?? ''
-  // Exactly `['**/*', '!windows{,/**}']` (whitespace-insensitive): nothing else may be
-  // excluded, so every bundled pack — fatiao-ai included — rides along in the installer.
-  const canonical = filterLine.replace(/\s+/g, ' ').trim() === "filter: ['**/*', '!windows{,/**}']"
+  // Exactly `['**/*', '!windows{,/**}', '!desktop-pet{,/**}']` (whitespace-insensitive):
+  // nothing else may be excluded, so every bundled pack — fatiao-ai included —
+  // rides along in the installer.
+  const canonical =
+    filterLine.replace(/\s+/g, ' ').trim() === "filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}']"
   check(
     canonical,
-    `${label}: plugins filter is exactly ['**/*', '!windows{,/**}'] (only 'windows' excluded) — got ${JSON.stringify(filterLine.trim())}`,
+    `${label}: plugins filter is exactly ['**/*', '!windows{,/**}', '!desktop-pet{,/**}'] (only the workshop-only packs excluded) — got ${JSON.stringify(filterLine.trim())}`,
   )
 }
 

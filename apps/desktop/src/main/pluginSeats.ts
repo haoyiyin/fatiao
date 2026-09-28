@@ -112,6 +112,12 @@ export const PLUGIN_SEATS: readonly PluginSeat[] = [
     aliases: ['进化页', '自改进页'],
   },
   {
+    name: 'shell.main.plugin',
+    kind: 'single',
+    where: '插件整页（左栏 nav item 跳转）',
+    aliases: ['插件整页', '插件主页', '插件自己的页面', '详细页'],
+  },
+  {
     name: 'shell.output',
     kind: 'single',
     where: '右栏工作区整页',

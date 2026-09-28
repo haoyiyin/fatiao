@@ -123,6 +123,7 @@ try {
   const plan2 = computeAutoSubPlan(catalog, new Set(), new Set(), { '102': { kind: 'skill', slug: 'b' } })
   check('plan: existing map entry skipped', plan2.every((p) => p.itemId !== '102'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has windows', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('windows'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has desktop-pet (workshop-only, not bundled)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('desktop-pet'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits deepseek-web (ships + auto-subscribes like freeai)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('deepseek-web'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits doubao-web (ships + auto-subscribes like freeai)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('doubao-web'))
   const winCatalog = { version: 1, skills: {}, plugins: { windows: '3790848624', freeai: '3794954617' } }

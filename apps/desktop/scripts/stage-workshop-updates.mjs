@@ -62,6 +62,10 @@ const TARGETS = [
   { slug: 'models', itemId: '3790848182', fromRepo: true, descFromRepo: true },
   { slug: 'fatiao-ai', itemId: '3807101354', fromRepo: true, descFromRepo: true },
   { slug: 'desktop-pet', itemId: '3808948886', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/desktop-pet/preview.png' },
+  // 2026-09-28: the tavern plugin + the two authoring skills shipped with 1:1 covers
+  { slug: 'tavern', itemId: '3809499307', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/tavern/preview.png' },
+  { slug: 'plugin-authoring', itemId: '3809492124', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/plugin-authoring/preview.png' },
+  { slug: 'write-a-skill', itemId: '3809497027', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/write-a-skill/preview.png' },
   // Language packs are pure data shipped from resources/plugins/locale-*; their
   // hostLocales.json changed with the run-permission keys (2026-09-28).
   { slug: 'locale-ar', itemId: '3796972427', fromRepo: true },

@@ -50,6 +50,8 @@ export const FACTORY_SKILLS: ReadonlyArray<string> = [
   'typed-decisions',
   'agent-browser',
   'instant-site',
+  'plugin-authoring',
+  'write-a-skill',
   // research
   'blogwatcher',
   'competitor-news-monitor',

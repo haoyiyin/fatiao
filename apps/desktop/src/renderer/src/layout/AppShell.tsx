@@ -6,7 +6,7 @@ import SkillsPanel from '../skills/SkillsPanel'
 import PluginsPanel from '../plugins/PluginsPanel'
 import SettingsPanel from './SettingsPanel'
 import TitleBar from './TitleBar'
-import { OPEN_PLUGIN_CONFIG_EVENT, type SettingsTabKey } from './settingsNav'
+import { OPEN_PLUGIN_CONFIG_EVENT, OPEN_PLUGIN_PAGE_EVENT, type SettingsTabKey } from './settingsNav'
 import OutputPanel from '../output/OutputPanel'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -17,7 +17,7 @@ import { requestComposerFill } from '../chat/composerFocus'
 import { t } from '../i18n/i18n'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 
-type MainView = 'chat' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge'
+type MainView = 'chat' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin'
 
 const { Sider } = Layout
 
@@ -80,6 +80,7 @@ export default function AppShell(): JSX.Element {
   const isExpanded = rightExpanded && outputVisible && mainView === 'chat'
   const automationTaken = useSlotHasOccupant('shell.main.automation')
   const knowledgeTaken = useSlotHasOccupant('shell.main.knowledge')
+  const pluginPageTaken = useSlotHasOccupant('shell.main.plugin')
 
   const handleResize = useCallback((sizes: number[]) => {
     if (rightExpanded) return
@@ -199,6 +200,17 @@ export default function AppShell(): JSX.Element {
     return () => window.removeEventListener(OPEN_PLUGIN_CONFIG_EVENT, onOpenPluginConfig)
   }, [])
 
+  // Any plugin's own UI can jump to the generic plugin page (shell.main.plugin)
+  // without owning the sidebar's onMainViewChange prop.
+  useEffect(() => {
+    const onOpenPluginPage = () => {
+      setMainView('plugin')
+      setRightExpanded(false)
+    }
+    window.addEventListener(OPEN_PLUGIN_PAGE_EVENT, onOpenPluginPage)
+    return () => window.removeEventListener(OPEN_PLUGIN_PAGE_EVENT, onOpenPluginPage)
+  }, [])
+
   const handleCreatePlugin = useCallback(() => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
     dispatch({ type: 'session/clearActive' })
@@ -286,6 +298,12 @@ export default function AppShell(): JSX.Element {
             <HostSlotOutlet name="shell.main.automation" />
           ) : (
             <Empty description="自动化插件未启用" style={{ marginTop: 64 }} />
+          )
+        ) : mainView === 'plugin' ? (
+          pluginPageTaken ? (
+            <HostSlotOutlet name="shell.main.plugin" />
+          ) : (
+            <Empty description="插件页面未启用" style={{ marginTop: 64 }} />
           )
         ) : mainView === 'knowledge' && knowledgeTaken ? (
           <HostSlotOutlet name="shell.main.knowledge" />

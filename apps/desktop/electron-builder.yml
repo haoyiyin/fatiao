@@ -21,7 +21,7 @@ extraResources:
     to: skills
   - from: resources/plugins
     to: plugins
-    filter: ['**/*', '!windows{,/**}']
+    filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}']
   # Sound alerts (system.beep / system.playSound, owned by the notify pack).
   # Never packaged before this change, so process.resourcesPath/sounds/done.wav
   # could not resolve and playSound always fell back to the plain alert tone.

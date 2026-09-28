@@ -1,0 +1,278 @@
+{
+  "tools": [
+    {
+      "name": "status",
+      "kind": "native",
+      "seat": "agent",
+      "description": "查看酒馆状态：已收录的角色卡、世界书、群组的数量与名称，当前会话已绑定的角色卡 / 群组 / 人设 / 预设，以及每个角色卡是否有头像与开场白。无参数；在动手导入或绑定之前先用它确认库里有哪些内容、当前会话正扮演谁。返回体不含卡片正文，只看清单和绑定。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "promptSnippet": "Inspect the tavern library and the current session binding"
+    },
+    {
+      "name": "card",
+      "kind": "native",
+      "seat": "agent",
+      "description": "管理角色卡（角色扮演的角色设定）。action=list 列出全部卡（可用 query 按名称过滤，limit 限制条数）；get 取一张卡的完整内容（id 必填，返回 CCv2/V3 信封的数据、开场白、头像 URL）；create 新建（name 必填，card-json 可选：一个 JSON 字符串，接受 CCv2/V3 信封、裸 CardData 或 SillyTavern V1 扁平对象，字段名见 SillyTavern 卡规范，缺省字段会补全空值）；update 局部改写（id 必填，name 改名，card-json 是「深合并」进现有数据的 JSON 字符串，未提到的字段保持不变）；delete 删除（id 必填）；export 导出成文件（id 必填，format 取 json / png / charx，out-path 是相对会话工作目录的目标路径，缺省写 <卡名>.png 或 .json）；import 直接把一段文本内容当卡导入（card-json 必填，是卡文件的内容——PNG/charx 请用 base64 编码字符串；普通 JSON 文本直接给）。所有 card-json 都必须是字符串形式的 JSON（不要传对象），这是为了兼容模型侧参数传递。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "get",
+              "create",
+              "update",
+              "delete",
+              "export",
+              "import"
+            ],
+            "description": "要执行的操作：list / get / create / update / delete / export / import。"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "角色卡 id（get / update / delete / export 必填）。"
+          },
+          "name": {
+            "type": "string",
+            "description": "角色卡名称（create 必填；update 时用于改名）。"
+          },
+          "card-json": {
+            "type": "string",
+            "description": "角色卡内容的 JSON 字符串：CCv2/V3 信封、裸 CardData 或 V1 扁平对象都可以；import 时也可以是 base64 编码的 PNG / charx 原始字节。update 时只深合并给出的字段。"
+          },
+          "query": {
+            "type": "string",
+            "description": "list 的按名称过滤关键词（可选，不区分大小写）。"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "description": "list 返回的最大条数（可选，默认 100）。"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "json",
+              "png",
+              "charx"
+            ],
+            "description": "export 的输出格式（可选，默认 png）。png 会带上头像，charx 会打包素材。"
+          },
+          "spec": {
+            "type": "string",
+            "enum": [
+              "v2",
+              "v3"
+            ],
+            "description": "export format=json 时写出的卡规范版本（可选，默认沿用卡自身版本）。"
+          },
+          "out-path": {
+            "type": "string",
+            "description": "export 的目标路径，相对会话工作目录（可选；不要写绝对路径）。"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "promptSnippet": "Create, read, update, delete, import or export tavern character cards"
+    },
+    {
+      "name": "world",
+      "kind": "native",
+      "seat": "agent",
+      "description": "管理世界书（World Info / lorebook：按关键词触发的设定条目）。action=list 列出全部书（query 按名称过滤，limit 限条数）；get 取一本书的完整结构（id 必填，包含全部条目、关键词、位置与递归开关）；create 新建（name 必填，world-json 可选：JSON 字符串，接受 SillyTavern 形状的条目对象或 CCv2/V3 条目数组两种写法，未知字段原样保留）；update 局部改写（id 必填，name 改名，world-json 是深合并进现有书的数据的 JSON 字符串）；delete 删除（id 必填）；attach / detach 把书挂到当前会话（id 必填）或从会话上取下，挂在会话上的书才会参与关键词触发注入；export 导出为 SillyTavern 世界书 JSON 文件（id 必填，out-path 可选，相对会话工作目录）。world-json 必须是字符串形式的 JSON。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "get",
+              "create",
+              "update",
+              "delete",
+              "attach",
+              "detach",
+              "export"
+            ],
+            "description": "要执行的操作：list / get / create / update / delete / attach / detach / export。"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "世界书 id（get / update / delete / attach / detach / export 必填）。"
+          },
+          "name": {
+            "type": "string",
+            "description": "世界书名称（create 必填；update 时用于改名）。"
+          },
+          "world-json": {
+            "type": "string",
+            "description": "世界书内容的 JSON 字符串：SillyTavern 的 uid 对象形状或 CCv2/V3 的数组形状都可以，未列出的字段原样保留；update 时只深合并给出的字段。"
+          },
+          "query": {
+            "type": "string",
+            "description": "list 的按名称过滤关键词（可选，不区分大小写）。"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "description": "list 返回的最大条数（可选，默认 100）。"
+          },
+          "out-path": {
+            "type": "string",
+            "description": "export 的目标路径，相对会话工作目录（可选）。"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "promptSnippet": "Manage tavern world books and attach them to the session"
+    },
+    {
+      "name": "group",
+      "kind": "native",
+      "seat": "agent",
+      "description": "管理多角色群组（让若干角色卡同台出现在一个会话里）。action=list 列出全部群组（query 按名称过滤，limit 限条数）；get 取一个群组的完整定义（id 必填，含成员卡 id 列表与发言顺序）；create 新建（name 必填，group-json 可选：JSON 字符串，形如 {\"members\":[\"卡id\",...],\"allowSelfResponses\":false}，成员按数组顺序发言）；update 局部改写（id 必填，name 改名，group-json 深合并）；delete 删除（id 必填）。成员卡必须先存在；同一个角色卡在一个群组里只出现一次。绑定群组到会话请用 bind 工具。group-json 必须是字符串形式的 JSON。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "get",
+              "create",
+              "update",
+              "delete"
+            ],
+            "description": "要执行的操作：list / get / create / update / delete。"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "群组 id（get / update / delete 必填）。"
+          },
+          "name": {
+            "type": "string",
+            "description": "群组名称（create 必填；update 时用于改名）。"
+          },
+          "group-json": {
+            "type": "string",
+            "description": "群组定义的 JSON 字符串，例如 {\"members\":[\"char-id-1\",\"char-id-2\"],\"allowSelfResponses\":false,\"name\":\"四人小队\"}；update 时只深合并给出的字段。"
+          },
+          "query": {
+            "type": "string",
+            "description": "list 的按名称过滤关键词（可选，不区分大小写）。"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "description": "list 返回的最大条数（可选，默认 100）。"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "promptSnippet": "Manage multi-character tavern groups"
+    },
+    {
+      "name": "bind",
+      "kind": "native",
+      "seat": "agent",
+      "description": "查看或更改当前会话的扮演绑定。action=get（默认）只读取绑定：当前角色卡 / 群组、人设与预设；bind 绑定（用 card-id 绑一张角色卡，或用 group-id 绑一个群组，二者只传一个；persona-text 可同时设置本次扮演的人设，preset-id 指定提示词预设）；unbind 解绑（clear 为 all 时清掉全部绑定，或传 card-id / group-id / preset-id 只解掉其一）。绑定按会话保存，切换会话互不影响。绑定之后，角色卡设定、人设与世界书注入会在下一次生成时生效。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "get",
+              "bind",
+              "unbind"
+            ],
+            "description": "要执行的操作：get 读取当前绑定（默认）；bind 建立绑定；unbind 解除绑定。"
+          },
+          "card-id": {
+            "type": "string",
+            "description": "要绑定的角色卡 id（bind 时与 group-id 二选一；unbind 时可指定只解绑这张卡）。"
+          },
+          "group-id": {
+            "type": "string",
+            "description": "要绑定的群组 id（bind 时与 card-id 二选一）。"
+          },
+          "persona-text": {
+            "type": "string",
+            "description": "本次扮演的用户人设描述（bind 时可选），会替换 {{persona}} 宏并进入提示词块。"
+          },
+          "preset-id": {
+            "type": "string",
+            "description": "要使用的提示词预设 id（bind 时可选）。"
+          },
+          "clear": {
+            "type": "string",
+            "enum": [
+              "all"
+            ],
+            "description": "unbind 时传 \"all\" 清掉该会话的全部绑定；不传则按给出的 id 精确解绑。"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "promptSnippet": "Get or change the current session's tavern binding (card / group / persona / preset)"
+    },
+    {
+      "name": "import",
+      "kind": "native",
+      "seat": "agent",
+      "description": "从磁盘文件或网址导入 SillyTavern 资源，落到酒馆库里。path 是本地文件路径（会话工作目录下也接受相对路径），url 是 http(s) 网址，二者二选一；filename 可给原始文件名作为解析提示（.png / .json / .charx）。kind=auto 时按内容与扩展名自动判断是角色卡还是世界书，也可显式指定 card 或 world。角色卡支持 PNG（内嵌 chara / ccv3 文本块）、JSON（V1/V2/V3）与 charx 压缩包；世界书支持 SillyTavern 导出 JSON 与 CCv2/V3 JSON。可选 name 覆盖导入后的显示名。返回导入后的 id 与识别到的类型，重复导入同一张卡会更新已有条目而不是新建副本。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "本地文件路径（与 url 二选一；相对路径按会话工作目录解析）。"
+          },
+          "url": {
+            "type": "string",
+            "description": "http(s) 网址（与 path 二选一）。"
+          },
+          "filename": {
+            "type": "string",
+            "description": "原始文件名提示（可选），用于在内容无法判断扩展名时决定解析方式。"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "card",
+              "world"
+            ],
+            "description": "导入类型：auto 自动识别（默认）、card 角色卡、world 世界书。"
+          },
+          "name": {
+            "type": "string",
+            "description": "导入后覆盖显示名（可选，默认取文件里的卡名 / 书名）。"
+          }
+        },
+        "required": []
+      },
+      "promptSnippet": "Import a SillyTavern character card or world book from a file path or URL"
+    }
+  ]
+}

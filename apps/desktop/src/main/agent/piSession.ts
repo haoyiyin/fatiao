@@ -242,6 +242,9 @@ export async function runPiGoal(
   if (agentMemoryWanted) factories.push(...resolvePiFactories(loadedPackPi, 'memory'))
   const selfImproveWanted = capabilityEnabled(dataRoot, 'selfImprove')
   if (selfImproveWanted) factories.push(...resolvePiFactories(loadedPackPi, 'selfImprove'))
+  // Generic hook key: no capability gate — a pack that ships no agentHooks
+  // contributes nothing (resolvePiFactories returns []), zero cost.
+  factories.push(...resolvePiFactories(loadedPackPi, 'agentHooks'))
   // Agent-seat packs (todo / ask / subagent) no longer register through PORT B.
   // Their tools are declared in tools.json (seat:'agent') + registered by
   // backend.js; the host wires their agent hooks (before_agent_start

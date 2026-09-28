@@ -1445,9 +1445,10 @@ rmSync(importRoot, { recursive: true, force: true })
     const seedData = join(tmpdir(), 'fatiao-slot-demo-seed-' + process.pid)
     rmSync(seedData, { recursive: true, force: true })
     seedBundledPlugins(seedData)
-    // deepseek-web / doubao-web ship with the app now — only windows is
-    // still workshop-only.
-    const SEED_SKIP = new Set(['windows'])
+    // deepseek-web / doubao-web ship with the app. Workshop-only packs
+    // (windows = platform-specific koffi family, desktop-pet = cosmetic) are
+    // never seeded — they live in the workshop panel instead.
+    const SEED_SKIP = new Set(['windows', 'desktop-pet'])
     for (const slug of seedPacks) {
       if (SEED_SKIP.has(slug)) {
         check(!fs.existsSync(join(seedData, 'agent', 'plugins', slug, 'plugin.json')), `seed skips ${slug}/ (workshop-only)`)

@@ -29,7 +29,7 @@ function check(name, cond) {
   }
 }
 
-check('23 open seats', PLUGIN_SEATS.length === 23)
+check('24 open seats', PLUGIN_SEATS.length === 24)
 check('顶栏 alias', resolvePluginSeat('聊天区顶部')?.name === 'conversation.session.header')
 check('设置里额外页签 → settings.tab', resolvePluginSeat('设置里额外页签')?.name === 'settings.tab')
 check('记忆页 → settings.tab', resolvePluginSeat('记忆页')?.name === 'settings.tab')
@@ -44,6 +44,8 @@ check('approval.dialog alias', resolvePluginSeat('approval.dialog')?.name === 'c
 
 check('右栏 → shell.output', resolvePluginSeat('右栏')?.name === 'shell.output')
 check('知识库页 → shell.main.knowledge', resolvePluginSeat('知识库页')?.name === 'shell.main.knowledge')
+check('插件整页 → shell.main.plugin', resolvePluginSeat('插件整页')?.name === 'shell.main.plugin')
+check('详细页 alias → shell.main.plugin', resolvePluginSeat('详细页')?.name === 'shell.main.plugin')
 check('工作区顶栏 → shell.output.header', resolvePluginSeat('工作区顶栏')?.name === 'shell.output.header')
 const right = matchUnopenedHint('钉在右栏产物顶')
 check('右栏 is opened (no unopened hint)', !right)

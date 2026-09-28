@@ -24,8 +24,8 @@ const { Text } = Typography
 
 interface LeftSidebarProps {
   collapsed: boolean
-  mainView: 'chat' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge'
-  onMainViewChange: (v: 'chat' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge') => void
+  mainView: 'chat' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin'
+  onMainViewChange: (v: 'chat' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin') => void
   onToggleCollapse: () => void
 }
 

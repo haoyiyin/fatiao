@@ -1,0 +1,143 @@
+#!/usr/bin/env node
+/**
+ * pluginAuthoringSkill.selfcheck.mjs — the `plugin-authoring` skill must not drift
+ * from the code it documents.
+ *
+ * Why: a skill that lists seats / capability keys / tool kinds / allowlists is a
+ * copy of host facts, and copies rot silently (`html-slides` shipped once with a
+ * description the model could never see precisely because nothing checked it).
+ * This gate parses the skill's tables and compares them with the real sources:
+ *
+ *   seats         references/seats.md      ↔ pluginSeats.ts PLUGIN_SEATS
+ *   capabilities  references/capabilities.md ↔ PluginCapabilitiesSchema keys
+ *   tool kinds    references/tools-json.md  ↔ PLUGIN_TOOL_KINDS
+ *   require list  references/backend-ports.md ↔ hostBridge REQUIRE_ALLOWLIST
+ *   host services references/backend-ports.md ↔ hostBridge HOST_SERVICE_ALLOWLIST
+ *   event names   references/client-js.md   ↔ bridgePolicy PLUGIN_EVENT_ALLOWLIST
+ *
+ * Adding a seat or a capability key therefore fails this check until the skill is
+ * updated — which is the point.
+ *
+ * Run: node apps/desktop/src/main/pluginAuthoringSkill.selfcheck.mjs
+ */
+import { readFileSync, existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { registerHooks } from 'node:module'
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
+    ) {
+      return nextResolve(specifier + '.ts', context)
+    }
+    return nextResolve(specifier, context)
+  },
+})
+
+const here = dirname(fileURLToPath(import.meta.url))
+const desktop = join(here, '..', '..')
+const SKILL = join(desktop, 'resources', 'skills', 'plugin-authoring')
+
+let checks = 0
+let failed = 0
+function check(label, cond) {
+  checks += 1
+  if (cond) console.log(`PASS  ${label}`)
+  else {
+    failed += 1
+    console.log(`FAIL  ${label}`)
+  }
+}
+const read = (rel) => readFileSync(join(SKILL, rel), 'utf8')
+const src = (rel) => readFileSync(join(desktop, 'src', rel), 'utf8')
+
+// ── the skill exists, frontmatter is complete ────────────────────────────────
+
+check('SKILL.md exists', existsSync(join(SKILL, 'SKILL.md')))
+check('references/ complete', [
+  'backend-ports.md',
+  'seats.md',
+  'capabilities.md',
+  'tools-json.md',
+  'client-js.md',
+  'publishing.md',
+].every((f) => existsSync(join(SKILL, 'references', f))))
+
+const skillMd = read('SKILL.md')
+const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(skillMd.replace(/^\uFEFF/, ''))
+check('frontmatter block present', !!fm)
+check('frontmatter name = plugin-authoring', !!fm && /^name:\s*plugin-authoring\s*$/m.test(fm[1]))
+check('frontmatter description non-trivial', !!fm && /^description:\s*\S.{80,}/m.test(fm[1]))
+
+// ── seats: seats.md table ↔ PLUGIN_SEATS ────────────────────────────────────
+
+const { PLUGIN_SEATS } = await import('./pluginSeats.ts')
+const seatsMd = read('references/seats.md')
+const documentedSeats = [...seatsMd.matchAll(/^\|\s*`([a-z][a-zA-Z.\-]*)`\s*\|\s*(list|single|chain)\s*\|/gm)].map(
+  (m) => ({ name: m[1], kind: m[2] }),
+)
+check(`seats.md documents every seat (${documentedSeats.length}/${PLUGIN_SEATS.length})`,
+  documentedSeats.length === PLUGIN_SEATS.length &&
+    PLUGIN_SEATS.every((s) => documentedSeats.some((d) => d.name === s.name)))
+check('seats.md kinds match pluginSeats.ts',
+  PLUGIN_SEATS.every((s) => documentedSeats.find((d) => d.name === s.name)?.kind === s.kind))
+check('seats.md has no seat the host does not declare',
+  documentedSeats.every((d) => PLUGIN_SEATS.some((s) => s.name === d.name)))
+const staleSeatCount = /24 seats/.test(seatsMd) && PLUGIN_SEATS.length === 24
+check('seats.md count sentence matches (24 seats)', staleSeatCount)
+
+// ── capabilities: capabilities.md table ↔ schema keys ───────────────────────
+
+const { PluginCapabilitiesSchema } = await import('./pluginManifest.ts')
+const schemaKeys = Object.keys(PluginCapabilitiesSchema.shape).sort()
+const capMd = read('references/capabilities.md')
+const documentedCaps = [...capMd.matchAll(/^\|\s*`([a-zA-Z]+)`\s*\|/gm)].map((m) => m[1]).sort()
+check(`capabilities.md documents every schema key (${documentedCaps.length}/${schemaKeys.length})`,
+  documentedCaps.length === schemaKeys.length && schemaKeys.every((k) => documentedCaps.includes(k)))
+check('capabilities.md has no key the schema rejects',
+  documentedCaps.every((k) => schemaKeys.includes(k)))
+check(`capabilities.md count sentence matches (${schemaKeys.length})`,
+  capMd.includes(`The keys (${schemaKeys.length}, exactly these)`))
+
+// ── tool kinds ──────────────────────────────────────────────────────────────
+
+const { PLUGIN_TOOL_KINDS } = await import('./pluginToolSpec.ts')
+const toolsMd = read('references/tools-json.md')
+check(`tools-json.md lists every tool kind (${PLUGIN_TOOL_KINDS.length})`,
+  PLUGIN_TOOL_KINDS.every((k) => new RegExp('`' + k + '`').test(toolsMd)))
+check('tools-json.md table rows = kinds', [...toolsMd.matchAll(/^\|\s*`(http|text|artifact|retrieval|desktop|native)`\s*\|/gm)].length === PLUGIN_TOOL_KINDS.length)
+
+// ── allowlists documented in backend-ports.md ───────────────────────────────
+
+const bridgeSrc = src('main/plugins/hostBridge.ts')
+const requireLine = /const REQUIRE_ALLOWLIST[^=]*=\s*\[([\s\S]*?)\]/.exec(bridgeSrc)
+const requireIds = requireLine ? [...requireLine[1].matchAll(/'([^']+)'/g)].map((m) => m[1]) : []
+const serviceLine = /const HOST_SERVICE_ALLOWLIST = \[([\s\S]*?)\]/.exec(bridgeSrc)
+const serviceIds = serviceLine ? [...serviceLine[1].matchAll(/'([^']+)'/g)].map((m) => m[1]) : []
+const portsMd = read('references/backend-ports.md')
+check(`backend-ports.md documents every host service (${serviceIds.length})`,
+  serviceIds.length > 0 && serviceIds.every((s) => portsMd.includes('`' + s + '`')))
+check(`backend-ports.md documents every restricted require id (${requireIds.length})`,
+  requireIds.length > 0 && requireIds.every((s) => new RegExp('`' + s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '`').test(portsMd)))
+
+const { PLUGIN_EVENT_ALLOWLIST } = await import('./agent/bridgePolicy.ts')
+const clientMd = read('references/client-js.md')
+check(`client-js.md documents every plugin event (${PLUGIN_EVENT_ALLOWLIST.length})`,
+  PLUGIN_EVENT_ALLOWLIST.every((e) => clientMd.includes('`' + e + '`')))
+
+// ── the skill is reachable: FACTORY_SKILLS + the tool pointer ────────────────
+
+check('skillsStore FACTORY_SKILLS seeds plugin-authoring',
+  /'plugin-authoring'/.test(src('main/skillsStore.ts')))
+check('plugin.author points at the skill',
+  /plugin-authoring/.test(src('main/tools/pluginTools.ts')))
+
+console.log(
+  failed === 0
+    ? `\npluginAuthoringSkill.selfcheck PASS (${checks} checks)`
+    : `\npluginAuthoringSkill.selfcheck FAILED (${failed}/${checks})`,
+)
+if (failed) process.exit(1)

@@ -83,6 +83,7 @@ try {
         })
         bridge.registerService('cancelAndDrain', async (args) => { globalThis.__drained = args.reason })
         bridge.onBeforeAgentStart(async (e) => ({ systemPrompt: e.systemPrompt + '[good]' }))
+        bridge.onLifecycle((e) => { globalThis.__lifecycle = (globalThis.__lifecycle ?? 0) + 1; globalThis.__lifecycleType = e.type })
         bridge.onAgentSettled(async () => { globalThis.__settled = (globalThis.__settled ?? 0) + 1 })
         bridge.log('loaded')
       }
@@ -125,6 +126,11 @@ try {
     check('listLoadedWorkerAgentBackends exposes cancelAndDrain', typeof svc === 'function')
     await svc({ reason: 'disabled' })
     check('cancelAndDrain service invoked with reason', globalThis.__drained === 'disabled')
+    // A pack that registers a lifecycle hook must LOAD (before, the unguarded
+    // call threw and the pack lost every tool in the sandbox seat) and receive
+    // the deferred app-ready.
+    await new Promise((r) => setTimeout(r, 0))
+    check('onLifecycle port exists and fires app-ready after load', globalThis.__lifecycle === 1 && globalThis.__lifecycleType === 'app-ready')
 
     // ── 3. load-once per slug ────────────────────────────────────────────────
     await ensureWorkerAgentBackends([tool('plugin_goodpack_todo', 'goodpack', 'todo')])

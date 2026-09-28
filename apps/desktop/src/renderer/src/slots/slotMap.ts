@@ -1,5 +1,5 @@
 /**
- * SlotMap — 23 open seats. No 50+ pre-declared holes.
+ * SlotMap — 24 open seats. No 50+ pre-declared holes.
  * Registering an undeclared name still throws (fail-closed).
  */
 import type { ReactNode } from 'react'
@@ -39,6 +39,9 @@ declare module './vendor/index.ts' {
     'shell.main.knowledge': { kind: 'single'; scope: 'root' }
     'shell.main.automation': { kind: 'single'; scope: 'root' }
     'shell.main.evolution': { kind: 'single'; scope: 'root' }
+    /** Generic plugin page: the left-nav occupant renders its detail UI here,
+     *  so a plugin's 设置 ▸ 插件 config page stays a pointer (automation pattern). */
+    'shell.main.plugin': { kind: 'single'; scope: 'root' }
     'shell.output': { kind: 'single'; scope: 'session' }
     'shell.output.header': { kind: 'list'; scope: 'session' }
     'shell.output.body': { kind: 'single'; scope: 'session' }

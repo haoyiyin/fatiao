@@ -1,0 +1,17 @@
+{
+  "id": "tavern",
+  "name": "酒馆",
+  "nameEn": "Tavern",
+  "description": "酒馆：和角色卡扮演对话。导入 SillyTavern 的角色卡（PNG / JSON / charx）与世界书，挑选角色、人设与预设，让对话按卡里的设定与开场白展开；世界书条目会按关键词自动常驻或触发注入。支持多角色群组同台，以及角色卡、人设的导入导出，绑定关系按会话保存。",
+  "descriptionEn": "Tavern: roleplay with character cards. Import SillyTavern character cards (PNG / JSON / charx) and world books, pick a character, persona and preset, and let the chat follow the card's setup and greetings; world-book entries are injected by keyword or kept constant. Supports multi-character groups and card/persona import-export, with bindings saved per conversation.",
+  "version": "0.1.0",
+  "api": 2,
+  "bricks": [
+    "tools",
+    "ui",
+    "i18n"
+  ],
+  "pins": {
+    "shell.nav.item": true
+  }
+}

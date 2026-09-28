@@ -28,6 +28,9 @@
  *   - emitEvent stamps the run identity AFTER the pack event (no spoofing)
  *   - better-sqlite3 is admitted by BOTH require allowlists AND actually loadable
  *     from the worker bundle's require base (verified in a plain-node child)
+ * TASK agentHooks additions:
+ *   - the generic 'agentHooks' capability key is accepted, keyed and merged
+ *     (length 1); missing it yields no agentHooks; unknown keys stay ignored
  */
 import { registerHooks } from 'node:module'
 import { spawnSync } from 'node:child_process'
@@ -770,40 +773,51 @@ export async function createPiExtensions(api) {
     check('S17 oversized LLM payload rejected with a clear error', /exceeds the \d+-char ceiling/.test(tooBig), tooBig)
     check('S17 oversized call never reached the service', gates.length === 0)
 
-    // Per-pack in-flight cap: 2 concurrent allowed, 3rd rejects busy (no queue).
-    const p1 = hb.callHostService('completeOnce', { user: 'a' }, 'pack-a')
-    const p2 = hb.callHostService('completeOnce', { user: 'b' }, 'pack-a')
-    check('S17 first two in-flight calls accepted', gates.length === 2)
+    // Per-pack in-flight cap governed by MAX_LLM_HOST_INFLIGHT_PER_PACK:
+    // `cap` concurrent allowed, the next rejects busy (no queue). The cap was
+    // raised 2 → 4 (a KEEP decision pinned by plugins/hostBridgeLlmGuard.selfcheck
+    // — 2 rejected the legit run-end learn burst), so this block drives the
+    // boundary off the real constant instead of a hardcoded 2.
+    const cap = hb.MAX_LLM_HOST_INFLIGHT_PER_PACK
+    const inflight = []
+    for (let i = 0; i < cap; i++) {
+      inflight.push(hb.callHostService('completeOnce', { user: `u${i}` }, 'pack-a'))
+    }
+    check(`S17 first ${cap} in-flight calls accepted`, gates.length === cap)
     let busy = ''
     try {
-      await hb.callHostService('completeOnce', { user: 'c' }, 'pack-a')
+      await hb.callHostService('completeOnce', { user: 'over' }, 'pack-a')
     } catch (err) {
       busy = err.message
     }
-    check('S17 third in-flight call rejects busy (no queuing)', /busy: 2 LLM host call\(s\).*pack 'pack-a'/.test(busy), busy)
-    check('S17 busy call never reached the service', gates.length === 2)
+    check(
+      `S17 call ${cap + 1} in-flight rejects busy (no queuing)`,
+      new RegExp(`busy: ${cap} LLM host call\\(s\\).*pack 'pack-a'`).test(busy),
+      busy,
+    )
+    check('S17 busy call never reached the service', gates.length === cap)
 
     // The cap is a per-slug bucket.
     const pOther = hb.callHostService('completeOnce', { user: 'x' }, 'pack-b')
-    check('S17 cap is per pack slug (other pack accepted)', gates.length === 3)
+    check('S17 cap is per pack slug (other pack accepted)', gates.length === cap + 1)
 
     // Slot released on completion.
     gates[0].resolve('one')
-    check('S17 resolved call returns its value', (await p1) === 'one')
-    check('S17 slot released on completion', hb.inflightLlmHostCalls('pack-a') === 1)
-    const p4 = hb.callHostService('completeOnce', { user: 'd' }, 'pack-a')
-    check('S17 a freed slot admits the next call', gates.length === 4)
+    check('S17 resolved call returns its value', (await inflight[0]) === 'one')
+    check('S17 slot released on completion', hb.inflightLlmHostCalls('pack-a') === cap - 1)
+    const pFreed = hb.callHostService('completeOnce', { user: 'd' }, 'pack-a')
+    check('S17 a freed slot admits the next call', gates.length === cap + 2)
 
     // Slot released on throw (rejection propagates, and the next call is not busy).
     gates[1].reject(new Error('model down'))
     let modelDown = ''
     try {
-      await p2
+      await inflight[1]
     } catch (err) {
       modelDown = err.message
     }
     check('S17 service rejection propagates', modelDown === 'model down')
-    check('S17 slot released on throw', hb.inflightLlmHostCalls('pack-a') === 1)
+    check('S17 slot released on throw', hb.inflightLlmHostCalls('pack-a') === cap - 1)
 
     // A service that throws synchronously must free its slot every time.
     const refineMsgs = []
@@ -821,9 +835,10 @@ export async function createPiExtensions(api) {
     )
 
     // Drain the remaining pending calls; every bucket ends at zero.
-    gates[3].resolve('four')
-    gates[2].resolve('other')
-    check('S17 drained call returns its value', (await p4) === 'four' && (await pOther) === 'other')
+    for (let i = 2; i < cap; i++) gates[i].resolve(`rest${i}`)
+    gates[cap].resolve('other')
+    gates[cap + 1].resolve('four')
+    check('S17 drained call returns its value', (await pFreed) === 'four' && (await pOther) === 'other')
     check(
       'S17 all buckets empty after completion/throw',
       hb.inflightLlmHostCalls('pack-a') === 0 &&
@@ -846,6 +861,63 @@ export async function createPiExtensions(api) {
     check(
       'S17 deadline path clears its timer and still releases the slot',
       /finally \{\s*\n\s*if \(timer\) clearTimeout\(timer\)/.test(HOSTBRIDGE_SRC),
+    )
+  }
+
+  // ── 18. TASK agentHooks: generic hook key accepted by the loader ─────────
+  {
+    check('S18 agentHooks is a declared capability key', PACK_PI_CAPABILITIES.includes('agentHooks'))
+
+    const dr = makeRoot()
+    const drMemo = makeRoot()
+    try {
+      // A pack that ships agentHooks: the loader must normalize + merge it.
+      writePack(dr, 'hooks', {
+        extension: `export function createPiExtensions() { return { agentHooks: [() => {}] } }`,
+      })
+      const { template } = recordingTemplate()
+      const loaded = await loadPackPiExtensions(dr, template)
+      check(
+        'S18 agentHooks factories load + merge (length 1)',
+        Array.isArray(loaded.agentHooks) && loaded.agentHooks.length === 1,
+      )
+
+      // A pack that ships only memory (+ an unknown key): no agentHooks must
+      // appear. Its own root, so the merge above cannot leak in.
+      writePack(drMemo, 'memonly', {
+        extension: `export function createPiExtensions() {
+  return { memory: [() => {}], unknownCapability: [() => {}] }
+}
+`,
+        capabilities: { memory: { write: true } },
+      })
+      const memLoaded = await loadPackPiExtensions(drMemo, recordingTemplate().template)
+      check(
+        'S18 memory-only pack contributes no agentHooks',
+        memLoaded.agentHooks === undefined || memLoaded.agentHooks.length === 0,
+      )
+      check('S18 memory factory still loaded alongside', memLoaded.memory?.length === 1)
+      check('S18 unknown capability key still ignored', memLoaded.unknownCapability === undefined)
+
+      // resolvePiFactories returns [] (no-op) when no pack ships the key — the
+      // caller pushes it unconditionally, so this must never throw.
+      check(
+        'S18 resolvePiFactories(agentHooks) on empty loaded → []',
+        resolvePiFactories({}, 'agentHooks').length === 0,
+      )
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+      rmSync(drMemo, { recursive: true, force: true })
+    }
+
+    // Behaviour: agentHooks is a declared, gate-free key in BOTH seats.
+    check(
+      'S18 inproc seat pushes agentHooks factories (no gate)',
+      /factories\.push\(\.\.\.resolvePiFactories\(loadedPackPi, 'agentHooks'\)\)/.test(PI_SESSION_SRC),
+    )
+    check(
+      'S18 worker seat pushes agentHooks factories (no gate)',
+      /factories\.push\(\.\.\.resolvePiFactories\(loadedPackPi, 'agentHooks'\)\)/.test(AGENT_WORKER_SRC),
     )
   }
 

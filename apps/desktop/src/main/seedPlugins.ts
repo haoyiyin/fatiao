@@ -282,8 +282,11 @@ export function seedBundledPlugins(dataRoot: string): void {
   }
   const tombstoneSet = new Set(tombstoned)
   for (const slug of slugs) {
-    // deepseek-web / doubao-web now ship WITH the app (see AGENTS.md rule 24).
-    if (slug === 'windows') continue // 随包不带，工坊可装
+    // Not bundled: shipped as workshop-only packs (see AGENTS.md rule 24).
+    //   windows      — Win32 koffi family, platform-specific
+    //   desktop-pet  — cosmetic; install it from the workshop when wanted
+    // deepseek-web / doubao-web still ship WITH the app.
+    if (slug === 'windows' || slug === 'desktop-pet') continue
     if (tombstoneSet.has(slug)) continue
     const src = join(seedRoot, slug)
     const dest = join(pluginsRoot(dataRoot), slug)

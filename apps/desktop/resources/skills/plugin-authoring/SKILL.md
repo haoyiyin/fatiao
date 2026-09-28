@@ -1,0 +1,97 @@
+---
+name: plugin-authoring
+description: "Build or extend a Fatiao **plugin** — a disk pack (plugin.json + optional provider.json / tools.json / options.json / ui/client.js / backend.js / pi-extension.js). Use whenever the user asks for a plugin, an integration, a provider, custom tools, a UI seat, an agent hook, or 'make this reusable' inside the app. Covers the 24 seats, the 6 tool kinds, the capability keys, the two execution seats (main + sandbox worker), and the verification/publish path. NOT for skills (SKILL.md) — that is write-a-skill / skill_author."
+version: 0.1.0
+author: Fatiao
+license: AGPL-3.0-only
+platforms: [windows, macos, linux]
+---
+
+# Authoring a Fatiao plugin
+
+A plugin is a **brick pack** the app loads at run time: a directory with a `plugin.json` manifest plus
+whatever pieces it needs. It is not a skill (a `SKILL.md` is prose for the model) and not host code
+(you cannot change `src/**` from a plugin).
+
+```
+<dataRoot>/agent/plugins/<slug>/          # SoR — the user's runtime copy
+  plugin.json        manifest (api:2)      #   REQUIRED
+  backend.js         execution layer       #   side effects, services, tools, hooks
+  pi-extension.js    agent hooks           #   prompt/message surgery inside the run
+  tools.json         tool declarations     #   what the model may call
+  provider.json      OpenAI-compatible endpoint (models)
+  options.json       config form           #   keys land in config.json
+  config.json        user values           #   NEVER ship this (user asset)
+  ui/client.js       seat UI (renderer)
+  locales.json       i18n brick
+  PLUGIN.md          README (never fed to the model)
+```
+
+Authoring target on **this** machine is `resources/plugins/<slug>/` (bundled/repo pack) or, for a
+user plugin, `dataRoot/agent/plugins/<slug>/` — use the `plugin.author` tool for declarative packs and
+`write` for `backend.js` / `pi-extension.js` (the tool has no field for those).
+
+## Workflow
+
+1. **Classify the ask.** Plugin vs skill — "做个插件 / integration / provider / tools / UI in the app"
+   → here; "教我怎么做 X / 写个指南" → `skill_author`. A plugin that only *describes* behaviour is a
+   skill in disguise; do not ship an empty pack.
+2. **Pick the bricks.** Only what the ask needs:
+
+   | Need | Brick |
+   |---|---|
+   | the model must reach an API / another LLM | `provider.json` (or an `http` tool) |
+   | deterministic in-app actions the model can call | `tools.json` (`http`/`text`/`artifact`) |
+   | real code: files, DB, spawned processes, IPC | `backend.js` (see `references/backend-ports.md`) |
+   | prompt/message control inside a run | `pi-extension.js` + `agentHooks` |
+   | user-facing settings | `options.json` (+ `config.json` values) |
+   | anything on screen | `ui/client.js` (see `references/seats.md`) |
+   | non-English UI text | `locales.json` |
+
+3. **Write the pack** in this order: `plugin.json` → pieces → `backend.js` → `ui/client.js`.
+4. **Verify before telling the user it works:**
+   - `node apps/desktop/scripts/pluginPacks.selfcheck.mjs` (manifest / tool schema / native registration /
+     client.js dry-run over every repo pack — a red line names your file),
+   - any selfcheck the pack ships (`<thing>.selfcheck.mjs`, plain `node`, no framework),
+   - `node apps/desktop/src/main/validateClientJs.selfcheck.mjs` if you touched registrations.
+5. **Hand off.** Enabling/disabling and reload happen in 设置 → 插件; `backend.js`/`pi-extension.js`
+   changes need the pack reloaded (toggle off/on) and a **worker rebuild** when the file is
+   worker-reachable (see `references/publishing.md`).
+
+## Hard rules
+
+1. **No new dependencies.** `backend.js` imports `node:*` only (plus the reviewed `bridge.require`
+   allowlist). `ui/client.js` has no imports at all — `React`/`antd` arrive as closure symbols.
+2. `ui/client.js` is a **plain JS string** executed with `new Function('React','antd', src)`: no JSX, no
+   `import`/`require`, no top-level `await`; it must return a function (or `{apply}`) that registers at
+   least one seat.
+3. **Manifest is bilingual**: `name`/`description` (Chinese) + `nameEn`/`descriptionEn` (English), each
+   description ≤ 400 chars. `id` must equal the directory slug.
+4. **Seat names are a closed set.** Never invent one; run `plugin.list` first and read
+   `references/seats.md`. When the requested position is not in the set, ask once with 2–3 nearest
+   `where` labels (or offer "no UI for now") instead of faking a location with `position:fixed`.
+5. **One pack = one concept.** Do not bundle unrelated features to save a restart.
+6. **Secrets never enter `tools.json`, logs, or events.** They live in `config.json` (written through
+   the config surface) or `provider.json`'s static `apiKey` when the key is intentionally public.
+7. **Every declared thing must be consumed.** No decorative `options.json` entries, no `tools.json`
+   entry without a handler, no capability key you do not actually gate on.
+8. **Fail closed, never throw at the user.** A pack that cannot initialise logs and disables itself;
+   hooks return `undefined` on error so the run continues as if the pack were absent.
+9. **Never write to another pack's directory and never ship `config.json`/`data/`** — both are user
+   assets (`data/` is excluded from workshop hashes and survives updates).
+10. **English tool ids** (`plugin.<slug>.<tool>`), Zod/JSON-Schema validation only, and user-visible
+    strings go through i18n.
+
+## Where to look next
+
+| Question | Read |
+|---|---|
+| What can `backend.js` do? Which ports exist in the main seat vs the sandbox worker? Where does it run? | `references/backend-ports.md` |
+| Which seat do I mount in? What props do I get? How do I build a whole page? | `references/seats.md` |
+| Which capability keys exist and what do they unlock? | `references/capabilities.md` |
+| How do I declare a tool the model can call? | `references/tools-json.md` |
+| How do I write `ui/client.js` that survives the dry-run? | `references/client-js.md` |
+| How do I ship it (bundle, workshop, updates)? | `references/publishing.md` |
+
+Parity is enforced: `src/main/pluginAuthoringSkill.selfcheck.mjs` fails when the seat / capability /
+kind / allowlist tables in these references drift from the code. Update the reference, then re-run it.

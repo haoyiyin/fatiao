@@ -5,8 +5,10 @@
 // For a SANDBOXED run that seat is this agent worker, so the pack's `backend.js`
 // must be loaded HERE and its `registerTool` handlers called locally. The surface
 // mirrors plugins/hostBridge (the main-seat bridge) minus the ports a worker
-// cannot honour: NO registerIpcChannel / registerRetrieval / onLifecycle — a pack
-// that calls one of those throws at load, which fails only its own tools.
+// cannot honour: NO registerIpcChannel / registerRetrieval — a pack that calls
+// one of those throws at load, which fails only its own tools. `onLifecycle` IS
+// offered (fired once with app-ready after load), so a pack that registers a
+// lifecycle hook loads here instead of losing every tool it declares.
 //
 // Load policy:
 //   * once per worker process per slug (ESM module cache), from
@@ -70,6 +72,15 @@ export type WorkerAgentBridge = {
   createChildSession(opts: unknown): Promise<unknown>
   onBeforeAgentStart(fn: WorkerAgentBeforeStartHook): void
   onAgentSettled(fn: WorkerAgentSettledHook): void
+  /**
+   * Lifecycle hook. The worker has no host lifecycle of its own, so registering
+   * one fires `app-ready` ONCE shortly after load (the pack's "start now" init);
+   * `before-quit` / enable / disable never arrive here — the main-seat load of
+   * the same pack owns those. The port exists because an unguarded registration
+   * used to throw at load and drop every tool the pack declares, which is
+   * invisible to the user in the sandbox seat (the default for chat runs).
+   */
+  onLifecycle(fn: (event: { type: 'app-ready' }) => void | Promise<void>): void
   log(message: string, ...args: unknown[]): void
 }
 
@@ -98,6 +109,7 @@ type WorkerAgentRuntime = {
   services: Map<string, WorkerAgentServiceHandler>
   beforeAgentStart: WorkerAgentBeforeStartHook[]
   settled: WorkerAgentSettledHook[]
+  lifecycle: Array<(event: { type: 'app-ready' }) => void | Promise<void>>
   disposers: Array<() => void | Promise<void>>
 }
 
@@ -199,6 +211,26 @@ function buildBridge(
       call: (name: string, args: unknown) => currentDeps().hostCall(name, args, slug),
     },
 
+    onLifecycle(fn) {
+      if (typeof fn !== 'function') {
+        throw new Error(`[workerAgentBackends ${slug}] onLifecycle requires a function`)
+      }
+      runtime.lifecycle.push(fn)
+      runtime.disposers.push(() => {
+        const i = runtime.lifecycle.indexOf(fn)
+        if (i >= 0) runtime.lifecycle.splice(i, 1)
+      })
+      // Defer past register(): the pack finishes wiring its own state first, then
+      // gets the same "app ready" signal the main seat sends at boot.
+      queueMicrotask(() => {
+        try {
+          void fn({ type: 'app-ready' })
+        } catch (err) {
+          loadLog(`pack '${slug}' app-ready failed: ${err instanceof Error ? err.message : String(err)}`)
+        }
+      })
+    },
+
     emitAgentEvent(event) {
       if (deps) deps.emitEvent?.(event)
     },
@@ -252,6 +284,7 @@ async function loadBackendOnce(slug: string, loadDeps: WorkerAgentBackendDeps): 
     services: new Map(),
     beforeAgentStart: [],
     settled: [],
+    lifecycle: [],
     disposers: [],
   }
   const log = loadDeps.log ?? defaultLog

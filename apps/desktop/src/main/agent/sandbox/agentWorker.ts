@@ -661,6 +661,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   if (agentMemoryWanted) factories.push(...resolvePiFactories(loadedPackPi, 'memory'))
   const selfImproveWanted = start.agentSelfImprove === true
   if (selfImproveWanted) factories.push(...resolvePiFactories(loadedPackPi, 'selfImprove'))
+  // Generic hook key: no capability gate — no shipped agentHooks yields [] (no-op).
+  factories.push(...resolvePiFactories(loadedPackPi, 'agentHooks'))
   // todo / ask / subagent no longer go through PORT B here: their tools are
   // agent-seat tools registered by the pack backend, and the worker-side wiring
   // is the next stage. Only the hook-heavy packs remain on this path.

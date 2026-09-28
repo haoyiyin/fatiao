@@ -33,7 +33,9 @@
 // sandbox worker = 'worker').
 //
 // PORT B TODAY: only the hook-heavy packs (`memory`, `selfImprove`) still ship a
-// pi-extension.js. todo / ask / subagent moved to the generic agent-seat
+// pi-extension.js, plus the generic `agentHooks` key any pack may use to register
+// on('context'|'before_provider_request'|'message_end') hooks in the pi process.
+// todo / ask / subagent moved to the generic agent-seat
 // mechanism (`tools.json` seat:'agent' + backend.js registerTool + the
 // hostBridge / worker-agent-backends ports), so their keys are no longer
 // accepted here.
@@ -59,7 +61,7 @@ import { listEnabledPluginMetas, pluginsRoot } from '../pluginsStore'
 export const PACK_PI_EXTENSION_FILE = 'pi-extension.js'
 
 /** Capability keys a pack's pi extension may contribute factories for. */
-export const PACK_PI_CAPABILITIES = ['memory', 'selfImprove'] as const
+export const PACK_PI_CAPABILITIES = ['memory', 'selfImprove', 'agentHooks'] as const
 export type PackPiCapability = (typeof PACK_PI_CAPABILITIES)[number]
 
 export type PackPiExtensionFactory = (pi: any) => void | Promise<void>
