@@ -3,8 +3,9 @@
  * Restricted-spawn argv plumbing — run:
  *   node apps/desktop/src/main/agent/sandbox/spawnSandboxedWorker.args.selfcheck.mjs
  *
- * Exercises quoteWinArg / buildRestrictedCmdLine via Node typeless ESM.
- * koffi is stubbed (same pattern as winToken.flags.selfcheck.mjs).
+ * Exercises quoteWinArg / buildRestrictedCmdLine / buildWorkerEnv via Node
+ * typeless ESM. koffi and electron are stubbed (same pattern as
+ * winToken.flags.selfcheck.mjs).
  */
 import { registerHooks } from 'node:module'
 
@@ -36,12 +37,24 @@ registerHooks({
         shortCircuit: true,
       }
     }
+    if (url.includes('/node_modules/electron/')) {
+      return {
+        format: 'module',
+        source:
+          'export const app = {};\n' +
+          'export const ipcMain = {};\n' +
+          'export const dialog = {};\n' +
+          'export const BrowserWindow = class {};',
+        shortCircuit: true,
+      }
+    }
     return nextLoad(url, context)
   },
 })
 
 const { quoteWinArg, buildRestrictedCmdLine } = await import('./winToken.ts')
 const { stdinSupportsDrain } = await import('./sandboxStdin.ts')
+const { buildWorkerEnv } = await import('./spawnSandboxedWorker.ts')
 
 let failed = 0
 
@@ -77,6 +90,26 @@ check(withRpc.includes('"-ne"'), 'cmdLine contains quoted -ne')
 check(
   withRpc === `"${exec}" "${script}" "--mode" "rpc" "-ne"`,
   'cmdLine token order exec script --mode rpc -ne',
+)
+
+// ── env allowlist: the worker self-test reads FATIAO_TOKEN_DENY_ADMIN from its
+// own env (agentWorker → verifyTokenHardening → denyAdminEnabled), so the flag
+// must survive the allowlist or the opt-in Administrators assertion goes inert.
+const prevDenyAdmin = process.env.FATIAO_TOKEN_DENY_ADMIN
+process.env.FATIAO_TOKEN_DENY_ADMIN = '1'
+check(
+  buildWorkerEnv({}).FATIAO_TOKEN_DENY_ADMIN === '1',
+  'buildWorkerEnv forwards FATIAO_TOKEN_DENY_ADMIN to the worker',
+)
+if (prevDenyAdmin === undefined) delete process.env.FATIAO_TOKEN_DENY_ADMIN
+else process.env.FATIAO_TOKEN_DENY_ADMIN = prevDenyAdmin
+check(
+  buildWorkerEnv({}).FATIAO_TOKEN_DENY_ADMIN === prevDenyAdmin,
+  'buildWorkerEnv does not invent FATIAO_TOKEN_DENY_ADMIN when unset',
+)
+check(
+  buildWorkerEnv({ FATIAO_TOKEN_DENY_ADMIN: '0' }).FATIAO_TOKEN_DENY_ADMIN === '0',
+  'buildWorkerEnv lets envExtra override the allowlisted value',
 )
 
 // stdin contract: the write path must feature-detect, not assume a stream.

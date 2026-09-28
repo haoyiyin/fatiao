@@ -848,13 +848,19 @@ export interface TokenHardeningRead {
  * Pure mismatch detection over an already-read token. Exported for the
  * plain-node selfcheck; the koffi read path is covered by the typecheck.
  * Contract: the token must be low integrity (S-1-16-4096) and carry the logon
- * session SID (the restricted-token marker). Administrators deny-only is NOT
- * required — it is opt-in via FATIAO_TOKEN_DENY_ADMIN=1.
+ * session SID plus Everyone.
+ * Conditional contract: Administrators deny-only is required only when
+ * `opts.denyAdmin` is true. When `opts` is omitted the switch defaults to
+ * denyAdminEnabled() (FATIAO_TOKEN_DENY_ADMIN=1), so the opt-in A/B shape is
+ * asserted to actually be deny-only; the default shape has no Administrators
+ * requirement (denyAdmin false → no mismatch, enabled or absent).
  */
 export function evaluateTokenHardening(
   read: TokenHardeningRead,
+  opts?: { denyAdmin?: boolean },
 ): { ok: boolean; mismatches: string[] } {
   const mismatches: string[] = []
+  const denyAdmin = opts?.denyAdmin ?? denyAdminEnabled()
 
   if (read.integritySid !== LOW_INTEGRITY_SID) {
     mismatches.push(`integrity level not low (got ${read.integritySid ?? 'unreadable'})`)
@@ -865,7 +871,14 @@ export function evaluateTokenHardening(
   )
   const everyonePresent = read.groups.some((g) => g.sid === EVERYONE_SID)
   if (!logonPresent || !everyonePresent) {
-    mismatches.push('restricting SID missing')
+    mismatches.push('logon/Everyone SID missing')
+  }
+
+  if (denyAdmin) {
+    const admin = read.groups.find((g) => g.sid === ADMINISTRATORS_SID)
+    if (!admin || (admin.attributes & SE_GROUP_USE_FOR_DENY_ONLY) === 0) {
+      mismatches.push('administrators group missing or not deny-only (FATIAO_TOKEN_DENY_ADMIN=1)')
+    }
   }
 
   return { ok: mismatches.length === 0, mismatches }
@@ -930,10 +943,11 @@ function readTokenHardening(api: Win32Api): TokenHardeningRead {
  */
 export function verifyTokenHardening(
   read?: TokenHardeningRead,
+  opts?: { denyAdmin?: boolean },
 ): { ok: boolean; mismatches: string[] } {
   if (!IS_WIN32) return { ok: true, mismatches: [] }
   const r = read ?? readTokenHardening(win32())
-  return evaluateTokenHardening(r)
+  return evaluateTokenHardening(r, opts)
 }
 
 // ── Main export ───────────────────────────────────────────────────────────

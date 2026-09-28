@@ -21,6 +21,7 @@ import { wrapFileToolDefinitions } from '../sandboxToolGuards'
 import { promoteQueue, removeAt, editInQueue, QUEUE_MAX, abortKeepingQueue } from '../queueOps'
 // Slice 1b: mirror main-side attachment text (pure node — safe to bundle in the worker).
 import { buildAttachmentContext, stripDisplayAttachmentSuffix } from '../attachmentContext'
+import { reportSkillDiagnostics } from '../skillDiagnostics'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
 import { openPiSessionManager, findLastUserEntryParentId, rederiveAgentContext } from '../piSessionStore'
 import { createHash } from 'crypto'
@@ -687,6 +688,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     systemPromptOverride: () => composeSystemPrompt(),
   })
   await resourceLoader.reload()
+  reportSkillDiagnostics(resourceLoader)
 
   const sessionManager = await openPiSessionManager(sessionCwd, start.piSessionDir)
   // edit-last-user: the leaf move alone does not drop the abandoned turn from a

@@ -206,6 +206,11 @@ export function buildWorkerEnv(extra: Record<string, string>): NodeJS.ProcessEnv
     'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE',
     'OS', 'ComSpec', 'PATHEXT',
     'FATIAO_SANDBOX_DEBUG',
+    // A/B lever for the restricted token: the worker self-test asserts
+    // "Administrators deny-only" only when this is set, so the flag must reach
+    // the worker under the same name the parent used (see winToken.ts
+    // denyAdminEnabled + evaluateTokenHardening opts.denyAdmin).
+    'FATIAO_TOKEN_DENY_ADMIN',
   ]
   const env: NodeJS.ProcessEnv = {}
   for (const k of pass) {

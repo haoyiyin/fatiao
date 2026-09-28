@@ -7,6 +7,7 @@ import { buildSystemPrompt } from './systemPrompt'
 import { detectShellRuntime } from './shellDetect'
 import { traceCategoryField, safeSystemPromptPreview } from './traceEvents'
 import { toolResultText } from './toolResultText'
+import { reportSkillDiagnostics } from './skillDiagnostics'
 import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
 import { createBashWithHardTimeout } from './bashGuard'
 import { wrapFileToolDefinitions } from './sandboxToolGuards'
@@ -390,6 +391,7 @@ export async function runPiGoal(
     systemPromptOverride: () => composeSystemPrompt(),
   })
   await resourceLoader.reload()
+  reportSkillDiagnostics(resourceLoader)
 
   // Slice 2A: exactly ONE prompt row per run, emitted here at setup (after
   // composition vars exist, before any session.prompt call). Safe by

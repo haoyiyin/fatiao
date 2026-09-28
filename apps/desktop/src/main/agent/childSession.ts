@@ -16,6 +16,7 @@ import { ensureCustomProvidersRegistered } from './modelAuth'
 import { resolveLlmConfig } from './llmConfig'
 import { resolveModel } from './resolveModel'
 import { CHILD_SYSTEM_PROMPT } from './childPrompt'
+import { reportSkillDiagnostics } from './skillDiagnostics'
 
 export type ChildSessionHandle = {
   abort: () => Promise<void>
@@ -181,6 +182,7 @@ Working directory: ${workCwd}
 Parent workspace (read via relative paths if needed): ${opts.sessionCwd}`,
   })
   await resourceLoader.reload()
+  reportSkillDiagnostics(resourceLoader)
 
   const sessionManager = pi.SessionManager.inMemory(workCwd)
 

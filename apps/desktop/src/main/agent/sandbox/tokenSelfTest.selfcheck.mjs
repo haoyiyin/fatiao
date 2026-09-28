@@ -7,7 +7,9 @@
  * the function verifyTokenHardening delegates to on win32) and the REAL run-path
  * policy (resolveRunPath) under Node typeless ESM. Contract: the token must be
  * low integrity and carry the logon-session SID; Administrators deny-only is
- * opt-in (FATIAO_TOKEN_DENY_ADMIN=1), so an enabled Administrators group passes.
+ * opt-in (FATIAO_TOKEN_DENY_ADMIN=1), so an enabled Administrators group passes
+ * by default while the flag-on shape must actually be deny-only (asserted via
+ * the evaluateTokenHardening opts seam, no env mutation).
  * winToken.ts imports `koffi` (native module) at the top for the platform-gated
  * call path — the load hook stubs it, matching winToken.flags.selfcheck.mjs.
  * agentIpc.ts is imported for resolveRunPath and needs the same electron +
@@ -108,14 +110,14 @@ const adminsEnabled = { sid: ADMINISTRATORS_SID, attributes: 0 }
 // fail-closed semantics covered on every platform.
 const evaluate = evaluateTokenHardening
 
-// ── token self-test: missing restricting SID ─────────────────────────────
+// ── token self-test: missing logon/Everyone SID ──────────────────────────
 const missingRestrict = evaluate({
   userSid: 'S-1-5-21-user',
   groups: [adminsDenyOnly], // no logon SID, no Everyone
 })
 check(
-  !missingRestrict.ok && missingRestrict.mismatches.includes('restricting SID missing'),
-  'missing restricting SID detected',
+  !missingRestrict.ok && missingRestrict.mismatches.includes('logon/Everyone SID missing'),
+  'missing logon/Everyone SID detected',
 )
 
 // ── token self-test: logon SID missing (Everyone present) ────────────────
@@ -125,18 +127,22 @@ const missingLogon = evaluate({
   groups: [everyone, adminsDenyOnly], // no logon-session SID
 })
 check(
-  !missingLogon.ok && missingLogon.mismatches.includes('restricting SID missing'),
+  !missingLogon.ok && missingLogon.mismatches.includes('logon/Everyone SID missing'),
   'missing logon SID detected',
 )
 
-// ── token self-test: admin present (enabled, not deny-only) now PASSES ───
+// ── token self-test: admin present (enabled, not deny-only) passes by default ───
 // The Administrators deny-only entry is opt-in (FATIAO_TOKEN_DENY_ADMIN=1):
-// Low IL + logon SID is the new contract, so an enabled Admins group is fine.
-const adminPresent = evaluate({
-  userSid: 'S-1-5-21-user',
-  integritySid: LOW_INTEGRITY_SID,
-  groups: [logon, everyone, adminsEnabled],
-})
+// Low IL + logon SID is the default contract, so an enabled Admins group is fine.
+// Explicit denyAdmin:false keeps this deterministic if the A/B env switch is set.
+const adminPresent = evaluate(
+  {
+    userSid: 'S-1-5-21-user',
+    integritySid: LOW_INTEGRITY_SID,
+    groups: [logon, everyone, adminsEnabled],
+  },
+  { denyAdmin: false },
+)
 check(adminPresent.ok && adminPresent.mismatches.length === 0, 'admin present (enabled) passes')
 
 // ── token self-test: hardened token passes (low IL + logon/Everyone) ──
@@ -159,13 +165,76 @@ check(
   'non-low integrity level detected',
 )
 
-// ── token self-test: Admins absent is fine ──
-const noAdmin = evaluate({
-  userSid: 'S-1-5-21-user',
-  integritySid: LOW_INTEGRITY_SID,
-  groups: [logon, everyone],
-})
+// ── token self-test: Admins absent is fine by default ──
+const noAdmin = evaluate(
+  {
+    userSid: 'S-1-5-21-user',
+    integritySid: LOW_INTEGRITY_SID,
+    groups: [logon, everyone],
+  },
+  { denyAdmin: false },
+)
 check(noAdmin.ok, 'full-access token without Admins group passes')
+
+// ── conditional invariant: FATIAO_TOKEN_DENY_ADMIN=1 requires deny-only Admins ──
+const DENY_ONLY_MISMATCH = 'administrators group missing or not deny-only (FATIAO_TOKEN_DENY_ADMIN=1)'
+
+// (a) denyAdmin:true + Admins present but enabled → mismatch (must fail)
+const denyAdminEnabledAdmins = evaluate(
+  {
+    userSid: 'S-1-5-21-user',
+    integritySid: LOW_INTEGRITY_SID,
+    groups: [logon, everyone, adminsEnabled],
+  },
+  { denyAdmin: true },
+)
+check(
+  !denyAdminEnabledAdmins.ok && denyAdminEnabledAdmins.mismatches.includes(DENY_ONLY_MISMATCH),
+  'denyAdmin=true + Admins enabled detected',
+)
+
+// (b) denyAdmin:true + Admins present deny-only → pass
+const denyAdminDenyOnlyAdmins = evaluate(
+  {
+    userSid: 'S-1-5-21-user',
+    integritySid: LOW_INTEGRITY_SID,
+    groups: [logon, everyone, adminsDenyOnly],
+  },
+  { denyAdmin: true },
+)
+check(
+  denyAdminDenyOnlyAdmins.ok && denyAdminDenyOnlyAdmins.mismatches.length === 0,
+  'denyAdmin=true + Admins deny-only passes',
+)
+
+// (c) denyAdmin:true + Admins absent → mismatch (must fail)
+const denyAdminNoAdmins = evaluate(
+  {
+    userSid: 'S-1-5-21-user',
+    integritySid: LOW_INTEGRITY_SID,
+    groups: [logon, everyone],
+  },
+  { denyAdmin: true },
+)
+check(
+  !denyAdminNoAdmins.ok && denyAdminNoAdmins.mismatches.includes(DENY_ONLY_MISMATCH),
+  'denyAdmin=true + Admins absent detected',
+)
+
+// (d) denyAdmin:false + Admins present enabled → pass (guards against the
+// pre-3eb179d false positive this rework must not reintroduce)
+const denyAdminOffEnabledAdmins = evaluate(
+  {
+    userSid: 'S-1-5-21-user',
+    integritySid: LOW_INTEGRITY_SID,
+    groups: [logon, everyone, adminsEnabled],
+  },
+  { denyAdmin: false },
+)
+check(
+  denyAdminOffEnabledAdmins.ok && denyAdminOffEnabledAdmins.mismatches.length === 0,
+  'denyAdmin=false + Admins enabled passes',
+)
 
 // ── win32 only: the read seam delegates to the pure evaluator ────────────
 if (process.platform === 'win32') {
@@ -180,6 +249,13 @@ if (process.platform === 'win32') {
     viaSeam.ok === pure.ok &&
       viaSeam.mismatches.join('|') === pure.mismatches.join('|'),
     'verifyTokenHardening delegates to evaluateTokenHardening',
+  )
+  const viaSeamOpts = verifyTokenHardening(read, { denyAdmin: true })
+  const pureOpts = evaluate(read, { denyAdmin: true })
+  check(
+    viaSeamOpts.ok === pureOpts.ok &&
+      viaSeamOpts.mismatches.join('|') === pureOpts.mismatches.join('|'),
+    'verifyTokenHardening passes opts through to evaluateTokenHardening',
   )
 } else {
   console.log(`SKIP: verifyTokenHardening read-seam delegation is win32-only (${process.platform})`)
