@@ -138,7 +138,7 @@
     "toolRow.truncated": "Bản xem trước bị cắt ngắn — chỉ hiển thị phần đầu",
     "toolRow.withheld": "Không có nội dung xem trước",
     "chat.toolFail": "Thất bại",
-    "chat.permissionMode": "Quyền chạy",
+    "chat.permissionMode": "Chế độ phê duyệt",
     "chat.permissionAuto": "Tự động",
     "chat.permissionSkip": "Bỏ qua",
     "chat.permissionSkipConfirmTitle": "Bỏ qua mọi phê duyệt?",

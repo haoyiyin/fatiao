@@ -138,7 +138,7 @@
     "toolRow.truncated": "Vista previa truncada: solo se muestra el principio",
     "toolRow.withheld": "Sin contenido de vista previa",
     "chat.toolFail": "Error",
-    "chat.permissionMode": "Permiso de ejecución",
+    "chat.permissionMode": "Modo de aprobación",
     "chat.permissionAuto": "Automático",
     "chat.permissionSkip": "Omitir",
     "chat.permissionSkipConfirmTitle": "¿Omitir todas las aprobaciones?",

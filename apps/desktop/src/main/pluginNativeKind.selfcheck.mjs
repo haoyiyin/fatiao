@@ -51,7 +51,7 @@ check(minimal.ok, 'native minimal spec (no parameters) passes')
 // 8. source-level checks: retrieval per-pack routing + native invoke + load fail-closed
 const rtSrc = readFileSync(join(process.cwd(),'apps/desktop/src/main/pluginRuntime.ts'),'utf8')
 check(rtSrc.includes("spec.kind === 'native'") && rtSrc.includes('activePackBackends.get(parsed.slug)'), 'pluginRuntime has native branch with activePackBackends.get')
-check(rtSrc.includes("be.tools.get(spec.name)") && rtSrc.includes('h.fn(argObj)'), 'native branch calls be.tools.get + h.fn(argObj)')
+check(rtSrc.includes("be.tools.get(spec.name)") && rtSrc.includes('h.fn(argObj, toolCtx)') && rtSrc.includes('sessionId: session.id'), 'native branch calls be.tools.get + h.fn(argObj, toolCtx) with a session ctx')
 check(rtSrc.includes("own?.retrieval") && rtSrc.includes('own.retrieval(session.id, argObj)'), 'retrieval per-pack routing present (own.retrieval)')
 check(rtSrc.includes("runPluginRetrieval") && rtSrc.includes('// fallback'), 'retrieval fallback preserved')
 check(rtSrc.includes("native tool") && rtSrc.includes('not registered by backend.js'), 'loadEnabledPackBackends fail-closed for native')

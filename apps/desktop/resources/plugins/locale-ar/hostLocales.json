@@ -138,7 +138,7 @@
     "toolRow.truncated": "المعاينة مقتطعة، يُعرض الجزء الأول فقط",
     "toolRow.withheld": "لا يوجد محتوى معاينة",
     "chat.toolFail": "فشل",
-    "chat.permissionMode": "إذن التشغيل",
+    "chat.permissionMode": "وضع الموافقة",
     "chat.permissionAuto": "تلقائي",
     "chat.permissionSkip": "تخطٍّ",
     "chat.permissionSkipConfirmTitle": "تخطّي كل الموافقات؟",

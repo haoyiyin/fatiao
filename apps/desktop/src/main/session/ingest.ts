@@ -15,6 +15,42 @@ type Ok = { ok: true; value: unknown[] }
 type Err = { ok: false; message: string }
 
 /**
+ * Attach artifact cards to files a PLUGIN already wrote into the session (channel
+ * packs, automation): the file is on disk under the session dir, so this only runs
+ * the same best-effort preview import the renderer upload path uses. That import
+ * is the reason a chat row can render a real file CARD instead of a text note.
+ */
+export async function ingestExistingSessionFiles(
+  sessionId: string,
+  files: { name: string; relPath: string; size?: number }[],
+): Promise<UploadValue[]> {
+  const { absolutePath: abs } = ensureSessionDir(sessionId)
+  const out: UploadValue[] = []
+  for (const f of files) {
+    const rel = String(f.relPath || '')
+      .replace(/\\/g, '/')
+      .replace(/^[\\/]+/, '')
+    if (!rel || rel.split('/').includes('..')) continue
+    const absPath = join(abs, rel)
+    if (!existsSync(absPath)) continue
+    let artifactId: string | undefined
+    try {
+      const meta = await importSessionCwdFile({ absPath, sessionCwd: abs, sessionId })
+      if (meta?.id) artifactId = meta.id
+    } catch {
+      // preview artifact is best-effort; the message text still carries the path
+    }
+    out.push({
+      name: f.name || basename(absPath),
+      relPath: rel,
+      size: typeof f.size === 'number' ? f.size : 0,
+      ...(artifactId ? { artifactId } : {}),
+    })
+  }
+  return out
+}
+
+/**
  * Write raw bytes into a session's uploads/ dir and attach best-effort artifact cards.
  * Mirrors sessionIpc session:uploadFiles exactly, minus the dialog.
  */

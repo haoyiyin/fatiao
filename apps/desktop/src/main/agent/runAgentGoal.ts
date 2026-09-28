@@ -11,6 +11,8 @@ export type RunAgentGoalOpts = {
   modelOverride?: { providerId: string; modelId: string }
   /** Run permission for this run; omitted = { approvals: 'auto' }. */
   permissionMode?: PermissionConfig
+  /** Inbound files to stage into the session (same shape as agent:run). */
+  attachments?: Array<{ name: string; relPath: string; size?: number }>
 }
 
 export type RunAgentGoalResult = {

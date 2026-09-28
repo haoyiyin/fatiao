@@ -45,8 +45,10 @@ Add `"seat": "agent"` to run the handler **in the pi seat** (inside a run, with 
 
 - Agent-seat tools take a **full JSON Schema** (nesting allowed) — they are handed to pi directly, not
   through the flat host gate.
-- The handler receives `(args, ctx)` with `ctx = { sessionId, runId, seat, signal?, cwd? }`; `sessionId`
-  is `null` outside a run, so fail closed.
+- The handler receives `(args, ctx)` — **both seats** pass one, not just the agent seat:
+  `{ sessionId, runId, seat:'main', signal? }`, plus `cwd` for agent-seat tools. `sessionId` is `null`
+  outside a run and `ctx` itself is `undefined` when the call has no session at all, so fail closed
+  instead of guessing a conversation.
 - `silent: true` hides the tool from the chat rows; `promptSnippet` / `promptGuidelines` shape how the
   model is told to use it.
 - Implementations live in `backend.js`; the same file is loaded in the sandbox seat, so keep them

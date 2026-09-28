@@ -722,7 +722,19 @@ async function invokePluginToolInner(
       }
     }
     try {
-      const value = await h.fn(argObj)
+      // Host-seat native tools get the same run-scoped ctx shape as the
+      // agent-seat branch above (minus `seat`), so a pack can resolve "which
+      // conversation is this for" instead of guessing a session. Undefined for
+      // calls with no session — the pack must then fail closed itself.
+      const toolCtx: PluginToolCtx | undefined = session
+        ? {
+            sessionId: session.id,
+            runId: session.runId ?? null,
+            seat: 'main',
+            ...(session.signal ? { signal: session.signal } : {}),
+          }
+        : undefined
+      const value = await h.fn(argObj, toolCtx)
       return { ok: true, value }
     } catch (e) {
       return { ok: false, message: e instanceof Error ? e.message : String(e) }
@@ -792,6 +804,18 @@ export async function provideHostServices(): Promise<void> {
     // merges + persists). Cosmetic data only — never throws at the pack boundary.
     const { annotateMessage } = await import('./agent/messageAnnotations')
     return annotateMessage(args, callerSlug)
+  })
+  provideHostService('agentCancel', async (args) => {
+    // Generic cancel seam: any pack (a channel pack's /stop, an automation job)
+    // stops a session's active run. Reuses agentIpc.cancelAgentRun — the SINGLE
+    // implementation behind the agent:cancel IPC — so the native queue is kept
+    // and skip-drain is set identically. Never throws for an unknown/idle session.
+    const a = (args && typeof args === 'object' ? args : {}) as { sessionId?: unknown }
+    if (typeof a.sessionId !== 'string' || !a.sessionId) {
+      return { ok: false, message: 'sessionId required' }
+    }
+    const { cancelAgentRun } = await import('./agentIpc')
+    return cancelAgentRun(a.sessionId)
   })
   provideHostService('setPluginConfig', async (args, callerSlug) => {
     if (!callerSlug) throw new Error('[hostBridge] setPluginConfig requires caller context')

@@ -466,7 +466,7 @@ function deny(
   record(state, req, true)
   const tripped = breakerTripped(state)
   const text = tripped
-    ? `${reason} ${ANTI_CIRCUMVENTION} Auto-approval has denied ${state?.denialsInARow ?? 0} actions in a row; restate the goal more precisely, or switch 运行权限 to 跳过.`
+    ? `${reason} ${ANTI_CIRCUMVENTION} Auto-approval has denied ${state?.denialsInARow ?? 0} actions in a row; restate the goal more precisely, or ask the user to switch the approval mode (审批模式) to 跳过.`
     : `${reason} ${ANTI_CIRCUMVENTION}`
   diag({
     phase: 'approval.decision',

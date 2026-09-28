@@ -138,7 +138,7 @@
     "toolRow.truncated": "Предпросмотр усечён — показано только начало",
     "toolRow.withheld": "Нет содержимого для предпросмотра",
     "chat.toolFail": "Ошибка",
-    "chat.permissionMode": "Права запуска",
+    "chat.permissionMode": "Режим подтверждения",
     "chat.permissionAuto": "Авто",
     "chat.permissionSkip": "Пропустить",
     "chat.permissionSkipConfirmTitle": "Пропустить все подтверждения?",

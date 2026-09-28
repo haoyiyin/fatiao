@@ -138,7 +138,7 @@
     "toolRow.truncated": "미리보기가 잘렸습니다. 시작 부분만 표시됩니다",
     "toolRow.withheld": "표시할 미리보기 내용이 없습니다",
     "chat.toolFail": "실패",
-    "chat.permissionMode": "실행 권한",
+    "chat.permissionMode": "승인 모드",
     "chat.permissionAuto": "자동",
     "chat.permissionSkip": "건너뛰기",
     "chat.permissionSkipConfirmTitle": "모든 승인을 건너뛸까요?",

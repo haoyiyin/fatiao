@@ -1059,6 +1059,13 @@ async function syncSessionBusy(
   }
 }
 
+/** Local `YYYYMMDDHHmmss` — the title of a first turn that carries no text at all
+ *  (a file-only send). Kept identical to the channel packs' stamp. */
+function sessionStampTitle(now = new Date()): string {
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`
+}
+
 export function useAgentBridge() {
   const { store, dispatch } = useSession()
   const { settings, setLastChatModel } = useSettings()
@@ -1295,7 +1302,13 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         })
         return
       }
-      if (event.kind === 'user_message' && event.text) {
+      // Attachments-only turns are legal: a channel run whose user sent ONLY a
+      // file has no text left after the host strips the attachment context, and
+      // dropping the event would lose the row (and its file card) entirely.
+      if (
+        event.kind === 'user_message' &&
+        (event.text || (Array.isArray(event.attachments) && event.attachments.length > 0))
+      ) {
         const sid = event.sessionId
         const cur = storeRef.current.sessions.find((s) => s.id === sid)
         const last = cur && cur.messages[cur.messages.length - 1]
@@ -1361,14 +1374,22 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           streamMsgRef.current.delete(streamKeyFor(event))
         }
         if (event.runId) streamMsgRef.current.delete(`${sid}:${event.runId}`)
+        // Plugin/channel runs deliver their files ON the event (there is no
+        // composer row), so the appended row carries real attachments →
+        // ArtifactChatCard renders the same file card a local upload gets.
+        const eventAtts = Array.isArray(event.attachments) ? event.attachments : []
+        const baseMsg =
+          eventAtts.length > 0 && !(decision.message.attachments && decision.message.attachments.length > 0)
+            ? { ...decision.message, attachments: eventAtts }
+            : decision.message
         dispatch({
           type: 'message/append',
           sessionId: sid,
-          message: pendingMeta ? { ...decision.message, ...pendingMeta } : decision.message,
+          message: pendingMeta ? { ...baseMsg, ...pendingMeta } : baseMsg,
         })
         // Remote runs (QQ plugin / automations) never trigger the composer's
         // rename — name the session from the first user message here.
-        const trimmed = event.text.trim()
+        const trimmed = String(event.text || '').trim()
         if (trimmed && cur) {
           const defaultTitles = new Set([
             t('zh', 'task.defaultTitle'),
@@ -2283,7 +2304,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       const projectPath = shouldBindProjectPath(existingSession, opts?.projectPath)
       const dirRes = (await window.api.sessionEnsureDir({
         sessionId: sid,
-        firstMessage: text,
+        // File-only first turn → wall-clock title; an empty string would stay
+        // untitled (the store reserves that for attach-before-send flows).
+        firstMessage: text || (attachments?.length ? sessionStampTitle() : text),
         ...(projectPath ? { projectPath } : {}),
       })) as {
         ok?: boolean
@@ -2799,8 +2822,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         dispatch({ type: 'session/setPermissionMode', sessionId: sid, permissionMode: opts.permissionMode })
       }
 
+      const rowTitle = (trimmed || (atts?.length ? sessionStampTitle() : '')).slice(0, 24)
       if (justCreated) {
-        dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
+        dispatch({ type: 'session/rename', sessionId: sid, title: rowTitle })
       } else {
         const session = cur.sessions.find((s) => s.id === sid)
         const defaultTitles = new Set([
@@ -2809,7 +2833,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           '新会话', // legacy persisted title matching, not UI copy
         ])
         if (session && defaultTitles.has(session.title)) {
-          dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
+          dispatch({ type: 'session/rename', sessionId: sid, title: rowTitle })
         }
       }
 

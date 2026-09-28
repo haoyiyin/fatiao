@@ -30,6 +30,7 @@ import { pluginEvents } from './agent/pluginEvents'
 import { isAllowedPluginEvent } from './agent/bridgePolicy'
 import { answerAskUser, beginAskUserRunContext, endAskUserRunContext, setAskUserWindowGetter } from './agent/askUserUi'
 import { setAgentGoalRunner } from './agent/runAgentGoal'
+import type { EventAttachmentView } from './agent/types'
 import { setResidentEventSink, getResident, followUpResident, promoteResident, clearResidentQueue, removeResidentQueued, editResidentQueued, initialTurnId } from './agent/residentSessions'
 import { setKnowledgeScope, clearKnowledgeScope } from './tools/knowledgeTools'
 import { invokePluginService } from './plugins/hostBridge'
@@ -147,6 +148,27 @@ export function resolveRunPath(
   _elevated: boolean | null,
 ): ResolvedRunPath {
   return agentSandbox ? 'sandboxed-worker' : 'inproc'
+}
+
+/** After Stop, leave the FIFO queued but do not auto-send until the user sends again. */
+const skipDrain = new Set<string>()
+
+/**
+ * Cancel the active run for a session — the SINGLE cancel implementation,
+ * shared by the agent:cancel IPC handler and the generic `agentCancel` host
+ * service (any channel/automation pack). Aborts the current run and marks the
+ * session so the pending FIFO drain does not auto-restart from the queue (the
+ * native pi queue is preserved by abortKeepingQueue). Never throws for an
+ * unknown/idle session.
+ */
+export function cancelAgentRun(
+  sessionId: string,
+): { ok: true; value?: { alreadyIdle: true } } {
+  skipDrain.add(sessionId)
+  const aborted = runRegistry.abortRun(sessionId)
+  // Child draining is pack-owned: the run's abort settles the parent pi session,
+  // which fires the subagent pack's `agent_settled` hook (cancelAndDrain).
+  return aborted ? { ok: true } : { ok: true, value: { alreadyIdle: true } }
 }
 
 export { isTrustedSender }
@@ -439,8 +461,39 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     // The resident forwarder's echo of the same message_end(role=user) reuses #1
     // (counter already at seq 1 after the first pi turn_start), so they collapse
     // into one logical turn — preserves the renderer's text-dedupe until Slice 3.
+    // Plugin/automation runs carry attachments the renderer never saw (no
+    // composer row), so build the preview artifacts the chat card needs and ship
+    // them on the user turn. Best-effort: a failed import just means no card.
+    let eventAttachments: EventAttachmentView[] | undefined
+    if (attachments && attachments.length > 0) {
+      try {
+        const { ingestExistingSessionFiles } = await import('./session/ingest')
+        const rows = await ingestExistingSessionFiles(sessionId, attachments)
+        if (rows.length > 0) {
+          const stamp = Date.now().toString(36)
+          eventAttachments = rows.map((r, i) => ({
+            id: `sess_att_${stamp}_${i}`,
+            name: r.name,
+            relPath: r.relPath,
+            size: r.size,
+            ...(r.artifactId ? { artifactId: r.artifactId } : {}),
+          }))
+        }
+      } catch {
+        /* cards are cosmetic */
+      }
+    }
     const initTurn = initialTurnId(sessionId, handle.runId)
-    emit({ sessionId, runId: handle.runId, kind: 'user_message', text: stripDisplayAttachmentSuffix(displayGoal), ts: Date.now(), turnId: initTurn.turnId, turnSeq: initTurn.turnSeq })
+    emit({
+      sessionId,
+      runId: handle.runId,
+      kind: 'user_message',
+      text: stripDisplayAttachmentSuffix(displayGoal),
+      ts: Date.now(),
+      turnId: initTurn.turnId,
+      turnSeq: initTurn.turnSeq,
+      ...(eventAttachments ? { attachments: eventAttachments } : {}),
+    })
 
     try {
       return await withAgentSessionId(sessionId, () =>
@@ -590,8 +643,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
   // wrongly clears running (Stop button) while the next queued goal is about
   // to start.
   const drainingSessions = new Set<string>()
-  /** After Stop, leave the FIFO queued but do not auto-send until the user sends again. */
-  const skipDrain = new Set<string>()
   const submitChains = new Map<string, Promise<void>>()
   // Last sessionId seen by agent:subscribe (reattach) — diff = session switch.
   let lastPluginSessionId: string | null = null
@@ -772,7 +823,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     }
   }
 
-  setAgentGoalRunner(async ({ sessionId, goal, modelOverride, permissionMode }) => {
+  setAgentGoalRunner(async ({ sessionId, goal, modelOverride, permissionMode, attachments }) => {
     return submitGoal(
       sessionId,
       goal,
@@ -781,6 +832,9 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       // Scheduler / plugin callers pick their own mode (automation sends 跳过);
       // anything else keeps the default reviewer gate.
       permissionMode ?? { approvals: 'auto' },
+      false,
+      undefined,
+      attachments,
     )
   })
 
@@ -1044,7 +1098,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     }
   })
 
-  /** Cancel current run AND clear the per-session FIFO queue. */
+  /** Cancel the current run; the per-session FIFO queue is preserved (skip-drain). */
   ipcMain.handle('agent:cancel', async (e, params: unknown) => {
     if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
       return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
@@ -1056,17 +1110,11 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     }
 
     const { sessionId } = parsed.data
-    skipDrain.add(sessionId)
-    const aborted = runRegistry.abortRun(sessionId)
-    // Child draining is pack-owned: the run's abort settles the parent pi
-    // session, which fires the subagent pack's `agent_settled` hook
-    // (cancelAndDrain). No host-side subagent store exists any more.
-    // Align with pi session.abort() semantics: abort interrupts the current run but
-    // PRESERVES the queue (steering/followUp). Do NOT clear the per-session FIFO here
-    // — queued goals stay enqueued for the next drain (Phase 2 native queue).
-    return aborted
-      ? { ok: true }
-      : { ok: true, value: { alreadyIdle: true } }
+    // Single implementation: also serves the `agentCancel` host service. Aligns
+    // with pi session.abort() semantics — abort interrupts the current run but
+    // PRESERVES the queue (steering/followUp); the per-session FIFO stays
+    // enqueued for the next drain (Phase 2 native queue).
+    return cancelAgentRun(sessionId)
   })
 
   /** Replay ring buffer + status for reattach after reload / session switch. */

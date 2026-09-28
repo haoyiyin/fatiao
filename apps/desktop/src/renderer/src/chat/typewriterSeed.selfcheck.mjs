@@ -101,7 +101,11 @@ console.log('PASS identity-based same-text dedupe')
 //    must be ignored WITHOUT deleting the in-flight assistant stream, else later
 //    deltas open a duplicate assistant row.
 {
-  const umBranchStart = bridge.indexOf("if (event.kind === 'user_message' && event.text) {")
+  // Anchor on the kind check only: the guard is (event.text || attachments) and its
+  // formatting changed once already — a literal multi-line match would silently
+  // slice the wrong region the next time it is re-wrapped.
+  const umBranchStart = bridge.indexOf("event.kind === 'user_message'")
+  assert.ok(umBranchStart !== -1, 'live user_message branch not found — update this selfcheck anchor')
   const umBranchEnd = bridge.indexOf("if (event.kind === 'queue_update') {", umBranchStart)
   const umBranch = bridge.slice(umBranchStart, umBranchEnd > umBranchStart ? umBranchEnd : bridge.length)
   const decideIdx = umBranch.indexOf(
@@ -133,7 +137,11 @@ assert.ok(bridge.includes('function closePriorTurnStreams'), 'closePriorTurnStre
   assert.ok(cpBlock.includes('k === exceptKey'), 'closePriorTurnStreams must skip the next-turn key')
 }
 {
-  const umBranchStart = bridge.indexOf("if (event.kind === 'user_message' && event.text) {")
+  // Anchor on the kind check only: the guard is (event.text || attachments) and its
+  // formatting changed once already — a literal multi-line match would silently
+  // slice the wrong region the next time it is re-wrapped.
+  const umBranchStart = bridge.indexOf("event.kind === 'user_message'")
+  assert.ok(umBranchStart !== -1, 'live user_message branch not found — update this selfcheck anchor')
   const umBranchEnd = bridge.indexOf("if (event.kind === 'queue_update') {", umBranchStart)
   const umBranch = bridge.slice(umBranchStart, umBranchEnd > umBranchStart ? umBranchEnd : bridge.length)
   const closeIdx = umBranch.indexOf('closePriorTurnStreams(')

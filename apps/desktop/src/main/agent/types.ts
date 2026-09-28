@@ -111,6 +111,16 @@ export type SubagentAgentView = {
   endedAt?: number
 }
 
+/** One attachment on a user turn (mirrors the renderer's Attachment shape). */
+export interface EventAttachmentView {
+  id: string
+  name: string
+  relPath: string
+  size: number
+  /** Preview artifact id → ArtifactChatCard; absent when import failed. */
+  artifactId?: string
+}
+
 export type AgentEvent = {
   sessionId: string
   runId: string
@@ -153,6 +163,13 @@ export type AgentEvent = {
   turnId?: string
   /** 1-based turn sequence within the run (ordering). Optional. */
   turnSeq?: number
+  /**
+   * user_message: files belonging to this user turn. Plugin/automation runs
+   * carry attachments the renderer never saw (no composer row), so the host
+   * materializes a preview artifact per file and ships the list here — the chat
+   * row then renders the same file CARD a composer upload gets. Optional.
+   */
+  attachments?: EventAttachmentView[]
   /**
    * Slice 2A: prompt row payload. Absent on every other kind — emitted exactly
    * once per run at setup, before the prompt is used, and NOT re-emitted on

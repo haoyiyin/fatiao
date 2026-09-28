@@ -41,7 +41,7 @@ Two habits follow from this table:
 | **A** — `registerService(name, fn)` | your UI half calls it with `ctx.host.call(name, args)` (`plugins:call` → `invokePluginService`). Envelope: the returned value becomes `{ok:true,value}`, a thrown `Error` becomes `{ok:false,message}`. Slug-bound and gated on the pack being enabled. |
 | **B** — `pi-extension.js` → `createPiExtensions(api)` returning `{ agentHooks: [(pi) => {…}] }` | pi-native hooks inside whatever process hosts the run. See below. |
 | **C** — `bridge.require('better-sqlite3')` | a pack may keep its own SQLite store (asar-unpacked, bundle-relative). |
-| `bridge.host.call(name, args)` | the 15 reviewed host services below. Unknown names throw. |
+| `bridge.host.call(name, args)` | the 14 reviewed host services below. Unknown names throw. |
 | `bridge.registerTool(name, fn)` | a tool declared in `tools.json` (`kind:'native'`). The checker greps for the literal `registerTool('<name>'`. |
 | `bridge.onBeforeAgentStart(fn)` / `bridge.onAgentSettled(fn)` | per-run hooks: `before_agent_start` may return `{systemPrompt}` (chained across packs, in slug order); `agent_settled` is fire-and-forget after the run. |
 | `bridge.emitAgentEvent(event)` | push an agent event into the renderer (no active run → no-op). |
@@ -52,17 +52,27 @@ Two habits follow from this table:
 
 `agentRun`, `invokePluginTool`, `getPluginToolDef`, `ensureSessionDir`, `setPluginConfig`,
 `getPluginConfig`, `askRaise`, `memoryOps`, `refineOnce`, `completeOnce`, `modelStoreChanged`,
-`annotateMessage`, `toolApproval`.
+`annotateMessage`, `agentCancel`, `toolApproval`.
 
 Notes that save a debugging session:
 
 - `completeOnce({system, user})` is a **single-shot, non-streaming** completion on the user's current
   model (host-capped: 100k prompt chars, 4 concurrent calls per pack, 10 min deadline). Packs must
   serialise their own LLM calls.
-- `agentRun({sessionId, goal, permissionMode})` runs a full agent turn for a session (streaming, tools,
-  queue). Use it when you want the app's own chat surface to do the work.
-- `ensureSessionDir` creates + broadcasts a session row (this is how a plugin's background work becomes
-  visible in the left task list).
+- `agentRun({sessionId, goal, permissionMode, attachments?})` runs a full agent turn for a session
+  (streaming, tools, queue). Use it when you want the app's own chat surface to do the work.
+  `attachments` = `{name, relPath, size?}[]` already staged in the session (`uploads/<name>` layout);
+  the host inlines small text files into the goal, notes the rest by path, and emits them back as
+  `user_message.attachments` (one preview artifact each) — the chat row then renders the same file CARD
+  a composer upload gets, which is why a channel pack passes its inbound files here.
+- `agentCancel({sessionId})` stops that session's active run — same mechanism as the Stop button: the
+  native pi queue is kept, and an unknown/idle session answers `{ok:true, value:{alreadyIdle:true}}`
+  instead of throwing.
+- `ensureSessionDir({sessionId, firstMessage?})` creates + broadcasts a session row (this is how a
+  plugin's background work becomes visible in the left task list). `firstMessage` becomes the row title
+  and is **write-once**: pass it only on the first turn of a conversation, and when that turn has no text
+  (a file- or voice-only message) pass a local `YYYYMMDDHHmmss` stamp — an empty string leaves the row
+  untitled, which is what the app reserves for "never sent".
 - `annotateMessage` attaches durable chips to a chat message.
 - `toolApproval` is the host approval gate — call it only inside the pi seat.
 - `refineOnce` / `memoryOps` are cross-pack seams (provided by the evolution / memory packs); treat them
