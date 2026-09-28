@@ -235,6 +235,7 @@
     "workshop.install": "安裝",
     "workshop.installing": "安裝中…",
     "workshop.installed": "已安裝",
+    "workshop.downloading": "已在後台下載，完成後會自動匯入（如未生效請重新開啟工坊面板）",
     "workshop.reinstall": "重新安裝",
     "workshop.error": "安裝失敗",
     "workshop.loadError": "加載工坊失敗",

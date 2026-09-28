@@ -135,6 +135,55 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
       } catch {}
     }
 
+    // numbering.xml: w:numId -> w:abstractNumId, and w:abstractNumId + ilvl -> w:numFmt val
+    const numIdToAbstract = new Map<string, string>()
+    const abstractNumFmt = new Map<string, string>() // `${abstractNumId}|${ilvl}` -> numFmt val
+    try {
+      const numFile = (zip as unknown as { file: (n: string) => { async: (t: string) => Promise<string> } | null }).file('word/numbering.xml')
+      if (numFile) {
+        const numXml = await numFile.async('string') as string
+        const nDoc = new DOMParser().parseFromString(numXml, 'text/xml') as unknown as Document
+        const nums = nDoc.getElementsByTagName('w:num')
+        for (let i = 0; i < nums.length; i++) {
+          const el = nums[i] as unknown as Element
+          const numId = getAttr(el, 'numId')
+          const absEl = el.getElementsByTagName('w:abstractNumId')[0] as unknown as Element | undefined
+          const absId = absEl ? getAttr(absEl, 'val') : null
+          if (numId && absId) numIdToAbstract.set(numId, absId)
+        }
+        const absNums = nDoc.getElementsByTagName('w:abstractNum')
+        for (let i = 0; i < absNums.length; i++) {
+          const el = absNums[i] as unknown as Element
+          const absId = getAttr(el, 'abstractNumId')
+          if (!absId) continue
+          const lvls = el.getElementsByTagName('w:lvl')
+          for (let li = 0; li < lvls.length; li++) {
+            const lvlEl = lvls[li] as unknown as Element
+            const ilvl = getAttr(lvlEl, 'ilvl') ?? '0'
+            const fmtEl = lvlEl.getElementsByTagName('w:numFmt')[0] as unknown as Element | undefined
+            const fmt = fmtEl ? getAttr(fmtEl, 'val') : null
+            if (fmt) abstractNumFmt.set(`${absId}|${ilvl}`, fmt)
+          }
+        }
+      }
+    } catch {}
+
+    const listOrderedFor = (numPr: Element | undefined, styleVal: string): boolean => {
+      if (numPr) {
+        const numIdEl = numPr.getElementsByTagName('w:numId')[0] as unknown as Element | undefined
+        const numId = numIdEl ? getAttr(numIdEl, 'val') : null
+        const ilvlEl = numPr.getElementsByTagName('w:ilvl')[0] as unknown as Element | undefined
+        // w:ilvl inside w:numPr carries the level in w:val (w:lvl carries it in w:ilvl)
+        const ilvl = (ilvlEl ? getAttr(ilvlEl, 'val') ?? getAttr(ilvlEl, 'ilvl') : null) ?? '0'
+        const absId = numId ? numIdToAbstract.get(numId) : undefined
+        const fmt = absId ? abstractNumFmt.get(`${absId}|${ilvl}`) : undefined
+        // numPr present but numbering.xml unresolved -> unordered
+        return fmt ? fmt.toLowerCase() !== 'bullet' : false
+      }
+      // style-based list (w:pStyle ListBullet/ListNumber) without numPr
+      return /number|ordered|编号/i.test(styleVal)
+    }
+
     // collect word/media entries bytes map for inline
     const mediaBytes = new Map<string, { bytes: Buffer; ext: string }>()
     // enumerate files
@@ -275,7 +324,9 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
         const styleVal = pStyleEl ? (getAttr(pStyleEl, 'val') ?? pStyleEl.getAttribute('w:val') ?? pStyleEl.getAttribute('val') ?? '') : ''
         const lvl = styleVal ? headingLevel(styleVal) : null
         const numPr = pPr?.getElementsByTagName('w:numPr')[0] as unknown as Element | undefined
-        const isList = !!numPr
+        // bullet/number style names only — ListParagraph (generic indentation style) has no numbering by itself
+        const listStyle = /bullet|number|^list\s*\d*$|项目符号|编号/i.test(styleVal.trim())
+        const isList = !!numPr || listStyle
 
         // detect quote: style contains Quote?
         const isQuote = styleVal.toLowerCase().includes('quote')
@@ -381,8 +432,7 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
           continue
         }
         if (isList) {
-          // task list? check for checkbox? w:checkBox?
-          const ordered = false // ponytail: ordered detection needs numbering.xml; treat as unordered
+          const ordered = listOrderedFor(numPr, styleVal)
           if (!listBuffer || listBuffer.ordered !== ordered) {
             flushList()
             listBuffer = { ordered, lines: [] }

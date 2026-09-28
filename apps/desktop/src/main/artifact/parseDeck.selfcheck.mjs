@@ -432,4 +432,20 @@ function hexLum(hex) {
   assert(allLines[0] === '🖥️', `17c fallback astral emoji decoded (got ${JSON.stringify(allLines[0])}, codepoints ${Array.from(allLines[0]).map(c => 'U+' + c.codePointAt(0).toString(16).toUpperCase()).join(' ')})`)
 }
 
+// ── 18. master/layout placeholder prompt text must never leak into the slide (E5) ──
+{
+  const phSp = (id, type, text) => `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${type}"/><p:cNvSpPr/><p:nvPr><p:ph type="${type}"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="1000000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>`
+  const decoSp = `<p:sp><p:nvSpPr><p:cNvPr id="99" name="Brand"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="6000000"/><a:ext cx="6096000" cy="500000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="123456"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>LAYOUT_BRAND</a:t></a:r></a:p></p:txBody></p:sp>`
+  const layoutXml = `<?xml version="1.0"?><p:sldLayout xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree>${phSp(2, 'title', 'Click to edit layout title')}${phSp(3, 'body', 'Click to edit layout text styles')}${decoSp}</p:spTree></p:cSld></p:sldLayout>`
+  const masterXml = `<?xml version="1.0"?><p:sldMaster xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree>${phSp(2, 'title', 'Click to edit Master title style')}${phSp(3, 'body', 'Click to edit Master text styles')}</p:spTree></p:cSld></p:sldMaster>`
+  const slide = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="1000000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Real Slide Title</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`
+  const p = await buildPptxAdvanced({ slides: [slide], layoutXml, masterXml })
+  const m = await parseDeck(p)
+  assert(m !== null && m.slides.length === 1, '18a parses')
+  const all = m.slides[0].blocks.flatMap(b => b.lines).join(' | ')
+  assert(all.includes('Real Slide Title'), `18b real title kept got ${JSON.stringify(all)}`)
+  assert(!all.includes('Click to edit'), `18c master/layout prompt text dropped got ${JSON.stringify(all)}`)
+  assert(all.includes('LAYOUT_BRAND'), `18d non-placeholder layout shape still merged got ${JSON.stringify(all)}`)
+}
+
 console.log('ALL PASS')

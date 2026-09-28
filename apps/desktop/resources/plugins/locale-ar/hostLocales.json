@@ -235,6 +235,7 @@
     "workshop.install": "تثبيت",
     "workshop.installing": "جارٍ التثبيت…",
     "workshop.installed": "مثبت",
+    "workshop.downloading": "جارٍ التنزيل في الخلفية — سيتم الاستيراد عند اكتماله (أعد فتح لوحة الورشة إذا لم يظهر)",
     "workshop.reinstall": "إعادة التثبيت",
     "workshop.error": "فشل التثبيت",
     "workshop.loadError": "فشل تحميل الورشة",

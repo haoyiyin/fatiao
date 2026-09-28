@@ -235,6 +235,7 @@
     "workshop.install": "설치",
     "workshop.installing": "설치 중…",
     "workshop.installed": "설치됨",
+    "workshop.downloading": "백그라운드에서 다운로드 중입니다. 완료되면 자동으로 가져옵니다(표시되지 않으면 창작마당 패널을 다시 열어 주세요)",
     "workshop.reinstall": "다시 설치",
     "workshop.error": "설치 실패",
     "workshop.loadError": "워크숍 불러오기 실패",

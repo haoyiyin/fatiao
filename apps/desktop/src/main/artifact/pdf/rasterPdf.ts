@@ -6,8 +6,10 @@
  * the title), and it drops box-shadow / backdrop-filter / mix-blend-mode / canvas entirely. A deck that
  * goes through Chromium's own renderer cannot lose any of that.
  *
- * Shape: capture each slide of the FIRST `.deck` container at the deck's own canvas size into a PNG, then
- * assemble `<div class="page"><img></div>` per slide and print that with the existing JS-off print window.
+ * Shape: capture each slide of the FIRST `.deck` container - or, for a wrapper-less deck (renderDeck
+ * output / imported pptx-converted html), the top-level `section.slide` elements - at the deck's own
+ * canvas size into a PNG, then assemble `<div class="page"><img></div>` per slide and print that with
+ * the existing JS-off print window.
  *
  * Stored artifact HTML may contain SEVERAL deck copies (measured on a real artifact: 3 `<div class="deck">`
  * and 14 `.slide` elements for a 7-slide deck), so only the first deck's DIRECT slide children count; a
@@ -38,6 +40,8 @@ export type ElementCaptureJob = {
 /**
  * Canvas of the deck (`--deck-w`/`--deck-h`, `data-w`/`data-h`, else the html-ppt default 1920x1080).
  * Only the real `.deck` element is consulted - not the matching text inside the deck's own CSS comment.
+ * A wrapper-less deck (no `.deck` container) states its canvas on the first `section.slide` inline
+ * style, or in the document's own `@page{size:...}` print rule.
  */
 export function resolveCanvas(html: string): { w: number; h: number } {
   const source = maskNonMarkup(html)
@@ -63,12 +67,37 @@ export function resolveCanvas(html: string): { w: number; h: number } {
     // `data-w=".."` in the CSS docs is not a number, so it can never reach here.
     if (w > 0 && h > 0) return { w, h }
   }
+  if (!deckTag) {
+    // Wrapper-less deck: the slide states its own pixel canvas inline (renderDeck sections do).
+    const sectionTag = /<section\b[^>]*class\s*=\s*["'][^"']*\bslide\b[^"']*["'][^>]*>/i.exec(source)
+    if (sectionTag) {
+      const wM = /(?:^|[;"'\s])width\s*:\s*(\d+(?:\.\d+)?)px/i.exec(sectionTag[0])
+      const hM = /(?:^|[;"'\s])height\s*:\s*(\d+(?:\.\d+)?)px/i.exec(sectionTag[0])
+      const w = wM ? Math.round(Number(wM[1])) : 0
+      const h = hM ? Math.round(Number(hM[1])) : 0
+      if (w > 0 && h > 0) return { w, h }
+    }
+    // ...then the document's own print rule: @page{size:Npx Mpx}. Search the raw html (the size
+    // lives inside <style>, which maskNonMarkup blanks out) minus comments/scripts.
+    const pageScope = html
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+      .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    const page = /@page[^{]*\{[^}]*\bsize\s*:\s*(\d+(?:\.\d+)?)px\s+(\d+(?:\.\d+)?)px/i.exec(pageScope)
+    if (page) {
+      const w = Math.round(Number(page[1]))
+      const h = Math.round(Number(page[2]))
+      if (w > 0 && h > 0) return { w, h }
+    }
+  }
   return { w: 1920, h: 1080 }
 }
 
 /**
  * Slides that will actually be captured: the DIRECT `section.slide` children of the FIRST `.deck`
- * element. Returns null when the html has no deck container (the caller then keeps the vector path).
+ * element, or - when the html has no deck container - the top-level `section.slide` elements (a
+ * `section.slide` nested inside another one does not count twice). Returns null when there is
+ * nothing to capture (the caller then keeps the vector path).
  *
  * A dependency-free tag-stack walk: real artifact HTML is not always well-formed enough for a DOM parser
  * to be required here, and the packaged main process should not need an extra module for this.
@@ -92,6 +121,7 @@ export function firstDeckSlideCount(html: string): number | null {
   const source = maskNonMarkup(html)
   const tagRe = /<(\/?)([a-zA-Z][\w:-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g
   let deckDepth: number | null = null
+  let slideDepth: number | null = null
   let depth = 0
   let count = 0
   let m: RegExpExecArray | null
@@ -102,24 +132,41 @@ export function firstDeckSlideCount(html: string): number | null {
     const selfClosing = attrs.trimEnd().endsWith('/') || VOID_TAGS.has(tag)
     if (!closing) {
       const cls = /class\s*=\s*["']([^"']*)["']/.exec(attrs)?.[1] ?? ''
+      const isSlideEl = tag === 'section' && /\bslide\b/.test(cls)
       if (deckDepth === null) {
-        if (/\bdeck\b/.test(cls)) deckDepth = depth + 1
+        if (/\bdeck\b/.test(cls)) {
+          deckDepth = depth + 1
+          // A deck container takes over: discard anything counted before it so the `.deck` path
+          // keeps counting only the first deck's direct children, exactly as it always did.
+          count = 0
+        } else if (isSlideEl && slideDepth === null) {
+          // Wrapper-less deck: only top-level slides count (nested ones are not extra pages).
+          count++
+        }
       } else if (depth === deckDepth && (tag === 'section' || tag === 'div') && /\bslide\b/.test(cls)) {
         count++
       }
-      if (!selfClosing) depth++
+      if (!selfClosing) {
+        depth++
+        if (deckDepth === null && slideDepth === null && isSlideEl) slideDepth = depth
+      }
     } else {
       depth--
+      if (slideDepth !== null && depth < slideDepth) slideDepth = null
       if (deckDepth !== null && depth < deckDepth) return count
     }
   }
-  return deckDepth === null ? null : count
+  if (deckDepth !== null) return count
+  return count > 0 ? count : null
 }
 
 /** Freeze stylesheet: lay every slide on top of each other at full canvas, animations at their end state. */
 function freezeCss(canvas: { w: number; h: number }): string {
   return [
-    'html,body{margin:0!important;padding:0!important;overflow:hidden!important;background:#000!important}',
+    // Explicit html/body size: for a wrapper-less deck the fit-scale step below transforms `<body>`
+    // (no `.deck` to scale), and a transformed body becomes the containing block of the absolutely
+    // positioned slides - with an auto height they would collapse to zero and capture black frames.
+    `html,body{margin:0!important;padding:0!important;overflow:hidden!important;background:#000!important;width:${canvas.w}px!important;height:${canvas.h}px!important}`,
     // Pinned to the viewport origin: deck coordinates and capture coordinates must be the same
     // thing. base.css centres the deck with flex, so in a window narrower than the canvas the deck
     // sat at a NEGATIVE offset and every region capture was shifted (a negative x is clamped by
@@ -341,7 +388,7 @@ export async function captureDeckPngs(
         // Scale the deck down to fit the clamped content area so a cropped corner is not captured
         await win.webContents
           .executeJavaScript(
-            `(function(s){var d=document.querySelector(".deck");if(!d)return false;` +
+            `(function(s){var d=document.querySelector(".deck")||document.body;if(!d)return false;` +
               `d.style.setProperty("transform","scale("+s+")","important");` +
               `d.style.setProperty("transform-origin","top left","important");return true})(${fitScale})`,
             true,
@@ -352,7 +399,7 @@ export async function captureDeckPngs(
     }
     await new Promise((r) => setTimeout(r, 120))
     const total = (await win.webContents.executeJavaScript(
-      '(function(){var d=document.querySelector(".deck");if(!d)return 0;var n=0;for(var i=0;i<d.children.length;i++){var c=d.children[i];if(c.tagName==="SECTION"&&/\\bslide\\b/.test(c.className||""))n++}return n})()',
+      '(function(){var d=document.querySelector(".deck")||document.body;if(!d)return 0;var n=0;for(var i=0;i<d.children.length;i++){var c=d.children[i];if(c.tagName==="SECTION"&&/\\bslide\\b/.test(c.className||""))n++}return n})()',
       true,
     )) as number
     if (!total || total !== expected) return null
@@ -363,7 +410,7 @@ export async function captureDeckPngs(
     const elementJobs = opts?.elementJobs ?? []
     for (let i = 0; i < total; i++) {
       await win.webContents.executeJavaScript(
-        `(function(){var d=document.querySelector(".deck");var s=[];for(var k=0;k<d.children.length;k++){var c=d.children[k];if(c.tagName==="SECTION"&&/\\bslide\\b/.test(c.className||""))s.push(c)}for(var j=0;j<s.length;j++){s[j].classList.toggle("raster-target", j===${i})}return true})()`,
+        `(function(){var d=document.querySelector(".deck")||document.body;var s=[];for(var k=0;k<d.children.length;k++){var c=d.children[k];if(c.tagName==="SECTION"&&/\\bslide\\b/.test(c.className||""))s.push(c)}for(var j=0;j<s.length;j++){s[j].classList.toggle("raster-target", j===${i})}return true})()`,
         true,
       )
       // Ensure the newly revealed frame has been painted: double rAF before first capture

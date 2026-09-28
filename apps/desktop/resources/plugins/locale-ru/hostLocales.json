@@ -235,6 +235,7 @@
     "workshop.install": "Установить",
     "workshop.installing": "Установка…",
     "workshop.installed": "Установлено",
+    "workshop.downloading": "Загрузка в фоне — будет импортировано по завершении (если не появилось, откройте панель Мастерской заново)",
     "workshop.reinstall": "Переустановить",
     "workshop.error": "Установка не удалась",
     "workshop.loadError": "Не удалось загрузить мастерскую",

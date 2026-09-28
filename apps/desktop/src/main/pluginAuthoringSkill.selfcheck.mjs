@@ -123,6 +123,26 @@ check(`backend-ports.md documents every host service (${serviceIds.length})`,
 check(`backend-ports.md documents every restricted require id (${requireIds.length})`,
   requireIds.length > 0 && requireIds.every((s) => new RegExp('`' + s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '`').test(portsMd)))
 
+// ── seat table: the main seat has NO bridge.dataRoot / dataDir ───────────────
+// hostBridge.ts hands packs neither; main-seat packs read FATIAO_DATA_ROOT or
+// register a `setDataRoot` service the host replays on every load (issue #3 —
+// the doc said "set | set", so authors used `bridge.dataDir` and got undefined).
+const seatRow = portsMd
+  .split(/\r?\n/)
+  .find((l) => /^\|\s*`bridge\.dataRoot`\s*\/\s*`dataDir`\s*\|/.test(l))
+check('backend-ports.md seat row for bridge.dataRoot/dataDir present', !!seatRow)
+if (seatRow) {
+  const cells = seatRow.split('|').map((c) => c.trim())
+  const mainCell = cells[2] ?? ''
+  const sandboxCell = cells[3] ?? ''
+  check('seat row: main cell says dataRoot is not set', /not set/i.test(mainCell))
+  check('seat row: main cell does not claim the dataRoot is set',
+    !/\bset\b/i.test(mainCell.replace(/not set/gi, '').replace(/setDataRoot/g, '')))
+  check('seat row: main cell names where the root comes from',
+    mainCell.includes('FATIAO_DATA_ROOT') && mainCell.includes('setDataRoot'))
+  check('seat row: sandbox cell is set', /\bset\b/i.test(sandboxCell) && !/not set/i.test(sandboxCell))
+}
+
 const { PLUGIN_EVENT_ALLOWLIST } = await import('./agent/bridgePolicy.ts')
 const clientMd = read('references/client-js.md')
 check(`client-js.md documents every plugin event (${PLUGIN_EVENT_ALLOWLIST.length})`,

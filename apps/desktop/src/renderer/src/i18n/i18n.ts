@@ -266,6 +266,7 @@ export type MessageKey =
   | 'workshop.install'
   | 'workshop.installing'
   | 'workshop.installed'
+  | 'workshop.downloading'
   | 'workshop.reinstall'
   | 'workshop.error'
   | 'workshop.loadError'
@@ -639,6 +640,8 @@ const zh: Record<MessageKey, string> = {
   'workshop.install': '安装',
   'workshop.installing': '安装中…',
   'workshop.installed': '已安装',
+  'workshop.downloading':
+    '已在后台下载，完成后会自动导入（如未生效请重新打开工坊面板）',
   'workshop.reinstall': '重新安装',
   'workshop.error': '安装失败',
   'workshop.loadError': '加载工坊失败',
@@ -1005,6 +1008,8 @@ const en: Record<MessageKey, string> = {
   'workshop.install': 'Install',
   'workshop.installing': 'Installing…',
   'workshop.installed': 'Installed',
+  'workshop.downloading':
+    'Downloading in the background — it will be imported when ready (reopen the Workshop panel if it does not appear)',
   'workshop.reinstall': 'Reinstall',
   'workshop.error': 'Install failed',
   'workshop.loadError': 'Failed to load workshop',

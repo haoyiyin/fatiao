@@ -235,6 +235,7 @@
     "workshop.install": "Cài đặt",
     "workshop.installing": "Đang cài đặt…",
     "workshop.installed": "Đã cài",
+    "workshop.downloading": "Đang tải xuống ở chế độ nền — sẽ tự động nhập khi hoàn tất (nếu chưa thấy, hãy mở lại bảng Xưởng)",
     "workshop.reinstall": "Cài lại",
     "workshop.error": "Cài đặt thất bại",
     "workshop.loadError": "Tải xưởng thất bại",

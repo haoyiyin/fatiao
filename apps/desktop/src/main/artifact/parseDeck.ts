@@ -418,21 +418,16 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
         {
           const SHAPE_TAGS = new Set(['sp', 'pic', 'graphicFrame', 'grpSp', 'cxnSp'])
           let synth = 0
-          // helper: check empty placeholder (contains p:ph and no non-whitespace a:t)
-          const isEmptyPlaceholder = (root: Element): boolean => {
-            let hasPh = false
-            let hasText = false
+          // helper: master/layout shapes carrying p:ph are placeholders — PowerPoint never renders
+          // their prompt text ("Click to edit Master title style") in the slideshow, so drop the whole shape.
+          const hasPlaceholder = (root: Element): boolean => {
             const stack: Element[] = [root]
             while (stack.length) {
               const cur = stack.pop()!
-              if (localEl(cur) === 'ph') hasPh = true
-              if (localEl(cur) === 't') {
-                const tx = (cur.textContent ?? '').trim()
-                if (tx) { hasText = true }
-              }
+              if (localEl(cur) === 'ph') return true
               for (const c of Array.from(cur.children)) stack.push(c as Element)
             }
-            return hasPh && !hasText
+            return false
           }
           const collectRelsSync = (xml: string): Map<string, string> => {
             const m = new Map<string, string>()
@@ -522,7 +517,7 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
                 for (const child of srcChildren) {
                   const ln = localEl(child)
                   if (!SHAPE_TAGS.has(ln)) continue
-                  if (isEmptyPlaceholder(child)) continue
+                  if (hasPlaceholder(child)) continue
                   if (ln === 'sp' && isInvisibleDummy(child)) continue
                   // remap r:embed inside this subtree
                   if (srcRelMap) {

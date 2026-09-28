@@ -423,8 +423,11 @@ async function loadHtmlIntoWindow(win: BrowserWindow, html: string): Promise<voi
 
 export function isRasterPdfDeck(html: string, format?: PdfPrintFormat): boolean {
   if (format === 'deck') return true
+  // A slide section is the deck signal on its own: imported pptx-converted decks and renderDeck
+  // output carry `section.slide` but no `.deck` wrapper. Without a slide there is nothing to
+  // capture, so a bare `.deck` container stays on the vector path.
   if (typeof html === 'string' && html.includes('section') && /class\s*=\s*["'][^"']*\bslide\b/.test(html)) {
-    if (/class\s*=\s*["'][^"']*\bdeck\b/.test(html)) return true
+    return true
   }
   return false
 }

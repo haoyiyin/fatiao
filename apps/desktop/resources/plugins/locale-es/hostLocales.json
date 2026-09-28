@@ -235,6 +235,7 @@
     "workshop.install": "Instalar",
     "workshop.installing": "Instalando…",
     "workshop.installed": "Instalado",
+    "workshop.downloading": "Descargando en segundo plano: se importará cuando esté listo (vuelve a abrir el panel de la Workshop si no aparece)",
     "workshop.reinstall": "Reinstalar",
     "workshop.error": "Error al instalar",
     "workshop.loadError": "Error al cargar el Taller",

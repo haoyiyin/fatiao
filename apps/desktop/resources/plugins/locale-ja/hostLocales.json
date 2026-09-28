@@ -235,6 +235,7 @@
     "workshop.install": "インストール",
     "workshop.installing": "インストール中…",
     "workshop.installed": "インストール済み",
+    "workshop.downloading": "バックグラウンドでダウンロード中です。完了すると自動的にインポートされます（表示されない場合は工房パネルを開き直してください）",
     "workshop.reinstall": "再インストール",
     "workshop.error": "インストールに失敗しました",
     "workshop.loadError": "ワークショップの読み込みに失敗しました",

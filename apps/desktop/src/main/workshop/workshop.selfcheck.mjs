@@ -73,7 +73,7 @@ const {
   stagedContentBytes,
 } = await import('./workshopPublish.ts')
 
-const { derivePackageSlug, restoreParkedPluginState, dirSignature, hashPackageDir, readSubscriptions } =
+const { derivePackageSlug, restoreParkedPluginState, dirSignature, hashPackageDir, readSubscriptions, pollItemReady } =
   await import('./workshopInstall.ts')
 
 let failed = 0
@@ -338,6 +338,59 @@ check(WORKSHOP_MAX_CONTENT_BYTES === 1073741824, 'WORKSHOP_MAX_CONTENT_BYTES ===
   } finally {
     rmSync(sigRoot, { recursive: true, force: true })
   }
+}
+
+// ── pollItemReady: timeout means "still downloading" (null), not a throw ──
+// Regression for issue #5: a slow Steam download must not surface as an
+// E_WORKSHOP_TIMEOUT install failure when the subscribe already succeeded.
+{
+  const neverReady = {
+    workshop: {
+      state: async () => 1 | 16, // subscribed + downloading
+      installInfo: async () => ({ folder: '/steam/ws/42' }),
+    },
+  }
+  let threw = false
+  let result
+  try {
+    result = await pollItemReady(neverReady, 1416190123n, {
+      deadlineMs: 40,
+      intervalMs: 1,
+      sleep: async () => {},
+    })
+  } catch (err) {
+    threw = true
+    console.error('FAIL: pollItemReady threw on timeout:', err)
+    failed++
+  }
+  check(!threw, 'pollItemReady does not throw when the item never becomes ready')
+  check(result === null, 'pollItemReady returns null on timeout (caller reports downloading)')
+
+  let polls = 0
+  const eventuallyReady = {
+    workshop: {
+      state: async () => (++polls >= 3 ? 4 : 16),
+      installInfo: async () => ({ folder: '/steam/ws/42' }),
+    },
+  }
+  const ready = await pollItemReady(eventuallyReady, 1416190124n, {
+    deadlineMs: 60_000,
+    intervalMs: 1,
+    sleep: async () => {},
+  })
+  check(ready?.folder === '/steam/ws/42', 'pollItemReady returns the folder once state is ready')
+
+  const noFolder = {
+    workshop: {
+      state: async () => 4,
+      installInfo: async () => null,
+    },
+  }
+  check(
+    (await pollItemReady(noFolder, 1416190125n, { deadlineMs: 40, intervalMs: 1, sleep: async () => {} })) ===
+      null,
+    'pollItemReady requires a folder (ready state alone is not enough)',
+  )
 }
 
 // ── readSubscriptions: sig passthrough + legacy {kind,slug} tolerance ──
