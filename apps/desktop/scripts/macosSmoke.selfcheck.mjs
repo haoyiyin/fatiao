@@ -115,8 +115,13 @@ section('packaging config (both electron-builder ymls)')
     'both ymls package the menu-bar template PNGs',
   )
   check(
-    YMLS.every((rel) => read(rel).includes('!windows{,/**}') && read(rel).includes('!desktop-pet{,/**}')),
-    'both ymls still filter the workshop-only packs (windows, desktop-pet) out of the package',
+    YMLS.every(
+      (rel) =>
+        read(rel).includes('!windows{,/**}') &&
+        read(rel).includes('!desktop-pet{,/**}') &&
+        read(rel).includes('!tavern{,/**}'),
+    ),
+    'both ymls still filter the workshop-only packs (windows, desktop-pet, tavern) out of the package',
   )
 }
 

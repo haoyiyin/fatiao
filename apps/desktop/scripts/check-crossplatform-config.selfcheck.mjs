@@ -205,17 +205,19 @@ for (const [label, text] of [
   ['electron-builder.arm64.yml', arm64Text],
 ]) {
   const block = extractBlock(text, 'extraResources')
-  const filterOf = (l) => /filter:/.test(l) && l.includes('!windows{,/**}') && l.includes('!desktop-pet{,/**}')
-  check(block.some(filterOf), `${label}: extraResources filter excludes both workshop-only packs (windows, desktop-pet)`)
+  const filterOf = (l) =>
+    /filter:/.test(l) && l.includes('!windows{,/**}') && l.includes('!desktop-pet{,/**}') && l.includes('!tavern{,/**}')
+  check(block.some(filterOf), `${label}: extraResources filter excludes every workshop-only pack (windows, desktop-pet, tavern)`)
   const filterLine = block.find((l) => /filter:/.test(l)) ?? ''
-  // Exactly `['**/*', '!windows{,/**}', '!desktop-pet{,/**}']` (whitespace-insensitive):
-  // nothing else may be excluded, so every bundled pack — fatiao-ai included —
-  // rides along in the installer.
+  // Exactly `['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}']`
+  // (whitespace-insensitive): nothing else may be excluded, so every bundled pack
+  // — fatiao-ai included — rides along in the installer.
   const canonical =
-    filterLine.replace(/\s+/g, ' ').trim() === "filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}']"
+    filterLine.replace(/\s+/g, ' ').trim() ===
+    "filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}']"
   check(
     canonical,
-    `${label}: plugins filter is exactly ['**/*', '!windows{,/**}', '!desktop-pet{,/**}'] (only the workshop-only packs excluded) — got ${JSON.stringify(filterLine.trim())}`,
+    `${label}: plugins filter is exactly ['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}'] (only the workshop-only packs excluded) — got ${JSON.stringify(filterLine.trim())}`,
   )
 }
 

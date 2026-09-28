@@ -124,6 +124,7 @@ try {
   check('plan: existing map entry skipped', plan2.every((p) => p.itemId !== '102'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has windows', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('windows'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has desktop-pet (workshop-only, not bundled)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('desktop-pet'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has tavern (pure workshop plugin: no bundle, no auto-subscribe)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('tavern'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits deepseek-web (ships + auto-subscribes like freeai)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('deepseek-web'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits doubao-web (ships + auto-subscribes like freeai)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('doubao-web'))
   const winCatalog = { version: 1, skills: {}, plugins: { windows: '3790848624', freeai: '3794954617' } }
@@ -141,6 +142,11 @@ try {
     if (realCat) {
       const realPlan = computeAutoSubPlan(realCat, new Set(), new Set(), {})
       check('plan from real catalog must NOT include windows', realPlan.every((p) => p.slug !== 'windows'))
+      // Pure workshop plugins are never pulled in automatically — the user
+      // subscribes from the workshop panel. Their catalog entry stays only as
+      // the publication registry.
+      check('plan from real catalog must NOT include tavern', realPlan.every((p) => p.slug !== 'tavern'))
+      check('plan from real catalog must NOT include desktop-pet', realPlan.every((p) => p.slug !== 'desktop-pet'))
     }
   } catch {}
   check('plan: locale-ar not skipped', (() => {

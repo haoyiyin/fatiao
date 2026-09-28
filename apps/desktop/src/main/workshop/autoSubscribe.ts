@@ -161,10 +161,11 @@ export function isFreshInstall(dataRoot: string, existsAt: (p: string) => boolea
 // the moment Steam finishes installing, the subscription carries updates. The two must
 // therefore describe the same content - whenever the bundled payload changes, re-upload
 // the item, otherwise the startup sync replaces the bundled copy with the older one.
-// Workshop-only packs: never bundled, so a fresh install must NOT pull them in
-// either (they would otherwise be downloaded right back). Both keep their
-// catalog entry so the workshop panel can install/update them on demand.
-export const AUTO_SUBSCRIBE_SKIP_PLUGINS = new Set<string>(['windows', 'desktop-pet'])
+// Workshop-only packs: never bundled and never auto-subscribed — the user
+// installs them from the workshop panel when wanted (windows = Win32 koffi
+// family, desktop-pet = cosmetic, tavern = roleplay web page). They keep their
+// catalog entry as the publication registry, not as a subscribe instruction.
+export const AUTO_SUBSCRIBE_SKIP_PLUGINS = new Set<string>(['windows', 'desktop-pet', 'tavern'])
 
 /**
  * Pure plan: which catalog entries to subscribe given tombstones + the

@@ -285,8 +285,9 @@ export function seedBundledPlugins(dataRoot: string): void {
     // Not bundled: shipped as workshop-only packs (see AGENTS.md rule 24).
     //   windows      — Win32 koffi family, platform-specific
     //   desktop-pet  — cosmetic; install it from the workshop when wanted
+    //   tavern       — roleplay web page; workshop-only, first-run auto-subscribe delivers it
     // deepseek-web / doubao-web still ship WITH the app.
-    if (slug === 'windows' || slug === 'desktop-pet') continue
+    if (slug === 'windows' || slug === 'desktop-pet' || slug === 'tavern') continue
     if (tombstoneSet.has(slug)) continue
     const src = join(seedRoot, slug)
     const dest = join(pluginsRoot(dataRoot), slug)

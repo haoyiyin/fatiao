@@ -63,7 +63,7 @@ const TARGETS = [
   { slug: 'fatiao-ai', itemId: '3807101354', fromRepo: true, descFromRepo: true },
   { slug: 'desktop-pet', itemId: '3808948886', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/desktop-pet/preview.png' },
   // 2026-09-28: the tavern plugin + the two authoring skills shipped with 1:1 covers
-  { slug: 'tavern', itemId: '3809499307', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/tavern/preview.png' },
+  { slug: 'tavern', itemId: '3809499307', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/tavern/preview.png' },
   { slug: 'plugin-authoring', itemId: '3809492124', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/plugin-authoring/preview.png' },
   { slug: 'write-a-skill', itemId: '3809497027', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/write-a-skill/preview.png' },
   // Language packs are pure data shipped from resources/plugins/locale-*; their
@@ -122,13 +122,25 @@ async function fetchMeta(ids) {
   const body = new URLSearchParams()
   body.set('itemcount', String(ids.length))
   ids.forEach((id, i) => body.set(`publishedfileids[${i}]`, id))
-  const res = await fetch('https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/', {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body,
-  })
-  const d = await res.json()
-  return new Map((d?.response?.publishedfiledetails ?? []).map((f) => [String(f.publishedfileid), f]))
+  // The Steam Web API is flaky from here (proxy fake-ip: ECONNRESET /
+  // ERR_HTTP2_ERROR on roughly half the attempts) — retry before giving up.
+  let lastErr = null
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    try {
+      const res = await fetch('https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body,
+      })
+      const d = await res.json()
+      return new Map((d?.response?.publishedfiledetails ?? []).map((f) => [String(f.publishedfileid), f]))
+    } catch (err) {
+      lastErr = err
+      console.warn(`  ! GetPublishedFileDetails attempt ${attempt}/5 failed (${err?.cause?.code ?? err?.message}) — retrying`)
+      await new Promise((r) => setTimeout(r, 1500 * attempt))
+    }
+  }
+  throw lastErr
 }
 
 /** KeyValues-safe value: real newlines, no ASCII double quotes (parser truncates there). */
