@@ -430,6 +430,7 @@ export function bookToStJson(book) {
 
   out.entries = {}
   const entries = Array.isArray(b.entries) ? b.entries : []
+  const usedUids = new Set()
   entries.forEach((entry, index) => {
     const e = entry && typeof entry === 'object' ? entry : {}
     const o = {}
@@ -467,7 +468,18 @@ export function bookToStJson(book) {
     o.useRegex = bool(e.useRegex, false)
     o.outletName = str(e.outletName, '')
     o.extensions = e.extensions !== undefined ? e.extensions : { position: toPosition(e.position) }
-    out.entries[String(o.uid)] = o
+    // The ST shape keys entries by uid, so a duplicate silently drops one on
+    // export. Input can carry duplicates (the editor reused `length + 1` after
+    // a delete), so renumber the collision instead of losing data.
+    let uid = o.uid
+    if (usedUids.has(String(uid))) {
+      let next = index
+      while (usedUids.has(String(next))) next += 1
+      uid = next
+      o.uid = uid
+    }
+    usedUids.add(String(uid))
+    out.entries[String(uid)] = o
   })
 
   // Only reshape extensions when it is a plain object; an ST-authored string
@@ -506,17 +518,90 @@ function splitHistory(historyText) {
 /**
  * Cheap ReDoS guard for world-book regex keys (user data, evaluated on every
  * turn against the whole scan buffer). Node cannot time out a synchronous
- * regex, so reject the patterns that actually blow up: absurd length and
- * nested quantifiers around a group (`(a+)+`, `(a*)*`, `(x+){2,}` ...).
+ * regex, so reject the patterns that actually blow up: absurd length, nested
+ * quantifiers around a group (`(a+)+`, `(a*)*`, `(x+){2,}` ...), and a
+ * quantified group of alternatives that can start the same way
+ * (`(a|aa)+$` — the shape the nested-quantifier rule misses; measured 3.4 s at
+ * 33 chars, >10 s at 35, on the request thread).
  * A rejected pattern simply never matches — never throws, never hangs.
  */
 const MAX_REGEX_SOURCE = 200
 const NESTED_QUANTIFIER = /\([^()]*[+*][^()]*\)\s*(?:[+*]|\{\d+,)/
 
+/** True when the quantified group's branches can overlap at their first atom. */
+function overlappingAlternation(src) {
+  for (let i = 0; i < src.length; i += 1) {
+    if (src[i] !== '(') continue
+    let depth = 0
+    let j = i
+    let closed = false
+    for (; j < src.length; j += 1) {
+      const ch = src[j]
+      if (ch === '\\') {
+        j += 1
+        continue
+      }
+      if (ch === '[') {
+        j += 1
+        while (j < src.length && src[j] !== ']') {
+          if (src[j] === '\\') j += 1
+          j += 1
+        }
+        continue
+      }
+      if (ch === '(') depth += 1
+      else if (ch === ')') {
+        depth -= 1
+        if (depth === 0) {
+          closed = true
+          break
+        }
+      }
+    }
+    if (!closed) return false // unbalanced — let RegExp reject it later
+    const inner = src.slice(i + 1, j)
+    const quantified = /^\s*(?:[+*]|\{\d+,)/.test(src.slice(j + 1))
+    if (quantified && inner.includes('|')) {
+      // Top-level branches only; nested groups make the head unknown.
+      const branches = []
+      let d = 0
+      let cur = ''
+      for (let k = 0; k < inner.length; k += 1) {
+        const ch = inner[k]
+        if (ch === '\\') {
+          cur += ch + String(inner[k + 1] || '')
+          k += 1
+          continue
+        }
+        if (ch === '(') d += 1
+        if (ch === ')') d -= 1
+        if (ch === '|' && d === 0) {
+          branches.push(cur)
+          cur = ''
+          continue
+        }
+        cur += ch
+      }
+      branches.push(cur)
+      const heads = new Set()
+      for (const raw of branches) {
+        const branch = raw.replace(/^\^/, '').trim()
+        if (!branch) return true // an empty branch is optional = overlaps
+        const head = branch.charAt(0) === '\\' ? branch.slice(0, 2) : branch.charAt(0)
+        if (head === '.') return true // wildcard overlaps everything
+        if (heads.has(head)) return true
+        heads.add(head)
+      }
+    }
+  }
+  return false
+}
+
 function safeRegexSource(source) {
   const src = typeof source === 'string' ? source : ''
   if (src.length > MAX_REGEX_SOURCE) return false
-  return !NESTED_QUANTIFIER.test(src)
+  if (NESTED_QUANTIFIER.test(src)) return false
+  return !overlappingAlternation(src)
 }
 
 function recentDepthMessages(historyText, scanDepth) {

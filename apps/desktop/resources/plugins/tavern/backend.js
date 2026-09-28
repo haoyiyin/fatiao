@@ -3,37 +3,59 @@
 // pluginRuntime.loadPackBackend via pathToFileURL, which calls register(bridge)
 // once (and again on every reload).
 //
-// It wires three collaborators:
-//   ./store.js    atomic IO, tolerant reads, the log ring and small helpers
-//   ./library.js  the object layer (cards / worlds / presets / groups /
-//                 persona / bindings) built over store.js
-//   ./agents.js   the six agent-seat tools declared in tools.json
-// plus the bits that only make sense at the entry point: data-root resolution,
-// the renderer-facing services, the register* wiring and the app-ready hook.
+// The pack is a controller + local web tavern:
+//   ./library.js   character cards / world books / presets (the store)
+//   ./chats.js     conversations under data/chats
+//   ./settings.js  web-side settings (model source, persona, params)
+//   ./llm.js       'fatiao' (host one-shot port) | 'custom' (OpenAI-compatible)
+//   ./server.js    the 127.0.0.1 HTTP server that serves ./web + the JSON API
 //
 // Two surfaces are exposed:
-//   bridge.registerService(name, fn)   UI half reaches these with
-//                                      ctx.host.call(name, args); the generic
-//                                      PORT A envelope turns a returned value
-//                                      into {ok:true,value} and a thrown Error
-//                                      into {ok:false,message}.
-//   bridge.registerTool(name, fn)      the six tools; a handler never throws
-//                                      (see agents.js) and answers
-//                                      {ok:true,value} / {ok:false,message}.
+//   bridge.registerService(name, fn)   the renderer config page reaches these
+//                                      with ctx.host.call(name, args)
+//   bridge.onLifecycle(fn)             app-ready starts the server when the
+//                                      config switch is on; disable/uninstall/
+//                                      before-quit stops it; register() also
+//                                      returns a disposer that stops it.
 //
 // Data lives under <dataRoot>/agent/plugins/<slug>/data (the host supplies the
-// root through FATIAO_DATA_ROOT or the setDataRoot service).
+// root through FATIAO_DATA_ROOT or the setDataRoot service). The host-level
+// config (enabled / port) lives in this pack's config.json, written by the
+// renderer through the generic plugins:setConfig path.
 
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-import { readBytes, warn, pushLog, listLogs, stamp, slug, readRecentHistory, writeJson } from './store.js'
 import { createLibrary } from './library.js'
-import { createTools } from './agents.js'
-import { parseResource, cardExportBuffer } from './importer.js'
-import { assemble } from './core/pipeline.js'
+import { createChatStore } from './chats.js'
+import { createSettings } from './settings.js'
+import { createTavernServer } from './server.js'
+import { readJson, warn, pushLog, listLogs, stamp } from './store.js'
+
+const HOST = '127.0.0.1'
+const DEFAULT_PORT = 17893
+const MIN_PORT = 1024
+const MAX_PORT = 65535
+
+const PACK_DIR = dirname(fileURLToPath(import.meta.url))
 
 let SLUG = 'tavern'
 let DATA_ROOT = ''
+
+function clampPort(v) {
+  const n = typeof v === 'number' ? v : Number(v)
+  if (!Number.isFinite(n)) return DEFAULT_PORT
+  const port = Math.trunc(n)
+  if (port < MIN_PORT || port > MAX_PORT) return DEFAULT_PORT
+  return port
+}
+
+function friendlyListenError(err) {
+  const message = err instanceof Error ? err.message : String(err)
+  if (/EADDRINUSE/i.test(message)) return '端口被占用了，换一个端口再试'
+  if (/EACCES/i.test(message)) return '这个端口被系统保留，换一个端口再试'
+  return message
+}
 
 export function register(bridge) {
   SLUG = bridge && typeof bridge.slug === 'string' && bridge.slug ? bridge.slug : 'tavern'
@@ -49,169 +71,175 @@ export function register(bridge) {
   }
   const getDataDir = () => join(getDataRoot(), 'agent', 'plugins', SLUG, 'data')
 
-  const lib = createLibrary({ getDataDir, getDataRoot })
-  const tools = createTools({ lib, getDataDir })
+  const lib = createLibrary({ getDataDir })
+  const chats = createChatStore({ getDataDir })
+  const settings = createSettings({ getDataDir })
+
+  const log = (line) => {
+    warn(line)
+    pushLog(`${stamp()} ${line}`)
+  }
+
+  const hostCall = async (name, args) => {
+    if (!bridge || !bridge.host || typeof bridge.host.call !== 'function') {
+      throw new Error('host.call unavailable')
+    }
+    return bridge.host.call(name, args)
+  }
+
+  const web = createTavernServer({ lib, chats, settings, hostCall, packDir: PACK_DIR, log })
+
+  let lastError = ''
+  let startedAt = 0
+  let lastGoodPort = 0
+
+  /** Host-level config from this pack's config.json (tolerant, with defaults). */
+  function readHostConfig() {
+    const r = readJson(join(PACK_DIR, 'config.json'), null)
+    const raw = r.value && typeof r.value === 'object' && !Array.isArray(r.value) ? r.value : {}
+    // Default OFF: nothing listens until the user turns the switch on (the
+    // fresh-install behaviour the docs describe).
+    if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') {
+      warn(`tavern: config 'enabled' is not a boolean (${JSON.stringify(raw.enabled)}) — treating it as ${raw.enabled === true}`)
+    }
+    const enabled = raw.enabled === true
+    const port = clampPort(raw.port)
+    if (raw.port !== undefined && raw.port !== null && port !== raw.port) {
+      warn(`tavern: config port ${JSON.stringify(raw.port)} is not usable — using ${port}`)
+    }
+    return { enabled, port }
+  }
+
+  function status() {
+    const cfg = readHostConfig()
+    const s = web.status()
+    let stats = null
+    try {
+      stats = { ...lib.stats(), chats: chats.count() }
+    } catch {
+      stats = null
+    }
+    return {
+      slug: SLUG,
+      enabled: cfg.enabled,
+      port: cfg.port,
+      running: s.running,
+      url: s.running ? `http://${HOST}:${s.port}` : '',
+      requests: s.requests,
+      error: lastError,
+      startedAt,
+      stats,
+      logs: listLogs().slice(-12),
+    }
+  }
+
+  async function stop() {
+    await web.close()
+    startedAt = 0
+  }
+
+  /** Apply config.json: start when enabled, stop when disabled; idempotent. */
+  async function sync() {
+    const cfg = readHostConfig()
+    const s = web.status()
+    const previousPort = s.running ? s.port : lastGoodPort
+    if (!cfg.enabled) {
+      if (s.running) {
+        await stop()
+        log('server stopped (disabled)')
+      }
+      lastError = ''
+      lastGoodPort = 0
+      return status()
+    }
+    if (s.running && s.port === cfg.port) {
+      lastGoodPort = s.port
+      return status()
+    }
+    await stop()
+    try {
+      lib.ensureStore()
+      await web.listen(cfg.port)
+      lastError = ''
+      startedAt = Date.now()
+      lastGoodPort = web.port
+      log(`server listening on http://${HOST}:${lastGoodPort}`)
+    } catch (err) {
+      const failure = friendlyListenError(err)
+      startedAt = 0
+      // A live server must not die because the NEW port is taken: put the old
+      // port back and report both facts (user-simulation config M-2).
+      if (previousPort && previousPort !== cfg.port) {
+        try {
+          await web.listen(previousPort)
+          startedAt = Date.now()
+          lastGoodPort = web.port
+          lastError = `${failure}；已恢复到原端口 ${lastGoodPort}`
+          log(`server failed to start on ${cfg.port} (${failure}); restored http://${HOST}:${lastGoodPort}`)
+          return status()
+        } catch {
+          /* fall through to the plain failure */
+        }
+      }
+      lastError = failure
+      log(`server failed to start: ${lastError}`)
+    }
+    return status()
+  }
 
   // ── UI-facing services ────────────────────────────────────────────────────
 
-  function serviceImportCardFile(args = {}) {
-    const p = typeof args.path === 'string' ? args.path : ''
-    if (!p) throw new Error('importCardFile: path required')
-    const buf = readBytes(p)
-    if (!buf) throw new Error(`could not read file: ${p}`)
-    return tools.importParsed(parseResource(buf, p, 'card'))
-  }
-
-  function serviceImportCardData(args = {}) {
-    const cleaned = String(args.base64 || '').replace(/^data:[^;]+;base64,/, '').trim()
-    if (!cleaned) throw new Error('importCardData: base64 required')
-    const buf = Buffer.from(cleaned, 'base64')
-    if (!buf.length) throw new Error('importCardData: could not decode base64')
-    return tools.importParsed(parseResource(buf, args.filename, 'card'))
-  }
-
-  function serviceExportCard(args = {}) {
-    const id = typeof args.id === 'string' ? args.id : ''
-    if (!id) throw new Error('exportCard: id required')
-    const rec = lib.getCard(id)
-    const format = args.format || 'png'
-    const spec = args.spec === 'v2' || args.spec === 'v3' ? args.spec : undefined
-    const avatar = rec.hasAvatar ? readBytes(join(getDataDir(), 'characters', id, 'avatar.png')) : null
-    const { buffer, ext } = cardExportBuffer(rec.card, { format, spec, avatarPng: avatar || undefined })
-    return { base64: buffer.toString('base64'), filename: `${slug(rec.card.data.name, id)}.${ext}` }
-  }
-
-  function serviceImportWorld(args = {}) {
-    let buf
-    let filename
-    if (args.path) {
-      buf = readBytes(args.path)
-      if (!buf) throw new Error(`could not read file: ${args.path}`)
-      filename = args.filename || args.path
-    } else if (args.base64) {
-      const cleaned = String(args.base64).replace(/^data:[^;]+;base64,/, '').trim()
-      if (!cleaned) throw new Error('importWorld: empty base64')
-      buf = Buffer.from(cleaned, 'base64')
-      filename = args.filename || 'world.json'
-    } else {
-      throw new Error('importWorld: path or base64 required')
-    }
-    return tools.importParsed(parseResource(buf, filename, 'world'))
-  }
-
-  function servicePreview(args = {}) {
-    const sessionId = typeof args.sessionId === 'string' ? args.sessionId : ''
-    if (!sessionId) throw new Error('preview: sessionId required')
-    const input = lib.buildAssembleInput(sessionId)
-    const result = assemble(input)
-    const diag = result.diagnostics || {}
-    const wi = diag.wi && Array.isArray(diag.wi.matched) ? diag.wi.matched.length : 0
-    const chars = diag.budget ? diag.budget.chars : 0
-    const line =
-      `${stamp()} assemble session=${sessionId} cards=${input.cards.length} worlds=${input.worlds.length} ` +
-      `blocks=${(diag.blocks || []).length} wi=${wi} chars=${chars}`
-    pushLog(line)
-    warn(line)
-    return { system: result.system, messages: result.messages, diagnostics: result.diagnostics }
-  }
-
+  bridge.registerService('status', () => status())
+  bridge.registerService('sync', () => sync())
+  bridge.registerService('restart', async () => {
+    await stop()
+    return sync()
+  })
   bridge.registerService('setDataRoot', (args) => {
     const root = args && typeof args.root === 'string' ? args.root.trim() : ''
     if (root) DATA_ROOT = root
     return { ok: true }
   })
 
-  bridge.registerService('status', () => lib.status())
-  bridge.registerService('listCards', () => lib.listCards())
-  bridge.registerService('getCard', (args) => lib.getCard((args && args.id)))
-  bridge.registerService('saveCard', (args) => lib.saveCard(args || {}))
-  bridge.registerService('deleteCard', (args) => lib.deleteCard((args && args.id)))
-  bridge.registerService('importCardFile', (args) => serviceImportCardFile(args || {}))
-  bridge.registerService('importCardData', (args) => serviceImportCardData(args || {}))
-  bridge.registerService('exportCard', (args) => serviceExportCard(args || {}))
-  bridge.registerService('importWorld', (args) => serviceImportWorld(args || {}))
-  bridge.registerService('listWorlds', () => lib.listWorlds())
-  bridge.registerService('getWorld', (args) => lib.getWorld((args && args.id)))
-  bridge.registerService('saveWorld', (args) => lib.saveWorld(args || {}))
-  bridge.registerService('deleteWorld', (args) => lib.deleteWorld((args && args.id)))
-  bridge.registerService('listPresets', () => lib.listPresets())
-  bridge.registerService('getPreset', (args) => lib.getPreset((args && args.id)))
-  bridge.registerService('savePreset', (args) => lib.savePreset(args || {}))
-  bridge.registerService('deletePreset', (args) => lib.deletePreset((args && args.id)))
-  bridge.registerService('listGroups', () => lib.listGroups())
-  bridge.registerService('getGroup', (args) => lib.getGroup((args && args.id)))
-  bridge.registerService('saveGroup', (args) => lib.saveGroup(args || {}))
-  bridge.registerService('deleteGroup', (args) => lib.deleteGroup((args && args.id)))
-  bridge.registerService('listPersonas', () => [lib.readPersona()])
-  bridge.registerService('savePersona', (args) => lib.savePersona(args || {}))
-  bridge.registerService('getBindings', () => lib.readBindings())
-  bridge.registerService('bind', (args) => lib.bind(args || {}))
-  bridge.registerService('unbind', (args) => lib.unbind(args || {}))
-  bridge.registerService('preview', (args) => servicePreview(args || {}))
-  bridge.registerService('listLogs', () => ({ lines: listLogs() }))
-  bridge.registerService('lastUserText', (args) => serviceLastUserText(args || {}))
-  bridge.registerService('speakNext', (args) => serviceSpeakNext(args || {}))
-
-  // Last user message text — the composer's "regenerate" path re-sends it with
-  // `editLastUser: true`, so the renderer needs the exact text it was sent with.
-  function serviceLastUserText(args) {
-    const sessionId = typeof args.sessionId === 'string' ? args.sessionId : ''
-    if (!sessionId) throw new Error('lastUserText: sessionId required')
-    const history = readRecentHistory(getDataRoot(), sessionId, 60)
-    for (let i = history.length - 1; i >= 0; i -= 1) {
-      const row = history[i]
-      if (row && row.role === 'user' && typeof row.content === 'string' && row.content.trim() !== '') {
-        return { text: row.content }
-      }
+  /**
+   * Open the tavern page in the system browser. Runs on the main-seat bridge
+   * (the config page only ever calls PORT A there); in the worker seat there is
+   * no Electron shell, so the call fails with a readable message instead.
+   */
+  bridge.registerService('openExternal', async () => {
+    const s = web.status()
+    if (!s.running) throw new Error('酒馆还没有开启（或服务未启动）')
+    let shell = null
+    try {
+      const mod = await bridge.require('electron')
+      const electron = mod && mod.default ? mod.default : mod
+      shell = electron ? electron.shell : null
+    } catch {
+      shell = null
     }
-    return { text: '' }
-  }
-
-  // Force the next group turn onto one member. The pi-extension runs in the pi
-  // seat (main OR sandbox worker) where pack services are unreachable, so the
-  // hand-off is a file it already knows how to read: runtime/next-speaker.json.
-  // The consumer treats `id` as one-shot, so a stale file never re-forces.
-  function serviceSpeakNext(args) {
-    const sessionId = typeof args.sessionId === 'string' ? args.sessionId : ''
-    const memberId = typeof args.memberId === 'string' ? args.memberId : ''
-    if (!sessionId) throw new Error('speakNext: sessionId required')
-    if (!memberId) throw new Error('speakNext: memberId required')
-    // A foreign member id used to be accepted (and burned the one-shot override,
-    // so the next turn silently fell back to a random speaker).
-    const binding = lib.readBindings()[sessionId]
-    const groupId = binding && typeof binding.groupId === 'string' ? binding.groupId : ''
-    if (!groupId) throw new Error('speakNext: this session is not bound to a group')
-    const group = lib.getGroup(groupId).group
-    const ids = (group && Array.isArray(group.members) ? group.members : []).map((m) =>
-      typeof m === 'string' ? m : m && (m.id || m.cardId),
-    )
-    if (!ids.includes(memberId)) throw new Error('speakNext: member is not in this group')
-    const file = join(getDataDir(), 'runtime', 'next-speaker.json')
-    writeJson(file, { sessionId, memberId, id: stamp() + '-' + Math.random().toString(36).slice(2, 10), ts: Date.now() })
-    return { ok: true }
-  }
-
-  // ── agent-seat tools (frozen names from tools.json) ───────────────────────
-
-  bridge.registerTool('status', tools.toolStatus)
-  bridge.registerTool('card', tools.toolCard)
-  bridge.registerTool('world', tools.toolWorld)
-  bridge.registerTool('group', tools.toolGroup)
-  bridge.registerTool('bind', tools.toolBind)
-  bridge.registerTool('import', tools.toolImport)
+    if (!shell || typeof shell.openExternal !== 'function') {
+      throw new Error('当前环境打不开系统浏览器')
+    }
+    await shell.openExternal(`http://${HOST}:${s.port}`)
+    return { ok: true, url: `http://${HOST}:${s.port}` }
+  })
 
   // ── lifecycle ─────────────────────────────────────────────────────────────
-  // Guarded: the worker-seat bridge gained `onLifecycle` later than the main
-  // bridge, and an unguarded call threw at load, which dropped every tavern
-  // tool in the sandbox seat (the default for chat runs).
   if (typeof bridge.onLifecycle === 'function') {
     bridge.onLifecycle((event) => {
-      if (!event || event.type !== 'app-ready') return
-      try {
-        if (DATA_ROOT) lib.ensureStore()
-      } catch (e) {
-        warn(`app-ready init failed: ${e instanceof Error ? e.message : e}`)
+      if (!event || typeof event.type !== 'string') return undefined
+      // Return the promise: the host awaits lifecycle handlers, so app-ready
+      // finishes the listen before anything else runs.
+      if (event.type === 'app-ready') {
+        return sync().catch((e) => log(`app-ready sync failed: ${e instanceof Error ? e.message : e}`))
       }
+      if (event.type === 'before-quit' || event.type === 'plugin-disabled') {
+        return stop().catch((e) => log(`stop failed: ${e instanceof Error ? e.message : e}`))
+      }
+      return undefined
     })
   }
+
+  // register() may return a disposer: stop the listen socket on reload/uninstall.
+  return () => stop()
 }

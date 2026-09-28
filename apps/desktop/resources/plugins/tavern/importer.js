@@ -29,10 +29,31 @@ function looksLikeWorld(obj) {
 function looksLikeCard(obj) {
   if (!isPlain(obj)) return false
   if ('spec' in obj || 'data' in obj) return true
-  for (const key of ['first_mes', 'mes_example', 'alternate_greetings', 'personality', 'scenario', 'description']) {
+  for (const key of ['first_mes', 'mes_example', 'alternate_greetings', 'personality', 'scenario']) {
     if (key in obj) return true
   }
   return false
+}
+
+/**
+ * Content sniffing for the two import routes. A world book is only reported as
+ * one when the object does NOT look like a card — a card may embed a
+ * character_book, which the generic detectKind() (world-first) already handles
+ * for its own callers, but the routes must not turn a book pick into a card.
+ *
+ * @returns {'card'|'world'|null} null = cannot tell (PNG/charx/opaque bytes)
+ */
+export function sniffKind(buf) {
+  if (isPng(buf)) return 'card'
+  let obj = null
+  try {
+    obj = JSON.parse(buf.toString('utf8').replace(/^\uFEFF/, ''))
+  } catch {
+    return null
+  }
+  if (looksLikeCard(obj)) return 'card'
+  if (looksLikeWorld(obj)) return 'world'
+  return null
 }
 
 export function detectKind(buf, filename, kindHint) {
@@ -55,7 +76,11 @@ export function detectKind(buf, filename, kindHint) {
  * @returns {{kind:'card',card,avatarPng,assets,source} | {kind:'world',book}}
  */
 export function parseResource(buf, filename, kindHint = 'auto') {
-  if (buf.length > MAX_IMPORT_BYTES) throw new Error(`file too large (${buf.length} bytes)`)
+  if (buf.length > MAX_IMPORT_BYTES) {
+    const err = new Error(`file too large (${buf.length} bytes)`)
+    err.code = 'E_IMPORT_TOO_LARGE'
+    throw err
+  }
   const kind = detectKind(buf, filename, kindHint)
   if (kind === 'card') {
     const parsed = parseCardFile(buf, filename || 'card.json')

@@ -1,346 +1,228 @@
-#!/usr/bin/env node
-// pack.selfcheck — plain node, no framework.
+// tavern/pack.selfcheck.mjs — structural guards for the controller-shaped pack.
+//
+// These are the invariants a future edit could break silently:
+//   - the manifest stays controller-only (bricks ui+i18n, no tools brick)
+//   - the removed in-app integration never comes back (no pi-extension.js / no
+//     agent tools / no conversation seats)
+//   - the server only ever binds 127.0.0.1
+//   - every locale key the config page asks for exists in zh and en, and both
+//     languages carry the same key set
 //
 // Run: node apps/desktop/resources/plugins/tavern/pack.selfcheck.mjs
-//
-// Guards the tavern pack SKELETON files authored in this task:
-//   plugin.json / tools.json / locales.json / PLUGIN.md
-// It mirrors the host's own gates (pluginManifest zod schema, pluginLocales
-// caps, pluginToolSpec flat/agent-schema rules) closely enough to catch a
-// manifest that would only blow up at app boot or in the renderer.
 
-import { readFileSync, existsSync } from 'node:fs'
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const here = dirname(fileURLToPath(import.meta.url))
-const PACK = here // this file lives inside the pack dir
+const PACK_DIR = dirname(fileURLToPath(import.meta.url))
+const read = (rel) => readFileSync(join(PACK_DIR, rel), 'utf8')
 
-let checks = 0
-const fails = []
-
-function check(name, fn) {
-  checks += 1
-  try {
-    fn()
-  } catch (e) {
-    fails.push(`${name}: ${e instanceof Error ? e.message : String(e)}`)
-  }
+let passed = 0
+function ok(cond, label) {
+  assert.ok(cond, label)
+  passed += 1
 }
 
-function assert(cond, msg) {
-  if (!cond) throw new Error(msg)
+const manifest = JSON.parse(read('plugin.json'))
+const options = JSON.parse(read('options.json'))
+const locales = JSON.parse(read('locales.json'))
+
+// ── manifest ────────────────────────────────────────────────────────────────
+
+ok(manifest.id === 'tavern', 'manifest id')
+ok(manifest.api === 2, 'api 2')
+ok(/^\d+\.\d+\.\d+/.test(manifest.version), 'semver version')
+ok(Array.isArray(manifest.bricks) && manifest.bricks.includes('ui') && manifest.bricks.includes('i18n'), 'bricks ui+i18n')
+ok(!manifest.bricks.includes('tools'), 'no tools brick (no agent tools)')
+ok(manifest.pins && manifest.pins['shell.nav.item'] === true, 'nav item pinned')
+ok(String(manifest.description).length <= 400, 'zh description <= 400 chars')
+ok(String(manifest.descriptionEn).length <= 400, 'en description <= 400 chars')
+for (const banned of ['随包', '工坊', 'Steam', 'seed', '打包', 'bundled', 'workshop']) {
+  ok(!String(manifest.description).includes(banned), `zh description has no dev copy: ${banned}`)
+  ok(!String(manifest.descriptionEn).toLowerCase().includes(banned.toLowerCase()), `en description has no dev copy: ${banned}`)
 }
 
-function readText(file) {
-  return readFileSync(join(PACK, file), 'utf-8')
+// ── removed integration stays removed ───────────────────────────────────────
+
+for (const gone of ['pi-extension.js', 'agents.js', 'tools.json']) {
+  ok(!existsSync(join(PACK_DIR, gone)), `removed file stays removed: ${gone}`)
+}
+const backendSrc = read('backend.js')
+const clientSrc = read('ui/client.js')
+ok(!backendSrc.includes('registerTool'), 'backend registers no agent tools')
+for (const seat of ['conversation.input.dock', 'conversation.chat.assistant-actions', 'conversation.session.header']) {
+  ok(!clientSrc.includes(seat), `no in-session seat: ${seat}`)
+}
+ok(clientSrc.includes("'shell.main.plugin'") && clientSrc.includes("'plugin.config'"), 'controller seats registered')
+
+// ── server binding ──────────────────────────────────────────────────────────
+
+const serverSrc = read('server.js')
+ok(serverSrc.includes("const HOST = '127.0.0.1'"), 'server binds 127.0.0.1')
+ok(!serverSrc.includes('0.0.0.0'), 'server never binds 0.0.0.0')
+ok(serverSrc.includes('requestAllowed'), 'cross-origin guard present')
+ok(serverSrc.includes("'127.0.0.1', 'localhost', '::1'"), 'Host header pinned to loopback (anti DNS-rebinding)')
+
+// ── web assets ──────────────────────────────────────────────────────────────
+
+const html = read('web/index.html')
+ok(html.includes('/app.js') && html.includes('/styles.css'), 'index.html references both assets')
+for (const file of ['web/index.html', 'web/app.js', 'web/styles.css']) {
+  ok(existsSync(join(PACK_DIR, file)), `web asset exists: ${file}`)
+}
+const appSrc = read('web/app.js')
+for (const endpoint of ['/api/state', '/api/cards/import', '/api/chats/', '/api/settings', '/api/worlds', '/api/presets']) {
+  ok(appSrc.includes(endpoint), `app.js uses endpoint: ${endpoint}`)
+}
+// The page must not reach for host-only APIs — it runs in a plain browser.
+ok(!appSrc.includes('window.api'), 'web page does not use the host bridge')
+
+// ── service + config contract ───────────────────────────────────────────────
+
+for (const service of ["registerService('status'", "registerService('sync'", "registerService('restart'", "registerService('openExternal'", "registerService('setDataRoot'"]) {
+  ok(backendSrc.includes(service), `service registered: ${service}`)
+}
+ok(backendSrc.includes("'app-ready'") && backendSrc.includes("'before-quit'") && backendSrc.includes("'plugin-disabled'"), 'lifecycle events handled')
+ok(backendSrc.includes('return () => stop()'), 'register returns a disposer that stops the server')
+
+const optKeys = options.options.map((o) => o.key)
+ok(optKeys.includes('enabled') && optKeys.includes('port'), 'options declare enabled + port')
+ok(options.options.every((o) => ['boolean', 'number', 'string', 'password', 'select'].includes(o.type)), 'option types valid')
+ok(backendSrc.includes("readJson(join(PACK_DIR, 'config.json')"), 'backend reads its own config.json')
+
+// ── locale parity + config-page keys ────────────────────────────────────────
+
+const zhKeys = Object.keys(locales.zh || {}).sort()
+const enKeys = Object.keys(locales.en || {}).sort()
+ok(zhKeys.length > 0, 'zh locale present')
+ok(JSON.stringify(zhKeys) === JSON.stringify(enKeys), 'zh and en locale key sets match')
+
+const used = new Set()
+for (const m of clientSrc.matchAll(/tk\('([a-zA-Z0-9._-]+)'/g)) used.add(m[1])
+for (const key of used) {
+  ok(zhKeys.includes(key), `locale has zh key: ${key}`)
+  ok(enKeys.includes(key), `locale has en key: ${key}`)
 }
 
-function readJson(file) {
-  return JSON.parse(readText(file))
-}
+// ── copy policy: zh → Chinese, everything else → English ────────────────────
+// client.js keeps its own zh/en copy (the host t() chain resolves a non-zh/en
+// locale through the zh overlay, which would show Chinese to a Japanese user).
+// That table must match locales.json exactly, and both surfaces must pick the
+// language themselves with an English fallback.
 
-// Host mirror: SAFE_SLUG / LOCALE_CODE / SEMVER / description caps.
-const SAFE_SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/
-const LOCALE_CODE = /^[a-z]{2,3}(-[A-Za-z0-9]+)*$/
-const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
-const HAS_CJK = /[\u4e00-\u9fff]/
-
-// Host mirror: no $ref/anyOf anywhere in an agent-seat schema.
-function hasRefOrAnyOf(node, seen = new Set()) {
-  if (!node || typeof node !== 'object') return false
-  if (seen.has(node)) return false
-  seen.add(node)
-  if (Array.isArray(node)) return node.some((n) => hasRefOrAnyOf(n, seen))
-  const o = node
-  if (o.$ref !== undefined || o.anyOf !== undefined) return true
-  return Object.values(o).some((v) => hasRefOrAnyOf(v, seen))
-}
-
-// ── raw bytes: utf8 text, no BOM, 2-space JSON indent ────────────────────────
-
-for (const file of ['plugin.json', 'tools.json', 'locales.json', 'PLUGIN.md']) {
-  check(`${file} exists`, () => assert(existsSync(join(PACK, file)), 'missing file'))
-  check(`${file} is BOM-free utf8`, () => {
-    const buf = readFileSync(join(PACK, file))
-    assert(!(buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf), 'file starts with a UTF-8 BOM')
-    // Round-trips as utf8 (no lone surrogates / invalid bytes).
-    assert(Buffer.from(buf.toString('utf8'), 'utf8').equals(buf), 'not valid utf8')
-  })
-}
-
-for (const file of ['plugin.json', 'tools.json', 'locales.json']) {
-  check(`${file} uses 2-space indentation`, () => {
-    const text = readText(file)
-    const lines = text.split('\n').slice(1) // first line is "{"
-    for (const line of lines) {
-      const m = line.match(/^ +/)
-      if (!m) continue
-      assert(m[0].length % 2 === 0, `odd indentation (${m[0].length} spaces): ${line.slice(0, 40)}`)
+/** Extract the balanced `{...}` literal that follows `marker` (string-aware). */
+function extractLiteral(src, marker) {
+  const at = src.indexOf(marker)
+  if (at < 0) return null
+  const start = src.indexOf('{', at + marker.length)
+  if (start < 0) return null
+  let depth = 0
+  let quote = null
+  let escaped = false
+  for (let i = start; i < src.length; i += 1) {
+    const ch = src[i]
+    if (quote) {
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === quote) quote = null
+      continue
     }
-    // Re-serializing with 2 spaces must reproduce the file byte-for-byte.
-    assert(text === JSON.stringify(JSON.parse(text), null, 2) + '\n', 'not canonically 2-space indented')
-  })
-}
-
-// ── plugin.json ──────────────────────────────────────────────────────────────
-
-const manifest = readJson('plugin.json')
-
-check('plugin.json: id is the directory slug', () => {
-  assert(SAFE_SLUG.test(manifest.id), `id not a safe slug: ${manifest.id}`)
-  assert(manifest.id === 'tavern', `id must be 'tavern' (got ${manifest.id})`)
-})
-
-check('plugin.json: bilingual display names', () => {
-  assert(manifest.name === '酒馆', `name must be 酒馆 (got ${manifest.name})`)
-  assert(manifest.nameEn === 'Tavern', `nameEn must be Tavern (got ${manifest.nameEn})`)
-})
-
-check('plugin.json: descriptions ≤400 chars, user-facing Chinese', () => {
-  assert(typeof manifest.description === 'string' && manifest.description.length > 0, 'description required')
-  assert(manifest.description.length <= 400, `zh description too long: ${manifest.description.length}`)
-  assert(HAS_CJK.test(manifest.description), 'zh description must be Chinese')
-  assert(typeof manifest.descriptionEn === 'string' && manifest.descriptionEn.length > 0, 'descriptionEn required')
-  assert(manifest.descriptionEn.length <= 400, `en description too long: ${manifest.descriptionEn.length}`)
-})
-
-check('plugin.json: user view must not leak internals', () => {
-  const text = [manifest.description, manifest.descriptionEn].join('\n')
-  for (const banned of ['随包', '工坊', 'Steam', 'backend', 'registerTool', 'native', 'seat']) {
-    assert(!text.includes(banned), `description must not mention '${banned}'`)
-  }
-})
-
-check('plugin.json: version / api / bricks', () => {
-  assert(manifest.version === '0.1.0', `version must be 0.1.0 (got ${manifest.version})`)
-  assert(SEMVER.test(manifest.version), `version not semver: ${manifest.version}`)
-  assert(manifest.api === 2, `api must be 2 (got ${manifest.api})`)
-  assert(Array.isArray(manifest.bricks), 'bricks required')
-  const bricks = [...manifest.bricks].sort()
-  assert(JSON.stringify(bricks) === JSON.stringify(['i18n', 'tools', 'ui']), `bricks must be tools/ui/i18n (got ${bricks})`)
-})
-
-check('plugin.json: shell.nav.item pin only', () => {
-  assert(manifest.pins && typeof manifest.pins === 'object', 'pins required')
-  assert(manifest.pins['shell.nav.item'] === true, 'pins.shell.nav.item must be true')
-  const seats = Object.keys(manifest.pins)
-  assert(seats.length === 1, `only shell.nav.item may be pinned (got ${seats})`)
-})
-
-check('plugin.json: no capabilities (no privileged key needed)', () => {
-  assert(manifest.capabilities === undefined, 'capabilities must be omitted')
-})
-
-// ── tools.json ───────────────────────────────────────────────────────────────
-
-const TOOL_NAMES = ['status', 'card', 'world', 'group', 'bind', 'import']
-const rawTools = readJson('tools.json')
-const tools = rawTools.tools
-
-check('tools.json: exactly the six agent-seat native tools', () => {
-  assert(Array.isArray(tools), 'tools must be an array')
-  const names = tools.map((t) => t.name)
-  assert(JSON.stringify(names) === JSON.stringify(TOOL_NAMES), `tool names/order must be ${TOOL_NAMES.join(', ')}, got ${names.join(', ')}`)
-})
-
-check('tools.json: kind/seat/name shape', () => {
-  for (const t of tools) {
-    assert(t.kind === 'native', `${t.name}: kind must be native`)
-    assert(t.seat === 'agent', `${t.name}: seat must be agent`)
-    assert(SAFE_SLUG.test(t.name), `${t.name}: name must be a bare safe slug (no plugin. prefix)`)
-    assert(!t.name.includes('.'), `${t.name}: name must be bare (host adds plugin.tavern.)`)
-    assert(t.silent === undefined || typeof t.silent === 'boolean', `${t.name}: silent must be a boolean`)
-  }
-})
-
-check('tools.json: non-trivial Chinese description per tool', () => {
-  for (const t of tools) {
-    assert(typeof t.description === 'string' && t.description.trim().length > 0, `${t.name}: description required`)
-    assert(HAS_CJK.test(t.description), `${t.name}: description must be Chinese (user/agent facing)`)
-    assert(t.description.length >= 30, `${t.name}: description too short (${t.description.length})`)
-  }
-})
-
-check('tools.json: agent-seat parameters are a plain JSON Schema object', () => {
-  for (const t of tools) {
-    assert(t.parameters && typeof t.parameters === 'object' && !Array.isArray(t.parameters), `${t.name}: parameters must be an object`)
-    assert(t.parameters.type === 'object', `${t.name}: parameters.type must be 'object'`)
-    assert(!hasRefOrAnyOf(t.parameters), `${t.name}: parameters must contain no $ref/anyOf`)
-    assert(t.parameters.properties && typeof t.parameters.properties === 'object', `${t.name}: parameters.properties required`)
-    for (const [key, prop] of Object.entries(t.parameters.properties)) {
-      assert(SAFE_SLUG.test(key), `${t.name}.${key}: property key must be a safe slug`)
-      assert(prop && typeof prop === 'object' && !Array.isArray(prop), `${t.name}.${key}: schema must be an object`)
-      assert(typeof prop.type === 'string', `${t.name}.${key}: property needs a type`)
-      if (prop.enum) {
-        assert(Array.isArray(prop.enum), `${t.name}.${key}: enum must be an array`)
-      }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch
+      continue
     }
-    assert(Array.isArray(t.parameters.required), `${t.name}: 'required' must be an array`)
-    for (const req of t.parameters.required) {
-      assert(Object.hasOwn(t.parameters.properties, req), `${t.name}: required '${req}' is not declared in properties`)
+    if (ch === '/' && src[i + 1] === '/') {
+      const nl = src.indexOf('\n', i)
+      i = nl < 0 ? src.length : nl
+      continue
+    }
+    if (ch === '{') depth += 1
+    else if (ch === '}') {
+      depth -= 1
+      if (depth === 0) return src.slice(start, i + 1)
     }
   }
-})
-
-check('tools.json: action enums match their descriptions', () => {
-  const byName = Object.fromEntries(tools.map((t) => [t.name, t]))
-  for (const name of ['card', 'world', 'group', 'bind']) {
-    assert(byName[name].parameters.required.includes('action'), `${name}: action must be required`)
-    assert(byName[name].parameters.properties.action.type === 'string', `${name}: action must be a string`)
-    assert(byName[name].parameters.properties.action.enum.length >= 2, `${name}: action needs enum options`)
-  }
-})
-
-check('tools.json: complex content travels as JSON-string fields', () => {
-  const props = (name) => readJson('tools.json').tools.find((t) => t.name === name).parameters.properties
-  for (const [tool, field] of [['card', 'card-json'], ['world', 'world-json'], ['group', 'group-json']]) {
-    const prop = props(tool)[field]
-    assert(prop !== undefined, `${tool}: missing ${field}`)
-    assert(prop.type === 'string', `${tool}.${field}: must be a string (JSON text), not an object/array`)
-    assert(typeof prop.description === 'string' && prop.description.length > 0, `${tool}.${field}: needs a description`)
-  }
-  // No tool may smuggle a nested object/array parameter for content blobs.
-  for (const t of tools) {
-    for (const [key, prop] of Object.entries(t.parameters.properties)) {
-      if (prop.type === 'object') {
-        assert(key === 'metadata', `${t.name}.${key}: nested object params are discouraged; use a JSON string field`)
-      }
-    }
-  }
-})
-
-check('tools.json: bind tool keeps card/group mutually exclusive', () => {
-  const bind = tools.find((t) => t.name === 'bind')
-  const props = bind.parameters.properties
-  assert(props['card-id']?.type === 'string', 'bind.card-id must be a string')
-  assert(props['group-id']?.type === 'string', 'bind.group-id must be a string')
-  assert(props.clear?.enum?.includes('all'), 'bind.clear must accept "all" to unbind everything')
-})
-
-// ── locales.json ─────────────────────────────────────────────────────────────
-
-const locales = readJson('locales.json')
-
-const REQUIRED_KEYS = [
-  'nav.title',
-  'panel.title',
-  'cards',
-  'cards.new',
-  'cards.import',
-  'cards.export',
-  'cards.delete',
-  'worlds',
-  'groups',
-  'persona',
-  'preset',
-  'bind',
-  'unbind',
-  'dock.current',
-  'dock.none',
-  'preview.title',
-  'err.load',
-  'err.save',
-  'err.import',
-  'err.export',
-  'err.delete',
-  'err.bind',
-  'common.save',
-  'common.cancel',
-  'common.delete',
-  'common.confirm',
-]
-
-check('locales.json: zh + en, both non-empty', () => {
-  const codes = Object.keys(locales).sort()
-  assert(JSON.stringify(codes) === JSON.stringify(['en', 'zh']), `locales must be exactly zh+en (got ${codes})`)
-  for (const code of codes) {
-    assert(LOCALE_CODE.test(code), `bad locale code: ${code}`)
-    assert(typeof locales[code] === 'object' && !Array.isArray(locales[code]), `${code} must be an object of strings`)
-    assert(Object.keys(locales[code]).length > 0, `${code} is empty`)
-  }
-})
-
-check('locales.json: values are strings within host caps (key ≤100, value ≤2000)', () => {
-  for (const [code, entries] of Object.entries(locales)) {
-    assert(Object.keys(entries).length <= 2000, `${code}: too many entries`)
-    for (const [key, val] of Object.entries(entries)) {
-      assert(key.length <= 100, `${code}.${key}: key too long`)
-      assert(typeof val === 'string', `${code}.${key}: value must be a string`)
-      assert(val.length > 0 && val.length <= 2000, `${code}.${key}: value out of bounds (${val.length})`)
-    }
-  }
-})
-
-check('locales.json: bare (unprefixed) keys', () => {
-  for (const [code, entries] of Object.entries(locales)) {
-    for (const key of Object.keys(entries)) {
-      assert(!key.startsWith('plugin.'), `${code}.${key}: must be bare — the host adds plugin.tavern.`)
-    }
-  }
-})
-
-check('locales.json: zh and en expose the same key set', () => {
-  const zh = Object.keys(locales.zh).sort()
-  const en = Object.keys(locales.en).sort()
-  assert(JSON.stringify(zh) === JSON.stringify(en), 'zh/en key sets differ')
-})
-
-check('locales.json: covers the required task keys', () => {
-  for (const key of REQUIRED_KEYS) {
-    for (const code of ['zh', 'en']) {
-      assert(typeof locales[code][key] === 'string' && locales[code][key].length > 0, `${code}: missing '${key}'`)
-    }
-  }
-})
-
-check('locales.json: nav/panel title and zh wording', () => {
-  assert(locales.zh['nav.title'] === '酒馆', `zh nav.title must be 酒馆 (got ${locales.zh['nav.title']})`)
-  assert(locales.zh['panel.title'] === '酒馆', 'zh panel.title must be 酒馆')
-  assert(locales.zh['dock.none'] === '未绑定', `dock.none must be 未绑定 (got ${locales.zh['dock.none']})`)
-  assert(HAS_CJK.test(locales.zh['dock.current']), 'zh dock.current must be Chinese')
-  assert(HAS_CJK.test(locales.zh['preview.title']), 'zh preview.title must be Chinese')
-})
-
-check('locales.json: every err.* key is non-empty in both languages', () => {
-  const errKeys = Object.keys(locales.zh).filter((k) => k.startsWith('err.'))
-  assert(errKeys.length >= 10, `expected a family of err.* keys (got ${errKeys.length})`)
-  for (const key of errKeys) {
-    assert(locales.en[key] !== undefined, `en missing ${key}`)
-    assert(locales.zh[key] !== locales.en[key] || !HAS_CJK.test(locales.zh[key]), `${key}: en looks untranslated`)
-  }
-})
-
-// ── PLUGIN.md ────────────────────────────────────────────────────────────────
-
-const readme = readText('PLUGIN.md')
-
-check('PLUGIN.md: short Chinese README with the four required sections', () => {
-  assert(HAS_CJK.test(readme), 'PLUGIN.md must be Chinese')
-  for (const heading of ['能做什么', '数据存哪', 'SillyTavern', '依赖']) {
-    assert(readme.includes(heading), `PLUGIN.md missing the '${heading}' section`)
-  }
-  assert(readme.length <= 4000, `PLUGIN.md too long (${readme.length} chars)`)
-})
-
-check('PLUGIN.md: states the differences and the agentHooks dependency', () => {
-  assert(/swipe/i.test(readme), 'PLUGIN.md must state there is no swipe')
-  assert(/没有独立聊天页|不是一个自己管消息的聊天客户端/.test(readme), 'PLUGIN.md must state there is no separate chat page')
-  assert(/agentHooks/.test(readme), 'PLUGIN.md must name the agentHooks dependency')
-})
-
-check('PLUGIN.md: no internal/dev-facing wording', () => {
-  for (const banned of ['registerTool', 'backend.js', '随包', '工坊', 'Steam', 'selfcheck']) {
-    assert(!readme.includes(banned), `PLUGIN.md must not mention '${banned}'`)
-  }
-})
-
-// ── report ───────────────────────────────────────────────────────────────────
-
-if (fails.length > 0) {
-  for (const f of fails) console.error('FAIL ' + f)
-  process.exitCode = 1
-  console.error(`${fails.length} failed / ${checks} checks`)
-} else {
-  console.log(`OK ${checks} checks`)
+  return null
 }
+
+const stringsLiteral = extractLiteral(clientSrc, 'const STRINGS = ')
+ok(stringsLiteral !== null, 'config page declares its zh/en copy table')
+const strings = stringsLiteral ? new Function(`return (${stringsLiteral})`)() : null
+const normalize = (o) => JSON.stringify(Object.keys(o || {}).sort().map((k) => [k, o[k]]))
+ok(strings && normalize(strings.zh) === normalize(locales.zh), 'config page zh copy matches locales.json')
+ok(strings && normalize(strings.en) === normalize(locales.en), 'config page en copy matches locales.json')
+ok(clientSrc.includes('const uiLang'), 'config page picks the copy language itself')
+ok(/\/\^zh\/i\.test/.test(clientSrc), 'config page treats zh locales as Chinese, everything else as English')
+ok(/navigator\.languages/.test(appSrc) && /'zh' : 'en'/.test(appSrc), 'web page falls back to English for non-zh browsers')
+ok(/get\('lang'\)/.test(appSrc), 'web page honours the ?lang= override')
+
+// The web page's static shell copy: every key the markup asks for must exist in
+// the page's own zh/en table, with matching key sets.
+const staticLiteral = extractLiteral(appSrc, 'const STATIC = ')
+ok(staticLiteral !== null, 'web page declares its static copy table')
+const staticDict = staticLiteral ? new Function(`return (${staticLiteral})`)() : null
+ok(
+  staticDict && Object.keys(staticDict.zh).length > 0 && Object.keys(staticDict.zh).sort().join() === Object.keys(staticDict.en).sort().join(),
+  'web page zh/en static copy key sets match',
+)
+const marker = /data-i18n(?:-ph)?="([a-zA-Z0-9._-]+)"/g
+const htmlKeys = new Set()
+for (const m of html.matchAll(marker)) htmlKeys.add(m[1])
+ok(htmlKeys.size > 0, 'index.html carries data-i18n keys')
+for (const key of htmlKeys) {
+  ok(staticDict.zh[key] !== undefined, `static copy has zh key: ${key}`)
+  ok(staticDict.en[key] !== undefined, `static copy has en key: ${key}`)
+}
+ok(Object.values(staticDict.zh).every((v) => typeof v === 'string' && v !== ''), 'web page zh copy has no empty strings')
+ok(Object.values(staticDict.en).every((v) => typeof v === 'string' && v !== ''), 'web page en copy has no empty strings')
+ok(!/<button[^>]*>[\u4e00-\u9fff]/.test(html) && !/<title>[\u4e00-\u9fff]/.test(html), 'index.html carries no hardcoded Chinese copy')
+
+// Behavioural check: render the config page under a few host locales and make
+// sure the zh overlay value the host would serve is never shown to a non-zh
+// reader, while French/Japanese/German fall back to English.
+const stubReact = {
+  createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+  useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
+  useEffect: () => {},
+  useCallback: (fn) => fn,
+  useRef: (v) => ({ current: v }),
+}
+const stubAntd = { Typography: { Text: 'span' }, Button: 'button', Switch: 'input', InputNumber: 'input' }
+
+function renderConfigPage(locale, hostStrings) {
+  const registered = []
+  const ctx = {
+    slots: { register: (meta, comp) => (registered.push({ meta, comp }), () => {}) },
+    t: (key) => (hostStrings && hostStrings[key] !== undefined ? hostStrings[key] : key),
+    chrome: { get: () => true },
+    config: {},
+    settings: { locale },
+    host: { call: () => Promise.resolve(null) },
+  }
+  const factory = new Function('React', 'antd', clientSrc)(stubReact, stubAntd)
+  const dispose = factory(ctx)
+  const page = registered.find((r) => r.meta.name === 'plugin.config')
+  if (!page) throw new Error('client.js registered no plugin.config seat')
+  const text = JSON.stringify(page.comp({}))
+  if (typeof dispose === 'function') dispose()
+  return text
+}
+
+const prefixed = (dict) => Object.fromEntries(Object.entries(dict).map(([k, v]) => ['plugin.tavern.' + k, v]))
+const zhHost = prefixed(locales.zh)
+const enHost = prefixed(locales.en)
+
+const zhPage = renderConfigPage('zh', zhHost)
+ok(zhPage.includes('开启酒馆') && !zhPage.includes('Enable Tavern'), 'zh locale renders the Chinese copy')
+const enPage = renderConfigPage('en', enHost)
+ok(enPage.includes('Enable Tavern') && !enPage.includes('开启酒馆'), 'en locale renders the English copy')
+for (const locale of ['ja', 'de', 'fr']) {
+  // The host chain would hand back the zh overlay for these locales.
+  const page = renderConfigPage(locale, zhHost)
+  ok(page.includes('Enable Tavern') && !page.includes('开启酒馆'), `${locale} locale falls back to English, not Chinese`)
+}
+const barePage = renderConfigPage('ja', null)
+ok(barePage.includes('Enable Tavern'), 'missing host strings still render the English copy')
+
+console.log(`tavern pack selfcheck: ${passed} assertions passed (${used.size} config-page keys)`)

@@ -695,6 +695,43 @@ check('roundtrip: disabled flag survives export (disable stays true)', () => {
   assert.equal(twice.entries[0].disable, true)
 })
 
+// ── ReDoS guard: quantified overlapping alternations (user-simulation H-REDOS)
+// The old guard only rejected nested quantifiers, so `/(a|aa)+$/` ran on the
+// request thread (3.4 s at 33 chars, >10 s at 35). These must stay fast and
+// simply not match.
+
+check('regex guard: quantified overlapping alternation is refused', () => {
+  const started = Date.now()
+  const r = activate([{ key: ['/(a|aa)+$/'], content: 'X' }], { historyText: hist(['a'.repeat(40)]) })
+  const elapsed = Date.now() - started
+  assert.ok(elapsed < 500, `guard let the pattern run (${elapsed}ms)`)
+  assert.equal(r.matched.length, 0)
+})
+
+check('regex guard: safe alternation still matches', () => {
+  const r = activate([{ key: ['/(foo|bar)+b/'], content: 'X' }], { historyText: hist(['foobarb']) })
+  assert.equal(r.matched.length, 1)
+})
+
+check('regex guard: nested quantifier still refused', () => {
+  const r = activate([{ key: ['/(a+)+b/'], content: 'X' }], { historyText: hist(['aaab']) })
+  assert.equal(r.matched.length, 0)
+})
+
+// ── export must not drop entries whose uid collides (H-UID-EXPORT) ──────────
+
+check('bookToStJson: duplicate uids are renumbered, not overwritten', () => {
+  const book = normalizeBook({ entries: [
+    { uid: 2, key: ['a'], content: 'one' },
+    { uid: 2, key: ['b'], content: 'two' },
+  ] })
+  const json = JSON.parse(bookToStJson(book))
+  const keys = Object.keys(json.entries)
+  assert.equal(keys.length, 2, 'one entry was silently dropped')
+  assert.equal(new Set(keys).size, 2)
+  assert.deepEqual(Object.values(json.entries).map((e) => e.content).sort(), ['one', 'two'])
+})
+
 // ── footer ──────────────────────────────────────────────────────────────────
 
 if (failures > 0) {

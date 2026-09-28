@@ -1,6 +1,6 @@
 // tavern/store.js — tavern pack shared layer: filesystem layout, atomic IO,
-// tolerant reads, the in-memory assembly log ring, small coercion helpers and
-// the path jail. Pure ESM, node builtins only, no top-level await, no deps.
+// tolerant reads, the in-memory log ring, small coercion helpers and the path
+// jail. Pure ESM, node builtins only, no top-level await, no deps.
 //
 // Layout (all under dataDir = <dataRoot>/agent/plugins/tavern/data):
 //   characters/<id>/card.json        normalized V2/V3 envelope {spec,spec_version,data}
@@ -8,10 +8,8 @@
 //   characters/<id>/original.<ext>   the file a card was imported from
 //   worlds/<id>.json                 normalized book (ST-shaped on export)
 //   presets/<id>.json                normalized preset
-//   groups/<id>.json                 { id, name, members, allowSelfResponses, ... }
-//   bindings.json                    { <sessionId>: binding }
-//   personas.json                    { name, description }
-//   settings.json                    pack settings (reserved)
+//   chats/<id>.json                  one conversation (see chats.js)
+//   settings.json                    web-side settings (see settings.js)
 //
 // Every read tolerates a missing or corrupt file (returns the fallback and
 // flags `bad`); every write is atomic (tmp file + rename on the same volume).
@@ -28,7 +26,7 @@ import {
 } from 'node:fs'
 import { join, resolve, sep, dirname } from 'node:path'
 
-export const DATA_SUBDIRS = ['characters', 'worlds', 'presets', 'groups']
+export const DATA_SUBDIRS = ['characters', 'worlds', 'presets', 'chats']
 
 const LOG_LIMIT = 50
 const logRing = []
@@ -240,15 +238,6 @@ export function isDir(dir, name) {
   }
 }
 
-/** mtimeMs of a path, or 0 when it cannot be read. */
-export function mtime(file) {
-  try {
-    return statSync(file).mtimeMs
-  } catch {
-    return 0
-  }
-}
-
 // ── layout ──────────────────────────────────────────────────────────────────
 
 /** Create the data directory tree. Idempotent. */
@@ -276,87 +265,4 @@ export function isWithinAny(roots, target) {
   return roots.some((root) => root && isWithin(root, target))
 }
 
-// ── recent chat history (best effort) ───────────────────────────────────────
 
-function newestJsonl(dir) {
-  let best = null
-  for (const name of listNames(dir)) {
-    if (!name.endsWith('.jsonl')) continue
-    const p = join(dir, name)
-    const m = mtime(p)
-    if (!best || m > best.m) best = { p, m }
-  }
-  return best ? best.p : null
-}
-
-function messageText(content) {
-  if (typeof content === 'string') return content
-  if (Array.isArray(content)) {
-    return content
-      .map((part) => {
-        if (typeof part === 'string') return part
-        if (part && part.type === 'text' && typeof part.text === 'string') return part.text
-        return ''
-      })
-      .join('')
-  }
-  return ''
-}
-
-function parseJsonlMessages(file, limit) {
-  const text = readText(file)
-  if (text === null) return []
-  const out = []
-  for (const line of text.split('\n')) {
-    const trimmed = line.trim()
-    if (!trimmed) continue
-    let obj
-    try {
-      obj = JSON.parse(trimmed)
-    } catch {
-      continue
-    }
-    const msg =
-      obj && typeof obj === 'object' && obj.type === 'message' && obj.message && typeof obj.message === 'object'
-        ? obj.message
-        : obj
-    if (!msg || typeof msg !== 'object') continue
-    const role = msg.role === 'user' ? 'user' : msg.role === 'assistant' ? 'assistant' : null
-    if (!role) continue
-    const content = messageText(msg.content)
-    if (!content.trim()) continue
-    const name = typeof msg.name === 'string' && msg.name ? msg.name : undefined
-    out.push(name ? { role, name, content } : { role, content })
-  }
-  return out.slice(-limit)
-}
-
-/**
- * Best-effort read of the last `limit` chat messages for a session, for the
- * assembly preview. Returns [] when the transcript cannot be located (the
- * preview still works, just without history).
- *
- * Session folders are named by date, not by id, so the id is resolved through
- * <dataRoot>/sessions/index.json first (mirrors the host's session store).
- */
-export function readRecentHistory(dataRoot, sessionId, limit = 20) {
-  if (!dataRoot || !sessionId) return []
-  const sessionsRoot = join(dataRoot, 'sessions')
-  if (!existsSync(sessionsRoot)) return []
-  const dir = sessionDirForId(sessionsRoot, sessionId)
-  if (!dir) return []
-  const jsonl = newestJsonl(join(dir, 'pi-sessions'))
-  return jsonl ? parseJsonlMessages(jsonl, limit) : []
-}
-
-// Resolve one session's folder from the index. `relativeDir` is under the
-// sessions root; a legacy project-bound entry may carry an absolute path there.
-function sessionDirForId(sessionsRoot, sessionId) {
-  const idx = readJson(join(sessionsRoot, 'index.json'), null).value
-  const items = idx && Array.isArray(idx.items) ? idx.items : []
-  const entry = items.find((it) => it && it.sessionId === sessionId)
-  if (!entry || typeof entry.relativeDir !== 'string' || !entry.relativeDir) return null
-  const rel = entry.relativeDir
-  const abs = /^[A-Za-z]:[\\/]|^[\\/]/.test(rel) ? rel : join(sessionsRoot, ...rel.split(/[\\/]+/).filter(Boolean))
-  return existsSync(abs) ? abs : null
-}
