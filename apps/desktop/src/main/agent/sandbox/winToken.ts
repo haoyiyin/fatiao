@@ -4,7 +4,12 @@
  * Creates a restricted primary token from the current process token, then
  * spawns the worker via CreateProcessAsUserW with anonymous pipes for stdio.
  *
- * Default: DISABLE_MAX_PRIVILEGE + Administrators deny-only (SidsToDisable).
+ * Default: DISABLE_MAX_PRIVILEGE (0x1) only — the shape the retired legacy
+ * token switch used to select. The Administrators deny-only
+ * entry (SidsToDisable) is opt-in via FATIAO_TOKEN_DENY_ADMIN=1: measured on
+ * x64 Windows it broke shell child initialisation (cmd.exe and Git Bash exit
+ * 0xC0000142 STATUS_DLL_INIT_FAILED with EMPTY stderr) while write isolation
+ * stayed intact without it (inside-cwd writes allowed, outside writes denied).
  * FATIAO_TOKEN_FLAG_MASK (hex) opts back into the WRITE_RESTRICTED
  * restricting-SID path for experiments.
  *
@@ -88,7 +93,7 @@ export interface RestrictingSidEntry {
 /** Well-known Everyone SID (S-1-1-0) — keep-alive group in every restricting list. */
 export const EVERYONE_SID = 'S-1-1-0'
 
-/** Well-known Administrators SID (S-1-5-32-544) — deny-only in the restricted token. */
+/** Well-known Administrators SID (S-1-5-32-544) — deny-only when FATIAO_TOKEN_DENY_ADMIN=1. */
 export const ADMINISTRATORS_SID = 'S-1-5-32-544'
 
 /** Low integrity level SID (S-1-16-4096). */
@@ -99,18 +104,30 @@ export const SE_GROUP_USE_FOR_DENY_ONLY = 0x10
 
 /**
  * CreateRestrictedToken flags.
- * - Default: DISABLE_MAX_PRIVILEGE (0x1) — the token is constant full-access;
- *   containment is Administrators deny-only (see buildSidsToDisable). Every
+ * - Default: DISABLE_MAX_PRIVILEGE (0x1) only — no restricting SIDs, no
+ *   SidsToDisable. Shell children (cmd.exe / Git Bash) initialise normally;
+ *   containment is Low IL + Job + fsJail (inside-cwd writes allowed, outside
+ *   writes denied).
+ * - FATIAO_TOKEN_DENY_ADMIN=1 additionally applies
+ *   SidsToDisable=[Administrators deny-only]; on x64 Windows that shape makes
+ *   shell children fail to initialise (0xC0000142 STATUS_DLL_INIT_FAILED,
+ *   empty stderr) — opt-in A/B switch (bashEscapeE2e) and rollback lever.
+ * - `mask` overrides the default (FATIAO_TOKEN_FLAG_MASK, hex). Every
  *   WRITE_RESTRICTED combo blocks child spawn (EPERM), and restricting SIDs
  *   without WRITE_RESTRICTED hang the worker.
- * - Legacy (FATIAO_LEGACY_TOKEN=1): DISABLE_MAX_PRIVILEGE only (0x1).
- * - `mask` overrides the non-legacy default (FATIAO_TOKEN_FLAG_MASK, hex).
  */
 export const DEFAULT_TOKEN_FLAGS = DISABLE_MAX_PRIVILEGE
 
-export function tokenFlags(legacy: boolean, mask?: number): number {
-  if (legacy) return DISABLE_MAX_PRIVILEGE
+export function tokenFlags(mask?: number): number {
   return mask ?? DEFAULT_TOKEN_FLAGS
+}
+
+/**
+ * True when FATIAO_TOKEN_DENY_ADMIN=1: apply SidsToDisable=[Administrators
+ * deny-only] to the restricted token. Off by default — see DEFAULT_TOKEN_FLAGS.
+ */
+export function denyAdminEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.FATIAO_TOKEN_DENY_ADMIN === '1'
 }
 
 /** Parse FATIAO_TOKEN_FLAG_MASK (hex). Invalid/empty → undefined (use default). */
@@ -123,8 +140,11 @@ export function parseTokenFlagMask(raw: string | undefined): number | undefined 
 
 /**
  * SidsToDisable entries for CreateRestrictedToken: Administrators as a
- * deny-only SID (SE_GROUP_USE_FOR_DENY_ONLY). Deny-only SIDs are invalid in
- * SidsToRestrict, so the restricting list must carry only normal SIDs.
+ * deny-only SID (SE_GROUP_USE_FOR_DENY_ONLY). Opt-in via
+ * FATIAO_TOKEN_DENY_ADMIN=1 — as the product default this entry broke x64
+ * shell child initialisation (0xC0000142, empty stderr) without adding write
+ * containment. Deny-only SIDs are invalid in SidsToRestrict, so the restricting
+ * list must carry only normal SIDs.
  */
 export function buildSidsToDisable(): RestrictingSidEntry[] {
   return [{ sid: ADMINISTRATORS_SID, attributes: SE_GROUP_USE_FOR_DENY_ONLY }]
@@ -827,8 +847,9 @@ export interface TokenHardeningRead {
 /**
  * Pure mismatch detection over an already-read token. Exported for the
  * plain-node selfcheck; the koffi read path is covered by the typecheck.
- * The token must be low integrity (S-1-16-4096) and Administrators must stay
- * deny-only (never enabled).
+ * Contract: the token must be low integrity (S-1-16-4096) and carry the logon
+ * session SID (the restricted-token marker). Administrators deny-only is NOT
+ * required — it is opt-in via FATIAO_TOKEN_DENY_ADMIN=1.
  */
 export function evaluateTokenHardening(
   read: TokenHardeningRead,
@@ -845,11 +866,6 @@ export function evaluateTokenHardening(
   const everyonePresent = read.groups.some((g) => g.sid === EVERYONE_SID)
   if (!logonPresent || !everyonePresent) {
     mismatches.push('restricting SID missing')
-  }
-
-  const admin = read.groups.find((g) => g.sid === ADMINISTRATORS_SID)
-  if (admin && (admin.attributes & SE_GROUP_USE_FOR_DENY_ONLY) === 0) {
-    mismatches.push('administrators group enabled')
   }
 
   return { ok: mismatches.length === 0, mismatches }
@@ -982,15 +998,12 @@ export function spawnRestrictedWorker(opts: {
   const hToken = tokenOut.value as number
 
   // ── 2. Create restricted token ─────────────────────────────────────────
-  // FATIAO_LEGACY_TOKEN=1 rolls back to the old DISABLE_MAX_PRIVILEGE-only
-  // path (no restricting SIDs). FATIAO_TOKEN_FLAG_MASK (hex) overrides the
-  // non-legacy flag set.
-  const legacy = process.env.FATIAO_LEGACY_TOKEN === '1'
-  const flags = tokenFlags(legacy, parseTokenFlagMask(process.env.FATIAO_TOKEN_FLAG_MASK))
+  // FATIAO_TOKEN_FLAG_MASK (hex) overrides the default flag set.
+  const flags = tokenFlags(parseTokenFlagMask(process.env.FATIAO_TOKEN_FLAG_MASK))
   // Restricting SIDs are only meaningful (and only safe) with WRITE_RESTRICTED:
   // without it they hang the worker before any output. The default flag set
-  // (0x1) therefore skips them, matching the legacy child-spawn-capable path.
-  const useRestrictingList = !legacy && (flags & WRITE_RESTRICTED) !== 0
+  // (0x1) therefore skips them.
+  const useRestrictingList = (flags & WRITE_RESTRICTED) !== 0
 
   let restrictSids: Buffer | null = null
   let restrictSidCount = 0
@@ -1026,10 +1039,10 @@ export function spawnRestrictedWorker(opts: {
     freeRestrictSids = converted.free
   }
 
-  // SidsToDisable (Admins deny-only) is orthogonal to the restricting list:
-  // it is what the P4.3 self-test checks, and it does not block child spawn
-  // when no restricting SIDs are present.
-  if (!legacy) {
+  // SidsToDisable (Admins deny-only) is opt-in via FATIAO_TOKEN_DENY_ADMIN=1:
+  // as the default it broke x64 shell child initialisation (0xC0000142, empty
+  // stderr) while write isolation held without it.
+  if (denyAdminEnabled()) {
     const disableConverted = convertRestrictingList(api, buildSidsToDisable())
     if (disableConverted === null) {
       freeRestrictSids?.()

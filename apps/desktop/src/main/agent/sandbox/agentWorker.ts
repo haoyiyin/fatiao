@@ -1039,7 +1039,7 @@ function main(): void {
   process.on('uncaughtException', (e) => sendFatalAndExit('uncaughtException', e))
 
   // ── P4.3 fail-closed token self-test (before ready, never run unrestricted) ──
-  if (process.platform === 'win32' && process.env.FATIAO_LEGACY_TOKEN !== '1') {
+  if (process.platform === 'win32') {
     sandboxDebug('main:self-test:before')
     const result = verifyTokenHardening()
     sandboxDebug(`main:self-test:result ok=${result.ok} ${result.mismatches.join('|')}`)

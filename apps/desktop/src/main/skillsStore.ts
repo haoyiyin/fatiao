@@ -1,4 +1,5 @@
 import { join, resolve, relative, isAbsolute, basename } from 'path'
+import { parse } from 'yaml'
 import { capabilityEnabled } from './pluginHost/capabilityRegistry'
 import {
   existsSync,
@@ -375,13 +376,12 @@ export function listSkills(dataRoot: string): SkillRow[] {
 }
 
 /**
- * Warn when pi will silently DROP a skill file. pi parses the YAML frontmatter with a strict parser
- * (core/skills.js: a parse error or a missing description returns `{ skill: null }` with only a
- * diagnostic), so a stray indent or an unescaped quote makes the whole skill invisible to the agent
- * while everything else keeps working - the user sees the agent "not using the skill" with no error.
- * Cheap syntactic pre-flight here, no YAML dependency: the two shapes that actually shipped broken were
- * a top-level key indented by one space (reads as a nested mapping) and inner quotes in the description
- * (closes the scalar early).
+ * Warn when pi will silently DROP a skill file. pi parses the YAML frontmatter (utils/frontmatter.js
+ * + core/skills.js) and returns `{ skill: null }` on a YAML parse error or a missing/empty
+ * description, with only a diagnostic - the skill stays invisible to the agent while everything else
+ * keeps working (the user sees "the agent is not using the skill" with no error).
+ * This pre-flight mirrors pi's parser exactly instead of guessing from syntax, so a nested mapping or
+ * an inner quote only warns when YAML really loses the description.
  */
 const skillWarnedAt = new Map<string, number>()
 
@@ -400,24 +400,29 @@ export function warnIfSkillFrontmatterBreaks(dir: string, slug: string): void {
   }
 }
 
-function skillFrontmatterProblem(raw: string): string | null {
-  const text = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
-  if (!text.startsWith('---\n')) return 'no YAML frontmatter'
-  const end = text.indexOf('\n---', 4)
+/** Test seam: mirrors pi's `parseFrontmatter` (utils/frontmatter.js) and the two drop conditions in
+ * `loadSkillFromFile` (core/skills.js). Returns a warning string only when pi would return
+ * `{ skill: null }`; any other shape (nested mappings, lists, quotes, colons, `#`) is fine. */
+export function skillFrontmatterProblem(raw: string): string | null {
+  // No BOM strip: pi's parseFrontmatter checks startsWith('---') on the raw text, so a BOM'd
+  // SKILL.md really is dropped (frontmatter {} → no description). Mirror pi, don't be lenient.
+  const text = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  if (!text.startsWith('---')) return 'no YAML frontmatter'
+  const end = text.indexOf('\n---', 3)
   if (end === -1) return 'frontmatter block is not closed'
-  const block = text.slice(4, end)
-  let description: string | null = null
-  for (const line of block.split('\n')) {
-    if (!line.trim() || line.trimStart().startsWith('#')) continue
-    if (/^[ \t]+\S/.test(line)) return `indented line in frontmatter ("${line.trim().slice(0, 30)}") - YAML reads it as a nested mapping`
-    const m = /^description:\s*(.*)$/.exec(line)
-    if (m) description = m[1].trim()
+  let frontmatter: unknown
+  try {
+    frontmatter = parse(text.slice(4, end)) ?? {}
+  } catch (e) {
+    return `YAML parse error: ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`
   }
-  if (description === null) return 'no description in frontmatter'
-  if (!description) return 'empty description in frontmatter'
-  const q = description[0]
-  if ((q === '"' || q === "'") && (description.length < 2 || description[description.length - 1] !== q || description.split(q).length > 3))
-    return 'unbalanced quotes in description - YAML closes the scalar early and the tail becomes a nested mapping'
+  const description =
+    typeof frontmatter === 'object' && frontmatter !== null
+      ? (frontmatter as { description?: unknown }).description
+      : undefined
+  if (typeof description !== 'string' || description.trim() === '') {
+    return 'missing or empty description in frontmatter (pi drops this skill)'
+  }
   return null
 }
 

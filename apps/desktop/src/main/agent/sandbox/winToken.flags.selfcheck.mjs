@@ -3,8 +3,9 @@
  * winToken flags + restricting-list selfcheck — run:
  *   node apps/desktop/src/main/agent/sandbox/winToken.flags.selfcheck.mjs
  *
- * Exercises the REAL pure helpers (tokenFlags, buildRestrictingList,
- * buildSidsToDisable, isTokenElevated, buildDefaultDaclBytes, rewriteTempEnv)
+ * Exercises the REAL pure helpers (tokenFlags, denyAdminEnabled,
+ * buildRestrictingList, buildSidsToDisable, isTokenElevated,
+ * buildDefaultDaclBytes, rewriteTempEnv)
  * via Node typeless ESM. winToken.ts
  * imports `koffi` (native module) at the top for the platform-gated call path —
  * the load hook stubs it, matching agentIpc.sender.selfcheck.mjs. Only the pure
@@ -47,6 +48,7 @@ registerHooks({
 
 const {
   tokenFlags,
+  denyAdminEnabled,
   parseTokenFlagMask,
   buildRestrictingList,
   buildSidsToDisable,
@@ -75,16 +77,27 @@ const WRITE_RESTRICTED = 0x8
 const GENERIC_ALL = 0x10000000
 
 // ── flags ────────────────────────────────────────────────────────────────
-check(tokenFlags(false) === DISABLE_MAX_PRIVILEGE, 'tokenFlags(false) = 0x1 (default)')
-check(tokenFlags(true) === DISABLE_MAX_PRIVILEGE, 'tokenFlags(true) === 0x1')
-check(tokenFlags(false, 0xf) === 0xf, 'tokenFlags(false, 0xf) === 0xf (mask override)')
-check(tokenFlags(false, 0x1) === 0x1, 'tokenFlags(false, 0x1) === 0x1 (mask override)')
-check(tokenFlags(false, 0xd) === 0xd, 'tokenFlags(false, 0xd) === 0xd (mask override)')
+check(tokenFlags() === DISABLE_MAX_PRIVILEGE, 'tokenFlags() = 0x1 (default)')
+check(tokenFlags(0x1) === 0x1, 'tokenFlags(0x1) === 0x1')
+check(tokenFlags(0xf) === 0xf, 'tokenFlags(0xf) === 0xf (mask override)')
+check(tokenFlags(0xd) === 0xd, 'tokenFlags(0xd) === 0xd (mask override)')
 check(parseTokenFlagMask(undefined) === undefined, 'parseTokenFlagMask(undefined) = undefined')
 check(parseTokenFlagMask('') === undefined, 'parseTokenFlagMask(empty) = undefined')
 check(parseTokenFlagMask('0x5') === 0x5, 'parseTokenFlagMask(0x5) = 5')
 check(parseTokenFlagMask('5') === 0x5, 'parseTokenFlagMask(5 hex) = 5')
 check(parseTokenFlagMask('zz') === undefined, 'parseTokenFlagMask(zz) = undefined')
+
+// ── deny-admin opt-in (SidsToDisable is OFF by default) ─────────────────
+check(denyAdminEnabled({}) === false, 'denyAdminEnabled({}) = false (default)')
+check(denyAdminEnabled({ FATIAO_TOKEN_DENY_ADMIN: '0' }) === false, 'denyAdminEnabled(0) = false')
+check(
+  denyAdminEnabled({ FATIAO_TOKEN_DENY_ADMIN: '1' }) === true,
+  'denyAdminEnabled(1) = true',
+)
+check(
+  denyAdminEnabled() === (process.env.FATIAO_TOKEN_DENY_ADMIN === '1'),
+  'denyAdminEnabled() reads process.env by default',
+)
 
 const logonSid = 'S-1-5-5-0-123456'
 const workspaceSid = 'S-1-5-21-100'

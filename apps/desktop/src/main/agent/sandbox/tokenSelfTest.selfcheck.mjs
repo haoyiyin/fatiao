@@ -3,33 +3,31 @@
  * tokenSelfTest selfcheck — run:
  *   node apps/desktop/src/main/agent/sandbox/tokenSelfTest.selfcheck.mjs
  *
- * Exercises the REAL pure token-hardening mismatch logic (verifyTokenHardening
- * via its injectable `read` seam) and the REAL run-path policy (resolveRunPath)
- * under Node typeless ESM. The token must be low integrity and Administrators
- * deny-only, so verifyTokenHardening checks logon+Everyone presence, a low
- * TokenIntegrityLevel SID, and Administrators deny-only. winToken.ts imports
- * `koffi` (native
- * module) at the top for the platform-gated call path — the load hook stubs it,
- * matching winToken.flags.selfcheck.mjs. agentIpc.ts is imported for
- * resolveRunPath and needs the same electron + subagentStore stubs.
+ * Exercises the REAL pure token-hardening mismatch logic (evaluateTokenHardening,
+ * the function verifyTokenHardening delegates to on win32) and the REAL run-path
+ * policy (resolveRunPath) under Node typeless ESM. Contract: the token must be
+ * low integrity and carry the logon-session SID; Administrators deny-only is
+ * opt-in (FATIAO_TOKEN_DENY_ADMIN=1), so an enabled Administrators group passes.
+ * winToken.ts imports `koffi` (native module) at the top for the platform-gated
+ * call path — the load hook stubs it, matching winToken.flags.selfcheck.mjs.
+ * agentIpc.ts is imported for resolveRunPath and needs the same electron +
+ * subagentStore stubs.
  */
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 
-// Token hardening (winToken.ts) is Windows-only: on non-win32
-// verifyTokenHardening returns { ok: true, mismatches: [] }, so the
-// failure-mode assertions below would spuriously FAIL on macos/ubuntu CI.
-// Self-gate: skip + exit 0 on other platforms; win32 behavior is unchanged.
-if (process.platform !== 'win32') {
-  console.log(`SKIP: token hardening is Windows-only; skipping on ${process.platform}`)
-  process.exit(0)
-}
+// File-relative so the hook resolves from the repo root (run-selfchecks) and
+// from apps/desktop alike.
+const sharedIndexTs = join(
+  import.meta.dirname,
+  '../../../../../../packages/shared/src/index.ts',
+)
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === '@fatiao/shared') {
-      return nextResolve(pathToFileURL(join(process.cwd(), 'packages/shared/src/index.ts')).href, context)
+      return nextResolve(pathToFileURL(sharedIndexTs).href, context)
     }
     if (
       (specifier.startsWith('./') || specifier.startsWith('../')) &&
@@ -75,6 +73,7 @@ registerHooks({
 
 const {
   verifyTokenHardening,
+  evaluateTokenHardening,
   LOW_INTEGRITY_SID,
   EVERYONE_SID,
   ADMINISTRATORS_SID,
@@ -103,8 +102,14 @@ const everyone = { sid: EVERYONE_SID, attributes: 0 }
 const adminsDenyOnly = { sid: ADMINISTRATORS_SID, attributes: SE_GROUP_USE_FOR_DENY_ONLY }
 const adminsEnabled = { sid: ADMINISTRATORS_SID, attributes: 0 }
 
+// verifyTokenHardening is platform-gated (non-win32 returns { ok: true }), so
+// the pure mismatch cases below exercise evaluateTokenHardening directly — the
+// exact function verifyTokenHardening delegates to on win32. That keeps the
+// fail-closed semantics covered on every platform.
+const evaluate = evaluateTokenHardening
+
 // ── token self-test: missing restricting SID ─────────────────────────────
-const missingRestrict = verifyTokenHardening({
+const missingRestrict = evaluate({
   userSid: 'S-1-5-21-user',
   groups: [adminsDenyOnly], // no logon SID, no Everyone
 })
@@ -113,18 +118,29 @@ check(
   'missing restricting SID detected',
 )
 
-// ── token self-test: admin present (enabled, not deny-only) ──────────────
-const adminPresent = verifyTokenHardening({
+// ── token self-test: logon SID missing (Everyone present) ────────────────
+const missingLogon = evaluate({
   userSid: 'S-1-5-21-user',
-  groups: [logon, everyone, adminsEnabled],
+  integritySid: LOW_INTEGRITY_SID,
+  groups: [everyone, adminsDenyOnly], // no logon-session SID
 })
 check(
-  !adminPresent.ok && adminPresent.mismatches.includes('administrators group enabled'),
-  'admin present (enabled) detected',
+  !missingLogon.ok && missingLogon.mismatches.includes('restricting SID missing'),
+  'missing logon SID detected',
 )
 
-// ── token self-test: hardened token passes (low IL + Admins deny-only) ──
-const hardened = verifyTokenHardening({
+// ── token self-test: admin present (enabled, not deny-only) now PASSES ───
+// The Administrators deny-only entry is opt-in (FATIAO_TOKEN_DENY_ADMIN=1):
+// Low IL + logon SID is the new contract, so an enabled Admins group is fine.
+const adminPresent = evaluate({
+  userSid: 'S-1-5-21-user',
+  integritySid: LOW_INTEGRITY_SID,
+  groups: [logon, everyone, adminsEnabled],
+})
+check(adminPresent.ok && adminPresent.mismatches.length === 0, 'admin present (enabled) passes')
+
+// ── token self-test: hardened token passes (low IL + logon/Everyone) ──
+const hardened = evaluate({
   userSid: 'S-1-5-21-user',
   integritySid: LOW_INTEGRITY_SID,
   groups: [logon, everyone, adminsDenyOnly],
@@ -132,7 +148,7 @@ const hardened = verifyTokenHardening({
 check(hardened.ok && hardened.mismatches.length === 0, 'hardened token passes')
 
 // ── token self-test: non-low integrity level detected ──
-const wrongIntegrity = verifyTokenHardening({
+const wrongIntegrity = evaluate({
   userSid: 'S-1-5-21-user',
   integritySid: 'S-1-16-12288', // High integrity
   groups: [logon, everyone, adminsDenyOnly],
@@ -143,13 +159,31 @@ check(
   'non-low integrity level detected',
 )
 
-// ── token self-test: Admins absent is fine (deny-only enforced only when present) ──
-const noAdmin = verifyTokenHardening({
+// ── token self-test: Admins absent is fine ──
+const noAdmin = evaluate({
   userSid: 'S-1-5-21-user',
   integritySid: LOW_INTEGRITY_SID,
   groups: [logon, everyone],
 })
 check(noAdmin.ok, 'full-access token without Admins group passes')
+
+// ── win32 only: the read seam delegates to the pure evaluator ────────────
+if (process.platform === 'win32') {
+  const read = {
+    userSid: 'S-1-5-21-user',
+    integritySid: LOW_INTEGRITY_SID,
+    groups: [logon, everyone, adminsEnabled],
+  }
+  const viaSeam = verifyTokenHardening(read)
+  const pure = evaluate(read)
+  check(
+    viaSeam.ok === pure.ok &&
+      viaSeam.mismatches.join('|') === pure.mismatches.join('|'),
+    'verifyTokenHardening delegates to evaluateTokenHardening',
+  )
+} else {
+  console.log(`SKIP: verifyTokenHardening read-seam delegation is win32-only (${process.platform})`)
+}
 
 // ── run-path policy (sandbox off → inproc even if elevated) ─────────────
 check(resolveRunPath(false, true) === 'inproc', 'sandbox off + elevated → inproc')

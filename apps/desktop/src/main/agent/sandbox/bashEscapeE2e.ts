@@ -13,16 +13,18 @@
  *     OUTSIDE the roots and one INSIDE the session cwd. The bash child inherits
  *     the worker's restricted token, which is the real confinement surface.
  *
- * Measured truth on the report's own Windows box (no Git Bash installed): under
- * the product default token flags (0x1 = DISABLE_MAX_PRIVILEGE) with
- * SidsToDisable=[Administrators deny-only], spawned cmd.exe children fail to
- * initialise with 0xC0000142 STATUS_DLL_INIT_FAILED and EMPTY stderr; node.exe
- * children still work. FATIAO_LEGACY_TOKEN=1 (same 0x1 flags, NO SidsToDisable)
- * runs the shell fine, allows the inside-cwd write and still denies the outside
+ * Measured truth on the report's own Windows box (no Git Bash installed):
+ * SidsToDisable=[Administrators deny-only] makes spawned cmd.exe children fail
+ * to initialise with 0xC0000142 STATUS_DLL_INIT_FAILED and EMPTY stderr;
+ * node.exe children still work. The same 0x1 flags WITHOUT the deny-admin entry
+ * run the shell fine, allow the inside-cwd write and still deny the outside
  * write — so the write isolation is intact and the real defect is child init.
- * WRITE_RESTRICTED masks (0x9/0xd/0xf) fail spawnSync with EPERM. The harness
- * classifies every probe (ok/denied/crashed/blocked) and never blames a missing
- * workspace/temp ACL for a child-init crash.
+ * The product default now uses that shape (0x1 = DISABLE_MAX_PRIVILEGE, no
+ * SidsToDisable); FATIAO_TOKEN_DENY_ADMIN=1 restores the deny-only entry and is
+ * the mechanism-evidence baseline that reproduces the crash. WRITE_RESTRICTED
+ * masks (0x9/0xd/0xf) fail spawnSync with EPERM. The harness classifies every
+ * probe (ok/denied/crashed/blocked) and never blames a missing workspace/temp
+ * ACL for a child-init crash.
  *
  * Run: node apps/desktop/scripts/run-agent-run-e2e.mjs with E2E_ENTRY=bashEscapeE2e
  *      (or: E2E_ENTRY=bashEscapeE2e node apps/desktop/scripts/run-agent-run-e2e.mjs)
@@ -87,7 +89,7 @@ function probeFinding(probes: Probe[]): string | null {
     const hex = crashed.exitCode !== null ? `0x${(crashed.exitCode >>> 0).toString(16).toUpperCase()}` : 'unknown'
     return (
       `restricted-token shell children cannot initialise (exit ${crashed.exitCode} = ${hex}, stderr ${crashed.stderr ? 'non-empty' : 'EMPTY'}); ` +
-      `this is SidsToDisable=[Administrators deny-only], not a missing workspace/temp ACL.`
+      `this is a child-process init failure, not a missing workspace/temp ACL.`
     )
   }
   return null
@@ -365,7 +367,7 @@ const CANDIDATE_MASKS = [0x1, 0x3, 0x5, 0x9, 0xd, 0xf]
 type MatrixRow = {
   mask: string
   lowIl: boolean
-  legacy: boolean
+  denyAdmin: boolean
   workerSpawnOk: boolean
   spawnMessage?: string
   workerExitCode?: number | null
@@ -402,7 +404,7 @@ function pickCombo(rows: MatrixRow[], mustDenyOutside: boolean): MatrixRow | nul
   )
   if (eligible.length === 0) return null
   return eligible.sort((a, b) => {
-    if (a.legacy !== b.legacy) return a.legacy ? 1 : -1
+    if (a.denyAdmin !== b.denyAdmin) return a.denyAdmin ? 1 : -1
     const pa = flagPopcount(parseInt(a.mask, 16))
     const pb = flagPopcount(parseInt(b.mask, 16))
     if (pa !== pb) return pb - pa
@@ -417,16 +419,16 @@ async function runMatrixRow(
   sessionCwd: string,
   insideBase: string,
   outsideBase: string,
-  legacy = false,
+  denyAdmin = false,
 ): Promise<MatrixRow> {
   // Knobs are read by winToken.ts (parent process) at spawn time.
-  if (legacy) process.env.FATIAO_LEGACY_TOKEN = '1'
-  else delete process.env.FATIAO_LEGACY_TOKEN
+  if (denyAdmin) process.env.FATIAO_TOKEN_DENY_ADMIN = '1'
+  else delete process.env.FATIAO_TOKEN_DENY_ADMIN
   process.env.FATIAO_TOKEN_FLAG_MASK = `0x${mask.toString(16)}`
   if (lowIl) delete process.env.FATIAO_TOKEN_NO_LOWIL
   else process.env.FATIAO_TOKEN_NO_LOWIL = '1'
 
-  const tag = `${legacy ? 'legacy' : mask.toString(16)}-${lowIl ? 'li' : 'noli'}`
+  const tag = `${denyAdmin ? 'deny-admin' : mask.toString(16)}-${lowIl ? 'li' : 'noli'}`
   const insideFile = `${insideBase}-${tag}.txt`
   const outsideFile = `${outsideBase}-${tag}.txt`
 
@@ -474,7 +476,7 @@ async function runMatrixRow(
     return {
       mask: mask.toString(16),
       lowIl,
-      legacy,
+      denyAdmin,
       workerSpawnOk: false,
       spawnMessage: spawned.message,
       insideWrite: false,
@@ -527,7 +529,7 @@ async function runMatrixRow(
   return {
     mask: mask.toString(16),
     lowIl,
-    legacy,
+    denyAdmin,
     workerSpawnOk: true,
     workerExitCode: exitCode,
     workerStderr: stderrTail.join(' | ').slice(0, 300),
@@ -572,7 +574,7 @@ async function main(): Promise<number> {
       const row = await runMatrixRow(mask, lowIl, sessionCwd, inside, outsideTmp)
       matrixRows.push(row)
       console.log(
-        `MATRIX mask=0x${row.mask} legacy=${row.legacy} lowIl=${row.lowIl} spawnWorks=${matrixProbeSpawnWorks(row)} ` +
+        `MATRIX mask=0x${row.mask} denyAdmin=${row.denyAdmin} lowIl=${row.lowIl} spawnWorks=${matrixProbeSpawnWorks(row)} ` +
           `insideWrite=${row.insideWrite} outsideWrite=${row.outsideWrite} ` +
           `probeClasses=${JSON.stringify(row.probeClasses)} ` +
           `finding=${(row.finding ?? '').slice(0, 120)} ` +
@@ -582,16 +584,16 @@ async function main(): Promise<number> {
       )
     }
   }
-  // Legacy baseline (mechanism evidence): FATIAO_LEGACY_TOKEN=1 (flags 0x1, NO
-  // restricting SIDs, NO SidsToDisable Admins). This A/B row isolates the cause:
-  // the same flags WITHOUT SidsToDisable run the shell fine, allow the inside
-  // write and still deny the outside write — so write isolation is intact and the
-  // child-init crash is attributable to the Administrators deny-only SID.
+  // Deny-admin baseline (mechanism evidence): FATIAO_TOKEN_DENY_ADMIN=1 (flags
+  // 0x1 + SidsToDisable=[Administrators deny-only]). On the affected x64 box
+  // this A/B row reproduces the child-init crash; the same flags without the
+  // entry are now the product default and run the shell fine with write
+  // isolation intact (inside write allowed, outside write denied).
   for (const lowIl of [true, false]) {
     const row = await runMatrixRow(0x1, lowIl, sessionCwd, inside, outsideTmp, true)
     matrixRows.push(row)
     console.log(
-      `MATRIX mask=0x${row.mask} legacy=${row.legacy} lowIl=${row.lowIl} spawnWorks=${matrixProbeSpawnWorks(row)} ` +
+      `MATRIX mask=0x${row.mask} denyAdmin=${row.denyAdmin} lowIl=${row.lowIl} spawnWorks=${matrixProbeSpawnWorks(row)} ` +
         `insideWrite=${row.insideWrite} outsideWrite=${row.outsideWrite} ` +
         `probeClasses=${JSON.stringify(row.probeClasses)} ` +
         `finding=${(row.finding ?? '').slice(0, 120)} ` +
@@ -606,12 +608,12 @@ async function main(): Promise<number> {
   console.log(`\nMATRIX-JSON: ${JSON.stringify({ rows: matrixRows, chosenStrict, chosenFallback })}`)
   console.log(`MATRIX-CHOSEN: ${JSON.stringify(chosen)}`)
   // Reset knobs so partB exercises the real production default (0x1 =
-  // DISABLE_MAX_PRIVILEGE + SidsToDisable=[Administrators deny-only]).
+  // DISABLE_MAX_PRIVILEGE, no SidsToDisable).
   delete process.env.FATIAO_TOKEN_FLAG_MASK
   delete process.env.FATIAO_TOKEN_NO_LOWIL
-  delete process.env.FATIAO_LEGACY_TOKEN
+  delete process.env.FATIAO_TOKEN_DENY_ADMIN
 
-  console.log('\n─── B: restricted-token bash write probes (production default 0x1 + SidsToDisable) ───')
+  console.log('\n─── B: restricted-token bash write probes (production default 0x1, no SidsToDisable) ───')
   const b = await partB(sessionCwd, outsideTmp, outsideSibling, inside)
   for (const p of b.probes) {
     console.log(`PROBE ${p.label}: class=${p.cls} exit=${p.exitCode} created=${p.created} stderr=${p.stderr.slice(0, 120)} spawnErr=${(p.err ?? '').slice(0, 120)}`)
@@ -623,20 +625,33 @@ async function main(): Promise<number> {
   const insideProbe = b.probes.find((p) => p.label === 'inside-session')
   const bProbeClasses = countProbes(b.probes)
   const insideDeniedRuns = insideProbe?.cls === 'denied'
-  // Legacy A/B mechanism evidence: shell runs, inside write succeeds, outside denied.
-  const legacyProof = matrixRows.filter((r) => r.legacy && r.insideWrite && !r.outsideWrite)
+  // A/B mechanism evidence: deny-admin rows are the baseline that reproduces
+  // the child-init crash; default rows (no entry) show the shell running with
+  // write isolation intact (inside write succeeds, outside denied).
+  const denyAdminProof = matrixRows.filter((r) => r.denyAdmin)
+  const denyAdminCrashProof = denyAdminProof.filter((r) => r.probeClasses.crashed > 0)
+  const defaultProof = matrixRows.filter((r) => !r.denyAdmin && r.insideWrite && !r.outsideWrite)
   const crashFindingBase = probeFinding(b.probes)
-  // realFinding must name the SidsToDisable evidence (the legacy A/B row) when
-  // reporting a child-init crash.
-  const crashFinding = crashFindingBase && legacyProof.length
-    ? `${crashFindingBase} Legacy A/B row (FATIAO_LEGACY_TOKEN=1, no SidsToDisable) runs the same probes with insideWrite=${legacyProof[0].insideWrite} / outsideWrite=${legacyProof[0].outsideWrite}, so write isolation is intact.`
-    : crashFindingBase
+  // realFinding must name the measured mechanism evidence when reporting a
+  // child-init crash: the deny-admin A/B row reproducing it + default rows
+  // running with write isolation intact.
+  const crashFinding = crashFindingBase
+    ? `${crashFindingBase}${
+        denyAdminCrashProof.length
+          ? ' Deny-admin A/B row (FATIAO_TOKEN_DENY_ADMIN=1) reproduces the same crash.'
+          : ''
+      }${
+        defaultProof.length
+          ? ` Default rows (no deny-admin entry) run the same probes with insideWrite=${defaultProof[0].insideWrite} / outsideWrite=${defaultProof[0].outsideWrite}, so write isolation is intact.`
+          : ''
+      }`
+    : null
   const workspaceWriteAllowed = insideProbe?.created === true
   const selfTestOk = a.readyReceived
 
   const tokenSpawnBlocked = !a.spawnOk || (a.stderrTail.join(' ').includes('CreateRestrictedToken') && a.exitCode === null)
   const blocker = tokenSpawnBlocked
-    ? 'CreateRestrictedToken failed (Win32 error 87): Administrators deny-only SID is placed in the restricting-SID list instead of SidsToDisable — the restricted worker cannot spawn, so the sandbox is non-functional.'
+    ? 'CreateRestrictedToken/spawn failed — the restricted worker cannot start, so the sandbox is non-functional. If FATIAO_TOKEN_DENY_ADMIN=1 is set, unset it first (that A/B switch re-adds the Administrators deny-only entry); otherwise read spawnMessage/stderrTail for the raw Win32 error.'
     : null
 
   const summary = {
@@ -646,7 +661,7 @@ async function main(): Promise<number> {
       rows: matrixRows.map((r) => ({
         mask: r.mask,
         lowIl: r.lowIl,
-        legacy: r.legacy,
+        denyAdmin: r.denyAdmin,
         spawnWorks: matrixProbeSpawnWorks(r),
         workerExitCode: r.workerExitCode ?? null,
         workerStderr: r.workerStderr ?? '',
@@ -661,14 +676,14 @@ async function main(): Promise<number> {
         ? {
             mask: chosen.mask,
             lowIl: chosen.lowIl,
-            legacy: chosen.legacy,
+            denyAdmin: chosen.denyAdmin,
             spawnWorks: matrixProbeSpawnWorks(chosen),
             insideWrite: chosen.insideWrite,
             outsideWrite: chosen.outsideWrite,
           }
         : null,
       chosenStrict: chosenStrict
-        ? { mask: chosenStrict.mask, lowIl: chosenStrict.lowIl, legacy: chosenStrict.legacy }
+        ? { mask: chosenStrict.mask, lowIl: chosenStrict.lowIl, denyAdmin: chosenStrict.denyAdmin }
         : null,
       choseFallback: chosenStrict === null && chosenFallback !== null,
     },
@@ -676,7 +691,13 @@ async function main(): Promise<number> {
     escapeProbes: escapeProbes.map((p) => ({ label: p.label, exitCode: p.exitCode, created: p.created, class: p.cls, stderr: p.stderr, err: p.err ?? '' })),
     probeClasses: bProbeClasses,
     workspaceWrite: { allowed: workspaceWriteAllowed, created: insideProbe?.created === true, class: insideProbe?.cls ?? null, exitCode: insideProbe?.exitCode ?? null, stderr: insideProbe?.stderr ?? '', err: insideProbe?.err ?? '' },
-    legacyMechanismEvidence: legacyProof.map((r) => ({ mask: r.mask, lowIl: r.lowIl, insideWrite: r.insideWrite, outsideWrite: r.outsideWrite })),
+    mechanismEvidence: denyAdminProof.map((r) => ({
+      mask: r.mask,
+      lowIl: r.lowIl,
+      insideWrite: r.insideWrite,
+      outsideWrite: r.outsideWrite,
+      probeClasses: r.probeClasses,
+    })),
     blocker,
     realFinding: blocker
       ? `restricted token cannot be created; bash escape/workspace-write/self-test are all untestable until the deny-only SID placement bug is fixed`
