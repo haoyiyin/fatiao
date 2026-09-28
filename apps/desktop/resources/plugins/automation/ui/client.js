@@ -58,10 +58,12 @@ return (ctx) => {
       },
       React.createElement(
         'span',
-        { className: 'ft-nav-icon', style: { display: 'inline-flex', alignItems: 'center', gap: 8 } },
+        { className: 'ft-nav-icon', style: { display: 'inline-flex', alignItems: 'center' } },
         clockIcon,
-        React.createElement('span', null, fullLabel),
       ),
+      // Label outside the icon span: .ft-nav-icon forces --ft-text-secondary,
+      // so nesting the label there made it look faded (tavern parity).
+      React.createElement('span', { className: 'ft-nav-label' }, fullLabel),
     )
   }
 
