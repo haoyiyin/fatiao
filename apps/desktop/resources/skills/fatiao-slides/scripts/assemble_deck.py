@@ -279,7 +279,6 @@ def write_style_slots(audience: str | None, outdir: Path, values: dict[str, str]
 # grotesk-bone</title>` - process text on a user-facing preview. Values are the engine's
 # job; the model only supplies them.
 
-SLOT_ATTR_RE = re.compile(r'<(?P<tag>[a-zA-Z][\w:-]*)\b[^>]*\bdata-slot="(?P<slot>[a-z0-9-]+)"[^>]*>', re.I)
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-z0-9_-]+)\s*\}\}", re.I)
 
 # What may never appear on a preview (SKILL.md §Style discovery): internals and the
@@ -307,18 +306,21 @@ def fill_slots(html: str, values: dict[str, str]) -> str:
     Only text nodes change: sizes, colours and every attribute of the template stay
     byte-identical (issue #7 R06's `validate()` relies on that property). Values may
     contain `\n`, rendered as `<br>` so a two-line title keeps its break.
+
+    The slot scanner is `slotfit.scan_slots` (imported lazily: slotfit imports this
+    module at load time). It knows **every HTML spelling** of the attribute
+    (`data-slot="x"` / `'x'` / `x`, whitespace around `=`) - this helper's own regex used
+    to require the double-quoted form, so a requoted section was returned unfilled
+    (review NEW-1).
     """
+    from slotfit import scan_slots  # noqa: PLC0415 - single matcher, lazily to avoid the import cycle
+
     out = html
-    matches = []
-    for m in SLOT_ATTR_RE.finditer(out):
-        slot = m.group("slot").lower()
-        if slot in values:
-            matches.append((m, _matching_close_start(out, m.group("tag"), m.end())))
-    for m, close in reversed(matches):
-        if close < 0:
+    for found in reversed(scan_slots(html)):
+        if found["id"] not in values:
             continue
-        text = html_mod.escape(values[m.group("slot").lower()], quote=False).replace("\n", "<br>")
-        out = out[: m.end()] + text + out[close:]
+        text = html_mod.escape(values[found["id"]], quote=False).replace("\n", "<br>")
+        out = out[: found["start"]] + text + out[found["end"]:]
     for key, value in values.items():
         if value is None:
             continue

@@ -31,7 +31,10 @@ has a contract, or from the blocks otherwise; a source-less slide must name a sh
 `unknown` sentinel) - a typo fails closed instead of rendering a bare section.
 `render_from_json(emit_json(x))` is byte-identical to `x` when every
 section already carries `data-page` (a deck assembled by `assemble_deck.py`) or the
-document is a single no-`data-page` page; a multi-page source with no `data-page` (the
+document is a single no-`data-page` page; every attribute this module reads (`data-page`,
+`class`, `style`, `data-theme`, geometry marks) is matched in every HTML spelling, so an
+unquoted `data-page = 3` is neither lost by emit nor duplicated by the page stamp. A
+multi-page source with no `data-page` (the
 shipped `templates/full-decks/*` corpus) gets `data-page="N"` stamped on pages 2..N,
 the only delta, because the filmstrip and `review.py` address `section[data-page]`.
 An edited page leaves every other page byte-identical (all verified in tests). Only
@@ -70,9 +73,18 @@ UNKNOWN_FAMILY = "unknown"
 # spellings of `class=…slide…` and `data-slot=…`), so a page written in any of them is
 # emitted, patched and measured by the same contract as the linter (review NEW-1/NEW-2).
 OPEN_TAG_RE = re.compile(r"<section\b[^>]*>", re.I)
-PAGE_RE = re.compile(r'\bdata-page\s*=\s*["\']([^"\']+)["\']', re.I)
-CLASS_RE = re.compile(r'\bclass\s*=\s*["\']([^"\']*)["\']', re.I)
-STYLE_RE = re.compile(r'\bstyle\s*=\s*["\']([^"\']*)["\']', re.I)
+# Every attribute this module reads is matched in **every HTML spelling** (double quote,
+# single quote, unquoted, whitespace around `=`) - the same rule the section/slot
+# scanners follow (review NEW-1). A page written `data-page = 3` or `class='slide'`
+# used to be invisible to half of the engine: emit lost the page number, `_fix_page`
+# stamped a duplicate attribute (round trip no longer byte-identical), and a
+# single-quoted `style` hid the block from `_visible`/geometry. Read the value with
+# `slotfit.attr_value` (double-quoted group first, same order as the html parser).
+ATTR_VALUE = r'(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'>`]+))'
+PAGE_RE = re.compile(r"\bdata-page\s*=\s*" + ATTR_VALUE, re.I)
+CLASS_RE = re.compile(r"\bclass\s*=\s*" + ATTR_VALUE, re.I)
+STYLE_RE = re.compile(r"\bstyle\s*=\s*" + ATTR_VALUE, re.I)
+THEME_RE = re.compile(r"\bdata-theme\s*=\s*" + ATTR_VALUE, re.I)
 TR_RE = re.compile(r"<tr\b[^>]*>(.*?)</tr>", re.S | re.I)
 CELL_RE = re.compile(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", re.S | re.I)
 ELEMENT_RE = re.compile(
@@ -84,8 +96,8 @@ VOID_TAGS = {"img", "br", "hr", "input", "meta", "link", "source", "area", "base
              "col", "embed", "track", "wbr"}
 RAW_TEXT_TAGS = {"script", "style", "textarea", "title"}
 BR_RE = re.compile(r"<br\b[^>]*>", re.I)
-CHART_RE = re.compile(r'\bdata-chart\s*=\s*["\']([^"\']*)["\']', re.I)
-SERIES_RE = re.compile(r'\bdata-series\s*=\s*["\']([^"\']*)["\']', re.I)
+CHART_RE = re.compile(r'\bdata-chart\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+)', re.I)
+SERIES_RE = re.compile(r'\bdata-series\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+)', re.I)
 PERCENT_PROPS = {"left": "x", "top": "y", "width": "w", "height": "h"}
 GEOM_KEYS = ("x", "y", "w", "h")
 ROW_GROUPS = {"tbody", "thead", "tfoot"}
@@ -289,7 +301,7 @@ def _family_of(section_html: str) -> str:
         return found
     classes = CLASS_RE.search(open_tag)
     if classes:
-        for token in classes.group(1).split():
+        for token in slotfit.attr_value(classes).split():
             if token not in ("slide", "is-active", "active", "deck"):
                 return token
     title = _attr(open_tag, "data-title")
@@ -310,7 +322,7 @@ def _declared_geometry(entry: dict, canvas: tuple[float, float]) -> dict:
                 out[key] = value
     style = STYLE_RE.search(entry["attrs"])
     if style:
-        for part in style.group(1).split(";"):
+        for part in slotfit.attr_value(style).split(";"):
             if ":" not in part:
                 continue
             prop, value = part.split(":", 1)
@@ -447,7 +459,7 @@ def _visible(entry: dict, kind: str, content: dict) -> bool:
     if kind == "chart":
         return True
     style = STYLE_RE.search(entry["attrs"])
-    return bool(style and re.search(r"\b(background|border)\b", style.group(1)))
+    return bool(style and re.search(r"\b(background|border)\b", slotfit.attr_value(style)))
 
 # ── emit ──────────────────────────────────────────────────────────────────
 
@@ -463,22 +475,25 @@ def _sections(html: str) -> list[dict]:
             continue
         section = html[m.start():close.end()]
         page = PAGE_RE.search(section)
+        page_value = slotfit.attr_value(page) if page else None
         out.append({
             "start": m.start(),
             "end": close.end(),
             "html": section,
-            "page": int(page.group(1)) if page and page.group(1).strip().isdigit() else None,
+            "page": int(page_value) if page_value and page_value.strip().isdigit() else None,
             "family": _family_of(section),
         })
     return out
 
 def _detect_theme(head: str) -> str | None:
-    found = re.search(r'\bdata-theme\s*=\s*["\']([^"\']+)["\']', head)
+    found = THEME_RE.search(head)
     if found:
-        return found.group(1)
-    link = re.search(r'id="theme-link"[^>]*\bhref\s*=\s*["\']([^"\']+)["\']', head, re.I)
+        return slotfit.attr_value(found)
+    link = re.search(
+        r'''\bid\s*=\s*(?:"theme-link"|'theme-link'|theme-link)(?![\w-])'''
+        r'''[^>]*?\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>"']+))''', head, re.I)
     if link:
-        return Path(link.group(1)).stem
+        return Path(slotfit.attr_value(link)).stem
     for css in sorted(THEMES.glob("*.css")):
         text = css.read_text(encoding="utf-8")
         if text in head or text.strip() in head:
@@ -487,15 +502,21 @@ def _detect_theme(head: str) -> str | None:
 
 def _canvas_of(html: str) -> tuple[int, int] | None:
     """The `.deck` `data-w`/`data-h`, or None; scoped to the deck tag like review.py
-    (the stylesheet/runtime contain `data-w`-shaped text).
+    (the stylesheet/runtime contain `data-w`-shaped text). The class and the numeric
+    attributes are read with the quote-agnostic tokenizer, so `class='deck'` or
+    `data-w=1920` counts like the browser counts it.
     """
-    deck = re.search(r'<div\b[^>]*\bclass="[^"]*\bdeck\b[^"]*"[^>]*>', html, re.I)
-    if not deck:
+    for m in re.finditer(r"<div\b[^>]*>", html, re.I):
+        tag = m.group(0)
+        if "deck" not in (_attr(tag, "class") or "").split():
+            continue
+        found, other = _attr(tag, "data-w"), _attr(tag, "data-h")
+        if found and other:
+            try:
+                return int(float(found)), int(float(other))
+            except ValueError:
+                return None
         return None
-    found = re.search(r'\bdata-w\s*=\s*["\']([0-9]+(?:\.[0-9]+)?)["\']', deck.group(0), re.I)
-    other = re.search(r'\bdata-h\s*=\s*["\']([0-9]+(?:\.[0-9]+)?)["\']', deck.group(0), re.I)
-    if found and other:
-        return int(float(found.group(1))), int(float(other.group(1)))
     return None
 
 def _measured_pages(measured, deck: Path | None) -> tuple[dict, tuple[int, int]]:
@@ -553,7 +574,7 @@ def _fill_of(attrs: str) -> dict:
     style = STYLE_RE.search(attrs)
     if not style:
         return {"kind": "none"}
-    decls = _decls(style.group(1))
+    decls = _decls(slotfit.attr_value(style))
     value = decls.get("background") or decls.get("background-color") or ""
     if not value or value.strip().lower() in ("none", "transparent"):
         return {"kind": "none"}
@@ -567,7 +588,7 @@ def _line_of(attrs: str) -> dict:
     style = STYLE_RE.search(attrs)
     if not style:
         return {"none": True}
-    decls = _decls(style.group(1))
+    decls = _decls(slotfit.attr_value(style))
     value = decls.get("border") or decls.get("border-color") or ""
     if not value or value.strip().lower() in ("none", "0", "transparent"):
         return {"none": True}
@@ -582,7 +603,7 @@ def _rect_kind(attrs: str) -> str:
     style = STYLE_RE.search(attrs)
     if not style:
         return "rect"
-    radius = _decls(style.group(1)).get("border-radius", "")
+    radius = _decls(slotfit.attr_value(style)).get("border-radius", "")
     if not radius:
         return "rect"
     if radius.strip().startswith("50%"):
@@ -704,7 +725,7 @@ def _style_with(open_tag: str, props: dict[str, str], drop: tuple[str, ...] = ()
     existing = STYLE_RE.search(open_tag)
     if not props and not drop:
         return open_tag
-    decls = _decls(existing.group(1)) if existing else {}
+    decls = _decls(slotfit.attr_value(existing)) if existing else {}
     for key in drop:
         decls.pop(key, None)
     decls.update(props)
@@ -875,11 +896,11 @@ directly) is only stamped once it is not page 1, so an untouched single page
 round trips.
     """
     current = PAGE_RE.search(section)
-    if current and current.group(1) == str(page):
+    if current and slotfit.attr_value(current) == str(page):
         return section
     if current is None and page == 1:
         return section
-    out = re.sub(r'\s*data-page="[^"]*"', "", section, count=1)
+    out = re.sub(r"\s*data-page\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", "", section, count=1)
     out = out.replace("<section", f'<section data-page="{page}"', 1)
     if page != 1:
         out = out.replace(" is-active", "", 1)

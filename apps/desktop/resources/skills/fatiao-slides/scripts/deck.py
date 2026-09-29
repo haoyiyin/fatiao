@@ -143,6 +143,28 @@ def _style_url_refs(text: str) -> list[tuple[str, int]]:
         out.append((value, start))
     return out
 
+def _mask_non_markup(html: str) -> str:
+    """A same-length copy with HTML comments, `<script>` bodies and CSS comments as spaces.
+
+    lint-deck.py strips those regions before every markup scan and the render gate
+    parses the document with an HTML parser that ignores them, but `check` read the raw
+    source - so a commented-out reference (or one inside the inlined `runtime.js`
+    string) failed delivery for markup the browser never renders. The R16 widening made
+    that visible for `data-logo` / CSS `url()` / SVG `<image>` too, hence the mask here.
+
+    Length is preserved (newlines included) so an offset into the masked copy is an
+    offset into the original document and line numbers stay true. `<style>` *bodies*
+    are kept - they carry the real `url(...)` references the gate exists for; only
+    `/* ... */` inside them is blanked.
+    """
+
+    def blank(match: re.Match) -> str:
+        return re.sub(r"[^\n]", " ", match.group(0))
+
+    masked = re.sub(r"<!--[\s\S]*?-->", blank, html)
+    masked = re.sub(r"<script\b[\s\S]*?</script\s*>", blank, masked, flags=re.I)
+    return re.sub(r"/\*[\s\S]*?\*/", blank, masked)
+
 def _scan_image_refs(html: str):
     """(what, offset, raw target) for every image file reference in the document.
 
@@ -153,6 +175,9 @@ def _scan_image_refs(html: str):
     `style=` attribute (issue #7 D-1). Quoted, single-quoted and unquoted attributes
     are all read. Every yielded reference is one `_inline_extra_images` rewrites (when
     its file type is inlinable), so no gate message prescribes a no-op.
+
+    Callers pass `_mask_non_markup(html)` first: a reference inside a comment or a
+    script string is prose, not an image the browser will request.
     """
     for tag in IMG_RE.finditer(html):
         full = tag.group(0)
@@ -420,10 +445,13 @@ def _run_check(rest: list[str]) -> int:
 def _check_document(path: Path, html: str) -> list[str]:
     """The R16 problems of one deck: un-inlined refs, missing alt, over-budget images."""
     problems: list[str] = []
+    # Comments and script strings are not markup: lint and the render gate skip them,
+    # and the image gate must too (a commented-out reference is not shipped).
+    scan = _mask_non_markup(html)
     # Alt applies to every <img> that carries a real reference - including a
     # `srcset`-only one, which used to be invisible because the check keyed off `src`
     # alone (issue #7 D-1).
-    for tag in IMG_RE.finditer(html):
+    for tag in IMG_RE.finditer(scan):
         full = tag.group(0)
         targets: list[str] = []
         match = SRC_RE.search(full)
@@ -433,15 +461,15 @@ def _check_document(path: Path, html: str) -> list[str]:
         if match:
             targets.extend(token for token, _ in _srcset_candidates(_matched_group(match)[0], 0))
         if any(not _is_placeholder_ref(target) for target in targets) and not ALT_RE.search(full):
-            line = html.count("\n", 0, tag.start()) + 1
+            line = scan.count("\n", 0, tag.start()) + 1
             problems.append(f"{path}:{line}: <img> has no alt attribute")
 
     total = 0
     local: list[tuple[str, int, str, int]] = []  # (what, line, target, size)
-    for what, offset, target in _scan_image_refs(html):
+    for what, offset, target in _scan_image_refs(scan):
         if _is_placeholder_ref(target):
             continue  # `src="…"` / `{{key}}` is not a reference the author promised to ship
-        line = html.count("\n", 0, offset) + 1
+        line = scan.count("\n", 0, offset) + 1
         if target.strip().lower().startswith("data:"):
             size = _data_url_bytes(target)
             total += size
@@ -505,7 +533,8 @@ def check_images(paths: list[str]) -> list[str]:
     diagnose on the target machine. R16 also requires every `<img>` (a `srcset`-only
     one included) to carry an `alt`, each image - an `<img>`, a `srcset` candidate, an
     SVG `<image>`, the `data-logo` or a CSS `url(...)` - to stay inside the 4MB budget
-    and the document inside 24MB.
+    and the document inside 24MB. Comments, `<script>` bodies and CSS comments are
+    ignored, the way lint-deck.py and the render gate ignore them.
     """
     problems: list[str] = []
     for raw in paths:
@@ -547,7 +576,9 @@ def _inline_extra_images(
     used = 0
     inlined: list[str] = []
     skipped: list[dict[str, str]] = []
-    refs = [ref for ref in _scan_image_refs(html) if ref[0] != "img src"]
+    # The same masked scan `check` uses: a reference inside a comment / script string
+    # is not rewritten (offsets stay valid - the mask is the same length).
+    refs = [ref for ref in _scan_image_refs(_mask_non_markup(html)) if ref[0] != "img src"]
     for _what, offset, target in sorted(refs, key=lambda ref: ref[1], reverse=True):
         if _is_placeholder_ref(target) or not _is_local_file_ref(target):
             continue

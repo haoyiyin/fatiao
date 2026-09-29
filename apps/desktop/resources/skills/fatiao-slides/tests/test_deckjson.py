@@ -719,6 +719,77 @@ check("editing the single-quoted page 2 lands there and nowhere else",
       and all(word in three_sections[n]["html"] for n, word in ((0, "ONE"), (2, "THREE"), (3, "FOUR"))),
       str([s["html"][:40] for s in three_sections]))
 
+# ── data-page reads every spelling: no lost page, no duplicate stamp ──────
+# `PAGE_RE` required the quoted form, so an unquoted `data-page = 2` read as None: emit
+# fell back to the document index (a reordered page got the wrong number) and `_fix_page`
+# stamped a second `data-page="2"` in front of the original - the round trip stopped
+# being byte-identical while `review.py` (which parses unquoted values like a browser)
+# addressed the real number.
+UNQUOTED_PAGES = (
+    '<!doctype html><html><head></head><body><div class="deck">'
+    '<section class=slide data-page=2 ><div>TWO</div></section>'
+    '<section class=slide data-page="1"><div>ONE</div></section>'
+    "<section class='slide' data-page = 3 ><div>THREE</div></section>"
+    '</div></body></html>'
+)
+unquoted_doc = deckjson.emit_json(UNQUOTED_PAGES)
+check("unquoted/spaced data-page values are read like the browser reads them",
+      [s["page"] for s in unquoted_doc["slides"]] == [2, 1, 3],
+      str([s["page"] for s in unquoted_doc["slides"]]))
+check("...and the deck round trips byte-identically (no duplicate page stamp)",
+      deckjson.render_from_json(unquoted_doc) == UNQUOTED_PAGES,
+      str([s["html"][:70] for s in deckjson._sections(deckjson.render_from_json(unquoted_doc))]))
+unquoted_edit = copy.deepcopy(unquoted_doc)
+unquoted_edit["slides"][2]["page"] = 7
+rewritten = deckjson._sections(deckjson.render_from_json(unquoted_edit))[2]["html"]
+check("rewriting a page number replaces the attribute in place (no duplicate)",
+      rewritten.count("data-page") == 1 and 'data-page="7"' in rewritten, rewritten[:90])
+
+# ── every attribute on the real templates, every spelling (review NEW-1 guard) ──
+# `PAGE_RE`/`CLASS_RE`/`STYLE_RE`/`CHART_RE`/`_detect_theme`/`_canvas_of` were all
+# double-quote-only copies of the same blind spot (a requoted template lost its theme,
+# and `style=padding:0` hid a block from `_visible`). This guard requotes **every**
+# attribute of every shipped single-page template - single, spaced, unquoted where HTML
+# allows it - and demands the same block document and a byte-identical round trip.
+def requote_all(markup: str, spelling: str) -> str:
+    pattern = re.compile(r'(?P<name>[a-zA-Z_:][-\w:.]*)\s*=\s*"(?P<value>[^"]*)"')
+    def sub(m: re.Match) -> str:
+        value = m.group("value")
+        if spelling == "single":
+            return m.group(0) if "'" in value else f"{m.group('name')}='{value}'"
+        if spelling == "spaced":
+            return f'{m.group("name")} = "{value}"'
+        if re.search(r'''(?:\s|"|'|`|=|<|>)''', value):
+            return m.group(0)  # not a legal HTML5 unquoted value
+        return f"{m.group('name')}={value}"
+    return pattern.sub(sub, markup)
+
+def template_signature(doc: dict):
+    return (doc["theme"], (doc["width"], doc["height"]),
+            [(s["page"], s["family"], s["blocks"]) for s in doc["slides"]])
+
+spelling_bad: list[str] = []
+for template_path in sorted(PAGE_DIR.glob("*.html")):
+    base_html = template_path.read_text(encoding="utf-8")
+    try:
+        base_doc = deckjson.emit_json(base_html)
+    except SystemExit:  # no slide to emit: not this guard's subject
+        continue
+    for spelling in ("single", "spaced", "unquoted"):
+        page = requote_all(base_html, spelling)
+        try:
+            doc = deckjson.emit_json(page)
+            back = deckjson.render_from_json(doc)
+        except SystemExit as exc:
+            spelling_bad.append(f"{template_path.name} {spelling}: {exc}")
+        else:
+            if template_signature(doc) != template_signature(base_doc):
+                spelling_bad.append(f"{template_path.name} {spelling}: block document changed")
+            elif back != page:
+                spelling_bad.append(f"{template_path.name} {spelling}: round trip not byte-identical")
+check("every attribute of every single-page template reads in every spelling",
+      not spelling_bad, "; ".join(spelling_bad[:3]))
+
 # ── a single-quoted slot page is still a slot page (review NEW-1) ─────────
 # The slot scan was double-quote-only, so `data-slot='title'` made `_render_slide` fall
 # to the positional generic patch: editing one block replaced the wrapper and deleted all

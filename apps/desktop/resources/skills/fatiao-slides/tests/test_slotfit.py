@@ -20,6 +20,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import slotfit  # noqa: E402
+import assemble_deck  # noqa: E402  (the `--style-slots` fill path)
 
 failures = 0
 
@@ -289,6 +290,49 @@ for spelling in ("single", "unquoted", "spaced"):
     check(f"{spelling}-spelled class=…slide… counts as a slide",
           len(slotfit._slide_sections(f'<div class="deck">\n{page}\n</div>')) == 1,
           str(slotfit._slide_sections(f'<div class="deck">\n{page}\n</div>'))[:120])
+
+# ── every attribute of a real template, every spelling (review NEW-1 guard) ──
+# The guards above requote the attributes a test remembered (class/data-family/
+# data-slot). This one rewrites **every** double-quoted attribute on the shipped
+# template - style, data-title, href, id, everything - so a matcher that only knows
+# `attr="..."` cannot slip back in unnoticed. The whole engine must read the same page:
+# the slot scan, the capacity findings, the `fill()` splice and `assemble_deck.fill_slots`
+# (the `--style-slots` path, whose own double-quote-only regex used to return the
+# section unfilled).
+def requote_all(markup: str, spelling: str) -> str:
+    """Rewrite every double-quoted attribute of `markup` in another HTML spelling."""
+    pattern = re.compile(r'(?P<name>[a-zA-Z_:][-\w:.]*)\s*=\s*"(?P<value>[^"]*)"')
+    def sub(m: re.Match) -> str:
+        value = m.group("value")
+        if spelling == "single":
+            return m.group(0) if "'" in value else f"{m.group('name')}='{value}'"
+        if spelling == "spaced":
+            return f'{m.group("name")} = "{value}"'
+        if re.search(r'''(?:\s|"|'|`|=|<|>)''', value):
+            return m.group(0)  # not a legal HTML5 unquoted value
+        return f"{m.group('name')}={value}"
+    return pattern.sub(sub, markup)
+
+hero_template = (ROOT / "templates/single-page/hero-number.html").read_text(encoding="utf-8")
+hero_over = hero_template.replace(">42%<", ">" + "9" * 200 + "<", 1)
+hero_ids = [f["id"] for f in slotfit.scan_slots(hero_over)]
+hero_rules = [p.rule for d in slotfit.deck_problems(hero_over) for p in d["problems"]]
+for spelling in ("single", "spaced", "unquoted"):
+    page = requote_all(hero_over, spelling)
+    check(f"every-attribute {spelling} requote: the slot scan sees the same slots",
+          [f["id"] for f in slotfit.scan_slots(page)] == hero_ids,
+          str([f["id"] for f in slotfit.scan_slots(page)]))
+    check(f"every-attribute {spelling} requote: the same capacity findings fire",
+          [p.rule for d in slotfit.deck_problems(page) for p in d["problems"]] == hero_rules)
+    check(f"every-attribute {spelling} requote: capacity_report measures the copy",
+          slotfit.capacity_report(page)["metric"]["chars"] == 200)
+    refill = slotfit.fill("hero-number", {"metric": "87%", "headline": "续费率"})
+    check(f"every-attribute {spelling} requote: fill() still splices its own template",
+          refill.html.count('data-slot') == 4 and "87%" in refill.html)
+    spliced = assemble_deck.fill_slots(page, {"metric": "7x"})
+    check(f"every-attribute {spelling} requote: assemble_deck.fill_slots splices the slot",
+          "7x" in spliced and ">42%<" not in spliced,
+          spliced[spliced.find("data-slot"):][:70])
 
 # ── R06 acceptance: lint-deck.py reports the overrun as H8/major ──────────
 # The engine seam alone is not enough: an over-capacity page used to ship behind

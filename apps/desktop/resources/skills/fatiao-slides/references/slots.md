@@ -179,5 +179,5 @@ The slot scanner (`slotfit.scan_slots`) and the section scanner
 `data-slot = "metric"` and `data-slot=metric` all count, and so do the same spellings of
 `class=…slide…` — and `deckjson.py` imports them. A page written in any other HTML-legal
 spelling cannot slip past the capacity gate or fall to the block model's positional patch.
-(`assemble_deck.py`'s historical `fill_slots` regex still knows only the double-quoted
-spelling; every shipped template uses it.)
+`assemble_deck.fill_slots` (the `--style-slots` fill path) splices through
+`slotfit.scan_slots` too, so it reads the same spellings.

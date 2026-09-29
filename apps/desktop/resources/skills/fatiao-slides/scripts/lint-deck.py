@@ -27,8 +27,10 @@ What is checked (exactly; nothing else):
       offset properties (`top`/`left`/`right`/`bottom`) separate groups — a per-bar padding,
       `order`, `display`, `overflow`, `flex-*`, `aspect-ratio`, colour or border is not a shape
       difference — a caption/axis/legend sibling does not hide the bars, and a slide that ships
-      the values in a real `<table>` (one with cell text) is exempt. Charts are inline SVG from
-      references/graphics.md, with real values
+      the values in a real `<table>` (one with cell text) is exempt — comments,
+      `<script>`/`<style>` bodies and inert `<template>` content are stripped before the table is
+      even looked for, so a commented-out or embedded table never counts. Charts are inline SVG
+      from references/graphics.md, with real values
   H8  slot-contract capacity: a page that uses a `templates/slots/<family>.json` contract
       (`data-slot` elements, e.g. anything `slotfit.fill()` produced) whose copy breaks the
       contract — missing required slot, `max_chars` / `max_lines` overrun, kind mismatch or the
@@ -39,10 +41,11 @@ H3/H4 also cover the CSS rules a slide element actually matches — element-only
 single-class (`.big{…}`), compound (`.a.b{…}`), id (`#big{…}`), attribute (`[data-big]{…}`),
 plain-pseudo (`.big:hover{…}`) and functional pseudo-classes with simple arguments (`:is(.big)`,
 `:not(.nope).big`, `:nth-child(2)`) selectors — so a violation cannot hide from the inline-only
-scan (issue #7 F08, re-audited in R10); the class attribute — and the `<section class="slide">`
-scan itself — is matched case-insensitively, with either quote style (plus the unquoted
-`class=slide` spelling) and with HTML entities decoded (`class="&#115;lide"` IS `class="slide"`
-to Chromium), as HTML requires, and the tag scan is quote-aware (a `>` inside a quoted
+scan (issue #7 F08, re-audited in R10); every attribute the matcher reads — the class attribute,
+the `<section class="slide">` scan itself, `id` and attribute-selector values — is matched
+case-insensitively, with either quote style (plus the unquoted `class=slide` spelling) and with
+HTML entities decoded (`class="&#115;lide"`, `id="b&#105;g"` and `data-x="&#121;es"` are
+`slide`, `big` and `yes` to Chromium), as HTML requires, and the tag scan is quote-aware (a `>` inside a quoted
 attribute value does not truncate the tag) with `style=…` read in the unquoted spelling too
 (issue #7 R10 verifier); `var(--…)` is resolved against the document's own
 custom properties, fallback literal included (`var(--fs, 96px)` is 96px even when `--fs` is never
@@ -514,12 +517,18 @@ def _specificity(compound: dict[str, object]) -> tuple[int, int, int]:
     return (a, b, c)
 
 def _parse_element_attrs(raw: str) -> dict[str, str]:
-    """Attribute name (lower) -> value (`""` for a bare attribute) from a start tag's attribute text."""
+    """Attribute name (lower) -> value (`""` for a bare attribute) from a start tag's attribute text.
+
+    Values are HTML-entity decoded, like the class reader and Chromium itself: `id="b&#105;g"` IS
+    `id="big"`, so an `#big{…}`/`[data-x="yes"]{…}` rule still matches the element (a raw value
+    let an encoded `id`/attribute value skip every selector-driven H3/H4 rule; issue #7 R10 third
+    re-audit).
+    """
     out: dict[str, str] = {}
     for m in ELEMENT_ATTR_RE.finditer(raw):
         value = m.group(2) if m.group(2) is not None else (
             m.group(3) if m.group(3) is not None else (m.group(4) or ""))
-        out[m.group(1).lower()] = value
+        out[m.group(1).lower()] = unescape(value)
     return out
 
 def _remote_image_tags(html: str) -> list[tuple[int, int]]:
@@ -1080,8 +1089,10 @@ def _declaration_regions(html: str) -> str:
 
 # One `font:` size token: a literal length, or `var(--name[, fallback])`. A variable resolves at
 # computed-value time, so `font:700 var(--fz, 48px)/1.0 Lobster` is a 48px/1.0 Lobster; the
-# literal-only parse let both H3a and H6 walk through (issue #7 R10 third re-audit).
-FONT_SIZE_TOKEN = (r"(?:var\(\s*--[A-Za-z][\w-]*\s*(?:,[^()]*)?\)"
+# literal-only parse let both H3a and H6 walk through (issue #7 R10 third re-audit). The fallback
+# may itself be one `var()` (`var(--fz, var(--x, 48px))`, which Chromium resolves the same way);
+# deeper nesting is the documented ceiling and is not guessed.
+FONT_SIZE_TOKEN = (r"(?:var\(\s*--[A-Za-z][\w-]*\s*(?:,(?:[^()]|var\([^()]*\))*)?\)"
                    r"|[0-9.]+(?:px|pt|em|rem|%))")
 
 def _parse_font_shorthand(value: str, custom: dict[str, str] | None = None
@@ -1092,7 +1103,8 @@ def _parse_font_shorthand(value: str, custom: dict[str, str] | None = None
     line-height violation and a non-shipped family straight through the lint (issue #7 R10 review),
     and `font:700 3rem/1.0 Inter` hid a 48px size behind a unit that was never converted (verifier).
     The size may also be a `var(--…)`: its fallback (or the document's own declaration) is resolved,
-    so `font:700 var(--fz, 48px)/1.0 Lobster` is the same 48px/1.0 Lobster (third re-audit).
+    so `font:700 var(--fz, 48px)/1.0 Lobster` is the same 48px/1.0 Lobster (third re-audit), and a
+    fallback that is itself one `var()` (`var(--fz, var(--x, 48px))`) resolves one level deep.
     """
     m = re.search(r"(?<![\w.])(?P<size>" + FONT_SIZE_TOKEN + r")"
                   r"(?:\s*/\s*(?P<lh>[0-9.]+)\s*(?P<lhu>px|pt|em|rem|%)?)?\s+(?P<family>.+)$",
@@ -1291,12 +1303,14 @@ def _has_text(node: dict[str, object]) -> bool:
 def _has_content(node: dict[str, object]) -> bool:
     """True when the element carries text OR child elements (a card has content, a bar does not).
 
-    The documented card exemption is "a block that carries text or elements is a card, not a bar"
-    (references/constraints.md): a 3-card row whose cards hold only markup (`<svg>` + `<span>`,
-    `<img>` + an overlay div) carries no text yet is still a card row, and the text-only test
-    flagged it (issue #7 R10 third re-audit). Content-free single-child wrappers are folded before
-    this test, so a wrapped bar still reads as a bar. Ceiling: a bar that itself carries child
-    elements reads as a card — the same trade-off the card false positive forced.
+    The documented card exemption is "a block that carries text or two or more child elements is a
+    card, not a bar" (references/constraints.md): a 3-card row whose cards hold only markup
+    (`<svg>` + `<span>`, `<img>` + an overlay div) carries no text yet is still a card row, and the
+    text-only test flagged it (issue #7 R10 third re-audit). Content-free single-child wrappers are
+    folded before this test, so a wrapped bar still reads as a bar (and it is why the doc calls a
+    block with **text or two or more children** a card). Ceiling: a card whose only child is one
+    content-free `<div>`/`<span>` wrapper chain ending in an empty element reads as that bar — the
+    same trade-off the wrapped-bar shape forced.
     """
     return _has_text(node) or bool(node["children"])
 
@@ -1306,8 +1320,17 @@ def _has_content(node: dict[str, object]) -> bool:
 TABLE_RE = re.compile(r"<table\b" + ATTRS_SPAN + r"*?>([\s\S]*?)</table\s*>", re.I)
 
 def _ships_table_values(slide_html: str) -> bool:
-    """True when the slide carries a <table> whose cells hold text (the values are in the export)."""
-    body = re.sub(r"<script[\s\S]*?</script>|<style[\s\S]*?</style>", " ", slide_html, flags=re.I)
+    """True when the slide carries a <table> whose cells hold text (the values are in the export).
+
+    Comments, `<script>`/`<style>` bodies and inert `<template>` content are blanked before the
+    search, so a commented-out, script-embedded or template-hidden table counts no matter how many
+    cells it names: only a table Chromium actually renders ships values. (The caller passing
+    pre-stripped markup is not required.)
+    """
+    body = re.sub(
+        r"<script[\s\S]*?</script>|<style[\s\S]*?</style>|<!--[\s\S]*?-->"
+        r"|<template\b[\s\S]*?</template\s*>",
+        " ", slide_html, flags=re.I)
     for m in TABLE_RE.finditer(body):
         if re.sub(r"<" + ATTRS_SPAN + r"*>", " ", m.group(1)).strip():
             return True

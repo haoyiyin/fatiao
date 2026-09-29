@@ -92,15 +92,16 @@ the render nor silently change it (F06). A page whose fonts did not settle repor
 
 Page selection is fail-closed. The probe (and `assets/runtime.js`'s slide list) address
 pages with `section.slide[data-page=N]`, and the page inventory / the rendered-page list
-count exactly that slide-only set: a stray `<section data-page="2">` without the `slide`
-class neither counts as a page nor shadows the real slide 2 in document order. So a live
-`<section class="slide">` without its own unique numeric `data-page` (or two sections
-sharing one) can never be screenshotted, measured or reviewed. `render` refuses that deck
-**before** launching the browser and names the offending section; `finalize` repeats the
-check so a `render.json` written before this rule existed cannot ride an OK out. A deck
-with **no** addressable `<section class="slide" data-page=N>` page at all (e.g. pages
-built from `<div class="slide">`) is refused by both commands too - an empty coverage
-list must never satisfy the page check.
+count exactly that slide-only set. A live `<section class="slide">` without its own unique
+numeric `data-page` (or two sections sharing one) can never be screenshotted, measured or
+reviewed, so `render` refuses that deck **before** launching the browser and names the
+offending section; `finalize` repeats the check so a `render.json` written before this
+rule existed cannot ride an OK out. A `<section data-page=N>` that is **not** a live slide
+is refused and named the same way: the renderer would never measure it, but it still
+paints, so it could land in another page's screenshot while page N itself was never
+covered. A deck with **no** addressable `<section class="slide" data-page=N>` page at all
+(e.g. pages built from `<div class="slide">`) is refused by both commands too - an empty
+coverage list must never satisfy the page check.
 
 A deck with no `.deck` canvas fails the render with the H5 message instead of measuring
 against the whole document (the same defect that once squashed a 7-page deck's geometry

@@ -34,7 +34,9 @@ hashes of every inline data: image):
 
 Fail-closed at both ends: every live `section.slide` must be addressable by its own
 unique numeric `data-page` (otherwise it would never be rendered/measured/reviewed, so
-`render` and `finalize` both refuse the deck), every local reference the static scan
+`render` and `finalize` both refuse the deck), a `<section data-page=N>` that is not a
+live `section.slide` is refused and named as well (the probe would never measure it, but
+it still paints into another page's screenshot), every local reference the static scan
 knows must be inlined (the imported artifact is one HTML file, and an un-inlined `<img>`,
 SVG `<image>`/`<feImage>`, `<video poster>`, legacy `background=`, `data-logo`, local
 `<link rel=stylesheet>`/`<script src>`, a `url()` in a style attribute, a style block or
@@ -270,9 +272,9 @@ def deck_pages(html: str) -> list[int]:
     The slide class is the runtime contract, not cosmetic: the probe addresses pages with
     `section.slide[data-page=N]` (the same selector the inventory reasons over), so a
     stray `<section data-page="2">` without the class must neither count as page 2 nor
-    shadow the real slide 2 in document order (verifier finding: the stray section was
-    measured and screenshotted while the real slide was never covered, and `finalize`
-    still printed OK).
+    shadow the real slide 2 in document order - `page_inventory_problem()` refuses such a
+    deck outright (verifier finding: the stray section was measured and screenshotted
+    while the real slide was never covered, and `finalize` still printed OK).
 
     Comments, `<script>`/`<style>` bodies and quote style do not matter: a commented-out
     `<section data-page="9">` must not send the renderer hunting for page 9, and
@@ -298,19 +300,33 @@ def section_page_numbers(html: str) -> list[int | None]:
     return [_data_page(attrs) for attrs in _scan(html).sections if "slide" in _class_words(attrs)]
 
 def page_inventory_problem(html: str) -> str | None:
-    """Explain why the live slides cannot all be rendered, or None when they can.
+    """Explain why the deck's pages cannot all be rendered, or None when they can.
 
-    `deck_pages()` reads the parsed sections, while the probe and
-    `assets/runtime.js` address pages with `section.slide[data-page=N]`. A section without
-    its own unique numeric `data-page` would never be screenshotted, measured or reviewed,
-    so it must not slip past `finalize` (verifier finding: 3 sections, 2 named -> 2 pages
-    rendered and `finalize` still printed OK while the third stayed invisible; the same
-    for a duplicated `data-page`, where only the first section is ever selected).
+    Two fail-closed rules, both checkable from the parsed sections alone:
+
+    * every live `<section class="slide">` needs its own unique numeric `data-page`;
+      otherwise it would never be screenshotted, measured or reviewed (verifier finding:
+      3 sections, 2 named -> 2 pages rendered and `finalize` still printed OK while the
+      third stayed invisible; the same for a duplicated `data-page`, where only the first
+      section is ever selected).
+    * a `<section data-page=N>` that is NOT a live slide is refused outright and named.
+      The probe and `assets/runtime.js` address pages with
+      `section.slide[data-page=N]`, so such a section is never measured - yet it still
+      paints, so left in the deck it lands in another page's screenshot (verifier
+      finding: a stray `<section data-page="2">` was measured/screenshotted as page 2
+      while the real slide 2 was never covered and `finalize` still printed OK).
     """
-    values = section_page_numbers(html)
-    if not values:
-        return None
+    scan = _scan(html)
     problems: list[str] = []
+    for idx, attrs in enumerate(scan.sections, 1):
+        if "slide" in _class_words(attrs):
+            continue
+        if any(key == "data-page" for key, _value in attrs):
+            value = _data_page(attrs)
+            label = f'<section data-page="{value}">' if value is not None else "<section data-page>"
+            problems.append(f"{label} (section #{idx}) is not a live slide - give it "
+                            f'class="slide" or drop data-page')
+    values = section_page_numbers(html)
     for idx, value in enumerate(values, 1):
         if value is None:
             problems.append(f"section #{idx} has no numeric data-page")
@@ -320,11 +336,10 @@ def page_inventory_problem(html: str) -> str | None:
         problems.append("data-page used twice: " + ", ".join(str(v) for v in dupes))
     if not problems:
         return None
-    return (f"{len(values)} live <section class=\"slide\"> page(s) cannot all be rendered "
-            f"({'; '.join(problems)}) - the renderer selects pages with "
-            f"section.slide[data-page=N], "
-            f"so a page without its own unique number would never get a screenshot, "
-            f"measurements or a review")
+    return (f"the deck cannot be rendered fail-closed ({len(values)} live "
+            f"<section class=\"slide\"> page(s); {'; '.join(problems)}) - the renderer "
+            f"selects pages with section.slide[data-page=N], so a section that is not an "
+            f"addressable live slide would never get a screenshot, measurements or a review")
 
 
 def canvas_size(html: str) -> tuple[int, int]:
@@ -1112,8 +1127,10 @@ def cmd_render(args: argparse.Namespace) -> int:
     problem = page_inventory_problem(html)
     if problem:
         print(f"FAIL {problem}", file=sys.stderr)
-        print('  fix: give every <section class="slide"> its own data-page="N" (1..N), '
-              "then re-run render", file=sys.stderr)
+        print('  fix: every page is <section class="slide" data-page="N"> (1..N); a '
+              "<section data-page> without the slide class must be given the class or have "
+              "its data-page removed (references/review.md §3), then re-run render",
+              file=sys.stderr)
         return 1
     asset = local_asset_problem(html)
     if asset:

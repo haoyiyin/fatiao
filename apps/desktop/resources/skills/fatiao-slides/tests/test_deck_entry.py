@@ -401,6 +401,52 @@ check("check leaves in-page url(#fragment) paint refs alone",
           "shape-fragment.html", '<div class="deck"><section class="slide" data-page="1" '
           'style="fill:url(#grad)">x</section></div>')), cwd=d1).returncode == 0)
 
+# ── D-1 follow-up: comments / script strings are prose, not shipped refs ──
+# lint-deck.py and the render gate ignore comments and `<script>` bodies; the R16
+# widening had started gating references inside them, so a commented-out image
+# blocked delivery for markup the browser never renders.
+prose = tmp / "prose"
+prose.mkdir()
+(prose / "real.png").write_bytes(png)
+PROSE_CASES = {
+    "a commented-out <img>": '<!-- <img src="old.png" alt="x"> -->',
+    "a commented-out data-logo": '<!-- <body data-logo="old.png"> -->',
+    "a commented-out CSS url() style block": '<!-- <style>.old{background:url(old.png)}</style> -->',
+    "a commented-out SVG <image>": '<!-- <svg><image href="old.png"/></svg> -->',
+    "a CSS comment inside a real style block": '<style>/* background:url(old.png) */ .x{color:red}</style>',
+    "a style= string inside an inlined script": '<script>const t = \'style="background:url(old.png)"\';</script>',
+}
+for index, (label, fragment) in enumerate(PROSE_CASES.items()):
+    page = prose / f"prose-{index}.html"
+    page.write_text(
+        '<!doctype html><html><head><style>body{margin:0}</style></head><body><div class="deck">'
+        '<section class="slide" data-page="1">' + fragment + "<h1>ok</h1></section></div></body></html>",
+        encoding="utf-8",
+    )
+    held = run("check", str(page), cwd=prose)
+    check(f"check ignores {label} (the browser never requests it)",
+          held.returncode == 0, held.stderr[-200:])
+
+mixed = prose / "mixed.html"
+mixed.write_text(
+    '<!doctype html><html><head><style>body{margin:0}</style></head><body><div class="deck">'
+    '<section class="slide" data-page="1"><style>.real{background:url(real.png)}</style>'
+    '<!-- <style>.old{background:url(old.png)}</style> --><h1>ok</h1></section></div></body></html>',
+    encoding="utf-8",
+)
+mixed_check = run("check", str(mixed), cwd=prose)
+check("check still gates the real reference, and only it",
+      mixed_check.returncode == 1 and mixed_check.stderr.count("is not inlined") == 1
+      and "real.png" in mixed_check.stderr and "old.png" not in mixed_check.stderr,
+      mixed_check.stderr[-200:])
+mixed_inline = run("inline", str(mixed), cwd=prose)
+mixed_text = mixed.read_text(encoding="utf-8")
+check("inline rewrites the real reference and leaves the commented one alone",
+      mixed_inline.returncode == 0 and "data:image/png;base64," in mixed_text
+      and 'url(old.png)' in mixed_text, mixed_inline.stdout[-200:])
+check("check passes after inlining the real reference",
+      run("check", str(mixed), cwd=prose).returncode == 0)
+
 # ── D-3: {{placeholder}} is skipped; the old triple brace still is ──
 for braces in ("{{hero_image}}", "{{{hero_image}}}"):
     page = d1_page(f"placeholder-{len(braces)}.html",

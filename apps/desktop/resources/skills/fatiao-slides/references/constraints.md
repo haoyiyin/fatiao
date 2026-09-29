@@ -21,7 +21,9 @@ document's own custom properties: `#big{font-size:96px}` is not overridden by a 
 (`font:700 var(--fz, 48px)/1.0 …` reads as a 48px/1.0 shorthand). The `<section class="slide">` scan itself
 is spelling-agnostic
 too — double/single quotes, spaced `=` and the unquoted `class=slide` are all found, and **HTML entities are
-decoded** (`class="&#115;lide"` IS `class="slide"` to Chromium), so no spelling skips the slide-scoped
+decoded** in every attribute the matcher reads, class or otherwise (`class="&#115;lide"`,
+`id="b&#105;g"` and `data-x="&#121;es"` are `slide`, `big` and `yes` to Chromium), so no spelling
+skips the slide-scoped
 rules. A slide written
 `<section class='slide'>` used to skip **every** slide-scoped rule (H3a–H3d, H4, H5, H7) silently; that was
 the largest hole of the R10 second re-audit. The tag scan is also quote-aware, so a `>` inside a quoted
@@ -88,7 +90,7 @@ is 96px even when `--fs` is never declared); `font-size` is converted from `px`/
 (1rem = 16px) so `4rem` / `48pt` cannot hide a 64px violation; the shell outside the slides is not checked;
 descendant/child chains (`.hero h1`) stay out of scope — see the ceiling note above):
 
-- **(a)** If `font-size: Npx` with **N ≥ 48** (whether written as the longhand or inside a `font:` shorthand such as `font:700 48px/1.0 …` or `font:700 var(--fz, 48px)/1.0 …`, where the variable's fallback or declared value is used), then `line-height` on the same element must be **≥ 1.15**. Rejects a `line-height:1.0`, `line-height:0.82`, etc. (Giant 140–200px figures with `line-height:0.82` overrun the line box and **cover the headline underneath**.)
+- **(a)** If `font-size: Npx` with **N ≥ 48** (whether written as the longhand or inside a `font:` shorthand such as `font:700 48px/1.0 …` or `font:700 var(--fz, 48px)/1.0 …`, where the variable's fallback — one nested `var()` included, `var(--fz, var(--x, 48px))` — or declared value is used), then `line-height` on the same element must be **≥ 1.15**. Rejects a `line-height:1.0`, `line-height:0.82`, etc. (Giant 140–200px figures with `line-height:0.82` overrun the line box and **cover the headline underneath**.)
 - **(b)** If `letter-spacing` is present on the same element, its value must be **no tighter than `-0.04em`** (i.e. `-0.03em` is allowed; `-0.05em` / `-8px` on a 200px figure hugs "120" tightly enough that **PPTX breaks the line** after font substitution).
 - **(c)** `min-width` is forbidden on any element inside a slide (e.g. `min-width:140px` on a flex child stretches the measured box and **pushes the sibling half a screen away** — unit labels "英寸"/"¥" landing far from the number). Reserve space with `padding` on the element itself, not with `min-width` on a flex child. The only value that passes is a literal zero (`0`, `0px`, `0.0px`, `0%`).
 - **(d)** Inline `position:` on the `<section class="slide">` element itself is forbidden. `.slide` is already `position:absolute; inset:0` in `assets/base.css`; overriding it to `relative` rebuilds the containing block from content height and **every absolutely-positioned child collapses into a pile**.
@@ -177,10 +179,11 @@ only in the size axis (`height`/`min-height`/`width`/`min-width`, each counted w
 by any rule the bar matches — `.b1{…}`, `.bar:nth-child(2){…}`, `.bars > .bar{…}`, `.deck .bar{…}`; at least
 two distinct values)** with no `data-chart` marker on the figure or an ancestor. A content-free single-child
 wrapper is transparent, so `.w > .bar` bars are still siblings, and a wrapper that carries the size itself
-(`<div class="w" style="height:40px">` around an empty bar) counts as the bar. A block that carries text or
-**child elements** is a **card**, not a bar: a 3-card row with one taller featured card (`min-height`
-280 / 200 / 200) is not a chart, whether the cards hold text or only markup (an `<svg>` icon plus a label
-`<span>`, an `<img>` plus an overlay `<div>`). A sibling that is not a candidate (an axis label `<span>`, a
+(`<div class="w" style="height:40px">` around an empty bar) counts as the bar. A block that carries text, or
+**two or more child elements**, is a **card**, not a bar (a single content-free wrapper chain is folded
+first — that is how `.w > .bar` and the empty-span bar are read): a 3-card row with one taller featured card
+(`min-height` 280 / 200 / 200) is not a chart, whether the cards hold text or only markup (an `<svg>` icon
+plus a label `<span>`, an `<img>` plus an overlay `<div>`). A sibling that is not a candidate (an axis label `<span>`, a
 caption `<p>`/`<h3>`, a
 `<div class="legend">`) is ignored instead of hiding the bars; the bars themselves must be **adjacent**
 siblings, so a meter list that interleaves every bar with its label row (the shipped `chart-pie.html`) reads as
@@ -192,8 +195,9 @@ never splits a group (an enumerated denylist was always one property behind, so 
 evasion). Such a
 figure is a
 picture of a chart: the export carries no numbers, the bars cannot be re-scaled or verified, and the PPTX gets
-a pile of rectangles. Ceiling: a bar chart whose bars each carry their own text label — or any child element —
-reads as a card row and is left alone — the trade-off the card false positive forced.
+a pile of rectangles. Ceiling: a bar chart whose bars each carry text or two or more child elements reads as a
+card row and is left alone, and a card whose only child is one empty `<div>`/`<span>` reads as a bar — the
+trade-off the wrapped-bar and card shapes forced.
 
 Charts must be **inline SVG** built from the data, per `references/graphics.md` (`chart-bars.html` /
 `chart-trend.html` are the anchors): one `<rect>`/`<polyline>` per value, the real number in a `<text>` or the
@@ -201,9 +205,10 @@ HTML beside it, `role="img"` + `aria-label` carrying the sentence. A layout that
 bars but is not data (decoration, a meter, a logo) can be marked with `data-chart` on the figure or any
 ancestor. A slide that already ships the values in a real `<table>` is not flagged — the numbers are in the
 export, and the divs are illustration (the shipped `chart-line.html` is exactly that shape). The exemption
-needs a table that actually holds cell text: an empty `<table></table>`, a commented-out one
-(`<!-- <table></table> -->`) or a `<table>` string inside a `<script>`/`<style>` block does not count,
-because it ships no values.
+needs a table that actually holds cell text: comments, `<script>`/`<style>` bodies and inert
+`<template>` content are stripped before the table is looked for, so an empty `<table></table>`, a
+commented-out one naming values (`<!-- <table><tr><td>42</td></tr></table> -->`), a template-hidden one or
+a `<table>` string inside a `<script>`/`<style>` block does not count, because it ships no values.
 
 WHY: ppt-master's hard rule is "never let the model redraw a chart"; native objects keep the numbers
 verifiable. This rule only exists from issue #7 R10 on — the legacy chart templates predate it.

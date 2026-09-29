@@ -35,10 +35,13 @@ Covered acceptance criteria from the issue:
     refused by render and by finalize;
   * `record` refuses an issue anchored to a slide the last render does not have, and
     `finalize` refuses a deck with no addressable page even when render.json is empty;
-  * a stray `<section data-page="N">` without the slide class cannot shadow the real
-    slide N (the probe and the page list count the same slide-only set);
+  * a stray `<section data-page="N">` without the slide class is refused (fail-closed,
+    offender named) instead of shadowing the real slide N, while the probe still selects
+    the same slide-only set the inventory reasons over;
   * an `@import` hidden behind CSS comments or an escaped at-keyword, and a `url()` in an
-    SVG presentation attribute, are refused like any other local reference;
+    SVG presentation attribute, are refused like any other local reference - and a real
+    headless Chrome probe proves Chrome applies the sneaky @import spellings and resolves
+    `filter="url(pic.svg#f)"` to a real file URL;
   * a re-render that fails on a later page leaves the previous `pages/*.png` and
     `render.json` byte-identical (they are staged under `tmp/` and committed at the end);
   * finalize re-derives `findings[]` and the page coverage from the recorded
@@ -387,6 +390,27 @@ check("deck_pages counts only <section class=\"slide\"> pages (a stray section i
 check("the probe selects section.slide[data-page=N], not any section",
       "querySelector('section.slide[data-page=" in review.PROBE_JS
       and "querySelector('section[data-page=" not in review.PROBE_JS)
+# C-NEW1 (round 4): ignoring a stray data-page section still let it paint into a page's
+# screenshot while never being measured. The inventory now refuses the deck outright and
+# names the offender (fail-closed), so a shadowing element cannot ride an OK.
+stray_problem = review.page_inventory_problem(
+    '<div class="deck"><section data-page="2">stray</section>'
+    '<section data-page="1" class="slide">a</section></div>')
+check("page inventory refuses a stray <section data-page> and names it (fail-closed)",
+      stray_problem is not None and "section #1" in stray_problem
+      and 'data-page="2"' in stray_problem and "not a live slide" in stray_problem,
+      stray_problem or "")
+check("...a valueless <section data-page> is refused too",
+      review.page_inventory_problem(
+          '<div class="deck"><section data-page>stray</section>'
+          '<section data-page="1" class="slide">a</section></div>') is not None)
+check("...and a real slide's data-page is never mistaken for a stray",
+      review.page_inventory_problem(
+          '<div class="deck"><section data-page="1" class="slide">a</section></div>') is None)
+check("...a commented-out stray is prose, not a refusal",
+      review.page_inventory_problem(
+          '<div class="deck"><!-- <section data-page="2">x</section> -->'
+          '<section data-page="1" class="slide">a</section></div>') is None)
 
 # ── R07 repair (round 2): non-inlined local assets are refused ──────────
 
@@ -1245,10 +1269,10 @@ else:
     check("...and the box itself produced no out_of_canvas finding",
           "out_of_canvas" not in spill_kinds, str(spill_kinds))
 
-    # R07 repair (round 2): a non-slide <section data-page="2"> earlier in the document
-    # must not shadow the real slide 2 - the stray used to be measured and screenshotted
-    # (no findings) while the real slide, with a deliberately clipped box, was never
-    # covered, and finalize still printed OK.
+    # R07 repair (round 2 + round 4): a non-slide <section data-page="2"> earlier in the
+    # document used to shadow the real slide 2 (the probe selected any section[data-page])
+    # and was measured/screenshotted as page 2 with no findings while the real slide, with
+    # a deliberately clipped box, was never covered - the stray is now refused outright.
     stray_deck = tmp / "deck_stray_section.html"
     stray_deck.write_text(
         '<!doctype html><html><head><style>.deck{position:relative;width:1920px;height:1080px;'
@@ -1263,16 +1287,21 @@ else:
         '</div></body></html>', encoding="utf-8")
     stray_review = tmp / ".review-stray-section"
     res = run("render", str(stray_deck), "--out", str(stray_review), cwd=tmp)
-    check("a stray non-slide <section data-page> does not stop the render",
-          res.returncode == 0, res.stderr[-400:])
-    stray_state = json.loads((stray_review / "render.json").read_text(encoding="utf-8"))
-    stray_pages = {p["page"]: p for p in stray_state["pages"]}
-    check("...page 2 is measured on the real slide, not the stray section",
-          any("Page two title" in b.get("text", "") for b in stray_pages[2]["blocks"]),
-          str([b.get("text") for b in stray_pages[2]["blocks"]][:4]))
-    check("...and the real slide's clipped box is reported (the stray cannot hide it)",
-          [f["kind"] for f in stray_pages[2]["findings"]] == ["clipped"],
-          str([f["kind"] for f in stray_pages[2]["findings"]]))
+    check("render refuses a stray non-slide <section data-page> and names it",
+          res.returncode == 1 and "section #1" in res.stderr and 'data-page="2"' in res.stderr,
+          res.stderr[-400:])
+    check("...and writes no render state for the stray deck",
+          not (stray_review / "render.json").exists())
+    stray_stale = tmp / ".review-stray-stale"
+    stray_stale.mkdir(parents=True, exist_ok=True)
+    (stray_stale / "render.json").write_text(json.dumps({
+        "deck": str(stray_deck), "deck_sha": review.sha1_file(stray_deck),
+        "shared_hash": review.shared_hash(stray_deck.read_text(encoding="utf-8")),
+        "canvas": {"w": 1920, "h": 1080}, "pages": []}), encoding="utf-8")
+    res = run("finalize", "--out", str(stray_stale), cwd=tmp)
+    check("finalize also refuses a stale render of the stray deck",
+          res.returncode == 1 and "section #1" in res.stdout and "not a live slide" in res.stdout,
+          res.stdout[-400:])
 
     # R07 repair (round 2): a re-render that fails on a later page must leave the previous
     # render's evidence byte-identical, not overwrite pages/*.png as the loop runs.
@@ -1305,6 +1334,94 @@ else:
           res.returncode == 0
           and json.loads((atomic_review / "render.json").read_text(encoding="utf-8"))["deck_sha"]
           == review.sha1_file(atomic_deck), res.stderr[-300:])
+
+    # C-NEW2/C-NEW3 (round 4): a static scan promise is only worth the CSS Chrome really
+    # applies. Prove with the real headless renderer that (a) the comment-hidden and the
+    # CSS-escaped @import load a local sheet (so the scan must refuse them), (b) the
+    # `url(/*c*/...)` spelling Chrome ignores is still refused (conservative fail-closed),
+    # and (c) `filter="url(pic.svg#f)"` on an SVG rect resolves to a real file URL.
+    probe_dir = tmp / "chrome-asset-probe"
+    probe_dir.mkdir(parents=True, exist_ok=True)
+    (probe_dir / "t.css").write_text("body { color: rgb(1, 2, 3); }", encoding="utf-8")
+    (probe_dir / "pic.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<filter id="f"><feGaussianBlur stdDeviation="2"/></filter></svg>', encoding="utf-8")
+
+    def _chrome_title(name: str, html_text: str) -> str:
+        page = probe_dir / f"{name}.html"
+        page.write_text(html_text, encoding="utf-8")
+        dump, chrome_err = review._run_chrome_once(chrome, page, probe_dir / f"{name}.png",
+                                                  (400, 300), 30)
+        match = re.search(r"<title>([^<]*)</title>", dump)
+        return match.group(1) if match else f"(no title: {chrome_err!r})"
+
+    def _import_title(name: str, css: str) -> str:
+        return _chrome_title(
+            name, "<!doctype html><html><head><style>" + css + "</style></head><body><script>"
+                  "setTimeout(function(){document.title=getComputedStyle(document.body).color;}"
+                  ",300);</script></body></html>")
+
+    comment_title = _import_title("import-comment", '@import/*c*/"t.css";')
+    check("real Chrome applies @import/*c*/\"t.css\" (comment before the string)",
+          comment_title == "rgb(1, 2, 3)", comment_title)
+    check("...and the scan refuses that form",
+          review.local_asset_problem(
+              '<div class="deck"><section data-page="1" class="slide">'
+              '<style>@import/*c*/"t.css";</style></section></div>') is not None)
+    escaped_title = _import_title("import-escaped", '@\\69 mport "t.css";')
+    check("real Chrome applies the CSS-escaped @\\69 mport \"t.css\"",
+          escaped_title == "rgb(1, 2, 3)", escaped_title)
+    check("...and the scan refuses that form",
+          review.local_asset_problem(
+              '<div class="deck"><section data-page="1" class="slide">'
+              '<style>@\\69 mport "t.css";</style></section></div>') is not None)
+    url_comment_title = _import_title("import-url-comment", '@import url(/*c*/"t.css");')
+    check("real Chrome ignores @import url(/*c*/\"t.css\") (bad-url token)",
+          url_comment_title != "rgb(1, 2, 3)", url_comment_title)
+    check("...and the scan still refuses it (conservative fail-closed)",
+          review.local_asset_problem(
+              '<div class="deck"><section data-page="1" class="slide">'
+              '<style>@import url(/*c*/"t.css");</style></section></div>') is not None)
+    check("all three review @import spellings are refused by the scan",
+          all(review.local_asset_problem(
+                  '<div class="deck"><section data-page="1" class="slide">'
+                  f"<style>{css}</style></section></div>") is not None
+              for css in ('@import/*c*/"t.css";', '@import url(/*c*/"t.css");',
+                         '@\\69 mport "t.css";')))
+    svg_title = _chrome_title(
+        "svg-filter-ref",
+        '<!doctype html><html><body><svg width="200" height="200">'
+        '<rect width="100" height="100" filter="url(pic.svg#f)"/></svg>'
+        '<script>document.title = getComputedStyle(document.querySelector("rect")).filter;'
+        "</script></body></html>")
+    check("real Chrome resolves filter=\"url(pic.svg#f)\" to a real file URL",
+          "pic.svg#f" in svg_title and "file:" in svg_title, svg_title)
+    check("...and the scan refuses that presentation-attribute reference",
+          review.local_asset_problem(
+              '<div class="deck"><section data-page="1" class="slide">'
+              '<svg><rect filter="url(pic.svg#f)"/></svg></section></div>') is not None)
+    # ...and the refusal is actually wired into `render` (a scan alone is not a gate).
+    # Local-asset refusal happens before Chromium discovery, so this never launches one.
+    import_probe_deck = tmp / "deck_import_forms.html"
+    for idx, css in enumerate(('@import/*c*/"t.css";', '@import url(/*c*/"t.css");',
+                               '@\\69 mport "t.css";'), 1):
+        import_probe_deck.write_text(
+            "<!doctype html><html><head><style>" + css + "</style></head><body>"
+            '<div class="deck"><section class="slide" data-page="1">x</section></div>'
+            "</body></html>", encoding="utf-8")
+        res = run("render", str(import_probe_deck),
+                  "--out", str(tmp / f".review-import-{idx}"), cwd=tmp)
+        check(f"render refuses the unchanged deck with @import form {idx}",
+              res.returncode == 1 and "not inlined" in res.stderr, res.stderr[-300:])
+    svg_probe_deck = tmp / "deck_svg_url_ref.html"
+    svg_probe_deck.write_text(
+        '<!doctype html><html><body><div class="deck">'
+        '<section class="slide" data-page="1">'
+        '<svg><rect filter="url(pic.svg#f)"/></svg></section></div></body></html>',
+        encoding="utf-8")
+    res = run("render", str(svg_probe_deck), "--out", str(tmp / ".review-svg-ref"), cwd=tmp)
+    check('render refuses a deck with filter="url(pic.svg#f)" unchanged',
+          res.returncode == 1 and "url('pic.svg#f')" in res.stderr, res.stderr[-300:])
 
     check("the 2-page render loop stays in seconds (no install, no 600MB deps)",
           render_seconds < 30, f"{render_seconds:.1f}s")

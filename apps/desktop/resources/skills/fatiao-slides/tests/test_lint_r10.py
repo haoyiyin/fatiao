@@ -793,6 +793,8 @@ for name, card in (
 bars_markup = ('<div class="chart"><div style="height:40px"></div>'
                '<div style="height:90px"></div><div style="height:140px"></div></div>')
 for name, table in (("commented out", "<!-- <table></table> -->"),
+                    ("a commented-out one naming values",
+                     "<!-- <table><tr><td>42</td></tr></table> -->"),
                     ("empty", "<table></table>"),
                     ("value-less cells", "<table><tr><td></td></tr></table>"),
                     ("a string inside a <script>",
@@ -815,7 +817,9 @@ for prop, values in (("padding-top", "1px|2px|3px"), ("order", "1|2|3"),
     check(f"H7 is not split by per-bar {prop}",
           r.returncode == 1 and "[H7]" in r.stdout, r.stdout)
 
-# 11d. HTML-entity encoded class values are read (Chromium's className decodes them).
+# 11d. HTML-entity encoded class values are read (Chromium's className decodes them); so are
+#      entity-encoded id and attribute-selector values (the selector matcher must see the decoded
+#      value or an encoded element skips every H3/H4 rule it matches).
 entity_slide = run(write_html(
     '<!doctype html><html><head><style>.big{font-size:96px;line-height:1.0}</style></head>'
     '<body><div class="deck"><section class="&#115;lide">'
@@ -830,6 +834,18 @@ entity_h5 = run(write_html("<!doctype html><html><body><section class=\"&#115;li
                            "<p>x</p></section></body></html>"))
 check("an entity-encoded slide with no canvas still fails H5",
       entity_h5.returncode == 1 and "[H5]" in entity_h5.stdout, entity_h5.stdout)
+entity_id = run(write_html(
+    '<!doctype html><html><head><style>#big{font-size:96px;line-height:1.0}</style></head>'
+    '<body><div class="deck"><section class="slide">'
+    '<h1 id="b&#105;g">x</h1></section></div></body></html>'))
+check("an entity-encoded id still matches its #id rule and H3a fires",
+      entity_id.returncode == 1 and "[H3a]" in entity_id.stdout, entity_id.stdout)
+entity_attr = run(write_html(
+    '<!doctype html><html><head><style>[data-big="yes"]{font-size:96px;line-height:1.0}</style></head>'
+    '<body><div class="deck"><section class="slide">'
+    '<h1 data-big="&#121;es">x</h1></section></div></body></html>'))
+check("an entity-encoded attribute value still matches its [attr=…] rule and H3a fires",
+      entity_attr.returncode == 1 and "[H3a]" in entity_attr.stdout, entity_attr.stdout)
 
 # 11d-bis. A numeric character reference is slide text, not a hex colour literal (an em dash used
 #          to be reported as raw hex `#8212`).
@@ -845,6 +861,13 @@ shorthand_var = run(deck(S8 + '<h1 style="font:700 var(--fz, 48px)/1.0 Lobster">
 check("the font shorthand resolves a var() fallback size (H3a + H6)",
       shorthand_var.returncode == 1 and "[H3a]" in shorthand_var.stdout
       and "[H6]" in shorthand_var.stdout, shorthand_var.stdout)
+shorthand_nested = run(deck(S8 + '<h1 style="font:700 var(--fz, var(--x, 48px))/1.0 Lobster">x</h1></section>'))
+check("the font shorthand resolves a one-level nested var() fallback (H3a + H6)",
+      shorthand_nested.returncode == 1 and "[H3a]" in shorthand_nested.stdout
+      and "[H6]" in shorthand_nested.stdout, shorthand_nested.stdout)
+shorthand_nested_fit = run(deck(S8 + '<h1 style="font:700 var(--fz, var(--x, 16px))/1.3 Inter">x</h1></section>'))
+check("a nested var() shorthand that fits the rules passes",
+      shorthand_nested_fit.returncode == 0, shorthand_nested_fit.stdout)
 shorthand_declared = run(deck(S8 + '<h1 style="font:700 var(--fz)/1.0 Inter">x</h1></section>',
                               ":root{--fz:64px}"))
 check("the font shorthand reads the declared custom property",
@@ -975,17 +998,23 @@ check("_ships_table_values needs a table that holds cell text",
       and not lint._ships_table_values("<table></table>")
       and not lint._ships_table_values("<table><tr><td></td></tr></table>")
       and not lint._ships_table_values("<!-- <table></table> -->")
+      and not lint._ships_table_values("<!-- <table><tr><td>42</td></tr></table> -->")
+      and not lint._ships_table_values("<template><table><tr><td>42</td></tr></table></template>")
       and not lint._ships_table_values(
           '<script>var t = "<table><tr><td>1</td></tr></table>";</script>'),
       "")
 check("the font shorthand resolves a var() size (fallback and declared value)",
       lint._parse_font_shorthand("700 var(--fz, 48px)/1.0 Lobster") == (48.0, "1.0", "Lobster")
+      and lint._parse_font_shorthand("700 var(--fz, var(--x, 48px))/1.0 Lobster")[0] == 48.0
       and lint._parse_font_shorthand("700 var(--fz)/1.0 Inter", {"--fz": "64px"})[0] == 64.0
       and lint._parse_font_shorthand("700 var(--fz)/1.0 Inter")[0] is None, "")
 check("class values decode HTML entities",
       lint._class_names("a &#115;lide dec&#107;") == ["a", "slide", "deck"]
       and lint.extract_slides('<section class="&#115;lide"><p>x</p></section>')
       and lint._has_class('<div class="dec&#107;"></div>', "deck"), "")
+check("id and attribute values decode HTML entities",
+      lint._parse_element_attrs('id="b&#105;g"')["id"] == "big"
+      and lint._parse_element_attrs('data-big="&#121;es"')["data-big"] == "yes", "")
 check("line-height compares as a ratio, whatever the unit",
       lint._line_height_ratio("1.0", 96.0) == 1.0
       and lint._line_height_ratio("0.82", 200.0) == 0.82
