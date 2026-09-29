@@ -409,8 +409,8 @@ export function measurementsToModel(measured: { slides: { bg: string; fg: string
         })
         continue
       }
-      // Raster art: same picture treatment as the vector branch above, keyed by the truncated
-      // data URL so exportFormats' byPrefix lookup finds the bytes and sha1-renames the ref.
+      // Raster art: same picture treatment as the vector branch above, keyed by the FULL data URL
+      // so exportFormats' byPrefix lookup finds the bytes and sha1-renames the ref.
       if ((b as { img?: unknown }).img === true) {
         const alt = (b as { alt?: unknown }).alt
         blocks.push({

@@ -100,16 +100,166 @@ function profileStyleTag(format: PdfPrintFormat, authorPageSize = false): string
   return `<style ${MARKER_ATTR}="${MARKER_PROFILE_VAL}" ${FORMAT_ATTR}="${format}">${css}</style>`
 }
 
+/** End index (exclusive) of a quoted CSS string starting at `start` (the opening quote). */
+function cssStringEnd(css: string, start: number): number {
+  const quote = css[start]
+  for (let i = start + 1; i < css.length; i++) {
+    if (css[i] === '\\') { i++; continue }
+    if (css[i] === quote) return i + 1
+  }
+  return css.length
+}
+
+/** Index of the `}` matching the `{` at `open`, or -1 when unbalanced. */
+function cssBlockEnd(css: string, open: number): number {
+  let depth = 0
+  for (let i = open; i < css.length; i++) {
+    const ch = css[i]
+    if (ch === '"' || ch === "'") { i = cssStringEnd(css, i) - 1; continue }
+    if (ch === '{') depth++
+    else if (ch === '}' && --depth === 0) return i
+  }
+  return -1
+}
+
+/** CSS comments are inert. An unterminated one swallows the rest of the sheet (CSS rule). */
+function stripCssComments(css: string): string {
+  let out = ''
+  let i = 0
+  for (;;) {
+    const start = css.indexOf('/*', i)
+    if (start === -1) return out + css.slice(i)
+    out += css.slice(i, start) + ' '
+    const end = css.indexOf('*/', start + 2)
+    if (end === -1) return out
+    i = end + 2
+  }
+}
+
+/** Would this one media query apply while Chromium renders for print? */
+function mediaAppliesToPrint(query: string): boolean {
+  const m = /^\s*(not\s+|only\s+)?([a-z-]+)?/i.exec(query)
+  const type = (m && m[2] ? m[2] : '').toLowerCase()
+  if (!type) return true // feature-only query — assume print can match
+  const negated = /^not/i.test(m && m[1] ? m[1] : '')
+  return negated
+    ? type !== 'print' && type !== 'all' // `@media not screen` still applies on paper; `not print` does not
+    : type === 'print' || type === 'all'
+}
+
+// at-rules whose block may hold nested rules (an @page inside them is gated by their condition)
+const NESTED_AT_RULES = new Set(['media', 'supports', 'layer', 'container', 'scope', 'document'])
+
 /**
- * True when the document declares its own @page SIZE. Only comments and <script> blocks are masked:
- * the declaration lives inside a <style>, which collectIgnoredRanges blanks out on purpose for tag
- * searching, so that helper cannot be reused here.
+ * True when an @page block declares the `size` property. The property NAME is compared exactly and
+ * case-insensitively (CSS property names are case-insensitive): `font-size`, `background-size`,
+ * `resize` etc. are NOT page-size declarations. Nested at-rules (@top-left{…}) are skipped.
+ */
+function pageBlockDeclaresSize(block: string): boolean {
+  let i = 0
+  while (i < block.length) {
+    const ch = block[i]
+    if (ch === ';' || /\s/.test(ch)) { i++; continue }
+    if (ch === '@' || ch === '{') {
+      // nested at-rule (@top-left{…}) / malformed block: skip to its matching brace
+      const open = ch === '{' ? i : block.indexOf('{', i)
+      if (open === -1) return false
+      const close = cssBlockEnd(block, open)
+      if (close === -1) return false
+      i = close + 1
+      continue
+    }
+    if (ch === '"' || ch === "'") { i = cssStringEnd(block, i); continue }
+    // a declaration: name up to ':', value up to the next top-level ';' / '{' / '}'
+    let j = i
+    while (j < block.length && block[j] !== ':' && block[j] !== ';' && block[j] !== '{' && block[j] !== '}') j++
+    if (j >= block.length) return false
+    if (block[j] === ':') {
+      if (block.slice(i, j).trim().toLowerCase() === 'size') return true
+      let k = j + 1
+      let depth = 0
+      while (k < block.length) {
+        const c = block[k]
+        if (c === '"' || c === "'") { k = cssStringEnd(block, k); continue }
+        if (c === '(') depth++
+        else if (c === ')') depth = Math.max(0, depth - 1)
+        else if (depth === 0 && (c === ';' || c === '{' || c === '}')) break
+        k++
+      }
+      i = k
+      continue
+    }
+    i = j // ';' / '{' / '}' — the loop head handles it
+  }
+  return false
+}
+
+/** True when the stylesheet has an @page size that printToPDF would actually apply. */
+function cssDeclaresPrintPageSize(rawCss: string): boolean {
+  return scanCssRules(stripCssComments(rawCss))
+}
+
+function scanCssRules(css: string): boolean {
+  let i = 0
+  while (i < css.length) {
+    const ch = css[i]
+    if (ch === '"' || ch === "'") { i = cssStringEnd(css, i); continue }
+    if (ch === '{') {
+      // a style-rule block at this level: declarations inside cannot carry @page
+      const end = cssBlockEnd(css, i)
+      if (end === -1) return false
+      i = end + 1
+      continue
+    }
+    if (ch !== '@') { i++; continue }
+    const name = /^@([a-z-]+)/i.exec(css.slice(i, i + 32))
+    if (!name) { i++; continue }
+    const brace = css.indexOf('{', i)
+    const semi = css.indexOf(';', i)
+    if (brace === -1 || (semi !== -1 && semi < brace)) {
+      // statement at-rule (@import, @charset, @layer a, b; …)
+      if (semi === -1) return false
+      i = semi + 1
+      continue
+    }
+    const end = cssBlockEnd(css, brace)
+    if (end === -1) return false
+    const key = name[1].toLowerCase()
+    if (key === 'page') {
+      if (pageBlockDeclaresSize(css.slice(brace + 1, end))) return true
+    } else if (NESTED_AT_RULES.has(key)) {
+      const applies = key !== 'media'
+        || css.slice(i + name[0].length, brace).split(',').some(mediaAppliesToPrint)
+      if (applies && scanCssRules(css.slice(brace + 1, end))) return true
+    }
+    i = end + 1
+  }
+  return false
+}
+
+/**
+ * True when the document declares its own @page SIZE that wins in print. The two comment syntaxes
+ * are context-specific and NOT interchangeable: outside <style> only HTML comments (`<!-- … -->`,
+ * including the spec-legal `--!>` close) are inert; inside <style> only CSS comments (slash-star …
+ * star-slash) are — CDO/CDC (`<!--` / `-->`) are ignored tokens in CSS, so a rule between them
+ * stays live (real Chromium print honours it). An @page under a media query that cannot match print
+ * (`@media screen`) is inert too and must not suppress the profile — the same holds for a `<style>`
+ * element whose `media` attribute gates the whole sheet (`<style media="screen">` is print-inert).
  */
 function hasAuthorPageSize(html: string): boolean {
-  const masked = html
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<script[\s>][\s\S]*?<\/\s*script\s*>/gi, ' ')
-  return /@page[^{]*\{[^}]*\bsize\s*:/i.test(masked)
+  const re = /<!--[\s\S]*?--!?>|<script[\s>][\s\S]*?<\/\s*script\s*>|<style(\s[^>]*)?>([\s\S]*?)<\/\s*style\s*>/gi
+  let m: RegExpExecArray | null
+  while ((m = re.exec(html))) {
+    if (m[2] !== undefined && styleMediaAppliesToPrint(m[1] ?? '') && cssDeclaresPrintPageSize(m[2])) return true
+  }
+  return false
+}
+
+/** Would a <style media="…"> attribute let this sheet apply while printing? */
+function styleMediaAppliesToPrint(attrs: string): boolean {
+  const m = /\bmedia\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs)
+  if (!m) return true
+  return (m[2] ?? m[3] ?? m[4] ?? '').split(',').some(mediaAppliesToPrint)
 }
 
 function hasProfileMarker(html: string, format: PdfPrintFormat): boolean {
