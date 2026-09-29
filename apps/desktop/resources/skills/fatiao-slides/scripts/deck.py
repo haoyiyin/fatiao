@@ -82,6 +82,19 @@ SUBCOMMANDS = frozenset({
 # `<picture><source srcset=...>` counts, and quoting is optional the way HTML allows
 # it. `inline` rewrites the same set, so the gate's prescription is never a no-op.
 DATA_LOGO_RE = re.compile(r"""(?<![\w-])data-logo\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))""", re.I)
+# Start tags (quote-aware, so a `>` inside a value does not end the tag) and their
+# attribute values: the reference scan reads only SCANNED_ATTRS, everything else is a
+# payload that must not be searched for `src=` (`_mask_payload_attributes`).
+START_TAG_RE = re.compile(r'<[A-Za-z][A-Za-z0-9:-]*(?:[^>"\']|"[^"]*"|\'[^\']*\')*>')
+ATTR_VALUE_RE = re.compile(
+    r"""([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"'=]+))""")
+# The attributes the reference scan READS: everything else is a payload that must be
+# blanked before the text-level ref regexes run (`rel`/`type` are read only to filter a
+# `<link>`/`<input>`, and blanking them disabled those filters).
+SCANNED_ATTRS = frozenset({"src", "srcset", "poster", "background", "href", "xlink:href",
+                          "data-logo", "style", "rel", "type"})
+SRCDOC_RE = re.compile(r"""(?<![\w-])srcdoc\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.I)
+SRCDOC_MAX_DEPTH = 2
 SRCSET_ATTR_RE = re.compile(r"""(?<![\w-])srcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))""", re.I)
 SRCSET_DESCRIPTOR_RE = re.compile(r"\d+(?:\.\d+)?[wx]$")
 IMAGE_ELEMENT_RE = re.compile(r"<image\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>", re.I)
@@ -241,6 +254,52 @@ def _mask_non_markup(html: str) -> str:
     )
     return re.sub(r"/\*[\s\S]*?\*/", blank, masked)
 
+def _mask_payload_attributes(html: str) -> str:
+    """Blank every attribute value the reference scan does not read (same length).
+
+    The ref regexes are text-level (`(?<![\\w-])src\\s*=`), so a `src=` inside ANOTHER
+    attribute's value was read as a real attribute of the tag: an `iframe srcdoc` payload
+    was reported as `iframe src "&#39;a.png&#39;&gt;"` - a garbage path and a false
+    "references a missing file" (round-7 follow-up on D-NEW5). Blanking the payloads
+    keeps every offset valid and leaves the scanned attributes untouched; `srcdoc` is
+    read separately by `_srcdoc_targets`.
+    """
+    buf = list(html)
+    for tag in START_TAG_RE.finditer(html):
+        base = tag.start()
+        for attr in ATTR_VALUE_RE.finditer(tag.group(0)):
+            if attr.group(1).lower() in SCANNED_ATTRS:
+                continue
+            group = 2 if attr.group(2) is not None else (3 if attr.group(3) is not None else 4)
+            for i in range(base + attr.start(group), base + attr.end(group)):
+                if buf[i] != "\n":
+                    buf[i] = " "
+    return "".join(buf)
+
+
+def _srcdoc_targets(html: str, depth: int = 0) -> list[tuple[int, str]]:
+    """(offset, target) for every local reference inside an `iframe srcdoc` payload.
+
+    Chrome parses `srcdoc` as markup and resolves its relative references against the
+    deck, so a `<img src="shot.png">` in there ships broken in a single file while every
+    gate stayed quiet (issue #7 C-NEW3, round-5). `deck.py inline` cannot rewrite inside
+    the escaped payload, so these are reported for hand-inlining; the recursion is
+    bounded because a srcdoc can contain another iframe.
+    """
+    if depth > SRCDOC_MAX_DEPTH:
+        return []
+    found: list[tuple[int, str]] = []
+    for match in SRCDOC_RE.finditer(html):
+        raw = match.group(1) if match.group(1) is not None else match.group(2)
+        inner = html_mod.unescape(raw or "")
+        if not inner.strip():
+            continue
+        for _what, _offset, target in _scan_image_refs(_mask_non_markup(inner)):
+            found.append((match.start(), target))
+        found.extend(_srcdoc_targets(inner, depth + 1))
+    return found
+
+
 def _scan_image_refs(html: str):
     """(what, offset, raw target) for every image file reference in the document.
 
@@ -255,33 +314,36 @@ def _scan_image_refs(html: str):
     Callers pass `_mask_non_markup(html)` first: a reference inside a comment or a
     script string is prose, not an image the browser will request.
     """
-    for tag in IMG_RE.finditer(html):
+    payload = _mask_payload_attributes(html)        # a `src=` in another value is not one
+    for tag in IMG_RE.finditer(payload):
         full = tag.group(0)
         match = SRC_RE.search(full)
         if match:
             value, start, _ = _matched_group(match)
             yield "img src", tag.start() + start, value
-    for match in SRCSET_ATTR_RE.finditer(html):  # <img> and <source> candidates alike
+    for match in SRCSET_ATTR_RE.finditer(payload):    # <img> and <source> candidates alike
         value, start, _ = _matched_group(match)
         for token, offset in _srcset_candidates(value, start):
             yield "srcset", offset, token
-    for tag in IMAGE_ELEMENT_RE.finditer(html):
+    for tag in IMAGE_ELEMENT_RE.finditer(payload):
         match = IMAGE_HREF_RE.search(tag.group(0))
         if match:
             value, start, _ = _matched_group(match)
             yield "SVG <image href>", tag.start() + start, value
-    for match in DATA_LOGO_RE.finditer(html):
-        value, start, _ = _matched_group(match)  # searched on `html`: start is absolute
+    for match in DATA_LOGO_RE.finditer(payload):
+        value, start, _ = _matched_group(match)  # searched on `attrs`: start is absolute
         yield "data-logo", start, value
+    for offset, target in _srcdoc_targets(html):
+        yield "iframe srcdoc", offset, target
     for match in STYLE_BLOCK_RE.finditer(html):
         base = match.start(1)
         for value, start in _style_url_refs(match.group(1)):
             yield "CSS url()", base + start, value
-    for match in STYLE_ATTR_RE.finditer(html):
-        value, start, _ = _matched_group(match)  # searched on `html`: start is absolute
+    for match in STYLE_ATTR_RE.finditer(payload):
+        value, start, _ = _matched_group(match)  # searched on `attrs`: start is absolute
         for url_value, url_start in _style_url_refs(value):
             yield "CSS url()", start + url_start, url_value
-    for tag_match in REF_TAG_RE.finditer(html):  # video poster / script src / background= …
+    for tag_match in REF_TAG_RE.finditer(payload):  # video poster / script src / background= …
         tag = tag_match.group("tag").lower()
         attrs = tag_match.group("attrs")
         if tag == "input":  # a src only references a file when the input is an image
@@ -292,10 +354,10 @@ def _scan_image_refs(html: str):
             for attr_match in _attr_re(attr).finditer(attrs):
                 value, start, _ = _matched_group(attr_match)
                 yield f"{tag} {attr}", tag_match.start("attrs") + start, value
-    for link_match in LINK_TAG_RE.finditer(html):
-        attrs = link_match.group("attrs")
-        rel_match = _attr_re("rel").search(attrs)
-        href_match = _attr_re("href").search(attrs)
+    for link_match in LINK_TAG_RE.finditer(payload):
+        link_attrs = link_match.group("attrs")
+        rel_match = _attr_re("rel").search(link_attrs)
+        href_match = _attr_re("href").search(link_attrs)
         if not rel_match or not href_match:
             continue
         if "stylesheet" not in _matched_group(rel_match)[0].lower().split():
@@ -706,6 +768,14 @@ def _check_document(path: Path, html: str) -> list[str]:
             )
             continue
         suffix = resolved.suffix.lower()
+        if what == "iframe srcdoc":
+            # `deck.py inline` cannot rewrite inside the escaped payload, so prescribing
+            # it would be a no-op and `check -> inline -> check` would never converge.
+            problems.append(
+                f"{path}:{line}: {what} \"{target}\" is a local file - inline it inside the "
+                f"srcdoc markup by hand (or move the element out of srcdoc)"
+            )
+            continue
         if suffix not in _inline_mime_by_ext():
             # No `run: deck.py inline` here: the prescription would be a no-op and
             # `check -> inline -> check` would loop (issue #7 D-3).
@@ -815,6 +885,12 @@ def _inline_extra_images(
     # gate ignored it (issue #7 D-NEW3).
     refs = _scan_image_refs(_mask_non_markup(html))
     for _what, offset, target in sorted(refs, key=lambda ref: ref[1], reverse=True):
+        if _what == "iframe srcdoc":
+            # The payload is an escaped document: rewriting it means decoding, rewriting
+            # and re-escaping, which this pass does not do. Reported so `check`'s problem
+            # has an honest remedy (hand-inline it) instead of a no-op prescription.
+            skipped.append({"path": target, "reason": "inside an iframe srcdoc - inline it in the srcdoc markup by hand"})
+            continue
         if _is_placeholder_ref(target) or not _is_local_file_ref(target):
             continue
         resolved = (path.parent / _ref_file_part(target)).resolve()

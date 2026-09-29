@@ -878,6 +878,63 @@ if diag_fn:
 check("D-NEW9 the launcher-diagnostic gate catches an omitted candidate",
       bool(mut_diag), str(mut_diag))
 
+# ── payload attributes vs real references (round-7 follow-up) ─────────────
+# A `src=` inside ANOTHER attribute's value is not an attribute of the tag. The
+# text-level ref regexes read one anyway, so an `iframe srcdoc` payload was reported as
+# `iframe src "&#39;a.png&#39;&gt;"` - a garbage path plus a false "missing file" - and
+# the masked-document variable collided with the tag-local one, which silently disabled
+# the whole `<link rel=stylesheet>` pass.
+payload_dir = tmp / "payload"
+payload_dir.mkdir()
+(payload_dir / "a.png").write_bytes(b"x")
+(payload_dir / "srcdoc.html").write_text(
+    '<div class="deck" data-w="1920" data-h="1080"><section class="slide" data-page="1">'
+    '<iframe srcdoc="&lt;img src=&#39;a.png&#39;&gt;"></iframe></section></div>', encoding="utf-8")
+sr = run("check", str(payload_dir / "srcdoc.html"))
+sr_text = sr.stdout + sr.stderr
+check("a srcdoc payload is not read as the iframe's own src attribute",
+      "&#39;" not in sr_text and "&gt;" not in sr_text, sr_text[-300:])
+check("a local file inside srcdoc is named with a hand-inlining remedy",
+      sr.returncode == 1 and "srcdoc" in sr_text and "a.png" in sr_text
+      and "by hand" in sr_text, sr_text[-300:])
+sr_missing = payload_dir / "srcdoc-missing.html"
+sr_missing.write_text(
+    '<div class="deck" data-w="1920" data-h="1080"><section class="slide" data-page="1">'
+    '<iframe srcdoc="&lt;img src=&#39;nope.png&#39;&gt;"></iframe></section></div>', encoding="utf-8")
+res = run("check", str(sr_missing))
+check("a missing file inside srcdoc is reported as missing",
+      res.returncode == 1 and "nope.png" in (res.stdout + res.stderr), (res.stdout + res.stderr)[-200:])
+inline_srcdoc = run("inline", str(payload_dir / "srcdoc.html"))
+payload = json.loads(inline_srcdoc.stdout)
+check("inline reports the srcdoc reference as a skip with the reason",
+      not payload["inlined"] and any("srcdoc" in s.get("reason", "") for s in payload["skipped"]),
+      json.dumps(payload)[:200])
+after = run("check", str(payload_dir / "srcdoc.html"))
+check("check -> inline -> check converges on the unfixable srcdoc reference",
+      after.returncode == 1 and "a.png" in (after.stdout + after.stderr), (after.stdout + after.stderr)[-200:])
+
+shapes_dir = tmp / "shapes"
+shapes_dir.mkdir()
+for name, body in (
+        ("video", '<video poster="a.png"></video>'),
+        ("input", '<input type="image" src="a.png">'),
+        ("link", '<link rel="stylesheet" href="t.css">'),
+        ("script", '<script src="s.js"></script>'),
+        ("source", '<picture><source src="a.png"></picture>'),
+        ("payload", '<div title="see src=ghost.png"></div>')):
+    (shapes_dir / f"{name}.html").write_text(
+        '<div class="deck" data-w="1920" data-h="1080"><section class="slide" data-page="1">'
+        f'{body}</section></div>', encoding="utf-8")
+shapes_dir.joinpath("a.png").write_bytes(b"x")
+for name in ("video", "input", "link", "script", "source"):
+    res = run("check", str(shapes_dir / f"{name}.html"))
+    check(f"check names the {name} reference", res.returncode == 1,
+          (res.stdout + res.stderr)[-160:])
+payload_only = run("check", str(shapes_dir / "payload.html"))
+check("a src= inside another attribute's payload is not a reference",
+      payload_only.returncode == 0 and "ghost.png" not in (payload_only.stdout + payload_only.stderr),
+      (payload_only.stdout + payload_only.stderr)[-200:])
+
 # ── consistency gate ─────────────────────────────────────────────────────
 consistency = subprocess.run([PY, str(ROOT / "scripts" / "check_consistency.py")], capture_output=True, text=True)
 check("docs/scripts consistency gate is green", consistency.returncode == 0,
