@@ -1,0 +1,10 @@
+{
+  "id": "cf-publish",
+  "name": "Cloudflare 发布",
+  "nameEn": "Cloudflare Publish",
+  "description": "把本机正在跑的服务一键发到公网：点一下得到一个 https 临时地址（*.trycloudflare.com），随手分享 / 演示 / 让手机打开；随时可停。不需要注册 Cloudflare 账号。",
+  "descriptionEn": "Publish a local service to the public internet in one click: a temporary https URL (*.trycloudflare.com) you can share, demo or open on your phone, stoppable any time. No Cloudflare account required.",
+  "version": "0.1.0",
+  "api": 2,
+  "bricks": ["tools", "ui", "i18n"]
+}
