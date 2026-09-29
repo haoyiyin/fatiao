@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "ask",
-      "description": "Retrieve-only semantic search over the knowledge bases attached to the current session. Returns {items:[{source,tag,chunk,score}]}. score is Chroma cosine distance (lower-better). Cite a chunk only when score < 1.2; otherwise say there are no relevant notes. Always cite the source filename. Never invent KB content. kbIds is optional: omit it to search every knowledge base attached to this session; when given, use the exact ids listed in the prompt KB section. The session must have knowledge bases attached (@ in the composer), otherwise the call fails.",
+      "description": "Retrieve-only semantic search over the user's knowledge bases. Returns {items:[{source,tag,chunk,score}]}. score is Chroma cosine distance (lower-better). Cite a chunk only when score < 1.2; otherwise say there are no relevant notes. Always cite the source filename. Never invent KB content. kbIds is optional and nothing has to be attached first: omit it (or pass an empty list) to search every knowledge base, or pass the exact ids or names shown by plugin.knowledge.kb (action list) to search only those. Every knowledge base you name must exist, otherwise the call fails with KB_NOT_FOUND and lists the available names — retry with one of them.",
       "kind": "retrieval",
       "parameters": {
         "type": "object",
@@ -11,6 +11,54 @@
           "kbIds": { "type": "array", "items": { "type": "string" } }
         },
         "required": ["query"]
+      }
+    },
+    {
+      "name": "kb",
+      "kind": "native",
+      "description": "Manage the user's local knowledge bases. Use when the user asks to create a knowledge base (建个知识库), import a document into one (把这份文件加进知识库), list them, rename one, delete one, or see what has been imported. Actions (action is required and literal): list = every knowledge base with its id, file count, imported-file count and whether it is ingested (pass include-files=true to also get each file's id/name/status/error); create = create a knowledge base from name; rename = rename the knowledge base named kb (or kb-id) to name; delete = delete that knowledge base and its imported files; add-files = import local files into that knowledge base, paths is one path per line (commas also work), each file must exist, be at most 5MB and be a supported format (txt md pdf docx pptx xlsx xlsm csv html json yaml epub rtf msg ipynb png jpg jpeg bmp tiff webp mp3 wav m4a flac ogg) — importing runs in the background, so a file reported as pending keeps ingesting and can be checked later with action=files, and rejected paths come back as warnings; remove-file = delete one imported file from that knowledge base by file-id (see action=files); files = one knowledge base's files with id, status (pending/done/error), chunks and error. There is no attachment step: once a file reports status=done the knowledge base is searchable with plugin.knowledge.ask (pass its id or name as kbIds, or omit kbIds to search every knowledge base).",
+      "promptSnippet": "Manage local knowledge bases: list / create / rename / delete, import local files (add-files), inspect files (files), remove one imported file (remove-file).",
+      "promptGuidelines": [
+        "叫名字用 kb（名称或 id 都行）；拿不准就先 action=list，name 只用于 create/rename。",
+        "用户说\"建个知识库\"→ action=create name=<名称>；\"把…加进知识库\"→ action=add-files paths=<每行一个文件路径>。",
+        "add-files 的 paths 每行一个文件路径（逗号也可分开）；相对路径按当前会话的工作目录解析，找不到时按 warnings 里给出的绝对路径重试，或直接传绝对路径。",
+        "add-files 返回后状态仍是 pending 的文件还在后台入库，稍后用 action=files 复查，不要重复导入同一个文件。",
+        "要检索某个知识库，把它的名称或 id 传给 plugin.knowledge.ask 的 kbIds（省略 kbIds 则搜索全部知识库）；还没有任何 status=done 文件的知识库检索不到内容。"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["list", "create", "rename", "delete", "add-files", "remove-file", "files"],
+            "description": "list | create | rename | delete | add-files | remove-file | files"
+          },
+          "kb-id": {
+            "type": "string",
+            "description": "Knowledge base id; alternative to kb for rename/delete/add-files/remove-file/files."
+          },
+          "kb": {
+            "type": "string",
+            "description": "Knowledge base name or id this action applies to (rename/delete/add-files/remove-file/files)."
+          },
+          "name": {
+            "type": "string",
+            "description": "New knowledge base name (create), or the new name (rename)."
+          },
+          "paths": {
+            "type": "string",
+            "description": "add-files only: file paths separated by newlines or commas."
+          },
+          "file-id": {
+            "type": "string",
+            "description": "remove-file only: the file id shown by action=files."
+          },
+          "include-files": {
+            "type": "boolean",
+            "description": "list only: also return every file (id/name/status/error) of each knowledge base."
+          }
+        },
+        "required": ["action"]
       }
     }
   ]

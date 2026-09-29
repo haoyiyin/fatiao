@@ -6,8 +6,9 @@
 // and writes to this pack (source of truth), then in S9 delete the host copy.
 //
 // Loaded by pluginRuntime.loadPackBackend via pathToFileURL import; the host
-// bridge forwards registerService(name, fn) handlers. No agent-facing tools here
-// (the automation pack has no tools.json), so only registerService is used.
+// bridge forwards registerService(name, fn) handlers, and the pack exposes ONE
+// agent-facing tool (tools.json brick, host seat): `job` — the chat surface over
+// this same store, registered at the bottom of register().
 //
 // Faithful port: identical constants, identical validatePluginJob semantics
 // (null on malformed, no zod), identical store JSON shape ({version:1,items})
@@ -449,7 +450,8 @@ function getPluginEnabled(dataRoot, slug) {
 //   index.ts        : setAutomationsDataRoot  → setDataRoot (store module root)
 // Plus the internally-used store ops the S8 host callers will delegate:
 //   validatePluginJob, recordPluginRun, healStalePluginRuns
-// No registerTool — the automation pack has no tools.json (no agent-facing tools).
+// Plus ONE agent-facing tool, registerTool('job'), which serves the tools.json
+// brick in the HOST seat (see the "Agent-facing tool: job" section below).
 // ── UI-facing ops (renderer → pack RPC through the generic plugins:call port) ──
 // These replace the former host IPC shell (src/main/pluginHost/scheduleIpc.ts).
 // Ownership is by construction: every row is stamped with this pack's own slug,
@@ -493,6 +495,527 @@ async function upsertJobOp(input) {
     enabled: v.enabled === true,
     permissionMode: v.permissionMode,
   })
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// Agent-facing tool: `job` (tools.json brick, HOST seat)
+//
+// The chat surface over the SAME store the automation page uses: a job is a
+// goal (optionally one skill) re-run on a schedule in a fresh task session.
+// Host seat on purpose — pluginJobs.json lives OUTSIDE the sandbox worker's fs
+// roots, and `run` must reach the main-process-only host services
+// (ensureSessionDir / agentRun) through bridge.host.call, so the handler has to
+// execute in the main-process pack instance. The host invokes it through the
+// host branch of invokePluginTool with toolCtx
+// {sessionId, runId, seat:'main', signal?}.
+//
+// Parameters are FLAT (the host flat-schema gate rejects arrays / nested
+// objects), so structured input arrives as a CSV string (days) that the handler
+// parses, and the declared names are kebab-case (the gate only accepts safe
+// slugs for property keys) with camel/snake spellings accepted as aliases.
+//
+// Every action returns {ok:true, ...} / {ok:false, message}; nothing throws out
+// of the handler, and the failure text names the field to fix or lists the
+// job-ids that are actually usable.
+// ════════════════════════════════════════════════════════════════════════════
+
+const JOB_TOOL_ACTIONS = ['list', 'get', 'create', 'update', 'delete', 'enable', 'disable', 'run']
+const SCHEDULE_KINDS = ['interval', 'daily', 'weekly', 'once']
+const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const WEEKDAY_ALIASES = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 }
+const MAX_JOB_NAME_CHARS = 200
+const MAX_GOAL_CHARS = 8000
+
+/**
+ * Read one flat parameter, accepting the declared kebab-case name plus the
+ * camelCase / snake_case spellings a model may guess (same convention as the
+ * crawl4ai pack). null is treated as absent so a JSON null never masks a
+ * default.
+ */
+function pick(args, key) {
+  const hit = args[key]
+  if (hit !== undefined && hit !== null) return hit
+  const camel = key.replace(/-([a-z])/g, (_, c) => c.toUpperCase())
+  const camelHit = args[camel]
+  if (camelHit !== undefined && camelHit !== null) return camelHit
+  const snake = key.replace(/-/g, '_')
+  const snakeHit = args[snake]
+  return snakeHit === null ? undefined : snakeHit
+}
+
+function clip(text, max) {
+  const s = typeof text === 'string' ? text : ''
+  return s.length > max ? s.slice(0, max) + '…' : s
+}
+
+function isoOrNull(ms) {
+  return typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString() : null
+}
+
+/** Human-readable schedule for the model (mirrors the UI's row formatter). */
+function fmtSchedule(s) {
+  if (!s || typeof s !== 'object') return '—'
+  if (s.kind === 'interval') {
+    const mins = Math.max(1, Math.round((s.intervalMs || MIN_PLUGIN_INTERVAL_MS) / 60000))
+    return `every ${mins} minute(s)`
+  }
+  if (s.kind === 'daily') return `daily ${s.dailyAt || ''}`.trim()
+  if (s.kind === 'weekly') {
+    const days = Array.isArray(s.days) ? s.days.map((d) => WEEKDAY_NAMES[d] ?? d).join(',') : ''
+    return `weekly ${days} ${s.at || ''}`.trim()
+  }
+  if (s.kind === 'once') return `once ${s.at || ''}`.trim()
+  return String(s.kind)
+}
+
+/** Own rows only (pluginSlug === ownSlug()) — same filter listJobs uses. */
+function ownJobs() {
+  return listPluginJobs().filter((j) => j.pluginSlug === ownSlug())
+}
+
+/** Compact row for list/mutation replies. */
+function summarizeJob(job) {
+  const out = {
+    id: job.id,
+    type: job.kind,
+    schedule: fmtSchedule(job.schedule),
+    enabled: job.enabled === true,
+    lastRunAt: isoOrNull(job.lastRunAt),
+    lastStatus: job.lastStatus ?? null,
+    runCount: Array.isArray(job.runs) ? job.runs.length : 0,
+  }
+  const name = typeof job.name === 'string' ? job.name : ''
+  if (name) out.name = name
+  if (job.kind === 'agent') {
+    out.goal = clip(job.goal, 200)
+    if (job.skillSlug) out.skill = job.skillSlug
+  } else {
+    out.tool = job.toolName
+  }
+  return out
+}
+
+/** Full row for `get` (raw schedule object included so nothing is guessed). */
+function describeJob(job) {
+  const out = { ...summarizeJob(job), schedule: fmtSchedule(job.schedule), scheduleRaw: job.schedule }
+  if (job.kind === 'agent') {
+    out.goal = typeof job.goal === 'string' ? job.goal : ''
+    out.skill = job.skillSlug ?? null
+    out.permission = job.permissionMode?.approvals ?? 'skip'
+  } else {
+    out.args = job.args ?? {}
+  }
+  return out
+}
+
+function recentRunsOf(job) {
+  const runs = Array.isArray(job.runs) ? job.runs : []
+  return runs.slice(-5).map((r) => {
+    const row = { at: isoOrNull(r.at), status: r.status }
+    if (typeof r.message === 'string' && r.message) row.message = r.message
+    if (typeof r.sessionId === 'string' && r.sessionId) row.sessionId = r.sessionId
+    return row
+  })
+}
+
+/** Self-correcting hint: which job-ids the model may actually use right now. */
+function ownIdsHint() {
+  let ids = []
+  try {
+    ids = ownJobs().map((j) => j.id)
+  } catch {
+    return '（暂时读不到任务列表，请稍后再试）'
+  }
+  return ids.length > 0
+    ? `当前可用的 job-id：${ids.join(', ')}`
+    : '当前没有任何定时任务，先用 action:"create" 新建。'
+}
+
+/** Resolve the required job-id argument to an OWNED row. */
+function ownedJobOf(args) {
+  const raw = pick(args, 'job-id')
+  const id = typeof raw === 'string' ? raw.trim() : ''
+  if (!id) {
+    return { error: { ok: false, message: `这个 action 需要 job-id；请先用 action:"list" 取 id。${ownIdsHint()}` } }
+  }
+  try {
+    // Ownership gate: throws for a missing row or a foreign packSlug.
+    return { job: requireOwnedJob(id) }
+  } catch {
+    return { error: { ok: false, message: `找不到 job-id "${id}"（或它不属于本插件）；${ownIdsHint()}` } }
+  }
+}
+
+/** 'HH:MM' 24h (accepts H:MM and normalizes). null when unparseable. */
+function normalizeHHmm(raw) {
+  const s = String(raw == null ? '' : raw).trim()
+  const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(s)
+  if (!m) return null
+  return `${m[1].padStart(2, '0')}:${m[2]}`
+}
+
+/** Parse the flat `days` CSV ("1,3,5" / "mon,wed") into sorted unique 0..6. */
+function parseDaysOfWeek(raw) {
+  const parts = Array.isArray(raw) ? raw.flat() : String(raw).split(/[,，;、\s]+/)
+  const days = []
+  for (const part of parts) {
+    const token = String(part).trim().toLowerCase()
+    if (!token) continue
+    let day
+    if (/^[0-6]$/.test(token)) day = Number(token)
+    else day = WEEKDAY_ALIASES[token.slice(0, 3)]
+    if (day === undefined) {
+      return {
+        error: {
+          ok: false,
+          message: `days 里无法识别 "${part}"；请用逗号分隔的星期数字 0=周日…6=周六（例如 "1,3,5" 表示周一/周三/周五）。`,
+        },
+      }
+    }
+    if (!days.includes(day)) days.push(day)
+  }
+  days.sort((a, b) => a - b)
+  return { days }
+}
+
+/**
+ * Build the stored schedule object from the FLAT args, merging with `base` (the
+ * stored schedule on update) so one field can change at a time.
+ */
+function scheduleFromArgs(args, base) {
+  const kindRaw = pick(args, 'schedule-kind')
+  const kind = typeof kindRaw === 'string' ? kindRaw.trim().toLowerCase() : ''
+  const baseKind = base && typeof base.kind === 'string' ? base.kind : ''
+  const chosen = kind || baseKind
+  if (!chosen) {
+    return {
+      error: {
+        ok: false,
+        message:
+          '需要 schedule-kind：interval（每隔 N 分钟）/ daily（每天 HH:MM）/ weekly（每周几天的 HH:MM）/ once（一次性 ISO8601 时间）。',
+      },
+    }
+  }
+  if (!SCHEDULE_KINDS.includes(chosen)) {
+    return {
+      error: { ok: false, message: `schedule-kind 只能是 ${SCHEDULE_KINDS.join(' / ')}，收到 "${chosen}"。` },
+    }
+  }
+
+  if (chosen === 'interval') {
+    const raw = pick(args, 'every-minutes')
+    let minutes
+    if (raw === undefined || raw === '') {
+      minutes =
+        base && base.kind === 'interval'
+          ? Math.max(1, Math.round((base.intervalMs || MIN_PLUGIN_INTERVAL_MS) / 60000))
+          : 60
+    } else {
+      const n = typeof raw === 'number' ? raw : Number(raw)
+      if (!Number.isFinite(n) || n <= 0) {
+        return { error: { ok: false, message: `every-minutes 必须是正数（分钟），收到 "${String(raw)}"。` } }
+      }
+      minutes = Math.floor(n)
+    }
+    if (minutes < 1) minutes = 1
+    return { schedule: { kind: 'interval', intervalMs: Math.max(minutes * 60000, MIN_PLUGIN_INTERVAL_MS) } }
+  }
+
+  if (chosen === 'daily') {
+    const raw = pick(args, 'at')
+    const at = raw === undefined ? (base && base.kind === 'daily' ? base.dailyAt : '09:00') : normalizeHHmm(raw)
+    if (!at) {
+      return { error: { ok: false, message: `at 必须写成 24 小时制 HH:MM（例如 09:30），收到 "${String(raw)}"。` } }
+    }
+    return { schedule: { kind: 'daily', dailyAt: at } }
+  }
+
+  if (chosen === 'weekly') {
+    const rawDays = pick(args, 'days')
+    let days
+    if (rawDays === undefined) {
+      days = base && base.kind === 'weekly' && Array.isArray(base.days) ? base.days.slice() : []
+    } else {
+      const parsed = parseDaysOfWeek(rawDays)
+      if (parsed.error) return { error: parsed.error }
+      days = parsed.days
+    }
+    if (days.length === 0) {
+      return {
+        error: {
+          ok: false,
+          message: 'weekly 需要 days：逗号分隔的星期数字 0=周日…6=周六（例如 "1,3,5" 表示周一/周三/周五）。',
+        },
+      }
+    }
+    const rawAt = pick(args, 'at')
+    const at = rawAt === undefined ? (base && base.kind === 'weekly' ? base.at : '09:00') : normalizeHHmm(rawAt)
+    if (!at) {
+      return { error: { ok: false, message: `at 必须写成 24 小时制 HH:MM（例如 09:30），收到 "${String(rawAt)}"。` } }
+    }
+    return { schedule: { kind: 'weekly', days, at } }
+  }
+
+  // once — `once-at` (or a parseable `at`) is the datetime itself.
+  const rawOnce = pick(args, 'once-at') !== undefined ? pick(args, 'once-at') : pick(args, 'at')
+  const onceAt =
+    rawOnce === undefined ? (base && base.kind === 'once' ? base.at : '') : String(rawOnce).trim()
+  if (!onceAt) {
+    return {
+      error: {
+        ok: false,
+        message: 'once 需要 once-at：ISO8601 时间，例如 2026-10-01T09:00（本地时间）或 2026-10-01T09:00:00+08:00。',
+      },
+    }
+  }
+  if (Number.isNaN(Date.parse(onceAt))) {
+    return {
+      error: {
+        ok: false,
+        message: `once-at 解析不出时间（需要 ISO8601，例如 2026-10-01T09:00），收到 "${onceAt}"。`,
+      },
+    }
+  }
+  return { schedule: { kind: 'once', at: onceAt } }
+}
+
+/** name → {present, name} | {error} (≤200 chars, trimmed; '' clears it). */
+function nameFromArgs(args) {
+  const raw = pick(args, 'name')
+  if (raw === undefined) return { present: false }
+  const name = String(raw).trim()
+  if (name.length > MAX_JOB_NAME_CHARS) {
+    return { error: { ok: false, message: `name 最长 ${MAX_JOB_NAME_CHARS} 字符（当前 ${name.length}）。` } }
+  }
+  return { present: true, name: name || undefined }
+}
+
+/** skill → {skillSlug|null} | {error}; ''/none/null clears the binding. */
+function skillFromArgs(args) {
+  const raw = pick(args, 'skill')
+  if (raw === undefined) return { skillSlug: undefined }
+  const skill = String(raw).trim()
+  if (!skill || skill === 'none' || skill === 'null' || skill === '-') return { skillSlug: null }
+  if (!isSafeSlug(skill)) {
+    return {
+      error: {
+        ok: false,
+        message: `skill 必须是技能 slug（小写字母/数字/连字符，例如 daily-digest），收到 "${skill}"；清除绑定请传 "" 或 none。`,
+      },
+    }
+  }
+  return { skillSlug: skill }
+}
+
+/** permission → {permissionMode} | {error}; default 'skip'. */
+function permissionFromArgs(args) {
+  const raw = pick(args, 'permission')
+  if (raw === undefined || raw === '') return { permissionMode: { approvals: 'skip' } }
+  const v = String(raw).trim().toLowerCase()
+  if (v !== 'skip' && v !== 'auto') {
+    return { error: { ok: false, message: `permission 只能是 skip（跳过审批，默认）或 auto（自动审批），收到 "${String(raw)}"。` } }
+  }
+  return { permissionMode: { approvals: v } }
+}
+
+/** enabled → {enabled} | {error}; `fallback` when absent. */
+function enabledFromArgs(args, fallback) {
+  const raw = pick(args, 'enabled')
+  if (raw === undefined || raw === '') return { enabled: fallback }
+  if (typeof raw === 'boolean') return { enabled: raw }
+  if (raw === 'true') return { enabled: true }
+  if (raw === 'false') return { enabled: false }
+  return { error: { ok: false, message: `enabled 必须是 true / false，收到 "${String(raw)}"。` } }
+}
+
+// ── Actions ──
+
+async function jobToolCreate(args) {
+  const goalRaw = pick(args, 'goal')
+  const goal = typeof goalRaw === 'string' ? goalRaw.trim() : ''
+  if (!goal) {
+    return {
+      ok: false,
+      message: 'create 需要 goal（非空的任务描述，≤8000 字符）：写清要做什么、产出什么，定时任务无人值守运行。',
+    }
+  }
+  if (goal.length > MAX_GOAL_CHARS) {
+    return { ok: false, message: `goal 最长 ${MAX_GOAL_CHARS} 字符（当前 ${goal.length}）。` }
+  }
+  const nameRes = nameFromArgs(args)
+  if (nameRes.error) return nameRes.error
+  const skillRes = skillFromArgs(args)
+  if (skillRes.error) return skillRes.error
+  const permRes = permissionFromArgs(args)
+  if (permRes.error) return permRes.error
+  const enabledRes = enabledFromArgs(args, true)
+  if (enabledRes.error) return enabledRes.error
+  const sched = scheduleFromArgs(args, null)
+  if (sched.error) return sched.error
+
+  // Reuse the UI-facing op so create and the automation page share validation
+  // and slug stamping (upsertJobOp → upsertPluginJob).
+  const job = await upsertJobOp({
+    kind: 'agent',
+    name: nameRes.name,
+    goal,
+    skillSlug: skillRes.skillSlug,
+    schedule: sched.schedule,
+    enabled: enabledRes.enabled,
+    permissionMode: permRes.permissionMode,
+  })
+  return {
+    ok: true,
+    id: job.id,
+    job: summarizeJob(job),
+    message: `已创建定时任务 ${job.id}（${fmtSchedule(job.schedule)}，${job.enabled ? '已启用' : '已停用'}）。`,
+  }
+}
+
+async function jobToolUpdate(args, job) {
+  if (job.kind !== 'agent') {
+    return {
+      ok: false,
+      message: `任务 ${job.id} 是 kind:"plugin" 的类型（由插件工具调用驱动），本工具只能编辑 agent 定时任务（kind:"agent"）；请在自动化页面编辑它。`,
+    }
+  }
+  const patch = {}
+  const goalRaw = pick(args, 'goal')
+  if (goalRaw !== undefined) {
+    const goal = typeof goalRaw === 'string' ? goalRaw.trim() : ''
+    if (!goal) return { ok: false, message: 'goal 不能为空（不改动 goal 就省略这个字段）。' }
+    if (goal.length > MAX_GOAL_CHARS) {
+      return { ok: false, message: `goal 最长 ${MAX_GOAL_CHARS} 字符（当前 ${goal.length}）。` }
+    }
+    patch.goal = goal
+  }
+  const nameRes = nameFromArgs(args)
+  if (nameRes.error) return nameRes.error
+  if (nameRes.present) patch.name = nameRes.name
+  const skillRes = skillFromArgs(args)
+  if (skillRes.error) return skillRes.error
+  if (skillRes.skillSlug !== undefined) patch.skillSlug = skillRes.skillSlug
+  const permRes = permissionFromArgs(args)
+  if (permRes.error) return permRes.error
+  if (pick(args, 'permission') !== undefined) patch.permissionMode = permRes.permissionMode
+  const enabledRaw = pick(args, 'enabled')
+  if (enabledRaw !== undefined) {
+    const enabledRes = enabledFromArgs(args, job.enabled)
+    if (enabledRes.error) return enabledRes.error
+    patch.enabled = enabledRes.enabled
+  }
+  const scheduleInput = ['schedule-kind', 'every-minutes', 'at', 'days', 'once-at'].some(
+    (k) => pick(args, k) !== undefined,
+  )
+  if (scheduleInput) {
+    const sched = scheduleFromArgs(args, job.schedule)
+    if (sched.error) return sched.error
+    patch.schedule = sched.schedule
+  }
+  if (Object.keys(patch).length === 0) {
+    return {
+      ok: false,
+      message:
+        'update 没有要修改的字段：至少给出 goal / name / skill / schedule-kind（含 every-minutes、at、days、once-at）/ enabled / permission 之一。',
+    }
+  }
+  // Re-upsert the FULL merged row with the SAME id/kind/pluginSlug so run
+  // history (runs/lastRunAt/lastStatus) survives an edit.
+  const merged = { ...job, ...patch, id: job.id, kind: 'agent', pluginSlug: ownSlug() }
+  const saved = upsertPluginJob(merged)
+  return {
+    ok: true,
+    id: saved.id,
+    job: summarizeJob(saved),
+    message: `已更新定时任务 ${saved.id}（${fmtSchedule(saved.schedule)}，${saved.enabled ? '已启用' : '已停用'}）。`,
+  }
+}
+
+function jobToolDelete(job) {
+  const removed = removePluginJob(job.id)
+  if (!removed) return { ok: false, message: `删除失败：找不到 job-id "${job.id}"。${ownIdsHint()}` }
+  return { ok: true, id: job.id, deleted: true, message: `已删除定时任务 ${job.id}。` }
+}
+
+function jobToolSetEnabled(job, enabled) {
+  const saved = patchPluginJob(job.id, { enabled })
+  if (!saved) return { ok: false, message: `找不到 job-id "${job.id}"。${ownIdsHint()}` }
+  return {
+    ok: true,
+    id: saved.id,
+    enabled: saved.enabled === true,
+    job: summarizeJob(saved),
+    message: `${saved.enabled ? '已启用' : '已停用'}定时任务 ${saved.id}。`,
+  }
+}
+
+/**
+ * Fire and forget, exactly like the runJobNow service: a run can take minutes,
+ * so the tool must NOT await it (the host bridge would hold the model turn).
+ * force:true bypasses the enabled flag and the due engine.
+ */
+function jobToolRun(job) {
+  const p =
+    job.kind === 'agent' ? fireAgentJob(job.id, { force: true }) : firePluginJob(job.id, { force: true })
+  if (p && typeof p.catch === 'function') p.catch(() => {})
+  return {
+    ok: true,
+    started: true,
+    jobId: job.id,
+    name: job.name,
+    note: `定时任务 ${job.id} 已在一个全新的任务会话中立刻启动，后台运行（可能要几分钟）；本工具不等待结果，成功/失败会写进该任务的运行记录（get 可查看）。`,
+  }
+}
+
+/**
+ * The `job` tool handler registered via bridge.registerTool('job', ...).
+ *
+ * ctx (toolCtx from the host branch) is OPTIONAL and required by no action:
+ * this tool manages global scheduler state, and `run` materialises its own
+ * fresh session, so there is no conversation to resolve or guess. An absent
+ * ctx therefore never causes a fabricated session — the draft ctx shape
+ * {sessionId, runId, seat:'main', signal?} is accepted when present.
+ */
+export async function executeJobTool(rawArgs, ctx) {
+  void ctx // accepted, never needed — see the note above.
+  try {
+    const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {}
+    const actionRaw = pick(args, 'action')
+    const action = typeof actionRaw === 'string' ? actionRaw.trim().toLowerCase() : ''
+    if (!action) {
+      return { ok: false, message: `action 必填，可选：${JOB_TOOL_ACTIONS.join(' / ')}。` }
+    }
+    if (!JOB_TOOL_ACTIONS.includes(action)) {
+      return { ok: false, message: `无法识别的 action "${action}"；可选：${JOB_TOOL_ACTIONS.join(', ')}。` }
+    }
+    if (!_dataRoot) {
+      return { ok: false, message: '任务存储尚未就绪（dataRoot 未初始化），请稍后再试。' }
+    }
+
+    if (action === 'list') {
+      const jobs = ownJobs()
+      return { ok: true, count: jobs.length, jobs: jobs.map(summarizeJob) }
+    }
+    if (action === 'create') return await jobToolCreate(args)
+
+    // Every remaining action targets one owned row.
+    const owned = ownedJobOf(args)
+    if (owned.error) return owned.error
+    const job = owned.job
+    if (action === 'get') {
+      return { ok: true, id: job.id, job: describeJob(job), recentRuns: recentRunsOf(job) }
+    }
+    if (action === 'update') return await jobToolUpdate(args, job)
+    if (action === 'delete') return jobToolDelete(job)
+    if (action === 'enable') return jobToolSetEnabled(job, true)
+    if (action === 'disable') return jobToolSetEnabled(job, false)
+    return jobToolRun(job)
+  } catch (e) {
+    // Store/validation throws become a model-readable failure, never a throw
+    // out of the tool (an unhandled rejection costs the model a whole turn).
+    const message = e instanceof Error ? e.message : String(e)
+    return { ok: false, message: `定时任务操作失败：${message}` }
+  }
 }
 
 export function register(bridge) {
@@ -540,6 +1063,11 @@ export function register(bridge) {
   bridge.registerService('validatePluginJob', (args) => validatePluginJob(args.raw))
   bridge.registerService('recordPluginRun', (args) => recordPluginRun(args.jobId, args.run))
   bridge.registerService('healStalePluginRuns', () => healStalePluginRuns())
+
+  // Agent-facing tool declared in tools.json (kind:'native', no seat → the
+  // HOST seat: this handler runs in the main-process pack instance, which is
+  // where the store root and the fire path's host services live).
+  bridge.registerTool('job', (args, ctx) => executeJobTool(args, ctx))
 
   // ── Part 2 (S7b): own the due engine + fire logic + 15s tick ──
   // The host emits 'app-ready' once the app is up (wired in S8) and

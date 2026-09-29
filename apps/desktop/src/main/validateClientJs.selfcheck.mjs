@@ -182,7 +182,7 @@ return {
 
 // ── parity: the REWRITTEN real factory pack client.js halves must pass the
 // same validateClientJs harness a user pack would, and must register the SAME
-// public seats the factory used (shell.nav.item / conversation.input.left /
+// public seats the factory used (shell.nav.item / shell.main.knowledge /
 // plugin.config). Paths are repo-relative to this selfcheck file.
 // ──
 const RESOURCES = fileURLToPath(new URL('../../resources/plugins', import.meta.url))
@@ -206,7 +206,17 @@ try {
 check('rewritten knowledge client.js validates', knowledgeRealOk)
 check('rewritten models client.js validates', modelsRealOk)
 check('knowledge registers shell.nav.item seat', knowledgeClient.includes("name: 'shell.nav.item'"))
-check('knowledge registers conversation.input.left seat', knowledgeClient.includes("name: 'conversation.input.left'"))
+// Since 2026-09-29 the composer `@` KB picker is gone (chat is the only KB
+// entry point), so the pack must NOT occupy the input row any more. These two
+// guards keep the removal from silently coming back.
+check(
+  'knowledge no longer occupies conversation.input.left (no @ picker)',
+  !knowledgeClient.includes("name: 'conversation.input.left'"),
+)
+check(
+  'knowledge no longer occupies conversation.input.dock (no mounted-KB row)',
+  !knowledgeClient.includes("name: 'conversation.input.dock'"),
+)
 check('models registers plugin.config seat', modelsClient.includes("name: 'plugin.config'"))
 
 console.log(`\n${passed} passed, ${failed} failed`)

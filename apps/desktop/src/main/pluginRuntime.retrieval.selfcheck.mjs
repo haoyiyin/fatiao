@@ -85,10 +85,15 @@ function hasCapability(pluginDir, cap) {
 
 // ── verbatim copies from knowledgeTools.ts runPluginRetrieval / searchKnowledge ──
 
-const kbScope = new Map()
+/**
+ * The KBs that exist on disk. Since 2026-09-29 there is NO per-session scope to
+ * mirror: the composer `@` picker and the pack's mount set are both gone, and
+ * `plugin.knowledge.ask` only requires the requested KB to exist. The model picks
+ * the KB from the conversation history plus `plugin.knowledge.kb` (action list).
+ */
+const EXISTING_KBS = new Set(['k1', 'k2', 'k3'])
 let sidecar = null
 
-function setKnowledgeScope(sessionId, ids) { kbScope.set(sessionId, [...ids]) }
 function setSidecar(s) { sidecar = s }
 function knowledgeWanted() { return true }
 
@@ -104,10 +109,8 @@ async function runPluginRetrieval(sessionId, args) {
   const parsed = searchSchemaParse(args)
   if (!parsed.ok) return { ok: false, message: 'retrieval 参数无效（需要 query 与 kbIds）' }
   if (!knowledgeWanted()) return { ok: false, message: '该能力所属出厂插件已关闭。', fatiaoCode: 'E_PLUGIN_DISABLED' }
-  const attached = sessionId ? (kbScope.get(sessionId) ?? []) : []
-  if (attached.length === 0) return { ok: false, message: '当前会话未挂载知识库', fatiaoCode: 'KB_NOT_FOUND' }
   for (const id of parsed.data.kbIds) {
-    if (!attached.includes(id)) return { ok: false, message: '该知识库未挂载到当前会话', fatiaoCode: 'KB_NOT_FOUND' }
+    if (!EXISTING_KBS.has(id)) return { ok: false, message: `知识库不存在：${id}`, fatiaoCode: 'KB_NOT_FOUND' }
   }
   if (!sidecar) return { ok: false, message: '知识库服务未初始化', fatiaoCode: 'KB_SIDECAR_UNREACHABLE' }
   const ensure = await sidecar.ensureReady()
@@ -188,33 +191,26 @@ check(!rNoCapNoSess.ok && rNoCapNoSess.message.includes('retrieval capability re
 const rNoSess = await invokePluginTool(dataRoot, 'plugin.retok.search', { query: 'q', kbIds: ['k1'] }, undefined)
 check(!rNoSess.ok && rNoSess.message.includes('session required'), 'gate: missing session → fail (fail-closed)')
 
-// ── bridge success + kbScope jail ──
-setKnowledgeScope('S1', ['k1', 'k2'])
+// ── bridge success: existing KB ids pass (no per-session scope any more) ──
 setSidecar({
   ensureReady: async () => ({ ok: true }),
   sidecarFetch: async () => ({ ok: true, data: { ok: true, chunks: [{ source: 'f.md', tag: 't', chunk: 'c', score: 0.5 }] } }),
 })
 const rOk = await invokePluginTool(dataRoot, 'plugin.retok.search', { query: 'q', kbIds: ['k1'] }, { id: 'S1' })
-check(rOk.ok && Array.isArray(rOk.value.items) && rOk.value.items.length === 1, 'bridge: capability+session+attached → items returned')
+check(rOk.ok && Array.isArray(rOk.value.items) && rOk.value.items.length === 1, 'bridge: capability+session+existing KB → items returned')
 check(rOk.ok && rOk.value.items[0].chunk === 'c', 'bridge: sidecar chunk mapped to {source,tag,chunk,score}')
 
-// jail: kbId not attached
-const rJail = await invokePluginTool(dataRoot, 'plugin.retok.search', { query: 'q', kbIds: ['kX'] }, { id: 'S1' })
-check(!rJail.ok && rJail.message.includes('未挂载') && rJail.fatiaoCode === 'KB_NOT_FOUND', 'jail: unattached kbId → KB_NOT_FOUND')
+// unknown kbId → KB_NOT_FOUND (existence is the only requirement now)
+const rUnknown = await invokePluginTool(dataRoot, 'plugin.retok.search', { query: 'q', kbIds: ['kX'] }, { id: 'S1' })
+check(!rUnknown.ok && rUnknown.fatiaoCode === 'KB_NOT_FOUND', 'unknown kbId → KB_NOT_FOUND')
 
-// jail: no KB attached to session
-setKnowledgeScope('S2', [])
-const rNoKb = await invokePluginTool(dataRoot, 'plugin.retok.search', { query: 'q', kbIds: ['k1'] }, { id: 'S2' })
-check(!rNoKb.ok && rNoKb.message.includes('未挂载知识库'), 'jail: session has no attached KB → fail')
-
-// ── jail: cross-session kbId (per-session kbScope Map) ──
-// A's kbIds must NOT be reachable from session B. The jail reads kbScope by
-// session.id, so B's attached list (its own scope, no overlap with A) must
-// reject A's id — mirrors the REAL knowledgeTools.ts jail verbatim.
-setKnowledgeScope('SA', ['k1', 'k2'])
-setKnowledgeScope('SB', ['k3'])
-const rCross = await invokePluginTool(dataRoot, 'plugin.retok.search', { query: 'q', kbIds: ['k1'] }, { id: 'SB' })
-check(!rCross.ok && rCross.fatiaoCode === 'KB_NOT_FOUND', 'jail: cross-session kbId (A scoped, B calls with A id) → KB_NOT_FOUND')
+// stateless: the same call from a second session id behaves identically — a KB a
+// conversation never mentioned is reachable by id (no mount/jail state), and no
+// session has to be "attached" for a search to work.
+const rOtherSession = await invokePluginTool(dataRoot, 'plugin.retok.search', { query: 'q', kbIds: ['k1'] }, { id: 'S2' })
+check(rOtherSession.ok, 'stateless: no per-session attachment needed (second session searches fine)')
+const rOtherKb = await invokePluginTool(dataRoot, 'plugin.retok.search', { query: 'q', kbIds: ['k3'] }, { id: 'S1' })
+check(rOtherKb.ok, 'stateless: any existing KB is searchable from any session (no jail)')
 
 rmSync(dataRoot, { recursive: true, force: true })
 

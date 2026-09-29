@@ -2,9 +2,6 @@
   "zh": {
     "nav.label": "知识库",
     "nav.knowledge": "知识库",
-    "composer.kbButton": "@ 知识库",
-    "composer.mountedLabel": "知识库",
-    "composer.removeKb": "取消调用",
     "kb.title": "知识库",
     "kb.create": "新建知识库",
     "kb.delete": "删除",
@@ -69,9 +66,6 @@
   "en": {
     "nav.label": "Knowledge Base",
     "nav.knowledge": "Knowledge",
-    "composer.kbButton": "@ KB",
-    "composer.mountedLabel": "Knowledge",
-    "composer.removeKb": "Remove",
     "kb.title": "Knowledge Bases",
     "kb.create": "New Knowledge Base",
     "kb.delete": "Delete",

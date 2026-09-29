@@ -368,7 +368,7 @@ export async function publishWorkshopItem(
     } else {
       const owner = rawOwner?.owner?.accountId ?? null
       if (owner !== me) {
-        throw new WorkshopError(WORKSHOP_NOT_OWNER_CODE, '只能更新自己发布的工坊内容')
+        throw new WorkshopError(WORKSHOP_NOT_OWNER_CODE, '只能更新自己发布的市场内容')
       }
     }
   }

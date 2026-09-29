@@ -40,8 +40,10 @@ interface RefChipInputProps {
   initialText?: string
   /** When set, rebuild DOM interleaving chips at their original positions. */
   initialSegments?: RefSegment[]
-  kbIds: string[]
-  kbOptions: RefChip[]
+  /** KB ref ids mounted in the input. Optional: the composer no longer owns a
+   *  KB (@) selector, so callers that only need attachments omit these. */
+  kbIds?: string[]
+  kbOptions?: RefChip[]
   placeholder?: string
   onTextChange?: (text: string) => void
   onKbIdsChange?: (ids: string[]) => void
@@ -171,7 +173,7 @@ function appendText(parent: Node, text: string): void {
 
 export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
   function RefChipInput(
-    { initialText = '', initialSegments, kbIds, kbOptions, placeholder, onTextChange, onKbIdsChange, onAttachmentsChange, onSubmitKey, onEscapeKey, showKbChips = true },
+    { initialText = '', initialSegments, kbIds = [], kbOptions = [], placeholder, onTextChange, onKbIdsChange, onAttachmentsChange, onSubmitKey, onEscapeKey, showKbChips = true },
     ref,
   ) {
     const rootRef = useRef<HTMLDivElement>(null)

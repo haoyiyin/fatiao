@@ -3,10 +3,16 @@
 // Pure (no electron, no fs beyond capabilityRegistry). Imported by agentIpc.ts
 // (real IPC) and agentIpc.mounts.selfcheck.mjs (plain-node selfcheck).
 //
-// The run payload accepts a generic `mounts` map. Only the `kb` mount type has
-// runtime behavior today; every other key is a passthrough carried to the
-// session. A non-kb key that no ENABLED plugin declares via
-// capabilities.sessionAttachments is rejected with E_MOUNT_UNKNOWN.
+// The run payload accepts a generic `mounts` map: an opaque passthrough carried
+// to the session, whose only hard rule is that a key no ENABLED plugin declares
+// via capabilities.sessionAttachments is rejected with E_MOUNT_UNKNOWN.
+//
+// The `kb` key is special-cased as always-allowed but carries NO host behavior
+// since 2026-09-29: KB mounts are owned entirely by the knowledge pack, which is
+// now STATELESS about which KBs a conversation uses (both the composer `@` picker
+// and the chat mount tool were removed — the model picks a KB from the
+// conversation history plus `plugin.knowledge.kb` action=list). The key stays
+// tolerated so a stale caller is not rejected; its value is ignored by design.
 
 import { z } from 'zod'
 import { listPluginCapabilities } from '../pluginHost/capabilityRegistry'
@@ -14,39 +20,23 @@ import { listPluginCapabilities } from '../pluginHost/capabilityRegistry'
 /** zod for the generic mounts map. Values are opaque (unknown) passthrough. */
 export const MountsSchema = z.record(z.string(), z.unknown()).optional()
 
-export type MountsResult =
-  | { ok: true; kbIds: string[] | undefined }
-  | { ok: false; fatiaoCode: 'E_MOUNT_UNKNOWN' }
+export type MountsResult = { ok: true } | { ok: false; fatiaoCode: 'E_MOUNT_UNKNOWN' }
 
 const KB_MOUNT = 'kb'
 
 /**
- * Collapse the legacy `knowledgeBaseIds` field and the new `mounts.kb` into a
- * single kb-id list (the only path executeGoal validates + jails), and reject
- * any unknown non-kb mount type.
+ * Reject any unknown non-kb mount type.
  *
- * - legacy `knowledgeBaseIds` and `mounts.kb` both feed `kbIds`.
  * - a mounts key that is not 'kb' and not declared by an enabled plugin's
  *   capabilities.sessionAttachments → E_MOUNT_UNKNOWN. With no dataRoot the
  *   allowlist is skipped (all mount types permitted).
+ * - 'kb' is tolerated unconditionally (see the header note); it produces no ids
+ *   here — the knowledge pack owns the session's KB scope.
  */
 export function normalizeMounts(
   mounts: Record<string, unknown> | undefined,
-  knowledgeBaseIds: string[] | undefined,
   dataRoot: string | undefined,
 ): MountsResult {
-  // ── single kb path ──
-  let kbIds: string[] | undefined
-  if (Array.isArray(knowledgeBaseIds) && knowledgeBaseIds.length > 0) {
-    kbIds = knowledgeBaseIds
-  } else if (
-    mounts &&
-    Array.isArray(mounts[KB_MOUNT]) &&
-    (mounts[KB_MOUNT] as unknown[]).length > 0
-  ) {
-    kbIds = mounts[KB_MOUNT] as string[]
-  }
-
   // ── unknown mount-type rejection ──
   if (mounts && dataRoot) {
     const declared = new Set<string>()
@@ -61,5 +51,5 @@ export function normalizeMounts(
     }
   }
 
-  return { ok: true, kbIds }
+  return { ok: true }
 }
