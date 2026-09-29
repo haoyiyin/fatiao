@@ -216,6 +216,69 @@ setKnowledgeScope('SB', ['k3'])
 const rCross = await invokePluginTool(dataRoot, 'plugin.retok.search', { query: 'q', kbIds: ['k1'] }, { id: 'SB' })
 check(!rCross.ok && rCross.fatiaoCode === 'KB_NOT_FOUND', 'jail: cross-session kbId (A scoped, B calls with A id) → KB_NOT_FOUND')
 
+// ── chat-mounted KBs: the host seam (getMountedKnowledgeScope + the merge) ──
+// Chat mounts (plugin.knowledge.mount) live in the PACK's per-session scope Map,
+// so the renderer payload cannot carry them. The host therefore asks the pack for
+// the session's scope before composing a run and merges it into the run's kb list
+// — that list feeds the {{kbs}} prompt appendix AND the resident prompt-inputs
+// fingerprint, so a chat-attached KB must land here or the model gets told
+// nothing is attached while the pack would happily search it.
+//
+// The TS source is not importable here (header note above), so both functions are
+// mirrored VERBATIM from src/main/tools/knowledgeTools.ts
+// (getMountedKnowledgeScope + kbSanitizePromptName) and src/main/agentIpc.ts
+// (withChatMountedKbs). Keep them in sync when editing either file.
+function kbSanitizePromptName(raw) {
+  const cleaned = String(raw).replace(/\s+/g, ' ').trim().slice(0, 120)
+  return cleaned || 'knowledge base'
+}
+function normalizeMountedScope(out) {
+  if (!Array.isArray(out)) return []
+  const seen = new Set()
+  const list = []
+  for (const raw of out) {
+    if (!raw || typeof raw !== 'object') continue
+    const id = raw.id
+    if (typeof id !== 'string' || !id || seen.has(id)) continue
+    const name = raw.name
+    seen.add(id)
+    list.push({ id, name: kbSanitizePromptName(typeof name === 'string' ? name : id) })
+  }
+  return list
+}
+function withChatMountedKbsMirror(base, chatMounted) {
+  if (chatMounted.length === 0) return base
+  const merged = new Map((base ?? []).map((kb) => [kb.id, kb]))
+  for (const kb of chatMounted) if (!merged.has(kb.id)) merged.set(kb.id, kb)
+  return [...merged.values()]
+}
+
+// service output hygiene: junk rows dropped, ids de-duped, names sanitized
+{
+  const norm = normalizeMountedScope([
+    { id: 'a', name: '  我的\n 笔记  ' },
+    { id: 'a', name: 'dup-wins-keeps-first' },
+    { id: '', name: 'empty id' },
+    { id: 42, name: 'non-string id' },
+    null,
+    'nope',
+  ])
+  check(JSON.stringify(norm) === JSON.stringify([{ id: 'a', name: '我的 笔记' }]), 'chat scope: ids-only, de-duped, name sanitized')
+  check(normalizeMountedScope(undefined).length === 0, 'chat scope: non-array service output → []')
+  check(normalizeMountedScope([{ id: 'x' }])[0].name === 'x', 'chat scope: missing name falls back to the id')
+}
+
+// merge: renderer/@ list first, chat mounts appended unless already present
+{
+  const chat = normalizeMountedScope([{ id: 'a', name: 'chat-a' }, { id: 'b', name: 'chat-b' }])
+  check(JSON.stringify(withChatMountedKbsMirror(undefined, []) ) === undefined, 'merge: no chat mounts → base untouched (undefined)')
+  check(JSON.stringify(withChatMountedKbsMirror(undefined, chat)) === JSON.stringify(chat), 'merge: chat-only session → both KBs attached')
+  const base = [{ id: 'a', name: 'renderer-a' }]
+  const merged = withChatMountedKbsMirror(base, chat)
+  check(JSON.stringify(merged) === JSON.stringify([{ id: 'a', name: 'renderer-a' }, { id: 'b', name: 'chat-b' }]), 'merge: dedupe keeps the renderer name, order preserved')
+  check(JSON.stringify(base) === JSON.stringify([{ id: 'a', name: 'renderer-a' }]), 'merge: base array not mutated in place')
+}
+
 rmSync(dataRoot, { recursive: true, force: true })
 
 // ── plugin-facing surface audit: sidecar port/token must never reach the plugin ──

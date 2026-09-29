@@ -39,9 +39,29 @@ export function setKnowledgeScope(sessionId: string, ids: string[]): void {
   )
 }
 
-/** Detach a session's knowledge-base scope. */
+/**
+ * Detach a session's knowledge-base scope (whole entry) — session deletion.
+ * NOTE: this drops chat-mounted KBs too, so do not use it for the run-end
+ * cleanup; see clearComposerKnowledgeScope.
+ */
 export function clearKnowledgeScope(sessionId: string): void {
   void invokePluginService(KNOWLEDGE_PACK, 'clearKnowledgeScope', { sessionId }).catch(() => {})
+}
+
+/**
+ * Run-end cleanup: drop the composer's `@` selection only. The @ pick is
+ * per-send (the renderer re-sends its own list), while KBs the model attached
+ * with `plugin.knowledge.mount` are meant to outlive the run that created them —
+ * clearing the whole entry here would silently un-mount them one turn later.
+ *
+ * Fallback: a pack too old to register `clearComposerScope` (or an inactive
+ * backend) keeps the previous entry-drop behaviour, so upgrading the host alone
+ * never leaves a stale `@` scope behind.
+ */
+export function clearComposerKnowledgeScope(sessionId: string): void {
+  void invokePluginService(KNOWLEDGE_PACK, 'clearComposerScope', { sessionId }).catch(() => {
+    clearKnowledgeScope(sessionId)
+  })
 }
 
 /**
@@ -50,3 +70,45 @@ export function clearKnowledgeScope(sessionId: string): void {
  * pack drives; there is nothing left to register here.
  */
 export function registerKnowledgeTools(): void {}
+
+/**
+ * KBs attached from the CHAT (`plugin.knowledge.mount`) live in the pack's own
+ * per-session kbScope Map — the renderer payload never carries them, so the
+ * host asks the pack before composing a run. The returned list feeds the run's
+ * `{{kbs}}` appendix and the resident prompt-inputs fingerprint, which is why a
+ * chat-attached KB has to surface here (otherwise the model is told nothing is
+ * attached while `plugin.knowledge.ask` would happily search it).
+ *
+ * Fail-soft: a disabled/missing pack, an older pack without the service, or any
+ * service error yields [] — the run then behaves exactly as before this seam.
+ * Names are re-sanitized here (prompt-injection boundary: the pack sanitizes on
+ * write, the host does not trust that alone).
+ */
+export async function getMountedKnowledgeScope(
+  sessionId: string,
+): Promise<Array<{ id: string; name: string }>> {
+  if (!sessionId) return []
+  try {
+    const out = await invokePluginService(KNOWLEDGE_PACK, 'getKnowledgeScope', { sessionId })
+    if (!Array.isArray(out)) return []
+    const seen = new Set<string>()
+    const list: Array<{ id: string; name: string }> = []
+    for (const raw of out) {
+      if (!raw || typeof raw !== 'object') continue
+      const id = (raw as { id?: unknown }).id
+      if (typeof id !== 'string' || !id || seen.has(id)) continue
+      const name = (raw as { name?: unknown }).name
+      seen.add(id)
+      list.push({ id, name: kbSanitizePromptName(typeof name === 'string' ? name : id) })
+    }
+    return list
+  } catch {
+    return []
+  }
+}
+
+/** Mirror of the pack's kbSanitizeName (collapse whitespace, cap length). */
+function kbSanitizePromptName(raw: string): string {
+  const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, 120)
+  return cleaned || 'knowledge base'
+}

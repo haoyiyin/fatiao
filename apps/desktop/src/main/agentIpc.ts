@@ -32,7 +32,7 @@ import { answerAskUser, beginAskUserRunContext, endAskUserRunContext, setAskUser
 import { setAgentGoalRunner } from './agent/runAgentGoal'
 import type { EventAttachmentView } from './agent/types'
 import { setResidentEventSink, getResident, followUpResident, promoteResident, clearResidentQueue, removeResidentQueued, editResidentQueued, initialTurnId } from './agent/residentSessions'
-import { setKnowledgeScope, clearKnowledgeScope } from './tools/knowledgeTools'
+import { setKnowledgeScope, clearComposerKnowledgeScope, getMountedKnowledgeScope } from './tools/knowledgeTools'
 import { invokePluginService } from './plugins/hostBridge'
 import { knowledgeWanted } from './pluginHost/knowledgePort'
 import { PLUGIN_ERR, PLUGIN_ERR_ZH } from './pluginHost/pluginErrors'
@@ -70,6 +70,26 @@ async function safeKbGetNames(ids: string[]): Promise<Record<string, string> | n
   } catch {
     return null
   }
+}
+
+/**
+ * The kb list a run actually sees = the ids the renderer sent (@ picker,
+ * validated by the caller) plus whatever the knowledge pack has mounted for this
+ * session from the CHAT (`plugin.knowledge.mount`). Chat mounts live in the
+ * pack's own scope Map, so only the pack can report them. Used by agent:run and
+ * by agent:warmup (so the pooled-worker identity matches the run that follows).
+ */
+async function withChatMountedKbs(
+  sessionId: string,
+  base: Array<{ id: string; name: string }> | undefined,
+): Promise<Array<{ id: string; name: string }> | undefined> {
+  const chatMounted = await getMountedKnowledgeScope(sessionId)
+  if (chatMounted.length === 0) return base
+  const merged = new Map<string, { id: string; name: string }>(
+    (base ?? []).map((kb) => [kb.id, kb]),
+  )
+  for (const kb of chatMounted) if (!merged.has(kb.id)) merged.set(kb.id, kb)
+  return [...merged.values()]
 }
 
 /** True iff every given KB exists and has at least one ingested (done) file. */
@@ -296,6 +316,14 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       }
       kbs = knowledgeBaseIds.map((id) => ({ id, name: names[id] ?? id }))
     }
+
+    // Chat-mounted KBs (plugin.knowledge.mount) attach inside the pack's own
+    // kbScope Map, so the renderer payload above cannot carry them. Merge the
+    // pack's scope in: this list is what the run's {{kbs}} appendix renders AND
+    // what the resident prompt-inputs fingerprint hashes, so without the merge a
+    // chat-attached KB would be searchable (the pack's jail is already set) while
+    // the prompt still told the model nothing was attached.
+    kbs = await withChatMountedKbs(sessionId, kbs)
 
     const displayGoal = goalStr
     if (attachments && attachments.length > 0) {
@@ -631,7 +659,10 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return { ok: false, message: c.message, fatiaoCode: c.code }
     } finally {
       clearRun(sessionId, handle.runId);
-      clearKnowledgeScope(sessionId);
+      // Composer-only: the @ pick is per-send, but a KB the model attached with
+      // plugin.knowledge.mount must survive the run that attached it (the whole
+      // entry is dropped on session deletion instead).
+      clearComposerKnowledgeScope(sessionId);
       forgetRun(handle.runId);
     }
   }
@@ -1069,12 +1100,15 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     if (!norm.ok) {
       return { ok: false, message: FatiaoErrorMessageZh[FatiaoErrorCode.MOUNT_UNKNOWN], fatiaoCode: FatiaoErrorCode.MOUNT_UNKNOWN }
     }
-    // Mirror agent:run's KB resolution so the warm identity matches a real run.
+    // Mirror agent:run's KB resolution so the warm identity matches a real run
+    // (including chat-mounted KBs — the pack's scope Map is the only source for
+    // those, and the pooled worker identity is keyed on this list).
     let kbs: Array<{ id: string; name: string }> | undefined
     if (norm.kbIds && norm.kbIds.length > 0 && knowledgeWanted(dr)) {
       const names = (await safeKbGetNames(norm.kbIds)) ?? {}
       kbs = norm.kbIds.map((id) => ({ id, name: names[id] ?? id }))
     }
+    kbs = await withChatMountedKbs(sessionId, kbs)
     const { warmupPool, getWarmupPromise } = await import('./agent/sandbox/workerHost')
     // Idempotent: skip if a warmup is already in flight for this sessionId.
     const inflight = getWarmupPromise(sessionId)

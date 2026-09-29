@@ -726,12 +726,18 @@ async function invokePluginToolInner(
       // agent-seat branch above (minus `seat`), so a pack can resolve "which
       // conversation is this for" instead of guessing a session. Undefined for
       // calls with no session — the pack must then fail closed itself.
+      // `cwd`: host-seat tools used to have no cwd, so a pack resolving a
+      // model-supplied relative path fell back to the app's own cwd. Copy it
+      // from the live run context when there is one (same source the agent-seat
+      // branch gates on) — omit it otherwise rather than inventing a value.
+      const runCwd = session?.id ? getAgentToolRunContext(session.id)?.cwd : undefined
       const toolCtx: PluginToolCtx | undefined = session
         ? {
             sessionId: session.id,
             runId: session.runId ?? null,
             seat: 'main',
             ...(session.signal ? { signal: session.signal } : {}),
+            ...(runCwd ? { cwd: runCwd } : {}),
           }
         : undefined
       const value = await h.fn(argObj, toolCtx)
