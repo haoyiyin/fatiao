@@ -63,7 +63,12 @@ the gate.
 computed overflow + a 60-char text excerpt + preorder index / depth / nearest recorded
 ancestor for every element in that page, measured in
 canvas pixels (the transform scale is divided out, so a 1080×1440 post measures as
-1080×1440 no matter the window). Capped at 600 blocks per page (`truncated: true`).
+1080×1440 no matter the window). A page with more than 600 measured elements is only
+partially measured: the probe records the first 600 and sets `truncated: true`. `render`
+**fails** such a page and `finalize` blocks any `render.json` that carries one — a gate
+that never looked at the rest of the page (a clipped box, an overlap, a spill after the
+cap) cannot call it clean. Split the page or cut its element count; the cap is
+`MAX_BLOCKS` in `review.py`.
 
 ## 3. How the render works, and why it cannot silently screenshot page 1 (F03)
 
@@ -132,7 +137,26 @@ the tokens, and with a CSS-escaped at-keyword such as `@\69 mport`) and an
 these renders as a broken glyph or an empty box - with no geometry finding, so the
 screenshot the reviewer approves
 would not be the artifact. Fix with
-`deck.py inline` for `<img>`/`data-logo` or a `data:` URL inside `<style>`, then re-render.
+`deck.py inline` for `<img src>` / `srcset` / SVG `<image href>` / `data-logo` / a CSS
+`url()` in `<style>` or `style=`, or a `data:` URL inside `<style>`, then re-render.
+
+Two shapes a browser honours but a literal scan cannot resolve are refused conservatively
+instead of resolved, because "cannot verify" must mean "refuse":
+
+* an `image-set()` candidate built from a `var()`/`env()` custom property
+  (`--u: "vbg.png"` plus `image-set(var(--u) 1x)` is a real file Chrome fetches — the
+  property may be declared anywhere in the document, so the call site alone cannot prove
+  the reference self-contained); a plain `background: var(--bg)` colour and the inert
+  `url(var(--u))` spelling (Chrome cannot substitute into a url-token and computes
+  `none`) are not affected;
+* a local reference inside `<iframe srcdoc>` markup (`<img src>`/`<video src>`/a CSS
+  `url()` there is resolved against the deck by Chrome, while `html.parser` hands the
+  `srcdoc` value over as an opaque attribute).
+
+Neither is rewritten by `deck.py inline`: drop them, or make the reference a `data:` URL.
+The `srcdoc` scan is bounded (nested `srcdoc` markup is followed a few levels deep);
+nesting past that bound is refused rather than skipped, so the ceiling cannot hide a
+reference.
 
 Chromium discovery order: `FATIAO_SLIDES_CHROME` → the standard macOS/Windows/Linux
 install paths (Chrome, Chrome Canary, Chromium, Edge, Brave, Homebrew/snap/apt) →

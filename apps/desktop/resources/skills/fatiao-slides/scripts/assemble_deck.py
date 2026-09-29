@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import html as html_mod
 import json
+import os
 import re
 import sys
 import tempfile
@@ -31,6 +32,10 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 ASSETS = ROOT / "assets"
 THEMES = ASSETS / "themes"
+
+def launcher() -> str:
+    """The command a human can run on the target machine (no python on PATH)."""
+    return "deck.ps1" if os.name == "nt" else "deck.sh"
 
 W, H = 1920, 1080
 
@@ -541,7 +546,7 @@ def main() -> None:
         if template_violation(marked):
             raise SystemExit(
                 f"layout {args.layout!r} is marked {VIOLATION_MARKER} (it violates H1/H4 and cannot pass lint).\n"
-                f"  Pick a different family - run: assemble_deck.py --list-layouts"
+                f"  Pick a different family - run: {launcher()} layouts"
             )
         section = _load_layout_section(args.layout)
         html = _page(

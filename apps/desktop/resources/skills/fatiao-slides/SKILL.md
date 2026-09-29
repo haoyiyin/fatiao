@@ -74,7 +74,12 @@ command again (or `--theme <one they named> --layout cover-split --out cover-N.h
 One command writes all three covers — output goes into your **session cwd** (`preview/`), because a file
 written inside the skill folder could never be imported:
 
+Every launcher command below calls the skill through `$SKILL`, this skill's own folder — set it once per shell
+(the app data path; adjust it if the install differs):
+
 ```bash
+SKILL="$APPDATA/Fatiao/agent/skills/fatiao-slides"   # PowerShell: $env:SKILL = "$env:APPDATA\Fatiao\agent\skills\fatiao-slides"
+# macOS: SKILL="$HOME/Library/Application Support/Fatiao/agent/skills/fatiao-slides"
 # Windows (PowerShell)
 & "$env:APPDATA\Fatiao\agent\skills\fatiao-slides\deck.ps1" slots --title "…" --subtitle "…" --author "…" --date "…" --out preview/
 # macOS / Linux
@@ -91,7 +96,9 @@ bash "$SKILL/deck.sh" slots --check-copy preview/cover-*.html   # exit 0 = clean
 ```
 
 `--check-copy` is the mechanical version of the rule below: it fails on a leftover theme slug or on
-`preview` / `template` / `option` / `Style A|B|C` anywhere in the visible text. Import only after it
+`preview` / `template` / `option` / `Style A|B|C` anywhere in the visible text. The argument may be a glob
+or the `preview/` directory itself — the tool expands it, so the same call works from cmd/PowerShell
+(no bash globbing needed). Import only after it
 passes, then `plugin_ask_question` (header "Style") in filename order (cover-1 = first option), describing
 each by how it looks — never by theme id.
 
@@ -149,7 +156,7 @@ The `assemble_deck.py` starter already follows all six; build your slides the sa
    previews, exports, scratch files — all belong in your session cwd; import them by their path relative to it.
    That inlines `assets/base.css` + the theme + `assets/fonts.css` and already uses `data-page` and an inlined `<script>` runtime. It ships **five pages in five different families** (`cover-split`, `hero-number`, `asym-2-1`, `steps-vertical`, `cta-closing`) — replace the copy, keep the families (see §Composition). Layout ideas: copy inner markup from `templates/single-page/<slug>.html` — the 20 are the 16 family pages plus `chart-bars`, `chart-trend`, `matrix-2x2`, `stack-layers` (see `references/layouts.md`).
 5. **Tokens, not raw hex** for colours: `var(--bg)`, `var(--text-1)`, `var(--accent)`, `var(--grad)`, `var(--surface)`. Themes only override `:root`. See H4 in `references/constraints.md`.
-6. **Images:** draft `<img src="assets/shot.png" alt="…">`, then `deck.py inline slides.html` (≤4 MB each, ≤24 MB total; `deck.py check` fails on an un-inlined or alt-less `<img>` — a `srcset`-only one counts). The same gate and the same `inline` pass also cover, quoted or not: a relative `data-logo`, a `srcset` candidate on `<img>` or `<source>`, an SVG `<image href>` and a CSS `url(...)`; a reference `inline` cannot rewrite (unknown type, over budget) is reported with that reason instead of an `inline` hint. Never `read` the file after inlining.
+6. **Images:** draft `<img src="assets/shot.png" alt="…">`, then `deck.py inline slides.html` (≤4 MB each, ≤24 MB total; `deck.py check` fails on an un-inlined or alt-less `<img>` — a `srcset`-only one counts). The same gate and the same `inline` pass also cover, quoted or not: a relative `data-logo`, a `srcset` candidate on `<img>` or `<source>` (comma-separated forms included), an SVG `<image href>`, a CSS `url(...)`, a `<video poster>`, an `<input type=image src>` and a legacy `background=`; a local `<link rel=stylesheet href>` / `<script src>` / other file type is refused by `check` like the render gate refuses it — a reference `inline` cannot rewrite (unknown type, over budget) is reported with that reason instead of an `inline` hint. Never `read` the file after inlining.
 7. **Motion: none.** Animations are not shipped — they cannot be exported (the PDF is one screenshot per page, the PPTX is a static picture per figure), so do not author `data-anim`, `anim-*` classes, animation CSS or canvas FX. The resting frame must already be the finished design.
 
 ## Tool-call discipline (the target machine is not Linux)

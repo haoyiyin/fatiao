@@ -39,10 +39,12 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import glob
 import html as html_mod
 import importlib.util
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -84,6 +86,46 @@ SRCSET_ATTR_RE = re.compile(r"""(?<![\w-])srcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([
 SRCSET_DESCRIPTOR_RE = re.compile(r"\d+(?:\.\d+)?[wx]$")
 IMAGE_ELEMENT_RE = re.compile(r"<image\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>", re.I)
 IMAGE_HREF_RE = re.compile(r"""(?<![\w-])(?:xlink:)?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))""", re.I)
+# The render gate (review.py REF_ATTRS) refuses a local file in these attributes too:
+# `<video poster>`, an `<input type=image src>`, a legacy `background=`, a local
+# `<link rel=stylesheet href>`, a `<script src>`, `<source src>`, `<use href>`, ...
+# `check` passed every one of them while `review render` refused the same deck, so the
+# cheap gate advertised a clean file the delivery gate then rejected (issue #7 D-NEW5).
+# The image-typed attributes are rewritten by `inline` like any other reference; the
+# rest get the explicit "cannot be inlined" message instead of a no-op remedy.
+REF_ATTR_TABLE: dict[str, tuple[str, ...]] = {
+    "video": ("src", "poster"),
+    "audio": ("src",),
+    "source": ("src",),
+    "track": ("src",),
+    "input": ("src",),  # only <input type="image"> - filtered in _scan_image_refs
+    "embed": ("src",),
+    "iframe": ("src",),
+    "object": ("data",),
+    "script": ("src",),
+    "body": ("background",),
+    "table": ("background",),
+    "tr": ("background",),
+    "td": ("background",),
+    "th": ("background",),
+    "use": ("href", "xlink:href"),
+    "feimage": ("href", "xlink:href"),
+}
+REF_TAG_RE = re.compile(
+    r"<(?P<tag>" + "|".join(REF_ATTR_TABLE) + r")\b(?P<attrs>(?:[^>\"']|\"[^\"]*\"|'[^']*')*)>",
+    re.I,
+)
+LINK_TAG_RE = re.compile(r"<link\b(?P<attrs>(?:[^>\"']|\"[^\"]*\"|'[^']*')*)>", re.I)
+_ATTR_RES: dict[str, re.Pattern] = {}
+
+def _attr_re(name: str) -> re.Pattern:
+    """Quote-aware `name="value"` matcher (all three HTML attribute spellings)."""
+    if name not in _ATTR_RES:
+        _ATTR_RES[name] = re.compile(
+            r"(?<![\w-])" + re.escape(name) + r"""\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))""",
+            re.I,
+        )
+    return _ATTR_RES[name]
 STYLE_BLOCK_RE = re.compile(r"<style\b[^>]*>([\s\S]*?)</style\s*>", re.I)
 STYLE_ATTR_RE = re.compile(r"""(?<![\w-])style\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))""", re.I)
 CSS_URL_RE = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)""", re.I)
@@ -115,12 +157,35 @@ def _matched_group(match: re.Match) -> tuple[str, int, int]:
     raise ValueError(f"no captured group in {match.re.pattern!r}")
 
 def _srcset_candidates(value: str, base: int) -> list[tuple[str, int]]:
-    """(target, offset) for every URL candidate in a srcset, descriptors dropped."""
+    """(target, offset) for every URL candidate in a srcset, descriptors dropped.
+
+    HTML separates candidates with commas and their descriptors with whitespace, so
+    `a.png 1x,b.png 2x` is two candidates. A whitespace-only split read the second
+    candidate as the single token `1x,b.png`, reported it as a missing file and never
+    named the real one - the gate stayed red no matter what `inline` did (issue #7
+    D-NEW1). A comma is a separator only at a token edge, so a `data:` URL keeps its
+    own comma (per the HTML spec's splitting loop).
+    """
     out: list[tuple[str, int]] = []
-    for m in re.finditer(r"\S+", value):
-        token = m.group(0).strip(",")
-        if token and not SRCSET_DESCRIPTOR_RE.match(token):
-            out.append((token, base + m.start()))
+    index, end = 0, len(value)
+    while index < end:
+        while index < end and (value[index].isspace() or value[index] == ","):
+            index += 1
+        start = index
+        while index < end and not value[index].isspace():
+            index += 1
+        url = value[start:index]
+        if url.endswith(","):  # `a.png, b.png`: the comma ends the candidate, no descriptor
+            url = url.rstrip(",")
+            if url and not SRCSET_DESCRIPTOR_RE.match(url):
+                out.append((url, base + start))
+            continue
+        if url and not SRCSET_DESCRIPTOR_RE.match(url):
+            out.append((url, base + start))
+        while index < end and value[index].isspace():  # descriptor (`1x`, `100w`) - dropped
+            index += 1
+        while index < end and not value[index].isspace() and value[index] != ",":
+            index += 1
     return out
 
 def _is_placeholder_ref(target: str | None) -> bool:
@@ -158,11 +223,22 @@ def _mask_non_markup(html: str) -> str:
     `/* ... */` inside them is blanked.
     """
 
+    def blank_text(text: str) -> str:
+        return re.sub(r"[^\n]", " ", text)
+
     def blank(match: re.Match) -> str:
-        return re.sub(r"[^\n]", " ", match.group(0))
+        return blank_text(match.group(0))
 
     masked = re.sub(r"<!--[\s\S]*?-->", blank, html)
-    masked = re.sub(r"<script\b[\s\S]*?</script\s*>", blank, masked, flags=re.I)
+    # Mask the `<script>` body but keep the opening tag: a `<script src="…">` is real
+    # markup the render gate refuses (issue #7 D-NEW5), while a `<img>` in a script
+    # string is prose (issue #7 D-NEW3).
+    masked = re.sub(
+        r"(<script\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>)([\s\S]*?)(</script\s*>)",
+        lambda match: match.group(1) + blank_text(match.group(2)) + blank_text(match.group(3)),
+        masked,
+        flags=re.I,
+    )
     return re.sub(r"/\*[\s\S]*?\*/", blank, masked)
 
 def _scan_image_refs(html: str):
@@ -205,6 +281,27 @@ def _scan_image_refs(html: str):
         value, start, _ = _matched_group(match)  # searched on `html`: start is absolute
         for url_value, url_start in _style_url_refs(value):
             yield "CSS url()", start + url_start, url_value
+    for tag_match in REF_TAG_RE.finditer(html):  # video poster / script src / background= …
+        tag = tag_match.group("tag").lower()
+        attrs = tag_match.group("attrs")
+        if tag == "input":  # a src only references a file when the input is an image
+            type_match = _attr_re("type").search(attrs)
+            if not (type_match and _matched_group(type_match)[0].strip().lower() == "image"):
+                continue
+        for attr in REF_ATTR_TABLE[tag]:
+            for attr_match in _attr_re(attr).finditer(attrs):
+                value, start, _ = _matched_group(attr_match)
+                yield f"{tag} {attr}", tag_match.start("attrs") + start, value
+    for link_match in LINK_TAG_RE.finditer(html):
+        attrs = link_match.group("attrs")
+        rel_match = _attr_re("rel").search(attrs)
+        href_match = _attr_re("href").search(attrs)
+        if not rel_match or not href_match:
+            continue
+        if "stylesheet" not in _matched_group(rel_match)[0].lower().split():
+            continue
+        value, start, _ = _matched_group(href_match)
+        yield "<link rel=stylesheet>", link_match.start("attrs") + start, value
 
 def _ref_file_part(target: str) -> str:
     """The file path of a reference: a `?query` / `#fragment` is not part of the file.
@@ -280,6 +377,38 @@ def _friendly_stderr(stderr: str) -> str | None:
     name, _, message = last.partition(":")
     return _friendly_message(name.strip(), message.strip())
 
+def _launcher() -> str:
+    """The command a human can run on the target machine (no python on PATH)."""
+    return "deck.ps1" if os.name == "nt" else "deck.sh"
+
+# A sibling script prints its own remedy as a bare `review.py render …` / `assemble_deck.py
+# --list-layouts`, which is not runnable on the target machine (issue #7 D-NEW6). The
+# forwarded stderr is part of the command surface, so prescriptions are rewritten to the
+# launcher here (the sibling's source text stays its own).
+SCRIPT_PRESCRIPTION_RES: tuple[tuple[str, str], ...] = (
+    ("review.py render", "review render"),
+    ("assemble_deck.py --list-layouts", "layouts"),
+)
+
+def _prescription_text(text: str) -> str:
+    for old, new in SCRIPT_PRESCRIPTION_RES:
+        text = text.replace(old, f"{_launcher()} {new}")
+    return text
+
+def _run_child(script: str, rest: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(HERE / script), *rest],
+        capture_output=True, encoding="utf-8", errors="replace",
+    )
+
+def _write_child_output(proc: subprocess.CompletedProcess, label: str) -> None:
+    sys.stdout.write(proc.stdout)
+    friendly = _friendly_stderr(proc.stderr) if proc.returncode else None
+    if friendly is None:
+        sys.stderr.write(_prescription_text(proc.stderr))
+    else:
+        print(f"{label}: {_prescription_text(friendly)}", file=sys.stderr)
+
 def _forward(script: str, rest: list[str], label: str | None = None) -> int:
     """Run a sibling script under the same interpreter; its exit code is ours.
 
@@ -287,17 +416,24 @@ def _forward(script: str, rest: list[str], label: str | None = None) -> int:
     JSON, non-UTF-8 deck) reports one actionable line instead of a traceback (issue #7
     D-6; the target machine has no console that could make a stack trace useful).
     """
-    proc = subprocess.run(
-        [sys.executable, str(HERE / script), *rest],
-        capture_output=True, encoding="utf-8", errors="replace",
-    )
-    sys.stdout.write(proc.stdout)
-    friendly = _friendly_stderr(proc.stderr) if proc.returncode else None
-    if friendly is None:
-        sys.stderr.write(proc.stderr)
-    else:
-        print(f"{label or script}: {friendly}", file=sys.stderr)
+    proc = _run_child(script, rest)
+    _write_child_output(proc, label or script)
     return proc.returncode
+
+def _run_lint(rest: list[str]) -> int:
+    """`lint` with one exit code for a bad path (issue #7 D-NEW9).
+
+    lint-deck.py's text mode prints `SKIP <file> (not a file)` and exits 0 while
+    `lint --json` and `check` exit 1 for the same input, so an agent reading only the
+    exit code sees a pass for a path that does not exist.
+    """
+    code = _forward("lint-deck.py", rest, "deck.py lint")
+    missing = [raw for raw in _lint_input_files(rest) if not Path(raw).is_file()]
+    if missing and code == 0:
+        for raw in missing:
+            print(f"deck.py lint: {raw}: not a file", file=sys.stderr)
+        return 1
+    return code
 
 
 def cmd_doctor(_args: argparse.Namespace) -> int:
@@ -381,10 +517,34 @@ def _run_assemble_escaped(rest: list[str]) -> int:
         sys.argv = saved
     return 0
 
+def _expand_copy_paths(paths: list[Path]) -> list[Path]:
+    """Accept a glob or a directory for `--check-copy` (issue #7 D-NEW2).
+
+    The documented call passes `preview/cover-*.html`; bash expands it but cmd and
+    PowerShell pass the pattern literally, so the tool has to expand it. A directory
+    means its `*.html` files, and a pattern that matches nothing is kept as-is so the
+    real `not a file` error still names it.
+    """
+    out: list[Path] = []
+    for raw in paths:
+        if raw.is_file():
+            out.append(raw)
+            continue
+        if raw.is_dir():
+            matches = sorted(raw.glob("*.html"))
+            out.extend(matches or [raw])
+            continue
+        matches = sorted(Path(match) for match in glob.glob(str(raw)))
+        files = [match for match in matches if match.is_file()]
+        out.extend(files or [raw])
+    return out
+
 def cmd_slots(args: argparse.Namespace) -> int:
     if args.check_copy:
         return _forward(
-            "assemble_deck.py", ["--check-copy", *[str(p) for p in args.check_copy]], "deck.py slots"
+            "assemble_deck.py",
+            ["--check-copy", *[str(p) for p in _expand_copy_paths(args.check_copy)]],
+            "deck.py slots",
         )
     if args.theme:
         print(
@@ -428,14 +588,71 @@ def _lint_input_files(rest: list[str]) -> list[str]:
         i += 1
     return files
 
+def _merge_image_gate(payload: dict, problems: list[str]) -> None:
+    """Fold the image gate into lint-deck's --json document (issue #7 D-NEW4).
+
+    `check --json` used to print `pass: true` / `issues: []` on stdout while the only
+    failure sat on stderr, so a caller reading the JSON channel saw a clean deck.
+    """
+    payload["image_gate"] = {"pass": not problems, "problems": problems}
+    files = payload.get("files")
+    if not isinstance(files, list):
+        return
+    added = 0
+    for entry in files:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("file", ""))
+        mine = [p for p in problems if p.startswith(name + ":")]
+        if not mine:
+            continue
+        entry["pass"] = False
+        issues = entry.get("issues")
+        if not isinstance(issues, list):
+            issues = entry["issues"] = []
+        # A missing file is already an IO issue in lint's own document; `image_gate`
+        # still carries it, but it must not be counted twice.
+        if all(p == f"{name}: not a file" for p in mine) and any(
+            isinstance(issue, dict) and "not a file" in str(issue.get("description", ""))
+            for issue in issues
+        ):
+            continue
+        for problem in mine:
+            issues.append({
+                "rule": "IO", "severity": "blocker", "slide": 0,
+                "anchor": {"offset": 0, "excerpt": problem},
+                "description": problem, "suggested_fix": "", "fix_class": "layout",
+            })
+        added += len(mine)
+    totals = payload.get("totals")
+    if isinstance(totals, dict) and added:
+        totals["issues"] = int(totals.get("issues", 0)) + added
+        totals["blocker"] = int(totals.get("blocker", 0)) + added
+
 def _run_check(rest: list[str]) -> int:
-    lint_code = _forward("lint-deck.py", rest, "deck.py check")
+    as_json = "--json" in rest
+    lint_out = lint_err = ""
+    if as_json:
+        proc = _run_child("lint-deck.py", rest)
+        lint_code, lint_out, lint_err = proc.returncode, proc.stdout, proc.stderr
+    else:
+        lint_code = _forward("lint-deck.py", rest, "deck.py check")
     try:
         problems = check_images(_lint_input_files(rest))
     except (OSError, ValueError) as exc:  # unreadable / non-UTF-8 input (issue #7 D-6)
         if not lint_code:  # the lint forward already named the same bad file
             print(f"deck.py check: {_friendly_exception(exc)}", file=sys.stderr)
         return 1
+    if as_json:
+        try:
+            payload = json.loads(lint_out)
+        except ValueError:
+            sys.stdout.write(lint_out)
+        else:
+            _merge_image_gate(payload, problems)
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        if lint_err:
+            sys.stderr.write(_prescription_text(lint_err))
     for p in problems:
         print(f"FAIL {p}", file=sys.stderr)
     print("image gate: " + ("PASS" if not problems else f"{len(problems)} problem(s)"), file=sys.stderr)
@@ -526,15 +743,17 @@ def _check_document(path: Path, html: str) -> list[str]:
     return problems
 
 def check_images(paths: list[str]) -> list[str]:
-    """Every local image must already travel inside the file (issue #7 R16).
+    """Every local reference must already travel inside the file (issue #7 R16).
 
     Lint only forbids http(s) sources, so an un-inlined `assets/shot.png` passed every
     gate and shipped a self-contained deck with a broken image - the hardest failure to
     diagnose on the target machine. R16 also requires every `<img>` (a `srcset`-only
-    one included) to carry an `alt`, each image - an `<img>`, a `srcset` candidate, an
-    SVG `<image>`, the `data-logo` or a CSS `url(...)` - to stay inside the 4MB budget
-    and the document inside 24MB. Comments, `<script>` bodies and CSS comments are
-    ignored, the way lint-deck.py and the render gate ignore them.
+    one included) to carry an `alt`, each reference - an `<img>`, a `srcset` candidate,
+    an SVG `<image>`, the `data-logo`, a CSS `url(...)` and the attributes the render
+    gate reads (`<video poster>`, `<script src>`, local `<link rel=stylesheet>`, …) -
+    to stay inside the 4MB budget and the document inside 24MB. Comments, `<script>`
+    bodies and CSS comments are ignored, the way lint-deck.py and the render gate
+    ignore them.
     """
     problems: list[str] = []
     for raw in paths:
@@ -561,24 +780,40 @@ def _inline_target(rest: list[str]) -> Path | None:
         return Path(arg)
     return None
 
-def _inline_extra_images(
-    path: Path, html: str, mime_by_ext: dict[str, str]
-) -> tuple[str, list[str], list[dict[str, str]]]:
-    """Inline the references inline_images.py does not know (issue #7 D-1).
+def _inline_cap_bytes(rest: list[str], flag: str, default: int) -> int:
+    """`--max-single-mb 1.5` -> bytes; deck.py owns the budget check (issue #7 D-NEW3)."""
+    if flag in rest:
+        index = rest.index(flag)
+        if index + 1 < len(rest):
+            try:
+                return int(float(rest[index + 1]) * 1024 * 1024)
+            except ValueError:
+                pass
+    return default
 
-    `<img src>` is its job; this pass rewrites a `srcset` candidate (on `<img>` or
-    `<source>`), `data-logo`, an SVG `<image href|xlink:href>` and a CSS `url(...)` in
-    `<style>` blocks and `style=` attributes - quoted or not - so every reference the
-    R16 gate blocks has a working `deck.py inline`. A `?query` / `#fragment` suffix is
-    resolved away and dropped with the rewrite (`_ref_file_part`).
+def _inline_extra_images(
+    path: Path, html: str, mime_by_ext: dict[str, str],
+    single_cap: int = IMG_MAX_BYTES, doc_cap: int = DOC_MAX_BYTES,
+) -> tuple[str, list[str], list[dict[str, str]]]:
+    """Inline every local reference, including the `<img src>` pass (issue #7 D-1/D-NEW3).
+
+    Rewrites an `<img src>`, a `srcset` candidate (on `<img>` or `<source>`), a
+    `data-logo`, an SVG `<image href|xlink:href>`, a CSS `url(...)` in `<style>` blocks
+    and `style=` attributes, a `<video poster>`, an `<input type=image src>`, a legacy
+    `background=` - quoted or not - so every reference the gate blocks has a working
+    `deck.py inline`. A `?query` / `#fragment` suffix is resolved away and dropped with
+    the rewrite (`_ref_file_part`).
     """
     cache: dict[Path, str] = {}
     used = 0
     inlined: list[str] = []
     skipped: list[dict[str, str]] = []
     # The same masked scan `check` uses: a reference inside a comment / script string
-    # is not rewritten (offsets stay valid - the mask is the same length).
-    refs = [ref for ref in _scan_image_refs(_mask_non_markup(html)) if ref[0] != "img src"]
+    # is not rewritten (offsets stay valid - the mask is the same length). `<img src>`
+    # is included here on purpose: inline_images.py rewrote the raw file, so a
+    # commented-out `<img src>` was inlined and counted against the budget while the
+    # gate ignored it (issue #7 D-NEW3).
+    refs = _scan_image_refs(_mask_non_markup(html))
     for _what, offset, target in sorted(refs, key=lambda ref: ref[1], reverse=True):
         if _is_placeholder_ref(target) or not _is_local_file_ref(target):
             continue
@@ -588,10 +823,10 @@ def _inline_extra_images(
             continue
         if resolved not in cache:
             size = resolved.stat().st_size
-            if size > IMG_MAX_BYTES:
+            if size > single_cap:
                 skipped.append({"path": target, "reason": f"{size} bytes over single-image cap"})
                 continue
-            if used + size > DOC_MAX_BYTES:
+            if used + size > doc_cap:
                 skipped.append({"path": target, "reason": "document total cap reached"})
                 continue
             mime = mime_by_ext.get(resolved.suffix.lower())
@@ -604,28 +839,32 @@ def _inline_extra_images(
             used += size
         inlined.append(target)
         html = html[:offset] + cache[resolved] + html[offset + len(target):]
+    inlined.reverse()  # refs are rewritten back-to-front; report them in document order
     return html, inlined, skipped
 
 def _run_inline(rest: list[str]) -> int:
-    """`inline` through inline_images.py, with its tag regex widened and one extra pass.
+    """`inline` through inline_images.py, with deck.py owning every rewrite.
 
-    inline_images.IMG_TAG_RE shares the pre-fix `[^>]*` shape, so a tag whose
-    attribute value contains `>` (`alt="Growth > Churn"`) was silently skipped - the
-    R16 gate (check_images) now blocks such a deck, so the prescribed remedy must
-    actually inline it. In-process call, only the regex differs. The extra pass makes
-    the same command rewrite every shape the gate reads beyond `<img>` (issue #7 D-1).
+    inline_images.py rewrites the raw file (its `[^>]*` tag regex also misses a tag
+    whose attribute value contains `>`), so a `<img src>` inside a comment or a
+    `<script>` string was inlined and counted against the budget while `check` and the
+    browser ignored it (issue #7 D-NEW3). Its tag pass is therefore disabled - the
+    sibling still validates the input and prints the summary skeleton - and every
+    reference, `<img src>` included, goes through `_inline_extra_images`, which scans
+    the masked copy the gate reads. The result is also what the gate prescribes (issue
+    #7 D-1), and because the budgets live here, `--max-single-mb` / `--max-total-mb`
+    apply to every shape, not to `<img>` alone.
     """
     mod = _module("fatiao_inline_images", "inline_images.py")
     original_tag_re, original_mime = mod.IMG_TAG_RE, mod.MIME_BY_EXT
     # Fonts travel like images (issue #7 D-3): the gate blocks `url(font.woff2)`, so the
     # prescribed `inline` run must be able to rewrite it.
     extended_mime = {**original_mime, **EXTRA_MIME_BY_EXT}
-    mod.IMG_TAG_RE = IMG_RE
-    mod.MIME_BY_EXT = extended_mime
     saved = sys.argv
     buffer = io.StringIO()
     try:
         sys.argv = ["inline_images.py", *rest]
+        mod.IMG_TAG_RE = re.compile(r"(?!)")  # deck.py rewrites below; the sibling validates
         with contextlib.redirect_stdout(buffer):
             code = int(mod.main() or 0)
     except (OSError, ValueError) as exc:  # missing / non-UTF-8 input (issue #7 D-6)
@@ -633,7 +872,6 @@ def _run_inline(rest: list[str]) -> int:
         return 1
     finally:
         mod.IMG_TAG_RE = original_tag_re
-        mod.MIME_BY_EXT = original_mime
         sys.argv = saved
     if code != 0:
         sys.stdout.write(buffer.getvalue())
@@ -642,11 +880,17 @@ def _run_inline(rest: list[str]) -> int:
     target = _inline_target(rest)
     if target is not None and target.is_file():
         html = target.read_text(encoding="utf-8")
-        new_html, extra_inlined, extra_skipped = _inline_extra_images(target, html, extended_mime)
+        new_html, extra_inlined, extra_skipped = _inline_extra_images(
+            target, html, extended_mime,
+            _inline_cap_bytes(rest, "--max-single-mb", IMG_MAX_BYTES),
+            _inline_cap_bytes(rest, "--max-total-mb", DOC_MAX_BYTES),
+        )
         if new_html != html:
             if "--dry-run" not in rest:
                 target.write_text(new_html, encoding="utf-8")
             summary["bytes_after"] = len(new_html.encode("utf-8"))
+            if "--dry-run" not in rest:
+                print(f"wrote {target} ({summary['bytes_after']} bytes)", file=sys.stderr)
         summary["inlined"].extend(extra_inlined)
         summary["skipped"].extend(extra_skipped)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
@@ -670,7 +914,7 @@ def _forward_cmd(argv: list[str]) -> int | None:
     if cmd == "regress":
         return _forward("regress.py", rest, "deck.py regress")
     if cmd == "lint":
-        return _forward("lint-deck.py", rest, "deck.py lint")
+        return _run_lint(rest)
     if cmd == "inline":
         return _run_inline(rest)
     if cmd == "check":

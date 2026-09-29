@@ -200,6 +200,9 @@ function nextFamily(prev, usedInWindow) {
 `deck.py render --from-json …`):
 
 ```bash
+# set once per shell: this skill's own folder
+SKILL="$APPDATA/Fatiao/agent/skills/fatiao-slides"   # PowerShell: $env:SKILL = "$env:APPDATA\Fatiao\agent\skills\fatiao-slides"
+
 # emit (HTML -> JSON); pass --measured for real DOM geometry from review.py
 bash "$SKILL/deck.sh" emit json deck.html --measured .review/render.json --out deck.json
 bash "$SKILL/deck.sh" emit json deck.html --out deck.json   # inline/decimal geometry only
@@ -264,6 +267,13 @@ numbers.
   cells, chart series, shape fill) is refused with the block id and both kinds named,
   never accepted by the text-only splice and silently dropped. A geometry edit
   (`x/y/w/h`) on a slot block is applied - the renderer stamps it as `data-x/y/w/h`.
+  Slot ids, `data-page`, `class` and `style` values are **entity-decoded** before they
+  are read, the way the browser decodes an attribute value (`data-slot="met&#114;ic"`
+  names `metric`, `class="sli&#100;e"` is a slide); comment content is not markup (a
+  `data-slot` inside `<!-- … -->` neither duplicates a real slot nor swallows a page);
+  and an **unclosed** or **nested** `data-slot` element is refused with the slot named
+  (`render` exits non-zero) - an unclosed element cannot be spliced and a nested one
+  would lose the inner edit, so neither may be accepted and dropped.
 - A JSON without `source` (written by hand) still renders: the section is built from
   the blocks, geometry included; a contract family is rebuilt from its template. The
   family must be a shipped layout slug (or the `unknown` sentinel) — `render` exits

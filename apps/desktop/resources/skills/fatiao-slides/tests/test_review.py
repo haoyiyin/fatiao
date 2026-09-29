@@ -47,13 +47,22 @@ Covered acceptance criteria from the issue:
   * finalize re-derives `findings[]` and the page coverage from the recorded
     measurements, so an edited render.json (findings emptied, page list emptied, canvas
     swapped) cannot ride an OK out of the gate;
+  * a page that hit the 600-element measurement cap (`truncated: true`) blocks delivery:
+    `render` fails it and `finalize` refuses the render state even with a fresh pass;
+  * a local file hidden behind a CSS custom property (`image-set(var(--u) 1x)` with
+    `--u: "vbg.png"`) or inside `<iframe srcdoc>` markup is refused instead of resolved
+    (real headless Chrome resolves and fetches both);
   * the whole 2-page loop runs in a few seconds, with no install of any kind.
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
+import contextlib
+import html as _html
 import importlib.util
+import io
 import json
 import re
 import shutil
@@ -654,6 +663,109 @@ check("a data: presentation-attribute url() is self-contained",
       review.local_asset_problem(
           '<div class="deck"><section data-page="1" class="slide">'
           '<svg><rect filter="url(data:image/svg+xml;base64,AA)"/></svg></section></div>') is None)
+
+# C-NEW2 (round 5, fail-open): a local image-set candidate routed through a CSS custom
+# property is invisible to the literal scan, while Chrome resolves `--u` at computed-value
+# time and fetches the file (real Chrome proof further down). Refuse rather than resolve:
+# the property may be declared anywhere in the document.
+def _page(markup: str) -> str:
+    return ('<div class="deck"><section data-page="1" class="slide">'
+            + markup + "</section></div>")
+
+check("image-set(var(--u) 1x) with a string custom property is refused",
+      review.local_asset_problem(_page(
+          '<style>:root{--u:"vbg.png"}.s{background-image:image-set(var(--u) 1x)}</style>')) is not None)
+check("...the same indirection in a style attribute is refused too",
+      review.local_asset_problem(_page(
+          '<div style="--u:\'inl.png\';background-image:image-set(var(--u) 1x)"></div>')) is not None)
+check("url(var(--u)) is inert in Chrome (computed none), so it is not refused",
+      review.local_asset_problem(_page(
+          '<div style="background-image:url(var(--u))"></div>')) is None)
+check("a plain colour var() is not a reference (no false positive)",
+      review.local_asset_problem(_page('<div style="background:var(--bg)"></div>')) is None)
+check("a candidate literally named var(--x).png is not a var() indirection",
+      review.local_asset_problem(_page(
+          '<div style="background-image:url(\'var(--x).png\')"></div>')) is None)
+
+# C-NEW3 (round 5, fail-open): `srcdoc` is markup Chrome parses and resolves relative
+# references in, but html.parser hands it over as an opaque attribute value - scan it as
+# markup, bounded, instead of shipping the invisible broken reference.
+check("a local <img> inside <iframe srcdoc> is refused",
+      review.local_asset_problem(_page(
+          '<iframe srcdoc="<img src=\'srcd.png\'>"></iframe>')) is not None)
+check("...and the refusal names the srcdoc route",
+      "srcdoc" in (review.local_asset_problem(_page(
+          '<iframe srcdoc="<img src=\'srcd.png\'>"></iframe>')) or ""))
+check("a data: image inside srcdoc is self-contained",
+      review.local_asset_problem(_page(
+          '<iframe srcdoc="<img src=\'data:image/png;base64,AA\'>"></iframe>')) is None)
+check("a CSS url() inside srcdoc is refused too",
+      review.local_asset_problem(_page(
+          '<iframe srcdoc="<style>.x{background:url(vbg.png)}</style>"></iframe>')) is not None)
+check("srcdoc markup without local references stays clean",
+      review.local_asset_problem(_page('<iframe srcdoc="<p>hello</p>"></iframe>')) is None)
+check("a nested srcdoc is followed",
+      review.local_asset_problem(_page(
+          '<iframe srcdoc="<iframe srcdoc=\'<img src=nest.png>\'></iframe>"></iframe>')) is not None)
+
+
+def _wrap_srcdoc(markup: str) -> str:
+    # real nesting must entity-escape the inner markup; quote juggling breaks at level 3
+    return f'<iframe srcdoc="{_html.escape(markup, quote=True)}"></iframe>'
+
+
+deep_srcdoc = "<img src=deep.png>"
+for _ in range(getattr(review, "SRCDOC_MAX_DEPTH", 4) + 2):
+    deep_srcdoc = _wrap_srcdoc(deep_srcdoc)
+check("srcdoc nesting past the scan depth is refused, not silently skipped",
+      review.local_asset_problem(_page(deep_srcdoc)) is not None)
+
+# C-NEW1 (round 5, fail-open): a page over the 600-block cap was only partially measured,
+# so a clipped block after the cap produced findings=[] and finalize still printed OK.
+check("truncation_problem() exists (the cap must be blockable)",
+      callable(getattr(review, "truncation_problem", None)))
+_trunc = (review.truncation_problem({"page": 3, "truncated": True, "blocks": [{}] * 600,
+                                     "element_count": 708})
+          if callable(getattr(review, "truncation_problem", None)) else None)
+check("a truncated page names the cap and the measured/total counts",
+      _trunc is not None and "600" in _trunc and "708" in _trunc, str(_trunc))
+check("a page that measured every element is not a truncation problem",
+      callable(getattr(review, "truncation_problem", None))
+      and review.truncation_problem({"page": 3, "blocks": [{}], "element_count": 1}) is None)
+
+# ...and the cap is wired into `render` itself (no Chromium: a fake run_chrome returns a
+# real marker payload, so the whole cmd_render path runs).
+def _fake_chrome_truncated(chrome, page_html, png, canvas, timeout=60, attempts=2):
+    png.parent.mkdir(parents=True, exist_ok=True)
+    png.write_bytes(b"\x89PNG\r\n\x1a\ntruncated")
+    payload = {"page": 1, "canvas": {"w": 1920, "h": 1080}, "scale": 1.0,
+               "slide": {"x": 0, "y": 0, "w": 1920, "h": 1080}, "blocks": [],
+               "truncated": True, "element_count": 708, "overflow_blocks": [],
+               "fonts_ready": True, "font_status": "loaded"}
+    blob = base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
+    return f'<script type="application/json" id="fatiao-review-data">{blob}</script>', ""
+
+orig_find_chrome, orig_run_chrome = review.find_chrome, review.run_chrome
+trunc_tmp = Path(tempfile.mkdtemp(prefix="fatiao-slides-review-cap-"))
+try:
+    cap_deck = trunc_tmp / "deck.html"
+    cap_deck.write_text(DECK_OK, encoding="utf-8")
+    review.find_chrome = lambda: Path("/fake/chrome")
+    review.run_chrome = _fake_chrome_truncated
+    cap_err = io.StringIO()
+    with contextlib.redirect_stderr(cap_err):
+        cap_rc = review.cmd_render(argparse.Namespace(deck=str(cap_deck),
+                                                      out=trunc_tmp / ".review"))
+    check("render fails a page that hit the measurement cap", cap_rc == 1, cap_err.getvalue()[-300:])
+    check("...naming the cap and the counts",
+          "600" in cap_err.getvalue() and "708" in cap_err.getvalue(),
+          cap_err.getvalue()[-300:])
+    check("...and commits no render state",
+          not (trunc_tmp / ".review" / "render.json").exists())
+finally:
+    review.find_chrome, review.run_chrome = orig_find_chrome, orig_run_chrome
+    shutil.rmtree(trunc_tmp, ignore_errors=True)
+
 # D-4: the delivery diagram must name `check` - `lint` alone exits 0 on a relative
 # `<img src>` (the inlining gate lives in `check`), so a model following the diagram would
 # skip the gate this whole module exists for.
@@ -768,6 +880,38 @@ try:
               cwd=asset_tmp)
     check("render refuses a url() in an SVG presentation attribute",
           res.returncode == 1 and "pic.svg" in res.stderr, res.stderr[-300:])
+
+    # C-NEW2/C-NEW3 wired into `render` (the refusal happens before Chromium discovery,
+    # so nothing is launched here).
+    var_deck = asset_tmp / "var-image.html"
+    var_deck.write_text(
+        '<!doctype html><html><head><style>.deck{width:1920px;height:1080px}'
+        '.slide{position:absolute;inset:0}:root{--u:"vbg.png"}'
+        ".hero{background-image:image-set(var(--u) 1x)}</style></head><body><div class=\"deck\">"
+        '<section data-page="1" class="slide"><div class="hero"></div></section>'
+        "</div></body></html>", encoding="utf-8")
+    res = run("render", str(var_deck), "--out", str(asset_tmp / ".review-var"), cwd=asset_tmp)
+    check("render refuses an image-set candidate behind var()",
+          res.returncode == 1 and "custom property" in res.stderr, res.stderr[-300:])
+    srcdoc_deck = asset_tmp / "srcdoc.html"
+    srcdoc_deck.write_text(
+        '<!doctype html><html><head><style>.deck{width:1920px;height:1080px}'
+        '.slide{position:absolute;inset:0}</style></head><body><div class="deck">'
+        '<section data-page="1" class="slide">'
+        '<iframe srcdoc="<img src=\'srcd.png\'>"></iframe></section></div></body></html>',
+        encoding="utf-8")
+    res = run("render", str(srcdoc_deck), "--out", str(asset_tmp / ".review-srcdoc"),
+              cwd=asset_tmp)
+    check("render refuses a local <img> inside iframe srcdoc",
+          res.returncode == 1 and "srcdoc" in res.stderr, res.stderr[-300:])
+    # Round 5: the fix text still claimed a CSS url() / SVG <image> "must be inlined by
+    # hand" although `deck.py inline` rewrites both (R16 widening).
+    res = run("render", str(bg_deck), "--out", str(asset_tmp / ".review-bg-text"), cwd=asset_tmp)
+    check("the render fix text points at deck.py inline, not hand-inlining",
+          res.returncode == 1 and "deck.py inline" in res.stderr
+          and "must be inlined by hand" not in res.stderr, res.stderr[-400:])
+    check("...and says a CSS url() is part of what deck.py inline rewrites",
+          "a CSS url() in <style>/style=" in res.stderr, res.stderr[-400:])
 finally:
     shutil.rmtree(asset_tmp, ignore_errors=True)
 
@@ -823,6 +967,36 @@ try:
     res = run("finalize", "--out", str(review_dir), cwd=tamper_tmp)
     check("finalize refuses a render.json measured for another canvas",
           res.returncode == 1 and "another deck" in res.stdout, res.stdout[-300:])
+
+    # C-NEW1 (round 5): a page over the 600-block cap was only partially measured; a fresh
+    # pass review must not carry it past the gate (the blocks after the cap were never
+    # looked at).
+    page = {"page": 1, "png": "pages/page-1.png", "blocks": [], "findings": [],
+            "truncated": True, "element_count": 708}
+    review_dir = _synthetic_state(tamper_tmp, ".review-truncated", tamper_deck, one_page, [page])
+    res = run("record", "--slide", "1", "--verdict", "pass", "--summary", "looked at the png",
+              "--out", str(review_dir), cwd=tamper_tmp)
+    check("a pass can be recorded on a truncated render state",
+          res.returncode == 0, res.stderr[-200:])
+    res = run("finalize", "--out", str(review_dir), cwd=tamper_tmp)
+    check("finalize blocks a truncated (partially measured) page even with a fresh pass",
+          res.returncode == 1 and "600" in res.stdout and "measurement cap" in res.stdout
+          and "OK: every page" not in res.stdout,
+          res.stdout[-500:])
+
+    # Round 5 (D-5): finalize's asset prescription must not send the reader hand-inlining
+    # what `deck.py inline` rewrites (a CSS url() in a style block/attribute).
+    asset_html = one_page.replace("</style>", ".hero{background-image:url(bg.png)}</style>")
+    assert asset_html != one_page
+    asset_deck = tamper_tmp / "deck_asset.html"
+    asset_deck.write_text(asset_html, encoding="utf-8")
+    page = {"page": 1, "png": "pages/page-1.png", "blocks": [], "findings": []}
+    review_dir = _synthetic_state(tamper_tmp, ".review-asset-text", asset_deck, asset_html, [page])
+    res = run("finalize", "--out", str(review_dir), cwd=tamper_tmp)
+    check("finalize's asset prescription names deck.py inline and what it rewrites",
+          res.returncode == 1 and "deck.py inline" in res.stdout
+          and "a CSS url() in <style>/style=" in res.stdout
+          and "must be inlined by hand" not in res.stdout, res.stdout[-500:])
 
     two_deck = tamper_tmp / "deck2.html"
     two_deck.write_text(DECK_OK, encoding="utf-8")
@@ -1400,6 +1574,39 @@ else:
           review.local_asset_problem(
               '<div class="deck"><section data-page="1" class="slide">'
               '<svg><rect filter="url(pic.svg#f)"/></svg></section></div>') is not None)
+
+    # C-NEW2/C-NEW3 (round 5): prove with the real renderer that Chrome fetches the file
+    # behind a var()-routed image-set candidate and resolves a relative <img src> inside
+    # `<iframe srcdoc>` against the deck - so "the scan cannot see it" must mean refuse.
+    (probe_dir / "vbg.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (probe_dir / "srcd.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    var_title = _chrome_title(
+        "imageset-var",
+        "<!doctype html><html><head><style>:root{--u:\"vbg.png\"}"
+        ".s{background-image:image-set(var(--u) 1x)}</style></head><body><div class=\"s\"></div>"
+        "<script>document.title ="
+        "getComputedStyle(document.querySelector('.s')).backgroundImage;</script></body></html>")
+    check("real Chrome resolves image-set(var(--u) 1x) to a local file URL",
+          "vbg.png" in var_title and "file:" in var_title, var_title)
+    # ...and why `url(var(--x))` is deliberately NOT refused: Chrome cannot substitute
+    # into a url-token, so the whole declaration computes to `none` (no fetch).
+    urlvar_title = _chrome_title(
+        "url-var",
+        "<!doctype html><html><head><style>:root{--u:\"vbg.png\"}"
+        ".s{background-image:url(var(--u))}</style></head><body><div class=\"s\"></div>"
+        "<script>document.title ="
+        "getComputedStyle(document.querySelector('.s')).backgroundImage;</script></body></html>")
+    check("real Chrome computes url(var(--u)) to none (inert, not a reference)",
+          urlvar_title == "none", urlvar_title)
+    srcdoc_title = _chrome_title(
+        "srcdoc-ref",
+        '<!doctype html><html><body><iframe id="f" srcdoc="<img id=\'j\' src=\'srcd.png\'>">'
+        "</iframe><script>setTimeout(function(){var d=document.getElementById('f').contentDocument;"
+        "var i=d&&d.getElementById('j');"
+        "document.title=i?(i.currentSrc||i.src):'no-img';},200);</script></body></html>")
+    check("real Chrome resolves the <img> inside srcdoc against the deck",
+          "srcd.png" in srcdoc_title and "file:" in srcdoc_title, srcdoc_title)
+
     # ...and the refusal is actually wired into `render` (a scan alone is not a gate).
     # Local-asset refusal happens before Chromium discovery, so this never launches one.
     import_probe_deck = tmp / "deck_import_forms.html"

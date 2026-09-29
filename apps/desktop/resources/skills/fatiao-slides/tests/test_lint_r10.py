@@ -1078,6 +1078,172 @@ check("constraints.md documents the selector model and its ceilings",
       all(term in doc for term in ("specificity", ":nth-child", "descendant/child chains",
                                    "`em`")), "")
 
+# 9. R10 fourth re-audit (lane A residual holes) ───────
+
+_deck9_seq = 0
+def deck9(body: str, css: str = "") -> Path:
+    """Named-per-use fixture: no hash collisions between the re-audit fixtures."""
+    global _deck9_seq
+    _deck9_seq += 1
+    f = tmp / f"v9-{_deck9_seq}.html"
+    f.write_text(deck_html(body, css), encoding="utf-8")
+    return f
+
+# 9a. the H7 table exemption needs a table Chromium really renders with real values.
+bars3 = ('<div style="height:40px"></div><div style="height:90px"></div>'
+         '<div style="height:140px"></div>')
+hidden_tables = {
+    "display-none": '<table style="display:none"><tr><td>42</td></tr></table>',
+    "hidden-attribute": "<table hidden><tr><td>42</td></tr></table>",
+    "visibility-hidden": '<table style="visibility:hidden"><tr><td>42</td></tr></table>',
+    "hidden-ancestor": '<div style="display:none"><table><tr><td>42</td></tr></table></div>',
+    "nbsp-only": "<table><tr><td>&nbsp;</td></tr></table>",
+}
+for name, table in hidden_tables.items():
+    f = tmp / f"h7-exempt-{name}.html"
+    f.write_text(screenshot('<section class="slide" data-page="1">'
+                            f'{bars3}{table}</section>'), encoding="utf-8")
+    r = run(f)
+    check(f"H7 is not exempted by a {name} table",
+          r.returncode == 1 and "[H7]" in r.stdout, r.stdout)
+check("_ships_table_values only counts a rendered table with real cell text",
+      lint._ships_table_values('<table style="display:none"><tr><td>42</td></tr></table>') is False
+      and lint._ships_table_values("<table hidden><tr><td>42</td></tr></table>") is False
+      and lint._ships_table_values("<table><tr><td>&nbsp;</td></tr></table>") is False
+      and lint._ships_table_values(
+          '<div style="display:none"><table><tr><td>42</td></tr></table></div>') is False
+      and lint._ships_table_values("<table><tr><td>42</td></tr></table>") is True, "")
+
+# 9b. HTML entities in a style attribute are decoded before the declaration is parsed.
+entity_cases = {
+    "font-size": ("font-size:&#57;6px;line-height:1.0", "H3a"),
+    "hex-colour": ("font-size:20px;color:&#35;7aa2f7", "H4"),
+}
+for name, (style, rule) in entity_cases.items():
+    r = run(deck9(S8 + f'<h1 style="{style}">x</h1></section>'))
+    check(f"an entity-encoded {name} is read as a declaration ({rule})",
+          r.returncode == 1 and f"[{rule}]" in r.stdout, r.stdout)
+check("_decode_style_values decodes entities and escapes in the style attribute",
+      hasattr(lint, "_decode_style_values")
+      and lint._decode_style_values('<h1 style="font-size:&#57;6px">x</h1>')
+      == '<h1 style="font-size:96px    ">x</h1>'
+      and len(lint._decode_style_values('<h1 style="a&#35;b">x</h1>'))
+      == len('<h1 style="a&#35;b">x</h1>'), "")
+
+# 9c. CSS escapes are honoured in property names, values and selectors, and an escaped whitelisted
+#     family must not false-positive.
+escape_cases = {
+    "escaped property and value": (
+        S8 + '<h1 style="font-s\\69 ze:96px;line-height:1.0">x</h1></section>', "", ("H3a",)),
+    "escaped class selector": (
+        S8 + '<h1 class="big">x</h1></section>',
+        ".b\\69 g{font-size:96px;line-height:1.0;min-width:300px}", ("H3a", "H3c")),
+    "escaped selector for H4": (
+        S8 + '<h1 class="brand">x</h1></section>',
+        ".br\\61 nd{color:#7aa2f7}", ("H4",)),
+    "escaped font property": (
+        S8 + '<h1 style="\\66 ont-family:Lobster">x</h1></section>', "", ("H6",)),
+}
+for name, (body, css, rules) in escape_cases.items():
+    r = run(deck9(body, css))
+    check(f"CSS escapes: {name}",
+          r.returncode == 1 and all(f"[{rule}]" in r.stdout for rule in rules), r.stdout)
+escaped_ok = run(deck9(S8 + '<h1 style="font-family:\\49 nter">x</h1></section>'))
+check("CSS escapes: an escaped whitelisted family does not false-positive",
+      escaped_ok.returncode == 0, escaped_ok.stdout[-200:])
+check("_css_unescape decodes hex and literal escapes like a browser",
+      hasattr(lint, "_css_unescape")
+      and lint._css_unescape("font-s\\69 ze") == "font-size"
+      and lint._css_unescape("\\66 ont-family") == "font-family"
+      and lint._css_unescape(".b\\69 g") == ".big"
+      and lint._css_unescape("\\49 nter") == "Inter", "")
+
+# 9d. an element-local custom property sizes each element on its own.
+local_var = "".join(f'<div style="--h:{h}px;height:var(--h)"></div>' for h in (40, 90, 140))
+f = tmp / "h7-local-var.html"
+f.write_text(screenshot(f'<section class="slide" data-page="1">{local_var}</section>'),
+             encoding="utf-8")
+check("H7 reads an element-local var() size per element",
+      run(f).returncode == 1 and "[H7]" in run(f).stdout, run(f).stdout[:200])
+
+# 9e. the inset shorthand separates groups exactly like its longhands.
+def _placed(style: str) -> str:
+    return f'<div style="{style}"></div>'
+longhand_place = (
+    _placed("position:absolute;top:10%;right:0;bottom:auto;left:5%;width:120px;height:80px")
+    + _placed("position:absolute;top:20%;right:0;bottom:auto;left:40%;width:200px;height:40px")
+    + _placed("position:absolute;top:50%;right:0;bottom:auto;left:10%;width:60px;height:150px"))
+inset_place = (
+    _placed("position:absolute;inset:10% 0 auto 5%;width:120px;height:80px")
+    + _placed("position:absolute;inset:20% 0 auto 40%;width:200px;height:40px")
+    + _placed("position:absolute;inset:50% 0 auto 10%;width:60px;height:150px"))
+for name, body in (("longhand", longhand_place), ("inset", inset_place)):
+    f = tmp / f"h7-composition-{name}.html"
+    f.write_text(screenshot(f'<section class="slide" data-page="1">{body}</section>'),
+                 encoding="utf-8")
+    r = run(f)
+    check(f"a {name}-spelled offset composition is not a chart (no false H7)",
+          r.returncode == 0, r.stdout[-200:])
+_bars_same_inset = "".join(
+    f'<div style="position:absolute;inset:0;height:{h}px"></div>' for h in (40, 90, 140))
+f = tmp / "h7-inset-bars.html"
+f.write_text(screenshot(f'<section class="slide" data-page="1">{_bars_same_inset}</section>'),
+             encoding="utf-8")
+check("a real bar chart spelled with a shared inset still FAILs H7",
+      run(f).returncode == 1 and "[H7]" in run(f).stdout, run(f).stdout[:200])
+check("_shape_of expands inset into the four longhands",
+      lint._shape_of({"inset": ("10% 0 auto 5%", "inline")})
+      == "top:10%|left:5%|right:0|bottom:auto"
+      and lint._shape_of({"inset": ("0", "inline")}) == "top:0|left:0|right:0|bottom:0", "")
+
+# 9f. a @media query the fixed 1920x1080 canvas can never satisfy is not evaluated; one that can
+#     hold (including `print`) and every @supports rule are (fail-closed).
+media_never = run(deck9(S8 + '<h1 class="big">x</h1></section>',
+                        "@media (max-width:100px){.big{font-size:96px;line-height:1.0}}"))
+check("@media the canvas can never satisfy does not produce H3a",
+      media_never.returncode == 0, media_never.stdout[-200:])
+media_applies = run(deck9(S8 + '<h1 class="big">x</h1></section>',
+                          "@media (min-width:800px){.big{font-size:96px;line-height:1.0}}"))
+check("@media a query the canvas satisfies is still evaluated",
+      media_applies.returncode == 1 and "[H3a]" in media_applies.stdout,
+      media_applies.stdout[-200:])
+media_print = run(deck9(S8 + '<h1 class="big">x</h1></section>',
+                        "@media print{.big{font-size:96px;line-height:1.0}}"))
+check("@media print rules are evaluated (the PDF export prints)",
+      media_print.returncode == 1 and "[H3a]" in media_print.stdout, media_print.stdout[-200:])
+supports_run = run(deck9(S8 + '<h1 class="big">x</h1></section>',
+                         "@supports (display:grid){.big{font-size:96px;line-height:1.0}}"))
+check("@supports rules are evaluated (cannot be proven dead)",
+      supports_run.returncode == 1 and "[H3a]" in supports_run.stdout, supports_run.stdout[-200:])
+media_font = run(deck9(S8 + '<h1 class="dead">x</h1></section>',
+                       "@media (max-width:100px){.dead{font-family:Lobster}}"))
+check("a dead @media body is not read as an H6 declaration",
+      media_font.returncode == 0, media_font.stdout[-200:])
+check("_media_query_may_apply models the fixed canvas (and fails closed)",
+      hasattr(lint, "_media_query_may_apply")
+      and lint._media_query_may_apply("(max-width:100px)") is False
+      and lint._media_query_may_apply("(min-width:1920px)") is True
+      and lint._media_query_may_apply("(max-height:500px)") is False
+      and lint._media_query_may_apply("(min-width:2500px)") is False
+      and lint._media_query_may_apply("print") is True
+      and lint._media_query_may_apply("(max-width:100px) or (min-width:8px)") is True, "")
+
+# 9g. the wrapper chain is folded without a depth cap.
+def _wrapped(height: int, depth: int = 9) -> str:
+    markup = f'<div style="height:{height}px"></div>'
+    for _ in range(depth):
+        markup = f'<div class="w">{markup}</div>'
+    return markup
+f = tmp / "h7-deep-wrapper.html"
+f.write_text(screenshot('<section class="slide" data-page="1">'
+                        + "".join(_wrapped(h) for h in (40, 90, 140)) + "</section>"),
+             encoding="utf-8")
+check("H7 folds a 9-deep content-free wrapper chain (no depth cap)",
+      run(f).returncode == 1 and "[H7]" in run(f).stdout, run(f).stdout[:200])
+
+check("constraints.md documents the fourth re-audit behaviour",
+      all(term in doc for term in ("css escapes", "element-local", "`inset`", "@media")), "")
+
 print()
 if failures:
     print(f"test_lint_r10: {failures} failure(s)")

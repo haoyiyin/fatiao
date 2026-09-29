@@ -5,6 +5,13 @@ fatiao-slides deck. Follow these steps in order. All commands go through the
 launcher (`deck.ps1` on Windows, `deck.sh` on macOS/Linux) — the target machine
 has no `python` on PATH, the launcher resolves the app's own interpreter.
 
+Every command below calls the skill through `$SKILL`, this skill's own folder — set it once per shell:
+
+```bash
+SKILL="$APPDATA/Fatiao/agent/skills/fatiao-slides"   # PowerShell: $env:SKILL = "$env:APPDATA\Fatiao\agent\skills\fatiao-slides"
+# macOS: SKILL="$HOME/Library/Application Support/Fatiao/agent/skills/fatiao-slides"
+```
+
 ## 1. Understand the deck
 
 Before touching files, clarify:
@@ -27,7 +34,7 @@ title/subtitle/author/date — no edit pass afterwards:
 
 ```bash
 "$SKILL/deck.sh" slots --title "…" --subtitle "…" --author "…" --date "…" --out preview/
-"$SKILL/deck.sh" slots --check-copy preview/cover-*.html      # exit 1 if internals leaked
+"$SKILL/deck.sh" slots --check-copy preview/cover-*.html      # glob or directory; exit 1 if internals leaked
 ```
 
 When the user has already named a look (or says "you pick"), use the audience

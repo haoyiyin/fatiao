@@ -111,6 +111,20 @@ CSS_AT_KEYWORD_RE = re.compile(r"@((?:\\[0-9a-fA-F]{1,6}\s?|\\.|[A-Za-z0-9_-])+)
 # url()/`@import` scan alone leaks a live local reference (verifier finding).
 IMAGE_SET_RE = re.compile(r"(?:-webkit-)?image-set\s*\(", re.I)
 CSS_STRING_RE = re.compile(r"""(['"])([^'"\n]*)\1""")
+# An `image-set(...)` whose candidate is built from a CSS custom property
+# (`image-set(var(--u) 1x)`): Chrome substitutes `--u` at computed-value time and fetches
+# the file (`image-set(url("file:///…/vbg.png") 1dppx)`, probed), while the literal scan
+# sees only `var(`. The property can be declared anywhere in the document (or not at all),
+# so the call site alone cannot prove the reference self-contained - refused conservatively
+# (verifier finding). `url(var(--x))`, by contrast, is a url-token Chrome cannot substitute
+# into and computes to `none` (probed) - not a reference, so it is deliberately not
+# refused.
+IMAGE_SET_CALL_RE = re.compile(r"(?:-webkit-)?image-set\s*\(", re.I)
+VAR_ENV_RE = re.compile(r"\b(?:var|env)\s*\(", re.I)
+# A `<iframe srcdoc>` is markup Chrome parses and resolves relative references in, but
+# `html.parser` hands it over as an opaque attribute value (verifier finding). Recursion
+# through nested srcdoc markup is bounded.
+SRCDOC_MAX_DEPTH = 4
 PLACEHOLDER_REFS = ("", "…", "...", "#")
 NON_LOCAL_REF_PREFIXES = ("data:", "http://", "https://", "//", "about:", "blob:", "var(", "{")
 
@@ -130,7 +144,7 @@ REF_ATTRS: dict[str, tuple[str, ...]] = {
     "source": ("src", "srcset"),
     "track": ("src",),
     "embed": ("src",),
-    "iframe": ("src",),
+    "iframe": ("src", "srcdoc"),  # srcdoc is markup Chrome resolves local refs in
     "object": ("data",),
     "script": ("src",),
     "body": ("background",),
@@ -431,6 +445,56 @@ def _image_set_candidates(text: str) -> list[str]:
             out.append(string_match.group(2))
     return out
 
+def _call_inner(text: str, open_paren: int) -> tuple[str, int]:
+    """The text between `text[open_paren] == '('` and its matching `)`, quote-aware.
+
+    Returns `(inner, close_index)`; an unterminated call yields the rest of the text and
+    `len(text)`. Nested parens (`var(--u)`, `url(...)`) and a `)` inside a string do not
+    end the call early.
+    """
+    start = open_paren + 1
+    i, depth, quote = open_paren, 0, ""
+    while i < len(text):
+        char = text[i]
+        if quote:
+            i += 1
+            if char == "\\":
+                i += 1
+            elif char == quote:
+                quote = ""
+            continue
+        if char in "'\"":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return text[start:i], i
+        i += 1
+    return text[start:], len(text)
+
+def _var_indirected_refs(text: str) -> list[str]:
+    """`image-set()` calls whose candidate is built from `var()`/`env()`.
+
+    `:root{--u:"vbg.png"} .s{background-image:image-set(var(--u) 1x)}` is resolved by
+    Chrome into `image-set(url("file:///…/vbg.png") 1dppx)` and fetched (probed), while
+    the literal scan sees only `var(--u)`. The custom property may be declared anywhere
+    (or nowhere), so the reference cannot be proven self-contained - refuse it.
+    `url(var(--x))` is not scanned: Chrome cannot substitute into a url-token there and
+    computes the whole declaration to `none` (probed), so it is not a reference.
+    Quoted strings are removed before the `var(` search, so a candidate literally named
+    `var(--x).png` is not misread as an indirection.
+    """
+    out: list[str] = []
+    for match in IMAGE_SET_CALL_RE.finditer(text):
+        inner, end = _call_inner(text, match.end() - 1)
+        if not VAR_ENV_RE.search(CSS_STRING_RE.sub("", inner)):
+            continue
+        snippet = " ".join(text[match.start():min(end + 1, len(text))].split())
+        out.append(snippet[:80] + ("…" if len(snippet) > 80 else ""))
+    return out
+
 def _strip_css_comments(text: str) -> str:
     """Remove CSS comments, quote-aware, so the ref scans see what Chrome parses.
 
@@ -523,24 +587,29 @@ def _css_import_targets(text: str) -> list[str]:
         out.append(_css_unescape("".join(raw)))
     return out
 
-def local_asset_problem(html: str) -> str | None:
-    """Local, non-inlined asset references, or None when the deck is self-contained.
+def _local_refs(html: str, depth: int = 0) -> tuple[list[str], list[str]]:
+    """(named local references, unverifiable var()/env() references) in one document.
 
-    `artifact.import` ships one HTML file and the renderer runs from `.review/tmp/`, so
-    `<img src="pic.png">` measures a broken glyph and a CSS `url('bg.png')` paints an
-    empty box - neither leaves a geometry finding, so a deck full of assets nobody will
-    ever see could pass `finalize` (verifier finding). `REF_ATTRS` covers the reference
-    kinds beyond `<img>` (SVG `<image>`/`<feImage>`, `<video poster>`, `<input type=image>`,
-    legacy `background=`, local `<link rel=stylesheet>`/`<script src>`, ...); `data-logo`
-    (the documented logo path) is read directly, `URL_ATTRS` covers a `url()` in an SVG
-    presentation attribute (`filter=`/`clip-path=`/`mask=`/... - no `style=`, no tag to
-    look up), and the CSS scan covers `url(...)`, `@import` (quoted, comments between
-    tokens, CSS-escaped at-keyword) and the quoted candidates of
-    `image-set()`/`-webkit-image-set()` in style blocks and style attributes.
+    `depth` bounds `<iframe srcdoc>` recursion: the value is markup Chrome parses and
+    resolves relative references in, so it is scanned like any other markup instead of
+    being read as an opaque attribute value (verifier finding).
     """
     scan = _scan(html)
     refs: list[str] = []
+    var_refs: list[str] = []
     for tag, attr, value in scan.asset_refs:
+        if tag == "iframe" and attr == "srcdoc":
+            if depth < SRCDOC_MAX_DEPTH:
+                nested, nested_var = _local_refs(value, depth + 1)
+                refs.extend(f"iframe srcdoc > {r}" for r in nested)
+                var_refs.extend(f"iframe srcdoc > {r}" for r in nested_var)
+            else:
+                # A browser still resolves refs that deep into this markup, so refusing is
+                # the only honest answer (the ceiling is documented, and flattening the
+                # nesting is the fix).
+                refs.append(f"iframe srcdoc nested deeper than {SRCDOC_MAX_DEPTH} levels "
+                            f"(not scanned - flatten it)")
+            continue
         targets = _srcset_targets(value) if attr == "srcset" else [value]
         refs.extend(f'{tag} {attr}="{t}"' for t in targets if _is_local_asset(t))
     css_texts = ([block for _in_slide, block in scan.style_blocks]
@@ -556,12 +625,45 @@ def local_asset_problem(html: str) -> str | None:
         for target in _image_set_candidates(text):
             if _is_local_asset(target):
                 refs.append(f"image-set('{target}')")
+        var_refs.extend(_var_indirected_refs(text))
+    return refs, var_refs
+
+def local_asset_problem(html: str) -> str | None:
+    """Local, non-inlined asset references, or None when the deck is self-contained.
+
+    `artifact.import` ships one HTML file and the renderer runs from `.review/tmp/`, so
+    `<img src="pic.png">` measures a broken glyph and a CSS `url('bg.png')` paints an
+    empty box - neither leaves a geometry finding, so a deck full of assets nobody will
+    ever see could pass `finalize` (verifier finding). `REF_ATTRS` covers the reference
+    kinds beyond `<img>` (SVG `<image>`/`<feImage>`, `<video poster>`, `<input type=image>`,
+    legacy `background=`, local `<link rel=stylesheet>`/`<script src>`, ...); `data-logo`
+    (the documented logo path) is read directly, `URL_ATTRS` covers a `url()` in an SVG
+    presentation attribute (`filter=`/`clip-path=`/`mask=`/... - no `style=`, no tag to
+    look up), and the CSS scan covers `url(...)`, `@import` (quoted, comments between
+    tokens, CSS-escaped at-keyword) and the quoted candidates of
+    `image-set()`/`-webkit-image-set()` in style blocks and style attributes.
+
+    Two shapes a browser honours but a literal scan cannot resolve are refused instead
+    of resolved: an `image-set()` candidate built from a `var()`/`env()` custom property,
+    and a local reference inside `<iframe srcdoc>` markup. Both are live local fetches for
+    Chrome (probed), so "cannot verify" must mean "refuse" - the ceiling is documented in
+    references/review.md §3.
+    """
+    refs, var_refs = _local_refs(html)
     uniq = list(dict.fromkeys(refs))  # de-dupe, keep order
-    if not uniq:
-        return None
-    shown = "; ".join(uniq[:5]) + ("; …" if len(uniq) > 5 else "")
-    return (f"the deck references {len(uniq)} local file(s) that are not inlined and would "
-            f"not travel inside the imported HTML: {shown}")
+    unverifiable = list(dict.fromkeys(var_refs))
+    parts: list[str] = []
+    if uniq:
+        shown = "; ".join(uniq[:5]) + ("; …" if len(uniq) > 5 else "")
+        parts.append(f"the deck references {len(uniq)} local file(s) that are not inlined "
+                     f"and would not travel inside the imported HTML: {shown}")
+    if unverifiable:
+        shown = "; ".join(unverifiable[:3]) + ("; …" if len(unverifiable) > 3 else "")
+        parts.append(f"{len(unverifiable)} image-set() candidate(s) resolve through a "
+                     f"var()/env() custom property, so whether they name a local file "
+                     f"cannot be verified (Chrome substitutes the property and fetches "
+                     f"it): {shown}")
+    return "; ".join(parts) or None
 
 
 # ── chromium discovery ───────────────────────────────────────────────────
@@ -1087,6 +1189,25 @@ def page_findings(page: dict, canvas: tuple[int, int] | None = None) -> list[dic
     return found
 
 
+def truncation_problem(page: dict) -> str | None:
+    """Why a page that hit the block cap cannot be delivered, or None when it measured all.
+
+    The probe stops recording at `MAX_BLOCKS` elements and sets `truncated`; everything
+    after the cap - a clipped box, an overlap, a spill - is never measured, so `findings`
+    can be empty for a page with real defects (verifier finding: 700 leading spans hid a
+    clipped text block and `finalize` still printed OK). A partial geometry reading can
+    never prove a page clean, so `render` fails such a page and `finalize` blocks a
+    `render.json` that carries one (defense in depth, like the page-inventory check).
+    """
+    if not page.get("truncated"):
+        return None
+    measured = len(page.get("blocks") or [])
+    total = page.get("element_count")
+    return (f"page {page.get('page')} has more than the {MAX_BLOCKS}-block measurement cap "
+            f"({measured} of {total} element(s) measured) - the geometry readings are "
+            f"partial, so a defect after the cap (a clipped box, an overlap, a spill) "
+            f"would never be found")
+
 # ── state files ──────────────────────────────────────────────────────────
 
 def out_dir(raw: str | Path) -> Path:
@@ -1153,11 +1274,13 @@ def cmd_render(args: argparse.Namespace) -> int:
     asset = local_asset_problem(html)
     if asset:
         print(f"FAIL {asset}", file=sys.stderr)
-        print("  fix: a deck ships as ONE self-contained HTML file - inline every local "
-              "reference (`deck.py inline <file>` rewrites <img src> and data-logo; a CSS "
-              "url(...) / @import / <link rel=stylesheet> / <script src> / SVG <image> / "
-              "presentation-attribute url() must be inlined by hand), then re-run render",
-              file=sys.stderr)
+        print("  fix: a deck ships as ONE self-contained HTML file - `deck.py inline <file>` "
+              "rewrites <img src>, srcset, SVG <image href>, data-logo and a CSS url() in "
+              "<style>/style=; everything else (CSS @import, <link rel=stylesheet>, "
+              "<script src>, <video src|poster>, <input type=image src>, legacy "
+              "background=, <iframe src|srcdoc>, and any image-set() whose target "
+              "comes from var()/env()) must be dropped or turned into a data: URL by "
+              "hand, then re-run render", file=sys.stderr)
         return 1
     pages = deck_pages(html)
     if not pages:
@@ -1214,6 +1337,11 @@ def cmd_render(args: argparse.Namespace) -> int:
             "measure_seconds": round(time.time() - started, 2),
         }
         info["findings"] = page_findings(info, canvas)
+        truncated = truncation_problem(info)
+        if truncated:
+            problems.append(truncated + ". Split or simplify the page so it stays under the "
+                                     "cap, then re-run render")
+            continue
         infos.append(info)
     if problems:
         for p in problems:
@@ -1418,9 +1546,11 @@ def cmd_finalize(args: argparse.Namespace) -> int:
     if asset:
         print(f"BLOCKED: {asset}")
         print("  prescription: inline every local file (`deck.py inline <file>` rewrites "
-              "<img src> and data-logo; CSS url(...)/@import, <link rel=stylesheet>, "
-              "<script src>, SVG <image>, presentation-attribute url() and legacy "
-              "background= need hand-inlining) and re-render")
+              "<img src>, srcset, SVG <image href>, data-logo and a CSS url() in "
+              "<style>/style=; CSS @import, <link rel=stylesheet>, <script src>, "
+              "<video src|poster>, <input type=image src>, legacy background=, "
+              "<iframe src|srcdoc> and a var()/env()-indirected image-set() need "
+              "hand-inlining) and re-render")
         return 1
     # render.json is plain JSON on disk: re-derive what the deck itself can prove before
     # trusting it (verifier findings: an edited `findings: []`, a dropped page list and a
@@ -1455,6 +1585,18 @@ def cmd_finalize(args: argparse.Namespace) -> int:
 
     for page in render["pages"]:
         n = page["page"]
+        # A page whose geometry was only partially measured cannot be proven clean: the
+        # blocks after the cap were never looked at. Block it before anything else about
+        # the page is read (verifier finding: 700 spans hid a clipped block and the gate
+        # still printed the OK line).
+        truncated = truncation_problem(page)
+        if truncated:
+            blocked = True
+            print(f"  {truncated}")
+            print(f"    prescription: split or simplify the page so it stays under the "
+                  f"{MAX_BLOCKS}-element cap, then "
+                  f"{prescribe(f'review render {deck} --out {review_dir}')}")
+            continue
         png_path = review_dir / page["png"]
         # Findings are re-derived from the recorded block measurements instead of trusting
         # the stored list: an edited `findings: []` must not silence a measured defect.

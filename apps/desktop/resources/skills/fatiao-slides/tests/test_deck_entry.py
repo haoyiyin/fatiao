@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -658,6 +659,224 @@ check("SKILL.md Images bullet names the widened gate set truthfully",
       and "alt-less `<img>`" in images_bullet and "`srcset`-only one counts" in images_bullet
       and "`inline` pass also cover" in images_bullet,
       images_bullet[:160])
+
+# ── D repair r6: srcset commas, --check-copy globs, inline masking, JSON truth ──
+r6 = tmp / "r6"
+r6.mkdir()
+for name in ("a.png", "b.png", "draft.png", "btn.png", "bg.png", "poster.png"):
+    (r6 / name).write_bytes(png)
+(r6 / "style.css").write_text("body{}", encoding="utf-8")
+(r6 / "app.js").write_text("// x", encoding="utf-8")
+
+def r6_page(name: str, body: str, body_attrs: str = "") -> Path:
+    path = r6 / name
+    path.write_text(
+        '<!doctype html><html><head><style>body{margin:0}</style></head><body'
+        + body_attrs + ">" + body + "</body></html>",
+        encoding="utf-8",
+    )
+    return path
+
+# D-NEW1: `a.png 1x,b.png 2x` is a two-candidate srcset; the whitespace-only split
+# read `1x,b.png` as a URL, reported a missing file and never named the real one.
+srcset_comma = r6_page(
+    "srcset-comma.html",
+    '<div class="deck"><section class="slide" data-page="1">'
+    '<img srcset="a.png 1x,b.png 2x" alt="x"></section></div>',
+)
+comma_check = run("check", str(srcset_comma), cwd=r6)
+check("D-NEW1 check reads comma-separated srcset candidates (names b.png, not `1x,b.png`)",
+      comma_check.returncode == 1 and "b.png" in comma_check.stderr
+      and "1x,b.png" not in comma_check.stderr, comma_check.stderr[-300:])
+comma_inline = run("inline", str(srcset_comma), cwd=r6)
+try:
+    comma_doc = json.loads(comma_inline.stdout)
+except Exception:  # noqa: BLE001
+    comma_doc = {}
+check("D-NEW1 inline rewrites both comma-separated candidates",
+      comma_doc.get("inlined") == ["a.png", "b.png"], comma_inline.stdout[-300:])
+check("D-NEW1 check -> inline -> check converges for the comma form",
+      run("check", str(srcset_comma), cwd=r6).returncode == 0)
+
+# D-NEW2: cmd/PowerShell pass `preview/cover-*.html` literally; the tool must expand it.
+copy_preview = r6 / "preview"
+slots_run = run("slots", "--title", "R6", "--subtitle", "s", "--out", str(copy_preview), cwd=r6)
+check("D-NEW2 slots fixture wrote covers", slots_run.returncode == 0 and len(list(copy_preview.glob("cover-*.html"))) == 3,
+      slots_run.stderr[-200:])
+glob_copy = run("slots", "--check-copy", "preview/cover-*.html", cwd=r6)
+check("D-NEW2 --check-copy expands a literal glob (the documented Windows call)",
+      glob_copy.returncode == 0, glob_copy.stderr[-300:])
+dir_copy = run("slots", "--check-copy", "preview", cwd=r6)
+check("D-NEW2 --check-copy accepts the directory itself", dir_copy.returncode == 0, dir_copy.stderr[-300:])
+nomatch_copy = run("slots", "--check-copy", "preview/nope-*.html", cwd=r6)
+check("D-NEW2 a pattern that matches nothing still fails as 'not a file'",
+      nomatch_copy.returncode == 1 and "not a file" in nomatch_copy.stderr, nomatch_copy.stderr[-300:])
+
+# D-NEW3: inline must mask comments/scripts the way check does.
+prose_only = r6_page(
+    "inline-mask-prose.html",
+    '<div class="deck"><section class="slide" data-page="1">'
+    '<!-- <img src="draft.png" alt="x"> -->'
+    "<script>const s = '<img src=\"draft.png\" alt=\"x\">';</script>"
+    '<h1>ok</h1></section></div>',
+)
+check("D-NEW3 check ignores the commented/scripted <img>",
+      run("check", str(prose_only), cwd=r6).returncode == 0)
+prose_inline = run("inline", str(prose_only), cwd=r6)
+prose_after = prose_only.read_text(encoding="utf-8")
+check("D-NEW3 inline leaves a prose-only reference completely alone",
+      prose_inline.returncode == 0 and "data:image/png" not in prose_after
+      and '<!-- <img src="draft.png" alt="x"> -->' in prose_after,
+      prose_inline.stdout[-300:])
+masked_page = r6_page(
+    "inline-mask.html",
+    '<div class="deck"><section class="slide" data-page="1">'
+    '<!-- <img src="draft.png" alt="x"> -->'
+    "<script>const s = '<img src=\"draft.png\" alt=\"x\">';</script>"
+    '<img src="a.png" alt="real"></section></div>',
+)
+masked_inline = run("inline", str(masked_page), cwd=r6)
+masked_after = masked_page.read_text(encoding="utf-8")
+check("D-NEW3 inline rewrites the real <img> and leaves the prose copies alone",
+      masked_inline.returncode == 0 and "data:image/png;base64," in masked_after
+      and '<!-- <img src="draft.png" alt="x"> -->' in masked_after
+      and "<script>const s = '<img src=\"draft.png\" alt=\"x\">';</script>" in masked_after
+      and masked_after.count("data:image/png") == 1,
+      masked_inline.stdout[-300:])
+try:
+    masked_doc = json.loads(masked_inline.stdout)
+except Exception:  # noqa: BLE001
+    masked_doc = {}
+check("D-NEW3 inline reports only the real reference (prose copies stay off the budget)",
+      masked_doc.get("inlined") == ["a.png"], str(masked_doc.get("inlined")))
+
+# D-NEW4: check --json must carry the image-gate failure on the JSON channel.
+json_page = r6_page(
+    "json-deck.html",
+    '<div class="deck"><section class="slide" data-page="1"><img src="a.png" alt="x"></section></div>',
+)
+json_check = run("check", "--json", str(json_page), cwd=r6)
+try:
+    json_payload = json.loads(json_check.stdout)
+except Exception:  # noqa: BLE001
+    json_payload = {}
+check("D-NEW4 check --json exits 1 on the image gate", json_check.returncode == 1, json_check.stderr[-200:])
+check("D-NEW4 the JSON channel carries the image-gate failure",
+      json_payload.get("image_gate", {}).get("pass") is False
+      and bool(json_payload.get("image_gate", {}).get("problems")),
+      str(json_payload.get("image_gate")))
+check("D-NEW4 the file entry is not pass:true while the gate failed",
+      bool(json_payload.get("files")) and json_payload["files"][0].get("pass") is False
+      and int(json_payload.get("totals", {}).get("issues", 0)) >= 1,
+      str(json_payload.get("totals")))
+missing_json = run("check", "--json", str(r6 / "absent.html"), cwd=r6)
+try:
+    missing_payload = json.loads(missing_json.stdout)
+except Exception:  # noqa: BLE001
+    missing_payload = {}
+check("D-NEW4 a missing file is not double-counted in the JSON totals",
+      missing_json.returncode == 1
+      and missing_payload.get("image_gate", {}).get("pass") is False
+      and int(missing_payload.get("totals", {}).get("issues", 0)) == 1,
+      str(missing_payload.get("totals")))
+
+# D-NEW5: the static gate must cover the same local-reference shapes the render gate refuses.
+review_mod_r6 = _load("fatiao_review_r6", "scripts/review.py")
+D_NEW5_CASES = (
+    ("video poster", '<video poster="poster.png"></video>', "", True),
+    ("input type=image src", '<input type="image" src="btn.png" alt="go">', "", True),
+    ("body background", '<div class="deck"><section class="slide" data-page="1"><h1>x</h1></section></div>',
+     ' background="bg.png"', True),
+    ("link rel=stylesheet", '<link rel="stylesheet" href="style.css">'
+     '<div class="deck"><section class="slide" data-page="1"><h1>x</h1></section></div>', "", False),
+    ("script src", '<div class="deck"><section class="slide" data-page="1">'
+     '<script src="app.js"></script><h1>x</h1></section></div>', "", False),
+)
+for index, (label, body, attrs, inlinable) in enumerate(D_NEW5_CASES):
+    page = r6_page(f"five-{index}.html", body, attrs)
+    gate = run("check", str(page), cwd=r6)
+    expected = "is not inlined" if inlinable else "cannot be inlined"
+    check(f"D-NEW5 check gates a local {label} like the render gate does",
+          gate.returncode == 1 and expected in gate.stderr, gate.stderr[-300:])
+    check(f"D-NEW5 the render gate refuses the same {label} (parity)",
+          review_mod_r6.local_asset_problem(page.read_text(encoding="utf-8")) is not None)
+    inl = run("inline", str(page), cwd=r6)
+    if inlinable:
+        check(f"D-NEW5 inline rewrites the {label}; check -> inline -> check converges",
+              inl.returncode == 0 and run("check", str(page), cwd=r6).returncode == 0,
+              inl.stdout[-200:])
+    else:
+        check(f"D-NEW5 the {label} stays red with the explicit reason (no no-op remedy)",
+              run("check", str(page), cwd=r6).returncode == 1
+              and "cannot be inlined" in run("check", str(page), cwd=r6).stderr)
+
+# D-NEW6: printed prescriptions must name the launcher, never a bare sibling script.
+stale_deck = r6 / "stale-deck.html"
+stale_deck.write_text(
+    '<!doctype html><html><head><style>body{margin:0}</style></head><body>'
+    '<div class="deck"><section class="slide" data-page="1"><h1>x</h1></section></div>'
+    "</body></html>",
+    encoding="utf-8",
+)
+stale_render = r6 / "stale-render.json"
+stale_render.write_text(json.dumps({"pages": [], "deck_sha": "0" * 40,
+                                    "canvas": {"w": 1920, "h": 1080}}), encoding="utf-8")
+stale_emit = run("emit", "json", str(stale_deck), "--measured", str(stale_render),
+                 "--out", str(r6 / "stale.json"), cwd=r6)
+check("D-NEW6 a stale --measured prescription names the launcher, not review.py",
+      stale_emit.returncode != 0 and f"{review_mod_r6.launcher()} review render" in stale_emit.stderr
+      and "review.py render" not in stale_emit.stderr, stale_emit.stderr[-300:])
+assemble_src = (ROOT / "scripts" / "assemble_deck.py").read_text(encoding="utf-8")
+check("D-NEW6 assemble_deck's printed remedy routes through the launcher helper",
+      "assemble_deck.py --list-layouts" not in assemble_src and "def launcher()" in assemble_src)
+
+# D-NEW7: the documented recovery line.
+wrote_page = r6_page(
+    "wrote-deck.html",
+    '<div class="deck"><section class="slide" data-page="1"><img src="a.png" alt="x"></section></div>',
+)
+wrote_inline = run("inline", str(wrote_page), cwd=r6)
+check("D-NEW7 inline prints `wrote <path> (<bytes>)`",
+      wrote_inline.returncode == 0 and f"wrote {wrote_page}" in wrote_inline.stderr
+      and "bytes)" in wrote_inline.stderr, wrote_inline.stderr[-200:])
+
+# D-NEW8: every doc that calls the skill through $SKILL must define it.
+for doc_name in ("SKILL.md", "references/authoring-guide.md", "references/blocks.md",
+                 "references/slots.md", "references/themes.md"):
+    doc_text = (ROOT / doc_name).read_text(encoding="utf-8")
+    if "$SKILL" not in doc_text and "$env:SKILL" not in doc_text:
+        continue
+    check(f"D-NEW8 {doc_name} defines $SKILL where it uses it",
+          bool(re.search(r"(?m)^\s*(?:export\s+)?SKILL=|" + r"\$env:SKILL\s*=", doc_text)),
+          doc_name)
+skill_var_problems: list[str] = []
+skill_var_fn = getattr(cons, "check_skill_variable_docs", None)
+if skill_var_fn:
+    skill_var_fn(skill_var_problems)
+check("D-NEW8 the consistency gate enforces the $SKILL definition",
+      skill_var_fn is not None and skill_var_problems == [], str(skill_var_problems))
+
+# D-NEW9: lint's exit code must not report a missing file as a pass; the launcher's
+# no-python text must name exactly the candidates it probes.
+missing_lint = run("lint", str(r6 / "does-not-exist.html"), cwd=r6)
+check("D-NEW9 deck.py lint fails a missing file (as --json and check already do)",
+      missing_lint.returncode == 1, missing_lint.stderr[-200:])
+diag_fn = getattr(cons, "check_launcher_diagnostics", None)
+diag_problems: list[str] = []
+if diag_fn:
+    diag_fn(diag_problems)
+check("D-NEW9 deck.sh no-python text names every candidate it probes",
+      diag_fn is not None and diag_problems == [], str(diag_problems))
+fake_launcher_root = tmp / "launcher-root"
+fake_launcher_root.mkdir()
+mutated_launcher = (ROOT / "deck.sh").read_text(encoding="utf-8").replace(
+    'echo "  \\$HOME/.local/share/Fatiao/knowledge/runtime/venv/bin/python3" >&2\n', "")
+(fake_launcher_root / "deck.sh").write_text(mutated_launcher, encoding="utf-8")
+mut_diag: list[str] = []
+if diag_fn:
+    diag_fn(mut_diag, fake_launcher_root)
+check("D-NEW9 the launcher-diagnostic gate catches an omitted candidate",
+      bool(mut_diag), str(mut_diag))
 
 # ── consistency gate ─────────────────────────────────────────────────────
 consistency = subprocess.run([PY, str(ROOT / "scripts" / "check_consistency.py")], capture_output=True, text=True)

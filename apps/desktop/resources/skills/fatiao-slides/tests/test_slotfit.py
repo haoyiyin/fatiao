@@ -334,6 +334,103 @@ for spelling in ("single", "spaced", "unquoted"):
           "7x" in spliced and ">42%<" not in spliced,
           spliced[spliced.find("data-slot"):][:70])
 
+# ── entity-encoded attribute values read like the browser reads them (B-NEW1/2/5/7) ──
+# Chrome decodes character references in an attribute value before the value is read -
+# `class="sli&#100;e"` is a slide and `data-slot="met&#114;ic"` names the metric slot -
+# so a scanner that reads the raw bytes sees a different page. The entity-encoded metric
+# slipped past the capacity gate (200 chars, rc=0), and an entity-encoded `data-slot`
+# alone failed closed with a hint no spelling could satisfy.
+def entity_encode_values(markup: str) -> str:
+    """Every double-quoted attribute value written as numeric character references.
+
+    Encoding *every* character is the strongest spelling the engine must still read:
+    the decoded value is identical to the original, so the same slots, the same family
+    and the same capacity findings must come out.
+    """
+    pattern = re.compile(r'(?P<name>[a-zA-Z_:][-\w:.]*)\s*=\s*"(?P<value>[^"]*)"')
+    return pattern.sub(
+        lambda m: f'{m.group("name")}="' + "".join(f"&#{ord(ch)};" for ch in m.group("value")) + '"',
+        markup)
+
+hero_entity = entity_encode_values(hero_over)
+check("the entity fixture really encodes the attributes",
+      "&#109;&#101;&#116;&#114;&#105;&#99;" in hero_entity and 'data-slot="metric"' not in hero_entity)
+check("entity-encoded attributes: the slot scan sees every slot",
+      [f["id"] for f in slotfit.scan_slots(hero_entity)] == hero_ids,
+      str([f["id"] for f in slotfit.scan_slots(hero_entity)]))
+check("entity-encoded attributes: the same capacity findings fire",
+      [p.rule for d in slotfit.deck_problems(hero_entity) for p in d["problems"]] == hero_rules,
+      str([[p.rule for p in d["problems"]] for d in slotfit.deck_problems(hero_entity)]))
+try:
+    entity_report = slotfit.capacity_report(hero_entity)
+except ValueError as exc:
+    entity_report = {"error": str(exc)}
+check("entity-encoded attributes: capacity_report measures the copy",
+      isinstance(entity_report.get("metric"), dict) and entity_report["metric"]["chars"] == 200,
+      str(entity_report)[:200])
+entity_spliced = assemble_deck.fill_slots(hero_entity, {"metric": "7x"})
+check("entity-encoded attributes: assemble_deck.fill_slots splices the slot",
+      "7x" in entity_spliced and ">42%<" not in entity_spliced,
+      entity_spliced[entity_spliced.find("data-slot"):][:70])
+# The false-blocker half (B-NEW2): a *valid* page whose slot id is only entity-encoded
+# used to report `slot.required` for copy that is visibly present.
+hero_plain = hero_over.replace(">" + "9" * 200 + "<", ">42%<", 1)
+entity_only = hero_plain.replace('data-slot="metric"', 'data-slot="met&#114;ic"')
+check("entity-encoded data-slot on a valid page is not a false blocker",
+      slotfit.deck_problems(entity_only) == [], str(slotfit.deck_problems(entity_only)))
+
+# ── comments are not markup for the slot scan either (B-NEW4) ─────────────
+commented = ('<div class="deck"><section class="slide" data-family="hero-number">'
+             '<!-- <div data-slot="metric">' + "9" * 200 + '</div> -->'
+             '<div data-slot="eyebrow">E</div><h2 data-slot="headline">H</h2>'
+             '<div data-slot="support">S</div></section></div>')
+check("a commented-out slot is not counted by the slot scan",
+      "metric" not in [f["id"] for f in slotfit.scan_slots(commented)])
+try:
+    commented_report = slotfit.capacity_report(commented)
+except ValueError as exc:
+    commented_report = {"error": str(exc)}
+check("a commented-out 200-char copy cannot buy capacity",
+      "metric" not in commented_report, str(commented_report)[:160])
+check("a commented-out required slot is reported missing (fail-closed)",
+      any(p.rule == "slot.required" and p.slot == "metric"
+          for d in slotfit.deck_problems(commented) for p in d["problems"]),
+      str(slotfit.deck_problems(commented)))
+
+# ── malformed slot elements are refused by the splice, not silently dropped ──
+# An unclosed element is seen by `scan_elements` and skipped by `scan_slots`, so the
+# edit used to be accepted and dropped (B-NEW3); nested elements make the outer splice
+# replace the inner element (B-NEW6).
+UNCLOSED_SECTION = ('<section class="slide" data-family="hero-number">'
+                    '<div data-slot="metric">42%</div><h2 data-slot="headline">OLD</section>')
+try:
+    slotfit.splice_section(UNCLOSED_SECTION, {"headline": "NEW"})
+    check("splice_section refuses an unclosed slot (would drop the edit)", False, "no error raised")
+except ValueError as exc:
+    check("splice_section refuses an unclosed slot (would drop the edit)",
+          "headline" in str(exc) and "close" in str(exc), str(exc))
+NESTED_SECTION = ('<section class="slide" data-family="hero-number">'
+                  '<div data-slot="headline"><span data-slot="metric">inner</span></div></section>')
+try:
+    slotfit.splice_section(NESTED_SECTION, {"metric": "NEW"})
+    check("splice_section refuses nested slots (would drop the inner edit)", False, "no error raised")
+except ValueError as exc:
+    check("splice_section refuses nested slots (would drop the inner edit)",
+          "metric" in str(exc) and "nested" in str(exc), str(exc))
+SELF_CLOSED_SECTION = ('<section class="slide" data-family="hero-number">'
+                       '<div data-slot="metric">42%</div><h2 data-slot="headline"/>'
+                       '</section>')
+try:
+    slotfit.splice_section(SELF_CLOSED_SECTION, {"headline": "NEW"})
+    check("splice_section refuses a self-closed text slot (no text node to splice)",
+          False, "no error raised")
+except ValueError as exc:
+    check("splice_section refuses a self-closed text slot (no text node to splice)",
+          "headline" in str(exc), str(exc))
+check("the splice still runs on a well-formed section",
+      "NEW" in slotfit.splice_section(UNCLOSED_SECTION.replace("OLD", "OLD</h2>"),
+                                      {"headline": "NEW"}))
+
 # ── R06 acceptance: lint-deck.py reports the overrun as H8/major ──────────
 # The engine seam alone is not enough: an over-capacity page used to ship behind
 # `lint-deck.py`'s green gate because nothing called `deck_problems()`. Run the real

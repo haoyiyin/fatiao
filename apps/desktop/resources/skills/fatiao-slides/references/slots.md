@@ -53,8 +53,13 @@ The template keeps the geometry: `data-family="<family>"` on the `<section>`, an
 addition** — no size, colour or layout attribute may change with it, and `fill()` only
 ever splices the text between the open and close tags. The scanner accepts every HTML
 spelling of both attributes (`data-slot="metric"`, `data-slot='metric'`,
-`data-slot = "metric"`, `data-slot=metric`; same for the class/`data-family` reads), so a
-page cannot be invisible to the engine by quote style.
+`data-slot = "metric"`, `data-slot=metric`; same for the class/`data-family` reads) **and
+decodes HTML character references first**, the way a browser decodes an attribute value
+before it reads it (`data-slot="met&#114;ic"` is `metric`, `class="sli&#100;e"` is a
+slide), so a page cannot be invisible to the engine by quote style or entity spelling.
+Comment content is masked, the same view `scan_elements` / `lint-deck.py` take: a
+`data-slot` that exists only inside `<!-- … -->` is not an element - it neither
+duplicates a real slot (which used to refuse a valid page) nor swallows a page.
 
 ## Engine semantics
 
@@ -79,6 +84,15 @@ page cannot be invisible to the engine by quote style.
   chart series, shape fill) with the block id and both kinds in the error, instead of
   accepting the edit and dropping it. `references/blocks.md` carries the same rule for
   the JSON side.
+- **A malformed slot element is refused, with the slot named - never accepted and
+  dropped.** An unclosed `data-slot` element (no matching close tag; a browser
+  auto-closes it at the enclosing tag, so its "inner text" is everything that follows)
+  is seen by the element scan but cannot be addressed by the text splice: `deckjson.py`'s
+  render refuses the page and `slotfit.splice_section()` raises instead of returning
+  markup with the edit silently missing. Nested `data-slot` elements are refused for the
+  same reason: the outer splice replaces the inner element whole, so an inner edit would
+  vanish (and an outer edit would delete the inner element). The shape is not part of the
+  contract; do not nest `data-slot` elements.
 - **Validation never degrades geometry.** Content that fails still emits the template's
   boxes byte-for-byte; `degraded` is `true` when any `blocker`/`major` problem exists.
   A caller that ignores it gets exactly the template geometry, plus the reasons.
@@ -154,6 +168,9 @@ Every contract is checked against its template by `tests/test_slotfit.py`:
 the target machine has no `python` on PATH):
 
 ```bash
+# set once per shell: this skill's own folder
+SKILL="$APPDATA/Fatiao/agent/skills/fatiao-slides"   # PowerShell: $env:SKILL = "$env:APPDATA\Fatiao\agent\skills\fatiao-slides"
+
 "$PY" "$SKILL/scripts/slotfit.py" list                        # the contracts, human-readable
 "$PY" "$SKILL/scripts/slotfit.py" list --json                 # machine-readable
 "$PY" "$SKILL/scripts/slotfit.py" report slides.html          # one page: flat {slot: …}; several: per-page list

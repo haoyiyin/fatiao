@@ -106,6 +106,9 @@ scaffolder **inlines** its tokens into the deck's single `<style>` block, so a
 finished file carries no stylesheet link:
 
 ```bash
+# set once per shell: this skill's own folder
+SKILL="$APPDATA/Fatiao/agent/skills/fatiao-slides"   # PowerShell: $env:SKILL = "$env:APPDATA\Fatiao\agent\skills\fatiao-slides"
+
 bash "$SKILL/deck.sh" scaffold --theme aurora --out slides.html
 bash "$SKILL/deck.sh" themes          # every theme id, sorted
 ```

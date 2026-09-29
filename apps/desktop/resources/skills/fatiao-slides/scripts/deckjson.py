@@ -32,9 +32,10 @@ has a contract, or from the blocks otherwise; a source-less slide must name a sh
 `render_from_json(emit_json(x))` is byte-identical to `x` when every
 section already carries `data-page` (a deck assembled by `assemble_deck.py`) or the
 document is a single no-`data-page` page; every attribute this module reads (`data-page`,
-`class`, `style`, `data-theme`, geometry marks) is matched in every HTML spelling, so an
-unquoted `data-page = 3` is neither lost by emit nor duplicated by the page stamp. A
-multi-page source with no `data-page` (the
+`class`, `style`, `data-theme`, geometry marks) is matched in every HTML spelling **and
+entity-decoded** like the browser reads it, so an unquoted `data-page = 3` or an
+entity-encoded `data-page="&#51;"` is neither lost by emit nor duplicated by the page
+stamp. A multi-page source with no `data-page` (the
 shipped `templates/full-decks/*` corpus) gets `data-page="N"` stamped on pages 2..N,
 the only delta, because the filmstrip and `review.py` address `section[data-page]`.
 An edited page leaves every other page byte-identical (all verified in tests). Only
@@ -274,16 +275,19 @@ def _attr_spans(attrs: str) -> list[tuple[int, int, str, str | None]]:
     return out
 
 def _attr(attrs: str, name: str) -> str | None:
-    """One attribute's raw value (still entity-encoded), or None when absent.
+    """One attribute's **decoded** value, or None when absent.
 
     Parsed as attributes, not matched as text: a `src` inside another attribute's
     value is not an attribute, and an unquoted `src=real.png` is read. First
     occurrence wins, the same way a browser resolves a duplicate attribute.
+    HTML character references are decoded **once**, exactly like the browser decodes an
+    attribute value before it reads it (`data-x="&#53;"` is 5, `class="sli&#100;e"` is a
+    slide, review B-NEW1/B-NEW5/B-NEW7); callers must not unescape again.
     """
     lowered = name.lower()
     for _start, _end, attr_name, value in _attr_spans(attrs):
         if attr_name == lowered:
-            return value
+            return html_mod.unescape(value)
     return None
 
 # ── family / geometry ─────────────────────────────────────────────────────
@@ -382,7 +386,7 @@ def _parse_table(inner: str) -> dict | None:
             "cells": [row + [""] * (cols - len(row)) for row in rows]}
 
 def _parse_chart(entry: dict, inner: str) -> dict:
-    raw = html_mod.unescape(_attr(entry["attrs"], "data-chart") or "")
+    raw = _attr(entry["attrs"], "data-chart") or ""
     kind, label, series = raw, "", []
     if raw.strip().startswith("{"):
         try:
@@ -397,7 +401,7 @@ def _parse_chart(entry: dict, inner: str) -> dict:
     raw_series = _attr(entry["attrs"], "data-series")
     if raw_series:
         try:
-            parsed = json.loads(html_mod.unescape(raw_series))
+            parsed = json.loads(raw_series)
         except ValueError:
             parsed = None
         if isinstance(parsed, list):
@@ -415,12 +419,12 @@ def _media_ref(text: str) -> tuple[str | None, str]:
     and `_parse_chart` emit.
 
     Read via `_attr` (quote-backreference, so `alt="R&amp;D's share"` is not truncated at
-    the apostrophe) and `html.unescape`d, so `_content_markup`'s single `html.escape`
-    round trips: entities cannot compound, and an edit cannot rewrite a truncated value.
+    the apostrophe; the value is entity-decoded once there), so `_content_markup`'s single
+    `html.escape` round trips: entities cannot compound, and an edit cannot rewrite a
+    truncated value.
     """
     src, alt = _attr(text, "src"), _attr(text, "alt")
-    return (html_mod.unescape(src) if src is not None else None,
-            html_mod.unescape(alt) if alt is not None else "")
+    return src, alt if alt is not None else ""
 
 def content_of(entry: dict, html: str, kind: str) -> dict:
     """The content fields of one block, used by emit and by render's change check."""
@@ -464,13 +468,19 @@ def _visible(entry: dict, kind: str, content: dict) -> bool:
 # ── emit ──────────────────────────────────────────────────────────────────
 
 def _sections(html: str) -> list[dict]:
-    """Every `<section class="slide">` in document order, any HTML spelling."""
+    """Every `<section class="slide">` in document order, any HTML spelling.
+
+    Comments are masked first (same-length, so the offsets still slice the original):
+    a commented-out `<section class="slide">` is not a page - the linter already masks
+    it, and emit used to add a phantom slide the linter never saw (review B-NEW4).
+    """
+    masked = slotfit.mask_comments(html)
     out = []
-    for m in slotfit.SECTION_OPEN_RE.finditer(html):
+    for m in slotfit.SECTION_OPEN_RE.finditer(masked):
         cm = slotfit.CLASS_ATTR_RE.search(m.group(1))
         if not cm or "slide" not in slotfit.attr_value(cm).split():
             continue
-        close = slotfit.SECTION_CLOSE_RE.search(html, m.end())
+        close = slotfit.SECTION_CLOSE_RE.search(masked, m.end())
         if close is None:
             continue
         section = html[m.start():close.end()]
@@ -489,11 +499,17 @@ def _detect_theme(head: str) -> str | None:
     found = THEME_RE.search(head)
     if found:
         return slotfit.attr_value(found)
+    # The `id` and `href` values are decoded before they are compared/used, like the
+    # browser: `id="&#116;heme-link"` is `theme-link` (review B-NEW7 guard: every
+    # attribute of a real template must read in the entity-encoded spelling).
     link = re.search(
-        r'''\bid\s*=\s*(?:"theme-link"|'theme-link'|theme-link)(?![\w-])'''
+        r'''\bid\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"'`=]+))'''
         r'''[^>]*?\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>"']+))''', head, re.I)
     if link:
-        return Path(slotfit.attr_value(link)).stem
+        identity = next((g for g in link.groups()[:3] if g is not None), "")
+        href = next((g for g in link.groups()[3:] if g is not None), None)
+        if html_mod.unescape(identity) == "theme-link" and href is not None:
+            return Path(html_mod.unescape(href)).stem
     for css in sorted(THEMES.glob("*.css")):
         text = css.read_text(encoding="utf-8")
         if text in head or text.strip() in head:
@@ -619,10 +635,17 @@ def _decls(style: str) -> dict[str, str]:
     return out
 
 def _duplicate_slot_ids(section_html: str) -> list[str]:
-    """`data-slot` ids used more than once in one section (malformed: no stable id)."""
+    """`data-slot` ids used more than once in one section (malformed: no stable id).
+
+    Comment-masked and entity-decoded like the slot scan: a duplicate that exists only
+    inside `<!-- … -->` is not part of the page, and `data-slot="met&#114;ic"` is a
+    second `metric` (review B-NEW1/B-NEW4).
+    """
     seen: dict[str, int] = {}
-    for match in slotfit.SLOT_ATTR_RE.finditer(section_html):
-        slot = match.group("slot").lower()
+    for match in slotfit.SLOT_ATTR_RE.finditer(slotfit.mask_comments(section_html)):
+        slot = slotfit.slot_id_of(match)
+        if not slot:
+            continue
         seen[slot] = seen.get(slot, 0) + 1
     return [slot for slot, count in seen.items() if count > 1]
 
@@ -642,7 +665,9 @@ def blocks_of(section_html: str, family: str, measured: dict | None,
     # `data-slot` elements are the block model's declarative surface whether or not the
     # family has a filled contract yet (cover-split carries slots; only hero-number and
     # asym-2-1 have a contract). Without this, a slot page emitted one flattened block.
-    slot_matches = list(slotfit.SLOT_ATTR_RE.finditer(section_html))
+    # Comment-masked: a `data-slot` that exists only inside a comment is not an element
+    # (review B-NEW4), and offsets still slice the original markup.
+    slot_matches = list(slotfit.SLOT_ATTR_RE.finditer(slotfit.mask_comments(section_html)))
     if slot_matches:
         contract = ({s["id"]: s for s in slotfit.family_spec(family)["slots"]}
                     if has_contract else {})
@@ -651,7 +676,7 @@ def blocks_of(section_html: str, family: str, measured: dict | None,
             entry = by_offset.get(match.start())
             if entry is None:
                 continue
-            slot_id = match.group("slot").lower()
+            slot_id = slotfit.slot_id_of(match)
             slot = contract.get(slot_id, {})
             block = _block_for(entry, section_html, measured_blocks.get(entry["dom_i"]),
                                canvas, slot_id, slot.get("kind"))
@@ -914,8 +939,8 @@ def _stamp_slots(section: str, blocks: list[dict], canvas: tuple[float, float]) 
     by_id = {block["id"]: block for block in blocks}
     entries = {entry["open_start"]: entry for entry in scan_elements(section)}
     out, last = [], 0
-    for match in slotfit.SLOT_ATTR_RE.finditer(section):
-        slot_id = match.group("slot").lower()
+    for match in slotfit.SLOT_ATTR_RE.finditer(slotfit.mask_comments(section)):
+        slot_id = slotfit.slot_id_of(match)
         block = by_id.get(slot_id)
         if block is None:
             continue
@@ -937,13 +962,15 @@ def _stamp_slots(section: str, blocks: list[dict], canvas: tuple[float, float]) 
     return "".join(out)
 
 def _slot_entries(source: str) -> dict[str, dict]:
-    """{slot id: element} for every `data-slot` element of `source`."""
+    """{slot id: element} for every `data-slot` element of `source` (comments masked,
+    attribute values entity-decoded - the same view `slotfit.scan_slots` takes)."""
     by_offset = {entry["open_start"]: entry for entry in scan_elements(source)}
     out: dict[str, dict] = {}
-    for match in slotfit.SLOT_ATTR_RE.finditer(source):
+    for match in slotfit.SLOT_ATTR_RE.finditer(slotfit.mask_comments(source)):
         entry = by_offset.get(match.start())
-        if entry is not None:
-            out.setdefault(match.group("slot").lower(), entry)
+        slot_id = slotfit.slot_id_of(match)
+        if entry is not None and slot_id:
+            out.setdefault(slot_id, entry)
     return out
 
 def _block_text(block: dict) -> str:
@@ -1045,15 +1072,34 @@ def _render_slide(slide: dict, index: int, canvas: tuple[float, float]) -> str:
     # elements and silently deletes every slot; appending the unknown block would create
     # an element no later emit can name back (slot pages emit one block per data-slot).
     # Blocks the text splice cannot carry (non-text slots, kind changes) are refused too,
-    # instead of silently dropping the edit (`_refuse_unfillable_slots`).
-    slot_ids = {m.group("slot").lower() for m in slotfit.SLOT_ATTR_RE.finditer(source)} if source else set()
-    if source and slot_ids:
-        unknown = [b for b in blocks if b.get("id") not in slot_ids]
+    # instead of silently dropping the edit (`_refuse_unfillable_slots`). A malformed slot
+    # element is refused for the same reason: an unclosed element cannot be spliced
+    # (review B-NEW3) and nested elements make the outer splice replace the inner one
+    # (review B-NEW6). Comment-masked and entity-decoded like `slotfit.scan_slots`.
+    masked = slotfit.mask_comments(source) if source else ""
+    declared = {slotfit.slot_id_of(m) for m in slotfit.SLOT_ATTR_RE.finditer(masked)} - {""}
+    if source and declared:
+        unclosed = set(slotfit.unclosed_slot_ids(source))
+        bad = [str(b.get("id")) for b in blocks if str(b.get("id")) in unclosed]
+        if bad:
+            raise SystemExit(
+                f"slide {index} ({family}): data-slot element(s) {', '.join(dict.fromkeys(bad))} "
+                f"are never closed (no matching close tag) - the text splice cannot address "
+                f"them and the edit would be dropped silently; close the element in the page "
+                f"markup, or drop its data-slot")
+        nested = slotfit.nested_slot_ids(source)
+        if nested:
+            raise SystemExit(
+                f"slide {index} ({family}): data-slot element(s) {', '.join(nested)} are "
+                f"nested inside another data-slot element - the outer splice replaces the "
+                f"inner element, so an inner edit would be dropped silently; do not nest "
+                f"data-slot elements")
+        unknown = [b for b in blocks if b.get("id") not in declared]
         if unknown:
             raise SystemExit(
                 f"slide {index} ({family}): block id(s) "
                 f"{', '.join(str(b.get('id')) for b in unknown[:8])} name no data-slot of this "
-                f"page (its slots: {', '.join(sorted(slot_ids))}) - a slot page's block ids "
+                f"page (its slots: {', '.join(sorted(declared))}) - a slot page's block ids "
                 f"are its slot ids; re-emit the deck, or use a slot id as the block id")
         _refuse_unfillable_slots(index, family, blocks, source)
         # Patch the emitted markup in place: only the changed slot texts are spliced, so

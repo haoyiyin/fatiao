@@ -63,6 +63,10 @@ SLOTS_DIR = ROOT / "templates" / "slots"
 
 KNOWN_KINDS = ("text", "shape", "image", "table", "chart")
 TEXT_KIND = "text"
+# Elements with no close tag: a `data-slot` on one is a complete element (the reserved
+# image slot is exactly `<img data-slot="art" …>`), not an unclosed tag.
+VOID_TAGS = frozenset({"img", "br", "hr", "input", "meta", "link", "source", "area",
+                       "base", "col", "embed", "track", "wbr"})
 # Fix order for every capacity problem (issue #7 R06: type first, copy second, family
 # last); reused in the suggested_fix lines below.
 FIX_ORDER = ("shrink the type first; if it still overflows, shorten the copy; "
@@ -79,19 +83,26 @@ ATTRS_SPAN = r'''(?:[^>"']|"[^"]*"|'[^']*')'''
 SECTION_OPEN_RE = re.compile(r"<section\b(" + ATTRS_SPAN + r"*?)>", re.S | re.I)
 SECTION_CLOSE_RE = re.compile(r"</section\s*>", re.I)
 CLASS_ATTR_RE = re.compile(r'''\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+))''', re.I)
+_SAFE_SLUG_RE = re.compile(r"[a-z0-9-]+")
 # `data-slot=<id>` in every HTML spelling. The quote-aware attribute span keeps a
-# `data-slot=` inside another attribute's quoted value from matching.
+# `data-slot=` inside another attribute's quoted value from matching. The value is a
+# full attribute value (`"…"` / `'…'` / unquoted), not `[a-z0-9-]+`: the browser reads
+# the **decoded** value, so `data-slot="met&#114;ic"` names `metric` and a
+# letters-only pattern used to miss it entirely (or match a prefix) - the page then
+# slipped past the capacity gate and the block model's slot route (review B-NEW1/B-NEW2).
 SLOT_ATTR_RE = re.compile(
     r"<(?P<tag>[a-zA-Z][\w:-]*)\b(?P<attrs>" + ATTRS_SPAN + r"*?)"
-    r"\bdata-slot\s*=\s*[\"']?(?P<slot>[a-z0-9-]+)[\"']?(?:" + ATTRS_SPAN + r")*>",
+    r"\bdata-slot\s*=\s*(?:\"(?P<dq>[^\"]*)\"|'(?P<sq>[^']*)'|(?P<uq>[^\s\"'>`]+))"
+    r"(?:" + ATTRS_SPAN + r")*>",
     re.I,
 )
 FAMILY_ATTR_RE = re.compile(
-    r'''(?<![\w-])data-family\s*=\s*(?:"([a-z0-9-]+)"|'([a-z0-9-]+)'|([a-z0-9-]+))''',
+    r'''(?<![\w-])data-family\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>`]+))''',
     re.I,
 )
+_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->", re.S)
 _MASK_RE = (
-    (re.compile(r"<!--[\s\S]*?-->", re.S), ""),
+    (_COMMENT_RE, ""),
     (re.compile(r"<style[\s\S]*?</style>", re.I), ""),
     (re.compile(r"<script[\s\S]*?</script>", re.I), ""),
 )
@@ -182,40 +193,154 @@ def template_section(family: str) -> str:
     return assemble._load_layout_section(family)
 
 def attr_value(m: re.Match) -> str:
-    """First non-None group of a quote-style-agnostic attribute match (double quote first)."""
+    """First non-None group of a quote-style-agnostic attribute match (double quote first).
+
+    HTML character references are decoded, exactly as the browser decodes them before it
+    reads the value (review B-NEW1/B-NEW5/B-NEW7): an entity-encoded `data-slot`,
+    `data-family`, `data-page` or `class` value used to be invisible to the engine, so a
+    page could slip past the capacity gate, fail closed with an unfixable hint, or lose
+    its page number.
+    """
     for group in m.groups():
         if group is not None:
-            return group
+            return html_mod.unescape(group)
     return ""
 
+def slot_id_of(m: re.Match) -> str:
+    """The decoded, lowercased slot id of a `SLOT_ATTR_RE` match (entity-aware).
+
+    Chrome decodes character references in an attribute value before it reads it, so
+    `data-slot="met&#114;ic"` really does name the `metric` slot (review B-NEW1/B-NEW2).
+    """
+    for name in ("dq", "sq", "uq"):
+        value = m.group(name)
+        if value is not None:
+            return html_mod.unescape(value).strip().lower()
+    return ""
+
+def mask_comments(html: str) -> str:
+    """Every HTML comment replaced by spaces of the **same length**.
+
+    Same-length on purpose: the text splice needs the original byte offsets to stay
+    valid, and the element scan already treats comment content as non-markup. The slot
+    scan did not, so a commented-out duplicate refused a valid page and a comment-only
+    slot swallowed a page (review B-NEW4).
+    """
+    return _COMMENT_RE.sub(lambda m: " " * len(m.group(0)), html)
+
 def family_attr(text: str) -> str | None:
-    """The `data-family` value in any HTML spelling (quoted or unquoted), or None."""
+    """The decoded `data-family` value in any HTML spelling, or None.
+
+    A family slug is `[a-z0-9-]+`, so a value that decodes to anything else counts as
+    absent - a padded or bogus attribute cannot become a family name. Entity-encoded
+    spellings count like the browser counts them: `data-family="hero-num&#98;er"` is
+    `hero-number` (review B-NEW1).
+    """
     m = FAMILY_ATTR_RE.search(text)
-    return attr_value(m) if m else None
+    if not m:
+        return None
+    value = attr_value(m).strip()
+    return value if _SAFE_SLUG_RE.fullmatch(value) else None
 
 def scan_slots(html: str) -> list[dict]:
-    """Every `data-slot` element in document order: id/tag/start/end/inner html.
+    """Every **complete** `data-slot` element in document order: id/tag/start/end/inner html.
 
     `start`/`end` are the inner-text byte offsets, which is what makes the
     "geometry untouched" byte-diff check possible. The attribute is matched in every
-    HTML spelling (`data-slot="metric"` / `'metric'` / `metric`), so a single-quoted
-    page cannot slip past the capacity gate or the block model's slot route.
+    HTML spelling (`data-slot="metric"` / `'metric'` / `metric`) **and entity-decoded**
+    (`met&#114;ic` names `metric` - the browser reads the decoded value, review
+    B-NEW1/B-NEW2), so a page cannot slip past the capacity gate or the block model's
+    slot route by spelling. Comments are masked first (review B-NEW4), the same view the
+    element scan takes: a `data-slot` that only exists inside `<!-- … -->` is not an
+    element. An element with no matching close tag is not returned - `unclosed_slot_ids()`
+    names those and `splice_section()` refuses to edit them, instead of accepting an
+    edit the splice cannot address and dropping it silently (review B-NEW3).
     """
+    masked = mask_comments(html)
     found: list[dict] = []
-    for m in SLOT_ATTR_RE.finditer(html):
-        close = assemble._matching_close_start(html, m.group("tag"), m.end())
+    for m in SLOT_ATTR_RE.finditer(masked):
+        slot = slot_id_of(m)
+        if not slot:
+            continue
+        close = assemble._matching_close_start(masked, m.group("tag"), m.end())
         if close < 0:
             continue
         found.append(
             {
-                "id": m.group("slot").lower(),
+                "id": slot,
                 "tag": m.group("tag"),
                 "start": m.end(),
                 "end": close,
-                "html": html[m.end():close],
+                "html": masked[m.end():close],
             }
         )
     return found
+
+def _void_slot(m: re.Match) -> bool:
+    """True when the matched element has no close tag of its own (void / self-closed)."""
+    return (m.group("tag").lower() in VOID_TAGS
+            or m.group(0).rstrip().rstrip(">").rstrip().endswith("/"))
+
+def _self_closed_slot(m: re.Match) -> bool:
+    """True for an XHTML-style `<div data-slot="x"/>` - complete, but un-spliceable."""
+    return m.group(0).rstrip().rstrip(">").rstrip().endswith("/")
+
+def unclosed_slot_ids(html: str) -> list[str]:
+    """Ids of `data-slot` elements the text splice cannot address.
+
+    Two shapes count. An element with no matching close tag: a browser auto-closes it at
+    the enclosing tag, so its "inner text" is whatever follows it; editing it through the
+    text splice used to be accepted by `scan_elements` (which sees the element) and
+    dropped by `scan_slots` (which requires the close tag) - the value vanished with no
+    error (review B-NEW3). A close tag that lies beyond an `</section>` is treated the
+    same: the element cannot legally span a page boundary. And a self-closed non-void
+    element (`<div data-slot="x"/>`) has no text node at all. Void elements
+    (`<img data-slot=…>`) are not unclosed - the reserved image slot is exactly that
+    shape, and a non-text block edit on it is refused by the kind check.
+    """
+    masked = mask_comments(html)
+    out: list[str] = []
+    for m in SLOT_ATTR_RE.finditer(masked):
+        slot = slot_id_of(m)
+        if not slot or m.group("tag").lower() in VOID_TAGS:
+            continue
+        if _self_closed_slot(m):
+            out.append(slot)
+            continue
+        close = assemble._matching_close_start(masked, m.group("tag"), m.end())
+        section_close = SECTION_CLOSE_RE.search(masked, m.end())
+        if close < 0 or (section_close is not None and section_close.start() < close):
+            out.append(slot)
+    return out
+
+def nested_slot_ids(html: str) -> list[str]:
+    """Ids of `data-slot` elements nested inside another `data-slot` element.
+
+    Both elements emit a block, but the outer element's splice replaces its whole inner
+    span - so an inner edit is dropped silently and an outer edit deletes the inner
+    element (review B-NEW6). Not a shape the contract supports; the render refuses it.
+    """
+    masked = mask_comments(html)
+    spans: list[tuple[int, int, str]] = []
+    for m in SLOT_ATTR_RE.finditer(masked):
+        slot = slot_id_of(m)
+        if not slot:
+            continue
+        if _void_slot(m):
+            spans.append((m.start(), m.end(), slot))
+            continue
+        close = assemble._matching_close_start(masked, m.group("tag"), m.end())
+        if close >= 0:
+            spans.append((m.start(), close, slot))
+    spans.sort()
+    out: list[str] = []
+    for index, (start, end, slot) in enumerate(spans):
+        for other_start, _other_end, other_slot in spans[index + 1:]:
+            if other_start < end:  # sorted by start: nested (or overlapping) spans
+                for name in (slot, other_slot):
+                    if name not in out:
+                        out.append(name)
+    return out
 
 def slot_text(markup: str) -> str:
     """Visible text of a slot's inner markup (entities decoded, tags/whitespace collapsed)."""
@@ -494,6 +619,20 @@ def splice_section(section: str, values: dict[str, str]) -> str:
     Public because the block-JSON render (`deckjson.py`) must splice with exactly this
     contract; `fill()` is the only other caller.
     """
+    nested = [sid for sid in nested_slot_ids(section) if sid in values]
+    if nested:
+        raise ValueError(
+            f"data-slot {nested[0]!r} is nested inside another data-slot element: the outer "
+            "element's splice would replace the inner element, so the inner edit would be "
+            "dropped silently - do not nest data-slot elements"
+        )
+    unclosed = [sid for sid in unclosed_slot_ids(section) if sid in values]
+    if unclosed:
+        raise ValueError(
+            f"data-slot {unclosed[0]!r} has no matching close tag: the text splice cannot "
+            "address it and the edit would be dropped silently - close the element in the "
+            "page markup (or drop its data-slot)"
+        )
     out = section
     for found in reversed(scan_slots(section)):
         text = values.get(found["id"])

@@ -910,6 +910,163 @@ except SystemExit as exc:
     check("a duplicated block id is refused at render",
           "duplicate block id" in str(exc), str(exc))
 
+# ── entity-encoded attribute values read like the browser reads them (B-NEW1/2/5/7) ──
+# Chrome decodes character references in an attribute value before the value is read, so
+# `class="sli&#100;e"` is a slide, `data-page="&#50;"` is page 2 and
+# `data-slot="met&#114;ic"` names the metric slot. The raw-bytes scanner saw a different
+# deck: a page was dropped from emit, a page number fell back to the index (and the
+# round trip stopped being byte-identical), and the entity-encoded metric block vanished.
+def entity_encode_values(markup: str) -> str:
+    """Every double-quoted attribute value written as numeric character references."""
+    pattern = re.compile(r'(?P<name>[a-zA-Z_:][-\w:.]*)\s*=\s*"(?P<value>[^"]*)"')
+    return pattern.sub(
+        lambda m: f'{m.group("name")}="' + "".join(f"&#{ord(ch)};" for ch in m.group("value")) + '"',
+        markup)
+
+ENTITY_PAGES = (
+    '<!doctype html><html><head></head><body><div class="deck">'
+    '<section class="slide" data-page="&#50;" data-family="hero-number">'
+    '<div data-slot="eyebrow">E2</div><div data-slot="metric">43%</div>'
+    '<div data-slot="headline">H2</div><div data-slot="support">S2</div></section>'
+    '<section class="sli&#100;e" data-page="1" data-family="hero-number">'
+    '<div data-slot="eyebrow">E</div><div data-slot="metric">42%</div>'
+    '<div data-slot="headline">H</div><div data-slot="support">S</div></section>'
+    '</div></body></html>'
+)
+entity_pages_doc = deckjson.emit_json(ENTITY_PAGES)
+check("an entity-encoded class=…slide… is a page, not a silent page drop",
+      [s["page"] for s in entity_pages_doc["slides"]] == [2, 1],
+      str([s["page"] for s in entity_pages_doc["slides"]]))
+check("...and the entity-encoded deck round trips byte-identically (no stamp rewrite)",
+      deckjson.render_from_json(entity_pages_doc) == ENTITY_PAGES,
+      str([s["html"][:70] for s in deckjson._sections(deckjson.render_from_json(entity_pages_doc))]))
+
+ENTITY_SLOT = (PAGE_DIR / "hero-number.html").read_text(encoding="utf-8").replace(
+    'data-slot="metric"', 'data-slot="met&#114;ic"').replace(
+    'data-family="hero-number"', 'data-family="hero-num&#98;er"')
+entity_slot_doc = deckjson.emit_json(ENTITY_SLOT)
+check("an entity-encoded data-slot/data-family emits the same slot blocks",
+      [b["id"] for b in entity_slot_doc["slides"][0]["blocks"]]
+      == [b["id"] for b in deckjson.emit_json(PAGE_DIR / "hero-number.html")["slides"][0]["blocks"]],
+      str([b["id"] for b in entity_slot_doc["slides"][0]["blocks"]]))
+check("...and the untouched entity-encoded page round trips byte-identically",
+      deckjson.render_from_json(entity_slot_doc) == ENTITY_SLOT)
+ENTITY_OVER = entity_encode_values(
+    (PAGE_DIR / "hero-number.html").read_text(encoding="utf-8").replace(
+        ">42%</div>", ">" + "9" * 200 + "</div>", 1))
+try:
+    entity_over_doc = deckjson.emit_json(ENTITY_OVER)
+    entity_over_ids = [b["id"] for b in entity_over_doc["slides"][0]["blocks"]]
+    entity_over_back = deckjson.render_from_json(entity_over_doc)
+except SystemExit as exc:
+    entity_over_ids, entity_over_back = str(exc), None
+check("the 200-char metric is still its own block when every attribute is entity-encoded",
+      entity_over_ids == ["eyebrow", "metric", "headline", "support"], str(entity_over_ids))
+check("...and the whole entity-encoded template round trips byte-identically",
+      entity_over_back == ENTITY_OVER, f"{entity_over_back!r}"[:120])
+
+# ── comments are not markup for the block model either (B-NEW4) ──────────
+COMMENT_DUP = (
+    '<!doctype html><html><head></head><body><div class="deck">'
+    '<section class="slide" data-page="1" data-family="hero-number">'
+    '<!-- <div data-slot="metric">comment dup</div> -->'
+    '<div data-slot="eyebrow">E</div><div data-slot="metric">42%</div>'
+    '<div data-slot="headline">H</div><div data-slot="support">S</div></section>'
+    '</div></body></html>'
+)
+try:
+    comment_dup_doc = deckjson.emit_json(COMMENT_DUP)
+    comment_ids = [b["id"] for b in comment_dup_doc["slides"][0]["blocks"]]
+    comment_back = deckjson.render_from_json(comment_dup_doc)
+    check("a duplicate data-slot inside a comment neither refuses nor duplicates emit",
+          comment_ids == ["eyebrow", "metric", "headline", "support"]
+          and comment_back == COMMENT_DUP, f"ids={comment_ids}")
+except SystemExit as exc:
+    comment_dup_doc = None
+    check("a duplicate data-slot inside a comment neither refuses nor duplicates emit",
+          False, str(exc))
+COMMENT_ONLY = (
+    '<!doctype html><html><head></head><body><div class="deck">'
+    '<section class="slide" data-page="1" data-family="hero-number">'
+    '<!-- <div data-slot="metric">ghost</div> --><p>visible copy</p>'
+    '</section></div></body></html>'
+)
+comment_only_doc = deckjson.emit_json(COMMENT_ONLY)
+check("a comment-only slot does not swallow the page (visible copy still emits)",
+      [b["lines"] for b in comment_only_doc["slides"][0]["blocks"]] == [["visible copy"]],
+      str([(b["id"], b["lines"]) for b in comment_only_doc["slides"][0]["blocks"]]))
+comment_hand = None
+if comment_dup_doc is not None:
+    comment_hand = copy.deepcopy(comment_dup_doc)
+    comment_hand["slides"][0]["blocks"].append(
+        {"id": "ghost", "kind": "text", "x": None, "y": None, "w": None, "h": None,
+         "geom_source": "unknown", "lines": ["GHOST"], "paras": [],
+         "fill": {"kind": "none"}, "line": {"none": True}, "geom": "rect"})
+try:
+    if comment_hand is None:
+        raise SystemExit("emit refused the valid page")
+    deckjson.render_from_json(comment_hand)
+    check("a block naming a commented-out slot is refused, not spliced into the comment",
+          False, "no SystemExit")
+except SystemExit as exc:
+    check("a block naming a commented-out slot is refused, not spliced into the comment",
+          "ghost" in str(exc) and "data-slot" in str(exc), str(exc))
+
+# ── malformed slot elements are refused, with the slot named (B-NEW3/B-NEW6) ──
+UNCLOSED_SRC = (
+    '<!doctype html><html><head></head><body><div class="deck">'
+    '<section class="slide" data-page="1" data-family="hero-number">'
+    '<div data-slot="metric">42%</div><h2 data-slot="headline">OLD'
+    '</section></div></body></html>'
+)
+unclosed_doc = deckjson.emit_json(UNCLOSED_SRC)
+unclosed_edit = copy.deepcopy(unclosed_doc)
+for block in unclosed_edit["slides"][0]["blocks"]:
+    if block["id"] == "headline":
+        block["lines"] = ["NEW"]
+try:
+    out = deckjson.render_from_json(unclosed_edit)
+    check("an unclosed data-slot edit is refused, not accepted and dropped",
+          False, f"no SystemExit; OLD={('OLD' in out)} NEW={('NEW' in out)}")
+except SystemExit as exc:
+    check("an unclosed data-slot edit is refused, not accepted and dropped",
+          "headline" in str(exc) and "close" in str(exc), str(exc))
+NESTED_SRC = (
+    '<!doctype html><html><head></head><body><div class="deck">'
+    '<section class="slide" data-page="1" data-family="hero-number">'
+    '<div data-slot="headline"><span data-slot="metric">inner</span></div>'
+    '</section></div></body></html>'
+)
+nested_doc = deckjson.emit_json(NESTED_SRC)
+try:
+    deckjson.render_from_json(nested_doc)
+    check("nested data-slot elements are refused with both slots named", False, "no SystemExit")
+except SystemExit as exc:
+    check("nested data-slot elements are refused with both slots named",
+          "headline" in str(exc) and "metric" in str(exc) and "nested" in str(exc), str(exc))
+
+# ── every attribute of every single-page template reads entity-encoded (B-NEW1 guard) ──
+entity_bad: list[str] = []
+for template_path in sorted(PAGE_DIR.glob("*.html")):
+    base_html = template_path.read_text(encoding="utf-8")
+    try:
+        base_doc = deckjson.emit_json(base_html)
+    except SystemExit:  # no slide to emit: not this guard's subject
+        continue
+    page = entity_encode_values(base_html)
+    try:
+        doc = deckjson.emit_json(page)
+        back = deckjson.render_from_json(doc)
+    except SystemExit as exc:
+        entity_bad.append(f"{template_path.name}: {exc}")
+    else:
+        if template_signature(doc) != template_signature(base_doc):
+            entity_bad.append(f"{template_path.name}: block document changed")
+        elif back != page:
+            entity_bad.append(f"{template_path.name}: round trip not byte-identical")
+check("every attribute of every single-page template reads entity-encoded",
+      not entity_bad, "; ".join(entity_bad[:3]))
+
 # ── the full-deck corpus grows only by the documented page stamp ─────────
 
 FULL_DIR = ROOT / "templates" / "full-decks"

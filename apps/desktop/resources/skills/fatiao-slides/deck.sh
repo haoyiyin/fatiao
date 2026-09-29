@@ -30,10 +30,15 @@ for name in python3 python; do
   if command -v "$name" >/dev/null 2>&1; then exec "$name" "$HERE/scripts/deck.py" "$@"; fi
 done
 
+# One line per path the loops above actually probe, in the same form, so the one
+# diagnostic a stuck user gets points at the real locations (issue #7 D-NEW9).
 echo "fatiao-slides: no python interpreter found. Looked at:" >&2
 echo "  \$APPDATA/Fatiao/knowledge/runtime/venv/Scripts/python.exe" >&2
 echo "  \$APPDATA/Fatiao/pyruntime/venv/Scripts/python.exe" >&2
-echo "  \$APPDATA/Fatiao/knowledge|pyruntime/pbs/extracted/python/python.exe" >&2
-echo "  \$HOME/Library/Application Support/Fatiao/knowledge|pyruntime/runtime/venv/bin/python3" >&2
+echo "  \$APPDATA/Fatiao/knowledge/runtime/pbs/extracted/python/python.exe" >&2
+echo "  \$APPDATA/Fatiao/pyruntime/pbs/extracted/python/python.exe" >&2
+echo "  \$HOME/Library/Application Support/Fatiao/knowledge/runtime/venv/bin/python3" >&2
+echo "  \$HOME/Library/Application Support/Fatiao/pyruntime/venv/bin/python3" >&2
+echo "  \$HOME/.local/share/Fatiao/knowledge/runtime/venv/bin/python3" >&2
 echo "  PATH: python3, python" >&2
 exit 127

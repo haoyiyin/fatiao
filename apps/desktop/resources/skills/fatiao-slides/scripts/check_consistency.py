@@ -390,6 +390,53 @@ def check_wrappers(problems: list[str]) -> int:
             ok += 1
     return ok
 
+def check_launcher_diagnostics(problems: list[str], root: Path = ROOT) -> int:
+    """deck.sh's "no python" text must name every candidate it probes, and only those.
+
+    It printed a fabricated `knowledge|pyruntime/runtime/venv/bin/python3` (an extra
+    `runtime/`) and omitted the real `~/.local/share/Fatiao/knowledge/runtime/venv`
+    candidate, so the one diagnostic a stuck user gets pointed at the wrong paths
+    (issue #7 D-NEW9). Every probed path is compared literally against the message.
+    """
+    path = root / "deck.sh"
+    if not path.is_file():
+        problems.append("missing deck.sh")
+        return 0
+    text = path.read_text(encoding="utf-8")
+    marker = "no python interpreter found"
+    if marker not in text:
+        problems.append("deck.sh lost its no-python diagnostic")
+        return 0
+    diagnostic = text[text.index(marker):]
+    probes = re.findall(r'"(\$(?:APPDATA|HOME)/[^"]*python[^"]*)"', text)
+    missing = [probe for probe in probes if probe not in diagnostic]
+    if missing:
+        problems.append(
+            "deck.sh no-python text does not name candidate(s) it probes: " + ", ".join(missing)
+        )
+    return len(probes)
+
+# A doc that calls the skill through `$SKILL` must define it once (issue #7 D-NEW8): 33
+# documented command lines used it, defined nowhere, so a literal copy failed with
+# `No such file or directory`. One assignment per doc (POSIX and PowerShell) keeps every
+# example runnable.
+SKILL_ASSIGN_RE = re.compile(r"(?m)^\s*(?:export\s+)?SKILL=|\$env:SKILL\s*=")
+
+def check_skill_variable_docs(problems: list[str]) -> int:
+    checked = 0
+    for doc in doc_files():
+        text = doc.read_text(encoding="utf-8")
+        if "$SKILL" not in text and "$env:SKILL" not in text:
+            continue
+        checked += 1
+        if not SKILL_ASSIGN_RE.search(text):
+            rel = doc.relative_to(ROOT) if doc.is_relative_to(ROOT) else doc
+            problems.append(
+                f"{rel} uses $SKILL but never defines it "
+                '(add `SKILL="…"` / `$env:SKILL = …` next to the first command)'
+            )
+    return checked
+
 
 def main() -> int:
     reconfigure_stdio()
@@ -411,6 +458,8 @@ def main() -> int:
         "slot_contracts": check_slot_contracts(problems),
         "stats_numbers": check_stats_numbers(assemble, problems, skill_text),
         "wrappers": check_wrappers(problems),
+        "launcher_diagnostics": check_launcher_diagnostics(problems),
+        "skill_variable_docs": check_skill_variable_docs(problems),
     }
     listed, templates = check_templates_lint(problems)
     details["templates_listed"] = listed

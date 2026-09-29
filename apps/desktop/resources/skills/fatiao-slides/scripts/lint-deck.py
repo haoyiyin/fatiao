@@ -24,12 +24,15 @@ What is checked (exactly; nothing else):
   H7  no hand-drawn charts: >=3 ADJACENT sibling <div>/<span> that carry no text and no child
       elements, whose styles differ only in the size axis (height/min-height/width/min-width,
       inline style or the classes/chains they wear) and carry no data-chart marker. Only the
-      offset properties (`top`/`left`/`right`/`bottom`) separate groups — a per-bar padding,
+      offset properties (`top`/`left`/`right`/`bottom`, plus the `inset` shorthand expanded into
+      them) separate groups — a per-bar padding,
       `order`, `display`, `overflow`, `flex-*`, `aspect-ratio`, colour or border is not a shape
       difference — a caption/axis/legend sibling does not hide the bars, and a slide that ships
-      the values in a real `<table>` (one with cell text) is exempt — comments,
+      the values in a real, rendered `<table>` (one with cell text, not `hidden`/`display:none`/
+      `visibility:hidden` and not an `&nbsp;`-only cell) is exempt — comments,
       `<script>`/`<style>` bodies and inert `<template>` content are stripped before the table is
-      even looked for, so a commented-out or embedded table never counts. Charts are inline SVG
+      even looked for, so a commented-out or embedded table never counts, and a content-free
+      single-child wrapper chain is folded whole (no depth cap). Charts are inline SVG
       from references/graphics.md, with real values
   H8  slot-contract capacity: a page that uses a `templates/slots/<family>.json` contract
       (`data-slot` elements, e.g. anything `slotfit.fill()` produced) whose copy breaks the
@@ -47,10 +50,15 @@ case-insensitively, with either quote style (plus the unquoted `class=slide` spe
 HTML entities decoded (`class="&#115;lide"`, `id="b&#105;g"` and `data-x="&#121;es"` are
 `slide`, `big` and `yes` to Chromium), as HTML requires, and the tag scan is quote-aware (a `>` inside a quoted
 attribute value does not truncate the tag) with `style=…` read in the unquoted spelling too
-(issue #7 R10 verifier); `var(--…)` is resolved against the document's own
-custom properties, fallback literal included (`var(--fs, 96px)` is 96px even when `--fs` is never
-declared), in the longhands and in the `font:` shorthand
-(`font:700 var(--fz, 48px)/1.0 …` is a 48px/1.0 shorthand). Declarations are merged the way CSS resolves them: `!important` first, then specificity
+(issue #7 R10 verifier); CSS escapes are decoded the way a browser parses them (`font-s\69 ze` is
+`font-size`, `.b\69 g` is `.big`, `font-family:\49 nter` is the shipped `Inter`),
+`var(--…)` is resolved against the document's own custom properties **and the element's own
+`--x` declarations** (element-local: `style="--h:40px;height:var(--h)"` differs per bar, and the
+fallback literal counts: `var(--fs, 96px)` is 96px even when `--fs` is never declared), in the
+longhands and in the `font:` shorthand (`font:700 var(--fz, 48px)/1.0 …` is a 48px/1.0 shorthand).
+Rules inside a `@media` query the fixed 1920x1080 canvas can never satisfy are skipped (only
+width/height are modelled; @supports/@container and any query that can hold are evaluated,
+fail-closed). Declarations are merged the way CSS resolves them: `!important` first, then specificity
 (inline `(1,0,0,0)`; a selector `(ids, classes+attrs+pseudo-classes, tags)`), then source order —
 merging by source order alone let `#big{font-size:96px}` lose to a later `.big{font-size:24px}`, and
 `.big{font-size:96px!important}` lose to `.small{font-size:24px}`. `font-size` is converted from
@@ -194,10 +202,15 @@ def clip_text_classes(html: str) -> set[str]:
     """
     names: set[str] = set()
     for block in re.findall(r"<style[^>]*>([\s\S]*?)</style>", html, re.I):
+        block = CSS_COMMENT_RE.sub(" ", block)
+        dead = _dead_media_spans(block)
         for rule in re.finditer(r"([^{}]+)\{([^}]*)\}", block):
-            if not re.search(r"(?:-webkit-)?background-clip\s*:\s*text", rule.group(2), re.I):
+            if _in_dead_span(rule.start(), dead):
                 continue
-            for cls in re.findall(r"\.([A-Za-z][\w-]*)", rule.group(1)):
+            if not re.search(r"(?:-webkit-)?background-clip\s*:\s*text",
+                             _css_unescape(rule.group(2)), re.I):
+                continue
+            for cls in re.findall(r"\.([A-Za-z][\w-]*)", _css_unescape(rule.group(1))):
                 names.add(cls)
     return names
 
@@ -224,8 +237,49 @@ def author_style_blocks(html: str) -> list[str]:
     return [b for b in STYLE_BLOCK_RE.findall(html) if DESIGN_SYSTEM_BANNER not in b]
 
 
+# One CSS escape: a hex escape (`\69`, consuming one terminating whitespace) or `\` + any char.
+_CSS_ESCAPE_RE = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n\r\f]?|\\(.)", re.S)
+
+def _css_unescape(text: str) -> str:
+    """Decode CSS escapes the way a browser parses them (`font-s\\69 ze` IS `font-size`).
+
+    Chrome resolves identifier/string escapes before matching, so the raw reader skipped whole
+    rules: `font-s\\69 ze:96px`, `\\66 ont-family:Lobster`, `.b\\69 g{…}` and `.br\\61 nd{…}` all
+    passed the lint while applying in the browser (issue #7 R10 fourth re-audit). A hex escape
+    consumes one terminating whitespace; `\\` + any other char is that char; `\\0` and
+    out-of-range codepoints become U+FFFD, as CSS specifies.
+    """
+    def replace(m: re.Match[str]) -> str:
+        if m.group(1) is not None:
+            code = int(m.group(1), 16)
+            if code == 0 or code > 0x10FFFF:
+                return "\ufffd"
+            return chr(code)
+        return m.group(2)
+    return _CSS_ESCAPE_RE.sub(replace, text)
+
+def _unescape_padded(text: str) -> str:
+    """HTML-entity decode keeping the length (space padding; offsets stay valid)."""
+    if "&" not in text:
+        return text
+    decoded = unescape(text)
+    return decoded + " " * max(0, len(text) - len(decoded))
+
+def _css_unescape_padded(text: str) -> str:
+    """CSS-escape decode keeping the length (space padding; offsets stay valid)."""
+    if "\\" not in text:
+        return text
+    decoded = _css_unescape(text)
+    return decoded + " " * max(0, len(text) - len(decoded))
+
 def css_declarations(body: str) -> dict[str, str]:
-    """property -> raw value for one declaration block (later declarations win, as in CSS)."""
+    """property -> value for one declaration block (later declarations win, as in CSS).
+
+    Escapes are decoded first, because the declaration body is CSS: `font-s\\69 ze:96px` is a
+    96px `font-size` and `font-family:\\49 nter` is `Inter` to Chromium (issue #7 R10 fourth
+    re-audit). Callers reading an HTML attribute decode entities before calling in.
+    """
+    body = _css_unescape(body)
     return {m.group(1).strip().lower(): m.group(2).strip() for m in CSS_DECL_RE.finditer(body)}
 
 
@@ -240,10 +294,11 @@ def _author_custom_properties(html: str) -> dict[str, str]:
     masked = re.sub(r"<script[\s\S]*?</script>|<!--[\s\S]*?-->",
                     lambda m: " " * len(m.group(0)), html, flags=re.I)
     bodies = list(author_style_blocks(masked))
-    bodies += [_attr_value(m) for m in STYLE_ATTR_RE.finditer(masked)]
+    bodies += [unescape(_attr_value(m)) for m in STYLE_ATTR_RE.finditer(masked)]
     for body in bodies:
-        for m in re.finditer(r"(--[A-Za-z][\w-]*)\s*:\s*([^;{}]+)", CSS_COMMENT_RE.sub(" ", body)):
-            custom[m.group(1).lower()] = m.group(2).strip()
+        for name, value in css_declarations(CSS_COMMENT_RE.sub(" ", body)).items():
+            if name.startswith("--"):
+                custom[name] = value
     return custom
 
 # One compound selector is a run of tag/#id/.class/[attr]/:pseudo tokens. The attribute part
@@ -307,6 +362,75 @@ def _split_top_level_commas(text: str) -> list[str]:
             current += ch
     out.append(current)
     return out
+
+# The deck canvas is fixed 1920x1080, so a `@media` width/height condition the canvas cannot
+# satisfy never applies and its rules must not be attributed to an element (a `.big{font-size:96px}`
+# inside `@media (max-width:100px)` used to fail H3a although Chromium computes 32px; issue #7 R10
+# fourth re-audit). Only width/height are modelled; @supports/@container and any query we cannot
+# prove false are evaluated (fail-closed). `em`/`rem` in a media query use the initial font size
+# (16px), not the document root.
+CANVAS_WIDTH_PX = 1920.0
+CANVAS_HEIGHT_PX = 1080.0
+MEDIA_SIZE_RE = re.compile(
+    r"\(\s*(min|max)-(width|height)\s*:\s*([0-9.]+)\s*(px|pt|em|rem)?\s*\)", re.I)
+
+def _media_query_may_apply(query: str) -> bool:
+    """False only when the query is provably false on the fixed 1920x1080 canvas."""
+    if re.search(r"\bor\b|\bnot\b", query, re.I):
+        return True  # a composed condition we cannot evaluate: fail closed
+    sizes = list(MEDIA_SIZE_RE.finditer(query))
+    if not sizes:
+        return True  # `print`, `(prefers-color-scheme: dark)` … may hold: evaluate the rules
+    for m in sizes:
+        kind, axis = m.group(1).lower(), m.group(2).lower()
+        number, unit = float(m.group(3)), (m.group(4) or "px").lower()
+        limit = {"px": number, "pt": number * 96.0 / 72.0,
+                 "em": number * 16.0, "rem": number * 16.0}[unit]
+        canvas = CANVAS_WIDTH_PX if axis == "width" else CANVAS_HEIGHT_PX
+        if kind == "max" and limit < canvas:
+            return False
+        if kind == "min" and limit > canvas:
+            return False
+    return True
+
+def _media_may_apply(prelude: str) -> bool:
+    """Can any comma-separated (OR-ed) media query hold on the fixed canvas?"""
+    return any(_media_query_may_apply(query) for query in _split_top_level_commas(prelude))
+
+def _matching_brace(text: str, open_index: int) -> int:
+    """End index (exclusive) of the block that starts at `open_index` (a `{`)."""
+    depth = 0
+    for i in range(open_index, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    return len(text)
+
+def _dead_media_spans(body: str) -> list[tuple[int, int]]:
+    """Spans of `@media` bodies that can never apply on the fixed 1920x1080 canvas."""
+    spans: list[tuple[int, int]] = []
+    for m in re.finditer(r"@media\b([^{};]*)\{", body, re.I):
+        if _media_may_apply(m.group(1)):
+            continue
+        spans.append((m.start(), _matching_brace(body, m.end() - 1)))
+    return spans
+
+def _in_dead_span(pos: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start <= pos < end for start, end in spans)
+
+def _mask_dead_media(html: str) -> str:
+    """Same-length copy with every never-applying `@media` body blanked (H6 sees no declaration)."""
+    out = list(html)
+    for block in STYLE_BLOCK_RE.finditer(html):
+        base = block.start(1)
+        for start, end in _dead_media_spans(block.group(1)):
+            for j in range(base + start, base + end):
+                if out[j] not in "\n":
+                    out[j] = " "
+    return "".join(out)
 
 def _parse_pseudo(text: str) -> tuple[str, str | None, list[object] | None] | None:
     """(`name`, raw arg, parsed comma-separated args) for one `:pseudo`/`::pseudo` token."""
@@ -583,13 +707,17 @@ the element that actually wins instead of the first class in the selector.
     rules: list[dict[str, object]] = []
     order = 0
     for block in author_style_blocks(html):
-        for rule in CSS_RULE_RE.finditer(CSS_COMMENT_RE.sub(" ", block)):
+        stripped = CSS_COMMENT_RE.sub(" ", block)
+        dead = _dead_media_spans(stripped)
+        for rule in CSS_RULE_RE.finditer(stripped):
+            if _in_dead_span(rule.start(), dead):
+                continue  # a query the fixed 1920x1080 canvas never satisfies (issue #7 R10 4th)
             order += 1
             decls = css_declarations(rule.group(2))
             if not decls:
                 continue
             for sel in _split_top_level_commas(rule.group(1)):
-                parsed = _parse_selector(sel)
+                parsed = _parse_selector(_css_unescape(sel))
                 if parsed is None:
                     continue
                 rules.append({"parsed": parsed, "spec": _specificity(parsed[-1][1]),
@@ -693,12 +821,20 @@ def _merged_declarations(node: dict[str, object], rules: list[dict[str, object]]
         if current is None or key >= current[2]:
             best[prop] = (clean, "inline", key)
     merged = {prop: (value, src) for prop, (value, src, _key) in best.items()}
+    # A custom property declared on the element itself is the one `var()` resolves to: Chromium
+    # computes `style="--h:40px;height:var(--h)"` per element, so bars sized through an element-local
+    # variable used to read as one size (issue #7 R10 fourth re-audit). The element's own `--x`
+    # declarations are layered over the document-level map before resolution.
+    local = dict(custom)
+    for prop, (value, _src) in merged.items():
+        if prop.startswith("--"):
+            local[prop] = _strip_important(value)
     for prop, (value, src) in list(merged.items()):
         if "var(" in value:
             # The fallback literal counts: `var(--x, 96px)` is 96px even when the document never
             # declares `--x`. Gating resolution on a non-empty custom map let that hide a 96px
             # font-size (issue #7 R10 second re-audit).
-            resolved = _resolve_custom_prop(value, custom)
+            resolved = _resolve_custom_prop(value, local)
             if resolved is not None:
                 merged[prop] = (resolved, src)
     return merged
@@ -754,12 +890,38 @@ def _element_declarations(node: dict[str, object], rules: list[dict[str, object]
 # `align-self:flex-start|center|flex-end` and `aspect-ratio:1/2/3` each split the bars into
 # singletons and the figure walked through H7 (issue #7 R10 third re-audit). `top`/`left`/`right`/
 # `bottom` stay in the key: a composition of differently-placed decoration blocks (the shipped
-# `bleed-image.html`) is not a bar chart, and merging it in produced a false H7.
+# `bleed-image.html`) is not a bar chart, and merging it in produced a false H7. The `inset`
+# shorthand expands to the same four longhands, so `inset:10% 0 auto 5%` separates groups exactly
+# like `top:10%;right:0;bottom:auto;left:5%` (issue #7 R10 fourth re-audit: the shorthand spelling
+# used to merge the composition into one group and fire H7).
 _GROUP_PROPS = ("top", "left", "right", "bottom")
 
+def _inset_longhands(value: str) -> dict[str, str]:
+    """`inset: a b c d` -> top/right/bottom/left, as CSS expands the shorthand (1-4 values)."""
+    parts = _strip_important(value).split()
+    if not 1 <= len(parts) <= 4:
+        return {}
+    if len(parts) == 1:
+        top = right = bottom = left = parts[0]
+    elif len(parts) == 2:
+        top = bottom = parts[0]
+        right = left = parts[1]
+    elif len(parts) == 3:
+        top, right, bottom = parts
+        left = parts[1]
+    else:
+        top, right, bottom, left = parts
+    return {"top": top, "right": right, "bottom": bottom, "left": left}
+
 def _shape_of(decls: dict[str, tuple[str, str]]) -> str:
-    """Group key of `_GROUP_PROPS` only; a per-bar presentation property never splits a group."""
-    return "|".join(f"{prop}:{decls[prop][0]}" for prop in _GROUP_PROPS if prop in decls)
+    """Group key of the offset properties only; a per-bar presentation property never splits one."""
+    offsets: dict[str, str] = {}
+    if "inset" in decls:
+        offsets.update(_inset_longhands(decls["inset"][0]))
+    for prop in _GROUP_PROPS:  # an explicit longhand wins over the shorthand it overrides
+        if prop in decls:
+            offsets[prop] = decls[prop][0]
+    return "|".join(f"{prop}:{offsets[prop]}" for prop in _GROUP_PROPS if prop in offsets)
 
 def _declared_sizes(decls: dict[str, tuple[str, str]],
                     props: tuple[str, ...]) -> set[str]:
@@ -1142,7 +1304,12 @@ def document_font_issues(html: str) -> list[tuple[str, int, str]]:
         # Mask instead of deleting: offsets must keep pointing at the original file.
         scan = re.sub(pattern, lambda m: " " * len(m.group(0)), scan, flags=re.I)
     import_scan = _import_family_regions(scan)  # `family=` counts only in a real font import
+    scan = _mask_dead_media(scan)  # a @media the fixed 1920x1080 canvas never applies: not a rule
     scan = _declaration_regions(scan)  # only <style>, style= and font attrs are declarations
+    # Declarations are read in the browser spelling: HTML entities and CSS escapes are decoded into
+    # the same-length scan, so `font-f\61 mily:Lobster` and `font-family:\49 nter` are read as they
+    # are by Chromium (issue #7 R10 fourth re-audit).
+    scan = _css_unescape_padded(_unescape_padded(scan))
     # A declaration value may contain quoted family names; stop at the declaration/attribute end.
     value_body = r"((?:&[A-Za-z#0-9]+;|[^;{}\"']|'[^']*'|\"[^\"]*\")+)"
     custom = {m.group(1).lower(): unescape(m.group(2)).strip()
@@ -1202,8 +1369,30 @@ def document_font_issues(html: str) -> list[tuple[str, int, str]]:
 # --- H7: hand-drawn charts ----------------------------------------------------
 
 def _style_attr(attrs: str) -> str:
+    """The element's `style` value, entity-decoded: `style="font-size:&#57;6px"` is 96px to Chrome."""
     m = STYLE_ATTR_RE.search(attrs)
-    return _attr_value(m) if m else ""
+    return unescape(_attr_value(m)) if m else ""
+
+def _decode_style_values(markup: str) -> str:
+    """Same-length copy with every `style=…` value entity/CSS-decoded (a declaration in any spelling).
+
+    `style="box-sh\\61 dow:0"` and `style="font-size:&#57;6px"` are declarations to Chromium, so the
+    literal H1/H2 scans and the raw-hex scan read this view; only style-attribute values are
+    rewritten (tag structure elsewhere is untouched) and the decoded text is padded with spaces, so
+    every offset still points at the original file.
+    """
+    if "style" not in markup:
+        return markup
+    out = list(markup)
+    for m in STYLE_ATTR_RE.finditer(markup):
+        for i in range(1, m.re.groups + 1):
+            if m.group(i) is None:
+                continue
+            value = _css_unescape(unescape(m.group(i)))
+            start, end = m.start(i), m.end(i)
+            out[start:end] = list((value + " " * (end - start))[: end - start])
+            break
+    return "".join(out)
 
 
 def _open_ancestors(html: str, offset: int) -> list[tuple[str, str]]:
@@ -1316,23 +1505,45 @@ def _has_content(node: dict[str, object]) -> bool:
 
 # A real `<table>` with shipped values, not merely the tag: the H7 exemption exists because the
 # numbers reach the export in an editable table (the shipped chart-line.html), so an empty,
-# commented-out or value-less table must not buy it (issue #7 R10 third re-audit).
-TABLE_RE = re.compile(r"<table\b" + ATTRS_SPAN + r"*?>([\s\S]*?)</table\s*>", re.I)
+# commented-out or value-less table must not buy it (issue #7 R10 third re-audit), and neither may a
+# table Chromium never paints (`hidden`, `display:none`, `visibility:hidden`, on the table or an
+# ancestor) nor a cell holding only `&nbsp;` (issue #7 R10 fourth re-audit).
+TABLE_RE = re.compile(r"<table\b(" + ATTRS_SPAN + r"*?)>([\s\S]*?)</table\s*>", re.I)
+
+def _element_hidden(attrs: str) -> bool:
+    """True when an element's own attributes make Chromium not render it (H7 table exemption)."""
+    parsed = _parse_element_attrs(attrs)
+    if "hidden" in parsed:
+        return True
+    style = parsed.get("style", "")
+    if not style:
+        return False
+    decls = css_declarations(style)
+    return (_strip_important(decls.get("display", "")).lower() == "none"
+            or _strip_important(decls.get("visibility", "")).lower() in ("hidden", "collapse"))
 
 def _ships_table_values(slide_html: str) -> bool:
-    """True when the slide carries a <table> whose cells hold text (the values are in the export).
+    """True when the slide carries a rendered <table> whose cells hold real text.
 
-    Comments, `<script>`/`<style>` bodies and inert `<template>` content are blanked before the
-    search, so a commented-out, script-embedded or template-hidden table counts no matter how many
-    cells it names: only a table Chromium actually renders ships values. (The caller passing
-    pre-stripped markup is not required.)
+    Comments, `<script>`/`<style>` bodies and inert `<template>` content are blanked (same length)
+    before the search, so a commented-out, script-embedded or template-hidden table counts no
+    matter how many cells it names, and so do a table the browser never paints (`<table hidden>`,
+    `<table style="display:none">`, `visibility:hidden`, or such an ancestor) and a cell that only
+    holds `&nbsp;` / zero-width characters: the exemption needs values Chromium actually renders.
     """
-    body = re.sub(
+    masked = re.sub(
         r"<script[\s\S]*?</script>|<style[\s\S]*?</style>|<!--[\s\S]*?-->"
         r"|<template\b[\s\S]*?</template\s*>",
-        " ", slide_html, flags=re.I)
-    for m in TABLE_RE.finditer(body):
-        if re.sub(r"<" + ATTRS_SPAN + r"*>", " ", m.group(1)).strip():
+        lambda m: " " * len(m.group(0)), slide_html, flags=re.I)
+    for m in TABLE_RE.finditer(masked):
+        if _element_hidden(m.group(1)):
+            continue
+        if any(_element_hidden(attrs)
+               for _tag, attrs in _open_ancestors(masked, m.start())):
+            continue
+        cells = unescape(re.sub(r"<" + ATTRS_SPAN + r"*>", " ", m.group(2)))
+        cells = re.sub(r"[\u200b\ufeff\u00ad]", "", cells)
+        if cells.strip():
             return True
     return False
 
@@ -1350,13 +1561,13 @@ def _flatten_bars(node: dict[str, object], rules: list[dict[str, object]],
     for child in list(node["children"]):  # type: ignore[arg-type]
         chain: list[dict[str, object]] = [child]  # type: ignore[list-item]
         current: dict[str, object] = child  # type: ignore[assignment]
-        for _ in range(8):
-            if (current["tag"] in ("div", "span") and len(current["children"]) == 1  # type: ignore[arg-type]
-                    and not _has_text(current)):
-                current = current["children"][0]  # type: ignore[index,assignment]
-                chain.append(current)
-            else:
-                break
+        # Fold the whole content-free single-child wrapper chain. A fixed depth of 8 let a 9-deep
+        # wrapper ring walk through H7 (issue #7 R10 fourth re-audit); the element tree is finite
+        # and acyclic, so the walk terminates without a cap.
+        while (current["tag"] in ("div", "span") and len(current["children"]) == 1  # type: ignore[arg-type]
+               and not _has_text(current)):
+            current = current["children"][0]  # type: ignore[index,assignment]
+            chain.append(current)
         merged: dict[str, tuple[str, str]] = {}
         for element in chain:  # outer first; the inner element wins when both declare a property
             decls, _raw = _element_declarations(element, rules, custom, chains=True)
@@ -1530,13 +1741,16 @@ def lint_records(html: str, filename: str) -> list[dict[str, object]]:
             '<div class="deck"> (fixed 1920x1080) or the measured geometry is relative to the whole document',
             1, 0)
     authored = re.sub(r"<!--[\s\S]*?-->", "", authored)
+    # The literal H1/H2 scans and the raw-hex scan read the browser spelling of declarations too:
+    # `style="box-sh\61 dow:0"` / `style="font-size:&#57;6px"` are declarations to Chromium.
+    decoded = _decode_style_values(authored)
 
     def joined_ctx(start: int, end: int) -> str:
         return authored[max(0, start - 60): end + 60].replace("\n", " ")
 
     # H1: gradient-text / background-clip:text (literal), then the class-based route.
     for pat, label in [(GRADIENT_TEXT_RE, "gradient-text"), (BG_CLIP_TEXT_RE, "background-clip:text")]:
-        for m in pat.finditer(authored):
+        for m in pat.finditer(decoded):
             ctx = joined_ctx(m.start(), m.end())
             add("H1", f"{label} at offset {m.start()}: …{ctx}…",
                 _authored_slide_of(slides, m.start()), m.start(), f"{label}: …{ctx}…")
@@ -1556,7 +1770,7 @@ def lint_records(html: str, filename: str) -> list[dict[str, object]]:
         (re.compile(r'<canvas\b', re.I), "<canvas>"),
     ]
     for pat, label in h2_patterns:
-        for m in pat.finditer(authored):
+        for m in pat.finditer(decoded):
             ctx = joined_ctx(m.start(), m.end())
             add("H2", f"{label} at offset {m.start()}: …{ctx}…",
                 _authored_slide_of(slides, m.start()), m.start(), f"{label}: …{ctx}…")
@@ -1572,18 +1786,22 @@ def lint_records(html: str, filename: str) -> list[dict[str, object]]:
         if open_tag_m:
             open_tag = open_tag_m.group(0)
             for sm in STYLE_ATTR_RE.finditer(open_tag):
-                style_val = _attr_value(sm)
-                if re.search(r'\bposition\s*:', style_val, re.I):
+                style_val = unescape(_attr_value(sm))
+                if "position" in css_declarations(style_val):
                     add("H3d",
                         f'slide at offset {slide_start}: <section> has inline position ({style_val[:80]})',
                         slide_no, slide_start + sm.start(), f'<section style="{style_val[:80]}">')
         for sm in STYLE_ATTR_RE.finditer(slide_html):
-            style_val = _attr_value(sm)
+            style_val = unescape(_attr_value(sm))
             offset = slide_start + sm.start()
             inline_decls = css_declarations(style_val)
-            inline_decls = {p: (_resolve_custom_prop(v, custom or {}) or v)
+            inline_custom = dict(custom or {})
+            for p, v in inline_decls.items():
+                if p.startswith("--"):
+                    inline_custom[p] = v
+            inline_decls = {p: (_resolve_custom_prop(v, inline_custom) or v)
                             for p, v in inline_decls.items()}
-            metrics = _type_values({p: (v, "inline") for p, v in inline_decls.items()}, custom)
+            metrics = _type_values({p: (v, "inline") for p, v in inline_decls.items()}, inline_custom)
             fs_val, _fs_src = metrics.get("font-size", (None, None))
             fs = _font_size_px(fs_val)
             if fs is not None and fs >= 48:
@@ -1615,15 +1833,11 @@ def lint_records(html: str, filename: str) -> list[dict[str, object]]:
                             add("H3b",
                                 f"slide at {slide_start}: font-size:{fs}px letter-spacing:{ls_raw} tighter than -0.04em (px heuristic)",
                                 slide_no, offset, f"letter-spacing:{ls_raw} (px heuristic)")
-            mw = re.search(r'\bmin-width\s*:\s*([^;"]+)', style_val, re.I)
-            if mw:
-                raw = mw.group(1).strip()
-                if "var(" in raw:
-                    raw = _resolve_custom_prop(raw, custom or {}) or raw
-                if _min_width_is_bad(raw):
-                    add("H3c", f'slide at {slide_start}: min-width in style="{style_val[:80]}"',
-                        slide_no, offset, f"min-width:{raw}")
-        for hm in HEX_RE.finditer(slide_html):
+            mw_val = inline_decls.get("min-width")
+            if mw_val and _min_width_is_bad(mw_val):
+                add("H3c", f'slide at {slide_start}: min-width in style="{style_val[:80]}"',
+                    slide_no, offset, f"min-width:{mw_val}")
+        for hm in HEX_RE.finditer(_decode_style_values(slide_html)):
             ctx = slide_html[max(0, hm.start() - 40): hm.end() + 40].replace("\n", " ")
             add("H4", f"raw hex {hm.group(0)} at slide offset {slide_start + hm.start()}: …{ctx}…",
                 slide_no, slide_start + hm.start(), f"{hm.group(0)}: …{ctx}…")

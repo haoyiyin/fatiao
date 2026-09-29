@@ -29,12 +29,23 @@ rules. A slide written
 the largest hole of the R10 second re-audit. The tag scan is also quote-aware, so a `>` inside a quoted
 attribute value (`<section data-note="a>b" class="slide">`) no longer truncates the tag, and `style=…` is
 read in the unquoted spelling too (`<h1 style=font-size:96px>` is valid HTML and Chromium applies it).
+**CSS escapes are decoded** the way a browser parses them — `font-s\69 ze` is `font-size`, `.b\69 g` is
+`.big`, `.br\61 nd` is `.brand`, `\66 ont-family` is `font-family` and `font-family:\49 nter` is the
+shipped `Inter`, so an escaped spelling never slips past the rules and a shipped family spelled escaped
+is not reported as a violation. A custom property declared on the element itself is resolved for that
+element (`style="--h:40px;height:var(--h)"` is 40px for that bar and 90px for the next one —
+element-local).
 
 Declared ceilings: **descendant/child chains** (`.hero h1`, `.bars > .bar`) are not attributed for H3/H4 —
 the shipped single-page templates deliberately style their covers, captions and steps through such chains,
 and the H3/H4 contract has always left that question to the author; `:has()` and functional pseudo-classes
 whose arguments carry combinators are not evaluated; `font-size` in `em`/`%`/`vw` is not converted because
-it needs the parent font-size or the viewport (px, pt and rem are converted). H7 asks a different question —
+it needs the parent font-size or the viewport (px, pt and rem are converted). `@media` queries are
+matched against the fixed 1920×1080 canvas: a query the canvas can **never** satisfy (`max-width` below
+1920, `min-width` above 1920, likewise `height` vs 1080, `em`/`rem` at the 16px initial size) is skipped,
+while every query that can hold — `print` included, since the PDF export prints — and every
+`@supports`/`@container` rule is evaluated, because the lint cannot evaluate those conditions and must
+fail closed. H7 asks a different question —
 "which declarations land on this bar?" — and therefore **does** resolve chains and structural pseudo-classes,
 so `.bar:nth-child(2){height:…}`, `.bars > .bar{height:…}`, `.deck .bar{…}` and `body .chart > .bar{…}` are
 counted: the enclosing document ancestors (html / body / the `.deck` canvas) are attached above the parsed
@@ -178,7 +189,8 @@ Reject: a hand-drawn chart — **≥3 adjacent sibling `<div>`/`<span>` under on
 only in the size axis (`height`/`min-height`/`width`/`min-width`, each counted whether it is inline or declared
 by any rule the bar matches — `.b1{…}`, `.bar:nth-child(2){…}`, `.bars > .bar{…}`, `.deck .bar{…}`; at least
 two distinct values)** with no `data-chart` marker on the figure or an ancestor. A content-free single-child
-wrapper is transparent, so `.w > .bar` bars are still siblings, and a wrapper that carries the size itself
+wrapper is transparent, the whole wrapper chain is folded (no depth cap), so `.w > .bar` bars are still
+siblings, and a wrapper that carries the size itself
 (`<div class="w" style="height:40px">` around an empty bar) counts as the bar. A block that carries text, or
 **two or more child elements**, is a **card**, not a bar (a single content-free wrapper chain is folded
 first — that is how `.w > .bar` and the empty-span bar are read): a 3-card row with one taller featured card
@@ -188,8 +200,9 @@ caption `<p>`/`<h3>`, a
 `<div class="legend">`) is ignored instead of hiding the bars; the bars themselves must be **adjacent**
 siblings, so a meter list that interleaves every bar with its label row (the shipped `chart-pie.html`) reads as
 a meter and is left alone. **Only the offsets separate groups**: `top`/`left`/`right`/`bottom` (a composition
-of differently-placed decoration blocks is not a bar chart); every other declaration — padding, `order`,
-`display`, `overflow`, `flex-*`, `align-self`, `aspect-ratio`, `position`/`inset`, colour, margin, opacity,
+of differently-placed decoration blocks is not a bar chart); the `inset` shorthand expands to those four
+longhands, so an `inset`-spelled composition separates groups exactly like its longhand spelling; every other declaration — padding, `order`,
+`display`, `overflow`, `flex-*`, `align-self`, `aspect-ratio`, `position`, colour, margin, opacity,
 border/radius, shadow, transform, transition/animation and custom properties (`--i`) — is layout-neutral and
 never splits a group (an enumerated denylist was always one property behind, so each of those was a working
 evasion). Such a
@@ -205,10 +218,14 @@ HTML beside it, `role="img"` + `aria-label` carrying the sentence. A layout that
 bars but is not data (decoration, a meter, a logo) can be marked with `data-chart` on the figure or any
 ancestor. A slide that already ships the values in a real `<table>` is not flagged — the numbers are in the
 export, and the divs are illustration (the shipped `chart-line.html` is exactly that shape). The exemption
-needs a table that actually holds cell text: comments, `<script>`/`<style>` bodies and inert
-`<template>` content are stripped before the table is looked for, so an empty `<table></table>`, a
+needs a table that actually holds cell text and that Chromium actually renders: comments, `<script>`/`<style>`
+bodies and inert `<template>` content are stripped before the table is looked for, so an empty
+`<table></table>`, a
 commented-out one naming values (`<!-- <table><tr><td>42</td></tr></table> -->`), a template-hidden one or
-a `<table>` string inside a `<script>`/`<style>` block does not count, because it ships no values.
+a `<table>` string inside a `<script>`/`<style>` block does not count, and neither does a table the browser
+never paints (`<table hidden>`, `<table style="display:none">`, `visibility:hidden` — on the table or an
+ancestor) or one whose cells only hold `&nbsp;` / zero-width characters, because none of them ships
+rendered values.
 
 WHY: ppt-master's hard rule is "never let the model redraw a chart"; native objects keep the numbers
 verifiable. This rule only exists from issue #7 R10 on — the legacy chart templates predate it.
