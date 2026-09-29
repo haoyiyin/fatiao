@@ -20,6 +20,14 @@ import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
 
+/**
+ * Session id reserved for the unsent draft the hero page is working on. Lives at
+ * module scope so unmounting the page (view switch) does not orphan the staged
+ * uploads: a remount reuses the id instead of creating a second session for what
+ * the user sees as one draft (issue #6).
+ */
+let pendingDraftSid: string | null = null
+
 interface NewTaskPageProps {
   onSubmit: (
     text: string,
@@ -59,7 +67,12 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   // dispatched until the upload resolves (dispatching it up front switched the
   // view to ChatComposer and blanked the composer for the whole file-dialog +
   // upload window). Keeps repeat attaches on the same draft in one staging dir.
-  const pendingDraftSidRef = useRef<string | null>(null)
+  //
+  // Module scope, NOT a per-mount ref: this page unmounts whenever the user
+  // switches views mid-draft, and a ref would hand the next attach a fresh id —
+  // one visible draft then became two session folders (issue #6: the second 📎
+  // after a page switch created a second, identically-titled session).
+  // (draft sid state lives in `pendingDraftSid` at module scope)
   const { options } = useChatModelOptions()
   const { store, dispatch } = useSession()
   const { setLastPermissionMode } = useSettings()
@@ -225,7 +238,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     // has a folder) — otherwise re-attaching the same name became `name_1.ext`.
     // Suppressed while send() clears the box (see clearingForSendRef).
     if (!clearingForSendRef.current) {
-      dropRemovedStaged(store.activeSessionId ?? pendingDraftSidRef.current, pendingAttachments, atts)
+      dropRemovedStaged(store.activeSessionId ?? pendingDraftSid, pendingAttachments, atts)
     }
     setPendingAttachments(atts)
   }, [store.activeSessionId, pendingAttachments])
@@ -235,10 +248,10 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     // is created (and the draft handed over) only once the upload resolves, so
     // the text the user typed stays on screen while the file picker is open.
     const existingSid = store.activeSessionId
-    let sid = existingSid ?? pendingDraftSidRef.current
+    let sid = existingSid ?? pendingDraftSid
     if (!sid) {
       sid = crypto.randomUUID()
-      pendingDraftSidRef.current = sid
+      pendingDraftSid = sid
       // No ensureSessionDir here on purpose: an unsent draft must not create a
       // session folder (or a history row). Uploads stage under
       // sessions/.staging/<id>/uploads/ and the first send moves them in.
@@ -285,7 +298,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         sessionId: sid,
         mounts: { ...(store.sessions.find((s) => s.id === sid)?.mounts ?? {}), kb: kbFactoryOn ? kbIds : [] },
       })
-      pendingDraftSidRef.current = null
+      pendingDraftSid = null
       requestComposerFocus()
     } else {
       setPendingAttachments((prev) => [...prev, ...files])

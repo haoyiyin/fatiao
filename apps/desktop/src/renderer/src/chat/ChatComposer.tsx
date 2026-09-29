@@ -462,16 +462,21 @@ export default function ChatComposer({
     const draftSession = store.sessions.find((x) => x.id === sid)
     const draft = draftSession?.draftAttachments
     const draftText = draftSession?.draftText ?? ''
-    if ((draft && draft.length > 0) || draftText) {
+    // Only consume the hand-off when the chip input is actually mounted: clearing
+    // a draft we could not insert loses the files silently (issue #6 - the first
+    // attach after a broadcast-created stub looked like it never attached). The
+    // effect re-runs on the next store dispatch, so a null ref just retries.
+    const chipInput = chipInputRef.current
+    if (chipInput && ((draft && draft.length > 0) || draftText)) {
       // Text FIRST: setText -> rebuildDom would wipe chips inserted before it.
       if (draftText && !textRef.current.trim()) {
-        chipInputRef.current?.setText(draftText)
+        chipInput.setText(draftText)
         textRef.current = draftText
         setHasText(draftText.trim().length > 0)
       }
       if (draft && draft.length > 0) {
         setPendingAttachments((prev) => [...prev, ...draft])
-        for (const a of draft) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
+        for (const a of draft) { try { chipInput.insertAttachment(a) } catch {} }
       }
       dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: [], draftText: '' })
     }
