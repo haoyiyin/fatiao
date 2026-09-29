@@ -19,7 +19,10 @@ Covers, on a real assembled 5-page starter:
     `mediaRef`+`alt`;
   * geometry from inline styles and from a review.py render state (`--measured`), with a
     stale render state refused;
-  * editing one page's JSON and re-rendering leaves every other page byte-identical.
+  * editing one page's JSON and re-rendering leaves every other page byte-identical;
+  * slot copy containing `{{…}}` is spliced verbatim (no deletion, no cross-slot
+    interpolation), image `src`/`alt` are decoded once and escape once, and a
+    source-less slide whose `family` is not a shipped layout is refused.
 
 The measured half needs a real Chromium; without one it prints `SKIP` and exits 0
 (nothing is faked: a geometry test that silently passed without measuring would be
@@ -45,6 +48,7 @@ PY = sys.executable
 sys.path.insert(0, str(SCRIPTS))
 
 import deckjson  # noqa: E402
+import slotfit  # noqa: E402
 
 failures = 0
 skips: list[str] = []
@@ -61,10 +65,10 @@ def skip(msg: str) -> None:
     skips.append(msg)
     print(f"SKIP {msg}")
 
-SECTION_RE = re.compile(r'<section\b[^>]*\bclass="[^"]*\bslide\b[^"]*"[^>]*>.*?</section>', re.S | re.I)
-
 def sections(html: str) -> list[str]:
-    return SECTION_RE.findall(html)
+    """The document's `<section class="slide">` blocks, via the production scanner
+    (quote-agnostic; a local double-quote-only regex would hide a page here)."""
+    return [s["html"] for s in deckjson._sections(html)]
 
 def geometry(doc: dict) -> list:
     return [[(b["id"], b["x"], b["y"], b["w"], b["h"]) for b in slide["blocks"]]
@@ -249,6 +253,49 @@ try:
 except SystemExit:
     check("a bad version is refused", True)
 
+# ── the documented `--measured` split: emit records, the renderer stamps ──
+# references/blocks.md §5 used to claim the `--measured` emit "stamps the real
+# measurements onto the elements as data-x/y/w/h"; `emit_json()` never writes HTML.
+# The corrected contract is asserted mechanically here: emit records the geometry in
+# the JSON (`geom_source:"measured"`), `render_from_json` is what stamps the
+# attributes onto the elements.
+
+SLOT_MEASURED_SRC = (
+    '<!doctype html><html><head></head><body><div class="deck">'
+    '<section class="slide" data-page="1" data-family="hero-number">'
+    '<div data-slot="eyebrow">EYEBROW</div>'
+    '<div data-slot="metric">42%</div>'
+    '<div data-slot="headline">HEADLINE</div>'
+    '<div data-slot="support">SUPPORT</div>'
+    '</section></div></body></html>'
+)
+slot_measured = {"canvas": {"w": 1920, "h": 1080}, "pages": [{"page": 1, "blocks": [
+    {"i": 0, "rect": {"x": 96, "y": 54, "w": 480, "h": 40}},
+    {"i": 1, "rect": {"x": 96, "y": 300, "w": 960, "h": 200}},
+    {"i": 2, "rect": {"x": 96, "y": 540, "w": 1728, "h": 160}},
+    {"i": 3, "rect": {"x": 96, "y": 900, "w": 960, "h": 60}},
+]}]}
+slot_doc = deckjson.emit_json(SLOT_MEASURED_SRC, slot_measured)
+slot_blocks = {b["id"]: b for b in slot_doc["slides"][0]["blocks"]}
+check("emit records the measured geometry in the JSON, not in the markup",
+      slot_blocks["metric"]["geom_source"] == "measured"
+      and (slot_blocks["metric"]["x"], slot_blocks["metric"]["y"],
+           slot_blocks["metric"]["w"], slot_blocks["metric"]["h"]) ==
+      (5.0, 27.7778, 50.0, 18.5185)
+      and "data-x" not in slot_doc["slides"][0]["source"],
+      f"{slot_blocks['metric']} / source data-x: {'data-x' in slot_doc['slides'][0]['source']}")
+slot_rendered = deckjson.render_from_json(slot_doc)
+check("render_from_json is what stamps data-x/y/w/h onto the elements",
+      all(f'data-{key}=' in slot_rendered for key in ("x", "y", "w", "h"))
+      and 'data-x="5"' in slot_rendered and 'data-w="50"' in slot_rendered,
+      slot_rendered[-400:])
+slot_reread = {b["id"]: b for b in deckjson.emit_json(slot_rendered)["slides"][0]["blocks"]}
+check("...and the stamped geometry reads back exactly (tolerance 0)",
+      all((slot_reread[b_id]["x"], slot_reread[b_id]["y"], slot_reread[b_id]["w"], slot_reread[b_id]["h"])
+          == (block["x"], block["y"], block["w"], block["h"])
+          for b_id, block in slot_blocks.items()),
+      str({b_id: (b["x"], b["w"]) for b_id, b in slot_reread.items()}))
+
 # ── editing one page leaves the others byte-identical ────────────────────
 
 def edited(doc_in: dict, page: int, replacement: dict) -> dict:
@@ -376,6 +423,392 @@ check("three successive cell edits do not compound the escaping",
       and [b for b in table_cycle["slides"][0]["blocks"] if b["kind"] == "table"][0]
       ["table"]["cells"] == [["R&D", "v1"], ["v0", "*"]],
       str(table_cycle["slides"][0]["blocks"]))
+
+# ── braced copy / media attributes / source-less family (R08 verifier findings) ──
+
+def slot_inner(markup: str, slot_id: str) -> str:
+    """The raw inner markup of one `data-slot` element in the first section."""
+    section = sections(markup)[0]
+    found = [f for f in slotfit.scan_slots(section) if f["id"] == slot_id][0]
+    return section[found["start"]:found["end"]]
+
+hero_src = (PAGE_DIR / "hero-number.html").read_text(encoding="utf-8")
+braced_doc = deckjson.emit_json(hero_src)
+for block in braced_doc["slides"][0]["blocks"]:
+    if block["id"] == "metric":
+        block["lines"] = ["z{{headline}}z"]
+braced_out = deckjson.render_from_json(braced_doc)
+check("a slot value containing {{…}} survives the JSON render verbatim (no deletion)",
+      slot_inner(braced_out, "metric") == "z{{headline}}z", repr(slot_inner(braced_out, "metric")))
+
+cross_doc = copy.deepcopy(braced_doc)
+for block in cross_doc["slides"][0]["blocks"]:
+    if block["id"] == "metric":
+        block["lines"] = ["A{{headline}}B"]
+    if block["id"] == "headline":
+        block["lines"] = ["NEWHEAD"]
+cross_out = deckjson.render_from_json(cross_doc)
+check("one slot's {{…}} never pulls another slot's copy in",
+      slot_inner(cross_out, "metric") == "A{{headline}}B"
+      and slot_inner(cross_out, "headline") == "NEWHEAD",
+      f"metric={slot_inner(cross_out, 'metric')!r} headline={slot_inner(cross_out, 'headline')!r}")
+
+braces_src = hero_src.replace("</section>", '<div class="brand">call {{name}} here</div></section>')
+braces_doc = deckjson.emit_json(braces_src)
+check("a {{…}} in non-slot markup survives an untouched round trip",
+      deckjson.render_from_json(braces_doc) == braces_src, "deleted by the render")
+for block in braces_doc["slides"][0]["blocks"]:
+    if block["id"] == "metric":
+        block["lines"] = ["55%"]
+braces_edited = deckjson.render_from_json(braces_doc)
+check("...and survives editing an unrelated slot",
+      'call {{name}} here' in braces_edited and "55%" in braces_edited, braces_edited[-200:])
+
+DECK_MEDIA_ENTITY = (
+    '<!doctype html><html><head></head><body><div class="deck">'
+    '<section class="slide" data-page="1" data-family="table-sparse">'
+    '<img src="a.png" alt="R&amp;D share &gt; 5%">'
+    "<img src=\"b.png\" alt=\"R&amp;D's share\">"
+    '</section></div></body></html>'
+)
+media_doc = deckjson.emit_json(DECK_MEDIA_ENTITY)
+media_blocks = [b for b in media_doc["slides"][0]["blocks"] if b["kind"] == "image"]
+check("image src/alt emit decoded once (entities resolved, apostrophe not truncating)",
+      [(b["mediaRef"], b["alt"]) for b in media_blocks] ==
+      [("a.png", "R&D share > 5%"), ("b.png", "R&D's share")],
+      str([(b["mediaRef"], b["alt"]) for b in media_blocks]))
+check("an untouched image page round trips byte-identically",
+      deckjson.render_from_json(media_doc) == DECK_MEDIA_ENTITY,
+      "media attributes were rewritten")
+media_edit = copy.deepcopy(media_doc)
+media_edit["slides"][0]["blocks"][0]["alt"] += " (2026)"
+media_out = deckjson.render_from_json(media_edit)
+check("editing alt escapes once, not twice (no &amp;amp;)",
+      "R&amp;D share &gt; 5% (2026)" in media_out and "R&amp;amp;" not in media_out,
+      str(re.findall(r"<img[^>]*>", media_out)[:1]))
+check("an edited alt re-emits as the same decoded data (no compounding)",
+      deckjson.emit_json(media_out)["slides"][0]["blocks"][0]["alt"] == "R&D share > 5% (2026)",
+      str(deckjson.emit_json(media_out)["slides"][0]["blocks"][0]["alt"]))
+media_twice = copy.deepcopy(media_edit)
+media_twice["slides"][0]["blocks"][0]["alt"] += "!"
+media_twice_out = deckjson.render_from_json(media_twice)
+check("two successive edits do not compound either",
+      "R&amp;D share &gt; 5% (2026)!" in media_twice_out and "R&amp;amp;" not in media_twice_out,
+      str(re.findall(r"<img[^>]*>", media_twice_out)[:1]))
+
+# ── attribute names may not shadow each other (data-src/data-alt) ────────────
+
+DECK_MEDIA_LAZY = (
+    '<!doctype html><html><head></head><body><div class="deck">'
+    '<section class="slide" data-page="1" data-family="table-sparse">'
+    '<img data-src="lazy.png" src="real.png" alt="real-alt">'
+    '<img data-alt="lazy-alt" alt="real-alt2" src="real2.png">'
+    '</section></div></body></html>'
+)
+lazy_doc = deckjson.emit_json(DECK_MEDIA_LAZY)
+lazy_blocks = [b for b in lazy_doc["slides"][0]["blocks"] if b["kind"] == "image"]
+check("data-src does not shadow src on emit",
+      [(b["mediaRef"], b["alt"]) for b in lazy_blocks] ==
+      [("real.png", "real-alt"), ("real2.png", "real-alt2")],
+      str([(b["mediaRef"], b["alt"]) for b in lazy_blocks]))
+lazy_edit = copy.deepcopy(lazy_doc)
+lazy_edit["slides"][0]["blocks"][0]["alt"] = "edited"
+lazy_out = deckjson.render_from_json(lazy_edit)
+check("editing alt does not rewrite the real src with the data-src placeholder",
+      re.search(r'(?<![\w-])src="lazy\.png"', lazy_out) is None
+      and 'src="real.png"' in lazy_out and 'alt="edited"' in lazy_out
+      and deckjson.emit_json(lazy_out)["slides"][0]["blocks"][0]["mediaRef"] == "real.png",
+      str(re.findall(r"<img[^>]*>", lazy_out)))
+check("data-alt does not satisfy the alt read either",
+      deckjson.emit_json(DECK_MEDIA_LAZY)["slides"][0]["blocks"][1]["alt"] == "real-alt2")
+
+# ── attributes are parsed as attributes, not matched as text (B-1 residues) ──
+# A `src=` inside another attribute's quoted value is copy, and an HTML5-unquoted
+# `src=real.png` is a real attribute. Both used to feed the wrong reference into the
+# JSON and re-render it back over the element.
+
+check("a `src=` inside another attribute's value is not the source",
+      deckjson._attr(' alt="use src=\'fake.png\' here" src="real.png"', "src") == "real.png"
+      and deckjson._attr(' alt="use src=\'fake.png\' here" src="real.png"', "alt")
+      == "use src='fake.png' here",
+      repr(deckjson._attr(' alt="use src=\'fake.png\' here" src="real.png"', "alt")))
+check("an unquoted attribute value is read like the browser reads it",
+      deckjson._attr(" src=real.png alt=myalt", "src") == "real.png"
+      and deckjson._attr(" src=real.png alt=myalt", "alt") == "myalt"
+      and deckjson._attr(" src=real.png", "alt") is None,
+      repr(deckjson._attr_spans(" src=real.png alt=myalt")))
+
+DECK_ATTR_RESIDUE = (
+    '<!doctype html><html><head></head><body><div class="deck">'
+    '<section class="slide" data-page="1" data-family="table-sparse">'
+    '<img alt="use src=\'fake.png\' here" src="real.png">'
+    "<img src=real2.png alt=myalt>"
+    '</section></div></body></html>'
+)
+residue_doc = deckjson.emit_json(DECK_ATTR_RESIDUE)
+residue_blocks = [b for b in residue_doc["slides"][0]["blocks"] if b["kind"] == "image"]
+check("an attribute-shaped value in another attribute does not leak into mediaRef/alt",
+      [(b["mediaRef"], b["alt"]) for b in residue_blocks] ==
+      [("real.png", "use src='fake.png' here"), ("real2.png", "myalt")],
+      str([(b["mediaRef"], b["alt"]) for b in residue_blocks]))
+check("an unquoted-attribute image page round trips byte-identically",
+      deckjson.render_from_json(residue_doc) == DECK_ATTR_RESIDUE,
+      "the tokeniser rewrote untouched attributes")
+residue_edit = copy.deepcopy(residue_doc)
+residue_edit["slides"][0]["blocks"][0]["alt"] = "new alt"
+residue_out = deckjson.render_from_json(residue_edit)
+img0 = re.findall(r"<img[^>]*>", residue_out)[0]
+check("editing alt does not rewrite the real src from the old alt text",
+      'src="real.png"' in img0 and "fake.png" not in img0 and 'alt="new alt"' in img0,
+      img0)
+residue_edit2 = copy.deepcopy(residue_doc)
+residue_edit2["slides"][0]["blocks"][1]["alt"] = "edited unquoted"
+residue_out2 = deckjson.render_from_json(residue_edit2)
+img1 = re.findall(r"<img[^>]*>", residue_out2)[1]
+check("editing an unquoted-attribute image rewrites in place, no duplicate src/alt",
+      img1.count("src=") == 1 and img1.count("alt=") == 1
+      and 'src="real2.png"' in img1 and 'alt="edited unquoted"' in img1, img1)
+check("...and the edit survives a re-emit (not void behind a first-wins duplicate)",
+      deckjson.emit_json(residue_out2)["slides"][0]["blocks"][1]["alt"] == "edited unquoted",
+      str(deckjson.emit_json(residue_out2)["slides"][0]["blocks"][1]))
+
+# The same shadowing in deck.py's R16 image gate (`data-src` used to be validated
+# as the shipped file). Loaded here because this is the image-attribute contract.
+import importlib.util  # noqa: E402
+_gate_spec = importlib.util.spec_from_file_location("fatiao_deck_gate", SCRIPTS / "deck.py")
+deck_gate = importlib.util.module_from_spec(_gate_spec)  # type: ignore[arg-type]
+_gate_spec.loader.exec_module(deck_gate)  # type: ignore[union-attr]
+check("the R16 image gate reads src, not data-src",
+      deck_gate._src_target('<img data-src="lazy.png" src="real.png" alt="x">') == "real.png"
+      and deck_gate._src_target('<img src="real.png" data-src="lazy.png">') == "real.png"
+      and deck_gate._src_target('<img src="a.png">') == "a.png",
+      deck_gate._src_target('<img data-src="lazy.png" src="real.png" alt="x">'))
+check("the R16 alt gate is not satisfied by a data-alt attribute",
+      not deck_gate.ALT_RE.search('<img data-alt="lazy" src="a.png">')
+      and bool(deck_gate.ALT_RE.search('<img src="a.png" alt="x">')))
+
+# ── a contract-family page without data-slots must not swallow edits ─────
+
+NO_SLOT_SRC = ('<!doctype html><html><head></head><body><div class="deck">'
+               '<section class="slide" data-page="1" data-family="hero-number">'
+               '<div>OLD TEXT</div></section></div></body></html>')
+no_slot_doc = deckjson.emit_json(NO_SLOT_SRC)
+check("a contract-family page without slots emits generic blocks",
+      [b["id"] for b in no_slot_doc["slides"][0]["blocks"]] == ["b_1"],
+      str([b["id"] for b in no_slot_doc["slides"][0]["blocks"]]))
+no_slot_doc["slides"][0]["blocks"][0]["lines"] = ["NEW TEXT"]
+no_slot_out = deckjson.render_from_json(no_slot_doc)
+check("editing a generic block on a contract-family page changes the page",
+      "NEW TEXT" in no_slot_out and "OLD TEXT" not in no_slot_out, no_slot_out[-200:])
+
+CLASS_SIG_SRC = NO_SLOT_SRC.replace('data-family="hero-number"', "").replace(
+    'class="slide"', 'class="slide hero-number"')
+class_sig_doc = deckjson.emit_json(CLASS_SIG_SRC)
+check("a class-signature family page (no data-family) is recognised",
+      class_sig_doc["slides"][0]["family"] == "hero-number"
+      and [b["id"] for b in class_sig_doc["slides"][0]["blocks"]] == ["b_1"],
+      f"family={class_sig_doc['slides'][0]['family']} blocks="
+      f"{[b['id'] for b in class_sig_doc['slides'][0]['blocks']]}")
+class_sig_doc["slides"][0]["blocks"][0]["lines"] = ["NEW TEXT"]
+class_sig_out = deckjson.render_from_json(class_sig_doc)
+check("editing a generic block on a class-signature family page changes the page",
+      "NEW TEXT" in class_sig_out and "OLD TEXT" not in class_sig_out, class_sig_out[-200:])
+
+# ── a slot page is addressable only by its slot ids (B-2 repair) ──────────
+# A block that names no `data-slot` of the page used to fall through to the generic
+# patch, which pairs the section's **direct children** with the blocks. On a nested-slot
+# page (asym-2-1, cover-split) that pair-up rewrote the wrapper elements and deleted
+# every slot - exit 0, no error, the edit silently destroyed the page. The mixed case
+# is now refused; a page with no slots at all still uses the generic patch (above).
+
+for template_name in ("asym-2-1", "cover-split"):
+    slot_src = (PAGE_DIR / f"{template_name}.html").read_text(encoding="utf-8")
+    slot_doc = deckjson.emit_json(slot_src)
+    slot_count = slot_src.count("data-slot=")
+    slot_ids_in_src = re.findall(r'data-slot="([a-z0-9-]+)"', slot_src)
+    appended = copy.deepcopy(slot_doc)
+    appended["slides"][0]["blocks"].append(
+        {"id": "extra", "kind": "text", "x": None, "y": None, "w": None, "h": None,
+         "geom_source": "unknown", "lines": ["EXTRA"], "paras": [],
+         "fill": {"kind": "none"}, "line": {"none": True}, "geom": "rect"})
+    try:
+        deckjson.render_from_json(appended)
+        check(f"{template_name}: a block that names no slot is refused, not patched positionally",
+              False, "no SystemExit - the nested slots would have been destroyed")
+    except SystemExit as exc:
+        check(f"{template_name}: a block that names no slot is refused, not patched positionally",
+              "extra" in str(exc) and "data-slot" in str(exc)
+              and all(sid in str(exc) for sid in slot_ids_in_src),
+              str(exc))
+    renamed = copy.deepcopy(slot_doc)
+    for block in renamed["slides"][0]["blocks"]:
+        block["id"] = "x_" + block["id"]
+    try:
+        deckjson.render_from_json(renamed)
+        check(f"{template_name}: renamed blocks are refused with the real slot ids listed",
+              False, "no SystemExit")
+    except SystemExit as exc:
+        check(f"{template_name}: renamed blocks are refused with the real slot ids listed",
+              "x_" in str(exc) and all(sid in str(exc) for sid in slot_ids_in_src),
+              str(exc))
+    slot_edit = copy.deepcopy(slot_doc)
+    slot_edit["slides"][0]["blocks"][0]["lines"] = ["NEW SLOT COPY"]
+    slot_edit_out = deckjson.render_from_json(slot_edit)
+    check(f"{template_name}: editing a slot block still lands with the slots intact",
+          "NEW SLOT COPY" in slot_edit_out
+          and slot_edit_out.count("data-slot=") == slot_count,
+          f"{slot_count} -> {slot_edit_out.count('data-slot=')}")
+    check(f"{template_name}: ...and re-emits the same slot ids",
+          [b["id"] for b in deckjson.emit_json(slot_edit_out)["slides"][0]["blocks"]]
+          == [b["id"] for b in slot_doc["slides"][0]["blocks"]],
+          str([b["id"] for b in deckjson.emit_json(slot_edit_out)["slides"][0]["blocks"]]))
+
+TYPED_FAMILY_DOC = {
+    "version": 2, "width": 1920, "height": 1080, "theme": None,
+    "slides": [{"id": "s_001", "page": 1, "family": "hero-numbr", "blocks": [
+        {"id": "b_1", "kind": "text", "lines": ["hi"], "paras": [],
+         "fill": {"kind": "none"}, "line": {"none": True}, "geom": "rect"}]}],
+}
+try:
+    deckjson.render_from_json(TYPED_FAMILY_DOC)
+    check("a source-less slide with a family typo is refused, not rendered bare", False,
+          "no SystemExit")
+except SystemExit as exc:
+    check("a source-less slide with a family typo is refused, not rendered bare",
+          "not a shipped layout" in str(exc), str(exc))
+sentinel_doc = copy.deepcopy(TYPED_FAMILY_DOC)
+sentinel_doc["slides"][0]["family"] = "unknown"
+check("the `unknown` sentinel still renders a source-less slide",
+      'data-family="unknown"' in deckjson.render_from_json(sentinel_doc))
+layout_doc = copy.deepcopy(TYPED_FAMILY_DOC)
+layout_doc["slides"][0]["family"] = "kpi-grid"
+check("a shipped layout slug renders a source-less slide",
+      'data-family="kpi-grid"' in deckjson.render_from_json(layout_doc))
+sourced_typo = copy.deepcopy(TYPED_FAMILY_DOC)
+sourced_typo["slides"][0]["source"] = (
+    '<section class="slide" data-page="1" data-family="kpis"><div>hi</div></section>')
+check("a slide carrying its source keeps a non-layout family (corpus data-family values)",
+      'data-family="kpis"' in deckjson.render_from_json(sourced_typo))
+
+# ── the page scan reads every HTML spelling (review NEW-2) ────────────────
+# `SECTION_RE` required `class="slide"` (double quotes, no whitespace around `=`), so a
+# deck with one single-quoted page emitted slides [1, 3] with no warning - page 2 was
+# silently dropped and could never be addressed. The linter's matcher reads all four
+# spellings (issue #7 R10); the block model must agree.
+THREE_SPELLINGS = (
+    '<!doctype html><html><head></head><body><div class="deck">'
+    '<section class="slide" data-page="1" data-family="table-sparse"><div>ONE</div></section>'
+    "<section class='slide' data-page=\"2\" data-family=\"table-sparse\"><div>TWO</div></section>"
+    '<section class = "slide" data-page="3" data-family="table-sparse"><div>THREE</div></section>'
+    '<section class=slide data-page="4" data-family="table-sparse"><div>FOUR</div></section>'
+    '</div></body></html>'
+)
+three_doc = deckjson.emit_json(THREE_SPELLINGS)
+check("every spelling of class=…slide… is emitted as a slide (no silent page drop)",
+      [s["page"] for s in three_doc["slides"]] == [1, 2, 3, 4],
+      str([s["page"] for s in three_doc["slides"]]))
+check("an untouched multi-spelling deck round trips byte-identically",
+      deckjson.render_from_json(three_doc) == THREE_SPELLINGS,
+      "the sections were re-scanned differently")
+three_edit = copy.deepcopy(three_doc)
+three_edit["slides"][1]["blocks"][0]["lines"] = ["EDITED"]
+three_out = deckjson.render_from_json(three_edit)
+three_sections = deckjson._sections(three_out)
+check("editing the single-quoted page 2 lands there and nowhere else",
+      "EDITED" in three_sections[1]["html"] and "TWO" not in three_sections[1]["html"]
+      and all(word in three_sections[n]["html"] for n, word in ((0, "ONE"), (2, "THREE"), (3, "FOUR"))),
+      str([s["html"][:40] for s in three_sections]))
+
+# ── a single-quoted slot page is still a slot page (review NEW-1) ─────────
+# The slot scan was double-quote-only, so `data-slot='title'` made `_render_slide` fall
+# to the positional generic patch: editing one block replaced the wrapper and deleted all
+# three nested slot elements with no error (cover-split).
+COVER_SRC = (PAGE_DIR / "cover-split.html").read_text(encoding="utf-8")
+COVER_SINGLE = re.sub(r'((?:data-slot|data-family|class))="([^"]*)"', r"\1='\2'", COVER_SRC)
+check("the probe really requoted the slots", "data-slot='title'" in COVER_SINGLE
+      and 'data-slot="title"' not in COVER_SINGLE)
+cover_single_doc = deckjson.emit_json(COVER_SINGLE)
+check("a single-quoted slot page emits its slot blocks",
+      [b["id"] for b in cover_single_doc["slides"][0]["blocks"]] == ["title", "subtitle", "meta"],
+      str([b["id"] for b in cover_single_doc["slides"][0]["blocks"]]))
+check("...and an untouched single-quoted slot page round trips byte-identically",
+      deckjson.render_from_json(cover_single_doc) == COVER_SINGLE, "slot bytes moved")
+cover_single_edit = copy.deepcopy(cover_single_doc)
+cover_single_edit["slides"][0]["blocks"][0]["lines"] = ["NEW TITLE"]
+cover_single_out = deckjson.render_from_json(cover_single_edit)
+check("editing block 1 of a single-quoted slot page splices the slot (no positional collapse)",
+      "NEW TITLE" in cover_single_out and cover_single_out.count("data-slot=") == 3
+      and "<h1" in cover_single_out and "<p" in cover_single_out,
+      cover_single_out[-300:])
+
+# ── non-text slots are reserved: the edit is refused, not dropped (NEW-3) ──
+# `slotfit.splice_section` replaces text nodes only, so a non-text block emitted by
+# `blocks_of` (image `mediaRef`, table cells, chart series, shape fill) was accepted and
+# then vanished with no error. `references/slots.md` calls those kinds reserved, so the
+# render refuses the edit instead.
+SLOT_KINDS_SRC = (
+    '<!doctype html><html><head></head><body><div class="deck">'
+    '<section class="slide" data-page="1" data-family="table-sparse">'
+    '<div data-slot="title">TITLE</div>'
+    '<img data-slot="art" src="old.png" alt="old alt">'
+    '<table data-slot="rows"><tr><td>old cell</td></tr></table>'
+    '<div data-slot="series" data-chart=\'{"kind":"bars","series":[{"label":"Q1","value":1}]}\'></div>'
+    '<div data-slot="bg" style="background:var(--accent);border-radius:8px;position:absolute;'
+    'left:0;top:0;width:10%;height:10%"></div>'
+    '</section></div></body></html>'
+)
+kinds_doc = deckjson.emit_json(SLOT_KINDS_SRC)
+check("the mixed-kind slot page emits every slot with its kind",
+      [b["kind"] for b in kinds_doc["slides"][0]["blocks"]]
+      == ["text", "image", "table", "chart", "shape"],
+      str([(b["id"], b["kind"]) for b in kinds_doc["slides"][0]["blocks"]]))
+check("an untouched mixed-kind slot page round trips byte-identically",
+      deckjson.render_from_json(kinds_doc) == SLOT_KINDS_SRC,
+      "an untouched non-text slot was rewritten")
+
+def refuse_slot_edit(block_id: str, edit) -> str:
+    """Render with one edit applied; return the SystemExit text, or '' when it passed."""
+    doc_in = copy.deepcopy(kinds_doc)
+    edit(next(b for b in doc_in["slides"][0]["blocks"] if b["id"] == block_id))
+    try:
+        deckjson.render_from_json(doc_in)
+        return ""
+    except SystemExit as exc:
+        return str(exc)
+
+img_err = refuse_slot_edit("art", lambda b: b.update(mediaRef="new.png"))
+check("editing an image slot's mediaRef is refused with the block named",
+      "art" in img_err and "image" in img_err, str(img_err))
+table_err = refuse_slot_edit("rows", lambda b: b["table"]["cells"][0].__setitem__(0, "new cell"))
+check("editing a table slot's cell is refused, not silently dropped",
+      "rows" in table_err and "table" in table_err, str(table_err))
+chart_err = refuse_slot_edit("series", lambda b: b["chart"].update(series=[{"label": "Q2", "value": 9}]))
+check("editing a chart slot's series is refused",
+      "series" in chart_err and "chart" in chart_err, str(chart_err))
+shape_err = refuse_slot_edit("bg", lambda b: b.update(fill={"kind": "solid", "color": "var(--text-1)"}))
+check("editing a shape slot's fill is refused",
+      "bg" in shape_err and "shape" in shape_err, str(shape_err))
+kinds_edit = copy.deepcopy(kinds_doc)
+kinds_edit["slides"][0]["blocks"][0]["lines"] = ["NEW TITLE"]
+kinds_out = deckjson.render_from_json(kinds_edit)
+check("...while a text slot edit on the same page still lands",
+      ">NEW TITLE<" in kinds_out and ">TITLE<" not in kinds_out
+      and kinds_out.count("data-slot=") == 5,
+      kinds_out[-300:])
+
+SOURCE_LESS_ART = {
+    "version": 2, "width": 1920, "height": 1080, "theme": None,
+    "slides": [{"id": "s_001", "page": 1, "family": "hero-number", "blocks": [
+        {"id": "art", "kind": "image", "mediaRef": "a.png", "lines": [], "paras": [],
+         "fill": {"kind": "none"}, "line": {"none": True}, "geom": "rect"}]}],
+}
+try:
+    deckjson.render_from_json(SOURCE_LESS_ART)
+    check("a source-less non-text block is refused (no element to render into)", False,
+          "no SystemExit")
+except SystemExit as exc:
+    check("a source-less non-text block is refused (no element to render into)",
+          "art" in str(exc) and "only text slots" in str(exc), str(exc))
 
 # ── a duplicated data-slot id is refused, never silently collapsed ───────
 

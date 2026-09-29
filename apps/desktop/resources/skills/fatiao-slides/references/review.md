@@ -6,7 +6,7 @@ the geometry is measured, page verdicts are recorded on disk, and **`finalize` i
 only thing allowed to say "safe to import"**.
 
 ```
-scaffold → write pages → deck.py lint → deck.py review render → deck.py review record (per page)
+scaffold → write pages → deck.py check → deck.py review render → deck.py review record (per page)
         → deck.py review finalize → artifact.import
 ```
 
@@ -37,10 +37,13 @@ leak between sessions. `review.py` refuses a path inside the skill and exits 1.
 
 Exit codes: `0` ok · `1` blocked/bad input · `2` no Chromium found.
 
-`render` fails closed: nothing is written until **every** page has been screenshotted and
-measured, so a failed run leaves the previous state untouched and re-running the same
-command is always safe. Headless Chromium stalls intermittently on a loaded machine
-(measured 1/12 renders stuck past the old 120s cap, concurrently with other work), so a
+`render` fails closed: the previous evidence is not touched until **every** page has been
+screenshotted and measured. Page screenshots are staged under `tmp/pages/` and only moved
+into `pages/` (and `render.json` rewritten) after the last page succeeds, so a run that
+fails on page 3 leaves the old `pages/page-N.png` and `render.json` exactly as they were
+and re-running the same command is always safe. Headless Chromium stalls intermittently on
+a loaded machine (measured 1/12 renders stuck past the old 120s cap, concurrently with
+other work), so a
 `chromium timed out after 60s` launch is retried once on the same page copy. If both
 attempts time out, just re-run `render` - never switch to a different renderer or skip
 the gate.
@@ -53,7 +56,8 @@ the gate.
 | `pages/page-N.png` | the screenshot you actually look at |
 | `reviews.jsonl` | one line per page verdict (append-only) |
 | `export-reviews.jsonl` | deck-level verdicts recorded with `--kind export` |
-| `tmp/page-N.html` | the temp copy that was rendered (removed after a clean render) |
+| `tmp/page-N.html` | the temp copy that was rendered (removed when the render finishes) |
+| `tmp/pages/page-N.png` | staged screenshot; moved to `pages/page-N.png` only after every page rendered |
 
 `blocks[]` is `getBoundingClientRect` + `scrollWidth/Height` + `clientWidth/Height` +
 computed overflow + a 60-char text excerpt + preorder index / depth / nearest recorded
@@ -86,16 +90,48 @@ Offline by construction: `--disable-remote-fonts` plus
 the render nor silently change it (F06). A page whose fonts did not settle reports
 `fonts_ready: false` but still renders.
 
-Page selection is fail-closed. The probe (and `assets/runtime.js`) address pages with
-`section.slide` / `section[data-page=N]`, so a live `<section class="slide">` without its
-own unique numeric `data-page` (or two sections sharing one) can never be screenshotted,
-measured or reviewed. `render` refuses that deck **before** launching the browser and
-names the offending section; `finalize` repeats the check so a `render.json` written
-before this rule existed cannot ride an OK out.
+Page selection is fail-closed. The probe (and `assets/runtime.js`'s slide list) address
+pages with `section.slide[data-page=N]`, and the page inventory / the rendered-page list
+count exactly that slide-only set: a stray `<section data-page="2">` without the `slide`
+class neither counts as a page nor shadows the real slide 2 in document order. So a live
+`<section class="slide">` without its own unique numeric `data-page` (or two sections
+sharing one) can never be screenshotted, measured or reviewed. `render` refuses that deck
+**before** launching the browser and names the offending section; `finalize` repeats the
+check so a `render.json` written before this rule existed cannot ride an OK out. A deck
+with **no** addressable `<section class="slide" data-page=N>` page at all (e.g. pages
+built from `<div class="slide">`) is refused by both commands too - an empty coverage
+list must never satisfy the page check.
 
 A deck with no `.deck` canvas fails the render with the H5 message instead of measuring
 against the whole document (the same defect that once squashed a 7-page deck's geometry
 into 1/7 of the canvas).
+
+The markup is read with the browser's own rules (stdlib `html.parser`), not a `[^>]*`
+regex: an unquoted `class=slide` / `data-page=2`, single quotes and a `>` inside a quoted
+attribute (`data-note="Revenue > Costs"`) all parse; a commented-out section and the
+`<section class="slide" data-no-logo>` text quoted inside the inlined runtime.js are not
+pages. A live page the parser cannot address is refused before the browser launches,
+naming the offending section.
+
+**Self-contained files only.** `artifact.import` ships one HTML file and the renderer
+works from a temp copy, so `render` (and `finalize`, as defense in depth) refuses a deck
+that references a local file. The refused set covers the reference kinds a one-file
+artifact can lose:
+`<img src>` / `srcset`, an SVG `<image href>` / `<image xlink:href>` / `<use href>` /
+`<feImage href>`, `<input type=image src>`, `<video src|poster>`, `<audio src>`,
+`<source src|srcset>`, `<track src>`, `<embed src>`, `<iframe src>`, `<object data>`,
+a local `<script src>`, a local `<link rel=stylesheet>`, a legacy `background=` on
+`<body>`/table tags, the `data-logo="logo.svg"` the runtime turns into `.deck-logo`
+(on `<body>` or `<html>`), a `url()` in an SVG presentation attribute
+(`filter=`, `clip-path=`, `mask=`, `fill=`, `stroke=`, `marker-*=`), and a CSS reference
+in a style block or `style=` attribute: `url('bg.png')`, an `@import` to a local sheet
+(quoted or `url()`, with or without a space after the at-keyword, with comments between
+the tokens, and with a CSS-escaped at-keyword such as `@\69 mport`) and an
+`image-set('bg.png' 1x)` / `-webkit-image-set('bg.png' 1x)` quoted candidate. Any of
+these renders as a broken glyph or an empty box - with no geometry finding, so the
+screenshot the reviewer approves
+would not be the artifact. Fix with
+`deck.py inline` for `<img>`/`data-logo` or a `data:` URL inside `<style>`, then re-render.
 
 Chromium discovery order: `FATIAO_SLIDES_CHROME` → the standard macOS/Windows/Linux
 install paths (Chrome, Chrome Canary, Chromium, Edge, Brave, Homebrew/snap/apt) →
@@ -129,6 +165,13 @@ corpus (all 39 theme starters + the 3 cover slots = 198 rendered pages → 0 fin
 you hit a false positive, the fix is a real layout change or a threshold in `review.py`,
 not a bypass.
 
+`finalize` does not take `render.json` on faith either: it checks the recorded canvas
+and page list against the deck itself (a deck with no addressable page at all is blocked,
+not vacuously passed), and re-derives `findings[]` from the recorded
+`blocks[]`. Editing the file to empty a `findings` list, drop a page from the list or
+swap the canvas is detected and blocked ("the stored findings do not match the recorded
+block measurements"), so a page with a measured defect cannot ride an OK out of the gate.
+
 ## 5. The review contract (PPTAgent's `validate_review`, verbatim)
 
 `record` refuses to write a line that violates it — the error is printed and the exit
@@ -136,8 +179,10 @@ code is 1:
 
 * `verdict ∈ {pass, fail, unjudgeable}`;
 * `--summary` must not be empty;
-* every issue needs `severity ∈ {blocker, major, minor}` + `slide` (positive integer;
-  `0` = whole deck) + `description` + `suggested_fix`;
+* every issue needs `severity ∈ {blocker, major, minor}` + `slide` (non-negative
+  integer; `0` = whole deck) + `description` + `suggested_fix`; the slide must name a page
+  the current render actually produced, so `--issues` with `"slide": 5` on a 3-page render
+  is refused instead of leaving a dangling anchor in the record;
 * **`verdict=pass` must not coexist with a blocker/major issue**;
 * `fail`/`unjudgeable` need at least one issue (`pass` may carry minor ones).
 
@@ -183,8 +228,9 @@ Export findings use the same issue contract (severity + description + suggested_
 * **Not a taste judge.** Composition monotony, wording, "AI filler" stay `[note]`
   material in `lint-deck.py`; a designer's eye on `pages/page-N.png` is what `record`
   is for.
-* **Not a substitute for lint.** Run `deck.py lint` (or `deck.py check`) first: H1–H7
-  are static rules this renderer cannot see (raw hex, gradient text, banned effects).
+* **Not a substitute for lint.** Run `deck.py check` first (the static H1–H8 rules plus
+  the inlining gate): raw hex, gradient text, banned effects, slot-capacity overruns and a
+  relative image path are things this renderer cannot see.
 * **Not automatic mending.** `finalize` prints the prescription; the change and the
   next render are yours. Do not loosen `overflow` on `.deck`/`section.slide` to make a
   finding disappear.

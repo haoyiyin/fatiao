@@ -40,8 +40,10 @@ MIME_BY_EXT = {
 }
 
 # <img ... src="..." ...> — both quote styles; only <img> tags are touched.
+# `(?<![\w-])` = an attribute start: `\bsrc` also matched inside `data-src`, so an
+# `<img data-src="lazy" src="real">` inlined the placeholder and left `src` alone.
 IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
-SRC_RE = re.compile(r"""\bsrc\s*=\s*(?P<q>["'])(?P<target>[^"']+)(?P=q)""", re.IGNORECASE)
+SRC_RE = re.compile(r"""(?<![\w-])src\s*=\s*(?P<q>["'])(?P<target>[^"']+)(?P=q)""", re.IGNORECASE)
 
 
 def main() -> int:

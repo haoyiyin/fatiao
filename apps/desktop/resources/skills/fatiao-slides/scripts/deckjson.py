@@ -7,7 +7,8 @@ consumed - the document itself said "(future)". This module is that path:
     emit_json(deck.html, measured=None) -> the block document
     render_from_json(document)          -> deck.html
 
-Emission (HTML -> JSON): one slide entry per `<section class="slide">`, `family` from
+Emission (HTML -> JSON): one slide entry per `<section class="slide">` (any HTML
+spelling of the class attribute), `family` from
 `data-family` (else the class signature / slugified `data-title`). Blocks are the
 `data-slot` elements when the section declares any (a filled contract supplies their
 `kind`), else the direct children. Kind: `text`, `shape`, `image`, `table`, `chart`;
@@ -22,14 +23,21 @@ then `null`. Nothing is invented.
 Rendering (JSON -> HTML): shell/CSS come from the document itself (`shell` + per-slide
 `prefix`). A page with `source` is patched in place: only the slot texts whose content
 changed are spliced, so an untouched page is byte-identical (entities, `<br/>`, and
-markup the family contract does not name all survive). A `source`-less JSON (written by
-hand) is built from the family template when the family has a contract, or from the
-blocks otherwise. `render_from_json(emit_json(x))` is byte-identical to `x` when every
+markup the family contract does not name all survive); a slot page is addressable only
+by its `data-slot` ids, so a block that names no slot of that page is refused with the
+mismatch listed instead of being patched positionally (which garbled nested-slot pages).
+A `source`-less JSON (written by hand) is built from the family template when the family
+has a contract, or from the blocks otherwise; a source-less slide must name a shipped layout slug (or the emitted
+`unknown` sentinel) - a typo fails closed instead of rendering a bare section.
+`render_from_json(emit_json(x))` is byte-identical to `x` when every
 section already carries `data-page` (a deck assembled by `assemble_deck.py`) or the
 document is a single no-`data-page` page; a multi-page source with no `data-page` (the
 shipped `templates/full-decks/*` corpus) gets `data-page="N"` stamped on pages 2..N,
 the only delta, because the filmstrip and `review.py` address `section[data-page]`.
-An edited page leaves every other page byte-identical (all verified in tests).
+An edited page leaves every other page byte-identical (all verified in tests). Only
+**text** slots are fillable: an edit to a non-text slot element (image `mediaRef`,
+table cells, chart series, shape fill) is refused with the block named, instead of
+being accepted by the text-only splice and dropped silently (`references/slots.md`).
 
     python scripts/deckjson.py emit deck.html [--measured .review/render.json] [--out deck.json]
     python scripts/deckjson.py render --from-json deck.json --out deck.html
@@ -51,22 +59,20 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import slotfit  # noqa: E402  (pulls in assemble_deck's section helpers)
-from assemble_deck import SLOT_ATTR_RE, THEMES, fill_slots  # noqa: E402
+from assemble_deck import THEMES, listed_layouts  # noqa: E402
 
 VERSION = 2
 CANVAS = (1920, 1080)
 KINDS = ("text", "shape", "image", "table", "chart")
 UNKNOWN_FAMILY = "unknown"
 
-# Same section contract as lint-deck.py / review.py: a page is a `<section class="slide">`.
-SECTION_RE = re.compile(r'<section\b[^>]*\bclass="[^"]*\bslide\b[^"]*"[^>]*>.*?</section>', re.S | re.I)
+# The section and slot scanners live in slotfit.py and are quote-agnostic (the four HTML
+# spellings of `class=…slide…` and `data-slot=…`), so a page written in any of them is
+# emitted, patched and measured by the same contract as the linter (review NEW-1/NEW-2).
 OPEN_TAG_RE = re.compile(r"<section\b[^>]*>", re.I)
 PAGE_RE = re.compile(r'\bdata-page\s*=\s*["\']([^"\']+)["\']', re.I)
-FAMILY_RE = re.compile(r'\bdata-family\s*=\s*["\']([a-z0-9-]+)["\']', re.I)
 CLASS_RE = re.compile(r'\bclass\s*=\s*["\']([^"\']*)["\']', re.I)
 STYLE_RE = re.compile(r'\bstyle\s*=\s*["\']([^"\']*)["\']', re.I)
-SRC_RE = re.compile(r'\bsrc\s*=\s*["\']([^"\']*)["\']', re.I)
-ALT_RE = re.compile(r'\balt\s*=\s*["\']([^"\']*)["\']', re.I)
 TR_RE = re.compile(r"<tr\b[^>]*>(.*?)</tr>", re.S | re.I)
 CELL_RE = re.compile(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", re.S | re.I)
 ELEMENT_RE = re.compile(
@@ -206,11 +212,67 @@ def scan_elements(html: str) -> list[dict]:
             ent["close_start"] = ent["close_end"] = len(html)
     return out
 
+def _attr_spans(attrs: str) -> list[tuple[int, int, str, str | None]]:
+    """`(start, end, name, value)` for every attribute of an attribute string.
+
+    A quote/boundary-aware tokeniser, not a pattern search: the name `src` inside
+    another attribute's quoted value (`alt="use src='fake.png' here"`) is copy, an
+    HTML5 unquoted value (`src=real.png`) is an attribute like the browser reads it,
+    and `<div data-chart='{"kind": "bars"}'>` keeps its single-quoted JSON intact.
+    `start`/`end` span the whole `name=value` (just the name for a boolean attribute),
+    so a rewrite replaces the attribute in place instead of adding a duplicate the
+    browser would ignore (first occurrence wins).
+    """
+    out: list[tuple[int, int, str, str | None]] = []
+    i, n = 0, len(attrs)
+    while i < n:
+        while i < n and (attrs[i].isspace() or attrs[i] == "/"):
+            i += 1
+        if i >= n:
+            break
+        start = i
+        while i < n and not attrs[i].isspace() and attrs[i] not in "=/>":
+            i += 1
+        name = attrs[start:i]
+        if not name:
+            i += 1
+            continue
+        j = i
+        while j < n and attrs[j].isspace():
+            j += 1
+        if j < n and attrs[j] == "=":
+            j += 1
+            while j < n and attrs[j].isspace():
+                j += 1
+            if j < n and attrs[j] in "\"'":
+                quote = attrs[j]
+                end = attrs.find(quote, j + 1)
+                value = attrs[j + 1:end if end >= 0 else n]
+                i = end + 1 if end >= 0 else n
+            else:
+                end = j
+                while end < n and not attrs[end].isspace() and attrs[end] != ">":
+                    end += 1
+                value = attrs[j:end]
+                i = end
+            out.append((start, i, name.lower(), value))
+        else:
+            i = start + len(name)  # boolean attribute (`disabled`), no value
+            out.append((start, i, name.lower(), None))
+    return out
+
 def _attr(attrs: str, name: str) -> str | None:
-    # Backreference the opening quote: HTML attributes may carry JSON with the other
-    # quote character inside (`data-chart='{"kind": "bars"}'`).
-    m = re.search(r"\b%s\s*=\s*([\"'])(.*?)\1" % re.escape(name), attrs, re.I | re.S)
-    return m.group(2) if m else None
+    """One attribute's raw value (still entity-encoded), or None when absent.
+
+    Parsed as attributes, not matched as text: a `src` inside another attribute's
+    value is not an attribute, and an unquoted `src=real.png` is read. First
+    occurrence wins, the same way a browser resolves a duplicate attribute.
+    """
+    lowered = name.lower()
+    for _start, _end, attr_name, value in _attr_spans(attrs):
+        if attr_name == lowered:
+            return value
+    return None
 
 # ── family / geometry ─────────────────────────────────────────────────────
 
@@ -222,9 +284,9 @@ def _family_of(section_html: str) -> str:
     """
     m = OPEN_TAG_RE.match(section_html.lstrip())
     open_tag = m.group(0) if m else section_html[:400]
-    found = FAMILY_RE.search(open_tag)
+    found = slotfit.family_attr(open_tag)
     if found:
-        return found.group(1)
+        return found
     classes = CLASS_RE.search(open_tag)
     if classes:
         for token in classes.group(1).split():
@@ -337,9 +399,16 @@ def _parse_chart(entry: dict, inner: str) -> dict:
     return {"kind": kind or "bars", "label": label, "series": clean}
 
 def _media_ref(text: str) -> tuple[str | None, str]:
-    src = SRC_RE.search(text)
-    alt = ALT_RE.search(text)
-    return (src.group(1) if src else None), (alt.group(1) if alt else "")
+    """`(src, alt)` of an `<img>`, decoded **once** - the same data shape `_parse_table`
+    and `_parse_chart` emit.
+
+    Read via `_attr` (quote-backreference, so `alt="R&amp;D's share"` is not truncated at
+    the apostrophe) and `html.unescape`d, so `_content_markup`'s single `html.escape`
+    round trips: entities cannot compound, and an edit cannot rewrite a truncated value.
+    """
+    src, alt = _attr(text, "src"), _attr(text, "alt")
+    return (html_mod.unescape(src) if src is not None else None,
+            html_mod.unescape(alt) if alt is not None else "")
 
 def content_of(entry: dict, html: str, kind: str) -> dict:
     """The content fields of one block, used by emit and by render's change check."""
@@ -383,13 +452,20 @@ def _visible(entry: dict, kind: str, content: dict) -> bool:
 # ── emit ──────────────────────────────────────────────────────────────────
 
 def _sections(html: str) -> list[dict]:
+    """Every `<section class="slide">` in document order, any HTML spelling."""
     out = []
-    for m in SECTION_RE.finditer(html):
-        section = m.group(0)
+    for m in slotfit.SECTION_OPEN_RE.finditer(html):
+        cm = slotfit.CLASS_ATTR_RE.search(m.group(1))
+        if not cm or "slide" not in slotfit.attr_value(cm).split():
+            continue
+        close = slotfit.SECTION_CLOSE_RE.search(html, m.end())
+        if close is None:
+            continue
+        section = html[m.start():close.end()]
         page = PAGE_RE.search(section)
         out.append({
             "start": m.start(),
-            "end": m.end(),
+            "end": close.end(),
             "html": section,
             "page": int(page.group(1)) if page and page.group(1).strip().isdigit() else None,
             "family": _family_of(section),
@@ -524,7 +600,7 @@ def _decls(style: str) -> dict[str, str]:
 def _duplicate_slot_ids(section_html: str) -> list[str]:
     """`data-slot` ids used more than once in one section (malformed: no stable id)."""
     seen: dict[str, int] = {}
-    for match in SLOT_ATTR_RE.finditer(section_html):
+    for match in slotfit.SLOT_ATTR_RE.finditer(section_html):
         slot = match.group("slot").lower()
         seen[slot] = seen.get(slot, 0) + 1
     return [slot for slot, count in seen.items() if count > 1]
@@ -545,7 +621,7 @@ def blocks_of(section_html: str, family: str, measured: dict | None,
     # `data-slot` elements are the block model's declarative surface whether or not the
     # family has a filled contract yet (cover-split carries slots; only hero-number and
     # asym-2-1 have a contract). Without this, a slot page emitted one flattened block.
-    slot_matches = list(SLOT_ATTR_RE.finditer(section_html))
+    slot_matches = list(slotfit.SLOT_ATTR_RE.finditer(section_html))
     if slot_matches:
         contract = ({s["id"]: s for s in slotfit.family_spec(family)["slots"]}
                     if has_contract else {})
@@ -650,10 +726,7 @@ def _stamp_geometry(open_tag: str, block: dict) -> str:
     props = {f"data-{key}": _fmt(block[key]) for key in GEOM_KEYS if block.get(key) is not None}
     if not props:
         return open_tag
-    for key in props:
-        open_tag = re.sub(r'\s+%s\s*=\s*["\'][^"\']*["\']' % re.escape(key), "", open_tag, flags=re.I)
-    add = "".join(f' {key}="{value}"' for key, value in props.items())
-    return re.sub(r">$", add + ">", open_tag, count=1)
+    return _set_attrs(open_tag, props)
 
 def _attr_text(name: str, value: str) -> str:
     """One attribute; values containing `"` move to single quotes (HTML entity escaped)."""
@@ -661,15 +734,36 @@ def _attr_text(name: str, value: str) -> str:
     return f'{name}="{escaped}"' if '"' not in str(value) else f"{name}='{escaped}'"
 
 def _set_attrs(open_tag: str, pairs: dict[str, str]) -> str:
-    """A full `<...>` tag with `pairs` replaced or added."""
+    """A full `<...>` tag with `pairs` replaced **in place** (or added when absent).
+
+    Tokeniser-based: an existing attribute is rewritten wherever it sits and in
+    whatever form it has (quoted or HTML5-unquoted). The old remove-then-append
+    regex only knew quoted forms, so `<img src=real.png alt=myalt>` grew
+    `src="" alt="new"` duplicates - the browser keeps the first occurrence, so the
+    edit silently did nothing.
+    """
     body = open_tag[:-1] if open_tag.endswith(">") else open_tag
     selfclose = body.rstrip().endswith("/")
     if selfclose:
         body = body.rstrip()[:-1]
-    for name, value in pairs.items():
-        body = re.sub(r'\s+%s\s*=\s*(?:"[^"]*"|\'[^\']*\')' % re.escape(name), "", body)
-        body = body.rstrip() + " " + _attr_text(name, value)
-    return body.rstrip() + ("/>" if selfclose else ">")
+    head = re.match(r"<\s*[^\s/>]+", body)
+    prefix = head.group(0) if head else body
+    attrs = body[len(prefix):]
+    wanted = {name.lower(): (name, value) for name, value in pairs.items()}
+    replacements: list[tuple[int, int, str]] = []
+    placed: set[str] = set()
+    for start, end, attr_name, _value in _attr_spans(attrs):
+        if attr_name in wanted and attr_name not in placed:
+            placed.add(attr_name)
+            name, value = wanted[attr_name]
+            replacements.append((start, end, _attr_text(name, value)))
+    for lower, (name, value) in wanted.items():
+        if lower not in placed:
+            replacements.append((len(attrs), len(attrs), " " + _attr_text(name, value)))
+    out = attrs
+    for start, end, text in sorted(replacements, reverse=True):
+        out = out[:start] + text + out[end:]
+    return prefix + out.rstrip() + ("/>" if selfclose else ">")
 
 def _chart_attrs(block: dict) -> dict[str, str]:
     chart = block.get("chart") or {}
@@ -799,7 +893,7 @@ def _stamp_slots(section: str, blocks: list[dict], canvas: tuple[float, float]) 
     by_id = {block["id"]: block for block in blocks}
     entries = {entry["open_start"]: entry for entry in scan_elements(section)}
     out, last = [], 0
-    for match in SLOT_ATTR_RE.finditer(section):
+    for match in slotfit.SLOT_ATTR_RE.finditer(section):
         slot_id = match.group("slot").lower()
         block = by_id.get(slot_id)
         if block is None:
@@ -825,7 +919,7 @@ def _slot_entries(source: str) -> dict[str, dict]:
     """{slot id: element} for every `data-slot` element of `source`."""
     by_offset = {entry["open_start"]: entry for entry in scan_elements(source)}
     out: dict[str, dict] = {}
-    for match in SLOT_ATTR_RE.finditer(source):
+    for match in slotfit.SLOT_ATTR_RE.finditer(source):
         entry = by_offset.get(match.start())
         if entry is not None:
             out.setdefault(match.group("slot").lower(), entry)
@@ -864,21 +958,96 @@ def _slot_values(blocks: list[dict], source: str = "") -> dict[str, str]:
         out[block["id"]] = text
     return out
 
+def _slot_edit_key(block: dict) -> str:
+    """Content + paint a slot page can carry: everything except `x/y/w/h`, which the
+    renderer stamps (`_stamp_slots`), so a geometry edit is applied, not dropped."""
+    return json.dumps({key: block.get(key) for key in
+                       ("lines", "paras", "table", "mediaRef", "alt", "chart",
+                        "fill", "line", "geom")},
+                      sort_keys=True, ensure_ascii=False)
+
+def _basis_slot_block(entry: dict, basis: str) -> dict:
+    """The page element's own block, in the shape `blocks_of` emits."""
+    kind = infer_kind(entry["tag"], entry["attrs"], element_inner(entry, basis))
+    return {"kind": kind, **content_of(entry, basis, kind),
+            "fill": _fill_of(entry["attrs"]), "line": _line_of(entry["attrs"]),
+            "geom": _rect_kind(entry["attrs"])}
+
+def _unfillable_slot_blocks(blocks: list[dict], basis: str) -> list[tuple[str, str, str]]:
+    """`(id, block kind, page kind)` for every block the text splice would drop.
+
+    A slot page renders through `slotfit.splice_section`, which replaces text nodes only.
+    A block that changes its element's kind, or edits a non-text slot (image `mediaRef`,
+    table cells, chart series, shape fill), used to be accepted and then vanish with no
+    error; `references/slots.md` calls those kinds "reserved ... and not fillable yet",
+    so the block model refuses the edit instead (review NEW-3).
+    """
+    entries = _slot_entries(basis) if basis else {}
+    bad: list[tuple[str, str, str]] = []
+    for block in blocks:
+        wanted = str(block.get("kind", "text"))
+        entry = entries.get(str(block.get("id")))
+        if entry is None:
+            if wanted != "text":  # a non-text block with no element to render into
+                bad.append((str(block.get("id")), wanted, "-"))
+            continue
+        current = _basis_slot_block(entry, basis)
+        if wanted != current["kind"] or (wanted != "text"
+                                         and _slot_edit_key(block) != _slot_edit_key(current)):
+            bad.append((str(block.get("id")), wanted, current["kind"]))
+    return bad
+
+def _refuse_unfillable_slots(index: int, family: str, blocks: list[dict], basis: str) -> None:
+    bad = _unfillable_slot_blocks(blocks, basis)
+    if not bad:
+        return
+    listed = ", ".join(f"{bid} (block kind={wanted}, page kind={current})"
+                       for bid, wanted, current in bad[:8])
+    raise SystemExit(
+        f"slide {index} ({family}): block(s) {listed} cannot be rendered on this slot "
+        f"page - only text slots are fillable yet (references/slots.md reserves "
+        f"shape/image/table/chart), so the text splice would accept the edit and drop it "
+        f"silently. Revert the block, edit that element in the page markup, or use a text slot")
+
 def _render_slide(slide: dict, index: int, canvas: tuple[float, float]) -> str:
     family = slide.get("family") or UNKNOWN_FAMILY
     blocks = slide.get("blocks") or []
     page = slide.get("page") or index
     source = slide.get("source") or ""
-    if source and (family in slotfit.family_names() or SLOT_ATTR_RE.search(source)):
+    # The slot route applies when the source really carries `data-slot` elements and the
+    # blocks name them. A page whose family has a contract but whose markup has no slots
+    # (e.g. a hand-built section tagged `data-family="hero-number"`) emits generic `b_1`
+    # blocks and is patched generically. A slot page is only addressable by its slot ids:
+    # a block that names none of them is refused with the mismatch listed. Falling
+    # through to `_patch_section` instead pairs the section's direct children by position,
+    # and on a nested-slot page (asym-2-1, cover-split) that pair-up replaces the wrapper
+    # elements and silently deletes every slot; appending the unknown block would create
+    # an element no later emit can name back (slot pages emit one block per data-slot).
+    # Blocks the text splice cannot carry (non-text slots, kind changes) are refused too,
+    # instead of silently dropping the edit (`_refuse_unfillable_slots`).
+    slot_ids = {m.group("slot").lower() for m in slotfit.SLOT_ATTR_RE.finditer(source)} if source else set()
+    if source and slot_ids:
+        unknown = [b for b in blocks if b.get("id") not in slot_ids]
+        if unknown:
+            raise SystemExit(
+                f"slide {index} ({family}): block id(s) "
+                f"{', '.join(str(b.get('id')) for b in unknown[:8])} name no data-slot of this "
+                f"page (its slots: {', '.join(sorted(slot_ids))}) - a slot page's block ids "
+                f"are its slot ids; re-emit the deck, or use a slot id as the block id")
+        _refuse_unfillable_slots(index, family, blocks, source)
         # Patch the emitted markup in place: only the changed slot texts are spliced, so
         # unchanged text keeps its exact bytes and markup the contract does not name is
-        # preserved. `slotfit.fill` rebuilds from the family template only when there is
-        # no source at all (a hand-written JSON document).
-        section = fill_slots(_fix_page(source, page), _slot_values(blocks, source))
+        # preserved. The splicer is slotfit's (never `assemble_deck.fill_slots`, which also
+        # does a family-wide `{{key}}` replace and deletes leftover `{{...}}` - that ate
+        # braces in supplied copy and interpolated one slot into another). `slotfit.fill`
+        # rebuilds from the family template only when there is no source at all (a
+        # hand-written JSON document).
+        section = slotfit.splice_section(_fix_page(source, page), _slot_values(blocks, source))
         return _stamp_slots(section, blocks, canvas)
     if source:
         return _patch_section(source, blocks, page, canvas)
     if family in slotfit.family_names():
+        _refuse_unfillable_slots(index, family, blocks, slotfit.template_section(family))
         section = slotfit.fill(family, _slot_values(blocks)).html
         return _stamp_slots(_fix_page(section, page), blocks, canvas)
     return _fix_page(_build_section(blocks, page, family), page)
@@ -889,9 +1058,20 @@ def _validate(doc: dict) -> None:
                          f"(got {doc.get('version') if isinstance(doc, dict) else type(doc).__name__})")
     if not isinstance(doc.get("slides"), list) or not doc["slides"]:
         raise SystemExit("block document has no slides")
+    # A slide with no `source` has no markup to patch: its `family` decides what the
+    # renderer builds, so a slug that names no shipped layout (a typo like `hero-numbr`)
+    # must fail instead of silently emitting a generic section. `unknown` is the emitted
+    # sentinel for a section with no family signal and stays legal; a slide that carries
+    # its `source` is patched in place, so its family is informational (the full-decks
+    # corpus uses per-page slugs like `kpis` that are no layout).
+    layouts = set(listed_layouts()) | {UNKNOWN_FAMILY}
     for index, slide in enumerate(doc["slides"], 1):
         if not isinstance(slide, dict) or not slide.get("family"):
             raise SystemExit(f"slide {index} has no family")
+        if not slide.get("source") and slide["family"] not in layouts:
+            raise SystemExit(f"slide {index}: family {slide['family']!r} is not a shipped layout "
+                             f"(and the slide has no source to patch); use a layout slug from "
+                             f"references/layouts.md, or '{UNKNOWN_FAMILY}' to build from the blocks")
         if not isinstance(slide.get("blocks"), list):
             raise SystemExit(f"slide {index} has no blocks list")
         seen_ids: set[str] = set()

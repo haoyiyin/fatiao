@@ -149,7 +149,7 @@ The `assemble_deck.py` starter already follows all six; build your slides the sa
    previews, exports, scratch files — all belong in your session cwd; import them by their path relative to it.
    That inlines `assets/base.css` + the theme + `assets/fonts.css` and already uses `data-page` and an inlined `<script>` runtime. It ships **five pages in five different families** (`cover-split`, `hero-number`, `asym-2-1`, `steps-vertical`, `cta-closing`) — replace the copy, keep the families (see §Composition). Layout ideas: copy inner markup from `templates/single-page/<slug>.html` — the 20 are the 16 family pages plus `chart-bars`, `chart-trend`, `matrix-2x2`, `stack-layers` (see `references/layouts.md`).
 5. **Tokens, not raw hex** for colours: `var(--bg)`, `var(--text-1)`, `var(--accent)`, `var(--grad)`, `var(--surface)`. Themes only override `:root`. See H4 in `references/constraints.md`.
-6. **Images:** draft `<img src="assets/shot.png" alt="…">`, then `deck.py inline slides.html` (≤4 MB each, ≤24 MB total; `deck.py check` fails on an un-inlined or alt-less `<img>`). Never `read` the file after inlining.
+6. **Images:** draft `<img src="assets/shot.png" alt="…">`, then `deck.py inline slides.html` (≤4 MB each, ≤24 MB total; `deck.py check` fails on an un-inlined or alt-less `<img>` — a `srcset`-only one counts). The same gate and the same `inline` pass also cover, quoted or not: a relative `data-logo`, a `srcset` candidate on `<img>` or `<source>`, an SVG `<image href>` and a CSS `url(...)`; a reference `inline` cannot rewrite (unknown type, over budget) is reported with that reason instead of an `inline` hint. Never `read` the file after inlining.
 7. **Motion: none.** Animations are not shipped — they cannot be exported (the PDF is one screenshot per page, the PPTX is a static picture per figure), so do not author `data-anim`, `anim-*` classes, animation CSS or canvas FX. The resting frame must already be the finished design.
 
 ## Tool-call discipline (the target machine is not Linux)
@@ -217,7 +217,7 @@ differ in palette, not in type — which is exactly what makes slides feel ident
 
 ### The 20 families
 
-**HARD rules are H1–H7** (`references/constraints.md`); H5 (a `.deck` canvas must exist), H6 (font whitelist) and H7 (charts are native inline SVG) are enforced with the same fail-closed severity as the other hard rules. Everything else below is guidance — taste, not a lint failure. See `references/constraints.md` for the WHY behind each hard rule.
+**HARD rules are H1–H8** (`references/constraints.md`); H5 (a `.deck` canvas must exist), H6 (font whitelist), H7 (charts are native inline SVG) and H8 (slot-contract capacity) are enforced with the same fail-closed severity as the other hard rules. Everything else below is guidance — taste, not a lint failure. See `references/constraints.md` for the WHY behind each hard rule.
 
 | # | slug | family | when to use | anti-example |
 |---|---|---|---|---|
@@ -248,12 +248,12 @@ Full table with anti-examples: `references/layouts.md`.
 
 ```bash
 bash "$SKILL/deck.sh" check deck.html          # lint + "every local image is inlined" (static gate)
-bash "$SKILL/deck.sh" lint deck.html           # lint alone (H1-H7, fail-closed)
+bash "$SKILL/deck.sh" lint deck.html           # lint alone (H1-H8, fail-closed)
 bash "$SKILL/deck.sh" lint deck.html --json    # {rule,severity,slide,anchor,description,suggested_fix,fix_class}
 bash "$SKILL/deck.sh" lint deck.html --fix-plan  # compact non-minor issue list for the next repair round
 ```
 
-Fix every `[H1]`–`[H7]` hit and re-run until it prints `PASS`. `[note]` lines are the §Composition
+Fix every `[H1]`–`[H8]` hit and re-run until it prints `PASS`. `[note]` lines are the §Composition
 rules talking back — they do not fail the lint, but they are usually right, and slides that keep their
 `[note]` are the ones the user calls monotonous.
 
@@ -262,7 +262,7 @@ Lint fails on nothing else — emoji, kicker counts and rotation are FREE there.
 ## Delivery — lint, then render/record/finalize
 
 ```
-scaffold -> author pages -> deck.py lint -> deck.py review render -> per-page record
+scaffold -> author pages -> deck.py check -> deck.py review render -> per-page record
          -> deck.py review finalize -> artifact.import
 ```
 
@@ -303,8 +303,8 @@ bash "$SKILL/deck.sh" render --from-json deck.json --out deck.html              
 
 - each slide is `{ id, family, blocks: [{ id, kind, x,y,w,h (percent of 1920×1080), lines, paras[], fill, line, geom }] }`, one `family` per slide;
 - the same JSON maps 1:1 onto the engine's `DeckBlock`/`DeckModel` (`packages/shared/src/office/model.ts` + `apps/desktop/src/main/artifact/*`);
-- an untouched round trip is byte-identical, and editing one slide leaves every other slide's HTML unchanged;
-- accepted outputs are **either** block JSON (rendered by `deck.py render`) **or** HTML that passes `deck.py lint` — both are reviewable.
+- an untouched round trip is byte-identical **without `--measured`**, and editing one slide leaves every other slide's HTML unchanged; with `--measured R` the DOM measurements are recorded in the JSON and the render stamps them onto each page — `data-x/y/w/h` on slot blocks, the equivalent `position:absolute;left/top/width/height` inline style on the generic ones — so a measured round trip differs by exactly those stamps (see `references/blocks.md` §5);
+- accepted outputs are **either** block JSON (rendered by `deck.py render`) **or** HTML that passes `deck.py check` — both are reviewable.
 
 Catalogs (read when needed): `references/graphics.md` (inline SVG figures — the export contract and the patterns), `references/slots.md`, `references/review.md`, `references/themes.md`, `references/layouts.md`, `references/blocks.md`, `references/constraints.md`, `references/full-decks.md`, `references/authoring-guide.md`.
 

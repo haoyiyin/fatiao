@@ -55,8 +55,8 @@ ROOT = HERE.parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-# The data-slot regex and the tag-matching scanner live in assemble_deck.py; this
-# module imports them instead of keeping a second copy that could drift.
+# The tag-matching scanner lives in assemble_deck.py; the slot/section scanners are
+# defined here, **quote-agnostic on purpose** (see the comment above SLOT_ATTR_RE).
 import assemble_deck as assemble  # noqa: E402
 
 SLOTS_DIR = ROOT / "templates" / "slots"
@@ -68,9 +68,28 @@ TEXT_KIND = "text"
 FIX_ORDER = ("shrink the type first; if it still overflows, shorten the copy; "
              "if it cannot be shortened, pick a different family - never resize the template")
 
-# Same section contract as lint-deck.py / deckjson.py / review.py: one page is
-# `<section class="slide">…</section>`.
-SECTION_RE = re.compile(r'<section\b[^>]*\bclass="[^"]*\bslide\b[^"]*"[^>]*>.*?</section>', re.S | re.I)
+# Same section/slot contract as lint-deck.py (issue #7 R10), with the same quote-agnostic
+# reading: HTML allows `class="slide"`, `class='slide'`, `class = "slide"` and
+# `class=slide`, and a page written in any other spelling used to be invisible to the whole
+# engine - its slot capacity was never checked and its blocks fell to the block model's
+# positional patch (review NEW-1). The scanner lives here, not in assemble_deck.py (whose
+# historical `fill_slots` regex only knows `data-slot="…"`), and `deckjson.py` imports it,
+# so the linter seam, the block model and this engine cannot disagree.
+ATTRS_SPAN = r'''(?:[^>"']|"[^"]*"|'[^']*')'''
+SECTION_OPEN_RE = re.compile(r"<section\b(" + ATTRS_SPAN + r"*?)>", re.S | re.I)
+SECTION_CLOSE_RE = re.compile(r"</section\s*>", re.I)
+CLASS_ATTR_RE = re.compile(r'''\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+))''', re.I)
+# `data-slot=<id>` in every HTML spelling. The quote-aware attribute span keeps a
+# `data-slot=` inside another attribute's quoted value from matching.
+SLOT_ATTR_RE = re.compile(
+    r"<(?P<tag>[a-zA-Z][\w:-]*)\b(?P<attrs>" + ATTRS_SPAN + r"*?)"
+    r"\bdata-slot\s*=\s*[\"']?(?P<slot>[a-z0-9-]+)[\"']?(?:" + ATTRS_SPAN + r")*>",
+    re.I,
+)
+FAMILY_ATTR_RE = re.compile(
+    r'''(?<![\w-])data-family\s*=\s*(?:"([a-z0-9-]+)"|'([a-z0-9-]+)'|([a-z0-9-]+))''',
+    re.I,
+)
 _MASK_RE = (
     (re.compile(r"<!--[\s\S]*?-->", re.S), ""),
     (re.compile(r"<style[\s\S]*?</style>", re.I), ""),
@@ -157,20 +176,33 @@ def slots_listing() -> list[dict]:
 def template_section(family: str) -> str:
     """The family's `<section>` block, exactly as `fill()` would start from.
 
-    Goes through assemble_deck's extractor on purpose: one implementation of the
-    section regex and of the `data-page="1"` stamp, so the engine and the
-    assembler cannot drift apart.
+    Goes through assemble_deck's layout loader on purpose: the shipped template and the
+    assembler's `data-page="1"` stamp stay one implementation, so the two cannot drift.
     """
     return assemble._load_layout_section(family)
+
+def attr_value(m: re.Match) -> str:
+    """First non-None group of a quote-style-agnostic attribute match (double quote first)."""
+    for group in m.groups():
+        if group is not None:
+            return group
+    return ""
+
+def family_attr(text: str) -> str | None:
+    """The `data-family` value in any HTML spelling (quoted or unquoted), or None."""
+    m = FAMILY_ATTR_RE.search(text)
+    return attr_value(m) if m else None
 
 def scan_slots(html: str) -> list[dict]:
     """Every `data-slot` element in document order: id/tag/start/end/inner html.
 
     `start`/`end` are the inner-text byte offsets, which is what makes the
-    "geometry untouched" byte-diff check possible.
+    "geometry untouched" byte-diff check possible. The attribute is matched in every
+    HTML spelling (`data-slot="metric"` / `'metric'` / `metric`), so a single-quoted
+    page cannot slip past the capacity gate or the block model's slot route.
     """
     found: list[dict] = []
-    for m in assemble.SLOT_ATTR_RE.finditer(html):
+    for m in SLOT_ATTR_RE.finditer(html):
         close = assemble._matching_close_start(html, m.group("tag"), m.end())
         if close < 0:
             continue
@@ -243,10 +275,20 @@ def capacity_report(html: str, family: str | None = None) -> dict[str, dict]:
 
 def _slide_sections(html: str) -> list[str]:
     """Every `<section class="slide">` block in document order (comments/scripts masked,
-    the same view lint-deck.py / deckjson.py take)."""
+    the same view lint-deck.py / deckjson.py take). The class attribute is read by
+    CLASS_ATTR_RE, so all four HTML spellings count."""
     for pattern, repl in _MASK_RE:
         html = pattern.sub(repl, html)
-    return [m.group(0) for m in SECTION_RE.finditer(html)]
+    out: list[str] = []
+    for m in SECTION_OPEN_RE.finditer(html):
+        cm = CLASS_ATTR_RE.search(m.group(1))
+        if not cm or "slide" not in attr_value(cm).split():
+            continue
+        close = SECTION_CLOSE_RE.search(html, m.end())
+        if close is None:
+            continue
+        out.append(html[m.start():close.end()])
+    return out
 
 def capacity_reports(html: str, family: str | None = None) -> list[dict]:
     """Per-page capacity report: `[{index, family, slots}]`, in document order.
@@ -308,9 +350,9 @@ def deck_problems(html: str) -> list[dict]:
 def _spec_for_html(html: str, family: str | None = None) -> dict:
     if family:
         return family_spec(family)
-    m = re.search(r'\bdata-family="([a-z0-9-]+)"', html)
-    if m and (SLOTS_DIR / f"{m.group(1)}.json").is_file():
-        return family_spec(m.group(1))
+    found = family_attr(html)
+    if found and (SLOTS_DIR / f"{found}.json").is_file():
+        return family_spec(found)
     found = [f["id"] for f in scan_slots(html)]
     for name in family_names():
         spec = family_spec(name)
@@ -336,8 +378,8 @@ def _declared_text(value: object, slot: dict) -> str | None:
 def validate(content: dict | None, family: str) -> list[Problem]:
     """Does this copy fit the family? Empty list = fits.
 
-    Checks, in order: unknown slot keys, required slots, kind, per-slot
-    max_chars / max_lines, then the family fill ratio. Fill bounds only apply
+    Checks, in order: contract/template drift, unknown slot keys, required slots, kind,
+    per-slot max_chars / max_lines, then the family fill ratio. Fill bounds only apply
     once every required slot has copy, and they measure the *effective* page:
     an unsupplied slot keeps the template's placeholder text, exactly like
     `fill()` leaves it.
@@ -346,8 +388,21 @@ def validate(content: dict | None, family: str) -> list[Problem]:
     slots = spec["slots"]
     by_id = {s["id"]: s for s in slots}
     supplied = dict(content or {})
-    defaults = {f["id"]: slot_text(f["html"]) for f in scan_slots(template_section(family))}
+    template_slots = scan_slots(template_section(family))
+    defaults = {f["id"]: slot_text(f["html"]) for f in template_slots}
     problems: list[Problem] = []
+
+    # Contract <-> template drift: a slot the contract names but the template does not
+    # carry can never be filled (the value would be dropped with no finding). Fail-closed
+    # here so `fill()` degrades and the lint seam reports the page instead of silently
+    # emitting the placeholder.
+    template_ids = {f["id"] for f in template_slots}
+    for slot in slots:
+        if slot["id"] not in template_ids:
+            problems.append(Problem("slot.template", slot["id"], "major",
+                                    f"template for {family!r} has no data-slot={slot['id']!r} element "
+                                    f"(contract and template have drifted)",
+                                    "restore the data-slot attribute in the template (or drop the slot from the contract)"))
 
     for key in sorted({str(k) for k in supplied} - set(by_id)):
         problems.append(Problem("slot.unknown", key, "minor",
@@ -427,7 +482,7 @@ def validate(content: dict | None, family: str) -> list[Problem]:
                                 "add the missing support copy, or pick a fuller family"))
     return problems
 
-def _splice_section(section: str, values: dict[str, str]) -> str:
+def splice_section(section: str, values: dict[str, str]) -> str:
     """Replace the inner text of each supplied `data-slot` element, one splice per slot.
 
     Deliberately not `assemble_deck.fill_slots()`: that helper also runs a family-wide
@@ -435,6 +490,9 @@ def _splice_section(section: str, values: dict[str, str]) -> str:
     copy that happens to contain braces and can splice one slot's text into another
     (`metric="{{headline}}"`). Here a value lands in its own element, HTML-escaped,
     verbatim - `\n` becomes `<br>` for a deliberate line break, nothing else is rewritten.
+
+    Public because the block-JSON render (`deckjson.py`) must splice with exactly this
+    contract; `fill()` is the only other caller.
     """
     out = section
     for found in reversed(scan_slots(section)):
@@ -457,10 +515,19 @@ def fill(family: str, content: dict | None) -> FillResult:
     problems = validate(content, family)
     values: dict[str, str] = {}
     for slot in spec["slots"]:
-        text = _declared_text((content or {}).get(slot["id"]), slot)
-        if text is not None and text.strip():
-            values[slot["id"]] = text
-    html = _splice_section(template_section(family), values)
+        value = (content or {}).get(slot["id"])
+        text = _declared_text(value, slot)
+        if text is None or not text.strip():
+            continue
+        # Same kind gate as validate(): a value whose declared kind does not match the
+        # slot is reported as `slot.kind`, so fill() must keep the placeholder too -
+        # otherwise validate() measures the placeholder while the output carries the
+        # mismatched value.
+        declared = value.get("kind", TEXT_KIND) if isinstance(value, dict) else TEXT_KIND
+        if declared != slot["kind"] or (slot["kind"] != TEXT_KIND and not isinstance(value, dict)):
+            continue
+        values[slot["id"]] = text
+    html = splice_section(template_section(family), values)
     degraded = any(p.severity in ("blocker", "major") for p in problems)
     return FillResult(html=html, degraded=degraded, problems=tuple(problems))
 

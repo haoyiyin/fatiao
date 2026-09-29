@@ -1,22 +1,43 @@
 # Constraints — HARD vs FREE
 
-There are seven hard rules. Everything else is taste advice (see **FREE** below).
-`scripts/lint-deck.py` (through `deck.py lint`) enforces **only** H1–H7 (fail-closed). Taste violations never
+There are eight hard rules. Everything else is taste advice (see **FREE** below).
+`scripts/lint-deck.py` (through `deck.py lint`) enforces **only** H1–H8 (fail-closed). Taste violations never
 fail the lint. H5 is the canvas rule: pages loose in `<body>` are measured against the whole document, so the
 exported PPTX prints text on top of itself.
 
 Two of them are anti-evasion rules, because a rule that only reads inline `style="…"` is a rule the model
 can bypass by moving declarations into the document's own `<style>` block: H3 (type) and H4 (colours) are
-also evaluated on the CSS rules a slide element actually matches. Selector inference covers **single-class**
-(`.big{…}`), **compound** (`.a.b{…}`), **id** (`#big{…}`), **attribute** (`[data-big]{…}`, `[data-x="y"]{…}`)
-and **plain pseudo-class/element** (`.big:hover{…}`, `.big::before{…}`) selectors, and reads attributes
-case-insensitively with either quote style, as HTML requires. Declarations are merged with real CSS
-precedence (`!important` first, then source order, then inline style) and `var(--…)` values resolve
-against the document's own custom properties — `.big{font-size:96px!important}` is not overridden by a
-later `.small{font-size:24px}` on the same element, and `font-size:var(--fs)` is not a hiding place.
-Declared ceiling: element-only rules (`h1{…}`), descendant/child chains (`.hero .caption`) and functional
-pseudo-classes (`:not(…)`) are not attributed to any element — a static pass cannot know which element wins,
-and guessing produced false positives on the shipped templates. The inlined design system that
+also evaluated on the CSS rules a slide element actually matches. Selector inference covers **element-only**
+(`h1{…}` — a plain `h1` matches every `<h1>` element unambiguously), **single-class** (`.big{…}`),
+**compound** (`.a.b{…}`), **id** (`#big{…}`), **attribute** (`[data-big]{…}`, `[data-x="y"]{…}`),
+**plain pseudo-class/element** (`.big:hover{…}`, `.big::before{…}`) and **functional pseudo-classes with
+simple arguments** (`:is(.big)`, `:where(.big)`, `:not(.nope).big`, `:nth-child(2)`) selectors, and reads
+attributes case-insensitively with either quote style, as HTML requires. Declarations are merged with real
+CSS precedence — `!important` first, then **specificity** (an inline style is `(1,0,0,0)`; a selector is
+`(ids, classes+attrs+pseudo-classes, tags)`), then source order — and `var(--…)` values resolve against the
+document's own custom properties: `#big{font-size:96px}` is not overridden by a later `.big{font-size:24px}`,
+`.a.b` beats a later `.c`, `.big{font-size:96px!important}` beats a later `.small{font-size:24px}`,
+`font-size:var(--fs)` is not a hiding place, and neither is the variable inside a `font:` shorthand
+(`font:700 var(--fz, 48px)/1.0 …` reads as a 48px/1.0 shorthand). The `<section class="slide">` scan itself
+is spelling-agnostic
+too — double/single quotes, spaced `=` and the unquoted `class=slide` are all found, and **HTML entities are
+decoded** (`class="&#115;lide"` IS `class="slide"` to Chromium), so no spelling skips the slide-scoped
+rules. A slide written
+`<section class='slide'>` used to skip **every** slide-scoped rule (H3a–H3d, H4, H5, H7) silently; that was
+the largest hole of the R10 second re-audit. The tag scan is also quote-aware, so a `>` inside a quoted
+attribute value (`<section data-note="a>b" class="slide">`) no longer truncates the tag, and `style=…` is
+read in the unquoted spelling too (`<h1 style=font-size:96px>` is valid HTML and Chromium applies it).
+
+Declared ceilings: **descendant/child chains** (`.hero h1`, `.bars > .bar`) are not attributed for H3/H4 —
+the shipped single-page templates deliberately style their covers, captions and steps through such chains,
+and the H3/H4 contract has always left that question to the author; `:has()` and functional pseudo-classes
+whose arguments carry combinators are not evaluated; `font-size` in `em`/`%`/`vw` is not converted because
+it needs the parent font-size or the viewport (px, pt and rem are converted). H7 asks a different question —
+"which declarations land on this bar?" — and therefore **does** resolve chains and structural pseudo-classes,
+so `.bar:nth-child(2){height:…}`, `.bars > .bar{height:…}`, `.deck .bar{…}` and `body .chart > .bar{…}` are
+counted: the enclosing document ancestors (html / body / the `.deck` canvas) are attached above the parsed
+section, so a chain written from the canvas outward still resolves to the bar it styles. The inlined design
+system that
 `assemble_deck.py` writes carries the `html-ppt ::` banner and is skipped wholesale — fonts.css / base.css /
 themes are the design system's own rules, and flagging them made every template-generated slides fail.
 
@@ -45,7 +66,9 @@ Reject:
 - inline `backdrop-filter:` (any value)
 - inline `mix-blend-mode:` (any value)
 - literal `<canvas` tag (any attributes)
-- `<img src="http://…">` or `<img src="https://…">` (remote fetch at export time — missing or blocked). Local `src="foo.png"` and `data:` / `src="assets/…"` are fine (they get inlined by `inline_images.py`).
+- `<img src=http://…>` or `<img src=https://…>` (remote fetch at export time — missing or blocked). The
+  `src` spelling does not matter: double quoted, single quoted and unquoted are all read. Local
+  `src="foo.png"` and `data:` / `src="assets/…"` are fine (they get inlined by `inline_images.py`).
 
 WHY: The print CSS path and the Office XML path cannot carry these primitives. `box-shadow` becomes a **solid grey rect**; `backdrop-filter` and `mix-blend-mode` are ignored or composited wrong; `<canvas>` is a bitmap that neither pipeline serializes; external URLs are fetched (or not) at export time — offline builds break. Use `border:1px solid var(--border)` for elevation, `background:var(--surface)` / `var(--bg-soft)` for tint, and **local images inlined to base64**.
 
@@ -55,14 +78,19 @@ Failed symptom if violated: grey boxes, no blur, missing images, empty canvas in
 
 This is a box-geometry constraint: Fatiao measures Chromium boxes and writes those boxes into PPTX. The Office renderer then draws its **own** line box (~1.2×). A box that hugs the glyphs on screen will **wrap or overrun** in PPTX after font substitution (CJK → YaHei/SimSun).
 
-Rules (checked on **inline `style="…"`** inside a `section.slide` **and on any CSS rule the element
-matches** — single-class (`.big`), compound (`.a.b`), id (`#big`), attribute (`[data-big]`) and plain
-pseudo-class (`.big:hover`) selectors; merged with `!important`/source-order/inline precedence and with
-`var(--…)` resolved; the shell outside the slides is not checked):
+Rules (checked on **inline `style=…`** inside a `section.slide` (double-quoted, single-quoted or
+unquoted) **and on any CSS rule the element
+matches** — element-only (`h1`), single-class (`.big`), compound (`.a.b`), id (`#big`), attribute
+(`[data-big]`), plain pseudo-class (`.big:hover`) and functional pseudo-classes with simple arguments
+(`:is(.big)`, `:not(.nope).big`, `:nth-child(2)`) selectors; merged with `!important` → specificity → source
+order → inline precedence and with `var(--…)` resolved, fallback literal included (`font-size:var(--fs, 96px)`
+is 96px even when `--fs` is never declared); `font-size` is converted from `px`/`pt`/`rem`
+(1rem = 16px) so `4rem` / `48pt` cannot hide a 64px violation; the shell outside the slides is not checked;
+descendant/child chains (`.hero h1`) stay out of scope — see the ceiling note above):
 
-- **(a)** If `font-size: Npx` with **N ≥ 48** (whether written as the longhand or inside a `font:` shorthand such as `font:700 48px/1.0 …`), then `line-height` on the same element must be **≥ 1.15**. Rejects a `line-height:1.0`, `line-height:0.82`, etc. (Giant 140–200px figures with `line-height:0.82` overrun the line box and **cover the headline underneath**.)
+- **(a)** If `font-size: Npx` with **N ≥ 48** (whether written as the longhand or inside a `font:` shorthand such as `font:700 48px/1.0 …` or `font:700 var(--fz, 48px)/1.0 …`, where the variable's fallback or declared value is used), then `line-height` on the same element must be **≥ 1.15**. Rejects a `line-height:1.0`, `line-height:0.82`, etc. (Giant 140–200px figures with `line-height:0.82` overrun the line box and **cover the headline underneath**.)
 - **(b)** If `letter-spacing` is present on the same element, its value must be **no tighter than `-0.04em`** (i.e. `-0.03em` is allowed; `-0.05em` / `-8px` on a 200px figure hugs "120" tightly enough that **PPTX breaks the line** after font substitution).
-- **(c)** `min-width` is forbidden on any element inside a slide (e.g. `min-width:140px` on a flex child stretches the measured box and **pushes the sibling half a screen away** — unit labels "英寸"/"¥" landing far from the number). Reserve space with `padding` on the element itself, not with `min-width` on a flex child.
+- **(c)** `min-width` is forbidden on any element inside a slide (e.g. `min-width:140px` on a flex child stretches the measured box and **pushes the sibling half a screen away** — unit labels "英寸"/"¥" landing far from the number). Reserve space with `padding` on the element itself, not with `min-width` on a flex child. The only value that passes is a literal zero (`0`, `0px`, `0.0px`, `0%`).
 - **(d)** Inline `position:` on the `<section class="slide">` element itself is forbidden. `.slide` is already `position:absolute; inset:0` in `assets/base.css`; overriding it to `relative` rebuilds the containing block from content height and **every absolutely-positioned child collapses into a pile**.
 - **Extra guidance (already covered by H3 context, not a separate lint rule):**
   - Text that must stay on one line → `white-space:nowrap` **plus** `padding-right:0.12em` so the substituted font still fits the measured box.
@@ -73,7 +101,7 @@ Why these numbers: they are the thresholds where past slides measurably overflow
 
 ### H4 — Colours via tokens (no raw hex in slide markup)
 
-Reject: any literal `#[0-9a-f]{3,8}` (case-insensitive, 3–8 hex digits) **inside** `<section class="slide">…</section>` (style attribute, inline `<style>`, or text), **or** declared by a simple CSS rule the element matches (`.brand{color:#7aa2f7}`, `.a.b{…}`). Checked only inside the slides — theme files, `assets/base.css`, and the slides chrome outside the slide may use hex freely, and a class rule no slide element wears is left alone.
+Reject: any literal `#[0-9a-f]{3,8}` (case-insensitive, 3–8 hex digits) **inside** `<section class="slide">…</section>` (style attribute, inline `<style>`, or text), **or** declared by a CSS rule the element matches without a descendant/child chain (`.brand{color:#7aa2f7}`, `.a.b{…}`, `#big{…}`, `[data-brand]{…}`, `.brand:hover{…}` — chain rules are the documented ceiling above). A character reference is not a hex literal: `&#8212;` (em dash) and `&#10003;` are ordinary slide text. Checked only inside the slides — theme files, `assets/base.css`, and the slides chrome outside the slide may use hex freely, and a rule no slide element matches is left alone.
 
 Allowed inside slides: `var(--bg)` / `var(--bg-soft)` / `var(--surface)` / `var(--surface-2)` / `var(--border)` / `var(--border-strong)` / `var(--text-1)` / `var(--text-2)` / `var(--text-3)` / `var(--accent)` / `var(--accent-2)` / `var(--accent-3)` / `var(--grad)` / `var(--grad-soft)` / `var(--good)` / `var(--warn)` / `var(--bad)` / `var(--radius*)` / `var(--shadow*)`, `rgba(...)`, `transparent`, `currentColor`, `inherit`.
 
@@ -97,12 +125,19 @@ So: one `.deck` wrapper, px type, fixed 1920×1080. `assemble_deck.py` and every
 ### H6 — Only shipped fonts (font whitelist)
 
 Reject: any `font-family` (or `@import` `family=`, a stylesheet `<link href="…">`, or the family inside a
-`font:` shorthand) naming a family that is **not** in the table below. Only real declarations are read — a
-`<style>` block, a `style="…"` attribute, or an SVG `font-family="…"` presentation attribute. Text is never
+`font:` shorthand — whatever its size token, `font:700 var(--fz, 48px)/1.0 Lobster` is read) naming a family
+that is **not** in the table below. Only real declarations are read — a
+`<style>` block, a `style=…` attribute (quoted or unquoted), or an SVG `font-family="…"` presentation
+attribute (quoted or unquoted — `font-family=Lobster` is valid HTML and is read). Text is never
 read as a declaration: a slide whose **visible text** quotes `font-family: Roboto` (a CSS code sample) is not a
 violation, nor is an attribute value that merely *contains* the text — an `<a href="…?family=Roboto">` link
-URL, a `<meta content="…family=Roboto…">` description or a `data-note="font-family: Lobster"` note is not a
-font declaration (issue #7 R10 re-audit).
+URL, a `<meta content="…family=Roboto…">` description, a `data-note="font-family: Lobster"` note or a
+`background:url('…?family=Roboto')` value is not a
+font declaration. `family=` counts only in a real font import: an `@import url(…)`, or a `<link>` whose
+`rel` contains `stylesheet`; a favicon or preload URL that merely contains `family=Roboto` is not an
+import. HTML entities are decoded first, so
+`style="font-family:&quot;Lobster&quot;"` is read as `Lobster` and reported under its real name (issue #7 R10
+re-audit).
 Fail-closed: a font the skill does not ship cannot be loaded at export time — the renderer falls back to a
 system face, PPTX re-measures every line box with it, and the title wraps. Every hit prints a
 **metric-compatible** suggestion from the same table.
@@ -137,25 +172,64 @@ and long CJK titles wrap or overrun the measured box.
 
 ### H7 — Charts are native: inline SVG with real values
 
-Reject: a hand-drawn chart — **≥3 sibling `<div>`/`<span>` under one parent whose styles differ only in the
-size axis (`height`/`min-height`/`width`/`min-width`, each counted whether it is inline or declared by a class
-the bar wears; at least two distinct values)** with no `data-chart` marker on the figure or an ancestor. Colour
-and margin differences do not hide the group. Such a figure is a
+Reject: a hand-drawn chart — **≥3 adjacent sibling `<div>`/`<span>` under one parent whose styles differ
+only in the size axis (`height`/`min-height`/`width`/`min-width`, each counted whether it is inline or declared
+by any rule the bar matches — `.b1{…}`, `.bar:nth-child(2){…}`, `.bars > .bar{…}`, `.deck .bar{…}`; at least
+two distinct values)** with no `data-chart` marker on the figure or an ancestor. A content-free single-child
+wrapper is transparent, so `.w > .bar` bars are still siblings, and a wrapper that carries the size itself
+(`<div class="w" style="height:40px">` around an empty bar) counts as the bar. A block that carries text or
+**child elements** is a **card**, not a bar: a 3-card row with one taller featured card (`min-height`
+280 / 200 / 200) is not a chart, whether the cards hold text or only markup (an `<svg>` icon plus a label
+`<span>`, an `<img>` plus an overlay `<div>`). A sibling that is not a candidate (an axis label `<span>`, a
+caption `<p>`/`<h3>`, a
+`<div class="legend">`) is ignored instead of hiding the bars; the bars themselves must be **adjacent**
+siblings, so a meter list that interleaves every bar with its label row (the shipped `chart-pie.html`) reads as
+a meter and is left alone. **Only the offsets separate groups**: `top`/`left`/`right`/`bottom` (a composition
+of differently-placed decoration blocks is not a bar chart); every other declaration — padding, `order`,
+`display`, `overflow`, `flex-*`, `align-self`, `aspect-ratio`, `position`/`inset`, colour, margin, opacity,
+border/radius, shadow, transform, transition/animation and custom properties (`--i`) — is layout-neutral and
+never splits a group (an enumerated denylist was always one property behind, so each of those was a working
+evasion). Such a
+figure is a
 picture of a chart: the export carries no numbers, the bars cannot be re-scaled or verified, and the PPTX gets
-a pile of rectangles.
+a pile of rectangles. Ceiling: a bar chart whose bars each carry their own text label — or any child element —
+reads as a card row and is left alone — the trade-off the card false positive forced.
 
 Charts must be **inline SVG** built from the data, per `references/graphics.md` (`chart-bars.html` /
 `chart-trend.html` are the anchors): one `<rect>`/`<polyline>` per value, the real number in a `<text>` or the
 HTML beside it, `role="img"` + `aria-label` carrying the sentence. A layout that intentionally looks like
 bars but is not data (decoration, a meter, a logo) can be marked with `data-chart` on the figure or any
 ancestor. A slide that already ships the values in a real `<table>` is not flagged — the numbers are in the
-export, and the divs are illustration (the shipped `chart-line.html` is exactly that shape).
+export, and the divs are illustration (the shipped `chart-line.html` is exactly that shape). The exemption
+needs a table that actually holds cell text: an empty `<table></table>`, a commented-out one
+(`<!-- <table></table> -->`) or a `<table>` string inside a `<script>`/`<style>` block does not count,
+because it ships no values.
 
 WHY: ppt-master's hard rule is "never let the model redraw a chart"; native objects keep the numbers
 verifiable. This rule only exists from issue #7 R10 on — the legacy chart templates predate it.
 
 Failed export symptom if violated: the chart survives as a picture with no data, or as loose rectangles that
 re-flow after font substitution.
+
+### H8 — Copy fits the slot contract
+
+Reject: a page that uses a `templates/slots/<family>.json` contract and breaks it — a required slot
+left as the placeholder, copy over `max_chars` / `max_lines`, a value whose `kind` does not match the
+slot, or total copy outside the family fill band. The rules are `slotfit.validate()`'s (issue #7 R06);
+`lint-deck.py` maps its **blocker/major** findings to H8. Minor findings (a slightly under-filled page,
+an unknown slot key) stay advisory in the engine and do not fail the lint.
+
+This covers exactly the pages the slot engine feeds: a page carrying `data-slot` elements whose family
+has a contract (`hero-number`, `asym-2-1` today). A hand-written page with no `data-slot` elements is
+not measured against a contract it never used.
+
+WHY: issue #7 F12 — the old default was "copy the template and retype the copy": nothing checked that
+the new text still fit, so a 200-character headline could overflow its box while `lint-deck.py` printed
+PASS. Fix order is always: **shrink the type → shorten the copy → pick a different family**; the
+template's boxes are never the thing to resize (that is how the families drifted).
+
+Failed export symptom if violated: text overruns its measured box, wraps over the next block, and the
+PPTX prints overlapping lines exactly where the browser had fitted them.
 
 
 ---
@@ -183,6 +257,7 @@ Layout repetition is the taste mistake users actually notice, so §Composition s
 - [ ] No raw `#[0-9a-f]` hex inside any `<section>` — only `var(--…)` tokens, `rgba`, or `transparent`.
 - [ ] No font outside H6's table — shipped families (`Inter` / `Noto Sans SC` / `Noto Serif SC` / `JetBrains Mono` / `Playfair Display` / `Space Grotesk` / `IBM Plex Mono` / `Archivo Black`) or a platform fallback.
 - [ ] Charts are inline `<svg>` from `references/graphics.md` with real values; no bare-div bar/line charts (or mark a deliberate non-chart with `data-chart` on the figure).
+- [ ] A slot-contract page (`data-slot`) fits its family ceilings — run `slotfit.py validate` or let H8 catch it; shrink the type, then the copy, then a different family.
 - [ ] One idea per page; **every page a different family** (no repeats at all); ≤1 equal-card grid and not on page 2; kicker on ≤2 pages; sources on figures; concrete verbs, no "Unleash / Elevate".
 
 See also: `references/blocks.md` (the block model) and `references/layouts.md` (the layout family catalogue).

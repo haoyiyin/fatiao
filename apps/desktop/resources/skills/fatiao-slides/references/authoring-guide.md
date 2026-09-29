@@ -94,7 +94,8 @@ For each outline item:
 ### Branding with a logo
 
 Declare it **once** on the body, not per slide. The logo file must be inlined by
-`deck.py inline` like any other image — a relative path ships a broken deck:
+`deck.py inline` like any other image (the R16 gate reads `data-logo` too — quoted or
+not — and the same pass rewrites it) — a relative path ships a broken deck:
 
 ```html
 <body data-logo="logo.svg" data-logo-position="bottom-right" data-logo-size="40px">
@@ -123,7 +124,7 @@ resting frame must already be the finished design.
 
 ```bash
 "$SKILL/deck.sh" inline slides.html          # local images -> data URLs (4MB / 24MB)
-"$SKILL/deck.sh" check slides.html           # lint H1-H7 + "every image is inlined"
+"$SKILL/deck.sh" check slides.html           # lint H1-H8 + "every image is inlined"
 "$SKILL/deck.sh" lint slides.html --fix-plan # only when check failed: what to fix, per slide
 ```
 
@@ -163,6 +164,6 @@ images itself, and it never writes `.pptx` from scratch. `pptx_render.py`
 - **Fonts fall back** — `fonts.css` is a CDN `@import`; offline, exports fall back
   to system fonts and PPTX metrics follow the fallback. The live stage is always
   correct.
-- **`deck.py lint` PASS but the page looks wrong** — lint only covers the
-  objective H1–H7 rules. Overflow/overlap/empty pages need the render + review flow
+- **`deck.py lint` PASS but the page looks wrong** — lint covers the
+  objective H1–H8 rules. Overflow/overlap/empty pages still need the render + review flow
   (`deck.py review render` → `record` → `finalize`, `references/review.md`).

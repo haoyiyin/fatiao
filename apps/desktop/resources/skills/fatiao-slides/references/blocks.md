@@ -83,7 +83,7 @@ the source of truth and HTML the derived artifact, or the other way round.
 | `theme` | slides-wide theme id detected from the inlined stylesheet. Kept for reference; the CSS itself travels in `shell.head`, so a slide-level `theme` override is not re-resolved by the renderer |
 | `slides[].id` | stable id (`s_…`) — not shown in markup; used by the editor for reordering |
 | `slides[].page` | the `data-page` number the section carries (written back on render) |
-| `slides[].family` | **required**, one of 20 slugs — see `references/layouts.md`. Used for rotation & review |
+| `slides[].family` | **required**, one of 20 slugs — see `references/layouts.md`. Used for rotation & review. A slide **without** `source` must name a shipped layout slug (any `templates/single-page/<slug>`, or `unknown`) — a typo fails closed instead of rendering an un-laid-out section; a slide with `source` is patched in place, so its family is informational |
 | `slides[].prefix` / `shell` | the markup around the sections (`head`/`tail`) and the whitespace before each section — what makes `emit → render` byte-identical |
 | `slides[].source` | the emitted markup for this slide. A JSON written by hand may omit it; render then builds the section from the blocks (a contract family from its template). When present, the render patches this markup in place - only changed slot texts are spliced, so extra markup and untouched bytes survive |
 | `blocks[].id` | stable id (`b_…`, or the `data-slot` id on a slot family) |
@@ -98,8 +98,8 @@ the source of truth and HTML the derived artifact, or the other way round.
 | `blocks[].table` | `kind:table` only: `{ rows, cols, cells: string[][] }` — the emitted table carries the cell data, not just its text |
 | `blocks[].chart` | `kind:chart` only: `{ kind:"bars\|trend", label, series:[{label,value}] }` — the numeric data lives here (R10's raw-axis rule reads it) |
 | `blocks[].chartLabel` | `kind:chart` only: legacy label field for the placeholder chart (kept for the editor) |
-| `blocks[].mediaRef` | `kind:image` only: local filename (already inlined to base64 before export) |
-| `blocks[].alt` | `kind:image` only: alt text |
+| `blocks[].mediaRef` | `kind:image` only: local filename (already inlined to base64 before export). Emitted **decoded** (entities resolved once, like table cells), so `<img alt="R&amp;D's share">` emits the full `R&D's share` and an edit escapes it once — `&amp;` cannot compound and a `'` inside a double-quoted attribute cannot truncate the value |
+| `blocks[].alt` | `kind:image` only: alt text, same decoded-once rule |
 | `blocks[].spc` / `latin` / `ea` | advanced text knobs: letter-spacing, latin/CJK font picks — usually not set by hand |
 | `blocks[].textFill` | text-level gradient (present in `DeckBlock` but **disabled** under H1 — authoring never emits it) |
 
@@ -166,7 +166,7 @@ Under the loosened policy these are **strong defaults for generators**; a human 
    | roadmap | `4` lanes × `2–3` items each |
 
 5. **Numbers carry provenance.** Any page whose family is `hero-number` / `dual-compare` / `compare-weighted` / `table-sparse` must have a **source line** on the same page (`dim` / `mono` note with origin + `n=` + date). The hero number's DOM text is the **final number** (export prints whatever is in the DOM — never `data-to="0"` with JS counting).
-6. **Hard rules still apply.** H1–H7 are enforced upstream of any generator (tokens, no gradient-text, export-safe type, the `.deck` canvas, the font whitelist, native chart data). A block model with `#RRGGBB` inside a slide is a lint failure even if the family rotation is perfect.
+6. **Hard rules still apply.** H1–H8 are enforced upstream of any generator (tokens, no gradient-text, export-safe type, the `.deck` canvas, the font whitelist, native chart data, slot-contract capacity). A block model with `#RRGGBB` inside a slide is a lint failure even if the family rotation is perfect.
 
 ### How rotation is checked
 
@@ -237,7 +237,8 @@ numbers.
     page still leaves the others untouched). The stamp exists because the editor's
     filmstrip and `review.py` page slicing address `section[data-page]`, so a render
     without it would produce a deck whose pages cannot be selected.
-  - the emit **with `--measured`** stamps the real measurements onto the elements as
+  - the emit **with `--measured`** records the real measurements in the JSON blocks
+    (`geom_source:"measured"`); the renderer is what stamps them onto the elements as
     `data-x/y/w/h` (otherwise a re-emit could not read the geometry back).
 - `html → json → html' → json'` has **identical block geometry** (exact float
   equality, no tolerance): an emitted block keeps its marks and a stamped/re-rendered
@@ -253,9 +254,27 @@ numbers.
   spliced, so untouched copy and non-slot markup stay byte-for-byte - and every other
   section is left untouched. That is the single-slide-refine path (Plus AI insert /
   Gemini per-page refine). `slotfit`'s template copy is the fallback for a JSON with
-  no `source` at all.
+  no `source` at all. A page that carries `data-slot` elements is addressable only by
+  its slot ids: a block whose `id` names no slot of that page is refused with the
+  mismatch listed (`render` exits non-zero). Falling through to the positional generic
+  patch would rewrite a nested-slot page's wrapper elements and silently delete every
+  slot (asym-2-1, cover-split); a page with no slots at all takes the generic patch.
+  Only **text** slots are fillable yet (`references/slots.md` reserves
+  shape/image/table/chart): an edited non-text slot block (image `mediaRef`, table
+  cells, chart series, shape fill) is refused with the block id and both kinds named,
+  never accepted by the text-only splice and silently dropped. A geometry edit
+  (`x/y/w/h`) on a slot block is applied - the renderer stamps it as `data-x/y/w/h`.
 - A JSON without `source` (written by hand) still renders: the section is built from
-  the blocks, geometry included; a contract family is rebuilt from its template.
+  the blocks, geometry included; a contract family is rebuilt from its template. The
+  family must be a shipped layout slug (or the `unknown` sentinel) — `render` exits
+  non-zero otherwise, so a typo cannot quietly produce a bare page.
+- `alt` / `mediaRef` and table cells are **data**: attributes are parsed as attributes,
+  not matched as text - quote-aware (an apostrophe in a double-quoted value is kept,
+  a `src=` inside another attribute's value is copy) and HTML5-unquoted values
+  (`src=real.png`) are read the way the browser reads them - then entities are decoded
+  once and escaped once on the way back. An edited image attribute is rewritten **in
+  place**, never duplicated (a duplicate is ignored by the browser's first-wins rule,
+  which would make the edit silently void); an untouched one keeps its exact bytes.
 
 - `renderDeck.ts` turns `DeckBlock`s into HTML in the preview (single-page HTML after assembly is one rendering of the same model).
 - `pptxOoxml.ts` / `pdf/generate.ts` read the same blocks — no separate export transform.
@@ -277,6 +296,6 @@ Then run:
 bash "$SKILL/deck.sh" lint deck.html     # or check deck.html for the delivery gate
 ```
 
-and fix any H-rule hit. A correctly shaped deck **passes H1–H7 cleanly** and uses only tokens — no raw hex in slide markup. The `templates/single-page/<slug>.html` files are canonical examples of this form.
+and fix any H-rule hit. A correctly shaped deck **passes H1–H8 cleanly** and uses only tokens — no raw hex in slide markup. The `templates/single-page/<slug>.html` files are canonical examples of this form.
 
 Either output is accepted for review — JSON is easier to validate structurally, HTML is easier to preview by opening the file in a browser.

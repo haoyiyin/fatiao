@@ -13,8 +13,10 @@ Covers:
 
 from __future__ import annotations
 
+import atexit
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -47,7 +49,11 @@ def screenshot(body: str) -> str:
             '<div class="deck">' + body + "</div></body></html>")
 
 
-tmp = Path(tempfile.mkdtemp(prefix="fatiao-lint-r10-"))
+# Deliberately NOT the `fatiao-` prefix: `scripts/run-selfchecks.mjs` deletes every `fatiao-*`
+# dir in TMPDIR that appeared during its own run, so a sibling selfcheck run wipes this fixture
+# dir mid-test (observed flakiness) even though nothing here is stale. Clean up ourselves instead.
+tmp = Path(tempfile.mkdtemp(prefix="lint-r10-"))
+atexit.register(shutil.rmtree, tmp, True)
 
 # ── 1. the evasion fixture from issue #7 F08 / R10 ───────────────────────
 evasion = tmp / "evasion.html"
@@ -416,50 +422,576 @@ for name, bars in h7_fixtures.items():
     rr = run(f)
     check(f"H7 catches {name}", rr.returncode == 1 and "[H7]" in rr.stdout, rr.stdout)
 
+# ── 8. R10 verifier counter-examples (specificity, functionals, units, H6/H7 FPs) ──
+
+def deck_html(body: str, css: str = "", head: str = "") -> str:
+    return (f'<!doctype html><html><head>{head}<style>{css}</style></head><body>'
+            f'<div class="deck">{body}</div></body></html>')
+
+
+def deck(body: str, css: str = "", head: str = "") -> Path:
+    f = tmp / f"v-{abs(hash((body, css, head))) % 100000}.html"
+    f.write_text(deck_html(body, css, head), encoding="utf-8")
+    return f
+
+
+S8 = '<section class="slide" data-page="1">'
+
+# 8a. specificity: an id / compound rule beats a later class rule, not the other way round.
+specificity_cases = {
+    "id beats a later class":
+        '#big{font-size:96px;line-height:1.0;min-width:300px}.big{font-size:24px;line-height:1.4;min-width:0}',
+    "compound beats a later class":
+        '.a.b{font-size:96px;line-height:1.0;min-width:300px}.c{font-size:24px;line-height:1.4;min-width:0}',
+    "the violation declared later":
+        '.big{font-size:24px;line-height:1.4;min-width:0}#big{font-size:96px;line-height:1.0;min-width:300px}',
+}
+for name, css in specificity_cases.items():
+    r = run(deck(S8 + '<h1 id="big" class="a b c big">x</h1></section>', css))
+    check(f"H3a/H3c catch {name}", r.returncode == 1
+          and "[H3a]" in r.stdout and "[H3c]" in r.stdout, r.stdout)
+id_ls = run(deck(S8 + '<h1 id="big" class="big">x</h1></section>',
+                 '#big{letter-spacing:-0.2em;font-size:96px}.big{letter-spacing:0;font-size:24px}'))
+check("H3b honours id specificity over a later class rule",
+      id_ls.returncode == 1 and "[H3b]" in id_ls.stdout, id_ls.stdout)
+
+# 8b. functional pseudo-classes that are statically equivalent to the plain class.
+for name, css in (
+    (":is(.big)", ":is(.big){font-size:96px;line-height:1.0;min-width:300px}"),
+    (":where(.big)", ":where(.big){font-size:96px;line-height:1.0;min-width:300px}"),
+    (":not(.nope).big", ":not(.nope).big{font-size:96px;line-height:1.0;min-width:300px}"),
+    (".big::before", ".big::before{font-size:96px;line-height:1.0;min-width:300px}"),
+):
+    r = run(deck(S8 + '<h1 class="big">x</h1></section>', css))
+    check(f"H3/H4 catch the functional pseudo-class {name}",
+          r.returncode == 1 and "[H3a]" in r.stdout and "[H3c]" in r.stdout, r.stdout)
+
+# 8c. font sizes written in rem / pt (and the font shorthand with rem).
+for name, body_markup, css in (
+    ("4rem inline", '<h1 style="font-size:4rem;line-height:1.0">x</h1>', ""),
+    ("4rem class", '<h1 class="big">x</h1>', ".big{font-size:4rem;line-height:1.0}"),
+    ("48pt class", '<h1 class="big">x</h1>', ".big{font-size:48pt;line-height:1.0}"),
+    ("font shorthand 3rem", '<h1 style="font:700 3rem/1.0 Inter">x</h1>', ""),
+):
+    r = run(deck(S8 + body_markup + "</section>", css))
+    check(f"H3a converts {name}", r.returncode == 1 and "[H3a]" in r.stdout, r.stdout)
+rem_ls = run(deck(S8 + '<h1 class="big">x</h1></section>',
+                  ".big{font-size:3rem;letter-spacing:-0.2em}"))
+check("H3b reads a tight letter-spacing beside a rem size",
+      rem_ls.returncode == 1 and "[H3b]" in rem_ls.stdout, rem_ls.stdout)
+
+# 8d. element-only rules match the element they apply to (no class/id needed to hide).
+element_only = run(deck(S8 + "<h1>x</h1></section>",
+                        "h1{font-size:96px;line-height:1.0;min-width:300px;color:#7aa2f7}"))
+check("an element-only rule is attributed to the element it matches",
+      element_only.returncode == 1
+      and all(f"[{rule}]" in element_only.stdout for rule in ("H3a", "H3c", "H4")),
+      element_only.stdout)
+
+# 8e. H7 reads heights declared through selector shapes the class reader used to skip.
+h7_shapes = {
+    "nth-child bars": (
+        '.bar:nth-child(1){height:40px}.bar:nth-child(2){height:90px}.bar:nth-child(3){height:140px}',
+        '<div class="bars"><div class="bar"></div><div class="bar"></div><div class="bar"></div></div>'),
+    "child-combinator bars": (
+        '.bars > .bar:nth-child(1){height:40px}.bars > .bar:nth-child(2){height:90px}'
+        '.bars > .bar:nth-child(3){height:140px}',
+        '<div class="bars"><div class="bar"></div><div class="bar"></div><div class="bar"></div></div>'),
+    "nth-of-type bars": (
+        '.bars div:nth-of-type(1){height:40px}.bars div:nth-of-type(2){height:90px}'
+        '.bars div:nth-of-type(3){height:140px}',
+        '<div class="bars"><div class="bar"></div><div class="bar"></div><div class="bar"></div></div>'),
+    "wrapped bars": (
+        "",
+        '<div class="bars"><div class="w"><div class="bar" style="height:40px"></div></div>'
+        '<div class="w"><div class="bar" style="height:90px"></div></div>'
+        '<div class="w"><div class="bar" style="height:140px"></div></div></div>'),
+    "wrapper-carried bars": (
+        "",
+        '<div class="bars"><div class="w" style="height:40px"><div class="bar"></div></div>'
+        '<div class="w" style="height:90px"><div class="bar"></div></div>'
+        '<div class="w" style="height:140px"><div class="bar"></div></div></div>'),
+}
+for name, (css, markup) in h7_shapes.items():
+    r = run(deck(S8 + markup + "</section>", css))
+    check(f"H7 catches {name}", r.returncode == 1 and "[H7]" in r.stdout, r.stdout)
+
+# 8f. H6 false positives: non-stylesheet <link>s and HTML-entity escaped style attributes.
+favicon = run(deck(S8 + "x</section>", "",
+                   head='<link rel="icon" href="https://example.com/favicon.ico?family=Roboto">'))
+check("a rel=icon link is not a stylesheet import", favicon.returncode == 0, favicon.stdout)
+preload = run(deck(S8 + "x</section>", "",
+                   head='<link rel="preload" as="image" href="https://example.com/i.png?family=Roboto">'))
+check("a rel=preload link is not a stylesheet import", preload.returncode == 0, preload.stdout)
+entity_ok = run(deck(S8 + '<h1 style="font-family:&quot;Inter&quot;">x</h1></section>'))
+check("an HTML-entity escaped shipped family passes H6", entity_ok.returncode == 0, entity_ok.stdout)
+entity_bad = run(deck(S8 + '<h1 style="font-family:&quot;Lobster&quot;">x</h1></section>'))
+check("an HTML-entity escaped unshipped family fails H6 with the real name",
+      entity_bad.returncode == 1 and '\"Lobster\"' in entity_bad.stdout, entity_bad.stdout)
+
+# 8g. H7 false positive: a 3-card row with a taller featured card is not a chart.
+cards = run(deck(
+    S8 + '<div style="display:flex"><div class="card feat" style="min-height:280px">a</div>'
+         '<div class="card" style="min-height:200px">b</div>'
+         '<div class="card" style="min-height:200px">c</div></div></section>'))
+check("a 3-card row with a taller featured card is not an H7 chart", cards.returncode == 0,
+      cards.stdout)
+
+# 8h. declared ceilings stay ceilings: H3/H4 do not attribute descendant/child chains
+# (the shipped templates style covers/captions through them), H7 does resolve its chains (8e).
+chain = run(deck(S8 + '<div class="hero"><h1>x</h1></div></section>',
+                 ".hero h1{font-size:84px;line-height:1.0}"))
+check("H3 leaves descendant/child chains to the author (documented ceiling)",
+      chain.returncode == 0, chain.stdout)
+em_size = run(deck(S8 + '<h1 style="font-size:3em;line-height:1.0">x</h1></section>'))
+check("H3 leaves em/%/vw font sizes to the author (documented ceiling)",
+      em_size.returncode == 0, em_size.stdout)
+
+# ── 9. R10 second re-audit counter-examples (repair round 2) ─────────────
+
+def write_html(markup: str) -> Path:
+    f = tmp / f"raw-{abs(hash(markup)) % 100000}.html"
+    f.write_text(markup, encoding="utf-8")
+    return f
+
+# 9a. H7: a non-bar sibling must not suppress the rule.
+for name, extra in (
+    ("an axis label", '<span class="axis">Q1</span>'),
+    ("a caption paragraph", "<p>Revenue</p>"),
+    ("a heading and a legend", '<h3>Rev</h3><div class="legend">x</div>'),
+):
+    r = run(deck(S8 + '<div class="chart"><div style="height:40px"></div>'
+                       '<div style="height:90px"></div><div style="height:140px"></div>'
+                 + extra + "</div></section>"))
+    check(f"H7 fires although the figure has {name}",
+          r.returncode == 1 and "[H7]" in r.stdout, r.stdout)
+
+# 9b. H7: per-bar decoration is not a shape difference (each bar used to become its own group).
+for spec in ("opacity:1|opacity:.8|opacity:.6",
+             "border-radius:2px|border-radius:6px|border-radius:10px",
+             "animation-delay:0s|animation-delay:.1s|animation-delay:.2s",
+             "transition:all .1s|transition:all .2s|transition:all .3s",
+             "border-top:1px solid red|border-top:2px solid red|border-top:3px solid red",
+             "transform:scaleY(1)|transform:scaleY(.5)|transform:scaleY(.8)",
+             "--i:1|--i:2|--i:3"):
+    values = spec.split("|")
+    bars = "".join(f'<div style="height:{h}px;{v}"></div>'
+                    for h, v in zip((40, 90, 140), values))
+    r = run(deck(S8 + f'<div class="chart">{bars}</div></section>'))
+    check(f"H7 is not split by per-bar {spec.split(':', 1)[0]}",
+          r.returncode == 1 and "[H7]" in r.stdout, r.stdout)
+
+# 9c. H7 chains may name the enclosing canvas / body: the ancestors live outside the <section>.
+def chain_deck(css: str) -> Path:
+    f = tmp / f"chain-{abs(hash(css)) % 100000}.html"
+    f.write_text(
+        "<!doctype html><html><head><style>" + css + "</style></head><body>"
+        '<div class="deck"><section class="slide" data-page="1">'
+        '<div class="chart"><div class="b1"></div><div class="b2"></div>'
+        '<div class="b3"></div></div></section></div></body></html>',
+        encoding="utf-8")
+    return f
+
+for name, css in (
+    (".deck .b1/.b2/.b3",
+     ".deck .b1{height:40px}.deck .b2{height:90px}.deck .b3{height:140px}"),
+    ("body .chart > .b1/.b2/.b3",
+     "body .chart > .b1{height:40px}body .chart > .b2{height:90px}body .chart > .b3{height:140px}"),
+):
+    r = run(chain_deck(css))
+    check(f"H7 resolves a chain through the enclosing canvas ({name})",
+          r.returncode == 1 and "[H7]" in r.stdout, r.stdout)
+
+nth_chain = "body .chart > .bar:nth-child(1){height:40px}body .chart > .bar:nth-child(2){height:90px}" \
+            "body .chart > .bar:nth-child(3){height:140px}"
+nth_file = tmp / f"chain-nth-{abs(hash(nth_chain)) % 100000}.html"
+nth_file.write_text(
+    "<!doctype html><html><head><style>" + nth_chain + "</style></head><body>"
+    '<div class="deck"><section class="slide" data-page="1">'
+    '<div class="chart"><div class="bar"></div><div class="bar"></div>'
+    '<div class="bar"></div></div></section></div></body></html>',
+    encoding="utf-8")
+r = run(nth_file)
+check("H7 resolves a chain through the enclosing canvas (body .chart > .bar:nth-child(n))",
+      r.returncode == 1 and "[H7]" in r.stdout, r.stdout)
+
+# 9c-bis. A meter list interleaves each bar with its legend row: no adjacent run, no H7.
+meter = deck(S8 + '<div class="col">'
+                  '<div class="leg">A</div><div style="height:14px">'
+                  '<div style="width:55%;height:100%"></div></div>'
+                  '<div class="leg">B</div><div style="height:14px">'
+                  '<div style="width:18%;height:100%"></div></div>'
+                  '<div class="leg">C</div><div style="height:14px">'
+                  '<div style="width:8%;height:100%"></div></div></div></section>')
+check("a meter list whose bars are interleaved with label rows is not an H7 chart",
+      run(meter).returncode == 0, run(meter).stdout)
+
+# 9d. The slide section itself is read in every HTML spelling; the canvas check follows.
+for name, attrs in (
+    ("double quoted", 'class="slide"'),
+    ("single quoted", "class='slide'"),
+    ("spaced equals", 'class = "slide"'),
+    ("unquoted", "class=slide"),
+):
+    r = run(write_html('<!doctype html><html><head></head><body><div class="deck"><section '
+                       + attrs + '>'
+                       '<div style="font-size:96px;line-height:1.0">x</div></section></div>'
+                       '</body></html>'))
+    check(f"H3a fires with a {name} slide section",
+          r.returncode == 1 and "[H3a]" in r.stdout, r.stdout)
+quoted_ok = run(write_html("<!doctype html><html><head></head><body><div class='deck'>"
+                          "<section class='slide'><p>x</p></section></div></body></html>"))
+check("H5 does not fire when canvas and section use single quotes",
+      quoted_ok.returncode == 0, quoted_ok.stdout)
+quoted_h5 = run(write_html("<!doctype html><html><head></head><body>"
+                          "<section class='slide'><p>x</p></section></body></html>"))
+check("H5 still fires for a quoted slide with no canvas",
+      quoted_h5.returncode == 1 and "[H5]" in quoted_h5.stdout, quoted_h5.stdout)
+
+# 9e. A var() fallback literal counts even when the document declares no custom properties.
+var_fallback = run(deck(S8 + '<h1 style="font-size:var(--x, 96px);line-height:1.0">x</h1></section>'))
+check("H3a resolves the var() fallback literal with no custom properties declared",
+      var_fallback.returncode == 1 and "[H3a]" in var_fallback.stdout, var_fallback.stdout)
+var_none = run(deck(S8 + '<h1 style="font-size:var(--x);line-height:1.0">x</h1></section>'))
+check("an unresolvable var() without a fallback is still not guessed",
+      var_none.returncode == 0, var_none.stdout)
+mw_var = run(deck(S8 + '<h1 style="min-width:var(--w, 300px)">x</h1></section>'))
+check("H3c resolves the var() fallback literal in min-width with no custom properties",
+      mw_var.returncode == 1 and "[H3c]" in mw_var.stdout, mw_var.stdout)
+mw_var_zero = run(deck(S8 + '<h1 style="min-width:var(--w, 0)">x</h1></section>'))
+check("a zero var() fallback is the allowed min-width",
+      mw_var_zero.returncode == 0, mw_var_zero.stdout)
+mw_var_class = run(deck(S8 + '<h1 class="mw">x</h1></section>',
+                        ".mw{min-width:var(--w, 300px)}"))
+check("H3c resolves the var() fallback in a class rule without custom properties",
+      mw_var_class.returncode == 1 and "[H3c]" in mw_var_class.stdout, mw_var_class.stdout)
+
+# 9f. H6: only a stylesheet import may carry `family=`; the presentation attribute needs no quotes.
+url_decl = run(deck(S8 + '<div style="background:url(\'https://cdn.example/f.png?family=Roboto\')">'
+                        "x</div></section>"))
+check("a family= inside a background url() is not a font import",
+      url_decl.returncode == 0, url_decl.stdout)
+url_css = run(deck(S8 + "x</section>", '.x{background:url("https://cdn.example/f.png?family=Roboto")}'))
+check("a family= inside a stylesheet url() is not a font import",
+      url_css.returncode == 0, url_css.stdout)
+for name, css in (("a content string", '.x{content:"…family=Roboto"}'),
+                  ("an image-set()", '.x{background-image:image-set("https://c/f.png?family=Roboto")}')):
+    r = run(deck(S8 + "x</section>", css))
+    check(f"a family= inside {name} is not a font import", r.returncode == 0, r.stdout)
+import_ok = run(deck(S8 + "x</section>",
+                     "@import url('https://fonts.example/css2?family=Lobster');"))
+check("an @import url() family= is still a font import",
+      import_ok.returncode == 1 and "[H6]" in import_ok.stdout, import_ok.stdout)
+unquoted_font = run(deck(S8 + '<svg><text font-family=Lobster>x</text></svg></section>'))
+check("an unquoted font-family presentation attribute is read",
+      unquoted_font.returncode == 1 and "[H6]" in unquoted_font.stdout, unquoted_font.stdout)
+
+# 9g. H3c: every literal-zero spelling is the allowed value.
+for value in ("0", "0px", "0.0px", "0.00px", "+0px", "-0px", "0%", "0rem"):
+    r = run(deck(S8 + f'<h1 style="min-width:{value}">x</h1></section>'))
+    check(f"min-width:{value} is the allowed zero", r.returncode == 0, r.stdout)
+nonzero_mw = run(deck(S8 + '<h1 style="min-width:0.5px">x</h1></section>'))
+check("min-width:0.5px is still reported",
+      nonzero_mw.returncode == 1 and "[H3c]" in nonzero_mw.stdout, nonzero_mw.stdout)
+
+# ── 10. R10 verifier counter-examples: no tag/attribute spelling may hide a rule ─────────
+
+# 10a. H2 is a blocker: the remote `src` is read in every HTML spelling of the attribute.
+for name, img in (
+    ("double quoted", '<img src="https://evil.example/x.png" alt="x">'),
+    ("single quoted", "<img src='https://evil.example/x.png' alt='x'>"),
+    ("unquoted", "<img src=https://evil.example/x.png alt=x>"),
+):
+    r = run(deck(S8 + img + "</section>"))
+    check(f"H2 fires for a {name} http(s) img src",
+          r.returncode == 1 and "[H2]" in r.stdout, r.stdout)
+for name, img in (
+    ("a data URL", "<img src='data:image/png;base64,AAAA'>"),
+    ("a lazy attribute", '<img data-src="https://evil.example/x.png" src="real.png">'),
+    ("an attribute value quoting src=",
+     '<img alt="see src=\'https://evil.example/x.png\'" src="real.png">'),
+):
+    r = run(deck(S8 + img + "</section>"))
+    check(f"H2 does not fire for {name}", r.returncode == 0, r.stdout)
+
+# 10b. A quoted attribute value may contain `>`; the tag scan must not truncate there (a
+# truncated section made extract_slides() return [] and skip every slide-scoped rule).
+h3a_gt = run(deck('<section data-note="a>b" class="slide">'
+                  '<h1 style="font-size:96px;line-height:1.0">x</h1></section>'))
+check("H3a fires when a quoted attribute before class= contains '>'",
+      h3a_gt.returncode == 1 and "[H3a]" in h3a_gt.stdout, h3a_gt.stdout)
+h3d_gt = run(deck('<section data-note="a>b" class="slide" style="position:relative">'
+                  "<p>x</p></section>"))
+check("H3d fires when a quoted attribute before style= contains '>'",
+      h3d_gt.returncode == 1 and "[H3d]" in h3d_gt.stdout, h3d_gt.stdout)
+h4_gt = run(deck('<section data-note="a>b" class="slide">'
+                 '<div style="color:#7aa2f7">x</div></section>'))
+check("H4 fires when the slide's own tag carries a quoted '>'",
+      h4_gt.returncode == 1 and "[H4]" in h4_gt.stdout, h4_gt.stdout)
+h7_gt = run(deck('<section data-note="a>b" class="slide"><div class="chart">'
+                 '<div style="height:40px"></div><div style="height:90px"></div>'
+                 '<div style="height:140px"></div></div></section>'))
+check("H7 fires when a quoted attribute before class= contains '>'",
+      h7_gt.returncode == 1 and "[H7]" in h7_gt.stdout, h7_gt.stdout)
+h5_gt = run(write_html('<!doctype html><html><head></head><body>'
+                       '<div data-note="a>b" class="deck">'
+                       '<section class="slide"><p>x</p></section>'
+                       "</div></body></html>"))
+check("H5 does not fire when the canvas class follows a quoted '>'",
+      h5_gt.returncode == 0, h5_gt.stdout)
+
+# 10c. `style=…` in the unquoted HTML spelling is read like the quoted one.
+for rule, body in (
+    ("H3a", "<h1 style=font-size:96px;line-height:1.0>x</h1>"),
+    ("H3c", "<h1 style=min-width:300px>x</h1>"),
+    ("H6", "<h1 style=font-family:Lobster>x</h1>"),
+):
+    r = run(deck(S8 + body + "</section>"))
+    check(f"[{rule}] fires for an unquoted style attribute",
+          r.returncode == 1 and f"[{rule}]" in r.stdout, r.stdout)
+h3d_unquoted = run(deck("<section class=slide style=position:relative><p>x</p></section>"))
+check("H3d fires for an unquoted style on the section itself",
+      h3d_unquoted.returncode == 1 and "[H3d]" in h3d_unquoted.stdout, h3d_unquoted.stdout)
+h7_unquoted = run(deck(S8.replace('class="slide"', "class=slide")
+                       + '<div class="chart"><div style=height:40px></div>'
+                         "<div style=height:90px></div><div style=height:140px></div>"
+                         "</div></section>"))
+check("H7 reads unquoted bar heights",
+      h7_unquoted.returncode == 1 and "[H7]" in h7_unquoted.stdout, h7_unquoted.stdout)
+unquoted_ok = run(deck(S8 + "<h1 style=font-family:Inter>x</h1></section>"))
+check("a shipped family in an unquoted style passes",
+      unquoted_ok.returncode == 0, unquoted_ok.stdout)
+data_style = run(deck(S8 + '<h1 data-style="font-size:96px;line-height:1.0">x</h1></section>'))
+check("`data-style=` is not read as a style attribute",
+      data_style.returncode == 0, data_style.stdout)
+link_unquoted = run(deck(S8 + "x</section>",
+                         head="<link rel=stylesheet href=https://f.example/css2?family=Lobster>"))
+check("an unquoted stylesheet link is read as a font import",
+      link_unquoted.returncode == 1 and "[H6]" in link_unquoted.stdout, link_unquoted.stdout)
+link_icon = run(deck(S8 + "x</section>",
+                     head='<link rel=icon href="https://f.example/i.ico?family=Roboto">'))
+check("an icon link is still not a font import", link_icon.returncode == 0, link_icon.stdout)
+
+# ── 11. R10 third re-audit counter-examples (repair round 2) ─────────────
+
+# 11a. A card carrying text OR child elements is not a bar; a 3-card row whose cards hold only
+#      markup (no text) used to be an H7 false positive.
+for name, card in (
+    ("an svg plus a label span",
+     '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg><span class="ui"></span>'),
+    ("an img plus an overlay div", '<img src="icon.png" alt=""><div class="ov"></div>'),
+):
+    r = run(deck(S8 + '<div style="display:flex">'
+                 + "".join(f'<div class="card" style="min-height:{h}px">{card}</div>'
+                           for h in (280, 200, 200))
+                 + "</div></section>"))
+    check(f"a 3-card row whose cards carry {name} is not an H7 chart",
+          r.returncode == 0, r.stdout)
+
+# 11b. The <table> exemption needs a table that ships values: a commented-out or empty one is not
+#      the exemption (the old test was a raw substring match run before comment stripping).
+bars_markup = ('<div class="chart"><div style="height:40px"></div>'
+               '<div style="height:90px"></div><div style="height:140px"></div></div>')
+for name, table in (("commented out", "<!-- <table></table> -->"),
+                    ("empty", "<table></table>"),
+                    ("value-less cells", "<table><tr><td></td></tr></table>"),
+                    ("a string inside a <script>",
+                     '<script>var t = "<table><tr><td>1</td></tr></table>";</script>')):
+    r = run(deck(S8 + bars_markup + table + "</section>"))
+    check(f"H7 still fires when the only table is {name}",
+          r.returncode == 1 and "[H7]" in r.stdout, r.stdout)
+table_ok = run(deck(S8 + '<table><tr><td>Q1</td><td>42</td></tr></table>' + bars_markup + "</section>"))
+check("a table with cell text still exempts the illustration bars", table_ok.returncode == 0,
+      table_ok.stdout)
+
+# 11c. Only the offset properties separate bars: every other per-bar declaration is decoration.
+for prop, values in (("padding-top", "1px|2px|3px"), ("order", "1|2|3"),
+                     ("display", "block|inline-block|flex"),
+                     ("overflow", "hidden|visible|auto"), ("flex-grow", "0|1|2"),
+                     ("align-self", "flex-start|center|flex-end"), ("aspect-ratio", "1|2|3")):
+    bars = "".join(f'<div style="height:{h}px;{prop}:{v}"></div>'
+                    for h, v in zip((40, 90, 140), values.split("|")))
+    r = run(deck(S8 + f'<div class="chart">{bars}</div></section>'))
+    check(f"H7 is not split by per-bar {prop}",
+          r.returncode == 1 and "[H7]" in r.stdout, r.stdout)
+
+# 11d. HTML-entity encoded class values are read (Chromium's className decodes them).
+entity_slide = run(write_html(
+    '<!doctype html><html><head><style>.big{font-size:96px;line-height:1.0}</style></head>'
+    '<body><div class="deck"><section class="&#115;lide">'
+    '<h1 class="&#98;ig">x</h1></section></div></body></html>'))
+check("an entity-encoded slide class is found and H3a fires",
+      entity_slide.returncode == 1 and "[H3a]" in entity_slide.stdout, entity_slide.stdout)
+entity_canvas = run(write_html("<!doctype html><html><body><div class=\"dec&#107;\">"
+                              '<section class="slide"><p>x</p></section></div></body></html>'))
+check("an entity-encoded .deck canvas is not a false H5",
+      entity_canvas.returncode == 0, entity_canvas.stdout)
+entity_h5 = run(write_html("<!doctype html><html><body><section class=\"&#115;lide\">"
+                           "<p>x</p></section></body></html>"))
+check("an entity-encoded slide with no canvas still fails H5",
+      entity_h5.returncode == 1 and "[H5]" in entity_h5.stdout, entity_h5.stdout)
+
+# 11d-bis. A numeric character reference is slide text, not a hex colour literal (an em dash used
+#          to be reported as raw hex `#8212`).
+entity_text = run(deck(S8 + "<p>&#8212; dash and &#10003; check</p></section>"))
+check("numeric character references are not hex literals (no H4)",
+      entity_text.returncode == 0, entity_text.stdout)
+hex_still = run(deck(S8 + '<p style="color:#7aa2f7">x</p></section>'))
+check("a real hex literal still fails H4",
+      hex_still.returncode == 1 and "[H4]" in hex_still.stdout, hex_still.stdout)
+
+# 11e. The `font:` shorthand's size may be a var(): resolve it like the longhands.
+shorthand_var = run(deck(S8 + '<h1 style="font:700 var(--fz, 48px)/1.0 Lobster">x</h1></section>'))
+check("the font shorthand resolves a var() fallback size (H3a + H6)",
+      shorthand_var.returncode == 1 and "[H3a]" in shorthand_var.stdout
+      and "[H6]" in shorthand_var.stdout, shorthand_var.stdout)
+shorthand_declared = run(deck(S8 + '<h1 style="font:700 var(--fz)/1.0 Inter">x</h1></section>',
+                              ":root{--fz:64px}"))
+check("the font shorthand reads the declared custom property",
+      shorthand_declared.returncode == 1 and "[H3a]" in shorthand_declared.stdout,
+      shorthand_declared.stdout)
+shorthand_fit = run(deck(S8 + '<h1 style="font:700 var(--fz, 48px)/1.3 Inter">x</h1></section>'))
+check("a var() shorthand that fits the rules passes", shorthand_fit.returncode == 0,
+      shorthand_fit.stdout)
+shorthand_unresolved = run(deck(S8 + '<h1 style="font:700 var(--fz)/1.0 Inter">x</h1></section>'))
+check("an undeclared var() size is not guessed (documented ceiling)",
+      shorthand_unresolved.returncode == 0, shorthand_unresolved.stdout)
+
+# 11f. The card test still folds content-free single-child wrappers: a wrapped empty bar is a bar.
+wrapped = "".join(f'<div style="height:{h}px"><span class="fill"></span></div>'
+                  for h in (40, 90, 140))
+wrapped_run = run(deck(S8 + f'<div class="chart">{wrapped}</div></section>'))
+check("a bar wrapped around one empty child is still read as a bar",
+      wrapped_run.returncode == 1 and "[H7]" in wrapped_run.stdout, wrapped_run.stdout)
+
 # ── module-level contract: tables, severities and the docs mirror ────────
 spec = importlib.util.spec_from_file_location("lint_deck_r10", LINT)
 lint = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
 spec.loader.exec_module(lint)  # type: ignore[union-attr]
 
+def _node(markup: str) -> dict:
+    return lint._element_nodes(markup)["children"][0]
+
+
 check("a compound selector parses to tag+classes",
-      lint._simple_class_selector(".big.a") == (None, frozenset({"big", "a"})),
-      str(lint._simple_class_selector(".big.a")))
-check("descendant / element-only selectors stay out of scope (documented ceiling)",
-      lint._simple_class_selector(".hero .caption") is None
-      and lint._simple_class_selector("h1") is None
-      and lint._simple_class_selector("h1.big") == ("h1", frozenset({"big"})),
+      [(comb, compound) for comb, compound in lint._parse_selector(".big.a")]
+      == [(None, {"tag": None, "classes": frozenset({"big", "a"}), "ids": frozenset(),
+                  "attrs": (), "pseudos": ()})],
+      str(lint._parse_selector(".big.a")))
+check("element-only selectors parse: a plain h1{} matches every <h1>",
+      lint._parse_selector("h1")[0][1]["tag"] == "h1"
+      and lint._parse_selector("h1.big")[0][1]["classes"] == frozenset({"big"}),
       "")
-check("the re-audit parser reads id / attribute / pseudo selectors",
-      lint._simple_selector("#big") == {"tag": None, "classes": frozenset(),
-                                        "ids": frozenset({"big"}), "attrs": ()}
-      and lint._simple_selector(".big:hover") == {"tag": None, "classes": frozenset({"big"}),
-                                                  "ids": frozenset(), "attrs": ()}
-      and lint._simple_selector('[data-big="yes"]') == {"tag": None, "classes": frozenset(),
-                                                        "ids": frozenset(),
-                                                        "attrs": (("data-big", "=", "yes"),)},
+check("descendant/child chains parse, and H3/H4 leave them unattributed (documented ceiling)",
+      [comb for comb, _ in lint._parse_selector(".hero .caption")] == [None, " "]
+      and lint._matching_rules(
+          [{"parsed": lint._parse_selector(".hero .caption"), "spec": (0, 1, 1),
+            "decls": {"font-size": "96px"}, "order": 1, "selector": ".hero .caption"}],
+          _node('<div class="hero"><h1 class="caption">x</h1></div>')["children"][0]) == []
+      and len(lint._matching_rules(
+          [{"parsed": lint._parse_selector(".hero .caption"), "spec": (0, 1, 1),
+            "decls": {"font-size": "96px"}, "order": 1, "selector": ".hero .caption"}],
+          _node('<div class="hero"><h1 class="caption">x</h1></div>')["children"][0], chains=True)) == 1,
       "")
-check("functional pseudo-classes stay a declared ceiling",
-      lint._simple_selector(":not(.x)") is None and lint._simple_selector(":root") is None,
+check("the parser reads id / attribute / plain-pseudo selectors",
+      lint._parse_selector("#big")[0][1]["ids"] == frozenset({"big"})
+      and lint._parse_selector(".big:hover")[0][1]["classes"] == frozenset({"big"})
+      and lint._parse_selector(".big:hover")[0][1]["pseudos"] == (("hover", None, None),)
+      and lint._parse_selector(".big::before")[0][1]["pseudos"] == (("before", None, None),)
+      and lint._parse_selector('[data-big="yes"]')[0][1]["attrs"] == (("data-big", "=", "yes"),),
+      "")
+check("functional pseudo-classes with simple arguments are evaluated, not dropped",
+      lint._parse_selector(":is(.big)")[0][1]["pseudos"][0][0] == "is"
+      and lint._parse_selector(":not(.x)")[0][1]["pseudos"][0][0] == "not"
+      and lint._specificity(lint._parse_selector(":where(.a)")[0][1]) == (0, 0, 0)
+      and lint._specificity(lint._parse_selector(":is(.a)")[0][1]) == (0, 1, 0),
+      "")
+check("specificity is the CSS one (ids > classes+attrs > tags)",
+      lint._specificity(lint._parse_selector("#big")[0][1]) == (1, 0, 0)
+      and lint._specificity(lint._parse_selector(".a.b")[0][1]) == (0, 2, 0)
+      and lint._specificity(lint._parse_selector("h1")[0][1]) == (0, 0, 1),
       "")
 check("!important beats later source order in the merge",
-      lint._merged_declarations(["big", "small"], "h1",
-                                [{"tag": None, "classes": frozenset({"big"}),
-                                  "ids": frozenset(), "attrs": (),
-                                  "decls": {"font-size": "96px!important", "line-height": "1.0"},
-                                  "order": 1, "selector": ".big"},
-                                 {"tag": None, "classes": frozenset({"small"}),
-                                  "ids": frozenset(), "attrs": (),
-                                  "decls": {"font-size": "24px"}, "order": 2, "selector": ".small"}],
-                                {})["font-size"] == ("96px", "class"),
+      lint._merged_declarations(
+          _node('<h1 class="big small">x</h1>'),
+          [{"parsed": lint._parse_selector(".big"), "spec": (0, 1, 0),
+            "decls": {"font-size": "96px!important", "line-height": "1.0"},
+            "order": 1, "selector": ".big"},
+           {"parsed": lint._parse_selector(".small"), "spec": (0, 1, 0),
+            "decls": {"font-size": "24px"}, "order": 2, "selector": ".small"}],
+          {})["font-size"] == ("96px", "class"),
+      "")
+check("specificity beats later source order in the merge",
+      lint._merged_declarations(
+          _node('<h1 id="big" class="big">x</h1>'),
+          [{"parsed": lint._parse_selector("#big"), "spec": (1, 0, 0),
+            "decls": {"font-size": "96px"}, "order": 1, "selector": "#big"},
+           {"parsed": lint._parse_selector(".big"), "spec": (0, 1, 0),
+            "decls": {"font-size": "24px"}, "order": 2, "selector": ".big"}],
+          {})["font-size"] == ("96px", "class"),
       "")
 check("var() resolves against the document's custom properties",
-      lint._merged_declarations(["big"], "h1",
-                                [{"tag": None, "classes": frozenset({"big"}),
-                                  "ids": frozenset(), "attrs": (),
-                                  "decls": {"font-size": "var(--fs)", "line-height": "var(--lh)"},
-                                  "order": 1, "selector": ".big"}],
-                                {}, None, {"--fs": "96px", "--lh": "1.0"})
+      lint._merged_declarations(
+          _node('<h1 class="big">x</h1>'),
+          [{"parsed": lint._parse_selector(".big"), "spec": (0, 1, 0),
+            "decls": {"font-size": "var(--fs)", "line-height": "var(--lh)"},
+            "order": 1, "selector": ".big"}],
+          {}, {"--fs": "96px", "--lh": "1.0"})
       == {"font-size": ("96px", "class"), "line-height": ("1.0", "class")},
+      "")
+check("font-size units are converted where the value is well defined",
+      lint._font_size_px("4rem") == 64.0 and lint._font_size_px("48pt") == 64.0
+      and lint._font_size_px("96px") == 96.0
+      and lint._font_size_px("1.5em") is None and lint._font_size_px("120%") is None,
+      "")
+check("_min_width_is_bad accepts every literal zero and rejects everything else",
+      not any(lint._min_width_is_bad(v) for v in ("0", "0px", "0.0px", "0.00px", "+0px", "-0px", "0%", "0rem"))
+      and lint._min_width_is_bad("0.5px") and lint._min_width_is_bad("var(--w)"), "")
+check("_resolve_custom_prop returns the fallback literal with no custom properties",
+      lint._resolve_custom_prop("var(--x, 96px)", {}) == "96px"
+      and lint._resolve_custom_prop("var(--x)", {}) is None, "")
+check("_shape_of keeps geometry/decor-free grouping for H7",
+      lint._shape_of({"height": ("40px", "inline")}) == ""
+      and lint._shape_of({"height": ("40px", "inline"), "opacity": ("1", "inline"),
+                          "border-radius": ("2px", "inline"), "--i": ("1", "inline"),
+                          "transform": ("scaleY(1)", "inline"),
+                          "transition": ("all .2s", "inline"),
+                          "animation-delay": ("0s", "inline"),
+                          "background": ("red", "inline"), "margin": ("1px", "inline")}) == ""
+      and lint._shape_of({"height": ("40px", "inline"), "top": ("1px", "inline")}) != "",
+      "")
+check("_shape_of only keeps the offset properties (no other per-bar property splits a group)",
+      lint._shape_of({"padding-top": ("1px", "inline"), "order": ("1", "inline"),
+                      "display": ("flex", "inline"), "overflow": ("hidden", "inline"),
+                      "flex-grow": ("2", "inline"), "align-self": ("center", "inline"),
+                      "aspect-ratio": ("2", "inline"), "top": ("1px", "inline")}) == "top:1px",
+      "")
+check("_has_content counts child elements as card content (a bar carries neither)",
+      lint._has_content(_node('<div class="card"><svg></svg><span class="ui"></span></div>'))
+      and lint._has_content(_node('<div class="card">text</div>'))
+      and not lint._has_content(_node('<div style="height:40px"></div>')), "")
+check("_ships_table_values needs a table that holds cell text",
+      lint._ships_table_values("<table><tr><td>42</td></tr></table>")
+      and not lint._ships_table_values("<table></table>")
+      and not lint._ships_table_values("<table><tr><td></td></tr></table>")
+      and not lint._ships_table_values("<!-- <table></table> -->")
+      and not lint._ships_table_values(
+          '<script>var t = "<table><tr><td>1</td></tr></table>";</script>'),
+      "")
+check("the font shorthand resolves a var() size (fallback and declared value)",
+      lint._parse_font_shorthand("700 var(--fz, 48px)/1.0 Lobster") == (48.0, "1.0", "Lobster")
+      and lint._parse_font_shorthand("700 var(--fz)/1.0 Inter", {"--fz": "64px"})[0] == 64.0
+      and lint._parse_font_shorthand("700 var(--fz)/1.0 Inter")[0] is None, "")
+check("class values decode HTML entities",
+      lint._class_names("a &#115;lide dec&#107;") == ["a", "slide", "deck"]
+      and lint.extract_slides('<section class="&#115;lide"><p>x</p></section>')
+      and lint._has_class('<div class="dec&#107;"></div>', "deck"), "")
+check("line-height compares as a ratio, whatever the unit",
+      lint._line_height_ratio("1.0", 96.0) == 1.0
+      and lint._line_height_ratio("0.82", 200.0) == 0.82
+      and lint._line_height_ratio("48px", 96.0) == 0.5
+      and lint._line_height_ratio("50%", 96.0) == 0.5
+      and lint._line_height_ratio("normal", 96.0) is None,
       "")
 
 check("H6 is a blocker, H7 is major",
@@ -476,6 +1008,36 @@ check("the theme families shipped by the skill are whitelisted",
       "latin modern roman" in lint.FONT_WHITELIST and "oswald" in lint.FONT_WHITELIST,
       str(sorted(lint.FONT_WHITELIST)))
 
+check("extract_slides reads every HTML spelling of the slide class",
+      all(len(lint.extract_slides(f"<section {attrs}><p>x</p></section>")) == 1
+          for attrs in ('class="slide"', "class='slide'", 'class = "slide"', "class=slide"))
+      and lint.extract_slides("<section class='not-slide'><p>x</p></section>") == [],
+      "")  # noqa: E501
+check("extract_slides is not truncated by '>' inside a quoted attribute",
+      len(lint.extract_slides('<section data-note="a>b" class="slide"><p>x</p></section>')) == 1
+      and len(lint.extract_slides("<section data-note='a>b' class='slide'><p>x</p></section>")) == 1,
+      "")
+check("_remote_image_tags reads src in every spelling and no other attribute",
+      len(lint._remote_image_tags("<img src='https://e/x.png'>")) == 1
+      and len(lint._remote_image_tags("<img src=https://e/x.png>")) == 1
+      and lint._remote_image_tags('<img data-src="https://e/x.png" src="real.png">') == []
+      and lint._remote_image_tags('<img src="data:image/png;base64,AA">') == [],
+      "")
+deck_chain_rule = {"parsed": lint._parse_selector(".deck .caption"), "spec": (0, 1, 1),
+                   "decls": {"height": "40px"}, "order": 1, "selector": ".deck .caption"}
+def _caption(ancestors) -> dict:
+    root = lint._element_nodes(
+        '<section class="slide"><div class="hero"><h1 class="caption">x</h1></div></section>',
+        ancestors)
+    return root["children"][0]["children"][0]["children"][0]
+
+check("a chain naming the enclosing canvas resolves once ancestors are attached",
+      len(lint._matching_rules([deck_chain_rule],
+                               _caption([("html", ""), ("body", ""), ("div", 'class="deck"')]),
+                               chains=True)) == 1
+      and len(lint._matching_rules([deck_chain_rule], _caption(None), chains=True)) == 0,
+      "")
+
 doc = CONSTRAINTS.read_text(encoding="utf-8").lower()
 missing_docs = [name for name in sorted({n for n, kind in lint.FONT_WHITELIST.items()
                                          if kind.startswith("shipped")}) if name not in doc]
@@ -483,8 +1045,9 @@ check("constraints.md mirrors the shipped font whitelist", not missing_docs, str
 check("constraints.md documents H6 and H7", "h6" in doc and "h7" in doc, "")
 check("constraints.md lists the suggestion table entries",
       all(name in doc for name in ("roboto", "oswald", "lobster", "fira code")), "")
-check("constraints.md documents the declared selector ceiling",
-      all(term in doc for term in ("compound", "element-only", "descendant")), "")
+check("constraints.md documents the selector model and its ceilings",
+      all(term in doc for term in ("specificity", ":nth-child", "descendant/child chains",
+                                   "`em`")), "")
 
 print()
 if failures:

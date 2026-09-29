@@ -1,39 +1,62 @@
 #!/usr/bin/env python3
-"""Lint an html-deck HTML file against ONLY the HARD rules (H1–H7).
+"""Lint an html-deck HTML file against ONLY the HARD rules (H1–H8).
 
 Fails closed: exit 0 iff the file passes every check; non-zero otherwise.
 
 What is checked (exactly; nothing else):
   H1  gradient-text / background-clip:text, in SLIDE MARKUP only (inline and via a class)
   H2  box-shadow | backdrop-filter | mix-blend-mode | <canvas> | http(s) img src, in SLIDE MARKUP only
+      (the img `src` is read in every quote spelling — double/single quoted or unquoted)
   H3  export-safe type (a) font-size >=48px needs line-height >=1.15,
       (b) letter-spacing no tighter than -0.04em,
-      (c) no min-width inside a slide,
+      (c) no non-zero min-width inside a slide (a literal zero passes),
       (d) no inline position on <section class="slide"> itself
   H4  raw hex #[0-9a-f]{3,8} literal inside any <section class="slide">…</section>, or declared by a
-      single-class CSS rule that a slide element actually wears
+      single-class CSS rule that a slide element actually wears (a character reference such as
+      `&#8212;` is not a hex literal)
   H5  the pages live in a <div class="deck"> canvas
   H6  font-family whitelist: only the families the skill ships/imports (assets/fonts.css) plus
       generic/system fallbacks; scanned in <style> blocks (including `@import`), `style="…"`
-      attributes, SVG `font-family="…"` presentation attributes and stylesheet `<link href>` — a
-      violation names the closest metric-compatible shipped family, and visible slide text or a
-      stray attribute that merely CONTAINS the text `family=X` is never read as a declaration
-  H7  no hand-drawn charts: >=3 sibling <div>/<span> that differ only in height/width (height or
-      min-height, inline style or the classes they wear; colour/margin differences do not hide the
-      group) and carry no data-chart marker — charts are inline SVG from references/graphics.md,
-      with real values
+      attributes, SVG `font-family="…"` presentation attributes (quoted or unquoted) and
+      stylesheet `<link href>` — a violation names the closest metric-compatible shipped family,
+      and visible slide text or a stray attribute/URL that merely CONTAINS the text `family=X`
+      is never read as a declaration (only an `@import url(…)` / stylesheet link is an import)
+  H7  no hand-drawn charts: >=3 ADJACENT sibling <div>/<span> that carry no text and no child
+      elements, whose styles differ only in the size axis (height/min-height/width/min-width,
+      inline style or the classes/chains they wear) and carry no data-chart marker. Only the
+      offset properties (`top`/`left`/`right`/`bottom`) separate groups — a per-bar padding,
+      `order`, `display`, `overflow`, `flex-*`, `aspect-ratio`, colour or border is not a shape
+      difference — a caption/axis/legend sibling does not hide the bars, and a slide that ships
+      the values in a real `<table>` (one with cell text) is exempt. Charts are inline SVG from
+      references/graphics.md, with real values
+  H8  slot-contract capacity: a page that uses a `templates/slots/<family>.json` contract
+      (`data-slot` elements, e.g. anything `slotfit.fill()` produced) whose copy breaks the
+      contract — missing required slot, `max_chars` / `max_lines` overrun, kind mismatch or the
+      family fill band. The rules are `slotfit.validate()`'s; this lint only maps them (blocker /
+      major fail, minor advises). It is the same seam `slotfit.deck_problems()` exposes.
 
-H3/H4 also cover the CSS rules a slide element actually matches — single-class (`.big{…}`),
-compound (`.a.b{…}`), id (`#big{…}`), attribute (`[data-big]{…}`) and plain-pseudo (`.big:hover{…}`)
-selectors — so a violation cannot hide from the inline-only scan (issue #7 F08, re-audited in R10);
-the class attribute is matched case-insensitively and with either quote style, as HTML requires,
-and `var(--…)` is resolved against the document's own custom properties. The listed ceilings are
-element-only rules (`h1{…}`), descendant/child chains (`.hero .caption`) and functional
-pseudo-classes (`:not(…)`): a static pass cannot know which element wins, and guessing produced
-false positives on the shipped templates. Declarations are merged with `!important` precedence
-(importance first, then source order, then inline), the way CSS actually resolves them — merging by
-source order alone let `.big{font-size:96px!important}` lose to `.small{font-size:24px}` on the same
-element. The deck shell is not checked: fonts.css/base.css are the design system's
+H3/H4 also cover the CSS rules a slide element actually matches — element-only (`h1{…}`),
+single-class (`.big{…}`), compound (`.a.b{…}`), id (`#big{…}`), attribute (`[data-big]{…}`),
+plain-pseudo (`.big:hover{…}`) and functional pseudo-classes with simple arguments (`:is(.big)`,
+`:not(.nope).big`, `:nth-child(2)`) selectors — so a violation cannot hide from the inline-only
+scan (issue #7 F08, re-audited in R10); the class attribute — and the `<section class="slide">`
+scan itself — is matched case-insensitively, with either quote style (plus the unquoted
+`class=slide` spelling) and with HTML entities decoded (`class="&#115;lide"` IS `class="slide"`
+to Chromium), as HTML requires, and the tag scan is quote-aware (a `>` inside a quoted
+attribute value does not truncate the tag) with `style=…` read in the unquoted spelling too
+(issue #7 R10 verifier); `var(--…)` is resolved against the document's own
+custom properties, fallback literal included (`var(--fs, 96px)` is 96px even when `--fs` is never
+declared), in the longhands and in the `font:` shorthand
+(`font:700 var(--fz, 48px)/1.0 …` is a 48px/1.0 shorthand). Declarations are merged the way CSS resolves them: `!important` first, then specificity
+(inline `(1,0,0,0)`; a selector `(ids, classes+attrs+pseudo-classes, tags)`), then source order —
+merging by source order alone let `#big{font-size:96px}` lose to a later `.big{font-size:24px}`, and
+`.big{font-size:96px!important}` lose to `.small{font-size:24px}`. `font-size` is converted from
+px/pt/rem, so `4rem` / `48pt` cannot hide a 64px violation. The listed ceilings are descendant/child
+chains (`.hero h1`; not attributed for H3/H4 because the shipped single-page templates deliberately
+style covers/captions/steps through them — H7 answers the different question "which declarations
+land on this bar?" and does resolve chains, including the document ancestors outside the section:
+`.deck .bar{…}` / `body .chart > .bar{…}`), `:has()` and functional pseudo-classes whose arguments
+carry combinators, and `em`/`%`/`vw` font sizes. The deck shell is not checked: fonts.css/base.css are the design system's
 own rules, and flagging them made every template-generated deck fail. The inlined design system that
 assemble_deck.py writes carries the `html-ppt ::` banner and is skipped wholesale.
 See references/constraints.md for the WHY behind each rule.
@@ -45,29 +68,88 @@ import argparse
 import json
 import re
 import sys
+from html import unescape
 from pathlib import Path
 
 try:  # same directory; direct invocation also puts it on sys.path[0]
     from runner import reconfigure_stdio
 
+    import slotfit
+
 except ImportError:  # pragma: no cover - defensive only
     def reconfigure_stdio() -> None:  # type: ignore[misc]
         pass
 
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import slotfit  # noqa: E402
+
 # Reusable regexes
-SLIDE_RE = re.compile(r'<section\b[^>]*\bclass="[^"]*\bslide\b[^"]*"[^>]*>.*?</section>', re.S | re.I)
-STYLE_ATTR_RE = re.compile(r'''style\s*=\s*(?:"([^"]*)"|'([^']*)')''', re.I)
-CLASS_ATTR_RE = re.compile(r'''class\s*=\s*(?:"([^"]*)"|'([^']*)')''', re.I)
+# One element's attribute text, quote-aware: a quoted value may legally contain `>`
+# (`<section data-note="a>b" class="slide">`), and a `[^>]*` scan truncated the tag there — the
+# section matcher then found no slide at all and every slide-scoped rule (H3a–H3d, H4, H5, H7)
+# skipped silently (issue #7 R10 verifier). Shared by the tag scans so no spelling truncates one.
+ATTRS_SPAN = r'''(?:[^>"']|"[^"]*"|'[^']*')'''
+# The section matcher is spelling-agnostic: HTML allows `class="slide"`, `class='slide'`,
+# `class = "slide"` and `class=slide`, and the old single-spelling SLIDE_RE made every slide-scoped
+# rule skip silently when the author wrote any other spelling (issue #7 R10 second re-audit).
+# The close tag is found from the open tag's end.
+SECTION_OPEN_RE = re.compile(r"<section\b(" + ATTRS_SPAN + r"*?)>", re.S | re.I)
+SECTION_CLOSE_RE = re.compile(r"</section\s*>", re.I)
+# `style=…` in every HTML spelling: double/single quoted and the unquoted form
+# (`<h1 style=font-size:96px>` is valid HTML and Chromium applies it) (issue #7 R10 verifier).
+# An unquoted value may contain `=` (HTML keeps it), so URLs and declarations survive whole.
+# The lookbehind keeps `data-style=…` from being read as a `style` attribute.
+STYLE_ATTR_RE = re.compile(
+    r'''(?<![\w-])style\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+))''', re.I)
+# `class=…` with either quote style AND the unquoted HTML spelling; the section matcher and every
+# class reader share this, so no spelling hides an element's classes.
+CLASS_ATTR_RE = re.compile(
+    r'''class\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+))''', re.I)
+ANY_TAG_RE = re.compile(r"<[a-zA-Z]" + ATTRS_SPAN + r"*>", re.S)
+# `<img>` start tag (quote-aware) for the H2 remote-src check.
+IMG_TAG_RE = re.compile(r"<img\b(" + ATTRS_SPAN + r"*?)>", re.I)
 
 def _attr_value(m: re.Match[str]) -> str:
-    """Value of a two-alternative quote-agnostic attribute match (double quote first)."""
-    return m.group(1) if m.group(1) is not None else (m.group(2) or "")
+    """First non-None group of a quote-style-agnostic attribute match (double quote first)."""
+    for group in m.groups():
+        if group is not None:
+            return group
+    return ""
+
+def _first_group(m: re.Match[str]) -> tuple[int, str]:
+    """(group index, value) of the first group that participated in the match."""
+    for i in range(1, m.re.groups + 1):
+        if m.group(i) is not None:
+            return i, m.group(i)
+    return 0, ""
+
+def _class_names(value: str) -> list[str]:
+    """Class tokens of a class attribute value, HTML entities decoded first.
+
+    `class="&#115;lide"` IS `class="slide"` to the HTML parser (Chromium's `className` returns
+    `slide`), so a spelling-agnostic reader has to decode entities too: the encoded spelling used to
+    skip every slide-scoped rule, and a valid `class="dec&#107;"` canvas raised a false H5 (issue #7
+    R10 third re-audit). `_attribute_regions`/`document_font_issues` already unescape their values
+    for the same reason.
+    """
+    return unescape(value).split()
+
+def _has_class(markup: str, name: str) -> bool:
+    """True when any element's class attribute lists `name` (any quote style, unquoted included)."""
+    for m in ANY_TAG_RE.finditer(markup):
+        cm = CLASS_ATTR_RE.search(m.group(0))
+        if cm and name in _class_names(_attr_value(cm)):
+            return True
+    return False
 
 def _class_attr(attrs: str) -> list[str]:
     """Class names of an element start tag; HTML attribute names are case-insensitive."""
     m = CLASS_ATTR_RE.search(attrs)
-    return _attr_value(m).split() if m else []
-HEX_RE = re.compile(r'#[0-9a-fA-F]{3,8}\b')
+    return _class_names(_attr_value(m)) if m else []
+# A hex colour literal, but not the tail of a character reference: `&#8212;` (em dash) and
+# `&#10003;` are valid slide text and their `#8212` / `#10003` used to be reported as raw hex
+# (issue #7 R10 third re-audit: the entity-decoded class reader made that false positive visible).
+HEX_RE = re.compile(r'(?<!&)#[0-9a-fA-F]{3,8}\b')
 # For H3 letter-spacing interpretation
 EM_RE = re.compile(r'^\s*(-?[0-9.]+)em\s*$', re.I)
 PX_RE = re.compile(r'^\s*(-?[0-9.]+)px\s*$', re.I)
@@ -81,10 +163,21 @@ def parse_html(path: Path) -> str:
 
 
 def extract_slides(html: str) -> list[tuple[str, int]]:
-    """Return list of (slide_outer_html, start_index)."""
-    out = []
-    for m in SLIDE_RE.finditer(html):
-        out.append((m.group(0), m.start()))
+    """Return list of (slide_outer_html, start_index) for every `<section class="slide">`.
+
+    The class attribute is read by `CLASS_ATTR_RE`: double/single quoted, spaced `=` and unquoted
+    spellings all count, so a slide written as `<section class='slide'>` cannot escape every
+    slide-scoped rule (issue #7 R10 second re-audit).
+    """
+    out: list[tuple[str, int]] = []
+    for m in SECTION_OPEN_RE.finditer(html):
+        cm = CLASS_ATTR_RE.search(m.group(1))
+        if not cm or "slide" not in _class_names(_attr_value(cm)):
+            continue
+        close = SECTION_CLOSE_RE.search(html, m.end())
+        if close is None:
+            continue
+        out.append((html[m.start():close.end()], m.start()))
     return out
 
 
@@ -116,14 +209,11 @@ CSS_DECL_RE = re.compile(r"([A-Za-z-]+)\s*:\s*([^;{}]+)")
 # assemble_deck._style_block() inlines fonts.css/base.css/theme with this banner; that block is the
 # shipped design system, and the design system is deliberately exempt (see the module docstring).
 DESIGN_SYSTEM_BANNER = "html-ppt ::"
-SIMPLE_CLASS_SELECTOR_RE = re.compile(r"([A-Za-z][\w-]*)?((?:\.[A-Za-z][\w-]*)+)")
-ELEMENT_START_TAG_RE = re.compile(r"<([a-zA-Z][\w:-]*)\b([^>]*)>")
-HTML_TAG_RE = re.compile(r"<(/?)([a-zA-Z][\w:-]*)\b([^>]*?)(/?)>", re.S)
+HTML_TAG_RE = re.compile(r"<(/?)([a-zA-Z][\w:-]*)\b(" + ATTRS_SPAN + r"*?)(/?)>", re.S)
 VOID_HTML_TAGS = frozenset({
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link",
     "meta", "param", "source", "track", "wbr",
 })
-LEADING_NUMBER_RE = re.compile(r"^\s*(-?[0-9.]+)")
 
 
 def author_style_blocks(html: str) -> list[str]:
@@ -135,23 +225,6 @@ def css_declarations(body: str) -> dict[str, str]:
     """property -> raw value for one declaration block (later declarations win, as in CSS)."""
     return {m.group(1).strip().lower(): m.group(2).strip() for m in CSS_DECL_RE.finditer(body)}
 
-
-def _simple_class_selector(sel: str) -> tuple[str | None, frozenset[str]] | None:
-    """Parse a selector that is only a tag and/or classes (`h1`, `.big`, `.a.b`, `h1.big`).
-
-    Anything else — combinators (`.hero .caption`), pseudo/attribute selectors, ids — returns None:
-    a static pass cannot attribute it to one element, and pretending it can produced false positives
-    on the shipped templates. That ceiling is stated in references/constraints.md.
-    """
-    sel = sel.strip()
-    if not sel or re.search(r"[\s>+~:\[\]*,]", sel):
-        return None
-    m = SIMPLE_CLASS_SELECTOR_RE.fullmatch(sel)
-    if not m:
-        return None
-    tag = m.group(1).lower() if m.group(1) else None
-    classes = frozenset(c[1:] for c in re.findall(r"\.[A-Za-z][\w-]*", m.group(2)))
-    return tag, classes
 
 
 def _author_custom_properties(html: str) -> dict[str, str]:
@@ -170,61 +243,275 @@ def _author_custom_properties(html: str) -> dict[str, str]:
             custom[m.group(1).lower()] = m.group(2).strip()
     return custom
 
-# One tag/#id/.class/[attr] chain, used by the richer `_simple_selector` below. The attribute part
-# accepts `[attr]`, `[attr=value]` and the CSS word/list/substring operators.
-SIMPLE_SELECTOR_PART_RE = re.compile(
+# One compound selector is a run of tag/#id/.class/[attr]/:pseudo tokens. The attribute part
+# accepts `[attr]`, `[attr=value]` and the CSS word/list/substring operators; the pseudo part
+# reads plain pseudo-classes and the functional ones (`:is(.a)` / `:nth-child(2)`).
+COMPOUND_ITEM_RE = re.compile(
     r"(?P<tag>[A-Za-z][\w-]*)"
-    r"|#(?P<id>[A-Za-z][\w-]*)"
-    r"|\.(?P<cls>[A-Za-z][\w-]*)"
+    r"|(?P<star>\*)"
+    r"|#(?P<id>[A-Za-z_][\w-]*)"
+    r"|\.(?P<cls>[A-Za-z_][\w-]*)"
     r"|\[(?P<attr>[A-Za-z][\w:-]*)(?:\s*(?P<op>[~|^$*]?=)\s*(?P<val>\"[^\"]*\"|'[^']*'|[^\]\s]+))?\]"
+    r"|(?P<pseudo>::?[A-Za-z-][\w-]*(?:\([^()]*(?:\([^()]*\)[^()]*)*\))?)"
 )
+PSEUDO_RE = re.compile(r"^(::?)([A-Za-z-][\w-]*)(?:\((.*)\))?$", re.S)
 # Attribute name/value pairs of one start tag (`disabled`, `class="a b"`, `data-x='y'`).
 ELEMENT_ATTR_RE = re.compile(
-    r'''([A-Za-z][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?'''
+    r'''([A-Za-z][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?'''
 )
-PSEUDO_RE = re.compile(r"::?[A-Za-z][\w-]*")
+# Pseudo-classes that describe a live state (`:hover` matches "while the state holds") — the element
+# still carries the declarations, so a rule rewritten as `.big:hover{…}` is not a hiding place.
+STATE_PSEUDOS = frozenset({
+    "hover", "focus", "focus-within", "focus-visible", "active", "visited", "link", "target",
+    "target-within", "checked", "disabled", "enabled", "required", "optional", "read-only",
+    "read-write", "placeholder-shown", "autofill", "default", "indeterminate", "valid", "invalid",
+    "in-range", "out-of-range", "user-valid", "user-invalid", "defined", "scope", "fullscreen",
+    "modal", "picture-in-picture", "playing", "paused", "muted", "volume-locked", "open", "closed",
+    "popover-open", "user-error", "blank", "current", "past", "future", "local-link", "any-link",
+})
+# Pseudo-elements the element still owns the declarations for (`.big::before{…}` was a working
+# evasion before R10 inferred selectors; the docs promise this shape is read).
+PSEUDO_ELEMENTS = frozenset({
+    "before", "after", "first-line", "first-letter", "marker", "selection", "placeholder",
+    "backdrop", "file-selector-button", "cue",
+})
 
-def _simple_selector(sel: str) -> dict[str, object] | None:
-    """Parse a tag/#id/.class/[attr] selector chain; None when it cannot be matched statically.
+def _split_top_level_commas(text: str) -> list[str]:
+    """Split on commas that are not inside quotes or parentheses (`:is(.a,.b)`, `rgb(…, …)`)."""
+    out: list[str] = []
+    current = ""
+    depth = 0
+    quote: str | None = None
+    for ch in text:
+        if quote:
+            current += ch
+            if ch == quote:
+                quote = None
+            continue
+        if ch in "\"'":
+            quote = ch
+            current += ch
+        elif ch == "(":
+            depth += 1
+            current += ch
+        elif ch == ")":
+            depth = max(0, depth - 1)
+            current += ch
+        elif ch == "," and depth == 0:
+            out.append(current)
+            current = ""
+        else:
+            current += ch
+    out.append(current)
+    return out
 
-    Combinators (`>`, `+`, `~`, descendant) and functional pseudo-classes (`:not(…)`) return None —
-    a static pass cannot know which element wins (declared ceiling). Plain pseudo-classes and
-    pseudo-elements are stripped (`:hover`, `:first-child`, `::before`): the element still carries
-    the declarations while the state holds, and rewriting `.big{…}` as `.big:hover{…}` used to be a
-    working lint evasion (issue #7 R10 re-audit). `*` and `:root` match no element here (custom
-    properties are read separately by `_author_custom_properties`).
-    """
-    sel = sel.strip()
-    if not sel or re.search(r"[\s>+~,*]", sel):
+def _parse_pseudo(text: str) -> tuple[str, str | None, list[object] | None] | None:
+    """(`name`, raw arg, parsed comma-separated args) for one `:pseudo`/`::pseudo` token."""
+    m = PSEUDO_RE.match(text)
+    if not m:
         return None
-    base = PSEUDO_RE.sub("", sel)
-    if "(" in base or ")" in base or not base:
-        return None
+    name = m.group(2).lower()
+    arg = m.group(3)
+    args: list[object] | None = None
+    if arg is not None:
+        args = []
+        for piece in _split_top_level_commas(arg):
+            parsed = _parse_selector(piece)
+            args.append(parsed[0][1] if parsed is not None and len(parsed) == 1 else None)
+    return (name, arg, args)
+
+def _parse_compound(text: str) -> dict[str, object] | None:
+    """One compound selector as {tag, classes, ids, attrs, pseudos}; None when unparseable."""
     tag: str | None = None
     ids: list[str] = []
     classes: list[str] = []
     attrs: list[tuple[str, str | None, str | None]] = []
+    pseudos: list[tuple[str, str | None, list[object] | None]] = []
     pos = 0
-    while pos < len(base):
-        m = SIMPLE_SELECTOR_PART_RE.match(base, pos)
+    while pos < len(text):
+        m = COMPOUND_ITEM_RE.match(text, pos)
         if not m or m.end() == pos:
             return None
         if m.group("tag"):
-            if tag is not None:  # two tag names in one compound (`h1 p`) is not a simple selector
+            if tag is not None:  # two tag names in one compound (`h1 p`) is not a compound
                 return None
             tag = m.group("tag").lower()
+        elif m.group("star"):
+            pass  # the universal selector matches every element and adds no specificity
         elif m.group("id"):
             ids.append(m.group("id"))
         elif m.group("cls"):
             classes.append(m.group("cls"))
-        else:
+        elif m.group("attr") is not None:
             value = m.group("val")
             if value and len(value) >= 2 and value[0] in "\"'" and value[-1] == value[0]:
                 value = value[1:-1]
             attrs.append(((m.group("attr") or "").lower(), m.group("op"), value))
+        else:
+            pseudo = _parse_pseudo(m.group("pseudo") or "")
+            if pseudo is None:
+                return None
+            pseudos.append(pseudo)
         pos = m.end()
     return {"tag": tag, "classes": frozenset(classes), "ids": frozenset(ids),
-            "attrs": tuple(attrs)}
+            "attrs": tuple(attrs), "pseudos": tuple(pseudos)}
+
+def _parse_selector(sel: str) -> list[tuple[str | None, dict[str, object]]] | None:
+    """A selector as [(combinator, compound), …] (rightmost last); None when unparseable.
+
+    Combinators (descendant, `>`, `+`, `~`) are kept: the element tree is known when rules are
+    matched, so `.bars > .bar` and `.hero .caption` resolve against the real ancestry instead of
+    being attributed to the first class (issue #7 R10 verifier: element-only and child rules were a
+    working evasion), and functional pseudo-classes are evaluated per element (`:is()`/`:where()`/
+    `:not()` with simple arguments, the structural `:nth-child()` family). Ceilings that remain:
+    `:has()`, functional pseudo-classes whose arguments carry combinators, and em/%/vw font sizes.
+    """
+    sel = sel.strip()
+    if not sel:
+        return None
+    parts: list[tuple[str | None, str]] = []
+    buf = ""
+    combinator: str | None = None
+    depth = 0
+    quote: str | None = None
+    for ch in sel:
+        if quote:
+            buf += ch
+            if ch == quote:
+                quote = None
+            continue
+        if ch in "\"'":
+            quote = ch
+            buf += ch
+        elif ch == "(":
+            depth += 1
+            buf += ch
+        elif ch == ")":
+            depth = max(0, depth - 1)
+            buf += ch
+        elif depth == 0 and ch in ">+~":
+            if buf.strip():
+                parts.append((combinator, buf.strip()))
+                buf = ""
+            combinator = ch
+        elif depth == 0 and ch.isspace():
+            if buf.strip():
+                parts.append((combinator, buf.strip()))
+                buf = ""
+                combinator = " "
+        else:
+            buf += ch
+    if quote or depth or (combinator in (">", "+", "~") and not buf.strip()):
+        return None
+    if buf.strip():
+        parts.append((combinator, buf.strip()))
+    if not parts:
+        return None
+    parsed: list[tuple[str | None, dict[str, object]]] = []
+    for index, (comb, text) in enumerate(parts):
+        compound = _parse_compound(text)
+        if compound is None:
+            return None
+        parsed.append((None if index == 0 else comb, compound))
+    return parsed
+
+def _nth_matches(expr: str, index: int | None) -> bool | None:
+    """Evaluate an `An+B` expression (`2n+1`, `odd`, `-n+3`) against a 1-based position."""
+    if index is None or not expr:
+        return None
+    e = expr.strip().lower().replace(" ", "")
+    if e == "odd":
+        return index % 2 == 1
+    if e == "even":
+        return index % 2 == 0
+    if re.fullmatch(r"[+-]?\d+", e):
+        return index == int(e)
+    m = re.fullmatch(r"([+-]?)(\d*)n([+-]\d+)?", e)
+    if not m:
+        return None
+    a = (-1 if m.group(1) == "-" else 1) * (int(m.group(2)) if m.group(2) else 1)
+    b = int(m.group(3)) if m.group(3) else 0
+    diff = index - b
+    if a == 0:
+        return diff == 0
+    if a > 0:
+        return diff >= 0 and diff % a == 0
+    return diff <= 0 and (-diff) % (-a) == 0
+
+def _pseudo_matches(name: str, arg: str | None, args: list[object] | None,
+                    node: dict[str, object]) -> bool:
+    """One pseudo-class against the real element (`:nth-child` family, `:is()`, `:not()`)."""
+    if name in STATE_PSEUDOS:
+        return True
+    if name in PSEUDO_ELEMENTS:
+        return True
+    if name == "root":
+        return False
+    if name == "first-child":
+        return int(node["index"]) == 1  # type: ignore[arg-type]
+    if name == "last-child":
+        return int(node["index"]) == int(node["sibling_count"])  # type: ignore[arg-type]
+    if name == "only-child":
+        return int(node["sibling_count"]) == 1  # type: ignore[arg-type]
+    if name == "first-of-type":
+        return int(node["type_index"]) == 1  # type: ignore[arg-type]
+    if name == "last-of-type":
+        return int(node["type_index"]) == int(node["type_count"])  # type: ignore[arg-type]
+    if name == "only-of-type":
+        return int(node["type_count"]) == 1  # type: ignore[arg-type]
+    if name in ("nth-child", "nth-of-type", "nth-last-child", "nth-last-of-type"):
+        if name in ("nth-child", "nth-last-child"):
+            index = int(node["index"]) if name == "nth-child" else (  # type: ignore[arg-type]
+                int(node["sibling_count"]) - int(node["index"]) + 1)  # type: ignore[arg-type]
+        else:
+            index = int(node["type_index"]) if name == "nth-of-type" else (  # type: ignore[arg-type]
+                int(node["type_count"]) - int(node["type_index"]) + 1)  # type: ignore[arg-type]
+        return _nth_matches(arg or "", index) is True
+    if name in ("is", "where", "matches", "any"):
+        if not args:
+            return False
+        return any(compound is not None and _compound_matches(compound, node)  # type: ignore[arg-type]
+                   for compound in args)
+    if name == "not":
+        if not args or any(compound is None for compound in args):
+            return False  # an argument we cannot parse: the negative cannot be proven
+        return not any(_compound_matches(compound, node) for compound in args)  # type: ignore[arg-type]
+    return False  # :has(), :lang(), unknown functional pseudo-classes: declared ceiling
+
+def _compound_matches(compound: dict[str, object], node: dict[str, object]) -> bool:
+    tag = compound["tag"]
+    if tag is not None and tag != node["tag"]:
+        return False
+    if not compound["classes"].issubset(node["classes"]):  # type: ignore[arg-type]
+        return False
+    ids = compound["ids"]
+    if ids and not ids.issubset({node["attrs_map"].get("id", "")}):  # type: ignore[union-attr]
+        return False
+    if not _attrs_match(compound["attrs"], node["attrs_map"]):  # type: ignore[arg-type]
+        return False
+    for name, arg, args in compound["pseudos"]:  # type: ignore[misc]
+        if not _pseudo_matches(name, arg, args, node):
+            return False
+    return True
+
+def _specificity(compound: dict[str, object]) -> tuple[int, int, int]:
+    """CSS specificity (ids, classes+attrs+pseudo-classes, tags) of one compound selector."""
+    a = len(compound["ids"])  # type: ignore[arg-type]
+    b = len(compound["classes"]) + len(compound["attrs"])  # type: ignore[arg-type]
+    c = 1 if compound["tag"] else 0
+    for name, _arg, args in compound["pseudos"]:  # type: ignore[misc]
+        if name == "where":
+            continue
+        if name in ("is", "not", "matches", "any", "has") and args:
+            inner = [_specificity(p) for p in args if p is not None]
+            if inner:
+                best = max(inner)
+                a += best[0]
+                b += best[1]
+                c += best[2]
+            continue
+        b += 1
+    return (a, b, c)
 
 def _parse_element_attrs(raw: str) -> dict[str, str]:
     """Attribute name (lower) -> value (`""` for a bare attribute) from a start tag's attribute text."""
@@ -233,6 +520,20 @@ def _parse_element_attrs(raw: str) -> dict[str, str]:
         value = m.group(2) if m.group(2) is not None else (
             m.group(3) if m.group(3) is not None else (m.group(4) or ""))
         out[m.group(1).lower()] = value
+    return out
+
+def _remote_image_tags(html: str) -> list[tuple[int, int]]:
+    """(start, end) of every `<img>` start tag whose real `src` is an http(s) URL.
+
+    H2 is a blocker, so the spelling must not matter: `src='…'` and `src=…` are valid HTML and
+    Chromium loads them (issue #7 R10 verifier). The `src` is read from the parsed attribute map
+    of a quote-aware tag scan, so `data-src=`, `srcset=` and an `src=` spelled inside another
+    attribute value are not the image source.
+    """
+    out: list[tuple[int, int]] = []
+    for tag in IMG_TAG_RE.finditer(html):
+        if re.match(r"https?://", _parse_element_attrs(tag.group(0)).get("src", ""), re.I):
+            out.append((tag.start(), tag.end()))
     return out
 
 def _attr_value_matches(op: str, expected: str, actual: str) -> bool:
@@ -260,15 +561,15 @@ def _attrs_match(requirements: tuple[tuple[str, str | None, str | None], ...],
     return True
 
 def css_class_rules(html: str) -> list[dict[str, object]]:
-    """Author-CSS rules as {tag, classes, ids, attrs, decls, order, selector}, in source order.
+    """Author-CSS rules as {parsed, spec, decls, order, selector}, in source order.
 
-    `clip_text_classes()` already proved that reading the class names out of the document's own CSS is
-the only honest way to catch the class route for H1; the same trick generalises here. A rule is kept
-when at least one of its selector parts can be matched to a slide element statically — class, id or
-attribute. Element-only rules (`h1{…}`) and descendant selectors (`.hero .caption`) are skipped —
-their declarations belong to a compound the element may not match, and attributing them to the first
-class broke the shipped templates (`.bleed .cap h1{font-size:84px}` is not an H3a violation of the
-element that wears `.bleed`). Everything else — inline style, external CSS — is checked where it lives.
+    `clip_text_classes()` already proved that reading class names out of the document's own CSS is
+the only honest way to catch the class route for H1; the same trick generalises here. Every
+selector is parsed into compound parts and **every** rule is kept — including element-only rules
+(`h1{…}`): a plain `h1{}` matches every `<h1>` element unambiguously, so treating it as "a static
+pass cannot know which element wins" was wrong (issue #7 R10 verifier). Matching happens later
+against the real element tree, so descendant/child chains and structural pseudo-classes resolve to
+the element that actually wins instead of the first class in the selector.
     """
     rules: list[dict[str, object]] = []
     order = 0
@@ -278,32 +579,75 @@ element that wears `.bleed`). Everything else — inline style, external CSS —
             decls = css_declarations(rule.group(2))
             if not decls:
                 continue
-            for sel in rule.group(1).split(","):
-                parsed = _simple_selector(sel)
-                if not parsed or not (parsed["classes"] or parsed["ids"] or parsed["attrs"]):
+            for sel in _split_top_level_commas(rule.group(1)):
+                parsed = _parse_selector(sel)
+                if parsed is None:
                     continue
-                rules.append({"tag": parsed["tag"], "classes": parsed["classes"],
-                              "ids": parsed["ids"], "attrs": parsed["attrs"],
+                rules.append({"parsed": parsed, "spec": _specificity(parsed[-1][1]),
                               "decls": decls, "order": order, "selector": sel.strip()})
     return rules
 
-def _matching_rules(rules: list[dict[str, object]], classes: list[str],
-                    tag: str, element: dict[str, str] | None = None) -> list[dict[str, object]]:
-    worn = set(classes)
-    attrs = element or {}
-    out: list[dict[str, object]] = []
-    for rule in rules:
-        if rule["tag"] is not None and rule["tag"] != tag:
-            continue
-        if not set(rule["classes"]).issubset(worn):  # type: ignore[arg-type]
-            continue
-        ids = rule.get("ids") or frozenset()
-        if ids and not ids.issubset({attrs.get("id", "")}):  # type: ignore[union-attr]
-            continue
-        if not _attrs_match(rule.get("attrs") or (), attrs):  # type: ignore[arg-type]
-            continue
-        out.append(rule)
-    return out
+def _element_matches(parsed: list[tuple[str | None, dict[str, object]]],
+                     node: dict[str, object]) -> bool:
+    """Right-to-left selector match against the element's real tree position."""
+    if not _compound_matches(parsed[-1][1], node):
+        return False
+    current = node
+    for i in range(len(parsed) - 1, 0, -1):
+        combinator = parsed[i][0]
+        target = parsed[i - 1][1]
+        if combinator == ">":
+            parent = current["parent"]
+            if parent is None or not _compound_matches(target, parent):  # type: ignore[arg-type]
+                return False
+            current = parent  # type: ignore[assignment]
+        elif combinator == "+":
+            sibling = _previous_sibling(current)
+            if sibling is None or not _compound_matches(target, sibling):
+                return False
+            current = sibling
+        elif combinator == "~":
+            sibling = _previous_sibling(current)
+            while sibling is not None and not _compound_matches(target, sibling):
+                sibling = _previous_sibling(sibling)
+            if sibling is None:
+                return False
+            current = sibling
+        else:  # descendant
+            ancestor = current["parent"]
+            while ancestor is not None and not _compound_matches(target, ancestor):  # type: ignore[arg-type]
+                ancestor = ancestor["parent"]  # type: ignore[union-attr]
+            if ancestor is None:
+                return False
+            current = ancestor  # type: ignore[assignment]
+    return True
+
+def _previous_sibling(node: dict[str, object]) -> dict[str, object] | None:
+    parent = node["parent"]
+    if parent is None:
+        return None
+    children = parent["children"]  # type: ignore[index]
+    for i, child in enumerate(children):  # type: ignore[arg-type]
+        if child is node:
+            return children[i - 1] if i else None  # type: ignore[index]
+    return None
+
+def _matching_rules(rules: list[dict[str, object]], node: dict[str, object],
+                    chains: bool = False) -> list[dict[str, object]]:
+    """Rules whose selector matches this element (class/id/attr/tag/pseudo/combinator).
+
+    `chains=False` keeps the documented H3/H4 ceiling: rules that combine several compounds
+    (`.hero h1`, `.bars > .bar`) are not attributed. The shipped single-page templates style their
+    covers/captions/steps through exactly those chains, and the H3/H4 contract has always named
+    descendant/child chains as out of scope; H7 asks the opposite question ("which declarations
+    land on this bar?") and passes `chains=True`, resolving the selector against the real ancestry
+    (issue #7 R10 verifier wanted `.bars > .bar` counted for charts).
+    """
+    if chains:
+        return [rule for rule in rules if _element_matches(rule["parsed"], node)]  # type: ignore[arg-type]
+    return [rule for rule in rules
+            if len(rule["parsed"]) == 1  # type: ignore[arg-type]
+            and _compound_matches(rule["parsed"][0][1], node)]  # type: ignore[index,arg-type]
 
 def _split_important(value: str) -> tuple[str, bool]:
     """`96px !important` -> (`96px`, True); CSS importance, stripped for value comparisons."""
@@ -312,35 +656,42 @@ def _split_important(value: str) -> tuple[str, bool]:
         return value.strip(), False
     return value[: m.start()].strip(), True
 
-def _merged_declarations(classes: list[str], tag: str, rules: list[dict[str, object]],
-                         inline: dict[str, str], element: dict[str, str] | None = None,
-                         custom: dict[str, str] | None = None) -> dict[str, tuple[str, str]]:
+def _merged_declarations(node: dict[str, object], rules: list[dict[str, object]],
+                         inline: dict[str, str], custom: dict[str, str] | None = None,
+                         chains: bool = False) -> dict[str, tuple[str, str]]:
     """property -> (value, "class"|"inline") after merging every rule the element matches.
 
-    CSS precedence, not source order alone: `!important` beats normal declarations (in a stylesheet
-    or inline), later source order wins inside one importance level, and an inline style beats a
-    normal class rule. Resolvable `var(--…)` values are substituted from the document's own custom
-    properties — `.big{font-size:var(--fs);line-height:var(--lh)}` used to hide `96px/1.0`.
+    CSS precedence, not source order alone: `!important` first, then specificity (an inline style
+    scores (1,0,0,0); a selector scores (ids, classes+attrs+pseudo-classes, tags)), then source
+    order. Ordering by source order alone let `#big{font-size:96px}` lose to a later
+    `.big{font-size:24px}` although the id selector wins in CSS, and `.a.b` lose to a later `.c`
+    (issue #7 R10 verifier). Resolvable `var(--…)` values are substituted from the document's own
+    custom properties.
     """
-    best: dict[str, tuple[str, int, bool]] = {}
-    for rule in _matching_rules(rules, classes, tag, element):
+    best: dict[str, tuple[str, str, tuple]] = {}
+    custom = custom or {}
+    for rule in _matching_rules(rules, node, chains):
         for prop, value in dict(rule["decls"]).items():  # type: ignore[arg-type]
             clean, important = _split_important(str(value))
+            key = (1 if important else 0, (0, *rule["spec"]), int(rule["order"]))  # type: ignore[arg-type]
             current = best.get(prop)
-            if current is None or (important, int(rule["order"])) >= (current[2], current[1]):  # type: ignore[arg-type]
-                best[prop] = (clean, int(rule["order"]), important)  # type: ignore[arg-type]
-    merged = {prop: (value, "class") for prop, (value, _order, _imp) in best.items()}
+            if current is None or key >= current[2]:
+                best[prop] = (clean, "class", key)
     for prop, value in inline.items():
         clean, important = _split_important(value)
+        key = (1 if important else 0, (1, 0, 0, 0), 1 << 30)  # inline style: any selector loses
         current = best.get(prop)
-        if current is None or (important, 1 << 30) >= (current[2], current[1]):
-            merged[prop] = (clean, "inline")  # inline style beats any normal class rule
-    if custom:
-        for prop, (value, src) in list(merged.items()):
-            if "var(" in value:
-                resolved = _resolve_custom_prop(value, custom)
-                if resolved is not None:
-                    merged[prop] = (resolved, src)
+        if current is None or key >= current[2]:
+            best[prop] = (clean, "inline", key)
+    merged = {prop: (value, src) for prop, (value, src, _key) in best.items()}
+    for prop, (value, src) in list(merged.items()):
+        if "var(" in value:
+            # The fallback literal counts: `var(--x, 96px)` is 96px even when the document never
+            # declares `--x`. Gating resolution on a non-empty custom map let that hide a 96px
+            # font-size (issue #7 R10 second re-audit).
+            resolved = _resolve_custom_prop(value, custom)
+            if resolved is not None:
+                merged[prop] = (resolved, src)
     return merged
 
 def _rule_label(rule: dict[str, object]) -> str:
@@ -350,24 +701,26 @@ def _rule_label(rule: dict[str, object]) -> str:
     return m.group(1) if m else selector
 
 
-def _owning_label(classes: list[str], tag: str, rules: list[dict[str, object]],
-                  prop: str, element: dict[str, str] | None = None) -> str | None:
-    """Honest name of the rule that supplies `prop` (element's own class order first)."""
-    for cls in classes:
-        for rule in rules:
-            if (rule["tag"] is None and set(rule["classes"]) == {cls}  # type: ignore[arg-type]
-                    and prop in dict(rule["decls"])):  # type: ignore[arg-type]
-                return cls
-    for rule in _matching_rules(rules, classes, tag, element):
-        if prop in dict(rule["decls"]):  # type: ignore[arg-type]
-            return _rule_label(rule)
-    return None
+def _owning_label(node: dict[str, object], rules: list[dict[str, object]], prop: str) -> str | None:
+    """Honest name of the winning rule for `prop` (same precedence as the merge)."""
+    best_rule: dict[str, object] | None = None
+    best_key: tuple | None = None
+    for rule in _matching_rules(rules, node):
+        decls = dict(rule["decls"])  # type: ignore[arg-type]
+        if prop not in decls:
+            continue
+        _clean, important = _split_important(str(decls[prop]))
+        key = (1 if important else 0, (0, *rule["spec"]), int(rule["order"]))  # type: ignore[arg-type]
+        if best_key is None or key >= best_key:
+            best_key = key
+            best_rule = rule
+    return _rule_label(best_rule) if best_rule is not None else None
 
-def _class_rule_hexes(rules: list[dict[str, object]], classes: list[str],
-                      tag: str, element: dict[str, str] | None = None) -> list[tuple[str, str]]:
+def _class_rule_hexes(rules: list[dict[str, object]],
+                      node: dict[str, object]) -> list[tuple[str, str]]:
     """(label, hex) for every matching rule's declarations, in rule order, deduped."""
     out: list[tuple[str, str]] = []
-    for rule in _matching_rules(rules, classes, tag, element):
+    for rule in _matching_rules(rules, node):
         label = _rule_label(rule)
         for value in dict(rule["decls"]).values():  # type: ignore[arg-type]
             for m in HEX_RE.finditer(str(value)):
@@ -376,41 +729,103 @@ def _class_rule_hexes(rules: list[dict[str, object]], classes: list[str],
                     out.append(pair)
     return out
 
-def _element_declarations(attrs: str, tag: str, rules: list[dict[str, object]],
-                          custom: dict[str, str] | None = None
+def _element_declarations(node: dict[str, object], rules: list[dict[str, object]],
+                          custom: dict[str, str] | None = None, chains: bool = False
                           ) -> tuple[dict[str, tuple[str, str]], str]:
     """Effective declarations of one element (inline + every matching rule) plus the raw style attr."""
-    style_m = STYLE_ATTR_RE.search(attrs)
-    raw = _attr_value(style_m) if style_m else ""
+    raw = _style_attr(str(node["attrs"]))
     inline = css_declarations(raw) if raw else {}
-    return _merged_declarations(_class_attr(attrs), tag, rules, inline,
-                                _parse_element_attrs(attrs), custom), raw
+    return _merged_declarations(node, rules, inline, custom, chains), raw
+
+# H7 group key: ONLY the offset properties separate groups. Every other declaration — padding,
+# `order`, `display`, `overflow`, `flex-*`, `align-self`, `aspect-ratio`, colours, borders,
+# transforms, transitions, custom properties — is ignored. The previous key was an enumerated
+# denylist, so it was always one property behind: per-bar `padding-top:1/2/3px`, `order:1/2/3`,
+# `display:block|inline-block|flex`, `overflow:hidden|visible|auto`, `flex-grow:0/1/2`,
+# `align-self:flex-start|center|flex-end` and `aspect-ratio:1/2/3` each split the bars into
+# singletons and the figure walked through H7 (issue #7 R10 third re-audit). `top`/`left`/`right`/
+# `bottom` stay in the key: a composition of differently-placed decoration blocks (the shipped
+# `bleed-image.html`) is not a bar chart, and merging it in produced a false H7.
+_GROUP_PROPS = ("top", "left", "right", "bottom")
 
 def _shape_of(decls: dict[str, tuple[str, str]]) -> str:
-    """Declarations that are not the bar geometry, so bars group together.
-
-    Height/width are the size axis. Colour and margin are layout-neutral here: a chart whose bars
-    each get their own colour or spacing is still the same hand-drawn chart, and treating those as
-    a shape difference was a working evasion (issue #7 R10 re-audit, finding H7).
-    """
-    ignored = ("height", "min-height", "width", "min-width",
-               "background", "background-color", "background-image", "color",
-               "margin", "margin-top", "margin-right", "margin-bottom", "margin-left")
-    return "|".join(f"{prop}:{value}" for prop, (value, _src) in sorted(decls.items())
-                    if prop not in ignored)
+    """Group key of `_GROUP_PROPS` only; a per-bar presentation property never splits a group."""
+    return "|".join(f"{prop}:{decls[prop][0]}" for prop in _GROUP_PROPS if prop in decls)
 
 def _declared_sizes(decls: dict[str, tuple[str, str]],
                     props: tuple[str, ...]) -> set[str]:
     """Every non-empty declared value across `props` (`height` and `min-height` are one axis)."""
     return {decls[prop][0] for prop in props if props and decls.get(prop, (None,))[0]}
 
+# A literal zero in any length unit is the one allowed `min-width` value; `0.0px` / `0.00px` are
+# zero too (the old regex only accepted bare `0`, `0px`, `0em`, `0rem`, `0%` -> false H3c,
+# issue #7 R10 second re-audit).
+_MIN_WIDTH_ZERO_RE = re.compile(r"^\s*([+-]?[0-9.]+)\s*(?:px|pt|em|rem|%|vh|vw|vmin|vmax)?\s*$", re.I)
+
 def _min_width_is_bad(raw: str) -> bool:
-    return not re.match(r"^\s*0(\s|px|em|rem|%|$)", raw)
+    """Fail-closed: anything that is not a provable literal zero is bad."""
+    m = _MIN_WIDTH_ZERO_RE.match(_strip_important(raw))
+    if m is None:
+        return True
+    try:
+        return float(m.group(1)) != 0.0
+    except ValueError:  # pragma: no cover - the regex only admits numbers
+        return True
+
+def _strip_important(value: str) -> str:
+    return re.sub(r"!\s*important\s*$", "", value, flags=re.I).strip()
+
+# 1rem = the CSS default root font-size; a deck that changes html{font-size} is outside the model.
+ROOT_FONT_PX = 16.0
+
+def _font_size_px(value: str | None) -> float | None:
+    """font-size in px for the units that are well-defined without the cascade (px/pt/rem).
+
+    `4rem` and `48pt` are real 64px H3a violations but only `Npx` used to be converted, so both
+    spellings walked through the lint (issue #7 R10 verifier). em/%/vw need the parent font-size or
+    the viewport: declared ceiling, documented in references/constraints.md.
+    """
+    if not value:
+        return None
+    m = re.match(r"\s*(-?[0-9.]+)\s*(px|pt|rem)\s*$", _strip_important(value), re.I)
+    if not m:
+        return None
+    number, unit = float(m.group(1)), m.group(2).lower()
+    if unit == "px":
+        return number
+    if unit == "pt":
+        return number * 96.0 / 72.0
+    return number * ROOT_FONT_PX
+
+def _line_height_ratio(value: str | None, font_size_px: float | None) -> float | None:
+    """line-height as the unitless ratio the OOXML renderer compares against 1.15.
+
+    Unitless and `em` are ratios; `px`/`pt`/`rem` are lengths divided by the font size; `%` is
+    divided by 100. A value that is not one of those (`normal`, `calc(…)`) returns None: the box
+    cannot be static-checked.
+    """
+    if not value:
+        return None
+    m = re.match(r"\s*(-?[0-9.]+)\s*(px|pt|em|rem|%)?\s*$", _strip_important(value), re.I)
+    if not m or not font_size_px:
+        return None
+    number, unit = float(m.group(1)), (m.group(2) or "").lower()
+    if unit in ("", "em"):
+        return number
+    if unit == "px":
+        return number / font_size_px
+    if unit == "pt":
+        return (number * 96.0 / 72.0) / font_size_px
+    if unit == "rem":
+        return (number * ROOT_FONT_PX) / font_size_px
+    if unit == "%":
+        return number / 100.0
+    return None
 
 
 # Report/summary order. H1-H5 always print (the pre-R10 output stays byte-identical on the existing
-# corpus); H6/H7 are appended so a run without those hits is unchanged.
-RULE_ORDER = ["H1", "H2", "H3a", "H3b", "H3c", "H3d", "H4", "H5", "H6", "H7"]
+# corpus); H6/H7/H8 are appended so a run without those hits is unchanged.
+RULE_ORDER = ["H1", "H2", "H3a", "H3b", "H3c", "H3d", "H4", "H5", "H6", "H7", "H8"]
 
 
 # --- H6: font whitelist ------------------------------------------------------
@@ -544,9 +959,47 @@ FONT_WHITELIST.update({name: "shipped (theme)" for name in _shipped_font_familie
 # Font declarations in an attribute: `style="…"`, `font-family="…"` (presentation attribute),
 # `<link href="…family=…">` (a real stylesheet import). The lookbehind keeps `data-style=…`
 # from being read as a `style` attribute.
-DECL_STYLE_ATTR_RE = re.compile(r'''(?<![\w-])style\s*=\s*(?:"([^"]*)"|'([^']*)')''', re.I)
-FONT_FAMILY_ATTR_RE = re.compile(r'''(?<![\w-])font-family\s*=\s*(?:"([^"]*)"|'([^']*)')''', re.I)
-HREF_ATTR_RE = re.compile(r'''(?<![\w-])href\s*=\s*(?:"([^"]*)"|'([^']*)')''', re.I)
+DECL_STYLE_ATTR_RE = re.compile(
+    r'''(?<![\w-])style\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+))''', re.I)
+# The presentation attribute counts with or without quotes: `font-family=Lobster` is valid HTML and
+# used to walk past the quoted-only scan (issue #7 R10 second re-audit).
+FONT_FAMILY_ATTR_RE = re.compile(
+    r'''(?<![\w-])font-family\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+))''', re.I)
+HREF_ATTR_RE = re.compile(
+    r'''(?<![\w-])href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+))''', re.I)
+
+def _import_family_regions(html: str) -> str:
+    """Same-length copy keeping only `@import` statements and stylesheet `<link href>` values.
+
+    `family=` names a font only there: a declaration value or URL that merely contains the text
+    (`background:url(…?family=Roboto)`, `content:"…family=Roboto"`, `image-set("…family=Roboto")`,
+    a favicon link) is not a font declaration (issue #7 R10 second re-audit). Offsets survive, so
+    every message still points at the original file.
+    """
+    n = len(html)
+    keep = [False] * n
+
+    def mark(a: int, b: int) -> None:
+        for j in range(max(a, 0), min(b, n)):
+            keep[j] = True
+
+    for block in STYLE_BLOCK_RE.finditer(html):
+        body, base = block.group(1), block.start(1)
+        for m in re.finditer(r"@import\b[^;{}]*", body, re.I):
+            mark(base + m.start(), base + m.end())
+    for m in HTML_TAG_RE.finditer(html):
+        tag = m.group(0)
+        if not re.match(r"<\s*link\b", tag, re.I):
+            continue
+        if "stylesheet" not in _parse_element_attrs(tag).get("rel", "").lower().split():
+            continue
+        hm = HREF_ATTR_RE.search(tag)
+        if hm is None:
+            continue
+        gi, _value = _first_group(hm)
+        mark(m.start() + hm.start(gi), m.start() + hm.end(gi))
+    return "".join(ch if keep[j] else ("\n" if ch == "\n" else " ")
+                   for j, ch in enumerate(html))
 
 def _declaration_regions(html: str) -> str:
     """Same-length copy keeping only regions where a CSS declaration can actually live.
@@ -572,7 +1025,7 @@ def _declaration_regions(html: str) -> str:
             if include_name:  # keep `font-family="…"` whole so the attribute regex can see the name
                 mark(tag_start + m.start(), tag_start + m.end())
                 continue
-            group = 1 if m.group(1) is not None else 2
+            group = next(i for i in range(1, m.re.groups + 1) if m.group(i) is not None)
             mark(tag_start + m.start(group), tag_start + m.end(group))
 
     tags: list[tuple[int, str]] = []
@@ -618,37 +1071,56 @@ def _declaration_regions(html: str) -> str:
         mark_attr_value(tag, tag_start, DECL_STYLE_ATTR_RE)
         mark_attr_value(tag, tag_start, FONT_FAMILY_ATTR_RE, include_name=True)
         if re.match(r"<\s*link\b", tag, re.I):
-            mark_attr_value(tag, tag_start, HREF_ATTR_RE)
+            # Only a stylesheet import carries font declarations: a favicon / preload URL that
+            # happens to contain `family=Roboto` is not a font declaration (issue #7 R10 verifier).
+            if "stylesheet" in _parse_element_attrs(tag).get("rel", "").lower().split():
+                mark_attr_value(tag, tag_start, HREF_ATTR_RE)
     return "".join(ch if keep[j] else ("\n" if ch == "\n" else " ")
                    for j, ch in enumerate(html))
 
-def _parse_font_shorthand(value: str) -> tuple[float | None, float | None, str | None]:
-    """(size_px, line_height, family) out of a `font:` shorthand; None where absent.
+# One `font:` size token: a literal length, or `var(--name[, fallback])`. A variable resolves at
+# computed-value time, so `font:700 var(--fz, 48px)/1.0 Lobster` is a 48px/1.0 Lobster; the
+# literal-only parse let both H3a and H6 walk through (issue #7 R10 third re-audit).
+FONT_SIZE_TOKEN = (r"(?:var\(\s*--[A-Za-z][\w-]*\s*(?:,[^()]*)?\)"
+                   r"|[0-9.]+(?:px|pt|em|rem|%))")
+
+def _parse_font_shorthand(value: str, custom: dict[str, str] | None = None
+                          ) -> tuple[float | None, str | None, str | None]:
+    """(size_px, raw line-height, family) out of a `font:` shorthand; None where absent.
 
     The longhands were the only parsed route, so `font:700 48px/1.0 Lobster` carried both a giant
-    line-height violation and a non-shipped family straight through the lint (issue #7 R10 review).
+    line-height violation and a non-shipped family straight through the lint (issue #7 R10 review),
+    and `font:700 3rem/1.0 Inter` hid a 48px size behind a unit that was never converted (verifier).
+    The size may also be a `var(--…)`: its fallback (or the document's own declaration) is resolved,
+    so `font:700 var(--fz, 48px)/1.0 Lobster` is the same 48px/1.0 Lobster (third re-audit).
     """
-    m = re.search(r"(?<![\w.])(\d+(?:\.\d+)?)(px|pt|em|rem|%)"
-                  r"(?:\s*/\s*(\d+(?:\.\d+)?)(px|em|rem|%)?)?\s+(.+)$", value)
+    m = re.search(r"(?<![\w.])(?P<size>" + FONT_SIZE_TOKEN + r")"
+                  r"(?:\s*/\s*(?P<lh>[0-9.]+)\s*(?P<lhu>px|pt|em|rem|%)?)?\s+(?P<family>.+)$",
+                  value)
     if not m:
         return None, None, None
-    size = float(m.group(1)) if m.group(2) == "px" else None  # only px compares with H3
-    line_height = float(m.group(3)) if m.group(3) else None
-    family = re.sub(r"!\s*important\s*$", "", m.group(5), flags=re.I).strip()
+    size = _font_size_px(m.group("size"))
+    if size is None and m.group("size").lower().startswith("var("):
+        resolved = _resolve_custom_prop(m.group("size"), custom or {})
+        if resolved:
+            size = _font_size_px(resolved)
+    line_height = (m.group("lh") + (m.group("lhu") or "")) if m.group("lh") else None
+    family = re.sub(r"!\s*important\s*$", "", m.group("family"), flags=re.I).strip()
     return size, line_height, family or None
 
 
-def _type_values(merged: dict[str, tuple[str, str]]) -> dict[str, tuple[str, str]]:
+def _type_values(merged: dict[str, tuple[str, str]],
+                 custom: dict[str, str] | None = None) -> dict[str, tuple[str, str]]:
     """font-size / line-height / letter-spacing as (raw value, source), folding `font:` in."""
     out = {prop: merged[prop] for prop in ("font-size", "line-height", "letter-spacing")
            if prop in merged}
     shorthand = merged.get("font")
     if shorthand:
-        size, line_height, _family = _parse_font_shorthand(shorthand[0])
+        size, line_height, _family = _parse_font_shorthand(shorthand[0], custom)
         if size is not None and "font-size" not in out:
             out["font-size"] = (f"{size:g}px", shorthand[1])
         if line_height is not None and "line-height" not in out:
-            out["line-height"] = (f"{line_height:g}", shorthand[1])
+            out["line-height"] = (line_height, shorthand[1])
     return out
 
 def document_font_issues(html: str) -> list[tuple[str, int, str]]:
@@ -657,10 +1129,11 @@ def document_font_issues(html: str) -> list[tuple[str, int, str]]:
     for pattern in (r"<script[\s\S]*?</script>", r"<!--[\s\S]*?-->", r"/\*[\s\S]*?\*/"):
         # Mask instead of deleting: offsets must keep pointing at the original file.
         scan = re.sub(pattern, lambda m: " " * len(m.group(0)), scan, flags=re.I)
+    import_scan = _import_family_regions(scan)  # `family=` counts only in a real font import
     scan = _declaration_regions(scan)  # only <style>, style= and font attrs are declarations
     # A declaration value may contain quoted family names; stop at the declaration/attribute end.
-    value_body = r"((?:[^;{}\"']|'[^']*'|\"[^\"]*\")+)"
-    custom = {m.group(1).lower(): m.group(2).strip()
+    value_body = r"((?:&[A-Za-z#0-9]+;|[^;{}\"']|'[^']*'|\"[^\"]*\")+)"
+    custom = {m.group(1).lower(): unescape(m.group(2)).strip()
               for m in re.finditer(r"(--[A-Za-z][\w-]*)\s*:\s*" + value_body, scan)}
     issues: list[tuple[str, int, str]] = []
     seen: set[tuple[str, int]] = set()
@@ -695,19 +1168,20 @@ def document_font_issues(html: str) -> list[tuple[str, int, str]]:
                 continue
             check(token, offset)
 
-    for m in re.finditer(r"family=([^&'\")\s]+)", scan):
-        for part in m.group(1).split("|"):
+    for m in re.finditer(r"family=([^&'\")\s]+)", import_scan):
+        for part in unescape(m.group(1)).split("|"):
             check(part.replace("+", " ").split(":")[0], m.start(1))
     for m in re.finditer(r"font-family\s*:\s*" + value_body, scan, re.I):
-        check_families(m.group(1), m.start(1))
-    for m in re.finditer(r'''(?<![\w-])font-family\s*=\s*(?:"([^"]*)"|'([^']*)')''', scan, re.I):
+        # `style="font-family:&quot;Inter&quot;"` is the same declaration spellable in HTML: decode
+        # the entities first or the family reads as the junk token `&quot` (issue #7 R10 verifier).
+        check_families(unescape(m.group(1)), m.start(1))
+    for m in FONT_FAMILY_ATTR_RE.finditer(scan):
         # SVG presentation attribute: `font-family="Lobster"` has no colon, so the longhand regex
-        # above never sees it (the H6 contract promised it is read).
-        value = m.group(1) if m.group(1) is not None else (m.group(2) or "")
-        offset = m.start(1) if m.group(1) is not None else m.start(2)
-        check_families(value, offset)
+        # above never sees it; the unquoted spelling (`font-family=Lobster`) counts too.
+        _gi, value = _first_group(m)
+        check_families(unescape(value), m.start(_gi))
     for m in re.finditer(r"\bfont\s*:\s*" + value_body, scan, re.I):
-        _size, _line_height, family = _parse_font_shorthand(m.group(1))
+        _size, _line_height, family = _parse_font_shorthand(unescape(m.group(1)), custom)
         if family:
             check_families(family, m.start(1))
     return issues
@@ -720,89 +1194,243 @@ def _style_attr(attrs: str) -> str:
     return _attr_value(m) if m else ""
 
 
-def _element_nodes(slide_html: str) -> dict[str, object]:
-    """Tiny stack-based element tree of one slide (regex, no parser dependency)."""
-    root: dict[str, object] = {"tag": "", "attrs": "", "start": 0, "parent": None, "children": []}
+def _open_ancestors(html: str, offset: int) -> list[tuple[str, str]]:
+    """(tag, attrs) of every element still open at `offset`, outermost first.
+
+    `_element_nodes` parses one `<section>` with a synthetic root, so a selector written from the
+    canvas outward (`.deck .b1{…}`, `body .chart > .bar{…}`) could never match — the real ancestors
+    live outside the section (issue #7 R10 second re-audit). Comments/scripts/styles are blanked
+    first (same length, so a stray tag in a comment cannot desynchronise the stack), then the open
+    elements are replayed.
+    """
+    prefix = html[:offset]
+    for pattern in (r"<!--[\s\S]*?-->", r"<script[\s\S]*?</script>", r"<style[\s\S]*?</style>"):
+        prefix = re.sub(pattern, lambda m: " " * len(m.group(0)), prefix, flags=re.I)
+    stack: list[tuple[str, str]] = []
+    for m in HTML_TAG_RE.finditer(prefix):
+        closing, tag, attrs, selfclose = m.group(1), m.group(2).lower(), m.group(3), m.group(4)
+        if closing:
+            for i in range(len(stack) - 1, -1, -1):
+                if stack[i][0] == tag:
+                    del stack[i:]
+                    break
+            continue
+        if not selfclose and tag not in VOID_HTML_TAGS:
+            stack.append((tag, attrs))
+    return stack
+
+def _element_nodes(slide_html: str,
+                   ancestors: list[tuple[str, str]] | None = None) -> dict[str, object]:
+    """Tiny stack-based element tree of one slide (regex, no parser dependency).
+
+    Nodes carry what the selector matcher needs: the real class/id/attribute map, the 1-based
+    sibling and per-tag positions (for `:nth-child()` / `:nth-of-type()`), and tag offsets, so a
+    violation can be attributed to the element that actually matches (issue #7 R10 verifier).
+    `ancestors` (outermost first) are the real enclosing elements of the document; they hang above
+    the synthetic root so chains like `.deck .b1{…}` resolve, but they are never traversed as
+    slide content.
+    """
+    root: dict[str, object] = {"tag": "", "attrs": "", "start": 0, "open_end": 0,
+                               "close_start": len(slide_html), "parent": None, "children": [],
+                               "html": slide_html, "class_list": [], "classes": frozenset(),
+                               "attrs_map": {}, "index": 0, "type_index": 0,
+                               "sibling_count": 0, "type_count": 0}
+    if ancestors:
+        parent: dict[str, object] | None = None
+        for tag, attrs in ancestors:
+            parent = {"tag": tag, "attrs": attrs, "start": 0, "open_end": 0, "close_start": 0,
+                      "parent": parent, "children": [], "html": "",
+                      "class_list": _class_attr(attrs), "classes": frozenset(_class_attr(attrs)),
+                      "attrs_map": _parse_element_attrs(attrs),
+                      "index": 1, "type_index": 1, "sibling_count": 1, "type_count": 1}
+        root["parent"] = parent
     stack: list[dict[str, object]] = [root]
     for m in HTML_TAG_RE.finditer(slide_html):
         closing, tag, attrs, selfclose = m.group(1), m.group(2).lower(), m.group(3), m.group(4)
         if closing:
             for i in range(len(stack) - 1, 0, -1):
                 if stack[i]["tag"] == tag:
+                    node = stack[i]
+                    if "close_start" not in node:
+                        node["close_start"] = m.start()
                     del stack[i:]
                     break
             continue
         node: dict[str, object] = {"tag": tag, "attrs": attrs, "start": m.start(),
-                                   "parent": stack[-1], "children": []}
+                                   "open_end": m.end(), "parent": stack[-1], "children": [],
+                                   "html": slide_html, "class_list": _class_attr(attrs),
+                                   "classes": frozenset(_class_attr(attrs)),
+                                   "attrs_map": _parse_element_attrs(attrs)}
         stack[-1]["children"].append(node)  # type: ignore[union-attr]
         if not selfclose and tag not in VOID_HTML_TAGS:
             stack.append(node)
+    _number_nodes(root)
     return root
 
+def _number_nodes(node: dict[str, object]) -> None:
+    """1-based sibling and per-tag positions, used by the structural pseudo-classes."""
+    children = list(node["children"])  # type: ignore[arg-type]
+    counts: dict[str, int] = {}
+    for index, child in enumerate(children, 1):
+        child["index"] = index
+        tag = str(child["tag"])
+        counts[tag] = counts.get(tag, 0) + 1
+        child["type_index"] = counts[tag]
+        child["sibling_count"] = len(children)
+        child["type_count"] = sum(1 for c in children if c["tag"] == tag)
+    for child in children:
+        _number_nodes(child)
+
+def _has_text(node: dict[str, object]) -> bool:
+    """True when the element's own region carries non-whitespace text (cards have content)."""
+    html = str(node["html"])
+    start = int(node["open_end"])  # type: ignore[arg-type]
+    end = int(node.get("close_start", len(html)))  # type: ignore[arg-type]
+    return bool(re.sub(r"<" + ATTRS_SPAN + "*>", "", html[start:end]).strip())
+
+def _has_content(node: dict[str, object]) -> bool:
+    """True when the element carries text OR child elements (a card has content, a bar does not).
+
+    The documented card exemption is "a block that carries text or elements is a card, not a bar"
+    (references/constraints.md): a 3-card row whose cards hold only markup (`<svg>` + `<span>`,
+    `<img>` + an overlay div) carries no text yet is still a card row, and the text-only test
+    flagged it (issue #7 R10 third re-audit). Content-free single-child wrappers are folded before
+    this test, so a wrapped bar still reads as a bar. Ceiling: a bar that itself carries child
+    elements reads as a card — the same trade-off the card false positive forced.
+    """
+    return _has_text(node) or bool(node["children"])
+
+# A real `<table>` with shipped values, not merely the tag: the H7 exemption exists because the
+# numbers reach the export in an editable table (the shipped chart-line.html), so an empty,
+# commented-out or value-less table must not buy it (issue #7 R10 third re-audit).
+TABLE_RE = re.compile(r"<table\b" + ATTRS_SPAN + r"*?>([\s\S]*?)</table\s*>", re.I)
+
+def _ships_table_values(slide_html: str) -> bool:
+    """True when the slide carries a <table> whose cells hold text (the values are in the export)."""
+    body = re.sub(r"<script[\s\S]*?</script>|<style[\s\S]*?</style>", " ", slide_html, flags=re.I)
+    for m in TABLE_RE.finditer(body):
+        if re.sub(r"<" + ATTRS_SPAN + r"*>", " ", m.group(1)).strip():
+            return True
+    return False
+
+def _flatten_bars(node: dict[str, object], rules: list[dict[str, object]],
+                  custom: dict[str, str] | None = None
+                  ) -> list[tuple[dict[str, object], dict[str, tuple[str, str]]]]:
+    """(element, effective declarations) for the children, transparent wrappers folded in.
+
+    A chart wrapped as `<div class="w"><div class="bar" style="height:40px"></div></div>` per bar
+    still reads as three sibling bars once the content-free single-child wrappers are skipped, and
+    a wrapper that carries the size itself (`<div class="w" style="height:40px">` around an empty
+    bar) contributes its declarations instead of being dropped (issue #7 R10 verifier).
+    """
+    items: list[tuple[dict[str, object], dict[str, tuple[str, str]]]] = []
+    for child in list(node["children"]):  # type: ignore[arg-type]
+        chain: list[dict[str, object]] = [child]  # type: ignore[list-item]
+        current: dict[str, object] = child  # type: ignore[assignment]
+        for _ in range(8):
+            if (current["tag"] in ("div", "span") and len(current["children"]) == 1  # type: ignore[arg-type]
+                    and not _has_text(current)):
+                current = current["children"][0]  # type: ignore[index,assignment]
+                chain.append(current)
+            else:
+                break
+        merged: dict[str, tuple[str, str]] = {}
+        for element in chain:  # outer first; the inner element wins when both declare a property
+            decls, _raw = _element_declarations(element, rules, custom, chains=True)
+            merged.update(decls)
+        items.append((current, merged))
+    return items
 
 def hand_drawn_chart_issues(slides: list[tuple[str, int]],
                             rules: list[dict[str, object]],
-                            custom: dict[str, str] | None = None
+                            custom: dict[str, str] | None = None,
+                            html: str | None = None
                             ) -> list[tuple[int, int, str, str]]:
     """H7 hits as (slide number, file offset, message, excerpt).
 
-    Sizes are read from the element's *effective* declarations (inline plus the classes it wears,
-    with `var(--…)` resolved), so moving the bar heights into `.b1{height:40px}` or `.b2{min-height:…}`
-    does not hide the figure from the rule. Bars are `<div>`/`<span>` siblings; a chart drawn with
-    spans instead of divs is the same failure.
+    Sizes are read from the element's *effective* declarations (inline plus every rule it matches,
+    with `var(--…)` resolved), so moving bar heights into `.b1{height:40px}`,
+    `.bar:nth-child(2){height:90px}`, `.bars > .bar{…}` or `.deck .bar{…}` does not hide the figure:
+    the selector matcher resolves the real element and its real ancestors (issue #7 R10 verifier).
+    Bars are `<div>`/`<span>` siblings (content-free single-child wrappers are folded, carrying
+    their own size; a wrapper that holds the height is the bar). A block that carries text OR child
+    elements is a card, not a bar — a 3-card row with one taller featured card is not a hand-drawn
+    chart, whether the cards carry text or only markup (issue #7 R10 third re-audit) — and a
+    sibling that is not a candidate (a caption `<h3>`, an axis label, a legend) is ignored instead
+    of hiding the bars (issue #7 R10 second re-audit: one such sibling suppressed the whole rule).
     """
     bar_tags = frozenset({"div", "span"})
     hits: list[tuple[int, int, str, str]] = []
     for slide_no, (slide_html, slide_start) in enumerate(slides, 1):
-        # A slide that already carries the values in a real <table> is not the failure R10 targets:
+        slide_html = re.sub(r"<!--[\s\S]*?-->", " ", slide_html)
+        # A slide that already ships the values in a real <table> is not the failure R10 targets:
         # the numbers reach the export as an editable table, and the div bars are illustration (the
         # shipped chart-line.html is exactly this shape: table + div bars, unmarked). The rule is
-        # about figures whose numbers exist nowhere in an exportable form.
-        if "<table" in slide_html.lower():
+        # about figures whose numbers exist nowhere in an exportable form, so the exemption needs a
+        # table that actually holds cell text — a raw substring test let a commented-out
+        # `<!-- <table></table> -->` (or an empty `<table></table>`) buy it (issue #7 R10 third
+        # re-audit).
+        if _ships_table_values(slide_html):
             continue
-        slide_html = re.sub(r"<!--[\s\S]*?-->", " ", slide_html)
-        todo = [_element_nodes(slide_html)]
+        ancestors = _open_ancestors(html, slide_start) if html else []
+        todo = [_element_nodes(slide_html, ancestors)]
         while todo:
             node = todo.pop()
-            children = node["children"]  # type: ignore[assignment]
-            todo.extend(children)  # type: ignore[arg-type]
-            if len(children) < 3 or any(k["tag"] not in bar_tags for k in children):
-                continue
-            chain = ""
-            ancestor: dict[str, object] | None = node
-            inside_svg = False
-            while ancestor is not None:
-                inside_svg = inside_svg or ancestor["tag"] == "svg"
-                chain += str(ancestor["attrs"])
-                ancestor = ancestor["parent"]  # type: ignore[assignment]
-            if inside_svg or "data-chart" in chain:
-                continue  # sanctioned: an SVG chart, or a deliberate non-chart marker
-            groups: dict[str, list[tuple[dict[str, tuple[str, str]], dict[str, object]]]] = {}
-            for kid in children:
-                decls, _raw = _element_declarations(str(kid["attrs"]), str(kid["tag"]),
-                                                    rules, custom)
-                groups.setdefault(_shape_of(decls), []).append((decls, kid))
-            for group in groups.values():
-                if len(group) < 3:
+            todo.extend(node["children"])  # type: ignore[arg-type]
+            # A bar chart's bars are ADJACENT siblings; other siblings (a caption <h3>, an axis
+            # label, a legend) are ignored instead of vetoing the rule (issue #7 R10 second
+            # re-audit: one such sibling suppressed everything). The run requirement is what keeps
+            # a meter list out: chart-pie.html interleaves each percentage meter with its legend
+            # row, so no three candidates are adjacent. Ceiling: bars deliberately interleaved
+            # with sibling labels read as a meter list and are left alone.
+            run: list[tuple[dict[str, object], dict[str, tuple[str, str]]]] = []
+            runs: list[list[tuple[dict[str, object], dict[str, tuple[str, str]]]]] = []
+            for kid, decls in _flatten_bars(node, rules, custom):
+                if kid["tag"] in bar_tags and not _has_content(kid):
+                    run.append((kid, decls))
+                else:
+                    if run:
+                        runs.append(run)
+                    run = []
+            if run:
+                runs.append(run)
+            for children in runs:
+                if len(children) < 3:
                     continue
-                heights = set().union(*(_declared_sizes(decls, ("height", "min-height"))
-                                        for decls, _k in group))
-                widths = set().union(*(_declared_sizes(decls, ("width", "min-width"))
-                                       for decls, _k in group))
-                if len(heights) >= 2 or len(widths) >= 2:
-                    first_attrs = str(group[0][1]["attrs"])
-                    bar_tag = str(group[0][1]["tag"])
-                    inline_sample = _style_attr(first_attrs)
-                    if inline_sample:
-                        where = f'style="{inline_sample[:80]}"'
-                    else:
-                        where = f'class="{" ".join(_class_attr(first_attrs))}"'
-                    hits.append((slide_no, slide_start + int(node["start"]),  # type: ignore[arg-type]
-                                 f"slide at {slide_start}: {len(group)} sibling <{bar_tag}> differ "
-                                 f"only in height/width and carry no data-chart — a hand-drawn chart "
-                                 f"cannot carry verifiable values ({where})",
-                                 f"{len(group)}x <{bar_tag}>: {where}"))
-                    break  # one hit per parent
+                chain = ""
+                ancestor: dict[str, object] | None = node
+                inside_svg = False
+                while ancestor is not None:
+                    inside_svg = inside_svg or ancestor["tag"] == "svg"
+                    chain += str(ancestor["attrs"])
+                    ancestor = ancestor["parent"]  # type: ignore[assignment]
+                if inside_svg or "data-chart" in chain:
+                    continue  # sanctioned: an SVG chart, or a deliberate non-chart marker
+                groups: dict[str, list[tuple[dict[str, tuple[str, str]], dict[str, object]]]] = {}
+                for kid, decls in children:
+                    groups.setdefault(_shape_of(decls), []).append((decls, kid))
+                for group in groups.values():
+                    if len(group) < 3:
+                        continue
+                    heights = set().union(*(_declared_sizes(decls, ("height", "min-height"))
+                                            for decls, _k in group))
+                    widths = set().union(*(_declared_sizes(decls, ("width", "min-width"))
+                                           for decls, _k in group))
+                    if len(heights) >= 2 or len(widths) >= 2:
+                        first = group[0][1]
+                        first_attrs = str(first["attrs"])
+                        bar_tag = str(first["tag"])
+                        inline_sample = _style_attr(first_attrs)
+                        if inline_sample:
+                            where = f'style="{inline_sample[:80]}"'
+                        else:
+                            where = f'class="{" ".join(_class_attr(first_attrs))}"'
+                        hits.append((slide_no, slide_start + int(node["start"]),  # type: ignore[arg-type]
+                                     f"slide at {slide_start}: {len(group)} sibling <{bar_tag}> differ "
+                                     f"only in height/width and carry no data-chart — a hand-drawn chart "
+                                     f"cannot carry verifiable values ({where})",
+                                     f"{len(group)}x <{bar_tag}>: {where}"))
+                        break  # one hit per parent
     return hits
 
 # Severity + prescription tables (issue #7 R02). The ONLY place fix advice lives:
@@ -810,12 +1438,12 @@ def hand_drawn_chart_issues(slides: list[tuple[str, int]],
 # (LandPPT's lesson: scanning free text for "major" rewrote pages that were fine).
 SEVERITY_OF = {
     "H1": "blocker", "H2": "blocker", "H3d": "blocker", "H5": "blocker", "H6": "blocker",
-    "H3a": "major", "H3b": "major", "H3c": "major", "H4": "major", "H7": "major",
+    "H3a": "major", "H3b": "major", "H3c": "major", "H4": "major", "H7": "major", "H8": "major",
 }
 FIX_CLASS_OF = {
     "H1": "markup", "H2": "markup", "H3a": "type", "H3b": "type",
     "H3c": "layout", "H3d": "layout", "H4": "color", "H5": "layout",
-    "H6": "type", "H7": "markup",
+    "H6": "type", "H7": "markup", "H8": "type",
 }
 FIX_HINTS = {
     "H1": "remove the gradient text (background-clip:text) and use one solid token colour, e.g. style=\"color:var(--fg)\"",
@@ -828,6 +1456,7 @@ FIX_HINTS = {
     "H5": 'wrap the pages in <div class="deck"> (fixed 1920x1080); without it the measured geometry is relative to the whole document',
     "H6": 'use a family this skill ships (Inter / Noto Sans SC / Noto Serif SC / JetBrains Mono / Playfair Display / Space Grotesk / IBM Plex Mono / Archivo Black) or a platform fallback; the message names the closest metric-compatible one',
     "H7": 'replace the div bars with the inline <svg> chart from references/graphics.md and keep the real values; add a data-chart marker only when the element is deliberately not a chart',
+    "H8": 'shrink the type first; if it still overflows shorten the copy; if the claim needs the words pick a different family - never resize the template boxes (slotfit.validate rules: max_chars / max_lines / required / kind / fill band)',
 }
 
 def _authored_slide_of(slides: list[tuple[str, int]], joined_offset: int) -> int:
@@ -872,7 +1501,7 @@ def lint_records(html: str, filename: str) -> list[dict[str, object]]:
         })
 
     authored = "\n".join(s for s, _ in slides) if slides else html
-    if slides and not re.search(r'class="[^"]*\bdeck\b', html):
+    if slides and not _has_class(html, "deck"):
         add("H5",
             "no .deck canvas: <section class=slide> pages sit directly in <body>; wrap them in "
             '<div class="deck"> (fixed 1920x1080) or the measured geometry is relative to the whole document',
@@ -890,7 +1519,7 @@ def lint_records(html: str, filename: str) -> list[dict[str, object]]:
                 _authored_slide_of(slides, m.start()), m.start(), f"{label}: …{ctx}…")
     for cls in sorted(clip_text_classes(html)):
         for m in CLASS_ATTR_RE.finditer(authored):
-            if cls in _attr_value(m).split():
+            if cls in _class_names(_attr_value(m)):
                 ctx = joined_ctx(m.start(), m.end())
                 add("H1",
                     f'class "{cls}" sets background-clip:text (Chromium print paints a stray strip) at offset {m.start()}: …{ctx}…',
@@ -902,17 +1531,20 @@ def lint_records(html: str, filename: str) -> list[dict[str, object]]:
         (re.compile(r'backdrop-filter\s*:', re.I), "backdrop-filter"),
         (re.compile(r'mix-blend-mode\s*:', re.I), "mix-blend-mode"),
         (re.compile(r'<canvas\b', re.I), "<canvas>"),
-        (re.compile(r'<img\b[^>]*\bsrc\s*=\s*"(https?://[^"]+)"', re.I), "http(s) img src"),
     ]
     for pat, label in h2_patterns:
         for m in pat.finditer(authored):
             ctx = joined_ctx(m.start(), m.end())
             add("H2", f"{label} at offset {m.start()}: …{ctx}…",
                 _authored_slide_of(slides, m.start()), m.start(), f"{label}: …{ctx}…")
+    for tag_start, tag_end in _remote_image_tags(authored):
+        ctx = joined_ctx(tag_start, tag_end)
+        add("H2", f"http(s) img src at offset {tag_start}: …{ctx}…",
+            _authored_slide_of(slides, tag_start), tag_start, f"http(s) img src: …{ctx}…")
 
     # H3/H4 are slide-scoped
     for slide_html, slide_start in slides:
-        open_tag_m = re.match(r'<section\b[^>]*>', slide_html, re.I)
+        open_tag_m = SECTION_OPEN_RE.match(slide_html)
         slide_no = _file_slide_of(slides, slide_start)
         if open_tag_m:
             open_tag = open_tag_m.group(0)
@@ -926,54 +1558,46 @@ def lint_records(html: str, filename: str) -> list[dict[str, object]]:
             style_val = _attr_value(sm)
             offset = slide_start + sm.start()
             inline_decls = css_declarations(style_val)
-            if custom:
-                inline_decls = {p: (_resolve_custom_prop(v, custom) or v)
-                                for p, v in inline_decls.items()}
-            metrics = _type_values({p: (v, "inline") for p, v in inline_decls.items()})
+            inline_decls = {p: (_resolve_custom_prop(v, custom or {}) or v)
+                            for p, v in inline_decls.items()}
+            metrics = _type_values({p: (v, "inline") for p, v in inline_decls.items()}, custom)
             fs_val, _fs_src = metrics.get("font-size", (None, None))
-            fs_m = re.match(r"\s*([0-9.]+)px", fs_val, re.I) if fs_val else None
-            if fs_m:
-                fs = float(fs_m.group(1))
-                if fs >= 48:
-                    lh_val, _lh_src = metrics.get("line-height", (None, None))
-                    lh_m = LEADING_NUMBER_RE.match(lh_val) if lh_val else None
-                    if lh_m:
-                        try:
-                            lh = float(lh_m.group(1))
-                            if lh < 1.15 - 1e-9:
-                                add("H3a",
-                                    f"slide at {slide_start}: font-size:{fs}px with line-height:{lh} < 1.15 (style=\"{style_val[:80]}\")",
-                                    slide_no, offset, f"font-size:{fs}px line-height:{lh}")
-                        except ValueError:
-                            pass
-                    ls_val, _ls_src = metrics.get("letter-spacing", (None, None))
-                    if ls_val:
-                        ls_raw = (ls_val.strip().rstrip(";").split() or [""])[0]
-                        em_m = EM_RE.match(ls_raw)
-                        px_m = PX_RE.match(ls_raw)
-                        if em_m:
-                            em_val = float(em_m.group(1))
-                            if em_val < -0.04 - 1e-9:
-                                add("H3b",
-                                    f"slide at {slide_start}: font-size:{fs}px letter-spacing:{ls_raw} tighter than -0.04em (style=\"{style_val[:80]}\")",
-                                    slide_no, offset, f"letter-spacing:{ls_raw} at {fs}px")
-                        elif px_m:
-                            px_val = float(px_m.group(1))
-                            em_equiv = px_val / fs if fs else 0
-                            if em_equiv < -0.04 - 1e-9:
-                                add("H3b",
-                                    f"slide at {slide_start}: font-size:{fs}px letter-spacing:{ls_raw} (~{em_equiv:.3f}em) tighter than -0.04em",
-                                    slide_no, offset, f"letter-spacing:{ls_raw} (~{em_equiv:.3f}em)")
-                            elif px_val < -7.9:
-                                add("H3b",
-                                    f"slide at {slide_start}: font-size:{fs}px letter-spacing:{ls_raw} tighter than -0.04em (px heuristic)",
-                                    slide_no, offset, f"letter-spacing:{ls_raw} (px heuristic)")
+            fs = _font_size_px(fs_val)
+            if fs is not None and fs >= 48:
+                lh_val, _lh_src = metrics.get("line-height", (None, None))
+                lh = _line_height_ratio(lh_val, fs)
+                if lh is not None and lh < 1.15 - 1e-9:
+                    add("H3a",
+                        f"slide at {slide_start}: font-size:{fs}px with line-height:{lh} < 1.15 (style=\"{style_val[:80]}\")",
+                        slide_no, offset, f"font-size:{fs}px line-height:{lh}")
+                ls_val, _ls_src = metrics.get("letter-spacing", (None, None))
+                if ls_val:
+                    ls_raw = (ls_val.strip().rstrip(";").split() or [""])[0]
+                    em_m = EM_RE.match(ls_raw)
+                    px_m = PX_RE.match(ls_raw)
+                    if em_m:
+                        em_val = float(em_m.group(1))
+                        if em_val < -0.04 - 1e-9:
+                            add("H3b",
+                                f"slide at {slide_start}: font-size:{fs}px letter-spacing:{ls_raw} tighter than -0.04em (style=\"{style_val[:80]}\")",
+                                slide_no, offset, f"letter-spacing:{ls_raw} at {fs}px")
+                    elif px_m:
+                        px_val = float(px_m.group(1))
+                        em_equiv = px_val / fs if fs else 0
+                        if em_equiv < -0.04 - 1e-9:
+                            add("H3b",
+                                f"slide at {slide_start}: font-size:{fs}px letter-spacing:{ls_raw} (~{em_equiv:.3f}em) tighter than -0.04em",
+                                slide_no, offset, f"letter-spacing:{ls_raw} (~{em_equiv:.3f}em)")
+                        elif px_val < -7.9:
+                            add("H3b",
+                                f"slide at {slide_start}: font-size:{fs}px letter-spacing:{ls_raw} tighter than -0.04em (px heuristic)",
+                                slide_no, offset, f"letter-spacing:{ls_raw} (px heuristic)")
             mw = re.search(r'\bmin-width\s*:\s*([^;"]+)', style_val, re.I)
             if mw:
                 raw = mw.group(1).strip()
-                if custom and "var(" in raw:
-                    raw = _resolve_custom_prop(raw, custom) or raw
-                if not re.match(r'^\s*0(\s|px|em|rem|%|$)', raw):
+                if "var(" in raw:
+                    raw = _resolve_custom_prop(raw, custom or {}) or raw
+                if _min_width_is_bad(raw):
                     add("H3c", f'slide at {slide_start}: min-width in style="{style_val[:80]}"',
                         slide_no, offset, f"min-width:{raw}")
         for hm in HEX_RE.finditer(slide_html):
@@ -982,41 +1606,38 @@ def lint_records(html: str, filename: str) -> list[dict[str, object]]:
                 slide_no, slide_start + hm.start(), f"{hm.group(0)}: …{ctx}…")
 
     # R10: a violation cannot hide in the deck's own CSS (issue #7 F08, re-audited in R10). Every
-    # rule the element matches (class / compound / id / attribute / plain pseudo, case/quote-
-    # insensitive attributes) is merged into its effective declarations with real CSS precedence
-    # (`!important`, then source order, then inline) and resolvable `var(--…)` values; the
-    # inline-only pass above already reported the pure inline cases (byte-identical messages), so
-    # these only add the ones the inline scan cannot see.
+    # combinator-free rule the element matches (tag / class / compound / id / attribute / pseudo) is
+    # resolved against the real element tree and merged into its effective declarations with real
+    # CSS precedence (`!important`, then specificity, then source order, then inline) and resolvable
+    # `var(--…)` values; descendant/child chains stay a declared ceiling here (see `_matching_rules`),
+    # and the inline-only pass above already reported the pure inline cases (byte-identical
+    # messages), so these only add the ones the inline scan cannot see.
     class_rules = css_class_rules(html)
     if class_rules:
         reported_hex: set[tuple[int, str, str]] = set()
         for slide_html, slide_start in slides:
             slide_no = _file_slide_of(slides, slide_start)
-            for em in ELEMENT_START_TAG_RE.finditer(slide_html):
-                attrs = em.group(2)
-                classes = _class_attr(attrs)
-                tag = em.group(1).lower()
-                element = _parse_element_attrs(attrs)
-                if not _matching_rules(class_rules, classes, tag, element):
+            todo = [_element_nodes(slide_html)]
+            while todo:
+                node = todo.pop()
+                todo.extend(node["children"])  # type: ignore[arg-type]
+                if not node["tag"] or not _matching_rules(class_rules, node):
                     continue
-                style_m = STYLE_ATTR_RE.search(attrs)
-                inline = css_declarations(_attr_value(style_m)) if style_m else {}
-                merged = _merged_declarations(classes, tag, class_rules, inline, element, custom)
-                metrics = _type_values(merged)
-                offset = slide_start + em.start()
+                inline = css_declarations(_style_attr(str(node["attrs"])))
+                merged = _merged_declarations(node, class_rules, inline, custom)
+                metrics = _type_values(merged, custom)
+                offset = slide_start + int(node["start"])
+                classes = list(node["class_list"])  # type: ignore[arg-type]
 
                 fs_val, fs_src = metrics.get("font-size", (None, None))
-                fs = float(LEADING_NUMBER_RE.match(fs_val).group(1)) if fs_val and LEADING_NUMBER_RE.match(fs_val) else None
+                fs = _font_size_px(fs_val)
                 if fs is not None and fs >= 48:
                     lh_val, lh_src = metrics.get("line-height", (None, None))
-                    lh = None
-                    if lh_val:
-                        lh_m = LEADING_NUMBER_RE.match(lh_val)
-                        lh = float(lh_m.group(1)) if lh_m else None
+                    lh = _line_height_ratio(lh_val, fs)
                     if lh is not None and lh < 1.15 - 1e-9 and (fs_src == "class" or lh_src == "class"):
-                        owner = _owning_label(classes, tag, class_rules, "font-size", element) \
-                            or _owning_label(classes, tag, class_rules, "line-height", element) \
-                            or (classes[0] if classes else tag)
+                        owner = _owning_label(node, class_rules, "font-size") \
+                            or _owning_label(node, class_rules, "line-height") \
+                            or (classes[0] if classes else str(node["tag"]))
                         add("H3a",
                             f'slide at {slide_start}: class "{owner}" sets font-size:{fs_val} with line-height:{lh_val} < 1.15 at offset {offset}',
                             slide_no, offset, f'class "{owner}": font-size:{fs_val} line-height:{lh_val}')
@@ -1035,19 +1656,19 @@ def lint_records(html: str, filename: str) -> list[dict[str, object]]:
                             tight = em_equiv < -0.04 - 1e-9 or px_val < -7.9
                             detail = f"{ls_raw} (~{em_equiv:.3f}em)"
                         if tight:
-                            owner = _owning_label(classes, tag, class_rules, "letter-spacing", element) \
-                                or (classes[0] if classes else tag)
+                            owner = _owning_label(node, class_rules, "letter-spacing") \
+                                or (classes[0] if classes else str(node["tag"]))
                             add("H3b",
                                 f'slide at {slide_start}: class "{owner}" sets font-size:{fs_val} letter-spacing:{ls_raw} tighter than -0.04em at offset {offset}',
                                 slide_no, offset, f'class "{owner}": letter-spacing:{detail} at {fs_val}')
                 mw_val, mw_src = merged.get("min-width", (None, None))
                 if mw_val and mw_src == "class" and _min_width_is_bad(mw_val):
-                    owner = _owning_label(classes, tag, class_rules, "min-width", element) \
-                        or (classes[0] if classes else tag)
+                    owner = _owning_label(node, class_rules, "min-width") \
+                        or (classes[0] if classes else str(node["tag"]))
                     add("H3c",
                         f'slide at {slide_start}: class "{owner}" sets min-width:{mw_val} at offset {offset}',
                         slide_no, offset, f'class "{owner}": min-width:{mw_val}')
-                for cls, hex_literal in _class_rule_hexes(class_rules, classes, tag, element):
+                for cls, hex_literal in _class_rule_hexes(class_rules, node):
                     key = (slide_no, cls, hex_literal)
                     if key in reported_hex:
                         continue
@@ -1063,8 +1684,24 @@ def lint_records(html: str, filename: str) -> list[dict[str, object]]:
             font_offset, f'font "{family}"')
 
     # H7: the bare-div bar/line chart (R10 (4)).
-    for chart_slide, chart_offset, chart_message, chart_excerpt in hand_drawn_chart_issues(slides, class_rules, custom):
+    for chart_slide, chart_offset, chart_message, chart_excerpt in hand_drawn_chart_issues(
+            slides, class_rules, custom, html):
         add("H7", chart_message, chart_slide, chart_offset, chart_excerpt)
+
+    # H8: slot-contract capacity (issue #7 R06). `slotfit.deck_problems` owns the rules
+    # (same `validate()` findings fill()/tests use); the lint only maps them. Minor
+    # findings (fill_min / unknown key) stay advisory in the engine - the lint gate is
+    # blocker/major, exactly what a capacity overrun reports.
+    for page in slotfit.deck_problems(html):
+        slide_no = int(page["section"])
+        offset = slides[slide_no - 1][1] if 0 < slide_no <= len(slides) else 0
+        for problem in page["problems"]:
+            if problem.severity == "minor":
+                continue
+            add("H8",
+                f'slide {slide_no} ({page["family"]}) {problem.rule} {problem.slot}: '
+                f'{problem.description} - fix: {problem.suggested_fix}',
+                slide_no, offset, f'{problem.rule} {problem.slot}')
     return recs
 
 def lint_file(html: str, filename: str) -> dict[str, list[str]]:
@@ -1166,7 +1803,7 @@ def _json_result(path: Path, html: str) -> dict[str, object]:
 
 def main() -> None:
     reconfigure_stdio()
-    ap = argparse.ArgumentParser(description="Lint an html-deck file against H1-H7 (fail-closed)")
+    ap = argparse.ArgumentParser(description="Lint an html-deck file against H1-H8 (fail-closed)")
     ap.add_argument("files", nargs="+", type=Path, help="HTML file(s) to lint")
     ap.add_argument("--limit", type=int, default=0, help="max files to report per rule (0=10)")
     ap.add_argument("--json", action="store_true",
@@ -1254,12 +1891,12 @@ def main() -> None:
     print("--- summary (per rule) ---")
     for r in ["H1", "H2", "H3a", "H3b", "H3c", "H3d", "H4", "H5"]:
         print(f"  {r}: {summary[r]}")
-    for r in ["H6", "H7"]:
+    for r in ["H6", "H7", "H8"]:
         if summary[r]:
             print(f"  {r}: {summary[r]}")
     print(f"total files: {len(args.files)}  total hits: {total_hits}")
-    if summary["H6"] or summary["H7"]:
-        print("(H1-H7 are the only failures; [note] lines are composition guidance)")
+    if summary["H6"] or summary["H7"] or summary["H8"]:
+        print("(H1-H8 are the only failures; [note] lines are composition guidance)")
     else:
         print("(H1-H5 are the only failures; [note] lines are composition guidance)")
 

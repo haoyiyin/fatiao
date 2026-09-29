@@ -11,7 +11,7 @@ maximum copy each one takes, and the fill band the whole page must land in. The 
 
 | call | question |
 |---|---|
-| `validate(content, family)` | does this copy fit? (`required` / `kind` / `max_chars` / `max_lines` / family fill) |
+| `validate(content, family)` | does this copy fit? (contract/template drift / `required` / `kind` / `max_chars` / `max_lines` / family fill) |
 | `fill(family, content)` | write the copy into a **deep copy of the template section** (verbatim, one slot at a time) |
 | `capacity_report(html)` | what does one filled section actually carry, per slot? |
 | `capacity_reports(html)` | the same **per page**, for a whole deck: `[{index, family, slots}]` |
@@ -41,7 +41,7 @@ templates/slots/<family>.json
 |---|---|
 | `id` | the `data-slot="<id>"` attribute in the template. One element per id. |
 | `required` | `true` = the page has no meaning without it; a missing value is a **blocker**. |
-| `kind` | `text` today (`shape`/`image`/`table`/`chart` are reserved for the R08 block model and are not fillable yet). |
+| `kind` | `text` today (`shape`/`image`/`table`/`chart` are reserved for the R08 block model and are not fillable yet). The block-JSON render refuses an edit to a non-text slot block (image `mediaRef`, table cells, chart series, shape fill) with the block named, instead of accepting it and dropping it silently. |
 | `max_chars` | character ceiling for the copy, whitespace collapsed. |
 | `max_lines` | rendered-line ceiling; a line is estimated at `max_chars // max_lines` characters and every `\n` in the value starts a new line. |
 | `role` | what the slot says (`headline` / `metric` / `lede` / `point` / `label` / `value` / `source` / `support` / `eyebrow`). Docs and fix hints use it. |
@@ -51,7 +51,10 @@ templates/slots/<family>.json
 The template keeps the geometry: `data-family="<family>"` on the `<section>`, and
 `data-slot="<id>"` on each text element the contract names. **`data-slot` is a pure
 addition** — no size, colour or layout attribute may change with it, and `fill()` only
-ever splices the text between the open and close tags.
+ever splices the text between the open and close tags. The scanner accepts every HTML
+spelling of both attributes (`data-slot="metric"`, `data-slot='metric'`,
+`data-slot = "metric"`, `data-slot=metric`; same for the class/`data-family` reads), so a
+page cannot be invisible to the engine by quote style.
 
 ## Engine semantics
 
@@ -61,8 +64,21 @@ ever splices the text between the open and close tags.
   A supplied value is spliced into its own element **verbatim** (HTML-escaped, `\n` →
   `<br>`): copy that contains `{{…}}` is kept as typed — the engine never re-scans the
   inserted text, so nothing is silently deleted and one slot's text can never be pulled
-  into another. A blank value — `""`, `"  "` or `{"kind": "text", "text": ""}` —
+  into another. The block-JSON render (`deckjson.py`, R08) splices with **this same**
+  `splice_section()`: a JSON-edited slot page obeys the same contract as `fill()`.
+  A blank value — `""`, `"  "` or `{"kind": "text", "text": ""}` —
   counts as absent in both `validate()` and `fill()`.
+- **Contract/template drift is a finding, not a silent drop.** A slot the contract names
+  but the template has no `data-slot=<id>` element for can never be filled, so
+  `validate()` reports it as `slot.template` (**major**): `fill()` degrades instead of
+  returning a section without the supplied value, and `section_problems()` /
+  `deck_problems()` surface the page. `tests/test_slotfit.py` still fails fast on drift at
+  CI time; this is the runtime guard for a template edited after the contract shipped.
+- **Only text slots are fillable**, and the block model enforces it: `deckjson.py`'s
+  text-only splice refuses an edited non-text slot block (image `mediaRef`, table cells,
+  chart series, shape fill) with the block id and both kinds in the error, instead of
+  accepting the edit and dropping it. `references/blocks.md` carries the same rule for
+  the JSON side.
 - **Validation never degrades geometry.** Content that fails still emits the template's
   boxes byte-for-byte; `degraded` is `true` when any `blocker`/`major` problem exists.
   A caller that ignores it gets exactly the template geometry, plus the reasons.
@@ -87,9 +103,11 @@ Fix order for an out-of-capacity page — always in this order:
 4. Resizing the template's boxes is *not* part of this engine — that is how the families
    drifted and overlapping exports came back.
 
-Lint reports capacity problems as `major` (issue #7 R06); the engine's `Problem.rule`
-values (`slot.required`, `slot.max_chars`, `slot.max_lines`, `slot.fill_max`, …) are what
-a caller maps them from. The mapping is a call, not a reimplementation:
+Lint reports capacity problems as `H8` (**major**, issue #7 R06): `lint-deck.py` calls
+`slotfit.deck_problems(deck_html)` for every file it checks and maps the blocker/major findings into
+its own report (minor findings — a slightly under-filled page, an unknown slot key — stay advisory in
+the engine and do not fail the lint). The engine's `Problem.rule` values (`slot.required`,
+`slot.max_chars`, `slot.max_lines`, `slot.fill_max`, …) are what the mapping uses:
 
 ```python
 for page in slotfit.deck_problems(deck_html):      # [{section, family, problems}]
@@ -98,8 +116,8 @@ for page in slotfit.deck_problems(deck_html):      # [{section, family, problems
 ```
 
 `section` is the 1-based page number the linter already uses, and only pages with
-findings appear. `tests/test_slotfit.py` covers the seam; wiring the `lint-deck.py` call
-site is the linter's change.
+findings appear. `tests/test_slotfit.py` covers the seam end to end (engine → `H8` hit
+via `lint-deck.py`).
 
 ## Reverse-check — no drift
 
@@ -115,6 +133,9 @@ Every contract is checked against its template by `tests/test_slotfit.py`:
   and a filled section diffs only inside slot text nodes;
 - a supplied value comes back **verbatim** (braces kept, no cross-slot interpolation),
   and blank copy means the same thing to `validate()` and `fill()`;
+- deleting a `data-slot` element from a template makes `fill()` **degrade** with
+  `slot.template` instead of dropping the supplied value silently (the runtime guard
+  behind this reverse-check);
 - a filled multi-page deck is reported **page by page** (`deck_problems()` / 
   `capacity_reports()`), never merged by slot id.
 
@@ -152,6 +173,11 @@ if result.degraded:                      # geometry still the template's; proble
 open("page.html", "w", encoding="utf-8").write(f'<div class="deck">\n{result.html}\n</div>')
 ```
 
-The engine reuses `assemble_deck.py`'s `data-slot` regex and section extractor on
-purpose: there is exactly one implementation of "what a slot element is", so the
-assembler, the linter and this engine cannot disagree.
+The slot scanner (`slotfit.scan_slots`) and the section scanner
+(`slotfit._slide_sections`) are defined here with the same **quote-agnostic** rules as
+`lint-deck.py`'s slide matcher — `data-slot="metric"`, `data-slot='metric'`,
+`data-slot = "metric"` and `data-slot=metric` all count, and so do the same spellings of
+`class=…slide…` — and `deckjson.py` imports them. A page written in any other HTML-legal
+spelling cannot slip past the capacity gate or fall to the block model's positional patch.
+(`assemble_deck.py`'s historical `fill_slots` regex still knows only the double-quoted
+spelling; every shipped template uses it.)

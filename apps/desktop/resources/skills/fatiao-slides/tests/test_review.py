@@ -27,6 +27,23 @@ Covered acceptance criteria from the issue:
   * glyphs painting past the canvas edge from an `overflow:visible` box are reported even
     though the box itself sits inside (`content_overflow`);
   * a transient chromium timeout is retried once;
+  * legal-but-unusual HTML parses the way a browser parses it (unquoted `class=slide` /
+    `data-page=2`, a `>` inside a quoted attribute, commented-out sections);
+  * a non-inlined local reference - `<img src>`, an SVG `<image href>`, `<video poster>`,
+    `<input type=image src>`, a legacy `background=`, a local `<link rel=stylesheet>` or
+    bare `@import "theme.css"`, or the CSS `url()` the static image gate misses - is
+    refused by render and by finalize;
+  * `record` refuses an issue anchored to a slide the last render does not have, and
+    `finalize` refuses a deck with no addressable page even when render.json is empty;
+  * a stray `<section data-page="N">` without the slide class cannot shadow the real
+    slide N (the probe and the page list count the same slide-only set);
+  * an `@import` hidden behind CSS comments or an escaped at-keyword, and a `url()` in an
+    SVG presentation attribute, are refused like any other local reference;
+  * a re-render that fails on a later page leaves the previous `pages/*.png` and
+    `render.json` byte-identical (they are staged under `tmp/` and committed at the end);
+  * finalize re-derives `findings[]` and the page coverage from the recorded
+    measurements, so an edited render.json (findings emptied, page list emptied, canvas
+    swapped) cannot ride an OK out of the gate;
   * the whole 2-page loop runs in a few seconds, with no install of any kind.
 """
 
@@ -35,6 +52,7 @@ from __future__ import annotations
 import base64
 import importlib.util
 import json
+import re
 import shutil
 import struct
 import subprocess
@@ -157,6 +175,33 @@ html, body { margin: 0; padding: 0; background: #101418; color: #f5f7fa; font-fa
 </div></body></html>
 """
 
+# Verifier repro: legal HTML spellings a `[^>]*` regex mis-parses - unquoted `class=slide`
+# / `data-page=1`, and a `>` inside a quoted attribute value. Both pages must render.
+DECK_ODD_QUOTING = """<!doctype html><html><head><style>
+html, body { margin: 0; padding: 0; background: #101418; color: #f5f7fa; }
+.deck { position: relative; width: 1920px; height: 1080px; overflow: hidden; }
+.slide { position: absolute; inset: 0; overflow: hidden; padding: 80px; box-sizing: border-box; }
+h1 { font-size: 92px; line-height: 1.15; margin: 0; }
+</style></head>
+<body><div class="deck">
+<section data-page=1 class=slide><h1>Odd quoting one</h1></section>
+<section data-note="Revenue > Costs" class='slide' data-page="2"><h1>Odd quoting two</h1></section>
+</div></body></html>
+"""
+
+# A commented-out page must not send render hunting for page 9 (verifier finding).
+DECK_COMMENTED = """<!doctype html><html><head><style>
+html, body { margin: 0; padding: 0; background: #101418; color: #f5f7fa; }
+.deck { position: relative; width: 1920px; height: 1080px; overflow: hidden; }
+.slide { position: absolute; inset: 0; overflow: hidden; padding: 80px; box-sizing: border-box; }
+h1 { font-size: 92px; line-height: 1.15; margin: 0; }
+</style></head>
+<body><div class="deck">
+<!-- <section data-page="9" class="slide">commented out</section> -->
+<section data-page="1" class="slide"><h1>Only page</h1></section>
+</div></body></html>
+"""
+
 # Verifier fixture: the element's BOX is inside the canvas, but nowrap text paints past the
 # 1920px edge and `.deck` cuts it. The old detector only compared the box rect.
 DECK_SPILL = """<!doctype html><html><head><style>
@@ -182,7 +227,8 @@ def _text_blk(i: int, depth: int, text: str, parent: int | None = None) -> dict:
 
 check("deck_pages finds both pages", review.deck_pages(DECK_OK) == [1, 2], str(review.deck_pages(DECK_OK)))
 check("deck_pages ignores non-numeric data-page",
-      review.deck_pages('<section data-page="{}"></section><section data-page="3"></section>') == [3])
+      review.deck_pages('<section data-page="{}" class="slide"></section>'
+                        '<section data-page="3" class="slide"></section>') == [3])
 check("canvas_size defaults to 1920x1080", review.canvas_size(DECK_OK) == (1920, 1080))
 check("canvas_size reads data-w/data-h (3:4 post)",
       review.canvas_size('<div class="deck" data-w="1080" data-h="1440"></div>') == (1080, 1440))
@@ -302,6 +348,533 @@ check("page inventory: a single-quoted class='slide' without data-page is still 
       str(review.page_inventory_problem(
           "<div class=\"deck\"><section class='slide'>x</section></div>")))
 
+# ── R07 repair (round 2): legal HTML must parse the way a browser parses it ──
+
+ODD_QUOTING_A = ('<div class="deck"><section data-page="1" class="slide">one</section>'
+                 '<section class=slide><h1>two</h1></section></div>')
+problem = review.page_inventory_problem(ODD_QUOTING_A) or ""
+check("page inventory: an unquoted class=slide is still a live section",
+      "section #2" in problem, problem or "no problem")
+ODD_QUOTING_B = ('<div class="deck"><section data-page="1" class="slide">one</section>'
+                 '<section data-note="Revenue > Costs" class="slide"><h1>two</h1></section></div>')
+problem = review.page_inventory_problem(ODD_QUOTING_B) or ""
+check("page inventory: a '>' inside a quoted attribute does not hide the section",
+      "section #2" in problem, problem or "no problem")
+check("...and the quoted '>' deck keeps both sections in document order",
+      review.section_page_numbers(ODD_QUOTING_B) == [1, None],
+      str(review.section_page_numbers(ODD_QUOTING_B)))
+DUP_GT = ('<div class="deck"><section data-page="1" class="slide">A</section>'
+          '<section data-page="1" title="Growth > Churn" class="slide">B</section></div>')
+problem = review.page_inventory_problem(DUP_GT) or ""
+check("page inventory: a duplicate data-page behind a '>' attribute is caught",
+      "twice" in problem, problem or "no problem")
+check("deck_pages ignores a commented-out section",
+      review.deck_pages('<div class="deck"><section data-page="1" class="slide">a</section>'
+                        '<!-- <section data-page="9" class="slide">x</section> --></div>') == [1])
+check("deck_pages accepts an unquoted data-page=2",
+      review.deck_pages('<div class="deck"><section data-page=2 class="slide">a</section></div>') == [2])
+check("page inventory: an unquoted data-page=2 is addressable",
+      review.page_inventory_problem(
+          '<div class="deck"><section data-page=2 class="slide">a</section></div>') is None)
+# C-1 (round 2): a non-slide <section data-page="2"> earlier in the document used to
+# count as page 2 AND shadow the real slide 2 (the probe selected section[data-page=N]
+# while the inventory reasoned over section.slide), so the stray was measured/screenshotted
+# and the real slide never covered - finalize still printed OK. Discovery and the probe
+# must count the same slide-only set.
+check("deck_pages counts only <section class=\"slide\"> pages (a stray section is not a page)",
+      review.deck_pages('<div class="deck"><section data-page="2">stray</section>'
+                        '<section data-page="1" class="slide">a</section></div>') == [1])
+check("the probe selects section.slide[data-page=N], not any section",
+      "querySelector('section.slide[data-page=" in review.PROBE_JS
+      and "querySelector('section[data-page=" not in review.PROBE_JS)
+
+# ── R07 repair (round 2): non-inlined local assets are refused ──────────
+
+check("a local <img src> is refused as not inlined",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<img src="pic.png" alt="pic"></section></div>') is not None)
+check("an unquoted <img src=pic.png> is still caught",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<img src=pic.png alt=pic></section></div>') is not None)
+srcset_problem = review.local_asset_problem(
+    '<div class="deck"><section data-page="1" class="slide">'
+    '<img srcset="data:image/png;base64,AAA 1x, pic.png 2x" alt="p">'
+    "</section></div>") or ""
+check("a local srcset candidate is caught, its data URL and descriptors are not",
+      "pic.png" in srcset_problem and "base64" not in srcset_problem, srcset_problem)
+check("a srcset that is only a data URL is self-contained",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<img srcset="data:image/png;base64,AAA 1x, data:image/png;base64,BBB 2x" alt="p">'
+          "</section></div>") is None)
+check("a data: <img> is self-contained",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<img src="data:image/png;base64,AAAA" alt="x"></section></div>') is None)
+check("a remote <img> is left to the static H2 gate",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<img src="https://example.invalid/a.png" alt="x"></section></div>') is None)
+check("template placeholders are not broken images",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<img src="{{shot}}" alt="…"></section></div>') is None)
+check("a CSS background url() is caught (the hole the <img> gate leaves)",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          "<style>.hero{background-image:url('bg.png')}</style></section></div>") is not None)
+check("a CSS url() in an inline style attribute is caught",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<div style="background-image: url(assets/bg.png)"></div></section></div>') is not None)
+check("a data: CSS url() is self-contained",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          "<style>.hero{background:url(data:image/gif;base64,R0lGOD)}</style></section></div>") is None)
+check("url(#paint) and url(var(--x)) are not file references",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          "<style>.a{fill:url(#g)}.b{background-image:url(var(--img))}</style></section></div>") is None)
+check("a url() inside a <script> string is prose, not an asset",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<script>var css = "url(pic.png)";</script></section></div>') is None)
+
+# ── R07 repair (round 3): every reference kind a one-file artifact must carry ──
+
+check("an SVG <image href> is caught (the <img> gate misses it)",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<svg viewBox="0 0 10 10"><image href="hero-picture.png"/></svg></section></div>') is not None)
+check("an SVG <image xlink:href> is caught",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<svg><image xlink:href="pic.png"/></svg></section></div>') is not None)
+check("an SVG <image href=\"#icon\"> is an in-page reference, not a file",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<svg><image href="#icon"/></svg></section></div>') is None)
+check("an SVG <use href=\"sprite.svg#icon\"> is caught",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<svg><use href="sprite.svg#icon"/></svg></section></div>') is not None)
+check("<input type=image src> is caught",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<input type="image" src="btn.png" alt="go"></section></div>') is not None)
+check("<input type=text> is not an image",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<input type="text" name="x"></section></div>') is None)
+check("<video poster> is caught",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<video poster="pic.png"></video></section></div>') is not None)
+check("<video src> is caught",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<video src="clip.mp4"></video></section></div>') is not None)
+check("<source src> is caught",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<video><source src="clip.mp4"></video></section></div>') is not None)
+check("a legacy <body background> is caught",
+      review.local_asset_problem(
+          '<body background="pic.png"><div class="deck">'
+          '<section data-page="1" class="slide">x</section></div></body>') is not None)
+check("a local <link rel=stylesheet> is caught",
+      review.local_asset_problem(
+          '<head><link rel="stylesheet" href="theme.css"></head><body><div class="deck">'
+          '<section data-page="1" class="slide">x</section></div></body>') is not None)
+check("a remote <link rel=stylesheet> is left alone (offline render drops it)",
+      review.local_asset_problem(
+          '<head><link rel="stylesheet" href="https://fonts.example/x.css"></head><body>'
+          '<div class="deck"><section data-page="1" class="slide">x</section></div></body>') is None)
+check("a bare @import \"theme.css\" is caught",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<style>@import "theme.css";</style></section></div>') is not None)
+check("an @import url(\"theme.css\") is caught too",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<style>@import url("theme.css");</style></section></div>') is not None)
+check("a remote @import is left to the render",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<style>@import url("https://fonts.example/x.css");</style></section></div>') is None)
+check("a local <script src> is caught (it would not travel either)",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">x</section></div>'
+          '<script src="app.js"></script>') is not None)
+# C-1/D-1: the documented logo path (`<body data-logo=…>`, read by assets/runtime.js to
+# build `.deck-logo`) is a local file like any other image reference.
+check("a data-logo reference is caught (the runtime builds .deck-logo from it)",
+      review.local_asset_problem(
+          '<body data-logo="logo.svg"><div class="deck">'
+          '<section data-page="1" class="slide">x</section></div></body>') is not None)
+check("data-logo on <html> is caught too",
+      review.local_asset_problem(
+          '<html data-logo="logo.svg"><body><div class="deck">'
+          '<section data-page="1" class="slide">x</section></div></body></html>') is not None)
+check("a data: data-logo is self-contained",
+      review.local_asset_problem(
+          '<body data-logo="data:image/svg+xml;base64,AAAA"><div class="deck">'
+          '<section data-page="1" class="slide">x</section></div></body>') is None)
+check("data-logo-position / data-logo-size / data-logo-print are values, not files",
+      review.local_asset_problem(
+          '<body data-logo-position="bottom-right" data-logo-size="40px">'
+          '<div class="deck" data-logo-print="top-right">'
+          '<section data-page="1" class="slide">x</section></div></body>') is None)
+# C-1 residual: `@import"theme.css";` is valid CSS (the at-keyword ends at the quote)
+# and Chrome applies it, but CSS_IMPORT_RE required whitespace, so it leaked end-to-end
+# (render 0 -> record 0 -> finalize 0 while the imported local CSS would not travel).
+check('@import"theme.css"; (no whitespace after the at-keyword) is caught',
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<style>@import"theme.css";</style></section></div>') is not None)
+check("...and the single-quoted tight form is caught too",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          "<style>@import'theme.css';</style></section></div>") is not None)
+check('a remote tight @import"https://..." is left to the render',
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<style>@import"https://fonts.example/x.css";</style></section></div>') is None)
+# C-1 residual (round 2): comments between @import's tokens and a CSS-escaped at-keyword
+# are valid CSS Chrome applies, but the literal regex matched neither, so a local sheet
+# that will not travel still rode render 0 -> record 0 -> finalize 0.
+check('@import/*c*/"theme.css" (comment before the string) is caught',
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<style>@import/*c*/"theme.css";</style></section></div>') is not None)
+check('@import url(/*c*/"theme.css") (comment inside url()) is caught',
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<style>@import url(/*c*/"theme.css");</style></section></div>') is not None)
+check('@\\69 mport "theme.css" (escaped at-keyword) is caught',
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<style>@\\69 mport "theme.css";</style></section></div>') is not None)
+check("...and the escaped remote form stays non-local",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<style>@\\69 mport "https://fonts.example/x.css";</style></section></div>') is None)
+check("a comment elsewhere in the sheet does not break the import scan",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<style>/* theme */ @import "theme.css";</style></section></div>') is not None)
+# C-1 residual (new shape): `image-set('bg.png' 1x)` has no url() to match, yet Chrome
+# resolves the quoted candidate to a real file URL (`image-set(url("file:///…") 1dppx)`,
+# probed), so it is a live local reference the url()-only scan missed.
+def _imageset(css: str) -> str | None:
+    return review.local_asset_problem(
+        '<div class="deck"><section data-page="1" class="slide">'
+        f'<div style="{css}"></div></section></div>')
+
+check("image-set('bg.png' 1x) string candidate is caught",
+      _imageset("background-image:image-set('bg.png' 1x)") is not None)
+check("-webkit-image-set('bg.png' 1x) is caught too",
+      _imageset("background-image:-webkit-image-set('bg.png' 1x)") is not None)
+check("image-set(url(bg.png) 1x) keeps working (the url() form)",
+      _imageset("background-image:image-set(url(bg.png) 1x)") is not None)
+check("every candidate of a multi-candidate image-set is scanned",
+      (lambda p: p is not None and "a.png" in p and "b.png" in p)(
+          _imageset("background-image:image-set('a.png' 1x, 'b.png' 2x)")))
+check("a ')' inside a quoted image-set candidate does not truncate the scan",
+      _imageset("background-image:image-set('a)b.png' 1x)") is not None)
+check("an image-set candidate in a stylesheet <style> block is caught too",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          "<style>.hero{background-image:image-set('bg.png' 1x)}</style></section></div>") is not None)
+check("a data: image-set candidate is self-contained",
+      _imageset('background-image:image-set("data:image/png;base64,AAAA" 1x)') is None)
+check("a remote image-set candidate is left to the render",
+      _imageset('background-image:image-set("https://example.invalid/a.png" 1x)') is None)
+check("an image-set template placeholder is not a file",
+      _imageset('background-image:image-set("{{hero}}" 1x)') is None)
+# C-1 residual: SVG filter primitive image, the same shape as <image href>.
+check("an SVG <feImage href> is caught",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<svg><filter><feImage href="pic.png"/></filter></svg></section></div>') is not None)
+check("an SVG <feImage xlink:href> is caught",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<svg><filter><feImage xlink:href="pic.png"/></filter></svg></section></div>') is not None)
+check("a fragment <feImage href='#f'> is an in-page reference, not a file",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<svg><filter><feImage href="#f"/></filter></svg></section></div>') is None)
+# C-1 residual (round 2): a url() in an SVG presentation attribute is not inside style=,
+# and none of these tags are in REF_ATTRS, so filter/clip-path/mask loading a local file
+# shipped a broken shape with no geometry finding at all.
+check('an SVG filter="url(pic.svg#f)" presentation attribute is caught',
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<svg><rect filter="url(pic.svg#f)"/></svg></section></div>') is not None)
+check('clip-path="url(pic.svg#c)" is caught too',
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<svg><g clip-path="url(pic.svg#c)"/></svg></section></div>') is not None)
+check('mask="url(pic.svg#m)" is caught too',
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<svg><g mask="url(pic.svg#m)"/></svg></section></div>') is not None)
+check("a fragment filter/clip-path is an in-page reference, not a file",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<svg><rect filter="url(#blur)"/><g clip-path="url(#clip)"/></svg></section></div>') is None)
+check("a data: presentation-attribute url() is self-contained",
+      review.local_asset_problem(
+          '<div class="deck"><section data-page="1" class="slide">'
+          '<svg><rect filter="url(data:image/svg+xml;base64,AA)"/></svg></section></div>') is None)
+# D-4: the delivery diagram must name `check` - `lint` alone exits 0 on a relative
+# `<img src>` (the inlining gate lives in `check`), so a model following the diagram would
+# skip the gate this whole module exists for.
+_review_doc = (ROOT / "references" / "review.md").read_text(encoding="utf-8")
+check("the review doc's delivery diagram uses deck.py check, not the lint-only form",
+      "deck.py check → deck.py review render" in _review_doc
+      and "deck.py lint → deck.py review render" not in _review_doc)
+# C-1 doc/behaviour mismatch: after the misses above the scan cannot honestly claim
+# universality; the doc must enumerate the refused kinds instead.
+check("the review doc lists the refused reference kinds instead of claiming universality",
+      "every way a local file can be named" not in _review_doc)
+
+# render refuses these before any browser is launched, so no Chromium is needed here.
+asset_tmp = Path(tempfile.mkdtemp(prefix="fatiao-slides-review-assets-"))
+try:
+    img_deck = asset_tmp / "img.html"
+    img_deck.write_text(
+        '<!doctype html><html><head><style>.deck{width:1920px;height:1080px}'
+        '.slide{position:absolute;inset:0}</style></head><body><div class="deck">'
+        '<section data-page="1" class="slide"><img src="pic.png" alt="p" width="200" height="100">'
+        "</section></div></body></html>", encoding="utf-8")
+    res = run("render", str(img_deck), "--out", str(asset_tmp / ".review"), cwd=asset_tmp)
+    check("render refuses a deck with a non-inlined <img>",
+          res.returncode == 1 and "not inlined" in res.stderr, res.stderr[-300:])
+    check("...and writes no render state", not (asset_tmp / ".review" / "render.json").exists())
+    bg_deck = asset_tmp / "bg.html"
+    bg_deck.write_text(
+        '<!doctype html><html><head><style>.deck{width:1920px;height:1080px}'
+        ".slide{position:absolute;inset:0}.hero{background-image:url(bg.png)}</style></head>"
+        '<body><div class="deck"><section data-page="1" class="slide"><div class="hero"></div>'
+        "</section></div></body></html>", encoding="utf-8")
+    res = run("render", str(bg_deck), "--out", str(asset_tmp / ".review-bg"), cwd=asset_tmp)
+    check("render refuses a CSS background url() the static image gate misses",
+          res.returncode == 1 and "url('bg.png')" in res.stderr, res.stderr[-300:])
+    svg_deck = asset_tmp / "svg.html"
+    svg_deck.write_text(
+        '<!doctype html><html><head><style>.deck{width:1920px;height:1080px}'
+        '.slide{position:absolute;inset:0}</style></head><body><div class="deck">'
+        '<section data-page="1" class="slide">'
+        '<svg viewBox="0 0 10 10"><image href="hero-picture.png"/></svg>'
+        "</section></div></body></html>", encoding="utf-8")
+    res = run("render", str(svg_deck), "--out", str(asset_tmp / ".review-svg"), cwd=asset_tmp)
+    check("render refuses an SVG <image href> the static image gate misses",
+          res.returncode == 1 and 'image href="hero-picture.png"' in res.stderr, res.stderr[-300:])
+    link_deck = asset_tmp / "link.html"
+    link_deck.write_text(
+        '<!doctype html><html><head><link rel="stylesheet" href="theme.css"></head><body>'
+        '<div class="deck"><section data-page="1" class="slide">x</section></div>'
+        "</body></html>", encoding="utf-8")
+    res = run("render", str(link_deck), "--out", str(asset_tmp / ".review-link"), cwd=asset_tmp)
+    check("render refuses a local <link rel=stylesheet>",
+          res.returncode == 1 and "theme.css" in res.stderr, res.stderr[-300:])
+    import_deck = asset_tmp / "import.html"
+    import_deck.write_text(
+        '<!doctype html><html><head><style>@import "theme.css";.deck{width:1920px;'
+        'height:1080px}.slide{position:absolute;inset:0}</style></head><body>'
+        '<div class="deck"><section data-page="1" class="slide">x</section></div>'
+        "</body></html>", encoding="utf-8")
+    res = run("render", str(import_deck), "--out", str(asset_tmp / ".review-import"), cwd=asset_tmp)
+    check('render refuses a bare @import "theme.css"',
+          res.returncode == 1 and 'theme.css' in res.stderr, res.stderr[-300:])
+    logo_deck = asset_tmp / "logo.html"
+    logo_deck.write_text(
+        '<!doctype html><html><head><style>.deck{width:1920px;height:1080px}'
+        '.slide{position:absolute;inset:0}</style></head><body data-logo="logo.svg">'
+        '<div class="deck"><section data-page="1" class="slide">x</section></div>'
+        "</body></html>", encoding="utf-8")
+    res = run("render", str(logo_deck), "--out", str(asset_tmp / ".review-logo"), cwd=asset_tmp)
+    check("render refuses the data-logo the static image gate misses",
+          res.returncode == 1 and 'data-logo="logo.svg"' in res.stderr, res.stderr[-300:])
+    check("...and writes no render state for the data-logo deck",
+          not (asset_tmp / ".review-logo" / "render.json").exists())
+    tight_import = asset_tmp / "import_tight.html"
+    tight_import.write_text(
+        '<!doctype html><html><head><style>@import"theme.css";.deck{width:1920px;'
+        'height:1080px}.slide{position:absolute;inset:0}</style></head><body>'
+        '<div class="deck"><section data-page="1" class="slide">x</section></div>'
+        "</body></html>", encoding="utf-8")
+    res = run("render", str(tight_import), "--out", str(asset_tmp / ".review-import-tight"),
+              cwd=asset_tmp)
+    check('render refuses @import"theme.css" (no whitespace after the at-keyword)',
+          res.returncode == 1 and "theme.css" in res.stderr, res.stderr[-300:])
+    imgset_deck = asset_tmp / "imageset.html"
+    imgset_deck.write_text(
+        '<!doctype html><html><head><style>.deck{width:1920px;height:1080px}'
+        '.slide{position:absolute;inset:0}</style></head><body><div class="deck">'
+        '<section data-page="1" class="slide">'
+        '<div style="background-image:image-set(\'bg.png\' 1x)"></div>'
+        "</section></div></body></html>", encoding="utf-8")
+    res = run("render", str(imgset_deck), "--out", str(asset_tmp / ".review-imageset"),
+              cwd=asset_tmp)
+    check("render refuses an image-set('bg.png' 1x) string candidate",
+          res.returncode == 1 and "bg.png" in res.stderr, res.stderr[-300:])
+    esc_import = asset_tmp / "import_escaped.html"
+    esc_import.write_text(
+        '<!doctype html><html><head><style>@\\69 mport "theme.css";.deck{width:1920px;'
+        'height:1080px}.slide{position:absolute;inset:0}</style></head><body>'
+        '<div class="deck"><section data-page="1" class="slide">x</section></div>'
+        "</body></html>", encoding="utf-8")
+    res = run("render", str(esc_import), "--out", str(asset_tmp / ".review-import-escaped"),
+              cwd=asset_tmp)
+    check("render refuses an @import with a CSS-escaped at-keyword",
+          res.returncode == 1 and "theme.css" in res.stderr, res.stderr[-300:])
+    pres_deck = asset_tmp / "presentation_attr.html"
+    pres_deck.write_text(
+        '<!doctype html><html><head><style>.deck{width:1920px;height:1080px}'
+        '.slide{position:absolute;inset:0}</style></head><body><div class="deck">'
+        '<section data-page="1" class="slide">'
+        '<svg><rect filter="url(pic.svg#f)"/></svg></section></div></body></html>',
+        encoding="utf-8")
+    res = run("render", str(pres_deck), "--out", str(asset_tmp / ".review-presentation-attr"),
+              cwd=asset_tmp)
+    check("render refuses a url() in an SVG presentation attribute",
+          res.returncode == 1 and "pic.svg" in res.stderr, res.stderr[-300:])
+finally:
+    shutil.rmtree(asset_tmp, ignore_errors=True)
+
+# ── R07 repair (round 2): finalize re-derives instead of trusting render.json ──
+
+CLIPPED_BLOCK = {"i": 0, "depth": 1, "tag": "div", "cls": "box", "text": "a b c",
+                 "has_text": True, "rect": {"x": 100, "y": 100, "w": 400, "h": 60},
+                 "scroll": {"w": 400, "h": 200}, "client": {"w": 400, "h": 60},
+                 "overflow": "visible/hidden", "font_size": 24, "child_count": 1,
+                 "clipped": True}
+
+def _synthetic_state(root: Path, name: str, deck: Path, html: str, pages: list[dict],
+                     canvas: dict | None = None) -> Path:
+    """A hand-built render.json + one PNG per page; no Chromium involved."""
+    review_dir = root / name
+    (review_dir / "pages").mkdir(parents=True, exist_ok=True)
+    for page in pages:
+        png = review_dir / page["png"]
+        png.write_bytes(b"\x89PNG\r\n\x1a\nsynthetic")
+        page["png_sha1"] = review.sha1_file(png)
+    state = {"deck": str(deck), "deck_sha": review.sha1_file(deck),
+             "shared_hash": review.shared_hash(html),
+             "canvas": canvas or {"w": 1920, "h": 1080}, "pages": pages}
+    (review_dir / "render.json").write_text(json.dumps(state), encoding="utf-8")
+    return review_dir
+
+tamper_tmp = Path(tempfile.mkdtemp(prefix="fatiao-slides-review-tamper-"))
+try:
+    one_page = DECK_OK.replace('<section data-page="2" class="slide">'
+                               "<h1>Page two title</h1><p>Second page body.</p></section>", "")
+    tamper_deck = tamper_tmp / "deck.html"
+    tamper_deck.write_text(one_page, encoding="utf-8")
+    page = {"page": 1, "png": "pages/page-1.png", "blocks": [CLIPPED_BLOCK], "findings": []}
+    review_dir = _synthetic_state(tamper_tmp, ".review-derived", tamper_deck, one_page, [page])
+    res = run("record", "--slide", "1", "--verdict", "pass", "--summary", "looked fine",
+              "--out", str(review_dir), cwd=tamper_tmp)
+    check("a pass can be recorded against a hand-built render state",
+          res.returncode == 0, res.stderr[-200:])
+    res = run("finalize", "--out", str(review_dir), cwd=tamper_tmp)
+    check("finalize re-derives findings: an edited `findings: []` cannot hide a clipped block",
+          res.returncode == 1 and "clipped" in res.stdout and "do not match" in res.stdout,
+          res.stdout[-400:])
+
+    review_dir = _synthetic_state(tamper_tmp, ".review-empty", tamper_deck, one_page, [])
+    res = run("finalize", "--out", str(review_dir), cwd=tamper_tmp)
+    check("finalize refuses a render.json whose page list does not cover the deck",
+          res.returncode == 1 and "covers page" in res.stdout, res.stdout[-300:])
+
+    derived = review.page_findings({"page": 1, "blocks": [CLIPPED_BLOCK]}, (1920, 1080))
+    page = {"page": 1, "png": "pages/page-1.png", "blocks": [CLIPPED_BLOCK], "findings": derived}
+    review_dir = _synthetic_state(tamper_tmp, ".review-canvas", tamper_deck, one_page, [page],
+                                  canvas={"w": 9999, "h": 9999})
+    res = run("finalize", "--out", str(review_dir), cwd=tamper_tmp)
+    check("finalize refuses a render.json measured for another canvas",
+          res.returncode == 1 and "another deck" in res.stdout, res.stdout[-300:])
+
+    two_deck = tamper_tmp / "deck2.html"
+    two_deck.write_text(DECK_OK, encoding="utf-8")
+    page = {"page": 1, "png": "pages/page-1.png", "blocks": [], "findings": []}
+    review_dir = _synthetic_state(tamper_tmp, ".review-skipped", two_deck, DECK_OK, [page])
+    res = run("finalize", "--out", str(review_dir), cwd=tamper_tmp)
+    check("finalize refuses a render that skipped a live page",
+          res.returncode == 1 and "covers page" in res.stdout, res.stdout[-300:])
+
+    # finalize fail-open corner (verifier): pages built from <div class="slide"> are not
+    # addressable, so a hand-built {"pages": []} matched the empty expected list ([]==[])
+    # and rode a vacuous OK out of the coverage check.
+    div_html = ('<!doctype html><html><head><style>.deck{width:1920px;height:1080px;'
+                'position:relative}.slide{position:absolute;inset:0}</style></head><body>'
+                '<div class="deck"><div class="slide" data-page="1">one</div>'
+                '<div class="slide" data-page="2">two</div></div></body></html>')
+    div_deck = tamper_tmp / "deck_divs.html"
+    div_deck.write_text(div_html, encoding="utf-8")
+    res = run("render", str(div_deck), "--out", str(tamper_tmp / ".review-divs-render"),
+              cwd=tamper_tmp)
+    check("render refuses a deck with no addressable <section data-page=N> page",
+          res.returncode == 1 and "no <section data-page" in res.stderr, res.stderr[-300:])
+    review_dir = _synthetic_state(tamper_tmp, ".review-divs", div_deck, div_html, [])
+    res = run("finalize", "--out", str(review_dir), cwd=tamper_tmp)
+    check("finalize refuses the same deck even with an empty render.json (no vacuous pass)",
+          res.returncode == 1 and "no addressable" in res.stdout, res.stdout[-300:])
+
+    # record must not accept an issue anchored to a page the render never produced.
+    page = {"page": 1, "png": "pages/page-1.png", "blocks": [], "findings": []}
+    review_dir = _synthetic_state(tamper_tmp, ".review-anchors", tamper_deck, one_page, [page])
+    ghost = json.dumps([{"severity": "major", "slide": 5, "description": "ghost",
+                         "suggested_fix": "n/a"}])
+    res = run("record", "--slide", "1", "--verdict", "fail", "--summary", "ghost anchor",
+              "--issues", ghost, "--out", str(review_dir), cwd=tamper_tmp)
+    check("record refuses an issue anchored to a page the render does not have",
+          res.returncode == 1 and "slide 5" in res.stderr, res.stderr[-300:])
+    check("...and records nothing", not (review_dir / "reviews.jsonl").exists())
+    res = run("record", "--slide", "1", "--verdict", "fail", "--summary", "real anchor",
+              "--issues", json.dumps([{"severity": "major", "slide": 1, "description": "real",
+                                       "suggested_fix": "fix"}]),
+              "--out", str(review_dir), cwd=tamper_tmp)
+    check("record accepts an issue anchored to a rendered page",
+          res.returncode == 0, res.stderr[-300:])
+    res = run("record", "--kind", "export", "--slide", "0", "--verdict", "fail",
+              "--summary", "x", "--issues", ghost, "--out", str(review_dir), cwd=tamper_tmp)
+    check("record refuses a ghost anchor on an export review too",
+          res.returncode == 1 and "slide 5" in res.stderr, res.stderr[-300:])
+    res = run("record", "--slide", "1", "--verdict", "pass", "--summary", "deck note",
+              "--issues", json.dumps([{"severity": "minor", "slide": 0, "description": "note",
+                                       "suggested_fix": "n/a"}]),
+              "--out", str(review_dir), cwd=tamper_tmp)
+    check("issue slide 0 (whole deck) is still a legal anchor",
+          res.returncode == 0, res.stderr[-300:])
+
+    # D-2 (issue #7 F01): the target machine has no python on PATH, so every command this
+    # gate prints back must name the skill launcher, never a bare interpreter invocation.
+    check("launcher() names a real skill launcher",
+          review.launcher() in ("deck.sh", "deck.ps1"), review.launcher())
+    check("prescribe() builds a launcher command, not a bare interpreter",
+          review.prescribe("review finalize").startswith(review.launcher() + " review finalize"))
+    check("review.py source never prescribes a bare python interpreter",
+          not re.search(r"\bpython3?\s+scripts/", REVIEW.read_text(encoding="utf-8")))
+    review_dir = _synthetic_state(tamper_tmp, ".review-stale", tamper_deck, one_page, [page])
+    tamper_deck.write_text(one_page.replace("Page one title", "Renamed title"), encoding="utf-8")
+    res = run("finalize", "--out", str(review_dir), cwd=tamper_tmp)
+    check("a stale render's prescription is a launcher command",
+          res.returncode == 1 and f"{review.launcher()} review render" in res.stdout
+          and "python scripts" not in res.stdout, res.stdout[-300:])
+    res = run("record", "--slide", "1", "--verdict", "pass", "--summary", "x",
+              "--out", str(tamper_tmp / "no-such-review"), cwd=tamper_tmp)
+    check("the missing-render hint is a launcher command too",
+          res.returncode == 1 and f"{review.launcher()} review render" in res.stderr
+          and "python scripts" not in res.stderr, res.stderr[-300:])
+finally:
+    shutil.rmtree(tamper_tmp, ignore_errors=True)
+
 # ── R07 repair: recorded ancestry decides; the prefix guard is a fallback ─
 
 def _parented_text_block(i: int, text: str, x: int, y: int) -> dict:
@@ -398,6 +971,10 @@ try:
 except SystemExit:
     ok = False
 check("slide 0 (whole deck) is a legal anchor", ok)
+check("issue anchors: 0 is the whole deck and a rendered page is fine",
+      review.issue_slide_problem([{"slide": 0}, {"slide": 2}], {1, 2}) is None)
+check("issue anchors: a page the render does not have is refused",
+      "slide 9" in (review.issue_slide_problem([{"slide": 9}], {1, 2}) or ""))
 
 # ── render / record / finalize (needs a real Chromium) ───────────────────
 
@@ -564,6 +1141,12 @@ else:
     check("finalize still blocks the display-hidden overflow page",
           res.returncode == 1 and "page 2" in res.stdout and "clipped" in res.stdout,
           res.stdout[-600:])
+    res = run("record", "--slide", "1", "--verdict", "fail", "--summary", "ghost anchor",
+              "--issues", json.dumps([{"severity": "major", "slide": 5, "description": "ghost",
+                                       "suggested_fix": "n/a"}]),
+              "--out", str(disp_review), cwd=tmp)
+    check("record refuses an issue slide the 3-page render does not have (verifier counterexample)",
+          res.returncode == 1 and "slide 5" in res.stderr, res.stderr[-300:])
 
     # R07 repair: a skipped 0x0 wrapper between visible siblings must not swallow an overlap.
     wrapdeck = tmp / "deck_wrapper.html"
@@ -603,6 +1186,38 @@ else:
     check("render refuses a duplicated data-page",
           res.returncode == 1 and "twice" in res.stderr, res.stderr[-400:])
 
+    # R07 repair (round 2): legal-but-unusual quoting must render every page, not just the
+    # first one a `[^>]*` regex happens to parse.
+    odd_deck = tmp / "deck_odd_quoting.html"
+    odd_deck.write_text(DECK_ODD_QUOTING, encoding="utf-8")
+    odd_review = tmp / ".review-odd"
+    res = run("render", str(odd_deck), "--out", str(odd_review), cwd=tmp)
+    check("render accepts class=slide / unquoted data-page / '>' in a quoted attribute",
+          res.returncode == 0, res.stderr[-400:])
+    odd_state = json.loads((odd_review / "render.json").read_text(encoding="utf-8"))
+    odd_pages = {p["page"]: p for p in odd_state["pages"]}
+    check("both oddly-quoted pages are measured (not just the first)",
+          sorted(odd_pages) == [1, 2] and all(odd_pages[n]["blocks"] for n in (1, 2)),
+          str(sorted(odd_pages)))
+    check("the two oddly-quoted pages produce different PNGs",
+          odd_pages[1]["png_sha1"] != odd_pages[2]["png_sha1"])
+    for n in (1, 2):
+        run("record", "--slide", str(n), "--verdict", "pass", "--summary", "odds checked",
+            "--out", str(odd_review), cwd=tmp)
+    check("the oddly-quoted deck finalizes 0",
+          run("finalize", "--out", str(odd_review), cwd=tmp).returncode == 0)
+
+    # A commented-out section is prose, not a page to render (fail-closed direction, but
+    # rejecting a legal deck is still a verifier finding).
+    comment_deck = tmp / "deck_comment.html"
+    comment_deck.write_text(DECK_COMMENTED, encoding="utf-8")
+    comment_review = tmp / ".review-comment"
+    res = run("render", str(comment_deck), "--out", str(comment_review), cwd=tmp)
+    check("a commented-out <section data-page=\"9\"> is not a page to render",
+          res.returncode == 0, res.stderr[-400:])
+    comment_state = json.loads((comment_review / "render.json").read_text(encoding="utf-8"))
+    check("...only page 1 is rendered", [p["page"] for p in comment_state["pages"]] == [1])
+
     # R07 repair: recorded sibling leaves with a shared text prefix must still overlap.
     prefix_deck = tmp / "deck_prefix_overlap.html"
     prefix_deck.write_text(DECK_PREFIX_OVERLAP, encoding="utf-8")
@@ -629,6 +1244,67 @@ else:
           "content_overflow" in spill_kinds, str(spill_kinds))
     check("...and the box itself produced no out_of_canvas finding",
           "out_of_canvas" not in spill_kinds, str(spill_kinds))
+
+    # R07 repair (round 2): a non-slide <section data-page="2"> earlier in the document
+    # must not shadow the real slide 2 - the stray used to be measured and screenshotted
+    # (no findings) while the real slide, with a deliberately clipped box, was never
+    # covered, and finalize still printed OK.
+    stray_deck = tmp / "deck_stray_section.html"
+    stray_deck.write_text(
+        '<!doctype html><html><head><style>.deck{position:relative;width:1920px;height:1080px;'
+        'overflow:hidden}.slide{position:absolute;inset:0;overflow:hidden;padding:80px;'
+        'box-sizing:border-box}h1{font-size:92px;line-height:1.15;margin:0}</style></head>'
+        '<body><div class="deck"><section data-page="2" style="display:none">'
+        'Stray section with data-page 2 (no class slide)</section>'
+        '<section data-page="1" class="slide is-active"><h1>Page one title</h1></section>'
+        '<section data-page="2" class="slide"><h1>Page two title</h1>'
+        '<div style="height:60px;overflow:hidden"><p style="font-size:24px;line-height:1.5">'
+        'one<br>two<br>three<br>four<br>five<br>six</p></div></section>'
+        '</div></body></html>', encoding="utf-8")
+    stray_review = tmp / ".review-stray-section"
+    res = run("render", str(stray_deck), "--out", str(stray_review), cwd=tmp)
+    check("a stray non-slide <section data-page> does not stop the render",
+          res.returncode == 0, res.stderr[-400:])
+    stray_state = json.loads((stray_review / "render.json").read_text(encoding="utf-8"))
+    stray_pages = {p["page"]: p for p in stray_state["pages"]}
+    check("...page 2 is measured on the real slide, not the stray section",
+          any("Page two title" in b.get("text", "") for b in stray_pages[2]["blocks"]),
+          str([b.get("text") for b in stray_pages[2]["blocks"]][:4]))
+    check("...and the real slide's clipped box is reported (the stray cannot hide it)",
+          [f["kind"] for f in stray_pages[2]["findings"]] == ["clipped"],
+          str([f["kind"] for f in stray_pages[2]["findings"]]))
+
+    # R07 repair (round 2): a re-render that fails on a later page must leave the previous
+    # render's evidence byte-identical, not overwrite pages/*.png as the loop runs.
+    atomic_deck = tmp / "deck_atomic.html"
+    atomic_deck.write_text(DECK_OK, encoding="utf-8")
+    atomic_review = tmp / ".review-atomic"
+    res = run("render", str(atomic_deck), "--out", str(atomic_review), cwd=tmp)
+    check("the first render of the atomic deck exits 0", res.returncode == 0, res.stderr[-300:])
+    before_pngs = {p.name: p.read_bytes()
+                   for p in sorted((atomic_review / "pages").glob("*.png"))}
+    before_state = (atomic_review / "render.json").read_bytes()
+    broken = DECK_OK.replace("Page one title", "Page one renamed").replace(
+        '<section data-page="2" class="slide"><h1>Page two title</h1>'
+        "<p>Second page body.</p></section>",
+        '<template><section data-page="2" class="slide"><h1>Two</h1></section></template>')
+    assert broken != DECK_OK
+    atomic_deck.write_text(broken, encoding="utf-8")
+    res = run("render", str(atomic_deck), "--out", str(atomic_review), cwd=tmp)
+    check("a re-render that fails on page 2 exits 1", res.returncode == 1, res.stderr[-300:])
+    after_pngs = {p.name: p.read_bytes()
+                  for p in sorted((atomic_review / "pages").glob("*.png"))}
+    check("...and the previous page screenshots are byte-identical",
+          after_pngs == before_pngs, f"{sorted(after_pngs)} vs {sorted(before_pngs)}")
+    check("...and render.json is byte-identical",
+          (atomic_review / "render.json").read_bytes() == before_state)
+    check("...and the staging directory is cleaned up", not (atomic_review / "tmp").exists())
+    atomic_deck.write_text(DECK_OK.replace("Page one title", "Page one renamed"), encoding="utf-8")
+    res = run("render", str(atomic_deck), "--out", str(atomic_review), cwd=tmp)
+    check("a later clean render commits the new evidence",
+          res.returncode == 0
+          and json.loads((atomic_review / "render.json").read_text(encoding="utf-8"))["deck_sha"]
+          == review.sha1_file(atomic_deck), res.stderr[-300:])
 
     check("the 2-page render loop stays in seconds (no install, no 600MB deps)",
           render_seconds < 30, f"{render_seconds:.1f}s")

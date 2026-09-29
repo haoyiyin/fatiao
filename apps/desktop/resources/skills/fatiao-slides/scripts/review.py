@@ -34,9 +34,19 @@ hashes of every inline data: image):
 
 Fail-closed at both ends: every live `section.slide` must be addressable by its own
 unique numeric `data-page` (otherwise it would never be rendered/measured/reviewed, so
-`render` and `finalize` both refuse the deck), and a stalled headless launch is retried
-once before the render gives up. Findings are measured geometry only: clipping, a box or
-its content past the canvas edge, text-on-text overlap.
+`render` and `finalize` both refuse the deck), every local reference the static scan
+knows must be inlined (the imported artifact is one HTML file, and an un-inlined `<img>`,
+SVG `<image>`/`<feImage>`, `<video poster>`, legacy `background=`, `data-logo`, local
+`<link rel=stylesheet>`/`<script src>`, a `url()` in a style attribute, a style block or
+an SVG presentation attribute (`filter=`, `clip-path=`, `mask=`, ...), an `@import`
+(quoted or `url()`, comments between tokens and a CSS-escaped at-keyword included) or an
+`image-set('pic.png' 1x)` quoted candidate renders as a broken glyph or an empty box with
+no geometry finding),
+and a stalled headless launch is retried once before the render gives up. `finalize`
+re-derives the findings and the page coverage from the deck and the recorded blocks
+instead of trusting render.json's stored lists, and refuses a deck with nothing
+addressable to cover. Findings are measured geometry only: clipping, a box or its content
+past the canvas edge, text-on-text overlap.
 
 The review contract is PPTAgent's `validate_review()`: verdict in {pass, fail,
 unjudgeable}; each issue needs a positive slide + description + suggested_fix; and
@@ -55,6 +65,7 @@ import shutil
 import subprocess
 import sys
 import time
+from html.parser import HTMLParser
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -85,23 +96,165 @@ CHROME_RETRY_PAUSE = 1.0   # seconds between attempts
 
 # ── markup helpers ───────────────────────────────────────────────────────
 
-SECTION_RE = re.compile(r'<section\b[^>]*\bclass="[^"]*\bslide\b[^"]*"[^>]*>.*?</section>', re.S | re.I)
-SECTION_OPEN_RE = re.compile(r"<section\b[^>]*>", re.I)
-CLASS_SLIDE_RE = re.compile(r"""\bclass\s*=\s*(?:"[^"]*\bslide\b[^"]*"|'[^']*\bslide\b[^']*')""", re.I)
-COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
-SCRIPT_STYLE_RE = re.compile(r"<(script|style)\b[^>]*>.*?</\1\s*>", re.S | re.I)
-STYLE_RE = re.compile(r"<style\b[^>]*>.*?</style>", re.S | re.I)
-LINK_RE = re.compile(r'<link\b[^>]*\brel\s*=\s*["\']?stylesheet["\']?[^>]*\bhref\s*=\s*["\']([^"\']+)["\']', re.I)
 DATA_URL_RE = re.compile(r"data:[^\"'\s)]+")
-PAGE_ATTR_RE = re.compile(r'\bdata-page\s*=\s*["\']([^"\']+)["\']', re.I)
-DECK_TAG_RE = re.compile(r'<div\b[^>]*\bclass="[^"]*\bdeck\b[^"]*"[^>]*>', re.I)
-ATTR_RE = re.compile(r'\b(data-w|data-h)\s*=\s*["\']([0-9]+(?:\.[0-9]+)?)["\']', re.I)
 MARKER_RE = re.compile(r'id="fatiao-review-data"[^>]*>(.*?)</script>', re.S)
+CSS_URL_RE = re.compile(r"""url\(\s*(?P<q>['\"]?)(?P<target>[^'\"\n)]*?)(?P=q)\s*\)""", re.I)
+# `@import` is read as a token, not a literal: `@import/*c*/"theme.css"`, a comment inside
+# `url(/*c*/...)` and the CSS-escaped at-keyword `@\69 mport "theme.css"` are valid CSS
+# Chrome applies like the plain form, but none of them match `@import\s*["']` (verifier
+# finding). CSS comments are stripped first (quote-aware), then the at-keyword is unescaped.
+CSS_AT_KEYWORD_RE = re.compile(r"@((?:\\[0-9a-fA-F]{1,6}\s?|\\.|[A-Za-z0-9_-])+)")
+# `image-set('bg.png' 1x)` / `-webkit-image-set("bg.png" 1x)`: Chrome resolves a quoted
+# candidate to a real file URL even though there is no `url()` token to scan, so the CSS
+# url()/`@import` scan alone leaks a live local reference (verifier finding).
+IMAGE_SET_RE = re.compile(r"(?:-webkit-)?image-set\s*\(", re.I)
+CSS_STRING_RE = re.compile(r"""(['"])([^'"\n]*)\1""")
+PLACEHOLDER_REFS = ("", "…", "...", "#")
+NON_LOCAL_REF_PREFIXES = ("data:", "http://", "https://", "//", "about:", "blob:", "var(", "{")
+
+# Every attribute that can point at a file the single-file artifact must carry itself.
+# `<img src>` and CSS `url()` were the first two; an SVG `<image href>`/`xlink:href`, a
+# `<video poster>`, a legacy `<body background>`, an `<input type=image src>` and a local
+# `<link rel=stylesheet>`/`<script src>` all leave the same hole - the imported one-file
+# deck shows a broken or empty box with no geometry finding (verifier finding).
+REF_ATTRS: dict[str, tuple[str, ...]] = {
+    "img": ("src", "srcset"),
+    "image": ("src", "href", "xlink:href"),  # SVG <image> (and the obsolete HTML alias)
+    "feimage": ("href", "xlink:href"),      # SVG filter primitive image
+    "use": ("href", "xlink:href"),           # SVG sprite reference: sprite.svg#icon
+    "input": ("src",),                       # only <input type="image">
+    "video": ("src", "poster"),
+    "audio": ("src",),
+    "source": ("src", "srcset"),
+    "track": ("src",),
+    "embed": ("src",),
+    "iframe": ("src",),
+    "object": ("data",),
+    "script": ("src",),
+    "body": ("background",),
+    "table": ("background",),
+    "tr": ("background",),
+    "td": ("background",),
+    "th": ("background",),
+}
+
+# SVG presentation attributes that take a `url(...)` value. `filter="url(pic.svg#f)"` is a
+# local file reference with no `style=` and no `REF_ATTRS` tag, so it shipped a broken
+# filter/clip/mask shape with no geometry finding at all (verifier finding).
+URL_ATTRS = ("filter", "clip-path", "mask", "fill", "stroke",
+             "marker-start", "marker-mid", "marker-end", "cursor")
+
+class _MarkupScan(HTMLParser):
+    """One stdlib parse of the deck for sections, canvas size, CSS and asset refs.
+
+    Regexes over raw HTML have two holes that valid HTML walks into: an unquoted
+    attribute value (`<section class=slide>`) and a `>` inside a quoted value
+    (`<section data-note="Revenue > Costs" class="slide">`) both truncate `[^>]*`
+    early, so the section silently stops counting as a live page and neither render nor
+    finalize ever sees it (verifier finding). html.parser parses quoting correctly and
+    never reports tags inside comments or `<script>`/`<style>` bodies (the shipped
+    starters inline runtime.js, whose comments contain the literal text
+    `<section class="slide" data-no-logo>`).
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.sections: list[list[tuple[str, str | None]]] = []
+        self.deck_attrs: list[tuple[str, str | None]] | None = None
+        self.stylesheet_hrefs: list[str] = []
+        self.style_blocks: list[tuple[bool, str]] = []   # (inside a slide, text)
+        self.style_attrs: list[str] = []                 # every style="..." value
+        self.url_attrs: list[str] = []                   # every url()-bearing presentation attr
+        self.asset_refs: list[tuple[str, str, str]] = []  # (tag, attr, value) for img/source
+        self._slide_depth = 0
+        self._style_depth = 0
+        self._style_buf: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "section":
+            self.sections.append(attrs)
+            if "slide" in _class_words(attrs):
+                self._slide_depth += 1
+        elif tag == "div" and self.deck_attrs is None and "deck" in _class_words(attrs):
+            self.deck_attrs = attrs
+        elif tag == "style":
+            self._style_depth += 1
+            # the opening tag's attributes are part of what the block does (media=…),
+            # so they travel with the text into shared_hash
+            self._style_buf = ["<style " + " ".join(f'{k}="{v}"' for k, v in attrs) + ">"]
+        elif tag in REF_ATTRS:
+            # `<input>` only references a file when it is type=image.
+            if tag != "input" or any(k == "type" and (v or "").strip().lower() == "image"
+                                     for k, v in attrs):
+                for key, value in attrs:
+                    if value and key in REF_ATTRS[tag]:
+                        self.asset_refs.append((tag, key, value))
+        for key, value in attrs:
+            if key == "style" and value:
+                self.style_attrs.append(value)
+            if key in URL_ATTRS and value:
+                self.url_attrs.append(value)
+            # `data-logo="logo.svg"` (on <body>/<html>, turned into `.deck-logo` by the
+            # runtime) is a file reference like any other; the `data-logo-position` /
+            # `data-logo-size` knobs that share the prefix are values, not files.
+            if key == "data-logo" and value:
+                self.asset_refs.append((tag, key, value))
+            if tag == "link" and key == "rel" and value and "stylesheet" in value.lower().split():
+                href = next((v for k, v in attrs if k == "href" and v), None)
+                if href:
+                    self.asset_refs.append((tag, "href", href))  # local CSS does not travel
+                    if self._slide_depth == 0:
+                        self.stylesheet_hrefs.append(href)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "section":
+            if self._slide_depth > 0:
+                self._slide_depth -= 1
+        elif tag == "style" and self._style_depth > 0:
+            self._style_depth -= 1
+            self.style_blocks.append((self._slide_depth > 0, "".join(self._style_buf)))
+            self._style_buf = []
+
+    def handle_data(self, data: str) -> None:
+        if self._style_depth > 0:
+            self._style_buf.append(data)
+
+def _class_words(attrs: list[tuple[str, str | None]]) -> set[str]:
+    for key, value in attrs:
+        if key == "class" and value:
+            return {word.lower() for word in value.split()}
+    return set()
+
+def _scan(html: str) -> _MarkupScan:
+    scan = _MarkupScan()
+    scan.feed(html)
+    scan.close()
+    return scan
+
+def _data_page(attrs: list[tuple[str, str | None]]) -> int | None:
+    for key, value in attrs:
+        if key == "data-page" and value is not None:
+            raw = value.strip()
+            if raw.isdigit() and int(raw) >= 1:
+                return int(raw)
+    return None
 
 
 def sha1(text: str) -> str:
     return hashlib.sha1(text.encode("utf-8", "surrogateescape")).hexdigest()
 
+
+def launcher() -> str:
+    """The skill launcher the target machine can actually run (issue #7 F01: no python on PATH)."""
+    return "deck.ps1" if os.name == "nt" else "deck.sh"
+
+def prescribe(args: str) -> str:
+    """A copy-pasteable review command: launcher + subcommand, never a bare python interpreter."""
+    return f"{launcher()} {args}"
 
 def sha1_file(path: Path) -> str:
     h = hashlib.sha1()
@@ -112,43 +265,45 @@ def sha1_file(path: Path) -> str:
 
 
 def deck_pages(html: str) -> list[int]:
-    """1-based page numbers from `data-page`, in document order, de-duplicated."""
-    seen: list[int] = []
-    for m in PAGE_ATTR_RE.finditer(html):
-        value = m.group(1).strip()
-        if value.isdigit():
-            n = int(value)
-            if n >= 1 and n not in seen:
-                seen.append(n)
-    return sorted(seen)
+    """1-based page numbers from `data-page` on live `<section class="slide">` tags.
+
+    The slide class is the runtime contract, not cosmetic: the probe addresses pages with
+    `section.slide[data-page=N]` (the same selector the inventory reasons over), so a
+    stray `<section data-page="2">` without the class must neither count as page 2 nor
+    shadow the real slide 2 in document order (verifier finding: the stray section was
+    measured and screenshotted while the real slide was never covered, and `finalize`
+    still printed OK).
+
+    Comments, `<script>`/`<style>` bodies and quote style do not matter: a commented-out
+    `<section data-page="9">` must not send the renderer hunting for page 9, and
+    `data-page=2` (unquoted, valid HTML) is parsed like the browser parses it.
+    """
+    pages: set[int] = set()
+    for attrs in _scan(html).sections:
+        if "slide" not in _class_words(attrs):
+            continue
+        value = _data_page(attrs)
+        if value is not None:
+            pages.add(value)
+    return sorted(pages)
 
 def section_page_numbers(html: str) -> list[int | None]:
     """`data-page` of every live `<section class="slide">`, document order, duplicates kept.
 
-    Scans opening tags in the parts of the markup that become DOM elements (comments,
-    `<script>` and `<style>` bodies removed) with a quote-agnostic class test: the shipped
-    starters inline `runtime.js`, whose comments contain the literal text
-    `<section class="slide" data-no-logo>` - a closing-tag regex would have counted that
-    comment as a page and a double-quote-only class test would miss `class='slide'`.
+    The class must be a real `slide` token on a parsed `<section>` tag: quote style,
+    unquoted values and `>` inside a quoted attribute cannot hide a section, while tags
+    inside comments or script/style bodies (the inlined runtime.js quotes one) do not
+    count. This is the list `page_inventory_problem` reasons over.
     """
-    values: list[int | None] = []
-    cleaned = SCRIPT_STYLE_RE.sub(" ", COMMENT_RE.sub(" ", html))
-    for m in SECTION_OPEN_RE.finditer(cleaned):
-        opening = m.group(0)
-        if not CLASS_SLIDE_RE.search(opening):
-            continue
-        attr = PAGE_ATTR_RE.search(opening)
-        raw = attr.group(1).strip() if attr else ""
-        values.append(int(raw) if raw.isdigit() and int(raw) >= 1 else None)
-    return values
+    return [_data_page(attrs) for attrs in _scan(html).sections if "slide" in _class_words(attrs)]
 
 def page_inventory_problem(html: str) -> str | None:
     """Explain why the live slides cannot all be rendered, or None when they can.
 
-    `deck_pages()` reads every `data-page` in the document, while the probe and
-    `assets/runtime.js` address pages with `section.slide`. A section without its own
-    unique numeric `data-page` would never be screenshotted, measured or reviewed, so
-    it must not slip past `finalize` (verifier finding: 3 sections, 2 named -> 2 pages
+    `deck_pages()` reads the parsed sections, while the probe and
+    `assets/runtime.js` address pages with `section.slide[data-page=N]`. A section without
+    its own unique numeric `data-page` would never be screenshotted, measured or reviewed,
+    so it must not slip past `finalize` (verifier finding: 3 sections, 2 named -> 2 pages
     rendered and `finalize` still printed OK while the third stayed invisible; the same
     for a duplicated `data-page`, where only the first section is ever selected).
     """
@@ -166,21 +321,30 @@ def page_inventory_problem(html: str) -> str | None:
     if not problems:
         return None
     return (f"{len(values)} live <section class=\"slide\"> page(s) cannot all be rendered "
-            f"({'; '.join(problems)}) - the renderer selects pages with section[data-page=N], "
+            f"({'; '.join(problems)}) - the renderer selects pages with "
+            f"section.slide[data-page=N], "
             f"so a page without its own unique number would never get a screenshot, "
             f"measurements or a review")
 
 
 def canvas_size(html: str) -> tuple[int, int]:
-    m = DECK_TAG_RE.search(html)
-    if not m:
+    deck_attrs = _scan(html).deck_attrs
+    if not deck_attrs:
         return DEFAULT_CANVAS
     w, h = DEFAULT_CANVAS
-    for key, value in ATTR_RE.findall(m.group(0)):
+    for key, value in deck_attrs:
+        if value is None:
+            continue
+        try:
+            number = int(float(value))
+        except ValueError:
+            continue
+        if number <= 0:
+            continue
         if key == "data-w":
-            w = int(float(value))
-        else:
-            h = int(float(value))
+            w = number
+        elif key == "data-h":
+            h = number
     return w, h
 
 
@@ -188,13 +352,201 @@ def shared_hash(html: str) -> str:
     """sha1 of everything that is NOT per-page markup: CSS, stylesheet links, inline images.
 
     Editing shared CSS (theme tokens, base rules) makes the hash move and voids every
-    page review; editing one page's copy does not.
+    page review; editing one page's copy does not. Style blocks inside a slide section
+    are per-page markup and are left out, like the old section-stripping did.
     """
-    shell = SECTION_RE.sub("", html)
-    css = "\n".join(m.group(0) for m in STYLE_RE.finditer(shell))
-    links = "\n".join(m.group(1) for m in LINK_RE.finditer(shell))
+    scan = _scan(html)
+    css = "\n".join(text for in_slide, text in scan.style_blocks if not in_slide)
+    links = "\n".join(scan.stylesheet_hrefs)
     images = "\n".join(sorted({sha1(u) for u in DATA_URL_RE.findall(html)}))
     return sha1("\n".join([css, links, images]))
+
+SRCSET_DESCRIPTOR_RE = re.compile(r"\d+(?:\.\d+)?[wx]?$")
+
+def _srcset_targets(value: str) -> list[str]:
+    """URL candidates of a srcset, split like the HTML spec splits it.
+
+    A candidate URL is a run of non-whitespace characters (a data: URL carries its own
+    commas), trailing separator commas are not part of it, and `2x` / `640w` are
+    descriptors, not URLs.
+    """
+    out: list[str] = []
+    for token in value.split():
+        token = token.strip(",")
+        if token and not SRCSET_DESCRIPTOR_RE.match(token):
+            out.append(token)
+    return out
+
+def _is_local_asset(target: str) -> bool:
+    """True for a path that must be inlined to travel inside the single HTML file."""
+    stripped = target.strip()
+    if stripped in PLACEHOLDER_REFS or stripped.startswith("#"):
+        return False  # a fragment is a paint server / in-page id, not a file
+    return not stripped.lower().startswith(NON_LOCAL_REF_PREFIXES)
+
+def _image_set_candidates(text: str) -> list[str]:
+    """Quoted URL candidates of every `image-set()` / `-webkit-image-set()` call.
+
+    Scans to the matching `)`, quote-aware, so a `)` inside a candidate or a nested
+    `url(...)` does not truncate the list. ponytail: plain quoted runs, no CSS escape
+    decoding - an escaped quote inside a filename is out of scope.
+    """
+    out: list[str] = []
+    for match in IMAGE_SET_RE.finditer(text):
+        i, depth, quote = match.end() - 1, 0, ""
+        while i < len(text):
+            char = text[i]
+            if quote:
+                i += 1
+                if char == "\\":
+                    i += 1
+                elif char == quote:
+                    quote = ""
+                continue
+            if char in "'\"":
+                quote = char
+            elif char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        for string_match in CSS_STRING_RE.finditer(text[match.end():i]):
+            out.append(string_match.group(2))
+    return out
+
+def _strip_css_comments(text: str) -> str:
+    """Remove CSS comments, quote-aware, so the ref scans see what Chrome parses.
+
+    `@import/*c*/"theme.css"` and `url(/*c*/"bg.png")` are valid CSS that Chrome applies,
+    but the comment between the at-keyword/`url(` and the string made every regex miss
+    the reference (verifier finding). Quoted values are copied verbatim: a `/*` inside a
+    string is data, not a comment.
+    """
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        char = text[i]
+        if char in "\"'":
+            j = i + 1
+            while j < n:
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == char:
+                    j += 1
+                    break
+                j += 1
+            out.append(text[i:min(j, n)])
+            i = min(j, n)
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            continue
+        out.append(char)
+        i += 1
+    return "".join(out)
+
+def _css_unescape(text: str) -> str:
+    """CSS identifier/string escapes -> the characters Chrome sees (`\69` -> `i`).
+
+    Hex escapes consume up to six hex digits and one optional terminating whitespace;
+    any other backslash escapes the next character. Out-of-range code points become
+    U+FFFD like the CSS spec says (they are only compared against `import`, anyway).
+    """
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        char = text[i]
+        if char != "\\" or i + 1 >= n:
+            out.append(char)
+            i += 1
+            continue
+        j = i + 1
+        k = j
+        while k < n and k - j < 6 and text[k] in "0123456789abcdefABCDEF":
+            k += 1
+        if k > j:
+            code = int(text[j:k], 16)
+            out.append(chr(code) if code <= 0x10FFFF else "\ufffd")
+            i = k + (1 if k < n and text[k] in " \t\n\r\f" else 0)
+        else:
+            out.append(text[j])
+            i = j + 1
+    return "".join(out)
+
+def _css_import_targets(text: str) -> list[str]:
+    """Quoted targets of every `@import`, tolerant of comments and CSS escapes.
+
+    `@import url(...)` is left to the `url()` scan; comments must already be stripped by
+    `_strip_css_comments`, and the at-keyword is unescaped before it is compared, so
+    `@\69 mport "theme.css"` reads as an import instead of silently shipping without the
+    stylesheet (verifier finding).
+    """
+    out: list[str] = []
+    for match in CSS_AT_KEYWORD_RE.finditer(text):
+        if _css_unescape(match.group(1)).lower() != "import":
+            continue
+        i = match.end()
+        while i < len(text) and text[i].isspace():
+            i += 1
+        if i >= len(text) or text[i] not in "\"'":
+            continue
+        quote, j = text[i], i + 1
+        raw: list[str] = []
+        while j < len(text):
+            if text[j] == "\\" and j + 1 < len(text):
+                raw.append(text[j:j + 2])
+                j += 2
+                continue
+            if text[j] == quote:
+                break
+            raw.append(text[j])
+            j += 1
+        out.append(_css_unescape("".join(raw)))
+    return out
+
+def local_asset_problem(html: str) -> str | None:
+    """Local, non-inlined asset references, or None when the deck is self-contained.
+
+    `artifact.import` ships one HTML file and the renderer runs from `.review/tmp/`, so
+    `<img src="pic.png">` measures a broken glyph and a CSS `url('bg.png')` paints an
+    empty box - neither leaves a geometry finding, so a deck full of assets nobody will
+    ever see could pass `finalize` (verifier finding). `REF_ATTRS` covers the reference
+    kinds beyond `<img>` (SVG `<image>`/`<feImage>`, `<video poster>`, `<input type=image>`,
+    legacy `background=`, local `<link rel=stylesheet>`/`<script src>`, ...); `data-logo`
+    (the documented logo path) is read directly, `URL_ATTRS` covers a `url()` in an SVG
+    presentation attribute (`filter=`/`clip-path=`/`mask=`/... - no `style=`, no tag to
+    look up), and the CSS scan covers `url(...)`, `@import` (quoted, comments between
+    tokens, CSS-escaped at-keyword) and the quoted candidates of
+    `image-set()`/`-webkit-image-set()` in style blocks and style attributes.
+    """
+    scan = _scan(html)
+    refs: list[str] = []
+    for tag, attr, value in scan.asset_refs:
+        targets = _srcset_targets(value) if attr == "srcset" else [value]
+        refs.extend(f'{tag} {attr}="{t}"' for t in targets if _is_local_asset(t))
+    css_texts = ([block for _in_slide, block in scan.style_blocks]
+                 + scan.style_attrs + scan.url_attrs)
+    for raw in css_texts:
+        text = _strip_css_comments(raw)
+        for match in CSS_URL_RE.finditer(text):
+            if _is_local_asset(match.group("target")):
+                refs.append(f"url('{match.group('target')}')")
+        for target in _css_import_targets(text):
+            if _is_local_asset(target):
+                refs.append(f'@import "{target}"')
+        for target in _image_set_candidates(text):
+            if _is_local_asset(target):
+                refs.append(f"image-set('{target}')")
+    uniq = list(dict.fromkeys(refs))  # de-dupe, keep order
+    if not uniq:
+        return None
+    shown = "; ".join(uniq[:5]) + ("; …" if len(uniq) > 5 else "")
+    return (f"the deck references {len(uniq)} local file(s) that are not inlined and would "
+            f"not travel inside the imported HTML: {shown}")
 
 
 # ── chromium discovery ───────────────────────────────────────────────────
@@ -327,8 +679,8 @@ PROBE_JS = """<script data-fatiao-review="injected">
       return { error: 'no .deck canvas: wrap the pages in <div class="deck"> (H5) - without it ' +
                       'every measurement is relative to the whole document instead of the canvas' };
     }
-    var slide = document.querySelector('section[data-page="' + PAGE + '"]');
-    if (!slide) { return { error: 'no section[data-page="' + PAGE + '"] in the rendered DOM', page: PAGE }; }
+    var slide = document.querySelector('section.slide[data-page="' + PAGE + '"]');
+    if (!slide) { return { error: 'no section.slide[data-page="' + PAGE + '"] in the rendered DOM', page: PAGE }; }
     forceSlideVisible(slide);
     var cr = deck.getBoundingClientRect();
     var sr = slide.getBoundingClientRect();
@@ -463,10 +815,10 @@ def run_chrome(chrome: Path, page_html: Path, png: Path, canvas: tuple[int, int]
 
     Headless Chrome stalls intermittently on a loaded machine (verifier measured 1/12
     renders stuck past 120s, concurrently with other agents). A stall is transient and
-    fail-closed (nothing is written), so the SAME page copy is launched once more; the
-    timeout per attempt is short enough that two attempts cost no more than one old
-    attempt. The caller keeps the error text when both fail, and the docs say a manual
-    re-run is always safe (state only lands after every page rendered).
+    fail-closed (nothing in the previous state is touched), so the SAME page copy is
+    launched once more; the timeout per attempt is short enough that two attempts cost no
+    more than one old attempt. The caller keeps the error text when both fail, and the
+    docs say a manual re-run is always safe (state only lands after every page rendered).
     """
     dump, err = "", ""
     for attempt in range(1, max(1, attempts) + 1):
@@ -718,7 +1070,8 @@ def out_dir(raw: str | Path) -> Path:
 def load_render(review_dir: Path) -> dict:
     path = review_dir / "render.json"
     if not path.is_file():
-        raise SystemExit(f"no render state at {path} - run: python scripts/review.py render <deck.html> --out {review_dir}")
+        raise SystemExit(f"no render state at {path} - run: "
+                         f"{prescribe(f'review render <deck.html> --out {review_dir}')}")
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except Exception as exc:
@@ -762,6 +1115,15 @@ def cmd_render(args: argparse.Namespace) -> int:
         print('  fix: give every <section class="slide"> its own data-page="N" (1..N), '
               "then re-run render", file=sys.stderr)
         return 1
+    asset = local_asset_problem(html)
+    if asset:
+        print(f"FAIL {asset}", file=sys.stderr)
+        print("  fix: a deck ships as ONE self-contained HTML file - inline every local "
+              "reference (`deck.py inline <file>` rewrites <img src> and data-logo; a CSS "
+              "url(...) / @import / <link rel=stylesheet> / <script src> / SVG <image> / "
+              "presentation-attribute url() must be inlined by hand), then re-run render",
+              file=sys.stderr)
+        return 1
     pages = deck_pages(html)
     if not pages:
         print("FAIL no <section data-page=N> pages found in " + str(deck), file=sys.stderr)
@@ -773,16 +1135,20 @@ def cmd_render(args: argparse.Namespace) -> int:
         print(chrome_report(), file=sys.stderr)
         return 2
     review_dir.mkdir(parents=True, exist_ok=True)
-    (review_dir / "pages").mkdir(exist_ok=True)
+    # Everything goes through tmp/ until every page rendered: the previous render.json and
+    # pages/*.png are only replaced once there are no problems, so a failed run leaves the
+    # old evidence intact (references/review.md §1) instead of half-overwriting it.
     tmp = review_dir / "tmp"
-    tmp.mkdir(exist_ok=True)
+    shutil.rmtree(tmp, ignore_errors=True)  # leftovers of a crashed run
+    tmp.mkdir(parents=True, exist_ok=True)
+    staged = tmp / "pages"
     started = time.time()
     infos: list[dict] = []
     problems: list[str] = []
     for n in pages:
         page_html = tmp / f"page-{n}.html"
         page_html.write_text(inject_probe(html, n, canvas), encoding="utf-8")
-        png = review_dir / "pages" / f"page-{n}.png"
+        png = staged / f"page-{n}.png"
         dump, err_tail = run_chrome(chrome, page_html, png, canvas)
         payload = parse_marker(dump)
         if payload is None:
@@ -817,7 +1183,15 @@ def cmd_render(args: argparse.Namespace) -> int:
     if problems:
         for p in problems:
             print(f"FAIL {p}", file=sys.stderr)
+        shutil.rmtree(tmp, ignore_errors=True)
         return 1
+    # Every page rendered: commit. PNGs move into pages/ first, then render.json is
+    # rewritten; a crash between the two leaves new PNGs against the old render.json,
+    # which finalize already refuses ("evidence missing ... is gone or changed").
+    pages_dir = review_dir / "pages"
+    pages_dir.mkdir(parents=True, exist_ok=True)
+    for n in pages:
+        os.replace(staged / f"page-{n}.png", pages_dir / f"page-{n}.png")
     render = {
         "deck": str(deck),
         "deck_sha": sha1_file(deck),
@@ -885,6 +1259,22 @@ def load_issues(raw: str | None) -> list[dict]:
     return out
 
 
+def issue_slide_problem(issues: list[dict], rendered: set[int]) -> str | None:
+    """An issue may anchor to the whole deck (0) or to a page the render produced.
+
+    `load_issues` only validates the type; an anchor for a page this render never had
+    (verifier: `slide: 5` on a 3-page render) would otherwise ride into a record and
+    point whoever reads it at a nonexistent page.
+    """
+    for idx, issue in enumerate(issues, 1):
+        slide = issue.get("slide")
+        if slide == 0 or slide in rendered:
+            continue
+        known = ", ".join(str(n) for n in sorted(rendered)) or "none"
+        return (f"issue #{idx} anchors to slide {slide}, which the last render does not have "
+                f"(rendered pages: {known}; use 0 for the whole deck)")
+    return None
+
 def cmd_record(args: argparse.Namespace) -> int:
     review_dir = out_dir(args.out)
     render = load_render(review_dir)
@@ -900,7 +1290,7 @@ def cmd_record(args: argparse.Namespace) -> int:
         return 1
     if sha1_file(deck) != render["deck_sha"]:
         print(f"FAIL {deck} changed since the last render - re-run: "
-              f"python scripts/review.py render {deck} --out {review_dir}", file=sys.stderr)
+              f"{prescribe(f'review render {deck} --out {review_dir}')}", file=sys.stderr)
         return 1
     kind = args.kind
     page_entry = next((p for p in render["pages"] if p["page"] == args.slide), None)
@@ -913,6 +1303,12 @@ def cmd_record(args: argparse.Namespace) -> int:
               file=sys.stderr)
         return 1
     issues = load_issues(args.issues)
+    rendered = {p["page"] for p in render["pages"]
+                if isinstance(p.get("page"), int) and not isinstance(p.get("page"), bool)}
+    anchor = issue_slide_problem(issues, rendered)
+    if anchor:
+        print(f"FAIL {anchor}", file=sys.stderr)
+        return 1
     hard = [i for i in issues if i["severity"] in ("blocker", "major")]
     if args.verdict == "pass" and hard:
         print(f"FAIL verdict=pass cannot coexist with {len(hard)} blocker/major issue(s): "
@@ -966,14 +1362,14 @@ def cmd_finalize(args: argparse.Namespace) -> int:
         return 1
     if sha1_file(deck) != render["deck_sha"]:
         print(f"BLOCKED: {deck} changed after the last render - the evidence is stale")
-        print(f"  prescription: python scripts/review.py render {deck} --out {review_dir}")
+        print(f"  prescription: {prescribe(f'review render {deck} --out {review_dir}')}")
         return 1
     html = deck.read_text(encoding="utf-8", errors="replace")
     current_hash = shared_hash(html)
     if current_hash != render["shared_hash"]:
         print(f"BLOCKED: shared CSS/fonts/images changed since the render "
               f"({render['shared_hash'][:12]} -> {current_hash[:12]}) - all page reviews are void")
-        print(f"  prescription: python scripts/review.py render {deck} --out {review_dir}")
+        print(f"  prescription: {prescribe(f'review render {deck} --out {review_dir}')}")
         return 1
     # Defense in depth for render.json written before the inventory gate existed: a live
     # page the renderer could not address must never ride an OK out of finalize.
@@ -981,18 +1377,64 @@ def cmd_finalize(args: argparse.Namespace) -> int:
     if problem:
         print(f"BLOCKED: {problem}")
         print(f"  prescription: give every page its own data-page and re-render: "
-              f"python scripts/review.py render {deck} --out {review_dir}")
+              f"{prescribe(f'review render {deck} --out {review_dir}')}")
+        return 1
+    asset = local_asset_problem(html)
+    if asset:
+        print(f"BLOCKED: {asset}")
+        print("  prescription: inline every local file (`deck.py inline <file>` rewrites "
+              "<img src> and data-logo; CSS url(...)/@import, <link rel=stylesheet>, "
+              "<script src>, SVG <image>, presentation-attribute url() and legacy "
+              "background= need hand-inlining) and re-render")
+        return 1
+    # render.json is plain JSON on disk: re-derive what the deck itself can prove before
+    # trusting it (verifier findings: an edited `findings: []`, a dropped page list and a
+    # swapped canvas each rode an OK out of this gate).
+    deck_canvas = canvas_size(html)
+    stated = render.get("canvas") or {}
+    if (stated.get("w"), stated.get("h")) != deck_canvas:
+        print(f"BLOCKED: render.json was measured for a {stated.get('w')}x{stated.get('h')} canvas "
+              f"but this deck is {deck_canvas[0]}x{deck_canvas[1]} - the measurements describe "
+              f"another deck")
+        print(f"  prescription: {prescribe(f'review render {deck} --out {review_dir}')}")
+        return 1
+    expected_pages = deck_pages(html)
+    if not expected_pages:
+        # A deck whose pages are not addressable `<section data-page=N>` at all can never
+        # be covered, so `[] == []` must not read as "every page rendered" (verifier
+        # finding: two live `<div class=slide data-page=N>` pages and a hand-built
+        # `{"pages": []}` rode a vacuous coverage check out of finalize).
+        print("BLOCKED: this deck has no addressable <section data-page=N> pages - "
+              "there is nothing render.json could have covered")
+        print(f"  prescription: wrap every page in <section class=\"slide\" data-page=\"N\"> "
+              f"and re-render: {prescribe(f'review render {deck} --out {review_dir}')}")
+        return 1
+    rendered_pages = sorted(p["page"] for p in render["pages"]
+                            if isinstance(p.get("page"), int) and not isinstance(p.get("page"), bool))
+    if rendered_pages != expected_pages:
+        print(f"BLOCKED: render.json covers page(s) {rendered_pages or 'none'} but the deck has "
+              f"page(s) {expected_pages or 'none'} - every page must be rendered and reviewed")
+        print(f"  prescription: {prescribe(f'review render {deck} --out {review_dir}')}")
         return 1
     rows = read_reviews(review_dir)
 
     for page in render["pages"]:
         n = page["page"]
         png_path = review_dir / page["png"]
-        findings = [f for f in page.get("findings", []) if f["severity"] in ("blocker", "major")]
+        # Findings are re-derived from the recorded block measurements instead of trusting
+        # the stored list: an edited `findings: []` must not silence a measured defect.
+        derived = page_findings(page, deck_canvas)
+        if (json.dumps(page.get("findings"), sort_keys=True, default=str)
+                != json.dumps(derived, sort_keys=True, default=str)):
+            blocked = True
+            print(f"  page {n}: BLOCKED - the stored findings do not match the recorded block "
+                  f"measurements (render.json was edited after the render)")
+            print(f"    prescription: {prescribe(f'review render {deck} --out {review_dir}')}")
+        findings = [f for f in derived if f["severity"] in ("blocker", "major")]
         if not png_path.is_file() or sha1_file(png_path) != page["png_sha1"]:
             blocked = True
             print(f"  page {n}: evidence missing ({png_path} is gone or changed)")
-            print(f"    prescription: python scripts/review.py render {deck} --out {review_dir}")
+            print(f"    prescription: {prescribe(f'review render {deck} --out {review_dir}')}")
             continue
         review = _latest(rows, lambda r, n=n: (r.get("kind") == "page" and r.get("slide") == n
                                                and r.get("shared_hash") == current_hash
@@ -1024,8 +1466,8 @@ def cmd_finalize(args: argparse.Namespace) -> int:
                 "recorded against different shared CSS/fonts/images" if stale.get("shared_hash") != current_hash
                 else "recorded against an older render of this page")
             print(f"    BLOCKED: {reason}")
-            print(f"    prescription: python scripts/review.py record --slide {n} "
-                  f"--verdict pass --summary 'what you checked' [--issues issues.json]")
+            print(f"    prescription: {prescribe(f'review record --slide {n} ')}--verdict pass "
+                  f"--summary 'what you checked' [--issues issues.json]")
 
     if args.after_export:
         export_rows = read_reviews(review_dir)
@@ -1044,7 +1486,7 @@ def cmd_finalize(args: argparse.Namespace) -> int:
             blocked = True
             print("  export: unreviewed")
             print("    prescription: export the deck, look at the exported artifact, then "
-                  "python scripts/review.py record --kind export --slide 0 --verdict pass "
+                  f"{prescribe('review record --kind export --slide 0 --verdict pass ')}"
                   "--summary 'what you checked'")
         elif export.get("verdict") != "pass":
             blocked = True

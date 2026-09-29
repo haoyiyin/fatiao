@@ -67,6 +67,35 @@ def check_script_refs(problems: list[str]) -> int:
         problems.append(f"docs reference missing files: {', '.join(missing)}")
     return len(refs)
 
+# A `deck.py <name>` / `deck.sh <name>` / `deck.ps1 <name>` command in the docs must
+# name a real subcommand (the launcher forms are how the docs actually call the skill -
+# `"$SKILL/deck.sh" slots …`). They are the model's only interface; `deck.py verify`
+# reads exactly like a command and used to pass every gate because only referenced
+# *files* were checked, never the subcommand set (D-7). The scan is case-sensitive on
+# the name: `deck.py Check` fails at the dispatcher, so the gate has to see it too
+# (issue #7 D-7 follow-up). The optional quote covers `deck.sh" slots`.
+DECK_SUBCOMMAND_RE = re.compile(r"\b(?P<launcher>deck\.(?:py|sh|ps1))[\"']?\s+([A-Za-z][A-Za-z0-9-]*)\b")
+
+def check_deck_subcommands(problems: list[str], deck) -> int:
+    """Every `deck.py|deck.sh|deck.ps1 <subcommand>` the docs name must exist in deck.py."""
+    known = set(getattr(deck, "SUBCOMMANDS", ()))
+    if not known:
+        problems.append("deck.py no longer exposes SUBCOMMANDS")
+        return 0
+    seen = 0
+    for doc in doc_files():
+        text = doc.read_text(encoding="utf-8")
+        rel = doc.relative_to(ROOT) if doc.is_relative_to(ROOT) else doc
+        for m in DECK_SUBCOMMAND_RE.finditer(text):
+            seen += 1
+            if m.group(2) not in known:
+                line = text.count("\n", 0, m.start()) + 1
+                problems.append(
+                    f"{rel}:{line}: `{m.group('launcher')} {m.group(2)}` is not a subcommand "
+                    f"(known: {', '.join(sorted(known))})"
+                )
+    return seen
+
 
 # A bare interpreter invocation: `python "C:\...\python.exe"` (quoted), the older
 # `python scripts/review.py` shape (unquoted - how the docs actually drifted) and
@@ -369,11 +398,13 @@ def main() -> int:
     args = ap.parse_args()
 
     assemble = _module("fatiao_assemble_consistency_main", "assemble_deck.py")
+    deck = _module("fatiao_deck_consistency_main", "deck.py")
     skill_text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
     problems: list[str] = []
     details = {
         "audience_names": check_audiences(assemble, problems),
         "script_refs": check_script_refs(problems),
+        "deck_subcommands": check_deck_subcommands(problems, deck),
         "reference_docs": check_reference_docs(problems, skill_text),
         "bare_python": check_no_bare_python(problems),
         "lint_rules": check_lint_rules(problems),

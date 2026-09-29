@@ -348,6 +348,271 @@ check("...and the payload never lands as a live element", "<script>alert(1)" not
 # the starter carries prose <img> mentions and placeholders - the gate must stay quiet
 check("scaffold output still passes check", run("check", str(deck), cwd=tmp).returncode == 0)
 
+# ── D-1: the image gate + inline cover every documented local-image path ──
+d1 = tmp / "d1"
+d1.mkdir()
+(d1 / "logo.png").write_bytes(png)
+
+def d1_page(name: str, body: str) -> Path:
+    path = d1 / name
+    path.write_text(
+        '<!doctype html><html><head><style>body{margin:0}</style></head><body>'
+        + body + "</body></html>",
+        encoding="utf-8",
+    )
+    return path
+
+D1_CASES = (
+    ("data-logo", '<body data-logo="logo.png"><div class="deck">'
+                  '<section class="slide" data-page="1"><h1>hi</h1></section></div></body>'),
+    ("CSS url() in a style attribute", '<div class="deck"><section class="slide" data-page="1" '
+                                     'style="background-image:url(logo.png)"><h1>hi</h1></section></div>'),
+    ("CSS url() in a style block", '<div class="deck"><section class="slide" data-page="1">'
+                                 '<style>.hero{background-image:url("logo.png")}</style>'
+                                 '<div class="hero"></div></section></div>'),
+    ("SVG <image href>", '<div class="deck"><section class="slide" data-page="1">'
+                        '<svg viewBox="0 0 10 10"><image href="logo.png"/></svg></section></div>'),
+    ("srcset", '<div class="deck"><section class="slide" data-page="1">'
+              '<img srcset="logo.png 1x" alt="x"></section></div>'),
+)
+for index, (label, body) in enumerate(D1_CASES):
+    page = d1_page(f"shape-{index}.html", body)
+    gated = run("check", str(page), cwd=d1)
+    check(f"check gates a local {label}",
+          gated.returncode == 1 and "is not inlined" in gated.stderr, gated.stderr[-200:])
+    inl = run("inline", str(page), cwd=d1)
+    try:
+        inl_doc = json.loads(inl.stdout)
+    except Exception:  # noqa: BLE001
+        inl_doc = {}
+    check(f"inline rewrites the local {label} (the prescription is not a no-op)",
+          inl.returncode == 0 and inl_doc.get("inlined") == ["logo.png"]
+          and "data:image/png;base64," in page.read_text(encoding="utf-8"),
+          inl.stdout[-200:] + inl.stderr[-200:])
+    check(f"check passes after inlining the local {label}",
+          run("check", str(page), cwd=d1).returncode == 0)
+
+check("check accepts an un-inlined data-logo when the logo file does not exist (missing file is reported, not crashed)",
+      "references a missing file" in run("check", str(d1_page(
+          "shape-broken.html", '<body data-logo="nope.png"><div class="deck">'
+          '<section class="slide" data-page="1">x</section></div></body>')), cwd=d1).stderr)
+check("check leaves in-page url(#fragment) paint refs alone",
+      run("check", str(d1_page(
+          "shape-fragment.html", '<div class="deck"><section class="slide" data-page="1" '
+          'style="fill:url(#grad)">x</section></div>')), cwd=d1).returncode == 0)
+
+# ── D-3: {{placeholder}} is skipped; the old triple brace still is ──
+for braces in ("{{hero_image}}", "{{{hero_image}}}"):
+    page = d1_page(f"placeholder-{len(braces)}.html",
+                   '<div class="deck"><section class="slide" data-page="1">'
+                   f'<img src="{braces}" alt="x"></section></div>')
+    held = run("check", str(page), cwd=d1)
+    check(f"check skips the {braces[0:2]} placeholder (no gate, no no-op remedy)",
+          held.returncode == 0, held.stderr[-200:])
+
+# ── D-6: bad inputs print one actionable line instead of a traceback ──
+d6 = tmp / "d6"
+d6.mkdir()
+(d6 / "not-json.txt").write_text("x", encoding="utf-8")
+(d6 / "good.json").write_text(json.dumps({"metric": "1", "headline": "h"}), encoding="utf-8")
+(d6 / "bin.html").write_bytes(b"<!doctype html><body>\xff\xfe</body>")
+D6_CASES = (
+    (["fit", "report", "missing.html"], "no such file"),
+    (["fit", "validate", "hero-number", "missing.json"], "no such file"),
+    (["fit", "validate", "hero-number", str(d6 / "not-json.txt")], "not valid JSON"),
+    (["fit", "validate", "nope-family", str(d6 / "good.json")], "no slot contract"),
+    (["lint", str(d6 / "bin.html")], "UTF-8"),
+    (["inline", str(d6 / "bin.html")], "UTF-8"),
+    (["check", str(d6 / "bin.html")], "UTF-8"),
+    (["emit", "json", str(d6 / "bin.html")], "UTF-8"),
+    (["render", "--from-json", str(d6 / "not-json.txt"), "--out", str(d6 / "x.html")],
+     "not valid JSON"),
+)
+for args, needle in D6_CASES:
+    res = run(*args)
+    check(f"deck.py {' '.join(args[:2])} reports a bad input in one line",
+          res.returncode != 0 and "Traceback" not in res.stderr and needle in res.stderr,
+          repr(res.stderr[-200:]))
+
+# ── D-7: consistency fails a doc that names a nonexistent deck.py subcommand ──
+fake_doc = tmp / "deck-subcommands.md"
+fake_doc.write_text("Run `deck.py verify slides.html`, then `deck.py check slides.html`.\n",
+                    encoding="utf-8")
+real_doc_files = cons.doc_files
+cons.doc_files = lambda: [fake_doc]
+sub_problems: list[str] = []
+sub_seen = cons.check_deck_subcommands(sub_problems, deck_mod)
+cons.doc_files = real_doc_files
+check("consistency gate fails a doc naming a nonexistent deck.py subcommand",
+      sub_seen == 2 and any("deck.py verify" in p for p in sub_problems)
+      and not any("deck.py check" in p for p in sub_problems), str(sub_problems))
+real_sub_problems: list[str] = []
+cons.check_deck_subcommands(real_sub_problems, deck_mod)
+check("consistency gate accepts every deck.py subcommand the real docs name",
+      real_sub_problems == [], str(real_sub_problems))
+# the gate only counts if the real run wires it: a helper that main() forgets is blind
+cons_source = (ROOT / "scripts" / "check_consistency.py").read_text(encoding="utf-8")
+check("check_consistency main() wires the deck.py subcommand gate",
+      "check_deck_subcommands(problems, deck)" in cons_source)
+
+# ── D-2: the commands review.py prints back are launcher commands, never a
+# bare interpreter (issue #7 F01: the target machine has no python on PATH) ──
+review_mod = _load("fatiao_review_d2", "scripts/review.py")
+check("review.py launcher() names the shipped launcher",
+      review_mod.launcher() in ("deck.sh", "deck.ps1"), review_mod.launcher())
+check("review.py prescriptions are launcher commands",
+      review_mod.prescribe("review render d.html").startswith(
+          review_mod.launcher() + " review render"))
+check("review.py source never invokes a bare python interpreter",
+      cons.find_bare_python((ROOT / "scripts" / "review.py").read_text(encoding="utf-8")) == [])
+
+# ── D repair r1: <source srcset>, unquoted attrs, loop closure, budgets ──
+d9 = tmp / "d9"
+d9.mkdir()
+(d9 / "hero.png").write_bytes(png)
+(d9 / "logo.png").write_bytes(png)
+(d9 / "logo.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>", encoding="utf-8")
+(d9 / "icons.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>", encoding="utf-8")
+(d9 / "font.woff2").write_bytes(b"wOF2" + b"\x00" * 16)
+(d9 / "font.eot").write_bytes(b"eot")
+
+def d9_page(name: str, body: str) -> Path:
+    path = d9 / name
+    path.write_text(
+        '<!doctype html><html><head><style>body{margin:0}</style></head><body>'
+        + body + "</body></html>",
+        encoding="utf-8",
+    )
+    return path
+
+def d9_cycle(page: Path):
+    first = run("check", str(page), cwd=d9)
+    inl = run("inline", str(page), cwd=d9)
+    try:
+        doc = json.loads(inl.stdout)
+    except Exception:  # noqa: BLE001
+        doc = {}
+    return first, doc, run("check", str(page), cwd=d9)
+
+pic = d9_page("picture.html", '<div class="deck"><section class="slide" data-page="1">'
+              '<picture><source srcset="hero.png"><img src="data:image/png;base64,AAAA" alt="x">'
+              "</picture></section></div>")
+first, doc, last = d9_cycle(pic)
+check("check gates a <source srcset> candidate",
+      first.returncode == 1 and "hero.png" in first.stderr and "is not inlined" in first.stderr,
+      first.stderr[-200:])
+check("inline rewrites the <source srcset> candidate",
+      doc.get("inlined") == ["hero.png"] and "data:image/png;base64," in pic.read_text(encoding="utf-8"),
+      str(doc))
+check("check passes after inlining the <source srcset>", last.returncode == 0, last.stderr[-200:])
+
+unq = d9_page("unquoted.html", '<body data-logo=hero.png><div class="deck">'
+              '<section class="slide" data-page="1"><img srcset=hero.png alt="x"></section></div></body>')
+first, doc, last = d9_cycle(unq)
+check("check gates unquoted data-logo and srcset attributes",
+      first.returncode == 1 and first.stderr.count("is not inlined") == 2, first.stderr[-200:])
+check("inline rewrites both unquoted references",
+      doc.get("inlined") == ["hero.png", "hero.png"], str(doc))
+check("check passes after inlining the unquoted references", last.returncode == 0, last.stderr[-200:])
+
+only = d9_page("srcset-only.html", '<div class="deck"><section class="slide" data-page="1">'
+               '<img srcset="hero.png 1x"></section></div>')
+first = run("check", str(only), cwd=d9)
+check("check requires alt on a srcset-only <img>",
+      first.returncode == 1 and "no alt attribute" in first.stderr, first.stderr[-200:])
+run("inline", str(only), cwd=d9)
+after = run("check", str(only), cwd=d9)
+check("the alt-less srcset-only <img> still fails after inlining (no silent pass)",
+      after.returncode == 1 and "no alt attribute" in after.stderr
+      and "is not inlined" not in after.stderr, after.stderr[-200:])
+
+# a CSS url() the inline pass cannot rewrite must not loop: check -> inline -> check
+for name, css in (("woff2", "font.woff2"), ("fragment", "icons.svg#star"), ("query", "logo.png?v=2")):
+    page = d9_page(f"url-{name}.html", '<div class="deck"><section class="slide" data-page="1" '
+                   f'style="background-image:url({css})"><h1>x</h1></section></div>')
+    first, doc, last = d9_cycle(page)
+    check(f"check gates CSS url({css})",
+          first.returncode == 1 and "is not inlined" in first.stderr, first.stderr[-200:])
+    check(f"inline rewrites CSS url({css}) - the prescribed remedy is not a no-op",
+          doc.get("inlined") == [css], str(doc))
+    check(f"check -> inline -> check converges for url({css})", last.returncode == 0, last.stderr[-200:])
+
+eot = d9_page("url-eot.html", '<div class="deck"><section class="slide" data-page="1" '
+              'style="background-image:url(font.eot)"><h1>x</h1></section></div>')
+first = run("check", str(eot), cwd=d9)
+check("an un-inlinable reference is named as such, without an inline hint",
+      first.returncode == 1 and "cannot be inlined" in first.stderr
+      and "run: deck.py inline" not in first.stderr, first.stderr[-200:])
+
+# the 4MB/24MB budgets cover the widened shapes, not just <img src>
+big_url = "data:image/png;base64," + "A" * 160
+style_budget = d9_page("budget-style.html", '<div class="deck"><section class="slide" data-page="1" '
+                       f'style="background-image:url({big_url});color:url({big_url})"><h1>x</h1></section></div>')
+budget_problems = deck_mod.check_images([str(style_budget)])
+check("check enforces the per-image budget on CSS url() data URLs (scaled)",
+      sum("per-image budget" in p for p in budget_problems) == 2, str(budget_problems))
+check("check enforces the document budget on CSS url() data URLs (scaled)",
+      any("document budget" in p for p in budget_problems), str(budget_problems))
+srcset_budget = d9_page("budget-srcset.html", '<div class="deck"><section class="slide" data-page="1">'
+                        f'<img srcset="{big_url} 1x" alt="x"></section></div>')
+check("check enforces the per-image budget on a srcset data URL (scaled)",
+      any("per-image budget" in p for p in deck_mod.check_images([str(srcset_budget)])),
+      str(deck_mod.check_images([str(srcset_budget)])))
+
+# the D-7 scan is case-sensitive like the dispatcher: `deck.py Check` fails at runtime
+case_doc = tmp / "deck-subcommands-case.md"
+case_doc.write_text("Run `deck.py Check slides.html`, then `deck.py check slides.html`.\n", encoding="utf-8")
+real_doc_files = cons.doc_files
+cons.doc_files = lambda: [case_doc]
+case_problems: list[str] = []
+case_seen = cons.check_deck_subcommands(case_problems, deck_mod)
+cons.doc_files = real_doc_files
+check("consistency gate catches a mixed-case deck.py subcommand (`deck.py Check`)",
+      case_seen == 2 and any("deck.py Check" in p for p in case_problems)
+      and not any("deck.py check" in p for p in case_problems), str(case_problems))
+
+# ...and the launcher forms the docs actually use are scanned too: `"$SKILL/deck.sh"
+# verify` reads like a command but does not exist
+launcher_doc = tmp / "deck-subcommands-launcher.md"
+launcher_doc.write_text(
+    'Run `"$SKILL/deck.sh" verify slides.html`, then `deck.ps1 check slides.html`.\n',
+    encoding="utf-8")
+real_doc_files = cons.doc_files
+cons.doc_files = lambda: [launcher_doc]
+launcher_problems: list[str] = []
+launcher_seen = cons.check_deck_subcommands(launcher_problems, deck_mod)
+cons.doc_files = real_doc_files
+check("consistency gate catches a nonexistent deck.sh subcommand",
+      launcher_seen == 2 and any("deck.sh verify" in p for p in launcher_problems)
+      and not any("deck.ps1 check" in p for p in launcher_problems), str(launcher_problems))
+real_sub_problems2: list[str] = []
+cons.check_deck_subcommands(real_sub_problems2, deck_mod)
+check("consistency gate accepts every launcher subcommand the real docs name",
+      real_sub_problems2 == [], str(real_sub_problems2))
+
+# ── D-4/D-5: the docs match the gates they describe ──
+skill_now = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+delivery_block = skill_now[skill_now.index("## Delivery"):skill_now.index("### Block model")]
+check("SKILL.md Delivery diagram runs deck.py check (the image gate), not lint alone",
+      "deck.py check" in delivery_block and "deck.py lint" not in delivery_block,
+      delivery_block[:120].replace("\n", " / "))
+review_now = (ROOT / "references" / "review.md").read_text(encoding="utf-8")
+review_diagram = review_now[:review_now.index("## 1. Commands")]
+check("references/review.md Delivery diagram runs deck.py check before the render gate",
+      "deck.py check" in review_diagram and "deck.py lint" not in review_diagram)
+block_model = skill_now[skill_now.index("### Block model"):skill_now.index("## Existing .pptx")]
+check("SKILL.md qualifies the byte-identical round-trip claim for --measured",
+      "byte-identical **without `--measured`**" in block_model
+      and "data-x/y/w/h" in block_model
+      and "position:absolute;left/top/width/height" in block_model,
+      block_model[:200].replace("\n", " / "))
+images_bullet = [line for line in skill_now.split("\n") if line.startswith("6. **Images:**")][0]
+check("SKILL.md Images bullet names the widened gate set truthfully",
+      "`srcset` candidate on `<img>` or `<source>`" in images_bullet
+      and "alt-less `<img>`" in images_bullet and "`srcset`-only one counts" in images_bullet
+      and "`inline` pass also cover" in images_bullet,
+      images_bullet[:160])
+
 # ── consistency gate ─────────────────────────────────────────────────────
 consistency = subprocess.run([PY, str(ROOT / "scripts" / "check_consistency.py")], capture_output=True, text=True)
 check("docs/scripts consistency gate is green", consistency.returncode == 0,

@@ -11,6 +11,7 @@ geometry byte-identity and round-trip, `capacity_report()`, `slots_listing()`.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -166,6 +167,14 @@ dict_ok = slotfit.validate({"metric": {"kind": "text", "text": "87%"}, "headline
 check("dict with kind=text is accepted", dict_ok == [], str(dict_ok))
 filled_dict = slotfit.fill("hero-number", {"metric": {"kind": "text", "text": "87%"}, "headline": "x"})
 check("fill understands the {kind,text} object form", "87%" in filled_dict.html)
+mismatch = {"metric": {"kind": "image", "text": "999"}, "headline": "H"}
+mismatch_problems = slotfit.validate(mismatch, "hero-number")
+mismatch_fill = slotfit.fill("hero-number", mismatch)
+check("fill() applies the same kind gate as validate() (placeholder, not the value)",
+      any(p.rule == "slot.kind" for p in mismatch_problems)
+      and "999" not in mismatch_fill.html and "42%" in mismatch_fill.html
+      and mismatch_fill.degraded,
+      f"degraded={mismatch_fill.degraded} html_has_value={'999' in mismatch_fill.html} problems={mismatch_problems}")
 unknown = slotfit.validate({"headline": "x", "bogus": "y"}, "hero-number")
 check("unknown slot key is reported (minor)",
       any(p.rule == "slot.unknown" and p.severity == "minor" and p.slot == "bogus" for p in unknown),
@@ -241,6 +250,117 @@ except ValueError as exc:
     check("capacity_report refuses a multi-section document instead of merging slots",
           "capacity_reports" in str(exc), str(exc))
 
+# ── R06: every HTML spelling of the slot attributes is read (review NEW-1) ──
+# `scan_slots`/`_spec_for_html` used to require the double-quoted spelling, so a page
+# written `data-slot='metric'` was invisible to the whole engine: `deck_problems() -> []`,
+# `capacity_reports()` skipped it, and a 200-char metric shipped behind a PASS. HTML
+# allows all four spellings; lint-deck.py's slide matcher reads them (issue #7 R10) and
+# the engine must agree, or the H8 gate is escapable by quote style.
+def respell(markup: str, attr: str, spelling: str) -> str:
+    pattern = re.compile(rf'\b{attr}="([^"]*)"')
+    if spelling == "single":
+        return pattern.sub(lambda m: f"{attr}='{m.group(1)}'", markup)
+    if spelling == "unquoted":
+        return pattern.sub(lambda m: f"{attr}={m.group(1)}", markup)
+    return pattern.sub(lambda m: f'{attr} = "{m.group(1)}"', markup)
+
+for spelling in ("single", "unquoted", "spaced"):
+    respelled = respell(over_page, "data-slot", spelling)
+    check(f"{spelling}-spelled data-slot: the engine still sees all four slots",
+          [f["id"] for f in slotfit.scan_slots(respelled)]
+          == [f["id"] for f in slotfit.scan_slots(over_page)],
+          str(slotfit.scan_slots(respelled)))
+    findings = slotfit.deck_problems(f'<div class="deck">\n{respelled}\n</div>')
+    check(f"{spelling}-spelled data-slot: the over-capacity page is still flagged",
+          len(findings) == 1
+          and "slot.max_chars" in {p.rule for p in findings[0]["problems"]},
+          str(findings))
+    check(f"{spelling}-spelled data-slot: capacity_report still measures the copy",
+          slotfit.capacity_report(respelled)["headline"]["chars"] == 200,
+          str(slotfit.capacity_report(respelled)))
+
+for spelling in ("single", "unquoted", "spaced"):
+    check(f"{spelling}-spelled data-family is read (family inferred without an argument)",
+          slotfit.capacity_report(respell(over_page, "data-family", spelling))["headline"]["chars"] == 200)
+
+plain_class = over_page.replace('class="slide is-active"', 'class="slide"', 1)
+for spelling in ("single", "unquoted", "spaced"):
+    page = respell(plain_class, "class", spelling)
+    check(f"{spelling}-spelled class=…slide… counts as a slide",
+          len(slotfit._slide_sections(f'<div class="deck">\n{page}\n</div>')) == 1,
+          str(slotfit._slide_sections(f'<div class="deck">\n{page}\n</div>'))[:120])
+
+# ── R06 acceptance: lint-deck.py reports the overrun as H8/major ──────────
+# The engine seam alone is not enough: an over-capacity page used to ship behind
+# `lint-deck.py`'s green gate because nothing called `deck_problems()`. Run the real
+# linter, the way the delivery flow does.
+import subprocess  # noqa: E402
+import tempfile  # noqa: E402
+
+def run_lint(markup: str, *flags: str) -> subprocess.CompletedProcess:
+    tmpdir = Path(tempfile.mkdtemp(prefix="fatiao-slotfit-lint-"))
+    page = tmpdir / "deck.html"
+    page.write_text(markup, encoding="utf-8")
+    return subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "lint-deck.py"), str(page), *flags],
+        capture_output=True, text=True)
+
+clean_lint = run_lint('<div class="deck">\n' + five_pages[0] + "\n</div>")
+check("a within-capacity slot page still passes lint",
+      clean_lint.returncode == 0 and "H8" not in clean_lint.stdout,
+      clean_lint.stdout[-300:])
+over_lint = run_lint('<div class="deck">\n' + over_page + "\n</div>", "--json")
+over_report = json.loads(over_lint.stdout)
+over_issues = over_report["files"][0]["issues"]
+over_h8 = [i for i in over_issues if i["rule"] == "H8"]
+check("an over-capacity slot page FAILs lint as H8/major (issue #7 R06)",
+      over_lint.returncode == 1 and over_report["files"][0]["pass"] is False and over_h8,
+      str(over_issues)[:300])
+h8_text = " ".join(i["description"] for i in over_h8)
+check("the H8 hit is major, carries the engine rule and a fix",
+      all(i["severity"] == "major" and i["slide"] == 1 and i["suggested_fix"] for i in over_h8)
+      and "slot.max_chars" in h8_text and "slot.max_lines" in h8_text,
+      str([(i["severity"], i["description"][:60]) for i in over_h8]))
+single_quoted = over_page.replace('class="slide is-active"', "class='slide is-active'", 1) \
+    .replace('data-family="hero-number"', "data-family='hero-number'", 1)
+single_lint = run_lint('<div class="deck">\n' + single_quoted + "\n</div>", "--json")
+check("a single-quoted class page is still measured (no quote-style blind spot)",
+      any(i["rule"] == "H8" for i in json.loads(single_lint.stdout)["files"][0]["issues"]),
+      single_lint.stdout[:200])
+# The engine scan and the family read must accept the slot attribute itself too: the
+# round-1 guard test above requoted only `class`/`data-family`, so `data-slot='metric'`
+# sailed past `deck_problems()` and the page shipped green (review NEW-1).
+slot_single = respell(over_page, "data-slot", "single")
+slot_single_lint = run_lint('<div class="deck">\n' + slot_single + "\n</div>", "--json")
+slot_single_issues = json.loads(slot_single_lint.stdout)["files"][0]["issues"]
+check("a single-quoted data-slot page FAILs lint as H8 too",
+      slot_single_lint.returncode == 1
+      and any(i["rule"] == "H8" for i in slot_single_issues),
+      str(slot_single_issues)[:200])
+minor_only = run_lint(
+    '<div class="deck">\n' + slotfit.fill("hero-number", dict(
+        template_content("hero-number"), metric="x", headline="H", support="tiny")).html
+    + "\n</div>", "--json")
+minor_issues = json.loads(minor_only.stdout)["files"][0]["issues"]
+check("engine-minor findings (under-fill) do not fail the lint",
+      not [i for i in minor_issues if i["rule"] == "H8"], str(minor_issues)[:200])
+
+# The delivery flow runs `deck.py check` (lint + the image gate), not the linter alone:
+# the over-capacity page must fail that gate too, or R06 is still optional.
+gate_tmp = Path(tempfile.mkdtemp(prefix="fatiao-slotfit-gate-"))
+gate_page = gate_tmp / "deck.html"
+gate_page.write_text('<div class="deck">\n' + over_page + "\n</div>", encoding="utf-8")
+gate = subprocess.run([sys.executable, str(ROOT / "scripts" / "deck.py"), "check", str(gate_page)],
+                      capture_output=True, text=True)
+check("the delivery gate (`deck.py check`) fails on the over-capacity page",
+      gate.returncode == 1, (gate.stdout + gate.stderr)[-300:])
+slot_single_page = gate_tmp / "single.html"
+slot_single_page.write_text('<div class="deck">\n' + slot_single + "\n</div>", encoding="utf-8")
+gate_single = subprocess.run([sys.executable, str(ROOT / "scripts" / "deck.py"), "check",
+                              str(slot_single_page)], capture_output=True, text=True)
+check("...including the single-quoted data-slot spelling (no quote-style escape)",
+      gate_single.returncode == 1, (gate_single.stdout + gate_single.stderr)[-300:])
+
 # ── asym-2-1 geometry under a real re-fill ────────────────────────────────
 asym = template_content("asym-2-1")
 rewritten = dict(asym)
@@ -264,6 +384,32 @@ try:
     check("slot-less section raises instead of guessing", False, "no error raised")
 except ValueError as exc:
     check("slot-less section raises instead of guessing", "cannot infer" in str(exc), str(exc))
+
+# ── R06 repair: contract/template drift is a finding, not a silent drop ──
+# `tests/` fails fast on drift (the reverse-check above), but a template edited after
+# the contract shipped would still drop a supplied value with no finding at runtime.
+shipped_template_section = slotfit.template_section
+drifted_section = shipped_template_section("hero-number").replace(' data-slot="metric"', "", 1)
+check("the drift fixture really lost the metric slot", 'data-slot="metric"' not in drifted_section)
+try:
+    slotfit.template_section = lambda family, _d=drifted_section: _d
+    drift = slotfit.fill("hero-number", {"metric": "999", "headline": "H"})
+    drift_rules = [p.rule for p in drift.problems]
+    drift_problems = slotfit.validate({"metric": "999", "headline": "H"}, "hero-number")
+    section_rules = [p.rule for p in slotfit.section_problems(drift.html)]
+finally:
+    slotfit.template_section = shipped_template_section
+check("template drift: the unfillable slot is reported as slot.template/major",
+      any(p.rule == "slot.template" and p.slot == "metric" and p.severity == "major"
+          and p.suggested_fix for p in drift_problems), str(drift_problems))
+check("template drift: fill() degrades instead of dropping the value silently",
+      drift.degraded and "999" not in drift.html and "slot.template" in drift_rules,
+      f"degraded={drift.degraded} rules={drift_rules}")
+check("template drift: the lint seam (section_problems) sees the page",
+      "slot.template" in section_rules, str(section_rules))
+check("template drift: the surviving slot still gets its copy", "H" in drift.html)
+check("the drift guard is inert on the shipped templates",
+      slotfit.fill("hero-number", {"metric": "999", "headline": "H"}).problems == ())
 
 print("\ntest_slotfit: " + ("OK" if failures == 0 else f"{failures} FAILED"))
 sys.exit(1 if failures else 0)
