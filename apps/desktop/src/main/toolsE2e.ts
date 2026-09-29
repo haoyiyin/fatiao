@@ -124,7 +124,7 @@ async function main(): Promise<number> {
 
   registerCoreTools(() => null)
   // process.kill only lives in CORE_TOOLS (adapters), so registerCoreTools stays.
-  // clipboard/file/browser/notify come from the family packs → register the full
+  // file/browser come from the family packs → register the full
   // family surface (reads bundled packs; idempotent, skips the adapters' windows/web).
   await registerFamilyToolsForTest()
 
@@ -158,7 +158,6 @@ async function main(): Promise<number> {
     'window.setClientSize', 'window.setTitle', 'window.setTransparent', 'window.clickClient',
     'web.fetch', 'web.search',
     'process.kill',
-    'clipboard.get', 'clipboard.set',
   ].sort()
 
   const missing = EXPECTED.filter((n) => !listed.includes(n))
@@ -196,23 +195,6 @@ async function main(): Promise<number> {
     'search returns results or classified failure',
   )
 
-  // clipboard roundtrip (retry: other processes steal the clipboard)
-  const marker = `fatiao-e2e-${Date.now()}`
-  await runCase('clipboard.set', { text: marker }, okTrue, 'set text')
-  let clipObs: Observation = { ok: false, message: 'clipboard.get not run' }
-  for (let i = 0; i < 5; i++) {
-    if (i > 0) {
-      await sleep(40)
-      await invokeTool('clipboard.set', { text: marker })
-    }
-    clipObs = await invokeTool('clipboard.get', {})
-    if (clipObs.ok && clipObs.value === marker) break
-  }
-  {
-    const pass = clipObs.ok ? clipObs.value === marker : false
-    results.push({ name: 'clipboard.get', pass, expect: 'get matches set', observation: clipObs, ms: 0 })
-    console.log(`${pass ? 'PASS' : 'FAIL'} clipboard.get (retry) expect=get matches set | ok value=${JSON.stringify(clipObs.ok ? clipObs.value : null).slice(0, 120)}`)
-  }
 
   // mouse park far corner then relative/absolute (minimal disruption)
   await runCase('mouse.moveTo', { x: 2, y: 2 }, okTrue, 'move absolute')

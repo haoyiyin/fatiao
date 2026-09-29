@@ -49,7 +49,6 @@ const PACKS = [
     ],
   },
   { slug: 'file', expected: ['file.search', 'file.grep'] },
-  { slug: 'clipboard', expected: ['clipboard.get', 'clipboard.set'] },
   {
     slug: 'browser',
     expected: [
@@ -66,7 +65,6 @@ const PACKS = [
 const FAMILY_NS_RE = {
   windows: /^(?:mouse|key|vision|window)\./,
   file: /^file\./,
-  clipboard: /^clipboard\./,
   browser: /^browser\./,
   web: /^web\./,
 }
@@ -150,9 +148,12 @@ check('windows: window.clickClient risk input', riskOf('windows', 'window.clickC
 check('windows: sound tools no longer declared by the windows pack',
   riskOf('windows', 'system.beep') === undefined && riskOf('windows', 'system.playSound') === undefined)
 
-// file / clipboard
+// file
 check('file: all risk none', ['file.search', 'file.grep'].every((n) => riskOf('file', n) === 'none'))
-check('clipboard: all risk none', ['clipboard.get', 'clipboard.set'].every((n) => riskOf('clipboard', n) === 'none'))
+// clipboard retired with the clipboard pack (removed 2026-09-29): nothing may
+// re-declare the family without also re-owning the clipboard capability.
+check('no pack declares clipboard.* tools (clipboard pack removed)',
+  Object.values(loaded).every((m) => ![...m.keys()].some((n) => n.startsWith('clipboard.'))))
 // system.* retired with the notify pack (removed 2026-09-24): nothing may
 // re-declare the family without also re-owning the systemNotify capability.
 check('no pack declares system.* tools (notify pack removed)',

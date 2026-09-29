@@ -54,7 +54,6 @@ const TARGETS = [
   { slug: 'fatiao-slides', itemId: '3802117901', kind: 'skill', fromRepo: true },
   { slug: 'typed-decisions', itemId: '3805535905', kind: 'skill', fromRepo: true },
   { slug: 'automation', itemId: '3790847767' },
-  { slug: 'clipboard', itemId: '3790847864' },
   { slug: 'evolution', itemId: '3790847926' },
   { slug: 'file', itemId: '3790847977', fromRepo: true },
   { slug: 'memory', itemId: '3790848133' },
