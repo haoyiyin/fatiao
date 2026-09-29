@@ -13,11 +13,11 @@ engine can also render block JSON directly.
 {
   "version": 2,
   "width": 1920, "height": 1080,
-  "theme": "tokyo-night",           // 36 themes — store the id, not the file
+  "theme": "tokyo-night",           // 39 themes — store the id, not the file (deck.py themes)
   "slides": [
     {
       "id": "s_001",
-      "family": "hero-number",      // one of the 16 families, see layouts.md
+      "family": "hero-number",      // one of the 20 families, see layouts.md
       "theme": null,                // null = follow slides theme; string = per-slide override
       "bg": "var(--bg)",           // slide background token (no raw hex)
       "blocks": [
@@ -145,7 +145,7 @@ Under the loosened policy these are **strong defaults for generators**; a human 
    | roadmap | `4` lanes × `2–3` items each |
 
 5. **Numbers carry provenance.** Any page whose family is `hero-number` / `dual-compare` / `compare-weighted` / `table-sparse` must have a **source line** on the same page (`dim` / `mono` note with origin + `n=` + date). The hero number's DOM text is the **final number** (export prints whatever is in the DOM — never `data-to="0"` with JS counting).
-6. **Hard rules still apply.** H1–H4 are enforced upstream of any generator (tokens, no gradient-text, export-safe type). A block model with `#RRGGBB` inside a slide is a lint failure even if the family rotation is perfect.
+6. **Hard rules still apply.** H1–H5 are enforced upstream of any generator (tokens, no gradient-text, export-safe type, the `.deck` canvas). A block model with `#RRGGBB` inside a slide is a lint failure even if the family rotation is perfect.
 
 ### How rotation is checked
 
@@ -194,9 +194,9 @@ Emit a single self-contained HTML file satisfying the **editor contract** (`SKIL
 Then run:
 
 ```bash
-python scripts/lint-deck.py deck.html   # or per-template html
+bash "$SKILL/deck.sh" lint deck.html     # or check deck.html for the delivery gate
 ```
 
-and fix any H-rule hit. A correctly shaped slides **passes H1–H4 cleanly** and uses only tokens — no raw hex in slide markup. The `templates/single-page/<slug>.html` files are canonical examples of this form.
+and fix any H-rule hit. A correctly shaped deck **passes H1–H5 cleanly** and uses only tokens — no raw hex in slide markup. The `templates/single-page/<slug>.html` files are canonical examples of this form.
 
 Either output is accepted for review — JSON is easier to validate structurally, HTML is easier to preview by opening the file in a browser.

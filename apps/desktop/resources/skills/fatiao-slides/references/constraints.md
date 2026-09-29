@@ -1,7 +1,7 @@
 # Constraints — HARD vs FREE
 
 There are only **four** hard rules. Everything else is taste advice (see **FREE** below).
-`scripts/lint-deck.py` enforces **only** H1–H4 (fail-closed). Taste violations never fail the lint.
+`scripts/lint-deck.py` (through `deck.py lint`) enforces **only** H1–H5 (fail-closed). Taste violations never fail the lint. H5 is the canvas rule: pages loose in `<body>` are measured against the whole document, so the exported PPTX prints text on top of itself.
 
 ---
 

@@ -18,6 +18,12 @@ import os
 import shutil
 import subprocess
 import sys
+
+try:  # UTF-8 console + interpreter candidates; same directory as this script
+    from runner import reconfigure_stdio
+except ImportError:  # pragma: no cover - defensive only
+    def reconfigure_stdio() -> None:  # type: ignore[misc]
+        pass
 import tempfile
 
 
@@ -69,6 +75,7 @@ def render(pptx_path, out_dir, prefix, dpi):
 
 
 def main(argv=None):
+    reconfigure_stdio()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(

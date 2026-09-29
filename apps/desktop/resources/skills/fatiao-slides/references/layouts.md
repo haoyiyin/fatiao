@@ -75,7 +75,7 @@ The `image-*` heritage layouts in this folder use `.img-frame` from `assets/base
 
 The 16 primary layouts use token fills and empty-frame placeholders so they render
 offline. Replace the placeholder with `<img src="…">` and run
-`python scripts/inline_images.py slides.html` (4 MB / 24 MB) before export.
+`deck.py inline slides.html` (4 MB / 24 MB) before export.
 
 ## Deprecated (keep, do not use as default)
 

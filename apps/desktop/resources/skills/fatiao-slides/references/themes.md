@@ -93,7 +93,7 @@ All themes define the same variables: `--bg`, `--bg-soft`, `--surface`,
 ## Two axes, not one
 
 Colour is the obvious axis and the least important one. What makes a set of slide sets look like each other is
-the **type**: 18 of the 39 themes set `--font-display` to Inter, so they can only differ in palette. When the
+the **type**: 39 themes exist and 25 carry their own display face; the other 14 set `--font-display` to Inter, so they can only differ in palette (`deck.py stats` prints both numbers). When the
 brief wants slides that do not look generic, pick from the themes whose display face is distinct
 (Archivo Black / Playfair / JetBrains Mono / Space Grotesk — see the list at the top of the tables above);
 the Inter-display themes are the quiet, safe options.

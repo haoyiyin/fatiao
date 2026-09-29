@@ -21,9 +21,17 @@ See references/constraints.md for the WHY behind each rule.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
+
+try:  # same directory; direct invocation also puts it on sys.path[0]
+    from runner import reconfigure_stdio
+
+except ImportError:  # pragma: no cover - defensive only
+    def reconfigure_stdio() -> None:  # type: ignore[misc]
+        pass
 
 # Reusable regexes
 SLIDE_RE = re.compile(r'<section\b[^>]*\bclass="[^"]*\bslide\b[^"]*"[^>]*>.*?</section>', re.S | re.I)
@@ -71,55 +79,92 @@ def clip_text_classes(html: str) -> set[str]:
     return names
 
 
-def lint_file(html: str, filename: str) -> dict[str, list[str]]:
-    """Return map rule_id -> list of messages. Empty map = pass."""
-    slides = extract_slides(html)
-    # If file has no <section class="slide">, lint whole file for H1/H2 global checks
-    # but skip H3/H4 slide-scoped checks (nothing to check).
-    hits: dict[str, list[str]] = {
-        "H1": [],
-        "H2": [],
-        "H3a": [],
-        "H3b": [],
-        "H3c": [],
-        "H3d": [],
-        "H4": [],
-        "H5": [],
-    }
+# Severity + prescription tables (issue #7 R02). The ONLY place fix advice lives:
+# an automated fixer must be able to act on fields, not on prose it re-interprets
+# (LandPPT's lesson: scanning free text for "major" rewrote pages that were fine).
+SEVERITY_OF = {
+    "H1": "blocker", "H2": "blocker", "H3d": "blocker", "H5": "blocker",
+    "H3a": "major", "H3b": "major", "H3c": "major", "H4": "major",
+}
+FIX_CLASS_OF = {
+    "H1": "markup", "H2": "markup", "H3a": "type", "H3b": "type",
+    "H3c": "layout", "H3d": "layout", "H4": "color", "H5": "layout",
+}
+FIX_HINTS = {
+    "H1": "remove the gradient text (background-clip:text) and use one solid token colour, e.g. style=\"color:var(--fg)\"",
+    "H2": "drop the effect: no box-shadow / backdrop-filter / mix-blend-mode / <canvas>, and inline local images as data URLs",
+    "H3a": "raise line-height to >=1.15 on that element (a large box height that assumes line-height x font-size cannot survive the OOXML renderer)",
+    "H3b": "loosen letter-spacing to >= -0.04em",
+    "H3c": "drop min-width; pad the label with padding-right:0.12em if it must stay on one line",
+    "H3d": "remove the inline position on <section class=\"slide\">; the .slide rule already owns position/inset",
+    "H4": "replace the raw hex literal with a theme token (var(--fg) / var(--accent) / ...)",
+    "H5": 'wrap the pages in <div class="deck"> (fixed 1920x1080); without it the measured geometry is relative to the whole document',
+}
 
-    # H1 / H2 are AUTHORED-markup checks: they apply to what the author writes inside a slide.
-    # Scanning the whole file also flagged the design system's own baked-in rules
-    # (assets/base.css ships .card{box-shadow}, .gradient-text, .pill{backdrop-filter}) which made EVERY
-    # template-generated deck fail, including the starter itself. Only the slide markup is judged.
+def _authored_slide_of(slides: list[tuple[str, int]], joined_offset: int) -> int:
+    """Slide number (1-based) that a position in the joined authored text belongs to."""
+    pos = 0
+    for i, (s, _start) in enumerate(slides, 1):
+        if joined_offset < pos + len(s):
+            return i
+        pos += len(s) + 1  # the '\n' join
+    return len(slides) or 1
+
+def _file_slide_of(slides: list[tuple[str, int]], file_offset: int) -> int:
+    """Slide number (1-based) for an offset in the ORIGINAL file."""
+    last = 1
+    for i, (_s, start) in enumerate(slides, 1):
+        if file_offset >= start:
+            last = i
+        else:
+            break
+    return last
+
+def lint_records(html: str, filename: str) -> list[dict[str, object]]:
+    """Structured lint findings: {rule, severity, slide, offset, message, fix_class, suggested_fix}.
+
+    `message` is the exact string the human/report output always printed; the extra fields are
+    what `--json` / `--fix-plan` expose. Kept in one traversal so the two views cannot drift.
+    """
+    slides = extract_slides(html)
+    recs: list[dict[str, object]] = []
+
+    def add(rule: str, message: str, slide: int, offset: int, excerpt: str = "") -> None:
+        recs.append({
+            "rule": rule,
+            "severity": SEVERITY_OF.get(rule, "major"),
+            "slide": slide,
+            "offset": int(offset),
+            "excerpt": excerpt or message,
+            "message": message,
+            "fix_class": FIX_CLASS_OF.get(rule, "layout"),
+            "suggested_fix": FIX_HINTS.get(rule, ""),
+        })
+
     authored = "\n".join(s for s, _ in slides) if slides else html
-    # H5: the pages must live in a .deck canvas. Without it the engine's coordinate basis falls back
-    # to document.body - for a scroll-flow deck (min-height:100vh pages) that is N pages tall, so a
-    # 7-page deck emitted its blocks at 1/7 height: an 81pt headline arrived in a 10pt box and the
-    # PPTX printed the text on top of itself (127 overlapping pairs, 5 spans off-page). Such a deck
-    # also loses the pixel-exact raster PDF path.
     if slides and not re.search(r'class="[^"]*\bdeck\b', html):
-        hits["H5"].append(
+        add("H5",
             "no .deck canvas: <section class=slide> pages sit directly in <body>; wrap them in "
-            '<div class="deck"> (fixed 1920x1080) or the measured geometry is relative to the whole document'
-        )
-    # A comment renders nothing, so it cannot violate an export rule: a template that explains
-    # "a canvas element cannot travel into the PPTX" must not fail on its own note.
+            '<div class="deck"> (fixed 1920x1080) or the measured geometry is relative to the whole document',
+            1, 0)
     authored = re.sub(r"<!--[\s\S]*?-->", "", authored)
-    # H1: gradient-text / background-clip:text
+
+    def joined_ctx(start: int, end: int) -> str:
+        return authored[max(0, start - 60): end + 60].replace("\n", " ")
+
+    # H1: gradient-text / background-clip:text (literal), then the class-based route.
     for pat, label in [(GRADIENT_TEXT_RE, "gradient-text"), (BG_CLIP_TEXT_RE, "background-clip:text")]:
         for m in pat.finditer(authored):
-            ctx = authored[max(0, m.start() - 60): m.end() + 60].replace("\n", " ")
-            hits["H1"].append(f"{label} at offset {m.start()}: …{ctx}…")
-
-    # H1 also has to catch the class-based route: a slide element wearing a class whose rule sets
-    # background-clip:text is the same failure with a different spelling.
+            ctx = joined_ctx(m.start(), m.end())
+            add("H1", f"{label} at offset {m.start()}: …{ctx}…",
+                _authored_slide_of(slides, m.start()), m.start(), f"{label}: …{ctx}…")
     for cls in sorted(clip_text_classes(html)):
         for m in re.finditer(r'class="([^"]*)"', authored):
             if cls in m.group(1).split():
-                ctx = authored[max(0, m.start() - 60): m.end() + 60].replace("\n", " ")
-                hits["H1"].append(
-                    f'class "{cls}" sets background-clip:text (Chromium print paints a stray strip) at offset {m.start()}: …{ctx}…'
-                )
+                ctx = joined_ctx(m.start(), m.end())
+                add("H1",
+                    f'class "{cls}" sets background-clip:text (Chromium print paints a stray strip) at offset {m.start()}: …{ctx}…',
+                    _authored_slide_of(slides, m.start()), m.start(), f'class "{cls}": …{ctx}…')
 
     # H2: five patterns
     h2_patterns = [
@@ -131,32 +176,25 @@ def lint_file(html: str, filename: str) -> dict[str, list[str]]:
     ]
     for pat, label in h2_patterns:
         for m in pat.finditer(authored):
-            ctx = authored[max(0, m.start() - 60): m.end() + 60].replace("\n", " ")
-            hits["H2"].append(f"{label} at offset {m.start()}: …{ctx}…")
+            ctx = joined_ctx(m.start(), m.end())
+            add("H2", f"{label} at offset {m.start()}: …{ctx}…",
+                _authored_slide_of(slides, m.start()), m.start(), f"{label}: …{ctx}…")
 
     # H3/H4 are slide-scoped
     for slide_html, slide_start in slides:
-        # H3a/b/c/d and H4 per slide
-        # Extract style attributes inside this slide
-        # H3d: inline position on the <section> opening tag itself
         open_tag_m = re.match(r'<section\b[^>]*>', slide_html, re.I)
+        slide_no = _file_slide_of(slides, slide_start)
         if open_tag_m:
             open_tag = open_tag_m.group(0)
-            # Look for style="...position..."
             for sm in STYLE_ATTR_RE.finditer(open_tag):
                 style_val = sm.group(1)
                 if re.search(r'\bposition\s*:', style_val, re.I):
-                    hits["H3d"].append(
-                        f'slide at offset {slide_start}: <section> has inline position ({style_val[:80]})'
-                    )
-            # Also reject classless position via style that contains position on section
-            # Already covered.
-
-        # Collect all style="..." inside slide for H3a/b/c
-        # For H3c: any min-width in any style inside slide
+                    add("H3d",
+                        f'slide at offset {slide_start}: <section> has inline position ({style_val[:80]})',
+                        slide_no, slide_start + sm.start(), f'<section style="{style_val[:80]}">')
         for sm in STYLE_ATTR_RE.finditer(slide_html):
             style_val = sm.group(1)
-            # H3a / H3b operate on same style attribute
+            offset = slide_start + sm.start()
             fs_m = FONT_SIZE_RE.search(style_val)
             if fs_m:
                 fs = float(fs_m.group(1))
@@ -166,67 +204,51 @@ def lint_file(html: str, filename: str) -> dict[str, list[str]]:
                         try:
                             lh = float(lh_m.group(1))
                             if lh < 1.15 - 1e-9:
-                                hits["H3a"].append(
-                                    f"slide at {slide_start}: font-size:{fs}px with line-height:{lh} < 1.15 (style=\"{style_val[:80]}\")"
-                                )
+                                add("H3a",
+                                    f"slide at {slide_start}: font-size:{fs}px with line-height:{lh} < 1.15 (style=\"{style_val[:80]}\")",
+                                    slide_no, offset, f"font-size:{fs}px line-height:{lh}")
                         except ValueError:
-                            # Non-numeric line-height like 'normal' — treat as <1.15 violation if fs>=48
-                            # Only flag if explicitly non-numeric? For lint simplicity, skip 'normal'?
-                            # We flag numeric only; 'normal' passes? Keep spec: needs line-height >=1.15, so 'normal' would fail
-                            # But original prototypes never use 'normal' on large type — skip.
                             pass
-                    else:
-                        # No line-height at all but fs>=48 → must have one; but base.css may provide it.
-                        # Only flag if inline style has no line-height and fs>=48 but checking inline only would be noisy.
-                        # Spec says if font-size >=48px needs line-height >=1.15 — applies to inline style's own line-height.
-                        # If inline omits line-height, it's not a H3a violation (inherits from CSS).
-                        pass
-                    # H3b: letter-spacing tightness
                     ls_m = LETTER_SPACING_RE.search(style_val)
                     if ls_m:
                         ls_raw = ls_m.group(1).strip().rstrip(";")
-                        # Parse em or px
                         em_m = EM_RE.match(ls_raw)
                         px_m = PX_RE.match(ls_raw)
                         if em_m:
                             em_val = float(em_m.group(1))
                             if em_val < -0.04 - 1e-9:
-                                hits["H3b"].append(
-                                    f"slide at {slide_start}: font-size:{fs}px letter-spacing:{ls_raw} tighter than -0.04em (style=\"{style_val[:80]}\")"
-                                )
+                                add("H3b",
+                                    f"slide at {slide_start}: font-size:{fs}px letter-spacing:{ls_raw} tighter than -0.04em (style=\"{style_val[:80]}\")",
+                                    slide_no, offset, f"letter-spacing:{ls_raw} at {fs}px")
                         elif px_m:
-                            # For px, convert to em-relative threshold: spec says -0.04em is limit; px at 200px would be -8px ≈ -0.04em.
-                            # Simplest: flag any px <= -8px as tighter than limit, or compute em = px / fs
                             px_val = float(px_m.group(1))
                             em_equiv = px_val / fs if fs else 0
                             if em_equiv < -0.04 - 1e-9:
-                                hits["H3b"].append(
-                                    f"slide at {slide_start}: font-size:{fs}px letter-spacing:{ls_raw} (~{em_equiv:.3f}em) tighter than -0.04em"
-                                )
-                            elif px_val < -7.9:  # fallback absolute for large type
-                                hits["H3b"].append(
-                                    f"slide at {slide_start}: font-size:{fs}px letter-spacing:{ls_raw} tighter than -0.04em (px heuristic)"
-                                )
-                        # else: other units (e.g. .12em positive) — ignore
-            # H3c: any min-width with a positive value inside a slide.
-            # Ignore min-width:0 (flexbox fix for overflow, not a layout push).
+                                add("H3b",
+                                    f"slide at {slide_start}: font-size:{fs}px letter-spacing:{ls_raw} (~{em_equiv:.3f}em) tighter than -0.04em",
+                                    slide_no, offset, f"letter-spacing:{ls_raw} (~{em_equiv:.3f}em)")
+                            elif px_val < -7.9:
+                                add("H3b",
+                                    f"slide at {slide_start}: font-size:{fs}px letter-spacing:{ls_raw} tighter than -0.04em (px heuristic)",
+                                    slide_no, offset, f"letter-spacing:{ls_raw} (px heuristic)")
             mw = re.search(r'\bmin-width\s*:\s*([^;"]+)', style_val, re.I)
             if mw:
                 raw = mw.group(1).strip()
                 if not re.match(r'^\s*0(\s|px|em|rem|%|$)', raw):
-                    hits["H3c"].append(
-                        f"slide at {slide_start}: min-width in style=\"{style_val[:80]}\""
-                    )
-
-        # H4: raw hex inside slide outer html
+                    add("H3c", f'slide at {slide_start}: min-width in style="{style_val[:80]}"',
+                        slide_no, offset, f"min-width:{raw}")
         for hm in HEX_RE.finditer(slide_html):
-            # Allow hex that appears inside a comment? Still flag — keep fail-closed.
-            # Except we must not flag hex inside a url() that is var-based? Still raw hex is raw hex.
             ctx = slide_html[max(0, hm.start() - 40): hm.end() + 40].replace("\n", " ")
-            hits["H4"].append(f"raw hex {hm.group(0)} at slide offset {slide_start + hm.start()}: …{ctx}…")
+            add("H4", f"raw hex {hm.group(0)} at slide offset {slide_start + hm.start()}: …{ctx}…",
+                slide_no, slide_start + hm.start(), f"{hm.group(0)}: …{ctx}…")
+    return recs
 
-    # Prune empty entries
-    return {k: v for k, v in hits.items() if v}
+def lint_file(html: str, filename: str) -> dict[str, list[str]]:
+    """Return map rule_id -> list of messages. Empty map = pass (same view as before --json)."""
+    hits: dict[str, list[str]] = {}
+    for rec in lint_records(html, filename):
+        hits.setdefault(str(rec["rule"]), []).append(str(rec["message"]))
+    return hits
 
 
 def mask_non_markup(html: str) -> str:
@@ -301,11 +323,71 @@ def advisories(html: str) -> list[str]:
     return notes
 
 
+def _json_result(path: Path, html: str) -> dict[str, object]:
+    records = lint_records(html, str(path))
+    notes = [{"rule": "note", "severity": "minor", "description": n} for n in advisories(html)]
+    issues = [
+        {
+            "rule": r["rule"],
+            "severity": r["severity"],
+            "slide": r["slide"],
+            "anchor": {"offset": r["offset"], "excerpt": r["excerpt"]},
+            "description": r["message"],
+            "suggested_fix": r["suggested_fix"],
+            "fix_class": r["fix_class"],
+        }
+        for r in records
+    ]
+    return {"file": str(path), "pass": not issues, "issues": issues, "notes": notes}
+
 def main() -> None:
+    reconfigure_stdio()
     ap = argparse.ArgumentParser(description="Lint an html-deck file against H1-H5 (fail-closed)")
     ap.add_argument("files", nargs="+", type=Path, help="HTML file(s) to lint")
     ap.add_argument("--limit", type=int, default=0, help="max files to report per rule (0=10)")
+    ap.add_argument("--json", action="store_true",
+                    help="machine-readable report: {file, pass, issues[{rule,severity,slide,anchor,description,suggested_fix,fix_class}], notes}")
+    ap.add_argument("--fix-plan", action="store_true",
+                    help="compact non-minor issue list for the next repair round (no notes)")
     args = ap.parse_args()
+
+    if args.json:
+        results = []
+        for fp in args.files:
+            if not fp.is_file():
+                results.append({"file": str(fp), "pass": False, "issues": [{
+                    "rule": "IO", "severity": "blocker", "slide": 0,
+                    "anchor": {"offset": 0, "excerpt": "not a file"},
+                    "description": f"SKIP {fp} (not a file)", "suggested_fix": "", "fix_class": "layout"}], "notes": []})
+                continue
+            results.append(_json_result(fp, parse_html(fp)))
+        totals = {"files": len(results), "issues": 0, "blocker": 0, "major": 0, "minor": 0}
+        for r in results:
+            totals["issues"] += len(r["issues"])
+            for issue in r["issues"]:
+                totals[issue["severity"]] = int(totals[issue["severity"]]) + 1
+            totals["minor"] += len(r["notes"])
+        print(json.dumps({"files": results, "totals": totals}, ensure_ascii=False, indent=2))
+        sys.exit(1 if totals["issues"] else 0)
+
+    if args.fix_plan:
+        plan: list[str] = []
+        for fp in args.files:
+            if not fp.is_file():
+                plan.append(f"SKIP {fp} (not a file)")
+                continue
+            records = lint_records(parse_html(fp), str(fp))
+            for r in records:
+                if r["severity"] == "minor":
+                    continue
+                plan.append(f"[{r['rule']}:{r['severity']}] slide {r['slide']} - {r['excerpt']}")
+                plan.append(f"    fix: {r['suggested_fix']}")
+        if plan:
+            print("\n".join(plan))
+            print(f"--- fix plan: {sum(1 for line in plan if line.startswith('['))} issue(s)")
+        else:
+            print("fix plan: nothing to fix")
+        sys.exit(1 if plan else 0)
 
     total_hits = 0
     for fp in args.files:
