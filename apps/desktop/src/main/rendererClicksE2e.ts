@@ -18,8 +18,8 @@
  * tray / browser pool).
  */
 import { app, BrowserWindow } from 'electron'
-import { readFileSync, existsSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { mkdtempSync, readFileSync, existsSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 type Result = { name: string; pass: boolean; detail: string }
@@ -64,25 +64,40 @@ function resolveHarnessPath(): string | null {
   return candidates.find((p) => existsSync(p)) ?? null
 }
 
-function findPdf(): string | null {
-  const candidates = [
-    resolve(process.cwd(), 'resources/skills/research-paper-writing/templates/icml2026/example_paper.pdf'),
-    resolve(process.cwd(), 'apps/desktop/resources/skills/research-paper-writing/templates/icml2026/example_paper.pdf'),
-    resolve(__dirname, '../../resources/skills/research-paper-writing/templates/icml2026/example_paper.pdf'),
-    resolve(__dirname, '../../apps/desktop/resources/skills/research-paper-writing/templates/icml2026/example_paper.pdf'),
+/**
+ * Minimal one-page PDF fixture, generated at runtime. It used to be read from the
+ * research-paper-writing skill's ICML template; that skill is no longer bundled
+ * (2026-09-29) and a self-contained fixture keeps this E2E independent of skill
+ * payloads. pdf.js only needs a parseable file - the page is blank apart from one
+ * line of Helvetica text.
+ */
+function writePdfFixture(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-pdf-fixture-'))
+  const file = join(dir, 'fixture.pdf')
+  const stream = 'BT /F1 24 Tf 72 700 Td (Fatiao PDF fixture) Tj ET'
+  const objs = [
+    '<</Type/Catalog/Pages 2 0 R>>',
+    '<</Type/Pages/Kids[3 0 R]/Count 1>>',
+    '<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>',
+    `<</Length ${stream.length}>>\nstream\n${stream}\nendstream`,
+    '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>',
   ]
-  for (const c of candidates) {
-    if (existsSync(c)) return c
-  }
-  return null
+  let out = '%PDF-1.4\n'
+  const offsets: number[] = []
+  objs.forEach((o, i) => {
+    offsets.push(out.length)
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`
+  })
+  const xref = out.length
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`
+  out += offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')
+  out += `trailer\n<</Size ${objs.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF\n`
+  writeFileSync(file, out)
+  return file
 }
 
 async function pdfScenario(win: BrowserWindow): Promise<void> {
-  const pdfPath = findPdf()
-  if (!pdfPath) {
-    record('pdf.render', false, 'no fixture PDF found')
-    return
-  }
+  const pdfPath = writePdfFixture()
   const dataUrl = `data:application/pdf;base64,${readFileSync(pdfPath).toString('base64')}`
   await js(win, `(function(){ window.__renderPdf(${JSON.stringify(dataUrl)}); })()`)
 

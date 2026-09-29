@@ -28,17 +28,13 @@ const SOURCES = [
     path: 'skills/agent-browser',
     slug: 'agent-browser',
   },
-  { repo: 'haoyiyin/instant-site', path: '', slug: 'instant-site' },
   // work — hermes productivity (skip hermes docx/pdf/xlsx — already above)
   ...[
     'powerpoint',
-    'nano-pdf',
     'ocr-and-documents',
     'document-to-action-items',
     'meeting-action-items',
-    'teams-meeting-pipeline',
     'weekly-review-planning',
-    'product-price-monitor',
     'maps',
   ].map((slug) => ({
     repo: 'nousresearch/hermes-agent',
@@ -58,11 +54,8 @@ const SOURCES = [
   },
   // research
   ...[
-    'blogwatcher',
-    'competitor-news-monitor',
     'grounded-citations',
     'llm-wiki',
-    'research-paper-writing',
   ].map((slug) => ({
     repo: 'nousresearch/hermes-agent',
     path: `skills/research/${slug}`,
@@ -76,21 +69,13 @@ const SOURCES = [
   },
   { repo: 'haoyiyin/easy-subtitle', path: '', slug: 'easy-subtitle' },
   {
-    repo: 'haoyiyin/clone-voice',
-    path: 'skill',
-    slug: 'qwen3-tts-voice-clone',
-  },
-  {
     repo: 'nousresearch/hermes-agent',
     path: 'skills/media/youtube-content',
     slug: 'youtube-content',
   },
   ...[
     'architecture-diagram',
-    'ascii-art',
-    'ascii-video',
     'claude-design',
-    'comfyui',
     'design-md',
     'excalidraw',
     'humanizer',
@@ -99,7 +84,6 @@ const SOURCES = [
     'popular-web-designs',
     'pretext',
     'sketch',
-    'songwriting-and-ai-music',
   ].map((slug) => ({
     repo: 'nousresearch/hermes-agent',
     path: `skills/creative/${slug}`,
