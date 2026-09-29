@@ -101,7 +101,7 @@ const api = {
     ipcRenderer.invoke('tools:invoke', { name: 'system.notify', args: args ?? {} }),
 
   // ── Agent ──
-  agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: { approvals: 'auto' | 'skip' }; editLastUser?: boolean; knowledgeBaseIds?: string[]; attachments?: { name: string; relPath: string; size?: number }[] }): Promise<unknown> =>
+  agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: { approvals: 'auto' | 'skip' }; editLastUser?: boolean; attachments?: { name: string; relPath: string; size?: number }[] }): Promise<unknown> =>
     ipcRenderer.invoke('agent:run', params),
   agentSteer: (params: { sessionId: string; text: string; attachments?: { name: string; relPath: string; size?: number }[] }): Promise<{ ok: boolean; reason?: string }> =>
     ipcRenderer.invoke('agent:steer', params) as Promise<{ ok: boolean; reason?: string }>,
@@ -119,7 +119,7 @@ const api = {
     ipcRenderer.invoke('agent:subscribe', params),
   agentAnswer: (params: { requestId: string; value?: string | boolean | null }): Promise<unknown> =>
     ipcRenderer.invoke('agent:answer', params),
-  agentWarmup: (params: { sessionId: string; modelOverride?: { providerId: string; modelId: string }; knowledgeBaseIds?: string[] }): Promise<unknown> =>
+  agentWarmup: (params: { sessionId: string; modelOverride?: { providerId: string; modelId: string } }): Promise<unknown> =>
     ipcRenderer.invoke('agent:warmup', params),
   onAgentLog: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)

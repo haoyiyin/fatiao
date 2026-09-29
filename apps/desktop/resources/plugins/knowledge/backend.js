@@ -6,7 +6,7 @@
 //   - sidecarManager.ts     → sidecar services (initSidecarManager/ensureReady/
 //                             sidecarFetch/stopSidecar/getters) — spawns the
 //                             bundled kb-service uvicorn directly via node:child_process
-//   - knowledgeTools.ts     → kbScope jail + retrieval handler
+//   - knowledgeTools.ts     → retrieval handler (stateless: kbIds existence only)
 //   - kbIpc.ts              → the 9 knowledge:* IPC channels (+ job poller +
 //                             knowledge:progress push)
 //
@@ -1196,72 +1196,22 @@ function knowledgeWanted(dataRoot) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// kbScope jail + retrieval (port of knowledgeTools.ts)
+// retrieval (port of knowledgeTools.ts) — stateless
 // ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Per-session KB mount, kept as TWO sources so neither entry path can silently
- * drop the other:
- *   - composer: the @ picker's selection. The host REPLACES this part at every
- *     run start (setKnowledgeScope), including @-removal semantics — unchanged
- *     from before.
- *   - chat: knowledge bases attached by the model through
- *     plugin.knowledge.mount, which outlive an @-send.
- * The EFFECTIVE scope (union, composer first, de-duplicated) is what retrieval
- * jails against and what getKnowledgeScope hands back to the host for the
- * {{kbs}} prompt list.
- */
-const kbScope = new Map()
-function effectiveKnowledgeScope(sessionId) {
-  const entry = kbScope.get(sessionId)
-  if (!entry) return []
-  const out = []
-  const seen = new Set()
-  for (const id of [...entry.composer, ...entry.chat]) {
-    if (typeof id !== 'string' || !id || seen.has(id)) continue
-    seen.add(id)
-    out.push(id)
-  }
-  return out
-}
-function setKnowledgeScope(sessionId, ids) {
-  const entry = kbScope.get(sessionId) ?? { composer: [], chat: [] }
-  entry.composer = [...ids]
-  kbScope.set(sessionId, entry)
-}
-function clearKnowledgeScope(sessionId) {
-  kbScope.delete(sessionId)
-}
-/** Chat part only — the @-mounted part is never touched from this path. */
-function setChatKnowledgeScope(sessionId, ids) {
-  const entry = kbScope.get(sessionId) ?? { composer: [], chat: [] }
-  entry.chat = [...ids]
-  kbScope.set(sessionId, entry)
-}
-/**
- * Composer part only — used by the host when a RUN ENDS: the @ selection is
- * per-send (the renderer re-sends it on the next message), while chat mounts
- * (`plugin.knowledge.mount`) are meant to outlive the run that created them.
- * Dropping the whole entry here would silently un-mount a chat-attached KB the
- * moment its own run finished.
- */
-function clearComposerKnowledgeScope(sessionId) {
-  const entry = kbScope.get(sessionId)
-  if (!entry) return
-  if (entry.chat.length === 0) kbScope.delete(sessionId)
-  else kbScope.set(sessionId, { composer: [], chat: entry.chat })
-}
+//
+// There is NO per-session state to manage: the model decides which knowledge
+// base to search from the conversation history plus plugin.knowledge.kb
+// action=list. The one requirement `plugin.knowledge.ask` enforces is that the
+// requested knowledge bases EXIST.
 
 function parseSearchArgs(args) {
   if (!args || typeof args !== 'object') return null
   const query = args.query
   const limit = args.limit
   if (typeof query !== 'string' || query.length < 1) return null
-  // kbIds is OPTIONAL. The jail is the SESSION scope (kbScope), not the caller's
-  // list, so a model that omits ids (or echoes a KB *name* instead of an id)
-  // must still get an answer over the mounted set — resolving happens against
-  // the session scope in searchKnowledge. A present-but-malformed list is still
-  // rejected (the tool schema declares an array of strings).
+  // kbIds is OPTIONAL. Absent (or an empty list) means "search every existing
+  // knowledge base"; present, every entry must be a non-empty string and is
+  // later checked for existence against the KB index. Nothing else is gated.
   let kbIds
   if (args.kbIds !== undefined && args.kbIds !== null) {
     if (!Array.isArray(args.kbIds) || args.kbIds.length > 8) return null
@@ -1274,53 +1224,59 @@ function parseSearchArgs(args) {
   return { kbIds, query, limit }
 }
 
-/**
- * Resolve the caller's kbIds against the session's mounted set.
- * Mounted = allowed, so an unknown/name-shaped id never fails the call:
- * keep the ids that DO match, otherwise search every mounted KB.
- */
-function resolveScopedKbIds(attached, requested) {
-  const asked = Array.isArray(requested) ? requested : []
-  const hit = asked.filter((id) => attached.includes(id))
-  if (hit.length === asked.length && hit.length > 0) return hit
-  if (asked.length > 0) {
-    try {
-      console.warn(
-        '[knowledge] plugin.knowledge.ask adjusted kbIds',
-        JSON.stringify({ asked, mounted: attached, using: hit.length > 0 ? hit : attached }),
-      )
-    } catch { /* logging only */ }
-  }
-  return hit.length > 0 ? hit : attached
+/** Every KB name, sanitized — it is rendered into the model-facing message. */
+function kbNameList(kbs) {
+  return kbs.map((kb) => kbSanitizeName(kb.name) || kb.id).join('、')
 }
 
 /**
- * Test seam for askScope.selfcheck.mjs — the argument parsing + session-scope
- * resolution are pure and must be provable without booting the python sidecar.
+ * The whole ask gate: each requested knowledge base must EXIST.
+ * Omitted (or empty) kbIds ⇒ search every knowledge base. A KB may be named by
+ * its id or its exact name — both come from plugin.knowledge.kb action=list.
  */
-export const __askScope = { parseSearchArgs, resolveScopedKbIds }
+function resolveAskKbIds(requested, kbs) {
+  const asked = Array.isArray(requested) ? requested : []
+  if (asked.length === 0) return { ok: true, kbIds: kbs.map((kb) => kb.id) }
+  const ids = []
+  for (const ref of asked) {
+    const kb = kbs.find((k) => k.id === ref) || kbs.find((k) => k.name === ref)
+    if (!kb) {
+      return {
+        ok: false,
+        message: `知识库不存在：${kbSanitizeName(ref)}（可用的有：${kbNameList(kbs)}）`,
+        fatiaoCode: E.KB_NOT_FOUND,
+      }
+    }
+    if (!ids.includes(kb.id)) ids.push(kb.id)
+  }
+  return { ok: true, kbIds: ids }
+}
 
-async function searchKnowledge(sessionId, args) {
+/**
+ * Test seam for askScope.selfcheck.mjs — the argument parsing and the
+ * existence gate are pure and must be provable without booting the python
+ * sidecar.
+ */
+export const __askScope = { parseSearchArgs, resolveAskKbIds }
+
+/**
+ * `_sessionId` is accepted (the host retrieval seat always passes one) but NOT
+ * used: the host's retrieval gate owns the session requirement, this handler
+ * owns nothing but the KB existence check.
+ */
+async function searchKnowledge(_sessionId, args) {
   if (!knowledgeWanted(_dataRoot || process.env['FATIAO_DATA_ROOT'])) {
     return { ok: false, message: PLUGIN_DISABLED_ZH, fatiaoCode: E.PLUGIN_DISABLED }
   }
-  const attached = sessionId ? effectiveKnowledgeScope(sessionId) : []
-  if (attached.length === 0) {
-    try {
-      console.warn(
-        '[knowledge] plugin.knowledge.ask denied: session has no mounted KB',
-        JSON.stringify({ sessionId, asked: args.kbIds ?? null }),
-      )
-    } catch { /* logging only */ }
-    return {
-      ok: false,
-      // The model reads this, so it names the self-correcting path (attach it
-      // itself) as well as the user's. '未挂载' is asserted by askScope.selfcheck.
-      message: '当前会话未挂载知识库（先用 plugin.knowledge.mount action=attach 挂载，或让用户在输入框用 @ 选择）。',
-      fatiaoCode: E.KB_NOT_FOUND,
-    }
+  const kbs = kbTryList()
+  if (!kbs) {
+    return { ok: false, message: '知识库索引不可用（数据目录未初始化）', fatiaoCode: E.KB_NOT_FOUND }
   }
-  const kbIds = resolveScopedKbIds(attached, args.kbIds)
+  if (kbs.length === 0) {
+    return { ok: false, message: '还没有任何知识库', fatiaoCode: E.KB_NOT_FOUND }
+  }
+  const resolved = resolveAskKbIds(args.kbIds, kbs)
+  if (!resolved.ok) return resolved
   const ensure = await kbSidecarEnsureReady()
   if (!ensure.ok) {
     return { ok: false, message: ensure.message ?? '知识库服务不可用', fatiaoCode: ensure.fatiaoCode }
@@ -1328,7 +1284,7 @@ async function searchKnowledge(sessionId, args) {
   const res = await kbSidecarFetch('/search', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ kb_ids: kbIds, query: args.query, limit: args.limit ?? 5 }),
+    body: JSON.stringify({ kb_ids: resolved.kbIds, query: args.query, limit: args.limit ?? 5 }),
   })
   const body = (res.data ?? {}) || {}
   if (!res.ok || body.ok === false) {
@@ -1350,25 +1306,26 @@ async function searchKnowledge(sessionId, args) {
 async function runPluginRetrieval(sessionId, args) {
   const parsed = parseSearchArgs(args)
   if (!parsed) {
-    return { ok: false, message: 'retrieval 参数无效（需要 query）' }
+    return {
+      ok: false,
+      message: 'retrieval 参数无效：需要 query，kbIds 必须是字符串数组（可省略，省略即搜索全部知识库）',
+    }
   }
   return searchKnowledge(sessionId, parsed)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Chat-driven KB management — plugin.knowledge.kb / plugin.knowledge.mount
+// Chat-driven KB management — plugin.knowledge.kb
 // ─────────────────────────────────────────────────────────────────────────────
 //
-// Host-seat native tools: the handlers run in the MAIN-process pack instance,
-// because that instance owns the KB index, the python sidecar and the
-// per-session kbScope Map (the sandbox worker's instance owns none of them).
-// They let the model create/import/attach a KB from the chat instead of relying
-// on the composer @ picker, and they never throw — every failure is an
-// actionable { ok:false, message } the model can self-correct from.
+// Host-seat native tool: the handler runs in the MAIN-process pack instance,
+// because that instance owns the KB index and the python sidecar (the sandbox
+// worker's instance owns neither). It lets the model create/import/inspect a KB
+// from the chat, and it never throws — every failure is an actionable
+// { ok:false, message } the model can self-correct from.
 
 const KB_MAX_BATCH = 200
 const KB_IMPORT_BUDGET_MS = 3000
-const KB_NOT_INGESTED_ZH = '知识库尚未入库文档，请先上传文件'
 
 /** kbList, but a broken store reads as null instead of throwing. */
 function kbTryList() {
@@ -1400,13 +1357,13 @@ function kbSplitRefs(raw) {
 function kbNameHint() {
   const kbs = kbTryList() ?? []
   if (kbs.length === 0) return '还没有任何知识库（用 plugin.knowledge.kb action=create name=… 创建）'
-  return '可用：' + kbs.map((kb) => kb.name).join('、')
+  return '可用：' + kbNameList(kbs)
 }
 
 /**
  * Resolve one KB reference (id, exact name, or unique case-insensitive
  * substring) to a KB record. Not-found AND ambiguous fail with the available
- * names attached, so the model can retry in the same turn instead of guessing.
+ * names listed, so the model can retry in the same turn instead of guessing.
  */
 function kbResolveRef(ref) {
   const raw = String(ref ?? '').trim()
@@ -1502,7 +1459,7 @@ function kbActionCreate(args) {
   return {
     ok: true,
     kb: { id: kb.id, name: kb.name },
-    note: '已创建（空的）。用 action=add-files paths=<每行一个文件路径> 导入文件，入库完成后再用 plugin.knowledge.mount action=attach 挂载。',
+    note: '已创建（空的）。用 action=add-files paths=<每行一个文件路径> 导入文件；入库完成后即可用 plugin.knowledge.ask 检索（kbIds 传它，不传则搜索全部知识库）。',
   }
 }
 
@@ -1526,15 +1483,6 @@ function kbActionDelete(args) {
   dropPicks((p) => p.kbId === kbId)
   const removed = kbRemove(kbId)
   if (!removed) return { ok: false, message: `知识库 "${name}" 已不存在` }
-  // Detach everywhere: a deleted KB must not linger in a mounted session's
-  // prompt or in the retrieval jail.
-  for (const [sessionId, sidEntry] of [...kbScope]) {
-    const composer = sidEntry.composer.filter((id) => id !== kbId)
-    const chat = sidEntry.chat.filter((id) => id !== kbId)
-    if (composer.length !== sidEntry.composer.length || chat.length !== sidEntry.chat.length) {
-      kbScope.set(sessionId, { composer, chat })
-    }
-  }
   kbSidecarForgetKb(kbId)
   return { ok: true, removed: true, kb: { id: kbId, name } }
 }
@@ -1755,238 +1703,6 @@ function kbSidecarForgetFile(kbId, fileName) {
   } catch {
     /* best effort */
   }
-}
-
-// ── mount action=… (per-session attach / detach / list) ──
-
-function kbSessionIdOf(ctx) {
-  return ctx && typeof ctx.sessionId === 'string' && ctx.sessionId ? ctx.sessionId : null
-}
-function kbRequireSession(ctx) {
-  const sessionId = kbSessionIdOf(ctx)
-  if (!sessionId) {
-    return {
-      ok: false,
-      message:
-        '挂载知识库需要一个活动会话（本次调用没有 sessionId），请在用户对话中调用本工具；用户也可以直接在输入框用 @ 选择知识库。',
-    }
-  }
-  return { ok: true, sessionId }
-}
-/** Attached KBs with their name and which path mounted them. */
-function kbMountView(sessionId) {
-  const entry = kbScope.get(sessionId)
-  const composer = entry ? entry.composer : []
-  const chat = entry ? entry.chat : []
-  const byId = new Map((kbTryList() ?? []).map((kb) => [kb.id, kb]))
-  const out = []
-  const add = (id, source) => {
-    const kb = byId.get(id)
-    if (!kb) return
-    const seen = out.find((o) => o.id === id)
-    if (seen) {
-      if (!seen.source.split('+').includes(source)) seen.source = `${seen.source}+${source}`
-      return
-    }
-    out.push({ id, name: kbSanitizeName(kb.name) || id, source })
-  }
-  for (const id of composer) add(id, 'composer')
-  for (const id of chat) add(id, 'chat')
-  return out
-}
-
-/** Cosmetic echo: renders the same @KB chip the composer produces. */
-async function annotateMountedKbs(bridge, ctx, sessionId, kbs) {
-  try {
-    if (!kbs.length) return
-    if (!bridge || !bridge.host || typeof bridge.host.call !== 'function') return
-    await bridge.host.call('annotateMessage', {
-      sessionId,
-      ...(ctx && ctx.runId ? { runId: ctx.runId } : {}),
-      target: 'user',
-      annotation: {
-        kind: 'kb',
-        items: kbs.map((kb) => ({ id: kb.id, label: kbSanitizeName(kb.name), prefix: '@' })),
-      },
-    })
-  } catch {
-    // Best effort only — a failed annotation must never fail the mount.
-  }
-}
-
-async function executeMountTool(bridge, args, ctx) {
-  try {
-    if (!knowledgeWanted(_dataRoot || process.env['FATIAO_DATA_ROOT'])) {
-      return { ok: false, message: PLUGIN_DISABLED_ZH }
-    }
-    const a = args && typeof args === 'object' ? args : {}
-    const action = String(a.action ?? '').trim()
-    const session = kbRequireSession(ctx)
-    if (!session.ok) return session
-    const sessionId = session.sessionId
-    const refs = kbSplitRefs(kbFirstString(a, ['kbs', 'kb', 'kbIds', 'kb-ids', 'ids']))
-
-    if (action === 'list') {
-      const attached = kbMountView(sessionId)
-      return {
-        ok: true,
-        attached,
-        note:
-          attached.length === 0
-            ? `当前会话没有挂载知识库。${kbNameHint()}`
-            : '检索用 plugin.knowledge.ask（不传 kbIds 搜索全部已挂载的知识库）。source=composer 是用户在输入框用 @ 选的，source=chat 是通过本工具挂载的。',
-      }
-    }
-
-    if (action === 'attach') {
-      if (refs.length === 0) {
-        return { ok: false, message: `需要 kbs（逗号或换行分隔的知识库名称或 id）。${kbNameHint()}` }
-      }
-      const entry = kbScope.get(sessionId) ?? { composer: [], chat: [] }
-      const chat = [...entry.chat]
-      const added = []
-      const refused = []
-      const unresolved = []
-      for (const ref of refs) {
-        const r = kbResolveRef(ref)
-        if (!r.ok) {
-          unresolved.push(r.message)
-          continue
-        }
-        const kb = r.kb
-        // Same rule the host applies to @-mounted KBs at run start: an empty
-        // (or all-failed) KB cannot be searched, so it cannot be attached.
-        if (!kbIsIngested(kb.id)) {
-          refused.push(kbSanitizeName(kb.name))
-          continue
-        }
-        if (!chat.includes(kb.id)) chat.push(kb.id)
-        if (!added.some((x) => x.id === kb.id)) added.push({ id: kb.id, name: kbSanitizeName(kb.name) })
-      }
-      if (added.length === 0) {
-        return {
-          ok: false,
-          message:
-            refused.length > 0
-              ? `${KB_NOT_INGESTED_ZH}（${refused.join('、')}；先用 plugin.knowledge.kb action=add-files 导入，再用 action=files 确认 status=done）`
-              : unresolved.join('；') || '没有可挂载的知识库',
-          ...(unresolved.length > 0 ? { rejected: unresolved } : {}),
-          ...(refused.length > 0 ? { refused } : {}),
-        }
-      }
-      // Additive: the @-mounted part is untouched, so a mount can never drop
-      // what the composer picked (and vice versa).
-      setChatKnowledgeScope(sessionId, chat)
-      await annotateMountedKbs(bridge, ctx, sessionId, added)
-      const warnings = []
-      if (refused.length > 0) warnings.push({ refused, reason: KB_NOT_INGESTED_ZH })
-      if (unresolved.length > 0) warnings.push({ unresolved })
-      return {
-        ok: true,
-        added,
-        attached: kbMountView(sessionId),
-        ...(warnings.length > 0 ? { warnings } : {}),
-        note: '已挂载。现在可以用 plugin.knowledge.ask 检索（不传 kbIds 会搜索全部已挂载的知识库）。',
-      }
-    }
-
-    if (action === 'detach') {
-      const entry = kbScope.get(sessionId)
-      const chat = entry ? [...entry.chat] : []
-      const composer = entry ? entry.composer : []
-      if (kbFlag(a, ['all'])) {
-        setChatKnowledgeScope(sessionId, [])
-        return {
-          ok: true,
-          attached: kbMountView(sessionId),
-          note: '已取消全部由本工具挂载的知识库；用户用 @ 选择的仍然保留。',
-        }
-      }
-      if (refs.length === 0) {
-        return { ok: false, message: '需要 kbs（要取消挂载的名称或 id），或用 all=true 取消全部聊天挂载。' }
-      }
-      const removed = []
-      const composerKept = []
-      const unknown = []
-      for (const ref of refs) {
-        const r = kbResolveRef(ref)
-        if (!r.ok) {
-          unknown.push(r.message)
-          continue
-        }
-        const kb = r.kb
-        if (chat.includes(kb.id)) removed.push({ id: kb.id, name: kbSanitizeName(kb.name) })
-        else if (composer.includes(kb.id)) composerKept.push(kbSanitizeName(kb.name))
-        else unknown.push(`"${kbSanitizeName(kb.name)}" 未挂载到当前会话`)
-      }
-      if (removed.length === 0 && composerKept.length === 0) {
-        return { ok: false, message: unknown.join('；') || '没有可取消挂载的知识库' }
-      }
-      if (removed.length > 0) {
-        const gone = new Set(removed.map((x) => x.id))
-        setChatKnowledgeScope(sessionId, chat.filter((id) => !gone.has(id)))
-      }
-      const notes = []
-      if (composerKept.length > 0) {
-        notes.push(`${composerKept.join('、')} 来自输入框的 @ 选择，需要用户去掉 @ 才会取消`)
-      }
-      if (unknown.length > 0) notes.push(unknown.join('；'))
-      return {
-        ok: true,
-        removed,
-        attached: kbMountView(sessionId),
-        ...(notes.length > 0 ? { note: notes.join('；') } : {}),
-      }
-    }
-
-    return {
-      ok: false,
-      message: action
-        ? `未知 action "${kbSanitizeName(action)}"，可用：attach | detach | list`
-        : '缺少 action，可用：attach | detach | list',
-    }
-  } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err) }
-  }
-}
-
-/**
- * Host-facing read of the mounted set (invokePluginService('getKnowledgeScope')).
- * Contract: EXACTLY an array of { id, name } — [] when there is no session, the
- * session has nothing mounted, or anything goes wrong. Names are sanitized
- * (kbSanitizeName) because the host renders them into the model-facing prompt,
- * and ids that no longer resolve in the KB index are dropped (a deleted KB must
- * never keep appearing in the prompt) — the stale ids are pruned from the
- * session scope at the same moment. Never throws.
- */
-function getKnowledgeScopeSnapshot(sessionId) {
-  try {
-    if (!sessionId || typeof sessionId !== 'string') return []
-    const ids = effectiveKnowledgeScope(sessionId)
-    if (ids.length === 0) return []
-    const kbs = kbTryList()
-    // Store unreadable → do NOT prune on a transient read failure.
-    if (!kbs) return []
-    const byId = new Map(kbs.map((kb) => [kb.id, kb]))
-    const out = []
-    for (const id of ids) {
-      const kb = byId.get(id)
-      if (!kb) continue
-      out.push({ id, name: kbSanitizeName(kb.name) || id })
-    }
-    if (out.length !== ids.length) pruneStaleKnowledgeScope(sessionId, byId)
-    return out
-  } catch {
-    return []
-  }
-}
-function pruneStaleKnowledgeScope(sessionId, byId) {
-  const entry = kbScope.get(sessionId)
-  if (!entry) return
-  const composer = entry.composer.filter((id) => byId.has(id))
-  const chat = entry.chat.filter((id) => byId.has(id))
-  if (composer.length === 0 && chat.length === 0) kbScope.delete(sessionId)
-  else kbScope.set(sessionId, { composer, chat })
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2729,26 +2445,11 @@ export function register(bridge) {
   bridge.registerService('getModelsReady', () => kbSidecarGetModelsReady())
   bridge.registerService('getPythonError', () => kbSidecarGetPythonError())
 
-  // ── kbScope + retrieval ──
-  bridge.registerService('setKnowledgeScope', (args) => {
-    setKnowledgeScope(args.sessionId, args.kbIds || [])
-  })
-  bridge.registerService('clearKnowledgeScope', (args) => {
-    clearKnowledgeScope(args.sessionId)
-  })
-  // RUN END (host agentIpc finally) clears the composer part only: the @ pick is
-  // per-send, but chat mounts must survive the run that created them.
-  bridge.registerService('clearComposerScope', (args) => {
-    clearComposerKnowledgeScope(args.sessionId)
-  })
-  // The host reads this before every run to render {{kbs}} (composer @ picks AND
-  // chat mounts). Contract: [{id,name}] / [] — never throws.
-  bridge.registerService('getKnowledgeScope', (args) => getKnowledgeScopeSnapshot(args && args.sessionId))
+  // ── retrieval ──
   bridge.registerRetrieval((sessionId, args) => runPluginRetrieval(sessionId, args))
 
-  // ── Chat-driven tools (host seat: this instance owns index + sidecar + kbScope) ──
+  // ── Chat-driven tools (host seat: this instance owns index + sidecar) ──
   bridge.registerTool('kb', (args, ctx) => executeKbTool(args, ctx))
-  bridge.registerTool('mount', (args, ctx) => executeMountTool(bridge, args, ctx))
 
   // ── Data root (host calls at S11 boot) ──
   bridge.registerService('setDataRoot', (args) => {

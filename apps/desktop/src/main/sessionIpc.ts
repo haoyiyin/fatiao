@@ -20,7 +20,6 @@ import {
   scheduleSessionDirCleanup,
 } from './session/store'
 import { clearSession as clearPackSession } from './pluginHost/packHooks'
-import { clearKnowledgeScope } from './tools/knowledgeTools'
 import { runRegistry } from './agent/runRegistry'
 import { endAskUserRunContext } from './agent/askUserUi'
 import { resolvePiSessionDir } from './agent/piSessionStore'
@@ -375,10 +374,6 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       }
       const result = deleteSessionDir(sessionId, relativeDir)
       if (result.removed) {
-        // The session is gone: drop its KB scope entry as a whole — including
-        // KBs the model attached with plugin.knowledge.mount (kept alive across
-        // runs while the session exists).
-        clearKnowledgeScope(sessionId)
         broadcastSessionChanged(sessionId, true)
         if (result.dirLeftBehind) {
           console.warn('[session:deleteDir] folder survived remove (external handle?):', result.relativeDir)

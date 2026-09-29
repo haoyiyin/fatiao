@@ -38,9 +38,11 @@ import { getPluginDetail } from '../pluginsStore'
  *   {{mounts.<type>}}  → JSON string of that mount value
  * Unknown placeholders render as empty string (never throw).
  *
- * When no enabled plugin declares a promptAppendix, the appendix is empty —
- * the KB section now lives in the knowledge pack manifest (S1.6c), so
- * knowledgeBaseIds is no longer the primary input.
+ * When no enabled plugin declares a promptAppendix, the appendix is empty — the
+ * KB section now lives in the knowledge pack manifest (S1.6c). The `kbs` input is
+ * generic prompt-input infrastructure: since 2026-09-29 nothing in the product
+ * feeds it (the composer @ picker and the pack's mount scope are both gone), but
+ * a third-party pack may still declare {{kbs}} in its own appendix.
  */
 export function buildAppendixes(
   dataRoot: string | undefined,

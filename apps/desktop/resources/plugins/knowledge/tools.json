@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "ask",
-      "description": "Retrieve-only semantic search over the knowledge bases attached to the current session. Returns {items:[{source,tag,chunk,score}]}. score is Chroma cosine distance (lower-better). Cite a chunk only when score < 1.2; otherwise say there are no relevant notes. Always cite the source filename. Never invent KB content. kbIds is optional: omit it to search every knowledge base attached to this session; when given, use the exact ids listed in the prompt KB section. A session needs at least one attached knowledge base: the user attaches one with @ in the composer, or you attach one yourself with plugin.knowledge.mount action=attach. Otherwise the call fails.",
+      "description": "Retrieve-only semantic search over the user's knowledge bases. Returns {items:[{source,tag,chunk,score}]}. score is Chroma cosine distance (lower-better). Cite a chunk only when score < 1.2; otherwise say there are no relevant notes. Always cite the source filename. Never invent KB content. kbIds is optional and nothing has to be attached first: omit it (or pass an empty list) to search every knowledge base, or pass the exact ids or names shown by plugin.knowledge.kb (action list) to search only those. Every knowledge base you name must exist, otherwise the call fails with KB_NOT_FOUND and lists the available names — retry with one of them.",
       "kind": "retrieval",
       "parameters": {
         "type": "object",
@@ -16,14 +16,14 @@
     {
       "name": "kb",
       "kind": "native",
-      "description": "Manage the user's local knowledge bases. Use when the user asks to create a knowledge base (建个知识库), import a document into one (把这份文件加进知识库), list them, rename one, delete one, or see what has been imported. Actions (action is required and literal): list = every knowledge base with its id, file count, imported-file count and whether it is ingested (pass include-files=true to also get each file's id/name/status/error); create = create a knowledge base from name; rename = rename the knowledge base named kb (or kb-id) to name; delete = delete that knowledge base and its imported files; add-files = import local files into that knowledge base, paths is one path per line (commas also work), each file must exist, be at most 5MB and be a supported format (txt md pdf docx pptx xlsx xlsm csv html json yaml epub rtf msg ipynb png jpg jpeg bmp tiff webp mp3 wav m4a flac ogg) — importing runs in the background, so a file reported as pending keeps ingesting and can be checked later with action=files, and rejected paths come back as warnings; remove-file = delete one imported file from that knowledge base by file-id (see action=files); files = one knowledge base's files with id, status (pending/done/error), chunks and error. After the files report status=done, attach the knowledge base with plugin.knowledge.mount action=attach so plugin.knowledge.ask can search it.",
+      "description": "Manage the user's local knowledge bases. Use when the user asks to create a knowledge base (建个知识库), import a document into one (把这份文件加进知识库), list them, rename one, delete one, or see what has been imported. Actions (action is required and literal): list = every knowledge base with its id, file count, imported-file count and whether it is ingested (pass include-files=true to also get each file's id/name/status/error); create = create a knowledge base from name; rename = rename the knowledge base named kb (or kb-id) to name; delete = delete that knowledge base and its imported files; add-files = import local files into that knowledge base, paths is one path per line (commas also work), each file must exist, be at most 5MB and be a supported format (txt md pdf docx pptx xlsx xlsm csv html json yaml epub rtf msg ipynb png jpg jpeg bmp tiff webp mp3 wav m4a flac ogg) — importing runs in the background, so a file reported as pending keeps ingesting and can be checked later with action=files, and rejected paths come back as warnings; remove-file = delete one imported file from that knowledge base by file-id (see action=files); files = one knowledge base's files with id, status (pending/done/error), chunks and error. There is no attachment step: once a file reports status=done the knowledge base is searchable with plugin.knowledge.ask (pass its id or name as kbIds, or omit kbIds to search every knowledge base).",
       "promptSnippet": "Manage local knowledge bases: list / create / rename / delete, import local files (add-files), inspect files (files), remove one imported file (remove-file).",
       "promptGuidelines": [
         "叫名字用 kb（名称或 id 都行）；拿不准就先 action=list，name 只用于 create/rename。",
         "用户说\"建个知识库\"→ action=create name=<名称>；\"把…加进知识库\"→ action=add-files paths=<每行一个文件路径>。",
         "add-files 的 paths 每行一个文件路径（逗号也可分开）；相对路径按当前会话的工作目录解析，找不到时按 warnings 里给出的绝对路径重试，或直接传绝对路径。",
         "add-files 返回后状态仍是 pending 的文件还在后台入库，稍后用 action=files 复查，不要重复导入同一个文件。",
-        "要检索某个知识库，先用 plugin.knowledge.mount action=attach 挂载（没有任何 status=done 文件的知识库不能挂载）。"
+        "要检索某个知识库，把它的名称或 id 传给 plugin.knowledge.ask 的 kbIds（省略 kbIds 则搜索全部知识库）；还没有任何 status=done 文件的知识库检索不到内容。"
       ],
       "parameters": {
         "type": "object",
@@ -56,37 +56,6 @@
           "include-files": {
             "type": "boolean",
             "description": "list only: also return every file (id/name/status/error) of each knowledge base."
-          }
-        },
-        "required": ["action"]
-      }
-    },
-    {
-      "name": "mount",
-      "kind": "native",
-      "description": "Attach or detach knowledge bases for THIS conversation so plugin.knowledge.ask can search them. Use when a document question arrives and the session has no knowledge base attached, or when the user says to use / stop using a knowledge base (用一下 XX 知识库 / 不用了). Actions (action is required and literal): attach = attach every knowledge base in kbs (comma or newline separated names or ids) to this session, additively — what the user picked with @ stays attached; a knowledge base with no successfully imported file is refused with '知识库尚未入库文档，请先上传文件' (import files first with plugin.knowledge.kb action=add-files); detach = detach the knowledge bases named in kbs from this session (a knowledge base the user attached with @ stays until the user removes it), or pass all=true to detach every knowledge base this tool attached; list = every knowledge base currently attached to this session with its name and how it got attached (source composer = the user's @ pick, chat = this tool). A session is required: outside a user conversation the call fails closed.",
-      "promptSnippet": "Attach / detach / list the knowledge bases this conversation may search with plugin.knowledge.ask.",
-      "promptGuidelines": [
-        "收到文档类问题而当前会话没有挂载知识库时：先 plugin.knowledge.kb action=list，再 plugin.knowledge.mount action=attach kbs=<匹配的名称>，然后 plugin.knowledge.ask。",
-        "kbs 用知识库名称或 id，逗号或换行分隔多个；名称不完整/写错会返回全部可用名称。",
-        "attach 只会追加，不会影响用户在输入框用 @ 选择的知识库；detach all=true 只取消本工具挂载的。",
-        "知识库尚未入库文档（没有任何 status=done 文件）时 attach 会被拒绝，先用 plugin.knowledge.kb action=add-files 导入文件。"
-      ],
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "action": {
-            "type": "string",
-            "enum": ["attach", "detach", "list"],
-            "description": "attach | detach | list"
-          },
-          "kbs": {
-            "type": "string",
-            "description": "Knowledge base names or ids, separated by commas or newlines (attach/detach)."
-          },
-          "all": {
-            "type": "boolean",
-            "description": "detach only: true detaches every knowledge base this tool attached to the session."
           }
         },
         "required": ["action"]

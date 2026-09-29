@@ -222,11 +222,12 @@ try {
     fs.rmSync(noDeclDataRoot, { recursive: true, force: true })
   }
 
-  // 3i. LANE C: buildSystemPrompt renders EXACTLY the given @-attached kb list.
-  // The knowledge pack template serializes {{kbs}} into the model-facing prompt,
-  // so two different lists must produce disjoint KB sections and none must render
-  // an empty list (no KB section at all). This is the scoping invariant the
-  // resident-session prompt-inputs fingerprint rebuild (piSession.ts) preserves.
+  // 3i. LANE C: the bundled knowledge pack carries NO KB state into the prompt.
+  // Since 2026-09-29 the pack is stateless about which KBs a conversation uses
+  // (the composer @ picker and the pack's mount scope are both gone), so its
+  // {{kbs}} section is gone and the run's kb input must not change the prompt at
+  // all — the resident fingerprint rebuild (piSession.ts) has nothing kb-shaped
+  // left to preserve.
   {
     const kbRoot = fs.mkdtempSync(path.join(tmpdir(), 'fatiao-sysprompt-kbs-'))
     try {
@@ -236,12 +237,16 @@ try {
       const promptA = buildSystemPrompt(undefined, LIST_A, kbRoot)
       const promptB = buildSystemPrompt(undefined, LIST_B, kbRoot)
       const promptNone = buildSystemPrompt(undefined, [], kbRoot)
-      assert(promptA.includes(JSON.stringify(LIST_A)), 'kbs: list A rendered verbatim')
-      assert(promptB.includes(JSON.stringify(LIST_B)), 'kbs: list B rendered verbatim')
-      assert(!promptA.includes('kb-b') && !promptB.includes('kb-a'), 'kbs: two lists → disjoint KB sections')
+      assert(promptA.includes('plugin.knowledge.ask'), 'kbs: pack routes doc questions through ask')
+      assert(promptA.includes('plugin.knowledge.kb'), 'kbs: pack tells the model to find a KB')
       assert(
-        promptNone.includes('[]') && !promptNone.includes('kb-a') && !promptNone.includes('kb-b'),
-        'kbs: no attachment → empty kb list (no KB ids leak)',
+        !promptA.includes('{{kbs}}') && !promptA.includes('no knowledge base is attached'),
+        'kbs: no attachment state left in the template',
+      )
+      assert(promptA === promptB && promptNone === promptA, 'kbs: kb input no longer changes the prompt')
+      assert(
+        !promptNone.includes('kb-a') && !promptNone.includes('kb-b'),
+        'kbs: no KB ids leak into the prompt',
       )
     } finally {
       fs.rmSync(kbRoot, { recursive: true, force: true })

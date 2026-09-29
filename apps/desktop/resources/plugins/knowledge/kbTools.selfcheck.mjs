@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * knowledge kb/mount tools selfcheck — run:
+ * knowledge kb tools + stateless ask selfcheck — run:
  *   node apps/desktop/resources/plugins/knowledge/kbTools.selfcheck.mjs
  *
  * Drives the REAL handlers registered by backend.js register(bridge) through a
@@ -13,26 +13,26 @@
  *             gate (unsupported ext / missing / >5MB / not a file), the
  *             non-blocking import (the file lands in the KB index with a status
  *             and is NOT registered twice) and the background note.
- *   mount   attach / detach / list — requires a session, refuses a KB with no
- *           ingested file with the product wording, attaches additively (the
- *           composer @ pick is never dropped), detaches/clears only the chat
- *           part, and echoes the @KB chip through host.call('annotateMessage').
- *   scope   getKnowledgeScope returns EXACTLY [{id,name}] (sanitized), [] when
- *           unmounted/invalid/unknown session, drops stale ids (a deleted KB)
- *           from the answer AND from the retrieval jail, and merges composer +
- *           chat so an @-send cannot wipe a chat mount.
+ *   ask     retrieve-only and STATELESS: the only gate is that the requested
+ *           knowledge bases EXIST. Omitted/empty kbIds ⇒ search every knowledge
+ *           base; a given id is honoured by id or by exact name; a KB that does
+ *           not exist ⇒ {ok:false, fatiaoCode:'E_KB_NOT_FOUND'} naming the
+ *           available knowledge bases; no knowledge base at all ⇒ the same code
+ *           with '还没有任何知识库'. No session is required and NO scope service
+ *           is registered any more (guards below fail if one comes back).
  *
  * The sidecar readiness gate is replaced through the module's documented test
  * seam (__setSidecarEnsureForTest) — a real bootstrap would be minutes of
  * network work. Everything else runs the production code path.
  */
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const mod = await import(pathToFileURL(join(HERE, 'backend.js')).href)
+const SRC = readFileSync(join(HERE, 'backend.js'), 'utf8')
 
 let passed = 0
 let failed = 0
@@ -52,22 +52,26 @@ function eq(label, actual, expected) {
 }
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 
-const KB_NOT_INGESTED = '知识库尚未入库文档，请先上传文件'
 const root = mkdtempSync(join(tmpdir(), 'fatiao-kb-tools-'))
+const rootEmpty = mkdtempSync(join(tmpdir(), 'fatiao-kb-empty-'))
 
 // The pack's own capability gate scans <dataRoot>/agent/plugins/*/plugin.json.
-mkdirSync(join(root, 'agent', 'plugins', 'knowledge'), { recursive: true })
-writeFileSync(
-  join(root, 'agent', 'plugins', 'knowledge', 'plugin.json'),
-  JSON.stringify({
-    id: 'knowledge',
-    name: 'k',
-    version: '1.3.0',
-    api: 2,
-    bricks: ['tools'],
-    capabilities: { knowledge: true, retrieval: true },
-  }),
-)
+function seedCapability(dataRoot) {
+  mkdirSync(join(dataRoot, 'agent', 'plugins', 'knowledge'), { recursive: true })
+  writeFileSync(
+    join(dataRoot, 'agent', 'plugins', 'knowledge', 'plugin.json'),
+    JSON.stringify({
+      id: 'knowledge',
+      name: 'k',
+      version: '1.4.0',
+      api: 2,
+      bricks: ['tools'],
+      capabilities: { knowledge: true, retrieval: true },
+    }),
+  )
+}
+seedCapability(root)
+seedCapability(rootEmpty)
 
 // ── stub bridge (host + sandbox surface the pack touches) ──
 const tools = new Map()
@@ -106,14 +110,33 @@ function seedDoneFile(kbId, name) {
 async function tool(name, args, ctx) {
   return tools.get(name)(args, ctx)
 }
-const scopeOf = (sessionId) => services.get('getKnowledgeScope')({ sessionId })
 
 try {
   const dispose = mod.register(bridge)
   check('register() returns a disposer', typeof dispose === 'function')
   check("kb tool registered as 'kb'", typeof tools.get('kb') === 'function')
-  check("mount tool registered as 'mount'", typeof tools.get('mount') === 'function')
-  check("service 'getKnowledgeScope' registered", typeof services.get('getKnowledgeScope') === 'function')
+  check('retrieval handler registered (the ask seat)', typeof retrieval === 'function')
+
+  // ── statelessness guards: the whole mount/scope machinery is gone ────────
+  check("no 'mount' tool is registered", tools.get('mount') === undefined)
+  check("backend.js has no kbScope", !SRC.includes('kbScope'))
+  check("backend.js has no KnowledgeScope symbol", !SRC.includes('KnowledgeScope'))
+  check("backend.js never calls annotateMessage", !SRC.includes('annotateMessage'))
+  for (const svc of ['setKnowledgeScope', 'clearKnowledgeScope', 'clearComposerScope', 'getKnowledgeScope']) {
+    check(`service '${svc}' is NOT registered`, services.get(svc) === undefined)
+  }
+  const packTools = JSON.parse(readFileSync(join(HERE, 'tools.json'), 'utf8')).tools
+  eq('tools.json declares only ask + kb', packTools.map((t) => t.name).sort(), ['ask', 'kb'])
+  check("tools.json has no mount entry", !JSON.stringify(packTools).includes('plugin.knowledge.mount'))
+  const askTool = packTools.find((t) => t.name === 'ask')
+  eq('ask stays a retrieval tool (kind/seat unchanged)', askTool.kind, 'retrieval')
+  check('ask is stateless: kbIds optional ⇒ search every knowledge base', String(askTool.description).includes('kbIds is optional'))
+  check('ask points the model at kb action=list for the names', String(askTool.description).includes('action list'))
+  check('ask never claims the KBs are attached to the session', !/attached to (the|this) session/i.test(String(askTool.description)))
+  const appendix = JSON.parse(readFileSync(join(HERE, 'plugin.json'), 'utf8')).capabilities.promptAppendix.template
+  check('promptAppendix no longer advertises a mount tool', !appendix.includes('plugin.knowledge.mount'))
+  check('promptAppendix no longer mentions @', !appendix.includes('@'))
+  check('promptAppendix says kbIds is optional', appendix.includes('kbIds is optional'))
 
   services.get('initStore')({ dataRoot: root })
   services.get('setDataRoot')({ root })
@@ -176,7 +199,8 @@ try {
   // ── kb: add-files happy path → index + status, non-blocking ──────────────
   // Seam: the readiness gate answers "sidecar unavailable" after 200ms, so the
   // import is observably PENDING first and then lands an error status in the
-  // index — the same write path a real (slow) bootstrap takes.
+  // index — the same write path a real (slow) bootstrap takes. The same seam
+  // keeps the ask paths below from ever booting python.
   mod.__setSidecarEnsureForTest(
     () => new Promise((r) => setTimeout(() => r({ ok: false, message: '知识库服务启动失败', fatiaoCode: 'E_KB_BOOTSTRAP_FAILED' }), 200)),
   )
@@ -223,159 +247,63 @@ try {
   const badRename = await tool('kb', { action: 'rename', kb: 'Notes 2', name: '' }, ctx)
   check('rename without a new name → failure', badRename.ok === false)
 
-  // ── mount: session requirement + attach gates ───────────────────────────
-  const noSession = await tool('mount', { action: 'attach', kbs: 'Notes 2' }, undefined)
-  check('attach without ctx → fail closed', noSession.ok === false && String(noSession.message).includes('会话'), noSession)
-  const nullSession = await tool('mount', { action: 'list' }, { sessionId: null, seat: 'main' })
-  check('list with a null sessionId → fail closed', nullSession.ok === false && String(nullSession.message).includes('会话'))
+  // ── ask: argument gate (no session, no scope — args before the sidecar) ──
+  const badArgs = await retrieval('s1', { query: '' })
+  check('empty query → invalid params', badArgs.ok === false && String(badArgs.message).includes('参数无效'), badArgs)
+  const badKbIds = await retrieval('s1', { query: 'hello', kbIds: 'Notes 2' })
+  check('a non-array kbIds → invalid params', badKbIds.ok === false && String(badKbIds.message).includes('参数无效'), badKbIds)
+  const noKbIdsAtAll = await retrieval(undefined, { query: 'hello' })
+  check('ask works with NO session at all (scope is gone)', noKbIdsAtAll.ok === false && String(noKbIdsAtAll.message).includes('知识库服务启动失败'), noKbIdsAtAll)
 
-  const notIngested = await tool('mount', { action: 'attach', kbs: 'Notes 2' }, ctx)
-  check('attach of a KB with no ingested file → refused', notIngested.ok === false)
-  check('refusal uses the product wording', String(notIngested.message).startsWith(KB_NOT_INGESTED), notIngested.message)
-
-  const unknownMount = await tool('mount', { action: 'attach', kbs: 'Nope' }, ctx)
-  check('attach of an unknown KB → failure', unknownMount.ok === false)
-  check('unknown KB failure lists the names', String(unknownMount.message).includes('Notes 2'), unknownMount.message)
-  eq('unknown KB stays unmounted', await scopeOf('s1'), [])
-
-  const noKbs = await tool('mount', { action: 'attach' }, ctx)
-  check('attach without kbs → failure', noKbs.ok === false && String(noKbs.message).includes('kbs'))
-
-  // ── mount: attach the ingested KB ───────────────────────────────────────
-  const seeded = seedDoneFile(notesId, 'seeded.md')
+  // ── ask: existence is the ONLY requirement ──────────────────────────────
+  seedDoneFile(notesId, 'seeded.md')
   check('store helper marks the KB ingested', services.get('kbIsIngested')({ kbId: notesId }) === true)
-  const attached = await tool('mount', { action: 'attach', kbs: 'notes 2' }, ctx)
-  check('attach of an ingested KB (case-insensitive name) → ok', attached.ok === true, attached)
-  eq('attach reports the added KB', attached.added, [{ id: notesId, name: 'Notes 2' }])
-  eq('attach returns the attached list with names + source', attached.attached, [
-    { id: notesId, name: 'Notes 2', source: 'chat' },
-  ])
 
-  const annotation = hostCalls.find((c) => c.name === 'annotateMessage')
-  check('attach echoes the @KB chip through host.call', !!annotation, hostCalls)
-  eq('annotation target/session/runId', [annotation.args.target, annotation.args.sessionId, annotation.args.runId], [
-    'user',
-    's1',
-    'r1',
-  ])
-  eq('annotation renders the composer chip shape', annotation.args.annotation, {
-    kind: 'kb',
-    items: [{ id: notesId, label: 'Notes 2', prefix: '@' }],
-  })
+  const byId = await retrieval('s1', { query: 'hello', kbIds: [notesId] })
+  check('an existing kbId passes the gate (reaches the sidecar)', byId.ok === false && String(byId.message).includes('知识库服务启动失败'), byId)
+  check('an existing kbId never reports KB_NOT_FOUND', byId.fatiaoCode !== 'E_KB_NOT_FOUND', byId)
 
-  // ── getKnowledgeScope contract ──────────────────────────────────────────
-  const scope = await scopeOf('s1')
-  check('getKnowledgeScope returns a bare array', Array.isArray(scope), scope)
-  eq('getKnowledgeScope element shape is exactly {id,name}', Object.keys(scope[0]).sort(), ['id', 'name'])
-  eq('getKnowledgeScope entry', scope, [{ id: notesId, name: 'Notes 2' }])
-  eq('getKnowledgeScope for an unknown session → []', await scopeOf('nope'), [])
-  eq('getKnowledgeScope without a session → []', await scopeOf(undefined), [])
-  eq('getKnowledgeScope with a non-string session → []', await scopeOf(42), [])
+  const byName = await retrieval('s1', { query: 'hello', kbIds: ['Notes 2'] })
+  check('an existing KB name is accepted too', byName.ok === false && String(byName.message).includes('知识库服务启动失败'), byName)
 
-  const mountList = await tool('mount', { action: 'list' }, ctx)
-  eq('mount list shows the chat mount', mountList.attached, [{ id: notesId, name: 'Notes 2', source: 'chat' }])
+  const omitted = await retrieval('s1', { query: 'hello' })
+  check('omitted kbIds searches every knowledge base (no KB_NOT_FOUND)', omitted.fatiaoCode !== 'E_KB_NOT_FOUND', omitted)
+  const emptyList = await retrieval('s1', { query: 'hello', kbIds: [] })
+  check('an empty kbIds list searches every knowledge base', emptyList.fatiaoCode !== 'E_KB_NOT_FOUND', emptyList)
 
-  // ── retrieval jail sees the chat mount (no '未挂载' anymore) ──────────────
-  const asked = await retrieval('s1', { query: 'hello' })
-  check('ask with a chat-mounted KB passes the jail', asked.ok === false && !String(asked.message).includes('未挂载'), asked)
-  check('ask reached the sidecar gate instead', String(asked.message).includes('知识库服务启动失败'), asked)
+  const missing = await retrieval('s1', { query: 'hello', kbIds: ['NoSuchBase'] })
+  check('an unknown kbId → KB_NOT_FOUND', missing.ok === false && missing.fatiaoCode === 'E_KB_NOT_FOUND', missing)
+  check('…the message says the KB does not exist', String(missing.message).includes('知识库不存在'), missing.message)
+  check('…and lists the available names', String(missing.message).includes('Notes 2'), missing.message)
+  const mixed = await retrieval('s1', { query: 'hello', kbIds: [notesId, 'NoSuchBase'] })
+  check('one unknown entry in the list still fails the call', mixed.fatiaoCode === 'E_KB_NOT_FOUND', mixed)
 
-  // ── mount: detach / all ────────────────────────────────────────────────
-  const detached = await tool('mount', { action: 'detach', kbs: 'Notes 2' }, ctx)
-  check('detach → ok + removed', detached.ok === true && detached.removed.length === 1, detached)
-  eq('detach emptied the scope', detached.attached, [])
-  eq('getKnowledgeScope after detach → []', await scopeOf('s1'), [])
-
-  await tool('mount', { action: 'attach', kbs: 'Notes 2' }, ctx)
-  const detachAll = await tool('mount', { action: 'detach', all: true }, ctx)
-  check('detach all=true → ok', detachAll.ok === true && detachAll.attached.length === 0, detachAll)
-  eq('detach all cleared the scope', await scopeOf('s1'), [])
-
-  const detachNothing = await tool('mount', { action: 'detach', kbs: 'Notes 2' }, ctx)
-  check('detach of an unmounted KB → failure', detachNothing.ok === false, detachNothing)
-
-  // ── split scope: composer (@) + chat must merge, never clobber ───────────
+  // ── ask with (almost) no knowledge base ─────────────────────────────────
   const second = await tool('kb', { action: 'create', name: 'Second' }, ctx)
   const secondId = second.kb.id
-  seedDoneFile(secondId, 'second.md')
-
-  services.get('setKnowledgeScope')({ sessionId: 's2', kbIds: [notesId] })
-  const attachSecond = await tool('mount', { action: 'attach', kbs: 'Second' }, { ...ctx, sessionId: 's2' })
-  check('attach on a session that already has an @ pick → ok', attachSecond.ok === true, attachSecond)
-  eq('composer + chat both attached', attachSecond.attached, [
-    { id: notesId, name: 'Notes 2', source: 'composer' },
-    { id: secondId, name: 'Second', source: 'chat' },
-  ])
-  eq('getKnowledgeScope merges composer first, then chat', await scopeOf('s2'), [
-    { id: notesId, name: 'Notes 2' },
-    { id: secondId, name: 'Second' },
-  ])
-
-  // The host REPLACES the composer part at every run start — the chat mount
-  // must survive that.
-  services.get('setKnowledgeScope')({ sessionId: 's2', kbIds: [notesId] })
-  eq('an @-send does not drop the chat mount', await scopeOf('s2'), [
-    { id: notesId, name: 'Notes 2' },
-    { id: secondId, name: 'Second' },
-  ])
-
-  const detachSecond = await tool('mount', { action: 'detach', kbs: 'Second' }, { ...ctx, sessionId: 's2' })
-  eq('detaching the chat mount leaves the composer pick', await scopeOf('s2'), [{ id: notesId, name: 'Notes 2' }])
-  check('detach result keeps the composer entry', detachSecond.attached.length === 1, detachSecond)
-
-  const detachComposer = await tool('mount', { action: 'detach', kbs: 'Notes 2' }, { ...ctx, sessionId: 's2' })
-  check('detaching an @-mounted KB → ok but tells the model it is the user\'s @', detachComposer.ok === true, detachComposer)
-  check('…and names the composer source in the message', String(detachComposer.note ?? '').includes('@'), detachComposer)
-  eq('the @ pick stays attached', await scopeOf('s2'), [{ id: notesId, name: 'Notes 2' }])
-
-  services.get('clearKnowledgeScope')({ sessionId: 's2' })
-  eq('clearKnowledgeScope drops both parts', await scopeOf('s2'), [])
-  const afterClear = await retrieval('s2', { query: 'hello' })
-  check('cleared scope → ask fails closed again', afterClear.ok === false && String(afterClear.message).includes('未挂载'), afterClear)
-
-  // ── run end: the host clears the COMPOSER part only ─────────────────────
-  // The @ pick is per-send (the renderer re-sends its own list on the next
-  // message), while a chat mount has to outlive the run that created it — so
-  // agentIpc's run-end cleanup calls clearComposerScope, never
-  // clearKnowledgeScope. Getting this wrong un-mounts a KB one turn later.
-  check("service 'clearComposerScope' registered", typeof services.get('clearComposerScope') === 'function')
-  services.get('setKnowledgeScope')({ sessionId: 's2', kbIds: [notesId] })
-  await tool('mount', { action: 'attach', kbs: 'Second' }, { ...ctx, sessionId: 's2' })
-  services.get('clearComposerScope')({ sessionId: 's2' })
-  eq('run end drops the @ pick but keeps the chat mount', await scopeOf('s2'), [{ id: secondId, name: 'Second' }])
-  const afterRunEnd = await retrieval('s2', { query: 'hello' })
-  check('run end: the chat mount stays searchable (no 未挂载)', afterRunEnd.ok === false && !String(afterRunEnd.message).includes('未挂载'), afterRunEnd)
-  const keepAttached = await tool('mount', { action: 'list' }, { ...ctx, sessionId: 's2' })
-  eq('run end: mount list shows the chat source only', keepAttached.attached, [{ id: secondId, name: 'Second', source: 'chat' }])
-  services.get('clearComposerScope')({ sessionId: 's2' })
-  eq('a second run end is idempotent', await scopeOf('s2'), [{ id: secondId, name: 'Second' }])
-  services.get('clearComposerScope')({ sessionId: 'nope' })
-  check('clearComposerScope on an unknown session is a silent no-op', true)
-  // With nothing left in the chat part the entry is dropped entirely, so the
-  // Map cannot grow one dead entry per session forever.
-  services.get('setKnowledgeScope')({ sessionId: 's4', kbIds: [notesId] })
-  services.get('clearComposerScope')({ sessionId: 's4' })
-  eq('run end with no chat mount drops the entry', await scopeOf('s4'), [])
-
-  // ── stale ids: a deleted KB must disappear from prompt + jail ────────────
-  await tool('mount', { action: 'attach', kbs: 'Second' }, { ...ctx, sessionId: 's3' })
-  eq('s3 mounted Second', await scopeOf('s3'), [{ id: secondId, name: 'Second' }])
   const deleted = await tool('kb', { action: 'delete', kb: 'Second' }, ctx)
   check('delete → ok', deleted.ok === true && deleted.removed === true, deleted)
-  eq('a deleted KB is dropped from getKnowledgeScope', await scopeOf('s3'), [])
-  const stillMounted = await retrieval('s3', { query: 'hello' })
-  check('a deleted KB is pruned from the retrieval jail', stillMounted.ok === false && String(stillMounted.message).includes('未挂载'), stillMounted)
+  const deletedAsk = await retrieval('s1', { query: 'hello', kbIds: [secondId] })
+  check('a deleted KB is simply gone → KB_NOT_FOUND', deletedAsk.fatiaoCode === 'E_KB_NOT_FOUND', deletedAsk)
+  check('…naming what is still available', String(deletedAsk.message).includes('Notes 2'), deletedAsk.message)
   eq('deleted KB is gone from list', (await tool('kb', { action: 'list' }, ctx)).kbs.map((k) => k.name), ['Notes 2'])
   const deleteAgain = await tool('kb', { action: 'delete', kb: 'Second' }, ctx)
   check('deleting an unknown KB → failure', deleteAgain.ok === false)
 
-  const mountUnknownAction = await tool('mount', { action: 'nope' }, ctx)
-  check('mount unknown action → failure', mountUnknownAction.ok === false && String(mountUnknownAction.message).includes('attach'))
+  // A store with no knowledge base at all.
+  services.get('initStore')({ dataRoot: rootEmpty })
+  services.get('setDataRoot')({ root: rootEmpty })
+  const noneOmitted = await retrieval('s1', { query: 'hello' })
+  check('no knowledge base at all → KB_NOT_FOUND', noneOmitted.ok === false && noneOmitted.fatiaoCode === 'E_KB_NOT_FOUND', noneOmitted)
+  check('…with the plain "还没有任何知识库" wording', String(noneOmitted.message).includes('还没有任何知识库'), noneOmitted.message)
+  const noneGiven = await retrieval('s1', { query: 'hello', kbIds: ['anything'] })
+  check('no knowledge base at all + kbIds → the same failure', String(noneGiven.message).includes('还没有任何知识库'), noneGiven)
 
   dispose()
 } finally {
   mod.__setSidecarEnsureForTest(null)
   rmSync(root, { recursive: true, force: true })
+  rmSync(rootEmpty, { recursive: true, force: true })
 }
 
 console.log(failed === 0 ? `kbTools: all passed (${passed})` : `kbTools: ${failed} failed, ${passed} passed`)
