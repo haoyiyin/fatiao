@@ -142,9 +142,11 @@ function hexLum(hex) {
   assert(b.lines[0] === 'HelloWorld' && b.lines[1] === 'Second', `2h lines content`)
 }
 
-// ── 3. placeholder with no text but layout has text → appears ──
+// ── 3. placeholder with no text, layout placeholder has text → layout text is NOT slide content ──
 {
-  // slide has placeholder title with empty txBody, layout has title with text
+  // slide has placeholder title with empty txBody, layout has title with text.
+  // OOXML inherits placeholder FORMATTING, not text: layout placeholder literals are PowerPoint's
+  // editing prompts and must never become blocks (E5 fix; sections 18/19 cover the prompt shapes).
   const slidePlaceholderEmpty = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>
   <p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="5000000" cy="1000000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t></a:t></a:r></a:p></p:txBody></p:sp>
   </p:spTree></p:cSld></p:sld>`
@@ -153,7 +155,7 @@ function hexLum(hex) {
   const m = await parseDeck(p)
   assert(m !== null, '3a parses')
   const allText = m.slides[0].blocks.flatMap(b => b.lines).join(' ')
-  assert(allText.includes('LayoutTitleText'), `3b inherited text appears got ${JSON.stringify(allText)}`)
+  assert(!allText.includes('LayoutTitleText'), `3b layout placeholder text not inherited got ${JSON.stringify(allText)}`)
 }
 
 // ── 4. placeholder with no explicit box → geometry resolved (concrete percents) ──
@@ -436,7 +438,8 @@ function hexLum(hex) {
 {
   const phSp = (id, type, text) => `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${type}"/><p:cNvSpPr/><p:nvPr><p:ph type="${type}"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="1000000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>`
   const decoSp = `<p:sp><p:nvSpPr><p:cNvPr id="99" name="Brand"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="6000000"/><a:ext cx="6096000" cy="500000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="123456"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>LAYOUT_BRAND</a:t></a:r></a:p></p:txBody></p:sp>`
-  const layoutXml = `<?xml version="1.0"?><p:sldLayout xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree>${phSp(2, 'title', 'Click to edit layout title')}${phSp(3, 'body', 'Click to edit layout text styles')}${decoSp}</p:spTree></p:cSld></p:sldLayout>`
+  const foreignNsDecoSp = `<p:sp><p:nvSpPr><p:cNvPr id="98" name="NsDeco"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="500000"/></a:xfrm><x:ph xmlns:x="http://example.com/ext"/></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>NS_DECO_TEXT</a:t></a:r></a:p></p:txBody></p:sp>`
+  const layoutXml = `<?xml version="1.0"?><p:sldLayout xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree>${phSp(2, 'title', 'Click to edit layout title')}${phSp(3, 'body', 'Click to edit layout text styles')}${decoSp}${foreignNsDecoSp}</p:spTree></p:cSld></p:sldLayout>`
   const masterXml = `<?xml version="1.0"?><p:sldMaster xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree>${phSp(2, 'title', 'Click to edit Master title style')}${phSp(3, 'body', 'Click to edit Master text styles')}</p:spTree></p:cSld></p:sldMaster>`
   const slide = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="1000000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Real Slide Title</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`
   const p = await buildPptxAdvanced({ slides: [slide], layoutXml, masterXml })
@@ -446,6 +449,45 @@ function hexLum(hex) {
   assert(all.includes('Real Slide Title'), `18b real title kept got ${JSON.stringify(all)}`)
   assert(!all.includes('Click to edit'), `18c master/layout prompt text dropped got ${JSON.stringify(all)}`)
   assert(all.includes('LAYOUT_BRAND'), `18d non-placeholder layout shape still merged got ${JSON.stringify(all)}`)
+  assert(all.includes('NS_DECO_TEXT'), `18e foreign-namespace <x:ph/> descendant does not mark shape as placeholder got ${JSON.stringify(all)}`)
+  // alternate prefix bound to the presentationml namespace must still drop placeholder shapes (xmlns-resolved)
+  const altLayoutXml = `<?xml version="1.0"?><q:sldLayout xmlns:q="${P}"><q:cSld><q:spTree><q:sp><q:nvSpPr><q:cNvPr id="2" name="Title"/><q:cNvSpPr/><q:nvPr><q:ph type="title"/></q:nvPr></q:nvSpPr><q:spPr><a:xfrm xmlns:a="${A}"><a:off x="0" y="0"/><a:ext cx="6096000" cy="1000000"/></a:xfrm></q:spPr><q:txBody><q:bodyPr/><q:lstStyle/><q:p><q:r><q:t>ALT_PREFIX_PROMPT</q:t></q:r></q:p></q:txBody></q:sp></q:spTree></q:cSld></q:sldLayout>`
+  const pa = await buildPptxAdvanced({ slides: [slide], layoutXml: altLayoutXml, masterXml })
+  const ma = await parseDeck(pa)
+  assert(ma !== null && ma.slides.length === 1, '18f parses')
+  const allA = ma.slides[0].blocks.flatMap(b => b.lines).join(' | ')
+  assert(!allA.includes('ALT_PREFIX_PROMPT'), `18f alt-prefix layout placeholder dropped got ${JSON.stringify(allA)}`)
+}
+
+// ── 19. real-template placeholder prompts must not reach slide content (E5 round-2 review) ──
+// PowerPoint's default template carries the prompt literals in the LAYOUT placeholders (grep
+// '<a:t>Click to edit' hits default-template slideLayouts 1-6 / 8-11) and real decks type their
+// placeholders explicitly (subTitle always, body as type="body" idx="1"), so the layout
+// TEXT-INHERITANCE path leaked them. Live python-pptx repro of the two fixtures below used to return
+// ["PYPPTX REAL TITLE","Click to edit Master subtitle style"] and
+// ["CONTENT TITLE","Click to edit Master text styles","Second level",...]. ──
+{
+  const phSpTexts = (id, type, idx, texts) => `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${type}${idx}"/><p:cNvSpPr/><p:nvPr><p:ph type="${type}"${idx ? ` idx="${idx}"` : ''}/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="1000000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>${texts.map((t) => `<a:p><a:r><a:t>${t}</a:t></a:r></a:p>`).join('')}</p:txBody></p:sp>`
+  const phSpEmpty = (id, type, idx) => `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${type}${idx}"/><p:cNvSpPr/><p:nvPr><p:ph type="${type}"${idx ? ` idx="${idx}"` : ''}/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="1000000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p></p:txBody></p:sp>`
+  const masterXml = `<?xml version="1.0"?><p:sldMaster xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree>${phSpTexts(2, 'title', null, ['Click to edit Master title style'])}${phSpTexts(3, 'body', null, ['Click to edit Master text styles', 'Second level', 'Third level'])}</p:spTree></p:cSld></p:sldMaster>`
+  // case A: title slide — filled ctrTitle + empty explicit subTitle (real layout 0 shape)
+  const layout1 = `<?xml version="1.0"?><p:sldLayout xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree>${phSpTexts(2, 'ctrTitle', null, ['Click to edit Master title style'])}${phSpTexts(3, 'subTitle', 1, ['Click to edit Master subtitle style'])}</p:spTree></p:cSld></p:sldLayout>`
+  const titleSlide = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>${phSpTexts(2, 'ctrTitle', null, ['PYPPTX REAL TITLE'])}${phSpEmpty(3, 'subTitle', 1)}</p:spTree></p:cSld></p:sld>`
+  const p1 = await buildPptxAdvanced({ slides: [titleSlide], layoutXml: layout1, masterXml })
+  const m1 = await parseDeck(p1)
+  assert(m1 !== null && m1.slides.length === 1, '19a parses')
+  const all1 = m1.slides[0].blocks.flatMap(b => b.lines).join(' | ')
+  assert(all1.includes('PYPPTX REAL TITLE'), `19b real title kept got ${JSON.stringify(all1)}`)
+  assert(!all1.includes('Click to edit'), `19c layout subTitle prompt not inherited got ${JSON.stringify(all1)}`)
+  // case B: content slide — filled title + empty explicitly typed body placeholder (real layout 1 shape)
+  const layout2 = `<?xml version="1.0"?><p:sldLayout xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree>${phSpTexts(2, 'title', null, ['Click to edit Master title style'])}${phSpTexts(3, 'body', 1, ['Click to edit Master text styles', 'Second level', 'Third level', 'Fourth level', 'Fifth level'])}</p:spTree></p:cSld></p:sldLayout>`
+  const bodySlide = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>${phSpTexts(2, 'title', null, ['CONTENT TITLE'])}${phSpEmpty(3, 'body', 1)}</p:spTree></p:cSld></p:sld>`
+  const p2 = await buildPptxAdvanced({ slides: [bodySlide], layoutXml: layout2, masterXml })
+  const m2 = await parseDeck(p2)
+  assert(m2 !== null && m2.slides.length === 1, '19d parses')
+  const all2 = m2.slides[0].blocks.flatMap(b => b.lines).join(' | ')
+  assert(all2.includes('CONTENT TITLE'), `19e real title kept got ${JSON.stringify(all2)}`)
+  assert(!all2.includes('Second level') && !all2.includes('Click to edit'), `19f layout body prompt paras not inherited got ${JSON.stringify(all2)}`)
 }
 
 console.log('ALL PASS')

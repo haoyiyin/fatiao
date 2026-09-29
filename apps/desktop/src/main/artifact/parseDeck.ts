@@ -4,10 +4,10 @@ import { refForBytes } from './pptxMedia'
 // Upgrade when decks need connectors or OLE.
 import { pickFg, normalizeDeck, deckBlockLines } from './officeModel'
 import type { DeckBlock, DeckFill, DeckModel, DeckSlide } from './officeModel'
-import { buildClrMap, parseSlideSize, loadSlideDom, shapesOf, shapeBox, readShapeText, shapePlaceholderType, readShapeProps } from './deckXml'
+import { buildClrMap, parseSlideSize, loadSlideDom, shapesOf, shapeBox, readShapeText, readShapeProps } from './deckXml'
 import type { DeckCtx } from './deckXml'
 import { readGraphicFrames, flattenGroups } from './deckFrame'
-import { buildThemeColors, readLayoutText, resolvePlaceholderBox } from './deckInherit'
+import { buildThemeColors, resolvePlaceholderBox } from './deckInherit'
 import { decodeXmlCharRefs } from './xmlCharRefs'
 
 // ponytail: orchestrator caps — per-slide blocks and total slides. Truncation preserves head, drops tail.
@@ -420,12 +420,33 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
           let synth = 0
           // helper: master/layout shapes carrying p:ph are placeholders — PowerPoint never renders
           // their prompt text ("Click to edit Master title style") in the slideshow, so drop the whole shape.
+          // Only the OOXML placeholder edge p:nvPr > p:ph counts, resolved against xmlns bindings:
+          // a whole-subtree local-name scan also dropped deco shapes with a foreign <x:ph/> descendant (E5 review).
+          const P_NS = 'http://schemas.openxmlformats.org/presentationml/2006/main'
+          const nsOfPrefix = (el: Element, prefix: string): string | null => {
+            const attr = prefix ? `xmlns:${prefix}` : 'xmlns'
+            let cur: Element | null = el
+            while (cur) {
+              const v = cur.getAttribute(attr)
+              if (v != null) return v
+              cur = cur.parentElement
+            }
+            return null
+          }
           const hasPlaceholder = (root: Element): boolean => {
             const stack: Element[] = [root]
             while (stack.length) {
               const cur = stack.pop()!
-              if (localEl(cur) === 'ph') return true
-              for (const c of Array.from(cur.children)) stack.push(c as Element)
+              for (const c of Array.from(cur.children)) {
+                const el = c as Element
+                if (localEl(cur) === 'nvPr' && localEl(el) === 'ph') {
+                  const raw = ((el as unknown as { localName?: string }).localName ?? (el as unknown as { tagName?: string }).tagName ?? '') as string
+                  const colon = raw.indexOf(':')
+                  const ns = nsOfPrefix(el, colon < 0 ? '' : raw.slice(0, colon))
+                  if (ns == null || ns === P_NS) return true
+                }
+                stack.push(el)
+              }
             }
             return false
           }
@@ -625,28 +646,19 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
           try {
             let st: ReturnType<typeof readShapeText> | null = null
             try { st = readShapeText(sp as unknown as Element, ctxSlide) } catch { st = null }
-            let paras = st?.paras ?? []
-            let lines = st?.lines ?? []
-            let color = st?.color
-            let size = st?.size
+            const paras = st?.paras ?? []
+            const lines = st?.lines ?? []
+            const color = st?.color
+            const size = st?.size
 
-            // inherited text fallback
-            if (paras.length === 0) {
-              try {
-                const phType = shapePlaceholderType(sp as unknown as Element)
-                const inherited = readLayoutText(layoutXml ?? '', masterXml, phType)
-                if (inherited && inherited.paras.length > 0) {
-                  paras = inherited.paras
-                  lines = inherited.lines
-                  if (color == null) {
-                    for (const pa of paras) for (const ru of pa.runs) if (ru.color) { color = ru.color; break }
-                  }
-                  if (size == null) {
-                    for (const pa of paras) for (const ru of pa.runs) if (ru.size != null) { size = ru.size; break }
-                  }
-                }
-              } catch { /* ignore */ }
-            }
+            // ponytail: placeholder TEXT is never inherited from layout/master. OOXML inherits
+            // placeholder FORMATTING (colour/size/geometry), not text; every layout/master
+            // placeholder literal is PowerPoint's editing prompt ("Click to edit Master subtitle
+            // style", "Second level") and real default-template layouts carry them, so any path
+            // reading layout/master text leaked prompts into empty placeholders (E5 round-2 review).
+            // Layout/master still contribute non-placeholder shape text via the merge below and
+            // placeholder GEOMETRY via resolvePlaceholderBox. Upgrade if a deck spec emerges where
+            // layout placeholder text is rendered slide content.
             // shape visual props (fill/line/geom/rot) — always read even for text shapes
             let props: ReturnType<typeof readShapeProps> | null = null
             try { props = readShapeProps(sp as unknown as Element, ctxSlide) } catch { props = null }
