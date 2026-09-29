@@ -68,8 +68,8 @@ const TARGETS = [
   // 2026-09-30: the Cloudflare pair — a bundled plugin and its skill. itemId '0' means
   // "create a new item" for steamcmd; the real ids are written back here after the first
   // upload (and into resources/workshop/catalog.json).
-  { slug: 'cf-publish', itemId: '3810305810', fromRepo: true, title: 'Cloudflare Publish / Cloudflare 发布' },
-  { slug: 'cloudflare-deploy', itemId: '3810306333', kind: 'skill', fromRepo: true, title: 'Cloudflare Deploy / Cloudflare 部署' },
+  { slug: 'cf-publish', itemId: '3810305810', fromRepo: true, title: 'Cloudflare Publish / Cloudflare 发布', preview: 'apps/desktop/scripts/workshop-previews/cf-publish/preview.png' },
+  { slug: 'cloudflare-deploy', itemId: '3810306333', kind: 'skill', fromRepo: true, title: 'Cloudflare Deploy / Cloudflare 部署', preview: 'apps/desktop/scripts/workshop-previews/cloudflare-deploy/preview.png' },
   // Language packs are pure data shipped from resources/plugins/locale-*; their
   // hostLocales.json changed with the run-permission keys (2026-09-28).
   { slug: 'locale-ar', itemId: '3796972427', fromRepo: true },
