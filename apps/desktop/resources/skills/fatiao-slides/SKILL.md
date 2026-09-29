@@ -44,7 +44,7 @@ design system: **do not use it here** — it exists for the design system, not f
 
 | The user wants | You do |
 |---|---|
-| Slides / 演示 / PPT | **Three cover previews first, then the pick** (§Style discovery) → outline as `page → family` (§Composition) → `assemble_deck.py` → replace copy page by page → `artifact.import { path }` |
+| Slides / 演示 / PPT | **Three cover previews first, then the pick** (§Style discovery) → outline as `page → family` (§Composition) → `deck.py scaffold` → replace copy page by page → `deck.py check` → **§Delivery gate** (`review render` → per-page `record` → `review finalize`) → `artifact.import { path }` |
 | "A .pptx file" | Same HTML, then tell them: **导出 → PDF first, PPTX second** — do **not** write `.pptx` |
 | To read an existing `.pptx` | `deck.py` scripts: `pptx_read.py slides.pptx --outline` (`--notes`, `--images DIR`) |
 | That existing `.pptx` edited in place | `pptx_edit.py` (same launcher) |
@@ -67,7 +67,7 @@ Always three, always different:
 | **bold** | a theme with its own display face — doc'd in the tool as “overrides `--font-display`” |
 | **wildcard** | a second display-face theme, or a look you compose yourself from `references/graphics.md` + the tokens |
 
-**Do not pick the three themes yourself and do not hardcode theme names.** 24 of the 39 themes carry a
+**Do not pick the three themes yourself and do not hardcode theme names.** 25 of the 39 themes carry a
 display face, the slots rotate per project + audience, and repeating last session's trio is exactly what
 makes the choice feel like a fixed menu. Three is the default; if the user asks for more options, run the
 command again (or `--theme <one they named> --layout cover-split --out cover-N.html`) and offer that many.
@@ -101,7 +101,8 @@ internal use"). If a preview needs chrome, use real slides chrome: slides title,
 number. Read the rendered text before importing and fix anything internal.
 
 If the user named a theme, honour it as one slot and build the other two around it (still one command per
-slot: `--theme <theirs> --layout cover-split --out cover-1.html`, then `--style-slots preview/` for the rest). If
+slot: `deck.py scaffold --theme <theirs> --layout cover-split --out cover-1.html`, then
+`deck.py slots --out preview/` for the other options). If
 they say "you pick", skip the previews and use the audience line in the theme map.
 
 ## Composition — decide this before writing a single slide
@@ -148,7 +149,7 @@ The `assemble_deck.py` starter already follows all six; build your slides the sa
    previews, exports, scratch files — all belong in your session cwd; import them by their path relative to it.
    That inlines `assets/base.css` + the theme + `assets/fonts.css` and already uses `data-page` and an inlined `<script>` runtime. It ships **five pages in five different families** (`cover-split`, `hero-number`, `asym-2-1`, `steps-vertical`, `cta-closing`) — replace the copy, keep the families (see §Composition). Layout ideas: copy inner markup from `templates/single-page/<slug>.html` — the 20 are the 16 family pages plus `chart-bars`, `chart-trend`, `matrix-2x2`, `stack-layers` (see `references/layouts.md`).
 5. **Tokens, not raw hex** for colours: `var(--bg)`, `var(--text-1)`, `var(--accent)`, `var(--grad)`, `var(--surface)`. Themes only override `:root`. See H4 in `references/constraints.md`.
-6. **Images:** draft `<img src="assets/shot.png">`, then `deck.py inline slides.html` (4 MB / 24 MB; `deck.py check` fails if you forget). Never `read` the file after inlining.
+6. **Images:** draft `<img src="assets/shot.png" alt="…">`, then `deck.py inline slides.html` (≤4 MB each, ≤24 MB total; `deck.py check` fails on an un-inlined or alt-less `<img>`). Never `read` the file after inlining.
 7. **Motion: none.** Animations are not shipped — they cannot be exported (the PDF is one screenshot per page, the PPTX is a static picture per figure), so do not author `data-anim`, `anim-*` classes, animation CSS or canvas FX. The resting frame must already be the finished design.
 
 ## Tool-call discipline (the target machine is not Linux)
@@ -163,9 +164,11 @@ gives up on the scripts — architecture, not model behaviour:
 2. **`auto-approval denied: auto-approval timed out` is not a permission problem.** Do not retry,
    rephrase or work around it — merge the calls into a single command, or tell the user what is
    blocked. Two denials in a row: write the state to disk (the deck, `--json` output) and report.
-3. **Whole flow in ≤5 calls:** `scaffold` → author pages with the file tools (`write`/`edit`) →
-   `check` → `inline` (only when local images are referenced) → `artifact.import`. `check` already
-   runs the lint, so do not call `lint` separately afterwards.
+3. **Whole authoring flow in ≤5 calls:** `scaffold` → author pages with the file tools
+   (`write`/`edit`) → `check` → `inline` (only when local images are referenced). `check` already
+   runs the lint, so do not call `lint` separately afterwards. The §Delivery gate adds one
+   `review render` (all pages), one `review record` per page verdict, and one `review finalize` —
+   still one call per step, never a burst.
 4. **Every subcommand writes before it prints** (`wrote <path> (<bytes>)`): the disk is always the
    recovery point.
 
@@ -212,9 +215,9 @@ scripts accept (these are the only seven valid names).
 `glassmorphism`, `rainbow-gradient`, `soft-pastel`, `solarized-light`, `sunset-warm`. Three quiet themes
 differ in palette, not in type — which is exactly what makes slides feel identical.
 
-### The 16 families
+### The 20 families
 
-**HARD rules are H1–H5** (`references/constraints.md`); H5 (a `.deck` canvas must exist) is enforced with the same fail-closed severity as the other hard rules. Everything else below is guidance — taste, not a lint failure. See `references/constraints.md` for the WHY behind each hard rule.
+**HARD rules are H1–H7** (`references/constraints.md`); H5 (a `.deck` canvas must exist), H6 (font whitelist) and H7 (charts are native inline SVG) are enforced with the same fail-closed severity as the other hard rules. Everything else below is guidance — taste, not a lint failure. See `references/constraints.md` for the WHY behind each hard rule.
 
 | # | slug | family | when to use | anti-example |
 |---|---|---|---|---|
@@ -241,30 +244,69 @@ differ in palette, not in type — which is exactly what makes slides feel ident
 
 Full table with anti-examples: `references/layouts.md`.
 
-**Run this before `artifact.import` — it is the only gate, and it is cheap:**
+**Run the static gate first — it is cheap, and it runs before the render gate:**
 
 ```bash
-bash "$SKILL/deck.sh" check deck.html          # lint + "every local image is inlined" (the delivery gate)
-bash "$SKILL/deck.sh" lint deck.html           # lint alone (H1-H5, fail-closed)
+bash "$SKILL/deck.sh" check deck.html          # lint + "every local image is inlined" (static gate)
+bash "$SKILL/deck.sh" lint deck.html           # lint alone (H1-H7, fail-closed)
 bash "$SKILL/deck.sh" lint deck.html --json    # {rule,severity,slide,anchor,description,suggested_fix,fix_class}
 bash "$SKILL/deck.sh" lint deck.html --fix-plan  # compact non-minor issue list for the next repair round
 ```
 
-Fix every `[H1]`–`[H5]` hit and re-run until it prints `PASS`. `[note]` lines are the §Composition
+Fix every `[H1]`–`[H7]` hit and re-run until it prints `PASS`. `[note]` lines are the §Composition
 rules talking back — they do not fail the lint, but they are usually right, and slides that keep their
 `[note]` are the ones the user calls monotonous.
 
 Lint fails on nothing else — emoji, kicker counts and rotation are FREE there. FREE means *the lint won't fail you*, not *no opinion*: §Composition above is the design contract, and the `[note]` lines lint prints come from it. `references/constraints.md` under *FREE* has the reasons behind each one.
 
-### Block model (optional alternate output)
+## Delivery — lint, then render/record/finalize
 
-The slides can also be emitted as block JSON instead of HTML. See `references/blocks.md`:
+```
+scaffold -> author pages -> deck.py lint -> deck.py review render -> per-page record
+         -> deck.py review finalize -> artifact.import
+```
+
+**`artifact.import` does not happen until `finalize` exits 0.** Static lint cannot see a clipped box,
+a block sitting on top of its neighbour or a page that is half empty — those are measured from a real
+render:
+
+```bash
+bash "$SKILL/deck.sh" review render deck.html --out .review/   # one PNG + DOM measurements per page
+bash "$SKILL/deck.sh" review record --slide 3 --verdict pass --summary "hero number fits, no clipping"
+bash "$SKILL/deck.sh" review record --slide 4 --verdict fail --summary "title runs under the card" \
+    --issues issues.json
+bash "$SKILL/deck.sh" review finalize                          # exit 0 = safe to import
+```
+
+Look at `pages/page-N.png` before you record the verdict (that is what `record` is for);
+`finalize` stays blocked while any page has no fresh pass, or the render measurements carry a
+blocker/major finding. Editing the shared CSS voids every page review by design.
+
+**This self-check needs NO 600MB install.** The renderer is the Chromium the app already ships
+(the system Chrome/Edge on a dev machine); `review render` exits 2 with the full search report when
+it cannot find one, and never downloads anything. Fonts are forced offline, so an unreachable CDN
+cannot hang the render (the static side prints a `[note]` about export font fallback).
+
+- family capacity, `validate()` / `fill()` and the slot contracts: `references/slots.md`;
+- review contract, invalidation rules (`shared_hash` / page PNG hashes) and findings:
+  `references/review.md`.
+
+### Block model — JSON is a first-class output
+
+The same slides can be read and written as block JSON (shape in `references/blocks.md`):
+
+```bash
+bash "$SKILL/deck.sh" emit json deck.html --out deck.json                          # HTML -> JSON
+bash "$SKILL/deck.sh" emit json deck.html --measured .review/render.json --out deck.json  # + measured geometry
+bash "$SKILL/deck.sh" render --from-json deck.json --out deck.html                 # JSON -> HTML
+```
 
 - each slide is `{ id, family, blocks: [{ id, kind, x,y,w,h (percent of 1920×1080), lines, paras[], fill, line, geom }] }`, one `family` per slide;
 - the same JSON maps 1:1 onto the engine's `DeckBlock`/`DeckModel` (`packages/shared/src/office/model.ts` + `apps/desktop/src/main/artifact/*`);
-- accepted outputs are **either** block JSON (rendered by the engine) **or** HTML that passes `lint-deck.py` — both are reviewable.
+- an untouched round trip is byte-identical, and editing one slide leaves every other slide's HTML unchanged;
+- accepted outputs are **either** block JSON (rendered by `deck.py render`) **or** HTML that passes `deck.py lint` — both are reviewable.
 
-Catalogs (read when needed): `references/graphics.md` (inline SVG figures — the export contract and the patterns), `references/themes.md`, `references/layouts.md`, `references/blocks.md`, `references/constraints.md`, `references/full-decks.md`, `references/authoring-guide.md`.
+Catalogs (read when needed): `references/graphics.md` (inline SVG figures — the export contract and the patterns), `references/slots.md`, `references/review.md`, `references/themes.md`, `references/layouts.md`, `references/blocks.md`, `references/constraints.md`, `references/full-decks.md`, `references/authoring-guide.md`.
 
 ## Existing .pptx (kept)
 

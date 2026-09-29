@@ -68,36 +68,232 @@ def check_script_refs(problems: list[str]) -> int:
     return len(refs)
 
 
+# A bare interpreter invocation: `python "C:\...\python.exe"` (quoted), the older
+# `python scripts/review.py` shape (unquoted - how the docs actually drifted) and
+# `python -m …`. Prose mentions (`has no `python` on PATH`, `python-pptx`) do not match.
+BARE_PYTHON_RE = re.compile(r"""\bpython3?\s+(?:["']|-m\b|(?:-\S+\s+)*\S*\.py\b)""")
+
+def find_bare_python(text: str) -> list[tuple[int, str]]:
+    """(line number, stripped line) for every bare interpreter invocation in `text`."""
+    hits: list[tuple[int, str]] = []
+    for number, line in enumerate(text.split("\n"), 1):
+        if BARE_PYTHON_RE.search(line):
+            hits.append((number, line.strip()))
+    return hits
+
 def check_no_bare_python(problems: list[str]) -> int:
-    """`python "..."` in the docs is the exact shape that failed on the target machine."""
+    """Docs must not call a bare interpreter: the target machine's PATH has none.
+
+    Both shapes count: `python "…python.exe"` (the quoted form the old check saw)
+    and `python scripts/review.py` (the unquoted form that was left in blocks.md /
+    review.md while the gate stayed green).
+    """
     offenders: list[str] = []
     for doc in doc_files():
-        for i, line in enumerate(doc.read_text(encoding="utf-8").split("\n"), 1):
-            if re.search(r'\bpython3?\s+"', line):
-                offenders.append(f"{doc.relative_to(ROOT)}:{i}: {line.strip()[:90]}")
+        rel = doc.relative_to(ROOT) if doc.is_relative_to(ROOT) else doc
+        for number, line in find_bare_python(doc.read_text(encoding="utf-8")):
+            offenders.append(f"{rel}:{number}: {line[:90]}")
     if offenders:
         problems.append("docs still call a bare python interpreter:\n    " + "\n    ".join(offenders))
     return len(offenders)
 
 
-def check_hard_rules_wording(problems: list[str], skill_text: str) -> bool:
-    if re.search(r"H1\s*[–-]\s*H4\b", skill_text):
-        problems.append("SKILL.md still says H1-H4; the hard rules are H1-H5")
-        return False
-    if "H1" not in skill_text or "H5" not in skill_text:
-        problems.append("SKILL.md no longer names H1/H5")
-        return False
-    return True
+def lint_range_problems(text: str, top: int, rel: str, required: bool = False) -> list[str]:
+    """`H1-Hn` claims in `text` must all name the range lint-deck.py enforces.
 
+    With `required=True` (SKILL.md) the range must also be present, not just correct.
+    """
+    ranges = {m.group(1) for m in re.finditer(r"H1\s*[–—-]\s*H(\d+)", text)}
+    if not ranges:
+        return [f"{rel} does not state the hard-rule range (H1-H{top})"] if required else []
+    if ranges != {str(top)}:
+        shown = sorted(f"H1-H{r}" for r in ranges)
+        return [f"{rel} states hard-rule range {shown} but lint-deck.py enforces H1-H{top}"]
+    return []
+
+def check_lint_rules(problems: list[str]) -> int:
+    """The rule ids the code enforces are the rule ids the docs list (issue #7 R10).
+
+    `lint-deck.py` is the single source of truth (`RULE_ORDER`); `constraints.md` must
+    document every entry, and *every* doc (not just SKILL.md) must state the matching
+    `H1-Hn` range - three different rule/theme totals were once in circulation, and a
+    model reads the wrong range as permission.
+    """
+    lint = _module("fatiao_lint_consistency", "lint-deck.py")
+    rules = list(getattr(lint, "RULE_ORDER", []))
+    if not rules:
+        problems.append("lint-deck.py no longer exposes RULE_ORDER")
+        return 0
+    # H3a-d are documented as (a)-(d) bullets inside the H3 section, so compare per base rule.
+    base = sorted({re.match(r"H\d+", r).group(0) for r in rules})
+    top = max(int(r[1:]) for r in base)
+    constraints = (ROOT / "references" / "constraints.md").read_text(encoding="utf-8")
+    undocumented = [r for r in base if not re.search(rf"^#+\s*{r}\b", constraints, re.M)]
+    if undocumented:
+        problems.append("references/constraints.md does not document rule(s): " + ", ".join(undocumented))
+    for doc in doc_files():
+        rel = doc.relative_to(ROOT) if doc.is_relative_to(ROOT) else doc
+        problems.extend(
+            lint_range_problems(
+                doc.read_text(encoding="utf-8"), top, str(rel),
+                required=doc.name == "SKILL.md",
+            )
+        )
+    return len(rules)
+
+
+def check_slot_contracts(problems: list[str]) -> int:
+    """Every `templates/slots/*.json` contract names a real template that carries its slots."""
+    slots_dir = ROOT / "templates" / "slots"
+    contracts = sorted(slots_dir.glob("*.json"))
+    if not contracts:
+        problems.append("templates/slots/ has no contracts")
+        return 0
+    for contract in contracts:
+        rel = contract.relative_to(ROOT)
+        try:
+            spec = json.loads(contract.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"{rel}: invalid JSON ({exc})")
+            continue
+        family = spec.get("family")
+        if family != contract.stem:
+            problems.append(f"{rel}: family {family!r} != file stem {contract.stem!r}")
+        template = ROOT / str(spec.get("template") or "")
+        if not template.is_file():
+            problems.append(f"{rel}: template {spec.get('template')!r} does not exist")
+            continue
+        text = template.read_text(encoding="utf-8")
+        if not re.search(r'data-family\s*=\s*["\']%s["\']' % re.escape(str(family)), text):
+            problems.append(f"{template.relative_to(ROOT)}: missing data-family=\"{family}\"")
+        ids = [s.get("id") for s in spec.get("slots", []) if isinstance(s, dict) and s.get("id")]
+        if not ids:
+            problems.append(f"{rel}: no slots")
+        for slot_id in ids:
+            if not re.search(r'data-slot\s*=\s*["\']%s["\']' % re.escape(str(slot_id)), text):
+                problems.append(f"{template.relative_to(ROOT)}: slot {slot_id!r} has no data-slot element")
+    return len(contracts)
+
+
+def check_reference_docs(problems: list[str], skill_text: str) -> int:
+    """The P1 references exist and SKILL.md points at them; no doc cites a missing file."""
+    for rel in ("references/slots.md", "references/review.md"):
+        if not (ROOT / rel).is_file():
+            problems.append(f"missing {rel}")
+        elif rel not in skill_text:
+            problems.append(f"SKILL.md does not point at {rel}")
+    refs: set[str] = set()
+    for doc in doc_files():
+        for m in re.finditer(r"\breferences/[\w.-]+\.md\b", doc.read_text(encoding="utf-8")):
+            refs.add(m.group(0))
+    missing = sorted(r for r in refs if not (ROOT / r).is_file())
+    if missing:
+        problems.append("docs reference missing files: " + ", ".join(missing))
+    return len(refs)
+
+
+# Every wording the docs use to quote a measured catalog count. Anything else that
+# merely puts a number next to a catalog noun (a corpus multiplication like
+# `5 themes x 5 starter pages`, a composition budget like `needs ≥4 families`) is not
+# a stats claim and is deliberately not matched. `**39** ids` and the
+# `the 20 are the 16 family pages` decomposition are matched because both are live
+# in SKILL.md and drifted green under the earlier shapes (issue #7 R03 acceptance).
+_STAT_KEYS_EQ_RE = re.compile(r"\b(themes|display_face|families|single_page|full_decks)\s*=\s*(\d+)\b")
+_BOLD_CLAIM_RE = re.compile(r"\*\*\s*(\d+)\s+(themes?|families|single[- ]pages?|full[ -]decks?)\b", re.I)
+_BOLD_ID_CLAIM_RE = re.compile(r"\*\*\s*(\d+)\s*\*\*\s+ids?\b", re.I)  # `lists all **39** ids`
+# `the 20 are the 16 family pages plus a, b` (the FAMILIES decomposition). The
+# optional `family pages` tail also catches the number-only mutation the r2 verifier
+# used (`21 are the 17`) - the full phrase was the only shape the gate knew before.
+_FAMILY_PAGES_RE = re.compile(
+    r"\b(?:the\s+)?(\d+)\s+are\s+the\s+(\d+)(?:\s+family\s+pages)?\b"
+    r"(?P<plus>\s+plus\s+(?P<slugs>(?:`[a-z0-9-]+`[\s,]*)+))?",
+    re.I,
+)
+_THE_CLAIM_RE = re.compile(r"\bThe\s+(\d+)\s+(families|themes?)\b")
+_OF_THEMES_RE = re.compile(r"\b(\d+)\s+of\s+the\s+(\d+)\s+themes\b")
+_OF_THEM_RE = re.compile(r"\b(\d+)\s+of\s+them\s+carry\s+their\s+own\s+display\s+face\b")
+_CARRY_DISPLAY_RE = re.compile(r"\b(\d+)\s+carry\s+their\s+own\s+display\s+face\b")
+_PLAIN_CLAIM_RE = re.compile(
+    r"(?<![<>=≥≤~])\b(\d+)\s+(themes?|families|single[- ]pages?|full[ -]decks?)\b(?!\s*[x×]\s*\d)",
+    re.I,
+)
+_STAT_WORD = {
+    "themes": "themes", "theme": "themes",
+    "families": "families",
+    "single-page": "single_page", "single-pages": "single_page",
+    "single page": "single_page", "single pages": "single_page",
+    "full-deck": "full_decks", "full-decks": "full_decks",
+    "full deck": "full_decks", "full decks": "full_decks",
+}
+
+def find_stat_claims(text: str) -> list[tuple[str, int, str]]:
+    """(stat key, quoted number, snippet) for every measured-count claim in `text`."""
+    claims: list[tuple[str, int, str]] = []
+
+    def add(key: str, value: str, snippet: str) -> None:
+        claims.append((key, int(value), " ".join(snippet.split())))
+
+    for m in _STAT_KEYS_EQ_RE.finditer(text):          # `themes=39 display_face=25 …`
+        add(m.group(1), m.group(2), m.group(0))
+    for m in _BOLD_CLAIM_RE.finditer(text):            # `**39 themes**`
+        add(_STAT_WORD[m.group(2).lower()], m.group(1), m.group(0))
+    for m in _BOLD_ID_CLAIM_RE.finditer(text):         # `deck.py themes … all **39** ids`
+        add("themes", m.group(1), m.group(0))
+    for m in _FAMILY_PAGES_RE.finditer(text):          # `the 20 are the 16 family pages plus a, b`
+        add("families", m.group(1), m.group(0))
+    for m in _THE_CLAIM_RE.finditer(text):             # `### The 20 families`
+        add(_STAT_WORD[m.group(2).lower()], m.group(1), m.group(0))
+    for m in _OF_THEMES_RE.finditer(text):             # `25 of the 39 themes`
+        add("display_face", m.group(1), m.group(0))
+        add("themes", m.group(2), m.group(0))
+    for m in _OF_THEM_RE.finditer(text):               # `25 of them carry their own display face`
+        add("display_face", m.group(1), m.group(0))
+    for m in _CARRY_DISPLAY_RE.finditer(text):         # `25 carry their own display face`
+        add("display_face", m.group(1), m.group(0))
+    for m in _PLAIN_CLAIM_RE.finditer(text):           # `39 themes`, `16 families`, …
+        add(_STAT_WORD[m.group(2).lower()], m.group(1), m.group(0))
+    return list(dict.fromkeys(claims))
+
+def stat_claim_problems(text: str, stats: dict[str, int], rel: str) -> list[str]:
+    """One problem per claim in `text` whose number differs from the measured stat."""
+    problems: list[str] = []
+    for key, claimed, snippet in find_stat_claims(text):
+        if claimed != stats[key]:
+            problems.append(f"{rel}: quotes {snippet!r} but `deck.py stats` says {key}={stats[key]}")
+    # `the 20 are the 16 family pages plus <k named slugs>`: the total must equal the
+    # measured family count (checked above) and the pair must decompose - 16 + 4 = 20.
+    # Without this the second number drifted green (16 -> 17 kept the gate quiet).
+    for m in _FAMILY_PAGES_RE.finditer(text):
+        named = len(re.findall(r"`[a-z0-9-]+`", m.group("slugs") or ""))
+        total, pages = int(m.group(1)), int(m.group(2))
+        if named and pages + named != total:
+            problems.append(
+                f"{rel}: says {pages} family pages + {named} named layouts, but the total is {total}"
+            )
+    return problems
 
 def check_stats_numbers(assemble, problems: list[str], skill_text: str) -> int:
+    """Every catalog count the docs quote must equal what `deck.py stats` measures.
+
+    The old check only looked for the digits *somewhere* in the file, so replacing one
+    of several occurrences of `20` (the bold `**20 families**`, the `### The 20
+    families` heading, the stats line's `families=20`) went unnoticed while another
+    `20` kept the substring test green. Here every claim shape is read and compared.
+    """
     stats = assemble.stats()
-    missing = [f"{k}={v}" for k, v in stats.items() if str(v) not in skill_text]
+    missing = [k for k in stats if f"{k}=" not in skill_text]
     if missing:
         problems.append(
-            "SKILL.md does not quote the measured catalog numbers: " + ", ".join(missing)
+            "SKILL.md does not quote the measured catalog numbers (`deck.py stats`): "
+            + ", ".join(missing)
         )
-    return len(stats)
+    total = 0
+    for doc in doc_files():
+        text = doc.read_text(encoding="utf-8")
+        rel = doc.relative_to(ROOT) if doc.is_relative_to(ROOT) else doc
+        total += len(find_stat_claims(text))
+        problems.extend(stat_claim_problems(text, stats, str(rel)))
+    return total
 
 
 def check_templates_lint(problems: list[str]) -> tuple[int, int]:
@@ -178,8 +374,10 @@ def main() -> int:
     details = {
         "audience_names": check_audiences(assemble, problems),
         "script_refs": check_script_refs(problems),
+        "reference_docs": check_reference_docs(problems, skill_text),
         "bare_python": check_no_bare_python(problems),
-        "hard_rules_wording": check_hard_rules_wording(problems, skill_text),
+        "lint_rules": check_lint_rules(problems),
+        "slot_contracts": check_slot_contracts(problems),
         "stats_numbers": check_stats_numbers(assemble, problems, skill_text),
         "wrappers": check_wrappers(problems),
     }

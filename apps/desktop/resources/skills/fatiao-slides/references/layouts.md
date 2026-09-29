@@ -59,6 +59,16 @@ Demo copy is intentionally generic — no fake-precise numbers claimed as facts.
 - **Chapter break** → `section-break`
 - **Closer** → `cta-closing`
 
+## Slot contracts (constrained copy)
+
+`hero-number` and `asym-2-1` ship a **slot contract** under
+`templates/slots/<family>.json`: the text elements carry `data-slot` ids, each has a
+copy ceiling, and `scripts/slotfit.py` (through `deck.py fit list|report|validate`)
+answers whether the copy still fits the box it is typed into. Prefer that path for those
+two families — it is the only one that can prove the page still fits before a render.
+Contract shape, engine semantics and the fix order: `references/slots.md`.
+`deck.py fit list` prints the families that have a contract today; more will follow.
+
 ## Working with images
 
 The `image-*` heritage layouts in this folder use `.img-frame` from `assets/base.css`:
@@ -87,9 +97,9 @@ not be used as the first page or as a repeating pattern:
 | `kpi-grid.html` | Four equal KPI cards — replaced by the **1 hero + 3 small** pattern; now asymmetric |
 | `three-column.html` | Equal `g3` pillars with icons — replaced by the **1.6 : 1** asymmetric split |
 | `bullets.html` | Generic card-wrapped list — prefer a purpose-shaped layout (`asym-2-1`, `steps-vertical`) |
-| `stat-highlight.html` | Uses `.gradient-text` — violates H1. Use `hero-number` instead |
+| `stat-highlight.html` | Single stat pasted over a gradient panel — prefer `hero-number` (the family with a slot contract and the measured type scale) |
 | `image-grid.html` | Uniform bento — prefer `mosaic` (asymmetric) or `bleed-image` |
-| `chart-bar.html` / `chart-line.html` / `chart-pie.html` / `chart-radar.html` | Chart.js dependencies; raster PDF captures them but PPTX does not carry the canvas — okay for print-heavy slides, not as a default |
+| `chart-bar.html` / `chart-line.html` / `chart-pie.html` / `chart-radar.html` | Hand-drawn `div` bars/lines — PPTX cannot carry values from them. Prefer the inline SVG charts (`chart-bars`, `chart-trend`) from `references/graphics.md` |
 | `code.html` | Generic `pre` — prefer `terminal` for demo copy |
 | `thanks.html` / `cta.html` | Gradient headline — prefer the editorial `cta-closing` / `section-break` closers |
 

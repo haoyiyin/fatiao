@@ -1,0 +1,1099 @@
+#!/usr/bin/env python3
+"""Render -> record -> finalize delivery gate for the fatiao-slides skill (issue #7 R07).
+
+Why this exists (F03/F04/F05): the old flow "self-checked" by screenshotting pages
+through a URL parameter the screenshot API ignored, so eight different pages produced
+eight byte-identical PNGs, and the only real gate before `artifact.import` was a pure
+text lint. This module turns delivery into a state machine with evidence on disk:
+
+    review.py render  deck.html --out .review/    # real Chromium, one PNG + DOM measurements per page
+    review.py record  --slide 2 --verdict pass|fail|unjudgeable --summary "..." [--issues issues.json]
+    review.py finalize [--after-export]           # fail-closed: exit 0 only when every page is fresh-pass
+
+State lives in the SESSION cwd (`.review/`), never in the skill folder: the skill
+directory is not writable at delivery time and per-session evidence must not leak
+between decks.
+
+Renderer: a real Chromium found on this machine (env `FATIAO_SLIDES_CHROME`, then the
+standard app paths, then PATH). No CDP client, no npm install, no 600MB python runtime:
+headless `--screenshot` + `--dump-dom` + `--virtual-time-budget`, with a probe <script>
+injected into a TEMP copy of the deck that
+
+  a) forces the requested page visible with `!important` CSS, so the page is selected by
+     the copy on disk and not by a URL parameter / hash the renderer may ignore (F03),
+  b) awaits `document.fonts.ready` with a bounded timeout (a CDN that never answers must
+     not hang the render - F06),
+  c) writes per-page DOM measurements (getBoundingClientRect + scrollWidth/Height for
+     every element) as base64 JSON into a marker element read back from `--dump-dom`.
+
+Invalidation rules (`shared_hash` = sha1 of the shared CSS + stylesheet links + the
+hashes of every inline data: image):
+  * the deck file changes after a render  -> the render is stale, re-render;
+  * the shared CSS/fonts/images change    -> every page review is void (`finalize` lists them);
+  * a page's rendered PNG changes         -> that page's review is void.
+
+Fail-closed at both ends: every live `section.slide` must be addressable by its own
+unique numeric `data-page` (otherwise it would never be rendered/measured/reviewed, so
+`render` and `finalize` both refuse the deck), and a stalled headless launch is retried
+once before the render gives up. Findings are measured geometry only: clipping, a box or
+its content past the canvas edge, text-on-text overlap.
+
+The review contract is PPTAgent's `validate_review()`: verdict in {pass, fail,
+unjudgeable}; each issue needs a positive slide + description + suggested_fix; and
+`verdict=pass` must not coexist with a blocker/major issue.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(HERE))
+
+try:
+    from runner import reconfigure_stdio
+except ImportError:  # pragma: no cover - defensive only
+    def reconfigure_stdio() -> None:  # type: ignore[misc]
+        pass
+
+DEFAULT_OUT = Path(".review")
+DEFAULT_CANVAS = (1920, 1080)
+MAX_BLOCKS = 600
+TEXT_LEN = 60              # probe text snippet (`text.slice(0, TEXT_LEN)`); a snippet of
+                           # this length may be cut, so text containment cannot be trusted
+FINDING_TOL = 2.0          # px of slack before "outside the canvas" counts
+OVERLAP_MIN_PX2 = 400.0    # ignore hairline touches between two text blocks
+OVERLAP_RATIO = 0.15       # ...and require 15% of the smaller block to be covered
+SEVERITIES = ("blocker", "major", "minor")
+VERDICTS = ("pass", "fail", "unjudgeable")
+
+CHROME_ENV = "FATIAO_SLIDES_CHROME"
+CHROME_TIMEOUT = 60        # seconds per headless launch; a loaded machine can stall one
+CHROME_ATTEMPTS = 2        # intermittent stalls are retried once (verifier finding, issue #7)
+CHROME_RETRY_PAUSE = 1.0   # seconds between attempts
+
+# ── markup helpers ───────────────────────────────────────────────────────
+
+SECTION_RE = re.compile(r'<section\b[^>]*\bclass="[^"]*\bslide\b[^"]*"[^>]*>.*?</section>', re.S | re.I)
+SECTION_OPEN_RE = re.compile(r"<section\b[^>]*>", re.I)
+CLASS_SLIDE_RE = re.compile(r"""\bclass\s*=\s*(?:"[^"]*\bslide\b[^"]*"|'[^']*\bslide\b[^']*')""", re.I)
+COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+SCRIPT_STYLE_RE = re.compile(r"<(script|style)\b[^>]*>.*?</\1\s*>", re.S | re.I)
+STYLE_RE = re.compile(r"<style\b[^>]*>.*?</style>", re.S | re.I)
+LINK_RE = re.compile(r'<link\b[^>]*\brel\s*=\s*["\']?stylesheet["\']?[^>]*\bhref\s*=\s*["\']([^"\']+)["\']', re.I)
+DATA_URL_RE = re.compile(r"data:[^\"'\s)]+")
+PAGE_ATTR_RE = re.compile(r'\bdata-page\s*=\s*["\']([^"\']+)["\']', re.I)
+DECK_TAG_RE = re.compile(r'<div\b[^>]*\bclass="[^"]*\bdeck\b[^"]*"[^>]*>', re.I)
+ATTR_RE = re.compile(r'\b(data-w|data-h)\s*=\s*["\']([0-9]+(?:\.[0-9]+)?)["\']', re.I)
+MARKER_RE = re.compile(r'id="fatiao-review-data"[^>]*>(.*?)</script>', re.S)
+
+
+def sha1(text: str) -> str:
+    return hashlib.sha1(text.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def sha1_file(path: Path) -> str:
+    h = hashlib.sha1()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def deck_pages(html: str) -> list[int]:
+    """1-based page numbers from `data-page`, in document order, de-duplicated."""
+    seen: list[int] = []
+    for m in PAGE_ATTR_RE.finditer(html):
+        value = m.group(1).strip()
+        if value.isdigit():
+            n = int(value)
+            if n >= 1 and n not in seen:
+                seen.append(n)
+    return sorted(seen)
+
+def section_page_numbers(html: str) -> list[int | None]:
+    """`data-page` of every live `<section class="slide">`, document order, duplicates kept.
+
+    Scans opening tags in the parts of the markup that become DOM elements (comments,
+    `<script>` and `<style>` bodies removed) with a quote-agnostic class test: the shipped
+    starters inline `runtime.js`, whose comments contain the literal text
+    `<section class="slide" data-no-logo>` - a closing-tag regex would have counted that
+    comment as a page and a double-quote-only class test would miss `class='slide'`.
+    """
+    values: list[int | None] = []
+    cleaned = SCRIPT_STYLE_RE.sub(" ", COMMENT_RE.sub(" ", html))
+    for m in SECTION_OPEN_RE.finditer(cleaned):
+        opening = m.group(0)
+        if not CLASS_SLIDE_RE.search(opening):
+            continue
+        attr = PAGE_ATTR_RE.search(opening)
+        raw = attr.group(1).strip() if attr else ""
+        values.append(int(raw) if raw.isdigit() and int(raw) >= 1 else None)
+    return values
+
+def page_inventory_problem(html: str) -> str | None:
+    """Explain why the live slides cannot all be rendered, or None when they can.
+
+    `deck_pages()` reads every `data-page` in the document, while the probe and
+    `assets/runtime.js` address pages with `section.slide`. A section without its own
+    unique numeric `data-page` would never be screenshotted, measured or reviewed, so
+    it must not slip past `finalize` (verifier finding: 3 sections, 2 named -> 2 pages
+    rendered and `finalize` still printed OK while the third stayed invisible; the same
+    for a duplicated `data-page`, where only the first section is ever selected).
+    """
+    values = section_page_numbers(html)
+    if not values:
+        return None
+    problems: list[str] = []
+    for idx, value in enumerate(values, 1):
+        if value is None:
+            problems.append(f"section #{idx} has no numeric data-page")
+    named = [v for v in values if v is not None]
+    dupes = sorted({v for v in named if named.count(v) > 1})
+    if dupes:
+        problems.append("data-page used twice: " + ", ".join(str(v) for v in dupes))
+    if not problems:
+        return None
+    return (f"{len(values)} live <section class=\"slide\"> page(s) cannot all be rendered "
+            f"({'; '.join(problems)}) - the renderer selects pages with section[data-page=N], "
+            f"so a page without its own unique number would never get a screenshot, "
+            f"measurements or a review")
+
+
+def canvas_size(html: str) -> tuple[int, int]:
+    m = DECK_TAG_RE.search(html)
+    if not m:
+        return DEFAULT_CANVAS
+    w, h = DEFAULT_CANVAS
+    for key, value in ATTR_RE.findall(m.group(0)):
+        if key == "data-w":
+            w = int(float(value))
+        else:
+            h = int(float(value))
+    return w, h
+
+
+def shared_hash(html: str) -> str:
+    """sha1 of everything that is NOT per-page markup: CSS, stylesheet links, inline images.
+
+    Editing shared CSS (theme tokens, base rules) makes the hash move and voids every
+    page review; editing one page's copy does not.
+    """
+    shell = SECTION_RE.sub("", html)
+    css = "\n".join(m.group(0) for m in STYLE_RE.finditer(shell))
+    links = "\n".join(m.group(1) for m in LINK_RE.finditer(shell))
+    images = "\n".join(sorted({sha1(u) for u in DATA_URL_RE.findall(html)}))
+    return sha1("\n".join([css, links, images]))
+
+
+# ── chromium discovery ───────────────────────────────────────────────────
+
+def chrome_candidates() -> list[Path]:
+    out: list[Path] = []
+    env = os.environ.get(CHROME_ENV)
+    if env:
+        out.append(Path(env))
+    home = Path.home()
+    mac_apps = [Path("/Applications"), home / "Applications"]
+    app_bundles = [
+        "Google Chrome.app/Contents/MacOS/Google Chrome",
+        "Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+        "Chromium.app/Contents/MacOS/Chromium",
+        "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "Brave Browser.app/Contents/MacOS/Brave Browser",
+    ]
+    for apps in mac_apps:
+        for rel in app_bundles:
+            out.append(apps / rel)
+    for env_var in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+        base = os.environ.get(env_var)
+        if base:
+            out.append(Path(base) / "Google/Chrome/Application/chrome.exe")
+            out.append(Path(base) / "Microsoft/Edge/Application/msedge.exe")
+    out += [
+        Path("/usr/bin/google-chrome"),
+        Path("/usr/bin/google-chrome-stable"),
+        Path("/usr/bin/chromium"),
+        Path("/usr/bin/chromium-browser"),
+        Path("/usr/bin/microsoft-edge"),
+        Path("/snap/bin/chromium"),
+        Path("/opt/homebrew/bin/chromium"),
+    ]
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "msedge"):
+        found = shutil.which(name)
+        if found:
+            out.append(Path(found))
+    uniq: list[Path] = []
+    seen: set[str] = set()
+    for p in out:
+        key = str(p)
+        if key not in seen:
+            seen.add(key)
+            uniq.append(p)
+    return uniq
+
+
+def find_chrome() -> Path | None:
+    for cand in chrome_candidates():
+        try:
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return cand
+        except OSError:
+            continue
+    return None
+
+
+def chrome_report() -> str:
+    lines = [f"  set {CHROME_ENV}=<path> to override", "  searched:"]
+    for cand in chrome_candidates():
+        try:
+            mark = "ok" if cand.is_file() else "-"
+        except OSError:
+            mark = "-"
+        lines.append(f"    [{mark}] {cand}")
+    lines.append("  install Chrome/Chromium/Edge, or point FATIAO_SLIDES_CHROME at one")
+    return "\n".join(lines)
+
+
+# ── the injected probe ───────────────────────────────────────────────────
+
+PROBE_CSS = """<style data-fatiao-review="injected">
+html, body { margin: 0 !important; padding: 0 !important; }
+section.slide { opacity: 0 !important; visibility: hidden !important;
+                transition: none !important; animation: none !important; }
+section.slide[data-page="__PAGE__"] { opacity: 1 !important; visibility: visible !important;
+                                      transform: none !important; animation: none !important;
+                                      transition: none !important; }
+</style>
+"""
+
+PROBE_JS = """<script data-fatiao-review="injected">
+(function () {
+  var PAGE = __PAGE__, CANVAS_W = __CANVAS_W__, CANVAS_H = __CANVAS_H__, MAX_BLOCKS = __MAX_BLOCKS__;
+  function post(payload) {
+    var el = document.getElementById('fatiao-review-data');
+    if (!el) {
+      el = document.createElement('script');
+      el.type = 'application/json';
+      el.id = 'fatiao-review-data';
+      (document.body || document.documentElement).appendChild(el);
+    }
+    el.textContent = btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
+  }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function raf(n) {
+    return new Promise(function (r) {
+      var i = 0;
+      function step() { if (++i >= n) { r(); } else { requestAnimationFrame(step); } }
+      requestAnimationFrame(step);
+    });
+  }
+  function rect(r, cr, scale) {
+    function px(v) { return Math.round((v / scale) * 100) / 100; }
+    return { x: px(r.left - cr.left), y: px(r.top - cr.top), w: px(r.width), h: px(r.height) };
+  }
+  function forceSlideVisible(slide) {
+    // Hiding inactive pages with `display:none` and switching the active one with
+    // `.slide.is-active{display:block}` is a valid contract (SKILL.md). Forcing only
+    // opacity/visibility left those pages as 0x0 rectangles with blank screenshots, so
+    // the page is switched on the same way the runtime does, then given the display
+    // mode the deck itself uses for a visible page (block, grid, flex, ...).
+    slide.classList.add('is-active');
+    var display = '', i, all = document.querySelectorAll('section.slide');
+    for (i = 0; i < all.length; i++) {
+      var d = getComputedStyle(all[i]).display;
+      if (d && d !== 'none') { display = d; break; }
+    }
+    if (!display) { display = 'block'; }
+    slide.style.display = display;
+    if (getComputedStyle(slide).display === 'none') {
+      slide.style.setProperty('display', 'block', 'important');
+    }
+  }
+  function measure() {
+    var deck = document.querySelector('.deck');
+    if (!deck) {
+      return { error: 'no .deck canvas: wrap the pages in <div class="deck"> (H5) - without it ' +
+                      'every measurement is relative to the whole document instead of the canvas' };
+    }
+    var slide = document.querySelector('section[data-page="' + PAGE + '"]');
+    if (!slide) { return { error: 'no section[data-page="' + PAGE + '"] in the rendered DOM', page: PAGE }; }
+    forceSlideVisible(slide);
+    var cr = deck.getBoundingClientRect();
+    var sr = slide.getBoundingClientRect();
+    var scale = (cr.width / CANVAS_W) || 1;
+    var blocks = [], truncated = false, all = slide.querySelectorAll('*'), i;
+    var indexOf = new WeakMap();
+    for (i = 0; i < all.length; i++) {
+      if (blocks.length >= MAX_BLOCKS) { truncated = true; break; }
+      var el = all[i];
+      if (el.id === 'fatiao-review-data' || el.hasAttribute('data-fatiao-review')) { continue; }
+      var r = el.getBoundingClientRect();
+      if (r.width <= 0 && r.height <= 0) { continue; }
+      var cs = getComputedStyle(el);
+      var text = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+      var depth = 0, p = el.parentNode;
+      while (p && p !== slide) { depth++; p = p.parentNode; }
+      // nearest RECORDED ancestor: depth alone cannot rebuild containment when a
+      // zero-size wrapper in between was skipped, so the index is recorded (R07).
+      var parent_i = -1;
+      p = el.parentNode;
+      while (p && p !== slide) {
+        if (indexOf.has(p)) { parent_i = indexOf.get(p); break; }
+        p = p.parentNode;
+      }
+      blocks.push({
+        i: i,
+        parent: parent_i,
+        depth: depth,
+        tag: el.tagName.toLowerCase(),
+        cls: String(el.className || '').slice(0, 80),
+        text: text.slice(0, __TEXT_LEN__),
+        has_text: text.length > 0,
+        rect: rect(r, cr, scale),
+        scroll: { w: el.scrollWidth, h: el.scrollHeight },
+        client: { w: el.clientWidth, h: el.clientHeight },
+        overflow: cs.overflowX + '/' + cs.overflowY,
+        font_size: parseFloat(cs.fontSize) || 0,
+        child_count: el.children.length,
+        clipped: ((el.scrollWidth - el.clientWidth > 2 && cs.overflowX !== 'visible') ||
+                  (el.scrollHeight - el.clientHeight > 2 && cs.overflowY !== 'visible'))
+      });
+      indexOf.set(el, i);
+    }
+    return {
+      page: PAGE,
+      canvas: { w: CANVAS_W, h: CANVAS_H },
+      scale: Math.round(scale * 1000) / 1000,
+      slide: rect(sr, cr, scale),
+      blocks: blocks,
+      truncated: truncated,
+      element_count: all.length,
+      overflow_blocks: blocks.filter(function (b) { return b.clipped; }).map(function (b) { return b.i; })
+    };
+  }
+  (function () {
+    var fontsOk = true, hasFonts = !!(document.fonts && document.fonts.ready);
+    var ready = hasFonts ? Promise.race([document.fonts.ready, sleep(700).then(function () { fontsOk = false; })])
+                         : Promise.resolve();
+    ready.catch(function () { fontsOk = false; }).then(function () {
+      return Promise.race([raf(2), sleep(300)]);
+    }).then(function () {
+      var payload;
+      try { payload = measure(); }
+      catch (e) { payload = { error: String((e && e.stack) || e), page: PAGE }; }
+      payload.fonts_ready = fontsOk;
+      payload.font_status = (document.fonts && document.fonts.status) || 'unknown';
+      post(payload);
+    });
+  })();
+})();
+</script>
+"""
+
+
+def inject_probe(html: str, page: int, canvas: tuple[int, int]) -> str:
+    """Return a copy of the deck with the probe CSS/JS baked in for `page`.
+
+    The page number is written into the copy: nothing is passed through the URL, so a
+    renderer that ignores parameters/hashes still cannot hand back page 1 for page 4.
+    """
+    css = (PROBE_CSS.replace("__PAGE__", str(page)))
+    js = (PROBE_JS
+          .replace("__PAGE__", str(page))
+          .replace("__CANVAS_W__", str(canvas[0]))
+          .replace("__CANVAS_H__", str(canvas[1]))
+          .replace("__MAX_BLOCKS__", str(MAX_BLOCKS))
+          .replace("__TEXT_LEN__", str(TEXT_LEN)))
+    head_at = html.rfind("</head>")
+    out = html[:head_at] + css + html[head_at:] if head_at != -1 else css + html
+    body_at = out.rfind("</body>")
+    return out[:body_at] + js + out[body_at:] if body_at != -1 else out + js
+
+
+# ── chromium run ─────────────────────────────────────────────────────────
+
+def _run_chrome_once(chrome: Path, page_html: Path, png: Path, canvas: tuple[int, int],
+                     timeout: int) -> tuple[str, str]:
+    """One headless launch. Returns (dump, stderr_tail); a timeout is a returned error."""
+    png.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        str(chrome),
+        "--headless=new",
+        "--disable-gpu", "--no-sandbox", "--hide-scrollbars",
+        "--force-device-scale-factor=1",
+        "--disable-lcd-text", "--mute-audio",
+        "--no-first-run", "--no-default-browser-check", "--disable-extensions",
+        "--disable-background-networking", "--disable-sync", "--disable-translate",
+        "--disable-remote-fonts",
+        "--host-resolver-rules=MAP * ~NOTFOUND",
+        f"--window-size={canvas[0]},{canvas[1]}",
+        "--virtual-time-budget=5000",
+        f"--screenshot={png}",
+        "--dump-dom",
+        page_html.resolve().as_uri(),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return "", f"chromium timed out after {timeout}s: {chrome}"
+    dump = proc.stdout.decode("utf-8", "replace")
+    tail = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+    return dump, "\n".join(tail[-4:])
+
+def run_chrome(chrome: Path, page_html: Path, png: Path, canvas: tuple[int, int],
+               timeout: int = CHROME_TIMEOUT,
+               attempts: int = CHROME_ATTEMPTS) -> tuple[str, str]:
+    """Headless screenshot + DOM dump in ONE launch, retried once on timeout.
+
+    Deliberately NO `--user-data-dir`: headless mode already runs on a throwaway profile,
+    and passing one makes this Chrome build write its output and then never exit (measured
+    on Chrome 154/macOS: the old code sat in the 120s timeout on every page).
+
+    Headless Chrome stalls intermittently on a loaded machine (verifier measured 1/12
+    renders stuck past 120s, concurrently with other agents). A stall is transient and
+    fail-closed (nothing is written), so the SAME page copy is launched once more; the
+    timeout per attempt is short enough that two attempts cost no more than one old
+    attempt. The caller keeps the error text when both fail, and the docs say a manual
+    re-run is always safe (state only lands after every page rendered).
+    """
+    dump, err = "", ""
+    for attempt in range(1, max(1, attempts) + 1):
+        dump, err = _run_chrome_once(chrome, page_html, png, canvas, timeout)
+        if not err.startswith("chromium timed out"):
+            return dump, err
+        if attempt < attempts:
+            print(f"warn: chromium timed out after {timeout}s - retrying the same page "
+                  f"(headless Chrome stalls intermittently on loaded machines)", file=sys.stderr)
+            time.sleep(CHROME_RETRY_PAUSE)
+    if attempts > 1:
+        return dump, f"chromium timed out after {timeout}s on {attempts} attempts: {chrome}"
+    return dump, err
+
+
+def parse_marker(dump: str) -> dict | None:
+    m = MARKER_RE.search(dump)
+    if not m:
+        return None
+    raw = m.group(1).strip()
+    if not raw:
+        return None
+    try:
+        return json.loads(base64.b64decode(raw).decode("utf-8"))
+    except Exception:
+        return None
+
+
+# ── measurements -> findings ─────────────────────────────────────────────
+
+def _text_blocks(page: dict) -> list[dict]:
+    """Blocks that carry text and do not themselves contain another text block.
+
+    DOM ancestry decides containment, not geometry: a clipped container is physically
+    *smaller* than the text overflowing out of it, so a rect test would call both of them
+    leaves and report the page as one big text-on-text overlap on top of the clipping it
+    already reported.
+
+    The probe records, for every block, its nearest RECORDED ancestor (`parent`, -1 when
+    none) - depth alone inverts containment when a zero-size wrapper in between was
+    skipped, so payloads without that field (older renders, hand-built fixtures) fall
+    back to the preorder depth stack and distrust the inference whenever the supposed
+    ancestor's text cannot contain the descendant's.
+    """
+    all_blocks = page.get("blocks", [])
+    blocks = [b for b in all_blocks if b.get("has_text")]
+    if not blocks:
+        return []
+    ancestors: dict[int, set[int]] = {}
+    if any("parent" in b for b in all_blocks):
+        parent_of: dict[int, int | None] = {}
+        for b in all_blocks:
+            parent = b.get("parent")
+            parent_of[b["i"]] = parent if isinstance(parent, int) and parent >= 0 else None
+        for b in all_blocks:
+            chain: set[int] = set()
+            seen: set[int] = set()
+            parent = parent_of.get(b["i"])
+            while parent is not None and parent not in seen:  # cycle guard for bad payloads
+                seen.add(parent)
+                chain.add(parent)
+                parent = parent_of.get(parent)
+            ancestors[b["i"]] = chain
+    else:
+        stack: list[tuple[int, int, str]] = []
+        for b in all_blocks:
+            depth = b.get("depth")
+            if depth is None:
+                continue
+            while stack and stack[-1][1] >= depth:
+                stack.pop()
+            while stack and not _text_could_contain(stack[-1][2], b.get("text", "")):
+                stack.pop()  # the supposed ancestor cannot be one: drop it and its parents
+            ancestors[b["i"]] = {entry[0] for entry in stack}
+            stack.append((b["i"], depth, b.get("text", "")))
+    leaves: list[dict] = []
+    for b in blocks:
+        contained = any(other is not b and b["i"] in ancestors.get(other["i"], ()) for other in blocks)
+        if not contained:
+            leaves.append(b)
+    return leaves
+
+def _text_could_contain(ancestor_text: str, child_text: str) -> bool:
+    """Necessary condition for DOM containment: a descendant's normalized textContent is
+    a substring of its ancestor's. Untrustworthy when either snippet was cut at TEXT_LEN,
+    so never disqualify then (keeps the pre-parent probe payloads at old behaviour)."""
+    if len(ancestor_text) >= TEXT_LEN or len(child_text) >= TEXT_LEN:
+        return True
+    return child_text in ancestor_text
+
+
+def _label(block: dict) -> str:
+    cls = " ." + block["cls"].split()[0] if block.get("cls") else ""
+    return f"<{block['tag']}{cls}>"
+
+
+def _content_overflow(page: dict, b: dict, r: dict, cw: int, ch: int, scale: float) -> dict | None:
+    """Ink that keeps painting past the canvas edge although the element's box fits.
+
+    `scrollWidth/Height` on an `overflow:visible` box measures the content that paints
+    outside it; `.deck`/`section.slide` are `overflow:hidden`, so that ink is cut at the
+    canvas edge even though the box itself sits inside (verifier fixture: a nowrap <p>
+    whose box ends at 1700px but whose text runs far past 1920px passed with findings []).
+    Only a `visible` axis paints outside its box; `hidden`/`clip`/`auto`/`scroll` are
+    already reported by `clipped`. Payloads without an `overflow` string keep the old
+    behaviour (nothing to trust, nothing to report).
+    """
+    overflow = str(b.get("overflow") or "")
+    if not overflow:
+        return None
+    axes = overflow.split("/")
+    scroll, client = b.get("scroll") or {}, b.get("client") or {}
+    def raw(payload: dict, key: str) -> float:
+        try:
+            return float(payload.get(key, 0) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+    extra_w = max(0.0, raw(scroll, "w") - raw(client, "w"))
+    extra_h = max(0.0, raw(scroll, "h") - raw(client, "h"))
+    spill_x = extra_w / scale if axes and axes[0].strip() == "visible" else 0.0
+    spill_y = extra_h / scale if len(axes) > 1 and axes[1].strip() == "visible" else 0.0
+    right = r["x"] + r["w"] + spill_x
+    bottom = r["y"] + r["h"] + spill_y
+    over = max(0.0, right - cw, bottom - ch)
+    if over <= FINDING_TOL:
+        return None
+    edge = "right" if right - cw >= bottom - ch else "bottom"
+    return {
+        "kind": "content_overflow", "severity": "major", "page": page.get("page"),
+        "detail": (f"{_label(b)} {b.get('text', '')[:40]!r} paints content {over:.0f}px past the "
+                   f"{edge} edge of the {cw}x{ch} canvas (box ends at "
+                   f"x={r['x'] + r['w']:.0f} y={r['y'] + r['h']:.0f}, content reaches "
+                   f"x={right:.0f} y={bottom:.0f}; overflow {overflow})"),
+        "prescription": ("the box fits but its text/glyphs do not: let the copy wrap (drop "
+                         "white-space:nowrap), lower the font-size or widen the box; .deck and "
+                         "section.slide clip at the canvas edge, so the excess is silently cut"
+                         " in every export"),
+    }
+
+def _intersection(a: dict, b: dict) -> float:
+    w = min(a["x"] + a["w"], b["x"] + b["w"]) - max(a["x"], b["x"])
+    h = min(a["y"] + a["h"], b["y"] + b["h"]) - max(a["y"], b["y"])
+    return w * h if (w > 0 and h > 0) else 0.0
+
+
+def page_findings(page: dict, canvas: tuple[int, int] | None = None) -> list[dict]:
+    """Hard geometry evidence measured in the browser: clipping, out-of-canvas, content
+    spilled past the canvas edge, text overlap.
+
+    These findings do not need a model verdict: the rendering either fits the canvas or it
+    does not. `finalize` blocks on blocker/major, so a page that clips its own text cannot
+    be delivered just because someone recorded `pass`.
+    """
+    if page.get("error"):
+        return [{
+            "kind": "render", "severity": "blocker", "page": page.get("page"),
+            "detail": str(page["error"]),
+            "prescription": "the page did not render: check the deck markup and re-run render",
+        }]
+    cw, ch = canvas or (page.get("canvas", {}).get("w", DEFAULT_CANVAS[0]),
+                        page.get("canvas", {}).get("h", DEFAULT_CANVAS[1]))
+    found: list[dict] = []
+    try:
+        scale = float(page.get("scale") or 1.0) or 1.0
+    except (TypeError, ValueError):
+        scale = 1.0
+    slide = page.get("slide")
+    if isinstance(slide, dict) and (slide.get("w", 0) <= 0 or slide.get("h", 0) <= 0):
+        # Fail-closed backstop for the display-hiding regression: if the page still has no
+        # visible box after the probe forced it on, nothing on it was measurable and a
+        # blank screenshot must never count as evidence.
+        found.append({
+            "kind": "render", "severity": "blocker", "page": page.get("page"),
+            "detail": (f"the page measured {slide.get('w', 0):.0f}x{slide.get('h', 0):.0f}px - "
+                       "the slide has no visible box, so nothing on it could be checked"),
+            "prescription": ("make the page visible through the deck's own switch (`class=slide` + "
+                             "`.is-active`, or the display rule the other pages use); review.py "
+                             "already forces the page on, so a 0-sized slide means it is hidden "
+                             "by some other rule - fix that, then re-render"),
+        })
+    for b in page.get("blocks", []):
+        r = b["rect"]
+        if b.get("clipped"):
+            dx = max(0.0, b["scroll"]["w"] - b["client"]["w"])
+            dy = max(0.0, b["scroll"]["h"] - b["client"]["h"])
+            found.append({
+                "kind": "clipped", "severity": "major", "page": page.get("page"),
+                "detail": (f"{_label(b)} {b.get('text', '')[:40]!r} is clipped inside its own box "
+                           f"(overflow {b['overflow']}, {dx:.0f}x{dy:.0f}px hidden)"),
+                "prescription": ("shorten the copy, raise the box height or lower the font-size; "
+                                 "do NOT unlock overflow on .deck or section.slide - only leaf text "
+                                 "containers may drop overflow:hidden"),
+            })
+        out = max(0.0, -r["x"], r["x"] + r["w"] - cw, -r["y"], r["y"] + r["h"] - ch)
+        if out > FINDING_TOL:
+            found.append({
+                "kind": "out_of_canvas", "severity": "major", "page": page.get("page"),
+                "detail": (f"{_label(b)} sits {out:.0f}px outside the {cw}x{ch} canvas "
+                           f"(x={r['x']:.0f} y={r['y']:.0f} w={r['w']:.0f} h={r['h']:.0f})"),
+                "prescription": (f"move it back inside the canvas or resize it; the deck is {cw}x{ch} "
+                                 "and .slide clips at the edge"),
+            })
+            continue  # the box already left the canvas; do not double-report its ink
+        spill = _content_overflow(page, b, r, cw, ch, scale)
+        if spill:
+            found.append(spill)
+    leaves = _text_blocks(page)
+    # The probe records each block's nearest RECORDED ancestor. When that field is present
+    # the real parent/child pairs are already gone from `leaves`, so two prefixes here are
+    # two independent DOM subtrees painting the same copy; suppressing them would hide a
+    # real overlap (verifier fixture: `Q3` vs `Q3 results`, both parent=-1, 75k px2 deep).
+    # Only the depth-stack fallback (no `parent` in the payload) has to guess containment.
+    containment_known = any("parent" in b for b in page.get("blocks", []))
+    for i in range(len(leaves)):
+        for j in range(i + 1, len(leaves)):
+            a, b = leaves[i], leaves[j]
+            if a.get("clipped") or b.get("clipped"):
+                continue  # already reported as clipping; the child text is not a second defect
+            ta, tb = a.get("text", ""), b.get("text", "")
+            if not containment_known and ta and tb and (ta.startswith(tb) or tb.startswith(ta)):
+                continue  # same copy painted twice by a parent/child pair the probe skipped
+            inter = _intersection(a["rect"], b["rect"])
+            smaller = min(a["rect"]["w"] * a["rect"]["h"], b["rect"]["w"] * b["rect"]["h"])
+            if smaller <= 0 or inter < OVERLAP_MIN_PX2 or inter < smaller * OVERLAP_RATIO:
+                continue
+            found.append({
+                "kind": "overlap", "severity": "major", "page": page.get("page"),
+                "detail": (f"text {_label(a)} {a.get('text', '')[:24]!r} overlaps "
+                           f"{_label(b)} {b.get('text', '')[:24]!r} by {inter:.0f}px2"),
+                "prescription": ("separate the two text blocks (move or resize one) or make the page a "
+                                 "single-block layout; overlapping text is unreadable in every export"),
+            })
+    return found
+
+
+# ── state files ──────────────────────────────────────────────────────────
+
+def out_dir(raw: str | Path) -> Path:
+    path = Path(raw)
+    resolved = (Path.cwd() / path).resolve() if not path.is_absolute() else path.resolve()
+    try:
+        resolved.relative_to(ROOT.resolve())
+    except ValueError:
+        return resolved
+    raise SystemExit(f"refusing to write review state inside the skill folder ({resolved}); "
+                     f"use a .review/ directory in the session cwd")
+
+
+def load_render(review_dir: Path) -> dict:
+    path = review_dir / "render.json"
+    if not path.is_file():
+        raise SystemExit(f"no render state at {path} - run: python scripts/review.py render <deck.html> --out {review_dir}")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise SystemExit(f"{path} is not readable JSON ({exc}) - re-run render")
+
+
+def read_reviews(review_dir: Path) -> list[dict]:
+    path = review_dir / "reviews.jsonl"
+    if not path.is_file():
+        return []
+    rows: list[dict] = []
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rows.append(json.loads(line))
+        except Exception:
+            print(f"warn: {path}:{lineno} is not valid JSON - ignored", file=sys.stderr)
+    return rows
+
+
+def append_review(review_dir: Path, name: str, row: dict) -> None:
+    review_dir.mkdir(parents=True, exist_ok=True)
+    with (review_dir / name).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+# ── render ───────────────────────────────────────────────────────────────
+
+def cmd_render(args: argparse.Namespace) -> int:
+    deck = Path(args.deck)
+    if not deck.is_file():
+        print(f"FAIL no such deck: {deck}", file=sys.stderr)
+        return 1
+    review_dir = out_dir(args.out)
+    html = deck.read_text(encoding="utf-8", errors="replace")
+    problem = page_inventory_problem(html)
+    if problem:
+        print(f"FAIL {problem}", file=sys.stderr)
+        print('  fix: give every <section class="slide"> its own data-page="N" (1..N), '
+              "then re-run render", file=sys.stderr)
+        return 1
+    pages = deck_pages(html)
+    if not pages:
+        print("FAIL no <section data-page=N> pages found in " + str(deck), file=sys.stderr)
+        return 1
+    canvas = canvas_size(html)
+    chrome = find_chrome()
+    if chrome is None:
+        print(f"no Chromium/Chrome found for rendering ({CHROME_ENV} is not set)", file=sys.stderr)
+        print(chrome_report(), file=sys.stderr)
+        return 2
+    review_dir.mkdir(parents=True, exist_ok=True)
+    (review_dir / "pages").mkdir(exist_ok=True)
+    tmp = review_dir / "tmp"
+    tmp.mkdir(exist_ok=True)
+    started = time.time()
+    infos: list[dict] = []
+    problems: list[str] = []
+    for n in pages:
+        page_html = tmp / f"page-{n}.html"
+        page_html.write_text(inject_probe(html, n, canvas), encoding="utf-8")
+        png = review_dir / "pages" / f"page-{n}.png"
+        dump, err_tail = run_chrome(chrome, page_html, png, canvas)
+        payload = parse_marker(dump)
+        if payload is None:
+            problems.append(
+                f"page {n}: probe payload missing from the DOM dump - the deck may block scripts "
+                f"or Chromium failed. chrome said: {err_tail or '(nothing)'}"
+            )
+            continue
+        if payload.get("error"):
+            problems.append(f"page {n}: {payload['error']}")
+            continue
+        if not png.is_file():
+            problems.append(f"page {n}: chromium wrote no screenshot ({err_tail or 'no stderr'})")
+            continue
+        info = {
+            "page": n,
+            "png": f"pages/page-{n}.png",
+            "png_sha1": sha1_file(png),
+            "png_bytes": png.stat().st_size,
+            "fonts_ready": bool(payload.get("fonts_ready")),
+            "font_status": payload.get("font_status"),
+            "scale": payload.get("scale"),
+            "slide": payload.get("slide"),
+            "blocks": payload.get("blocks", []),
+            "truncated": bool(payload.get("truncated")),
+            "element_count": payload.get("element_count"),
+            "overflow_blocks": payload.get("overflow_blocks", []),
+            "measure_seconds": round(time.time() - started, 2),
+        }
+        info["findings"] = page_findings(info, canvas)
+        infos.append(info)
+    if problems:
+        for p in problems:
+            print(f"FAIL {p}", file=sys.stderr)
+        return 1
+    render = {
+        "deck": str(deck),
+        "deck_sha": sha1_file(deck),
+        "shared_hash": shared_hash(html),
+        "canvas": {"w": canvas[0], "h": canvas[1]},
+        "chromium": str(chrome),
+        "rendered_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "seconds": round(time.time() - started, 2),
+        "pages": infos,
+    }
+    (review_dir / "render.json").write_text(json.dumps(render, ensure_ascii=False, indent=1), encoding="utf-8")
+    shutil.rmtree(tmp, ignore_errors=True)
+    print(f"wrote {review_dir / 'render.json'} ({len(infos)} pages, {(review_dir / 'render.json').stat().st_size} bytes)")
+    for info in infos:
+        n_find = len(info["findings"])
+        worst = ""
+        if n_find:
+            worst = " - " + "; ".join(f"{f['kind']}({f['severity']})" for f in info["findings"][:3])
+        print(f"  page {info['page']}: {info['png']} ({info['png_bytes']} bytes, "
+              f"{'fonts ready' if info['fonts_ready'] else 'FONTS NOT READY'}, "
+              f"{len(info['blocks'])} blocks){worst}")
+    return 0
+
+
+# ── record ───────────────────────────────────────────────────────────────
+
+def load_issues(raw: str | None) -> list[dict]:
+    if not raw:
+        return []
+    text = raw
+    if not raw.lstrip().startswith(("[", "{")):
+        path = Path(raw)
+        if not path.is_file():
+            raise SystemExit(f"--issues file not found: {path}")
+        text = path.read_text(encoding="utf-8")
+    try:
+        data = json.loads(text)
+    except Exception as exc:
+        raise SystemExit(f"--issues is not valid JSON: {exc}")
+    if isinstance(data, dict):
+        data = data.get("issues", [])
+    if not isinstance(data, list):
+        raise SystemExit("--issues must be a JSON list of issues (or {\"issues\": [...]})")
+    out: list[dict] = []
+    for idx, item in enumerate(data, 1):
+        if not isinstance(item, dict):
+            raise SystemExit(f"issue #{idx} is not an object")
+        for field in ("severity", "description", "suggested_fix"):
+            if not str(item.get(field, "")).strip():
+                raise SystemExit(f"issue #{idx} is missing `{field}` (every issue needs "
+                                 f"severity + description + suggested_fix)")
+        sev = str(item["severity"]).strip().lower()
+        if sev not in SEVERITIES:
+            raise SystemExit(f"issue #{idx} severity {sev!r} not in {SEVERITIES}")
+        slide = item.get("slide")
+        if not isinstance(slide, int) or isinstance(slide, bool) or slide < 0:
+            raise SystemExit(f"issue #{idx} needs `slide` as a non-negative integer "
+                             f"(0 = whole deck, 1..N = page)")
+        keep = {k: item[k] for k in ("severity", "slide", "description", "suggested_fix") if k in item}
+        for extra in ("kind", "rule", "detail"):
+            if extra in item:
+                keep[extra] = item[extra]
+        keep["severity"] = sev
+        out.append(keep)
+    return out
+
+
+def cmd_record(args: argparse.Namespace) -> int:
+    review_dir = out_dir(args.out)
+    render = load_render(review_dir)
+    if args.verdict not in VERDICTS:
+        print(f"FAIL verdict {args.verdict!r} not in {VERDICTS}", file=sys.stderr)
+        return 1
+    if not args.summary.strip():
+        print("FAIL --summary must not be empty", file=sys.stderr)
+        return 1
+    deck = Path(render["deck"])
+    if not deck.is_file():
+        print(f"FAIL the rendered deck no longer exists: {deck}", file=sys.stderr)
+        return 1
+    if sha1_file(deck) != render["deck_sha"]:
+        print(f"FAIL {deck} changed since the last render - re-run: "
+              f"python scripts/review.py render {deck} --out {review_dir}", file=sys.stderr)
+        return 1
+    kind = args.kind
+    page_entry = next((p for p in render["pages"] if p["page"] == args.slide), None)
+    if kind == "page" and page_entry is None:
+        known = ", ".join(str(p["page"]) for p in render["pages"])
+        print(f"FAIL slide {args.slide} is not in the last render (pages: {known})", file=sys.stderr)
+        return 1
+    if kind == "export" and page_entry is None and args.slide != 0:
+        print(f"FAIL export review slide must be 0 (whole deck) or a rendered page number",
+              file=sys.stderr)
+        return 1
+    issues = load_issues(args.issues)
+    hard = [i for i in issues if i["severity"] in ("blocker", "major")]
+    if args.verdict == "pass" and hard:
+        print(f"FAIL verdict=pass cannot coexist with {len(hard)} blocker/major issue(s): "
+              + "; ".join(f"slide {i['slide']} {i['severity']} {i['description']}" for i in hard[:3]),
+              file=sys.stderr)
+        return 1
+    if args.verdict in ("fail", "unjudgeable") and not issues:
+        print(f"FAIL verdict={args.verdict} needs at least one --issues entry "
+              f"(what is wrong, where, and what to change)", file=sys.stderr)
+        return 1
+    row = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "kind": kind,
+        "slide": args.slide,
+        "verdict": args.verdict,
+        "summary": args.summary.strip(),
+        "issues": issues,
+        "shared_hash": render["shared_hash"],
+        "deck_sha": render["deck_sha"],
+        "render_sha1": page_entry["png_sha1"] if page_entry else None,
+    }
+    name = "reviews.jsonl" if kind == "page" else "export-reviews.jsonl"
+    append_review(review_dir, name, row)
+    print(f"recorded {kind} slide={args.slide} verdict={args.verdict} -> {review_dir / name}")
+    return 0
+
+
+# ── finalize ─────────────────────────────────────────────────────────────
+
+def _latest(rows: list[dict], predicate) -> dict | None:
+    match = [r for r in rows if predicate(r)]
+    return match[-1] if match else None
+
+
+def _print_issues(issues: list[dict], indent: str = "      ") -> None:
+    for i in issues:
+        where = f"slide {i.get('slide', 0)}" if i.get("slide") else "deck"
+        print(f"{indent}[{i.get('severity', 'major')}] {where}: {i.get('description', '(no description)')}")
+        print(f"{indent}  fix: {i.get('suggested_fix', '(no suggested fix)')}")
+
+
+def cmd_finalize(args: argparse.Namespace) -> int:
+    review_dir = out_dir(args.out)
+    render = load_render(review_dir)
+    blocked = False
+    deck = Path(render["deck"])
+    print(f"finalize: {len(render['pages'])} pages, deck={render['deck']}, "
+          f"shared_hash={render['shared_hash'][:12]}")
+    if not deck.is_file():
+        print(f"BLOCKED: the rendered deck no longer exists: {deck}")
+        return 1
+    if sha1_file(deck) != render["deck_sha"]:
+        print(f"BLOCKED: {deck} changed after the last render - the evidence is stale")
+        print(f"  prescription: python scripts/review.py render {deck} --out {review_dir}")
+        return 1
+    html = deck.read_text(encoding="utf-8", errors="replace")
+    current_hash = shared_hash(html)
+    if current_hash != render["shared_hash"]:
+        print(f"BLOCKED: shared CSS/fonts/images changed since the render "
+              f"({render['shared_hash'][:12]} -> {current_hash[:12]}) - all page reviews are void")
+        print(f"  prescription: python scripts/review.py render {deck} --out {review_dir}")
+        return 1
+    # Defense in depth for render.json written before the inventory gate existed: a live
+    # page the renderer could not address must never ride an OK out of finalize.
+    problem = page_inventory_problem(html)
+    if problem:
+        print(f"BLOCKED: {problem}")
+        print(f"  prescription: give every page its own data-page and re-render: "
+              f"python scripts/review.py render {deck} --out {review_dir}")
+        return 1
+    rows = read_reviews(review_dir)
+
+    for page in render["pages"]:
+        n = page["page"]
+        png_path = review_dir / page["png"]
+        findings = [f for f in page.get("findings", []) if f["severity"] in ("blocker", "major")]
+        if not png_path.is_file() or sha1_file(png_path) != page["png_sha1"]:
+            blocked = True
+            print(f"  page {n}: evidence missing ({png_path} is gone or changed)")
+            print(f"    prescription: python scripts/review.py render {deck} --out {review_dir}")
+            continue
+        review = _latest(rows, lambda r, n=n: (r.get("kind") == "page" and r.get("slide") == n
+                                               and r.get("shared_hash") == current_hash
+                                               and r.get("render_sha1") == page["png_sha1"]))
+        stale = _latest(rows, lambda r, n=n: r.get("kind") == "page" and r.get("slide") == n)
+        status = "pass" if review and review.get("verdict") == "pass" else (
+            review.get("verdict") if review else "unreviewed")
+        head = f"  page {n}: {status}"
+        if review:
+            head += f" ({review['ts']}: {review['summary'][:60]})"
+        print(head)
+        if review and review["verdict"] == "pass" and any(
+                i["severity"] in ("blocker", "major") for i in review.get("issues", [])):
+            blocked = True
+            print("    ERROR: verdict=pass carries a blocker/major issue - the record is invalid")
+            _print_issues(review.get("issues", []))
+        if review and review["verdict"] in ("fail", "unjudgeable"):
+            blocked = True
+            _print_issues(review.get("issues", []))
+        if findings:
+            blocked = True
+            print(f"    BLOCKED by the render measurements ({len(findings)} finding(s)):")
+            for f in findings:
+                print(f"      [major] {f['kind']}: {f['detail']}")
+                print(f"        fix: {f['prescription']}")
+        if review is None:
+            blocked = True
+            reason = "no review at all" if stale is None else (
+                "recorded against different shared CSS/fonts/images" if stale.get("shared_hash") != current_hash
+                else "recorded against an older render of this page")
+            print(f"    BLOCKED: {reason}")
+            print(f"    prescription: python scripts/review.py record --slide {n} "
+                  f"--verdict pass --summary 'what you checked' [--issues issues.json]")
+
+    if args.after_export:
+        export_rows = read_reviews(review_dir)
+        export_path = review_dir / "export-reviews.jsonl"
+        if export_path.is_file():
+            for line in export_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    try:
+                        export_rows.append(json.loads(line))
+                    except Exception:
+                        pass
+        export = _latest(export_rows, lambda r: (r.get("kind") == "export"
+                                                 and r.get("shared_hash") == current_hash
+                                                 and r.get("deck_sha") == render["deck_sha"]))
+        if export is None:
+            blocked = True
+            print("  export: unreviewed")
+            print("    prescription: export the deck, look at the exported artifact, then "
+                  "python scripts/review.py record --kind export --slide 0 --verdict pass "
+                  "--summary 'what you checked'")
+        elif export.get("verdict") != "pass":
+            blocked = True
+            print(f"  export: {export.get('verdict')} - {export.get('summary', '')[:60]}")
+            _print_issues(export.get("issues", []))
+        elif any(i["severity"] in ("blocker", "major") for i in export.get("issues", [])):
+            blocked = True
+            print("  export: verdict=pass carries a blocker/major issue - the record is invalid")
+            _print_issues(export.get("issues", []))
+        else:
+            print(f"  export: pass ({export.get('ts', '')}: {export.get('summary', '')[:60]})")
+
+    if blocked:
+        print("BLOCKED: fix the pages above, re-render, and re-record before artifact.import")
+        return 1
+    print("OK: every page has a fresh pass and the render measurements are clean - safe to import")
+    return 0
+
+
+# ── cli ──────────────────────────────────────────────────────────────────
+
+def main() -> None:
+    reconfigure_stdio()
+    ap = argparse.ArgumentParser(prog="review.py", description="render -> record -> finalize delivery gate")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_r = sub.add_parser("render", help="screenshot + measure every page with a real Chromium")
+    p_r.add_argument("deck", type=Path)
+    p_r.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    p_r.set_defaults(fn=cmd_render)
+
+    p_rec = sub.add_parser("record", help="append one page/deck review")
+    p_rec.add_argument("--slide", type=int, required=True)
+    p_rec.add_argument("--verdict", required=True, choices=VERDICTS)
+    p_rec.add_argument("--summary", required=True)
+    p_rec.add_argument("--issues", default=None, metavar="issues.json")
+    p_rec.add_argument("--kind", default="page", choices=("page", "export"))
+    p_rec.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    p_rec.set_defaults(fn=cmd_record)
+
+    p_f = sub.add_parser("finalize", help="fail-closed delivery gate (exit 0 = safe to import)")
+    p_f.add_argument("--after-export", action="store_true",
+                     help="also require a fresh pass on the exported artifact (R09)")
+    p_f.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    p_f.set_defaults(fn=cmd_finalize)
+
+    args = ap.parse_args()
+    raise SystemExit(args.fn(args))
+
+
+if __name__ == "__main__":
+    main()

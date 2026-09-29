@@ -84,9 +84,11 @@ Replace the copy, keep the families.
 
 For each outline item:
 
-1. Open the matching single-page layout, e.g. `templates/single-page/kpi-grid.html`.
+1. Open the matching single-page layout, e.g. `templates/single-page/hero-number.html`.
 2. Copy the `<section class="slide">…</section>` block into `slides.html`.
-3. Replace the demo data with real data. Keep the class structure intact.
+3. Replace the demo data with real data. `hero-number` and `asym-2-1` expose
+   `data-slot` text elements with a capacity contract — fill those, or validate the copy
+   with `deck.py fit validate <family> copy.json` before you write it (`references/slots.md`).
 4. Set `data-title="..."` on the section (the app's filmstrip reads it).
 
 ### Branding with a logo
@@ -121,14 +123,14 @@ resting frame must already be the finished design.
 
 ```bash
 "$SKILL/deck.sh" inline slides.html          # local images -> data URLs (4MB / 24MB)
-"$SKILL/deck.sh" check slides.html           # lint H1-H5 + "every image is inlined"
+"$SKILL/deck.sh" check slides.html           # lint H1-H7 + "every image is inlined"
 "$SKILL/deck.sh" lint slides.html --fix-plan # only when check failed: what to fix, per slide
 ```
 
-Open `slides.html` in the app's editor (or `artifact.import` it) and walk the
-pages once: nothing clipped at the canvas edge (a long CJK line is the usual
-offender), every page reads against its theme, the last page is a real closing
-beat rather than a dangling fragment.
+Then the render gate (`references/review.md`): `review render slides.html --out .review/`,
+record one verdict per page after looking at `pages/page-N.png`, and `review finalize` —
+**`artifact.import` only after `finalize` exits 0**. `review render` uses the Chromium
+the app already ships; there is no 600MB install on this path.
 
 ## 9. Export
 
@@ -142,6 +144,7 @@ images itself, and it never writes `.pptx` from scratch. `pptx_render.py`
 ## 10. What NOT to do
 
 - Don't hand-author from a blank file — scaffold first.
+- Don't import before `deck.py review finalize` exits 0.
 - Don't use raw hex colours in slide markup; use tokens (`var(--fg)`, …).
 - Don't load animation frameworks or CDN chart libraries. Charts ship as inline
   SVG from `references/graphics.md` (the export contract), not as live JS.
@@ -161,5 +164,5 @@ images itself, and it never writes `.pptx` from scratch. `pptx_render.py`
   to system fonts and PPTX metrics follow the fallback. The live stage is always
   correct.
 - **`deck.py lint` PASS but the page looks wrong** — lint only covers the
-  objective H1–H5 rules. Overflow/overlap need the render + review flow
-  (SKILL.md §Delivery; the state machine lands in the next iteration).
+  objective H1–H7 rules. Overflow/overlap/empty pages need the render + review flow
+  (`deck.py review render` → `record` → `finalize`, `references/review.md`).

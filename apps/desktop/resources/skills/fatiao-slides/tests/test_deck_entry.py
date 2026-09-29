@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Issue #7 P0 acceptance tests for the fatiao-slides entry point.
+"""Issue #7 P0/P1 acceptance tests for the fatiao-slides entry point.
 
 Covers: doctor, stats, the filled cover slots + --check-copy (R05), lint --json /
---fix-plan (R02), the inlining gate in `check` (R16) and the docs/scripts
-consistency gate (R03/R04). Every command runs through the real launcher so the
-interpreter-resolution path is exercised too.
+--fix-plan (R02), the P1 forwarding subcommands (R06 fit / R07 review / R08 emit+render),
+the inlining gate in `check` (R16) and the docs/scripts consistency gate (R03/R04).
+Every command runs through the real launcher so the interpreter-resolution path is
+exercised too.
 
     python tests/test_deck_entry.py
 """
@@ -12,6 +13,7 @@ interpreter-resolution path is exercised too.
 from __future__ import annotations
 
 import base64
+import importlib.util
 import json
 import subprocess
 import sys
@@ -124,6 +126,63 @@ clean.write_text(
 check("clean deck passes lint", run("lint", str(clean)).returncode == 0)
 check("clean deck passes check", run("check", str(clean)).returncode == 0)
 
+# ── P1 lanes through the single entry: fit / emit / render / review ──────
+fit_list = run("fit", "list")
+check("fit list prints the slot contracts",
+      fit_list.returncode == 0 and "hero-number" in fit_list.stdout and "asym-2-1" in fit_list.stdout,
+      fit_list.stderr[-200:])
+fit_json = run("fit", "list", "--json")
+try:
+    contracts = json.loads(fit_json.stdout)
+    ok_contracts = isinstance(contracts, list) and {c["family"] for c in contracts} >= {"hero-number", "asym-2-1"}
+except Exception as exc:  # noqa: BLE001
+    contracts, ok_contracts = [], False
+    print("fit list --json parse error:", exc)
+check("fit list --json parses", ok_contracts, fit_json.stdout[:160])
+
+copy_bad = tmp / "copy-bad.json"
+copy_bad.write_text(json.dumps({"metric": "12ms", "headline": "长" * 200}), encoding="utf-8")
+fit_bad = run("fit", "validate", "hero-number", str(copy_bad))
+check("fit validate fails over-cap copy and keeps the geometry",
+      fit_bad.returncode == 1 and "geometry untouched" in fit_bad.stdout, fit_bad.stdout[-200:])
+copy_good = tmp / "copy-good.json"
+copy_good.write_text(json.dumps({"metric": "12ms", "headline": "冷启动 12ms"}), encoding="utf-8")
+check("fit validate passes copy within capacity",
+      run("fit", "validate", "hero-number", str(copy_good)).returncode == 0)
+
+deck = tmp / "rt" / "deck.html"
+deck.parent.mkdir(parents=True, exist_ok=True)
+scaffold = run("scaffold", "--audience", "tech-share", "--out", str(deck), cwd=tmp)
+check("scaffold writes a deck", scaffold.returncode == 0 and deck.is_file(), scaffold.stderr[-200:])
+deck_json = deck.parent / "deck.json"
+emit = run("emit", "json", str(deck), "--out", str(deck_json), cwd=tmp)
+check("emit json writes a block document", emit.returncode == 0 and deck_json.is_file(), emit.stderr[-200:])
+try:
+    doc = json.loads(deck_json.read_text(encoding="utf-8"))
+    ok_doc = len(doc.get("slides", [])) == 5 and all("family" in s for s in doc["slides"])
+except Exception as exc:  # noqa: BLE001
+    ok_doc = False
+    print("emit json parse error:", exc)
+check("emitted document carries one entry per slide", ok_doc)
+roundtrip = deck.parent / "roundtrip.html"
+render = run("render", "--from-json", str(deck_json), "--out", str(roundtrip), cwd=tmp)
+check("render --from-json rewrites the deck", render.returncode == 0 and roundtrip.is_file(), render.stderr[-200:])
+check("untouched HTML -> JSON -> HTML round trip is byte-identical",
+      roundtrip.is_file() and roundtrip.read_bytes() == deck.read_bytes())
+
+review_dir = deck.parent / "review"
+review_render = run("review", "render", str(deck), "--out", str(review_dir), cwd=tmp)
+if review_render.returncode == 2:
+    check("review render reports no Chromium instead of downloading one",
+          "no Chromium" in review_render.stderr, review_render.stderr[-200:])
+else:
+    check("review render screenshots and measures every page",
+          review_render.returncode == 0 and (review_dir / "render.json").is_file(),
+          review_render.stderr[-300:])
+finalize = run("review", "finalize", "--out", str(review_dir), cwd=tmp)
+check("review finalize is blocked before any page verdict", finalize.returncode == 1,
+      finalize.stdout[-200:] + finalize.stderr[-200:])
+
 # ── R16: un-inlined local image blocks delivery ──────────────────────────
 img_dir = tmp / "imgflow"
 img_dir.mkdir()
@@ -144,6 +203,150 @@ inlined = run("inline", str(img_html), cwd=img_dir)
 check("inline exits 0", inlined.returncode == 0, inlined.stderr[-200:])
 check("inline rewrote the file to a data URL", "data:image/png;base64," in img_html.read_text(encoding="utf-8"))
 check("check passes after inlining", run("check", str(img_html), cwd=img_dir).returncode == 0)
+
+# ── V5 repair: exact stats/rule-range gates + flag-order parsing ─────────
+def _load(name: str, rel: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / rel)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+cons = _load("fatiao_consistency_v5", "scripts/check_consistency.py")
+assemble = _load("fatiao_assemble_v5", "scripts/assemble_deck.py")
+cat_stats = assemble.stats()
+skill_text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+
+pristine = cons.stat_claim_problems(skill_text, cat_stats, "SKILL.md")
+check("stats gate is clean on the pristine SKILL.md", pristine == [], str(pristine[:2]))
+for label, old, new in (
+    ("stats line families=20", "families=20", "families=19"),
+    ("bold **39 themes**", "**39 themes**", "**36 themes**"),
+    ("heading ### The 20 families", "### The 20 families", "### The 21 families"),
+    ("phrase 25 of the 39 themes", "25 of the 39 themes", "24 of the 39 themes"),
+    ("bold **54 single-page layouts**", "**54 single-page layouts**", "**53 single-page layouts**"),
+    ("bold id list all **39** ids", "lists all **39** ids", "lists all **36** ids"),
+    ("family-pages total", "the 20 are the 16 family pages", "the 21 are the 17 family pages"),
+    ("family-pages split", "the 16 family pages", "the 17 family pages"),
+    ("family-pages phrase replaced", "the 20 are the 16 family pages", "21 are the 17"),
+):
+    mutated = skill_text.replace(old, new)
+    if mutated == skill_text:
+        check(f"stats gate: {label} mutation applies", False, f"{old!r} not found in SKILL.md")
+    else:
+        found = cons.stat_claim_problems(mutated, cat_stats, "SKILL.md")
+        check(f"stats gate catches {label}", bool(found), str(found[:1]))
+
+check("rule-range gate catches H1-H5 while lint enforces H1-H7",
+      bool(cons.lint_range_problems("see H1–H5", 7, "references/x.md")))
+check("rule-range gate accepts the enforced H1-H7",
+      cons.lint_range_problems("see H1–H7", 7, "references/x.md") == [])
+check("rule-range gate requires SKILL.md to state the range",
+      bool(cons.lint_range_problems("no range here", 7, "SKILL.md", required=True)))
+
+# the gates must read every reference doc, not just SKILL.md (the verifier's blind spot)
+range_doc = tmp / "range-doc.md"
+range_doc.write_text("All rules H1–H5 apply.\n", encoding="utf-8")
+bare_doc = tmp / "bare-doc.md"
+bare_doc.write_text("python scripts/review.py render deck.html\n", encoding="utf-8")
+real_doc_files = cons.doc_files
+cons.doc_files = lambda: [range_doc]
+range_problems: list[str] = []
+cons.check_lint_rules(range_problems)
+cons.doc_files = lambda: [bare_doc]
+bare_problems: list[str] = []
+cons.check_no_bare_python(bare_problems)
+cons.doc_files = real_doc_files
+check("rule-range gate scans reference docs too",
+      any("range-doc.md" in p for p in range_problems), str(range_problems))
+check("bare-python gate scans reference docs too",
+      any("bare-doc.md" in p for p in bare_problems), str(bare_problems))
+check("bare-python gate catches the unquoted form",
+      bool(cons.find_bare_python("python scripts/review.py render deck.html")))
+check("bare-python gate catches the quoted form",
+      bool(cons.find_bare_python('python "C:\\x\\python.exe" -c 1')))
+check("bare-python gate ignores prose and python-pptx",
+      cons.find_bare_python("has no `python` on PATH; python-pptx is preinstalled") == [])
+
+flag_first = run("lint", "--json", str(clean))
+check("lint --json FILE (flag before the file) works", flag_first.returncode == 0, flag_first.stderr[-200:])
+check("check --json FILE (flag before the file) works",
+      run("check", "--json", str(clean)).returncode == 0)
+limited = run("check", str(clean), "--limit", "5")
+check("check FILE --limit 5 does not treat 5 as a path",
+      limited.returncode == 0 and "not a file" not in limited.stderr, limited.stderr[-200:])
+limited = run("check", "--limit", "5", str(clean))
+check("check --limit 5 FILE works",
+      limited.returncode == 0 and "not a file" not in limited.stderr, limited.stderr[-200:])
+check("check still fails the bad deck with --limit", run("check", str(bad), "--limit", "5").returncode == 1)
+
+# ── V5 repair r2: quote-aware image gate + R16 alt/4MB/24MB, slots CLI, title escape
+img2 = tmp / "imggate2"
+img2.mkdir()
+(img2 / "shot.png").write_bytes(png)
+gt = img2 / "gt.html"
+gt.write_text(
+    '<!doctype html><html><head><style>body{margin:0}</style></head><body>'
+    '<div class="deck"><section class="slide" data-page="1">'
+    '<img alt="Growth > Churn" src="shot.png"></section></div></body></html>',
+    encoding="utf-8",
+)
+gt_gate = run("check", str(gt), cwd=img2)
+check("check scans a <img> whose attribute value contains '>' (quote-aware)",
+      gt_gate.returncode == 1 and "not inlined" in gt_gate.stderr and "gt.html:1" in gt_gate.stderr,
+      gt_gate.stderr[-200:])
+gt_inline = run("inline", str(gt), cwd=img2)
+check("inline fixes exactly what that gate blocks (R16 remedy is not a no-op)",
+      gt_inline.returncode == 0 and "shot.png" in gt_inline.stdout, gt_inline.stdout[-200:])
+check("check passes after that inline", run("check", str(gt), cwd=img2).returncode == 0)
+
+noalt = img2 / "noalt.html"
+noalt.write_text(
+    '<!doctype html><html><head><style>body{margin:0}</style></head><body><div class="deck">'
+    '<section class="slide" data-page="1"><img src="data:image/png;base64,AAAA"></section>'
+    '</div></body></html>',
+    encoding="utf-8",
+)
+noalt_gate = run("check", str(noalt), cwd=img2)
+check("check requires an alt attribute on a real <img>",
+      noalt_gate.returncode == 1 and "no alt" in noalt_gate.stderr, noalt_gate.stderr[-200:])
+
+# budgets are constants, so scale them instead of writing a 70MB fixture
+deck_mod = _load("fatiao_deck_v5", "scripts/deck.py")
+deck_mod.IMG_MAX_BYTES = 100
+deck_mod.DOC_MAX_BYTES = 150
+budget = img2 / "budget.html"
+budget.write_text(
+    '<!doctype html><html><head><style>body{margin:0}</style></head><body><div class="deck">'
+    '<section class="slide" data-page="1"><img alt="a" src="data:image/png;base64,' + "A" * 160 + '">'
+    '<img alt="b" src="data:image/png;base64,' + "A" * 160 + '"></section></div></body></html>',
+    encoding="utf-8",
+)
+budget_problems = deck_mod.check_images([str(budget)])
+check("check enforces the per-image 4MB budget (scaled)",
+      any("per-image budget" in p for p in budget_problems), str(budget_problems))
+check("check enforces the 24MB document budget (scaled)",
+      any("document budget" in p for p in budget_problems), str(budget_problems))
+
+# `slots --theme` was accepted and silently dropped
+reject_dir = tmp / "slot-theme"
+theme_reject = run("slots", "--theme", "aurora", "--out", str(reject_dir), cwd=tmp)
+check("slots --theme is rejected, not silently ignored",
+      theme_reject.returncode == 2 and "not supported" in theme_reject.stderr, theme_reject.stderr[-200:])
+check("...and writes no covers", not reject_dir.exists())
+
+# `slots --title` must not break out of <title>
+escape_dir = tmp / "slot-escape"
+escape = run("slots", "--title", "</title><script>alert(1)</script>", "--out", str(escape_dir), cwd=tmp)
+escape_html = (escape_dir / "cover-1.html").read_text(encoding="utf-8") if escape_dir.is_dir() else ""
+check("slots escapes the <title> text",
+      escape.returncode == 0 and "<title>&lt;/title&gt;&lt;script&gt;" in escape_html,
+      escape.stderr[-200:])
+check("...and the payload never lands as a live element", "<script>alert(1)" not in escape_html)
+
+# the starter carries prose <img> mentions and placeholders - the gate must stay quiet
+check("scaffold output still passes check", run("check", str(deck), cwd=tmp).returncode == 0)
 
 # ── consistency gate ─────────────────────────────────────────────────────
 consistency = subprocess.run([PY, str(ROOT / "scripts" / "check_consistency.py")], capture_output=True, text=True)

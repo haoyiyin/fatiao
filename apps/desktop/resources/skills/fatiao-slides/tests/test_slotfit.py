@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""Issue #7 R06 acceptance tests for the constrained-composition slot engine.
+
+    python tests/test_slotfit.py
+
+Covers: contract <-> template reverse-check (ids / order / required flags, no drift),
+`validate()` for required / kind / max_chars / max_lines / fill band, `fill()`
+geometry byte-identity and round-trip, `capacity_report()`, `slots_listing()`.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import slotfit  # noqa: E402
+
+failures = 0
+
+def check(name: str, cond: bool, detail: str = "") -> None:
+    global failures
+    if cond:
+        print(f"PASS {name}")
+    else:
+        failures += 1
+        print(f"FAIL {name} {detail}")
+
+# Every contract in templates/slots/ is reverse-checked; the two completed families must be there.
+FAMILIES = slotfit.family_names()
+check("both completed families have a contract",
+      {"asym-2-1", "hero-number"} <= set(FAMILIES), str(FAMILIES))
+
+def template_content(family: str) -> dict:
+    """The template's own placeholder copy, keyed by slot id."""
+    section = slotfit.template_section(family)
+    return {f["id"]: slotfit.slot_text(f["html"]) for f in slotfit.scan_slots(section)}
+
+def mask_slot_text(html: str) -> str:
+    """Blank every slot's inner text; what is left must be byte-identical to the template."""
+    out = html
+    for found in reversed(slotfit.scan_slots(html)):
+        out = out[: found["start"]] + "\0" + out[found["end"]:]
+    return out
+
+# ── catalog ───────────────────────────────────────────────────────────────
+listing = slotfit.slots_listing()
+check("slots_listing covers exactly the two finished families",
+      [x["family"] for x in listing] == FAMILIES, str([x["family"] for x in listing]))
+check("slots_listing carries template/slots/capacity",
+      all({"template", "slots", "capacity"} <= set(x) for x in listing))
+check("slots_listing is JSON-serialisable", isinstance(json.dumps(listing), str))
+
+# ── per-family contract <-> template reverse-check ────────────────────────
+for family in FAMILIES:
+    spec = slotfit.family_spec(family)
+    template_path = ROOT / spec["template"]
+    section = slotfit.template_section(family)
+    found = slotfit.scan_slots(section)
+    ids = [s["id"] for s in spec["slots"]]
+    found_ids = [f["id"] for f in found]
+
+    check(f"{family}: template file exists", template_path.is_file(), str(template_path))
+    check(f"{family}: section carries data-family", f'data-family="{family}"' in section)
+    check(f"{family}: JSON slot ids == template data-slot order", ids == found_ids,
+          f"json={ids} template={found_ids}")
+    check(f"{family}: no duplicate slot ids", len(set(found_ids)) == len(found_ids), str(found_ids))
+    check(f"{family}: every slot is a boolean required flag",
+          all(isinstance(s["required"], bool) for s in spec["slots"]))
+    check(f"{family}: at least one required slot", any(s["required"] for s in spec["slots"]))
+    check(f"{family}: required slots exist in the template",
+          set(ids) >= {s["id"] for s in spec["slots"] if s["required"]})
+    check(f"{family}: kinds are known",
+          all(s["kind"] in slotfit.KNOWN_KINDS for s in spec["slots"]), str(ids))
+    cap = spec["capacity"]
+    check(f"{family}: capacity bounds are sane",
+          0.0 <= cap["fill_ratio_min"] < cap["fill_ratio_max"] <= 1.0, str(cap))
+    check(f"{family}: max_chars > max_lines (a line estimate is possible)",
+          all(s["max_chars"] >= s["max_lines"] for s in spec["slots"]))
+
+    # The shipped placeholder copy must validate clean: a template may never advertise
+    # a page its own contract rejects.
+    content = template_content(family)
+    problems = slotfit.validate(content, family)
+    check(f"{family}: shipped placeholder copy validates clean", problems == [], str(problems))
+
+    # fill() round-trip: with the template's own copy the section must come back
+    # byte-identical - proof that fill only touches text nodes.
+    result = slotfit.fill(family, content)
+    check(f"{family}: fill round-trip is byte-identical", result.html == section,
+          f"len {len(result.html)} != {len(section)}")
+    check(f"{family}: round-trip is not degraded", not result.degraded, str(result.problems))
+    check(f"{family}: fill -> re-scan keeps ids and order",
+          [f["id"] for f in slotfit.scan_slots(result.html)] == found_ids)
+
+    # capacity_report sees every declared slot and measures the shipped copy.
+    report = slotfit.capacity_report(result.html)
+    check(f"{family}: capacity_report covers every declared slot", set(report) == set(ids),
+          str(sorted(report)))
+    check(f"{family}: est_fill is a number in [0, 1] for shipped copy",
+          all(isinstance(v["est_fill"], float) and 0.0 <= v["est_fill"] <= 1.0 for v in report.values()),
+          str(report))
+    check(f"{family}: report lines <= contract max_lines",
+          all(report[s["id"]]["lines"] <= s["max_lines"] for s in spec["slots"]), str(report))
+    check(f"{family}: report chars match the visible copy",
+          all(report[s["id"]]["chars"] == len(content[s["id"]]) for s in spec["slots"]), str(report))
+
+# ── fill semantics: absent / partial copy ─────────────────────────────────
+hero_content = template_content("hero-number")
+partial = slotfit.fill("hero-number", {"metric": "87%", "headline": "续费率"})
+check("fill replaces supplied slots", "87%" in partial.html and "续费率" in partial.html)
+check("fill keeps the template copy for absent slots", "CORE METRIC" in partial.html)
+check("partial fill is not degraded (required slots supplied)", not partial.degraded, str(partial.problems))
+empty_optional = slotfit.fill("hero-number", dict(hero_content, support=""))
+check("fill treats an empty value as absent (placeholder kept)", "口径" in empty_optional.html)
+check("fill -> str() is the section", str(partial) == partial.html)
+
+# ── the acceptance case: a 200-char headline ──────────────────────────────
+over = dict(hero_content, headline="超" * 200)
+problems = slotfit.validate(over, "hero-number")
+rules = {p.rule for p in problems}
+check("200-char headline: reported out of capacity", "slot.max_chars" in rules, str(sorted(rules)))
+check("200-char headline: over the line ceiling too", "slot.max_lines" in rules, str(sorted(rules)))
+check("200-char headline: family fill band exceeded", "slot.fill_max" in rules, str(sorted(rules)))
+check("200-char headline: severity is major (lint reports it)",
+      all(p.severity == "major" for p in problems if p.slot != "*") and
+      all(p.severity == "major" for p in problems if p.slot == "*")
+      and all(p.severity in ("blocker", "major", "minor") for p in problems))
+check("every problem carries rule/slot/severity/description/suggested_fix",
+      all(len(p) == 5 and p.rule and p.slot and p.description and p.suggested_fix for p in problems))
+check("out-of-capacity is degraded", slotfit.fill("hero-number", over).degraded)
+
+section = slotfit.template_section("hero-number")
+filled = slotfit.fill("hero-number", over)
+check("fill still emits the over-long copy (no silent truncation)", "超" * 200 in filled.html)
+check("required/fill checks: geometry byte-identical outside slot text",
+      mask_slot_text(filled.html) == mask_slot_text(section),
+      "bytes changed outside the data-slot text nodes")
+check("byte delta == the length difference of the one changed text node",
+      len(filled.html) - len(section) == 200 - len(hero_content["headline"]),
+      f"{len(filled.html) - len(section)}")
+report = slotfit.capacity_report(filled.html, "hero-number")
+check("capacity_report flags the overrun (est_fill > 1)", report["headline"]["est_fill"] > 1,
+      str(report["headline"]))
+check("capacity_report counts exactly the rendered copy", report["headline"]["chars"] == 200,
+      str(report["headline"]))
+check("capacity_report infers the family from data-family without an argument",
+      slotfit.capacity_report(filled.html) == report)
+
+# ── validate: required / kind / unknown ───────────────────────────────────
+missing = slotfit.validate({"headline": "x"}, "hero-number")
+check("missing required slot is a blocker",
+      any(p.rule == "slot.required" and p.severity == "blocker" and p.slot == "metric" for p in missing),
+      str(missing))
+kind = slotfit.validate({"metric": 42, "headline": "x"}, "hero-number")
+check("non-string value is a kind problem",
+      any(p.rule == "slot.kind" and p.severity == "major" and p.slot == "metric" for p in kind), str(kind))
+kind_dict = slotfit.validate({"metric": {"kind": "image"}, "headline": "x"}, "hero-number")
+check("dict with a mismatching kind is a kind problem",
+      any(p.rule == "slot.kind" and p.slot == "metric" for p in kind_dict), str(kind_dict))
+dict_ok = slotfit.validate({"metric": {"kind": "text", "text": "87%"}, "headline": "x"}, "hero-number")
+check("dict with kind=text is accepted", dict_ok == [], str(dict_ok))
+filled_dict = slotfit.fill("hero-number", {"metric": {"kind": "text", "text": "87%"}, "headline": "x"})
+check("fill understands the {kind,text} object form", "87%" in filled_dict.html)
+unknown = slotfit.validate({"headline": "x", "bogus": "y"}, "hero-number")
+check("unknown slot key is reported (minor)",
+      any(p.rule == "slot.unknown" and p.severity == "minor" and p.slot == "bogus" for p in unknown),
+      str(unknown))
+
+# fill ratio applies only once the required slots have copy.
+thin = slotfit.validate({"metric": "1", "headline": ""}, "hero-number")
+check("an empty required slot is missing, not a capacity warning",
+      any(p.rule == "slot.required" and p.slot == "headline" for p in thin) and
+      not any(p.rule == "slot.fill_min" for p in thin), str(thin))
+
+# ── R06 repair: supplied copy is emitted verbatim, one slot at a time ─────
+braced = slotfit.fill("hero-number", {"metric": "{{x}}", "headline": "ok"})
+braced_inner = {f["id"]: f["html"] for f in slotfit.scan_slots(braced.html)}
+check("copy containing {{...}} is not stripped from the output", braced_inner["metric"] == "{{x}}",
+      repr(braced_inner["metric"]))
+check("...and the braces are ordinary copy, not a validation problem",
+      slotfit.validate({"metric": "{{x}}", "headline": "ok"}, "hero-number") == [] and not braced.degraded)
+cross = slotfit.fill("hero-number", {"metric": "{{headline}}", "headline": "REAL"})
+cross_inner = {f["id"]: f["html"] for f in slotfit.scan_slots(cross.html)}
+check("one slot's text never interpolates into another", cross_inner["metric"] == "{{headline}}",
+      repr(cross_inner["metric"]))
+check("...while the named slot still gets its own copy", cross_inner["headline"] == "REAL")
+
+# ── R06 repair: a blank value means the same in every accepted shape ──────
+plain_blank = slotfit.validate({"metric": "", "headline": "x"}, "hero-number")
+dict_blank = slotfit.validate({"metric": {"kind": "text", "text": "   "}, "headline": "x"}, "hero-number")
+check("blank required slot is a blocker in both accepted shapes",
+      [p.rule for p in plain_blank] == [p.rule for p in dict_blank] == ["slot.required"]
+      and plain_blank[0].severity == dict_blank[0].severity == "blocker",
+      f"{plain_blank} vs {dict_blank}")
+filled_blank = slotfit.fill("hero-number", {"metric": {"kind": "text", "text": ""}, "headline": "x"})
+check("fill keeps the placeholder for a dict-wrapped blank copy and degrades",
+      "42%" in filled_blank.html and filled_blank.degraded)
+check("capacity_report measures the emitted placeholder, the blocker names the missing copy",
+      slotfit.capacity_report(filled_blank.html)["metric"]["chars"] == 3
+      and any(p.rule == "slot.required" for p in filled_blank.problems))
+
+# ── R06 repair: advice order is type -> copy -> family ────────────────────
+advice = next(p.suggested_fix for p in slotfit.validate(over, "hero-number") if p.rule == "slot.max_chars")
+check("capacity advice: shrink the type first, shorten the copy second, family last",
+      advice.index("shrink") < advice.index("copy") < advice.index("family"), advice)
+
+# ── R06 acceptance: a filled 5-page deck is checked page by page ──────────
+five_pages = [
+    slotfit.fill("hero-number", dict(hero_content, metric=metric)).html
+    for metric in ("87%", "12ms", "3.2x", "99.9%", "48h")
+]
+deck5 = '<div class="deck">\n' + "\n".join(five_pages) + "\n</div>"
+check("5-page filled deck: every page is seen",
+      [(r["index"], r["family"]) for r in slotfit.capacity_reports(deck5)]
+      == [(i, "hero-number") for i in range(1, 6)], str(slotfit.capacity_reports(deck5)))
+check("5-page filled deck: no capacity finding on any page",
+      slotfit.deck_problems(deck5) == [], str(slotfit.deck_problems(deck5)))
+over_page = slotfit.fill("hero-number", {"metric": "123", "headline": "超" * 200}).html
+deck_mixed = '<div class="deck">\n' + five_pages[0] + "\n" + over_page + "\n</div>"
+found = slotfit.deck_problems(deck_mixed)
+check("over-capacity copy is found on the page it is on (not merged by slot id)",
+      len(found) == 1 and found[0]["section"] == 2
+      and {"slot.max_chars", "slot.max_lines"} <= {p.rule for p in found[0]["problems"]},
+      str(found))
+check("deck findings carry the validate()-shaped fields a lint mapping needs",
+      all(len(p) == 5 and p.rule and p.severity in ("blocker", "major", "minor")
+          and p.description and p.suggested_fix for p in found[0]["problems"]))
+check("section_problems is the same view for one filled section",
+      slotfit.section_problems(five_pages[0]) == []
+      and any(p.rule == "slot.max_chars" for p in slotfit.section_problems(over_page)))
+try:
+    slotfit.capacity_report(deck_mixed)
+    check("capacity_report refuses a multi-section document instead of merging slots", False,
+          "no error raised")
+except ValueError as exc:
+    check("capacity_report refuses a multi-section document instead of merging slots",
+          "capacity_reports" in str(exc), str(exc))
+
+# ── asym-2-1 geometry under a real re-fill ────────────────────────────────
+asym = template_content("asym-2-1")
+rewritten = dict(asym)
+rewritten["heading"] = "为什么左边更重"
+rewritten["point-1"] = "主张在左，证据在右。"
+refill = slotfit.fill("asym-2-1", rewritten)
+check("asym re-fill: geometry byte-identical outside slot text",
+      mask_slot_text(refill.html) == mask_slot_text(slotfit.template_section("asym-2-1")))
+check("asym re-fill: new copy present, untouched slots still placeholders",
+      "为什么左边更重" in refill.html and "右卡用 card-soft 弱化" in refill.html)
+check("asym re-fill: not degraded", not refill.degraded, str(refill.problems))
+
+# ── fail-closed on an unknown family / section ────────────────────────────
+try:
+    slotfit.family_spec("cover-split")
+    check("unknown family raises (cover-split has no contract yet)", False, "no error raised")
+except ValueError as exc:
+    check("unknown family raises", "no slot contract" in str(exc), str(exc))
+try:
+    slotfit.capacity_report('<div class="deck"><section class="slide">no slots</section></div>')
+    check("slot-less section raises instead of guessing", False, "no error raised")
+except ValueError as exc:
+    check("slot-less section raises instead of guessing", "cannot infer" in str(exc), str(exc))
+
+print("\ntest_slotfit: " + ("OK" if failures == 0 else f"{failures} FAILED"))
+sys.exit(1 if failures else 0)
