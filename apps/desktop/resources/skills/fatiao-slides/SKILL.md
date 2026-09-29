@@ -44,7 +44,7 @@ design system: **do not use it here** — it exists for the design system, not f
 
 | The user wants | You do |
 |---|---|
-| Slides / 演示 / PPT | **Three cover previews first, then the pick** (§Style discovery) → outline as `page → family` (§Composition) → `deck.py scaffold` → replace copy page by page → `deck.py check` → **§Delivery gate** (`review render` → per-page `record` → `review finalize`) → `artifact.import { path }` |
+| Slides / 演示 / PPT | **Three cover previews first, then the pick** (§Style discovery) → outline as `page → family` (§Composition) → `deck.py scaffold` → replace copy page by page → `deck.py check` → **§Delivery gate** (`review render` → per-page `record` → `review finalize`; after exporting also `regress --record` + `finalize --after-export`) → `artifact.import { path }` |
 | "A .pptx file" | Same HTML, then tell them: **导出 → PDF first, PPTX second** — do **not** write `.pptx` |
 | To read an existing `.pptx` | `deck.py` scripts: `pptx_read.py slides.pptx --outline` (`--notes`, `--images DIR`) |
 | That existing `.pptx` edited in place | `pptx_edit.py` (same launcher) |
@@ -259,14 +259,16 @@ rules talking back — they do not fail the lint, but they are usually right, an
 
 Lint fails on nothing else — emoji, kicker counts and rotation are FREE there. FREE means *the lint won't fail you*, not *no opinion*: §Composition above is the design contract, and the `[note]` lines lint prints come from it. `references/constraints.md` under *FREE* has the reasons behind each one.
 
-## Delivery — lint, then render/record/finalize
+## Delivery — lint, then render/record/finalize, then the export check
 
 ```
 scaffold -> author pages -> deck.py check -> deck.py review render -> per-page record
-         -> deck.py review finalize -> artifact.import
+         -> deck.py review finalize -> export -> deck.py regress --record
+         -> finalize --after-export -> artifact.import
 ```
 
-**`artifact.import` does not happen until `finalize` exits 0.** Static lint cannot see a clipped box,
+**`artifact.import` does not happen until `finalize` exits 0** — and when the deck was exported
+(PPTX/PDF), until `finalize --after-export` does. Static lint cannot see a clipped box,
 a block sitting on top of its neighbour or a page that is half empty — those are measured from a real
 render:
 
@@ -287,9 +289,20 @@ blocker/major finding. Editing the shared CSS voids every page review by design.
 it cannot find one, and never downloads anything. Fonts are forced offline, so an unreachable CDN
 cannot hang the render (the static side prints a `[note]` about export font fallback).
 
+**The export is a second renderer.** After exporting, `deck.py regress slides.html --export
+slides.pptx --record` reads the `.pptx` back and reports blocks whose box moved, whose text no
+longer matches, or whose line budget no longer fits; that verdict is what `finalize --after-export`
+waits for. The three outputs are honest about what they carry:
+
+| Output | Priority | What it does not carry over |
+|---|---|---|
+| HTML | full interactivity — the source of truth | nothing; it is the artifact the review gate measured |
+| PPTX | **editable** — shapes and text stay editable, fonts are embedded (Latin) | deck runtime chrome (page numbers, progress bar), `text-transform` casing, animations/transitions, shadows and background filters, CJK fonts (subsetted or substituted — the wrap check exists because of this) |
+| PDF | **fidelity** — the browser's own layout, fonts inlined | interactivity, editable text objects, and anything the print stylesheet drops |
+
 - family capacity, `validate()` / `fill()` and the slot contracts: `references/slots.md`;
-- review contract, invalidation rules (`shared_hash` / page PNG hashes) and findings:
-  `references/review.md`.
+- review contract, invalidation rules (`shared_hash` / page PNG hashes), findings and the
+  export regression: `references/review.md`.
 
 ### Block model — JSON is a first-class output
 

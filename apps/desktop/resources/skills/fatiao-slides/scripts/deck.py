@@ -70,7 +70,7 @@ DOC_MAX_BYTES = 24 * 1024 * 1024
 # as a valid command (issue #7 D-7).
 SUBCOMMANDS = frozenset({
     "doctor", "stats", "themes", "layouts", "scaffold", "slots", "fit", "lint",
-    "inline", "check", "review", "emit", "render",
+    "inline", "check", "review", "regress", "emit", "render",
 })
 
 # `<img src>` was the only shape the R16 gate parsed, so the documented logo
@@ -667,6 +667,8 @@ def _forward_cmd(argv: list[str]) -> int | None:
         return _forward("slotfit.py", rest, "deck.py fit")
     if cmd == "review":
         return _forward("review.py", rest, "deck.py review")
+    if cmd == "regress":
+        return _forward("regress.py", rest, "deck.py regress")
     if cmd == "lint":
         return _forward("lint-deck.py", rest, "deck.py lint")
     if cmd == "inline":

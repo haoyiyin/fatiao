@@ -710,6 +710,22 @@ PROBE_JS = """<script data-fatiao-review="injected">
       if (r.width <= 0 && r.height <= 0) { continue; }
       var cs = getComputedStyle(el);
       var text = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+      // R09 needs the truth about line boxes: after the font swap the exported file
+      // re-wraps on its own, and only the DOM knows how many lines the page really uses.
+      var line_boxes = null;
+      if (text.length) {
+        try {
+          var rg = document.createRange();
+          rg.selectNodeContents(el);
+          var rects = rg.getClientRects(), tops = {}, n = 0, ri;
+          for (ri = 0; ri < rects.length; ri++) {
+            if (rects[ri].width <= 0 && rects[ri].height <= 0) { continue; }
+            var top = Math.round(rects[ri].top);
+            if (!tops[top]) { tops[top] = 1; n++; }
+          }
+          line_boxes = n || null;
+        } catch (e) { line_boxes = null; }
+      }
       var depth = 0, p = el.parentNode;
       while (p && p !== slide) { depth++; p = p.parentNode; }
       // nearest RECORDED ancestor: depth alone cannot rebuild containment when a
@@ -726,8 +742,10 @@ PROBE_JS = """<script data-fatiao-review="injected">
         depth: depth,
         tag: el.tagName.toLowerCase(),
         cls: String(el.className || '').slice(0, 80),
+        slot: el.getAttribute && el.getAttribute('data-slot') ? String(el.getAttribute('data-slot')).slice(0, 60) : null,
         text: text.slice(0, __TEXT_LEN__),
         has_text: text.length > 0,
+        line_boxes: line_boxes,
         rect: rect(r, cr, scale),
         scroll: { w: el.scrollWidth, h: el.scrollHeight },
         client: { w: el.clientWidth, h: el.clientHeight },

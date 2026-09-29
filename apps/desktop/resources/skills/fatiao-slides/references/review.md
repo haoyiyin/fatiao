@@ -209,11 +209,39 @@ Editing a page's copy only → rule 1 (re-render), page 1's pass survives if its
 byte-identical. Editing `<style>` → rule 2 (everything is re-reviewed). That asymmetry
 is the whole point: shared CSS is a global change, one page's text is not.
 
-## 7. `finalize --after-export` (the R09 hook)
+## 7. `finalize --after-export` — `regress.py`, then your eyes (the R09 hook)
 
 HTML rendering passing does **not** mean the exported artifact is right: Office uses its
-own line boxes and swaps fonts. `finalize --after-export` additionally requires a
-deck-level verdict recorded after you looked at the exported file:
+own line boxes and swaps fonts. Two steps close that gap, in this order.
+
+**1. `deck.py regress` — the automated leg.** It reads the exported `.pptx` back (zip +
+XML; no python-pptx needed) and compares every text block against the render
+measurements:
+
+```sh
+deck.py regress slides.html --export slides.pptx --out .review --record
+```
+
+* `off-by` — the exported box moved (position/height, or got narrower than the rendered
+text). Reported with `delta_px` and `culprit_block_id`; a whole-factor error means the
+model-px -> pt conversion drifted.
+* `text-changed` / `missing-in-export` — the run no longer matches the page, or the
+exporter dropped the block (a truncated run, a lost entity, a dead font).
+* `text-wrap` — the line budget: the box cannot hold the line count the page renders, or
+the font swap needs more lines than the page uses (the CJK failure mode).
+* `--save-baseline` / `--baseline` add the render-vs-approved-state check: a headline
+  changed from 96px to 120px is reported on its page with the culprit block.
+
+`--record` writes the verdict into `export-reviews.jsonl`, which is exactly what
+`finalize --after-export` waits for:
+
+```sh
+deck.py regress slides.html --export slides.pptx --record    # fail => delivery stays blocked
+deck.py review finalize --after-export                       # exit 0 only with a fresh pass
+```
+
+**2. `review record --kind export` — the human leg**, for what no scanner can see (the
+figure the viewer re-laid out, a table whose columns you had to eyeball):
 
 ```sh
 deck.py review record --kind export --slide 0 --verdict pass \
@@ -223,6 +251,13 @@ deck.py review record --kind export --slide 0 --verdict pass \
 Export findings use the same issue contract (severity + description + suggested_fix,
 `slide` naming the offending page when there is one). Without that record,
 `finalize --after-export` stays blocked; plain `finalize` ignores export reviews.
+
+Honest ceilings: the two measurement paths can disagree on **width** by up to ~15% (the
+exporter re-derives boxes in its own hidden window, absolute CSS constraints like
+`max-width:62ch` land differently), so the width check only fires when the box got
+narrower than the rendered text; the wrap screening is an estimate (CJK 1 em, Latin 0.52 em,
+6% slack) and can be skipped with `--ignore-wrap`; shapes inside a `<p:grpSp>` are read
+without the group transform.
 
 ## 8. What this gate is not
 
