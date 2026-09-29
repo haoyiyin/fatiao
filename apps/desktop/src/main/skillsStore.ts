@@ -48,6 +48,8 @@ export const FACTORY_SKILLS: ReadonlyArray<string> = [
   'agent-browser',
   'plugin-authoring',
   'write-a-skill',
+  // publish — ship the deployed artifact (bundled with the cf-publish plugin)
+  'cloudflare-deploy',
   // research
   'grounded-citations',
   'llm-wiki',

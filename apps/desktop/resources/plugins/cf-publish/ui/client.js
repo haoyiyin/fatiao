@@ -5,9 +5,9 @@
 // fatiao, settings, net, host }. The backend is reached through the generic
 // plugins:call channel (`ctx.host.call(method, args)` → registerService).
 //
-// The panel is built for a non-technical user: it scans the local machine first
-// and offers what it finds as buttons, so "publish my thing" never starts with
-// "which port is it on?".
+// The panel asks for the address the user wants to publish (a local port, an
+// IP:port, or a full URL) and never scans the machine: which service goes public
+// is the user's call, not a guess from a list of listening ports.
 return (ctx) => {
   const { slots, t, host } = ctx
   const h = React.createElement
@@ -48,53 +48,27 @@ return (ctx) => {
     }
   }
 
-  function ServiceRow({ item, disabled, onPick }) {
-    const label = item && item.suggestedName ? item.suggestedName : `:${item && item.port}`
-    return h(
-      Space,
-      { size: 8, wrap: true, style: { marginBottom: 6 } },
-      h(Text, { strong: true }, label),
-      h(Tag, null, `:${item && item.port}`),
-      item && item.risky ? h(Tag, { color: 'warning' }, '⚠️') : null,
-      h(Button, { size: 'small', type: 'primary', disabled: !!disabled, onClick: () => onPick(item) }, t('plugin.cf-publish.useService')),
-    )
-  }
-
   function Panel() {
     const [state, setState] = React.useState(null)
-    const [target, setTarget] = React.useState('3000')
+    const [target, setTarget] = React.useState('')
     const [busy, setBusy] = React.useState(false)
     const [note, setNote] = React.useState(null)
     const [copied, setCopied] = React.useState(false)
-    const [scan, setScan] = React.useState(null)
-    const [scanning, setScanning] = React.useState(false)
 
     const refresh = React.useCallback(async () => {
       const next = await call('cfPublishStatus')
       if (next && typeof next === 'object') {
         setState(next)
-        if (next.lastTarget && !next.url) setTarget((cur) => (cur === '3000' ? String(next.lastTarget) : cur))
+        // Prefill from the last published address (or the configured default port) so a
+        // repeat publish is one click; anything else is typed by the user.
+        if (next.lastTarget) setTarget((cur) => (cur ? cur : String(next.lastTarget)))
       }
       return next
     }, [])
 
-    const runScan = React.useCallback(async () => {
-      setScanning(true)
-      const res = await call('cfPublishDetect')
-      setScanning(false)
-      if (res && Array.isArray(res.services)) setScan(res)
-      return res
-    }, [])
-
     React.useEffect(() => {
       let alive = true
-      refresh().then((next) => {
-        if (!alive) return
-        const opts = (next && next.options) || {}
-        if (!next || !next.url) {
-          if (opts.autoDetect !== false) runScan()
-        }
-      })
+      refresh()
       // 2s keeps the panel honest while cloudflared is still dialling; the
       // backend stops polling by itself once running.
       const timer = setInterval(() => {
@@ -134,12 +108,6 @@ return (ctx) => {
 
     const onPublish = () => publish(target)
 
-    const onPickService = (item) => {
-      if (!item) return
-      setTarget(String(item.port))
-      publish(String(item.port))
-    }
-
     const onStop = async () => {
       setBusy(true)
       const res = await call('cfPublishStop')
@@ -161,7 +129,6 @@ return (ctx) => {
 
     const status = (state && state.status) || 'stopped'
     const url = state && state.url
-    const services = (scan && scan.services) || []
     const children = []
 
     children.push(h(Title, { key: 'title', level: 5, style: { marginTop: 0, marginBottom: 4 } }, t('plugin.cf-publish.title')))
@@ -201,39 +168,27 @@ return (ctx) => {
     }
 
     if (!url) {
-      // 1) what is running right now — one click per service
+      // The address is typed by the user — a local port, an IP:port (another machine),
+      // or a full URL. Nothing is scanned: what goes public is their call.
+      children.push(h(Text, { key: 'target-label', strong: true }, t('plugin.cf-publish.targetLabel')))
       children.push(
         h(
-          Space,
-          { key: 'scan-head', size: 8, style: { marginBottom: 6 } },
-          h(Text, { strong: true }, t('plugin.cf-publish.detectedTitle')),
-          h(Button, { size: 'small', loading: scanning, onClick: runScan }, t('plugin.cf-publish.rescan')),
+          'div',
+          { key: 'target-hint', style: { marginBottom: 6 } },
+          h(Text, { type: 'secondary' }, t('plugin.cf-publish.targetHint')),
         ),
       )
-      if (scanning) {
-        children.push(h(Paragraph, { key: 'scanning', type: 'secondary' }, t('plugin.cf-publish.scanning')))
-      } else if (services.length) {
-        for (let i = 0; i < services.length; i++) {
-          children.push(h(ServiceRow, { key: `svc-${i}`, item: services[i], disabled: busy, onPick: onPickService }))
-        }
-        if (services.some((s) => s && s.risky)) {
-          children.push(h(Paragraph, { key: 'risky', type: 'secondary' }, t('plugin.cf-publish.riskyHint')))
-        }
-      } else {
-        children.push(h(Paragraph, { key: 'none', type: 'secondary' }, t('plugin.cf-publish.scanNone')))
-      }
-
-      // 2) or say the port yourself
       children.push(
         h(
           Space,
-          { key: 'actions-idle', size: 8, wrap: true, style: { marginTop: 10, marginBottom: 12 } },
+          { key: 'actions-idle', size: 8, wrap: true, style: { marginBottom: 12 } },
           h(Input, {
             value: target,
             disabled: busy,
-            style: { width: 200 },
+            style: { width: 240 },
             placeholder: t('plugin.cf-publish.targetPlaceholder'),
             onChange: (e) => setTarget(e && e.target ? e.target.value : ''),
+            onPressEnter: onPublish,
           }),
           h(Button, { type: 'primary', loading: busy, onClick: onPublish }, t('plugin.cf-publish.publish')),
           h(Button, { onClick: refresh, disabled: busy }, t('plugin.cf-publish.refresh')),

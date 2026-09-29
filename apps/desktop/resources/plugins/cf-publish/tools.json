@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "publish-service",
-      "description": "把一个本机服务发布到公网，返回一个临时 https 地址（*.trycloudflare.com）。需要让别人（或用户自己的手机）打开本机服务时用这个：本地开发的网页、demo、接口都行。参数 target 传端口（如 3000）或完整地址（如 http://127.0.0.1:8080）。注意：地址是临时的、随机词、进程一停就失效，同一时刻只能发布一个，并发超过约 200 会返回 429，且不支持 SSE；正式对外请改走命名隧道 + 自有域名。",
+      "description": "把一个地址发布到公网，返回一个临时 https 地址（*.trycloudflare.com）。需要让别人（或用户自己的手机）打开时用这个：本地开发的网页、demo、接口，或用户给的另一台机器上的服务。target 必须是**用户说出来的**地址：本机端口（3000）、IP:端口（192.168.1.5:8080）或完整地址（http://127.0.0.1:8080）——用户没说就先问，**不要猜、也不要扫描本机端口**。注意：地址是临时的、随机词、进程一停就失效，同一时刻只能发布一个，并发超过约 200 会返回 429，且不支持 SSE；正式对外请改走命名隧道 + 自有域名。",
       "kind": "native",
       "seat": "agent",
       "parameters": {
@@ -10,10 +10,12 @@
         "properties": {
           "target": {
             "type": "string",
-            "description": "本机端口（3000）或完整地址（http://127.0.0.1:8080）"
+            "description": "用户给的地址：端口（3000）、IP:端口（192.168.1.5:8080）或完整 http(s) 地址"
           }
         },
-        "required": ["target"]
+        "required": [
+          "target"
+        ]
       }
     },
     {
@@ -29,16 +31,6 @@
     {
       "name": "publish-status",
       "description": "查看当前发布状态：是否已经接通、公网地址是什么、发布的是哪个本机地址、跑了多久。用户问「发布好了吗 / 地址是多少」时用。",
-      "kind": "native",
-      "seat": "agent",
-      "parameters": {
-        "type": "object",
-        "properties": {}
-      }
-    },
-    {
-      "name": "list-local-services",
-      "description": "扫描本机正在监听的服务（只探测 127.0.0.1，不外发），返回端口、能否打开、网页标题。用户说「把我在跑的东西发布出去」但没说端口时，先调这个让用户挑一个。",
       "kind": "native",
       "seat": "agent",
       "parameters": {

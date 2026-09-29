@@ -5,8 +5,8 @@
 // (pluginRuntime → pathToFileURL import) as `register(bridge)`.
 //
 // Three faces, one state machine:
-//   - agent tools  (`publish-service` / `stop-publish` / `publish-status` / `list-local-services`)
-//   - UI services  (`cfPublishStatus` / `cfPublishStart` / `cfPublishStop` / `cfPublishDetect` / `cfPublishOptions`)
+//   - agent tools  (`publish-service` / `stop-publish` / `publish-status`)
+//   - UI services  (`cfPublishStatus` / `cfPublishStart` / `cfPublishStop` / `cfPublishOptions`)
 //   - host options (declared in options.json, stored by the host in <pluginDir>/config.json)
 //
 // The cloudflared binary is bundled per platform under <pack>/bin/<platform>-<arch>/;
@@ -24,7 +24,6 @@
 
 import { execFileSync, spawn } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { request } from 'node:http'
 import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -43,17 +42,12 @@ function readyTimeoutMs() {
 const MAX_LOG_LINES = 80
 const URL_RE = /https:\/\/[a-z0-9][a-z0-9-]*\.trycloudflare\.com/
 const REGISTERED_RE = /Registered tunnel connection/
-const PROBE_TIMEOUT_MS = 1500
-const PROBE_MAX_BYTES = 64 * 1024
 const PLATFORM_DIR = {
   'darwin-arm64': { dir: 'darwin-arm64', exe: 'cloudflared' },
   'darwin-x64': { dir: 'darwin-x64', exe: 'cloudflared' },
   'win32-x64': { dir: 'win32-x64', exe: 'cloudflared.exe' },
   'linux-x64': { dir: 'linux-x64', exe: 'cloudflared' },
 }
-// Worth flagging, not hiding: publishing these is usually a mistake.
-const RISKY_PORTS = new Set([22, 23, 3389, 1433, 1521, 3306, 5432, 5672, 6379, 6380, 9200, 11211, 2375, 2379, 27017])
-const DEFAULT_IGNORE_PORTS = '3306, 5432, 6379, 27017'
 
 let _dataRoot = null
 let bridgeRef = null
@@ -104,9 +98,14 @@ function packDataDir() {
   return dir ? join(dir, 'data') : null
 }
 
-const OPTION_DEFAULTS = { defaultPort: '', autoDetect: true, ignorePorts: DEFAULT_IGNORE_PORTS, autoCopyLink: true }
+const OPTION_DEFAULTS = { defaultPort: '', autoCopyLink: true }
 
-/** Options the host stores for us (options.json → <pluginDir>/config.json). */
+/**
+ * Options the host stores for us (options.json → <pluginDir>/config.json).
+ *
+ * The scan knobs (`autoDetect` / `ignorePorts`) are gone: the address to publish is
+ * typed by the user, so an old config.json still carrying them is simply ignored.
+ */
 export function readOptions() {
   const dir = packDir()
   const file = dir ? join(dir, 'config.json') : null
@@ -116,8 +115,6 @@ export function readOptions() {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...OPTION_DEFAULTS }
     return {
       defaultPort: raw.defaultPort === undefined || raw.defaultPort === null ? '' : String(raw.defaultPort),
-      autoDetect: raw.autoDetect === undefined ? OPTION_DEFAULTS.autoDetect : !!raw.autoDetect,
-      ignorePorts: typeof raw.ignorePorts === 'string' ? raw.ignorePorts : DEFAULT_IGNORE_PORTS,
       autoCopyLink: raw.autoCopyLink === undefined ? OPTION_DEFAULTS.autoCopyLink : !!raw.autoCopyLink,
     }
   } catch {
@@ -227,189 +224,36 @@ export function resolveBinary(platform = process.platform, arch = process.arch) 
 /** Accepts a bare port or an http(s) URL; everything else is refused. */
 export function normalizeTarget(input) {
   const raw = String(input ?? '').trim()
-  if (!raw) throw new Error('需要本机端口或地址，例如 3000 或 http://127.0.0.1:8080')
+  if (!raw) throw new Error('需要要发布的本机地址，例如 3000、127.0.0.1:3000 或 http://192.168.1.5:8080')
+  // A bare port is the common case for "it is running on my machine".
   if (/^\d{1,5}$/.test(raw)) {
     const port = Number(raw)
     if (port < 1 || port > 65535) throw new Error(`端口不合法：${raw}`)
     return { url: `http://127.0.0.1:${port}`, label: `127.0.0.1:${port}` }
   }
+  // `host:port` / `192.168.1.5:8080` is what a user types when they mean an address:
+  // without a scheme `new URL()` reads the part before the colon as a protocol (and a
+  // dotted host is not a legal one), so it used to be refused with "看不懂这个地址".
+  // A port, or a dotted name/IP, is required for the scheme-less form: `nope` and a
+  // bare `localhost` are typos far more often than they are port-80 services, and a
+  // typo here means a 30s tunnel timeout instead of a readable refusal.
+  const hostPort = /^([A-Za-z0-9][A-Za-z0-9._-]*|\[[0-9A-Fa-f:]+\])(?::(\d{1,5}))?$/.exec(raw)
+  if (hostPort && (hostPort[2] || hostPort[1].includes('.'))) {
+    const port = hostPort[2] ? Number(hostPort[2]) : 80
+    if (port < 1 || port > 65535) throw new Error(`端口不合法：${raw}`)
+    const host = hostPort[1]
+    return { url: `http://${host}:${port}`, label: `${host}:${port}` }
+  }
   let parsed
   try {
     parsed = new URL(raw)
   } catch {
-    throw new Error(`看不懂这个地址：${raw}（给端口如 3000，或完整 http/https 地址）`)
+    throw new Error(`看不懂这个地址：${raw}（给端口如 3000，或 IP:端口 如 192.168.1.5:8080）`)
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`只支持 http/https，收到 ${parsed.protocol}`)
   }
   return { url: parsed.toString(), label: parsed.host + (parsed.pathname === '/' ? '' : parsed.pathname) }
-}
-
-// ── local service discovery (loopback only, no egress) ──
-
-/** /proc/net/tcp{,6}: `0: 0100007F:1F90 00000000:0000 0A ...` — state 0A is LISTEN. */
-export function parseProcNetTcp(text) {
-  const ports = new Set()
-  for (const line of String(text || '').split('\n').slice(1)) {
-    const cols = line.trim().split(/\s+/)
-    if (cols.length < 4 || cols[3] !== '0A') continue
-    const portHex = String(cols[1] || '').split(':')[1]
-    if (!portHex) continue
-    const port = parseInt(portHex, 16)
-    if (Number.isInteger(port) && port > 0) ports.add(port)
-  }
-  return [...ports]
-}
-
-/**
- * `netstat -ano` (Windows: `TCP 127.0.0.1:5173 0.0.0.0:0 LISTENING 1234`) and
- * `netstat -an` (BSD: `tcp4 0 0 127.0.0.1.5000 *.* LISTEN`) — different column
- * counts and different host/port separators, so read both candidate fields.
- */
-export function parseNetstat(text) {
-  const ports = new Set()
-  for (const line of String(text || '').split('\n')) {
-    if (!/LISTENING|\(LISTEN\)|\bLISTEN\b/i.test(line)) continue
-    const cols = line.trim().split(/\s+/)
-    for (const candidate of [cols[1], cols[3]]) {
-      if (!candidate) continue
-      const m = candidate.match(/^(?:\[[^\]]*\]|[^\s]+?)[:.](\d{1,5})$/)
-      if (!m) continue
-      const port = Number(m[1])
-      if (Number.isInteger(port) && port > 0 && port <= 65535) {
-        ports.add(port)
-        break
-      }
-    }
-  }
-  return [...ports]
-}
-
-/** `lsof -nP -iTCP -sTCP:LISTEN`: `node 42 me 21u IPv6 0x1 0t0 TCP *:5173 (LISTEN)`. */
-export function parseLsof(text) {
-  const ports = new Set()
-  for (const line of String(text || '').split('\n')) {
-    if (!/\(LISTEN\)/i.test(line)) continue
-    const m = line.match(/[:.](\d{1,5})\s+\(LISTEN\)/i)
-    if (!m) continue
-    const port = Number(m[1])
-    if (Number.isInteger(port) && port > 0) ports.add(port)
-  }
-  return [...ports]
-}
-
-export function listeningPorts() {
-  const ports = new Set()
-  if (process.platform === 'linux') {
-    for (const f of ['/proc/net/tcp', '/proc/net/tcp6']) {
-      try {
-        if (existsSync(f)) for (const p of parseProcNetTcp(readFileSync(f, 'utf-8'))) ports.add(p)
-      } catch {
-        // fall through to the netstat path
-      }
-    }
-  }
-  if (ports.size === 0) {
-    const attempts =
-      process.platform === 'darwin'
-        ? [
-            ['lsof', ['-nP', '-iTCP', '-sTCP:LISTEN']],
-            ['netstat', ['-an', '-p', 'tcp']],
-          ]
-        : [['netstat', ['-ano']]]
-    for (const [cmd, args] of attempts) {
-      try {
-        const out = execFileSync(cmd, args, { encoding: 'utf-8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] })
-        const found = cmd === 'lsof' ? parseLsof(out) : parseNetstat(out)
-        for (const p of found) ports.add(p)
-        if (ports.size > 0) break
-      } catch {
-        // try the next probe
-      }
-    }
-  }
-  return [...ports].sort((a, b) => a - b)
-}
-
-/** GET / on loopback and read the <title>. A non-HTTP port still gets listed. */
-export function probeHttp(port, timeoutMs = PROBE_TIMEOUT_MS) {
-  return new Promise((resolve) => {
-    let done = false
-    const finish = (value) => {
-      if (done) return
-      done = true
-      resolve(value)
-    }
-    const req = request(
-      {
-        host: '127.0.0.1',
-        port,
-        path: '/',
-        method: 'GET',
-        timeout: timeoutMs,
-        headers: { 'user-agent': 'cf-publish-detect' },
-      },
-      (res) => {
-        let body = ''
-        res.setEncoding('utf-8')
-        res.on('data', (chunk) => {
-          if (body.length < PROBE_MAX_BYTES) body += chunk
-        })
-        res.on('end', () => {
-          const title = (body.match(/<title[^>]*>([\s\S]{0,120}?)<\/title>/i) || [])[1]
-          finish({ http: true, status: res.statusCode || 0, title: title ? title.trim().replace(/\s+/g, ' ') : null })
-        })
-        res.on('error', () => finish({ http: true, status: res.statusCode || 0, title: null }))
-      },
-    )
-    req.on('timeout', () => {
-      req.destroy()
-      finish({ http: false, status: 0, title: null, reason: 'timeout' })
-    })
-    req.on('error', (err) => finish({ http: false, status: 0, title: null, reason: err?.code || 'error' }))
-    req.end()
-  })
-}
-
-export function ignoreSet(options = readOptions()) {
-  return new Set(
-    String(options.ignorePorts || '')
-      .split(/[,\s]+/)
-      .map((s) => Number(s.trim()))
-      .filter((n) => Number.isInteger(n) && n > 0),
-  )
-}
-
-/**
- * What could we publish right now? Loopback-only probing, no egress, no account.
- * Risky ports (databases, remote management) stay visible but flagged — hiding
- * them silently would just move the footgun somewhere the user cannot see it.
- */
-export async function detectServices(options = readOptions()) {
-  const ignored = ignoreSet(options)
-  const ports = listeningPorts().filter((p) => !ignored.has(p))
-  const probed = await Promise.all(
-    ports.map(async (port) => {
-      const info = await probeHttp(port)
-      const speaksHttp = info.http && info.status > 0
-      return {
-        port,
-        url: `http://127.0.0.1:${port}`,
-        http: speaksHttp,
-        status: info.status,
-        title: info.title,
-        risky: RISKY_PORTS.has(port),
-        suggestedName: info.title || (speaksHttp ? `本地服务（:${port}）` : `端口 ${port}（不是 HTTP，多半发出去也打不开）`),
-      }
-    }),
-  )
-  const services = probed.filter((x) => x.http).concat(probed.filter((x) => !x.http))
-  return {
-    services,
-    scannedPorts: ports.length,
-    ignoredPorts: [...ignored],
-    note: '只探测 127.0.0.1，不外发。带标题的是能打开的网页服务；标⚠️的是数据库/远程管理类端口，别公开发布。',
-  }
 }
 
 // ── tunnel lifecycle ──
@@ -656,25 +500,6 @@ function toolStatus() {
   return '当前没有在发布。'
 }
 
-async function toolDetect() {
-  try {
-    const result = await detectServices()
-    if (!result.services.length) {
-      return '没扫到在监听的本机端口。先把服务在本地跑起来，或检查选项里的「忽略端口」是不是把它排除了。'
-    }
-    return [
-      `扫到 ${result.services.length} 个本机监听端口：`,
-      ...result.services.map(
-        (s) => `- ${s.suggestedName}（:${s.port}${s.risky ? ' ⚠️ 数据库/远程管理类端口，别公开发布' : ''}）`,
-      ),
-      '',
-      '让用户挑一个，然后用 publish-service（target 传端口号）发布。',
-    ].join('\n')
-  } catch (err) {
-    return `扫描失败：${err?.message || String(err)}`
-  }
-}
-
 // ── registration ──
 
 export function register(bridge) {
@@ -687,13 +512,11 @@ export function register(bridge) {
   bridge.registerService('cfPublishStatus', () => status())
   bridge.registerService('cfPublishStart', (args) => startTunnel(args))
   bridge.registerService('cfPublishStop', () => stopTunnel())
-  bridge.registerService('cfPublishDetect', () => detectServices())
   bridge.registerService('cfPublishOptions', () => readOptions())
 
   bridge.registerTool('publish-service', (args) => toolPublish(args))
   bridge.registerTool('stop-publish', () => toolStop())
   bridge.registerTool('publish-status', () => toolStatus())
-  bridge.registerTool('list-local-services', () => toolDetect())
 
   bridge.onLifecycle?.((event) => {
     if (event?.type === 'before-quit' || event?.type === 'plugin-disabled') dispose()
@@ -711,4 +534,4 @@ export function dispose() {
 
 // Exposed for backend.selfcheck.mjs: the pieces that need no host and no network.
 export const __test = { freshState, resolveDataRoot, packDir, packDataDir, snapshot, logTail }
-export { PACK_DIR, PACK_SLUG, READY_TIMEOUT_MS, RISKY_PORTS, DEFAULT_IGNORE_PORTS }
+export { PACK_DIR, PACK_SLUG, READY_TIMEOUT_MS }

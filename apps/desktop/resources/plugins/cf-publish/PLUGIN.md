@@ -1,16 +1,16 @@
 # Cloudflare 发布（cf-publish）
 
-把本机正在跑的服务一键发到公网，拿到一个 `https://随机词.trycloudflare.com` 临时地址。
+把你给的地址（本机端口、`IP:端口` 或完整 http(s) 地址）发到公网，拿到一个 `https://随机词.trycloudflare.com` 临时地址。
 
 - **不需要 Cloudflare 账号**，不需要 API token，不涉及任何凭证。
 - 走的是 Cloudflare Quick Tunnel（`cloudflared tunnel --url ...`），随包内置各平台 `cloudflared` 二进制。
 
 ## 用法
 
-- 插件配置页（设置 → 插件 → Cloudflare 发布）：填本机端口 → 「发布」→ 复制链接给别人。
+- 插件配置页（设置 → 插件 → Cloudflare 发布）：**手填要发布的地址**（如 `3000` 或 `192.168.1.5:8080`）→ 「发布」→ 复制链接给别人。不扫描本机端口。
 - 对话里：`把 3000 端口发布出去` / `发布好了吗` / `停止发布`。
 
-工具：`publish-service`、`stop-publish`、`publish-status`、`list-local-services`（扫本机在监听的服务）。
+工具：`publish-service`（`target` 必须是用户说出来的地址）、`stop-publish`、`publish-status`。
 
 ## 边界（必须让用户知道）
 

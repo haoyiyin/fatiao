@@ -17,20 +17,14 @@
 // repo root, so process.cwd() is not this pack.
 
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
-import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
   __test,
-  detectServices,
   dispose,
   normalizeTarget,
-  parseLsof,
-  parseNetstat,
-  parseProcNetTcp,
-  probeHttp,
   readOptions,
   register,
   resolveBinary,
@@ -44,7 +38,6 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 let passed = 0
 const failures = []
 const dirs = []
-const servers = []
 
 function check(name, fn) {
   try {
@@ -220,6 +213,19 @@ check('port input becomes a loopback URL', () => {
   assert(normalizeTarget('3000').label === '127.0.0.1:3000', 'label')
 })
 
+check('a typed IP:port is accepted the way a user writes it', () => {
+  const lan = normalizeTarget('192.168.1.5:8080')
+  assert(lan.url === 'http://192.168.1.5:8080', 'ip:port becomes an http url')
+  assert(lan.label === '192.168.1.5:8080', 'label keeps host:port')
+  assert(normalizeTarget('127.0.0.1:3000').url === 'http://127.0.0.1:3000', 'loopback host:port')
+  assert(normalizeTarget('example.test').url === 'http://example.test:80', 'bare host defaults to port 80')
+  const v6 = normalizeTarget('[::1]:8080')
+  assert(v6.url === 'http://[::1]:8080', 'bracketed ipv6 with a port')
+  assertThrows(() => normalizeTarget('192.168.1.5:99999'), '端口不合法', 'ip with a bad port')
+  assertThrows(() => normalizeTarget('nope'), '看不懂', 'a single label is a typo, not a port-80 host')
+  assertThrows(() => normalizeTarget('localhost'), '看不懂', 'no port on a bare name is refused')
+})
+
 check('URL input is normalized and keeps its path', () => {
   assert(normalizeTarget('http://127.0.0.1:8080').url === 'http://127.0.0.1:8080/', 'bare url')
   const withPath = normalizeTarget('https://localhost:8443/app')
@@ -228,8 +234,8 @@ check('URL input is normalized and keeps its path', () => {
 })
 
 check('junk input is refused with a readable message', () => {
-  assertThrows(() => normalizeTarget(''), '端口或地址', 'empty')
-  assertThrows(() => normalizeTarget('   '), '端口或地址', 'blank')
+  assertThrows(() => normalizeTarget(''), '地址', 'empty')
+  assertThrows(() => normalizeTarget('   '), '地址', 'blank')
   assertThrows(() => normalizeTarget('abc'), '看不懂', 'not a url')
   assertThrows(() => normalizeTarget('0'), '端口不合法', 'port 0')
   assertThrows(() => normalizeTarget('99999'), '端口不合法', 'port too high')
@@ -255,13 +261,12 @@ check('register() wires exactly the declared services and tools', () => {
     'cfPublishStatus',
     'cfPublishStart',
     'cfPublishStop',
-    'cfPublishDetect',
     'cfPublishOptions',
   ]
   for (const name of wantServices) assert(services.has(name), `missing service ${name}`)
 
   // Must match tools.json exactly: a name drift here is a silent boot failure.
-  const wantTools = ['publish-service', 'stop-publish', 'publish-status', 'list-local-services']
+  const wantTools = ['publish-service', 'stop-publish', 'publish-status']
   for (const name of wantTools) assert(tools.has(name), `missing tool ${name}`)
   assert(tools.size === wantTools.length, `unexpected extra tools: ${[...tools.keys()].join(', ')}`)
   assert(services.size === wantServices.length, `unexpected extra services: ${[...services.keys()].join(', ')}`)
@@ -289,10 +294,10 @@ await checkAsync('readOptions() falls back to defaults, then honours the host co
   const root = tmpDir('cf-publish-root-')
   const result = await withEnv({ FATIAO_DATA_ROOT: root }, () => {
     const defaults = readOptions()
-    assert(defaults.autoDetect === true, 'autoDetect should default on')
     assert(defaults.autoCopyLink === true, 'autoCopyLink should default on')
     assert(defaults.defaultPort === '', 'defaultPort should default empty')
-    assert(String(defaults.ignorePorts).includes('3306'), 'ignorePorts should default to the db list')
+    assert(!('autoDetect' in defaults) && !('ignorePorts' in defaults),
+      'the panel takes the address from the user now - no scan options at all')
 
     // The host owns <pluginDir>/config.json; a partial file must merge over defaults.
     const dir = join(root, 'agent', 'plugins', 'cf-publish')
@@ -301,7 +306,7 @@ await checkAsync('readOptions() falls back to defaults, then honours the host co
     const merged = readOptions()
     assert(merged.defaultPort === '5173', `defaultPort = ${merged.defaultPort}`)
     assert(merged.autoCopyLink === false, 'autoCopyLink override ignored')
-    assert(merged.autoDetect === true, 'unspecified option must keep its default')
+    assert(!('autoDetect' in merged) && !('ignorePorts' in merged), 'removed options stay removed')
 
     // Garbage must not take the whole pack down.
     writeFileSync(join(dir, 'config.json'), '{not json')
@@ -336,82 +341,6 @@ await checkAsync('data dir follows the documented <root>/agent/plugins/<slug>/{,
       `packDataDir() = ${__test.packDataDir()}`,
     )
   })
-})
-
-// ── discovery parsers (filenames / OS output formats are the whole risk here) ──
-
-check('/proc/net/tcp LISTEN rows are read, non-listening rows are not', () => {
-  const sample = [
-    '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode',
-    '   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 12345 1 0000000000000000 100 0 0 10 0',
-    '   1: 00000000:0CEA 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 12346 1 0000000000000000 100 0 0 10 0',
-    '   2: 0100007F:9C4E 0100007F:1F90 01 00000000:00000000 00:00000000 00000000  1000        0 12347 1 0000000000000000 100 0 0 10 0',
-  ].join('\n')
-  const ports = parseProcNetTcp(sample).sort((a, b) => a - b)
-  assert(JSON.stringify(ports) === JSON.stringify([3306, 8080]), `parsed ${JSON.stringify(ports)}`)
-})
-
-check('netstat handles the Windows and BSD spellings', () => {
-  const win = [
-    '  Proto  Local Address          Foreign Address        State           PID',
-    '  TCP    127.0.0.1:5173         0.0.0.0:0              LISTENING       1234',
-    '  TCP    0.0.0.0:8080           0.0.0.0:0              LISTENING       4321',
-    '  TCP    127.0.0.1:51000        127.0.0.1:5173         ESTABLISHED     1234',
-  ].join('\r\n')
-  const winPorts = parseNetstat(win).sort((a, b) => a - b)
-  assert(JSON.stringify(winPorts) === JSON.stringify([5173, 8080]), `windows parse: ${JSON.stringify(winPorts)}`)
-
-  const bsd = [
-    'tcp4       0      0  127.0.0.1.5000         *.*                    LISTEN',
-    'tcp6       0      0  *.7000                 *.*                    LISTEN',
-    'tcp4       0      0  127.0.0.1.51000        127.0.0.1.5000         ESTABLISHED',
-  ].join('\n')
-  const bsdPorts = parseNetstat(bsd).sort((a, b) => a - b)
-  assert(JSON.stringify(bsdPorts) === JSON.stringify([5000, 7000]), `bsd parse: ${JSON.stringify(bsdPorts)}`)
-})
-
-check('lsof output is read (macOS path)', () => {
-  const sample = [
-    'COMMAND   PID USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME',
-    'node    12345   me   21u  IPv6 0x1234567890abcdef      0t0  TCP *:5173 (LISTEN)',
-    'node    12345   me   23u  IPv4 0x1234567890abcdee      0t0  TCP 127.0.0.1:3000 (LISTEN)',
-    'node    12345   me   25u  IPv4 0x1234567890abcdff      0t0  TCP 127.0.0.1:51000->127.0.0.1:5173 (ESTABLISHED)',
-  ].join('\n')
-  const ports = parseLsof(sample).sort((a, b) => a - b)
-  assert(JSON.stringify(ports) === JSON.stringify([3000, 5173]), `lsof parse: ${JSON.stringify(ports)}`)
-})
-
-await checkAsync('detection finds a real local HTTP server, reads its title, and honours ignorePorts', async () => {
-  const server = createServer((req, res) => {
-    res.writeHead(200, { 'content-type': 'text/html' })
-    res.end('<!doctype html><title>自检页面 Selfcheck</title><h1>hi</h1>')
-  })
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  servers.push(server)
-  const port = server.address().port
-
-  const probe = await probeHttp(port)
-  assert(probe.http === true, 'loopback probe should speak HTTP')
-  assert(probe.status === 200, `probe status ${probe.status}`)
-  assert(String(probe.title).includes('Selfcheck'), `probe title: ${probe.title}`)
-
-  const root = tmpDir('cf-publish-detect-')
-  const found = await withEnv({ FATIAO_DATA_ROOT: root }, () => detectServices())
-  const self = found.services.find((s) => s.port === port)
-  assert(self, `our server on :${port} was not detected (found ${found.services.map((s) => s.port).join(',')})`)
-  assert(self.http === true, 'detected service should be marked HTTP')
-  assert(String(self.suggestedName).includes('Selfcheck'), `suggested name: ${self.suggestedName}`)
-
-  // ignorePorts must actually filter before probing.
-  const dir = join(root, 'agent', 'plugins', 'cf-publish')
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'config.json'), JSON.stringify({ ignorePorts: String(port) }))
-  const filtered = await withEnv({ FATIAO_DATA_ROOT: root }, () => detectServices())
-  assert(
-    !filtered.services.some((s) => s.port === port),
-    'ignored port was still offered for publishing',
-  )
-  assert(filtered.ignoredPorts.includes(port), 'ignoredPorts not reported back to the UI')
 })
 
 // ── state machine, driven by a stub cloudflared (offline) ──
@@ -520,9 +449,6 @@ async function callTool(name, args) {
   return tools.get(name)(args)
 }
 
-for (const server of servers) {
-  await new Promise((resolve) => server.close(resolve))
-}
 for (const d of dirs) {
   try {
     rmSync(d, { recursive: true, force: true })
