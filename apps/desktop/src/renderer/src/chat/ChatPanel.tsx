@@ -73,7 +73,8 @@ export default function ChatPanel({
   return (
     <div className="ft-chat">
       <div className="ft-chat-header">
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flex: 1, minWidth: 0 }}>
+        {/* Horizontal cap: several packs append header buttons. */}
+        <div className="ft-slot-scroll-x" style={{ flex: 1 }}>
           <HostSlotOutlet name="conversation.session.header" />
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>

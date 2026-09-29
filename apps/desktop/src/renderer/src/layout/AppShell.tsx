@@ -15,7 +15,7 @@ import { loadLayout, saveLayout } from '../state/storage'
 import type { LayoutState } from '../types/session'
 import { requestComposerFill } from '../chat/composerFocus'
 import { t } from '../i18n/i18n'
-import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
+import { HostSlotOutlet, useSlotEntries, useSlotHasOccupant } from '../slots/SlotHost'
 
 type MainView = 'chat' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin'
 
@@ -81,6 +81,16 @@ export default function AppShell(): JSX.Element {
   const automationTaken = useSlotHasOccupant('shell.main.automation')
   const knowledgeTaken = useSlotHasOccupant('shell.main.knowledge')
   const pluginPageTaken = useSlotHasOccupant('shell.main.plugin')
+  // `shell.main.plugin` is a LIST seat: every pack that ships a full page has its
+  // own registration. The pack's nav item selects its page through the
+  // `fatiao:open-plugin-page {pluginId}` event; remember that pick and fall back
+  // to the first registration so a plain onMainViewChange('plugin') still lands
+  // somewhere real.
+  const pluginPages = useSlotEntries('shell.main.plugin')
+  const [pluginPageId, setPluginPageId] = useState<string | null>(null)
+  const activePluginPageId =
+    pluginPageId && pluginPages.some((p) => p.id === pluginPageId) ? pluginPageId : pluginPages[0]?.id
+
 
   const handleResize = useCallback((sizes: number[]) => {
     if (rightExpanded) return
@@ -203,7 +213,9 @@ export default function AppShell(): JSX.Element {
   // Any plugin's own UI can jump to the generic plugin page (shell.main.plugin)
   // without owning the sidebar's onMainViewChange prop.
   useEffect(() => {
-    const onOpenPluginPage = () => {
+    const onOpenPluginPage = (event: Event) => {
+      const id = (event as CustomEvent<{ pluginId?: unknown }>).detail?.pluginId
+      if (typeof id === 'string' && id) setPluginPageId(id)
       setMainView('plugin')
       setRightExpanded(false)
     }
@@ -279,6 +291,7 @@ export default function AppShell(): JSX.Element {
         <LeftSidebar
           collapsed={layout.siderCollapsed}
           mainView={mainView}
+          pluginPageId={activePluginPageId}
           onMainViewChange={handleMainViewChange}
           onToggleCollapse={() => handleCollapse(!layout.siderCollapsed)}
         />
@@ -301,7 +314,10 @@ export default function AppShell(): JSX.Element {
           )
         ) : mainView === 'plugin' ? (
           pluginPageTaken ? (
-            <HostSlotOutlet name="shell.main.plugin" />
+            // One page at a time: the pack's nav item selects its own page via
+            // `fatiao:open-plugin-page {pluginId}`. No cross-pack tab strip — each
+            // channel keeps an independent detail page.
+            <HostSlotOutlet name="shell.main.plugin" opts={{ filterId: activePluginPageId }} />
           ) : (
             <Empty description="插件页面未启用" style={{ marginTop: 64 }} />
           )

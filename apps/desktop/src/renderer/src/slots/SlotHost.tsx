@@ -26,7 +26,7 @@ const V1_CHILDREN = {
   'shell.main.knowledge': { kind: 'single' as const, scope: 'root' as const },
   'shell.main.automation': { kind: 'single' as const, scope: 'root' as const },
   'shell.main.evolution': { kind: 'single' as const, scope: 'root' as const },
-  'shell.main.plugin': { kind: 'single' as const, scope: 'root' as const },
+  'shell.main.plugin': { kind: 'list' as const, scope: 'root' as const },
   'shell.output': { kind: 'single' as const, scope: 'session' as const },
   'shell.output.header': { kind: 'list' as const, scope: 'session' as const },
   'shell.output.body': { kind: 'single' as const, scope: 'session' as const },
@@ -80,7 +80,7 @@ export function useSlotHasOccupant(name: string): boolean {
   return core.entriesOfSlot(name).length > 0
 }
 
-export function useSlotEntries(name: string): { id: string; order: number }[] {
+export function useSlotEntries(name: string): { id: string; order: number; label?: string }[] {
   const subscribe = useCallback((fn: () => void) => core.subscribe(name, fn), [name])
   const getVersion = useCallback(() => core.getVersion(name), [name])
   useSyncExternalStore(subscribe, getVersion, getVersion)
@@ -89,6 +89,9 @@ export function useSlotEntries(name: string): { id: string; order: number }[] {
     .map((e) => ({
       id: String(e.options.id ?? e.registrant ?? ''),
       order: typeof e.options.order === 'number' ? e.options.order : 0,
+      // Optional display name: host chrome (e.g. the `shell.main.plugin` tab strip)
+      // falls back to the id when a registration does not pass one.
+      ...(typeof e.options.label === 'string' && e.options.label ? { label: e.options.label } : {}),
     }))
     .sort((a, b) => a.order - b.order)
 }

@@ -113,8 +113,8 @@ export const PLUGIN_SEATS: readonly PluginSeat[] = [
   },
   {
     name: 'shell.main.plugin',
-    kind: 'single',
-    where: '插件整页（左栏 nav item 跳转）',
+    kind: 'list',
+    where: '插件整页（每个插件一页；左栏 nav item 或页签选择）',
     aliases: ['插件整页', '插件主页', '插件自己的页面', '详细页'],
   },
   {

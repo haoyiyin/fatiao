@@ -130,6 +130,83 @@ check(`client-js.md documents every plugin event (${PLUGIN_EVENT_ALLOWLIST.lengt
 
 // ── the skill is reachable: FACTORY_SKILLS + the tool pointer ────────────────
 
+// ── host ports (2026-09-29): the surface a pack may call must be documented,
+//    and the docs must not invent ports the host does not have ──
+const portsDoc = readFileSync(join(SKILL, 'references', 'backend-ports.md'), 'utf8')
+const seatsDoc = readFileSync(join(SKILL, 'references', 'seats.md'), 'utf8')
+const clientJsDoc = readFileSync(join(SKILL, 'references', 'client-js.md'), 'utf8')
+const skillDoc = readFileSync(join(SKILL, 'SKILL.md'), 'utf8')
+
+const BRIDGE_MEMBERS = [
+  'require', 'host.call', 'registerTool', 'registerService', 'registerIpcChannel',
+  'registerRetrieval', 'onLifecycle', 'onBeforeAgentStart', 'onAgentSettled',
+  'emitAgentEvent', 'askRaise', 'createChildSession',
+]
+check(
+  `backend-ports.md documents every bridge member (${BRIDGE_MEMBERS.length})`,
+  BRIDGE_MEMBERS.every((m) => portsDoc.includes(m)),
+)
+
+// Every documented register* member must exist in the bridge the host builds.
+const bridgeApiSrc = src('main/plugins/hostBridge.ts')
+const BRIDGE_CODE = ['registerTool', 'registerIpcChannel', 'registerService', 'registerRetrieval', 'onLifecycle', 'onBeforeAgentStart', 'onAgentSettled']
+check('every documented bridge member exists in hostBridge.ts', BRIDGE_CODE.every((m) => new RegExp(`${m}\\s*\\(`).test(bridgeApiSrc)))
+check('backend-ports.md documents the smaller worker seat (no IPC channel / retrieval)', /worker seat/i.test(portsDoc) && /registerIpcChannel/.test(portsDoc) && /registerRetrieval/.test(portsDoc))
+
+// The generic ports added while the channel packs were built.
+check('backend-ports.md documents agentRun.attachments → a real file card', /attachments/.test(portsDoc) && /file CARD|file card/i.test(portsDoc))
+check('backend-ports.md documents agentCancel', portsDoc.includes('agentCancel'))
+check('backend-ports.md documents the setDataRoot replay convention', /setDataRoot/.test(portsDoc) && /reload/i.test(portsDoc))
+check('backend-ports.md documents the config.json full-replacement + mask rule', /full replacement|full-replacement/i.test(portsDoc) && /mask/i.test(portsDoc))
+check('tools-json.md documents the native handler ctx', /sessionId, runId, seat/.test(toolsMd))
+
+// Seats: the page seat is a list selected per plugin, and list seats are capped.
+check('seats.md documents page selection (event + pluginPageId, no tab strip)', /fatiao:open-plugin-page/.test(seatsDoc) && /pluginPageId/.test(seatsDoc) && /no[\s\S]{0,40}tab\s+strip/i.test(seatsDoc))
+check('seats.md documents the host scroll caps', /scroll-capped/i.test(seatsDoc) && /3 rows|three rows/i.test(seatsDoc))
+
+// client-js ctx: every field must be listed.
+const CTX_FIELDS = ['slots.register', 't(key', 'chrome.get', 'config', 'host.call', 'assets.read', 'net.fetch', 'settings.locale', 'fatiao.on']
+check(`client-js.md documents every ctx field (${CTX_FIELDS.length})`, CTX_FIELDS.every((k) => clientJsDoc.includes(k)))
+
+// The ctx members the doc names must exist in the renderer loader, and the
+// conventions learned from the channel packs must stay written down.
+const loaderSrc = src('renderer/src/slots/pluginUiLoader.ts')
+check(
+  'pluginUiLoader really exposes the documented ctx members',
+  ['pins: () =>', 'defaults: () =>', 'composer: {', 'ask: {'].every((k) => loaderSrc.includes(k)),
+)
+check(
+  'client-js.md documents the chrome / fatiao members',
+  ['chrome.pins', 'chrome.defaults', 'fatiao.composer', 'fatiao.ask', 'fatiao.system'].every((k) => clientJsDoc.includes(k)),
+)
+check(
+  'client-js.md documents the two failure styles (host.call throws, assets/net resolve)',
+  clientJsDoc.includes('throws') && /resolve[\s\S]{0,40}envelope/i.test(clientJsDoc) && clientJsDoc.includes('res.ok'),
+)
+check(
+  'client-js.md documents the assets / net envelopes',
+  clientJsDoc.includes('{ok:true, value:Uint8Array}') && /value:\{status, headers, body:Uint8Array\}/.test(clientJsDoc),
+)
+check(
+  'backend-ports.md documents capability owner resolution',
+  portsDoc.includes('Capability owner resolution') && portsDoc.includes('selfImprove') && portsDoc.includes('slug order'),
+)
+check(
+  'backend-ports.md documents the single connection owner rule',
+  portsDoc.includes('One connection owner') && /never open a[\s\S]{0,20}second poller/i.test(portsDoc),
+)
+check(
+  'backend-ports.md documents the account-list-in-data-dir pattern',
+  portsDoc.includes('Account/asset lists live in your data dir') && portsDoc.includes('options.json'),
+)
+check(
+  'SKILL.md ctx row names the real members',
+  skillDoc.includes('`chrome` (`get`/`pins`/`defaults`)') && skillDoc.includes('`fatiao` (event bus + `composer` + `ask`'),
+)
+
+// SKILL.md is the entry point: it must point at the whole surface.
+check('SKILL.md carries the host-surface-at-a-glance table', /host surface at a glance/i.test(skillDoc) && /references\/backend-ports\.md/.test(skillDoc))
+
 check('skillsStore FACTORY_SKILLS seeds plugin-authoring',
   /'plugin-authoring'/.test(src('main/skillsStore.ts')))
 check('plugin.author points at the skill',

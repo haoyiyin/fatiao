@@ -35,13 +35,20 @@ changes, and a pack reload must not leak listeners).
 |---|---|
 | `slots.register(options, Component)` | mounts a seat. `options = {name, id?, order?, registrant?}`; `id` is mandatory for `list` seats. Returns a disposer. |
 | `t(key, vars?)` | i18n lookup for the current locale. Always `'plugin.<slug>.<suffix>'`. |
-| `chrome.get(slug, seat)` | the pin state for a seat — gate optional UI with it. |
+| `chrome.get(slug, seat)` / `chrome.pins()` / `chrome.defaults()` | the pin state for a seat — gate optional UI with it. `pins()` = explicit per-slug overrides, `defaults()` = what the manifests declare; `get()` already applies that precedence. |
 | `config` | your `config.json` values (already masked for password options). |
 | `host.call(method, args)` | **PORT A**: calls a service your `backend.js` registered with `registerService`. Resolves to the raw value; **throws** when the backend answers `{ok:false}`. |
-| `assets.read(relPath)` / `readCache(name)` / `writeCache(name, bytes)` / `deleteCache(name)` | read files inside your own pack dir; a per-slug 1 GB cache under `plugins-cache/<slug>/` |
-| `net.fetch(url, init)` | HTTP **to loopback only** (`127.0.0.1` / `localhost` / `[::1]`) — the intended bridge to a local daemon your backend spawns |
+| `assets.read(relPath)` / `readCache(name)` / `writeCache(name, bytes)` / `deleteCache(name)` | read files inside your own pack dir (jailed, ≤64 MB) and a per-slug 1 GB cache under `plugins-cache/<slug>/`. Resolve the host **envelope**: `{ok:true, value:Uint8Array}` / `{ok:false, message}` — check `res.ok` yourself. For an `<img>`, wrap the bytes: `URL.createObjectURL(new Blob([bytes]))` (copy first if the array came from a pooled IPC buffer, i.e. `byteOffset > 0`). |
+| `net.fetch(url, init)` | HTTP **to loopback only** (`127.0.0.1` / `localhost` / `[::1]`); 15 s, 16 MiB, redirects re-checked per hop. Envelope: `{ok:true, value:{status, headers, body:Uint8Array}}` — or `{ok:false, message}`. The intended bridge to a local daemon your backend spawns. |
 | `settings.locale` | current locale code |
+| `fatiao.composer.getDraft()` / `.setDraft(text)` / `.pushAttachment(a)` | drive the composer of the live session (works on both the chat page and the new-task page). |
+| `fatiao.ask.raise({header, question, options, multiSelect?})` / `.result(askId)` | raise the host ask-user UI yourself (same registry as the `ask` pack; owner-passed UIs still prefer `plugin_ask_question`). |
+| `fatiao.system.beep()` / `.playSound({name:'done'|'error'|'notify', volume?})` / `.notify({title, body?, silent?})` | sound/notification helpers. |
 | `fatiao.on(event, opts|cb, cb?)` / `.off` / `.system` | the host event bus (allowlist: `agent:done`, `agent:error`, `todo:updated`, `session:switched`, `artifact:created`, `tool:call`, `tool:result`, `plugin:enabled`, `plugin:disabled`, `pane:replaced`). Pass `{sessionId}` — the ambient session id is not set for you. |
+
+**Two failure styles — do not mix them up.** `ctx.host.call` (PORT A) **throws** when your backend answers
+`{ok:false}`. `ctx.assets.*` and `ctx.net.fetch` **resolve** the envelope instead, so callers must test
+`res.ok` before touching `res.value` (see `resources/plugins/ddgs/ui/client.js` for a working example).
 
 Anything the ctx does not cover is still reachable through `window.api.*` (the preload allowlist), e.g.
 `window.api.agentRun({…})` for the host's own "re-run this turn" path (`editLastUser: true`).

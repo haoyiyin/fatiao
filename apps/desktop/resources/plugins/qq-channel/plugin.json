@@ -1,0 +1,13 @@
+{
+  "id": "qq-channel",
+  "name": "QQ 渠道",
+  "nameEn": "QQ Channel",
+  "description": "QQ 渠道：用手机 QQ 单聊或群里 @ 机器人，和电脑上的发条对话。新增机器人时用手机 QQ 扫一下二维码就能自动创建并绑定，不用手抄密钥；支持多个机器人，文本、图片、文件双向，消息会出现在发条任务列表里。",
+  "descriptionEn": "QQ Channel: chat with Fatiao on your computer from QQ direct messages or a group @-mention. Add a bot by scanning a QR code with phone QQ — it is created and connected for you, no secrets to copy. Multiple bots supported, text/images/files work both ways, and every conversation shows up in the Fatiao task list.",
+  "version": "0.1.0",
+  "api": 2,
+  "bricks": ["ui"],
+  "pins": {
+    "shell.nav.item": true
+  }
+}

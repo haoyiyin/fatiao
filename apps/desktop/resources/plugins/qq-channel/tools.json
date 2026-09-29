@@ -1,0 +1,23 @@
+{
+  "tools": [
+    {
+      "name": "send-file",
+      "description": "Send one local file to the current QQ conversation over this channel. Only needed when the user explicitly asks to receive a file: artifact imports are delivered automatically. 把本机文件发给当前 QQ 会话对方；仅在用户明确要求接收文件时才需要，artifact 交付会自动发送。",
+      "kind": "native",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path of a local file to send to the current QQ conversation."
+          },
+          "caption": {
+            "type": "string",
+            "description": "Optional plain text sent together with the file."
+          }
+        },
+        "required": ["path"]
+      }
+    }
+  ]
+}

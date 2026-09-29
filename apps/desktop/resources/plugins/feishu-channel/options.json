@@ -1,0 +1,21 @@
+{
+  "options": [
+    {
+      "key": "enabled",
+      "label": "开启飞书渠道",
+      "labelEn": "Enable Lark channel",
+      "type": "boolean",
+      "required": false,
+      "default": false
+    },
+    {
+      "key": "replyProgress",
+      "label": "过程消息",
+      "labelEn": "Progress messages",
+      "type": "select",
+      "required": false,
+      "default": "verbose",
+      "choices": ["off", "chat", "verbose"]
+    }
+  ]
+}

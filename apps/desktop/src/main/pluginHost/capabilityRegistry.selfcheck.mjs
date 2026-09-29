@@ -35,7 +35,8 @@ registerHooks({
   },
 })
 
-const { listPluginCapabilities, capabilityEnabled, declaredDefaultModel } = await import('./capabilityRegistry.ts')
+const { listPluginCapabilities, capabilityEnabled, declaredDefaultModel, capabilityOwnerSlugs, firstCapabilityOwner } = await import('./capabilityRegistry.ts')
+const { resolveEnabledSkillPaths } = await import('../skillsStore.ts')
 const { knowledgeWanted } = await import('./knowledgePort.ts')
 const { listPlugins, setPluginDisabledKey } = await import('../pluginsStore.ts')
 const { PluginCapabilitiesSchema } = await import('../pluginManifest.ts')
@@ -332,6 +333,62 @@ check(
 // consumed-key mirror stays honest.
 const familyToolsSrc = readSrc('apps/desktop/src/main/tools/familyTools.ts')
 const FAMILY_CAPS = ['windowsOps', 'file', 'clipboard', 'systemNotify', 'browser', 'web']
+
+// ── capability-resolved owners + data paths (2026-09-29) ────────────────────
+// The host used to hardcode the `evolution` / `knowledge` pack DIRECTORY NAMES
+// for the skill mirror and the KB channel forwarder. Owners are resolved by
+// capability now, so a replacement pack under any slug takes over.
+
+// Own fixtures: earlier assertions in this file disable the shared packs, so the
+// owner checks must not depend on them.
+writePack(dataRoot, 'zz-ret', { capabilities: { retrieval: true } })
+writePack(dataRoot, 'aa-ret', { capabilities: { retrieval: true } })
+writePack(dataRoot, 'dd-ret', { capabilities: { retrieval: true }, disabled: true })
+check(
+  'capabilityOwnerSlugs is slug-ordered over the declaring packs',
+  JSON.stringify(capabilityOwnerSlugs(dataRoot, 'retrieval').filter((x) => x.endsWith('-ret'))) ===
+    JSON.stringify(['aa-ret', 'zz-ret']),
+)
+check('capabilityOwnerSlugs skips disabled declarers', !capabilityOwnerSlugs(dataRoot, 'retrieval').includes('dd-ret'))
+check('capabilityOwnerSlugs(undefined) is empty (fail-closed)', capabilityOwnerSlugs(undefined, 'retrieval').length === 0)
+check(
+  'firstCapabilityOwner takes the earliest cap, then the fallback name',
+  firstCapabilityOwner(dataRoot, ['retrieval'], 'fallback') === capabilityOwnerSlugs(dataRoot, 'retrieval')[0] &&
+    firstCapabilityOwner(dataRoot, ['systemNotify'], 'fallback') === 'fallback' &&
+    firstCapabilityOwner(undefined, ['retrieval'], 'fallback') === 'fallback',
+)
+
+// The evolution mirror must follow the pack that declares selfImprove, not a dir name.
+const skillsRootDir = join(dataRoot, 'agent', 'skills')
+mkdirSync(skillsRootDir, { recursive: true })
+writePack(dataRoot, 'evo-owner', { capabilities: { selfImprove: true } })
+writePack(dataRoot, 'evo-bare', { capabilities: { retrieval: true } }) // no selfImprove ⇒ its mirror must be ignored
+function writeMirror(slug, skill) {
+  const dir = join(dataRoot, 'agent', 'plugins', slug, 'data', 'evolution', 'skills', skill)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${skill}\ndescription: test\n---\n\nbody\n`)
+}
+writeMirror('evo-owner', 'mirrored-skill')
+writeMirror('evo-bare', 'ignored-skill')
+
+const resolved = resolveEnabledSkillPaths(dataRoot)
+check(
+  'resolveEnabledSkillPaths follows the selfImprove owner pack',
+  resolved.some((p) => p.includes(join('plugins', 'evo-owner', 'data', 'evolution', 'skills', 'mirrored-skill'))),
+)
+check(
+  'resolveEnabledSkillPaths ignores a mirror under a pack without the capability',
+  !resolved.some((p) => p.includes('ignored-skill')),
+)
+
+// Wiring guards: nobody may hardcode those pack names again.
+const storeSrc = readSrc('apps/desktop/src/main/skillsStore.ts')
+check('skillsStore resolves the mirror via capabilityOwnerSlugs', /capabilityOwnerSlugs\(dataRoot, 'selfImprove'\)/.test(storeSrc))
+check('skillsStore no longer joins a literal evolution pack path', !/'agent'\s*,\s*'plugins'\s*,\s*'evolution'/.test(storeSrc))
+const shellSrc = readSrc('apps/desktop/src/main/pluginHost/knowledgeShell.ts')
+check('knowledgeShell resolves its owner via firstCapabilityOwner', /firstCapabilityOwner\(dataRoot, \['knowledge', 'retrieval'\]/.test(shellSrc))
+check('knowledgeShell dispatches to the resolved slug', /activePackBackends\.get\(slug\)/.test(shellSrc))
+check('index.ts passes the dataRoot into registerKnowledgeIpc', /registerKnowledgeIpc\(dataRoot\)/.test(readSrc('apps/desktop/src/main/index.ts')))
 
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)
 if (failed) process.exit(1)

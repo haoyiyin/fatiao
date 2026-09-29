@@ -12,6 +12,7 @@ import { App, Button } from 'antd'
 import { CopyOutlined, EditOutlined, PaperClipOutlined } from '@ant-design/icons'
 import ArtifactChatCard from './ArtifactChatCard'
 import type { Message, Session, KBTextSegment, RefSegment } from '../types/session'
+import { messageCardIds } from '../state/sessionHistory'
 import { annotationItems, knowledgeAnnotationIds, type AnnotationMentionItem } from './messageAnnotations'
 import { useSettings } from '../state/SettingsContext'
 import { useSession } from '../state/SessionContext'
@@ -513,7 +514,8 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
               {bodyBlock}
               <AnnotationMentionRow items={annotationMentions} />
               {metaBlock}
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+              {/* Horizontal cap: one line of pack actions per message. */}
+              <div className="ft-slot-scroll-x" style={{ marginTop: 4, gap: 4 }}>
                 <HostSlotOutlet name="conversation.chat.assistant-actions" owner={{ isLast: isLastAssistant, sessionId }} />
                 <div
                   ref={actionsRef}
@@ -570,19 +572,19 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
             </div>
             {(() => {
               const atts = message.attachments ?? []
-              const linked = atts.filter((a) => !!a.artifactId)
+              const linkedIds = messageCardIds(message)
               const plain = atts.filter((a) => !a.artifactId)
               const sess = store.sessions.find((s) => s.id === store.activeSessionId)
               return (
                 <>
-                  {linked.length > 0 && (
+                  {linkedIds.length > 0 && (
                     <div className="ft-attachment-card-group" aria-label={t(locale, 'attachment.label')}>
-                      {linked.map((a) => {
-                        const art = sess?.artifacts.find((x) => x.id === a.artifactId)
+                      {linkedIds.map((artifactId) => {
+                        const art = sess?.artifacts.find((x) => x.id === artifactId)
                         if (!art) return null
                         return (
                           <ArtifactChatCard
-                            key={a.id}
+                            key={art.id}
                             artifact={art}
                             onOpen={() => {
                               const sid = store.activeSessionId
@@ -615,19 +617,19 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
             {bodyBlock}
             {(() => {
               const atts = message.attachments ?? []
-              const linked = atts.filter((a) => !!a.artifactId)
+              const linkedIds = messageCardIds(message)
               const plain = atts.filter((a) => !a.artifactId)
               const sess = store.sessions.find((s) => s.id === store.activeSessionId)
               return (
                 <>
-                  {linked.length > 0 && (
+                  {linkedIds.length > 0 && (
                     <div className="ft-attachment-card-group" aria-label={t(locale, 'attachment.label')}>
-                      {linked.map((a) => {
-                        const art = sess?.artifacts.find((x) => x.id === a.artifactId)
+                      {linkedIds.map((artifactId) => {
+                        const art = sess?.artifacts.find((x) => x.id === artifactId)
                         if (!art) return null
                         return (
                           <ArtifactChatCard
-                            key={a.id}
+                            key={art.id}
                             artifact={art}
                             onOpen={() => {
                               const sid = store.activeSessionId

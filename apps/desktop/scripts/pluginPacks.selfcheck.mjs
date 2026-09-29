@@ -12,12 +12,12 @@
 //   - the shared pythonenv.mjs drifting between packs that ship copies of it
 //   - worker.py syntax errors (best effort: only when a python3 is on PATH)
 
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const PACKS_DIR = join(ROOT, 'resources', 'plugins')
@@ -103,6 +103,7 @@ const slugs = readdirSync(PACKS_DIR, { withFileTypes: true })
 assert(slugs.length > 0, 'no packs found under resources/plugins')
 
 const pythonenvHashes = new Map()
+const filekeyHashes = new Map()
 const workers = []
 
 for (const slug of slugs) {
@@ -183,6 +184,12 @@ for (const slug of slugs) {
   if (existsSync(pyenv)) {
     pythonenvHashes.set(slug, createHash('sha256').update(readFileSync(pyenv)).digest('hex'))
   }
+  // Channel packs share one canonical-path dedupe helper (filekey.js). Copies
+  // must stay byte-identical: a drifted copy re-introduces the double-send.
+  const filekey = join(dir, 'filekey.js')
+  if (existsSync(filekey)) {
+    filekeyHashes.set(slug, createHash('sha256').update(readFileSync(filekey)).digest('hex'))
+  }
   const worker = join(dir, 'worker.py')
   if (existsSync(worker)) workers.push(worker)
 }
@@ -204,6 +211,109 @@ check('todo dock is agent-owned (no status cycling, delete kept)', () => {
 check('pythonenv.mjs copies are byte-identical', () => {
   const unique = new Set(pythonenvHashes.values())
   assert(unique.size <= 1, `drifted copies: ${[...pythonenvHashes.entries()].map(([s, h]) => `${s}=${h.slice(0, 8)}`).join(', ')}`)
+})
+
+check('filekey.js copies are byte-identical', () => {
+  const unique = new Set(filekeyHashes.values())
+  assert(filekeyHashes.size >= 5, `expected the five channel packs to ship filekey.js (got ${filekeyHashes.size})`)
+  assert(unique.size <= 1, `drifted copies: ${[...filekeyHashes.entries()].map(([s, h]) => `${s}=${h.slice(0, 8)}`).join(', ')}`)
+})
+
+// The helper itself: the dedupe key must fold `./` segments and symlinks so a
+// relative `artifact.import` and an absolute `MEDIA:` line collide. One copy is
+// exercised here; the hash guard above keeps the other four byte-identical.
+const { absoluteFilePath, canonicalFilePath } = await import(pathToFileURL(join(PACKS_DIR, 'telegram-channel', 'filekey.js')).href)
+// The SEND path must be absolute (a relative one only resolves when the process
+// cwd is the session cwd — true in the sandbox seat, not in the inproc seat), but
+// it must NOT be realpath-folded: logs, jail checks and outbox entries should show
+// the path as it is spelled on disk (macOS /var vs /private/var).
+check('filekey.js resolves the send path without folding symlinks', () => {
+  const base = mkdtempSync(join(tmpdir(), 'fatiao-filekey-'))
+  try {
+    writeFileSync(join(base, 'note.md'), 'x')
+    const rel = absoluteFilePath('note.md', base)
+    assert(isAbsolute(rel) && rel.endsWith('note.md'), `relative path resolved for the send (${rel})`)
+    assert(rel === join(base, 'note.md'), 'the resolved spelling is kept (no realpath fold)')
+    const abs = join(base, 'note.md')
+    assert(absoluteFilePath(abs, base) === abs, 'an absolute path is passed through untouched')
+    assert(absoluteFilePath('', base) === '', 'no path means no send')
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+check('filekey.js folds ./ segments and symlinks', () => {
+  const base = mkdtempSync(join(tmpdir(), 'fatiao-filekey-'))
+  try {
+    const abs = join(base, 'note.md')
+    writeFileSync(abs, 'x')
+    const rel = canonicalFilePath('note.md', base)
+    assert(rel.endsWith('note.md'), `relative path resolves under the base (${rel})`)
+    assert(rel === canonicalFilePath(abs, base), 'relative and absolute spellings fold')
+    assert(rel === canonicalFilePath('./note.md', base), './ segments fold')
+    try {
+      const link = join(base, 'link.md')
+      symlinkSync(abs, link)
+      assert(canonicalFilePath(link, base) === rel, 'a symlink folds to its target')
+    } catch {
+      /* symlink creation can be denied on some Windows setups: skip that probe */
+    }
+    assert(canonicalFilePath('', base) === '', 'no path means no key')
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+// The harder foldings the first pass missed: a basename-keyed dedupe would drop
+// a genuine file; macOS realpath() keeps the asked-for case on a case-insensitive
+// volume; a file replaced between import and flush must keep its key (a content
+// key would re-send).
+check('filekey.js folds case on case-insensitive volumes and keeps basenames distinct', () => {
+  const base = mkdtempSync(join(tmpdir(), 'fatiao-filekey-'))
+  try {
+    mkdirSync(join(base, 'a'))
+    mkdirSync(join(base, 'b'))
+    mkdirSync(join(base, 'sub'))
+    writeFileSync(join(base, 'a', 'note.md'), 'a')
+    writeFileSync(join(base, 'b', 'note.md'), 'b')
+    writeFileSync(join(base, '我的 报告.md'), 'cjk')
+    assert(
+      canonicalFilePath('a/note.md', base) !== canonicalFilePath('b/note.md', base),
+      'same basename in different dirs must not collapse',
+    )
+    assert(
+      canonicalFilePath('./我的 报告.md', base) === canonicalFilePath('我的 报告.md', base),
+      'CJK/space path folds across spellings',
+    )
+    try {
+      symlinkSync(join(base, 'sub'), join(base, 'linkdir'))
+      writeFileSync(join(base, 'sub', 'f.txt'), 's')
+      assert(
+        canonicalFilePath(join(base, 'linkdir', 'f.txt'), base) === canonicalFilePath(join(base, 'sub', 'f.txt'), base),
+        'a symlinked directory folds to its target',
+      )
+    } catch {
+      /* symlink creation can be denied on some Windows setups: skip that probe */
+    }
+    // Replacement between the import and the flush: same path, new content.
+    const abs = join(base, 'sub', 'f.txt')
+    const before = canonicalFilePath(abs, base)
+    writeFileSync(abs, 'REPLACED')
+    assert(canonicalFilePath(abs, base) === before, 'a replaced file keeps its key (path identity, not content)')
+    // A Windows-style string must never accidentally fold onto a POSIX file.
+    assert(
+      canonicalFilePath('C:\\Users\\example\\note.md', base) !== before,
+      'a Windows-style path is not folded onto a POSIX file on this host',
+    )
+    // Case-only variant: fold only when the volume really is case-insensitive.
+    writeFileSync(join(base, 'report.md'), 'r')
+    const report = canonicalFilePath(join(base, 'report.md'), base)
+    const ci = existsSync(join(base, 'REPORT.md'))
+    const upper = canonicalFilePath(join(base, 'REPORT.md'), base)
+    if (ci) assert(upper === report, 'case-insensitive volume: REPORT.md folds onto report.md')
+    else assert(upper !== report, 'case-sensitive volume: REPORT.md stays a distinct key')
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
 })
 
 // voice-input offline runtime (macOS fresh-install audit, 2026-09-24): the pack

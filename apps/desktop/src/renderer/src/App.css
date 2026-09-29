@@ -1209,9 +1209,12 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 }
 .ft-composer-card {
   display: flex;
-  flex-direction: row;
+  /* Column: the input row (seat + text area) on top, the control row BELOW it
+     spanning the full card width — so approval mode + project folder start at
+     the card's left edge instead of being pushed right by the in-input seat. */
+  flex-direction: column;
   align-items: stretch;
-  gap: 10px;
+  gap: 8px;
   padding: 12px 12px 12px 14px;
   background: var(--ft-bg-surface);
   border: var(--ft-border-strong);
@@ -1222,15 +1225,30 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   max-width: 100%;
   overflow: hidden;
 }
+/* The input row: the in-input seat (conversation.input.left) beside the text
+   area. The bottom row is NOT inside this wrapper. */
+.ft-composer-top {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+/* The in-input seat (conversation.input.left). Deliberately narrow: exactly two
+   34px icons per row, so the rail costs the input box ~72px of width instead of
+   the old 148px — which used to squeeze the placeholder text and the bottom row
+   (approval mode + project folder) that sits beside it. */
 .ft-composer-left-rail {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   justify-content: flex-start;
-  flex: 0 0 148px;
-  width: 148px;
-  max-width: 148px;
-  min-width: 148px;
+  flex: 0 0 72px;
+  width: 72px;
+  max-width: 72px;
+  min-width: 72px;
   align-self: stretch;
   min-height: 0;
   gap: 4px;
@@ -1247,15 +1265,88 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
-  /* One row = 3 compact icon occupants; overflow scrolls vertically. */
+  /* Two icons per row (the rail is 72px = 2 x 34px + 4px gap); 3 rows are
+     visible, the rest scrolls vertically. */
+  max-height: 110px; /* 3 x 34px rows + 2 x 4px gaps */
   display: grid;
-  grid-template-columns: repeat(3, 34px);
+  grid-template-columns: repeat(2, 34px);
   grid-auto-rows: 34px;
   gap: 4px;
   align-content: start;
   justify-content: start;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+/* Horizontal cap: one line, the wheel / trackpad scrolls sideways. Used by the
+   session header, per-message assistant actions, the composer bar and the
+   settings tabs — every place several packs can append buttons. */
+.ft-slot-scroll-x {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  white-space: nowrap;
+}
+/* Left-sidebar footer actions: 3 rows, then the wheel scrolls. */
+.ft-footer-action-scroll {
+  max-height: 104px; /* 3 x 32px footer rows + 2 x 4px gaps */
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+/* ── scroll-capped plugin seats ──────────────────────────────────────────────
+   Every capped seat shows at most 3 rows, then the wheel scrolls. The number in
+   the comment IS the cap: 3 x row + 2 x gap. Keep both in sync when the row size
+   changes (scrollSlots.selfcheck asserts these values). */
+.ft-nav-items-scroll {
+  max-height: 110px; /* 3 x 34px nav rows + 2 x 4px gaps */
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.ft-input-dock-scroll {
+  max-height: 102px; /* 3 x 30px dock rows + 2 x 6px gaps */
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.ft-composer-dock-scroll {
+  max-height: 84px; /* 3 x 24px chip rows + 2 x 6px gaps */
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.ft-nav-items-scroll::-webkit-scrollbar,
+.ft-input-dock-scroll::-webkit-scrollbar,
+.ft-composer-dock-scroll::-webkit-scrollbar,
+.ft-footer-action-scroll::-webkit-scrollbar,
+.ft-composer-left-rail-slot::-webkit-scrollbar {
+  width: 8px;
+}
+.ft-slot-scroll-x::-webkit-scrollbar {
+  height: 8px;
+}
+.ft-nav-items-scroll::-webkit-scrollbar-thumb,
+.ft-input-dock-scroll::-webkit-scrollbar-thumb,
+.ft-composer-dock-scroll::-webkit-scrollbar-thumb,
+.ft-footer-action-scroll::-webkit-scrollbar-thumb,
+.ft-slot-scroll-x::-webkit-scrollbar-thumb,
+.ft-composer-left-rail-slot::-webkit-scrollbar-thumb {
+  background: var(--ft-border, rgba(128, 128, 128, 0.35));
+  border-radius: 4px;
 }
 /* Uniform occupant size: force any antd button occupant into the cell. */
 .ft-composer-left-rail-slot > .ant-btn {
@@ -1267,31 +1358,41 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   justify-content: center;
   flex-shrink: 0;
 }
-.ft-composer-left-rail-bottom {
+/* Bottom row of the composer card: approval mode + project folder on the left,
+   context gauge + model picker + send on the right — ONE line, as the input box
+   above it must keep the full height for text. (Before 2026-09-29 the two
+   selects lived in the left rail, stacked under the @ picker, which squeezed the
+   input.) */
+.ft-composer-bottom-left {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  width: 100%;
-  flex-shrink: 0;
-  margin-top: auto;
-}
-.ft-composer-left-rail-controls {
-  display: flex;
+  flex-direction: row;
   align-items: center;
-  gap: 2px;
-  width: 100%;
+  gap: 6px;
   min-width: 0;
+  /* The approval + project selects keep their width; the model picker on the
+     right is the one that ellipsizes. */
+  flex: 0 0 auto;
+  flex-shrink: 0;
 }
-.ft-composer-left-rail .ft-composer-project.ant-select {
-  width: 72px !important;
-  max-width: 72px !important;
-  min-width: 0 !important;
-  flex: 0 0 72px;
+/* Project folder picker: as wide as its label, capped, then ellipsis. A fixed
+   width made the short "无" float ~90px away from its own dropdown arrow. */
+.ft-composer-bottom-left .ft-composer-project.ant-select {
+  width: auto;
+  max-width: 180px;
+  min-width: 0;
+  flex: 0 1 auto;
   color: var(--ft-text-muted) !important;
 }
-.ft-composer-left-rail .ft-composer-project .ant-select-selection-item {
-  max-width: 64px;
+.ft-composer-bottom-left .ft-composer-project .ant-select-selector {
+  padding-inline: 4px;
+}
+.ft-composer-bottom-left .ft-composer-project .ant-select-selection-item,
+.ft-composer-bottom-left .ft-composer-project .ant-select-selection-placeholder {
+  /* 180px cap minus the arrow + padding: long folder names get an ellipsis. */
+  max-width: 152px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ft-composer-main {
   display: flex;
@@ -1315,10 +1416,12 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   min-width: 0;
 }
 .ft-composer-model-row {
-  display: flex;
-  align-items: center;
   justify-content: flex-end;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 /* Paperclip: top-right corner of the input box, out of the text flow. */
 .ft-composer-card .ft-composer-input-wrap > .ft-composer-upload-corner {
@@ -1336,6 +1439,8 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   gap: 8px;
   margin-left: auto;
   align-self: flex-end;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 /* Context gauge: left of the model picker; window comes from the selected
    model, so switching models re-scales it before the run starts. */

@@ -42,6 +42,63 @@ Two habits follow from this table:
 | **B** — `pi-extension.js` → `createPiExtensions(api)` returning `{ agentHooks: [(pi) => {…}] }` | pi-native hooks inside whatever process hosts the run. See below. |
 | **C** — `bridge.require('better-sqlite3')` | a pack may keep its own SQLite store (asar-unpacked, bundle-relative). |
 | `bridge.host.call(name, args)` | the 14 reviewed host services below. Unknown names throw. |
+
+Every `register*` call returns a disposer; the function your `register(bridge)` returns is the **pack
+disposer** the host runs on disable / uninstall / reload — clean up timers, sockets, child processes and
+injected globals there.
+
+### `bridge` API (complete)
+
+| Member | Contract |
+|---|---|
+| `slug` | your pack id (read-only). |
+| `require(id)` | the allowlist below; anything else throws at load. |
+| `host.call(name, args)` | host services (next section). |
+| `registerTool(name, fn)` | a tool declared in `tools.json` (`kind:'native'`); duplicates throw. `fn(args, ctx?)` — see `tools-json.md` for the ctx shape. |
+| `registerService(name, fn)` | **PORT A** for your own UI. The name must match `/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/` — a dotted name (`bots.list`) throws **during register()**, which kills the whole pack's tools and services, so keep it camelCase. Duplicates throw. |
+| `registerIpcChannel(channel, handler)` | a dedicated IPC channel; the name **must** start with `<slug>:`. |
+| `registerRetrieval(fn)` | the retrieval brick — `kind:'retrieval'` tools route here. One per pack. |
+| `onLifecycle(fn)` | `app-ready` / `plugin-enabled` / `plugin-disabled` / `before-quit` / `plugin-uninstalled`. Lifecycle events are **addressed per slug**: disabling one pack never stops another pack's timers. |
+| `onBeforeAgentStart(fn)` / `onAgentSettled(fn)` | per-run hooks in the main seat (the small alternative to PORT B). `before_agent_start` may return `{systemPrompt}` (chained across packs in slug order); `agent_settled` is fire-and-forget after the run. |
+| `emitAgentEvent(event)` | push an agent event into the renderer (no active run → no-op). |
+| `askRaise(payload)` | raise the host ask-user UI and await the answer (same HITL registry as `plugin_ask_question`). |
+| `createChildSession(opts)` | child pi session; resolves to `{abort, dispose, steer, done}`. Requires an active run context. |
+
+### The worker seat is smaller (fail-closed)
+
+`backend.js` is also loaded inside the sandboxed agent worker. There the bridge provides `registerTool`,
+`registerService`, `require`, `host.call`, `askRaise`, `emitEvent`, `createChildSession` and
+`onLifecycle` — but **not** `registerIpcChannel` / `registerRetrieval`: calling those throws at load
+(only that pack's worker-side tools fail). `onLifecycle` in the worker only ever replays `app-ready`.
+Keep worker-reachable code free of renderer/IPC assumptions.
+
+### Host conventions worth knowing
+
+- **`setDataRoot` replay**: if your pack registers a `setDataRoot` service, the host calls it at load
+  **and again after every backend reload** (workshop update, enable/disable cycle) with the same root —
+  that is how a reloaded pack re-learns the data directory its module-level state lost.
+- **`config.json` is a full replacement**: `setPluginConfig` accepts only the keys your `options.json`
+  declares, replaces the whole object, and masks `password` values before the renderer sees them. Save
+  from your UI by merging the edit into a full snapshot of the declared keys, or the stored token gets
+  overwritten by its own mask.
+- **List seats are scroll-capped by the host**: the left nav, the composer rail and the docks show at
+  most **3 rows** (sideways-selected seats scroll one line). Never assume unbounded room.
+- **One page per plugin**: `shell.main.plugin` is a list seat; see `seats.md` for the selection event.
+- **Capability owner resolution**: several host paths belong to *whichever enabled pack declares a
+  capability* — resolved by slug order, fail-closed when nobody declares it. Declare
+  `capabilities.selfImprove` and the host feeds pi's skill loader from `<dataDir>/evolution/skills`;
+  declare `knowledge` (or the generic `retrieval`) and the host forwards its own `knowledge:*` renderer
+  channels to your pack's `<slug>:*` channels. So a pack that replaces a first-party one under a
+  different slug still owns that path — and a pack that declares nothing gets nothing.
+- **One connection owner**: a long-poll / WebSocket / child-process service belongs in `backend.js`
+  (the main seat). `pi-extension.js` (the agent seat) may *send* through it, but must never open a
+  second poller — two pollers duplicate events and get you rate-limited or 409'd. Share state through
+  `dataDir`, not through a module instance (the two seats are different processes).
+- **Account/asset lists live in your data dir**: `options.json` cannot hold arrays or objects, so a
+  per-bot / per-account list belongs in `<dataDir>/<something>.json` (atomic write), managed through
+  PORT A CRUD services, with secrets masked on the way out and a hard cap on the list length. The host
+  replays `setDataRoot` after every backend reload, so re-read the file after that instead of trusting
+  module-level state.
 | `bridge.registerTool(name, fn)` | a tool declared in `tools.json` (`kind:'native'`). The checker greps for the literal `registerTool('<name>'`. |
 | `bridge.onBeforeAgentStart(fn)` / `bridge.onAgentSettled(fn)` | per-run hooks: `before_agent_start` may return `{systemPrompt}` (chained across packs, in slug order); `agent_settled` is fire-and-forget after the run. |
 | `bridge.emitAgentEvent(event)` | push an agent event into the renderer (no active run → no-op). |

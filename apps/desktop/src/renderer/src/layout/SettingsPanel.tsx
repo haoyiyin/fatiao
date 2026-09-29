@@ -57,7 +57,8 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
 
   return (
     <div className="ft-settings-panel" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-      <div style={{ padding: '12px 16px 0', display: 'flex', alignItems: 'center' }}>
+      {/* Horizontal cap: pack tabs are appended to the host's three. */}
+      <div className="ft-slot-scroll-x" style={{ padding: '12px 16px 0' }}>
         <Segmented
           value={tab}
           onChange={(val) => onTabChange(val as SettingsTabKey)}

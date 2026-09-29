@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { pickLocalizedText } from '../i18n/localizedText'
 import { App, Button, Form, Input, Modal, Select, Typography } from 'antd'
 import { CloudUploadOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
@@ -52,8 +53,8 @@ export default function WorkshopUploadButton(props: {
     [props.items, slug],
   )
 
-  const displayName = (it: Item) => (locale === 'en' ? it.nameEn ?? it.name : it.name)
-  const displayDesc = (it: Item) => (locale === 'en' ? it.descriptionEn ?? it.description : it.description)
+  const displayName = (it: Item) => pickLocalizedText(locale, it.name, it.nameEn)
+  const displayDesc = (it: Item) => pickLocalizedText(locale, it.description, it.descriptionEn)
 
   const resetFromItem = (item: Item | undefined) => {
     setSlug(item?.slug)

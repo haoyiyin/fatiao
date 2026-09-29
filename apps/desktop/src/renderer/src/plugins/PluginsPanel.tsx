@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useSyncExternalStore } from 'react'
+import { pickLocalizedText } from '../i18n/localizedText'
 import { Button, List, Empty, Typography, App, Switch, Segmented, Tooltip, Tag } from 'antd'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
@@ -66,9 +67,9 @@ export default function PluginsPanel({
   } = useListQuery(
     plugins,
     query,
-    locale === 'en'
-      ? (p) => [p.nameEn ?? p.name, p.descriptionEn ?? p.description]
-      : (p) => [p.name, p.description ?? p.descriptionEn],
+    // Search matches either language, so a plugin is findable by its English
+    // name even while the UI is Chinese (and the other way round).
+    (p) => [p.name, p.nameEn ?? '', p.description ?? '', p.descriptionEn ?? ''],
   )
 
   const refresh = useCallback(async () => {
@@ -282,16 +283,16 @@ export default function PluginsPanel({
                       <List.Item.Meta
                         title={
                           <Text strong style={{ opacity: row.enabled ? 1 : 0.55 }}>
-                            {locale === 'en' ? row.nameEn ?? row.name : row.name}
+                            {pickLocalizedText(locale, row.name, row.nameEn)}
                           </Text>
                         }
                         description={
                           <span
                             className="ft-skill-desc"
-                            title={locale === 'en' ? row.descriptionEn ?? row.description ?? row.slug : row.description ?? row.descriptionEn ?? row.slug}
+                            title={pickLocalizedText(locale, row.description, row.descriptionEn) ?? row.slug}
                             style={{ opacity: row.enabled ? 1 : 0.55 }}
                           >
-                            {locale === 'en' ? row.descriptionEn ?? row.description ?? row.slug : row.description ?? row.descriptionEn ?? row.slug}
+                            {pickLocalizedText(locale, row.description, row.descriptionEn) ?? row.slug}
                           </span>
                         }
                       />

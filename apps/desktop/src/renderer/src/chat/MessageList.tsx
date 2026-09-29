@@ -10,6 +10,7 @@ import { ToolCallRow } from './StreamRows'
 import ArtifactChatCard from './ArtifactChatCard'
 import logo from '../assets/logo.png'
 import type { Session, KBTextSegment } from '../types/session'
+import { messageCardIds } from '../state/sessionHistory'
 
 export default function MessageList({
   onSend,
@@ -273,6 +274,8 @@ export default function MessageList({
         />
       ))}
       {paintMessages.map((m, i) => {
+          // Artifact cards for this row (assistant artifactIds; deduped by role).
+          const cardIds = messageCardIds(m)
           // Show avatar only on the first assistant in a consecutive run.
           const isConsecutiveAssistant =
             m.role === 'assistant' &&
@@ -299,9 +302,9 @@ export default function MessageList({
             }
           />
           )}
-          {m.role === 'assistant' && m.artifactIds && m.artifactIds.length > 0 && (
+          {m.role === 'assistant' && cardIds.length > 0 && (
             <div className="ft-artifact-card-group">
-              {m.artifactIds.map((aid) => {
+              {cardIds.map((aid) => {
                 const a = active?.artifacts.find((x) => x.id === aid)
                 if (!a) return null
                 return (

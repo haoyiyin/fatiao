@@ -82,6 +82,21 @@ user plugin, `dataRoot/agent/plugins/<slug>/` — use the `plugin.author` tool f
 10. **English tool ids** (`plugin.<slug>.<tool>`), Zod/JSON-Schema validation only, and user-visible
     strings go through i18n.
 
+## The host surface at a glance
+
+Everything a pack may call, and where it is documented:
+
+| Surface | What it gives you | Doc |
+|---|---|---|
+| `bridge.*` (backend.js, main + worker seat) | `require` (allowlist), `host.call` (14 services), `registerTool`, `registerService`, `registerIpcChannel` (`<slug>:` only), `registerRetrieval`, `onLifecycle`, `onBeforeAgentStart`/`onAgentSettled`, `emitAgentEvent`, `askRaise`, `createChildSession`; the worker seat omits the IPC/retrieval pair | `references/backend-ports.md` |
+| `host.call` services | `agentRun` (**incl. `attachments` → the chat row renders a real file card**), `agentCancel`, `ensureSessionDir`, `setPluginConfig`/`getPluginConfig`, `completeOnce`, `annotateMessage`, `askRaise`, `toolApproval`, the cross-pack seams `memoryOps`/`refineOnce`, `invokePluginTool`, `getPluginToolDef`, `modelStoreChanged` | `references/backend-ports.md` |
+| `pi-extension.js` (PORT B) | `createPiExtensions(api)` → `agentHooks: [(pi) => …]`: `before_agent_start`, `context`, `before_provider_request`, `message_end`, `input`, … — works in both seats, no capability needed | `references/backend-ports.md` |
+| `ui/client.js` ctx | `slots` (register seats), `t`, `chrome` (`get`/`pins`/`defaults`), `settings.locale`, `config` (masked), `fatiao` (event bus + `composer` + `ask` + `system`), `assets` (pack files + 1 GB cache, envelope), `net.fetch` (loopback only, envelope), `host.call` (PORT A, throws on failure) | `references/client-js.md` |
+| Seats | 24 declared holes, kinds single/list/chain, owner props per seat, list seats are **scroll-capped by the host** (≈3 rows / one line) | `references/seats.md` |
+| Capabilities | the `plugin.json` `capabilities` keys that gate host features (families, prompt, knowledge, model, memory, todo, askUser, schedule, subagent, …) | `references/capabilities.md` |
+| Tools | `tools.json` kinds (`http`/`text`/`artifact`/`retrieval`/`desktop`/`native`), the flat-schema gate, `seat:'agent'`, the handler ctx | `references/tools-json.md` |
+| Packaging | workshop upload, updates, `data/` exclusion, tombstones | `references/publishing.md` |
+
 ## Where to look next
 
 | Question | Read |

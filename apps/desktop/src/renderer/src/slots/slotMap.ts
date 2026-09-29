@@ -39,9 +39,12 @@ declare module './vendor/index.ts' {
     'shell.main.knowledge': { kind: 'single'; scope: 'root' }
     'shell.main.automation': { kind: 'single'; scope: 'root' }
     'shell.main.evolution': { kind: 'single'; scope: 'root' }
-    /** Generic plugin page: the left-nav occupant renders its detail UI here,
-     *  so a plugin's 设置 ▸ 插件 config page stays a pointer (automation pattern). */
-    'shell.main.plugin': { kind: 'single'; scope: 'root' }
+    /** Generic plugin page: ONE FULL PAGE PER PLUGIN. `list` (not `single`) because
+     *  several packs ship their own page (channel packs, tavern) and a single seat
+     *  throws on the 2nd registration — which silently killed every later pack's
+     *  page. Selection = `fatiao:open-plugin-page {pluginId}` (nav item) or the
+     *  host's tab strip; see AppShell. */
+    'shell.main.plugin': { kind: 'list'; scope: 'root' }
     'shell.output': { kind: 'single'; scope: 'session' }
     'shell.output.header': { kind: 'list'; scope: 'session' }
     'shell.output.body': { kind: 'single'; scope: 'session' }

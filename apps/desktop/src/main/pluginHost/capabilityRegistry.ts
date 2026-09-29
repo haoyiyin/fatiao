@@ -58,6 +58,47 @@ export function capabilityEnabled(
 }
 
 /**
+ * Slugs of the ENABLED plugins that declare `cap`, in slug order. This is how
+ * the host resolves a capability-backed data path or channel forwarder WITHOUT
+ * hardcoding a pack name — a replacement (or renamed) pack that declares the
+ * same capability takes over the path. Presence rule matches `capabilityEnabled`
+ * (object-typed caps are open by being present).
+ */
+export function capabilityOwnerSlugs(
+  dataRoot: string | undefined,
+  cap: CapabilityKey,
+): string[] {
+  if (!dataRoot) return []
+  return listPluginCapabilities(dataRoot)
+    .filter((r) => {
+      const v = r.capabilities[cap]
+      if (v === undefined || v === null) return false
+      if (typeof v === 'object') return true
+      return Boolean(v)
+    })
+    .map((r) => r.slug)
+    .sort((a, b) => a.localeCompare(b))
+}
+
+/**
+ * First declaring owner across `caps` (each tried in slug order), else
+ * `fallback`. Used where several capabilities may legitimately own the same
+ * host path — e.g. the knowledge channel forwarder accepts `knowledge` or the
+ * generic `retrieval` brick.
+ */
+export function firstCapabilityOwner(
+  dataRoot: string | undefined,
+  caps: CapabilityKey[],
+  fallback: string,
+): string {
+  for (const cap of caps) {
+    const hit = capabilityOwnerSlugs(dataRoot, cap)[0]
+    if (hit) return hit
+  }
+  return fallback
+}
+
+/**
  * The chat model a first-party pack asks a fresh install to start on
  * (`capabilities.defaultModel`), or null when nobody declares one. First
  * declaration in slug order wins, so two packs cannot fight over it. Callers

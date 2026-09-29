@@ -1,0 +1,15 @@
+{
+  "id": "feishu-channel",
+  "name": "飞书渠道",
+  "nameEn": "Lark Channel",
+  "description": "在飞书里私聊机器人，或在群里 @ 机器人，就能指挥电脑上的发条干活。每个机器人可以选择是飞书还是 Lark：手机扫码一键创建对应服务上的应用，也可以填已有自建应用的凭证；多个应用各自独立。文件双向传送，会话都会出现在任务列表里。",
+  "descriptionEn": "Talk to Fatiao on your computer from a Lark chat: direct-message the bot, or mention it in a group. Each bot picks its brand — Lark or Feishu — and either creates an app on that service in one scan with your phone or pastes the credentials of an app you already have; several apps can run side by side. Files work both ways and every conversation shows up in the task list.",
+  "version": "0.1.0",
+  "api": 2,
+  "bricks": [
+    "ui"
+  ],
+  "pins": {
+    "shell.nav.item": true
+  }
+}

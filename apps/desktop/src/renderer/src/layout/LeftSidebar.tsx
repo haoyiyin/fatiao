@@ -25,11 +25,14 @@ const { Text } = Typography
 interface LeftSidebarProps {
   collapsed: boolean
   mainView: 'chat' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin'
+  /** Which plugin page is on screen (several packs register one) — nav items use
+   *  it to highlight only themselves. */
+  pluginPageId?: string
   onMainViewChange: (v: 'chat' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin') => void
   onToggleCollapse: () => void
 }
 
-export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onToggleCollapse }: LeftSidebarProps): JSX.Element {
+export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onToggleCollapse, pluginPageId }: LeftSidebarProps): JSX.Element {
   const { modal, message } = App.useApp()
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
@@ -218,11 +221,15 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
               aria-label={t(locale, 'nav.skills')}
             />
           </div>
-          <HostSlotOutlet name="shell.nav.item" owner={{ onMainViewChange, mainView, collapsed, preventSidebarFocus }} />
+          <div className="ft-nav-items-scroll">
+            <HostSlotOutlet name="shell.nav.item" owner={{ onMainViewChange, mainView, collapsed, preventSidebarFocus, pluginPageId }} />
+          </div>
         </div>
         <div className="ft-sidebar-footer">
           {steamBadge}
-          <HostSlotOutlet name="sidebar.footer.action" />
+          <div className="ft-footer-action-scroll">
+            <HostSlotOutlet name="sidebar.footer.action" />
+          </div>
           <Button
             type="text"
             icon={<SettingOutlined />}
@@ -283,7 +290,9 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
             <BookOutlined className="ft-nav-icon" />
             <Text>{t(locale, 'nav.skills')}</Text>
           </div>
-          <HostSlotOutlet name="shell.nav.item" owner={{ onMainViewChange, mainView, collapsed, preventSidebarFocus }} />
+          <div className="ft-nav-items-scroll">
+            <HostSlotOutlet name="shell.nav.item" owner={{ onMainViewChange, mainView, collapsed, preventSidebarFocus, pluginPageId }} />
+          </div>
         </div>
         <div className="ft-sidebar-list">
           {sessions.length === 0 ? (
@@ -357,7 +366,9 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
         </div>
         <div className="ft-sidebar-footer">
           {steamBadge}
-          <HostSlotOutlet name="sidebar.footer.action" />
+          <div className="ft-footer-action-scroll">
+            <HostSlotOutlet name="sidebar.footer.action" />
+          </div>
           <Button
             type="text"
             icon={<SettingOutlined />}

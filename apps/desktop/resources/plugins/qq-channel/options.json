@@ -1,0 +1,29 @@
+{
+  "options": [
+    {
+      "key": "enabled",
+      "label": "开启 QQ 渠道",
+      "labelEn": "Enable QQ channel",
+      "type": "boolean",
+      "required": false,
+      "default": true
+    },
+    {
+      "key": "baseUrl",
+      "label": "服务地址",
+      "labelEn": "Service base URL",
+      "type": "string",
+      "required": false,
+      "default": "https://api.bot.qq.com"
+    },
+    {
+      "key": "replyProgress",
+      "label": "过程消息",
+      "labelEn": "Progress messages",
+      "type": "select",
+      "required": false,
+      "default": "verbose",
+      "choices": ["off", "chat", "verbose"]
+    }
+  ]
+}

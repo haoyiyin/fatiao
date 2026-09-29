@@ -3,7 +3,7 @@ import type { SessionAction, SessionsStore, Session, Message, Artifact, ModelOve
 import { loadSessions, saveSessions, loadSettings, migratePermissionMode } from './storage'
 import { isBackgroundSessionId } from './sessionCap'
 import { projectSessionView } from '@fatiao/shared'
-import { attachArtifactsHeuristic } from './sessionHistory'
+import { attachArtifactsHeuristic, uniqueArtifactIds } from './sessionHistory'
 import { t } from '../i18n/i18n'
 
 const uuid = (): string => {
@@ -972,9 +972,16 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     } else if (action.type === 'artifact/append' && action.artifact) {
       const mid = (action as unknown as { messageId?: string }).messageId
       if (mid) {
-        const loc = locatorForId(action.artifact.sessionId, mid)
-        queueUiEvent(action.artifact.sessionId, 'msg', mid, {
-          artifactIds: [action.artifact.id],
+        const { id: artifactId, sessionId: artifactSessionId } = action.artifact
+        const loc = locatorForId(artifactSessionId, mid)
+        // ui-events folds later patches OVER earlier ones per key, so this patch
+        // must carry the whole merged array: a bare [artifactId] would drop the
+        // ids already on this message once the projection replaces the row.
+        const prevIds = store.sessions
+          .find((s) => s.id === artifactSessionId)
+          ?.messages.find((m) => m.id === mid)?.artifactIds
+        queueUiEvent(artifactSessionId, 'msg', mid, {
+          artifactIds: uniqueArtifactIds([...(prevIds ?? []), artifactId]),
           ...(loc ? { __loc: loc } : {}),
         })
       }

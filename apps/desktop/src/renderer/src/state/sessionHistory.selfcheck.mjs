@@ -2,7 +2,8 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 const dir = fileURLToPath(new URL(".", import.meta.url))
-const { needsTranscriptRehydrate, transcriptToMessages, capForDisplay, mergeForRehydrate, attachArtifactsHeuristic } = await import("./sessionHistory.ts")
+const { needsTranscriptRehydrate, transcriptToMessages, capForDisplay, mergeForRehydrate, attachArtifactsHeuristic, uniqueArtifactIds, messageCardIds } = await import("./sessionHistory.ts")
+const { projectSessionView } = await import(new URL("../../../../../../packages/shared/src/sessionProjection.ts", import.meta.url).href)
 let failures=0
 function check(n,f){ try{f();console.log("PASS "+n)}catch(e){failures++;console.error("FAIL "+n+": "+(e.stack||e.message))} }
 const mk=(id,role,content,at)=>({id,role,content,createdAt:at})
@@ -67,6 +68,94 @@ check("artifact heuristic no duplicate",()=>{
   const arts=[{id:"art1",sessionId:"s",createdAt:3,title:"x",format:"file"}]
   const o=attachArtifactsHeuristic([...msgs],arts)
   assert.deepEqual(o[0].artifactIds,["art1"])
+})
+check("artifact heuristic duplicate id in input lands once",()=>{
+  // Same artifact id listed twice (double import / re-emitted tool result).
+  const msgs=[{id:"asst1",role:"assistant",content:"done",createdAt:2}]
+  const arts=[{id:"art1",sessionId:"s",createdAt:3,title:"x",format:"file"},{id:"art1",sessionId:"s",createdAt:4,title:"x",format:"file"}]
+  const o=attachArtifactsHeuristic([...msgs],arts)
+  assert.deepEqual(o[0].artifactIds,["art1"])
+})
+check("artifact heuristic two different artifacts on one message both stay",()=>{
+  const msgs=[mk("u","user","hi",1),{id:"asst1",role:"assistant",content:"done",createdAt:2}]
+  const arts=[{id:"art1",sessionId:"s",createdAt:3,title:"x",format:"file"},{id:"art2",sessionId:"s",createdAt:4,title:"y",format:"file"}]
+  const o=attachArtifactsHeuristic([...msgs],arts)
+  assert.deepEqual(o.find(m=>m.id==="asst1").artifactIds,["art1","art2"])
+})
+check("artifact heuristic idempotent on second pass",()=>{
+  const msgs=[{id:"asst1",role:"assistant",content:"done",createdAt:2}]
+  const arts=[{id:"art1",sessionId:"s",createdAt:3,title:"x",format:"file"},{id:"art2",sessionId:"s",createdAt:4,title:"y",format:"file"}]
+  const once=attachArtifactsHeuristic([...msgs],arts)
+  const twice=attachArtifactsHeuristic(once,arts)
+  assert.deepEqual(twice.find(m=>m.id==="asst1").artifactIds,["art1","art2"])
+})
+check("uniqueArtifactIds keeps order, drops repeats and blanks",()=>{
+  assert.deepEqual(uniqueArtifactIds(["b","a","b","c","a"]),["b","a","c"])
+  assert.deepEqual(uniqueArtifactIds(["x",null,undefined,"","x","y"]),["x","y"])
+  assert.deepEqual(uniqueArtifactIds([]),[])
+  assert.deepEqual(uniqueArtifactIds(undefined),[])
+})
+check("both render sites render cards through messageCardIds (source guard)",()=>{
+  const list=readFileSync(dir+"../chat/MessageList.tsx","utf8")
+  const bubble=readFileSync(dir+"../chat/MessageBubble.tsx","utf8")
+  assert.ok(list.includes("const cardIds = messageCardIds(m)"), "MessageList cards must go through messageCardIds")
+  assert.ok(list.includes("cardIds.length > 0") && list.includes("cardIds.map("), "MessageList must render the deduped cardIds")
+  assert.ok(!list.includes("m.artifactIds.map("), "MessageList must not map raw artifactIds (dup id = dup card)")
+  assert.equal((bubble.match(/messageCardIds\(message\)/g)||[]).length, 2, "both MessageBubble card blocks must go through messageCardIds")
+  assert.ok(!bubble.includes("atts.map((a) => a.artifactId)"), "MessageBubble must not map raw attachment artifactIds (dup id = dup card)")
+  assert.ok(!bubble.includes("const linked = atts.filter((a) => !!a.artifactId)"), "MessageBubble must not keep the undeduped linked list")
+})
+check("card path: one card per artifact per message",()=>{
+  // 1) the same artifact id twice in artifactIds (double import / re-emitted tool result).
+  assert.deepEqual(messageCardIds({id:"a1",role:"assistant",createdAt:1,artifactIds:["art1","art1"]}),["art1"],"duplicate artifactIds render one card")
+  assert.deepEqual(messageCardIds({id:"a1",role:"assistant",createdAt:1,artifactIds:["art2","art1","art2"]}),["art2","art1"],"first-occurrence order kept")
+  // 2) the same artifact as an artifactIds entry AND an attachments[].artifactId,
+  //    on the same row. The role decides which field is a card; the other is not.
+  assert.deepEqual(messageCardIds({id:"u1",role:"user",createdAt:1,artifactIds:["art1"],attachments:[{id:"x",artifactId:"art1"},{id:"y",artifactId:"art1"}]}),["art1"],"user row: attachments dedupe to one card")
+  assert.deepEqual(messageCardIds({id:"a2",role:"assistant",createdAt:1,artifactIds:["art1"],attachments:[{id:"x",artifactId:"art1"}]}),["art1"],"assistant row: artifactIds dedupe to one card")
+  // plain attachments (no artifactId) are not cards, and non-chat rows never are
+  assert.deepEqual(messageCardIds({id:"u2",role:"user",createdAt:1,attachments:[{id:"x"},{id:"y",artifactId:null}]}),[])
+  assert.deepEqual(messageCardIds({id:"t1",role:"tool-call",createdAt:1,artifactIds:["art1"]}),[])
+  assert.deepEqual(messageCardIds(),[])
+})
+check("card path: a live bind survives a reload and a re-bind",()=>{
+  const bind=[{v:1,seq:1,ts:1,k:"msg",id:"m1",d:{role:"assistant",content:"done",createdAt:2}},{v:1,seq:2,ts:2,k:"msg",id:"m1",d:{artifactIds:["art1"]}},{v:1,seq:3,ts:3,k:"msg",id:"m1",d:{artifactIds:["art1","art2"]}}]
+  const {messages}=projectSessionView({transcript:[],uiEvents:bind})
+  const arts=[{id:"art1",sessionId:"s",createdAt:3,title:"x",format:"file"},{id:"art2",sessionId:"s",createdAt:4,title:"y",format:"file"}]
+  const once=attachArtifactsHeuristic(messages.map(m=>({...m})),arts)
+  const twice=attachArtifactsHeuristic(once,arts)
+  const ids=messageCardIds(twice.find(m=>m.id==="m1"))
+  assert.deepEqual(ids,["art1","art2"],"each bound artifact renders exactly once after reload + re-bind")
+  // The pre-fix producer wrote single-id patches; the projection replaces per key,
+  // so the earlier binding vanished. This is why the patch must re-emit the array.
+  const old=projectSessionView({transcript:[],uiEvents:[bind[0],bind[1],{v:1,seq:3,ts:3,k:"msg",id:"m1",d:{artifactIds:["art2"]}}]}).messages.find(m=>m.id==="m1")
+  assert.deepEqual(messageCardIds(old),["art2"],"single-id patch loses the earlier binding (mutation evidence)")
+})
+check("artifact/append disk mirror writes the merged array (source guard)",()=>{
+  // ui-events folds later patches OVER earlier ones per key, so a single-id
+  // patch silently drops the ids already on the message after a restart.
+  const ctx=readFileSync(dir+"SessionContext.tsx","utf8")
+  const start=ctx.indexOf("} else if (action.type === 'artifact/append' && action.artifact) {")
+  assert.ok(start>0, "dispatch artifact/append mirror block must exist")
+  const block=ctx.slice(start, start+900)
+  assert.ok(block.includes("uniqueArtifactIds("), "mirror patch must re-emit the merged id array")
+  assert.ok(!block.includes("artifactIds: [action.artifact.id]"), "mirror patch must not overwrite with a single id")
+})
+check("neighbouring dedupe sites: pending drain + reducer bind already dedupe",()=>{
+  const ctx=readFileSync(dir+"SessionContext.tsx","utf8")
+  // pendingArtifactBinds drains (hydrate/open + message/append) merge through a Set
+  const drainStart=ctx.indexOf("function drainPendingToExistingAssistants")
+  assert.ok(drainStart>0,"drainPendingToExistingAssistants must exist")
+  assert.ok(ctx.slice(drainStart,drainStart+1400).includes("new Set("),"hydrate drain must dedupe ids")
+  const maStart=ctx.indexOf("case 'message/append':")
+  const maEnd=ctx.indexOf("case 'message/update':",maStart)
+  assert.ok(ctx.slice(maStart,maEnd).includes("new Set("),"message/append drain must dedupe ids")
+  // reducer add-to-message bind must stay guarded by includes()
+  assert.ok(ctx.includes("mids.includes(a.id) ? m : { ...m, artifactIds: [...mids, a.id] }"),"reducer bind must skip ids already present")
+  // mergeForRehydrate dedupes by id, capForDisplay is a pure slice (no dup source)
+  const merged=mergeForRehydrate([mk("a","user","hi",1)],[mk("a","user","hi",1),mk("a","user","hi",1)])
+  assert.equal(merged.filter(m=>m.id==="a").length,1,"mergeForRehydrate keeps one row per id")
+  assert.deepEqual(capForDisplay([1,2,3],2),[2,3],"capForDisplay slice keeps no dup semantics")
 })
 check("storage no message cap on save",()=>{
   const s=readFileSync(dir+"storage.ts","utf8")

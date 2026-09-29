@@ -609,7 +609,7 @@ function bootstrap(): void {
     seedBundledPlugins(dataRoot)
     if (knowledgeWanted(dataRoot)) {
       registerKnowledgeTools()
-      registerKnowledgeIpc()
+      registerKnowledgeIpc(dataRoot)
     }
     // Register IPC handlers
     registerAutomationIpc()

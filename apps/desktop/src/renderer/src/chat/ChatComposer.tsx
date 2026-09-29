@@ -131,8 +131,10 @@ export function ProjectSelect({
       disabled={disabled}
       onChange={(next: string) => void handleChange(next)}
       options={options}
-      title={t(locale, 'chat.project')}
-      aria-label={t(locale, 'chat.project')}
+      // The visible label is the folder's basename (and the box caps its width),
+      // so the tooltip carries the full path for anything that got ellipsized.
+      title={path ? `${t(locale, 'chat.project')}: ${path}` : t(locale, 'chat.project')}
+      aria-label={path ? `${t(locale, 'chat.project')}: ${path}` : t(locale, 'chat.project')}
       optionRender={(option) => option.data.value === PICK_PROJECT ? <span className="ft-composer-project-pick">{option.label}</span> : option.label}
     />
   )
@@ -655,36 +657,13 @@ export default function ChatComposer({
 
   const card = (
       <div className="ft-composer-card">
+        <div className="ft-composer-top">
         <div className="ft-composer-left-rail">
             <div className="ft-composer-left-rail-slot">
               <HostSlotOutlet
                 name="conversation.input.left"
                 owner={{ sessionId: store.activeSessionId, kbIds, kbOptions, applyKbKeys, loadKbs, disabled: !kbFactoryOn, locale }}
               />
-            </div>
-            <div className="ft-composer-left-rail-bottom">
-              <div className="ft-composer-left-rail-controls">
-                <PermissionControls
-                  value={activeSession?.permissionMode}
-                  locale={locale}
-                  onChange={(cfg) => {
-                    if (!store.activeSessionId) return
-                    permissionModeRef.current = { sessionId: store.activeSessionId, approvals: cfg.approvals }
-                    lastStoredApprovalsRef.current = cfg.approvals
-                    dispatch({ type: 'session/setPermissionMode', sessionId: store.activeSessionId, permissionMode: cfg })
-                    setLastPermissionMode(cfg)
-                  }}
-                />
-                <ProjectSelect
-                  value={activeSession?.projectPath}
-                  locale={locale}
-                  disabled={isProjectSelectionLocked(activeSession)}
-                  onChange={(projectPath) => {
-                    if (!store.activeSessionId) return
-                    dispatch({ type: 'session/setProjectPath', sessionId: store.activeSessionId, projectPath })
-                  }}
-                />
-              </div>
             </div>
         </div>
         <div className="ft-composer-main">
@@ -709,7 +688,31 @@ export default function ChatComposer({
             aria-label={t(locale, 'composer.upload')}
           />
         </div>
+        </div>
+        </div>
         <div className="ft-composer-model-row">
+        <div className="ft-composer-bottom-left">
+            <PermissionControls
+              value={activeSession?.permissionMode}
+              locale={locale}
+              onChange={(cfg) => {
+                if (!store.activeSessionId) return
+                permissionModeRef.current = { sessionId: store.activeSessionId, approvals: cfg.approvals }
+                lastStoredApprovalsRef.current = cfg.approvals
+                dispatch({ type: 'session/setPermissionMode', sessionId: store.activeSessionId, permissionMode: cfg })
+                setLastPermissionMode(cfg)
+              }}
+            />
+            <ProjectSelect
+              value={activeSession?.projectPath}
+              locale={locale}
+              disabled={isProjectSelectionLocked(activeSession)}
+              onChange={(projectPath) => {
+                if (!store.activeSessionId) return
+                dispatch({ type: 'session/setProjectPath', sessionId: store.activeSessionId, projectPath })
+              }}
+            />
+        </div>
         <div className="ft-composer-bottom-right">
         <ContextUsageRing
           usage={activeSession?.contextUsage ?? null}
@@ -740,7 +743,9 @@ export default function ChatComposer({
           popupClassName="ft-composer-model-dropdown"
         />
         )}
-          <HostSlotOutlet name="conversation.input.right" />
+          <div className="ft-slot-scroll-x" style={{ maxWidth: 240 }}>
+            <HostSlotOutlet name="conversation.input.right" />
+          </div>
         {running ? (
           <Button
             type="text"
@@ -763,7 +768,6 @@ export default function ChatComposer({
         )}
         </div>
         </div>
-        </div>
       </div>
   )
 
@@ -779,17 +783,19 @@ export default function ChatComposer({
           canSendNow={queueBusy}
         />
       )}
-      <HostSlotOutlet
-        name="conversation.input.dock"
-        owner={{
+      <div className="ft-input-dock-scroll">
+        <HostSlotOutlet
+          name="conversation.input.dock"
+          owner={{
           sessionId: store.activeSessionId,
           kbIds,
           kbOptions,
           onKbIdsChange: handleKbIdsChange,
           disabled: !kbFactoryOn,
           locale,
-        }}
-      />
+          }}
+        />
+      </div>
       <HostSlotOutlet name="conversation.input.plan" />
       <div style={{ position: 'relative' }}>
         <div
@@ -808,24 +814,28 @@ export default function ChatComposer({
             <HostSlotOutlet name="conversation.input.overlay" />
           </div>
         </div>
-        <HostSlotOutlet name="conversation.composer.bar" />
+        <div className="ft-slot-scroll-x">
+          <HostSlotOutlet name="conversation.composer.bar" />
+        </div>
         <HostSlotOutlet
           name="conversation.composer"
           owner={{ children: card }}
           opts={{ fallback: card, overlay: true }}
         />
       </div>
-      <HostSlotOutlet
-        name="conversation.composer.dock"
-        owner={{
+      <div className="ft-composer-dock-scroll">
+        <HostSlotOutlet
+          name="conversation.composer.dock"
+          owner={{
           sessionId: store.activeSessionId,
           kbIds,
           kbOptions,
           onKbIdsChange: handleKbIdsChange,
           disabled: !kbFactoryOn,
           locale,
-        }}
-      />
+          }}
+        />
+      </div>
     </div>
   )
 }

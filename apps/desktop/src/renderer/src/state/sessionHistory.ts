@@ -58,12 +58,42 @@ export function mergeForRehydrate(localMessages: Message[], transcriptMessages: 
   out.sort((a,b)=>(a.createdAt??0)-(b.createdAt??0))
   return out
 }
+/** Dedup artifact ids: first-occurrence order kept, repeats/blank ids dropped. */
+export function uniqueArtifactIds(ids: readonly (string | null | undefined)[] | null | undefined): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for(const raw of ids??[]){
+    const id = typeof raw==='string' ? raw : ''
+    if(!id || seen.has(id)) continue
+    seen.add(id)
+    out.push(id)
+  }
+  return out
+}
+/** Artifact ids this message renders as cards: attachments are the user-bubble cards, artifactIds the assistant ones. Differs by role on purpose; the other field is never a second card. */
+export function messageCardIds(m: Message | undefined | null): string[] {
+  if((m as any)?.role === 'user'){
+    const atts = ((m as any).attachments ?? []) as { artifactId?: string | null }[]
+    return uniqueArtifactIds((Array.isArray(atts)?atts:[]).map(a => a?.artifactId))
+  }
+  if((m as any)?.role === 'assistant') return uniqueArtifactIds((m as any).artifactIds)
+  return []
+}
 /** Best-effort: attach orphan artifacts to nearest preceding assistant message. Heuristic only — not SoR. */
 export function attachArtifactsHeuristic(messages: Message[], artifacts: Artifact[]): Message[] {
   if(!Array.isArray(artifacts)||!artifacts.length) return messages
   const bound = new Set<string>()
   for(const m of messages){ for(const id of (m as any).artifactIds??[]) bound.add(String(id)) }
-  const orphans = artifacts.filter(a=>a&&typeof (a as any).id==='string' && !bound.has(String((a as any).id)))
+  // Collect: bound is updated as we go, so the same id listed twice (or already
+  // carried by the target message) is attached at most once.
+  const orphans: Artifact[] = []
+  for(const a of artifacts){
+    if(!a || typeof (a as any).id!=='string') continue
+    const id = String((a as any).id)
+    if(bound.has(id)) continue
+    bound.add(id)
+    orphans.push(a)
+  }
   if(!orphans.length) return messages
   // sort assistants by createdAt
   const assistants = messages.filter(m=>m.role==='assistant').sort((a,b)=>(a.createdAt??0)-(b.createdAt??0))
@@ -77,7 +107,7 @@ export function attachArtifactsHeuristic(messages: Message[], artifacts: Artifac
     if(!target) target=assistants[assistants.length-1]
     const orig = byId.get(String(target.id))!
     const idx = messages.indexOf(orig)
-    const ids = [...(orig.artifactIds??[]), String((art as any).id)]
+    const ids = uniqueArtifactIds([...(orig.artifactIds??[]), String((art as any).id)])
     messages[idx] = { ...orig, artifactIds: ids }
     // update assistants ref as well
     const ai = assistants.indexOf(orig); if(ai>=0) assistants[ai]=messages[idx]

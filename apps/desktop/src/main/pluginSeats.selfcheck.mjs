@@ -30,6 +30,14 @@ function check(name, cond) {
 }
 
 check('24 open seats', PLUGIN_SEATS.length === 24)
+// Locked 2026-09-29: several packs ship a full page (wechat-channel / telegram-channel /
+// qq-channel / feishu-channel / signal-channel / tavern).
+// As a `single` seat the 2nd registration threw at load time and every later pack's page was
+// unreachable — silent, because each pack catches registration errors.
+check(
+  'shell.main.plugin is a list seat (one page per plugin)',
+  PLUGIN_SEATS.find((s) => s.name === 'shell.main.plugin')?.kind === 'list',
+)
 check('顶栏 alias', resolvePluginSeat('聊天区顶部')?.name === 'conversation.session.header')
 check('设置里额外页签 → settings.tab', resolvePluginSeat('设置里额外页签')?.name === 'settings.tab')
 check('记忆页 → settings.tab', resolvePluginSeat('记忆页')?.name === 'settings.tab')

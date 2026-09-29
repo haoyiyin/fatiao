@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { pickLocalizedText } from '../i18n/localizedText'
 import { Button, Empty, Input, InputNumber, Select, Space, Switch, Typography, App } from 'antd'
 import { ArrowLeftOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
@@ -218,7 +219,7 @@ export default function PluginConfigPage({
             title={t(locale, 'plugins.configBack')}
           />
           <Text strong style={{ fontSize: 14, color: 'var(--ft-text-title)' }}>
-            {(locale === 'en' ? detail?.nameEn ?? detail?.name : detail?.name) ||
+            {pickLocalizedText(locale, detail?.name, detail?.nameEn) ||
               t(locale, 'plugins.configTitle')}
           </Text>
         </Space>
@@ -236,14 +237,9 @@ export default function PluginConfigPage({
         ) : (
           <>
             <Space direction="vertical" size={16} style={{ width: '100%' }}>
-            {detail &&
-            (locale === 'en'
-              ? detail.descriptionEn
-              : detail.description) ? (
+            {detail && pickLocalizedText(locale, detail.description, detail.descriptionEn) ? (
               <Text type="secondary">
-                {locale === 'en'
-                  ? detail.descriptionEn ?? detail.description
-                  : detail.description ?? detail.descriptionEn}
+                {pickLocalizedText(locale, detail.description, detail.descriptionEn)}
               </Text>
             ) : null}
             {slug && Object.keys(chrome.defaults[slug] ?? {}).length > 0 ? (
@@ -276,7 +272,7 @@ export default function PluginConfigPage({
               <div key={opt.key}>
                 <div style={{ marginBottom: 4 }}>
                   <Text>
-                    {locale === 'en' ? opt.labelEn ?? opt.label : opt.label}
+                    {pickLocalizedText(locale, opt.label, opt.labelEn)}
                     {opt.required ? ' *' : ''}
                   </Text>
                 </div>

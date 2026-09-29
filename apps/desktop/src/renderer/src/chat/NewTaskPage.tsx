@@ -414,25 +414,13 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
 
   const card = (
         <div className="ft-composer-card">
+        <div className="ft-composer-top">
         <div className="ft-composer-left-rail">
             <div className="ft-composer-left-rail-slot">
               <HostSlotOutlet
                 name="conversation.input.left"
                 owner={{ sessionId: store.activeSessionId, kbIds, kbOptions, applyKbKeys, loadKbs, disabled: !kbFactoryOn, locale }}
               />
-            </div>
-            <div className="ft-composer-left-rail-bottom">
-              <div className="ft-composer-left-rail-controls">
-                <PermissionControls
-                  value={permissionMode}
-                  locale={locale}
-                  onChange={(cfg) => {
-                    setPermissionMode(cfg)
-                    setLastPermissionMode(cfg)
-                  }}
-                />
-                <ProjectSelect value={projectPath} locale={locale} onChange={setProjectPath} />
-              </div>
             </div>
         </div>
         <div className="ft-composer-main">
@@ -450,7 +438,20 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             />
             <Button type="text" className="ft-composer-send ft-composer-upload-corner" icon={<PaperClipOutlined />} onClick={handleAttach} title={t(locale, 'composer.upload')} aria-label={t(locale, 'composer.upload')} />
           </div>
+        </div>
+        </div>
         <div className="ft-composer-model-row">
+        <div className="ft-composer-bottom-left">
+            <PermissionControls
+              value={permissionMode}
+              locale={locale}
+              onChange={(cfg) => {
+                setPermissionMode(cfg)
+                setLastPermissionMode(cfg)
+              }}
+            />
+            <ProjectSelect value={projectPath} locale={locale} onChange={setProjectPath} />
+        </div>
         <div className="ft-composer-bottom-right">
           <ContextUsageRing
             usage={store.sessions.find((s) => s.id === store.activeSessionId)?.contextUsage ?? null}
@@ -484,7 +485,9 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             popupClassName="ft-composer-model-dropdown"
           />
           )}
-          <HostSlotOutlet name="conversation.input.right" />
+          <div className="ft-slot-scroll-x" style={{ maxWidth: 240 }}>
+            <HostSlotOutlet name="conversation.input.right" />
+          </div>
           <Button
             type="text"
             className="ft-composer-send"
@@ -494,7 +497,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             title={t(locale, 'composer.send')}
             aria-label={t(locale, 'composer.send')}
           />
-        </div>
         </div>
         </div>
       </div>
@@ -523,17 +525,19 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       </div>
       <div className="ft-composer">
 
-        <HostSlotOutlet
-          name="conversation.input.dock"
-          owner={{
+        <div className="ft-input-dock-scroll">
+          <HostSlotOutlet
+            name="conversation.input.dock"
+            owner={{
             sessionId: store.activeSessionId,
             kbIds,
             kbOptions,
             onKbIdsChange: handleKbIdsChange,
             disabled: !kbFactoryOn,
             locale,
-          }}
-        />
+            }}
+          />
+        </div>
         <HostSlotOutlet name="conversation.input.plan" />
         <div style={{ position: 'relative' }}>
           <div
@@ -552,24 +556,28 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
               <HostSlotOutlet name="conversation.input.overlay" />
             </div>
           </div>
+          <div className="ft-slot-scroll-x">
           <HostSlotOutlet name="conversation.composer.bar" />
+        </div>
           <HostSlotOutlet
             name="conversation.composer"
             owner={{ children: card }}
             opts={{ fallback: card, overlay: true }}
           />
         </div>
-        <HostSlotOutlet
-          name="conversation.composer.dock"
-          owner={{
+        <div className="ft-composer-dock-scroll">
+          <HostSlotOutlet
+            name="conversation.composer.dock"
+            owner={{
             sessionId: store.activeSessionId,
             kbIds,
             kbOptions,
             onKbIdsChange: handleKbIdsChange,
             disabled: !kbFactoryOn,
             locale,
-          }}
-        />
+            }}
+          />
+        </div>
       </div>
     </div>
   )
