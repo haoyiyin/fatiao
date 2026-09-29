@@ -436,7 +436,7 @@ function blockFromPositioned(el: Element): DeckBlock | null {
     const src = img.getAttribute('src') ?? img.getAttribute('data-src') ?? ''
     const alt = img.getAttribute('alt') ?? 'image'
     if (src.startsWith('data:')) {
-      return { ...geom, lines: [alt], kind: 'image', alt, mediaRef: src.slice(0, 80), ...(color ? { color } : {}), ...(size ? { size } : {}), ...(fill ? { fill } : {}) }
+      return { ...geom, lines: [alt], kind: 'image', alt, mediaRef: src, ...(color ? { color } : {}), ...(size ? { size } : {}), ...(fill ? { fill } : {}) }
     }
   }
   const tableEl = el.querySelector('table') as unknown as Element | null
@@ -816,7 +816,7 @@ export function htmlToDeckModel(html: string, prefer?: Set<string>): DeckModel {
             if (cardImg) {
               const src = cardImg.getAttribute('src') ?? ''
               if (src.startsWith('data:')) {
-                blocks.push({ x: cx + 1, y: cy + 9, w: cardW - 2, h: 8, lines: [cardImg.getAttribute('alt') ?? 'image'], kind: 'image', alt: cardImg.getAttribute('alt') ?? 'image', mediaRef: src.slice(0, 80) })
+                blocks.push({ x: cx + 1, y: cy + 9, w: cardW - 2, h: 8, lines: [cardImg.getAttribute('alt') ?? 'image'], kind: 'image', alt: cardImg.getAttribute('alt') ?? 'image', mediaRef: src })
               }
             }
             maxH = Math.max(maxH, cardH)
@@ -828,13 +828,13 @@ export function htmlToDeckModel(html: string, prefer?: Set<string>): DeckModel {
         if (imgEl && (imgEl.getAttribute('src') ?? '').startsWith('data:')) {
           const src = imgEl.getAttribute('src') ?? ''
           const alt = imgEl.getAttribute('alt') ?? 'image'
-          addBlock({ x: 5, y, w: 90, h: 30, lines: [alt], kind: 'image', alt, mediaRef: src.slice(0, 80) })
+          addBlock({ x: 5, y, w: 90, h: 30, lines: [alt], kind: 'image', alt, mediaRef: src })
           continue
         }
         if (ch.tagName?.toLowerCase() === 'img' && (ch.getAttribute('src') ?? '').startsWith('data:')) {
           const src = ch.getAttribute('src') ?? ''
           const alt = ch.getAttribute('alt') ?? 'image'
-          addBlock({ x: 5, y, w: 90, h: 30, lines: [alt], kind: 'image', alt, mediaRef: src.slice(0, 80) })
+          addBlock({ x: 5, y, w: 90, h: 30, lines: [alt], kind: 'image', alt, mediaRef: src })
           continue
         }
         // text block
@@ -912,7 +912,7 @@ export function htmlToDeckModel(html: string, prefer?: Set<string>): DeckModel {
         const src = img.getAttribute('src') ?? img.getAttribute('data-src') ?? ''
         const alt = img.getAttribute('alt') ?? 'image'
         if (src.startsWith('data:')) {
-          blocks.push({ x: 5, y, w: 60, h: 30, lines: [alt], kind: 'image', alt, mediaRef: src.slice(0, 80) })
+          blocks.push({ x: 5, y, w: 60, h: 30, lines: [alt], kind: 'image', alt, mediaRef: src })
           y += 32
         } else if (src) addTextBlock(`[image: ${alt}]`)
       }
@@ -1244,10 +1244,11 @@ export async function htmlToPptxBuffer(html: string): Promise<Buffer> {
   }
   const { deckToPptx } = await import('./pptxOoxml')
   const { images } = collectDataUrlImages(html)
-  // Map synthetic mediaRef (slice) → bytes for pptxOoxml readMedia callback
-  // htmlToDeckModel stored truncated data URL as mediaRef; resolve by matching prefix
+  // Map synthetic mediaRef (data URL) → bytes for pptxOoxml readMedia callback. Keyed by the
+  // FULL data URL: an 80-char prefix made two images with matching headers resolve to the same
+  // bytes, so both pictures rendered the second image and one ppt/media part vanished (E2 review).
   const byPrefix = new Map<string, Buffer>()
-  for (const img of images) byPrefix.set(img.dataUrl.slice(0, 80), img.bytes)
+  for (const img of images) byPrefix.set(img.dataUrl, img.bytes)
 
   const { createHash } = await import('crypto')
 
@@ -1287,7 +1288,7 @@ export async function htmlToPptxBuffer(html: string): Promise<Buffer> {
       const buf = byPrefix.get(pref)
       if (buf) {
         const sha = createHash('sha1').update(buf).digest('hex')
-        const ext = images.find(im=>im.dataUrl.startsWith(pref.slice(0,20)))?.ext ?? 'png'
+        const ext = images.find(im => im.dataUrl === pref)?.ext ?? 'png'
         ;(b as any).mediaRef = `${sha}.${ext}`
         // store for readMedia map keyed by sha.ext
         byPrefix.set((b as any).mediaRef, buf)

@@ -49,10 +49,13 @@ const PAGE_BREAK_RULES =
 // Per-format print profiles. Each carries a DISTINCTIVE @page size/orientation
 // rule (the selfcheck asserts the three are mutually exclusive) plus the shared
 // page-break rules; the deck profile additionally pins one slide per page.
-// ponytail: deck profile assumes the default 16:9 (1280x720) slide canvas; a
-// deck with a non-default model size already carries its own @page (renderDeck
-// data-deck-print) which wins in document order. Upgrade when wrapHtml receives
-// the slide dimensions explicitly.
+// ponytail: the deck profile assumes the default 16:9 (1280x720) slide canvas. A deck that pins
+// its own @page (renderDeck data-deck-print / imported decks, e.g. 960x720) keeps it - the
+// profile tag is injected after the author styles, so without the guard its size silently won the
+// sheet and the vector fallback printed on the wrong paper (E3 review). Placeholder size only
+// remains for decks that declare no @page at all.
+const DECK_SLIDE_RULES =
+  '.slide{break-after:page;break-inside:avoid;overflow:visible}.slide:last-child{break-after:auto}'
 const PROFILE_CSS: Record<PdfPrintFormat, string> = {
   doc: '@page{size:A4 portrait;margin:2cm 1.5cm}' + PAGE_BREAK_RULES,
   // ponytail: NOT YET REACHABLE — there is no spreadsheet→PDF export path today. The only producers
@@ -63,11 +66,11 @@ const PROFILE_CSS: Record<PdfPrintFormat, string> = {
   // caller passes { format: 'sheet' } — e.g. resolveExportFormat gaining a pdf branch for
   // ArtifactContent 'sheet', or an artifact:export PDF path for xlsx cards.
   sheet: '@page{size:A4 landscape;margin:0.6cm}' + PAGE_BREAK_RULES,
-  deck:
-    '@page{size:1920px 1080px;margin:0}' +
-    PAGE_BREAK_RULES +
-    '.slide{break-after:page;break-inside:avoid;overflow:visible}.slide:last-child{break-after:auto}',
+  deck: '@page{size:1920px 1080px;margin:0}' + PAGE_BREAK_RULES + DECK_SLIDE_RULES,
 }
+
+/** Deck profile for a document that declares its own @page: keep the page breaks, drop the size. */
+const DECK_PROFILE_CSS_WITH_AUTHOR_PAGE = PAGE_BREAK_RULES + DECK_SLIDE_RULES
 
 const MARKER_ATTR = 'data-fatiao-wrap'
 const MARKER_STYLE_VAL = 'cjk'
@@ -92,8 +95,21 @@ function hasStyleMarker(html: string): boolean {
   // tighter check: /<style[^>]*data-fatiao-wrap\s*=\s*["']cjk["']/i would also work
 }
 
-function profileStyleTag(format: PdfPrintFormat): string {
-  return `<style ${MARKER_ATTR}="${MARKER_PROFILE_VAL}" ${FORMAT_ATTR}="${format}">${PROFILE_CSS[format]}</style>`
+function profileStyleTag(format: PdfPrintFormat, authorPageSize = false): string {
+  const css = format === 'deck' && authorPageSize ? DECK_PROFILE_CSS_WITH_AUTHOR_PAGE : PROFILE_CSS[format]
+  return `<style ${MARKER_ATTR}="${MARKER_PROFILE_VAL}" ${FORMAT_ATTR}="${format}">${css}</style>`
+}
+
+/**
+ * True when the document declares its own @page SIZE. Only comments and <script> blocks are masked:
+ * the declaration lives inside a <style>, which collectIgnoredRanges blanks out on purpose for tag
+ * searching, so that helper cannot be reused here.
+ */
+function hasAuthorPageSize(html: string): boolean {
+  const masked = html
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<script[\s>][\s\S]*?<\/\s*script\s*>/gi, ' ')
+  return /@page[^{]*\{[^}]*\bsize\s*:/i.test(masked)
 }
 
 function hasProfileMarker(html: string, format: PdfPrintFormat): boolean {
@@ -152,10 +168,12 @@ export function wrapHtmlDocument(html: string, opts?: { title?: string; format?:
   const hasHtml = hasTagOutsideIgnored(html, 'html')
   const hasHead = hasTagOutsideIgnored(html, 'head')
   const format = opts && opts.format ? opts.format : undefined
+  // A deck that states its own @page size keeps it; see DECK_PROFILE_CSS_WITH_AUTHOR_PAGE.
+  const deckKeepsAuthorPage = format === 'deck' && hasAuthorPageSize(html)
   // fragment: no <html> and no <head> outside ignored regions → wrap
   if (!hasHtml && !hasHead) {
     const title = opts && opts.title ? `<title>${escTitle(opts.title)}</title>` : ''
-    const profileTag = format ? profileStyleTag(format) : ''
+    const profileTag = format ? profileStyleTag(format, deckKeepsAuthorPage) : ''
     return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">${title}<style>${FRAGMENT_STYLE}</style>${profileTag}</head><body>${html}</body></html>`
   }
 
@@ -171,7 +189,7 @@ export function wrapHtmlDocument(html: string, opts?: { title?: string; format?:
   const styleTag = !stackCoversCjk && !hasStyleMarker(html) && !html.includes(FRAGMENT_STYLE)
     ? `<style ${MARKER_ATTR}="${MARKER_STYLE_VAL}">${COMPLETE_CSS}</style>`
     : ''
-  const profileTag = format && !hasProfileMarker(html, format) ? profileStyleTag(format) : ''
+  const profileTag = format && !hasProfileMarker(html, format) ? profileStyleTag(format, deckKeepsAuthorPage) : ''
 
   if (!metaTag && !styleTag && !profileTag) return html
 

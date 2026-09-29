@@ -209,9 +209,11 @@ export const MEASURE_JS = `(function(){
               img: true, slide: slideIdx,
               x: pct(ir.left - sr.left, sr.width), y: pct(ir.top - sr.top, sr.height),
               w: pct(ir.width, sr.width), h: pct(ir.height, sr.height),
-              // Truncated exactly like htmlToDeckModel's mediaRef, which is the key
-              // exportFormats' byPrefix map resolves the bytes by (dataUrl.slice(0, 80)).
-              src: isrc.slice(0, 80), alt: c.getAttribute('alt') || '',
+              // The FULL data URL travels as the mediaRef: exportFormats keys its byPrefix map
+              // by it. A truncated prefix (the old 80-char key) collapsed two images whose
+              // headers match onto one ppt/media part - both pictures rendered the second
+              // image's bytes (E2 review).
+              src: isrc, alt: c.getAttribute('alt') || '',
               text: '', color: '', size: 0, bold: false, italic: false, align: 'left',
             })
             sawText++

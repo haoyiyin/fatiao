@@ -324,6 +324,24 @@ const FRAG = '<div class="bp-doc"><p>测试</p></div>'
   assert(outComplete.includes('data-fatiao-format="sheet"'), '15 sheet profile marker on complete doc')
   assert(outComplete.includes('@page{size:A4 landscape;margin:0.6cm}'), '15 sheet profile css on complete doc')
   assert(wrapHtmlDocument(outComplete, { format: 'sheet' }) === outComplete, '15 sheet complete idempotent')
+
+  // E3 review: a deck that pins its own @page keeps that size — the profile tag is injected AFTER
+  // the author <style>, so without the guard the 1920x1080 default won and the vector fallback
+  // (raster refuses >50 slides / capture failure) printed on the wrong sheet.
+  const deckWithOwnPage = '<!DOCTYPE html><html><head><style>@page{size:960px 720px;margin:0}.slide{break-after:page}</style></head><body><section class="slide">a</section></body></html>'
+  const outDeckOwn = wrapHtmlDocument(deckWithOwnPage, { format: 'deck' })
+  assert(outDeckOwn.includes('data-fatiao-format="deck"'), '15 author-@page deck still gets the profile marker')
+  assert(!outDeckOwn.includes('@page{size:1920px 1080px;margin:0}'), '15 author @page size suppresses the deck profile @page')
+  assert(outDeckOwn.includes('@page{size:960px 720px;margin:0}'), '15 author @page size is kept')
+  assert(outDeckOwn.includes('.slide{break-after:page;break-inside:avoid;overflow:visible}.slide:last-child{break-after:auto}'), '15 slide-per-page breaks still injected with author @page')
+  assert(outDeckOwn.includes('thead{display:table-header-group}'), '15 page-break rules still injected with author @page')
+  assert(wrapHtmlDocument(outDeckOwn, { format: 'deck' }) === outDeckOwn, '15 author-@page deck idempotent')
+  // A deck without its own @page still gets the default canvas.
+  const deckNoPage = '<!DOCTYPE html><html><head></head><body><section class="slide">a</section></body></html>'
+  assert(wrapHtmlDocument(deckNoPage, { format: 'deck' }).includes('@page{size:1920px 1080px;margin:0}'), '15 deck without author @page gets the default profile canvas')
+  // A commented-out @page must not count as an author declaration.
+  const deckCommented = '<!DOCTYPE html><html><head><!-- @page{size:960px 720px;margin:0} --></head><body><section class="slide">a</section></body></html>'
+  assert(wrapHtmlDocument(deckCommented, { format: 'deck' }).includes('@page{size:1920px 1080px;margin:0}'), '15 commented-out @page does not suppress the profile')
 }
 
 console.log('wrapHtml.selfcheck: all passed')
