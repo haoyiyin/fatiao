@@ -82,6 +82,18 @@ const REQUIRED = {
       'wheels/win32-x64': 4,
     },
   },
+  'cf-publish': {
+    // Binaries are gitignored (**/bin/, same convention as officecli) and live only
+    // in the working tree: a clean clone must run
+    // apps/desktop/resources/plugins/cf-publish/scripts/fetch-cloudflared.mjs first.
+    why: 'offline cloudflared per platform: publishing works with no download and no Cloudflare account',
+    allOf: [
+      'bin/darwin-arm64/cloudflared',
+      'bin/darwin-x64/cloudflared',
+      'bin/linux-x64/cloudflared',
+      'bin/win32-x64/cloudflared.exe',
+    ],
+  },
   crawl4ai: {
     why: 'offline Python runtime, wheel sets and Chromium so crawl works with no system Chrome/Edge',
     allOf: [
