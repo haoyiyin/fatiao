@@ -318,12 +318,13 @@ await checkAsync('readOptions() falls back to defaults, then honours the host co
 
 check('status/idle semantics before anything runs', () => {
   const s = status()
-  assert(s.status === 'stopped', `idle status should be stopped, got ${s.status}`)
-  assert(s.url === null, 'idle status must not invent a URL')
-  assert(s.ready === false, 'idle status must not claim readiness')
+  assert(Array.isArray(s.tunnels) && s.tunnels.length === 0, 'idle status lists no tunnel')
+  assert(s.count === 0, `idle count should be 0, got ${s.count}`)
+  assert(s.maxTunnels === __test.MAX_TUNNELS, 'the cap is reported to the panel')
   assert(s.platform === `${process.platform}-${process.arch}`, 'platform reported')
+  assert(s.lastError === null, 'a fresh process has no remembered failure')
   const stop = stopTunnel()
-  assert(stop.stopped === false, 'stopping nothing reports stopped:false')
+  assert(stop.count === 0 && Array.isArray(stop.stopped), 'stopping nothing reports nothing stopped')
 })
 
 await checkAsync('data dir follows the documented <root>/agent/plugins/<slug>/{,data} layout', async () => {
@@ -345,48 +346,86 @@ await checkAsync('data dir follows the documented <root>/agent/plugins/<slug>/{,
 
 // ── state machine, driven by a stub cloudflared (offline) ──
 
+const STUB_LINES = [
+  'echo "2026-01-01T00:00:00Z INF Requesting new quick Tunnel on trycloudflare.com..."',
+  'echo "2026-01-01T00:00:02Z INF |  https://selfcheck-words-here.trycloudflare.com  |"',
+  'echo "2026-01-01T00:00:03Z INF Registered tunnel connection connIndex=0 location=iad20 protocol=quic"',
+]
+
 if (process.platform === 'win32') {
   console.log('skip: live state-machine checks are POSIX-only (stub binary is a shell script)')
 } else {
-  await checkAsync('start parses the public URL, refuses a second tunnel, stop kills and forgets nothing', async () => {
-    const stub = stubBinary([
-      'echo "2026-01-01T00:00:00Z INF Requesting new quick Tunnel on trycloudflare.com..."',
-      'echo "2026-01-01T00:00:02Z INF |  https://selfcheck-words-here.trycloudflare.com  |"',
-      'echo "2026-01-01T00:00:03Z INF Registered tunnel connection connIndex=0 location=iad20 protocol=quic"',
-    ])
+  await checkAsync('several addresses publish at once, each on its own tunnel', async () => {
+    const stub = stubBinary([...STUB_LINES])
     const root = tmpDir('cf-publish-state-')
     await withEnv({ CLOUDFLARED_PATH: stub, FATIAO_DATA_ROOT: root }, async () => {
-      const started = await startTunnel({ target: '3000' })
-      assert(started.status === 'running', `expected running, got ${started.status} (${started.error || ''})`)
-      assert(started.ready === true, 'connector registration must set ready')
-      assert(started.url === 'https://selfcheck-words-here.trycloudflare.com', `parsed URL wrong: ${started.url}`)
-      assert(started.target === '127.0.0.1:3000', `target label wrong: ${started.target}`)
-      assert(started.protocol === 'quic', `protocol not parsed: ${started.protocol}`)
-      assert(started.location === 'iad20', `location not parsed: ${started.location}`)
-      assert(started.binary === 'env', `binary source: ${started.binary}`)
+      const first = await startTunnel({ target: '3000' })
+      assert(first.status === 'running', `expected running, got ${first.status} (${first.error || ''})`)
+      assert(first.ready === true, 'connector registration must set ready')
+      assert(first.url === 'https://selfcheck-words-here.trycloudflare.com', `parsed URL wrong: ${first.url}`)
+      assert(first.target === '127.0.0.1:3000', `target label wrong: ${first.target}`)
+      assert(first.protocol === 'quic', `protocol not parsed: ${first.protocol}`)
+      assert(first.location === 'iad20', `location not parsed: ${first.location}`)
+      assert(first.binary === 'env', `binary source: ${first.binary}`)
+      assert(first.already === false, 'a fresh start is not an "already" answer')
 
       const live = status()
-      assert(live.status === 'running' && live.url === started.url, 'status() should report the live tunnel')
+      assert(live.count === 1 && live.tunnels[0].url === first.url, 'status() should list the live tunnel')
 
-      // Second start while running must refuse, not fork a second tunnel.
-      await assertRejects(() => startTunnel({ target: '4000' }), '已经在发布了', 'second start')
+      // A second, different address is a second tunnel — not a refusal.
+      const second = await startTunnel({ target: '192.168.1.5:8080' })
+      assert(second.target === '192.168.1.5:8080', `second target label: ${second.target}`)
+      const both = status()
+      assert(both.count === 2, `expected 2 tunnels, got ${both.count}`)
+      assert(both.tunnels.some((t) => t.id === second.id), 'the second tunnel must be listed')
 
-      const stopped = stopTunnel()
-      assert(stopped.status === 'stopped', `after stop: ${stopped.status}`)
-      assert(stopped.url === null, 'stopped state must drop the URL')
-      assert(stopped.ready === false, 'stopped state must clear readiness')
+      // Asking again for a live address returns it instead of forking a process.
+      const again = await startTunnel({ target: '3000' })
+      assert(again.already === true, 'repeat publish must be idempotent')
+      assert(again.url === first.url, 'repeat publish must return the same url')
+      assert(status().count === 2, `idempotent publish changed the count: ${status().count}`)
 
-      // The remembered port is what the panel prefills from; it lives in pack-owned state.
+      // Stopping one address leaves the other serving.
+      const one = stopTunnel({ target: '3000' })
+      assert(one.count === 1 && one.stopped[0] === first.id, `stop one: ${JSON.stringify(one.stopped)}`)
+      const rest = status()
+      assert(rest.count === 1 && rest.tunnels[0].id === second.id, `remaining: ${JSON.stringify(rest.tunnels.map((t) => t.id))}`)
+
+      // Stopping without a target stops everything.
+      const all = stopTunnel()
+      assert(all.count === 1 && status().count === 0, 'stop all must empty the list')
+
+      // The addresses we published are what the panel prefills from (pack-owned state).
       const remembered = JSON.parse(
         readFileSync(join(root, 'agent', 'plugins', 'cf-publish', 'data', 'state.json'), 'utf-8'),
       )
-      assert(remembered.lastTarget === '3000', `state.lastTarget = ${remembered.lastTarget}`)
-      assert(status().lastTarget === '3000', `status.lastTarget = ${status().lastTarget}`)
+      assert(
+        Array.isArray(remembered.lastTargets) && remembered.lastTargets.includes('127.0.0.1:3000'),
+        `state.lastTargets = ${JSON.stringify(remembered.lastTargets)}`,
+      )
+      assert(remembered.lastTargets[0] === '192.168.1.5:8080', 'the newest address is first')
+      assert(status().lastTargets.includes('192.168.1.5:8080'), 'status carries every remembered address')
       // …and it must not be written into the host's config.json.
       assert(
         !existsSync(join(root, 'agent', 'plugins', 'cf-publish', 'config.json')),
         'pack wrote into the host-owned config.json',
       )
+      return true
+    })
+  })
+
+  await checkAsync('the tunnel cap is enforced with a readable message', async () => {
+    const stub = stubBinary([...STUB_LINES])
+    const root = tmpDir('cf-publish-cap-')
+    await withEnv({ CLOUDFLARED_PATH: stub, FATIAO_DATA_ROOT: root }, async () => {
+      for (let i = 1; i <= __test.MAX_TUNNELS; i++) await startTunnel({ target: String(7000 + i) })
+      assert(status().count === __test.MAX_TUNNELS, `cap fixture should be full: ${status().count}`)
+      await assertRejects(() => startTunnel({ target: '7999' }), '最多同时发布', 'over the cap')
+      assert(status().count === __test.MAX_TUNNELS, 'a refused start must not add a tunnel')
+      stopTunnel()
+      const after = await startTunnel({ target: '7999' })
+      assert(after.status === 'running', 'room frees up again after a stop')
+      stopTunnel()
       return true
     })
   })
@@ -404,11 +443,11 @@ if (process.platform === 'win32') {
         assert(text.includes('还没接通'), `tool text should pass the warning through, got: ${text}`)
         assert(text.includes('https://selfcheck-dialing-only.trycloudflare.com'), 'the URL itself should still be shown')
 
-        const s = status()
-        assert(s.url === 'https://selfcheck-dialing-only.trycloudflare.com', `url: ${s.url}`)
-        assert(s.ready === false, 'must not claim ready without a registered connection')
-        assert(s.status === 'dialing', `status should be dialing, got ${s.status}`)
-        assert(String(s.warning || '').includes('还没接通'), 'the user needs to be told the link is not live yet')
+        const t = status().tunnels[0] || {}
+        assert(t.url === 'https://selfcheck-dialing-only.trycloudflare.com', `url: ${t.url}`)
+        assert(t.ready === false, 'must not claim ready without a registered connection')
+        assert(t.status === 'dialing', `status should be dialing, got ${t.status}`)
+        assert(String(t.warning || '').includes('还没接通'), 'the user needs to be told the link is not live yet')
       },
     )
     dispose()
@@ -420,19 +459,22 @@ if (process.platform === 'win32') {
     const root = tmpDir('cf-publish-dead-')
     await withEnv({ CLOUDFLARED_PATH: stub, FATIAO_DATA_ROOT: root, FATIAO_CF_READY_TIMEOUT_MS: '1500' }, async () => {
       await assertRejects(() => startTunnel({ target: '9000' }), 'cloudflared 退出', 'dead stub')
-      assert(status().status === 'failed', `status after a dead child: ${status().status}`)
-      assert(status().error, 'the failure must carry a reason for the log panel')
+      const s = status()
+      assert(s.count === 0, 'a dead tunnel must not stay in the list')
+      assert(s.lastError && s.lastError.error, 'the failure must survive for the log panel')
+      assert(String(s.lastError.target).includes('9000'), `lastError target: ${s.lastError.target}`)
     })
     dispose()
   })
 
-  await checkAsync('an unusable port fails fast instead of leaving a half-started tunnel', async () => {
+  await checkAsync('an unusable address fails fast instead of leaving a half-started tunnel', async () => {
     const stub = stubBinary([])
     const root = tmpDir('cf-publish-badport-')
     await withEnv({ CLOUDFLARED_PATH: stub, FATIAO_DATA_ROOT: root }, async () => {
       await assertRejects(() => startTunnel({ target: 'nope' }), '看不懂', 'bad target')
-      assert(status().status === 'stopped', 'a refused start must leave the machine idle')
-      assert(status().url === null, 'a refused start must not hold a URL')
+      const s = status()
+      assert(s.count === 0, 'a refused start must leave the machine idle')
+      assert(s.tunnels.length === 0, 'a refused start must not add a row')
     })
     dispose()
   })

@@ -1,6 +1,6 @@
 # Cloudflare 发布（cf-publish）
 
-把你给的地址（本机端口、`IP:端口` 或完整 http(s) 地址）发到公网，拿到一个 `https://随机词.trycloudflare.com` 临时地址。
+把你给的地址（本机端口、`IP:端口` 或完整 http(s) 地址）发到公网，拿到一个 `https://随机词.trycloudflare.com` 临时地址；**可以同时发布多个地址**（最多 5 个），每个各有一条隧道、各有自己的链接。
 
 - **不需要 Cloudflare 账号**，不需要 API token，不涉及任何凭证。
 - 走的是 Cloudflare Quick Tunnel（`cloudflared tunnel --url ...`），随包内置各平台 `cloudflared` 二进制。
@@ -10,12 +10,12 @@
 - 插件配置页（设置 → 插件 → Cloudflare 发布）：**手填要发布的地址**（如 `3000` 或 `192.168.1.5:8080`）→ 「发布」→ 复制链接给别人。不扫描本机端口。
 - 对话里：`把 3000 端口发布出去` / `发布好了吗` / `停止发布`。
 
-工具：`publish-service`（`target` 必须是用户说出来的地址）、`stop-publish`、`publish-status`。
+工具：`publish-service`（`target` 必须是用户说出来的地址）、`stop-publish`（可带 `target` 只停一个，留空停全部）、`publish-status`（列出全部）。
 
 ## 边界（必须让用户知道）
 
 - 地址是临时且随机的：进程停掉立即失效（`530`），重启换新地址。
-- 同一时刻只能发布一个隧道。
+- 最多同时发布 5 个地址，各自一条隧道、各自一个链接。
 - 并发硬上限约 200 个 in-flight 请求，超了返回 `429`；不支持 SSE。
 - 无 SLA，Cloudflare 明确说只用于测试/开发。
 

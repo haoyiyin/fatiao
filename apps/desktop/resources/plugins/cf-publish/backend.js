@@ -49,32 +49,38 @@ const PLATFORM_DIR = {
   'linux-x64': { dir: 'linux-x64', exe: 'cloudflared' },
 }
 
+// One cloudflared per published address, keyed by the normalized target label: the
+// user publishes what they choose, and more than one thing at a time is normal (a web
+// page and an API, this machine and the box next to it). Each record owns its child
+// process and its own readiness promise, so a stale child can never write into
+// another tunnel's row.
+const MAX_TUNNELS = 5
+
 let _dataRoot = null
 let bridgeRef = null
-let child = null
-// Bumped per start so a stale child's late events can never write into a newer tunnel.
-let nextSeq = 1
-// Pending `waitForReady` resolution: settled by the readiness line, by the child
-// dying, or by the timeout. Never by a poll that a death could outrun.
-let readiness = null
-let state = freshState()
+let lastError = null
 
-function freshState() {
+/** @type {Map<string, ReturnType<typeof freshTunnel>>} */
+const tunnels = new Map()
+
+function freshTunnel(id, target) {
   return {
-    status: 'stopped', // stopped | starting | dialing | running | failed
-    seq: 0,
+    id,
+    target,
+    status: 'starting', // starting | dialing | running | failed
     url: null,
     ready: false,
     warning: null,
-    target: null,
-    startedAt: null,
-    readyAt: null,
-    stoppedAt: null,
     error: null,
     binary: null,
     protocol: null,
     location: null,
+    startedAt: Date.now(),
+    readyAt: null,
+    stoppedAt: null,
     log: [],
+    child: null,
+    readiness: null,
   }
 }
 
@@ -127,42 +133,41 @@ function stateFile() {
   return dir ? join(dir, 'state.json') : null
 }
 
-function rememberedTarget() {
+function rememberedTargets() {
   const file = stateFile()
-  if (!file || !existsSync(file)) return null
+  if (!file || !existsSync(file)) return []
   try {
     const raw = JSON.parse(readFileSync(file, 'utf-8'))
-    return raw && typeof raw.lastTarget === 'string' ? raw.lastTarget : null
+    if (Array.isArray(raw?.lastTargets)) return raw.lastTargets.filter((x) => typeof x === 'string')
+    // Older pack versions stored one target; keep it as the only entry.
+    return typeof raw?.lastTarget === 'string' ? [raw.lastTarget] : []
   } catch {
-    return null
+    return []
   }
 }
 
 function rememberTarget(target) {
   const file = stateFile()
-  if (!file) return
+  if (!file || !target) return
   try {
-    mkdirSync(packDataDir(), { recursive: true })
-    const tmp = `${file}.tmp`
-    writeFileSync(tmp, JSON.stringify({ lastTarget: String(target), at: Date.now() }, null, 2), 'utf-8')
-    writeFileSync(file, readFileSync(tmp))
-    chmodSync(file, 0o600)
+    const next = [target, ...rememberedTargets().filter((x) => x !== target)].slice(0, 8)
+    mkdirSync(join(file, '..'), { recursive: true })
+    writeFileSync(file, JSON.stringify({ lastTargets: next }, null, 1))
   } catch {
-    // Remembering the last port is a convenience, never a hard failure.
+    // Staying silent is right: remembering the last address is a convenience.
   }
 }
 
 // ── logging ──
 
-function pushLog(line) {
-  const text = String(line).replace(/\u001b\[[0-9;]*m/g, '').trimEnd()
-  if (!text) return
-  state.log.push(text)
-  if (state.log.length > MAX_LOG_LINES) state.log.splice(0, state.log.length - MAX_LOG_LINES)
+function pushLog(tunnel, line) {
+  tunnel.log.push(String(line))
+  if (tunnel.log.length > MAX_LOG_LINES) tunnel.log.splice(0, tunnel.log.length - MAX_LOG_LINES)
 }
 
-function logTail(n = 12) {
-  return state.log.slice(-n).join('\n')
+function logTail(tunnel, n = 12) {
+  if (!tunnel) return ''
+  return tunnel.log.slice(-n).join('\n')
 }
 
 // ── cloudflared binary ──
@@ -224,7 +229,7 @@ export function resolveBinary(platform = process.platform, arch = process.arch) 
 /** Accepts a bare port or an http(s) URL; everything else is refused. */
 export function normalizeTarget(input) {
   const raw = String(input ?? '').trim()
-  if (!raw) throw new Error('需要要发布的本机地址，例如 3000、127.0.0.1:3000 或 http://192.168.1.5:8080')
+  if (!raw) throw new Error('请给要发布的地址，例如 3000、127.0.0.1:3000 或 http://192.168.1.5:8080')
   // A bare port is the common case for "it is running on my machine".
   if (/^\d{1,5}$/.test(raw)) {
     const port = Number(raw)
@@ -256,122 +261,144 @@ export function normalizeTarget(input) {
   return { url: parsed.toString(), label: parsed.host + (parsed.pathname === '/' ? '' : parsed.pathname) }
 }
 
-// ── tunnel lifecycle ──
+// ── tunnel lifecycle (one cloudflared per address) ──
 
-function settleReady() {
-  if (!readiness) return
-  const pending = readiness
-  readiness = null
-  clearTimeout(pending.timer)
-  pending.resolve(snapshot())
-}
-
-function settleFailed(err) {
-  if (!readiness) return
-  const pending = readiness
-  readiness = null
-  clearTimeout(pending.timer)
-  pending.reject(err)
-}
-
-function snapshot(extra = {}) {
+function tunnelSnapshot(t) {
   return {
-    status: state.status,
-    url: state.url,
-    ready: state.ready,
-    warning: state.warning,
-    target: state.target,
-    startedAt: state.startedAt,
-    readyAt: state.readyAt,
-    stoppedAt: state.stoppedAt,
-    error: state.error,
-    binary: state.binary,
-    protocol: state.protocol,
-    location: state.location,
-    log: state.log.slice(-24),
+    id: t.id,
+    target: t.target,
+    url: t.url,
+    status: t.status,
+    ready: t.ready,
+    warning: t.warning,
+    error: t.error,
+    binary: t.binary,
+    protocol: t.protocol,
+    location: t.location,
+    startedAt: t.startedAt,
+    readyAt: t.readyAt,
+    stoppedAt: t.stoppedAt,
+    log: t.log.slice(-24),
+    uptimeMs: t.status === 'running' && t.startedAt ? Date.now() - t.startedAt : 0,
+  }
+}
+
+/** Everything the panel and the agent tools read: the live tunnels plus the context. */
+function snapshot(extra = {}) {
+  const list = [...tunnels.values()].map(tunnelSnapshot)
+  return {
+    tunnels: list,
+    count: list.length,
+    maxTunnels: MAX_TUNNELS,
+    lastError: lastError ? { ...lastError, log: (lastError.log || []).slice(-8) } : null,
     platform: `${process.platform}-${process.arch}`,
-    lastTarget: rememberedTarget() || readOptions().defaultPort || null,
+    lastTargets: rememberedTargets(),
     options: readOptions(),
     ...extra,
   }
 }
 
-function killChild() {
-  if (!child) return false
-  const proc = child
+function settleReady(tunnel) {
+  const pending = tunnel.readiness
+  if (!pending) return
+  tunnel.readiness = null
+  clearTimeout(pending.timer)
+  pending.resolve(tunnelSnapshot(tunnel))
+}
+
+function settleFailed(tunnel, err) {
+  const pending = tunnel.readiness
+  if (!pending) return
+  tunnel.readiness = null
+  clearTimeout(pending.timer)
+  pending.reject(err)
+}
+
+function killTunnel(tunnel) {
+  const proc = tunnel.child
+  if (!proc) return false
   try {
     proc.kill('SIGTERM')
   } catch {
     // already gone
   }
   const t = setTimeout(() => {
-    if (child === proc) {
-      try {
-        proc.kill('SIGKILL')
-      } catch {
-        // nothing left to do
-      }
+    try {
+      proc.kill('SIGKILL')
+    } catch {
+      // nothing left to do
     }
   }, STOP_GRACE_MS)
   if (typeof t.unref === 'function') t.unref()
   return true
 }
 
-/**
- * Start one quick tunnel. Resolves once the connector registered (the URL is
- * reachable from that moment). On a slow or filtered network it resolves at
- * 'dialing' with the URL plus a warning instead of pretending to be ready, and
- * only rejects when cloudflared died or never produced a URL at all.
- */
-export async function startTunnel(args) {
-  if (child) {
-    throw new Error(`已经在发布了（${state.url || '正在启动中'}）。要先停止再换一个地址。`)
+/** Drop a tunnel from the live map (its process is killed by the caller). */
+function forgetTunnel(tunnel, reason) {
+  tunnels.delete(tunnel.id)
+  if (reason) {
+    lastError = { id: tunnel.id, target: tunnel.target, error: reason, log: tunnel.log.slice(-12) }
+    pushLog(tunnel, `[cf-publish] ${reason}`)
   }
-  const { url, label } = normalizeTarget(args?.target ?? args?.port ?? args?.url)
-  const { path: bin, source } = resolveBinary()
+}
 
-  state = freshState()
-  state.seq = nextSeq++
-  const seq = state.seq
-  state.status = 'starting'
-  state.target = label
-  state.binary = source
-  state.startedAt = Date.now()
-  pushLog(`[cf-publish] cloudflared (${source}): ${bin}`)
-  pushLog(`[cf-publish] tunnel --url ${url}`)
+function waitForReady(tunnel, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      tunnel.readiness = null
+      if (tunnel.url) {
+        // URL in hand, connector never registered: hand it back with a warning that
+        // sticks, so a later status()/refresh tells the same story.
+        tunnel.warning = '地址已分配，但还没接通到 Cloudflare（网络慢或被拦）。先别发这个链接。'
+        resolve(tunnelSnapshot(tunnel))
+        return
+      }
+      const err = new Error(
+        `等 ${Math.round(timeoutMs / 1000)}s 还没拿到公网地址，多半是网络到不了 Cloudflare。\n最新日志：\n${logTail(tunnel, 8)}`,
+      )
+      forgetTunnel(tunnel, err.message.split('\n')[0])
+      reject(err)
+    }, timeoutMs)
+    if (typeof timer.unref === 'function') timer.unref()
+    tunnel.readiness = { resolve, reject, timer }
+    // The child may already have registered or died before we got here.
+    if (tunnel.ready) settleReady(tunnel)
+    else if (tunnel.status === 'failed') settleFailed(tunnel, new Error(`${tunnel.error || 'cloudflared 启动失败'}\n${logTail(tunnel, 8)}`))
+  })
+}
 
+function spawnTunnel(tunnel, url, bin, source) {
+  pushLog(tunnel, `[cf-publish] cloudflared (${source}): ${bin}`)
+  pushLog(tunnel, `[cf-publish] tunnel --url ${url}`)
   const proc = spawn(bin, ['tunnel', '--url', url, '--no-autoupdate'], {
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   })
-  child = proc
+  tunnel.child = proc
 
   const onData = (chunk) => {
-    // A killed child can flush one last line after the next start: never let it
-    // report into a tunnel that is not its own.
-    if (state.seq !== seq) return
+    // Every listener closes over its own tunnel record, so a late line from a
+    // replaced process can only ever touch the record it belongs to.
     for (const line of String(chunk).split(/\r?\n/)) {
       if (!line.trim()) continue
-      pushLog(line)
-      if (!state.url) {
+      pushLog(tunnel, line)
+      if (!tunnel.url) {
         const m = line.match(URL_RE)
         if (m) {
-          state.url = m[0]
-          state.status = 'dialing'
+          tunnel.url = m[0]
+          tunnel.status = 'dialing'
         }
       }
-      // Parse the transport details before the readiness check: the registration
-      // line carries them on the same line, and readiness resolves a snapshot.
       const proto = line.match(/protocol=(\w+)/)
-      if (proto) state.protocol = proto[1]
+      if (proto) tunnel.protocol = proto[1]
       const loc = line.match(/location=(\w+)/)
-      if (loc) state.location = loc[1]
-      if (!state.ready && REGISTERED_RE.test(line)) {
-        state.ready = true
-        state.readyAt = Date.now()
-        state.status = 'running'
-        state.warning = null
-        settleReady()
+      if (loc) tunnel.location = loc[1]
+      if (!tunnel.ready && REGISTERED_RE.test(line)) {
+        tunnel.ready = true
+        tunnel.readyAt = Date.now()
+        tunnel.status = 'running'
+        tunnel.warning = null
+        settleReady(tunnel)
       }
     }
   }
@@ -379,92 +406,130 @@ export async function startTunnel(args) {
   proc.stderr?.on('data', onData)
 
   proc.on('error', (err) => {
-    if (state.seq !== seq) return // stale event from a previous tunnel
-    if (child === proc) child = null
-    state.status = 'failed'
-    state.error = err?.message || String(err)
-    pushLog(`[cf-publish] spawn error: ${state.error}`)
-    settleFailed(new Error(`${state.error}\n${logTail(8)}`))
+    tunnel.status = 'failed'
+    tunnel.error = err?.message || String(err)
+    pushLog(tunnel, `[cf-publish] spawn error: ${tunnel.error}`)
+    forgetTunnel(tunnel, tunnel.error)
+    settleFailed(tunnel, new Error(`${tunnel.error}\n${logTail(tunnel, 8)}`))
   })
 
   proc.on('exit', (code, signal) => {
-    if (state.seq !== seq) return // stale event from a previous tunnel
-    if (child === proc) child = null
-    state.stoppedAt = Date.now()
-    if (state.status === 'stopped') {
+    if (tunnel.status === 'stopped') {
       // Deliberate stop: the exit is the expected consequence, not a failure.
-      pushLog(`[cf-publish] tunnel stopped (code=${code ?? 'null'})`)
+      pushLog(tunnel, `[cf-publish] tunnel stopped (code=${code ?? 'null'})`)
       return
     }
-    if (!state.ready) {
-      state.status = 'failed'
-      state.error = state.error || `cloudflared 退出（code=${code ?? 'null'} signal=${signal ?? 'none'}）`
-      pushLog(`[cf-publish] exited early: ${state.error}`)
-      settleFailed(new Error(`${state.error}\n${logTail(8)}`))
+    tunnel.stoppedAt = Date.now()
+    if (!tunnel.ready) {
+      tunnel.status = 'failed'
+      tunnel.error = tunnel.error || `cloudflared 退出（code=${code ?? 'null'} signal=${signal ?? 'none'}）`
+      pushLog(tunnel, `[cf-publish] exited early: ${tunnel.error}`)
+      forgetTunnel(tunnel, tunnel.error)
+      settleFailed(tunnel, new Error(`${tunnel.error}\n${logTail(tunnel, 8)}`))
       return
     }
-    state.status = 'stopped'
-    state.url = null
-    state.ready = false
-    pushLog(`[cf-publish] tunnel closed (code=${code ?? 'null'})`)
+    // It was serving and died on its own: drop the row, remember why.
+    tunnel.status = 'stopped'
+    tunnel.url = null
+    tunnel.ready = false
+    forgetTunnel(tunnel, '隧道已断开（cloudflared 退出），该地址失效。')
   })
-
-  const result = await waitForReady(readyTimeoutMs())
-  rememberTarget(String(args?.target ?? args?.port ?? args?.url ?? ''))
-  return result
+  return proc
 }
 
-function waitForReady(timeoutMs) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      readiness = null
-      if (state.url) {
-        // URL in hand, connector never registered: hand it back with a warning
-        // that sticks, so a later status()/refresh tells the same story.
-        state.warning = '地址已分配，但还没接通到 Cloudflare（网络慢或被拦）。先别发这个链接。'
-        resolve(snapshot())
-        return
-      }
-      reject(
-        new Error(
-          `等 ${Math.round(timeoutMs / 1000)}s 还没拿到公网地址，多半是网络到不了 Cloudflare。\n最新日志：\n${logTail(8)}`,
-        ),
-      )
-    }, timeoutMs)
-    if (typeof timer.unref === 'function') timer.unref()
-    readiness = { resolve, reject, timer }
-    // The child may already have registered or died before we got here.
-    if (state.ready) settleReady()
-    else if (state.status === 'failed') settleFailed(new Error(`${state.error || 'cloudflared 启动失败'}\n${logTail(8)}`))
-  })
+/**
+ * Start one quick tunnel for `target`. Idempotent per address: asking again while it
+ * is live returns the same tunnel (`already: true`) instead of a second process.
+ * Resolves once the connector registered (the URL is reachable from that moment); on a
+ * slow or filtered network it resolves at 'dialing' with the URL plus a warning instead
+ * of pretending to be ready, and only rejects when cloudflared died or never produced a
+ * URL at all.
+ */
+export async function startTunnel(args) {
+  const { url, label } = normalizeTarget(args?.target ?? args?.port ?? args?.url)
+  const id = label
+  const existing = tunnels.get(id)
+  if (existing && existing.status !== 'failed') {
+    return { ...tunnelSnapshot(existing), already: true }
+  }
+  if (tunnels.size >= MAX_TUNNELS) {
+    throw new Error(
+      `最多同时发布 ${MAX_TUNNELS} 个地址（现在 ${tunnels.size} 个）。先停掉一个再发新的。`,
+    )
+  }
+  const { path: bin, source } = resolveBinary()
+  const tunnel = freshTunnel(id, label)
+  tunnel.binary = source
+  lastError = null
+  tunnels.set(id, tunnel)
+  spawnTunnel(tunnel, url, bin, source)
+  try {
+    const result = await waitForReady(tunnel, readyTimeoutMs())
+    rememberTarget(label)
+    return { ...result, already: false }
+  } catch (err) {
+    throw err
+  }
 }
 
-export function stopTunnel() {
-  const had = !!child
-  killChild()
-  settleFailed(new Error('发布已被停止。'))
-  state.status = 'stopped'
-  state.url = null
-  state.ready = false
-  state.stoppedAt = Date.now()
-  pushLog(had ? '[cf-publish] stop requested' : '[cf-publish] nothing running')
-  return snapshot({ stopped: had })
+/**
+ * Stop one address, or every address when no target is given.
+ * Returns the stopped ids plus the tunnels that keep running.
+ */
+export function stopTunnel(args) {
+  const wanted = args?.target ?? args?.id ?? args?.url
+  const stopped = []
+  const victims = []
+  if (wanted !== undefined && wanted !== null && String(wanted).trim()) {
+    let id = String(wanted).trim()
+    try {
+      id = normalizeTarget(wanted).label
+    } catch {
+      // Not a valid target: fall through and try it as an id or a url below.
+    }
+    const hit =
+      tunnels.get(id) || [...tunnels.values()].find((t) => t.url === wanted || t.id === wanted)
+    if (hit) victims.push(hit)
+  } else {
+    victims.push(...tunnels.values())
+  }
+  for (const tunnel of victims) {
+    killTunnel(tunnel)
+    settleFailed(tunnel, new Error('发布已被停止。'))
+    tunnel.status = 'stopped'
+    tunnel.url = null
+    tunnel.ready = false
+    tunnel.stoppedAt = Date.now()
+    pushLog(tunnel, '[cf-publish] stop requested')
+    stopped.push(tunnel.id)
+    tunnels.delete(tunnel.id)
+  }
+  return { stopped, count: stopped.length, tunnels: snapshot().tunnels }
 }
 
 export function status() {
-  const uptimeMs = state.status === 'running' && state.startedAt ? Date.now() - state.startedAt : 0
-  return snapshot({ uptimeMs })
+  return snapshot()
 }
 
 // ── agent tool text ──
 
+function describeTunnel(s) {
+  const uptime = s.uptimeMs ? `，已运行 ${Math.round(s.uptimeMs / 1000)}s` : ''
+  const state =
+    s.status === 'running' ? '已接通' : s.status === 'dialing' ? '地址已分配，正在接通' : '启动中'
+  return `- ${s.url || '（还没拿到地址）'} ← ${s.target}（${state}${uptime}）`
+}
+
 async function toolPublish(args) {
   try {
     const s = await startTunnel(args)
+    if (s.already) {
+      return `这个地址已经在发布了：${s.url}\n来自：${s.target}\n（要换地址先 stop-publish，再发新的。）`
+    }
     if (!s.ready) {
       return [
         `已分配地址但还没接通：${s.url}`,
-        `本机地址：${s.target}`,
+        `来自：${s.target}`,
         s.warning || '',
         '先别发这个链接，接通后用 publish-status 确认。',
       ]
@@ -473,10 +538,11 @@ async function toolPublish(args) {
     }
     return [
       `已发布：${s.url}`,
-      `本机地址：${s.target}`,
+      `来自：${s.target}`,
       `接入点：${s.location || '未知'}（协议 ${s.protocol || '未知'}）`,
       '',
-      '提醒用户：这是临时地址，随机词、重启就变；关掉发布（stop-publish）立即失效；并发太高会返回 429、不支持 SSE。',
+      '提醒用户：这是临时地址，随机词、重启就变；stop-publish 关掉立即失效；并发太高会返回 429、不支持 SSE。',
+      `可以同时发布多个地址（最多 ${MAX_TUNNELS} 个），每个各有自己的临时地址。`,
       '要固定地址 + 自定义域名，需要先用 Cloudflare 账号建命名隧道。',
     ].join('\n')
   } catch (err) {
@@ -484,20 +550,32 @@ async function toolPublish(args) {
   }
 }
 
-function toolStop() {
-  const s = stopTunnel()
-  return s.stopped ? '已停止发布，临时地址已失效。' : '当前没有在发布的隧道。'
+function toolStop(args) {
+  const result = stopTunnel(args)
+  if (!result.count) {
+    const s = status()
+    if (!s.count) return '当前没有在发布的隧道。'
+    return `没有在发布 ${args?.target || '那个地址'}。正在发布的：\n${s.tunnels.map(describeTunnel).join('\n')}`
+  }
+  const rest = result.tunnels.length ? `\n还在发布：\n${result.tunnels.map(describeTunnel).join('\n')}` : ''
+  return `已停止 ${result.count} 个发布，对应地址立即失效：${result.stopped.join('、')}${rest}`
 }
 
 function toolStatus() {
   const s = status()
-  if (s.status === 'running') {
-    return `发布中：${s.url}\n本机地址：${s.target}\n已运行：${Math.round(s.uptimeMs / 1000)}s\n注意：临时地址，进程一停即失效。`
+  const lines = []
+  if (!s.count) {
+    lines.push('当前没有在发布。')
+  } else {
+    lines.push(`正在发布 ${s.count} 个地址（最多 ${s.maxTunnels} 个）：`)
+    for (const t of s.tunnels) lines.push(describeTunnel(t))
+    lines.push('注意：都是临时地址，进程一停即失效。')
   }
-  if (s.status === 'dialing') return `已分配地址但还没接通：${s.url}（本机 ${s.target}），稍等再看一次。`
-  if (s.status === 'starting') return `正在启动隧道…（发布 ${s.target}）`
-  if (s.status === 'failed') return `上次发布失败：${s.error || '未知原因'}\n${(s.log || []).slice(-6).join('\n')}`
-  return '当前没有在发布。'
+  if (s.lastError) {
+    lines.push(`上次失败：${s.lastError.target} — ${s.lastError.error}`)
+    for (const l of s.lastError.log || []) lines.push(`  ${l}`)
+  }
+  return lines.join('\n')
 }
 
 // ── registration ──
@@ -515,7 +593,7 @@ export function register(bridge) {
   bridge.registerService('cfPublishOptions', () => readOptions())
 
   bridge.registerTool('publish-service', (args) => toolPublish(args))
-  bridge.registerTool('stop-publish', () => toolStop())
+  bridge.registerTool('stop-publish', (args) => toolStop(args))
   bridge.registerTool('publish-status', () => toolStatus())
 
   bridge.onLifecycle?.((event) => {
@@ -523,15 +601,17 @@ export function register(bridge) {
   })
 }
 
-/** Kill the child on disable/uninstall/quit — a leaked cloudflared keeps the URL live. */
+/** Kill every child on disable/uninstall/quit — a leaked cloudflared keeps its URL live. */
 export function dispose() {
-  settleFailed(new Error('发布已被停止。'))
-  killChild()
-  child = null
-  state.status = state.status === 'running' || state.status === 'dialing' ? 'stopped' : state.status
+  for (const tunnel of [...tunnels.values()]) {
+    settleFailed(tunnel, new Error('发布已被停止。'))
+    tunnel.status = 'stopped'
+    killTunnel(tunnel)
+  }
+  tunnels.clear()
   bridgeRef = null
 }
 
 // Exposed for backend.selfcheck.mjs: the pieces that need no host and no network.
-export const __test = { freshState, resolveDataRoot, packDir, packDataDir, snapshot, logTail }
+export const __test = { freshTunnel, resolveDataRoot, packDir, packDataDir, snapshot, tunnelSnapshot, logTail, rememberedTargets, MAX_TUNNELS }
 export { PACK_DIR, PACK_SLUG, READY_TIMEOUT_MS }
