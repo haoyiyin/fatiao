@@ -142,6 +142,19 @@ const driver = `
     els[0].click();
     return els[0];
   };
+  // A modal's primary action is disabled while the shared busy flag is up. The
+  // create flow renders its success line BEFORE the post-create refresh clears
+  // that flag, so clicking 完成 the instant the success line appears can land on
+  // a DISABLED button: the click is swallowed and the modal never closes. Wait
+  // for the button to be enabled, then click it.
+  var clickEnabled = async function (t) {
+    var el = await waitFor(function () {
+      var e = withText(document.body, t).filter(visible)[0];
+      return e && e.disabled !== true ? e : null;
+    }, 8000, 'the ' + t + ' button to become enabled');
+    el.click();
+    return el;
+  };
   var setValue = function (el, v) {
     if (!el) throw new Error('setValue: element missing (value=' + String(v).slice(0, 40) + ') — body: ' + bodyText().slice(0, 260));
     var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -180,6 +193,15 @@ const driver = `
       events: [],
       denied: null,
       bots: {},
+      // One agent's own long-term store (PORT A agentMemory): a1 remembers two
+      // things, a9 none. Written by chatting with the agent, read here only.
+      memory: {
+        a1: [
+          { id: 'm1', target: 'user', content: '他喜欢在早上开会', category: 'preference', room: 'feishu:ou_x', createdAt: 1750000000000 },
+          { id: 'm2', target: 'failure', content: '动手前先确认文件路径', room: 'feishu:ou_x', createdAt: 1750000000000 },
+        ],
+        a9: [],
+      },
     };
     var CHANNELS = ['wechat', 'telegram', 'qq', 'feishu', 'signal'].map(function (id) {
       return {
@@ -220,6 +242,14 @@ const driver = `
         return { agentId: 'a2', channel: args.channel, botId: args.botId || 'a2', name: name };
       }
       if (method === 'agentOnboardStart') return { ok: true, sent: false, askedAt: 0, done: false };
+      if (method === 'agentMemory') {
+        var mine = DB.memory[args.agentId] || [];
+        if (args.op === 'clear') {
+          DB.memory[args.agentId] = [];
+          return { agentId: args.agentId, count: 0, used: 0, max: 50, removed: mine.length, entries: [] };
+        }
+        return { agentId: args.agentId, count: mine.length, used: 0, max: 50, entries: mine.map(function (e) { return Object.assign({}, e); }) };
+      }
       if (method === 'bindingsList') return { bindings: DB.bindings, channels: [] };
       if (method === 'skillsList') return { agentId: args.agentId, skills: [{ slug: 'report-writer', hasSkill: true, hidden: false }] };
       if (method === 'skillsRemove') return { agentId: args.agentId, skills: [] };
@@ -409,6 +439,40 @@ const driver = `
     ok('no agentChatStart / skillsAdd / bindingsAdd path was taken',
       out.calls.every(function (c) { return ['agentChatStart', 'skillsAdd', 'bindingsAdd', 'bindingsRemove'].indexOf(c.method) < 0; }));
 
+    // ── the memory block: ONE line for THIS agent's own store ──
+    // Entries are written by chatting with the agent; the block reads the count
+    // (per selected agent) and offers one 清空记忆 behind a Popconfirm.
+    await waitFor(function () { return bodyText().indexOf('2 条') >= 0; }, 6000, 'the memory count');
+    ok('the edit view reads the SELECTED agent memory through PORT A and shows the count',
+      callArgs('agentMemory').some(function (c) { return c.args.agentId === 'a1' && c.args.op === 'list'; }) &&
+      bodyText().indexOf('记忆') >= 0 && bodyText().indexOf('2 条') >= 0,
+      JSON.stringify(callArgs('agentMemory').map(function (c) { return c.args; })));
+    var rootText = document.getElementById('root').innerText;
+    ok('the memory block sits in the SAME view, below the basic fields and above the channel block',
+      rootText.indexOf('记忆') > rootText.indexOf('过程消息') && rootText.indexOf('记忆') < rootText.indexOf('飞书 / Lark'),
+      '过程消息@' + rootText.indexOf('过程消息') + ' 记忆@' + rootText.indexOf('记忆') + ' 飞书@' + rootText.indexOf('飞书 / Lark'));
+    ok('the block shows the count only — no entry content, no target label, no per-entry control',
+      bodyText().indexOf('他喜欢在早上开会') < 0 &&
+      bodyText().indexOf('2025-06-15') < 0 &&
+      qsa('.ant-collapse-header').filter(function (e) { return visible(e) && norm(e.textContent) === '明细'; }).length === 0,
+      'an entry leaked into the view or the detail fold is still rendered');
+
+    clickText('清空记忆');
+    // Scope the confirm to ITS OWN popover: an older (closed) popover from an
+    // earlier check may still be mounted.
+    var memPop = await waitFor(function () {
+      return qsa('.ant-popover').filter(function (p) { return visible(p) && p.textContent.indexOf('清空这个智能体的记忆') >= 0; })[0];
+    }, 5000, 'the memory clear confirm');
+    var memOk = Array.prototype.slice.call(memPop.querySelectorAll('button')).filter(function (b) { return norm(b.textContent) === '确定'; })[0];
+    if (!memOk) throw new Error('the memory confirm has no 确定 button');
+    memOk.click();
+    await waitFor(function () { return bodyText().indexOf('0 条') >= 0; }, 6000, 'the cleared count');
+    ok('清空记忆 asks first, clears through PORT A, and the count follows',
+      callArgs('agentMemory').some(function (c) { return c.args.agentId === 'a1' && c.args.op === 'clear'; }) &&
+      bodyText().indexOf('他喜欢在早上开会') < 0 &&
+      qsa('button').filter(function (b) { return visible(b) && norm(b.textContent) === '清空记忆'; }).length === 0);
+    await sleep(300);
+
     // ── 过程消息 is an antd Select ──
     var persona = document.querySelector('textarea');
     setValue(persona, '你是小发，说话简短。');
@@ -527,7 +591,7 @@ const driver = `
       callArgs('agentCreateWithChannel').length === 1, 'calls=' + callArgs('agentCreateWithChannel').length);
 
     // ── 完成 closes the modal; the new agent stays on the list ──
-    clickText('完成');
+    await clickEnabled('完成');
     await waitFor(function () { return byPlaceholder('123456789:AA…（从 @BotFather 复制）') === null && bodyText().indexOf('Telegram agent') >= 0; }, 5000, 'the modal to close');
     ok('完成 closes the modal and leaves the list with the new agent',
       textareas().length === 0 && bodyText().indexOf('Telegram agent') >= 0 && withText(document.body, '← 返回').length === 0,
@@ -664,8 +728,17 @@ const driver = `
       bodyText().indexOf('这个渠道已经连接过了') < 0,
       JSON.stringify(callArgs('agentCreateWithChannel')[beforeReuse].args));
     await waitFor(function () { return bodyText().indexOf('已创建') >= 0; }, 8000, 'the success line');
-    clickText('完成');
-    await waitFor(function () { return textareas().length === 0; }, 5000, 'the modal to close after the reuse create');
+    await clickEnabled('完成');
+    // The close must be asserted on something NON-vacuous: the wechat draft
+    // panel's only textarea lives in the collapsed 高级 layer, so
+    // 'textareas().length === 0' also holds while the modal is wide open. Assert
+    // the footer action itself is gone (and the success line with it), so a
+    // swallowed click can never pass this wait silently.
+    await waitFor(function () {
+      return textareas().length === 0 &&
+        withText(document.body, '完成').filter(visible).length === 0 &&
+        bodyText().indexOf('已创建') < 0;
+    }, 5000, 'the modal to close after the reuse create');
     DB.accountConnected.wechat = false;
     DB.agents = DB.agents.filter(function (a) { return a.id !== 'a2'; });
     DB.bindings = DB.bindings.filter(function (b) { return b.agentId !== 'a2'; });

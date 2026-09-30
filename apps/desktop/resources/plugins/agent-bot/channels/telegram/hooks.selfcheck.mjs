@@ -146,9 +146,30 @@ function makeApi(sessionId) {
 }
 
 function hooksFor(sessionId) {
-  const hooks = new Map()
-  const pi = { on: (name, fn) => hooks.set(name, fn) }
+  // pi supports MANY handlers per event for one extension (runner.js: "A single
+  // extension may register multiple handlers for the same event"): this fake
+  // seat mirrors that — the pack routes channel hooks AND keeps memory
+  // bookkeeping on message_end / agent_settled.
+  const registered = new Map()
+  const pi = {
+    on: (name, fn) => {
+      const list = registered.get(name) || []
+      list.push(fn)
+      registered.set(name, list)
+    },
+  }
   createExtensions(makeApi(sessionId)).agentHooks[0](pi)
+  const hooks = new Map()
+  for (const [name, list] of registered) {
+    hooks.set(name, async (event, ctx) => {
+      let out
+      for (const fn of list) {
+        const res = await fn(event, ctx)
+        if (res !== undefined) out = res
+      }
+      return out
+    })
+  }
   assert.ok(hooks.get('agent_settled'), 'extension registers agent_settled')
   assert.ok(hooks.get('before_agent_start'), 'extension registers before_agent_start')
   return hooks

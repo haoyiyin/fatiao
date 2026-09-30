@@ -12,7 +12,8 @@ import { join } from 'node:path'
 import { addAgent, removeAgent } from './agents.js'
 import { bind } from './bindings.js'
 import { ONBOARDING_TTL_MS, guidanceText, markOnboardingSteps, startOnboarding, stepQuestion, stepResolutionLines } from './onboarding.js'
-import { createExtensions, PROGRESS_RULES, onboardingAppendix, progressRules } from './extension.js'
+import { createExtensions, PROGRESS_RULES, memoryAppendix, onboardingAppendix, progressRules, runLearnPass } from './extension.js'
+import { addAgentMemory, readAgentMemory } from './memory.js'
 import { newSessionId, rememberSessionContext, roomKeyFor } from './sessionmap-core.js'
 
 let pass = 0
@@ -74,8 +75,19 @@ function makeChannelModule() {
 let channelsMap = new Map([['fake', makeChannelModule()]])
 
 function hooksFor(sid, extra) {
-  const hooks = new Map()
-  const pi = { on: (name, fn) => hooks.set(name, fn) }
+  // pi allows MANY handlers per event for one extension (runner.js: "A single
+  // extension may register multiple handlers for the same event") — the channel
+  // route and the memory bookkeeping both listen on `message_end`, so the stub
+  // keeps a LIST per event exactly like pi and `get(name)` invokes them in
+  // registration order (the last defined return value wins, as in pi).
+  const handlers = new Map()
+  const pi = {
+    on: (name, fn) => {
+      const list = handlers.get(name) || []
+      list.push(fn)
+      handlers.set(name, list)
+    },
+  }
   const api = {
     slug: 'agent-bot',
     sessionId: sid,
@@ -88,13 +100,29 @@ function hooksFor(sid, extra) {
     ...(extra || {}),
   }
   createExtensions(api, { packDir, channels: channelsMap }).agentHooks[0](pi)
+  const hooks = new Map()
+  for (const [name, list] of handlers) {
+    hooks.set(name, async (event, ctx) => {
+      let out
+      for (const fn of list) {
+        const res = await fn(event, ctx)
+        if (res !== undefined) out = res
+      }
+      return out
+    })
+  }
   return hooks
 }
 
-await check('before_agent_start assembles base + persona + progress + skill dir + appendix', async () => {
+await check('before_agent_start assembles base + persona + progress + skill dir + memory + appendix', async () => {
   hits.length = 0
   const out = await hooksFor(sessionId).get('before_agent_start')({ systemPrompt: 'BASE' })
-  assert.equal(out.systemPrompt, ['BASE', '你是小发。', PROGRESS_RULES.chat, skillHint, 'APPENDIX'].join('\n\n'))
+  const memory = memoryAppendix({ dataDir }, agent.id)
+  assert.equal(out.systemPrompt, ['BASE', '你是小发。', PROGRESS_RULES.chat, skillHint, memory, 'APPENDIX'].join('\n\n'))
+  // The memory block is the agent's OWN: policy + the stored entries (none yet).
+  assert.ok(memory.includes('plugin_agent-bot_agent-memory'), 'the memory tools are named')
+  assert.ok(memory.includes('this agent'), 'the block is about this agent only')
+  assert.ok(memory.includes('nothing yet'), 'an empty store says so explicitly')
   assert.deepEqual(hits, [['beforeAgentStart', sessionId]])
 })
 
@@ -116,6 +144,7 @@ await check('the onboarding appendix carries EXACTLY ONE question and follows th
     '你是小发。',
     PROGRESS_RULES.chat,
     skillHint,
+    memoryAppendix({ dataDir }, agent.id),
     onboardingAppendix(skillDir, guidanceText('zh', ctx), stepResolutionLines('zh', 'name', ctx), {
       question: q2,
       resolution: stepResolutionLines('zh', 'persona', ctx),
@@ -332,6 +361,82 @@ await check('a channel hook may override the assembled prompt', async () => {
   } finally {
     channelsMap = saved
   }
+})
+
+await check('the memory block carries THIS agent\u2019s entries and never another agent\u2019s', async () => {
+  addAgentMemory(dataDir, agent.id, { target: 'user', content: '对方叫小发，喜欢直接给结论。', category: 'preference' })
+  const other = addAgent(dataDir, { name: 'B' })
+  addAgentMemory(dataDir, other.id, { target: 'memory', content: 'B 的秘密：只在别处出现。' })
+  const mine = memoryAppendix({ dataDir }, agent.id)
+  const theirs = memoryAppendix({ dataDir }, other.id)
+  assert.ok(mine.includes('对方叫小发'), 'own entries are injected')
+  assert.ok(mine.includes('[preference]'), 'the category rides along')
+  assert.ok(!mine.includes('B 的秘密'), 'another agent\u2019s memory never leaks in')
+  assert.ok(theirs.includes('B 的秘密'), 'and each agent sees its own')
+  assert.ok(!theirs.includes('对方叫小发'), 'the isolation is symmetric')
+  removeAgent(dataDir, other.id)
+})
+
+await check('a settled run learns through the host LLM port (auto-learn writes this agent only)', async () => {
+  const long = '我们聊了很久：用户说以后所有表格都要先给他 CSV，不要 xlsx。'.repeat(20)
+  let calls = 0
+  const hooks = hooksFor(sessionId, {
+    hostCall: async (name) => {
+      if (name !== 'completeOnce') return { enabled: true }
+      calls++
+      return { ok: true, text: '```json\n[{"action":"add","target":"user","content":"对方要表格时先给 CSV，不要 xlsx。"}]\n```' }
+    },
+  })
+  await hooks.get('before_agent_start')({ systemPrompt: 'BASE', prompt: '记录一下' })
+  await hooks.get('message_end')({ message: { role: 'assistant', content: [{ type: 'text', text: long }] } })
+  await hooks.get('agent_settled')({})
+  // The learn pass is fire-and-forget (the run is over): give the queue a turn.
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(calls, 1, 'exactly one learn pass per settled run')
+  const stored = readAgentMemory(dataDir, agent.id).entries.map((e) => e.content)
+  assert.ok(stored.some((c) => c.includes('先给 CSV')), 'the parsed op landed in the store')
+})
+
+await check('a short run never spends an LLM call on learning', async () => {
+  let calls = 0
+  const hooks = hooksFor(sessionId, {
+    hostCall: async (name) => {
+      if (name === 'completeOnce') calls++
+      return { ok: true, text: '[]' }
+    },
+  })
+  await hooks.get('before_agent_start')({ systemPrompt: 'BASE', prompt: '在吗' })
+  await hooks.get('message_end')({ message: { role: 'assistant', content: [{ type: 'text', text: '在' }] } })
+  await hooks.get('agent_settled')({})
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(calls, 0, 'below the length gate nothing is sent')
+})
+
+await check('a failed / empty learn pass is soft and never breaks the run', async () => {
+  const before = readAgentMemory(dataDir, agent.id).entries.length
+  const boom = hooksFor(sessionId, {
+    hostCall: async (name) => {
+      if (name === 'completeOnce') throw new Error('host LLM port busy')
+      return { enabled: true }
+    },
+  })
+  await boom.get('before_agent_start')({ systemPrompt: 'BASE', prompt: 'x'.repeat(400) })
+  await boom.get('message_end')({ message: { role: 'assistant', content: [{ type: 'text', text: 'y'.repeat(400) }] } })
+  await boom.get('agent_settled')({}) // must not reject
+  const empty = hooksFor(sessionId, { hostCall: async (name) => (name === 'completeOnce' ? { ok: false, message: 'busy' } : {}) })
+  await empty.get('before_agent_start')({ systemPrompt: 'BASE', prompt: 'x'.repeat(400) })
+  await empty.get('agent_settled')({})
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.equal(readAgentMemory(dataDir, agent.id).entries.length, before, 'nothing was written on a failed pass')
+})
+
+await check('runLearnPass: agent-less and too-short inputs write nothing', async () => {
+  const api = { dataDir, hostCall: async () => ({ ok: true, text: '[{"action":"add","target":"user","content":"nope"}]' }) }
+  const noAgent = await runLearnPass({ api, agentId: '', transcript: 'z'.repeat(500) })
+  assert.equal(noAgent.ok, false)
+  const short = await runLearnPass({ api, agentId: agent.id, transcript: 'too short' })
+  assert.equal(short.reason, 'too-short')
+  assert.ok(!readAgentMemory(dataDir, agent.id).entries.some((e) => e.content === 'nope'))
 })
 
 rmSync(root, { recursive: true, force: true })

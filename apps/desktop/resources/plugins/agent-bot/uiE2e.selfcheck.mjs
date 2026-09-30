@@ -521,6 +521,14 @@ const driver = `
     await waitFor(function () { return document.querySelector('button[aria-label="移除渠道"]'); }, 9000, 'the clear action for the configured channel');
     ok('row click opens EDIT: 过程消息 is an antd Select and the clear action is there (the scan configured the channel)',
       qsa('.ant-select').length === 1 && !!document.querySelector('.ant-select-selector') && !!document.querySelector('button[aria-label="移除渠道"]') && true);
+    // The memory block rides with the edit view and reads the agent's REAL store
+    // through the PORT A agentMemory service — nothing has written to this agent
+    // yet, so it is empty: count 0 and no clear action to press.
+    await waitFor(function () { return bodyText().indexOf('记忆') >= 0 && bodyText().indexOf('0 条') >= 0; }, 9000, 'the memory block');
+    ok('the edit view carries the agent’s own memory count (real PORT A agentMemory, count only)',
+      callArgs('agentMemory').some(function (c) { return c.args.op === 'list' && String(c.args.agentId || '') !== ''; }) &&
+      qsa('button').filter(function (b) { return norm(b.textContent) === '清空记忆'; }).length === 0,
+      'agentMemory=' + JSON.stringify(callArgs('agentMemory').map(function (c) { return c.args; })) + ' :: ' + bodyText().slice(0, 300));
     ok('the edit view never promises a proactive message either',
       bodyText().indexOf('你先给它发一条消息') < 0 && bodyText().indexOf('这个渠道没法主动发消息') < 0);
     clickText('← 返回');
@@ -728,8 +736,19 @@ if (browserOut && browserOut.done) {
 
   const { createExtensions } = await import(pathToFileURL(join(packDir, 'extension.js')).href)
   const hooksFor = (sessionId) => {
-    const hooks = new Map()
-    const pi = { on: (name, fn) => hooks.set(name, fn) }
+    // pi supports MANY handlers per event for one extension (runner.js: "A single
+    // extension may register multiple handlers for the same event"): the pack
+    // routes channel hooks AND keeps memory bookkeeping on message_end /
+    // agent_settled, so this fake seat invokes every handler in registration
+    // order (last defined result wins), exactly like pi.
+    const registered = new Map()
+    const pi = {
+      on: (name, fn) => {
+        const list = registered.get(name) || []
+        list.push(fn)
+        registered.set(name, list)
+      },
+    }
     const api = {
       slug: 'agent-bot',
       sessionId,
@@ -741,6 +760,17 @@ if (browserOut && browserOut.done) {
       log: () => {},
     }
     createExtensions(api, { packDir }).agentHooks[0](pi)
+    const hooks = new Map()
+    for (const [name, list] of registered) {
+      hooks.set(name, async (event, ctx) => {
+        let out
+        for (const fn of list) {
+          const res = await fn(event, ctx)
+          if (res !== undefined) out = res
+        }
+        return out
+      })
+    }
     return hooks
   }
 

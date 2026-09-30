@@ -27,6 +27,7 @@
 import { dirname, join } from 'node:path'
 
 import { getAgent } from './agents.js'
+import { buildMemoryDigest, applyMemoryOps, learnExtractPrompt, memoryPolicyAppendix, parseMemoryOps, readAgentMemory } from './memory.js'
 import { ONBOARDING_STEPS, guidanceText, pendingFor, stepQuestion, stepResolutionLines } from './onboarding.js'
 import { createChannelDeps, discoverChannels } from './channels/registry.js'
 import { readSessionContext } from './sessionmap-core.js'
@@ -101,6 +102,76 @@ export function progressRules(level) {
   return PROGRESS_RULES[level === 'off' || level === 'chat' ? level : 'verbose']
 }
 
+// ── per-agent memory (this agent only) ─────────────────────────────
+//
+// The store is `data/agents/<agentId>/memory.json` (memory.js) and the tools
+// that write it live in backend.js (agent-seat). This file owns the other two
+// halves of the feature:
+//   1. the policy + the stored entries injected into the system prompt of a
+//      channel session (never of a desktop session — the appendix is assembled
+//      only for a resolved channel session, like every other hook here), and
+//   2. ONE auto-learn pass at run end, through the host LLM port.
+// Both are keyed by the AGENT and never by the session: two peers chatting with
+// the same agent share its memory on purpose, and another agent reads another
+// file. Nothing here is ever keyed by sessionId, so switching chats (or `/new`)
+// keeps the agent's memory.
+
+/** Policy + the agent's stored entries; the policy alone when the store is unreadable. */
+export function memoryAppendix(api, agentId) {
+  const base = memoryPolicyAppendix()
+  try {
+    const { entries } = readAgentMemory(api?.dataDir, agentId)
+    return `${base}\n\n${buildMemoryDigest(entries)}`
+  } catch {
+    return base
+  }
+}
+
+/** Below this many chars a settled run is not worth a learn pass (cost gate). */
+export const LEARN_MIN_CHARS = 300
+
+/** The assistant text of one message_end event (thinking/tool blocks skipped). */
+export function assistantMessageText(msg) {
+  if (!msg?.content || !Array.isArray(msg.content)) return ''
+  return msg.content
+    .filter((c) => c && c.type === 'text' && typeof c.text === 'string')
+    .map((c) => c.text)
+    .join('')
+}
+
+/**
+ * ONE learn pass for one settled run: ask the host's one-shot LLM port to turn
+ * the conversation into memory ops and apply them to this agent's store.
+ * Every failure path is soft (a skipped pass, never a broken run): the caller
+ * serialises these calls, so a busy rejection should not happen at all.
+ */
+export async function runLearnPass({ api, log, agentId, roomKey, transcript }) {
+  const body = String(transcript || '').trim()
+  if (!agentId || body.length < LEARN_MIN_CHARS) return { ok: false, reason: 'too-short' }
+  let existing = []
+  try {
+    existing = readAgentMemory(api.dataDir, agentId).entries
+  } catch {
+    existing = []
+  }
+  let res = null
+  try {
+    res = await api.hostCall('completeOnce', { system: '', user: learnExtractPrompt({ transcript: body, existing }) })
+  } catch (e) {
+    log?.(`memory learn skipped: ${e instanceof Error ? e.message : String(e)}`)
+    return { ok: false, reason: 'llm-failed' }
+  }
+  if (!res || res.ok !== true || typeof res.text !== 'string') {
+    log?.(`memory learn skipped: ${res?.message ?? 'no text returned'}`)
+    return { ok: false, reason: 'llm-empty' }
+  }
+  const ops = parseMemoryOps(res.text)
+  if (ops.length === 0) return { ok: true, applied: 0, skipped: 0 }
+  const out = applyMemoryOps(api.dataDir, agentId, ops, { room: roomKey })
+  log?.(`memory learn: ${out.applied} applied / ${out.skipped} skipped`)
+  return { ok: true, ...out }
+}
+
 /**
  * @param api  the extension api (slug/dataRoot/dataDir/sessionId/cwd/hostCall/require/log).
  * @param overrides  test seam only: { packDir?, deps?, channels? }
@@ -135,6 +206,24 @@ export function createExtensions(api, overrides) {
 
   // hooks-only runtimes per channel; createRuntime never starts a listener
   const runtimes = new Map()
+
+  // Per-run memory bookkeeping (closure state; one extension instance per
+  // session): seeded at before_agent_start, appended at message_end, consumed by
+  // the single learn pass at agent_settled. `null` = "this run is not a channel
+  // run" (nothing to remember, nothing to write).
+  let memoryRun = null
+  // One learn pass at a time for the whole pack: the host caps in-flight LLM
+  // calls per pack, and serialising also keeps two runs of the SAME agent from
+  // writing its store in the same instant.
+  let learnChain = Promise.resolve()
+  const learnQueue = (fn) => {
+    const next = learnChain.then(fn)
+    learnChain = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    return next
+  }
 
   /** Resolves the owning channel runtime + the records for the current session. */
   async function resolveRuntime() {
@@ -191,6 +280,17 @@ export function createExtensions(api, overrides) {
         parts.push(progressRules(resolved.agent.replyProgress))
         const hint = skillDirHint(api, resolved.agent.id)
         if (hint) parts.push(hint)
+        // This agent's own memory: the policy + the entries stored so far. Keyed
+        // by the agent (not the session), so every chat with this agent sees the
+        // same memory and no other agent — or desktop session — sees it at all.
+        parts.push(memoryAppendix(api, resolved.agent.id))
+        // Seed this run's learn bookkeeping (consumed at agent_settled below).
+        memoryRun = {
+          agentId: resolved.agent.id,
+          roomKey: resolved.session.roomKey,
+          goal: String(event?.prompt || ''),
+          text: '',
+        }
         // v7: the onboarding appendix exists ONLY while this agent's onboarding
         // is pending, and it carries ONLY the current step's one question (an
         // expired / answered record never sees it).
@@ -233,10 +333,40 @@ export function createExtensions(api, overrides) {
     })
 
     agent.on('message_end', (event) => route('messageEnd', event))
+    // Memory: same event, separate concern from the channel route above. Only
+    // runs that a before_agent_start resolved (memoryRun seeded) accumulate.
+    agent.on('message_end', (event) => {
+      try {
+        if (!memoryRun) return
+        const text = assistantMessageText(event?.message)
+        if (text) memoryRun.text += (memoryRun.text ? '\n' : '') + text
+      } catch (e) {
+        log(`memory accumulate failed: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    })
+    // Run end → ONE learn pass (fire-and-forget: the run is over, the pack must
+    // not hold it open, and a failure is a skipped pass — never a user-visible
+    // error). The next run of this session starts fresh bookkeeping.
     agent.on('tool_execution_start', (event) => route('toolStart', event))
     agent.on('tool_execution_end', (event) => route('toolEnd', event))
     agent.on('tool_result', (event) => route('toolResult', event))
+    // Channel routing FIRST (this hook is what flushes the reply to the peer),
+    // then the memory learn pass: registration order is delivery order.
     agent.on('agent_settled', (event) => route('agentSettled', event))
+    agent.on('agent_settled', () => {
+      const state = memoryRun
+      memoryRun = null
+      if (!state) return
+      void learnQueue(() =>
+        runLearnPass({
+          api,
+          log,
+          agentId: state.agentId,
+          roomKey: state.roomKey,
+          transcript: `${state.goal}\n${state.text}`,
+        }).catch(() => undefined),
+      )
+    })
   }
 
   return {

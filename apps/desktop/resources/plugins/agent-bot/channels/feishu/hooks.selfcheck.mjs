@@ -33,7 +33,7 @@ import { isDeniedSendPath } from './outbound.js'
 import { writeSession } from './sessionmap.js'
 import { addAgent, updateAgent } from '../../agents.js'
 import { bind } from '../../bindings.js'
-import { createExtensions, PROGRESS_RULES } from '../../extension.js'
+import { createExtensions, PROGRESS_RULES, memoryAppendix } from '../../extension.js'
 import { newSessionId, rememberSessionContext, roomKeyFor } from '../../sessionmap-core.js'
 
 let pass = 0
@@ -403,8 +403,19 @@ bind(packData, { agentId: agent.id, channel: 'feishu', botId: boundBot.id })
 const feishuModule = await import('./index.js')
 
 function packHooksFor(sessionId) {
-  const hooks = new Map()
-  const pi = { on: (name, fn) => hooks.set(name, fn) }
+  // pi supports MANY handlers per event for one extension (runner.js: "A single
+  // extension may register multiple handlers for the same event"): the pack
+  // routes channel hooks AND keeps memory bookkeeping on message_end /
+  // agent_settled, so this fake seat invokes every handler in registration order
+  // (last defined result wins), exactly like pi.
+  const registered = new Map()
+  const pi = {
+    on: (name, fn) => {
+      const list = registered.get(name) || []
+      list.push(fn)
+      registered.set(name, list)
+    },
+  }
   const api = {
     slug: 'agent-bot',
     sessionId,
@@ -416,6 +427,17 @@ function packHooksFor(sessionId) {
     log: () => {},
   }
   createExtensions(api, { packDir, channels: new Map([['feishu', feishuModule]]) }).agentHooks[0](pi)
+  const hooks = new Map()
+  for (const [name, list] of registered) {
+    hooks.set(name, async (event, ctx) => {
+      let out
+      for (const fn of list) {
+        const res = await fn(event, ctx)
+        if (res !== undefined) out = res
+      }
+      return out
+    })
+  }
   return hooks
 }
 
@@ -435,15 +457,15 @@ function rememberRoom(agentId, sessionId, extra = {}) {
   return roomKey
 }
 
-await check('before_agent_start = base + AGENT persona + AGENT progress + skill dir + appendix', async () => {
+await check('before_agent_start = base + AGENT persona + AGENT progress + skill dir + memory + appendix', async () => {
   const sid = newSessionId(roomKeyFor(agent.id, 'feishu', boundBot.id, 'chat:oc_ext'))
   rememberRoom(agent.id, sid)
   const out = await packHooksFor(sid).get('before_agent_start')({ systemPrompt: 'BASE' })
   const skillHint = `Skill directory (write new skills here): ${join(packData, 'agents', agent.id, 'skills')}`
   eq(
     out.systemPrompt,
-    ['BASE', '你是小飞，说话简短。', PROGRESS_RULES.chat, skillHint, CHANNEL_APPENDIX].join('\n\n'),
-    'persona + progress come from the agent record',
+    ['BASE', '你是小飞，说话简短。', PROGRESS_RULES.chat, skillHint, memoryAppendix({ dataDir: packData }, agent.id), CHANNEL_APPENDIX].join('\n\n'),
+    'persona + progress come from the agent record, memory from the agent store',
   )
   assert.ok(!out.systemPrompt.includes('你是A'), 'the bot record carries no persona to leak')
 

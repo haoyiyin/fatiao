@@ -42,6 +42,68 @@
           }
         }
       }
+    },
+    {
+      "name": "agent-memory",
+      "kind": "native",
+      "seat": "agent",
+      "description": "Write to THIS agent's own long-term memory (private to this agent: other agents and Fatiao desktop chats cannot see it). The current entries are already in your system prompt under 「Stored memory」. One durable fact per call — never task progress or one-off results.\n\naction add: target + content (category optional). action replace: target + old-text (a unique substring of the entry you are correcting) + content. action remove: target + old-text. Search first with plugin_agent-bot_agent-memory-search and prefer replace over adding a near-duplicate. The agent is resolved from the current conversation — never ask the user for an id. Returns the entry count and the stored text.\n\n写入这个智能体自己的长期记忆（只有它自己看得到，别的智能体和发条桌面会话都看不到）。一次写一条长期有用的事实，不要写任务进度或一次性结果。add 传 target + content；replace 传 target + old-text（原文里的一段唯一片段）+ content；remove 传 target + old-text。写入前先用 plugin_agent-bot_agent-memory-search 查一下，能用 replace 改就不要新加一条。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["add", "replace", "remove"],
+            "description": "add = store a new fact, replace = rewrite the entry matching old-text, remove = delete it."
+          },
+          "target": {
+            "type": "string",
+            "enum": ["user", "memory", "failure"],
+            "description": "user = about the person you are talking to (identity, preferences, how they want answers); memory = durable facts about this agent's world (conventions, decisions, environment); failure = your own mistakes, the user's corrections, tool quirks worth not repeating."
+          },
+          "content": {
+            "type": "string",
+            "description": "The fact itself, one standalone statement under 200 characters. Required for add and replace."
+          },
+          "old-text": {
+            "type": "string",
+            "description": "A unique substring of the existing entry to replace or remove. Required for replace and remove."
+          },
+          "category": {
+            "type": "string",
+            "description": "Optional short label (e.g. preference, quirk, path)."
+          }
+        },
+        "required": ["action", "target"]
+      }
+    },
+    {
+      "name": "agent-memory-search",
+      "kind": "native",
+      "seat": "agent",
+      "description": "Search THIS agent's own long-term memory by keyword. Use it before saving when the fact may already be stored, and when the system prompt says some entries are not shown.\n\n搜索这个智能体自己的长期记忆。保存前不确定是否已经记过、或系统提示里说还有条目没显示时用它。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Keyword(s) to look for."
+          },
+          "target": {
+            "type": "string",
+            "enum": ["user", "memory", "failure"],
+            "description": "Optional: only search this scope."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "description": "Maximum number of entries to return (default 10)."
+          }
+        },
+        "required": ["query"]
+      }
     }
   ]
 }

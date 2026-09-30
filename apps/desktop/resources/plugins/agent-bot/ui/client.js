@@ -10,7 +10,8 @@
 //          dot + pencil + trash). Clicking a row (or the pencil) opens EDIT;
 //          an empty list renders NOTHING (the header button is the affordance).
 //   EDIT — the single-page editor (name / persona / reuse / 过程消息) with the
-//          agent's channel block directly underneath, plus 「← 返回」 top-left.
+//          agent's own memory block (read-only + 清空记忆) and its channel block
+//          directly underneath, plus 「← 返回」 top-left.
 //
 // Creating = the 「创建智能体」 MODAL, channel FIRST and agent LAST:
 //   1. pick one of the five channels (feishu and Lark are two entries). A
@@ -44,6 +45,8 @@
 //   bindingsList (read-only) | channelSet({agentId, channel}) | channelClear({agentId})
 //   agentCreateWithChannel({channel, brand, locale}) | agentOnboardStart({agentId, locale})
 //   status | channelCall({channel, method, args})
+//   agentMemory({agentId, op}) — the selected agent's memory: op 'list' reads it
+//   (entries are written by chatting with the agent), op 'clear' wipes it.
 // skillsAdd / bindingsAdd / bindingsRemove no longer exist — own skills are
 // created BY CHATTING with the agent, channels are bound by channelSet.
 //
@@ -126,6 +129,10 @@ return (ctx) => {
       'basic.progressHint': '工具在跑时是否在聊天里显示进度；「详细」连中间叙述和每个工具都会发。',
       'basic.save': '保存',
       'basic.saved': '已保存',
+      'mem.title': '记忆',
+      'mem.count': '{n} 条',
+      'mem.clear': '清空记忆',
+      'mem.clearConfirm': '清空这个智能体的记忆？它自己写下的内容会全部删掉，之后重新积累。',
       'ch.pick': '选择渠道',
       'ch.hint': '一个智能体绑一个渠道：选中它，再把下面的凭证填完或扫码。这个渠道收到的消息由这个智能体回答。',
       'ch.advanced': '高级',
@@ -218,6 +225,10 @@ return (ctx) => {
       'basic.progressHint': 'Whether tool progress shows in the chat; “verbose” also sends narration and every tool.',
       'basic.save': 'Save',
       'basic.saved': 'Saved',
+      'mem.title': 'Memory',
+      'mem.count': '{n} entries',
+      'mem.clear': 'Clear memory',
+      'mem.clearConfirm': 'Clear this agent’s memory? Everything it wrote for itself is removed; it collects again from scratch.',
       'ch.pick': 'Channel',
       'ch.hint': 'One channel per agent: pick it, then finish the form or scan below. Messages that arrive on it run as this agent.',
       'ch.advanced': 'Advanced',
@@ -2008,6 +2019,73 @@ return (ctx) => {
     )
   }
 
+  // ── memory section (edit view only) ───────────────────────────────────────
+  // One agent's OWN long-term store. The entries are written by chatting with the
+  // agent (its two agent-seat tools) and read back by the agent itself, so this
+  // block stays ONE line: how many it holds, plus a single 清空记忆 behind a
+  // Popconfirm. PORT A `agentMemory` ({agentId, op: 'list' | 'clear'}) is read on
+  // mount and whenever the selected agent changes; a create-flow panel has no
+  // agent, so it never renders here.
+
+  const MemorySection = ({ agent, busy, setBusy, onError }) => {
+    const agentId = agent ? String(agent.id) : ''
+    const [count, setCount] = React.useState(0)
+    const [loaded, setLoaded] = React.useState(false)
+    // `count` comes straight from the service; a missing/NaN field reads as 0.
+    const countOf = (res) => {
+      const n = Math.floor(Number(res && res.count))
+      return Number.isFinite(n) && n > 0 ? n : 0
+    }
+    // Reset BEFORE the read so the previous agent's count never lingers under the
+    // new one (`loaded` keeps a 0 from flashing while the first read is in flight).
+    React.useEffect(() => {
+      let alive = true
+      setCount(0)
+      setLoaded(false)
+      if (!agentId) return () => { alive = false }
+      call('agentMemory', { agentId: agentId, op: 'list' })
+        .then((res) => {
+          if (!alive) return
+          setCount(countOf(res))
+          setLoaded(true)
+        })
+        .catch((e) => {
+          if (!alive) return
+          setLoaded(true)
+          onError(errText(e))
+        })
+      return () => {
+        alive = false
+      }
+    }, [agentId])
+    if (!agentId) return null
+    const clear = () => {
+      setBusy(true)
+      onError('')
+      call('agentMemory', { agentId: agentId, op: 'clear' })
+        .then((res) => setCount(countOf(res)))
+        .catch((e) => onError(errText(e)))
+        .finally(() => setBusy(false))
+    }
+    return h(
+      'div',
+      { style: { marginTop: 28, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+      h(Text, { strong: true }, tk('mem.title')),
+      h(Text, { type: 'secondary', style: { fontSize: 12 } }, '·'),
+      loaded ? h(Text, { type: 'secondary', style: { fontSize: 12 } }, String(tk('mem.count')).replace('{n}', String(count))) : null,
+      h('span', { style: { flex: 1 } }),
+      // The entries belong to the agent, not to this panel: the only action here is
+      // wiping the whole store, and only behind the Popconfirm.
+      loaded && count > 0
+        ? h(
+            Popconfirm,
+            { title: tk('mem.clearConfirm'), onConfirm: clear, okText: tk('common.ok'), cancelText: tk('common.cancel') },
+            h(Btn, { size: 'small', danger: true, disabled: busy, title: tk('mem.clear'), 'aria-label': tk('mem.clear') }, tk('mem.clear')),
+          )
+        : null,
+    )
+  }
+
   const setErrorClean = (onError) => {
     if (typeof onError === 'function') onError('')
   }
@@ -2590,6 +2668,12 @@ return (ctx) => {
             setBusy: setBusy,
             onError: setError,
             onSaved: () => void refresh(),
+          }),
+          h(MemorySection, {
+            agent: selected,
+            busy: busy,
+            setBusy: setBusy,
+            onError: setError,
           }),
           h(ChannelSection, {
             agent: selected,

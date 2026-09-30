@@ -182,6 +182,15 @@ const CHANNELS = ['wechat', 'telegram', 'qq', 'feishu', 'signal'].map((id) => ({
   error: '',
 }))
 const MATRIX = { size: 3, rows: ['111', '101', '111'] }
+// One agent's own long-term store (PORT A `agentMemory`). a1 has two entries,
+// a9 none — so the same suite covers the list, the empty hint and the clear.
+const MEMORY = {
+  a1: [
+    { id: 'm1', target: 'user', content: '他喜欢在早上开会', category: 'preference', room: 'feishu:ou_x', createdAt: 1750000000000 },
+    { id: 'm2', target: 'failure', content: '动手前先确认文件路径', room: 'feishu:ou_x', createdAt: 1750000000000 },
+  ],
+  a9: [],
+}
 
 const state = {
   agents: [AGENT, OWNER],
@@ -198,6 +207,7 @@ const state = {
   bots: {}, // channel -> bot records allocated by the channel itself
   pairs: {}, // channel -> { status, botId }
   createFails: false,
+  memory: {}, // agentId -> memory entries (the agent's own store)
 }
 
 const botRecords = (channel, botId) => {
@@ -270,6 +280,14 @@ function makeCtx(registered, locale) {
           if (method === 'agentOnboardStart') {
             state.onboard.push({ ...args })
             return { ok: true, sent: false, askedAt: 0, done: false }
+          }
+          if (method === 'agentMemory') {
+            const mine = state.memory[args.agentId] || []
+            if (args.op === 'clear') {
+              state.memory[args.agentId] = []
+              return { agentId: args.agentId, count: 0, used: 0, max: 50, removed: mine.length, entries: [] }
+            }
+            return { agentId: args.agentId, count: mine.length, used: 0, max: 50, entries: mine.map((e) => ({ ...e })) }
           }
           if (method === 'bindingsList') return { bindings: state.bindings, channels: [] }
           if (method === 'skillsList') return { agentId: args.agentId, skills: [] }
@@ -351,6 +369,7 @@ function mountFresh(locale) {
   state.bots = {}
   state.pairs = {}
   state.createFails = false
+  state.memory = Object.fromEntries(Object.entries(MEMORY).map(([id, list]) => [id, list.map((e) => ({ ...e }))]))
   const registered = []
   const { ctx } = makeCtx(registered, locale)
   const disposer = new Function('React', 'antd', source)(React, antd)(ctx)
@@ -964,6 +983,73 @@ await check('the edit form saves through agentsUpdate', async () => {
   assert.equal(upd[0].args.agentId, 'a1')
   assert.equal(upd[0].args.patch.name, '改名了')
   assert.equal(upd[0].args.patch.reuseFatiaoSkills, false)
+})
+
+await check('the memory block: ONE line — the SELECTED agent’s own count, cleared behind a Popconfirm', async () => {
+  const { page } = mountFresh()
+  // The list view selects no agent: nothing to read.
+  let tree = await render(page)
+  assert.equal(callsOf('agentMemory').length, 0, 'the list must not read any memory')
+  tree = await openEdit(page, '工作助理')
+  const reads = callsOf('agentMemory')
+  // The stub `useEffect` re-runs on every render round, so the read may repeat;
+  // what matters is that every read targets the SELECTED agent and nothing else.
+  assert.ok(reads.length >= 1, 'opening the editor must read the memory')
+  assert.equal(reads.every((c) => c.args.agentId === 'a1' && c.args.op === 'list'), true, `reads=${JSON.stringify(reads.map((c) => c.args))}`)
+  assert.ok(hasText(tree, '记忆'), 'the 记忆 title is missing')
+  assert.ok(hasText(tree, '2 条'), 'the count line is missing')
+  // Count only: the entries belong to the agent's store, not to this panel — no
+  // entry content, no target label and no entry date may reach the view.
+  assert.equal(hasTextContaining(tree, '他喜欢在早上开会'), false, 'the block must not list entry contents')
+  assert.equal(hasText(tree, '对方'), false, 'the block must not render target labels')
+  assert.equal(hasTextContaining(tree, '2025-06-15'), false, 'the block must not render entry dates')
+  // Read-only: the only confirm in the block is the whole-store clear.
+  const titles = walk(tree)
+    .filter((n) => n.props && typeof n.props.onConfirm === 'function')
+    .map((n) => String(n.props.title))
+  assert.equal(titles.some((t) => t.includes('清空这个智能体的记忆')), true, 'the clear must be guarded by a Popconfirm')
+  assert.equal(titles.every((t) => t.includes('清空这个智能体的记忆') || t.includes('移除这个渠道')), true,
+    `unexpected confirm(s): ${JSON.stringify(titles)}`)
+  assert.equal(walk(tree).filter((n) => n.type === 'button' && textOf(n) === '清空记忆').length, 1, 'exactly one 清空记忆')
+  assert.equal(rawKeyPattern.test(textOf(tree)), false, `a raw copy key leaked: ${textOf(tree).match(rawKeyPattern)}`)
+  // Inside the SAME view: right after the basic fields, above the channel block.
+  const order = textOf(tree)
+  assert.ok(order.indexOf('记忆') > order.indexOf('过程消息'), 'the memory block must sit below the basic fields')
+  assert.ok(order.indexOf('记忆') < order.indexOf('飞书 / Lark'), 'the memory block must sit above the channel block')
+
+  // The clear wipes the stored entries and the count follows immediately.
+  walk(tree)
+    .filter((n) => n.props && String(n.props.title).includes('清空这个智能体的记忆'))[0]
+    .props.onConfirm()
+  await sleep(10)
+  const clears = callsOf('agentMemory').filter((c) => c.args.op === 'clear')
+  assert.deepEqual(clears.map((c) => c.args), [{ agentId: 'a1', op: 'clear' }], 'the clear must carry the selected agent id')
+  tree = await render(page)
+  assert.ok(hasText(tree, '0 条'), 'the count must follow the clear')
+  assert.equal(hasTextContaining(tree, '他喜欢在早上开会'), false, 'a cleared entry must never surface')
+  assert.equal(walk(tree).filter((n) => n.type === 'button' && textOf(n) === '清空记忆').length, 0, 'an empty store has nothing to clear')
+
+  // Another agent = another store (a9 has none): the count must follow the selection.
+  findByText(tree, '← 返回').props.onClick()
+  const other = await openEdit(page, '别的助手')
+  assert.deepEqual(callsOf('agentMemory').slice(-1)[0].args, { agentId: 'a9', op: 'list' })
+  assert.ok(hasText(other, '0 条'), 'the count must follow the selected agent')
+  assert.equal(hasTextContaining(other, '他喜欢在早上开会'), false, 'the previous agent’s count must not linger')
+})
+
+await check('the memory block is localized (en) and reads nothing without an agent', async () => {
+  const { page } = mountFresh('en')
+  const tree = await openEdit(page, '工作助理')
+  assert.ok(hasText(tree, 'Memory'), 'the en title is missing')
+  assert.ok(hasText(tree, '2 entries'), 'the en count line is missing')
+  assert.ok(hasText(tree, 'Clear memory'), 'the en clear action is missing')
+  assert.equal(rawKeyPattern.test(textOf(tree)), false, `a raw copy key leaked: ${textOf(tree).match(rawKeyPattern)}`)
+
+  // The create flow has no agent, so the block (and its read) must not exist.
+  const { page: createPage } = mountFresh()
+  const modal = await openCreate(createPage)
+  assert.equal(callsOf('agentMemory').length, 0, 'the create flow must never read a memory')
+  assert.equal(hasText(modal, '记忆'), false, 'the create flow must not render the memory block')
 })
 
 await check('a reason code renders through the copy table; detail appended; unknown codes verbatim', async () => {
