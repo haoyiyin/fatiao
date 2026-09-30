@@ -29,16 +29,16 @@ Rules that follow:
 | `subagent` | bool | your tool may spawn child sessions |
 | `desktopBridge` | string[] | the registry tool names your `kind:'desktop'` tools may forward to |
 | `retrieval` | bool | a retrieval tool (`registerRetrieval`, main seat only) |
-| `knowledge` | bool | the KB feature family (nav, `@`, sidecar, `plugin.knowledge.ask`) |
+| `knowledge` | bool | the KB feature family (nav, sidecar ingest/query, `plugin.knowledge.ask`) — the old composer `@` mount picker is gone (zero-state KB, 2026-09-29) |
 | `model` | bool | custom-model CRUD |
 | `memory` | `{write: bool}` | memory search; `write:true` also unlocks writes |
 | `schedule` | bool | your pack's periodic tick (`setInterval`) is allowed |
 | `media` | bool | the main window may request microphone/screen permissions |
 | `prompt` | bool | your `options.json` `prompt` is the app's system-prompt template (first declarer wins) |
-| `promptAppendix` | `{template: string}` | your template is appended to the system prompt (`{{kbs}}`, `{{mounts.*}}` placeholders) |
+| `promptAppendix` | `{template: string}` | your template is appended to the system prompt (`{{kbs}}`, `{{mounts.<type>}}` placeholders; **nothing in the product feeds them today**, see below) |
 | `selfImprove` | bool | the self-improvement harness tools |
 | `windowsOps` | bool | the Win32 koffi tool family (mouse/key/vision/window) is registered |
-| `clipboard` | bool | `clipboard.*` tools |
+| `clipboard` | bool | `clipboard.*` tools (**no bundled pack declares it today** — the pack was retired 2026-09-30; declaring it re-registers the family) |
 | `systemNotify` | bool | system notification/beep family (no pack ships it today = the family is dark) |
 | `web` | bool | `web.*` tools |
 | `browser` | bool | `browser.*` tools |
@@ -62,8 +62,13 @@ that tool family in Stage-1 (no approval) and removing the declaration makes the
 { "capabilities": { "promptAppendix": { "template": "## My plugin\n\nUse `plugin.my-pack.do` when …" } } }
 ```
 
-- Rendered at run start and appended to the system prompt; `{{kbs}}` (KB list) and `{{mounts.<type>}}`
-  are substituted, unknown placeholders render empty.
+- Rendered at run start and appended to the system prompt. `{{kbs}}` (JSON array of the session's KB
+  list) and `{{mounts.<type>}}` (JSON of that mount value) are substituted; unknown placeholders render
+  as an empty string, never an error.
+- **Nothing in the product feeds either input today** (the composer `@` picker and the pack mount scope
+  were removed with the zero-state KB change on 2026-09-29), so a pack's own appendix sees `[]` / empty
+  in practice. Treat them as a generic templating hook a future caller may fill, not as a way to read
+  mounts yourself — a pack has no API to pass mounts into a run.
 - Write it in **English**, keep it short, and delete a block when the capability stops existing — a
   plugin that ships no appendix contributes nothing (no error).
 - Only the packs whose capabilities are enabled contribute; two packs' appendices stack.

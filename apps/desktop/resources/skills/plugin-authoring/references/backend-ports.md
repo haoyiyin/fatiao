@@ -116,7 +116,7 @@ Notes that save a debugging session:
 - `completeOnce({system, user})` is a **single-shot, non-streaming** completion on the user's current
   model (host-capped: 100k prompt chars, 4 concurrent calls per pack, 10 min deadline). Packs must
   serialise their own LLM calls.
-- `agentRun({sessionId, goal, permissionMode, attachments?, skillPaths?})` runs a full agent turn for a session
+- `agentRun({sessionId, goal, modelOverride?, permissionMode?, attachments?, skillPaths?, callerSlug?})` runs a full agent turn for a session
   (streaming, tools, queue). Use it when you want the app's own chat surface to do the work.
   `attachments` = `{name, relPath, size?}[]` already staged in the session (`uploads/<name>` layout);
   the host inlines small text files into the goal, notes the rest by path, and emits them back as
@@ -131,6 +131,17 @@ Notes that save a debugging session:
   `computePromptInputsFingerprint({skillPaths, kbs})` in the host. Any new per-run prompt input a pack
   invents must join that fingerprint, or the model keeps the first run's system prompt after the pack
   changes the set (switch agent / edit a skill / toggle "reuse").
+  **`callerSlug` is host-injected — do not try to pass it.** The bridge stamps the calling pack's slug
+  onto the run; a value you put in `args` is overwritten. It exists for one rule, and it is worth
+  knowing as a pack author: **a run your pack started may call your own `plugin_<slug>_*` tools without
+  a model approval verdict** (`agent/toolApproval.ts` → Tier 2 "self-config"; the pack already runs
+  arbitrary code in main, so a classifier over its own tools adds no safety). Another pack's tools
+  inside your run still go through the reviewer, and builtin `bash`/`write` outside the session cwd
+  always does.
+  **Mounts are not a pack input.** The host's `mounts` normalization happens at the `agent:run` IPC
+  boundary for the app's own composer path; `agentRun` has no `mounts` (and no `knowledgeBaseIds`)
+  parameter. A pack that needs KB answers calls `plugin.knowledge.ask` — the knowledge pack owns its
+  own (stateless) scope.
 - `agentCancel({sessionId})` stops that session's active run — same mechanism as the Stop button: the
   native pi queue is kept, and an unknown/idle session answers `{ok:true, value:{alreadyIdle:true}}`
   instead of throwing.

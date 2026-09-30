@@ -156,6 +156,7 @@ const portsDoc = readFileSync(join(SKILL, 'references', 'backend-ports.md'), 'ut
 const seatsDoc = readFileSync(join(SKILL, 'references', 'seats.md'), 'utf8')
 const clientJsDoc = readFileSync(join(SKILL, 'references', 'client-js.md'), 'utf8')
 const skillDoc = readFileSync(join(SKILL, 'SKILL.md'), 'utf8')
+const capsDoc = readFileSync(join(SKILL, 'references', 'capabilities.md'), 'utf8')
 
 const BRIDGE_MEMBERS = [
   'require', 'host.call', 'registerTool', 'registerService', 'registerIpcChannel',
@@ -248,6 +249,53 @@ check('skillsStore FACTORY_SKILLS seeds plugin-authoring',
   /'plugin-authoring'/.test(src('main/skillsStore.ts')))
 check('plugin.author points at the skill',
   /plugin-authoring/.test(src('main/tools/pluginTools.ts')))
+
+// ── agentRun's option set ↔ the documented signature ────────────────────────
+// The run options are a pack-facing contract: a new field (skillPaths landed that
+// way, callerSlug after it) must be documented, and the docs must not promise
+// inputs the host no longer accepts (mounts / knowledgeBaseIds were removed).
+{
+  const goalSrc = src('main/agent/runAgentGoal.ts')
+  const optsBlock = goalSrc.slice(
+    goalSrc.indexOf('export type RunAgentGoalOpts = {'),
+    goalSrc.indexOf('export type RunAgentGoalResult'),
+  )
+  const keys = [...optsBlock.matchAll(/^  ([a-zA-Z]+)\??:/gm)].map((m) => m[1])
+  const sigLine = (portsDoc.match(/agentRun\(\{([^}]*)\}\)/) || [])[1] || ''
+  const documented = sigLine
+    .split(',')
+    .map((t) => t.trim().replace(/\?$/, '').split(':')[0].trim())
+    .filter(Boolean)
+  check(
+    `backend-ports.md documents every agentRun option (${documented.length}/${keys.length})`,
+    keys.every((k) => documented.includes(k)),
+    `code=${keys.join(',')} docs=${documented.join(',')}`,
+  )
+  check(
+    'the docs no longer accept mounts / knowledgeBaseIds as pack inputs',
+    !/agentRun\([^)]*mounts/.test(portsDoc) && !/agentRun\([^)]*knowledgeBaseIds/.test(portsDoc) &&
+      !/agentRun\([^)]*knowledgeBaseIds/.test(skillDoc),
+  )
+  check(
+    'callerSlug is documented as host-injected with the self-config rule',
+    /callerSlug/.test(portsDoc) && /host-injected/i.test(portsDoc) && /self-config/i.test(portsDoc) &&
+      /callerSlug/.test(skillDoc),
+  )
+  check(
+    'the self-config tier still exists in the gate',
+    /isCallerPackTool/.test(src('main/agent/toolApproval.ts')),
+  )
+}
+
+// ── the two capability notes that rot fastest ──────────────────────────────
+check(
+  'capabilities.md says the promptAppendix placeholders are unfed',
+  /nothing in the product feeds/i.test(capsDoc),
+)
+check(
+  'capabilities.md marks clipboard as having no bundled declarer',
+  /clipboard[^|]*no bundled pack declares it/i.test(capsDoc),
+)
 
 console.log(
   failed === 0
