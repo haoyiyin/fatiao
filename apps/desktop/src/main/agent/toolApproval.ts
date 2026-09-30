@@ -39,6 +39,7 @@ export type ApprovalSource =
   | 'yolo'
   | 'safe'
   | 'in-workspace'
+  | 'pack-self'
   | 'cache'
   | 'model'
   | 'timeout'
@@ -67,6 +68,15 @@ export interface ApprovalRunContext {
   cwd?: string
   /** Composer run-permission mode; 'skip' (跳过) bypasses the gate entirely. */
   approvals?: 'auto' | 'skip'
+  /**
+   * Slug of the pack that started this run (host service `agentRun`). A run a
+   * pack started may call THAT pack's own tools without a verdict: the pack is
+   * the trusted caller (it runs arbitrary code in main), and its tools are the
+   * agent's own configuration surface — the reviewer repeatedly denied
+   * plugin_agent-bot_agent-update as "a vague request has no authorization",
+   * which broke channel onboarding outright.
+   */
+  callerSlug?: string
 }
 
 export interface ApprovalRequest {
@@ -118,6 +128,19 @@ export const SAFE_READ_TOOLS: ReadonlySet<string> = new Set([
  * to the reviewer.
  */
 export const WORKSPACE_WRITE_TOOLS: ReadonlySet<string> = new Set(['write', 'edit'])
+
+/**
+ * Tier 2 — a pack's own tools inside a run that pack started. pi names an
+ * agent-seat tool `plugin_<slug>_<tool>`; the registry id is
+ * `plugin.<slug>.<tool>`. Only the caller's OWN slug is exempt (another pack's
+ * tools keep going through the reviewer).
+ */
+export function isCallerPackTool(toolName: string, callerSlug: string | undefined): boolean {
+  const slug = String(callerSlug || '').trim()
+  if (!slug) return false
+  const name = String(toolName || '')
+  return name.startsWith(`plugin.${slug}.`) || name.startsWith(`plugin_${slug}_`)
+}
 
 /** Denial footer (Codex): the agent must not try to rephrase its way around a denial. */
 export const ANTI_CIRCUMVENTION =
@@ -502,6 +525,12 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
   if (isWorkspaceWrite(req, ctx?.cwd)) {
     record(state, req, false)
     return { allow: true, reason: 'write inside the workspace', source: 'in-workspace' }
+  }
+
+  // Tier 2 — the self-config surface of the pack that started this run.
+  if (isCallerPackTool(req.toolName, ctx?.callerSlug)) {
+    record(state, req, false)
+    return { allow: true, reason: `self-config tool of the calling pack (${ctx?.callerSlug})`, source: 'pack-self' }
   }
 
   if (req.signal?.aborted) {

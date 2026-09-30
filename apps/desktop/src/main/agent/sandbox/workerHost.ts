@@ -1,7 +1,7 @@
 import { join } from 'path'
 import { cpus, homedir, tmpdir } from 'os'
 import { createHash } from 'crypto'
-import { mkdirSync, readFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync } from 'fs'
 import { randomUUID } from 'crypto'
 import * as readline from 'readline'
 import { app } from 'electron'
@@ -29,6 +29,7 @@ import { getMainSettings } from '../../settings/store'
 import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
 import { listEnabledPluginMetas, pluginsRoot } from '../../pluginsStore'
 import { resolvePiSessionDir } from '../piSessionStore'
+import { resolveRunSkillPaths } from '../skillPaths'
 import { getPluginToolDef, getPluginToolSchema, readPluginToolSpecs } from '../../pluginRuntime'
 import { callHostService } from '../../plugins/hostBridge'
 import { runWithAskUserContext } from '../askUserUi'
@@ -63,6 +64,18 @@ function resolveDataRoot(dataRoot?: string): string {
   return join(homedir(), '.fatiao')
 }
 
+/**
+ * Worker script resolution with a test seam: the pool selfcheck drives the REAL
+ * pool with real child processes using a tiny stand-in worker instead of the
+ * 15MB agentWorker bundle. Production never sets the env var, so this is
+ * identical to resolveWorkerScriptPath('agentWorker.js').
+ */
+function resolveSandboxWorkerPath(): string {
+  const override = process.env['FATIAO_SANDBOX_WORKER_SCRIPT']
+  if (override && existsSync(override)) return override
+  return resolveWorkerScriptPath('agentWorker.js')
+}
+
 // ── Worker pool (15a): one live agentWorker per sessionId ────────────────────
 // Sequential agent:run on the same sessionId reuses the OS process when the
 // identity below matches; every start still creates a fresh AgentSession inside
@@ -77,6 +90,8 @@ export type RunSandboxedWorkerOpts = {
   modelOverride?: { providerId: string; modelId: string }
   editLastUser?: boolean
   kbs?: Array<{ id: string; name: string }>
+  /** Per-run skill override; omitted = global enabled set, [] = no skills. */
+  skillPaths?: string[]
 }
 
 interface RunContext {
@@ -116,6 +131,11 @@ interface PoolEntry {
   pending: Map<string, (r: any) => void>
   /** Slice 3.1.x: queue salvaged from a killed worker (re-queued on next run). */
   salvagedQueue?: QueueSnapshot
+  /**
+   * A pool-affecting settings change asked for this worker to be retired while a
+   * run was in flight: it is disposed the moment that run settles, never during.
+   */
+  flushPending?: boolean
 }
 
 const workerPool = new Map<string, PoolEntry>()
@@ -209,24 +229,35 @@ function trackWarmupWorker(sessionId: string): void {
       warmupQueue.unshift(old)
       break
     }
-    disposeEntry(old)
+    disposeEntry(old, true, 'lru-evict', oe)
   }
 }
 
-const POOL_IDLE_MS = 8 * 60 * 1000
+// 8 minutes. Env override exists so the pool selfcheck can exercise idle
+// retirement without waiting eight minutes; production leaves it unset.
+const POOL_IDLE_MS = (() => {
+  const raw = Number(process.env['FATIAO_SANDBOX_POOL_IDLE_MS'])
+  return Number.isFinite(raw) && raw > 0 ? raw : 8 * 60 * 1000
+})()
 
-// pool-affecting identity only depends on kbs (narrowed off RunSandboxedWorkerOpts
-// so the warmup path can compute it without a live run context).
+// Pool identity: any per-run input that shapes the system prompt must be in
+// here, otherwise a pooled worker with a stale prompt would be reused. The
+// warmup path has no skillPaths → the global enabled set (host-level default).
 async function computeWorkerIdentity(
   dr: string,
-  opts: { kbs?: Array<{ id: string; name: string }> },
+  opts: { kbs?: Array<{ id: string; name: string }>; skillPaths?: string[] },
 ): Promise<string> {
   let enabledSkillPaths: string[] = []
-  try {
-    const { resolveEnabledSkillPaths } = await import('../../skillsStore')
-    enabledSkillPaths = resolveEnabledSkillPaths(dr)
-  } catch {
-    // skills store unavailable — treat as no enabled skills
+  if (opts.skillPaths !== undefined) {
+    // Already validated/resolved by the caller (explicit [] = no skills).
+    enabledSkillPaths = opts.skillPaths
+  } else {
+    try {
+      const { resolveEnabledSkillPaths } = await import('../../skillsStore')
+      enabledSkillPaths = resolveEnabledSkillPaths(dr)
+    } catch {
+      // skills store unavailable — treat as no enabled skills
+    }
   }
   let agentMemory = true
   let agentSelfImprove = true
@@ -254,11 +285,48 @@ async function computeWorkerIdentity(
   })
 }
 
-function disposeEntry(sessionId: string, salvage = true): void {
+function disposeEntry(sessionId: string, salvage = true, reason = 'unknown', ownEntry?: PoolEntry): void {
   const e = workerPool.get(sessionId)
   if (!e) {
     if (!salvage) salvagedQueues.delete(sessionId)
     return
+  }
+  // The pool is keyed by sessionId, but the SAME session can REPLACE its entry
+  // (identity change: skill set / @KB mounts). A replaced worker dies
+  // asynchronously, and its late onExit/onError handler used to look up "its"
+  // sessionId and destroy the worker that REPLACED it — killing the run that had
+  // just started (the reported 处理失败(cancelled) right after onboarding turned
+  // 复用全局技能 off, which is exactly an identity change). Callers that speak
+  // for one specific entry pass it here: a newer worker is never theirs to retire.
+  if (ownEntry && e !== ownEntry) {
+    appendDiag(e.dr, {
+      phase: 'sandbox.dispose.skipped',
+      sessionId,
+      reason,
+      ownedPid: ownEntry.child.pid,
+      currentPid: e.child.pid,
+    })
+    return
+  }
+  // A dispose while a run is in flight kills that run: record it (with the
+  // reason) so the next occurrence is diagnosable instead of a mystery
+  // "处理失败" on a channel.
+  if (e.inUse || e.run) {
+    let site = ''
+    try {
+      site = String(new Error().stack || '').split('\n')[2] || ''
+    } catch {
+      /* no stack */
+    }
+    appendDiag(e.dr, {
+      phase: 'sandbox.dispose',
+      sessionId,
+      pid: e.child.pid,
+      reason,
+      inUse: e.inUse,
+      hadRun: Boolean(e.run),
+      site: site.trim().slice(-120),
+    })
   }
   workerPool.delete(sessionId)
   // Persist any salvaged queue across the pool teardown so the next run on this
@@ -314,6 +382,13 @@ function makeEntry(
     resolveReady = resolve
     rejectReady = reject
   })
+  // A worker that dies before boot rejects this promise. Real awaiters (the
+  // warmup pool, spawnFreshWorker) still see that rejection, but if none of them
+  // is attached at the instant the worker closes, Node/Electron report an
+  // unhandled rejection — a process-level error (seen in the wild as
+  // "agentWorker stdout closed before ready"). This no-op consumer marks the
+  // promise handled without swallowing anything from the real awaiters.
+  void ready.catch(() => {})
   const entry: PoolEntry = {
     sessionId,
     dr,
@@ -385,7 +460,7 @@ function makeEntry(
       c.finalize(false, zh)
     }
     rejectReadyOnce(err)
-    disposeEntry(sessionId)
+    disposeEntry(sessionId, true, 'child-error', entry)
   })
 
   child.onExit((code, sig) => {
@@ -417,7 +492,7 @@ function makeEntry(
       }
     }
     rejectReadyOnce(new Error(`agentWorker exited before ready (code ${code ?? 'unknown'}${sig ? `, signal ${sig}` : ''})`))
-    disposeEntry(sessionId)
+    disposeEntry(sessionId, true, 'child-exit', entry)
   })
 
   entry.rl.on('line', (line: string) => {
@@ -722,7 +797,7 @@ function makeEntry(
       })
       entry.child.kill()
       c.finalize(false, cc.message, msg.fatiaoCode || cc.code)
-      disposeEntry(sessionId)
+      disposeEntry(sessionId, true, 'fatal-frame', entry)
       return
     }
   })
@@ -771,6 +846,8 @@ function runOnEntry(
     piSessionDir: string
     privateTmp: string
     reuse: boolean
+    /** Validated skill dirs for this run (undefined → worker resolves global). */
+    skillPaths?: string[]
   },
 ): Promise<{ ok: boolean; message: string; fatiaoCode?: string }> {
   const {
@@ -782,6 +859,7 @@ function runOnEntry(
     piSessionDir,
     privateTmp,
     reuse,
+    skillPaths,
   } = args
   const { sessionId, runId, signal, onEvent } = opts
 
@@ -851,6 +929,9 @@ function runOnEntry(
       editLastUser: opts.editLastUser,
       ...(Object.keys(toolTimeouts).length ? { toolTimeouts } : {}),
       ...(opts.kbs ? { kbs: opts.kbs } : {}),
+      // Resolved per-run skill set: worker uses it verbatim (it is already
+      // jailed to dataRoot here); absent → old payloads keep the global default.
+      ...(skillPaths !== undefined ? { skillPaths } : {}),
     }
   }
 
@@ -914,8 +995,16 @@ function runOnEntry(
       // 15a: keep the worker process alive for the next run on this sessionId.
       entry.run = null
       entry.inUse = false
-      if (workerPool.get(sessionId) === entry) {
-        entry.idleTimer = setTimeout(() => disposeEntry(sessionId), POOL_IDLE_MS)
+      if (entry.flushPending) {
+        // Settings changed mid-run: retire this worker now that the run is over.
+        disposeEntry(sessionId, true, 'settings-flush-after-run', entry)
+      } else if (workerPool.get(sessionId) === entry) {
+        entry.idleTimer = setTimeout(() => {
+          // Only retire the entry this timer was armed for: the pool slot may
+          // hold a NEWER worker by now (identity change / re-spawn), and killing
+          // that one would abort a live run.
+          if (workerPool.get(sessionId) === entry) disposeEntry(sessionId, true, 'idle-timeout')
+        }, POOL_IDLE_MS)
         entry.idleTimer.unref()
       }
     }
@@ -999,7 +1088,7 @@ export async function runSandboxedWorker(
   // 1. Worker script must exist — fail closed before any spawn.
   let workerPath: string
   try {
-    workerPath = resolveWorkerScriptPath('agentWorker.js')
+    workerPath = resolveSandboxWorkerPath()
     appendDiag(dr, {
       phase: 'sandbox.workerPath',
       ok: true,
@@ -1022,9 +1111,22 @@ export async function runSandboxedWorker(
     return { ok: false, message: zh }
   }
 
-  // 1b. Worker identity — decides whether the pooled worker for this sessionId
-  // can be reused (15a).
-  const identity = await computeWorkerIdentity(dr, opts)
+  // 1b. Per-run skill set (agent-bot port) — validated + jailed to dataRoot
+  // before anything is spawned; a bad path fails the run, never silently
+  // degrades to the global set.
+  const skillResolution = resolveRunSkillPaths({ dataRoot: dr, requested: opts.skillPaths })
+  if (!skillResolution.ok) {
+    const msg = skillResolution.error ?? 'invalid skillPaths'
+    appendDiag(dr, { phase: 'sandbox.skillPaths', ok: false, sessionId, runId, message: msg })
+    onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: msg })
+    return { ok: false, message: msg }
+  }
+
+  // Worker identity — decides whether the pooled worker for this sessionId
+  // can be reused (15a). Includes the resolved skill set so switching agent /
+  // editing a skill dir forces a fresh worker (fresh prompt) instead of a stale
+  // resident prompt.
+  const identity = await computeWorkerIdentity(dr, { kbs: opts.kbs, skillPaths: skillResolution.paths })
 
   try {
     const rt = await getModelAuthRuntime()
@@ -1093,6 +1195,7 @@ export async function runSandboxedWorker(
       piSessionDir,
       privateTmp: pooled.privateTmp,
       reuse: true,
+      skillPaths: skillResolution.paths,
     })
   }
   if (pooled) {
@@ -1101,10 +1204,12 @@ export async function runSandboxedWorker(
     // the freshly spawned worker re-queues it (applySalvagedQueue on start) —
     // same guarantee the reaper's own pendingMessageCount guard provides.
     await salvageQueue(pooled)
-    disposeEntry(sessionId)
+    disposeEntry(sessionId, true, 'identity-change', pooled)
   }
 
-  // 3. Fresh spawn via the shared path (also used by the warmup pool).
+  // 3. Fresh spawn via the shared path (also used by the warmup pool). The
+  // entry is reserved for this run immediately, so nothing (a concurrent warmup,
+  // the LRU) can dispose it while it is still booting.
   const entry = await spawnFreshWorker({
     workerPath,
     dr,
@@ -1114,6 +1219,7 @@ export async function runSandboxedWorker(
     sessionCwd,
     piSessionDir,
     sessionId,
+    inUse: true,
   })
   entry.inUse = true
   return runOnEntry(entry, {
@@ -1125,6 +1231,7 @@ export async function runSandboxedWorker(
     piSessionDir,
     privateTmp: entry.privateTmp,
     reuse: false,
+    skillPaths: skillResolution.paths,
   })
 }
 
@@ -1137,8 +1244,19 @@ export function dispose(sessionId: string): void {
 }
 
 /** Kill every pooled worker (pool-affecting settings change, app teardown). */
-export function disposeAll(_reason?: string): void {
-  for (const sessionId of [...workerPool.keys()]) disposeEntry(sessionId)
+export function disposeAll(reason?: string): void {
+  // A pool-affecting settings change must never kill work in flight. An entry
+  // with an active run is MARKED instead and retired as soon as that run settles
+  // (its worker was booted under the old setting, so it must not carry into the
+  // next run — but the run the user is watching has to finish).
+  for (const [sessionId, entry] of [...workerPool.entries()]) {
+    if (!entry.child.exited() && entry.inUse) {
+      entry.flushPending = true
+      appendDiag(entry.dr, { phase: 'sandbox.flush.deferred', sessionId, pid: entry.child.pid, reason: reason || '' })
+      continue
+    }
+    disposeEntry(sessionId, true, 'dispose-all', entry)
+  }
   // Drop in-flight warmups + LRU bookkeeping so a settings change can't leave a
   // half-spawned worker orphaned (spawnFreshWorker already wrote it to the pool,
   // so the loop above still tears it down).
@@ -1272,6 +1390,14 @@ async function spawnFreshWorker(args: {
   sessionCwd: string
   piSessionDir: string
   sessionId: string
+  /**
+   * A RUN spawn (not a warmup) must own the entry from the moment it is in the
+   * pool: between `workerPool.set` and the caller's `entry.inUse = true`, a
+   * concurrent warmup with a different identity saw `inUse === false` and
+   * disposed the worker that run was waiting for — killing an in-flight
+   * conversation (WeChat reported 处理失败,请稍后重试).
+   */
+  inUse?: boolean
 }): Promise<PoolEntry> {
   const { workerPath, dr, llm, identity, runId, sessionCwd, piSessionDir, sessionId } = args
   const privateTmp = join(tmpdir(), `fatiao-sandbox-${runId}`)
@@ -1339,6 +1465,8 @@ async function spawnFreshWorker(args: {
     failRank: spawned.ok ? undefined : spawned.failRank,
     message: spawned.ok ? undefined : spawned.message,
     pid: spawned.ok ? spawned.child.pid : undefined,
+    sessionId,
+    runId,
   })
   appendDiag(dr, {
     phase: 'sandbox.token.end',
@@ -1359,7 +1487,36 @@ async function spawnFreshWorker(args: {
     spawned.cleanup,
     privateTmp,
   )
+  // A stale spawn — e.g. a warmup whose promise `disposeAll` dropped (it clears
+  // warmupPromises), or a warmup the run stopped joining after the 30s timeout —
+  // must never publish itself OVER a worker a run owns. Clobbering the slot
+  // would orphan the run's entry (not in the pool → never idle-disposed, never
+  // seen by disposeAll) and leak a live child. A run never takes this branch
+  // (one run per session). An idle prior is retired entry-scoped instead of
+  // being silently dropped, closing the old orphan-on-overwrite gap too.
+  const prior = workerPool.get(sessionId)
+  if (prior && prior !== entry) {
+    if (prior.inUse || prior.run) {
+      appendDiag(dr, {
+        phase: 'sandbox.spawn.dropped',
+        sessionId,
+        pid: entry.child.pid,
+        priorPid: prior.child.pid,
+        reason: 'slot-owned-by-run',
+      })
+      try {
+        entry.rl.close()
+      } catch {
+        /* ignore */
+      }
+      entry.spawnCleanup()
+      if (!entry.child.exited()) entry.child.kill()
+      throw new Error(`agentWorker slot busy for ${sessionId}`)
+    }
+    disposeEntry(sessionId, true, 'spawn-replaced-idle', prior)
+  }
   workerPool.set(sessionId, entry)
+  if (args.inUse === true) entry.inUse = true
   // Cap the whole pool (warm + cold) at MAX_WARMUP_POOL via the same LRU.
   trackWarmupWorker(sessionId)
   return entry
@@ -1397,7 +1554,7 @@ export async function warmupPool(opts: WarmupPoolOpts): Promise<PoolEntry> {
   if (existing) {
     if (existing.identity === identity) return existing
     if (existing.inUse) return existing
-    disposeEntry(sessionId) // idle but stale identity → replace
+    disposeEntry(sessionId, true, 'warmup-identity-change', existing) // idle but stale identity → replace
   }
   const inflight = warmupPromises.get(sessionId)
   if (inflight) return inflight
@@ -1405,7 +1562,7 @@ export async function warmupPool(opts: WarmupPoolOpts): Promise<PoolEntry> {
   const promise = (async (): Promise<PoolEntry> => {
     let workerPath: string
     try {
-      workerPath = resolveWorkerScriptPath('agentWorker.js')
+      workerPath = resolveSandboxWorkerPath()
     } catch (err) {
       appendDiag(dr, {
         phase: 'sandbox.warmup',
@@ -1439,7 +1596,9 @@ export async function warmupPool(opts: WarmupPoolOpts): Promise<PoolEntry> {
     await withTimeout(entry.ready, 15000, 'agentWorker ready timed out')
     appendDiag(dr, { phase: 'sandbox.ready.wait.end', sessionId, warmRunId, ms: Date.now() - warmReadyT0 })
     entry.inUse = false
-    entry.idleTimer = setTimeout(() => disposeEntry(sessionId), POOL_IDLE_MS)
+    entry.idleTimer = setTimeout(() => {
+      if (workerPool.get(sessionId) === entry) disposeEntry(sessionId, true, 'idle-timeout')
+    }, POOL_IDLE_MS)
     entry.idleTimer.unref()
 
     appendDiag(dr, { phase: 'sandbox.warmup', ok: true, pid: entry.child.pid, poolSize: warmupQueue.length })

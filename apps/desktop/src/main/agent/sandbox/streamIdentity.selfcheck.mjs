@@ -163,7 +163,7 @@ async function run() {
       // Identity-mismatch disposal (e.g. @KB mounts changed) must salvage the
       // native queue first, or Stop-preserved follow-ups vanish with the worker.
       check(
-        /if \(pooled\) \{[\s\S]{0,600}await salvageQueue\(pooled\)[\s\S]{0,120}disposeEntry\(sessionId\)/.test(src),
+        /if \(pooled\) \{[\s\S]{0,600}await salvageQueue\(pooled\)[\s\S]{0,200}disposeEntry\(sessionId, true, 'identity-change', pooled\)/.test(src),
         'workerHost.ts: identity-mismatch dispose salvages the queue first',
       )
       check(

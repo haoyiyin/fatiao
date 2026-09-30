@@ -1,0 +1,1325 @@
+// ui.selfcheck.mjs — the agent-bot page contract (v7).
+//
+// Driven through the host wrapper `new Function('React','antd', src)` with a tiny
+// hook runtime and inert antd tags. Each component gets its own hook namespace
+// (keyed by component + call-site order) so a component that appears or
+// disappears between renders can never read another component's state.
+//
+// Locks (each fails without the v7 behaviour):
+//   * seat registrations + the stroke robot nav glyph (no emoji anywhere);
+//   * LIST first: rows are full width, no split layout, no Empty block, no
+//     auto-selection; clicking a row (or the pencil) opens EDIT; ← 返回 comes
+//     back; deleting the selected agent goes back to the list;
+//   * 过程消息 is an antd Select with the three levels (no Radio there);
+//   * CREATE = channel first, agent last: the channel list greys out (not
+//     clickable) a single-account channel another agent owns; picking one shows
+//     that channel's panel INSIDE the same modal with NO agent (agent: null);
+//     the agent is created ONLY once the channel reports ready, carrying the
+//     channel's own botId; the success line replaces the QR; dismissing before
+//     ready creates nothing and binds nothing; a failed create leaves nothing;
+//   * 移除渠道 renders only for a bound AND configured channel;
+//   * no proactive onboarding: the page never asks a channel to message first,
+//     the three questions are not in this file, agentOnboardStart is called once
+//     after a create (record pending) and never from the edit view;
+//   * a not-allowed drop is never an error: it renders as the denied hint line
+//     with 允许 TA, never under 最近错误;
+//   * channel radio calls channelSet, the inline form calls botsUpdate(botId);
+//   * single-account channels owned by another agent are disabled with the owner;
+//   * every channel panel keeps its primary action visible with 手动填写/高级
+//     collapsed and carries the 快去 … 联系 Fatiao 吧 post-pair line;
+//   * a stale QR never survives: it clears the moment the channel connects;
+//   * v7 copy: 复用全局技能 / 随时随地联系Fatiao and none of the deleted strings.
+import assert from 'node:assert/strict'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const packRoot = join(here, '..')
+const source = readFileSync(join(here, 'client.js'), 'utf8')
+
+let pass = 0
+let fail = 0
+async function check(name, fn) {
+  try {
+    await fn()
+    pass++
+    console.log('ok -', name)
+  } catch (e) {
+    fail++
+    console.error('FAIL -', name + ':', e && e.stack ? e.stack : e)
+  }
+}
+
+// ── tiny React + antd stubs ──
+
+const hookState = { cursor: 0, effects: [], key: 'root', counts: new Map(), namespaces: new Map() }
+function namespace() {
+  let ns = hookState.namespaces.get(hookState.key)
+  if (!ns) {
+    ns = { slots: [] }
+    hookState.namespaces.set(hookState.key, ns)
+  }
+  return ns
+}
+function slotAt(i, make) {
+  const ns = namespace()
+  if (!ns.slots[i]) ns.slots[i] = make()
+  return ns.slots[i]
+}
+/** Calls one function component inside its own hook namespace (per type +
+ * index-in-this-round, so one component appearing or disappearing can never
+ * shift another component's state). */
+function callComponent(type, props) {
+  const name = type.name || 'Anonymous'
+  const idx = hookState.counts.get(name) || 0
+  hookState.counts.set(name, idx + 1)
+  const key = `${name}#${idx}`
+  const prevKey = hookState.key
+  const prevCursor = hookState.cursor
+  hookState.key = key
+  hookState.cursor = 0
+  try {
+    return type(props)
+  } finally {
+    hookState.key = prevKey
+    hookState.cursor = prevCursor
+  }
+}
+const React = {
+  // Function components are invoked eagerly (like React): the tests walk the
+  // resulting element tree, so a component that never runs would be invisible.
+  createElement: (type, props, ...children) => {
+    const merged = { ...(props || {}), children }
+    if (typeof type === 'function') return callComponent(type, merged)
+    return { type, props: merged, children }
+  },
+  useState: (init) => {
+    const i = hookState.cursor++
+    const slot = slotAt(i, () => ({ value: typeof init === 'function' ? init() : init }))
+    return [
+      slot.value,
+      (v) => {
+        slot.value = typeof v === 'function' ? v(slot.value) : v
+      },
+    ]
+  },
+  useEffect: (fn) => {
+    hookState.effects.push(fn)
+  },
+  useCallback: (fn) => fn,
+  useRef: (v) => {
+    const i = hookState.cursor++
+    const slot = slotAt(i, () => ({ ref: { current: v } }))
+    return slot.ref
+  },
+}
+
+const Text = (props) => ({ type: 'span', props: props || {}, children: (props && props.children) || [] })
+const inert = (tag) => (props) => ({ type: tag, props: props || {}, children: (props && props.children) || [] })
+const Card = (props) => ({
+  type: 'div',
+  props: props || {},
+  children: [props && props.title ? { type: 'div', props: {}, children: [props.title] } : null, props && props.children],
+})
+// The Alert message is a prop in antd; project it as a child so text assertions
+// can see it (the create success / failure lines live there).
+const Alert = (props) => ({ type: 'div', props: props || {}, children: [props && props.message] })
+// The modal renders its body ONLY while open (antd does not mount a closed one).
+const Modal = (props) => ({ type: 'div', props: props || {}, children: props && props.open ? props.children : [] })
+// Select projects its options as children so the labels are walkable.
+const Select = (props) => ({ type: 'select', props: props || {}, children: (props && props.children) || [] })
+Select.Option = (props) => ({ type: 'option', props: props || {}, children: (props && props.children) || [] })
+// Collapse keeps its panels in the tree (the stub has no lazy rendering); the
+// real "collapsed by default" is asserted by the DOM suite.
+const Collapse = (props) => ({ type: 'div', props: props || {}, children: (props && props.children) || [] })
+Collapse.Panel = (props) => ({ type: 'div', props: props || {}, children: [props && props.header, props && props.children] })
+const antd = new Proxy(
+  {
+    Typography: { Text, Title: inert('h5'), Paragraph: inert('p') },
+    Button: 'button',
+    Input: 'input',
+    Switch: 'input',
+    Select,
+    Popconfirm: 'div',
+    Tag: 'span',
+    Space: 'div',
+    Card,
+    Alert,
+    Modal,
+    Collapse,
+    Radio: { Group: 'div', Button: 'button' },
+  },
+  { get: (target, prop) => (prop in target ? target[prop] : inert(String(prop))) },
+)
+
+// ── host stub ──
+
+const calls = []
+const OWNER = { id: 'a9', name: '别的助手', persona: '', reuseFatiaoSkills: true, replyProgress: 'verbose' }
+const AGENT = {
+  id: 'a1',
+  name: '工作助理',
+  persona: '你是小发。',
+  reuseFatiaoSkills: false,
+  replyProgress: 'chat',
+}
+const CHANNEL_LABELS = {
+  wechat: { zh: '微信', en: 'WeChat' },
+  telegram: { zh: 'Telegram', en: 'Telegram' },
+  qq: { zh: 'QQ', en: 'QQ' },
+  feishu: { zh: '飞书 / Lark', en: 'Feishu / Lark' },
+  signal: { zh: 'Signal', en: 'Signal' },
+}
+const CHANNELS = ['wechat', 'telegram', 'qq', 'feishu', 'signal'].map((id) => ({
+  channel: id,
+  label: CHANNEL_LABELS[id],
+  caps: { multiAccount: id !== 'wechat' && id !== 'signal' },
+  enabled: true,
+  connected: 0,
+  error: '',
+}))
+const MATRIX = { size: 3, rows: ['111', '101', '111'] }
+
+const state = {
+  agents: [AGENT, OWNER],
+  bindings: [
+    { agentId: 'a9', channel: 'wechat', botId: 'account' },
+    { agentId: 'a1', channel: 'feishu', botId: 'fb1' },
+  ],
+  onboard: [],
+  connectedBot: '', // bot id whose channel status reports connected
+  connectedChannel: '', // channel-wide connection (wechat / signal)
+  events: [], // status().events — the diagnostics line / reason codes
+  denied: null, // the bot record's rejected sender
+  configured: { feishu: true, wechat: true, telegram: false, qq: false, signal: false },
+  bots: {}, // channel -> bot records allocated by the channel itself
+  pairs: {}, // channel -> { status, botId }
+  createFails: false,
+}
+
+const botRecords = (channel, botId) => {
+  const stored = state.bots[channel] && state.bots[channel].length ? state.bots[channel] : [{ id: botId || channel }]
+  return stored.map((b) => ({
+    ...b,
+    enabled: b.enabled === undefined ? state.configured[channel] === true : b.enabled,
+    hasToken: b.hasToken === undefined ? state.configured[channel] === true : b.hasToken,
+    hasSecret: b.hasSecret === undefined ? state.configured[channel] === true : b.hasSecret,
+    appId: b.appId === undefined ? (state.configured[channel] ? 'cli_x' : '') : b.appId,
+    connected: state.connectedChannel === channel || (state.connectedBot !== '' && String(b.id) === String(state.connectedBot)),
+  }))
+}
+
+const channelStatus = (channel, botId) => {
+  const bots = botRecords(channel, botId)
+  const anyConnected = bots.some((b) => b.connected)
+  if (channel === 'wechat') {
+    return { enabled: true, state: anyConnected ? 'connected' : 'logged-out', connected: anyConnected, accountId: state.configured.wechat ? 'acc-1' : '', bots: bots, botCount: 1, totalPeers: 0, outbox: 0, config: {}, denied: state.denied }
+  }
+  if (channel === 'signal') {
+    return { enabled: true, state: anyConnected ? 'connected' : 'logged-out', connected: anyConnected, maskedAccount: state.configured.signal ? '+86***0000' : '', bots: bots, botCount: 1, totalPeers: 0, outbox: 0, config: {}, denied: state.denied }
+  }
+  if (channel === 'feishu') {
+    return { enabled: true, state: anyConnected ? 'online' : 'off', bots: bots.map((b) => ({ ...b, state: b.connected ? 'online' : 'off', denied: state.denied })), botCount: bots.length, totalPeers: 0, outbox: 0, config: {} }
+  }
+  return { enabled: true, bots: bots.map((b) => ({ ...b, state: b.connected ? 'online' : 'idle', denied: state.denied })), botCount: bots.length, totalPeers: 0, outbox: 0, config: {} }
+}
+
+function makeCtx(registered, locale) {
+  return {
+    ctx: {
+      slots: {
+        register: (meta, comp) => {
+          registered.push({ meta, comp })
+          return () => {}
+        },
+      },
+      t: (k) => k,
+      chrome: { get: () => true },
+      config: {},
+      assets: { readCache: async () => ({ ok: false }), writeCache: () => {}, read: async () => ({}) },
+      fatiao: { on: () => () => {}, off: () => {} },
+      settings: { locale: locale || 'zh' },
+      net: { fetch: async () => ({ ok: false }) },
+      host: {
+        call: async (method, args) => {
+          args = args || {}
+          calls.push({ method, args })
+          if (method === 'agentsList') return { max: 20, agents: state.agents }
+          if (method === 'agentsUpdate') {
+            const hit = state.agents.find((a) => a.id === args.agentId)
+            if (hit) Object.assign(hit, args.patch || {})
+            return { agent: hit, agents: state.agents }
+          }
+          if (method === 'agentsRemove') {
+            state.agents = state.agents.filter((a) => a.id !== args.agentId)
+            state.bindings = state.bindings.filter((b) => b.agentId !== args.agentId)
+            return { agents: state.agents, bindings: state.bindings }
+          }
+          if (method === 'agentCreateWithChannel') {
+            if (state.createFails) throw new Error('模拟创建失败')
+            const label = args.channel === 'feishu' && args.brand === 'lark' ? 'Lark' : CHANNEL_LABELS[args.channel].zh
+            const id = 'a2'
+            const name = `${label} agent`
+            state.agents = [...state.agents, { id, name, persona: '', reuseFatiaoSkills: true, replyProgress: 'verbose' }]
+            state.bindings = [...state.bindings, { agentId: id, channel: args.channel, botId: args.botId || id }]
+            return { agentId: id, channel: args.channel, botId: args.botId || id, name }
+          }
+          if (method === 'agentOnboardStart') {
+            state.onboard.push({ ...args })
+            return { ok: true, sent: false, askedAt: 0, done: false }
+          }
+          if (method === 'bindingsList') return { bindings: state.bindings, channels: [] }
+          if (method === 'skillsList') return { agentId: args.agentId, skills: [] }
+          if (method === 'skillsRemove') return { agentId: args.agentId, skills: [] }
+          if (method === 'skillsReveal') return { ok: true, dir: '/tmp/x' }
+          if (method === 'status') {
+            return {
+              enabled: true,
+              agents: state.agents.length,
+              bindings: state.bindings.length,
+              channels: CHANNELS.map((c) => {
+                const b = state.bindings.find((x) => x.channel === c.channel)
+                return { ...c, connected: b && (state.connectedChannel === c.channel || String(b.botId) === String(state.connectedBot)) ? 1 : 0, bots: [] }
+              }),
+              events: state.events,
+            }
+          }
+          if (method === 'globalGet') return { enabled: true }
+          if (method === 'globalSet') return { enabled: true }
+          if (method === 'channelSet') {
+            const botId = CHANNELS.find((c) => c.channel === args.channel)?.caps.multiAccount === false ? 'account' : args.agentId
+            state.bindings = [...state.bindings.filter((b) => b.agentId !== args.agentId), { agentId: args.agentId, channel: args.channel, botId }]
+            return { agentId: args.agentId, channel: args.channel, botId }
+          }
+          if (method === 'channelClear') {
+            state.bindings = state.bindings.filter((b) => b.agentId !== args.agentId)
+            return { agentId: args.agentId, channel: '', botId: '' }
+          }
+          if (method === 'channelCall') {
+            const ch = args.channel
+            const m = args.method
+            const a = args.args || {}
+            const bound = (state.bindings.find((b) => b.channel === ch) || {}).botId || ''
+            if (m === 'status') return channelStatus(ch, bound)
+            if (m === 'botsList') return { max: 5, bots: state.bots[ch] || [{ id: bound || '', label: 'B', hasToken: false, enabled: false }] }
+            if (m === 'botsAdd') {
+              const id = `${ch}-draft`
+              state.bots[ch] = [...(state.bots[ch] || []), { id, label: a.bot?.label || 'B', hasToken: true, enabled: true }]
+              return { bots: state.bots[ch] }
+            }
+            if (m === 'botsUpdate') return { ok: true, bots: state.bots[ch] || [] }
+            if (m === 'loginStart' && ch === 'wechat') return { qr: MATRIX, expiresInMs: 300000 }
+            if (m === 'allowlistText' && ch === 'wechat') return { text: '' }
+            if (m === 'pairStart' && (ch === 'feishu' || ch === 'qq')) {
+              state.pairs[ch] = { status: 'pending', botId: '', qr: MATRIX, expiresInMs: 300000 }
+              return ch === 'feishu' ? { status: 'pending', qr: MATRIX, intervalMs: 10 } : { status: 'pending', qr: MATRIX, expiresInMs: 300000 }
+            }
+            if (m === 'pairPoll' && ch === 'feishu') return state.pairs.feishu ? { ...state.pairs.feishu } : { status: 'polling' }
+            if (m === 'pairPoll' && ch === 'qq') return { ...(state.pairs.qq || { status: 'pending' }) }
+            if (m === 'pairCancel') return { status: 'cancelled' }
+            if (m === 'botsAllowPeer') {
+              state.denied = null
+              return { ok: true }
+            }
+            return {}
+          }
+          return {}
+        },
+      },
+    },
+  }
+}
+
+function mountFresh(locale) {
+  hookState.namespaces = new Map()
+  hookState.effects = []
+  calls.length = 0
+  state.agents = [{ ...AGENT }, { ...OWNER }]
+  state.bindings = [
+    { agentId: 'a9', channel: 'wechat', botId: 'account' },
+    { agentId: 'a1', channel: 'feishu', botId: 'fb1' },
+  ]
+  state.onboard = []
+  state.connectedBot = ''
+  state.connectedChannel = ''
+  state.events = []
+  state.denied = null
+  state.configured = { feishu: true, wechat: true, telegram: false, qq: false, signal: false }
+  state.bots = {}
+  state.pairs = {}
+  state.createFails = false
+  const registered = []
+  const { ctx } = makeCtx(registered, locale)
+  const disposer = new Function('React', 'antd', source)(React, antd)(ctx)
+  const comp = (name) => {
+    const e = registered.find((r) => r.meta.name === name)
+    if (!e) throw new Error(`no seat ${name}; have ${registered.map((r) => r.meta.name).join(',') || '(none)'}`)
+    return e.comp
+  }
+  return { registered, disposer, comp, page: comp('shell.main.plugin'), config: comp('plugin.config'), nav: comp('shell.nav.item') }
+}
+
+async function render(comp, props) {
+  let tree = null
+  for (let round = 0; round < 7; round++) {
+    hookState.key = 'root'
+    hookState.counts = new Map()
+    hookState.cursor = 0
+    hookState.effects = []
+    tree = comp(props || {})
+    const pending = hookState.effects.splice(0)
+    for (const fn of pending) fn()
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  return tree
+}
+
+function walk(node, out = []) {
+  if (node === null || node === undefined || typeof node === 'boolean') return out
+  if (Array.isArray(node)) {
+    for (const child of node) walk(child, out)
+    return out
+  }
+  if (typeof node === 'object' && 'type' in node) {
+    out.push(node)
+    walk(node.children, out)
+    return out
+  }
+  out.push({ type: '#text', props: {}, children: [node] })
+  return out
+}
+const textOf = (n) => walk(n).filter((x) => x.type === '#text').map((x) => String(x.children[0])).join('')
+const findByText = (tree, text) => walk(tree).find((n) => textOf(n) === text && n.props && typeof n.props.onClick === 'function')
+const hasText = (tree, text) => walk(tree).some((n) => textOf(n) === text)
+const hasLabel = (tree, label) => walk(tree).some((n) => n.props && n.props['aria-label'] === label)
+const findLabel = (tree, label) => walk(tree).find((n) => n.props && n.props['aria-label'] === label)
+const hasTextContaining = (tree, text) => walk(tree).some((n) => textOf(n).includes(text))
+const callsOf = (method) => calls.filter((c) => c.method === method)
+const channelCalls = (channel, method) => calls.filter((c) => c.method === 'channelCall' && c.args.channel === channel && c.args.method === method)
+const findInput = (tree, match) => walk(tree).find((n) => n.type === 'input' && n.props && match(n.props))
+// Source checks ignore comments (the header legitimately names removed paths).
+const code = source
+  .split('\n')
+  .map((line) => line.replace(/\/\/.*$/, ''))
+  .join('\n')
+
+// ── checks ──
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+// A copy key leaking through tk() would render as e.g. 'qq.pair.connect'.
+const rawKeyPattern = /(?:^|[^A-Za-z0-9.])(?:tg|wx|qq|fs|sg|ch|basic|state|create|pair|list|reason|onboard)\.[a-z][A-Za-z.]*/
+// The row element is the clickable box that contains the agent name.
+const findRow = (tree, name) => walk(tree).find((n) => n.props && typeof n.props.onClick === 'function' && textOf(n).includes(name))
+// Immediate parent of a node (used to prove the rows are NOT inside a split flex).
+const findParent = (node, target) => {
+  if (!node || typeof node !== 'object') return null
+  const children = Array.isArray(node) ? node : node.children || []
+  for (const c of children) {
+    if (c === target) return node
+    const hit = findParent(c, target)
+    if (hit) return hit
+  }
+  return null
+}
+const editViewOpen = (tree) => hasText(tree, '← 返回')
+const qrOf = (tree) => walk(tree).find((n) => n.type === 'svg' && n.props && n.props.role === 'img')
+async function openEdit(page, name) {
+  let tree = await render(page)
+  const row = findRow(tree, name)
+  if (!row) throw new Error(`no row for ${name}`)
+  row.props.onClick()
+  return await render(page)
+}
+async function openCreate(page) {
+  let tree = await render(page)
+  findByText(tree, '创建智能体').props.onClick()
+  return await render(page)
+}
+/** Clicks the 保存 button that follows `after` in tree order. */
+function clickSaveAfter(tree, after) {
+  const nodes = walk(tree)
+  const at = nodes.indexOf(after)
+  const save = nodes.find((n, i) => i > at && textOf(n) === '保存' && n.props && typeof n.props.onClick === 'function')
+  assert.ok(save, 'no 保存 button after the given control')
+  save.props.onClick()
+  return save
+}
+
+await check('registers the config card, the page and the nav item with id agent-bot', () => {
+  const { registered, disposer } = mountFresh()
+  const names = registered.map((r) => r.meta.name).sort()
+  assert.deepEqual(names, ['plugin.config', 'shell.main.plugin', 'shell.nav.item'])
+  for (const entry of registered) assert.equal(entry.meta.id, 'agent-bot')
+  assert.equal(typeof disposer, 'function')
+})
+
+await check('create is a modal now: antd.Modal is used and window.confirm never is', () => {
+  assert.ok(/antd\.Modal\b/.test(source), 'the create dialog must be an antd Modal')
+  assert.equal(/window\.confirm/.test(source), false)
+  assert.equal(code.includes('ChannelPicker'), false, 'the removed inline picker survives')
+})
+
+await check('nav item: stroke robot glyph, 养龙虾 label only when expanded, selects THIS page', async () => {
+  const { nav } = mountFresh()
+  let view = null
+  let event = null
+  globalThis.window = { dispatchEvent: (e) => { event = e } }
+  try {
+    const expanded = await render(nav, { mainView: 'chat', onMainViewChange: (v) => { view = v } })
+    assert.ok(hasText(expanded, '养龙虾'), 'expanded nav shows the label')
+    const item = walk(expanded).find((n) => n.props && n.props.className && String(n.props.className).includes('ft-nav-item'))
+    assert.ok(item, 'nav item rendered')
+    const svg = walk(expanded).find((n) => n.type === 'svg')
+    assert.ok(svg, 'robot glyph is an inline svg')
+    assert.equal(svg.props.viewBox, '0 0 24 24')
+    assert.equal(svg.props.stroke, 'currentColor')
+    assert.equal(svg.props.fill, 'none')
+    const shapes = walk(svg)
+    const byKey = (k) => shapes.find((n) => n.props && n.props.key === k)
+    assert.ok(byKey('antenna'), 'antenna stub missing')
+    assert.ok(byKey('head') && Number(byKey('head').props.rx) > 0, 'rounded head missing')
+    for (const k of ['eye-l', 'eye-r']) {
+      const eye = byKey(k)
+      assert.ok(eye && eye.type === 'circle' && eye.props.fill === 'currentColor', `${k} must be a filled circle`)
+    }
+    assert.ok(byKey('mouth'), 'mouth missing')
+    const ears = shapes.filter((n) => n.props && (n.props.key === 'ear-l' || n.props.key === 'ear-r'))
+    assert.equal(ears.length, 2, 'two ear stubs expected')
+    item.props.onClick()
+
+    const collapsed = await render(nav, { mainView: 'plugin', pluginPageId: 'agent-bot', onMainViewChange: () => {}, collapsed: true })
+    assert.equal(hasText(collapsed, '养龙虾'), false, 'collapsed nav is icon only')
+  } finally {
+    delete globalThis.window
+  }
+  assert.ok(event && event.detail && event.detail.pluginId === 'agent-bot')
+  assert.equal(view, 'plugin')
+})
+
+await check('no avatar emoji in the source, the copy table or the list rows', async () => {
+  assert.equal(/emoji/i.test(source), false, 'emoji field/key survives')
+  assert.equal(source.includes('🦞'), false, 'emoji glyph survives')
+  const { page } = mountFresh()
+  const tree = await render(page)
+  assert.ok(hasText(tree, '工作助理'), 'the row renders the name')
+  assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(textOf(tree)), 'the page renders an emoji')
+})
+
+await check('LIST view first: full-width rows, row click opens EDIT, ← 返回 closes it', async () => {
+  const { page } = mountFresh()
+  let tree = await render(page)
+  assert.ok(hasText(tree, '工作助理') && hasText(tree, '别的助手'), 'both agents render')
+  assert.equal(rawKeyPattern.test(textOf(tree)), false, `a raw copy key leaked: ${textOf(tree).match(rawKeyPattern)}`)
+  assert.equal(editViewOpen(tree), false, 'the list view must not show the editor')
+  const row = findRow(tree, '工作助理')
+  assert.ok(row, 'the whole row must be clickable')
+  assert.equal(row.props.style.width, '100%', 'rows must be full width')
+  assert.equal(code.includes("flex: '0 0 280px'"), false, 'the left/right split layout survives')
+  row.props.onClick()
+  tree = await render(page)
+  assert.ok(editViewOpen(tree), 'the edit view needs the ← 返回 control')
+  assert.ok(hasText(tree, '身份（加到系统提示词末尾，只对这个智能体生效）'), 'the editor must open')
+  findByText(tree, '← 返回').props.onClick()
+  tree = await render(page)
+  assert.equal(editViewOpen(tree), false, 'back must return to the list')
+  assert.ok(hasText(tree, '工作助理'), 'the list is back')
+})
+
+await check('list rows: pencil opens the editor, trash asks (Popconfirm) then agentsRemove', async () => {
+  const { page } = mountFresh()
+  let tree = await render(page)
+  const pencil = walk(tree).find((n) => n.props && n.props['aria-label'] === '编辑' && typeof n.props.onClick === 'function')
+  assert.ok(pencil, 'pencil icon button missing')
+  pencil.props.onClick({ stopPropagation() {} })
+  tree = await render(page)
+  assert.equal(callsOf('agentsRemove').length, 0, 'clicking the pencil must not delete')
+  assert.ok(editViewOpen(tree), 'the pencil must open the editor')
+  findByText(tree, '← 返回').props.onClick()
+  tree = await render(page)
+  const confirm = walk(tree).find((n) => n.props && typeof n.props.onConfirm === 'function' && String(n.props.title).includes('删除'))
+  assert.ok(confirm, 'trash Popconfirm missing')
+  confirm.props.onConfirm()
+  await sleep(10)
+  assert.equal(callsOf('agentsRemove').length, 1)
+  assert.equal(callsOf('agentsRemove')[0].args.agentId, 'a1')
+  tree = await render(page)
+  assert.equal(editViewOpen(tree), false, 'deleting the open agent must go back to the list')
+  const last = walk(tree).find((n) => n.props && typeof n.props.onConfirm === 'function' && String(n.props.title).includes('删除'))
+  assert.ok(last, 'the remaining agent needs its trash Popconfirm')
+  last.props.onConfirm()
+  await sleep(10)
+  tree = await render(page)
+  assert.equal(callsOf('agentsRemove').length, 2, 'both agents were deleted')
+  assert.equal(editViewOpen(tree), false, 'deleting the last agent must land on the list')
+  assert.equal(findRow(tree, '别的助手'), undefined, 'no row survives the last delete')
+  assert.ok(findByText(tree, '创建智能体'), 'the create button stays on the empty list')
+})
+
+await check('an empty list renders no empty-state block (header button is the affordance)', async () => {
+  const { page } = mountFresh()
+  await openEdit(page, '工作助理')
+  state.agents = []
+  state.bindings = []
+  const tree = await render(page)
+  assert.equal(editViewOpen(tree), false, 'a vanished agent must close the editor')
+  assert.equal(walk(tree).filter((n) => n.type === 'textarea').length, 0, 'no editor fields on the empty list')
+  assert.equal(hasText(tree, '工作助理'), false)
+  assert.equal(hasTextContaining(tree, '还没有智能体'), false, 'the deleted empty-state copy is back')
+  assert.equal(code.includes('list.empty'), false, 'the dead empty-state key survives')
+  assert.equal(code.includes('antd.Empty'), false, 'the antd Empty import survives')
+  assert.equal(code.includes('h(Empty'), false, 'the Empty block survives')
+  assert.ok(findByText(tree, '创建智能体'), 'the header button must stay')
+})
+
+await check('过程消息 is an antd Select with the three levels (no Radio there)', async () => {
+  const { page } = mountFresh()
+  let tree = await openEdit(page, '工作助理')
+  const progress = walk(tree).find((n) => n.type === 'select' && walk(n).some((o) => o.type === 'option' && o.props && o.props.value === 'verbose'))
+  assert.ok(progress, 'the progress control must be a Select')
+  for (const v of ['off', 'chat', 'verbose']) {
+    assert.ok(walk(progress).some((o) => o.type === 'option' && o.props && o.props.value === v), `option ${v} missing`)
+  }
+  assert.ok(walk(progress).some((o) => o.type === 'option' && textOf(o) === '只发进度'), 'the option label is rendered')
+  assert.equal(code.includes("h(Radio.Button, { value: 'off' }, tk('basic.progress.off'))"), false, 'the progress Radio.Button survives')
+  progress.props.onChange('verbose')
+  tree = await render(page)
+  const again = walk(tree).find((n) => n.type === 'select' && walk(n).some((o) => o.type === 'option' && o.props && o.props.value === 'verbose'))
+  assert.equal(again.props.value, 'verbose', 'picking a value must update the form')
+})
+
+// ── create flow (v7): channel first, agent last ─────────────────────────────
+
+await check('create step 1: channel list first; an owned single-account channel is greyed out and NOT clickable', async () => {
+  const { page } = mountFresh()
+  let tree = await render(page)
+  assert.equal(hasText(tree, '选一个要连接的渠道'), false, 'a closed modal renders no picker')
+  tree = await openCreate(page)
+  const modal = walk(tree).find((n) => n.type === 'div' && n.props && n.props.open === true && n.props.title === '创建智能体')
+  assert.ok(modal, 'the create modal must be open')
+  assert.ok(hasText(tree, '选一个要连接的渠道'), 'the picker lives in the modal')
+  assert.ok(hasText(tree, 'Telegram') && hasText(tree, '飞书') && hasText(tree, 'Lark'), 'the five channels and both feishu brands are offered')
+  // a9 owns wechat → greyed out with the owner's name, and clicking it does nothing.
+  const wechat = findByText(tree, '微信 · 已被「别的助手」占用')
+  assert.ok(wechat, 'the owned wechat entry must show the owner')
+  assert.equal(wechat.props.disabled, true, 'the owned wechat entry must be disabled')
+  wechat.props.onClick()
+  tree = await render(page)
+  assert.equal(callsOf('agentCreateWithChannel').length, 0, 'clicking a disabled channel must not pick it')
+  assert.equal(channelCalls('wechat', 'status').length, 0, 'the disabled channel must not even start polling')
+  // A multi-account channel is never greyed out, even with a bound bot.
+  assert.ok(findByText(tree, 'Telegram'), 'telegram stays available')
+  assert.equal(hasTextContaining(tree, 'Telegram · 已被'), false, 'multi-account channels are never owned')
+})
+
+await check('create step 2: the panel runs with agent: null — nothing is created or bound while pairing', async () => {
+  const { page } = mountFresh()
+  let tree = await openCreate(page)
+  findByText(tree, 'Telegram').props.onClick()
+  tree = await render(page)
+  assert.equal(callsOf('agentCreateWithChannel').length, 0, 'no agent before the channel is ready')
+  assert.equal(callsOf('channelSet').length, 0, 'no binding before the channel is ready')
+  assert.equal(callsOf('channelClear').length, 0)
+  assert.ok(hasText(tree, '把下面这个渠道配好，连通后就会创建智能体。'), 'the wait line explains what happens next')
+  assert.ok(findInput(tree, (p) => p.placeholder === '123456789:AA…（从 @BotFather 复制）'), 'the channel panel renders with no agent')
+  assert.ok(channelCalls('telegram', 'status').length >= 1, 'the panel only talks to the channel (status poll)')
+  assert.equal(hasText(tree, '选择渠道'), false, 'the edit-page picker must not render inside the create flow')
+  assert.equal(editViewOpen(tree), false, 'the create flow must never navigate to the edit view')
+})
+
+await check('create step 3: telegram writes the channel record, then the agent is created (name = channel + agent, botId carried)', async () => {
+  const { page } = mountFresh()
+  let tree = await openCreate(page)
+  findByText(tree, 'Telegram').props.onClick()
+  tree = await render(page)
+  const token = findInput(tree, (p) => p.placeholder === '123456789:AA…（从 @BotFather 复制）')
+  token.props.onChange({ target: { value: '123:abc' } })
+  tree = await render(page)
+  clickSaveAfter(tree, findInput(tree, (p) => p.placeholder === '123456789:AA…（从 @BotFather 复制）'))
+  await sleep(10)
+  tree = await render(page)
+  assert.equal(callsOf('agentCreateWithChannel').length, 0, 'a saved credential is not a ready channel yet')
+  const add = channelCalls('telegram', 'botsAdd')
+  assert.equal(add.length, 1, 'the channel must write its own bot record')
+  assert.equal(add[0].args.args.bot.secret.token, '123:abc')
+  assert.equal(add[0].args.args.bot.enabled, true)
+  assert.equal(channelCalls('telegram', 'botsUpdate').length, 0, 'no record existed yet — no update path')
+  // The channel reports the draft bot connected.
+  state.connectedBot = 'telegram-draft'
+  tree = await render(page)
+  const created = callsOf('agentCreateWithChannel')
+  assert.equal(created.length, 1, 'the agent is created exactly once, when the channel is ready')
+  assert.deepEqual(created[0].args, { channel: 'telegram', locale: 'zh', botId: 'telegram-draft' })
+  assert.equal(callsOf('channelSet').length, 0, 'binding is the create call’s job, not a second one')
+  assert.ok(hasTextContaining(tree, '智能体「Telegram agent」已创建'), 'the success line names the created agent')
+  assert.ok(hasTextContaining(tree, '快去 Telegram 联系 Fatiao 吧'), 'the post-pair line points at the channel')
+  assert.ok(findByText(tree, '完成'), 'the 完成 button closes the modal')
+  assert.equal(hasTextContaining(tree, '123456789:AA…（从 @BotFather 复制）'), false, 'the panel (and its form) is gone from the success state')
+  assert.equal(editViewOpen(tree), false, 'create must NOT navigate to the edit view')
+  assert.equal(callsOf('agentOnboardStart').length, 1, 'the record is marked pending exactly once')
+  assert.deepEqual(callsOf('agentOnboardStart')[0].args, { agentId: 'a2', locale: 'zh' })
+  // Re-renders / the status poll must not repeat the create.
+  await render(page)
+  assert.equal(callsOf('agentCreateWithChannel').length, 1, 'the create guard must keep it at one call')
+  findByText(tree, '完成').props.onClick()
+  tree = await render(page)
+  assert.equal(hasText(tree, '把下面这个渠道配好，连通后就会创建智能体。'), false, 'the modal closed')
+  assert.ok(hasText(tree, 'Telegram agent'), 'the new agent is in the list')
+})
+
+await check('create: feishu carries the picked brand + the scan-created botId, and drops the QR once ready', async () => {
+  const { page } = mountFresh()
+  let tree = await openCreate(page)
+  findByText(tree, 'Lark').props.onClick()
+  tree = await render(page)
+  assert.equal(callsOf('agentCreateWithChannel').length, 0, 'no agent while the code is on screen')
+  findByText(tree, '扫码创建应用').props.onClick()
+  await sleep(10)
+  tree = await render(page)
+  const start = channelCalls('feishu', 'pairStart')
+  assert.equal(start.length, 1, 'the panel starts the scan')
+  assert.equal(start[0].args.args.brand, 'lark', 'the brand must ride along')
+  assert.ok(qrOf(tree), 'the QR matrix is rendered while pairing')
+  // The platform completes the scan: the SAME render must not need the local 完成 click.
+  state.pairs.feishu = { status: 'completed', botId: 'fs-new' }
+  await sleep(400) // the panel polls on its own timer (setTimeout floor 200ms)
+  tree = await render(page)
+  const created = callsOf('agentCreateWithChannel')
+  assert.equal(created.length, 1, 'a completed scan is a ready channel')
+  assert.deepEqual(created[0].args, { channel: 'feishu', brand: 'lark', locale: 'zh', botId: 'fs-new' })
+  assert.ok(hasTextContaining(tree, '智能体「Lark agent」已创建'), 'the default name is the channel label + agent')
+  assert.equal(qrOf(tree), undefined, 'the QR must be gone in the success state')
+  assert.ok(hasTextContaining(tree, '快去 Lark 联系 Fatiao 吧'), 'the post-pair line names the brand variant')
+})
+
+await check('create: dismissing before ready creates NOTHING and binds NOTHING', async () => {
+  const { page } = mountFresh()
+  let tree = await openCreate(page)
+  findByText(tree, 'QQ').props.onClick()
+  tree = await render(page)
+  assert.ok(hasTextContaining(tree, '扫码绑定'), 'the qq panel is open inside the modal')
+  const agentsBefore = state.agents.length
+  findByText(tree, '取消').props.onClick()
+  tree = await render(page)
+  assert.equal(hasTextContaining(tree, '扫码绑定'), false, 'the modal closed')
+  assert.equal(callsOf('agentCreateWithChannel').length, 0, 'a dismissal must not create an agent')
+  assert.equal(callsOf('channelSet').length, 0, 'a dismissal must not bind a channel')
+  assert.equal(callsOf('channelClear').length, 0, 'a dismissal must not clear anything either')
+  assert.equal(channelCalls('qq', 'botsRemove').length, 0, 'nothing to clean up: the channel record only exists once paired')
+  assert.equal(state.agents.length, agentsBefore, 'no agent appeared')
+  // Reopening must start from the channel list, not the abandoned panel.
+  tree = await openCreate(page)
+  assert.ok(hasText(tree, '选一个要连接的渠道'), 'the picker is back')
+  assert.equal(hasTextContaining(tree, '扫码绑定'), false, 'the abandoned panel is gone')
+})
+
+await check('create: a failed create shows the failure line + 重试 and leaves no agent behind', async () => {
+  const { page } = mountFresh()
+  state.createFails = true
+  let tree = await openCreate(page)
+  findByText(tree, 'Telegram').props.onClick()
+  tree = await render(page)
+  const token = findInput(tree, (p) => p.placeholder === '123456789:AA…（从 @BotFather 复制）')
+  token.props.onChange({ target: { value: '123:abc' } })
+  tree = await render(page)
+  clickSaveAfter(tree, findInput(tree, (p) => p.placeholder === '123456789:AA…（从 @BotFather 复制）'))
+  await sleep(10)
+  state.connectedBot = 'telegram-draft'
+  tree = await render(page)
+  assert.equal(callsOf('agentCreateWithChannel').length, 1, 'the create ran once and failed')
+  assert.ok(hasTextContaining(tree, '创建失败，没有创建任何东西。'), 'the failure line says nothing was created')
+  assert.ok(findByText(tree, '重试'), 'the retry button is offered')
+  assert.equal(findRow(tree, 'undefined agent'), undefined)
+  state.createFails = false
+  findByText(tree, '重试').props.onClick()
+  tree = await render(page)
+  assert.equal(callsOf('agentCreateWithChannel').length, 2, 'retry re-runs the create')
+  assert.ok(hasTextContaining(tree, '智能体「Telegram agent」已创建'), 'the retry succeeds')
+})
+
+// ── edit page ───────────────────────────────────────────────────────────────
+
+await check('移除渠道 renders ONLY for a bound AND configured channel', async () => {
+  const { page } = mountFresh()
+  let tree = await openEdit(page, '工作助理')
+  // feishu fb1 is configured → the unbind control is there.
+  assert.ok(hasLabel(tree, '移除渠道'), 'a configured bound channel offers the clear action')
+  const clearBtn = findLabel(tree, '移除渠道')
+  assert.equal(typeof clearBtn.children, 'object', 'the clear action is an icon, not copy')
+  assert.ok(textOf(clearBtn) === '', 'the clear action must not carry visible text')
+  // Same binding, now a bare shell: the panel must show, the button must not.
+  state.configured.feishu = false
+  tree = await render(page)
+  assert.equal(hasLabel(tree, '移除渠道'), false, 'an unconfigured channel must not offer the clear action')
+  assert.ok(hasTextContaining(tree, '扫码创建应用'), 'the pairing UI is shown instead')
+  // Unbound: no button either (the picker renders).
+  state.configured.feishu = true
+  state.bindings = state.bindings.filter((b) => b.agentId !== 'a1')
+  tree = await render(page)
+  assert.equal(hasLabel(tree, '移除渠道'), false, 'an unbound channel has nothing to remove')
+  assert.ok(hasText(tree, '选择渠道'), 'the picker is back')
+})
+
+await check('channel ready → no onboarding call at all; agentOnboardStart only after a create', async () => {
+  const { page } = mountFresh()
+  state.connectedChannel = 'feishu'
+  const tree = await openEdit(page, '工作助理')
+  await render(page)
+  assert.equal(callsOf('agentOnboardStart').length, 0, 'a ready channel must NOT trigger a proactive guidance call')
+  assert.equal(hasTextContaining(tree, '三个问题'), false, 'no three-question hint in the UI')
+  assert.equal(hasTextContaining(tree, '你先给它发一条消息'), false, 'no “send it a message first” promise')
+  assert.equal(hasTextContaining(tree, '这个渠道没法主动发消息'), false, 'no “cannot message first” promise')
+  assert.ok(hasTextContaining(tree, '快去 飞书 / Lark 联系 Fatiao 吧'), 'the connected panel carries the post-pair line')
+  // The source must call it exactly once, from the create success path.
+  assert.equal((code.match(/agentOnboardStart/g) || []).length, 1, 'agentOnboardStart must have exactly one call site')
+  assert.equal(code.includes('onboard.hint') || code.includes('onboard.pending') || code.includes('onboard.failed'), false, 'the deleted onboarding copy keys survive')
+})
+
+await check('channel radio calls channelSet; the inline form calls botsUpdate(botId)', async () => {
+  const { page } = mountFresh()
+  let tree = await openEdit(page, '工作助理')
+  const clearBtn = walk(tree).find((n) => n.props && typeof n.props.onConfirm === 'function' && String(n.props.title).includes('移除这个渠道'))
+  assert.ok(clearBtn, 'the 解绑 control must be there while bound+configured')
+  clearBtn.props.onConfirm()
+  await sleep(10)
+  tree = await render(page)
+  const group = walk(tree).find(
+    (n) => n.props && typeof n.props.onChange === 'function' && (n.children || []).flat(Infinity).some((c) => c && c.props && c.props.value === 'feishu'),
+  )
+  assert.ok(group, 'the channel Radio.Group is rendered (unbound: no value yet)')
+  group.props.onChange({ target: { value: 'qq' } })
+  await sleep(10)
+  tree = await render(page)
+  assert.equal(callsOf('channelSet').length, 1)
+  assert.deepEqual(callsOf('channelSet')[0].args, { agentId: 'a1', channel: 'qq' })
+  assert.ok(hasTextContaining(tree, '扫码绑定'), 'the qq primary action renders inline')
+  assert.equal(rawKeyPattern.test(textOf(tree)), false, `a raw copy key leaked: ${textOf(tree).match(rawKeyPattern)}`)
+
+  // The telegram panel's own save must patch the ONE bot record of this agent.
+  state.bindings = [...state.bindings.filter((b) => b.agentId !== 'a1'), { agentId: 'a1', channel: 'telegram', botId: 'a1' }]
+  await render(page)
+  tree = await render(page)
+  const token = findInput(tree, (p) => p.placeholder === '123456789:AA…（从 @BotFather 复制）')
+  assert.ok(token, 'telegram token input missing')
+  token.props.onChange({ target: { value: '123:abc' } })
+  tree = await render(page)
+  clickSaveAfter(tree, findInput(tree, (p) => p.placeholder === '123456789:AA…（从 @BotFather 复制）'))
+  await sleep(10)
+  assert.equal(callsOf('agentsUpdate').length, 0, 'the wrong 保存 button was clicked')
+  const upd = channelCalls('telegram', 'botsUpdate')
+  assert.equal(upd.length, 1)
+  assert.equal(upd[0].args.args.botId, 'a1')
+  assert.equal(upd[0].args.args.patch.secret.token, '123:abc')
+  assert.equal(upd[0].args.args.patch.enabled, true, 'saving the token must enable the bot (no per-bot switch)')
+  assert.equal(upd[0].args.args.patch.dmPolicy, undefined, 'advanced fields must not ride along with the token save')
+  assert.equal(rawKeyPattern.test(textOf(tree)), false, `a raw copy key leaked: ${textOf(tree).match(rawKeyPattern)}`)
+})
+
+await check('telegram keeps the DM policy + allowlist up front, and warns while the allowlist is empty', async () => {
+  // Telegram is manual-only: the token is the primary action, and who may talk
+  // to the bot is part of the same decision — an empty allowlist under the
+  // allowlist policy silently mutes the bot, so it must be visible AND warned.
+  const { page } = mountFresh()
+  state.bindings = [...state.bindings.filter((b) => b.agentId !== 'a1'), { agentId: 'a1', channel: 'telegram', botId: 'a1' }]
+  const tree = await openEdit(page, '工作助理')
+  // Walk with a fold flag: a field merely PRESENT in the tree proves nothing —
+  // it must be reachable while every 手动填写/高级 layer is collapsed.
+  const outside = (node, folded, test, hit) => {
+    const acc = hit || []
+    if (node === null || node === undefined || typeof node === 'boolean') return acc
+    if (Array.isArray(node)) {
+      for (const c of node) outside(c, folded, test, acc)
+      return acc
+    }
+    if (typeof node !== 'object') return acc
+    if ('type' in node) {
+      const isFold = node.props && typeof node.props.header === 'string'
+      if (!folded && test(node)) acc.push(node)
+      for (const c of node.children || []) outside(c, folded || isFold, test, acc)
+      return acc
+    }
+    for (const c of node.children || []) outside(c, folded, test, acc)
+    return acc
+  }
+  const ta = outside(tree, false, (n) => n.type === 'textarea' && n.props && String(n.props.placeholder || '').startsWith('123456789\n@someone'), [])[0]
+  assert.ok(ta, 'the allowlist field must be reachable with 高级 collapsed')
+  const warnNodes = outside(tree, false, (n) => String(n.children || '').includes('白名单是空的'), [])
+  assert.ok(warnNodes.length > 0, 'an empty allowlist must warn (outside 高级) that nobody can DM it')
+  ta.props.onChange({ target: { value: '123456789' } })
+  const after = await render(page)
+  assert.equal(textOf(after).includes('白名单是空的'), false, 'a filled allowlist drops the warning')
+  assert.ok(textOf(after).includes('每行一个'), 'the normal hint is back once the list is filled')
+})
+
+await check('the config page can reach and clear any channel, bound or not (the legacy-config entry point)', async () => {
+  // A channel configured by an older version used to be visible only through an
+  // agent page — with no agent bound there was no way to see or clear it.
+  assert.ok(source.includes('const ChannelConnections = () =>'), 'the channel connections section must exist')
+  assert.ok(/h\(ChannelConnections, null\)/.test(source), 'the config card must render it')
+  assert.ok(source.includes("const DISCONNECT_METHOD = { wechat: 'logout', signal: 'logout' }"),
+    'wechat/signal disconnect through their own logout')
+  assert.ok(/callChannel\(id, 'botsRemove', \{ botId: b\.id \}\)/.test(source),
+    'bot-list channels are cleared record by record')
+  const section = source.slice(source.indexOf('const ChannelConnections = () =>'), source.indexOf('const AgentBotConfig = () =>'))
+  assert.ok(section.includes('const rows = CHANNEL_ORDER.map('), 'every channel gets a row')
+  const rowsSrc = section.slice(section.indexOf('const rows = CHANNEL_ORDER.map('))
+  assert.equal(/disabled:[^\n]*(bindings|ownerOf|owner)/.test(rowsSrc), false,
+    'the button may not be gated on a binding or an owner — an unbound channel stays clearable')
+  assert.ok(/owner \? String\(tk\('config.disconnectConfirmBound'\)\)/.test(rowsSrc),
+    'the owner only ever names the confirm copy')
+  // The rendered proof (real Chrome, the plugin.config seat) lives in uiDom.
+})
+
+await check('the draft panel ignores a record another agent already bound', async () => {
+  const { page } = mountFresh()
+  // Another agent already saved a Telegram token: the create flow must show a
+  // fresh token field, never that record ("已保存的令牌" is the record-derived line).
+  state.bots.telegram = [{ id: 'tg-bound', hasToken: true, enabled: true }]
+  state.bindings = [...state.bindings, { agentId: 'a9', channel: 'telegram', botId: 'tg-bound' }]
+  let tree = await openCreate(page)
+  findByText(tree, 'Telegram').props.onClick()
+  tree = await render(page)
+  assert.equal(textOf(tree).includes('已保存的令牌'), false, 'a bound record must not surface in the create flow')
+  assert.ok(textOf(tree).includes('机器人令牌'), 'the panel still renders its own form')
+  // The record drives that panel: a record's `hasToken` enables the 验证 button.
+  // No record (because the bound one is filtered out) → the button stays off.
+  const verifyBtn = walk(tree).find((n) => n.type === 'button' && textOf(n) === '验证')
+  assert.ok(verifyBtn, 'the token panel must offer 验证')
+  assert.equal(verifyBtn.props.disabled, true, 'a bound record must not be adopted as this draft\'s credential')
+
+})
+
+await check('a draft panel never reads the shared channel status (it describes another agent)', () => {
+  // The reported screenshot: picking QQ in the create flow showed 已连接 / 在线 /
+  // 快去 QQ 联系 — the panel and the section line were reading the CHANNEL
+  // status, which belongs to whatever bot another agent already bound.
+  const gated = source.match(/const statusForState = draft === true \? null : status/g) || []
+  assert.equal(gated.length, 3, 'telegram / qq / feishu must each gate their status on draft')
+  assert.ok(/snapshotReady\(statusForState, botId\)/.test(source), 'the post-pair line uses the gated status')
+  assert.ok(/statusForState && Array\.isArray\(statusForState\.bots\)/.test(source), 'the qq badge uses the gated status')
+  assert.ok(/const online = bound && !\(draft === true && !draftBotId\)/.test(source), 'the section post-pair line is gated too')
+  assert.ok(/draft: draft === true,/.test(source), 'ChannelSection hands the flag to the panel')
+})
+
+await check('the draft panel never falls back to a record another agent owns', () => {
+  // The create-flow panel has no agent yet; `useBotRecord` used to fall back to
+  // the channel FIRST record, which could be another agent's bot (the reported
+  // "已绑定 agent 的 qq bot"). It must filter those out and, when the caller
+  // names an excluded record, resolve to nothing rather than showing it.
+  assert.ok(/const useBotRecord = \(channel, botId, excludeIds\) => \{/.test(source), 'useBotRecord takes an exclusion list')
+  assert.ok(/const excluded = new Set\(\(excludeIds \|\| \[\]\)/.test(source), 'it builds the excluded set')
+  assert.ok(
+    /const bots = \(Array\.isArray\(r && r\.bots\) \? r\.bots : \[\]\)\.filter\(\(b\) => b && !excluded\.has\(String\(b\.id\)\)\)/.test(source),
+    'the record list drops every excluded id',
+  )
+  assert.ok(
+    /const hit = want \? bots\.find\(\(b\) => String\(b\.id\) === want\) \|\| null : bots\[0\] \|\| null/.test(source),
+    'the fallback only ever considers the FILTERED list',
+  )
+  assert.ok(/const excludeBotIds = \(bindings \|\| \[\]\)/.test(source) && source.includes('excludeBotIds: excludeBotIds'),
+    'ChannelSection computes the bound ids and passes them to the panel')
+})
+
+await check('single-account channel owned by another agent is disabled with the owner name', async () => {
+  const { page } = mountFresh()
+  let tree = await openEdit(page, '工作助理')
+  const clearBtn = walk(tree).find((n) => n.props && typeof n.props.onConfirm === 'function' && String(n.props.title).includes('移除这个渠道'))
+  assert.ok(clearBtn, 'the 解绑 control must be there while bound')
+  clearBtn.props.onConfirm()
+  await sleep(10)
+  tree = await render(page)
+  const wechat = walk(tree).find((n) => n.type === 'button' && n.props && n.props.value === 'wechat')
+  assert.ok(wechat, 'wechat radio missing')
+  assert.equal(wechat.props.disabled, true, 'wechat must be disabled while another agent owns it')
+  assert.ok(textOf(wechat).includes('已被「别的助手」占用'), 'the owner name must be shown')
+})
+
+await check('no status tab / master switch / 新增机器人 / per-bot switch / 新建技能', async () => {
+  const tree = await render(mountFresh().page)
+  for (const gone of ['运行状态', '新增机器人', '新建技能', '渠道总开关']) {
+    assert.equal(hasText(tree, gone), false, `'${gone}' rendered`)
+    assert.equal(source.includes(gone), false, `'${gone}' survives in the source`)
+  }
+  assert.equal(/antd\.Tabs\b/.test(code), false, 'Tabs survive')
+  assert.equal(/globalSet[\s\S]{0,120}enabled/.test(code), false, 'a gateway master switch survives')
+  assert.equal(code.includes('skillsAdd'), false, 'skillsAdd survives')
+  assert.equal(code.includes('bindingsAdd') || code.includes('bindingsRemove'), false, 'bindings add/remove survive')
+  assert.equal(typeof tree, 'object')
+})
+
+await check('the edit form saves through agentsUpdate', async () => {
+  const { page } = mountFresh()
+  let tree = await openEdit(page, '工作助理')
+  const nameInput = walk(tree).find((n) => n.type === 'input' && n.props && typeof n.props.onChange === 'function' && n.props.value === '工作助理')
+  assert.ok(nameInput, 'the name input missing')
+  nameInput.props.onChange({ target: { value: '改名了' } })
+  tree = await render(page)
+  const saves = walk(tree).filter((n) => textOf(n) === '保存' && n.props && typeof n.props.onClick === 'function')
+  saves[0].props.onClick()
+  await sleep(10)
+  const upd = callsOf('agentsUpdate')
+  assert.equal(upd.length, 1)
+  assert.equal(upd[0].args.agentId, 'a1')
+  assert.equal(upd[0].args.patch.name, '改名了')
+  assert.equal(upd[0].args.patch.reuseFatiaoSkills, false)
+})
+
+await check('a reason code renders through the copy table; detail appended; unknown codes verbatim', async () => {
+  const { page } = mountFresh()
+  await openEdit(page, '工作助理')
+  state.events = [{ channel: 'feishu', kind: 'dropped', reason: 'run-failed', detail: '', at: 1 }]
+  let tree = await render(page)
+  assert.ok(hasTextContaining(tree, '最近错误'), 'a real reason must show under 最近错误')
+  assert.ok(hasTextContaining(tree, '这次回复没有跑完'), 'the run-failed reason must be localized')
+  assert.equal(rawKeyPattern.test(textOf(tree)), false, `a raw copy key leaked: ${textOf(tree).match(rawKeyPattern)}`)
+  state.events = [{ channel: 'feishu', kind: 'dropped', reason: 'brand-new-code', detail: '', at: 2 }]
+  tree = await render(page)
+  assert.ok(hasTextContaining(tree, 'brand-new-code'), 'an unknown code must be shown verbatim')
+  state.events = [{ channel: 'feishu', kind: 'dropped', reason: 'run-failed', detail: '驱动原文', at: 3 }]
+  tree = await render(page)
+  assert.ok(hasTextContaining(tree, '这次回复没有跑完'), 'the copy must survive a detail')
+  assert.ok(hasTextContaining(tree, '驱动原文'), 'the raw detail must be appended after the copy')
+  state.events = [{ channel: 'feishu', kind: 'dropped', reason: 'brand-new-code', detail: '原始报错', at: 4 }]
+  tree = await render(page)
+  assert.ok(hasTextContaining(tree, '原始报错'), 'the detail carries the unknown code case')
+  assert.equal(hasTextContaining(tree, 'brand-new-code'), false, 'a bare unknown code leaked next to a detail')
+})
+
+await check('a not-allowed drop is never an error: denied hint line + 允许 TA, nothing under 最近错误', async () => {
+  const { page } = mountFresh()
+  await openEdit(page, '工作助理')
+  state.events = [{ channel: 'feishu', kind: 'dropped', reason: 'not-allowed', detail: '驱动原文', at: 1 }]
+  state.denied = { id: 'ou_abcdef123456' }
+  const tree = await render(page)
+  assert.ok(hasTextContaining(tree, '有陌生人来消息，已拦下'), 'the denied hint line must be the only place it shows')
+  assert.equal(hasTextContaining(tree, '最近错误'), false, 'a not-allowed drop must never render under 最近错误')
+  assert.equal(hasTextContaining(tree, 'not-allowed'), false, 'the bare code must not surface')
+  assert.equal(hasTextContaining(tree, '对方不在白名单'), false, 'the not-allowed copy must not render as an error')
+  assert.ok(hasTextContaining(tree, 'ou_***456'), 'the denied id must be shown (masked)')
+  findByText(tree, '允许 TA').props.onClick()
+  await sleep(10)
+  const allow = channelCalls('feishu', 'botsAllowPeer')
+  assert.equal(allow.length, 1, '允许 TA must append the sender through the channel')
+  assert.deepEqual(allow[0].args.args, { botId: 'fb1', peer: 'ou_abcdef123456' })
+  state.denied = null
+  state.events = []
+})
+
+await check('v11: removing a channel clears it, and the clear action is an icon', () => {
+  // The clear confirm must promise the wipe (v11), and the source must not keep
+  // the removed v8.1 latch/notice path.
+  assert.ok(source.includes('连接和配置会一起清除'), 'the clear confirm must say the configuration is cleared')
+  assert.equal(/initialReady|create\.alreadyConnected|create\.confirm/.test(source), false,
+    'the v8.1 already-connected latch and notice are gone')
+  assert.ok(
+    /const ready = Boolean\(pick && phase === 'pairing' && \(readySignal \|\| botReady\)\)/.test(source),
+    'an already-connected channel is reused: the agent is created as soon as the channel is ready',
+  )
+  assert.ok(source.includes("'aria-label': tk('ch.clear')"), 'the clear button is labelled for a11y, not by copy')
+});
+
+
+await check('copy: zh/en parity, the v7 strings, and none of the deleted copy', () => {
+  const zhBlock = source.slice(source.indexOf('    zh: {'), source.indexOf('    en: {'))
+  const enEnd = source.indexOf('\n  }', source.indexOf('    en: {'))
+  const enBlock = source.slice(source.indexOf('    en: {'), enEnd)
+  const keys = (block) => new Set([...block.matchAll(/'([^']+)':/g)].map((m) => m[1]))
+  const zh = keys(zhBlock)
+  const en = keys(enBlock)
+  assert.ok(zh.size > 55, `expected the full copy table, found ${zh.size} zh keys`)
+  for (const k of zh) assert.ok(en.has(k), `en copy is missing '${k}'`)
+  for (const k of en) assert.ok(zh.has(k), `zh copy is missing '${k}'`)
+  // v7 strings.
+  assert.ok(source.includes("'创建你的本地智能体，随时随地联系Fatiao。'"), 'zh header sentence missing')
+  assert.ok(source.includes("'Create a local agent and reach Fatiao anywhere.'"), 'en header sentence missing')
+  assert.ok(source.includes("'basic.reuse': '复用全局技能'"), 'the 复用全局技能 label missing')
+  assert.ok(source.includes("'basic.reuseHint': '打开后，这个智能体也能用整个应用的技能；关掉则只用它自己的技能目录（目录为空就是没有技能）。'"), 'the reuse hint missing')
+  assert.ok(source.includes("'pair.go': '快去 {channel} 联系 Fatiao 吧，它会接着问你几个问题。'"), 'the post-pair line missing')
+  // Every Popconfirm goes through the copy table: a hardcoded English 'OK'
+  // would leak into the zh UI (wechat logout / signal unlink / runtime delete).
+  assert.equal(source.includes("okText: 'OK'"), false, 'a hardcoded English confirm button survives')
+  assert.equal(source.includes("cancelText: 'Cancel'"), false, 'a hardcoded English cancel button survives')
+  // Every deleted promise is gone, in both languages.
+  for (const dead of [
+    '复用发条技能',
+    '通过外部应用联系它',
+    '默认名字随机',
+    '你先给它发一条消息',
+    '这个渠道没法主动发消息',
+    '已让机器人',
+    'Reuse Fatiao skills',
+    'Fatiao’s built-in skills',
+    'the default name is random',
+    'send it one message',
+    'cannot start a chat on its own',
+    'Your bot will ask you three questions',
+  ]) {
+    assert.equal(source.includes(dead), false, `deleted copy '${dead}' survives`)
+  }
+  for (const dead of ['create.goal', 'create.hint', 'create.emoji', "'tab.", 'master', 'list.empty', 'qq.note', 'fs.note', 'qq.denied', 'qq.allow.btn', 'onboard.hint', 'onboard.pending', 'onboard.failed']) {
+    assert.equal(code.includes(dead), false, `dead copy/code '${dead}' survives`)
+  }
+  for (const code of ['not-allowed', 'group-policy', 'unbound-bot', 'bot-disabled', 'channel-off', 'stale-event', 'run-failed', 'pair-expired']) {
+    assert.ok(zhBlock.includes(`'reason.${code}'`) && enBlock.includes(`'reason.${code}'`), `reason.${code} copy missing`)
+  }
+})
+
+await check('copy voice (v8): no emoji and no exclamation marks anywhere in the copy tables', () => {
+  // Every string that can render is either in the agent-level table or in one
+  // of the five channel `copy({zh}, {en})` calls. Comments are stripped: the
+  // rule is about what a user sees, not about how the file is annotated.
+  const strip = (text) => text.split('\n').map((line) => line.replace(/\/\/.*$/, '')).join('\n')
+  const regions = [strip(source.slice(source.indexOf('const COPY = {'), source.indexOf('const copy = (')))]
+  for (const m of source.matchAll(/copy\(\s*\{[\s\S]*?\},\s*\{[\s\S]*?\},\s*\)/g)) regions.push(strip(m[0]))
+  assert.ok(regions.length >= 6, `expected the agent table + five channel blocks, found ${regions.length}`)
+  for (const region of regions) {
+    const emoji = region.match(/\p{Extended_Pictographic}/u)
+    assert.equal(emoji, null, `emoji '${emoji && emoji[0]}' in a copy string`)
+    assert.equal(/[!！]/.test(region), false, 'an exclamation mark in a copy string')
+  }
+})
+
+await check('the denied line uses the UI language’s punctuation (no CJK separators in English)', async () => {
+  const { page } = mountFresh('en')
+  await openEdit(page, '工作助理')
+  state.denied = [{ id: 'ou_abcdef123456' }, { id: 'ou_zzzz999999' }]
+  const tree = await render(page)
+  const text = textOf(tree)
+  assert.ok(text.includes('A stranger messaged; blocked: ou_***456, ou_***999'), `denied line=${JSON.stringify(text.slice(0, 240))}`)
+  state.denied = null
+})
+
+await check('the English UI renders no Chinese punctuation at all', async () => {
+  // The denied line is the one place the UI built a separator in code; any
+  // hardcoded '：' or '、' (or a zh-only punctuation shipped inside an en
+  // string) would show up in the English tree.
+  const { page } = mountFresh('en')
+  await openEdit(page, '工作助理')
+  state.events = [{ channel: 'feishu', kind: 'dropped', reason: 'run-failed', detail: 'raw detail', at: 1 }]
+  state.denied = [{ id: 'ou_abcdef123456' }, { id: 'ou_zzzz999999' }]
+  const tree = await render(page)
+  const text = textOf(tree)
+  assert.ok(text.length > 100, 'the en edit view must render')
+  assert.equal(/[：、。「」]/.test(text), false, `Chinese punctuation in the en UI: ${text.match(/[：、。「」]/g)}`)
+  state.events = []
+  state.denied = null
+})
+
+await check('every channel directory has a section marker, a real panel and the post-pair line', () => {
+  assert.equal(source.includes('装配阶段接入'), false, 'placeholder copy survives')
+  assert.equal(source.includes('CHANNEL_NOTES'), false, 'placeholder note table survives')
+  const channelsDir = join(packRoot, 'channels')
+  const dirs = readdirSync(channelsDir).filter((n) => {
+    try {
+      return statSync(join(channelsDir, n)).isDirectory() && statSync(join(channelsDir, n, 'index.js')).isFile()
+    } catch {
+      return false
+    }
+  })
+  assert.ok(dirs.length > 0, 'at least one channel is shipped')
+  for (const id of dirs) {
+    assert.ok(source.includes(`// ── channel: ${id} ──`), `client.js needs a section marker for '${id}'`)
+  }
+  const panels = { telegram: 'TelegramPanel', wechat: 'WechatPanel', qq: 'QqPanel', feishu: 'FeishuPanel', signal: 'SignalPanel' }
+  for (const [id, name] of Object.entries(panels)) {
+    assert.ok(source.includes(`const ${name} = `), `${id}: panel component missing`)
+    assert.ok(source.includes(`callChannel('${id}'`), `${id}: panel never calls its adapter`)
+  }
+  assert.ok(code.includes("agentCreateWithChannel") || code.includes("'agentCreateWithChannel'"), 'the create service must be called')
+  const map = source.match(/const CHANNEL_PANELS = \{([\s\S]*?)\}/)
+  assert.ok(map, 'CHANNEL_PANELS map missing')
+  for (const id of Object.keys(panels)) assert.ok(map[1].includes(`${id}:`), `CHANNEL_PANELS has no ${id} entry`)
+})
+
+await check('every channel panel: primary action visible, everything else in 手动填写/高级, post-pair line present', () => {
+  assert.ok(source.includes("fold('tg.advanced'") && source.includes("fold('wx.advanced'"), 'advanced layers missing')
+  assert.ok(source.includes("fold('qq.manual'") && source.includes("fold('fs.manual'"), 'manual layers missing')
+  assert.ok(source.includes("fold('qq.advanced'") && source.includes("fold('fs.advanced'") && source.includes("fold('sg.advanced'"), 'advanced layers missing')
+  assert.ok(source.includes("tk('ch.advanced')"), 'the 高级 label is missing')
+  const ids = ['telegram', 'wechat', 'qq', 'feishu', 'signal']
+  const sections = {}
+  for (let i = 0; i < ids.length; i++) {
+    const at = source.indexOf(`// ── channel: ${ids[i]} ──`)
+    assert.ok(at > 0, `no section marker for ${ids[i]}`)
+    const next = i + 1 < ids.length ? source.indexOf(`// ── channel: ${ids[i + 1]} ──`) : source.indexOf('// Channel id -> panel')
+    sections[ids[i]] = source.slice(at, next > at ? next : source.length)
+  }
+  for (const [id, primary] of Object.entries({
+    wechat: "tk('wx.connect')",
+    telegram: "tk('tg.form.token')",
+    qq: "tk('qq.pair.connect')",
+    feishu: "tk('fs.pair.start')",
+    signal: "tk('sg.pair.start')",
+  })) {
+    assert.ok(sections[id].includes(primary), `${id}: primary action missing from its section`)
+  }
+  for (const id of ids) {
+    assert.ok(sections[id].includes('fold('), `${id}: no collapsed layer`)
+    assert.ok(sections[id].includes('PostPairLine'), `${id}: the post-pair line is missing`)
+  }
+  assert.ok(sections.wechat.includes("fold('wx.advanced'") && sections.telegram.includes("fold('tg.advanced'"), 'wechat/telegram advanced layer moved')
+  assert.ok(sections.signal.includes("fold('sg.advanced'"), 'signal advanced layer moved')
+  for (const dead of ['官方 QQ 机器人接口', '创建后请到开放平台确认两件事', '这是自建应用', '无封号风险', '不需要公网地址']) {
+    assert.equal(source.includes(dead), false, `v6-deleted copy '${dead}' survives`)
+  }
+  assert.ok(source.includes("'fs.fallbackHint'"), 'the short fallback hint is missing')
+})
+
+await check('every panel keeps only the primary action visible while its layers are collapsed (rendered tree)', async () => {
+  const { page } = mountFresh()
+  const visibleControls = (tree) => {
+    const out = []
+    const visit = (n, folded) => {
+      if (n === null || n === undefined || typeof n === 'boolean') return
+      if (Array.isArray(n)) {
+        for (const c of n) visit(c, folded)
+        return
+      }
+      if (typeof n !== 'object' || !('type' in n)) return
+      const isFold = n.props && typeof n.props.header === 'string'
+      if (!folded && ['input', 'select', 'textarea', 'InputNumber'].includes(n.type)) out.push(n)
+      for (const c of n.children || []) visit(c, folded || isFold)
+    }
+    visit(tree, false)
+    return out
+  }
+  const bind = (channel, botId) => {
+    state.bindings = [...state.bindings.filter((b) => b.agentId !== 'a1'), { agentId: 'a1', channel: channel, botId: botId }]
+  }
+  const panelRoot = (tree, anchor) => {
+    let node = anchor
+    for (;;) {
+      const parent = findParent(tree, node)
+      if (!parent) return node
+      const hasForm = walk(parent).some((n) => n.type === 'textarea' && n.props && String(n.props.placeholder || '').startsWith('例如：你是「小发」'))
+      if (hasForm) return node
+      node = parent
+    }
+  }
+  const cases = [
+    // telegram is manual-only: the DM policy + allowlist are part of the same
+    // decision as the token, so they live in the primary area (3 controls), not
+    // behind 高级 — an empty allowlist would otherwise mute the bot silently.
+    { channel: 'telegram', botId: 'a1', controls: 3, primary: '123456789:AA…（从 @BotFather 复制）', placeholder: true },
+    { channel: 'wechat', botId: 'account', controls: 0, primary: '连接微信' },
+    { channel: 'qq', botId: 'a1', controls: 0, primary: '扫码绑定' },
+    { channel: 'feishu', botId: 'fb1', controls: 0, primary: '扫码创建应用' },
+    // signal is manual too: the DM policy + allowlist ride with the phone link
+    // (an empty allowlist under the allowlist policy mutes the bot silently).
+    { channel: 'signal', botId: 'account', controls: 2, primary: '生成二维码', allowlistVisible: true },
+  ]
+  for (const c of cases) {
+    bind(c.channel, c.botId)
+    let tree = await render(page)
+    if (!editViewOpen(tree)) tree = await openEdit(page, '工作助理')
+    const anchor = c.placeholder
+      ? findInput(tree, (p) => p.placeholder === c.primary)
+      : findByText(tree, c.primary)
+    assert.ok(anchor, `${c.channel}: primary action '${c.primary}' missing from the rendered tree`)
+    const root = panelRoot(tree, anchor)
+    const controls = visibleControls(root)
+    assert.equal(
+      controls.length,
+      c.controls,
+      `${c.channel}: ${controls.length} inputs/selects visible while collapsed :: ${JSON.stringify(controls.map((n) => ({ type: String(n.type), ph: n.props.placeholder || '', v: n.props.value || '' })))}`,
+    )
+    if (c.placeholder) {
+      assert.equal(controls[0].props.placeholder, c.primary, `${c.channel}: the primary input must come first`)
+      assert.ok(
+        controls.some((n) => n.type === 'textarea' && String(n.props.placeholder || '').startsWith('123456789')),
+        `${c.channel}: the allowlist field must be visible without opening 高级`,
+      )
+    }
+    if (c.allowlistVisible) {
+      assert.ok(
+        controls.some((n) => n.type === 'textarea'),
+        `${c.channel}: the allowlist field must be visible with 高级 collapsed`,
+      )
+      assert.ok(
+        controls.some((n) => n.type === 'select'),
+        `${c.channel}: the DM policy must be visible with 高级 collapsed`,
+      )
+    }
+    assert.ok(
+      walk(root).some((n) => n.props && typeof n.props.header === 'string'),
+      `${c.channel}: no collapsed 手动填写/高级 layer in the tree`,
+    )
+  }
+})
+
+await check('list rows: one per agent, exactly two icon actions, no two-column container', async () => {
+  const { page } = mountFresh()
+  const tree = await render(page)
+  const rows = ['工作助理', '别的助手'].map((name) => findRow(tree, name))
+  for (const row of rows) {
+    assert.ok(row, 'the row must be the clickable element holding the name')
+    assert.equal(row.props.style.width, '100%', 'rows must be full width')
+    const buttons = walk(row).filter((n) => n.type === 'button')
+    assert.equal(buttons.length, 2, `each row must have exactly two actions, found ${buttons.length}`)
+    assert.deepEqual(buttons.map((b) => b.props['aria-label']).sort(), ['删除', '编辑'], 'the two actions are edit + delete')
+  }
+  const parent = findParent(tree, rows[0])
+  assert.ok(parent, 'the row has a container')
+  assert.notEqual(parent.props && parent.props.style && parent.props.style.display, 'flex', 'a two-column flex container holds the rows')
+  const agentRow = source.slice(source.indexOf('const AgentRow ='), source.indexOf('// ── basic section'))
+  assert.equal((agentRow.match(/h\(\s*Btn\b/g) || []).length, 2, 'AgentRow must render exactly two buttons in the source')
+})
+
+await check('the edit form follows an external record update, but never clobbers a dirty form (v5 §12.2)', async () => {
+  const { page } = mountFresh()
+  const nameOf = (tree) => walk(tree).find((n) => n.type === 'input' && n.props && typeof n.props.onChange === 'function' && String(n.props.value || '').length > 0)
+  let tree = await openEdit(page, '工作助理')
+  assert.equal(nameOf(tree).props.value, '工作助理', 'the form starts on the stored name')
+  state.agents = state.agents.map((a) => (a.id === 'a1' ? { ...a, name: '渠道答完的名字' } : a))
+  tree = await render(page)
+  assert.equal(nameOf(tree).props.value, '渠道答完的名字', 'the form must reseed from the stored record')
+  nameOf(tree).props.onChange({ target: { value: '我改了一半' } })
+  tree = await render(page)
+  assert.equal(nameOf(tree).props.value, '我改了一半')
+  state.agents = state.agents.map((a) => (a.id === 'a1' ? { ...a, name: '又一次外部更新' } : a))
+  tree = await render(page)
+  assert.equal(nameOf(tree).props.value, '我改了一半', 'a dirty form must not be overwritten')
+})
+
+await check('the QR helper draws a run-length matrix (no data: URL) and survives StrictMode', () => {
+  assert.ok(source.includes('QrView'), 'QrView is kept for pairing panels')
+  assert.ok(source.includes("row[x] !== '1'") && source.includes('rects.push'), 'run-length drawing gone')
+  assert.equal(/data:image\/svg/.test(source), false, 'no data: URL QR survives in the page')
+  const pair = source.slice(source.indexOf('const FeishuPair'), source.indexOf('const FeishuPanel'))
+  assert.ok(/React\.useEffect\(\(\) => \{\s*aliveRef\.current = true/.test(pair), 'FeishuPair must re-arm aliveRef in an effect')
+})
+
+await check('a stale QR never survives: the wechat code clears the moment the channel connects', async () => {
+  const { page } = mountFresh()
+  // Free the single-account channel first, and let the create FAIL so the panel
+  // stays mounted after the channel connects (otherwise the success screen would
+  // hide the QR no matter whether the local state was cleared).
+  state.bindings = state.bindings.filter((b) => b.agentId !== 'a9')
+  state.createFails = true
+  let tree = await openCreate(page)
+  findByText(tree, '微信').props.onClick()
+  tree = await render(page)
+  findByText(tree, '连接微信').props.onClick()
+  await sleep(10)
+  tree = await render(page)
+  assert.ok(qrOf(tree), 'the login QR is rendered while waiting for the scan')
+  state.connectedChannel = 'wechat'
+  tree = await render(page)
+  assert.ok(hasTextContaining(tree, '创建失败，没有创建任何东西。'), 'the create ran and failed, so the panel is still mounted')
+  assert.equal(qrOf(tree), undefined, 'the QR must clear the moment the channel reports connected')
+  // A later logout (channel back to logged-out) must not resurrect the old code.
+  state.connectedChannel = ''
+  tree = await render(page)
+  assert.equal(qrOf(tree), undefined, 'a logged-out channel must not bring the stale QR back')
+  // The retry path still works afterwards.
+  state.createFails = false
+  findByText(tree, '重试').props.onClick()
+  state.connectedChannel = 'wechat'
+  tree = await render(page)
+  assert.ok(hasTextContaining(tree, '智能体「微信 agent」已创建'), 'the create still succeeds after the QR cleared')
+  const wechatSection = source.slice(source.indexOf('// ── channel: wechat ──'), source.indexOf('// ── channel: qq ──'))
+  assert.ok(/callChannel\('wechat', 'logout', \{\}\), \(\) => setQr\(null\)\)/.test(wechatSection), 'the logout path must clear the local QR too')
+})
+
+console.log(`\nui.selfcheck: ${pass} passed, ${fail} failed`)
+process.exit(fail === 0 ? 0 : 1)

@@ -1,0 +1,182 @@
+# Channel adapter contract (frozen)
+
+Every channel lives in `channels/<id>/index.js` and is auto-discovered from the
+directory listing (`channels/registry.js`) — **never** add a channel to a shared
+list. `id` MUST equal the directory name (`/^[a-z0-9]+(-[a-z0-9]+)*$/`).
+
+**Do not change these signatures. Extend additively only** (a new optional
+export / optional hook / new `deps` member is fine; renaming or reordering an
+existing one breaks every other channel and the pack core).
+
+## Module exports
+
+```js
+export const id = 'telegram'                 // = directory name, binding id, channelCall id
+export const label = { zh: 'Telegram', en: 'Telegram' }
+export const caps = { bots: true, pair: false, brands: false }   // UI hint only
+export const promptAppendix = '…'            // optional: appended to the system prompt for this channel's sessions
+export function createRuntime(deps) { … }
+```
+
+`createRuntime(deps)` MUST be side-effect free: it only closes over state. All
+network work (pollers, sockets, timers, child processes) starts in `start()` and
+stops in `stop()`; the pack's `pi-extension.js` calls `createRuntime` in the
+agent seat to reach `hooks` and must never spawn a second poller.
+
+A channel with **no bot list** (a single linked account: `signal`) uses the
+fixed bot id `default` for `agentIdForBot` / bindings and reports exactly one
+virtual bot from `botsList` / `status().bots`.
+
+## The runtime object
+
+```js
+{
+  start(),                     // idempotent: bring up every enabled bot/listener
+  stop(),                      // idempotent: tear everything down; safe to call twice
+  status(),                    // UI snapshot (see below) — never throws
+  service(method, args),       // channel-specific PORT A methods (bots CRUD, globalGet/Set, sync, …)
+                               // `drainOutbox` flushes this channel's own retry queue now;
+                               // it exists for the channel's real replies only. NO channel is
+                               // ever asked to send the first message (v7): the onboarding
+                               // questions are asked one per turn by the run appendix inside
+                               // the agent's own reply.
+  agentIdForBot(botId),        // via deps.bindings — string | null
+  hooks: {                     // PORT B bodies, called from the pack's pi-extension
+    beforeAgentStart(hookCtx), // optional → { systemPrompt } | undefined
+    messageEnd(hookCtx),       // optional
+    toolStart(hookCtx),        // optional (progress line at tool start)
+    toolEnd(hookCtx),          // optional (progress line at tool end)
+    toolResult(hookCtx),       // optional (denials / artifact sends / todo line)
+    agentSettled(hookCtx),     // flush the final reply + files (exactly once per run)
+  },
+  tools: { 'send-file': (args, ctx) => … },   // optional: pack-level `send-file` routes here
+}
+```
+
+`status()` SHOULD return at least:
+```js
+{ enabled, bots: [{ id, label, state, running, connected, queue, lastError, lastErrorAt, lastInboundAt }],
+  botCount, maxBots, totalPeers, outbox }
+```
+Channel status ROWS also carry the last peer an allowlist drop turned away, so the
+UI can offer "allow TA": `denied: { id, at } | null` + `deniedPreview` (a
+first-3/last-3 mask of that id; same shape the QQ panel already reads). Only the
+`not-allowed` gate records it — a `group-policy` drop is a routing choice, not a
+person, and must never overwrite it. A not-allowed drop is NOT an error: it must
+never land in `lastError` (the UI shows it as the denied hint line only). Clear it
+once the id joins the allowlist or the bot switches to `dmPolicy: 'open'` (qq's
+`botsAllowPeer` is the reference; feishu keeps it on the bot record and heals the
+owner into the allowlist on every read — the paired owner can never be locked
+out).
+
+Every inbound drop (and every pairing expiry) lands in the diagnostics ring the
+pack core exposes as `status().events`:
+```js
+{ channel, kind, reason, detail, at }
+```
+`reason` is a SHORT CODE (string) or `''`; `detail` keeps the raw platform/host
+text (never a secret). The UI renders codes through its own copy table and shows
+an unknown code verbatim. Codes in use: `not-allowed | group-policy |
+unbound-bot | bot-disabled | channel-off | stale-event | run-failed |
+pair-expired` (plus channel-specific extras such as `unparsable-event` /
+`delivery-failed`, which also surface verbatim).
+`'send-file'` receives the raw tool args (`{ path, caption? }`) and the host tool
+ctx (`{ sessionId, runId, seat, signal? }`); it MUST resolve the destination from
+`ctx.sessionId` (via the session context / its own bot store), never from "the
+most recent chat", and MUST refuse paths under `<dataRoot>/agent`.
+
+## deps (owned by the pack core, one object per pack, not per channel)
+
+```js
+{
+  dataRoot,                      // Fatiao data root (absolute)
+  packDir,                       // this pack's install dir
+  dataDir(channel),              // <packDir>/data/channels/<channel> — ALL channel state lives here
+  log(line), warn(line),
+  hostRequire(id),               // allowlisted host module loader (electron for openExternal)
+
+  readConfig(),                  // pack-level config (options.json keys), SYNC
+  writeConfig(patch),            // async; persists declared keys via the host (full replacement)
+
+  listAgents(), getAgent(id), addAgent(input),
+  listBindings(), bind({agentId,channel,botId}), unbind({agentId,channel,botId}), unbindAgent(agentId),
+  resolveAgentForBot(channel, botId),   // agent record | null (fail-closed)
+
+  roomKeyFor(agentId, channel, botId, peerKey),
+  sessionIdFor(roomKey, channel),            // sticky-or-derived; channel = which sticky file
+  rememberSessionId(roomKey, sessionId, channel),
+  rotateRoom(roomKey, channel),              // `/new`: bump rotation, forget sticky, return new id
+
+  rememberSession(record),       // { sessionId, roomKey, agentId, channel, botId, peerKey, chatId, … } BEFORE the run
+  sessionContext(sessionId),     // record | null
+  sessionCount(channel, botId),  // context records for one channel (+bot) — status page
+  clearSessionContexts({channel, botId}),
+
+  ensureSession(sessionId, firstMessage),    // host ensureSessionDir; returns { sessionId, absolutePath, … }
+  runAgent({ sessionId, goal, attachments, agent, room }),
+                                 // records the room context, computes skillPaths,
+                                 // host agentRun. Sends NOTHING: the onboarding
+                                 // questions are asked one per turn by the run
+                                 // appendix, never by the channel (v7).
+  cancelAgent(sessionId),        // host agentCancel (`/stop`)
+  progressLevelFor(agent),       // 'off' | 'chat' | 'verbose'
+
+  onInbound(event),              // diagnostics ring for the status page (never load-bearing)
+}
+```
+
+### Where per-channel settings live
+
+`readConfig()/writeConfig()` are the PACK-level knobs (`options.json`). Anything
+channel-specific (its own enable switch, base URL, pairing state) lives in
+`dataDir(channel)/config.json` and is read/written by the channel's own store —
+never in `options.json` (full replacement + scalar-only).
+
+### Rules that must not regress
+
+* ONE connection owner: the long poll / socket / child process belongs to
+  `backend.js`'s runtime (main seat). `hooks` only send; they never listen.
+* NO proactive messages (v7): no channel may send the first message. There is no
+  onboarding flush, no guidance spool and no `onboardingPeer` hook — the run
+  appendix asks exactly one question per turn inside the agent's own reply.
+* Persona and 过程消息 come from the AGENT record (bindings → agent), never from
+  the bot record.
+* `runAgent` is the only way to start a turn: it records the session context the
+  pi-extension reads and passes `skillPaths`. Do not call `host.call('agentRun')`
+  directly.
+* Secrets stay in `dataDir(channel)` and masked to the UI (`'••••'` echo keeps
+  the stored value).
+* `filekey.js` and `qr.js` are the SINGLE shared copies at the pack root —
+  channels import `../../filekey.js` / `../../qr.js`; never ship a copy.
+* New session ids come from `deps.sessionIdFor` (`plugin_sess_bot_<sha1>`); old
+  migrated ids stay mapped so history keeps resolving.
+
+## Single-account channels
+
+A channel with one global account and no bot list (wechat today) still exposes
+ONE synthetic bot so bindings, migrations and the session roomKey have a stable
+id: the adapter exports `ACCOUNT_BOT_ID = 'account'`, `botsList` returns that
+single entry, and `roomKey = <agentId>|<channel>|account|<peerKey>`.
+
+## Channel-specific PORT A methods (discovered by reading `channels/<id>/index.js`)
+
+The frozen surface is `status()` / `service(method, args)`; the method NAMES are
+per channel (the UI lane reads each adapter). Ported names, so existing pack UI
+keeps working:
+
+* `telegram`: `status`, `globalGet`, `globalSet`, `botsList`, `botsAdd`,
+  `botsUpdate`, `botsRemove`, `botsSetEnabled`, `botsReconnect`, `botsVerify`,
+  `openBotFather`, `sync`.
+* `feishu` (brands are per BOT — `feishu` | `lark`): `status`, `configGet`,
+  `configSet`, `botsList`, `botsAdd`, `botsUpdate`, `botsRemove`,
+  `botsSetEnabled`, `botsReconnect`, `botsAllowPeer`, `testConnection`, `diagnose`, `openConsole`,
+  `pairStart`, `pairPoll`, `pairCancel`, `sync`, `drainOutbox`.
+  `diagnose(id)` is the post-create self-check (credentials + long-connection
+  handshake + the raw platform error, persisted on `bot.setupCheck`); `status()`
+  rows also carry `hint` (e.g. "connected but no `im.message.receive_v1` event
+  received"), `agentId`, `queue`, `peerCount`, `setupCheck`.
+
+Channel-local state that is NOT the pack's (kept in `dataDir(channel)`): the
+per-chat record (`sessions/<sessionId>.json`: `chatType` + `lastSenderOpenId`,
+so a group reply can @ the asker), the long-connection runtime state, and
+`bots.json` (masked to the UI).

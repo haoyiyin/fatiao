@@ -73,6 +73,21 @@ check(
 )
 check(fp(['skill-a'], undefined) !== fp(['skill-b'], undefined), 'skill-only lists stay distinct')
 
+// ── agent-bot: per-agent skill sets must never reuse each other's prompt ────
+const OWN_A = ['/dr/agent/plugins/agent-bot/data/agents/a1/skills/notes']
+const OWN_B = ['/dr/agent/plugins/agent-bot/data/agents/a2/skills/notes']
+const GLOBAL = ['/dr/agent/skills/global-a', '/dr/agent/skills/global-b']
+check(
+  fp(OWN_A, undefined) !== fp(OWN_B, undefined),
+  'two agents with a same-named skill in different dirs → different fingerprints (switch rebuilds)',
+)
+check(
+  fp(OWN_A, undefined) !== fp([...OWN_A, ...GLOBAL], undefined),
+  'toggling reuseFatiaoSkills changes the fingerprint (rebuild, no stale skill list)',
+)
+check(fp([], undefined) !== fp(GLOBAL, undefined), 'an empty agent dir differs from the global set (no fallback reuse)')
+check(fp([...OWN_A, ...GLOBAL], undefined) !== fp([...GLOBAL, ...OWN_A], undefined), 'own-then-global order is part of the fingerprint')
+
 // ── source guard: piSession must rebuild through this fingerprint ──────────
 const src = readFileSync(join(HERE, 'piSession.ts'), 'utf8')
 const cacheLine = src.split('\n').find((l) => /if\s*\(\s*cached\s*&&/.test(l))
@@ -86,8 +101,19 @@ check(
   'setResident(...) stores promptInputsFingerprint',
 )
 check(
-  /computePromptInputsFingerprint\(\s*\{[\s\S]*?skillPaths:\s*enabledSkillPaths[\s\S]*?kbs:\s*opts\.kbs[\s\S]*?\}\s*\)/.test(src),
+  // The skill side is now the per-run resolved set (agent-bot port / skillPaths.ts):
+  // undefined → global, [] → no skills. Guard the variable so the fingerprint can
+  // never silently fall back to an empty list.
+  /computePromptInputsFingerprint\(\s*\{[\s\S]*?skillPaths:\s*runSkillPaths[\s\S]*?kbs:\s*opts\.kbs[\s\S]*?\}\s*\)/.test(src),
   'piSession computes the fingerprint from skillPaths + opts.kbs',
+)
+check(
+  /const cached = getResident\(sessionId\)/.test(src),
+  'the resident cache is keyed by the run sessionId (two agents can never share one session)',
+)
+check(
+  /setResident\(sessionId,\s*\{/.test(src),
+  'the resident cache is stored under that same sessionId',
 )
 // Rebuild must not silently drop the Stop-preserved native queue: pi's
 // dispose() would, so the queue is cleared onto a local and re-enqueued.

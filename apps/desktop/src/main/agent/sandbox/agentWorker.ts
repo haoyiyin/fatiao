@@ -354,8 +354,10 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   const skillsPath = join(dataRoot, 'agent', 'skills')
   mkdirSync(skillsPath, { recursive: true })
   sandboxDebug('runGoal:mkdirs:after')
+  // Per-run skill set (agent-bot port): the host validates + jails the paths
+  // before sending; absent (older host) → the global enabled set.
   const { resolveEnabledSkillPaths } = await import('../../skillsStore')
-  const enabledSkillPaths = resolveEnabledSkillPaths(dataRoot)
+  const enabledSkillPaths = start.skillPaths ?? resolveEnabledSkillPaths(dataRoot)
   process.env['PI_CODING_AGENT_DIR'] = agentDir
 
   const agentMemoryWanted = start.agentMemory === true

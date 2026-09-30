@@ -1,0 +1,12 @@
+{
+  "options": [
+    {
+      "key": "enabled",
+      "label": "渠道总开关",
+      "labelEn": "Channel gateway",
+      "type": "boolean",
+      "required": false,
+      "default": true
+    }
+  ]
+}

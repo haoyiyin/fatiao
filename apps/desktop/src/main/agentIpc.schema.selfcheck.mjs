@@ -90,7 +90,10 @@ async function run_() {
   const agentIpcSrc = readSrc(new URL('./agentIpc.ts', import.meta.url), 'utf8')
   const goalEntrySrc = readSrc(new URL('./agent/runAgentGoal.ts', import.meta.url), 'utf8')
   check(agentIpcSrc.includes('permissionMode ?? { approvals: \'auto\' }'), 'goal runner forwards the caller permission mode')
-  check(agentIpcSrc.includes('async ({ sessionId, goal, modelOverride, permissionMode, attachments })'), 'goal runner destructures permissionMode + attachments')
+  check(
+    agentIpcSrc.includes('async ({ sessionId, goal, modelOverride, permissionMode, attachments, skillPaths, callerSlug })'),
+    'goal runner destructures permissionMode + attachments + skillPaths + callerSlug',
+  )
   check(goalEntrySrc.includes('permissionMode?: PermissionConfig'), 'RunAgentGoalOpts carries permissionMode')
 
   // ── resolveRunPath: sandbox on → worker; sandbox off → inproc (elevated ignored) ──

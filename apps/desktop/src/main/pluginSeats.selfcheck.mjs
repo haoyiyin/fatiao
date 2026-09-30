@@ -30,8 +30,8 @@ function check(name, cond) {
 }
 
 check('24 open seats', PLUGIN_SEATS.length === 24)
-// Locked 2026-09-29: several packs ship a full page (wechat-channel / telegram-channel /
-// qq-channel / feishu-channel / signal-channel / tavern).
+// Locked 2026-09-29: several packs ship a full page (agent-bot — which absorbed the
+// five channel packs — and tavern).
 // As a `single` seat the 2nd registration threw at load time and every later pack's page was
 // unreachable — silent, because each pack catches registration errors.
 check(

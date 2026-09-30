@@ -157,6 +157,23 @@ check('backend-ports.md documents the smaller worker seat (no IPC channel / retr
 check('backend-ports.md documents agentRun.attachments → a real file card', /attachments/.test(portsDoc) && /file CARD|file card/i.test(portsDoc))
 check('backend-ports.md documents agentCancel', portsDoc.includes('agentCancel'))
 check('backend-ports.md documents the setDataRoot replay convention', /setDataRoot/.test(portsDoc) && /reload/i.test(portsDoc))
+check(
+  'backend-ports.md documents per-run skillPaths (absolute, inside dataRoot, fingerprint)',
+  portsDoc.includes('skillPaths') &&
+    /absolute directory paths/i.test(portsDoc) &&
+    /realpath inside `dataRoot`|inside `dataRoot`/.test(portsDoc) &&
+    portsDoc.includes('computePromptInputsFingerprint') &&
+    /this run has no skills at all/i.test(portsDoc),
+)
+check(
+  'backend-ports.md documents the multi-channel adapter shape (agent-bot)',
+  /Multi-channel packs/i.test(portsDoc) &&
+    portsDoc.includes('createRuntime') &&
+    /MUST equal the directory name/.test(portsDoc) &&
+    /One connection owner/.test(portsDoc) &&
+    portsDoc.includes('roomKey'),
+)
+check('SKILL.md names skillPaths in the host surface table', skillDoc.includes('skillPaths'))
 check('backend-ports.md documents the config.json full-replacement + mask rule', /full replacement|full-replacement/i.test(portsDoc) && /mask/i.test(portsDoc))
 check('tools-json.md documents the native handler ctx', /sessionId, runId, seat/.test(toolsMd))
 

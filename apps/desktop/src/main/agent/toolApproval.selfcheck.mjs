@@ -7,7 +7,8 @@
  */
 import { mkdtempSync, mkdirSync, symlinkSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 // diag() (called by every deny + by 跳过) resolves FATIAO_DATA_ROOT lazily, so
 // point the audit trail at a temp dir: the selfcheck must not touch the real
@@ -36,6 +37,8 @@ import {
 
 let passed = 0
 let failed = 0
+const here = dirname(fileURLToPath(import.meta.url))
+
 function check(name, cond) {
   if (cond) {
     passed++
@@ -307,6 +310,59 @@ for (let i = 0; i < 40 && !skipLogged; i++) {
     .some((l) => l.includes('"phase":"approval.mode"') && l.includes('"runId":"r-skip"'))
 }
 check('跳过 writes one audit row per run', skipLogged)
+
+// ── v9: a pack's own tools in a run that pack started (self-config) ─────────
+{
+  let verdicts = 0
+  setApprovalCompleter(async () => {
+    verdicts += 1
+    return '{"allow":true,"reason":"ok"}'
+  })
+  const run = (name, callerSlug) => {
+    const runId = `r-${name}`
+    rememberRunContext('s-pack', runId, { goal: 'set my own name', cwd: process.cwd(), approvals: 'auto', callerSlug })
+    return decideToolCall({ sessionId: 's-pack', runId, toolName: name, args: { name: '秀才' } })
+  }
+  const before = verdicts
+  const own = await run('plugin_agent-bot_agent-update', 'agent-bot')
+  check('a pack run may use its OWN agent-seat tool without a verdict',
+    own.allow === true && own.source === 'pack-self' && verdicts === before)
+  const ownDotted = await run('plugin.agent-bot.agent-update', 'agent-bot')
+  check('the dotted registry id is the same pack self-config surface',
+    ownDotted.allow === true && ownDotted.source === 'pack-self' && verdicts === before)
+
+  const otherVerdicts = verdicts
+  const other = await run('plugin_computer-use_use', 'agent-bot')
+  check('another pack tool is NOT exempt (still reviewed)',
+    verdicts === otherVerdicts + 1, `verdicts=${verdicts}`)
+  const lookalike = await run('plugin_agent-bot2_agent-update', 'agent-bot')
+  check('a slug that merely starts the same way is not exempt', verdicts > otherVerdicts + 1)
+
+  let deniedVerdicts = 0
+  setApprovalCompleter(async () => {
+    deniedVerdicts += 1
+    return '{"allow":false,"reason":"no"}'
+  })
+  const noCaller = await run('plugin_agent-bot_agent-update', undefined)
+  check('without a caller slug the reviewer still decides (fail-closed path intact)',
+    noCaller.allow === false && deniedVerdicts === 1)
+  setApprovalCompleter(null)
+}
+
+// ── v9: the caller slug must actually REACH the run context ─────────────────
+{
+  const read = (rel) => readFileSync(join(here, rel), 'utf8')
+  const ic = read('../agentIpc.ts')
+  check('the goal runner forwards callerSlug into submitGoal',
+    /setAgentGoalRunner\(async \(\{[^}]*callerSlug[^}]*\}\)/.test(ic) && /submitGoal\([\s\S]{0,900}?skillPaths,\n\s*callerSlug,/.test(ic))
+  check('submitGoal carries it into the queue and executeGoal',
+    /callerSlug,\n\s*enqueuedAt: Date\.now\(\)/.test(ic) && /executeGoal\(sessionId, item\.goal,[^)]*item\.callerSlug\)/.test(ic))
+  check('executeGoal writes it onto the run context',
+    /rememberRunContext\(sessionId, handle\.runId, \{[\s\S]{0,600}?callerSlug \? \{ callerSlug \} : \{\}/.test(ic))
+  check('the host bridge hands the caller slug to agentRun',
+    /provideHostService\('agentRun', \(args, callerSlug\)/.test(read('../pluginRuntime.ts')))
+  check('RunAgentGoalOpts declares it', /callerSlug\?: string/.test(read('runAgentGoal.ts')))
+}
 
 setApprovalCompleter(null)
 rmSync(diagRoot, { recursive: true, force: true })

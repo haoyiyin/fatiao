@@ -1,0 +1,47 @@
+{
+  "tools": [
+    {
+      "name": "send-file",
+      "description": "Send one local file back over the chat channel that owns the current conversation. Only needed when the user explicitly asks to receive a file: artifact imports are delivered automatically. 把本机文件发回当前会话所属的聊天渠道（微信 / Telegram / QQ / 飞书 / Signal）；仅在用户明确要求接收文件时才需要，artifact 交付会自动发送。",
+      "kind": "native",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path of a local file to send back to the current chat."
+          },
+          "caption": {
+            "type": "string",
+            "description": "Optional plain text sent together with the file."
+          }
+        },
+        "required": ["path"]
+      }
+    },
+    {
+      "name": "agent-update",
+      "kind": "native",
+      "seat": "agent",
+      "description": "Save the one answer the user just gave about this conversation's agent. The agent asks its questions ONE AT A TIME (name / what it is for — its identity / whether it reuses the app's global skills); after each answer call this once with only the field(s) the user answered and the next question follows. The agent is resolved from this conversation — never ask the user for an id. Returns {agentId, name, persona, reuseFatiaoSkills, onboardingDone, onboardingStep}. 把用户刚才回答的那一项写进当前对话所属的智能体（名字 / 干嘛用的（身份）/ 是否复用全局技能）；一次只传用户真正回答了的字段，下一个问题会接着来；不需要用户提供 id。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The agent's new display name (≤40 chars), in the user's language."
+          },
+          "persona": {
+            "type": "string",
+            "description": "The agent's identity: who it is, how it should answer, what it is for. Empty string clears it."
+          },
+          "reuseFatiaoSkills": {
+            "type": "boolean",
+            "description": "true = also use the current Fatiao skill set; false = only this agent's own skills."
+          }
+        }
+      }
+    }
+  ]
+}

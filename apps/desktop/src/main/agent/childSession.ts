@@ -172,6 +172,8 @@ export async function runChildSession(opts: ChildSessionOpts): Promise<ChildSess
     extensionFactories: factories,
     noExtensions: true,
     noSkills: true,
+    // Subagents are deliberately skill-less: the per-run skill override port is
+    // not wired here (agent-bot scope = parent runs only).
     additionalSkillPaths: [],
     noContextFiles: true,
     noPromptTemplates: true,

@@ -50,6 +50,10 @@ export interface QueuedGoal {
   editLastUser?: boolean
   knowledgeBaseIds?: string[]
   attachments?: Array<{ name: string; relPath: string; size?: number }>
+  /** Per-run skill override (agent-bot port); carried through the FIFO queue. */
+  skillPaths?: string[]
+  /** Pack that started this run; the approval gate exempts that pack's own tools. */
+  callerSlug?: string
   enqueuedAt: number
   resolve: (value: { ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }) => void
   reject: (err: Error) => void

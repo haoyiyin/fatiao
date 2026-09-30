@@ -47,6 +47,11 @@ export type HostToWorker =
       editLastUser?: boolean
       /** Attached knowledge base id+name pairs for the system prompt. */
       kbs?: Array<{ id: string; name: string }>
+      /**
+       * Per-run skill dirs, already validated + jailed to dataRoot by the host
+       * (agent-bot port). Absent → worker falls back to resolveEnabledSkillPaths.
+       */
+      skillPaths?: string[]
       /** Fingerprint of toolParameters for session reuse freshness (slice-2). */
       toolParametersHash?: string
     }

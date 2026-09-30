@@ -1,0 +1,123 @@
+// bindings.selfcheck.mjs — v2: one agent → one channel, one bot → one agent.
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import {
+  bind,
+  bindingForAgent,
+  bindingForBot,
+  bindingsForAgent,
+  listBindings,
+  readBindings,
+  unbind,
+  unbindAgent,
+} from './bindings.js'
+
+let pass = 0
+let fail = 0
+function check(name, fn) {
+  try {
+    fn()
+    pass++
+    console.log('ok -', name)
+  } catch (e) {
+    fail++
+    console.error('FAIL -', name + ':', e && e.message ? e.message : e)
+  }
+}
+
+const dir = mkdtempSync(join(tmpdir(), 'fatiao-agentbot-bindings-'))
+
+check('bind + lookups', () => {
+  bind(dir, { agentId: 'a1', channel: 'telegram', botId: 'b1' })
+  bind(dir, { agentId: 'a2', channel: 'wechat', botId: 'account' })
+  assert.equal(bindingForBot(dir, 'telegram', 'b1').agentId, 'a1')
+  assert.equal(bindingForAgent(dir, 'a1').channel, 'telegram')
+  assert.equal(bindingForAgent(dir, 'a1').botId, 'b1')
+  assert.equal(bindingsForAgent(dir, 'a1').length, 1, 'one channel per agent')
+  assert.equal(bindingForBot(dir, 'telegram', 'nope'), null)
+  assert.equal(bindingForAgent(dir, 'nope'), null)
+})
+
+check('binding the same agent again REPLACES its channel (v2 invariant)', () => {
+  bind(dir, { agentId: 'a1', channel: 'qq', botId: 'ba1' })
+  assert.equal(bindingForAgent(dir, 'a1').channel, 'qq')
+  assert.equal(bindingForBot(dir, 'telegram', 'b1'), null, 'the old channel is unbound')
+  assert.equal(listBindings(dir).filter((b) => b.agentId === 'a1').length, 1)
+  assert.equal(listBindings(dir).length, 2)
+})
+
+check('rebinding a bot MOVES it (never two agents for one bot)', () => {
+  bind(dir, { agentId: 'a2', channel: 'qq', botId: 'ba1' })
+  assert.equal(bindingForBot(dir, 'qq', 'ba1').agentId, 'a2')
+  assert.equal(listBindings(dir).filter((b) => b.botId === 'ba1').length, 1)
+  // a1 lost its channel to the move: an agent without a channel is unbound
+  assert.equal(bindingForAgent(dir, 'a1'), null)
+  // and a2's previous channel was replaced, not appended
+  assert.equal(listBindings(dir).length, 1)
+})
+
+check('unbind removes exactly one pair (and only for the named agent)', () => {
+  bind(dir, { agentId: 'a1', channel: 'telegram', botId: 'b1' })
+  bind(dir, { agentId: 'a2', channel: 'qq', botId: 'ba1' })
+  unbind(dir, { agentId: 'a1', channel: 'qq', botId: 'ba1' })
+  assert.equal(bindingForBot(dir, 'qq', 'ba1').agentId, 'a2', 'the agent id in the unbind call must match')
+  unbind(dir, { agentId: 'a2', channel: 'qq', botId: 'ba1' })
+  assert.equal(bindingForBot(dir, 'qq', 'ba1'), null)
+})
+
+check('unbindAgent drops the row of one agent', () => {
+  unbindAgent(dir, 'a1')
+  assert.equal(bindingForAgent(dir, 'a1'), null)
+  assert.equal(bindingForBot(dir, 'telegram', 'b1'), null)
+})
+
+check('invalid rows are rejected', () => {
+  assert.throws(() => bind(dir, { agentId: 'A1', channel: 'telegram', botId: 'b1' }), /不合法/)
+  assert.throws(() => bind(dir, { agentId: 'a1', channel: 'telegram', botId: '' }), /不合法/)
+})
+
+check('a corrupt file collapses to the v2 invariant (first row wins twice)', () => {
+  const bad = mkdtempSync(join(tmpdir(), 'fatiao-agentbot-badbind-'))
+  try {
+    writeFileSync(
+      join(bad, 'bindings.json'),
+      JSON.stringify({
+        version: 1,
+        bindings: [
+          { agentId: 'a1', channel: 'telegram', botId: 'b1' },
+          { agentId: 'a1', channel: 'wechat', botId: 'account' }, // second channel for a1: dropped
+          { agentId: 'a2', channel: 'telegram', botId: 'b1' }, // second agent for b1: dropped
+          { agentId: 'a2', channel: 'qq', botId: 'bq1' },
+          { agentId: 'a3', channel: 'signal', botId: 'default' },
+        ],
+      }),
+    )
+    const rows = readBindings(bad)
+    assert.equal(rows.length, 3)
+    assert.equal(bindingForAgent(bad, 'a1').channel, 'telegram')
+    assert.equal(bindingForBot(bad, 'telegram', 'b1').agentId, 'a1')
+    // writing back keeps the collapsed shape
+    assert.equal(listBindings(bad).filter((b) => b.agentId === 'a1').length, 1)
+    assert.equal(listBindings(bad).filter((b) => b.channel === 'qq').length, 1)
+  } finally {
+    rmSync(bad, { recursive: true, force: true })
+  }
+})
+
+check('a missing / corrupt file reads as empty', () => {
+  const bad = mkdtempSync(join(tmpdir(), 'fatiao-agentbot-badbind2-'))
+  try {
+    writeFileSync(join(bad, 'bindings.json'), '{not json')
+    assert.deepEqual(listBindings(bad), [])
+    assert.equal(bindingForAgent(bad, 'a1'), null)
+  } finally {
+    rmSync(bad, { recursive: true, force: true })
+  }
+})
+
+rmSync(dir, { recursive: true, force: true })
+console.log(`\nbindings.selfcheck: ${pass} passed, ${fail} failed`)
+process.exit(fail === 0 ? 0 : 1)

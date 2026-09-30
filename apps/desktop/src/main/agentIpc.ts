@@ -243,7 +243,10 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     editLastUser = false,
     knowledgeBaseIds?: string[],
     attachments?: Array<{ name: string; relPath: string; size?: number }>,
+    skillPaths?: string[],
     onRunBegun?: () => void,
+    /** Pack that started this run; the approval gate treats its own tools as self-config. */
+    callerSlug?: string,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> {
     // Self-heal ghost sessions: callers that hold a stale sessionId (e.g. the
     // connect-qq plugin cache after the user deleted the session) must not run
@@ -338,6 +341,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       goal: displayGoal,
       ...(effectiveOverride ? { model: effectiveOverride } : {}),
       ...(approvalCwd ? { cwd: approvalCwd } : {}),
+      ...(callerSlug ? { callerSlug } : {}),
       approvals: permissionMode.approvals,
     })
 
@@ -523,6 +527,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
                 modelOverride: effectiveOverride ?? undefined,
                 editLastUser,
                 kbs,
+                ...(skillPaths !== undefined ? { skillPaths } : {}),
               })
             } else {
               const { runPiGoal } = await import('./agent/piSession')
@@ -534,6 +539,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
                 modelOverride: effectiveOverride ?? undefined,
                 editLastUser,
                 kbs,
+                ...(skillPaths !== undefined ? { skillPaths } : {}),
               })
             }
 
@@ -656,7 +662,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         const item = runRegistry.peekQueue(sessionId)
         if (!item) return
         try {
-          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser, item.knowledgeBaseIds, item.attachments)
+          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser, item.knowledgeBaseIds, item.attachments, item.skillPaths, undefined, item.callerSlug)
           // If beginRun failed (session still running), don't pop — retry next drain
           if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
             return
@@ -683,6 +689,9 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     editLastUser = false,
     knowledgeBaseIds?: string[],
     attachments?: Array<{ name: string; relPath: string; size?: number }>,
+    skillPaths?: string[],
+    /** Pack that started this run (host service agentRun); see RunAgentGoalOpts. */
+    callerSlug?: string,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string; queued?: boolean }> {
     skipDrain.delete(sessionId)
     // NOTE: the @KB scope for a follow-up is granted in the follow-up branches
@@ -701,6 +710,8 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           editLastUser,
           knowledgeBaseIds,
           attachments,
+          skillPaths,
+          callerSlug,
           enqueuedAt: Date.now(),
           resolve,
           reject: (err: Error) => {
@@ -811,7 +822,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return pending
     }
 
-    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds, attachments, release)
+    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds, attachments, skillPaths, release, callerSlug)
     if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
       return enqueueAwait()
     }
@@ -823,7 +834,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     }
   }
 
-  setAgentGoalRunner(async ({ sessionId, goal, modelOverride, permissionMode, attachments }) => {
+  setAgentGoalRunner(async ({ sessionId, goal, modelOverride, permissionMode, attachments, skillPaths, callerSlug }) => {
     return submitGoal(
       sessionId,
       goal,
@@ -835,6 +846,8 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       false,
       undefined,
       attachments,
+      skillPaths,
+      callerSlug,
     )
   })
 

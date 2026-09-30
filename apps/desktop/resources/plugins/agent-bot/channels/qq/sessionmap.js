@@ -1,0 +1,68 @@
+// sessionmap.js — file-backed QQ channel session records.
+//
+// One record per fatiao session, holding the QQ-specific facts the outbound
+// side needs (which peer, which scope, the msg_id/time that buy passive
+// replies). Written by inbound.js BEFORE the run and read by hooks.js /
+// drain.js / sendfile.js.
+//
+// Sticky room → session ids and the `/new` rotation live in the pack core
+// (deps.sessionIdFor / deps.rotateRoom, backed by this channel's
+// session-ids.json + rooms.json) — not here.
+
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const SAFE_SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/
+
+function assertSessionId(sessionId) {
+  const s = String(sessionId ?? '')
+  if (!SAFE_SESSION_ID.test(s)) {
+    const err = new Error(`invalid session id: ${JSON.stringify(sessionId)}`)
+    err.code = 'E_INVALID_SESSION_ID'
+    throw err
+  }
+  return s
+}
+
+function sessionsDir(dataDir) {
+  return join(String(dataDir), 'sessions')
+}
+
+/** Absolute path of a session's JSON file. */
+export function sessionFile(dataDir, sessionId) {
+  return join(sessionsDir(dataDir), `${assertSessionId(sessionId)}.json`)
+}
+
+/** Reads a session, or null when absent / unreadable / corrupt. */
+export function readSession(dataDir, sessionId) {
+  const file = sessionFile(dataDir, sessionId)
+  if (!existsSync(file)) return null
+  try {
+    const raw = readFileSync(file, 'utf8')
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+/** Merges `patch` into the stored session and writes atomically. */
+export function writeSession(dataDir, sessionId, patch) {
+  const id = assertSessionId(sessionId)
+  const dir = sessionsDir(dataDir)
+  mkdirSync(dir, { recursive: true })
+  const prev = readSession(dataDir, id) || {}
+  const next = { ...prev, ...(patch && typeof patch === 'object' ? patch : {}), sessionId: id }
+  const target = join(dir, `${id}.json`)
+  const tmp = `${target}.${process.pid}.tmp`
+  writeFileSync(tmp, JSON.stringify(next), 'utf8')
+  renameSync(tmp, target)
+  return next
+}
+
+/** Removes a session file. No-op when it does not exist. */
+export function clearSession(dataDir, sessionId) {
+  const file = sessionFile(dataDir, sessionId)
+  if (existsSync(file)) unlinkSync(file)
+}

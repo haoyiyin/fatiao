@@ -1,41 +1,41 @@
 #!/usr/bin/env node
-// channelUiConsistency.selfcheck — cross-pack renderer-half contract for the five
-// channel packs (wechat / telegram / qq / feishu / signal; feishu serves both
-// Feishu and Lark brands since the merge).
+// channelUiConsistency.selfcheck — the agent-bot pack's renderer/backend contract.
 //
-// Each pack's own ui.selfcheck proves the pack alone. This file is the cross-pack
-// gate: the same mistakes that were made by hand once must stay caught when the
-// packs are edited in parallel.
+// The five standalone channel packs (wechat / telegram / qq / feishu / signal)
+// are gone: one pack (`agent-bot`) ships ONE ui/client.js with a section per
+// channel and one adapter under channels/<id>/ per channel. Each channel's own
+// selfcheck proves its transport; this file is the cross-channel gate:
 //
-//   1. every ui/client.js evaluates through `new Function('React','antd', src)`
-//      (the host wrapper) and registers plugin.config / shell.main.plugin /
-//      shell.nav.item with id === registrant === slug;
-//   2. every PORT A name the page calls is host-legal and registered by the
-//      pack's own backend.js;
-//   3. no antd.Modal / Modal.* / window.confirm anywhere (inline pages only);
-//   4. user-facing copy tables carry no internal words;
-//   5. one pairing vocabulary app-wide: the wire is qr:{size,rows}, no
-//      qrDataUrl/qrcodeDataUrl/qrSvgDataUrl name and no data: URL survives in
-//      code, the five qr.js encoders are byte-identical, and every pack that
-//      renders a QR draws it with the same run-length QrView.
+//   1. ui/client.js evaluates through `new Function('React','antd', src)` (the
+//      host wrapper) and registers plugin.config / shell.main.plugin /
+//      shell.nav.item, all with id === registrant === 'agent-bot';
+//   2. every channel directory has exactly one `// ── channel: <id> ──` section
+//      marker in the file (a missing section = a placeholder shipped as a page);
+//   3. PORT A legality: every pack-level `call('name')` is registered by
+//      backend.js and every `channelCall(<channel>, <method>)` names a real
+//      channel directory and a method its adapter actually serves;
+//   4. exactly one antd.Modal (the v6 create flow); no Modal.confirm / window.confirm;
+//   5. user-facing copy carries no internal words;
+//   6. one QR vocabulary: the wire is qr:{size,rows}, the pack root owns the
+//      single qr.js, and the UI draws it with the run-length rect QrView.
 //
 // Fully offline: source + a stub React/antd; nothing renders, nothing connects.
 //
 // Run: node apps/desktop/src/main/channelUiConsistency.selfcheck.mjs
 
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PACKS_DIR = resolve(HERE, '..', '..', 'resources', 'plugins')
-const PACKS = ['wechat-channel', 'telegram-channel', 'qq-channel', 'feishu-channel', 'signal-channel']
-// The packs with a QR pairing/login flow (telegram pairs via a pasted bot token).
-const QR_PACKS = ['qq-channel', 'feishu-channel', 'signal-channel', 'wechat-channel']
+const PACK = join(PACKS_DIR, 'agent-bot')
+const SLUG = 'agent-bot'
 const SEATS = ['plugin.config', 'shell.main.plugin', 'shell.nav.item']
 // Mirror of the host's PORT A regex (hostBridge.registerService).
 const SERVICE_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/
+const CHANNELS = ['feishu', 'qq', 'signal', 'telegram', 'wechat']
 
 let failed = 0
 function check(label, fn) {
@@ -48,22 +48,16 @@ function check(label, fn) {
   }
 }
 
-const uiSource = (slug) => readFileSync(join(PACKS_DIR, slug, 'ui', 'client.js'), 'utf8')
-const qrSource = (slug) => readFileSync(join(PACKS_DIR, slug, 'qr.js'), 'utf8')
-
-/** Every non-selfcheck .js in the pack (the wire-format scan must see pair.js etc.). */
-function packJsFiles(slug) {
-  const dir = join(PACKS_DIR, slug)
-  return readdirSync(dir)
-    .filter((n) => n.endsWith('.js') && !n.endsWith('.selfcheck.mjs'))
+const uiSource = () => readFileSync(join(PACK, 'ui', 'client.js'), 'utf8')
+const packJsFiles = (dir = PACK) =>
+  readdirSync(dir)
+    .filter((n) => n.endsWith('.js'))
     .map((n) => [n, readFileSync(join(dir, n), 'utf8')])
-}
 
 // ── 1. the host wrapper + seat ids ───────────────────────────────────────────
 
-/** Runs exactly what the host runs: new Function('React','antd', src) → half(ctx). */
-function evaluateSeats(slug) {
-  const source = uiSource(slug)
+function evaluateSeats() {
+  const source = uiSource()
   const registered = []
   const slots = {
     register: (opts) => {
@@ -98,155 +92,182 @@ function evaluateSeats(slug) {
   return registered
 }
 
-check('every ui/client.js evaluates through new Function and registers its three seats with id = slug', () => {
-  for (const slug of PACKS) {
-    const registered = evaluateSeats(slug)
-    const bySeat = new Map(registered.map((e) => [String(e && e.name), e]))
-    for (const seat of SEATS) {
-      const hit = bySeat.get(seat)
-      assert.ok(hit, `${slug}: missing seat '${seat}'`)
-      assert.equal(hit.id, slug, `${slug}: ${seat} id must equal the slug`)
-      assert.equal(hit.registrant, slug, `${slug}: ${seat} registrant must equal the slug`)
-    }
+check('ui/client.js evaluates through new Function and registers its three seats with id = agent-bot', () => {
+  const registered = evaluateSeats()
+  const bySeat = new Map(registered.map((e) => [String(e && e.name), e]))
+  for (const seat of SEATS) {
+    const hit = bySeat.get(seat)
+    assert.ok(hit, `missing seat '${seat}'`)
+    assert.equal(hit.id, SLUG, `${seat} id must equal the slug`)
+    assert.equal(hit.registrant, SLUG, `${seat} registrant must equal the slug`)
+  }
+  assert.deepEqual([...bySeat.keys()].sort(), [...SEATS].sort(), 'no extra seats')
+})
+
+// ── 2. one section marker per channel directory ──────────────────────────────
+
+check('every channel directory has exactly one section marker in the UI', () => {
+  const dirs = readdirSync(join(PACK, 'channels'), { withFileTypes: true })
+    .filter((e) => e.isDirectory() && existsSync(join(PACK, 'channels', e.name, 'index.js')))
+    .map((e) => e.name)
+    .sort()
+  assert.deepEqual(dirs, CHANNELS, `the five channel adapters must exist (got ${dirs.join(', ')})`)
+  const src = uiSource()
+  for (const id of dirs) {
+    const marker = `// ── channel: ${id} ──`
+    const count = src.split(marker).length - 1
+    assert.equal(count, 1, `exactly one '${marker}' marker expected, found ${count}`)
   }
 })
 
-// ── 2. PORT A names ──────────────────────────────────────────────────────────
+// ── 3. PORT A legality ───────────────────────────────────────────────────────
 
-/** Service names the pack hands to the host: literal registerService calls plus
- *  the one `const services = { … }` map qq-channel registers in a loop. */
-function registeredPortNames(slug) {
+/** Service names the pack backend registers. */
+function registeredPackServices() {
   const names = new Set()
-  for (const [, src] of packJsFiles(slug)) {
+  for (const [, src] of packJsFiles()) {
     for (const m of src.matchAll(/registerService\('([^']+)'/g)) names.add(m[1])
-    const i = src.indexOf('const services = {')
-    if (i >= 0) {
-      const end = src.indexOf('\n}', i)
-      const block = src.slice(i, end < 0 ? undefined : end)
-      for (const m of block.matchAll(/^\s{2}([a-zA-Z][a-zA-Z0-9_]*)\s*:/gm)) names.add(m[1])
-    }
   }
   return names
 }
 
-check('every PORT A call is host-legal and registered in the pack backend', () => {
-  for (const slug of PACKS) {
-    const names = [...new Set([...uiSource(slug).matchAll(/\b(?:call|act)\(\s*'([^']+)'/g)].map((m) => m[1]))]
-    assert.ok(names.length >= 4, `${slug}: expected several PORT A calls, found ${names.length}`)
-    const registered = registeredPortNames(slug)
-    for (const name of names) {
-      assert.match(name, SERVICE_RE, `${slug}: host gate rejects PORT A name '${name}'`)
-      assert.ok(registered.has(name), `${slug}: ui calls '${name}' but the backend registers [${[...registered].join(', ')}]`)
+/** Service names one channel adapter serves (`const services = { … }`). */
+function registeredChannelMethods(channel) {
+  const src = readFileSync(join(PACK, 'channels', channel, 'index.js'), 'utf8')
+  const names = new Set()
+  const i = src.indexOf('const services = {')
+  assert.ok(i >= 0, `${channel}: no services map`)
+  const end = src.indexOf('\n  }', i)
+  const block = src.slice(i, end < 0 ? undefined : end)
+  for (const m of block.matchAll(/^\s{2,6}(?:'([^']+)'|([a-zA-Z][a-zA-Z0-9_]*))\s*:/gm)) names.add(m[1] ?? m[2])
+  return names
+}
+
+check('every pack-level PORT A call is host-legal and registered in backend.js', () => {
+  const registered = registeredPackServices()
+  assert.ok(registered.size >= 5, `expected several PORT A services, found ${registered.size}`)
+  const ui = uiSource()
+  const calls = new Set()
+  for (const m of ui.matchAll(/(?<!callChannel\()(?<!Channel\()\bcall\(\s*'([^']+)'/g)) calls.add(m[1])
+  assert.ok(calls.size >= 6, `expected several pack PORT A calls, found ${calls.size}`)
+  for (const name of calls) {
+    assert.match(name, SERVICE_RE, `host gate rejects PORT A name '${name}'`)
+    assert.ok(registered.has(name), `ui calls '${name}' but backend.js registers [${[...registered].join(', ')}]`)
+  }
+  for (const name of registered) assert.match(name, SERVICE_RE, `backend registers an illegal name '${name}'`)
+})
+
+check('every channelCall names a real channel + a method that channel serves', () => {
+  const ui = uiSource()
+  const calls = [...ui.matchAll(/callChannel\(\s*'([a-z0-9-]+)'\s*,\s*'([a-zA-Z][a-zA-Z0-9_]*)'/g)].map((m) => [m[1], m[2]])
+  assert.ok(calls.length >= 20, `expected the panels to call their adapters, found ${calls.length}`)
+  const methods = new Map(CHANNELS.map((c) => [c, registeredChannelMethods(c)]))
+  for (const [channel, method] of calls) {
+    assert.ok(CHANNELS.includes(channel), `channelCall names unknown channel '${channel}'`)
+    assert.match(method, SERVICE_RE, `illegal channel method '${method}'`)
+    assert.ok(methods.get(channel).has(method), `channelCall('${channel}', '${method}') but ${channel} serves [${[...methods.get(channel)].join(', ')}]`)
+  }
+  // Every channel is actually reachable from the UI (a channel without a panel
+  // would silently fall back to the generic binder).
+  for (const channel of CHANNELS) {
+    assert.ok(calls.some(([c]) => c === channel), `no channelCall for '${channel}' in the UI`)
+  }
+  const map = ui.match(/const CHANNEL_PANELS = \{([\s\S]*?)\}/)
+  assert.ok(map, 'CHANNEL_PANELS map missing')
+  for (const channel of CHANNELS) assert.ok(map[1].includes(`${channel}:`), `CHANNEL_PANELS has no ${channel} entry`)
+})
+
+check('the page root scrolls (the host .ft-main is overflow:hidden)', () => {
+  const ui = uiSource()
+  assert.ok(/overflowY: 'auto'/.test(ui), 'the page must keep its own scroll container')
+  assert.ok(/height: '100%'/.test(ui), 'the scroll container must be height-capped')
+})
+
+// ── 4. one modal (the create flow); popups banned ────────────────────────────
+
+check('the create flow is an antd.Modal; no Modal.confirm / window.confirm in the pack UI', () => {
+  const ui = uiSource()
+  // v6: creation is a modal; every other flow stays inline. The number of
+  // `antd.Modal` references is one (the destructured component).
+  assert.ok(/antd\.Modal\b/.test(ui), 'the create flow must be an antd Modal')
+  assert.equal((ui.match(/\bantd\.Modal\b/g) || []).length, 1, 'only the create flow may hold a Modal')
+  assert.ok(!/\bModal\s*\.\s*(?:confirm|info|success|error|warning|destroyAll)\b/.test(ui), 'Modal.* must not appear')
+  assert.ok(!/window\.confirm\s*\(/.test(ui), 'window.confirm must not appear')
+})
+
+// ── 5. copy tables ───────────────────────────────────────────────────────────
+
+check('user-facing copy carries no internal words', () => {
+  const BAD = /(插件|随包|工坊|打包|plugin|bundled|workshop|seed|packaging)/i
+  const src = uiSource()
+  const blocks = [...src.matchAll(/copy\(\s*\{[\s\S]*?\},\s*\{[\s\S]*?\},\s*\)/g)].map((m) => m[0])
+  assert.ok(blocks.length >= 5, `expected one copy block per channel, found ${blocks.length}`)
+  const agentTable = src.slice(src.indexOf('const COPY = {'), src.indexOf('const copy = ('))
+  assert.ok(agentTable.length > 500, 'the agent-level copy table looks empty')
+  for (const block of [agentTable, ...blocks]) {
+    const hit = block.match(BAD)
+    assert.ok(!hit, `internal word '${hit && hit[0]}' in user-facing copy`)
+  }
+})
+
+// ── 6. one QR vocabulary ─────────────────────────────────────────────────────
+
+check('exactly one qr.js at the pack root; channels pair through ../../qr.js', () => {
+  const copies = []
+  for (const [name] of packJsFiles()) if (name === 'qr.js') copies.push('root')
+  for (const channel of CHANNELS) {
+    for (const [name] of packJsFiles(join(PACK, 'channels', channel))) if (name === 'qr.js') copies.push(channel)
+  }
+  assert.deepEqual(copies, ['root'], `qr.js copies: ${copies.join(', ')}`)
+  for (const channel of ['qq', 'feishu', 'signal', 'wechat']) {
+    const files = packJsFiles(join(PACK, 'channels', channel))
+    const consumer = files.find(([, src]) => /import\s*\{[^}]*qrMatrixText[^}]*\}\s*from\s*'\.\.\/\.\.\/qr\.js'/.test(src))
+    assert.ok(consumer, `${channel}: no module imports qrMatrixText from ../../qr.js`)
+  }
+})
+
+check('no data: URL QR name survives on any wire path', () => {
+  const scan = (dir) => packJsFiles(dir)
+  for (const [file, src] of [...scan(PACK), ...CHANNELS.flatMap((c) => scan(join(PACK, 'channels', c)))]) {
+    assert.ok(!/qrDataUrl|qrcodeDataUrl|qrSvgDataUrl/.test(src), `${file}: legacy data-URL QR name survives`)
+    for (const line of src.split('\n')) {
+      if (!/data:image/.test(line)) continue
+      const t = line.trim()
+      const isComment = t.startsWith('//') || t.startsWith('*') || t.startsWith('/*')
+      assert.ok(isComment, `${file}: data: URL in code: ${t}`)
     }
   }
 })
 
-// ── 3. inline pages only ─────────────────────────────────────────────────────
-
-check('no antd.Modal / Modal.* / window.confirm in any channel UI', () => {
-  for (const slug of PACKS) {
-    const ui = uiSource(slug)
-    assert.ok(!/antd\.Modal\b/.test(ui), `${slug}: antd.Modal must not appear`)
-    assert.ok(!/\bModal\s*\.\s*(?:confirm|info|success|error|warning|destroyAll)\b/.test(ui), `${slug}: Modal.* must not appear`)
-    assert.ok(!/window\.confirm\s*\(/.test(ui), `${slug}: window.confirm must not appear`)
-  }
-})
-
-// ── 4. copy tables ───────────────────────────────────────────────────────────
-
-/** The zh/en fallback table between `const STRINGS = {` / `const COPY = {` and `const uiLang`. */
-function copyTableSource(slug) {
-  const src = uiSource(slug)
-  const m = src.match(/const (?:STRINGS|COPY) = \{/)
-  assert.ok(m, `${slug}: copy table not found`)
-  const end = src.indexOf('const uiLang', m.index)
-  assert.ok(end > m.index, `${slug}: copy table end not found`)
-  return src.slice(m.index, end)
-}
-
-check('user-facing copy tables contain no internal words', () => {
-  const BAD = /(插件|随包|工坊|打包|plugin|bundled|workshop|seed|packaging)/i
-  for (const slug of PACKS) {
-    const src = copyTableSource(slug)
-    assert.ok(src.length > 200, `${slug}: the copy table looks empty`)
-    const hit = src.match(BAD)
-    assert.ok(!hit, `${slug}: internal word '${hit && hit[0]}' in user-facing copy`)
-  }
-})
-
-// ── 5. one QR vocabulary ─────────────────────────────────────────────────────
-
-check('no data: URL QR name survives on any wire path', () => {
-  for (const slug of PACKS) {
-    for (const [file, src] of packJsFiles(slug)) {
-      assert.ok(!/qrDataUrl|qrcodeDataUrl|qrSvgDataUrl/.test(src), `${slug}/${file}: legacy data-URL QR name survives`)
-      // `data:image` may only appear in prose (the comment explaining why the
-      // data URL did not survive), never in executable code.
-      for (const line of src.split('\n')) {
-        if (!/data:image/.test(line)) continue
-        const t = line.trim()
-        const isComment = t.startsWith('//') || t.startsWith('*') || t.startsWith('/*')
-        assert.ok(isComment, `${slug}/${file}: data: URL in code: ${t}`)
+check('every channel with a QR flow draws it with the run-length rect QrView', () => {
+  const ui = uiSource()
+  const i = ui.indexOf('const QrView')
+  assert.ok(i >= 0, 'QrView not found')
+  const bodyStart = ui.indexOf('=> {', i)
+  let depth = 0
+  let block = ''
+  for (let k = bodyStart + 3; k < ui.length; k++) {
+    if (ui[k] === '{') depth++
+    else if (ui[k] === '}') {
+      depth--
+      if (depth === 0) {
+        block = ui.slice(i, k + 1)
+        break
       }
     }
   }
-})
-
-check('every QR pack ships qrMatrixText and consumes it on its pairing path', () => {
-  for (const slug of QR_PACKS) {
-    const files = packJsFiles(slug)
-    const consumer = files.find(([, src]) => /import\s*\{[^}]*qrMatrixText[^}]*\}\s*from\s*'\.\/qr\.js'/.test(src))
-    assert.ok(consumer, `${slug}: no module imports qrMatrixText from ./qr.js (backend/pair path)`)
-    const ui = uiSource(slug)
-    assert.ok(ui.includes('const QrView'), `${slug}: ui/client.js has no QrView`)
-    assert.ok(ui.includes('QrView({'), `${slug}: QrView is defined but never called`)
+  for (const marker of [
+    "row[x] !== '1'",
+    "while (x + run < size && row[x + run] === '1') run += 1",
+    "rects.push(h('rect', { key: y + ':' + x, x: x, y: y, width: run, height: 1 }))",
+    "viewBox: '0 0 ' + size + ' ' + size",
+  ]) {
+    assert.ok(block.includes(marker), `QrView is missing the run-length rect marker: ${marker}`)
   }
-})
-
-check('the four qr.js encoders are byte-identical (no drift between packs)', () => {
-  const sources = new Set()
-  for (const slug of QR_PACKS) {
-    const src = qrSource(slug)
-    assert.ok(/export function qrMatrixText\(/.test(src), `${slug}: qrMatrixText export missing`)
-    assert.ok(/export function qrMatrix\(/.test(src), `${slug}: qrMatrix export missing`)
-    assert.ok(!/export function qrSvgDataUrl/.test(src), `${slug}: qrSvgDataUrl must be gone`)
-    sources.add(src)
+  // The four pairing channels all render a matrix.
+  for (const marker of ["QrView({ qr: start.qr", "QrView({ qr: pair.matrix", "QrView({ qr: pair.qr", "QrView({ qr: qr.matrix"]) {
+    assert.ok(ui.includes(marker), `QrView call missing: ${marker}`)
   }
-  assert.equal(sources.size, 1, 'the four qr.js copies must not drift')
-})
-
-/** The `const QrView = (...) => { … }` block, brace-matched. */
-function extractQrView(src, slug) {
-  const i = src.indexOf('const QrView')
-  assert.ok(i >= 0, `${slug}: QrView not found`)
-  const bodyStart = src.indexOf('=> {', i)
-  assert.ok(bodyStart > i, `${slug}: QrView body not found`)
-  let depth = 0
-  for (let k = bodyStart + 3; k < src.length; k++) {
-    if (src[k] === '{') depth++
-    else if (src[k] === '}') {
-      depth--
-      if (depth === 0) return src.slice(i, k + 1)
-    }
-  }
-  throw new Error(`${slug}: QrView body never closes`)
-}
-
-check('every QR-rendering UI draws it with the same run-length rect QrView', () => {
-  const blocks = new Map()
-  for (const slug of QR_PACKS) {
-    const block = extractQrView(uiSource(slug), slug)
-    for (const marker of [
-      "if (row[x] !== '1') { x += 1; continue }",
-      "while (x + run < size && row[x + run] === '1') run += 1",
-      "rects.push(h('rect', { key: y + ':' + x, x, y, width: run, height: 1 }))",
-      "viewBox: '0 0 ' + size + ' ' + size",
-    ]) {
-      assert.ok(block.includes(marker), `${slug}: QrView is missing the run-length rect marker: ${marker}`)
-    }
-    blocks.set(slug, block)
-  }
-  assert.equal(new Set(blocks.values()).size, 1, 'the QrView implementations must be byte-identical across packs')
 })
 
 console.log(`\nchannelUiConsistency: ${failed === 0 ? 'all passed' : `${failed} failed`}`)

@@ -213,16 +213,41 @@ check('pythonenv.mjs copies are byte-identical', () => {
   assert(unique.size <= 1, `drifted copies: ${[...pythonenvHashes.entries()].map(([s, h]) => `${s}=${h.slice(0, 8)}`).join(', ')}`)
 })
 
-check('filekey.js copies are byte-identical', () => {
-  const unique = new Set(filekeyHashes.values())
-  assert(filekeyHashes.size >= 5, `expected the five channel packs to ship filekey.js (got ${filekeyHashes.size})`)
-  assert(unique.size <= 1, `drifted copies: ${[...filekeyHashes.entries()].map(([s, h]) => `${s}=${h.slice(0, 8)}`).join(', ')}`)
+check('filekey.js and qr.js exist exactly once, at the agent-bot pack root', () => {
+  // The five channel packs each carried their own copy; agent-bot keeps ONE of
+  // each at the root and the channel adapters import `../../filekey.js` /
+  // `../../qr.js`. A second copy is what re-introduced the double-send / drifted
+  // QR encoder in the pack era.
+  const found = []
+  const walkPack = (dir, rel) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === 'data') continue
+      const abs = join(dir, entry.name)
+      const relPath = rel ? `${rel}/${entry.name}` : entry.name
+      if (entry.isDirectory()) walkPack(abs, relPath)
+      else if (entry.name === 'filekey.js' || entry.name === 'qr.js') found.push(relPath)
+    }
+  }
+  walkPack(join(PACKS_DIR, 'agent-bot'), '')
+  assert(
+    JSON.stringify(found.sort()) === JSON.stringify(['filekey.js', 'qr.js']),
+    `agent-bot must ship exactly one filekey.js + one qr.js at its root (found: ${found.join(', ') || 'none'})`,
+  )
+  assert(filekeyHashes.has('agent-bot'), 'agent-bot ships filekey.js')
+  const seen = new Set(filekeyHashes.values())
+  assert(seen.size === 1 && filekeyHashes.size === 1, `unexpected extra filekey.js copies: ${[...filekeyHashes.keys()].join(', ')}`)
+  for (const channel of ['wechat', 'telegram', 'qq', 'feishu', 'signal']) {
+    const dir = join(PACKS_DIR, 'agent-bot', 'channels', channel)
+    const consumers = readdirSync(dir).filter((n) => n.endsWith('.js'))
+    const usesFilekey = consumers.some((n) => /from '(\.\.\/)+filekey\.js'/.test(readFileSync(join(dir, n), 'utf8')))
+    assert(usesFilekey, `${channel}: no adapter imports the shared filekey.js`)
+  }
 })
 
 // The helper itself: the dedupe key must fold `./` segments and symlinks so a
 // relative `artifact.import` and an absolute `MEDIA:` line collide. One copy is
-// exercised here; the hash guard above keeps the other four byte-identical.
-const { absoluteFilePath, canonicalFilePath } = await import(pathToFileURL(join(PACKS_DIR, 'telegram-channel', 'filekey.js')).href)
+// exercised here; the single-copy guard above keeps it that way.
+const { absoluteFilePath, canonicalFilePath } = await import(pathToFileURL(join(PACKS_DIR, 'agent-bot', 'filekey.js')).href)
 // The SEND path must be absolute (a relative one only resolves when the process
 // cwd is the session cwd — true in the sandbox seat, not in the inproc seat), but
 // it must NOT be realpath-folded: logs, jail checks and outbox entries should show

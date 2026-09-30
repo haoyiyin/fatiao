@@ -768,7 +768,15 @@ export async function provideHostServices(): Promise<void> {
   const { runAgentGoal } = await import('./agent/runAgentGoal')
   const { ensureSessionDir } = await import('./session/store')
   const { getAutomationsDataRoot } = await import('./pluginHost/purgeJobs')
-  provideHostService('agentRun', (args) => runAgentGoal(args as Parameters<typeof runAgentGoal>[0]))
+  provideHostService('agentRun', (args, callerSlug) =>
+    // The caller slug rides into the run so the approval gate can recognise the
+    // pack running its own tools (self-config) without a model verdict.
+    runAgentGoal(
+      callerSlug
+        ? ({ ...(args as object), callerSlug } as Parameters<typeof runAgentGoal>[0])
+        : (args as Parameters<typeof runAgentGoal>[0]),
+    ),
+  )
   provideHostService('invokePluginTool', (args) => {
     const a = args as { name: string; args: unknown; ctx: { id: string; runId?: string } }
     return invokePluginTool(getAutomationsDataRoot(), a.name, a.args, a.ctx)

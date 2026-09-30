@@ -116,12 +116,21 @@ Notes that save a debugging session:
 - `completeOnce({system, user})` is a **single-shot, non-streaming** completion on the user's current
   model (host-capped: 100k prompt chars, 4 concurrent calls per pack, 10 min deadline). Packs must
   serialise their own LLM calls.
-- `agentRun({sessionId, goal, permissionMode, attachments?})` runs a full agent turn for a session
+- `agentRun({sessionId, goal, permissionMode, attachments?, skillPaths?})` runs a full agent turn for a session
   (streaming, tools, queue). Use it when you want the app's own chat surface to do the work.
   `attachments` = `{name, relPath, size?}[]` already staged in the session (`uploads/<name>` layout);
   the host inlines small text files into the goal, notes the rest by path, and emits them back as
   `user_message.attachments` (one preview artifact each) — the chat row then renders the same file CARD
   a composer upload gets, which is why a channel pack passes its inbound files here.
+  `skillPaths` = **the skills this one run may load**, as absolute directory paths. Every entry must
+  realpath inside `dataRoot` and be an existing directory; a violation fails the run closed. Semantics:
+  `undefined` = the global enabled set (default); `[]` = **this run has no skills at all** (do not fall
+  back to the global set); a list = exactly those skill directories (pi loads each one). This is how a
+  pack gives one agent its own skill tree without touching `agent/skills/**`.
+  **Fingerprint rule:** the resident pi session is reused only while its prompt inputs match, keyed by
+  `computePromptInputsFingerprint({skillPaths, kbs})` in the host. Any new per-run prompt input a pack
+  invents must join that fingerprint, or the model keeps the first run's system prompt after the pack
+  changes the set (switch agent / edit a skill / toggle "reuse").
 - `agentCancel({sessionId})` stops that session's active run — same mechanism as the Stop button: the
   native pi queue is kept, and an unknown/idle session answers `{ok:true, value:{alreadyIdle:true}}`
   instead of throwing.
@@ -175,6 +184,50 @@ export function createPiExtensions(api) {
 `koffi`, `linkedom`, `turndown`, `@mozilla/readability`, `electron`, `@ff-labs/fff-node`,
 `better-sqlite3`, `node:fs`, `node:path`, `node:child_process`. Anything else throws at load — a pack
 cannot reach arbitrary host modules through this port (that is the containment boundary).
+
+## Multi-channel packs (the agent-bot shape)
+
+One pack may serve several transports. `agent-bot` is the reference: an agent-first pack with five
+channel adapters and ONE UI file.
+
+```
+agent-bot/
+  backend.js                 the only long-connection owner (main seat)
+  pi-extension.js            PORT B: persona + channel appendix by sessionId
+  agents.js / bindings.js    agent records + which agent owns which bot
+  sessionmap-core.js         roomKey + sticky session ids (ONE producer)
+  filekey.js / qr.js         shared helpers — exactly one copy, channels import ../../
+  channels/
+    <id>/index.js            the adapter (see below)
+    registry.js              auto-discovers channel directories
+```
+
+Adapter contract (frozen in the pack's `channels/CONTRACT.md`):
+
+```js
+export const id = 'telegram'                 // MUST equal the directory name
+// label/caps are UI hints; createRuntime is side-effect free
+export function createRuntime(deps) {
+  return { start, stop, status, service(method, args),
+           agentIdForBot(botId), hooks, tools }
+}
+```
+
+Rules that keep N channels in one process sane:
+
+- **One connection owner.** Pollers, websockets and child processes start in `start()` and stop in
+  `stop()` inside the main-seat runtime. The pi seat's `hooks` only send; never open a second listener.
+- **Per-channel state lives under `deps.dataDir(channel)`**, channel settings in its own `config.json` —
+  NOT in `options.json` (that file is a full replacement of scalar keys). Secrets stay on disk and the
+  UI only ever receives masks ('••••' echo = keep the stored value).
+- **Fail closed per channel**: a broken adapter contributes nothing; the pack logs and keeps going.
+- **Methods** are plain identifiers (`/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/`). A dotted name (`bots.list`)
+  throws at `register()` time and kills the whole pack (the host rejects it).
+- **Session identity is derived once**: `roomKey = <agentId>|<channel>|<botId>|<peerKey>` and one hash
+  producer for ids. If you migrate old sessions, rewrite the keys instead of the ids so history keeps
+  resolving.
+- **Discovery is by directory**: adding a channel adds a directory — registry, UI sections and
+  selfchecks pick it up (see `agent-bot/ui/client.js` for the sectioned single-file UI pattern).
 
 ## Data
 

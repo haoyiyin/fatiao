@@ -8,6 +8,7 @@ import { detectShellRuntime } from './shellDetect'
 import { traceCategoryField, safeSystemPromptPreview } from './traceEvents'
 import { toolResultText } from './toolResultText'
 import { reportSkillDiagnostics } from './skillDiagnostics'
+import { resolveRunSkillPaths } from './skillPaths'
 import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
 import { createBashWithHardTimeout } from './bashGuard'
 import { wrapFileToolDefinitions } from './sandboxToolGuards'
@@ -96,6 +97,8 @@ export async function runPiGoal(
     modelOverride?: { providerId: string; modelId: string }
     editLastUser?: boolean
     kbs?: Array<{ id: string; name: string }>
+    /** Per-run skill override; omitted = global enabled set, [] = no skills. */
+    skillPaths?: string[]
   },
 ): Promise<{ ok: boolean; message: string; fatiaoCode?: string }> {
   const emitRaw = (e: AgentEvent) => opts.onEvent(e)
@@ -138,8 +141,19 @@ export async function runPiGoal(
   mkdirSync(agentDir, { recursive: true })
   const skillsPath = join(dataRoot, 'agent', 'skills')
   mkdirSync(skillsPath, { recursive: true })
-  const { resolveEnabledSkillPaths } = await import('../skillsStore')
-  const enabledSkillPaths = resolveEnabledSkillPaths(dataRoot)
+  // Per-run skill set (agent-bot port): validated + jailed inside dataRoot.
+  // undefined → global enabled set (today's behaviour). Fail closed before any
+  // session/prompt work on a bad path.
+  const runSkillResolution = resolveRunSkillPaths({ dataRoot, requested: opts.skillPaths })
+  if (!runSkillResolution.ok) {
+    const msg = runSkillResolution.error ?? 'invalid skillPaths'
+    // Raw message (no classifyAgentError): the offending path must survive to
+    // the UI, never be flattened into "模型调用失败".
+    emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: msg })
+    endAgentToolRunContext(sessionId, runId)
+    return { ok: false, message: msg }
+  }
+  const runSkillPaths = runSkillResolution.paths
   process.env['PI_CODING_AGENT_DIR'] = agentDir
 
   // Shell before factories (bash guard needs path)
@@ -381,7 +395,7 @@ export async function runPiGoal(
     noExtensions: true,
     noSkills: true,
     // Never fall back to skills root — empty means load none (disable must stick).
-    additionalSkillPaths: enabledSkillPaths,
+    additionalSkillPaths: runSkillPaths,
     noContextFiles: true,
     noPromptTemplates: true,
     noThemes: true,
@@ -417,7 +431,7 @@ export async function runPiGoal(
   // a fresh loader — otherwise the model-facing prompt keeps the FIRST run's
   // skills/KBs while the preview row shows the current one.
   const promptInputsFingerprint = computePromptInputsFingerprint({
-    skillPaths: enabledSkillPaths,
+    skillPaths: runSkillPaths,
     kbs: opts.kbs,
   })
   const cached = getResident(sessionId)
