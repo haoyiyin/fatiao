@@ -1,51 +1,48 @@
 // refineCore — pack-owned port of src/main/agent/harness/refineCore.ts.
 // Pure refinement pipeline (parse → validate → apply → rollback). No I/O, no LLM.
-//
-// FACTORY_SLUGS mirrors the host copy verbatim (it was already a stale snapshot
-// of skillsStore.FACTORY_SKILLS there); a move must not silently change which
-// slugs are protected from refinement edits.
+
+import { skillDirName, splitDocFrontmatter } from './evolutionStore.js'
 
 export const TRUNCATED_JSON_ERROR = 'TRUNCATED_JSON_ERROR'
 
 export const REFINEMENT_MAX_OUTPUT_TOKENS = 32000
 export const AUTO_REFINE_MAX_OUTPUT_TOKENS = 4096
 
-// source of truth: skillsStore.ts FACTORY_SKILLS (host copy, ported verbatim).
+// Source of truth: `FACTORY_SKILLS` in apps/desktop/src/main/skillsStore.ts.
+// This pack is plain ESM and cannot import the host's TS module, so the list is
+// a snapshot kept equal by refineCore.selfcheck.mjs (it fails the build when
+// either side drifts).
 const FACTORY_SLUGS = new Set([
   'caveman',
   'ponytail',
-  'docx',
+  // work
+  'fatiao-docs',
+  'fatiao-sheets',
+  'fatiao-slides',
   'pdf',
-  'pptx',
-  'xlsx',
-  'powerpoint',
-  'nano-pdf',
   'ocr-and-documents',
   'smart-ocr',
   'document-to-action-items',
   'meeting-action-items',
-  'teams-meeting-pipeline',
   'weekly-review-planning',
-  'product-price-monitor',
   'maps',
   'himalaya',
   'email-inbox-triage',
+  'typed-decisions',
   'agent-browser',
-  'instant-site',
-  'blogwatcher',
-  'competitor-news-monitor',
+  'plugin-authoring',
+  'write-a-skill',
+  // publish — ship the deployed artifact (bundled with the cf-publish plugin)
+  'cloudflare-deploy',
+  // research
   'grounded-citations',
   'llm-wiki',
-  'research-paper-writing',
+  // creative
   'frontend-design',
   'easy-subtitle',
-  'qwen3-tts-voice-clone',
   'youtube-content',
   'architecture-diagram',
-  'ascii-art',
-  'ascii-video',
   'claude-design',
-  'comfyui',
   'design-md',
   'excalidraw',
   'humanizer',
@@ -54,8 +51,32 @@ const FACTORY_SLUGS = new Set([
   'popular-web-designs',
   'pretext',
   'sketch',
-  'songwriting-and-ai-music',
 ])
+
+/**
+ * Factory protection must survive id variants: the evolution mirror dir is
+ * derived with `skillDirName` ("Fatiao-Slides" / "FATIAO-SLIDES" / "fatiao_slides"
+ * all materialize as `fatiao-slides`), so normalize before comparing.
+ */
+function isFactorySlug(id) {
+  if (typeof id !== 'string' || !id.trim()) return false
+  try {
+    return FACTORY_SLUGS.has(skillDirName(id))
+  } catch {
+    return false
+  }
+}
+
+/** `name:` from a SKILL.md-style frontmatter block (skills load by that name). */
+function frontmatterName(content) {
+  if (typeof content !== 'string') return null
+  // Must use the SAME tolerant parser the materializer uses (buildEvolutionSkillDoc ->
+  // splitDocFrontmatter). A stricter regex here is a bypass, not a filter: BOM, a leading
+  // space or a tab before `name:` all materialize into a real `name: <factory slug>` that pi
+  // then loads, so the guard has to read the doc exactly the way the writer will.
+  const name = splitDocFrontmatter(content).keys.get('name')
+  return name ? name.trim() || null : null
+}
 
 /** Find the first `{` … last `}` slice and JSON.parse it; tolerate fences/wrappers. */
 export function extractJsonObject(text) {
@@ -176,7 +197,7 @@ export function validateEdit(edit, state) {
   if (edit.kind === 'prompt' && edit.id === 'base_system_prompt') {
     return { ok: false, error: 'BASE_SYSTEM_PROMPT_IMMUTABLE' }
   }
-  if (edit.kind === 'skill' && FACTORY_SLUGS.has(edit.id)) {
+  if (edit.kind === 'skill' && (isFactorySlug(edit.id) || isFactorySlug(frontmatterName(edit.content)))) {
     return { ok: false, error: 'FACTORY_SLUG_REJECTED' }
   }
 
@@ -263,7 +284,7 @@ export function applyRefinementProposal(proposal, baseline, state) {
         return
       }
       // Derived slug must not collide with factory/system skill slugs.
-      if (FACTORY_SLUGS.has(entryId)) {
+      if (isFactorySlug(entryId)) {
         applied.push({ edit, applied: false, error: 'FACTORY_SLUG_REJECTED' })
         return
       }
