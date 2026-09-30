@@ -34,7 +34,7 @@ Six kinds:
 
 ## `native` tools with `seat:'agent'`
 
-Add `"seat": "agent"` to run the handler **in the pi seat** (inside a run, with run identity):
+Add `"seat": "agent"` to run the handler **in the agent seat** (inside a run, with run identity):
 
 ```json
 {

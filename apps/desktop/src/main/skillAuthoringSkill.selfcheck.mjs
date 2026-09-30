@@ -95,7 +95,7 @@ check('uninstalled.json tombstones still exist', /uninstalled\.json/.test(store)
 
 // ── the mechanisms the doc tells the agent to use ───────────────────────────
 
-const evolutionExt = rel('resources/plugins/evolution/pi-extension.js')
+const evolutionExt = rel('resources/plugins/evolution/extension.js')
 check('skill_author tool still registered by the evolution pack', /skill_author/.test(evolutionExt))
 const evolutionManifest = rel('resources/plugins/evolution/plugin.json')
 check('evolution pack still ships the skill-saving prompt appendix', /promptAppendix/.test(evolutionManifest) && /skill_author/.test(evolutionManifest))

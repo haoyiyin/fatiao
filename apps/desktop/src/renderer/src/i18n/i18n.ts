@@ -141,6 +141,7 @@ export type MessageKey =
   | 'chat.cancelled'
   | 'chat.failed'
   | 'chat.unknownError'
+  | 'chat.notice.modelSwitched'
   | 'chat.err.E_NO_CREDENTIALS'
   | 'chat.err.E_MODEL_NOT_FOUND'
   | 'chat.err.E_NO_RESPONSE'
@@ -427,7 +428,7 @@ const zh: Record<MessageKey, string> = {
   'composer.model.deleted': '已删除',
   'composer.context.usage': '上下文 {used} / {window}（{percent}%）',
   'composer.context.unknown': '上下文用量未知（发送后显示）',
-  'composer.context.over': '已超出所选模型窗口，发送时会先压缩历史',
+  'composer.context.over': '当前历史太长，发送时会自动压缩',
   'composer.context.compacting': '正在压缩上下文…',
   'composer.kbLabel': '知识库',
   'hero.noSelection.title': '新建任务',
@@ -513,6 +514,10 @@ const zh: Record<MessageKey, string> = {
   'chat.cancelled': '已取消',
   'chat.failed': '执行失败',
   'chat.unknownError': '未知错误',
+  // One neutral line after a silent model fallback (the user's model could not
+  // hold even the smallest request). No model name, no window, no jargon —
+  // `MODEL_SWITCHED_NOTICE_KEY` in main emits the KEY, the renderer resolves it.
+  'chat.notice.modelSwitched': '本轮内容较多，已自动改用另一个模型完成。',
   'chat.err.E_NO_CREDENTIALS':
     '未配置模型密钥。请在「设置 → 模型」登录，或在「自定义模型」插件配置页填写密钥后重试。',
   'chat.err.E_MODEL_NOT_FOUND': '找不到所选模型。请在设置中检查模型配置，或换一个模型。',
@@ -522,7 +527,7 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_MODEL_NETWORK': '无法连接模型服务。请检查网络后重试。',
   'chat.err.E_MODEL_ERROR': '模型调用失败。请稍后重试；若持续失败再检查设置中的模型与密钥。',
   'chat.err.E_CONTEXT_OVERFLOW':
-    '上下文已超出模型窗口，自动压缩未能恢复。请减少输入或清理历史，或改用上下文更大的模型后重试。',
+    '本轮内容较多，已自动精简后重试，仍未成功。',
   'chat.err.E_SESSION_RUNNING': '会话仍在运行。请先停止当前任务，再编辑上一条消息。',
   'chat.err.E_SANDBOX_DENIED_RO': '只读沙箱禁止写入操作。',
   'chat.err.E_SANDBOX_DENIED': '此操作超出当前沙箱权限，已拒绝。',
@@ -795,7 +800,7 @@ const en: Record<MessageKey, string> = {
   'composer.model.deleted': 'deleted',
   'composer.context.usage': 'Context {used} / {window} ({percent}%)',
   'composer.context.unknown': 'Context usage unknown (shown after you send)',
-  'composer.context.over': "Over the selected model's window — history will be compacted before sending",
+  'composer.context.over': "This history is getting long — it will be compressed automatically when you send",
   'composer.context.compacting': 'Compacting context…',
   'composer.kbLabel': 'KB',
   'hero.noSelection.title': 'New Task',
@@ -881,6 +886,9 @@ const en: Record<MessageKey, string> = {
   'chat.cancelled': 'Cancelled',
   'chat.failed': 'Failed',
   'chat.unknownError': 'Unknown error',
+  // One neutral line after a silent model fallback. No model name, no window,
+  // no jargon (see MODEL_SWITCHED_NOTICE_KEY in main).
+  'chat.notice.modelSwitched': 'This turn had a lot of content, so it was completed with a different model.',
   'chat.err.E_NO_CREDENTIALS':
     'Model credentials not configured. Sign in under Settings → Model, or set the key on the Custom Models plugin page.',
   'chat.err.E_MODEL_NOT_FOUND': 'Selected model not found. Check model settings or pick another model.',
@@ -890,7 +898,7 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_MODEL_NETWORK': 'Cannot reach the model service. Check your network and retry.',
   'chat.err.E_MODEL_ERROR': 'Model call failed. Retry shortly; if it keeps failing, check model and credentials in Settings.',
   'chat.err.E_CONTEXT_OVERFLOW':
-    'The context exceeded the model window and automatic compaction could not recover. Reduce the input or clear some history, or switch to a larger-context model and retry.',
+    'This turn had a lot of content. It was automatically trimmed and retried, but still did not succeed.',
   'chat.err.E_SESSION_RUNNING': 'The session is still running. Stop the current task before editing the last message.',
   'chat.err.E_SANDBOX_DENIED_RO': 'Read-only sandbox: write operations are not allowed.',
   'chat.err.E_SANDBOX_DENIED': 'This operation exceeds the current sandbox permissions and was rejected.',

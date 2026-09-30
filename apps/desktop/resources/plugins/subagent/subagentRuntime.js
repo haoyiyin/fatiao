@@ -8,10 +8,10 @@
 // Plain ESM, node core only: this module is imported by backend.js, which runs
 // in BOTH seats (Electron main and the sandboxed agent worker). Children are
 // spawned by the caller through an injected spawnChild fn; this file never
-// constructs a pi session.
+// constructs a child session.
 
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 // ── Tool names + constants (ported from types.ts) ──
@@ -38,8 +38,28 @@ export const TEXT_CAP = 8000
 export const MAX_CONCURRENT = 10
 export const EMIT_THROTTLE_MS = 200
 
-/** Selfcheck-friendly constant; the session dir holds this file. */
-export const SUBAGENT_STATE_FILE = 'pi-subagents-state.json'
+/**
+ * Session-dir snapshot the host re-reads on re-subscribe. The legacy
+ * pi-subagents-state.json is only honored as a fallback so an existing data
+ * dir keeps its dock snapshot; the first write migrates it (see
+ * migrateSubagentStateFile). Keep in sync with
+ * apps/desktop/src/main/session/sessionLayout.ts.
+ */
+export const SUBAGENT_STATE_FILE = 'subagents-state.json'
+export const LEGACY_SUBAGENT_STATE_FILE = 'pi-subagents-state.json'
+
+/** Move a legacy snapshot onto the new name; never destroys anything. */
+export function migrateSubagentStateFile(sessionCwd) {
+  try {
+    const next = join(sessionCwd, SUBAGENT_STATE_FILE)
+    const legacy = join(sessionCwd, LEGACY_SUBAGENT_STATE_FILE)
+    if (!existsSync(legacy) || existsSync(next)) return
+    renameSync(legacy, next)
+  } catch {
+    // best-effort migration — a failure leaves the legacy file untouched and
+    // the host still reads it through its own fallback
+  }
+}
 
 export function appendCapped(prev, delta, cap = TEXT_CAP) {
   const next = prev + delta
@@ -289,6 +309,9 @@ export class SubagentManager {
     if (!sessionCwd) return
     try {
       mkdirSync(sessionCwd, { recursive: true })
+      // Silent first-write migration: an existing data dir holds the legacy
+      // name; move it so old and new sessions end up on the same file.
+      migrateSubagentStateFile(sessionCwd)
       writeFileSync(
         join(sessionCwd, SUBAGENT_STATE_FILE),
         JSON.stringify({

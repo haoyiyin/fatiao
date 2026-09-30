@@ -20,7 +20,7 @@ export function createRuntime(deps) { … }
 
 `createRuntime(deps)` MUST be side-effect free: it only closes over state. All
 network work (pollers, sockets, timers, child processes) starts in `start()` and
-stops in `stop()`; the pack's `pi-extension.js` calls `createRuntime` in the
+stops in `stop()`; the pack's `extension.js` calls `createRuntime` in the
 agent seat to reach `hooks` and must never spawn a second poller.
 
 A channel with **no bot list** (a single linked account: `signal`) uses the
@@ -41,7 +41,7 @@ virtual bot from `botsList` / `status().bots`.
                                // questions are asked one per turn by the run appendix inside
                                // the agent's own reply.
   agentIdForBot(botId),        // via deps.bindings — string | null
-  hooks: {                     // PORT B bodies, called from the pack's pi-extension
+  hooks: {                     // PORT B bodies, called from the pack's extension
     beforeAgentStart(hookCtx), // optional → { systemPrompt } | undefined
     messageEnd(hookCtx),       // optional
     toolStart(hookCtx),        // optional (progress line at tool start)
@@ -142,7 +142,7 @@ never in `options.json` (full replacement + scalar-only).
 * Persona and 过程消息 come from the AGENT record (bindings → agent), never from
   the bot record.
 * `runAgent` is the only way to start a turn: it records the session context the
-  pi-extension reads and passes `skillPaths`. Do not call `host.call('agentRun')`
+  extension reads and passes `skillPaths`. Do not call `host.call('agentRun')`
   directly.
 * Secrets stay in `dataDir(channel)` and masked to the UI (`'••••'` echo keeps
   the stored value).

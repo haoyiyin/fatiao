@@ -132,6 +132,14 @@ export type AgentEvent = {
   result?: unknown
   message?: string
   fatiaoCode?: string
+  /**
+   * i18n key of a USER-VISIBLE system line (assistant_text channel), resolved by
+   * the renderer through `t(locale, noticeKey)` — main never knows the UI
+   * language, exactly like `fatiaoCode` → `chat.err.<code>`. The event's `text`
+   * is then ignored. Used by `chat.notice.modelSwitched` (a silent model
+   * fallback); the key must also exist in the seven shipped `locale-*` packs.
+   */
+  noticeKey?: string
   /** ask_user HITL */
   requestId?: string
   askKind?: 'select' | 'input' | 'confirm'

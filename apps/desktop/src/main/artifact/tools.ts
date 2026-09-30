@@ -14,6 +14,12 @@ import { existsSync, readFileSync, statSync, copyFileSync, mkdirSync, writeFileS
 import { extname, basename, dirname, resolve, relative, isAbsolute, sep, join } from 'path'
 
 import { resolveSessionCwd } from '../session/store'
+import {
+  LEGACY_SUBAGENTS_DIR,
+  LEGACY_TRANSCRIPTS_DIR,
+  SUBAGENTS_DIR,
+  TRANSCRIPTS_DIR,
+} from '../session/sessionLayout'
 import { appendDiag } from '../agent/agentDiag'
 
 // ── Image content validation ──
@@ -87,7 +93,16 @@ function validateFileContent(
 
 // ── Session-cwd file auto-card ──
 
-const AUTO_CARD_SKIP_NAMES = new Set(['pi-sessions', 'pi-subagents', 'node_modules', '.git'])
+const AUTO_CARD_SKIP_NAMES = new Set([
+  // current + legacy session-artifact dir names (legacy so a pre-rename session
+  // folder is skipped just the same)
+  TRANSCRIPTS_DIR,
+  SUBAGENTS_DIR,
+  LEGACY_TRANSCRIPTS_DIR,
+  LEGACY_SUBAGENTS_DIR,
+  'node_modules',
+  '.git',
+])
 
 /** Basename skip only — any ext (incl. none) can card. */
 export function shouldAutoCard(name: string): boolean {
@@ -96,7 +111,14 @@ export function shouldAutoCard(name: string): boolean {
   return true
 }
 
-const IGNORED_DIR_SEGMENTS = new Set(['pi-sessions', 'pi-subagents', 'node_modules', '.git'])
+const IGNORED_DIR_SEGMENTS = new Set([
+  TRANSCRIPTS_DIR,
+  SUBAGENTS_DIR,
+  LEGACY_TRANSCRIPTS_DIR,
+  LEGACY_SUBAGENTS_DIR,
+  'node_modules',
+  '.git',
+])
 export const FILE_IMPORT_MAX = 24 * 1024 * 1024
 const MD_MAX = 524288
 const HTML_MAX = 1048576

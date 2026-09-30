@@ -1,7 +1,7 @@
 // protocol.js — pure constants + codecs for the Telegram Bot API channel.
 //
 // No module-level mutable state: the pack is imported twice (main backend and
-// pi-extension worker) and the two instances must not share anything. Only pure
+// extension worker) and the two instances must not share anything. Only pure
 // functions and frozen constants live here.
 //
 // Protocol facts below were verified against the official Bot API reference on

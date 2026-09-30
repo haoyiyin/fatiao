@@ -1,6 +1,6 @@
 import type { Message, Artifact } from '../types/session'
 export const DISPLAY_MESSAGE_CAP = 200
-// Disk SoR is pi-sessions transcript; localStorage is display cache only.
+// Disk SoR is the transcripts transcript; localStorage is display cache only.
 // capForDisplay trims memory view, not disk. See storage.ts.
 export interface TranscriptMessage { id: string; role: 'user' | 'assistant'; content: string; createdAt: number; thinking?: string; thinkingCollapsed?: boolean }
 /** Content-aware: true when local is missing any transcript chat id, or transcript head/tail absent in local. Count alone not enough (cap trims tail, not content). */

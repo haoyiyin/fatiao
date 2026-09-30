@@ -3,6 +3,10 @@ import { join, resolve, dirname } from 'path'
 import { fileURLToPath } from 'node:url'
 import { pluginsRoot } from './pluginsStore'
 import { validateClientJs } from './validateClientJs'
+import {
+  PACK_AGENT_EXTENSION_FILE,
+  PACK_LEGACY_PI_EXTENSION_FILE,
+} from './pluginHost/packPiExtensions'
 
 function isPluginBundleRoot(p: string): boolean {
   try {
@@ -233,9 +237,10 @@ function mergeMoveInto(from: string, to: string, rename: MigrateRename): void {
 /**
  * Migrate ONE pack's pre-ownership store into its own data/ dir.
  *
- * Inert until the pack has TAKEN OWNERSHIP of its store (it ships a
- * pi-extension.js): until the new pack lands, nothing reads `api.dataDir`, and
- * an older pack still uses the legacy locations, so moving the files would look
+ * Inert until the pack has TAKEN OWNERSHIP of its store (it ships an extension
+ * entry file — `extension.js`, or the legacy `extension.js` name): until the
+ * new pack lands, nothing reads `api.dataDir`, and an older pack still uses the
+ * legacy locations, so moving the files would look
  * like data loss. Called per slug from the pack backend load path (enable /
  * install / update / boot) — NOT only once at boot, because the pack that owns
  * the store is what makes reading `data/` possible in the first place.
@@ -248,7 +253,13 @@ export function migratePackDataForSlug(
   const plan = LEGACY_PACK_STORES[slug]
   if (!plan) return
   const packDir = join(pluginsRoot(dataRoot), slug)
-  if (!existsSync(join(packDir, 'pi-extension.js'))) return
+  // Ownership gate: the current entry file name wins, the legacy name still counts.
+  if (
+    !existsSync(join(packDir, PACK_AGENT_EXTENSION_FILE)) &&
+    !existsSync(join(packDir, PACK_LEGACY_PI_EXTENSION_FILE))
+  ) {
+    return
+  }
   for (const { from, to } of plan) {
     mergeMoveInto(join(dataRoot, 'agent', from), join(packDir, 'data', ...to), rename)
   }

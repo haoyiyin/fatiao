@@ -386,7 +386,7 @@ await check('inbound resolves bot → AGENT → sessionId + the agent skillPaths
   eq(host.ensured[0].firstMessage, '第一个问题', 'first message becomes the session title')
   eq(host.ensured[0].permissionMode, { approvals: 'auto' }, 'same mode as the run')
 
-  // The pack-level record the pi-extension reads names the agent + bot + chat.
+  // The pack-level record the extension reads names the agent + bot + chat.
   const ctx = deps.sessionContext(sessionId)
   eq(ctx.agentId, agentA.id, 'context → agent')
   eq(ctx.channel, 'feishu', 'context → channel')

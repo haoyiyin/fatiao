@@ -136,7 +136,7 @@ async function main(): Promise<number> {
 
   // ── 6. backend agent-tool registrations match pack declarations ──
   // The three migrated packs expose agent-seat tools through backend.js, not
-  // pi-extension.js. Load each real backend from this worktree and compare its
+  // extension.js. Load each real backend from this worktree and compare its
   // registered tool names against tools.json; this catches stale/missing files.
   const packRoot = join(process.cwd(), 'resources', 'plugins')
   check('agentTools.worktreePath', existsSync(join(packRoot, 'ask', 'backend.js')), packRoot)
@@ -157,12 +157,12 @@ async function main(): Promise<number> {
   }
   check('agentTools.packLoad', agentPackErrors.length === 0, agentPackErrors.join(' | ') || 'todo/ask/subagent backends loaded from worktree')
 
-  // ── 7. memory pi-extension remains PORT B ──
+  // ── 7. memory extension remains PORT B ──
   const mockPi: any = { registerTool: () => {}, on: () => {} }
-  const memPath = join(packRoot, 'memory', 'pi-extension.js')
+  const memPath = join(packRoot, 'memory', 'extension.js')
   try {
     const mod: any = await import(pathToFileURL(memPath).href)
-    const memCaps = (await mod.createPiExtensions({
+    const memCaps = (await mod.createExtensions({
       slug: 'memory', dataRoot, agentDir, dataDir: join(dataRoot, 'agent', 'plugins', 'memory', 'data'),
       sessionId: null, cwd: dataRoot, require: async () => ({}), hostCall: async () => ({}),
       log: () => {}, emitEvent: () => {},

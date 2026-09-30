@@ -214,7 +214,7 @@ await check('entries appended while the drain is sending survive', async () => {
   script = () => {
     if (!appended) {
       appended = true
-      // The pi-extension appends while we are mid-send.
+      // The extension appends while we are mid-send.
       const list = readOutbox(dir)
       writeOutbox(dir, [...list, entry({ text: '后来加的', ts: Date.now() + 1000 })])
     }

@@ -3,12 +3,40 @@
  * modelAuth models.json sync selfcheck — run:
  *   node apps/desktop/src/main/agent/modelAuth.modelsSync.selfcheck.mjs
  *
+ * The runner scripts/run-selfchecks.mjs tries `node --import tsx <file>` first; the
+ * TS modules used by Part 2 (./modelAuth.ts, ./modelCatalog/index.ts) need that
+ * loader. Standalone run: node --import tsx apps/desktop/src/main/agent/modelAuth.modelsSync.selfcheck.mjs
+ *
+ * ── Part 1 ──
  * Proves a custom_* provider written in Fatiao's models.json shape is
  * visible to a fresh ModelRuntime (the RPC child path: no registerProvider).
+ *
+ * ── Part 2 ──
+ * The generated model catalog overlay (src/main/agent/modelCatalog/, produced by
+ * scripts/gen-model-catalog-patch.mjs):
+ *   a. both data files are structurally sound (ids/apis/type, no user-owned providers),
+ *   b. injecting the patch into models.json makes the pinned pi SEE the new ids and
+ *      the corrected parameters — while keeping the file loadable by pi's own schema
+ *      validator (pi discards an invalid models.json wholesale, which would also break
+ *      custom_* resolution),
+ *   c. re-running the sync is byte-identical,
+ *   d. FATIAO_MODEL_CATALOG_PATCH=0 injects nothing and filters nothing,
+ *   e. retired ids disappear from listRunnableChatOptions()/listModels rows, but never
+ *      the model the user currently has selected,
+ *   f. custom_* / plugin_* entries and unrelated models.json fields survive.
+ *
+ * Determinism: PI_OFFLINE=1 is set BEFORE pi is imported, which disables pi's remote
+ * catalog refresh. Without it a live remote catalog adds models of its own and every
+ * count below becomes machine/network dependent.
  */
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync } from 'node:fs'
+process.env['PI_OFFLINE'] = '1'
+
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
 
 const PROVIDER = 'custom_64a73f96-f13a-4123-9125-030a81572034'
 const MODEL = 'deepseek-v4-flash'
@@ -52,6 +80,19 @@ function check(name, ok, detail) {
   }
 }
 
+// every fixture goes in here so a failing assertion cannot leak a ~700 KB models.json
+const scratchDirs = []
+function makeFixture(label, { auth = {}, modelsJson = null, settings = null } = {}) {
+  const root = mkdtempSync(join(tmpdir(), `fatiao-models-sync-${label}-`))
+  scratchDirs.push(root)
+  const agent = join(root, 'agent')
+  mkdirSync(agent, { recursive: true })
+  writeFileSync(join(agent, 'auth.json'), JSON.stringify(auth, null, 2))
+  if (modelsJson) writeFileSync(join(agent, 'models.json'), JSON.stringify(modelsJson, null, 2))
+  if (settings) writeFileSync(join(root, 'settings.json'), JSON.stringify(settings, null, 2))
+  return { root, modelsFile: join(agent, 'models.json') }
+}
+
 try {
   const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
   const rt = await ModelRuntime.create({
@@ -72,8 +113,337 @@ try {
 } catch (err) {
   failed++
   console.log(`  FAIL runtime: ${err instanceof Error ? err.message : String(err)}`)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Part 2 — generated model catalog overlay
+// ─────────────────────────────────────────────────────────────────────────────
+
+console.log('\n-- catalog overlay --')
+
+// Load the generated overlays the same way the app does (a plain import of the
+// ESM data modules) so this selfcheck also proves they are plain-node loadable.
+const patch = (await import('./modelCatalog/model-catalog-patch.mjs')).default
+const retiredFile = (await import('./modelCatalog/model-catalog-retired.mjs')).default
+const catalog = await import('./modelCatalog/index.ts')
+// Regression guard for the plain-node JSON-import breakage: the overlays must ship
+// as .mjs data modules (three downstream selfchecks `node <file>` through modelAuth).
+check(
+  'overlays ship as ESM data modules and no stale .json remains',
+  existsSync(join(here, 'modelCatalog', 'model-catalog-patch.mjs')) &&
+    existsSync(join(here, 'modelCatalog', 'model-catalog-retired.mjs')) &&
+    !existsSync(join(here, 'modelCatalog', 'model-catalog-patch.json')) &&
+    !existsSync(join(here, 'modelCatalog', 'model-catalog-retired.json')),
+)
+const { getBuiltinModels, getBuiltinProviders } = await import('@earendil-works/pi-ai/providers/all')
+const piAgentEntry = fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent'))
+const { ModelConfig } = await import(
+  pathToFileURL(join(dirname(piAgentEntry), 'core', 'model-config.js')).href
+)
+const { setSettingsDataRoot, setMainSettings } = await import('../settings/store.ts')
+
+// ── (a) data file shape ──────────────────────────────────────────────────────
+
+const pinnedProviders = new Set(getBuiltinProviders())
+const pinnedApis = new Set()
+{
+  const { registerBuiltInApiProviders, getApiProviders } = await import('@earendil-works/pi-ai/compat')
+  registerBuiltInApiProviders()
+  for (const p of getApiProviders()) pinnedApis.add(p.api)
+}
+
+check(
+  'patch: provenance strings present',
+  ['source', 'generatedAt', 'baseline', 'command'].every((k) => typeof patch[k] === 'string' && patch[k].length > 0),
+)
+check('patch: generatedAt is a date', /^\d{4}-\d{2}-\d{2}$/.test(String(patch.generatedAt)), String(patch.generatedAt))
+check(
+  'retired: provenance strings present',
+  ['source', 'generatedAt', 'baseline', 'command'].every((k) => typeof retiredFile[k] === 'string' && retiredFile[k].length > 0),
+)
+
+const patchProviderIds = Object.keys(patch.providers ?? {})
+const retiredProviderIds = Object.keys(retiredFile.retired ?? {})
+check('patch: providers object non-empty', patchProviderIds.length > 0, `${patchProviderIds.length}`)
+check(
+  'patch: only built-in providers',
+  patchProviderIds.every((id) => pinnedProviders.has(id) && !id.startsWith('custom_') && !id.startsWith('plugin_')),
+  patchProviderIds.filter((id) => !pinnedProviders.has(id)).join(','),
+)
+check(
+  'retired: only built-in providers',
+  retiredProviderIds.every((id) => pinnedProviders.has(id) && !id.startsWith('custom_') && !id.startsWith('plugin_')),
+  retiredProviderIds.filter((id) => !pinnedProviders.has(id)).join(','),
+)
+check(
+  'supported apis are all registered by the pinned pi',
+  catalog.SUPPORTED_MODEL_APIS.every((api) => pinnedApis.has(api)),
+  catalog.SUPPORTED_MODEL_APIS.filter((a) => !pinnedApis.has(a)).join(','),
+)
+// pi's modelFromJson() throws when definition, provider config and fallback model
+// all lack a baseUrl — azure-openai-responses ships "" everywhere, so its ids can
+// never be patched through models.json. The generator must skip such providers.
+check(
+  'patch: every provider can actually carry a baseUrl in models.json',
+  patchProviderIds.every((id) => getBuiltinModels(id).some((m) => typeof m.baseUrl === 'string' && m.baseUrl.length > 0)),
+  patchProviderIds.filter((id) => !getBuiltinModels(id).some((m) => typeof m.baseUrl === 'string' && m.baseUrl.length > 0)).join(','),
+)
+
+let defCount = 0
+const shapeProblems = []
+const emptyStringFields = []
+const duplicatedIds = []
+for (const [providerId, entry] of Object.entries(patch.providers ?? {})) {
+  const ids = new Set()
+  for (const def of entry.models ?? []) {
+    defCount++
+    if (typeof def.id !== 'string' || def.id.length === 0) shapeProblems.push(`${providerId}: id`)
+    if (def.type !== 'chat') shapeProblems.push(`${providerId}/${def.id}: type=${def.type}`)
+    if (!catalog.SUPPORTED_MODEL_APIS.includes(def.api)) shapeProblems.push(`${providerId}/${def.id}: api=${def.api}`)
+    // the pinned models.json schema rejects empty strings (minLength 1)
+    for (const k of ['name', 'api', 'baseUrl']) {
+      if (typeof def[k] === 'string' && def[k].length === 0) emptyStringFields.push(`${providerId}/${def.id}:${k}`)
+    }
+    if (ids.has(def.id)) duplicatedIds.push(`${providerId}/${def.id}`)
+    ids.add(def.id)
+  }
+}
+check('patch: every definition is a chat model with a supported api', shapeProblems.length === 0, shapeProblems.slice(0, 3).join(' | '))
+check('patch: no empty-string name/api/baseUrl (pinned schema minLength 1)', emptyStringFields.length === 0, emptyStringFields.slice(0, 3).join(','))
+check('patch: ids unique within a provider', duplicatedIds.length === 0, duplicatedIds.slice(0, 3).join(','))
+check('patch: definitions present', defCount > 0, `${defCount} definitions`)
+check(
+  'retired: ids are non-empty strings',
+  Object.values(retiredFile.retired ?? {}).every(
+    (ids) => Array.isArray(ids) && ids.every((i) => typeof i === 'string' && i.length > 0),
+  ),
+)
+check(
+  'retired: no id is both patched and retired',
+  Object.entries(retiredFile.retired ?? {}).every(([pid, ids]) => {
+    const patchedIds = new Set((patch.providers?.[pid]?.models ?? []).map((m) => m.id))
+    return ids.every((id) => !patchedIds.has(id))
+  }),
+)
+
+// ── (b) injection + (c) idempotency on a fresh dataRoot ──────────────────────
+
+// Same placeholder style as the Part 1 fixture above: never a real credential.
+const KEY = '***'
+const fx = makeFixture('overlay', {
+  auth: { deepseek: { type: 'api_key', key: KEY }, anthropic: { type: 'api_key', key: KEY } },
+  settings: { version: 2, customModels: [] },
+})
+setSettingsDataRoot(fx.root)
+
+const modelAuth = await import('./modelAuth.ts')
+modelAuth.setModelAuthDataRoot(fx.root)
+modelAuth.invalidateModelAuthRuntime()
+modelAuth.syncCustomModelsToModelsJson(fx.root)
+const firstWrite = readFileSync(fx.modelsFile, 'utf8')
+
+const cfg = await ModelConfig.load(fx.modelsFile)
+check('injected models.json is schema-valid for the pinned pi', cfg.error === undefined, String(cfg.error).slice(0, 200))
+check(
+  'injected models.json keeps every patch provider',
+  cfg.error === undefined && patchProviderIds.every((id) => cfg.getProvider(id) !== undefined),
+  `loaded ${cfg.getProviderIds().length} providers, expected ${patchProviderIds.length}`,
+)
+
+const rt = await modelAuth.getModelAuthRuntime()
+
+const countProblems = []
+const paramProblems = []
+for (const [providerId, entry] of Object.entries(patch.providers)) {
+  const builtinIds = new Set(getBuiltinModels(providerId).map((m) => m.id))
+  const added = entry.models.filter((m) => !builtinIds.has(m.id)).length
+  const expected = builtinIds.size + added
+  const have = rt.getModels(providerId)
+  if (have.length !== expected) countProblems.push(`${providerId}: ${have.length} != ${expected}`)
+  const byId = new Map(have.map((m) => [m.id, m]))
+  for (const def of entry.models) {
+    const got = byId.get(def.id)
+    if (!got) {
+      paramProblems.push(`${providerId}/${def.id}: missing from runtime`)
+      continue
+    }
+    if (def.contextWindow !== undefined && got.contextWindow !== def.contextWindow) paramProblems.push(`${providerId}/${def.id}: contextWindow ${got.contextWindow} != ${def.contextWindow}`)
+    if (def.maxTokens !== undefined && got.maxTokens !== def.maxTokens) paramProblems.push(`${providerId}/${def.id}: maxTokens ${got.maxTokens} != ${def.maxTokens}`)
+    if (def.api !== undefined && got.api !== def.api) paramProblems.push(`${providerId}/${def.id}: api ${got.api} != ${def.api}`)
+    if (def.baseUrl !== undefined && got.baseUrl !== def.baseUrl) paramProblems.push(`${providerId}/${def.id}: baseUrl ${got.baseUrl} != ${def.baseUrl}`)
+    if (def.name !== undefined && got.name !== def.name) paramProblems.push(`${providerId}/${def.id}: name ${got.name} != ${def.name}`)
+    if (def.cost !== undefined && JSON.stringify(got.cost) !== JSON.stringify(def.cost)) paramProblems.push(`${providerId}/${def.id}: cost mismatch`)
+  }
+}
+check('runtime model count = pinned builtin + patch additions (every provider)', countProblems.length === 0, countProblems.slice(0, 3).join(' | '))
+check('every patch definition is live in the runtime with its patch parameters', paramProblems.length === 0, paramProblems.slice(0, 3).join(' | '))
+
+// a real same-id parameter change (not just a new id) must be observable
+const pinnedNova2 = getBuiltinModels('amazon-bedrock').find((m) => m.id === 'amazon.nova-2-lite-v1:0')
+const nova2 = rt.getModel('amazon-bedrock', 'amazon.nova-2-lite-v1:0')
+check(
+  'same-id override applies (amazon-bedrock/amazon.nova-2-lite-v1:0)',
+  nova2 !== undefined && pinnedNova2.contextWindow !== 1000000 && nova2.contextWindow === 1000000 && nova2.maxTokens === 65535,
+  `runtime ctx=${nova2?.contextWindow} max=${nova2?.maxTokens}`,
+)
+const newId = rt.getModel('deepseek', 'deepseek-flash')
+check('new id from the newer catalog is selectable (deepseek/deepseek-flash)', newId !== undefined && newId.provider === 'deepseek', `got ${newId?.provider}`)
+
+modelAuth.syncCustomModelsToModelsJson(fx.root)
+check('re-sync is byte-identical (idempotent)', readFileSync(fx.modelsFile, 'utf8') === firstWrite)
+
+// ── (f) unrelated fields / user-owned providers survive ──────────────────────
+
+const fxKeep = makeFixture('preserve', {
+  auth: {},
+  settings: {
+    version: 2,
+    // a real custom_* model: the sync rebuilds custom_* from settings, so the
+    // meaningful assertion is that the catalog patch adds NOTHING to it.
+    customModels: [
+      { id: 'custom_keepme', name: 'mine', baseUrl: 'https://example.invalid/v1', modelId: 'x' },
+    ],
+  },
+  modelsJson: {
+    topLevelUnknown: { keep: true },
+    providers: {
+      deepseek: {
+        apiKey: 'keep-me',
+        models: [
+          {
+            id: 'deepseek-flash',
+            name: 'user-owned',
+            api: 'openai-completions',
+            baseUrl: 'https://example.invalid/v1',
+            reasoning: false,
+            input: ['text'],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          },
+        ],
+      },
+      custom_keepme: {
+        name: 'mine',
+        baseUrl: 'https://example.invalid/v1',
+        api: 'openai-completions',
+        models: [{ id: 'x', name: 'x', api: 'openai-completions', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+      },
+      plugin_keepme: { name: 'pack', baseUrl: 'https://example.invalid/v1', api: 'openai-completions' },
+    },
+  },
+})
+setSettingsDataRoot(fxKeep.root)
+modelAuth.setModelAuthDataRoot(fxKeep.root)
+modelAuth.invalidateModelAuthRuntime()
+modelAuth.syncCustomModelsToModelsJson(fxKeep.root)
+const kept = JSON.parse(readFileSync(fxKeep.modelsFile, 'utf8'))
+check('unknown top-level models.json keys survive', kept.topLevelUnknown?.keep === true)
+check('other provider fields survive (deepseek.apiKey)', kept.providers.deepseek?.apiKey === 'keep-me')
+check('custom_* provider rebuilt from settings, not patched', kept.providers.custom_keepme?.name === 'mine')
+check('plugin_* provider untouched', kept.providers.plugin_keepme?.name === 'pack')
+check(
+  'custom_* holds only its own model (the patch never injects into it)',
+  kept.providers.custom_keepme?.models?.length === 1 && kept.providers.custom_keepme.models[0].id === 'x',
+  JSON.stringify(kept.providers.custom_keepme?.models?.map((m) => m.id)),
+)
+check('plugin_* got no injected models', kept.providers.plugin_keepme?.models === undefined)
+check('user entry for a patched id is overwritten by the patch', kept.providers.deepseek.models.find((m) => m.id === 'deepseek-flash')?.name !== 'user-owned')
+check('merged file is still schema-valid for the pinned pi', (await ModelConfig.load(fxKeep.modelsFile)).error === undefined)
+
+// ── (d) kill switch ──────────────────────────────────────────────────────────
+
+const fxOff = makeFixture('killswitch', { auth: {}, settings: { version: 2, customModels: [] } })
+setSettingsDataRoot(fxOff.root)
+modelAuth.setModelAuthDataRoot(fxOff.root)
+modelAuth.invalidateModelAuthRuntime()
+process.env['FATIAO_MODEL_CATALOG_PATCH'] = '0'
+try {
+  modelAuth.syncCustomModelsToModelsJson(fxOff.root)
 } finally {
-  rmSync(dir, { recursive: true, force: true })
+  delete process.env['FATIAO_MODEL_CATALOG_PATCH']
+}
+const offDisk = JSON.parse(readFileSync(fxOff.modelsFile, 'utf8'))
+check('kill switch: no built-in provider is written', Object.keys(offDisk.providers ?? {}).length === 0, JSON.stringify(Object.keys(offDisk.providers ?? {})))
+check(
+  'kill switch: filtering disabled (list filter is a no-op)',
+  catalog.filterRetiredModels('anthropic', [{ id: 'claude-opus-4-1' }], null, { FATIAO_MODEL_CATALOG_PATCH: '0' }).length === 1,
+)
+check('kill switch value "false" also disables', catalog.modelCatalogOverlayEnabled({ FATIAO_MODEL_CATALOG_PATCH: 'false' }) === false)
+check('default (unset) enables the overlay', catalog.modelCatalogOverlayEnabled({}) === true)
+
+// ── (e) retired filtering + "keep the current selection" ─────────────────────
+
+// The fixtures above repointed the settings + runtime singletons; go back to the
+// overlay fixture (it has deepseek/anthropic credentials).
+setSettingsDataRoot(fx.root)
+modelAuth.setModelAuthDataRoot(fx.root)
+modelAuth.invalidateModelAuthRuntime()
+
+const RETIRED = ['deepseek::deepseek-v4-flash', 'anthropic::claude-opus-4-1']
+const LIVE = ['deepseek::deepseek-v4-pro', 'deepseek::deepseek-flash', 'anthropic::claude-opus-5']
+for (const pair of RETIRED) {
+  const [pid, id] = pair.split('::')
+  check(`${pid}/${id} is in the generated retired list`, catalog.isModelRetired(pid, id) === true)
+}
+check('a live id is not retired', catalog.isModelRetired('deepseek', 'deepseek-v4-pro') === false)
+
+const anthropicModels = rt.getModels('anthropic')
+check('filterRetiredModels drops a retired id', !catalog.filterRetiredModels('anthropic', anthropicModels, null).some((m) => m.id === 'claude-opus-4-1'))
+check(
+  'filterRetiredModels keeps the current selection',
+  catalog.filterRetiredModels('anthropic', anthropicModels, { providerId: 'anthropic', modelId: 'claude-opus-4-1' }).some((m) => m.id === 'claude-opus-4-1'),
+)
+check('filterRetiredModels ignores custom_* (never filtered)', catalog.filterRetiredModels('custom_x', [{ id: 'claude-opus-4-1' }], null).length === 1)
+check(
+  'filterRetiredModelRows keeps the caller keep (listModels IPC path)',
+  catalog
+    .filterRetiredModelRows(
+      [
+        { providerId: 'anthropic', id: 'claude-opus-4-1' },
+        { providerId: 'anthropic', id: 'claude-opus-5' },
+        { providerId: 'custom_x', id: 'claude-opus-4-1' },
+      ],
+      { providerId: 'anthropic', modelId: 'claude-opus-4-1' },
+    )
+    .map((r) => `${r.providerId}/${r.id}`)
+    .join(',') === 'anthropic/claude-opus-4-1,anthropic/claude-opus-5,custom_x/claude-opus-4-1',
+)
+
+// selection pointing at neither retired id → both disappear from the runnable list
+setMainSettings({ llmProvider: 'deepseek', llmModel: 'deepseek-v4-pro', lastModel: null })
+let options = await modelAuth.listRunnableChatOptions()
+const values = new Set(options.map((o) => `${o.providerId}::${o.modelId}`))
+check('listRunnableChatOptions hides retired ids', RETIRED.every((v) => !values.has(v)), [...values].filter((v) => RETIRED.includes(v)).join(','))
+check('listRunnableChatOptions keeps live ids', LIVE.every((v) => values.has(v)), LIVE.filter((v) => !values.has(v)).join(','))
+check(
+  'listRunnableChatOptions keeps every custom_/plugin_ option',
+  options.every((o) => !catalog.retiredModelIds(o.providerId).includes(o.modelId)),
+)
+
+// selection IS the retired id → it must survive (else the Select falls back to options[0])
+setMainSettings({ llmProvider: 'anthropic', llmModel: 'claude-opus-4-1' })
+options = await modelAuth.listRunnableChatOptions()
+check(
+  'selected retired model survives listRunnableChatOptions',
+  options.some((o) => o.providerId === 'anthropic' && o.modelId === 'claude-opus-4-1'),
+)
+check(
+  'currentModelSelections reports the settings selection',
+  modelAuth.currentModelSelections().some((s) => s.providerId === 'anthropic' && s.modelId === 'claude-opus-4-1'),
+)
+
+// lastModel is honoured too (agent:run path)
+setMainSettings({ llmProvider: 'deepseek', llmModel: 'deepseek-v4-pro', lastModel: { providerId: 'anthropic', modelId: 'claude-opus-4-1' } })
+options = await modelAuth.listRunnableChatOptions()
+check('lastModel selection also survives', options.some((o) => o.providerId === 'anthropic' && o.modelId === 'claude-opus-4-1'))
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+for (const d of scratchDirs) {
+  try {
+    rmSync(d, { recursive: true, force: true })
+  } catch {
+    /* best effort */
+  }
 }
 
 if (failed) {

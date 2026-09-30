@@ -1686,20 +1686,27 @@ rmSync(importRoot, { recursive: true, force: true })
   const seedClient = fs.readFileSync(joinPath(seedRoot, 'subagent', 'ui', 'client.js'), 'utf-8')
   fs.writeFileSync(join(subPackDir, 'ui', 'client.js'), seedClient, 'utf-8')
 
-  // Fake a session dir with a populated pi-subagents work tree.
+  // Fake a session dir with a populated subagents/ work tree, plus a legacy
+  // pi-subagents/ one from before the rename: uninstall must clear BOTH.
   const sessionDir = join(factoryRoot, 'sessions', '20260828', '143052')
-  const subDir = join(sessionDir, 'pi-subagents', 'agent-1')
+  const subDir = join(sessionDir, 'subagents', 'agent-1')
   fs.mkdirSync(subDir, { recursive: true })
   fs.writeFileSync(join(subDir, 'tool.log'), 'x', 'utf-8')
-  const secondSub = join(sessionDir, 'pi-subagents', 'agent-2')
+  const secondSub = join(sessionDir, 'subagents', 'agent-2')
   fs.mkdirSync(secondSub, { recursive: true })
+  const legacySub = join(sessionDir, 'pi-subagents', 'agent-3')
+  fs.mkdirSync(legacySub, { recursive: true })
 
-  check(fs.existsSync(subDir), 'P1b-2-sub pre-seeds pi-subagents/<id>/ working dir')
+  check(fs.existsSync(subDir), 'P1b-2-sub pre-seeds subagents/<id>/ working dir')
 
   await removePlugin(factoryRoot, 'subagent')
   check(
+    !fs.existsSync(join(sessionDir, 'subagents')),
+    'P1b-2-sub removePlugin wipes session subagents/ dir',
+  )
+  check(
     !fs.existsSync(join(sessionDir, 'pi-subagents')),
-    'P1b-2-sub removePlugin wipes session pi-subagents/ dir',
+    'P1b-2-sub removePlugin wipes the legacy session pi-subagents/ dir too',
   )
 
   // Idempotent: second removePlugin must NOT throw even though dirs are gone.
@@ -1753,12 +1760,12 @@ rmSync(importRoot, { recursive: true, force: true })
   // 2) pack declares capabilities.subagent:true (no purge key) → subagent
   //    drain+wipe runs because the capability is truthy
   placePack('decl-sub', { capabilities: { subagent: true } })
-  const subSession = join(declRoot, 'sessions', '20260828', '1', 'pi-subagents', 'agent-1')
+  const subSession = join(declRoot, 'sessions', '20260828', '1', 'subagents', 'agent-1')
   fs.mkdirSync(subSession, { recursive: true })
   fs.writeFileSync(join(subSession, 'tool.log'), 'x', 'utf-8')
   await removePlugin(declRoot, 'decl-sub')
   check(
-    !fs.existsSync(join(declRoot, 'sessions', '20260828', '1', 'pi-subagents')),
+    !fs.existsSync(join(declRoot, 'sessions', '20260828', '1', 'subagents')),
     'decl purge: capabilities.subagent:true triggers subagent wipe',
   )
 

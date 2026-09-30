@@ -3,8 +3,8 @@
 // fail-closed gates. Fully offline: the ctx is a plain object, the outbox is the
 // real file-backed queue in a temp dir.
 //
-// Ported from the standalone pack's pi-extension.selfcheck; persona moved to the
-// pack's pi-extension (asserted in integration.selfcheck) and 过程消息 now comes
+// Ported from the standalone pack's extension.selfcheck; persona moved to the
+// pack's extension (asserted in integration.selfcheck) and 过程消息 now comes
 // from the AGENT record (hookCtx.agent) — locked here.
 //   node apps/desktop/resources/plugins/agent-bot/channels/signal/hooks.selfcheck.mjs
 

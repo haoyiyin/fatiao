@@ -447,7 +447,7 @@ export function createInboundPipeline(deps) {
     })
 
     const now = Date.now()
-    // Written BEFORE the run: the pi-extension reads this record to learn which
+    // Written BEFORE the run: the extension reads this record to learn which
     // peer/context token the session belongs to.
     const prevRecord = readSession(deps.dataDir, runSessionId)
     writeSession(deps.dataDir, runSessionId, {

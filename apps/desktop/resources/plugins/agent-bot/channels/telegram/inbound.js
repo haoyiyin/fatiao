@@ -374,7 +374,7 @@ export function createInboundPipeline(deps) {
     })
 
     const now = Date.now()
-    // Written BEFORE the run: the pi-extension reads this record to learn which
+    // Written BEFORE the run: the extension reads this record to learn which
     // agent + bot own the session.
     rememberSession({
       sessionId: runSessionId,

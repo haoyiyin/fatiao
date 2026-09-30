@@ -7,6 +7,13 @@ import {
   allocateFolder,
   assertSafeSessionId,
 } from './paths'
+import {
+  LEGACY_SUBAGENT_STATE_FILE,
+  LEGACY_TRANSCRIPTS_DIR,
+  SUBAGENT_STATE_FILE,
+  TRANSCRIPTS_DIR,
+  resolveTranscriptDir,
+} from './sessionLayout'
 
 /** Reject paths that escape root (poisoned index relativeDir). */
 function assertPathInside(absPath: string, root: string): string {
@@ -213,8 +220,12 @@ function markDeleted(sessionId: string): void {
 
 /** Files that may sit in a never-sent session folder without making it "contentful". */
 const EMPTY_SESSION_ALLOWED = new Set([
-  'pi-sessions',
-  'pi-subagents-state.json',
+  // Current names + the legacy ones: a folder written before the rename still
+  // counts as empty (nothing else in it) and gets pruned the same way.
+  TRANSCRIPTS_DIR,
+  SUBAGENT_STATE_FILE,
+  LEGACY_TRANSCRIPTS_DIR,
+  LEGACY_SUBAGENT_STATE_FILE,
   'todo-state.json',
   'ui-events.jsonl',
 ])
@@ -256,8 +267,9 @@ function backfillIndexTitle(sessionId: string, firstMessage?: string): void {
   }
 }
 
+/** Transcript dir of a session folder: new name first, legacy name as fallback. */
 function transcriptDir(entry: Pick<SessionIndexEntry, 'relativeDir' | 'projectPath'>): string {
-  return join(resolveEntryDirAbs(entry), 'pi-sessions')
+  return resolveTranscriptDir(resolveEntryDirAbs(entry))
 }
 
 function transcriptFiles(entry: Pick<SessionIndexEntry, 'relativeDir' | 'projectPath'>): string[] {
@@ -270,12 +282,12 @@ function transcriptFiles(entry: Pick<SessionIndexEntry, 'relativeDir' | 'project
   }
 }
 
-/** True when the session folder holds at least one pi transcript (= it ran). */
+/** True when the session folder holds at least one transcript (= it ran). */
 function sessionHasTranscript(entry: Pick<SessionIndexEntry, 'relativeDir' | 'projectPath'>): boolean {
   return transcriptFiles(entry).length > 0
 }
 
-/** First user message in the pi transcript → { title, ts }, or null. */
+/** First user message in the transcript → { title, ts }, or null. */
 function firstUserMessageTitle(entry: Pick<SessionIndexEntry, 'relativeDir' | 'projectPath'>): { title: string; ts?: number } | null {
   try {
     const ps = transcriptDir(entry)

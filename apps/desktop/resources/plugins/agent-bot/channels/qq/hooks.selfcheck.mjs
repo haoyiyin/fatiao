@@ -4,7 +4,7 @@
 // records, the outbound sender is a recording fake. Nothing touches the network
 // or the real app.
 //
-// The harness differs from the old pi-extension.selfcheck: the pack extension
+// The harness differs from the old extension.selfcheck: the pack extension
 // resolves sessionId → {agent, channel} and calls the channel's hooks with a
 // hookCtx; persona and 过程消息 are appended by the pack extension (agent
 // record), so this suite asserts the channel's own framing: final-reply flush,

@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import type { ModelOverride } from '../types/session'
+import { loadSettings } from '../state/storage'
 
 export interface ChatModelOption {
   label: string
@@ -35,15 +36,37 @@ export function modelValueFromOverride(o: ModelOverride | null | undefined): str
 let cachedOptions: ChatModelOption[] = []
 let inflight: Promise<ChatModelOption[]> | null = null
 
+/**
+ * The composer's persisted choice. It is what the Select renders, so it has to
+ * survive the retired-id filter on BOTH sides — dropping it makes the picker fall
+ * back to options[0] and silently switches the user's model.
+ */
+function persistedChatSelection(): ModelOverride | null {
+  try {
+    const m = loadSettings().lastChatModel
+    if (m && typeof m.providerId === 'string' && typeof m.modelId === 'string' && m.providerId && m.modelId) {
+      return { providerId: m.providerId, modelId: m.modelId }
+    }
+  } catch {
+    /* storage unavailable — nothing to protect */
+  }
+  return null
+}
+
 async function fetchOptions(): Promise<ChatModelOption[]> {
+  const persisted = persistedChatSelection()
   const [listRes, customRes, statusRes, providersRes] = await Promise.all([
     asResult<{ models: Array<{ providerId: string; id: string; name?: string; contextWindow?: number }> }>(
-      await window.api.modelAuthListModels()
+      await window.api.modelAuthListModels(undefined, persisted ?? undefined)
     ),
     asResult<{
       models: Array<{ id: string; name: string; modelId: string; hasKey: boolean; contextWindow?: number }>
     }>(await window.api.modelAuthListCustomModels()),
-    asResult<{ credentials: Array<{ providerId: string; configured: boolean }> }>(
+    asResult<{
+      credentials: Array<{ providerId: string; configured: boolean }>
+      modelCatalogOverlay?: boolean
+      modelCatalogRetired?: Record<string, string[]>
+    }>(
       await window.api.modelAuthStatus()
     ),
     asResult<{ providers: Array<{ providerId: string; name?: string }> }>(
@@ -70,6 +93,20 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
   const seen = new Set<string>()
   const opts: ChatModelOption[] = []
 
+  // Ids retired upstream (generated, delivered by main — see
+  // src/main/agent/modelCatalog/) must not be offered here either, so 设置→模型 and
+  // the composer cannot disagree when one of them is fed an unfiltered list. The
+  // host already applies the same filter; this is the second exit.
+  const overlayOn = statusRes.ok && statusRes.value.modelCatalogOverlay !== false
+  const retired = overlayOn && statusRes.ok ? (statusRes.value.modelCatalogRetired ?? {}) : {}
+  const isHidden = (providerId: string, modelId: string): boolean => {
+    if (!overlayOn) return false
+    if (providerId.startsWith('custom_') || providerId.startsWith('plugin_')) return false
+    if (persisted && persisted.providerId === providerId && persisted.modelId === modelId) return false
+    const ids = retired[providerId]
+    return Array.isArray(ids) && ids.includes(modelId)
+  }
+
   if (customRes.ok && Array.isArray(customRes.value.models)) {
     for (const m of customRes.value.models) {
       if (!m.hasKey) continue
@@ -89,6 +126,7 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
   if (listRes.ok && Array.isArray(listRes.value.models)) {
     for (const m of listRes.value.models) {
       if (m.providerId.startsWith('custom_')) continue
+      if (isHidden(m.providerId, m.id)) continue
       if (configuredProviders && !configuredProviders.has(m.providerId)) continue
       const value = `${m.providerId}::${m.id}`
       if (seen.has(value)) continue

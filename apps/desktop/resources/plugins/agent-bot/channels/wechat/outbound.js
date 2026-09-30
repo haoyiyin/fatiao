@@ -1,6 +1,6 @@
 // outbound.js — stateless outbound sender for the WeChat (iLink) channel.
 //
-// No module-level mutable state: the pi-extension imports this module in both
+// No module-level mutable state: the extension imports this module in both
 // the main process and the sandbox worker. Everything needed to send is passed
 // in (config + the per-session context token read from sessionmap.js).
 //

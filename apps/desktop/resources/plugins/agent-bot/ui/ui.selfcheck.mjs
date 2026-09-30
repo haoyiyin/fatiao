@@ -34,6 +34,8 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { firstEmojiGlyph } from '../emojiVoiceRule.mjs'
+
 const here = dirname(fileURLToPath(import.meta.url))
 const packRoot = join(here, '..')
 const source = readFileSync(join(here, 'client.js'), 'utf8')
@@ -1073,8 +1075,11 @@ await check('copy voice (v8): no emoji and no exclamation marks anywhere in the 
   for (const m of source.matchAll(/copy\(\s*\{[\s\S]*?\},\s*\{[\s\S]*?\},\s*\)/g)) regions.push(strip(m[0]))
   assert.ok(regions.length >= 6, `expected the agent table + five channel blocks, found ${regions.length}`)
   for (const region of regions) {
-    const emoji = region.match(/\p{Extended_Pictographic}/u)
-    assert.equal(emoji, null, `emoji '${emoji && emoji[0]}' in a copy string`)
+    // Same predicate as onboarding.selfcheck.mjs (../emojiVoiceRule.mjs): a glyph
+    // is an emoji iff EP AND Emoji, minus the shipped ☐ marker — NOT the old
+    // EP-only test, which red-lit any EP-true / Emoji-false glyph.
+    const glyph = firstEmojiGlyph(region)
+    assert.equal(glyph, null, `emoji '${glyph}' in a copy string`)
     assert.equal(/[!！]/.test(region), false, 'an exclamation mark in a copy string')
   }
 })

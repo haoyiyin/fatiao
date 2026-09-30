@@ -1,7 +1,7 @@
 // feishu/outbound.js — stateless REST sender for the Feishu channel.
 //
 // No module-level mutable state except the tenant-token cache, which is a pure
-// rebuildable cache: the pi-extension imports this module in both the main
+// rebuildable cache: the extension imports this module in both the main
 // process and the sandbox worker, and each instance keeps its own copy.
 //
 // Errors carry a `code` the outbox drain branches on:

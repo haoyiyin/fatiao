@@ -1,17 +1,17 @@
 // channels/feishu/hooks.js — the Feishu / Lark channel's PORT B bodies.
 //
 // Runs in BOTH seats (inproc Electron main + sandboxed agent worker) through the
-// pack's single pi-extension.js: the extension resolves sessionId →
+// pack's single extension.js: the extension resolves sessionId →
 // { agent, channel } and calls the owning channel's hooks with a hookCtx.
 // Nothing here opens a socket or a listener beyond the run — the long connection
 // lives in index.js (main seat only).
 //
-// Ported from the standalone pack's pi-extension.js with the adapter contract's
+// Ported from the standalone pack's extension.js with the adapter contract's
 // changes:
 //   * the persona and the 过程消息 level come from the AGENT (hookCtx.agent /
 //     hookCtx.progress) — the per-bot `persona` and the pack-level replyProgress
 //     are gone;
-//   * the system prompt itself is assembled by the pack's pi-extension (base +
+//   * the system prompt itself is assembled by the pack's extension (base +
 //     persona + progress rules + this module's promptAppendix), so the only job
 //     left here is the run state.
 //
@@ -240,7 +240,7 @@ export function createHooks(host) {
   /**
    * Fresh read of this session's channel record + the bot it belongs to. Returns
    * null for anything that must not send: unknown session, bot deleted, bot
-   * disabled. The pack's pi-extension already proved the session belongs to this
+   * disabled. The pack's extension already proved the session belongs to this
    * channel and to an existing agent.
    */
   function channelOf(hookCtx, { fresh = false } = {}) {
@@ -392,7 +392,7 @@ export function createHooks(host) {
 
   return {
     /**
-     * Pure state reset: the pack's pi-extension already appended the agent
+     * Pure state reset: the pack's extension already appended the agent
      * persona, the progress rules and this channel's appendix to the prompt.
      */
     beforeAgentStart(hookCtx) {

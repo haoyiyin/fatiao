@@ -1,0 +1,240 @@
+/**
+ * Model catalog overlay — generated data + the merge/filter helpers the host and
+ * the renderer share.
+ *
+ * WHY
+ *   The app ships `@earendil-works/pi-ai@0.80.10` (pinned; upgrading pi is
+ *   vetoed). Its built-in chat catalog is frozen at that release, so 设置 → 模型
+ *   offered models that upstream has since retired and could not offer any model
+ *   released afterwards. Two data files fix that without touching pi:
+ *
+ *     model-catalog-patch.mjs   — the only model ids pi's `applyModelsJson()`
+ *                                  needs to ADD or OVERRIDE in `agent/models.json`
+ *                                  (same id → overwrite, new id → append).
+ *     model-catalog-retired.mjs — built-in ids that no longer exist upstream.
+ *                                  models.json has no delete/hide field, so these
+ *                                  are hidden by this module at the app's list
+ *                                  exits instead.
+ *
+ *   Both files are ESM data modules, not .json, on purpose: they are reached
+ *   transitively by selfchecks that run as plain `node <file>`, where a bare
+ *   `import './x.json'` is a hard error (needs `with { type: 'json' }`).
+ *
+ *   Both are produced by `apps/desktop/scripts/gen-model-catalog-patch.mjs`
+ *   from a newer pi-ai catalog dump, diffed against the pinned pi's own catalog.
+ *   Do not hand-edit them; re-run the generator. `source` / `generatedAt` /
+ *   `baseline` / `catalogGeneratedAt` inside each file record the provenance.
+ *
+ * KILL SWITCH
+ *   `FATIAO_MODEL_CATALOG_PATCH=0` (also `false`/`no`/`off`) disables BOTH halves
+ *   — nothing is written to models.json and no id is hidden — which is the full
+ *   rollback: the app behaves exactly as it did before this feature existed.
+ */
+
+import patchData from './model-catalog-patch.mjs'
+import retiredData from './model-catalog-retired.mjs'
+
+/** One entry of `providers.<id>.models[]` in the patch file. */
+export type ModelCatalogModelDefinition = {
+  id: string
+  name?: string
+  /** pi api id — must be one the pinned pi can stream (see SUPPORTED_MODEL_APIS). */
+  api: string
+  /** Always `chat` in the generated file; image/classifier entries are filtered out. */
+  type?: string
+  baseUrl?: string
+  reasoning?: boolean
+  thinkingLevelMap?: Record<string, unknown>
+  input?: readonly string[]
+  cost?: { input: number; output: number; cacheRead: number; cacheWrite: number }
+  contextWindow?: number
+  maxTokens?: number
+  compat?: Record<string, unknown>
+  [key: string]: unknown
+}
+
+export type ModelCatalogPatchFile = {
+  source: string
+  generatedAt: string
+  baseline: string
+  catalogGeneratedAt?: string
+  command: string
+  providers: Record<string, { models: ModelCatalogModelDefinition[] }>
+}
+
+export type ModelCatalogRetiredFile = {
+  source: string
+  generatedAt: string
+  baseline: string
+  catalogGeneratedAt?: string
+  command: string
+  retired: Record<string, string[]>
+}
+
+/** A user-visible model choice; kept in the list even when the id is retired. */
+export type ModelSelection = { providerId: string; modelId: string }
+
+/**
+ * The chat apis the pinned pi (0.80.10) registers streaming implementations for.
+ * Kept in sync with `getApiProviders()` of the installed pi — the selfcheck
+ * asserts every entry here is registered there, and that the generated patch
+ * only references these. (`pi-messages` is also registered by pi but the catalog
+ * dump has no chat models for it.)
+ */
+export const SUPPORTED_MODEL_APIS: readonly string[] = Object.freeze([
+  'anthropic-messages',
+  'azure-openai-responses',
+  'bedrock-converse-stream',
+  'google-generative-ai',
+  'google-vertex',
+  'mistral-conversations',
+  'openai-codex-responses',
+  'openai-completions',
+  'openai-responses',
+])
+
+export const MODEL_CATALOG_PATCH_ENV = 'FATIAO_MODEL_CATALOG_PATCH'
+
+export const MODEL_CATALOG_PATCH: ModelCatalogPatchFile = patchData
+export const MODEL_CATALOG_RETIRED: ModelCatalogRetiredFile = retiredData
+
+const NO_IDS: readonly string[] = Object.freeze([])
+
+/** custom_* / plugin_* providers are user- or pack-owned — never patched or filtered. */
+function isUserOwnedProvider(providerId: string): boolean {
+  return providerId.startsWith('custom_') || providerId.startsWith('plugin_')
+}
+
+function truthy(value: string): boolean {
+  const v = value.trim().toLowerCase()
+  return !(v === '0' || v === 'false' || v === 'no' || v === 'off')
+}
+
+/** Overlay on unless explicitly switched off. Reads process.env by default. */
+export function modelCatalogOverlayEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const raw = env[MODEL_CATALOG_PATCH_ENV]
+  if (raw === undefined || raw === null) return true
+  return truthy(String(raw))
+}
+
+/** Built-in ids retired upstream for this provider — `[]` for user-owned providers and unknown ones. */
+export function retiredModelIds(providerId: string): readonly string[] {
+  if (isUserOwnedProvider(providerId)) return NO_IDS
+  return MODEL_CATALOG_RETIRED.retired[providerId] ?? NO_IDS
+}
+
+export function isModelRetired(
+  providerId: string,
+  modelId: string,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  if (!modelCatalogOverlayEnabled(env)) return false
+  const ids = retiredModelIds(providerId)
+  return ids.length > 0 && ids.includes(modelId)
+}
+
+function asSelectionList(
+  keep: ModelSelection | readonly ModelSelection[] | null | undefined,
+): readonly ModelSelection[] {
+  if (!keep) return NO_IDS as unknown as readonly ModelSelection[]
+  return Array.isArray(keep) ? keep : [keep as ModelSelection]
+}
+
+function isKept(
+  providerId: string,
+  modelId: string,
+  keep: ModelSelection | readonly ModelSelection[] | null | undefined,
+): boolean {
+  for (const sel of asSelectionList(keep)) {
+    if (sel && sel.providerId === providerId && sel.modelId === modelId) return true
+  }
+  return false
+}
+
+/**
+ * Drop retired ids for one provider.
+ *
+ * A currently selected model is NEVER dropped (the settings-backed selection
+ * would leave the Select empty and the composer sending a model the picker no
+ * longer shows). Everything else about retired ids is unchanged — they still
+ * stream if something else references them, they are just not offered.
+ */
+export function filterRetiredModels<T extends { id: string }>(
+  providerId: string,
+  models: readonly T[],
+  keep?: ModelSelection | readonly ModelSelection[] | null,
+  env: Record<string, string | undefined> = process.env,
+): T[] {
+  const retired = modelCatalogOverlayEnabled(env) ? retiredModelIds(providerId) : NO_IDS
+  if (retired.length === 0) return [...models]
+  const hidden = new Set(retired)
+  return models.filter((m) => !hidden.has(m.id) || isKept(providerId, m.id, keep))
+}
+
+/** Same as filterRetiredModels for `modelAuth:listModels` rows (they carry providerId). */
+export function filterRetiredModelRows<T extends { providerId: string; id: string }>(
+  rows: readonly T[],
+  keep?: ModelSelection | readonly ModelSelection[] | null,
+  env: Record<string, string | undefined> = process.env,
+): T[] {
+  if (!modelCatalogOverlayEnabled(env)) return [...rows]
+  return rows.filter((r) => !isModelRetired(r.providerId, r.id, env) || isKept(r.providerId, r.id, keep))
+}
+
+function modelIdOf(entry: unknown): string | undefined {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return undefined
+  const id = (entry as { id?: unknown }).id
+  return typeof id === 'string' && id.length > 0 ? id : undefined
+}
+
+/**
+ * Merge the patch's model definitions into an existing `models[]` array:
+ * same id → replace in place, new id → append. Order is a pure function of the
+ * inputs, so re-running is a byte-identical no-op.
+ */
+export function mergeCatalogModels(
+  existing: readonly unknown[],
+  patchModels: readonly ModelCatalogModelDefinition[],
+): unknown[] {
+  const pending = new Map<string, ModelCatalogModelDefinition>()
+  for (const def of patchModels) pending.set(def.id, def)
+  const merged = existing.map((entry) => {
+    const id = modelIdOf(entry)
+    if (id === undefined || !pending.has(id)) return entry
+    const replacement = pending.get(id) as ModelCatalogModelDefinition
+    pending.delete(id)
+    return replacement
+  })
+  for (const def of pending.values()) merged.push(def)
+  return merged
+}
+
+/**
+ * Apply the generated patch to a models.json `providers` map. Returns a new map;
+ * every other field of every provider entry is preserved, and `custom_*` /
+ * `plugin_*` keys are never touched (the patch has no such keys, and the guard
+ * keeps that true if the generated data is ever wrong).
+ * No-op when the kill switch is set.
+ */
+export function applyModelCatalogPatch(
+  providers: Record<string, unknown>,
+  env: Record<string, string | undefined> = process.env,
+): Record<string, unknown> {
+  if (!modelCatalogOverlayEnabled(env)) return providers
+  const next: Record<string, unknown> = { ...providers }
+  for (const [providerId, entry] of Object.entries(MODEL_CATALOG_PATCH.providers)) {
+    if (isUserOwnedProvider(providerId)) continue
+    const models = entry?.models
+    if (!Array.isArray(models) || models.length === 0) continue
+    const current = next[providerId]
+    const currentObj =
+      current && typeof current === 'object' && !Array.isArray(current)
+        ? (current as Record<string, unknown>)
+        : {}
+    const existingModels = Array.isArray(currentObj.models) ? currentObj.models : []
+    next[providerId] = { ...currentObj, models: mergeCatalogModels(existingModels, models) }
+  }
+  return next
+}

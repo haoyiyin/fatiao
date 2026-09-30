@@ -400,7 +400,7 @@ export function createInbound({ deps, store, getRpc, outbound, warn, recordError
   }
 
   // ── outbox drain ──
-  // The pi-extension cannot hold the account lock (signal-cli takes an exclusive
+  // The extension cannot hold the account lock (signal-cli takes an exclusive
   // one), so it spools replies into this channel's outbox.json and this drain
   // delivers them. The queue is also the retry lane for rate limits and daemon
   // restarts; the runtime owns a timer that calls drain() every few seconds.

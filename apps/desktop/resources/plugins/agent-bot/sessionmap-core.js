@@ -10,7 +10,7 @@
 // starts that agent's own session instead of inheriting the old one.
 //
 // Two stores, both plain JSON, both atomic (tmp + rename) because the backend
-// (main seat) writes them while the pi-extension (both seats) reads them:
+// (main seat) writes them while the extension (both seats) reads them:
 //
 //   <stickyDir>/session-ids.json  { "<roomKey>": "<sessionId>" }  remembered ids
 //   <stickyDir>/rooms.json        { "<roomKey>": <rotation n> }    `/new` counter
@@ -20,7 +20,7 @@
 // is what stops every later message from spawning yet another conversation.
 //
 // The session CONTEXT registry (data/sessions.json) is the reverse lookup the
-// pi-extension needs: sessionId → { agentId, channel, botId, peerKey, … }.
+// extension needs: sessionId → { agentId, channel, botId, peerKey, … }.
 // A session without a record is not a channel session: every hook drops it.
 
 import { createHash } from 'node:crypto'

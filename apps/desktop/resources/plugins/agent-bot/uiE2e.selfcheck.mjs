@@ -7,7 +7,7 @@
 // lark.js#setWsFactoryForTest/#setSleepForTest). Nothing else is faked: the
 // agents/bindings/onboarding/session stores, channelset, registry discovery,
 // the scan-to-create pairing state machine, the inbound → agentRun → session
-// context path and the pi-extension run appendix are all production code.
+// context path and the extension run appendix are all production code.
 //
 // One scripted run (the browser half, then the node half on the same state):
 //   1. list with no agents (no empty-state block) → 创建智能体 → the modal lists
@@ -726,7 +726,7 @@ if (browserOut && browserOut.done) {
   }
   const questionsIn = (text) => Object.entries(Q).filter(([, q]) => String(text).includes(q)).map(([k]) => k)
 
-  const { createPiExtensions } = await import(pathToFileURL(join(packDir, 'pi-extension.js')).href)
+  const { createExtensions } = await import(pathToFileURL(join(packDir, 'extension.js')).href)
   const hooksFor = (sessionId) => {
     const hooks = new Map()
     const pi = { on: (name, fn) => hooks.set(name, fn) }
@@ -740,7 +740,7 @@ if (browserOut && browserOut.done) {
       require: async () => ({}),
       log: () => {},
     }
-    createPiExtensions(api, { packDir }).agentHooks[0](pi)
+    createExtensions(api, { packDir }).agentHooks[0](pi)
     return hooks
   }
 
@@ -1064,7 +1064,7 @@ if (browserOut && browserOut.done) {
     // it gets three onboarding turns (name digit → polished identity → digit 2 =
     // only its own skills — the answer that FLIPS the run skill set) and then a
     // fourth, normal message IMMEDIATELY after. A fake agent seat stands in for
-    // the host+model: it reads the appendix the REAL pi-extension assembled,
+    // the host+model: it reads the appendix the REAL extension assembled,
     // lands the answer through the REAL agent-update tool and spools its reply
     // through the REAL PORT B hooks. The observable contract is what the
     // reported bug broke: every run settles ok, one reply per turn reaches the

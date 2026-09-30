@@ -1,7 +1,7 @@
 // sessionmap.js — file-backed WeChat session registry (channel-local facts).
 //
 // Lives under the channel data dir (<pack>/data/channels/wechat). The runtime
-// (main seat) writes; the package pi-extension (same dir, another process) reads.
+// (main seat) writes; the package extension (same dir, another process) reads.
 // Writing is atomic (tmp + rename) so a concurrent reader never sees a
 // half-written JSON file.
 //

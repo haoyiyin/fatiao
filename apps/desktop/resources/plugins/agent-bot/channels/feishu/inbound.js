@@ -6,7 +6,7 @@
 //   * session ids + the reverse lookup come from the pack core (`core.*`), never
 //     from a channel-local id derivation;
 //   * runs go through `core.runAgent` (which records the room context the
-//     pi-extension reads and computes the agent's skillPaths);
+//     extension reads and computes the agent's skillPaths);
 //   * the persona / 过程消息 level were never here (they live on the agent).
 // The channel's own per-chat record (chatType + last sender's open_id, needed to
 // @ the person who asked in a group) is still written here, in this channel's
@@ -18,7 +18,7 @@
 //   * DM allowlist / group mention policy (fail-closed)
 //   * slash commands (/new /reset /status /stop /help) answered by the pack
 //   * inbound media → <session>/uploads/ → `runAgent({attachments})`
-//   * per-chat ordering + the outbox drain (retries replies the pi-extension
+//   * per-chat ordering + the outbox drain (retries replies the extension
 //     could not send)
 //   * a diagnostics event for every drop, so the status page shows WHY a message
 //     was not handled instead of a silent nothing (plan §4)
@@ -321,7 +321,7 @@ export function createInbound(spec) {
   }
 
   /**
-   * Retries everything the pi-extension could not send. Runs on the connection
+   * Retries everything the extension could not send. Runs on the connection
    * cadence; a rate limit parks only the bot that hit it (the rest keeps
    * draining) and never counts as an attempt.
    */

@@ -61,7 +61,7 @@ const backdate = (id, ms) => {
   writeIndex(idx)
 }
 const stampTranscript = (rel, text) => {
-  const ps = join(sessionsDir, ...String(rel).split(/[\\/]/), 'pi-sessions')
+  const ps = join(sessionsDir, ...String(rel).split(/[\\/]/), 'transcripts')
   mkdirSync(ps, { recursive: true })
   writeFileSync(
     join(ps, '2026-01-01T00-00-00-000Z_x.jsonl'),
@@ -202,8 +202,8 @@ try {
 
   const usedProjectId = 'sess-project-used'
   const usedEntry = ensureSessionDir(usedProjectId)
-  mkdirSync(join(usedEntry.absolutePath, 'pi-sessions'), { recursive: true })
-  writeFileSync(join(usedEntry.absolutePath, 'pi-sessions', 'x.jsonl'), '{}\n', 'utf8')
+  mkdirSync(join(usedEntry.absolutePath, 'transcripts'), { recursive: true })
+  writeFileSync(join(usedEntry.absolutePath, 'transcripts', 'x.jsonl'), '{}\n', 'utf8')
   ensureSessionDir(usedProjectId, 'hello', raceyProjectPath)
   check('session with a transcript never rebinds the project', !entryOf(usedProjectId)?.projectPath)
 
@@ -212,8 +212,8 @@ try {
   // the absolute path into relativeDir. Those entries must still resolve, and
   // prune must never reach into the user's folder.
   const legacyProjectPath = join(dataRoot, 'projects', 'legacy')
-  mkdirSync(join(legacyProjectPath, 'pi-sessions'), { recursive: true })
-  writeFileSync(join(legacyProjectPath, 'pi-sessions', 'x.jsonl'), '{}\n', 'utf8')
+  mkdirSync(join(legacyProjectPath, 'transcripts'), { recursive: true })
+  writeFileSync(join(legacyProjectPath, 'transcripts', 'x.jsonl'), '{}\n', 'utf8')
   const legacyId = 'sess-project-legacy'
   const legacyIndex = readIndex()
   legacyIndex.items.push({
@@ -227,11 +227,38 @@ try {
   writeFileSync(join(sessionsDir, 'index.json'), JSON.stringify(legacyIndex, null, 2))
   check('legacy project entry still resolves its cwd', resolveSessionCwd(legacyId, dataRoot) === legacyProjectPath)
   pruneEmptySessions()
-  check('prune never reaches into a legacy project folder', existsSync(join(legacyProjectPath, 'pi-sessions', 'x.jsonl')) && Boolean(entryOf(legacyId)))
+  check('prune never reaches into a legacy project folder', existsSync(join(legacyProjectPath, 'transcripts', 'x.jsonl')) && Boolean(entryOf(legacyId)))
+
+  // ── 5e-3. a pre-rename transcript dir (pi-sessions) is still read ──
+  // New name preferred, old name as fallback: the session must still be listed
+  // and still get its title derived from the legacy transcript.
+  const legacyTrId = 'sess-legacy-transcript'
+  const legacyTrEntry = ensureSessionDir(legacyTrId)
+  const legacyTrDir = join(legacyTrEntry.absolutePath, 'pi-sessions')
+  mkdirSync(legacyTrDir, { recursive: true })
+  writeFileSync(
+    join(legacyTrDir, '2026-01-01T00-00-00-000Z_y.jsonl'),
+    JSON.stringify({
+      type: 'message',
+      timestamp: '2026-01-01T00:00:00.000Z',
+      message: { id: 'b', role: 'user', content: 'legacy transcript title' },
+    }) + '\n',
+    'utf8',
+  )
+  const legacyListed = listIndexEntries().find((it) => it.sessionId === legacyTrId)
+  check(
+    'a legacy pi-sessions transcript is still listed and titled',
+    legacyListed?.title === 'legacy transcript title',
+  )
+  check(
+    'legacy transcript dir is left exactly where it was (read never migrates)',
+    existsSync(join(legacyTrDir, '2026-01-01T00-00-00-000Z_y.jsonl')) &&
+      !existsSync(join(legacyTrEntry.absolutePath, 'transcripts')),
+  )
 
   // ── 6. delete by relativeDir fallback (index no longer knows the id) ──
   const orphanDir = '20260101/120000'
-  mkdirSync(join(sessionsDir, '20260101', '120000', 'pi-sessions'), { recursive: true })
+  mkdirSync(join(sessionsDir, '20260101', '120000', 'transcripts'), { recursive: true })
   const ghostId = 'sess-ghost-1'
   const delNoRel = deleteSessionDir(ghostId)
   check('delete without relativeDir removes nothing (mutation guard)', delNoRel.removed === false && folderExists(orphanDir))
@@ -389,16 +416,16 @@ try {
   const age = (p) => utimesSync(p, past, past)
 
   // (a) empty legacy shell → pruned
-  mkdirSync(join(sessionsDir, '20260102', '101010', 'pi-sessions'), { recursive: true })
+  mkdirSync(join(sessionsDir, '20260102', '101010', 'transcripts'), { recursive: true })
   age(join(sessionsDir, '20260102'))
   // (b) young orphan → kept (may be a session being created right now)
-  mkdirSync(join(sessionsDir, '20260103', 'pi-sessions'), { recursive: true })
+  mkdirSync(join(sessionsDir, '20260103', 'transcripts'), { recursive: true })
   // (c) orphan with real content → kept
   mkdirSync(join(sessionsDir, '20260104', 'uploads'), { recursive: true })
   writeFileSync(join(sessionsDir, '20260104', 'uploads', 'keep.txt'), 'x', 'utf8')
   age(join(sessionsDir, '20260104'))
   // (d) legacy parent whose child is indexed → kept
-  mkdirSync(join(sessionsDir, '20260105', '120000', 'pi-sessions'), { recursive: true })
+  mkdirSync(join(sessionsDir, '20260105', '120000', 'transcripts'), { recursive: true })
   const idxNow = readIndex()
   idxNow.items.push({ sessionId: 'sess-nested-1', relativeDir: '20260105/120000', createdDate: '20260105', folderName: '120000', createdAt: Date.now(), title: '嵌套会话' })
   writeIndex(idxNow)

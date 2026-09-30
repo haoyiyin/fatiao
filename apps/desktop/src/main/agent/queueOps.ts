@@ -70,7 +70,7 @@ export async function abortKeepingQueue(session: {
 }): Promise<void> {
   const queues = piQueues(session.agent)
   if (queues.length === 0) {
-    console.warn('[fatiao] abortKeepingQueue: unexpected pi agent shape — queue not held during stop')
+    console.warn('[fatiao] abortKeepingQueue: unexpected agent shape — queue not held during stop')
   }
   const held = queues.map((q) => ({ q, items: q.messages.splice(0) }))
   try {

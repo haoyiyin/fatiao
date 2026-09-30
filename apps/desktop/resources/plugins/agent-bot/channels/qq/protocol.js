@@ -6,7 +6,7 @@
 // creates at q.qq.com (AppID + AppSecret).
 //
 // No module-level mutable state: this module is imported twice (main-process
-// backend and the pi-extension, possibly inside a sandbox worker) and the two
+// backend and the extension, possibly inside a sandbox worker) and the two
 // instances must not share anything. Only pure functions and frozen constants.
 //
 // Sources (all fetch-verified 2026-09-29):

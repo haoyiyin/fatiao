@@ -5,7 +5,7 @@
 // Plain node, no Electron, no npm deps. Ports the assertions from the host
 // selfchecks this pack replaces (harnessStore / harnessTools / refineCore /
 // refineLoop / evolutionStore) onto the pack modules, plus coverage for the
-// new entry points (pi-extension tool defs + prompt hook, backend services,
+// new entry points (extension tool defs + prompt hook, backend services,
 // memoryOps host-service seam). Exits non-zero on any failure.
 
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, mkdirSync } from 'node:fs'
@@ -58,13 +58,13 @@ import { makeDeps } from './packCtx.js'
 import {
   HARNESS_TOOL_NAMES,
   createHarnessToolDefs,
-  createPiExtensions,
+  createExtensions,
   executeHarnessTool,
   appendHarnessNotes,
   makeChildLlm,
   makePackCtx,
   apiForRun,
-} from './pi-extension.js'
+} from './extension.js'
 import { register as registerBackend } from './backend.js'
 import { removeSkill, skillsRoot } from './hostSkills.js'
 
@@ -750,7 +750,7 @@ async function testRefineLoop() {
 }
 
 // ════════════════════════════════════════════════════════════════════
-// 6. pi-extension surface
+// 6. extension surface
 // ════════════════════════════════════════════════════════════════════
 async function testPiExtension() {
   const root = mkRoot()
@@ -840,9 +840,9 @@ async function testPiExtension() {
     check('ext: hook with empty state returns undefined', (await appendHarnessNotes(fresh.api, { systemPrompt: 'X' })) === undefined)
   }
 
-  // createPiExtensions shape
+  // createExtensions shape
   {
-    const factory = createPiExtensions(api)
+    const factory = createExtensions(api)
     const registered = []
     const handlers = []
     const pi = { registerTool: (t) => registered.push(t.name), on: (evt, fn) => handlers.push({ evt, fn }) }
@@ -850,10 +850,10 @@ async function testPiExtension() {
     check('ext: factory registers all 7 tools + before_agent_start', registered.join(',') === HARNESS_TOOL_NAMES.join(',') && handlers.some((h) => h.evt === 'before_agent_start'))
     const hookRes = await handlers.find((h) => h.evt === 'before_agent_start').fn({ systemPrompt: 'BASE' })
     check('ext: registered hook returns undefined or appended prompt', hookRes === undefined || hookRes.systemPrompt.startsWith('BASE'))
-    check('ext: capability object keys exactly {selfImprove}', Object.keys(createPiExtensions(api)).join(',') === 'selfImprove')
+    check('ext: capability object keys exactly {selfImprove}', Object.keys(createExtensions(api)).join(',') === 'selfImprove')
   }
 
-  // FIX 9: resident session — two consecutive createPiExtensions calls over one
+  // FIX 9: resident session — two consecutive createExtensions calls over one
   // session; the SECOND run's api must win at tool-call time (fresh
   // createChildSession/signal/model, not run 1's dead run api).
   {
@@ -865,7 +865,7 @@ async function testPiExtension() {
       run1ChildCalls.push(opts)
       throw new Error('run 1 api used')
     }
-    const ext1 = createPiExtensions(run1.api)
+    const ext1 = createExtensions(run1.api)
     const reg1 = new Map()
     ext1.selfImprove[0]({ registerTool: (t) => reg1.set(t.name, t), on: () => {} })
 
@@ -882,7 +882,7 @@ async function testPiExtension() {
         dispose: () => {},
       }
     }
-    createPiExtensions(run2.api)
+    createExtensions(run2.api)
 
     check('ext: registry resolves the second run api for the session', apiForRun('sess-resident-evolution') === run2.api)
 
@@ -994,7 +994,7 @@ async function testPiExtension() {
       const sessionId = `sess-settle-${i}`
       const run = makeApi(settleRoot)
       run.api.sessionId = sessionId
-      createPiExtensions(run.api).selfImprove[0](piSettle)
+      createExtensions(run.api).selfImprove[0](piSettle)
       if (apiForRun(sessionId) === run.api) bound++
       await settleHandlers[settleHandlers.length - 1]()
       if (apiForRun(sessionId) == null) pruned++

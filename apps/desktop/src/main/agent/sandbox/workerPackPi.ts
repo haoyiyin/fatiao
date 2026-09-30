@@ -1,7 +1,7 @@
 // workerPackPi — worker-side plumbing for PORT B (pack-owned pi extensions).
 //
 // The worker hosts pi too (it calls createAgentSession in-process), so a pack's
-// pi-extension.js runs inside the sandboxed worker as well. It needs the same
+// extension.js runs inside the sandboxed worker as well. It needs the same
 // two ports the host offers, only sourced differently:
 //
 //   require(id)  → makeWorkerPackRequire (bundles-relative, allowlist mirror)

@@ -1,4 +1,4 @@
-// memory/pi-extension.js — the pack owns the native memory tools + policy
+// memory/extension.js — the pack owns the native memory tools + policy
 // appendix + learn hooks. Faithful port of src/main/agent/memory/** (tools,
 // FTS index, session search, correction/review/flush/consolidate loop).
 //
@@ -53,7 +53,7 @@ function escapeMd(s) {
   return s.replace(/([*_`\[\]()])/g, '\\$1')
 }
 
-// ── Params (plain JSON Schema; pi validates typebox/JSON-schema) ───
+// ── Params (plain JSON Schema; the agent runtime validates it) ─────
 
 const MEMORY_PARAMS = {
   type: 'object',
@@ -427,7 +427,7 @@ export function memoryToolDefs(runtime) {
       name: 'session_search',
       label: 'Session Search',
       description:
-        'Search across past Pi coding sessions for relevant conversation context. Use this when the user asks about previous discussions, past work, or when you need context from earlier sessions.\n\n' +
+        'Search across your past sessions for relevant conversation context. Use this when the user asks about previous discussions, past work, or when you need context from earlier sessions.\n\n' +
         'Examples:\n' +
         '- "What did we discuss about auth last week?"\n' +
         '- "Find the PR where we fixed the test hang"\n' +
@@ -441,13 +441,16 @@ export function memoryToolDefs(runtime) {
   ]
 }
 
-/** Registers tools + hooks on one pi session/run. */
-export function registerMemoryExtension(pi, runtime) {
+/**
+ * Registers tools + hooks on one agent session/run. `agent` is the runtime's
+ * extension api handed to this hook factory (registerTool / on / …).
+ */
+export function registerMemoryExtension(agent, runtime) {
   for (const tool of memoryToolDefs(runtime)) {
-    pi.registerTool(tool)
+    agent.registerTool(tool)
   }
 
-  pi.on('before_agent_start', (event) => {
+  agent.on('before_agent_start', (event) => {
     const key = sessionKeyOf(runtime.api)
     resetMemoryLearn(key)
     runtime.runs.set(key, { goal: String(event?.prompt ?? ''), text: '' })
@@ -455,7 +458,7 @@ export function registerMemoryExtension(pi, runtime) {
     return { systemPrompt: String(event?.systemPrompt ?? '') + buildMemoryPolicyAppendix() }
   })
 
-  pi.on('message_end', (event, ctx) => {
+  agent.on('message_end', (event, ctx) => {
     const msg = event?.message
     if (!msg || msg.role !== 'assistant') return
     const key = sessionKeyOf(runtime.api)
@@ -469,7 +472,7 @@ export function registerMemoryExtension(pi, runtime) {
     onAssistantTurnEnd(depsFor(runtime, ctx), st.text)
   })
 
-  pi.on('agent_settled', async (_event, ctx) => {
+  agent.on('agent_settled', async (_event, ctx) => {
     const key = sessionKeyOf(runtime.api)
     if (runtime.settling.has(key)) return
     runtime.settling.add(key)
@@ -491,7 +494,7 @@ export function registerMemoryExtension(pi, runtime) {
 
 // ── Factory ────────────────────────────────────────────────────────
 
-export async function createPiExtensions(api) {
+export async function createExtensions(api) {
   const dataDir = api.dataDir || join(api.dataRoot, 'agent', 'plugins', api.slug, 'data')
   mkdirSync(dataDir, { recursive: true })
 
@@ -517,6 +520,6 @@ export async function createPiExtensions(api) {
 
   const runtime = createMemoryRuntime(api, dataDir)
   return {
-    memory: [(pi) => registerMemoryExtension(pi, runtime)],
+    memory: [(agent) => registerMemoryExtension(agent, runtime)],
   }
 }

@@ -1,7 +1,7 @@
 // integration.selfcheck.mjs — whole-channel end-to-end check (offline).
 //
 // One fake QQ server (a scripted fetch transport + a fake WebSocket registry)
-// drives the REAL channel runtime, the REAL pack pi-extension (PORT B) and the
+// drives the REAL channel runtime, the REAL pack extension (PORT B) and the
 // REAL outbound / sessionmap / outbox / drain modules, with only the network
 // seam replaced. The per-module selfchecks stub their neighbours; this file is
 // the one that sees the wiring between them:
@@ -34,7 +34,7 @@ import { clearTokenCache } from './openapi.js'
 import { readBots, writeBots } from './bots.js'
 import { readSession, writeSession } from './sessionmap.js'
 import { readOutbox, writeOutbox } from './outbox.js'
-import { PROGRESS_RULES, createPiExtensions } from '../../pi-extension.js'
+import { PROGRESS_RULES, createExtensions } from '../../extension.js'
 import { addAgent } from '../../agents.js'
 import { bind } from '../../bindings.js'
 import { createChannelDeps } from '../registry.js'
@@ -245,12 +245,12 @@ const triggerDrain = () => runtime.hooks.agentSettled({ api: { cwd: sessionCwd }
 const readState = () => JSON.parse(readFileSync(join(dataDir, 'state.json'), 'utf8'))
 const readConfigStore = () => JSON.parse(readFileSync(join(dataDir, 'config.json'), 'utf8'))
 
-/** Drives the real pack pi-extension for one session (the production PORT B path). */
+/** Drives the real pack extension for one session (the production PORT B path). */
 async function runExtension(sessionId, { prompt = 'BASE', text, media } = {}) {
   const hooks = {}
   const pi = { on: (n, f) => ((hooks[n] ||= []).push(f)) }
   const api = { slug: 'agent-bot', dataRoot: root, dataDir: packData, sessionId, cwd: sessionCwd, hostCall, log: () => {} }
-  createPiExtensions(api, { packDir, deps, channels: new Map([['qq', await import('./index.js')]]) }).agentHooks[0](pi)
+  createExtensions(api, { packDir, deps, channels: new Map([['qq', await import('./index.js')]]) }).agentHooks[0](pi)
   const started = await hooks.before_agent_start[0]({ systemPrompt: prompt })
   if (text !== undefined) {
     const content = media ? `${text}\nMEDIA:${media}` : text

@@ -1,7 +1,7 @@
 // hooks.js — the Signal channel's PORT B bodies.
 //
 // Runs in BOTH seats (inproc Electron main + sandboxed agent worker) through the
-// pack's single pi-extension.js: the extension resolves sessionId → { agent,
+// pack's single extension.js: the extension resolves sessionId → { agent,
 // channel, peer } and calls the owning channel's hooks with a hookCtx.
 //
 // This file NEVER talks to signal-cli: signal-cli takes an exclusive lock on the

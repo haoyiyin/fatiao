@@ -194,8 +194,10 @@ const api = {
   modelAuthStatus: (): Promise<unknown> => ipcRenderer.invoke('modelAuth:status'),
   modelAuthListProviders: (query?: string): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:listProviders', { query }),
-  modelAuthListModels: (providerId?: string): Promise<unknown> =>
-    ipcRenderer.invoke('modelAuth:listModels', { providerId }),
+  modelAuthListModels: (
+    providerId?: string,
+    keep?: { providerId: string; modelId: string },
+  ): Promise<unknown> => ipcRenderer.invoke('modelAuth:listModels', { providerId, keep }),
   modelAuthSetDefaultModel: (providerId: string, modelId: string): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:setDefaultModel', { providerId, modelId }),
   modelAuthLogin: (params: { providerId: string; type: 'api_key' | 'oauth'; apiKey?: string }): Promise<unknown> =>

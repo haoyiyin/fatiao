@@ -1,7 +1,7 @@
 // hooks.selfcheck.mjs — PORT B behaviour of the Telegram channel (ported from
-// the standalone pack's pi-extension.selfcheck).
+// the standalone pack's extension.selfcheck).
 //
-// Drives the REAL pack pi-extension (createPiExtensions) against a temp dataRoot:
+// Drives the REAL pack extension (createExtensions) against a temp dataRoot:
 // session context → agent record → telegram channel runtime → hooks → the real
 // stateless outbound.js → a recording Bot API transport. Nothing is stubbed
 // except the transport and the host config call, so routing, prompt assembly,
@@ -22,7 +22,7 @@ import { peerKeyForChat } from './protocol.js'
 import { addAgent, updateAgent } from '../../agents.js'
 import { bind } from '../../bindings.js'
 import { newSessionId, rememberSessionContext, roomKeyFor } from '../../sessionmap-core.js'
-import { createPiExtensions, PROGRESS_RULES } from '../../pi-extension.js'
+import { createExtensions, PROGRESS_RULES } from '../../extension.js'
 import { CHANNEL_APPENDIX } from './hooks.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -148,9 +148,9 @@ function makeApi(sessionId) {
 function hooksFor(sessionId) {
   const hooks = new Map()
   const pi = { on: (name, fn) => hooks.set(name, fn) }
-  createPiExtensions(makeApi(sessionId)).agentHooks[0](pi)
-  assert.ok(hooks.get('agent_settled'), 'pi-extension registers agent_settled')
-  assert.ok(hooks.get('before_agent_start'), 'pi-extension registers before_agent_start')
+  createExtensions(makeApi(sessionId)).agentHooks[0](pi)
+  assert.ok(hooks.get('agent_settled'), 'extension registers agent_settled')
+  assert.ok(hooks.get('before_agent_start'), 'extension registers before_agent_start')
   return hooks
 }
 
@@ -180,9 +180,9 @@ const outbox = () => readOutbox(channelDir)
 // ── single connection owner ──
 
 await check('the agent seat never starts a poller of its own', () => {
-  const ext = readFileSync(join(here, '..', '..', 'pi-extension.js'), 'utf8')
+  const ext = readFileSync(join(here, '..', '..', 'extension.js'), 'utf8')
   for (const banned of ['getUpdates', 'deleteWebhook', 'createServer', 'setInterval']) {
-    assert.equal(ext.includes(banned), false, `pi-extension.js must not reference ${banned}`)
+    assert.equal(ext.includes(banned), false, `extension.js must not reference ${banned}`)
   }
   const hooks = readFileSync(join(here, 'hooks.js'), 'utf8')
   for (const banned of ['getUpdates', 'deleteWebhook', 'setInterval']) {

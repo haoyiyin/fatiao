@@ -56,7 +56,10 @@ check(errorsSrc.includes('export function shouldWarnContextStuck('), 'shouldWarn
 check(errorsSrc.includes('export function contextStuckWarnBucket('), 'contextStuckWarnBucket is exported')
 check(errorsSrc.includes('export const CONTEXT_STUCK_PERCENT = 100'), 'threshold constant = 100')
 check(errorsSrc.includes('export const CONTEXT_STUCK_BUCKET_PERCENT = 50'), 'bucket constant = 50')
-check(errorsSrc.includes('export const CONTEXT_STUCK_NOTICE'), 'user-visible notice text is exported')
+check(
+  errorsSrc.includes('export const CONTEXT_STUCK_DIAG_PHASE') && !errorsSrc.includes('CONTEXT_STUCK_NOTICE'),
+  'no user-visible notice constant any more — a diag phase constant instead',
+)
 check(
   errorsSrc.includes('if (compactedThisRun) return false') &&
     errorsSrc.includes('percent < CONTEXT_STUCK_PERCENT'),
@@ -64,10 +67,24 @@ check(
 )
 check(
   errorsSrc.includes('bucket !== lastWarnedBucket'),
-  'decision throttles on the previous warned bucket (no per-run noise)',
+  'decision throttles on the previous recorded bucket (no per-run noise)',
 )
-// The notice must not be Chinese-only (the code path beside it is fully localized).
-check(/Context is over the model window/.test(errorsSrc), 'notice carries an English line too')
+// The old notice was the jargon sentence the product decision removes: the
+// HOST copy map (user-facing) may no longer advise switching models or starting
+// a new task. Doc comments quoting the removed text are outside this slice.
+const userCopySlice = errorsSrc.slice(
+  errorsSrc.indexOf('const FRIENDLY_ZH'),
+  errorsSrc.indexOf('export function classifyAgentError'),
+)
+const hostOverflowCopy = /E_CONTEXT_OVERFLOW:\s*\n?\s*'([^']*)'/.exec(userCopySlice)?.[1] ?? ''
+check(
+  hostOverflowCopy === '本轮内容较多，已自动精简后重试，仍未成功。',
+  'E_CONTEXT_OVERFLOW host copy is the neutral retry sentence',
+)
+check(
+  !/窗口|新开|更大|larger-context|context window|switch to/i.test(hostOverflowCopy),
+  'host copy carries no jargon and no "switch model / new task" advice',
+)
 
 // ════════════════════════════════════════════════════════════════════════════
 // 2. SOURCE — ② both seats read compaction_end.errorMessage
@@ -119,11 +136,13 @@ for (const [name, src, ev] of [
   // The done-path hint block.
   const hint = sliceFrom(src, 'shouldWarnContextStuck(stuckUsage, compactedThisRun', 500)
   check(hint.length > 0, `${name}: done path calls shouldWarnContextStuck(usage, compactedThisRun, …)`)
+  // The done-path signal is DIAG ONLY now: the pre-send slim handles the user
+  // side silently, so no assistant_text notice / jargon sentence may exist.
   check(
     src.includes('contextStuckWarnBucket(stuckUsage)') &&
-      src.includes('CONTEXT_STUCK_NOTICE') &&
-      src.includes("kind: 'assistant_text'"),
-    `${name}: emits a user-visible assistant_text notice with the shared copy`,
+      src.includes('CONTEXT_STUCK_DIAG_PHASE') &&
+      !src.includes('CONTEXT_STUCK_NOTICE'),
+    `${name}: records a DIAG-only stuck signal (no user-visible notice)`,
   )
   check(
     src.includes('contextStuckWarnedBucket.set(sessionId, stuckBucket') &&
@@ -148,13 +167,37 @@ check(
 console.log('\n── E_CONTEXT_OVERFLOW localization ──')
 const zhCopy = [...i18nSrc.matchAll(/'chat\.err\.E_CONTEXT_OVERFLOW':\s*\n?\s*'([^']*)'/g)].map((m) => m[1])
 check(zhCopy.length === 2, `i18n.ts has zh + en copies (got ${zhCopy.length})`)
-check(zhCopy[0]?.includes('上下文已超出模型窗口'), 'zh copy is actionable (window/compaction)')
-check(/context exceeded the model window/.test(zhCopy[1] ?? ''), 'en copy is actionable')
+check(
+  zhCopy[0] === '本轮内容较多，已自动精简后重试，仍未成功。',
+  'zh copy is the neutral "already slimmed + retried" sentence',
+)
+check(
+  /automatically trimmed and retried/.test(zhCopy[1] ?? ''),
+  'en copy is the neutral "already slimmed + retried" sentence',
+)
+check(
+  !/上下文已超出|模型窗口|context window|larger-context|new task/.test(zhCopy.join(' ')),
+  'the terminal copy carries no jargon (window/model-switch advice removed)',
+)
 check(bridgeSrc.includes("'E_CONTEXT_OVERFLOW'"), 'renderer ERR_KEYS whitelists the code')
+// Every shipped language pack must carry the NEW neutral sentence, not the old
+// jargon one (the mechanism is identical in all locales).
+const OLD_JARGON = {
+  es: 'El contexto superó la ventana del modelo',
+  ja: 'コンテキストがモデルのウィンドウを超え',
+  ko: '컨텍스트가 모델 창을 초과했고',
+  ru: 'Контекст превысил окно модели',
+  vi: 'Ngữ cảnh đã vượt cửa sổ của model',
+  'zh-hant': '上下文已超出模型視窗',
+  ar: 'تجاوز السياق نافذة النموذج',
+}
 for (const code of ['es', 'ja', 'ko', 'ru', 'vi', 'zh-hant', 'ar']) {
   const pack = JSON.parse(read(`../../../resources/plugins/locale-${code}/hostLocales.json`))
   const v = pack[code]?.['chat.err.E_CONTEXT_OVERFLOW']
-  check(typeof v === 'string' && v.length > 0, `locale-${code} has a non-empty translation`)
+  check(
+    typeof v === 'string' && v.length > 0 && !v.includes(OLD_JARGON[code]),
+    `locale-${code} carries the new neutral copy (old jargon gone)`,
+  )
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -223,7 +266,7 @@ check(overflowReplica('模型调用失败') === 'E_MODEL_ERROR', 'unrelated fail
 
 console.log(
   failures === 0
-    ? '\nPASS: ② compaction_end.errorMessage surfaces as E_CONTEXT_OVERFLOW; ③ stuck-context hint is gated (both seats).'
+    ? '\nPASS: ② compaction_end.errorMessage surfaces as E_CONTEXT_OVERFLOW; ③ the stuck-context signal is diag-only (both seats).'
     : `\nFAIL: ${failures} invariant(s) broken.`,
 )
 process.exit(failures === 0 ? 0 : 1)

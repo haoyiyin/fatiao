@@ -1,6 +1,6 @@
 ---
 name: plugin-authoring
-description: "Build or extend a Fatiao **plugin** — a disk pack (plugin.json + optional provider.json / tools.json / options.json / ui/client.js / backend.js / pi-extension.js). Use whenever the user asks for a plugin, an integration, a provider, custom tools, a UI seat, an agent hook, or 'make this reusable' inside the app. Covers the 24 seats, the 6 tool kinds, the capability keys, the two execution seats (main + sandbox worker), and the verification/publish path. NOT for skills (SKILL.md) — that is write-a-skill / skill_author."
+description: "Build or extend a Fatiao **plugin** — a disk pack (plugin.json + optional provider.json / tools.json / options.json / ui/client.js / backend.js / extension.js). Use whenever the user asks for a plugin, an integration, a provider, custom tools, a UI seat, an agent hook, or 'make this reusable' inside the app. Covers the 24 seats, the 6 tool kinds, the capability keys, the two execution seats (main + sandbox worker), and the verification/publish path. NOT for skills (SKILL.md) — that is write-a-skill / skill_author."
 version: 0.1.0
 author: Fatiao
 license: AGPL-3.0-only
@@ -17,7 +17,7 @@ whatever pieces it needs. It is not a skill (a `SKILL.md` is prose for the model
 <dataRoot>/agent/plugins/<slug>/          # SoR — the user's runtime copy
   plugin.json        manifest (api:2)      #   REQUIRED
   backend.js         execution layer       #   side effects, services, tools, hooks
-  pi-extension.js    agent hooks           #   prompt/message surgery inside the run
+  extension.js       agent hooks           #   prompt/message surgery inside the run
   tools.json         tool declarations     #   what the model may call
   provider.json      OpenAI-compatible endpoint (models)
   options.json       config form           #   keys land in config.json
@@ -29,7 +29,7 @@ whatever pieces it needs. It is not a skill (a `SKILL.md` is prose for the model
 
 Authoring target on **this** machine is `resources/plugins/<slug>/` (bundled/repo pack) or, for a
 user plugin, `dataRoot/agent/plugins/<slug>/` — use the `plugin.author` tool for declarative packs and
-`write` for `backend.js` / `pi-extension.js` (the tool has no field for those).
+`write` for `backend.js` / `extension.js` (the tool has no field for those).
 
 ## Workflow
 
@@ -43,7 +43,7 @@ user plugin, `dataRoot/agent/plugins/<slug>/` — use the `plugin.author` tool f
    | the model must reach an API / another LLM | `provider.json` (or an `http` tool) |
    | deterministic in-app actions the model can call | `tools.json` (`http`/`text`/`artifact`) |
    | real code: files, DB, spawned processes, IPC | `backend.js` (see `references/backend-ports.md`) |
-   | prompt/message control inside a run | `pi-extension.js` + `agentHooks` |
+   | prompt/message control inside a run | `extension.js` + `agentHooks` |
    | user-facing settings | `options.json` (+ `config.json` values) |
    | anything on screen | `ui/client.js` (see `references/seats.md`) |
    | non-English UI text | `locales.json` |
@@ -54,7 +54,7 @@ user plugin, `dataRoot/agent/plugins/<slug>/` — use the `plugin.author` tool f
      client.js dry-run over every repo pack — a red line names your file),
    - any selfcheck the pack ships (`<thing>.selfcheck.mjs`, plain `node`, no framework),
    - `node apps/desktop/src/main/validateClientJs.selfcheck.mjs` if you touched registrations.
-5. **Hand off.** Enabling/disabling and reload happen in 设置 → 插件; `backend.js`/`pi-extension.js`
+5. **Hand off.** Enabling/disabling and reload happen in 设置 → 插件; `backend.js`/`extension.js`
    changes need the pack reloaded (toggle off/on) and a **worker rebuild** when the file is
    worker-reachable (see `references/publishing.md`).
 
@@ -90,7 +90,7 @@ Everything a pack may call, and where it is documented:
 |---|---|---|
 | `bridge.*` (backend.js, main + worker seat) | `require` (allowlist), `host.call` (14 services), `registerTool`, `registerService`, `registerIpcChannel` (`<slug>:` only), `registerRetrieval`, `onLifecycle`, `onBeforeAgentStart`/`onAgentSettled`, `emitAgentEvent`, `askRaise`, `createChildSession`; the worker seat omits the IPC/retrieval pair | `references/backend-ports.md` |
 | `host.call` services | `agentRun` (**incl. `attachments` → the chat row renders a real file card**, **`skillPaths`** = this run's skill dirs, absolute + inside `dataRoot`, `[]` = no skills; **`callerSlug` is host-injected** and a run your pack started may call **your own** `plugin_<slug>_*` tools without a model verdict), `agentCancel`, `ensureSessionDir`, `setPluginConfig`/`getPluginConfig`, `completeOnce`, `annotateMessage`, `askRaise`, `toolApproval`, the cross-pack seams `memoryOps`/`refineOnce`, `invokePluginTool`, `getPluginToolDef`, `modelStoreChanged` | `references/backend-ports.md` |
-| `pi-extension.js` (PORT B) | `createPiExtensions(api)` → `agentHooks: [(pi) => …]`: `before_agent_start`, `context`, `before_provider_request`, `message_end`, `input`, … — works in both seats, no capability needed | `references/backend-ports.md` |
+| `extension.js` (PORT B) | `createExtensions(api)` → `agentHooks: [(agent) => …]`: `before_agent_start`, `context`, `before_provider_request`, `message_end`, `input`, … — works in both seats, no capability needed. The pre-rename names (`pi-extension.js` / `createPiExtensions`) still load as a deprecated fallback | `references/backend-ports.md` |
 | `ui/client.js` ctx | `slots` (register seats), `t`, `chrome` (`get`/`pins`/`defaults`), `settings.locale`, `config` (masked), `fatiao` (event bus + `composer` + `ask` + `system`), `assets` (pack files + 1 GB cache, envelope), `net.fetch` (loopback only, envelope), `host.call` (PORT A, throws on failure) | `references/client-js.md` |
 | Seats | 24 declared holes, kinds single/list/chain, owner props per seat, list seats are **scroll-capped by the host** (≈3 rows / one line) | `references/seats.md` |
 | Capabilities | the `plugin.json` `capabilities` keys that gate host features (families, prompt, knowledge, model, memory, todo, askUser, schedule, subagent, …); `clipboard` has **no bundled declarer** today and the `promptAppendix` placeholders are **unfed** | `references/capabilities.md` |

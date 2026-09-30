@@ -538,7 +538,7 @@ async function main(): Promise<number> {
       markBlocked('memory.write→search', `pack memoryStore import/call failed: ${String(e).slice(0, 300)}`, 'store round-trip')
     }
     if (memRegistry.length === 0) {
-      console.log(`NOTE memory registry tools none — pi ExtensionAPI tools tested via pack store direct (acceptable)`)
+      console.log(`NOTE memory registry tools none — runtime ExtensionAPI tools tested via pack store direct (acceptable)`)
     }
     familyEnd('memory', s, 'pack memoryStore direct + memory_search/session_search probe via registry if exposed')
   }

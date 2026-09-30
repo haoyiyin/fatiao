@@ -26,6 +26,13 @@ import {
   registerModelProvider,
   unregisterModelProvider,
 } from '../pluginHost/modelPort'
+import {
+  applyModelCatalogPatch,
+  filterRetiredModels,
+  modelCatalogOverlayEnabled,
+  MODEL_CATALOG_RETIRED,
+  type ModelSelection,
+} from './modelCatalog/index'
 
 // ─── custom model helpers ────────────────────────────────────────────────────
 
@@ -122,7 +129,13 @@ export function syncCustomModelsToModelsJson(dataRootOverride?: string): void {
     nextProviders[entry.id] = toProviderConfig(entry)
   }
 
-  const next = { ...existing, providers: nextProviders }
+  // Overlay the generated catalog patch (new/updated built-in model ids) on top.
+  // Additive by construction: only built-in provider entries gain a `models`
+  // array; custom_*/plugin_* and every other models.json field are untouched.
+  // No-op when FATIAO_MODEL_CATALOG_PATCH=0.
+  const patchedProviders = applyModelCatalogPatch(nextProviders)
+
+  const next = { ...existing, providers: patchedProviders }
   const nextStr = JSON.stringify(next, null, 2)
   try {
     const prev = existsSync(mp) ? readFileSync(mp, 'utf8') : ''
@@ -337,6 +350,10 @@ export type ModelAuthStatus = {
   canRunPi: boolean
   credentials: ProviderAuthRow[]
   envLocked: boolean
+  /** False when FATIAO_MODEL_CATALOG_PATCH=0 — the renderer must then not hide retired ids either. */
+  modelCatalogOverlay: boolean
+  /** Built-in ids retired upstream, per provider (empty when the overlay is off). */
+  modelCatalogRetired: Record<string, string[]>
 }
 
 // ─── data root ────────────────────────────────────────────────────────────────
@@ -592,6 +609,8 @@ export async function buildModelAuthStatus(): Promise<ModelAuthStatus> {
     canRunPi,
     credentials: rows,
     envLocked: envHasKey,
+    modelCatalogOverlay: modelCatalogOverlayEnabled(),
+    modelCatalogRetired: modelCatalogOverlayEnabled() ? MODEL_CATALOG_RETIRED.retired : {},
   }
 }
 
@@ -633,12 +652,35 @@ export async function providerHasPiAuth(providerId: string): Promise<boolean> {
 
 // ─── runnable chat options (mirrors useChatModelOptions filter) ───────────────
 
+/**
+ * Model choices that must survive the retired-id filter: the settings-backed
+ * selection (设置 → 模型 default), the last model an agent:run used, and the
+ * env-locked pair. If one of these is retired upstream, dropping it would empty
+ * the picker that displays it.
+ */
+export function currentModelSelections(): ModelSelection[] {
+  const out: ModelSelection[] = []
+  try {
+    const s = getMainSettings()
+    if (s.llmProvider && s.llmModel) out.push({ providerId: s.llmProvider, modelId: s.llmModel })
+    if (s.lastModel) out.push({ providerId: s.lastModel.providerId, modelId: s.lastModel.modelId })
+  } catch {
+    /* settings not initialized (headless/selfcheck) — env pair still applies */
+  }
+  const envProvider = process.env['FATIAO_LLM_PROVIDER']?.trim()
+  const envModel = process.env['FATIAO_LLM_MODEL']?.trim()
+  if (envProvider && envModel) out.push({ providerId: envProvider, modelId: envModel })
+  return out
+}
+
 /** Collect every chat model that has usable auth right now.
- *  Matches the logic in useChatModelOptions: custom with hasKey, catalog with configured auth, skip custom_*. */
+ *  Matches the logic in useChatModelOptions: custom with hasKey, catalog with configured auth, skip custom_*.
+ *  Ids retired upstream (modelCatalog overlay) are skipped, except the current selection. */
 export async function listRunnableChatOptions(): Promise<Array<{ providerId: string; modelId: string }>> {
   const runtime = await getModelAuthRuntime()
   const seen = new Set<string>()
   const result: Array<{ providerId: string; modelId: string }> = []
+  const keep = currentModelSelections()
 
   // 1. Custom models with configured auth
   for (const entry of listCustomModelMetas()) {
@@ -653,7 +695,7 @@ export async function listRunnableChatOptions(): Promise<Array<{ providerId: str
   for (const provider of runtime.getProviders()) {
     if (provider.id.startsWith('custom_')) continue
     if (!runtime.hasConfiguredAuth(provider.id)) continue
-    for (const model of runtime.getModels(provider.id)) {
+    for (const model of filterRetiredModels(provider.id, runtime.getModels(provider.id), keep)) {
       const key = `${provider.id}::${model.id}`
       if (seen.has(key)) continue
       seen.add(key)

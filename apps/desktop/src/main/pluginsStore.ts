@@ -26,6 +26,7 @@ import {
 } from './pluginManifest'
 import { PLUGIN_ERR, PLUGIN_ERR_ZH } from './pluginHost/pluginErrors'
 import { isSafeSlug, validParamSchema, validatePluginToolSpec } from './pluginToolSpec'
+import { LEGACY_SUBAGENTS_DIR, SUBAGENTS_DIR } from './session/sessionLayout'
 import { emitHostLifecycle } from './plugins/hostBridge'
 import { cancelAndDrainAll } from './pluginHost/packHooks'
 import { closePackWindows } from './pluginHost/packWindows'
@@ -1265,12 +1266,14 @@ async function drainRunningSubagents(dataRoot: string, reason: string): Promise<
   }
 }
 
-/** Wipe pi-subagents/ under every session dir (indexed + active fallback). */
-function wipeSessionPiSubagents(dataRoot: string): void {
+/** Wipe subagents/ (and the legacy pi-subagents/) under every session dir (indexed + active fallback). */
+function wipeSessionSubagents(dataRoot: string): void {
   const sessionsRoot = join(dataRoot, 'sessions')
   if (!existsSync(sessionsRoot)) return
   const realRoot = realpathSync(sessionsRoot)
-  const wipePiSubagents = (dir: string): void => {
+  // Both names: a data dir written before the rename must be cleaned too.
+  const SUBAGENT_DIR_NAMES = new Set([SUBAGENTS_DIR, LEGACY_SUBAGENTS_DIR])
+  const wipeSubagents = (dir: string): void => {
     for (const name of readdirSync(dir)) {
       const p = join(dir, name)
       let st
@@ -1281,7 +1284,7 @@ function wipeSessionPiSubagents(dataRoot: string): void {
       }
       if (st.isSymbolicLink()) continue
       if (!st.isDirectory()) continue
-      if (name === 'pi-subagents') {
+      if (SUBAGENT_DIR_NAMES.has(name)) {
         let real: string
         try {
           real = realpathSync(p)
@@ -1289,16 +1292,16 @@ function wipeSessionPiSubagents(dataRoot: string): void {
           continue
         }
         if (!real.startsWith(realRoot + sep)) {
-          console.warn(`[plugins] skipping pi-subagents outside sessions root: ${p}`)
+          console.warn(`[plugins] skipping ${name} outside sessions root: ${p}`)
           continue
         }
         rmSync(p, { recursive: true, force: true })
       } else {
-        wipePiSubagents(p)
+        wipeSubagents(p)
       }
     }
   }
-  wipePiSubagents(sessionsRoot)
+  wipeSubagents(sessionsRoot)
 }
 
 /**
@@ -1359,9 +1362,9 @@ async function runPurgeHook(dataRoot: string, key: PurgeKey): Promise<void> {
       // gone by the time this hook fires. Only the host-side workdir wipe is
       // left here.
       try {
-        wipeSessionPiSubagents(dataRoot)
+        wipeSessionSubagents(dataRoot)
       } catch (e) {
-        console.warn('[plugins] wipe pi-subagents failed on uninstall', e)
+        console.warn('[plugins] wipe session subagent dirs failed on uninstall', e)
       }
       break
   }
@@ -1393,7 +1396,7 @@ export function setPluginEnabled(
 
   // Disabling any pack that declares the `subagent` capability immediately
   // kills all running subagents (same as uninstall), but does NOT wipe
-  // pi-subagents/ working dirs — that data-clear is uninstall-only.
+  // the session subagent working dirs — that data-clear is uninstall-only.
   // Capability-driven (no slug special-casing): any pack with
   // capabilities.subagent is treated the same. Dynamic import keeps the ESM
   // selfcheck chain from exploding. setPluginEnabled stays synchronous
@@ -1486,8 +1489,8 @@ export async function removePlugin(dataRoot: string, pluginIdOrSlug: string): Pr
   if (disabled.delete(slug)) writeDisabled(dataRoot, disabled)
 
   // Any pack that declares the `subagent` capability gets the running-subagent
-  // drain on uninstall too (kill subagents + wipe pi-subagents/ working dirs),
-  // independent of whether it also lists 'subagents' in its purge keys.
+  // drain on uninstall too (kill subagents + wipe the session subagent working
+  // dirs), independent of whether it also lists 'subagents' in its purge keys.
   if (isSubagentCapability && !purgeKeys.includes('subagents')) {
     purgeKeys.push('subagents')
   }

@@ -1,7 +1,7 @@
 /**
  * Electron host UI for ask_user_question HITL.
  * select/input/confirm → renderer Modal via agent:log kind=ask_user + agent:answer.
- * Runtime: the ask_user_question tool lives in the ask pack (pi-extension.js);
+ * Runtime: the ask_user_question tool lives in the ask pack (extension.js);
  * this module is the shared host HITL plumbing (pending registry + run
  * contexts) every ask surface uses, including the pack's api.askRaise.
  *

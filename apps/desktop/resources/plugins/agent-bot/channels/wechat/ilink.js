@@ -1,7 +1,7 @@
 // ilink.js — stateless iLink (WeChat bot) client.
 //
 // No module-level mutable state: the pack is imported by both the main backend
-// and the pi-extension worker; each process gets its own module instance and
+// and the extension worker; each process gets its own module instance and
 // they must not share anything mutable. Everything here is a pure request
 // builder plus the shared http.js transport.
 //

@@ -1,5 +1,5 @@
 /**
- * Stop-must-keep-the-queue E2E — real sandboxed worker, real pi session, real stop.
+ * Stop-must-keep-the-queue E2E — real sandboxed worker, real agent session, real stop.
  *
  * Regression target (2026-09-14): after Stop, the first queued message was sent as
  * its own turn and the queue ended up empty. Root cause: pi's AgentSession
@@ -15,6 +15,7 @@
  * Run: node apps/desktop/scripts/run-stop-queue-e2e.mjs
  */
 import { app } from 'electron'
+import { resolveTranscriptDir } from './agent/piSessionStore'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
@@ -61,9 +62,9 @@ async function waitUntil(fn: () => boolean, timeoutMs: number, label: string): P
   return false
 }
 
-/** Newest pi-sessions file for the session cwd; disk truth of what pi was asked to run. */
-function newestPiSessionFile(cwd: string): string | null {
-  const dir = join(cwd, 'pi-sessions')
+/** Newest transcript file for the session cwd; disk truth of what the agent was asked to run. */
+function newestTranscriptFile(cwd: string): string | null {
+  const dir = resolveTranscriptDir(cwd)
   if (!existsSync(dir)) return null
   const files = readdirSync(dir)
     .filter((f) => f.endsWith('.jsonl'))
@@ -222,9 +223,9 @@ async function main(): Promise<number> {
     `userMessages=${JSON.stringify(userMessages.map((t) => t.slice(0, 40)))}`,
   )
 
-  const piFile = newestPiSessionFile(sessionCwd)
-  const turns = piFile ? userTurnsInFile(piFile) : []
-  check('piSession.noMarkerTurn', !turns.some((t) => t.includes(MARKER)), `piFile=${piFile ?? 'none'} turns=${turns.length}`)
+  const transcriptFile = newestTranscriptFile(sessionCwd)
+  const turns = transcriptFile ? userTurnsInFile(transcriptFile) : []
+  check('transcript.noMarkerTurn', !turns.some((t) => t.includes(MARKER)), `file=${transcriptFile ?? 'none'} turns=${turns.length}`)
 
   // ── 5. the queue is really still pi's (idle session refuses new followUps) ─
   const again = await sandboxFollowUp(sessionId, 'E2E_SECOND')
@@ -259,7 +260,7 @@ async function main(): Promise<number> {
 
   // cleanup: kill the pooled worker; keep the session dir (throwaway id reused).
   dispose(sessionId)
-  rmSync(join(sessionCwd, 'pi-sessions'), { recursive: true, force: true })
+  rmSync(join(sessionCwd, 'transcripts'), { recursive: true, force: true })
 
   console.log(`\n=== SUMMARY fail=${failed}`)
   return failed === 0 ? 0 : 1

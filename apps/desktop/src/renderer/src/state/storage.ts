@@ -113,7 +113,7 @@ function toPersistedStore(store: SessionsStore): PersistedStore {
   }
 }
 
-/** Disk SoR is pi-sessions/*.jsonl; localStorage is display cache but P2 keeps
+/** Disk SoR is transcripts/*.jsonl; localStorage is display cache but P2 keeps
  * full chat here so history survives rehydrate. Only artifacts capped (100) for
  * size; messages NOT truncated on save — capForDisplay trims view only.
  * Tradeoff: large sessions grow localStorage (~5-10 MB quota). If quota hit,

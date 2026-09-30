@@ -13,7 +13,7 @@
  * Uses the real pi SessionManager (plain node) + the real helper; no electron.
  */
 import { registerHooks } from 'node:module'
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, readFileSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -33,7 +33,9 @@ registerHooks({
 })
 
 const { SessionManager } = await import('@earendil-works/pi-coding-agent')
-const { rederiveAgentContext, findLastUserEntryParentId } = await import('./piSessionStore.ts')
+const { rederiveAgentContext, findLastUserEntryParentId, ensureTranscriptDir, resolveTranscriptDir } = await import(
+  './piSessionStore.ts'
+)
 
 let failed = 0
 function check(label, cond, detail) {
@@ -46,7 +48,7 @@ function check(label, cond, detail) {
 
 const root = mkdtempSync(join(tmpdir(), 'fatiao-pisessionstore-'))
 const cwd = join(root, 'session-cwd')
-const dir = join(cwd, 'pi-sessions')
+const dir = ensureTranscriptDir(cwd)
 
 const user = { role: 'user', content: [{ type: 'text', text: '原始问题' }], timestamp: Date.now() }
 const assistant = {
@@ -128,6 +130,29 @@ try {
     `anchors=${branchAnchors.join(',')} call=${workerCall}`,
   )
   check('sandbox worker still moves the leaf for editLastUser', /if \(start\.editLastUser\)/.test(worker))
+
+  // ── A-class layout: rename + legacy fallback on the transcript dir ──
+  check('write path creates transcripts/ (never pi-sessions/)', dir === join(cwd, 'transcripts'))
+
+  const layoutRoot = join(root, 'layout')
+  mkdirSync(join(layoutRoot, 'pi-sessions'), { recursive: true })
+  writeFileSync(join(layoutRoot, 'pi-sessions', 'old.jsonl'), '{}\n', 'utf8')
+  check(
+    'read falls back to the legacy pi-sessions dir while the new one is absent',
+    resolveTranscriptDir(layoutRoot) === join(layoutRoot, 'pi-sessions'),
+  )
+  const ensured = ensureTranscriptDir(layoutRoot)
+  check(
+    'first write migrates legacy → transcripts without losing the transcript',
+    ensured === join(layoutRoot, 'transcripts') &&
+      existsSync(join(layoutRoot, 'transcripts', 'old.jsonl')) &&
+      !existsSync(join(layoutRoot, 'pi-sessions')),
+  )
+  check(
+    'read resolves to the new dir after the migration (idempotent)',
+    resolveTranscriptDir(layoutRoot) === join(layoutRoot, 'transcripts') &&
+      ensureTranscriptDir(layoutRoot) === join(layoutRoot, 'transcripts'),
+  )
 } finally {
   rmSync(root, { recursive: true, force: true })
 }

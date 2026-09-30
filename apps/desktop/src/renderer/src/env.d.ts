@@ -127,7 +127,10 @@ automationPing: () => Promise<unknown>
     // Model Auth
     modelAuthStatus: () => Promise<unknown>
     modelAuthListProviders: (query?: string) => Promise<unknown>
-    modelAuthListModels: (providerId?: string) => Promise<unknown>
+    modelAuthListModels: (
+      providerId?: string,
+      keep?: { providerId: string; modelId: string },
+    ) => Promise<unknown>
     modelAuthSetDefaultModel: (providerId: string, modelId: string) => Promise<unknown>
     modelAuthLogin: (params: { providerId: string; type: 'api_key' | 'oauth'; apiKey?: string }) => Promise<unknown>
     modelAuthLogout: (providerId: string) => Promise<unknown>

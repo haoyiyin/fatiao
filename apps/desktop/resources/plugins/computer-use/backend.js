@@ -430,10 +430,13 @@ export function blockDangerousText(text) {
   return { ok: false, code: 'E_COMPUTER_USE_BLOCKED', message: 'blocked dangerous typed payload (' + hit.id + '): ' + hit.label + '.' }
 }
 
-export function checkActionGuardrails(args) {
+// `platform` is an explicit, default-preserving seam: production callers (the
+// dispatcher) pass nothing and inherit process.platform; the pure selfcheck
+// names 'darwin' so the darwin-only combos stay assertable on a Linux host.
+export function checkActionGuardrails(args, platform = process.platform) {
   const a = args || {}
   if (a.action === 'keys') {
-    const b = blockDestructiveKeyCombo(a.keys != null ? a.keys : a.text)
+    const b = blockDestructiveKeyCombo(a.keys != null ? a.keys : a.text, platform)
     if (b) return b
   }
   if ((a.action === 'type' || a.action === 'ax_type') && typeof a.text === 'string') {

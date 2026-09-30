@@ -2,7 +2,7 @@
 // the WeChat pack; the queue itself is channel-agnostic).
 //
 // Pure node, no Electron, no network. Covers the invariants the backend's drain
-// and the pi-extension's enqueue rely on: atomic writes, corrupt/old input,
+// and the extension's enqueue rely on: atomic writes, corrupt/old input,
 // the entry cap (refuse the NEWEST, never silently drop the oldest) and the
 // read-time TTL filter.
 

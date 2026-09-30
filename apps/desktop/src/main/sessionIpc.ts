@@ -22,7 +22,7 @@ import {
 import { clearSession as clearPackSession } from './pluginHost/packHooks'
 import { runRegistry } from './agent/runRegistry'
 import { endAskUserRunContext } from './agent/askUserUi'
-import { resolvePiSessionDir } from './agent/piSessionStore'
+import { resolveTranscriptDir } from './agent/piSessionStore'
 import {
   ingestSessionFiles,
   WINDOWS_RESERVED_NAME,
@@ -629,12 +629,12 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const limit = reqLimit ?? 50
       const abs = resolveSessionAbsolutePath(sessionId)
       if (!abs) return success({ messages: [], hasMore: false, nextBeforeOffset: null })
-      const piDir = resolvePiSessionDir(abs)
+      const transcriptDir = resolveTranscriptDir(abs)
       const { SessionManager, buildSessionContext } = await import('@earendil-works/pi-coding-agent')
-      const infos = await SessionManager.list(abs, piDir)
+      const infos = await SessionManager.list(abs, transcriptDir)
       if (!infos.length) return success({ messages: [], hasMore: false, nextBeforeOffset: null })
       infos.sort((a, b) => b.modified.getTime() - a.modified.getTime())
-      const sm = SessionManager.open(infos[0].path, piDir, abs)
+      const sm = SessionManager.open(infos[0].path, transcriptDir, abs)
       const ctx = buildSessionContext(sm.getEntries())
       const all = mapAgentMessages(ctx.messages)
       const { messages, hasMore, nextBeforeOffset } = paginate(all, limit, beforeOffset)

@@ -2,7 +2,7 @@
 //
 // Stateless except for ONE rebuildable cache: the per-appId access token (pure
 // memoization of a documented 7200s credential — the module is imported by both
-// the backend and the pi-extension, and each instance may keep its own copy).
+// the backend and the extension, and each instance may keep its own copy).
 //
 // Every request goes through http.js, which owns the injectable transport, so
 // the selfchecks replace the network with a fake and nothing here ever touches

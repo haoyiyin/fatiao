@@ -183,10 +183,23 @@ async function cleanup(code) {
   } catch {
     /* ignore */
   }
+  // SIGKILL reaps the browser parent asynchronously: removing the temp dir before
+  // Chrome has actually exited races its profile writes and strands the whole
+  // workspace (pack copy + data + chrome profile) in TMPDIR. Wait for the process
+  // to die first so the run leaves nothing behind.
   try {
     chrome.kill('SIGKILL')
   } catch {
     /* ignore */
+  }
+  if (chrome.exitCode === null && !chrome.signalCode) {
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 3000)
+      chrome.once('exit', () => {
+        clearTimeout(timer)
+        resolve()
+      })
+    })
   }
   await new Promise((resolve) => mock.close(resolve))
   try {
@@ -358,15 +371,35 @@ try {
       'base64',
     ),
   )
+  // Dropping the file is an async round-trip (read file → parse → fail → toast).
+  // The PREVIOUS step's "Key cleared" toast is still visible (toast() keeps it up
+  // for 3.6s and the steps run back-to-back with no dwell), so a bare "is the
+  // toast visible?" wait returns instantly on that STALE toast and reads ITS text
+  // instead of this import's. Reset the toast to a known hidden/empty state so the
+  // next visibility flip can only come from this import, then wait for the
+  // localized copy itself before asserting it.
+  await evaluate(
+    "(() => { const el = document.getElementById('toast'); el.textContent = ''; el.classList.add('hidden'); return true })()",
+  )
+  const importCopy = /这不是有效的角色卡 PNG|Not a valid character-card PNG/
   await send('DOM.enable')
   const doc = await send('DOM.getDocument', { depth: -1 })
   const inputNode = await send('DOM.querySelector', { nodeId: doc.root.nodeId, selector: '#file-card' })
   await send('DOM.setFileInputFiles', { files: [bogusPng], nodeId: inputNode.nodeId })
-  await waitFor("!document.getElementById('toast').classList.contains('hidden')", 'import toast')
+  try {
+    await waitFor(
+      `(() => { const el = document.getElementById('toast'); return !el.classList.contains('hidden') && ${importCopy}.test(el.textContent) })()`,
+      'localized import-error toast',
+      8000,
+    )
+  } catch {
+    // A wrong or absent toast must not crash the probe: fall through so the check
+    // below reports the text that actually appeared (bad copy is a real failure).
+  }
   const importToast = await evaluate("document.getElementById('toast').textContent")
   check(
     `bogus card import shows the localized message (${JSON.stringify(importToast)})`,
-    /这不是有效的角色卡 PNG|Not a valid character-card PNG/.test(importToast),
+    importCopy.test(importToast),
   )
   if (exceptions.length) console.log(exceptions)
 } catch (err) {

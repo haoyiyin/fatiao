@@ -19,7 +19,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { PROGRESS_RULES, createPiExtensions } from '../../pi-extension.js'
+import { PROGRESS_RULES, createExtensions } from '../../extension.js'
 import { addAgent } from '../../agents.js'
 import { bind } from '../../bindings.js'
 import { createChannelDeps } from '../registry.js'
@@ -234,7 +234,7 @@ await check('agent persona + the agent’s 过程消息 reach before_agent_start
     require: async () => ({}),
     log: () => {},
   }
-  createPiExtensions(api, { packDir, deps, channels: new Map([['qq', await import('./index.js')]]) }).agentHooks[0](pi)
+  createExtensions(api, { packDir, deps, channels: new Map([['qq', await import('./index.js')]]) }).agentHooks[0](pi)
   const [hook] = registered.before_agent_start
   const res = await hook({ systemPrompt: 'BASE' })
   assert.ok(res && typeof res.systemPrompt === 'string')
@@ -258,7 +258,7 @@ await check('a non-channel session gets no system prompt changes', async () => {
     require: async () => ({}),
     log: () => {},
   }
-  createPiExtensions(api, { packDir, deps, channels: new Map([['qq', await import('./index.js')]]) }).agentHooks[0](pi)
+  createExtensions(api, { packDir, deps, channels: new Map([['qq', await import('./index.js')]]) }).agentHooks[0](pi)
   const [hook] = registered.before_agent_start
   assert.equal(await hook({ systemPrompt: 'BASE' }), undefined)
 })

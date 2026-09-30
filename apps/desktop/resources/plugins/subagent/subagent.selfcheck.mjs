@@ -1,5 +1,5 @@
 // Subagent pack selfcheck. Run: node apps/desktop/resources/plugins/subagent/subagent.selfcheck.mjs
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -7,7 +7,8 @@ import { pathToFileURL } from 'node:url'
 import {
   AGENT_TOOL_NAME, GET_SUBAGENT_RESULT_TOOL_NAME, STEER_SUBAGENT_TOOL_NAME,
   AgentParamsSchema, GetResultParamsSchema, SteerParamsSchema,
-  MAX_CONCURRENT, TEXT_CAP, EMIT_THROTTLE_MS, SUBAGENT_STATE_FILE,
+  MAX_CONCURRENT, TEXT_CAP, EMIT_THROTTLE_MS, SUBAGENT_STATE_FILE, LEGACY_SUBAGENT_STATE_FILE,
+  migrateSubagentStateFile,
   appendCapped, friendlySubagentError, resolveMaxConcurrent,
   parsePluginSubagentPresets, presetsFromConfig, formatPresetsForPrompt, SubagentManager,
 } from './subagentRuntime.js'
@@ -19,7 +20,7 @@ const check = (name, ok) => {
 }
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
-check('runtime constants and persisted file contract', MAX_CONCURRENT === 10 && TEXT_CAP === 8000 && EMIT_THROTTLE_MS === 200 && SUBAGENT_STATE_FILE === 'pi-subagents-state.json')
+check('runtime constants and persisted file contract', MAX_CONCURRENT === 10 && TEXT_CAP === 8000 && EMIT_THROTTLE_MS === 200 && SUBAGENT_STATE_FILE === 'subagents-state.json' && LEGACY_SUBAGENT_STATE_FILE === 'pi-subagents-state.json')
 check('agent-seat registry tool names', AGENT_TOOL_NAME === 'plugin.subagent.agent' && GET_SUBAGENT_RESULT_TOOL_NAME === 'plugin.subagent.result' && STEER_SUBAGENT_TOOL_NAME === 'plugin.subagent.steer')
 check('three rich tool schemas', [AgentParamsSchema, GetResultParamsSchema, SteerParamsSchema].every((s) => s.type === 'object' && s.properties))
 check('append cap + error localization', appendCapped('ab', 'cdef', 5) === 'bcdef' && friendlySubagentError('parent_abort') === '已停止' && friendlySubagentError('boom') === 'boom')
@@ -105,7 +106,33 @@ try {
 
   const specs = JSON.parse((await import('node:fs')).readFileSync(new URL('./tools.json', import.meta.url), 'utf8')).tools
   check('tools.json declares expected silent agent-seat tools', specs.length === 3 && specs.every((s) => s.kind === 'native' && s.seat === 'agent' && s.silent === true) && specs.map((s) => s.name).join(',') === 'agent,result,steer')
-  check('no pi-extension remains', !(await import('node:fs')).existsSync(new URL('./pi-extension.js', import.meta.url)))
+  // PORT B is gone for this pack — under BOTH the current file name and the
+  // legacy `pi-extension.js` one (the feature was removed, not renamed): a rename
+  // must not quietly resurrect the entry file here.
+  const fsProbe = await import('node:fs')
+  check(
+    'no extension entry file remains (current or legacy name)',
+    !fsProbe.existsSync(new URL('./extension.js', import.meta.url)) &&
+      !fsProbe.existsSync(new URL('./pi-extension.js', import.meta.url)),
+  )
+
+  // ── A-class rename: legacy snapshot migrates quietly, without data loss ──
+  const legacyDir = join(temp, 'legacy-session')
+  mkdirSync(legacyDir, { recursive: true })
+  const legacyPath = join(legacyDir, LEGACY_SUBAGENT_STATE_FILE)
+  const legacyBody = JSON.stringify({ agents: [{ id: 'old-dock-row' }], ts: 1 })
+  writeFileSync(legacyPath, legacyBody, 'utf8')
+  migrateSubagentStateFile(legacyDir)
+  const nextPath = join(legacyDir, SUBAGENT_STATE_FILE)
+  check('legacy snapshot is renamed onto the new name, content preserved', existsSync(nextPath) && readFileSync(nextPath, 'utf8') === legacyBody)
+  check('legacy snapshot name is gone after the migration', !existsSync(legacyPath))
+  migrateSubagentStateFile(legacyDir)
+  check('migration is idempotent (second call changes nothing)', readFileSync(nextPath, 'utf8') === legacyBody)
+  // Both names present → keep the new one, leave the legacy file untouched.
+  writeFileSync(legacyPath, 'legacy-untouched', 'utf8')
+  writeFileSync(nextPath, 'new-wins', 'utf8')
+  migrateSubagentStateFile(legacyDir)
+  check('both present → new wins and the legacy file is left in place', readFileSync(nextPath, 'utf8') === 'new-wins' && readFileSync(legacyPath, 'utf8') === 'legacy-untouched')
 } finally {
   rmSync(temp, { recursive: true, force: true })
 }

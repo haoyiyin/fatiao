@@ -2,7 +2,7 @@
 // pack, comments adapted).
 //
 // Feishu answers HTTP 429 (rate limit) / 5xx when the tenant token is throttled
-// or the platform is busy; the pi-extension (which flushes the reply) can fail
+// or the platform is busy; the extension (which flushes the reply) can fail
 // while the backend still holds a live connection. Rather than dropping the
 // message, the extension appends it to data/outbox.json and the backend drains
 // the queue on every connection/status cycle, pacing itself and backing off.

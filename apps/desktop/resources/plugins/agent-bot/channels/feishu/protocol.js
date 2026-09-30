@@ -1,6 +1,6 @@
 // feishu/protocol.js — pure constants + event normalization for the Feishu
 // channel. No I/O, no module-level mutable state: the pack is imported twice
-// (main backend and pi-extension worker) and the two instances must not share
+// (main backend and extension worker) and the two instances must not share
 // anything. Only pure functions and frozen constants live here.
 //
 // Wire facts verified against the official Go SDK (MIT):

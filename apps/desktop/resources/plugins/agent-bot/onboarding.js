@@ -4,7 +4,7 @@
 // `agentOnboardStart` marks it pending. Nothing here talks to a channel and
 // nothing here sends anything: NO CHANNEL EVER SENDS THE FIRST MESSAGE. The
 // questions are asked ONE AT A TIME, one per turn, by the run appendix
-// (pi-extension.js) of the agent's own channel conversation.
+// (extension.js) of the agent's own channel conversation.
 //
 // v9 copy rule: NOTHING the user can read says how many questions are left
 // (no 一共三件 / three quick questions / 1/3 / 2/3 / 3/3). Every question ends

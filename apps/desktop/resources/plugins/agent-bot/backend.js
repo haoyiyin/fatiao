@@ -12,7 +12,7 @@
 // message with "[workerAgentBackends] no active run context", and the failure
 // notice is sent to the real user. channel runtimes therefore belong to the
 // MAIN seat only (see isWorkerSeat); the worker still gets the channel MODULES
-// via the pi-extension, which is a separate code path.
+// via the extension, which is a separate code path.
 //
 // Responsibilities:
 //  1. discover the channel adapters (registry.js) and own one runtime each
@@ -24,7 +24,7 @@
 //     calling session (resolved from ctx.sessionId, never from "the last chat")
 //     and the `agent-update` agent-seat tool (the user's onboarding answers)
 //
-// The channel runtimes own the network connections. The pi-extension (agent seat)
+// The channel runtimes own the network connections. The extension (agent seat)
 // reads the same data and routes PORT B hooks to the same channel modules.
 
 import { mkdirSync, rmSync } from 'node:fs'
@@ -301,7 +301,7 @@ async function agentsRemove(args) {
     warn(`unbindAgent failed: ${e instanceof Error ? e.message : String(e)}`)
   }
   // A removed agent must not leave a pending onboarding record behind (the
-  // pi-extension would keep injecting its guidance appendix forever).
+  // extension would keep injecting its guidance appendix forever).
   clearOnboarding(dataDir(), agentId)
   try {
     rmSync(join(dataDir(), 'agents', removed.id), { recursive: true, force: true })
@@ -376,7 +376,7 @@ async function agentCreateWithChannel(args) {
 /**
  * PORT A (v7 ONBOARDING): the channel is ready → mark the agent pending. This
  * sends NOTHING: no channel ever sends the first message. The run appendix
- * (pi-extension.js) asks exactly ONE question per turn — the record's current
+ * (extension.js) asks exactly ONE question per turn — the record's current
  * step — until the user answered all three. Same channel + still open → the
  * record is kept as is (reopening the page must not restart the questions);
  * a different channel → a fresh record (one agent, one channel).

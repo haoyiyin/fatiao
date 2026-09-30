@@ -1,10 +1,14 @@
 import { mkdirSync, readdirSync, renameSync } from 'fs'
 import { join, basename } from 'path'
 import type { SessionManager } from '@earendil-works/pi-coding-agent'
+import { ensureTranscriptDir } from '../session/sessionLayout'
 
-export function resolvePiSessionDir(sessionCwd: string): string {
-  return join(sessionCwd, 'pi-sessions')
-}
+/**
+ * Session-folder transcript path. A-class debranding: writes use
+ * `<sessionDir>/transcripts`, reads fall back to the legacy
+ * `<sessionDir>/pi-sessions`; see sessionLayout.ts for the migration policy.
+ */
+export { resolveTranscriptDir, ensureTranscriptDir, migrateSessionLayoutIfNeeded } from '../session/sessionLayout'
 
 /**
  * Re-derive the in-memory agent context after an edit-and-rerun leaf move.
@@ -35,7 +39,7 @@ export function rederiveAgentContext(
     // context the user believes they replaced. Both call sites surface this as
     // a normal run error (inproc: executeGoal try/catch; sandbox: runGoal
     // rejection → `fatal` frame), so the process stays alive.
-    console.error('[piSessionStore] re-derive agent context failed:', err)
+    console.error('[transcriptStore] re-derive agent context failed:', err)
     throw new Error(
       `edit-and-rerun: could not rebuild the session context (${err instanceof Error ? err.message : String(err)})`,
     )
@@ -74,16 +78,17 @@ export function findLastUserEntryParentId(manager: SessionManager): LastUserEntr
 /**
  * Open a disk-backed session manager for the given session CWD.
  *
- * `piSessionDir` is the storage folder for the transcripts and is expected to
+ * `transcriptDir` is the storage folder for the transcripts and is expected to
  * live in the session's dataRoot folder — NOT under `sessionCwd` when the
  * session is project-bound (the agent's cwd is the user's project, and the
  * project must stay clean; the two paths are intentionally unrelated).
- * Without an explicit dir, fall back to `<cwd>/pi-sessions` (legacy layout).
+ * Without an explicit dir, fall back to `<cwd>/transcripts` — migrating a legacy
+ * `<cwd>/pi-sessions` first, silently and without losing a byte.
  */
-export async function openPiSessionManager(sessionCwd: string, piSessionDir?: string): Promise<SessionManager> {
+export async function openPiSessionManager(sessionCwd: string, transcriptDir?: string): Promise<SessionManager> {
   // Phase 1 peel: pi is ESM-only — dynamic import; require() would throw ERR_REQUIRE_ESM.
   const { SessionManager } = await import('@earendil-works/pi-coding-agent')
-  const dir = piSessionDir ?? resolvePiSessionDir(sessionCwd)
+  const dir = transcriptDir ?? ensureTranscriptDir(sessionCwd)
 
   mkdirSync(dir, { recursive: true })
   try {
@@ -97,11 +102,11 @@ export async function openPiSessionManager(sessionCwd: string, piSessionDir?: st
           const src = join(dir, entry)
           const dst = join(dir, `${entry}.corrupt.${ts}`)
           renameSync(src, dst)
-          console.warn(`[piSessionStore] quarantined corrupt session file: ${entry} → ${basename(dst)}`)
+          console.warn(`[transcriptStore] quarantined corrupt session file: ${entry} → ${basename(dst)}`)
         }
       }
     } catch (quarantineErr) {
-      console.warn('[piSessionStore] failed to quarantine corrupt files:', quarantineErr)
+      console.warn('[transcriptStore] failed to quarantine corrupt files:', quarantineErr)
     }
     return SessionManager.create(sessionCwd, dir)
   }

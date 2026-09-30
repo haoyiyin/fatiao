@@ -6,7 +6,7 @@
 // message id.
 //
 // The single `sendText`/`sendMediaFile` pair is used by BOTH seats (the backend
-// drains its outbox with it, the pi-extension flushes the final reply with it),
+// drains its outbox with it, the extension flushes the final reply with it),
 // so the retry lanes live here once.
 //
 // Error lanes (protocol.classifyError):

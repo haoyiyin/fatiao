@@ -164,6 +164,16 @@ if (!probe || typeof probe.dispatcher !== 'function' || typeof probe.setRawReque
 
 probe.setDriverSupported(() => true)
 probe.resetSnapshot()
+// Neutralise the dispatcher's DRIVER-PRESENCE pre-flight. dispatcherInner()
+// returns "cua-driver preparing (0%): retry shortly" (and kicks off the real
+// download state machine, which then poisons driverState with
+// "invalid URL: null — …") BEFORE it ever touches the MCP transport whenever
+// resolveDriverPath() is null — i.e. on every machine without cua-driver
+// installed, Linux included. axOverview.selfcheck.mjs neutralises the same gate
+// the same way. The path is deliberately non-existent: only existsSync() reads
+// it, and the transport below is stubbed, so nothing is ever spawned.
+process.env.FATIAO_CUA_DRIVER_CMD = join(tmpdir(), 'fatiao-session-selfcheck', 'cua-driver-never-spawned')
+ok(!!process.env.FATIAO_CUA_DRIVER_CMD, 'driver-presence pre-flight is neutralised (never-spawned FATIAO_CUA_DRIVER_CMD)')
 // Never touch a real driver: ensureMcp() is a no-op and the raw JSON-RPC
 // transport is stubbed, so mcpCallTool's real session logic still executes.
 probe.setEnsureMcp(async () => ({ exitCode: null }))
@@ -209,6 +219,7 @@ function stubRaw(handler) {
     ok(!/no windows found/.test(String(r.message || '')), action + ' does not mask it as "no windows found"')
   }
   const c = await probe.dispatcher({ action: 'click', x: 10, y: 10 })
+  ok(calls.length > 0, 'the dispatcher reached the stubbed transport (no driver pre-flight short-circuit)')
   ok(c.ok === false, 'coord click fails when list_windows reports a dead session')
   ok(/has ended/.test(String(c.message || '')), 'coord click surfaces the driver session error (got: ' + c.message + ')')
   ok(!/cannot resolve target window/.test(String(c.message || '')), 'coord click does not mask it as "cannot resolve target window"')

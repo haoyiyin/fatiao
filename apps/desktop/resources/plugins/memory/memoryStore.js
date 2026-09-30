@@ -20,7 +20,7 @@ const TARGET_FILE = {
   failure: 'failures.md',
 }
 
-// ── Index reconciler (wired by pi-extension.js / backend.js) ───────
+// ── Index reconciler (wired by extension.js / backend.js) ───────
 
 let _reconcileIndex = () => false
 

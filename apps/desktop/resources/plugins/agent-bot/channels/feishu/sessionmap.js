@@ -2,7 +2,7 @@
 // standalone feishu pack; the sticky session ids moved to the pack core).
 //
 // The pack core owns routing: roomKey → sessionId (deps.sessionIdFor) and the
-// reverse lookup the pi-extension reads (deps.sessionContext). What stays HERE
+// reverse lookup the extension reads (deps.sessionContext). What stays HERE
 // is the chat-specific detail the Feishu hooks need and the core record does not
 // carry: the group `@` target (`chatType` + the asker's open_id, so a group reply
 // actually notifies the person who asked).

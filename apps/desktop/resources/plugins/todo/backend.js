@@ -10,9 +10,9 @@
 //      is unchanged.
 //   2) Model half (agent-seat tool): `registerTool('todo', (args, toolCtx) => ...)`
 //      declared in tools.json (name=todo, kind=native, seat=agent). The tool
-//      executes in pi's seat (main for inproc runs, the sandbox worker for
+//      executes in the agent's seat (main for inproc runs, the sandbox worker for
 //      sandbox runs) with a live run ctx; `toolCtx.sessionId` is the session the
-//      op applies to. `executeTodo` is the port of the old pi-extension executor
+//      op applies to. `executeTodo` is the port of the old extension executor
 //      (state-reducer/response-envelope unchanged) — the description/schema/
 //      prompt fields now live in tools.json, not here.
 //
@@ -173,7 +173,7 @@ export async function todoRemoveOp(hapi, params) {
   return { id: p.id }
 }
 
-// ── model-facing tool executor (moved from pi-extension.js) ──
+// ── model-facing tool executor (moved from extension.js) ──
 
 /**
  * Runs one todo operation against the session store. `toolCtx.sessionId` is the

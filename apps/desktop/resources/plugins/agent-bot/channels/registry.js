@@ -9,7 +9,7 @@
 // nothing, the others keep working).
 //
 // The deps object is built HERE so the backend (main seat) and the pack's
-// pi-extension (agent seat) hand every channel the exact same surface. See
+// extension (agent seat) hand every channel the exact same surface. See
 // CONTRACT.md for the frozen signatures.
 //
 // No channel is ever asked to send proactively: v7 deleted the onboarding
@@ -180,7 +180,7 @@ export function createChannelDeps({ dataRoot, packDir, hostCall, hostRequire, lo
 
   /**
    * The onboarding-flush path is GONE (v7): no channel is asked to send the
-   * first message. `agentOnboardStart` only records pending; the pi-extension
+   * first message. `agentOnboardStart` only records pending; the extension
    * appendix asks exactly one question per turn inside the agent's own reply.
    */
 

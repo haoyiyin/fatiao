@@ -1,4 +1,4 @@
-// pi-extension.js — PORT B: ONE extension for the whole pack.
+// extension.js — PORT B: ONE extension for the whole pack.
 //
 // Runs in BOTH seats (inproc Electron main + sandboxed agent worker). The backend
 // is a DIFFERENT module instance in a DIFFERENT process, so nothing here shares
@@ -102,10 +102,10 @@ export function progressRules(level) {
 }
 
 /**
- * @param api  PORT B host api (slug/dataRoot/dataDir/sessionId/cwd/hostCall/require/log).
+ * @param api  the extension api (slug/dataRoot/dataDir/sessionId/cwd/hostCall/require/log).
  * @param overrides  test seam only: { packDir?, deps?, channels? }
  */
-export function createPiExtensions(api, overrides) {
+export function createExtensions(api, overrides) {
   const packDir = overrides?.packDir || dirname(String(api.dataDir))
   const log = (message) => api.log?.(`[agent-bot] ${message}`)
 
@@ -174,8 +174,12 @@ export function createPiExtensions(api, overrides) {
     }
   }
 
-  function registerHooks(pi) {
-    pi.on('before_agent_start', async (event) => {
+  /**
+   * Registers this pack's hooks. `agent` is the runtime's extension api handed to
+   * the hook factory below (on/registerTool/…); `api` above stays the pack api.
+   */
+  function registerHooks(agent) {
+    agent.on('before_agent_start', async (event) => {
       try {
         const resolved = await resolveRuntime()
         // Not a channel session of a live agent: nothing to assemble (the v3
@@ -228,18 +232,18 @@ export function createPiExtensions(api, overrides) {
       }
     })
 
-    pi.on('message_end', (event) => route('messageEnd', event))
-    pi.on('tool_execution_start', (event) => route('toolStart', event))
-    pi.on('tool_execution_end', (event) => route('toolEnd', event))
-    pi.on('tool_result', (event) => route('toolResult', event))
-    pi.on('agent_settled', (event) => route('agentSettled', event))
+    agent.on('message_end', (event) => route('messageEnd', event))
+    agent.on('tool_execution_start', (event) => route('toolStart', event))
+    agent.on('tool_execution_end', (event) => route('toolEnd', event))
+    agent.on('tool_result', (event) => route('toolResult', event))
+    agent.on('agent_settled', (event) => route('agentSettled', event))
   }
 
   return {
     agentHooks: [
-      (pi) => {
+      (agent) => {
         try {
-          registerHooks(pi)
+          registerHooks(agent)
         } catch (e) {
           log(`registerHooks failed: ${e instanceof Error ? e.message : String(e)}`)
         }

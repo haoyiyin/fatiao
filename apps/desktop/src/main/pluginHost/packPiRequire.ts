@@ -6,7 +6,7 @@
 // packages: its single-file bundle only leaves `node:*` + a handful of native
 // externals at require time (see electron.vite.worker.config.ts isWorkerExternal).
 //
-// This shim mirrors the SAME allowlist so a pack's pi-extension.js behaves
+// This shim mirrors the SAME allowlist so a pack's extension.js behaves
 // identically in both processes, and imports the id bundle-relatively (the
 // worker bundle keeps those externals, so the runtime resolver walks up to
 // node_modules from the bundle location). Fail-closed: a non-allowlisted id

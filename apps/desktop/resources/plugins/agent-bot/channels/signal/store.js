@@ -9,13 +9,13 @@
 //   delivered.json  — the last N handled inbound envelope ids (restart dedupe).
 //
 // Persona and 过程消息 used to live here — they now belong to the AGENT record
-// (bindings → agent) and are read by the pack's pi-extension.
+// (bindings → agent) and are read by the pack's extension.
 //
 // Sticky session ids and the `/new` rotation counter are owned by the pack core
 // (deps.sessionIdFor / rotateRoom, backed by this channel's session-ids.json +
 // rooms.json) — nothing here builds session keys.
 //
-// Every write is atomic (tmp + rename) because the pack's pi-extension may run
+// Every write is atomic (tmp + rename) because the pack's extension may run
 // in another process while this store writes.
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'

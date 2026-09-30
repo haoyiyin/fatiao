@@ -38,12 +38,12 @@ export type HostToWorker =
       model: string
       agentMemory: boolean
       agentSelfImprove: boolean
-      piSessionDir: string
-      /** Workspace-write roots for the fs jail: [sessionCwd, piSessionDir, privateTmp]. */
+      transcriptDir: string
+      /** Workspace-write roots for the fs jail: [sessionCwd, transcriptDir, privateTmp]. */
       roots?: string[]
       /** Enable fs write-path jail (default true). */
       sandboxHardening?: boolean
-      /** Re-edit the last user message (branch/reset the pi-sessions leaf). */
+      /** Re-edit the last user message (branch/reset the transcripts leaf). */
       editLastUser?: boolean
       /** Attached knowledge base id+name pairs for the system prompt. */
       kbs?: Array<{ id: string; name: string }>

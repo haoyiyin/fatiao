@@ -22,6 +22,7 @@ import { appendDiag } from './agent/agentDiag'
 import { resolveLlmDataRoot } from './agent/llmConfig'
 import { resolveSessionCwd, getSessionEntry, ensureSessionDir } from './session/store'
 import { sessionStateReplayable } from './session/sessionStateReplay'
+import { LEGACY_SUBAGENT_STATE_FILE, SUBAGENT_STATE_FILE } from './session/sessionLayout'
 import { broadcastSessionChanged } from './sessionIpc'
 import { withAgentSessionId, withAgentRunId } from './agent/runContext'
 import { clearRun } from './agent/toolCircuitBreaker'
@@ -36,7 +37,7 @@ import { setResidentEventSink, getResident, followUpResident, promoteResident, c
 // files (persistState on every change); the host only READS them to rehydrate
 // the dock/panel on re-subscribe.
 const TODO_STATE_FILE = 'todo-state.json'
-const SUBAGENT_STATE_FILE = 'pi-subagents-state.json'
+const SUBAGENT_STATE_FILES = [SUBAGENT_STATE_FILE, LEGACY_SUBAGENT_STATE_FILE]
 // Dynamic import: @earendil-works/pi-coding-agent is ESM-only (no CJS exports).
 // Static require crashes Electron main load before the window opens.
 
@@ -65,14 +66,18 @@ function resolveSessionStateDir(sessionId: string): string | null {
   }
 }
 
-function readSessionState<T>(sessionId: string, file: string): T | null {
+function readSessionState<T>(sessionId: string, file: string | string[]): T | null {
   const dir = resolveSessionStateDir(sessionId)
   if (!dir) return null
-  try {
-    return JSON.parse(readFileSync(join(dir, file), 'utf8')) as T
-  } catch {
-    return null
+  const candidates = Array.isArray(file) ? file : [file]
+  for (const name of candidates) {
+    try {
+      return JSON.parse(readFileSync(join(dir, name), 'utf8')) as T
+    } catch {
+      // try the next candidate (legacy name of the same snapshot)
+    }
   }
+  return null
 }
 
 export const RunSchema = z.object({
@@ -150,15 +155,15 @@ async function pickMode(steps: unknown[] | undefined, modelOverride?: { provider
   if (modeEnv === 'mock') return 'mock'
 
   if (modelOverride) {
-    if (await providerHasPiAuth(modelOverride.providerId)) return 'pi'
+    if (await providerHasPiAuth(modelOverride.providerId)) return 'agent'
     return 'mock'
   }
 
-  // legacy env/file key
+  // legacy env/file key; 'pi' stays accepted as the pre-rename env value
   const llm = resolveLlmConfig()
-  if (modeEnv === 'pi' || hasPiCredentials(llm)) return 'pi'
+  if (modeEnv === 'agent' || modeEnv === 'pi' || hasPiCredentials(llm)) return 'agent'
   try {
-    if (await hasConfiguredPiAuth()) return 'pi'
+    if (await hasConfiguredPiAuth()) return 'agent'
   } catch {
     // modelAuth dataRoot not ready
   }
@@ -291,7 +296,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
 
     // ── diag: beginRun ───────────────────────────────────────────
     {
-      const sandboxWanted = mode === 'pi' && getMainSettings().agentSandbox && sandboxSupported()
+      const sandboxWanted = mode === 'agent' && getMainSettings().agentSandbox && sandboxSupported()
       const diagDataRoot = resolveLlmDataRoot()
       const _agentSandboxDiag = getMainSettings().agentSandbox && sandboxSupported()
       let _elevatedDiag: boolean | null = null
@@ -442,7 +447,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     try {
       return await withAgentSessionId(sessionId, () =>
         withAgentRunId(handle.runId, async () => {
-        if (mode === 'pi') {
+        if (mode === 'agent') {
           const agentSandbox = getMainSettings().agentSandbox && sandboxSupported()
           let elevated: boolean | null = null
           if (process.platform === 'win32') {
@@ -1074,7 +1079,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     const rehydrated: AgentEvent[] = []
     const subState = readSessionState<{ agents?: unknown; ts?: number; runId?: string }>(
       sessionId,
-      SUBAGENT_STATE_FILE,
+      SUBAGENT_STATE_FILES,
     )
     // Persisted snapshots are only replayed when they belong to the current run
     // (or carry no runId — pack-written, always replayable). A stale snapshot

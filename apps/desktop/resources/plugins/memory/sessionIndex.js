@@ -1,7 +1,10 @@
-// Session FTS index: lazy walk dataRoot/sessions/**/pi-sessions/*, parse
+// Session FTS index: lazy walk dataRoot/sessions/**/transcripts/*, parse
 // JSONL/JSON messages, upsert into sessions + messages + message_fts.
 // Faithful port of src/main/agent/memory/sessionIndex.ts (DB lives in the pack
 // data dir now; the session tree still lives under the Fatiao data root).
+// The legacy `pi-sessions` name is scanned too, so history written before the
+// rename stays searchable. Keep in sync with
+// apps/desktop/src/main/session/sessionLayout.ts.
 
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
 import { join, extname, dirname } from 'node:path'
@@ -109,12 +112,12 @@ function parseJsonlFile(filePath) {
   }
 }
 
-function collectPiSessionFiles(piSessionsDir, sessionId, maxFiles, results) {
+function collectTranscriptFiles(transcriptsDir, sessionId, maxFiles, results) {
   try {
-    const files = readdirSync(piSessionsDir)
+    const files = readdirSync(transcriptsDir)
     for (const file of files) {
       if (results.length >= maxFiles) return
-      const filePath = join(piSessionsDir, file)
+      const filePath = join(transcriptsDir, file)
       let fileSt
       try {
         fileSt = statSync(filePath)
@@ -126,8 +129,16 @@ function collectPiSessionFiles(piSessionsDir, sessionId, maxFiles, results) {
       results.push({ sessionId, filePath, mtime: fileSt.mtimeMs })
     }
   } catch {
-    // skip unreadable pi-sessions dir
+    // skip unreadable transcripts dir
   }
+}
+
+const TRANSCRIPTS_DIR = 'transcripts'
+const LEGACY_TRANSCRIPTS_DIR = 'pi-sessions'
+
+/** New name first, legacy second — a folder may still hold either (or both). */
+function transcriptDirCandidates(parent) {
+  return [join(parent, TRANSCRIPTS_DIR), join(parent, LEGACY_TRANSCRIPTS_DIR)]
 }
 
 function walkSessionDirs(dataRoot, opts) {
@@ -140,7 +151,7 @@ function walkSessionDirs(dataRoot, opts) {
   try {
     const entries = readdirSync(sessionsDir)
 
-    // Pass 1: two-level layout — date dirs (YYYYMMDD) → session folders → pi-sessions/
+    // Pass 1: two-level layout — date dirs (YYYYMMDD) → session folders → transcripts/
     const dateDirPattern = /^\d{8}$/
     for (const entry of entries) {
       if (results.length >= maxFiles) break
@@ -172,19 +183,18 @@ function walkSessionDirs(dataRoot, opts) {
         }
         if (!folderSt.isDirectory()) continue
 
-        const piSessionsDir = join(folderPath, 'pi-sessions')
-        if (!existsSync(piSessionsDir)) continue
-
-        let piSt
-        try {
-          piSt = statSync(piSessionsDir)
-        } catch {
-          continue
-        }
-        if (!piSt.isDirectory()) continue
-
         const sessionId = `${entry}/${folderName}`
-        collectPiSessionFiles(piSessionsDir, sessionId, maxFiles, results)
+        for (const dir of transcriptDirCandidates(folderPath)) {
+          if (results.length >= maxFiles) break
+          let dirSt
+          try {
+            dirSt = statSync(dir)
+          } catch {
+            continue
+          }
+          if (!dirSt.isDirectory()) continue
+          collectTranscriptFiles(dir, sessionId, maxFiles, results)
+        }
       }
     }
 
@@ -202,18 +212,17 @@ function walkSessionDirs(dataRoot, opts) {
       }
       if (!st.isDirectory()) continue
 
-      const piSessionsDir = join(entryPath, 'pi-sessions')
-      if (!existsSync(piSessionsDir)) continue
-
-      let piSt
-      try {
-        piSt = statSync(piSessionsDir)
-      } catch {
-        continue
+      for (const dir of transcriptDirCandidates(entryPath)) {
+        if (results.length >= maxFiles) break
+        let dirSt
+        try {
+          dirSt = statSync(dir)
+        } catch {
+          continue
+        }
+        if (!dirSt.isDirectory()) continue
+        collectTranscriptFiles(dir, entry, maxFiles, results)
       }
-      if (!piSt.isDirectory()) continue
-
-      collectPiSessionFiles(piSessionsDir, entry, maxFiles, results)
     }
   } catch {
     // Directory walk failed — no sessions indexed
@@ -276,27 +285,37 @@ function computeSessionsFingerprint(dataRoot, maxFiles) {
           if (!folderSt.isDirectory()) continue
           if (folderSt.mtimeMs > maxMtime) maxMtime = folderSt.mtimeMs
 
-          const piSessionsDir = join(folderPath, 'pi-sessions')
-          let piSt
-          try {
-            piSt = statSync(piSessionsDir)
-          } catch {
-            continue
+          const candidates = transcriptDirCandidates(folderPath)
+          let found = false
+          for (const dir of candidates) {
+            let dirSt
+            try {
+              dirSt = statSync(dir)
+            } catch {
+              continue
+            }
+            if (!dirSt.isDirectory()) continue
+            found = true
+            if (dirSt.mtimeMs > maxMtime) maxMtime = dirSt.mtimeMs
           }
-          if (!piSt.isDirectory()) continue
-          if (piSt.mtimeMs > maxMtime) maxMtime = piSt.mtimeMs
+          if (!found) continue
           dirCount++
         }
       } else {
-        const piSessionsDir = join(entryPath, 'pi-sessions')
-        let piSt
-        try {
-          piSt = statSync(piSessionsDir)
-        } catch {
-          continue
+        const candidates = transcriptDirCandidates(entryPath)
+        let found = false
+        for (const dir of candidates) {
+          let dirSt
+          try {
+            dirSt = statSync(dir)
+          } catch {
+            continue
+          }
+          if (!dirSt.isDirectory()) continue
+          found = true
+          if (dirSt.mtimeMs > maxMtime) maxMtime = dirSt.mtimeMs
         }
-        if (!piSt.isDirectory()) continue
-        if (piSt.mtimeMs > maxMtime) maxMtime = piSt.mtimeMs
+        if (!found) continue
         dirCount++
       }
     }

@@ -151,7 +151,7 @@ export async function loadPackBackend(
   // Data-layout migration (agent/memory → plugins/memory/data, …) runs the
   // moment the pack becomes able to read its own store — before its backend is
   // imported and before anything else in this load path. Inert until the pack
-  // ships pi-extension.js (migratePackDataForSlug gates on that). Fail-soft: it
+  // ships extension.js (migratePackDataForSlug gates on that). Fail-soft: it
   // never throws, so a locked legacy file cannot break pack activation.
   if (dataRoot) migratePackDataForSlug(dataRoot, slug)
 

@@ -17,6 +17,7 @@ import { resolveLlmConfig } from './llmConfig'
 import { resolveModel } from './resolveModel'
 import { CHILD_SYSTEM_PROMPT } from './childPrompt'
 import { reportSkillDiagnostics } from './skillDiagnostics'
+import { ensureSubagentsDir } from '../session/sessionLayout'
 
 export type ChildSessionHandle = {
   abort: () => Promise<void>
@@ -110,7 +111,9 @@ export async function runChildSession(opts: ChildSessionOpts): Promise<ChildSess
   const pi = await import('@earendil-works/pi-coding-agent')
   // Isolate child workdir so parallel edit/write/bash do not stomp parent tree.
   // Parent sessionCwd is still reachable via relative paths if brief says so.
-  const childDir = join(opts.sessionCwd, 'pi-subagents', opts.agentId)
+  // `subagents/<agentId>` (legacy `pi-subagents/<agentId>` migrates on first use);
+  // child sessions are in-memory, so no transcript dir is created in here.
+  const childDir = join(ensureSubagentsDir(opts.sessionCwd), opts.agentId)
   mkdirSync(childDir, { recursive: true })
   const workCwd = childDir
 

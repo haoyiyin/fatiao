@@ -1,6 +1,6 @@
 // memory pack selfcheck — pure node, no Electron. Exercises the ported scanner,
 // correction detector, markdown store, FTS index, session search, learn loop,
-// pi-extension wiring and backend services against temp dirs.
+// extension wiring and backend services against temp dirs.
 //
 // Run: node apps/desktop/resources/plugins/memory/memory.selfcheck.mjs
 
@@ -40,12 +40,12 @@ import {
   previewOf,
 } from './memoryStore.js'
 import {
-  createPiExtensions,
+  createExtensions,
   MEMORY_TOOL_NAMES,
   executeMemory,
   executeMemorySearch,
   executeSessionSearch,
-} from './pi-extension.js'
+} from './extension.js'
 import { register as registerBackend } from './backend.js'
 
 let pass = 0
@@ -315,7 +315,7 @@ try {
     log: () => {},
   }
 
-  const ext = await createPiExtensions(api)
+  const ext = await createExtensions(api)
   const pi = {
     registerTool: (t) => {
       piTools = piTools || new Map()
@@ -330,23 +330,25 @@ try {
   }
   ext.memory[0](pi)
 
-  await check('pi-extension: registers exactly the three model tools', () => {
+  await check('extension: registers exactly the three model tools', () => {
     const names = [...piTools.keys()].sort()
     return names.join(',') === [...MEMORY_TOOL_NAMES].sort().join(',')
   })
-  await check('pi-extension: memory tool description port', () =>
+  await check('extension: memory tool description port', () =>
     piTools.get('memory').description.includes('WHEN TO SAVE') &&
     piTools.get('memory').description.includes("'failure'"))
-  await check('pi-extension: session_search description port', () =>
-    piTools.get('session_search').description.includes('past Pi coding sessions'))
-  await check('pi-extension: hooks registered', () =>
+  await check('extension: session_search description port', () =>
+    piTools.get('session_search').description.includes('your past sessions') &&
+    // the brand must not leak through the tool description (the model quotes it)
+    !/\bpi\b/i.test(piTools.get('session_search').description))
+  await check('extension: hooks registered', () =>
     piHandlers.get('before_agent_start')?.length === 1 &&
     piHandlers.get('message_end')?.length === 1 &&
     piHandlers.get('agent_settled')?.length === 1)
 
   if (Database) {
-    // Session fixture for session_search.
-    const sessDir = join(dataRoot, 'sessions', '20250101', 'sessA', 'pi-sessions')
+    // Session fixture for session_search: the CURRENT layout (transcripts/) …
+    const sessDir = join(dataRoot, 'sessions', '20250101', 'sessA', 'transcripts')
     mkdirSync(sessDir, { recursive: true })
     writeFileSync(
       join(sessDir, 'log.jsonl'),
@@ -354,6 +356,15 @@ try {
         '{"type":"message","role":"user","content":"the session needle is here"}',
         '{"type":"message","role":"assistant","content":"acknowledged"}',
       ].join('\n'),
+      'utf8',
+    )
+    // … plus a session written BEFORE the rename (legacy pi-sessions/) which the
+    // index must still scan: old history may never disappear from search.
+    const legacySessDir = join(dataRoot, 'sessions', '20250101', 'sessB', 'pi-sessions')
+    mkdirSync(legacySessDir, { recursive: true })
+    writeFileSync(
+      join(legacySessDir, 'log.jsonl'),
+      '{"type":"message","role":"user","content":"legacy transcript zephyr"}',
       'utf8',
     )
 
@@ -395,6 +406,10 @@ try {
     await check('tool: session_search finds indexed message', async () => {
       const t = toText(await executeSessionSearch({ query: 'needle' }, dataRoot, dataDir))
       return t.startsWith('Found 1 session messages:') && t.includes('session needle')
+    })
+    await check('tool: session_search still finds a legacy pi-sessions transcript', async () => {
+      const t = toText(await executeSessionSearch({ query: 'zephyr' }, dataRoot, dataDir))
+      return t.startsWith('Found 1 session messages:') && t.includes('legacy transcript zephyr')
     })
   } else {
     skip('FTS memory_search + session_search assertions')
@@ -561,7 +576,7 @@ try {
         return { ok: true }
       },
     }
-    const seamExt = await createPiExtensions(seamApi)
+    const seamExt = await createExtensions(seamApi)
     const seamHandlers = new Map()
     const seamPi = {
       registerTool: () => {},
@@ -597,7 +612,7 @@ try {
       },
       log: (...a) => logs.push(a.map(String).join(' ')),
     }
-    const deadExt = await createPiExtensions(deadApi)
+    const deadExt = await createExtensions(deadApi)
     const handlers = new Map()
     const deadPi = {
       registerTool: () => {},
@@ -643,7 +658,7 @@ try {
         },
         log: (...a) => burstLogs.push(a.map(String).join(' ')),
       }
-      const burstExt = await createPiExtensions(burstApi)
+      const burstExt = await createExtensions(burstApi)
       const burstHandlers = new Map()
       const burstPi = {
         registerTool: () => {},
@@ -742,7 +757,7 @@ try {
         },
         log: (...a) => logs.push(a.map(String).join(' ')),
       }
-      const busyExt = await createPiExtensions(busyApi)
+      const busyExt = await createExtensions(busyApi)
       const handlers = new Map()
       const busyPi = {
         registerTool: () => {},

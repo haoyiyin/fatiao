@@ -6,7 +6,7 @@
 // (and therefore one bot).
 //
 // The file is the single source of truth (options.json only holds scalars).
-// Every write is atomic (tmp + rename): the pack's pi-extension reads the same
+// Every write is atomic (tmp + rename): the pack's extension reads the same
 // file from another module instance while the backend writes it.
 //
 // Ids are `a<n>` and the counter only ever moves forward, so a deleted agent's

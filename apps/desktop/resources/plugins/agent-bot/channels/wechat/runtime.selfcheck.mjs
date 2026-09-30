@@ -617,7 +617,7 @@ await check('outbox: single flight, rate limit is not an attempt, read-merge kee
   const texts = server.sends.slice(before).map((m) => JSON.stringify(m)).filter((t) => t.includes('去重我'))
   assert.equal(texts.length, 1, 'the queued text is delivered exactly once')
 
-  // 2b. a SECOND drainer instance (the pi-extension is a different module
+  // 2b. a SECOND drainer instance (the extension is a different module
   // instance in the same process) shares the process-wide lock.
   writeOutbox(channelDir, [])
   const drainer2 = createDrainer({

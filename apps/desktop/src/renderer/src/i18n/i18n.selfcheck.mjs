@@ -93,6 +93,23 @@ const kept = applyHostFilter({ 'nav.settings': '設定', 'zzz.not.a.real.key': '
 check('unknown host key dropped by MESSAGE_KEYS filter', !('zzz.not.a.real.key' in kept))
 check('valid host key kept by MESSAGE_KEYS filter', kept['nav.settings'] === '設定')
 
+// ── reworded key: the over-window tip states WHAT HAPPENS, not the old
+// "history is compacted before sending" behaviour. Over-window is silent
+// (auto-slim before send, deep-slim + one retry, same-provider larger-window
+// model as a last resort). The tip may say the history will be compressed, but
+// it must never name the model window / raw tokens and never restore the old
+// "over the selected model's window" sentence — both redden the check below.
+check(
+  "MESSAGE_KEYS carries 'composer.context.over' (reworded, not retired)",
+  MESSAGE_KEYS.has('composer.context.over'),
+)
+check(
+  "the ring's keys stay whitelisted (usage/unknown/over/compacting)",
+  ['composer.context.usage', 'composer.context.unknown', 'composer.context.over', 'composer.context.compacting'].every(
+    (k) => MESSAGE_KEYS.has(k),
+  ),
+)
+
 // a valid host key registers as an overlay locale entry
 resetLocaleOverlays()
 registerLocaleStrings('ja', { 'nav.settings': '設定' })
@@ -158,6 +175,21 @@ const enOverlayIdx = i18nSrc.indexOf("overlay.get('en')")
 check(
   't() base-dict guard precedes en-overlay fallback (source contains locale-match condition)',
   baseGuardIdx !== -1 && enOverlayIdx !== -1 && baseGuardIdx < enOverlayIdx,
+)
+// the REWORDED key is present in the SOURCE dicts (zh + en), not merely in the
+// runtime whitelist — dropping either line reddens this.
+check(
+  "i18n.ts source carries the reworded 'composer.context.over' in both dicts (zh + en)",
+  (i18nSrc.match(/'composer\.context\.over':/g) || []).length === 2,
+)
+check(
+  "the over-window tip names no window/token and never the superseded sentence",
+  !/窗口|上下文长度|context window|token|window/i.test(
+    (i18nSrc.match(/'composer\.context\.over':[^\n]*/g) || []).join('\n'),
+  ) &&
+    !/已超出所选模型窗口|history will be compacted/i.test(
+      (i18nSrc.match(/'composer\.context\.over':[^\n]*/g) || []).join('\n'),
+    ),
 )
 resetLocaleOverlays()
 

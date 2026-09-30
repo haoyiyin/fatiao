@@ -22,7 +22,7 @@
 // exactly one row. There is no bots.json — a second account is out of scope.
 //
 // Outbound replies during a run are NOT sent here: hooks.js spools them into
-// data/outbox.json (signal-cli locks the account dir, so the pi-extension must
+// data/outbox.json (signal-cli locks the account dir, so the extension must
 // never hold a second session) and this runtime's drain delivers them.
 
 import { rmSync, statSync } from 'node:fs'

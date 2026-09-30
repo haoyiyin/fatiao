@@ -7,7 +7,7 @@
 // 过程消息 live on the AGENT record (agents.json), not here.
 //
 // Secrets: the file holds them in plain text (it is inside the dataRoot, only
-// the backend and the pi-extension read it). Everything that leaves this module
+// the backend and the extension read it). Everything that leaves this module
 // towards the renderer is masked by `maskBot`, and `updateBot` keeps the stored
 // value whenever it receives a mask back — the UI never round-trips a secret.
 
@@ -48,7 +48,7 @@ function botsFile(dataDir) {
 /**
  * mtime of the bot list, 0 when it does not exist yet.
  * Used as a cheap cache stamp: every mutation of data/bots.json changes it, so a
- * reader (the pi-extension) can drop its cache immediately after an edit
+ * reader (the extension) can drop its cache immediately after an edit
  * instead of waiting for a TTL — that is what makes "disable a bot" take effect
  * on the very next send.
  */

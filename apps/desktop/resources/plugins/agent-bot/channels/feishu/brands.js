@@ -6,7 +6,7 @@
 // lock selfcheck (scripts/channelBrands.selfcheck.mjs) enforces that.
 //
 // Pure constants + pure functions (no I/O): the module is imported by the
-// backend, the pi-extension and (via the status payload) reflected in the UI.
+// backend, the extension and (via the status payload) reflected in the UI.
 
 export const DEFAULT_BRAND = 'feishu'
 

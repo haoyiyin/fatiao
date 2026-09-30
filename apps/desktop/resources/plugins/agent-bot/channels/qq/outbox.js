@@ -1,7 +1,7 @@
 // qq/outbox.js — file-backed retry queue.
 //
 // The QQ open platform answers 40034100 (主动消息频控) / 40093002 (daily upload
-// quota) when the bot sends too fast, and the pi-extension (which flushes the
+// quota) when the bot sends too fast, and the extension (which flushes the
 // reply) has no long connection of its own to retry from. Rather than dropping
 // the message, the extension appends it to data/outbox.json and the backend
 // drains the queue on a timer and after every run, backing off while the

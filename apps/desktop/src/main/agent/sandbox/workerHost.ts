@@ -28,7 +28,7 @@ import { resolveSessionCwd, resolveSessionAbsolutePath } from '../../session/sto
 import { getMainSettings } from '../../settings/store'
 import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
 import { listEnabledPluginMetas, pluginsRoot } from '../../pluginsStore'
-import { resolvePiSessionDir } from '../piSessionStore'
+import { ensureTranscriptDir } from '../piSessionStore'
 import { resolveRunSkillPaths } from '../skillPaths'
 import { getPluginToolDef, getPluginToolSchema, readPluginToolSpecs } from '../../pluginRuntime'
 import { callHostService } from '../../plugins/hostBridge'
@@ -843,7 +843,7 @@ function runOnEntry(
     dr: string
     llm: ReturnType<typeof resolveLlmConfig>
     sessionCwd: string
-    piSessionDir: string
+    transcriptDir: string
     privateTmp: string
     reuse: boolean
     /** Validated skill dirs for this run (undefined → worker resolves global). */
@@ -856,7 +856,7 @@ function runOnEntry(
     dr,
     llm,
     sessionCwd,
-    piSessionDir,
+    transcriptDir,
     privateTmp,
     reuse,
     skillPaths,
@@ -913,11 +913,11 @@ function runOnEntry(
       model: llm.model,
       agentMemory: capabilityEnabled(dr, 'memory'),
       agentSelfImprove: capabilityEnabled(dr, 'selfImprove'),
-      piSessionDir,
+      transcriptDir,
       roots: [
         sessionCwd,
         sessionStoreDir,
-        piSessionDir,
+        transcriptDir,
         privateTmp,
         ...(capabilityEnabled(dr, 'memory') ? [join(dr, 'agent')] : []),
         join(dr, 'agent', 'skills'),
@@ -1137,9 +1137,8 @@ export async function runSandboxedWorker(
 
   const sessionCwd = resolveSessionCwd(sessionId, dr)
   // Transcripts go to the dataRoot session folder, never the picked project.
-  const piSessionDir = resolvePiSessionDir(resolveSessionAbsolutePath(sessionId) ?? sessionCwd)
+  const transcriptDir = ensureTranscriptDir(resolveSessionAbsolutePath(sessionId) ?? sessionCwd)
   mkdirSync(sessionCwd, { recursive: true })
-  mkdirSync(piSessionDir, { recursive: true })
 
   // 1c. Warmup pool (P0): the first Send should reuse a pooled worker, not
   // cold-spawn. Join any in-flight warmup for this sessionId — the caller's
@@ -1192,7 +1191,7 @@ export async function runSandboxedWorker(
       dr,
       llm,
       sessionCwd,
-      piSessionDir,
+      transcriptDir,
       privateTmp: pooled.privateTmp,
       reuse: true,
       skillPaths: skillResolution.paths,
@@ -1217,7 +1216,7 @@ export async function runSandboxedWorker(
     identity,
     runId,
     sessionCwd,
-    piSessionDir,
+    transcriptDir,
     sessionId,
     inUse: true,
   })
@@ -1228,7 +1227,7 @@ export async function runSandboxedWorker(
     dr,
     llm,
     sessionCwd,
-    piSessionDir,
+    transcriptDir,
     privateTmp: entry.privateTmp,
     reuse: false,
     skillPaths: skillResolution.paths,
@@ -1388,7 +1387,7 @@ async function spawnFreshWorker(args: {
   identity: string
   runId: string
   sessionCwd: string
-  piSessionDir: string
+  transcriptDir: string
   sessionId: string
   /**
    * A RUN spawn (not a warmup) must own the entry from the moment it is in the
@@ -1399,7 +1398,7 @@ async function spawnFreshWorker(args: {
    */
   inUse?: boolean
 }): Promise<PoolEntry> {
-  const { workerPath, dr, llm, identity, runId, sessionCwd, piSessionDir, sessionId } = args
+  const { workerPath, dr, llm, identity, runId, sessionCwd, transcriptDir, sessionId } = args
   const privateTmp = join(tmpdir(), `fatiao-sandbox-${runId}`)
   mkdirSync(privateTmp, { recursive: true })
 
@@ -1421,7 +1420,7 @@ async function spawnFreshWorker(args: {
       agentSessionsDir,
       ...packDataDirs,
     ]
-    for (const dir of [...globalStampDirs, sessionCwd, piSessionDir]) mkdirSync(dir, { recursive: true })
+    for (const dir of [...globalStampDirs, sessionCwd, transcriptDir]) mkdirSync(dir, { recursive: true })
     // privateTmp + session dirs are per-run/per-session: label them per-spawn,
     // never part of the pay-once global stamp (see ensureLowIlLabels).
     const icaclsT0 = Date.now()
@@ -1432,8 +1431,8 @@ async function spawnFreshWorker(args: {
     await applyLowIntegrityLabel(dr, sessionCwd)
     appendDiag(dr, { phase: 'sandbox.icacls.sessionCwd.end', sessionId, runId, ms: Date.now() - scT0 })
     const piT0 = Date.now()
-    await applyLowIntegrityLabel(dr, piSessionDir)
-    appendDiag(dr, { phase: 'sandbox.icacls.piSessionDir.end', sessionId, runId, ms: Date.now() - piT0 })
+    await applyLowIntegrityLabel(dr, transcriptDir)
+    appendDiag(dr, { phase: 'sandbox.icacls.transcriptDir.end', sessionId, runId, ms: Date.now() - piT0 })
     const gT0 = Date.now()
     await ensureLowIlLabels(globalStampDirs, dr)
     appendDiag(dr, { phase: 'sandbox.icacls.global.end', sessionId, runId, ms: Date.now() - gT0, totalMs: Date.now() - icaclsT0 })
@@ -1575,9 +1574,8 @@ export async function warmupPool(opts: WarmupPoolOpts): Promise<PoolEntry> {
     }
     const warmRunId = randomUUID()
     const sessionCwd = resolveSessionCwd(sessionId, dr)
-    const piSessionDir = resolvePiSessionDir(resolveSessionAbsolutePath(sessionId) ?? sessionCwd)
+    const transcriptDir = ensureTranscriptDir(resolveSessionAbsolutePath(sessionId) ?? sessionCwd)
     mkdirSync(sessionCwd, { recursive: true })
-    mkdirSync(piSessionDir, { recursive: true })
 
     const entry = await spawnFreshWorker({
       workerPath,
@@ -1586,7 +1584,7 @@ export async function warmupPool(opts: WarmupPoolOpts): Promise<PoolEntry> {
       identity,
       runId: warmRunId,
       sessionCwd,
-      piSessionDir,
+      transcriptDir,
       sessionId,
     })
     // Wait for worker boot ('ready') before treating it as warm. Leaves the

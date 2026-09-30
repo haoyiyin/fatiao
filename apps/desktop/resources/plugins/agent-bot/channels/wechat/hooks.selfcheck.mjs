@@ -1,10 +1,10 @@
 // wechat/hooks.selfcheck.mjs — PORT B message shaping for the WeChat channel.
 //
 // Two layers:
-//   A. direct hook calls with seam-injected senders — the ported pi-extension
+//   A. direct hook calls with seam-injected senders — the ported extension
 //      suite (final flush once, MEDIA, artifact.import, filekey dedupe, jail,
 //      denials, progress, outbox fallback, typing stop);
-//   B. the REAL pack pi-extension + the REAL channel runtime over a fake iLink
+//   B. the REAL pack extension + the REAL channel runtime over a fake iLink
 //      transport — persona and 过程消息 must come from the AGENT record, the
 //      channel appendix must be appended last, and an unknown channel session
 //      must stay silent (fail-closed).
@@ -21,7 +21,7 @@ import { isDeniedSendPath } from './outbound.js'
 import { setTransportForTest } from './http.js'
 import { writeSession } from './sessionmap.js'
 import * as wechat from './index.js'
-import { createPiExtensions, PROGRESS_RULES } from '../../pi-extension.js'
+import { createExtensions, PROGRESS_RULES } from '../../extension.js'
 import { addAgent, updateAgent } from '../../agents.js'
 import { rememberSessionContext } from '../../sessionmap-core.js'
 
@@ -370,7 +370,7 @@ function makeExt() {
       throw new Error(`unexpected host.call('${name}')`)
     },
   }
-  const ext = createPiExtensions(api, { packDir: extPackDir, channels: new Map([['wechat', wechat]]) })
+  const ext = createExtensions(api, { packDir: extPackDir, channels: new Map([['wechat', wechat]]) })
   const pi = makeFakePi()
   for (const factory of ext.agentHooks) factory(pi)
   return pi
@@ -446,7 +446,7 @@ await check('unknown channel session stays silent (fail-closed)', async () => {
       throw new Error('unexpected host.call')
     },
   }
-  const ext = createPiExtensions(api, { packDir: extPackDir, channels: new Map([['wechat', wechat]]) })
+  const ext = createExtensions(api, { packDir: extPackDir, channels: new Map([['wechat', wechat]]) })
   const pi = makeFakePi()
   for (const factory of ext.agentHooks) factory(pi)
   const res = await pi.fire('before_agent_start', { systemPrompt: 'BASE' })

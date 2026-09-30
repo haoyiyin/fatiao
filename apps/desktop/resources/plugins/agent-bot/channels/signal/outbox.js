@@ -1,7 +1,7 @@
 // signal/outbox.js — file-backed retry queue.
 //
 // signal-cli answers JSON-RPC error -5 (rate limited) or dies mid-send; the
-// pi-extension (which flushes the reply) can fail while the backend still has a
+// extension (which flushes the reply) can fail while the backend still has a
 // live daemon. Rather than dropping the message, the extension appends it to
 // data/outbox.json and the backend drains the queue on the next cycle, pacing
 // itself and backing off on the next rate limit.

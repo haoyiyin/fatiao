@@ -12,6 +12,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { hasEmojiGlyph } from './emojiVoiceRule.mjs'
+
 import {
   ANSWER_SHAPES,
   ONBOARDING_STEPS,
@@ -243,7 +245,7 @@ await check('v7: pack core reaches channels only through the registry (no new-na
   // `./channels/registry.js`, never a channel's outbound / hooks / drain module.
   // A resurrected proactive DM under any new name still needs one of those, so
   // it cannot be wired from the pack core without tripping this.
-  for (const rel of ['backend.js', 'onboarding.js', 'pi-extension.js']) {
+  for (const rel of ['backend.js', 'onboarding.js', 'extension.js']) {
     const text = readFileSync(join(here, rel), 'utf8')
     const paths = [...text.matchAll(/['"]([^'"]*\.\/channels\/[^'"]+)['"]/g)].map((m) => m[1])
     const offenders = paths.filter((p) => p !== './channels/registry.js')
@@ -254,9 +256,24 @@ await check('v7: pack core reaches channels only through the registry (no new-na
 await check('v8 copy: no emoji glyph survives in any pack string a user can receive', () => {
   // The v8 voice rule ("no emoji") applies to every string the pack can put in
   // front of a human (UI copy tables, channel notices, onboarding questions).
-  // `\p{Extended_Pictographic}` is the emoji-capable set: it catches ⚠ and ⚙
-  // while the typographic markers the chat progress lines keep (☐ ✓ ✗) pass.
-  const emoji = /\p{Extended_Pictographic}/u
+  //
+  // Root cause of the former red (measured on this box, Node v22.22.0): the old
+  // test used `\p{Extended_Pictographic}` alone, but that is the emoji-CAPABLE
+  // set, not the emoji set. It is true for U+2610 ☐ BALLOT BOX
+  // (EP=true, Emoji=false, Emoji_Presentation=false) — the checklist marker the
+  // five channel hooks progress lines ship on purpose — so an EP-only test
+  // red-lit content that has shipped in HEAD forever. A real emoji is a glyph
+  // that is BOTH Extended_Pictographic AND Emoji: that keeps ⚠ U+26A0 and
+  // ⚙ U+2699 red (both EP+Emoji, as the old comment intended) and keeps
+  // 😀/🎉/✨ red (EP+Emoji+Emoji_Presentation), while ☐ passes.
+  // Measured memberships here: ☐ EP=true Emoji=false; ✓ U+2713 / ✗ U+2717 /
+  // · U+00B7 / … U+2026 all EP=false (never matched at all); ⚠/⚙/😀/🎉/✨ are
+  // EP=true AND Emoji=true → still red.
+  // The predicate (EP AND Emoji, minus the shipped non-emoji markers) and the
+  // ☐ allowlist live in ./emojiVoiceRule.mjs, so this sweep and
+  // ui/ui.selfcheck.mjs enforce ONE implementation — the two drifted once, and a
+  // second copy is exactly what re-introduces the false red. Do not inline it.
+  const lineHasEmoji = hasEmojiGlyph
   const offenders = []
   const walk = (d) => {
     for (const ent of readdirSync(d, { withFileTypes: true })) {
@@ -271,7 +288,7 @@ await check('v8 copy: no emoji glyph survives in any pack string a user can rece
         .split('\n')
         .forEach((line, i) => {
           if (/^\s*(\/\/|\*|\/\*)/.test(line)) return // comments are not user-visible
-          if (emoji.test(line)) offenders.push(`${p.slice(here.length + 1)}:${i + 1}`)
+          if (lineHasEmoji(line)) offenders.push(`${p.slice(here.length + 1)}:${i + 1}`)
         })
     }
   }

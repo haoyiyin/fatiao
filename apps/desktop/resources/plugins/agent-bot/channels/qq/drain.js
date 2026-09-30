@@ -1,6 +1,6 @@
 // drain.js — the outbox drain.
 //
-// The pi-extension flushes the final reply, but the QQ platform answers 40034100
+// The extension flushes the final reply, but the QQ platform answers 40034100
 // (主动消息频控) / 40093002 (daily upload quota) while the backend still has a live
 // connection. Rather than dropping the message, the extension appends it to
 // data/channels/qq/outbox.json and the backend drains the queue on a timer, after

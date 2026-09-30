@@ -8,7 +8,7 @@
 // to responses by `id`; anything without an `id` is a notification (`receive`).
 //
 // No module-level mutable state except the test spawn seam — the pack is loaded
-// twice (backend + pi-extension) and both instances must stay independent.
+// twice (backend + extension) and both instances must stay independent.
 
 import { spawn as nodeSpawn } from 'node:child_process'
 

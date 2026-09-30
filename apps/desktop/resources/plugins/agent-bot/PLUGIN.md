@@ -35,9 +35,9 @@ data/migrated.json                            旧渠道包一次性迁移标记�
 
 `skillPaths` 由 `skillpaths.js` 计算：智能体自己的技能目录（减去它自己的 disabled.json）+（`reuseFatiaoSkills` 时）发条全局启用技能集。关闭复用且目录为空 = 本次运行没有技能（fail-closed，不回退全局集）。宿主端口 `RunAgentGoalOpts.skillPaths` 校验每个路径都在 dataRoot 内。
 
-`pi-extension.js`（PORT B）按 `sessionId → 上下文 → 智能体 → 渠道模块` 路由到渠道 hooks；系统提示拼装 = 产品模板 + 智能体身份 + 过程消息规则 + 自己的技能目录行 +（仅当引导 pending）+ 渠道附录（附录在最后，是必须生效的操作约束）。找不到上下文 / 智能体 / 渠道 → 什么都不发（fail-closed）。
+`extension.js`（PORT B）按 `sessionId → 上下文 → 智能体 → 渠道模块` 路由到渠道 hooks；系统提示拼装 = 产品模板 + 智能体身份 + 过程消息规则 + 自己的技能目录行 +（仅当引导 pending）+ 渠道附录（附录在最后，是必须生效的操作约束）。找不到上下文 / 智能体 / 渠道 → 什么都不发（fail-closed）。
 
-**座位隔离（v9）：** `backend.js` 在主座位拥有渠道 runtime（网络连接 / 轮询）；沙箱 agent worker 会为 agent-seat 工具再加载一次同一个模块，但其 `app-ready` 一律不启停任何 runtime（worker 缺少 run 级端口，在那里轮询只会把「dispatch failed」发给真实用户）。worker 侧照常通过 pi-extension 使用渠道模块（hooks / 媒体 / 进度）。
+**座位隔离（v9）：** `backend.js` 在主座位拥有渠道 runtime（网络连接 / 轮询）；沙箱 agent worker 会为 agent-seat 工具再加载一次同一个模块，但其 `app-ready` 一律不启停任何 runtime（worker 缺少 run 级端口，在那里轮询只会把「dispatch failed」发给真实用户）。worker 侧照常通过 `extension.js` 使用渠道模块（hooks / 媒体 / 进度）。
 
 ## 渠道适配器契约
 
@@ -66,7 +66,7 @@ node apps/desktop/resources/plugins/agent-bot/routing.selfcheck.mjs
 node apps/desktop/resources/plugins/agent-bot/backend.selfcheck.mjs
 node apps/desktop/resources/plugins/agent-bot/seat.selfcheck.mjs
 node apps/desktop/resources/plugins/agent-bot/migrate.selfcheck.mjs
-node apps/desktop/resources/plugins/agent-bot/pi-extension.selfcheck.mjs
+node apps/desktop/resources/plugins/agent-bot/extension.selfcheck.mjs
 node apps/desktop/resources/plugins/agent-bot/channels/registry.selfcheck.mjs
 node apps/desktop/resources/plugins/agent-bot/ui/ui.selfcheck.mjs
 node apps/desktop/resources/plugins/agent-bot/channels/<channel>/*.selfcheck.mjs

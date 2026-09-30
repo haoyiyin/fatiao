@@ -1,4 +1,4 @@
-// packCtx — shared wiring for the two pack entry points (pi-extension.js and
+// packCtx — shared wiring for the two pack entry points (extension.js and
 // backend.js): harnessOps deps pointing at this pack's data dir, and the
 // lazy `memoryOps` host-service client.
 //

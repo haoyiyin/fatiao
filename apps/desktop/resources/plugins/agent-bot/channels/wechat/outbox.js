@@ -1,7 +1,7 @@
 // wechat-channel/outbox.js — file-backed retry queue.
 //
 // iLink answers `-2 (prepare failed)` when the account sends too fast; the
-// pi-extension (which flushes the reply) can fail while the backend still has a
+// extension (which flushes the reply) can fail while the backend still has a
 // live poll loop. Rather than dropping the message, the extension appends it to
 // data/outbox.json and the backend drains the queue on every poll cycle, pacing
 // itself and backing off on the next rate limit.

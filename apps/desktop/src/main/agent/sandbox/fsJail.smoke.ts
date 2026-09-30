@@ -21,7 +21,7 @@ import { installFsJail, uninstallFsJail, isFsJailInstalled, isPathUnderSafe, can
 
 const TS = Date.now()
 const SESSION = path.join(os.tmpdir(), 'fatiao-fsjail-session-' + TS)
-const PI_SESSIONS = path.join(SESSION, 'pi-sessions')
+const TRANSCRIPTS = path.join(SESSION, 'transcripts')
 const PRIVATE_TMP = path.join(os.tmpdir(), 'fatiao-fsjail-private-' + TS)
 const DATA_ROOT = path.join(os.tmpdir(), 'fatiao-fsjail-dataroot-' + TS)
 // Pack-owned runtime stores live in agent/plugins/<slug>/data now (the
@@ -36,7 +36,7 @@ const OUTSIDE = path.join(os.tmpdir(), 'fatiao-fsjail-outside-' + TS)
 let outsideFd: number | null = null
 
 function setup(): void {
-  for (const d of [SESSION, PI_SESSIONS, PRIVATE_TMP, DATA_ROOT, OUTSIDE]) {
+  for (const d of [SESSION, TRANSCRIPTS, PRIVATE_TMP, DATA_ROOT, OUTSIDE]) {
     fs.mkdirSync(d, { recursive: true })
   }
   for (const d of [MEMORY, HARNESS, SKILLS]) {
@@ -109,16 +109,16 @@ async function run(): Promise<void> {
   setup()
 
   console.log('\n--- Install ---')
-  const installed = installFsJail([SESSION, PI_SESSIONS, PRIVATE_TMP, MEMORY, HARNESS, SKILLS])
+  const installed = installFsJail([SESSION, TRANSCRIPTS, PRIVATE_TMP, MEMORY, HARNESS, SKILLS])
   assert('install returns true', () => { if (!installed) throw new Error('expected true') })
   assert('isFsJailInstalled returns true', () => { if (!isFsJailInstalled()) throw new Error('expected true') })
 
-  const idem = installFsJail([SESSION, PI_SESSIONS, PRIVATE_TMP, MEMORY, HARNESS, SKILLS])
+  const idem = installFsJail([SESSION, TRANSCRIPTS, PRIVATE_TMP, MEMORY, HARNESS, SKILLS])
   assert('install is idempotent (returns false)', () => { if (idem) throw new Error('expected false on second call') })
 
   console.log('\n--- Workspace-write roots: allowed ---')
   assert('writeFileSync in session cwd', () => fs.writeFileSync(path.join(SESSION, 'a.txt'), 'hello'))
-  assert('writeFileSync in pi-sessions', () => fs.writeFileSync(path.join(PI_SESSIONS, 'x.jsonl'), 'x'))
+  assert('writeFileSync in transcripts', () => fs.writeFileSync(path.join(TRANSCRIPTS, 'x.jsonl'), 'x'))
   assert('writeFileSync in private tmp', () => fs.writeFileSync(path.join(PRIVATE_TMP, 'tmp.txt'), 'x'))
 
   console.log('\n--- Fixed SoR subtrees: allowed ---')

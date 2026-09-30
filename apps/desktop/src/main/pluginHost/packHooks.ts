@@ -2,7 +2,7 @@
 // seam (`bridge.registerService` ↔ `invokeServiceByName`).
 //
 // Subagents are pack-owned: the running managers live inside the subagent
-// pack's module state (pi-extension.js), not in a host store. The host can
+// pack's module state (extension.js), not in a host store. The host can
 // therefore only reach them by asking the pack — these are the two hooks the
 // host lifecycle needs (plugin disable/uninstall drain, session delete clear).
 //

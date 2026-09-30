@@ -45,7 +45,9 @@ for (const banned of ['随包', '工坊', 'Steam', 'seed', '打包', 'bundled', 
 
 // ── removed integration stays removed ───────────────────────────────────────
 
-for (const gone of ['pi-extension.js', 'agents.js', 'tools.json']) {
+// Both the current extension entry name and the legacy `pi-extension.js` one:
+// the removed integration must not come back under either.
+for (const gone of ['extension.js', 'pi-extension.js', 'agents.js', 'tools.json']) {
   ok(!existsSync(join(PACK_DIR, gone)), `removed file stays removed: ${gone}`)
 }
 const backendSrc = read('backend.js')

@@ -33,7 +33,7 @@
 //      not enforced: a desktop channel must survive a night offline, so the retry is
 //      bounded by the (capped) backoff instead of by a count.
 //
-// Only this module owns a socket. The pi-extension sends over plain REST.
+// Only this module owns a socket. The extension sends over plain REST.
 //
 // Fallback (plan §2.2, deliberately NOT taken in v1): if a future server revision
 // ever rejects this hand-rolled client, the official `@larksuiteoapi/node-sdk`

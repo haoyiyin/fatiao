@@ -1,4 +1,4 @@
-// pi-extension.selfcheck.mjs — PORT B routing + prompt assembly, fail-closed.
+// extension.selfcheck.mjs — PORT B routing + prompt assembly, fail-closed.
 //
 // The channel module is injected (overrides.channels), so no real transport is
 // involved: the point here is sessionId → agent → channel → hook routing and the
@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { addAgent, removeAgent } from './agents.js'
 import { bind } from './bindings.js'
 import { ONBOARDING_TTL_MS, guidanceText, markOnboardingSteps, startOnboarding, stepQuestion, stepResolutionLines } from './onboarding.js'
-import { createPiExtensions, PROGRESS_RULES, onboardingAppendix, progressRules } from './pi-extension.js'
+import { createExtensions, PROGRESS_RULES, onboardingAppendix, progressRules } from './extension.js'
 import { newSessionId, rememberSessionContext, roomKeyFor } from './sessionmap-core.js'
 
 let pass = 0
@@ -87,7 +87,7 @@ function hooksFor(sid, extra) {
     log: () => {},
     ...(extra || {}),
   }
-  createPiExtensions(api, { packDir, channels: channelsMap }).agentHooks[0](pi)
+  createExtensions(api, { packDir, channels: channelsMap }).agentHooks[0](pi)
   return hooks
 }
 
@@ -216,7 +216,7 @@ await check('an en record asks in English even for a Chinese message; no event f
     assert.ok(out.systemPrompt.includes(stepQuestion('en', 'name', ctxB)), `event ${JSON.stringify(noise)} switched the template`)
   }
   // The template language may only ever come from the stored record.
-  const src = readFileSync(new URL('./pi-extension.js', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('./extension.js', import.meta.url), 'utf8')
   assert.ok(src.includes('const lang = pending.locale'), 'the appendix must read the language from the pending record')
   markOnboardingSteps(dataDir, b.id, ['name', 'persona', 'reuse'])
 })
@@ -335,5 +335,5 @@ await check('a channel hook may override the assembled prompt', async () => {
 })
 
 rmSync(root, { recursive: true, force: true })
-console.log(`\npi-extension.selfcheck: ${pass} passed, ${fail} failed`)
+console.log(`\nextension.selfcheck: ${pass} passed, ${fail} failed`)
 process.exit(fail === 0 ? 0 : 1)

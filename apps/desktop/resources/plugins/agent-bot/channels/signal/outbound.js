@@ -2,9 +2,9 @@
 //
 // Everything here talks to a *live* signal-cli JSON-RPC session, so the only
 // caller is backend.js (the single owner of the daemon process). The
-// pi-extension runs in a different seat and cannot hold the account lock —
+// extension runs in a different seat and cannot hold the account lock —
 // signal-cli locks the account directory — so it hands its reply to the outbox
-// instead (see pi-extension.js).
+// instead (see extension.js).
 //
 // Errors carry a `code` so callers can route them:
 //   E_RATE_LIMIT   server throttled us (-5) → retry later, do NOT age the entry

@@ -274,7 +274,7 @@ export function createInboundPipeline(deps) {
     }
 
     // The channel record holds the QQ facts the outbound side needs (passive
-    // msg_id, scope); the pack context record is what routes the pi-extension.
+    // msg_id, scope); the pack context record is what routes the extension.
     deps.writeSession(runSessionId, {
       sessionId: runSessionId,
       botId: bot.id,

@@ -7,11 +7,24 @@
 // core/*) is the shipped code. A local mock OpenAI-compatible endpoint proves
 // the streaming path; a host.call stub proves the 'fatiao' path.
 //
+// HTTP client policy: this test deliberately takes the listener under test down
+// and back up (restart / failed port switch / disable / before-quit), and the
+// pack destroys its sockets on the way down by design (server.js close(), so a
+// restart cannot be held open by a stream — config M-3/M-4). Node's
+// process-global `fetch` pool (undici 6.23 on node 22) can still hold the
+// just-destroyed keep-alive socket for that origin, so the FIRST request after
+// a teardown may be dispatched onto it and die with `SocketError: other side
+// closed`. That is a client-side connection-reuse race, not a pack defect, and
+// undici does not retry where browsers do — so `fetchResilient` re-issues that
+// exact case once (see its comment) and `listenerAccepts` asserts the product's
+// own readiness claim on a fresh connection.
+//
 // Run: node apps/desktop/resources/plugins/tavern/backend.selfcheck.mjs
 
 import assert from 'node:assert/strict'
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
+import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -54,8 +67,61 @@ function rawRequest(port, method, path, headers = {}) {
   })
 }
 
+/**
+ * Does 127.0.0.1:<port> accept a TCP connection RIGHT NOW? Used immediately
+ * after the pack reports a failed port switch "restored" the old port. `sync()`
+ * only returns once its own 'listening' event fired, so the listening socket is
+ * already bound at this point and the kernel completes the handshake on its
+ * own — this is a strict one-shot probe, not a wait, so a pack that reports
+ * "running" without a bound socket (or that never puts the old port back)
+ * fails this instead of being covered up by a retry loop.
+ */
+function listenerAccepts(port, timeoutMs = 1000) {
+  return new Promise((resolve) => {
+    const socket = connect({ host: '127.0.0.1', port })
+    const settle = (accepted) => {
+      socket.destroy()
+      resolve(accepted)
+    }
+    socket.once('connect', () => settle(true))
+    socket.once('error', () => settle(false))
+    socket.setTimeout(timeoutMs, () => settle(false))
+  })
+}
+
+/**
+ * A connection-level failure that arrived before any response byte, i.e. the
+ * socket died under the request (undici's `SocketError: other side closed`,
+ * `ECONNRESET`, `EPIPE`). Deliberately NOT ECONNREFUSED (nothing listening) and
+ * NOT a timeout: those are real failures this test must not paper over.
+ */
+function isDeadConnectionError(err) {
+  const cause = err && err.cause ? err.cause : err
+  const code = cause && cause.code
+  return err instanceof TypeError && (code === 'UND_ERR_SOCKET' || code === 'ECONNRESET' || code === 'EPIPE')
+}
+
+/**
+ * `fetch` that re-issues the request ONCE when the connection died under it —
+ * exactly the transient measured above: the harness restarts the listener and
+ * the process-global undici pool still points at the socket the pack just
+ * destroyed, so the first request after a teardown can fail before it is sent.
+ * This cannot turn a pack bug green: the retry has to be answered by the pack
+ * (a pack that is down, hung or erroring fails both attempts), and every
+ * assertion on the response is unchanged. Browsers do the same for a reused
+ * connection; undici does not.
+ */
+async function fetchResilient(url, init) {
+  try {
+    return await fetch(url, init)
+  } catch (err) {
+    if (!isDeadConnectionError(err)) throw err
+    return await fetch(url, init)
+  }
+}
+
 async function json(port, method, path, body) {
-  const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+  const res = await fetchResilient(`http://127.0.0.1:${port}${path}`, {
     method,
     headers: body === undefined ? undefined : { 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -71,7 +137,7 @@ async function json(port, method, path, body) {
 }
 
 async function ndjson(port, path, body) {
-  const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+  const res = await fetchResilient(`http://127.0.0.1:${port}${path}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -366,6 +432,9 @@ try {
   st = await services.get('sync')()
   ok(st.running === true && st.url === `http://127.0.0.1:${tavernPort}`, 'occupied switch keeps the old port')
   ok(/已恢复到原端口/.test(st.error || ''), 'occupied switch reports the restore')
+  // Assert the claim on a fresh connection before any pooled client speaks for
+  // the server: a failed switch must leave a REAL listener behind.
+  ok(await listenerAccepts(tavernPort), 'restored port accepts a fresh connection')
   const stillUp = await json(tavernPort, 'GET', '/api/state')
   ok(stillUp.status === 200, 'old port still serves after a failed switch')
   await new Promise((resolve) => blocker2.close(resolve))
@@ -410,7 +479,7 @@ try {
 
   // An in-flight generation must not hold teardown for minutes (config M-3/M-4).
   mock.state.hang = true
-  const hanging = fetch(`http://127.0.0.1:${tavernPort}/api/chats/${chatId}/send`, {
+  const hanging = fetchResilient(`http://127.0.0.1:${tavernPort}/api/chats/${chatId}/send`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ mode: 'chat', text: '慢' }),

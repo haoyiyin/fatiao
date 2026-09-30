@@ -1,7 +1,7 @@
 // protocol.js — pure constants + codecs for the Signal channel (agent-bot).
 //
 // No module-level mutable state: the pack is imported twice (main backend and
-// pi-extension worker) and the two instances must not share anything. Only pure
+// extension worker) and the two instances must not share anything. Only pure
 // functions and frozen constants live here.
 //
 // Protocol facts below mirror signal-cli v0.14.8 (the version pinned in

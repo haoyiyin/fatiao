@@ -210,7 +210,7 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
   try {
     const workspace = join(realDataRoot(), 'workspace')
     rmSync(join(workspace, 'e2e-shot.png'), { force: true })
-    rmSync(join(workspace, 'pi-sessions'), { recursive: true, force: true })
+    rmSync(join(workspace, 'transcripts'), { recursive: true, force: true })
   } catch { /* ignore */ }
   return toolNames.length > 0
 }

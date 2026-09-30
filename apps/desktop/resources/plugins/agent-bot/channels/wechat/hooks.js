@@ -1,7 +1,7 @@
 // hooks.js — the WeChat channel's PORT B bodies.
 //
 // Runs in BOTH seats (inproc Electron main + sandboxed agent worker) through the
-// pack's single pi-extension.js: the extension resolves sessionId →
+// pack's single extension.js: the extension resolves sessionId →
 // { agent, channel } and calls the owning channel's hooks with a hookCtx. Nothing
 // here opens a listener or starts a timer beyond the run — the long poll lives in
 // index.js (main seat only).

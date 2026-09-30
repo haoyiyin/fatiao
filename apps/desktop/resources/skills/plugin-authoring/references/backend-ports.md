@@ -39,7 +39,7 @@ Two habits follow from this table:
 | Port | What it is |
 |---|---|
 | **A** — `registerService(name, fn)` | your UI half calls it with `ctx.host.call(name, args)` (`plugins:call` → `invokePluginService`). Envelope: the returned value becomes `{ok:true,value}`, a thrown `Error` becomes `{ok:false,message}`. Slug-bound and gated on the pack being enabled. |
-| **B** — `pi-extension.js` → `createPiExtensions(api)` returning `{ agentHooks: [(pi) => {…}] }` | pi-native hooks inside whatever process hosts the run. See below. |
+| **B** — `extension.js` → `createExtensions(api)` returning `{ agentHooks: [(agent) => {…}] }` | runtime-native hooks inside whatever process hosts the run. See below. |
 | **C** — `bridge.require('better-sqlite3')` | a pack may keep its own SQLite store (asar-unpacked, bundle-relative). |
 | `bridge.host.call(name, args)` | the 14 reviewed host services below. Unknown names throw. |
 
@@ -62,7 +62,7 @@ injected globals there.
 | `onBeforeAgentStart(fn)` / `onAgentSettled(fn)` | per-run hooks in the main seat (the small alternative to PORT B). `before_agent_start` may return `{systemPrompt}` (chained across packs in slug order); `agent_settled` is fire-and-forget after the run. |
 | `emitAgentEvent(event)` | push an agent event into the renderer (no active run → no-op). |
 | `askRaise(payload)` | raise the host ask-user UI and await the answer (same HITL registry as `plugin_ask_question`). |
-| `createChildSession(opts)` | child pi session; resolves to `{abort, dispose, steer, done}`. Requires an active run context. |
+| `createChildSession(opts)` | child agent session; resolves to `{abort, dispose, steer, done}`. Requires an active run context. |
 
 ### The worker seat is smaller (fail-closed)
 
@@ -86,12 +86,12 @@ Keep worker-reachable code free of renderer/IPC assumptions.
 - **One page per plugin**: `shell.main.plugin` is a list seat; see `seats.md` for the selection event.
 - **Capability owner resolution**: several host paths belong to *whichever enabled pack declares a
   capability* — resolved by slug order, fail-closed when nobody declares it. Declare
-  `capabilities.selfImprove` and the host feeds pi's skill loader from `<dataDir>/evolution/skills`;
+  `capabilities.selfImprove` and the host feeds the runtime's skill loader from `<dataDir>/evolution/skills`;
   declare `knowledge` (or the generic `retrieval`) and the host forwards its own `knowledge:*` renderer
   channels to your pack's `<slug>:*` channels. So a pack that replaces a first-party one under a
   different slug still owns that path — and a pack that declares nothing gets nothing.
 - **One connection owner**: a long-poll / WebSocket / child-process service belongs in `backend.js`
-  (the main seat). `pi-extension.js` (the agent seat) may *send* through it, but must never open a
+  (the main seat). `extension.js` (the agent seat) may *send* through it, but must never open a
   second poller — two pollers duplicate events and get you rate-limited or 409'd. Share state through
   `dataDir`, not through a module instance (the two seats are different processes).
 - **Account/asset lists live in your data dir**: `options.json` cannot hold arrays or objects, so a
@@ -103,7 +103,7 @@ Keep worker-reachable code free of renderer/IPC assumptions.
 | `bridge.onBeforeAgentStart(fn)` / `bridge.onAgentSettled(fn)` | per-run hooks: `before_agent_start` may return `{systemPrompt}` (chained across packs, in slug order); `agent_settled` is fire-and-forget after the run. |
 | `bridge.emitAgentEvent(event)` | push an agent event into the renderer (no active run → no-op). |
 | `bridge.askRaise(payload)` | raise the host's ask-user UI and await the answer (same HITL registry as `plugin_ask_question`). |
-| `bridge.createChildSession(opts)` | run a child pi session (subagent plumbing); resolves to `{abort, dispose, steer, done}`. |
+| `bridge.createChildSession(opts)` | run a child agent session (subagent plumbing); resolves to `{abort, dispose, steer, done}`. |
 
 ### `host.call` service names (the whole list)
 
@@ -125,9 +125,9 @@ Notes that save a debugging session:
   `skillPaths` = **the skills this one run may load**, as absolute directory paths. Every entry must
   realpath inside `dataRoot` and be an existing directory; a violation fails the run closed. Semantics:
   `undefined` = the global enabled set (default); `[]` = **this run has no skills at all** (do not fall
-  back to the global set); a list = exactly those skill directories (pi loads each one). This is how a
+  back to the global set); a list = exactly those skill directories (the runtime loads each one). This is how a
   pack gives one agent its own skill tree without touching `agent/skills/**`.
-  **Fingerprint rule:** the resident pi session is reused only while its prompt inputs match, keyed by
+  **Fingerprint rule:** the resident agent session is reused only while its prompt inputs match, keyed by
   `computePromptInputsFingerprint({skillPaths, kbs})` in the host. Any new per-run prompt input a pack
   invents must join that fingerprint, or the model keeps the first run's system prompt after the pack
   changes the set (switch agent / edit a skill / toggle "reuse").
@@ -143,7 +143,7 @@ Notes that save a debugging session:
   parameter. A pack that needs KB answers calls `plugin.knowledge.ask` — the knowledge pack owns its
   own (stateless) scope.
 - `agentCancel({sessionId})` stops that session's active run — same mechanism as the Stop button: the
-  native pi queue is kept, and an unknown/idle session answers `{ok:true, value:{alreadyIdle:true}}`
+  native runtime queue is kept, and an unknown/idle session answers `{ok:true, value:{alreadyIdle:true}}`
   instead of throwing.
 - `ensureSessionDir({sessionId, firstMessage?})` creates + broadcasts a session row (this is how a
   plugin's background work becomes visible in the left task list). `firstMessage` becomes the row title
@@ -151,27 +151,34 @@ Notes that save a debugging session:
   (a file- or voice-only message) pass a local `YYYYMMDDHHmmss` stamp — an empty string leaves the row
   untitled, which is what the app reserves for "never sent".
 - `annotateMessage` attaches durable chips to a chat message.
-- `toolApproval` is the host approval gate — call it only inside the pi seat.
+- `toolApproval` is the host approval gate — call it only inside the agent seat.
 - `refineOnce` / `memoryOps` are cross-pack seams (provided by the evolution / memory packs); treat them
   as optional and check the answer's `ok`.
 
-## PORT B — agent hooks (`pi-extension.js`)
+## PORT B — agent hooks (`extension.js`)
 
 ```js
-export function createPiExtensions(api) {
+export function createExtensions(api) {
   return {
     agentHooks: [
-      (pi) => {
-        pi.on('before_agent_start', (e) => ({ systemPrompt: e.systemPrompt + '\n\nEXTRA' }))
-        pi.on('context', (e) => ({ messages: rewrite(e.messages) }))          // deep prompt control
-        pi.on('before_provider_request', (payload) => tweakSampling(payload))
-        pi.on('message_end', (e) => ({ message: postProcess(e.message) }))
-        pi.on('input', (e) => e)                                              // user text before the run
+      // `agent` is the runtime's extension api (on / registerTool / …) — the
+      // SAME object the host passes in; only the parameter name is yours.
+      (agent) => {
+        agent.on('before_agent_start', (e) => ({ systemPrompt: e.systemPrompt + '\n\nEXTRA' }))
+        agent.on('context', (e) => ({ messages: rewrite(e.messages) }))       // deep prompt control
+        agent.on('before_provider_request', (payload) => tweakSampling(payload))
+        agent.on('message_end', (e) => ({ message: postProcess(e.message) }))
+        agent.on('input', (e) => e)                                           // user text before the run
       },
     ],
   }
 }
 ```
+
+**Renamed contract + compat:** the entry file is `extension.js` exporting
+`createExtensions(api)`. Packs published before the rename (`pi-extension.js` /
+`createPiExtensions`) keep loading unchanged as a **deprecated fallback** — per pack the new name wins,
+and when both files exist the legacy one is ignored with a deprecation log.
 
 - `agentHooks` is a **generic key**: no capability needed, and any enabled pack may use it. It is
   loaded in **both seats** (main and worker), so keep it seat-agnostic.
@@ -182,12 +189,12 @@ export function createPiExtensions(api) {
   this is how a pack injects content at a specific depth instead of only appending to the system
   prompt. Messages must be **block arrays** (`[{type:'text',text}]`) for `user`/`assistant`; a string
   assistant message makes pi-ai's estimator and `transformMessages` throw.
-- Hook errors are swallowed by pi's runner (the run continues), but a **system-prompt replacement
+- Hook errors are swallowed by the runtime's runner (the run continues), but a **system-prompt replacement
   discards whatever other packs appended**, so either append to `e.systemPrompt` or expose an opt-in.
 - `api` shape: `{ slug, dataRoot, agentDir, dataDir, sessionId, cwd, require, hostCall, log, seat,
   createChildSession?, emitEvent?, askRaise? }`. `hostCall(name,args)` reaches the same service list as
   `bridge.host.call`.
-- Do not read the model registry from the hook context: the pinned pi has no `complete` there — use
+- Do not read the model registry from the hook context: the pinned runtime has no `complete` there — use
   `hostCall('completeOnce', …)`.
 
 ### `bridge.require` allowlist (exact ids)
@@ -204,7 +211,7 @@ channel adapters and ONE UI file.
 ```
 agent-bot/
   backend.js                 the only long-connection owner (main seat)
-  pi-extension.js            PORT B: persona + channel appendix by sessionId
+  extension.js               PORT B: persona + channel appendix by sessionId
   agents.js / bindings.js    agent records + which agent owns which bot
   sessionmap-core.js         roomKey + sticky session ids (ONE producer)
   filekey.js / qr.js         shared helpers — exactly one copy, channels import ../../
@@ -227,7 +234,7 @@ export function createRuntime(deps) {
 Rules that keep N channels in one process sane:
 
 - **One connection owner.** Pollers, websockets and child processes start in `start()` and stop in
-  `stop()` inside the main-seat runtime. The pi seat's `hooks` only send; never open a second listener.
+  `stop()` inside the main-seat runtime. The agent seat's `hooks` only send; never open a second listener.
 - **Per-channel state lives under `deps.dataDir(channel)`**, channel settings in its own `config.json` —
   NOT in `options.json` (that file is a full replacement of scalar keys). Secrets stay on disk and the
   UI only ever receives masks ('••••' echo = keep the stored value).
@@ -247,7 +254,7 @@ Rules that keep N channels in one process sane:
   it (plus the session cwd the host hands you).
 - Write atomically (tmp file + `renameSync`); tolerate corrupt JSON on read (log + treat as empty) —
   the pack must not throw into a run because a file got truncated.
-- Reads are cheap to cache by `mtimeMs`; the pi seat is a different process from the host, so anything
+- Reads are cheap to cache by `mtimeMs`; the agent seat is a different process from the host, so anything
   the UI writes must be re-read from disk rather than kept only in memory.
 
 ## Failure rules
@@ -259,7 +266,7 @@ Rules that keep N channels in one process sane:
 
 ## Rebuild rule
 
-`backend.js` / `pi-extension.js` are **not** part of the app bundle — they load from disk, so editing
+`backend.js` / `extension.js` are **not** part of the app bundle — they load from disk, so editing
 them needs a pack reload (toggle in 设置 → 插件) rather than a rebuild. The exception is host files
 reachable from the worker bundle (`src/main/agent/sandbox/**`, `pluginHost/packPiExtensions.ts`,
 `agent/piSession.ts`): after changing those, rebuild with

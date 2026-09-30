@@ -1,7 +1,7 @@
 // telegram/outbox.js — file-backed retry queue.
 //
 // Telegram answers HTTP 429 / error_code 429 with parameters.retry_after when flood control
-// kicks in; the pi-extension (which flushes the reply) can fail while the backend still has a
+// kicks in; the extension (which flushes the reply) can fail while the backend still has a
 // live poll loop. Rather than dropping the message, the extension appends it to
 // data/outbox.json and the backend drains the queue on every poll cycle, pacing itself and
 // backing off on the next rate limit.

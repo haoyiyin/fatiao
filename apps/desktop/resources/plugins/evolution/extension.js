@@ -1,10 +1,10 @@
-// evolution/pi-extension.js — the selfImprove capability, pack-owned.
+// evolution/extension.js — the selfImprove capability, pack-owned.
 //
 // Ported from the host's harness extension (src/main/agent/harness/*):
 //   tools   harness_list / harness_get / harness_upsert / harness_remove /
 //           skill_author / harness_refine / harness_rollback
 //   prompt  harness prompt notes + evolution subagent block, appended via
-//           pi.on('before_agent_start') (no host prompt port needed)
+//           agent.on('before_agent_start') (no host prompt port needed)
 //
 // Runs in BOTH seats (Electron main and the sandboxed agent worker): the api
 // shape is identical there, so this file never imports host modules and only
@@ -17,7 +17,7 @@
 //   data/evolution/subagents/<slug>/AGENT.md
 //
 // `harness_refine` needs an LLM. The pack reaches one through
-// api.createChildSession(opts) — a child pi session runs the proposal prompt and
+// api.createChildSession(opts) — a child agent session runs the proposal prompt and
 // its done.text is the model output. `harness_upsert kind:'memory'`, memory
 // refine edits and their rollback need the memory store; they call the host
 // service `memoryOps` (readTarget/execute/restore) and fall back to the same
@@ -103,7 +103,7 @@ const RollbackParamsSchema = {
   properties: { refinementId: { type: 'string', minLength: 1 } },
 }
 
-// ── refine LLM via a child pi session ──
+// ── refine LLM via a child agent session ──
 
 /**
  * A child session that died with `cancelled`/`aborted` while the run was NOT
@@ -174,7 +174,7 @@ export function makeChildLlm(getApi) {
 
 // ── run registry (resident sessions) ──
 //
-// FIX 9: the loader calls createPiExtensions once per RUN even when the pi
+// FIX 9: the loader calls createExtensions once per RUN even when the agent
 // session is reused, but the factories it returns are registered only at
 // session creation (piSession.ts). A tool that closed over the api it was
 // built with would keep using run 1's createChildSession (old signal/model/
@@ -184,7 +184,7 @@ export function makeChildLlm(getApi) {
 const runApis = new Map() // sessionId -> latest bound pack api
 let lastApi = null
 
-/** Bind the api of the current run (called from createPiExtensions every run). */
+/** Bind the api of the current run (called from createExtensions every run). */
 export function bindRunApi(api) {
   if (!api || typeof api !== 'object') return
   lastApi = api
@@ -200,7 +200,7 @@ export function apiForRun(sessionId) {
 /**
  * Drop the run api of a settled run. pi awaits `agent_settled` handlers before
  * the prompt resolves, so deleting by sessionId at settle time can only remove
- * the api of the run that just ended — the next run calls createPiExtensions
+ * the api of the run that just ended — the next run calls createExtensions
  * (and bindRunApi) after this, which is what keeps "run 2 wins" on a resident
  * session. Without this prune a long-lived process retains one api (and its
  * run-scoped emitEvent closure) per session forever.
@@ -382,19 +382,20 @@ export async function appendHarnessNotes(api, event) {
 
 // ── factory ──
 
-export function createPiExtensions(api) {
+export function createExtensions(api) {
   bindRunApi(api)
   const sessionId = typeof api?.sessionId === 'string' && api.sessionId ? api.sessionId : null
   return {
     selfImprove: [
-      (pi) => {
-        for (const tool of createHarnessToolDefs(api)) pi.registerTool(tool)
-        pi.on('before_agent_start', (event) =>
+      // `agent` = the runtime's extension api handed to this hook factory.
+      (agent) => {
+        for (const tool of createHarnessToolDefs(api)) agent.registerTool(tool)
+        agent.on('before_agent_start', (event) =>
           appendHarnessNotes((sessionId && runApis.get(sessionId)) || api, event),
         )
         // Run settle (normal, error or abort): prune the session's run api so
         // the registry does not grow with the number of sessions.
-        pi.on('agent_settled', () => {
+        agent.on('agent_settled', () => {
           try {
             pruneRunApi(api)
           } catch {

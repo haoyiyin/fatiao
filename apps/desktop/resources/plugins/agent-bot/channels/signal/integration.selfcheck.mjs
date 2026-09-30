@@ -1,6 +1,6 @@
 // integration.selfcheck.mjs — whole-channel integration for the agent-bot Signal
 // adapter: the REAL pack core deps (agents / bindings / skillPaths / session
-// contexts) + the REAL pack pi-extension (persona, 过程消息, appendix) + the
+// contexts) + the REAL pack extension (persona, 过程消息, appendix) + the
 // channel's own runtime, driven by one fake signal-cli transport.
 //
 // What this locks (the new wiring):
@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { createChannelDeps, readEventRing } from '../registry.js'
-import { createPiExtensions, PROGRESS_RULES } from '../../pi-extension.js'
+import { createExtensions, PROGRESS_RULES } from '../../extension.js'
 import { updateAgent } from '../../agents.js'
 import { agentSkillDir, ensureAgentSkill } from '../../skillpaths.js'
 import { setSpawnForTest } from './jsonrpc.js'
@@ -192,7 +192,7 @@ async function main() {
     }
     if (name === 'agentRun') {
       runs.push(args)
-      // Drive the REAL pack pi-extension for this session the way pi would.
+      // Drive the REAL pack extension for this session the way pi would.
       const fire = extensionFire(args.sessionId)
       const script = scripts.shift() || {}
       if (script.skipHooks !== true) {
@@ -230,7 +230,7 @@ async function main() {
   const extensionFireCache = new Map()
   let signalModule = null
 
-  /** Registers the real pack pi-extension for one session (cached per session). */
+  /** Registers the real pack extension for one session (cached per session). */
   function extensionFire(sessionId) {
     let fire = extensionFireCache.get(sessionId)
     if (fire) return fire
@@ -252,7 +252,7 @@ async function main() {
       },
       log: () => {},
     }
-    createPiExtensions(api, { packDir, deps, channels: new Map([['signal', signalModule]]) }).agentHooks[0](pi)
+    createExtensions(api, { packDir, deps, channels: new Map([['signal', signalModule]]) }).agentHooks[0](pi)
     fire = async (name, event) => {
       const out = []
       for (const fn of handlers.get(name) || []) out.push(await fn(event))

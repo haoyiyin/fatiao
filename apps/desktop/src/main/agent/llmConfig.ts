@@ -9,7 +9,7 @@ export type LlmConfig = {
   model: string
   apiKey: string | undefined
   apiKeyEnv: string
-  agentMode: 'mock' | 'pi'
+  agentMode: 'mock' | 'agent'
 }
 
 export function resolveLlmDataRoot(dataRoot?: string): string {
@@ -124,10 +124,11 @@ export function resolveLlmConfig(opts?: { dataRoot?: string; override?: { provid
       : 'FATIAO_LLM_API_KEY'
 
   const modeEnv = (process.env['FATIAO_AGENT_MODE'] || '').trim()
-  const agentMode: 'mock' | 'pi' =
+  const agentMode: 'mock' | 'agent' =
     modeEnv === 'mock' ? 'mock'
-    : modeEnv === 'pi' ? 'pi'
-    : apiKey ? 'pi'
+    // 'pi' is the pre-rename value of FATIAO_AGENT_MODE; still honored.
+    : modeEnv === 'agent' || modeEnv === 'pi' ? 'agent'
+    : apiKey ? 'agent'
     : 'mock'
 
   return { provider, model, apiKey, apiKeyEnv, agentMode }
@@ -135,7 +136,7 @@ export function resolveLlmConfig(opts?: { dataRoot?: string; override?: { provid
 
 export function hasPiCredentials(cfg?: LlmConfig): boolean {
   const c = cfg ?? resolveLlmConfig()
-  return c.agentMode === 'pi' && !!c.apiKey
+  return c.agentMode === 'agent' && !!c.apiKey
 }
 
 /** Sync helper: resolve provider/model (override → env-locked → empty). */

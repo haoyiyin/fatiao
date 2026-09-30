@@ -15,10 +15,12 @@ import {
   hasStoredApiKey,
   invalidateModelAuthRuntime,
   tryModelAuthDataRoot,
+  currentModelSelections,
   type ProviderAuthRow,
   type ModelRow,
   type ModelAuthStatus,
 } from './modelAuth'
+import { filterRetiredModelRows, type ModelSelection } from './modelCatalog/index'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { customModelsAllowed } from '../pluginHost/modelPort'
 import { declaredDefaultModel } from '../pluginHost/capabilityRegistry'
@@ -88,6 +90,10 @@ const ListProvidersSchema = z.object({
 
 const ListModelsSchema = z.object({
   providerId: z.string().optional(),
+  /** The model the caller is currently displaying — kept even if it is retired. */
+  keep: z
+    .object({ providerId: z.string().min(1), modelId: z.string().min(1) })
+    .optional(),
 })
 
 const SetDefaultModelSchema = z.object({
@@ -328,7 +334,7 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
       const parsed = ListModelsSchema.safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
 
-      const { providerId } = parsed.data
+      const { providerId, keep: callerKeep } = parsed.data
       const runtime = await getModelAuthRuntime()
 
       const customNameById = new Map(
@@ -356,10 +362,24 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
       }
 
       let models: ModelRow[]
+      // Ids retired upstream (modelCatalog overlay) are hidden except the model the
+      // caller is displaying plus the app's own current selections — otherwise the
+      // Select showing it would fall back to the first option and silently change
+      // the user's model.
+      const keep: ModelSelection[] = [
+        ...currentModelSelections(),
+        ...(callerKeep ? [callerKeep] : []),
+      ]
       if (providerId) {
-        models = runtime.getModels(providerId).map((m) => withMeta(providerId, m))
+        models = filterRetiredModelRows(
+          runtime.getModels(providerId).map((m) => withMeta(providerId, m)),
+          keep,
+        )
       } else {
-        models = runtime.getAvailableSnapshot().map((m) => withMeta(m.provider, m))
+        models = filterRetiredModelRows(
+          runtime.getAvailableSnapshot().map((m) => withMeta(m.provider, m)),
+          keep,
+        )
         // Fresh install: no renderer lastChatModel and no session override yet,
         // so the composer falls back to the FIRST option. A pack may declare one
         // preferred model (capabilities.defaultModel) — hoist it so the picker

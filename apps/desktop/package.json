@@ -23,7 +23,7 @@
   },
   "dependencies": {
     "@ant-design/icons": "^5.6.1",
-    "@earendil-works/pi-coding-agent": "^0.80.3",
+    "@earendil-works/pi-coding-agent": "0.80.10",
     "@electron-toolkit/utils": "^4.0.0",
     "@ff-labs/fff-node": "^0.10.3",
     "@koromix/koffi-win32-arm64": "3.1.2",

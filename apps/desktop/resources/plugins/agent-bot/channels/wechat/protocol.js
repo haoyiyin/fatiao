@@ -1,7 +1,7 @@
 // protocol.js — pure constants + codecs for the WeChat (iLink) channel.
 //
 // No module-level mutable state: the pack is imported twice (main backend and
-// pi-extension worker) and the two instances must not share anything. Only
+// extension worker) and the two instances must not share anything. Only
 // pure functions and frozen constants live here.
 //
 // Protocol facts mirror the authoritative shape of Tencent's

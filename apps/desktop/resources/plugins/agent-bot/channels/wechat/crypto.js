@@ -1,7 +1,7 @@
 // crypto.js — AES-128-ECB helpers for the WeChat (iLink) channel.
 //
 // Pure ESM, node:crypto only, no module-level mutable state (the pack is
-// loaded twice: main backend and pi-extension worker — both must share nothing).
+// loaded twice: main backend and extension worker — both must share nothing).
 //
 // The single most error-prone detail of this protocol is the key encoding:
 //   - getuploadurl request field `aeskey`  = hex STRING (32 chars)

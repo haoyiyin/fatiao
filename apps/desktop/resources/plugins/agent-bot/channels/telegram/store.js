@@ -15,7 +15,7 @@
 // (deps.sessionIdFor / rotateRoom), backed by this channel's
 // session-ids.json + rooms.json.
 //
-// Every write is atomic (tmp + rename) because the pi-extension reads these files
+// Every write is atomic (tmp + rename) because the extension reads these files
 // from another module instance while the backend writes them.
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'

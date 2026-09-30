@@ -91,6 +91,26 @@ const requiredKeys = [...MESSAGE_KEYS].filter((k) => typeof zh[k] === 'string')
 
 const PACKS = ['es', 'ja', 'ko', 'ru', 'vi', 'zh-hant', 'ar']
 
+// ── REWORDED host key — KEPT (so every pack must carry it), but never again
+// the old "history is compacted before sending" sentence. The copy is asserted
+// jargon-free here because the 7 shipped packs carry it in their own language.
+const REWORDED_KEYS = ['composer.context.over']
+check(
+  `reworded host key(s) present in the zh/en source dicts (${REWORDED_KEYS.join(', ')})`,
+  REWORDED_KEYS.every((k) => MESSAGE_KEYS.has(k) && typeof zh[k] === 'string' && typeof en[k] === 'string'),
+)
+check(
+  `reworded host key copies name no window/token and never the superseded sentence (zh + en)`,
+  REWORDED_KEYS.every((k) =>
+    [zh[k], en[k]].every(
+      (s) =>
+        typeof s === 'string' &&
+        !/窗口|上下文长度|context window|token|window/i.test(s) &&
+        !/已超出所选模型窗口|history will be compacted/i.test(s),
+    ),
+  ),
+)
+
 // ── (d) no-cheat: host has no hardcoded per-locale dict in i18n.ts ──
 let hardcoded = 0
 for (const code of PACKS) {
@@ -113,6 +133,16 @@ for (const code of PACKS) {
   const packObj = hostLocales[code]
   const packKeys = Object.keys(packObj)
   const locales = Object.keys(hostLocales)
+
+  check(
+    `(g) reworded key(s) present, free of window/token vocabulary in locale-${code}`,
+    REWORDED_KEYS.every(
+      (k) =>
+        typeof packObj[k] === 'string' &&
+        packObj[k].length > 0 &&
+        !/窗口|上下文长度|context window|token|window/i.test(packObj[k]),
+    ),
+  )
 
   check(`pack top-level locale is exactly ['${code}']`, JSON.stringify(locales) === JSON.stringify([code]))
 

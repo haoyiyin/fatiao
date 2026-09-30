@@ -106,5 +106,18 @@ check('ContextUsageRing renders through ringVisible (no inline window<=0)', () =
   assert.ok(!/view\.window\s*<=\s*0/.test(src), 'inline null-check must be gone')
 })
 
+check('ContextUsageRing keeps the over-window tip branch live (reworded key)', () => {
+  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ContextUsageRing.tsx'), 'utf8')
+  assert.ok(
+    src.includes('composer.context.over'),
+    'the reworded over-window tip must stay wired to the ring',
+  )
+  assert.ok(src.includes('warnLine'), 'the warning branch must stay live (no dead variable)')
+  assert.ok(
+    src.includes('composer.context.usage') && src.includes('composer.context.compacting'),
+    'the surviving tip lines (usage + compacting) must stay',
+  )
+})
+
 console.log(`${checks - failed}/${checks} passed`)
 if (failed > 0) process.exit(1)

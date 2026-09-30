@@ -35,7 +35,7 @@ const PINS = [
   { x: 63, y: 394, tx: 92, ty: 434, label: 'settings.tab' },
 ]
 
-const FILES = ['plugin.json', 'backend.js', 'pi-extension.js', 'tools.json', 'ui/client.js', 'locales.json']
+const FILES = ['plugin.json', 'backend.js', 'extension.js', 'tools.json', 'ui/client.js', 'locales.json']
 const STATS = [
   ['24', 'UI seats', '座位'],
   ['6', 'tool kinds', '工具类型'],

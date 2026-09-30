@@ -11,8 +11,9 @@
  * child never blocks the rest.
  *
  * Scenarios (TASK A in the review):
- *   (a) old pack WITHOUT pi-extension.js + legacy dir → migration is inert
- *   (b) same dir gains pi-extension.js → migrates
+ *   (a) old pack WITHOUT an extension entry file + legacy dir → migration is inert
+ *   (b) same dir gains extension.js → migrates
+ *   (b2) the LEGACY pi-extension.js name still counts as ownership → migrates
  *   (c) destination already has a same-named fresh file → legacy survives
  *       (`<name>.pre-migration`), directories merge recursively, both readable
  *   (d) a second run is a no-op (no aside proliferation, no duplicate moves)
@@ -72,12 +73,14 @@ function read(p) {
   }
 }
 
-/** Minimal pack dir: plugin.json + backend.js, optionally pi-extension.js. */
-function writePack(dr, slug, { owns = false } = {}) {
+/** Minimal pack dir: plugin.json + backend.js, optionally an extension entry file. */
+function writePack(dr, slug, { owns = false, legacyOwns = false } = {}) {
   const dir = join(dr, 'agent', 'plugins', slug)
   write(join(dir, 'plugin.json'), JSON.stringify({ id: slug, name: slug, api: 2 }, null, 2))
   write(join(dir, 'backend.js'), 'export function register() {}\n')
-  if (owns) write(join(dir, 'pi-extension.js'), 'export function createPiExtensions() { return {} }\n')
+  // owns = the current contract; legacyOwns = the pre-rename file name (fallback).
+  if (owns) write(join(dir, 'extension.js'), 'export function createExtensions() { return {} }\n')
+  if (legacyOwns) write(join(dir, 'pi-extension.js'), 'export function createPiExtensions() { return {} }\n')
   return dir
 }
 
@@ -101,30 +104,44 @@ function snapshot(root) {
 }
 
 async function main() {
-  // ── (a) old pack (no pi-extension.js): inert ─────────────────────────────
+  // ── (a) old pack (no extension entry file): inert ────────────────────────
   {
     const dr = makeRoot()
     try {
       const packDir = writePack(dr, 'memory', { owns: false })
       write(join(dr, 'agent', 'memory', 'MEMORY.md'), 'legacy-a')
       migratePackDataForSlug(dr, 'memory')
-      check('A(a) legacy file untouched while pack has no pi-extension.js', read(join(dr, 'agent', 'memory', 'MEMORY.md')) === 'legacy-a')
-      check('A(a) no data dir created while pack has no pi-extension.js', !existsSync(join(packDir, 'data')))
+      check('A(a) legacy file untouched while pack has no extension entry file', read(join(dr, 'agent', 'memory', 'MEMORY.md')) === 'legacy-a')
+      check('A(a) no data dir created while pack has no extension entry file', !existsSync(join(packDir, 'data')))
     } finally {
       rmSync(dr, { recursive: true, force: true })
     }
   }
 
-  // ── (b) pack gains pi-extension.js: migrates ─────────────────────────────
+  // ── (b) pack gains extension.js: migrates ────────────────────────────────
   {
     const dr = makeRoot()
     try {
       const packDir = writePack(dr, 'memory', { owns: false })
       write(join(dr, 'agent', 'memory', 'MEMORY.md'), 'legacy-b')
-      write(join(packDir, 'pi-extension.js'), 'export function createPiExtensions() { return {} }\n')
+      write(join(packDir, 'extension.js'), 'export function createExtensions() { return {} }\n')
       migratePackDataForSlug(dr, 'memory')
       check('A(b) legacy file moved into the pack data dir', read(join(packDir, 'data', 'MEMORY.md')) === 'legacy-b')
       check('A(b) legacy dir husk removed when emptied', !existsSync(join(dr, 'agent', 'memory')))
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── (b2) the LEGACY file name still counts as ownership (compat) ─────────
+  {
+    const dr = makeRoot()
+    try {
+      const packDir = writePack(dr, 'memory', { legacyOwns: true })
+      write(join(dr, 'agent', 'memory', 'MEMORY.md'), 'legacy-b2')
+      migratePackDataForSlug(dr, 'memory')
+      check('A(b2) legacy-named pack still migrates its store', read(join(packDir, 'data', 'MEMORY.md')) === 'legacy-b2')
+      check('A(b2) legacy dir husk removed when emptied', !existsSync(join(dr, 'agent', 'memory')))
     } finally {
       rmSync(dr, { recursive: true, force: true })
     }

@@ -786,8 +786,18 @@ function applyAgentEvent(
     return
   }
 
-  if (event.kind === 'assistant_text' && event.text) {
-    applyAssistantDelta(event, dispatch, streamMsg, opts)
+  // assistant_text: either streamed model text or ONE user-visible system line
+  // whose copy is an i18n KEY (`noticeKey`) — main never knows the UI language,
+  // exactly like `fatiaoCode` → `chat.err.<code>`. Resolving it HERE means the
+  // persisted row already carries the localized sentence, so a reattach/replay
+  // can never show the key. The event's own `text` is ignored for a notice.
+  if (event.kind === 'assistant_text' && (event.text || event.noticeKey)) {
+    applyAssistantDelta(
+      event.noticeKey ? { ...event, text: `\n${t(locale, event.noticeKey)}\n` } : event,
+      dispatch,
+      streamMsg,
+      opts,
+    )
     return
   }
 
@@ -2499,7 +2509,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
 
   // ---- editAndRerun: edit a user message in place, truncate after it, restart run ----
   // Replicates runOne tail (ensureDir + agentRun + bookkeeping) minus the user-message
-  // append; passes editLastUser:true so main re-parents the pi-sessions leaf.
+  // append; passes editLastUser:true so main re-parents the transcripts leaf.
   const editAndRerun = async (
     sessionId: string,
     messageId: string,

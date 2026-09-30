@@ -1,11 +1,11 @@
 // channels/feishu/hooks.selfcheck.mjs — PORT B contract for this channel.
 //
-// Ported from the standalone pack's pi-extension.selfcheck.mjs. The harness
+// Ported from the standalone pack's extension.selfcheck.mjs. The harness
 // changed with the adapter shape: the hooks now receive a hookCtx
 // ({ api, session, agent, event, progress }) and the sender/outbox/session seams
-// are injected into createHooks(host). The pack's own pi-extension (base prompt +
+// are injected into createHooks(host). The pack's own extension (base prompt +
 // agent persona + progress rules + this channel's appendix) is exercised through
-// createPiExtensions with the REAL feishu module, which is where the persona-from-
+// createExtensions with the REAL feishu module, which is where the persona-from-
 // agent assertion (not the old per-bot field) belongs.
 //
 // Fully offline: the outbound sender records into an array, the outbox is a
@@ -33,7 +33,7 @@ import { isDeniedSendPath } from './outbound.js'
 import { writeSession } from './sessionmap.js'
 import { addAgent, updateAgent } from '../../agents.js'
 import { bind } from '../../bindings.js'
-import { createPiExtensions, PROGRESS_RULES } from '../../pi-extension.js'
+import { createExtensions, PROGRESS_RULES } from '../../extension.js'
 import { newSessionId, rememberSessionContext, roomKeyFor } from '../../sessionmap-core.js'
 
 let pass = 0
@@ -125,7 +125,7 @@ function makeHooks(overrides = {}) {
   })
 }
 
-/** The hookCtx the pack's pi-extension builds. */
+/** The hookCtx the pack's extension builds. */
 function ctxFor(sessionId, event, { progress = 'chat' } = {}) {
   const thread = { botId: '', chatId: '', peerKey: '', chatType: 'p2p' }
   const threads = {
@@ -381,7 +381,7 @@ await check('todo results produce one current-item line per run', async () => {
   assert.ok(recordings.texts[0].text.includes('第二步'), 'the in-progress item')
 })
 
-// ── the pack's pi-extension with the REAL feishu module ──
+// ── the pack's extension with the REAL feishu module ──
 
 const agent = addAgent(packData, { name: '飞书助手', persona: '你是小飞，说话简短。', replyProgress: 'chat' })
 const boundBot = {
@@ -415,7 +415,7 @@ function packHooksFor(sessionId) {
     require: async () => ({}),
     log: () => {},
   }
-  createPiExtensions(api, { packDir, channels: new Map([['feishu', feishuModule]]) }).agentHooks[0](pi)
+  createExtensions(api, { packDir, channels: new Map([['feishu', feishuModule]]) }).agentHooks[0](pi)
   return hooks
 }
 

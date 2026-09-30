@@ -8,7 +8,7 @@
 //   [{ agentId: 'a1', channel: 'telegram', botId: 'a1' }]
 //
 // The list is small (one row per agent), so it is stored as one atomic JSON file
-// and read fresh by the routing path — the pi-extension runs in another process
+// and read fresh by the routing path — the extension runs in another process
 // and must never trust a module cache.
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'

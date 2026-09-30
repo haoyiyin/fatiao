@@ -1,6 +1,6 @@
 // outbound.js — stateless outbound Telegram client.
 //
-// No module-level mutable state: the pi-extension imports this module in both
+// No module-level mutable state: the extension imports this module in both
 // the main process and the sandbox worker. Everything needed to send is passed
 // in (bot credentials + destination); the shared http.js transport is the only
 // network entry point and is injectable for tests.

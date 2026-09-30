@@ -1,6 +1,8 @@
 // runtime.selfcheck.mjs — asset table, path resolution, hash gate and the
 // install/uninstall flows. Fully offline: the downloader is a fake transport and
-// every archive is produced locally with the system tar.
+// every archive is produced locally (.tar.gz by the system tar, .zip by node —
+// see the note above zipBuffer: `tar --format zip` is bsdtar-only and GNU tar
+// rejects it outright, which used to crash this file on every Linux host).
 //   node apps/desktop/resources/plugins/agent-bot/channels/signal/runtime.selfcheck.mjs
 
 import { createHash } from 'node:crypto'
@@ -11,6 +13,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { deflateRawSync, inflateRawSync } from 'node:zlib'
 
 import { setTransportForTest } from './http.js'
 import {
@@ -84,16 +87,150 @@ function makeTarball(dir, layout) {
   return out
 }
 
-/** Builds a real .zip in a temp dir (bsdtar writes zip too; no network). */
-function makeZip(dir, layout) {
-  const src = join(dir, 'zsrc')
-  for (const [rel, body] of Object.entries(layout)) {
-    const file = join(src, rel)
-    mkdirSync(join(file, '..'), { recursive: true })
-    writeFileSync(file, body)
+/**
+ * Builds a real .zip in a temp dir.
+ *
+ * This used to be `tar --format zip`, which is a **bsdtar/libarchive** feature:
+ * GNU tar only accepts gnu/oldgnu/pax/posix/ustar/v7 for `--format` and answers
+ *   tar: zip: Invalid archive format
+ * so on any GNU-tar host the fixture (and with it the whole selfcheck) died
+ * before a single Windows assertion ran. Reading a zip back has the same split —
+ * `tar -xf foo.zip` only works where tar is bsdtar (macOS, Windows System32).
+ * So both directions are node-only here: same bytes on every host, no external
+ * tool, and nothing to skip.
+ */
+const CRC_TABLE = (() => {
+  const table = new Int32Array(256)
+  for (let n = 0; n < 256; n++) {
+    let c = n
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    table[n] = c
   }
+  return table
+})()
+
+function crc32(buf) {
+  let c = -1
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8)
+  return (c ^ -1) >>> 0
+}
+
+/** A spec-valid deflate zip, built from node's zlib alone. */
+function zipBuffer(layout) {
+  const local = []
+  const central = []
+  let offset = 0
+  let entries = 0
+  for (const [rel, body] of Object.entries(layout)) {
+    const name = Buffer.from(rel.split('\\').join('/'), 'utf8')
+    const data = Buffer.from(body, 'utf8')
+    const deflated = deflateRawSync(data)
+    const sum = crc32(data)
+    // Unicode Path flag (bit 11) whenever the name is not plain ASCII, so every
+    // extractor reads it back as UTF-8 instead of guessing a code page.
+    const flag = /^[\x00-\x7f]*$/.test(rel) ? 0 : 0x0800
+    const head = Buffer.alloc(30)
+    head.writeUInt32LE(0x04034b50, 0)
+    head.writeUInt16LE(20, 4) // version needed to extract
+    head.writeUInt16LE(flag, 6) // flags
+    head.writeUInt16LE(8, 8) // method: deflate
+    head.writeUInt16LE(0, 10) // mtime 00:00
+    head.writeUInt16LE(0x21, 12) // mdate 1980-01-01
+    head.writeUInt32LE(sum, 14)
+    head.writeUInt32LE(deflated.length, 18)
+    head.writeUInt32LE(data.length, 22)
+    head.writeUInt16LE(name.length, 26)
+    head.writeUInt16LE(0, 28) // extra length
+    local.push(head, name, deflated)
+    const dir = Buffer.alloc(46)
+    dir.writeUInt32LE(0x02014b50, 0)
+    dir.writeUInt16LE(20, 4) // version made by
+    dir.writeUInt16LE(20, 6) // version needed
+    dir.writeUInt16LE(flag, 8) // flags
+    dir.writeUInt16LE(8, 10) // method
+    dir.writeUInt16LE(0, 12) // mtime
+    dir.writeUInt16LE(0x21, 14) // mdate
+    dir.writeUInt32LE(sum, 16)
+    dir.writeUInt32LE(deflated.length, 20)
+    dir.writeUInt32LE(data.length, 24)
+    dir.writeUInt16LE(name.length, 28)
+    dir.writeUInt32LE(offset, 42) // local header offset
+    central.push(dir, name)
+    offset += head.length + name.length + deflated.length
+    entries++
+  }
+  const centralBytes = Buffer.concat(central)
+  const eocd = Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50, 0)
+  eocd.writeUInt16LE(entries, 8)
+  eocd.writeUInt16LE(entries, 10)
+  eocd.writeUInt32LE(centralBytes.length, 12)
+  eocd.writeUInt32LE(offset, 16)
+  return Buffer.concat([...local, centralBytes, eocd])
+}
+
+/** Unpacks a zip Buffer into dest with node's zlib — the host-neutral stand-in
+ *  for the bsdtar attempt, used only where the host tar cannot read zip. */
+function unzipBuffer(buf, dest) {
+  let eocd = buf.length - 22
+  while (eocd >= 0 && buf.readUInt32LE(eocd) !== 0x06054b50) eocd--
+  if (eocd < 0) throw new Error('not a zip archive (no end-of-central-directory record)')
+  const count = buf.readUInt16LE(eocd + 10)
+  let p = buf.readUInt32LE(eocd + 16)
+  for (let i = 0; i < count; i++) {
+    if (buf.readUInt32LE(p) !== 0x02014b50) throw new Error('corrupt zip central directory')
+    const method = buf.readUInt16LE(p + 10)
+    const compressed = buf.readUInt32LE(p + 20)
+    const nameLen = buf.readUInt16LE(p + 28)
+    const extraLen = buf.readUInt16LE(p + 30)
+    const commentLen = buf.readUInt16LE(p + 32)
+    const at = buf.readUInt32LE(p + 42)
+    const name = buf.subarray(p + 46, p + 46 + nameLen).toString('utf8')
+    p += 46 + nameLen + extraLen + commentLen
+    if (buf.readUInt32LE(at) !== 0x04034b50) throw new Error(`corrupt zip local header: ${name}`)
+    const dataAt = at + 30 + buf.readUInt16LE(at + 26) + buf.readUInt16LE(at + 28)
+    const raw = buf.subarray(dataAt, dataAt + compressed)
+    const file = join(dest, name)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, method === 0 ? Buffer.from(raw) : inflateRawSync(raw))
+  }
+}
+
+/** True when the host `tar` can read zip: bsdtar can (macOS, Windows System32,
+ *  libarchive on Linux), GNU tar cannot. Probed once, against a real fixture. */
+let hostTarZip = null
+function hostTarReadsZip(file) {
+  if (hostTarZip === null) {
+    try {
+      execFileSync('tar', ['-tf', file], { stdio: ['ignore', 'ignore', 'pipe'] })
+      hostTarZip = true
+    } catch {
+      hostTarZip = false
+    }
+  }
+  return hostTarZip
+}
+
+/**
+ * Runs one `extractPlan` argv the way this host can. `.tar.gz` is identical on
+ * every tar; a Windows `.zip` attempt is `-xf <zip> -C <dest>`, which is bsdtar
+ * syntax, so a GNU-tar host unpacks the very same bytes with `unzipBuffer`
+ * instead. Which argv the plan chose is asserted separately (extractPlan is
+ * pure and host-free), so this seam weakens no Windows claim.
+ */
+function hostExtract(args) {
+  const file = args[1]
+  if (args[0] === '-xf' && !hostTarReadsZip(file)) {
+    unzipBuffer(readFileSync(file), args[args.indexOf('-C') + 1])
+    return
+  }
+  execFileSync('tar', args, { stdio: ['ignore', 'ignore', 'pipe'] })
+}
+
+/** Writes a real .zip in a temp dir (node's zlib, no bsdtar — see zipBuffer). */
+function makeZip(dir, layout) {
   const out = join(dir, 'pack.zip')
-  execFileSync('tar', ['--format', 'zip', '-cf', out, '-C', src, '.'])
+  writeFileSync(out, zipBuffer(layout))
   return out
 }
 
@@ -122,11 +259,12 @@ async function startHttpServer(routes) {
   }
 }
 
-/** Windows extraction test runner: PowerShell "blocked", real bsdtar after. */
+/** Windows extraction test runner: PowerShell "blocked", then a real unpack —
+ *  bsdtar where the host has one, node's zlib where it does not (see hostExtract). */
 async function winTarRun(cmd, args) {
   if (/powershell/i.test(cmd)) return { code: 1, stderr: 'ExecutionPolicy blocked' }
   try {
-    execFileSync('tar', args, { stdio: ['ignore', 'ignore', 'pipe'] })
+    hostExtract(args)
     return { code: 0, stderr: '' }
   } catch (e) {
     return { code: 1, stderr: String(e.stderr || e.message) }
@@ -431,8 +569,9 @@ async function main() {
 
   // ── win32-x64 end to end: download → verify → extract → ready ──
   // The only thing faked is the platform and the two binaries: the zip is a real
-  // zip, the extraction runs real bsdtar with the plan's own argv, and the
-  // PowerShell attempt fails first so the fallback is what installs.
+  // zip, the extraction runs the plan's own argv for real (bsdtar on a host that
+  // has one, node's zlib on a GNU-tar host), and the PowerShell attempt fails
+  // first so the fallback is what installs.
   {
     const root = tmp('sig-win-install')
     const zipPath = makeZip(tmp('sig-win-zip'), {
@@ -449,7 +588,7 @@ async function main() {
       attempts.push([cmd, args[0]])
       if (/powershell/i.test(cmd)) return { code: 1, stderr: 'AuthorizationManager check failed' }
       try {
-        execFileSync('tar', args, { stdio: ['ignore', 'ignore', 'pipe'] })
+        hostExtract(args)
         return { code: 0, stderr: '' }
       } catch (e) {
         return { code: 1, stderr: String(e.stderr || e.message) }

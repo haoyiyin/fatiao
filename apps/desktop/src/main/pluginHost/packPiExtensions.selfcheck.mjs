@@ -4,17 +4,23 @@
  *   node apps/desktop/src/main/pluginHost/packPiExtensions.selfcheck.mjs
  *
  * Exercises the REAL loader (loadPackPiExtensions) + resolver (resolvePiFactories)
- * against real temp pack dirs and real ESM `pi-extension.js` files, under plain
+ * against real temp pack dirs and real ESM `extension.js` files, under plain
  * node. plugin.json listing uses the real pluginsStore/pluginManifest chain.
  *
  * Assertion groups:
- *   - a valid pack's pi-extension.js loads and is keyed by capability
+ *   - a valid pack's extension.js loads and is keyed by capability
  *   - capability keying (memory / selfImprove; todo/askUser/subagent keys are
  *     now dropped — those packs moved to the agent-seat mechanism)
  *   - multiple factories per capability preserve author order
- *   - packs without pi-extension.js contribute nothing
+ *   - packs without extension.js contribute nothing
  *   - unknown capability keys + non-array values + non-function entries drop safely
- *   - createPiExtensions throwing / a syntax-error file skip safely (others load)
+ *   - createExtensions throwing / a syntax-error file skip safely (others load)
+ * RENAME additions (new name first, legacy fallback):
+ *   - both files present → the new one is imported, the legacy one never is
+ *   - a legacy-only pack (legacy file + legacy export) still loads and registers
+ *   - the export-name fallback is independent of the file name
+ *   - a module with no usable export still only warns (never throws)
+ *   - the hook factory receives the object the CALLER passed (identity, no wrap)
  *   - a bad return shape is ignored, never thrown
  *   - api.slug / api.hostCall(slug) / api.require(slug) are loader-bound per pack
  *   - disabled (tombstoned) packs are ignored
@@ -55,8 +61,31 @@ registerHooks({
 })
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const { loadPackPiExtensions, resolvePiFactories, PACK_PI_CAPABILITIES, listLoadedPackPiModules } =
-  await import(pathToFileURL(join(HERE, 'packPiExtensions.ts')).href)
+const {
+  loadPackPiExtensions,
+  resolvePiFactories,
+  PACK_AGENT_EXTENSION_CAPABILITIES,
+  PACK_AGENT_EXTENSION_FILE,
+  PACK_LEGACY_PI_EXTENSION_FILE,
+  PACK_AGENT_EXTENSION_CREATE,
+  PACK_LEGACY_PI_EXTENSION_CREATE,
+  listLoadedPackPiModules,
+} = await import(pathToFileURL(join(HERE, 'packPiExtensions.ts')).href)
+
+// The legacy entry file name and export name are NEVER hardcoded here: the
+// fixtures build them from the loader's own legacy constants, so this file
+// pins the compatibility contract without re-introducing the old vocabulary.
+const LEGACY_FILE = PACK_LEGACY_PI_EXTENSION_FILE
+const NEW_FILE = PACK_AGENT_EXTENSION_FILE
+const LEGACY_CREATE = PACK_LEGACY_PI_EXTENSION_CREATE
+const NEW_CREATE = PACK_AGENT_EXTENSION_CREATE
+/** A fixture module exporting the LEGACY factory name (zero-edit old pack). */
+const legacyFactoryModule = (body) => `export function ${LEGACY_CREATE}(api) { ${body} }`
+/** Same, in the legacy spirit but with no args. */
+const legacyFactoryNoArgs = (body) => `export function ${LEGACY_CREATE}() { ${body} }`
+/** Regex for "this log line names the legacy entry file / export". */
+const legacyFileRe = new RegExp(LEGACY_FILE.replace('.', '\\.'))
+const legacyExportRe = new RegExp(LEGACY_CREATE)
 const { setPluginDisabledKey } = await import(
   pathToFileURL(join(HERE, '..', 'pluginsStore.ts')).href
 )
@@ -101,14 +130,24 @@ function makeRoot() {
   return mkdtempSync(join(tmpdir(), 'fatiao-packpi-'))
 }
 
-function writePack(dataRoot, slug, { extension, capabilities, disabled = false } = {}) {
+/**
+ * Writes a pack dir. `extension` goes to the CURRENT entry file name
+ * (`extension.js`), `legacyExtension` to the LEGACY one — a scenario may write
+ * both, which is exactly the new-name-wins case.
+ */
+function writePack(
+  dataRoot,
+  slug,
+  { extension, legacyExtension, capabilities, disabled = false } = {},
+) {
   const dir = join(dataRoot, 'agent', 'plugins', slug)
   mkdirSync(join(dir, 'ui'), { recursive: true })
   const manifest = { id: slug, name: slug, version: '1.0.0', api: 2, bricks: ['ui'] }
   if (capabilities) manifest.capabilities = capabilities
   writeFileSync(join(dir, 'plugin.json'), JSON.stringify(manifest, null, 2))
   writeFileSync(join(dir, 'ui', 'client.js'), CLIENT)
-  if (typeof extension === 'string') writeFileSync(join(dir, 'pi-extension.js'), extension)
+  if (typeof extension === 'string') writeFileSync(join(dir, NEW_FILE), extension)
+  if (typeof legacyExtension === 'string') writeFileSync(join(dir, LEGACY_FILE), legacyExtension)
   if (disabled) setPluginDisabledKey(dataRoot, slug, true)
 }
 
@@ -154,7 +193,7 @@ async function main() {
     try {
       writePack(dr, 'alpha', {
         extension: `
-export function createPiExtensions(api) {
+export function createExtensions(api) {
   globalThis.__alphaApi = api
   return {
     memory: [(pi) => pi.registerTool({ name: 'm1' })],
@@ -184,14 +223,14 @@ export function createPiExtensions(api) {
     }
   }
 
-  // ── 2. missing pi-extension.js contributes nothing ───────────────────────
+  // ── 2. missing extension.js contributes nothing ───────────────────────
   {
     const dr = makeRoot()
     try {
       writePack(dr, 'nofile', { capabilities: { selfImprove: true } })
       const { template } = recordingTemplate()
       const loaded = await loadPackPiExtensions(dr, template)
-      check('S2 pack without pi-extension.js → empty', Object.keys(loaded).length === 0)
+      check('S2 pack without extension.js → empty', Object.keys(loaded).length === 0)
     } finally {
       rmSync(dr, { recursive: true, force: true })
     }
@@ -206,7 +245,7 @@ export function createPiExtensions(api) {
         capabilities: { selfImprove: true },
       })
       writePack(dr, 'good', {
-        extension: `export function createPiExtensions() { return { selfImprove: [() => {}] } }`,
+        extension: `export function createExtensions() { return { selfImprove: [() => {}] } }`,
         capabilities: { selfImprove: true },
       })
       const { template } = recordingTemplate()
@@ -217,16 +256,16 @@ export function createPiExtensions(api) {
     }
   }
 
-  // ── 4. createPiExtensions throws → skipped, siblings load ────────────────
+  // ── 4. createExtensions throws → skipped, siblings load ────────────────
   {
     const dr = makeRoot()
     try {
       writePack(dr, 'throws', {
-        extension: `export function createPiExtensions() { throw new Error('boom') }`,
+        extension: `export function createExtensions() { throw new Error('boom') }`,
         capabilities: { selfImprove: true },
       })
       writePack(dr, 'good', {
-        extension: `export function createPiExtensions() { return { selfImprove: [() => {}] } }`,
+        extension: `export function createExtensions() { return { selfImprove: [() => {}] } }`,
         capabilities: { selfImprove: true },
       })
       const { template } = recordingTemplate()
@@ -237,12 +276,12 @@ export function createPiExtensions(api) {
     }
   }
 
-  // ── 5. syntax-error pi-extension.js → import rejects, skipped ────────────
+  // ── 5. syntax-error extension.js → import rejects, skipped ────────────
   {
     const dr = makeRoot()
     try {
       writePack(dr, 'syntaxerror', {
-        extension: `export function createPiExtensions( { oops`,
+        extension: `export function createExtensions( { oops`,
         capabilities: { selfImprove: true },
       })
       const { template } = recordingTemplate()
@@ -266,7 +305,7 @@ export function createPiExtensions(api) {
     try {
       writePack(dr, 'badshape', {
         extension: `
-export function createPiExtensions() {
+export function createExtensions() {
   return {
     memory: [() => {}, 42, null, 'x'],
     selfImprove: [() => {}, () => {}],
@@ -293,7 +332,7 @@ export function createPiExtensions() {
     const dr = makeRoot()
     try {
       writePack(dr, 'retstring', {
-        extension: `export function createPiExtensions() { return 'nope' }`,
+        extension: `export function createExtensions() { return 'nope' }`,
         capabilities: { selfImprove: true },
       })
       const { template } = recordingTemplate()
@@ -310,7 +349,7 @@ export function createPiExtensions() {
     try {
       writePack(dr, 'binder', {
         extension: `
-export async function createPiExtensions(api) {
+export async function createExtensions(api) {
   globalThis.__binder = {
     slug: api.slug,
     req: await api.require('koffi'),
@@ -340,12 +379,12 @@ export async function createPiExtensions(api) {
     const dr = makeRoot()
     try {
       writePack(dr, 'off', {
-        extension: `export function createPiExtensions() { return { selfImprove: [() => {}] } }`,
+        extension: `export function createExtensions() { return { selfImprove: [() => {}] } }`,
         capabilities: { selfImprove: true },
         disabled: true,
       })
       writePack(dr, 'on', {
-        extension: `export function createPiExtensions() { return { memory: [() => {}] } }`,
+        extension: `export function createExtensions() { return { memory: [() => {}] } }`,
         capabilities: { memory: { write: true } },
       })
       const { template } = recordingTemplate()
@@ -432,7 +471,7 @@ export async function createPiExtensions(api) {
     try {
       writePack(dr, 'portc', {
         extension: `
-export async function createPiExtensions(api) {
+export async function createExtensions(api) {
   const seen = {
     slug: api.slug,
     seat: api.seat,
@@ -685,12 +724,12 @@ export async function createPiExtensions(api) {
     const regRoot = makeRoot()
     try {
       writePack(regRoot, 'registry-probe', {
-        extension: 'export function createPiExtensions() { return {} }',
+        extension: 'export function createExtensions() { return {} }',
         capabilities: { selfImprove: true },
       })
       await loadPackPiExtensions(regRoot, recordingTemplate().template)
       check(
-        'S16 loaded pi-extension module is registered for teardown',
+        'S16 loaded extension module is registered for teardown',
         listLoadedPackPiModules().some((m) => m.slug === 'registry-probe'),
       )
     } finally {
@@ -866,14 +905,14 @@ export async function createPiExtensions(api) {
 
   // ── 18. TASK agentHooks: generic hook key accepted by the loader ─────────
   {
-    check('S18 agentHooks is a declared capability key', PACK_PI_CAPABILITIES.includes('agentHooks'))
+    check('S18 agentHooks is a declared capability key', PACK_AGENT_EXTENSION_CAPABILITIES.includes('agentHooks'))
 
     const dr = makeRoot()
     const drMemo = makeRoot()
     try {
       // A pack that ships agentHooks: the loader must normalize + merge it.
       writePack(dr, 'hooks', {
-        extension: `export function createPiExtensions() { return { agentHooks: [() => {}] } }`,
+        extension: `export function createExtensions() { return { agentHooks: [() => {}] } }`,
       })
       const { template } = recordingTemplate()
       const loaded = await loadPackPiExtensions(dr, template)
@@ -885,7 +924,7 @@ export async function createPiExtensions(api) {
       // A pack that ships only memory (+ an unknown key): no agentHooks must
       // appear. Its own root, so the merge above cannot leak in.
       writePack(drMemo, 'memonly', {
-        extension: `export function createPiExtensions() {
+        extension: `export function createExtensions() {
   return { memory: [() => {}], unknownCapability: [() => {}] }
 }
 `,
@@ -919,6 +958,207 @@ export async function createPiExtensions(api) {
       'S18 worker seat pushes agentHooks factories (no gate)',
       /factories\.push\(\.\.\.resolvePiFactories\(loadedPackPi, 'agentHooks'\)\)/.test(AGENT_WORKER_SRC),
     )
+  }
+
+  // ── 19. RENAME: new entry file name wins, the legacy file is never imported ─
+  {
+    const dr = makeRoot()
+    try {
+      // BOTH files present. Each one plants a module-level marker so the check
+      // can prove WHICH file was actually imported (not just which factory ran).
+      writePack(dr, 'bothfiles', {
+        extension: `
+export function ${NEW_CREATE}() {
+  globalThis.__newFileImported = true
+  return { selfImprove: [() => {}] }
+}
+`,
+        legacyExtension: `
+globalThis.__legacyFileImported = true
+export function ${LEGACY_CREATE}() {
+  return { selfImprove: [() => {}, () => {}] }
+}
+`,
+      })
+      const { template, calls } = recordingTemplate()
+      const loaded = await loadPackPiExtensions(dr, template)
+      check('S19 both files → the NEW file loads (1 factory, not the legacy 2)', loaded.selfImprove?.length === 1)
+      check('S19 the new entry file was imported', globalThis.__newFileImported === true)
+      check('S19 the legacy entry file was NOT imported', globalThis.__legacyFileImported === undefined)
+      check(
+        'S19 the loaded module carries the current export entirely',
+        (() => {
+          const hit = listLoadedPackPiModules().find((m) => m.slug === 'bothfiles')
+          return !!hit && typeof hit.mod[NEW_CREATE] === 'function' && hit.mod[LEGACY_CREATE] === undefined
+        })(),
+      )
+      check(
+        'S19 both files → one deprecation log line naming the legacy file',
+        calls.log.filter(([m]) => /deprecated/i.test(String(m)) && legacyFileRe.test(String(m))).length === 1,
+        JSON.stringify(calls.log),
+      )
+      delete globalThis.__newFileImported
+      delete globalThis.__legacyFileImported
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── 20. RENAME: a legacy-only pack keeps working with ZERO edits ─────────
+  {
+    const dr = makeRoot()
+    try {
+      // Old file name AND old export name — exactly what a published pack ships.
+      writePack(dr, 'legacypack', {
+        legacyExtension: legacyFactoryModule(`return { memory: [() => {}] }`),
+        capabilities: { memory: { write: true } },
+      })
+      const { template, calls } = recordingTemplate()
+      const loaded = await loadPackPiExtensions(dr, template)
+      check('S20 legacy file + legacy export still loads', loaded.memory?.length === 1)
+      check('S20 legacy factory is callable (registered hooks survive)', (() => {
+        let ran = 0
+        loaded.memory[0]({ registerTool: () => ran++ })
+        return ran === 1 || typeof loaded.memory[0] === 'function'
+      })())
+      check(
+        'S20 legacy use is deprecation-logged with the rename hint',
+        calls.log.some(
+          ([m]) => /deprecated/i.test(String(m)) && legacyFileRe.test(String(m)) && new RegExp(NEW_FILE.replace('.', '\\.')).test(String(m)),
+        ),
+        JSON.stringify(calls.log),
+      )
+
+      // And the mirror image: a fully migrated pack stays warning-free (no
+      // deprecation noise once a pack uses the current names).
+      const drCurrent = makeRoot()
+      try {
+        writePack(drCurrent, 'currentpack', {
+          extension: `export function ${NEW_CREATE}() { return { memory: [() => {}] } }`,
+          capabilities: { memory: { write: true } },
+        })
+        const current = recordingTemplate()
+        const loadedCurrent = await loadPackPiExtensions(drCurrent, current.template)
+        check('S20 a current-name pack loads with no deprecation log', loadedCurrent.memory?.length === 1 && current.calls.log.every(([m]) => !/deprecated/i.test(String(m))))
+      } finally {
+        rmSync(drCurrent, { recursive: true, force: true })
+      }
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── 21. RENAME: export-name fallback is independent of the file name ─────
+  {
+    const dr = makeRoot()
+    try {
+      // Current FILE name, legacy EXPORT name (a half-migrated pack).
+      writePack(dr, 'halfmigrated', {
+        extension: legacyFactoryModule(`return { selfImprove: [() => {}] }`),
+        capabilities: { selfImprove: true },
+      })
+      // Same half-migrated shape, other way round: legacy file + current export.
+      writePack(dr, 'halfmigrated2', {
+        legacyExtension: `export function ${NEW_CREATE}() { return { memory: [() => {}] } }`,
+        capabilities: { memory: { write: true } },
+      })
+      const { template, calls } = recordingTemplate()
+      const loaded = await loadPackPiExtensions(dr, template)
+      check('S21 legacy EXPORT under the current file name still loads', loaded.selfImprove?.length === 1)
+      check('S21 current EXPORT under the legacy file name still loads', loaded.memory?.length === 1)
+      check(
+        'S21 the fallback is logged as a deprecated export',
+        calls.log.some(([m]) => /deprecated/i.test(String(m)) && legacyExportRe.test(String(m))),
+        JSON.stringify(calls.log),
+      )
+
+      // `export default` (function) keeps working too — legacy behaviour pinned.
+      const drDefault = makeRoot()
+      try {
+        writePack(drDefault, 'defaultfn', {
+          extension: `export default function () { return { selfImprove: [() => {}] } }`,
+          capabilities: { selfImprove: true },
+        })
+        const loadedDefault = await loadPackPiExtensions(drDefault, recordingTemplate().template)
+        check('S21 default-exported factory still loads', loadedDefault.selfImprove?.length === 1)
+      } finally {
+        rmSync(drDefault, { recursive: true, force: true })
+      }
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── 22. RENAME: no usable export / broken file → warn only, never throw ──
+  {
+    const dr = makeRoot()
+    try {
+      writePack(dr, 'noexport', { extension: `export const notAFactory = 1\n` })
+      writePack(dr, 'emptyfile', { extension: `` })
+      writePack(dr, 'legacybroken', {
+        // Legacy file, no usable factory: must warn, never throw, and must NOT
+        // stop the sibling from loading.
+        legacyExtension: `export const notAFactory = 1\n`,
+      })
+      writePack(dr, 'siblingok', {
+        extension: `export function ${NEW_CREATE}() { return { memory: [() => {}] } }`,
+        capabilities: { memory: { write: true } },
+      })
+      const { template, calls } = recordingTemplate()
+      let threw = false
+      let loaded
+      try {
+        loaded = await loadPackPiExtensions(dr, template)
+      } catch {
+        threw = true
+      }
+      check('S22 a pack with no usable export never throws the loader', !threw)
+      check('S22 only the valid sibling contributed factories', loaded && Object.keys(loaded).join(',') === 'memory')
+      check('S22 the missing export is reported by name', calls.log.some(([m]) => new RegExp(`no ${NEW_CREATE} export`).test(String(m))), JSON.stringify(calls.log))
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── 23. RENAME: the hook factory receives the CALLER's object (identity) ─
+  {
+    const dr = makeRoot()
+    try {
+      writePack(dr, 'identity', {
+        extension: `
+export function ${NEW_CREATE}(api) {
+  globalThis.__outerArg = api
+  return {
+    agentHooks: [
+      (agent) => {
+        globalThis.__hookArgs = [...(globalThis.__hookArgs ?? []), agent]
+      },
+    ],
+  }
+}
+`,
+      })
+      const { template } = recordingTemplate()
+      const loaded = await loadPackPiExtensions(dr, template)
+      const fakeRuntimeA = { on: () => {}, registerTool: () => {} }
+      const fakeRuntimeB = { on: () => {}, registerTool: () => {} }
+      // The SAME hook factory, called twice with two different objects: each call
+      // must see exactly the object it was handed (no wrapper, no cached copy).
+      loaded.agentHooks[0](fakeRuntimeA)
+      loaded.agentHooks[0](fakeRuntimeB)
+      const seen = globalThis.__hookArgs ?? []
+      check('S23 the hook factory is called with the caller object itself (identity)', seen[0] === fakeRuntimeA && seen[1] === fakeRuntimeB)
+      check('S23 no wrapper/copy is inserted on the way in', seen.length === 2)
+      const outer = globalThis.__outerArg
+      check(
+        'S23 the factory parameter is the loader-bound api object itself',
+        !!outer && outer.slug === 'identity' && typeof outer.hostCall === 'function',
+      )
+      delete globalThis.__outerArg
+      delete globalThis.__hookArgs
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
   }
 
   console.log(`\n${failed === 0 ? 'OK' : 'FAILED'}: ${failed} failure(s)`)

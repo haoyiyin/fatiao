@@ -5,8 +5,8 @@
 // state/snapshot/jsonl) and an injected LLM.
 //
 // The LLM is injected (deps.completeSimple) so the selfcheck fakes it. In the
-// pack the real deps come from api.createChildSession (see pi-extension.js):
-// a child pi session runs the proposal prompt, which is the pack-visible way to
+// pack the real deps come from api.createChildSession (see extension.js):
+// a child agent session runs the proposal prompt, which is the pack-visible way to
 // reach a model from both the main and the sandbox-worker seat.
 //
 // store roots: this pack's data dir (data/harness + data/evolution).

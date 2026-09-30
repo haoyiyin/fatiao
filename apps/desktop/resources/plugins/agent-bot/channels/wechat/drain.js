@@ -1,6 +1,6 @@
-// drain.js — the outbox drain: re-sending what the pi-extension could not.
+// drain.js — the outbox drain: re-sending what the extension could not.
 //
-// The pi-extension flushes the final reply, but iLink can refuse it (`-2`
+// The extension flushes the final reply, but iLink can refuse it (`-2`
 // rate limit / stale session) while the runtime still has a live poll loop.
 // Rather than dropping the message, the extension appends it to
 // data/channels/wechat/outbox.json and the runtime drains the queue on every
@@ -57,7 +57,7 @@ export function createDrainer(deps) {
 
   /**
    * Process-wide single-flight keyed by the data dir. The poll loop's drainer and
-   * the pack pi-extension's drainer are DIFFERENT module instances in the same
+   * the pack extension's drainer are DIFFERENT module instances in the same
    * process for inproc sessions; without a shared lock they would send the same
    * queued entry twice. (The worker seat is a different process and is gated out
    * of draining altogether — hooks.js.)

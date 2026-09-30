@@ -1,5 +1,5 @@
 /**
- * Session-state snapshots (todo-state.json / pi-subagents-state.json) are
+ * Session-state snapshots (todo-state.json / subagents-state.json) are
  * written by PACKS. The pack never knows the host runId, so a pack snapshot
  * carries no `runId` at all — and a missing runId must mean "replay it", never
  * "reject": that file is the only record of the session's state, and it must

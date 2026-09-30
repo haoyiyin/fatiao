@@ -1,6 +1,6 @@
 // drain.js — the outbox drain: re-sending what the extension could not.
 //
-// The pi-extension flushes the final reply, but it can lose a race with Telegram's
+// The extension flushes the final reply, but it can lose a race with Telegram's
 // flood control (HTTP 429) while the backend still has a live poll loop. Rather
 // than dropping the message, the extension appends it to data/outbox.json and the
 // backend drains the queue on every poll cycle, pacing itself and backing off.

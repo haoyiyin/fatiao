@@ -12,7 +12,7 @@
 
 `resolveEnabledSkillPaths` scans exactly those two directories (each `<slug>/SKILL.md`), so:
 
-- a skill in `~/.agents/skills/` (pi's own global dir) is **invisible** to this app;
+- a skill in `~/.agents/skills/` (the runtime's own global dir) is **invisible** to this app;
 - a skill dropped anywhere else (a random folder, a project dir) is never loaded;
 - `skill_author` writes into `agent/skills/<slug>/SKILL.md`; creating it by hand is the same act.
 

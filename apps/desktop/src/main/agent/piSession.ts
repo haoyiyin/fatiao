@@ -24,8 +24,26 @@ import {
   classifyAgentError,
   shouldWarnContextStuck,
   contextStuckWarnBucket,
-  CONTEXT_STUCK_NOTICE,
+  CONTEXT_STUCK_DIAG_PHASE,
 } from './agentErrors'
+import {
+  CONTEXT_OVERFLOW_RETRY_PHASE,
+  CONTEXT_SLIM_ERROR_PHASE,
+  CONTEXT_SLIM_PHASE,
+  clearAggressiveSlim,
+  createContextSlimExtension,
+  liveModelFromContext,
+  requestAggressiveSlim,
+  toolDeclarationChars,
+} from './contextSlim'
+import {
+  MODEL_FALLBACK_PHASE,
+  MODEL_SWITCHED_NOTICE_KEY,
+  collectModelWindowRows,
+  minimalPayloadExceedsWindow,
+  minimalPayloadTokens,
+  pickLargerWindowModel,
+} from './modelFallback'
 import { runWithAskUserContext } from './askUserUi'
 import { createToolApprovalExtension, decideToolCall } from './toolApproval'
 import { getCurrentAgentSessionId, getCurrentAgentRunId } from './runContext'
@@ -38,7 +56,7 @@ import { join } from 'path'
 import { homedir } from 'os'
 import { agentDir as resolveAgentDir } from './agentPaths'
 import { resolveSessionCwd, resolveSessionAbsolutePath } from '../session/store'
-import { openPiSessionManager, findLastUserEntryParentId, resolvePiSessionDir, rederiveAgentContext } from './piSessionStore'
+import { openPiSessionManager, findLastUserEntryParentId, resolveTranscriptDir, rederiveAgentContext } from './piSessionStore'
 import { setBridgeDataRoot } from './bridgePolicy'
 import { clearRun } from './toolCircuitBreaker'
 import { runRegistry } from './runRegistry'
@@ -90,10 +108,11 @@ function toolCallIdField(
 }
 
 // Issue #13 ③: last "context stuck above the window, nothing compacted"
-// percentile BUCKET already warned per session. The hint is deliberately not
-// per-run noise: one warning per 50% band, and the entry is dropped when the
-// context falls back under 100% so a later stuck state warns again. Module-level
-// (not per-run) so it survives across the runs of a resident session.
+// percentile BUCKET already recorded per session. The signal is deliberately not
+// per-run noise: one diag row per 50% band, and the entry is dropped when the
+// context falls back under 100% so a later stuck state is recorded again.
+// Module-level (not per-run) so it survives across the runs of a resident
+// session. User-visible copy: NONE (diag only).
 const contextStuckWarnedBucket = new Map<string, number>()
 
 export async function runPiGoal(
@@ -208,7 +227,7 @@ export async function runPiGoal(
   // host publishes the run's identity + emitter + child factory for them. A
   // sandbox run has no main-side context on purpose (its tools run in the
   // worker); ask/subagent then fail closed rather than act on the wrong seat.
-  // PORT B: pack-owned pi extensions. A pack may ship pi-extension.js; when it
+  // PORT B: pack-owned extensions. A pack may ship extension.js (legacy pi-extension.js); when it
   // does, its factories REPLACE the host builtin for that capability. The api is
   // built here (in-process host) — the SAME module is loaded in the sandbox
   // worker via workerPackPi.ts with a worker-shaped api. Fail-closed: the loader
@@ -262,7 +281,7 @@ export async function runPiGoal(
       pi.registerTool(createBashWithHardTimeout(sessionCwd, shellRuntime.shellPath ?? undefined)),
   ]
   // Capability gates drive the active-tool list the host composes. Each
-  // capability's tools + prompt contribution are pack-owned (`pi-extension.js`);
+  // capability's tools + prompt contribution are pack-owned (`extension.js`);
   // a pack that ships no extension contributes nothing (fail-closed).
   if (agentMemoryWanted) factories.push(...resolvePiFactories(loadedPackPi, 'memory'))
   const selfImproveWanted = capabilityEnabled(dataRoot, 'selfImprove')
@@ -295,7 +314,7 @@ export async function runPiGoal(
               const res = await fn({ sessionId, runId: currentRunId(), systemPrompt })
               if (res && typeof res.systemPrompt === 'string') systemPrompt = res.systemPrompt
             } catch (err) {
-              console.error(`[piSession] pack '${slug}' before_agent_start failed:`, err)
+              console.error(`[agentSession] pack '${slug}' before_agent_start failed:`, err)
             }
           }
         }
@@ -309,7 +328,7 @@ export async function runPiGoal(
             try {
               await fn({ sessionId, runId: currentRunId() })
             } catch (err) {
-              console.error(`[piSession] pack '${slug}' agent_settled failed:`, err)
+              console.error(`[agentSession] pack '${slug}' agent_settled failed:`, err)
             }
           }
         }
@@ -324,6 +343,49 @@ export async function runPiGoal(
   // `pi.on('before_agent_start')`; the host adds nothing per capability.
   const composeSystemPrompt = (): string => buildSystemPrompt(shellRuntime, opts.kbs, dataRoot)
 
+  // Per-run system-prompt INPUTS (enabled skills + @-KB list). Declared here —
+  // before the extension factories — because the pre-send slim hook below keys
+  // its composed-prompt memo on it; a resident session reuses the FIRST run's
+  // factories, so the fingerprint (not the string) is what identifies a prompt
+  // composition. Rebuild-on-change is enforced by the resident cache lookup.
+  const promptInputsFingerprint = computePromptInputsFingerprint({
+    skillPaths: runSkillPaths,
+    kbs: opts.kbs,
+  })
+
+  // ── pre-send context slimming (product decision: silent, no jargon) ──────
+  // Before each provider request, if the request would not fit the window of
+  // the model it targets, the MESSAGE ARRAY OF THAT REQUEST is slimmed to a
+  // budget (contextBudget.ts). Only the request is touched — the UI transcript,
+  // the on-disk session and pi's own agent state are byte-identical after this
+  // hook (pi applies it through `emitContext` → `structuredClone` →
+  // `transformContext`, i.e. into the agent loop's local variable).
+  //
+  // Registered LAST so it sees the final context (pack `context` hooks have
+  // already run) and budgets exactly what pi is about to send. Every input is a
+  // getter resolved at hook time — never a captured value: a resident session
+  // reuses this factory list across runs and model switches.
+  factories.push(
+    createContextSlimExtension({
+      model: (ctx) => liveModelFromContext(ctx) ?? { id: model.id, contextWindow: model.contextWindow },
+      sessionId: () => sessionId,
+      session: () => session,
+      systemPrompt: composeSystemPrompt,
+      promptKey: () => promptInputsFingerprint,
+      compaction: () => settingsManager.getCompactionSettings(),
+      onSlim: (diag) =>
+        appendDiag(dataRoot, { ...diag, phase: CONTEXT_SLIM_PHASE, sessionId, runId, ts: Date.now() }),
+      onError: (err) =>
+        appendDiag(dataRoot, {
+          phase: CONTEXT_SLIM_ERROR_PHASE,
+          sessionId,
+          runId,
+          ts: Date.now(),
+          error: err instanceof Error ? err.message : String(err),
+        }),
+    }),
+  )
+
   // ── diag: start (after paths set → logs real Fatiao dirs) ─────
   appendDiag(dataRoot, {
     phase: 'start',
@@ -335,7 +397,7 @@ export async function runPiGoal(
     sessionCwd,
     agentDir,
     dataRoot,
-    piSessionDir: resolvePiSessionDir(resolveSessionAbsolutePath(sessionId) ?? sessionCwd),
+    transcriptDir: resolveTranscriptDir(resolveSessionAbsolutePath(sessionId) ?? sessionCwd),
     provider: llm.provider,
     model: llm.model,
     bridgedToolCount: bridgedToolNames.length,
@@ -440,10 +502,8 @@ export async function runPiGoal(
   // resident session created under different prompt inputs must be rebuilt with
   // a fresh loader — otherwise the model-facing prompt keeps the FIRST run's
   // skills/KBs while the preview row shows the current one.
-  const promptInputsFingerprint = computePromptInputsFingerprint({
-    skillPaths: runSkillPaths,
-    kbs: opts.kbs,
-  })
+  // `promptInputsFingerprint` itself is computed above, beside the extension
+  // factories that memoize on it.
   const cached = getResident(sessionId)
   let session: AgentSession
   let sessionManager: SessionManager
@@ -626,7 +686,7 @@ export async function runPiGoal(
     appendDiag(dataRoot, {
       phase: 'start',
       sessionId,
-      piSessionFile: sessionFile,
+      transcriptFile: sessionFile,
     })
   }
 
@@ -811,7 +871,131 @@ export async function runPiGoal(
     // Context gauge: seed the ring for this run (post edit-last-user reset, so a
     // branched/shrunk context reports the post-branch size).
     emitContextUsage(emit, sessionId, runId, session)
-    await runWithAskUserContext(sessionId, () => session.prompt(goal))
+    // A fresh run is budgeted by the NORMAL pass: the aggressive pass below is a
+    // one-shot retry, never a leftover from an earlier failed run.
+    clearAggressiveSlim(sessionId)
+    // ── overflow → ONE silent deep-slim retry (no user-facing jargon) ────────
+    // pi compacts-and-retries once by itself; when even that fails it hands the
+    // run a "switch to a larger-context model" sentence. The product decision:
+    // slim harder (contextSlim's aggressive budget) and send the SAME goal once
+    // more, so a non-technical user never sees a word about context windows. The
+    // trigger is pi's own overflow wording — classified by the untouched
+    // `classifyAgentError` regex, never by string surgery here. The failed
+    // attempt is branched away first (the edit-last-user machinery) so it cannot
+    // ride along in the retry's model context.
+    //
+    // ── THIRD step: one silent MODEL FALLBACK (same provider, larger window) ──
+    // Reached only when the aggressive retry above ALSO came back as an overflow,
+    // i.e. the user's model cannot hold even the smallest request that can be
+    // sent. Nothing can be slimmed further, so the approved answer is to run the
+    // turn on a larger-window model of the SAME provider — silently, once per
+    // run, leaving ONE neutral sentence in the conversation
+    // (`MODEL_SWITCHED_NOTICE_KEY`; the renderer resolves it through i18n, so the
+    // user never reads a model name, a window or any other term for this).
+    // The user's selection is NOT touched: `session.setModel` re-points pi's
+    // session for this attempt only, and the next run re-applies the selected
+    // model through the resident-session diff-apply above. When no larger model
+    // of that provider exists the loop ends exactly as before — with the neutral
+    // "already retried, still failed" sentence.
+    let modelSwitched = false
+    const switchToLargerWindowModel = async (): Promise<boolean> => {
+      if (modelSwitched) return false // at most ONE switch per run
+      const current = session.model as Model<any> | undefined
+      const providerId = typeof current?.provider === 'string' ? current.provider : ''
+      const modelId = typeof current?.id === 'string' ? current.id : ''
+      const window = current?.contextWindow
+      if (!providerId || !modelId || !(typeof window === 'number' && window > 0)) return false
+      // The smallest request that can possibly be sent: composed system prompt +
+      // active tool declarations (chars/4) + the last user message (never
+      // dropped). pi's own effective system prompt can only add to this → it is
+      // a lower bound, so we only switch when the turn is provably impossible.
+      const messages = session.messages ?? []
+      const systemPromptChars = composeSystemPrompt().length + toolDeclarationChars(session)
+      // "Even the smallest request does not fit" — the shared pure predicate is
+      // the single definition of that state (`minimalPayloadTokens` is its
+      // numeric side, and the number the selector needs).
+      if (!minimalPayloadExceedsWindow(messages, { window, systemPromptChars })) return false
+      const requiredTokens = minimalPayloadTokens(messages, { systemPromptChars })
+      const rows = collectModelWindowRows(modelRuntime, { keep: { providerId, modelId } })
+      const picked = pickLargerWindowModel(rows, {
+        providerId,
+        modelId,
+        requiredTokens,
+        currentWindow: window,
+      })
+      if (!picked) return false
+      let next: Model<any>
+      try {
+        next = resolveModel(modelRuntime, picked.providerId, picked.modelId)
+      } catch {
+        return false // no longer resolvable — keep the honest failure
+      }
+      try {
+        await session.setModel(next)
+      } catch {
+        return false
+      }
+      modelSwitched = true
+      // The diag records the model that REALLY runs this turn.
+      appendDiag(dataRoot, {
+        phase: MODEL_FALLBACK_PHASE,
+        sessionId,
+        runId,
+        ts: Date.now(),
+        from: { providerId, modelId, contextWindow: window },
+        to: {
+          providerId: picked.providerId,
+          modelId: picked.modelId,
+          contextWindow: picked.contextWindow ?? null,
+        },
+        requiredTokens,
+        candidates: rows.length,
+        notice: MODEL_SWITCHED_NOTICE_KEY,
+      })
+      // ONE neutral user-visible line, on the existing assistant_text channel.
+      // The text travels as an i18n KEY (the seats do not know the UI language);
+      // the renderer resolves it, so no jargon can leak from main.
+      emit({
+        sessionId,
+        runId,
+        kind: 'assistant_text',
+        ts: Date.now(),
+        text: '',
+        noticeKey: MODEL_SWITCHED_NOTICE_KEY,
+      })
+      return true
+    }
+    let overflowRetried = false
+    for (;;) {
+      lastStopReason = undefined
+      lastErrorMessage = undefined
+      await runWithAskUserContext(sessionId, () => session.prompt(goal))
+      if (signal.aborted || lastStopReason === 'aborted') break
+      if (lastStopReason !== 'error') break
+      const verdict = classifyAgentError(lastErrorMessage || '模型调用失败')
+      if (verdict.code !== 'E_CONTEXT_OVERFLOW') break
+      // The aggressive retry already ran and this model still overflowed →
+      // before giving up, try the larger-window model once (see above).
+      if (overflowRetried) {
+        if (!(await switchToLargerWindowModel())) break
+        continue
+      }
+      overflowRetried = true
+      requestAggressiveSlim(sessionId)
+      appendDiag(dataRoot, {
+        phase: CONTEXT_OVERFLOW_RETRY_PHASE,
+        sessionId,
+        runId,
+        ts: Date.now(),
+        attempt: 1,
+        window: session.model?.contextWindow ?? null,
+        errorMessage: lastErrorMessage ?? null,
+      })
+      const lastUser = findLastUserEntryParentId(sessionManager)
+      if (lastUser.kind === 'root') sessionManager.resetLeaf()
+      else if (lastUser.kind === 'branch') sessionManager.branch(lastUser.parentId)
+      if (lastUser.kind !== 'none') rederiveAgentContext(session, sessionManager)
+    }
     const durationMs = Date.now() - startTs
 
     // User stop: session.abort() resolves prompt with stopReason 'aborted' (no throw).
@@ -876,25 +1060,28 @@ export async function runPiGoal(
     }
 
     // Issue #13 ③: context stuck above the model window with NO compaction this
-    // run — pi's cut point found nothing to drop (typically one huge message),
-    // so the gauge has been pinned over 100% with no user-visible signal. Emit
-    // ONE restrained notice per 50% band (see contextStuckWarnedBucket): never
-    // every run, and again only after the state changes. <100% clears the entry.
+    // run — pi's cut point found nothing to drop (typically one huge message), so
+    // the gauge has been pinned over 100%. The pre-send slim absorbs this case
+    // silently now, so this is a DIAG-ONLY signal (排障), never user copy: the
+    // old text told the user to "start a new task or switch to a larger-context
+    // model", which is exactly the sentence this product must not show.
     const stuckUsage = readContextUsage(session)
     const stuckBucket = contextStuckWarnBucket(stuckUsage)
     if (shouldWarnContextStuck(stuckUsage, compactedThisRun, contextStuckWarnedBucket.get(sessionId))) {
-      deltaSeq++
-      emit({
+      appendDiag(dataRoot, {
+        phase: CONTEXT_STUCK_DIAG_PHASE,
         sessionId,
         runId,
-        kind: 'assistant_text',
         ts: Date.now(),
-        text: `\n${CONTEXT_STUCK_NOTICE}\n`,
-        deltaSeq,
+        bucket: stuckBucket,
+        percent: stuckUsage?.percent ?? null,
+        tokens: stuckUsage?.tokens ?? null,
+        contextWindow: stuckUsage?.contextWindow ?? null,
+        compactedThisRun,
       })
       contextStuckWarnedBucket.set(sessionId, stuckBucket as number)
     } else if (stuckBucket === null) {
-      // Recovered (or never stuck) → let a future stuck state warn again.
+      // Recovered (or never stuck) → let a future stuck state be recorded again.
       contextStuckWarnedBucket.delete(sessionId)
     }
 

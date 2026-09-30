@@ -15,8 +15,26 @@ import {
   classifyAgentError,
   shouldWarnContextStuck,
   contextStuckWarnBucket,
-  CONTEXT_STUCK_NOTICE,
+  CONTEXT_STUCK_DIAG_PHASE,
 } from '../agentErrors'
+import {
+  CONTEXT_OVERFLOW_RETRY_PHASE,
+  CONTEXT_SLIM_ERROR_PHASE,
+  CONTEXT_SLIM_PHASE,
+  clearAggressiveSlim,
+  createContextSlimExtension,
+  liveModelFromContext,
+  requestAggressiveSlim,
+  toolDeclarationChars,
+} from '../contextSlim'
+import {
+  MODEL_FALLBACK_PHASE,
+  MODEL_SWITCHED_NOTICE_KEY,
+  collectModelWindowRows,
+  minimalPayloadExceedsWindow,
+  minimalPayloadTokens,
+  pickLargerWindowModel,
+} from '../modelFallback'
 import { createToolApprovalExtension } from '../toolApproval'
 import type { HostToWorker, WorkerToHost } from './protocol'
 import { encode, parseLine } from './protocol'
@@ -281,39 +299,39 @@ async function withWorkerQueueLock<T>(sessionId: string, fn: () => Promise<T>): 
   }
 }
 
-// ─── P2 preload: eagerly import the heavy pi module off the first-start path ──
+// ─── P2 preload: eagerly import the heavy agent-runtime module off the first-start path ──
 // Started at boot in main() so the dynamic import overlaps with host-side spawn
 // overhead (process wiring, message routing) while the worker is idle waiting for
 // the first 'start'. The module is kept in memory; first 'start' awaits it.
 type PiModule = typeof import('@earendil-works/pi-coding-agent')
-let piImportPromise: Promise<PiModule> | null = null
-let piImportStartedAt = 0
+let runtimeImportPromise: Promise<PiModule> | null = null
+let runtimeImportStartedAt = 0
 
 // Issue #13 ③ (sandbox seat): last "context stuck above the window, nothing
 // compacted" percentile BUCKET warned per session — mirrors piSession.ts so both
 // seats throttle the notice identically (one per 50% band; <100% clears it).
 const contextStuckWarnedBucket = new Map<string, number>()
 
-function startPiImport(): Promise<PiModule> {
-  if (piImportPromise) return piImportPromise
-  piImportStartedAt = Date.now()
-  sandboxDebug('piImport:start')
-  piImportPromise = import('@earendil-works/pi-coding-agent').then(
+function startRuntimeImport(): Promise<PiModule> {
+  if (runtimeImportPromise) return runtimeImportPromise
+  runtimeImportStartedAt = Date.now()
+  sandboxDebug('runtimeImport:start')
+  runtimeImportPromise = import('@earendil-works/pi-coding-agent').then(
     (mod) => {
-      const dur = Date.now() - piImportStartedAt
-      sandboxDebug(`piImport:cached dur=${dur}`)
-      log(`[sandbox.worker] piImport cached (${dur}ms)`)
+      const dur = Date.now() - runtimeImportStartedAt
+      sandboxDebug(`runtimeImport:cached dur=${dur}`)
+      log(`[sandbox.worker] runtime import cached (${dur}ms)`)
       return mod
     },
     (err) => {
-      sandboxDebug('piImport:fail')
-      log('[sandbox.worker] piImport FAILED:', err instanceof Error ? err.message : String(err))
+      sandboxDebug('runtimeImport:fail')
+      log('[sandbox.worker] runtime import FAILED:', err instanceof Error ? err.message : String(err))
       // Reset so the next start re-arms a fresh attempt (retry on next start).
-      piImportPromise = null
+      runtimeImportPromise = null
       throw err
     },
   )
-  return piImportPromise
+  return runtimeImportPromise
 }
 
 // ─── run pi goal ──────────────────────────────────────────────────────────────
@@ -345,10 +363,10 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // P2 preload: reuse the eagerly-started pi import (kicked off at boot in main(),
   // overlapping host-side spawn overhead). The module is kept in memory; awaiting
   // it is ~free if it already resolved, or waits if the host sent 'start' first.
-  // If the boot import rejected earlier, startPiImport() re-arms a fresh attempt
+  // If the boot import rejected earlier, startRuntimeImport() re-arms a fresh attempt
   // (retry on next start — see the reset in the rejection handler).
   const { createAgentSession, DefaultResourceLoader, SettingsManager, ModelRuntime, defineTool } =
-    await (piImportPromise ?? startPiImport())
+    await (runtimeImportPromise ?? startRuntimeImport())
 
   const sessionCwd = start.sessionCwd || (() => {
     // legacy: sandbox worker started without sessionCwd (shouldn't happen after protocol update)
@@ -380,7 +398,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   sandboxDebug('runGoal:modelRuntime:after')
 
   // ── FS jail: install AFTER startup writes, BEFORE pi session so builtin tools are jailed ──
-  const sandboxRoots = start.roots ?? [sessionCwd, start.piSessionDir]
+  const sandboxRoots = start.roots ?? [sessionCwd, start.transcriptDir]
   if (start.sandboxHardening !== false) {
     // Reads of auth.json/models.json (dataRoot/agent/) are required at runtime
     // for model resolution (ensureCustomProvidersRegistered, setRuntimeApiKey,
@@ -634,7 +652,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // not exist when deps were armed above).
   patchWorkerAgentBackendDeps({ createChildSession: workerCreateChildSession })
   // PORT B: pack-owned pi extensions, api built from the worker runtime. The
-  // SAME loader runs in Electron main (piSession.ts); a pack's pi-extension.js
+  // SAME loader runs in Electron main (piSession.ts); a pack's extension.js
   // is therefore active in BOTH the in-process and sandboxed paths. require is
   // the worker shim (bundle-relative, allowlist mirror); hostCall is the generic
   // JSONL frame whose replies the main() loop routes back here. Fail-closed: a
@@ -670,7 +688,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     createChildSession: workerCreateChildSession,
   })
   // Capability gates drive the active-tool list the host composes. Each
-  // capability's tools + prompt contribution are pack-owned (`pi-extension.js`);
+  // capability's tools + prompt contribution are pack-owned (`extension.js`);
   // a pack that ships no extension contributes nothing (fail-closed).
   if (agentMemoryWanted) factories.push(...resolvePiFactories(loadedPackPi, 'memory'))
   const selfImproveWanted = start.agentSelfImprove === true
@@ -685,6 +703,40 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // piSession). Declared after every input above is assigned; consumed by
   // systemPromptOverride and once by the bounded preview event.
   const composeSystemPrompt = (): string => buildSystemPrompt(shellRuntime, start.kbs, dataRoot)
+
+  // ── pre-send context slimming (mirror of piSession; same host-owned module) ─
+  // The sandbox seat needs it for the same reason the in-process seat does: a
+  // model switch to a smaller window (or an optimistic window in a custom model)
+  // must not end in pi's "switch to a larger-context model" wording. Only the
+  // message array of the request being sent is slimmed; the worker's transcript,
+  // the host's UI transcript and pi's own state are untouched. Registered LAST
+  // (after the pack `context` hooks) and every input resolved at HOOK time —
+  // this factory list is reused by the resident worker session across runs.
+  //
+  // Memo key for the composed prompt: the worker reuses its session too, and
+  // `buildSystemPrompt` reads the plugin manifests/templates from disk, so the
+  // hook must not re-compose it before every provider request.
+  const contextPromptKey = (): string =>
+    `${sessionCwd}\u0000${enabledSkillPaths.join('|')}\u0000${JSON.stringify(start.kbs ?? null)}`
+  factories.push(
+    createContextSlimExtension({
+      model: (ctx) => liveModelFromContext(ctx) ?? { id: model.id, contextWindow: model.contextWindow },
+      sessionId: () => sessionId,
+      session: () => session,
+      systemPrompt: composeSystemPrompt,
+      promptKey: contextPromptKey,
+      compaction: () => settingsManager.getCompactionSettings(),
+      onSlim: (diag) => workerAppendDiag({ ...diag, phase: CONTEXT_SLIM_PHASE, sessionId, runId, ts: Date.now() }),
+      onError: (err) =>
+        workerAppendDiag({
+          phase: CONTEXT_SLIM_ERROR_PHASE,
+          sessionId,
+          runId,
+          ts: Date.now(),
+          error: err instanceof Error ? err.message : String(err),
+        }),
+    }),
+  )
 
   const resourceLoader = new DefaultResourceLoader({
     cwd: sessionCwd,
@@ -703,7 +755,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   await resourceLoader.reload()
   reportSkillDiagnostics(resourceLoader)
 
-  const sessionManager = await openPiSessionManager(sessionCwd, start.piSessionDir)
+  const sessionManager = await openPiSessionManager(sessionCwd, start.transcriptDir)
   // edit-last-user: the leaf move alone does not drop the abandoned turn from a
   // RESIDENT worker session — the model context is agent.state.messages, so
   // re-derive it (rederiveAgentContext). See piSessionStore for the full note.
@@ -995,7 +1047,117 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     // Context gauge: seed the ring for this run (mirrors runPiGoal).
     emitContextUsage(emit, sessionId, runId, session)
 
-    await session.prompt(goal)
+    // A fresh run is budgeted by the NORMAL pass: the aggressive pass below is a
+    // one-shot retry, never a leftover from an earlier failed run.
+    clearAggressiveSlim(sessionId)
+    // ── overflow → ONE silent deep-slim retry (mirror of runPiGoal) ──────────
+    // Same product decision and same trigger: pi's own overflow wording,
+    // classified by the untouched `classifyAgentError` regex. The retry sends the
+    // SAME goal with the aggressive budget, after branching the failed attempt
+    // away (the edit-and-rerun machinery) so it cannot ride along in the model
+    // context. Only if that fails too does the run end — with a neutral sentence.
+    //
+    // ── THIRD step: one silent MODEL FALLBACK (same provider, larger window) ──
+    // Mirror of runPiGoal: after the aggressive retry ALSO overflows, the user's
+    // model cannot hold even the smallest request that can be sent — nothing is
+    // slimmable any more. Run the turn on a larger-window model of the SAME
+    // provider (once per run, silent) and leave ONE neutral sentence behind: the
+    // event carries the i18n KEY and the host renderer resolves it, so no model
+    // name, window or other term reaches the user. The selected model itself is
+    // never written — the worker session is re-pointed for this attempt only and
+    // the next run re-applies the selected model (see the diff-apply above).
+    let modelSwitched = false
+    const switchToLargerWindowModel = async (): Promise<boolean> => {
+      if (modelSwitched) return false // at most ONE switch per run
+      const current = session.model as Model<any> | undefined
+      const providerId = typeof current?.provider === 'string' ? current.provider : ''
+      const modelId = typeof current?.id === 'string' ? current.id : ''
+      const window = current?.contextWindow
+      if (!providerId || !modelId || !(typeof window === 'number' && window > 0)) return false
+      // Smallest request that can possibly be sent (mirror of runPiGoal): system
+      // prompt + tool declarations + the last user message; a lower bound, so we
+      // only switch when the turn is provably impossible.
+      const messages = session.messages ?? []
+      const systemPromptChars = composeSystemPrompt().length + toolDeclarationChars(session)
+      if (!minimalPayloadExceedsWindow(messages, { window, systemPromptChars })) return false
+      const requiredTokens = minimalPayloadTokens(messages, { systemPromptChars })
+      const rows = collectModelWindowRows(modelRuntime, { keep: { providerId, modelId } })
+      const picked = pickLargerWindowModel(rows, {
+        providerId,
+        modelId,
+        requiredTokens,
+        currentWindow: window,
+      })
+      if (!picked) return false
+      let next: Model<any>
+      try {
+        next = resolveModel(modelRuntime, picked.providerId, picked.modelId)
+      } catch {
+        return false
+      }
+      try {
+        await session.setModel(next)
+      } catch {
+        return false
+      }
+      modelSwitched = true
+      // Records the model that REALLY runs this turn.
+      workerAppendDiag({
+        phase: MODEL_FALLBACK_PHASE,
+        sessionId,
+        runId,
+        ts: Date.now(),
+        from: { providerId, modelId, contextWindow: window },
+        to: {
+          providerId: picked.providerId,
+          modelId: picked.modelId,
+          contextWindow: picked.contextWindow ?? null,
+        },
+        requiredTokens,
+        candidates: rows.length,
+        notice: MODEL_SWITCHED_NOTICE_KEY,
+      })
+      emit({
+        sessionId,
+        runId,
+        kind: 'assistant_text',
+        ts: Date.now(),
+        text: '',
+        noticeKey: MODEL_SWITCHED_NOTICE_KEY,
+      })
+      return true
+    }
+    let overflowRetried = false
+    for (;;) {
+      lastStopReason = undefined
+      lastErrorMessage = undefined
+      await session.prompt(goal)
+      if (aborted || lastStopReason === 'aborted') break
+      if (lastStopReason !== 'error') break
+      const verdict = classifyAgentError(lastErrorMessage || '模型调用失败')
+      if (verdict.code !== 'E_CONTEXT_OVERFLOW') break
+      // The aggressive retry already ran and this model still overflowed →
+      // before giving up, try the larger-window model once (see above).
+      if (overflowRetried) {
+        if (!(await switchToLargerWindowModel())) break
+        continue
+      }
+      overflowRetried = true
+      requestAggressiveSlim(sessionId)
+      workerAppendDiag({
+        phase: CONTEXT_OVERFLOW_RETRY_PHASE,
+        sessionId,
+        runId,
+        ts: Date.now(),
+        attempt: 1,
+        window: session.model?.contextWindow ?? null,
+        errorMessage: lastErrorMessage ?? null,
+      })
+      const lastUser = findLastUserEntryParentId(sessionManager)
+      if (lastUser.kind === 'root') sessionManager.resetLeaf()
+      else if (lastUser.kind === 'branch') sessionManager.branch(lastUser.parentId)
+      if (lastUser.kind !== 'none') rederiveAgentContext(session, sessionManager)
+    }
 
     // Defer terminal emit until after busy=false so a back-to-back start
     // cannot race into 'worker busy'. Host finalizes on the event.
@@ -1011,19 +1173,23 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
     }
     // Issue #13 ③ (mirrors runPiGoal): context stuck above the model window with
-    // NO compaction this run — surface ONE restrained notice per 50% band; <100%
-    // clears the record so a later stuck state warns again.
+    // NO compaction this run — DIAG ONLY (排障). The pre-send slim handles the
+    // user-facing side silently; the old "start a new task / switch to a
+    // larger-context model" copy is gone on purpose. One row per 50% band; <100%
+    // clears the record so a later stuck state is recorded again.
     const stuckUsage = readContextUsage(session)
     const stuckBucket = contextStuckWarnBucket(stuckUsage)
     if (shouldWarnContextStuck(stuckUsage, compactedThisRun, contextStuckWarnedBucket.get(sessionId))) {
-      deltaSeq++
-      emit({
+      workerAppendDiag({
+        phase: CONTEXT_STUCK_DIAG_PHASE,
         sessionId,
         runId,
-        kind: 'assistant_text',
         ts: Date.now(),
-        text: `\n${CONTEXT_STUCK_NOTICE}\n`,
-        deltaSeq,
+        bucket: stuckBucket,
+        percent: stuckUsage?.percent ?? null,
+        tokens: stuckUsage?.tokens ?? null,
+        contextWindow: stuckUsage?.contextWindow ?? null,
+        compactedThisRun,
       })
       contextStuckWarnedBucket.set(sessionId, stuckBucket as number)
     } else if (stuckBucket === null) {
@@ -1041,7 +1207,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
   } finally {
     unsubscribe()
-    // Subagent draining is pack-owned: the pack's pi-extension handles
+    // Subagent draining is pack-owned: the pack's extension.js handles
     // `agent_settled` (cancel + drain children) inside this same process.
     parentAbort.abort()
     // Slice 3.1: session residency — do NOT dispose; process exit / pool eviction recycles it.
@@ -1106,7 +1272,7 @@ function main(): void {
   sandboxDebug('main:self-test:after')
 
   // ── P2 preload: start the heavy pi import NOW, before ready ──
-  // Tradeoff: we start piImportPromise eagerly here and send 'ready' immediately
+  // Tradeoff: we start the runtime import eagerly here and send 'ready' immediately
   // after (NOT awaiting the import). This lets the host send 'start' as soon as
   // it can, while the dynamic import runs concurrently with host-side spawn
   // overhead. The 'start' handler awaits the shared promise, so by the time
@@ -1115,10 +1281,10 @@ function main(): void {
   // is the faster choice for first-start latency. (FS jail roots stay per-start
   // because they depend on the 'start' message, so they are intentionally NOT
   // moved to boot.)
-  startPiImport()
+  startRuntimeImport()
 
   // PORT B: install the worker→host frame sender + reply router for pack
-  // pi-extension hostCall frames. The host answers with host_call_result.
+  // pack-extension hostCall frames. The host answers with host_call_result.
   setWorkerHostCallSender(send as (msg: unknown) => void)
 
   sandboxDebug('main:ready:before')
