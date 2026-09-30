@@ -288,10 +288,10 @@ check('(b) tokens:null and no messages → no compaction (safe no-op)', async ()
   assert.equal(session.model, small)
   assert.deepEqual(warns, [], 'no count → never guess, and never warn')
 })
-check('(c) compaction still over the target window → fits:false + one warning', async () => {
+check('(c) compaction shrank it but still over the target window → fits:false + one warning', async () => {
   const { session, calls } = makeStub(big, { tokens: null, contextWindow: 200_000, percent: null }, {
     messages: textOf(100_000),
-    afterMessages: textOf(100_000), // compaction could not shrink it below 64k
+    afterMessages: textOf(70_000), // did shrink, but not below the 64k window
   })
   const { result, warns } = await captureWarns(() => compactBeforeWindowDrop(session, small, [big]))
   assert.deepEqual(result, { compacted: true, fits: false })
@@ -299,9 +299,23 @@ check('(c) compaction still over the target window → fits:false + one warning'
   assert.deepEqual(calls.setModel, ['small'])
   assert.equal(warns.length, 1)
   assert.match(warns[0], /compaction before window drop/)
-  assert.match(warns[0], /100000 tokens/)
+  assert.match(warns[0], /~70000 tokens \(was ~100000\)/)
   assert.match(warns[0], /p\/small/)
   assert.match(warns[0], /64000 window/)
+})
+check('(e) unchanged post-compaction estimate → fits:false but NO warning (no evidence of failure)', async () => {
+  // Real-machine replay: a compaction that DID append its entry still measures
+  // the same, because the chars/4 estimate keeps counting the retained assistant
+  // usage from before the compaction boundary. Warning there fired on every
+  // successful pre-switch compaction, so an unchanged estimate stays silent.
+  const { session, calls } = makeStub(big, { tokens: null, contextWindow: 200_000, percent: null }, {
+    messages: textOf(100_000),
+    afterMessages: textOf(100_000),
+  })
+  const { result, warns } = await captureWarns(() => compactBeforeWindowDrop(session, small, [big]))
+  assert.deepEqual(result, { compacted: true, fits: false })
+  assert.equal(calls.compact, 1)
+  assert.deepEqual(warns, [], 'an unchanged estimate is not evidence of a failed compaction')
 })
 check('(d) compaction result fits the target window → fits:true, no warning', async () => {
   const { session } = makeStub(big, { tokens: null, contextWindow: 200_000, percent: null }, {

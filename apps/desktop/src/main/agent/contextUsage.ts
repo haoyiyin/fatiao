@@ -324,14 +324,20 @@ export async function compactBeforeWindowDrop<M extends {
   }
   if (!compacted) return { compacted: false, fits: false }
   // pi is back to `tokens: null` after the compaction, so re-measure through the
-  // same estimate chain (summary + kept original messages) and only warn when we
-  // actually compacted and the result still cannot hold the target window.
+  // same estimate chain (summary + kept original messages).
   const after = guardContextTokens(session)
   const fits = after !== null && !exceedsWindow(after, window)
-  if (!fits) {
+  // Warn only when the compaction DEMONSTRABLY shrank the estimate and the result
+  // still cannot hold the target window. An unchanged estimate is not evidence of
+  // a failed compaction: verbatim mode keeps `keepRecentTokens` of original
+  // history, and the chars/4 estimate still counts the kept assistant usage from
+  // before the boundary — so `after ≈ before` fires on every successful
+  // pre-switch compaction (real-machine replay: 54399 before → 54399 after on a
+  // compaction that did append its entry). That is log noise, not a failure.
+  if (!fits && before !== null && after !== null && after < before) {
     console.warn(
       `[contextUsage] compaction before window drop left the context over the target ` +
-        `window (${target.provider}/${target.id}): ~${after ?? 'unknown'} tokens, ` +
+        `window (${target.provider}/${target.id}): ~${after} tokens (was ~${before}), ` +
         `${window} window (usable ${window - COMPACTION_RESERVE_TOKENS})`,
     )
   }
