@@ -17,11 +17,121 @@ export interface ExportResult {
   filename: string
   ext: string
   buffer: Buffer
+  /** PPTX only: object-level census of the produced package (see `inspectPptxBuffer`). */
+  pptx?: PptxInspection
 }
 
 export interface ExportFormat {
   ext: string
   binary: boolean
+}
+
+// ── Export bound (issue #7 N6) ──
+// `artifact:export` used to `await exportArtifactFile(...)` with no bound: a stalled printToPDF /
+// raster capture hung the IPC call forever — no file, no error, no message (measured: caller killed
+// it itself at 900s / 420s, one attempt never settled at all). Every main-process call site now
+// goes through `withExportTimeout`, so a stall surfaces as a localized failure instead of a hang.
+//
+// Not cancellable: Chromium's printToPDF / deck raster capture expose no abort, so the underlying
+// render may still finish (or stay stuck) after the caller gave up. `generatePdf`'s serialized queue
+// is therefore still poisonable by a truly stalled render — see `pdf/generate.ts`.
+export const EXPORT_TIMEOUT_MS = 300_000
+
+/** setTimeout's own ceiling — a larger delay overflows to 1 ms (Node `TimeoutOverflowWarning`). */
+export const MAX_TIMER_MS = 2_147_483_647
+
+/**
+ * Bound for one export/render call, in ms. `FATIAO_EXPORT_TIMEOUT_MS` overrides it
+ * (`0` = no bound, escape hatch); unset/invalid/negative/fractional falls back to the default and an
+ * oversized delay is clamped to `MAX_TIMER_MS` instead of overflowing to 1 ms.
+ */
+export function resolveExportTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = (env.FATIAO_EXPORT_TIMEOUT_MS ?? '').trim()
+  if (raw === '') return EXPORT_TIMEOUT_MS
+  const n = Number(raw)
+  // Whole ms only. `0.5` would floor to 0 and silently disable the bound (that reads as a typo, not
+  // as the escape hatch — `0` is the only value that means "no bound").
+  if (!Number.isInteger(n) || n < 0) return EXPORT_TIMEOUT_MS
+  // 2147483648 (or 1e12) is finite and >= 0 but does not fit setTimeout's 32-bit delay: it fires at
+  // 1 ms and every export fails instantly with a wrong-duration message. Clamp, don't drop.
+  return Math.min(n, MAX_TIMER_MS)
+}
+
+/** Thrown by `withExportTimeout`; message is already user-facing (main-process messages are zh). */
+export class ExportTimeoutError extends Error {
+  constructor(ms: number) {
+    super(`导出超时：超过 ${ms < 1000 ? `${ms} 毫秒` : `${Math.round(ms / 1000)} 秒`}未完成，已停止等待。请重试，或改用其他格式导出。`)
+    this.name = 'ExportTimeoutError'
+  }
+}
+
+export async function withExportTimeout<T>(
+  work: Promise<T>,
+  ms: number = resolveExportTimeoutMs(),
+): Promise<T> {
+  if (!(ms > 0)) return work
+  // Clamp here too: `ms` may be passed by a caller instead of coming through the env validator.
+  const delay = Math.min(Math.floor(ms), MAX_TIMER_MS)
+  let timer: NodeJS.Timeout | undefined
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_resolve, reject) => {
+        // Ref'd on purpose: the bound must fire even when nothing else keeps the loop alive
+        // (an unref'd timer left `await withExportTimeout(never)` unsettled → process exit 13).
+        timer = setTimeout(() => reject(new ExportTimeoutError(delay)), delay)
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+// ── PPTX object-level inspection (issue #7 R22) ──
+// A deck can silently degrade to one full-page picture per slide (rasterized path) with no editable
+// text at all; nothing in the old payload said so. Count the objects in the produced package and let
+// the caller LABEL the result `imageOnly` — never fail the export for it.
+export interface PptxInspection {
+  pages: number
+  textObjects: number
+  texts: number
+  shapes: number
+  pictures: number
+  imageOnly: boolean
+}
+
+const PPTX_SLIDE_RE = /^ppt\/slides\/slide\d+\.xml$/
+
+export async function inspectPptxBuffer(buffer: Buffer): Promise<PptxInspection> {
+  const JSZip = (await import('jszip')).default
+  const zip = await JSZip.loadAsync(buffer)
+  const slideNames = Object.keys(zip.files).filter((n) => PPTX_SLIDE_RE.test(n))
+  let textObjects = 0
+  let texts = 0
+  let shapes = 0
+  let pictures = 0
+  for (const name of slideNames) {
+    const xml = await zip.file(name)?.async('string')
+    if (!xml) continue
+    // `[ >]` keeps `<p:spTree>` / `<p:spPr>` out of the `<p:sp>` count.
+    textObjects += (xml.match(/<p:txBody[ >]/g) ?? []).length
+    texts += (xml.match(/<a:t[ >/]/g) ?? []).length
+    shapes += (xml.match(/<p:sp[ >]/g) ?? []).length
+    pictures += (xml.match(/<p:pic[ >]/g) ?? []).length
+  }
+  const pages = slideNames.length
+  const imageOnly = pages > 0 && (textObjects === 0 || pictures >= pages)
+  return { pages, textObjects, texts, shapes, pictures, imageOnly }
+}
+
+/** The label is diagnostics: a package we cannot read must not fail the export (fail-open, loud). */
+async function inspectPptxSafe(buffer: Buffer): Promise<PptxInspection | undefined> {
+  try {
+    return await inspectPptxBuffer(buffer)
+  } catch (e) {
+    console.warn('[export] pptx inspection failed:', (e as Error)?.message ?? String(e))
+    return undefined
+  }
 }
 
 // ── Image helpers (F2) ──
@@ -322,12 +432,12 @@ export async function exportArtifactFile(
         } catch {
           pptxBuf = await deckToPptx(deck)
         }
-        return { filename: `${safeName}.pptx`, ext: 'pptx', buffer: pptxBuf }
+        return { filename: `${safeName}.pptx`, ext: 'pptx', buffer: pptxBuf, pptx: await inspectPptxSafe(pptxBuf) }
       }
       if (doc.content.format === 'html') {
         const { htmlToPptxBuffer } = await import('./exportFormats')
         const pptxBuf = await htmlToPptxBuffer(doc.content.html)
-        return { filename: `${safeName}.pptx`, ext: 'pptx', buffer: pptxBuf }
+        return { filename: `${safeName}.pptx`, ext: 'pptx', buffer: pptxBuf, pptx: await inspectPptxSafe(pptxBuf) }
       }
       throw new Error('Content format mismatch for pptx export')
     }

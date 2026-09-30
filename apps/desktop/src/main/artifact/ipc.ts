@@ -19,7 +19,7 @@ import {
   resolveArtifactPath,
   resolveArtifactPathForSession,
 } from './store'
-import { exportArtifactFile, exportFileName, resolveExportFormat } from './export'
+import { exportArtifactFile, exportFileName, resolveExportFormat, withExportTimeout } from './export'
 import { ingestOffice, officeFileContent, persistDeckMedia, type OfficeExt } from './officeIngest'
 import { ensurePdfGenerated } from './pdf/generate'
 import { readFileSync, statSync, existsSync, writeFileSync, copyFileSync } from 'fs'
@@ -450,11 +450,11 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
             FatiaoErrorCode.ARTIFACT_INVALID_CONTENT,
           )
         }
-        const { pdfFile } = await ensurePdfGenerated({
+        const { pdfFile } = await withExportTimeout(ensurePdfGenerated({
           id: existing.id,
           markdown: (content as Record<string, unknown>).markdown as string,
           pdfFile: existing.content.pdfFile,
-        })
+        }))
         // Extracted text is tied to the old markdown — drop it so the next
         // preview re-extracts from the freshly generated PDF.
         const { text: _staleText, ...contentWithoutText } = content as Record<string, unknown> & { text?: unknown }
@@ -659,11 +659,11 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         if (!existsSync(abs)) pdfFileRel = null
       }
       if (!pdfFileRel) {
-        const result = await ensurePdfGenerated({
+        const result = await withExportTimeout(ensurePdfGenerated({
           id: doc.id,
           markdown: doc.content.markdown,
           pdfFile: doc.content.pdfFile,
-        })
+        }))
         pdfFileRel = result.pdfFile
         // Persist updated pdfFile so later reads hit the cache.
         doc.content.pdfFile = pdfFileRel
@@ -756,10 +756,15 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         return success({ canceled: true })
       }
 
-      const result = await exportArtifactFile(doc, { binary, ext })
+      const result = await withExportTimeout(exportArtifactFile(doc, { binary, ext }))
       writeFileSync(filePath, result.buffer)
 
-      return success({ path: filePath, ext: format.ext })
+      return success({
+        path: filePath,
+        ext: format.ext,
+        // PPTX only: extra fields, absent for every other format (existing consumers unaffected).
+        ...(result.pptx ? { imageOnly: result.pptx.imageOnly, pptxCounts: result.pptx } : {}),
+      })
     } catch (err) {
       return failure(
         err instanceof Error ? err.message : String(err),
@@ -841,7 +846,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
           filters: [{ name: fmt.ext.toUpperCase(), extensions: [fmt.ext] }],
         })
         if (canceled || !filePath) return success({ canceled: true })
-        const result = await exportArtifactFile(doc, { binary })
+        const result = await withExportTimeout(exportArtifactFile(doc, { binary }))
         writeFileSync(filePath, result.buffer)
         return success({ saved: true })
       }

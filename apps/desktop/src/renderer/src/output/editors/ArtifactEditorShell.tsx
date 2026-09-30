@@ -20,6 +20,20 @@ function isPlainTextSource(sourcePath: string | undefined): boolean {
   return /\.(txt|json|js)$/i.test(sourcePath ?? '')
 }
 
+/**
+ * R22: which image-only shape the pptx export produced.
+ * `no-text` = the package has no editable text at all; `covered` = it has text objects but a picture
+ * per slide on top of them (the wording must not claim there is no text layer in that case).
+ */
+type ImageOnlyKind = 'no-text' | 'covered'
+
+function imageOnlyNote(kind: ImageOnlyKind, locale: string): string {
+  if (kind === 'no-text') {
+    return locale === 'zh' ? '（仅图片，无文字层）' : '(image-only, no text layer)'
+  }
+  return locale === 'zh' ? '（每页含整页图片，可能遮挡文字）' : '(full-page image on every slide, may cover text)'
+}
+
 interface ArtifactEditorShellProps {
   artifactId: string
   editable: boolean
@@ -150,7 +164,7 @@ function EditableEditor({
   }, [runUndo, runRedo])
 
   const [exportState, setExportState] = useState<
-    'idle' | 'exporting' | { done: true; ext?: string } | { error: string }
+    'idle' | 'exporting' | { done: true; ext?: string; imageOnly?: ImageOnlyKind } | { error: string }
   >('idle')
 
   const exportMenu = exportMenuItemsFor({ format, sourcePath })
@@ -170,7 +184,19 @@ function EditableEditor({
         setExportState('idle')
         return
       }
-      setExportState({ done: true, ext: result.value?.ext })
+      const value: any = result.value
+      setExportState({
+        done: true,
+        ext: value?.ext,
+        // R22 labelling is deliberately conservative (`pictures >= pages` alone labels). Say which
+        // shape it was: "no text layer" is a lie when the package has editable text objects.
+        imageOnly:
+          value?.imageOnly === true
+            ? value?.pptxCounts?.textObjects === 0
+              ? 'no-text'
+              : 'covered'
+            : undefined,
+      })
     } catch (err: any) {
       setExportState({ error: err?.message || t(locale, 'chat.unknownError') })
     }
@@ -260,6 +286,13 @@ function EditableEditor({
                 {exportState.ext
                   ? `${t(locale, 'output.exportDone')} (.${exportState.ext})`
                   : t(locale, 'output.exportDone')}
+              </Text>
+            )}
+            {/* R22: the pptx came out as picture-per-slide. The export succeeded — say plainly which
+                shape it was instead of letting the user discover it in PowerPoint. */}
+            {typeof exportState === 'object' && 'done' in exportState && exportState.imageOnly && (
+              <Text type="warning" style={{ fontSize: 11, marginLeft: 6 }}>
+                {imageOnlyNote(exportState.imageOnly, locale)}
               </Text>
             )}
             {typeof exportState === 'object' && 'error' in exportState && (
