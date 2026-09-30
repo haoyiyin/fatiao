@@ -7,7 +7,8 @@ const require = createRequire(import.meta.url)
 const { createJiti } = require('jiti')
 import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
-import { mkdtempSync, writeFileSync } from 'fs'
+import { mkdtempSync, writeFileSync, existsSync } from 'fs'
+import { spawnSync } from 'child_process'
 import { tmpdir } from 'os'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -99,6 +100,45 @@ async function docxWithNestedLevels() {
   const f = join(dir, 'nested.docx')
   writeFileSync(f, buf)
   return f
+}
+
+// numbering-definition fixture: caller supplies document body + numbering.xml (+ optional styles.xml);
+// numberingXml: null removes the part (corrupt document with no numbering definition)
+async function numberingDocx({ bodyXml, numberingXml, stylesXml }) {
+  if (numberingXml) assertXmlValid(numberingXml, 'fixture numbering.xml valid against wml.xsd')
+  if (stylesXml) assertXmlValid(stylesXml, 'fixture styles.xml valid against wml.xsd')
+  const zip = await JSZip.loadAsync(await docToDocx({ version: 1, blocks: [] }))
+  zip.file('word/document.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${bodyXml}</w:body></w:document>`)
+  if (numberingXml) zip.file('word/numbering.xml', numberingXml)
+  else zip.remove('word/numbering.xml')
+  if (stylesXml) zip.file('word/styles.xml', stylesXml)
+  const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-md-num-'))
+  const f = join(dir, 'num.docx')
+  writeFileSync(f, buf)
+  return f
+}
+const numP = (numId, ilvl, text) => `<w:p><w:pPr><w:numPr><w:ilvl w:val="${ilvl}"/><w:numId w:val="${numId}"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`
+const W_NUM = (inner) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${inner}</w:numbering>`
+const W_STYLES = (inner) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${inner}</w:styles>`
+
+// Fixture validity gate: the numbering/styles XML must validate against the repo's ISO-IEC29500-4
+// schema, otherwise a same-named element in the wrong parent (the numStyleLink mistake) is untestable.
+// Skipped when xmllint or the schema checkout is absent.
+const WML_XSD = join(here, '../../../scripts/office-schemas/ISO-IEC29500-4_2016/wml.xsd')
+let xsdUnavailable = false
+function assertXmlValid(xml, label) {
+  if (process.env.SKIP_FIXTURE_XSD) return
+  if (!existsSync(WML_XSD) || spawnSync('xmllint', ['--version']).error) {
+    if (!xsdUnavailable) { console.log('SKIP xsd: xmllint/schema unavailable, fixture XML not validated'); xsdUnavailable = true }
+    return
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-md-xsd-'))
+  const f = join(dir, 'part.xml')
+  writeFileSync(f, xml)
+  const r = spawnSync('xmllint', ['--noout', '--schema', WML_XSD, f], { encoding: 'utf8' })
+  if (r.status !== 0) { console.error('FAIL:', label, '\n' + ((r.stderr || r.stdout) ?? '').trim()); process.exit(1) }
+  console.log('PASS:', label)
 }
 
 // 1. headings
@@ -198,6 +238,124 @@ async function docxWithNestedLevels() {
   assert(r.content.includes('- sub bullet\n- sub bullet two'), '8 lvl1 bullet unordered')
   assert(!r.content.includes('2. sub bullet') && !r.content.includes('3. sub bullet two'), '8 lvl1 not rendered with level-0 marker')
   assert(r.content.includes('1. top one\n\n- sub bullet\n- sub bullet two\n\n1. top two\n2. deep c'), '8 per-level groups and flush boundaries exact')
+}
+// 9. w:num > w:lvlOverride > w:lvl: override format wins over the abstract level
+{
+  const f = await numberingDocx({
+    bodyXml: numP('1', '0', 'override one') + numP('1', '0', 'override two') + numP('2', '0', 'plain bullet'),
+    numberingXml: W_NUM('<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:lvlOverride></w:num><w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>'),
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.ok, '9 lvlOverride ok')
+  assert(r.content.includes('1. override one\n2. override two\n\n- plain bullet') && !r.content.includes('- override one'), '9 lvlOverride decimal wins, no bullet')
+  assert(!r.content.includes('1. plain bullet'), '9 genuine bullet of the same abstract stays unordered')
+}
+// 9b. startOverride-only lvlOverride (no w:lvl) must NOT drop the abstract format
+{
+  const f = await numberingDocx({
+    bodyXml: numP('1', '0', 'restart item'),
+    numberingXml: W_NUM('<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="5"/></w:lvlOverride></w:num>'),
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content.includes('1. restart item'), '9b startOverride-only keeps abstract decimal')
+}
+// 10. w:abstractNum > w:numStyleLink -> numbering style -> its numId's abstract supplies the format
+{
+  const f = await numberingDocx({
+    bodyXml: numP('1', '0', 'linked one') + numP('1', '0', 'linked two'),
+    numberingXml: W_NUM('<w:abstractNum w:abstractNumId="0"><w:numStyleLink w:val="NumStyle1"/><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>'),
+    stylesXml: W_STYLES('<w:style w:type="numbering" w:styleId="NumStyle1"><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr></w:style>'),
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.ok, '10 numStyleLink ok')
+  assert(r.content.includes('1. linked one\n2. linked two') && !r.content.includes('- linked one'), '10 abstract numStyleLink resolves ordered format (link supersedes this abstract)')
+}
+// 10b. abstract numStyleLink pointing at a bullet definition must stay unordered
+{
+  const f = await numberingDocx({
+    bodyXml: numP('1', '0', 'linked bullet'),
+    numberingXml: W_NUM('<w:abstractNum w:abstractNumId="0"><w:numStyleLink w:val="NumStyle1"/><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>'),
+    stylesXml: W_STYLES('<w:style w:type="numbering" w:styleId="NumStyle1"><w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr></w:style>'),
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content.includes('- linked bullet') && !r.content.includes('1. linked bullet'), '10b linked bullet stays unordered (link wins over own decimal)')
+}
+// 10c. w:num lvlOverride beats the abstract's numStyleLink
+{
+  const f = await numberingDocx({
+    bodyXml: numP('1', '0', 'override beats link'),
+    numberingXml: W_NUM('<w:abstractNum w:abstractNumId="0"><w:numStyleLink w:val="NumStyle1"/></w:abstractNum><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:lvlOverride></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>'),
+    stylesXml: W_STYLES('<w:style w:type="numbering" w:styleId="NumStyle1"><w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr></w:style>'),
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content.includes('- override beats link') && !r.content.includes('1. override beats link'), '10c lvlOverride wins over numStyleLink')
+}
+// 11. w:styleLink on the abstract: fills gaps only, the abstract's own numFmt still wins.
+// The linked definition is BULLET so the back-fill is observable: if resolveNumFmt ignored the
+// link, the blanket ordered fallback would print "1. stylelink gap" and part 1 would fail.
+{
+  const f = await numberingDocx({
+    bodyXml: numP('1', '0', 'stylelink gap') + numP('2', '0', 'stylelink owned'),
+    numberingXml: W_NUM('<w:abstractNum w:abstractNumId="0"><w:styleLink w:val="NumStyle2"/><w:lvl w:ilvl="0"><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId="1"><w:styleLink w:val="NumStyle2"/><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>'),
+    stylesXml: W_STYLES('<w:style w:type="numbering" w:styleId="NumStyle2"><w:pPr><w:numPr><w:numId w:val="3"/></w:numPr></w:pPr></w:style>'),
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.ok, '11 styleLink ok')
+  assert(r.content.includes('- stylelink gap') && !r.content.includes('1. stylelink gap'), '11 styleLink fills an abstract level that has no numFmt')
+  assert(r.content.includes('1. stylelink owned') && !r.content.includes('- stylelink owned'), '11 abstract own numFmt beats styleLink')
+}
+// 12. unresolvable numId (dangling reference): documented decision = ordered (OOXML default decimal)
+{
+  const f = await numberingDocx({
+    bodyXml: numP('99', '0', 'orphan item'),
+    numberingXml: W_NUM('<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'),
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.ok, '12 dangling numId ok')
+  assert(r.content.includes('1. orphan item') && !r.content.includes('- orphan item'), '12 dangling numId falls back to ordered')
+}
+// 13. w:numId val="0" = numbering suppressed: plain paragraph, never joins or renumbers a list run
+{
+  const f = await numberingDocx({
+    bodyXml: numP('0', '0', 'zero item') + numP('1', '0', 'one item'),
+    numberingXml: W_NUM('<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'),
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.ok, '13 numId=0 ok')
+  assert(r.content.includes('zero item\n\n1. one item'), '13 numId=0 stays a plain paragraph before the list')
+  assert(!r.content.includes('- zero item') && !r.content.includes('1. zero item'), '13 numId=0 is not a list item')
+  assert(!r.content.includes('2. one item'), '13 numId=0 does not renumber the following list')
+}
+// 14. w:numFmt val="none" = the level paints no marker: plain paragraph, not an ordered item
+{
+  const f = await numberingDocx({
+    bodyXml: numP('1', '0', 'none item') + numP('2', '0', 'decimal item'),
+    numberingXml: W_NUM('<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="none"/></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>'),
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.ok, '14 numFmt=none ok')
+  assert(r.content.includes('none item\n\n1. decimal item'), '14 numFmt=none stays a plain paragraph before the list')
+  assert(!r.content.includes('- none item') && !r.content.includes('1. none item'), '14 numFmt=none is not a list item')
+  assert(!r.content.includes('2. decimal item'), '14 numFmt=none does not renumber the following list')
+}
+// 15. numbering.xml missing entirely (corrupt part): same documented decision as 12 -> ordered
+{
+  const f = await numberingDocx({ bodyXml: numP('1', '0', 'broken part item'), numberingXml: null })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.ok, '15 missing numbering.xml ok')
+  assert(r.content.includes('1. broken part item') && !r.content.includes('- broken part item'), '15 missing numbering.xml falls back to ordered (documented decision)')
+}
+// 16. numStyleLink cycle (1 -> S1 -> 2 -> S2 -> 1, no numFmt anywhere): must terminate via the
+// seen-set guard and fall back to ordered; without the guard this recurses until the stack blows
+{
+  const f = await numberingDocx({
+    bodyXml: numP('1', '0', 'cyclic item'),
+    numberingXml: W_NUM('<w:abstractNum w:abstractNumId="0"><w:numStyleLink w:val="S1"/></w:abstractNum><w:abstractNum w:abstractNumId="1"><w:numStyleLink w:val="S2"/></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>'),
+    stylesXml: W_STYLES('<w:style w:type="numbering" w:styleId="S1"><w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr></w:style><w:style w:type="numbering" w:styleId="S2"><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style>'),
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.ok, '16 numStyleLink cycle terminates (seen-set guard)')
+  assert(r.content.includes('1. cyclic item') && !r.content.includes('- cyclic item'), '16 cycle falls back to ordered')
 }
 
 console.log('convertToMd.selfcheck PASS')

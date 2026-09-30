@@ -138,6 +138,10 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
     // numbering.xml: w:numId -> w:abstractNumId, and w:abstractNumId + ilvl -> w:numFmt val
     const numIdToAbstract = new Map<string, string>()
     const abstractNumFmt = new Map<string, string>() // `${abstractNumId}|${ilvl}` -> numFmt val
+    const numOverrideFmt = new Map<string, string>() // `${numId}|${ilvl}` from w:num > w:lvlOverride > w:lvl
+    const abstractStyleLink = new Map<string, string>() // abstractNumId -> styleId (w:abstractNum > w:styleLink)
+    const abstractNumStyleLink = new Map<string, string>() // abstractNumId -> styleId (w:abstractNum > w:numStyleLink)
+    const styleNumId = new Map<string, string>() // numbering styleId -> numId (styles.xml)
     try {
       const numFile = (zip as unknown as { file: (n: string) => { async: (t: string) => Promise<string> } | null }).file('word/numbering.xml')
       if (numFile) {
@@ -150,12 +154,32 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
           const absEl = el.getElementsByTagName('w:abstractNumId')[0] as unknown as Element | undefined
           const absId = absEl ? getAttr(absEl, 'val') : null
           if (numId && absId) numIdToAbstract.set(numId, absId)
+          if (!numId) continue
+          // w:num > w:lvlOverride > w:lvl > w:numFmt: per-(numId, ilvl) override beats the abstract level
+          const overrides = el.getElementsByTagName('w:lvlOverride')
+          for (let oi = 0; oi < overrides.length; oi++) {
+            const ovEl = overrides[oi] as unknown as Element
+            const ovIlvl = getAttr(ovEl, 'ilvl')
+            const ovLvl = ovEl.getElementsByTagName('w:lvl')[0] as unknown as Element | undefined
+            if (!ovLvl) continue // startOverride-only override: format still comes from the abstract
+            const ovIlvlEff = ovIlvl ?? getAttr(ovLvl, 'ilvl')
+            const ovFmtEl = ovLvl.getElementsByTagName('w:numFmt')[0] as unknown as Element | undefined
+            const ovFmt = ovFmtEl ? getAttr(ovFmtEl, 'val') : null
+            if (ovIlvlEff != null && ovFmt) numOverrideFmt.set(`${numId}|${ovIlvlEff}`, ovFmt)
+          }
         }
         const absNums = nDoc.getElementsByTagName('w:abstractNum')
         for (let i = 0; i < absNums.length; i++) {
           const el = absNums[i] as unknown as Element
           const absId = getAttr(el, 'abstractNumId')
           if (!absId) continue
+          // Both links live on CT_AbstractNum (wml.xsd), never on CT_Num
+          const slEl = el.getElementsByTagName('w:styleLink')[0] as unknown as Element | undefined
+          const slVal = slEl ? getAttr(slEl, 'val') : null
+          if (slVal) abstractStyleLink.set(absId, slVal)
+          const nslEl = el.getElementsByTagName('w:numStyleLink')[0] as unknown as Element | undefined
+          const nslVal = nslEl ? getAttr(nslEl, 'val') : null
+          if (nslVal) abstractNumStyleLink.set(absId, nslVal)
           const lvls = el.getElementsByTagName('w:lvl')
           for (let li = 0; li < lvls.length; li++) {
             const lvlEl = lvls[li] as unknown as Element
@@ -166,19 +190,71 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
           }
         }
       }
+      // styles.xml: numbering styleId -> numId (target of w:numStyleLink / w:styleLink)
+      const stylesFile = (zip as unknown as { file: (n: string) => { async: (t: string) => Promise<string> } | null }).file('word/styles.xml')
+      if (stylesFile) {
+        const stylesXml = await stylesFile.async('string') as string
+        const sDoc = new DOMParser().parseFromString(stylesXml, 'text/xml') as unknown as Document
+        const styles = sDoc.getElementsByTagName('w:style')
+        for (let i = 0; i < styles.length; i++) {
+          const el = styles[i] as unknown as Element
+          const styleId = getAttr(el, 'styleId')
+          const numEl = el.getElementsByTagName('w:numId')[0] as unknown as Element | undefined
+          const numId = numEl ? getAttr(numEl, 'val') : null
+          if (styleId && numId) styleNumId.set(styleId, numId)
+        }
+      }
     } catch {}
 
-    const listOrderedFor = (numPr: Element | undefined, styleVal: string): boolean => {
+    // Resolve a (numId, ilvl) to its w:numFmt. ilvl is constant through the whole recursion and the
+    // maps do not change, so a num that failed to resolve under a smaller seen-set cannot succeed
+    // under a larger one (extra entries only prune paths) -> the seen-set guard is sound and breaks
+    // style-link cycles (selfcheck 16).
+    const resolveNumFmt = (numId: string, ilvl: string, seen: Set<string> = new Set()): string | undefined => {
+      if (seen.has(numId)) return undefined
+      seen.add(numId)
+      const ov = numOverrideFmt.get(`${numId}|${ilvl}`)
+      if (ov) return ov
+      const absId = numIdToAbstract.get(numId)
+      if (!absId) return undefined
+      // w:numStyleLink: the linked numbering style's num supplies the definition, superseding this abstract
+      const styleLink = abstractNumStyleLink.get(absId)
+      const linkedNumId = styleLink ? styleNumId.get(styleLink) : undefined
+      if (linkedNumId) {
+        const linkedFmt = resolveNumFmt(linkedNumId, ilvl, seen)
+        if (linkedFmt) return linkedFmt
+      }
+      const ownFmt = abstractNumFmt.get(`${absId}|${ilvl}`)
+      if (ownFmt) return ownFmt
+      // w:styleLink is the back-reference naming this abstract; use its levels only to fill gaps
+      const backLink = abstractStyleLink.get(absId)
+      const backNumId = backLink ? styleNumId.get(backLink) : undefined
+      return backNumId ? resolveNumFmt(backNumId, ilvl, seen) : undefined
+    }
+
+    const listOrderedFor = (numPr: Element | undefined, styleVal: string): boolean | null => {
       if (numPr) {
         const numIdEl = numPr.getElementsByTagName('w:numId')[0] as unknown as Element | undefined
         const numId = numIdEl ? getAttr(numIdEl, 'val') : null
+        // w:numId val="0" is the defined "no numbering" value (Word writes it to clear numbering
+        // inside a list range) -> not a list item at all
+        if (numId != null && numId.trim() === '0') return null
         const ilvlEl = numPr.getElementsByTagName('w:ilvl')[0] as unknown as Element | undefined
         // w:ilvl inside w:numPr carries the level in w:val (w:lvl carries it in w:ilvl)
         const ilvl = (ilvlEl ? getAttr(ilvlEl, 'val') ?? getAttr(ilvlEl, 'ilvl') : null) ?? '0'
-        const absId = numId ? numIdToAbstract.get(numId) : undefined
-        const fmt = absId ? abstractNumFmt.get(`${absId}|${ilvl}`) : undefined
-        // numPr present but numbering.xml unresolved -> unordered
-        return fmt ? fmt.toLowerCase() !== 'bullet' : false
+        const fmt = numId ? resolveNumFmt(numId, ilvl) : undefined
+        if (fmt) {
+          const lower = fmt.toLowerCase()
+          // w:numFmt val="none" (ST_NumberFormat) = the level paints no marker -> plain paragraph,
+          // exactly like w:numId val="0" above
+          if (lower === 'none') return null
+          return lower !== 'bullet'
+        }
+        // Unresolvable numbering (missing numbering.xml / dangling numId / numPr without numId):
+        // treat as ordered. OOXML's default numFmt is 'decimal', and silently downgrading a real
+        // numbered list to bullets loses information markdown cannot recover. Genuine bullets
+        // resolve to 'bullet' above, so they are unaffected. Selfcheck 12/15 lock this decision.
+        return true
       }
       // style-based list (w:pStyle ListBullet/ListNumber) without numPr
       return /number|ordered|编号/i.test(styleVal)
@@ -433,6 +509,14 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
         }
         if (isList) {
           const ordered = listOrderedFor(numPr, styleVal)
+          if (ordered === null) {
+            // w:numId="0": numbering explicitly suppressed -> plain paragraph, and it must not
+            // join/renumber a neighbouring list run
+            flushList()
+            mdLines.push(textJoined)
+            mdLines.push('')
+            continue
+          }
           if (!listBuffer || listBuffer.ordered !== ordered) {
             flushList()
             listBuffer = { ordered, lines: [] }
