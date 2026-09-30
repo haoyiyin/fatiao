@@ -24,8 +24,13 @@ export const MEASURE_JS = `(function(){
   var CHROME = ['progress-bar','overview','notes-overlay','hint-bar','deck-pager','presenter']
   var slides = [].slice.call(document.querySelectorAll('.deck > section.slide, .deck > section, body > section.slide, section.slide'))
   if (!slides.length) return null
-  var canvas = document.querySelector('.deck') || document.body
-  var cr = canvas.getBoundingClientRect()
+  var deckEl = document.querySelector('.deck')
+  var canvas = deckEl || document.body
+  // The measuring box: the deck container, else the first slide itself. For a wrapper-less deck
+  // (no .deck container) the body box is the WINDOW width, not the slide's own canvas, so the
+  // 1280/width font scale was wrong: a 960px deck measured against a 1920 body scaled every size
+  // by 1280/1920 instead of 1280/960 - half-size text in the exported pptx.
+  var cr = (deckEl || document.querySelector('section.slide') || document.body).getBoundingClientRect()
   if (!(cr.width > 0 && cr.height > 0)) return null
   var pct = function(v, total){ return Math.round((v / total) * 10000) / 100 }
   var rgb = function(c){

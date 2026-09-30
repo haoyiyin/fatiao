@@ -257,7 +257,10 @@ function hasAuthorPageSize(html: string): boolean {
 
 /** Would a <style media="…"> attribute let this sheet apply while printing? */
 function styleMediaAppliesToPrint(attrs: string): boolean {
-  const m = /\bmedia\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs)
+  // The attribute NAME is anchored to a real boundary (`^` or whitespace) and NOT `\b`: `-` is a
+  // non-word char, so `\bmedia` matched inside `data-media=` / `x-media=`, and a screen-only-looking
+  // non-attribute silently suppressed a real author `@page` (E3's whole guard rests on this scanner).
+  const m = /(?:^|\s)media\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs)
   if (!m) return true
   return (m[2] ?? m[3] ?? m[4] ?? '').split(',').some(mediaAppliesToPrint)
 }

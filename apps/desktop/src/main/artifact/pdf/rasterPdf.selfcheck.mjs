@@ -85,6 +85,36 @@ ok(raster.firstDeckSlideCount(mixed) === 1, `direct children count 2 ignoring no
   ok(raster.firstDeckSlideCount(contaminatedWrapperLess) === 3, 'wrapper-less count ignores markup-looking strings inside <script>')
 }
 
+// ── collector parity: the in-page element set the capture reveals must equal what the string counter
+// counts, or `total !== expected` silently falls back to vector printing (a wrapper-less
+// `<div class="slides"><section class="slide">…` deck counted 2, the old capture found 0) ──
+{
+  ok(typeof raster.DECK_SLIDE_COLLECTOR_JS === 'string' && raster.DECK_SLIDE_COLLECTOR_JS.includes('querySelector'), 'rasterPdf exports the shared slide collector JS')
+  let parseHTML = null
+  try { ({ parseHTML } = await import('linkedom')) } catch { parseHTML = null }
+  ok(typeof parseHTML === 'function', 'linkedom available to run the collector against a real DOM')
+  if (parseHTML) {
+    const collect = new Function('document', 'return ' + raster.DECK_SLIDE_COLLECTOR_JS)
+    const domCount = (html) => { const { document } = parseHTML(html); return collect(document).length }
+    const wrapperLess2 = '<html><body><section class="slide">a</section><section class="slide">b</section><section class="slide">c</section></body></html>'
+    const cases = [
+      [oneDeck7, 7, 'one .deck with 7 slides'],
+      [tripleDeck, 7, 'three .deck containers -> first only'],
+      ['<div class="slides"><section class="slide">a</section><section class="slide">b</section></div>', 2, 'wrapper-less <div class="slides"> deck (the silent-fallback regression)'],
+      [wrapperLess2, 3, 'wrapper-less top-level sections'],
+      ['<html><body><section class="slide">outer<section class="slide">inner</section></section><section class="slide">sibling</section></body></html>', 2, 'nested section.slide counted once'],
+      [mixed, 1, 'non-slide sibling inside .deck ignored'],
+      ['<section class="slide">stray</section><div class="deck"><section class="slide">b</section></div>', 1, 'stray wrapper-less slide before .deck'],
+      ['<div class="deck"><div class="wrapper"><section class="slide">nested</section></div><section class="slide">direct</section></div>', 1, 'nested slide under a wrapper is not a .deck direct child'],
+    ]
+    for (const [html, exp, label] of cases) {
+      const c1 = domCount(html)
+      const c2 = raster.firstDeckSlideCount(html)
+      ok(c1 === exp && c2 === exp, `collector parity (${label}): dom=${c1} counter=${c2} want=${exp}`)
+    }
+  }
+}
+
 // ── caps ──
 ok(raster.RASTER_MAX_SLIDES === 200, 'cap slides 200')
 ok(raster.RASTER_MAX_TOTAL_PNG_BYTES === 220 * 1024 * 1024, 'cap bytes 220MB')
@@ -115,7 +145,8 @@ ok(!htmlEmpty.includes('class="page"'), 'assemble empty -> no page div')
   ok(/partition:\s*'fatiao-raster:memory'/.test(src), 'capture window uses its own memory partition')
   ok(!/displayHeaderFooter:\s*true/.test(src), 'raster assembly never asks for a header/footer over a full-bleed slide')
   ok(/setContentSize/.test(src), 'capture path grows the window after loadFile (setContentSize after load)')
-  ok((src.match(/querySelector\("\.deck"\)\s*\|\|\s*document\.body/g) || []).length === 3, 'capture JS falls back to document.body when there is no .deck container (count / reveal / fit-scale)')
+  ok((src.match(/querySelector\("\.deck"\)\s*\|\|\s*document\.body/g) || []).length === 1, 'only the fit-scale step still falls back to document.body when there is no .deck container')
+  ok((src.match(/DECK_SLIDE_COLLECTOR_JS/g) || []).length === 3, 'slide count and raster reveal both use the shared collector (same element set as firstDeckSlideCount)')
   ok(/height:\$\{canvas\.h\}px!important/.test(src) && /width:\$\{canvas\.w\}px!important/.test(src), 'freeze css pins html/body to the canvas size (fit-scale transform on a wrapper-less body must not collapse the slides)')
   ok(/nativeImage/.test(src) && /resize/.test(src), 'capture upscales a clamped PNG back to canvas with nativeImage.resize (no new dep)')
 }

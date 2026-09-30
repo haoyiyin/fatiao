@@ -316,6 +316,149 @@ await checkAsync('readOptions() falls back to defaults, then honours the host co
   assert(result === true, 'env helper should return the callback value')
 })
 
+// ── the config page (ui/client.js) ──
+//
+// ui/client.js is a string the host evaluates with React + antd in closure scope, so
+// the same load path is replayed here with tiny stubs: the element tree is walkable
+// and the host.call reply decides what the panel prefills. Regression lock for
+// "prefill never fires": the backend reports remembered addresses as `lastTargets`
+// (plural, newest first) and the untouched default as `options.defaultPort`.
+
+function loadPanel(statusReply) {
+  const hooks = { states: [], index: 0 }
+  const effects = []
+  const React = {
+    createElement: (type, props, ...children) => ({
+      type: type && type.__tag ? type.__tag : type,
+      props: props || {},
+      children: children.flat(Infinity).filter(Boolean),
+    }),
+    useState: (initial) => {
+      const i = hooks.index++
+      if (!(i in hooks.states)) hooks.states[i] = typeof initial === 'function' ? initial() : initial
+      const set = (value) => {
+        hooks.states[i] = typeof value === 'function' ? value(hooks.states[i]) : value
+      }
+      return [hooks.states[i], set]
+    },
+    useCallback: (fn) => fn,
+    useEffect: (fn) => {
+      effects.push(fn)
+    },
+  }
+  const passthrough = (tag) => {
+    const comp = (props) => ({ type: tag, props: props || {}, children: [] })
+    comp.__tag = tag
+    return comp
+  }
+  const antd = {
+    Typography: { Text: passthrough('text'), Title: passthrough('title'), Paragraph: passthrough('paragraph') },
+    Space: passthrough('space'),
+    Button: passthrough('button'),
+    Input: passthrough('input'),
+    Tag: passthrough('tag'),
+    Alert: passthrough('alert'),
+    Card: passthrough('card'),
+  }
+  let Panel = null
+  const ctx = {
+    slots: { register: (meta, comp) => { Panel = comp; return () => {} } },
+    t: (key) => key,
+    host: { call: async () => statusReply },
+  }
+  const source = readFileSync(join(HERE, 'ui', 'client.js'), 'utf-8')
+  const mount = new Function('React', 'antd', source)(React, antd)
+  mount(ctx)
+  assert(typeof Panel === 'function', 'ui/client.js must register a config panel component')
+  return {
+    hooks,
+    effects,
+    render: () => {
+      hooks.index = 0
+      const out = []
+      const walk = (node) => {
+        if (!node || typeof node !== 'object') return
+        out.push(node)
+        for (const child of node.children || []) walk(child)
+      }
+      walk(Panel({}))
+      return out
+    },
+  }
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+const targetOf = (panel) => {
+  const node = panel.render().find((n) => n.type === 'input' && 'value' in n.props)
+  return node ? node.props.value : null
+}
+
+await checkAsync('the config page prefills from lastTargets, then options.defaultPort', async () => {
+  const realSetInterval = globalThis.setInterval
+  const realClearInterval = globalThis.clearInterval
+  globalThis.setInterval = () => 0
+  globalThis.clearInterval = () => {}
+  try {
+    // 1. a remembered address (first entry = newest) wins over the default port.
+    const withHistory = loadPanel({
+      tunnels: [], count: 0,
+      lastTargets: ['192.168.1.5:8080', '127.0.0.1:3000'],
+      options: { defaultPort: '9999', autoCopyLink: true },
+    })
+    withHistory.render()
+    await withHistory.effects[0]()
+    await settle()
+    assert(
+      targetOf(withHistory) === '192.168.1.5:8080',
+      `prefill should be the newest remembered address, got ${JSON.stringify(targetOf(withHistory))}`,
+    )
+
+    // 2. nothing published yet: the option's default port fills the box.
+    const defaults = loadPanel({
+      tunnels: [], count: 0,
+      lastTargets: [],
+      options: { defaultPort: '5173', autoCopyLink: true },
+    })
+    defaults.render()
+    await defaults.effects[0]()
+    await settle()
+    assert(targetOf(defaults) === '5173', `defaultPort prefill, got ${JSON.stringify(targetOf(defaults))}`)
+
+    // 3. neither: the box stays blank for the user to type into.
+    const blank = loadPanel({
+      tunnels: [], count: 0,
+      lastTargets: [],
+      options: { defaultPort: '', autoCopyLink: true },
+    })
+    blank.render()
+    await blank.effects[0]()
+    await settle()
+    assert(targetOf(blank) === '', `blank prefill, got ${JSON.stringify(targetOf(blank))}`)
+
+    // 4. a typed address is never overwritten by a later poll.
+    const typed = loadPanel({
+      tunnels: [], count: 0,
+      lastTargets: [],
+      options: { defaultPort: '5173', autoCopyLink: true },
+    })
+    typed.render()
+    await typed.effects[0]()
+    await settle()
+    let tree = typed.render()
+    tree.find((n) => n.type === 'input' && 'value' in n.props).props.onChange({ target: { value: '4000' } })
+    tree = typed.render()
+    const refresh = tree.find((n) => n.type === 'button' && n.children[0] === 'plugin.cf-publish.refresh')
+    assert(refresh, 'the refresh button must exist')
+    await refresh.props.onClick()
+    await settle()
+    assert(targetOf(typed) === '4000', `user input must not be overwritten, got ${JSON.stringify(targetOf(typed))}`)
+    return true
+  } finally {
+    globalThis.setInterval = realSetInterval
+    globalThis.clearInterval = realClearInterval
+  }
+})
+
 check('status/idle semantics before anything runs', () => {
   const s = status()
   assert(Array.isArray(s.tunnels) && s.tunnels.length === 0, 'idle status lists no tunnel')
@@ -410,6 +553,41 @@ if (process.platform === 'win32') {
         !existsSync(join(root, 'agent', 'plugins', 'cf-publish', 'config.json')),
         'pack wrote into the host-owned config.json',
       )
+      return true
+    })
+  })
+
+  await checkAsync('the registered cfPublishStop service honours its target (the panel path)', async () => {
+    const stub = stubBinary([...STUB_LINES])
+    const root = tmpDir('cf-publish-stopsvc-')
+    await withEnv({ CLOUDFLARED_PATH: stub, FATIAO_DATA_ROOT: root }, async () => {
+      const services = new Map()
+      register({
+        slug: 'cf-publish',
+        registerService: (name, fn) => services.set(name, fn),
+        registerTool: () => {},
+        onLifecycle: () => {},
+      })
+      const stop = services.get('cfPublishStop')
+      assert(typeof stop === 'function', 'cfPublishStop must be registered as a service')
+
+      const first = await startTunnel({ target: '3000' })
+      const second = await startTunnel({ target: '192.168.1.5:8080' })
+      assert(status().count === 2, `fixture should hold two tunnels, got ${status().count}`)
+
+      // Exactly ui/client.js: `call('cfPublishStop', { target: tunnel.id })`. A service
+      // that drops its args (the bug) stops every tunnel and takes the second with the first.
+      const one = stop({ target: first.id })
+      assert(one.count === 1, `service stop-one must stop exactly one tunnel, stopped ${one.count}`)
+      const rest = status()
+      assert(
+        rest.count === 1 && rest.tunnels[0].id === second.id,
+        `remaining after service stop-one: ${JSON.stringify(rest.tunnels.map((t) => t.id))}`,
+      )
+
+      // A bare call (the "stop all" button) still means stop everything.
+      const all = stop({})
+      assert(all.count === 1 && status().count === 0, 'service stop-all must empty the list')
       return true
     })
   })

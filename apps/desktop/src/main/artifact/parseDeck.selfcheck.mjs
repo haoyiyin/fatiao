@@ -490,4 +490,39 @@ function hexLum(hex) {
   assert(!all2.includes('Second level') && !all2.includes('Click to edit'), `19f layout body prompt paras not inherited got ${JSON.stringify(all2)}`)
 }
 
+// ── 20. a master/layout placeholder that is ALSO a filled shape keeps its fill (the regression
+// dropped the whole shape once it carried p:ph) while its prompt text stays out of the deck (E5) ──
+{
+  const phFilled = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="1000000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="1122AA"/></a:solidFill><a:ln w="12700"><a:solidFill><a:srgbClr val="FF00FF"/></a:solidFill></a:ln></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Click to edit Master title style</a:t></a:r></a:p></p:txBody></p:sp>`
+  const layoutXml = `<?xml version="1.0"?><p:sldLayout xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree>${phFilled}</p:spTree></p:cSld></p:sldLayout>`
+  const slide = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="1000000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>REAL TITLE</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`
+  const p = await buildPptxAdvanced({ slides: [slide], layoutXml })
+  const m = await parseDeck(p)
+  assert(m !== null && m.slides.length === 1, '20a parses')
+  const lines = m.slides[0].blocks.flatMap(b => b.lines).join(' | ')
+  assert(lines.includes('REAL TITLE'), `20b slide title kept got ${JSON.stringify(lines)}`)
+  assert(!lines.includes('Click to edit'), `20c filled layout placeholder prompt dropped got ${JSON.stringify(lines)}`)
+  const fills = m.slides[0].blocks.map(b => b.fill).filter(Boolean)
+  assert(fills.some(f => f.kind === 'solid' && f.color === '#1122AA'), `20d filled placeholder shape kept (fill #1122AA) got ${JSON.stringify(fills)}`)
+  assert(m.slides[0].blocks.length >= 2, `20e author title + layout placeholder shape both present got ${m.slides[0].blocks.length}`)
+}
+
+// ── 21. a p:grpSp in the layout that contains a placeholder must not take the whole group (and its
+// non-placeholder siblings) down; only the placeholder's own prompt text is removed ──
+{
+  const grpPh = `<p:sp><p:nvSpPr><p:cNvPr id="3" name="Body"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="400" cy="200"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Click to edit Master text styles</a:t></a:r></a:p></p:txBody></p:sp>`
+  const grpSibling = `<p:sp><p:nvSpPr><p:cNvPr id="4" name="Chip"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="500" y="0"/><a:ext cx="400" cy="200"/></a:xfrm><a:solidFill><a:srgbClr val="445566"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>GROUP_SIBLING</a:t></a:r></a:p></p:txBody></p:sp>`
+  const grp = `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="10" name="G"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="3429000"/><a:chOff x="0" y="0"/><a:chExt cx="1000" cy="1000"/></a:xfrm></p:grpSpPr>${grpPh}${grpSibling}</p:grpSp>`
+  const layoutXml = `<?xml version="1.0"?><p:sldLayout xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree>${grp}</p:spTree></p:cSld></p:sldLayout>`
+  const slide = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld></p:sld>`
+  const p = await buildPptxAdvanced({ slides: [slide], layoutXml })
+  const m = await parseDeck(p)
+  assert(m !== null && m.slides.length === 1, '21a parses')
+  const lines = m.slides[0].blocks.flatMap(b => b.lines).join(' | ')
+  assert(lines.includes('GROUP_SIBLING'), `21b non-placeholder sibling inside the layout group kept got ${JSON.stringify(lines)}`)
+  assert(!lines.includes('Click to edit'), `21c group placeholder prompt dropped got ${JSON.stringify(lines)}`)
+  const fills = m.slides[0].blocks.map(b => b.fill).filter(Boolean)
+  assert(fills.some(f => f.kind === 'solid' && f.color === '#445566'), `21d sibling fill kept got ${JSON.stringify(fills)}`)
+}
+
 console.log('ALL PASS')

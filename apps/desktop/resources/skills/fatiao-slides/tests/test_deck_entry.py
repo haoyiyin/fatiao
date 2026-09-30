@@ -239,12 +239,21 @@ for label, old, new in (
         found = cons.stat_claim_problems(mutated, cat_stats, "SKILL.md")
         check(f"stats gate catches {label}", bool(found), str(found[:1]))
 
-check("rule-range gate catches H1-H5 while lint enforces H1-H7",
-      bool(cons.lint_range_problems("see H1–H5", 7, "references/x.md")))
-check("rule-range gate accepts the enforced H1-H7",
-      cons.lint_range_problems("see H1–H7", 7, "references/x.md") == [])
+# The hard-rule range the docs state must equal the range lint-deck.py actually enforces
+# (H1-H8 today). Derive it from RULE_ORDER rather than hardcoding a number, so a rule
+# added to the linter without a doc update turns this red instead of staying ever-green.
+lint = _load("fatiao_lint_v5", "scripts/lint-deck.py")
+lint_base = {m.group(0) for m in (re.match(r"H\d+", r) for r in lint.RULE_ORDER) if m}
+lint_top = max(int(b[1:]) for b in lint_base)
+check("SKILL.md's stated hard-rule range matches lint-deck.py's RULE_ORDER",
+      {int(n) for n in re.findall(r"H1\s*[–—-]\s*H(\d+)", skill_text)} == {lint_top},
+      f"SKILL.md range vs RULE_ORDER top={lint_top}")
+check(f"rule-range gate catches H1-H{lint_top - 1} while lint enforces H1-H{lint_top}",
+      bool(cons.lint_range_problems(f"see H1–H{lint_top - 1}", lint_top, "references/x.md")))
+check(f"rule-range gate accepts the enforced H1-H{lint_top}",
+      cons.lint_range_problems(f"see H1–H{lint_top}", lint_top, "references/x.md") == [])
 check("rule-range gate requires SKILL.md to state the range",
-      bool(cons.lint_range_problems("no range here", 7, "SKILL.md", required=True)))
+      bool(cons.lint_range_problems("no range here", lint_top, "SKILL.md", required=True)))
 
 # the gates must read every reference doc, not just SKILL.md (the verifier's blind spot)
 range_doc = tmp / "range-doc.md"
@@ -856,8 +865,9 @@ if skill_var_fn:
 check("D-NEW8 the consistency gate enforces the $SKILL definition",
       skill_var_fn is not None and skill_var_problems == [], str(skill_var_problems))
 
-# D-NEW9: lint's exit code must not report a missing file as a pass; the launcher's
-# no-python text must name exactly the candidates it probes.
+# D-NEW9: lint's exit code must not report a missing file as a pass; each launcher's
+# no-python text must name exactly the candidates it probes (deck.ps1 included — it is
+# the Windows entry point, where the fabricated `knowledge|pyruntime` text used to live).
 missing_lint = run("lint", str(r6 / "does-not-exist.html"), cwd=r6)
 check("D-NEW9 deck.py lint fails a missing file (as --json and check already do)",
       missing_lint.returncode == 1, missing_lint.stderr[-200:])
@@ -865,18 +875,38 @@ diag_fn = getattr(cons, "check_launcher_diagnostics", None)
 diag_problems: list[str] = []
 if diag_fn:
     diag_fn(diag_problems)
-check("D-NEW9 deck.sh no-python text names every candidate it probes",
+check("D-NEW9 both launchers' no-python text names every candidate they probe",
       diag_fn is not None and diag_problems == [], str(diag_problems))
-fake_launcher_root = tmp / "launcher-root"
-fake_launcher_root.mkdir()
-mutated_launcher = (ROOT / "deck.sh").read_text(encoding="utf-8").replace(
+
+sh_src = (ROOT / "deck.sh").read_text(encoding="utf-8")
+ps_src = (ROOT / "deck.ps1").read_text(encoding="utf-8")
+
+def _diag_problems(name: str, mutated: str) -> list[str]:
+    root = tmp / f"launcher-{name.replace('.', '-')}"
+    root.mkdir(exist_ok=True)
+    (root / "deck.sh").write_text(sh_src, encoding="utf-8")
+    (root / "deck.ps1").write_text(ps_src, encoding="utf-8")
+    (root / name).write_text(mutated, encoding="utf-8")
+    found: list[str] = []
+    if diag_fn:
+        diag_fn(found, root)
+    return found
+
+mut_sh = sh_src.replace(
     'echo "  \\$HOME/.local/share/Fatiao/knowledge/runtime/venv/bin/python3" >&2\n', "")
-(fake_launcher_root / "deck.sh").write_text(mutated_launcher, encoding="utf-8")
-mut_diag: list[str] = []
-if diag_fn:
-    diag_fn(mut_diag, fake_launcher_root)
-check("D-NEW9 the launcher-diagnostic gate catches an omitted candidate",
-      bool(mut_diag), str(mut_diag))
+check("D-NEW9 the gate catches a candidate omitted from deck.sh's no-python text",
+      bool(_diag_problems("deck.sh", mut_sh)), str(_diag_problems("deck.sh", mut_sh)))
+
+mut_ps = ps_src.replace(
+    "  `$env:APPDATA\\Fatiao\\pyruntime\\pbs\\extracted\\python\\python.exe\n", "")
+check("D-NEW9 the gate catches a candidate omitted from deck.ps1's no-python text",
+      bool(_diag_problems("deck.ps1", mut_ps)), str(_diag_problems("deck.ps1", mut_ps)))
+
+fake_ps = ps_src.replace(
+    "  `$env:APPDATA\\Fatiao\\knowledge\\runtime\\pbs\\extracted\\python\\python.exe\n",
+    "  `$env:APPDATA\\Fatiao\\knowledge|pyruntime\\pbs\\extracted\\python\\python.exe\n")
+check("D-NEW9 the gate catches the fabricated `knowledge|pyruntime` deck.ps1 path",
+      bool(_diag_problems("deck.ps1", fake_ps)), str(_diag_problems("deck.ps1", fake_ps)))
 
 # ── payload attributes vs real references (round-7 follow-up) ─────────────
 # A `src=` inside ANOTHER attribute's value is not an attribute of the tag. The

@@ -59,9 +59,13 @@ return (ctx) => {
       const next = await call('cfPublishStatus')
       if (next && typeof next === 'object') {
         setState(next)
-        // Prefill from the last published address (or the configured default port) so a
-        // repeat publish is one click; anything else is typed by the user.
-        if (next.lastTarget) setTarget((cur) => (cur ? cur : String(next.lastTarget)))
+        // Prefill from the newest remembered address (or the configured default port
+        // while nothing has been published yet) so a repeat publish is one click;
+        // anything else is typed by the user.
+        const remembered = Array.isArray(next.lastTargets) ? next.lastTargets[0] : ''
+        const fallback = next.options && next.options.defaultPort ? String(next.options.defaultPort) : ''
+        const prefill = remembered ? String(remembered) : fallback
+        if (prefill) setTarget((cur) => (cur ? cur : prefill))
       }
       return next
     }, [])

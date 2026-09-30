@@ -946,15 +946,26 @@ export function htmlToDeckModel(html: string, prefer?: Set<string>): DeckModel {
 
 // ── High-level buffers (reuse existing writers) ──────────────────────────────
 
-/** Slide canvas in px, read from the deck container (inline --deck-w/h, data-w/h, inline or CSS size). */
-function deckCanvasSize(html: string): { w: number; h: number } | null {
+/**
+ * Slide canvas in px, read from the deck container (inline --deck-w/h, data-w/h, inline or CSS size).
+ *
+ * A wrapper-less deck (renderDeck output / imported pptx-converted html) has no `.deck` container and
+ * states its canvas on the first `section.slide` inline style, or in the document's own `@page{size:}`.
+ * Those two fallbacks mirror pdf/rasterPdf.resolveCanvas exactly - the same rules, re-implemented here
+ * because rasterPdf imports Electron and this module must stay importable from a plain-node selfcheck.
+ * Without them the 1920x1080 template default was assumed for a 960px deck, so deckMeasure laid the deck
+ * out at 1920 and every font measured at 1280/1920 of its size (half-size text in the exported pptx).
+ * Exported so the resolution can be asserted directly (the Electron measure half cannot).
+ */
+export function deckCanvasSize(html: string): { w: number; h: number } | null {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { parseHTML } = require('linkedom')
     const wrapped = /<html[\s>]/i.test(html) ? html : `<html><head></head><body>${html}</body></html>`
     const { document } = parseHTML(wrapped) as { document: Document }
     if (!document.querySelector('section.slide, .slide')) return null
-    for (const deck of Array.from(document.querySelectorAll('.deck')) as unknown as Element[]) {
+    const deckEls = Array.from(document.querySelectorAll('.deck')) as unknown as Element[]
+    for (const deck of deckEls) {
       const style = deck.getAttribute('style') ?? ''
       const wv = /--deck-w\s*:\s*(\d+)px/.exec(style)
       const hv = /--deck-h\s*:\s*(\d+)px/.exec(style)
@@ -965,6 +976,29 @@ function deckCanvasSize(html: string): { w: number; h: number } | null {
       const wm = /(?:^|;)\s*width\s*:\s*(\d+)px/.exec(style)
       const hm = /(?:^|;)\s*height\s*:\s*(\d+)px/.exec(style)
       if (wm && hm) return { w: Number(wm[1]), h: Number(hm[1]) }
+    }
+    if (deckEls.length === 0) {
+      // Wrapper-less deck: the first slide states its own pixel canvas inline (renderDeck sections do).
+      const slide = document.querySelector('section.slide') as unknown as Element | null
+      const slideStyle = slide?.getAttribute('style') ?? ''
+      const swM = /(?:^|[;\s])width\s*:\s*(\d+(?:\.\d+)?)px/i.exec(slideStyle)
+      const shM = /(?:^|[;\s])height\s*:\s*(\d+(?:\.\d+)?)px/i.exec(slideStyle)
+      const sw = swM ? Math.round(Number(swM[1])) : 0
+      const sh = shM ? Math.round(Number(shM[1])) : 0
+      if (sw > 0 && sh > 0) return { w: sw, h: sh }
+      // ...then the document's own print rule: @page{size:Npx Mpx}. Searched in the raw html (the
+      // size lives inside <style>, which the DOM only hands back as text) minus comments/scripts,
+      // matching rasterPdf.resolveCanvas so the pdf and pptx paths agree on the canvas.
+      const pageScope = html
+        .replace(/<!--[\s\S]*?-->/g, ' ')
+        .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+        .replace(/\/\*[\s\S]*?\*\//g, ' ')
+      const page = /@page[^{]*\{[^}]*\bsize\s*:\s*(\d+(?:\.\d+)?)px\s+(\d+(?:\.\d+)?)px/i.exec(pageScope)
+      if (page) {
+        const pw = Math.round(Number(page[1]))
+        const ph = Math.round(Number(page[2]))
+        if (pw > 0 && ph > 0) return { w: pw, h: ph }
+      }
     }
     const css = Array.from(document.querySelectorAll('style')).map((s) => s.textContent ?? '').join('\n')
     const rule = /(?:^|\})\s*\.deck\s*\{([^}]*)\}/.exec(css)

@@ -117,6 +117,17 @@ function maskNonMarkup(html: string): string {
     .replace(/<!--[\s\S]*?-->/g, blank)
 }
 
+/**
+ * The exact element set the string counter (`firstDeckSlideCount`) counts, as an in-page expression.
+ * The counter and the capture MUST select the same elements: when they disagreed (`total !== expected`)
+ * the raster path silently returned null and fell back to vector printing (a wrapper-less
+ * `<div class="slides"><section class="slide">…` deck counted 2 but the capture found 0).
+ * With a `.deck` container: its direct `section`/`div.slide` children. Without one: every top-level
+ * `section.slide` (nested slides are not extra pages), so a wrapper div no longer hides the pages.
+ */
+export const DECK_SLIDE_COLLECTOR_JS =
+  '(function(){var d=document.querySelector(".deck");var out=[];if(d){for(var i=0;i<d.children.length;i++){var c=d.children[i];if((c.tagName==="SECTION"||c.tagName==="DIV")&&/\\bslide\\b/.test(c.className||""))out.push(c)}return out}var all=document.querySelectorAll("section.slide");for(var j=0;j<all.length;j++){var s=all[j];var nested=false;for(var p=s.parentElement;p;p=p.parentElement){if(p.tagName==="SECTION"&&/\\bslide\\b/.test(p.className||"")){nested=true;break}}if(!nested)out.push(s)}return out})()'
+
 export function firstDeckSlideCount(html: string): number | null {
   const source = maskNonMarkup(html)
   const tagRe = /<(\/?)([a-zA-Z][\w:-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g
@@ -399,7 +410,7 @@ export async function captureDeckPngs(
     }
     await new Promise((r) => setTimeout(r, 120))
     const total = (await win.webContents.executeJavaScript(
-      '(function(){var d=document.querySelector(".deck")||document.body;if(!d)return 0;var n=0;for(var i=0;i<d.children.length;i++){var c=d.children[i];if(c.tagName==="SECTION"&&/\\bslide\\b/.test(c.className||""))n++}return n})()',
+      `(function(){return ${DECK_SLIDE_COLLECTOR_JS}.length})()`,
       true,
     )) as number
     if (!total || total !== expected) return null
@@ -410,7 +421,7 @@ export async function captureDeckPngs(
     const elementJobs = opts?.elementJobs ?? []
     for (let i = 0; i < total; i++) {
       await win.webContents.executeJavaScript(
-        `(function(){var d=document.querySelector(".deck")||document.body;var s=[];for(var k=0;k<d.children.length;k++){var c=d.children[k];if(c.tagName==="SECTION"&&/\\bslide\\b/.test(c.className||""))s.push(c)}for(var j=0;j<s.length;j++){s[j].classList.toggle("raster-target", j===${i})}return true})()`,
+        `(function(){var s=${DECK_SLIDE_COLLECTOR_JS};for(var j=0;j<s.length;j++){s[j].classList.toggle("raster-target", j===${i})}return true})()`,
         true,
       )
       // Ensure the newly revealed frame has been painted: double rAF before first capture

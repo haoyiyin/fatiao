@@ -390,31 +390,55 @@ def check_wrappers(problems: list[str]) -> int:
             ok += 1
     return ok
 
-def check_launcher_diagnostics(problems: list[str], root: Path = ROOT) -> int:
-    """deck.sh's "no python" text must name every candidate it probes, and only those.
+def _launcher_probes(name: str, text: str) -> list[str]:
+    """The interpreter candidates a launcher probes, as the tokens that appear in it.
 
-    It printed a fabricated `knowledge|pyruntime/runtime/venv/bin/python3` (an extra
-    `runtime/`) and omitted the real `~/.local/share/Fatiao/knowledge/runtime/venv`
-    candidate, so the one diagnostic a stuck user gets pointed at the wrong paths
-    (issue #7 D-NEW9). Every probed path is compared literally against the message.
+    `deck.sh` spells them as double-quoted `"$APPDATA/…"` / `"$HOME/…"` strings; `deck.ps1`
+    spells them as single-quoted path tails (each carrying a backslash) that it joins onto
+    `$env:APPDATA` at runtime, so its generated diagnostic embeds them verbatim too.
     """
-    path = root / "deck.sh"
-    if not path.is_file():
-        problems.append("missing deck.sh")
-        return 0
-    text = path.read_text(encoding="utf-8")
-    marker = "no python interpreter found"
-    if marker not in text:
-        problems.append("deck.sh lost its no-python diagnostic")
-        return 0
-    diagnostic = text[text.index(marker):]
-    probes = re.findall(r'"(\$(?:APPDATA|HOME)/[^"]*python[^"]*)"', text)
-    missing = [probe for probe in probes if probe not in diagnostic]
-    if missing:
-        problems.append(
-            "deck.sh no-python text does not name candidate(s) it probes: " + ", ".join(missing)
-        )
-    return len(probes)
+    if name.endswith(".ps1"):
+        return re.findall(r"'([^'\n]*\\[^'\n]*python[^'\n]*)'", text, re.I)
+    return re.findall(r'"(\$(?:APPDATA|HOME)/[^"\n]*python[^"\n]*)"', text, re.I)
+
+
+def check_launcher_diagnostics(problems: list[str], root: Path = ROOT) -> int:
+    """Each launcher's "no python" text must name every candidate it probes, and only those.
+
+    deck.sh once printed a fabricated `knowledge|pyruntime/runtime/venv/bin/python3` (an extra
+    `runtime/`) and omitted the real `~/.local/share/Fatiao/knowledge/runtime/venv` candidate;
+    deck.ps1 printed the same impossible `knowledge|pyruntime` concatenation and dropped two of
+    its four candidates. This is the one diagnostic a stuck user gets, so every probed path is
+    compared literally against the message and the fabricated joined path is rejected outright
+    (issue #7 D-NEW9).
+    """
+    total = 0
+    for name in ("deck.sh", "deck.ps1"):
+        path = root / name
+        if not path.is_file():
+            problems.append(f"missing {name}")
+            continue
+        text = path.read_text(encoding="utf-8")
+        marker = "no python interpreter found"
+        if marker not in text:
+            problems.append(f"{name} lost its no-python diagnostic")
+            continue
+        diagnostic = text[text.index(marker):]
+        probes = _launcher_probes(name, text)
+        if not probes:
+            problems.append(
+                f"{name} declares no interpreter candidates to compare against its diagnostic"
+            )
+            continue
+        total += len(probes)
+        missing = [probe for probe in probes if probe not in diagnostic]
+        if missing:
+            problems.append(
+                f"{name} no-python text does not name candidate(s) it probes: " + ", ".join(missing)
+            )
+        if re.search(r"knowledge\s*\|\s*pyruntime", diagnostic):
+            problems.append(f"{name} no-python text contains a fabricated `knowledge|pyruntime` path")
+    return total
 
 # A doc that calls the skill through `$SKILL` must define it once (issue #7 D-NEW8): 33
 # documented command lines used it, defined nowhere, so a literal copy failed with

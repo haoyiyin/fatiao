@@ -426,10 +426,24 @@ export function isRasterPdfDeck(html: string, format?: PdfPrintFormat): boolean 
   // A slide section is the deck signal on its own: imported pptx-converted decks and renderDeck
   // output carry `section.slide` but no `.deck` wrapper. Without a slide there is nothing to
   // capture, so a bare `.deck` container stays on the vector path.
-  if (typeof html === 'string' && html.includes('section') && /class\s*=\s*["'][^"']*\bslide\b/.test(html)) {
-    return true
+  //
+  // Element-level, not substring: the old test looked for the bare text `section` plus a
+  // `\bslide\b` class prefix anywhere in the raw html. That matched prose ("Section list"), a
+  // commented-out `<!-- <section class="slide"> -->`, a `<style>` rule naming `.slide`, and
+  // `slide-thumb`/`slide-nav`-prefixed classes — so a plain html report was routed to the raster
+  // deck path (footer dropped, a 1920x1080 @page injected, slides flattened). A real `section.slide`
+  // ELEMENT is the only signal that means there are slides to capture: parsing makes comment/style
+  // bodies text nodes, and the `.slide` selector matches the exact class token, not a prefix.
+  if (typeof html !== 'string' || html === '') return false
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { parseHTML } = require('linkedom')
+    const wrapped = /<html[\s>]/i.test(html) ? html : `<html><head></head><body>${html}</body></html>`
+    const { document } = parseHTML(wrapped) as { document: Document }
+    return document.querySelector('section.slide') !== null
+  } catch {
+    return false
   }
-  return false
 }
 
 async function tryRasterPdf(html: string, pdfFileAbs: string, format?: PdfPrintFormat): Promise<boolean> {

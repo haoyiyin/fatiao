@@ -22,7 +22,7 @@ full_decks=14`). Fatiao's WebDeckEditor runs it natively at **1920×1080 with ru
 
 ## Scope — slides only
 
-This skill produces **slidess**: a sequence of 16:9 pages, meant to be presented or exported in
+This skill produces **slides**: a sequence of 16:9 pages, meant to be presented or exported in
 order. The canvas is always **1920×1080**. One idea per page.
 
 It is **not** a general "make a nice HTML graphic" skill. If the request is one of these, say so and

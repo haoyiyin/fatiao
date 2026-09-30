@@ -62,8 +62,9 @@ themes are the design system's own rules, and flagging them made every template-
 
 Reject: `class="gradient-text"`, `background-clip: text`, `background-clip:text`, `-webkit-background-clip: text` (case-insensitive).
 
-**This includes the class route.** A class whose rule declares `background-clip:text` — the bundled
-`animations.css` defines two, `gradient-text` and `anim-gradient-flow` — is the same failure with a
+**This includes the class route.** A class whose rule declares `background-clip:text` — the design
+system's `gradient-text` / `anim-gradient-flow` classes are the classic offenders (the skill ships no
+animation CSS, but a theme or a copied snippet can still carry the rule) — is the same failure with a
 different spelling, so `lint-deck.py` reads the class names out of the document's own CSS and flags any
 slide element wearing one. It caught a real generated slides (cover + closing titles) that had passed the
 literal-only check. Use a flat `color:var(--accent)`, or a `var(--grad)` block/rule as the graphic.

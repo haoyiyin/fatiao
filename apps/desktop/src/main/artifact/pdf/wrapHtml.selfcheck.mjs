@@ -437,4 +437,29 @@ const FRAG = '<div class="bp-doc"><p>测试</p></div>'
   assert(kept(suffixDecl) === suffixDecl, '17 suffix-property deck idempotent')
 }
 
+// 18 attribute-NAME anchoring: `\bmedia` also matched inside `data-media=` / `x-media=` (a `-` is a
+// non-word char, so the `\b` boundary held right before "media"), so an unrelated attribute made the
+// sheet look screen-only and suppressed a real author @page. Only a genuine `media` attribute may
+// gate the sheet by media type.
+{
+  const deckAttrs = (attrs, style) => `<!DOCTYPE html><html><head><style ${attrs}>${style}</style></head><body><section class="slide">a</section></body></html>`
+  const kept = (html) => wrapHtmlDocument(html, { format: 'deck' })
+  const PROFILE = '@page{size:1920px 1080px;margin:0}'
+  const AUTHOR = '@page{size:960px 720px;margin:0}'
+  // an attribute whose name merely ENDS in "media" is not the media attribute -> the sheet applies
+  // for print, so the author @page is real and the profile size must be suppressed.
+  for (const attrs of ['data-media="screen"', 'x-media="screen"', 'data-media="print"', 'data-media=screen', 'data-media="not print"']) {
+    const out = kept(deckAttrs(attrs, AUTHOR))
+    assert(!out.includes(PROFILE), `18 <style ${attrs}> is not the media attribute — author @page wins`)
+    assert(out.includes(AUTHOR), `18 <style ${attrs}> author @page kept`)
+  }
+  // the real media attribute keeps its semantics exactly as before
+  assert(kept(deckAttrs('media="screen"', AUTHOR)).includes(PROFILE), '18 media="screen" still gates the sheet (profile applies)')
+  assert(!kept(deckAttrs('media="print"', AUTHOR)).includes(PROFILE), '18 media="print" applies in print (author wins)')
+  assert(!kept(deckAttrs('', AUTHOR)).includes(PROFILE), '18 no media attribute applies in print (author wins)')
+  // both present: the genuine media attribute decides
+  assert(kept(deckAttrs('data-media="screen" media="screen"', AUTHOR)).includes(PROFILE), '18 real media="screen" still gates alongside a data-media attribute')
+  assert(!kept(deckAttrs('data-media="screen" media="print"', AUTHOR)).includes(PROFILE), '18 real media="print" decides alongside a data-media attribute')
+}
+
 console.log('wrapHtml.selfcheck: all passed')

@@ -8,6 +8,10 @@
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $deck = Join-Path $here 'scripts\deck.py'
 
+# The interpreter probe table. The "no python" diagnostic below lists these SAME four
+# candidates, one line each, and `scripts/check_consistency.py` fails if the two ever
+# diverge (issue #7 D-NEW9: the message used to fold two of them into the impossible
+# `knowledge|pyruntime\pbs\extracted\python\python.exe` and drop the fourth).
 $candidates = @()
 if ($env:APPDATA) {
     $root = Join-Path $env:APPDATA 'Fatiao'
@@ -39,11 +43,13 @@ if ($py) {
     exit $LASTEXITCODE
 }
 
+# One line per path the loop above actually probes, in the same order (issue #7 D-NEW9).
 Write-Error @"
 fatiao-slides: no python interpreter found. Looked at:
-  $env:APPDATA\Fatiao\knowledge\runtime\venv\Scripts\python.exe
-  $env:APPDATA\Fatiao\pyruntime\venv\Scripts\python.exe
-  $env:APPDATA\Fatiao\knowledge|pyruntime\pbs\extracted\python\python.exe
+  `$env:APPDATA\Fatiao\knowledge\runtime\venv\Scripts\python.exe
+  `$env:APPDATA\Fatiao\pyruntime\venv\Scripts\python.exe
+  `$env:APPDATA\Fatiao\knowledge\runtime\pbs\extracted\python\python.exe
+  `$env:APPDATA\Fatiao\pyruntime\pbs\extracted\python\python.exe
   PATH: python3, python, py -3
 "@
 exit 127

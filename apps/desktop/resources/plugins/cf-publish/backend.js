@@ -589,7 +589,7 @@ export function register(bridge) {
   })
   bridge.registerService('cfPublishStatus', () => status())
   bridge.registerService('cfPublishStart', (args) => startTunnel(args))
-  bridge.registerService('cfPublishStop', () => stopTunnel())
+  bridge.registerService('cfPublishStop', (args) => stopTunnel(args))
   bridge.registerService('cfPublishOptions', () => readOptions())
 
   bridge.registerTool('publish-service', (args) => toolPublish(args))

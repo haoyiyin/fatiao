@@ -418,9 +418,12 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
         {
           const SHAPE_TAGS = new Set(['sp', 'pic', 'graphicFrame', 'grpSp', 'cxnSp'])
           let synth = 0
-          // helper: master/layout shapes carrying p:ph are placeholders — PowerPoint never renders
-          // their prompt text ("Click to edit Master title style") in the slideshow, so drop the whole shape.
-          // Only the OOXML placeholder edge p:nvPr > p:ph counts, resolved against xmlns bindings:
+          // master/layout shapes carrying p:ph are placeholders: PowerPoint never renders their prompt
+          // text ("Click to edit Master title style") in the slideshow (E5), but the shape itself is
+          // part of the master's visual design — a filled/texted placeholder must keep its fill, line,
+          // blipFill and geometry, only the prompt text goes. Dropping the whole shape (and, because the
+          // old scan was a whole-subtree DFS, every sibling in a p:grpSp that contained any p:ph) lost
+          // master visuals. Only the shape's OWN p:nvPr > p:ph counts, resolved against xmlns bindings:
           // a whole-subtree local-name scan also dropped deco shapes with a foreign <x:ph/> descendant (E5 review).
           const P_NS = 'http://schemas.openxmlformats.org/presentationml/2006/main'
           const nsOfPrefix = (el: Element, prefix: string): string | null => {
@@ -433,22 +436,49 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
             }
             return null
           }
-          const hasPlaceholder = (root: Element): boolean => {
-            const stack: Element[] = [root]
-            while (stack.length) {
-              const cur = stack.pop()!
-              for (const c of Array.from(cur.children)) {
-                const el = c as Element
-                if (localEl(cur) === 'nvPr' && localEl(el) === 'ph') {
-                  const raw = ((el as unknown as { localName?: string }).localName ?? (el as unknown as { tagName?: string }).tagName ?? '') as string
+          // The placeholder edge is the shape's OWN nv<X>Pr > nvPr > ph (never a nested group's), so a
+          // group is judged by each child shape, not by a descendant placeholder anywhere beneath it.
+          const isOwnPlaceholder = (shape: Element): boolean => {
+            for (const nvHolder of Array.from(shape.children)) {
+              const hln = localEl(nvHolder as Element)
+              if (hln.slice(0, 2) !== 'nv' || !/Pr$/.test(hln)) continue
+              for (const nvPr of Array.from((nvHolder as Element).children)) {
+                if (localEl(nvPr as Element) !== 'nvPr') continue
+                for (const ph of Array.from((nvPr as Element).children)) {
+                  if (localEl(ph as Element) !== 'ph') continue
+                  const raw = ((ph as unknown as { localName?: string }).localName ?? (ph as unknown as { tagName?: string }).tagName ?? '') as string
                   const colon = raw.indexOf(':')
-                  const ns = nsOfPrefix(el, colon < 0 ? '' : raw.slice(0, colon))
+                  const ns = nsOfPrefix(ph as Element, colon < 0 ? '' : raw.slice(0, colon))
                   if (ns == null || ns === P_NS) return true
                 }
-                stack.push(el)
               }
             }
             return false
+          }
+          // Blank the literal prompt text on a placeholder (its own p:txBody > a:t nodes) while keeping
+          // p:spPr (fill/line/geom/blipFill) and the paragraph/run formatting, so the shape still renders
+          // without the prompt. Empty-text paragraphs are dropped by readShapeText, so no prompt leaks.
+          const stripPlaceholderPrompt = (shape: Element): void => {
+            let tx: Element | null = null
+            for (const c of Array.from(shape.children)) if (localEl(c as Element) === 'txBody') { tx = c as Element; break }
+            if (!tx) return
+            const stack: Element[] = [tx]
+            while (stack.length) {
+              const cur = stack.pop()!
+              if (localEl(cur) === 't') { cur.textContent = ''; continue }
+              for (const c of Array.from(cur.children)) stack.push(c as Element)
+            }
+          }
+          // Strip prompts from a merged shape, recursing through groups so non-placeholder siblings inside
+          // a p:grpSp survive instead of the group being dropped wholesale.
+          const stripPromptsInShape = (shape: Element): void => {
+            if (isOwnPlaceholder(shape)) stripPlaceholderPrompt(shape)
+            if (localEl(shape) === 'grpSp') {
+              for (const c of Array.from(shape.children)) {
+                const cln = localEl(c as Element)
+                if (SHAPE_TAGS.has(cln)) stripPromptsInShape(c as Element)
+              }
+            }
           }
           const collectRelsSync = (xml: string): Map<string, string> => {
             const m = new Map<string, string>()
@@ -538,7 +568,9 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
                 for (const child of srcChildren) {
                   const ln = localEl(child)
                   if (!SHAPE_TAGS.has(ln)) continue
-                  if (hasPlaceholder(child)) continue
+                  // Keep the shape (geometry/fill/line/picture) and only blank placeholder prompt text;
+                  // groups are recursed so non-placeholder siblings inside them are preserved.
+                  stripPromptsInShape(child)
                   if (ln === 'sp' && isInvisibleDummy(child)) continue
                   // remap r:embed inside this subtree
                   if (srcRelMap) {

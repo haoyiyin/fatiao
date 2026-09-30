@@ -596,4 +596,36 @@ section{background:var(--bg);color:var(--text-1)}
     'a degenerate slide rect falls back to the canvas box (no division by zero)')
 }
 
+
+// ── wrapper-less deck canvas (the pptx font-scale bug) ──
+// A deck with no `.deck` container (renderDeck output / imported pptx-converted html) states its canvas
+// on the first section.slide or in @page{size:}. deckCanvasSize used to fall back to the 1920x1080
+// template default, so deckMeasure laid a 960px deck out at 1920 and the 1280/1920 font scale (instead
+// of 1280/960) halved every size in the exported pptx. The pdf path (rasterPdf.resolveCanvas) already
+// resolved it; this pins the pptx path to the same rules.
+{
+  const wrapLess = '<!DOCTYPE html><html><head><style>@page{size:960px 720px;margin:0}</style></head><body>'
+    + '<section class="slide" style="position:relative;width:960px;height:720px">a</section>'
+    + '<section class="slide" style="position:relative;width:960px;height:720px">b</section></body></html>'
+  const c1 = ef.deckCanvasSize(wrapLess)
+  ok(c1 && c1.w === 960 && c1.h === 720, `wrapper-less deck canvas is the slide's own 960x720, not the 1920 fallback (got ${JSON.stringify(c1)})`)
+
+  const pageOnly = '<!DOCTYPE html><html><head><style>@page{size:960px 720px;margin:0}</style></head><body>'
+    + '<section class="slide">x</section></body></html>'
+  const c2 = ef.deckCanvasSize(pageOnly)
+  ok(c2 && c2.w === 960 && c2.h === 720, `wrapper-less deck with only @page resolves 960x720 (got ${JSON.stringify(c2)})`)
+
+  const renderDeckOut = '<style data-deck-print>@page{size:1280px 720px;margin:0}</style>'
+    + '<section class="slide" data-bp-slide="0" style="position:relative;width:1280px;height:720px;overflow:hidden">a</section>'
+  const c3 = ef.deckCanvasSize(renderDeckOut)
+  ok(c3 && c3.w === 1280 && c3.h === 720, `renderDeck output resolves its 1280x720 canvas (got ${JSON.stringify(c3)})`)
+
+  // the .deck path is unchanged
+  const withDeck = '<div class="deck" style="--deck-w:1920px;--deck-h:1080px"><section class="slide">x</section></div>'
+  const c4 = ef.deckCanvasSize(withDeck)
+  ok(c4 && c4.w === 1920 && c4.h === 1080, 'a .deck container still reads its --deck-w/--deck-h canvas')
+
+  ok(ef.deckCanvasSize('<html><body><h1>report</h1></body></html>') === null, 'a document with no slide has no deck canvas')
+}
+
 console.log(`\nALL PASS (${n} assertions)`)
