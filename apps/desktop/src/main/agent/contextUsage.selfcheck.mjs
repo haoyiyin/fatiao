@@ -20,14 +20,12 @@ import {
 
 let checks = 0
 let failed = 0
+// Registered, then run sequentially at the bottom so async bodies are awaited
+// (an un-awaited async check would let a failure escape as an unhandled
+// rejection and still print "N/N passed").
+const tests = []
 function check(name, fn) {
-  checks++
-  try {
-    fn()
-  } catch (e) {
-    failed++
-    console.error(`FAIL  ${name}: ${e.message}`)
-  }
+  tests.push({ name, fn })
 }
 
 // ── estimateMessageTokens ────────────────────────────────────────────────
@@ -158,37 +156,70 @@ check('missing provider/model → null', () => {
 
 // ── compactBeforeWindowDrop ─────────────────────────────────────────────
 function makeStub(sessionModel, usage, opts = {}) {
-  const calls = { compact: 0, setModel: [] }
+  const calls = { compact: 0, setModel: [], order: [] }
+  let currentUsage = usage
   const session = {
     model: sessionModel,
-    getContextUsage: usage === 'throw' ? () => { throw new Error('boom') } : () => usage,
+    getContextUsage: usage === 'throw' ? () => { throw new Error('boom') } : () => currentUsage,
+    messages: opts.messages,
     compact: async () => {
       calls.compact++
+      calls.order.push('compact')
       if (opts.compactThrows) throw new Error('summarize failed')
+      if (opts.afterMessages) {
+        session.messages = opts.afterMessages
+        // Real pi answers `tokens: null` again after a compaction (no assistant
+        // usage past the new compaction boundary) — model that by default.
+        currentUsage = opts.afterUsage ?? {
+          tokens: null,
+          contextWindow: (currentUsage && currentUsage.contextWindow) || 0,
+          percent: null,
+        }
+      }
     },
     setModel: async (m) => {
       calls.setModel.push(m.id)
+      calls.order.push(`setModel:${m.id}`)
       session.model = m
     },
   }
   return { session, calls }
 }
+/** Run `fn` with console.warn captured (the guard warns after a failed fit). */
+async function captureWarns(fn) {
+  const warns = []
+  const orig = console.warn
+  console.warn = (...args) => warns.push(args.map(String).join(' '))
+  try {
+    return { result: await fn(), warns }
+  } finally {
+    console.warn = orig
+  }
+}
+/** One user message carrying ~`tokens` tokens (4 chars per token). */
+const textOf = (tokens) => [{ role: 'user', content: 'x'.repeat(tokens * 4) }]
 const big = { provider: 'p', id: 'big', contextWindow: 200_000 }
 const small = { provider: 'p', id: 'small', contextWindow: 64_000 }
 
 check('fits target → no compaction, session untouched', async () => {
   const { session, calls } = makeStub(big, { tokens: 10_000, contextWindow: 200_000, percent: 5 })
-  await compactBeforeWindowDrop(session, small, [big])
+  const { result, warns } = await captureWarns(() => compactBeforeWindowDrop(session, small, [big]))
+  assert.deepEqual(result, { compacted: false, fits: true })
   assert.equal(calls.compact, 0)
   assert.equal(session.model, big)
+  assert.deepEqual(warns, [], 'nothing to compact → no warn')
 })
 check('shrinking window → compacts with the big model and returns to target', async () => {
-  const { session, calls } = makeStub(big, { tokens: 100_000, contextWindow: 200_000, percent: 50 })
-  const busy = []
-  const ok = await compactBeforeWindowDrop(session, small, [big], {
-    onCompactingChange: (b) => busy.push(b),
+  const { session, calls } = makeStub(big, { tokens: 100_000, contextWindow: 200_000, percent: 50 }, {
+    messages: textOf(100_000),
+    afterMessages: textOf(30_000),
   })
-  assert.equal(ok, true)
+  const busy = []
+  const { result } = await captureWarns(() =>
+    compactBeforeWindowDrop(session, small, [big], { onCompactingChange: (b) => busy.push(b) }),
+  )
+  assert.equal(result.compacted, true)
+  assert.equal(result.fits, true)
   assert.equal(calls.compact, 1)
   assert.deepEqual(calls.setModel, ['small'])
   assert.equal(session.model, small)
@@ -196,35 +227,100 @@ check('shrinking window → compacts with the big model and returns to target', 
 })
 check('borrows the transcript model on a cold start (session already on target)', async () => {
   const { session, calls } = makeStub(small, { tokens: 100_000, contextWindow: 64_000, percent: 156 })
-  const ok = await compactBeforeWindowDrop(session, small, [big])
-  assert.equal(ok, true)
+  const { result } = await captureWarns(() => compactBeforeWindowDrop(session, small, [big]))
+  assert.equal(result.compacted, true)
   assert.deepEqual(calls.setModel, ['big', 'small'])
   assert.equal(session.model, small)
 })
 check('no candidate can hold the context → no compaction, still on target', async () => {
   const { session, calls } = makeStub(small, { tokens: 100_000, contextWindow: 64_000, percent: 156 })
-  const ok = await compactBeforeWindowDrop(session, small, [])
-  assert.equal(ok, false)
+  const { result } = await captureWarns(() => compactBeforeWindowDrop(session, small, []))
+  assert.deepEqual(result, { compacted: false, fits: false })
   assert.equal(calls.compact, 0)
   assert.equal(session.model, small)
 })
 check('null tokens (post-compaction) → nothing to do', async () => {
   const { session, calls } = makeStub(big, { tokens: null, contextWindow: 200_000, percent: null })
-  assert.equal(await compactBeforeWindowDrop(session, small, [big]), false)
+  const { result } = await captureWarns(() => compactBeforeWindowDrop(session, small, [big]))
+  assert.deepEqual(result, { compacted: false, fits: false })
   assert.equal(calls.compact, 0)
 })
-check('compaction failure → returns false but leaves the session on target', async () => {
+check('compaction failure → no compaction, leaves the session on target', async () => {
   const { session, calls } = makeStub(small, { tokens: 100_000, contextWindow: 64_000, percent: 156 }, { compactThrows: true })
-  const ok = await compactBeforeWindowDrop(session, small, [big])
-  assert.equal(ok, false)
+  const { result } = await captureWarns(() => compactBeforeWindowDrop(session, small, [big]))
+  assert.equal(result.compacted, false)
   assert.deepEqual(calls.setModel, ['big', 'small'])
   assert.equal(session.model, small)
 })
 check('throwing getContextUsage → no compaction', async () => {
   const { session, calls } = makeStub(big, 'throw')
-  assert.equal(await compactBeforeWindowDrop(session, small, [big]), false)
+  const { result } = await captureWarns(() => compactBeforeWindowDrop(session, small, [big]))
+  assert.equal(result.compacted, false)
   assert.equal(calls.compact, 0)
 })
 
+// ── compactBeforeWindowDrop: post-compaction `tokens: null` (issue #13 ①) ──
+check('(a) pi reports tokens:null but messages carry the context → still compacts', async () => {
+  // The natural path: a compaction just ran, so pi answers `tokens: null`; the
+  // user now switches to a smaller window. The chars/4 estimate must drive the
+  // guard, summarize with a model that holds it, then land on the target.
+  const { session, calls } = makeStub(small, { tokens: null, contextWindow: 64_000, percent: null }, {
+    messages: textOf(100_000),
+    afterMessages: textOf(30_000),
+  })
+  const busy = []
+  const { result, warns } = await captureWarns(() =>
+    compactBeforeWindowDrop(session, small, [big], { onCompactingChange: (b) => busy.push(b) }),
+  )
+  assert.deepEqual(result, { compacted: true, fits: true })
+  assert.deepEqual(calls.order, ['setModel:big', 'compact', 'setModel:small'])
+  assert.deepEqual(calls.setModel, ['big', 'small'])
+  assert.equal(session.model, small)
+  assert.deepEqual(busy, [true, false])
+  assert.deepEqual(warns, [])
+})
+check('(b) tokens:null and no messages → no compaction (safe no-op)', async () => {
+  const { session, calls } = makeStub(small, { tokens: null, contextWindow: 64_000, percent: null })
+  const { result, warns } = await captureWarns(() => compactBeforeWindowDrop(session, small, [big]))
+  assert.deepEqual(result, { compacted: false, fits: false })
+  assert.equal(calls.compact, 0)
+  assert.deepEqual(calls.setModel, [])
+  assert.equal(session.model, small)
+  assert.deepEqual(warns, [], 'no count → never guess, and never warn')
+})
+check('(c) compaction still over the target window → fits:false + one warning', async () => {
+  const { session, calls } = makeStub(big, { tokens: null, contextWindow: 200_000, percent: null }, {
+    messages: textOf(100_000),
+    afterMessages: textOf(100_000), // compaction could not shrink it below 64k
+  })
+  const { result, warns } = await captureWarns(() => compactBeforeWindowDrop(session, small, [big]))
+  assert.deepEqual(result, { compacted: true, fits: false })
+  assert.equal(calls.compact, 1)
+  assert.deepEqual(calls.setModel, ['small'])
+  assert.equal(warns.length, 1)
+  assert.match(warns[0], /compaction before window drop/)
+  assert.match(warns[0], /100000 tokens/)
+  assert.match(warns[0], /p\/small/)
+  assert.match(warns[0], /64000 window/)
+})
+check('(d) compaction result fits the target window → fits:true, no warning', async () => {
+  const { session } = makeStub(big, { tokens: null, contextWindow: 200_000, percent: null }, {
+    messages: textOf(120_000),
+    afterMessages: textOf(30_000),
+  })
+  const { result, warns } = await captureWarns(() => compactBeforeWindowDrop(session, small, [big]))
+  assert.deepEqual(result, { compacted: true, fits: true })
+  assert.deepEqual(warns, [])
+})
+
+for (const t of tests) {
+  checks++
+  try {
+    await t.fn()
+  } catch (e) {
+    failed++
+    console.error(`FAIL  ${t.name}: ${e.message}`)
+  }
+}
 console.log(`${checks - failed}/${checks} passed`)
 if (failed > 0) process.exit(1)

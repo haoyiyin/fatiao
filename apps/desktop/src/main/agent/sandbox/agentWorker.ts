@@ -10,8 +10,13 @@ import { detectShellRuntime } from '../shellDetect'
 import { traceCategoryField, safeSystemPromptPreview } from '../traceEvents'
 import { toolResultText } from '../toolResultText'
 import type { AgentEvent } from '../types'
-import { emitContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from '../contextUsage'
-import { classifyAgentError } from '../agentErrors'
+import { emitContextUsage, readContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from '../contextUsage'
+import {
+  classifyAgentError,
+  shouldWarnContextStuck,
+  contextStuckWarnBucket,
+  CONTEXT_STUCK_NOTICE,
+} from '../agentErrors'
 import { createToolApprovalExtension } from '../toolApproval'
 import type { HostToWorker, WorkerToHost } from './protocol'
 import { encode, parseLine } from './protocol'
@@ -283,6 +288,12 @@ async function withWorkerQueueLock<T>(sessionId: string, fn: () => Promise<T>): 
 type PiModule = typeof import('@earendil-works/pi-coding-agent')
 let piImportPromise: Promise<PiModule> | null = null
 let piImportStartedAt = 0
+
+// Issue #13 ③ (sandbox seat): last "context stuck above the window, nothing
+// compacted" percentile BUCKET warned per session — mirrors piSession.ts so both
+// seats throttle the notice identically (one per 50% band; <100% clears it).
+const contextStuckWarnedBucket = new Map<string, number>()
+
 function startPiImport(): Promise<PiModule> {
   if (piImportPromise) return piImportPromise
   piImportStartedAt = Date.now()
@@ -869,6 +880,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   let deltaSeq = 0
   let lastStopReason: string | undefined
   let lastErrorMessage: string | undefined
+  // Issue #13 ③ (mirrors runPiGoal): did THIS run actually compact? Stays false
+  // when the cut point finds nothing to drop (one huge message).
+  let compactedThisRun = false
 
   const unsubscribe = session.subscribe((e: AgentSessionEvent) => {
     // Slice 2: pi's documented turn_start is the turn boundary, but the counter
@@ -911,10 +925,20 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     }
     // Context gauge: mirror the host — compaction is otherwise silent on the wire.
     if (e.type === 'compaction_start') {
+      compactedThisRun = true
       emitContextUsage(emit, sessionId, runId, session, { compacting: true })
       return
     }
     if (e.type === 'compaction_end') {
+      // Issue #13 ② (mirrors the host): a FAILED compaction carries pi's
+      // actionable guidance in `errorMessage` (result undefined; an abort or a
+      // successful end carries none). Record it as the run's error text so the
+      // terminal classification surfaces pi's wording — never a user abort, and
+      // lastStopReason is left alone so a successful run is not failed here.
+      if (!e.aborted && typeof e.errorMessage === 'string' && e.errorMessage.trim()) {
+        lastErrorMessage = e.errorMessage.trim()
+      }
+      if (e.result) compactedThisRun = true
       emitContextUsage(emit, sessionId, runId, session)
       return
     }
@@ -984,6 +1008,26 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       const c = classifyAgentError('模型无响应，请检查网络与模型配置')
       return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
     }
+    // Issue #13 ③ (mirrors runPiGoal): context stuck above the model window with
+    // NO compaction this run — surface ONE restrained notice per 50% band; <100%
+    // clears the record so a later stuck state warns again.
+    const stuckUsage = readContextUsage(session)
+    const stuckBucket = contextStuckWarnBucket(stuckUsage)
+    if (shouldWarnContextStuck(stuckUsage, compactedThisRun, contextStuckWarnedBucket.get(sessionId))) {
+      deltaSeq++
+      emit({
+        sessionId,
+        runId,
+        kind: 'assistant_text',
+        ts: Date.now(),
+        text: `\n${CONTEXT_STUCK_NOTICE}\n`,
+        deltaSeq,
+      })
+      contextStuckWarnedBucket.set(sessionId, stuckBucket as number)
+    } else if (stuckBucket === null) {
+      contextStuckWarnedBucket.delete(sessionId)
+    }
+
     // Context gauge: final snapshot before the terminal emit.
     emitContextUsage(emit, sessionId, runId, session)
     return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'done', ts: Date.now(), ok: true })

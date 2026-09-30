@@ -121,6 +121,7 @@
     "chat.err.E_MODEL_RATE": "模型請求過於頻繁。請稍後再試。",
     "chat.err.E_MODEL_NETWORK": "無法連接模型服務。請檢查網絡後重試。",
     "chat.err.E_MODEL_ERROR": "模型調用失敗。請稍後重試；若持續失敗再檢查設置中的模型與密鑰。",
+    "chat.err.E_CONTEXT_OVERFLOW": "上下文已超出模型視窗，自動壓縮未能恢復。請減少輸入或清理歷史，或改用上下文更大的模型後重試。",
     "chat.err.E_SESSION_RUNNING": "會話仍在運行。請先停止當前任務，再編輯上一條消息。",
     "chat.err.E_SANDBOX_DENIED_RO": "只讀沙箱禁止寫入操作。",
     "chat.err.E_SANDBOX_DENIED": "此操作超出當前沙箱權限，已拒絕。",

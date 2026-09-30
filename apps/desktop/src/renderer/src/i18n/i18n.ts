@@ -148,6 +148,7 @@ export type MessageKey =
   | 'chat.err.E_MODEL_RATE'
   | 'chat.err.E_MODEL_NETWORK'
   | 'chat.err.E_MODEL_ERROR'
+  | 'chat.err.E_CONTEXT_OVERFLOW'
   | 'chat.err.E_SESSION_RUNNING'
   | 'chat.err.E_SANDBOX_DENIED_RO'
   | 'chat.err.E_SANDBOX_DENIED'
@@ -520,6 +521,8 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_MODEL_RATE': '模型请求过于频繁。请稍后再试。',
   'chat.err.E_MODEL_NETWORK': '无法连接模型服务。请检查网络后重试。',
   'chat.err.E_MODEL_ERROR': '模型调用失败。请稍后重试；若持续失败再检查设置中的模型与密钥。',
+  'chat.err.E_CONTEXT_OVERFLOW':
+    '上下文已超出模型窗口，自动压缩未能恢复。请减少输入或清理历史，或改用上下文更大的模型后重试。',
   'chat.err.E_SESSION_RUNNING': '会话仍在运行。请先停止当前任务，再编辑上一条消息。',
   'chat.err.E_SANDBOX_DENIED_RO': '只读沙箱禁止写入操作。',
   'chat.err.E_SANDBOX_DENIED': '此操作超出当前沙箱权限，已拒绝。',
@@ -886,6 +889,8 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_MODEL_RATE': 'Rate limited by the model provider. Try again later.',
   'chat.err.E_MODEL_NETWORK': 'Cannot reach the model service. Check your network and retry.',
   'chat.err.E_MODEL_ERROR': 'Model call failed. Retry shortly; if it keeps failing, check model and credentials in Settings.',
+  'chat.err.E_CONTEXT_OVERFLOW':
+    'The context exceeded the model window and automatic compaction could not recover. Reduce the input or clear some history, or switch to a larger-context model and retry.',
   'chat.err.E_SESSION_RUNNING': 'The session is still running. Stop the current task before editing the last message.',
   'chat.err.E_SANDBOX_DENIED_RO': 'Read-only sandbox: write operations are not allowed.',
   'chat.err.E_SANDBOX_DENIED': 'This operation exceeds the current sandbox permissions and was rejected.',

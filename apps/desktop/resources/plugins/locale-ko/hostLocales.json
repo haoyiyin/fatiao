@@ -121,6 +121,7 @@
     "chat.err.E_MODEL_RATE": "모델 요청이 너무 잦습니다. 잠시 후 다시 시도하세요.",
     "chat.err.E_MODEL_NETWORK": "모델 서비스에 연결할 수 없습니다. 네트워크를 확인한 후 다시 시도하세요.",
     "chat.err.E_MODEL_ERROR": "모델 호출에 실패했습니다. 잠시 후 다시 시도하세요. 계속 실패하면 설정의 모델과 키를 확인하세요.",
+    "chat.err.E_CONTEXT_OVERFLOW": "컨텍스트가 모델 창을 초과했고 자동 압축으로 복구하지 못했습니다. 입력을 줄이거나 기록을 정리하거나, 더 큰 컨텍스트의 모델로 전환해 다시 시도하세요.",
     "chat.err.E_SESSION_RUNNING": "세션이 아직 실행 중입니다. 현재 작업을 먼저 중지한 후 마지막 메시지를 편집하세요.",
     "chat.err.E_SANDBOX_DENIED_RO": "읽기 전용 샌드박스에서는 쓰기 작업이 금지됩니다.",
     "chat.err.E_SANDBOX_DENIED": "이 작업은 현재 샌드박스 권한을 벗어나 거부되었습니다.",

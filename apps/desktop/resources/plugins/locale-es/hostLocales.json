@@ -121,6 +121,7 @@
     "chat.err.E_MODEL_RATE": "Límite de frecuencia del proveedor del modelo. Inténtalo más tarde.",
     "chat.err.E_MODEL_NETWORK": "No se puede conectar con el servicio del modelo. Comprueba tu red y vuelve a intentarlo.",
     "chat.err.E_MODEL_ERROR": "Error al llamar al modelo. Reintenta en breve; si persiste, revisa el modelo y las credenciales en Ajustes.",
+    "chat.err.E_CONTEXT_OVERFLOW": "El contexto superó la ventana del modelo y la compactación automática no pudo recuperarlo. Reduce la entrada o limpia el historial, o cambia a un modelo con mayor contexto y reintenta.",
     "chat.err.E_SESSION_RUNNING": "La sesión sigue en ejecución. Detén la tarea actual antes de editar el último mensaje.",
     "chat.err.E_SANDBOX_DENIED_RO": "Sandbox de solo lectura: no se permiten operaciones de escritura.",
     "chat.err.E_SANDBOX_DENIED": "Esta operación excede los permisos actuales del sandbox y fue rechazada.",
