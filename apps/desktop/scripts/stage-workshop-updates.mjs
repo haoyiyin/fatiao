@@ -70,6 +70,10 @@ const TARGETS = [
   // upload (and into resources/workshop/catalog.json).
   { slug: 'cf-publish', itemId: '3810305810', fromRepo: true, title: 'Cloudflare Publish / Cloudflare 发布', preview: 'apps/desktop/scripts/workshop-previews/cf-publish/preview.png' },
   { slug: 'cloudflare-deploy', itemId: '3810306333', kind: 'skill', fromRepo: true, title: 'Cloudflare Deploy / Cloudflare 部署', preview: 'apps/desktop/scripts/workshop-previews/cloudflare-deploy/preview.png' },
+  // 2026-10-01: Agents (养龙虾). Bundled AND auto-subscribed, so the workshop copy has to stay
+  // byte-identical to resources/plugins/agent-bot — otherwise the startup sync overwrites the
+  // bundled pack on every launch. No descFromRepo: the workshop page owns its marketing copy.
+  { slug: 'agent-bot', itemId: '3810891864', fromRepo: true },
   // Language packs are pure data shipped from resources/plugins/locale-*; their
   // hostLocales.json changed with the run-permission keys (2026-09-28).
   { slug: 'locale-ar', itemId: '3796972427', fromRepo: true },

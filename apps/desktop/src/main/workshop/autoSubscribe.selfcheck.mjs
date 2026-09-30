@@ -127,6 +127,7 @@ try {
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has tavern (pure workshop plugin: no bundle, no auto-subscribe)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('tavern'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits deepseek-web (ships + auto-subscribes like freeai)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('deepseek-web'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits doubao-web (ships + auto-subscribes like freeai)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('doubao-web'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits agent-bot (ships + auto-subscribes)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('agent-bot'))
   const winCatalog = { version: 1, skills: {}, plugins: { windows: '3790848624', freeai: '3794954617' } }
   const winPlan = computeAutoSubPlan(winCatalog, new Set(), new Set(), {})
   check('plan: windows skipped (随包不带，工坊可装)', winPlan.every((p) => p.slug !== 'windows') && winPlan.some((p) => p.slug === 'freeai'))
@@ -139,6 +140,7 @@ try {
     const realRaw = readFileSync(joinPath(process.cwd(), 'apps/desktop/resources/workshop/catalog.json'), 'utf-8')
     const realCat = parseCatalog(realRaw)
     check('catalog still has plugins.windows 3790848624', realCat !== null && realCat.plugins.windows === '3790848624')
+    check('catalog has plugins.agent-bot 3810891864', realCat !== null && realCat.plugins['agent-bot'] === '3810891864')
     if (realCat) {
       const realPlan = computeAutoSubPlan(realCat, new Set(), new Set(), {})
       check('plan from real catalog must NOT include windows', realPlan.every((p) => p.slug !== 'windows'))
@@ -147,6 +149,7 @@ try {
       // the publication registry.
       check('plan from real catalog must NOT include tavern', realPlan.every((p) => p.slug !== 'tavern'))
       check('plan from real catalog must NOT include desktop-pet', realPlan.every((p) => p.slug !== 'desktop-pet'))
+      check('plan from real catalog includes agent-bot (bundled + auto-subscribed)', realPlan.some((p) => p.slug === 'agent-bot' && p.itemId === '3810891864'))
     }
   } catch {}
   check('plan: locale-ar not skipped', (() => {
