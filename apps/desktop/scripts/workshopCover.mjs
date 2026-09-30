@@ -108,7 +108,41 @@ const CSS = `
   .lore .k { font: 11px/1.5 ui-monospace, Menlo, monospace; color: #cfe2ff; background: rgba(111,185,255,.14);
              border: 1px solid rgba(111,185,255,.3); border-radius: 6px; padding: 3px 7px; }
   .lore .k i { font-style: normal; color: #7f95b3; }
+  /* ── cf-publish: the address field and one row per published tunnel ── */
+  .panel { position: absolute; left: 26px; top: 26px; width: 884px; height: 408px; border-radius: 12px;
+           background: rgba(9,16,27,.92); border: 1px solid rgba(120,155,205,.22); padding: 18px 20px; }
+  .field { display: flex; gap: 10px; align-items: center; }
+  .field .input { flex: 1; height: 40px; border-radius: 9px; background: rgba(255,255,255,.06);
+                  border: 1px solid rgba(140,175,225,.25); font: 14px/40px ui-monospace, Menlo, monospace;
+                  color: #dbe8fa; padding: 0 13px; }
+  .field .go { height: 40px; border-radius: 9px; background: #f6821f; color: #1a1006; font-weight: 700;
+               font-size: 14px; padding: 0 17px; line-height: 40px; }
+  .prow { margin-top: 13px; display: flex; align-items: center; gap: 10px; border-radius: 11px;
+          background: rgba(255,255,255,.04); border: 1px solid rgba(140,175,225,.18); padding: 11px 13px; }
+  .pill { font-size: 11px; border-radius: 999px; padding: 3px 9px; }
+  .pill.live { color: #0f2b16; background: #6ee7a0; }
+  .pill.wait { color: #3a2a06; background: #ffd479; }
+  .url { font: 14px ui-monospace, Menlo, monospace; color: #bfe3ff; }
+  .target { font-size: 12px; color: #8fa6c4; margin-left: auto; }
+  .act { font-size: 12px; color: #dbe8fa; background: rgba(255,255,255,.06);
+         border: 1px solid rgba(140,175,225,.22); border-radius: 7px; padding: 5px 9px; }
+  .act.stop { color: #ffc9c9; border-color: rgba(255,150,150,.35); }
+  /* ── cloudflare-deploy: the wrangler session and the page it produced ── */
+  .term { position: absolute; left: 26px; top: 26px; width: 588px; height: 408px; border-radius: 12px;
+          background: rgba(9,16,27,.94); border: 1px solid rgba(120,155,205,.22); padding: 14px 16px;
+          font: 13px/1.9 ui-monospace, Menlo, monospace; color: #cfe2ff; }
+  .term .k { color: #f6821f; } .term .g { color: #8ff0b0; } .term .d { color: #7f95b3; }
+  .term .hl { background: rgba(246,130,31,.16); border-radius: 4px; padding: 0 4px; }
+  .site { position: absolute; left: 640px; top: 26px; width: 270px; height: 408px; border-radius: 12px;
+          background: rgba(12,21,35,.85); border: 1px solid rgba(120,155,205,.18); padding: 14px; }
+  .site .bar { height: 28px; border-radius: 8px; background: rgba(255,255,255,.06);
+               border: 1px solid rgba(140,175,225,.2); font: 11px/28px ui-monospace, Menlo, monospace;
+               color: #9fb8d8; padding: 0 10px; }
+  .site .hero { margin-top: 13px; height: 96px; border-radius: 10px;
+                background: linear-gradient(150deg, rgba(246,130,31,.40), rgba(140,175,225,.14)); }
+  .site .l { height: 9px; border-radius: 5px; background: rgba(214,230,250,.32); margin-top: 11px; }
 `
+
 
 const COVERS = {
   'write-a-skill': {
@@ -191,6 +225,93 @@ const COVERS = {
       </div>`,
     files: ['plugin.json', 'backend.js', 'tools.json', 'ui/client.js', 'world book', 'character card'],
   },
+  'cf-publish': {
+    accent: '#f6821f',
+    kicker: 'Fatiao plugin',
+    h1: 'Cloudflare Publish',
+    cn: 'Cloudflare 发布',
+    sub: [
+      'Type an address — a local port, an IP:port, or a full URL — and get a temporary https link anyone can open.',
+      '<b>No account, no credentials.</b> Several addresses publish at once, each on its own quick tunnel.',
+      '<b>手动填地址就能发到公网</b>：本机端口、IP:端口或完整地址都行；最多 5 个同时发布，各自一条隧道。',
+    ],
+    stats: [
+      ['5', 'addresses at once', '并发地址'],
+      ['0', 'credentials', '零凭据'],
+      ['1', 'link per address', '一条隧道一个链接'],
+      ['https', '*.trycloudflare.com', '临时地址'],
+    ],
+    patch: `
+      <div class="panel">
+        <div class="field">
+          <span class="input">192.168.1.5:8080 &nbsp;<span style="color:#7f95b3">· 3000 · http://127.0.0.1:5173</span></span>
+          <span class="go">发布</span>
+        </div>
+        <div class="prow">
+          <span class="pill live">已发布</span>
+          <span class="url">https://quiet-river-9f2.trycloudflare.com</span>
+          <span class="target">192.168.1.5:8080</span>
+          <span class="act">复制</span><span class="act">打开</span><span class="act stop">停止</span>
+        </div>
+        <div class="prow">
+          <span class="pill live">已发布</span>
+          <span class="url">https://amber-lab-4c1.trycloudflare.com</span>
+          <span class="target">127.0.0.1:3000</span>
+          <span class="act">复制</span><span class="act">打开</span><span class="act stop">停止</span>
+        </div>
+        <div class="prow">
+          <span class="pill wait">接通中</span>
+          <span class="url">https://slow-harbor-7d3.trycloudflare.com</span>
+          <span class="target">127.0.0.1:5173</span>
+          <span class="act">复制</span><span class="act">打开</span><span class="act stop">停止</span>
+        </div>
+        <div class="field" style="margin-top:15px">
+          <span class="input" style="color:#7f95b3">再发一个地址…</span>
+          <span class="go" style="background:rgba(246,130,31,.25);color:#ffd9b0">发布</span>
+        </div>
+      </div>`,
+    files: ['plugin.json', 'backend.js', 'tools.json', 'ui/client.js', 'cloudflared · bundled', 'trycloudflare.com'],
+  },
+  'cloudflare-deploy': {
+    accent: '#f6821f',
+    kicker: 'Fatiao skill',
+    h1: 'Cloudflare Deploy',
+    cn: 'Cloudflare 部署',
+    sub: [
+      'Put a folder on the public internet: <b>wrangler deploy --temporary</b> first — no account, no keys.',
+      'It prints a live URL and a <b>60-minute claim link</b>; <b>wrangler login</b> when it has to be permanent.',
+      '<b>先零凭据上线，再认领到自己的账号</b>：临时地址立即可用，60 分钟内可认领为长期站点。',
+    ],
+    stats: [
+      ['2', 'paths', '两条路径'],
+      ['0', 'keys to start', '开箱免密钥'],
+      ['60min', 'claim window', '认领窗口'],
+      ['pages · workers', 'targets', '两种目标'],
+    ],
+    patch: `
+      <div class="term">
+        <div><span class="d">$</span> wrangler deploy <span class="k">--temporary</span></div>
+        <div><span class="d">→</span> Uploading <span class="g">42 files</span> (1.8 MiB)</div>
+        <div><span class="d">→</span> Compiled Worker, 3 modules</div>
+        <div><span class="g">✔</span> Deployed to <span class="hl">https://lucky-pine-2f8.pages.dev</span></div>
+        <div>&nbsp;</div>
+        <div><span class="d">claim it within 60 minutes:</span></div>
+        <div><span class="hl">https://dash.cloudflare.com/claim?token=…</span></div>
+        <div>&nbsp;</div>
+        <div><span class="d">permanent instead?</span></div>
+        <div><span class="d">$</span> wrangler login &amp;&amp; wrangler deploy</div>
+        <div><span class="g">✔</span> claimed to your own account</div>
+      </div>
+      <div class="site">
+        <div class="bar">lucky-pine-2f8.pages.dev</div>
+        <div class="hero"></div>
+        <div class="l" style="width:212px"></div>
+        <div class="l" style="width:170px"></div>
+        <div class="l" style="width:120px"></div>
+        <div class="bar" style="margin-top:16px">https + CDN + TLS ✓</div>
+      </div>`,
+    files: ['SKILL.md', 'wrangler deploy', 'wrangler login', 'pages', 'workers.dev', 'claim link'],
+  },
 }
 
 const name = process.argv[2]
@@ -204,7 +325,17 @@ if (!CHROME) {
   process.exit(1)
 }
 
-const html = `<!doctype html><meta charset="utf-8"><style>${CSS}</style>
+const accent = cover.accent
+  ? `<style>
+      body { background: radial-gradient(120% 130% at 50% -10%, #43230f 0%, #1c1410 45%, #0a0705 100%); }
+      .kicker { color: ${cover.accent}; }
+      h1 .cn { color: ${cover.accent}; }
+      .stat { background: ${cover.accent}1f; border-color: ${cover.accent}55; }
+      .stat b { color: ${cover.accent}; }
+      .chip { border-color: ${cover.accent}66; color: #ffe3cc; }
+    </style>`
+  : ''
+const html = `<!doctype html><meta charset="utf-8"><style>${CSS}</style>${accent}
 <body>
   <div class="kicker">${cover.kicker}</div>
   <h1>${cover.h1}<span class="cn">${cover.cn}</span></h1>

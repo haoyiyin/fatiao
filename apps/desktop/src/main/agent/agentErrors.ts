@@ -8,6 +8,7 @@ export type AgentErrorCode =
   | 'E_MODEL_RATE'
   | 'E_MODEL_NETWORK'
   | 'E_MODEL_ERROR'
+  | 'E_CONTEXT_OVERFLOW'
   | 'E_CANCELLED'
 
 const FRIENDLY_ZH: Record<AgentErrorCode, string> = {
@@ -19,6 +20,10 @@ const FRIENDLY_ZH: Record<AgentErrorCode, string> = {
   E_MODEL_RATE: '模型请求过于频繁。请稍后再试。',
   E_MODEL_NETWORK: '无法连接模型服务。请检查网络后重试。',
   E_MODEL_ERROR: '模型调用失败。请稍后重试；若持续失败再检查设置中的模型与密钥。',
+  // pi 的 overflow 恢复耗尽（compaction_end.errorMessage）比上面的泛化文案可操作：
+  // 指向「减少输入 / 换更大窗口的模型」而不是「检查密钥」。
+  E_CONTEXT_OVERFLOW:
+    '上下文已超出模型窗口，自动压缩未能恢复。请减少输入或清理历史，或改用上下文更大的模型后重试。',
   E_CANCELLED: '已取消',
 }
 
@@ -43,6 +48,16 @@ export function classifyAgentError(raw: string | undefined | null): {
   }
   if (/模型无响应|no response/i.test(msg)) {
     return { code: 'E_NO_RESPONSE', message: FRIENDLY_ZH.E_NO_RESPONSE }
+  }
+  // Context overflow (issue #13 ②): pi's overflow-recovery failure text —
+  // `Context overflow recovery failed[ after one compact-and-retry attempt].
+  // Try reducing context or switching to a larger-context model.` — and the raw
+  // provider wording (`maximum context length`, `context window exceeded`, …)
+  // are actionable; the generic E_MODEL_ERROR copy ("check your key") is not.
+  // Matched BEFORE rate/auth: the wording never carries 429/401, but keeping it
+  // first makes the intent explicit.
+  if (/context overflow|overflow recovery|larger-context|maximum context|context (length|window)|reduce.{0,12}context|too many tokens/i.test(msg)) {
+    return { code: 'E_CONTEXT_OVERFLOW', message: FRIENDLY_ZH.E_CONTEXT_OVERFLOW }
   }
   // Rate-limit BEFORE auth: gateways often wrap an upstream 429 in an outer 401
   // (e.g. `401: {"message":"[codex/gpt-5.6-luna] [429]: The usage limit has
@@ -82,4 +97,73 @@ export function classifyAgentError(raw: string | undefined | null): {
   }
   // Unknown raw — still friendly, never dump stack-looking text to UI path
   return { code: 'E_MODEL_ERROR', message: FRIENDLY_ZH.E_MODEL_ERROR }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Context-stuck hint (issue #13 ③)
+//
+// pi 的自动压缩按 `keepRecentTokens` 找「可丢弃的历史」切点：单条超大消息把上下文
+// 顶到 ≥100% 时，待丢弃历史可能全落进保留窗口 → `prepareCompaction` 返回 undefined
+// → 本轮**根本不触发压缩**，仪表长期 >100% 而用户毫无提示。这两个纯函数是「该不该
+// 提示」的唯一判定，inproc（piSession.ts）与沙箱（agentWorker.ts）两个 seat 共用；
+// 放在这里是因为本模块已被两个 seat 导入且无 electron/pi 依赖。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 这两个 seat 只用到 gauge 的这三个字段（Structural，避免反向 import contextUsage）。 */
+export interface ContextStuckUsage {
+  tokens: number | null
+  contextWindow: number
+  percent: number | null
+}
+
+/** ≥100% = 上下文已不装进模型窗口。 */
+export const CONTEXT_STUCK_PERCENT = 100
+
+/** 提示的**分档**粒度：50% 一档 → 只有跨档（状态变化）才重复提示，不是每轮都吭。 */
+export const CONTEXT_STUCK_BUCKET_PERCENT = 50
+
+/**
+ * 用户可见提示正文。宿主这一层拿不到渲染层 locale（locale 存在渲染层 settings），
+ * 所以沿用宿主文案的常规做法：中文 + 英文各一句，不写成「只中文」。
+ */
+export const CONTEXT_STUCK_NOTICE =
+  '上下文已超出模型窗口且本轮未压缩：请新开会话或改用更大上下文窗口的模型。 / ' +
+  'Context is over the model window and was not compacted this run: start a new task or switch to a larger-context model.'
+
+/** gauge 百分比；`percent` 缺失时用 tokens/window 兜底，未知返回 null。 */
+function contextUsagePercent(usage: ContextStuckUsage | null | undefined): number | null {
+  if (!usage) return null
+  if (typeof usage.percent === 'number' && Number.isFinite(usage.percent)) return usage.percent
+  if (typeof usage.tokens === 'number' && Number.isFinite(usage.tokens) && usage.contextWindow > 0) {
+    return (usage.tokens / usage.contextWindow) * 100
+  }
+  return null
+}
+
+/**
+ * 当前上下文所属的「超窗档」（每 {@link CONTEXT_STUCK_BUCKET_PERCENT} 一档），
+ * 未超窗或未知 → null。调用方把上一次提示的档位存起来即可实现「跨档才重复」；
+ * 回到 <100%（null）时应清除记录，让下一次超窗重新提示。
+ */
+export function contextStuckWarnBucket(usage: ContextStuckUsage | null | undefined): number | null {
+  const percent = contextUsagePercent(usage)
+  if (percent === null || percent < CONTEXT_STUCK_PERCENT) return null
+  return Math.floor(percent / CONTEXT_STUCK_BUCKET_PERCENT)
+}
+
+/**
+ * 本轮 run 结束（且**成功**）时是否该给「上下文超窗且未压缩」提示：
+ *  - 本轮发生过压缩（`compactedThisRun`）→ 不提示（压缩机制在工作）；
+ *  - 用量 <100% 或不可知 → 不提示；
+ *  - 同会话同一档位已提示过（`lastWarnedBucket`）→ 不提示，避免每轮都吭。
+ */
+export function shouldWarnContextStuck(
+  usage: ContextStuckUsage | null | undefined,
+  compactedThisRun: boolean,
+  lastWarnedBucket?: number,
+): boolean {
+  if (compactedThisRun) return false
+  const bucket = contextStuckWarnBucket(usage)
+  if (bucket === null) return false
+  return bucket !== lastWarnedBucket
 }

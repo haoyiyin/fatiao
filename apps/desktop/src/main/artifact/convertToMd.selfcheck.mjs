@@ -56,6 +56,51 @@ async function docxWithImages() {
   return f
 }
 
+async function docxWithListStyles() {
+  // w:pStyle ListBullet/ListNumber (no numPr) + one w:numPr paragraph with decimal numbering.xml
+  const p = (style, numPr, text) => `<w:p><w:pPr>${style ? `<w:pStyle w:val="${style}"/>` : ''}${numPr ? '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>' : ''}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`
+  const bodyInner = [
+    p('ListParagraph', false, 'plain indented para'),
+    p('ListBullet', false, 'bullet one'),
+    p('ListBullet', false, 'bullet two'),
+    // no empty paragraph here: bullet -> ordered must flush on the ordered-change branch
+    p('ListNumber', false, 'style one'),
+    p('ListNumber', false, 'style two'),
+    '<w:p></w:p>',
+    p('', true, 'numPr item'),
+  ].join('')
+  const zip = await JSZip.loadAsync(await docToDocx({ version: 1, blocks: [] }))
+  const docXml = await zip.file('word/document.xml').async('string')
+  zip.file('word/document.xml', docXml.replace(/<w:body>[\s\S]*<\/w:body>/, `<w:body>${bodyInner}</w:body>`))
+  zip.file('word/numbering.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`)
+  const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-md-lists-'))
+  const f = join(dir, 'lists.docx')
+  writeFileSync(f, buf)
+  return f
+}
+
+async function docxWithNestedLevels() {
+  // one numId, ilvl 0=decimal / 1=bullet / 2=lowerLetter; paragraphs jump across levels
+  const p = (ilvl, text) => `<w:p><w:pPr><w:numPr><w:ilvl w:val="${ilvl}"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`
+  const bodyInner = [
+    p(0, 'top one'),
+    p(1, 'sub bullet'),
+    p(1, 'sub bullet two'),
+    p(0, 'top two'),
+    p(2, 'deep c'),
+  ].join('')
+  const zip = await JSZip.loadAsync(await docToDocx({ version: 1, blocks: [] }))
+  const docXml = await zip.file('word/document.xml').async('string')
+  zip.file('word/document.xml', docXml.replace(/<w:body>[\s\S]*<\/w:body>/, `<w:body>${bodyInner}</w:body>`))
+  zip.file('word/numbering.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="bullet"/></w:lvl><w:lvl w:ilvl="2"><w:numFmt w:val="lowerLetter"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`)
+  const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-md-nested-'))
+  const f = join(dir, 'nested.docx')
+  writeFileSync(f, buf)
+  return f
+}
+
 // 1. headings
 {
   const f = await tmpDocx({ version: 1, blocks: [
@@ -130,6 +175,29 @@ async function docxWithImages() {
   const r2 = await convertDocxToMarkdown(f2)
   assert(r2.ok && !r2.content.includes('# MUT'), '6 mutated heading absent')
   assert(r2.droppedCount===0 || typeof r2.droppedCount==='number', '6 mutated droppedCount shape ok')
+}
+// 7. style-based lists (w:pStyle ListBullet/ListNumber) + numPr decimal ordering
+{
+  const f = await docxWithListStyles()
+  const r = await convertDocxToMarkdown(f)
+  assert(r.ok, '7 list styles ok')
+  assert(r.content.includes('- bullet one\n- bullet two'), '7 ListBullet -> "- " group')
+  assert(r.content.includes('- bullet two\n\n1. style one'), '7 bullet -> ordered flushes into separate group (no empty separator)')
+  assert(r.content.includes('1. style one\n2. style two'), '7 ListNumber -> "1. "/"2. " group')
+  assert(r.content.includes('1. numPr item'), '7 numPr decimal -> ordered marker')
+  assert(!r.content.includes('- style one'), '7 ordered group not rendered as unordered')
+  assert(!r.content.includes('3. numPr item'), '7 ordered/unordered groups separate')
+  assert(r.content.includes('plain indented para') && !r.content.includes('- plain indented para'), '7 ListParagraph without numPr stays plain text')
+}
+// 8. nested numPr levels: ilvl>0 must resolve its own numFmt (lvl1 bullet is not level-0 decimal)
+{
+  const f = await docxWithNestedLevels()
+  const r = await convertDocxToMarkdown(f)
+  assert(r.ok, '8 nested lists ok')
+  assert(r.content.includes('1. top one'), '8 lvl0 decimal ordered')
+  assert(r.content.includes('- sub bullet\n- sub bullet two'), '8 lvl1 bullet unordered')
+  assert(!r.content.includes('2. sub bullet') && !r.content.includes('3. sub bullet two'), '8 lvl1 not rendered with level-0 marker')
+  assert(r.content.includes('1. top one\n\n- sub bullet\n- sub bullet two\n\n1. top two\n2. deep c'), '8 per-level groups and flush boundaries exact')
 }
 
 console.log('convertToMd.selfcheck PASS')

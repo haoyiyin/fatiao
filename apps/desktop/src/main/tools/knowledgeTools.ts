@@ -1,21 +1,25 @@
 import { FatiaoErrorCode } from '@fatiao/shared'
 import type { Observation } from './types'
-import { invokePluginService, activePackBackends } from '../plugins/hostBridge'
+import { activePackBackends } from '../plugins/hostBridge'
 
 /**
- * S11: KB execution moved to the knowledge pack backend. These functions
- * are thin delegators that keep the host-side exported signatures the rest of
- * the host calls, but route the work to the pack:
- *   - runPluginRetrieval → pack retrieval handler (kbScope jail + sidecar search)
- *   - setKnowledgeScope / clearKnowledgeScope → pack services (pack owns the jail Map)
+ * S11: KB execution moved to the knowledge pack backend. This is a thin
+ * delegator that keeps the host-side exported signature the rest of the host
+ * calls, but routes the work to the pack (which owns the index + python sidecar).
  * The host no longer holds the kbScope Map or any sidecar reference.
+ *
+ * Since 2026-09-29 the pack is STATELESS about which KBs a conversation uses:
+ * the composer `@` picker was removed AND so was the mount scope — the model
+ * picks a knowledge base from the conversation history plus `plugin.knowledge.kb`
+ * (action list), and `ask` only requires the KB to exist. Nothing to set, nothing
+ * to clear on session deletion.
  */
 const KNOWLEDGE_PACK = 'knowledge'
 
 /**
  * Bridge for instance `retrieval` tools (S1.6a). Drives the pack's retrieval
- * handler, which replicates the former host sidecar search path + kbScope jail
- * (pack reads its own per-session scope Map).
+ * handler, which owns the index + python sidecar. No jail and no per-session
+ * scope: the pack only checks that the knowledge base named in the args exists.
  */
 export async function runPluginRetrieval(
   sessionId: string,
@@ -30,18 +34,6 @@ export async function runPluginRetrieval(
     }
   }
   return entry.retrieval(sessionId, args)
-}
-
-/** Attach knowledge-base ids to a session (scope jail for retrieval). */
-export function setKnowledgeScope(sessionId: string, ids: string[]): void {
-  void invokePluginService(KNOWLEDGE_PACK, 'setKnowledgeScope', { sessionId, kbIds: ids }).catch(
-    () => {},
-  )
-}
-
-/** Detach a session's knowledge-base scope. */
-export function clearKnowledgeScope(sessionId: string): void {
-  void invokePluginService(KNOWLEDGE_PACK, 'clearKnowledgeScope', { sessionId }).catch(() => {})
 }
 
 /**

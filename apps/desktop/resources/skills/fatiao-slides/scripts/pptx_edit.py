@@ -44,6 +44,12 @@ import copy
 import json
 import sys
 
+try:  # UTF-8 console + interpreter candidates; same directory as this script
+    from runner import reconfigure_stdio
+except ImportError:  # pragma: no cover - defensive only
+    def reconfigure_stdio() -> None:  # type: ignore[misc]
+        pass
+
 from lxml import etree
 from pptx import Presentation
 from pptx.chart.data import CategoryChartData
@@ -357,6 +363,7 @@ def set_notes(slide, text, append=False):
 
 
 def main(argv=None):
+    reconfigure_stdio()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(

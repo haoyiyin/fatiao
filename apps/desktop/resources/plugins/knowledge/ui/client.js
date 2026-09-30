@@ -8,9 +8,15 @@ function kbfErrText(o, t) {
 }
 // Pure-consumer knowledge UI for the knowledge pack.
 // No import/require — runs as a dynamic client half. React + antd arrive as
-// closure symbols; everything else comes through ctx. Reimplements the host
-// factory pack (slots/factory/knowledge.tsx + chat/RefAtButton.tsx) so the
-// UI can live entirely in the pack. Visual classes (ft-*) preserved.
+// closure symbols; everything else comes through ctx. Ports the host factory
+// pack (slots/factory/knowledge.tsx) so the UI can live entirely in the pack.
+// Visual classes (ft-*) preserved.
+//
+// Seats: shell.nav.item (chrome-gated) → the KB management page
+// (shell.main.knowledge), plus the ungated plugin.config page. The composer
+// `@` picker (conversation.input.left, a chat/RefAtButton.tsx port) and the
+// mounted-KB dock (conversation.input.dock) are GONE: the composer no longer
+// picks knowledge bases, so this half registers nothing in the input row.
 //
 // Chrome gating mirrors the factory pack: gate each seat's REGISTRATION on
 // ctx.chrome.get('knowledge', seat). Fail open when ctx.chrome is
@@ -72,76 +78,6 @@ return (ctx) => {
       // Label outside the icon span: .ft-nav-icon forces --ft-text-secondary,
       // so nesting the label there made it look faded (tavern parity).
       React.createElement('span', { className: 'ft-nav-label' }, fullLabel),
-    )
-  }
-
-  // conversation.input.left occupant (owner props passed by ChatComposer /
-  // NewTaskPage HostSlotOutlet). Renders nothing until the composer wires the
-  // @-button owner; returns null when disabled — never crashes on missing kb.
-  const KnowledgeAtButton = (props) => {
-    const { kbIds, kbOptions, applyKbKeys, loadKbs, disabled, locale } = props
-    if (!kbIds || !kbOptions || !applyKbKeys || !loadKbs || locale === undefined) {
-      return null
-    }
-    if (disabled) return null
-    const label = t('plugin.knowledge.composer.kbButton')
-    return React.createElement(
-      antd.Dropdown,
-      {
-        trigger: ['click'],
-        onOpenChange: (open) => {
-          if (open) loadKbs()
-        },
-        menu: {
-          items: kbOptions.map((kb) => ({
-            key: kb.id,
-            label: kb.name,
-            disabled: !kb.ingested,
-          })),
-          selectable: true,
-          multiple: true,
-          selectedKeys: kbIds,
-          onSelect: ({ selectedKeys }) => applyKbKeys(selectedKeys),
-          onDeselect: ({ selectedKeys }) => applyKbKeys(selectedKeys),
-        },
-      },
-      React.createElement(
-        antd.Button,
-        {
-          type: 'text',
-          className: 'ft-composer-send',
-          title: label,
-          'aria-label': label,
-        },
-        React.createElement('span', { className: 'ft-at-glyph' }, '@'),
-      ),
-    )
-  }
-
-  // conversation.input.dock occupant (order 20): shows the currently invoked KBs above the
-  // input with an × to un-invoke each one, below todo/ask/subagent.
-  const KnowledgeMountedDock = (props) => {
-    const { kbIds, kbOptions, onKbIdsChange, disabled } = props
-    if (!kbIds || !kbOptions || typeof onKbIdsChange !== 'function') return null
-    if (disabled) return null
-    if (kbIds.length === 0) return null
-    const label = t('plugin.knowledge.composer.mountedLabel') || '知识库'
-    const rows = kbIds.map((id) => {
-      const kb = kbOptions.find((k) => k.id === id)
-      const name = (kb && kb.name) || id
-      return React.createElement('span', { key: id, className: 'ft-composer-ref-chip' },
-        name,
-        React.createElement('span', {
-          className: 'ft-composer-ref-chip-x',
-          role: 'button',
-          'aria-label': (t('plugin.knowledge.composer.removeKb') || '取消调用') + ' ' + name,
-          onClick: () => onKbIdsChange(kbIds.filter((x) => x !== id)),
-        }, '×'),
-      )
-    })
-    return React.createElement('div', { className: 'ft-kb-mounted', style: { display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', marginBottom: 4 } },
-      React.createElement('span', { style: { fontSize: 12, color: 'var(--ft-text-muted, #888)' } }, label),
-      rows,
     )
   }
 
@@ -648,32 +584,6 @@ return (ctx) => {
       ),
     )
   }
-  if (chromeGate('conversation.input.left')) {
-    disposers.push(
-      slots.register(
-        {
-          name: 'conversation.input.left',
-          id: 'knowledge-at',
-          order: 10,
-          registrant: 'knowledge-at',
-          priority: 50,
-        },
-        KnowledgeAtButton,
-      ),
-    )
-  }
-  disposers.push(
-    slots.register(
-      {
-        name: 'conversation.input.dock',
-        id: 'knowledge-mounted',
-        order: 20,
-        registrant: 'knowledge',
-        priority: 50,
-      },
-      KnowledgeMountedDock,
-    ),
-  )
   disposers.push(
     slots.register(
       {

@@ -1,5 +1,5 @@
 /** Bump with apps/desktop/package.json version on release. */
-export const APP_VERSION = '3.0.1'
+export const APP_VERSION = '3.0.2'
 export const APP_COPYRIGHT_YEAR = 2026
 export const APP_PRODUCT_NAME = 'Fatiao'
 
@@ -20,26 +20,27 @@ export const OPEN_SOURCE_NOTICES: readonly OssNotice[] = [
   {
     name: 'Electron',
     license: 'MIT',
-    note: 'Chromium (BSD-3-Clause), Node.js (MIT)'
+    note: 'Chromium (BSD-3-Clause), Node.js (MIT)',
   },
-  { name: 'React', license: 'MIT' },
+  { name: 'React', license: 'MIT', note: 'react + react-dom' },
   { name: 'Ant Design', license: 'MIT' },
   { name: '@ant-design/icons', license: 'MIT' },
   { name: 'Zod', license: 'MIT' },
   { name: 'better-sqlite3', license: 'MIT' },
-  { name: 'koffi', license: 'MIT' },
+  { name: 'koffi', license: 'MIT', note: 'with the @koromix/koffi-* platform packages' },
   { name: 'steamworks.js', license: 'MIT' },
-  { name: '@earendil-works/pi-coding-agent', license: 'MIT' },
+  {
+    name: '@earendil-works/pi-coding-agent',
+    license: 'MIT',
+    note: 'agent runtime; includes pi-ai / pi-agent-core (MIT)',
+  },
+  { name: 'typebox', license: 'MIT' },
   { name: 'jszip', license: 'MIT' },
-  { name: '@ff-labs/fff-node', license: 'MIT' },
-  { name: 'docx', license: 'MIT' },
+  { name: '@ff-labs/fff-node', license: 'MIT', note: 'native binding via ffi-rs (MIT)' },
   { name: 'exceljs', license: 'MIT' },
-  { name: 'pptxgenjs', license: 'MIT' },
-  { name: 'imapflow', license: 'MIT' },
+  { name: 'turndown', license: 'MIT' },
   { name: 'react-markdown', license: 'MIT' },
   { name: 'remark-gfm', license: 'MIT' },
-  { name: 'turndown', license: 'MIT' },
-  { name: '@electron-toolkit/preload', license: 'MIT' },
   { name: '@electron-toolkit/utils', license: 'MIT' },
   {
     name: 'DeepSeek Harness ui-slots (vendored)',

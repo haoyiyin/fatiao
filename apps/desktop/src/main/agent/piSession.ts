@@ -18,9 +18,14 @@ import { callHostService, listPackAgentHooks, requireHostModule } from '../plugi
 import { listAgentSeatSilentApiNames } from '../pluginRuntime'
 import { beginAgentToolRunContext, endAgentToolRunContext, getAgentToolRunContext } from './agentToolRunContext'
 import { appendDiag } from './agentDiag'
-import { emitContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from './contextUsage'
+import { emitContextUsage, readContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from './contextUsage'
 import type { AgentEvent } from './types'
-import { classifyAgentError } from './agentErrors'
+import {
+  classifyAgentError,
+  shouldWarnContextStuck,
+  contextStuckWarnBucket,
+  CONTEXT_STUCK_NOTICE,
+} from './agentErrors'
 import { runWithAskUserContext } from './askUserUi'
 import { createToolApprovalExtension, decideToolCall } from './toolApproval'
 import { getCurrentAgentSessionId, getCurrentAgentRunId } from './runContext'
@@ -84,7 +89,12 @@ function toolCallIdField(
   return id ? { toolCallId: id } : {}
 }
 
-
+// Issue #13 ③: last "context stuck above the window, nothing compacted"
+// percentile BUCKET already warned per session. The hint is deliberately not
+// per-run noise: one warning per 50% band, and the entry is dropped when the
+// context falls back under 100% so a later stuck state warns again. Module-level
+// (not per-run) so it survives across the runs of a resident session.
+const contextStuckWarnedBucket = new Map<string, number>()
 
 export async function runPiGoal(
   goal: string,
@@ -639,6 +649,11 @@ export async function runPiGoal(
   // each turn_start so the renderer can dedupe legitimate repeated deltas.
   let deltaSeq = 0
 
+  // Issue #13 ③: did THIS run actually compact? pi's cut point (keepRecentTokens)
+  // finds nothing to drop when one huge message fills the window, so a stuck
+  // context never emits compaction_start/result and this stays false.
+  let compactedThisRun = false
+
   // ── diag: run accumulator ─────────────────────────────────────
   let toolStartCount = 0
   let assistantTextChars = 0
@@ -684,10 +699,23 @@ export async function runPiGoal(
     // Context gauge: compaction is silent on the wire today — surface it so the
     // composer ring can say "compacting" instead of showing stale numbers.
     if (event.type === 'compaction_start') {
+      compactedThisRun = true
       emitContextUsage(emit, sessionId, runId, session, { compacting: true })
       return
     }
     if (event.type === 'compaction_end') {
+      // Issue #13 ②: pi reports a FAILED compaction through `errorMessage`
+      // (result stays undefined; a user abort carries none and a successful
+      // end carries result). Overflow-recovery failure is the terminal case the
+      // assistant message already marks stopReason 'error' for — record pi's
+      // actionable guidance as the run's error so the terminal classification
+      // (and the diag `lastErrorMessage`) surfaces it instead of a generic
+      // 模型调用失败. lastStopReason is deliberately NOT touched: an aborted or
+      // otherwise successful run must never be reported as failed here.
+      if (!event.aborted && typeof event.errorMessage === 'string' && event.errorMessage.trim()) {
+        lastErrorMessage = event.errorMessage.trim()
+      }
+      if (event.result) compactedThisRun = true
       emitContextUsage(emit, sessionId, runId, session)
       return
     }
@@ -845,6 +873,29 @@ export async function runPiGoal(
         eventTypeCounts,
       })
       return { ok: false, message: c.message, fatiaoCode: c.code }
+    }
+
+    // Issue #13 ③: context stuck above the model window with NO compaction this
+    // run — pi's cut point found nothing to drop (typically one huge message),
+    // so the gauge has been pinned over 100% with no user-visible signal. Emit
+    // ONE restrained notice per 50% band (see contextStuckWarnedBucket): never
+    // every run, and again only after the state changes. <100% clears the entry.
+    const stuckUsage = readContextUsage(session)
+    const stuckBucket = contextStuckWarnBucket(stuckUsage)
+    if (shouldWarnContextStuck(stuckUsage, compactedThisRun, contextStuckWarnedBucket.get(sessionId))) {
+      deltaSeq++
+      emit({
+        sessionId,
+        runId,
+        kind: 'assistant_text',
+        ts: Date.now(),
+        text: `\n${CONTEXT_STUCK_NOTICE}\n`,
+        deltaSeq,
+      })
+      contextStuckWarnedBucket.set(sessionId, stuckBucket as number)
+    } else if (stuckBucket === null) {
+      // Recovered (or never stuck) → let a future stuck state warn again.
+      contextStuckWarnedBucket.delete(sessionId)
     }
 
     // Context gauge: final snapshot before the terminal emit.

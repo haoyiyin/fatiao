@@ -78,7 +78,11 @@ export interface DraftStore<T> {
   setDraft(content: T, kind?: DraftKind): void
   /** Cancel the debounce and persist right now if dirty. */
   flush(): void
-  /** Returns true when the content actually changed (caller bumps applyEpoch). */
+  /**
+   * Returns true when the content actually changed (caller bumps applyEpoch).
+   * A successful undo/redo debounces a save of the reverted content like any
+   * other edit (`runPersist` no-ops when it equals `lastSaved`).
+   */
   undo(): boolean
   redo(): boolean
   /** Replace content and clear history (used after loading from disk). */
@@ -178,7 +182,7 @@ export function createDraftStore<T>(options: DraftStoreOptions<T>): DraftStore<T
       const next = undoHistory(history)
       if (next === null) return false
       history = next
-      cancelTimer()
+      scheduleSave()
       emit()
       return true
     },
@@ -187,7 +191,7 @@ export function createDraftStore<T>(options: DraftStoreOptions<T>): DraftStore<T
       const next = redoHistory(history)
       if (next === null) return false
       history = next
-      cancelTimer()
+      scheduleSave()
       emit()
       return true
     },

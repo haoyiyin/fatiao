@@ -48,7 +48,6 @@ export interface QueuedGoal {
   modelOverride?: { providerId: string; modelId: string }
   permissionMode?: PermissionConfig
   editLastUser?: boolean
-  knowledgeBaseIds?: string[]
   attachments?: Array<{ name: string; relPath: string; size?: number }>
   /** Per-run skill override (agent-bot port); carried through the FIFO queue. */
   skillPaths?: string[]

@@ -4,6 +4,7 @@ import { loadSessions, saveSessions, loadSettings, migratePermissionMode } from 
 import { isBackgroundSessionId } from './sessionCap'
 import { projectSessionView } from '@fatiao/shared'
 import { attachArtifactsHeuristic, uniqueArtifactIds } from './sessionHistory'
+import { dedupeSessionRows } from './sessionAdopt'
 import { t } from '../i18n/i18n'
 
 const uuid = (): string => {
@@ -127,7 +128,7 @@ function createInitialState(): SessionsStore {
     // Boot always lands on the "new task" hero — never on whatever session was
     // last open. The list keeps the history; only the selection is cleared.
     activeSessionId: null,
-    sessions: loaded.sessions.map((s) => {
+    sessions: dedupeSessionRows(loaded.sessions).map((s) => {
       return drainPendingToExistingAssistants({
         ...s,
         permissionMode: migratePermissionMode(s.permissionMode),
@@ -139,6 +140,16 @@ function createInitialState(): SessionsStore {
 function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
   switch (action.type) {
     case 'session/create': {
+      // Same-id creates race: a `session:changed` / `artifact:changed` self-heal
+      // create and the authoritative create from NewTaskPage.handleAttach can both
+      // land for one draft. Inserting again rendered 2-3 identical history rows
+      // keyed by the same id (issue #6) and the duplicates were persisted. The id
+      // is the identity: re-activating is allowed, re-inserting is not.
+      const existing = state.sessions.find((x) => x.id === action.sessionId)
+      if (existing) {
+        if (action.activate === false) return state
+        return { ...state, activeSessionId: existing.id }
+      }
       const s = makeSession(action.sessionId, action.modelOverride)
       // A background create (session:changed broadcast / artifact self-heal)
       // must not steal focus: keep the current active session untouched

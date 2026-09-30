@@ -36,6 +36,20 @@ assert.match(
   'unmount/switch stash save still registered on every run (draft never leaks)',
 )
 
+// Issue #6: the hand-off draft must only be cleared once the chip input exists —
+// clearing a draft the composer could not insert loses the attached files
+// (observed: first 📎 left the composer empty until a second pick).
+assert.match(
+  effect,
+  /const chipInput = chipInputRef\.current\s*\n\s*if \(chipInput && \(/,
+  'hand-off consumption is gated on a mounted chip input before clearing the draft',
+)
+const guardIndex = effect.indexOf('const chipInput = chipInputRef.current')
+const guardIf = effect.indexOf('if (chipInput && (', guardIndex)
+assert.ok(guardIndex > 0 && guardIf > guardIndex, 'hand-off consumption is gated on a mounted chip input')
+const clearIndex = effect.indexOf("type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: []", guardIf)
+assert.ok(clearIndex > guardIf, 'the clear dispatch lives INSIDE the chipInput-gated block (draft survives a null ref)')
+
 console.log('PASS composer draft restore is once-per-session')
 
 // Regression (2026-09-19): the draft must be read from the RENDER-TIME store.

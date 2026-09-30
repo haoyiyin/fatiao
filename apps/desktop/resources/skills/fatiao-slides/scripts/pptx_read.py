@@ -12,6 +12,12 @@ import json
 import os
 import sys
 
+try:  # UTF-8 console + interpreter candidates; same directory as this script
+    from runner import reconfigure_stdio
+except ImportError:  # pragma: no cover - defensive only
+    def reconfigure_stdio() -> None:  # type: ignore[misc]
+        pass
+
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.util import Emu
@@ -88,6 +94,7 @@ def export_images(prs, out_dir):
 
 
 def main(argv=None):
+    reconfigure_stdio()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(

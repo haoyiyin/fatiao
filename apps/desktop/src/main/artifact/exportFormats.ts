@@ -436,7 +436,7 @@ function blockFromPositioned(el: Element): DeckBlock | null {
     const src = img.getAttribute('src') ?? img.getAttribute('data-src') ?? ''
     const alt = img.getAttribute('alt') ?? 'image'
     if (src.startsWith('data:')) {
-      return { ...geom, lines: [alt], kind: 'image', alt, mediaRef: src.slice(0, 80), ...(color ? { color } : {}), ...(size ? { size } : {}), ...(fill ? { fill } : {}) }
+      return { ...geom, lines: [alt], kind: 'image', alt, mediaRef: src, ...(color ? { color } : {}), ...(size ? { size } : {}), ...(fill ? { fill } : {}) }
     }
   }
   const tableEl = el.querySelector('table') as unknown as Element | null
@@ -816,7 +816,7 @@ export function htmlToDeckModel(html: string, prefer?: Set<string>): DeckModel {
             if (cardImg) {
               const src = cardImg.getAttribute('src') ?? ''
               if (src.startsWith('data:')) {
-                blocks.push({ x: cx + 1, y: cy + 9, w: cardW - 2, h: 8, lines: [cardImg.getAttribute('alt') ?? 'image'], kind: 'image', alt: cardImg.getAttribute('alt') ?? 'image', mediaRef: src.slice(0, 80) })
+                blocks.push({ x: cx + 1, y: cy + 9, w: cardW - 2, h: 8, lines: [cardImg.getAttribute('alt') ?? 'image'], kind: 'image', alt: cardImg.getAttribute('alt') ?? 'image', mediaRef: src })
               }
             }
             maxH = Math.max(maxH, cardH)
@@ -828,13 +828,13 @@ export function htmlToDeckModel(html: string, prefer?: Set<string>): DeckModel {
         if (imgEl && (imgEl.getAttribute('src') ?? '').startsWith('data:')) {
           const src = imgEl.getAttribute('src') ?? ''
           const alt = imgEl.getAttribute('alt') ?? 'image'
-          addBlock({ x: 5, y, w: 90, h: 30, lines: [alt], kind: 'image', alt, mediaRef: src.slice(0, 80) })
+          addBlock({ x: 5, y, w: 90, h: 30, lines: [alt], kind: 'image', alt, mediaRef: src })
           continue
         }
         if (ch.tagName?.toLowerCase() === 'img' && (ch.getAttribute('src') ?? '').startsWith('data:')) {
           const src = ch.getAttribute('src') ?? ''
           const alt = ch.getAttribute('alt') ?? 'image'
-          addBlock({ x: 5, y, w: 90, h: 30, lines: [alt], kind: 'image', alt, mediaRef: src.slice(0, 80) })
+          addBlock({ x: 5, y, w: 90, h: 30, lines: [alt], kind: 'image', alt, mediaRef: src })
           continue
         }
         // text block
@@ -912,7 +912,7 @@ export function htmlToDeckModel(html: string, prefer?: Set<string>): DeckModel {
         const src = img.getAttribute('src') ?? img.getAttribute('data-src') ?? ''
         const alt = img.getAttribute('alt') ?? 'image'
         if (src.startsWith('data:')) {
-          blocks.push({ x: 5, y, w: 60, h: 30, lines: [alt], kind: 'image', alt, mediaRef: src.slice(0, 80) })
+          blocks.push({ x: 5, y, w: 60, h: 30, lines: [alt], kind: 'image', alt, mediaRef: src })
           y += 32
         } else if (src) addTextBlock(`[image: ${alt}]`)
       }
@@ -946,15 +946,26 @@ export function htmlToDeckModel(html: string, prefer?: Set<string>): DeckModel {
 
 // ── High-level buffers (reuse existing writers) ──────────────────────────────
 
-/** Slide canvas in px, read from the deck container (inline --deck-w/h, data-w/h, inline or CSS size). */
-function deckCanvasSize(html: string): { w: number; h: number } | null {
+/**
+ * Slide canvas in px, read from the deck container (inline --deck-w/h, data-w/h, inline or CSS size).
+ *
+ * A wrapper-less deck (renderDeck output / imported pptx-converted html) has no `.deck` container and
+ * states its canvas on the first `section.slide` inline style, or in the document's own `@page{size:}`.
+ * Those two fallbacks mirror pdf/rasterPdf.resolveCanvas exactly - the same rules, re-implemented here
+ * because rasterPdf imports Electron and this module must stay importable from a plain-node selfcheck.
+ * Without them the 1920x1080 template default was assumed for a 960px deck, so deckMeasure laid the deck
+ * out at 1920 and every font measured at 1280/1920 of its size (half-size text in the exported pptx).
+ * Exported so the resolution can be asserted directly (the Electron measure half cannot).
+ */
+export function deckCanvasSize(html: string): { w: number; h: number } | null {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { parseHTML } = require('linkedom')
     const wrapped = /<html[\s>]/i.test(html) ? html : `<html><head></head><body>${html}</body></html>`
     const { document } = parseHTML(wrapped) as { document: Document }
     if (!document.querySelector('section.slide, .slide')) return null
-    for (const deck of Array.from(document.querySelectorAll('.deck')) as unknown as Element[]) {
+    const deckEls = Array.from(document.querySelectorAll('.deck')) as unknown as Element[]
+    for (const deck of deckEls) {
       const style = deck.getAttribute('style') ?? ''
       const wv = /--deck-w\s*:\s*(\d+)px/.exec(style)
       const hv = /--deck-h\s*:\s*(\d+)px/.exec(style)
@@ -965,6 +976,29 @@ function deckCanvasSize(html: string): { w: number; h: number } | null {
       const wm = /(?:^|;)\s*width\s*:\s*(\d+)px/.exec(style)
       const hm = /(?:^|;)\s*height\s*:\s*(\d+)px/.exec(style)
       if (wm && hm) return { w: Number(wm[1]), h: Number(hm[1]) }
+    }
+    if (deckEls.length === 0) {
+      // Wrapper-less deck: the first slide states its own pixel canvas inline (renderDeck sections do).
+      const slide = document.querySelector('section.slide') as unknown as Element | null
+      const slideStyle = slide?.getAttribute('style') ?? ''
+      const swM = /(?:^|[;\s])width\s*:\s*(\d+(?:\.\d+)?)px/i.exec(slideStyle)
+      const shM = /(?:^|[;\s])height\s*:\s*(\d+(?:\.\d+)?)px/i.exec(slideStyle)
+      const sw = swM ? Math.round(Number(swM[1])) : 0
+      const sh = shM ? Math.round(Number(shM[1])) : 0
+      if (sw > 0 && sh > 0) return { w: sw, h: sh }
+      // ...then the document's own print rule: @page{size:Npx Mpx}. Searched in the raw html (the
+      // size lives inside <style>, which the DOM only hands back as text) minus comments/scripts,
+      // matching rasterPdf.resolveCanvas so the pdf and pptx paths agree on the canvas.
+      const pageScope = html
+        .replace(/<!--[\s\S]*?-->/g, ' ')
+        .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+        .replace(/\/\*[\s\S]*?\*\//g, ' ')
+      const page = /@page[^{]*\{[^}]*\bsize\s*:\s*(\d+(?:\.\d+)?)px\s+(\d+(?:\.\d+)?)px/i.exec(pageScope)
+      if (page) {
+        const pw = Math.round(Number(page[1]))
+        const ph = Math.round(Number(page[2]))
+        if (pw > 0 && ph > 0) return { w: pw, h: ph }
+      }
     }
     const css = Array.from(document.querySelectorAll('style')).map((s) => s.textContent ?? '').join('\n')
     const rule = /(?:^|\})\s*\.deck\s*\{([^}]*)\}/.exec(css)
@@ -1244,10 +1278,11 @@ export async function htmlToPptxBuffer(html: string): Promise<Buffer> {
   }
   const { deckToPptx } = await import('./pptxOoxml')
   const { images } = collectDataUrlImages(html)
-  // Map synthetic mediaRef (slice) → bytes for pptxOoxml readMedia callback
-  // htmlToDeckModel stored truncated data URL as mediaRef; resolve by matching prefix
+  // Map synthetic mediaRef (data URL) → bytes for pptxOoxml readMedia callback. Keyed by the
+  // FULL data URL: an 80-char prefix made two images with matching headers resolve to the same
+  // bytes, so both pictures rendered the second image and one ppt/media part vanished (E2 review).
   const byPrefix = new Map<string, Buffer>()
-  for (const img of images) byPrefix.set(img.dataUrl.slice(0, 80), img.bytes)
+  for (const img of images) byPrefix.set(img.dataUrl, img.bytes)
 
   const { createHash } = await import('crypto')
 
@@ -1287,7 +1322,7 @@ export async function htmlToPptxBuffer(html: string): Promise<Buffer> {
       const buf = byPrefix.get(pref)
       if (buf) {
         const sha = createHash('sha1').update(buf).digest('hex')
-        const ext = images.find(im=>im.dataUrl.startsWith(pref.slice(0,20)))?.ext ?? 'png'
+        const ext = images.find(im => im.dataUrl === pref)?.ext ?? 'png'
         ;(b as any).mediaRef = `${sha}.${ext}`
         // store for readMedia map keyed by sha.ext
         byPrefix.set((b as any).mediaRef, buf)

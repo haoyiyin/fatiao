@@ -8,6 +8,12 @@
     "typecheck:desktop": "pnpm --filter fatiao-desktop typecheck",
     "package:desktop": "pnpm --filter fatiao-desktop package"
   },
+  "pnpm": {
+    "supportedArchitectures": {
+      "os": ["win32", "darwin", "linux"],
+      "cpu": ["x64", "arm64"]
+    }
+  },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "0.84.2"
   },

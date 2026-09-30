@@ -7,20 +7,22 @@ license: MIT (html-ppt design system by lewis) + Fatiao editor contract
 # Presentations are HTML (html-ppt inside Fatiao — 1920×1080 + runtime)
 
 Design system from [html-ppt](https://github.com/lewislulu/html-ppt-skill)
-(MIT, lewis): **36 themes**, **16 families**, **15 full slide templates**, token
-CSS. Fatiao's WebDeckEditor runs it natively at **1920×1080 with runtime**.
+(MIT, lewis): **39 themes** (25 of them carry their own display face), **20 families**,
+**54 single-page layouts**, **14 full decks**, token CSS. Every count here is measured —
+`deck.py stats` prints them (`themes=39 display_face=25 families=20 single_page=54
+full_decks=14`). Fatiao's WebDeckEditor runs it natively at **1920×1080 with runtime**.
 
 | html-ppt (browser) | Fatiao WebDeckEditor |
 |---|---|
 | 1920×1080 + `runtime.js` scale | **1920×1080** — same canvas (do NOT rewrite to 1280×720) |
 | Motion via CSS animations | **none** — animations cannot be exported, so the assembler ships no animation CSS |
 | `.slide.is-active` overlay (runtime) | **runtime drives `.is-active`**; filmstrip also reads `data-page` |
-| `fonts.css` CDN webfonts | **CDN `@import` allowed** on live stage (inlined `fonts.css` inside `<style>`) |
+| `fonts.css` CDN webfonts | **CDN `@import` allowed** on live stage; offline the export falls back to system fonts (lint prints a `[note]`) |
 | `<script src="runtime.js">` | **inlined `<script>runtime.js</script>`** at end of body (file stays single-file) |
 
 ## Scope — slides only
 
-This skill produces **slidess**: a sequence of 16:9 pages, meant to be presented or exported in
+This skill produces **slides**: a sequence of 16:9 pages, meant to be presented or exported in
 order. The canvas is always **1920×1080**. One idea per page.
 
 It is **not** a general "make a nice HTML graphic" skill. If the request is one of these, say so and
@@ -42,12 +44,13 @@ design system: **do not use it here** — it exists for the design system, not f
 
 | The user wants | You do |
 |---|---|
-| Slides / 演示 / PPT | **Three cover previews first, then the pick** (§Style discovery) → outline as `page → family` (§Composition) → `assemble_deck.py` → replace copy page by page → `artifact.import { path }` |
+| Slides / 演示 / PPT | **Three cover previews first, then the pick** (§Style discovery) → outline as `page → family` (§Composition) → `deck.py scaffold` → replace copy page by page → `deck.py check` → **§Delivery gate** (`review render` → per-page `record` → `review finalize`; after exporting also `regress --record` + `finalize --after-export`) → `artifact.import { path }` |
 | "A .pptx file" | Same HTML, then tell them: **导出 → PDF first, PPTX second** — do **not** write `.pptx` |
-| To read an existing `.pptx` | `python scripts/pptx_read.py slides.pptx --outline` (`--notes`, `--images DIR`) |
-| That existing `.pptx` edited in place | `python scripts/pptx_edit.py` |
+| To read an existing `.pptx` | `deck.py` scripts: `pptx_read.py slides.pptx --outline` (`--notes`, `--images DIR`) |
+| That existing `.pptx` edited in place | `pptx_edit.py` (same launcher) |
 
-`python-pptx` is preinstalled.
+The launcher resolves the interpreter (the target machine has no `python` on PATH) and
+`deck.py doctor` prints `python=… version=… python-pptx=…` — read that instead of assuming.
 
 ## Style discovery — show three looks, do not describe them
 
@@ -64,24 +67,40 @@ Always three, always different:
 | **bold** | a theme with its own display face — doc'd in the tool as “overrides `--font-display`” |
 | **wildcard** | a second display-face theme, or a look you compose yourself from `references/graphics.md` + the tokens |
 
-**Do not pick the three themes yourself and do not hardcode theme names.** 24 of the 39 themes carry a
+**Do not pick the three themes yourself and do not hardcode theme names.** 25 of the 39 themes carry a
 display face, the slots rotate per project + audience, and repeating last session's trio is exactly what
 makes the choice feel like a fixed menu. Three is the default; if the user asks for more options, run the
 command again (or `--theme <one they named> --layout cover-split --out cover-N.html`) and offer that many.
 One command writes all three covers — output goes into your **session cwd** (`preview/`), because a file
 written inside the skill folder could never be imported:
 
+Every launcher command below calls the skill through `$SKILL`, this skill's own folder — set it once per shell
+(the app data path; adjust it if the install differs):
+
 ```bash
-SKILL="$APPDATA/Fatiao/agent/skills/fatiao-slides"    # macOS: ~/Library/Application Support/Fatiao/agent/skills/fatiao-slides
-python "$SKILL/scripts/assemble_deck.py" --audience tech-share --style-slots preview/
-# -> preview/cover-1.html cover-2.html cover-3.html
-#    stdout maps 1/2/3 -> safe/bold/wildcard + the theme behind each
+SKILL="$APPDATA/Fatiao/agent/skills/fatiao-slides"   # PowerShell: $env:SKILL = "$env:APPDATA\Fatiao\agent\skills\fatiao-slides"
+# macOS: SKILL="$HOME/Library/Application Support/Fatiao/agent/skills/fatiao-slides"
+# Windows (PowerShell)
+& "$env:APPDATA\Fatiao\agent\skills\fatiao-slides\deck.ps1" slots --title "…" --subtitle "…" --author "…" --date "…" --out preview/
+# macOS / Linux
+bash "$SKILL/deck.sh" slots --title "…" --subtitle "…" --author "…" --date "…" --out preview/
+# -> preview/cover-1.html cover-2.html cover-3.html + preview/slots.json
 ```
 
-The mapping is yours to read, not the user's to see. Edit each cover's copy to the deck's **real first slide**
-— its actual title, subtitle and author/date from the brief, not the starter placeholder — then
-`artifact.import` all three and `plugin_ask_question` (header "Style") in the same order as the filenames
-(cover-1 = first option), describing them **by how they look** — never by theme id.
+**The copy is filled in by the tool** (the `data-slot` attributes in the cover layout) — there is no edit
+pass. Pass the deck's real first-slide title/subtitle/author/date from the brief. The slot→theme mapping
+is yours to read (stderr + `preview/slots.json`), never the user's to see. Then:
+
+```bash
+bash "$SKILL/deck.sh" slots --check-copy preview/cover-*.html   # exit 0 = clean
+```
+
+`--check-copy` is the mechanical version of the rule below: it fails on a leftover theme slug or on
+`preview` / `template` / `option` / `Style A|B|C` anywhere in the visible text. The argument may be a glob
+or the `preview/` directory itself — the tool expands it, so the same call works from cmd/PowerShell
+(no bash globbing needed). Import only after it
+passes, then `plugin_ask_question` (header "Style") in filename order (cover-1 = first option), describing
+each by how it looks — never by theme id.
 
 **The previews are slides, not mock-ups — never render process text on them.** No `Style A/B/C`, no theme
 names or slugs, no `preview` / `template` / `option`, no notes about the briefing ("safe option", "for
@@ -89,7 +108,8 @@ internal use"). If a preview needs chrome, use real slides chrome: slides title,
 number. Read the rendered text before importing and fix anything internal.
 
 If the user named a theme, honour it as one slot and build the other two around it (still one command per
-slot: `--theme <theirs> --layout cover-split --out cover-1.html`, then `--style-slots preview/` for the rest). If
+slot: `deck.py scaffold --theme <theirs> --layout cover-split --out cover-1.html`, then
+`deck.py slots --out preview/` for the other options). If
 they say "you pick", skip the previews and use the audience line in the theme map.
 
 ## Composition — decide this before writing a single slide
@@ -120,22 +140,44 @@ The `assemble_deck.py` starter already follows all six; build your slides the sa
    **absolute path** so your shell cwd stays in the session working directory (the only place you may write
    and the only place `artifact.import` can read).
    ```bash
-   SKILL="$APPDATA/Fatiao/agent/skills/fatiao-slides"     # macOS: ~/Library/Application Support/Fatiao/agent/skills/fatiao-slides
-   python "$SKILL/scripts/assemble_deck.py" --audience tech-share --out slides.html    # rotates inside that audience's themes
-   python "$SKILL/scripts/assemble_deck.py" --theme aurora --out slides.html           # or name one explicitly
-   python "$SKILL/scripts/assemble_deck.py" --layout hero-number --out one.html        # single-family starter
-   python "$SKILL/scripts/assemble_deck.py" --audience tech-share --style-slots preview/   # the three previews (§Style discovery)
-   python "$SKILL/scripts/assemble_deck.py" --list-themes
-   python "$SKILL/scripts/assemble_deck.py" --list-layouts                            # the 16 families
+   # Windows (PowerShell) — macOS/Linux: bash "$SKILL/deck.sh" <same subcommand>
+   & "$env:APPDATA\Fatiao\agent\skills\fatiao-slides\deck.ps1" scaffold --audience tech-share --out slides.html
+   & $env:SKILL\deck.ps1 scaffold --theme aurora --out slides.html        # or name one explicitly
+   & $env:SKILL\deck.ps1 scaffold --layout hero-number --out one.html     # single-family starter
+   & $env:SKILL\deck.ps1 slots --title "…" --out preview/                 # the three previews (§Style discovery)
+   & $env:SKILL\deck.ps1 themes                                           # all 39 theme ids
+   & $env:SKILL\deck.ps1 layouts                                          # families first, then the one-off layouts
    ```
+
+   **One shell call per step** — see §Tool-call discipline.
    **Never `cd` into the skill folder and never write there.** It is outside the session working directory: your
    `write` tool is denied there and `artifact.import` cannot read it, so a deck built there can never reach the
    chat (the assembler now refuses such a path and prints the correct call). Deliverables — the deck, the
    previews, exports, scratch files — all belong in your session cwd; import them by their path relative to it.
    That inlines `assets/base.css` + the theme + `assets/fonts.css` and already uses `data-page` and an inlined `<script>` runtime. It ships **five pages in five different families** (`cover-split`, `hero-number`, `asym-2-1`, `steps-vertical`, `cta-closing`) — replace the copy, keep the families (see §Composition). Layout ideas: copy inner markup from `templates/single-page/<slug>.html` — the 20 are the 16 family pages plus `chart-bars`, `chart-trend`, `matrix-2x2`, `stack-layers` (see `references/layouts.md`).
 5. **Tokens, not raw hex** for colours: `var(--bg)`, `var(--text-1)`, `var(--accent)`, `var(--grad)`, `var(--surface)`. Themes only override `:root`. See H4 in `references/constraints.md`.
-6. **Images:** draft `<img src="assets/shot.png">`, then `python scripts/inline_images.py slides.html` (4 MB / 24 MB). Never `read` the file after inlining.
+6. **Images:** draft `<img src="assets/shot.png" alt="…">`, then `deck.py inline slides.html` (≤4 MB each, ≤24 MB total; `deck.py check` fails on an un-inlined or alt-less `<img>` — a `srcset`-only one counts). The same gate and the same `inline` pass also cover, quoted or not: a relative `data-logo`, a `srcset` candidate on `<img>` or `<source>` (comma-separated forms included), an SVG `<image href>`, a CSS `url(...)`, a `<video poster>`, an `<input type=image src>` and a legacy `background=`; a local `<link rel=stylesheet href>` / `<script src>` / other file type is refused by `check` like the render gate refuses it — a reference `inline` cannot rewrite (unknown type, over budget) is reported with that reason instead of an `inline` hint. Never `read` the file after inlining.
 7. **Motion: none.** Animations are not shipped — they cannot be exported (the PDF is one screenshot per page, the PPTX is a static picture per figure), so do not author `data-anim`, `anim-*` classes, animation CSS or canvas FX. The resting frame must already be the finished design.
+
+## Tool-call discipline (the target machine is not Linux)
+
+Measured on the target machine: **no `bash`, no `python` on PATH**, and under the default
+auto-approval mode a burst of parallel tool calls is rejected **as a batch** after an 8s timeout.
+A generation that fires one call per step ends up at ~15 calls, several rejected, and the model
+gives up on the scripts — architecture, not model behaviour:
+
+1. **One shell call per step.** Never send several shell calls in one turn; when a step needs a
+   pipeline, write it into one file and run that file once.
+2. **`auto-approval denied: auto-approval timed out` is not a permission problem.** Do not retry,
+   rephrase or work around it — merge the calls into a single command, or tell the user what is
+   blocked. Two denials in a row: write the state to disk (the deck, `--json` output) and report.
+3. **Whole authoring flow in ≤5 calls:** `scaffold` → author pages with the file tools
+   (`write`/`edit`) → `check` → `inline` (only when local images are referenced). `check` already
+   runs the lint, so do not call `lint` separately afterwards. The §Delivery gate adds one
+   `review render` (all pages), one `review record` per page verdict, and one `review finalize` —
+   still one call per step, never a burst.
+4. **Every subcommand writes before it prints** (`wrote <path> (<bytes>)`): the disk is always the
+   recovery point.
 
 ## Before writing slides — Design Read
 
@@ -155,16 +197,17 @@ Kinds: launch / pitch / tech-share / exec-update / course / 小红书. Audience 
 
 **MOTION stays low.** PDF is a static raster (each page is one image since 2026-09: `pdf/generate.ts` renders one Chromium screenshot per page; LibreOffice is not involved). Live stage may use one CSS entry per page; the **resting frame must already be complete**. Never put the real number, title or list only in an animation `from` state. PPTX keeps **editable text** — the HTML text you author is the text the reader edits.
 
-Theme map. `assemble_deck.py --list-themes` lists all 39; `--audience <kind>` rotates along a line from
-left to right, so a fresh state picks the first entry.
+Theme map. `deck.py themes` lists all **39** ids; `--audience <kind>` rotates along a line from left to
+right, so a fresh state picks the first entry. The `--audience` value in parentheses is the one the
+scripts accept (these are the only seven valid names).
 
-- Tech sharing → `poster-acid` / `noir-brass` / `dracula` / `gruvbox-dark` / `tokyo-night`
-- Formal / exec → `grotesk-bone` / `corporate-clean` / `swiss-grid` / `arctic-cool`
-- Pitch / launch → `poster-acid` / `pitch-deck-vc` / `japanese-minimal` / `aurora`
-- Editorial / brand → `noir-brass` / `grotesk-bone` / `editorial-serif` / `magazine-bold` / `japanese-minimal`
-- 小红书 / 轻量 → `xiaohongshu-white` / `soft-pastel`
-- Academic → `academic-paper`
-- Cyber / CLI → `terminal-green` / `poster-acid` / `blueprint`
+- Tech sharing (`--audience tech-share`) → `poster-acid` / `noir-brass` / `dracula` / `gruvbox-dark` / `tokyo-night`
+- Formal / exec (`--audience exec`) → `grotesk-bone` / `corporate-clean` / `swiss-grid` / `arctic-cool`
+- Pitch / launch (`--audience pitch`) → `poster-acid` / `pitch-deck-vc` / `japanese-minimal` / `aurora`
+- Editorial / brand (`--audience editorial`) → `noir-brass` / `grotesk-bone` / `editorial-serif` / `magazine-bold` / `japanese-minimal`
+- 小红书 / 轻量 (`--audience social`) → `xiaohongshu-white` / `soft-pastel`
+- Academic (`--audience academic`) → `academic-paper`
+- Cyber / CLI (`--audience cyber`) → `terminal-green` / `poster-acid` / `blueprint`
 
 **Strong display faces** — the heading type itself carries the character, so reach here first:
 `poster-acid` (Archivo Black, acid on black), `noir-brass` (Playfair Display + monospace captions),
@@ -179,9 +222,9 @@ left to right, so a fresh state picks the first entry.
 `glassmorphism`, `rainbow-gradient`, `soft-pastel`, `solarized-light`, `sunset-warm`. Three quiet themes
 differ in palette, not in type — which is exactly what makes slides feel identical.
 
-### The 16 families
+### The 20 families
 
-**HARD rules are only H1–H4** (`references/constraints.md`). Everything else below is guidance — taste, not a lint failure. See `references/constraints.md` for the WHY behind each hard rule.
+**HARD rules are H1–H8** (`references/constraints.md`); H5 (a `.deck` canvas must exist), H6 (font whitelist), H7 (charts are native inline SVG) and H8 (slot-contract capacity) are enforced with the same fail-closed severity as the other hard rules. Everything else below is guidance — taste, not a lint failure. See `references/constraints.md` for the WHY behind each hard rule.
 
 | # | slug | family | when to use | anti-example |
 |---|---|---|---|---|
@@ -208,37 +251,100 @@ differ in palette, not in type — which is exactly what makes slides feel ident
 
 Full table with anti-examples: `references/layouts.md`.
 
-**Run this before `artifact.import` — it is the only gate, and it is cheap:**
+**Run the static gate first — it is cheap, and it runs before the render gate:**
 
 ```bash
-python scripts/lint-deck.py deck.html
+bash "$SKILL/deck.sh" check deck.html          # lint + "every local image is inlined" (static gate)
+bash "$SKILL/deck.sh" lint deck.html           # lint alone (H1-H8, fail-closed)
+bash "$SKILL/deck.sh" lint deck.html --json    # {rule,severity,slide,anchor,description,suggested_fix,fix_class}
+bash "$SKILL/deck.sh" lint deck.html --fix-plan  # compact non-minor issue list for the next repair round
 ```
 
-Fix every `[H1]`–`[H4]` hit and re-run until it prints `PASS`. `[note]` lines are the §Composition
+Fix every `[H1]`–`[H8]` hit and re-run until it prints `PASS`. `[note]` lines are the §Composition
 rules talking back — they do not fail the lint, but they are usually right, and slides that keep their
 `[note]` are the ones the user calls monotonous.
 
 Lint fails on nothing else — emoji, kicker counts and rotation are FREE there. FREE means *the lint won't fail you*, not *no opinion*: §Composition above is the design contract, and the `[note]` lines lint prints come from it. `references/constraints.md` under *FREE* has the reasons behind each one.
 
-### Block model (optional alternate output)
+## Delivery — lint, then render/record/finalize, then the export check
 
-The slides can also be emitted as block JSON instead of HTML. See `references/blocks.md`:
+```
+scaffold -> author pages -> deck.py check -> deck.py review render -> per-page record
+         -> deck.py review finalize -> export -> deck.py regress --record
+         -> finalize --after-export -> artifact.import
+```
+
+**`artifact.import` does not happen until `finalize` exits 0** — and when the deck was exported
+(PPTX/PDF), until `finalize --after-export` does. Static lint cannot see a clipped box,
+a block sitting on top of its neighbour or a page that is half empty — those are measured from a real
+render:
+
+```bash
+bash "$SKILL/deck.sh" review render deck.html --out .review/   # one PNG + DOM measurements per page
+bash "$SKILL/deck.sh" review record --slide 3 --verdict pass --summary "hero number fits, no clipping"
+bash "$SKILL/deck.sh" review record --slide 4 --verdict fail --summary "title runs under the card" \
+    --issues issues.json
+bash "$SKILL/deck.sh" review finalize                          # exit 0 = safe to import
+```
+
+Look at `pages/page-N.png` before you record the verdict (that is what `record` is for);
+`finalize` stays blocked while any page has no fresh pass, or the render measurements carry a
+blocker/major finding. Editing the shared CSS voids every page review by design.
+
+**This self-check needs NO 600MB install.** The renderer is the Chromium the app already ships
+(the system Chrome/Edge on a dev machine); `review render` exits 2 with the full search report when
+it cannot find one, and never downloads anything. Fonts are forced offline, so an unreachable CDN
+cannot hang the render (the static side prints a `[note]` about export font fallback).
+
+**The export is a second renderer.** After exporting, `deck.py regress slides.html --export
+slides.pptx --record` reads the `.pptx` back and reports blocks whose box moved, whose text no
+longer matches, or whose line budget no longer fits; that verdict is what `finalize --after-export`
+waits for. The three outputs are honest about what they carry:
+
+| Output | Priority | What it does not carry over |
+|---|---|---|
+| HTML | full interactivity — the source of truth | nothing; it is the artifact the review gate measured |
+| PPTX | **editable** — shapes and text stay editable, fonts are embedded (Latin) | deck runtime chrome (page numbers, progress bar), `text-transform` casing, animations/transitions, shadows and background filters, CJK fonts (subsetted or substituted — the wrap check exists because of this) |
+| PDF | **fidelity** — the browser's own layout, fonts inlined | interactivity, editable text objects, and anything the print stylesheet drops |
+
+- family capacity, `validate()` / `fill()` and the slot contracts: `references/slots.md`;
+- review contract, invalidation rules (`shared_hash` / page PNG hashes), findings and the
+  export regression: `references/review.md`.
+
+### Block model — JSON is a first-class output
+
+The same slides can be read and written as block JSON (shape in `references/blocks.md`):
+
+```bash
+bash "$SKILL/deck.sh" emit json deck.html --out deck.json                          # HTML -> JSON
+bash "$SKILL/deck.sh" emit json deck.html --measured .review/render.json --out deck.json  # + measured geometry
+bash "$SKILL/deck.sh" render --from-json deck.json --out deck.html                 # JSON -> HTML
+```
 
 - each slide is `{ id, family, blocks: [{ id, kind, x,y,w,h (percent of 1920×1080), lines, paras[], fill, line, geom }] }`, one `family` per slide;
 - the same JSON maps 1:1 onto the engine's `DeckBlock`/`DeckModel` (`packages/shared/src/office/model.ts` + `apps/desktop/src/main/artifact/*`);
-- accepted outputs are **either** block JSON (rendered by the engine) **or** HTML that passes `lint-deck.py` — both are reviewable.
+- an untouched round trip is byte-identical **without `--measured`**, and editing one slide leaves every other slide's HTML unchanged; with `--measured R` the DOM measurements are recorded in the JSON and the render stamps them onto each page — `data-x/y/w/h` on slot blocks, the equivalent `position:absolute;left/top/width/height` inline style on the generic ones — so a measured round trip differs by exactly those stamps (see `references/blocks.md` §5);
+- accepted outputs are **either** block JSON (rendered by `deck.py render`) **or** HTML that passes `deck.py check` — both are reviewable.
 
-Catalogs (read when needed): `references/graphics.md` (inline SVG figures — the export contract and the patterns), `references/themes.md`, `references/layouts.md`, `references/blocks.md`, `references/constraints.md`, `references/full-decks.md`, `references/authoring-guide.md`.
+Catalogs (read when needed): `references/graphics.md` (inline SVG figures — the export contract and the patterns), `references/slots.md`, `references/review.md`, `references/themes.md`, `references/layouts.md`, `references/blocks.md`, `references/constraints.md`, `references/full-decks.md`, `references/authoring-guide.md`.
 
 ## Existing .pptx (kept)
 
 ```bash
-python scripts/pptx_read.py slides.pptx --outline
-python scripts/pptx_read.py slides.pptx --notes
-python scripts/pptx_read.py slides.pptx --images ./img
-python scripts/pptx_render.py slides.pptx ./png    # needs LibreOffice
-python scripts/pptx_edit.py slides.pptx --replace-text "Old" "New"
+bash "$SKILL/deck.sh" lint --help >/dev/null            # (launcher sanity; any subcommand works)
+# run the pptx tools through the launcher, e.g. Windows:
+& $env:SKILL\deck.ps1 doctor                            # what is available on this machine
+# and the tools themselves:
+#   pptx_read.py   slides.pptx --outline | --notes | --images DIR
+#   pptx_render.py slides.pptx ./png      # needs LibreOffice (doctor says if it is there)
+#   pptx_edit.py   slides.pptx --replace-text "Old" "New"
 ```
+
+| capability | needs | when missing |
+|---|---|---|
+| `pptx_read.py` outline/notes/images | `python-pptx` | run `deck.py doctor`; the field is optional for making decks |
+| `pptx_edit.py` replace-text | `python-pptx` | tell the user; do not hand-edit OOXML |
+| `pptx_render.py` | LibreOffice | fall back to exporting from the app's editor (`deck.py doctor` reports it) |
 
 Creating `.pptx` from scratch is out of scope: write HTML, export in the editor.
 

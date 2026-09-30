@@ -308,7 +308,6 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
   const isAssistant = message.role === 'assistant'
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
-  const [editingKbIds, setEditingKbIds] = useState<string[]>([])
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   const actionsRef = useRef<HTMLDivElement>(null)
@@ -347,14 +346,12 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
 
   const startEdit = (): void => {
     setDraft(body)
-    setEditingKbIds((message.knowledgeBases ?? []).map((kb) => kb.id))
     setEditing(true)
   }
 
   const cancelEdit = (): void => {
     setEditing(false)
     setDraft('')
-    setEditingKbIds([])
   }
 
   const confirmEdit = async (): Promise<void> => {
@@ -364,12 +361,23 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
       msg.error(t(locale, 'chat.editEmpty'))
       return
     }
-    const kbIds = editChipRef.current?.getKbIds() ?? editingKbIds
-    const kbSegments = editChipRef.current?.getSegments()
-    const names = new Map((message.knowledgeBases ?? []).map((kb) => [kb.id, kb.name]))
-    const knowledgeBases = kbIds.map((id) => ({ id, name: names.get(id) ?? id }))
+    // Read-only KB pass-through: the composer owns no KB (@) selector any more,
+    // so editing the body must not drop this message's persisted @KB record.
+    // Ids are read from the message itself — nothing new is produced here.
+    const kbIds: string[] = []
+    for (const kb of message.knowledgeBases ?? []) {
+      if (kb?.id && !kbIds.includes(kb.id)) kbIds.push(kb.id)
+    }
+    for (const seg of message.kbSegments ?? []) {
+      const s = seg as { t?: string; id?: string }
+      if ((s.t === 'ref' || s.t === 'kb') && s.id && !kbIds.includes(s.id)) kbIds.push(s.id)
+    }
+    // Inline segments carry the PRE-EDIT body text (UserRefSegments wins over
+    // `content` when present), so they may only be carried through when the body
+    // did not change — otherwise the bubble would keep showing the old text.
+    const kbSegments = trimmed === body.trim() ? message.kbSegments : undefined
     try {
-      await onEditSave?.(message.id, trimmed, kbIds, kbSegments, knowledgeBases)
+      await onEditSave?.(message.id, trimmed, kbIds, kbSegments, message.knowledgeBases)
     } catch {
       msg.error(t(locale, 'chat.err.E_SESSION_RUNNING'))
       return
@@ -557,13 +565,9 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
             <RefChipInput
               ref={editChipRef}
               initialText={body}
-              initialSegments={message.kbSegments}
-              kbIds={editingKbIds}
-              kbOptions={message.knowledgeBases ?? []}
               placeholder={body}
               onSubmitKey={() => void confirmEdit()}
               onEscapeKey={cancelEdit}
-              onKbIdsChange={setEditingKbIds}
             />
             <div className="ft-bubble-edit-actions">
               <Button size="small" type="primary" onClick={() => void confirmEdit()}>

@@ -1,6 +1,6 @@
 # Graphics — inline SVG, and how it survives export
 
-The 16 families are mostly typography. A slides of five text pages reads as plain no matter how good the
+The 20 families are mostly typography. A slides of five text pages reads as plain no matter how good the
 type is; **a figure is what makes a page look designed.** This file is the vocabulary and the rules.
 
 Anchors to copy: `templates/single-page/chart-bars.html` · `chart-trend.html` · `matrix-2x2.html` ·

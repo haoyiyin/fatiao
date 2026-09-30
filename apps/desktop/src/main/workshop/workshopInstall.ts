@@ -52,8 +52,9 @@ import {
 } from '../pluginsStore'
 
 export type InstallResult = {
-  status: 'installed' | 'already_installed'
-  slug: string
+  status: 'installed' | 'already_installed' | 'downloading'
+  /** Absent for 'downloading' — Steam has not resolved the package yet. */
+  slug?: string
   itemId: string
   row?: unknown
 }
@@ -121,6 +122,35 @@ export function isWorkshopAgreementError(err: unknown): boolean {
 
 const POLL_INTERVAL_MS = 1000
 const POLL_TIMEOUT_MS = 120_000
+
+export type PollItemReadyOpts = {
+  deadlineMs?: number
+  intervalMs?: number
+  sleep?: (ms: number) => Promise<void>
+}
+
+/**
+ * Poll Steam until a subscribed item's content is ready to import.
+ * Returns the install folder, or null when the budget runs out — the caller
+ * treats that as "still downloading": the subscribe+download registration
+ * already succeeded and syncWorkshopSubscriptions() owns the eventual import.
+ */
+export async function pollItemReady(
+  steam: AsyncWorkshopClient,
+  id: bigint,
+  opts: PollItemReadyOpts = {},
+): Promise<{ folder: string } | null> {
+  const intervalMs = opts.intervalMs ?? POLL_INTERVAL_MS
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  const deadline = Date.now() + (opts.deadlineMs ?? POLL_TIMEOUT_MS)
+  while (Date.now() < deadline) {
+    const state = await steam.workshop.state(id)
+    const candidate = await steam.workshop.installInfo(id)
+    if (itemReadyToImport(state) && candidate?.folder) return candidate
+    await sleep(intervalMs)
+  }
+  return null
+}
 
 // ── Workshop subscriptions map (SoR: agent/workshop-subscriptions.json) ──
 // itemId (decimal string) -> { kind, slug }. Persists slug so unsubscribe
@@ -434,23 +464,12 @@ async function installWorkshopItemInner(
   await steam.workshop.subscribe(id)
   await steam.workshop.download(id, true)
 
-  const deadline = Date.now() + POLL_TIMEOUT_MS
-  let info: { folder: string } | null = null
-  while (Date.now() < deadline) {
-    const state = await steam.workshop.state(id)
-    const candidate = await steam.workshop.installInfo(id)
-    if (itemReadyToImport(state) && candidate?.folder) {
-      info = candidate
-      break
-    }
-    await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS))
-  }
-  if (info === null) {
-    throw new WorkshopError(
-      'E_WORKSHOP_TIMEOUT',
-      'Timed out waiting for Steam to download the workshop item',
-    )
-  }
+  // Subscribe+download are already registered with Steam. If the content is
+  // not on disk within the poll budget this is NOT an install failure — the
+  // import is owned by syncWorkshopSubscriptions() (runs on the next panel
+  // open / boot sync), so report "downloading" and keep the subscription.
+  const info = await pollItemReady(steam, id)
+  if (info === null) return { status: 'downloading', itemId: args.itemId }
 
   const packageRoot = resolvePackageRoot(info.folder, marker)
   if (!packageRoot) {

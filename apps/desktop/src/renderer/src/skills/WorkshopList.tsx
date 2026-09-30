@@ -252,7 +252,11 @@ export default function WorkshopList(props: {
         const res = (await api().workshopInstall({
           itemId: item.itemId,
           kind,
-        })) as IpcResult<{ status: 'installed' | 'already_installed'; slug: string; itemId: string }>
+        })) as IpcResult<{
+          status: 'installed' | 'already_installed' | 'downloading'
+          slug?: string
+          itemId: string
+        }>
         if (res?.ok) {
           persistedInstalled[item.itemId] = true
           setLocalInstalled((prev) => ({ ...prev, [item.itemId]: true }))
@@ -274,6 +278,7 @@ export default function WorkshopList(props: {
             prev.map((it) => (it.itemId === item.itemId ? { ...it, subscribed: true } : it)),
           )
           if (res.value?.status === 'installed') onInstalled?.()
+          else if (res.value?.status === 'downloading') msg.info(t(locale, 'workshop.downloading'))
           await refresh()
         } else {
           msg.error(res?.message || t(locale, 'workshop.error'))

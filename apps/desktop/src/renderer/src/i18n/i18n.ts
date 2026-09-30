@@ -148,6 +148,7 @@ export type MessageKey =
   | 'chat.err.E_MODEL_RATE'
   | 'chat.err.E_MODEL_NETWORK'
   | 'chat.err.E_MODEL_ERROR'
+  | 'chat.err.E_CONTEXT_OVERFLOW'
   | 'chat.err.E_SESSION_RUNNING'
   | 'chat.err.E_SANDBOX_DENIED_RO'
   | 'chat.err.E_SANDBOX_DENIED'
@@ -266,6 +267,7 @@ export type MessageKey =
   | 'workshop.install'
   | 'workshop.installing'
   | 'workshop.installed'
+  | 'workshop.downloading'
   | 'workshop.reinstall'
   | 'workshop.error'
   | 'workshop.loadError'
@@ -519,6 +521,8 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_MODEL_RATE': '模型请求过于频繁。请稍后再试。',
   'chat.err.E_MODEL_NETWORK': '无法连接模型服务。请检查网络后重试。',
   'chat.err.E_MODEL_ERROR': '模型调用失败。请稍后重试；若持续失败再检查设置中的模型与密钥。',
+  'chat.err.E_CONTEXT_OVERFLOW':
+    '上下文已超出模型窗口，自动压缩未能恢复。请减少输入或清理历史，或改用上下文更大的模型后重试。',
   'chat.err.E_SESSION_RUNNING': '会话仍在运行。请先停止当前任务，再编辑上一条消息。',
   'chat.err.E_SANDBOX_DENIED_RO': '只读沙箱禁止写入操作。',
   'chat.err.E_SANDBOX_DENIED': '此操作超出当前沙箱权限，已拒绝。',
@@ -620,15 +624,15 @@ const zh: Record<MessageKey, string> = {
   'plugins.pin.settingsTab': '设置页签',
   'plugins.pin.at': '输入框左侧',
   'plugins.pin.saveError': '保存失败',
-  'workshop.tab': '工坊',
+  'workshop.tab': '市场',
   'workshop.installedTab': '已安装',
-  'workshop.steamOffline': 'Steam 未运行，无法浏览工坊',
+  'workshop.steamOffline': 'Steam 未运行，无法浏览市场',
   'workshop.archUnsupported':
     '创意工坊组件不可用。请重启应用；若持续出现请重新安装Fatiao。',
   'workshop.uploadArchUnsupported': '创意工坊组件不可用，无法上传。请重启应用后重试。',
   'workshop.helperMissing': '创意工坊组件缺失，请重新安装Fatiao。',
   'workshop.helperCrashed': '创意工坊组件启动失败，请重启应用后重试。',
-  'workshop.empty': '暂无工坊内容',
+  'workshop.empty': '暂无市场内容',
   'workshop.subscribe': '订阅',
   'workshop.subscribing': '订阅中…',
   'workshop.subscribed': '已订阅',
@@ -639,19 +643,21 @@ const zh: Record<MessageKey, string> = {
   'workshop.install': '安装',
   'workshop.installing': '安装中…',
   'workshop.installed': '已安装',
+  'workshop.downloading':
+    '已在后台下载，完成后会自动导入（如未生效请重新打开工坊面板）',
   'workshop.reinstall': '重新安装',
   'workshop.error': '安装失败',
-  'workshop.loadError': '加载工坊失败',
-  'workshop.upload': '上传到工坊',
+  'workshop.loadError': '加载市场失败',
+  'workshop.upload': '上传到市场',
   'workshop.uploadTitle': '上传到 Steam 工坊',
-  'workshop.uploadTag': '工坊标签',
+  'workshop.uploadTag': '市场标签',
   'workshop.tagSkill': '技能',
   'workshop.tagPlugin': '插件',
   'workshop.uploading': '上传中…',
-  'workshop.uploadSuccess': '已上传到工坊',
+  'workshop.uploadSuccess': '已上传到市场',
   'workshop.uploadUpdated': '已更新',
-  'workshop.updateTitle': '更新到工坊',
-  'workshop.notOwner': '只能更新自己发布的工坊内容',
+  'workshop.updateTitle': '更新到市场',
+  'workshop.notOwner': '只能更新自己发布的市场内容',
   'workshop.legalAgreement': '请先在 Steam 接受工坊法律协议',
   'workshop.uploadError': '上传失败',
   'workshop.uploadOffline': 'Steam 未运行，无法上传',
@@ -883,6 +889,8 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_MODEL_RATE': 'Rate limited by the model provider. Try again later.',
   'chat.err.E_MODEL_NETWORK': 'Cannot reach the model service. Check your network and retry.',
   'chat.err.E_MODEL_ERROR': 'Model call failed. Retry shortly; if it keeps failing, check model and credentials in Settings.',
+  'chat.err.E_CONTEXT_OVERFLOW':
+    'The context exceeded the model window and automatic compaction could not recover. Reduce the input or clear some history, or switch to a larger-context model and retry.',
   'chat.err.E_SESSION_RUNNING': 'The session is still running. Stop the current task before editing the last message.',
   'chat.err.E_SANDBOX_DENIED_RO': 'Read-only sandbox: write operations are not allowed.',
   'chat.err.E_SANDBOX_DENIED': 'This operation exceeds the current sandbox permissions and was rejected.',
@@ -984,7 +992,7 @@ const en: Record<MessageKey, string> = {
   'plugins.pin.settingsTab': 'Settings tab',
   'plugins.pin.at': 'Composer left',
   'plugins.pin.saveError': 'Save failed',
-  'workshop.tab': 'Workshop',
+  'workshop.tab': 'Market',
   'workshop.installedTab': 'Installed',
   'workshop.steamOffline': 'Steam is not running',
   'workshop.archUnsupported':
@@ -994,7 +1002,7 @@ const en: Record<MessageKey, string> = {
   'workshop.helperMissing': 'Workshop support component is missing — please reinstall Fatiao.',
   'workshop.helperCrashed':
     'Workshop support component failed to start — restart the app and try again.',
-  'workshop.empty': 'No workshop items',
+  'workshop.empty': 'No Market items',
   'workshop.subscribe': 'Subscribe',
   'workshop.subscribing': 'Subscribing…',
   'workshop.subscribed': 'Subscribed',
@@ -1005,19 +1013,21 @@ const en: Record<MessageKey, string> = {
   'workshop.install': 'Install',
   'workshop.installing': 'Installing…',
   'workshop.installed': 'Installed',
+  'workshop.downloading':
+    'Downloading in the background — it will be imported when ready (reopen the Workshop panel if it does not appear)',
   'workshop.reinstall': 'Reinstall',
   'workshop.error': 'Install failed',
-  'workshop.loadError': 'Failed to load workshop',
-  'workshop.upload': 'Upload to Workshop',
+  'workshop.loadError': 'Failed to load the Market',
+  'workshop.upload': 'Upload to Market',
   'workshop.uploadTitle': 'Upload to Steam Workshop',
-  'workshop.uploadTag': 'Workshop tag',
+  'workshop.uploadTag': 'Market tag',
   'workshop.tagSkill': 'Skill',
   'workshop.tagPlugin': 'Plugin',
   'workshop.uploading': 'Uploading…',
-  'workshop.uploadSuccess': 'Uploaded to Workshop',
-  'workshop.uploadUpdated': 'Updated in Workshop',
-  'workshop.updateTitle': 'Update in Workshop',
-  'workshop.notOwner': 'You can only update your own Workshop items',
+  'workshop.uploadSuccess': 'Uploaded to Market',
+  'workshop.uploadUpdated': 'Updated in Market',
+  'workshop.updateTitle': 'Update in Market',
+  'workshop.notOwner': 'You can only update your own Market items',
   'workshop.legalAgreement': 'Accept the Steam Workshop legal agreement first',
   'workshop.uploadError': 'Upload failed',
   'workshop.uploadOffline': 'Steam is not running',

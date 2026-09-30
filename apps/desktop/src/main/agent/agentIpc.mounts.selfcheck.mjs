@@ -69,42 +69,39 @@ try {
   check(MountsSchema.safeParse(undefined).success === true, 'MountsSchema accepts missing mounts')
   check(MountsSchema.safeParse({ slack: {} }).success === true, 'MountsSchema accepts opaque non-kb mount')
 
-  // ── mounts.kb accepted (single kb path) ──
+  // ── mounts.kb tolerated, but yields no host-side kb ids ──
+  // KB ownership moved into the knowledge pack (2026-09-29): the pack is
+  // stateless about which KBs a conversation uses, so the host neither resolves
+  // nor jails kb mounts — the key stays tolerated so a stale caller is not
+  // rejected, and its value is ignored by design.
   {
-    const r = normalizeMounts({ kb: ['a', 'b'] }, undefined, drPlain)
-    check(r.ok === true, 'mounts.kb normalizes ok')
-    check(r.ok && eq(r.kbIds, ['a', 'b']), 'mounts.kb collapses into kbIds')
-  }
-
-  // ── legacy knowledgeBaseIds still works (single kb path) ──
-  {
-    const r = normalizeMounts(undefined, ['x'], drPlain)
-    check(r.ok === true, 'legacy knowledgeBaseIds normalizes ok')
-    check(r.ok && eq(r.kbIds, ['x']), 'legacy knowledgeBaseIds collapses into kbIds')
+    const r = normalizeMounts({ kb: ['a', 'b'] }, drPlain)
+    check(r.ok === true, 'mounts.kb tolerated')
+    check(r.ok && !('kbIds' in r), 'mounts.kb yields no host-side kb ids (pack owns KBs)')
   }
 
   // ── declared mountType accepted ──
   {
-    const r = normalizeMounts({ slack: { token: 't' } }, undefined, drDeclared)
+    const r = normalizeMounts({ slack: { token: 't' } }, drDeclared)
     check(r.ok === true, 'declared mountType (slack) accepted by enabled plugin')
   }
 
   // ── non-kb unknown → E_MOUNT_UNKNOWN (dataRoot with no declaring plugin) ──
   {
-    const r = normalizeMounts({ unknownX: {} }, undefined, drPlain)
+    const r = normalizeMounts({ unknownX: {} }, drPlain)
     check(r.ok === false, 'non-kb unknown mount rejected')
     check(r.ok === false && r.fatiaoCode === 'E_MOUNT_UNKNOWN', 'non-kb unknown → E_MOUNT_UNKNOWN')
   }
 
   // ── unknown mount with no dataRoot → allowed (all mount types open) ──
   {
-    const r = normalizeMounts({ unknownX: {} }, undefined, undefined)
+    const r = normalizeMounts({ unknownX: {} }, undefined)
     check(r.ok === true, 'unknown mount allowed when dataRoot undefined')
   }
 
   // ── declared mount rejected when no enabled plugin declares it ──
   {
-    const r = normalizeMounts({ slack: {} }, undefined, drPlain)
+    const r = normalizeMounts({ slack: {} }, drPlain)
     check(r.ok === false && r.fatiaoCode === 'E_MOUNT_UNKNOWN', 'slack rejected without declaring plugin')
   }
 } finally {

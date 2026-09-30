@@ -220,8 +220,33 @@ export function lastAssistantModelFromEntries(
 export interface WindowDropSession<M> {
   model?: M | null
   getContextUsage(): ContextUsageLike | undefined
+  /** pi's `AgentSession.messages` getter (post-compaction context). Optional so
+   *  tests can pass a bare stub; when present it feeds the chars/4 fallback that
+   *  covers the post-compaction `tokens: null` gap (see `readContextUsage`). */
+  messages?: readonly unknown[]
   compact(customInstructions?: string): Promise<unknown>
   setModel(model: M): Promise<void>
+}
+
+/**
+ * Token count for the shrink guard: pi's own number when it can answer, the
+ * chars/4 estimate otherwise — exactly the "pi reports `tokens: null` right
+ * after a compaction" gap `readContextUsage` documents. `null` only when
+ * neither source can produce a number.
+ */
+function guardContextTokens<M>(session: WindowDropSession<M>): number | null {
+  const usage = readContextUsage(session)
+  if (usage && usage.tokens !== null && Number.isFinite(usage.tokens)) return usage.tokens
+  const messages = session.messages
+  if (!messages || messages.length === 0) return null
+  return estimateContextTokens(messages).tokens
+}
+
+export interface CompactBeforeWindowDropResult {
+  /** a compaction actually ran and succeeded. */
+  compacted: boolean
+  /** the (re-estimated) context now fits the target window. */
+  fits: boolean
 }
 
 /**
@@ -235,10 +260,23 @@ export interface WindowDropSession<M> {
  * outgoing model is still selected is the difference between recovery and a hard
  * failure.
  *
+ * The pre-check reads the same pi-first / chars/4-fallback chain as the gauge:
+ * right after a compaction pi answers `tokens: null` (no assistant usage after
+ * the compaction boundary, 0.80.10 `agent-session.js:2522-2546`), and the
+ * just-compacted context (~summary + `keepRecentTokens`) is precisely what a
+ * "switch to a smaller model" user action must still be measured, otherwise the
+ * guard silently no-ops and the switch dies with `E_MODEL_ERROR`.
+ *
  * Contract: leaves the session on `target` (it switches back when it had to
  * borrow another model for the summary). No-op when the context already fits, or
  * when no candidate window can hold it (pi's own path is then no worse).
  *
+ * @returns `{ compacted, fits }` — `compacted` = a successful `session.compact()`
+ *   ran; `fits` = the post-compaction estimate holds the target window (false on
+ *   any path where that could not be established, including "nothing to do
+ *   because no count and no candidate"). Callers that only care whether a
+ *   compaction happened use `.compacted`; on `compacted && !fits` a diagnostic
+ *   has already been logged and the caller may surface a warning.
  * @param candidates models allowed to produce the summary, best first (usually
  *   `[session.model, <model from the transcript>]`) — resolved by the caller.
  */
@@ -251,19 +289,19 @@ export async function compactBeforeWindowDrop<M extends {
   target: M,
   candidates: ReadonlyArray<M | null | undefined>,
   hooks?: { onCompactingChange?: (busy: boolean) => void },
-): Promise<boolean> {
-  let tokens: number | null = null
-  try {
-    tokens = session.getContextUsage()?.tokens ?? null
-  } catch {
-    return false
+): Promise<CompactBeforeWindowDropResult> {
+  const window = target.contextWindow ?? 0
+  const before = guardContextTokens(session)
+  if (before === null || !exceedsWindow(before, window)) {
+    // Nothing to compact: either it fits, or no source could count it (never
+    // guess — pi's own path is no worse and we must not switch models blind).
+    return { compacted: false, fits: before !== null && !exceedsWindow(before, window) }
   }
-  if (tokens === null || !exceedsWindow(tokens, target.contextWindow ?? 0)) return false
 
   const summarizer = candidates.find(
-    (c): c is M => !!c && c !== target && !exceedsWindow(tokens as number, c.contextWindow ?? 0),
+    (c): c is M => !!c && c !== target && !exceedsWindow(before, c.contextWindow ?? 0),
   )
-  if (!summarizer || session.model === undefined) return false
+  if (!summarizer || session.model === undefined) return { compacted: false, fits: false }
 
   hooks?.onCompactingChange?.(true)
   let compacted = false
@@ -284,5 +322,24 @@ export async function compactBeforeWindowDrop<M extends {
   } catch {
     /* caller's own setModel will surface a real auth error */
   }
-  return compacted
+  if (!compacted) return { compacted: false, fits: false }
+  // pi is back to `tokens: null` after the compaction, so re-measure through the
+  // same estimate chain (summary + kept original messages).
+  const after = guardContextTokens(session)
+  const fits = after !== null && !exceedsWindow(after, window)
+  // Warn only when the compaction DEMONSTRABLY shrank the estimate and the result
+  // still cannot hold the target window. An unchanged estimate is not evidence of
+  // a failed compaction: verbatim mode keeps `keepRecentTokens` of original
+  // history, and the chars/4 estimate still counts the kept assistant usage from
+  // before the boundary — so `after ≈ before` fires on every successful
+  // pre-switch compaction (real-machine replay: 54399 before → 54399 after on a
+  // compaction that did append its entry). That is log noise, not a failure.
+  if (!fits && before !== null && after !== null && after < before) {
+    console.warn(
+      `[contextUsage] compaction before window drop left the context over the target ` +
+        `window (${target.provider}/${target.id}): ~${after} tokens (was ~${before}), ` +
+        `${window} window (usable ${window - COMPACTION_RESERVE_TOKENS})`,
+    )
+  }
+  return { compacted: true, fits }
 }

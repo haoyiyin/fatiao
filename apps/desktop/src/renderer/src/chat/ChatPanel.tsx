@@ -18,9 +18,6 @@ interface ChatPanelProps {
       permissionMode?: SessionPermissionMode
       attachments?: Attachment[]
       projectPath?: string | null
-      knowledgeBases?: { id: string; name: string }[]
-      kbSegments?: KBTextSegment[]
-      mounts?: Record<string, unknown>
     },
   ) => void | boolean | Promise<void | boolean>
   onStop: () => void

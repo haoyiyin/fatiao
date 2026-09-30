@@ -22,6 +22,12 @@ import re
 import sys
 from pathlib import Path
 
+try:  # UTF-8 console + interpreter candidates; same directory as this script
+    from runner import reconfigure_stdio
+except ImportError:  # pragma: no cover - defensive only
+    def reconfigure_stdio() -> None:  # type: ignore[misc]
+        pass
+
 MIME_BY_EXT = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -34,11 +40,14 @@ MIME_BY_EXT = {
 }
 
 # <img ... src="..." ...> — both quote styles; only <img> tags are touched.
+# `(?<![\w-])` = an attribute start: `\bsrc` also matched inside `data-src`, so an
+# `<img data-src="lazy" src="real">` inlined the placeholder and left `src` alone.
 IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
-SRC_RE = re.compile(r"""\bsrc\s*=\s*(?P<q>["'])(?P<target>[^"']+)(?P=q)""", re.IGNORECASE)
+SRC_RE = re.compile(r"""(?<![\w-])src\s*=\s*(?P<q>["'])(?P<target>[^"']+)(?P=q)""", re.IGNORECASE)
 
 
 def main() -> int:
+    reconfigure_stdio()
     ap = argparse.ArgumentParser()
     ap.add_argument("file")
     ap.add_argument("--max-single-mb", type=float, default=4.0)

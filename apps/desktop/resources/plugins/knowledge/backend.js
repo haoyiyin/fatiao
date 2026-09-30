@@ -6,7 +6,7 @@
 //   - sidecarManager.ts     → sidecar services (initSidecarManager/ensureReady/
 //                             sidecarFetch/stopSidecar/getters) — spawns the
 //                             bundled kb-service uvicorn directly via node:child_process
-//   - knowledgeTools.ts     → kbScope jail + retrieval handler
+//   - knowledgeTools.ts     → retrieval handler (stateless: kbIds existence only)
 //   - kbIpc.ts              → the 9 knowledge:* IPC channels (+ job poller +
 //                             knowledge:progress push)
 //
@@ -21,7 +21,7 @@
 
 import { closeSync, createReadStream, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, copyFileSync, cpSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
-import { join, dirname } from 'node:path'
+import { join, dirname, resolve, basename, extname, isAbsolute } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'node:net'
 import { spawn, execFile } from 'node:child_process'
@@ -1079,7 +1079,18 @@ async function kbSidecarStart() {
   lastCode = 'E_KB_SIDECAR_UNREACHABLE'
   return { ok: false, message: lastMessage, fatiaoCode: lastCode }
 }
+// ── Test seam (kbTools.selfcheck.mjs) ──
+// The chat-tool selfcheck drives the import path (index registration, status,
+// per-file outcome) without booting the python venv — a cold bootstrap is
+// minutes of network work. Setting an override replaces ONLY the readiness
+// gate; production code never calls it. Pass null to restore.
+let kbEnsureReadyOverride = null
+export function __setSidecarEnsureForTest(fn) {
+  kbEnsureReadyOverride = typeof fn === 'function' ? fn : null
+}
+
 function kbSidecarEnsureReady() {
+  if (kbEnsureReadyOverride) return Promise.resolve(kbEnsureReadyOverride())
   if (sidecarState === 'ready') return Promise.resolve({ ok: true })
   if (sidecarState === 'failed') {
     if (bootPromise) return bootPromise
@@ -1185,27 +1196,22 @@ function knowledgeWanted(dataRoot) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// kbScope jail + retrieval (port of knowledgeTools.ts)
+// retrieval (port of knowledgeTools.ts) — stateless
 // ─────────────────────────────────────────────────────────────────────────────
-
-const kbScope = new Map()
-function setKnowledgeScope(sessionId, ids) {
-  kbScope.set(sessionId, [...ids])
-}
-function clearKnowledgeScope(sessionId) {
-  kbScope.delete(sessionId)
-}
+//
+// There is NO per-session state to manage: the model decides which knowledge
+// base to search from the conversation history plus plugin.knowledge.kb
+// action=list. The one requirement `plugin.knowledge.ask` enforces is that the
+// requested knowledge bases EXIST.
 
 function parseSearchArgs(args) {
   if (!args || typeof args !== 'object') return null
   const query = args.query
   const limit = args.limit
   if (typeof query !== 'string' || query.length < 1) return null
-  // kbIds is OPTIONAL. The jail is the SESSION scope (kbScope), not the caller's
-  // list, so a model that omits ids (or echoes a KB *name* instead of an id)
-  // must still get an answer over the mounted set — resolving happens against
-  // the session scope in searchKnowledge. A present-but-malformed list is still
-  // rejected (the tool schema declares an array of strings).
+  // kbIds is OPTIONAL. Absent (or an empty list) means "search every existing
+  // knowledge base"; present, every entry must be a non-empty string and is
+  // later checked for existence against the KB index. Nothing else is gated.
   let kbIds
   if (args.kbIds !== undefined && args.kbIds !== null) {
     if (!Array.isArray(args.kbIds) || args.kbIds.length > 8) return null
@@ -1218,51 +1224,59 @@ function parseSearchArgs(args) {
   return { kbIds, query, limit }
 }
 
-/**
- * Resolve the caller's kbIds against the session's mounted set.
- * Mounted = allowed, so an unknown/name-shaped id never fails the call:
- * keep the ids that DO match, otherwise search every mounted KB.
- */
-function resolveScopedKbIds(attached, requested) {
-  const asked = Array.isArray(requested) ? requested : []
-  const hit = asked.filter((id) => attached.includes(id))
-  if (hit.length === asked.length && hit.length > 0) return hit
-  if (asked.length > 0) {
-    try {
-      console.warn(
-        '[knowledge] plugin.knowledge.ask adjusted kbIds',
-        JSON.stringify({ asked, mounted: attached, using: hit.length > 0 ? hit : attached }),
-      )
-    } catch { /* logging only */ }
-  }
-  return hit.length > 0 ? hit : attached
+/** Every KB name, sanitized — it is rendered into the model-facing message. */
+function kbNameList(kbs) {
+  return kbs.map((kb) => kbSanitizeName(kb.name) || kb.id).join('、')
 }
 
 /**
- * Test seam for askScope.selfcheck.mjs — the argument parsing + session-scope
- * resolution are pure and must be provable without booting the python sidecar.
+ * The whole ask gate: each requested knowledge base must EXIST.
+ * Omitted (or empty) kbIds ⇒ search every knowledge base. A KB may be named by
+ * its id or its exact name — both come from plugin.knowledge.kb action=list.
  */
-export const __askScope = { parseSearchArgs, resolveScopedKbIds }
+function resolveAskKbIds(requested, kbs) {
+  const asked = Array.isArray(requested) ? requested : []
+  if (asked.length === 0) return { ok: true, kbIds: kbs.map((kb) => kb.id) }
+  const ids = []
+  for (const ref of asked) {
+    const kb = kbs.find((k) => k.id === ref) || kbs.find((k) => k.name === ref)
+    if (!kb) {
+      return {
+        ok: false,
+        message: `知识库不存在：${kbSanitizeName(ref)}（可用的有：${kbNameList(kbs)}）`,
+        fatiaoCode: E.KB_NOT_FOUND,
+      }
+    }
+    if (!ids.includes(kb.id)) ids.push(kb.id)
+  }
+  return { ok: true, kbIds: ids }
+}
 
-async function searchKnowledge(sessionId, args) {
+/**
+ * Test seam for askScope.selfcheck.mjs — the argument parsing and the
+ * existence gate are pure and must be provable without booting the python
+ * sidecar.
+ */
+export const __askScope = { parseSearchArgs, resolveAskKbIds }
+
+/**
+ * `_sessionId` is accepted (the host retrieval seat always passes one) but NOT
+ * used: the host's retrieval gate owns the session requirement, this handler
+ * owns nothing but the KB existence check.
+ */
+async function searchKnowledge(_sessionId, args) {
   if (!knowledgeWanted(_dataRoot || process.env['FATIAO_DATA_ROOT'])) {
     return { ok: false, message: PLUGIN_DISABLED_ZH, fatiaoCode: E.PLUGIN_DISABLED }
   }
-  const attached = sessionId ? kbScope.get(sessionId) ?? [] : []
-  if (attached.length === 0) {
-    try {
-      console.warn(
-        '[knowledge] plugin.knowledge.ask denied: session has no mounted KB',
-        JSON.stringify({ sessionId, asked: args.kbIds ?? null }),
-      )
-    } catch { /* logging only */ }
-    return {
-      ok: false,
-      message: '当前会话未挂载知识库（请用户用 @ 选择知识库后重新发送）',
-      fatiaoCode: E.KB_NOT_FOUND,
-    }
+  const kbs = kbTryList()
+  if (!kbs) {
+    return { ok: false, message: '知识库索引不可用（数据目录未初始化）', fatiaoCode: E.KB_NOT_FOUND }
   }
-  const kbIds = resolveScopedKbIds(attached, args.kbIds)
+  if (kbs.length === 0) {
+    return { ok: false, message: '还没有任何知识库', fatiaoCode: E.KB_NOT_FOUND }
+  }
+  const resolved = resolveAskKbIds(args.kbIds, kbs)
+  if (!resolved.ok) return resolved
   const ensure = await kbSidecarEnsureReady()
   if (!ensure.ok) {
     return { ok: false, message: ensure.message ?? '知识库服务不可用', fatiaoCode: ensure.fatiaoCode }
@@ -1270,7 +1284,7 @@ async function searchKnowledge(sessionId, args) {
   const res = await kbSidecarFetch('/search', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ kb_ids: kbIds, query: args.query, limit: args.limit ?? 5 }),
+    body: JSON.stringify({ kb_ids: resolved.kbIds, query: args.query, limit: args.limit ?? 5 }),
   })
   const body = (res.data ?? {}) || {}
   if (!res.ok || body.ok === false) {
@@ -1292,9 +1306,403 @@ async function searchKnowledge(sessionId, args) {
 async function runPluginRetrieval(sessionId, args) {
   const parsed = parseSearchArgs(args)
   if (!parsed) {
-    return { ok: false, message: 'retrieval 参数无效（需要 query）' }
+    return {
+      ok: false,
+      message: 'retrieval 参数无效：需要 query，kbIds 必须是字符串数组（可省略，省略即搜索全部知识库）',
+    }
   }
   return searchKnowledge(sessionId, parsed)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Chat-driven KB management — plugin.knowledge.kb
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// Host-seat native tool: the handler runs in the MAIN-process pack instance,
+// because that instance owns the KB index and the python sidecar (the sandbox
+// worker's instance owns neither). It lets the model create/import/inspect a KB
+// from the chat, and it never throws — every failure is an actionable
+// { ok:false, message } the model can self-correct from.
+
+const KB_MAX_BATCH = 200
+const KB_IMPORT_BUDGET_MS = 3000
+
+/** kbList, but a broken store reads as null instead of throwing. */
+function kbTryList() {
+  try {
+    return kbList()
+  } catch {
+    return null
+  }
+}
+/** First non-empty string among `keys` (declared kebab-case key first, then
+ * the camelCase spelling some callers emit). */
+function kbFirstString(args, keys) {
+  for (const key of keys) {
+    const v = args[key]
+    if (typeof v === 'string' && v.trim()) return v
+  }
+  return ''
+}
+function kbFlag(args, keys) {
+  for (const key of keys) if (typeof args[key] === 'boolean') return args[key]
+  return false
+}
+/** Split a model-supplied multi-value string (newlines and/or commas). */
+function kbSplitRefs(raw) {
+  const text = Array.isArray(raw) ? raw.join('\n') : String(raw ?? '')
+  return [...new Set(text.split(/[\n,]/).map((s) => s.trim()).filter(Boolean))]
+}
+/** Names of every KB, for a self-correcting not-found message. */
+function kbNameHint() {
+  const kbs = kbTryList() ?? []
+  if (kbs.length === 0) return '还没有任何知识库（用 plugin.knowledge.kb action=create name=… 创建）'
+  return '可用：' + kbNameList(kbs)
+}
+
+/**
+ * Resolve one KB reference (id, exact name, or unique case-insensitive
+ * substring) to a KB record. Not-found AND ambiguous fail with the available
+ * names listed, so the model can retry in the same turn instead of guessing.
+ */
+function kbResolveRef(ref) {
+  const raw = String(ref ?? '').trim()
+  if (!raw) return { ok: false, message: '缺少知识库名称或 id。' + kbNameHint() }
+  const kbs = kbTryList()
+  if (!kbs) return { ok: false, message: '知识库索引不可用（数据目录未初始化）' }
+  if (kbs.length === 0) return { ok: false, message: kbNameHint() }
+  const byId = kbs.find((kb) => kb.id === raw)
+  if (byId) return { ok: true, kb: byId }
+  const byName = kbs.find((kb) => kb.name === raw)
+  if (byName) return { ok: true, kb: byName }
+  const needle = raw.toLowerCase()
+  const hits = kbs.filter((kb) => kb.name.toLowerCase().includes(needle))
+  if (hits.length === 1) return { ok: true, kb: hits[0] }
+  const quoted = kbSanitizeName(raw)
+  if (hits.length > 1) {
+    return {
+      ok: false,
+      message: `"${quoted}" 匹配到多个知识库（${hits.map((kb) => kb.name).join('、')}），请用完整的名称或 id。${kbNameHint()}`,
+    }
+  }
+  return { ok: false, message: `未找到知识库 "${quoted}"。${kbNameHint()}` }
+}
+
+/** Resolve the KB a single-KB action applies to. */
+function kbRequireTarget(args) {
+  const ref = kbFirstString(args, ['kb', 'kb-id', 'kbId'])
+  if (!ref) {
+    return { ok: false, message: '需要 kb（知识库名称或 id；先用 action=list 查看）' }
+  }
+  return kbResolveRef(ref)
+}
+
+function kbFileView(f) {
+  const out = { id: f.id, name: f.name, status: f.status }
+  if (typeof f.ext === 'string') out.ext = f.ext
+  if (typeof f.size === 'number') out.size = f.size
+  if (typeof f.chunks === 'number') out.chunks = f.chunks
+  if (f.error) out.error = f.error
+  return out
+}
+function kbView(kb, includeFiles) {
+  const files = Array.isArray(kb.files) ? kb.files : []
+  const view = {
+    id: kb.id,
+    name: kb.name,
+    files: files.length,
+    doneFiles: files.filter((f) => f.status === 'done').length,
+    ingested: kbIsIngested(kb.id),
+  }
+  if (includeFiles) view.fileList = files.map(kbFileView)
+  return view
+}
+function kbFileIds(kbId) {
+  const kb = (kbTryList() ?? []).find((k) => k.id === kbId)
+  return kb ? (kb.files || []).map((f) => f.id) : []
+}
+/** The id of the file ingestPickedFile just registered (its kbAddFile runs
+ * synchronously before its first await, so the diff is already visible here). */
+function kbNewFileId(kbId, before) {
+  const kb = (kbTryList() ?? []).find((k) => k.id === kbId)
+  if (!kb) return null
+  const added = (kb.files || []).filter((f) => !before.has(f.id))
+  return added.length > 0 ? added[added.length - 1].id : null
+}
+
+// ── kb action=… ──
+
+function kbActionList(args) {
+  const includeFiles = kbFlag(args, ['include-files', 'includeFiles'])
+  const refs = kbSplitRefs(kbFirstString(args, ['kb', 'kb-id', 'kbId']))
+  let kbs = kbTryList()
+  if (!kbs) return { ok: false, message: '知识库索引不可用（数据目录未初始化）' }
+  if (refs.length > 0) {
+    const picked = []
+    for (const ref of refs) {
+      const r = kbResolveRef(ref)
+      if (!r.ok) return r
+      picked.push(r.kb)
+    }
+    kbs = picked
+  }
+  if (kbs.length === 0) return { ok: true, kbs: [], note: kbNameHint() }
+  return { ok: true, kbs: kbs.map((kb) => kbView(kb, includeFiles)) }
+}
+
+function kbActionCreate(args) {
+  const name = kbSanitizeName(kbFirstString(args, ['name', 'kb']))
+  if (!name) return { ok: false, message: '需要 name（新知识库的名称）' }
+  const existing = (kbTryList() ?? []).find((kb) => kb.name === name)
+  if (existing) return { ok: false, message: `知识库 "${name}" 已存在（id ${existing.id}）` }
+  const kb = kbCreate(name)
+  return {
+    ok: true,
+    kb: { id: kb.id, name: kb.name },
+    note: '已创建（空的）。用 action=add-files paths=<每行一个文件路径> 导入文件；入库完成后即可用 plugin.knowledge.ask 检索（kbIds 传它，不传则搜索全部知识库）。',
+  }
+}
+
+function kbActionRename(args) {
+  const target = kbRequireTarget(args)
+  if (!target.ok) return target
+  const name = kbSanitizeName(kbFirstString(args, ['name']))
+  if (!name) return { ok: false, message: '需要 name（新名称）' }
+  const clash = (kbTryList() ?? []).find((kb) => kb.id !== target.kb.id && kb.name === name)
+  if (clash) return { ok: false, message: `已存在同名知识库 "${name}"（id ${clash.id}）` }
+  const renamed = kbRename(target.kb.id, name)
+  return { ok: true, kb: { id: renamed.id, name: renamed.name }, renamedFrom: target.kb.name }
+}
+
+function kbActionDelete(args) {
+  const target = kbRequireTarget(args)
+  if (!target.ok) return target
+  const kbId = target.kb.id
+  const name = target.kb.name
+  dropJobs((_, t) => t.kbId === kbId)
+  dropPicks((p) => p.kbId === kbId)
+  const removed = kbRemove(kbId)
+  if (!removed) return { ok: false, message: `知识库 "${name}" 已不存在` }
+  kbSidecarForgetKb(kbId)
+  return { ok: true, removed: true, kb: { id: kbId, name } }
+}
+
+function kbActionRemoveFile(args) {
+  const target = kbRequireTarget(args)
+  if (!target.ok) return target
+  const kb = target.kb
+  const fileId = kbFirstString(args, ['file-id', 'fileId'])
+  if (!fileId) return { ok: false, message: '需要 file-id（用 action=files 查看每个文件的 id）' }
+  const file = (kb.files || []).find((f) => f.id === fileId)
+  if (!file) return { ok: false, message: `知识库 "${kb.name}" 中没有文件 ${fileId}（用 action=files 查看）` }
+  dropJobs((_, t) => t.kbId === kb.id && t.fileId === fileId)
+  const removed = kbRemoveFile(kb.id, fileId)
+  kbSidecarForgetFile(kb.id, file.name)
+  return { ok: true, removed, kb: { id: kb.id, name: kb.name }, file: { id: fileId, name: file.name } }
+}
+
+function kbActionFiles(args) {
+  const target = kbRequireTarget(args)
+  if (!target.ok) return target
+  const kb = target.kb
+  const files = Array.isArray(kb.files) ? kb.files : []
+  return {
+    ok: true,
+    kb: { id: kb.id, name: kb.name },
+    ingested: kbIsIngested(kb.id),
+    files: files.map(kbFileView),
+  }
+}
+
+async function kbActionAddFiles(args, ctx) {
+  const target = kbRequireTarget(args)
+  if (!target.ok) return target
+  const kb = target.kb
+  const refs = kbSplitRefs(kbFirstString(args, ['paths', 'path', 'files']))
+  if (refs.length === 0) return { ok: false, message: '需要 paths（每行或逗号分隔一个文件路径）' }
+  if (refs.length > KB_MAX_BATCH) {
+    return { ok: false, message: `一次最多导入 ${KB_MAX_BATCH} 个文件（收到 ${refs.length} 个），请分批导入` }
+  }
+  // Same gate the file dialog applies: supported extension, real file, ≤5MB.
+  const cwd = ctx && typeof ctx.cwd === 'string' && ctx.cwd ? ctx.cwd : process.cwd()
+  const accepted = []
+  const warnings = []
+  for (const ref of refs) {
+    const absPath = isAbsolute(ref) ? ref : resolve(cwd, ref)
+    const name = basename(absPath)
+    const ext = extname(name).slice(1).toLowerCase()
+    if (!ext || !ALLOW_EXT.includes(ext)) {
+      warnings.push({ path: ref, reason: `不支持的文件格式（${ext || '无扩展名'}）` })
+      continue
+    }
+    let info
+    try {
+      info = await stat(absPath)
+    } catch {
+      // Name the resolved path: a RELATIVE path resolves against the session cwd
+      // (ctx.cwd) — the model can retry with the absolute path in the same turn.
+      warnings.push({ path: ref, reason: `文件不存在或无法读取（按 ${absPath} 找）` })
+      continue
+    }
+    if (!info.isFile()) {
+      warnings.push({ path: ref, reason: '不是一个文件' })
+      continue
+    }
+    if (info.size > MAX_FILE_BYTES) {
+      warnings.push({
+        path: ref,
+        reason: `超过 5MB 上限（${(info.size / 1024 / 1024).toFixed(1)}MB）`,
+      })
+      continue
+    }
+    accepted.push({ path: ref, absPath, name, ext, size: info.size })
+  }
+  if (accepted.length === 0) {
+    return {
+      ok: false,
+      message: '没有可导入的文件：' + warnings.map((w) => `${w.path}（${w.reason}）`).join('；'),
+      rejected: warnings,
+    }
+  }
+
+  const entries = []
+  const inflight = []
+  for (const item of accepted) {
+    const before = new Set(kbFileIds(kb.id))
+    let promise
+    try {
+      // ingestPickedFile's sync prefix already does kbAddFile + progress push,
+      // so calling it non-awaited registers the file here — adding it again
+      // would double-list it in the index.
+      promise = ingestPickedFile(kb.id, {
+        absPath: item.absPath,
+        name: item.name,
+        ext: item.ext,
+        size: item.size,
+      })
+    } catch (err) {
+      entries.push({
+        path: item.path,
+        name: item.name,
+        fileId: null,
+        status: 'error',
+        error: err instanceof Error ? err.message : String(err),
+      })
+      continue
+    }
+    const entry = { path: item.path, name: item.name, fileId: kbNewFileId(kb.id, before), status: 'pending' }
+    entries.push(entry)
+    inflight.push(
+      Promise.resolve(promise)
+        .then((r) => {
+          if (r && r.fileId) entry.fileId = r.fileId
+          if (r && r.error) {
+            entry.status = 'error'
+            entry.error = r.error
+          } else {
+            entry.status = 'done'
+          }
+        })
+        .catch((err) => {
+          entry.status = 'error'
+          entry.error = err instanceof Error ? err.message : String(err)
+        }),
+    )
+  }
+
+  // Bounded wait. The FIRST import bootstraps the python venv (minutes on a
+  // cold machine), so report what is known after ~3s and let the rest finish in
+  // the background — the job poller keeps writing status into the KB index.
+  await Promise.race([
+    Promise.allSettled(inflight),
+    new Promise((resolveDone) => {
+      const t = setTimeout(resolveDone, KB_IMPORT_BUDGET_MS)
+      // Never hold the event loop open for the reporting deadline alone.
+      if (typeof t.unref === 'function') t.unref()
+    }),
+  ])
+
+  const pending = entries.filter((e) => e.status === 'pending')
+  const failed = entries.filter((e) => e.status === 'error')
+  const note = []
+  if (failed.length > 0) {
+    note.push(failed.map((e) => `${e.name}（${e.error || '入库失败'}）`).join('；'))
+  }
+  if (pending.length > 0) {
+    note.push(`${pending.length} 个文件仍在后台入库，用 action=files 查看进度`)
+  }
+  return {
+    ok: true,
+    kb: { id: kb.id, name: kb.name },
+    files: entries,
+    ...(warnings.length > 0 ? { warnings } : {}),
+    ...(note.length > 0 ? { note: note.join('；') + '。' } : {}),
+  }
+}
+
+const KB_ACTIONS = 'list | create | rename | delete | add-files | remove-file | files'
+
+async function executeKbTool(args, ctx) {
+  try {
+    if (!knowledgeWanted(_dataRoot || process.env['FATIAO_DATA_ROOT'])) {
+      return { ok: false, message: PLUGIN_DISABLED_ZH }
+    }
+    const a = args && typeof args === 'object' ? args : {}
+    const action = String(a.action ?? '').trim()
+    switch (action) {
+      case 'list': return kbActionList(a)
+      case 'create': return kbActionCreate(a)
+      case 'rename': return kbActionRename(a)
+      case 'delete': return kbActionDelete(a)
+      case 'add-files': return await kbActionAddFiles(a, ctx)
+      case 'remove-file': return kbActionRemoveFile(a)
+      case 'files': return kbActionFiles(a)
+      default:
+        return {
+          ok: false,
+          message: action
+            ? `未知 action "${kbSanitizeName(action)}"，可用：${KB_ACTIONS}`
+            : `缺少 action，可用：${KB_ACTIONS}`,
+        }
+    }
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+// ── best-effort sidecar cleanup (never blocks the tool) ──
+
+function kbSidecarForgetKb(kbId) {
+  if (kbSidecarGetState() !== 'ready') return
+  try {
+    void kbSidecarFetch(
+      '/delete_kb',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kb_id: kbId }),
+      },
+      { timeoutMs: 5000 },
+    ).catch(() => {})
+  } catch {
+    /* best effort */
+  }
+}
+function kbSidecarForgetFile(kbId, fileName) {
+  if (kbSidecarGetState() !== 'ready') return
+  try {
+    void kbSidecarFetch(
+      '/delete_file',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kb_id: kbId, file_name: fileName }),
+      },
+      { timeoutMs: 5000 },
+    ).catch(() => {})
+  } catch {
+    /* best effort */
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2037,14 +2445,11 @@ export function register(bridge) {
   bridge.registerService('getModelsReady', () => kbSidecarGetModelsReady())
   bridge.registerService('getPythonError', () => kbSidecarGetPythonError())
 
-  // ── kbScope + retrieval ──
-  bridge.registerService('setKnowledgeScope', (args) => {
-    setKnowledgeScope(args.sessionId, args.kbIds || [])
-  })
-  bridge.registerService('clearKnowledgeScope', (args) => {
-    clearKnowledgeScope(args.sessionId)
-  })
+  // ── retrieval ──
   bridge.registerRetrieval((sessionId, args) => runPluginRetrieval(sessionId, args))
+
+  // ── Chat-driven tools (host seat: this instance owns index + sidecar) ──
+  bridge.registerTool('kb', (args, ctx) => executeKbTool(args, ctx))
 
   // ── Data root (host calls at S11 boot) ──
   bridge.registerService('setDataRoot', (args) => {

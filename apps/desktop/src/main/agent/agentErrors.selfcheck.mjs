@@ -127,6 +127,37 @@ check(
 )
 check(/Custom Models plugin page/.test(noCredCopies[1]), 'en UI copy names the Custom Models plugin page')
 
+// ── Issue #13 ②: context-overflow wording → E_CONTEXT_OVERFLOW ──
+// `compaction_end.errorMessage` (and the raw provider overflow error that
+// follows it) must classify as the dedicated, actionable code, not the generic
+// E_MODEL_ERROR copy. The rule sits before the rate/auth rules.
+check(fnBody.includes("code: 'E_CONTEXT_OVERFLOW'"), 'overflow rule returns E_CONTEXT_OVERFLOW')
+check(
+  fnBody.indexOf('E_CONTEXT_OVERFLOW') > -1 && fnBody.indexOf('E_CONTEXT_OVERFLOW') < fnBody.indexOf('E_MODEL_RATE'),
+  'overflow rule precedes the rate rule',
+)
+check(
+  /context overflow|overflow recovery|larger-context|maximum context/.test(fnBody),
+  'overflow rule covers pi + provider wording',
+)
+const overflowRe =
+  /context overflow|overflow recovery|larger-context|maximum context|context (length|window)|reduce.{0,12}context|too many tokens/i
+const piOverflowText =
+  'Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model.'
+check(overflowRe.test(piOverflowText), 'replica overflow regex matches pi 0.80.10 compaction_end.errorMessage')
+const overflowHit = (msg) =>
+  /No credentials/i.test(msg) ? 'E_NO_CREDENTIALS' : overflowRe.test(msg) ? 'E_CONTEXT_OVERFLOW' : 'E_MODEL_ERROR'
+check(
+  overflowHit(piOverflowText) === 'E_CONTEXT_OVERFLOW',
+  'pi overflow-recovery failure → E_CONTEXT_OVERFLOW (was E_MODEL_ERROR)',
+)
+check(
+  overflowHit("This model's maximum context length is 20000 tokens") === 'E_CONTEXT_OVERFLOW',
+  'raw provider maximum-context error → E_CONTEXT_OVERFLOW',
+)
+check(overflowHit('模型调用失败') === 'E_MODEL_ERROR', 'unrelated failure stays E_MODEL_ERROR')
+check(overflowHit('401: {"message":"[429]: usage limit reached"}') === 'E_MODEL_ERROR', 'rate text without overflow wording is not overflow')
+
 console.log(
   failures === 0
     ? '\nPASS: agentErrors wrapped rate-limit/402 classify before auth; true auth unchanged.'

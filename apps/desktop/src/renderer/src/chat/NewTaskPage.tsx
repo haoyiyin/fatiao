@@ -6,7 +6,7 @@ import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
 import { useChatModelOptions, parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
 import { ContextUsageRing } from './ContextUsageRing'
-import type { ModelOverride, Attachment, KBTextSegment, SessionPermissionMode } from '../types/session'
+import type { ModelOverride, Attachment, SessionPermissionMode } from '../types/session'
 import {
   FILL_COMPOSER_EVENT,
   scheduleComposerFocus,
@@ -20,6 +20,14 @@ import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
 
+/**
+ * Session id reserved for the unsent draft the hero page is working on. Lives at
+ * module scope so unmounting the page (view switch) does not orphan the staged
+ * uploads: a remount reuses the id instead of creating a second session for what
+ * the user sees as one draft (issue #6).
+ */
+let pendingDraftSid: string | null = null
+
 interface NewTaskPageProps {
   onSubmit: (
     text: string,
@@ -27,9 +35,6 @@ interface NewTaskPageProps {
       modelOverride?: ModelOverride | null
       permissionMode?: SessionPermissionMode
       attachments?: Attachment[]
-      knowledgeBases?: { id: string; name: string }[]
-      kbSegments?: KBTextSegment[]
-      mounts?: Record<string, unknown>
       projectPath?: string | null
     },
   ) => void | boolean | Promise<void | boolean>
@@ -59,15 +64,17 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   // dispatched until the upload resolves (dispatching it up front switched the
   // view to ChatComposer and blanked the composer for the whole file-dialog +
   // upload window). Keeps repeat attaches on the same draft in one staging dir.
-  const pendingDraftSidRef = useRef<string | null>(null)
+  //
+  // Module scope, NOT a per-mount ref: this page unmounts whenever the user
+  // switches views mid-draft, and a ref would hand the next attach a fresh id —
+  // one visible draft then became two session folders (issue #6: the second 📎
+  // after a page switch created a second, identically-titled session).
+  // (draft sid state lives in `pendingDraftSid` at module scope)
   const { options } = useChatModelOptions()
   const { store, dispatch } = useSession()
   const { setLastPermissionMode } = useSettings()
   const { message: msg } = App.useApp()
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
-  const [kbIds, setKbIds] = useState<string[]>([])
-  const [kbOptions, setKbOptions] = useState<{ id: string; name: string; ingested: boolean }[]>([])
-  const [kbFactoryOn, setKbFactoryOn] = useState(true)
 
   const handleTextChange = useCallback((v: string) => {
     textRef.current = v
@@ -104,74 +111,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
 
   const focusChipInput = useCallback(() => chipInputRef.current?.focus() ?? false, [])
 
-  const handleKbIdsChange = useCallback((ids: string[]) => setKbIds(ids), [])
-
-  const applyKbKeys = useCallback(
-    (next: string[]) => {
-      setKbIds(next)
-    },
-    [],
-  )
-
-  const loadKbs = useCallback(async () => {
-    const res = (await window.api.kbList()) as {
-      ok?: boolean
-      fatiaoCode?: string
-      value?: { id: string; name: string; files?: { status?: string }[] }[]
-    }
-    if (res?.fatiaoCode === 'E_PLUGIN_DISABLED') {
-      setKbFactoryOn(false)
-      setKbOptions([])
-      setKbIds([])
-      return
-    }
-    if (res?.ok === false) return
-    setKbFactoryOn(true)
-    const kbs = Array.isArray(res?.value) ? res.value : []
-    const ingestedIds = new Set(
-      kbs
-        .filter((kb) => {
-          const files = kb.files ?? []
-          return files.some((f) => f.status === 'done')
-        })
-        .map((kb) => kb.id),
-    )
-    // A KB is usable once at least one file is indexed; a sibling still uploading does not disable it.
-    setKbOptions(
-      kbs.map((kb) => ({
-        id: kb.id,
-        name: kb.name,
-        ingested: ingestedIds.has(kb.id),
-      })),
-    )
-    // Prune chips already in the input for KBs that just entered upload/empty state.
-    setKbIds((prev) => (prev.some((id) => !ingestedIds.has(id)) ? prev.filter((id) => ingestedIds.has(id)) : prev))
-  }, [])
-
-  useEffect(() => {
-    void loadKbs()
-  }, [loadKbs])
-
-  useEffect(() => {
-    const off =
-      typeof window.api.onPluginsChanged === 'function'
-        ? window.api.onPluginsChanged(() => {
-            void loadKbs()
-          })
-        : undefined
-    return () => {
-      off?.()
-    }
-  }, [loadKbs])
-
-  // KB upload progress (any phase) → refresh so disabled state stays current.
-  useEffect(() => {
-    const off = window.api.onKbProgress(() => {
-      void loadKbs()
-    })
-    return off
-  }, [loadKbs])
-
   useEffect(() => {
     const onFill = (e: Event) => {
       const detail = (e as CustomEvent<{ text: string }>).detail
@@ -188,17 +127,13 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   // before the first Send. Silent, throttled, fire-and-forget — never blocks mount.
   useEffect(() => {
     if (!store.activeSessionId) return
-    // Match the run's warmup identity (KB ids + model) so a KB session's pooled
-    // worker is reused instead of disposed + cold-spawned. Best-effort: fired
-    // once per sessionId, so the first warmup with the mount-time selection wins.
+    // Match the run's warmup identity (model) so the pooled worker is reused
+    // instead of disposed + cold-spawned. Best-effort: fired once per sessionId.
     const mo = modelVal ? parseModelValue(modelVal) : null
     warmupOnce(store.activeSessionId, {
-      mounts: kbFactoryOn
-        ? { kb: kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested) }
-        : {},
       modelOverride: mo ?? undefined,
     })
-  }, [store.activeSessionId, modelVal, kbIds, kbOptions, kbFactoryOn])
+  }, [store.activeSessionId, modelVal])
 
   // After options load: prefer lastChatModel, else auto-select single option.
   useEffect(() => {
@@ -225,7 +160,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     // has a folder) — otherwise re-attaching the same name became `name_1.ext`.
     // Suppressed while send() clears the box (see clearingForSendRef).
     if (!clearingForSendRef.current) {
-      dropRemovedStaged(store.activeSessionId ?? pendingDraftSidRef.current, pendingAttachments, atts)
+      dropRemovedStaged(store.activeSessionId ?? pendingDraftSid, pendingAttachments, atts)
     }
     setPendingAttachments(atts)
   }, [store.activeSessionId, pendingAttachments])
@@ -235,10 +170,10 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     // is created (and the draft handed over) only once the upload resolves, so
     // the text the user typed stays on screen while the file picker is open.
     const existingSid = store.activeSessionId
-    let sid = existingSid ?? pendingDraftSidRef.current
+    let sid = existingSid ?? pendingDraftSid
     if (!sid) {
       sid = crypto.randomUUID()
-      pendingDraftSidRef.current = sid
+      pendingDraftSid = sid
       // No ensureSessionDir here on purpose: an unsent draft must not create a
       // session folder (or a history row). Uploads stage under
       // sessions/.staging/<id>/uploads/ and the first send moves them in.
@@ -280,18 +215,13 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       dispatch({ type: 'session/create', sessionId: sid, modelOverride: null })
       dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath })
       dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: files, draftText: textRef.current })
-      dispatch({
-        type: 'session/setMounts',
-        sessionId: sid,
-        mounts: { ...(store.sessions.find((s) => s.id === sid)?.mounts ?? {}), kb: kbFactoryOn ? kbIds : [] },
-      })
-      pendingDraftSidRef.current = null
+      pendingDraftSid = null
       requestComposerFocus()
     } else {
       setPendingAttachments((prev) => [...prev, ...files])
       for (const a of files) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
     }
-  }, [store.activeSessionId, dispatch, kbIds, kbFactoryOn, locale, msg, pendingAttachments])
+  }, [store.activeSessionId, dispatch, locale, msg, pendingAttachments])
 
   const send = useCallback(async () => {
     if (submittingRef.current) return
@@ -304,15 +234,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       return
     }
     const atts = atts0
-    const rawSegs0 = kbFactoryOn ? chipInputRef.current?.getSegments() : undefined
-    const kbSegments0 = rawSegs0?.filter((seg) => {
-      if (seg.t === 'text') return true
-      const k = (seg as { kind?: string }).kind
-      return k === 'kb' || k === undefined
-    })
-    const sentIds = kbFactoryOn
-      ? kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested)
-      : []
     if (atts.length > 0) setPendingAttachments([])
     submittingRef.current = true
     setSubmitting(true)
@@ -328,17 +249,12 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         modelOverride: mo,
         permissionMode,
         attachments: atts,
-        knowledgeBases: kbFactoryOn
-          ? kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested)
-          : [],
-        kbSegments: kbSegments0,
-        mounts: { kb: sentIds },
         projectPath,
       })
       clearingForSendRef.current = true
       chipInputRef.current?.clear()
       clearingForSendRef.current = false
-      if (ok) { setKbIds([]); setPendingAttachments([]) }
+      if (ok) setPendingAttachments([])
     } catch {
       /* send already left the box; no restore, no toast */
     } finally {
@@ -347,7 +263,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         setSubmitting(false)
       })
     }
-  }, [modelVal, onSubmit, options, projectPath, pendingAttachments, kbIds, kbOptions, kbFactoryOn, locale, msg])
+  }, [modelVal, onSubmit, options, projectPath, pendingAttachments, locale, msg])
 
   const handleChipSend = useCallback(async (chipText: string) => {
     if (submittingRef.current) return
@@ -360,15 +276,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       return
     }
     const atts = atts0
-    const rawSegs1 = kbFactoryOn ? chipInputRef.current?.getSegments() : undefined
-    const kbSegments1 = rawSegs1?.filter((seg) => {
-      if (seg.t === 'text') return true
-      const k = (seg as { kind?: string }).kind
-      return k === 'kb' || k === undefined
-    })
-    const sentIds = kbFactoryOn
-      ? kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested)
-      : []
     if (atts.length > 0) setPendingAttachments([])
     submittingRef.current = true
     setSubmitting(true)
@@ -384,17 +291,12 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         modelOverride: mo,
         permissionMode,
         attachments: atts,
-        knowledgeBases: kbFactoryOn
-          ? kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested)
-          : [],
-        kbSegments: kbSegments1,
-        mounts: { kb: sentIds },
         projectPath,
       })
       clearingForSendRef.current = true
       chipInputRef.current?.clear()
       clearingForSendRef.current = false
-      if (ok) { setKbIds([]); setPendingAttachments([]) }
+      if (ok) setPendingAttachments([])
     } catch {
       /* send already left the box; no restore, no toast */
     } finally {
@@ -403,7 +305,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         setSubmitting(false)
       })
     }
-  }, [modelVal, onSubmit, options, projectPath, pendingAttachments, kbIds, kbOptions, kbFactoryOn, locale, msg])
+  }, [modelVal, onSubmit, options, projectPath, pendingAttachments, locale, msg])
 
   // Send disabled: empty text + no attachments, submitting, or no model options.
   const sendDisabled = (!hasText && pendingAttachments.length === 0) || submitting || options.length === 0
@@ -419,7 +321,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             <div className="ft-composer-left-rail-slot">
               <HostSlotOutlet
                 name="conversation.input.left"
-                owner={{ sessionId: store.activeSessionId, kbIds, kbOptions, applyKbKeys, loadKbs, disabled: !kbFactoryOn, locale }}
+                owner={{ sessionId: store.activeSessionId, locale }}
               />
             </div>
         </div>
@@ -427,12 +329,8 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
           <div className="ft-composer-input-wrap">
             <RefChipInput
               ref={chipInputRef}
-              kbIds={kbIds}
-              kbOptions={kbOptions}
-              showKbChips={false}
               placeholder={t(locale, 'composer.placeholder')}
               onTextChange={handleTextChange}
-              onKbIdsChange={handleKbIdsChange}
               onAttachmentsChange={handleAttachmentsChange}
               onSubmitKey={send}
             />
@@ -530,10 +428,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             name="conversation.input.dock"
             owner={{
             sessionId: store.activeSessionId,
-            kbIds,
-            kbOptions,
-            onKbIdsChange: handleKbIdsChange,
-            disabled: !kbFactoryOn,
             locale,
             }}
           />
@@ -570,10 +464,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             name="conversation.composer.dock"
             owner={{
             sessionId: store.activeSessionId,
-            kbIds,
-            kbOptions,
-            onKbIdsChange: handleKbIdsChange,
-            disabled: !kbFactoryOn,
             locale,
             }}
           />

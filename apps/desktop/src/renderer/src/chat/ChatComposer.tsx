@@ -15,7 +15,7 @@ import {
   parseModelValue,
 } from '../hooks/useChatModelOptions'
 import type { PermissionConfig } from '@fatiao/shared'
-import { getKbIds, type ModelOverride, QueuedMessage, Attachment, KBTextSegment, type SessionPermissionMode } from '../types/session'
+import { type ModelOverride, QueuedMessage, Attachment, type SessionPermissionMode } from '../types/session'
 import { useConfirmSkipPermission } from './permissionConfirm'
 import {
   FOCUS_COMPOSER_EVENT,
@@ -148,9 +148,6 @@ interface ChatComposerProps {
     opts?: {
       modelOverride?: ModelOverride | null
       permissionMode?: SessionPermissionMode
-      knowledgeBases?: { id: string; name: string }[]
-      kbSegments?: KBTextSegment[]
-      mounts?: Record<string, unknown>
       projectPath?: string | null
     },
     attachments?: Attachment[],
@@ -178,7 +175,7 @@ export default function ChatComposer({
   queueBusy,
 }: ChatComposerProps): JSX.Element {
   const { store, dispatch } = useSession()
-  // Fresh snapshot of store read by stable callbacks (loadKbs) so they don't
+  // Fresh snapshot of store read by stable callbacks (stashNow) so they don't
   // need to depend on the whole store object (which changes on every streaming
   // update). Updated each render below.
   const storeRef = useRef(store)
@@ -199,8 +196,6 @@ export default function ChatComposer({
   attachmentsRef.current = pendingAttachments
   const chipInputRef = useRef<RefChipInputHandle>(null)
   const { options, loading: modelsLoading } = useChatModelOptions()
-  const [kbOptions, setKbOptions] = useState<{ id: string; name: string; ingested: boolean }[]>([])
-  const [kbFactoryOn, setKbFactoryOn] = useState(true)
 
   const stashNow = useCallback((text: string, atts: Attachment[]) => {
     const sid = storeRef.current.activeSessionId
@@ -229,64 +224,6 @@ export default function ChatComposer({
   }, [stashNow, store.activeSessionId])
 
   const focusChipInput = useCallback(() => chipInputRef.current?.focus() ?? false, [])
-
-  const loadKbs = useCallback(async () => {
-    // Read the current session snapshot from the ref so this callback can stay
-    // stable (deps [dispatch]) and not re-fire on every store change mid-stream.
-    const { activeSessionId, sessions } = storeRef.current
-    const res = (await window.api.kbList()) as {
-      ok?: boolean
-      fatiaoCode?: string
-      value?: { id: string; name: string; files?: { status?: string }[] }[]
-    }
-    if (res?.fatiaoCode === 'E_PLUGIN_DISABLED') {
-      setKbFactoryOn(false)
-      setKbOptions([])
-      const sid = activeSessionId
-      const leftover = getKbIds(sessions.find((s) => s.id === sid))
-      if (sid && leftover.length > 0) {
-        dispatch({
-          type: 'session/setMounts',
-          sessionId: sid,
-          mounts: { kb: [] },
-        })
-      }
-      return
-    }
-    if (res?.ok === false) return
-    setKbFactoryOn(true)
-    const kbs = Array.isArray(res?.value) ? res.value : []
-    const ingestedIds = new Set(
-      kbs
-        .filter((kb) => {
-          const files = kb.files ?? []
-          return files.some((f) => f.status === 'done')
-        })
-        .map((kb) => kb.id),
-    )
-    // A KB is usable once at least one file is indexed; a sibling still uploading does not disable it.
-    setKbOptions(
-      kbs.map((kb) => ({
-        id: kb.id,
-        name: kb.name,
-        ingested: ingestedIds.has(kb.id),
-      })),
-    )
-    // Prune chips already in the input for KBs that just entered upload/empty state.
-    const activeKbIds = getKbIds(sessions.find((s) => s.id === activeSessionId))
-    const pruned = activeKbIds.filter((id) => ingestedIds.has(id))
-    if (pruned.length !== activeKbIds.length) {
-      dispatch({
-        type: 'session/setMounts',
-        sessionId: activeSessionId!,
-        mounts: { kb: pruned },
-      })
-    }
-  }, [dispatch])
-
-  useEffect(() => {
-    void loadKbs()
-  }, [loadKbs])
 
   // ── Plugin composer bridge (capability-gated: composer) ──
   useEffect(() => {
@@ -321,26 +258,6 @@ export default function ChatComposer({
     }
   }, [handleTextChange, locale])
 
-  useEffect(() => {
-    const off =
-      typeof window.api.onPluginsChanged === 'function'
-        ? window.api.onPluginsChanged(() => {
-            void loadKbs()
-          })
-        : undefined
-    return () => {
-      off?.()
-    }
-  }, [loadKbs])
-
-  // KB upload progress (any phase) → refresh so disabled state stays current.
-  useEffect(() => {
-    const off = window.api.onKbProgress(() => {
-      void loadKbs()
-    })
-    return off
-  }, [loadKbs])
-
   const activeSession = store.sessions.find((s) => s.id === store.activeSessionId)
   const storedApprovals = toPermissionConfig(activeSession?.permissionMode).approvals
   const permissionModeRef = useRef({ sessionId: store.activeSessionId, approvals: storedApprovals })
@@ -352,32 +269,6 @@ export default function ChatComposer({
     permissionModeRef.current = { sessionId: store.activeSessionId, approvals: storedApprovals }
     lastStoredApprovalsRef.current = storedApprovals
   }
-  const kbIds = getKbIds(activeSession)
-
-  const handleKbIdsChange = useCallback(
-    (ids: string[]) => {
-      if (!store.activeSessionId) return
-      dispatch({
-        type: 'session/setMounts',
-        sessionId: store.activeSessionId,
-        mounts: { kb: ids },
-      })
-    },
-    [store.activeSessionId, dispatch],
-  )
-
-  const applyKbKeys = useCallback(
-    (next: string[]) => {
-      if (!store.activeSessionId) return
-      dispatch({
-        type: 'session/setMounts',
-        sessionId: store.activeSessionId,
-        mounts: { kb: next },
-      })
-    },
-    [store.activeSessionId, dispatch],
-  )
-
   const modelOverride = activeSession?.modelOverride ?? null
   const modelValue = modelValueFromOverride(modelOverride)
 
@@ -464,16 +355,21 @@ export default function ChatComposer({
     const draftSession = store.sessions.find((x) => x.id === sid)
     const draft = draftSession?.draftAttachments
     const draftText = draftSession?.draftText ?? ''
-    if ((draft && draft.length > 0) || draftText) {
+    // Only consume the hand-off when the chip input is actually mounted: clearing
+    // a draft we could not insert loses the files silently (issue #6 - the first
+    // attach after a broadcast-created stub looked like it never attached). The
+    // effect re-runs on the next store dispatch, so a null ref just retries.
+    const chipInput = chipInputRef.current
+    if (chipInput && ((draft && draft.length > 0) || draftText)) {
       // Text FIRST: setText -> rebuildDom would wipe chips inserted before it.
       if (draftText && !textRef.current.trim()) {
-        chipInputRef.current?.setText(draftText)
+        chipInput.setText(draftText)
         textRef.current = draftText
         setHasText(draftText.trim().length > 0)
       }
       if (draft && draft.length > 0) {
         setPendingAttachments((prev) => [...prev, ...draft])
-        for (const a of draft) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
+        for (const a of draft) { try { chipInput.insertAttachment(a) } catch {} }
       }
       dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: [], draftText: '' })
     }
@@ -590,21 +486,6 @@ export default function ChatComposer({
       }
     }
     if (!mo) return
-    // Snapshot chips/segments BEFORE clear — setText('') used to keep chips
-    // and getSegments() after that lost the typed text (only chips remained).
-    const sentKbs = kbFactoryOn
-      ? kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested)
-      : []
-    const sentIds = kbFactoryOn
-      ? kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested)
-      : []
-    const rawSegs = kbFactoryOn ? chipInputRef.current?.getSegments() : undefined
-    // filter out attachment segs — only kb segs go to kbSegments, else MessageBubble shows bare ids
-    const segs = rawSegs?.filter((seg) => {
-      if (seg.t === 'text') return true
-      const k = (seg as { kind?: string }).kind
-      return k === 'kb' || k === undefined
-    })
     clearingForSendRef.current = true
     chipInputRef.current?.clear()
     clearingForSendRef.current = false
@@ -615,19 +496,11 @@ export default function ChatComposer({
     void Promise.resolve(
       onSend(
         trimmed,
-        { modelOverride: mo, permissionMode: { approvals: permissionModeRef.current.approvals }, knowledgeBases: sentKbs, kbSegments: segs, mounts: { kb: sentIds }, projectPath: activeSession?.projectPath ?? null },
+        { modelOverride: mo, permissionMode: { approvals: permissionModeRef.current.approvals }, projectPath: activeSession?.projectPath ?? null },
         atts,
       ),
-    ).then((ok) => {
-      if (ok !== false && kbIds.length > 0 && store.activeSessionId) {
-        dispatch({
-          type: 'session/setMounts',
-          sessionId: store.activeSessionId,
-          mounts: { kb: [] },
-        })
-      }
-    }).catch(() => { /* send already left the box; no restore, no toast */ })
-  }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments, kbIds, kbOptions, kbFactoryOn, activeSession])
+    ).catch(() => { /* send already left the box; no restore, no toast */ })
+  }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments, activeSession])
 
   const modelTaken = useSlotHasOccupant('conversation.input.model')
 
@@ -635,16 +508,10 @@ export default function ChatComposer({
   // Silent, throttled once-per-sessionId, fire-and-forget.
   const warmup = useCallback(() => {
     if (!store.activeSessionId) return
-    // Match the run's warmup identity so a KB session's pooled worker is reused
-    // instead of disposed + cold-spawned. Filter to ingested KBs (same set the
-    // run actually sends).
     warmupOnce(store.activeSessionId, {
-      mounts: kbFactoryOn
-        ? { kb: kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested) }
-        : {},
       modelOverride: modelOverride ?? undefined,
     })
-  }, [store.activeSessionId, modelOverride, kbIds, kbOptions, kbFactoryOn])
+  }, [store.activeSessionId, modelOverride])
 
   const handleComposerKeyDown = useCallback(
     (e: KeyboardEvent<HTMLDivElement>) => {
@@ -662,7 +529,7 @@ export default function ChatComposer({
             <div className="ft-composer-left-rail-slot">
               <HostSlotOutlet
                 name="conversation.input.left"
-                owner={{ sessionId: store.activeSessionId, kbIds, kbOptions, applyKbKeys, loadKbs, disabled: !kbFactoryOn, locale }}
+                owner={{ sessionId: store.activeSessionId, locale }}
               />
             </div>
         </div>
@@ -670,12 +537,8 @@ export default function ChatComposer({
         <div className="ft-composer-input-wrap">
           <RefChipInput
             ref={chipInputRef}
-            kbIds={kbIds}
-            kbOptions={kbOptions}
-            showKbChips={false}
             placeholder={t(locale, 'composer.placeholder')}
             onTextChange={handleTextChange}
-            onKbIdsChange={handleKbIdsChange}
             onAttachmentsChange={handleAttachmentsChange}
             onSubmitKey={send}
           />
@@ -788,10 +651,6 @@ export default function ChatComposer({
           name="conversation.input.dock"
           owner={{
           sessionId: store.activeSessionId,
-          kbIds,
-          kbOptions,
-          onKbIdsChange: handleKbIdsChange,
-          disabled: !kbFactoryOn,
           locale,
           }}
         />
@@ -828,10 +687,6 @@ export default function ChatComposer({
           name="conversation.composer.dock"
           owner={{
           sessionId: store.activeSessionId,
-          kbIds,
-          kbOptions,
-          onKbIdsChange: handleKbIdsChange,
-          disabled: !kbFactoryOn,
           locale,
           }}
         />

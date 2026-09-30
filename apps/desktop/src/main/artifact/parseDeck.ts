@@ -4,10 +4,10 @@ import { refForBytes } from './pptxMedia'
 // Upgrade when decks need connectors or OLE.
 import { pickFg, normalizeDeck, deckBlockLines } from './officeModel'
 import type { DeckBlock, DeckFill, DeckModel, DeckSlide } from './officeModel'
-import { buildClrMap, parseSlideSize, loadSlideDom, shapesOf, shapeBox, readShapeText, shapePlaceholderType, readShapeProps } from './deckXml'
+import { buildClrMap, parseSlideSize, loadSlideDom, shapesOf, shapeBox, readShapeText, readShapeProps } from './deckXml'
 import type { DeckCtx } from './deckXml'
 import { readGraphicFrames, flattenGroups } from './deckFrame'
-import { buildThemeColors, readLayoutText, resolvePlaceholderBox } from './deckInherit'
+import { buildThemeColors, resolvePlaceholderBox } from './deckInherit'
 import { decodeXmlCharRefs } from './xmlCharRefs'
 
 // ponytail: orchestrator caps — per-slide blocks and total slides. Truncation preserves head, drops tail.
@@ -418,21 +418,67 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
         {
           const SHAPE_TAGS = new Set(['sp', 'pic', 'graphicFrame', 'grpSp', 'cxnSp'])
           let synth = 0
-          // helper: check empty placeholder (contains p:ph and no non-whitespace a:t)
-          const isEmptyPlaceholder = (root: Element): boolean => {
-            let hasPh = false
-            let hasText = false
-            const stack: Element[] = [root]
+          // master/layout shapes carrying p:ph are placeholders: PowerPoint never renders their prompt
+          // text ("Click to edit Master title style") in the slideshow (E5), but the shape itself is
+          // part of the master's visual design — a filled/texted placeholder must keep its fill, line,
+          // blipFill and geometry, only the prompt text goes. Dropping the whole shape (and, because the
+          // old scan was a whole-subtree DFS, every sibling in a p:grpSp that contained any p:ph) lost
+          // master visuals. Only the shape's OWN p:nvPr > p:ph counts, resolved against xmlns bindings:
+          // a whole-subtree local-name scan also dropped deco shapes with a foreign <x:ph/> descendant (E5 review).
+          const P_NS = 'http://schemas.openxmlformats.org/presentationml/2006/main'
+          const nsOfPrefix = (el: Element, prefix: string): string | null => {
+            const attr = prefix ? `xmlns:${prefix}` : 'xmlns'
+            let cur: Element | null = el
+            while (cur) {
+              const v = cur.getAttribute(attr)
+              if (v != null) return v
+              cur = cur.parentElement
+            }
+            return null
+          }
+          // The placeholder edge is the shape's OWN nv<X>Pr > nvPr > ph (never a nested group's), so a
+          // group is judged by each child shape, not by a descendant placeholder anywhere beneath it.
+          const isOwnPlaceholder = (shape: Element): boolean => {
+            for (const nvHolder of Array.from(shape.children)) {
+              const hln = localEl(nvHolder as Element)
+              if (hln.slice(0, 2) !== 'nv' || !/Pr$/.test(hln)) continue
+              for (const nvPr of Array.from((nvHolder as Element).children)) {
+                if (localEl(nvPr as Element) !== 'nvPr') continue
+                for (const ph of Array.from((nvPr as Element).children)) {
+                  if (localEl(ph as Element) !== 'ph') continue
+                  const raw = ((ph as unknown as { localName?: string }).localName ?? (ph as unknown as { tagName?: string }).tagName ?? '') as string
+                  const colon = raw.indexOf(':')
+                  const ns = nsOfPrefix(ph as Element, colon < 0 ? '' : raw.slice(0, colon))
+                  if (ns == null || ns === P_NS) return true
+                }
+              }
+            }
+            return false
+          }
+          // Blank the literal prompt text on a placeholder (its own p:txBody > a:t nodes) while keeping
+          // p:spPr (fill/line/geom/blipFill) and the paragraph/run formatting, so the shape still renders
+          // without the prompt. Empty-text paragraphs are dropped by readShapeText, so no prompt leaks.
+          const stripPlaceholderPrompt = (shape: Element): void => {
+            let tx: Element | null = null
+            for (const c of Array.from(shape.children)) if (localEl(c as Element) === 'txBody') { tx = c as Element; break }
+            if (!tx) return
+            const stack: Element[] = [tx]
             while (stack.length) {
               const cur = stack.pop()!
-              if (localEl(cur) === 'ph') hasPh = true
-              if (localEl(cur) === 't') {
-                const tx = (cur.textContent ?? '').trim()
-                if (tx) { hasText = true }
-              }
+              if (localEl(cur) === 't') { cur.textContent = ''; continue }
               for (const c of Array.from(cur.children)) stack.push(c as Element)
             }
-            return hasPh && !hasText
+          }
+          // Strip prompts from a merged shape, recursing through groups so non-placeholder siblings inside
+          // a p:grpSp survive instead of the group being dropped wholesale.
+          const stripPromptsInShape = (shape: Element): void => {
+            if (isOwnPlaceholder(shape)) stripPlaceholderPrompt(shape)
+            if (localEl(shape) === 'grpSp') {
+              for (const c of Array.from(shape.children)) {
+                const cln = localEl(c as Element)
+                if (SHAPE_TAGS.has(cln)) stripPromptsInShape(c as Element)
+              }
+            }
           }
           const collectRelsSync = (xml: string): Map<string, string> => {
             const m = new Map<string, string>()
@@ -522,7 +568,9 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
                 for (const child of srcChildren) {
                   const ln = localEl(child)
                   if (!SHAPE_TAGS.has(ln)) continue
-                  if (isEmptyPlaceholder(child)) continue
+                  // Keep the shape (geometry/fill/line/picture) and only blank placeholder prompt text;
+                  // groups are recursed so non-placeholder siblings inside them are preserved.
+                  stripPromptsInShape(child)
                   if (ln === 'sp' && isInvisibleDummy(child)) continue
                   // remap r:embed inside this subtree
                   if (srcRelMap) {
@@ -630,28 +678,19 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
           try {
             let st: ReturnType<typeof readShapeText> | null = null
             try { st = readShapeText(sp as unknown as Element, ctxSlide) } catch { st = null }
-            let paras = st?.paras ?? []
-            let lines = st?.lines ?? []
-            let color = st?.color
-            let size = st?.size
+            const paras = st?.paras ?? []
+            const lines = st?.lines ?? []
+            const color = st?.color
+            const size = st?.size
 
-            // inherited text fallback
-            if (paras.length === 0) {
-              try {
-                const phType = shapePlaceholderType(sp as unknown as Element)
-                const inherited = readLayoutText(layoutXml ?? '', masterXml, phType)
-                if (inherited && inherited.paras.length > 0) {
-                  paras = inherited.paras
-                  lines = inherited.lines
-                  if (color == null) {
-                    for (const pa of paras) for (const ru of pa.runs) if (ru.color) { color = ru.color; break }
-                  }
-                  if (size == null) {
-                    for (const pa of paras) for (const ru of pa.runs) if (ru.size != null) { size = ru.size; break }
-                  }
-                }
-              } catch { /* ignore */ }
-            }
+            // ponytail: placeholder TEXT is never inherited from layout/master. OOXML inherits
+            // placeholder FORMATTING (colour/size/geometry), not text; every layout/master
+            // placeholder literal is PowerPoint's editing prompt ("Click to edit Master subtitle
+            // style", "Second level") and real default-template layouts carry them, so any path
+            // reading layout/master text leaked prompts into empty placeholders (E5 round-2 review).
+            // Layout/master still contribute non-placeholder shape text via the merge below and
+            // placeholder GEOMETRY via resolvePlaceholderBox. Upgrade if a deck spec emerges where
+            // layout placeholder text is rendered slide content.
             // shape visual props (fill/line/geom/rot) — always read even for text shapes
             let props: ReturnType<typeof readShapeProps> | null = null
             try { props = readShapeProps(sp as unknown as Element, ctxSlide) } catch { props = null }

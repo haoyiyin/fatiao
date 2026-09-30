@@ -128,3 +128,23 @@ export function computeAdoptEntries(
   }
   return out
 }
+
+/**
+ * Collapse rows that repeat the same session id, keeping the FIRST occurrence:
+ * session creates prepend, so the first row is the freshest one. Reachable
+ * duplicates existed for real (issue #6): a `session:changed` /
+ * `artifact:changed` self-heal create raced the authoritative create from
+ * `NewTaskPage.handleAttach`, the same id landed in the list 2-3 times and
+ * `localStorage` then persisted the duplicates across restarts. Also used on
+ * boot so an already-poisoned cache heals without a manual reset.
+ */
+export function dedupeSessionRows<T extends { id: string }>(rows: readonly T[]): T[] {
+  const seen = new Set<string>()
+  const out: T[] = []
+  for (const row of rows) {
+    if (seen.has(row.id)) continue
+    seen.add(row.id)
+    out.push(row)
+  }
+  return out.length === rows.length ? (rows as T[]) : out
+}

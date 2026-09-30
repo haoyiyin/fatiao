@@ -1,0 +1,14 @@
+{
+  "id": "cf-publish",
+  "name": "Cloudflare 发布",
+  "nameEn": "Cloudflare Publish",
+  "description": "把你给的地址（本机端口、IP:端口或完整地址）发到公网：点一下得到一个 https 临时地址（*.trycloudflare.com），可以同时发多个，随手分享 / 演示 / 让手机打开；随时可停。不需要注册 Cloudflare 账号。",
+  "descriptionEn": "Publish the addresses you enter (a local port, an IP:port, or a full URL) to the public internet: temporary https URLs (*.trycloudflare.com), several at once, shareable and stoppable any time. No Cloudflare account required.",
+  "version": "0.1.0",
+  "api": 2,
+  "bricks": [
+    "tools",
+    "ui",
+    "i18n"
+  ]
+}

@@ -49,10 +49,13 @@ const PAGE_BREAK_RULES =
 // Per-format print profiles. Each carries a DISTINCTIVE @page size/orientation
 // rule (the selfcheck asserts the three are mutually exclusive) plus the shared
 // page-break rules; the deck profile additionally pins one slide per page.
-// ponytail: deck profile assumes the default 16:9 (1280x720) slide canvas; a
-// deck with a non-default model size already carries its own @page (renderDeck
-// data-deck-print) which wins in document order. Upgrade when wrapHtml receives
-// the slide dimensions explicitly.
+// ponytail: the deck profile assumes the default 16:9 (1280x720) slide canvas. A deck that pins
+// its own @page (renderDeck data-deck-print / imported decks, e.g. 960x720) keeps it - the
+// profile tag is injected after the author styles, so without the guard its size silently won the
+// sheet and the vector fallback printed on the wrong paper (E3 review). Placeholder size only
+// remains for decks that declare no @page at all.
+const DECK_SLIDE_RULES =
+  '.slide{break-after:page;break-inside:avoid;overflow:visible}.slide:last-child{break-after:auto}'
 const PROFILE_CSS: Record<PdfPrintFormat, string> = {
   doc: '@page{size:A4 portrait;margin:2cm 1.5cm}' + PAGE_BREAK_RULES,
   // ponytail: NOT YET REACHABLE — there is no spreadsheet→PDF export path today. The only producers
@@ -63,11 +66,11 @@ const PROFILE_CSS: Record<PdfPrintFormat, string> = {
   // caller passes { format: 'sheet' } — e.g. resolveExportFormat gaining a pdf branch for
   // ArtifactContent 'sheet', or an artifact:export PDF path for xlsx cards.
   sheet: '@page{size:A4 landscape;margin:0.6cm}' + PAGE_BREAK_RULES,
-  deck:
-    '@page{size:1920px 1080px;margin:0}' +
-    PAGE_BREAK_RULES +
-    '.slide{break-after:page;break-inside:avoid;overflow:visible}.slide:last-child{break-after:auto}',
+  deck: '@page{size:1920px 1080px;margin:0}' + PAGE_BREAK_RULES + DECK_SLIDE_RULES,
 }
+
+/** Deck profile for a document that declares its own @page: keep the page breaks, drop the size. */
+const DECK_PROFILE_CSS_WITH_AUTHOR_PAGE = PAGE_BREAK_RULES + DECK_SLIDE_RULES
 
 const MARKER_ATTR = 'data-fatiao-wrap'
 const MARKER_STYLE_VAL = 'cjk'
@@ -92,8 +95,174 @@ function hasStyleMarker(html: string): boolean {
   // tighter check: /<style[^>]*data-fatiao-wrap\s*=\s*["']cjk["']/i would also work
 }
 
-function profileStyleTag(format: PdfPrintFormat): string {
-  return `<style ${MARKER_ATTR}="${MARKER_PROFILE_VAL}" ${FORMAT_ATTR}="${format}">${PROFILE_CSS[format]}</style>`
+function profileStyleTag(format: PdfPrintFormat, authorPageSize = false): string {
+  const css = format === 'deck' && authorPageSize ? DECK_PROFILE_CSS_WITH_AUTHOR_PAGE : PROFILE_CSS[format]
+  return `<style ${MARKER_ATTR}="${MARKER_PROFILE_VAL}" ${FORMAT_ATTR}="${format}">${css}</style>`
+}
+
+/** End index (exclusive) of a quoted CSS string starting at `start` (the opening quote). */
+function cssStringEnd(css: string, start: number): number {
+  const quote = css[start]
+  for (let i = start + 1; i < css.length; i++) {
+    if (css[i] === '\\') { i++; continue }
+    if (css[i] === quote) return i + 1
+  }
+  return css.length
+}
+
+/** Index of the `}` matching the `{` at `open`, or -1 when unbalanced. */
+function cssBlockEnd(css: string, open: number): number {
+  let depth = 0
+  for (let i = open; i < css.length; i++) {
+    const ch = css[i]
+    if (ch === '"' || ch === "'") { i = cssStringEnd(css, i) - 1; continue }
+    if (ch === '{') depth++
+    else if (ch === '}' && --depth === 0) return i
+  }
+  return -1
+}
+
+/** CSS comments are inert. An unterminated one swallows the rest of the sheet (CSS rule). */
+function stripCssComments(css: string): string {
+  let out = ''
+  let i = 0
+  for (;;) {
+    const start = css.indexOf('/*', i)
+    if (start === -1) return out + css.slice(i)
+    out += css.slice(i, start) + ' '
+    const end = css.indexOf('*/', start + 2)
+    if (end === -1) return out
+    i = end + 2
+  }
+}
+
+/** Would this one media query apply while Chromium renders for print? */
+function mediaAppliesToPrint(query: string): boolean {
+  const m = /^\s*(not\s+|only\s+)?([a-z-]+)?/i.exec(query)
+  const type = (m && m[2] ? m[2] : '').toLowerCase()
+  if (!type) return true // feature-only query — assume print can match
+  const negated = /^not/i.test(m && m[1] ? m[1] : '')
+  return negated
+    ? type !== 'print' && type !== 'all' // `@media not screen` still applies on paper; `not print` does not
+    : type === 'print' || type === 'all'
+}
+
+// at-rules whose block may hold nested rules (an @page inside them is gated by their condition)
+const NESTED_AT_RULES = new Set(['media', 'supports', 'layer', 'container', 'scope', 'document'])
+
+/**
+ * True when an @page block declares the `size` property. The property NAME is compared exactly and
+ * case-insensitively (CSS property names are case-insensitive): `font-size`, `background-size`,
+ * `resize` etc. are NOT page-size declarations. Nested at-rules (@top-left{…}) are skipped.
+ */
+function pageBlockDeclaresSize(block: string): boolean {
+  let i = 0
+  while (i < block.length) {
+    const ch = block[i]
+    if (ch === ';' || /\s/.test(ch)) { i++; continue }
+    if (ch === '@' || ch === '{') {
+      // nested at-rule (@top-left{…}) / malformed block: skip to its matching brace
+      const open = ch === '{' ? i : block.indexOf('{', i)
+      if (open === -1) return false
+      const close = cssBlockEnd(block, open)
+      if (close === -1) return false
+      i = close + 1
+      continue
+    }
+    if (ch === '"' || ch === "'") { i = cssStringEnd(block, i); continue }
+    // a declaration: name up to ':', value up to the next top-level ';' / '{' / '}'
+    let j = i
+    while (j < block.length && block[j] !== ':' && block[j] !== ';' && block[j] !== '{' && block[j] !== '}') j++
+    if (j >= block.length) return false
+    if (block[j] === ':') {
+      if (block.slice(i, j).trim().toLowerCase() === 'size') return true
+      let k = j + 1
+      let depth = 0
+      while (k < block.length) {
+        const c = block[k]
+        if (c === '"' || c === "'") { k = cssStringEnd(block, k); continue }
+        if (c === '(') depth++
+        else if (c === ')') depth = Math.max(0, depth - 1)
+        else if (depth === 0 && (c === ';' || c === '{' || c === '}')) break
+        k++
+      }
+      i = k
+      continue
+    }
+    i = j // ';' / '{' / '}' — the loop head handles it
+  }
+  return false
+}
+
+/** True when the stylesheet has an @page size that printToPDF would actually apply. */
+function cssDeclaresPrintPageSize(rawCss: string): boolean {
+  return scanCssRules(stripCssComments(rawCss))
+}
+
+function scanCssRules(css: string): boolean {
+  let i = 0
+  while (i < css.length) {
+    const ch = css[i]
+    if (ch === '"' || ch === "'") { i = cssStringEnd(css, i); continue }
+    if (ch === '{') {
+      // a style-rule block at this level: declarations inside cannot carry @page
+      const end = cssBlockEnd(css, i)
+      if (end === -1) return false
+      i = end + 1
+      continue
+    }
+    if (ch !== '@') { i++; continue }
+    const name = /^@([a-z-]+)/i.exec(css.slice(i, i + 32))
+    if (!name) { i++; continue }
+    const brace = css.indexOf('{', i)
+    const semi = css.indexOf(';', i)
+    if (brace === -1 || (semi !== -1 && semi < brace)) {
+      // statement at-rule (@import, @charset, @layer a, b; …)
+      if (semi === -1) return false
+      i = semi + 1
+      continue
+    }
+    const end = cssBlockEnd(css, brace)
+    if (end === -1) return false
+    const key = name[1].toLowerCase()
+    if (key === 'page') {
+      if (pageBlockDeclaresSize(css.slice(brace + 1, end))) return true
+    } else if (NESTED_AT_RULES.has(key)) {
+      const applies = key !== 'media'
+        || css.slice(i + name[0].length, brace).split(',').some(mediaAppliesToPrint)
+      if (applies && scanCssRules(css.slice(brace + 1, end))) return true
+    }
+    i = end + 1
+  }
+  return false
+}
+
+/**
+ * True when the document declares its own @page SIZE that wins in print. The two comment syntaxes
+ * are context-specific and NOT interchangeable: outside <style> only HTML comments (`<!-- … -->`,
+ * including the spec-legal `--!>` close) are inert; inside <style> only CSS comments (slash-star …
+ * star-slash) are — CDO/CDC (`<!--` / `-->`) are ignored tokens in CSS, so a rule between them
+ * stays live (real Chromium print honours it). An @page under a media query that cannot match print
+ * (`@media screen`) is inert too and must not suppress the profile — the same holds for a `<style>`
+ * element whose `media` attribute gates the whole sheet (`<style media="screen">` is print-inert).
+ */
+function hasAuthorPageSize(html: string): boolean {
+  const re = /<!--[\s\S]*?--!?>|<script[\s>][\s\S]*?<\/\s*script\s*>|<style(\s[^>]*)?>([\s\S]*?)<\/\s*style\s*>/gi
+  let m: RegExpExecArray | null
+  while ((m = re.exec(html))) {
+    if (m[2] !== undefined && styleMediaAppliesToPrint(m[1] ?? '') && cssDeclaresPrintPageSize(m[2])) return true
+  }
+  return false
+}
+
+/** Would a <style media="…"> attribute let this sheet apply while printing? */
+function styleMediaAppliesToPrint(attrs: string): boolean {
+  // The attribute NAME is anchored to a real boundary (`^` or whitespace) and NOT `\b`: `-` is a
+  // non-word char, so `\bmedia` matched inside `data-media=` / `x-media=`, and a screen-only-looking
+  // non-attribute silently suppressed a real author `@page` (E3's whole guard rests on this scanner).
+  const m = /(?:^|\s)media\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs)
+  if (!m) return true
+  return (m[2] ?? m[3] ?? m[4] ?? '').split(',').some(mediaAppliesToPrint)
 }
 
 function hasProfileMarker(html: string, format: PdfPrintFormat): boolean {
@@ -152,10 +321,12 @@ export function wrapHtmlDocument(html: string, opts?: { title?: string; format?:
   const hasHtml = hasTagOutsideIgnored(html, 'html')
   const hasHead = hasTagOutsideIgnored(html, 'head')
   const format = opts && opts.format ? opts.format : undefined
+  // A deck that states its own @page size keeps it; see DECK_PROFILE_CSS_WITH_AUTHOR_PAGE.
+  const deckKeepsAuthorPage = format === 'deck' && hasAuthorPageSize(html)
   // fragment: no <html> and no <head> outside ignored regions → wrap
   if (!hasHtml && !hasHead) {
     const title = opts && opts.title ? `<title>${escTitle(opts.title)}</title>` : ''
-    const profileTag = format ? profileStyleTag(format) : ''
+    const profileTag = format ? profileStyleTag(format, deckKeepsAuthorPage) : ''
     return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">${title}<style>${FRAGMENT_STYLE}</style>${profileTag}</head><body>${html}</body></html>`
   }
 
@@ -171,7 +342,7 @@ export function wrapHtmlDocument(html: string, opts?: { title?: string; format?:
   const styleTag = !stackCoversCjk && !hasStyleMarker(html) && !html.includes(FRAGMENT_STYLE)
     ? `<style ${MARKER_ATTR}="${MARKER_STYLE_VAL}">${COMPLETE_CSS}</style>`
     : ''
-  const profileTag = format && !hasProfileMarker(html, format) ? profileStyleTag(format) : ''
+  const profileTag = format && !hasProfileMarker(html, format) ? profileStyleTag(format, deckKeepsAuthorPage) : ''
 
   if (!metaTag && !styleTag && !profileTag) return html
 

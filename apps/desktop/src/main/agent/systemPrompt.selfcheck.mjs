@@ -120,10 +120,13 @@ check(
   'undefined dataRoot → empty appendix',
 )
 
-// ── Real bundled knowledge pack: {{kbs}} renders EXACTLY the run's list ──
-// (The synthetic template above could pass while the shipped knowledge pack
-// leaked ids; this drives the real seeded pack, so the assertion is
-// load-bearing — removing {{kbs}} from it must fail the check below.)
+// ── Real bundled knowledge pack: no KB state leaks into the prompt ──
+// Since 2026-09-29 the knowledge pack is STATELESS about which KBs a conversation
+// uses (the composer `@` picker and the pack's mount scope are both gone — the
+// model picks a KB from the conversation history plus plugin.knowledge.kb list).
+// So the pack's {{kbs}} section is gone and the run's kb input must not change
+// the prompt at all. Load-bearing: re-adding {{kbs}} to the shipped template
+// fails the equality check below.
 {
   const { buildSystemPrompt } = await import('./systemPrompt.ts')
   const { seedBundledPlugins } = await import('../seedPlugins.ts')
@@ -135,18 +138,25 @@ check(
     const promptA = buildSystemPrompt(undefined, LIST_A, kbRoot)
     const promptB = buildSystemPrompt(undefined, LIST_B, kbRoot)
     const promptNone = buildSystemPrompt(undefined, [], kbRoot)
-    check(promptA.includes(JSON.stringify(LIST_A)), 'real knowledge pack renders list A')
-    check(promptB.includes(JSON.stringify(LIST_B)), 'real knowledge pack renders list B')
     check(
-      !promptA.includes('kb-b') && !promptB.includes('kb-a'),
-      'two lists → disjoint KB sections (only @-attached KBs appear)',
+      promptA.includes('plugin.knowledge.ask'),
+      'real knowledge pack routes document questions through plugin.knowledge.ask',
     )
     check(
-      promptNone.includes('attached to this session:\n[]') &&
-        promptNone.includes('no knowledge base is attached') &&
-        !promptNone.includes('kb-a') &&
-        !promptNone.includes('kb-b'),
-      'no attachment → empty mounted list + empty-list instruction (no KB ids leak)',
+      promptA.includes('plugin.knowledge.kb'),
+      'real knowledge pack tells the model to find a KB with plugin.knowledge.kb',
+    )
+    check(
+      !promptA.includes('{{kbs}}') && !promptA.includes('no knowledge base is attached'),
+      'real knowledge pack has no attachment state left (no {{kbs}}, no empty-attachment wording)',
+    )
+    check(
+      promptA === promptB && promptNone === promptA,
+      'the run kb input does not change the prompt (stateless)',
+    )
+    check(
+      !promptNone.includes('kb-a') && !promptNone.includes('kb-b'),
+      'no KB ids leak into the prompt',
     )
   } finally {
     rmSync(kbRoot, { recursive: true, force: true })

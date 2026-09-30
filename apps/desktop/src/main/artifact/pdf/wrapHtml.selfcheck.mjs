@@ -324,6 +324,142 @@ const FRAG = '<div class="bp-doc"><p>测试</p></div>'
   assert(outComplete.includes('data-fatiao-format="sheet"'), '15 sheet profile marker on complete doc')
   assert(outComplete.includes('@page{size:A4 landscape;margin:0.6cm}'), '15 sheet profile css on complete doc')
   assert(wrapHtmlDocument(outComplete, { format: 'sheet' }) === outComplete, '15 sheet complete idempotent')
+
+  // E3 review: a deck that pins its own @page keeps that size — the profile tag is injected AFTER
+  // the author <style>, so without the guard the 1920x1080 default won and the vector fallback
+  // (raster refuses >50 slides / capture failure) printed on the wrong sheet.
+  const deckWithOwnPage = '<!DOCTYPE html><html><head><style>@page{size:960px 720px;margin:0}.slide{break-after:page}</style></head><body><section class="slide">a</section></body></html>'
+  const outDeckOwn = wrapHtmlDocument(deckWithOwnPage, { format: 'deck' })
+  assert(outDeckOwn.includes('data-fatiao-format="deck"'), '15 author-@page deck still gets the profile marker')
+  assert(!outDeckOwn.includes('@page{size:1920px 1080px;margin:0}'), '15 author @page size suppresses the deck profile @page')
+  assert(outDeckOwn.includes('@page{size:960px 720px;margin:0}'), '15 author @page size is kept')
+  assert(outDeckOwn.includes('.slide{break-after:page;break-inside:avoid;overflow:visible}.slide:last-child{break-after:auto}'), '15 slide-per-page breaks still injected with author @page')
+  assert(outDeckOwn.includes('thead{display:table-header-group}'), '15 page-break rules still injected with author @page')
+  assert(wrapHtmlDocument(outDeckOwn, { format: 'deck' }) === outDeckOwn, '15 author-@page deck idempotent')
+  // A deck without its own @page still gets the default canvas.
+  const deckNoPage = '<!DOCTYPE html><html><head></head><body><section class="slide">a</section></body></html>'
+  assert(wrapHtmlDocument(deckNoPage, { format: 'deck' }).includes('@page{size:1920px 1080px;margin:0}'), '15 deck without author @page gets the default profile canvas')
+  // A commented-out @page must not count as an author declaration.
+  const deckCommented = '<!DOCTYPE html><html><head><!-- @page{size:960px 720px;margin:0} --></head><body><section class="slide">a</section></body></html>'
+  assert(wrapHtmlDocument(deckCommented, { format: 'deck' }).includes('@page{size:1920px 1080px;margin:0}'), '15 commented-out @page does not suppress the profile')
+}
+
+// 16 author-@page detection is comment-syntax- and media-aware (R2 review: HTML comment syntax
+// applied to CSS was backwards in both directions). Comment syntax is context-specific: CDO/CDC
+// (`<!--` / `-->`) are ignored tokens — not comments — when they appear inside <style>, so they leave
+// an @page in <style> LIVE and it must win; `/* */` inside <style> is the CSS comment and must not
+// suppress the profile. Outside <style>, only HTML comments (incl. the spec-legal `--!>` close) are inert.
+{
+  const deck = (style) => `<!DOCTYPE html><html><head><style>${style}</style></head><body><section class="slide">a</section></body></html>`
+  const kept = (html) => wrapHtmlDocument(html, { format: 'deck' })
+
+  // CSS comment inside a stylesheet is inert → profile stays (Chromium: MediaBox = profile).
+  const cssCommented = kept(deck('/* @page{size:960px 720px;margin:0} */.slide{break-after:page}'))
+  assert(cssCommented.includes('@page{size:1920px 1080px;margin:0}'), '16 CSS-commented @page in <style> does not suppress the profile')
+  assert(cssCommented.includes('/* @page{size:960px 720px;margin:0}'), '16 CSS comment left verbatim')
+
+  // Unterminated CSS comment swallows the rest of the sheet → still no live @page.
+  assert(kept(deck('/* @page{size:960px 720px;margin:0}')).includes('@page{size:1920px 1080px;margin:0}'), '16 unterminated CSS comment does not suppress the profile')
+
+  // CDO/CDC inside <style> are ignored tokens, NOT comments → the @page stays live and wins.
+  const cdoCdc = kept(deck('<!-- @page{size:960px 720px;margin:0} -->.slide{break-after:page}'))
+  assert(!cdoCdc.includes('@page{size:1920px 1080px;margin:0}'), '16 CDO/CDC-wrapped @page in <style> suppresses the profile (author wins)')
+  assert(cdoCdc.includes('@page{size:960px 720px;margin:0}'), '16 author CDO/CDC @page kept')
+  assert(cdoCdc.includes('.slide{break-after:page;break-inside:avoid;overflow:visible}'), '16 slide-per-page breaks still injected for CDO/CDC deck')
+  assert(kept(cdoCdc) === cdoCdc, '16 CDO/CDC deck idempotent')
+
+  // Spec-legal HTML comment close `--!>` (Chromium closes the comment) → inert, profile stays.
+  const bangClose = '<!DOCTYPE html><html><head><style>body{color:red}</style></head><body><!-- @page{size:960px 720px;margin:0} --!><section class="slide">a</section></body></html>'
+  assert(kept(bangClose).includes('@page{size:1920px 1080px;margin:0}'), '16 --!>-closed HTML comment does not suppress the profile')
+  // …including when the comment wraps a whole <style> block: the block is never a real element.
+  const bangCloseStyle = '<!DOCTYPE html><html><head><style>body{color:red}</style><!-- <style>@page{size:960px 720px;margin:0}</style> --!></head><body><section class="slide">a</section></body></html>'
+  assert(kept(bangCloseStyle).includes('@page{size:1920px 1080px;margin:0}'), '16 --!>-closed comment wrapping a <style> block does not suppress the profile')
+
+  // A non-print @media does not gate printToPDF → profile stays. `@media print` / feature-only does.
+  assert(kept(deck('@media screen{@page{size:960px 720px;margin:0}}')).includes('@page{size:1920px 1080px;margin:0}'), '16 @media screen @page does not suppress the profile')
+  assert(kept(deck('@media not print{@page{size:960px 720px;margin:0}}')).includes('@page{size:1920px 1080px;margin:0}'), '16 @media not print @page does not suppress the profile')
+  assert(!kept(deck('@media print{@page{size:960px 720px;margin:0}}')).includes('@page{size:1920px 1080px;margin:0}'), '16 @media print @page suppresses the profile (author wins)')
+  assert(!kept(deck('@media (min-width:100px){@page{size:960px 720px;margin:0}}')).includes('@page{size:1920px 1080px;margin:0}'), '16 feature-only @media @page suppresses the profile (author wins)')
+  assert(!kept(deck('@media print, screen{@page{size:960px 720px;margin:0}}')).includes('@page{size:1920px 1080px;margin:0}'), '16 mixed @media list containing print suppresses the profile')
+
+  // `@page` text inside a declaration string is not a rule → profile stays.
+  assert(kept(deck('body{content:"@page{size:960px 720px;margin:0}"}')).includes('@page{size:1920px 1080px;margin:0}'), '16 @page inside a CSS string does not suppress the profile')
+}
+
+// 17 R2 review round 2 — the property NAME test must be exact and case-insensitive, and a
+// `<style media="…">` sheet that cannot match print must not suppress the profile. Real Chromium
+// printToPDF evidence for the three refuted points:
+//  · `@page{margin:2cm;font-size:12px}` printed US Letter 612x792pt instead of the deck's
+//    1440x810pt because `\bsize\s*:` also matched `font-size:` (any name ENDING in "size");
+//  · `@page{SIZE:960px 720px}` was MISSED by the case-sensitive test → profile injected after it
+//    won, printing 1440x810pt instead of the author's 720x540pt;
+//  · `<style media="screen">@page{size:960px 720px}` counted although a screen-only sheet is
+//    inert for print (the guards only inspected `@media` inside the CSS, never the media ATTRIBUTE).
+{
+  const deck = (style) => `<!DOCTYPE html><html><head><style>${style}</style></head><body><section class="slide">a</section></body></html>`
+  const deckAttrs = (attrs, style) => `<!DOCTYPE html><html><head><style ${attrs}>${style}</style></head><body><section class="slide">a</section></body></html>`
+  const kept = (html) => wrapHtmlDocument(html, { format: 'deck' })
+  const PROFILE = '@page{size:1920px 1080px;margin:0}'
+  const AUTHOR = '@page{size:960px 720px;margin:0}'
+
+  // only a declaration whose property name is exactly `size` is a page-size declaration
+  for (const decl of ['margin:2cm;font-size:12px', 'font-size:9pt', 'background-size:cover', 'margin:0;resize:both', 'min-font-size:9pt']) {
+    assert(kept(deck(`@page{${decl}}`)).includes(PROFILE), `17 @page{${decl}} does not suppress the profile`)
+  }
+  // …while a real size declaration is honoured at any casing and with spaces around the colon
+  for (const decl of ['SIZE:960px 720px;margin:0', 'Size: 960px 720px', ' size : 960px 720px ']) {
+    assert(!kept(deck(`@page{${decl}}`)).includes(PROFILE), `17 @page{${decl}} suppresses the profile (author wins)`)
+  }
+  // declarations in nested margin at-rules / inside string values are not the page declaration
+  assert(kept(deck('@page{margin:0;@top-left{font-size:9pt}}')).includes(PROFILE), '17 @top-left{font-size} inside @page does not suppress the profile')
+  assert(kept(deck('@page{content:"size: 9pt"}')).includes(PROFILE), '17 "size:" inside a declaration string does not suppress the profile')
+  assert(kept(deck('@page{content:"a;size:b";margin:0}')).includes(PROFILE), '17 "size:" after a semicolon inside a string does not suppress the profile')
+
+  // <style media="…"> gates the whole sheet for print, same semantics as an @media
+  for (const attrs of ['media="screen"', 'media="not print"', 'media=screen', 'media="SCREEN"']) {
+    assert(kept(deckAttrs(attrs, '@page{size:960px 720px;margin:0}')).includes(PROFILE), `17 <style ${attrs}> @page does not suppress the profile`)
+  }
+  for (const attrs of ['media="print"', 'media="all"', 'media="screen, print"', 'media="(min-width:100px)"', 'media=""', 'media="PRINT"']) {
+    const out = kept(deckAttrs(attrs, '@page{size:960px 720px;margin:0}'))
+    assert(!out.includes(PROFILE), `17 <style ${attrs}> @page suppresses the profile (author wins)`)
+    assert(out.includes(AUTHOR), `17 <style ${attrs}> author @page kept`)
+  }
+  // the screen-only sheet is left verbatim and the deck breaks still arrive
+  const screenSheet = kept(deckAttrs('media="screen"', '@page{size:960px 720px}'))
+  assert(screenSheet.includes('@page{size:960px 720px}'), '17 screen-only author sheet left verbatim')
+  // an unknown <stylesheet> element is not a stylesheet — its text is not CSS
+  const notAStyle = '<!DOCTYPE html><html><head><stylesheet>@page{size:960px 720px}</stylesheet></head><body><section class="slide">a</section></body></html>'
+  assert(kept(notAStyle).includes(PROFILE), '17 <stylesheet> text is not a stylesheet declaration')
+  assert(screenSheet.includes('.slide{break-after:page;break-inside:avoid;overflow:visible}'), '17 slide-per-page breaks injected despite screen-only sheet')
+  assert(kept(screenSheet) === screenSheet, '17 screen-only-sheet deck idempotent')
+  const suffixDecl = kept(deck('@page{margin:2cm;font-size:12px}'))
+  assert(suffixDecl.includes('.slide{break-after:page;break-inside:avoid;overflow:visible}'), '17 slide-per-page breaks injected for suffix-property deck')
+  assert(kept(suffixDecl) === suffixDecl, '17 suffix-property deck idempotent')
+}
+
+// 18 attribute-NAME anchoring: `\bmedia` also matched inside `data-media=` / `x-media=` (a `-` is a
+// non-word char, so the `\b` boundary held right before "media"), so an unrelated attribute made the
+// sheet look screen-only and suppressed a real author @page. Only a genuine `media` attribute may
+// gate the sheet by media type.
+{
+  const deckAttrs = (attrs, style) => `<!DOCTYPE html><html><head><style ${attrs}>${style}</style></head><body><section class="slide">a</section></body></html>`
+  const kept = (html) => wrapHtmlDocument(html, { format: 'deck' })
+  const PROFILE = '@page{size:1920px 1080px;margin:0}'
+  const AUTHOR = '@page{size:960px 720px;margin:0}'
+  // an attribute whose name merely ENDS in "media" is not the media attribute -> the sheet applies
+  // for print, so the author @page is real and the profile size must be suppressed.
+  for (const attrs of ['data-media="screen"', 'x-media="screen"', 'data-media="print"', 'data-media=screen', 'data-media="not print"']) {
+    const out = kept(deckAttrs(attrs, AUTHOR))
+    assert(!out.includes(PROFILE), `18 <style ${attrs}> is not the media attribute — author @page wins`)
+    assert(out.includes(AUTHOR), `18 <style ${attrs}> author @page kept`)
+  }
+  // the real media attribute keeps its semantics exactly as before
+  assert(kept(deckAttrs('media="screen"', AUTHOR)).includes(PROFILE), '18 media="screen" still gates the sheet (profile applies)')
+  assert(!kept(deckAttrs('media="print"', AUTHOR)).includes(PROFILE), '18 media="print" applies in print (author wins)')
+  assert(!kept(deckAttrs('', AUTHOR)).includes(PROFILE), '18 no media attribute applies in print (author wins)')
+  // both present: the genuine media attribute decides
+  assert(kept(deckAttrs('data-media="screen" media="screen"', AUTHOR)).includes(PROFILE), '18 real media="screen" still gates alongside a data-media attribute')
+  assert(!kept(deckAttrs('data-media="screen" media="print"', AUTHOR)).includes(PROFILE), '18 real media="print" decides alongside a data-media attribute')
 }
 
 console.log('wrapHtml.selfcheck: all passed')

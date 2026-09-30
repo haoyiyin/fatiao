@@ -37,6 +37,10 @@ walk(sharedSrcRoot, files);
 // CI. Covers the migrated packs (ask/automation/todo/models/memory/subagent/
 // evolution) plus every other pack selfcheck.
 walk(join(repoRoot, 'apps/desktop/resources/plugins'), files);
+// Skill selfchecks live in `resources/skills/` (a sibling of `resources/plugins`), so the
+// walk above never saw them. fatiao-slides wraps its Python gate + eight test suites in
+// fatiao-slides.selfcheck.mjs; without this walk the whole skill suite was uncollected.
+walk(join(repoRoot, 'apps/desktop/resources/skills'), files);
 // Python selfchecks (knowledge/kb-service) are invisible to the .mjs walk too.
 // jobs.selfcheck.py was flaky for months and nothing ran it (macOS fresh-install
 // audit, 2026-09-24) — collect *.selfcheck.py as well.

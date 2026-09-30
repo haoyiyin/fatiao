@@ -24,8 +24,13 @@ export const MEASURE_JS = `(function(){
   var CHROME = ['progress-bar','overview','notes-overlay','hint-bar','deck-pager','presenter']
   var slides = [].slice.call(document.querySelectorAll('.deck > section.slide, .deck > section, body > section.slide, section.slide'))
   if (!slides.length) return null
-  var canvas = document.querySelector('.deck') || document.body
-  var cr = canvas.getBoundingClientRect()
+  var deckEl = document.querySelector('.deck')
+  var canvas = deckEl || document.body
+  // The measuring box: the deck container, else the first slide itself. For a wrapper-less deck
+  // (no .deck container) the body box is the WINDOW width, not the slide's own canvas, so the
+  // 1280/width font scale was wrong: a 960px deck measured against a 1920 body scaled every size
+  // by 1280/1920 instead of 1280/960 - half-size text in the exported pptx.
+  var cr = (deckEl || document.querySelector('section.slide') || document.body).getBoundingClientRect()
   if (!(cr.width > 0 && cr.height > 0)) return null
   var pct = function(v, total){ return Math.round((v / total) * 10000) / 100 }
   var rgb = function(c){
@@ -196,6 +201,30 @@ export const MEASURE_JS = `(function(){
           }
           continue
         }
+        if (tag === 'img') {
+          // Raster images travel as a picture too. Only data: URLs carry their own bytes - a
+          // network URL cannot be embedded in the pptx, so it is skipped rather than emitted as
+          // an unresolvable image block.
+          var ics = getComputedStyle(c)
+          if (ics.display === 'none' || ics.visibility === 'hidden' || parseFloat(ics.opacity) === 0) continue
+          var ir = c.getBoundingClientRect()
+          var isrc = c.getAttribute('src') || ''
+          if (ir.width >= 8 && ir.height >= 8 && isrc.indexOf('data:') === 0) {
+            blocks.push({
+              img: true, slide: slideIdx,
+              x: pct(ir.left - sr.left, sr.width), y: pct(ir.top - sr.top, sr.height),
+              w: pct(ir.width, sr.width), h: pct(ir.height, sr.height),
+              // The FULL data URL travels as the mediaRef: exportFormats keys its byPrefix map
+              // by it. A truncated prefix (the old 80-char key) collapsed two images whose
+              // headers match onto one ppt/media part - both pictures rendered the second
+              // image's bytes (E2 review).
+              src: isrc, alt: c.getAttribute('alt') || '',
+              text: '', color: '', size: 0, bold: false, italic: false, align: 'left',
+            })
+            sawText++
+          }
+          continue
+        }
         var cls = c.getAttribute('class') || ''
         var isChrome = false
         for (var ci = 0; ci < CHROME.length; ci++) if (cls.indexOf(CHROME[ci]) >= 0) isChrome = true
@@ -227,13 +256,25 @@ export const MEASURE_JS = `(function(){
           blocks.push(shape)
         }
         var hasBlockKid = false
+        var hasImgKid = false
         for (var j = 0; j < c.children.length; j++) {
           var kc = c.children[j]
           var kt = kc.tagName.toLowerCase()
-          // A graphic child counts as a block kid: it has to be walked on its own, otherwise the
-          // wrapper is treated as a leaf and the walk never reaches the svg (its labels then became a
-          // paragraph and the art was gone).
           if (BLOCK_TAGS.indexOf(kt) >= 0 || kt === 'svg' || kc.hasAttribute('data-graphic')) { hasBlockKid = true; break }
+          if (kt === 'img') hasImgKid = true
+        }
+        // An <img> child has to be walked on its own, otherwise the wrapper stays a leaf and the
+        // picture never reaches the pptx (a picture-only card emitted no image block). A wrapper
+        // with its OWN raw text next to the image stays a leaf: the child walk only visits
+        // elements, so descending would silently drop those words, and losing text is the worse
+        // failure (the image was already dropped before images travelled as blocks).
+        if (!hasBlockKid && hasImgKid) {
+          var ownText = false
+          for (var ti = 0; ti < c.childNodes.length; ti++) {
+            var tn = c.childNodes[ti]
+            if (tn.nodeType === 3 && /\\S/.test(tn.textContent || '')) { ownText = true; break }
+          }
+          if (!ownText) hasBlockKid = true
         }
         // A flex/grid container lays its children out as separate boxes even when they are spans:
         // descending keeps each cell at its real position instead of merging the row into one run of
@@ -369,6 +410,17 @@ export function measurementsToModel(measured: { slides: { bg: string; fg: string
         blocks.push({
           x: Number(b.x), y: Number(b.y), w: Number(b.w), h: Number(b.h),
           lines: [], kind: 'image', mediaRef: `graphic-${si}-${graphicCount++}`,
+          ...(typeof alt === 'string' && alt ? { alt } : {}),
+        })
+        continue
+      }
+      // Raster art: same picture treatment as the vector branch above, keyed by the FULL data URL
+      // so exportFormats' byPrefix lookup finds the bytes and sha1-renames the ref.
+      if ((b as { img?: unknown }).img === true) {
+        const alt = (b as { alt?: unknown }).alt
+        blocks.push({
+          x: Number(b.x), y: Number(b.y), w: Number(b.w), h: Number(b.h),
+          lines: [], kind: 'image', mediaRef: String((b as { src?: unknown }).src ?? ''),
           ...(typeof alt === 'string' && alt ? { alt } : {}),
         })
         continue

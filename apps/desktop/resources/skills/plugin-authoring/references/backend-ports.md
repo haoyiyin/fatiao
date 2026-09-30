@@ -18,14 +18,14 @@ Loaded by `pluginRuntime.loadPackBackend` (main seat) and `workerAgentBackends` 
 | | main seat (`inproc` runs) | sandbox seat (worker, the default for chat runs) |
 |---|---|---|
 | when | `settings.agentSandbox = false`, or the host's own boot | sandboxed agent runs (default) |
-| `bridge.dataRoot` / `dataDir` | set | set |
+| `bridge.dataRoot` / `dataDir` | ❌ not set — read `FATIAO_DATA_ROOT` env or the `setDataRoot` service (the host re-applies it on every load) | ✅ set |
 | `bridge.require(id)` | ✅ allowlist | ✅ allowlist |
 | `registerTool` / `registerService` | ✅ | ✅ |
 | `host.call(name, args)` | ✅ | ✅ |
 | `onLifecycle(fn)` | ✅ full lifecycle | ✅ **`app-ready` once**, right after register |
 | `onBeforeAgentStart` / `onAgentSettled` | ✅ | ✅ |
 | `registerIpcChannel` / `registerRetrieval` | ✅ | ❌ **absent** (fail-closed: calling it throws and the pack loses its tools) |
-| `dataRoot` source | env `FATIAO_DATA_ROOT` **or** `host.call('setDataRoot')` | env, or `bridge.dataRoot` (the worker never calls `setDataRoot`) |
+| `dataRoot` source | env `FATIAO_DATA_ROOT`, or register a `setDataRoot` service (the host invokes it on every load — the bridge carries no root) | env, or `bridge.dataRoot` (the worker never calls `setDataRoot`) |
 
 Two habits follow from this table:
 

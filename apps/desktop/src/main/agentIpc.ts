@@ -32,10 +32,6 @@ import { answerAskUser, beginAskUserRunContext, endAskUserRunContext, setAskUser
 import { setAgentGoalRunner } from './agent/runAgentGoal'
 import type { EventAttachmentView } from './agent/types'
 import { setResidentEventSink, getResident, followUpResident, promoteResident, clearResidentQueue, removeResidentQueued, editResidentQueued, initialTurnId } from './agent/residentSessions'
-import { setKnowledgeScope, clearKnowledgeScope } from './tools/knowledgeTools'
-import { invokePluginService } from './plugins/hostBridge'
-import { knowledgeWanted } from './pluginHost/knowledgePort'
-import { PLUGIN_ERR, PLUGIN_ERR_ZH } from './pluginHost/pluginErrors'
 // Session-state snapshot names. The todo/subagent PACKS own and write these
 // files (persistState on every change); the host only READS them to rehydrate
 // the dock/panel on re-subscribe.
@@ -59,30 +55,6 @@ const SUBAGENT_STATE_FILE = 'pi-subagents-state.json'
 function toolCallIdField(event: AgentEvent): { toolCallId?: string } | Record<string, never> {
   const id = typeof event.call?.toolCallId === 'string' ? event.call.toolCallId : ''
   return id ? { toolCallId: id } : {}
-}
-
-/** KB name lookup via the knowledge pack (S11). Returns null on pack-missing. */
-async function safeKbGetNames(ids: string[]): Promise<Record<string, string> | null> {
-  try {
-    return (await invokePluginService('knowledge', 'kbGetNames', { ids })) as
-      | Record<string, string>
-      | null
-  } catch {
-    return null
-  }
-}
-
-/** True iff every given KB exists and has at least one ingested (done) file. */
-async function kbAllIngested(ids: string[]): Promise<boolean> {
-  for (const id of ids) {
-    try {
-      const ok = await invokePluginService('knowledge', 'kbIsIngested', { kbId: id })
-      if (!ok) return false
-    } catch {
-      return false
-    }
-  }
-  return true
 }
 
 function resolveSessionStateDir(sessionId: string): string | null {
@@ -123,7 +95,6 @@ export const RunSchema = z.object({
   editLastUser: z.boolean().optional(),
   /** Composer run permission: auto (reviewer gate) | skip (bypass the gate). */
   permissionMode: PermissionConfigSchema.default({ approvals: 'auto' }),
-  knowledgeBaseIds: z.array(z.string().min(1)).max(8).optional(),
   mounts: MountsSchema,
   attachments: z
     .array(
@@ -241,7 +212,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     modelOverride: { providerId: string; modelId: string } | undefined,
     permissionMode: PermissionConfig = { approvals: 'auto' },
     editLastUser = false,
-    knowledgeBaseIds?: string[],
     attachments?: Array<{ name: string; relPath: string; size?: number }>,
     skillPaths?: string[],
     onRunBegun?: () => void,
@@ -271,35 +241,9 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     } catch {
       // never block the run on index recovery
     }
-    // KB scope: validate ids + build id+name pairs before beginRun so a bad
-    // id rejects early (E_KB_NOT_FOUND); the per-session jail attaches only
-    // after beginRun succeeds so the early E_SESSION_RUNNING return never
-    // leaks a stale scope onto an already-running session.
-    let kbs: Array<{ id: string; name: string }> | undefined
-    if (knowledgeBaseIds && knowledgeBaseIds.length > 0) {
-      if (!knowledgeWanted(resolveLlmDataRoot())) {
-        return {
-          ok: false,
-          message: PLUGIN_ERR_ZH.E_PLUGIN_DISABLED,
-          fatiaoCode: PLUGIN_ERR.DISABLED,
-        }
-      }
-      const names = (await safeKbGetNames(knowledgeBaseIds)) ?? {}
-      const missing = knowledgeBaseIds.find((id) => !names[id])
-      if (missing) {
-        return { ok: false, message: '知识库不存在', fatiaoCode: 'E_KB_NOT_FOUND' }
-      }
-      const ingestedOk = await kbAllIngested(knowledgeBaseIds)
-      if (!ingestedOk) {
-        return {
-          ok: false,
-          message: '知识库尚未入库文档，请先上传文件',
-          fatiaoCode: FatiaoErrorCode.KB_NOT_INGESTED,
-        }
-      }
-      kbs = knowledgeBaseIds.map((id) => ({ id, name: names[id] ?? id }))
-    }
-
+    // KB scope: none. A conversation's KBs are carried by the conversation
+    // itself (history) — there is no mount state to resolve, and the knowledge
+    // pack's `ask` only requires the requested KB to exist.
     const displayGoal = goalStr
     if (attachments && attachments.length > 0) {
       goalStr = goalStr + buildAttachmentContext(resolveSessionStateDir(sessionId), attachments)
@@ -344,10 +288,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       ...(callerSlug ? { callerSlug } : {}),
       approvals: permissionMode.approvals,
     })
-
-    if (knowledgeBaseIds && knowledgeBaseIds.length > 0) {
-      setKnowledgeScope(sessionId, knowledgeBaseIds)
-    }
 
     // ── diag: beginRun ───────────────────────────────────────────
     {
@@ -526,7 +466,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
                 onEvent: emit,
                 modelOverride: effectiveOverride ?? undefined,
                 editLastUser,
-                kbs,
                 ...(skillPaths !== undefined ? { skillPaths } : {}),
               })
             } else {
@@ -538,7 +477,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
                 onEvent: emit,
                 modelOverride: effectiveOverride ?? undefined,
                 editLastUser,
-                kbs,
                 ...(skillPaths !== undefined ? { skillPaths } : {}),
               })
             }
@@ -595,7 +533,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           })
         }
 
-        const result = await run(goalStr, { steps: steps as { name: string; args?: unknown }[] | undefined, runId: handle.runId, onLog, signal: handle.controller.signal, kbs })
+        const result = await run(goalStr, { steps: steps as { name: string; args?: unknown }[] | undefined, runId: handle.runId, onLog, signal: handle.controller.signal })
           const kind: AgentEventKind = handle.controller.signal.aborted
             ? 'cancelled'
             : result.ok
@@ -637,7 +575,8 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return { ok: false, message: c.message, fatiaoCode: c.code }
     } finally {
       clearRun(sessionId, handle.runId);
-      clearKnowledgeScope(sessionId);
+      // No KB cleanup here: the pack-owned mount set has to outlive the run that
+      // created it (the whole entry is dropped on session deletion instead).
       forgetRun(handle.runId);
     }
   }
@@ -662,7 +601,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         const item = runRegistry.peekQueue(sessionId)
         if (!item) return
         try {
-          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser, item.knowledgeBaseIds, item.attachments, item.skillPaths, undefined, item.callerSlug)
+          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser, item.attachments, item.skillPaths, undefined, item.callerSlug)
           // If beginRun failed (session still running), don't pop — retry next drain
           if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
             return
@@ -687,19 +626,12 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     modelOverride: { providerId: string; modelId: string } | undefined,
     permissionMode: PermissionConfig = { approvals: 'auto' },
     editLastUser = false,
-    knowledgeBaseIds?: string[],
     attachments?: Array<{ name: string; relPath: string; size?: number }>,
     skillPaths?: string[],
     /** Pack that started this run (host service agentRun); see RunAgentGoalOpts. */
     callerSlug?: string,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string; queued?: boolean }> {
     skipDrain.delete(sessionId)
-    // NOTE: the @KB scope for a follow-up is granted in the follow-up branches
-    // below, and only AFTER the queue accepted the message. Granting it here
-    // (before validation) let a rejected send — unknown/not-yet-ingested KB —
-    // leave a stale scope on the session, which would widen the jail for later
-    // no-@ runs in the same session. Fresh runs get their scope from
-    // executeGoal (validated, cleared in its finally).
     const enqueueAwait = (): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> =>
       new Promise((resolve) => {
         const enqResult = runRegistry.enqueue(sessionId, {
@@ -708,7 +640,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           modelOverride,
           permissionMode,
           editLastUser,
-          knowledgeBaseIds,
           attachments,
           skillPaths,
           callerSlug,
@@ -725,9 +656,9 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       })
 
     // Bake attachment prefix (mirror executeGoal) into the queued text once; both
-    // the inproc resident and the sandboxed worker consume it below. Native queue is
-    // string-only: no KB mounts travel here; the live run's KB scope is unchanged
-    // (streaming path ignores knowledgeBaseIds).
+    // the inproc resident and the sandboxed worker consume it below. Native queue
+    // is string-only: no mounts travel here, and a conversation's KBs come from
+    // its own history, so the live run's KB inputs are unchanged.
     let text = goalStr
     if (attachments && attachments.length > 0) {
       text = text + buildAttachmentContext(resolveSessionStateDir(sessionId), attachments)
@@ -755,13 +686,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     if (resident?.session.isStreaming) {
       const r = await followUpResident(sessionId, text)
       if (r.ok) {
-        // A follow-up may carry @KB mounts (composer picker = user's own
-        // selection). Grant them now — after the queue accepted the message — so
-        // the live run's `plugin.knowledge.ask` can search them (the system
-        // prompt was composed at run start, hence "no ids = mounted set").
-        if (knowledgeBaseIds && knowledgeBaseIds.length > 0) {
-          setKnowledgeScope(sessionId, knowledgeBaseIds)
-        }
         return r
       }
       if (r.fatiaoCode === 'E_SESSION_IDLE') {
@@ -799,9 +723,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         }
       }
       if (sb.ok) {
-        if (knowledgeBaseIds && knowledgeBaseIds.length > 0) {
-          setKnowledgeScope(sessionId, knowledgeBaseIds)
-        }
         return { ok: true, queued: true }
       }
       if (sb.reason === 'full') {
@@ -822,7 +743,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return pending
     }
 
-    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds, attachments, skillPaths, release, callerSlug)
+    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, attachments, skillPaths, release, callerSlug)
     if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
       return enqueueAwait()
     }
@@ -844,7 +765,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       // anything else keeps the default reviewer gate.
       permissionMode ?? { approvals: 'auto' },
       false,
-      undefined,
       attachments,
       skillPaths,
       callerSlug,
@@ -860,8 +780,10 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
 
-    const { sessionId, goal, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds, attachments, mounts } = parsed.data
-    const norm = normalizeMounts(mounts, knowledgeBaseIds, resolveLlmDataRoot())
+    const { sessionId, goal, steps, modelOverride, permissionMode, editLastUser, attachments, mounts } = parsed.data
+    // mounts: only the unknown-mount-type gate concerns the host — the `kb` mount
+    // is pack-owned (and stateless since 2026-09-29), see agent/mounts.ts.
+    const norm = normalizeMounts(mounts, resolveLlmDataRoot())
     if (!norm.ok) {
       return { ok: false, message: FatiaoErrorMessageZh[FatiaoErrorCode.MOUNT_UNKNOWN], fatiaoCode: FatiaoErrorCode.MOUNT_UNKNOWN }
     }
@@ -872,7 +794,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       modelOverride,
       permissionMode,
       editLastUser ?? false,
-      norm.kbIds,
       attachments,
     )
   })
@@ -1069,25 +990,21 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       modelOverride: z
         .object({ providerId: z.string().min(1), modelId: z.string().min(1) })
         .optional(),
-      knowledgeBaseIds: z.array(z.string().min(1)).max(8).optional(),
       mounts: MountsSchema,
     })
     const parsed = Schema.safeParse(params)
     if (!parsed.success) {
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
-    const { sessionId, modelOverride, knowledgeBaseIds, mounts } = parsed.data
+    const { sessionId, modelOverride, mounts } = parsed.data
     const dr = resolveLlmDataRoot()
-    const norm = normalizeMounts(mounts, knowledgeBaseIds, dr)
+    const norm = normalizeMounts(mounts, dr)
     if (!norm.ok) {
       return { ok: false, message: FatiaoErrorMessageZh[FatiaoErrorCode.MOUNT_UNKNOWN], fatiaoCode: FatiaoErrorCode.MOUNT_UNKNOWN }
     }
-    // Mirror agent:run's KB resolution so the warm identity matches a real run.
-    let kbs: Array<{ id: string; name: string }> | undefined
-    if (norm.kbIds && norm.kbIds.length > 0 && knowledgeWanted(dr)) {
-      const names = (await safeKbGetNames(norm.kbIds)) ?? {}
-      kbs = norm.kbIds.map((id) => ({ id, name: names[id] ?? id }))
-    }
+    // KB list: none — a conversation's KBs live in the conversation itself (no
+    // mount state since 2026-09-29). The pooled-worker identity is therefore
+    // keyed on skills only.
     const { warmupPool, getWarmupPromise } = await import('./agent/sandbox/workerHost')
     // Idempotent: skip if a warmup is already in flight for this sessionId.
     const inflight = getWarmupPromise(sessionId)
@@ -1104,7 +1021,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     // Await ready so callers (Send path) can rely on a pooled worker existing
     // when agent:run arrives. Failure falls back to cold spawn (non-fatal).
     try {
-      const entry = await warmupPool({ sessionId, dataRoot: dr, modelOverride, kbs })
+      const entry = await warmupPool({ sessionId, dataRoot: dr, modelOverride })
       return { ok: true, ready: true, pid: entry.child.pid }
     } catch {
       return { ok: true, ready: false }

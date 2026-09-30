@@ -23,7 +23,11 @@ Six kinds:
 - **`http` / `text` / `artifact` / `native` (host seat) must be FLAT**: `{type:'object', properties:{…}}`
   where every value is `string` / `number` / `integer` / `boolean`. Arrays, nested objects and
   `enum`-only shapes are rejected at load — pass structured data as a JSON **string** field and parse it
-  in the handler.
+  in the handler. `enum` on a scalar `type` is fine.
+- **Property NAMES must be safe slugs**: `^[a-z0-9]+(?:-[a-z0-9]+)*$` — so `job-id`, never `jobId`.
+  The gate rejects the whole tool when any key fails (`pluginToolSpec.validParamSchema` → `isSafeSlug`),
+  and a camelCase key silently loses that parameter at load with only a `skip bad tool` warning. Accept
+  the camelCase spelling inside the handler if you want to be lenient with callers.
 - `retrieval` / `desktop` may use a richer shape.
 - `pluginsPacks.selfcheck` greps `backend.js` for the literal `registerTool('<name>'` for every native
   tool, so the names must match exactly.
@@ -46,7 +50,8 @@ Add `"seat": "agent"` to run the handler **in the pi seat** (inside a run, with 
 - Agent-seat tools take a **full JSON Schema** (nesting allowed) — they are handed to pi directly, not
   through the flat host gate.
 - The handler receives `(args, ctx)` — **both seats** pass one, not just the agent seat:
-  `{ sessionId, runId, seat:'main', signal? }`, plus `cwd` for agent-seat tools. `sessionId` is `null`
+  `{ sessionId, runId, seat:'main', signal? }`, plus `cwd` whenever a live run context has one (agent-seat
+  tools always, host-seat tools since the 2026-09-29 change). `sessionId` is `null`
   outside a run and `ctx` itself is `undefined` when the call has no session at all, so fail closed
   instead of guessing a conversation.
 - `silent: true` hides the tool from the chat rows; `promptSnippet` / `promptGuidelines` shape how the

@@ -97,4 +97,4 @@ Each folder: `index.html`, scoped `style.css` (prefixed `.tpl-<name>`), `README.
 - Every template scopes its CSS under `.tpl-<name>` so two or more templates can load on the same page without collisions.
 - Swap demo content, but keep the structural classes — they are what gives each template its identity.
 - The shared runtime (`assets/runtime.js`) is inlined by `assemble_deck.py`, so you don't need to add any JS: it fits the canvas to the viewport, keeps `.slide.is-active` in sync with the URL hash `#/N`, and manages the progress bar.
-- Charts are hand-rolled SVG (no CDN dependency). Feel free to replace with chart.js / echarts if you need interactive data.
+- Charts are native inline `<svg>` built from the data (H7), with the real number in a `<text>` node or in a `<table>` beside the figure. Do **not** swap them for `chart.js` / `echarts` (or any other CDN library): they render to `<canvas>`, which H2 rejects and the export cannot serialize — the numbers would reach neither the PDF nor the PPTX.

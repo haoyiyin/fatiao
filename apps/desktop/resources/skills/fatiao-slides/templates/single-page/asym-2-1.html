@@ -8,16 +8,16 @@
 </head>
 <body class="single">
 <div class="deck">
-  <section class="slide is-active" data-title="Asymmetric 2:1">
+  <section class="slide is-active" data-family="asym-2-1" data-title="Asymmetric 2:1">
   <div class="row" style="align-items:center;gap:48px;flex:1;min-height:0">
-    <div style="flex:1.6;min-width:0"><h2 class="h2">为什么非对称</h2><p class="lede" style="max-width:42ch">等宽分栏让两边的权重看起来相等。真正的主张只在左边，右边是配角。</p>
+    <div style="flex:1.6;min-width:0"><h2 class="h2" data-slot="heading">为什么非对称</h2><p class="lede" data-slot="lede" style="max-width:42ch">等宽分栏让两边的权重看起来相等。真正的主张只在左边，右边是配角。</p>
       <div class="stack mt-l" style="gap:14px">
-        <div class="row" style="gap:14px;align-items:flex-start"><span style="margin-top:8px;width:8px;height:8px;border-radius:50%;background:var(--accent);flex:none"></span><p class="dim" style="margin:0">左栏承载观点，右栏承载证据；读者先看左边再扫右边。</p></div>
-        <div class="row" style="gap:14px;align-items:flex-start"><span style="margin-top:8px;width:8px;height:8px;border-radius:50%;background:var(--accent);flex:none"></span><p class="dim" style="margin:0">右卡用 card-soft 弱化，不跟左标题抢视觉。</p></div>
-        <div class="row" style="gap:14px;align-items:flex-start"><span style="margin-top:8px;width:8px;height:8px;border-radius:50%;background:var(--accent);flex:none"></span><p class="dim" style="margin:0">一页只讲一件事，清单不超过 4 项。</p></div>
+        <div class="row" style="gap:14px;align-items:flex-start"><span style="margin-top:8px;width:8px;height:8px;border-radius:50%;background:var(--accent);flex:none"></span><p class="dim" data-slot="point-1" style="margin:0">左栏承载观点，右栏承载证据；读者先看左边再扫右边。</p></div>
+        <div class="row" style="gap:14px;align-items:flex-start"><span style="margin-top:8px;width:8px;height:8px;border-radius:50%;background:var(--accent);flex:none"></span><p class="dim" data-slot="point-2" style="margin:0">右卡用 card-soft 弱化，不跟左标题抢视觉。</p></div>
+        <div class="row" style="gap:14px;align-items:flex-start"><span style="margin-top:8px;width:8px;height:8px;border-radius:50%;background:var(--accent);flex:none"></span><p class="dim" data-slot="point-3" style="margin:0">一页只讲一件事，清单不超过 4 项。</p></div>
       </div>
     </div>
-    <div style="flex:1;min-width:0"><div class="card-soft" style="padding:28px"><p class="mono" style="font-size:12px;letter-spacing:.14em;color:var(--text-3)">EVIDENCE</p><div class="divider mt-m"></div><div class="row mt-m" style="justify-content:space-between;align-items:baseline"><span class="dim">眼动停留（左:右）</span><span class="mono" style="font-size:28px;font-weight:700;color:var(--text-1)">1.8 : 1</span></div><div class="row mt-s" style="justify-content:space-between;align-items:baseline"><span class="dim">理解度提升</span><span class="mono" style="font-size:28px;font-weight:700;color:var(--accent)">+23%</span></div><p class="dim2 mt-m" style="font-size:13px">来源：可用性测试 n=24，2026-06</p></div></div>
+    <div style="flex:1;min-width:0"><div class="card-soft" style="padding:28px"><p class="mono" data-slot="card-label" style="font-size:12px;letter-spacing:.14em;color:var(--text-3)">EVIDENCE</p><div class="divider mt-m"></div><div class="row mt-m" style="justify-content:space-between;align-items:baseline"><span class="dim" data-slot="metric-1-label">眼动停留（左:右）</span><span class="mono" data-slot="metric-1-value" style="font-size:28px;font-weight:700;color:var(--text-1)">1.8 : 1</span></div><div class="row mt-s" style="justify-content:space-between;align-items:baseline"><span class="dim" data-slot="metric-2-label">理解度提升</span><span class="mono" data-slot="metric-2-value" style="font-size:28px;font-weight:700;color:var(--accent)">+23%</span></div><p class="dim2 mt-m" data-slot="source" style="font-size:13px">来源：可用性测试 n=24，2026-06</p></div></div>
   </div>
 </section>
 </div>

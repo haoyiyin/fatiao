@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { registerHooks } from 'node:module'
+import { readFileSync } from 'node:fs'
 const SHARED_INDEX = new URL('../../../../../packages/shared/src/index.ts', import.meta.url).href
 registerHooks({
   resolve(s, c, n) {
@@ -10,7 +11,7 @@ registerHooks({
     return n(s, c)
   },
 })
-const { computeAdoptEntries, isAutoSessionId, adoptEntryToOpen, isHistoryRow, rehydrateAction, isProjectSelectionLocked, projectSelectValue, shouldBindProjectPath } = await import('./sessionAdopt.ts')
+const { computeAdoptEntries, isAutoSessionId, adoptEntryToOpen, isHistoryRow, rehydrateAction, isProjectSelectionLocked, projectSelectValue, shouldBindProjectPath, dedupeSessionRows } = await import('./sessionAdopt.ts')
 let failed = 0
 function check(name, cond) { if (cond) console.log(`PASS  ${name}`); else { failed++; console.log(`FAIL  ${name}`) } }
 
@@ -135,6 +136,37 @@ function check(name, cond) { if (cond) console.log(`PASS  ${name}`); else { fail
   check('different same-length page replaces the cache', rehydrateAction(['a', 'b'], ['a', 'x']) === 'replace')
   // the user-visible bug: failed send (no transcript) + cached messages → must not empty the chat
   check('failed send keeps the visible messages', rehydrateAction(['msg-1', 'sys-err'], []) === 'keep')
+}
+
+// dedupeSessionRows — issue #6: same-id creates (broadcast self-heal racing the
+// authoritative attach create) must never render as 2-3 identical history rows.
+{
+  const rows = [
+    { id: 'a', title: 'first' },
+    { id: 'b', title: 'only-b' },
+    { id: 'a', title: 'stale-dup' },
+    { id: 'c' },
+    { id: 'b', title: 'stale-dup-2' },
+  ]
+  const out = dedupeSessionRows(rows)
+  check('dedupe collapses same-id rows', out.length === 3)
+  check('dedupe keeps the FIRST occurrence (freshest, creates prepend)', out[0].title === 'first' && out[1].id === 'b' && out[1].title === 'only-b')
+  check('dedupe preserves order', out.map((r) => r.id).join(',') === 'a,b,c')
+  const unique = [{ id: 'x' }, { id: 'y' }]
+  check('dedupe is a no-op (same array) when every id is unique', dedupeSessionRows(unique) === unique)
+  check('dedupe of an empty list is empty', dedupeSessionRows([]).length === 0)
+
+  // Source guards: the create path must not insert an existing id, and boot must
+  // heal a localStorage already poisoned by the old unconditional prepend.
+  const context = readFileSync(new URL('./SessionContext.tsx', import.meta.url), 'utf8')
+  const createCase = context.slice(context.indexOf("case 'session/create'"), context.indexOf("case 'session/select'"))
+  check('reducer create guards on an existing id', /find\(\(x\) => x\.id === action\.sessionId\)/.test(createCase))
+  check(
+    'mutation: the guard has to return before the prepend',
+    createCase.indexOf('find((x) => x.id === action.sessionId)') < createCase.indexOf('sessions: [s, ...state.sessions]'),
+  )
+  const boot = context.slice(context.indexOf('function createInitialState'), context.indexOf('function reducer'))
+  check('boot dedupes the restored list', /dedupeSessionRows\(loaded\.sessions\)/.test(boot))
 }
 
 console.log(`\nsessionAdopt.selfcheck: ${failed===0?'all passed':failed+' FAILED'}`)

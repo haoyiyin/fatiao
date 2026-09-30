@@ -13,16 +13,29 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import html as html_mod
 import json
+import os
 import re
 import sys
 import tempfile
 from pathlib import Path
 
+try:  # same directory; direct invocation also puts it on sys.path[0]
+    from runner import reconfigure_stdio
+
+except ImportError:  # pragma: no cover - defensive only
+    def reconfigure_stdio() -> None:  # type: ignore[misc]
+        pass
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 ASSETS = ROOT / "assets"
 THEMES = ASSETS / "themes"
+
+def launcher() -> str:
+    """The command a human can run on the target machine (no python on PATH)."""
+    return "deck.ps1" if os.name == "nt" else "deck.sh"
 
 W, H = 1920, 1080
 
@@ -228,25 +241,166 @@ def _refuse_skill_dir(target: Path) -> None:
         % (resolved, Path(__file__).resolve(), Path(__file__).resolve())
     )
 
-def write_style_slots(audience: str | None, outdir: Path) -> list[tuple[Path, str]]:
-    """Three cover-split starters, one per slot. Filenames stay neutral (cover-1/2/3 = the order the
-    options are offered in); the theme mapping goes to stderr for the agent, never onto the slide."""
+def write_style_slots(audience: str | None, outdir: Path, values: dict[str, str] | None = None) -> list[tuple[Path, str]]:
+    """Three cover-split starters, one per slot, filled with the deck's real copy.
+
+    Filenames stay neutral (cover-1/2/3 = the order the options are offered in); the theme mapping goes to
+    stderr for the agent and into `slots.json` for tools - never onto the slide. `values` are the slot
+    values (`title`/`subtitle`/`meta`); when given, the covers are deliverable as-is (issue #7 R05: the
+    old flow needed one read + one edit per cover, and an un-edited one shipped `<title>Slides · theme`).
+    """
     slots, why = pick_style_slots(audience)
     outdir.mkdir(parents=True, exist_ok=True)
     written: list[tuple[Path, str]] = []
     section = _load_layout_section("cover-split")
     for i, theme in enumerate(slots, 1):
         path = outdir / f"cover-{i}.html"
+        body = section if not values else fill_slots(section, values)
+        title = (values or {}).get("title") or f"Slides · {theme}"
         path.write_text(
-            _page(theme, f"Slides · {theme}", f'<div class="deck">\n{section}\n</div>'),
+            _page(theme, title, f'<div class="deck">\n{body}\n</div>'),
             encoding="utf-8",
         )
         written.append((path, theme))
-    print("style slots (replace each cover's copy with the real title/subtitle/date):")
+    if values:
+        print("wrote 3 covers (already filled with the real copy - no edit pass needed):")
+    else:
+        print("style slots (replace each cover's copy with the real title/subtitle/date):")
     for (path, theme), slot in zip(written, ("safe", "bold", "wildcard")):
-        print(f"  {path}  [{slot}] theme={theme}")
+        print(f"  wrote {path} ({path.stat().st_size} bytes) [{slot}] theme={theme}")
     print(f"  chosen: {why}", file=sys.stderr)
+    meta = {
+        "slots": {written[i][0].name: name for i, name in enumerate(("safe", "bold", "wildcard"))},
+        "themes": {p.name: t for p, t in written},
+        "why": why,
+    }
+    (outdir / "slots.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"  wrote {outdir / 'slots.json'} ({(outdir / 'slots.json').stat().st_size} bytes)")
     return written
+
+# ── slot filling (issue #7 R05) ────────────────────────────────────────
+# The style-discovery step used to end with "now edit each cover's copy": three reads +
+# three edits per generation, and a cover that was not edited shipped `<title>Slides ·
+# grotesk-bone</title>` - process text on a user-facing preview. Values are the engine's
+# job; the model only supplies them.
+
+PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-z0-9_-]+)\s*\}\}", re.I)
+
+# What may never appear on a preview (SKILL.md §Style discovery): internals and the
+# theme slug the picker is supposed to be blind to. Checked by `--check-copy`.
+COPY_TOKEN_RE = re.compile(r"\b(?:preview|template|option)\b", re.I)
+COPY_STYLE_RE = re.compile(r"\bStyle\s*[ABC]\b")
+VIOLATION_MARKER = "[H1-VIOLATION]"
+
+def _matching_close_start(html: str, tag: str, from_index: int) -> int:
+    """Start index of the close tag matching an already-open `tag`, or -1."""
+    depth = 1
+    pat = re.compile(r"<(/?)%s\b[^>]*>" % re.escape(tag), re.I)
+    for m in pat.finditer(html, from_index):
+        if m.group(1):
+            depth -= 1
+            if depth == 0:
+                return m.start()
+        else:
+            depth += 1
+    return -1
+
+def fill_slots(html: str, values: dict[str, str]) -> str:
+    """Replace `data-slot="x"` element text and `{{x}}` placeholders with `values[x]`.
+
+    Only text nodes change: sizes, colours and every attribute of the template stay
+    byte-identical (issue #7 R06's `validate()` relies on that property). Values may
+    contain `\n`, rendered as `<br>` so a two-line title keeps its break.
+
+    The slot scanner is `slotfit.scan_slots` (imported lazily: slotfit imports this
+    module at load time). It knows **every HTML spelling** of the attribute
+    (`data-slot="x"` / `'x'` / `x`, whitespace around `=`) - this helper's own regex used
+    to require the double-quoted form, so a requoted section was returned unfilled
+    (review NEW-1).
+    """
+    from slotfit import scan_slots  # noqa: PLC0415 - single matcher, lazily to avoid the import cycle
+
+    out = html
+    for found in reversed(scan_slots(html)):
+        if found["id"] not in values:
+            continue
+        text = html_mod.escape(values[found["id"]], quote=False).replace("\n", "<br>")
+        out = out[: found["start"]] + text + out[found["end"]:]
+    for key, value in values.items():
+        if value is None:
+            continue
+        out = out.replace("{{" + key + "}}", html_mod.escape(str(value), quote=False))
+    out = PLACEHOLDER_RE.sub("", out)  # unfilled placeholders must not ship either
+    return out
+
+def visible_text(html: str) -> str:
+    """Text a user would read: comments/scripts/styles/tags stripped, title included."""
+    t = re.sub(r"<!--[\s\S]*?-->", " ", html)
+    t = re.sub(r"<script[\s\S]*?</script>", " ", t, flags=re.I)
+    t = re.sub(r"<style[\s\S]*?</style>", " ", t, flags=re.I)
+    title = re.search(r"<title[^>]*>([\s\S]*?)</title>", t, re.I)
+    body = re.sub(r"<[^>]+>", " ", t)
+    joined = (title.group(1) if title else "") + " " + body
+    return re.sub(r"\s+", " ", joined).strip()
+
+def check_copy(paths: list[Path]) -> list[str]:
+    """Forbidden strings on a user-facing preview. Empty list = clean."""
+    problems: list[str] = []
+    themes = sorted(p.stem for p in THEMES.glob("*.css"))
+    for path in paths:
+        if not path.is_file():
+            problems.append(f"{path}: not a file")
+            continue
+        text = visible_text(path.read_text(encoding="utf-8"))
+        for m in COPY_TOKEN_RE.finditer(text):
+            ctx = text[max(0, m.start() - 40): m.end() + 40]
+            problems.append(f'{path}: internal word {m.group(0)!r} - ...{ctx}...')
+        for m in COPY_STYLE_RE.finditer(text):
+            ctx = text[max(0, m.start() - 40): m.end() + 40]
+            problems.append(f'{path}: option label {m.group(0)!r} - ...{ctx}...')
+        for slug in themes:
+            for m in re.finditer(r"\b%s\b" % re.escape(slug), text, re.I):
+                ctx = text[max(0, m.start() - 40): m.end() + 40]
+                problems.append(f'{path}: theme slug {slug!r} - ...{ctx}...')
+    return problems
+
+# ── catalog stats + violation filter (issue #7 R03) ─────────────────────
+
+def theme_names() -> list[str]:
+    return sorted(p.stem for p in THEMES.glob("*.css"))
+
+def stats() -> dict[str, int]:
+    """Counts the docs quote. Measured, never hand-maintained (three different
+    theme totals were in circulation: 36 / 39 / 24-of-39)."""
+    single = list((ROOT / "templates" / "single-page").glob("*.html"))
+    full_dirs = [p for p in (ROOT / "templates" / "full-decks").glob("*/index.html")]
+    return {
+        "themes": len(theme_names()),
+        "display_face": len(strong_display_themes()),
+        "families": len(FAMILIES),
+        "single_page": len(single),
+        "full_decks": len(full_dirs),
+    }
+
+def template_violation(path: Path) -> bool:
+    """True when a template is explicitly marked as violating H1/H4.
+
+    Two shipped full-deck templates paint gradient text / raw hex inside slides - they
+    are catalog examples, not layouts to copy. Marking them lets `--list-layouts`
+    filter them and `--layout <marked>` refuse with a pointer.
+    """
+    try:
+        head = path.read_text(encoding="utf-8", errors="replace")[:4000]
+    except OSError:
+        return False
+    return VIOLATION_MARKER in head
+
+def listed_layouts() -> list[str]:
+    single = ROOT / "templates" / "single-page"
+    slugs = sorted(p.stem for p in single.glob("*.html") if not template_violation(p))
+    known = set(slugs)
+    fam = [s for s in FAMILIES if s in known]
+    return fam + [s for s in slugs if s not in set(fam)]
 
 
 def build_starter_body() -> str:
@@ -328,6 +482,7 @@ def assemble(theme: str) -> str:
 
 
 def main() -> None:
+    reconfigure_stdio()
     ap = argparse.ArgumentParser()
     ap.add_argument("--theme", default=None, help="explicit theme name (wins over --audience)")
     ap.add_argument("--audience", default=None, help="audience kind (tech-share / exec / pitch / editorial / social / academic / cyber); the theme rotates within its list")
@@ -337,24 +492,48 @@ def main() -> None:
     ap.add_argument("--list-layouts", action="store_true", help="list available layout slugs")
     ap.add_argument("--style-slots", type=Path, default=None, metavar="DIR",
                     help="write three cover-split previews (safe/bold/wildcard themes, rotated) into DIR")
+    ap.add_argument("--title", default=None, help="cover copy (style-slots): slide title")
+    ap.add_argument("--subtitle", default=None, help="cover copy (style-slots): subtitle")
+    ap.add_argument("--author", default=None, help="cover copy (style-slots): author line")
+    ap.add_argument("--date", default=None, help="cover copy (style-slots): date line")
+    ap.add_argument("--kicker", default=None, help="cover copy (style-slots): kicker/eyebrow, when the cover has one")
+    ap.add_argument("--check-copy", nargs="+", type=Path, metavar="FILE",
+                    help="fail (exit 1) when a preview carries internal copy or a theme slug")
+    ap.add_argument("--stats", action="store_true", help="print the catalog counts the docs quote")
     args = ap.parse_args()
+    if args.check_copy:
+        problems = check_copy(args.check_copy)
+        for p in problems:
+            print(f"FAIL {p}", file=sys.stderr)
+        print("copy check: " + ("PASS" if not problems else f"{len(problems)} problem(s)"), file=sys.stderr)
+        raise SystemExit(1 if problems else 0)
+    if args.stats:
+        for key, value in stats().items():
+            print(f"{key}={value}")
+        return
     if args.audience is not None and args.audience not in AUDIENCES:
         raise SystemExit("unknown audience %r. choose one of: %s" % (args.audience, ", ".join(AUDIENCES)))
     if args.list_themes:
-        print("\n".join(sorted(p.stem for p in THEMES.glob("*.css"))))
+        print("\n".join(theme_names()))
         return
     if args.list_layouts:
-        single = ROOT / "templates" / "single-page"
-        slugs = sorted(p.stem for p in single.glob("*.html"))
-        known = set(slugs)
-        # The 16 families lead: they are the composition vocabulary, each page takes one and
-        # never repeats one. Older one-off layouts follow — still usable, just not part of that set.
-        fam = [s for s in FAMILIES if s in known]
-        print("\n".join(fam + [s for s in slugs if s not in set(fam)]))
+        print("\n".join(listed_layouts()))
         return
     if args.style_slots is not None:
         _refuse_skill_dir(args.style_slots)
-        write_style_slots(args.audience, args.style_slots)
+        values: dict[str, str] = {}
+        if args.title:
+            values["title"] = args.title
+        if args.subtitle:
+            values["subtitle"] = args.subtitle
+        if args.kicker:
+            values["kicker"] = args.kicker
+        meta = " · ".join(x for x in (args.author, args.date) if x)
+        if meta:
+            values["meta"] = meta
+        if values and "title" not in values:
+            raise SystemExit("--style-slots: --title is required when filling copy")
+        write_style_slots(args.audience, args.style_slots, values or None)
         return
     theme, why = resolve_theme(args.theme, args.audience, args.out)
     if args.out is not None:
@@ -363,6 +542,12 @@ def main() -> None:
     # would end up in the .html a caller redirected to a file).
     print(f"theme={theme} ({why})", file=sys.stderr)
     if args.layout is not None:
+        marked = ROOT / "templates" / "single-page" / f"{args.layout}.html"
+        if template_violation(marked):
+            raise SystemExit(
+                f"layout {args.layout!r} is marked {VIOLATION_MARKER} (it violates H1/H4 and cannot pass lint).\n"
+                f"  Pick a different family - run: {launcher()} layouts"
+            )
         section = _load_layout_section(args.layout)
         html = _page(
             theme,

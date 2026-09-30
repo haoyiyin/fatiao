@@ -1,9 +1,18 @@
 # Authoring guide
 
 How to turn a user request ("make me a deck about X") into a finished
-html-ppt slides. Follow these steps in order.
+fatiao-slides deck. Follow these steps in order. All commands go through the
+launcher (`deck.ps1` on Windows, `deck.sh` on macOS/Linux) — the target machine
+has no `python` on PATH, the launcher resolves the app's own interpreter.
 
-## 1. Understand the slides
+Every command below calls the skill through `$SKILL`, this skill's own folder — set it once per shell:
+
+```bash
+SKILL="$APPDATA/Fatiao/agent/skills/fatiao-slides"   # PowerShell: $env:SKILL = "$env:APPDATA\Fatiao\agent\skills\fatiao-slides"
+# macOS: SKILL="$HOME/Library/Application Support/Fatiao/agent/skills/fatiao-slides"
+```
+
+## 1. Understand the deck
 
 Before touching files, clarify:
 
@@ -14,161 +23,154 @@ Before touching files, clarify:
 5. **Tone** — clinical / playful / editorial / cyber?
 
 The audience + tone map to a theme; the length maps to slide count. The
-format is always the same deliverable — one fixed-canvas `.html` that exports
-to PDF (page per page) and PPTX (editable text).
+deliverable is always the same: one fixed-canvas `.html` that exports to PDF
+(one page per screenshot) and PPTX (editable text).
 
-## 2. Pick a theme
+## 2. Style discovery, then the theme
 
-Use `references/themes.md`. When in doubt:
+Do not pick a theme silently: run the three-cover preview flow (SKILL.md
+§Style discovery) and let the user choose by look. The command fills the real
+title/subtitle/author/date — no edit pass afterwards:
 
-- **Engineers** → `catppuccin-mocha` / `tokyo-night` / `dracula`.
-- **Designers / product** → `editorial-serif` / `aurora` / `soft-pastel`.
-- **Execs** → `minimal-white` / `arctic-cool` / `swiss-grid`.
-- **Consumers** → `xiaohongshu-white` / `sunset-warm` / `soft-pastel`.
-- **Cyber / CLI / infra** → `terminal-green` / `blueprint` / `gruvbox-dark`.
-- **Pitch / bold** → `neo-brutalism` / `sharp-mono` / `bauhaus`.
-- **Launch / product reveal** → `glassmorphism` / `aurora`.
+```bash
+"$SKILL/deck.sh" slots --title "…" --subtitle "…" --author "…" --date "…" --out preview/
+"$SKILL/deck.sh" slots --check-copy preview/cover-*.html      # glob or directory; exit 1 if internals leaked
+```
 
-Wire the theme as `<link id="theme-link" href="../assets/themes/NAME.css">`
+When the user has already named a look (or says "you pick"), use the audience
+line in SKILL.md's theme map. `references/themes.md` has the full catalog —
+`deck.py themes` lists the ids, `deck.py stats` prints the measured counts.
 
-## 3. Outline the slides
+The theme is applied by the scaffolder (`--theme NAME` / `--audience KIND`),
+which inlines `base.css` + the theme + `fonts.css` into one `<style>`. Do **not**
+hand-write `<link rel="stylesheet">`: the deliverable must stay a single
+self-contained file (SKILL.md §Editor contract).
+
+## 3. Outline the deck
 
 A solid 20-minute talk is usually:
 
 ```
-cover → toc → section-divider #1 → [2-4 body pages] →
-section-divider #2 → [2-4 body pages] → section-divider #3 →
-[2-4 body pages] → cta → thanks
+cover → [2-4 body pages] → section-break → [2-4 body pages] → cta-closing
 ```
 
-Pick 1 layout per page from `references/layouts.md`. Don't repeat the same
-layout twice in a row. An 8-page slides needs ≥4 families. **Never** make
+Pick 1 family per page from `references/layouts.md`. Don't repeat the same
+family twice in a row, and an 8-page deck needs ≥4 families. **Never** make
 three consecutive pages of `.grid.g3` cards — that is the default slop.
 
 Default families that look finished (rotate, do not stack):
 
-| job | layout |
+| job | family |
 |---|---|
-| opener | `cover.html` (split / left-aligned, not centred pills) |
-| one claim | `stat-highlight.html` |
-| two ideas | `two-column.html` / `comparison.html` / `image-text-split.html` |
-| process | `process-steps.html` / `timeline.html` |
-| section break | `section-divider.html` |
-| closer | `cta.html` / `thanks.html` |
+| opener | `cover-split` (split / left-aligned, not centred pills) |
+| one claim | `hero-number` |
+| two ideas | `dual-compare` / `compare-weighted` |
+| process | `steps-vertical` / `flow-pipeline` |
+| timeline | `timeline-h` |
+| quote | `quote-large` |
+| table | `table-sparse` |
+| images | `mosaic` / `bleed-image` |
+| closer | `cta-closing` / `section-break` |
 
-`three-column.html` and `kpi-grid.html` are **asymmetric** now (2fr/1fr,
-1 hero + 3 small). Do not flatten them back into equal cards.
+`three-column` and `kpi-grid` are **asymmetric** now (2fr/1fr, 1 hero + 3
+small). Do not flatten them back into equal cards.
 
-## 4. Scaffold the slides
+## 4. Scaffold the deck
 
 ```bash
-./scripts/new-deck.sh my-talk                    # base template -> examples/my-talk/
-./scripts/new-deck.sh my-talk . -t pitch-deck    # full slide template, into ./my-talk/
-./scripts/new-deck.sh my-talk ~/slides            # anywhere, inside the skill or not
+"$SKILL/deck.sh" scaffold --audience tech-share --out slides.html   # rotates that audience's themes
+"$SKILL/deck.sh" scaffold --theme aurora --out slides.html          # or name one explicitly
+"$SKILL/deck.sh" scaffold --layout hero-number --out one.html       # single-family starter
 ```
 
-This copies the chosen template into `<parent>/my-talk/index.html` and rewrites
-every `assets/` reference to the prefix that is correct for **that** location,
-then verifies each one resolves before reporting success. Add/remove
-`<section class="slide">` blocks to match your outline.
+The starter already ships five pages in five different families
+(`cover-split`, `hero-number`, `asym-2-1`, `steps-vertical`, `cta-closing`).
+Replace the copy, keep the families.
 
 ## 5. Author each slide
 
 For each outline item:
 
-1. Open the matching single-page layout, e.g. `templates/single-page/kpi-grid.html`.
-2. Copy the `<section class="slide">…</section>` block.
-3. Paste into your slides.
-4. Replace demo data with real data. Keep the class structure intact.
-5. Set `data-title="..."` (used by the Overview grid).
+1. Open the matching single-page layout, e.g. `templates/single-page/hero-number.html`.
+2. Copy the `<section class="slide">…</section>` block into `slides.html`.
+3. Replace the demo data with real data. `hero-number` and `asym-2-1` expose
+   `data-slot` text elements with a capacity contract — fill those, or validate the copy
+   with `deck.py fit validate <family> copy.json` before you write it (`references/slots.md`).
+4. Set `data-title="..."` on the section (the app's filmstrip reads it).
 
-### Branding the slides with a logo
+### Branding with a logo
 
-Declare it **once** on `<body>`, not per slide:
+Declare it **once** on the body, not per slide. The logo file must be inlined by
+`deck.py inline` like any other image (the R16 gate reads `data-logo` too — quoted or
+not — and the same pass rewrites it) — a relative path ships a broken deck:
 
 ```html
 <body data-logo="logo.svg" data-logo-position="bottom-right" data-logo-size="40px">
 ```
 
-Position is one of `top-left` / `top-right` / `bottom-left` / `bottom-right`
-(default `top-right`); `data-logo-size` sets the height. Drop the logo from an
-individual slide with `<section class="slide" data-no-logo>` — the cover usually
-already shows the brand at full size.
+Position is `top-left` / `top-right` / `bottom-left` / `bottom-right`
+(default `top-right`); `data-logo-size` sets the height. Drop the logo on one
+slide with `<section class="slide" data-no-logo>`.
 
-The image path is resolved relative to the slides's own HTML file, so keep the
-file next to `index.html` (`examples/my-talk/logo.svg` → `data-logo="logo.svg"`).
-Never hand-edit the `../` depth in asset paths — see the rule in section 10.
+## 6. Motion: none
 
-If the four presets don't fit, write the element yourself inside `.deck`:
-`<img class="slides-logo" data-pos="top-left" src="logo.svg" alt="">`. That works
-with `runtime.js` absent entirely, since the styling lives in `base.css`.
+Animations are not part of this skill: PDF is one screenshot per page and PPTX
+is a static picture per figure, so anything that moves is lost on export. Never
+put the real number, title or list only in an animation start state — the
+resting frame must already be the finished design.
 
-## 6. Add animations sparingly (export-first)
-
-PDF / PPTX / LibreOffice capture a **static frame**. JS counters, canvas FX
-and animation `from { opacity: 0 }` do not survive export.
-
-Rules of thumb:
-
-
-Pick **one** accent animation per slide, or none. Everything else calm.
-
-## 7. Chinese + English slides
+## 7. Chinese + English
 
 - Fonts are already imported in `fonts.css` (Noto Sans SC + Noto Serif SC).
 - Use `lang="zh-CN"` on `<html>`.
-- For bilingual titles, stack lines: `<h1 class="h1">主标题<br><span class="dim">English subtitle</span></h1>`.
-- Keep English subtitles in a lighter weight (300) and dim color to avoid
-  visual competition.
+- For bilingual titles stack the lines:
+  `<h1 class="h1">主标题<br><span class="dim">English subtitle</span></h1>`.
+- Keep English subtitles in a lighter weight (300) and a dim colour.
 
-## 8. Review in-browser
-
-```bash
-open examples/my-talk/index.html
-```
-
-Walk the filmstrip from page 1 to the last one and check:
-
-- nothing is clipped at the canvas edge (a long CJK line is the usual offender);
-- every page still reads correctly against its theme tokens;
-- the last page is a real closing beat, not a dangling fragment.
-
-## 9. Export to PNG
+## 8. Check, then import
 
 ```bash
-# single slide
-./scripts/render.sh examples/my-talk/index.html
-
-# all slides (autodetect count by looking for .slide sections)
-./scripts/render.sh examples/my-talk/index.html all
-
-# explicit slide count + output dir
-./scripts/render.sh examples/my-talk/index.html 12 out/my-talk-png
+"$SKILL/deck.sh" inline slides.html          # local images -> data URLs (4MB / 24MB)
+"$SKILL/deck.sh" check slides.html           # lint H1-H8 + "every image is inlined"
+"$SKILL/deck.sh" lint slides.html --fix-plan # only when check failed: what to fix, per slide
 ```
 
-Output is 1920×1080, and it stays 16:9: this skill makes slidess only, so there is no portrait/
-小红书 branch here. If the user wants a 竖版图 or 信息图, that is a different artifact (see SKILL.md §Scope).
+Then the render gate (`references/review.md`): `review render slides.html --out .review/`,
+record one verdict per page after looking at `pages/page-N.png`, and `review finalize` —
+**`artifact.import` only after `finalize` exits 0**. `review render` uses the Chromium
+the app already ships; there is no 600MB install on this path.
 
-## 10. What to NOT do
+## 9. Export
 
-- Don't hand-author from a blank file.
-- Don't use raw hex colors in slide markup. Use tokens.
-- Don't load heavy animation frameworks (no GSAP, no Motion, no Chart.js
-  CDN unless the user asked for a chart page). Everything stays in the CSS/JS
-  that already ships.
+Exports happen in the app's editor: **PDF first, PPTX second**. The PDF is one
+screenshot per page (fidelity-first); the PPTX keeps the text editable and is
+rendered by the viewer's own fonts, so CJK line breaks can shift — check the
+exported file if the deck is text-dense. This skill does not render HTML to
+images itself, and it never writes `.pptx` from scratch. `pptx_render.py`
+(LibreOffice) exists only for **reading** an existing `.pptx` you were given.
+
+## 10. What NOT to do
+
+- Don't hand-author from a blank file — scaffold first.
+- Don't import before `deck.py review finalize` exits 0.
+- Don't use raw hex colours in slide markup; use tokens (`var(--fg)`, …).
+- Don't load animation frameworks or CDN chart libraries. Charts ship as inline
+  SVG from `references/graphics.md` (the export contract), not as live JS.
 - Don't ship three equal cards, four equal KPIs, or emoji icons as the page.
-- Don't put the real content only in an animation start state (`opacity:0`).
-- Don't add more than one new template file unless a genuinely new layout
-  type is needed. Prefer composition.
-- Don't delete slides from the showcase slides.
+- Don't put the real content only in an animation start state.
+- Don't add more than one new template file unless a genuinely new layout is
+  needed. Prefer composition.
 - **Slides carry audience-facing content only.** Never leave briefing text on a
-  page: narration cues and explanations meant for whoever presents (e.g.
-  "这一页的重点是…", "Note: mention X here", small grey captions explaining the
-  page's purpose) belong in your own notes, not in the deliverable.
+  page: narration cues meant for whoever presents belong in your own notes.
 
 ## Troubleshooting
 
-- **Fonts fall back**: make sure `fonts.css` is linked before the theme.
-- **Chart.js colors wrong**: charts read CSS vars in JS; make sure they run
-  after the DOM is ready (`addEventListener('DOMContentLoaded', …)`).
-- **PNG too small**: bump `--window-size` in `scripts/render.sh`.
+- **`no python interpreter found`** — the app's runtime has not been created yet.
+  Run `deck.py doctor` (through the launcher) to see every candidate path; the
+  knowledge pack creates its runtime on first use.
+- **Fonts fall back** — `fonts.css` is a CDN `@import`; offline, exports fall back
+  to system fonts and PPTX metrics follow the fallback. The live stage is always
+  correct.
+- **`deck.py lint` PASS but the page looks wrong** — lint covers the
+  objective H1–H8 rules. Overflow/overlap/empty pages still need the render + review flow
+  (`deck.py review render` → `record` → `finalize`, `references/review.md`).

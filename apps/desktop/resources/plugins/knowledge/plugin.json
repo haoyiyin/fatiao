@@ -4,7 +4,7 @@
   "nameEn": "Knowledge Base",
   "description": "本地知识库：导入文档并向量化，在对话中检索引用知识库内容来回答问题。",
   "descriptionEn": "Local knowledge base: import documents and answer via vector retrieval.",
-  "version": "1.2.0-bundled",
+  "version": "1.4.0-bundled",
   "api": 2,
   "bricks": [
     "ui",
@@ -12,14 +12,13 @@
     "i18n"
   ],
   "pins": {
-    "shell.nav.item": true,
-    "conversation.input.left": true
+    "shell.nav.item": true
   },
   "capabilities": {
     "knowledge": true,
     "retrieval": true,
     "promptAppendix": {
-      "template": "\n## Knowledge bases\nKnowledge bases attached to this session:\n{{kbs}}\nIf that list is empty, no knowledge base is attached to this conversation — say so plainly, do not call plugin.knowledge.ask, and tell the user to pick one with @ in the composer. Otherwise, for document or data queries call plugin.knowledge.ask first; kbIds is optional (omit it to search every attached knowledge base, or pass the exact ids listed above). Quote a retrieved chunk only when score < 1.2, cite the source filename, and never invent knowledge-base content."
+      "template": "\n## Knowledge bases\nThe user's own documents live in knowledge bases, and which base a conversation uses is decided per request — there is no attachment state to manage. When a request is about the user's own documents, notes or data, find the right knowledge base with plugin.knowledge.kb (action list) — check the conversation for one already in use — then search it with plugin.knowledge.ask. kbIds is optional (omit it to search every knowledge base). Quote a retrieved chunk only when score < 1.2, always cite the source filename, and never invent knowledge-base content. If no knowledge base matches the request, say so plainly and offer to import files with plugin.knowledge.kb (action add-files)."
     }
   },
   "purge": [

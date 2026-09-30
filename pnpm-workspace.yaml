@@ -6,6 +6,15 @@ packages:
 # Without this pnpm only installs optional deps for the host arch (arm64),
 # so @koromix/koffi-win32-x64 is missing and x64 Electron crashes with
 # "Cannot find the native Koffi module". Keep both archs installed.
-supportedArchitectures:
-  os: [win32, darwin, linux]
-  cpu: [x64, arm64]
+#
+# NOTE: pnpm 9.x does NOT read `supportedArchitectures` from this file — it only
+# reads it from the root package.json's `pnpm` field. The live setting lives in
+# ./package.json ("pnpm.supportedArchitectures", same values). Do not move it
+# back here: with it only here, pnpm silently skipped
+# @yuuang/ffi-rs-win32-x64-msvc, @ff-labs/fff-bin-win32-x64,
+# @napi-rs/canvas-win32-x64-msvc and @mariozechner/clipboard-win32-x64-msvc,
+# producing Windows packages missing ffi-rs/fff-bin at runtime.
+# Keeping the block commented (not deleted) preserves the rationale above.
+# supportedArchitectures:
+#   os: [win32, darwin, linux]
+#   cpu: [x64, arm64]

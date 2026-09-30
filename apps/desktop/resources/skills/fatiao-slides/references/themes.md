@@ -1,8 +1,9 @@
 # Themes catalog
 
 Every theme is a short CSS file in `assets/themes/` that overrides tokens
-defined in `assets/base.css`. Switch themes by changing the `href` of
-`<link id="theme-link">`. A slides can only carry one theme at a time.
+defined in `assets/base.css`. Switch themes by re-scaffolding with `--theme` (the
+scaffolder inlines the theme into the deck's single `<style>` block) or by replacing
+that inlined block. A slides can only carry one theme at a time.
 
 All themes define the same variables: `--bg`, `--bg-soft`, `--surface`,
 `--surface-2`, `--border`, `--text-1/2/3`, `--accent`, `--accent-2/3`,
@@ -93,22 +94,27 @@ All themes define the same variables: `--bg`, `--bg-soft`, `--surface`,
 ## Two axes, not one
 
 Colour is the obvious axis and the least important one. What makes a set of slide sets look like each other is
-the **type**: 18 of the 39 themes set `--font-display` to Inter, so they can only differ in palette. When the
+the **type**: 39 themes exist and 25 carry their own display face; the other 14 set `--font-display` to Inter, so they can only differ in palette (`deck.py stats` prints both numbers). When the
 brief wants slides that do not look generic, pick from the themes whose display face is distinct
 (Archivo Black / Playfair / JetBrains Mono / Space Grotesk — see the list at the top of the tables above);
 the Inter-display themes are the quiet, safe options.
 
 ## How to apply
 
-```html
-<link rel="stylesheet" id="theme-link" href="../assets/themes/aurora.css">
+`deck.py scaffold --theme <name>` (or `--audience <kind>`) picks the theme; the
+scaffolder **inlines** its tokens into the deck's single `<style>` block, so a
+finished file carries no stylesheet link:
+
+```bash
+# set once per shell: this skill's own folder
+SKILL="$APPDATA/Fatiao/agent/skills/fatiao-slides"   # PowerShell: $env:SKILL = "$env:APPDATA\Fatiao\agent\skills\fatiao-slides"
+
+bash "$SKILL/deck.sh" scaffold --theme aurora --out slides.html
+bash "$SKILL/deck.sh" themes          # every theme id, sorted
 ```
 
-Or enable `T`-cycling by listing themes on the body:
-
-```html
-<body>
-```
+Themes only override the `:root` tokens in `assets/base.css`. Never edit a theme to
+adjust one page — change the page's markup instead.
 
 ## How to extend
 

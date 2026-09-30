@@ -11,9 +11,12 @@ export type ComposerOwner = {
 
 export type ComposerDockOwner = {
   sessionId?: string
-  kbIds: string[]
-  kbOptions: { id: string; name: string }[]
-  onKbIdsChange: (ids: string[]) => void
+  /** KB fields are OPTIONAL since 2026-09-29: the composer no longer picks
+   *  knowledge bases (the `@` picker and the mounted-KB dock are gone), so
+   *  hosts pass only { sessionId, locale }. */
+  kbIds?: string[]
+  kbOptions?: { id: string; name: string }[]
+  onKbIdsChange?: (ids: string[]) => void
   disabled?: boolean
   locale?: string
 }

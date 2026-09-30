@@ -54,7 +54,6 @@ const TARGETS = [
   { slug: 'fatiao-slides', itemId: '3802117901', kind: 'skill', fromRepo: true },
   { slug: 'typed-decisions', itemId: '3805535905', kind: 'skill', fromRepo: true },
   { slug: 'automation', itemId: '3790847767' },
-  { slug: 'clipboard', itemId: '3790847864' },
   { slug: 'evolution', itemId: '3790847926' },
   { slug: 'file', itemId: '3790847977', fromRepo: true },
   { slug: 'memory', itemId: '3790848133' },
@@ -66,6 +65,11 @@ const TARGETS = [
   { slug: 'tavern', itemId: '3809499307', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/tavern/preview.png' },
   { slug: 'plugin-authoring', itemId: '3809492124', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/plugin-authoring/preview.png' },
   { slug: 'write-a-skill', itemId: '3809497027', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/write-a-skill/preview.png' },
+  // 2026-09-30: the Cloudflare pair — a bundled plugin and its skill. itemId '0' means
+  // "create a new item" for steamcmd; the real ids are written back here after the first
+  // upload (and into resources/workshop/catalog.json).
+  { slug: 'cf-publish', itemId: '3810305810', fromRepo: true, title: 'Cloudflare Publish / Cloudflare 发布', preview: 'apps/desktop/scripts/workshop-previews/cf-publish/preview.png' },
+  { slug: 'cloudflare-deploy', itemId: '3810306333', kind: 'skill', fromRepo: true, title: 'Cloudflare Deploy / Cloudflare 部署', preview: 'apps/desktop/scripts/workshop-previews/cloudflare-deploy/preview.png' },
   // Language packs are pure data shipped from resources/plugins/locale-*; their
   // hostLocales.json changed with the run-permission keys (2026-09-28).
   { slug: 'locale-ar', itemId: '3796972427', fromRepo: true },
@@ -197,7 +201,7 @@ if (APPLY) {
       t?.kind === 'skill' ? null : JSON.parse(readFileSync(join(repoRoot(t), 'plugin.json'), 'utf-8'))
     const repoTitle = plugin ? `${plugin.nameEn ?? plugin.name} / ${plugin.name}` : r.slug
     const repoDesc = plugin ? `${plugin.descriptionEn ?? ''}\n\n${plugin.description ?? ''}` : ''
-    const title = vdfValue(m.title || repoTitle)
+    const title = vdfValue(m.title || t?.title || repoTitle)
     // A preview image is only re-sent when the target names one (repo-relative);
     // leaving the field out keeps whatever the item already shows.
     const previewChat = t?.preview ? join(REPO, t.preview) : null

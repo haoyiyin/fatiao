@@ -7,6 +7,12 @@ import { extname } from 'path'
 
 // ── Types ──
 
+/**
+ * printToPDF option shared by the `format === 'deck'` branch and the html branch when the html
+ * itself is a deck: honour the document's own CSS `@page` size (decks pin one slide per page).
+ */
+const CSS_PAGE_OPTS = { preferCssPageSize: true }
+
 export interface ExportResult {
   filename: string
   ext: string
@@ -380,7 +386,7 @@ export async function exportArtifactFile(
         // the profile's @page size/margins actually win over the printToPDF default.
         const result = await ensureHtmlPdfGenerated(
           { id: doc.id, html: inlined },
-          { preferCssPageSize: true, format: 'deck' },
+          { ...CSS_PAGE_OPTS, format: 'deck' },
         )
         const abs = resolveArtifactPath(result.pdfFile)
         const buffer = readFileSync(abs)
@@ -393,13 +399,19 @@ export async function exportArtifactFile(
         // A4 portrait sheet (measured 596x843pt) while the PPTX export honoured 16:9 (measured
         // 12192000x6858000 EMU). Declare the page size, then ask printToPDF to prefer it. Arbitrary
         // author HTML keeps the neutral default: deckPrintCss returns null unless .slide sections exist.
+        //
+        // Imported pptx-converted decks declare their own @page (deckPrintCss returns null) and have
+        // no .deck wrapper, so the deck signal must come from isRasterPdfDeck - passing format:'deck'
+        // keeps the vector fallback footer-free and CSS-page-sized, and lets the raster path capture
+        // the wrapper-less sections.
         const printCss = deckPrintCss(doc.content.html)
         const baseHtml = printCss ? injectHeadStyle(doc.content.html, printCss) : doc.content.html
         const html = await withDeckFonts(baseHtml)
-        const { ensureHtmlPdfGenerated } = await import('./pdf/generate')
+        const { ensureHtmlPdfGenerated, isRasterPdfDeck } = await import('./pdf/generate')
+        const isDeck = isRasterPdfDeck(doc.content.html)
         const result = await ensureHtmlPdfGenerated(
           { id: doc.id, html },
-          printCss ? { preferCssPageSize: true } : undefined,
+          isDeck ? { ...CSS_PAGE_OPTS, format: 'deck' } : printCss ? { preferCssPageSize: true } : undefined,
         )
         const abs = resolveArtifactPath(result.pdfFile)
         const buffer = readFileSync(abs)

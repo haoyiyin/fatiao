@@ -1,12 +1,12 @@
 /**
  * pluginStressE2e — headless stress over ALL plugin tool families.
  * Model: toolsE2e.ts — same wiring (registerCoreTools + registerFamilyToolsForTest
- * + hidden 8x8 BrowserWindow for clipboard/SendInput HWND + invokeTool loop).
+ * + hidden 8x8 BrowserWindow for SendInput HWND + invokeTool loop).
  * Run:  node apps/desktop/scripts/run-tools-e2e.mjs  with E2E_ENTRY=pluginStressE2e
  *    or: ../../node_modules/electron-vite/bin/electron-vite.js build && ../../node_modules/electron/dist/electron.exe out/main/pluginStressE2e.js
  * Writes C:/Users/example/fatiao/tmp_stubs/reports/plugins-stress-e2e.md + JSON reports.
  */
-import { app, clipboard, BrowserWindow } from 'electron'
+import { app, BrowserWindow } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { mkdtempSync, writeFileSync, existsSync, mkdirSync } from 'node:fs'
@@ -362,44 +362,12 @@ async function main(): Promise<number> {
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // 4) clipboard.get / clipboard.set
+  // 4) clipboard family — retired with the clipboard pack (2026-09-29)
   // ═══════════════════════════════════════════════════════════════
   {
-    const s = familyStart()
-    const marker = `plugin-stress-${Date.now()}`
-    await runCase('clipboard.set', { text: marker }, okTrue, 'set marker')
-    // retry get (clipboard flaky under headless/parallel)
-    let clipObs: Observation = { ok: false, message: 'not run' }
-    for (let i = 0; i < 5; i++) {
-      if (i > 0) { await sleep(40); await invokeTool('clipboard.set', { text: marker }) }
-      clipObs = await invokeTool('clipboard.get', {}) as Observation
-      if (clipObs.ok && clipObs.value === marker) break
-    }
-    results.push({ name: 'clipboard.get', pass: clipObs.ok && clipObs.value === marker, expect: 'get matches set', observation: clipObs, ms: 0 })
-    console.log(`${clipObs.ok && clipObs.value === marker ? 'PASS' : 'FAIL'} clipboard.get expect=get matches set | ${clipObs.ok ? JSON.stringify(clipObs.value).slice(0, 80) : (clipObs as Observation & { message?: string }).message}`)
-
-    const uni = 'hello 🌟 unicode — café naïve — 中文 🎉'
-    await runCase('clipboard.set', { text: uni }, okTrue, 'set unicode/emoji')
-    const uniGet = await invokeTool('clipboard.get', {}) as Observation
-    results.push({ name: 'clipboard.get.unicode', pass: uniGet.ok && uniGet.value === uni, expect: 'unicode round-trip', observation: uniGet, ms: 0 })
-    console.log(`${uniGet.ok && uniGet.value === uni ? 'PASS' : 'FAIL'} clipboard.get.unicode | ${uniGet.ok ? 'ok' : (uniGet as Observation & { message?: string }).message}`)
-
-    // 20× set/get loop
-    {
-      const t0 = Date.now()
-      let fails = 0
-      for (let i = 0; i < 20; i++) {
-        const m = `loop-${i}-${Date.now()}`
-        const a = await invokeTool('clipboard.set', { text: m }) as Observation
-        const b = await invokeTool('clipboard.get', {}) as Observation
-        if (!a.ok || !b.ok || b.value !== m) fails++
-      }
-      const pass = fails <= 4 // allow up to 4 flaky races (other processes steal clipboard)
-      results.push({ name: 'clipboard.20x.loop', pass, expect: '≤4 fails in 20 set/get', observation: { ok: pass, value: { fails, total: 20 } } as Observation, ms: Date.now() - t0 })
-      console.log(`${pass ? 'PASS' : 'FAIL'} clipboard.20x.loop fails=${fails}/20 ${Date.now() - t0}ms`)
-    }
-    try { clipboard.writeText('') } catch { /* ignore */ }
-    familyEnd('clipboard.get / clipboard.set', s, 'hidden 8×8 BrowserWindow HWND; unicode/emoji; 20× loop allows ≤4 flake')
+    // The clipboard pack was removed: no enabled pack declares
+    // capabilities.clipboard, so clipboard.get/clipboard.set stay unregistered.
+    // The host executor in clipboardNotifyTools.ts remains a fail-closed seam.
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -677,7 +645,7 @@ async function main(): Promise<number> {
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // 13) Repeat-until-stable — run sequential file+web+clipboard cases twice, compare pass/fail
+  // 13) Repeat-until-stable — run sequential file+web cases twice, compare pass/fail
   // ═══════════════════════════════════════════════════════════════
   {
     const s = familyStart()
@@ -686,9 +654,6 @@ async function main(): Promise<number> {
       bools.push((await invokeTool('file.search', { query: 'notes.txt' })).ok === true)
       bools.push((await invokeTool('file.grep', { query: 'MAGIC_TOKEN_42' })).ok === true)
       bools.push((await invokeTool('web.fetch', { url: 'https://example.com/', timeoutMs: 10000 }).catch(() => ({ ok: false } as Observation))).ok !== undefined) // always settles
-      bools.push((await invokeTool('clipboard.set', { text: 'stable-probe' })).ok === true)
-      const g = await invokeTool('clipboard.get', {}) as Observation
-      bools.push(g.ok === true)
       bools.push((await invokeTool('window.find', {})).ok === true)
       return bools
     }
@@ -705,7 +670,6 @@ async function main(): Promise<number> {
   endAskUserRunContext(stressSessionId)
   setCurrentAgentSessionId(null)
   setCurrentAgentRunId(null)
-  try { clipboard.writeText('') } catch { /* ignore */ }
   try { hostWin.destroy() } catch { /* ignore */ }
 
   // ── SUMMARY + JSON reports ──
@@ -770,7 +734,7 @@ async function main(): Promise<number> {
   }
   mdLines.push('')
   mdLines.push('## Timing (stress loops)')
-  const timingNames = ['file.search.20x.timing', 'file.search.10x.concurrent', 'file.grep.10x.concurrent', 'web.fetch.5x.concurrent', 'web.fetch.10x.sequential', 'clipboard.20x.loop', 'concurrency.10+10', 'repeatUntilStable']
+  const timingNames = ['file.search.20x.timing', 'file.search.10x.concurrent', 'file.grep.10x.concurrent', 'web.fetch.5x.concurrent', 'web.fetch.10x.sequential', 'concurrency.10+10', 'repeatUntilStable']
   for (const n of timingNames) {
     const hit = results.find(r => r.name === n) as Result | undefined
     if (hit) mdLines.push(`- ${n}: pass=${hit.pass} ms=${hit.ms} | ${mdEscape(JSON.stringify(hit.observation).slice(0, 300))}`)

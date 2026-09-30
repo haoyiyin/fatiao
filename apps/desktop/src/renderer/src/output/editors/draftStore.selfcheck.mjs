@@ -239,33 +239,54 @@ eq(SAVE_DEBOUNCE_MS, 900, 'SAVE_DEBOUNCE_MS is the single 900ms cadence')
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// (f) undo/redo report content change and cancel in-flight (debounced) saves
+// (f) undo/redo debounce a save of the reverted content (like any edit)
 // ─────────────────────────────────────────────────────────────────────────────
 {
   const { clock, calls, store } = harness()
   store.setDraft('a')
-  clock.advance(900) // persists 'a'
+  clock.advance(SAVE_DEBOUNCE_MS) // persists 'a'
+  await settle()
   store.setDraft('ab')
   eq(clock.pendingCount(), 1, 'f: timer armed for the second edit')
   ok(store.undo(), 'f: undo reports true')
-  eq(clock.pendingCount(), 0, 'f: undo cancelled the pending save')
-  clock.advance(5000)
-  eq(calls.length, 1, 'f: the cancelled save never fires (still only the first persist)')
-  eq(calls[0], 'a', 'f: only the pre-undo content was persisted')
-  ok(!store.getState().dirty, 'f: undoing back to the persisted value is clean again (no save was sent)')
-  ok(store.getState().canRedo, 'f: redo available')
+  eq(clock.pendingCount(), 1, 'f: undo reschedules the debounced save')
+  ok(store.getState().dirty, 'f: reverted-to value differs from lastSaved -> dirty')
+  clock.advance(SAVE_DEBOUNCE_MS)
+  eq(calls.length, 2, 'f: undo debounce fires exactly one persist')
+  eq(calls[1], '', 'f: persist carries the REVERTED content')
+  await settle()
+  ok(!store.getState().dirty, 'f: reverted content is clean once the save lands')
 
   ok(store.redo(), 'f: redo reports true')
   eq(store.getState().content, 'ab', 'f: redo restores the edit')
-  eq(clock.pendingCount(), 0, 'f: redo does not arm a save timer')
-  clock.advance(5000)
-  eq(calls.length, 1, 'f: redo alone never persists')
-  store.flush()
-  eq(calls.length, 2, 'f: an explicit flush after redo persists')
-  eq(calls[1], 'ab', 'f: flush persists the redone content')
+  eq(clock.pendingCount(), 1, 'f: redo reschedules the debounced save')
+  clock.advance(SAVE_DEBOUNCE_MS)
+  eq(calls.length, 3, 'f: redo debounce persists')
+  eq(calls[2], 'ab', 'f: persist carries the redone content')
+  await settle()
 
-  // redo with an empty stack reports false
-  ok(!store.redo(), 'f: redo on an empty stack reports false')
+  // undo back to the value already on disk: clean immediately, no persist
+  const u = harness()
+  u.store.setDraft('a')
+  u.clock.advance(SAVE_DEBOUNCE_MS + 1) // persists 'a'; next push opens a new step
+  await settle()
+  u.store.setDraft('ab')
+  ok(u.store.undo(), 'f: undo reports true')
+  eq(u.store.getState().content, 'a', 'f: undo lands back on the saved value')
+  ok(!u.store.getState().dirty, 'f: undo back to the saved value is clean immediately')
+  eq(u.clock.pendingCount(), 1, 'f: the debounced save is still rescheduled')
+  u.clock.advance(SAVE_DEBOUNCE_MS)
+  eq(u.calls.length, 1, 'f: undo back to the saved value never persists again (runPersist no-op)')
+  ok(!u.store.getState().dirty, 'f: still clean after the debounce')
+
+  // no-op undo/redo (empty stack) neither reschedules nor persists
+  const n = harness()
+  ok(!n.store.undo(), 'f: undo on an empty stack reports false')
+  ok(!n.store.redo(), 'f: redo on an empty stack reports false')
+  eq(n.clock.pendingCount(), 0, 'f: no-op undo/redo arms no timer')
+  n.clock.advance(SAVE_DEBOUNCE_MS)
+  eq(n.calls.length, 0, 'f: no-op undo/redo never persists')
+  ok(!n.store.getState().dirty, 'f: no-op undo/redo leaves the store clean')
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
