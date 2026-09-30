@@ -444,7 +444,7 @@ def run_lint(markup: str, *flags: str) -> subprocess.CompletedProcess:
     page.write_text(markup, encoding="utf-8")
     return subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "lint-deck.py"), str(page), *flags],
-        capture_output=True, text=True)
+        capture_output=True, text=True, encoding="utf-8", errors="replace")
 
 clean_lint = run_lint('<div class="deck">\n' + five_pages[0] + "\n</div>")
 check("a within-capacity slot page still passes lint",
@@ -492,13 +492,14 @@ gate_tmp = Path(tempfile.mkdtemp(prefix="fatiao-slotfit-gate-"))
 gate_page = gate_tmp / "deck.html"
 gate_page.write_text('<div class="deck">\n' + over_page + "\n</div>", encoding="utf-8")
 gate = subprocess.run([sys.executable, str(ROOT / "scripts" / "deck.py"), "check", str(gate_page)],
-                      capture_output=True, text=True)
+                      capture_output=True, text=True, encoding="utf-8", errors="replace")
 check("the delivery gate (`deck.py check`) fails on the over-capacity page",
       gate.returncode == 1, (gate.stdout + gate.stderr)[-300:])
 slot_single_page = gate_tmp / "single.html"
 slot_single_page.write_text('<div class="deck">\n' + slot_single + "\n</div>", encoding="utf-8")
 gate_single = subprocess.run([sys.executable, str(ROOT / "scripts" / "deck.py"), "check",
-                              str(slot_single_page)], capture_output=True, text=True)
+                              str(slot_single_page)], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace")
 check("...including the single-quoted data-slot spelling (no quote-style escape)",
       gate_single.returncode == 1, (gate_single.stdout + gate_single.stderr)[-300:])
 

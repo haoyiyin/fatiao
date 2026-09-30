@@ -932,11 +932,12 @@ def _run_chrome_once(chrome: Path, page_html: Path, png: Path, canvas: tuple[int
         page_html.resolve().as_uri(),
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         return "", f"chromium timed out after {timeout}s: {chrome}"
-    dump = proc.stdout.decode("utf-8", "replace")
-    tail = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+    dump = proc.stdout
+    tail = proc.stderr.strip().splitlines()
     return dump, "\n".join(tail[-4:])
 
 def run_chrome(chrome: Path, page_html: Path, png: Path, canvas: tuple[int, int],

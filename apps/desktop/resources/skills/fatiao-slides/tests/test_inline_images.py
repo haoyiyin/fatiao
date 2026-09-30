@@ -38,6 +38,8 @@ def run(html: Path, *args: str) -> dict:
         [sys.executable, str(SCRIPT), str(html), *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=True,
     )
     return json.loads(out.stdout)

@@ -43,7 +43,8 @@ def run(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
         cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(LAUNCHER), *args]
     else:
         cmd = ["sh", str(LAUNCHER), *args]
-    return subprocess.run(cmd, capture_output=True, text=True, cwd=str(cwd or ROOT))
+    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", cwd=str(cwd or ROOT))
 
 
 tmp = Path(tempfile.mkdtemp(prefix="fatiao-slides-test-"))
@@ -966,9 +967,30 @@ check("a src= inside another attribute's payload is not a reference",
       (payload_only.stdout + payload_only.stderr)[-200:])
 
 # ── consistency gate ─────────────────────────────────────────────────────
-consistency = subprocess.run([PY, str(ROOT / "scripts" / "check_consistency.py")], capture_output=True, text=True)
+consistency = subprocess.run([PY, str(ROOT / "scripts" / "check_consistency.py")], capture_output=True, text=True, encoding="utf-8", errors="replace")
 check("docs/scripts consistency gate is green", consistency.returncode == 0,
       consistency.stdout[-400:] + consistency.stderr[-200:])
+
+# ── S1 launcher pin: structural, so a here-string copy or a bypass call fails ──
+ps1_text = (ROOT / "deck.ps1").read_text(encoding="utf-8")
+check("launcher gate accepts the real deck.ps1", cons._ps1_wrapper_problems(ps1_text) == [],
+      str(cons._ps1_wrapper_problems(ps1_text)[:2]))
+pin_line = "    $env:PYTHONIOENCODING = 'utf-8'"
+here = ps1_text.replace(pin_line, '    $note = @"\n' + pin_line + '\n"@\n    $env:PYTHONIOENCODING = $previous', 1)
+if here == ps1_text:
+    check("launcher gate mutation applies (pin assignment line)", False, f"{pin_line!r} not found")
+else:
+    check("launcher gate fails when the pin is only a here-string literal",
+          any("inside Invoke-DeckPython" in p for p in cons._ps1_wrapper_problems(here)),
+          str(cons._ps1_wrapper_problems(here)[:2]))
+call_line = "        Invoke-DeckPython { & $c $deck @deckArgs }"
+direct = ps1_text.replace(call_line, "        & $c $deck @deckArgs", 1)
+if direct == ps1_text:
+    check("launcher gate mutation applies (first wrapper call line)", False, f"{call_line!r} not found")
+else:
+    check("launcher gate fails when a call bypasses Invoke-DeckPython",
+          any("outside Invoke-DeckPython" in p for p in cons._ps1_wrapper_problems(direct)),
+          str(cons._ps1_wrapper_problems(direct)[:2]))
 
 print(f"\ntest_deck_entry: {'OK' if failures == 0 else str(failures) + ' FAILED'}")
 raise SystemExit(1 if failures else 0)

@@ -5,6 +5,11 @@
 # call:  ./deck.sh slots --title "..." --subtitle "..." --out preview/
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
+# The child writes UTF-8 out of deck.py; pin the codec so neither the caller's code page
+# nor the child's locale decides how its output is decoded (issue #7 S1 on cp936/GBK).
+PYTHONIOENCODING=utf-8
+export PYTHONIOENCODING
+
 if [ -n "${APPDATA:-}" ]; then
   for p in \
     "$APPDATA/Fatiao/knowledge/runtime/venv/Scripts/python.exe" \

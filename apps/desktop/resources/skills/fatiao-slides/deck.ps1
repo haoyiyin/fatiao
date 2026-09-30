@@ -7,6 +7,17 @@
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $deck = Join-Path $here 'scripts\deck.py'
+$deckArgs = $args
+
+# The child writes UTF-8 out of deck.py; pin the codec so neither the caller's code page
+# nor the child's locale decides how its output is decoded (issue #7 S1 on cp936/GBK).
+# `& deck.ps1` shares this session's environment, so restore the caller's value on the
+# way out instead of leaking the pin for the rest of their shell.
+function Invoke-DeckPython([scriptblock] $Body) {
+    $previous = $env:PYTHONIOENCODING
+    $env:PYTHONIOENCODING = 'utf-8'
+    try { & $Body } finally { $env:PYTHONIOENCODING = $previous }
+}
 
 # The interpreter probe table. The "no python" diagnostic below lists these SAME four
 # candidates, one line each, and `scripts/check_consistency.py` fails if the two ever
@@ -24,7 +35,7 @@ if ($env:APPDATA) {
 }
 foreach ($c in $candidates) {
     if (Test-Path -LiteralPath $c) {
-        & $c $deck @args
+        Invoke-DeckPython { & $c $deck @deckArgs }
         exit $LASTEXITCODE
     }
 }
@@ -32,14 +43,14 @@ foreach ($c in $candidates) {
 foreach ($name in @('python3', 'python')) {
     $cmd = Get-Command $name -ErrorAction SilentlyContinue
     if ($cmd) {
-        & $name $deck @args
+        Invoke-DeckPython { & $name $deck @deckArgs }
         exit $LASTEXITCODE
     }
 }
 
 $py = Get-Command 'py' -ErrorAction SilentlyContinue
 if ($py) {
-    & py -3 $deck @args
+    Invoke-DeckPython { & py -3 $deck @deckArgs }
     exit $LASTEXITCODE
 }
 

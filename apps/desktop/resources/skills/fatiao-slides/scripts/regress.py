@@ -45,6 +45,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import review  # noqa: E402  sibling module: render state, issue contract, launcher
+from runner import reconfigure_stdio  # noqa: E402  sibling module: console hygiene
 
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
@@ -639,6 +640,7 @@ def cmd_regress(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    reconfigure_stdio()
     ap = argparse.ArgumentParser(
         prog="regress.py",
         description="R09: compare the exported artifact (and the approved baseline) with the "

@@ -97,7 +97,7 @@ def skip(msg: str) -> None:
 
 def run(*args: str, cwd: Path) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(REVIEW), *args], capture_output=True,
-                          text=True, cwd=str(cwd))
+                          text=True, encoding="utf-8", errors="replace", cwd=str(cwd))
 
 
 def load_module():

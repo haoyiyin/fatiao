@@ -11,6 +11,7 @@ they cannot drift again. Everything is measured from the files, nothing is hand-
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import subprocess
@@ -337,6 +338,8 @@ def check_templates_lint(problems: list[str]) -> tuple[int, int]:
         [sys.executable, str(HERE / "lint-deck.py"), *[str(t) for t in templates]],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     if proc.returncode != 0:
         failing = [line for line in proc.stdout.split("\n") if line.startswith("FAIL")]
@@ -359,6 +362,8 @@ def check_full_decks_lint(problems: list[str]) -> tuple[int, int]:
             [sys.executable, str(HERE / "lint-deck.py"), str(index)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         failed = proc.returncode != 0
         if marked and failed:
@@ -374,6 +379,82 @@ def check_full_decks_lint(problems: list[str]) -> tuple[int, int]:
     return marked_ok, unmarked_fail
 
 
+# The launcher must assign the pin itself (a comment or another codec is not a pin) and
+# must do it before the first interpreter call. `deck.sh` exports the pin once at the top;
+# `deck.ps1` can only pin inside `Invoke-DeckPython` (it restores the caller's value on the
+# way out), so every interpreter call has to be a call *of* that wrapper. Both shapes were
+# evadable once (issue #7 S1 repair): the pin's text moved into a here-string still matched
+# the old regex, and a direct `& $c $deck` line let the pinless call through. The check
+# below is structural - it reads code, not any line that happens to say utf-8.
+LAUNCHER_PINS = {
+    "deck.sh": (
+        re.compile(r"(?m)^[ \t]*(?:export[ \t]+)?PYTHONIOENCODING=utf-8[ \t]*$"),
+        re.compile(r"\bexec[ \t]+[\"$]"),
+    ),
+    "deck.ps1": (
+        re.compile(r"(?m)^[ \t]*\$env:PYTHONIOENCODING[ \t]*=[ \t]*['\"]utf-8['\"][ \t]*$", re.I),
+        re.compile(r"(?m)^[ \t]*Invoke-DeckPython[ \t]*\{"),
+    ),
+}
+
+PS1_HERESTRING_RE = re.compile(r"@(['\"])[ \t]*\r?\n.*?^[ \t]*\1@", re.S | re.M)
+PS1_COMMENT_RE = re.compile(r"(?m)^[ \t]*#[^\n]*")
+PS1_DECK_ASSIGN_RE = re.compile(r"^[ \t]*\$deck[ \t]*=")
+PS1_WRAPPED_CALL_RE = re.compile(r"^[ \t]*Invoke-DeckPython[ \t]*\{[^\n]*\}[ \t]*$")
+
+def _ps1_code(text: str) -> str:
+    """deck.ps1 with comments and here-string payloads removed: those lines are data,
+    not code, and a literal copy of the pin assignment inside one used to satisfy the
+    launcher gate (issue #7 S1 repair). Newlines are kept so line numbers stay valid."""
+    return PS1_COMMENT_RE.sub("", PS1_HERESTRING_RE.sub(
+        lambda m: "\n" * m.group(0).count("\n"), text))
+
+def _ps1_function_body(text: str, name: str) -> str | None:
+    """The `{ … }` body of `function <name> …`, brace-counted, or None when undefined."""
+    head = re.search(rf"(?m)^[ \t]*function[ \t]+{re.escape(name)}\b", text)
+    if head is None:
+        return None
+    start = text.find("{", head.end())
+    if start < 0:
+        return None
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : i + 1]
+    return None
+
+def _ps1_wrapper_problems(text: str) -> list[str]:
+    """Text-level deck.ps1 wrapper checks, so the tests can mutate a copy."""
+    pin, invocation = LAUNCHER_PINS["deck.ps1"]
+    code = _ps1_code(text)
+    problems: list[str] = []
+    body = _ps1_function_body(code, "Invoke-DeckPython")
+    if body is None:
+        problems.append("deck.ps1 does not define Invoke-DeckPython to wrap the interpreter call")
+    elif pin.search(body) is None:
+        problems.append("deck.ps1 does not assign PYTHONIOENCODING=utf-8 inside Invoke-DeckPython")
+    # Every use of the deck path must be the assignment or a wrapper call; a direct
+    # `& $c $deck` runs the child without the pin the wrapper would have set.
+    for lineno, line in enumerate(code.splitlines(), 1):
+        if not re.search(r"\$deck\b|deck\.py", line) or PS1_DECK_ASSIGN_RE.match(line):
+            continue
+        if not PS1_WRAPPED_CALL_RE.match(line):
+            problems.append(
+                f"deck.ps1:{lineno} calls the interpreter outside Invoke-DeckPython "
+                f"(PYTHONIOENCODING would not be pinned): {line.strip()}"
+            )
+    match = pin.search(code)
+    call = invocation.search(code)
+    if match is None:
+        problems.append("deck.ps1 does not assign PYTHONIOENCODING=utf-8 for the python child")
+    elif call is not None and call.start() < match.start():
+        problems.append("deck.ps1 calls the interpreter before assigning PYTHONIOENCODING=utf-8")
+    return problems
+
 def check_wrappers(problems: list[str]) -> int:
     ok = 0
     for name in ("deck.ps1", "deck.sh"):
@@ -388,6 +469,18 @@ def check_wrappers(problems: list[str]) -> int:
                 break
         else:
             ok += 1
+        # The python child's console codec comes from PYTHONIOENCODING; without a real
+        # assignment a GBK caller code page decides the decode (issue #7 S1).
+        if name == "deck.ps1":
+            problems.extend(_ps1_wrapper_problems(text))
+            continue
+        pin, invocation = LAUNCHER_PINS[name]
+        match = pin.search(text)
+        call = invocation.search(text)
+        if match is None:
+            problems.append(f"{name} does not assign PYTHONIOENCODING=utf-8 for the python child")
+        elif call is not None and call.start() < match.start():
+            problems.append(f"{name} calls the interpreter before assigning PYTHONIOENCODING=utf-8")
     return ok
 
 def _launcher_probes(name: str, text: str) -> list[str]:
@@ -462,6 +555,96 @@ def check_skill_variable_docs(problems: list[str]) -> int:
     return checked
 
 
+def _subprocess_aliases(tree: ast.Module) -> tuple[set[str], set[str]]:
+    """Module aliases (`import subprocess as sp`) and direct names (`from subprocess import run`)."""
+    modules: set[str] = set()
+    functions: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "subprocess":
+                    modules.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+            for alias in node.names:
+                functions.add(alias.asname or alias.name)
+    return modules, functions
+
+def _is_subprocess_call(node: ast.Call, modules: set[str], functions: set[str]) -> bool:
+    if isinstance(node.func, ast.Name):
+        return node.func.id in functions
+    return (
+        isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id in modules
+    )
+
+def check_subprocess_encoding(problems: list[str]) -> int:
+    """Every subprocess call that captures or decodes output must pin UTF-8 (issue #7 S1).
+
+    Without `encoding=`, text mode decodes the child's output with the parent locale
+    codec: on a cp936/GBK Windows box that raised UnicodeDecodeError and left
+    `CompletedProcess.stdout/stderr` as None, so the caller crashed on the next `in`.
+    `capture_output=True` without `text=` is bytes mode - nothing decodes here, but the
+    tree has no bytes-capturing call and bytes mode is one `.decode()` default away from
+    the same locale decode, so the gate stays fail-closed. Aliases, `universal_newlines`,
+    `encoding=None`, non-UTF-8 codecs and `**kwargs` splats are all resolved or reported.
+    """
+    checked = 0
+    for path in sorted(ROOT.rglob("*.py")):
+        rel = path.relative_to(ROOT)
+        try:
+            source = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError) as exc:
+            problems.append(f"{rel}: unreadable for the subprocess-encoding gate: {exc}")
+            continue
+        try:
+            tree = ast.parse(source)
+        except SyntaxError as exc:
+            problems.append(f"{rel}: unparseable for the subprocess-encoding gate: {exc}")
+            continue
+        modules, functions = _subprocess_aliases(tree)
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and _is_subprocess_call(node, modules, functions)):
+                continue
+            checked += 1
+            kwargs = {k.arg: k for k in node.keywords}
+            reasons: list[str] = []
+            if any(k.arg is None for k in node.keywords):
+                reasons.append("**kwargs hides whether the capture is pinned")
+            if any(name in kwargs for name in ("text", "capture_output", "universal_newlines")):
+                if "encoding" not in kwargs:
+                    reasons.append("text/capture without encoding='utf-8'")
+            if "encoding" in kwargs:
+                value = kwargs["encoding"].value
+                if isinstance(value, ast.Constant) and value.value is None:
+                    reasons.append("encoding=None lets the locale codec decide")
+                elif isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    if value.value.lower() not in ("utf-8", "utf8"):
+                        reasons.append(f"encoding={value.value!r} is not UTF-8")
+                else:
+                    reasons.append("encoding is not a literal; the codec cannot be verified")
+            if reasons:
+                call = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id
+                problems.append(f"{rel}:{node.lineno} {call}(): " + "; ".join(reasons))
+    return checked
+
+def check_console_hygiene(problems: list[str]) -> int:
+    """Every script must pin its own console to UTF-8 (issue #7 S1 follow-up).
+
+    `runner.py` provides the helper; the other scripts call it. A child left on the
+    locale codec (cp936 on the delivery box) makes every parent that now decodes with
+    `encoding='utf-8'` render its non-ASCII diagnostics as U+FFFD - regress.py embeds
+    deck text in its issue descriptions, so a missing call is user-visible noise.
+    """
+    checked = 0
+    for path in sorted((ROOT / "scripts").glob("*.py")):
+        if path.name == "runner.py":
+            continue
+        checked += 1
+        if not re.search(r"(?m)^\s*reconfigure_stdio\(\)\s*$", path.read_text(encoding="utf-8")):
+            problems.append(f"scripts/{path.name} does not call reconfigure_stdio()")
+    return checked
+
 def main() -> int:
     reconfigure_stdio()
     ap = argparse.ArgumentParser(description="fatiao-slides docs/scripts consistency gate")
@@ -484,6 +667,8 @@ def main() -> int:
         "wrappers": check_wrappers(problems),
         "launcher_diagnostics": check_launcher_diagnostics(problems),
         "skill_variable_docs": check_skill_variable_docs(problems),
+        "subprocess_encoding": check_subprocess_encoding(problems),
+        "console_hygiene": check_console_hygiene(problems),
     }
     listed, templates = check_templates_lint(problems)
     details["templates_listed"] = listed

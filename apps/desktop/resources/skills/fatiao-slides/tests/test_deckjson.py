@@ -75,7 +75,8 @@ def geometry(doc: dict) -> list:
             for slide in doc["slides"]]
 
 def run(*args: str, cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run([PY, *args], capture_output=True, text=True, cwd=str(cwd))
+    return subprocess.run([PY, *args], capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", cwd=str(cwd))
 
 tmp = Path(tempfile.mkdtemp(prefix="fatiao-slides-deckjson-test-"))
 deck = tmp / "deck.html"

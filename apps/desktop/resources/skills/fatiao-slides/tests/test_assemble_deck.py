@@ -21,9 +21,12 @@ def check(name: str, cond: bool, detail: str = "") -> None:
 out = subprocess.run(
     [sys.executable, str(SCRIPT), "--theme", "tokyo-night"],
     capture_output=True,
+    text=True,
+    encoding="utf-8",
+    errors="strict",
     check=True,
 )
-html = out.stdout.decode("utf-8", errors="strict")
+html = out.stdout
 check("has data-page", 'data-page="1"' in html and 'data-page="2"' in html)
 check("has script (runtime)", "<script" in html.lower(), "no <script> found")
 check("inline style", "<style>" in html)
@@ -68,8 +71,10 @@ with _tf.TemporaryDirectory() as _td:
     _ok.write_text('<html><body><div class="deck"><section class="slide" style="color:var(--text-1)">ok</section></div></body></html>', encoding="utf-8")
     _bad = Path(_td) / "flow.html"
     _bad.write_text('<html><body><section class="slide" style="min-height:100vh">no canvas</section></body></html>', encoding="utf-8")
-    _a = _sp.run([sys.executable, str(LINT), str(_ok)], capture_output=True, text=True)
-    _b = _sp.run([sys.executable, str(LINT), str(_bad)], capture_output=True, text=True)
+    _a = _sp.run([sys.executable, str(LINT), str(_ok)], capture_output=True, text=True,
+                 encoding="utf-8", errors="replace")
+    _b = _sp.run([sys.executable, str(LINT), str(_bad)], capture_output=True, text=True,
+                 encoding="utf-8", errors="replace")
     check("H5 passes a .deck deck", _a.returncode == 0 and "H5: 0" in _a.stdout, _a.stdout[-160:])
     check("H5 fails a canvas-less flow deck", _b.returncode == 1 and "H5" in _b.stdout and "no .deck canvas" in _b.stdout,
           _b.stdout[-200:])
@@ -82,7 +87,7 @@ with _tf.TemporaryDirectory() as _td3:
     for _i in (1, 2):
         _d = Path(_td3) / "covers" / f"r{_i}"
         _r = _sp.run([sys.executable, str(SCRIPT), "--audience", "tech-share", "--style-slots", str(_d)],
-                     capture_output=True, text=True, cwd=_td3)
+                     capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=_td3)
         _themes = re.findall(r"theme=([a-z0-9-]+)", _r.stdout)
         check(f"style slots run {_i}: three covers written", len(_themes) == 3 and all((_d / f"cover-{j}.html").exists() for j in (1, 2, 3)),
               f"expected 3 covers, got {_themes}")
@@ -123,6 +128,8 @@ themes = subprocess.run(
     [sys.executable, str(SCRIPT), "--list-themes"],
     capture_output=True,
     text=True,
+    encoding="utf-8",
+    errors="replace",
     check=True,
 ).stdout.split()
 check("39 themes", len(themes) == 39, str(len(themes)))
@@ -168,7 +175,7 @@ check("NOT 40px bottom margin on .slide", not has_40px_margin_slide, "found 40px
 import tempfile
 with tempfile.TemporaryDirectory() as _tmpdir:
     _out = Path(_tmpdir) / "one.html"
-    one = subprocess.run([sys.executable, str(SCRIPT), "--layout", "hero-number", "--theme", "tokyo-night", "--out", str(_out)], capture_output=True, text=True, check=True)
+    one = subprocess.run([sys.executable, str(SCRIPT), "--layout", "hero-number", "--theme", "tokyo-night", "--out", str(_out)], capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
     check("--layout hero-number writes file", _out.is_file(), _out.stat if hasattr(_out, 'stat') else "")
     one_html = _out.read_text(encoding="utf-8")
     import re as _re2
@@ -183,7 +190,7 @@ with tempfile.TemporaryDirectory() as _tmpdir:
     default_html = html
     check("--layout produces deck wrapper", '<div class="deck">' in one_html, "no deck wrapper")
 
-layouts = subprocess.run([sys.executable, str(SCRIPT), "--list-layouts"], capture_output=True, text=True, check=True).stdout.split()
+layouts = subprocess.run([sys.executable, str(SCRIPT), "--list-layouts"], capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout.split()
 for _need in ["cover-split", "hero-number", "dual-compare", "asym-2-1", "bleed-image", "quote-large", "steps-vertical", "timeline-h", "compare-weighted", "terminal", "table-sparse", "mosaic", "roadmap", "cta-closing", "flow-pipeline", "section-break",
               "chart-bars", "chart-trend", "matrix-2x2", "stack-layers"]:
     check(f"layout listed {_need}", _need in layouts, str(layouts[:5]))

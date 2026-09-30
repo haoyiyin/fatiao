@@ -41,7 +41,7 @@ def check(name: str, cond: bool, detail: str = "") -> None:
 
 def run(*files: Path) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(LINT), *[str(f) for f in files]],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
 
 
 def screenshot(body: str) -> str:
@@ -74,7 +74,7 @@ check("evasion fixture reports H3a + H3c + H4",
       evasion_run.stdout)
 
 json_run = subprocess.run([sys.executable, str(LINT), str(evasion), "--json"],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
 try:
     payload = json.loads(json_run.stdout)
     parsed = True

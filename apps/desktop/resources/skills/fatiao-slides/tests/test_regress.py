@@ -172,7 +172,8 @@ def write_pptx(path: Path, slides: list[list[dict]], *, emu_per_px: float = 9525
 
 def run(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(REG), *args],
-                          capture_output=True, text=True, cwd=str(cwd) if cwd else None)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          cwd=str(cwd) if cwd else None)
 
 
 def load_report(review_dir: Path) -> dict:
@@ -398,7 +399,7 @@ def main() -> int:
 
     def finalize(*extra: str) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, str(REVIEW), "finalize", "--out", str(reviewed_dir), *extra],
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace")
 
     res = finalize("--after-export")
     check("finalize --after-export blocks while the export is unreviewed",
