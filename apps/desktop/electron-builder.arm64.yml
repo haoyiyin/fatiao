@@ -9,6 +9,18 @@
 appId: com.fatiao.desktop
 productName: Fatiao
 electronVersion: 44.0.0
+# Every native module in this repo is an N-API *prebuild* — nothing compiles here:
+# better-sqlite3 13.0.3 ships prebuilds/{platform}-{arch}.node inside its tarball,
+# and koffi / ffi-rs / fff-bin / @napi-rs/* / clipboard / steamworks.js are either
+# per-platform optional packages or come prebuilt in-package (see
+# scripts/rebuild-native.mjs --assert-platform for the audited list). electron-builder
+# defaults npmRebuild to true, which makes @electron/rebuild look for `binding.gyp`
+# (better-sqlite3 has one) and demand MSVC + Python — breaking packaging on machines
+# without a toolchain ("Could not find any Python installation to use"). So: off.
+# If a future dependency genuinely needs compiling, let the
+# `rebuild-native.mjs --assert-platform win32-arm64` guard in the package scripts fail
+# loudly rather than silently shipping a package with a missing/failed native binary.
+npmRebuild: false
 directories:
   output: dist-electron
   buildResources: build
