@@ -1,0 +1,291 @@
+#!/usr/bin/env node
+// officeEngineStage.selfcheck.mjs — proves stage-office-engine.mjs is fail-closed
+// and that what it publishes is a *working* engine tree, not just a directory of
+// bytes.
+//
+//   1. fake payloads (no network, no real engine):
+//        - sha256 mismatch vs prebuilds.json        -> non-zero, nothing published
+//        - file listed in prebuilds.json is absent  -> non-zero, nothing published
+//        - a staged path over the 240-char budget   -> non-zero, nothing published
+//      ("nothing published" = <out>/<target> absent AND no .stage-* build dir left)
+//   2. the real win32-x64 package (from node_modules when installed, else the npm
+//      registry) staged for real: receipt.json, licenses/, sources/ and
+//      prebuilds.json all present, and every manifest hash re-verified off disk.
+//   3. the real linux-x64 package (the wasm payload; Linux ships wasm) staged and
+//      then *executed*: the staged layout is rebuilt as a node_modules tree, the
+//      kit's own resolver (require.resolve('@deepseek-ai/libreoffice-kit-wasm/package.json'))
+//      must land inside it, and a handcrafted .docx must render to a real %PDF-.
+//      Also pins the linux-x64 -> wasm directory/package split.
+//
+// Fixtures are mkdtemp(<tmp>/fatiao-…), removed in a finally (repo convention).
+// Requires the @deepseek-ai/libreoffice-kit optional platform packages to be
+// installed (pnpm installs every supportedArchitecture). If the registry is
+// unreachable and they are missing, this FAILS rather than skipping — a silent
+// skip here is how a broken package ships.
+
+import { createHash } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import { existsSync, readdirSync, statSync } from 'node:fs'
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { tmpdir } from 'node:os'
+import JSZip from 'jszip'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const REPO = resolve(HERE, '..', '..', '..')
+const STAGE = join(HERE, 'stage-office-engine.mjs')
+const ENGINE_PREFIX = '@deepseek-ai/libreoffice-kit'
+
+let failures = 0
+const ok = (msg) => console.log(`  ok   ${msg}`)
+const fail = (msg) => {
+  failures++
+  console.log(`  FAIL ${msg}`)
+}
+function assert(cond, msg) {
+  if (cond) ok(msg)
+  else fail(msg)
+  return !!cond
+}
+
+function sha256(file) {
+  return new Promise((res, rej) => {
+    const h = createHash('sha256')
+    createReadStream(file).on('data', (d) => h.update(d)).on('error', rej).on('end', () => res(h.digest('hex')))
+  })
+}
+
+function runStage(args, opts = {}) {
+  return spawnSync(process.execPath, [STAGE, ...args], { encoding: 'utf8', cwd: REPO, timeout: opts.timeout ?? 600_000, maxBuffer: 64 * 1024 * 1024 })
+}
+
+async function walk(root, rel = '', out = []) {
+  for (const e of await readdir(join(root, rel), { withFileTypes: true })) {
+    const r = rel ? `${rel}/${e.name}` : e.name
+    if (e.isDirectory()) await walk(root, r, out)
+    else if (e.isFile()) out.push(r)
+  }
+  return out
+}
+
+/** A syntactically valid but entirely fake engine package. */
+async function fakePackage(dir, { target = 'win32-x64', files, manifest }) {
+  await mkdir(join(dir, 'licenses'), { recursive: true })
+  await mkdir(join(dir, 'sources'), { recursive: true })
+  await writeFile(join(dir, 'package.json'), JSON.stringify({ name: `${ENGINE_PREFIX}-${target}`, version: '0.1.4' }, null, 2))
+  for (const [rel, body] of Object.entries(files)) {
+    await mkdir(dirname(join(dir, rel)), { recursive: true })
+    await writeFile(join(dir, rel), body)
+  }
+  const hashes = {}
+  for (const rel of Object.keys(files)) hashes[rel] = await sha256(join(dir, rel))
+  const m = {
+    schemaVersion: 1,
+    version: '0.1.4',
+    platform: target,
+    status: 'built',
+    engine: { kind: target === 'wasm' ? 'wasm' : 'native' },
+    files: manifest ? { ...hashes, ...manifest } : hashes,
+  }
+  await writeFile(join(dir, 'prebuilds.json'), JSON.stringify(m, null, 2))
+  return m
+}
+
+function assertNothingPublished(outDir, target, label) {
+  assert(!existsSync(join(outDir, target)), `${label}: no <out>/${target} was published`)
+  const leftovers = existsSync(outDir) ? readdirSync(outDir).filter((n) => n.startsWith('.stage-')) : []
+  assert(leftovers.length === 0, `${label}: no half-built .stage-* directory left behind (found ${leftovers.length})`)
+  if (existsSync(join(outDir, target))) fail(`${label}: refusing to continue with a published directory`)
+}
+
+// ────────────────────────────── 1. fail-closed fixtures ──────────────────────────────
+console.log('\n[1] fake payloads must fail closed and publish nothing')
+{
+  const roots = []
+  try {
+    // (a) a hash that does not match the payload
+    {
+      const tmp = await mkdtemp(join(tmpdir(), 'fatiao-office-stage-')); roots.push(tmp)
+      const src = join(tmp, 'pkg'); const out = join(tmp, 'out')
+      await fakePackage(src, {
+        files: { 'a.txt': 'alpha', 'b.txt': 'beta' },
+        manifest: { 'b.txt': 'deadbeef'.repeat(8) },
+      })
+      const r = runStage(['--platform', 'win32-x64', '--from', src, '--out', out])
+      assert(r.status !== 0, `hash mismatch: non-zero exit (got ${r.status})`)
+      assert(/sha256 mismatch/.test(r.stderr + r.stdout), 'hash mismatch: reports the sha256 mismatch')
+      assertNothingPublished(out, 'win32-x64', 'hash mismatch')
+    }
+    // (b) a file named in prebuilds.json that is not in the package
+    {
+      const tmp = await mkdtemp(join(tmpdir(), 'fatiao-office-stage-')); roots.push(tmp)
+      const src = join(tmp, 'pkg'); const out = join(tmp, 'out')
+      await fakePackage(src, { files: { 'a.txt': 'alpha' }, manifest: { 'missing/ghost.bin': 'ab'.repeat(32) } })
+      const r = runStage(['--platform', 'win32-x64', '--from', src, '--out', out])
+      assert(r.status !== 0, `missing file: non-zero exit (got ${r.status})`)
+      assert(/not in the source package/.test(r.stderr + r.stdout), 'missing file: reports the missing entry')
+      assertNothingPublished(out, 'win32-x64', 'missing file')
+    }
+    // (c) a valid payload whose staged path blows the Windows budget
+    {
+      const tmp = await mkdtemp(join(tmpdir(), 'fatiao-office-stage-')); roots.push(tmp)
+      const src = join(tmp, 'pkg'); const out = join(tmp, 'out')
+      const deep = Array.from({ length: 5 }, (_, i) => `seg-${i}-${'x'.repeat(35)}`).join('/') + '/leaf.bin'
+      const staged = `win32-x64/node_modules/${ENGINE_PREFIX}-win32-x64/${deep}`
+      assert(staged.length > 240, `overlong fixture really is over budget (${staged.length} > 240)`)
+      await fakePackage(src, { files: { [deep]: 'deep' } })
+      const r = runStage(['--platform', 'win32-x64', '--from', src, '--out', out])
+      assert(r.status !== 0, `overlong path: non-zero exit (got ${r.status})`)
+      assert(/too long for Windows/.test(r.stderr + r.stdout), 'overlong path: reports the Windows path budget')
+      assertNothingPublished(out, 'win32-x64', 'overlong path')
+    }
+  } finally {
+    for (const d of roots) await rm(d, { recursive: true, force: true })
+  }
+}
+
+// ────────────────────────────── 2. real win32-x64 staging ──────────────────────────────
+console.log('\n[2] real win32-x64 engine package')
+let realRoot
+try {
+  realRoot = await mkdtemp(join(tmpdir(), 'fatiao-office-real-'))
+  const out = join(realRoot, 'office')
+  const r = runStage(['--platform', 'win32-x64', '--out', out])
+  if (r.status !== 0) {
+    fail(`staging exited ${r.status}\n${r.stderr}${r.stdout}`)
+  } else {
+    const dest = join(out, 'win32-x64')
+    const pkgDir = join(dest, 'node_modules', `${ENGINE_PREFIX}-win32-x64`)
+    const receiptPath = join(dest, 'receipt.json')
+    if (!assert(existsSync(receiptPath), 'receipt.json written')) throw new Error('no receipt')
+    const receipt = JSON.parse(await readFile(receiptPath, 'utf8'))
+    assert(receipt.platform === 'win32-x64' && receipt.engineTarget === 'win32-x64' && receipt.enginePackage === `${ENGINE_PREFIX}-win32-x64`, `receipt declares platform/package (${receipt.enginePackage}@${receipt.enginePackageVersion})`)
+    assert(receipt.enginePackageVersion === '0.1.4' && receipt.kitVersion === '0.1.4', `receipt pins 0.1.4 (kit ${receipt.kitVersion})`)
+    assert(typeof receipt.stagedAt === 'string' && !Number.isNaN(Date.parse(receipt.stagedAt)), `receipt records a staging time (${receipt.stagedAt})`)
+    assert(typeof receipt.scriptVersion === 'string', `receipt records the script version (${receipt.scriptVersion})`)
+    assert(typeof receipt.source.tarballSha256 === 'string' || typeof receipt.source.path === 'string', `receipt records the source (${receipt.source.kind}${receipt.source.tarballSha256 ? ` sha256 ${receipt.source.tarballSha256}` : ` ${receipt.source.path}`})`)
+    assert(/NODE_PATH/.test(receipt.layout.nodePathEntry), 'receipt documents the NODE_PATH runtime contract')
+
+    // MPL-2.0 obligations: licences + corresponding sources + manifest ride along.
+    const licenses = existsSync(join(pkgDir, 'licenses')) ? readdirSync(join(pkgDir, 'licenses')).sort() : []
+    assert(licenses.length >= 3 && licenses.includes('LibreOffice-MPL-2.0.txt') && licenses.includes('DeepSeek-Harness-MIT.txt'), `licenses/ retained (${licenses.join(', ') || 'empty'})`)
+    assert(existsSync(join(pkgDir, 'sources')) && statSync(join(pkgDir, 'sources')).isDirectory(), 'sources/ (corresponding source) retained')
+    assert(existsSync(join(pkgDir, 'prebuilds.json')), 'prebuilds.json retained')
+    assert(existsSync(join(pkgDir, 'bin', 'libreoffice-kit.exe')), 'native engine binary present')
+
+    // Independent re-verification: hash the staged tree against the manifest
+    // that shipped with it, not against anything the stager kept in memory.
+    const manifest = JSON.parse(await readFile(join(pkgDir, 'prebuilds.json'), 'utf8'))
+    const listed = Object.keys(manifest.files)
+    let bad = 0
+    for (const rel of listed) {
+      const p = join(pkgDir, rel)
+      if (!existsSync(p)) { bad++; continue }
+      if ((await sha256(p)) !== manifest.files[rel]) bad++
+    }
+    assert(bad === 0, `every one of ${listed.length} manifest hashes re-verified off disk`)
+    assert(receipt.hashedFileCount === listed.length, `receipt hashes ${receipt.hashedFileCount} files, manifest lists ${listed.length}`)
+    const actual = await walk(pkgDir)
+    assert(receipt.fileCount === actual.length, `receipt fileCount ${receipt.fileCount} == ${actual.length} files on disk`)
+
+    const bytes = actual.reduce((n, f) => n + statSync(join(pkgDir, f)).size, 0)
+    let longest = ''
+    for (const f of actual) {
+      const rel = `win32-x64/node_modules/${ENGINE_PREFIX}-win32-x64/${f}`
+      if (rel.length > longest.length) longest = rel
+    }
+    console.log(`       size ${(bytes / 1048576).toFixed(1)} MiB, ${actual.length} files, longest staged path ${longest.length} chars`)
+    console.log(`       ${longest}`)
+    assert(longest.length <= 240, `longest staged path stays inside the 240-char budget`)
+  }
+} finally {
+  if (realRoot) await rm(realRoot, { recursive: true, force: true })
+}
+
+// ────────────────────────────── 3. real linux-x64 staging + real conversion ──────────────────────────────
+console.log('\n[3] real linux-x64 (wasm payload) engine: resolve from the staged tree, then render a docx')
+let wasmRoot
+try {
+  wasmRoot = await mkdtemp(join(tmpdir(), 'fatiao-office-wasm-'))
+  const out = join(wasmRoot, 'office')
+  // `linux-x64` must land in office/linux-x64/ while carrying the `wasm` payload —
+  // the directory name is the platform id, the npm package is the engine.
+  const r = runStage(['--platform', 'linux-x64', '--out', out])
+  if (r.status !== 0) {
+    fail(`linux-x64 staging exited ${r.status}\n${r.stderr}${r.stdout}`)
+  } else {
+    const engine = `${ENGINE_PREFIX}-wasm`
+    assert(existsSync(join(out, 'linux-x64', 'receipt.json')), 'staged under office/linux-x64/, not office/wasm/')
+    const lr = JSON.parse(await readFile(join(out, 'linux-x64', 'receipt.json'), 'utf8'))
+    assert(lr.platform === 'linux-x64' && lr.engineTarget === 'wasm' && lr.enginePackage === engine, `linux-x64 receipt maps to the wasm engine (${lr.engineTarget} -> ${lr.enginePackage}@${lr.enginePackageVersion})`)
+    // Rebuild the tree the packaged app will have: <root>/node_modules/@deepseek-ai/
+    // holds the engine payload (extraResources) *and* the kit body (which ships in
+    // the asar in production, and is copied here so the child resolves the staged
+    // engine rather than the repo's own installed copy).
+    const fixture = join(wasmRoot, 'fixture')
+    const nm = join(fixture, 'node_modules')
+    await mkdir(join(nm, '@deepseek-ai'), { recursive: true })
+    await cp(join(out, 'linux-x64', 'node_modules', engine), join(nm, engine), { recursive: true })
+    await cp(join(REPO, 'node_modules', '@deepseek-ai', 'libreoffice-kit'), join(nm, '@deepseek-ai', 'libreoffice-kit'), { recursive: true })
+    // The kit's own ESM imports (fflate/fontkit/saxes) live in the app's bundled
+    // node_modules; link the repo's tree so they load without copying 600 packages.
+    let linked = 0
+    for (const e of await readdir(join(REPO, 'node_modules'))) {
+      if (e === '@deepseek-ai') continue
+      try { await symlink(join(REPO, 'node_modules', e), join(nm, e)); linked++ } catch { /* already linked */ }
+    }
+    ok(`staged layout rebuilt for execution (${linked} dependency links)`)
+
+    const inputPath = join(fixture, 'in.docx')
+    const outputPath = join(fixture, 'out.pdf')
+    const zip = new JSZip()
+    zip.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+    zip.folder('_rels').file('.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+    zip.folder('word').file('document.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello Fatiao staged wasm engine</w:t></w:r></w:p></w:body></w:document>')
+    await writeFile(inputPath, await zip.generateAsync({ type: 'nodebuffer' }))
+
+    const kitEntry = join(nm, '@deepseek-ai', 'libreoffice-kit', 'lib', 'index.js')
+    const child = join(fixture, 'run.mjs')
+    await writeFile(child, `import { createRequire } from 'node:module'
+import { readFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+const [kitEntry, engine, inputPath, outputPath, stagedRoot] = process.argv.slice(2)
+const req = createRequire(kitEntry)
+const resolved = req.resolve(\`\${engine}/package.json\`)
+if (!resolved.startsWith(stagedRoot)) throw new Error('engine resolved OUTSIDE the staged root: ' + resolved)
+const pkg = JSON.parse(await readFile(resolved, 'utf8'))
+const manifest = JSON.parse(await readFile(join(dirname(resolved), 'prebuilds.json'), 'utf8'))
+if (pkg.name !== engine || pkg.version !== '0.1.4' || manifest.version !== pkg.version || manifest.schemaVersion !== 1 || manifest.status !== 'built' || manifest.platform !== 'wasm' || manifest.engine.kind !== 'wasm') throw new Error('staged manifest is not a valid wasm engine')
+const { createConverter } = await import(kitEntry)
+const converter = await createConverter({ timeoutMs: 120000, fontMetadataCacheDirectory: false })
+try {
+  const result = await converter.render({ inputPath, outputPath })
+  const pdf = await readFile(outputPath)
+  const magic = pdf.subarray(0, 5).toString('latin1')
+  if (magic !== '%PDF-' || pdf.length === 0) throw new Error('output is not a PDF (magic ' + magic + ')')
+  if (result.backend !== 'wasm') throw new Error('expected the wasm backend, got ' + result.backend)
+  if (!Array.isArray(result.missingFonts)) throw new Error('missingFonts is not an array')
+  console.log(JSON.stringify({ resolved, version: pkg.version, backend: result.backend, missingFonts: result.missingFonts, pdfBytes: pdf.length }))
+} finally { await converter.dispose() }
+`)
+    const e = spawnSync(process.execPath, [child, kitEntry, engine, inputPath, outputPath, nm], { encoding: 'utf8', cwd: fixture, timeout: 600_000 })
+    if (e.status !== 0) {
+      fail(`wasm conversion exited ${e.status}: ${(e.stderr || '').split('\n').slice(0, 4).join(' | ') || e.stdout}`)
+    } else {
+      const info = JSON.parse(e.stdout.trim().split('\n').pop())
+      assert(info.resolved.startsWith(nm), `kit resolved the engine from the staged tree (${info.resolved.replace(nm, '<staged>')})`)
+      assert(info.backend === 'wasm', 'converter reported the wasm backend')
+      assert(info.pdfBytes > 0, `docx rendered to a real PDF (${info.pdfBytes} bytes, %PDF-)`)
+      assert(Array.isArray(info.missingFonts), `missingFonts is an array (${JSON.stringify(info.missingFonts)})`)
+    }
+    const wr = JSON.parse(await readFile(join(out, 'linux-x64', 'receipt.json'), 'utf8'))
+    console.log(`       linux-x64 receipt: ${wr.enginePackage}@${wr.enginePackageVersion}, ${(wr.totalBytes / 1048576).toFixed(1)} MiB, longest path ${wr.longestRelativePath.length}`)
+  }
+} finally {
+  if (wasmRoot) await rm(wasmRoot, { recursive: true, force: true })
+}
+
+console.log(`\nofficeEngineStage.selfcheck: ${failures ? `${failures} FAILED` : 'all checks passed'}`)
+process.exit(failures ? 1 : 0)

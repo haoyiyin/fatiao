@@ -11,10 +11,12 @@
 //
 //   node apps/desktop/scripts/verify-bundled-payloads.mjs           # check the repo tree
 //   node apps/desktop/scripts/verify-bundled-payloads.mjs --dir <packaged resources dir>
+//   node apps/desktop/scripts/verify-bundled-payloads.mjs --platform win32-x64
 //
 // Exit 0 = every declared payload is present, 1 = something is missing.
 
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -23,6 +25,155 @@ const REPO = join(HERE, '..', '..', '..')
 
 const argDir = process.argv.indexOf('--dir')
 const root = argDir >= 0 ? process.argv[argDir + 1] : join(REPO, 'apps', 'desktop', 'resources', 'plugins')
+const argPlatformIdx = process.argv.indexOf('--platform')
+const argPlatform = argPlatformIdx >= 0 ? process.argv[argPlatformIdx + 1] : process.env.FATIAO_OFFICE_PLATFORM
+
+// The Office engine payload (stage-office-engine.mjs) is not a plugin: it is a
+// per-platform package tree copied straight into the installer by extraResources
+// → <resources>/office/<platform>/. Same contract as the plugin packs above —
+// a build that forgot to stage it must fail here, not ship a hollow engine.
+// `engine` = the npm package actually staged; only linux-x64 differs (it ships
+// the wasm payload under its own platform id).
+const OFFICE_PLATFORMS = {
+  'win32-x64': 'win32-x64',
+  'win32-arm64': 'win32-arm64',
+  'darwin-arm64': 'darwin-arm64',
+  'darwin-x64': 'darwin-x64',
+  'linux-x64': 'wasm',
+  wasm: 'wasm',
+}
+const ENGINE_PREFIX = '@deepseek-ai/libreoffice-kit'
+const officeRoot = argDir >= 0 ? join(root, 'office') : join(REPO, 'apps', 'desktop', 'resources', 'office')
+const readFileText = (p) => readFileSync(p, 'utf8')
+
+function sha256File(file) {
+  return new Promise((res, rej) => {
+    const h = createHash('sha256')
+    createReadStream(file).on('data', (d) => h.update(d)).on('error', rej).on('end', () => res(h.digest('hex')))
+  })
+}
+
+function walkFiles(root, rel = '', out = []) {
+  for (const e of readdirSync(join(root, rel), { withFileTypes: true })) {
+    const r = rel ? `${rel}/${e.name}` : e.name
+    if (e.isDirectory()) walkFiles(root, r, out)
+    else if (e.isFile()) out.push(r)
+  }
+  return out
+}
+
+/**
+ * Which platform directories to check. An explicit --platform (or
+ * FATIAO_OFFICE_PLATFORM) is authoritative — the packaging scripts pass the
+ * one they are about to build. Otherwise every staged platform is verified so a
+ * manual run cannot pass by finding an unrelated target staged.
+ */
+function officePlatforms() {
+  if (argPlatform) {
+    if (!OFFICE_PLATFORMS[argPlatform]) return { error: `unknown --platform "${argPlatform}" (accepted: ${Object.keys(OFFICE_PLATFORMS).join(', ')})`, list: [] }
+    return { list: [argPlatform] }
+  }
+  if (!existsSync(officeRoot)) return { list: [] }
+  return { list: readdirSync(officeRoot, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith('.')).map((d) => d.name).sort() }
+}
+
+async function checkOffice(platform) {
+  const problems = []
+  const dir = join(officeRoot, platform)
+  const engine = OFFICE_PLATFORMS[platform]
+  const name = `${ENGINE_PREFIX}-${engine}`
+  const facts = []
+  if (!existsSync(dir)) {
+    problems.push(`not staged — run: node apps/desktop/scripts/stage-office-engine.mjs --platform ${platform}`)
+  } else {
+    const receiptPath = join(dir, 'receipt.json')
+    let receipt
+    if (!existsSync(receiptPath)) {
+      problems.push('receipt.json missing (the staged tree was not produced by stage-office-engine.mjs)')
+    } else {
+      try {
+        receipt = JSON.parse(readFileText(receiptPath))
+      } catch (e) {
+        problems.push(`receipt.json is not valid JSON (${e.message})`)
+      }
+    }
+    const pkgDir = join(dir, 'node_modules', name)
+    const manifestPath = join(pkgDir, 'prebuilds.json')
+    if (!existsSync(join(pkgDir, 'package.json'))) problems.push(`payload missing node_modules/${name}/package.json`)
+    if (!existsSync(manifestPath)) problems.push(`payload missing node_modules/${name}/prebuilds.json`)
+    // MPL-2.0: the licence texts and the corresponding source ride along.
+    for (const req of ['licenses', 'sources']) {
+      if (!existsSync(join(pkgDir, req))) problems.push(`MPL-2.0 obligation: node_modules/${name}/${req}/ missing`)
+    }
+    if (receipt) {
+      if (receipt.schemaVersion !== 1) problems.push(`receipt.schemaVersion ${receipt.schemaVersion} != 1`)
+      if (receipt.platform !== platform) problems.push(`receipt.platform "${receipt.platform}" != "${platform}"`)
+      if (receipt.engineTarget !== engine) problems.push(`receipt.engineTarget "${receipt.engineTarget}" != "${engine}"`)
+      if (receipt.enginePackage !== name) problems.push(`receipt.enginePackage "${receipt.enginePackage}" != "${name}"`)
+      if (typeof receipt.enginePackageVersion !== 'string') problems.push('receipt.enginePackageVersion missing')
+      if (typeof receipt.stagedAt !== 'string' || Number.isNaN(Date.parse(receipt.stagedAt))) problems.push('receipt.stagedAt missing/not a date')
+      if (typeof receipt.scriptVersion !== 'string') problems.push('receipt.scriptVersion missing')
+      if (typeof receipt.enginePackageVersion === 'string' && typeof receipt.kitVersion === 'string' && receipt.enginePackageVersion !== receipt.kitVersion) {
+        problems.push(`engine ${receipt.enginePackageVersion} != kit ${receipt.kitVersion}`)
+      }
+    }
+    if (existsSync(manifestPath)) {
+      let manifest
+      try {
+        manifest = JSON.parse(readFileText(manifestPath))
+      } catch (e) {
+        problems.push(`prebuilds.json is not valid JSON (${e.message})`)
+      }
+      if (manifest) {
+        if (manifest.schemaVersion !== 1 || manifest.status !== 'built' || manifest.platform !== engine) {
+          problems.push(`prebuilds.json is not a built ${engine} engine (status ${manifest.status}, platform ${manifest.platform})`)
+        }
+        const listed = Object.keys(manifest.files ?? {})
+        if (!listed.length) problems.push('prebuilds.json.files is empty')
+        let missing = 0
+        let mismatched = 0
+        let firstBad = ''
+        for (const rel of listed) {
+          const p = join(pkgDir, rel)
+          if (!existsSync(p)) {
+            missing++
+            if (!firstBad) firstBad = `missing ${rel}`
+            continue
+          }
+          const got = await sha256File(p)
+          const receiptHash = receipt?.files?.[rel]
+          if (got !== manifest.files[rel] || (receiptHash !== undefined && got !== receiptHash)) {
+            mismatched++
+            if (!firstBad) firstBad = `sha256 mismatch ${rel}`
+          }
+        }
+        if (missing) problems.push(`${missing} file(s) named in prebuilds.json are absent (${firstBad})`)
+        if (mismatched) problems.push(`${mismatched} file(s) do not match prebuilds.json/receipt sha256 (${firstBad})`)
+        const onDisk = walkFiles(pkgDir)
+        if (!problems.length) {
+          const bytes = onDisk.reduce((n, f) => n + statSync(join(pkgDir, f)).size, 0)
+          let longest = ''
+          for (const f of onDisk) {
+            const rel = `${platform}/node_modules/${name}/${f}`
+            if (rel.length > longest.length) longest = rel
+          }
+          facts.push(`${listed.length} files, ${(bytes / 1048576).toFixed(1)} MiB, receipt+prebuilds sha256 verified, longest path ${longest.length} chars`)
+        }
+      }
+    }
+  }
+  return { problems, facts }
+}
+
+const office = officePlatforms()
+const officeRows = []
+if (office.error) {
+  officeRows.push({ platform: '--platform', problems: [office.error] })
+} else if (!office.list.length) {
+  officeRows.push({ platform: '(any)', problems: [`no engine staged under ${officeRoot} — run: node apps/desktop/scripts/stage-office-engine.mjs --platform win32-x64`] })
+} else {
+  for (const platform of office.list) officeRows.push({ platform, ...(await checkOffice(platform)) })
+}
 
 /**
  * Each entry lists what a pack needs before it can work with no network at all.
@@ -152,7 +303,16 @@ const width = Math.max(...rows.map((r) => r.slug.length))
 for (const { slug, problems } of rows) {
   console.log(`  ${problems.length ? 'FAIL' : 'ok  '} ${slug.padEnd(width)}  ${problems.join('; ') || REQUIRED[slug].why}`)
 }
-console.log(`\nverify-bundled-payloads: ${rows.length - failed}/${rows.length} present (root: ${root})`)
+
+// Office engine (per-platform payload tree, not a plugin pack).
+const officeFailed = officeRows.filter((r) => r.problems.length).length
+failed += officeFailed
+const officeWidth = Math.max(6, ...officeRows.map((r) => r.platform.length))
+for (const { platform, problems, facts } of officeRows) {
+  console.log(`  ${problems.length ? 'FAIL' : 'ok  '} ${`office/${platform}`.padEnd(officeWidth + 7)}  ${problems.join('; ') || facts.join('; ')}`)
+}
+
+console.log(`\nverify-bundled-payloads: ${rows.length - (failed - officeFailed)}/${rows.length} plugin packs, ${officeRows.length - officeFailed}/${officeRows.length} office engine platform(s) (root: ${root})`)
 if (failed) {
   console.log('Packaging aborted: run the payload staging step (see AGENTS.md, "真随包") before building.')
 }

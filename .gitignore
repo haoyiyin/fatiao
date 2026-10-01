@@ -39,6 +39,10 @@ apps/desktop/out/
 
 # OfficeCLI pinned binary — fetched by scripts/fetch-officecli.mjs, never committed
 apps/desktop/resources/officecli/
+# DeepSeek LibreOffice engine payload — materialised per platform by
+# scripts/stage-office-engine.mjs at packaging time (184 MB/平台, plus a
+# per-file receipt). Never committed; the packaging gate re-stages and re-hashes.
+apps/desktop/resources/office/
 apps/desktop/dist-electron/
 apps/desktop/dist/
 apps/desktop/.cache/
@@ -92,6 +96,8 @@ apps/desktop/dist-helper-x64/
 /network-resilience-test/
 /test-file.txt
 /tmp_stubs/
+# 自检以 cwd=apps/desktop 跑时会就地建 tmp_stubs/（同上层约定：QA 产物不入库）。
+apps/desktop/tmp_stubs/
 /chrome_100_percent.pak
 /chrome_200_percent.pak
 /d3dcompiler_47.dll
