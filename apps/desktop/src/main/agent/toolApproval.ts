@@ -687,14 +687,15 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
     return { allow: true, reason: 'run permission 跳过 (skip)', source: 'yolo' }
   }
 
-  // Layer 0 — deterministic shape rules (FATIAO_APPROVAL_RULES=1; default OFF).
+  // Layer 0 — deterministic shape rules (ON by default; `FATIAO_APPROVAL_RULES=0`
+  // is the rollback).
   // It runs first because it is the cheapest possible verdict: a pure table
   // match with no model, no cache and no per-run budget. `allow` decides by
   // code; `ask` raises the ask plugin's human confirmation card (Layer 2, see
   // approvalAsk.ts) and falls back to the same fail-closed denial whenever a
   // card cannot be answered; `model` falls through to Layer 1 (routine
-  // allowlist + reviewer) exactly as before. With the switch unset this block is
-  // never entered, so the gate is byte-for-byte unchanged.
+  // allowlist + reviewer) exactly as before. With `FATIAO_APPROVAL_RULES=0` the
+  // whole block is skipped, so the gate is byte-for-byte its pre-Layer-0 self.
   if (rulesEnabled()) {
     const ruled = decideByRules({ toolName: req.toolName, args: req.args }, { cwd: ctx?.cwd })
     if (ruled.decision === 'allow') {

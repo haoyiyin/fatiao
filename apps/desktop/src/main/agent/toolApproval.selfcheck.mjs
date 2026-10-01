@@ -16,6 +16,13 @@ import { fileURLToPath } from 'node:url'
 const diagRoot = mkdtempSync(join(tmpdir(), 'fatiao-approval-selfcheck-'))
 process.env['FATIAO_DATA_ROOT'] = diagRoot
 
+// Layer 0 (approvalRules.ts) is ON by default. This suite pins the gate BELOW it
+// — safe-read fast path, routine allowlist, model verdict, cache, per-run budget,
+// timeout/abort/throw ⇒ deny — so it runs with the layer rolled back. Layer 0's
+// own behaviour is pinned by the approvalRules / approvalAsk / approvalMemory
+// selfchecks, and the default-on invariant is asserted at the end of this file.
+process.env['FATIAO_APPROVAL_RULES'] = '0'
+
 import {
   ANTI_CIRCUMVENTION,
   APPROVAL_TIMEOUT_MS,
@@ -550,6 +557,23 @@ check('跳过 writes one audit row per run', skipLogged)
   check('allowlist(audit): every exemption writes an approval.routine diag row', routineLogged)
 
   rmSync(ws, { recursive: true, force: true })
+}
+
+// ── Layer 0 is ON by default: with no env var set the rules decide ────────────
+// (This file rolls the layer back at the top so the rest of the suite pins the
+// gate below it; this block is the one place that proves the default.)
+{
+  const l0ws = mkdtempSync(join(tmpdir(), 'fatiao-l0-default-'))
+  delete process.env['FATIAO_APPROVAL_RULES']
+  __resetApprovalState()
+  let l0calls = 0
+  setApprovalCompleter(async () => { l0calls += 1; return '{"allow":true,"reason":"model"}' })
+  rememberRunContext('s-l0', 'r-l0', { goal: 'x', cwd: l0ws, approvals: 'auto' })
+  const l0read = await decideToolCall({ sessionId: 's-l0', runId: 'r-l0', toolName: 'bash', args: { command: 'ls -la' } })
+  check('default on (no env): a read-only command is allowed by the rules layer, no model call',
+    l0read.allow === true && l0read.source === 'rules' && l0calls === 0, `source=${l0read.source} calls=${l0calls}`)
+  process.env['FATIAO_APPROVAL_RULES'] = '0'
+  rmSync(l0ws, { recursive: true, force: true })
 }
 
 setApprovalCompleter(null)

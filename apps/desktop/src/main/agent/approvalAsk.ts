@@ -87,7 +87,8 @@ export type ApprovalAskOutcome =
 
 /**
  * The card raise has its own kill switch for a fast rollback, but it is only ever
- * reached when Layer 0 is on (`FATIAO_APPROVAL_RULES=1`). `FATIAO_APPROVAL_ASK=0`
+ * reached when Layer 0 is on (the default; `FATIAO_APPROVAL_RULES=0` rolls back).
+ * `FATIAO_APPROVAL_ASK=0`
  * restores the pre-M2c silent-denial behaviour without touching the rules.
  */
 export function approvalAskEnabled(): boolean {

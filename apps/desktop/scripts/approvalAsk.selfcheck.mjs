@@ -117,9 +117,9 @@ const textOf = (node) => {
 const btnTexts = (node) => walk(node).filter((n) => n.type === 'button').map((n) => String(n.children.join('')))
 
 // ═════════════════════════════════════════════════════════════════════════════
-// ① switch OFF (rules unset): no card, decision unchanged
+// ① switch rolled back (rules =0): no card, decision unchanged
 // ═════════════════════════════════════════════════════════════════════════════
-delete process.env['FATIAO_APPROVAL_RULES']
+process.env['FATIAO_APPROVAL_RULES'] = '0'
 ta.__resetApprovalState()
 events = []
 let reviewerCalls = 0

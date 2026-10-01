@@ -33,9 +33,9 @@
  * diverge, so the data file cannot rot.
  *
  * SWITCH
- * Everything here is inert until `FATIAO_APPROVAL_RULES=1` and the wiring in
- * `toolApproval.ts` consults it. Unset (the default) = today's behaviour,
- * byte-for-byte.
+ * Layer 0 is ON by default: the wiring in `toolApproval.ts` consults this table
+ * on every auto-mode call. `FATIAO_APPROVAL_RULES=0` is the rollback — it skips
+ * the block entirely and restores the gate byte-for-byte (`=1` still means on).
  */
 
 import { isPathInside } from './toolApproval'
@@ -1302,9 +1302,10 @@ export function decideByRules(call: ShapeCall, ctx: RuleContext = {}): RuleEvalu
 // ── Switch ────────────────────────────────────────────────────────────────────
 
 /**
- * Layer 0 is opt-in and OFF by default. `FATIAO_APPROVAL_RULES=1` enables the
- * wiring in toolApproval.ts; unset/anything else leaves the gate untouched.
+ * Layer 0 is ON by default. `FATIAO_APPROVAL_RULES=0` rolls the gate back to its
+ * pre-Layer-0 behaviour byte-for-byte; anything else (including unset, and `=1`)
+ * enables the wiring in toolApproval.ts.
  */
 export function rulesEnabled(): boolean {
-  return process.env['FATIAO_APPROVAL_RULES'] === '1'
+  return process.env['FATIAO_APPROVAL_RULES'] !== '0'
 }

@@ -363,7 +363,7 @@ check('table: dangerous rules precede safe rules (first-match wins)', lastDanger
 
 // ── ⑦ the toolApproval wiring behind FATIAO_APPROVAL_RULES ───────────────────
 
-check('switch: rulesEnabled() is false by default', rulesEnabled() === false)
+check('switch: rulesEnabled() is true by default', rulesEnabled() === true)
 
 const ws = mkdtempSync(join(tmpdir(), 'fatiao-rules-ws-'))
 let calls = 0
@@ -372,34 +372,35 @@ setApprovalCompleter(async () => {
   return '{"allow":true,"reason":"model"}'
 })
 
-// OFF → today's behaviour: the dangerous call reaches the reviewer.
-delete process.env['FATIAO_APPROVAL_RULES']
+// =0 → the ROLLBACK: the pre-Layer-0 behaviour, the dangerous call reaches the reviewer.
+process.env['FATIAO_APPROVAL_RULES'] = '0'
+check('switch: rulesEnabled() is false when rolled back', rulesEnabled() === false)
 __resetApprovalState()
 calls = 0
 rememberRunContext('s-rules', 'r-off', { cwd: ws, approvals: 'auto' })
 const offRisky = await decideToolCall({ sessionId: 's-rules', runId: 'r-off', toolName: 'bash', args: { command: 'rm -rf x' } })
 check('switch off: a delete goes to the reviewer (unchanged)', offRisky.source === 'model' && calls === 1, `source=${offRisky.source} calls=${calls}`)
 
-// ON → Layer 0 decides.
-process.env['FATIAO_APPROVAL_RULES'] = '1'
-check('switch on: rulesEnabled() reports on', rulesEnabled() === true)
+// unset → the DEFAULT: Layer 0 decides.
+delete process.env['FATIAO_APPROVAL_RULES']
+check('switch: rulesEnabled() reports on at the default (unset)', rulesEnabled() === true)
 __resetApprovalState()
 calls = 0
 rememberRunContext('s-rules', 'r-on', { cwd: ws, approvals: 'auto' })
 const onRisky = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', toolName: 'bash', args: { command: 'rm -rf x' } })
-check('switch on: a delete is escalated by code (ask)', onRisky.allow === false && onRisky.source === 'rules' && calls === 0, `source=${onRisky.source} calls=${calls}`)
-check('switch on: the ask reason names the rule', onRisky.reason.includes('destructive-delete'), onRisky.reason)
+check('switch default: a delete is escalated by code (ask)', onRisky.allow === false && onRisky.source === 'rules' && calls === 0, `source=${onRisky.source} calls=${calls}`)
+check('switch default: the ask reason names the rule', onRisky.reason.includes('destructive-delete'), onRisky.reason)
 
 const onRead = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', toolName: 'bash', args: { command: 'ls -la' } })
-check('switch on: an in-workspace read-only command is allowed by code', onRead.allow === true && onRead.source === 'rules' && calls === 0)
+check('switch default: an in-workspace read-only command is allowed by code', onRead.allow === true && onRead.source === 'rules' && calls === 0)
 const onTest = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', toolName: 'bash', args: { command: 'npm test' } })
-check('switch on: an in-workspace build/test command is allowed by code', onTest.allow === true && onTest.source === 'rules' && calls === 0)
+check('switch default: an in-workspace build/test command is allowed by code', onTest.allow === true && onTest.source === 'rules' && calls === 0)
 const onWrite = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', toolName: 'write', args: { path: join(ws, 'a.md'), content: 'x' } })
-check('switch on: an in-workspace write is allowed by code', onWrite.allow === true && onWrite.source === 'rules' && calls === 0)
+check('switch default: an in-workspace write is allowed by code', onWrite.allow === true && onWrite.source === 'rules' && calls === 0)
 const onOutside = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', toolName: 'write', args: { path: '/etc/hosts', content: 'x' } })
-check('switch on: a write outside the workspace is escalated (ask)', onOutside.allow === false && onOutside.source === 'rules' && calls === 0)
+check('switch default: a write outside the workspace is escalated (ask)', onOutside.allow === false && onOutside.source === 'rules' && calls === 0)
 const onUnknown = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
-check('switch on: an unclassified call delegates to the reviewer (model)', onUnknown.source === 'model' && calls === 1, `source=${onUnknown.source} calls=${calls}`)
+check('switch default: an unclassified call delegates to the reviewer (model)', onUnknown.source === 'model' && calls === 1, `source=${onUnknown.source} calls=${calls}`)
 delete process.env['FATIAO_APPROVAL_RULES']
 
 // direct decideByRules spot-check (pure helper used by the wiring)

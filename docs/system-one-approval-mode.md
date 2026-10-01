@@ -74,13 +74,13 @@ dangerous shape can never enter any whitelist).
 
 | env | default | effect |
 |---|---|---|
-| `FATIAO_APPROVAL_RULES` | **off** | `=1` enables Layer 0 (and the M1b memory consult) |
-| `FATIAO_APPROVAL_MEMORY` | **on** | `=0` disables the memory consult — only reachable when `RULES=1` |
-| `FATIAO_APPROVAL_LOCAL` | **off** | `=1` enables the Layer-1 local head |
-| `FATIAO_APPROVAL_ASK` | **on** | `=0` restores the pre-Layer-2 silent denial — only reachable when `RULES=1` |
+| `FATIAO_APPROVAL_RULES` | **on** | `=0` is the rollback: Layer 0 (and the M1b memory consult) is skipped and the gate is byte-for-byte its pre-Layer-0 self |
+| `FATIAO_APPROVAL_MEMORY` | **on** | `=0` disables the memory consult — only reachable when the rules layer is on |
+| `FATIAO_APPROVAL_LOCAL` | **off** | `=1` enables the Layer-1 local head (its allow band is disabled — it can only deny or escalate) |
+| `FATIAO_APPROVAL_ASK` | **on** | `=0` restores the pre-Layer-2 silent denial — only reachable when the rules layer is on |
 
-With `FATIAO_APPROVAL_RULES` unset (the default) none of the three-layer logic is entered:
-the gate is byte-for-byte the pre-existing behaviour, and no card is ever raised.
+With `FATIAO_APPROVAL_RULES=0` none of the three-layer logic is entered: the gate is
+byte-for-byte the pre-existing behaviour, and no card is ever raised.
 
 ### Audit
 

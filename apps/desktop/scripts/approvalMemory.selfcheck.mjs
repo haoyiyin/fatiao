@@ -153,8 +153,8 @@ ta.setApprovalCompleter(async () => {
   return '{"allow":true,"reason":"model"}'
 })
 
-// rules OFF (default): a memory entry must NOT change the gate at all.
-delete process.env['FATIAO_APPROVAL_RULES']
+// rules rolled back (=0): a memory entry must NOT change the gate at all.
+process.env['FATIAO_APPROVAL_RULES'] = '0'
 mem.rememberApproval(rec({ toolName: 'bash', args: { command: 'quiet-tool --flag' }, sessionId: 's-wire' }), 'session')
 ta.rememberRunContext('s-wire', 'r-off', { cwd: ws, approvals: 'auto' })
 const offWithMemory = await ta.decideToolCall({ sessionId: 's-wire', runId: 'r-off', toolName: 'bash', args: { command: 'quiet-tool --flag' } })

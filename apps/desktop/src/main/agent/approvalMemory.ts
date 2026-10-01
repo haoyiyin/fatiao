@@ -28,10 +28,11 @@
  *   * `recoverability !== 'recoverable'` ⇒ every write is refused (selfchecked).
  *
  * SWITCH / SAFE BY DEFAULT
- * Nothing here runs unless Layer 0 is enabled (`FATIAO_APPROVAL_RULES=1`): the
- * wiring in `toolApproval.ts` only consults it inside the rules block.
- * `FATIAO_APPROVAL_MEMORY=0` additionally disables the consult. With Layer 0
- * off (the default) the gate is byte-for-byte unchanged.
+ * Nothing here runs unless Layer 0 is enabled (it is ON by default; roll it back
+ * with `FATIAO_APPROVAL_RULES=0`): the wiring in `toolApproval.ts` only consults
+ * it inside the rules block.
+ * `FATIAO_APPROVAL_MEMORY=0` additionally disables the consult. With the rules
+ * layer rolled back (`FATIAO_APPROVAL_RULES=0`) the gate is byte-for-byte unchanged.
  *
  * NO ELECTRON / NO NETWORK. Only node builtins, so plain-node selfchecks load it.
  */
