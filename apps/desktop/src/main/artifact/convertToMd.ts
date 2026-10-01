@@ -232,10 +232,17 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
       return backNumId ? resolveNumFmt(backNumId, ilvl, seen) : undefined
     }
 
+    // w:numId carried by a paragraph's w:numPr (null when there is none). It is the identity of a
+    // numbering run: two runs with different numId are different lists even when both are ordered.
+    const numIdIn = (numPr: Element | undefined): string | null => {
+      if (!numPr) return null
+      const numIdEl = numPr.getElementsByTagName('w:numId')[0] as unknown as Element | undefined
+      return numIdEl ? getAttr(numIdEl, 'val') : null
+    }
+
     const listOrderedFor = (numPr: Element | undefined, styleVal: string): boolean | null => {
       if (numPr) {
-        const numIdEl = numPr.getElementsByTagName('w:numId')[0] as unknown as Element | undefined
-        const numId = numIdEl ? getAttr(numIdEl, 'val') : null
+        const numId = numIdIn(numPr)
         // w:numId val="0" is the defined "no numbering" value (Word writes it to clear numbering
         // inside a list range) -> not a list item at all
         if (numId != null && numId.trim() === '0') return null
@@ -320,15 +327,23 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
     if (!body) return { ok: true, content: '', warnings, droppedCount, droppedSheets: [], imagesInlined, imagesSkipped }
 
     const mdLines: string[] = []
-    let listBuffer: { ordered: boolean; lines: string[] } | null = null
-    const flushList = () => {
-      if (!listBuffer) return
-      for (let i = 0; i < listBuffer.lines.length; i++) {
-        const prefix = listBuffer.ordered ? `${i + 1}. ` : '- '
-        mdLines.push(prefix + listBuffer.lines[i])
+    let listBuffer: { ordered: boolean; lines: string[]; start: number; numId: string | null } | null = null
+    // Set when a numbered run is cut by a w:numId="0" / w:numFmt="none" paragraph (Word keeps
+    // counting through such paragraphs, so the next item of the SAME list shows 3., not 1.). The
+    // next run of the matching numId resumes at `start`; any other content between drops it.
+    let resumeNumbering: { numId: string | null; start: number } | null = null
+    const flushList = (opts?: { keepContinuation?: boolean }) => {
+      if (listBuffer) {
+        for (let i = 0; i < listBuffer.lines.length; i++) {
+          const prefix = listBuffer.ordered ? `${listBuffer.start + i}. ` : '- '
+          mdLines.push(prefix + listBuffer.lines[i])
+        }
+        mdLines.push('') // blank line after list
+        listBuffer = null
       }
-      mdLines.push('') // blank line after list
-      listBuffer = null
+      // Emitting anything other than the invisible interruption (a suppressed-numbering paragraph
+      // or a blank one) ends the continuation for good.
+      if (!opts?.keepContinuation) resumeNumbering = null
     }
 
     for (const child of Array.from(body.children) as Element[]) {
@@ -486,8 +501,8 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
           continue
         }
         if (!hasRuns) {
-          // empty paragraph -> blank line
-          flushList()
+          // empty paragraph -> blank line; it renders nothing, so it keeps a pending continuation
+          flushList({ keepContinuation: true })
           // if pPr has spacing/indent but no text, count dropped? no
           continue
         }
@@ -510,16 +525,29 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
         if (isList) {
           const ordered = listOrderedFor(numPr, styleVal)
           if (ordered === null) {
-            // w:numId="0": numbering explicitly suppressed -> plain paragraph, and it must not
-            // join/renumber a neighbouring list run
-            flushList()
+            // w:numId="0" / w:numFmt="none": numbering explicitly suppressed -> plain paragraph.
+            // It must not join the neighbouring run, but Word keeps a cut numbered list counting
+            // (the item after the interruption renders as 3., not 1.), so remember where the same
+            // list has to resume. Unordered lists have no number to continue -> nothing to remember.
+            const cut = listBuffer && listBuffer.ordered
+              ? { numId: listBuffer.numId, start: listBuffer.start + listBuffer.lines.length }
+              : null
+            flushList({ keepContinuation: true })
+            if (cut) resumeNumbering = cut
             mdLines.push(textJoined)
             mdLines.push('')
             continue
           }
           if (!listBuffer || listBuffer.ordered !== ordered) {
+            // markdown ordered lists carry a start number ("3. item" renders as 3.), so a run cut
+            // by a suppressed-numbering paragraph resumes where the same list left off
+            const runNumId = numIdIn(numPr)
+            const resumed: number = ordered && resumeNumbering && resumeNumbering.numId === runNumId
+              ? resumeNumbering.start
+              : 1
             flushList()
-            listBuffer = { ordered, lines: [] }
+            resumeNumbering = null // a different list / any other content drops the continuation
+            listBuffer = { ordered, lines: [], start: resumed, numId: runNumId }
           }
           listBuffer.lines.push(textJoined)
           continue
