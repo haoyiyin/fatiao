@@ -293,18 +293,11 @@ export function seedBundledPlugins(dataRoot: string): void {
   }
   const tombstoneSet = new Set(tombstoned)
   for (const slug of slugs) {
-    // The installer carries only the bundled set (7 locale packs + crawl4ai / knowledge /
-    // cf-publish / ddgs / voice-input / computer-use / freeai — see the extraResources
-    // filter in electron-builder*.yml). These three are workshop-only: not bundled AND
-    // not auto-subscribed, so the user installs them from the market panel by hand.
+    // Not bundled: shipped as workshop-only packs (see AGENTS.md rule 24).
     //   windows      — Win32 koffi family, platform-specific
     //   desktop-pet  — cosmetic; install it from the workshop when wanted
-    //   tavern       — roleplay web page
-    // Every other non-bundled pack is subscribe-only: a fresh install gets it from the
-    // first-run auto-subscribe (workshop/autoSubscribe.ts + workshop/catalog.json).
-    // In DEV the seed root is the repo tree, which holds all packs, so the loop below
-    // still seeds the subscribe-only ones — the filter only applies to packaging. That
-    // keeps the local workspace usable offline (memory/todo/models/web/... available).
+    //   tavern       — roleplay web page; workshop-only, first-run auto-subscribe delivers it
+    // deepseek-web / doubao-web still ship WITH the app.
     if (slug === 'windows' || slug === 'desktop-pet' || slug === 'tavern') continue
     if (tombstoneSet.has(slug)) continue
     const src = join(seedRoot, slug)

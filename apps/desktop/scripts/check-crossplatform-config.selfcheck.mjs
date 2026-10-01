@@ -10,9 +10,7 @@
  *   - The two packager configs (base + Windows-arm64) intentionally duplicate the `mac:`
  *     block; they must stay byte-identical or the arm64 build would emit a different .app.
  *   - Windows behaviour must not regress: the plugins `extraResources` filter must keep
- *     the installer to the bundled set (the packages that are NOT bundled are listed
- *     there explicitly — workshop-only ones and the subscribe-only ones a fresh install
- *     auto-subscribes), and the NSIS installer options must stay as-is.
+ *     excluding the `windows` plugin, and the NSIS installer options must stay as-is.
  *   - asarUnpack must keep unpacking the native binaries (@ff-labs, *.dylib) and must NOT
  *     grow a negation that removes steamworks.js.
  *
@@ -199,118 +197,27 @@ check(
   'mac.extendInfo.NSMicrophoneUsageDescription is a quoted one-line string',
 )
 
-// (e) extraResources filter: the installer carries ONLY the bundled packs.
-//     Bundled = the 7 locale packs + the 7 packs whose payload must be offline
-//     (crawl4ai / knowledge / cf-publish / ddgs / voice-input / computer-use / freeai).
-//     Everything else is in one of two explicit groups and ships in neither way:
-//       WORKSHOP_ONLY  — never bundled, never auto-subscribed (user installs from the panel)
-//       SUBSCRIBE_ONLY — not bundled; a fresh install gets them from the first-run
-//                        auto-subscribe (src/main/workshop/autoSubscribe.ts + catalog.json)
-//     Spelled as exclusions because electron-builder's `filter` is
-//     `['**/*', '!<slug>{,/**}', …]`: a NEW pack missing from this list would silently
-//     ride along in the installer (≈2.4 GB of payloads). That is what the last two
-//     blocks below close: every pack on disk is either bundled or explicitly excluded,
-//     and every excluded pack is still reachable by some other channel.
-const WORKSHOP_ONLY = ['windows', 'desktop-pet', 'tavern']
-const SUBSCRIBE_ONLY = [
-  'agent-bot',
-  'agent-phone',
-  'evolution',
-  'memory',
-  'models',
-  'automation',
-  'todo',
-  'deepseek-web',
-  'doubao-web',
-  'subagent',
-  'fatiao-ai',
-  'web',
-  'ask',
-  'browser',
-  'file',
-  'prompt',
-  'three-tone-chime',
-]
-const NOT_BUNDLED = [...WORKSHOP_ONLY, ...SUBSCRIBE_ONLY]
-const EXPECTED_BUNDLED = [
-  'cf-publish',
-  'computer-use',
-  'crawl4ai',
-  'ddgs',
-  'freeai',
-  'knowledge',
-  'locale-ar',
-  'locale-es',
-  'locale-ja',
-  'locale-ko',
-  'locale-ru',
-  'locale-vi',
-  'locale-zh-hant',
-  'voice-input',
-].sort()
-const sortedEq = (a, b) => a.length === b.length && [...a].sort().join('\n') === [...b].sort().join('\n')
+// (e) extraResources filter excludes the workshop-only packs in BOTH files — and
+//     they stay the ONLY exclusions: every other repo pack (e.g. fatiao-ai) must
+//     ride along in the installer.
 for (const [label, text] of [
   ['electron-builder.yml', baseText],
   ['electron-builder.arm64.yml', arm64Text],
 ]) {
   const block = extractBlock(text, 'extraResources')
-  const filterLine = block.find((l) => /^\s*filter:/.test(l)) ?? ''
-  // NB: a hand-rolled split on ',' would break on `{,/**}` — pull the quoted tokens out
-  // and prove nothing else is left (an unquoted entry would otherwise vanish silently).
-  const raw = filterLine.replace(/^\s*filter:\s*/, '').trim()
-  const patterns = [...raw.matchAll(/'([^']*)'/g)].map((m) => m[1])
-  const residue = raw.replace(/'[^']*'/g, '').replace(/[[\],\s]/g, '')
-  check(residue === '', `${label}: every plugins filter entry is a quoted string (residue ${JSON.stringify(residue)})`)
+  const filterOf = (l) =>
+    /filter:/.test(l) && l.includes('!windows{,/**}') && l.includes('!desktop-pet{,/**}') && l.includes('!tavern{,/**}')
+  check(block.some(filterOf), `${label}: extraResources filter excludes every workshop-only pack (windows, desktop-pet, tavern)`)
+  const filterLine = block.find((l) => /filter:/.test(l)) ?? ''
+  // Exactly `['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}']`
+  // (whitespace-insensitive): nothing else may be excluded, so every bundled pack
+  // — fatiao-ai included — rides along in the installer.
+  const canonical =
+    filterLine.replace(/\s+/g, ' ').trim() ===
+    "filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}']"
   check(
-    patterns.length === NOT_BUNDLED.length + 1,
-    `${label}: plugins filter has 1 include + ${NOT_BUNDLED.length} exclusions (got ${patterns.length})`,
-  )
-  check(patterns[0] === '**/*', `${label}: plugins filter starts from '**/*'`)
-  check(
-    patterns.slice(1).every((p) => /^![\w-]+\{\,\/\*\*\}$/.test(p)),
-    `${label}: every other entry is exactly '!<slug>{,/**}' (nothing else filtered out)`,
-  )
-  const excluded = patterns.slice(1).map((p) => p.slice(1).replace('{,/**}', ''))
-  check(
-    sortedEq(excluded, NOT_BUNDLED),
-    `${label}: plugins filter excludes exactly the non-bundled packs (workshop-only + subscribe-only) — got ${JSON.stringify(excluded)}`,
-  )
-}
-
-// (e1) the bundle set is closed on what is on disk: every pack under
-//      resources/plugins is either bundled (not excluded → rides along in the
-//      installer) or explicitly excluded. A new pack that nobody classified fails
-//      here instead of silently inflating the installer.
-{
-  const pluginsDir = join(here, '..', 'resources', 'plugins')
-  const onDisk = readdirSync(pluginsDir, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
-    .map((e) => e.name)
-    .sort()
-  const bundled = onDisk.filter((s) => !NOT_BUNDLED.includes(s))
-  check(
-    JSON.stringify(bundled) === JSON.stringify(EXPECTED_BUNDLED),
-    `installer bundle is exactly the 7 locale packs + 7 payload/offline packs (${EXPECTED_BUNDLED.length}) — got ${JSON.stringify(bundled)}`,
-  )
-  const stale = NOT_BUNDLED.filter((s) => !onDisk.includes(s))
-  check(stale.length === 0, `every excluded slug still exists in resources/plugins (stale: ${stale.join(', ') || 'none'})`)
-
-  // (e1b) every excluded pack is reachable for a new user: the subscribe-only ones need
-  //       their catalog itemId (that IS their delivery channel — without it a fresh
-  //       install has no way to ever get the pack), and none of them may sit in
-  //       AUTO_SUBSCRIBE_SKIP_PLUGINS, which would strand it exactly the same way.
-  const cat = JSON.parse(readFileSync(join(here, '..', 'resources', 'workshop', 'catalog.json'), 'utf-8'))
-  const noItem = NOT_BUNDLED.filter((s) => typeof cat.plugins?.[s] !== 'string' || !/^\d+$/.test(cat.plugins[s]))
-  check(
-    noItem.length === 0,
-    `every non-bundled pack carries a workshop itemId in catalog.json (missing: ${noItem.join(', ') || 'none'})`,
-  )
-  const auto = readText(join(here, '..', 'src', 'main', 'workshop', 'autoSubscribe.ts'))
-  const skipMatch = auto.match(/AUTO_SUBSCRIBE_SKIP_PLUGINS\s*=\s*new Set<string>\(\[([^\]]*)\]\)/)
-  const skip = skipMatch ? [...skipMatch[1].matchAll(/'([\w-]+)'/g)].map((m) => m[1]) : []
-  check(
-    sortedEq(skip, WORKSHOP_ONLY),
-    `AUTO_SUBSCRIBE_SKIP_PLUGINS is exactly the workshop-only set (subscribe-only packs must auto-subscribe) — got ${JSON.stringify(skip)}`,
+    canonical,
+    `${label}: plugins filter is exactly ['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}'] (only the workshop-only packs excluded) — got ${JSON.stringify(filterLine.trim())}`,
   )
 }
 

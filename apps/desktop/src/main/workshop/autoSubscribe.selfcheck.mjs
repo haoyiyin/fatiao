@@ -125,16 +125,16 @@ try {
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has windows', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('windows'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has desktop-pet (workshop-only, not bundled)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('desktop-pet'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has tavern (pure workshop plugin: no bundle, no auto-subscribe)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('tavern'))
-  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits deepseek-web (not bundled — auto-subscribe is its only channel)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('deepseek-web'))
-  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits doubao-web (not bundled — auto-subscribe is its only channel)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('doubao-web'))
-  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits agent-bot (not bundled — auto-subscribe is its only channel)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('agent-bot'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits deepseek-web (ships + auto-subscribes like freeai)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('deepseek-web'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits doubao-web (ships + auto-subscribes like freeai)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('doubao-web'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits agent-bot (ships + auto-subscribes)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('agent-bot'))
   const winCatalog = { version: 1, skills: {}, plugins: { windows: '3790848624', freeai: '3794954617' } }
   const winPlan = computeAutoSubPlan(winCatalog, new Set(), new Set(), {})
-  check('plan: windows skipped (工坊专属：不随包也不订阅), freeai still planned (随包)', winPlan.every((p) => p.slug !== 'windows') && winPlan.some((p) => p.slug === 'freeai'))
+  check('plan: windows skipped (随包不带，工坊可装)', winPlan.every((p) => p.slug !== 'windows') && winPlan.some((p) => p.slug === 'freeai'))
   const webCatalog = { version: 1, skills: {}, plugins: { 'deepseek-web': '3797420598', 'doubao-web': '3797420928', freeai: '3794954617' } }
   const webPlan = computeAutoSubPlan(webCatalog, new Set(), new Set(), {})
-  check('plan: deepseek-web planned (不随包：工坊订阅是唯一通道)', webPlan.some((p) => p.slug === 'deepseek-web' && p.itemId === '3797420598'))
-  check('plan: doubao-web planned (不随包：工坊订阅是唯一通道)', webPlan.some((p) => p.slug === 'doubao-web' && p.itemId === '3797420928'))
+  check('plan: deepseek-web planned (随包 + 工坊订阅，同 freeai)', webPlan.some((p) => p.slug === 'deepseek-web' && p.itemId === '3797420598'))
+  check('plan: doubao-web planned (随包 + 工坊订阅，同 freeai)', webPlan.some((p) => p.slug === 'doubao-web' && p.itemId === '3797420928'))
   // Real catalog still ships windows — plan must not auto-subscribe it
   try {
     const realRaw = readFileSync(joinPath(process.cwd(), 'apps/desktop/resources/workshop/catalog.json'), 'utf-8')
@@ -149,27 +149,25 @@ try {
       // the publication registry.
       check('plan from real catalog must NOT include tavern', realPlan.every((p) => p.slug !== 'tavern'))
       check('plan from real catalog must NOT include desktop-pet', realPlan.every((p) => p.slug !== 'desktop-pet'))
-      check('plan from real catalog includes agent-bot (not bundled → auto-subscribed)', realPlan.some((p) => p.slug === 'agent-bot' && p.itemId === '3810891864'))
-      // 手机号 (agent-phone): NOT bundled any more — the workshop item IS the pack, so it must
-      // stay byte-identical to resources/plugins/agent-phone (re-upload whenever the repo pack
-      // changes); there is no bundled copy to fall back on.
+      check('plan from real catalog includes agent-bot (bundled + auto-subscribed)', realPlan.some((p) => p.slug === 'agent-bot' && p.itemId === '3810891864'))
+      // 手机号 (agent-phone): bundled with the app AND auto-subscribed, like agent-bot — the
+      // subscription is what carries updates to an installed user, so the workshop item must stay
+      // byte-identical to resources/plugins/agent-phone (re-upload whenever the bundled pack changes).
       check('catalog has plugins.agent-phone 3811317838', realCat !== null && realCat.plugins['agent-phone'] === '3811317838')
-      check('plan from real catalog includes agent-phone (not bundled → auto-subscribed)', realPlan.some((p) => p.slug === 'agent-phone' && p.itemId === '3811317838'))
-      // The coupling itself: the installer only carries the bundled set (see the
-      // extraResources filter), so any pack that is not deliberately workshop-only must be in
-      // the auto-subscribe plan — otherwise a fresh install can never get it at all (not on
-      // disk, never subscribed). Workshop-only packs belong in AUTO_SUBSCRIBE_SKIP_PLUGINS
-      // (and in the filter) instead.
-      check('every pack that is not workshop-only is in the auto-subscribe plan', (() => {
+      check('plan from real catalog includes agent-phone (bundled + auto-subscribed)', realPlan.some((p) => p.slug === 'agent-phone' && p.itemId === '3811317838'))
+      // The coupling itself: anything that ships must be subscribed, or a fresh install ends up with
+      // a pack Steam never updates. A pack that is deliberately workshop-only belongs in
+      // AUTO_SUBSCRIBE_SKIP_PLUGINS (and in the extraResources filter) instead.
+      check('every bundled pack is in the auto-subscribe plan (excl. workshop-only)', (() => {
         const dir = joinPath(process.cwd(), 'apps/desktop/resources/plugins')
-        const packs = readdirSync(dir, { withFileTypes: true })
+        const bundled = readdirSync(dir, { withFileTypes: true })
           .filter((e) => e.isDirectory() && existsSync(joinPath(dir, e.name, 'plugin.json')))
           .map((e) => e.name)
           .filter((s) => !AUTO_SUBSCRIBE_SKIP_PLUGINS.has(s))
         const planned = new Set(realPlan.filter((pl) => pl.kind === 'plugin').map((pl) => pl.slug))
-        const missing = packs.filter((s) => !planned.has(s))
-        if (missing.length) console.log('    unreachable (neither bundled nor auto-subscribed):', missing.join(', '))
-        return missing.length === 0 && packs.length > 0
+        const missing = bundled.filter((s) => !planned.has(s))
+        if (missing.length) console.log('    bundled but not auto-subscribed:', missing.join(', '))
+        return missing.length === 0 && bundled.length > 0
       })())
     }
   } catch {}

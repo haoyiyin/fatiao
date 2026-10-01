@@ -123,22 +123,6 @@ section('packaging config (both electron-builder ymls)')
     ),
     'both ymls still filter the workshop-only packs (windows, desktop-pet, tavern) out of the package',
   )
-  // The plugins filter decides the WHOLE installer content: only the bundled set
-  // ships, everything else is excluded (exact slug lists + the bundle=disk closure
-  // check live in check-crossplatform-config.selfcheck). The mac depot is built from
-  // the base config while the arm64 one has its own copy, so the line must not drift
-  // — a difference means the two platforms ship different pack sets.
-  {
-    const filterLine = (rel) =>
-      (read(rel)
-        .split('\n')
-        .find((l) => /^\s*filter:/.test(l)) ?? '').replace(/\s+/g, ' ').trim()
-    check(filterLine(YMLS[0]).startsWith('filter: '), `plugins filter line present in ${YMLS[0]}`)
-    check(
-      filterLine(YMLS[0]) === filterLine(YMLS[1]),
-      'both ymls carry the identical plugins filter line (same bundled pack set on every target)',
-    )
-  }
 }
 
 // ── (2) menu-bar assets: real monochrome template PNGs, right sizes ───────────
