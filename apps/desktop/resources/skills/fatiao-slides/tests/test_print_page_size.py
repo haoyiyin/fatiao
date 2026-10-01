@@ -19,22 +19,27 @@ The fix lives in the two assets, not in the templates:
 
 What runs here:
   * always: the two assets actually carry those rules (static, no browser);
-  * with a Chromium and `pdfinfo` on PATH: the real templates are printed with
-    `/usr/bin/google-chrome --print-to-pdf` and the PDF is read back —
+  * with a Chromium: the real templates are printed with headless
+    `--print-to-pdf` and the PDF is read back —
       - a default-canvas deck  -> Page size 1440x810pt, Pages == slide count;
       - the same deck with data-w="1080" data-h="1440" -> 810x1080pt, equal pages;
       - the same deck with runtime.js removed -> the base.css default, 1440x810pt;
       - a base.css with every `@page` stripped and no runtime -> US Letter, the
         bug, which is why the rule is load-bearing.
 
+The Chromium is found by `scripts/review.py`'s discovery (Windows / macOS / Linux,
+plus the `FATIAO_SLIDES_CHROME` override), and page count + page size come from
+`pdfinfo` when poppler is installed and from the PDF's own page tree otherwise.
+
 No network: Chrome is launched with `--host-resolver-rules=MAP * ~NOTFOUND` and
-`--disable-remote-fonts`, the same offline flags `scripts/review.py` uses. With
-neither a Chromium nor `pdfinfo` the browser half prints `SKIP …` and exits 0 —
-a print test that silently passed without a real print would be worse than none.
+`--disable-remote-fonts`, the same offline flags `scripts/review.py` uses. With no
+Chromium the browser half prints `SKIP …` and exits 0 — a print test that silently
+passed without a real print would be worse than none.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import re
 import shutil
 import subprocess
@@ -47,6 +52,7 @@ ROOT = HERE.parent                      # the fatiao-slides skill directory
 BASE_CSS = ROOT / "assets" / "base.css"
 RUNTIME_JS = ROOT / "assets" / "runtime.js"
 TEMPLATE = ROOT / "templates" / "full-decks" / "pitch-deck" / "index.html"
+REVIEW = ROOT / "scripts" / "review.py"
 
 # 1920x1080 CSS px per the print sheet -> 1440x810 pt (1px = 0.75pt).
 DEFAULT_PT = (1440.0, 810.0)
@@ -91,31 +97,50 @@ check("runtime.js resolves data-w/data-h before the 1920x1080 default",
 check("runtime.js leaves fluid decks on the base.css default",
       bool(re.search(r"data-fit'\)\s*===\s*'fluid'\)\s*return", runtime_js)))
 
-# ── find a Chromium and pdfinfo; skip the print half without them ─────────
+# ── find a Chromium; skip the print half without one ─────────────────────
+
+def _review_module():
+    """`scripts/review.py` — the skill's only browser-invoking module, and already the
+    owner of "where is a Chromium on this machine?" The Linux-only list that used to
+    live here returned None on Windows (Chrome sits in `%PROGRAMFILES%`), so this whole
+    suite silently SKIPped on the very machines issue #7 N2 was measured on."""
+    spec = importlib.util.spec_from_file_location("fatiao_print_review", REVIEW)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
 
 def find_chrome() -> Path | None:
-    cands = [Path("/usr/bin/google-chrome"), Path("/usr/bin/google-chrome-stable"),
-             Path("/usr/bin/chromium"), Path("/usr/bin/chromium-browser")]
-    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
-        found = shutil.which(name)
-        if found:
-            cands.append(Path(found))
-    for c in cands:
+    try:
+        found = _review_module().find_chrome()
+    except Exception:  # noqa: BLE001 - a broken sibling module must not kill the gate
+        found = None
+    if found is not None:
+        return found
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
+                 "chrome", "msedge"):
+        located = shutil.which(name)
+        if not located:
+            continue
+        cand = Path(located)
         try:
-            if c.is_file() and c.stat().st_size and (c.stat().st_mode & 0o111):
-                return c
+            if cand.is_file() and cand.stat().st_size:
+                return cand
         except OSError:
             continue
     return None
 
 
 chrome = find_chrome()
-if chrome is None or shutil.which("pdfinfo") is None:
-    skip(f"no Chromium ({chrome}) or pdfinfo on PATH — print page-size tests not run")
+if chrome is None:
+    skip("no Chromium on this machine — print page-size tests not run "
+         "(set FATIAO_SLIDES_CHROME=<path> to point at one)")
     print(f"\n{0} failure(s) (print half skipped)")
     raise SystemExit(0)
 
 print(f"# chrome: {chrome}")
+print(f"# pdfinfo: {'yes' if shutil.which('pdfinfo') else 'no (reading the page tree directly)'}")
 
 
 def print_pdf(html: Path, pdf: Path) -> subprocess.CompletedProcess:
@@ -137,12 +162,38 @@ def print_pdf(html: Path, pdf: Path) -> subprocess.CompletedProcess:
 
 
 def pdf_pages_size(pdf: Path) -> tuple[int, tuple[float, float]]:
-    out = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, text=True,
-                         encoding="utf-8", errors="replace").stdout
-    pages = int(re.search(r"^Pages:\s+(\d+)", out, re.M).group(1))
-    m = re.search(r"^Page size:\s+([\d.]+)\s*x\s*([\d.]+)", out, re.M)
-    assert m, out
-    return pages, (float(m.group(1)), float(m.group(2)))
+    """Page count + size: `pdfinfo` when poppler is installed, else the PDF's own page tree.
+
+    The fallback is what makes this regression runnable on Windows builds of Fatiao,
+    where a Chromium is present but poppler is not — i.e. on the machines issue #7 N2
+    was measured on, where the old hard `pdfinfo` requirement made the suite SKIP."""
+    if shutil.which("pdfinfo"):
+        out = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace").stdout
+        pages_hit = re.search(r"^Pages:\s+(\d+)", out, re.M)
+        size_hit = re.search(r"^Page size:\s+([\d.]+)\s*x\s*([\d.]+)", out, re.M)
+        assert pages_hit and size_hit, out
+        return int(pages_hit.group(1)), (float(size_hit.group(1)), float(size_hit.group(2)))
+    parsed = pages_size_from_bytes(pdf.read_bytes())
+    assert parsed, f"neither pdfinfo nor a readable page tree: {pdf}"
+    return parsed
+
+
+def pages_size_from_bytes(raw: bytes) -> tuple[int, tuple[float, float]] | None:
+    """Read page count + MediaBox straight out of the bytes, without poppler.
+
+    Chrome's `--print-to-pdf` writes an uncompressed page tree, so `/Type /Page` and
+    `/MediaBox [0 0 1440 810]` appear verbatim (verified on a 10-page deck: 10 page
+    objects, one distinct box). Anything this scan cannot prove — object streams, or
+    pages that do not agree on one box — returns None so the caller fails instead of
+    inventing a page size.
+    """
+    pages = len(re.findall(rb"/Type\s*/Page\b", raw))
+    boxes = re.findall(rb"/MediaBox\s*\[\s*(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s*\]", raw)
+    if not pages or not boxes or len(set(boxes)) != 1:
+        return None
+    x0, y0, x1, y1 = (float(v) for v in boxes[0])
+    return pages, (abs(x1 - x0), abs(y1 - y0))
 
 
 def close(a: float, b: float, tol: float = 0.51) -> bool:
@@ -188,6 +239,14 @@ with tempfile.TemporaryDirectory() as tmp:
     check("default deck prints one page per slide", pages == n, f"pages={pages} slides={n}")
     print(f"# default : Page size {size[0]:g} x {size[1]:g} pts, Pages {pages} (slides {n})")
     slides_seen = n
+
+    if shutil.which("pdfinfo"):
+        # On a box WITH poppler the stdlib reader is dead weight unless it is pinned to
+        # the same answer: it is the only reader on Windows, where the print regression
+        # now actually runs, and a wrong page size there would pass silently otherwise.
+        from_bytes = pages_size_from_bytes((tmpdir / "default.pdf").read_bytes())
+        check("the no-poppler reader agrees with pdfinfo on the same bytes",
+              from_bytes == (pages, size), f"{from_bytes} != {(pages, size)}")
 
     # 2. custom canvas via the documented escape hatch: data-w / data-h
     html, n = build_variant(tmpdir / "custom", deck_attrs='data-w="1080" data-h="1440"')
