@@ -899,12 +899,14 @@ return (ctx) => {
         const list = recState.rows
         for (let i = 0; i < list.length; i++) {
           const rec = list[i] || {}
-          // Three lines per record: (1) when + in/out, (2) our number → peer + upstream status,
-          // (3) the cost. Each line is its own Space so they stack instead of wrapping into one.
+          // Two lines per record: (1) when + cost + in/out, (2) our number → peer + upstream
+          // status. Each line is its own Space so they stack instead of wrapping into one.
           const l1 = [
             h(Text, { key: 'when', type: 'secondary', style: { fontSize: 12 } }, fmtTime(rec.when || rec.createdAt)),
-            h(Tag, { key: 'dir', color: rec.direction === 'in' ? 'green' : 'blue' }, rec.direction === 'in' ? tx('records.received') : tx('records.sent')),
           ]
+          const cost = fmtPrice(rec.price)
+          if (cost) l1.push(h(Text, { key: 'cost', type: 'secondary', style: { fontSize: 12 } }, tx('records.cost', { amount: cost })))
+          l1.push(h(Tag, { key: 'dir', color: rec.direction === 'in' ? 'green' : 'blue' }, rec.direction === 'in' ? tx('records.received') : tx('records.sent')))
           if (tab === 'sms' && rec.direction === 'in' && !rec.read) {
             l1.push(h(Tag, { key: 'unread', color: 'red' }, tx('records.unread')))
           }
@@ -918,16 +920,11 @@ return (ctx) => {
             l2.push(h(Text, { key: 'dur', type: 'secondary', style: { fontSize: 12 } }, tx('records.duration') + ' ' + rec.durationSeconds + 's'))
           }
 
-          const cost = fmtPrice(rec.price)
-          const l3 = cost ? [h(Text, { key: 'cost', type: 'secondary', style: { fontSize: 12 } }, tx('records.cost', { amount: cost }))] : []
-
-          // antd's Space is `inline-flex`, so three sibling Spaces sit side by side — that is what
-          // kept the three "lines" on one visual line. `display: flex` makes each line block-level
-          // while keeping the gap between its own items.
+          // antd's Space is `inline-flex`, so sibling Spaces sit side by side on one visual line.
+          // `display: flex` makes each line block-level while keeping the gap between its items.
           const LINE = { display: 'flex' }
           const rowChildren = [h(Space, { key: 'l1', size: 8, wrap: true, style: LINE }, l1)]
           if (l2.length) rowChildren.push(h(Space, { key: 'l2', size: 8, wrap: true, style: { ...LINE, marginTop: 2 } }, l2))
-          if (l3.length) rowChildren.push(h(Space, { key: 'l3', size: 8, wrap: true, style: { ...LINE, marginTop: 2 } }, l3))
           if (rec.errorMessage) {
             const reasonOpen = openReasonId === rec.id
             rowChildren.push(
