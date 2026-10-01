@@ -3,7 +3,7 @@ export const APP_VERSION = '3.0.2'
 export const APP_COPYRIGHT_YEAR = 2026
 export const APP_PRODUCT_NAME = 'Fatiao'
 
-export type OssLicense = 'MIT' | 'Apache-2.0' | 'ISC' | 'BSD-3-Clause' | 'MPL-2.0'
+export type OssLicense = 'MIT' | 'Apache-2.0' | 'ISC' | 'BSD-3-Clause' | 'MPL-2.0' | '0BSD'
 
 export interface OssNotice {
   name: string
@@ -59,4 +59,15 @@ export const OPEN_SOURCE_NOTICES: readonly OssNotice[] = [
   },
   { name: 'fontkit', license: 'MIT', note: 'font metadata reader used by the engine' },
   { name: 'saxes', license: 'ISC', note: 'XML parser used by the engine' },
+  { name: '@swc/helpers', license: 'Apache-2.0', note: 'ESM helper runtime imported by the engine font reader' },
+  { name: 'tslib', license: '0BSD', note: 'runtime helpers re-exported by @swc/helpers/_ts_decorate' },
+  // P1-C4: the kit body and its ESM dependency closure ship as one staged tree
+  // (resources/office/<platform>/node_modules/). These are all real, all shipped; grouping the
+  // MIT ones keeps the About page a readable list instead of 12 near-identical lines.
+  {
+    name: 'LibreOffice engine kit runtime closure',
+    license: 'MIT',
+    note:
+      'fflate, brotli, clone, dfa, fast-deep-equal, restructure, tiny-inflate, unicode-properties, unicode-trie, xmlchars, base64-js, pako — licence texts ride in the payload licenses/ directory',
+  },
 ]

@@ -69,3 +69,44 @@ Source (MPL-2.0 §3):
   "This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
    If a copy of the MPL was not distributed with this file, You can obtain one at
    https://mozilla.org/MPL/2.0/."
+
+@deepseek-ai/libreoffice-kit runtime closure (staged with the engine payload)
+-----------------------------------------------------------------------------
+Licenses: MIT (most members), Apache-2.0 (@swc/helpers), 0BSD (tslib), ISC (saxes),
+          MPL-2.0 (@deepseek-ai/libreoffice-kit itself — see the section above)
+Copyright: each package's own contributors (the upstream texts are shipped verbatim).
+
+What ships — one copy per platform, under
+apps/desktop/resources/office/<platform>/node_modules/ (P1-C4):
+
+  @deepseek-ai/libreoffice-kit   MPL-2.0      the Node API the host and the CLI load
+  fflate                          MIT
+  fontkit                         MIT
+  saxes                           ISC
+  xmlchars                        MIT
+  @swc/helpers                    Apache-2.0
+  tslib                           0BSD
+  brotli                          MIT
+  clone                           MIT
+  dfa                             MIT
+  fast-deep-equal                 MIT
+  restructure                     MIT
+  tiny-inflate                    MIT
+  unicode-properties              MIT
+  unicode-trie                    MIT
+  base64-js                       MIT
+  pako                            MIT
+  koffi + @koromix/koffi-*        MIT          win32 payloads only (the kit's win32 pipe helper)
+
+Why they ship there: the kit's entry points are ESM, and Node's ESM resolver ignores NODE_PATH
+and cannot read app.asar, so the kit body and every package it imports must live in one real
+node_modules tree — otherwise the packaged CLI and the in-process host engine fail outside the
+build repository (measured: `ERR_MODULE_NOT_FOUND: Cannot find package 'fflate'`). See
+apps/desktop/scripts/stage-office-engine.mjs and the P1-C4 notes in THIRD_PARTY_NOTICES's
+sibling files.
+
+License texts: the staging step copies each package's own license file into the payload's
+  licenses/ directory at apps/desktop/resources/office/<platform>/licenses/ (for the packages
+  that ship no standalone license file — fontkit, saxes, brotli, dfa — the package's own
+  README.md is copied as the licence-bearing document). Nothing there is authored by Fatiao.
+

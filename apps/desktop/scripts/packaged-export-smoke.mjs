@@ -43,13 +43,18 @@
  *   FATIAO_E2E_NO_SANDBOX=1  pass --no-sandbox to the packaged Electron (see the comment below)
  *   FATIAO_E2E_TIMEOUT_MS  per-layer timeout (default 300000)
  *
- * KNOWN GAP (found by running this smoke on a copy of the build placed OUTSIDE the repo)
- * Layer (b) passes out-of-repo, but layer (a) does NOT: the packaged `dsoffice` dies with
- * `ERR_MODULE_NOT_FOUND: Cannot find package 'fflate'` (then fontkit → restructure → …) because the
- * kit BODY lands in `resources/app.asar.unpacked` while its dependency closure lives inside
- * `app.asar`, and Node's ESM resolver ignores the NODE_PATH the launcher sets. In-repo the same
- * command passes only because Node's module walk escapes `dist-electron/…` and reaches the
- * monorepo's `node_modules`. That is a packaging bug (P1-C2), not a smoke bug — see the P0-B5 report.
+ * THE OUT-OF-REPO RUN IS THE POINT (P0-B5 / P1-C4)
+ * Run this smoke on a hard-link copy of the build placed OUTSIDE the repository:
+ *
+ *   cp -al apps/desktop/dist-electron/linux-unpacked /tmp/fatiao-outside
+ *   FATIAO_PACKAGED_DIR=/tmp/fatiao-outside node apps/desktop/scripts/packaged-export-smoke.mjs
+ *
+ * Inside the repo Node's module walk escapes `dist-electron/…` and reaches the monorepo's
+ * node_modules, so an engine layer that is really broken passes anyway (this was measured: the
+ * packaged `dsoffice` died with `ERR_MODULE_NOT_FOUND: Cannot find package 'fflate'` outside the
+ * repo while the exact same artifact succeeded inside it). Every layer here must therefore be run
+ * from a directory with no ancestor node_modules — that is what makes this an acceptance test
+ * rather than a self-consistent fixture.
  */
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -92,6 +97,13 @@ const resolvedTarget = target || HOST_TARGET
 const candidateDirs = envDir ? [envDir] : (TARGET_DIRS[resolvedTarget] ?? []).map((p) => join(DIST, p))
 
 const timeoutMs = Number(process.env.FATIAO_E2E_TIMEOUT_MS) > 0 ? Number(process.env.FATIAO_E2E_TIMEOUT_MS) : 300_000
+
+/**
+ * How many exports `src/main/packagedExportE2e.ts` must report. md→pdf, csv→xlsx, deck→pptx and
+ * docx→pdf through the host engine API (P1-C4). Pinned here so a road that stops running fails the
+ * smoke instead of quietly shrinking the report.
+ */
+const EXPECTED_ENTRY_JOBS = 4
 
 // ── tiny reporting helpers ──────────────────────────────────────────────────
 function say(line) {
@@ -213,14 +225,12 @@ function layerEngine(sandboxDir) {
     timeout: timeoutMs,
     shell: /\.cmd$/i.test(officeLauncher),
     // Deliberately NOT setting FATIAO_OFFICE_ELECTRON here, i.e. we use the launcher's own
-    // resolution — the same resolution a real install gets. Measured on this tree: forcing the
-    // packaged binary (`FATIAO_OFFICE_ELECTRON=<packaged>/fatiao-desktop`, ELECTRON_RUN_AS_NODE=1)
-    // makes the kit fail with `Cannot find module 'xmlchars/xml/1.0/ed5'` — the kit body lives in
-    // app.asar.unpacked while its transitive dep `xmlchars` is only inside app.asar, and the two
-    // trees do not resolve into each other. On Linux the POSIX launcher then falls back to
-    // `command -v node` on PATH (~/.local/bin/node v22 here), which succeeds but reaches the
-    // monorepo's node_modules by walking up from dist-electron — so this layer is NOT proven
-    // "install outside the repo" on Linux yet. See the P0-B5 report (open issue).
+    // resolution — the same resolution a real install gets (P1-C4: the POSIX launcher now prefers
+    // the binary next to <resources>, so a packaged Linux tree runs its own Electron as Node and
+    // needs no system `node`). The old note here said forcing the packaged binary failed with
+    // `Cannot find module 'xmlchars/xml/1.0/ed5'`: that was the app.asar.unpacked-kit vs
+    // app.asar-dependencies split, which no longer exists — the kit and its whole ESM closure ship
+    // in resources/office/<platform>/node_modules/ and resolve inside that one tree.
     env: { ...process.env },
   })
   const out = `${res.stdout ?? ''}${res.stderr ?? ''}`.trim()
@@ -328,15 +338,17 @@ function layerElectron(dataRoot, outDir) {
     results.push({ layer: 'electron(packagedExportE2e)', ok: false, detail: `unreadable report: ${e.message}` })
     return
   }
-  if (!report.ok || report.fail !== 0 || report.pass !== 3) {
-    results.push({ layer: 'electron(packagedExportE2e)', ok: false, detail: `entry report not clean: ${JSON.stringify({ ok: report.ok, pass: report.pass, fail: report.fail })}` })
+  // The entry reports every road it ran; a road silently dropped (e.g. the host engine API) must
+  // fail here rather than shrink the pass count. EXPECTED_ENTRY_JOBS is the contract.
+  if (!report.ok || report.fail !== 0 || report.total !== EXPECTED_ENTRY_JOBS || report.pass !== EXPECTED_ENTRY_JOBS) {
+    results.push({ layer: 'electron(packagedExportE2e)', ok: false, detail: `entry report not clean: ${JSON.stringify({ ok: report.ok, pass: report.pass, fail: report.fail, total: report.total, expected: EXPECTED_ENTRY_JOBS })}` })
     return
   }
 
   const validation = runFilePython(
     [
       'import re, sys, zipfile, os',
-      'pdf, xlsx, pptx = sys.argv[1], sys.argv[2], sys.argv[3]',
+      'pdf, xlsx, pptx, engine_pdf = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]',
       'bad = []',
       'def want(c, m):',
       '    if not c: bad.append(m)',
@@ -346,27 +358,31 @@ function layerElectron(dataRoot, outDir) {
       '    names = set(zipfile.ZipFile(path).namelist())',
       '    for r in required: want(r in names, f"{label}: missing {r}")',
       '    want(any(slide_re.match(n) for n in names), f"{label}: {slide_msg}")',
-      'if not os.path.isfile(pdf): bad.append(f"pdf: missing {pdf}")',
-      'else:',
-      '    with open(pdf, "rb") as f: head = f.read(5)',
-      '    want(head == b"%PDF-", f"pdf: bad magic {head!r}")',
-      '    want(os.path.getsize(pdf) > 0, "pdf: empty")',
+      'def check_pdf(path, label):',
+      '    if not os.path.isfile(path): bad.append(f"{label}: missing {path}"); return',
+      '    with open(path, "rb") as f: data = f.read()',
+      '    want(data[:5] == b"%PDF-", f"{label}: bad magic {data[:5]!r}")',
+      '    want(len(data) > 0, f"{label}: empty")',
+      '    want(b"%%EOF" in data[-2048:], f"{label}: no %%EOF trailer")',
+      'check_pdf(pdf, "pdf(printToPDF)")',
+      'check_pdf(engine_pdf, "pdf(host engine API)")',
       'check_zip(xlsx, "xlsx", ["[Content_Types].xml", "xl/workbook.xml"], re.compile(r"^xl/worksheets/sheet[0-9]+\\.xml$"), "no xl/worksheets/sheetN.xml")',
       'check_zip(pptx, "pptx", ["[Content_Types].xml", "ppt/presentation.xml"], re.compile(r"^ppt/slides/slide[0-9]+\\.xml$"), "no ppt/slides/slideN.xml")',
       'print("VALIDATION PASS (python stdlib zipfile + PDF header)" if not bad else "VALIDATION FAIL: " + "; ".join(bad))',
       'sys.exit(1 if bad else 0)',
     ].join('\n'),
-    [join(outDir, 'notes.pdf'), join(outDir, 'data.xlsx'), join(outDir, 'deck.pptx')],
+    [join(outDir, 'notes.pdf'), join(outDir, 'data.xlsx'), join(outDir, 'deck.pptx'), join(outDir, 'engine.pdf')],
     packagedDir,
   )
   const pdfBytes = existsSync(join(outDir, 'notes.pdf')) ? statSync(join(outDir, 'notes.pdf')).size : 0
   const xlsxBytes = existsSync(join(outDir, 'data.xlsx')) ? statSync(join(outDir, 'data.xlsx')).size : 0
   const pptxBytes = existsSync(join(outDir, 'deck.pptx')) ? statSync(join(outDir, 'deck.pptx')).size : 0
+  const enginePdfBytes = existsSync(join(outDir, 'engine.pdf')) ? statSync(join(outDir, 'engine.pdf')).size : 0
   results.push({
     layer: 'electron(packagedExportE2e)',
     ok: validation.status === 0,
     detail:
-      `${validation.out.trim().split('\n').pop()} | notes.pdf=${pdfBytes}B data.xlsx=${xlsxBytes}B deck.pptx=${pptxBytes}B` +
+      `${validation.out.trim().split('\n').pop()} | notes.pdf=${pdfBytes}B data.xlsx=${xlsxBytes}B deck.pptx=${pptxBytes}B engine.pdf=${enginePdfBytes}B` +
       (noSandbox ? ' | ran with --no-sandbox' : ''),
   })
 }

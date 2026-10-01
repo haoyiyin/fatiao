@@ -2,7 +2,7 @@
  * officeEngine.ts — P1-C2: where the staged LibreOffice engine lives, how the kit is made able to
  * find it, how a conversion is run, and how the kit's failures become OUR error codes.
  *
- * THE RESOLUTION PROBLEM (why this file exists at all)
+ * WHERE THE KIT COMES FROM (P1-C4 — why this is a path, not a bare specifier)
  * ---------------------------------------------------------------------------------------------
  * The engine payload (145–190 MB: a prebuilt LibreOffice + fonts + config, or the wasm build) is
  * staged by `scripts/stage-office-engine.mjs` into `resources/office/<platform>/node_modules/…` and
@@ -12,28 +12,33 @@
  *     require.resolve(`@deepseek-ai/libreoffice-kit-<target>/package.json`)
  *
  * from a require anchored at the kit's own file, and the public API (createConverter /
- * createConverterFactory / discoverRuntime) has **no path or env override**. In the packaged app
- * the kit body is inside app.asar, so its own ancestor search can never reach the extraResource —
- * `require.resolve` cannot walk out of an asar.
+ * createConverterFactory / discoverRuntime) has **no path or env override**.
  *
- * The supported seam is therefore Node's own: CJS resolution appends the directories listed in the
- * `NODE_PATH` environment variable (`Module.globalPaths`/`modulePaths`) AFTER the module's own
- * ancestors. Putting the staged tree's `node_modules` there makes the engine resolvable *by package
- * name* and shadows nothing that already resolves (global paths are a fallback, never a preference).
- * `Module._initPaths()` is what re-reads `process.env.NODE_PATH` into those folders; Node runs it once
- * at boot, so a value written at runtime is invisible to `require`/`require.resolve` until it is
- * called again. See `resolutionEntries()` for the exact entry level (it is NOT the one the C1
- * receipt documents — that one was measured to resolve nothing).
+ * Since P1-C4 the kit BODY (and its whole runtime dependency closure) is staged into that same
+ * tree, and this module loads it BY ABSOLUTE PATH from there. Why:
+ *   - the kit's entry points are ESM, and Node's ESM resolver ignores NODE_PATH (that seam only
+ *     feeds the CJS resolver) and cannot read app.asar. A kit loaded from `app.asar.unpacked` while
+ *     its ESM dependencies sat in `app.asar` resolved neither — measured out-of-repo, the CLI died
+ *     with `ERR_MODULE_NOT_FOUND: Cannot find package 'fflate'` while the identical artifact passed
+ *     inside the repo because Node's walk escaped `dist-electron/` into the monorepo's
+ *     node_modules (a false green — P0-B5/P1-C4);
+ *   - from `<root>/node_modules/@deepseek-ai/libreoffice-kit/lib/index.js` every bare specifier the
+ *     kit imports resolves inside the same tree, and the CJS `require.resolve(engine)` above walks
+ *     up to `<root>/node_modules` and finds the payload. One tree, no environment.
+ * `import(KIT_PACKAGE)` remains ONLY as a dev/repo fallback for a tree that was never staged (the
+ * in-repo selfchecks build exactly that fixture). In the packaged product the app bundle no longer
+ * contains the kit at all, so the fallback cannot mask a broken staged tree there.
  *
- * FAIL-CLOSED, in one sentence: if the staged root is not on disk, we report
- * `E_OFFICE_BINARY_MISSING` — we never silently fall back to "some engine that happens to resolve".
+ * FAIL-CLOSED, in one sentence: if the staged root is not on disk (or the staged kit entry is
+ * missing), we report `E_OFFICE_BINARY_MISSING` — we never silently fall back to "some engine that
+ * happens to resolve".
  */
 import { existsSync, mkdirSync, statSync, unlinkSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import Module from 'node:module'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve as resolvePath } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   FatiaoErrorCode,
   FONT_FALLBACK,
@@ -352,6 +357,40 @@ export function ensureEngineResolvable(root: string, opts: EnsureEngineOptions =
   return { ok: true, injected: missing.length > 0, resolvedPath: after, entries: add, nodePath: env.NODE_PATH }
 }
 
+// ── loading the kit: by absolute path from the staged tree (P1-C4) ──────────────────────────────
+
+type KitModule = typeof import('@deepseek-ai/libreoffice-kit')
+
+/** `<root>/node_modules/@deepseek-ai/libreoffice-kit/lib/index.js`, when it is really on disk. */
+export function stagedKitEntry(root: string | null | undefined): string | null {
+  if (!root) return null
+  const entry = join(root, 'node_modules', KIT_PACKAGE, 'lib', 'index.js')
+  return existsSync(entry) ? entry : null
+}
+
+/**
+ * Load the kit module. The staged absolute path wins whenever it exists: that copy's imports all
+ * resolve inside the staged tree, which is what makes a packaged build independent of the monorepo.
+ * The bare specifier is a dev fallback only (an unstaged repo checkout, and the engine fixtures the
+ * selfchecks build — those stage the engine package alone and keep loading the repo's kit).
+ * Returns null instead of throwing so a broken tree becomes E_OFFICE_BINARY_MISSING, not a crash.
+ */
+async function loadKit(root: string | null | undefined): Promise<KitModule | null> {
+  const entry = stagedKitEntry(root)
+  if (entry) {
+    try {
+      return (await import(pathToFileURL(entry).href)) as KitModule
+    } catch {
+      /* fall through to the bare specifier: a half-written tree must still be diagnosable */
+    }
+  }
+  try {
+    return (await import(KIT_PACKAGE)) as KitModule
+  } catch {
+    return null
+  }
+}
+
 // ── font configuration: shared fallback table + a cache directory outside the install tree ──────
 
 /**
@@ -510,8 +549,9 @@ export function classifyConversion(inputPath: string, outputPath: string, op: En
 }
 
 /** The installed kit's own matrix, for the drift assertion (sortable + comparable shape). */
-export async function engineFormatMatrix(): Promise<{ inputs: string[]; outputs: string[] }[]> {
-  const kit = await import('@deepseek-ai/libreoffice-kit')
+export async function engineFormatMatrix(root?: string): Promise<{ inputs: string[]; outputs: string[] }[]> {
+  const kit = await loadKit(root)
+  if (!kit) throw new Error('the libreoffice kit could not be loaded (not staged, and not resolvable by name)')
   return kit.CONVERSION_FORMATS.map((f) => ({ inputs: [...f.inputs], outputs: [...f.outputs] }))
 }
 
@@ -554,8 +594,10 @@ export async function getConverter(req: ConverterRequest = {}): Promise<GetConve
       message: 'Office 引擎未随包或未 stage（缺少 resources/office/<platform>）。',
     }
   }
-  const ensured = ensureEngineResolvable(resolved.root, { enginePackage: resolved.enginePackage ?? undefined, probeFrom: req.probeFrom })
-  if (!ensured.ok) {
+  const ensured = stagedKitEntry(resolved.root)
+    ? null
+    : ensureEngineResolvable(resolved.root, { enginePackage: resolved.enginePackage ?? undefined, probeFrom: req.probeFrom })
+  if (ensured && !ensured.ok) {
     return {
       ok: false,
       code: FatiaoErrorCode.OFFICE_BINARY_MISSING,
@@ -577,7 +619,14 @@ export async function getConverter(req: ConverterRequest = {}): Promise<GetConve
   // An EMPTY list would replace the kit's own defaults with nothing, so it must be OMITTED, never passed.
   if (Array.isArray(fallbacks) && fallbacks.length) options.fontFallbacks = fallbacks
 
-  const kit = await import('@deepseek-ai/libreoffice-kit')
+  const kit = await loadKit(resolved.root)
+  if (!kit) {
+    return {
+      ok: false,
+      code: FatiaoErrorCode.OFFICE_BINARY_MISSING,
+      message: `Office 引擎的 kit 本体无法加载（staged 树不完整：${join(resolved.root, 'node_modules', KIT_PACKAGE)}）。`,
+    }
+  }
   const converter = await kit.createConverter(options)
   cached = { converter, root: resolved.root, timeoutMs }
   installExitHook()

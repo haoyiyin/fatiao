@@ -16,7 +16,7 @@
 // Exit 0 = every declared payload is present, 1 = something is missing.
 
 import { createHash } from 'node:crypto'
-import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -84,6 +84,38 @@ function officePlatforms() {
       .filter((d) => d.isDirectory() && !d.name.startsWith('.') && d.name !== ENGINE_BIN_DIR)
       .map((d) => d.name)
       .sort(),
+  }
+}
+
+/**
+ * Read an .asar archive's directory table (P1-C4 gate: the kit must NOT be in the app bundle).
+ * Hand-rolled rather than importing @electron/asar, which is only a transitive dependency of
+ * electron-builder — a packaging gate must not depend on a package manager's dedupe luck.
+ * Layout: u32 pickle size | u32 header size | <header pickle: u32 json length | JSON | padding>.
+ * The JSON is located by its braces rather than by an offset, so padding/alignment changes cannot
+ * silently produce a truncated read (which would parse-fail and disable the check).
+ * Returns null when the layout is not recognised; the caller then reports a fact instead of
+ * failing, so a future asar format change degrades to "not checked" instead of a false alarm.
+ */
+function readAsarFiles(asarPath) {
+  let fd
+  try {
+    fd = openSync(asarPath, 'r')
+    const prefix = Buffer.alloc(8)
+    readSync(fd, prefix, 0, 8, 0)
+    const headerLen = prefix.readUInt32LE(4)
+    if (!headerLen || headerLen > 256 * 1024 * 1024) return null
+    const buf = Buffer.alloc(headerLen)
+    if (readSync(fd, buf, 0, headerLen, 8) !== headerLen) return null
+    const start = buf.indexOf('{')
+    const end = buf.lastIndexOf('}')
+    if (start < 0 || end <= start) return null
+    const parsed = JSON.parse(buf.subarray(start, end + 1).toString('utf8'))
+    return parsed && parsed.files ? parsed.files : null
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) closeSync(fd)
   }
 }
 
@@ -169,6 +201,72 @@ async function checkOffice(platform) {
           }
           facts.push(`${listed.length} files, ${(bytes / 1048576).toFixed(1)} MiB, receipt+prebuilds sha256 verified, longest path ${longest.length} chars`)
         }
+      }
+    }
+    // P1-C4: the kit BODY and its runtime dependency closure must ride in the same staged tree.
+    // The launcher runs <dir>/node_modules/@deepseek-ai/libreoffice-kit/lib/cli.js and the host
+    // loads .../lib/index.js by absolute path; every ESM import they make resolves inside this
+    // tree. An engine payload without the closure is exactly the "works in the repo, not in an
+    // install" state this gate exists to catch, so it is verified file-by-file against the receipt.
+    const kitDirName = 'node_modules/@deepseek-ai/libreoffice-kit'
+    const kitDir = join(dir, kitDirName)
+    if (!existsSync(join(kitDir, 'lib', 'cli.js'))) problems.push(`payload missing ${kitDirName}/lib/cli.js (the staged kit the launcher runs)`)
+    if (!existsSync(join(kitDir, 'lib', 'index.js'))) problems.push(`payload missing ${kitDirName}/lib/index.js (the kit the host loads)`)
+    if (!existsSync(join(kitDir, 'package.json'))) problems.push(`payload missing ${kitDirName}/package.json`)
+    if (receipt) {
+      const closure = receipt.runtimeClosure
+      if (!closure || typeof closure !== 'object') {
+        problems.push('receipt.runtimeClosure missing — the tree was staged by an older stage-office-engine.mjs')
+      } else {
+        const pkgs = Object.keys(closure.packages ?? {})
+        if (!pkgs.length) problems.push('receipt.runtimeClosure.packages is empty')
+        for (const pkgName of pkgs) {
+          if (!existsSync(join(dir, 'node_modules', pkgName, 'package.json'))) {
+            problems.push(`runtime closure package missing: node_modules/${pkgName}/package.json`)
+          }
+        }
+        const files = Object.entries(closure.files ?? {})
+        if (!files.length) problems.push('receipt.runtimeClosure.files is empty')
+        let closureBad = 0
+        let closureFirstBad = ''
+        for (const [rel, hash] of files) {
+          const p = join(dir, 'node_modules', rel)
+          if (!existsSync(p)) {
+            closureBad++
+            if (!closureFirstBad) closureFirstBad = `missing ${rel}`
+            continue
+          }
+          if ((await sha256File(p)) !== hash) {
+            closureBad++
+            if (!closureFirstBad) closureFirstBad = `sha256 mismatch ${rel}`
+          }
+        }
+        if (closureBad) problems.push(`${closureBad} runtime-closure file(s) missing/mismatched (${closureFirstBad})`)
+        const licenseDir = join(dir, closure.licensesDir ?? 'licenses')
+        const licenseCount = existsSync(licenseDir) ? readdirSync(licenseDir).length : 0
+        if (!licenseCount) problems.push('runtime closure license texts missing (licenses/ is absent or empty)')
+        if (!problems.length) facts.push(`${pkgs.length} kit/closure package(s), ${files.length} files hash-verified, ${licenseCount} license text(s)`)
+      }
+    }
+
+    // P1-C4, the other half of "exactly one copy": the kit must NOT also sit inside app.asar.
+    // Two copies resolve differently in different environments (the asar one cannot reach the
+    // staged closure, and vice versa) — that divergence IS the bug this change removes, so the
+    // gate refuses a build that reintroduces it.
+    const resourcesRoot = dirname(officeRoot)
+    const asarPath = join(resourcesRoot, 'app.asar')
+    if (existsSync(asarPath)) {
+      const files = readAsarFiles(asarPath)
+      if (!files) {
+        facts.push('app.asar directory table unreadable — kit-absence NOT checked here')
+      } else {
+        const bundled = files.node_modules && files.node_modules.files ? files.node_modules.files : {}
+        if ('@deepseek-ai' in bundled) {
+          problems.push('app.asar STILL contains node_modules/@deepseek-ai — the kit must ship only in the staged office tree (remove its asarUnpack/files inclusion)')
+        }
+        const unpacked = join(resourcesRoot, 'app.asar.unpacked', 'node_modules', '@deepseek-ai')
+        if (existsSync(unpacked)) problems.push(`app.asar.unpacked still holds @deepseek-ai (${unpacked}) — a second copy of the kit`)
+        if (!problems.length) facts.push('app.asar holds no @deepseek-ai copy')
       }
     }
   }

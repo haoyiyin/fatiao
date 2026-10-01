@@ -19,7 +19,7 @@ function ok(cond, label) {
   n++; console.log('PASS:', label)
 }
 
-const ALLOWED = new Set(['MIT', 'Apache-2.0', 'ISC', 'BSD-3-Clause', 'MPL-2.0'])
+const ALLOWED = new Set(['MIT', 'Apache-2.0', 'ISC', 'BSD-3-Clause', 'MPL-2.0', '0BSD'])
 
 // 每条都必须有非空 name/license，且 license 在闭集内（渲染层的 Tag 直接显示，拼错就是用户可见的错字）
 for (const item of OPEN_SOURCE_NOTICES) {
@@ -44,6 +44,24 @@ ok(notices.includes('@deepseek-ai/libreoffice-kit'), 'THIRD_PARTY_NOTICES names 
 ok(/MPL-2\.0/.test(notices), 'THIRD_PARTY_NOTICES carries the MPL-2.0 section')
 ok(notices.includes('sources/'), 'THIRD_PARTY_NOTICES documents the bundled source obligation')
 ok(notices.includes('licenses/'), 'THIRD_PARTY_NOTICES documents the bundled notice obligation')
+
+// P1-C4 漂移守卫：kit 本体 + 其 ESM 运行闭包现在随 staged 树一起进包（不再是 app.asar），
+// 所以关于页与根声明都必须真实反映这批新组件，且两处不得漂移。
+{
+  const closure = OPEN_SOURCE_NOTICES.find((i) => i.name === 'LibreOffice engine kit runtime closure')
+  ok(!!closure, 'the kit runtime closure has its own notice entry')
+  ok(closure.license === 'MIT', `the closure entry carries the majority licence (got ${closure.license})`)
+  for (const dep of ['fflate', 'brotli', 'restructure', 'unicode-trie', 'xmlchars', 'pako', 'tiny-inflate']) {
+    ok(closure.note.includes(dep), `the closure entry names ${dep}`)
+    ok(notices.includes(dep), `THIRD_PARTY_NOTICES names ${dep}`)
+  }
+  ok(
+    OPEN_SOURCE_NOTICES.some((i) => i.name === '@swc/helpers' && i.license === 'Apache-2.0'),
+    '@swc/helpers is listed under its real licence (Apache-2.0, not MIT)',
+  )
+  ok(OPEN_SOURCE_NOTICES.some((i) => i.name === 'tslib' && i.license === '0BSD'), 'tslib is listed as 0BSD')
+  ok(notices.includes('0BSD') && notices.includes('Apache-2.0'), 'THIRD_PARTY_NOTICES carries the 0BSD / Apache-2.0 texts')
+}
 
 // 上限守卫：关于页是一屏清单，条目失控增长会挤掉其他设置项
 ok(OPEN_SOURCE_NOTICES.length <= 40, `notice list stays bounded (${OPEN_SOURCE_NOTICES.length} <= 40)`)

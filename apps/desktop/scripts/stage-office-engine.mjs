@@ -5,8 +5,8 @@
 // verify-bundled-payloads.mjs can gate a build that forgot this step.
 //
 // WHY THIS EXISTS
-// The kit body (@deepseek-ai/libreoffice-kit, ~400 KB, an ordinary ESM dependency)
-// is not the engine. The engine is a per-platform optional package
+// The kit body (@deepseek-ai/libreoffice-kit, an ordinary ESM dependency) is not the
+// engine. The engine is a per-platform optional package
 // (@deepseek-ai/libreoffice-kit-<target>, 145-190 MB unpacked: a prebuilt
 // LibreOffice + its fonts/config). At runtime the kit finds that package *by npm
 // module name*, never by a path: see lib/index.js `resolveEngine()`
@@ -24,6 +24,28 @@
 // package resolves from there. (app.asar.unpacked cannot be used for this: 185 MB
 // of engine data would bloat the archive and the .exe could not be spawned
 // without unpacking, which is what extraResources is for.)
+//
+// P1-C4 — WHY THE KIT BODY IS STAGED HERE TOO (and why it is no longer in app.asar)
+// The kit's entry points are ESM. Node's ESM resolver *ignores* NODE_PATH (that seam
+// is a CJS `Module.globalPaths` concept) and it cannot read app.asar at all. So a
+// packaged app whose kit body sits in `app.asar.unpacked` while its dependencies sit
+// in `app.asar` resolves neither: measured out-of-repo, `dsoffice convert` dies with
+// `ERR_MODULE_NOT_FOUND: Cannot find package 'fflate'`, and the very same artifact
+// passes inside the repo only because Node's walk escapes `dist-electron/` into the
+// monorepo's node_modules (a false green — see P0-B5/P1-C4). Staging the kit body
+// next to the engine payload, together with its whole runtime dependency closure,
+// makes every import self-resolving from one tree:
+//
+//   from <staged>/node_modules/@deepseek-ai/libreoffice-kit/lib/cli.js
+//     → ESM  `import 'fflate'`            resolves <staged>/node_modules/fflate
+//     → CJS  `require.resolve('@deepseek-ai/libreoffice-kit-<target>/package.json')`
+//            walks up to <staged>/node_modules and finds the engine
+//
+// No NODE_PATH, no asar, no upward escape into a repo. The packager therefore keeps
+// exactly ONE copy of the kit: this staged tree (electron-builder excludes the kit
+// from the app bundle — see the `!node_modules/@deepseek-ai/libreoffice-kit/**`
+// negation in electron-builder*.yml). Two copies would behave differently in
+// different environments, which is the class of bug this change removes.
 //
 // readEngine() additionally hard-checks pkg.name / pkg.version against
 // ENGINE_VERSIONS and prebuilds.json {schemaVersion:1, status:"built", platform,
@@ -45,7 +67,7 @@
 // (the build directory is only renamed into place at the very end).
 
 import { createHash } from 'node:crypto'
-import { createReadStream, existsSync } from 'node:fs'
+import { createReadStream, existsSync, readFileSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { spawnSync } from 'node:child_process'
@@ -58,7 +80,7 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..', '..', '..')
 const APP = resolve(HERE, '..')
 const DEFAULT_OUT = join(APP, 'resources', 'office')
-const KIT_PKG = '@deepseek-ai/libreoffice-kit'
+const KIT_PACKAGE = '@deepseek-ai/libreoffice-kit'
 const ENGINE_PREFIX = '@deepseek-ai/libreoffice-kit'
 const SCHEMA_VERSION = 1
 
@@ -104,7 +126,7 @@ const require_ = createRequire(join(APP, 'package.json'))
 /** Read the kit's declared engine version for an engine target (falls back if unreadable). */
 function expectedVersion(engine) {
   try {
-    const kit = require_(`${KIT_PKG}/package.json`)
+    const kit = require_(`${KIT_PACKAGE}/package.json`)
     const v = kit.optionalDependencies?.[`${ENGINE_PREFIX}-${engine}`]
     if (typeof v === 'string' && v) return v
     if (engine === 'wasm' && typeof kit.version === 'string') return FALLBACK_VERSION
@@ -122,6 +144,110 @@ function findInstalled(engine) {
     return undefined
   }
 }
+
+// ── the kit body + its runtime dependency closure (P1-C4) ─────────────────────────────────────
+
+/**
+ * Packages deliberately left out of the staged closure, each with the evaluated reason.
+ * `optionalDependencies` are not followed in general (npm uses them for platform-only payloads
+ * that this tree does not need), but the exclusions below are load-bearing enough to be stated
+ * rather than implied.
+ */
+const RUNTIME_CLOSURE_SKIP = {
+  // koffi is loaded lazily inside `windowsPipes()`, the win32-only branch of `spawnNative()`
+  // (`lib/cli.js`: `if (process.platform !== "win32") return spawn(...)`). On Linux/macOS it is
+  // never `require`d; and koffi's actual binding is a platform package (`@koromix/koffi-*`), so
+  // staging it elsewhere would ship a native module that can never load.
+  koffi: 'required() only on win32 (windowsPipes → spawnNative); never loaded on this target',
+}
+
+/** Platform-only optional natives that ARE needed, per target platform. */
+const PLATFORM_OPTIONAL_DEPS = {
+  'win32-x64': { koffi: '@koromix/koffi-win32-x64' },
+  'win32-arm64': { koffi: '@koromix/koffi-win32-arm64' },
+}
+
+/** The kit body's own package directory, resolved the way the app resolves it today. */
+function findKitDir() {
+  try {
+    return dirname(require_.resolve(`${KIT_PACKAGE}/package.json`))
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Directory of an installed package, found the way Node will find it at runtime (from the
+ * *importing* package's own directory, so pnpm's nested vs hoisted layout is honoured). Resolves
+ * the package's package.json when it is exported, else its entry file, then walks up to the
+ * package root — `exports` maps routinely hide `./package.json` (fflate, @swc/helpers, …).
+ */
+function resolvePackageDir(fromDir, dep) {
+  const req = createRequire(join(fromDir, '__fatiao_resolve__.js'))
+  let entry
+  try {
+    entry = req.resolve(`${dep}/package.json`)
+  } catch {
+    entry = req.resolve(dep)
+  }
+  let dir = dirname(entry)
+  for (let i = 0; i < 16; i++) {
+    const pj = join(dir, 'package.json')
+    if (existsSync(pj)) {
+      try {
+        if (JSON.parse(readFileSync(pj, 'utf8')).name === dep) return dir
+      } catch {
+        /* unreadable manifest: keep walking up */
+      }
+    }
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  throw new Error(`cannot locate the package directory for "${dep}" from ${fromDir}`)
+}
+
+/**
+ * Every package the staged kit body loads at runtime: the kit itself plus its transitive
+ * `dependencies`, resolved from the importing package's directory. A name that resolves to two
+ * different directories is a hard error — the staged tree is flattened, so it cannot express
+ * npm's nesting, and silently picking one is exactly how an engine works on one machine and not
+ * another. Fail-closed, because an incomplete closure is invisible until a user converts a file.
+ */
+async function collectRuntimeClosure(kitDir, platform) {
+  const packages = new Map() // name -> { dir, version }
+  const skipped = new Set()
+  const queue = [{ name: KIT_PACKAGE, dir: kitDir }]
+  while (queue.length) {
+    const cur = queue.shift()
+    if (RUNTIME_CLOSURE_SKIP[cur.name] && !platform.startsWith('win32-')) {
+      skipped.add(cur.name)
+      continue
+    }
+    const already = packages.get(cur.name)
+    if (already) {
+      if (resolve(already.dir) !== resolve(cur.dir)) {
+        throw new Error(
+          `runtime closure needs two copies of "${cur.name}" (${already.dir} and ${cur.dir}); ` +
+            'a flattened staged tree cannot express that — stage them nested, or pin one version',
+        )
+      }
+      continue
+    }
+    const pkg = JSON.parse(await readFile(join(cur.dir, 'package.json'), 'utf8'))
+    packages.set(cur.name, { dir: cur.dir, version: pkg.version })
+    for (const dep of Object.keys(pkg.dependencies ?? {})) {
+      queue.push({ name: dep, dir: resolvePackageDir(cur.dir, dep) })
+    }
+    const opt = PLATFORM_OPTIONAL_DEPS[platform]?.[cur.name]
+    if (opt) queue.push({ name: opt, dir: resolvePackageDir(cur.dir, opt) })
+  }
+  if (!packages.has(KIT_PACKAGE)) throw new Error(`the runtime closure does not contain ${KIT_PACKAGE}`)
+  return { packages, skipped: [...skipped] }
+}
+
+/** License-bearing files a package ships at its root (upstream's own texts, never authored here). */
+const LICENSE_FILE_RE = /^(licen[cs]e|copying|notice|copyrightnotice)(\.[a-z0-9]+)?$/i
 
 async function sha256File(file) {
   const h = createHash('sha256')
@@ -260,6 +386,14 @@ async function stage({ platform, engine, out, from, forceRegistry }) {
       if (!existsSync(join(source.dir, required))) throw new Error(`MPL-2.0 obligation: the engine package has no ${required}/ directory`)
     }
 
+    // The kit body and its ESM closure ride in the same staged node_modules tree (P1-C4). Computed
+    // before anything is copied so a closure that cannot be expressed (a name needing two
+    // versions, a dependency that is not installed) fails the stage instead of publishing a tree
+    // that resolves on the build machine and nowhere else.
+    const kitDir = findKitDir()
+    if (!kitDir) throw new Error(`${KIT_PACKAGE} is not installed — it is what the staged CLI and the host load the engine through`)
+    const closure = await collectRuntimeClosure(kitDir, platform)
+
     // Build in a sibling temp dir, then rename into place — an interrupted or
     // failed run must never leave a directory that the packaging gate might read
     // as "staged".
@@ -270,6 +404,73 @@ async function stage({ platform, engine, out, from, forceRegistry }) {
       const engineDst = join(buildDir, 'node_modules', name)
       await mkdir(dirname(engineDst), { recursive: true })
       await cp(source.dir, engineDst, { recursive: true, dereference: false, force: true })
+
+      // Kit body + its runtime closure, flattened into the same node_modules/ (nested
+      // node_modules/ dirs are stripped: every edge is re-expressed as a top-level package,
+      // which the closure walk proved is conflict-free). License texts ride in licenses/.
+      const closureFiles = {}
+      const closureMeta = {}
+      const licensesDir = join(buildDir, 'licenses')
+      await mkdir(licensesDir, { recursive: true })
+      for (const [name_, info] of closure.packages) {
+        const dst = join(buildDir, 'node_modules', name_)
+        await mkdir(dirname(dst), { recursive: true })
+        await cp(info.dir, dst, {
+          recursive: true,
+          force: true,
+          dereference: false,
+          // Keep the *contents* of every package but drop npm's nesting; the flattening above is
+          // what makes the tree portable (a nested node_modules/ under a symlinked pnpm store can
+          // be a junction that does not survive a copy).
+          filter: (src) => basename(src) !== 'node_modules',
+        })
+        const copied = JSON.parse(await readFile(join(dst, 'package.json'), 'utf8'))
+        if (copied.name !== name_) throw new Error(`staged ${name_}/package.json declares name "${copied.name}"`)
+
+        const rels = await walkFiles(dst)
+        let bytes = 0
+        for (const rel of rels) {
+          const p = join(dst, rel)
+          closureFiles[`${name_}/${rel}`] = await sha256File(p)
+          bytes += (await stat(p)).size
+        }
+
+        // Licence obligations: ship the texts upstream actually ships. When a package ships no
+        // standalone licence file (fontkit/saxes/brotli/dfa do not), its README is copied instead —
+        // it is the upstream document that carries the licence statement, and inventing a text
+        // here would be worse than shipping none.
+        const rootEntries = await readdir(info.dir)
+        let licenseFiles = rootEntries.filter((f) => LICENSE_FILE_RE.test(f)).sort()
+        let readmeFallback = false
+        if (!licenseFiles.length && rootEntries.includes('README.md')) {
+          licenseFiles = ['README.md']
+          readmeFallback = true
+        }
+        const shippedLicenses = []
+        for (const f of licenseFiles) {
+          const out = join(licensesDir, `${name_.replace(/[/@]/g, '_')}-${f}`)
+          await cp(join(info.dir, f), out, { force: true })
+          shippedLicenses.push(basename(out))
+        }
+        closureMeta[name_] = {
+          version: copied.version,
+          path: `node_modules/${name_}`,
+          fileCount: rels.length,
+          bytes,
+          license: { declared: copied.license ?? null, files: shippedLicenses, readmeFallback },
+        }
+      }
+      const licenseCount = (await readdir(licensesDir)).length
+      for (const [rel, hash] of Object.entries(closureFiles)) {
+        const full = `${platform}/node_modules/${rel}`
+        if (full.length > longest.length) longest = { path: full, length: full.length }
+      }
+      if (longest.length > MAX_REL_PATH) {
+        throw new Error(
+          `staged path too long for Windows: ${longest.length} chars (limit ${MAX_REL_PATH})\n      ${longest.path}\n` +
+            '      Shorten the install root or flatten the payload before shipping.',
+        )
+      }
 
       const totalBytes = (await Promise.all(actual.map((f) => stat(join(source.dir, f))))).reduce((n, s) => n + s.size, 0)
 
@@ -305,6 +506,24 @@ async function stage({ platform, engine, out, from, forceRegistry }) {
           nodePathEntry: `office/${platform}/node_modules  (NODE_PATH entry: used AS a node_modules dir, i.e. it directly contains ${name})`,
           resolveBy: `require.resolve('${name}/package.json')`,
         },
+        // P1-C4: both the launcher and the host load the kit BY THIS ABSOLUTE PATH, and every
+        // import it makes resolves inside the same tree — no bare-specifier lookup, no NODE_PATH,
+        // no upward walk into a repo. See the file header for the measured failure this fixes.
+        kitEntry: `node_modules/${KIT_PACKAGE}/lib/cli.js`,
+        kitModule: `node_modules/${KIT_PACKAGE}/lib/index.js`,
+        runtimeClosure: {
+          why:
+            'the kit is ESM; Node ignores NODE_PATH for ESM and cannot read app.asar, so the kit ' +
+            'body and its whole runtime dependency closure must sit in one real node_modules tree',
+          resolvedFrom: relative(REPO, kitDir).split(sep).join('/') || kitDir,
+          layout: `office/${platform}/node_modules/<package>/**  (flattened: each package's nested node_modules/ is re-expressed as a sibling entry)`,
+          skipped: closure.skipped.map((n) => ({ name: n, why: RUNTIME_CLOSURE_SKIP[n] })),
+          packages: closureMeta,
+          fileCount: Object.keys(closureFiles).length,
+          bytes: Object.values(closureMeta).reduce((n, m) => n + m.bytes, 0),
+          licensesDir: 'licenses/',
+          files: closureFiles,
+        },
         stagedAt: new Date().toISOString(),
         fileCount: actual.length,
         hashedFileCount: Object.keys(hashes).length,
@@ -322,6 +541,11 @@ async function stage({ platform, engine, out, from, forceRegistry }) {
       console.log(`stage-office-engine: ${name}@${version} -> ${relative(REPO, dest) || dest}`)
       console.log(`  source        ${source.kind}${source.tarballSha256 ? ` (tarball sha256 ${source.tarballSha256.slice(0, 16)}…)` : ` (${source.path})`}`)
       console.log(`  files         ${actual.length} (${Object.keys(hashes).length} hash-verified against prebuilds.json)`)
+      console.log(
+        `  kit closure   ${closure.packages.size} package(s), ${Object.keys(closureFiles).length} files, ` +
+          `${(receipt.runtimeClosure.bytes / 1048576).toFixed(1)} MiB → node_modules/ (skipped: ${closure.skipped.join(', ') || 'none'})`,
+      )
+      console.log(`  licenses      ${licenseCount} text(s) → licenses/`)
       console.log(`  size          ${(totalBytes / 1048576).toFixed(1)} MiB`)
       console.log(`  longest path  ${longest.length} chars (limit ${MAX_REL_PATH})`)
       console.log(`  receipt       ${join(relative(REPO, dest) || dest, 'receipt.json')}`)

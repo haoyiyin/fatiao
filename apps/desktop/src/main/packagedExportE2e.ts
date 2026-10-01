@@ -11,6 +11,13 @@
  *                         place that actually exercises it.
  *   2. csv → xlsx         the pure-JS writer (xlsxOoxml.sheetToXlsx), no renderer involved.
  *   3. deck(html) → pptx  the pure-JS writer (exportFormats.htmlToPptxBuffer), no renderer involved.
+ *   4. docx → pdf         the HOST API road: officeEngine.convertWithEngine() → the staged
+ *                         LibreOffice engine (P1-C4). This is the in-process path the import /
+ *                         export / fidelity-PDF features use, and it must resolve its engine from
+ *                         the packaged `resources/office/<platform>/` tree with no monorepo in
+ *                         reach. Asserted here because only a real packaged Electron has
+ *                         `app.isPackaged=true` + `process.resourcesPath` set, which is what the
+ *                         engine-root discovery reads.
  *
  * HOW IT IS LAUNCHED — and why an env hook is needed at all
  *   FATIAO_E2E_ENTRY=packagedExportE2e <packaged-dir>/fatiao-desktop
@@ -35,11 +42,12 @@
  *                                 fail this entry, not hang the smoke.
  */
 import { app } from 'electron'
-import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ArtifactDocumentType } from './artifact/schema'
 import { exportArtifactFile, inspectPptxBuffer, withExportTimeout } from './artifact/export'
+import { convertWithEngine, resolveEngineRoot, stagedKitEntry } from './artifact/officeEngine'
 import { setArtifactDataRoot } from './artifact/store'
 import type { SheetModel } from './artifact/officeModel'
 
@@ -191,6 +199,78 @@ function deckHtmlDocument(): ArtifactDocumentType {
 
 // ── Runner ──────────────────────────────────────────────────────────────────
 
+/**
+ * Minimal but valid .docx (the same shape the CLI layer synthesizes): a zip with
+ * [Content_Types].xml, _rels/.rels and word/document.xml. Built here rather than read from the
+ * repo so the packaged smoke keeps proving "no repo files needed".
+ */
+async function docxFixture(): Promise<Buffer> {
+  const JSZip = (await import('jszip')).default
+  const zip = new JSZip()
+  zip.file(
+    '[Content_Types].xml',
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+      '</Types>',
+  )
+  zip.folder('_rels')!.file(
+    '.rels',
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+      '</Relationships>',
+  )
+  zip.folder('word')!.file(
+    'document.xml',
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+      '<w:p><w:r><w:t>Fatiao packaged host-API smoke 宿主引擎冒烟</w:t></w:r></w:p>' +
+      '<w:sectPr/></w:body></w:document>',
+  )
+  return zip.generateAsync({ type: 'nodebuffer' })
+}
+
+/**
+ * Road 4 — the HOST API. `convertWithEngine` is the in-process path the product uses; it must find
+ * the staged engine from `process.resourcesPath` alone. The assertion also pins that the host
+ * loaded the STAGED kit tree (`stagedKitEntry`), not a copy bundled into app.asar: that is the
+ * exact difference between "works in the repo" and "works in an install".
+ */
+async function runEngineJob(outDir: string, timeoutMs: number): Promise<void> {
+  const name = 'docx→pdf (host convertWithEngine)'
+  const inPath = join(outDir, 'engine-in.docx')
+  const outPath = join(outDir, 'engine.pdf')
+  try {
+    try {
+      // convertWithEngine refuses to overwrite an existing output path.
+      rmSync(outPath, { force: true })
+    } catch {
+      /* nothing to remove */
+    }
+    writeFileSync(inPath, await docxFixture())
+
+    const resolved = resolveEngineRoot()
+    const kit = stagedKitEntry(resolved.root)
+    if (!resolved.root) throw new Error('the packaged app found no staged engine root')
+    if (!kit) throw new Error(`no staged kit under ${resolved.root}/node_modules/@deepseek-ai/libreoffice-kit`)
+
+    const started = Date.now()
+    const res = await withExportTimeout(convertWithEngine({ inputPath: inPath, outputPath: outPath }), timeoutMs)
+    if (!res.ok) throw new Error(`convertWithEngine failed: ${res.code} ${res.message}`)
+    const buf = readFileSync(outPath)
+    if (buf.subarray(0, 5).toString('latin1') !== '%PDF-') throw new Error('output has no %PDF- header')
+    if (!buf.subarray(Math.max(0, buf.length - 1024)).toString('latin1').includes('%%EOF')) {
+      throw new Error('output has no %%EOF trailer (truncated?)')
+    }
+    record(name, true, `backend=${res.backend} missingFonts=${JSON.stringify(res.missingFonts)} stagedKit=${kit.replace(outDir, '<out>')} in ${Date.now() - started} ms`, buf.length)
+  } catch (e) {
+    record(name, false, `${name} failed: ${e instanceof Error ? e.message : String(e)}`, 0)
+  }
+}
+
 interface Job {
   name: keyof typeof OUT_NAMES
   doc: ArtifactDocumentType
@@ -238,6 +318,9 @@ async function main(): Promise<number> {
   for (const job of jobs) {
     await runJob(job, outDir, timeoutMs)
   }
+
+  // Road 4: the host API against the staged engine (P1-C4).
+  await runEngineJob(outDir, timeoutMs)
 
   const failed = results.filter((r) => !r.pass)
   const report = {

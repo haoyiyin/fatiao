@@ -4,22 +4,43 @@ rem POSIX sibling: dsoffice. The desktop host exports FATIAO_OFFICE_CLI pointing
 rem this file and prepends its directory to PATH.
 rem
 rem WHY A LAUNCHER AT ALL
-rem The engine payload (@deepseek-ai/libreoffice-kit-<platform>, 145-190 MB) is an
-rem electron-builder *extraResource*, while the kit body that owns lib\cli.js lives
-rem in the app's own module tree. The kit locates the engine by npm module name --
-rem require.resolve('@deepseek-ai/libreoffice-kit-<target>/package.json') -- and its
-rem public API has no path or env override. The only supported seam is Node's own
-rem NODE_PATH, and the LEVEL matters: every NODE_PATH entry is searched as if it
-rem were itself a node_modules directory, so the entry must be
+rem The engine payload (@deepseek-ai/libreoffice-kit-<platform>) AND the kit body that
+rem owns lib\cli.js are one electron-builder *extraResource* tree:
+rem
+rem   <resources>\office\<platform>\node_modules\@deepseek-ai\libreoffice-kit[-<target>]\
+rem
+rem The kit locates the engine by npm module name —
+rem require.resolve('@deepseek-ai/libreoffice-kit-<target>/package.json') — and its public
+rem API has no path or env override. That one require is CJS, so it resolves through the
+rem ordinary ancestor walk: from the staged kit's own lib\ directory Node reaches
+rem <resources>\office\<platform>\node_modules and finds the engine payload there.
+rem
+rem WHY THE KIT IS RUN FROM THE STAGED TREE, NOT FROM app.asar (P1-C4)
+rem The kit's entry points are ESM. Two measured facts decide the layout:
+rem   1. Node's ESM resolver does NOT consult NODE_PATH. NODE_PATH only feeds the CJS
+rem      resolver (Module.globalPaths), so putting the staged node_modules on NODE_PATH
+rem      cannot make `import "fflate"` work — and every ESM dependency of the kit
+rem      (fflate -> fontkit -> restructure / @swc/helpers, saxes -> xmlchars, ...) is
+rem      reached through a plain ESM import.
+rem   2. A kit loaded from inside app.asar cannot reach its dependencies either, and an
+rem      app.asar.unpacked kit body paired with an app.asar dependency closure resolves
+rem      neither: measured out-of-repo, `dsoffice convert` died with
+rem      ERR_MODULE_NOT_FOUND: Cannot find package 'fflate' while the SAME artifact
+rem      passed inside the repo only because Node's walk escaped dist-electron into the
+rem      monorepo's node_modules (a false green — P0-B5 / P1-C4).
+rem Staging the kit body next to the engine payload, together with its whole runtime
+rem dependency closure, makes the tree self-resolving.
+rem
+rem NODE_PATH is still exported because the CJS `require("koffi")` in the win32-only
+rem windowsPipes() path honours it (and any other CJS helper does). It is a fallback,
+rem never what makes the ESM closure resolve. The LEVEL matters: every NODE_PATH entry
+rem is searched as if it were itself a node_modules directory, so the entry must be
 rem <resources>\office\<platform>\node_modules (not its parent -- measured in P1-C2).
 rem
 rem WHY ELECTRON AND NOT `node`
-rem In a packaged build the kit body sits inside app.asar, and asar support exists
-rem only in Electron's own Node fork (measured on Electron 44: under
-rem ELECTRON_RUN_AS_NODE=1 the app binary loads an ESM entry from inside an .asar and
-rem resolves bare specifiers through NODE_PATH; plain `node` fails on the archive).
-rem ELECTRON_RUN_AS_NODE=1 makes the app binary behave as plain Node -- same
-rem precedent as the steam helper (src/main/workshop/steamHelper/helperHost.ts).
+rem ELECTRON_RUN_AS_NODE=1 makes the app binary behave as plain Node, so one interpreter
+rem ships with the product and no system Node is required. Same precedent as the steam
+rem helper (src/main/workshop/steamHelper/helperHost.ts).
 rem
 rem DEVELOPER / TEST OVERRIDES
 rem   FATIAO_OFFICE_ELECTRON  explicit Electron (or plain node) binary
@@ -46,25 +67,19 @@ if not exist "%STAGED_MODULES%\@deepseek-ai" goto :nopayload
 dir /b /ad "%STAGED_MODULES%\@deepseek-ai\libreoffice-kit-*" >nul 2>&1
 if errorlevel 1 goto :nopayload
 
-rem -- NODE_PATH: the staged node_modules, plus any dev/test extras ----------------
+rem -- the staged tree is the ONE place the kit lives (P1-C4). No app.asar / app.asar.unpacked
+rem    / repo fallback on purpose: a second copy of the kit would be resolved differently and
+rem    behave differently, which is the bug this change removes. Missing -> hard error. -----
+set "KIT_REL=node_modules\@deepseek-ai\libreoffice-kit\lib\cli.js"
+set "KIT_CLI=%FATIAO_OFFICE_KIT_CLI%"
+if not defined KIT_CLI if exist "%STAGED_MODULES%\@deepseek-ai\libreoffice-kit\lib\cli.js" set "KIT_CLI=%STAGED_MODULES%\@deepseek-ai\libreoffice-kit\lib\cli.js"
+if not defined KIT_CLI goto :nokit
+
+rem -- NODE_PATH: the staged node_modules, plus any dev/test extras. CJS fallback only:
+rem    ESM ignores NODE_PATH entirely. ----------------------------------------------
 set "NODE_PATH=%STAGED_MODULES%"
 if defined FATIAO_NODE set "NODE_PATH=%NODE_PATH%;%FATIAO_NODE%"
 if defined ORIG_NODE_PATH set "NODE_PATH=%NODE_PATH%;%ORIG_NODE_PATH%"
-
-rem -- lib\cli.js: first hit wins. app.asar.unpacked comes BEFORE app.asar on purpose:
-rem    measured in this batch, the kit's engine probe cannot work when the kit body is
-rem    loaded FROM inside an asar (Electron's asar-patched lstatSync answers null for a
-rem    miss where the kit tests for undefined), so an unpacked kit is the packaged
-rem    shape that works. The asar entry is virtual: only the archive itself can be
-rem    tested here, Electron resolves the rest. -------------------------------------
-set "KIT_REL=node_modules\@deepseek-ai\libreoffice-kit\lib\cli.js"
-set "KIT_CLI=%FATIAO_OFFICE_KIT_CLI%"
-if not defined KIT_CLI if exist "%OFFICE_DIR%\kit\lib\cli.js" set "KIT_CLI=%OFFICE_DIR%\kit\lib\cli.js"
-if not defined KIT_CLI if exist "%RESOURCES%\app.asar.unpacked\%KIT_REL%" set "KIT_CLI=%RESOURCES%\app.asar.unpacked\%KIT_REL%"
-if not defined KIT_CLI if exist "%RESOURCES%\app.asar" set "KIT_CLI=%RESOURCES%\app.asar\%KIT_REL%"
-if not defined KIT_CLI if exist "%RESOURCES%\..\..\..\%KIT_REL%" set "KIT_CLI=%RESOURCES%\..\..\..\%KIT_REL%"
-if not defined KIT_CLI if exist "%STAGED_MODULES%\@deepseek-ai\libreoffice-kit\lib\cli.js" set "KIT_CLI=%STAGED_MODULES%\@deepseek-ai\libreoffice-kit\lib\cli.js"
-if not defined KIT_CLI goto :nokit
 
 rem -- the interpreter: the app's own Electron, else the dev checkout, else node ---
 set "ELECTRON_BIN=%FATIAO_OFFICE_ELECTRON%"
@@ -84,8 +99,8 @@ endlocal & exit /b %RC%
 endlocal & exit /b 4
 
 :nokit
->&2 echo dsoffice: cannot locate the engine CLI (%KIT_REL%): looked in ^<resources^>\office\kit,^
- app.asar[.unpacked], the staged tree and the dev repo. Set FATIAO_OFFICE_KIT_CLI to override.
+>&2 echo dsoffice: cannot locate the engine CLI in the staged tree (%STAGED_MODULES%\%KIT_REL%).^
+ Re-stage it with "node apps/desktop/scripts/stage-office-engine.mjs --platform %PLATFORM%", or set FATIAO_OFFICE_KIT_CLI to override.
 endlocal & exit /b 5
 
 :noelectron

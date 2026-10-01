@@ -33,6 +33,13 @@ files:
   # anyway). 引擎一律经 resources/office/<platform>/ 随包（见 extraResources 与
   # scripts/stage-office-engine.mjs），所以这里必须排除。
   - '!node_modules/@deepseek-ai/libreoffice-kit-*/**'
+  # P1-C4: the kit BODY is excluded too. It ships in resources/office/<platform>/node_modules/
+  # with its whole ESM closure, and BOTH the launcher and the host load it from there by absolute
+  # path. Keeping a second copy in app.asar would be a copy that resolves differently (its ESM
+  # imports cannot be satisfied from inside the archive) — exactly the "works here, not there"
+  # bug this change removes. Nothing else imports the package at runtime: officeEngine.ts is the
+  # only consumer and it now loads the staged path.
+  - '!node_modules/@deepseek-ai/libreoffice-kit/**'
 asar: true
 extraResources:
   # 引擎启动器（dsoffice / dsoffice.cmd，P1-C3）：技能侧与宿主的 officeCli.ts 都按
@@ -63,13 +70,9 @@ extraResources:
   - from: build/trayTemplate@2x.png
     to: tray/trayTemplate@2x.png
 asarUnpack:
-  # 引擎包本体必须解包到 app.asar.unpacked：kit 用 lstatSync(p,{throwIfNoEntry:false}) 判断
-  # 平台包是否存在，而在 asar 内 Electron 的补丁实现返回 null（不是 undefined），
-  # 于是「本机没有的原生包」被读成「已安装」→ CLI 报 "Installed LibreOfficeKit package is
-  # incomplete"，不再回退到随包的 wasm 引擎（P1-C3 在 Linux 实测）。解包后探测走真实
-  # 文件系统，能正确判断「没有原生包 → 用 wasm」。注意只解包 kit 本体（~300 KB），
-  # 平台引擎包见下面的 files 排除项，不要一起解包。
-  - "**/node_modules/@deepseek-ai/libreoffice-kit/**"
+  # P1-C4: the kit BODY is NOT unpacked here any more — it ships inside the staged
+  # resources/office/<platform>/node_modules/ tree (single copy, loaded by absolute path by both
+  # the launcher and the host). See the files: exclusion above and stage-office-engine.mjs.
   - "**/*.node"
   - "**/*.dylib"
   - "**/koffi/**"

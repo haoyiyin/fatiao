@@ -28,6 +28,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
@@ -182,26 +183,30 @@ try {
         assert(to === `office/${from}`, `${yml}: resources/office/${from} must land at office/${from} (got ${to})`)
       }
     }
-    // 打包完整性：引擎只能在 resources/office/<platform>/ 里随包一份。平台引擎包是 kit 的
-    // production deps，不排除的话 electron-builder 会把它们再塞进 app.asar（多一份 ~182 MB，
-    // 而且 asar 里的原生二进制根本执行不了）。
+    // 打包完整性（P1-C4）：引擎与 kit 本体只能在 resources/office/<platform>/ 里随包一份。
+    // 平台引擎包是 kit 的 production deps，不排除的话 electron-builder 会把它们再塞进 app.asar
+    // （多一份 ~182 MB，而且 asar 里的原生二进制根本执行不了）。kit 本体同样排除：它随 staged 树
+    // 走，宿主与启动器都按绝对路径从那里加载；留在 asar 里就会变成「两份、在不同环境下解析不同」
+    // 的副本 —— 这正是本次修复的故障类别。
     for (const yml of ['electron-builder.yml', 'electron-builder.arm64.yml']) {
       const text = readFileSync(join(REPO, 'apps', 'desktop', yml), 'utf8')
       assert(
         text.includes("- '!node_modules/@deepseek-ai/libreoffice-kit-*/**'"),
         `${yml}: excludes the engine platform packages from the app bundle`,
       )
-      // kit 本体必须解包：asar 内的 lstatSync 探测会把「不存在的原生包」读成「已安装」，
-      // 于是不回退到随包 wasm 引擎（实测报 Installed LibreOfficeKit package is incomplete）。
       // 启动器必须进包：技能与 officeCli.ts 都按 <resources>/office/bin 找 dsoffice。
       assert(
         /- from: resources\/office\/bin\n\s+to: office\/bin/.test(text),
         `${yml}: ships the engine launchers to office/bin`,
       )
-      const unpack = text.slice(text.indexOf('asarUnpack:'))
       assert(
-        /\*\*\/node_modules\/@deepseek-ai\/libreoffice-kit\/\*\*/.test(unpack.slice(0, unpack.indexOf('win:'))),
-        `${yml}: asar-unpacks the kit body (so its engine probe hits the real filesystem)`,
+        text.includes("- '!node_modules/@deepseek-ai/libreoffice-kit/**'"),
+        `${yml}: excludes the kit body from app.asar (exactly one copy, in the staged tree)`,
+      )
+      const unpack = text.slice(text.indexOf('asarUnpack:'), text.indexOf('win:'))
+      assert(
+        !/node_modules\/@deepseek-ai\/libreoffice-kit/.test(unpack),
+        `${yml}: does NOT asar-unpack the kit body any more (it ships in resources/office/<platform>/)`,
       )
     }
 
@@ -257,68 +262,69 @@ try {
     assert(existsSync(join(out, 'linux-x64', 'receipt.json')), 'staged under office/linux-x64/, not office/wasm/')
     const lr = JSON.parse(await readFile(join(out, 'linux-x64', 'receipt.json'), 'utf8'))
     assert(lr.platform === 'linux-x64' && lr.engineTarget === 'wasm' && lr.enginePackage === engine, `linux-x64 receipt maps to the wasm engine (${lr.engineTarget} -> ${lr.enginePackage}@${lr.enginePackageVersion})`)
-    // Rebuild the tree the packaged app will have: <root>/node_modules/@deepseek-ai/
-    // holds the engine payload (extraResources) *and* the kit body (which ships in
-    // the asar in production, and is copied here so the child resolves the staged
-    // engine rather than the repo's own installed copy).
-    const fixture = join(wasmRoot, 'fixture')
-    const nm = join(fixture, 'node_modules')
-    await mkdir(join(nm, '@deepseek-ai'), { recursive: true })
-    await cp(join(out, 'linux-x64', 'node_modules', engine), join(nm, engine), { recursive: true })
-    await cp(join(REPO, 'node_modules', '@deepseek-ai', 'libreoffice-kit'), join(nm, '@deepseek-ai', 'libreoffice-kit'), { recursive: true })
-    // The kit's own ESM imports (fflate/fontkit/saxes) live in the app's bundled
-    // node_modules; link the repo's tree so they load without copying 600 packages.
-    let linked = 0
-    for (const e of await readdir(join(REPO, 'node_modules'))) {
-      if (e === '@deepseek-ai') continue
-      try { await symlink(join(REPO, 'node_modules', e), join(nm, e)); linked++ } catch { /* already linked */ }
+    // P1-C4: the staged tree must resolve ALL of the kit's runtime imports by itself. No symlinks
+    // into the repo's node_modules, no NODE_PATH, cwd inside the temp fixture — i.e. exactly the
+    // environment of an install placed outside the repo. The previous version of this block linked
+    // the repo's ~600 packages into the fixture, so it passed while the packaged artifact was
+    // broken (`ERR_MODULE_NOT_FOUND: Cannot find package 'fflate'` out-of-repo). A check that
+    // borrows the monorepo cannot see the bug it is supposed to catch.
+    const nm = join(out, 'linux-x64', 'node_modules')
+    const kitDir = join(nm, '@deepseek-ai', 'libreoffice-kit')
+    if (!assert(existsSync(join(kitDir, 'lib', 'cli.js')), 'the staged tree carries the kit CLI (node_modules/@deepseek-ai/libreoffice-kit/lib/cli.js)')) {
+      throw new Error('the staged tree has no kit CLI to run')
     }
-    ok(`staged layout rebuilt for execution (${linked} dependency links)`)
+    assert(existsSync(join(kitDir, 'lib', 'index.js')), 'the staged tree carries the kit module the host loads')
+    assert(lr.kitEntry === 'node_modules/@deepseek-ai/libreoffice-kit/lib/cli.js', `receipt points at the staged kit CLI (${lr.kitEntry})`)
+    const closurePkgs = Object.keys(lr.runtimeClosure?.packages ?? {})
+    assert(closurePkgs.length > 0, `receipt records the staged runtime closure (${closurePkgs.length} packages, ${lr.runtimeClosure?.fileCount ?? 0} files)`)
+    assert(!closurePkgs.includes('koffi'), 'linux-x64 does not stage koffi (it is required() only on win32)')
+    const licenseTexts = existsSync(join(out, 'linux-x64', 'licenses')) ? readdirSync(join(out, 'linux-x64', 'licenses')) : []
+    assert(licenseTexts.length >= closurePkgs.length - 1, `licence texts ride along for the closure (${licenseTexts.length} texts for ${closurePkgs.length} packages)`)
 
-    const inputPath = join(fixture, 'in.docx')
-    const outputPath = join(fixture, 'out.pdf')
+    // Every closure package must resolve INSIDE the staged tree, from the kit's own anchor — the
+    // same resolution the staged CLI performs. Anything landing outside is a link back to the
+    // monorepo, i.e. the false green this change removes.
+    const kitRequire = createRequire(join(kitDir, 'lib', 'index.js'))
+    const outside = []
+    for (const pkgName of closurePkgs) {
+      try {
+        const resolved = kitRequire.resolve(pkgName)
+        if (!resolved.startsWith(nm)) outside.push(`${pkgName} → ${resolved}`)
+      } catch {
+        outside.push(`${pkgName} → unresolvable`)
+      }
+    }
+    assert(outside.length === 0, `all ${closurePkgs.length} closure package(s) resolve inside the staged tree${outside.length ? ` (outside: ${outside.slice(0, 3).join('; ')})` : ''}`)
+
+    const inputPath = join(wasmRoot, 'in.docx')
+    const outputPath = join(wasmRoot, 'out.pdf')
     const zip = new JSZip()
     zip.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
     zip.folder('_rels').file('.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
     zip.folder('word').file('document.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello Fatiao staged wasm engine</w:t></w:r></w:p></w:body></w:document>')
     await writeFile(inputPath, await zip.generateAsync({ type: 'nodebuffer' }))
 
-    const kitEntry = join(nm, '@deepseek-ai', 'libreoffice-kit', 'lib', 'index.js')
-    const child = join(fixture, 'run.mjs')
-    await writeFile(child, `import { createRequire } from 'node:module'
-import { readFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
-const [kitEntry, engine, inputPath, outputPath, stagedRoot] = process.argv.slice(2)
-const req = createRequire(kitEntry)
-const resolved = req.resolve(\`\${engine}/package.json\`)
-if (!resolved.startsWith(stagedRoot)) throw new Error('engine resolved OUTSIDE the staged root: ' + resolved)
-const pkg = JSON.parse(await readFile(resolved, 'utf8'))
-const manifest = JSON.parse(await readFile(join(dirname(resolved), 'prebuilds.json'), 'utf8'))
-if (pkg.name !== engine || pkg.version !== '0.1.4' || manifest.version !== pkg.version || manifest.schemaVersion !== 1 || manifest.status !== 'built' || manifest.platform !== 'wasm' || manifest.engine.kind !== 'wasm') throw new Error('staged manifest is not a valid wasm engine')
-const { createConverter } = await import(kitEntry)
-const converter = await createConverter({ timeoutMs: 120000, fontMetadataCacheDirectory: false })
-try {
-  const result = await converter.render({ inputPath, outputPath })
-  const pdf = await readFile(outputPath)
-  const magic = pdf.subarray(0, 5).toString('latin1')
-  if (magic !== '%PDF-' || pdf.length === 0) throw new Error('output is not a PDF (magic ' + magic + ')')
-  if (result.backend !== 'wasm') throw new Error('expected the wasm backend, got ' + result.backend)
-  if (!Array.isArray(result.missingFonts)) throw new Error('missingFonts is not an array')
-  console.log(JSON.stringify({ resolved, version: pkg.version, backend: result.backend, missingFonts: result.missingFonts, pdfBytes: pdf.length }))
-} finally { await converter.dispose() }
-`)
-    const e = spawnSync(process.execPath, [child, kitEntry, engine, inputPath, outputPath, nm], { encoding: 'utf8', cwd: fixture, timeout: 600_000 })
+    // Run the staged CLI with plain `node`, an EMPTY NODE_PATH and cwd in the temp fixture: ESM
+    // resolution has nothing but the staged tree to work with, so a conversion proves the closure
+    // is complete.
+    const env = { ...process.env }
+    delete env.NODE_PATH
+    const e = spawnSync(process.execPath, [join(kitDir, 'lib', 'cli.js'), 'convert', '--input', inputPath, '--output', outputPath], {
+      encoding: 'utf8',
+      cwd: wasmRoot,
+      timeout: 600_000,
+      env,
+    })
     if (e.status !== 0) {
-      fail(`wasm conversion exited ${e.status}: ${(e.stderr || '').split('\n').slice(0, 4).join(' | ') || e.stdout}`)
+      fail(`staged CLI conversion exited ${e.status}: ${(e.stderr || '').split('\n').slice(0, 6).join(' | ') || e.stdout}`)
     } else {
-      const info = JSON.parse(e.stdout.trim().split('\n').pop())
-      assert(info.resolved.startsWith(nm), `kit resolved the engine from the staged tree (${info.resolved.replace(nm, '<staged>')})`)
-      assert(info.backend === 'wasm', 'converter reported the wasm backend')
-      assert(info.pdfBytes > 0, `docx rendered to a real PDF (${info.pdfBytes} bytes, %PDF-)`)
-      assert(Array.isArray(info.missingFonts), `missingFonts is an array (${JSON.stringify(info.missingFonts)})`)
+      const pdf = await readFile(outputPath)
+      assert(pdf.length > 0 && pdf.subarray(0, 5).toString('latin1') === '%PDF-', `the staged CLI rendered a real PDF with no repo in reach (${pdf.length} bytes)`)
+      assert(/"backend":"wasm"/.test(e.stdout ?? ''), `the staged CLI reported the wasm backend (${(e.stdout ?? '').trim().split('\n').pop()})`)
     }
     const wr = JSON.parse(await readFile(join(out, 'linux-x64', 'receipt.json'), 'utf8'))
     console.log(`       linux-x64 receipt: ${wr.enginePackage}@${wr.enginePackageVersion}, ${(wr.totalBytes / 1048576).toFixed(1)} MiB, longest path ${wr.longestRelativePath.length}`)
+    console.log(`       runtime closure: ${closurePkgs.length} packages, ${wr.runtimeClosure.fileCount} files, ${(wr.runtimeClosure.bytes / 1048576).toFixed(1)} MiB, skipped ${JSON.stringify(wr.runtimeClosure.skipped)}`)
   }
 } finally {
   if (wasmRoot) await rm(wasmRoot, { recursive: true, force: true })
