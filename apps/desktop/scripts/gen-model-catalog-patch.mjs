@@ -69,10 +69,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const here = dirname(fileURLToPath(import.meta.url)) // apps/desktop/scripts
 const repoRoot = resolve(here, '../../..')
 
-/** Maintainer-downloaded pi-ai 0.99.1 dump (2026-09-29). Override with --new-dir. */
-const DEFAULT_NEW_DIR =
-  process.env.FATIAO_PI_AI_CATALOG_DIR ||
-  '/home/user/.hermes/cache/scratch/pi-compare/pi-ai-099/package/dist/providers/data'
+/**
+ * Maintainer-downloaded pi-ai dump. **No hardcoded path**: 以前这里默认指向维护者构建机上的
+ * `/home/user/.hermes/cache/scratch/...`，那是把本机目录结构写进了仓库（P0-B6 隐私扫描的反例：
+ * 换个人/换台机器就必然失败，而且一旦这个字符串随产物出去就是内部信息）。现在必须显式给：
+ * `--new-dir <dir>` 或 `FATIAO_PI_AI_CATALOG_DIR=<dir>`，两者都没有就报错退出。
+ */
+const DEFAULT_NEW_DIR = process.env.FATIAO_PI_AI_CATALOG_DIR || ''
 const DEFAULT_SOURCE = '@earendil-works/pi-ai@0.99.1'
 const DEFAULT_OUT_DIR = resolve(here, '../src/main/agent/modelCatalog')
 
@@ -265,6 +268,18 @@ function sameParams(a, b) {
 // ── main ─────────────────────────────────────────────────────────────────────
 
 const args = parseArgs(process.argv.slice(2))
+
+// 没有 --new-dir 也没有 FATIAO_PI_AI_CATALOG_DIR 就**不猜路径**：这个脚本以前默认指向维护者
+// 构建机上的 /home/user/.hermes/cache/scratch/...，等于把本机目录写进仓库（P0-B6 反例）。
+if (!args.newDir) {
+  console.error(
+    'gen-model-catalog-patch: --new-dir (or FATIAO_PI_AI_CATALOG_DIR) is required — this script no\n' +
+      'longer carries a maintainer-machine default path. Point it at the directory of\n' +
+      '`<providerId>.json` dumps downloaded from the newer pi-ai package.\n' +
+      'usage: node apps/desktop/scripts/gen-model-catalog-patch.mjs --new-dir <dir> [--source <label>] [--out-dir <dir>] [--check] [--quiet]',
+  )
+  process.exit(2)
+}
 const pinned = await loadPinnedCatalog()
 const { providers: fresh, manifest } = loadNewCatalog(args.newDir)
 const generatedAt = new Date().toISOString().slice(0, 10)

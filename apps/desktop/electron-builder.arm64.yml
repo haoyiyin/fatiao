@@ -134,8 +134,9 @@ mac:
   target:
     - target: dir
       arch: [arm64]
-  # DeepSeek LibreOffice engine (see the win section above). macOS arm64 ships the
-  # darwin-arm64 payload; staged by `stage-office-engine.mjs --platform darwin-arm64`.
+  # DeepSeek LibreOffice engine (see the win section above for the full rationale).
+  # macOS arm64 ships the darwin-arm64 payload; staged by
+  # `stage-office-engine.mjs --platform darwin-arm64`.
   extraResources:
     - from: resources/office/darwin-arm64
       to: office/darwin-arm64

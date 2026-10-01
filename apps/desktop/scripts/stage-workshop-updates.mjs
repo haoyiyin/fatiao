@@ -23,6 +23,7 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync, readFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -193,6 +194,23 @@ for (const t of targets) {
     title: m.title ?? '(missing online title!)',
     vis: m.visibility ?? 0,
   })
+}
+
+// P0-B6: 上传前扫暂存内容。工坊内容一旦发出去就收不回来，所以这里 fail-closed：
+// 命中就不写 VDF、非 0 退出（由人去看上面列出的命中行）。
+if (APPLY) {
+  const stagedFolders = rows.filter((r) => r.status === 'staged' && r.contentFolder).map((r) => r.contentFolder)
+  if (stagedFolders.length) {
+    const scan = spawnSync(
+      process.execPath,
+      [join(HERE, 'privacy-scan.mjs'), ...stagedFolders.flatMap((dir) => ['--dir', dir])],
+      { stdio: 'inherit' },
+    )
+    if (scan.status !== 0) {
+      console.error(`\nstage-workshop-updates: privacy scan refused to pass (exit ${scan.status}) — VDFs NOT written.`)
+      process.exit(1)
+    }
+  }
 }
 
 if (APPLY) {
