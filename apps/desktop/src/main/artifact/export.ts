@@ -98,18 +98,91 @@ export interface PptxInspection {
   shapes: number
   pictures: number
   imageOnly: boolean
+  /**
+   * issue #14: pictures whose own area is >= `PPTX_COVER_THRESHOLD` of the slide canvas. This — not
+   * `pictures >= pages` — is what marks a deck as "covered" (full-page image over the text).
+   */
+  coveredPictures: number
+  /** Largest single-picture coverage ratio observed (0 when nothing was measurable). */
+  maxCoverage: number
+  /** The slide canvas read from `p:sldSz` (EMU); `null` when the part or its geometry is absent. */
+  canvas: { cx: number; cy: number } | null
+  /**
+   * True when `p:sldSz` is missing/unparseable. Coverage is then UNKNOWN — we deliberately do NOT
+   * label the deck covered (a false "covered" is worse than a missed one), and this field records
+   * the situation for diagnosis.
+   */
+  canvasMissing: boolean
+  /**
+   * Pictures whose coverage could not be computed: their own `<a:ext cx cy>` was absent/unparseable,
+   * or the slide canvas was unknown. Diagnostic only — such a picture never counts as covered.
+   */
+  picturesWithoutGeometry: number
 }
 
+// issue #14: a rasterized/degraded deck carries one picture that fills the slide (coverage ~1.0);
+// a normal deck may carry a decorative inline picture (measured on the reporter's deck: a 64x64
+// image on a 1280x720 canvas = 0.005% of the area). 0.7 sits far above decorative art and far
+// enough below a true full-bleed raster (which is ~1.0, or larger when the picture overflows) that
+// small crop/rounding differences do not flip the label.
+export const PPTX_COVER_THRESHOLD = 0.7
+
 const PPTX_SLIDE_RE = /^ppt\/slides\/slide\d+\.xml$/
+const PPTX_PRESENTATION_PART = 'ppt/presentation.xml'
+
+/** Pull integer `cx`/`cy` (EMU) out of an attribute string, in either order; null if unusable. */
+function parseEmuExtent(attrs: string): { cx: number; cy: number } | null {
+  const cx = /(?:^|\s)cx="(\d+)"/.exec(attrs)
+  const cy = /(?:^|\s)cy="(\d+)"/.exec(attrs)
+  if (!cx || !cy) return null
+  const w = Number(cx[1])
+  const h = Number(cy[1])
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null
+  return { cx: w, cy: h }
+}
+
+/** The slide canvas declared by `p:sldSz` (EMU), or null when the presentation part is silent. */
+function parseSlideCanvas(presentationXml: string): { cx: number; cy: number } | null {
+  const m = /<p:sldSz\b([^>]*?)\/?>/.exec(presentationXml)
+  return m ? parseEmuExtent(m[1]) : null
+}
+
+/**
+ * The `<a:ext cx cy>` of every `<p:pic>` on a slide, in document order (null when unreadable).
+ * `<a:ext>` also appears inside `<a:extLst>` with a `uri` and no geometry, so only a matching pair
+ * of positive `cx`/`cy` counts.
+ */
+function pictureExtents(slideXml: string): Array<{ cx: number; cy: number } | null> {
+  const out: Array<{ cx: number; cy: number } | null> = []
+  const picRe = /<p:pic\b[^>]*>([\s\S]*?)<\/p:pic>/g
+  let pic: RegExpExecArray | null
+  while ((pic = picRe.exec(slideXml))) {
+    const extRe = /<a:ext\b([^>]*?)\/?>/g
+    let ext: RegExpExecArray | null
+    let extent: { cx: number; cy: number } | null = null
+    while ((ext = extRe.exec(pic[1]))) {
+      extent = parseEmuExtent(ext[1])
+      if (extent) break
+    }
+    out.push(extent)
+  }
+  return out
+}
 
 export async function inspectPptxBuffer(buffer: Buffer): Promise<PptxInspection> {
   const JSZip = (await import('jszip')).default
   const zip = await JSZip.loadAsync(buffer)
   const slideNames = Object.keys(zip.files).filter((n) => PPTX_SLIDE_RE.test(n))
+  const presentationXml = await zip.file(PPTX_PRESENTATION_PART)?.async('string')
+  const canvas = presentationXml ? parseSlideCanvas(presentationXml) : null
+  const canvasArea = canvas ? canvas.cx * canvas.cy : 0
   let textObjects = 0
   let texts = 0
   let shapes = 0
   let pictures = 0
+  let coveredPictures = 0
+  let maxCoverage = 0
+  let picturesWithoutGeometry = 0
   for (const name of slideNames) {
     const xml = await zip.file(name)?.async('string')
     if (!xml) continue
@@ -118,10 +191,34 @@ export async function inspectPptxBuffer(buffer: Buffer): Promise<PptxInspection>
     texts += (xml.match(/<a:t[ >/]/g) ?? []).length
     shapes += (xml.match(/<p:sp[ >]/g) ?? []).length
     pictures += (xml.match(/<p:pic[ >]/g) ?? []).length
+    for (const ext of pictureExtents(xml)) {
+      // Unknown canvas OR unreadable picture geometry → coverage cannot be computed: never covered.
+      if (!ext || canvasArea <= 0) {
+        picturesWithoutGeometry++
+        continue
+      }
+      const coverage = (ext.cx * ext.cy) / canvasArea
+      if (coverage > maxCoverage) maxCoverage = coverage
+      if (coverage >= PPTX_COVER_THRESHOLD) coveredPictures++
+    }
   }
   const pages = slideNames.length
-  const imageOnly = pages > 0 && (textObjects === 0 || pictures >= pages)
-  return { pages, textObjects, texts, shapes, pictures, imageOnly }
+  // imageOnly keeps its original meaning: no editable text at all, OR a text-bearing deck that is
+  // actually covered by a full-page picture. `pictures >= pages` alone no longer triggers it.
+  const imageOnly = pages > 0 && (textObjects === 0 || coveredPictures > 0)
+  return {
+    pages,
+    textObjects,
+    texts,
+    shapes,
+    pictures,
+    imageOnly,
+    coveredPictures,
+    maxCoverage,
+    canvas,
+    canvasMissing: canvasArea <= 0,
+    picturesWithoutGeometry,
+  }
 }
 
 /** The label is diagnostics: a package we cannot read must not fail the export (fail-open, loud). */

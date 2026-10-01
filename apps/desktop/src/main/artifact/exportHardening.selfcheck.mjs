@@ -167,14 +167,28 @@ const watchdog = setTimeout(() => {
 
 {
   const JSZip = (await import('jszip')).default
-  const picSlide = '<p:sld><p:cSld><p:spTree><p:pic><p:blipFill/></p:pic></p:spTree></p:cSld></p:sld>'
-  const textSlide =
-    '<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t xml:space="preserve">hi</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'
-  const withPicSlide = `<p:sld><p:cSld><p:spTree>${textSlide.slice(textSlide.indexOf('<p:sp>'), textSlide.indexOf('</p:spTree>'))}<p:pic><p:blipFill/></p:pic></p:spTree></p:cSld></p:sld>`
-  const build = async (slides) => {
+  // 1280x720 model px → EMU (12192000/1280 == 6858000/720 == 9525).
+  const EMU_PER_PX = 9525
+  const FULL_W = 1280 * EMU_PER_PX
+  const FULL_H = 720 * EMU_PER_PX
+  const PRES = `<p:presentation><p:sldSz cx="${FULL_W}" cy="${FULL_H}"/></p:presentation>`
+
+  const picNoGeom = '<p:pic><p:blipFill/></p:pic>'
+  const pic = (cx, cy) =>
+    `<p:pic><p:blipFill><a:blip/></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm></p:spPr></p:pic>`
+  const textSp = (t) =>
+    `<p:sp><p:txBody><a:p><a:r><a:t xml:space="preserve">${t}</a:t></a:r></a:p></p:txBody></p:sp>`
+  const slide = (inner) => `<p:sld><p:cSld><p:spTree>${inner}</p:spTree></p:cSld></p:sld>`
+  const picSlide = slide(picNoGeom)
+  const textSlide = slide(textSp('hi'))
+  // A text box with a picture over it. Geometry is required now: `pictures >= pages` no longer labels.
+  const withPicSlide = slide(textSp('hi') + pic(FULL_W, FULL_H))
+
+  const build = async (slides, presentation = PRES) => {
     const zip = new JSZip()
     zip.file('[Content_Types].xml', '<Types/>')
     slides.forEach((xml, i) => zip.file(`ppt/slides/slide${i + 1}.xml`, xml))
+    if (presentation) zip.file('ppt/presentation.xml', presentation)
     return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
   }
 
@@ -189,6 +203,7 @@ const watchdog = setTimeout(() => {
   // This is the shape the renderer must NOT describe as "no text layer": it has an editable text
   // object, so `pptxCounts.textObjects` (1) picks the honest wording instead of the no-text one.
   assert(covered.textObjects === 1 && covered.pictures === 1 && covered.imageOnly === true, 'picture covering the page → labelled image-only, with textObjects > 0 exposed for the wording')
+  assert(covered.coveredPictures === 1 && covered.maxCoverage === 1, `geometry confirms the full-canvas picture (got covered=${covered.coveredPictures}, maxCoverage=${covered.maxCoverage})`)
 
   // normal deck: text on every page + one inline picture → NOT labelled
   const normal = await ex.inspectPptxBuffer(await build([picSlide, textSlide]))
@@ -198,6 +213,31 @@ const watchdog = setTimeout(() => {
   // `<p:spTree>`/`<p:spPr>` must not inflate the shape count
   const shapeCount = await ex.inspectPptxBuffer(await build([textSlide]))
   assert(shapeCount.shapes === 1, `shape count ignores spTree/spPr (got ${shapeCount.shapes})`)
+
+  // ── issue #14: the judgement is geometric (picture area vs slide canvas), not `pictures >= pages` ──
+
+  // (a) regression: 3 pages / 9 text objects / one 8x8px picture per page. The old count rule
+  //     (pictures(3) >= pages(3)) called this "full-page image on every slide" — a lie.
+  const tiny = slide(textSp('a') + textSp('b') + textSp('c') + pic(8 * EMU_PER_PX, 8 * EMU_PER_PX))
+  const reg = await ex.inspectPptxBuffer(await build([tiny, tiny, tiny]))
+  assert(reg.pages === 3 && reg.textObjects === 9 && reg.pictures === 3, `issue #14 deck shape (got ${reg.pages}p/${reg.textObjects}tx/${reg.pictures}pic)`)
+  assert(reg.coveredPictures === 0 && reg.imageOnly === false, 'issue #14: tiny per-page pictures are NOT labelled "full-page image"')
+  assert(reg.maxCoverage > 0 && reg.maxCoverage < ex.PPTX_COVER_THRESHOLD, `tiny picture coverage measured below threshold (got maxCoverage=${reg.maxCoverage})`)
+
+  // (b) 1 page, 0 text, 1 full-canvas picture → still image-only (no text layer)
+  const b = await ex.inspectPptxBuffer(await build([slide(pic(FULL_W, FULL_H))]))
+  assert(b.pages === 1 && b.textObjects === 0 && b.pictures === 1, `image-only deck shape (got ${b.pages}p/${b.textObjects}tx/${b.pictures}pic)`)
+  assert(b.coveredPictures === 1 && b.maxCoverage === 1 && b.imageOnly === true, `full-canvas picture with no text → image-only (got maxCoverage=${b.maxCoverage})`)
+
+  // (c) 1 page, text objects present, one picture covering >= 70% of the canvas → covered
+  const big = await ex.inspectPptxBuffer(await build([slide(textSp('hi') + pic(Math.round(0.85 * FULL_W), Math.round(0.85 * FULL_H)))]))
+  assert(big.textObjects === 1 && big.coveredPictures === 1, `>=70% picture over text is covered (got covered=${big.coveredPictures}, maxCoverage=${big.maxCoverage})`)
+  assert(big.maxCoverage >= ex.PPTX_COVER_THRESHOLD && big.imageOnly === true, `>=70% coverage labels covered (got maxCoverage=${big.maxCoverage})`)
+
+  // (d) missing `p:sldSz` → geometry unknown → NOT covered (a false covered is worse than a miss)
+  const d = await ex.inspectPptxBuffer(await build([slide(textSp('hi') + pic(FULL_W, FULL_H))], null))
+  assert(d.canvasMissing === true && d.picturesWithoutGeometry === 1, `missing canvas recorded as diagnostic (got canvasMissing=${d.canvasMissing}, unmeasured=${d.picturesWithoutGeometry})`)
+  assert(d.coveredPictures === 0 && d.maxCoverage === 0 && d.imageOnly === false, 'unknown canvas is never reported as covered (no false positive)')
 
   // Garbage in → the primitive rejects; the export path swallows it (labelling must never fail an export).
   const bad = await ex.inspectPptxBuffer(Buffer.from('not a zip')).catch((e) => e)
