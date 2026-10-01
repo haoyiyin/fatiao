@@ -9,7 +9,7 @@
 // 21608" and a beginner knowing they must verify their own number first.
 
 import assert from 'node:assert/strict'
-import { createTwilioProvider, TwilioError, composeErrorReason } from './providers/twilio.js'
+import { createTwilioProvider, TwilioError, composeErrorReason, networkErrorCode, networkHint, networkDetail, NET_TIMEOUT_MS } from './providers/twilio.js'
 import { speakTwiml, noticeLocaleFor } from './twiml.js'
 import { voiceOf } from './config.js'
 
@@ -300,6 +300,42 @@ assert.ok(pass > 0)
     'notice: the recording notice is Chinese only for a Chinese voice',
     noticeLocaleFor(voiceOf({ voice: 'Polly.Zhiyu' }), 'en') === 'zh' && noticeLocaleFor(voiceOf({ voice: 'Polly.Hans' }), 'zh') === 'en',
   )
+}
+
+// ── a network failure must name itself: "fetch failed" is not a diagnosis ──
+{
+  const dnsErr = Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(new Error('getaddrinfo ENOTFOUND api.twilio.com'), { code: 'ENOTFOUND' }),
+  })
+  eq('net: the hidden cause code is dug out', networkErrorCode(dnsErr), 'ENOTFOUND')
+  ok('net: the detail names the host, not just "fetch failed"', /ENOTFOUND/.test(networkDetail(dnsErr)) && /api\.twilio\.com/.test(networkDetail(dnsErr)), networkDetail(dnsErr))
+  ok('net: a known code carries an actionable hint (zh + en)', networkHint('ENOTFOUND', 'zh').includes('域名解析') && networkHint('ENOTFOUND', 'en').includes('DNS'))
+  eq('net: an unknown code stays quiet', networkHint('EBUSYTHING', 'zh'), '')
+
+  const boom = () => {
+    throw dnsErr
+  }
+  const provider = createTwilioProvider({ accountSid: SID, user: SID, secret: TOKEN }, { fetchImpl: boom, locale: 'zh' })
+  let message = ''
+  try {
+    await provider.listIncomingNumbers()
+  } catch (err) {
+    message = err.message
+  }
+  ok('net: the panel sentence explains the failure instead of echoing "fetch failed"', message.includes('连不上 Twilio') && message.includes('ENOTFOUND') && message.includes('域名解析'), message)
+
+  const slow = () => {
+    throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
+  }
+  const provider2 = createTwilioProvider({ accountSid: SID, user: SID, secret: TOKEN }, { fetchImpl: slow, locale: 'zh' })
+  let timeoutMsg = ''
+  try {
+    await provider2.listIncomingNumbers()
+  } catch (err) {
+    timeoutMsg = err.message
+  }
+  ok('net: a timeout says how long it waited', /连不上 Twilio/.test(timeoutMsg) && /20/.test(timeoutMsg), timeoutMsg)
+  ok('net: every request carries a deadline', typeof NET_TIMEOUT_MS === 'number' && NET_TIMEOUT_MS >= 5000)
 }
 
 console.log(`\ntwilio.selfcheck: ${pass} passed, ${fail} failed`)

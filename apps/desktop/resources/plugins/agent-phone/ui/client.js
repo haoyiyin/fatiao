@@ -967,7 +967,9 @@ return (ctx) => {
 
     return h(
       'div',
-      { style: { padding: '4px 2px', height: '100%', overflowY: 'auto', boxSizing: 'border-box', overflowX: 'hidden' } },
+      // `padding: 24` = the same outer spacing the plugin card and the other packs' pages use
+      // (agent-bot, automation); the page used to hug the window edge with 4px/2px.
+      { style: { padding: 24, height: '100%', overflowY: 'auto', boxSizing: 'border-box', overflowX: 'hidden' } },
       children,
     )
   }

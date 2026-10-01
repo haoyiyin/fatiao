@@ -90,6 +90,45 @@ export const TWILIO_LINKS = {
  * @param {{accountSid: string, user: string, secret: string}} credentials
  * @param {{fetchImpl?: typeof fetch, locale?: string}} [opts]
  */
+/**
+ * Node hides the real transport failure inside `err.cause` — the outer error only ever says
+ * "fetch failed", which tells the person looking at the panel nothing. Dig the code out.
+ */
+export const NET_TIMEOUT_MS = 20000
+
+/** Transport failure codes worth explaining, because each one points at a different fix. */
+const NET_HINTS = {
+  ENOTFOUND: ['域名解析失败（DNS 解析不到 api.twilio.com）', 'DNS lookup failed for api.twilio.com'],
+  EAI_AGAIN: ['DNS 暂时解析不了，过一会儿再试', 'Temporary DNS failure — try again shortly'],
+  ETIMEDOUT: ['连接超时（网络到 Twilio 被挡住或太慢）', 'Connection timed out'],
+  ECONNREFUSED: ['连接被拒绝（本机防火墙/代理拦住了）', 'Connection refused (firewall or proxy)'],
+  ECONNRESET: ['连接被重置（中间网络中断）', 'Connection reset'],
+  EHOSTUNREACH: ['网络不可达', 'Host unreachable'],
+  ENETUNREACH: ['网络不可达', 'Network unreachable'],
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: ['TLS 证书验证失败（可能有中间人代理）', 'TLS certificate verification failed (proxy?)'],
+  CERT_HAS_EXPIRED: ['TLS 证书已过期', 'TLS certificate expired'],
+  DEPTH_ZERO_SELF_SIGNED_CERT: ['TLS 自签证书不被信任', 'Self-signed TLS certificate'],
+}
+
+export function networkErrorCode(err) {
+  return String((err && err.cause && err.cause.code) || (err && err.code) || '')
+}
+
+export function networkDetail(err) {
+  if (!err) return ''
+  const cause = err.cause || {}
+  const code = networkErrorCode(err)
+  const detail = String(cause.message || (err instanceof Error ? err.message : err) || '').trim()
+  if (code && detail && !detail.includes(code)) return `${detail} (${code})`
+  return detail || code
+}
+
+export function networkHint(code, locale = 'zh') {
+  const pair = NET_HINTS[String(code || '').toUpperCase()]
+  if (!pair) return ''
+  return String(locale).startsWith('zh') ? pair[0] : pair[1]
+}
+
 export function createTwilioProvider(credentials, opts = {}) {
   const fetchImpl = opts.fetchImpl || globalThis.fetch
   const locale = normalizeLocale(opts.locale) || 'zh'
@@ -103,6 +142,9 @@ export function createTwilioProvider(credentials, opts = {}) {
     try {
       res = await fetchImpl(url, {
         method,
+        // Without a deadline a blocked network leaves the panel spinning forever; with one the
+        // person gets a sentence they can act on.
+        signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(NET_TIMEOUT_MS) : undefined,
         headers: {
           authorization: authHeader,
           accept: expect === 'json' ? 'application/json' : '*/*',
@@ -111,7 +153,15 @@ export function createTwilioProvider(credentials, opts = {}) {
         body: form ? new URLSearchParams(form).toString() : undefined,
       })
     } catch (err) {
-      throw new TwilioError(t('twilio.connectFailed', { message: err instanceof Error ? err.message : String(err) }, locale))
+      const timedOut = err && (err.name === 'TimeoutError' || err.name === 'AbortError')
+      if (timedOut) {
+        throw new TwilioError(t('twilio.connectTimeout', { seconds: Math.round(NET_TIMEOUT_MS / 1000) }, locale))
+      }
+      const hint = networkHint(networkErrorCode(err), locale)
+      const detail = networkDetail(err)
+      throw new TwilioError(
+        t('twilio.connectFailed', { message: hint ? `${detail} — ${hint}` : detail }, locale),
+      )
     }
     if (expect === 'buffer') {
       if (!res.ok) throw new TwilioError(t('twilio.downloadHttp', { status: res.status }, locale), { status: res.status })
