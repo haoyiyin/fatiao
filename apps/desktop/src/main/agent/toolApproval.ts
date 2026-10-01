@@ -34,6 +34,7 @@ import { resolve as resolvePath, relative as relativePath, isAbsolute, sep, dirn
 import { matchRoutineAllowlist } from './routineAllowlist'
 import { localApprovalEnabled, tryLocalVerdict, type LocalVerdict } from './approvalLocalEngine'
 import { decideByRules, rulesEnabled, type Recoverability } from './approvalRules'
+import { raiseApprovalCard } from './approvalAsk'
 import {
   approvalMemoryEnabled,
   callKeyFor,
@@ -583,11 +584,37 @@ function deny(
  */
 function localAuditFields(v: LocalVerdict | null | undefined): Record<string, unknown> {
   if (!v) return {}
+  const top = v.topViolated
   return {
     localP: v.p,
     localBands: v.band,
     headSha: v.headSha,
+    // M2c — forward the local reason (the condition head that looks most
+    // violated) so the audit line carries "why", next to the band it saw.
+    ...(top ? { topViolated: top.id, topViolatedP: top.p } : {}),
     engine: v.band === 'escalate' ? 'remote' : 'local',
+  }
+}
+
+/**
+ * M2c — a local-engine REASON for the ask card / audit, never a decision. It runs
+ * only when the local engine is on (`FATIAO_APPROVAL_LOCAL=1`), reuses the same
+ * test seam + `tryLocalVerdict` the Layer-1 path uses, and can only ever add the
+ * `topViolated` condition id to what the human sees. Any failure is null.
+ */
+async function probeLocalReason(
+  req: ApprovalRequest,
+  ctx: ApprovalRunContext | undefined,
+): Promise<{ id: string; p: number; named: boolean } | null> {
+  if (!localApprovalEnabled()) return null
+  try {
+    const v = localVerdictOverride
+      ? await localVerdictOverride(req, ctx)
+      : await tryLocalVerdict(req, { goal: ctx?.goal, cwd: ctx?.cwd })
+    const top = v?.topViolated
+    return top ? { id: top.id, p: top.p, named: top.named } : null
+  } catch {
+    return null
   }
 }
 
@@ -663,10 +690,11 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
   // Layer 0 — deterministic shape rules (FATIAO_APPROVAL_RULES=1; default OFF).
   // It runs first because it is the cheapest possible verdict: a pure table
   // match with no model, no cache and no per-run budget. `allow` decides by
-  // code; `ask` requires explicit approval (surfaced as a denial carrying the
-  // same anti-circumvention text as the reviewer); `model` falls through to
-  // Layer 1 (routine allowlist + reviewer) exactly as before. With the switch
-  // unset this block is never entered, so the gate is byte-for-byte unchanged.
+  // code; `ask` raises the ask plugin's human confirmation card (Layer 2, see
+  // approvalAsk.ts) and falls back to the same fail-closed denial whenever a
+  // card cannot be answered; `model` falls through to Layer 1 (routine
+  // allowlist + reviewer) exactly as before. With the switch unset this block is
+  // never entered, so the gate is byte-for-byte unchanged.
   if (rulesEnabled()) {
     const ruled = decideByRules({ toolName: req.toolName, args: req.args }, { cwd: ctx?.cwd })
     if (ruled.decision === 'allow') {
@@ -704,19 +732,114 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
         ? `rule ${ruled.shape.id} (${ruled.shape.label})`
         : 'no matching safe shape'
       const why = ruled.shape?.rationale ? ` — ${ruled.shape.rationale}` : ''
-      return deny(
-        req,
-        state,
-        `Layer-0 rule escalation: ${detail} requires explicit approval${why}`,
-        'rules',
-        {
-          rule: ruled.shape?.id,
-          severity: ruled.shape?.severity,
-          recoverability: ruled.recoverability,
-          inWorkspace: ruled.inWorkspace,
+      // M2c — Layer 2: raise the ask plugin's human confirmation card instead of
+      // a silent denial. The local engine may lend a REASON (topViolated) when it
+      // is on — it never changes this decision. A card that cannot be raised (no
+      // run context / disabled / error) or is answered by timeout / cancel falls
+      // back to the identical pre-M2c fail-closed denial below.
+      const localReason = await probeLocalReason(req, ctx)
+      const askExtra: Record<string, unknown> = {
+        rule: ruled.shape?.id,
+        severity: ruled.shape?.severity,
+        recoverability: ruled.recoverability,
+        inWorkspace: ruled.inWorkspace,
+        ...(localReason ? { topViolated: localReason.id, topViolatedP: localReason.p } : {}),
+      }
+      const outcome = await raiseApprovalCard({
+        ...(req.sessionId ? { sessionId: req.sessionId } : {}),
+        ...(req.runId ? { runId: req.runId } : {}),
+        toolName: req.toolName,
+        ...(req.args !== undefined ? { args: req.args } : {}),
+        rule: ruled.shape,
+        recoverability: ruled.recoverability,
+        inWorkspace: ruled.inWorkspace,
+        ...(localReason && localReason.named
+          ? { modelReason: `${localReason.id} likely violated (p=${localReason.p.toFixed(3)})` }
+          : {}),
+        ...(ctx?.cwd ? { projectPath: ctx.cwd } : {}),
+        ...(req.signal ? { signal: req.signal } : {}),
+      })
+      // A card actually reached a human (answered, or raised then timed out /
+      // cancelled). Record the escalation itself — the "升级" audit row, carrying
+      // the rule, recoverability, workspace scope and the local reason.
+      const cardRaised = outcome.ok || outcome.reason === 'timeout' || outcome.reason === 'cancelled'
+      // Memory is only ever written for a recoverable, in-workspace shape
+      // (rememberApproval refuses anything else), so report the tier that was
+      // ACTUALLY recorded — 'none' when an irreversible/out-of-workspace call was
+      // approved one-off, or when the card was denied / timed out.
+      const canRemember = ruled.recoverability === 'recoverable' && ruled.inWorkspace
+      const approvedTier: 'project' | 'session' | 'none' =
+        outcome.ok && outcome.choice !== 'deny'
+          ? !canRemember
+            ? 'none'
+            : outcome.choice === 'always'
+              ? 'project'
+              : 'session'
+          : 'none'
+      if (cardRaised) {
+        diag({
+          phase: 'approval.ask',
+          sessionId: req.sessionId,
+          runId: req.runId,
+          toolName: req.toolName,
+          allow: false,
+          action: 'ask',
+          decision: 'ask',
+          ...(outcome.ok ? { outcome: outcome.choice } : { askOutcome: outcome.reason }),
+          ...(outcome.requestId ? { requestId: outcome.requestId } : {}),
+          memoryTier: approvedTier,
           ms: 0,
-        },
-      )
+          ...askExtra,
+        })
+      }
+      if (outcome.ok && outcome.choice !== 'deny') {
+        // The user approved this one call ('approve') or whitelisted the shape
+        // for this project ('always' — the button is hidden for an irreversible
+        // or out-of-workspace shape, and rememberApproval refuses those anyway).
+        // The memory write itself happens in answerAskUser, off the pending
+        // descriptor. A human allow does NOT need the anti-circumvention footer.
+        record(state, req, false)
+        diag({
+          phase: 'approval.ask',
+          sessionId: req.sessionId,
+          runId: req.runId,
+          toolName: req.toolName,
+          allow: true,
+          action: 'allow',
+          decision: 'allow',
+          outcome: outcome.choice,
+          requestId: outcome.requestId,
+          memoryTier: approvedTier,
+          ms: 0,
+          ...askExtra,
+        })
+        return {
+          allow: true,
+          reason: `Layer-0 rule ${detail} approved by the user (${
+            approvedTier === 'project' ? 'this project will not ask again' : approvedTier === 'session' ? 'this session only' : 'this call only'
+          })`,
+          source: 'rules',
+        }
+      }
+      if (outcome.ok) {
+        // Explicit user denial.
+        return deny(req, state, `Layer-0 rule escalation: ${detail} denied by the user${why}`, 'rules', {
+          decision: 'deny',
+          requestId: outcome.requestId,
+          memoryTier: 'none',
+          ...askExtra,
+        })
+      }
+      // Fail-closed: no card was raised (no run context / disabled / error) or the
+      // card timed out / was cancelled. The denial text is unchanged from before
+      // Layer 2 existed.
+      return deny(req, state, `Layer-0 rule escalation: ${detail} requires explicit approval${why}`, 'rules', {
+        decision: 'deny',
+        askOutcome: outcome.reason,
+        ...(outcome.requestId ? { requestId: outcome.requestId } : {}),
+        memoryTier: 'none',
+        ...askExtra,
+      })
     }
     // decision === 'model' → hand to Layer 1 unchanged, UNLESS the approval
     // memory already holds an approval for this shape (M1b). A remembered,
