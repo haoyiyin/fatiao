@@ -921,9 +921,13 @@ return (ctx) => {
           const cost = fmtPrice(rec.price)
           const l3 = cost ? [h(Text, { key: 'cost', type: 'secondary', style: { fontSize: 12 } }, tx('records.cost', { amount: cost }))] : []
 
-          const rowChildren = [h(Space, { key: 'l1', size: 8, wrap: true }, l1)]
-          if (l2.length) rowChildren.push(h(Space, { key: 'l2', size: 8, wrap: true, style: { marginTop: 2 } }, l2))
-          if (l3.length) rowChildren.push(h(Space, { key: 'l3', size: 8, wrap: true, style: { marginTop: 2 } }, l3))
+          // antd's Space is `inline-flex`, so three sibling Spaces sit side by side — that is what
+          // kept the three "lines" on one visual line. `display: flex` makes each line block-level
+          // while keeping the gap between its own items.
+          const LINE = { display: 'flex' }
+          const rowChildren = [h(Space, { key: 'l1', size: 8, wrap: true, style: LINE }, l1)]
+          if (l2.length) rowChildren.push(h(Space, { key: 'l2', size: 8, wrap: true, style: { ...LINE, marginTop: 2 } }, l2))
+          if (l3.length) rowChildren.push(h(Space, { key: 'l3', size: 8, wrap: true, style: { ...LINE, marginTop: 2 } }, l3))
           if (rec.errorMessage) {
             const reasonOpen = openReasonId === rec.id
             rowChildren.push(
