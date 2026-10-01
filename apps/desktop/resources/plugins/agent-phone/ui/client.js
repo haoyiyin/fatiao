@@ -111,7 +111,6 @@ return (ctx) => {
     "records.received": "In",
     "records.sent": "Out",
     "records.duration": "Duration",
-    "records.price": "Price",
     "records.play": "Play",
     "records.playing": "Opened in your system player.",
     "card.settings": "Settings",
@@ -123,8 +122,9 @@ return (ctx) => {
     "voice.en-male": "English male",
     "err.optionUnknown": "Unknown option: {key}",
     "err.optionBadValue": "That value is not allowed: {key} = {value}",
+    "records.cost": "Cost {amount} USD",
     "records.historyBackfill": "Backfilled back to {date} · target {days} days",
-    "records.historyComplete": "History fully backfilled ({days} days)",
+    "records.historyComplete": "History ({days} days)",
     "diag.never": "not yet",
     "diag.lastCheck": "Last check: {last}",
     "diag.errorLine": "Last error: {error}",
@@ -202,6 +202,15 @@ return (ctx) => {
     } catch (err) {
       return ''
     }
+  }
+
+  // Twilio hands the price over as a negative string ("-0.00750"); a cost line reads better
+  // positive, without the trailing zeros, and with the currency spelled out instead of "USD" alone.
+  const fmtPrice = (value) => {
+    if (value == null || value === '') return ''
+    const raw = typeof value === 'number' ? value : Number.parseFloat(String(value).replace(/[^0-9.+-]/g, ''))
+    if (!Number.isFinite(raw)) return ''
+    return String(Number(Math.abs(raw).toFixed(5)))
   }
 
   const PhoneIcon = () =>
@@ -890,21 +899,31 @@ return (ctx) => {
         const list = recState.rows
         for (let i = 0; i < list.length; i++) {
           const rec = list[i] || {}
-          const line = []
-          line.push(h(Text, { key: 'when', type: 'secondary', style: { fontSize: 12 } }, fmtTime(rec.when || rec.createdAt)))
-          line.push(h(Tag, { key: 'dir', color: rec.direction === 'in' ? 'green' : 'blue' }, rec.direction === 'in' ? tx('records.received') : tx('records.sent')))
-          if (tab === 'sms' && rec.direction === 'in' && !rec.read) line.push(h(Tag, { key: 'unread', color: 'red' }, tx('records.unread')))
-          if (rec.ourNumber) line.push(h(Text, { key: 'our' }, rec.ourNumber))
-          if (rec.peer) line.push(h(Text, { key: 'peer', type: 'secondary' }, '→ ' + rec.peer))
-          if (rec.status) line.push(h(Tag, { key: 'status', color: 'default' }, String(rec.status)))
-          if (tab === 'call' && typeof rec.durationSeconds === 'number') {
-            line.push(h(Text, { key: 'dur', type: 'secondary' }, tx('records.duration') + ' ' + rec.durationSeconds + 's'))
-          }
-          if (rec.price != null && rec.price !== '') {
-            line.push(h(Text, { key: 'price', type: 'secondary' }, tx('records.price') + ' ' + rec.price))
+          // Three lines per record: (1) when + in/out, (2) our number → peer + upstream status,
+          // (3) the cost. Each line is its own Space so they stack instead of wrapping into one.
+          const l1 = [
+            h(Text, { key: 'when', type: 'secondary', style: { fontSize: 12 } }, fmtTime(rec.when || rec.createdAt)),
+            h(Tag, { key: 'dir', color: rec.direction === 'in' ? 'green' : 'blue' }, rec.direction === 'in' ? tx('records.received') : tx('records.sent')),
+          ]
+          if (tab === 'sms' && rec.direction === 'in' && !rec.read) {
+            l1.push(h(Tag, { key: 'unread', color: 'red' }, tx('records.unread')))
           }
 
-          const rowChildren = [h(Space, { key: 'line', size: 8, wrap: true }, line)]
+          const l2 = []
+          if (rec.ourNumber || rec.peer) {
+            l2.push(h(Text, { key: 'route', style: { fontSize: 13 } }, [rec.ourNumber, rec.peer].filter(Boolean).join(' → ')))
+          }
+          if (rec.status) l2.push(h(Text, { key: 'status', type: 'secondary', style: { fontSize: 12 } }, String(rec.status)))
+          if (tab === 'call' && typeof rec.durationSeconds === 'number') {
+            l2.push(h(Text, { key: 'dur', type: 'secondary', style: { fontSize: 12 } }, tx('records.duration') + ' ' + rec.durationSeconds + 's'))
+          }
+
+          const cost = fmtPrice(rec.price)
+          const l3 = cost ? [h(Text, { key: 'cost', type: 'secondary', style: { fontSize: 12 } }, tx('records.cost', { amount: cost }))] : []
+
+          const rowChildren = [h(Space, { key: 'l1', size: 8, wrap: true }, l1)]
+          if (l2.length) rowChildren.push(h(Space, { key: 'l2', size: 8, wrap: true, style: { marginTop: 2 } }, l2))
+          if (l3.length) rowChildren.push(h(Space, { key: 'l3', size: 8, wrap: true, style: { marginTop: 2 } }, l3))
           if (rec.errorMessage) {
             const reasonOpen = openReasonId === rec.id
             rowChildren.push(
