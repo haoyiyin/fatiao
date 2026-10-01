@@ -33,6 +33,7 @@ import { createHash } from 'node:crypto'
 import { lstatSync, realpathSync } from 'node:fs'
 import { resolve as resolvePath, relative as relativePath, isAbsolute, sep, dirname } from 'node:path'
 import { matchRoutineAllowlist } from './routineAllowlist'
+import { localApprovalEnabled, tryLocalVerdict, type LocalVerdict } from './approvalLocalEngine'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -43,6 +44,7 @@ export type ApprovalSource =
   | 'pack-self'
   | 'routine'
   | 'cache'
+  | 'local'
   | 'model'
   | 'timeout'
   | 'error'
@@ -453,6 +455,22 @@ export function __resetApprovalState(): void {
   inflight.clear()
 }
 
+/**
+ * Test seam: stand in for the local engine's probe. `null` restores the real
+ * `tryLocalVerdict`. It lives on THIS module (not the engine) so a plain-node
+ * selfcheck observes it no matter how the engine module specifier resolves.
+ */
+export type LocalVerdictProbe = (
+  req: ApprovalRequest,
+  ctx: ApprovalRunContext | undefined,
+) => Promise<LocalVerdict | null>
+
+let localVerdictOverride: LocalVerdictProbe | null = null
+
+export function setLocalVerdictForTest(fn: LocalVerdictProbe | null): void {
+  localVerdictOverride = fn
+}
+
 // ── Decision ──────────────────────────────────────────────────────────────────
 
 function cacheKey(req: ApprovalRequest): string {
@@ -534,6 +552,22 @@ function deny(
   return { allow: false, reason: text, source, ...(tripped ? { terminate: true } : {}) }
 }
 
+/**
+ * Audit fields contributed by the local approval engine (issue #7 P0-5). Empty
+ * when the engine did not run, so the remote-path audit lines are unchanged
+ * whenever FATIAO_APPROVAL_LOCAL is off. On an `escalate` the engine still ran,
+ * so we record what it saw while `engine` stays 'remote'.
+ */
+function localAuditFields(v: LocalVerdict | null | undefined): Record<string, unknown> {
+  if (!v) return {}
+  return {
+    localP: v.p,
+    localBands: v.band,
+    headSha: v.headSha,
+    engine: v.band === 'escalate' ? 'remote' : 'local',
+  }
+}
+
 export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDecision> {
   const state = stateFor(req.runId)
   const ctx = req.runId ? runCtx.get(req.runId) : undefined
@@ -581,12 +615,51 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
   if (pending) return pending
 
   const run = async (): Promise<ApprovalDecision> => {
+    // Local approval engine (issue #7 P0-5), opt-in via FATIAO_APPROVAL_LOCAL=1.
+    // It runs BEFORE the remote reviewer and is free: it consumes no per-run
+    // budget and never touches the cache. `allow`/`deny` are decided locally;
+    // `escalate`, an unavailable engine (missing/invalid head, no embed worker,
+    // timeout) or ANY error falls straight through to the remote path below
+    // byte-for-byte — a local failure can never become an allow or a deny.
+    let local: LocalVerdict | null = null
+    if (localApprovalEnabled()) {
+      try {
+        local = localVerdictOverride
+          ? await localVerdictOverride(req, ctx)
+          : await tryLocalVerdict(req, { goal: ctx?.goal, cwd: ctx?.cwd })
+      } catch {
+        local = null
+      }
+    }
+    if (local?.decision) {
+      const reason = local.decision.reason
+      if (!local.decision.allow) {
+        return deny(req, state, reason, 'local', localAuditFields(local))
+      }
+      record(state, req, false)
+      diag({
+        phase: 'approval.decision',
+        sessionId: req.sessionId,
+        runId: req.runId,
+        toolName: req.toolName,
+        allow: true,
+        reason,
+        source: 'local',
+        ...localAuditFields(local),
+      })
+      return { allow: true, reason, source: 'local' }
+    }
+    // Escalation (or the engine being off/unavailable) still records what the
+    // local pass saw, for both the verdict and the fail-closed audit lines.
+    const localFields = localAuditFields(local)
+
     if (state && state.modelCalls >= MAX_MODEL_APPROVALS_PER_RUN) {
       return deny(
         req,
         state,
         `auto-approval budget exhausted (${MAX_MODEL_APPROVALS_PER_RUN} decisions this run)`,
         'budget',
+        localFields,
       )
     }
     if (state) state.modelCalls += 1
@@ -617,12 +690,13 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
       if (!verdict) {
         return deny(req, state, 'auto-approval answer was not a JSON verdict', 'error', {
           ms: Date.now() - started,
+          ...localFields,
         })
       }
       if (!verdict.allow) {
         cache.set(key, { allow: false, reason: verdict.reason, expiresAt: Date.now() + APPROVAL_CACHE_TTL_MS })
         pruneCache(Date.now())
-        return deny(req, state, verdict.reason, 'model', { ms: Date.now() - started })
+        return deny(req, state, verdict.reason, 'model', { ms: Date.now() - started, ...localFields })
       }
       cache.set(key, { allow: true, reason: verdict.reason, expiresAt: Date.now() + APPROVAL_CACHE_TTL_MS })
       pruneCache(Date.now())
@@ -636,6 +710,7 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
         reason: verdict.reason,
         source: 'model',
         ms: Date.now() - started,
+        ...localFields,
       })
       return { allow: true, reason: verdict.reason, source: 'model' }
     } catch (err) {
@@ -658,10 +733,11 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
           reason,
           source,
           ms: Date.now() - started,
+          ...localFields,
         })
         return { allow: false, reason, source }
       }
-      return deny(req, state, reason, source, { ms: Date.now() - started })
+      return deny(req, state, reason, source, { ms: Date.now() - started, ...localFields })
     } finally {
       if (timer) clearTimeout(timer)
       req.signal?.removeEventListener('abort', onAbort)

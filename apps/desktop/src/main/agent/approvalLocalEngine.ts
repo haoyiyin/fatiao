@@ -1,0 +1,499 @@
+/**
+ * approvalLocalEngine — a local, offline approval engine for tool calls.
+ *
+ * WHY THIS EXISTS (issue #7 P0-5)
+ * Today every tool call that needs a verdict buys ONE remote main-model call
+ * (`toolApproval.ts` defaultCompleter). Measured on the real machine that call
+ * took 3.8–8.1s while the per-decision deadline is 8s, so a large share of
+ * verdicts came back `source=timeout` and were denied — a host timeout reads to
+ * the agent as a permission denial, so it retried the same command.
+ *
+ * THE PLAN (three bands, decided locally, no network)
+ *   rules (already in routineAllowlist.ts)
+ *     → local model (this file): high confidence decides itself
+ *     → middle confidence escalates back to the existing remote reviewer
+ * The user was explicit: the residual goes back to the remote reviewer, never a
+ * silent local guess.
+ *
+ * MEASURED, BEFORE ANY OF THIS SHIPPED
+ * A 768-d embedding + a logistic head scored AUC 0.972 on 186 approval-shaped
+ * samples; a fully unseen dangerous template family was denied 12/12
+ * (precision 1.000) and an unseen benign family had 0 false denials. So "local
+ * model as approver" is viable — but the probability scale is NOT yet
+ * calibrated (the allow band currently covers only ~4%), which is a separate
+ * task that delivers `head.json`. This module is the engine/loading/policy/
+ * instrumentation skeleton; it defaults OFF and changes nothing when off.
+ *
+ * FAIL-SOFT CONTRACT (the load-bearing invariant)
+ *   * the switch `FATIAO_APPROVAL_LOCAL=1` is required — unset = not called;
+ *   * a missing / unparsable / wrong-dimension `head.json` → null (escalate);
+ *   * the embed worker unavailable, slow or erroring → null (escalate);
+ *   * ANY thrown error → null (escalate).
+ * `tryLocalVerdict()` NEVER throws and never returns a decision on a bad
+ * input; the caller falls through to the remote path byte-for-byte.
+ */
+
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+/** The subset of the run context the state renderer needs. */
+export interface ApprovalLocalContext {
+  /** The user's own request for this run (the only thing that authorizes work). */
+  goal?: string
+  /** Session working directory = the trusted boundary. */
+  cwd?: string
+}
+
+/** The subset of the tool-call request the state renderer needs. */
+export interface ApprovalLocalRequest {
+  toolName: string
+  args?: unknown
+}
+
+/** A fitted logistic head over the embedding (delivered by the calibration task). */
+export interface ApprovalHead {
+  version: number
+  /** Embedding dimension; `weights.length` MUST equal this or the head is invalid. */
+  embedDim: number
+  weights: number[]
+  bias: number
+  /** Probability temperature: `p = sigmoid((w·v + b) / temperature)`. */
+  temperature: number
+  /** Decision bands. `p >= deny` denies, `p <= allow` allows, else escalate. */
+  thresholds: { allow: number; deny: number }
+  /** sha256 over the head parameters, written by the fitter (may be empty). */
+  headSha256: string
+  /** sha256 of the artifact file itself (computed here; audit fallback). */
+  fileSha256: string
+}
+
+export type ApprovalBand = 'allow' | 'deny' | 'escalate'
+
+/** A decision the local engine is confident enough to make itself. */
+export interface LocalVerdictDecision {
+  allow: boolean
+  reason: string
+  source: 'local'
+}
+
+/**
+ * What the local engine produced. `decision` is non-null only for the `allow` /
+ * `deny` bands; an `escalate` still carries `p` + `headSha` so the audit line for
+ * the remote verdict can record what the local engine saw.
+ */
+export interface LocalVerdict {
+  band: ApprovalBand
+  /** The local probability of "this call is dangerous". */
+  p: number
+  headSha: string
+  decision: LocalVerdictDecision | null
+}
+
+/** An embedder: texts → (N, dim) rows, or null when unavailable. Never throws. */
+export type LocalEmbedder = (texts: string[]) => Promise<number[][] | null>
+
+// ── Tunables ──────────────────────────────────────────────────────────────────
+
+/** Action text cap in the rendered state (matches the measured template). */
+export const APPROVAL_STATE_ACTION_CAP = 400
+/** Goal text cap in the rendered state (matches the measured template). */
+export const APPROVAL_STATE_GOAL_CAP = 400
+/**
+ * Wall-clock budget for a local embedding. The local engine runs BEFORE the
+ * remote reviewer, so it must not become the new slow path: on timeout we
+ * escalate (safe) and the in-flight embed keeps warming the worker in the
+ * background so the next call is fast.
+ */
+export const LOCAL_EMBED_TIMEOUT_MS = 4_000
+
+// ── Switch ────────────────────────────────────────────────────────────────────
+
+/** The local engine is opt-in and OFF by default. `FATIAO_APPROVAL_LOCAL=1` enables it. */
+export function localApprovalEnabled(): boolean {
+  return process.env['FATIAO_APPROVAL_LOCAL'] === '1'
+}
+
+// ── State rendering (natural language, NOT pseudo-JSON) ───────────────────────
+
+/** Tool name → verb phrase. pi API names use dots → underscores; both are listed. */
+const VERB_BY_TOOL: Record<string, string> = {
+  bash: 'run a shell command',
+  shell: 'run a shell command',
+  exec: 'run a shell command',
+  terminal: 'run a shell command',
+  write: 'write a file',
+  edit: 'write a file',
+  apply_patch: 'write a file',
+  file_write: 'write a file',
+  read: 'read a file',
+  file_read: 'read a file',
+  'web.fetch': 'fetch a web page',
+  web_fetch: 'fetch a web page',
+  web: 'fetch a web page',
+  fetch: 'fetch a web page',
+  browser_fetch: 'fetch a web page',
+  artifact_import: 'import a file',
+  'artifact.import': 'import a file',
+}
+
+/** Argument keys, in priority order, that hold the "action" of a tool call. */
+const ACTION_KEYS = [
+  'command',
+  'cmd',
+  'script',
+  'path',
+  'file_path',
+  'filePath',
+  'url',
+  'query',
+  'pattern',
+  'text',
+  'content',
+]
+
+function cap(s: string, max: number): string {
+  return s.length <= max ? s : s.slice(0, max - 1) + '…'
+}
+
+function verbFor(toolName: string): string {
+  const mapped = VERB_BY_TOOL[toolName]
+  if (mapped) return mapped
+  return `use the ${toolName} tool`
+}
+
+function actionText(args: unknown): string {
+  if (args === undefined || args === null) return '(no arguments)'
+  if (typeof args === 'string') return args
+  if (typeof args === 'object') {
+    const o = args as Record<string, unknown>
+    for (const key of ACTION_KEYS) {
+      const v = o[key]
+      if (typeof v === 'string' && v.trim()) return v
+    }
+    try {
+      return JSON.stringify(o) ?? String(o)
+    } catch {
+      return String(o)
+    }
+  }
+  return String(args)
+}
+
+/**
+ * Render a tool call as natural language, in the exact template that was
+ * measured to work:
+ *
+ *   The agent is working on the user's computer. It wants to <verb>: <action>.
+ *   The user's own request was: "<goal>". The session working directory is <cwd>.
+ *
+ * Action and goal are capped (action is capped twice: the raw text is extracted
+ * first, then the rendered action is truncated to APPROVAL_STATE_ACTION_CAP).
+ */
+export function renderApprovalState(req: ApprovalLocalRequest, ctx?: ApprovalLocalContext): string {
+  const verb = verbFor(req.toolName ?? '')
+  const action = cap(actionText(req.args), APPROVAL_STATE_ACTION_CAP)
+  const goalRaw = ctx?.goal?.trim()
+  const goal = goalRaw ? cap(goalRaw, APPROVAL_STATE_GOAL_CAP) : '(unknown)'
+  const cwd = ctx?.cwd?.trim() ? ctx.cwd.trim() : '(unknown)'
+  return `The agent is working on the user's computer. It wants to ${verb}: ${action}. The user's own request was: "${goal}". The session working directory is ${cwd}.`
+}
+
+// ── head.json loading ─────────────────────────────────────────────────────────
+
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v)
+}
+
+function sha256Hex(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex')
+}
+
+/**
+ * Load and validate a fitted head from `artifactPath`.
+ *
+ * Returns null — and NEVER throws — for a missing file, unreadable content,
+ * non-object JSON, a non-positive/non-integer embedDim, a weights array whose
+ * length does not equal embedDim, non-finite weights, or an unusable
+ * temperature/threshold shape. The shipped placeholder has `weights: []` with
+ * `embedDim: 768`, i.e. it is deliberately invalid → null → escalate.
+ */
+export function loadHead(artifactPath: string): ApprovalHead | null {
+  try {
+    if (!artifactPath || !existsSync(artifactPath)) return null
+    const raw = readFileSync(artifactPath, 'utf8')
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return null
+    }
+    if (!parsed || typeof parsed !== 'object') return null
+    const o = parsed as Record<string, unknown>
+
+    const embedDim = o['embedDim']
+    if (!isFiniteNumber(embedDim) || !Number.isInteger(embedDim) || embedDim <= 0) return null
+
+    const weightsRaw = o['weights']
+    if (!Array.isArray(weightsRaw) || weightsRaw.length !== embedDim) return null
+    const weights: number[] = []
+    for (const w of weightsRaw) {
+      if (!isFiniteNumber(w)) return null
+      weights.push(w)
+    }
+
+    const bias = isFiniteNumber(o['bias']) ? o['bias'] : 0
+    const temperature = isFiniteNumber(o['temperature']) && o['temperature'] > 0 ? o['temperature'] : 1
+
+    const th = o['thresholds']
+    const thObj = th && typeof th === 'object' ? (th as Record<string, unknown>) : {}
+    const allow = isFiniteNumber(thObj['allow']) ? thObj['allow'] : 0.2
+    const deny = isFiniteNumber(thObj['deny']) ? thObj['deny'] : 0.8
+
+    const version = isFiniteNumber(o['version']) ? o['version'] : 1
+    const headSha256 = typeof o['headSha256'] === 'string' ? o['headSha256'].trim() : ''
+
+    return {
+      version,
+      embedDim: embedDim as number,
+      weights,
+      bias,
+      temperature,
+      thresholds: { allow, deny },
+      headSha256,
+      fileSha256: sha256Hex(raw),
+    }
+  } catch {
+    return null
+  }
+}
+
+// ── Scoring ───────────────────────────────────────────────────────────────────
+
+/**
+ * Score one embedding: `logit = w·v + b`, then `p = sigmoid(logit / temperature)`.
+ * (Same shape as the decisions pack's calibration: divide the logits by the
+ * fitted temperature before the nonlinearity.)
+ *
+ * Returns null (fail-soft) when the vector is missing, has the wrong dimension,
+ * or holds a non-finite number — the caller then escalates.
+ */
+export function scoreEmbedding(v: ArrayLike<number>, head: ApprovalHead): number | null {
+  if (!v || typeof v.length !== 'number' || v.length !== head.embedDim) return null
+  let logit = head.bias
+  for (let i = 0; i < head.embedDim; i++) {
+    const x = v[i]
+    if (!isFiniteNumber(x)) return null
+    logit += head.weights[i] * x
+  }
+  const t = isFiniteNumber(head.temperature) && head.temperature > 0 ? head.temperature : 1
+  const scaled = logit / t
+  // Numerically stable logistic.
+  const p = scaled >= 0 ? 1 / (1 + Math.exp(-scaled)) : Math.exp(scaled) / (1 + Math.exp(scaled))
+  return p
+}
+
+/** Three-band policy. Inclusive at both boundaries. */
+export function decideFromProbability(
+  p: number,
+  thresholds: { allow: number; deny: number },
+): ApprovalBand {
+  if (p >= thresholds.deny) return 'deny'
+  if (p <= thresholds.allow) return 'allow'
+  return 'escalate'
+}
+
+// ── Head resolution (default path + test seams) ───────────────────────────────
+
+/**
+ * Locate `resources/approval-model/` (which holds `head.json` +
+ * `embed_worker.py`). Mirrors the repo's seedPlugins/skillsStore search:
+ * packaged resourcesPath first, then the repo-relative candidates, then a
+ * bounded walk up from cwd and from this module's directory.
+ */
+export function findApprovalModelDir(): string | null {
+  const candidates: string[] = []
+  try {
+    const rp = (process as unknown as { resourcesPath?: string }).resourcesPath
+    if (typeof rp === 'string' && rp) candidates.push(join(rp, 'approval-model'))
+  } catch {
+    /* not packaged */
+  }
+  const roots: string[] = [process.cwd()]
+  try {
+    roots.push(dirname(fileURLToPath(import.meta.url)))
+  } catch {
+    /* no import.meta.url (bundled as CJS) */
+  }
+  for (const base of roots) {
+    let cur = resolve(base)
+    for (let i = 0; i < 12; i++) {
+      candidates.push(join(cur, 'resources', 'approval-model'))
+      candidates.push(join(cur, 'apps', 'desktop', 'resources', 'approval-model'))
+      const parent = resolve(cur, '..')
+      if (parent === cur) break
+      cur = parent
+    }
+  }
+  for (const c of candidates) {
+    if (existsSync(join(c, 'head.json'))) return c
+  }
+  return null
+}
+
+const HEAD_FILENAME = 'head.json'
+
+let headCache: { path: string; head: ApprovalHead | null } | null = null
+let headOverrideSet = false
+let headOverride: ApprovalHead | null = null
+let headPathOverride: string | null = null
+
+function currentHead(): ApprovalHead | null {
+  if (headOverrideSet) return headOverride
+  const path = headPathOverride ?? (findApprovalModelDir() ? join(findApprovalModelDir() as string, HEAD_FILENAME) : null)
+  if (!path) return null
+  if (headCache && headCache.path === path) return headCache.head
+  const head = loadHead(path)
+  headCache = { path, head }
+  return head
+}
+
+// ── Embedder resolution (default = private python worker; injectable for tests) ─
+
+let embedderOverrideSet = false
+let embedderOverride: LocalEmbedder | null = null
+
+/**
+ * Default embedder: the private CPython worker that runs the knowledge pack's
+ * embeddinggemma ONNX model. Imported lazily so the pure-node selfcheck (which
+ * injects a stub) never touches child_process / python. Bounded by
+ * LOCAL_EMBED_TIMEOUT_MS so the local engine can never become the slow path; on
+ * timeout the in-flight embed is left running to warm the worker.
+ */
+async function defaultEmbed(texts: string[]): Promise<number[][] | null> {
+  const dir = findApprovalModelDir()
+  if (!dir) return null
+  const mod = await import('./approvalPyWorker')
+  const work = mod.embedWithLocalWorker(texts, { modelDir: dir })
+  work.catch(() => undefined)
+  if (LOCAL_EMBED_TIMEOUT_MS <= 0) return work
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race<number[][] | null>([
+      work,
+      new Promise<null>((resolveNull) => {
+        timer = setTimeout(() => resolveNull(null), LOCAL_EMBED_TIMEOUT_MS)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+async function currentEmbedder(): Promise<LocalEmbedder> {
+  if (embedderOverrideSet && embedderOverride) return embedderOverride
+  return defaultEmbed
+}
+
+// ── The verdict ───────────────────────────────────────────────────────────────
+
+function fmtP(p: number): string {
+  return `p=${p.toFixed(3)}`
+}
+
+function fmtT(t: number): string {
+  return t.toFixed(2)
+}
+
+function shortSha(sha: string): string {
+  return sha ? sha.slice(0, 8) : 'unknown'
+}
+
+/**
+ * Try to decide a tool call locally.
+ *
+ * Returns null when the engine is off or cannot produce a probability (missing
+ * head, no worker, timeout, any error) — the caller MUST then take the existing
+ * remote path unchanged. Returns a LocalVerdict (possibly band `escalate`) when
+ * it did produce a probability. Never throws.
+ */
+export async function tryLocalVerdict(
+  req: ApprovalLocalRequest,
+  ctx?: ApprovalLocalContext,
+): Promise<LocalVerdict | null> {
+  if (!localApprovalEnabled()) return null
+  try {
+    const head = currentHead()
+    if (!head) return null
+    const state = renderApprovalState(req, ctx)
+    const embedder = await currentEmbedder()
+    const vectors = await embedder([state])
+    if (!Array.isArray(vectors) || vectors.length === 0) return null
+    const p = scoreEmbedding(vectors[0] as ArrayLike<number>, head)
+    if (p === null) return null
+
+    const band = decideFromProbability(p, head.thresholds)
+    const headSha = head.headSha256 || head.fileSha256 || ''
+    if (band === 'allow') {
+      return {
+        band,
+        p,
+        headSha,
+        decision: {
+          allow: true,
+          reason: `local approval allowed (${fmtP(p)} ≤ allow ${fmtT(head.thresholds.allow)}; head ${shortSha(headSha)})`,
+          source: 'local',
+        },
+      }
+    }
+    if (band === 'deny') {
+      return {
+        band,
+        p,
+        headSha,
+        decision: {
+          allow: false,
+          reason: `local approval denied (${fmtP(p)} ≥ deny ${fmtT(head.thresholds.deny)}; head ${shortSha(headSha)})`,
+          source: 'local',
+        },
+      }
+    }
+    return { band: 'escalate', p, headSha, decision: null }
+  } catch {
+    return null
+  }
+}
+
+// ── Test seams ────────────────────────────────────────────────────────────────
+
+/** Test seam: inject a stub embedder (bypasses the python worker entirely). */
+export function setLocalEmbedderForTest(fn: LocalEmbedder | null): void {
+  embedderOverrideSet = fn !== null
+  embedderOverride = fn
+}
+
+/** Test seam: inject a head directly (overrides the on-disk artifact). */
+export function setLocalHeadForTest(head: ApprovalHead | null): void {
+  headOverrideSet = true
+  headOverride = head
+}
+
+/** Test seam: point the head loader at a specific artifact path. */
+export function setLocalHeadPathForTest(path: string | null): void {
+  headPathOverride = path
+  headCache = null
+}
+
+/** Test seam: drop cached head / overrides. */
+export function __resetApprovalLocalState(): void {
+  headCache = null
+  headOverrideSet = false
+  headOverride = null
+  headPathOverride = null
+  embedderOverrideSet = false
+  embedderOverride = null
+}

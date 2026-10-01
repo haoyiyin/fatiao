@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "embedDim": 768,
+  "weights": [],
+  "bias": 0,
+  "temperature": 1.0,
+  "thresholds": { "allow": 0.2, "deny": 0.8 },
+  "headSha256": ""
+}
