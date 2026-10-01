@@ -75,11 +75,11 @@ const TARGETS = [
   // byte-identical to resources/plugins/agent-bot — otherwise the startup sync overwrites the
   // bundled pack on every launch. No descFromRepo: the workshop page owns its marketing copy.
   { slug: 'agent-bot', itemId: '3810891864', fromRepo: true },
-  // 2026-10-01: 手机号 (agent-phone) — NEW item (itemId '0' = steamcmd creates it and writes the
-  // real id back into the VDF). fromRepo: no online content to overlay yet. descFromRepo: the
+  // 2026-10-01: 手机号 (agent-phone) — created as itemId '0' (steamcmd wrote 3811317838 back into
+  // the VDF); the real id is pinned here so every later republish hits the same item. fromRepo: no online content to overlay yet. descFromRepo: the
   // description is plugin.json's descriptionEn + \n\n + description, i.e. the same shape every
   // other plugin item uses. The 1:1 cover comes from agentPhonePreview.mjs.
-  { slug: 'agent-phone', itemId: '0', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/agent-phone/preview.png' },
+  { slug: 'agent-phone', itemId: '3811317838', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/agent-phone/preview.png' },
   // Language packs are pure data shipped from resources/plugins/locale-*; their
   // hostLocales.json changed with the run-permission keys (2026-09-28).
   { slug: 'locale-ar', itemId: '3796972427', fromRepo: true },
