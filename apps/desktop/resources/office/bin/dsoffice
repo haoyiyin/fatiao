@@ -84,6 +84,17 @@ STAGED_MODULES="$OFFICE_DIR/$PLATFORM/node_modules"
 if [ ! -d "$STAGED_MODULES/@deepseek-ai" ]; then
   fail "engine payload is not staged: $STAGED_MODULES/@deepseek-ai is missing. Stage it with 'node apps/desktop/scripts/stage-office-engine.mjs --platform $PLATFORM' or reinstall the app." 4
 fi
+# The kit body itself lives under the same scope since P1-C4, so the directory check above
+# is no longer enough: a tree staged without the engine would pass it and then die inside
+# the kit with "Cannot find module '@deepseek-ai/libreoffice-kit-<target>/package.json'".
+# Name the real cause here (same check as dsoffice.cmd).
+ENGINE_PKG_DIR=''
+for candidate in "$STAGED_MODULES"/@deepseek-ai/libreoffice-kit-*; do
+  if [ -d "$candidate" ]; then ENGINE_PKG_DIR="$candidate"; break; fi
+done
+if [ -z "$ENGINE_PKG_DIR" ]; then
+  fail "engine payload is not staged: no @deepseek-ai/libreoffice-kit-<target>/ under $STAGED_MODULES (only the kit body is there). Stage it with 'node apps/desktop/scripts/stage-office-engine.mjs --platform $PLATFORM' or reinstall the app." 4
+fi
 
 # ── lib/cli.js: the staged tree is the ONE place the kit lives (P1-C4). The
 #    payload check above guarantees the directory exists; a missing kit there means

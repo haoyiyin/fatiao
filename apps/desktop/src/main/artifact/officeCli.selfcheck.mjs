@@ -101,7 +101,7 @@ const indexSource = readFileSync(join(HERE, '..', 'index.ts'), 'utf8')
 const officeCall = indexSource.indexOf('applyOfficeCliEnv(process.env')
 ok(officeCall > 0 && officeCall > indexSource.indexOf('function bootstrap(): void {'),
   'bootstrap() applies the office CLI env to process.env')
-ok(indexSource.indexOf('\n  bootstrap()') > 0,
+ok(/(^|\n)\s*bootstrap\(\)/.test(indexSource),
   'bootstrap() really is invoked at startup (the export is not dead wiring)')
 ok(officeCall < indexSource.indexOf('applyDarwinPathAugmentation(process.env'),
   'the office bin dir is prepended before darwin appends Homebrew dirs (engine outranks a brew soffice)')

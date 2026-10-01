@@ -80,6 +80,23 @@ function pushUnique(list: string[], value: string | undefined): void {
 }
 
 /**
+ * This module's own directory, when the runtime provides one.
+ *
+ * The packaged main process is bundled as CJS (`__dirname` exists) but the selfchecks and other
+ * dev tooling load this file as real **ESM**, where a bare `__dirname` reference is a
+ * `ReferenceError` — a hard crash, not a miss. `typeof` on an undeclared identifier is safe in both
+ * worlds, so probe it instead of referencing it. (`import.meta.url` is deliberately not used: it
+ * would have to survive a CJS bundle.)
+ */
+function moduleDir(): string | undefined {
+  try {
+    return typeof __dirname === 'string' && __dirname ? __dirname : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * Candidate `<resources>` directories, in priority order.
  *
  * Packaged: `process.resourcesPath` (electron-builder puts `resources/office/bin`
@@ -106,7 +123,7 @@ export function resourcesCandidates(opts: OfficeCliOptions = {}): string[] {
     /* plain node / selfcheck */
   }
   pushUnique(bases, opts.cwd ?? (typeof process.cwd === 'function' ? process.cwd() : undefined))
-  pushUnique(bases, __dirname)
+  pushUnique(bases, moduleDir())
 
   for (const base of bases) {
     let dir = resolvePath(base)
