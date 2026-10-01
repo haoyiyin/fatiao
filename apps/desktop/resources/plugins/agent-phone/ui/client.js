@@ -527,6 +527,34 @@ return (ctx) => {
       return res
     }, [])
 
+    // ── number row actions ──────────────────────────────────────────────────
+    // One entry point for every pool mutation; the host service takes a flat action + number-id.
+    const numberOp = async (action, row, extra) => {
+      setBusy('number')
+      setNote(null)
+      const args = { action: action, 'number-id': row && row.id ? row.id : '' }
+      if (extra) {
+        for (const k in extra) {
+          if (Object.prototype.hasOwnProperty.call(extra, k)) args[k] = extra[k]
+        }
+      }
+      const res = await call('phoneNumbers', args)
+      setBusy('')
+      if (isErr(res)) {
+        setNote({ type: 'error', text: res.error })
+        return
+      }
+      setEditId('')
+      await refreshStatus()
+    }
+
+    const startEdit = (row) => {
+      setEditId(row && row.id ? row.id : '')
+      setBridgeDraft((row && row.bridgeTo) || '')
+    }
+
+    const saveBridge = (row) => numberOp('update', row, { 'bridge-to': String(bridgeDraft || '').trim() })
+
     // The status poll: every 10s, cleared on unmount.
     React.useEffect(() => {
       let alive = true
@@ -594,18 +622,21 @@ return (ctx) => {
         return
       }
       const rows = res && Array.isArray(res.records) ? res.records : []
+      // The check result rides along: without it a failed upstream check looks exactly like
+      // "no records" and the refresh button appears dead.
+      const check = { checkedAt: (res && res.checkedAt) || '', fetchError: (res && res.fetchError) || '' }
       if (tab === 'sms') {
         const unreadIds = rows.filter((r) => r && r.direction === 'in' && !r.read).map((r) => r.id)
         if (unreadIds.length) {
           const marked = await call('phoneMarkRead', { ids: unreadIds })
           if (!isErr(marked)) {
-            setRecords({ rows: rows.map((r) => (unreadIds.indexOf(r.id) >= 0 ? Object.assign({}, r, { read: true }) : r)) })
+            setRecords(Object.assign({ rows: rows.map((r) => (unreadIds.indexOf(r.id) >= 0 ? Object.assign({}, r, { read: true }) : r)) }, check))
             refreshStatus()
             return
           }
         }
       }
-      setRecords({ rows: rows })
+      setRecords(Object.assign({ rows: rows }, check))
     }, [tab, filterId, refreshStatus])
 
     // Opening the records area (and every tab / number change) reloads it; the sms
@@ -791,6 +822,17 @@ return (ctx) => {
       }
 
       const recState = records
+      if (recState && recState.fetchError) {
+        recRows.push(
+          h(Alert, {
+            key: 'rec-fetch-error',
+            type: 'warning',
+            showIcon: true,
+            style: { marginBottom: 8 },
+            message: tx('records.fetchFailed', { error: String(recState.fetchError) }),
+          }),
+        )
+      }
       if (!recState) {
         recRows.push(h(Paragraph, { key: 'rec-loading', type: 'secondary' }, tx('notice.loading')))
       } else if (recState.error) {

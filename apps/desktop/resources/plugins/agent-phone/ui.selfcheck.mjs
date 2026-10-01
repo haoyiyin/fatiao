@@ -94,6 +94,49 @@ const declared = (ident) =>
 const orphans = [...new Set(shorthand)].filter((ident) => !declared(ident))
 check('简写属性 { ident } 都有声明（改名漏改会在这里现形）', orphans.length === 0, orphans.join(', '))
 
+// ── 3b. every CALLED identifier is declared (or a JS builtin) ───────────────
+// The shorthand scan above only sees `{ ident }`. A handler that was deleted but is still
+// referenced inside an `onClick` closure is worse: the page renders fine and the button simply
+// does nothing (React logs the ReferenceError to the console the user never opens). Scan the call
+// position too.
+const callCode = stripComments(client)
+  .replace(/'(?:[^'\\\n]|\\.)*'/g, "''")
+  .replace(/"(?:[^"\\\n]|\\.)*"/g, '""')
+const calledNames = new Set()
+for (const m of callCode.matchAll(/(?:^|[^.\w$])([A-Za-z_$][\w$]*)\s*\(/g)) calledNames.add(m[1])
+const declaredNames = new Set()
+for (const m of client.matchAll(/(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g)) declaredNames.add(m[1])
+for (const m of client.matchAll(/\{([^{}]*)\}\s*=/g))
+  for (const part of m[1].split(',')) declaredNames.add(part.trim().split(':').pop().trim())
+for (const m of client.matchAll(/\[([^[\]]*)\]\s*=/g)) // const [status, setStatus] = React.useState(…)
+  for (const part of m[1].split(',')) {
+    const id = part.trim().split('=')[0].trim()
+    if (/^[A-Za-z_$][\w$]*$/.test(id)) declaredNames.add(id)
+  }
+for (const m of client.matchAll(/\(([^()]*)\)\s*(?:=>|\{)/g))
+  for (const part of m[1].split(',')) {
+    const id = part.trim().split(/[:=]/).pop().replace(/[{}.\s]/g, '')
+    if (id) declaredNames.add(id)
+  }
+for (const m of client.matchAll(/([A-Za-z_$][\w$]*)\s*=>/g)) declaredNames.add(m[1])
+
+const JS_BUILTINS = new Set([
+  'React', 'CustomEvent', 'Object', 'Array', 'String', 'Number', 'Boolean', 'Math', 'JSON', 'Date',
+  'Promise', 'Set', 'Map', 'WeakMap', 'WeakSet', 'RegExp', 'Error', 'TypeError', 'Symbol', 'BigInt',
+  'Proxy', 'Reflect', 'globalThis', 'isNaN', 'isFinite', 'parseInt', 'parseFloat', 'setTimeout',
+  'clearTimeout', 'setInterval', 'clearInterval', 'encodeURIComponent', 'decodeURIComponent',
+  'console', 'window', 'document', 'requestAnimationFrame', 'if', 'for', 'while', 'switch', 'catch',
+  'return', 'typeof', 'function', 'new', 'await', 'async', 'of', 'in', 'do', 'else', 'try', 'throw',
+  'delete', 'void', 'case', 'break', 'continue', 'default', 'yield', 'super', 'this', 'true', 'false',
+  'null', 'undefined',
+])
+const undeclaredCalls = [...calledNames].filter((n) => !declaredNames.has(n) && !JS_BUILTINS.has(n)).sort()
+check(
+  '每个被调用的名字都有定义（onClick 里引用已删除的函数 = 按钮点了没反应）',
+  undeclaredCalls.length === 0,
+  undeclaredCalls.join(', ')
+)
+
 // ── 4. locale keys: used ⇄ declared ─────────────────────────────────────────
 // A key counts as used only when it is the argument of a translation call in some pack module —
 // never merely because it appears in a literal (client.js carries a fallback table with every key).
