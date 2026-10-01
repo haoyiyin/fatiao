@@ -461,9 +461,29 @@ try {
       Array.isArray(st.options) && st.options.length === 3,
       JSON.stringify(st.options && st.options.map((o) => o.key)))
     const voice = (st.options || []).find((o) => o.key === 'voice')
-    ok('card: a select carries its choices and its current value',
-      voice && voice.type === 'select' && voice.choices.length === 4 && typeof voice.value === 'string',
-      JSON.stringify(voice))
+    ok(
+      'card: the voice knob carries the whole catalogue (pick it as language → voice)',
+      voice &&
+        voice.type === 'string' &&
+        voice.catalog &&
+        Array.isArray(voice.catalog.languages) &&
+        voice.catalog.languages.length >= 15 &&
+        voice.catalog.languages.every((l) => l.code && l.label && Array.isArray(l.voices) && l.voices.length >= 1) &&
+        voice.catalog.current &&
+        /^Polly\.|^Google\./.test(voice.catalog.current.id || '') &&
+        typeof voice.value === 'string',
+      JSON.stringify(voice && { type: voice.type, langs: voice.catalog && voice.catalog.languages.length, current: voice.catalog && voice.catalog.current }),
+    )
+    const stEn = await svc('phoneStatus', { locale: 'en' })
+    const voiceEn = (stEn.options || []).find((o) => o.key === 'voice')
+    ok(
+      'card: the catalogue labels follow the panel language',
+      voice &&
+        voiceEn &&
+        /[\u4e00-\u9fff]/.test(voice.catalog.languages[0].label) &&
+        !/[\u4e00-\u9fff]/.test(voiceEn.catalog.languages[0].label),
+      JSON.stringify([voice.catalog.languages[0].label, voiceEn.catalog.languages[0].label]),
+    )
     ok('card: the label arrives in both languages',
       voice && voice.label && voice.labelEn && voice.label !== voice.labelEn, JSON.stringify(voice))
     const keep = (st.options || []).find((o) => o.key === 'log-keep-days')

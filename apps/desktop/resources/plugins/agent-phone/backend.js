@@ -25,7 +25,8 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { SEGMENTS_MIN, SEGMENTS_MAX, KEEP_DAYS_MIN, KEEP_DAYS_MAX, readConfig, credentialsOf, voiceOf, validateAccountSid, validateAuthToken, packDataDir, CARD_OPTION_KEYS, coerceOption } from './config.js'
+import { SEGMENTS_MIN, SEGMENTS_MAX, KEEP_DAYS_MIN, KEEP_DAYS_MAX, readConfig, credentialsOf, voiceOf,
+  voiceCatalog, validateAccountSid, validateAuthToken, packDataDir, CARD_OPTION_KEYS, coerceOption } from './config.js'
 import { t, normalizeLocale } from './i18n.js'
 import {
   listNumbers,
@@ -814,6 +815,19 @@ function optionDescriptors() {
       description: o.description || '',
       descriptionEn: o.descriptionEn || o.description || '',
       value: values[o.key],
+      // The voice control is a language → voice cascade, so the picker's data rides along
+      // (labels already resolved in the panel's current language).
+      catalog:
+        o.key === 'voice'
+          ? Object.assign(voiceCatalog(currentLocale()), {
+              // Resolved through the alias table, so a config saved as `zh-female` still lands on
+              // the right language and the right (canonical) voice in the picker.
+              current: (() => {
+                const v = voiceOf(cfg)
+                return { id: v && v.voice ? v.voice : cfg.voice, language: v && v.language ? v.language : '' }
+              })(),
+            })
+          : undefined,
       // options.json has no min/max (the host schema does not), so the bounds live in code and
       // ride along for the card's inputs.
       min: o.key === 'log-keep-days' ? KEEP_DAYS_MIN : o.key === 'sms-segments-max' ? SEGMENTS_MIN : undefined,

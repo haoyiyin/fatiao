@@ -10,6 +10,8 @@
 
 import assert from 'node:assert/strict'
 import { createTwilioProvider, TwilioError, composeErrorReason } from './providers/twilio.js'
+import { speakTwiml, noticeLocaleFor } from './twiml.js'
+import { voiceOf } from './config.js'
 
 let pass = 0
 let fail = 0
@@ -286,5 +288,19 @@ await expectThrow('error: a transport failure is reported as a connection proble
 }
 
 assert.ok(pass > 0)
+// ── <Say>: the spoken language follows the chosen voice (Twilio wants them to match) ──
+{
+  const zh = speakTwiml({ text: '你好', voice: voiceOf({ voice: 'Polly.Zhiyu' }), record: false })
+  ok('say: a Chinese voice declares cmn-CN', zh.includes('language="cmn-CN"') && zh.includes('voice="Polly.Zhiyu"'), zh)
+  const de = speakTwiml({ text: 'Hallo', voice: voiceOf({ voice: 'Polly.Hans' }), record: false })
+  ok('say: picking a German voice moves the language with it', de.includes('language="de-DE"') && de.includes('voice="Polly.Hans"'), de)
+  const neural = speakTwiml({ text: 'Hi', voice: voiceOf({ voice: 'Polly.Joanna-Neural' }), record: false })
+  ok('say: a neural pick keeps its -Neural suffix', neural.includes('voice="Polly.Joanna-Neural"'), neural)
+  ok(
+    'notice: the recording notice is Chinese only for a Chinese voice',
+    noticeLocaleFor(voiceOf({ voice: 'Polly.Zhiyu' }), 'en') === 'zh' && noticeLocaleFor(voiceOf({ voice: 'Polly.Hans' }), 'zh') === 'en',
+  )
+}
+
 console.log(`\ntwilio.selfcheck: ${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

@@ -253,6 +253,9 @@ return (ctx) => {
     const [busy, setBusy] = React.useState('')
     const [test, setTest] = React.useState(null)
     const [credsOpen, setCredsOpen] = React.useState(false)
+    // The voice picker is a language → voice cascade; this remembers the language the user is
+    // browsing (empty = the language of the voice currently in force).
+    const [voiceLang, setVoiceLang] = React.useState('')
 
     const load = React.useCallback(async () => {
       const res = await call('phoneStatus')
@@ -471,7 +474,35 @@ return (ctx) => {
               const label = zhUi ? o.label || o.key : o.labelEn || o.label || o.key
               const desc = zhUi ? o.description : o.descriptionEn
               let control = null
-              if (o.type === 'select') {
+              if (o.key === 'voice' && o.catalog && Array.isArray(o.catalog.languages)) {
+                const langs = o.catalog.languages
+                const current = o.catalog.current || { id: o.value, language: '' }
+                const lang = voiceLang || current.language || (langs[0] && langs[0].code) || ''
+                const group = langs.find((l) => l.code === lang) || langs[0] || { voices: [] }
+                const voiceId = (group.voices || []).some((v) => v.id === current.id) ? current.id : undefined
+                const subLabel = { fontSize: 11, opacity: 0.75 }
+                control = h(
+                  'div',
+                  { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                  h(Text, { type: 'secondary', style: subLabel }, tx('voice.pickLanguage')),
+                  h(Select, {
+                    size: 'small',
+                    value: lang,
+                    style: { minWidth: 150 },
+                    options: langs.map((l) => ({ value: l.code, label: l.label })),
+                    onChange: (v) => setVoiceLang(v == null ? '' : String(v)),
+                  }),
+                  h(Text, { type: 'secondary', style: subLabel }, tx('voice.pickVoice')),
+                  h(Select, {
+                    size: 'small',
+                    value: voiceId,
+                    style: { minWidth: 220 },
+                    placeholder: tx('voice.pickVoice'),
+                    options: (group.voices || []).map((v) => ({ value: v.id, label: v.label })),
+                    onChange: (v) => saveOption('voice', v == null ? '' : String(v)),
+                  }),
+                )
+              } else if (o.type === 'select') {
                 control = h(Select, {
                   size: 'small',
                   value: o.value,

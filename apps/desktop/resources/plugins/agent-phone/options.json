@@ -33,16 +33,10 @@
       "key": "voice",
       "label": "播报音色",
       "labelEn": "Announcement voice",
-      "type": "select",
-      "choices": [
-        "zh-female",
-        "zh-male",
-        "en-female",
-        "en-male"
-      ],
+      "type": "string",
       "default": "zh-female",
-      "description": "打电话时开口说话的嗓音：zh 中文 / en 英文，female 女声 / male 男声。",
-      "descriptionEn": "The voice that speaks when a call connects: zh Chinese / en English, female / male."
+      "description": "打电话时开口说话的嗓音：Twilio（Amazon Polly）里 17 种常用语言、47 个音色，按「语言 → 音色」挑；音色决定说话语言，所以给它念的内容要用同一种语言写。",
+      "descriptionEn": "The voice that speaks when a call connects: 47 voices across 17 common languages from Twilio (Amazon Polly), picked as language → voice. The voice sets the spoken language, so the text handed to it must be in that language."
     },
     {
       "key": "record-calls",

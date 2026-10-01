@@ -30,13 +30,294 @@ export const SEGMENTS_MAX = 10
 export const KEEP_DAYS_MIN = 1
 export const KEEP_DAYS_MAX = 3650
 
-/** Announcement voices. The ONE place to edit when Twilio changes its voice catalogue. */
-export const VOICES = {
-  'zh-female': { language: 'cmn-CN', voice: 'Polly.Zhiyu' },
-  'zh-male': { language: 'cmn-CN', voice: 'Google.cmn-CN-Wavenet-B' },
-  'en-female': { language: 'en-US', voice: 'Polly.Joanna' },
-  'en-male': { language: 'en-US', voice: 'Polly.Matthew' },
+/** Announcement voices — Twilio's Amazon Polly catalogue.
+ *
+ * Snapshot of `docs/voice/twiml/say/text-speech` ("Available voices and languages", 2026-09):
+ * every row is `[locale, voice name, model, gender]`, and the TwiML value is `Polly.<name>`.
+ * This is the ONE place to edit when Twilio changes its catalogue — the card's picker, the
+ * validation and the `<Say>`/`<Say language>` attributes all read it from here.
+ */
+export const VOICE_ROWS = [
+  ['ar-AE', 'Hala-Neural', 'neural', 'F'],
+  ['ar-AE', 'Zayd-Neural', 'neural', 'M'],
+  ['arb', 'Zeina', 'standard', 'F'],
+  ['ca-ES', 'Arlet-Neural', 'neural', 'F'],
+  ['yue-CN', 'Hiujin-Neural', 'neural', 'F'],
+  ['cmn-CN', 'Zhiyu', 'standard', 'F'],
+  ['cmn-CN', 'Zhiyu-Neural', 'neural', 'F'],
+  ['da-DK', 'Mads', 'standard', 'M'],
+  ['da-DK', 'Naja', 'standard', 'F'],
+  ['da-DK', 'Sofie-Neural', 'neural', 'F'],
+  ['nl-BE', 'Lisa-Neural', 'neural', 'F'],
+  ['nl-NL', 'Laura-Neural', 'neural', 'F'],
+  ['nl-NL', 'Lotte', 'standard', 'F'],
+  ['nl-NL', 'Ruben', 'standard', 'M'],
+  ['en-AU', 'Nicole', 'standard', 'F'],
+  ['en-AU', 'Olivia-Generative', 'generative', 'F'],
+  ['en-AU', 'Olivia-Neural', 'neural', 'F'],
+  ['en-AU', 'Russell', 'standard', 'M'],
+  ['en-IN', 'Aditi', 'standard', 'F'],
+  ['en-IN', 'Kajal-Generative', 'generative', 'F'],
+  ['en-IN', 'Kajal-Neural', 'neural', 'F'],
+  ['en-IN', 'Raveena', 'standard', 'F'],
+  ['en-IE', 'Niamh-Neural', 'neural', 'F'],
+  ['en-NZ', 'Aria-Neural', 'neural', 'F'],
+  ['en-ZA', 'Ayanda-Generative', 'generative', 'F'],
+  ['en-ZA', 'Ayanda-Neural', 'neural', 'F'],
+  ['en-GB', 'Amy', 'standard', 'F'],
+  ['en-GB', 'Amy-Generative', 'generative', 'F'],
+  ['en-GB', 'Amy-Neural', 'neural', 'F'],
+  ['en-GB', 'Arthur-Neural', 'neural', 'M'],
+  ['en-GB', 'Brian', 'standard', 'M'],
+  ['en-GB', 'Brian-Neural', 'neural', 'M'],
+  ['en-GB', 'Emma', 'standard', 'F'],
+  ['en-GB', 'Emma-Neural', 'neural', 'F'],
+  ['en-US', 'Danielle-Generative', 'generative', 'F'],
+  ['en-US', 'Danielle-Neural', 'neural', 'F'],
+  ['en-US', 'Gregory-Neural', 'neural', 'M'],
+  ['en-US', 'Ivy', 'standard', 'F'],
+  ['en-US', 'Ivy-Neural', 'neural', 'F'],
+  ['en-US', 'Joanna', 'standard', 'F'],
+  ['en-US', 'Joanna-Generative', 'generative', 'F'],
+  ['en-US', 'Joanna-Neural', 'neural', 'F'],
+  ['en-US', 'Joey', 'standard', 'M'],
+  ['en-US', 'Joey-Neural', 'neural', 'M'],
+  ['en-US', 'Justin', 'standard', 'M'],
+  ['en-US', 'Justin-Neural', 'neural', 'M'],
+  ['en-US', 'Kendra', 'standard', 'F'],
+  ['en-US', 'Kendra-Neural', 'neural', 'F'],
+  ['en-US', 'Kevin', 'standard', 'M'],
+  ['en-US', 'Kevin-Neural', 'neural', 'M'],
+  ['en-US', 'Kimberly', 'standard', 'F'],
+  ['en-US', 'Kimberly-Neural', 'neural', 'F'],
+  ['en-US', 'Matthew', 'standard', 'M'],
+  ['en-US', 'Matthew-Generative', 'generative', 'M'],
+  ['en-US', 'Matthew-Neural', 'neural', 'M'],
+  ['en-US', 'Ruth-Generative', 'generative', 'F'],
+  ['en-US', 'Ruth-Neural', 'neural', 'F'],
+  ['en-US', 'Salli', 'standard', 'F'],
+  ['en-US', 'Salli-Neural', 'neural', 'F'],
+  ['en-US', 'Stephen-Generative', 'generative', 'M'],
+  ['en-US', 'Stephen-Neural', 'neural', 'M'],
+  ['en-US', 'Tiffany-Generative', 'generative', 'F'],
+  ['en-GB-WLS', 'Geraint', 'standard', 'M'],
+  ['fi-FI', 'Suvi-Neural', 'neural', 'F'],
+  ['fr-BE', 'Isabelle-Neural', 'neural', 'F'],
+  ['fr-CA', 'Chantal', 'standard', 'F'],
+  ['fr-CA', 'Gabrielle-Neural', 'neural', 'F'],
+  ['fr-CA', 'Liam-Neural', 'neural', 'M'],
+  ['fr-FR', 'Celine', 'standard', 'F'],
+  ['fr-FR', 'Lea', 'standard', 'F'],
+  ['fr-FR', 'Lea-Generative', 'generative', 'F'],
+  ['fr-FR', 'Lea-Neural', 'neural', 'F'],
+  ['fr-FR', 'Mathieu', 'standard', 'M'],
+  ['fr-FR', 'Remi-Neural', 'neural', 'M'],
+  ['de-DE', 'Daniel-Generative', 'generative', 'M'],
+  ['de-DE', 'Daniel-Neural', 'neural', 'M'],
+  ['de-DE', 'Hans', 'standard', 'M'],
+  ['de-DE', 'Marlene', 'standard', 'F'],
+  ['de-DE', 'Vicki', 'standard', 'F'],
+  ['de-DE', 'Vicki-Generative', 'generative', 'F'],
+  ['de-DE', 'Vicki-Neural', 'neural', 'F'],
+  ['hi-IN', 'Aditi', 'standard', 'F'],
+  ['hi-IN', 'Kajal-Neural', 'neural', 'F'],
+  ['is-IS', 'Dora', 'standard', 'F'],
+  ['is-IS', 'Karl', 'standard', 'M'],
+  ['it-IT', 'Adriano-Neural', 'neural', 'M'],
+  ['it-IT', 'Bianca', 'standard', 'F'],
+  ['it-IT', 'Bianca-Generative', 'generative', 'F'],
+  ['it-IT', 'Bianca-Neural', 'neural', 'F'],
+  ['it-IT', 'Carla', 'standard', 'F'],
+  ['it-IT', 'Giorgio', 'standard', 'M'],
+  ['ja-JP', 'Kazuha-Neural', 'neural', 'F'],
+  ['ja-JP', 'Mizuki', 'standard', 'F'],
+  ['ja-JP', 'Takumi', 'standard', 'M'],
+  ['ja-JP', 'Takumi-Neural', 'neural', 'M'],
+  ['ja-JP', 'Tomoko-Neural', 'neural', 'F'],
+  ['ko-KR', 'Seoyeon', 'standard', 'F'],
+  ['ko-KR', 'Seoyeon-Neural', 'neural', 'F'],
+  ['nb-NO', 'Ida-Neural', 'neural', 'F'],
+  ['nb-NO', 'Liv', 'standard', 'F'],
+  ['pl-PL', 'Ewa', 'standard', 'F'],
+  ['pl-PL', 'Jacek', 'standard', 'M'],
+  ['pl-PL', 'Jan', 'standard', 'M'],
+  ['pl-PL', 'Maja', 'standard', 'F'],
+  ['pl-PL', 'Ola-Neural', 'neural', 'F'],
+  ['pt-BR', 'Camila', 'standard', 'F'],
+  ['pt-BR', 'Camila-Neural', 'neural', 'F'],
+  ['pt-BR', 'Ricardo', 'standard', 'M'],
+  ['pt-BR', 'Thiago-Neural', 'neural', 'M'],
+  ['pt-BR', 'Vitoria', 'standard', 'F'],
+  ['pt-BR', 'Vitoria-Neural', 'neural', 'F'],
+  ['pt-PT', 'Cristiano', 'standard', 'M'],
+  ['pt-PT', 'Ines', 'standard', 'F'],
+  ['pt-PT', 'Ines-Neural', 'neural', 'F'],
+  ['ro-RO', 'Carmen', 'standard', 'F'],
+  ['ru-RU', 'Maxim', 'standard', 'M'],
+  ['ru-RU', 'Tatyana', 'standard', 'F'],
+  ['es-MX', 'Andres-Generative', 'generative', 'M'],
+  ['es-MX', 'Andres-Neural', 'neural', 'M'],
+  ['es-MX', 'Mia', 'standard', 'F'],
+  ['es-MX', 'Mia-Neural', 'neural', 'F'],
+  ['es-ES', 'Conchita', 'standard', 'F'],
+  ['es-ES', 'Enrique', 'standard', 'M'],
+  ['es-ES', 'Lucia', 'standard', 'F'],
+  ['es-ES', 'Lucia-Generative', 'generative', 'F'],
+  ['es-ES', 'Lucia-Neural', 'neural', 'F'],
+  ['es-ES', 'Sergio-Generative', 'generative', 'M'],
+  ['es-ES', 'Sergio-Neural', 'neural', 'M'],
+  ['es-US', 'Lupe', 'standard', 'F'],
+  ['es-US', 'Lupe-Generative', 'generative', 'F'],
+  ['es-US', 'Lupe-Neural', 'neural', 'F'],
+  ['es-US', 'Miguel', 'standard', 'M'],
+  ['es-US', 'Pedro-Generative', 'generative', 'M'],
+  ['es-US', 'Pedro-Neural', 'neural', 'M'],
+  ['es-US', 'Penelope', 'standard', 'F'],
+  ['sv-SE', 'Astrid', 'standard', 'F'],
+  ['sv-SE', 'Elin-Neural', 'neural', 'F'],
+  ['tr-TR', 'Burcu-Neural', 'neural', 'F'],
+  ['tr-TR', 'Filiz', 'standard', 'F'],
+  ['cy-GB', 'Gwyneth', 'standard', 'F'],
+]
+
+/** `Polly.<name>` → the language the voice must be spoken with (Twilio requires a match). */
+export const LANG_NAMES = {
+  'ar-AE': ['阿拉伯语（海湾）', 'Arabic (Gulf)'],
+  'arb': ['阿拉伯语（标准）', 'Arabic (Standard)'],
+  'ca-ES': ['加泰罗尼亚语', 'Catalan'],
+  'cmn-CN': ['中文（普通话）', 'Chinese (Mandarin)'],
+  'cy-GB': ['威尔士语', 'Welsh'],
+  'da-DK': ['丹麦语', 'Danish'],
+  'de-DE': ['德语', 'German'],
+  'en-AU': ['英语（澳大利亚）', 'English (Australia)'],
+  'en-GB': ['英语（英国）', 'English (UK)'],
+  'en-GB-WLS': ['英语（威尔士）', 'English (Wales)'],
+  'en-IE': ['英语（爱尔兰）', 'English (Ireland)'],
+  'en-IN': ['英语（印度）', 'English (India)'],
+  'en-NZ': ['英语（新西兰）', 'English (New Zealand)'],
+  'en-US': ['英语（美国）', 'English (US)'],
+  'en-ZA': ['英语（南非）', 'English (South Africa)'],
+  'es-ES': ['西班牙语（西班牙）', 'Spanish (Spain)'],
+  'es-MX': ['西班牙语（墨西哥）', 'Spanish (Mexico)'],
+  'es-US': ['西班牙语（美国）', 'Spanish (US)'],
+  'fi-FI': ['芬兰语', 'Finnish'],
+  'fr-BE': ['法语（比利时）', 'French (Belgium)'],
+  'fr-CA': ['法语（加拿大）', 'French (Canada)'],
+  'fr-FR': ['法语（法国）', 'French (France)'],
+  'hi-IN': ['印地语', 'Hindi'],
+  'is-IS': ['冰岛语', 'Icelandic'],
+  'it-IT': ['意大利语', 'Italian'],
+  'ja-JP': ['日语', 'Japanese'],
+  'ko-KR': ['韩语', 'Korean'],
+  'nb-NO': ['挪威语', 'Norwegian'],
+  'nl-BE': ['荷兰语（比利时）', 'Dutch (Belgium)'],
+  'nl-NL': ['荷兰语', 'Dutch'],
+  'pl-PL': ['波兰语', 'Polish'],
+  'pt-BR': ['葡萄牙语（巴西）', 'Portuguese (Brazil)'],
+  'pt-PT': ['葡萄牙语（葡萄牙）', 'Portuguese (Portugal)'],
+  'ro-RO': ['罗马尼亚语', 'Romanian'],
+  'ru-RU': ['俄语', 'Russian'],
+  'sv-SE': ['瑞典语', 'Swedish'],
+  'tr-TR': ['土耳其语', 'Turkish'],
+  'yue-CN': ['粤语', 'Cantonese'],
 }
+
+/**
+ * Voices that are not Polly: kept so an existing config keeps working, and so the picker can
+ * still offer a Chinese MALE voice (Polly ships only Zhiyu, female, for cmn-CN).
+ */
+export const EXTRA_VOICES = [
+  ['cmn-CN', 'Wavenet-B (Google)', 'google', 'M', 'Google.cmn-CN-Wavenet-B'],
+]
+
+/** Ids that older configs stored, resolved to the canonical TwiML value. */
+export const VOICE_ALIASES = {
+  'zh-female': 'Polly.Zhiyu',
+  'zh-male': 'Google.cmn-CN-Wavenet-B',
+  'en-female': 'Polly.Joanna',
+  'en-male': 'Polly.Matthew',
+}
+
+export const VOICE_MODEL_LABELS = { standard: ['标准', 'Standard'], neural: ['神经', 'Neural'], generative: ['生成', 'Generative'], google: ['Google', 'Google'] }
+export const VOICE_GENDER_LABELS = { F: ['女声', 'Female'], M: ['男声', 'Male'] }
+
+/** `Joanna-Neural` → `Joanna`: the model rides in its own label, not in the name. */
+function displayName(raw) {
+  return String(raw).replace(/-(Neural|Generative)$/, '')
+}
+
+function voiceRow(id, language, name, model, gender) {
+  return { id, voice: id, language, name: displayName(name), model, gender }
+}
+
+function buildVoices() {
+  const out = {}
+  for (const [language, name, model, gender] of VOICE_ROWS) {
+    const id = `Polly.${name}`
+    out[id] = voiceRow(id, language, name, model, gender)
+  }
+  for (const [language, name, model, gender, id] of EXTRA_VOICES) out[id] = voiceRow(id, language, name, model, gender)
+  for (const alias of Object.keys(VOICE_ALIASES)) {
+    const target = out[VOICE_ALIASES[alias]]
+    if (target) out[alias] = Object.assign({}, target, { id: alias, alias: true })
+  }
+  return out
+}
+
+export const VOICES = buildVoices()
+
+/** The picker's data: languages (bilingual labels) each with its voices, in the given locale. */
+export function voiceCatalog(locale = 'zh') {
+  const zh = String(locale).startsWith('zh')
+  const pick = (pair) => (zh ? pair[0] : pair[1])
+  const describe = (id) => {
+    const row = VOICES[id]
+    if (!row) return null
+    return {
+      id,
+      label: `${row.name} · ${pick(VOICE_GENDER_LABELS[row.gender] || ['?', '?'])} · ${pick(VOICE_MODEL_LABELS[row.model] || [row.model, row.model])}`,
+    }
+  }
+  const languages = []
+  for (const code of Object.keys(PICKER_VOICES)) {
+    const voices = []
+    for (const id of PICKER_VOICES[code]) {
+      const d = describe(id)
+      if (d) voices.push(d)
+    }
+    if (!voices.length) continue
+    languages.push({ code, label: pick(LANG_NAMES[code] || [code, code]), voices })
+  }
+  return { languages }
+}
+
+/**
+ * The picker shows a MAINSTREAM subset: 17 locales, and for each of them the handful of voices
+ * worth offering (the canonical female + male, standard + neural). Every id here must exist in
+ * `VOICE_ROWS`/`EXTRA_VOICES` above — `config.selfcheck.mjs` asserts that — while `VOICES` keeps
+ * accepting every row of the full 140-voice table, so a hand-edited config stays valid and still
+ * resolves its language. Extend this table, never the picker's code.
+ */
+export const PICKER_VOICES = {
+  'cmn-CN': ['Polly.Zhiyu', 'Polly.Zhiyu-Neural', 'Google.cmn-CN-Wavenet-B'],
+  'yue-CN': ['Polly.Hiujin-Neural'],
+  'en-US': ['Polly.Joanna', 'Polly.Joanna-Neural', 'Polly.Matthew', 'Polly.Matthew-Neural'],
+  'en-GB': ['Polly.Amy', 'Polly.Amy-Neural', 'Polly.Brian-Neural'],
+  'en-AU': ['Polly.Nicole', 'Polly.Olivia-Neural', 'Polly.Russell'],
+  'en-IN': ['Polly.Raveena'],
+  'ja-JP': ['Polly.Mizuki', 'Polly.Takumi', 'Polly.Kazuha-Neural', 'Polly.Tomoko-Neural'],
+  'ko-KR': ['Polly.Seoyeon', 'Polly.Seoyeon-Neural'],
+  'es-ES': ['Polly.Lucia', 'Polly.Lucia-Neural', 'Polly.Enrique'],
+  'es-US': ['Polly.Lupe', 'Polly.Lupe-Neural', 'Polly.Miguel'],
+  'fr-FR': ['Polly.Lea', 'Polly.Lea-Neural', 'Polly.Mathieu'],
+  'de-DE': ['Polly.Vicki', 'Polly.Vicki-Neural', 'Polly.Hans', 'Polly.Daniel-Neural'],
+  'it-IT': ['Polly.Bianca', 'Polly.Bianca-Neural', 'Polly.Giorgio'],
+  'pt-BR': ['Polly.Camila', 'Polly.Camila-Neural', 'Polly.Ricardo'],
+  'ru-RU': ['Polly.Tatyana', 'Polly.Maxim'],
+  'ar-AE': ['Polly.Hala-Neural', 'Polly.Zayd-Neural'],
+  'hi-IN': ['Polly.Aditi', 'Polly.Kajal-Neural'],
+}
+
 export const DEFAULT_VOICE = 'zh-female'
 
 function num(value, fallback) {

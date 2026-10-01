@@ -22,6 +22,10 @@ import {
   validateAccountSid,
   validateAuthToken,
   voiceOf,
+  voiceCatalog,
+  VOICES as VOICES_ALL,
+  VOICE_ROWS,
+  LANG_NAMES,
   OPTION_DEFAULTS,
 } from './config.js'
 
@@ -39,6 +43,49 @@ function eq(name, actual, expected) {
 // ── coerceOption: the card saves what the person clicked, so one place decides what is legal ──
 eq('option: a voice from the list is accepted', coerceOption('voice', 'en-male').value, 'en-male')
 eq('option: an invented voice is refused (reason)', coerceOption('voice', 'klingon').reason, 'value')
+
+// ── the voice catalogue (generated from Twilio's Polly table, see config.js) ──
+eq('catalogue: a canonical Polly pick is accepted as-is', coerceOption('voice', 'Polly.Zhiyu-Neural').value, 'Polly.Zhiyu-Neural')
+ok('catalogue: the picker offers a healthy mainstream set', voiceCatalog('zh').languages.length >= 15, String(voiceCatalog('zh').languages.length))
+ok(
+  'catalogue: every voice id is a TwiML value',
+  voiceCatalog('zh').languages.every((l) => l.voices.every((v) => /^(Polly|Google)\.[A-Za-z0-9-]+$/.test(v.id))),
+)
+ok(
+  'catalogue: no duplicate (voice, language) pair',
+  (() => {
+    const pairs = voiceCatalog('zh').languages.flatMap((l) => l.voices.map((v) => l.code + '/' + v.id))
+    return new Set(pairs).size === pairs.length
+  })(),
+)
+ok(
+  'catalogue: every offered voice really exists in the full table, in its own language',
+  voiceCatalog('zh').languages.every((l) => l.voices.every((v) => VOICES_ALL[v.id] && VOICES_ALL[v.id].language === l.code)),
+)
+ok(
+  'catalogue: the picker is the mainstream subset, not all 38 locales',
+  voiceCatalog('zh').languages.length === 17 &&
+    voiceCatalog('zh').languages[0].code === 'cmn-CN' &&
+    voiceCatalog('zh').languages.every((l) => ['cmn-CN','yue-CN','en-US','en-GB','en-AU','en-IN','ja-JP','ko-KR','es-ES','es-US','fr-FR','de-DE','it-IT','pt-BR','ru-RU','ar-AE','hi-IN'].includes(l.code)),
+  String(voiceCatalog('zh').languages.length),
+)
+ok(
+  'catalogue: a voice outside the picker is still accepted (full table validates)',
+  coerceOption('voice', 'Polly.Adriano-Neural').ok === true && voiceOf({ voice: 'Polly.Adriano-Neural' }).language === 'it-IT',
+)
+ok(
+  'catalogue: every language has a bilingual name and one voice at least',
+  VOICE_ROWS.every(([code]) => LANG_NAMES[code] && LANG_NAMES[code][0] && LANG_NAMES[code][1]) &&
+    voiceCatalog('zh').languages.every((l) => l.voices.length >= 1),
+)
+ok(
+  'catalogue: labels follow the panel language',
+  /[\u4e00-\u9fff]/.test(voiceCatalog('zh').languages[0].label) && !/[\u4e00-\u9fff]/.test(voiceCatalog('en').languages[0].label),
+  voiceCatalog('zh').languages[0].label + ' / ' + voiceCatalog('en').languages[0].label,
+)
+eq('catalogue: a legacy alias resolves to its canonical voice', voiceOf({ voice: 'zh-female' }).voice, 'Polly.Zhiyu')
+eq('catalogue: Chinese has only Zhiyu in Polly (the male slot is the Google voice)', voiceOf({ voice: 'zh-male' }).voice, 'Google.cmn-CN-Wavenet-B')
+eq('catalogue: a picked voice carries its own language', voiceOf({ voice: 'Polly.Hans' }).language, 'de-DE')
 eq('option: keep-days above the ceiling is clamped', coerceOption('log-keep-days', 99999).value, 3650)
 eq('option: keep-days 0 is lifted to 1', coerceOption('log-keep-days', 0).value, 1)
 eq('option: a segment cap of 0 is lifted to 1', coerceOption('sms-segments-max', 0).value, 1)

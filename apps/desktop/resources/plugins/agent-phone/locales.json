@@ -145,10 +145,6 @@
     "card.settings": "设置",
     "card.saved": "已保存。",
     "card.advancedHint": "「单条短信最大段数」这类进阶项仍在 config.json 里手改。",
-    "voice.zh-female": "中文女声",
-    "voice.zh-male": "中文男声",
-    "voice.en-female": "英文女声",
-    "voice.en-male": "英文男声",
     "err.optionUnknown": "没有这个配置项：{key}",
     "err.optionBadValue": "这个值不合适：{key} = {value}",
     "err.noCredentials": "还没填凭证（Account SID / Auth Token），填好再保存。",
@@ -167,7 +163,9 @@
     "page.back": "返回",
     "page.needCreds": "还没连接 Twilio：回上一页填好凭证再进来。",
     "card.buy": "购买",
-    "creds.show": "凭证"
+    "creds.show": "凭证",
+    "voice.pickLanguage": "语言",
+    "voice.pickVoice": "音色"
   },
   "en": {
     "nav.title": "Phone Number",
@@ -315,10 +313,6 @@
     "card.settings": "Settings",
     "card.saved": "Saved.",
     "card.advancedHint": "Advanced knobs such as “max segments per SMS” still live in config.json.",
-    "voice.zh-female": "Chinese female",
-    "voice.zh-male": "Chinese male",
-    "voice.en-female": "English female",
-    "voice.en-male": "English male",
     "err.optionUnknown": "Unknown option: {key}",
     "err.optionBadValue": "That value is not allowed: {key} = {value}",
     "err.noCredentials": "Credentials are not set yet — fill in the Account SID and Auth Token first.",
@@ -337,6 +331,8 @@
     "page.back": "Back",
     "page.needCreds": "Not connected yet: go back and fill in the credentials first.",
     "card.buy": "Buy",
-    "creds.show": "Credentials"
+    "creds.show": "Credentials",
+    "voice.pickLanguage": "Language",
+    "voice.pickVoice": "Voice"
   }
 }
