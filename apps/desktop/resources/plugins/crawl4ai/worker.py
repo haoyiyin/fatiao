@@ -14,6 +14,7 @@ launch failures are retried down the chain.
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import re
@@ -185,13 +186,39 @@ def _write_page(out_dir, url, title, markdown):
     return str(path)
 
 
+def _url_token(url):
+    """Stable 8-hex token over the *whole* URL — query and fragment included.
+
+    Screenshots used to be named `<path>.png`, so every slice of one page
+    (`page-1.html#/2`, `#/3`, `?n=4`) landed on the same file and the later fetch
+    silently overwrote the earlier one — serially, not just in parallel, so the
+    two PNGs came back byte-identical and the visual self-check was looking at
+    one slide over and over (issue #7 F03, mechanism confirmed by N5).
+    """
+    return hashlib.sha1((url or "").encode("utf-8")).hexdigest()[:8]
+
+
+class EmptyContent(RuntimeError):
+    """Fetched fine, but there is no readable text (issue #7 F15/N5 hardening).
+
+    Reported as a hard error instead of a happy empty payload: the model used to
+    take the empty body as success and then fill the gap from memory, which is
+    exactly the 'looks sourced but is invented' failure the issue calls out.
+    """
+
+
 def _write_screenshot(out_dir, url, shot_b64):
     if not shot_b64:
         return None
     parsed = urlparse(url)
     folder = Path(out_dir) / _host_folder(parsed.netloc)
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / (_slug(parsed.path, "index") + ".png")
+    stem = _slug(parsed.path, "index") + "-" + _url_token(url)
+    path = folder / (stem + ".png")
+    index = 2
+    while path.exists():  # last-resort dedupe, same shape as _write_page
+        path = folder / f"{stem}_{index}.png"
+        index += 1
     try:
         path.write_bytes(base64.b64decode(shot_b64))
         return str(path)
@@ -249,12 +276,38 @@ async def op_fetch(args, data_dir):
     payload["channel"] = channel or "chromium"
     payload["chars"] = len(payload["markdown"])
     payload["truncated"] = payload["chars"] > max_chars
+    # F15: echo the parameters that actually took effect. backend.js clamps and
+    # defaults every knob before it reaches the worker, so without this echo the
+    # model cannot tell "my max-chars was honoured" from "it was ignored" — which
+    # is how it ended up writing numbers from memory instead of from the page.
+    payload["effective"] = {
+        "url": payload["url"] or url,
+        "filter": str(args.get("filter") or "on"),
+        "max-chars": max_chars,
+        "markdown": want,
+        "browser-channel": channel or "chromium",
+        "screenshot": bool(args.get("screenshot")),
+    }
+    for key in ("css-selector", "wait-for", "page-timeout"):
+        if args.get(key):
+            payload["effective"][key] = args[key]
+    full = payload["markdown"]
+    payload["markdown"] = full[:max_chars]
+    # Empty content is a failure, not a success with nothing in it (F15): the model
+    # used to take the empty body as success and fill the hole from memory, so the
+    # deck looked sourced while actually being invented.
+    if not payload["markdown"].strip():
+        raise EmptyContent(
+            "fetch returned no readable text (anti-bot wall, login wall, or a JS-only page). "
+            "Do NOT substitute remembered numbers: retry with filter=off, a css-selector or another URL, "
+            "or tell the user the data could not be retrieved. "
+            f"effective={json.dumps(payload['effective'], ensure_ascii=False, sort_keys=True)}"
+        )
     if out_dir:
-        payload["file"] = _write_page(out_dir, payload["url"] or url, payload["title"], payload["markdown"])
+        payload["file"] = _write_page(out_dir, payload["url"] or url, payload["title"], full)
     shot = getattr(result, "screenshot", None)
     if shot and out_dir:
         payload["screenshot"] = _write_screenshot(out_dir, payload["url"] or url, shot)
-    payload["markdown"] = payload["markdown"][:max_chars]
     return payload
 
 
@@ -321,6 +374,18 @@ async def op_crawl(args, data_dir):
         "ok_count": sum(1 for p in pages if p["success"]),
         "truncated": truncated,
         "seconds": round(time.monotonic() - started, 1),
+        # F15: same effective-parameter receipt as fetch — the crawl knobs are
+        # clamped too (max-pages 1..30, time-budget 10..300), so the caller must be
+        # able to see what was actually used rather than what it asked for.
+        "effective": {
+            "start_url": url,
+            "max-pages": max_pages,
+            "time-budget": budget,
+            "max-depth": _int(args, "max-depth", 1, 0, 3),
+            "include-external": bool(args.get("include-external")),
+            "markdown": want,
+            "browser-channel": channel or "chromium",
+        },
         "index": str(index_path),
     }
 

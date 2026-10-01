@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { spawnSync } from 'node:child_process'
 
 const here = dirname(fileURLToPath(import.meta.url))
 let pass = 0
@@ -33,5 +34,25 @@ for (const rel of [
   const p = join(here, rel)
   ok(existsSync(p) && statSync(p).size > 50 * 1024 * 1024, rel + ' present and >50MB')
 }
+// ── issue #7 F03/N5 + F15: screenshot paths and the parameter receipt ─────────
+// The naming / receipt logic sits in worker.py, which imports crawl4ai at module
+// level; tests/test_worker_paths.py stubs those imports and exec's the shipped
+// file, so it exercises the real bytes. Skipped (not failed) when the machine has
+// no python3 — this selfcheck must stay runnable without one.
+const py = spawnSync('python3', [join(here, 'tests', 'test_worker_paths.py')], { encoding: 'utf8' })
+if (py.error || py.status === null) {
+  console.log('  skip: tests/test_worker_paths.py (no python3 on PATH)')
+} else {
+  if (py.status !== 0) console.error((py.stdout || '') + (py.stderr || ''))
+  ok(py.status === 0, 'tests/test_worker_paths.py passes (screenshot collisions + F15 receipt)')
+}
+ok(worker.includes('def _url_token('), 'screenshot names carry a whole-URL token (F03/N5)')
+ok(
+  !/folder \/ \(_slug\(parsed\.path, "index"\) \+ "\.png"\)/.test(worker),
+  'no path-only screenshot name left (fragment/query slices must not collide)',
+)
+ok(worker.includes('payload["effective"] = {'), 'fetch echoes the effective params (F15)')
+ok(worker.includes('raise EmptyContent('), 'an empty body is a hard error, not a silent success (F15)')
+
 console.log(`packChromium.selfcheck: ${pass} pass / ${fail} fail`)
 process.exit(fail ? 1 : 0)
