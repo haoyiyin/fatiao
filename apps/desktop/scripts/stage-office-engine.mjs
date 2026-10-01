@@ -69,6 +69,7 @@
 import { createHash } from 'node:crypto'
 import { createReadStream, existsSync, readFileSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { enforcePosixExecBit, findEngineHelperRel, needsPosixExecBit } from './lib/payloadExecBits.mjs'
 import { createRequire } from 'node:module'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -405,6 +406,26 @@ async function stage({ platform, engine, out, from, forceRegistry }) {
       await mkdir(dirname(engineDst), { recursive: true })
       await cp(source.dir, engineDst, { recursive: true, dereference: false, force: true })
 
+      // The native helper must stay EXECUTABLE for the platforms that have an exec bit. `fs.cp`
+      // preserves the source mode today (measured: -rwxr-xr-x in every staged tree), but nothing
+      // enforced it and the failure mode is silent: a bit lost between here and the user's machine
+      // surfaces as EACCES inside posix_spawn, i.e. the product reports E_OFFICE_ENGINE for every
+      // conversion on that OS while the build machine never shows a symptom. Fatiao ships macOS
+      // arm64 + Windows x64/arm64, so darwin is the target that cares. See lib/payloadExecBits.mjs.
+      const helperRel = findEngineHelperRel(engineDst)
+      let engineHelper = null
+      if (helperRel) {
+        if (needsPosixExecBit(platform)) {
+          const enforced = await enforcePosixExecBit(join(engineDst, helperRel))
+          engineHelper = { rel: helperRel, mode: enforced.mode.toString(8).padStart(4, '0'), repaired: enforced.changed }
+          if (enforced.changed) {
+            console.log(`stage-office-engine: ${platform} helper ${helperRel} was not executable — restored mode ${engineHelper.mode}`)
+          }
+        } else {
+          engineHelper = { rel: helperRel, mode: null, repaired: false }
+        }
+      }
+
       // Kit body + its runtime closure, flattened into the same node_modules/ (nested
       // node_modules/ dirs are stripped: every edge is re-expressed as a top-level package,
       // which the closure walk proved is conflict-free). License texts ride in licenses/.
@@ -486,6 +507,9 @@ async function stage({ platform, engine, out, from, forceRegistry }) {
         enginePackage: name,
         enginePackageVersion: version,
         backend: manifest.engine.kind,
+        // Evidence only: the gate asserts the mode from the files on disk (a recorded field cannot
+        // catch a payload assembled by an older script). `mode: null` on Windows (no exec bit).
+        engineHelper,
         source: {
           kind: source.kind,
           path: source.path,

@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto'
 import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { checkEngineHelper } from './lib/payloadExecBits.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = join(HERE, '..', '..', '..')
@@ -213,6 +214,14 @@ async function checkOffice(platform) {
     if (!existsSync(join(kitDir, 'lib', 'cli.js'))) problems.push(`payload missing ${kitDirName}/lib/cli.js (the staged kit the launcher runs)`)
     if (!existsSync(join(kitDir, 'lib', 'index.js'))) problems.push(`payload missing ${kitDirName}/lib/index.js (the kit the host loads)`)
     if (!existsSync(join(kitDir, 'package.json'))) problems.push(`payload missing ${kitDirName}/package.json`)
+
+    // The native helper must be executable where the OS needs it. macOS arm64 is a shipped target
+    // (Steam), and a mode lost anywhere between staging and the user's machine becomes EACCES inside
+    // posix_spawn — the app then reports E_OFFICE_ENGINE for every conversion, with no symptom on the
+    // build machine (its own copy keeps the bit). Read from the file on disk, never from the receipt.
+    const helper = checkEngineHelper(platform, pkgDir, walkFiles(pkgDir))
+    problems.push(...helper.problems)
+    facts.push(...helper.facts)
     if (receipt) {
       const closure = receipt.runtimeClosure
       if (!closure || typeof closure !== 'object') {
