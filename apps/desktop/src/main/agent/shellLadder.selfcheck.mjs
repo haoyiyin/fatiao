@@ -12,7 +12,7 @@
  * Most assertions are pure (no spawn); the behavioral ones use /bin/echo as a
  * stand-in shell so the whole ladder is provable on any host.
  */
-import { buildShellCandidates, shellToolDescriptionNote } from './shellLadder.ts'
+import { buildShellCandidates, shellToolDescriptionNote, shellArgv, shellNote, PS_UTF8_PREAMBLE } from './shellLadder.ts'
 import { createBashWithHardTimeout } from './bashGuard.ts'
 
 let failed = 0
@@ -154,11 +154,14 @@ async function runWithLadder(ladderOpts) {
   })
   check(cmdRun.error === null, 'floor: cmd rung runs instead of throwing')
   check(cmdRun.state.baseCalls === 0, 'floor: pi bash ops never constructed (N1 regression guard)')
-  check(cmdRun.joined.includes('/d /s /c echo ok'), 'floor: cmd argv is /d /s /c')
+  check(
+    cmdRun.joined.includes('/d /s /c') && cmdRun.joined.includes('& echo ok'),
+    'floor: cmd argv is /d /s /c',
+  )
   check(cmdRun.joined.includes('本机没有 bash'), 'floor: model is told there is no bash')
   check(cmdRun.joined.includes('cmd 语法'), 'floor: model is told to use cmd syntax')
   check(
-    cmdRun.joined.indexOf('本机没有 bash') < cmdRun.joined.indexOf('/d /s /c echo ok'),
+    cmdRun.joined.indexOf('本机没有 bash') < cmdRun.joined.indexOf('& echo ok'),
     'floor: hint precedes command output (buffered)',
   )
   check(
@@ -172,8 +175,49 @@ async function runWithLadder(ladderOpts) {
     windowsPowerShellPath: null,
     cmdPath: null,
   })
-  check(ps7Run.joined.includes('-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command echo ok'), 'pwsh rung argv')
+  check(
+    ps7Run.joined.includes('-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command') &&
+      ps7Run.joined.includes('echo ok') &&
+      ps7Run.joined.includes('[Console]::OutputEncoding = [Text.Encoding]::UTF8'),
+    'pwsh rung argv',
+  )
   check(ps7Run.joined.includes('PowerShell 7'), 'pwsh rung hint names PowerShell 7')
+
+  // #18: every PowerShell command carries the UTF-8 preamble, and the caller's
+  // own command stays verbatim at the end (the preamble must not rewrite it).
+  check(
+    shellArgv('powershell', 'ls').at(-1)?.endsWith('; ls') === true,
+    '#18: the caller command is appended verbatim after the preamble',
+  )
+  check(
+    shellArgv('pwsh', `Get-Content "公司 2026.md"`).at(-1)?.includes(`; Get-Content "公司 2026.md"`) === true,
+    '#18: non-ASCII command text survives the preamble untouched',
+  )
+  check(
+    shellArgv('powershell', 'ls').at(-1)?.startsWith(PS_UTF8_PREAMBLE) === true,
+    '#18: preamble is the first thing PowerShell runs',
+  )
+  for (const stmt of [
+    '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
+    '$OutputEncoding = [Text.Encoding]::UTF8',
+    "$PSDefaultParameterValues['Get-Content:Encoding'] = 'utf8'",
+    "$PSDefaultParameterValues['Select-String:Encoding'] = 'utf8'",
+  ]) {
+    check(PS_UTF8_PREAMBLE.includes(stmt), `#18: preamble sets ${stmt.slice(0, 34)}…`)
+  }
+  check(
+    !PS_UTF8_PREAMBLE.includes('Out-File') && !PS_UTF8_PREAMBLE.includes('Set-Content'),
+    '#18: Out-File/Set-Content defaults untouched (PS 5.1 utf8 writes a BOM)',
+  )
+  check(shellArgv('git-bash', 'ls').join(' ') === '-c ls', '#18: bash argv unchanged')
+  check(
+    shellArgv('cmd', 'dir').join(' ') === '/d /s /c chcp 65001>nul & dir',
+    '#18: cmd rung switches the child code page, command verbatim after it',
+  )
+  check(shellArgv('cmd', 'type a.txt').at(-1)?.endsWith('& type a.txt') === true, '#18: cmd command preserved')
+  check(shellNote('powershell').includes('-Encoding UTF8'), '#18: the 5.1 hint teaches -Encoding UTF8')
+  check(shellNote('pwsh').includes('-Encoding UTF8'), '#18: the pwsh hint teaches -Encoding UTF8')
+  check(shellNote('cmd').length > 0 && !shellNote('cmd').includes('Encoding'), '#18: cmd hint not touched')
 
   const ps51Run = await runWithLadder({
     platform: 'win32',

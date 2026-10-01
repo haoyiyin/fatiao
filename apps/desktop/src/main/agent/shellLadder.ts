@@ -50,9 +50,9 @@ export function shellLabel(kind: ShellKind): string {
 export function shellNote(kind: ShellKind): string {
   switch (kind) {
     case 'pwsh':
-      return '⚠ 当前终端 shell = PowerShell 7（不是 bash）：ls/cat/rm/cp 是对应 cmdlet 的内置别名可用，但 POSIX 参数（ls -l）无效；管道与 && 可用。'
+      return '⚠ 当前终端 shell = PowerShell 7（不是 bash）：ls/cat/rm/cp 是对应 cmdlet 的内置别名可用，但 POSIX 参数（ls -l）无效；管道与 && 可用。读文件一律按 UTF-8：宿主已在每条命令前把控制台输入输出与 Get-Content/Select-String 的默认编码置为 UTF-8；若仍见乱码，显式加 -Encoding UTF8 再读一次。'
     case 'powershell':
-      return '⚠ 当前终端 shell = Windows PowerShell 5.1（不是 bash）：ls/cat/rm/cp 是对应 cmdlet 的内置别名可用，但 POSIX 参数（ls -l）无效；&& 不支持，请用 ; 或分两条命令。'
+      return '⚠ 当前终端 shell = Windows PowerShell 5.1（不是 bash）：ls/cat/rm/cp 是对应 cmdlet 的内置别名可用，但 POSIX 参数（ls -l）无效；&& 不支持，请用 ; 或分两条命令。读文件一律按 UTF-8：宿主已在每条命令前把 [Console]::OutputEncoding 与 Get-Content/Select-String 的默认编码置为 UTF-8（本机代码页常为 936）；若仍见乱码，显式加 -Encoding UTF8 再读一次。'
     case 'cmd':
       return '⚠ 当前终端 shell = cmd.exe（不是 bash）：命令请用 cmd 语法 (dir/type/echo/copy/findstr)，勿用 POSIX (ls/cat/grep)。'
     default:
@@ -60,11 +60,39 @@ export function shellNote(kind: ShellKind): string {
   }
 }
 
+/**
+ * UTF-8 preamble for every PowerShell command (issue #18).
+ *
+ * On a cp936 box with no Git Bash, PowerShell is the only shell and it mangles
+ * UTF-8 in both directions: `Get-Content`/`Select-String` decode files with the
+ * ANSI code page, so a UTF-8 artifact the model itself wrote comes back as 乱码;
+ * and `[Console]::OutputEncoding` (gb2312 there) decides how a native child's
+ * stdout is decoded for `>` redirection. Either way the mangled bytes reach the
+ * model as U+FFFD, i.e. the original text is destroyed before it is ever in
+ * context — the model then debugs its own artifact from a corrupted copy.
+ *
+ * These statements print nothing and never rewrite the caller's own command
+ * (appended verbatim after them). `Out-File`/`Set-Content` defaults are
+ * deliberately NOT forced: PS 5.1's `utf8` writes a BOM, and a redirected file
+ * must stay byte-identical to the child's stdout.
+ */
+export const PS_UTF8_PREAMBLE = [
+  'try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}',
+  '$OutputEncoding = [Text.Encoding]::UTF8',
+  "$PSDefaultParameterValues['Get-Content:Encoding'] = 'utf8'",
+  "$PSDefaultParameterValues['Select-String:Encoding'] = 'utf8'",
+  "$PSDefaultParameterValues['Import-Csv:Encoding'] = 'utf8'",
+].join('; ')
+
 /** argv for `<shell> <argv...> <command>` — cmd needs /d /s /c (pi's `-c` is interactive for cmd). */
 export function shellArgv(kind: ShellKind, command: string): string[] {
-  if (kind === 'cmd') return ['/d', '/s', '/c', command]
+  // cmd.exe's own `dir`/`type` output is written in the console code page (cp936
+  // on the boxes that need this rung) and reaches the model as U+FFFD for the
+  // same reason PowerShell's does. `chcp 65001` fixes the child's code page;
+  // `&` (not `&&`) keeps the command running even if chcp is unavailable.
+  if (kind === 'cmd') return ['/d', '/s', '/c', `chcp 65001>nul & ${command}`]
   if (kind === 'pwsh' || kind === 'powershell') {
-    return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command]
+    return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `${PS_UTF8_PREAMBLE}; ${command}`]
   }
   return ['-c', command]
 }
