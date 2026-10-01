@@ -34,6 +34,7 @@ import {
   rememberRunContext,
   setApprovalCompleter,
   setApprovalTimeoutForTest,
+  approvalDeadlineMs,
 } from './toolApproval.ts'
 import {
   ROUTINE_ALLOWLIST,
@@ -134,6 +135,30 @@ setApprovalTimeoutForTest(40)
 setApprovalCompleter(() => new Promise((resolve) => setTimeout(() => resolve('{"allow":true,"reason":"late"}'), 200)))
 const timedOut = await decideToolCall(req())
 check('timeout denies', !timedOut.allow && timedOut.source === 'timeout')
+setApprovalTimeoutForTest(8000)
+
+// ── the deadline is tunable for a slow provider (issue #7 P0-5) ──────────────
+// On the real machine the verdict call itself took 3.8–8.1s, so the 8s default denied
+// 3 of 5 decisions by *host* timeout and the model read that as a permission denial.
+setApprovalTimeoutForTest(null)
+check('deadline: the 8s default stands', approvalDeadlineMs() === APPROVAL_TIMEOUT_MS)
+process.env['FATIAO_TOOL_APPROVAL_TIMEOUT_MS'] = '15000'
+check('deadline: the env override is honoured', approvalDeadlineMs() === 15000)
+process.env['FATIAO_TOOL_APPROVAL_TIMEOUT_MS'] = '10'
+check('deadline: a sub-second value is ignored (the gate cannot be disabled)', approvalDeadlineMs() === APPROVAL_TIMEOUT_MS)
+process.env['FATIAO_TOOL_APPROVAL_TIMEOUT_MS'] = 'nonsense'
+check('deadline: a non-numeric value is ignored', approvalDeadlineMs() === APPROVAL_TIMEOUT_MS)
+setApprovalTimeoutForTest(40)
+check('deadline: the test seam still wins', approvalDeadlineMs() === 40)
+// Behavioural proof: an answer that lands inside the raised deadline is allowed.
+__resetApprovalState()
+setApprovalTimeoutForTest(null)
+process.env['FATIAO_TOOL_APPROVAL_TIMEOUT_MS'] = '5000'
+setApprovalCompleter(() => new Promise((resolve) => setTimeout(() => resolve('{"allow":true,"reason":"slow but in time"}'), 120)))
+const slowInTime = await decideToolCall(req())
+check('deadline: a 120ms answer is allowed once the deadline is raised',
+  slowInTime.allow === true && slowInTime.source === 'model', JSON.stringify(slowInTime))
+delete process.env['FATIAO_TOOL_APPROVAL_TIMEOUT_MS']
 setApprovalTimeoutForTest(8000)
 
 __resetApprovalState()

@@ -406,16 +406,33 @@ const defaultCompleter: ApprovalCompleter = async (prompt, opts) => {
 }
 
 let completer: ApprovalCompleter = defaultCompleter
-let approvalTimeoutMs = APPROVAL_TIMEOUT_MS
+/** Test seam: override the per-decision deadline; `null` = derive from env/default. */
+let approvalTimeoutOverrideMs: number | null = null
+
+/**
+ * The per-decision deadline, in ms.
+ *
+ * Measured on the real machine (issue #7 P0-5): the verdict is one fresh main-model call
+ * and it took 3.8–8.1s, i.e. the 8s default sits exactly ON the provider's latency — 3 of
+ * the 5 verdicts in one run came back `source=timeout`, and a HOST failure then reads to
+ * the model as a permission denial, so it retries the same command. This knob lets a slow
+ * provider be given room. Fail-closed is unchanged (a deadline still denies); values below
+ * one second are ignored so the knob cannot quietly disable the gate.
+ */
+export function approvalDeadlineMs(): number {
+  if (approvalTimeoutOverrideMs !== null) return approvalTimeoutOverrideMs
+  const raw = Number(process.env['FATIAO_TOOL_APPROVAL_TIMEOUT_MS'])
+  return Number.isFinite(raw) && raw >= 1_000 ? raw : APPROVAL_TIMEOUT_MS
+}
 
 /** Test seam: `null` restores the real model call. */
 export function setApprovalCompleter(fn: ApprovalCompleter | null): void {
   completer = fn ?? defaultCompleter
 }
 
-/** Test seam: shrink the per-decision deadline (ms). */
-export function setApprovalTimeoutForTest(ms: number): void {
-  approvalTimeoutMs = ms
+/** Test seam: override the per-decision deadline (ms); `null` restores env/default. */
+export function setApprovalTimeoutForTest(ms: number | null): void {
+  approvalTimeoutOverrideMs = ms
 }
 
 /** Test seam: drop cache/run/context state. */
@@ -571,11 +588,12 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
     req.signal?.addEventListener('abort', onAbort, { once: true })
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
+      const deadline = approvalDeadlineMs()
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           controller.abort()
-          reject(new Error(`auto-approval timed out after ${approvalTimeoutMs}ms`))
-        }, approvalTimeoutMs)
+          reject(new Error(`auto-approval timed out after ${deadline}ms`))
+        }, deadline)
         timer.unref?.()
       })
       const raw = await Promise.race([
