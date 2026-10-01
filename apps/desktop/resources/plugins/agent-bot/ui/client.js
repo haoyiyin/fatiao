@@ -201,15 +201,6 @@ return (ctx) => {
       'config.title': '养龙虾 / Agents',
       'config.body': '智能体和渠道绑定都在「养龙虾」页面里管理。',
       'config.open': '打开养龙虾',
-      'config.channels': '渠道连接',
-      'config.channelsHint': '这里能看到并断开任意渠道，包括没有智能体在用的旧配置。',
-      'config.disconnect': '断开连接',
-      'config.disconnectConfirm': '断开这个渠道？机器人记录和登录凭证会被清除。',
-      'config.disconnectConfirmBound': '这个渠道正被智能体「{name}」使用，断开后它会变成未连接。',
-      'config.disconnected': '已断开',
-      'config.chState.connected': '已连接',
-      'config.chState.working': '连接中',
-      'config.chState.off': '未连接',
       'error.host': '设置接口不可用，请重启应用后再试。',
     },
     en: {
@@ -316,15 +307,6 @@ return (ctx) => {
       'config.title': 'Agents',
       'config.body': 'Agents and their channel bindings live on the Agents page.',
       'config.open': 'Open Agents',
-      'config.channels': 'Channel connections',
-      'config.channelsHint': 'Look at and disconnect any channel here — including a leftover configuration no agent is using.',
-      'config.disconnect': 'Disconnect',
-      'config.disconnectConfirm': 'Disconnect this channel? Its bot records and stored credentials are removed.',
-      'config.disconnectConfirmBound': 'Agent “{name}” uses this channel; disconnecting leaves it unconnected.',
-      'config.disconnected': 'Disconnected',
-      'config.chState.connected': 'Connected',
-      'config.chState.working': 'Connecting',
-      'config.chState.off': 'Not connected',
       'error.host': 'Settings interface unavailable — restart the app and try again.',
     },
   }
@@ -390,15 +372,6 @@ return (ctx) => {
   const maskPeer = (id) => {
     const s = String(id || '')
     return s.length <= 6 ? s : `${s.slice(0, 3)}***${s.slice(-3)}`
-  }
-  const maskAccountId = (id) => {
-    const s = String(id || '')
-    if (s === '') return ''
-    const at = s.indexOf('@')
-    const head = at > 0 ? s.slice(0, at) : s
-    const tail = at > 0 ? s.slice(at) : ''
-    if (head.length <= 3) return `${head[0] || '*'}***${tail}`
-    return `${head.slice(0, 3)}***${tail}`
   }
   const numOr = (v, dflt) => {
     const n = Number(v)
@@ -3176,126 +3149,6 @@ return (ctx) => {
 
   // ── config card (plugin.config) ───────────────────────────────────────────
 
-  // Each channel owns its own disconnect. This is the ONE entry point that
-  // always reaches a channel — a configuration left behind by an older version
-  // used to be unreachable until some agent page happened to show it. Every
-  // channel is a bot/account LIST now: disconnecting removes each account record
-  // through the channel (the adapter clears that account's credential/logout).
-  const ChannelConnections = () => {
-    const [data, setData] = React.useState(null)
-    const [busy, setBusy] = React.useState('')
-    const [notice, setNotice] = React.useState('')
-    const [err, setErr] = React.useState('')
-    const aliveRef = React.useRef(true)
-    React.useEffect(() => {
-      aliveRef.current = true
-      const load = async () => {
-        const [core, list, bound, found] = await Promise.all([
-          call('status', {}).catch(() => null),
-          call('agentsList', {}).catch(() => null),
-          call('bindingsList', {}).catch(() => null),
-          Promise.all(
-            CHANNEL_ORDER.map((id) =>
-              callChannel(id, 'status', {})
-                .then((s) => [id, s || null])
-                .catch(() => [id, null]),
-            ),
-          ),
-        ])
-        if (!aliveRef.current) return
-        const snaps = {}
-        for (const pair of found) snaps[pair[0]] = pair[1]
-        setData({
-          channels: (core && core.channels) || [],
-          bindings: (bound && bound.bindings) || [],
-          agents: (list && list.agents) || [],
-          snaps: snaps,
-        })
-      }
-      void load()
-      const timer = setInterval(() => void load(), 5000)
-      return () => {
-        aliveRef.current = false
-        clearInterval(timer)
-      }
-    }, [])
-    const channels = (data && data.channels) || []
-    const snaps = (data && data.snaps) || {}
-    const stateOf = (id) => {
-      const s = snaps[id]
-      if (!s) return 'off'
-      if (s.connected === true || s.state === 'connected' || s.state === 'online') return 'connected'
-      if (Array.isArray(s.bots) && s.bots.some((b) => b && b.connected)) return 'connected'
-      if (s.state === 'connecting' || s.state === 'starting' || s.state === 'waiting-qr' || s.state === 'scaned') return 'working'
-      return 'off'
-    }
-    const accountOf = (id) => {
-      const s = snaps[id]
-      if (!s) return ''
-      if (s.maskedAccount) return s.maskedAccount
-      if (s.accountId) return maskAccountId(s.accountId)
-      const bot = Array.isArray(s.bots) ? s.bots.find((b) => b && (b.username || b.label)) : null
-      return bot ? String(bot.username || bot.label || '') : ''
-    }
-    const ownerOf = (id) => {
-      const b = (data && data.bindings ? data.bindings : []).find((x) => x && x.channel === id)
-      const a = b ? (data.agents || []).find((x) => x && x.id === b.agentId) : null
-      return a ? String(a.name || a.id) : ''
-    }
-    const disconnect = async (id) => {
-      setErr('')
-      setNotice('')
-      setBusy(id)
-      try {
-        const s = snaps[id]
-        const bots = s && Array.isArray(s.bots) ? s.bots : []
-        for (const b of bots) {
-          if (b && b.id) await callChannel(id, 'botsRemove', { botId: b.id })
-        }
-        const again = await callChannel(id, 'status', {}).catch(() => null)
-        if (aliveRef.current) {
-          setData((prev) => Object.assign({}, prev || {}, { snaps: Object.assign({}, (prev && prev.snaps) || {}, { [id]: again || null }) }))
-          setNotice(`${channelLabel(channels, id)}：${tk('config.disconnected')}`)
-        }
-      } catch (e) {
-        if (aliveRef.current) setErr(errText(e))
-      } finally {
-        if (aliveRef.current) setBusy('')
-      }
-    }
-    const rows = CHANNEL_ORDER.map((id) => {
-      const state = stateOf(id)
-      const owner = ownerOf(id)
-      const dot = state === 'connected' ? '#52c41a' : state === 'working' ? '#faad14' : '#8c8c8c'
-      return h(
-        'div',
-        { key: id, style: { display: 'flex', alignItems: 'center', gap: 10, padding: '4px 0' } },
-        h('span', { style: { minWidth: 92 } }, channelLabel(channels, id)),
-        h('span', { style: { width: 8, height: 8, borderRadius: 4, background: dot, display: 'inline-block' } }),
-        h('span', { style: { fontSize: 12, color: '#8c8c8c', minWidth: 56 } }, tk('config.chState.' + state)),
-        h('span', { style: { fontSize: 12, color: '#8c8c8c', flex: 1 } }, accountOf(id)),
-        h(
-          Popconfirm,
-          {
-            title: owner ? String(tk('config.disconnectConfirmBound')).replace('{name}', owner) : tk('config.disconnectConfirm'),
-            onConfirm: () => void disconnect(id),
-            okText: tk('common.ok'),
-            cancelText: tk('common.cancel'),
-          },
-          h(Btn, { size: 'small', danger: state !== 'off', disabled: busy === id || state === 'off' }, tk('config.disconnect')),
-        ),
-      )
-    })
-    return h(
-      Card,
-      { size: 'small', title: tk('config.channels'), style: { marginTop: 12 } },
-      h('div', { style: { marginBottom: 8 } }, h(Text, { type: 'secondary' }, tk('config.channelsHint'))),
-      rows,
-      notice ? h('div', { style: { marginTop: 8, fontSize: 12, color: '#52c41a' } }, notice) : null,
-      err ? h('div', { style: { marginTop: 8, fontSize: 12, color: '#ff4d4f' } }, err) : null,
-    )
-  }
-
   const AgentBotConfig = () => {
     const open = () => {
       if (typeof window !== 'undefined') {
@@ -3312,7 +3165,6 @@ return (ctx) => {
         h('div', { style: { height: 12 } }),
         h(Btn, { onClick: open }, tk('config.open')),
       ),
-      h(ChannelConnections, null),
     )
   }
 

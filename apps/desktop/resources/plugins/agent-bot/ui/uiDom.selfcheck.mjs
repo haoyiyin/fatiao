@@ -428,38 +428,15 @@ const driver = `
       norm(spacer.previousElementSibling ? spacer.previousElementSibling.textContent : '').indexOf('都在「养龙虾」页面里管理') >= 0,
       'spacer=' + !!spacer);
 
-    // ── the config card also reaches a channel NO agent is using (the user's
-    //    legacy WeChat account): state + a disconnect that really clears it ──
-    DB.accountConnected.wechat = true;
-    await waitFor(function () { return cfgRoot.innerText.indexOf('渠道连接') >= 0; }, 6000, 'the channel connections section');
-    // The section renders immediately with empty state; the first status load is
-    // async, so wait for the connected row before touching its button.
-    await waitFor(function () { return cfgRoot.innerText.indexOf('已连接') >= 0; }, 8000, 'the wechat row to report connected');
-    var rows = Array.prototype.slice.call(cfgRoot.querySelectorAll('div')).filter(function (d) {
-      return norm(d.textContent).indexOf('微信') === 0 && d.querySelector('button');
-    });
-    ok('the config page lists every channel with its state and a disconnect button',
-      rows.length >= 1 &&
-      cfgRoot.innerText.indexOf('渠道连接') >= 0 &&
-      cfgRoot.innerText.indexOf('已连接') >= 0 &&
-      cfgRoot.innerText.indexOf('未连接') >= 0,
-      cfgRoot.innerText.slice(0, 200));
-    var wechatOut = rows.length ? rows[0].querySelector('button') : null;
-    ok('an already connected channel is disconnectable from here', !!wechatOut && wechatOut.disabled !== true);
-    var beforeRemovals = callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'botsRemove'; }).length;
-    if (wechatOut) wechatOut.click();
-    await waitFor(function () { return qsa('.ant-popover button').filter(function (b) { return norm(b.textContent) === '确定' && visible(b); })[0]; }, 5000, 'the disconnect confirm');
-    qsa('.ant-popover button').filter(function (b) { return norm(b.textContent) === '确定' && visible(b); })[0].click();
-    await waitFor(function () {
-      return callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'botsRemove'; }).length === beforeRemovals + 1;
-    }, 5000, 'the per-account removal from the config page');
-    ok('disconnecting from the config page removes the channel records one account at a time (never a channel-level logout)',
-      callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'botsRemove'; })[beforeRemovals].args.args.botId === 'account');
+    // ── the config card is a POINTER only ──
+    // It used to also list every channel with a disconnect button. That surface is
+    // gone (removing the channel inside the agent already clears that account's
+    // record + credential store), so the card must not grow a second channel view.
+    ok('the config card carries no channel list of its own',
+      cfgRoot.innerText.indexOf('渠道连接') < 0 && cfgRoot.innerText.indexOf('已连接') < 0 && cfgRoot.innerText.indexOf('未连接') < 0,
+      cfgRoot.innerText.slice(0, 160));
     ok('the UI never calls a channel-level logout',
       callArgs('channelCall').every(function (c) { return c.args.method !== 'logout'; }));
-    DB.accountConnected.wechat = false;
-    await waitFor(function () { return cfgRoot.innerText.indexOf('已断开') >= 0; }, 6000, 'the disconnected notice');
-    ok('the row reports the disconnect in place', cfgRoot.innerText.indexOf('已断开') >= 0);
 
     // ── the page, under StrictMode (effects run mount → cleanup → mount) ──
     var root = window.ReactDOM.createRoot(document.getElementById('root'));

@@ -931,25 +931,29 @@ await check('telegram keeps the DM policy + allowlist up front, and warns while 
   assert.ok(textOf(after).includes('每行一个'), 'the normal hint is back once the list is filled')
 })
 
-await check('the config page can reach and clear any channel, bound or not (the legacy-config entry point)', async () => {
-  // A channel configured by an older version used to be visible only through an
-  // agent page — with no agent bound there was no way to see or clear it.
-  assert.ok(source.includes('const ChannelConnections = () =>'), 'the channel connections section must exist')
-  assert.ok(/h\(ChannelConnections, null\)/.test(source), 'the config card must render it')
-  // Single-account channels no longer disconnect through their own channel-level
-  // logout: EVERY channel is cleared record by record, by account id.
+await check('channel removal is record-by-record through the channel, and the config card stays a pointer', async () => {
+  // The config page used to carry its own agent-independent channel list + a
+  // disconnect per channel. That surface is GONE (user decision): removing the
+  // channel inside the agent already clears that account's record and its
+  // credential store, and the agent's channel panel lists records no agent owns
+  // (each is a row with its own 删除), so a leftover record stays reachable.
+  assert.equal(source.includes('ChannelConnections'), false, 'the agent-independent disconnect card must be gone')
+  assert.equal(/config\.disconnect|config\.chState|config\.channels/.test(source), false,
+    'and its copy must not linger in either locale table')
+  // The invariants the removed surface used to assert, kept where they still apply:
+  // single-account channels no longer disconnect through a channel-level logout —
+  // EVERY channel is cleared record by record, by account id.
   assert.equal(source.includes('DISCONNECT_METHOD'), false, 'the channel-level logout table must be gone')
   assert.equal(/callChannel\('(wechat|signal)', 'logout'/.test(source), false, 'no channel-level logout call may survive')
-  assert.ok(/callChannel\(id, 'botsRemove', \{ botId: b\.id \}\)/.test(source),
-    'every channel is cleared record by record (per account id)')
-  const section = source.slice(source.indexOf('const ChannelConnections = () =>'), source.indexOf('const AgentBotConfig = () =>'))
-  assert.ok(section.includes('const rows = CHANNEL_ORDER.map('), 'every channel gets a row')
-  const rowsSrc = section.slice(section.indexOf('const rows = CHANNEL_ORDER.map('))
-  assert.equal(/disabled:[^\n]*(bindings|ownerOf|owner)/.test(rowsSrc), false,
-    'the button may not be gated on a binding or an owner — an unbound channel stays clearable')
-  assert.ok(/owner \? String\(tk\('config.disconnectConfirmBound'\)\)/.test(rowsSrc),
-    'the owner only ever names the confirm copy')
-  // The rendered proof (real Chrome, the plugin.config seat) lives in uiDom.
+  assert.ok(/callChannel\('wechat', 'botsRemove', \{ botId: id \}\)/.test(source) &&
+    /callChannel\('signal', 'botsRemove', \{ botId: id \}\)/.test(source),
+    'the per-account panels clear one record at a time (by account id)')
+  // The config card is a pointer to the page and nothing else: it may not talk to
+  // a channel at all (that is what made it a second, divergent surface).
+  const cfg = source.slice(source.indexOf('const AgentBotConfig = () => {'))
+  const cfgBody = cfg.slice(0, cfg.indexOf('\n  }\n'))
+  assert.equal(cfgBody.includes('callChannel'), false, 'the config card must not call a channel itself')
+  assert.ok(cfgBody.includes("fatiao:open-plugin-page"), 'the config card must be the doorway to the page')
 })
 
 await check('the draft panel ignores a record another agent already bound', async () => {
