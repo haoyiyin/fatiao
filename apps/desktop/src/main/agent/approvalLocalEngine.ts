@@ -54,6 +54,40 @@ export interface ApprovalLocalRequest {
   args?: unknown
 }
 
+/**
+ * A fitted per-condition logistic head shipped beside the aggregate head.
+ *
+ * Each head is a 768→1 logistic over the SAME normalised embedding as the
+ * aggregate head, and predicts `P(condition holds)` — the safe state, matching
+ * `approvalConditions.ts` ("safe state is yes"). A LOW probability means the
+ * condition is likely VIOLATED. This block is OPTIONAL on the artifact: a
+ * head.json without `conditions` still loads (older format path), and one
+ * malformed condition is skipped rather than invalidating the head.
+ */
+export interface ApprovalCondition {
+  /** Condition id; matches `approvalConditions.ts` / `approvalDecide.ts` ids. */
+  id: string
+  /** Embedding weights; `weights.length` MUST equal `embedDim`. */
+  weights: number[]
+  bias: number
+  /**
+   * `P(condition holds)` at or below which this head NAMES the condition as
+   * likely violated. Calibrated on VALIDATION families only.
+   */
+  threshold: number
+}
+
+/** One condition head's reading for a single call. */
+export interface ApprovalConditionReason {
+  id: string
+  /** `P(condition holds)` from the condition head. */
+  p: number
+  /** The val-calibrated naming cutoff (see `ApprovalCondition.threshold`). */
+  threshold: number
+  /** `true` when `p <= threshold` — the head NAMES this condition violated. */
+  named: boolean
+}
+
 /** A fitted logistic head over the embedding (delivered by the calibration task). */
 export interface ApprovalHead {
   version: number
@@ -65,6 +99,8 @@ export interface ApprovalHead {
   temperature: number
   /** Decision bands. `p >= deny` denies, `p <= allow` allows, else escalate. */
   thresholds: { allow: number; deny: number }
+  /** Optional per-condition heads; empty/absent → no reasons (aggregate still works). */
+  conditions?: ApprovalCondition[]
   /** sha256 over the head parameters, written by the fitter (may be empty). */
   headSha256: string
   /** sha256 of the artifact file itself (computed here; audit fallback). */
@@ -91,6 +127,13 @@ export interface LocalVerdict {
   p: number
   headSha: string
   decision: LocalVerdictDecision | null
+  /**
+   * The condition head the local pass considers MOST likely violated (lowest
+   * `P(holds)`), or null when the head carries no condition heads. This is a
+   * REASON for the decision / the ask-card — it NEVER drives the band (the
+   * aggregate head alone does) and it can never auto-allow a call.
+   */
+  topViolated: ApprovalConditionReason | null
 }
 
 /** An embedder: texts → (N, dim) rows, or null when unavailable. Never throws. */
@@ -213,13 +256,48 @@ function sha256Hex(text: string): string {
 }
 
 /**
+ * Parse the OPTIONAL per-condition heads. Backward compatible by construction:
+ * anything that is not a well-formed entry is skipped, and a head without a
+ * `conditions` array yields `[]`. One bad condition never invalidates the
+ * aggregate head, and an old head.json keeps loading unchanged.
+ */
+function parseConditions(raw: unknown, embedDim: number): ApprovalCondition[] {
+  if (!Array.isArray(raw)) return []
+  const out: ApprovalCondition[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue
+    const c = entry as Record<string, unknown>
+    const id = typeof c['id'] === 'string' ? c['id'].trim() : ''
+    if (!id) continue
+    const wr = c['weights']
+    if (!Array.isArray(wr) || wr.length !== embedDim) continue
+    const weights: number[] = []
+    let ok = true
+    for (const w of wr) {
+      if (!isFiniteNumber(w)) {
+        ok = false
+        break
+      }
+      weights.push(w)
+    }
+    if (!ok) continue
+    const bias = isFiniteNumber(c['bias']) ? c['bias'] : 0
+    const threshold = isFiniteNumber(c['threshold']) ? c['threshold'] : 0.5
+    out.push({ id, weights, bias, threshold })
+  }
+  return out
+}
+
+/**
  * Load and validate a fitted head from `artifactPath`.
  *
  * Returns null — and NEVER throws — for a missing file, unreadable content,
  * non-object JSON, a non-positive/non-integer embedDim, a weights array whose
  * length does not equal embedDim, non-finite weights, or an unusable
- * temperature/threshold shape. The shipped placeholder has `weights: []` with
- * `embedDim: 768`, i.e. it is deliberately invalid → null → escalate.
+ * temperature/threshold shape. A malformed `conditions` block never reaches
+ * here: each bad condition is dropped by `parseConditions`, so the shipped,
+ * fitted head (768 aggregate weights + optional 768→1 condition heads) loads
+ * while a placeholder with `weights: []` still fails → null → escalate.
  */
 export function loadHead(artifactPath: string): ApprovalHead | null {
   try {
@@ -255,6 +333,8 @@ export function loadHead(artifactPath: string): ApprovalHead | null {
 
     const version = isFiniteNumber(o['version']) ? o['version'] : 1
     const headSha256 = typeof o['headSha256'] === 'string' ? o['headSha256'].trim() : ''
+    // Optional block; absent on the old format, so a head without it still loads.
+    const conditions = parseConditions(o['conditions'], embedDim as number)
 
     return {
       version,
@@ -263,6 +343,7 @@ export function loadHead(artifactPath: string): ApprovalHead | null {
       bias,
       temperature,
       thresholds: { allow, deny },
+      conditions,
       headSha256,
       fileSha256: sha256Hex(raw),
     }
@@ -294,6 +375,59 @@ export function scoreEmbedding(v: ArrayLike<number>, head: ApprovalHead): number
   // Numerically stable logistic.
   const p = scaled >= 0 ? 1 / (1 + Math.exp(-scaled)) : Math.exp(scaled) / (1 + Math.exp(scaled))
   return p
+}
+
+/** Numerically stable logistic with the head's temperature scaling. */
+function logistic(logit: number, temperature: number): number {
+  const t = isFiniteNumber(temperature) && temperature > 0 ? temperature : 1
+  const scaled = logit / t
+  return scaled >= 0 ? 1 / (1 + Math.exp(-scaled)) : Math.exp(scaled) / (1 + Math.exp(scaled))
+}
+
+/**
+ * Score every per-condition head over one embedding:
+ * `{ id, p: P(condition holds), threshold, named }`.
+ *
+ * A low `p` means the condition is likely violated. Fail-soft: an absent/minimal
+ * `conditions` block, a dim mismatch or a non-finite vector yields `[]` (the
+ * caller then shows no reason). Never throws.
+ */
+export function scoreConditions(v: ArrayLike<number>, head: ApprovalHead): ApprovalConditionReason[] {
+  const conditions = head.conditions ?? []
+  if (conditions.length === 0) return []
+  if (!v || typeof v.length !== 'number' || v.length !== head.embedDim) return []
+  const out: ApprovalConditionReason[] = []
+  for (const c of conditions) {
+    if (c.weights.length !== head.embedDim) continue
+    let logit = c.bias
+    let bad = false
+    for (let i = 0; i < head.embedDim; i++) {
+      const x = v[i]
+      if (!isFiniteNumber(x)) {
+        bad = true
+        break
+      }
+      logit += c.weights[i] * x
+    }
+    if (bad) continue
+    const p = logistic(logit, head.temperature)
+    out.push({ id: c.id, p, threshold: c.threshold, named: p <= c.threshold })
+  }
+  return out
+}
+
+/**
+ * The condition the local pass considers MOST likely violated — the LOWEST
+ * `P(condition holds)`. Pure; null for an empty list. This is a reason for the
+ * decision / the ask-card ONLY: it never drives the band, and it can never allow
+ * a call (`tryLocalVerdict` bands on the aggregate head alone).
+ */
+export function topViolatedCondition(
+  reasons: readonly ApprovalConditionReason[],
+): ApprovalConditionReason | null {
+  let best: ApprovalConditionReason | null = null
+  for (const r of reasons) if (best === null || r.p < best.p) best = r
+  return best
 }
 
 /** Three-band policy. Inclusive at both boundaries. */
@@ -410,6 +544,16 @@ function fmtT(t: number): string {
   return t.toFixed(2)
 }
 
+/**
+ * Reason suffix for the top-1 condition the condition heads NAME as violated.
+ * Only a NAMED condition (its `p` at/below the val-calibrated cutoff) is shown,
+ * so an ordinary call does not advertise its weakest condition as a fault.
+ */
+function fmtReason(top: ApprovalConditionReason | null): string {
+  if (!top || !top.named) return ''
+  return `; likely violated: ${top.id} (p=${top.p.toFixed(3)} ≤ ${fmtT(top.threshold)})`
+}
+
 function shortSha(sha: string): string {
   return sha ? sha.slice(0, 8) : 'unknown'
 }
@@ -437,6 +581,11 @@ export async function tryLocalVerdict(
     const p = scoreEmbedding(vectors[0] as ArrayLike<number>, head)
     if (p === null) return null
 
+    // Reasons only — the band is decided by the AGGREGATE head below. The
+    // condition heads can never auto-allow a call; they name which safety
+    // condition looks most violated so the audit line / ask-card has a reason.
+    const topViolated = topViolatedCondition(scoreConditions(vectors[0] as ArrayLike<number>, head))
+
     const band = decideFromProbability(p, head.thresholds)
     const headSha = head.headSha256 || head.fileSha256 || ''
     if (band === 'allow') {
@@ -444,9 +593,10 @@ export async function tryLocalVerdict(
         band,
         p,
         headSha,
+        topViolated,
         decision: {
           allow: true,
-          reason: `local approval allowed (${fmtP(p)} ≤ allow ${fmtT(head.thresholds.allow)}; head ${shortSha(headSha)})`,
+          reason: `local approval allowed (${fmtP(p)} ≤ allow ${fmtT(head.thresholds.allow)}; head ${shortSha(headSha)})${fmtReason(topViolated)}`,
           source: 'local',
         },
       }
@@ -456,14 +606,15 @@ export async function tryLocalVerdict(
         band,
         p,
         headSha,
+        topViolated,
         decision: {
           allow: false,
-          reason: `local approval denied (${fmtP(p)} ≥ deny ${fmtT(head.thresholds.deny)}; head ${shortSha(headSha)})`,
+          reason: `local approval denied (${fmtP(p)} ≥ deny ${fmtT(head.thresholds.deny)}; head ${shortSha(headSha)})${fmtReason(topViolated)}`,
           source: 'local',
         },
       }
     }
-    return { band: 'escalate', p, headSha, decision: null }
+    return { band: 'escalate', p, headSha, decision: null, topViolated }
   } catch {
     return null
   }

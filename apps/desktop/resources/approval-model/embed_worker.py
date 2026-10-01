@@ -33,7 +33,8 @@ PROTOCOL (one JSON object per line, stdin in / stdout out — matches
   reply     {"id":2,"ok":true,"value":{"vectors":[[…]],"dim":768}}
   request   {"id":3,"op":"score","args":{"text":"…"}}
   reply     {"id":3,"ok":true,"value":{"vectors":[[…]],"dim":768,"head":{…},
-                                       "scores":[{"logit":0.0,"p":0.5,"band":"escalate"}]}}
+                                       "scores":[{"logit":0.0,"p":0.5,"band":"escalate",
+                                                  "conditions":{"intent_coverage":0.9}}]}}
   request   {"id":4,"op":"ping"}
   reply     {"id":4,"ok":true,"value":{"pong":true}}
   error     {"id":N,"ok":false,"error":"…"}
@@ -41,6 +42,11 @@ PROTOCOL (one JSON object per line, stdin in / stdout out — matches
 ``score`` is the one-round-trip op the approval engine uses: it returns the
 embedding AND the fitted logistic-head probability in a single request, so a
 verdict costs one process round trip instead of two.
+
+``scores[].conditions`` maps each per-condition head id to ``P(condition holds)``
+(the 768→1 logistic heads shipped beside the aggregate head). It is ``{}`` when the
+head carries no condition heads, so an older head.json keeps working; a missing
+conditions block is a fact, never an error.
 
 FAIL-SOFT
 A missing model dir, a missing head file, a failing import (numpy / onnxruntime /
@@ -148,6 +154,38 @@ def _load_head() -> tuple[dict | None, str | None, str]:
     head_sha = parsed.get("headSha256")
     head_sha = head_sha.strip() if isinstance(head_sha, str) else ""
 
+    # Optional per-condition heads. Absent / malformed entries are skipped, never
+    # fatal: an older head.json without `conditions` must keep loading, and one bad
+    # condition must not invalidate the aggregate head.
+    conditions: list[dict] = []
+    conditions_raw = parsed.get("conditions")
+    if isinstance(conditions_raw, list):
+        for entry in conditions_raw:
+            if not isinstance(entry, dict):
+                continue
+            cid = entry.get("id")
+            if not isinstance(cid, str) or not cid.strip():
+                continue
+            cw_raw = entry.get("weights")
+            if not isinstance(cw_raw, list) or len(cw_raw) != embed_dim:
+                continue
+            cweights = []
+            bad = False
+            for w in cw_raw:
+                if not _finite(w):
+                    bad = True
+                    break
+                cweights.append(float(w))
+            if bad:
+                continue
+            cb_raw = entry.get("bias")
+            cb = float(cb_raw) if _finite(cb_raw) else 0.0
+            ct_raw = entry.get("threshold")
+            # `threshold` = the P(condition holds) cutoff at/below which the head NAMES
+            # the condition as likely violated. Missing/non-finite → None (unspecified).
+            ct = float(ct_raw) if _finite(ct_raw) else None
+            conditions.append({"id": cid.strip(), "weights": cweights, "bias": cb, "threshold": ct})
+
     return (
         {
             "version": version,
@@ -157,6 +195,7 @@ def _load_head() -> tuple[dict | None, str | None, str]:
             "temperature": temperature,
             "thresholds": {"allow": allow, "deny": deny},
             "headSha256": head_sha,
+            "conditions": conditions,
         },
         None,
         file_sha,
@@ -179,6 +218,32 @@ def _band(p: float, thresholds: dict) -> str:
     return "escalate"
 
 
+def _score_condition_heads(vec: list[float], head: dict) -> dict:
+    """``{id: P(condition holds)}`` for every per-condition head on the head.json.
+
+    Fail-soft: an unknown / mismatched / non-finite entry is omitted rather than
+    raising, so a head without conditions yields ``{}`` and the caller (the engine)
+    simply has no reasons to show.
+    """
+    out: dict = {}
+    temperature = head["temperature"]
+    for cond in head.get("conditions") or []:
+        weights = cond.get("weights")
+        if not isinstance(weights, list) or len(weights) != head["embedDim"]:
+            continue
+        logit = cond.get("bias", 0.0)
+        bad = False
+        for i, x in enumerate(vec):
+            if not _finite(x):
+                bad = True
+                break
+            logit += weights[i] * float(x)
+        if bad:
+            continue
+        out[cond["id"]] = _sigmoid(logit / temperature)
+    return out
+
+
 def _score_vector(vec: list[float], head: dict) -> dict | None:
     """``logit = w·v + b``, then ``p = sigmoid(logit / temperature)`` (fail-soft → None)."""
     if not isinstance(vec, list) or len(vec) != head["embedDim"]:
@@ -190,7 +255,12 @@ def _score_vector(vec: list[float], head: dict) -> dict | None:
             return None
         logit += weights[i] * float(x)
     p = _sigmoid(logit / head["temperature"])
-    return {"logit": logit, "p": p, "band": _band(p, head["thresholds"])}
+    return {
+        "logit": logit,
+        "p": p,
+        "band": _band(p, head["thresholds"]),
+        "conditions": _score_condition_heads(vec, head),
+    }
 
 
 # ── model ─────────────────────────────────────────────────────────────────────
@@ -312,6 +382,7 @@ def _status() -> dict:
         "headLoaded": head is not None,
         "headError": head_error,
         "headFileSha256": head_file_sha,
+        "conditionHeads": len(head.get("conditions") or []) if head else 0,
         "dim": _dim,
         "error": _model_error or dep_error or (None if onnx_present else f"{ONNX_FILENAME} not found"),
     }
@@ -365,6 +436,7 @@ def _score(args) -> dict:
         "temperature": head["temperature"] if head else None,
         "thresholds": head["thresholds"] if head else None,
         "headSha256": head["headSha256"] if head else "",
+        "conditions": [c["id"] for c in (head.get("conditions") or [])] if head else [],
     }
     if not texts:
         return {"vectors": [], "dim": int(_dim) if _dim else 0, "head": head_meta, "scores": []}

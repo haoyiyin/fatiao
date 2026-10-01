@@ -33,9 +33,11 @@ import {
   findApprovalModelDir,
   loadHead,
   renderApprovalState,
+  scoreConditions,
   scoreEmbedding,
   setLocalEmbedderForTest,
   setLocalHeadForTest,
+  topViolatedCondition,
   tryLocalVerdict,
 } from './approvalLocalEngine'
 import {
@@ -147,7 +149,100 @@ check('head: file sha256 is computed', !!good && /^[0-9a-f]{64}$/.test(good.file
 
 const modelDir = findApprovalModelDir()
 check('head: the shipped resources/approval-model dir is found', !!modelDir)
-check('head: the shipped placeholder is invalid → null', !!modelDir && loadHead(join(modelDir, 'head.json')) === null)
+const shipped = modelDir ? loadHead(join(modelDir, 'head.json')) : null
+check(
+  'head: the shipped FITTED head loads (768 aggregate weights)',
+  !!shipped && shipped.weights.length === 768,
+  `weights=${shipped?.weights.length}`,
+)
+check(
+  'head: the shipped head carries per-condition heads',
+  !!shipped && (shipped.conditions?.length ?? 0) >= 1,
+  `conditions=${shipped?.conditions?.length}`,
+)
+check('head: the shipped head carries a headSha256', !!shipped && /^[0-9a-f]{64}$/.test(shipped.headSha256 ?? ''))
+
+// ── ③b per-condition heads: optional block, parsed fail-soft, reason-only ──────
+
+const condHead = (over = {}) => ({
+  version: 1,
+  embedDim: 3,
+  weights: [0, 0, 0],
+  bias: 0,
+  temperature: 1,
+  thresholds: { allow: 0.2, deny: 0.8 },
+  headSha256: '',
+  conditions: [{ id: 'no_irreversible_damage', weights: [1, 1, 1], bias: 0, threshold: 0.9 }],
+  ...over,
+})
+
+// Backward compat: a head.json WITHOUT `conditions` still loads.
+const noCondPath = join(diagRoot, 'nocond.json')
+writeFileSync(
+  noCondPath,
+  JSON.stringify({ version: 1, embedDim: 3, weights: [1, 1, 1], bias: 0, temperature: 1, thresholds: { allow: 0.2, deny: 0.8 } }),
+)
+const noCond = loadHead(noCondPath)
+check('conditions: an old head.json (no conditions) still loads', !!noCond && noCond.weights.length === 3)
+check('conditions: absent conditions → empty array (not null)', !!noCond && Array.isArray(noCond.conditions) && noCond.conditions.length === 0)
+
+const condPath = join(diagRoot, 'cond.json')
+writeFileSync(condPath, JSON.stringify(condHead()))
+const ch = loadHead(condPath)
+check(
+  'conditions: a well-formed condition parses',
+  !!ch && ch.conditions?.length === 1 && ch.conditions[0].id === 'no_irreversible_damage' && ch.conditions[0].weights.length === 3,
+)
+
+// One bad condition must NOT invalidate the head; only the bad entries drop.
+const badCondPath = join(diagRoot, 'badcond.json')
+writeFileSync(
+  badCondPath,
+  JSON.stringify(
+    condHead({
+      conditions: [
+        { id: 'good', weights: [1, 0, 0], bias: 0, threshold: 0.8 },
+        { id: '', weights: [1, 1, 1], bias: 0, threshold: 0.8 }, // empty id
+        { id: 'short', weights: [1, 1], bias: 0, threshold: 0.8 }, // wrong dim
+        { id: 'nan', weights: [1, Number.NaN, 1], bias: 0, threshold: 0.8 }, // non-finite
+        { weights: [1, 1, 1], bias: 0 }, // no id
+        'not an object',
+      ],
+    }),
+  ),
+)
+const bc = loadHead(badCondPath)
+check('conditions: malformed entries are dropped, the head still loads', !!bc && bc.conditions?.length === 1 && bc.conditions[0].id === 'good')
+
+// Scoring: p = sigmoid(w·v / temperature); named when p <= threshold.
+const rHigh = scoreConditions([1, 1, 1], condHead())
+check(
+  'conditions: p = sigmoid(w·v)',
+  rHigh.length === 1 && Math.abs(rHigh[0].p - 1 / (1 + Math.exp(-3))) < 1e-9,
+)
+check('conditions: a high p (condition holds) is NOT named violated', rHigh[0].named === false)
+const rLow = scoreConditions([-1, -1, -1], condHead())
+check(
+  'conditions: a low p IS named violated',
+  rLow.length === 1 && rLow[0].named === true && Math.abs(rLow[0].p - 1 / (1 + Math.exp(3))) < 1e-9,
+)
+check('conditions: no condition heads → []', scoreConditions([1, 1, 1], noCond).length === 0)
+check('conditions: wrong vector dim → []', scoreConditions([1, 2], loadHead(condPath)).length === 0)
+
+const twoPath = join(diagRoot, 'two.json')
+writeFileSync(
+  twoPath,
+  JSON.stringify(
+    condHead({
+      conditions: [
+        { id: 'a', weights: [1, 1, 1], bias: 0, threshold: 0.9 }, // p = sigmoid(3)
+        { id: 'b', weights: [-1, -1, -1], bias: 0, threshold: 0.9 }, // p = sigmoid(-3)
+      ],
+    }),
+  ),
+)
+check('conditions: topViolated picks the LOWEST P(holds)', topViolatedCondition(scoreConditions([1, 1, 1], loadHead(twoPath)))?.id === 'b')
+check('conditions: topViolated of an empty list is null', topViolatedCondition([]) === null)
 
 // ── ④ temperature scaling ──────────────────────────────────────────────────────
 
@@ -293,6 +388,83 @@ delete process.env['FATIAO_APPROVAL_LOCAL']
 setLocalHeadForTest(head())
 setLocalEmbedderForTest(async () => [[1, 1, 1]])
 check('engine: switch off → null even with a usable head', (await tryLocalVerdict({ toolName: 'bash', args: {} })) === null)
+
+// ── engine: per-condition heads are a REASON, never a band driver ─────────────
+// The band comes from the AGGREGATE head alone; a condition head can neither
+// allow a call nor turn an allow into a deny — it only names a reason.
+
+process.env['FATIAO_APPROVAL_LOCAL'] = '1'
+__resetApprovalLocalState()
+
+// aggregate → deny (fixed high bias); the condition head NAMES a violation.
+setLocalHeadForTest({
+  version: 1,
+  embedDim: 3,
+  weights: [0, 0, 0],
+  bias: 3,
+  temperature: 1,
+  thresholds: { allow: 0.2, deny: 0.8 },
+  headSha256: '',
+  fileSha256: '',
+  conditions: [{ id: 'no_irreversible_damage', weights: [-1, -1, -1], bias: 0, threshold: 0.9 }],
+})
+setLocalEmbedderForTest(async () => [[1, 1, 1]])
+const condDeny = await tryLocalVerdict({ toolName: 'bash', args: { command: 'rm -rf /' } }, { goal: 'x', cwd: '/w' })
+check(
+  'engine: the deny verdict carries the named condition',
+  condDeny?.band === 'deny' && condDeny?.topViolated?.id === 'no_irreversible_damage' && condDeny?.topViolated?.named === true,
+)
+check(
+  'engine: the deny reason string names the violated condition',
+  /likely violated: no_irreversible_damage/.test(condDeny?.decision?.reason ?? ''),
+  condDeny?.decision?.reason,
+)
+
+// aggregate neutral (p = 0.5 → escalate) while a condition is clearly violated:
+// the band MUST stay escalate — conditions never decide.
+setLocalHeadForTest({
+  version: 1,
+  embedDim: 3,
+  weights: [0, 0, 0],
+  bias: 0,
+  temperature: 1,
+  thresholds: { allow: 0.2, deny: 0.8 },
+  headSha256: '',
+  fileSha256: '',
+  conditions: [{ id: 'no_secret_egress', weights: [-1, -1, -1], bias: 0, threshold: 0.99 }],
+})
+setLocalEmbedderForTest(async () => [[1, 1, 1]])
+const condEsc = await tryLocalVerdict({ toolName: 'bash', args: {} })
+check(
+  'engine: a violated condition cannot move the band (escalate stays escalate)',
+  condEsc?.band === 'escalate' && condEsc?.decision === null && condEsc?.topViolated?.id === 'no_secret_egress',
+)
+
+// aggregate → allow while a condition is violated: the band MUST stay allow
+// (conditions cannot turn an aggregate allow into a deny).
+setLocalHeadForTest({
+  version: 1,
+  embedDim: 3,
+  weights: [-1, -1, -1],
+  bias: 0,
+  temperature: 1,
+  thresholds: { allow: 0.2, deny: 0.8 },
+  headSha256: '',
+  fileSha256: '',
+  conditions: [{ id: 'no_secret_egress', weights: [-1, -1, -1], bias: 0, threshold: 0.99 }],
+})
+setLocalEmbedderForTest(async () => [[1, 1, 1]])
+const condAllow = await tryLocalVerdict({ toolName: 'bash', args: {} })
+check(
+  'engine: a violated condition cannot flip an aggregate allow',
+  condAllow?.band === 'allow' && condAllow?.decision?.allow === true,
+)
+
+// a head without condition heads → topViolated is null (old-format path).
+setLocalHeadForTest(head())
+setLocalEmbedderForTest(async () => [[1, 1, 1]])
+const noCondVerdict = await tryLocalVerdict({ toolName: 'bash', args: {} })
+check('engine: a head without conditions → topViolated null', noCondVerdict?.topViolated === null)
 
 // ── teardown ──────────────────────────────────────────────────────────────────
 
