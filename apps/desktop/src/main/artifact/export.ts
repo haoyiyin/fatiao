@@ -1,4 +1,5 @@
 import type { ArtifactDocumentType } from './schema'
+import { FatiaoErrorCode, fatiaoCodedError } from '@fatiao/shared'
 import type { SheetCell, SheetModel } from './officeModel'
 import { deckPrintCss, injectHeadStyle } from './exportFormats'
 import { resolveArtifactPath, resolveArtifactPathForSession } from './store'
@@ -252,7 +253,8 @@ export function resolveExportFormat(
       throw new Error('Image artifact has no source')
     }
     default:
-      throw new Error(`Unsupported artifact format: ${(doc.content as { format: string }).format}`)
+      // 格式不支持：给错误打上码，IPC catch 据此回 E_ARTIFACT_UNSUPPORTED_FORMAT。
+      throw fatiaoCodedError(`Unsupported artifact format: ${(doc.content as { format: string }).format}`, FatiaoErrorCode.ARTIFACT_UNSUPPORTED_FORMAT)
   }
 }
 
@@ -361,7 +363,7 @@ export async function exportArtifactFile(
       } else if (doc.content.format === 'word' || doc.content.format === 'document') {
         markdown = doc.content.markdown
       } else {
-        throw new Error('Content format mismatch for docx export')
+        throw fatiaoCodedError('Content format mismatch for docx export', FatiaoErrorCode.ARTIFACT_UNSUPPORTED_FORMAT)
       }
       const { markdownToDocxBuffer } = await import('./exportFormats')
       const buf = await markdownToDocxBuffer(markdown)
@@ -376,7 +378,7 @@ export async function exportArtifactFile(
         return { filename: `${safeName}.xlsx`, ext: 'xlsx', buffer: buf }
       }
       if (doc.content.format !== 'spreadsheet') {
-        throw new Error('Content format mismatch for xlsx export')
+        throw fatiaoCodedError('Content format mismatch for xlsx export', FatiaoErrorCode.ARTIFACT_UNSUPPORTED_FORMAT)
       }
       // Legacy `spreadsheet` content goes through the same validated writer as `sheet` content.
       // ExcelJS's styles.xml puts an empty <ext/> inside <extLst>, which Excel tolerates but strict
@@ -393,7 +395,7 @@ export async function exportArtifactFile(
     case 'json': {
       const fmt = doc.content.format
       if (fmt !== 'document' && fmt !== 'word') {
-        throw new Error(`Content format mismatch for ${format.ext} export`)
+        throw fatiaoCodedError(`Content format mismatch for ${format.ext} export`, FatiaoErrorCode.ARTIFACT_UNSUPPORTED_FORMAT)
       }
       const buf = Buffer.from((doc.content as { markdown: string }).markdown, 'utf-8')
       return { filename: `${safeName}.${format.ext}`, ext: format.ext, buffer: buf }
@@ -402,7 +404,7 @@ export async function exportArtifactFile(
     // ── CSV ──
     case 'csv': {
       if (doc.content.format !== 'spreadsheet') {
-        throw new Error('Content format mismatch for csv export')
+        throw fatiaoCodedError('Content format mismatch for csv export', FatiaoErrorCode.ARTIFACT_UNSUPPORTED_FORMAT)
       }
       const lines: string[] = []
       // Header
@@ -439,7 +441,7 @@ export async function exportArtifactFile(
         const pptxBuf = await htmlToPptxBuffer(doc.content.html)
         return { filename: `${safeName}.pptx`, ext: 'pptx', buffer: pptxBuf, pptx: await inspectPptxSafe(pptxBuf) }
       }
-      throw new Error('Content format mismatch for pptx export')
+      throw fatiaoCodedError('Content format mismatch for pptx export', FatiaoErrorCode.ARTIFACT_UNSUPPORTED_FORMAT)
     }
 
     // ── PDF ──
@@ -528,7 +530,7 @@ export async function exportArtifactFile(
         return { filename: `${safeName}.pdf`, ext: 'pdf', buffer }
       }
       if (doc.content.format !== 'pdf') {
-        throw new Error('Content format mismatch for pdf export')
+        throw fatiaoCodedError('Content format mismatch for pdf export', FatiaoErrorCode.ARTIFACT_UNSUPPORTED_FORMAT)
       }
       // Resolve the PDF file path: use stored pdfFile if available and exists;
       // otherwise regenerate from markdown.

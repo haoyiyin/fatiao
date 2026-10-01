@@ -88,6 +88,13 @@ function slideDoc(innerSp) {
   const f2 = buildThemeFonts(theme2)
   assert(f2.major === undefined && f2.minor === undefined, `2c undefined when absent got ${f2.major}/${f2.minor}`)
   assert(buildThemeFonts('bad xml').major === undefined, '2d bad xml undefined no throw')
+  // ea / cs slots (theme font scheme's east-asian & complex-script faces) are carried so a run's
+  // `+mn-ea` / `+mj-cs` reference can resolve; empty typefaces stay absent.
+  const themeFull = `<?xml version="1.0"?><a:theme xmlns:a="${A}"><a:themeElements><a:fontScheme name="Office"><a:majorFont><a:latin typeface="Calibri Light"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/><a:ea typeface="宋体"/><a:cs typeface="Arial"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>`
+  const ff = buildThemeFonts(themeFull)
+  assert(ff.major === 'Calibri Light' && ff.minor === 'Calibri', `2e latin slots got ${ff.major}/${ff.minor}`)
+  assert(ff.minorEa === '宋体' && ff.minorCs === 'Arial', `2f minor ea/cs slots got ${ff.minorEa}/${ff.minorCs}`)
+  assert(ff.majorEa === undefined && ff.majorCs === undefined, `2g empty typeface stays absent got ${ff.majorEa}/${ff.majorCs}`)
 }
 
 // 3. readLayoutText — title present, absent-type defaults to body, unknown type -> null

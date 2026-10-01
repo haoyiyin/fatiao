@@ -9,11 +9,11 @@ function tryUnlinkSync(fp: string): void {
     // already gone — noop
   }
 }
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { dirname, join } from 'path'
-import { tmpdir } from 'os'
 import { wrapHtmlDocument } from './wrapHtml'
 import type { PdfPrintFormat } from './wrapHtml'
+import { withPrivateTempDir } from '../privateTemp'
 import { assertSafeArtifactId, pdfPath } from '../store'
 
 // ── HTML escape ──
@@ -386,9 +386,13 @@ function getPdfWindow(): Promise<BrowserWindow> {
 // loadFile avoids the limit entirely.
 async function loadHtmlIntoWindow(win: BrowserWindow, html: string): Promise<void> {
   const wc = win.webContents
-  const tmp = join(tmpdir(), `fatiao-pdf-${randomBytes(6).toString('hex')}.html`)
-  writeFileSync(tmp, html, 'utf-8')
-  try {
+  // Each load gets its own 0700 scratch dir instead of a bare world-readable .html in the shared
+  // tmpdir. The dir is torn down once the load settles — the same moment the old code unlinked the
+  // file — so the printToPDF that follows, which reads the loaded document out of the renderer, is
+  // unaffected. File name is stable inside the dir; uniqueness now comes from the dir itself.
+  await withPrivateTempDir('fatiao-pdf-', async (dir) => {
+    const tmp = join(dir, 'page.html')
+    writeFileSync(tmp, html, 'utf-8')
     const loaded = new Promise<void>((resolve, reject) => {
       // 加载中途窗口销毁 → reject，防 serialized 队列永久毒化
       wc.once('destroyed', () => reject(new Error('pdf window destroyed during load')))
@@ -412,13 +416,7 @@ async function loadHtmlIntoWindow(win: BrowserWindow, html: string): Promise<voi
     })
     await win.loadFile(tmp)
     await loaded
-  } finally {
-    try {
-      unlinkSync(tmp)
-    } catch {
-      // temp file already gone — noop
-    }
-  }
+  })
 }
 
 export function isRasterPdfDeck(html: string, format?: PdfPrintFormat): boolean {

@@ -17,6 +17,7 @@ import {
   type ArtifactMetaType,
 } from './schema'
 import { resolveSessionCwd, resolveSessionAbsolutePath, getSessionEntry } from '../session/store'
+import { writeFileAtomicSync } from './writeAtomic'
 
 // ── Slides → document migration (存量数据自动迁移) ──
 
@@ -335,7 +336,8 @@ function loadIndex(): ArtifactIndex {
 function saveIndex(idx: ArtifactIndex): void {
   const dir = artifactsDir()
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-  writeFileSync(indexPath(), JSON.stringify(idx, null, 2), 'utf-8')
+  // 原子写：崩溃/写满不会留下半截 index.json（旧行为是裸 writeFileSync，损坏后 loadIndex 静默空索引）。
+  writeFileAtomicSync(indexPath(), JSON.stringify(idx, null, 2))
 }
 
 function upsertIndexEntry(meta: ArtifactMetaType): void {

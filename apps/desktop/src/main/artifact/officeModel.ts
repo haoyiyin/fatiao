@@ -161,13 +161,44 @@ export const SheetModelSchema = z.object({
 
 // (DeckRun/DeckPara/DeckBlockKind/DeckTable/DeckBlock/DeckSlide/DeckModel re-exported from @fatiao/shared above)
 
+// DeckFill/DeckLine 前置声明：DeckRun.fill / DeckBlock.fill / textFill 直接引用它们，
+// 必须「先声明后引用」，否则 z.object 初始化时踩 const TDZ。
+const DeckFillSchema = z.object({
+  kind: z.enum(['solid', 'gradient', 'picture', 'none']),
+  color: z.string().optional(),
+  scheme: z.string().optional(),
+  color2: z.string().optional(),
+  angle: z.number().optional(),
+  mediaRef: z.string().optional(),
+  alpha: z.number().min(0).max(1).optional(),
+  alpha2: z.number().min(0).max(1).optional(),
+})
+const DeckLineSchema = z.object({
+  color: z.string().optional(),
+  scheme: z.string().optional(),
+  width: z.number().optional(),
+  dash: z.string().optional(),
+  none: z.boolean().optional(),
+  alpha: z.number().min(0).max(1).optional(),
+})
+
+// ⚠️ 这些 schema 决定「落盘再读回来还剩什么」。zod 默认剥掉未知键，所以漏一个字段 = 一次静默数据丢失
+// （曾经的漏项：字体 latin/ea/cs、字距 spc、行距 lnSpcPct、noWrap、textFill、fill/line 的 scheme/alpha——
+// 重开文档后导出就会丢掉字距/行距/字体，而且不报错）。officeModel.selfcheck 里有一个
+// 「全字段夹具 round-trip」用例钉住这条不变量：给 DeckRun/DeckBlock 加字段时必须同步加到这里。
 const DeckRunSchema = z.object({
   text: z.string(),
   bold: z.boolean().optional(),
   italic: z.boolean().optional(),
   underline: z.boolean().optional(),
   color: z.string().optional(),
+  colorScheme: z.string().optional(),
   size: z.number().optional(),
+  latin: z.string().optional(),
+  ea: z.string().optional(),
+  cs: z.string().optional(),
+  spc: z.number().optional(),
+  fill: DeckFillSchema.optional(),
 })
 
 const DeckParaSchema = z.object({
@@ -184,20 +215,6 @@ const DeckTableSchema = z.object({
   cells: z.array(z.array(z.union([z.string(), z.null()]))),
 })
 
-const DeckFillSchema = z.object({
-  kind: z.enum(['solid', 'gradient', 'picture', 'none']),
-  color: z.string().optional(),
-  color2: z.string().optional(),
-  angle: z.number().optional(),
-  mediaRef: z.string().optional(),
-  alpha: z.number().min(0).max(1).optional(),
-})
-const DeckLineSchema = z.object({
-  color: z.string().optional(),
-  width: z.number().optional(),
-  dash: z.string().optional(),
-  none: z.boolean().optional(),
-})
 const DeckEffectKindSchema = z.enum(['shadow', 'softEdge', 'glow', 'reflection', 'scene3d', 'sp3d', 'extrusion', 'bevel3D', 'effectLst', 'effectDag', 'other'])
 const DeckBlockSchema = z.object({
   x: z.number(),
@@ -207,6 +224,13 @@ const DeckBlockSchema = z.object({
   lines: z.array(z.string()),
   color: z.string().optional(),
   size: z.number().optional(),
+  latin: z.string().optional(),
+  ea: z.string().optional(),
+  cs: z.string().optional(),
+  spc: z.number().optional(),
+  lnSpcPct: z.number().optional(),
+  noWrap: z.boolean().optional(),
+  textFill: DeckFillSchema.optional(),
   kind: z.enum(['text', 'image', 'table', 'chart']).optional(),
   paras: z.array(DeckParaSchema).optional(),
   mediaRef: z.string().optional(),

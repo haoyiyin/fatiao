@@ -525,4 +525,40 @@ function hexLum(hex) {
   assert(fills.some(f => f.kind === 'solid' && f.color === '#445566'), `21d sibling fill kept got ${JSON.stringify(fills)}`)
 }
 
+// ── 22. declared typefaces (a:latin/a:ea/a:cs) reach the model: literals pass, theme refs resolve
+// through ppt/theme/themeN.xml fontScheme, run-level beats block/theme, absent stays undefined ──
+{
+  const themeXml = `<?xml version="1.0"?><a:theme xmlns:a="${A}"><a:themeElements><a:clrScheme name="Office"><a:dk1><a:srgbClr val="000000"/></a:dk1></a:clrScheme><a:fontScheme name="Office"><a:majorFont><a:latin typeface="Calibri Light"/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/><a:ea typeface="宋体"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>`
+  const shape1 = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="F1"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="3429000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle><a:defPPr><a:defRPr><a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/></a:defRPr></a:defPPr></a:lstStyle><a:p><a:r><a:rPr><a:latin typeface="微软雅黑"/><a:ea typeface="SimSun"/></a:rPr><a:t>EXPLICIT</a:t></a:r></a:p><a:p><a:r><a:rPr><a:latin typeface="+mj-lt"/></a:rPr><a:t>MAJORREF</a:t></a:r></a:p><a:p><a:r><a:rPr><a:cs typeface="Arial"/></a:rPr><a:t>CSONLY</a:t></a:r></a:p><a:p><a:r><a:rPr/><a:t>THEMEREF</a:t></a:r></a:p></p:txBody></p:sp>`
+  const shape2 = `<p:sp><p:nvSpPr><p:cNvPr id="3" name="F2"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="3429000"/><a:ext cx="6096000" cy="3429000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr/><a:t>NOFACE</a:t></a:r></a:p></p:txBody></p:sp>`
+  const slide = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>${shape1}${shape2}</p:spTree></p:cSld></p:sld>`
+  const p = await buildPptxAdvanced({ slides: [slide], themeXml })
+  const m = await parseDeck(p)
+  assert(m !== null && m.slides[0].blocks.length === 2, `22a two text blocks got ${m?.slides[0].blocks.length}`)
+  const b1 = m.slides[0].blocks[0]
+  const b2 = m.slides[0].blocks[1]
+  const rExplicit = b1.paras[0].runs[0]
+  // literal family passes through; ea independent of latin
+  assert(rExplicit.latin === '微软雅黑', `22b explicit latin 微软雅黑 got ${rExplicit.latin}`)
+  assert(rExplicit.ea === 'SimSun', `22c explicit ea SimSun got ${rExplicit.ea}`)
+  // run-level explicit beats the shape-level theme ref
+  assert(b1.latin === 'Calibri', `22d block latin theme minor resolved Calibri got ${b1.latin}`)
+  assert(b1.ea === '宋体', `22e block ea theme minor resolved 宋体 got ${b1.ea}`)
+  // `+mj-lt` resolves via majorFont latin
+  assert(b1.paras[1].runs[0].latin === 'Calibri Light', `22f +mj-lt -> Calibri Light got ${b1.paras[1].runs[0].latin}`)
+  // a:cs alone kept; latin falls back to the shape theme ref
+  assert(b1.paras[2].runs[0].cs === 'Arial', `22g cs Arial got ${b1.paras[2].runs[0].cs}`)
+  assert(b1.paras[2].runs[0].latin === 'Calibri', `22h cs-only run latin falls back to theme got ${b1.paras[2].runs[0].latin}`)
+  // no run-level face -> shape theme ref resolves
+  assert(b1.paras[3].runs[0].latin === 'Calibri' && b1.paras[3].runs[0].ea === '宋体', `22i theme-ref run got ${b1.paras[3].runs[0].latin}/${b1.paras[3].runs[0].ea}`)
+  // regression: a shape declaring no typeface anywhere keeps the run/block fields undefined
+  assert(b2.paras[0].runs[0].latin === undefined && b2.paras[0].runs[0].ea === undefined && b2.paras[0].runs[0].cs === undefined, `22j no-face run undefined got ${b2.paras[0].runs[0].latin}/${b2.paras[0].runs[0].ea}/${b2.paras[0].runs[0].cs}`)
+  assert(b2.latin === undefined && b2.ea === undefined, `22k no-face block undefined got ${b2.latin}/${b2.ea}`)
+  // unknown `+token` must not be mistaken for a family name
+  const shape3 = `<p:sp><p:nvSpPr><p:cNvPr id="4" name="F3"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr><a:latin typeface="+xx-yy"/></a:rPr><a:t>UNKNOWN</a:t></a:r></a:p></p:txBody></p:sp>`
+  const slide3 = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>${shape3}</p:spTree></p:cSld></p:sld>`
+  const m3 = await parseDeck(await buildPptxAdvanced({ slides: [slide3], themeXml }))
+  assert(m3.slides[0].blocks[0].paras[0].runs[0].latin === undefined, `22l unknown +token not a family name got ${m3.slides[0].blocks[0].paras[0].runs[0].latin}`)
+}
+
 console.log('ALL PASS')

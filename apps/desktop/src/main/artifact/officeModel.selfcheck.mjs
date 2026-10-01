@@ -275,4 +275,41 @@ const { toEditorContent, toDiskContent } = await jiti.import('../../renderer/src
 // (retired) cross-layer guard removed with the Sheet grid editor (sheetStyleEdits)
 
 
+// 8. 全字段 round-trip：zod schema 决定「落盘再读回来还剩什么」，漏字段 = 静默丢数据。
+//    这个夹具覆盖 DeckRun/DeckBlock/DeckFill/DeckLine/DeckSlide 的每一个可选字段；
+//    给模型加字段却没加进 schema 时，这条会红（历史漏项：latin/ea/cs、spc、lnSpcPct、noWrap、textFill、scheme、alpha2）。
+{
+  const { deepStrictEqual } = await import('node:assert')
+  const maxRun = {
+    text: '标题', bold: true, italic: true, underline: true, color: '#112233', colorScheme: 'accent1',
+    size: 24, latin: 'Calibri', ea: '宋体', cs: 'Arial', spc: -8,
+    fill: { kind: 'gradient', color: '#FFFFFF', scheme: 'bg1', color2: '#000000', angle: 45, mediaRef: 'a1.png', alpha: 0.5, alpha2: 0.25 },
+  }
+  const maxBlock = {
+    x: 5, y: 6, w: 90, h: 20, lines: ['标题', '副标题'], color: '#000000', size: 18,
+    latin: 'Calibri', ea: '宋体', cs: 'Arial', spc: -8, lnSpcPct: 115000, noWrap: true,
+    textFill: { kind: 'solid', color: '#FF0000', alpha: 0.75 },
+    kind: 'text', paras: [{ runs: [maxRun], level: 1, bullet: true, align: 'ctr' }],
+    mediaRef: 'b2.png', alt: 'alt text', table: { rows: 1, cols: 1, cells: [['x']] }, chartLabel: 'Chart 1',
+    fill: { kind: 'picture', mediaRef: 'c3.png' },
+    line: { color: '#00FF00', scheme: 'accent2', width: 1.5, dash: 'dash', none: false, alpha: 0.5 },
+    geom: 'roundRect', rot: 30, flipH: true, flipV: true, hasEffects: true, unsupportedEffects: ['shadow', 'glow'],
+  }
+  const maxDeck = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: '#FFFFFF', fg: '#111111', bgMediaRef: 'bg.png', blocks: [maxBlock] }],
+  }
+  const parsedDeck = DeckModelSchema.parse(maxDeck)
+  deepStrictEqual(parsedDeck, maxDeck, 'DeckModelSchema round-trip keeps every declared field')
+  const viaContent = ArtifactContentSchema.parse({ format: 'deck', deck: maxDeck })
+  deepStrictEqual(viaContent.deck, maxDeck, 'ArtifactContentSchema (store read path) keeps every declared field')
+
+  // 未声明字体的旧模型不能被 schema 凭空补出字体字段
+  const plain = { version: 2, width: 1280, height: 720, slides: [{ bg: '#FFFFFF', fg: '#111111', blocks: [{ x: 0, y: 0, w: 10, h: 10, lines: ['x'] }] }] }
+  const parsedPlain = DeckModelSchema.parse(plain)
+  assert('latin' in parsedPlain.slides[0].blocks[0] === false && 'ea' in parsedPlain.slides[0].blocks[0] === false, 'a deck without declared typefaces stays free of font fields')
+  assert('latin' in parsedDeck.slides[0].blocks[0] === true, 'declared typefaces survive the schema (not stripped)')
+}
+
+
 console.log('officeModel.selfcheck: all passed')

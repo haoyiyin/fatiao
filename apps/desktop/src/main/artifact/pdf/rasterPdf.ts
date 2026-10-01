@@ -17,10 +17,9 @@
  * count, the caller falls back to the vector path.
  */
 import { app, BrowserWindow, nativeImage } from 'electron'
-import { readFileSync, writeFileSync, unlinkSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
-import { randomBytes } from 'node:crypto'
+import { withPrivateTempDir } from '../privateTemp'
 
 /** Hard caps: memory is bounded per capture, and a runaway deck must not OOM the main process. */
 export const RASTER_MAX_SLIDES = 200
@@ -332,16 +331,32 @@ function imageIsUniform(img: Electron.NativeImage, threshold = 1): boolean {
  * Capture one PNG per slide. Returns null when the deck cannot be captured (the caller then keeps the
  * vector path). Never throws: any failure is a null.
  */
+export type DeckCapture = { pngs: Buffer[]; slideCount: number; elements: Map<string, Buffer> }
+
+/**
+ * Wrapper: the guards below run BEFORE a dir exists, so a deck that cannot be captured never creates
+ * (and has to tear down) a scratch dir. Each real capture gets its own 0700 dir because the page is the
+ * deck's whole HTML with webfonts inlined, and a crash used to leave that page readable in the shared tmpdir.
+ */
 export async function captureDeckPngs(
   html: string,
   canvas: { w: number; h: number },
   opts?: { elementJobs?: ElementCaptureJob[] },
-): Promise<{ pngs: Buffer[]; slideCount: number; elements: Map<string, Buffer> } | null> {
+): Promise<DeckCapture | null> {
   const expected = firstDeckSlideCount(html)
   if (expected === null || expected === 0) return null
   if (expected > RASTER_MAX_SLIDES) return null
+  return withPrivateTempDir('fatiao-raster-', (dir) => captureDeckPngsIn(dir, html, canvas, expected, opts))
+}
+
+async function captureDeckPngsIn(
+  dir: string,
+  html: string,
+  canvas: { w: number; h: number },
+  expected: number,
+  opts?: { elementJobs?: ElementCaptureJob[] },
+): Promise<DeckCapture | null> {
   let win: BrowserWindow | null = null
-  let tmp = ''
   try {
     const { collectDeckWebfonts, inlineWebfonts } = await import('../deckFonts')
     let page = html
@@ -372,7 +387,7 @@ export async function captureDeckPngs(
     const injected = /<\/head>/i.test(page)
       ? page.replace(/<\/head>/i, `<style data-fatiao-raster>${freezeCss(canvas)}</style></head>`)
       : `<style data-fatiao-raster>${freezeCss(canvas)}</style>${page}`
-    tmp = join(tmpdir(), `fatiao-raster-${randomBytes(6).toString('hex')}.html`)
+    const tmp = join(dir, 'capture.html')
     writeFileSync(tmp, injected, 'utf-8')
     await win.loadFile(tmp)
     await win.webContents.executeJavaScript('document.fonts.ready.then(function(){return true})', true).catch(() => null)
@@ -517,7 +532,6 @@ export async function captureDeckPngs(
     return null
   } finally {
     try { win?.destroy() } catch { /* already gone */ }
-    try { if (tmp) unlinkSync(tmp) } catch { /* best effort */ }
   }
 }
 

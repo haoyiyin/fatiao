@@ -11,9 +11,8 @@
  * from exportFormats.
  */
 import { join } from 'path'
-import { tmpdir } from 'os'
-import { writeFileSync, unlinkSync } from 'fs'
-import { randomBytes } from 'crypto'
+import { writeFileSync } from 'fs'
+import { withPrivateTempDir } from './privateTemp'
 import type { DeckBlock, DeckFill, DeckModel, DeckRun } from '@fatiao/shared'
 
 /** Runs inside the page. Returns JSON (the string is what executeJavaScript resolves). */
@@ -491,9 +490,14 @@ export function measurementsToModel(measured: { slides: { bg: string; fg: string
 }
 
 /** Lay the deck out at its canvas size in a hidden window and read the boxes. Null on any failure. */
-export async function measureDeck(html: string, canvas: { w: number; h: number }, pickFonts: (stack: string) => { latin: string; ea: string }, assets?: { css: string; faces?: unknown[] } | null): Promise<DeckModel | null> {
+export function measureDeck(html: string, canvas: { w: number; h: number }, pickFonts: (stack: string) => { latin: string; ea: string }, assets?: { css: string; faces?: unknown[] } | null): Promise<DeckModel | null> {
+  // Own 0700 dir per measure: the page is the whole deck with webfonts inlined, and a crash must not
+  // leave it readable in the shared tmpdir. The wrapper returns whatever the core resolves (or rejects).
+  return withPrivateTempDir('fatiao-measure-', (dir) => measureDeckIn(dir, html, canvas, pickFonts, assets))
+}
+
+async function measureDeckIn(dir: string, html: string, canvas: { w: number; h: number }, pickFonts: (stack: string) => { latin: string; ea: string }, assets?: { css: string; faces?: unknown[] } | null): Promise<DeckModel | null> {
   let win: import('electron').BrowserWindow | null = null
-  let tmp = ''
   try {
     // lazy: keeps this module importable in a plain node selfcheck
     // Electron main is CJS, where `await import('electron')` resolves to the real module. A
@@ -530,7 +534,7 @@ export async function measureDeck(html: string, canvas: { w: number; h: number }
       },
     })
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    tmp = join(tmpdir(), `fatiao-measure-${randomBytes(6).toString('hex')}.html`)
+    const tmp = join(dir, 'measure.html')
     // Inline the deck's remote webfonts first. The window loads a local file, so a CSS @import to
     // Google Fonts resolves too late (or not at all) and the measurement would reflect fallback
     // metrics - which is how a deck authored with Inter got laid out for Segoe UI.
@@ -565,6 +569,5 @@ export async function measureDeck(html: string, canvas: { w: number; h: number }
     return null
   } finally {
     try { win?.destroy() } catch { /* already gone */ }
-    try { if (tmp) unlinkSync(tmp) } catch { /* best effort */ }
   }
 }

@@ -110,13 +110,16 @@ export type SheetTab = { name: string; cells: SheetCell[]; maxRow: number; maxCo
 // styles is workbook-wide (it comes from the single xl/styles.xml part).
 export type SheetModel = { version: 1; sheets: SheetTab[]; styles?: SheetStyles }
 
-export type DeckRun = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; color?: string; colorScheme?: string; size?: number; latin?: string; ea?: string; spc?: number; fill?: DeckFill }
+// latin/ea/cs are DECLARED typefaces (a:latin / a:ea / a:cs) as written in the source file. The import
+// path resolves theme slot refs (`+mj-lt`/`+mn-ea` …) to real family names, but these stay declarations
+// — not "the font actually used to render" (the family may be missing on the machine).
+export type DeckRun = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; color?: string; colorScheme?: string; size?: number; latin?: string; ea?: string; cs?: string; spc?: number; fill?: DeckFill }
 export type DeckPara = { runs: DeckRun[]; level?: number; bullet?: boolean; align?: 'l' | 'ctr' | 'r' }
 export type DeckBlockKind = 'text' | 'image' | 'table' | 'chart'
 // ponytail: DeckTable cells are string|null only (no rich runs); upgrade when cell formatting needed.
 export type DeckTable = { rows: number; cols: number; cells: (string | null)[][] }
 // fill/line/geom/transform — additive, optional; colours #RRGGBB uppercase; width in pt; rot in degrees
-// ponytail: effects detected via hasEffects/unsupportedEffects (shadow/softEdge/glow/reflection/3D) — not rendered; theme font, complex alpha/lumMod not handled; upgrade when fidelity needs them.
+// ponytail: effects detected via hasEffects/unsupportedEffects (shadow/softEdge/glow/reflection/3D) — not rendered; font availability (declared typeface vs installed on the machine) and complex alpha/lumMod are not resolved; upgrade when fidelity needs them.
 export type DeckFill = { kind: 'solid' | 'gradient' | 'picture' | 'none'; color?: string; scheme?: string /* #RRGGBB */; color2?: string /* #RRGGBB second stop for gradient */; angle?: number /* degrees for gradient linear */; mediaRef?: string; alpha?: number /* 0..1 */; alpha2?: number /* 0..1 second gradient stop */ }
 export type DeckLine = { color?: string; scheme?: string /* #RRGGBB */; width?: number /* pt */; dash?: string /* prstDash val */; none?: boolean; alpha?: number /* 0..1 */ }
 export type DeckEffectKind = 'shadow' | 'softEdge' | 'glow' | 'reflection' | 'scene3d' | 'sp3d' | 'extrusion' | 'bevel3D' | 'effectLst' | 'effectDag' | 'other'
@@ -124,7 +127,7 @@ export type DeckBlock = {
   x: number; y: number; w: number; h: number // percent of the slide box, unchanged
   lines: string[] // KEEP required; it is the compat/plain-text view
   color?: string; size?: number // KEEP (existing consumers read these)
-  latin?: string; ea?: string // declared typefaces (a:latin / a:ea); omit and PowerPoint picks its own default
+  latin?: string; ea?: string; cs?: string // declared typefaces (a:latin / a:ea / a:cs) — a declaration, not a resolved/installed font; omit and PowerPoint picks its own default
   spc?: number // letter-spacing in model px (negative = tighter). Measured decks carry it so the pptx run keeps the deck's tracking; without it a -8px figure measured at 290px renders at 315px and wraps.
   lnSpcPct?: number // 1/1000 percent for a:spcPct (115000 = 115%); carried so pptx line-spacing matches Chromium measured box
   noWrap?: boolean // measured as ONE line in Chromium: the pptx must not re-wrap it (viewer font metrics differ)
@@ -197,6 +200,10 @@ export function normalizeDeck(model: DeckModel | unknown): DeckModel {
             if (typeof rr['underline'] === 'boolean') run.underline = rr['underline'] as boolean
             if (typeof rr['color'] === 'string') run.color = rr['color'] as string
             if (typeof rr['size'] === 'number') run.size = rr['size'] as number
+            // declared typefaces must survive normalization or the import→export path loses them
+            if (typeof rr['latin'] === 'string' && (rr['latin'] as string)) run.latin = rr['latin'] as string
+            if (typeof rr['ea'] === 'string' && (rr['ea'] as string)) run.ea = rr['ea'] as string
+            if (typeof rr['cs'] === 'string' && (rr['cs'] as string)) run.cs = rr['cs'] as string
             return run
           })
           const para: DeckPara = { runs: runs.length > 0 ? runs : [{ text: '' }] }
@@ -253,11 +260,14 @@ export function normalizeDeck(model: DeckModel | unknown): DeckModel {
       const rot = typeof br['rot'] === 'number' && Number.isFinite(br['rot'] as number) ? (br['rot'] as number) : undefined
       const flipH = typeof br['flipH'] === 'boolean' ? (br['flipH'] as boolean) : undefined
       const flipV = typeof br['flipV'] === 'boolean' ? (br['flipV'] as boolean) : undefined
+      const latinFace = typeof br['latin'] === 'string' && (br['latin'] as string) ? (br['latin'] as string) : undefined
+      const eaFace = typeof br['ea'] === 'string' && (br['ea'] as string) ? (br['ea'] as string) : undefined
+      const csFace = typeof br['cs'] === 'string' && (br['cs'] as string) ? (br['cs'] as string) : undefined
       let unsupportedEffects: string[] | undefined
       if (Array.isArray(br['unsupportedEffects'])) unsupportedEffects = (br['unsupportedEffects'] as unknown[]).filter(v => typeof v === 'string') as string[]
       const hasEffects = typeof br['hasEffects'] === 'boolean' ? (br['hasEffects'] as boolean) : (unsupportedEffects && unsupportedEffects.length ? true : undefined)
       const lnSpcPct = typeof br['lnSpcPct'] === 'number' && Number.isFinite(br['lnSpcPct'] as number) && (br['lnSpcPct'] as number) > 0 ? Math.round(br['lnSpcPct'] as number) : undefined
-      const block: DeckBlock = { x, y, w, h, lines, ...(color !== undefined ? { color } : {}), ...(size !== undefined ? { size } : {}), ...(lnSpcPct !== undefined ? { lnSpcPct } : {}), kind, ...(paras ? { paras } : {}), ...(mediaRef !== undefined ? { mediaRef } : {}), ...(alt !== undefined ? { alt } : {}), ...(table ? { table } : {}), ...(chartLabel !== undefined ? { chartLabel } : {}), ...(fill ? { fill } : {}), ...(line ? { line } : {}), ...(geom ? { geom } : {}), ...(rot !== undefined ? { rot } : {}), ...(flipH !== undefined ? { flipH } : {}), ...(flipV !== undefined ? { flipV } : {}), ...(noWrap ? { noWrap: true } : {}), ...(hasEffects ? { hasEffects: true } : {}), ...(unsupportedEffects && unsupportedEffects.length ? { unsupportedEffects: unsupportedEffects as unknown as DeckBlock['unsupportedEffects'] } : {}) }
+      const block: DeckBlock = { x, y, w, h, lines, ...(color !== undefined ? { color } : {}), ...(size !== undefined ? { size } : {}), ...(latinFace !== undefined ? { latin: latinFace } : {}), ...(eaFace !== undefined ? { ea: eaFace } : {}), ...(csFace !== undefined ? { cs: csFace } : {}), ...(lnSpcPct !== undefined ? { lnSpcPct } : {}), kind, ...(paras ? { paras } : {}), ...(mediaRef !== undefined ? { mediaRef } : {}), ...(alt !== undefined ? { alt } : {}), ...(table ? { table } : {}), ...(chartLabel !== undefined ? { chartLabel } : {}), ...(fill ? { fill } : {}), ...(line ? { line } : {}), ...(geom ? { geom } : {}), ...(rot !== undefined ? { rot } : {}), ...(flipH !== undefined ? { flipH } : {}), ...(flipV !== undefined ? { flipV } : {}), ...(noWrap ? { noWrap: true } : {}), ...(hasEffects ? { hasEffects: true } : {}), ...(unsupportedEffects && unsupportedEffects.length ? { unsupportedEffects: unsupportedEffects as unknown as DeckBlock['unsupportedEffects'] } : {}) }
       if (block.paras && block.paras.length > 0) {
         block.lines = deckBlockLines(block)
       } else if ((!block.paras || block.paras.length === 0) && block.lines.length > 0) {

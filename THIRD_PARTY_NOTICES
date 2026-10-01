@@ -36,3 +36,36 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+@deepseek-ai/libreoffice-kit + bundled LibreOffice engine
+---------------------------------------------------------
+License: Mozilla Public License, v. 2.0 (MPL-2.0)
+Copyright (c) 2026 DeepSeek (kit)
+Copyright (c) LibreOffice contributors (engine payload)
+
+What ships:
+  node_modules/@deepseek-ai/libreoffice-kit             Node API (MPL-2.0)
+  apps/desktop/resources/office/<platform>-<arch>/      prebuilt engine, staged from the
+                                                        @deepseek-ai/libreoffice-kit-<platform>
+                                                        package for the packaged platform only
+
+Redistribution requirements (do not strip these from the installer):
+  - Every engine payload keeps the upstream `licenses/` directory: the LibreOffice MPL-2.0
+    notice plus the license text of every redistributed dependency. Packaging must carry the
+    dependency notices; the engine builder owns them and the entry's own license does not
+    replace them.
+  - Every engine payload keeps the upstream `sources/` directory (exact build recipe, shim and
+    patches, source revision) and `prebuilds.json` (per-file SHA-256 inventory). The MPL-2.0
+    source-availability obligation is satisfied by shipping these unmodified sources; Fatiao
+    does not modify the engine and therefore adds no further source obligation.
+  - The engine is a reduced LibreOffice build: document import, layout, drawing and PDF export
+    are retained; unrelated desktop features are removed. Third-party components may use other
+    licenses — see `licenses/LibreOffice-third-party.html` inside the payload.
+
+Source (MPL-2.0 §3):
+  https://github.com/deepseek-ai/dsh-libreoffice-kit
+  https://mozilla.org/MPL/2.0/
+
+  "This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+   If a copy of the MPL was not distributed with this file, You can obtain one at
+   https://mozilla.org/MPL/2.0/."

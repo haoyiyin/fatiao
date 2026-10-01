@@ -1,7 +1,8 @@
 import { createHash } from 'crypto'
 import { join, extname, sep } from 'path'
-import { mkdirSync, existsSync, readFileSync, writeFileSync, statSync, rmSync } from 'fs'
+import { mkdirSync, existsSync, readFileSync, statSync, rmSync } from 'fs'
 import { assertSafeArtifactId } from './store'
+import { writeFileAtomicSync } from './writeAtomic'
 
 // ponytail: whitelist only renderable image types; upgrade when Office embeds video/audio or new formats need sidecars.
 const ALLOWED_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'svg', 'emf', 'wmf', 'tiff'])
@@ -31,6 +32,15 @@ export function mediaDirFor(artifactId: string): string {
 
 function validateRef(ref: string): void {
   if (!REF_RE.test(ref)) throw new Error('Invalid media ref')
+}
+
+/** 只有“存在且 size>0”才算已写过：崩溃留下的 0 字节半成品必须重写，不能被永久跳过。 */
+function existsNonEmpty(fp: string): boolean {
+  try {
+    return statSync(fp).size > 0
+  } catch {
+    return false
+  }
 }
 
 export async function extractPptxMedia(zip: import('jszip')): Promise<MediaEntry[]> {
@@ -79,8 +89,8 @@ export async function writeMediaFiles(artifactId: string, entries: MediaEntry[])
     seen.add(e.ref)
     const fp = join(dir, e.ref)
     if (!fp.startsWith(dir + sep) && fp !== dir) throw new Error('Invalid media ref')
-    if (existsSync(fp)) continue
-    writeFileSync(fp, e.bytes)
+    if (existsNonEmpty(fp)) continue
+    writeFileAtomicSync(fp, e.bytes)
     written++
   }
   return written

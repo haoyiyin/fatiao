@@ -145,33 +145,35 @@ export function buildThemeColors(themeXml: string): Map<string, string> {
   return out
 }
 
-// ponytail: only latin typeface extracted; ea/cs and font size tokens ignored. Upgrade when full font scheme needed.
-export function buildThemeFonts(themeXml: string): { major?: string; minor?: string } {
+// Theme font scheme as declared. `major`/`minor` stay the latin typefaces (unchanged public shape);
+// the *Ea/*Cs slots carry a:ea / a:cs so a run's `+mj-ea` / `+mn-cs` reference can resolve to a real
+// family. Names are returned verbatim — no substitution/fallback to an installed font.
+// ponytail: font size tokens still ignored. Upgrade when full font scheme needed.
+export type ThemeFonts = { major?: string; minor?: string; majorEa?: string; minorEa?: string; majorCs?: string; minorCs?: string }
+export function buildThemeFonts(themeXml: string): ThemeFonts {
   const doc = safeParse(themeXml)
   if (!doc) return {}
   const fontScheme = findByLocal(doc, 'fontScheme')
   if (!fontScheme) return {}
-  let major: string | undefined
-  let minor: string | undefined
+  // a:majorFont / a:minorFont each hold a:latin, a:ea, a:cs (plus the a:font script list).
+  const pickFace = (font: Element | null, kind: string): string | undefined => {
+    if (!font) return undefined
+    const el = findDirectChildByLocal(font, kind) ?? findDescendantByLocal(font, kind)
+    if (!el) return undefined
+    const tf = getAttr(el, 'typeface')
+    if (tf == null) return undefined
+    const v = tf.trim()
+    return v ? v : undefined
+  }
   const majorFont = findDescendantByLocal(fontScheme, 'majorFont')
-  if (majorFont) {
-    const latin = findDescendantByLocal(majorFont, 'latin')
-    if (latin) {
-      const tf = getAttr(latin, 'typeface')
-      if (tf) major = tf
-    }
-  }
   const minorFont = findDescendantByLocal(fontScheme, 'minorFont')
-  if (minorFont) {
-    const latin = findDescendantByLocal(minorFont, 'latin')
-    if (latin) {
-      const tf = getAttr(latin, 'typeface')
-      if (tf) minor = tf
-    }
-  }
-  const res: { major?: string; minor?: string } = {}
-  if (major) res.major = major
-  if (minor) res.minor = minor
+  const res: ThemeFonts = {}
+  const major = pickFace(majorFont, 'latin'); if (major) res.major = major
+  const minor = pickFace(minorFont, 'latin'); if (minor) res.minor = minor
+  const majorEa = pickFace(majorFont, 'ea'); if (majorEa) res.majorEa = majorEa
+  const minorEa = pickFace(minorFont, 'ea'); if (minorEa) res.minorEa = minorEa
+  const majorCs = pickFace(majorFont, 'cs'); if (majorCs) res.majorCs = majorCs
+  const minorCs = pickFace(minorFont, 'cs'); if (minorCs) res.minorCs = minorCs
   return res
 }
 

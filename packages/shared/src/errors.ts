@@ -15,6 +15,11 @@ export const FatiaoErrorCode = {
   ARTIFACT_NOT_FOUND: 'E_ARTIFACT_NOT_FOUND',
   ARTIFACT_EXPORT_FAILED: 'E_ARTIFACT_EXPORT_FAILED',
   ARTIFACT_INVALID_CONTENT: 'E_ARTIFACT_INVALID_CONTENT',
+  ARTIFACT_UNSUPPORTED_FORMAT: 'E_ARTIFACT_UNSUPPORTED_FORMAT',
+  ARTIFACT_OUTPUT_TOO_LARGE: 'E_ARTIFACT_OUTPUT_TOO_LARGE',
+  ARTIFACT_TIMEOUT: 'E_ARTIFACT_TIMEOUT',
+  ARTIFACT_UNAVAILABLE: 'E_ARTIFACT_UNAVAILABLE',
+  // 死码：当前无引用，下一批 Office 引擎会真正发出，勿删。
   OFFICE_ENGINE: 'E_OFFICE_ENGINE',
   OFFICE_BINARY_MISSING: 'E_OFFICE_BINARY_MISSING',
   OFFICE_UNSUPPORTED: 'E_OFFICE_UNSUPPORTED',
@@ -68,6 +73,10 @@ export const FatiaoErrorMessageZh: Record<FatiaoErrorCode, string> = {
   E_ARTIFACT_NOT_FOUND: '产物不存在或已被删除。',
   E_ARTIFACT_EXPORT_FAILED: '导出失败。',
   E_ARTIFACT_INVALID_CONTENT: '产物内容无效。',
+  E_ARTIFACT_UNSUPPORTED_FORMAT: '不支持该导出格式。',
+  E_ARTIFACT_OUTPUT_TOO_LARGE: '内容过大，无法完成。',
+  E_ARTIFACT_TIMEOUT: '导出超时，请重试或改用其他格式。',
+  E_ARTIFACT_UNAVAILABLE: '产物功能暂不可用。',
   E_OFFICE_ENGINE: 'Office 引擎执行失败。',
   E_OFFICE_BINARY_MISSING: 'Office 引擎未安装。',
   E_OFFICE_UNSUPPORTED: '不支持的 Office 文件。',
@@ -100,4 +109,23 @@ export const FatiaoErrorMessageZh: Record<FatiaoErrorCode, string> = {
   E_STEAM_HELPER_CRASHED: 'Steam 辅助进程崩溃或超时',
   E_STEAM_HELPER_TIMEOUT: 'Steam 辅助进程响应超时',
   E_STEAM_X64_DOWNLOAD_FAILED: 'x64 Electron 下载失败',
+}
+
+/**
+ * 带错误码的 Error。错误码要能穿过「导出/导入链路里 catch 后重新包装」的边界：
+ * 直接 Object.assign 到 Error 上会散落在每个 throw 站点（重复且易漏），这里收成一个构造函数。
+ */
+export function fatiaoCodedError(message: string, code: FatiaoErrorCode): Error {
+  const err = new Error(message) as Error & { fatiaoCode?: FatiaoErrorCode }
+  err.fatiaoCode = code
+  return err
+}
+
+/**
+ * 读取错误自带的 fatiaoCode，**只接受闭集内的码**（不盲目信任 throw 站点的字符串）。
+ * 拿不到合法码时返回 undefined，调用方再退回默认码。
+ */
+export function fatiaoCodeOf(err: unknown): FatiaoErrorCode | undefined {
+  const code = (err as { fatiaoCode?: unknown } | null | undefined)?.fatiaoCode
+  return typeof code === 'string' && code in FatiaoErrorMessageZh ? (code as FatiaoErrorCode) : undefined
 }

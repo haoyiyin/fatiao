@@ -3,7 +3,7 @@ export const APP_VERSION = '3.0.2'
 export const APP_COPYRIGHT_YEAR = 2026
 export const APP_PRODUCT_NAME = 'Fatiao'
 
-export type OssLicense = 'MIT' | 'Apache-2.0' | 'ISC' | 'BSD-3-Clause'
+export type OssLicense = 'MIT' | 'Apache-2.0' | 'ISC' | 'BSD-3-Clause' | 'MPL-2.0'
 
 export interface OssNotice {
   name: string
@@ -47,4 +47,16 @@ export const OPEN_SOURCE_NOTICES: readonly OssNotice[] = [
     license: 'MIT',
     note: 'Copyright (c) 2026 DeepSeek',
   },
+  {
+    name: '@deepseek-ai/libreoffice-kit',
+    license: 'MPL-2.0',
+    note: 'Office conversion / spreadsheet recalculation engine; full license and source ship with the engine payload',
+  },
+  {
+    name: 'LibreOffice (bundled engine payload)',
+    license: 'MPL-2.0',
+    note: 'LibreOffice core components plus their third-party notices; texts under the packaged engine licenses/ directory',
+  },
+  { name: 'fontkit', license: 'MIT', note: 'font metadata reader used by the engine' },
+  { name: 'saxes', license: 'ISC', note: 'XML parser used by the engine' },
 ]

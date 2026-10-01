@@ -3,11 +3,12 @@ import { refForBytes } from './pptxMedia'
 // ponytail: unsupported shape types (cxnSp, alternateContent, oleObj) are ignored; only p:sp / p:pic / p:graphicFrame handled.
 // Upgrade when decks need connectors or OLE.
 import { pickFg, normalizeDeck, deckBlockLines } from './officeModel'
-import type { DeckBlock, DeckFill, DeckModel, DeckSlide } from './officeModel'
+import type { DeckBlock, DeckFill, DeckModel, DeckRun, DeckSlide } from './officeModel'
 import { buildClrMap, parseSlideSize, loadSlideDom, shapesOf, shapeBox, readShapeText, readShapeProps } from './deckXml'
 import type { DeckCtx } from './deckXml'
 import { readGraphicFrames, flattenGroups } from './deckFrame'
-import { buildThemeColors, resolvePlaceholderBox } from './deckInherit'
+import { buildThemeColors, resolvePlaceholderBox, buildThemeFonts } from './deckInherit'
+import type { ThemeFonts } from './deckInherit'
 import { decodeXmlCharRefs } from './xmlCharRefs'
 
 // ponytail: orchestrator caps — per-slide blocks and total slides. Truncation preserves head, drops tail.
@@ -100,6 +101,26 @@ function normalizeHex6(v: string | null | undefined): string {
   const h = v.replace(/^#/, '').toUpperCase()
   if (/^[0-9A-F]{6}$/.test(h)) return h
   return 'FFFFFF'
+}
+
+// A run/shape typeface is either a literal family or a theme slot reference (`+mj-lt` = theme major
+// latin, `+mn-ea` = minor east-asian, etc. — see ECMA-376 a:fontScheme). Resolve the slot through the
+// theme font scheme; a literal passes through; an unknown `+token` resolves to nothing rather than
+// being mistaken for a family name. Absent theme => absent family (PowerPoint then picks its default).
+const THEME_FONT_SLOT: Record<string, keyof ThemeFonts> = {
+  '+mj-lt': 'major', '+mn-lt': 'minor',
+  '+mj-ea': 'majorEa', '+mn-ea': 'minorEa',
+  '+mj-cs': 'majorCs', '+mn-cs': 'minorCs',
+}
+function resolveTypeface(raw: string | null | undefined, fonts: ThemeFonts | null | undefined): string | undefined {
+  if (raw == null) return undefined
+  const v = raw.trim()
+  if (!v) return undefined
+  if (v.charAt(0) !== '+') return v
+  const slot = THEME_FONT_SLOT[v]
+  if (!slot) return undefined
+  const fam = fonts?.[slot]
+  return fam && fam.trim() ? fam.trim() : undefined
 }
 
 function extractBgFromXml(xml: string): string | null {
@@ -256,13 +277,15 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
     // theme once (+ clrMap from first slide master — ponytail: only slideMaster1.xml, upgrade when decks need N masters)
     let theme: Map<string, string> | undefined
     let clrMap: Map<string, string> | undefined
+    let themeFonts: ThemeFonts | undefined
     try {
       const tf = zip.file('ppt/theme/theme1.xml')
       if (tf) {
         const themeXml = await tf.async('string')
         theme = buildThemeColors(themeXml)
+        themeFonts = buildThemeFonts(themeXml)
       }
-    } catch { theme = undefined }
+    } catch { theme = undefined; themeFonts = undefined }
     try {
       const mf = zip.file('ppt/slideMasters/slideMaster1.xml')
       if (mf) {
@@ -682,6 +705,11 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
             const lines = st?.lines ?? []
             const color = st?.color
             const size = st?.size
+            // block-level (shape default) typefaces; resolved the same way as run faces so `+mj-lt`
+            // becomes a real family. These fill blocks/runs that declare no run-level face.
+            const blockLatin = resolveTypeface(st?.defLatin, themeFonts)
+            const blockEa = resolveTypeface(st?.defEa, themeFonts)
+            const blockCs = resolveTypeface(st?.defCs, themeFonts)
 
             // ponytail: placeholder TEXT is never inherited from layout/master. OOXML inherits
             // placeholder FORMATTING (colour/size/geometry), not text; every layout/master
@@ -716,8 +744,23 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
             // 1280x720 canvas at 96dpi, so 1pt = 4/3 px. Mixing the two made an imported deck render
             // a third smaller and an exported one a third larger than the file said.
             const ptToModelPx = (pt: number): number => Math.round(pt * (4 / 3) * 100) / 100
-            const modelParas = paras.map((pa) => ({ ...pa, runs: (pa.runs ?? []).map((ru) => (ru.size != null ? { ...ru, size: ptToModelPx(ru.size) } : ru)) }))
-            const block: DeckBlock = { x: geom.x, y: geom.y, w: geom.w, h: geom.h, lines: [...lines], ...(color ? { color } : {}), ...(size != null ? { size: ptToModelPx(size) } : {}), paras: modelParas.length ? modelParas : lines.map(t => ({ runs: [{ text: t }] })) }
+            const modelParas = paras.map((pa) => ({
+              ...pa,
+              runs: (pa.runs ?? []).map((ru) => {
+                const out: DeckRun = { ...ru }
+                if (ru.size != null) out.size = ptToModelPx(ru.size)
+                // run-level declared face beats block/theme: resolve whichever the DOM chain already
+                // picked (run → para defRPr → shape defRPr) against the theme font scheme.
+                const latinFace = resolveTypeface(ru.latin, themeFonts)
+                const eaFace = resolveTypeface(ru.ea, themeFonts)
+                const csFace = resolveTypeface(ru.cs, themeFonts)
+                if (latinFace !== undefined) out.latin = latinFace; else delete out.latin
+                if (eaFace !== undefined) out.ea = eaFace; else delete out.ea
+                if (csFace !== undefined) out.cs = csFace; else delete out.cs
+                return out
+              }),
+            }))
+            const block: DeckBlock = { x: geom.x, y: geom.y, w: geom.w, h: geom.h, lines: [...lines], ...(color ? { color } : {}), ...(size != null ? { size: ptToModelPx(size) } : {}), ...(blockLatin !== undefined ? { latin: blockLatin } : {}), ...(blockEa !== undefined ? { ea: blockEa } : {}), ...(blockCs !== undefined ? { cs: blockCs } : {}), paras: modelParas.length ? modelParas : lines.map(t => ({ runs: [{ text: t }] })) }
             if (props?.fill) {
               // picture fill mediaRef needs async resolve — handled via pending fills below; store placeholder now
               const f = { ...props.fill } as DeckBlock['fill']

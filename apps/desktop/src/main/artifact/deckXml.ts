@@ -33,7 +33,22 @@ export type DeckEffectKind = 'shadow' | 'softEdge' | 'glow' | 'reflection' | 'sc
 // ponytail: effects are detected only — shadow/softEdge/glow/reflection/scene3d/sp3d/extrusion/bevel3D/effectLst/effectDag are listed in unsupportedEffects/hasEffects, never rendered. Upgrade when effect rendering needed.
 export type ShapeProps = { fill?: ShapeFill; line?: ShapeLine; geom?: string; rot?: number; flipH?: boolean; flipV?: boolean; hasEffects?: boolean; unsupportedEffects?: DeckEffectKind[] }
 
-export type ShapeText = { paras: DeckPara[]; lines: string[]; plain: string; color?: string; size?: number; colorScheme?: string }
+// Declared typefaces read from an rPr-style element (a:latin / a:ea / a:cs). Raw values — a theme
+// reference like `+mj-lt`/`+mn-lt` is kept verbatim (resolved later against the theme font scheme);
+// it is NOT a literal family name and must not be treated as one.
+export type ShapeFonts = { latin?: string; ea?: string; cs?: string }
+export type ShapeText = {
+  paras: DeckPara[]
+  lines: string[]
+  plain: string
+  color?: string
+  size?: number
+  colorScheme?: string
+  // Shape-level defaults from txBody/lstStyle/defRPr — the block-level fallback in the run font chain.
+  defLatin?: string
+  defEa?: string
+  defCs?: string
+}
 
 const EMU_PER_INCH = 914400
 const DPI = 96
@@ -303,6 +318,31 @@ function parseSizePt(el: Element | null): number | undefined {
   return n / 100 // hundredths of point -> pt
 }
 
+// Reads a:latin / a:ea / a:cs from an rPr-style element. Values are kept VERBATIM (including theme
+// references such as `+mj-lt`/`+mn-lt`): resolving those to a real family needs the theme font scheme,
+// which the DOM layer here does not own — treating a `+` token as a literal name would pick the wrong
+// font. Returns undefined when the element declares no typeface at all.
+function extractFontsFromRPr(rPr: Element | null): ShapeFonts | undefined {
+  if (!rPr) return undefined
+  const pickFace = (name: string): string | undefined => {
+    const el = findDirectChildByLocal(rPr, name) ?? findDescendantByLocal(rPr, name)
+    if (!el) return undefined
+    const tf = getAttr(el, 'typeface')
+    if (tf == null) return undefined
+    const v = tf.trim()
+    return v ? v : undefined
+  }
+  const latin = pickFace('latin')
+  const ea = pickFace('ea')
+  const cs = pickFace('cs')
+  if (latin === undefined && ea === undefined && cs === undefined) return undefined
+  const out: ShapeFonts = {}
+  if (latin !== undefined) out.latin = latin
+  if (ea !== undefined) out.ea = ea
+  if (cs !== undefined) out.cs = cs
+  return out
+}
+
 type RPrColor = { hex?: string; scheme?: string }
 function extractColorFromRPr(rPr: Element | null, ctx: DeckCtx): RPrColor | undefined {
   if (!rPr) return undefined
@@ -372,6 +412,7 @@ export function readShapeText(sp: Element, ctx: DeckCtx): ShapeText {
   const shapeDefItalic = parseItalic(shapeDefRPr)
   const shapeDefUnderline = parseUnderline(shapeDefRPr)
   const shapeDefColor = extractColorFromRPr(shapeDefRPr, ctx)
+  const shapeDefFonts = extractFontsFromRPr(shapeDefRPr)
 
   // Collect a:p direct children of txBody in order
   const pEls: Element[] = []
@@ -426,6 +467,7 @@ export function readShapeText(sp: Element, ctx: DeckCtx): ShapeText {
     const paraDefItalic = parseItalic(defRPrPara)
     const paraDefUnderline = parseUnderline(defRPrPara)
     const paraDefColor = extractColorFromRPr(defRPrPara, ctx)
+    const paraDefFonts = extractFontsFromRPr(defRPrPara)
 
     const rEls: Element[] = []
     for (const c of Array.from(pEl.children)) {
@@ -457,12 +499,23 @@ export function readShapeText(sp: Element, ctx: DeckCtx): ShapeText {
       if (underline == null) underline = paraDefUnderline ?? shapeDefUnderline
       if (!colR) colR = paraDefColor ?? shapeDefColor
 
+      // Typeface fallback chain: run rPr → paragraph defRPr → shape defRPr (block level). Placeholder /
+      // txStyles inheritance is NOT implemented, so a run that declares no typeface anywhere keeps
+      // latin/ea/cs absent rather than being guessed.
+      const runFonts = extractFontsFromRPr(rPr)
+      const latinFace = runFonts?.latin ?? paraDefFonts?.latin ?? shapeDefFonts?.latin
+      const eaFace = runFonts?.ea ?? paraDefFonts?.ea ?? shapeDefFonts?.ea
+      const csFace = runFonts?.cs ?? paraDefFonts?.cs ?? shapeDefFonts?.cs
+
       const run: DeckRun = { text: rawText }
       if (bold) run.bold = true
       if (italic) run.italic = true
       if (underline) run.underline = true
       if (colR?.hex) { (run as DeckRun & { colorScheme?: string }).color = colR.hex; if (colR.scheme) (run as DeckRun & { colorScheme?: string }).colorScheme = colR.scheme }
       if (size != null) run.size = size
+      if (latinFace) run.latin = latinFace
+      if (eaFace) run.ea = eaFace
+      if (csFace) run.cs = csFace
       runs.push(run)
     }
 
@@ -500,7 +553,11 @@ export function readShapeText(sp: Element, ctx: DeckCtx): ShapeText {
   if (!aggColor) { const sd = shapeDefColor as (RPrColor | undefined); if (sd?.hex) { aggColor = sd.hex; aggScheme = sd.scheme } }
   if (aggSize == null) aggSize = shapeDefSize ?? undefined
 
-  return { paras, lines, plain, color: aggColor, ...(aggScheme ? { colorScheme: aggScheme } : {}), size: aggSize }
+  const out: ShapeText = { paras, lines, plain, color: aggColor, ...(aggScheme ? { colorScheme: aggScheme } : {}), size: aggSize }
+  if (shapeDefFonts?.latin) out.defLatin = shapeDefFonts.latin
+  if (shapeDefFonts?.ea) out.defEa = shapeDefFonts.ea
+  if (shapeDefFonts?.cs) out.defCs = shapeDefFonts.cs
+  return out
 }
 
 export function shapeName(sp: Element): string {

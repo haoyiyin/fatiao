@@ -348,4 +348,37 @@ function ctx16() { return { slideWEmu: EMU_W, slideHEmu: EMU_H } }
   assert(pr9e2.fill && pr9e2.fill.color==='#ABCDEF', `9e3 srgb without theme still works got ${JSON.stringify(pr9e2.fill)}`)
 }
 
+// 10. declared typefaces: a:latin / a:ea / a:cs on run / para defRPr / shape defRPr (+ theme refs kept raw)
+{
+  // shape defRPr (block level) carries a theme ref; para defRPr carries a literal.
+  const shape = `
+  <p:sp><p:nvSpPr><p:cNvPr id="2" name="F"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm></p:spPr>
+  <p:txBody><a:bodyPr/><a:lstStyle><a:defPPr><a:defRPr sz="1200"><a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/></a:defRPr></a:defPPr></a:lstStyle>
+    <a:p><a:r><a:rPr><a:latin typeface="微软雅黑"/><a:ea typeface="SimSun"/><a:cs typeface="Arial"/></a:rPr><a:t>RunExplicit</a:t></a:r></a:p>
+    <a:p><a:pPr><a:defRPr><a:latin typeface="Georgia"/></a:defRPr></a:pPr><a:r><a:rPr/><a:t>ParaDefault</a:t></a:r></a:p>
+    <a:p><a:r><a:rPr/><a:t>ShapeDefault</a:t></a:r></a:p>
+  </p:txBody></p:sp>`
+  const doc = loadSlideDom(slideXml(shape))
+  const [sp] = shapesOf(doc)
+  const t = readShapeText(sp, {})
+  // 10a run-level explicit wins over para/shape defaults; ea & cs independent of latin
+  const r0 = t.paras[0].runs[0]
+  assert(r0.latin === '微软雅黑', `10a run latin 微软雅黑 got ${r0.latin}`)
+  assert(r0.ea === 'SimSun' && r0.cs === 'Arial', `10b run ea/cs independent got ${r0.ea}/${r0.cs}`)
+  // 10c paragraph defRPr fallback
+  assert(t.paras[1].runs[0].latin === 'Georgia', `10c para defRPr latin Georgia got ${t.paras[1].runs[0].latin}`)
+  // 10d shape defRPr fallback — theme ref preserved verbatim (NOT resolved here)
+  assert(t.paras[2].runs[0].latin === '+mn-lt', `10d shape defRPr theme ref kept raw got ${t.paras[2].runs[0].latin}`)
+  assert(t.paras[2].runs[0].ea === '+mn-ea', `10d2 shape defRPr ea theme ref kept raw got ${t.paras[2].runs[0].ea}`)
+  // 10e shape-level def* exposed on ShapeText for the block-level model field
+  assert(t.defLatin === '+mn-lt' && t.defEa === '+mn-ea', `10e ShapeText def* got ${t.defLatin}/${t.defEa}`)
+  assert(t.defCs === undefined, `10f absent defCs undefined got ${t.defCs}`)
+  // 10g regression: no typeface anywhere -> undefined (no guessed family)
+  const noFace = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="N"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr/><a:t>plain</a:t></a:r></a:p></p:txBody></p:sp>`
+  const [spN] = shapesOf(loadSlideDom(slideXml(noFace)))
+  const tN = readShapeText(spN, {})
+  assert(tN.paras[0].runs[0].latin === undefined && tN.paras[0].runs[0].ea === undefined && tN.paras[0].runs[0].cs === undefined, `10g no typeface undefined got ${tN.paras[0].runs[0].latin}/${tN.paras[0].runs[0].ea}/${tN.paras[0].runs[0].cs}`)
+  assert(tN.defLatin === undefined, `10h no shape defLatin undefined got ${tN.defLatin}`)
+}
+
 console.log('deckXml.selfcheck: all passed')

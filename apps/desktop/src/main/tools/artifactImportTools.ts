@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto'
 import { z } from 'zod'
 import { resolve, relative, isAbsolute } from 'path'
 import { statSync } from 'fs'
+import { FatiaoErrorCode } from '@fatiao/shared'
 import type { Observation, ToolDef } from './types'
 import { register } from './registry'
 import { getCurrentAgentSessionId } from '../agent/runContext'
@@ -60,13 +61,13 @@ const artifactImportTool: ToolDef = {
     const sid = getCurrentAgentSessionId()
     const dataRoot = process.env['FATIAO_DATA_ROOT'] ?? ''
     if (!sid || !dataRoot) {
-      return { ok: false, message: '无法发卡：没有会话上下文（E_SESSION_CONTEXT）' }
+      return { ok: false, message: '无法发卡：没有会话上下文（E_SESSION_CONTEXT）', fatiaoCode: FatiaoErrorCode.ARTIFACT_UNAVAILABLE }
     }
     let cwd: string
     try {
       cwd = resolveSessionCwd(sid, dataRoot)
     } catch {
-      return { ok: false, message: '无法发卡：会话工作目录不可用' }
+      return { ok: false, message: '无法发卡：会话工作目录不可用', fatiaoCode: FatiaoErrorCode.ARTIFACT_UNAVAILABLE }
     }
     const absPath = resolve(cwd, path)
     const relPath = relative(cwd, absPath).replace(/\\/g, '/')
@@ -78,6 +79,7 @@ const artifactImportTool: ToolDef = {
     if (!relPath || relPath.startsWith('..') || isAbsolute(relPath)) {
       return {
         ok: false,
+        fatiaoCode: FatiaoErrorCode.ACCESS_DENIED,
         message:
           `无法发卡：路径不在会话工作目录内（只能 import cwd 里的文件；先把文件写/拷到 cwd 再 import）。` +
           `cwd=${cwd} path=${path}`,
@@ -87,10 +89,10 @@ const artifactImportTool: ToolDef = {
     try {
       importSize = statSync(absPath).size
     } catch {
-      return { ok: false, message: `无法发卡：文件不存在：${relPath}（cwd=${cwd}）` }
+      return { ok: false, message: `无法发卡：文件不存在：${relPath}（cwd=${cwd}）`, fatiaoCode: FatiaoErrorCode.ARTIFACT_NOT_FOUND }
     }
     if (importSize === 0) {
-      return { ok: false, message: `无法发卡：文件是空的：${relPath}` }
+      return { ok: false, message: `无法发卡：文件是空的：${relPath}`, fatiaoCode: FatiaoErrorCode.ARTIFACT_INVALID_CONTENT }
     }
     const asyncEnabled = process.env['FATIAO_IMPORT_ASYNC'] !== '0'
     let useAsync = asyncEnabled && !!asyncFlag
@@ -120,6 +122,7 @@ const artifactImportTool: ToolDef = {
       return {
         ok: false,
         message: `无法发卡：导入失败（格式无法识别/解析，或文件名被跳过）：${relPath}`,
+        fatiaoCode: FatiaoErrorCode.ARTIFACT_UNSUPPORTED_FORMAT,
       }
     }
     // ArtifactMetaType carries no sourcePath; derive it the same way artifact/tools.ts

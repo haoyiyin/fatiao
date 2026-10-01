@@ -1,6 +1,6 @@
 import { ipcMain, BrowserWindow, dialog, shell } from 'electron'
 import { z } from 'zod'
-import { FatiaoErrorCode } from '@fatiao/shared'
+import { FatiaoErrorCode, FatiaoErrorMessageZh, fatiaoCodeOf } from '@fatiao/shared'
 import {
   ArtifactContentSchema,
   ArtifactDocument,
@@ -19,11 +19,12 @@ import {
   resolveArtifactPath,
   resolveArtifactPathForSession,
 } from './store'
-import { exportArtifactFile, exportFileName, resolveExportFormat, withExportTimeout } from './export'
+import { exportArtifactFile, exportFileName, resolveExportFormat, withExportTimeout, ExportTimeoutError } from './export'
 import { ingestOffice, officeFileContent, persistDeckMedia, type OfficeExt } from './officeIngest'
 import { ensurePdfGenerated } from './pdf/generate'
-import { readFileSync, statSync, existsSync, writeFileSync, copyFileSync } from 'fs'
+import { readFileSync, statSync, existsSync } from 'fs'
 import { extname, basename } from 'path'
+import { writeFileAtomicSync, copyFileAtomicSync } from './writeAtomic'
 import { isTrustedSender } from '../agentIpc'
 import { readMediaFile } from './pptxMedia'
 import { CURRENT_PIPELINE_VERSION } from './officeModel'
@@ -623,7 +624,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       if (!existsSync(abs)) return failure('图片文件不存在。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
       const MAX_IMG = 12 * 1024 * 1024
       const size = statSync(abs).size
-      if (size > MAX_IMG) return failure('图片过大，无法预览。', FatiaoErrorCode.ARTIFACT_EXPORT_FAILED)
+      if (size > MAX_IMG) return failure('图片过大，无法预览。', FatiaoErrorCode.ARTIFACT_OUTPUT_TOO_LARGE)
       const ext = extname(abs).toLowerCase().replace('.', '')
       const mime = ext === 'jpg' ? 'jpeg' : ext
       const dataUrl = `data:image/${mime};base64,${readFileSync(abs).toString('base64')}`
@@ -678,7 +679,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       const MAX_PDF = 24 * 1024 * 1024
       const size = statSync(abs).size
       if (size > MAX_PDF) {
-        return failure('PDF 文件过大，无法预览。', FatiaoErrorCode.ARTIFACT_EXPORT_FAILED)
+        return failure('PDF 文件过大，无法预览。', FatiaoErrorCode.ARTIFACT_OUTPUT_TOO_LARGE)
       }
 
       const buf = readFileSync(abs)
@@ -735,7 +736,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         if (canceled || !filePath) {
           return success({ canceled: true })
         }
-        writeFileSync(filePath, readFileSync(abs))
+        writeFileAtomicSync(filePath, readFileSync(abs))
         return success({ path: filePath, ext: sub })
       }
 
@@ -757,7 +758,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       }
 
       const result = await withExportTimeout(exportArtifactFile(doc, { binary, ext }))
-      writeFileSync(filePath, result.buffer)
+      writeFileAtomicSync(filePath, result.buffer)
 
       return success({
         path: filePath,
@@ -766,10 +767,10 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         ...(result.pptx ? { imageOnly: result.pptx.imageOnly, pptxCounts: result.pptx } : {}),
       })
     } catch (err) {
-      return failure(
-        err instanceof Error ? err.message : String(err),
-        FatiaoErrorCode.ARTIFACT_EXPORT_FAILED,
-      )
+      const msg = err instanceof Error ? err.message : String(err)
+      // 语义分码：超时 / 抛错自带的码（格式不支持等）/ 其余保持旧码兼容。
+      if (err instanceof ExportTimeoutError) return failure(msg, FatiaoErrorCode.ARTIFACT_TIMEOUT)
+      return failure(msg, fatiaoCodeOf(err) ?? FatiaoErrorCode.ARTIFACT_EXPORT_FAILED)
     }
   })
 
@@ -847,7 +848,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         })
         if (canceled || !filePath) return success({ canceled: true })
         const result = await withExportTimeout(exportArtifactFile(doc, { binary }))
-        writeFileSync(filePath, result.buffer)
+        writeFileAtomicSync(filePath, result.buffer)
         return success({ saved: true })
       }
 
@@ -868,7 +869,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         defaultPath: defaultName,
       })
       if (canceled || !filePath) return success({ canceled: true })
-      copyFileSync(abs, filePath)
+      copyFileAtomicSync(abs, filePath)
       return success({ saved: true })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
@@ -994,7 +995,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       const abs = resolveArtifactPath(c.previewRef)
       if (!existsSync(abs)) return failure('Preview file not found', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
       const st = statSync(abs)
-      if (st.size > 1048576) return failure('Preview too large', FatiaoErrorCode.ARTIFACT_EXPORT_FAILED)
+      if (st.size > 1048576) return failure('Preview too large', FatiaoErrorCode.ARTIFACT_OUTPUT_TOO_LARGE)
       const html = readFileSync(abs, 'utf8')
       return success({ html })
     } catch (err) {
