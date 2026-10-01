@@ -47,6 +47,7 @@ design system: **do not use it here** — it exists for the design system, not f
 | Slides / 演示 / PPT | **Three cover previews first, then the pick** (§Style discovery) → outline as `page → family` (§Composition) → `deck.py scaffold` → replace copy page by page → `deck.py check` → **§Delivery gate** (`review render` → per-page `record` → `review finalize`; after exporting also `regress --record` + `finalize --after-export`) → `artifact.import { path }` |
 | "A .pptx file" | Same HTML, then tell them: **导出 → PDF first, PPTX second** — do **not** write `.pptx` |
 | To read an existing `.pptx` | `deck.py` scripts: `pptx_read.py slides.pptx --outline` (`--notes`, `--images DIR`) |
+| A legacy `.ppt` in the session | Just import it: the bundled office engine normalizes it to `.pptx` first. An engine that is missing reports `E_OFFICE_BINARY_MISSING` on the card and keeps the original. `.wps` is not readable — ask the user to 另存为 `.pptx` |
 | That existing `.pptx` edited in place | `pptx_edit.py` (same launcher) |
 
 The launcher resolves the interpreter (the target machine has no `python` on PATH) and

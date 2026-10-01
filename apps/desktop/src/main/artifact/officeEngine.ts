@@ -186,8 +186,24 @@ function discoveryCandidates(opts: EngineRootOptions, target: string): string[] 
  * Locate the staged engine root for a platform. Never throws: an unstaged engine is a normal result
  * (`root: null`), reported as `E_OFFICE_BINARY_MISSING` by the callers that need an engine.
  */
+/**
+ * `{...base, ...over}` 但**跳过 over 里的 undefined**。
+ *
+ * 为什么不能用裸展开：调用方经常把「可选的 root」一路透传下来（`convertWithEngine(opts)` → …），
+ * 于是 `resolveEngineRoot({ root: undefined })` 这种形状随处可见；裸展开会让这个 undefined
+ * 覆盖掉 `setEngineRootOverride()` 注入的 root —— 测试注入**静默失效**，而失败现场看起来
+ * 像「引擎没 stage」（P1-D2 的旧格式自检就踩到了：显式坏根注入根本没生效）。
+ */
+function mergeDefined<T extends object>(base: T, over: Partial<T> | undefined): T {
+  const out: T = { ...base }
+  for (const [k, v] of Object.entries(over ?? {})) {
+    if (v !== undefined) (out as Record<string, unknown>)[k] = v
+  }
+  return out
+}
+
 export function resolveEngineRoot(opts: EngineRootOptions = {}): EngineRootResolution {
-  const merged: EngineRootOptions = { ...(rootOverride ?? {}), ...opts }
+  const merged: EngineRootOptions = mergeDefined(rootOverride ?? {}, opts)
   const platform = merged.platform ?? `${process.platform}-${process.arch}`
   const targetInfo = engineTargetFor(platform)
   const candidates: string[] = []

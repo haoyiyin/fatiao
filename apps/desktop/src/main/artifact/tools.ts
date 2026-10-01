@@ -6,9 +6,11 @@ import {
   tryUnlinkPreviewFile,
 } from './store'
 import type { ArtifactContent, ArtifactFormatType, ArtifactDocumentType, ArtifactMetaType } from './schema'
-import { ingestOfficeHtml, persistDeckMedia, type OfficeExt } from './officeIngest'
+import { ingestOfficeHtml, OFFICE_SOURCE_EXTS, persistDeckMedia, type OfficeExt } from './officeIngest'
 import { parseCsvSheet, SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
-import { getImportRoute } from './importRouting'
+import { getImportRoute, isOfficeExt } from './importRouting'
+import { legacyNeedsEngineMessage, WPS_NEEDS_ENGINE_MESSAGE, withNormalizedOoxml } from './legacyConvert'
+import { FatiaoErrorCode } from '@fatiao/shared'
 import { createHash } from 'crypto'
 import { existsSync, readFileSync, statSync, copyFileSync, mkdirSync, writeFileSync, unlinkSync } from 'fs'
 import { extname, basename, dirname, resolve, relative, isAbsolute, sep, join } from 'path'
@@ -179,6 +181,28 @@ function fileFallback(
   return { content: { format: 'file', ...stamped }, format: 'file' }
 }
 
+/**
+ * Stamp the session-cwd source as a file card payload, or null when it cannot be jailed / is too big.
+ * Shared by the Office fallback roads so every one of them reports the same "why no conversion".
+ */
+function stampedFileCardOrNull(
+  relFromCwd: string,
+  sessionId: string,
+  artifactId: string,
+  html: string | null,
+  signal?: AbortSignal,
+): { content: ArtifactContent; format: 'file' } | null {
+  let stamped
+  try {
+    stamped = validateFileContent({ path: relFromCwd }, sessionId)
+  } catch {
+    return null
+  }
+  if (!stamped.size || stamped.size > FILE_IMPORT_MAX) return null
+  signal?.throwIfAborted?.()
+  return buildFileCardWithPreview(stamped, artifactId, html)
+}
+
 function buildFileCardWithPreview(
   stamped: { path: string; name?: string; mime?: string; size?: number },
   artifactId: string,
@@ -288,28 +312,45 @@ async function buildImportedContent(
   // Office → native SoR via importRouting: .docx/.doc→md, .xlsx/.xls→sheet (all worksheets), .pptx/.ppt→html
   {
     const route = getImportRoute(ext, true)
+    // P1-D2 ①: Office-family formats the bundled engine cannot read (`.wps`). Say so WITH a code —
+    // never a silent bare file card, and never a throw that would take the rest of the import down.
+    if (route.unsupportedOffice) {
+      const card = stampedFileCardOrNull(relFromCwd, sessionId, artifactId, null, signal)
+      if (!card) return null
+      return { ...card, warnings: [`[${FatiaoErrorCode.OFFICE_UNSUPPORTED}] ${WPS_NEEDS_ENGINE_MESSAGE}`] }
+    }
     if (route.office) {
       // try native conversion; on failure fall through to file preview
       let converted: { content: ArtifactContent; format: ArtifactFormatType } | null = null
       // Degradations reported by the converter travel with the built content (never dropped silently).
       let warnings: string[] = []
-      try {
+      /**
+       * The existing per-target parsers, UNCHANGED except for which file they are handed. They only
+       * ever open an OOXML package — for a legacy source that is the engine's normalized product, for
+       * a native one the file itself. (Why the OOXML detour instead of the engine's own txt/csv:
+       * `legacyConvert.ts` header.)
+       */
+      const parseOoxml = async (
+        sourceAbs: string,
+      ): Promise<{ content: ArtifactContent; format: ArtifactFormatType; warnings: string[] } | null> => {
+        let art: { content: ArtifactContent; format: ArtifactFormatType } | null = null
+        let warns: string[] = []
         if (route.target === 'markdown') {
           const { convertDocxToMarkdown } = await import('./convertToMd')
-          const r = await convertDocxToMarkdown(abs)
-          if (r.ok && r.content) converted = { content: { format: 'document', markdown: r.content }, format: 'document' }
+          const r = await convertDocxToMarkdown(sourceAbs)
+          if (r.ok && r.content) art = { content: { format: 'document', markdown: r.content }, format: 'document' }
         } else if (route.target === 'sheet') {
           // Keep EVERY worksheet: the artifact carries the full SheetModel (name/cells/maxRow/maxCol per tab).
           const { convertXlsxToSheets } = await import('./convertSpreadsheet')
-          const r = await convertXlsxToSheets(abs, signal)
+          const r = await convertXlsxToSheets(sourceAbs, signal)
           if (r.ok && r.model) {
-            converted = { content: { format: 'sheet', sheet: r.model }, format: 'sheet' }
-            warnings = r.warnings
+            art = { content: { format: 'sheet', sheet: r.model }, format: 'sheet' }
+            warns = r.warnings
           }
         } else if (route.target === 'csv') {
           // Kept for backward compat: CSV-text callers (first worksheet only).
           const { convertXlsxToCsv } = await import('./convertSpreadsheet')
-          const r = await convertXlsxToCsv(abs)
+          const r = await convertXlsxToCsv(sourceAbs)
           if (r.ok) {
             // csv → spreadsheet model via parseCsvSheet on temp? reuse convert result content directly by parsing csv string
             const { parseCsvSheet: pcs } = await import('./officeHtmlSanitize')
@@ -320,29 +361,78 @@ async function buildImportedContent(
             if (grid.length > 0) {
               const cols = grid[0] ?? []
               const rows = grid.slice(1)
-              converted = { content: { format: 'spreadsheet', columns: cols, rows }, format: 'spreadsheet' }
-              if (grid.length === 1 && cols.length === 0) converted = null
+              art = { content: { format: 'spreadsheet', columns: cols, rows }, format: 'spreadsheet' }
+              if (grid.length === 1 && cols.length === 0) art = null
             } else if (r.content === '') {
-              converted = { content: { format: 'spreadsheet', columns: [], rows: [] }, format: 'spreadsheet' }
+              art = { content: { format: 'spreadsheet', columns: [], rows: [] }, format: 'spreadsheet' }
             }
-            if (converted) warnings = r.warnings
+            if (art) warns = r.warnings
           }
         } else if (route.target === 'html') {
           const { convertPptxToHtml } = await import('./convertDeck')
-          const r = await convertPptxToHtml(abs)
-          if (r.ok && r.content) converted = { content: { format: 'html', html: r.content }, format: 'html' }
+          const r = await convertPptxToHtml(sourceAbs)
+          if (r.ok && r.content) art = { content: { format: 'html', html: r.content }, format: 'html' }
         }
-      } catch {}
-      if (converted) return { content: converted.content, format: converted.format, ...(warnings.length ? { warnings } : {}) }
-      // conversion failed → file card with preview as before
-      let stamped
-      try { stamped = validateFileContent({ path: relFromCwd }, sessionId) } catch { return null }
-      if (!stamped.size || stamped.size > FILE_IMPORT_MAX) return null
-      signal?.throwIfAborted?.()
+        return art ? { ...art, warnings: warns } : null
+      }
+      const previewOf = async (sourceAbs: string, sourceExt: string): Promise<string | null> => {
+        try {
+          return await ingestOfficeHtml({ abs: sourceAbs, ext: sourceExt as OfficeExt, signal })
+        } catch (e) {
+          if ((e as DOMException)?.name === 'AbortError' || signal?.aborted) throw e
+          return null
+        }
+      }
+
       let preview: string | null = null
-      try { preview = await ingestOfficeHtml({ abs, ext: (ext === '.doc' ? '.docx' : ext === '.xls' ? '.xlsx' : ext === '.ppt' ? '.pptx' : ext) as OfficeExt, signal }) } catch (e) { if ((e as DOMException)?.name === 'AbortError' || signal?.aborted) throw e; preview = null }
-      signal?.throwIfAborted?.()
-      return buildFileCardWithPreview(stamped, artifactId, preview)
+      let engineFailure: { code: string; message: string } | null = null
+      if (route.legacyTo) {
+        // P1-D2 ② THE FIXED CHAIN: `.doc →引擎→ .docx →既有 convertToMd → markdown` (same for
+        // .xls→.xlsx→SheetModel, .ppt→.pptx→HTML). The engine is a format NORMALIZER here; its product
+        // goes straight back into the pre-existing parser. It is never handed to the model and the
+        // engine's `→txt`/`→csv` is never used. Normalization + parse happen inside ONE private temp
+        // dir (see `withNormalizedOoxml`), so the file-card fallback can be previewed from the same
+        // normalized bytes before the dir is torn down.
+        try {
+          const res = await withNormalizedOoxml({ abs, ext, signal }, async (ooxmlAbs) => {
+            const parsed = await parseOoxml(ooxmlAbs)
+            if (parsed) return { art: parsed, preview: null as string | null }
+            return { art: null, preview: await previewOf(ooxmlAbs, route.legacyTo as string) }
+          })
+          if (res.ok) {
+            if (res.value.art) {
+              converted = res.value.art
+              warnings = res.value.art.warnings
+            } else {
+              preview = res.value.preview
+            }
+          } else {
+            engineFailure = { code: res.code, message: legacyNeedsEngineMessage(ext, res.code, res.message) }
+          }
+        } catch (e) {
+          if ((e as DOMException)?.name === 'AbortError' || signal?.aborted) throw e
+          engineFailure = { code: FatiaoErrorCode.OFFICE_ENGINE, message: legacyNeedsEngineMessage(ext, FatiaoErrorCode.OFFICE_ENGINE, e instanceof Error ? e.message : String(e)) }
+        }
+      } else {
+        try {
+          const parsed = await parseOoxml(abs)
+          if (parsed) {
+            converted = parsed
+            warnings = parsed.warnings
+          } else {
+            preview = await previewOf(abs, ext)
+          }
+        } catch (e) {
+          if ((e as DOMException)?.name === 'AbortError' || signal?.aborted) throw e
+        }
+      }
+      if (converted) return { content: converted.content, format: converted.format, ...(warnings.length ? { warnings } : {}) }
+      // conversion failed → file card (with preview when one could be built). An engine-backed source
+      // that never got normalized says WHY, with the code — an unexplained file card is the silent
+      // degradation this whole item exists to remove.
+      const card = stampedFileCardOrNull(relFromCwd, sessionId, artifactId, preview, signal)
+      if (!card) return null
+      return engineFailure ? { ...card, warnings: [`[${engineFailure.code}] ${engineFailure.message}`] } : card
     }
   }
   if (preferFile) {
@@ -437,7 +527,7 @@ export async function importSessionCwdFile(opts: {
     // probeId 恒新：spill 永远写新路径，绝不覆盖旧卡预览（fix 覆盖旧 preview 丢历史）。existing 仅用于指纹复用判定。
     const probeId = genArtifactId()
     opts.signal?.throwIfAborted?.()
-    const isOffice = extLocal === '.docx' || extLocal === '.xlsx' || extLocal === '.pptx'
+    const isOffice = isOfficeExt(extLocal)
     if (isOffice) tOfficeStart = performance.now()
     const built = await buildImportedContent(abs, extLocal, relKey, opts.sessionId, probeId, opts.signal, !!opts.preferFile)
     tParseDone = performance.now()
@@ -500,8 +590,11 @@ export async function importSessionCwdFile(opts: {
     //  · A failure here can never fail the import: logged, noted on the diag row, and the card simply
     //    carries no fidelity preview. That is exactly why it must not share the conversion's try/catch:
     //    an engine that is missing/unsupported/timed-out is a PREVIEW miss, not an import failure.
+    //  · Gated on `OFFICE_SOURCE_EXTS` — the very set `planPdfExport` reads for the export road — so a
+    //    digest whose PDF would be produced by Chromium never burns a full engine render here. P1-D2
+    //    leaves `.doc/.xls/.ppt` out of that set, so a legacy import takes no bypass render.
     let fidelityPdfRef: string | undefined
-    if (isOffice && built.format !== 'file') {
+    if (OFFICE_SOURCE_EXTS.includes(extLocal) && built.format !== 'file') {
       try {
         const { fidelityPdfEnabled, renderFidelityPdf } = await import('./officeIngest')
         const fidelityRoot = process.env['FATIAO_DATA_ROOT'] ?? ''

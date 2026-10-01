@@ -33,12 +33,12 @@ import { CURRENT_PIPELINE_VERSION } from './officeModel'
 // ceiling: unbounded Map; upgrade to LRU+disk when process churn or large files dominate
 const hydrateCache = new Map<string, { mtimeMs: number; size: number; result: { format: ArtifactDocumentType['format']; content: ArtifactDocumentType['content'] } }>()
 export function __testClearHydrateCache(): void { hydrateCache.clear() }
-async function cachedIngestOffice(opts: { abs: string; ext: OfficeExt; relPath: string; name?: string; size?: number; mime?: string }): Promise<{ content: ArtifactContent; format: ArtifactFormatType }> {
+async function cachedIngestOffice(opts: { abs: string; ext: OfficeExt; relPath: string; name?: string; size?: number; mime?: string }): Promise<{ content: ArtifactContent; format: ArtifactFormatType; failure?: { code: string; message: string } }> {
   try {
     const st = statSync(opts.abs)
     const key = opts.abs
     const hit = hydrateCache.get(key)
-    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.result as unknown as { content: ArtifactContent; format: ArtifactFormatType }
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.result as unknown as { content: ArtifactContent; format: ArtifactFormatType; failure?: { code: string; message: string } }
     const r = await ingestOffice(opts)
     if (r.content.format === 'doc' || r.content.format === 'deck' || r.content.format === 'sheet' || r.content.format === 'spreadsheet' || r.content.format === 'html') {
       hydrateCache.set(key, { mtimeMs: st.mtimeMs, size: st.size, result: r as unknown as { format: ArtifactDocumentType['format']; content: ArtifactDocumentType['content'] } })
@@ -329,13 +329,15 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         const c = doc.content
         const p = c.path
         const ext = extname(p).toLowerCase()
-        const officeExts: Record<string, OfficeExt> = { '.docx': '.docx', '.xlsx': '.xlsx', '.pptx': '.pptx' }
+        // P1-D2: the legacy OLE extensions ride the same lazy-hydrate road; `ingestOffice` normalizes
+        // them through the engine first (and reports E_OFFICE_* when it cannot).
+        const officeExts: Record<string, OfficeExt> = { '.docx': '.docx', '.xlsx': '.xlsx', '.pptx': '.pptx', '.doc': '.doc', '.xls': '.xls', '.ppt': '.ppt' }
         const oe = officeExts[ext]
         if (oe) {
           try {
             const abs = resolveFileArtifactAbs(doc)
             let nextContent: ArtifactDocumentType['content'] | undefined
-            if (oe === '.xlsx') {
+            if (oe === '.xlsx' || oe === '.xls') {
               const ingested = await cachedIngestOffice({ abs, ext: oe, relPath: p, name: c.name, size: c.size, mime: c.mime })
               if (ingested.content.format === 'sheet' || ingested.content.format === 'spreadsheet') nextContent = ingested.content
             } else {
@@ -369,7 +371,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
               const parsed3 = ArtifactDocument.safeParse(next)
               if (parsed3.success) {
                 await saveArtifact(parsed3.data)
-                if (oe === '.pptx' && parsed3.data.content.format === 'deck') {
+                if ((oe === '.pptx' || oe === '.ppt') && parsed3.data.content.format === 'deck') {
                   try { await persistDeckMedia(parsed3.data.id, abs) } catch {}
                 }
                 const notifier = getArtifactChangeNotifier()
@@ -950,18 +952,20 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         return failure('源文件不存在', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
       }
       const ext = extname(abs).toLowerCase() as OfficeExt
-      const officeExts: Record<string, OfficeExt> = { '.docx': '.docx', '.xlsx': '.xlsx', '.pptx': '.pptx' }
+      const officeExts: Record<string, OfficeExt> = { '.docx': '.docx', '.xlsx': '.xlsx', '.pptx': '.pptx', '.doc': '.doc', '.xls': '.xls', '.ppt': '.ppt' }
       const oe = officeExts[ext]
       if (!oe) return failure('不支持的文件类型')
-      let ingested: { content: ArtifactContent; format: ArtifactFormatType }
+      let ingested: { content: ArtifactContent; format: ArtifactFormatType; failure?: { code: string; message: string } }
       try {
         ingested = await cachedIngestOffice({ abs, ext: oe, relPath: raw, name: (doc.content as { name?: string }).name, size: (doc.content as { size?: number }).size, mime: (doc.content as { mime?: string }).mime })
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err))
       }
-      // ingest returned file fallback → treat as failure, keep old content
+      // ingest returned file fallback → treat as failure, keep old content.
+      // P1-D2: for an engine-backed source, carry the engine's own code/message so the caller can tell
+      // “这条文件需要引擎” from a genuine parse failure instead of a bare “解析失败”.
       if (ingested.content.format === 'file' || ingested.content.format === 'office') {
-        return failure('解析失败，产物保持不变')
+        return failure(ingested.failure?.message ?? '解析失败，产物保持不变', ingested.failure?.code)
       }
       const next: ArtifactDocumentType = {
         ...doc,
@@ -974,7 +978,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       if (!parsed2.success) return failure(formatZodError(parsed2.error))
       await saveArtifact(parsed2.data)
       // sub-step: deck media — warn but keep re-ingested model
-      if (oe === '.pptx' && parsed2.data.content.format === 'deck') {
+      if ((oe === '.pptx' || oe === '.ppt') && parsed2.data.content.format === 'deck') {
         try { await persistDeckMedia(parsed2.data.id, abs) } catch (err) { console.warn('[artifact:reingest] persistDeckMedia failed:', err instanceof Error ? err.message : String(err)) }
       }
       const notifier = getArtifactChangeNotifier()

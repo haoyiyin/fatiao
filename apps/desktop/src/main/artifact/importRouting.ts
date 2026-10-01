@@ -4,6 +4,13 @@
 // `.xlsx/.xls` target 'sheet' (keep every worksheet). `.docx`→markdown / `.pptx`→html unchanged.
 // NOTE for callers: target 'sheet' is fulfilled by convertXlsxToSheets (full SheetModel);
 // convertXlsxToCsv (first worksheet only) is kept for callers that only take CSV text.
+//
+// P1-D2: the legacy OLE rows (`.doc/.xls/.ppt`) carry `legacyTo` — the OOXML sibling the engine must
+// normalize them to BEFORE any parser runs. They are NOT parsed directly: the OLE container is not a
+// zip, so `convertToMd` / `convertXlsxToSheets` / `convertPptxToHtml` cannot read them, and the
+// engine's own `→txt`/`→csv` is deliberately not used (see `legacyConvert.ts` header). Keeping the
+// mapping in this fs-free table means the decision is exhaustively mutation-testable without loading
+// the engine module.
 
 export type ImportTarget = 'markdown' | 'csv' | 'sheet' | 'html' | 'passthrough'
 
@@ -14,16 +21,35 @@ export type ImportRoute = {
   lossy: boolean       // true => conversion degrades layout/styles
   via: string | null   // converter module hint
   deleteSource: boolean // office && inSession
+  /** P1-D2: when set, the engine normalizes the source to this OOXML ext first (e.g. '.doc' → '.docx'). */
+  legacyTo: string | null
+  /**
+   * P1-D2: an Office-family extension the bundled engine CANNOT read (.wps). The import must explain
+   * that with `E_OFFICE_UNSUPPORTED`; it is not a conversion target and must never be deleteable.
+   */
+  unsupportedOffice: boolean
 }
 
-const TABLE: Record<string, { target: ImportTarget; office: boolean; via: string | null }> = {
+type TableRow = {
+  target: ImportTarget
+  office: boolean
+  via: string | null
+  legacyTo?: string
+  unsupportedOffice?: boolean
+}
+
+const TABLE: Record<string, TableRow> = {
   '.docx': { target: 'markdown', office: true, via: 'convertToMd' },
-  '.doc':  { target: 'markdown', office: true, via: 'convertToMd' },
+  '.doc':  { target: 'markdown', office: true, via: 'convertToMd', legacyTo: '.docx' },
   '.xlsx': { target: 'sheet', office: true, via: 'convertSpreadsheet' },
-  '.xls':  { target: 'sheet', office: true, via: 'convertSpreadsheet' },
+  '.xls':  { target: 'sheet', office: true, via: 'convertSpreadsheet', legacyTo: '.xlsx' },
   '.csv':  { target: 'csv', office: false, via: null },
   '.pptx': { target: 'html', office: true, via: 'convertDeck' },
-  '.ppt':  { target: 'html', office: true, via: 'convertDeck' },
+  '.ppt':  { target: 'html', office: true, via: 'convertDeck', legacyTo: '.pptx' },
+  // .wps (WPS Office's default format) is Office-ish but NOT readable by the bundled engine. It is
+  // deliberately `office: false` so nothing ever deletes the user's original — the conversion can
+  // only ever fail, and a failed conversion must keep the file.
+  '.wps':  { target: 'passthrough', office: false, via: null, unsupportedOffice: true },
   '.html': { target: 'html', office: false, via: null },
   '.htm':  { target: 'html', office: false, via: null },
   '.md':   { target: 'markdown', office: false, via: null },
@@ -51,9 +77,11 @@ export function getImportRoute(ext: string, inSession: boolean): ImportRoute {
       lossy: hit.office, // only Office conversions are lossy; natives are lossless
       via: hit.via,
       deleteSource: hit.office && !!inSession,
+      legacyTo: hit.legacyTo ?? null,
+      unsupportedOffice: hit.unsupportedOffice === true,
     }
   }
-  return { ext: n, target: 'passthrough', office: false, lossy: false, via: null, deleteSource: false }
+  return { ext: n, target: 'passthrough', office: false, lossy: false, via: null, deleteSource: false, legacyTo: null, unsupportedOffice: false }
 }
 
 // Human-readable structured import result for renderer toast/i18n (A3 consumes keys).

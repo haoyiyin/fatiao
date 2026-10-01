@@ -217,6 +217,23 @@ try {
   const noop = ensureEngineResolvable(stagedRoot, { enginePackage: '@deepseek-ai/libreoffice-kit-wasm', probeFrom: KIT_ENTRY })
   ok(noop.ok === true && noop.injected === false && process.env.NODE_PATH === nodePathAfterFirst, 'an environment that already resolves the engine is left untouched')
 
+  // ── 6b. 注入必须穿透 `{ root: undefined }` ─────────────────────────────────────────────────────
+  // 调用方（含 convertWithEngine 的默认路）经常把可选的 root 一路透传下来，于是
+  // `resolveEngineRoot({ root: undefined })` 这种形状随处可见。裸展开会让这个 undefined 覆盖掉
+  // `setEngineRootOverride()` 注入的值 —— 测试注入**静默失效**，而现场看起来像「引擎没 stage」。
+  // 用 staged 根做断言：它不在任何 discovery 候选里，所以「仍然解析到它」才证明注入没被抹掉。
+  {
+    setEngineRootOverride({ root: stagedRoot, probeFrom: probeAnchor })
+    const viaUndefined = resolveEngineRoot({ root: undefined })
+    ok(
+      viaUndefined.root === stagedRoot,
+      `an explicit { root: undefined } does not erase the injected root (got ${String(viaUndefined.root)})`,
+    )
+    const explicitWins = resolveEngineRoot({ root: missingRoot })
+    ok(explicitWins.root !== stagedRoot, 'an explicit root from the caller still wins over the injected one')
+    setEngineRootOverride(null)
+  }
+
   // ── 7. the real conversion (staged wasm payload) ──────────────────────────────────────────────
 
   const t0 = Date.now()

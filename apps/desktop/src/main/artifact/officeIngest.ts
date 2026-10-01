@@ -5,13 +5,18 @@ import type { ArtifactContent, ArtifactFormatType } from './schema'
 import { parseXlsxFirstSheet, sanitizeOfficeHtml } from './officeHtmlSanitize'
 import { convertWithEngine, type ConverterRequest, type EngineOutcome } from './officeEngine'
 import { withPrivateTempDir } from './privateTemp'
+import { isLegacyOfficeExt, legacyNeedsEngineMessage, withNormalizedOoxml } from './legacyConvert'
 
 // xlsx preview is a bare table with no typography, so it rendered in the card's default while doc/deck
 // previews got the CJK chain from the wrapper — the sheet looked like a different product. Reuse the
 // shared CJK/emoji stack; single-quoted family names keep the double-quoted style attribute valid.
 const PREVIEW_TABLE_STYLE = `font-family:${UI_CJK_STACK.replace(/"/g, "'")}`
 
-export type OfficeExt = '.docx' | '.xlsx' | '.pptx'
+/**
+ * Every extension `ingestOffice` accepts. The first three are parsed directly; the legacy OLE three
+ * (P1-D2) are normalized to their OOXML sibling by the engine first — see `legacyConvert.ts`.
+ */
+export type OfficeExt = '.docx' | '.xlsx' | '.pptx' | '.doc' | '.xls' | '.ppt'
 
 // ponytail: MIME whitelist for deck preview data URIs — mirrors pptxMedia/pptxOoxml ALLOWED_EXTS; upgrade when Office embeds video/audio that need sidecars.
 const MIME_FOR_EXT: Record<string, string> = {
@@ -145,6 +150,15 @@ async function previewOfficeHtml(opts: {
   signal?: AbortSignal
 }): Promise<string | null> {
   opts.signal?.throwIfAborted?.()
+  // P1-D2: an OLE source HAS no preview of its own — normalize it to OOXML first, then preview that
+  // file through the very same code a native import uses. No engine (or an unsupported source) means
+  // no preview; the caller still gets a file card plus the engine's code, never a silent blank card.
+  if (isLegacyOfficeExt(opts.ext)) {
+    const res = await withNormalizedOoxml({ abs: opts.abs, ext: opts.ext, signal: opts.signal }, (ooxmlAbs, ooxmlExt) =>
+      previewOfficeHtml({ abs: ooxmlAbs, ext: ooxmlExt, signal: opts.signal }),
+    )
+    return res.ok ? res.value : null
+  }
   try {
     if (opts.ext === '.xlsx') {
       const parsed = await parseXlsxFirstSheet(opts.abs, opts.signal)
@@ -228,8 +242,23 @@ export async function ingestOfficeHtml(opts: {
 }
 
 /**
+ * Why an ENGINE-BACKED import could not be built (`.doc/.xls/.ppt` needing a normalization whose
+ * engine is missing/refusing). `content` is still a valid file card — the code travels so callers can
+ * say WHICH failure it was instead of a generic “解析失败” (P0-B1 codes + never silent).
+ */
+export type IngestOfficeOutcome = {
+  content: ArtifactContent
+  format: ArtifactFormatType
+  failure?: { code: FatiaoErrorCode; message: string }
+}
+
+/**
  * Convert a real Office file into a native artifact (doc / deck / sheet).
  * JS-only — no officecli. Fail-open = format file. Never delete abs.
+ *
+ * P1-D2: a legacy `.doc/.xls/.ppt` is first normalized to its OOXML sibling by the engine, and the
+ * EXISTING parser is then run on that OOXML (never on an engine-produced txt/csv). The engine's
+ * failure code rides back on `.failure` so the caller can surface `E_OFFICE_*` rather than a shrug.
  */
 export async function ingestOffice(opts: {
   abs: string
@@ -240,18 +269,33 @@ export async function ingestOffice(opts: {
   size?: number
   mime?: string
   signal?: AbortSignal
-}): Promise<{ content: ArtifactContent; format: ArtifactFormatType }> {
-  const fail = (): { content: ArtifactContent; format: ArtifactFormatType } =>
-    officeFileContent({
+  /**
+   * Engine overrides for the P1-D2 normalization step (a caller/test that must pin the staged root).
+   * Absent = the discovered staged engine, i.e. the production behaviour.
+   */
+  engine?: ConverterRequest
+}): Promise<IngestOfficeOutcome> {
+  const fail = (failure?: { code: FatiaoErrorCode; message: string }): IngestOfficeOutcome => {
+    const card = officeFileContent({
       path: opts.relPath,
       ext: opts.ext,
       name: opts.name,
       size: opts.size,
       mime: opts.mime,
     })
+    return failure ? { ...card, failure } : card
+  }
 
   try {
     opts.signal?.throwIfAborted?.()
+    if (isLegacyOfficeExt(opts.ext)) {
+      const res = await withNormalizedOoxml(
+        { abs: opts.abs, ext: opts.ext, signal: opts.signal, ...(opts.engine ?? {}) },
+        (ooxmlAbs, ooxmlExt) => ingestOffice({ ...opts, abs: ooxmlAbs, ext: ooxmlExt }),
+      )
+      if (!res.ok) return fail({ code: res.code, message: legacyNeedsEngineMessage(opts.ext, res.code, res.message) })
+      return res.value
+    }
     if (opts.ext === '.docx') {
       const { parseDoc } = await import('./parseDoc')
       opts.signal?.throwIfAborted?.()
@@ -298,8 +342,16 @@ export async function ingestOffice(opts: {
 
 /**
  * The Office extensions whose import road is native AND that `CONVERSION_MATRIX` can render to PDF.
- * `.doc/.ppt/.xls` (P1-D2) are deliberately absent: until D2 lands they import as generic file cards,
- * so there is no engine road for them to take here.
+ *
+ * `.doc/.ppt/.xls` (P1-D2) are deliberately STILL absent after D2 landed:
+ *   • the plan's decision record (§6, 2026-10-01) fixes this set's口径 as “只有别人给的三件套走引擎
+ *     出 PDF”; the D2 scope does not include a拍板 to widen it;
+ *   • widening it is a ONE-line change (`[..., '.doc', '.pptx'→…, '.xls', '.ppt']`) plus the set
+ *     assertion in `officeFidelityPdf.selfcheck.mjs`, and it would couple D2 to D1's contract — so it
+ *     is left for an explicit decision rather than folded in silently (no silent scope expansion).
+ * The consequence is stated rather than hidden: a `.doc/.ppt/.xls` digest exports its PDF on the
+ * Chromium road (from the md/csv/html SoR), not via the engine. Since the fidelity bypass is OFF by
+ * default that is also today's behaviour, so nothing regresses.
  */
 export const OFFICE_SOURCE_EXTS: readonly string[] = ['.docx', '.pptx', '.xlsx']
 
