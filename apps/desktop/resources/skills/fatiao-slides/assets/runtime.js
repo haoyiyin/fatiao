@@ -25,13 +25,41 @@
    * Opt out with <body data-fit="fluid">. Override the canvas per deck with
    * <div class="deck" data-w="1080" data-h="1440"> (e.g. a 3:4 小红书 post).
    */
+  /* Resolve the deck canvas the way the DOM states it, per axis: an explicit
+   * data-w/data-h attribute wins, then a --deck-w/--deck-h custom property
+   * (from a theme or author CSS), then the 1920x1080 default in base.css. */
+  function resolveCanvas(deck) {
+    const cs = window.getComputedStyle(deck);
+    const axis = (attr, prop, fallback) => {
+      const fromAttr = parseInt(deck.getAttribute(attr), 10);
+      if (fromAttr > 0) return fromAttr;
+      const fromCss = parseFloat(cs.getPropertyValue(prop));
+      if (fromCss > 0) return fromCss;
+      return fallback;
+    };
+    return [axis('data-w', '--deck-w', 1920), axis('data-h', '--deck-h', 1080)];
+  }
+
   function initCanvasFit(deck) {
+    /* Fluid decks track the viewport and have no fixed sheet to print onto:
+     * no page size is injected, so @page stays at the base.css default. */
     if (document.body.getAttribute('data-fit') === 'fluid') return;
 
-    const w = parseInt(deck.getAttribute('data-w'), 10) || 1920;
-    const h = parseInt(deck.getAttribute('data-h'), 10) || 1080;
+    const canvas = resolveCanvas(deck);
+    const w = canvas[0];
+    const h = canvas[1];
     deck.style.setProperty('--deck-w', w + 'px');
     deck.style.setProperty('--deck-h', h + 'px');
+
+    /* Print sheet (issue #7 N2/R21). Chrome --print-to-pdf - the default
+     * "Print / Save as PDF" path - falls back to US Letter portrait unless a
+     * page size is declared, and @page cannot read var(). State the resolved
+     * canvas here; base.css carries the 1920x1080 default for JS-less decks.
+     * Appended last, so it wins the cascade over the base.css rule. */
+    const page = document.createElement('style');
+    page.setAttribute('data-deck-page-size', '');
+    page.textContent = '@page{size:' + w + 'px ' + h + 'px;margin:0}';
+    document.head.appendChild(page);
 
     function fit() {
       const scale = Math.min(window.innerWidth / w, window.innerHeight / h);
