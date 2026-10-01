@@ -35,6 +35,11 @@ files:
   - '!node_modules/@deepseek-ai/libreoffice-kit-*/**'
 asar: true
 extraResources:
+  # 引擎启动器（dsoffice / dsoffice.cmd，P1-C3）：技能侧与宿主的 officeCli.ts 都按
+  # <resources>/office/bin 找它，不打进包就只剩「用户自装 LibreOffice」这一条路。
+  # 首次 --linux dir 打包实测：这个目录确实没进包（只有平台 payload 进了），故补上。
+  - from: resources/office/bin
+    to: office/bin
   - from: resources/skills
     to: skills
   - from: resources/plugins

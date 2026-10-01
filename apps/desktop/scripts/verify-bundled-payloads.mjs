@@ -44,6 +44,8 @@ const OFFICE_PLATFORMS = {
 }
 const ENGINE_PREFIX = '@deepseek-ai/libreoffice-kit'
 const officeRoot = argDir >= 0 ? join(root, 'office') : join(REPO, 'apps', 'desktop', 'resources', 'office')
+/** Hand-written engine launchers live here (not a payload platform) — see officePlatforms(). */
+const ENGINE_BIN_DIR = 'bin'
 const readFileText = (p) => readFileSync(p, 'utf8')
 
 function sha256File(file) {
@@ -74,7 +76,15 @@ function officePlatforms() {
     return { list: [argPlatform] }
   }
   if (!existsSync(officeRoot)) return { list: [] }
-  return { list: readdirSync(officeRoot, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith('.')).map((d) => d.name).sort() }
+  // `office/bin` 放的是手写启动器（dsoffice / dsoffice.cmd，P1-C3），不是 payload：
+  // 按平台去门禁它只会误报「receipt.json missing / @deepseek-ai/libreoffice-kit-undefined」，
+  // 进而让 package:* 脚本在打包前就红。启动器的存在性另有断言守（officeEngineStage.selfcheck）。
+  return {
+    list: readdirSync(officeRoot, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && !d.name.startsWith('.') && d.name !== ENGINE_BIN_DIR)
+      .map((d) => d.name)
+      .sort(),
+  }
 }
 
 async function checkOffice(platform) {

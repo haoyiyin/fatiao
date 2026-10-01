@@ -193,6 +193,11 @@ try {
       )
       // kit 本体必须解包：asar 内的 lstatSync 探测会把「不存在的原生包」读成「已安装」，
       // 于是不回退到随包 wasm 引擎（实测报 Installed LibreOfficeKit package is incomplete）。
+      // 启动器必须进包：技能与 officeCli.ts 都按 <resources>/office/bin 找 dsoffice。
+      assert(
+        /- from: resources\/office\/bin\n\s+to: office\/bin/.test(text),
+        `${yml}: ships the engine launchers to office/bin`,
+      )
       const unpack = text.slice(text.indexOf('asarUnpack:'))
       assert(
         /\*\*\/node_modules\/@deepseek-ai\/libreoffice-kit\/\*\*/.test(unpack.slice(0, unpack.indexOf('win:'))),
