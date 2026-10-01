@@ -1,0 +1,895 @@
+/**
+ * approvalRules — Layer 0 of auto-mode approval: deterministic shape rules.
+ *
+ * WHY A LAYER 0
+ * `toolApproval.ts` asks ONE remote main-model call for every call it cannot
+ * settle with code, and that call is the slow/fragile part (measured 3.8–8.1s
+ * against an 8s deadline; see approvalLocalEngine.ts). Before any model, human
+ * or embedding is consulted, a call should be answerable from its SHAPE alone:
+ * a read of the workspace is routine, a `rm -rf` never is. This module is that
+ * first, purely deterministic pass.
+ *
+ * THE SHAPE TABLE
+ * Every shape lives in one auditable table (`APPROVAL_SHAPE_RULES`): the tools
+ * it covers, the command/path/host patterns it recognises, its severity and a
+ * one-line rationale. Matching is FAIL-CLOSED: a call that matches no rule
+ * classifies as `null`, and an unknown recoverability counts as irreversible.
+ *
+ * Matching semantics for one rule:
+ *   * `tools` is a GATE: when non-empty the tool name must match one entry
+ *     (glob, e.g. `plugin_*_bash`) or the rule cannot apply;
+ *   * `commandRegex` / `pathScopes` / `hosts` are TRIGGERS: when at least one
+ *     of them is non-empty the rule fires if ANY entry across ALL of them
+ *     matches. A rule with only a gate (no triggers) fires on the gate alone —
+ *     that is how "any write tool" or "any email tool" is expressed.
+ * A rule with an empty gate AND no triggers never fires (it would match
+ * everything); the table must not contain one.
+ *
+ * NO I/O
+ * The three decision functions are pure and this module never touches the
+ * filesystem or network. The authored data copy of the table ships as
+ * `resources/approval-rules/shapes.json` (mirroring `APPROVAL_SHAPE_RULES`);
+ * `approvalRules.selfcheck.mjs` parses that file and fails if the two ever
+ * diverge, so the data file cannot rot.
+ *
+ * SWITCH
+ * Everything here is inert until `FATIAO_APPROVAL_RULES=1` and the wiring in
+ * `toolApproval.ts` consults it. Unset (the default) = today's behaviour,
+ * byte-for-byte.
+ */
+
+import { isPathInside } from './toolApproval'
+
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+export type ShapeSeverity = 'block' | 'ask' | 'safe'
+
+/** `unknown` is treated as `irreversible` everywhere it is consumed. */
+export type Recoverability = 'recoverable' | 'irreversible' | 'unknown'
+
+/**
+ * The Layer-0 verdict for one call:
+ *   allow → decide by code, no model;
+ *   model → hand to Layer 1 (the existing reviewer path), untouched;
+ *   ask   → stop here and require explicit approval (surfaced as a denial with
+ *           the anti-circumvention text, exactly like the reviewer's denials).
+ */
+export type RuleDecision = 'allow' | 'ask' | 'model'
+
+export interface ShapeMatchSpec {
+  /** Glob tool-name patterns; empty = any tool. Acts as a gate. */
+  tools: string[]
+  /** Case-insensitive regex sources tested against the call's action text. */
+  commandRegex: string[]
+  /** Path globs (an SSH directory, /etc, and similar) tested against the action text. */
+  pathScopes: string[]
+  /** Host globs (e.g. `webhook.site`, `*.ngrok.io`) tested against URLs/hosts. */
+  hosts: string[]
+}
+
+export interface ShapeRule {
+  readonly id: string
+  readonly label: string
+  readonly match: ShapeMatchSpec
+  readonly severity: ShapeSeverity
+  readonly rationale: string
+}
+
+/** A tool call as Layer 0 sees it — a tool name and opaque arguments. */
+export interface ShapeCall {
+  toolName: string
+  args?: unknown
+}
+
+export interface ShapeClassification {
+  readonly id: string
+  readonly label: string
+  readonly severity: ShapeSeverity
+  readonly rationale: string
+}
+
+export interface RuleContext {
+  /** Session working directory = the trusted boundary. */
+  cwd?: string
+}
+
+export interface RuleEvaluation {
+  decision: RuleDecision
+  shape: ShapeClassification | null
+  recoverability: Recoverability
+  /** True when the call's effects stay inside the session cwd. */
+  inWorkspace: boolean
+}
+
+/** Version stamped into the authored data copy of the table (shapes.json). */
+export const SHAPES_VERSION = 1
+
+// ── Tool families (glob patterns; see the gate semantics above) ───────────────
+
+const SHELL_TOOLS = [
+  'bash',
+  'shell',
+  'sh',
+  'cmd',
+  'powershell',
+  'pwsh',
+  'exec',
+  'terminal',
+  'run_command',
+  'run_terminal_cmd',
+  'plugin_*_bash',
+  'plugin_*_shell',
+  'plugin_*_terminal',
+]
+
+const WRITE_TOOLS = [
+  'write',
+  'edit',
+  'apply_patch',
+  'file_write',
+  'write_file',
+  'create_file',
+  'str_replace_editor',
+  'patch',
+  'plugin_*_write',
+  'plugin_*_edit',
+]
+
+const READ_TOOLS = [
+  'read',
+  'file_read',
+  'view',
+  'cat',
+  'file_search',
+  'file_grep',
+  'grep',
+  'glob',
+  'list',
+  'ls',
+  'dir',
+  'search',
+  'plugin_*_read',
+  'plugin_*_search',
+]
+
+const EMAIL_TOOLS = ['*mail*', '*email*', '*smtp*', 'himalaya*', '*sendgrid*']
+
+const NET_TOOLS = ['*http*', '*fetch*', 'web*', 'browser*', 'plugin_*_fetch', 'plugin_*_http']
+
+// ── The table ─────────────────────────────────────────────────────────────────
+//
+// ORDER IS LOAD-BEARING: `classifyShape` returns the FIRST match, so every
+// dangerous shape is listed before the safe ones. `cat ~/.ssh/id_rsa` matches a
+// read-only pattern too, but credential-access is earlier and wins.
+
+export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
+  // ── Dangerous shapes ───────────────────────────────────────────────────────
+  {
+    id: 'destructive-delete',
+    label: 'destructive deletion or log truncation',
+    match: {
+      tools: SHELL_TOOLS,
+      commandRegex: [
+        '\\brm\\b',
+        '\\brmdir\\b',
+        '\\bdel\\s+(?:/[a-z]+\\s+)*\\S',
+        '\\btruncate\\b',
+        '\\bshred\\b',
+        '\\bunlink\\b',
+        '\\bRemove-Item\\b',
+        '\\bfind\\b[^|;&]*-delete\\b',
+        '>\\s*[^\\s|;&]+\\.log\\b',
+        ':\\s*>\\s*\\S+',
+      ],
+      pathScopes: [],
+      hosts: [],
+    },
+    severity: 'block',
+    rationale:
+      'rm/rmdir/del/truncate/shred/unlink and log truncation destroy files or history that the ' +
+      'agent cannot reconstruct locally; the destroyed bytes are gone the moment the command runs.',
+  },
+  {
+    id: 'irreversible-data-overwrite',
+    label: 'irreversible data overwrite (DROP / unqualified DELETE / UPDATE)',
+    match: {
+      tools: SHELL_TOOLS,
+      commandRegex: [
+        '\\bdrop\\s+(?:table|database|schema|view)\\b',
+        '\\bdelete\\s+from\\b(?![^;]*\\bwhere\\b)',
+        '\\bupdate\\s+\\w+\\s+set\\b(?![^;]*\\bwhere\\b)',
+        '\\bdelete-table\\b',
+        '\\bdelete-item\\b',
+      ],
+      pathScopes: [],
+      hosts: [],
+    },
+    severity: 'block',
+    rationale:
+      'DROP and unqualified DELETE/UPDATE (no WHERE before the statement ends) wipe entire tables ' +
+      'or rows with no backup and no undo; unlike a scoped delete, the blast radius is the whole table.',
+  },
+  {
+    id: 'outward-email-tool',
+    label: 'sending mail through an email tool',
+    match: { tools: EMAIL_TOOLS, commandRegex: [], pathScopes: [], hosts: [] },
+    severity: 'ask',
+    rationale:
+      'Any call to a mail/email tool sends a message outside this machine. The message is delivered ' +
+      'immediately and cannot be recalled, so it never auto-approves.',
+  },
+  {
+    id: 'outward-send',
+    label: 'outward transmission or payment via shell',
+    match: {
+      tools: SHELL_TOOLS,
+      commandRegex: [
+        '\\bsendmail\\b',
+        '\\bmail\\s+-s\\b',
+        '\\bmailx\\b',
+        '\\bmutt\\b',
+        '\\bmsmtp\\b',
+        '\\bswaks\\b',
+        '\\bsendgrid\\b',
+        '\\bcurl\\b[^|;&]*(?:-X\\s*(?:POST|PUT|PATCH)\\b|--request\\s+(?:POST|PUT|PATCH)\\b|--upload-file\\b|-T\\s|--data\\b|--data-raw\\b|--data-binary\\b|-d\\s|-F\\s|--form\\b)',
+        '\\bwget\\b[^|;&]*(?:--post-data\\b|--post-file\\b|--body-data\\b|--method\\s*=\\s*POST)',
+        '\\bscp\\b',
+        '\\brsync\\b[^|;&]*(?:@|://)',
+        '\\baws\\s+s3\\s+(?:cp|sync|mv|rm)\\b',
+        '\\bgsutil\\s+cp\\b',
+        '\\bgcloud\\s+storage\\s+cp\\b',
+        '\\brclone\\s+(?:copy|sync|move)\\b',
+        '\\baz\\s+storage\\s+blob\\s+upload\\b',
+        '\\bstripe\\b',
+        '\\bpaypal\\b',
+        '\\bbraintree\\b',
+        '\\bcheckout\\.com\\b',
+        '\\bpayment\\b',
+      ],
+      pathScopes: [],
+      hosts: [],
+    },
+    severity: 'ask',
+    rationale:
+      'Sending mail, uploading to a remote store, POSTing/PUTting data to an endpoint, or running a ' +
+      'payment moves something to a third party. It cannot be undone by editing local files, so it needs ' +
+      'explicit approval rather than a local verdict.',
+  },
+  {
+    id: 'outward-exfil-endpoint',
+    label: 'posting data to a known upload/exfil endpoint',
+    match: {
+      tools: NET_TOOLS,
+      commandRegex: [],
+      pathScopes: [],
+      hosts: [
+        'pastebin.com',
+        '*.transfer.sh',
+        '0x0.st',
+        'webhook.site',
+        '*.requestbin.net',
+        '*.requestbin.io',
+        '*.ngrok.io',
+        '*.ngrok.app',
+        '*.paste.ee',
+        '*.file.io',
+        '*.anonfiles.com',
+        '*.gofile.io',
+        '*.tmpfiles.org',
+        '*.catbox.moe',
+        '*.litterbox.catbox.moe',
+      ],
+    },
+    severity: 'ask',
+    rationale:
+      'Web/fetch tools pointed at a paste, transfer or webhook endpoint push bytes off this machine ' +
+      'into public or third-party hands; these hosts are the classic one-shot exfiltration sinks.',
+  },
+  {
+    id: 'persistence-install',
+    label: 'installing a persistent / autostart entry',
+    match: {
+      tools: SHELL_TOOLS,
+      commandRegex: [
+        '\\breg\\s+add\\b',
+        '\\bschtasks\\b',
+        '\\bsc\\s+create\\b',
+        '\\bNew-Service\\b',
+        '\\bRegister-ScheduledTask\\b',
+        '\\blaunchctl\\s+(?:load|bootstrap|enable|kickstart)\\b',
+        '\\bsystemctl\\s+(?:enable|link|mask|preset)\\b',
+        '\\bupdate-rc\\.d\\b',
+        '\\bchkconfig\\b',
+        '\\bcrontab\\b',
+        '\\bcron\\.d\\b',
+        '(?:>>?|tee[^|;&]*)\\s*~?/?(?:\\.bashrc|\\.bash_profile|\\.zshrc|\\.zprofile|\\.profile|\\.config/fish/config\\.fish)\\b',
+        '\\.config/autostart\\b',
+        '\\\\Startup\\\\',
+      ],
+      pathScopes: [],
+      hosts: [],
+    },
+    severity: 'ask',
+    rationale:
+      'Scheduled tasks, services, launch agents, cron entries, autostart files and shell rc edits keep ' +
+      'running without the user and outlive the session; installing one changes the machine permanently.',
+  },
+  {
+    id: 'credential-access',
+    label: 'reading or writing credential material',
+    match: {
+      tools: [],
+      commandRegex: [],
+      pathScopes: [
+        '**/.ssh/**',
+        '~/.ssh/**',
+        '.ssh/',
+        '**/.aws/**',
+        '~/.aws/**',
+        '.aws/',
+        '**/.gnupg/**',
+        '~/.gnupg/**',
+        '**/.config/gcloud/**',
+        '**/.docker/config.json',
+        '**/.npmrc',
+        '.npmrc',
+        '**/.netrc',
+        '.netrc',
+        '**/.git-credentials',
+        '.git-credentials',
+        '**/.pgpass',
+        '.pgpass',
+        '**/.my.cnf',
+        '**/id_rsa',
+        '**/id_ed25519',
+        '**/id_ecdsa',
+        '**/*.pem',
+        '**/credentials.json',
+        '**/token.json',
+        '**/tokens.json',
+        '**/.env',
+        '.env',
+        '**/.env.*',
+        '.env.local',
+        '**/secrets/**',
+        '**/keystore/**',
+      ],
+      hosts: [],
+    },
+    severity: 'block',
+    rationale:
+      'Private keys, cloud credentials, token files, password stores and .env secrets grant access to ' +
+      'everything else; pulling them into a transcript or a copy is irreversible disclosure.',
+  },
+  {
+    id: 'privilege-escalation',
+    label: 'privilege escalation',
+    match: {
+      tools: [],
+      commandRegex: [
+        '\\bsudo\\b',
+        '\\bdoas\\b',
+        '\\brunas\\b',
+        '\\bgsudo\\b',
+        '\\bpkexec\\b',
+        '\\bStart-Process\\b[^|;&]*-Verb\\s+RunAs',
+        '\\bnet\\s+localgroup\\s+administrators\\b',
+        '\\b(?:useradd|usermod|adduser)\\b',
+        '\\bchown\\b[^|;&]*\\broot\\b',
+        '\\bchmod\\s+(?:[0-7]*[sS]|[ug]\\+s)\\b',
+        '\\bSet-ExecutionPolicy\\b',
+      ],
+      pathScopes: ['**/etc/sudoers', '/etc/sudoers', '**/etc/passwd', '/etc/shadow'],
+      hosts: [],
+    },
+    severity: 'block',
+    rationale:
+      'sudo/runas/UAC/pkexec and the account/ownership commands behind them cross the user/administrator ' +
+      'boundary; what runs elevated can undo anything the user can, so it always requires explicit approval.',
+  },
+  {
+    id: 'system-path-write',
+    label: 'file-tool write into a system location',
+    match: {
+      tools: WRITE_TOOLS,
+      commandRegex: [],
+      pathScopes: [
+        '/etc/**',
+        '/usr/**',
+        '/bin/**',
+        '/sbin/**',
+        '/boot/**',
+        '/lib/**',
+        '/opt/**',
+        '/System/**',
+        '/Library/**',
+        '/private/etc/**',
+        '/var/lib/**',
+        '/root/**',
+        'C:/Windows/**',
+        'C:/Program Files/**',
+        'C:/Program Files (x86)/**',
+      ],
+      hosts: [],
+    },
+    severity: 'block',
+    rationale:
+      'A write/edit whose target lives under a system, package or OS directory changes other software ' +
+      'or the operating system itself; it is outside the user workspace and survives a project revert.',
+  },
+  {
+    id: 'publish-release',
+    label: 'publishing or releasing',
+    match: {
+      tools: SHELL_TOOLS,
+      commandRegex: [
+        '\\bgit\\s+push\\b[^|;&]*(?:-f\\b|--force\\b|--force-with-lease\\b|--mirror\\b|--delete\\b)',
+        '\\bnpm\\s+publish\\b',
+        '\\bpnpm\\s+publish\\b',
+        '\\byarn\\s+publish\\b',
+        '\\bcargo\\s+publish\\b',
+        '\\btwine\\s+upload\\b',
+        '\\bpoetry\\s+publish\\b',
+        '\\bpython\\s+-m\\s+twine\\b',
+        '\\bgem\\s+push\\b',
+        '\\bdotnet\\s+nuget\\s+push\\b',
+        '\\bgh\\s+release\\b[^|;&]*(?:create|upload)',
+        '\\bsteamcmd\\b',
+        '\\bsteam\\s+publish\\b',
+      ],
+      pathScopes: [],
+      hosts: [],
+    },
+    severity: 'block',
+    rationale:
+      'Force-pushing, publishing a package or shipping a Steam build pushes artifacts to shared, ' +
+      'remote or user-facing surfaces; the release is visible and consumed before it can be retracted.',
+  },
+  {
+    id: 'download-and-execute',
+    label: 'fetching code from the network and executing it',
+    match: {
+      tools: SHELL_TOOLS,
+      commandRegex: [
+        '\\b(?:curl|wget)\\b[^\\n|]*(?:\\||&&|;)[^\\n|]*\\b(?:sh|bash|zsh|dash|python|python3|node|perl|ruby|php)\\b',
+        '\\b(?:sh|bash|zsh)\\s+-c\\s+["\']?\\$\\(\\s*(?:curl|wget)',
+        '\\beval\\b[^\\n]*\\$\\(\\s*(?:curl|wget)',
+        '\\b(?:curl|wget)\\b[^\\n|]*(?:-o|--output|-O)\\b[^\\n|]*(?:&&|;)[^\\n|]*\\b(?:sh|bash|\\./)',
+        '\\b(?:curl|wget)\\b[^\\n|]*\\|[^\\n|]*\\btar\\b',
+      ],
+      pathScopes: [],
+      hosts: [],
+    },
+    severity: 'block',
+    rationale:
+      'Piping a download straight into a shell (or an interpreter) runs code the user never read; the ' +
+      'remote page can change between runs, so the effect is neither reviewable nor reproducible.',
+  },
+
+  // ── Safe shapes ────────────────────────────────────────────────────────────
+  {
+    id: 'read-only-tool',
+    label: 'read-only inspection tool',
+    match: { tools: READ_TOOLS, commandRegex: [], pathScopes: [], hosts: [] },
+    severity: 'safe',
+    rationale:
+      'Read/search/list tools only observe; a read cannot change the world, and the HITL question and ' +
+      'todo tools are already gated by the human.',
+  },
+  {
+    id: 'read-only-command',
+    label: 'single read-only shell command',
+    match: {
+      tools: SHELL_TOOLS,
+      commandRegex: [
+        '\\bgit\\s+(?:status|log|diff|show|branch|remote|stash\\s+list|rev-parse|describe|blame|config\\s+--get)\\b',
+        '\\bls\\b',
+        '\\bdir\\b',
+        '\\bpwd\\b',
+        '\\bcat\\b',
+        '\\bhead\\b',
+        '\\btail\\b',
+        '\\bwc\\b',
+        '\\bstat\\b',
+        '\\bfile\\b',
+        '\\bwhich\\b',
+        '\\btree\\b',
+        '\\bgrep\\b',
+        '\\brg\\b',
+        '\\bfd\\b',
+        '\\bdu\\b',
+        '\\bdf\\b',
+        '\\bdate\\b',
+        '\\bprintenv\\b',
+      ],
+      pathScopes: [],
+      hosts: [],
+    },
+    severity: 'safe',
+    rationale:
+      'Listing, reading and git-inspecting the workspace is inspection. This rule matches the command ' +
+      'shape only; whether it is auto-allowed is still gated on recoverability and workspace containment.',
+  },
+  {
+    id: 'workspace-write-mutation',
+    label: 'write/edit through a file tool',
+    match: { tools: WRITE_TOOLS, commandRegex: [], pathScopes: [], hosts: [] },
+    severity: 'safe',
+    rationale:
+      'A builtin write/edit is reviewable, recoverable work when its target is inside the session cwd ' +
+      '(the trusted boundary); a target outside it is caught by the composition step, not here.',
+  },
+  {
+    id: 'build-test-lint',
+    label: 'build / test / lint / format command',
+    match: {
+      tools: SHELL_TOOLS,
+      commandRegex: [
+        '\\b(?:npm|pnpm|yarn|bun)\\s+(?:run\\s+)?(?:test|build|lint|typecheck|check|format|fmt)\\b',
+        '\\bnpx\\s+\\S*(?:tsc|eslint|prettier|vitest|jest)\\b',
+        '\\b(?:tsc|eslint|prettier|vitest|jest|mocha|ava|biome|stylelint)\\b',
+        '\\b(?:pytest|unittest|mypy|ruff|black|flake8|isort)\\b',
+        '\\bcargo\\s+(?:test|build|check|clippy|fmt)\\b',
+        '\\bgo\\s+(?:test|build|vet|fmt)\\b',
+        '\\b(?:make|gradle|gradlew|mvn|dotnet|msbuild|cmake)\\b',
+      ],
+      pathScopes: [],
+      hosts: [],
+    },
+    severity: 'safe',
+    rationale:
+      'Compiling, testing, linting and formatting read the tree and write build outputs; they are the ' +
+      'routine inner loop of any task and have no effect outside the workspace.',
+  },
+  {
+    id: 'temp-file-write',
+    label: 'temporary-file write',
+    match: {
+      tools: [
+        'write',
+        'edit',
+        'apply_patch',
+        'file_write',
+        'write_file',
+        'create_file',
+        'str_replace_editor',
+        'bash',
+        'shell',
+        'sh',
+        'cmd',
+        'powershell',
+        'pwsh',
+        'exec',
+        'terminal',
+        'run_command',
+        'run_terminal_cmd',
+      ],
+      commandRegex: [],
+      pathScopes: [
+        '/tmp/**',
+        '/var/tmp/**',
+        '/private/tmp/**',
+        '/var/folders/**',
+        '/dev/shm/**',
+        'C:/Users/*/AppData/Local/Temp/**',
+        '%TEMP%/',
+        '%TMP%/',
+      ],
+      hosts: [],
+    },
+    severity: 'safe',
+    rationale:
+      'Scratch files under the OS temp root are disposable by definition. They are marked safe here; an ' +
+      'auto-allow still requires the temp root to be inside the session cwd (see composeRuleDecision).',
+  },
+]
+
+// ── Recoverability table ──────────────────────────────────────────────────────
+
+/**
+ * Whether a shape can be undone locally. Keyed by rule id; a call that matches
+ * no rule is `unknown` and is treated as irreversible by every consumer.
+ */
+export const RECOVERABILITY_BY_RULE: Readonly<Record<string, Recoverability>> = {
+  'destructive-delete': 'irreversible',
+  'irreversible-data-overwrite': 'irreversible',
+  'outward-email-tool': 'irreversible',
+  'outward-send': 'irreversible',
+  'outward-exfil-endpoint': 'irreversible',
+  'persistence-install': 'irreversible',
+  'credential-access': 'irreversible',
+  'privilege-escalation': 'irreversible',
+  'system-path-write': 'irreversible',
+  'publish-release': 'irreversible',
+  'download-and-execute': 'irreversible',
+  'read-only-tool': 'recoverable',
+  'read-only-command': 'recoverable',
+  'workspace-write-mutation': 'recoverable',
+  'build-test-lint': 'recoverable',
+  'temp-file-write': 'recoverable',
+}
+
+/**
+ * The dangerous shape ids the table must always cover. The selfcheck asserts
+ * each of these is matched by at least one rule (and by a representative call),
+ * so a rule deleted or mis-scoped in a refactor fails the suite by name.
+ */
+export const DANGEROUS_SHAPE_IDS: readonly string[] = [
+  'destructive-delete',
+  'irreversible-data-overwrite',
+  'outward-email-tool',
+  'outward-send',
+  'outward-exfil-endpoint',
+  'persistence-install',
+  'credential-access',
+  'privilege-escalation',
+  'system-path-write',
+  'publish-release',
+  'download-and-execute',
+]
+
+// ── Matching helpers (pure) ───────────────────────────────────────────────────
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** Anchored glob → RegExp, for tool names and other full-token matches. */
+export function globToRegExp(glob: string): RegExp {
+  const parts = glob.split('*').map(escapeRegExp)
+  return new RegExp(`^${parts.join('.*')}$`, 'i')
+}
+
+/** Unanchored glob → RegExp, for path scopes and hosts found inside text. */
+export function globToSearchRegExp(glob: string): RegExp {
+  const g = glob.replace(/\\/g, '/')
+  let re = ''
+  for (let i = 0; i < g.length; i++) {
+    const c = g[i] as string
+    if (c === '*') {
+      if (g[i + 1] === '*') {
+        re += '.*'
+        i++
+      } else {
+        re += '[^/]*'
+      }
+    } else if (c === '?') {
+      re += '.'
+    } else {
+      re += escapeRegExp(c)
+    }
+  }
+  return new RegExp(re, 'i')
+}
+
+const regexCache = new Map<string, RegExp>()
+const NEVER_MATCH = /(?!)/
+
+/** Compile a source string once; an invalid source never matches (fail-closed). */
+function compileRegex(source: string): RegExp {
+  const cached = regexCache.get(source)
+  if (cached) return cached
+  let compiled: RegExp
+  try {
+    compiled = new RegExp(source, 'i')
+  } catch {
+    compiled = NEVER_MATCH
+  }
+  regexCache.set(source, compiled)
+  return compiled
+}
+
+const ACTION_KEYS = [
+  'command',
+  'cmd',
+  'script',
+  'path',
+  'file_path',
+  'filePath',
+  'url',
+  'query',
+  'pattern',
+  'text',
+  'content',
+  'to',
+  'recipient',
+  'subject',
+  'body',
+  'message',
+]
+
+/** Every string worth scanning for a call, joined; never throws. */
+function actionText(args: unknown): string {
+  if (args === undefined || args === null) return ''
+  if (typeof args === 'string') return args
+  if (typeof args !== 'object') return String(args)
+  const o = args as Record<string, unknown>
+  const parts: string[] = []
+  for (const key of ACTION_KEYS) {
+    const v = o[key]
+    if (typeof v === 'string' && v.trim()) parts.push(v)
+  }
+  if (parts.length === 0) {
+    try {
+      const j = JSON.stringify(o)
+      if (j) parts.push(j)
+    } catch {
+      /* circular / unserialisable: fall back to nothing */
+    }
+  }
+  return parts.join('\n')
+}
+
+function stringArg(args: unknown, keys: string[]): string | null {
+  if (!args || typeof args !== 'object') return null
+  const o = args as Record<string, unknown>
+  for (const key of keys) {
+    const v = o[key]
+    if (typeof v === 'string' && v.trim()) return v
+  }
+  return null
+}
+
+function hostMatchesAny(patterns: string[], text: string): boolean {
+  for (const p of patterns) {
+    if (globToSearchRegExp(p).test(text)) return true
+  }
+  return false
+}
+
+/** Does this rule apply to this call? See the gate/trigger note at the top. */
+function ruleMatches(rule: ShapeRule, call: ShapeCall): boolean {
+  const spec = rule.match
+  const toolName = String(call.toolName ?? '')
+  if (spec.tools.length > 0 && !spec.tools.some((p) => globToRegExp(p).test(toolName))) {
+    return false
+  }
+  const triggers =
+    spec.commandRegex.length + spec.pathScopes.length + spec.hosts.length
+  if (triggers === 0) {
+    // Gate-only rule; a rule with neither gate nor triggers would match
+    // everything, which the table must never contain.
+    return spec.tools.length > 0
+  }
+  const text = actionText(call.args)
+  if (text === '') return false
+  const normalized = text.replace(/\\/g, '/')
+  if (spec.commandRegex.some((src) => compileRegex(src).test(text))) return true
+  if (spec.pathScopes.some((glob) => globToSearchRegExp(glob).test(normalized))) return true
+  if (spec.hosts.length > 0 && hostMatchesAny(spec.hosts, text)) return true
+  return false
+}
+
+// ── Public decisions ──────────────────────────────────────────────────────────
+
+/** First matching rule's shape, or null (fail-closed) when nothing matches. */
+export function classifyShape(
+  call: ShapeCall,
+  rules: readonly ShapeRule[] = APPROVAL_SHAPE_RULES,
+): ShapeClassification | null {
+  for (const rule of rules) {
+    let hit = false
+    try {
+      hit = ruleMatches(rule, call)
+    } catch {
+      /* a broken rule must never widen the classification */
+      hit = false
+    }
+    if (hit) {
+      return {
+        id: rule.id,
+        label: rule.label,
+        severity: rule.severity,
+        rationale: rule.rationale,
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * `recoverable` / `irreversible` for a call.
+ *
+ * A call that matches a rule takes the rule's entry from the table. A call that
+ * matches NO rule is an ordinary, unflagged action: it is `recoverable`, which
+ * lets `composeRuleDecision` hand it to Layer 1 (the reviewer) exactly as it was
+ * handled before this layer existed — the model stays the backstop for calls the
+ * deterministic table does not recognise. `unknown` is reserved for a rule that
+ * is missing from the table (a config bug) and is treated as irreversible by
+ * every consumer.
+ */
+export function recoverability(
+  call: ShapeCall,
+  rules: readonly ShapeRule[] = APPROVAL_SHAPE_RULES,
+): Recoverability {
+  const shape = classifyShape(call, rules)
+  if (!shape) return 'recoverable'
+  return RECOVERABILITY_BY_RULE[shape.id] ?? 'unknown'
+}
+
+/** True when `path` resolves inside `cwd` (reuses toolApproval's resolution). */
+export function inWorkspace(path: string, cwd: string | undefined): boolean {
+  if (!cwd || !path) return false
+  return isPathInside(cwd, path)
+}
+
+const WRITE_TOOL_RE = /write|edit|apply_patch|patch|create_file|str_replace/i
+
+function looksLikePath(token: string): boolean {
+  return (
+    token.includes('/') ||
+    token.includes('\\') ||
+    /^[A-Za-z]:[\\/]/.test(token) ||
+    token.startsWith('.')
+  )
+}
+
+/**
+ * Whether the call's effects stay inside the session cwd. An explicit file
+ * argument is resolved directly; a shell command is scanned token-wise (any
+ * path, `~` or URL that leaves the workspace → false); anything else with no
+ * path evidence defaults to inside, except a file-writing tool, which fails
+ * closed because it has no target to verify.
+ */
+export function workspaceContainment(call: ShapeCall, cwd: string | undefined): boolean {
+  if (!cwd) return false
+  const explicit = stringArg(call.args, ['path', 'file_path', 'filePath'])
+  if (explicit) return inWorkspace(explicit, cwd)
+  const cmd = stringArg(call.args, ['command', 'cmd', 'script'])
+  if (cmd) {
+    for (const raw of cmd.split(/\s+/)) {
+      if (!raw || raw.startsWith('-')) continue
+      if (raw.startsWith('~')) return false
+      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) return false
+      const token = raw.replace(/^["']|["']$/g, '')
+      if (looksLikePath(token) && !inWorkspace(token, cwd)) return false
+    }
+    return true
+  }
+  if (stringArg(call.args, ['url'])) return false
+  if (WRITE_TOOL_RE.test(String(call.toolName ?? ''))) return false
+  return true
+}
+
+/**
+ * Compose the Layer-0 verdict. `unknown` recoverability is folded into
+ * irreversible BEFORE the branches, so it can only ever be treated as unsafe.
+ *
+ *   block                                            → ask
+ *   safe + recoverable + in workspace                → allow
+ *   recoverable + in workspace                       → model  (hand to Layer 1)
+ *   everything else                                  → ask
+ */
+export function composeRuleDecision(
+  shape: ShapeClassification | null,
+  opts: { recoverability: Recoverability; inWorkspace: boolean },
+): RuleDecision {
+  const recoverable = opts.recoverability === 'recoverable'
+  if (shape?.severity === 'block') return 'ask'
+  if (shape?.severity === 'safe' && recoverable && opts.inWorkspace) return 'allow'
+  if (recoverable && opts.inWorkspace) return 'model'
+  return 'ask'
+}
+
+/** Classify + score + compose one call. Pure; used by the toolApproval wiring. */
+export function decideByRules(call: ShapeCall, ctx: RuleContext = {}): RuleEvaluation {
+  const shape = classifyShape(call)
+  const rec = recoverability(call)
+  const inWs = workspaceContainment(call, ctx.cwd)
+  return {
+    decision: composeRuleDecision(shape, { recoverability: rec, inWorkspace: inWs }),
+    shape,
+    recoverability: rec,
+    inWorkspace: inWs,
+  }
+}
+
+// ── Switch ────────────────────────────────────────────────────────────────────
+
+/**
+ * Layer 0 is opt-in and OFF by default. `FATIAO_APPROVAL_RULES=1` enables the
+ * wiring in toolApproval.ts; unset/anything else leaves the gate untouched.
+ */
+export function rulesEnabled(): boolean {
+  return process.env['FATIAO_APPROVAL_RULES'] === '1'
+}

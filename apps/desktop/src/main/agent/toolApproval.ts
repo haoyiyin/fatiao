@@ -34,6 +34,7 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { resolve as resolvePath, relative as relativePath, isAbsolute, sep, dirname } from 'node:path'
 import { matchRoutineAllowlist } from './routineAllowlist'
 import { localApprovalEnabled, tryLocalVerdict, type LocalVerdict } from './approvalLocalEngine'
+import { decideByRules, rulesEnabled } from './approvalRules'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -43,6 +44,7 @@ export type ApprovalSource =
   | 'in-workspace'
   | 'pack-self'
   | 'routine'
+  | 'rules'
   | 'cache'
   | 'local'
   | 'model'
@@ -576,6 +578,56 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
   if (ctx?.approvals === 'skip') {
     record(state, req, false)
     return { allow: true, reason: 'run permission 跳过 (skip)', source: 'yolo' }
+  }
+
+  // Layer 0 — deterministic shape rules (FATIAO_APPROVAL_RULES=1; default OFF).
+  // It runs first because it is the cheapest possible verdict: a pure table
+  // match with no model, no cache and no per-run budget. `allow` decides by
+  // code; `ask` requires explicit approval (surfaced as a denial carrying the
+  // same anti-circumvention text as the reviewer); `model` falls through to
+  // Layer 1 (routine allowlist + reviewer) exactly as before. With the switch
+  // unset this block is never entered, so the gate is byte-for-byte unchanged.
+  if (rulesEnabled()) {
+    const ruled = decideByRules({ toolName: req.toolName, args: req.args }, { cwd: ctx?.cwd })
+    if (ruled.decision === 'allow') {
+      record(state, req, false)
+      diag({
+        phase: 'approval.rules',
+        sessionId: req.sessionId,
+        runId: req.runId,
+        toolName: req.toolName,
+        decision: 'allow',
+        rule: ruled.shape?.id,
+        severity: ruled.shape?.severity,
+        recoverability: ruled.recoverability,
+        inWorkspace: ruled.inWorkspace,
+      })
+      const label = ruled.shape ? `${ruled.shape.id} (${ruled.shape.label})` : 'unflagged call'
+      return {
+        allow: true,
+        reason: `Layer-0 rule ${label}: safe and reversible inside the workspace`,
+        source: 'rules',
+      }
+    }
+    if (ruled.decision === 'ask') {
+      const detail = ruled.shape
+        ? `rule ${ruled.shape.id} (${ruled.shape.label})`
+        : 'no matching safe shape'
+      const why = ruled.shape?.rationale ? ` — ${ruled.shape.rationale}` : ''
+      return deny(
+        req,
+        state,
+        `Layer-0 rule escalation: ${detail} requires explicit approval${why}`,
+        'rules',
+        {
+          rule: ruled.shape?.id,
+          severity: ruled.shape?.severity,
+          recoverability: ruled.recoverability,
+          inWorkspace: ruled.inWorkspace,
+        },
+      )
+    }
+    // decision === 'model' → hand to Layer 1 unchanged.
   }
 
   // Local deterministic allowlist (see routineAllowlist.ts for the auditable

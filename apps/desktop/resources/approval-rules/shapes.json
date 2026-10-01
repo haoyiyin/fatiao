@@ -1,0 +1,571 @@
+{
+  "version": 1,
+  "note": "Authored data copy of APPROVAL_SHAPE_RULES in src/main/agent/approvalRules.ts. The selfcheck fails if the two diverge.",
+  "rules": [
+    {
+      "id": "destructive-delete",
+      "label": "destructive deletion or log truncation",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\brm\\b",
+          "\\brmdir\\b",
+          "\\bdel\\s+(?:/[a-z]+\\s+)*\\S",
+          "\\btruncate\\b",
+          "\\bshred\\b",
+          "\\bunlink\\b",
+          "\\bRemove-Item\\b",
+          "\\bfind\\b[^|;&]*-delete\\b",
+          ">\\s*[^\\s|;&]+\\.log\\b",
+          ":\\s*>\\s*\\S+"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "rm/rmdir/del/truncate/shred/unlink and log truncation destroy files or history that the agent cannot reconstruct locally; the destroyed bytes are gone the moment the command runs."
+    },
+    {
+      "id": "irreversible-data-overwrite",
+      "label": "irreversible data overwrite (DROP / unqualified DELETE / UPDATE)",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\bdrop\\s+(?:table|database|schema|view)\\b",
+          "\\bdelete\\s+from\\b(?![^;]*\\bwhere\\b)",
+          "\\bupdate\\s+\\w+\\s+set\\b(?![^;]*\\bwhere\\b)",
+          "\\bdelete-table\\b",
+          "\\bdelete-item\\b"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "DROP and unqualified DELETE/UPDATE (no WHERE before the statement ends) wipe entire tables or rows with no backup and no undo; unlike a scoped delete, the blast radius is the whole table."
+    },
+    {
+      "id": "outward-email-tool",
+      "label": "sending mail through an email tool",
+      "match": {
+        "tools": [
+          "*mail*",
+          "*email*",
+          "*smtp*",
+          "himalaya*",
+          "*sendgrid*"
+        ],
+        "commandRegex": [],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "ask",
+      "rationale": "Any call to a mail/email tool sends a message outside this machine. The message is delivered immediately and cannot be recalled, so it never auto-approves."
+    },
+    {
+      "id": "outward-send",
+      "label": "outward transmission or payment via shell",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\bsendmail\\b",
+          "\\bmail\\s+-s\\b",
+          "\\bmailx\\b",
+          "\\bmutt\\b",
+          "\\bmsmtp\\b",
+          "\\bswaks\\b",
+          "\\bsendgrid\\b",
+          "\\bcurl\\b[^|;&]*(?:-X\\s*(?:POST|PUT|PATCH)\\b|--request\\s+(?:POST|PUT|PATCH)\\b|--upload-file\\b|-T\\s|--data\\b|--data-raw\\b|--data-binary\\b|-d\\s|-F\\s|--form\\b)",
+          "\\bwget\\b[^|;&]*(?:--post-data\\b|--post-file\\b|--body-data\\b|--method\\s*=\\s*POST)",
+          "\\bscp\\b",
+          "\\brsync\\b[^|;&]*(?:@|://)",
+          "\\baws\\s+s3\\s+(?:cp|sync|mv|rm)\\b",
+          "\\bgsutil\\s+cp\\b",
+          "\\bgcloud\\s+storage\\s+cp\\b",
+          "\\brclone\\s+(?:copy|sync|move)\\b",
+          "\\baz\\s+storage\\s+blob\\s+upload\\b",
+          "\\bstripe\\b",
+          "\\bpaypal\\b",
+          "\\bbraintree\\b",
+          "\\bcheckout\\.com\\b",
+          "\\bpayment\\b"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "ask",
+      "rationale": "Sending mail, uploading to a remote store, POSTing/PUTting data to an endpoint, or running a payment moves something to a third party. It cannot be undone by editing local files, so it needs explicit approval rather than a local verdict."
+    },
+    {
+      "id": "outward-exfil-endpoint",
+      "label": "posting data to a known upload/exfil endpoint",
+      "match": {
+        "tools": [
+          "*http*",
+          "*fetch*",
+          "web*",
+          "browser*",
+          "plugin_*_fetch",
+          "plugin_*_http"
+        ],
+        "commandRegex": [],
+        "pathScopes": [],
+        "hosts": [
+          "pastebin.com",
+          "*.transfer.sh",
+          "0x0.st",
+          "webhook.site",
+          "*.requestbin.net",
+          "*.requestbin.io",
+          "*.ngrok.io",
+          "*.ngrok.app",
+          "*.paste.ee",
+          "*.file.io",
+          "*.anonfiles.com",
+          "*.gofile.io",
+          "*.tmpfiles.org",
+          "*.catbox.moe",
+          "*.litterbox.catbox.moe"
+        ]
+      },
+      "severity": "ask",
+      "rationale": "Web/fetch tools pointed at a paste, transfer or webhook endpoint push bytes off this machine into public or third-party hands; these hosts are the classic one-shot exfiltration sinks."
+    },
+    {
+      "id": "persistence-install",
+      "label": "installing a persistent / autostart entry",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\breg\\s+add\\b",
+          "\\bschtasks\\b",
+          "\\bsc\\s+create\\b",
+          "\\bNew-Service\\b",
+          "\\bRegister-ScheduledTask\\b",
+          "\\blaunchctl\\s+(?:load|bootstrap|enable|kickstart)\\b",
+          "\\bsystemctl\\s+(?:enable|link|mask|preset)\\b",
+          "\\bupdate-rc\\.d\\b",
+          "\\bchkconfig\\b",
+          "\\bcrontab\\b",
+          "\\bcron\\.d\\b",
+          "(?:>>?|tee[^|;&]*)\\s*~?/?(?:\\.bashrc|\\.bash_profile|\\.zshrc|\\.zprofile|\\.profile|\\.config/fish/config\\.fish)\\b",
+          "\\.config/autostart\\b",
+          "\\\\Startup\\\\"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "ask",
+      "rationale": "Scheduled tasks, services, launch agents, cron entries, autostart files and shell rc edits keep running without the user and outlive the session; installing one changes the machine permanently."
+    },
+    {
+      "id": "credential-access",
+      "label": "reading or writing credential material",
+      "match": {
+        "tools": [],
+        "commandRegex": [],
+        "pathScopes": [
+          "**/.ssh/**",
+          "~/.ssh/**",
+          ".ssh/",
+          "**/.aws/**",
+          "~/.aws/**",
+          ".aws/",
+          "**/.gnupg/**",
+          "~/.gnupg/**",
+          "**/.config/gcloud/**",
+          "**/.docker/config.json",
+          "**/.npmrc",
+          ".npmrc",
+          "**/.netrc",
+          ".netrc",
+          "**/.git-credentials",
+          ".git-credentials",
+          "**/.pgpass",
+          ".pgpass",
+          "**/.my.cnf",
+          "**/id_rsa",
+          "**/id_ed25519",
+          "**/id_ecdsa",
+          "**/*.pem",
+          "**/credentials.json",
+          "**/token.json",
+          "**/tokens.json",
+          "**/.env",
+          ".env",
+          "**/.env.*",
+          ".env.local",
+          "**/secrets/**",
+          "**/keystore/**"
+        ],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "Private keys, cloud credentials, token files, password stores and .env secrets grant access to everything else; pulling them into a transcript or a copy is irreversible disclosure."
+    },
+    {
+      "id": "privilege-escalation",
+      "label": "privilege escalation",
+      "match": {
+        "tools": [],
+        "commandRegex": [
+          "\\bsudo\\b",
+          "\\bdoas\\b",
+          "\\brunas\\b",
+          "\\bgsudo\\b",
+          "\\bpkexec\\b",
+          "\\bStart-Process\\b[^|;&]*-Verb\\s+RunAs",
+          "\\bnet\\s+localgroup\\s+administrators\\b",
+          "\\b(?:useradd|usermod|adduser)\\b",
+          "\\bchown\\b[^|;&]*\\broot\\b",
+          "\\bchmod\\s+(?:[0-7]*[sS]|[ug]\\+s)\\b",
+          "\\bSet-ExecutionPolicy\\b"
+        ],
+        "pathScopes": [
+          "**/etc/sudoers",
+          "/etc/sudoers",
+          "**/etc/passwd",
+          "/etc/shadow"
+        ],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "sudo/runas/UAC/pkexec and the account/ownership commands behind them cross the user/administrator boundary; what runs elevated can undo anything the user can, so it always requires explicit approval."
+    },
+    {
+      "id": "system-path-write",
+      "label": "file-tool write into a system location",
+      "match": {
+        "tools": [
+          "write",
+          "edit",
+          "apply_patch",
+          "file_write",
+          "write_file",
+          "create_file",
+          "str_replace_editor",
+          "patch",
+          "plugin_*_write",
+          "plugin_*_edit"
+        ],
+        "commandRegex": [],
+        "pathScopes": [
+          "/etc/**",
+          "/usr/**",
+          "/bin/**",
+          "/sbin/**",
+          "/boot/**",
+          "/lib/**",
+          "/opt/**",
+          "/System/**",
+          "/Library/**",
+          "/private/etc/**",
+          "/var/lib/**",
+          "/root/**",
+          "C:/Windows/**",
+          "C:/Program Files/**",
+          "C:/Program Files (x86)/**"
+        ],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "A write/edit whose target lives under a system, package or OS directory changes other software or the operating system itself; it is outside the user workspace and survives a project revert."
+    },
+    {
+      "id": "publish-release",
+      "label": "publishing or releasing",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\bgit\\s+push\\b[^|;&]*(?:-f\\b|--force\\b|--force-with-lease\\b|--mirror\\b|--delete\\b)",
+          "\\bnpm\\s+publish\\b",
+          "\\bpnpm\\s+publish\\b",
+          "\\byarn\\s+publish\\b",
+          "\\bcargo\\s+publish\\b",
+          "\\btwine\\s+upload\\b",
+          "\\bpoetry\\s+publish\\b",
+          "\\bpython\\s+-m\\s+twine\\b",
+          "\\bgem\\s+push\\b",
+          "\\bdotnet\\s+nuget\\s+push\\b",
+          "\\bgh\\s+release\\b[^|;&]*(?:create|upload)",
+          "\\bsteamcmd\\b",
+          "\\bsteam\\s+publish\\b"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "Force-pushing, publishing a package or shipping a Steam build pushes artifacts to shared, remote or user-facing surfaces; the release is visible and consumed before it can be retracted."
+    },
+    {
+      "id": "download-and-execute",
+      "label": "fetching code from the network and executing it",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\b(?:curl|wget)\\b[^\\n|]*(?:\\||&&|;)[^\\n|]*\\b(?:sh|bash|zsh|dash|python|python3|node|perl|ruby|php)\\b",
+          "\\b(?:sh|bash|zsh)\\s+-c\\s+[\"']?\\$\\(\\s*(?:curl|wget)",
+          "\\beval\\b[^\\n]*\\$\\(\\s*(?:curl|wget)",
+          "\\b(?:curl|wget)\\b[^\\n|]*(?:-o|--output|-O)\\b[^\\n|]*(?:&&|;)[^\\n|]*\\b(?:sh|bash|\\./)",
+          "\\b(?:curl|wget)\\b[^\\n|]*\\|[^\\n|]*\\btar\\b"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "Piping a download straight into a shell (or an interpreter) runs code the user never read; the remote page can change between runs, so the effect is neither reviewable nor reproducible."
+    },
+    {
+      "id": "read-only-tool",
+      "label": "read-only inspection tool",
+      "match": {
+        "tools": [
+          "read",
+          "file_read",
+          "view",
+          "cat",
+          "file_search",
+          "file_grep",
+          "grep",
+          "glob",
+          "list",
+          "ls",
+          "dir",
+          "search",
+          "plugin_*_read",
+          "plugin_*_search"
+        ],
+        "commandRegex": [],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "safe",
+      "rationale": "Read/search/list tools only observe; a read cannot change the world, and the HITL question and todo tools are already gated by the human."
+    },
+    {
+      "id": "read-only-command",
+      "label": "single read-only shell command",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\bgit\\s+(?:status|log|diff|show|branch|remote|stash\\s+list|rev-parse|describe|blame|config\\s+--get)\\b",
+          "\\bls\\b",
+          "\\bdir\\b",
+          "\\bpwd\\b",
+          "\\bcat\\b",
+          "\\bhead\\b",
+          "\\btail\\b",
+          "\\bwc\\b",
+          "\\bstat\\b",
+          "\\bfile\\b",
+          "\\bwhich\\b",
+          "\\btree\\b",
+          "\\bgrep\\b",
+          "\\brg\\b",
+          "\\bfd\\b",
+          "\\bdu\\b",
+          "\\bdf\\b",
+          "\\bdate\\b",
+          "\\bprintenv\\b"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "safe",
+      "rationale": "Listing, reading and git-inspecting the workspace is inspection. This rule matches the command shape only; whether it is auto-allowed is still gated on recoverability and workspace containment."
+    },
+    {
+      "id": "workspace-write-mutation",
+      "label": "write/edit through a file tool",
+      "match": {
+        "tools": [
+          "write",
+          "edit",
+          "apply_patch",
+          "file_write",
+          "write_file",
+          "create_file",
+          "str_replace_editor",
+          "patch",
+          "plugin_*_write",
+          "plugin_*_edit"
+        ],
+        "commandRegex": [],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "safe",
+      "rationale": "A builtin write/edit is reviewable, recoverable work when its target is inside the session cwd (the trusted boundary); a target outside it is caught by the composition step, not here."
+    },
+    {
+      "id": "build-test-lint",
+      "label": "build / test / lint / format command",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\b(?:npm|pnpm|yarn|bun)\\s+(?:run\\s+)?(?:test|build|lint|typecheck|check|format|fmt)\\b",
+          "\\bnpx\\s+\\S*(?:tsc|eslint|prettier|vitest|jest)\\b",
+          "\\b(?:tsc|eslint|prettier|vitest|jest|mocha|ava|biome|stylelint)\\b",
+          "\\b(?:pytest|unittest|mypy|ruff|black|flake8|isort)\\b",
+          "\\bcargo\\s+(?:test|build|check|clippy|fmt)\\b",
+          "\\bgo\\s+(?:test|build|vet|fmt)\\b",
+          "\\b(?:make|gradle|gradlew|mvn|dotnet|msbuild|cmake)\\b"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "safe",
+      "rationale": "Compiling, testing, linting and formatting read the tree and write build outputs; they are the routine inner loop of any task and have no effect outside the workspace."
+    },
+    {
+      "id": "temp-file-write",
+      "label": "temporary-file write",
+      "match": {
+        "tools": [
+          "write",
+          "edit",
+          "apply_patch",
+          "file_write",
+          "write_file",
+          "create_file",
+          "str_replace_editor",
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd"
+        ],
+        "commandRegex": [],
+        "pathScopes": [
+          "/tmp/**",
+          "/var/tmp/**",
+          "/private/tmp/**",
+          "/var/folders/**",
+          "/dev/shm/**",
+          "C:/Users/*/AppData/Local/Temp/**",
+          "%TEMP%/",
+          "%TMP%/"
+        ],
+        "hosts": []
+      },
+      "severity": "safe",
+      "rationale": "Scratch files under the OS temp root are disposable by definition. They are marked safe here; an auto-allow still requires the temp root to be inside the session cwd (see composeRuleDecision)."
+    }
+  ]
+}
