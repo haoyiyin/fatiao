@@ -546,6 +546,50 @@ await check('multi-account channels: a second agent on the same channel is allow
   }
 })
 
+await check('taking over an account another agent uses MOVES it, keeps the old agent, and leaves a trace', async () => {
+  for (const channel of ['telegram', 'wechat', 'signal']) {
+    for (const held of (await call('bindingsList', {})).bindings.filter((b) => b.channel === channel)) {
+      await call('channelClear', { agentId: held.agentId })
+    }
+    const a = await call('agentsAdd', { agent: { name: `${channel} 原主` } })
+    const b = await call('agentsAdd', { agent: { name: `${channel} 新主` } })
+    const ba = await call('channelSet', { agentId: a.agent.id, channel })
+    // B asks for A's account by id — the multi-account takeover path the UI
+    // deliberately cannot reach (its account list hides other agents' accounts).
+    const bb = await call('channelSet', { agentId: b.agent.id, channel, botId: ba.botId })
+    assert.equal(bb.botId, ba.botId, `${channel}: B got the very account A held`)
+    const rows = (await call('bindingsList', {})).bindings.filter((r) => r.channel === channel && r.botId === ba.botId)
+    assert.equal(rows.length, 1, `${channel}: exactly one owner for that account`)
+    assert.equal(rows[0].agentId, b.agent.id, `${channel}: the account now belongs to B`)
+    // The OLD agent is not deleted — it just holds nothing and reads as offline.
+    assert.equal(
+      (await call('bindingsList', {})).bindings.some((r) => r.agentId === a.agent.id),
+      false,
+      `${channel}: A lost its binding`,
+    )
+    assert.equal(
+      (await call('agentsList', {})).agents.some((x) => x.id === a.agent.id),
+      true,
+      `${channel}: A survived the takeover`,
+    )
+    const status = await call('status', {})
+    const chEntry = status.channels.find((c) => c.channel === channel)
+    assert.equal(
+      (chEntry.bots || []).find((x) => x.id === ba.botId)?.agentId === b.agent.id,
+      true,
+      `${channel}: the status row points at B`,
+    )
+    // ...and it is not SILENT: the ring names both sides.
+    const ring = JSON.parse(readFileSync(join(packDir, 'data', 'events.json'), 'utf8')).events || []
+    const taken = ring.filter((e) => e.reason === 'bot-taken' && e.channel === channel && e.botId === ba.botId)
+    assert.equal(taken.length, 1, `${channel}: one bot-taken event`)
+    assert.equal(taken[0].from, a.agent.id, `${channel}: the event names the previous owner`)
+    assert.equal(taken[0].to, b.agent.id, `${channel}: the event names the new owner`)
+    await call('agentsRemove', { agentId: b.agent.id })
+    await call('agentsRemove', { agentId: a.agent.id })
+  }
+})
+
 await check('channelCall validates the channel and the method', async () => {
   const st = await call('channelCall', { channel: 'telegram', method: 'status', args: {} })
   assert.equal(st.slug, 'telegram')

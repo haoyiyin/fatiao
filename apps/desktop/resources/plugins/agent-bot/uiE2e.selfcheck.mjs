@@ -662,6 +662,10 @@ const driver = `
     var createsBefore5 = callArgs('agentCreateWithChannel').length;
     clickRow('微信助手');
     await waitFor(function () { return withText(document.body, '添加账号').length > 0; }, 12000, 'the wechat per-account panel in the edit view');
+    // The account rows arrive with the panel's own status snapshot, which is
+    // fetched AFTER the 添加账号 button renders. Wait for the rows themselves —
+    // asserting on the button's text races the fetch and reds the suite at random.
+    await waitFor(function () { return sw5().length === 2; }, 15000, 'both account rows to render');
     ok('one row per account record on the channel (two accounts → two rows)',
       sw5().length === 2, 'switches=' + sw5().length + ' :: ' + norm(bodyText()).slice(-220));
     ok('every account row carries its own 删除 control',

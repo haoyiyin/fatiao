@@ -101,7 +101,10 @@ export function readEventRing(packDir) {
   }
 }
 
-function appendEvent(packDir, event) {
+/** Appends one diagnostic fact to the channel event ring (`data/events.json`).
+ *  Exported for the pack core: a binding change that moves an ACCOUNT between
+ *  agents must leave a trace (the old owner goes offline silently otherwise). */
+export function appendEvent(packDir, event) {
   const file = eventsFile(packDir)
   const events = readEventRing(packDir)
   events.push({ ts: Date.now(), ...event })

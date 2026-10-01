@@ -166,6 +166,7 @@ return (ctx) => {
       'reason.stale-event': '过期消息，已跳过',
       'reason.run-failed': '这次回复没有跑完',
       'reason.pair-expired': '二维码已过期，重新生成即可',
+      'reason.bot-taken': '这个账号已改由别的智能体使用，原智能体显示不在线',
       'ch.switched': '已换到新渠道，原渠道已解绑。',
       'ch.taken': '已被「{name}」占用',
       'ch.clear': '移除渠道',
@@ -280,6 +281,7 @@ return (ctx) => {
       'reason.stale-event': 'Stale message — skipped',
       'reason.run-failed': 'The reply did not finish',
       'reason.pair-expired': 'The QR code expired — generate a new one',
+      'reason.bot-taken': 'Another agent now uses this account; the previous one shows offline',
       'ch.switched': 'Switched to the new channel; the previous one was unbound.',
       'ch.taken': 'Used by {name}',
       'ch.clear': 'Remove channel',
@@ -2184,7 +2186,18 @@ return (ctx) => {
 
   const AgentRow = ({ agent, binding, channels, busy, onSelect, onDelete }) => {
     const entry = binding ? (channels || []).find((c) => c && c.channel === binding.channel) : null
-    const dotColor = !binding ? '#d9d9d9' : entry && entry.error ? '#ff4d4f' : entry && Number(entry.connected) > 0 ? '#52c41a' : '#d9d9d9'
+    // The agent's OWN account decides the dot. `entry.connected` is the channel's
+    // rollup (how many of its accounts are up) — with N accounts it would light up
+    // an agent whose own account went offline just because a sibling account runs
+    // (or was taken over by another agent).
+    const own = binding ? botOf(entry, binding.botId) : null
+    const dotColor = !binding
+      ? '#d9d9d9'
+      : entry && entry.error
+        ? '#ff4d4f'
+        : own && own.connected === true
+          ? '#52c41a'
+          : '#d9d9d9'
     const halt = (e) => {
       if (e && typeof e.stopPropagation === 'function') e.stopPropagation()
     }
@@ -2598,7 +2611,7 @@ return (ctx) => {
       ? ''
       : snapError || (entry && entry.error)
         ? 'state.error'
-        : Number(entry && entry.connected) > 0
+        : (botId ? snapshotReady(snap, botId) : Number(entry && entry.connected) > 0)
           ? 'state.connected'
           : entry && entry.enabled === false
             ? 'state.disabled'

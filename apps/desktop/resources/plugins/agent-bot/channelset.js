@@ -23,8 +23,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path'
 
 import { getAgent } from './agents.js'
-import { bind, bindingForAgent, listBindings, unbindAgent } from './bindings.js'
+import { bind, bindingForAgent, bindingForBot, listBindings, unbindAgent } from './bindings.js'
 import { clearSessionContextsFor } from './sessionmap-core.js'
+import { appendEvent } from './channels/registry.js'
 
 function str(v) {
   return typeof v === 'string' ? v : ''
@@ -278,7 +279,27 @@ export async function setAgentChannel({ dataDir, agentId, channel, brand, botId,
   if (!requested) fail(`渠道 ${info.channel} 没有声明它的机器人 id`, 'E_CHANNEL_BOT_ID')
   const runtime = runtimeFor ? runtimeFor(info.channel) : null
   const boundBotId = await ensureChannelBot({ dataDir, info, runtime, botId: requested, label: agent.name, brand, warn })
+  // An account can MOVE between agents (whichever agent binds it last owns it):
+  // that flexibility is intended, and the previous agent is never deleted — it
+  // simply loses the binding and reads as offline. Moving it must not be silent
+  // though, so leave one line in the channel event ring naming both sides.
+  const previousOwner =
+    info.caps.multiAccount === true && boundBotId ? bindingForBot(dataDir, info.channel, boundBotId) : null
+  const moved = previousOwner && previousOwner.agentId !== agent.id ? previousOwner : null
   bind(dataDir, { agentId: agent.id, channel: info.channel, botId: boundBotId })
+  if (moved) {
+    const from = getAgent(dataDir, moved.agentId)
+    const fromName = from ? from.name : moved.agentId
+    warn?.(`channel '${info.channel}': account '${boundBotId}' moved from agent '${moved.agentId}' to '${agent.id}'`)
+    appendEvent(dirname(dataDir), {
+      channel: info.channel,
+      reason: 'bot-taken',
+      detail: `账号「${boundBotId}」已改由「${agent.name}」使用（原「${fromName}」失去该账号，显示不在线）`,
+      botId: boundBotId,
+      from: moved.agentId,
+      to: agent.id,
+    })
+  }
   if (previous && (previous.channel !== info.channel || previous.botId !== boundBotId)) {
     const prevInfo = infoFor(previous.channel) || { channel: previous.channel, caps: {}, label: previous.channel }
     await removeChannelBot({
