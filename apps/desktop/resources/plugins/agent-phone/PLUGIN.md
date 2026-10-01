@@ -55,7 +55,9 @@
 - 卡片（详情页）：`phoneStatus.options` 下发三项设置（含双语标签/当前值/上下限），`phoneSaveOptions({patch})` 单项保存。
 - 工具（模型面）：`plugin.agent-phone.sms`、`plugin.agent-phone.call`、`plugin.agent-phone.numbers`（宿主的命名空间是点号；宿主座位执行，参数是扁平标量）。
 - 页面（人面）：完整页面注册在 `shell.main.plugin` 座位，详情页里的卡片注册在 `plugin.config` 座位 —— **因为注册了 `plugin.config`，宿主就不再渲染 options.json 的通用表单**（`PluginConfigPage.tsx` 的 `!hasConfigSeat` 分支），所以配置项的输入控件必须由本包自己的 UI 提供：卡片里直接渲染了「播报音色 / 通话录音 / 记录保留天数」三项（标签、选项、上下限全部从 `options.json` + `config.js` 读，保存走 `phoneSaveOptions`，只 patch 改动的那一个键、绝不碰凭证），两个凭证框和号码池在完整页面里；只有「单条短信最大段数」仍是手改 `config.json`（进阶项）。
-- **页面的信息密度（人面）**：同一屏里不重复说同一句话 —— 失败记录只显示一行短标签（`reason.short.<code>`，中英各一套），完整解释点「详情」展开；「刷新」全页只有一个（记录卡那个，语义 = 去上游查一次），号码池那行不再放第二个刷新；号码行的能力标签只在**缺失**时出现（`无短信` / `无语音`），正常的号不显示任何能力芯片；`停用 / 我的手机 / 移除` 收进「更多」里，行上只留「设为默认」；试用提示压成账号卡里一行，上游原文挂在 tooltip 上。
+- **两个面各管一段（人面）**：`plugin.config` 的卡片 = 配置面（凭证两框 + 账号/余额/试用 + 「获取」+ 「打开/购买」+ 设置三项），`shell.main.plugin` 的完整页面 = 工作面（号码池 + 记录 + 上次检查 + 「返回」）；页面里点「返回」用 `fatiao:open-plugin-config {pluginId}` 回到卡片。没有凭证时卡片的主按钮就是「购买」（打开虚拟商买号页），页面上则只提示回上一页去填。
+- **页面的信息密度**：同一屏里不重复说同一句话 —— 失败记录只显示一行短标签（`reason.short.<code>`，中英各一套），完整解释点「详情」展开；「刷新」全页只有一个（记录卡那个，语义 = 去上游查一次）；号码行的能力标签只在**缺失**时出现（`无短信` / `无语音`）；`停用 / 我的手机 / 移除` 收进「更多」里。
+- **按钮用图标**：宿主只给 `React + antd`（不含图标库），所以图标是包内联的 SVG（`mkIcon` + 一组 `*Icon`），每个纯图标按钮都带 `title`（取自它原来的文案键）和 `aria-label`；两字中文按钮在 antd 下会显示成「打 开」这种带空格的形态，这是宿主的全局行为。两个面都是 `height:100% + overflowY:auto` 的滚动容器（与其它包的写法一致）。
 - **按需检查（无定时器）**：`backend.js` 里没有 `setInterval`，也没有常驻的 `setTimeout` 链；唯一的定时器是 `wait-code` 等待时用的 `sleep()`。真正去上游取数据的只有 `fetchNow()`，由三个入口触发：`sms` 工具的 `inbox` / `wait-code`（经 `fetchNow`/自身等待）、页面记录卡的刷新（`phoneRecords` 服务）。所以日历上不会有「插件在背后查我」的行为。
 - 本机自检：`node apps/desktop/scripts/pluginPacks.selfcheck.mjs`；包自检见 `backend.selfcheck.mjs` / `numbers.selfcheck.mjs` / `twilio.selfcheck.mjs` / `config.selfcheck.mjs`。
 - i18n：`plugin.json` 的 `i18n` brick + `locales.json`（键裸写，宿主加 `plugin.agent-phone.` 前缀）；页面用 `ctx.t('plugin.agent-phone.<key>', 英文兜底)`，后端读同一份 `locales.json`，通过 `i18n.js` 的 `t(key, params, locale)` 取文。新增文案时 zh 和 en 都要写，占位符（`{name}`）两边一致 —— `config.selfcheck.mjs` 会校验目录完整性、双语齐全和占位符一致。

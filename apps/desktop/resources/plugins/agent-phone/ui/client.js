@@ -56,6 +56,10 @@ return (ctx) => {
     "card.notConnected": "No Twilio credentials yet",
     "card.mock": "mock mode",
     "card.open": "Open",
+    "card.buy": "Buy",
+    "creds.show": "Credentials",
+    "page.back": "Back",
+    "page.needCreds": "Not connected yet: go back and fill in the credentials first.",
     "reason.short.30034": "US A2P 10DLC not registered",
     "reason.short.other": "Delivery failed ({code})",
     "records.details": "Details",
@@ -75,8 +79,7 @@ return (ctx) => {
     "creds.connectOk": "Connected. Credentials saved.",
     "creds.accountLine": "Account: {name}",
     "creds.balance": "Balance",
-    "creds.retest": "Test again",
-    "creds.refresh": "Refresh",
+    "creds.retest": "Fetch",
     "numbers.unit": "numbers",
     "numbers.title": "Number pool",
     "numbers.sync": "Fetch numbers from Twilio",
@@ -121,9 +124,8 @@ return (ctx) => {
     "err.optionUnknown": "Unknown option: {key}",
     "err.optionBadValue": "That value is not allowed: {key} = {value}",
     "diag.never": "not yet",
-    "diag.lastCheck": "Last check: {last} · checks run only when asked",
+    "diag.lastCheck": "Last check: {last}",
     "diag.errorLine": "Last error: {error}",
-    "diag.hint": "Nothing is checked in the background: press Refresh above, or have Fatiao check on a schedule. Voice and call recording live in Plugins → Phone Number.",
     "notice.loading": "Loading…",
     "notice.failed": "Failed"
   }
@@ -199,11 +201,58 @@ return (ctx) => {
       }),
     )
 
+  // ── icons ─────────────────────────────────────────────────────────────────
+  // The host hands the client half React + antd only (no icon library), so the glyphs are inline
+  // SVGs — the approach the other packs take. Every icon-only button carries a `title` taken from
+  // the same locale key its text used to be, so nothing lost its name.
+
+  const mkIcon = (path, opts) => () =>
+    h('svg', {
+      viewBox: '0 0 24 24',
+      width: 14,
+      height: 14,
+      fill: 'currentColor',
+      'aria-hidden': 'true',
+      style: { display: 'block' },
+      ...(opts || {}),
+    }, path)
+
+  const BackIcon = mkIcon([h('path', { key: 'p', d: 'M15.4 4.6 8 12l7.4 7.4 1.4-1.4L10.8 12l6-6-1.4-1.4z' })])
+  const OpenIcon = mkIcon([
+    h('path', { key: 'a', d: 'M14 3h7v7h-2V6.4l-8.3 8.3-1.4-1.4L17.6 5H14V3z' }),
+    h('path', { key: 'b', d: 'M5 5h6v2H7v10h10v-4h2v6H5V5z' }),
+  ])
+  const PlusIcon = mkIcon([h('path', { key: 'p', d: 'M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6V5z' })])
+  const RefreshIcon = mkIcon([h('path', { key: 'p', d: 'M12 4V1L8 5l4 4V6a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z' })])
+  const MoreIcon = mkIcon([h('path', { key: 'p', d: 'M6 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm6 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm6 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z' })])
+  const StarIcon = mkIcon([h('path', { key: 'p', d: 'M12 3l2.6 5.6 6.1.7-4.5 4.1 1.2 6-5.4-3-5.4 3 1.2-6L3.3 9.3l6.1-.7L12 3z' })])
+  const PowerIcon = mkIcon([h('path', { key: 'p', d: 'M11 3h2v9h-2V3zm-3.5 2.6 1.4 1.4a5 5 0 1 0 6.2 0l1.4-1.4a7 7 0 1 1-9 0z' })])
+  const MobileIcon = mkIcon([h('path', { key: 'p', d: 'M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zm1 3v13h8V5H8zm3 14h2v1h-2v-1z' })])
+  const TrashIcon = mkIcon([h('path', { key: 'p', d: 'M9 3h6l1 2h4v2H4V5h4l1-2zM6 8h12l-1 12a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1L6 8zm3 2v9h2v-9H9zm4 0v9h2v-9h-2z' })])
+  const DownloadIcon = mkIcon([h('path', { key: 'p', d: 'M11 3h2v9h3l-4 5-4-5h3V3zM5 19h14v2H5v-2z' })])
+  const PlayIcon = mkIcon([h('path', { key: 'p', d: 'M8 5l11 7-11 7V5z' })])
+  const DownIcon = mkIcon([h('path', { key: 'p', d: 'M12 15.4 5.6 9 7 7.6l5 5 5-5L18.4 9 12 15.4z' })])
+  const UpIcon = mkIcon([h('path', { key: 'p', d: 'M12 8.6 5.6 15 7 16.4l5-5 5 5 1.4-1.4L12 8.6z' })])
+  const CheckIcon = mkIcon([h('path', { key: 'p', d: 'M9.6 16.2 5.4 12 4 13.4l5.6 5.6L20 8.2 18.6 6.8 9.6 16.2z' })])
+  const CloseIcon = mkIcon([h('path', { key: 'p', d: 'M18.4 7 17 5.6l-5 5-5-5L5.6 7l5 5-5 5L7 18.4l5-5 5 5 1.4-1.4-5-5 5-5z' })])
+  const KeyIcon = mkIcon([h('path', { key: 'p', d: 'M15 3a6 6 0 0 1 2.8 11.3L18.5 17H21v2h-2v2h-2.8l-.7-2.3-1.5-.5V16h2.2A6 6 0 0 1 15 3zm0 2a4 4 0 1 0 0 8 4 4 0 0 0 0-8z' })])
+
+  /** Icon-only button: the label survives as hover text and as the accessibility name. */
+  const iconBtn = (label, Icon, props) =>
+    h(Button, { size: 'small', title: label, 'aria-label': label, ...(props || {}) }, h(Icon, null))
+
   // ── seat: plugin.config — the pointer card ────────────────────────────────
 
   function PhoneConfigCard() {
     const [status, setStatus] = React.useState(null)
     const [note, setNote] = React.useState(null)
+    // Credentials and the account read-out live on this card: it IS the plugin's config surface,
+    // and the page behind 「打开」 is the day-to-day work surface (numbers, records).
+    const [sid, setSid] = React.useState('')
+    const [token, setToken] = React.useState('')
+    const [busy, setBusy] = React.useState('')
+    const [test, setTest] = React.useState(null)
+    const [credsOpen, setCredsOpen] = React.useState(false)
 
     const load = React.useCallback(async () => {
       const res = await call('phoneStatus')
@@ -244,6 +293,104 @@ return (ctx) => {
       }
     }
 
+    const providerName = (status && status.links && status.links.provider) || 'Twilio'
+
+    // The SID is not a secret: pre-fill it so refreshing a token never means pasting both again.
+    React.useEffect(() => {
+      if (status && status.accountSid && !sid) setSid(String(status.accountSid))
+    }, [status, sid])
+
+    // Account name / balance / trial note come from phoneTest. Re-run when the app locale changes:
+    // the host's locale can land right after the first render, and a note fetched once would
+    // otherwise stay in the previous language while the rest of the card moves on.
+    React.useEffect(() => {
+      if (!(status && status.configured)) return undefined
+      let alive = true
+      call('phoneTest').then((res) => {
+        if (alive && !isErr(res)) setTest(res || null)
+      })
+      return () => {
+        alive = false
+      }
+    }, [status && status.configured, localeTag()])
+
+    const connect = async () => {
+      const sidText = String(sid || '').trim()
+      const tokenText = String(token || '').trim()
+      if (!sidText || (!tokenText && !(status && status.hasToken))) {
+        setNote({ type: 'warning', text: tx('creds.needPaste') })
+        return
+      }
+      setBusy('connect')
+      setNote(null)
+      const saved = await call('phoneSaveCredentials', {
+        'account-sid': sidText,
+        ...(tokenText ? { 'auth-token': tokenText } : {}),
+      })
+      setBusy('')
+      if (isErr(saved)) {
+        // The backend's message is shown verbatim — never invent a failure reason.
+        setNote({ type: 'error', text: saved.error })
+        await load()
+        return
+      }
+      setTest(saved || null)
+      setToken('')
+      setCredsOpen(false)
+      setNote({ type: 'success', text: tx('creds.connectOk') })
+      await load()
+    }
+
+    const readAccount = async () => {
+      setBusy('test')
+      setNote(null)
+      const res = await call('phoneTest')
+      setBusy('')
+      if (isErr(res)) {
+        setNote({ type: 'error', text: res.error })
+        return
+      }
+      setTest(res || null)
+    }
+
+    // Buying a number is the provider's own job: the pack hands over their console page, with the
+    // URL resolved from the adapter (the UI only names the page).
+    const openProviderPage = async (what) => {
+      const res = await call('phoneOpenExternal', { what })
+      if (isErr(res)) {
+        setNote({ type: 'error', text: res.error })
+        return
+      }
+      setNote({ type: 'success', text: tx('notice.linkOpened', { provider: providerName }) })
+    }
+
+    const credsForm = h(
+      'div',
+      { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 } },
+      h(Paragraph, { type: 'secondary', style: { margin: 0, fontSize: 12 } }, tx('creds.hint')),
+      h(Text, { type: 'secondary', style: { fontSize: 12 } }, tx('creds.sidLabel')),
+      h(Input, {
+        value: sid,
+        disabled: busy === 'connect',
+        placeholder: tx('creds.sidPlaceholder'),
+        onChange: (e) => setSid(e && e.target ? e.target.value : ''),
+        style: { fontFamily: 'monospace' },
+      }),
+      h(Text, { type: 'secondary', style: { fontSize: 12 } }, tx('creds.tokenLabel')),
+      h(Secret, {
+        value: token,
+        disabled: busy === 'connect',
+        placeholder: status && status.hasToken ? tx('creds.tokenStoredPlaceholder') : tx('creds.tokenPlaceholder'),
+        onChange: (e) => setToken(e && e.target ? e.target.value : ''),
+        style: { fontFamily: 'monospace' },
+      }),
+      h(
+        'div',
+        null,
+        h(Button, { type: 'primary', size: 'small', loading: busy === 'connect', disabled: !!busy, onClick: connect }, tx('creds.connect')),
+      ),
+    )
+
     const knobs = status && Array.isArray(status.options) ? status.options : []
     const configured = !!(status && status.configured)
     const count = status && typeof status.numberCount === 'number' ? status.numberCount : 0
@@ -254,8 +401,11 @@ return (ctx) => {
         : tx('card.notConnected')
 
     return h(
-      Card,
-      { size: 'small' },
+      'div',
+      { style: { height: '100%', overflowY: 'auto', boxSizing: 'border-box', paddingRight: 6 } },
+      h(
+        Card,
+        { size: 'small' },
       h(
         'div',
         { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
@@ -263,8 +413,47 @@ return (ctx) => {
         h(Text, { strong: true }, tx('nav.title')),
         h(Tag, { color: configured ? 'green' : 'default' }, line),
         status && status.mock ? h(Tag, { color: 'gold' }, tx('card.mock')) : null,
-        h(Button, { size: 'small', type: 'primary', onClick: open }, tx('card.open')),
+        configured
+          ? iconBtn(tx('card.open'), OpenIcon, { type: 'primary', onClick: open })
+          : h(Button, { size: 'small', type: 'primary', onClick: () => openProviderPage('buyNumber') }, tx('card.buy')),
+        configured
+          ? iconBtn(tx('numbers.buyNumber', { provider: providerName }), PlusIcon, { onClick: () => openProviderPage('buyNumber') })
+          : null,
       ),
+      // Account read-out and the two credential boxes — moved here from the page.
+      configured
+        ? h(
+            'div',
+            { style: { marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 } },
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h(
+                Text,
+                { strong: true },
+                tx('creds.accountLine', { name: (test && test.accountName ? test.accountName : status.account) || '—' }),
+              ),
+              test && test.accountType ? h(Text, { type: 'secondary' }, test.accountType) : null,
+              test && test.balance ? h(Text, { type: 'secondary' }, tx('creds.balance') + ' ' + test.balance) : null,
+              iconBtn(tx('creds.retest'), RefreshIcon, { loading: busy === 'test', disabled: !!busy, onClick: readAccount }),
+            ),
+            test && test.note
+              ? h(
+                  Tooltip,
+                  { title: String(test.note) },
+                  h('div', { style: { fontSize: 12, opacity: 0.8 } }, tx('notice.trialShort')),
+                )
+              : null,
+            credsOpen
+              ? h(
+                  'div',
+                  { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+                  iconBtn(tx('records.collapse'), UpIcon, { onClick: () => setCredsOpen(false) }),
+                  credsForm,
+                )
+              : iconBtn(tx('creds.show'), KeyIcon, { onClick: () => setCredsOpen(true) }),
+          )
+        : credsForm,
       note
         ? h(
             Paragraph,
@@ -313,6 +502,7 @@ return (ctx) => {
             h(Paragraph, { type: 'secondary', style: { marginBottom: 0, fontSize: 12 } }, tx('card.advancedHint')),
           )
         : null,
+      ),
     )
   }
 
@@ -320,9 +510,6 @@ return (ctx) => {
 
   function PhonePage() {
     const [status, setStatus] = React.useState(null)
-    const [test, setTest] = React.useState(null)
-    const [sid, setSid] = React.useState('')
-    const [token, setToken] = React.useState('')
     const [busy, setBusy] = React.useState('')
     const [note, setNote] = React.useState(null)
     const [candidates, setCandidates] = React.useState(null)
@@ -339,13 +526,6 @@ return (ctx) => {
       if (!isErr(res)) setStatus(res || null)
       return res
     }, [])
-
-    // Pre-fill the SID box from the stored config (the token box stays empty on purpose:
-    // the host never hands the renderer the saved secret, and an empty token means
-    // "keep the stored one").
-    React.useEffect(() => {
-      if (status && status.accountSid && !sid) setSid(String(status.accountSid))
-    }, [status, sid])
 
     // The status poll: every 10s, cleared on unmount.
     React.useEffect(() => {
@@ -364,58 +544,13 @@ return (ctx) => {
       }
     }, [])
 
-    // Account name / balance / trial note come from phoneTest. Re-run it when the app locale
-    // changes: the host's locale starts at its own default and the resolved value can land a
-    // moment after the first render, so a note fetched once on mount could otherwise stay in
-    // the previous language while the rest of the page (re-rendered from ctx.t) moves on.
-    React.useEffect(() => {
-      let alive = true
-      call('phoneTest').then((res) => {
-        if (alive && !isErr(res)) setTest(res || null)
-      })
-      return () => {
-        alive = false
+    // 「返回」 lands on the plugin's card in the Plugins panel — the same surface 「打开」 left from.
+    const goBack = () => {
+      try {
+        window.dispatchEvent(new CustomEvent('fatiao:open-plugin-config', { detail: { pluginId: 'agent-phone' } }))
+      } catch (err) {
+        /* never throw from a nav button */
       }
-    }, [localeTag()])
-
-    // ── connect (two boxes: the SID is pre-filled, an empty token keeps the saved one) ──
-
-    const connect = async () => {
-      const sidText = String(sid || '').trim()
-      const tokenText = String(token || '').trim()
-      if (!sidText || (!tokenText && !(status && status.hasToken))) {
-        setNote({ type: 'warning', text: tx('creds.needPaste') })
-        return
-      }
-      setBusy('connect')
-      setNote(null)
-      const saved = await call('phoneSaveCredentials', {
-        'account-sid': sidText,
-        ...(tokenText ? { 'auth-token': tokenText } : {}),
-      })
-      setBusy('')
-      if (isErr(saved)) {
-        // Show the backend's message verbatim — never invent a failure reason.
-        setNote({ type: 'error', text: saved.error })
-        await refreshStatus()
-        return
-      }
-      setTest(saved || null)
-      setToken('')
-      setNote({ type: 'success', text: tx('creds.connectOk') })
-      await refreshStatus()
-    }
-
-    const retest = async () => {
-      setBusy('test')
-      setNote(null)
-      const res = await call('phoneTest')
-      setBusy('')
-      if (isErr(res)) {
-        setNote({ type: 'error', text: res.error })
-        return
-      }
-      setTest(res || null)
     }
 
     // ── number pool ─────────────────────────────────────────────────────────
@@ -449,44 +584,6 @@ return (ctx) => {
       setCandidates((cur) => (Array.isArray(cur) ? cur.filter((x) => x && x.phone !== phone) : cur))
       await refreshStatus()
     }
-
-    // Buying a number happens on the provider's site; the backend resolves the URL from the
-    // adapter (the UI only names the page), and the browser does the rest.
-    const provider = (status && status.links && status.links.provider) || 'Twilio'
-    const openProviderPage = async (what) => {
-      const res = await call('phoneOpenExternal', { what })
-      if (isErr(res)) {
-        setNote({ type: 'error', text: res.error })
-        return
-      }
-      setNote({ type: 'success', text: tx('notice.linkOpened', { provider }) })
-    }
-
-    const numberOp = async (action, row, extra) => {
-      setBusy('number')
-      setNote(null)
-      const args = { action: action, 'number-id': row.id }
-      if (extra) {
-        for (const k in extra) {
-          if (Object.prototype.hasOwnProperty.call(extra, k)) args[k] = extra[k]
-        }
-      }
-      const res = await call('phoneNumbers', args)
-      setBusy('')
-      if (isErr(res)) {
-        setNote({ type: 'error', text: res.error })
-        return
-      }
-      setEditId('')
-      await refreshStatus()
-    }
-
-    const startEdit = (row) => {
-      setEditId(row.id)
-      setBridgeDraft(row.bridgeTo || '')
-    }
-
-    const saveBridge = (row) => numberOp('update', row, { 'bridge-to': String(bridgeDraft || '').trim() })
 
     // ── records ─────────────────────────────────────────────────────────────
 
@@ -535,79 +632,33 @@ return (ctx) => {
     const fetchInfo = (status && status.fetch) || {}
     const cfg = (status && status.config) || {}
     const unread = (status && status.records && status.records.unreadInbound) || 0
+    const providerName = (status && status.links && status.links.provider) || 'Twilio'
     const children = []
 
-    children.push(h(Title, { key: 'title', level: 5, style: { marginTop: 0, marginBottom: 4 } }, tx('nav.title')))
+    children.push(
+      h(
+        Space,
+        { key: 'head', size: 8, wrap: true, style: { marginBottom: 4 } },
+        iconBtn(tx('page.back'), BackIcon, { onClick: goBack }),
+        h(Title, { level: 5, style: { margin: 0 } }, tx('nav.title')),
+      ),
+    )
     children.push(h(Paragraph, { key: 'sub', type: 'secondary', style: { marginBottom: 12 } }, tx('nav.subtitle')))
 
     if (note && note.text) {
       children.push(h(Alert, { key: 'note', type: note.type || 'info', showIcon: true, message: note.text, style: { marginBottom: 12 } }))
     }
 
-    // 1) connection status
+    // 1) connection state — the credentials live on the plugin card (the previous page), so
+    // without them this page only points back there.
     if (!status) {
       children.push(h(Paragraph, { key: 'loading', type: 'secondary' }, tx('notice.loading')))
     } else if (!status.configured) {
-      children.push(
-        h(
-          Card,
-          { key: 'connect', size: 'small', style: { marginBottom: 12 } },
-          h(Paragraph, { style: { marginTop: 0 } }, tx('creds.hint')),
-          h(Text, { type: 'secondary' }, tx('creds.sidLabel')),
-          h(Input, {
-            value: sid,
-            disabled: busy === 'connect',
-            placeholder: tx('creds.sidPlaceholder'),
-            onChange: (e) => setSid(e && e.target ? e.target.value : ''),
-            style: { marginTop: 4, marginBottom: 10, fontFamily: 'monospace' },
-          }),
-          h(Text, { type: 'secondary' }, tx('creds.tokenLabel')),
-          h(Secret, {
-            value: token,
-            disabled: busy === 'connect',
-            placeholder: status && status.hasToken ? tx('creds.tokenStoredPlaceholder') : tx('creds.tokenPlaceholder'),
-            onChange: (e) => setToken(e && e.target ? e.target.value : ''),
-            style: { marginTop: 4, marginBottom: 10, fontFamily: 'monospace' },
-          }),
-          h(
-            Space,
-            { size: 8, wrap: true },
-            h(Button, { type: 'primary', loading: busy === 'connect', disabled: !!busy, onClick: connect }, tx('creds.connect')),
-            h(Button, { disabled: !!busy, onClick: refreshStatus }, tx('creds.refresh')),
-          ),
-        ),
-      )
-    } else {
-      children.push(
-        h(
-          Card,
-          { key: 'connected', size: 'small', style: { marginBottom: 12 } },
-          h(
-            Space,
-            { size: 8, wrap: true },
-            h(
-              Text,
-              { strong: true },
-              tx('creds.accountLine', { name: (test && test.accountName ? test.accountName : status.account) || '—' }),
-            ),
-            test && test.accountType ? h(Text, { type: 'secondary' }, test.accountType) : null,
-            test && test.balance ? h(Text, { type: 'secondary' }, tx('creds.balance') + ' ' + test.balance) : null,
-            h(Button, { size: 'small', loading: busy === 'test', disabled: !!busy, onClick: retest }, tx('creds.retest')),
-          ),
-          // One line here; the upstream's own wording (kept as-is) lives in the tooltip.
-          test && test.note
-            ? h(
-                Tooltip,
-                { title: String(test.note) },
-                h('div', { style: { marginTop: 6, fontSize: 12, opacity: 0.8 } }, tx('notice.trialShort')),
-              )
-            : null,
-        ),
-      )
+      children.push(h(Paragraph, { key: 'need-creds', type: 'secondary', style: { marginTop: 0 } }, tx('page.needCreds')))
     }
 
     // 2) number pool
-    {
+    if (status && status.configured) {
       const rows = []
       rows.push(
         h(
@@ -615,8 +666,7 @@ return (ctx) => {
           { key: 'pool-head', size: 8, wrap: true, style: { marginBottom: 8 } },
           h(Text, { strong: true }, tx('numbers.title')),
           h(Text, { type: 'secondary' }, numbers.length + ' ' + tx('numbers.unit')),
-          h(Button, { size: 'small', loading: busy === 'sync', disabled: !!busy, onClick: sync }, tx('numbers.sync')),
-          h(Button, { size: 'small', disabled: !!busy, onClick: () => openProviderPage('buyNumber') }, tx('numbers.buyNumber', { provider })),
+          iconBtn(tx('numbers.sync'), DownloadIcon, { loading: busy === 'sync', disabled: !!busy, onClick: sync }),
         ),
       )
 
@@ -636,11 +686,7 @@ return (ctx) => {
                 cand.label ? h(Text, { type: 'secondary' }, cand.label) : null,
                 cand.canSms ? h(Tag, { color: 'cyan' }, tx('numbers.smsCap')) : null,
                 cand.canCall ? h(Tag, { color: 'purple' }, tx('numbers.callCap')) : null,
-                h(
-                  Button,
-                  { size: 'small', type: 'primary', disabled: !cand.phone || !!busy, onClick: () => addCandidate(cand) },
-                  tx('numbers.addToPool'),
-                ),
+                iconBtn(tx('numbers.addToPool'), PlusIcon, { type: 'primary', disabled: !cand.phone || !!busy, onClick: () => addCandidate(cand) }),
               ),
             ),
           )
@@ -678,28 +724,16 @@ return (ctx) => {
               h(
                 Space,
                 { size: 8, wrap: true },
-                h(
-                  Button,
-                  { size: 'small', disabled: !!busy || !!row.isDefault, onClick: () => numberOp('set-default', row) },
-                  tx('numbers.setDefault'),
-                ),
-                h(
-                  Button,
-                  { size: 'small', disabled: !!busy, onClick: () => setMoreId(moreOpen ? '' : row.id) },
-                  tx('numbers.more') + (moreOpen ? ' \u25b2' : ' \u25bd'),
-                ),
+                iconBtn(tx('numbers.setDefault'), StarIcon, { disabled: !!busy || !!row.isDefault, onClick: () => numberOp('set-default', row) }),
+                iconBtn(tx('numbers.more'), moreOpen ? UpIcon : DownIcon, { disabled: !!busy, onClick: () => setMoreId(moreOpen ? '' : row.id) }),
               ),
               moreOpen
                 ? h(
                     Space,
                     { size: 8, wrap: true, style: { marginTop: 8 } },
-                    h(
-                      Button,
-                      { size: 'small', disabled: !!busy, onClick: () => numberOp('update', row, { enabled: !row.enabled }) },
-                      row.enabled ? tx('numbers.disable') : tx('numbers.enable'),
-                    ),
-                    h(Button, { size: 'small', disabled: !!busy, onClick: () => startEdit(row) }, tx('numbers.bridgeLabel')),
-                    h(Button, { size: 'small', danger: true, disabled: !!busy, onClick: () => numberOp('remove', row) }, tx('numbers.remove')),
+                    iconBtn(row.enabled ? tx('numbers.disable') : tx('numbers.enable'), PowerIcon, { disabled: !!busy, onClick: () => numberOp('update', row, { enabled: !row.enabled }) }),
+                    iconBtn(tx('numbers.bridgeLabel'), MobileIcon, { disabled: !!busy, onClick: () => startEdit(row) }),
+                    iconBtn(tx('numbers.remove'), TrashIcon, { danger: true, disabled: !!busy, onClick: () => numberOp('remove', row) }),
                   )
                 : null,
               editOpen
@@ -712,8 +746,8 @@ return (ctx) => {
                       placeholder: tx('numbers.bridgePlaceholder'),
                       onChange: (e) => setBridgeDraft(e && e.target ? e.target.value : ''),
                     }),
-                    h(Button, { size: 'small', type: 'primary', disabled: !!busy, onClick: () => saveBridge(row) }, tx('numbers.save')),
-                    h(Button, { size: 'small', disabled: !!busy, onClick: () => setEditId('') }, tx('numbers.cancel')),
+                    iconBtn(tx('numbers.save'), CheckIcon, { type: 'primary', disabled: !!busy, onClick: () => saveBridge(row) }),
+                    iconBtn(tx('numbers.cancel'), CloseIcon, { disabled: !!busy, onClick: () => setEditId('') }),
                   )
                 : null,
             ),
@@ -724,7 +758,7 @@ return (ctx) => {
     }
 
     // 3) records
-    {
+    if (status && status.configured) {
       const numberOptions = [{ value: '', label: tx('records.allNumbers') }]
       for (let i = 0; i < numbers.length; i++) {
         const n = numbers[i] || {}
@@ -749,7 +783,7 @@ return (ctx) => {
             style: { minWidth: 160 },
             onChange: (v) => setFilterId(v == null ? '' : String(v)),
           }),
-          h(Button, { size: 'small', disabled: !!busy, onClick: loadRecords }, tx('records.refresh')),
+          iconBtn(tx('records.refresh'), RefreshIcon, { disabled: !!busy, onClick: loadRecords }),
         ),
       )
       if (tab === 'sms' && unread) {
@@ -790,13 +824,15 @@ return (ctx) => {
                 { key: 'err', style: { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap', marginTop: 2 } },
                 h('span', { style: { color: '#ff4d4f', fontSize: 12 } }, String(rec.errorShort || rec.errorMessage)),
                 h(
-                  'a',
+                  Button,
                   {
-                    role: 'button',
-                    style: { fontSize: 12, cursor: 'pointer' },
+                    size: 'small',
+                    type: 'text',
+                    title: reasonOpen ? tx('records.collapse') : tx('records.details'),
+                    'aria-label': reasonOpen ? tx('records.collapse') : tx('records.details'),
                     onClick: () => setOpenReasonId(reasonOpen ? '' : rec.id),
                   },
-                  reasonOpen ? tx('records.collapse') : tx('records.details'),
+                  h(reasonOpen ? UpIcon : DownIcon, null),
                 ),
               ),
             )
@@ -823,8 +859,16 @@ return (ctx) => {
             rowChildren.push(
               h(
                 Button,
-                { key: 'play', size: 'small', style: { marginTop: 4 }, loading: busy === 'rec:' + rec.id, onClick: () => playRecording(rec) },
-                tx('records.play'),
+                {
+                  key: 'play',
+                  size: 'small',
+                  style: { marginTop: 4 },
+                  title: tx('records.play'),
+                  'aria-label': tx('records.play'),
+                  loading: busy === 'rec:' + rec.id,
+                  onClick: () => playRecording(rec),
+                },
+                h(PlayIcon, null),
               ),
             )
           }
@@ -846,10 +890,13 @@ return (ctx) => {
       let diag = tx('diag.lastCheck', { last: lastText })
       if (fetchInfo.error) diag += ' · ' + tx('diag.errorLine', { error: String(fetchInfo.error) })
       children.push(h(Paragraph, { key: 'diag', type: 'secondary', style: { marginBottom: 4 } }, diag))
-      children.push(h(Paragraph, { key: 'diag-hint', type: 'secondary', style: { marginBottom: 0 } }, tx('diag.hint')))
     }
 
-    return h('div', { style: { padding: '4px 2px' } }, children)
+    return h(
+      'div',
+      { style: { padding: '4px 2px', height: '100%', overflowY: 'auto', boxSizing: 'border-box', overflowX: 'hidden' } },
+      children,
+    )
   }
 
   // ── registration ──────────────────────────────────────────────────────────

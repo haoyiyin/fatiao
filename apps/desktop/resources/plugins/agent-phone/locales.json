@@ -17,8 +17,7 @@
     "creds.connectOk": "已连接，凭证已保存。",
     "creds.accountLine": "账号：{name}",
     "creds.balance": "余额",
-    "creds.retest": "重新测试",
-    "creds.refresh": "刷新",
+    "creds.retest": "获取",
     "numbers.unit": "个号码",
     "numbers.title": "号码池",
     "numbers.sync": "拉取号码",
@@ -56,7 +55,6 @@
     "records.playing": "已交给系统播放器打开。",
     "diag.never": "还没有检查过",
     "diag.errorLine": "上次出错：{error}",
-    "diag.hint": "插件不会在后台定时检查。想收短信时点上面的「刷新」，或者让 Fatiao 定时来查（跟它说一句就行）。播报音色和通话录音在「插件 → 手机号」里设置。",
     "notice.loading": "加载中…",
     "notice.failed": "操作失败",
     "notice.smsSubmitted": "已提交给 Twilio，送到与否用 inbox（或过几十秒再看这条记录的状态）。",
@@ -143,7 +141,7 @@
     "err.noBrowser": "当前环境打不开系统浏览器（这个功能只在应用主进程里可用）。",
     "err.openUrlFailed": "打开浏览器失败：{message}",
     "err.noSuchLink": "没有这个链接：{what}",
-    "diag.lastCheck": "上次检查：{last} · 只有你去查才会检查",
+    "diag.lastCheck": "上次检查：{last}",
     "card.settings": "设置",
     "card.saved": "已保存。",
     "card.advancedHint": "「单条短信最大段数」这类进阶项仍在 config.json 里手改。",
@@ -163,7 +161,11 @@
     "notice.trialShort": "试用账号：只能发给已验证号码，短信带试用前缀",
     "numbers.noSms": "无短信",
     "numbers.noCall": "无语音",
-    "numbers.more": "更多"
+    "numbers.more": "更多",
+    "page.back": "返回",
+    "page.needCreds": "还没连接 Twilio：回上一页填好凭证再进来。",
+    "card.buy": "购买",
+    "creds.show": "凭证"
   },
   "en": {
     "nav.title": "Phone Number",
@@ -183,8 +185,7 @@
     "creds.connectOk": "Connected. Credentials saved.",
     "creds.accountLine": "Account: {name}",
     "creds.balance": "Balance",
-    "creds.retest": "Test again",
-    "creds.refresh": "Refresh",
+    "creds.retest": "Fetch",
     "numbers.unit": "numbers",
     "numbers.title": "Number pool",
     "numbers.sync": "Fetch numbers",
@@ -222,7 +223,6 @@
     "records.playing": "Opened in your system player.",
     "diag.never": "not yet",
     "diag.errorLine": "Last error: {error}",
-    "diag.hint": "Nothing is checked in the background. Press Refresh above, or have Fatiao check on a schedule (just ask it). Voice and call recording live in Plugins → Phone Number.",
     "notice.loading": "Loading…",
     "notice.failed": "Failed",
     "notice.smsSubmitted": "Submitted to Twilio; use inbox to check delivery (or look at this record's status in a few seconds).",
@@ -309,7 +309,7 @@
     "err.noBrowser": "Cannot open the system browser in this environment (main process only).",
     "err.openUrlFailed": "Could not open the browser: {message}",
     "err.noSuchLink": "No such link: {what}",
-    "diag.lastCheck": "Last check: {last} · checks run only when asked",
+    "diag.lastCheck": "Last check: {last}",
     "card.settings": "Settings",
     "card.saved": "Saved.",
     "card.advancedHint": "Advanced knobs such as “max segments per SMS” still live in config.json.",
@@ -329,6 +329,10 @@
     "notice.trialShort": "Trial account: verified numbers only, SMS carries a trial prefix",
     "numbers.noSms": "No SMS",
     "numbers.noCall": "No calls",
-    "numbers.more": "More"
+    "numbers.more": "More",
+    "page.back": "Back",
+    "page.needCreds": "Not connected yet: go back and fill in the credentials first.",
+    "card.buy": "Buy",
+    "creds.show": "Credentials"
   }
 }
