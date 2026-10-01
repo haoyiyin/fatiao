@@ -121,6 +121,16 @@ export const SAFE_READ_TOOLS: ReadonlySet<string> = new Set([
   'plugin_knowledge_ask',
   'plugin_todo_todo',
   'plugin_ask_question',
+  // Measured on the real machine (issue #7 P0-5): these READS were missing here, so each
+  // one bought a verdict — and ~half of the verdicts came back source=timeout at ms~8000,
+  // which denied the read and sent the model into a workaround loop. They read the app's
+  // own stores, i.e. strictly narrower than `read`/`file_grep`, which are tier-1 already.
+  // Their write siblings (memory, harness_upsert/remove/refine/rollback, skill_author)
+  // stay out of this set on purpose.
+  'memory_search',
+  'session_search',
+  'harness_list',
+  'harness_get',
 ])
 
 /**

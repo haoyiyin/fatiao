@@ -93,6 +93,20 @@ setApprovalCompleter(async () => {
 const safeDecision = await decideToolCall(req({ toolName: 'read', args: { path: 'a.txt' } }))
 check('read is allowed without a model call', safeDecision.allow && safeDecision.source === 'safe' && calls === 0)
 check('safe list keeps side-effecting tools out', !SAFE_READ_TOOLS.has('bash') && !SAFE_READ_TOOLS.has('write') && !SAFE_READ_TOOLS.has('write'))
+// issue #7 P0-5: the real machine logged session_search / memory_search / harness_list each
+// buying a verdict that timed out at ms~8000 — reads must not need a verdict at all.
+check('memory/session/harness READS are tier-1',
+  ['memory_search', 'session_search', 'harness_list', 'harness_get'].every((n) => SAFE_READ_TOOLS.has(n)))
+check('their WRITE siblings stay out of tier-1',
+  ['memory', 'harness_upsert', 'harness_remove', 'harness_refine', 'harness_rollback', 'skill_author']
+    .every((n) => !SAFE_READ_TOOLS.has(n)))
+const memRead = await decideToolCall(req({ toolName: 'session_search', args: { query: 'deck' } }))
+check('session_search is allowed without a model call', memRead.allow && memRead.source === 'safe' && calls === 0)
+const memWrite = await decideToolCall(req({ toolName: 'memory', args: { text: 'x' } }))
+check('memory (a write) still takes a verdict', memWrite.source === 'model' && calls === 1)
+// Leave the shared counter/cache exactly as the next section expects them.
+calls = 0
+__resetApprovalState()
 
 // ── model verdict + cache ────────────────────────────────────────────────────
 const first = await decideToolCall(req())

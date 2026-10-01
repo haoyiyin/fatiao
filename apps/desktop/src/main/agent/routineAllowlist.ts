@@ -249,7 +249,8 @@ export const ROUTINE_ALLOWLIST: readonly AllowlistRule[] = [
     label: 'Tier 1 — read-only builtin tools',
     why:
       'Pure reads + bookkeeping (read / file_search / file_grep / skill_list / plugin_list / ' +
-      'plugin_knowledge_ask / todo / ask_question). A read cannot change the world, and the ' +
+      'plugin_knowledge_ask / todo / ask_question / memory_search / session_search / ' +
+      'harness_list / harness_get). A read cannot change the world, and the ' +
       'question tool is already a human gate.',
     match: (req) => SAFE_READ_TOOLS.has(req.toolName),
     reason: () => 'read-only tool',
