@@ -151,15 +151,31 @@ export function formatForModel(result) {
 
 const NO_SESSION = 'Error: plugin_ask_question requires an active session context. The tool cannot be used outside of an agent run.'
 
+/**
+ * Turn a host failure into the text the model reads.
+ *
+ * Every refusal from the host arrives as `askRaise failed: <reason>`, and this used
+ * to collapse *all* of them into NO_SESSION — so a run that was refused for a
+ * completely different reason was told "the tool cannot be used outside of an agent
+ * run" and the real instruction was lost (found on the real machine while verifying
+ * issue #7 N4: the unattended-mode refusal arrived as NO_SESSION). Only the genuine
+ * missing-context reasons map to NO_SESSION now; everything else is passed through
+ * verbatim so the model sees what actually happened.
+ */
+export function formatAskFailure(err) {
+  const raw = err instanceof Error ? err.message : String(err)
+  const reason = raw.replace(/^askRaise failed:\s*/, '')
+  if (/no active ask-user (session|run) context/.test(reason)) return NO_SESSION
+  return `Error: ${reason}`
+}
+
 export async function executeAskUserQuestion(ctx, params) {
   const norm = normalizeAskUserParams(params)
   if (!norm.ok) return `Error: invalid questionnaire (${norm.error})`
   try {
     return formatForModel(await runQuestionnaire(ctx, norm.value))
   } catch (err) {
-    return /askRaise failed/.test(String(err))
-      ? NO_SESSION
-      : `Error: ${err instanceof Error ? err.message : String(err)}`
+    return formatAskFailure(err)
   }
 }
 

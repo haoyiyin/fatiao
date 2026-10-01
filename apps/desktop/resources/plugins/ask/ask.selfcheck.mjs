@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import {
   normalizeAskUserParams,
   executeAskUserQuestion,
+  formatAskFailure,
   formatForModel,
   ASK_USER_QUESTION_TOOL_NAME,
   register,
@@ -204,6 +205,32 @@ check('registered handler executes questionnaire', /option → A/.test(await reg
   check('ask ui: ask_user without requestId is ignored', (() => { emit({ kind: 'ask_user', sessionId: 'sess-A' }); return card({ sessionId: 'sess-A' }) === null })())
   check('ask ui: disposer is a function', typeof dispose === 'function')
 }
+
+// ── host failure → model-facing text (issue #7 N4) ───────────────────────────
+// The host prefixes every refusal with 'askRaise failed: ', and this used to collapse
+// all of them into NO_SESSION. On the real machine that hid the unattended-mode refusal
+// (the run was in 跳过 mode; the model was told "cannot be used outside of an agent run"
+// and the instruction it carried was lost).
+const unattendedFailure = formatAskFailure(
+  new Error(
+    'askRaise failed: unattended run (approvals=skip): no human can answer this question. ' +
+      'Decide yourself, state the assumption you made, or stop and report what you need from the user.',
+  ),
+)
+check('ask failure: the unattended reason reaches the model', unattendedFailure.includes('unattended run (approvals=skip)'))
+check('ask failure: the unattended instruction survives',
+  unattendedFailure.includes('Decide yourself') && unattendedFailure.includes('assumption'))
+check('ask failure: the unattended reason is not mislabelled as no-session',
+  !unattendedFailure.includes('active session context'))
+check('ask failure: the reason is still prefixed as an Error for the model', unattendedFailure.startsWith('Error: '))
+check('ask failure: a missing run context still reads as NO_SESSION',
+  formatAskFailure(new Error('askRaise failed: no active ask-user run context for this session'))
+    .includes('requires an active session context'))
+check('ask failure: a missing session context still reads as NO_SESSION',
+  formatAskFailure(new Error('askRaise failed: no active ask-user session context'))
+    .includes('requires an active session context'))
+check('ask failure: unrelated errors are passed through', formatAskFailure(new Error('boom')).includes('boom'))
+check('ask failure: a non-Error throw is handled', formatAskFailure('plain string').includes('plain string'))
 
 console.log(failures === 0 ? '\nOK: 0 failure(s)' : `\nFAILED: ${failures} failure(s)`)
 process.exit(failures === 0 ? 0 : 1)
