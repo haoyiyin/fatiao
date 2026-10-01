@@ -85,6 +85,50 @@ const prefixNoteOnly = noteSuffix
 check(stripDisplayAttachmentSuffix(prefixNoteOnly + '\n\n' + typed) === typed, 'strip prefix note-only + typed → typed')
 check(stripDisplayAttachmentSuffix(inlineSuffix + '\n\n' + typed) === typed, 'strip prefix inline-only + typed → typed')
 
+// issue #20 — never promise a read for a file that is not there
+// (an Office attachment is converted into an artifact card and its source copy is
+//  deleted by the import, so `uploads/<name>` no longer exists)
+const goneDocx = buildAttachmentContext(sessionDir, [
+  { name: 'report.docx', relPath: 'uploads/report.docx', size: 2027 },
+])
+check(!goneDocx.includes('可用 read 工具'), 'missing .docx note makes NO read promise')
+check(goneDocx.includes('已由应用转换为产物卡'), 'missing .docx note explains the conversion')
+check(!goneDocx.includes('## 附件: report.docx'), 'missing .docx is NOT inlined')
+check(goneDocx.includes('uploads/report.docx'), 'missing .docx note still names the path factually')
+
+const goneTxt = buildAttachmentContext(sessionDir, [{ name: 'x.txt', relPath: 'uploads/x.txt', size: 5 }])
+check(!goneTxt.includes('可用 read 工具'), 'missing non-office file makes NO read promise')
+check(goneTxt.includes('会话目录中不存在'), 'missing non-office file says it is absent')
+
+writeFileSync(join(sessionDir, 'uploads', 'kept.docx'), Buffer.alloc(4096, 0xff))
+const keptDocx = buildAttachmentContext(sessionDir, [
+  { name: 'kept.docx', relPath: 'uploads/kept.docx', size: 4096 },
+])
+check(keptDocx.includes('可用 read 工具按相对路径读取'), 'a present binary file KEEPS the read hint')
+
+const smallOnly = buildAttachmentContext(sessionDir, [{ name: 'small.txt', relPath: 'uploads/small.txt', size: 30 }])
+check(smallOnly.includes('## 附件: small.txt') && !smallOnly.includes('可用 read 工具'), 'present small file still inlined, no note')
+
+// the new notes must not leak into the rendered chat (strip, both positions)
+const convertedNote = '\n\n[附件] report.docx — 已由应用转换为产物卡，原文件不保留（无法用 read 读取 uploads/report.docx）'
+const missingNote = '\n\n[附件] x.txt — 会话目录中不存在 uploads/x.txt，无法用 read 读取'
+// a file that exists but cannot be read must not be misreported as converted/absent
+mkdirSync(join(sessionDir, 'uploads', 'dir.docx'))
+const unreadable = buildAttachmentContext(sessionDir, [
+  { name: 'dir.docx', relPath: 'uploads/dir.docx', size: 0 },
+])
+check(unreadable.includes('无法用 read 读取') && unreadable.includes('EISDIR'), 'unreadable existing path reports the read error')
+check(!unreadable.includes('已由应用转换为产物卡'), 'unreadable path is not reported as converted')
+check(!unreadable.includes('会话目录中不存在'), 'unreadable path is not reported as absent')
+check(!unreadable.includes('可用 read 工具按相对路径读取'), 'unreadable path makes no read promise')
+check(stripDisplayAttachmentSuffix(typed + unreadable) === typed, 'strip unreadable-note')
+check(stripDisplayAttachmentSuffix(typed + convertedNote) === typed, 'strip converted-note suffix')
+check(stripDisplayAttachmentSuffix(typed + missingNote) === typed, 'strip missing-note suffix')
+check(stripDisplayAttachmentSuffix(convertedNote + '\n\n' + typed) === typed, 'strip converted-note prefix')
+check(stripDisplayAttachmentSuffix(typed + smallOnly + convertedNote) === typed, 'strip inline + converted note')
+check(stripDisplayAttachmentSuffix(typed + missingNote + missingNote) === typed, 'strip two missing-notes')
+check(stripDisplayAttachmentSuffix('附件里说无法用 read 读取吗？') === '附件里说无法用 read 读取吗？', 'do NOT strip a user sentence about 附件')
+
 rmSync(sessionDir, { recursive: true, force: true })
 console.log(failed === 0 ? 'ALL PASS' : `${failed} FAILED`)
 process.exit(failed === 0 ? 0 : 1)
