@@ -184,6 +184,51 @@ export function createTwilioProvider(credentials, opts = {}) {
     return body
   }
 
+  /** Twilio's `next_page_uri` carries the opaque cursor; that is the only bit we keep. */
+  function pageTokenOf(uri) {
+    if (!uri) return null
+    try {
+      return new URL(uri, 'https://api.twilio.com').searchParams.get('PageToken')
+    } catch (err) {
+      return null
+    }
+  }
+
+  /** One upstream message → the shape the rest of the pack speaks (only place that mapping lives). */
+  function mapMessages(body) {
+    return (body?.messages ?? []).map((m) => ({
+      sid: m.sid,
+      direction: m.direction === 'inbound' ? 'in' : 'out',
+      ourNumber: m.direction === 'inbound' ? m.to : m.from,
+      peer: m.direction === 'inbound' ? m.from : m.to,
+      text: m.body ?? '',
+      status: m.status ?? '',
+      errorCode: m.error_code ?? null,
+      // Same rule as getMessage: raw upstream text, composed when the record is shown.
+      errorRaw: m?.error_message ?? '',
+      price: m.price ?? null,
+      segments: m.num_segments ?? null,
+      at: Date.parse(m.date_sent || m.date_created || '') || Date.now(),
+    }))
+  }
+
+  /**
+   * One page of messages plus the cursor for the next one. The history walk needs the cursor:
+   * `DateSent` filters are day-granular, so a date cursor would re-read the same page forever and
+   * silently lose whatever fell past the page boundary. PageToken is Twilio's own answer.
+   */
+  async function listMessagesPage({ to, sinceIso, throughIso, pageToken, pageSize = 50 }) {
+    const body = await request(
+      `/Messages.json${qs({ To: to, 'DateSent>': sinceIso, 'DateSent<=': throughIso, PageSize: pageSize, PageToken: pageToken })}`,
+    )
+    return { messages: mapMessages(body), nextToken: pageTokenOf(body?.next_page_uri) }
+  }
+
+  /** The window's messages with the cursor dropped: the poll path only ever wants this page. */
+  async function listMessages(opts) {
+    return (await listMessagesPage(opts)).messages
+  }
+
   function qs(params) {
     const search = new URLSearchParams()
     for (const [k, v] of Object.entries(params)) {
@@ -260,23 +305,8 @@ export function createTwilioProvider(credentials, opts = {}) {
      * filter — we still re-filter locally on exact timestamps, so a day boundary can only
      * ever give us extra rows to compare, never a missed message.
      */
-    async listMessages({ to, sinceIso, pageSize = 50 }) {
-      const body = await request(`/Messages.json${qs({ To: to, 'DateSent>': sinceIso, PageSize: pageSize })}`)
-      return (body?.messages ?? []).map((m) => ({
-        sid: m.sid,
-        direction: m.direction === 'inbound' ? 'in' : 'out',
-        ourNumber: m.direction === 'inbound' ? m.to : m.from,
-        peer: m.direction === 'inbound' ? m.from : m.to,
-        text: m.body ?? '',
-        status: m.status ?? '',
-        errorCode: m.error_code ?? null,
-        // Same rule as getMessage: raw upstream text, composed when the record is shown.
-        errorRaw: m?.error_message ?? '',
-        price: m.price ?? null,
-        segments: m.num_segments ?? null,
-        at: Date.parse(m.date_sent || m.date_created || '') || Date.now(),
-      }))
-    },
+    listMessagesPage,
+    listMessages,
 
     async placeCall({ from, to, twiml, record = false, ringSeconds = 30 }) {
       const call = await request(`/Calls.json`, {

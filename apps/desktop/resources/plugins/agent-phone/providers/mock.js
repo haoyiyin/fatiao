@@ -51,7 +51,31 @@ export function createMockProvider(opts = {}) {
     }
   }
 
+  /**
+   * Twilio answers newest-first, honours PageSize and hands back a cursor; the fixture has to
+   * behave the same way or the history walk's "one page per check" cannot be tested here.
+   */
+  async function listMessagesPage({ to, sinceIso, throughIso, pageToken, pageSize = 50 }) {
+    maybeFail()
+    const since = sinceIso ? Date.parse(`${sinceIso}T00:00:00Z`) : 0
+    const through = throughIso ? Date.parse(`${throughIso}T00:00:00Z`) + 86400_000 : Infinity
+    const all = [...state.messages.values(), ...state.inbound]
+      .filter((m) => m.ourNumber === to && m.at >= since && m.at < through)
+      .sort((a, b) => b.at - a.at)
+    const offset = Number(String(pageToken || '').replace(/^off/, '')) || 0
+    const page = all.slice(offset, offset + pageSize)
+    const next = offset + page.length < all.length ? `off${offset + page.length}` : null
+    return { messages: page, nextToken: next }
+  }
+
+  async function listMessages(opts) {
+    return (await listMessagesPage(opts)).messages
+  }
+
+
   return {
+    listMessagesPage,
+    listMessages,
     id: 'mock',
     __state: state,
 
@@ -135,12 +159,9 @@ export function createMockProvider(opts = {}) {
       }
     },
 
-    async listMessages({ to, sinceIso }) {
-      maybeFail()
-      const since = sinceIso ? Date.parse(`${sinceIso}T00:00:00Z`) : 0
-      const own = [...state.messages.values()].filter((m) => m.ourNumber === to && m.at >= since)
-      const inbound = state.inbound.filter((m) => m.ourNumber === to && m.at >= since)
-      return [...own, ...inbound]
+
+    async listMessages(opts) {
+      return (await listMessagesPage(opts)).messages
     },
 
     async placeCall({ from, to, twiml, record }) {

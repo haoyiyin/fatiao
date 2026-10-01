@@ -338,5 +338,28 @@ assert.ok(pass > 0)
   ok('net: every request carries a deadline', typeof NET_TIMEOUT_MS === 'number' && NET_TIMEOUT_MS >= 5000)
 }
 
+// ── the history walk needs a real cursor, not a date (DateSent filters are day-granular) ──
+{
+  const c = recorder({ body: {
+    messages: [{ sid: 'SMA', direction: 'inbound', to: '+1555', from: '+1666', body: 'older', status: 'received', date_sent: '2026-09-20T08:00:00Z' }],
+    next_page_uri: '/2010-04-01/Accounts/AC0123456789abcdef0123456789abcdef/Messages.json?PageSize=200&Page=1&PageToken=PA9xyz',
+  } })
+  const page = await provider(c).listMessagesPage({ to: '+1555', sinceIso: '2026-09-01', throughIso: '2026-09-21', pageSize: 200 })
+  const url = c.calls[0].url
+  ok('walk: the upper bound is inclusive so nothing on the boundary day is skipped', url.includes('DateSent%3C%3D=2026-09-21'), url)
+  ok('walk: the page size is the walk\'s own, not the poll default', url.includes('PageSize=200'), url)
+  eq('walk: the opaque cursor from next_page_uri is handed back', page.nextToken, 'PA9xyz')
+  eq('walk: the page carries the mapped rows', page.messages.length, 1)
+  eq('walk: mapped exactly like the poll path does', page.messages[0].direction, 'in')
+
+  const c2 = recorder({ body: { messages: [] } })
+  const last = await provider(c2).listMessagesPage({ to: '+1555', pageToken: 'PA9xyz' })
+  ok('walk: a cursor is passed through as PageToken', c2.calls[0].url.includes('PageToken=PA9xyz'), c2.calls[0].url)
+  eq('walk: no next page means the cursor is null (that is how the walk ends)', last.nextToken, null)
+
+  const rows = await provider(recorder({ body: { messages: [{ sid: 'SMB', direction: 'inbound', to: '+1555', from: '+1666', body: 'x', status: 'received', date_sent: '2026-09-20T08:00:00Z' }] } })).listMessages({ to: '+1555' })
+  ok('walk: listMessages still answers with a plain array (the poll path is unchanged)', Array.isArray(rows) && rows.length === 1, JSON.stringify(rows))
+}
+
 console.log(`\ntwilio.selfcheck: ${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

@@ -32,6 +32,7 @@ process.env.FATIAO_PHONE_PROVIDER = 'mock'
 process.env.FATIAO_DATA_ROOT = root
 
 const backend = await import('./backend.js')
+const store = await import('./store.js')
 
 /** A bridge with exactly the members the pack may use, recording what it was handed. */
 function makeBridge(seat = 'main') {
@@ -43,7 +44,7 @@ function makeBridge(seat = 'main') {
     seat,
     slug: 'agent-phone',
     dataDir: join(root, 'agent', 'plugins', 'agent-phone', 'data'),
-    log: () => {},
+    log: (...a) => { if (process.env.PHONE_DEBUG_LOG) console.log('   [pack log]', ...a) },
     registerTool: (n, fn) => tools.set(n, fn),
     registerService: (n, fn) => services.set(n, fn),
     onLifecycle: (fn) => lifecycle.push(fn),
@@ -538,6 +539,116 @@ try {
 
     disposeBrowser()
   }
+
+  // ── history backfill: the book lives on this machine, so a new device fills it from upstream ──
+  // ── history backfill: the book lives on this machine, so a new device fills it from upstream ──
+  // ── history backfill: the book lives on this machine, so a new device fills it from upstream ──
+  {
+    console.log('\n— history backfill —')
+    const day = 24 * 3600_000
+    const now = Date.now()
+    writeFileSync(join(configDir, 'config.json'), JSON.stringify({
+      'account-sid': 'AC0123456789abcdef0123456789abcdef',
+      'auth-token': 'fedcba9876543210fedcba9876543210',
+      'log-keep-days': 30,
+    }), 'utf-8')
+
+    // A new machine: empty book, empty pool. Bring the account's number in and seed upstream
+    // history the incremental poll can never see (everything older than the last day).
+    // `FATIAO_DATA_ROOT` wins over the setDataRoot service, so a dedicated device root is made
+    // by swapping the env var — that also gives this block its own empty book and pool.
+    const prevRoot = process.env.FATIAO_DATA_ROOT
+    const device = join(root, 'history-device')
+    process.env.FATIAO_DATA_ROOT = device
+    // Number sync builds the adapter (first use) without running the walk.
+    const synced = await svc('phoneSyncNumbers')
+    const candidate = (synced.candidates || [])[0]
+    ok('backfill: the account offers a number to add', !!candidate, JSON.stringify(synced))
+    const put = await call('numbers', { action: 'add', number: candidate.phone })
+    ok('backfill: a fresh machine puts it in the pool', put.ok, JSON.stringify(put))
+    const to = put.ok ? put.added.phone : candidate.phone
+
+    const deep = [
+      ['三天前的验证码', now - 3 * day],
+      ['十天前的验证码', now - 10 * day],
+      ['窗口内最老一条', now - 29 * day],
+      ['超出保留期的一条', now - 35 * day],
+    ]
+    for (const [text, at] of deep) {
+      const r = await svc('phoneMockInject', { to, from: '+86100009000', text, at })
+      ok(`backfill: seed “${text}” upstream`, r.ok && r.injected, JSON.stringify(r))
+    }
+
+    const first = await svc('phoneRecords', { kind: 'sms', limit: 100 })
+    const texts = (first.records || []).map((r) => r.text)
+    ok('backfill: history older than the incremental window is pulled in',
+      texts.includes('三天前的验证码') && texts.includes('十天前的验证码'), JSON.stringify(texts.slice(0, 6)))
+    ok('backfill: it walks right up to the keep-days edge', texts.includes('窗口内最老一条'), JSON.stringify(texts.slice(0, 6)))
+    ok('backfill: nothing past the keep window is kept',
+      !texts.includes('超出保留期的一条'), JSON.stringify(texts.slice(0, 6)))
+    ok('backfill: the panel is told what was added and the target window',
+      first.history && first.history.added === 3 && first.history.targetDays === 30, JSON.stringify(first.history))
+    ok('backfill: an old row lands already read — pages of history must not light the unread badge',
+      (first.records || []).some((r) => r.text === '三天前的验证码' && r.read === true),
+      JSON.stringify((first.records || []).filter((r) => r.text === '三天前的验证码').map((r) => r.read)))
+    const fromAt = first.history && first.history.fromAt
+    ok('backfill: fromAt names the oldest row the book now holds',
+      Number.isFinite(fromAt) && Math.abs(fromAt - (now - 29 * day)) < 2000, new Date(fromAt || 0).toISOString())
+
+    const second = await svc('phoneRecords', { kind: 'sms', limit: 100 })
+    ok('backfill: a later check adds nothing it already has',
+      second.history && second.history.added === 0, JSON.stringify(second.history))
+    ok('backfill: an explored-out walk stays quiet instead of re-asking upstream forever',
+      second.history && second.history.done === true, JSON.stringify(second.history))
+
+    const viaTool = await call('sms', { action: 'inbox', limit: 3 })
+    ok('backfill: the tool path hands the model the same progress',
+      viaTool.ok && viaTool.history && viaTool.history.targetDays === 30, JSON.stringify(viaTool && viaTool.history))
+
+    // ── a machine that has never seen the account fills several pages in one check ──
+    {
+      const fresh = join(root, 'fresh-device')
+      process.env.FATIAO_DATA_ROOT = fresh
+      await svc('phoneSyncNumbers')
+      // Same account number as the other device: its pool is empty, so add it there too.
+      const put2 = await call('numbers', { action: 'add', number: to })
+      ok('backfill: the second fresh machine gets the number into its pool', put2.ok, JSON.stringify(put2))
+      const seeds = []
+      for (let i = 0; i < 1200; i += 1) {
+        const seeded = await svc('phoneMockInject', {
+          to,
+          from: '+86100009001',
+          text: `old-${i}`,
+          at: now - 2 * day - i * 30 * 60_000,
+        })
+        seeds.push(seeded.injected)
+      }
+      const one = await svc('phoneRecords', { kind: 'sms', limit: 100 })
+      ok('backfill: a fresh device takes several pages in its first check',
+        one.history && one.history.added >= 900 && one.history.done === false, JSON.stringify(one.history))
+      const two = await svc('phoneRecords', { kind: 'sms', limit: 100 })
+      ok('backfill: after that it steps exactly one page per check',
+        two.history && two.history.added >= 190 && two.history.added <= 200, JSON.stringify(two.history))
+
+      // Keep refreshing the way a person would; the walk must converge and stay duplicate-free.
+      let guard = 0
+      let last = two
+      while (guard < 40 && last.history && last.history.done === false) {
+        last = await svc('phoneRecords', { kind: 'sms', limit: 100 })
+        guard += 1
+      }
+      ok('backfill: repeated checks converge on the whole window', last.history && last.history.done === true, JSON.stringify(last.history))
+      ok('backfill: the deepest seeded row arrives (the walk really walked)',
+        !!store.findRecordBySid(fresh, 'sms', seeds[seeds.length - 1]), String(seeds[seeds.length - 1]))
+      ok('backfill: a slightly newer seeded row is in the book too',
+        !!store.findRecordBySid(fresh, 'sms', seeds[0]), String(seeds[0]))
+      const bookSids = store.readLog(fresh).records.map((r) => r.sid)
+      ok('backfill: no duplicates were created by the walk',
+        new Set(bookSids).size === bookSids.length, JSON.stringify({ rows: bookSids.length, unique: new Set(bookSids).size }))
+      process.env.FATIAO_DATA_ROOT = prevRoot
+    }
+  }
+
 
   dispose()
 } finally {

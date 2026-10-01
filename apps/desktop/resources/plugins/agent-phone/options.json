@@ -53,8 +53,8 @@
       "labelEn": "Keep records for (days)",
       "type": "number",
       "default": 30,
-      "description": "短信与通话记录在本机保留多少天（1–3650），过期的自动清理。录音文件按同样的天数清理。",
-      "descriptionEn": "How many days SMS and call records are kept on this machine (1–3650); older ones are pruned automatically. Recording files are pruned on the same schedule."
+      "description": "短信与通话记录在本机保留多少天（1–3650），过期的自动清理、录音文件同样。刷新时按同一个天数回头补齐上游历史（换设备/新装的机器上，历史靠这样补回来），所以改大它既保留更久、也会把更早的记录拉回来。",
+      "descriptionEn": "How many days SMS and call records are kept on this machine (1–3650); older ones are pruned automatically, recordings with them. A refresh also walks upstream history back this same number of days — that is how a new device or a fresh install refills its book — so raising it keeps more and pulls older records in."
     }
   ]
 }

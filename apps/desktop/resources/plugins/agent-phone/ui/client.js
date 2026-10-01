@@ -123,6 +123,8 @@ return (ctx) => {
     "voice.en-male": "English male",
     "err.optionUnknown": "Unknown option: {key}",
     "err.optionBadValue": "That value is not allowed: {key} = {value}",
+    "records.historyBackfill": "Backfilled back to {date} · target {days} days",
+    "records.historyComplete": "History fully backfilled ({days} days)",
     "diag.never": "not yet",
     "diag.lastCheck": "Last check: {last}",
     "diag.errorLine": "Last error: {error}",
@@ -187,6 +189,16 @@ return (ctx) => {
     if (!ms || Number.isNaN(ms)) return ''
     try {
       return new Date(ms).toLocaleString()
+    } catch (err) {
+      return ''
+    }
+  }
+
+  const fmtDay = (value) => {
+    const ms = typeof value === 'number' ? value : Date.parse(value)
+    if (!ms || Number.isNaN(ms)) return ''
+    try {
+      return new Date(ms).toLocaleDateString()
     } catch (err) {
       return ''
     }
@@ -655,7 +667,11 @@ return (ctx) => {
       const rows = res && Array.isArray(res.records) ? res.records : []
       // The check result rides along: without it a failed upstream check looks exactly like
       // "no records" and the refresh button appears dead.
-      const check = { checkedAt: (res && res.checkedAt) || '', fetchError: (res && res.fetchError) || '' }
+      const check = {
+        checkedAt: (res && res.checkedAt) || '',
+        fetchError: (res && res.fetchError) || '',
+        history: (res && res.history) || null,
+      }
       if (tab === 'sms') {
         const unreadIds = rows.filter((r) => r && r.direction === 'in' && !r.read).map((r) => r.id)
         if (unreadIds.length) {
@@ -950,6 +966,24 @@ return (ctx) => {
               'div',
               { key: 'rec-' + (rec.id || i), style: { padding: '8px 0', borderTop: '1px solid var(--ft-border, rgba(128,128,128,0.2))' } },
               rowChildren,
+            ),
+          )
+        }
+      }
+      // How far back the local book goes: the refresh walks history one page at a time, so say
+      // where it has got to instead of leaving "why are only some records here?" a mystery.
+      if (recState && recState.history) {
+        const hist = recState.history
+        const days = String(Number(hist.targetDays) || 0)
+        const back = fmtDay(hist.fromAt)
+        if (hist.done || back) {
+          recRows.push(
+            h(
+              Paragraph,
+              { key: 'rec-history', type: 'secondary', style: { marginTop: 8, marginBottom: 0 } },
+              hist.done
+                ? tx('records.historyComplete', { days: days })
+                : tx('records.historyBackfill', { date: back || '—', days: days }),
             ),
           )
         }

@@ -306,6 +306,8 @@ async function smsInbox(args) {
     // When the check itself failed, the model must not present a stale book as fresh.
     checkedAt: fetched.ok ? new Date(fetched.at).toISOString() : null,
     fetchError: fetched.ok ? null : fetched.error,
+    // Same walk as the panel does, so a tool call tells the model how far back the book goes.
+    history: fetched.ok && fetched.history ? fetched.history : null,
     messages: records.map((r) => ({
       id: r.id,
       when: new Date(r.createdAt).toISOString(),
@@ -630,9 +632,17 @@ async function fetchNow() {
     const statusUpdates = await refreshPending(provider, root, now)
     const received = await pollInbound(provider, root, now)
     store.setLastPollAt(root, now)
+    let history = null
+    try {
+      history = await backfillHistory(provider, root, now)
+    } catch (err) {
+      // A backfill hiccup must not turn a good check into a failed one: the new mail already
+      // landed, and the next refresh resumes the walk where this one stopped.
+      log(`history backfill skipped: ${errorMessage(err)}`)
+    }
     pruneOldRecords(root, now)
     lastFetch = { at: now, error: '' }
-    return { ok: true, at: now, statusUpdates, received }
+    return { ok: true, at: now, statusUpdates, received, history }
   } catch (err) {
     lastFetch = { at: now, error: errorMessage(err) }
     log(`fetch failed: ${lastFetch.error}`)
@@ -726,6 +736,96 @@ async function pollInbound(provider, root, now) {
  * Drop records older than the retention window. Runs as part of a fetch (the only time the
  * book grows), so retention needs no timer either.
  */
+/**
+ * How many messages one history page may carry. Twilio's own ceiling for /Messages.json is 1000;
+ * 200 keeps a refresh snappy and the responses small.
+ */
+const HISTORY_PAGE = 200
+
+/**
+ * A machine that has never seen this account (a new device, a fresh profile) walks back several
+ * pages on its first check so it fills up in one go; after that a single page per check keeps
+ * every refresh cheap, and repeated refreshes keep walking further back until the window floor.
+ */
+const HISTORY_FIRST_PAGES = 5
+/**
+ * Pull older inbound SMS into the local book.
+ *
+ * Records live on this machine only, so a new device starts with an empty book while the
+ * incremental poll covers just the last day. This walks upstream backwards — one page per check,
+ * continuing from Twilio's own PageToken cursor — until the ledger reaches the keep-days floor
+ * (the same number the pruner uses; anything older would be deleted in the same refresh anyway)
+ * or upstream runs out.
+ *
+ * Why a cursor and not a date: `DateSent` filters are day-granular, so asking again with a date
+ * cursor re-reads the same page and silently drops whatever fell past the page boundary.
+ *
+ * Backfilled rows land as read: pages of old history must not light up the unread badge.
+ */
+async function backfillHistory(provider, root, now) {
+  const cfg = currentConfig()
+  const floorMs = now - cfg.keepDays * 24 * 3600_000
+  const rows = listNumbers(root).filter((r) => r.enabled && r.canSms)
+  const marks = store.readBackfillState(root)
+  let added = 0
+  let done = true
+  for (const n of rows) {
+    const mark = marks[n.id] || {}
+    // Upstream had nothing older inside this window, and the window has not grown since.
+    if (mark.exhausted && mark.floorDays === cfg.keepDays) continue
+    const oldest = store.oldestRecordAt(root, n.id, 'sms')
+    if (oldest && oldest <= floorMs) continue
+    let token = mark.token || null
+    // A machine that has never seen this account fills up in one go; afterwards a single page
+    // per check keeps every refresh cheap and repeated refreshes keep walking deeper.
+    const budget = token || oldest ? 1 : HISTORY_FIRST_PAGES
+    let exhausted = false
+    for (let page = 0; page < budget; page += 1) {
+      const res = await provider.listMessagesPage({
+        to: n.phone,
+        sinceIso: isoDate(floorMs),
+        // The first page of a walk seeks past what the book already holds (the filter is
+        // day-granular, the sid dedupe cleans up the overlap); the cursor then walks deeper.
+        throughIso: token ? undefined : isoDate(oldest || now),
+        pageToken: token || undefined,
+        pageSize: HISTORY_PAGE,
+      })
+      const inbound = res.messages.filter((m) => m.direction === 'in' && m.at >= floorMs)
+      // One batched write per page: a first walk can carry a thousand rows, and the store
+      // rewrites the whole book on every upsert.
+      added += store.upsertRecords(
+        root,
+        inbound.map((m) => ({
+          kind: 'sms',
+          numberId: n.id,
+          ourNumber: n.phone,
+          peer: m.peer,
+          direction: 'in',
+          text: m.text,
+          sid: m.sid,
+          status: m.status || 'received',
+          createdAt: m.at,
+          // Old history lands read: it must not light up the unread badge.
+          read: true,
+        })),
+      )
+      token = res.nextToken
+      if (!token) {
+        exhausted = true
+        break
+      }
+      if (inbound.length && Math.min(...inbound.map((m) => m.at)) <= floorMs) {
+        exhausted = true
+        break
+      }
+    }
+    store.setBackfillState(root, n.id, { token, floorDays: cfg.keepDays, exhausted })
+    if (!exhausted) done = false
+  }
+  if (added) log(`backfilled ${added} older sms`)
+  return { added, done, fromAt: store.oldestRecordAt(root, null, 'sms'), targetDays: cfg.keepDays }
+}
+
 function pruneOldRecords(root, now) {
   const cfg = currentConfig()
   const { dropped, recordings } = store.pruneRecords(root, cfg.keepDays, now)
@@ -1020,6 +1120,7 @@ async function serviceRecords(args) {
     kind,
     checkedAt: fetched.ok ? new Date(fetched.at).toISOString() : null,
     fetchError: fetched.ok ? null : fetched.error,
+    history: fetched.ok && fetched.history ? fetched.history : null,
     records: rows.map((r) => ({
       ...r,
       // Composed here, not read from the book: the same record explains itself in whatever
@@ -1127,7 +1228,14 @@ export function register(bridge) {
     const state = mockProvider?.__state
     if (!state) return fail(msg('err.mockNotReady'))
     const to = normalizePhone(args?.to) || listNumbers(resolveDataRoot())[0]?.phone
-    const injected = mockProvider.__injectInbound({ to, from: normalizePhone(args?.from) || '+15551234567', text: String(args?.text ?? '') })
+    const injected = mockProvider.__injectInbound({
+      to,
+      from: normalizePhone(args?.from) || '+15551234567',
+      text: String(args?.text ?? ''),
+      // Fixture hook: a timestamp lets the selfcheck seed history the incremental poll can never
+      // see (anything older than the last day).
+      at: Number(args?.at) > 0 ? Number(args.at) : undefined,
+    })
     return ok({ injected: injected.sid })
   }))
 

@@ -141,6 +141,69 @@ export function listRecords(dataRoot, opts = {}) {
   return rows.slice(-max).reverse()
 }
 
+/**
+ * Append a batch of records in one read + one write. A history backfill can hand over a thousand
+ * rows in a single check, and upserting them one by one re-reads and rewrites the whole file each
+ * time. Existing sids are skipped, so a page that overlaps what we hold is harmless.
+ */
+export function upsertRecords(dataRoot, rows) {
+  if (!Array.isArray(rows) || !rows.length) return 0
+  const log = readLog(dataRoot)
+  const seen = new Set(log.records.map((r) => `${r.kind}:${r.sid}`))
+  let added = 0
+  for (const row of rows) {
+    if (!row || !row.sid) continue
+    const key = `${row.kind}:${row.sid}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    log.records.push({ id: `r${log.nextNum}`, ...row })
+    log.nextNum += 1
+    added += 1
+  }
+  if (added) persist(dataRoot, log)
+  return added
+}
+
+/**
+ * The oldest record we already hold — the cursor the history backfill walks backwards from.
+ * `numberId` null/undefined means "across every number" (the panel's progress line).
+ * Returns null when the book has nothing of that kind yet.
+ */
+export function oldestRecordAt(dataRoot, numberId, kind = 'sms') {
+  let oldest = null
+  for (const r of readLog(dataRoot).records) {
+    if (kind && r.kind !== kind) continue
+    if (numberId != null && r.numberId !== numberId) continue
+    const at = Number(r.createdAt) || 0
+    if (at && (oldest === null || at < oldest)) oldest = at
+  }
+  return oldest
+}
+
+/** Where each number's history walk stopped: the upstream cursor plus why it stopped. */
+export function backfillFile(dataRoot) {
+  return dataRoot ? join(dataRoot, 'backfill.json') : ''
+}
+
+export function readBackfillState(dataRoot) {
+  const file = backfillFile(dataRoot)
+  if (!file || !existsSync(file)) return {}
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf-8'))
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  } catch {
+    return {}
+  }
+}
+
+export function setBackfillState(dataRoot, numberId, patch) {
+  const file = backfillFile(dataRoot)
+  if (!file || !numberId) return
+  const state = readBackfillState(dataRoot)
+  state[numberId] = { ...(state[numberId] || {}), ...patch }
+  writeJsonAtomic(file, state)
+}
+
 export function markRead(dataRoot, ids) {
   const want = new Set((ids ?? []).map(String))
   if (!want.size) return 0
