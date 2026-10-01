@@ -3,6 +3,7 @@ import { FatiaoErrorCode } from '@fatiao/shared'
 import { WEB_SEARCH_TOOL, pickRandomUA } from './webSearch'
 import { assertSafeUrl, assertResolvedIp } from './urlGuard'
 import { fetchWithBrowser } from './browserFetch'
+import { buildFetchReceipt, contentIsEmpty, EMPTY_CONTENT_MESSAGE } from './fetchReceipt'
 import { buildHeaders, webCookieJar } from './webSession'
 import type { Observation, ToolDef } from './types'
 
@@ -12,6 +13,20 @@ const DEFAULT_MAX_BYTES = 2 * 1024 * 1024 // 2 MB
 const DEFAULT_TIMEOUT_MS = 30_000 // 30 s
 const MAX_REDIRECTS = 10
 const MAX_CHUNK_WAIT_MS = 60_000 // 60 s total body read
+
+/**
+ * F15: a successful fetch with no readable text is a FAILURE, not an empty success.
+ * Returning `ok:true` with an empty body is what let the model fill the gap from
+ * memory — the deck looked sourced while being invented. The message carries the
+ * instruction (and the URL) so the model can retry or report honestly.
+ */
+function emptyBody(url: string): Observation {
+  return {
+    ok: false,
+    message: `${EMPTY_CONTENT_MESSAGE}（url=${url}）`,
+    fatiaoCode: FatiaoErrorCode.FETCH_EMPTY,
+  }
+}
 
 // ── HTML → Markdown via readability + turndown + linkedom ──
 
@@ -334,15 +349,23 @@ export const WEB_FETCH_TOOL: ToolDef = {
           return { ok: false, message: `Response body exceeds ${DEFAULT_MAX_BYTES} bytes`, fatiaoCode: FatiaoErrorCode.FETCH_TOO_LARGE }
         }
         const { markdown, title } = await htmlToMarkdown(b.html, b.finalUrl)
+        if (contentIsEmpty(markdown)) return emptyBody(b.finalUrl)
         return {
           ok: true,
-          value: { markdown, title, url: b.finalUrl, contentType: 'text/html' },
+          value: {
+            markdown,
+            title,
+            url: b.finalUrl,
+            contentType: 'text/html',
+            effective: buildFetchReceipt(b.finalUrl, a.timeoutMs, DEFAULT_MAX_BYTES, MAX_REDIRECTS, 'browser'),
+          },
         }
       }
 
       // 5. Convert HTML to Markdown
       const html = rawHtml
       const { markdown, title } = await htmlToMarkdown(html, result.finalUrl)
+      if (contentIsEmpty(markdown)) return emptyBody(result.finalUrl)
 
       return {
         ok: true,
@@ -351,6 +374,10 @@ export const WEB_FETCH_TOOL: ToolDef = {
           title,
           url: result.finalUrl,
           contentType: result.contentType,
+          // F15 receipt: the parameters that actually took effect (the schema
+          // default for timeoutMs, the fixed maxBytes ceiling, the redirect budget,
+          // and which path served the body) — so the model never has to guess.
+          effective: buildFetchReceipt(result.finalUrl, a.timeoutMs, DEFAULT_MAX_BYTES, MAX_REDIRECTS, 'http'),
         },
       }
     } catch (err: unknown) {
