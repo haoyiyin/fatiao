@@ -292,11 +292,17 @@ async function stage({ platform, engine, out, from, forceRegistry }) {
           tarballIntegrity: source.integrity,
           tarballSha256: source.tarballSha256,
         },
-        // Runtime contract for P1-C2: the kit resolves the engine by module name,
-        // so <resources>/office/<platform> must be added to NODE_PATH.
+        // Runtime contract for P1-C2: the kit resolves the engine by module name
+        // (`require.resolve('@deepseek-ai/libreoffice-kit-<target>/package.json')`),
+        // so the staged tree must take part in Node's module resolution.
+        //
+        // 层级很关键：NODE_PATH 里的每个条目都**被当作 node_modules 目录**使用
+        // （查找是 <entry>/<包名>），所以条目必须是包含 @deepseek-ai/… 的那层，
+        // 即 <stagedRoot>/node_modules，而不是 <stagedRoot> 本身。写高一层会导致
+        // 一条也解析不到（P1-C2 自检已实测并钉住这条）。
         layout: {
           stagedRoot: `node_modules/${name}`,
-          nodePathEntry: `office/${platform}  (i.e. the parent of node_modules/ — set NODE_PATH to this)`,
+          nodePathEntry: `office/${platform}/node_modules  (NODE_PATH entry: used AS a node_modules dir, i.e. it directly contains ${name})`,
           resolveBy: `require.resolve('${name}/package.json')`,
         },
         stagedAt: new Date().toISOString(),

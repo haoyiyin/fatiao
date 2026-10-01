@@ -25,7 +25,7 @@
 
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -167,6 +167,21 @@ try {
     assert(typeof receipt.scriptVersion === 'string', `receipt records the script version (${receipt.scriptVersion})`)
     assert(typeof receipt.source.tarballSha256 === 'string' || typeof receipt.source.path === 'string', `receipt records the source (${receipt.source.kind}${receipt.source.tarballSha256 ? ` sha256 ${receipt.source.tarballSha256}` : ` ${receipt.source.path}`})`)
     assert(/NODE_PATH/.test(receipt.layout.nodePathEntry), 'receipt documents the NODE_PATH runtime contract')
+    // NODE_PATH 条目被当成 node_modules 目录用（查找是 <entry>/<包名>）：写高一层就一条都解析不到。
+    assert(
+      receipt.layout.nodePathEntry.startsWith('office/win32-x64/node_modules'),
+      'receipt NODE_PATH entry is the dir that directly contains the engine package',
+    )
+    // electron-builder 的 extraResources 必须落到 <resources>/office/<platform>/，否则
+    // verify-bundled-payloads（按 office/<platform>/ 门禁）会红，且打包后运行时按同一路径找引擎会找不到。
+    for (const yml of ['electron-builder.yml', 'electron-builder.arm64.yml']) {
+      const text = readFileSync(join(REPO, 'apps', 'desktop', yml), 'utf8')
+      const mapped = [...text.matchAll(/- from: resources\/office\/([a-z0-9-]+)\n\s+to: (\S+)/g)].map((m) => [m[1], m[2]])
+      assert(mapped.length > 0, `${yml}: declares the engine extraResources entry`)
+      for (const [from, to] of mapped) {
+        assert(to === `office/${from}`, `${yml}: resources/office/${from} must land at office/${from} (got ${to})`)
+      }
+    }
 
     // MPL-2.0 obligations: licences + corresponding sources + manifest ride along.
     const licenses = existsSync(join(pkgDir, 'licenses')) ? readdirSync(join(pkgDir, 'licenses')).sort() : []

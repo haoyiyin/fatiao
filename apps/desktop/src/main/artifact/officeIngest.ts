@@ -3,6 +3,7 @@ import { readFileSync } from 'fs'
 import { UI_CJK_STACK } from '@fatiao/shared'
 import type { ArtifactContent, ArtifactFormatType } from './schema'
 import { parseXlsxFirstSheet, sanitizeOfficeHtml } from './officeHtmlSanitize'
+import { convertWithEngine, type ConverterRequest, type EngineOutcome } from './officeEngine'
 
 // xlsx preview is a bare table with no typography, so it rendered in the card's default while doc/deck
 // previews got the CJK chain from the wrapper — the sheet looked like a different product. Reuse the
@@ -99,11 +100,45 @@ export function officeFileContent(opts: {
   }
 }
 
+/** A caller-requested engine PDF for an imported office file. */
+export type IngestOfficePdfRequest = ConverterRequest & {
+  abs: string
+  ext: OfficeExt
+  /** Must not exist yet: the engine rejects an existing output path (see officeEngine.convertWithEngine). */
+  outPath: string
+  signal?: AbortSignal
+}
+
+/**
+ * The `.docx/.pptx/.xlsx → PDF` road of the import pipeline (P1-C2). `render()` is the engine's
+ * PDF entry point, so this is the one op the card path needs.
+ *
+ * This is deliberately additive: a file card can carry `previewHtml` / `previewRef` — HTML only — so
+ * the PDF is written for the callers that can carry one (PDF export of an imported file, and the
+ * preview once the card schema grows a PDF slot) and it never changes what `ingestOffice` /
+ * `ingestOfficeHtml` return. Fail-closed and non-throwing: an engine that is not staged answers
+ * `{ ok: false, code: E_OFFICE_BINARY_MISSING }` and the caller keeps today's path. An abort still
+ * throws (the caller's own cancellation must reach the abort machinery).
+ */
+export async function ingestOfficePdf(opts: IngestOfficePdfRequest): Promise<EngineOutcome> {
+  return convertWithEngine({
+    inputPath: opts.abs,
+    outputPath: opts.outPath,
+    op: 'render',
+    signal: opts.signal,
+    engineRoot: opts.engineRoot,
+    platform: opts.platform,
+    probeFrom: opts.probeFrom,
+    timeoutMs: opts.timeoutMs,
+    fontFallbacks: opts.fontFallbacks,
+  })
+}
+
 /**
  * Render office file to sanitized html string for use as file-card preview.
  * Null = not previewable / parse failed. Caller decides previewHtml vs previewRef.
  */
-export async function ingestOfficeHtml(opts: {
+async function previewOfficeHtml(opts: {
   abs: string
   ext: OfficeExt
   signal?: AbortSignal
@@ -158,6 +193,37 @@ export async function ingestOfficeHtml(opts: {
 
 function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+/**
+ * File-card preview for an imported office file — the existing entry point, unchanged.
+ *
+ * The only addition is the opt-in engine road: when the caller passes `pdfFallback` (and the native
+ * preview produced nothing) we ask the engine for a PDF of the same file through this same entry.
+ * Without `pdfFallback` this is byte-for-byte today's behaviour; with it, an engine that is not
+ * staged changes nothing but a log line. The card contract (html string | null) is untouched — the
+ * PDF is the caller's deliverable, and a failure is never allowed to break the import.
+ */
+export async function ingestOfficeHtml(opts: {
+  abs: string
+  ext: OfficeExt
+  signal?: AbortSignal
+  /** Opt-in: render the source to `outPath` (PDF) when the native preview cannot be built. */
+  pdfFallback?: Omit<IngestOfficePdfRequest, 'abs' | 'ext' | 'signal'>
+}): Promise<string | null> {
+  const html = await previewOfficeHtml(opts)
+  if (html === null && opts.pdfFallback) {
+    const pdf = await ingestOfficePdf({ abs: opts.abs, ext: opts.ext, signal: opts.signal, ...opts.pdfFallback })
+    if (!pdf.ok) {
+      // Non-fatal by design: the card keeps the (absent) preview it had, plus one visible reason.
+      try {
+        console.warn(`[artifact] engine PDF fallback for ${opts.ext} skipped: ${pdf.code} ${pdf.message}`)
+      } catch {
+        /* logging must never break an import */
+      }
+    }
+  }
+  return html
 }
 
 /**

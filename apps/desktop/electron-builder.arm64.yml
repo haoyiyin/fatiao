@@ -83,7 +83,7 @@ win:
       to: steam_api64.dll
   # DeepSeek LibreOffice engine, staged by scripts/stage-office-engine.mjs
   # (`stage-office-engine.mjs --platform win32-arm64`). Ships as extraResources →
-  # <install>/resources/office/ so verify-bundled-payloads.mjs --dir <resources>
+  # <install>/resources/office/<platform>/ so verify-bundled-payloads.mjs --dir <resources>
   # finds the same path it gates. Per-platform, hence the platform-scoped key:
   # one top-level entry cannot branch on the target platform/arch. Never
   # asar/asarUnpack — 184 MB of prebuilt LibreOffice stays outside app.asar, and
@@ -91,7 +91,7 @@ win:
   # resources/** can never be pulled into the archive.
   extraResources:
     - from: resources/office/win32-arm64
-      to: office
+      to: office/win32-arm64
 nsis:
   oneClick: true
   perMachine: false
@@ -120,7 +120,7 @@ mac:
   # darwin-arm64 payload; staged by `stage-office-engine.mjs --platform darwin-arm64`.
   extraResources:
     - from: resources/office/darwin-arm64
-      to: office
+      to: office/darwin-arm64
 linux:
   icon: build/icon.png
   category: Utility
@@ -132,4 +132,4 @@ linux:
   # under its own platform id (stage-office-engine.mjs --platform linux-x64).
   extraResources:
     - from: resources/office/linux-x64
-      to: office
+      to: office/linux-x64
