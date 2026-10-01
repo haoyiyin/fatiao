@@ -16,6 +16,7 @@ import base64
 import importlib.util
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -55,6 +56,32 @@ check("doctor exits 0", doctor.returncode == 0, doctor.stderr[-200:])
 check("doctor prints python=, version=, python-pptx=",
       "python=" in doctor.stdout and "version=" in doctor.stdout and "python-pptx=" in doctor.stdout,
       doctor.stdout[:200])
+
+# ── doctor must survive a STALE sibling skill (issue #7 P0-2 — found on the real
+# machine): a present-but-older fatiao-docs makes office.resolve_office_cli() raise
+# AttributeError, which used to escape doctor and exit 1 with a traceback. The helper's
+# own contract is "never raises -- doctor must keep working without it", so the office
+# backend has to degrade to MISSING instead. ─────────────────────────────────────
+stale_root = tmp / "stale-skills"
+shutil.copytree(ROOT / "scripts", stale_root / "fatiao-slides" / "scripts")
+stale_office = stale_root / "fatiao-docs" / "scripts" / "office"
+stale_office.mkdir(parents=True)
+(stale_office / "soffice.py").write_text(
+    "# stale sibling: this older office.soffice has no resolve_office_cli()\n"
+    "\n"
+    "def something_else() -> None:\n"
+    "    return None\n",
+    encoding="utf-8",
+)
+stale = subprocess.run(
+    [PY, str(stale_root / "fatiao-slides" / "scripts" / "deck.py"), "doctor"],
+    capture_output=True, text=True, encoding="utf-8", errors="replace",
+)
+check("doctor survives a stale sibling office module (exit 0)", stale.returncode == 0, stale.stderr[-300:])
+check("doctor degrades the office backend to MISSING instead of crashing",
+      "libreoffice=MISSING" in stale.stdout, stale.stdout[:300])
+check("doctor still reports python/version/python-pptx with a stale sibling",
+      all(k in stale.stdout for k in ("python=", "version=", "python-pptx=")), stale.stdout[:200])
 
 stats = run("stats")
 pairs = dict(line.split("=", 1) for line in stats.stdout.strip().split("\n") if "=" in line)

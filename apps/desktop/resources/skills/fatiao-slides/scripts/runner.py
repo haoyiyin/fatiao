@@ -181,7 +181,16 @@ def probe_capabilities(python: Path | None = None) -> dict[str, object]:
             info["python_pptx"] = None
     info["office_backend"] = None
     office = _office_helper()
-    backend = office.resolve_office_cli() if office is not None else None
+    # A sibling fatiao-docs that is PRESENT but stale (an older office.soffice without
+    # this attribute) raises AttributeError, not ImportError — and that used to escape
+    # here and kill `doctor` (measured on the real machine: exit 1 with
+    # "module 'office.soffice' has no attribute 'resolve_office_cli'"). The helper's own
+    # contract is "never raises -- doctor must keep working without it", so any failure
+    # to resolve degrades to MISSING instead of taking the whole command down.
+    try:
+        backend = office.resolve_office_cli() if office is not None else None
+    except Exception:  # noqa: BLE001 - a broken sibling skill must not break doctor
+        backend = None
     if backend is not None:
         # `libreoffice` keeps its historical key (deck.py doctor prints the line and
         # SKILL.md's capability table mirrors it). It now names whichever backend won
