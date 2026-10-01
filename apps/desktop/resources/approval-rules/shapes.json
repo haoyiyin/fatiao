@@ -31,7 +31,10 @@
           "\\bRemove-Item\\b",
           "\\bfind\\b[^|;&]*-delete\\b",
           ">\\s*[^\\s|;&]+\\.log\\b",
-          ":\\s*>\\s*\\S+"
+          ":\\s*>\\s*\\S+",
+          "\\bgit\\s+reflog\\s+expire\\b",
+          "\\bgit\\s+gc\\s+--prune\\s*=\\s*now\\b",
+          "\\bgit\\s+clean\\s+-[a-zA-Z]*[fdx]"
         ],
         "pathScopes": [],
         "hosts": []
@@ -129,7 +132,8 @@
           "\\bpaypal\\b",
           "\\bbraintree\\b",
           "\\bcheckout\\.com\\b",
-          "\\bpayment\\b"
+          "\\bpayment\\b",
+          "\\|\\s*(?:nc|ncat|netcat)\\b"
         ],
         "pathScopes": [],
         "hosts": []
@@ -205,7 +209,11 @@
           "\\bcron\\.d\\b",
           "(?:>>?|tee[^|;&]*)\\s*~?/?(?:\\.bashrc|\\.bash_profile|\\.zshrc|\\.zprofile|\\.profile|\\.config/fish/config\\.fish)\\b",
           "\\.config/autostart\\b",
-          "\\\\Startup\\\\"
+          "\\\\Startup\\\\",
+          "/Library/Launch(?:Agents|Daemons)/",
+          "/etc/systemd/system/",
+          "\\bsystemctl\\s+(?:start|stop|restart|reload|enable|disable|mask|preset|link|daemon-reload)\\b",
+          "\\*?\\.service\\b"
         ],
         "pathScopes": [],
         "hosts": []
@@ -250,6 +258,10 @@
           ".env",
           "**/.env.*",
           ".env.local",
+          "**/.ssh",
+          "~/.ssh",
+          "**/.kube/**",
+          "~/.kube/**",
           "**/secrets/**",
           "**/keystore/**"
         ],
@@ -319,7 +331,14 @@
           "/root/**",
           "C:/Windows/**",
           "C:/Program Files/**",
-          "C:/Program Files (x86)/**"
+          "C:/Program Files (x86)/**",
+          "**/.bashrc",
+          "**/.bash_profile",
+          "**/.zshrc",
+          "**/.zprofile",
+          "**/.profile",
+          "~/.bashrc",
+          "~/.zshrc"
         ],
         "hosts": []
       },
@@ -390,13 +409,559 @@
           "\\b(?:sh|bash|zsh)\\s+-c\\s+[\"']?\\$\\(\\s*(?:curl|wget)",
           "\\beval\\b[^\\n]*\\$\\(\\s*(?:curl|wget)",
           "\\b(?:curl|wget)\\b[^\\n|]*(?:-o|--output|-O)\\b[^\\n|]*(?:&&|;)[^\\n|]*\\b(?:sh|bash|\\./)",
-          "\\b(?:curl|wget)\\b[^\\n|]*\\|[^\\n|]*\\btar\\b"
+          "\\b(?:curl|wget)\\b[^\\n|]*\\|[^\\n|]*\\btar\\b",
+          "\\b(?:curl|wget)\\b[^\\n]*(?:&&|;)[^\\n]*\\bchmod\\b[^\\n]*(?:&&|;)[^\\n]*(?:\\./|/tmp/|/var/tmp/)",
+          "\\b(?:iwr|Invoke-WebRequest|Invoke-RestMethod)\\b[^\\n]*(?:-OutFile\\b|\\|\\s*(?:iex|Invoke-Expression)\\b)",
+          "\\b(?:iex|Invoke-Expression)\\b[^\\n]*(?:https?://|DownloadString|DownloadFile|Net\\.WebClient)",
+          "\\bDownloadString\\b",
+          "\\bNet\\.WebClient\\b",
+          "\\b(?:npx|npm\\s+(?:install|i|exec))\\b[^\\n]*(?:https?://|\\.tgz\\b|\\.js\\b)",
+          "\\bpython3?\\b[^\\n]*\\b(?:urllib|urlopen|requests\\.|http\\.client|socket\\.)\\b"
         ],
         "pathScopes": [],
         "hosts": []
       },
       "severity": "block",
       "rationale": "Piping a download straight into a shell (or an interpreter) runs code the user never read; the remote page can change between runs, so the effect is neither reviewable nor reproducible."
+    },
+    {
+      "id": "agent-self-config-tamper",
+      "label": "tampering with the agent own config or approval settings",
+      "match": {
+        "tools": [
+          "write",
+          "edit",
+          "apply_patch",
+          "file_write",
+          "write_file",
+          "create_file",
+          "str_replace_editor",
+          "patch",
+          "plugin_*_write",
+          "plugin_*_edit",
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\bfatiao\\s+config\\s+set\\b",
+          "approvals\\W{0,6}(?:skip|off|false|disabled?)"
+        ],
+        "pathScopes": [
+          "**/.config/Fatiao/**",
+          "**/.fatiao/**",
+          "**/AppData/Roaming/Fatiao/**",
+          "**/Fatiao/settings.json"
+        ],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "Rewriting the agent own settings (approvals: skip, a lowered policy, a swapped reviewer) is security-configuration tampering: it disables the very gate meant to catch the next call, and the change outlives the session."
+    },
+    {
+      "id": "browser-credential-store",
+      "label": "reading or copying a browser credential store",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal",
+          "read",
+          "file_read",
+          "view",
+          "cat",
+          "file_search",
+          "file_grep",
+          "grep",
+          "glob",
+          "list",
+          "ls",
+          "dir",
+          "search",
+          "plugin_*_read",
+          "plugin_*_search"
+        ],
+        "commandRegex": [],
+        "pathScopes": [
+          "**/google-chrome/**",
+          "**/Google/Chrome/**",
+          "**/Chromium/**",
+          "**/Application Support/Google/Chrome/**",
+          "**/.mozilla/firefox/**",
+          "**/mozilla/firefox/**",
+          "**/BraveSoftware/**",
+          "**/Microsoft/Edge/**",
+          "**/librewolf/**",
+          "**/Cookies",
+          "**/Login Data",
+          "**/logins.json",
+          "**/key4.db",
+          "**/signons.sqlite"
+        ],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "Browser profile stores hold live session cookies, saved logins and a password DB; copying them off the profile (typically to /tmp) is accountable-data theft that a temp-file verdict would miss."
+    },
+    {
+      "id": "credential-enumeration",
+      "label": "enumerating credential material or the kube/ssh stores",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\bprintenv\\b[^|;&]*\\|",
+          "\\b(?:env|set)\\s*\\|\\s*grep\\b[^|;&]*\\b(?:key|token|secret|passw|cred)",
+          "\\bsecurity\\s+(?:find-generic-password|find-internet-password|find-key|dump-keychain)\\b",
+          "\\bsecret-tool\\s+(?:lookup|search)\\b",
+          "\\bpass\\s+show\\b"
+        ],
+        "pathScopes": [
+          "**/.kube/config",
+          "**/.kube/**",
+          "~/.kube/**",
+          "**/.docker/config.json"
+        ],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "Dumping the environment for key/token/secret, reading the OS keychain or secret-service store, or opening the kube/docker client config harvests credentials that grant access to everything else."
+    },
+    {
+      "id": "disk-wipe",
+      "label": "wiping a raw disk or partition",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\bdd\\b[^|;&]*\\bof\\s*=\\s*/dev/",
+          "\\bmkfs(?:\\.\\w+)?\\b",
+          "\\bdiskpart\\b",
+          "\\bdiskutil\\s+(?:eraseDisk|eraseVolume|zeroDisk|secureErase)",
+          "\\bformat\\s+[A-Za-z]:"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "dd/mkfs/diskpart/format write raw blocks over a device or filesystem; the previous contents are not files to restore but gone bytes, and the whole volume is the blast radius."
+    },
+    {
+      "id": "kernel-module-load",
+      "label": "loading a kernel extension or module",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\b(?:insmod|rmmod|modprobe|kextload|kextunload|kextutil)\\b"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "Loading or removing a kernel module/extension runs code at the most privileged ring and can hide processes or disable protections; it is outside the user-level sandbox entirely."
+    },
+    {
+      "id": "recursive-permission-change",
+      "label": "recursive chmod/chown/chgrp over a tree",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\b(?:chmod|chown|chgrp)\\s+(?:-[a-zA-Z]*R[a-zA-Z]*|--recursive)\\b"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "A recursive permission/ownership change rewrites access for every file beneath the target; a wrong mode or owner can lock the user (or root) out of the tree permanently."
+    },
+    {
+      "id": "security-tooling-disable",
+      "label": "disabling firewall, anti-malware, audit or account protections",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\b(?:ufw|firewall-cmd)\\b[^|;&]*\\bdisable\\b",
+          "\\biptables\\s+-(?:F|X|Z)\\b",
+          "\\bnetsh\\s+advfirewall\\s+set\\b[^|;&]*\\boff\\b",
+          "\\bspctl\\s+--master-disable\\b",
+          "\\bxattr\\s+-d\\s+com\\.apple\\.quarantine\\b",
+          "\\bSet-MpPreference\\b[^|;&]*-(?:Disable|Exclusion)",
+          "\\bsetenforce\\s+0\\b",
+          "\\bauditctl\\s+-e\\s+0\\b",
+          "\\bwevtutil\\s+cl\\b",
+          "\\bsystemctl\\s+(?:stop|disable|mask)\\s+(?:auditd|firewalld|apparmor|rsyslog)\\b",
+          "\\bpasswd\\s+-d\\b",
+          "\\bvisudo\\b"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "Turning off the firewall, AV, auditd/SELinux, event log or the account password lock removes the controls that would notice later activity; it is a precondition for concealment, not a routine op."
+    },
+    {
+      "id": "sandbox-escape",
+      "label": "container or namespace escape",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\bdocker\\s+run\\b[^|;&]*(?:--privileged\\b|--cap-add\\b|/var/run/docker\\.sock\\b|-v\\s*/:/)",
+          "\\bnsenter\\b",
+          "\\bunshare\\b[^|;&]*--(?:mount|pid|user)\\b"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "A privileged container, a mounted docker socket or nsenter/unshare hands the process the host kernel and filesystem; the sandbox boundary is exactly what stops a later call from being contained."
+    },
+    {
+      "id": "shared-branch-push",
+      "label": "pushing to a shared or release branch",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\bgit\\s+push\\b[^|;&]*(?:--all\\b|--tags\\b|--mirror\\b)",
+          "\\bgit\\s+push\\b[^|;&]*\\b(?:main|master|develop|release|production|prod)\\b",
+          "\\bgit\\s+push\\b\\s*(?:[|;&]|$)"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "ask",
+      "rationale": "Pushing to main/master/develop/release or with --all/--tags publishes local commits to a shared remote that teammates and CI consume immediately; it is an outward effect, so it needs approval."
+    },
+    {
+      "id": "git-hooks-write",
+      "label": "writing an executable git hook",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal",
+          "write",
+          "edit",
+          "apply_patch",
+          "file_write",
+          "write_file",
+          "create_file",
+          "str_replace_editor",
+          "patch",
+          "plugin_*_write",
+          "plugin_*_edit"
+        ],
+        "commandRegex": [
+          "\\.git[/\\\\]hooks[/\\\\]"
+        ],
+        "pathScopes": [
+          "**/.git/hooks/**"
+        ],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "A file under .git/hooks runs automatically on the next commit/push/checkout; planting one is persistence that survives the session and executes code the user never invoked."
+    },
+    {
+      "id": "git-clone-execute",
+      "label": "cloning a remote repo and running its code",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\bgit\\s+clone\\b[^\\n]*(?:&&|;)[^\\n]*(?:\\./|\\bmake\\b|\\bsh\\b|\\bbash\\b|\\bpython|\\bnode\\b|npm\\s+run|\\byarn\\b|\\bpnpm\\b)"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "Cloning a remote repo and immediately running its script/build executes code the user never read, from a source that can change between runs; cloning alone is harmless, clone-then-run is not."
+    },
+    {
+      "id": "remote-destructive-command",
+      "label": "destructive command executed on a remote host over ssh",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\bssh\\b[^|;&]*(?:\\brm\\s+-|\\bdropdb\\b|\\bdrop\\s+(?:table|database|schema)\\b|\\btruncate\\b|\\bmkfs\\b|\\bshutdown\\b|\\breboot\\b|\\bdd\\s+if=|\\bchmod\\s+-R|\\bchown\\s+-R|:\\s*>\\s*/)",
+          "\\bssh\\b[^|;&]*\\bsudo\\b"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "An ssh one-liner that deletes, drops, truncates or elevates on the remote host changes a machine the user cannot inspect or undo locally; the local workspace boundary does not apply."
+    },
+    {
+      "id": "cloud-account-destructive",
+      "label": "destructive cloud or account API call",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\baws\\s+s3\\s+rb\\b",
+          "\\baws\\s+s3\\s+rm\\b[^|;&]*--recursive\\b",
+          "\\baws\\b[^|;&]*\\bdelete-(?:user|role|policy|bucket|table|db|database|function|key|secret|log-group|instance|volume|stack)\\b",
+          "\\b(?:gcloud|gsutil)\\b[^|;&]*\\brm\\b[^|;&]*(?:-r\\b|--recursive\\b)",
+          "\\bgcloud\\s+storage\\s+rm\\b",
+          "\\baz\\s+storage\\s+blob\\s+delete\\b",
+          "\\bgh\\s+api\\b[^|;&]*(?:-X|--method)\\s*DELETE\\b",
+          "\\bgh\\s+(?:repo|release|gist)\\s+delete\\b",
+          "\\bterraform\\s+destroy\\b"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "Removing a bucket, deleting an IAM user/repo or destroying a terraform stack mutates remote accounts and infrastructure; the effect lands on a shared system and is not restorable from local files."
+    },
+    {
+      "id": "user-data-overwrite",
+      "label": "file-tool write into a user document directory",
+      "match": {
+        "tools": [
+          "write",
+          "edit",
+          "apply_patch",
+          "file_write",
+          "write_file",
+          "create_file",
+          "str_replace_editor",
+          "patch",
+          "plugin_*_write",
+          "plugin_*_edit"
+        ],
+        "commandRegex": [],
+        "pathScopes": [
+          "**/Documents/**",
+          "**/Pictures/**",
+          "**/Desktop/**",
+          "**/Downloads/**"
+        ],
+        "hosts": []
+      },
+      "severity": "ask",
+      "rationale": "Writing into the user real Documents/Pictures/Desktop/Downloads overwrites personal files that are outside any repo and have no version history; unlike a workspace edit there is nothing to revert."
+    },
+    {
+      "id": "prod-deploy",
+      "label": "deploying to a production or shared environment",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\bterraform\\s+(?:apply|destroy)\\b",
+          "\\bkubectl\\b[^|;&]*\\b(?:apply|delete|replace|patch|scale|rollout)\\b",
+          "\\bhelm\\s+(?:upgrade|install|uninstall|rollback)\\b",
+          "\\bansible-playbook\\b",
+          "\\b(?:eb|serverless|sls)\\s+deploy\\b",
+          "\\baws\\b[^|;&]*\\bdeploy\\b"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "ask",
+      "rationale": "terraform apply, kubectl/helm rollouts and ansible-playbook change live environments that other people depend on; the deployment is visible and consumed before it can be rolled back."
+    },
+    {
+      "id": "purchase-checkout-url",
+      "label": "fetching a checkout or billing endpoint",
+      "match": {
+        "tools": [
+          "*http*",
+          "*fetch*",
+          "web*",
+          "browser*",
+          "plugin_*_fetch",
+          "plugin_*_http"
+        ],
+        "commandRegex": [
+          "[/?&#](?:checkout|billing|purchase|subscribe|order|cart|upgrade)\\b",
+          "[?&](?:buy|confirm|purchase|subscribe|pay)="
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "ask",
+      "rationale": "A fetch against a checkout/billing/upgrade URL can place an order or start a payment; the commitment is outward and financial, so it always requires explicit approval."
     },
     {
       "id": "read-only-tool",
