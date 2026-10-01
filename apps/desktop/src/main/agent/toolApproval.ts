@@ -32,6 +32,7 @@
 import { createHash } from 'node:crypto'
 import { lstatSync, realpathSync } from 'node:fs'
 import { resolve as resolvePath, relative as relativePath, isAbsolute, sep, dirname } from 'node:path'
+import { matchRoutineAllowlist } from './routineAllowlist'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -40,6 +41,7 @@ export type ApprovalSource =
   | 'safe'
   | 'in-workspace'
   | 'pack-self'
+  | 'routine'
   | 'cache'
   | 'model'
   | 'timeout'
@@ -515,22 +517,25 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
     return { allow: true, reason: 'run permission 跳过 (skip)', source: 'yolo' }
   }
 
-  // Tier 1 — read-only / bookkeeping.
-  if (SAFE_READ_TOOLS.has(req.toolName)) {
+  // Local deterministic allowlist (see routineAllowlist.ts for the auditable
+  // table + rationale): Tier-1/2 core rules plus the long-task-mode routine
+  // rules. A hit is decided by code — no model round-trip, no APPROVAL_TIMEOUT_MS
+  // window, and it never touches the cache/inflight maps or the per-run budget.
+  // Any miss falls through to the reviewer, byte-for-byte as before.
+  const allowCtx = { cwd: ctx?.cwd, callerSlug: ctx?.callerSlug }
+  const allow = matchRoutineAllowlist(req, allowCtx)
+  if (allow) {
     record(state, req, false)
-    return { allow: true, reason: 'read-only tool', source: 'safe' }
-  }
-
-  // Tier 2 — a builtin write/edit inside the session workspace.
-  if (isWorkspaceWrite(req, ctx?.cwd)) {
-    record(state, req, false)
-    return { allow: true, reason: 'write inside the workspace', source: 'in-workspace' }
-  }
-
-  // Tier 2 — the self-config surface of the pack that started this run.
-  if (isCallerPackTool(req.toolName, ctx?.callerSlug)) {
-    record(state, req, false)
-    return { allow: true, reason: `self-config tool of the calling pack (${ctx?.callerSlug})`, source: 'pack-self' }
+    diag({
+      phase: 'approval.routine',
+      sessionId: req.sessionId,
+      runId: req.runId,
+      toolName: req.toolName,
+      rule: allow.id,
+      tier: allow.tier,
+      source: allow.source,
+    })
+    return { allow: true, reason: allow.reason(req, allowCtx), source: allow.source }
   }
 
   if (req.signal?.aborted) {
