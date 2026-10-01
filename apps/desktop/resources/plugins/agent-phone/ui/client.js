@@ -696,7 +696,7 @@ return (ctx) => {
 
       if (!numbers.length) {
         rows.push(h(Paragraph, { key: 'empty', type: 'secondary' }, tx('numbers.empty')))
-        rows.push(h(Paragraph, { key: 'buy-hint', type: 'secondary' }, tx('numbers.buyHint', { provider })))
+        rows.push(h(Paragraph, { key: 'buy-hint', type: 'secondary' }, tx('numbers.buyHint', { provider: providerName })))
       } else {
         for (let i = 0; i < numbers.length; i++) {
           const row = numbers[i] || {}
