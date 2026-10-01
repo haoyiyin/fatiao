@@ -52,6 +52,11 @@ extraResources:
   - from: resources/plugins
     to: plugins
     filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}']
+  # 本地审批引擎的模型件（head.json + embed_worker.py，见 src/main/agent/approvalLocalEngine.ts）。
+  # findApprovalModelDir() 先探 process.resourcesPath/approval-model；不进包则该目录不存在，
+  # 引擎恒 escalate（安全但功能惰性 —— 打包实测才发现漏了这条）。Keep identical in both configs.
+  - from: resources/approval-model
+    to: approval-model
   # Sound alerts (system.beep / system.playSound, owned by the notify pack).
   # Never packaged before this change, so process.resourcesPath/sounds/done.wav
   # could not resolve and playSound always fell back to the plain alert tone.
