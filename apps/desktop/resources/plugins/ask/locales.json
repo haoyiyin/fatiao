@@ -6,7 +6,18 @@
     "btnCancel": "取消",
     "btnYes": "是",
     "btnNo": "否",
-    "typeSomething": "输入内容…"
+    "typeSomething": "输入内容…",
+    "approve": "批准",
+    "deny": "拒绝",
+    "always": "这类以后别问",
+    "approvalWhat": "要做什么",
+    "approvalWhy": "为什么问你",
+    "approvalImpact": "影响面",
+    "recoverable": "可撤销",
+    "irreversible": "不可撤销",
+    "unknownReversibility": "撤销性未知",
+    "inWorkspace": "工作区内",
+    "outsideWorkspace": "工作区外"
   },
   "en": {
     "title": "Ask",
@@ -15,6 +26,17 @@
     "btnCancel": "Cancel",
     "btnYes": "Yes",
     "btnNo": "No",
-    "typeSomething": "Type something…"
+    "typeSomething": "Type something…",
+    "approve": "Approve",
+    "deny": "Deny",
+    "always": "Don't ask again for this kind",
+    "approvalWhat": "What it does",
+    "approvalWhy": "Why you're asked",
+    "approvalImpact": "Impact",
+    "recoverable": "Reversible",
+    "irreversible": "Not reversible",
+    "unknownReversibility": "Reversibility unknown",
+    "inWorkspace": "inside the workspace",
+    "outsideWorkspace": "outside the workspace"
   }
 }

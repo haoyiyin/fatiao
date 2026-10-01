@@ -203,6 +203,74 @@ check('registered handler executes questionnaire', /option → A/.test(await reg
   emit({ kind: 'ask_user_answered', requestId: 'B2' })
   check('ask ui: other session survives its own drop', card({ sessionId: 'sess-B' }) === null)
   check('ask ui: ask_user without requestId is ignored', (() => { emit({ kind: 'ask_user', sessionId: 'sess-A' }); return card({ sessionId: 'sess-A' }) === null })())
+  // ── M1b: the tool-approval confirmation card (what / why / impact + 3 buttons) ──
+  // The spec: show 做什么 (tool + key args), 为什么问你 (matched rule label, plus
+  // any local-model reason) and 影响面 (paths/domains + reversible?), then offer
+  // 批准 / 拒绝 / 这类以后别问 — the third button ONLY for a recoverable,
+  // in-workspace shape (an irreversible call must never be whitelisted).
+  emit({
+    kind: 'ask_user', requestId: 'AP1', askKind: 'approval', title: '需要批准', sessionId: 'sess-A',
+    message: 'bash rm -rf build',
+    approval: {
+      action: 'bash rm -rf build',
+      ruleId: 'destructive-delete',
+      ruleLabel: 'destructive deletion or log truncation',
+      rationale: 'the destroyed bytes are gone the moment the command runs',
+      paths: ['build'],
+      recoverability: 'irreversible',
+      inWorkspace: true,
+    },
+  })
+  const apCard = card({ sessionId: 'sess-A' })
+  const apText = textOf(apCard)
+  check('approval card: renders — the "what" (tool + key args)', !!apCard && apText.includes('bash rm -rf build'))
+  check('approval card: renders — the "why" (matched rule label)', apText.includes('destructive deletion or log truncation'))
+  check('approval card: renders — the "impact" (path + reversibility + scope)',
+    apText.includes('build') && apText.includes('plugin.ask.irreversible') && apText.includes('plugin.ask.inWorkspace'))
+  check('approval card: labels the three sections',
+    apText.includes('plugin.ask.approvalWhat') && apText.includes('plugin.ask.approvalWhy') && apText.includes('plugin.ask.approvalImpact'))
+  const apBtns = findButtons(apCard).map(btnText)
+  check('approval card: renders 批准 + 拒绝', apBtns.includes('plugin.ask.approve') && apBtns.includes('plugin.ask.deny'), JSON.stringify(apBtns))
+  check('approval card: an IRREVERSIBLE shape hides 这类以后别问', !apBtns.includes('plugin.ask.always'), JSON.stringify(apBtns))
+  findButtons(apCard).find((n) => btnText(n) === 'plugin.ask.approve').props.onClick()
+  check('approval card: 批准 answers "approve"',
+    answers[answers.length - 1].requestId === 'AP1' && answers[answers.length - 1].value === 'approve')
+  check('approval card: disappears once answered', card({ sessionId: 'sess-A' }) === null)
+
+  // recoverable + in-workspace ⇒ the third button appears and answers "always".
+  emit({
+    kind: 'ask_user', requestId: 'AP2', askKind: 'approval', sessionId: 'sess-A', message: 'bash npm run build',
+    approval: {
+      action: 'bash npm run build',
+      ruleId: 'build-test-lint',
+      ruleLabel: 'build / test / lint / format command',
+      recoverability: 'recoverable',
+      inWorkspace: true,
+    },
+  })
+  const apBtns2 = findButtons(card({ sessionId: 'sess-A' })).map(btnText)
+  check('approval card: recoverable + in-workspace shows 这类以后别问',
+    apBtns2.includes('plugin.ask.approve') && apBtns2.includes('plugin.ask.deny') && apBtns2.includes('plugin.ask.always'), JSON.stringify(apBtns2))
+  findButtons(card({ sessionId: 'sess-A' })).find((n) => btnText(n) === 'plugin.ask.always').props.onClick()
+  check('approval card: 这类以后别问 answers "always"', answers[answers.length - 1].value === 'always')
+
+  // recoverable but OUTSIDE the workspace ⇒ third button stays hidden (fail-closed).
+  emit({
+    kind: 'ask_user', requestId: 'AP3', askKind: 'approval', sessionId: 'sess-A', message: 'write /etc/hosts',
+    approval: {
+      action: 'write /etc/hosts',
+      ruleId: 'system-path-write',
+      ruleLabel: 'file-tool write into a system location',
+      recoverability: 'recoverable',
+      inWorkspace: false,
+    },
+  })
+  const apBtns3 = findButtons(card({ sessionId: 'sess-A' })).map(btnText)
+  check('approval card: outside the workspace hides 这类以后别问', !apBtns3.includes('plugin.ask.always'), JSON.stringify(apBtns3))
+  findButtons(card({ sessionId: 'sess-A' })).find((n) => btnText(n) === 'plugin.ask.deny').props.onClick()
+  check('approval card: 拒绝 answers "deny"', answers[answers.length - 1].value === 'deny')
+  check('approval card: gone after deny', card({ sessionId: 'sess-A' }) === null)
+
   check('ask ui: disposer is a function', typeof dispose === 'function')
 }
 

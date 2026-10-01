@@ -75,6 +75,35 @@ export interface AgentResult {
 
 export type ToolRisk = 'none' | 'input' | 'mutate' | 'network' | 'secret'
 
+/**
+ * M1b — the confirmation-card view carried on an `ask_user` event of kind
+ * `approval`. Everything here is DISPLAY data for the card: what the call does
+ * ("做什么"), why the gate is asking ("为什么问你") and its blast radius
+ * ("影响面"). The memory descriptor that a "以后别问" answer writes is kept
+ * SERVER-SIDE on the pending ask, never emitted to the renderer.
+ */
+export type ApprovalAskRecoverability = 'recoverable' | 'irreversible' | 'unknown'
+
+export interface ApprovalAskView {
+  /** Tool + a short, capped argument preview — the "做什么" line. */
+  action: string
+  /** Matched Layer-0 rule id / label — the "为什么问你" line. */
+  ruleId?: string
+  ruleLabel?: string
+  /** Rule rationale (why the shape is risky). */
+  rationale?: string
+  /** Optional local-model reason shown alongside the rule label. */
+  modelReason?: string
+  /** Paths touched (blast radius). */
+  paths?: string[]
+  /** Hosts / domains touched (blast radius). */
+  hosts?: string[]
+  /** Can this be undone locally? Drives the "这类以后别问" button. */
+  recoverability: ApprovalAskRecoverability
+  /** True when the call's effects stay inside the session workspace. */
+  inWorkspace: boolean
+}
+
 export type AgentEventKind =
   | 'assistant_text'
   | 'assistant_thinking'
@@ -142,10 +171,12 @@ export type AgentEvent = {
   noticeKey?: string
   /** ask_user HITL */
   requestId?: string
-  askKind?: 'select' | 'input' | 'confirm'
+  askKind?: 'select' | 'input' | 'confirm' | 'approval'
   title?: string
   options?: string[]
   placeholder?: string
+  /** M1b: confirmation-card view when askKind === 'approval'. */
+  approval?: ApprovalAskView
   /** todo snapshot */
   tasks?: Array<{
     id: number

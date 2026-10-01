@@ -1,0 +1,261 @@
+/**
+ * approvalMemory selfcheck — plain node (tsx), NO network, NO electron.
+ *
+ * Proves M1b, the three-tier approval memory:
+ *   ① the three scopes: call (the gate's 5-min cache), session, project;
+ *   ② project isolation (a whitelist for one project never leaks into another);
+ *   ③ an irreversible / unknown shape is NEVER written to ANY tier — and can
+ *      never be auto-allowed (the user's hard constraint);
+ *   ④ a recoverable shape OUTSIDE the workspace is refused too;
+ *   ⑤ revoke / clear;
+ *   ⑥ the persisted file lives under the USER DATA DIR, never in the repo;
+ *   ⑦ the toolApproval wiring: rules ON + a remembered approval ⇒ source
+ *      'memory' with no model call; rules OFF and an empty memory are unchanged.
+ *
+ * Run: node --import tsx apps/desktop/scripts/approvalMemory.selfcheck.mjs
+ */
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+
+// diag() resolves FATIAO_DATA_ROOT lazily, and the memory file is written under
+// it — keep BOTH out of the real data root. Env must be set before the module
+// imports (dynamic import below), or the root is already captured.
+const root = mkdtempSync(join(tmpdir(), 'fatiao-approval-memory-'))
+process.env['FATIAO_DATA_ROOT'] = root
+process.env['FATIAO_APPROVAL_MEMORY'] = '1'
+
+const mem = await import('../src/main/agent/approvalMemory.ts')
+const ta = await import('../src/main/agent/toolApproval.ts')
+const ask = await import('../src/main/agent/askUserUi.ts')
+
+let passed = 0
+let failed = 0
+const check = (name, cond, detail) => {
+  if (cond) {
+    passed++
+    console.log(`  ok  ${name}`)
+  } else {
+    failed++
+    console.log(`  FAIL ${name}${detail === undefined ? '' : ` — ${detail}`}`)
+  }
+}
+
+const repoRoot = resolve(process.cwd())
+const ws = mkdtempSync(join(tmpdir(), 'fatiao-amem-ws-'))
+const wsB = mkdtempSync(join(tmpdir(), 'fatiao-amem-ws-b-'))
+/** Fresh slate: drop in-memory tiers AND the persisted file. */
+const wipe = () => {
+  mem.__resetApprovalMemoryForTest()
+  rmSync(mem.approvalMemoryFilePath(), { force: true })
+}
+const rec = (over = {}) => ({
+  toolName: 'bash',
+  args: { command: 'quiet-tool --flag' },
+  shapeId: 'workspace-write-mutation',
+  recoverability: 'recoverable',
+  inWorkspace: true,
+  sessionId: 'sess-1',
+  projectPath: ws,
+  ...over,
+})
+
+// ── ⑥ file location: user data dir, never the repo ───────────────────────────
+const filePath = mem.approvalMemoryFilePath()
+check('memory file lives under FATIAO_DATA_ROOT (user data dir)', filePath.startsWith(root), filePath)
+check('memory file is not inside the repository', !filePath.startsWith(repoRoot + '/') && !filePath.startsWith(repoRoot + '\\'))
+check('memory file is named approval-memory.json', filePath.endsWith('approval-memory.json'))
+check('no memory file is written until something is remembered', !existsSync(filePath))
+
+// ── ① session tier ───────────────────────────────────────────────────────────
+mem.__resetApprovalMemoryForTest()
+check('session: nothing matches before an approval', mem.shouldAutoAllow(rec()) === null)
+const s1 = mem.rememberApproval(rec(), 'session')
+check('session: a recoverable, in-workspace approval is stored', s1.ok === true && s1.scope === 'session', JSON.stringify(s1))
+check('session: the same shape now auto-allows', mem.shouldAutoAllow(rec())?.scope === 'session')
+check('session: a DIFFERENT shape does not match', mem.shouldAutoAllow(rec({ shapeId: 'other-shape' })) === null)
+check('session: a DIFFERENT session does not match', mem.shouldAutoAllow(rec({ sessionId: 'sess-2' })) === null)
+check('session: nothing was persisted to disk', !existsSync(filePath))
+
+// ── ① project tier + ② isolation + ⑥ file location ──────────────────────────
+wipe()
+const p1 = mem.rememberApproval(rec({ shapeId: 'build-test-lint' }), 'project')
+check('project: a recoverable, in-workspace approval is stored', p1.ok === true && p1.scope === 'project', JSON.stringify(p1))
+check('project: the same shape now auto-allows', mem.shouldAutoAllow(rec({ shapeId: 'build-test-lint' }))?.scope === 'project')
+check('project: it survives in a different session', mem.shouldAutoAllow(rec({ shapeId: 'build-test-lint', sessionId: 'sess-9' }))?.scope === 'project')
+check('project: another project is NOT affected (isolation)', mem.shouldAutoAllow(rec({ shapeId: 'build-test-lint', projectPath: wsB })) === null)
+check('project: the file is now written', existsSync(filePath))
+{
+  const doc = JSON.parse(readFileSync(filePath, 'utf8'))
+  const pathKey = mem.normalizeProjectPath(ws)
+  check('project: the file keys the entry by the normalized project path', !!doc.projects && Object.keys(doc.projects).includes(pathKey), JSON.stringify(Object.keys(doc.projects || {})))
+  check('project: the file carries a version', doc.version === 1)
+}
+
+// ── ① call tier = the gate's existing 5-minute cache (no second store) ───────
+wipe()
+ta.__resetApprovalState()
+const callReq = { toolName: 'bash', args: { command: 'quiet-tool --flag' }, shapeId: 'x', recoverability: 'recoverable', inWorkspace: true, sessionId: 'sess-call', projectPath: ws }
+check('call: nothing matches before an approval', mem.shouldAutoAllow(callReq) === null)
+const c1 = mem.rememberApproval(callReq, 'call')
+check('call: remember delegates to the gate cache', c1.ok === true && c1.scope === 'call', JSON.stringify(c1))
+check('call: the same call now auto-allows from the call tier', mem.shouldAutoAllow(callReq)?.scope === 'call')
+ta.__resetApprovalState()
+check('call: resetting the gate cache clears the call tier (same store)', mem.shouldAutoAllow(callReq) === null)
+
+// ── ③ irreversible / unknown are NEVER stored (any tier) ─────────────────────
+wipe()
+for (const recov of ['irreversible', 'unknown']) {
+  for (const scope of ['session', 'project', 'call']) {
+    const r = mem.rememberApproval(rec({ recoverability: recov }), scope)
+    check(`refuse: ${recov} can never be remembered (${scope})`, r.ok === false, JSON.stringify(r))
+  }
+  check(`refuse: ${recov} is never auto-allowed`, mem.shouldAutoAllow(rec({ recoverability: recov })) === null)
+}
+check('refuse: an irreversible delete is never written', !existsSync(filePath))
+check('refuse: list() stays empty after every refusal', mem.list().length === 0)
+
+// ── ④ recoverable but OUTSIDE the workspace is refused too ───────────────────
+const out = mem.rememberApproval(rec({ inWorkspace: false }), 'session')
+check('refuse: outside the workspace is never remembered', out.ok === false, JSON.stringify(out))
+check('refuse: outside the workspace is never auto-allowed', mem.shouldAutoAllow(rec({ inWorkspace: false })) === null)
+check('refuse: a missing inWorkspace flag fails closed', mem.rememberApproval(rec({ inWorkspace: undefined }), 'session').ok === false)
+check('refuse: project scope without a project path is refused', mem.rememberApproval(rec({ projectPath: undefined }), 'project').ok === false)
+check('refuse: session scope without a session id is refused', mem.rememberApproval(rec({ sessionId: undefined }), 'session').ok === false)
+
+// ── ⑤ list / revoke / clear ──────────────────────────────────────────────────
+wipe()
+const sid = mem.rememberApproval(rec({ shapeId: 's-a' }), 'session')
+const pid = mem.rememberApproval(rec({ shapeId: 'p-a' }), 'project')
+check('list: returns the session + project entries', mem.list().length === 2, JSON.stringify(mem.list()))
+check('list: entries carry scope + shape id', mem.list().every((e) => typeof e.id === 'string' && e.shapeId && (e.scope === 'session' || e.scope === 'project')))
+check('revoke: removes the session entry', mem.revoke(sid.id) === true && mem.shouldAutoAllow(rec({ shapeId: 's-a' })) === null)
+check('revoke: removes the project entry', mem.revoke(pid.id) === true && mem.shouldAutoAllow(rec({ shapeId: 'p-a' })) === null)
+check('revoke: an unknown id is a no-op', mem.revoke('nope:nope:nope') === false)
+mem.rememberApproval(rec({ shapeId: 'c-a' }), 'project')
+mem.clear()
+check('clear: forgets everything', mem.list().length === 0 && mem.shouldAutoAllow(rec({ shapeId: 'c-a' })) === null)
+check('clear: empties the persisted file', JSON.parse(readFileSync(filePath, 'utf8')).projects && Object.keys(JSON.parse(readFileSync(filePath, 'utf8')).projects).length === 0)
+
+// ── switch ───────────────────────────────────────────────────────────────────
+delete process.env['FATIAO_APPROVAL_MEMORY']
+check('switch: memory is on by default', mem.approvalMemoryEnabled() === true)
+process.env['FATIAO_APPROVAL_MEMORY'] = '0'
+check('switch: FATIAO_APPROVAL_MEMORY=0 turns it off', mem.approvalMemoryEnabled() === false)
+process.env['FATIAO_APPROVAL_MEMORY'] = '1'
+
+// ── ⑦ toolApproval wiring ────────────────────────────────────────────────────
+wipe()
+ta.__resetApprovalState()
+let calls = 0
+ta.setApprovalCompleter(async () => {
+  calls++
+  return '{"allow":true,"reason":"model"}'
+})
+
+// rules OFF (default): a memory entry must NOT change the gate at all.
+delete process.env['FATIAO_APPROVAL_RULES']
+mem.rememberApproval(rec({ toolName: 'bash', args: { command: 'quiet-tool --flag' }, sessionId: 's-wire' }), 'session')
+ta.rememberRunContext('s-wire', 'r-off', { cwd: ws, approvals: 'auto' })
+const offWithMemory = await ta.decideToolCall({ sessionId: 's-wire', runId: 'r-off', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+check('wiring: rules OFF → memory is inert (source=model)', offWithMemory.source === 'model' && calls === 1, `source=${offWithMemory.source} calls=${calls}`)
+
+// rules ON:
+process.env['FATIAO_APPROVAL_RULES'] = '1'
+ta.__resetApprovalState()
+wipe()
+calls = 0
+
+// (a) an irreversible 'ask' is never softened by memory (fail-closed).
+ta.rememberRunContext('s-wire', 'r-irreversible', { cwd: ws, approvals: 'auto' })
+const irreversible = await ta.decideToolCall({ sessionId: 's-wire', runId: 'r-irreversible', toolName: 'bash', args: { command: 'rm -rf build' } })
+check('wiring: an irreversible ask still escalates (source=rules)', irreversible.allow === false && irreversible.source === 'rules' && calls === 0, `source=${irreversible.source} calls=${calls}`)
+
+// (b) an empty memory hands the call to the reviewer, unchanged.
+ta.rememberRunContext('s-wire', 'r-empty', { cwd: ws, approvals: 'auto' })
+const empty = await ta.decideToolCall({ sessionId: 's-wire', runId: 'r-empty', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+check('wiring: empty memory → reviewer (source=model)', empty.source === 'model' && calls === 1, `source=${empty.source} calls=${calls}`)
+
+// (c) a remembered session approval is honoured with NO model call.
+mem.rememberApproval(
+  { toolName: 'bash', args: { command: 'quiet-tool --flag' }, recoverability: 'recoverable', inWorkspace: true, sessionId: 's-wire', projectPath: ws },
+  'session',
+)
+ta.rememberRunContext('s-wire', 'r-hit', { cwd: ws, approvals: 'auto' })
+const hitSession = await ta.decideToolCall({ sessionId: 's-wire', runId: 'r-hit', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+check('wiring: a session-memory hit auto-allows (source=memory)', hitSession.allow === true && hitSession.source === 'memory' && calls === 1, `source=${hitSession.source} calls=${calls}`)
+
+// (d) a project-memory hit works across sessions, and is project-scoped.
+mem.rememberApproval(
+  { toolName: 'bash', args: { command: 'quiet-tool --flag' }, recoverability: 'recoverable', inWorkspace: true, projectPath: ws, sessionId: 'unused' },
+  'project',
+)
+ta.rememberRunContext('s-wire', 'r-proj', { cwd: ws, approvals: 'auto' })
+const hitProject = await ta.decideToolCall({ sessionId: 's-other', runId: 'r-proj', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+check('wiring: a project-memory hit auto-allows in another session (source=memory)', hitProject.allow === true && hitProject.source === 'memory', `source=${hitProject.source}`)
+
+// (e) another project does NOT inherit the whitelist.
+ta.rememberRunContext('s-wire', 'r-other-proj', { cwd: wsB, approvals: 'auto' })
+const otherProject = await ta.decideToolCall({ sessionId: 's-other', runId: 'r-other-proj', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+check('wiring: another project does not inherit the whitelist (source=model)', otherProject.source === 'model', `source=${otherProject.source}`)
+
+// (f) the memory audit row is written.
+const diagFile = join(root, 'logs', 'agent-diag.jsonl')
+let memoryLogged = false
+for (let i = 0; i < 60 && !memoryLogged; i++) {
+  await new Promise((r) => setTimeout(r, 25))
+  if (!existsSync(diagFile)) continue
+  memoryLogged = readFileSync(diagFile, 'utf8')
+    .split('\n')
+    .some((l) => l.includes('"phase":"approval.memory"') && l.includes('"source":"memory"') && l.includes('"memoryTier":"project"'))
+}
+check('wiring: a memory allow writes an approval.memory audit row with its tier', memoryLogged)
+
+// ── ⑧ answering an approval card records the approval (M1b) ──────────────────
+wipe()
+const cardSession = 's-card'
+ask.beginAskUserRunContext(cardSession, 'r-card', () => {})
+const raiseApproval = (shapeId) =>
+  ask.raisePromptIntent(cardSession, {
+    kind: 'approval',
+    title: '需要批准',
+    approval: { action: 'bash npm run build', ruleId: shapeId, ruleLabel: 'build / test / lint / format command', recoverability: 'recoverable', inWorkspace: true },
+    memory: { toolName: 'bash', args: { command: 'npm run build' }, shapeId, recoverability: 'recoverable', inWorkspace: true, projectPath: ws },
+  })
+
+const raised = raiseApproval('build-test-lint')
+check('card: raises an approval prompt', raised.ok === true, JSON.stringify(raised))
+check('card: emits the display view (what / why / impact)',
+  raised.ok && raised.event.approval?.action === 'bash npm run build' && raised.event.approval?.ruleLabel === 'build / test / lint / format command' && raised.event.approval?.recoverability === 'recoverable')
+check('card: the memory descriptor is NOT emitted', raised.ok && raised.event.memory === undefined)
+const lookup = (over) => mem.shouldAutoAllow({ toolName: 'bash', args: { command: 'npm run build' }, shapeId: 'build-test-lint', recoverability: 'recoverable', inWorkspace: true, projectPath: ws, ...over })
+if (raised.ok) ask.answerAskUser(raised.event.requestId, 'always')
+check('card: 这类以后别问 persists a PROJECT-scope approval', lookup({})?.scope === 'project')
+check('card: 批准 records a SESSION-scope approval',
+  (() => {
+    const r2 = raiseApproval('build-test-lint')
+    if (r2.ok) ask.answerAskUser(r2.event.requestId, 'approve')
+    return lookup({ sessionId: cardSession })?.scope === 'session'
+  })())
+check('card: 拒绝 records nothing',
+  (() => {
+    wipe()
+    const r3 = raiseApproval('build-test-lint')
+    if (r3.ok) ask.answerAskUser(r3.event.requestId, 'deny')
+    return lookup({}) === null
+  })())
+check('card: an approve answer is not persisted to disk', !existsSync(filePath))
+ask.endAskUserRunContext(cardSession)
+
+// ── teardown ─────────────────────────────────────────────────────────────────
+delete process.env['FATIAO_APPROVAL_RULES']
+delete process.env['FATIAO_APPROVAL_MEMORY']
+ta.setApprovalCompleter(null)
+ta.__resetApprovalState()
+mem.clear()
+rmSync(ws, { recursive: true, force: true })
+rmSync(wsB, { recursive: true, force: true })
+rmSync(root, { recursive: true, force: true })
+
+console.log(`\n${passed} passed, ${failed} failed`)
+process.exit(failed === 0 ? 0 : 1)

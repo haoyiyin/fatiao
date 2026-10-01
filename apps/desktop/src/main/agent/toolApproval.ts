@@ -29,12 +29,17 @@
  * touches the network.
  */
 
-import { createHash } from 'node:crypto'
 import { lstatSync, realpathSync } from 'node:fs'
 import { resolve as resolvePath, relative as relativePath, isAbsolute, sep, dirname } from 'node:path'
 import { matchRoutineAllowlist } from './routineAllowlist'
 import { localApprovalEnabled, tryLocalVerdict, type LocalVerdict } from './approvalLocalEngine'
-import { decideByRules, rulesEnabled } from './approvalRules'
+import { decideByRules, rulesEnabled, type Recoverability } from './approvalRules'
+import {
+  approvalMemoryEnabled,
+  callKeyFor,
+  setCallTierStore,
+  shouldAutoAllow,
+} from './approvalMemory'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -45,6 +50,7 @@ export type ApprovalSource =
   | 'pack-self'
   | 'routine'
   | 'rules'
+  | 'memory'
   | 'cache'
   | 'local'
   | 'model'
@@ -189,6 +195,25 @@ function stateFor(runId: string | undefined): RunState | undefined {
 }
 const cache = new Map<string, { allow: boolean; reason: string; expiresAt: number }>()
 const inflight = new Map<string, Promise<ApprovalDecision>>()
+
+// M1b — approval memory tier (a). The per-call tier is THIS cache (the same
+// 5-minute TTL map), so approvalMemory delegates its call-scope lookup/remember
+// here instead of keeping a second store. Wired once at module load; the map
+// identity survives __resetApprovalState()'s clear().
+setCallTierStore({
+  lookup: (key) => {
+    const hit = cache.get(key)
+    return !!hit && hit.allow && hit.expiresAt > Date.now()
+  },
+  remember: (key) => {
+    cache.set(key, {
+      allow: true,
+      reason: 'remembered approval (same call)',
+      expiresAt: Date.now() + APPROVAL_CACHE_TTL_MS,
+    })
+    pruneCache(Date.now())
+  },
+})
 
 // ── Run context ───────────────────────────────────────────────────────────────
 
@@ -476,14 +501,9 @@ export function setLocalVerdictForTest(fn: LocalVerdictProbe | null): void {
 // ── Decision ──────────────────────────────────────────────────────────────────
 
 function cacheKey(req: ApprovalRequest): string {
-  let raw: string
-  try {
-    raw = JSON.stringify(req.args ?? null)
-  } catch {
-    raw = String(req.args)
-  }
-  const h = createHash('sha1').update(raw).digest('hex').slice(0, 16)
-  return `${req.sessionId ?? '-'}|${req.toolName}|${h}`
+  // Same key the approval memory's call tier uses (single definition there), so
+  // the two stores can never drift apart.
+  return callKeyFor({ sessionId: req.sessionId, toolName: req.toolName, args: req.args })
 }
 
 function pruneCache(now: number): void {
@@ -546,6 +566,7 @@ function deny(
     runId: req.runId,
     toolName: req.toolName,
     allow: false,
+    action: 'deny',
     reason: text,
     source,
     ...(tripped ? { breaker: true, denialsInARow: state?.denialsInARow } : {}),
@@ -567,6 +588,65 @@ function localAuditFields(v: LocalVerdict | null | undefined): Record<string, un
     localBands: v.band,
     headSha: v.headSha,
     engine: v.band === 'escalate' ? 'remote' : 'local',
+  }
+}
+
+/**
+ * M1b — approval memory lookup for one Layer-0 evaluation. Returns the matched
+ * tier, or null when memory is off / nothing is remembered. Only a recoverable,
+ * in-workspace call can ever hit (approvalMemory refuses everything else), so an
+ * irreversible shape is never auto-allowed.
+ */
+function lookupMemory(
+  req: ApprovalRequest,
+  ctx: ApprovalRunContext | undefined,
+  shape: { id: string; label: string } | null,
+  recoverability: Recoverability,
+  inWorkspace: boolean,
+): ReturnType<typeof shouldAutoAllow> {
+  if (!approvalMemoryEnabled()) return null
+  return shouldAutoAllow({
+    sessionId: req.sessionId,
+    projectPath: ctx?.cwd,
+    toolName: req.toolName,
+    args: req.args,
+    ...(shape ? { shapeId: shape.id, label: shape.label } : {}),
+    recoverability,
+    inWorkspace,
+  })
+}
+
+/** Emit the `approval.memory` audit row and build the allow decision. */
+function memoryAllow(
+  req: ApprovalRequest,
+  state: RunState | undefined,
+  shape: { id: string; label: string } | null,
+  recoverability: Recoverability,
+  inWorkspace: boolean,
+  hit: NonNullable<ReturnType<typeof shouldAutoAllow>>,
+): ApprovalDecision {
+  record(state, req, false)
+  const label = shape ? `${shape.id} (${shape.label})` : 'unflagged call'
+  diag({
+    phase: 'approval.memory',
+    sessionId: req.sessionId,
+    runId: req.runId,
+    toolName: req.toolName,
+    allow: true,
+    action: 'allow',
+    rule: shape?.id,
+    recoverability,
+    inWorkspace,
+    memoryTier: hit.scope,
+    source: 'memory',
+    ms: 0,
+  })
+  return {
+    allow: true,
+    reason: `Layer-0 rule ${label}: already approved this ${
+      hit.scope === 'project' ? 'project' : hit.scope === 'session' ? 'session' : 'call'
+    } (memory)`,
+    source: 'memory',
   }
 }
 
@@ -596,11 +676,14 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
         sessionId: req.sessionId,
         runId: req.runId,
         toolName: req.toolName,
+        allow: true,
+        action: 'allow',
         decision: 'allow',
         rule: ruled.shape?.id,
         severity: ruled.shape?.severity,
         recoverability: ruled.recoverability,
         inWorkspace: ruled.inWorkspace,
+        ms: 0,
       })
       const label = ruled.shape ? `${ruled.shape.id} (${ruled.shape.label})` : 'unflagged call'
       return {
@@ -610,6 +693,13 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
       }
     }
     if (ruled.decision === 'ask') {
+      // M1b — before asking again, consult the approval memory: a shape the
+      // user already approved for this call / session / project may run without
+      // a second prompt. Only a recoverable, in-workspace call can ever hit
+      // (approvalMemory refuses everything else), so an irreversible shape is
+      // never auto-allowed and is never written to any whitelist.
+      const memory = lookupMemory(req, ctx, ruled.shape, ruled.recoverability, ruled.inWorkspace)
+      if (memory) return memoryAllow(req, state, ruled.shape, ruled.recoverability, ruled.inWorkspace, memory)
       const detail = ruled.shape
         ? `rule ${ruled.shape.id} (${ruled.shape.label})`
         : 'no matching safe shape'
@@ -624,10 +714,16 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
           severity: ruled.shape?.severity,
           recoverability: ruled.recoverability,
           inWorkspace: ruled.inWorkspace,
+          ms: 0,
         },
       )
     }
-    // decision === 'model' → hand to Layer 1 unchanged.
+    // decision === 'model' → hand to Layer 1 unchanged, UNLESS the approval
+    // memory already holds an approval for this shape (M1b). A remembered,
+    // recoverable, in-workspace shape is decided by code with no reviewer
+    // round-trip; with an empty memory this is a byte-for-byte no-op.
+    const memory = lookupMemory(req, ctx, ruled.shape, ruled.recoverability, ruled.inWorkspace)
+    if (memory) return memoryAllow(req, state, ruled.shape, ruled.recoverability, ruled.inWorkspace, memory)
   }
 
   // Local deterministic allowlist (see routineAllowlist.ts for the auditable
@@ -644,9 +740,12 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
       sessionId: req.sessionId,
       runId: req.runId,
       toolName: req.toolName,
+      allow: true,
+      action: 'allow',
       rule: allow.id,
       tier: allow.tier,
       source: allow.source,
+      ms: 0,
     })
     return { allow: true, reason: allow.reason(req, allowCtx), source: allow.source }
   }
@@ -695,8 +794,10 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
         runId: req.runId,
         toolName: req.toolName,
         allow: true,
+        action: 'allow',
         reason,
         source: 'local',
+        ms: 0,
         ...localAuditFields(local),
       })
       return { allow: true, reason, source: 'local' }
@@ -748,7 +849,11 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
       if (!verdict.allow) {
         cache.set(key, { allow: false, reason: verdict.reason, expiresAt: Date.now() + APPROVAL_CACHE_TTL_MS })
         pruneCache(Date.now())
-        return deny(req, state, verdict.reason, 'model', { ms: Date.now() - started, ...localFields })
+        return deny(req, state, verdict.reason, 'model', {
+          ms: Date.now() - started,
+          modelReason: verdict.reason,
+          ...localFields,
+        })
       }
       cache.set(key, { allow: true, reason: verdict.reason, expiresAt: Date.now() + APPROVAL_CACHE_TTL_MS })
       pruneCache(Date.now())
@@ -759,7 +864,9 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
         runId: req.runId,
         toolName: req.toolName,
         allow: true,
+        action: 'allow',
         reason: verdict.reason,
+        modelReason: verdict.reason,
         source: 'model',
         ms: Date.now() - started,
         ...localFields,
@@ -782,6 +889,7 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
           runId: req.runId,
           toolName: req.toolName,
           allow: false,
+          action: 'deny',
           reason,
           source,
           ms: Date.now() - started,
