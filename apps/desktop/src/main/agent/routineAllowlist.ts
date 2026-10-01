@@ -2,27 +2,26 @@
  * routineAllowlist — the long-task-mode allowlist (issue #19).
  *
  * WHY THIS EXISTS
- * The auto-approval reviewer (`toolApproval.ts`) decides every non-local tool
- * call with ONE model round-trip bounded by `APPROVAL_TIMEOUT_MS` (8 s). In an
- * unattended long run a batch of tool calls can make that round-trip exceed the
- * window, so an ordinary, harmless call is reported as
- * `auto-approval denied: auto-approval timed out` — while the SAME call passed a
- * moment earlier. Measured in the field: 7 timeouts across 2 runs, and the final
- * `artifact.import` denied twice in a row, so a finished file never reached the
- * product panel and the run had to stop.
+ * The auto-approval gate (`toolApproval.ts`) used to hand every non-local tool
+ * call to ONE remote main-model round-trip bounded by an 8 s deadline (the
+ * reviewer, since REMOVED). In an unattended long run a batch of tool calls could
+ * make that round-trip exceed the window, so an ordinary, harmless call was
+ * reported as `auto-approval denied: auto-approval timed out` — while the SAME
+ * call passed a moment earlier. Measured in the field: 7 timeouts across 2 runs,
+ * and the final `artifact.import` denied twice in a row, so a finished file never
+ * reached the product panel and the run had to stop.
  *
- * The fix is NOT to widen the window and NOT to soften the timeout=deny
- * semantics (both untouched). It is to decide the ROUTINE actions *locally, by
- * code*, so they never enter the model gate and never consume the 8 s window —
- * the same Tier-1/Tier-2 split Claude Code auto-mode ships. Anything that is not
- * matched here takes the ORIGINAL path byte-for-byte.
+ * The fix is to decide the ROUTINE actions *locally, by code*, so they never pay
+ * an escalation round-trip at all — the same Tier-1/Tier-2 split Claude Code
+ * auto-mode ships. Anything not matched here goes on to the local engine
+ * (Layer 1) and then the human card (Layer 2).
  *
  * THE TABLE
  * Every local fast path lives in ONE table (`ROUTINE_ALLOWLIST`) so it can be
  * audited in one read. Each rule states the tool/argument shape it accepts and
  * *why* that shape is routine. The table is FAIL-CLOSED: a shape we cannot judge
  * locally (a chained/redirected shell command, a write outside the workspace, an
- * unknown tool) simply does not match and goes to the reviewer.
+ * unknown tool) simply does not match and goes on to the escalation layers.
  *
  * KILL SWITCH
  * `FATIAO_TOOL_APPROVAL_ROUTINE=0` disables every `tier: 'routine'` rule (the
@@ -90,11 +89,11 @@ function stringArg(args: unknown, keys: string[]): string | null {
 //   * the executable is on the read-only binary list below, and every flag is
 //     non-destructive (no `-o/--output`, `-i`, `-delete`, `-exec`, `-fprint`, …).
 //     Only `-`-prefixed flags are recognised; Windows `/b`-style switches are
-//     NOT recognised and fall closed to the reviewer (a leading `/` is
-//     ambiguous with an absolute POSIX path);
+//     NOT recognised and fall closed (a leading `/` is ambiguous with an
+//     absolute POSIX path);
 //   * every non-flag argument is a path that resolves INSIDE the session cwd
 //     (`isPathInside`), so `cat ~/.ssh/id_rsa`, `cat /etc/passwd` and
-//     `type C:\Users\…\.env` fail closed and still go to the reviewer.
+//     `type C:\Users\…\.env` fail closed.
 //
 // The one extra: the first-party bundled fatiao-slides `deck.py` may be run by a
 // bare python/node with a read-only subcommand, and only when its path is pinned
@@ -191,7 +190,7 @@ function argsStayInCwd(tokens: string[], cwd: string): boolean {
 /**
  * Match a single read-only shell command. Returns a short form descriptor for
  * the audit log (`"ls"`, `"grep"`, `"deck.py lint"`), or null = not whitelisted
- * → the caller falls through to the reviewer.
+ * → the caller falls through to the escalation layers.
  */
 export function matchReadOnlyBash(req: ApprovalRequest, cwd: string | undefined): string | null {
   if (!cwd) return null
@@ -274,9 +273,9 @@ export const ROUTINE_ALLOWLIST: readonly AllowlistRule[] = [
     label: "Tier 2 — the calling pack's own tools",
     why:
       'A run a pack started may call THAT pack\'s own tools: the pack is the trusted caller and ' +
-      'its tools are its own config surface (the reviewer repeatedly denied ' +
+      'its tools are its own config surface (the old reviewer repeatedly denied ' +
       'plugin_agent-bot_agent-update and broke channel onboarding). Another pack\'s tools still ' +
-      'get a verdict.',
+      'go to the escalation layers.',
     match: (req, ctx) => isCallerPackTool(req.toolName, ctx.callerSlug),
     reason: (_req, ctx) => `self-config tool of the calling pack (${ctx.callerSlug})`,
   },
@@ -302,7 +301,7 @@ export const ROUTINE_ALLOWLIST: readonly AllowlistRule[] = [
       'One simple command, no shell operators, a listed read-only executable, and every path ' +
       'argument inside the session cwd (see matchReadOnlyBash). Listing/reading/grepping the ' +
       'workspace is routine inspection; chains, redirects, writes, network and out-of-cwd paths ' +
-      'are NOT matched and still go to the reviewer.',
+      'are NOT matched.',
     match: (req, ctx) => matchReadOnlyBash(req, ctx.cwd) !== null,
     reason: (req, ctx) => `read-only shell command (${matchReadOnlyBash(req, ctx.cwd) ?? '?'})`,
   },
@@ -312,15 +311,15 @@ export const ROUTINE_ALLOWLIST: readonly AllowlistRule[] = [
 
 /**
  * Long-task allowlist total switch. `FATIAO_TOOL_APPROVAL_ROUTINE=0` turns every
- * `tier: 'routine'` rule off; those calls then take the original approval path
- * (window, cache, budget, deny text all unchanged). Default: on.
+ * `tier: 'routine'` rule off; those calls then go on to the local engine
+ * (Layer 1) and the human card (Layer 2). Default: on.
  */
 export function routineAllowlistDisabled(): boolean {
   return process.env['FATIAO_TOOL_APPROVAL_ROUTINE'] === '0'
 }
 
 /**
- * First matching rule, or null (= fail-closed → the caller runs the reviewer).
+ * First matching rule, or null (= no exemption → the caller escalates).
  * Never throws: a rule that errors is treated as "no match".
  */
 export function matchRoutineAllowlist(req: ApprovalRequest, ctx: AllowlistCtx): AllowlistRule | null {

@@ -503,10 +503,17 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
 
   // Auto-approval gate (2026-09-27): every worker-side tool call — builtins,
   // bridged host tools and agent-seat tools — asks the HOST for a verdict (the
-  // host owns the verdict cache, the per-run budget and the audit log). The
-  // host's own deadline (8 s) is shorter than this call budget on purpose, so a
-  // slow model lands as the host's fail-closed deny instead of a bridge timeout.
-  const WORKER_APPROVAL_HOST_TIMEOUT_MS = 12_000
+  // host owns the approval memory + the audit log and runs the three-layer gate:
+  // rules → local head → human card).
+  //
+  // MUST EXCEED the host's card deadline (`APPROVAL_ASK_TIMEOUT_MS`, 2 min =
+  // 120_000): the host may raise a confirmation card for THIS call and wait the
+  // full card period, so a shorter bridge timeout would reject the call (12_000 →
+  // the card was cut off after 12 s) before the host's Layer-2 policy — human
+  // answer, or the unanswered-card decision — could run. 150_000 leaves headroom
+  // for the host to decide (and answer the bridge) after the card period elapses;
+  // the worker still fails closed if the host never replies at all.
+  const WORKER_APPROVAL_HOST_TIMEOUT_MS = 150_000
   const workerToolApprovalFactory = createToolApprovalExtension(async ({ toolName, args }) => {
     const sid = activeSessionId ?? residentSessionId
     const rid = activeRunId
@@ -522,7 +529,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     return {
       allow: res.allow,
       reason: typeof res.reason === 'string' ? res.reason : '',
-      source: 'model' as const,
+      // Passthrough: the host made the decision; this is only the worker seat's
+      // re-tagged copy (the host-side source is not carried over the bridge).
+      source: 'rules' as const,
     }
   })
   // Children of this worker are gated too (all tools).

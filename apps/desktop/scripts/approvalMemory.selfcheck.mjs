@@ -10,7 +10,9 @@
  *   ⑤ revoke / clear;
  *   ⑥ the persisted file lives under the USER DATA DIR, never in the repo;
  *   ⑦ the toolApproval wiring: rules ON + a remembered approval ⇒ source
- *      'memory' with no model call; rules OFF and an empty memory are unchanged.
+ *      'memory' with no escalation; rules OFF fails closed, and an empty memory
+ *      raises the human card (an unanswered card on a recoverable, in-workspace
+ *      call then proceeds as ask-unanswered, never as a memory hit).
  *
  * Run: node --import tsx apps/desktop/scripts/approvalMemory.selfcheck.mjs
  */
@@ -24,6 +26,8 @@ import { join, resolve } from 'node:path'
 const root = mkdtempSync(join(tmpdir(), 'fatiao-approval-memory-'))
 process.env['FATIAO_DATA_ROOT'] = root
 process.env['FATIAO_APPROVAL_MEMORY'] = '1'
+// Layer 1 defaults ON; roll it back so this suite never spawns the local worker.
+process.env['FATIAO_APPROVAL_LOCAL'] = '0'
 
 const mem = await import('../src/main/agent/approvalMemory.ts')
 const ta = await import('../src/main/agent/toolApproval.ts')
@@ -147,34 +151,32 @@ process.env['FATIAO_APPROVAL_MEMORY'] = '1'
 // ── ⑦ toolApproval wiring ────────────────────────────────────────────────────
 wipe()
 ta.__resetApprovalState()
-let calls = 0
-ta.setApprovalCompleter(async () => {
-  calls++
-  return '{"allow":true,"reason":"model"}'
-})
 
-// rules rolled back (=0): a memory entry must NOT change the gate at all.
+// rules rolled back (=0): a memory entry must NOT change the gate at all — the
+// call fails CLOSED (there is no reviewer to hand it to).
 process.env['FATIAO_APPROVAL_RULES'] = '0'
 mem.rememberApproval(rec({ toolName: 'bash', args: { command: 'quiet-tool --flag' }, sessionId: 's-wire' }), 'session')
 ta.rememberRunContext('s-wire', 'r-off', { cwd: ws, approvals: 'auto' })
 const offWithMemory = await ta.decideToolCall({ sessionId: 's-wire', runId: 'r-off', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
-check('wiring: rules OFF → memory is inert (source=model)', offWithMemory.source === 'model' && calls === 1, `source=${offWithMemory.source} calls=${calls}`)
+check('wiring: rules OFF → memory is inert and the call fails closed', offWithMemory.allow === false && offWithMemory.source === 'rules', `source=${offWithMemory.source}`)
 
 // rules ON:
 process.env['FATIAO_APPROVAL_RULES'] = '1'
 ta.__resetApprovalState()
 wipe()
-calls = 0
 
 // (a) an irreversible 'ask' is never softened by memory (fail-closed).
 ta.rememberRunContext('s-wire', 'r-irreversible', { cwd: ws, approvals: 'auto' })
 const irreversible = await ta.decideToolCall({ sessionId: 's-wire', runId: 'r-irreversible', toolName: 'bash', args: { command: 'rm -rf build' } })
-check('wiring: an irreversible ask still escalates (source=rules)', irreversible.allow === false && irreversible.source === 'rules' && calls === 0, `source=${irreversible.source} calls=${calls}`)
+check('wiring: an irreversible ask still escalates (source=rules)', irreversible.allow === false && irreversible.source === 'rules', `source=${irreversible.source}`)
 
-// (b) an empty memory hands the call to the reviewer, unchanged.
+// (b) an empty memory raises the human card; with no ask context nobody answers it.
+// The shape is recoverable + in-workspace, so the Layer-2 policy PROCEEDS as
+// ask-unanswered (issue #19) — memory neither widened nor narrowed the gate.
 ta.rememberRunContext('s-wire', 'r-empty', { cwd: ws, approvals: 'auto' })
 const empty = await ta.decideToolCall({ sessionId: 's-wire', runId: 'r-empty', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
-check('wiring: empty memory → reviewer (source=model)', empty.source === 'model' && calls === 1, `source=${empty.source} calls=${calls}`)
+check('wiring: empty memory + no card → proceed as ask-unanswered (not a memory hit)',
+  empty.allow === true && empty.source === 'ask-unanswered', `source=${empty.source}`)
 
 // (c) a remembered session approval is honoured with NO model call.
 mem.rememberApproval(
@@ -183,7 +185,7 @@ mem.rememberApproval(
 )
 ta.rememberRunContext('s-wire', 'r-hit', { cwd: ws, approvals: 'auto' })
 const hitSession = await ta.decideToolCall({ sessionId: 's-wire', runId: 'r-hit', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
-check('wiring: a session-memory hit auto-allows (source=memory)', hitSession.allow === true && hitSession.source === 'memory' && calls === 1, `source=${hitSession.source} calls=${calls}`)
+check('wiring: a session-memory hit auto-allows (source=memory)', hitSession.allow === true && hitSession.source === 'memory', `source=${hitSession.source}`)
 
 // (d) a project-memory hit works across sessions, and is project-scoped.
 mem.rememberApproval(
@@ -194,10 +196,12 @@ ta.rememberRunContext('s-wire', 'r-proj', { cwd: ws, approvals: 'auto' })
 const hitProject = await ta.decideToolCall({ sessionId: 's-other', runId: 'r-proj', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
 check('wiring: a project-memory hit auto-allows in another session (source=memory)', hitProject.allow === true && hitProject.source === 'memory', `source=${hitProject.source}`)
 
-// (e) another project does NOT inherit the whitelist.
+// (e) another project does NOT inherit the whitelist — it must NOT be a memory hit
+// (the recoverable shape then proceeds via the unmatched-card path, not memory).
 ta.rememberRunContext('s-wire', 'r-other-proj', { cwd: wsB, approvals: 'auto' })
 const otherProject = await ta.decideToolCall({ sessionId: 's-other', runId: 'r-other-proj', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
-check('wiring: another project does not inherit the whitelist (source=model)', otherProject.source === 'model', `source=${otherProject.source}`)
+check('wiring: another project does not inherit the whitelist (no memory hit)',
+  otherProject.source !== 'memory', `source=${otherProject.source}`)
 
 // (f) the memory audit row is written.
 const diagFile = join(root, 'logs', 'agent-diag.jsonl')
@@ -250,7 +254,7 @@ ask.endAskUserRunContext(cardSession)
 // ── teardown ─────────────────────────────────────────────────────────────────
 delete process.env['FATIAO_APPROVAL_RULES']
 delete process.env['FATIAO_APPROVAL_MEMORY']
-ta.setApprovalCompleter(null)
+delete process.env['FATIAO_APPROVAL_LOCAL']
 ta.__resetApprovalState()
 mem.clear()
 rmSync(ws, { recursive: true, force: true })

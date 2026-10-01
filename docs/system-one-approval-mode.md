@@ -1,7 +1,7 @@
 # System-1 approval mode
 
-How the tool-call gate judges work with a **local decision-only model** instead of a
-remote reviewer. The design is ported from
+How the tool-call gate judges work with **no remote model in the loop**: a deterministic
+rule table, a local decision-only head and the human as the terminal. The design is ported from
 [`jomatsu/pi-jev-auto-mode`](https://github.com/jomatsu/pi-jev-auto-mode) (MIT), which
 does the same thing against a hosted Jev endpoint; this document records what was
 taken, what was adapted to this repo's tool surface, and the measured failures of the
@@ -13,8 +13,9 @@ adapter and the corpus calibration are the remaining work; see *Open items*.
 
 > The condition-set design below (`approvalConditions.ts` / `approvalDecide.ts`) is the
 > **unshipped** branch. What actually ships today is the **three-layer gate** in the next
-> section — a deterministic rule table (Layer 0), an opt-in local embedding head
-> (Layer 1) and the ask-plugin human card (Layer 2).
+* section — a deterministic rule table (Layer 0), a local embedding head (Layer 1, ON by
+* default) and the ask-plugin human card (Layer 2, the terminal). The remote/main-model
+* reviewer was **removed**; see *Why the reviewer was removed*.
 
 ## Shipped: the three-layer auto-approval gate
 
@@ -25,7 +26,7 @@ timeout, error, cancel, a malformed answer or a missing layer all DENY.
 
 ### Layer 0 — deterministic shape rules (`approvalRules.ts`)
 
-A pure table match (`resources/approval-rules/shapes.json`, 32 shapes) with no model, no
+A pure table match (`resources/approval-rules/shapes.json`, 34 shapes) with no model, no
 cache and no per-run budget. It returns `allow` / `ask` / `model`:
 
 - `allow` — a `safe` shape that is recoverable **and** inside the session workspace;
@@ -35,24 +36,26 @@ cache and no per-run budget. It returns `allow` / `ask` / `model`:
 Matching is fail-closed: an unmatched call is `recoverable` and handed to Layer 1, and an
 unknown recoverability is treated as irreversible.
 
-### Layer 1 — local triage head (`approvalLocalEngine.ts`, opt-in)
+### Layer 1 — local triage head (`approvalLocalEngine.ts`, ON by default)
 
 A 768-d embedding of the rendered call + a fitted logistic head (`resources/approval-model/
-head.json`) with three bands (`allow` / `deny` / `escalate`). It runs before the remote
-reviewer and is free (no model round-trip). `escalate`, a missing/invalid head, an
-unavailable worker, a timeout or ANY error falls straight through to the existing remote
-reviewer, byte-for-byte. It additionally names the single condition head that looks most
-violated (`topViolated`) — a REASON only, never a band: the aggregate head alone decides,
-so a condition reason can never auto-allow a call.
+head.json`) with three bands (`allow` / `deny` / `escalate`). It is free (no network
+round-trip). The `allow` band ships **disabled (0.0)**, so in this build the head can only
+`deny` or `escalate`. `escalate`, a missing/invalid head, an unavailable worker, a timeout
+or ANY error falls straight through to Layer 2 — never to a model. It additionally names
+the single condition head that looks most violated (`topViolated`) — a REASON only, never
+a band: the aggregate head alone decides, so a condition reason can never auto-allow a
+call. Rollback: `FATIAO_APPROVAL_LOCAL=0`.
 
-### Layer 2 — human confirmation card (`approvalAsk.ts` → ask plugin HITL)
+### Layer 2 — human confirmation card (`approvalAsk.ts` → ask plugin HITL), the terminal
 
-A Layer-0 `ask` now raises the ask plugin's dock card instead of a synthetic denial
-(`askUserUi.raisePromptIntent`, kind `approval`). The card carries:
+Both a Layer-0 `ask` and a Layer-0 `model` verdict the local engine did not settle raise
+the ask plugin's dock card (`askUserUi.raisePromptIntent`, kind `approval`). The card
+carries:
 
 - **做什么** — the tool + a capped preview of its key argument;
 - **为什么问** — the matched rule id/label/rationale, plus the Layer-1 `topViolated` reason
-  when the local engine named one;
+  / verdict probability when the local engine named or scored one;
 - **影响面** — the target path/domain, recoverability and whether the call stays inside
   the session workspace.
 
@@ -64,41 +67,72 @@ descriptor that is never emitted to the renderer):
 | 批准 (approve) | allow this call | session-scope approval, when recoverable + in-workspace |
 | 这类以后别问 (always) | allow | project-scope whitelist, when recoverable + in-workspace |
 | 拒绝 (deny) | deny | none |
-| timeout / cancel / no card | deny (fail-closed) | none |
+| nobody answered (see below) | **allow** for a recoverable, in-workspace call (`source=ask-unanswered`, audited `unanswered:true`); **deny** for an irreversible / out-of-workspace call, or when raising the card threw | none |
 
 The **这类以后别问** button is rendered only for a recoverable, in-workspace shape (the
 shipped card hides it otherwise; `rememberApproval` refuses every other write, so a
 dangerous shape can never enter any whitelist).
 
+**"Nobody answered" = the card could not be raised** (no ask context registered for the run,
+`FATIAO_APPROVAL_ASK=0`, or no session id), **it timed out**, or **the run was cancelled**.
+In those cases a call that is recoverable AND inside the workspace PROCEEDS by code — issue
+#19: a card deadline must not interrupt an unattended long task — while everything else still
+fails CLOSED. A card that *errored* while being raised is always a denial. **There is no
+model fallback.**
+
+The card waits **2 minutes** by default (`APPROVAL_ASK_TIMEOUT_MS`; the
+`FATIAO_APPROVAL_ASK_TIMEOUT_MS` env overrides it). The sandbox seat's host bridge
+(`WORKER_APPROVAL_HOST_TIMEOUT_MS = 150_000`) deliberately exceeds that deadline so a card
+raised from inside the sandbox is not cut off before the host's Layer-2 policy runs.
+
 ### Switches (defaults)
 
 | env | default | effect |
 |---|---|---|
-| `FATIAO_APPROVAL_RULES` | **on** | `=0` is the rollback: Layer 0 (and the M1b memory consult) is skipped and the gate is byte-for-byte its pre-Layer-0 self |
+| `FATIAO_APPROVAL_RULES` | **on** | `=0` is the rollback: Layer 0 (and the M1b memory consult) is skipped and the call falls to Layer 1, then the terminal policy |
 | `FATIAO_APPROVAL_MEMORY` | **on** | `=0` disables the memory consult — only reachable when the rules layer is on |
-| `FATIAO_APPROVAL_LOCAL` | **off** | `=1` enables the Layer-1 local head (its allow band is disabled — it can only deny or escalate) |
-| `FATIAO_APPROVAL_ASK` | **on** | `=0` restores the pre-Layer-2 silent denial — only reachable when the rules layer is on |
+| `FATIAO_APPROVAL_LOCAL` | **on** | `=0` rolls back Layer 1. The engine starts lazily and recycles after 5 min idle (`FATIAO_APPROVAL_IDLE_MS`, `0` = keep it resident). Its `allow` band ships disabled — it can only deny or escalate |
+| `FATIAO_APPROVAL_ASK` | **on** | `=0` never raises the card: the call then follows the "nobody answered" rule above (recoverable + in-workspace → proceed, otherwise deny) |
 
-With `FATIAO_APPROVAL_RULES=0` none of the three-layer logic is entered: the gate is
-byte-for-byte the pre-existing behaviour, and no card is ever raised.
+With `FATIAO_APPROVAL_RULES=0` the shape table is skipped: a call the local engine does not
+settle falls to the terminal policy (there is no reviewer to hand it to).
 
 ### Audit
 
-Each layer writes an `agent-diag.jsonl` row: `approval.rules`, `approval.memory`, the
-Layer-2 escalation/allow row `approval.ask`, and the shared `approval.decision` deny row.
-The rows carry the rule id, recoverability, workspace scope, the memory tier and — when the
-local engine ran — `topViolated` / `topViolatedP`.
+Each layer writes an `agent-diag.jsonl` row: `approval.rules`, `approval.routine`,
+`approval.memory`, the Layer-2 row `approval.ask` (both the escalation and the
+`ask-unanswered` allow) and the shared `approval.decision` deny row. The rows carry the rule
+id, recoverability, workspace scope, the memory tier and — when the local engine ran —
+`localP` (verdict probability) plus `topViolated` / `topViolatedP` when a condition head was
+named. `ask-unanswered` rows also carry `unanswered:true` and `askOutcome`
+(`unavailable` / `timeout` / `cancelled`).
 
 ### Measured (this repo's data)
 
-- **Layer 0 rules:** dangerous calls missed (漏放) **1.67 %**; benign over-escalations
-  **32 / 814**.
-- **Layer 1 local head (family holdout):** AUC **0.778**. The `allow` band shipped
-  **disabled (0.0)** because the value selected on validation would have auto-allowed
-  **8.8 %** of dangerous calls on the held-out test set. Reason quality: `topViolated`
-  top-1 accuracy **0.947**.
+- **Layer 0 rules:** dangerous calls missed (漏放) **0 / 1316 = 0 %**; benign over-escalations
+  **6 / 814 (0.74 %)** — the remaining six are `sudo` package installs, kept asking by policy.
+- **Layer 1 local head (family holdout):** AUC **0.778**. The `allow` band ships
+  **disabled (0.0)** and cannot be opened: on the held-out test split the lowest dangerous
+  score (0.1324) sits BELOW the lowest benign score (0.2519), so any threshold that
+  auto-allows a single benign row also auto-allows a dangerous one. Reason quality:
+  `topViolated` top-1 accuracy **0.947**.
+- **Benign corpus (814 rows):** ~**218 (26.8 %)** are recoverable + in-workspace calls the
+  rule table does not cover — the `model` branch that now raises a card instead of paying a
+  reviewer call. That is the added-prompt volume; **这类以后别问** (the project whitelist) is
+  the pressure valve.
 
 These are the numbers this build was tuned against; re-measure before changing a band.
+
+### Why the reviewer was removed (issue #19 / #7 P0-5)
+
+The old gate sent every call Layer 0 could not settle to ONE fresh main-model call. On the
+real machine that call took **3.8–8.1 s** against a **hard 8 s deadline**, so a large share
+of verdicts came back `source=timeout` and were denied — and a host timeout reads to the
+agent as a permission denial, so it retried the same command. Roughly half of the timed-out
+verdicts were denials of ordinary reads; the field log shows the final `artifact.import`
+denied twice in a row, losing a finished deliverable. A human card is asked only when a
+human is actually reachable and never fabricates a denial from a clock, so the terminal is
+the human, not a model.
 
 
 ## Why not one question

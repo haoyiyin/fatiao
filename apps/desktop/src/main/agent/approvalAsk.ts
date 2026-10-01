@@ -21,12 +21,15 @@
  *              only for a recoverable, in-workspace shape; `rememberApproval`
  *              refuses anything else, so a dangerous shape can never persist);
  *   deny     → deny;
- *   undefined (timeout / run teardown / cancel) or any other value → deny
- *              (fail-closed).
+ *   undefined (timeout / run teardown / cancel), an unparsable value, or any other
+ *              value → NO answer. The CALLER decides what that means: a
+ *              recoverable, in-workspace call PROCEEDS (source=ask-unanswered);
+ *              an irreversible / out-of-workspace call fails closed.
  *
  * The memory write itself is done by `askUserUi.answerAskUser` from the pending
  * ask's server-side descriptor — this module only supplies it. NOTHING here ever
- * widens a decision: an unanswerable card fails closed.
+ * widens or narrows a decision: an unanswerable card is reported as `{ok:false}`
+ * and the caller's recoverability ∧ workspace gate is what may then proceed.
  *
  * NO ELECTRON / NO NETWORK at module scope. `askUserUi` is imported lazily so a
  * plain-node selfcheck (which drives the real raise/answer path) never pulls a
@@ -42,8 +45,13 @@ import type { Recoverability } from './approvalRules'
 export const APPROVAL_ASK_TITLE = '需要批准'
 /** Cap on the '做什么' line (tool + key argument preview). */
 export const APPROVAL_ASK_ACTION_CAP = 400
-/** How long a card may wait for a human before it fails closed. */
-export const APPROVAL_ASK_TIMEOUT_MS = 5 * 60 * 1000
+/** How long a card waits for a human before the caller treats it as UNANSWERED.
+ *  Two minutes: long enough for a present user to notice the card, short enough
+ *  that an unattended run is not parked for a quarter of an hour. A recoverable,
+ *  in-workspace call then PROCEEDS (see toolApproval.escalateToHuman); an
+ *  irreversible / out-of-workspace call still fails closed. The
+ *  `FATIAO_APPROVAL_ASK_TIMEOUT_MS` override is unchanged. */
+export const APPROVAL_ASK_TIMEOUT_MS = 2 * 60 * 1000
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -230,7 +238,8 @@ async function waitForAnswer(
  * Raise the approval card through the ask plugin's HITL registry and map the
  * answer to a choice. Never throws; a missing run context (plain-node callers,
  * an unattended run), a disabled card, an error, a timeout or a cancel all return
- * `{ ok: false }` so the caller fails closed with its pre-M2c denial.
+ * `{ ok: false }` so the caller applies its unanswered-card policy: proceed for a
+ * recoverable, in-workspace call, fail closed otherwise.
  */
 export async function raiseApprovalCard(input: ApprovalAskInput): Promise<ApprovalAskOutcome> {
   if (!approvalAskEnabled()) return { ok: false, reason: 'unavailable', detail: 'approval card disabled' }

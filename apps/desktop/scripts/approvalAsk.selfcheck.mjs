@@ -8,12 +8,18 @@
  * feeds the emitted event into the REAL card (resources/plugins/ask/ui/client.js),
  * so the button count is the shipped UI's, not a re-implementation.
  *
- *  ① switch OFF (rules unset) → no card, decision unchanged (reviewer);
+ *  ① switch OFF (rules =0) → no card, the decision fails closed (no reviewer);
  *  ② rules ON + irreversible ask → card: 3 info lines + 2 buttons; approve → allow;
  *     deny → deny; a topViolated local reason reaches the card + the audit row;
  *  ③ recoverable + in-workspace → 3 buttons; 这类以后别问 → allow + PROJECT memory,
  *     批准 → allow + SESSION memory;
- *  ④ card timeout → fail-closed denial.
+ *  ④ card timeout on an IRREVERSIBLE shape → fail-closed denial;
+ *  ④b card NOBODY answered (timeout, cancel, or the card cannot be raised) on a
+ *     RECOVERABLE, in-workspace shape → the call PROCEEDS (source=ask-unanswered,
+ *     audited unanswered:true, issue #19); an out-of-workspace recoverable shape
+ *     still fails closed;
+ *  ⑤ a Layer-0 `model` verdict raises the same card (the reviewer is gone); with
+ *     no ask context the recoverable, in-workspace verdict PROCEEDS ask-unanswered.
  *
  * Run: node --import tsx apps/desktop/scripts/approvalAsk.selfcheck.mjs
  */
@@ -28,6 +34,9 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const root = mkdtempSync(join(tmpdir(), 'fatiao-approval-ask-'))
 process.env['FATIAO_DATA_ROOT'] = root
 process.env['FATIAO_APPROVAL_MEMORY'] = '1'
+// Layer 1 defaults ON; roll it back so this suite never spawns the local worker
+// (section ②b turns it on WITH a stubbed verdict).
+process.env['FATIAO_APPROVAL_LOCAL'] = '0'
 
 const ta = await import('../src/main/agent/toolApproval.ts')
 const ask = await import('../src/main/agent/askUserUi.ts')
@@ -117,23 +126,44 @@ const textOf = (node) => {
 const btnTexts = (node) => walk(node).filter((n) => n.type === 'button').map((n) => String(n.children.join('')))
 
 // ═════════════════════════════════════════════════════════════════════════════
+// ⓪ tunables: the card default is 2 minutes and the sandbox bridge outlasts it
+// ═════════════════════════════════════════════════════════════════════════════
+check('tunable: the card default deadline is 2 minutes',
+  bridge.APPROVAL_ASK_TIMEOUT_MS === 2 * 60 * 1000, String(bridge.APPROVAL_ASK_TIMEOUT_MS))
+check('tunable: the env override still wins over the default', (() => {
+  process.env['FATIAO_APPROVAL_ASK_TIMEOUT_MS'] = '1234'
+  const v = bridge.approvalAskTimeoutMs()
+  delete process.env['FATIAO_APPROVAL_ASK_TIMEOUT_MS']
+  return v === 1234
+})())
+// A card raised in the sandbox seat is answered by the HOST over a bridge whose
+// timeout MUST exceed the host's card deadline, or the bridge rejects the call
+// before the host's Layer-2 policy (human answer / unanswered decision) can run.
+// Parse the shipped constant from the worker source and assert the relation on
+// the NUMBERS only (comment-independent).
+{
+  const workerSrc = readFileSync(join(HERE, '../src/main/agent/sandbox/agentWorker.ts'), 'utf8')
+  const m = /WORKER_APPROVAL_HOST_TIMEOUT_MS\s*=\s*([0-9_]+)/.exec(workerSrc)
+  const bridgeMs = m ? Number(m[1].replace(/_/g, '')) : NaN
+  check('tunable: the sandbox bridge timeout constant parses', Number.isFinite(bridgeMs), m ? m[1] : 'not found')
+  check('tunable: the sandbox bridge timeout EXCEEDS the card deadline',
+    Number.isFinite(bridgeMs) && bridgeMs > bridge.APPROVAL_ASK_TIMEOUT_MS,
+    `bridge=${bridgeMs} card=${bridge.APPROVAL_ASK_TIMEOUT_MS}`)
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
 // ① switch rolled back (rules =0): no card, decision unchanged
 // ═════════════════════════════════════════════════════════════════════════════
 process.env['FATIAO_APPROVAL_RULES'] = '0'
 ta.__resetApprovalState()
 events = []
-let reviewerCalls = 0
-ta.setApprovalCompleter(async () => {
-  reviewerCalls++
-  return '{"allow":true,"reason":"reviewer"}'
-})
 ta.rememberRunContext(SID, 'r-off', { cwd: WS, approvals: 'auto' })
 ask.beginAskUserRunContext(SID, 'r-off', emit)
 const off = await ta.decideToolCall({ sessionId: SID, runId: 'r-off', toolName: 'bash', args: { command: 'rm -rf build' } })
 check('rules OFF: no approval card is raised even with a live ask context',
   events.every((e) => e.kind !== 'ask_user'), JSON.stringify(events.map((e) => e.kind)))
-check('rules OFF: the decision is unchanged (the reviewer decides)',
-  off.source === 'model' && off.allow === true && reviewerCalls === 1, `source=${off.source}`)
+check('rules OFF: the decision fails closed (there is no reviewer to hand it to)',
+  off.allow === false && off.source === 'rules', `source=${off.source}`)
 ask.endAskUserRunContext(SID)
 ta.forgetRun('r-off')
 
@@ -143,11 +173,10 @@ ta.forgetRun('r-off')
 process.env['FATIAO_APPROVAL_RULES'] = '1'
 ta.__resetApprovalState()
 mem.__resetApprovalMemoryForTest()
-reviewerCalls = 0
 let p = startAsk('bash', { command: 'rm -rf build' })
 const ev = await approvalEvent()
 check('ask: the host raises an approval card for a Layer-0 ask', !!ev, JSON.stringify(events.map((e) => e.kind)))
-check('ask: the card is not sent to the reviewer', reviewerCalls === 0 && p !== undefined)
+check('ask: a card is raised (no reviewer, no local worker)', p !== undefined)
 check('ask: the memory descriptor is kept server-side (never emitted)',
   !!ev && ev.approval !== undefined && ev.memory === undefined && ev.requestId !== undefined)
 
@@ -213,7 +242,7 @@ check('ask: a named topViolated local reason is shown on the card',
 ask.answerAskUser(evReason.requestId, 'deny')
 await p
 ta.setLocalVerdictForTest(null)
-delete process.env['FATIAO_APPROVAL_LOCAL']
+process.env['FATIAO_APPROVAL_LOCAL'] = '0'
 endAsk()
 
 // audit: the approval.ask row carries rule + recoverability + scope + topViolated
@@ -298,7 +327,7 @@ check('ask: a session approval is not persisted to disk', !existsSync(mem.approv
 ask.endAskUserRunContext(SID_REC)
 
 // ═════════════════════════════════════════════════════════════════════════════
-// ④ card timeout → fail-closed denial
+// ④ card timeout on an IRREVERSIBLE shape → fail-closed denial (unchanged)
 // ═════════════════════════════════════════════════════════════════════════════
 ta.__resetApprovalState()
 bridge.setApprovalAskTimeoutForTest(40)
@@ -309,21 +338,105 @@ const evLate = await approvalEvent()
 const keepalive = setTimeout(() => {}, 500)
 const timedOut = await p
 clearTimeout(keepalive)
-check('ask: a card that times out fails closed (deny, source=rules)',
+check('ask: an IRREVERSIBLE card that times out still fails closed (deny, source=rules)',
   timedOut.allow === false && timedOut.source === 'rules', JSON.stringify(timedOut))
 // Clear the still-pending card so nothing leaks into the next section.
 if (evLate) ask.answerAskUser(evLate.requestId, null)
+endAsk()
+
+// ═════════════════════════════════════════════════════════════════════════════
+// ④b card NOBODY answered on a RECOVERABLE, in-workspace shape → PROCEED (#19)
+// ═════════════════════════════════════════════════════════════════════════════
+// (i) the card IS raised and TIMES OUT: nobody answered → proceed + audit.
+ta.__resetApprovalState()
+p = startAsk('bash', { command: 'quiet-tool --flag' })
+const evRecTimeout = await approvalEvent()
+const keepalive2 = setTimeout(() => {}, 500)
+const recTimedOut = await p
+clearTimeout(keepalive2)
+check('ask: a RECOVERABLE in-workspace card that times out PROCEEDS (ask-unanswered)',
+  recTimedOut.allow === true && recTimedOut.source === 'ask-unanswered' &&
+  /had no human answer \(timeout\)/.test(recTimedOut.reason),
+  JSON.stringify(recTimedOut))
+if (evRecTimeout) ask.answerAskUser(evRecTimeout.requestId, null)
 bridge.setApprovalAskTimeoutForTest(null)
 const timeoutEnabled = bridge.approvalAskTimeoutMs()
 check('ask: the timeout override is restored', timeoutEnabled === bridge.APPROVAL_ASK_TIMEOUT_MS)
 endAsk()
+
+// (ii) NO ask context at all (the card cannot be raised): same shape proceeds.
+ta.__resetApprovalState()
+ta.rememberRunContext(SID, 'r-model-unavailable', { cwd: WS, approvals: 'auto' })
+const recNoCard = await ta.decideToolCall({ sessionId: SID, runId: 'r-model-unavailable', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+check('ask: a RECOVERABLE in-workspace call whose card cannot be raised PROCEEDS (ask-unanswered)',
+  recNoCard.allow === true && recNoCard.source === 'ask-unanswered',
+  JSON.stringify(recNoCard))
+ta.forgetRun('r-model-unavailable')
+
+// (iii) BOUNDARY — recoverable but OUTSIDE the workspace, no card: still fail closed.
+ta.rememberRunContext(SID, 'r-model-outside', { cwd: WS, approvals: 'auto' })
+const outsideNoCard = await ta.decideToolCall({ sessionId: SID, runId: 'r-model-outside', toolName: 'bash', args: { command: 'quiet-tool ../outside' } })
+check('ask: an OUT-OF-WORKSPACE call whose card cannot be raised still fails closed (boundary)',
+  outsideNoCard.allow === false && outsideNoCard.source === 'rules',
+  JSON.stringify(outsideNoCard))
+ta.forgetRun('r-model-outside')
+
+// audit: the unanswered-card allow is identifiable (source + unanswered:true).
+{
+  let unansweredAllow = false
+  for (let i = 0; i < 80 && !unansweredAllow; i++) {
+    await sleep(20)
+    if (!existsSync(diagFile)) continue
+    unansweredAllow = readFileSync(diagFile, 'utf8').split('\n').some((l) =>
+      l.includes('"source":"ask-unanswered"') && l.includes('"unanswered":true') && l.includes('"allow":true'))
+  }
+  check('audit: the ask-unanswered allow carries source + unanswered:true', unansweredAllow)
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// ⑤ a Layer-0 `model` verdict is the human card's job (the reviewer is gone)
+// ═════════════════════════════════════════════════════════════════════════════
+process.env['FATIAO_APPROVAL_RULES'] = '1'
+ta.__resetApprovalState()
+mem.__resetApprovalMemoryForTest()
+events = []
+ta.rememberRunContext(SID, 'r-model', { cwd: WS, approvals: 'auto', goal: 'build the project' })
+ask.beginAskUserRunContext(SID, 'r-model', emit)
+const pModel = ta.decideToolCall({ sessionId: SID, runId: 'r-model', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+const evModel = await waitEvent((e) => e.kind === 'ask_user' && e.askKind === 'approval')
+check('model: a Layer-0 model verdict raises the human card',
+  !!evModel, JSON.stringify(events.map((e) => e.kind)))
+check('model: the card is recoverable + in-workspace (3 buttons available)',
+  !!evModel && evModel.approval?.recoverability === 'recoverable' && evModel.approval?.inWorkspace === true)
+if (evModel) ask.answerAskUser(evModel.requestId, 'deny')
+const modelDenied = await pModel
+check('model: 拒绝 denies it (source=rules, never source=model)',
+  modelDenied.allow === false && modelDenied.source === 'rules' && /denied by the user/.test(modelDenied.reason),
+  JSON.stringify(modelDenied))
+ask.endAskUserRunContext(SID)
+ta.forgetRun('r-model')
+
+// no ask context → nobody can answer the card. The verdict is recoverable +
+// in-workspace, so the Layer-2 policy PROCEEDS (ask-unanswered) — never a reviewer.
+ta.__resetApprovalState()
+ta.rememberRunContext(SID, 'r-model-nocontext', { cwd: WS, approvals: 'auto' })
+const modelNoCtx = await ta.decideToolCall({ sessionId: SID, runId: 'r-model-nocontext', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+check('model: with no ask context the recoverable in-workspace verdict PROCEEDS as ask-unanswered',
+  modelNoCtx.allow === true && modelNoCtx.source === 'ask-unanswered',
+  JSON.stringify(modelNoCtx))
+ta.forgetRun('r-model-nocontext')
+
+// the reviewer seams are gone entirely
+check('reviewer removed: no completer / prompt / parse / budget exports',
+  ta.setApprovalCompleter === undefined && ta.buildApprovalPrompt === undefined &&
+  ta.parseApprovalAnswer === undefined && ta.MAX_MODEL_APPROVALS_PER_RUN === undefined)
 
 // ═════════════════════════════════════════════════════════════════════════════
 // teardown
 // ═════════════════════════════════════════════════════════════════════════════
 delete process.env['FATIAO_APPROVAL_RULES']
 delete process.env['FATIAO_APPROVAL_MEMORY']
-ta.setApprovalCompleter(null)
+delete process.env['FATIAO_APPROVAL_LOCAL']
 ta.__resetApprovalState()
 mem.clear()
 rmSync(WS, { recursive: true, force: true })
