@@ -2,6 +2,7 @@ import type { ArtifactDocumentType } from './schema'
 import { FatiaoErrorCode, fatiaoCodedError } from '@fatiao/shared'
 import type { SheetCell, SheetModel } from './officeModel'
 import { deckPrintCss, injectHeadStyle, collectDegradations, recordDegradation, type Degradation } from './exportFormats'
+import { planPdfExport, type FidelityPdfExportOptions } from './officeIngest'
 import { resolveArtifactPath, resolveArtifactPathForSession } from './store'
 import { existsSync, readFileSync } from 'fs'
 import { extname } from 'path'
@@ -360,6 +361,9 @@ export function resolveExportFormat(
   switch (doc.content.format) {
     case 'document': {
       // ponytail: ext overrides sourcePath; keeps txt/json/js md routing simple. Add more exts when menus need them.
+      // P1-D1: `pdf` is a first-class target now. For an imported .docx this is the engine road
+      // (decided by `planPdfExport` inside the pdf branch); for md we authored it stays printToPDF.
+      if (ext === 'pdf') return { ext: 'pdf', binary: true }
       if (ext === 'docx') return { ext: 'docx', binary: true }
       if (ext === 'md') return { ext: 'md', binary: false }
       const src = typeof doc.sourcePath === 'string' ? extname(doc.sourcePath).replace(/^\./, '').toLowerCase() : ''
@@ -367,6 +371,7 @@ export function resolveExportFormat(
       return { ext: 'md', binary: false }
     }
     case 'word':
+      if (ext === 'pdf') return { ext: 'pdf', binary: true }
       if (ext === 'md') return { ext: 'md', binary: false }
       if (ext === 'docx') return { ext: 'docx', binary: true }
       return { ext: 'docx', binary: true }
@@ -375,16 +380,21 @@ export function resolveExportFormat(
       if (ext === 'pptx') return { ext: 'pptx', binary: true }
       return { ext: 'pptx', binary: true }
     case 'doc':
+      if (ext === 'pdf') return { ext: 'pdf', binary: true }
       if (ext === 'md') return { ext: 'md', binary: false }
       if (ext === 'docx') return { ext: 'docx', binary: true }
       return { ext: 'docx', binary: true }
     case 'sheet': {
       // ponytail: sheet single ext override; binary flag fallback kept simple.
+      // P1-D1: pdf reaches the print profile `sheet` in wrapHtml.ts, which until now was unreachable
+      // (its own comment says so) — this is the caller change it was kept for.
+      if (ext === 'pdf') return { ext: 'pdf', binary: true }
       if (ext === 'csv') return { ext: 'csv', binary: false }
       if (ext === 'xlsx') return { ext: 'xlsx', binary: true }
       return { ext: 'xlsx', binary: true }
     }
     case 'spreadsheet': {
+      if (ext === 'pdf') return { ext: 'pdf', binary: true }
       if (ext === 'csv') return { ext: 'csv', binary: false }
       if (ext === 'xlsx') return { ext: 'xlsx', binary: true }
       return binary ? { ext: 'xlsx', binary: true } : { ext: 'csv', binary: false }
@@ -468,6 +478,39 @@ function spreadsheetToSheetModel(columns: string[], rows: string[][]): SheetMode
   columns.forEach((header, c) => put(0, c, header))
   rows.forEach((dataRow, ri) => dataRow.forEach((v, c) => put(ri + 1, c, v)))
   return { version: 1, sheets: [{ name: 'Sheet1', cells, maxRow, maxCol }] }
+}
+
+/**
+ * P1-D1: hand an imported-Office digest to the engine, INCLUDING its fail-open accounting.
+ *
+ * Called only when `planPdfExport` says the card came from somebody else's Office file, so this
+ * function is the whole "engine road" as far as the renderer can tell. It never throws on an engine
+ * problem: it records the `engine` degradation (P0-B4) and prints the `E_OFFICE_*` code to the log, so
+ * the caller can fall through to the Chromium road and still produce a PDF. That is the deliberate
+ * contract — the engine is a fidelity BONUS, not a promise, and a user who asked for a PDF must never
+ * get an error dialog because a 145 MB payload was missing.
+ *
+ * Exported (not inlined into the `pdf` case) so the accounting can be asserted end-to-end without a
+ * BrowserWindow — see officeFidelityPdf.selfcheck.mjs.
+ */
+export async function exportImportedOfficePdf(
+  doc: ArtifactDocumentType,
+  opts: FidelityPdfExportOptions = {},
+): Promise<{ ok: true; buffer: Buffer; from: 'stored' | 'engine' } | { ok: false; code: string; message: string }> {
+  const { fidelityPdfBytesForExport } = await import('./officeIngest')
+  const res = await fidelityPdfBytesForExport(
+    {
+      id: doc.id,
+      sessionId: doc.sessionId,
+      sourcePath: doc.sourcePath,
+      fidelityPdfRef: (doc as { fidelityPdfRef?: string }).fidelityPdfRef,
+    },
+    opts,
+  )
+  if (res.ok) return { ok: true, buffer: res.buffer, from: res.from }
+  recordDegradation('engine')
+  console.warn(`[export] engine fidelity PDF unavailable (${res.code}): ${res.message}`)
+  return { ok: false, code: res.code, message: res.message }
 }
 
 // ── Main export ──
@@ -666,6 +709,16 @@ async function exportArtifactFileInner(
 
     // ── PDF ──
     case 'pdf': {
+      // P1-D1: an imported Office digest renders through the ENGINE (原件排版), and only that kind of
+      // digest does — self-produced md/deck stay on Chromium printToPDF. `planPdfExport` reads the
+      // recorded source name; see officeIngest.ts for why the split is by origin and not by taste.
+      if (planPdfExport(doc).road === 'engine') {
+        const byEngine = await exportImportedOfficePdf(doc)
+        if (byEngine.ok) return { filename: `${safeName}.pdf`, ext: 'pdf', buffer: byEngine.buffer }
+        // Fail-open: the 'engine' degradation is already recorded (and logged with its E_OFFICE_*
+        // code). Fall through to the Chromium road below so the user still gets a LABELLED PDF of the
+        // model we do hold, instead of an error dialog for a missing 145 MB payload.
+      }
       // Deck/HTML -> PDF keeps the deck fonts: the deck CSS @imports remote families and the print
       // window (javascript:false) would fall back to the system stack. Inlining them as data: URLs is
       // bounded + disk-cached, and measured to work with printBackground (3s, 13 embedded subsets,
@@ -754,6 +807,33 @@ async function exportArtifactFileInner(
           { id: doc.id, html },
           isDeck ? { ...CSS_PAGE_OPTS, format: 'deck' } : printCss ? { preferCssPageSize: true } : undefined,
         )
+        const abs = resolveArtifactPath(result.pdfFile)
+        const buffer = readFileSync(abs)
+        return { filename: `${safeName}.pdf`, ext: 'pdf', buffer }
+      }
+      // P1-D1: markdown/word digests had no PDF road at all before this, yet an imported .docx lands
+      // here (importRoute target 'markdown'). Chromium prints the markdown WE hold — the md is this
+      // card's SoR, so that is the honest product of this digest, not a re-render of the original.
+      if (doc.content.format === 'document' || doc.content.format === 'word') {
+        const { ensurePdfGenerated } = await import('./pdf/generate')
+        const result = await ensurePdfGenerated({ id: doc.id, markdown: doc.content.markdown })
+        const abs = resolveArtifactPath(result.pdfFile)
+        const buffer = readFileSync(abs)
+        return { filename: `${safeName}.pdf`, ext: 'pdf', buffer }
+      }
+      // P1-D1: spreadsheet digests (imported .xlsx/.xls → 'sheet', a CSV import → 'spreadsheet').
+      // The `sheet` print profile in wrapHtml.ts has existed since day one and was unreachable — this
+      // is exactly the caller change its own comment anticipated (`{ format: 'sheet' }`). No webfont
+      // inlining here: the sheet HTML declares no remote families, and asking anyway would only invite
+      // a spurious 'fonts' degradation.
+      if (doc.content.format === 'sheet' || doc.content.format === 'spreadsheet') {
+        const model =
+          doc.content.format === 'sheet'
+            ? doc.content.sheet
+            : spreadsheetToSheetModel(doc.content.columns, doc.content.rows)
+        const { renderSheet } = await import('./renderSheet')
+        const { ensureHtmlPdfGenerated } = await import('./pdf/generate')
+        const result = await ensureHtmlPdfGenerated({ id: doc.id, html: renderSheet(model) }, { format: 'sheet' })
         const abs = resolveArtifactPath(result.pdfFile)
         const buffer = readFileSync(abs)
         return { filename: `${safeName}.pdf`, ext: 'pdf', buffer }

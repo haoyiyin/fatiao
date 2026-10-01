@@ -457,6 +457,9 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         content: resolvedContent,
         updatedAt: Date.now(),
         sourcePath: existing.sourcePath,
+        // P1-D1: an agent edit must not silently drop the fidelity preview (this literal does not
+        // spread `existing`; unknown fields are stripped by ArtifactDocument.parse on the next load).
+        fidelityPdfRef: existing.fidelityPdfRef,
       } as ArtifactDocumentType
 
       // Full re-validate against schema
@@ -633,7 +636,22 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       const doc = await loadArtifact(id)
       if (!doc) return failure('产物不存在或已被删除。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
       if (doc.content.format !== 'pdf') {
-        return failure('Not a PDF artifact', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+        // P1-D1: a converted digest may carry an engine-rendered fidelity preview of the ORIGINAL it
+        // was imported from. Serve it through this SAME channel — the renderer already asks for a PDF
+        // by artifact id, so no new IPC/preload surface is needed — so the user can look at the file
+        // they were given instead of only at our re-rendered model. The original bytes are usually
+        // gone by now (the importer deletes them after a successful conversion), which is precisely
+        // why the import bypass writes this file while it still can.
+        const ref = (doc as { fidelityPdfRef?: string }).fidelityPdfRef
+        if (typeof ref !== 'string' || !ref) return failure('Not a PDF artifact', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+        const fAbs = resolveArtifactPath(ref)
+        if (!existsSync(fAbs)) return failure('保真预览文件不存在。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+        // Same ceiling as a PDF artifact preview: a preview that cannot be sent to the renderer is a
+        // labelled miss, never a crashed panel.
+        const fSize = statSync(fAbs).size
+        if (fSize > 24 * 1024 * 1024) return failure('保真预览过大，无法预览。', FatiaoErrorCode.ARTIFACT_OUTPUT_TOO_LARGE)
+        const fBuf = readFileSync(fAbs)
+        return success({ dataUrl: `data:application/pdf;base64,${fBuf.toString('base64')}` })
       }
 
       // Resolve pdfFile: if stored and exists on disk, use it; otherwise regenerate.

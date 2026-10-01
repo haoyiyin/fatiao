@@ -493,6 +493,41 @@ export async function importSessionCwdFile(opts: {
     }
     artifactIdForDiag = artifactId
 
+    // P1-D1 ①: while the original is still on disk (deleted a few lines below), render ONE fidelity
+    // PDF with the engine and keep it as a non-editable preview of the file we were given.
+    //  · Opt-in (`FATIAO_OFFICE_FIDELITY_PDF=1`): this is a full engine render ON the import path.
+    //  · SoR is unchanged — md/sheet/html above is already authoritative and already saved.
+    //  · A failure here can never fail the import: logged, noted on the diag row, and the card simply
+    //    carries no fidelity preview. That is exactly why it must not share the conversion's try/catch:
+    //    an engine that is missing/unsupported/timed-out is a PREVIEW miss, not an import failure.
+    let fidelityPdfRef: string | undefined
+    if (isOffice && built.format !== 'file') {
+      try {
+        const { fidelityPdfEnabled, renderFidelityPdf } = await import('./officeIngest')
+        const fidelityRoot = process.env['FATIAO_DATA_ROOT'] ?? ''
+        if (fidelityPdfEnabled() && fidelityRoot) {
+          opts.signal?.throwIfAborted?.()
+          const made = await renderFidelityPdf({
+            abs,
+            ext: extLocal as OfficeExt,
+            artifactId,
+            dataRoot: fidelityRoot,
+            signal: opts.signal,
+          })
+          if (made.ok) {
+            fidelityPdfRef = made.ref
+          } else {
+            console.warn(`[importSessionCwdFile] fidelity PDF skipped (${made.code}): ${made.message}`)
+            emit({ fidelityPdf: 'failed', fidelityCode: made.code })
+          }
+        }
+      } catch (e) {
+        if ((e as DOMException)?.name === 'AbortError' || opts.signal?.aborted) throw e
+        console.warn('[importSessionCwdFile] fidelity PDF bypass crashed (non-fatal):', e instanceof Error ? e.message : String(e))
+        emit({ fidelityPdf: 'crashed' })
+      }
+    }
+
     const now = Date.now()
     const { CURRENT_PIPELINE_VERSION: PV } = await import('./officeModel')
     const doc: ArtifactDocumentType = {
@@ -505,6 +540,8 @@ export async function importSessionCwdFile(opts: {
       updatedAt: now,
       content: contentForSave,
       sourcePath: relKey,
+      // P1-D1 ①: set only when the bypass ran AND produced a real PDF. Absent = today's behavior.
+      ...(fidelityPdfRef ? { fidelityPdfRef } : {}),
       ...(built.format === 'doc' || built.format === 'deck' || built.format === 'sheet' ? { pipelineVersion: PV } : {}),
     }
     // 仅复用时清理孤儿 preview（覆盖旧 json 且新内容无 spill）；新建卡旧卡资源保留

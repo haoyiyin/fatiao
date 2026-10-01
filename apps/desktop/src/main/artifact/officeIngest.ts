@@ -1,9 +1,10 @@
-import { basename, extname } from 'path'
-import { readFileSync } from 'fs'
-import { UI_CJK_STACK } from '@fatiao/shared'
+import { basename, dirname, extname, join } from 'path'
+import { existsSync, mkdirSync, readFileSync, statSync } from 'fs'
+import { FatiaoErrorCode, UI_CJK_STACK } from '@fatiao/shared'
 import type { ArtifactContent, ArtifactFormatType } from './schema'
 import { parseXlsxFirstSheet, sanitizeOfficeHtml } from './officeHtmlSanitize'
 import { convertWithEngine, type ConverterRequest, type EngineOutcome } from './officeEngine'
+import { withPrivateTempDir } from './privateTemp'
 
 // xlsx preview is a bare table with no typography, so it rendered in the card's default while doc/deck
 // previews got the CJK chain from the wrapper — the sheet looked like a different product. Reuse the
@@ -278,4 +279,262 @@ export async function ingestOffice(opts: {
     if ((e as DOMException)?.name === 'AbortError' || opts.signal?.aborted) throw e
     return fail()
   }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════════════════════
+// P1-D1 · fidelity PDF: WHICH digests the engine may render, and the two roads to a PDF
+// ══════════════════════════════════════════════════════════════════════════════════════════════
+//
+// WHY ONLY "别人给的文件" TAKES THE ENGINE (user decision, 2026-10-01)
+// ---------------------------------------------------------------------------------------------
+// An imported `.docx/.pptx/.xlsx` carries its OWN layout: its fonts, its pagination, its slide
+// geometry. Re-drawing it from the md/csv/html model we built is a RE-SETTING — the user would get a
+// document that merely resembles the one they handed us, and our HTML model is not authoritative for
+// a file we did not author. The split is therefore:
+//   • content someone ELSE authored  → the engine renders the ORIGINAL bytes (fidelity is the point);
+//   • content WE authored (md/deck/html/sheet) → Chromium printToPDF, because for those the HTML *is*
+//     the source; letting the engine re-lay-out our own HTML is a regression, not a fidelity win.
+// The road is chosen from a FACT the card records — never from a preference, a title, or a guess.
+
+/**
+ * The Office extensions whose import road is native AND that `CONVERSION_MATRIX` can render to PDF.
+ * `.doc/.ppt/.xls` (P1-D2) are deliberately absent: until D2 lands they import as generic file cards,
+ * so there is no engine road for them to take here.
+ */
+export const OFFICE_SOURCE_EXTS: readonly string[] = ['.docx', '.pptx', '.xlsx']
+
+export type PdfExportRoad =
+  /** Imported Office source → the ORIGINAL bytes go to the engine. */
+  | { road: 'engine'; sourceExt: string }
+  /** Anything else (self-produced md/deck/html, or a non-office import) → Chromium printToPDF. */
+  | { road: 'chromium'; reason: 'not-office-origin' }
+
+/**
+ * Decide the PDF road for a digest from a fact the CARD ITSELF records: `sourcePath` is the imported
+ * file's session-cwd-relative name, written once by `importSessionCwdFile` (`tools.ts`) and preserved
+ * by every later writer (`ipc.ts` hydrate/update pass it through). Its extension is therefore the
+ * recorded 源格式 — the very same fact `exportMenuItemsFor` already reads for its `DOCX_RE`/`PPTX_RE`
+ * lineage branches.
+ *
+ * NOT a path heuristic: we never look at where the file sits, whether it still exists, or what the
+ * title says. A card with no `sourcePath` (every agent-authored artifact) is self-produced by
+ * construction. Residual ambiguity, stated rather than hidden: an agent that authors a `.docx` and
+ * re-imports it also lands on the engine road — that is the same bytes-through-the-engine outcome and
+ * is why the predicate reads the recorded source name instead of trying to divine intent.
+ */
+export function planPdfExport(doc: { sourcePath?: string }): PdfExportRoad {
+  const raw = typeof doc?.sourcePath === 'string' ? doc.sourcePath : ''
+  const ext = raw ? extname(raw).toLowerCase() : ''
+  if (OFFICE_SOURCE_EXTS.includes(ext)) return { road: 'engine', sourceExt: ext }
+  return { road: 'chromium', reason: 'not-office-origin' }
+}
+
+// ── ① the import-side bypass: a fidelity PREVIEW, opt-in, never the SoR ─────────────────────────
+
+export const FIDELITY_PDF_ENV = 'FATIAO_OFFICE_FIDELITY_PDF'
+
+/**
+ * Default OFF. The bypass costs a full engine render (3–5 s for a small file, up to the engine
+ * timeout) ON the import critical path, and the engine is not staged on every host yet — so it stays
+ * opt-in (`FATIAO_OFFICE_FIDELITY_PDF=1`) until the packaged smoke (P0-B5) covers it. When off, the
+ * import behaves byte-for-byte as before and `planPdfExport` simply finds no stored preview.
+ */
+export function fidelityPdfEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env[FIDELITY_PDF_ENV] === '1'
+}
+
+/** dataRoot-relative path of an artifact's fidelity PDF (same `artifacts/` convention as `previewRef`). */
+export function fidelityPdfRefFor(artifactId: string): string {
+  return `artifacts/${artifactId}.fidelity.pdf`
+}
+
+export type FidelityPdfOutcome =
+  | { ok: true; ref: string; bytes: number; backend?: 'native' | 'wasm'; missingFonts: string[]; reused: boolean }
+  | { ok: false; code: FatiaoErrorCode; message: string }
+
+/**
+ * Import-time bypass: render the ORIGINAL file to `<dataRoot>/artifacts/<id>.fidelity.pdf` while the
+ * original is still on disk (the importer deletes it right after a successful conversion — see
+ * `importSessionCwdFile`), so the card can carry a fidelity preview AND a later PDF export has the
+ * engine's product even though the source is gone.
+ *
+ * NEVER throws and NEVER fails an import on its own: an engine that is not staged answers
+ * `{ ok: false, code: E_OFFICE_BINARY_MISSING }` and the caller keeps the md/csv/html SoR it already
+ * built. An abort still propagates (the caller's cancellation must reach the abort machinery).
+ */
+export async function renderFidelityPdf(opts: {
+  abs: string
+  ext: OfficeExt
+  artifactId: string
+  dataRoot: string
+  signal?: AbortSignal
+  engineRoot?: string
+  platform?: string
+  probeFrom?: string
+  timeoutMs?: number
+}): Promise<FidelityPdfOutcome> {
+  const ref = fidelityPdfRefFor(opts.artifactId)
+  let outPath: string
+  try {
+    outPath = join(opts.dataRoot, ref)
+    mkdirSync(dirname(outPath), { recursive: true })
+  } catch (e) {
+    return { ok: false, code: FatiaoErrorCode.OFFICE_ENGINE, message: `保真 PDF 输出目录不可用：${e instanceof Error ? e.message : String(e)}` }
+  }
+  // Idempotent re-import: reuse the existing render (the engine also REFUSES an existing output path,
+  // so calling it again would be a guaranteed failure, not an overwrite).
+  try {
+    const size = existsSync(outPath) ? statSync(outPath).size : 0
+    if (size > 0) return { ok: true, ref, bytes: size, missingFonts: [], reused: true }
+  } catch {
+    /* unreadable → fall through to a fresh render */
+  }
+  const res = await ingestOfficePdf({
+    abs: opts.abs,
+    ext: opts.ext,
+    outPath,
+    signal: opts.signal,
+    engineRoot: opts.engineRoot,
+    platform: opts.platform,
+    probeFrom: opts.probeFrom,
+    timeoutMs: opts.timeoutMs,
+  })
+  if (!res.ok) return res
+  let bytes = 0
+  try {
+    bytes = statSync(outPath).size
+  } catch {
+    bytes = 0
+  }
+  // A zero-byte "success" is not a PDF; treat it as an engine failure so the caller never stores a
+  // preview that renders as a blank viewer.
+  if (bytes === 0) return { ok: false, code: FatiaoErrorCode.OFFICE_ENGINE, message: '保真 PDF 为空（引擎未写出内容）。' }
+  return { ok: true, ref, bytes, backend: res.backend, missingFonts: res.missingFonts, reused: false }
+}
+
+// ── ② the export-side reader: stored preview first, live engine second, and never a throw ───────
+
+export type FidelityPdfExportDoc = {
+  id: string
+  sessionId: string
+  sourcePath?: string
+  fidelityPdfRef?: string
+}
+
+export type FidelityPdfExportOptions = {
+  engineRoot?: string
+  platform?: string
+  probeFrom?: string
+  timeoutMs?: number
+  signal?: AbortSignal
+}
+
+/**
+ * Injectable seams. Production leaves them empty; the selfcheck installs them so every branch
+ * (stored-preview hit, live-engine hit, missing original, engine failure) can be driven without
+ * Electron and without a real 145 MB payload in /tmp.
+ */
+export type FidelityPdfSeams = {
+  /** Stand-in for the engine write. Default: the real `ingestOfficePdf`. */
+  render?: (req: IngestOfficePdfRequest) => Promise<EngineOutcome>
+  /** Where the ORIGINAL bytes are. Default: jail `sourcePath` to the session (store.ts). */
+  sourceAbsOf?: (doc: FidelityPdfExportDoc) => string | null
+  /** The stored fidelity preview. Default: read `<dataRoot>/<fidelityPdfRef>`. */
+  readStored?: (doc: FidelityPdfExportDoc) => Buffer | null
+}
+
+let fidelitySeams: FidelityPdfSeams | null = null
+
+/** Test seam: install/clear injectable fidelity seams for THIS process. */
+export function setFidelityPdfSeamsForTest(seams: FidelityPdfSeams | null): void {
+  fidelitySeams = seams
+}
+
+async function defaultReadStored(doc: FidelityPdfExportDoc): Promise<Buffer | null> {
+  const ref = typeof doc.fidelityPdfRef === 'string' ? doc.fidelityPdfRef : ''
+  if (!ref) return null
+  try {
+    // Lazy: `store` owns the dataRoot jail, and officeIngest must stay importable without it
+    // (selfchecks parse previews with no dataRoot at all).
+    const { resolveArtifactPath } = await import('./store')
+    const abs = resolveArtifactPath(ref)
+    if (!existsSync(abs)) return null
+    return readFileSync(abs)
+  } catch {
+    return null
+  }
+}
+
+async function defaultSourceAbsOf(doc: FidelityPdfExportDoc): Promise<string | null> {
+  const raw = typeof doc.sourcePath === 'string' ? doc.sourcePath : ''
+  if (!raw) return null
+  try {
+    const { resolveArtifactPathForSession } = await import('./store')
+    const abs = resolveArtifactPathForSession(raw, doc.sessionId)
+    return existsSync(abs) && statSync(abs).isFile() ? abs : null
+  } catch {
+    return null
+  }
+}
+
+export type FidelityPdfBytes =
+  | { ok: true; buffer: Buffer; from: 'stored' | 'engine' }
+  | { ok: false; code: FatiaoErrorCode; message: string }
+
+/**
+ * The bytes a PDF export of an imported-Office digest should ship.
+ *
+ * Order matters, and both halves are the SAME engine:
+ *  ① the import bypass already rendered this file → reuse it. It is also the ONLY road left once the
+ *     importer deleted the original (which it does by design, on a successful conversion);
+ *  ② no stored preview (bypass was off) but the original is still on disk (re-import, or a source the
+ *     importer kept) → render it now, into a private 0700 temp dir so the output path is guaranteed
+ *     fresh (the engine refuses to overwrite) and is torn down on every exit path.
+ *
+ * Fail-closed and non-throwing: a missing original or an unavailable/unsupported/timed-out engine
+ * comes back as an `E_OFFICE_*` code. The CALLER decides what to do — by contract it labels the
+ * export (`degradations: engine`) and falls through to the Chromium road; it never turns this into a
+ * failed export. An abort still throws.
+ */
+export async function fidelityPdfBytesForExport(
+  doc: FidelityPdfExportDoc,
+  opts: FidelityPdfExportOptions & { seams?: FidelityPdfSeams } = {},
+): Promise<FidelityPdfBytes> {
+  const seams = opts.seams ?? fidelitySeams ?? {}
+
+  const stored = seams.readStored ? seams.readStored(doc) : await defaultReadStored(doc)
+  if (stored && stored.length > 0) return { ok: true, buffer: stored, from: 'stored' }
+
+  const abs = seams.sourceAbsOf ? seams.sourceAbsOf(doc) : await defaultSourceAbsOf(doc)
+  if (!abs) {
+    return {
+      ok: false,
+      code: FatiaoErrorCode.OFFICE_BINARY_MISSING,
+      message: '原件已不在磁盘上，且没有保真 PDF 旁路产物（导入时未开启保真预览，或原件已被清理）。',
+    }
+  }
+
+  const render = seams.render ?? ingestOfficePdf
+  const ext = extname(abs).toLowerCase() as OfficeExt
+  return withPrivateTempDir('fatiao-fidelity-pdf-', async (dir): Promise<FidelityPdfBytes> => {
+    const outPath = join(dir, 'fidelity.pdf')
+    const res = await render({
+      abs,
+      ext,
+      outPath,
+      signal: opts.signal,
+      engineRoot: opts.engineRoot,
+      platform: opts.platform,
+      probeFrom: opts.probeFrom,
+      timeoutMs: opts.timeoutMs,
+    })
+    if (!res.ok) return res
+    try {
+      const buffer = readFileSync(outPath)
+      if (buffer.length === 0) return { ok: false, code: FatiaoErrorCode.OFFICE_ENGINE, message: '引擎产出为空 PDF。' }
+      return { ok: true, buffer, from: 'engine' }
+    } catch (e) {
+      return { ok: false, code: FatiaoErrorCode.OFFICE_ENGINE, message: `引擎产出不可读：${e instanceof Error ? e.message : String(e)}` }
+    }
+  })
 }

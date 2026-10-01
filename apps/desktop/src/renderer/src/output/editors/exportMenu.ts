@@ -16,24 +16,34 @@ export interface ExportMenuInput {
 
 const DOCX_RE = /\.(docx|doc)$/i
 const PPTX_RE = /\.pptx?$/i
+/**
+ * P1-D1: sources whose PDF export main routes through the LibreOffice engine. Keep this in lockstep
+ * with `OFFICE_SOURCE_EXTS` in main/artifact/officeIngest.ts — the menu may only OFFER what the main
+ * process will actually take the engine road for, otherwise 'export PDF' silently becomes printToPDF
+ * and the user gets a re-set document while the UI implies fidelity.
+ */
+const ENGINE_PDF_SRC_RE = /\.(docx|pptx|xlsx)$/i
 
 export function exportMenuItemsFor({ format, sourcePath }: ExportMenuInput): ExportMenuSpec {
   if (format === 'app') return { mode: 'hidden' }
   if (format === 'image') return { mode: 'single' }
+  const sp = sourcePath ?? ''
   if (format === 'document' || format === 'word' || format === 'doc') {
+    // An imported .docx can ship the engine's PDF of the original — offer it, and offer it FIRST
+    // (it is the fidelity one; md stays right next to it because md is the editable SoR).
+    if (ENGINE_PDF_SRC_RE.test(sp)) return { mode: 'menu', items: ['pdf', 'md', 'docx'] }
     return { mode: 'menu', items: ['md', 'docx'] }
   }
   if (format === 'spreadsheet' || format === 'sheet') {
+    if (ENGINE_PDF_SRC_RE.test(sp)) return { mode: 'menu', items: ['pdf', 'csv', 'xlsx'] }
     return { mode: 'menu', items: ['csv', 'xlsx'] }
   }
   if (format === 'deck') return { mode: 'menu', items: ['pdf', 'pptx'] }
   if (format === 'html') {
-    const sp = sourcePath ?? ''
     if (PPTX_RE.test(sp)) return { mode: 'menu', items: ['pdf', 'pptx'] }
     if (DOCX_RE.test(sp)) return { mode: 'menu', items: ['pdf', 'pptx'] }
     return { mode: 'menu', items: ['pdf', 'pptx'] }
   }
-  const sp = sourcePath ?? ''
   if (PPTX_RE.test(sp)) return { mode: 'menu', items: ['pdf', 'pptx'] }
   if (DOCX_RE.test(sp)) return { mode: 'menu', items: ['md', 'docx'] }
   if (/\.xlsx$/i.test(sp) || /\.csv$/i.test(sp)) return { mode: 'menu', items: ['csv', 'xlsx'] }

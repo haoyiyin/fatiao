@@ -85,9 +85,17 @@ assert(badStrCodes.length === 0, `string codes in ipc.ts are in the closed set (
 assert(/instanceof ExportTimeoutError/.test(ipcSrc), 'ipc.ts maps a timeout via instanceof ExportTimeoutError')
 assert(/ARTIFACT_TIMEOUT/.test(ipcSrc), 'the export catch returns E_ARTIFACT_TIMEOUT on timeout')
 assert(
-  (ipcSrc.match(/ARTIFACT_OUTPUT_TOO_LARGE/g) ?? []).length === 3,
-  'the three size caps (image/pdf/preview) return E_ARTIFACT_OUTPUT_TOO_LARGE',
+  (ipcSrc.match(/ARTIFACT_OUTPUT_TOO_LARGE/g) ?? []).length >= 3,
+  'every size cap returns E_ARTIFACT_OUTPUT_TOO_LARGE (image/pdf/preview, plus any added later)',
 )
+// 数量不是重点，**覆盖**才是：这三处历史上限必须还在（新增上限，如保真预览，不该把这条打红）。
+for (const cap of ['图片过大', 'PDF 文件过大', 'Preview too large']) {
+  assert(
+    new RegExp(`${cap}[\\s\\S]{0,80}ARTIFACT_OUTPUT_TOO_LARGE`).test(ipcSrc) ||
+      new RegExp(`ARTIFACT_OUTPUT_TOO_LARGE[\\s\\S]{0,80}${cap}`).test(ipcSrc),
+    `the size cap for「${cap}」still returns E_ARTIFACT_OUTPUT_TOO_LARGE`,
+  )
+}
 assert(/fatiaoCodeOf\(err\)/.test(ipcSrc), 'the export catch falls back to the error-carried code (format/unsupported)')
 assert(/ARTIFACT_EXPORT_FAILED/.test(ipcSrc), 'the legacy E_ARTIFACT_EXPORT_FAILED fallback is kept for compatibility')
 

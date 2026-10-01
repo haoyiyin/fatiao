@@ -94,6 +94,17 @@ export const ArtifactDocument = z.object({
   content: ArtifactContentSchema,
   sourceTool: z.string().optional(),
   sourcePath: z.string().max(2048).optional(),
+  /**
+   * P1-D1: engine-rendered fidelity PREVIEW of the ORIGINAL imported file, dataRoot-relative
+   * (e.g. `artifacts/<id>.fidelity.pdf`) — written by the import bypass, never editable, never the
+   * SoR (md/csv/html below stays authoritative). It exists because a card records the fact "this came
+   * from somebody else's Office file" through `sourcePath`, and the engine road is the only one that
+   * reproduces that file's own layout.
+   *
+   * Must live in the schema: `loadDoc` parses with `ArtifactDocument.parse`, which STRIPS unknown
+   * keys — a field the schema does not know about disappears on the next read.
+   */
+  fidelityPdfRef: z.string().max(2048).optional(),
   pipelineVersion: z.number().int().min(0).optional(),
 })
 

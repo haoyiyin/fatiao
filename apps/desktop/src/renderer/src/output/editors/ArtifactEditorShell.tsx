@@ -125,7 +125,7 @@ function EditableEditor({
   artifactId: string
   locale: string
 }): JSX.Element {
-  const { draft, lastSaved, title, format, sourcePath, dirty, saving, saveError, setDraft, canUndo, canRedo, undo, redo, applyEpoch } =
+  const { draft, lastSaved, title, format, sourcePath, fidelityPdfRef, dirty, saving, saveError, setDraft, canUndo, canRedo, undo, redo, applyEpoch } =
     useArtifactDraft(artifactId)
 
   // Engine history of the *active* editor, registered via `onEngineHistory`.
@@ -297,6 +297,15 @@ function EditableEditor({
           {displayArtifactTitle(title, sourcePath) || artifactId}
         </span>
         <span className="ft-artifact-editor-status">
+          {/* P1-D1: this card came from somebody else's Office file and the import bypass kept an
+              engine render of it. Label it — same "annotate, never fail" shape as the imageOnly note
+              below: it is a comparison aid, not the editable source (the md/sheet model IS the SoR)
+              and never a promise of pixel equality with the preview. */}
+          {fidelityPdfRef && (
+            <Text type="secondary" style={{ fontSize: 11, marginRight: 8 }}>
+              {locale === 'zh' ? '含原件保真预览（不可编辑）' : 'Fidelity preview (read-only)'}
+            </Text>
+          )}
           {saving && (
             <Text type="secondary" style={{ fontSize: 11 }}>
               {t(locale, 'output.saving')}

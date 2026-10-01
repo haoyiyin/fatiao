@@ -264,6 +264,18 @@ export function tryUnlinkPreviewFile(id: string): void {
   } catch { /* swallow */ }
 }
 
+/**
+ * Unlink the P1-D1 fidelity PDF (artifacts/<id>.fidelity.pdf). Deleting the card must not leave a
+ * copy of somebody else's document on disk — the bypass product is ours to clean up, and it is the
+ * one artifact file whose name is neither `<id>.pdf` nor a known preview/office path.
+ */
+export function tryUnlinkFidelityPdf(id: string): void {
+  try {
+    const safe = assertSafeArtifactId(id)
+    tryUnlinkSync(join(artifactsDir(), `${safe}.fidelity.pdf`))
+  } catch { /* swallow */ }
+}
+
 /** Unlink media sidecar dir for an artifact (artifacts/<id>.media/). Non-fatal if missing. */
 export function tryUnlinkMediaDir(id: string): void {
   try {
@@ -448,6 +460,7 @@ export function deleteArtifact(id: string): Promise<boolean> {
     tryUnlinkPdfFiles(id)
     tryUnlinkOfficeFiles(id)
     tryUnlinkPreviewFile(id)
+    tryUnlinkFidelityPdf(id)
     tryUnlinkMediaDir(id)
     removeIndexEntry(id)
     return Promise.resolve(true)
@@ -466,6 +479,7 @@ export function deleteArtifactsBySession(sessionId: string): Promise<number> {
       tryUnlinkPdfFiles(m.id)
       tryUnlinkOfficeFiles(m.id)
       tryUnlinkPreviewFile(m.id)
+      tryUnlinkFidelityPdf(m.id)
       tryUnlinkMediaDir(m.id)
       removeIndexEntry(m.id)
       count++

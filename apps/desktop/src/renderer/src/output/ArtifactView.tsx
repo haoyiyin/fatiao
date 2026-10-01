@@ -18,6 +18,8 @@ interface ArtifactData {
   status?: 'draft' | 'final'
   pipelineVersion?: number
   sourcePath?: string
+  /** P1-D1: dataRoot-relative ref to the engine-rendered fidelity preview of the imported original. */
+  fidelityPdfRef?: string
 }
 
 interface FilePreviewState {
@@ -40,6 +42,10 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
   const [error, setError] = useState<'notFound' | null>(null)
   const [imageSrc, setImageSrc] = useState<string | null>(null)
   const [filePreview, setFilePreview] = useState<FilePreviewState>({ html: null, loading: false, hasPreview: false })
+  // P1-D1: a converted digest can carry an engine render of the ORIGINAL it came from. The fidelity
+  // file is a comparison aid, so it is a TOGGLE of the preview area — never the default view and never
+  // editable (the md/sheet model stays the SoR).
+  const [showFidelity, setShowFidelity] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -379,7 +385,27 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
   // `artifact:reingest` channel is intentionally kept (see ipc.ts / preload).
   return (
     <div className={isPreview ? 'ft-artifact-view ft-artifact-view--preview' : 'ft-artifact-view'}>
-      {renderContent()}
+      {/* P1-D1: annotate, never block — the card also holds an engine render of somebody else's
+          Office file. Reuses the existing note style so this is a label, not a new UI shape. */}
+      {data.fidelityPdfRef ? (
+        <div className="ft-artifact-note" role="note" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span>
+            {locale === 'zh'
+              ? '含原件保真预览（引擎渲染，不可编辑、仅用于比对排版）'
+              : 'Includes a fidelity preview of the original (engine-rendered, read-only)'}
+          </span>
+          <Button size="small" type="link" onClick={() => setShowFidelity((v) => !v)}>
+            {showFidelity
+              ? locale === 'zh'
+                ? '返回当前内容'
+                : 'Back to current content'
+              : locale === 'zh'
+                ? '查看原件保真预览'
+                : 'View fidelity preview'}
+          </Button>
+        </div>
+      ) : null}
+      {showFidelity ? <PdfViewer artifactId={artifactId} /> : renderContent()}
     </div>
   )
 }
