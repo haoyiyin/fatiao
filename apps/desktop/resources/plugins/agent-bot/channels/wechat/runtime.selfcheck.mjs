@@ -54,7 +54,7 @@ import { enqueueOutbox, readOutbox, writeOutbox } from './outbox.js'
 import { readSession } from './sessionmap.js'
 import { qrMatrixText } from '../../qr.js'
 import { addAgent } from '../../agents.js'
-import { bind } from '../../bindings.js'
+import { bind, bindingForAgent, bindingForBot } from '../../bindings.js'
 import { createStickyStore, readSessionContext, roomKeyFor, newSessionId } from '../../sessionmap-core.js'
 import { createChannelDeps } from '../registry.js'
 
@@ -939,6 +939,59 @@ await check('a disabled draft account has no token and never polls', async () =>
   assert.ok(row, 'the unpaired draft is still listed (deletable)')
   assert.equal(row.hasToken, false)
   assert.equal(row.running, false)
+})
+
+// ── 16. pairing dedupe by account identity + cancel cleanup + transfer ──
+
+await check('cancel removes the draft record AND its per-account store dir', async () => {
+  const draft = await runtime.service('botsAdd', { label: '待取消' })
+  const id = draft.id
+  assert.ok(id && readAccountState(id).qr, 'the draft started a login and holds a QR')
+  assert.ok(existsSync(acctDir(id)), 'the draft store dir exists before cancel')
+  const cancelled = await runtime.service('pairCancel', { botId: id })
+  assert.equal(cancelled.removed, true, 'the cancel reports the removal')
+  assert.equal((await runtime.service('botsList')).bots.some((b) => b.id === id), false, 'the draft record is gone')
+  assert.equal(existsSync(acctDir(id)), false, 'the draft store dir is gone (nothing left behind)')
+})
+
+await check('pairing an account that already owns a record ADOPTS it (never a second record)', async () => {
+  // A draft from section 7 may still be polling its QR — clear it so
+  // status.pairing resolves to the adoption under test.
+  await runtime.service('pairCancel', { botId: draftB }).catch(() => {})
+  const draft = await runtime.service('botsAdd', { label: '重复扫码' })
+  const id = draft.id
+  const code = readAccountState(id).qr.qrcode
+  // The SAME WeChat account scans again: ilink_bot_id equals BOT_A's identity.
+  server.qrStatusByCode[code].push({
+    status: 'confirmed',
+    ilink_bot_id: 'bot-legacy@im.bot',
+    bot_token: 'TOKEN-REPAIR',
+    baseurl: 'https://ilinkai.weixin.qq.com',
+    ilink_user_id: 'ownerA@im.wechat',
+  })
+  await waitFor(async () => !(await runtime.service('botsList')).bots.some((b) => b.id === id), 12000, 'draft retired')
+  const bots = (await runtime.service('botsList')).bots
+  assert.deepEqual(bots.filter((b) => b.accountId === 'bot-legacy@im.bot').map((b) => b.id), [BOT_A], 'exactly ONE record owns the identity')
+  assert.equal(bots.some((b) => b.id === id), false, 'the duplicate draft is gone')
+  assert.equal(existsSync(acctDir(id)), false, 'the duplicate draft store dir is gone')
+  assert.equal(readAccountConfig(BOT_A).botToken, 'TOKEN-REPAIR', 'the credential was written into the EXISTING record')
+  const pairing = status().pairing
+  assert.deepEqual(
+    [pairing && pairing.botId, pairing && pairing.draftId, pairing && pairing.adopted],
+    [BOT_A, id, true],
+    'the adapter hands back the EXISTING botId',
+  )
+  assert.equal((await runtime.service('pairingResult')).botId, BOT_A)
+})
+
+await check('transfer: bind() moves the account to the new agent; the old agent holds no binding', async () => {
+  assert.equal(bindingForBot(packData, 'wechat', BOT_A).agentId, agentA.id, 'the legacy account starts on agent A')
+  const agentC = addAgent(packData, { name: '接管者', replyProgress: 'chat', reuseFatiaoSkills: false })
+  bind(packData, { agentId: agentC.id, channel: 'wechat', botId: BOT_A })
+  assert.equal(bindingForBot(packData, 'wechat', BOT_A).agentId, agentC.id, 'exactly one owner: the new agent')
+  assert.equal(bindingForAgent(packData, agentA.id), null, 'the old agent lost the binding (offline)')
+  assert.equal(runtime.agentIdForBot(BOT_A), agentC.id)
+  assert.equal((await runtime.service('botsList')).bots.filter((b) => b.id === BOT_A).length, 1, 'still exactly one record for the account')
 })
 
 // ── teardown ──

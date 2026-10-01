@@ -54,6 +54,7 @@ import {
   MAX_BOTS,
   addBot,
   getBot,
+  getBotByAccount,
   listBots as listBotsOnDisk,
   maskPhone,
   removeBot,
@@ -63,6 +64,8 @@ import {
 
 /** The linking URI is short-lived; signal-cli refuses a stale one on its own. */
 const PAIR_TTL_MS = 180_000
+/** How long a resolved pairing (adopted id) stays visible in `status.pairing`. */
+const PAIR_RESOLUTION_TTL_MS = 120_000
 /** A bad account makes the JVM exit almost immediately — the cheapest health check. */
 const DAEMON_PROBE_MS = 1500
 const DAEMON_RESTART_MAX = 5
@@ -239,6 +242,47 @@ export function createRuntime(deps) {
     store.writeAccountState(id, { pair: null })
   }
 
+  /** Last resolved pairing (draft id → the account record that actually owns it). */
+  let pairResolution = null
+
+  /**
+   * Retires ONE draft account record: kills its link process/state, drops the
+   * record and deletes its private store dir + session contexts. Used by
+   * cancellation (an unlinked draft leaving nothing behind) and by an adopted
+   * link (the phone already belongs to an existing record).
+   */
+  function retireDraftBot(botId) {
+    const id = String(botId || '')
+    if (!id) return
+    const session = pairSessions.get(id)
+    pairSessions.delete(id)
+    if (activePairBotId === id) activePairBotId = null
+    if (session?.rpc) {
+      try {
+        session.rpc.kill()
+      } catch {
+        /* already gone */
+      }
+    }
+    try {
+      removeBot(store.dataDir, id)
+    } catch (e) {
+      if (e?.code !== 'E_BOT_NOT_FOUND') warnOnce(`retire-record:${id}`, `removing the draft ${id} failed: ${truncateReason(e)}`)
+    }
+    try {
+      rmSync(join(store.dataDir, 'accounts', id), { recursive: true, force: true })
+    } catch {
+      /* best-effort */
+    }
+    try {
+      deps.clearSessionContexts({ channel, botId: id })
+    } catch {
+      /* best-effort */
+    }
+    store.resetDelivered(id)
+    inbound._resetDrainCooldown?.()
+  }
+
   async function ensureRuntime({ force = false } = {}) {
     if (runtimeInstall) return runtimeInstall
     runtimeInstall = (async () => {
@@ -291,6 +335,24 @@ export function createRuntime(deps) {
       const account = String(res?.number ?? '') || String(res?.aci ?? '') || (await accountFromList(rpc))
       if (gen !== pairGen) return
       if (!account) throw new Error('已关联但未取得账号标识')
+      // DEDUPE BY PHONE NUMBER (frozen): this account may already own a record
+      // (linked by an older agent). Never register a second record — adopt the
+      // EXISTING id and retire the draft; the create flow then binds that id and
+      // the account MOVES off its previous agent (old agent goes offline).
+      const existing = getBotByAccount(store.dataDir, account)
+      if (existing && existing.id !== botId) {
+        killPairProcess(botId)
+        pairSessions.delete(botId)
+        activePairBotId = null
+        setBotEnabled(store.dataDir, existing.id, true)
+        store.writeAccountState(existing.id, { pair: null, lastError: '', lastErrorAt: 0 })
+        store.loadDelivered(existing.id)
+        retireDraftBot(botId)
+        pairResolution = { draftId: botId, botId: existing.id, adopted: true, at: Date.now() }
+        log(`已关联账号 ${maskAccount(account)}（并入既有记录 ${existing.id}）`)
+        await startDaemon()
+        return
+      }
       setBotAccount(store.dataDir, botId, account)
       store.writeAccountState(botId, { pair: null, lastError: '', lastErrorAt: 0 })
       log(`已关联账号 ${maskAccount(account)}（${botId}）`)
@@ -374,11 +436,29 @@ export function createRuntime(deps) {
   async function pairCancel(args) {
     const a = args && typeof args === 'object' ? args : {}
     const botId = String(a.botId || a.id || activePairBotId || '').trim()
-    if (botId) cancelPair(botId)
+    if (botId) {
+      cancelPair(botId)
+      // CANCEL CLEANUP (frozen): a cancelled pairing must leave NOTHING behind.
+      // An UNLINKED draft (hasAccount false) is removed — record + its private
+      // store dir + session contexts. A LINKED account keeps its record and
+      // credential: cancelling a re-link is not a delete.
+      const bot = botById(botId)
+      if (bot && bot.hasAccount !== true) {
+        retireDraftBot(botId)
+        log(`已取消配对并清除草稿 ${botId}`)
+      }
+    }
     // The daemon was stopped to take the lock: bring it back for the accounts
     // that are still linked (no accounts ⇒ startDaemon is a no-op).
     await startDaemon().catch(() => {})
     return status()
+  }
+
+  /** The resolved pairing target, live or recently confirmed (adopted id wins). */
+  function recentPairResolution() {
+    if (!pairResolution) return null
+    if (Date.now() - pairResolution.at >= PAIR_RESOLUTION_TTL_MS) return null
+    return { ...pairResolution, status: 'confirmed' }
   }
 
   // ── daemon lifecycle (ONE shared process) ──
@@ -604,7 +684,7 @@ export function createRuntime(deps) {
     const allowlists = bots.map((bot) => store.readAccountConfig(bot.id))
     const allowlistCount = allowlists.reduce((n, c) => n + parseAllowlist(c.allowedUserIds).length, 0)
     const needsAllowlist = bots.some((bot, i) => allowlists[i].dmPolicy === 'allowlist' && parseAllowlist(allowlists[i].allowedUserIds).length === 0)
-    const pairing = activePairInfo()
+    const pairing = activePairInfo() || recentPairResolution()
     return {
       slug: channel,
       label: label.zh,
@@ -848,6 +928,8 @@ export function createRuntime(deps) {
     },
     pairStart: (args) => pairStart(args).then(() => status()),
     pairCancel: (args) => pairCancel(args),
+    /** The resolved pairing target (draft id vs the record that owns it). */
+    pairingResult: () => activePairInfo() || recentPairResolution(),
     logout: async (args) => {
       const a = args && typeof args === 'object' ? args : {}
       const only = listBots()

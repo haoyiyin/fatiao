@@ -497,11 +497,36 @@ async function main() {
     assertTrue('the first draft keeps its QR while the second was refused', pairStateOne?.uri === LINK_URI)
     const pairStateTwo = JSON.parse(readFileSync(join(channelDir, 'accounts', draftTwo.botId, 'state.json'), 'utf8')).pair
     assert('the refused draft has no QR of its own', pairStateTwo, null)
-    // pairCancel only cancels the named draft.
-    await service('pairCancel', { botId: draftOne.botId })
-    assert('cancel clears only the named draft pairing', JSON.parse(readFileSync(join(channelDir, 'accounts', draftOne.botId, 'state.json'), 'utf8')).pair, null)
-    assertTrue('the other draft is untouched by the cancel', readBots(channelDir).bots.some((b) => b.id === draftTwo.botId))
+    // pairCancel REMOVES an unlinked draft completely (record + private store dir)
+    // — a cancelled pairing must leave nothing behind.
+    const cancelled = await service('pairCancel', { botId: draftOne.botId })
+    assertTrue('cancel removed the draft record', !readBots(channelDir).bots.some((b) => b.id === draftOne.botId))
+    assertTrue('cancel deleted the draft store dir', !existsSync(join(channelDir, 'accounts', draftOne.botId)))
+    assertTrue('the status payload reflects the removal', !cancelled.bots.some((b) => b.id === draftOne.botId))
+    assertTrue('the other draft is untouched by the cancel', readBots(channelDir).bots.some((b) => b.id === draftTwo.botId) && existsSync(join(channelDir, 'accounts', draftTwo.botId)))
     assertTrue('the daemon came back after cancel', await waitFor(() => liveDaemons().length === 1))
+    pairOutcome = { defer: false, fail: false, number: ACC_NEW }
+
+    // ── DEDUPE BY PHONE NUMBER: re-linking a linked account ADOPTS its record ──
+    pairOutcome = { defer: false, fail: false, number: ACC_SECOND }
+    const dupDraft = await service('botsAdd', { label: '重复号' })
+    const dupDraftId = dupDraft.botId
+    assertTrue('the duplicate got a fresh draft id first', dupDraftId !== 's2')
+    await waitFor(() => !readBots(channelDir).bots.some((b) => b.id === dupDraftId), 4000)
+    assert('dedupe: exactly one record owns the phone number', readBots(channelDir).bots.filter((b) => b.account === ACC_SECOND).map((b) => b.id), ['s2'])
+    assertTrue('the duplicate draft was retired (record gone)', !readBots(channelDir).bots.some((b) => b.id === dupDraftId))
+    assertTrue('the duplicate draft store dir is gone', !existsSync(join(channelDir, 'accounts', dupDraftId)))
+    const pr = await service('pairingResult')
+    assert('the adapter hands back the EXISTING botId', [pr.botId, pr.draftId, pr.adopted], ['s2', dupDraftId, true])
+    assertTrue('the resolved pairing is also on status()', (await service('status')).pairing?.botId === 's2')
+    // The create flow adopts that existing id and bind() MOVES the account: one
+    // owner, and the previous agent holds no binding for it (offline).
+    const agentC = host.deps.addAgent({ name: '接管者', persona: 'C', replyProgress: 'chat' })
+    host.deps.bind({ agentId: agentC.id, channel: 'signal', botId: 's2' })
+    assertTrue('the account now belongs to the new agent', runtime.agentIdForBot('s2') === agentC.id)
+    assertTrue('the old agent holds no binding for it', !host.deps.listBindings().some((b) => b.agentId === agentB.id && b.botId === 's2'))
+    assert('exactly one binding owns the account', host.deps.listBindings().filter((b) => b.botId === 's2').length, 1)
+    assertTrue('the adopted record stays enabled', readBots(channelDir).bots.find((b) => b.id === 's2').enabled === true)
     pairOutcome = { defer: false, fail: false, number: ACC_NEW }
 
     // ── legacy id still resolves ──

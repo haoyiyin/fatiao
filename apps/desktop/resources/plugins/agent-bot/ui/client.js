@@ -23,9 +23,14 @@
 //      agentCreateWithChannel({channel, brand?, locale, botId?}) — the name is
 //      `<channel label> agent`, the persona is empty, reuse is on — then shows
 //      the success line, drops the QR and closes on 完成. Dismissing earlier
-//      creates NOTHING (no half-configured agent); a pairing that was cancelled
-//      leaves its unbound account visible and rebindable. The page never
-//      navigates to the edit view from this flow.
+//      creates NOTHING (no half-configured agent) AND drops the channel-side
+//      draft record the pairing just wrote, so no unowned account is left
+//      behind. The page never navigates to the edit view from this flow.
+//
+// 「多账号」 = one bot per agent, NOT a pool: every channel keeps one record per
+// agent, the panel only ever renders THIS agent's own record, and pairing always
+// produces a NEW one. Picking 微信 / Signal in the create flow therefore shows a
+// single scan-to-pair entry — never a list of existing accounts to reuse.
 // The three onboarding questions are asked by the agent itself, ONE per turn,
 // once the user messages it: no channel ever sends the first message, and no
 // panel promises it will (the post-pair line just points at the channel).
@@ -168,10 +173,8 @@ return (ctx) => {
       'reason.pair-expired': '二维码已过期，重新生成即可',
       'reason.bot-taken': '这个账号已改由别的智能体使用，原智能体显示不在线',
       'ch.switched': '已换到新渠道，原渠道已解绑。',
-      'ch.taken': '已被「{name}」占用',
       'ch.clear': '移除渠道',
       'ch.clearConfirm': '移除这个渠道？连接和配置会一起清除，之后要重新连接才能再用。',
-      'ch.check': '检查',
       'ch.personaNote': '身份和过程消息由这个智能体统一设置，机器人不用单独填。',
       'ch.lastError': '最近错误',
       'ch.dmPolicy': '私聊策略',
@@ -192,8 +195,6 @@ return (ctx) => {
       'ch.test': '验证',
       'ch.reconnect': '重连',
       'ch.enable': '启用',
-      'ch.use': '选用',
-      'ch.unbound': '未绑定',
       'state.disabled': '已停用',
       'state.offline': '未连接',
       'state.connected': '已连接',
@@ -274,10 +275,8 @@ return (ctx) => {
       'reason.pair-expired': 'The QR code expired — generate a new one',
       'reason.bot-taken': 'Another agent now uses this account; the previous one shows offline',
       'ch.switched': 'Switched to the new channel; the previous one was unbound.',
-      'ch.taken': 'Used by {name}',
       'ch.clear': 'Remove channel',
       'ch.clearConfirm': 'Remove this channel? Its connection and settings are cleared — you will need to connect it again.',
-      'ch.check': 'Check',
       'ch.personaNote': 'Identity and progress messages are set on the agent, not per bot.',
       'ch.lastError': 'Last error',
       'ch.dmPolicy': 'Direct message policy',
@@ -298,8 +297,6 @@ return (ctx) => {
       'ch.test': 'Test',
       'ch.reconnect': 'Reconnect',
       'ch.enable': 'Enable',
-      'ch.use': 'Use',
-      'ch.unbound': 'Unbound',
       'state.disabled': 'Disabled',
       'state.offline': 'Offline',
       'state.connected': 'Connected',
@@ -441,69 +438,9 @@ return (ctx) => {
     )
   }
 
-  /**
-   * The account rows the UI may show: the channel's own bot records minus the
-   * ids OTHER agents already bound. The create-flow draft panel must never see
-   * — nor adopt — another agent's account, and the edit view shows this agent's
-   * account plus any unbound leftover (rebindable after a cancelled pairing).
-   */
-  const accountRows = (snap, excludeIds) => {
-    const excluded = new Set((excludeIds || []).map((id) => String(id)))
-    const bots = Array.isArray(snap && snap.bots) ? snap.bots : []
-    return bots.filter((b) => b && b.id && !excluded.has(String(b.id)))
-  }
-
   /** The account's display name: 微信 accountId / Signal phone / label. */
   const accountNameOf = (bot) =>
     String((bot && (bot.accountId || bot.phone || bot.maskedAccount || bot.label || bot.id)) || '')
-
-  /** Per-account status dot. */
-  const accountDot = (bot) => {
-    const st = String((bot && bot.state) || '')
-    if (bot && bot.connected === true) return '#52c41a'
-    if (st === 'connected' || st === 'online') return '#52c41a'
-    if (st === 'error' || st === 'paused' || st === 'expired') return '#faad14'
-    return '#8c8c8c'
-  }
-
-  /**
-   * One account row: status dot + account name + per-account controls (enable /
-   * reconnect / remove). A plain element factory (no hooks) so N rows can never
-   * shift another component's hook namespace.
-   */
-  const accountRowEl = ({ bot, busy, extra, removeTitle, onToggle, onReconnect, onRemove, onSelect }) =>
-    h(
-      'div',
-      {
-        key: String(bot.id),
-        style: {
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          padding: '6px 8px',
-          border: '1px solid var(--ft-border, #e5e7eb)',
-          borderRadius: 8,
-          marginBottom: 6,
-          boxSizing: 'border-box',
-        },
-      },
-      h('span', { style: { color: accountDot(bot), fontSize: 10 } }, '●'),
-      h(
-        Text,
-        { strong: true, style: { fontSize: 13, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
-        accountNameOf(bot),
-      ),
-      bot.enabled === false ? h(Tag, null, tk('state.disabled')) : null,
-      extra || null,
-      onSelect ? h(Btn, { size: 'small', disabled: busy, onClick: () => onSelect(bot.id) }, tk('ch.use')) : null,
-      h(Switch, { checked: bot.enabled !== false, disabled: busy, 'aria-label': tk('ch.enable'), onChange: (v) => onToggle(bot.id, v === true) }),
-      h(Btn, { size: 'small', disabled: busy, onClick: () => onReconnect(bot.id) }, tk('ch.reconnect')),
-      h(
-        Popconfirm,
-        { title: removeTitle, onConfirm: () => onRemove(bot.id), okText: tk('common.ok'), cancelText: tk('common.cancel') },
-        h(Btn, { size: 'small', danger: true, disabled: busy, 'aria-label': tk('list.delete'), title: tk('list.delete') }, h(TrashIcon, null)),
-      ),
-    )
 
   // ── QrView: run-length <rect> drawing of a pair matrix ({size, rows}) ──────
   // The wire format is a matrix, NOT a data: URL (a data URL silently renders as
@@ -587,6 +524,29 @@ return (ctx) => {
             .then((after) => listIds(after).find((id) => !known.has(id)) || '')
         })
       })
+  }
+
+  /**
+   * 中途取消创建（关弹窗/取消）must leave NOTHING behind: the wechat / signal panel
+   * allocates the channel's record itself, so the cancelled flow has to drop that
+   * exact record (per-account removal also deletes its credential directory).
+   * Signal additionally has an in-flight link process to stop first.
+   *
+   * Only the channels that pair through a pre-agent draft record are handled —
+   * for the others the record is written by the channel at the moment it becomes
+   * ready, so there is nothing to roll back.
+   */
+  const dropDraftAccount = (channel, botId) => {
+    const id = String(botId || '')
+    if (!id) return Promise.resolve(null)
+    if (channel === 'wechat') return callChannel('wechat', 'botsRemove', { botId: id }).catch(() => null)
+    if (channel === 'signal') {
+      return callChannel('signal', 'pairCancel', { botId: id })
+        .catch(() => null)
+        .then(() => callChannel('signal', 'botsRemove', { botId: id }))
+        .catch(() => null)
+    }
+    return Promise.resolve(null)
   }
 
   /** Polls one channel's own status; nil while no channel is bound. */
@@ -890,12 +850,9 @@ return (ctx) => {
     {
       'wx.note': '仅支持微信单聊；群聊不可用。文件保存在本机，消息会出现在任务列表里。',
       'wx.connect': '连接微信',
-      'wx.disconnect': '断开并清除登录',
-      'wx.disconnectConfirm': '确定断开并清除登录？',
+      'wx.connectHint': '这个智能体还没有自己的微信号。点下面的按钮，用微信扫码并在手机上确认，这个号就归它了。',
       'wx.qrHint': '用微信扫码并在手机上确认',
-      'wx.qrScaned': '已扫码，请在微信里确认',
       'wx.qrExpired': '二维码已过期，点「连接微信」重新获取',
-      'wx.account': '机器人账号',
       'wx.state.disabled': '已关闭',
       'wx.state.logged-out': '未登录',
       'wx.state.waiting-qr': '等待扫码',
@@ -905,22 +862,15 @@ return (ctx) => {
       'wx.state.expired': '二维码已过期',
       'wx.state.error': '异常',
       'wx.dmPolicyHint': '扫码配对后自动设为「仅白名单」，并把扫码的微信号加进去；之后可随时切换。',
-      'wx.add': '添加账号',
-      'wx.openLogin': '打开登录链接',
-      'wx.noAccounts': '还没有微信号，点「添加账号」扫码登录。',
-      'wx.bound': '本智能体的账号',
       'wx.removeConfirm': '删除这个微信号？它的登录凭证会被清除，之后要重新扫码才能再用。',
       'wx.qrFor': '正在为 {name} 登录',
     },
     {
       'wx.note': 'Direct messages only; group chats are not supported. Files are kept on this machine, and every conversation shows up in the task list.',
       'wx.connect': 'Connect WeChat',
-      'wx.disconnect': 'Disconnect and clear sign-in',
-      'wx.disconnectConfirm': 'Disconnect and clear the stored sign-in?',
+      'wx.connectHint': 'This agent has no WeChat account yet. Click the button and scan with WeChat, then confirm on your phone — the account then belongs to this agent.',
       'wx.qrHint': 'Scan with WeChat and confirm on your phone',
-      'wx.qrScaned': 'Scanned — confirm inside WeChat',
       'wx.qrExpired': 'QR code expired. Click “Connect WeChat” to get a new one',
-      'wx.account': 'Bot account',
       'wx.state.disabled': 'Disabled',
       'wx.state.logged-out': 'Not signed in',
       'wx.state.waiting-qr': 'Waiting for scan',
@@ -930,20 +880,26 @@ return (ctx) => {
       'wx.state.expired': 'QR code expired',
       'wx.state.error': 'Error',
       'wx.dmPolicyHint': 'Pairing sets “allowlist only” and adds the account that scanned the QR; you can switch later.',
-      'wx.add': 'Add account',
-      'wx.openLogin': 'Open sign-in link',
-      'wx.noAccounts': 'No WeChat account yet — click “Add account” and scan to sign in.',
-      'wx.bound': 'This agent’s account',
       'wx.removeConfirm': 'Delete this WeChat account? Its sign-in is cleared and you will scan again to use it.',
       'wx.qrFor': 'Signing in {name}',
     },
   )
 
+  /**
+   * WeChat = ONE bot per agent. The channel keeps one record per AGENT (「多账号」
+   * means several agents each hold their own bot — never a pool to pick from), so
+   * this panel renders exactly THIS agent's record: state dot + state text, the
+   * enable switch, 重连, 删除 (= 断开渠道, clears the credential) and the folded
+   * 高级. While the agent owns no signed-in account yet the panel shows ONE
+   * entry: pair a brand-new account by scanning. It never lists the channel's
+   * other records and never reuses one.
+   */
   const WechatPanel = ({ botId, status, busy, setBusy, onError, onChanged, onReady, onBotId, label, refreshStatus, excludeBotIds, draft, onClearChannel }) => {
     // In the create flow there is no agent yet: the CHANNEL status describes
-    // whatever account another agent already bound, so only THIS draft's account
-    // may drive the badge / post-pair line.
+    // whatever account another agent already bound, so only THIS flow's own
+    // record may drive the badge / the post-pair line.
     const statusForState = draft === true ? null : status
+    const [record, reloadRecord] = useBotRecord('wechat', botId, excludeBotIds)
     const [qr, setQr] = React.useState(null)
     const [now, setNow] = React.useState(() => Date.now())
     const [allowlist, setAllowlist] = React.useState(null)
@@ -961,41 +917,50 @@ return (ctx) => {
       }
     }, [])
 
-    // The channel's own account records, minus the ids OTHER agents bound.
-    const rows = accountRows(status, excludeBotIds)
-    const bound = botId ? botOf(status, botId) : null
-    const connected = Boolean(bound && bound.connected === true)
-    // The account the 高级 dmPolicy / allowlist editor targets: this agent's
-    // bound account, else the account currently being paired, else the first row.
-    const focusId = String(botId || (qrRef.current && qrRef.current.botId) || (rows[0] && rows[0].id) || '')
-    const focusCfg = (status && status.config) || {}
+    // THIS agent's own record, resolved BY ID — never the channel's first
+    // record (with N records that would be another agent's account).
+    const own = botId ? botOf(status, botId) || record || null : null
+    const state = String((own && own.state) || 'logged-out')
+    const hasToken = Boolean(own && own.hasToken === true)
+    const paired = Boolean(own && (hasToken || own.connected === true))
+    const connected = paired && draft !== true && Boolean(own && own.connected === true)
 
     // The per-account dmPolicy / allowlist are read through the channel
-    // (botId-scoped) and only seeded once per focused account, so an in-flight
-    // edit is never reset by the 3 s status poll.
+    // (botId-scoped) and seeded ONCE per record, so the 3 s status poll never
+    // resets an in-flight edit.
     React.useEffect(() => {
       let alive = true
       setAllowlist(null)
       setAcct(null)
-      if (!focusId) return () => { alive = false }
+      if (!botId) return () => { alive = false }
       void Promise.all([
-        callChannel('wechat', 'allowlistText', { botId: focusId }).catch(() => null),
-        callChannel('wechat', 'globalGet', { botId: focusId }).catch(() => null),
+        callChannel('wechat', 'allowlistText', { botId: botId }).catch(() => null),
+        callChannel('wechat', 'globalGet', { botId: botId }).catch(() => null),
       ]).then(([text, cfg]) => {
         if (!alive) return
         setAllowlist((prev) => (prev !== null ? prev : text && typeof text.text === 'string' ? text.text : ''))
-        // The per-account policy (allowlistText carries it for signal; wechat's
-        // botId-scoped globalGet does) — never the channel-wide default.
         const policy = (text && text.dmPolicy) || (cfg && cfg.dmPolicy)
         if (policy) setAcct({ dmPolicy: policy === 'open' ? 'open' : 'allowlist' })
       })
       return () => { alive = false }
-    }, [focusId])
+    }, [botId])
 
-    // The QR belongs to ONE draft account: the moment that account connects it
-    // goes away. Two pairings can never clobber each other — the channel keeps
-    // the QR per draft record and this panel only ever holds its own.
+    // The scan belongs to ONE record and has two endings:
+    //   * that record connects → the code goes away;
+    //   * the same WeChat identity is already on file under an OLDER agent's
+    //     record → the channel ADOPTS it and reports the resolved id in
+    //     `status.pairing`. The create flow must hand THAT id over, so
+    //     agentCreateWithChannel adopts it and the account transfers (the old
+    //     agent loses the connection and reads offline).
     React.useEffect(() => {
+      const pair = status && status.pairing
+      if (draft === true && pair && pair.status === 'confirmed' && pair.botId) {
+        qrRef.current = null
+        setQr(null)
+        if (typeof onBotId === 'function') onBotId(String(pair.botId))
+        if (typeof onReady === 'function') onReady()
+        return
+      }
       const cur = qrRef.current
       if (!cur || !cur.botId) return
       const row = botOf(status, cur.botId)
@@ -1006,7 +971,7 @@ return (ctx) => {
         if (typeof onBotId === 'function') onBotId(String(cur.botId))
         if (typeof onReady === 'function') onReady()
       }
-    }, [status, onReady, onBotId])
+    }, [status, draft, onReady, onBotId])
 
     const run = (promise, done) => {
       setBusy(true)
@@ -1022,6 +987,10 @@ return (ctx) => {
           onError(errText(e))
         })
     }
+    const done = () => {
+      void reloadRecord()
+      onChanged()
+    }
 
     const showQr = (id, res) => {
       const matrix = res && res.qr && Number(res.qr.size) > 0 ? res.qr : null
@@ -1033,13 +1002,16 @@ return (ctx) => {
     }
     const idOf = (res) => String((res && res.bot && res.bot.id) || (res && res.id) || '')
 
-    // 添加账号: the channel allocates a fresh draft record (enabled:false) and
-    // starts its login. A cancelled/failed pairing keeps that record — it stays
-    // visible here and can be rebound from the create modal.
-    const addAccount = () => {
+    // 「连接微信」 = pair a NEW account, always:
+    //   * the record already exists (edit view — the binder made the agent its
+    //     own empty record), so the scan signs THAT record in;
+    //   * no record yet (create flow) → the channel allocates one draft record
+    //     and starts its login; the page adopts that exact id afterwards.
+    const connect = () => {
+      if (botId) return startLogin(botId)
       setBusy(true)
       onError('')
-      callChannel('wechat', 'botsAdd', { bot: { label: String(label || 'WeChat'), enabled: false }, enabled: false })
+      return callChannel('wechat', 'botsAdd', { bot: { label: String(label || 'WeChat'), enabled: false }, enabled: false })
         .then((res) => {
           const id = idOf(res)
           if (!id) throw new Error('channel did not return a bot id')
@@ -1051,106 +1023,142 @@ return (ctx) => {
         .finally(() => setBusy(false))
     }
     const startLogin = (id) => run(callChannel('wechat', 'loginStart', { botId: id }), (r) => showQr(id, r))
-    const reconnect = (id) => {
-      const row = botOf(status, id)
-      const st = String((row && row.state) || '')
-      // A signed-out / expired account cannot be "reconnected" — it needs a new scan.
-      if (row && row.hasToken === false) return startLogin(id)
-      if (st === 'logged-out' || st === 'paused' || st === 'expired') return startLogin(id)
-      return run(callChannel('wechat', 'botsReconnect', { botId: id }))
+
+    // 取消 stops showing the code. In the create flow the record the flow just
+    // allocated goes with it (credential directory included) — a cancelled
+    // pairing must not leave an unowned account behind. In the edit view the
+    // record is the agent's OWN (bound, not a leftover), so it stays and a later
+    // scan simply signs it in again.
+    const cancelPair = () => {
+      const cur = qrRef.current
+      qrRef.current = null
+      setQr(null)
+      if (!cur || !cur.botId || draft !== true) return
+      setBusy(true)
+      onError('')
+      callChannel('wechat', 'botsRemove', { botId: cur.botId })
+        .then(() => refreshStatus())
+        .then(done)
+        .catch((e) => onError(errText(e)))
+        .finally(() => setBusy(false))
     }
-    const toggle = (id, enabled) => run(callChannel('wechat', 'botsSetEnabled', { botId: id, enabled: enabled }))
-    // 解绑/删除: the bound account unbinds this agent (channelClear clears the
-    // binding AND the credential); every other account is a plain per-account remove.
-    const removeAccount = (id) => {
-      if (!draft && botId && String(id) === String(botId) && typeof onClearChannel === 'function') return onClearChannel()
-      return run(callChannel('wechat', 'botsRemove', { botId: id }))
+    const reconnect = () => {
+      // No credential at all, or a sign-in that expired: only a fresh scan can
+      // bring this record back. Everything else is a restart of THIS record.
+      if (!hasToken || state === 'paused' || state === 'expired' || state === 'error') return startLogin(botId)
+      return run(callChannel('wechat', 'botsReconnect', { botId: botId }), done)
     }
-    const useAccount = (id) => {
-      if (typeof onBotId === 'function') onBotId(String(id))
-      const row = botOf(status, id)
-      if (row && (row.connected === true || String(row.state) === 'connected') && typeof onReady === 'function') onReady()
+    const toggle = (enabled) => run(callChannel('wechat', 'botsSetEnabled', { botId: botId, enabled: enabled === true }), done)
+    // 删除 = 断开渠道: the bound record unbinds the agent AND clears the
+    // credential. The create flow has no binding yet — it drops the draft record.
+    const removeOwn = () => {
+      if (draft !== true && typeof onClearChannel === 'function') return onClearChannel()
+      return run(callChannel('wechat', 'botsRemove', { botId: botId }), done)
     }
-    const saveAccount = (patch) => run(callChannel('wechat', 'globalSet', { botId: focusId, patch: patch }))
+    const saveAccount = (patch) => run(callChannel('wechat', 'globalSet', { botId: botId, patch: patch }), done)
 
     const expired = Boolean(qr && qr.expiresAt && now > qr.expiresAt)
-    const qrHint = expired ? tk('wx.qrExpired') : tk('wx.qrHint')
-    const qrName = accountNameOf(botOf(status, qr && qr.botId) || {})
-    const focusRow = focusId ? botOf(status, focusId) : null
-    const dmPolicy = (acct && acct.dmPolicy) || (focusRow && focusRow.dmPolicy === 'open' ? 'open' : 'allowlist')
+    const qrName = accountNameOf(botOf(status, qr && qr.botId) || own || {})
+    const focusCfg = (status && status.config) || {}
+    const dmPolicy = (acct && acct.dmPolicy) || (own && own.dmPolicy === 'open' ? 'open' : 'allowlist')
+    const stateColor = (s) =>
+      s === 'connected' ? '#52c41a' : s === 'error' || s === 'expired' ? '#ff4d4f' : s === 'paused' || s === 'scaned' ? '#faad14' : s === 'waiting-qr' ? '#1677ff' : '#8c8c8c'
 
     return h(
       'div',
       null,
       h('div', { style: { fontSize: 12, color: '#8c8c8c', lineHeight: 1.7, margin: '0 0 8px' } }, tk('wx.note')),
-      rows.length > 0
-        ? rows.map((b) =>
-            accountRowEl({
-              bot: b,
-              busy: busy,
-              extra: draft ? h(Tag, null, tk('ch.unbound')) : botId && String(b.id) === String(botId) ? h(Tag, { color: 'blue' }, tk('wx.bound')) : undefined,
-              removeTitle: !draft && botId && String(b.id) === String(botId) ? tk('ch.clearConfirm') : tk('wx.removeConfirm'),
-              onToggle: toggle,
-              onReconnect: reconnect,
-              onRemove: removeAccount,
-              onSelect: draft ? useAccount : null,
-            }),
-          )
-        : h('div', { style: { fontSize: 12, color: '#8c8c8c' } }, tk('wx.noAccounts')),
-      h(
-        'div',
-        { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', margin: '8px 0' } },
-        h(Btn, { type: 'primary', disabled: busy, onClick: addAccount }, tk('wx.add')),
-        h(Btn, { disabled: busy, onClick: () => void callChannel('wechat', 'openLoginUrl', {}).catch(() => {}) }, tk('wx.openLogin')),
-        connected ? h(PostPairLine, { label: label || 'WeChat' }) : null,
-      ),
-      qr && qr.matrix
+      // ONE status line for this agent's own record: dot + state text + the
+      // per-record controls. Nothing here can ever name another agent's account.
+      own
         ? h(
             'div',
-            { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, margin: '10px 0' } },
-            QrView({ qr: qr.matrix, label: tk('wx.qrHint') }),
-            h('div', { style: { fontSize: 12, color: expired ? '#ff4d4f' : '#8c8c8c' } }, qrHint),
-            qrName ? h('div', { style: { fontSize: 12, color: '#8c8c8c' } }, String(tk('wx.qrFor')).replace('{name}', qrName)) : null,
+            { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 8 } },
+            stateBadge(stateColor(state), 'wx.state.' + state),
+            accountNameOf(own) ? h(Tag, { color: connected ? 'green' : undefined }, accountNameOf(own)) : null,
+            h('span', { style: { flex: 1 } }),
+            paired ? h(Switch, { checked: own.enabled !== false, disabled: busy, 'aria-label': tk('ch.enable'), onChange: (v) => toggle(v === true) }) : null,
+            paired ? h(Btn, { size: 'small', disabled: busy, onClick: reconnect }, tk('ch.reconnect')) : null,
+            paired
+              ? h(
+                  Popconfirm,
+                  { title: draft === true ? tk('wx.removeConfirm') : tk('ch.clearConfirm'), onConfirm: removeOwn, okText: tk('common.ok'), cancelText: tk('common.cancel') },
+                  h(
+                    Btn,
+                    {
+                      size: 'small',
+                      danger: true,
+                      disabled: busy,
+                      'aria-label': draft === true ? tk('list.delete') : tk('ch.clear'),
+                      title: draft === true ? tk('list.delete') : tk('ch.clear'),
+                    },
+                    h(TrashIcon, null),
+                  ),
+                )
+              : null,
           )
         : null,
-      statusForState && statusForState.needsAllowlist ? h('div', { style: { color: '#faad14', fontSize: 13, marginTop: 6 } }, tk('ch.allowlistEmpty')) : null,
-      folds('wx.layers', [
-        fold('wx.advanced', tk('ch.advanced'), [
-          field(
-            tk('ch.dmPolicy'),
-            h(
-              Select,
-              {
-                value: dmPolicy,
-                style: { width: 260 },
-                disabled: busy || !focusId,
-                onChange: (v) => void saveAccount({ dmPolicy: v }),
-              },
-              h(Select.Option, { value: 'allowlist' }, tk('ch.dmPolicy.allowlist')),
-              h(Select.Option, { value: 'open' }, tk('ch.dmPolicy.open')),
-            ),
-            tk('wx.dmPolicyHint'),
-          ),
-          field(
-            tk('ch.allowlist'),
-            h(TextArea, {
-              value: allowlist === null ? '' : allowlist,
-              rows: 3,
-              disabled: busy || allowlist === null,
-              spellCheck: false,
-              onChange: (e) => setAllowlist(e.target.value),
-              onBlur: (e) => void saveAccount({ allowedUserIds: e.target.value }),
-            }),
-            tk('ch.allowlistHint'),
-          ),
-          h(
+      connected ? h(PostPairLine, { label: label || 'WeChat' }) : null,
+      // Primary action — the ONLY entry while this agent owns no account yet:
+      // pair a brand-new one. No account list, no 「可选用」, no 添加账号.
+      !paired
+        ? h(
             'div',
-            { style: { display: 'flex', gap: 16, flexWrap: 'wrap' } },
-            field(tk('ch.chunkChars'), h(InputNumber, { value: Number(focusCfg.chunkChars) || 1800, min: 200, max: 2000, disabled: busy || !status, onBlur: (e) => void run(callChannel('wechat', 'globalSet', { patch: { chunkChars: numOr(e.target.value, 1800) } })) })),
-            field(tk('ch.maxFileMB'), h(InputNumber, { value: Number(focusCfg.maxFileMB) || 25, min: 1, max: 100, disabled: busy || !status, onBlur: (e) => void run(callChannel('wechat', 'globalSet', { patch: { maxFileMB: numOr(e.target.value, 25) } })) })),
-          ),
-        ]),
-      ]),
+            { style: { border: '1px solid var(--ft-border, #e5e7eb)', borderRadius: 8, padding: 12, margin: '10px 0', display: 'flex', flexDirection: 'column', gap: 8 } },
+            h('div', { style: { color: '#8c8c8c', fontSize: 12, lineHeight: 1.7 } }, tk('wx.connectHint')),
+            h(
+              'div',
+              { style: { display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' } },
+              h(Btn, { type: 'primary', disabled: busy || Boolean(qr), onClick: connect }, tk('wx.connect')),
+              qr ? h(Btn, { disabled: busy, onClick: cancelPair }, tk('ch.cancel')) : null,
+            ),
+            qr && qr.matrix
+              ? h(
+                  'div',
+                  { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, marginTop: 4 } },
+                  QrView({ qr: qr.matrix, label: tk('wx.qrHint') }),
+                  h('div', { style: { fontSize: 12, color: expired ? '#ff4d4f' : '#8c8c8c' } }, expired ? tk('wx.qrExpired') : tk('wx.qrHint')),
+                  qrName ? h('div', { style: { fontSize: 12, color: '#8c8c8c' } }, String(tk('wx.qrFor')).replace('{name}', qrName)) : null,
+                )
+              : null,
+          )
+        : null,
+      // 高级: this account's dmPolicy / allowlist plus the channel's chunking.
+      // Only rendered once a record exists to write them to.
+      botId
+        ? folds('wx.layers', [
+            fold('wx.advanced', tk('ch.advanced'), [
+              field(
+                tk('ch.dmPolicy'),
+                h(
+                  Select,
+                  { value: dmPolicy, style: { width: 260 }, disabled: busy, onChange: (v) => void saveAccount({ dmPolicy: v }) },
+                  h(Select.Option, { value: 'allowlist' }, tk('ch.dmPolicy.allowlist')),
+                  h(Select.Option, { value: 'open' }, tk('ch.dmPolicy.open')),
+                ),
+                tk('wx.dmPolicyHint'),
+              ),
+              field(
+                tk('ch.allowlist'),
+                h(TextArea, {
+                  value: allowlist === null ? '' : allowlist,
+                  rows: 3,
+                  disabled: busy || allowlist === null,
+                  spellCheck: false,
+                  onChange: (e) => setAllowlist(e.target.value),
+                  onBlur: (e) => void saveAccount({ allowedUserIds: e.target.value }),
+                }),
+                dmPolicy === 'allowlist' && allowlist !== null && !String(allowlist).trim() ? tk('ch.allowlistEmpty') : tk('ch.allowlistHint'),
+              ),
+              h(
+                'div',
+                { style: { display: 'flex', gap: 16, flexWrap: 'wrap' } },
+                field(tk('ch.chunkChars'), h(InputNumber, { value: Number(focusCfg.chunkChars) || 1800, min: 200, max: 2000, disabled: busy || !status, onBlur: (e) => void run(callChannel('wechat', 'globalSet', { patch: { chunkChars: numOr(e.target.value, 1800) } })) })),
+                field(tk('ch.maxFileMB'), h(InputNumber, { value: Number(focusCfg.maxFileMB) || 25, min: 1, max: 100, disabled: busy || !status, onBlur: (e) => void run(callChannel('wechat', 'globalSet', { patch: { maxFileMB: numOr(e.target.value, 25) } })) })),
+              ),
+            ]),
+          ])
+        : null,
     )
   }
 
@@ -1793,28 +1801,23 @@ return (ctx) => {
   copy(
     {
       'sg.note': '仅支持单聊，群聊不处理。文件保存在本机，每条对话都会出现在任务列表里。手机端可以随时在「设置 → 已连接的设备」里移除这台电脑。',
-      'sg.account': '账号',
       'sg.runtime.size': '需要下载约 {n}，首次安装要几分钟。',
       'sg.runtime.ready': '运行环境已就绪',
       'sg.runtime.missing': '运行环境缺失（Java 与 signal-cli）',
       'sg.runtime.download': '下载运行环境',
       'sg.runtime.delete': '删除运行环境',
       'sg.runtime.deleteConfirm': '删除后渠道无法收发消息，确定删除？',
-      'sg.pair.hint': '点下面按钮生成二维码，然后用手机 Signal 扫。',
+      'sg.pair.hint': '这个智能体还没有自己的手机号。点下面的按钮生成二维码，然后用手机 Signal 扫。',
       'sg.pair.phone': '手机步骤：Signal → 设置 → 已连接的设备 → 关联新设备。',
       'sg.pair.waiting': '等待手机扫码确认…',
-      'sg.pair.expired': '二维码已过期，点「重新生成」再试一次。',
+      'sg.pair.expired': '二维码已过期，点「生成二维码」再试一次。',
       'sg.pair.start': '生成二维码',
-      'sg.pair.restart': '重新生成',
       'sg.pair.cancel': '取消',
-      'sg.pair.unlink': '断开并清除登录',
-      'sg.pair.unlinkConfirm': '清除本机登录后需要重新扫码关联，确定？',
       'sg.chunkChars': '文本分片长度',
       'sg.chunkCharsHint': '长回复会自动拆成多条发送；这里限制每条最多多少字。',
-      'sg.warn.allowlist': '还没有任何联系人被允许，现在没人能和它对话。把要允许的对方号码（带 + 国家码）填到下面。',
       'sg.dmPolicyHint': '选「仅下列联系人」时，只有名单里的号码会得到回复；名单为空则谁都不回。',
       'sg.allowed': '允许的联系人',
-      'sg.allowedHint': '一行填一个对方的号码（要带国家码，例如 +8613800000000）或对方的 UUID；这台电脑自己的号码不用填。',
+      'sg.allowedHint': '一行填一个对方的号码（要带国家码，例如 +861****0000）或对方的 UUID；这台电脑自己的号码不用填。',
       'sg.state.disabled': '已关闭',
       'sg.state.need-runtime': '未安装运行环境',
       'sg.state.unsupported': '当前系统不支持',
@@ -1824,36 +1827,28 @@ return (ctx) => {
       'sg.state.connected': '已连接',
       'sg.state.starting': '正在启动',
       'sg.state.error': '异常',
-      'sg.add': '添加账号',
-      'sg.noAccounts': '还没有关联任何手机号，点「添加账号」扫码关联。',
-      'sg.bound': '本智能体的账号',
       'sg.removeConfirm': '删除这个手机号？它的登录凭证会被清除，之后要重新扫码关联。',
       'sg.qrFor': '正在关联 {name}',
     },
     {
       'sg.note': 'Direct messages only; group chats are ignored. Files stay on this machine, and every conversation shows up in the task list. You can remove this computer from your phone under Settings → Linked devices at any time.',
-      'sg.account': 'Account',
       'sg.runtime.size': 'About {n} to download; the first install takes a few minutes.',
       'sg.runtime.ready': 'Runtime ready',
       'sg.runtime.missing': 'Runtime missing (Java and signal-cli)',
       'sg.runtime.download': 'Download runtime',
       'sg.runtime.delete': 'Delete runtime',
       'sg.runtime.deleteConfirm': 'The channel cannot send or receive until it is downloaded again. Delete?',
-      'sg.pair.hint': 'Click below to create a QR code, then scan it with Signal on your phone.',
+      'sg.pair.hint': 'This agent has no phone number yet. Click the button to get a QR code, then scan it with Signal on your phone.',
       'sg.pair.phone': 'On your phone: Signal → Settings → Linked devices → Link new device.',
       'sg.pair.waiting': 'Waiting for the phone to confirm…',
-      'sg.pair.expired': 'The QR code expired. Click “Regenerate” and try again.',
+      'sg.pair.expired': 'The QR code expired. Click “Create QR code” and try again.',
       'sg.pair.start': 'Create QR code',
-      'sg.pair.restart': 'Regenerate',
       'sg.pair.cancel': 'Cancel',
-      'sg.pair.unlink': 'Disconnect and clear sign-in',
-      'sg.pair.unlinkConfirm': 'Link again by scanning a QR code after clearing. Continue?',
       'sg.chunkChars': 'Text chunk size',
       'sg.chunkCharsHint': 'Long replies are split into several messages; this is the maximum number of characters per message.',
-      'sg.warn.allowlist': 'No contact is allowed yet, so nobody can talk to it. Add the number of the person who will message this account (with the + country code) below.',
       'sg.dmPolicyHint': 'With “Only the contacts below”, only the numbers on the list get a reply; an empty list answers nobody.',
       'sg.allowed': 'Allowed contacts',
-      'sg.allowedHint': 'One per line: the number of the person who may message this account (with its country code, e.g. +8613800000000), or their UUID.',
+      'sg.allowedHint': 'One per line: the number of the person who may message this account (with its country code, e.g. +861****0000), or their UUID.',
       'sg.state.disabled': 'Disabled',
       'sg.state.need-runtime': 'Runtime not installed',
       'sg.state.unsupported': 'Unsupported on this system',
@@ -1863,18 +1858,23 @@ return (ctx) => {
       'sg.state.connected': 'Connected',
       'sg.state.starting': 'Starting',
       'sg.state.error': 'Error',
-      'sg.add': 'Add account',
-      'sg.noAccounts': 'No phone linked yet — click “Add account” and scan to link.',
-      'sg.bound': 'This agent’s account',
       'sg.removeConfirm': 'Delete this number? Its sign-in is cleared and you will link again.',
       'sg.qrFor': 'Linking {name}',
     },
   )
 
+  /**
+   * Signal = ONE bot per agent, the same shape as WeChat: this panel renders
+   * exactly THIS agent's own record (state dot + text, enable switch, 重连,
+   * 删除 = 断开渠道, folded 高级) or, while nothing is linked yet, ONE entry that
+   * links a brand-new phone. The channel's other records are never listed and
+   * never reused.
+   */
   const SignalPanel = ({ botId, status, busy, setBusy, onError, onChanged, onReady, onBotId, label, refreshStatus, excludeBotIds, draft, onClearChannel }) => {
     // A draft panel must not read the shared channel status (another agent's
-    // linked phone): only THIS draft's account may drive the badge/post-pair line.
+    // linked phone): only THIS flow's own record may drive the badge.
     const statusForState = draft === true ? null : status
+    const [record, reloadRecord] = useBotRecord('signal', botId, excludeBotIds)
     const [pair, setPair] = React.useState(null)
     const [now, setNow] = React.useState(() => Date.now())
     const [allowlist, setAllowlist] = React.useState(null)
@@ -1892,45 +1892,56 @@ return (ctx) => {
       }
     }, [])
 
-    const rows = accountRows(status, excludeBotIds)
-    const bound = botId ? botOf(status, botId) : null
-    const connected = Boolean(bound && bound.connected === true)
-    const focusId = String(botId || (pairRef.current && pairRef.current.botId) || (rows[0] && rows[0].id) || '')
-    const focusCfg = (status && status.config) || {}
+    // THIS agent's own record, BY ID (never the channel's first record).
+    const own = botId ? botOf(status, botId) || record || null : null
+    const state = String((own && own.state) || 'logged-out')
+    const paired = Boolean(own && (own.hasAccount === true || own.hasToken === true || own.connected === true))
+    const connected = paired && draft !== true && Boolean(own && own.connected === true)
+    // The runtime belongs to the MACHINE, not to another agent's account, so it
+    // is read from the raw snapshot even in the create flow.
     const rt = (status && status.runtime) || {}
-    const state = String((status && status.state) || 'disabled')
+    const rtState = String((status && status.state) || '')
     const size = fmtBytes(rt.downloadBytes)
     const progress = rt.progress && rt.progress.percent != null ? Number(rt.progress.percent) : null
-    const botCount = Array.isArray(status && status.bots) ? status.bots.length : 0
 
+    // The per-account dmPolicy / allowlist, seeded once per record.
     React.useEffect(() => {
       let alive = true
       setAllowlist(null)
       setAcct(null)
-      if (!focusId) return () => { alive = false }
+      if (!botId) return () => { alive = false }
       void Promise.all([
-        callChannel('signal', 'allowlistText', { botId: focusId }).catch(() => null),
-        callChannel('signal', 'globalGet', { botId: focusId }).catch(() => null),
+        callChannel('signal', 'allowlistText', { botId: botId }).catch(() => null),
+        callChannel('signal', 'globalGet', { botId: botId }).catch(() => null),
       ]).then(([text, cfg]) => {
         if (!alive) return
         if (text && typeof text.text === 'string') setAllowlist((prev) => (prev !== null ? prev : text.text))
         else {
-          const raw = focusCfg.allowedUserIds
+          const raw = (cfg && cfg.allowedUserIds) || (status && status.config && status.config.allowedUserIds)
           const fallback = typeof raw === 'string' ? raw : Array.isArray(raw) ? raw.join('\n') : ''
           setAllowlist((prev) => (prev !== null ? prev : fallback))
         }
-        // The per-account policy (allowlistText carries it for signal; wechat's
-        // botId-scoped globalGet does) — never the channel-wide default.
         const policy = (text && text.dmPolicy) || (cfg && cfg.dmPolicy)
         if (policy) setAcct({ dmPolicy: policy === 'open' ? 'open' : 'allowlist' })
       })
       return () => { alive = false }
-    }, [focusId])
+    }, [botId])
 
-    // The link belongs to ONE draft account: when that row connects the code (and
-    // this panel's watch) goes away. Two links never clobber each other — the
-    // channel keeps the pairing per draft record.
+    // The link belongs to ONE record:
+    //   * that record connects → the code goes away;
+    //   * the same phone number is already on file under an OLDER agent's record
+    //     → the channel ADOPTS it and reports the resolved id in
+    //     `status.pairing`; the create flow hands THAT id over so the account
+    //     transfers (the old agent loses it and reads offline).
     React.useEffect(() => {
+      const resolved = status && status.pairing
+      if (draft === true && resolved && resolved.status === 'confirmed' && resolved.botId) {
+        pairRef.current = null
+        setPair(null)
+        if (typeof onBotId === 'function') onBotId(String(resolved.botId))
+        if (typeof onReady === 'function') onReady()
+        return
+      }
       const cur = pairRef.current
       if (!cur || !cur.botId) return
       const row = botOf(status, cur.botId)
@@ -1941,7 +1952,7 @@ return (ctx) => {
         if (typeof onBotId === 'function') onBotId(String(cur.botId))
         if (typeof onReady === 'function') onReady()
       }
-    }, [status, onReady, onBotId])
+    }, [status, draft, onReady, onBotId])
 
     const run = (promise, done) => {
       setBusy(true)
@@ -1957,22 +1968,30 @@ return (ctx) => {
           onError(errText(e))
         })
     }
+    const done = () => {
+      void reloadRecord()
+      onChanged()
+    }
 
     const idOf = (res) => String((res && res.bot && res.bot.id) || (res && res.botId) || (res && res.id) || '')
     const startPair = (id, res) => {
-      const qr = res && res.qr && Number(res.qr.size) > 0 ? res.qr : null
+      const matrix = res && res.qr && Number(res.qr.size) > 0 ? res.qr : null
       const ttl = Number(res && res.expiresInMs)
-      const rec = { botId: String(id || ''), qr: qr, expiresAt: Date.now() + (Number.isFinite(ttl) && ttl > 0 ? ttl : 300000) }
+      const rec = { botId: String(id || ''), qr: matrix, expiresAt: Date.now() + (Number.isFinite(ttl) && ttl > 0 ? ttl : 300000) }
       pairRef.current = rec
       setPair(rec)
       if (rec.botId && typeof onBotId === 'function') onBotId(rec.botId)
     }
-    // 添加账号: the channel allocates a fresh draft record and starts a link.
-    // A cancelled/failed link keeps that record — visible here, rebindable later.
-    const addAccount = () => {
+
+    // 「生成二维码」 = link a NEW phone, always:
+    //   * the record already exists (edit view) → start the link for IT;
+    //   * no record yet (create flow) → the channel allocates the draft record
+    //     and starts its link; the page adopts that exact id afterwards.
+    const connect = () => {
+      if (botId) return startLink(botId)
       setBusy(true)
       onError('')
-      callChannel('signal', 'botsAdd', { bot: { label: String(label || 'Signal'), enabled: false }, enabled: false })
+      return callChannel('signal', 'botsAdd', { bot: { label: String(label || 'Signal'), enabled: false }, enabled: false })
         .then((res) => {
           const id = idOf(res)
           if (!id) throw new Error('channel did not return a bot id')
@@ -1983,39 +2002,49 @@ return (ctx) => {
         .catch((e) => onError(errText(e)))
         .finally(() => setBusy(false))
     }
-    // 纳管 is gone: numbers linked in signal-cli but absent from bots.json are
-    // ignored by the adapter (fail-closed), so the UI never offers to adopt one.
+    const startLink = (id) => run(callChannel('signal', 'pairStart', { botId: id }), (r) => startPair(id, r))
+
+    // 取消 stops the link AND, in the create flow, drops the record the flow
+    // allocated (its credential directory too) — no unowned account survives a
+    // cancelled create. In the edit view the record is the agent's OWN (bound),
+    // so only the link is stopped.
     const cancelPair = () => {
       const cur = pairRef.current
       pairRef.current = null
       setPair(null)
-      if (cur && cur.botId) return run(callChannel('signal', 'pairCancel', { botId: cur.botId }))
+      if (!cur || !cur.botId || draft !== true) return
+      setBusy(true)
+      onError('')
+      callChannel('signal', 'pairCancel', { botId: cur.botId })
+        .catch(() => null)
+        .then(() => callChannel('signal', 'botsRemove', { botId: cur.botId }))
+        .then(() => refreshStatus())
+        .then(done)
+        .catch((e) => onError(errText(e)))
+        .finally(() => setBusy(false))
     }
-    const reconnect = (id) => {
-      const row = botOf(status, id)
-      const st = String((row && row.state) || '')
-      if (st === 'logged-out' || st === 'waiting-link') return run(callChannel('signal', 'pairStart', { botId: id }), (r) => startPair(id, r))
-      return run(callChannel('signal', 'botsReconnect', { botId: id }))
+    const reconnect = () => {
+      // Nothing linked yet, or a link already refused: only a fresh QR helps.
+      // Anything else restarts THIS record's connection.
+      if (!paired || state === 'waiting-link') return startLink(botId)
+      return run(callChannel('signal', 'botsReconnect', { botId: botId }), done)
     }
-    const toggle = (id, enabled) => run(callChannel('signal', 'botsSetEnabled', { botId: id, enabled: enabled }))
-    const removeAccount = (id) => {
-      if (!draft && botId && String(id) === String(botId) && typeof onClearChannel === 'function') return onClearChannel()
-      return run(callChannel('signal', 'botsRemove', { botId: id }))
+    const toggle = (enabled) => run(callChannel('signal', 'botsSetEnabled', { botId: botId, enabled: enabled === true }), done)
+    const removeOwn = () => {
+      if (draft !== true && typeof onClearChannel === 'function') return onClearChannel()
+      return run(callChannel('signal', 'botsRemove', { botId: botId }), done)
     }
-    const useAccount = (id) => {
-      if (typeof onBotId === 'function') onBotId(String(id))
-      const row = botOf(status, id)
-      if (row && (row.connected === true || String(row.state) === 'connected') && typeof onReady === 'function') onReady()
-    }
-    const saveAccount = (patch) => run(callChannel('signal', 'globalSet', { botId: focusId, patch: patch }))
+    const saveAccount = (patch) => run(callChannel('signal', 'globalSet', { botId: botId, patch: patch }), done)
 
     const expired = Boolean(pair && pair.expiresAt && now > pair.expiresAt)
-    const pairName = accountNameOf(botOf(status, pair && pair.botId) || {})
-    const focusRow = focusId ? botOf(status, focusId) : null
-    const dmPolicy = (acct && acct.dmPolicy) || (focusRow && focusRow.dmPolicy === 'open' ? 'open' : 'allowlist')
+    const pairName = accountNameOf(botOf(status, pair && pair.botId) || own || {})
+    const focusCfg = (status && status.config) || {}
+    const dmPolicy = (acct && acct.dmPolicy) || (own && own.dmPolicy === 'open' ? 'open' : 'allowlist')
     const allowText = allowlist === null ? '' : allowlist
+    const stateColor = (s) =>
+      s === 'connected' ? '#52c41a' : s === 'error' ? '#ff4d4f' : s === 'waiting-link' || s === 'starting' || s === 'downloading' || s === 'need-runtime' ? '#faad14' : '#8c8c8c'
     const runtimeDelete =
-      (rt.hasJre || rt.hasApp) && botCount === 0
+      (rt.hasJre || rt.hasApp) && !paired
         ? h(
             Popconfirm,
             { title: tk('sg.runtime.deleteConfirm'), onConfirm: () => void run(callChannel('signal', 'runtimeDelete', {})), okText: tk('common.ok'), cancelText: tk('common.cancel') },
@@ -2026,77 +2055,98 @@ return (ctx) => {
     return h(
       'div',
       null,
-      rows.length > 0
-        ? rows.map((b) =>
-            accountRowEl({
-              bot: b,
-              busy: busy,
-              extra: draft ? h(Tag, null, tk('ch.unbound')) : botId && String(b.id) === String(botId) ? h(Tag, { color: 'blue' }, tk('sg.bound')) : undefined,
-              removeTitle: !draft && botId && String(b.id) === String(botId) ? tk('ch.clearConfirm') : tk('sg.removeConfirm'),
-              onToggle: toggle,
-              onReconnect: reconnect,
-              onRemove: removeAccount,
-              onSelect: draft ? useAccount : null,
-            }),
-          )
-        : h('div', { style: { fontSize: 12, color: '#8c8c8c' } }, tk('sg.noAccounts')),
-      h(
-        'div',
-        { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', margin: '8px 0' } },
-        h(Btn, { type: 'primary', disabled: busy, onClick: addAccount }, tk('sg.add')),
-        state === 'need-runtime' || state === 'unsupported'
-          ? h(Btn, { type: 'primary', disabled: busy || !rt.supported, onClick: () => void run(callChannel('signal', 'runtimeInstall', {})) }, tk('sg.runtime.download'))
-          : null,
-        pair ? h(Btn, { disabled: busy, onClick: cancelPair }, tk('sg.pair.cancel')) : null,
-        connected ? h(PostPairLine, { label: label || 'Signal' }) : null,
-      ),
-      h('div', { style: { fontSize: 12, color: '#8c8c8c', marginTop: 6 } }, rt.ready ? tk('sg.runtime.ready') : `${tk('sg.runtime.missing')}${size ? ` — ${String(tk('sg.runtime.size')).replace('{n}', size)}` : ''}`),
-      progress != null ? h(Progress, { percent: Math.max(0, Math.min(100, Math.round(progress))), size: 'small', status: 'active' }) : null,
-      pair && pair.qr
+      // ONE status line for this agent's own record + the runtime facts.
+      own
         ? h(
             'div',
-            { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, margin: '8px 0' } },
-            QrView({ qr: pair.qr, label: tk('sg.pair.start') }),
-            h('div', { style: { fontSize: 12, color: expired ? '#ff4d4f' : '#8c8c8c' } }, expired ? tk('sg.pair.expired') : tk('sg.pair.waiting')),
-            h('div', { style: { fontSize: 12, color: '#8c8c8c', textAlign: 'center' } }, tk('sg.pair.phone')),
-            pairName ? h('div', { style: { fontSize: 12, color: '#8c8c8c' } }, String(tk('sg.qrFor')).replace('{name}', pairName)) : null,
+            { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 8 } },
+            stateBadge(stateColor(state), 'sg.state.' + state),
+            accountNameOf(own) ? h(Tag, { color: connected ? 'green' : undefined }, accountNameOf(own)) : null,
+            h('span', { style: { flex: 1 } }),
+            paired ? h(Switch, { checked: own.enabled !== false, disabled: busy, 'aria-label': tk('ch.enable'), onChange: (v) => toggle(v === true) }) : null,
+            paired ? h(Btn, { size: 'small', disabled: busy, onClick: reconnect }, tk('ch.reconnect')) : null,
+            paired
+              ? h(
+                  Popconfirm,
+                  { title: draft === true ? tk('sg.removeConfirm') : tk('ch.clearConfirm'), onConfirm: removeOwn, okText: tk('common.ok'), cancelText: tk('common.cancel') },
+                  h(
+                    Btn,
+                    {
+                      size: 'small',
+                      danger: true,
+                      disabled: busy,
+                      'aria-label': draft === true ? tk('list.delete') : tk('ch.clear'),
+                      title: draft === true ? tk('list.delete') : tk('ch.clear'),
+                    },
+                    h(TrashIcon, null),
+                  ),
+                )
+              : null,
           )
         : null,
-      // Who may talk to the focused account is part of the same decision as the
-      // link: an empty allowlist under the allowlist policy mutes it silently.
-      field(
-        tk('ch.dmPolicy'),
-        h(
-          Select,
-          {
-            value: dmPolicy,
-            style: { width: 300 },
-            disabled: busy || !focusId,
-            onChange: (v) => void saveAccount({ dmPolicy: v }),
-          },
-          h(Select.Option, { value: 'allowlist' }, tk('ch.dmPolicy.allowlist')),
-          h(Select.Option, { value: 'open' }, tk('ch.dmPolicy.open')),
-        ),
-        tk('sg.dmPolicyHint'),
-      ),
-      field(
-        tk('sg.allowed'),
-        h(TextArea, {
-          value: allowText,
-          rows: 3,
-          disabled: busy || allowlist === null,
-          spellCheck: false,
-          onChange: (e) => setAllowlist(e.target.value),
-          onBlur: (e) => void saveAccount({ allowedUserIds: e.target.value }),
-        }),
-        dmPolicy === 'allowlist' && !String(allowText).trim() ? tk('ch.allowlistEmpty') : tk('sg.allowedHint'),
-      ),
-      folds('sg.layers', [
-        fold('sg.advanced', tk('ch.advanced'), [
-          field(tk('sg.chunkChars'), h(InputNumber, { value: Number(focusCfg.chunkChars) || 1800, min: 200, max: 2000, disabled: busy, onBlur: (e) => void run(callChannel('signal', 'globalSet', { patch: { chunkChars: numOr(e.target.value, 1800) } })) }), tk('sg.chunkCharsHint')),
-          runtimeDelete ? h('div', { style: { marginTop: 4 } }, runtimeDelete) : null,
-        ]),
-      ]),
+      h('div', { style: { fontSize: 12, color: '#8c8c8c', marginTop: 6 } }, rt.ready ? tk('sg.runtime.ready') : `${tk('sg.runtime.missing')}${size ? ` — ${String(tk('sg.runtime.size')).replace('{n}', size)}` : ''}`),
+      progress != null ? h(Progress, { percent: Math.max(0, Math.min(100, Math.round(progress))), size: 'small', status: 'active' }) : null,
+      connected ? h(PostPairLine, { label: label || 'Signal' }) : null,
+      // Primary action — the ONLY entry while this agent owns no linked phone
+      // yet: link a brand-new one. No account list, no 「可选用」, no 添加账号.
+      !paired
+        ? h(
+            'div',
+            { style: { border: '1px solid var(--ft-border, #e5e7eb)', borderRadius: 8, padding: 12, margin: '10px 0', display: 'flex', flexDirection: 'column', gap: 8 } },
+            h('div', { style: { color: '#8c8c8c', fontSize: 12, lineHeight: 1.7 } }, tk('sg.pair.hint')),
+            h(
+              'div',
+              { style: { display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' } },
+              h(Btn, { type: 'primary', disabled: busy || Boolean(pair), onClick: connect }, tk('sg.pair.start')),
+              rtState === 'need-runtime' || rtState === 'unsupported'
+                ? h(Btn, { type: 'primary', disabled: busy || !rt.supported, onClick: () => void run(callChannel('signal', 'runtimeInstall', {})) }, tk('sg.runtime.download'))
+                : null,
+              pair ? h(Btn, { disabled: busy, onClick: cancelPair }, tk('sg.pair.cancel')) : null,
+            ),
+            pair && pair.qr
+              ? h(
+                  'div',
+                  { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, marginTop: 4 } },
+                  QrView({ qr: pair.qr, label: tk('sg.pair.start') }),
+                  h('div', { style: { fontSize: 12, color: expired ? '#ff4d4f' : '#8c8c8c' } }, expired ? tk('sg.pair.expired') : tk('sg.pair.waiting')),
+                  h('div', { style: { fontSize: 12, color: '#8c8c8c', textAlign: 'center' } }, tk('sg.pair.phone')),
+                  pairName ? h('div', { style: { fontSize: 12, color: '#8c8c8c' } }, String(tk('sg.qrFor')).replace('{name}', pairName)) : null,
+                )
+              : null,
+          )
+        : null,
+      // 高级: who may talk to this account, plus chunking and the runtime wipe.
+      botId
+        ? folds('sg.layers', [
+            fold('sg.advanced', tk('ch.advanced'), [
+              field(
+                tk('ch.dmPolicy'),
+                h(
+                  Select,
+                  { value: dmPolicy, style: { width: 300 }, disabled: busy, onChange: (v) => void saveAccount({ dmPolicy: v }) },
+                  h(Select.Option, { value: 'allowlist' }, tk('ch.dmPolicy.allowlist')),
+                  h(Select.Option, { value: 'open' }, tk('ch.dmPolicy.open')),
+                ),
+                tk('sg.dmPolicyHint'),
+              ),
+              field(
+                tk('sg.allowed'),
+                h(TextArea, {
+                  value: allowText,
+                  rows: 3,
+                  disabled: busy || allowlist === null,
+                  spellCheck: false,
+                  onChange: (e) => setAllowlist(e.target.value),
+                  onBlur: (e) => void saveAccount({ allowedUserIds: e.target.value }),
+                }),
+                dmPolicy === 'allowlist' && allowlist !== null && !String(allowText).trim() ? tk('ch.allowlistEmpty') : tk('sg.allowedHint'),
+              ),
+              field(tk('sg.chunkChars'), h(InputNumber, { value: Number(focusCfg.chunkChars) || 1800, min: 200, max: 2000, disabled: busy, onBlur: (e) => void run(callChannel('signal', 'globalSet', { patch: { chunkChars: numOr(e.target.value, 1800) } })) }), tk('sg.chunkCharsHint')),
+              field(tk('ch.maxFileMB'), h(InputNumber, { value: Number(focusCfg.maxFileMB) || 25, min: 1, max: 100, disabled: busy, onBlur: (e) => void run(callChannel('signal', 'globalSet', { patch: { maxFileMB: numOr(e.target.value, 25) } })) })),
+              runtimeDelete ? h('div', { style: { marginTop: 4 } }, runtimeDelete) : null,
+            ]),
+          ])
+        : null,
       h('div', { style: { color: '#8c8c8c', fontSize: 12, lineHeight: 1.7, marginTop: 8 } }, tk('sg.note')),
     )
   }
@@ -2751,8 +2801,16 @@ return (ctx) => {
     const creatingRef = React.useRef(false)
     const pickRef = React.useRef(null)
     const phaseRef = React.useRef('pick')
+    const draftRef = React.useRef('')
+    // Set when the modal is dismissed while the create call is still in flight:
+    // that call may still succeed (then the new agent owns the account and it must
+    // stay) or fail (then the account the modal paired belongs to nobody and must
+    // go). The backend rollback cannot cover it — the draft record was created
+    // BEFORE agentCreateWithChannel, so it is not "added by the call".
+    const pendingDropRef = React.useRef(null)
     pickRef.current = pick
     phaseRef.current = phase
+    draftRef.current = draftBotId
     const [snap] = useChannelStatus(pick ? pick.channel : '', 3000)
     // A channel that ALREADY reports ready the moment it is picked (an account
     // paired in an earlier session) must never create the agent silently — the
@@ -2767,14 +2825,23 @@ return (ctx) => {
     }, [])
     // A dismissed modal forgets everything: the agent only comes into existence
     // when the channel is ready, so a dismissal can never leak a half-created
-    // agent — there is nothing to roll back. A scan still in flight, however,
-    // must be STOPPED: a pairing that completes after the dismissal would write
-    // the channel's bot record the user cancelled (and the panel that would have
-    // adopted it is gone).
+    // agent — there is nothing to roll back there. What MUST be rolled back is
+    // the channel-side draft: wechat / signal allocate a record the moment they
+    // pair, and a cancelled create would otherwise leave an unowned account
+    // (with its credential) behind. Everything else just stops its scan.
     React.useEffect(() => {
       if (open) return
       const picked = pickRef.current
-      if (picked && phaseRef.current === 'pairing') {
+      const phase = phaseRef.current
+      const draftId = String(draftRef.current || '')
+      const cancelled = phase === 'pairing' || phase === 'failed'
+      const mine = picked && draftId && (picked.channel === 'wechat' || picked.channel === 'signal')
+      if (mine && phase === 'creating') {
+        // In flight: decide the draft's fate when the call settles (below).
+        pendingDropRef.current = { channel: picked.channel, botId: draftId }
+      } else if (mine && cancelled) {
+        void dropDraftAccount(picked.channel, draftId)
+      } else if (picked && phase === 'pairing' && (picked.channel === 'qq' || picked.channel === 'feishu')) {
         void callChannel(picked.channel, 'pairCancel', {}).catch(() => {})
       }
       setPick(null)
@@ -2787,6 +2854,7 @@ return (ctx) => {
 
     const choose = (channel, brand) => {
       onError('')
+      pendingDropRef.current = null
       setPick({ channel: channel, brand: brand || '' })
       setDraftBotId('')
       setReadySignal(false)
@@ -2816,6 +2884,9 @@ return (ctx) => {
       if (draftBotId) args.botId = draftBotId
       call('agentCreateWithChannel', args)
         .then(async (res) => {
+          // An agent now owns the account: whatever happened to the modal, the
+          // draft must stay (dropping it would strand a freshly created agent).
+          pendingDropRef.current = null
           if (!aliveRef.current) return
           setCreated({ id: (res && res.agentId) || '', name: (res && res.name) || '' })
           setPhase('ready')
@@ -2825,6 +2896,11 @@ return (ctx) => {
           await onCreated()
         })
         .catch((e) => {
+          // No agent was created: if the modal was already dismissed, the account
+          // it paired has no owner left — clear it here, before the liveness gate.
+          const pend = pendingDropRef.current
+          pendingDropRef.current = null
+          if (pend) void dropDraftAccount(pend.channel, pend.botId)
           if (!aliveRef.current) return
           onError(errText(e))
           creatingRef.current = false // 重试 must be able to run it again

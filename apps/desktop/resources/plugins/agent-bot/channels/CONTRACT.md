@@ -23,15 +23,21 @@ network work (pollers, sockets, timers, child processes) starts in `start()` and
 stops in `stop()`; the pack's `extension.js` calls `createRuntime` in the
 agent seat to reach `hooks` and must never spawn a second poller.
 
-**Every shipped channel is multi-account** (v15): it keeps a real bot LIST
-(`data/channels/<ch>/bots.json`) whose rows ARE the accounts — telegram bots,
-feishu/Lark apps, QQ bots, 微信 accounts (iLink) and Signal phone numbers. A channel
-that declares `caps.multiAccount === false` (third-party packs only **today** —
-no shipped channel does) instead uses ONE fixed bot id (`info.fixedBotId`) for
-`agentIdForBot` / bindings and reports exactly one virtual bot from `botsList` /
-`status().bots`. Accounts that predate the switch keep their historical ids
-(微信 `account`, Signal `default`) so `roomKey = <agentId>|<channel>|<botId>|<peerKey>`
-and every session id derived from it keep resolving.
+**Every shipped channel is multi-account** (v15) — which means **多账号 = 多 bot**:
+the channel keeps a real bot LIST (`data/channels/<ch>/bots.json`) whose rows ARE
+the bots (账号) — telegram bots, feishu/Lark apps, QQ bots, 微信 accounts (iLink)
+and Signal phone numbers — and **each agent owns at most one row per channel**.
+Several agents can therefore each hold their own bot on the same channel; there is
+**no account pool** to pick from or reuse. The UI is deliberately identical in
+shape to the single-bot channels: it renders only the caller's own bot row, offers
+a "pair a NEW bot" entry, and never lists another agent's bot (nor unowned leftovers
+— see Bots/accounts below). A channel that declares `caps.multiAccount === false`
+(third-party packs only **today** — no shipped channel does) instead uses ONE fixed
+bot id (`info.fixedBotId`) for `agentIdForBot` / bindings and reports exactly one
+virtual bot from `botsList` / `status().bots`. Bots that predate the switch keep
+their historical ids (微信 `account`, Signal `default`) so
+`roomKey = <agentId>|<channel>|<botId>|<peerKey>` and every session id derived from
+it keep resolving.
 
 ## The runtime object
 
@@ -159,23 +165,43 @@ never in `options.json` (full replacement + scalar-only).
 * New session ids come from `deps.sessionIdFor` (`plugin_sess_bot_<sha1>`); old
   migrated ids stay mapped so history keeps resolving.
 
-## Accounts (multi-account channels, v15)
+## Bots / accounts (multi-account channels, v15) — 多账号 = 多 bot
 
-Every shipped channel holds a real account LIST: `data/channels/<ch>/bots.json`
-(`{bots:[{id,label,enabled,createdAt,…}], nextNum}`), one row per account, plus
-that account's private state under `data/channels/<ch>/accounts/<botId>/` (wechat:
+Every shipped channel holds a real bot LIST: `data/channels/<ch>/bots.json`
+(`{bots:[{id,label,enabled,createdAt,…}], nextNum}`), **one row per bot, and each
+agent owns at most one row per channel** — plus that bot's private state under
+`data/channels/<ch>/accounts/<botId>/` (wechat:
 `config/state/account/sync/delivered/sessions`; signal: `config/state/delivered`).
 The channel-level `config.json` keeps only channel-wide keys. **No channel imposes
-an account limit** (`maxBots: 0` = 不设上限).
+an account limit** (`maxBots: 0` = 不设上限): "multi-account" means several agents
+may each hold their own bot on the same channel, NOT that a channel offers a shared
+account pool to choose from or reuse.
 
 `roomKey = <agentId>|<channel>|<botId>|<peerKey>`, so the bot id decides which
-account's credentials answer a peer: an id that predates the switch is kept
-verbatim (微信 `account`, Signal `default` — the v3 migration creates that row
-first and moves the legacy per-account files under it) while new accounts get
-`w2/w3…` (wechat) / `s2/s3…` (signal). Ids are never reused. `botsAdd` writes the
-row and starts pairing for it (wechat: a 扫码 login; signal: a device link), so an
-unlinked row is a legitimate, visible, unbound account; the per-account teardown
-(`botsRemove` / `logout{botId}`) is what actually clears a credential.
+bot's credentials answer a peer: a bot that predates the switch keeps its historical
+id (微信 `account`, Signal `default` — the v3 migration creates that row first and
+moves the legacy per-account files under it) while new bots get
+`w2/w3…` (wechat) / `s2/s3…` (signal). Ids are never reused.
+
+`botsAdd` is the "pair a NEW bot" entry: it writes an `enabled:false` draft row and
+starts pairing for it (wechat: 扫码 login; signal: a device link). The UI only ever
+offers a NEW pairing — it never lists or reuses an existing record (not another
+agent's bot, not an unowned leftover). Lifecycle rules adapters must honour:
+
+* **cancel a create** (dialog closed / cancelled / ended early) → the draft row it
+  created **and its credential/data dir are cleared**; no unowned row is left behind.
+* **delete an agent, or disconnect its channel** → that bot's row + credential dir
+  are cleared automatically (`botsRemove` / `logout{botId}` is the underlying
+  teardown).
+* **re-pair an identity already owned by another agent** (same accountId for wechat
+  / same phone number for signal) → the bot row **transfers** to the new agent:
+  pairing de-dupes by account identity (at most one row per identity in `bots.json`
+  — return the existing `botId` instead of creating a second), and `bind()`'s
+  takeover semantics hand it to the new agent. The OLD agent loses the channel
+  connection, shows offline and stops working; the old agent itself is NOT deleted.
+* **unowned leftover rows** (written by an older version / older logic) are **never
+  shown** in the UI, and we do **not** delete them silently — no destructive
+  migration. `backend` still honours each row's own `enabled` flag when polling.
 
 ## Channel-specific PORT A methods (discovered by reading `channels/<id>/index.js`)
 
@@ -209,7 +235,9 @@ so a group reply can @ the asker), the long-connection runtime state, and
   `botsReconnect`, `botsAllowPeer`, `allowlistText`, `pairStart`, `pairCancel`,
   `logout`, `runtimeInstall`, `runtimeDelete`, `sync`, `drainOutbox`.
 
-Per account: `botsAdd` = write an `enabled:false` draft row and start ITS pairing
-(wechat 扫码 / signal device link); `logout` / `botsRemove` / `botsAllowPeer` take
-`{ botId }`; `runtimeDelete` (signal) is refused while any row exists. `maxBots: 0`
-on every shipped channel = 不设上限.
+Per bot: `botsAdd` = write an `enabled:false` draft row and start ITS pairing
+(wechat 扫码 / signal device link) — the only pairing entry the UI uses; cancelling
+it clears the draft row + creds, and re-pairing an identity another agent already
+owns transfers that row (the old owner goes offline). `logout` / `botsRemove` /
+`botsAllowPeer` take `{ botId }`; `runtimeDelete` (signal) is refused while any row
+exists. `maxBots: 0` on every shipped channel = 不设上限 (多账号 = 多 bot).

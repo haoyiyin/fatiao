@@ -190,6 +190,32 @@ export async function removeChannelBot({ dataDir, info, runtime, botId, warn, cl
 }
 
 /**
+ * Rollback helper for a FAILED create (backend.js agentCreateWithChannel): drops
+ * every bot record on `channel` that appeared AFTER `before` was snapshotted —
+ * i.e. exactly the record(s) the create flow itself allocated. A record that was
+ * already present (the user's paired-but-unbound account) is NEVER touched: only
+ * an explicit cancel/clear may remove that. Returns the removed ids.
+ */
+export async function removeBotsAddedAfter({ dataDir, channel, before, infoFor, runtimeFor, warn }) {
+  const known = before instanceof Set ? before : new Set(Array.isArray(before) ? before : [])
+  const info = infoFor ? infoFor(channel) : null
+  if (!info) return []
+  const removed = []
+  for (const id of readBotIds(dataDir, channel)) {
+    if (known.has(id)) continue
+    await removeChannelBot({
+      dataDir,
+      info,
+      runtime: runtimeFor ? runtimeFor(channel) : null,
+      botId: id,
+      warn,
+    })
+    removed.push(id)
+  }
+  return removed
+}
+
+/**
  * Makes sure the channel holds exactly ONE bot record for this agent — the
  * multi-account path (wechat/signal included now). A single-account channel is
  * a no-op: its id is fixed and the credential is channel-level. An adopted id

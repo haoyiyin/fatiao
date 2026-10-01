@@ -133,6 +133,19 @@ export function getAccount(dataDir, botId) {
 }
 
 /**
+ * The record that already owns one WeChat account identity (accountId, e.g.
+ * `ilink_bot_id`), or null. DEDUPE KEY for pairing: the same WeChat account must
+ * never get a second record — pairing to an existing identity must write into
+ * THAT record and hand its id back (the create flow then adopts it and `bind()`
+ * moves the account off its previous agent).
+ */
+export function getAccountByAccountId(dataDir, accountId) {
+  const acc = str(accountId).trim()
+  if (!acc) return null
+  return readAccounts(dataDir).bots.find((b) => str(b.accountId).trim() === acc) || null
+}
+
+/**
  * Next account id: `w<n>` with n >= 2, monotonic, never `account` (legacy) and
  * never a retired id.
  */

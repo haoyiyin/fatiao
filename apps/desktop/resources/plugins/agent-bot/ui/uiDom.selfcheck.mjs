@@ -8,18 +8,21 @@
 // make. It is the regression lock for:
 //   * the three seat registrations, the robot nav glyph and the 养龙虾 label;
 //   * list rows with pencil/trash icon buttons (trash asks first);
-//   * v7 create = channel list first (an owned single-account channel is greyed
-//     out) → the channel's panel INSIDE the modal with NO agent → the channel
-//     writes its own bot record → agentCreateWithChannel({channel,brand,locale,
-//     botId}) only once the channel is ready → success line + post-pair line, and
-//     the page never leaves the list;
+//   * v7 create = channel list first (every channel is a plain chooser — no
+//     channel is owned, so none is greyed) → the channel's panel INSIDE the modal
+//     with NO agent → the channel writes its own bot record →
+//     agentCreateWithChannel({channel,brand,locale,botId}) only once the channel
+//     is ready → success line + post-pair line, and the page never leaves the list;
 //   * agentOnboardStart runs exactly once AFTER the create, never from the edit
 //     view, and no panel promises to message the user first;
 //   * 移除渠道 appears only for a bound AND configured channel;
 //   * a not-allowed drop renders as the denied hint line with 允许 TA, never
 //     under 最近错误 (a real failure still does);
 //   * channelSet on the radio, botsUpdate(botId) from the inline form;
-//   * single-account channels disabled with the owner's name;
+//   * 微信 / Signal are 多账号 = 多 bot (NOT an account pool): the edit panel renders
+//     ONLY the agent's own record (one 启用 switch, 重连, a clear action, folded
+//     高级) with no 添加账号 / 选用 / 未绑定 and no other record's identity; the
+//     create flow pairs a NEW account only; cancelling it clears the draft;
 //   * no status tab / master switch / 新增机器人 / per-bot switch / 新建技能;
 //   * the feishu pairing QR surviving the StrictMode remount.
 //
@@ -178,6 +181,10 @@ const driver = `
     return btn;
   };
   var callArgs = function (method) { return out.calls.filter(function (c) { return c.method === method; }); };
+  // The channelCall calls the UI made for ONE channel + method.
+  var chCalls = function (ch, m) {
+    return callArgs('channelCall').filter(function (c) { return c.args.channel === ch && c.args.method === m; });
+  };
   try {
     if (!window.React || !window.ReactDOM || !window.antd || !window.dayjs) throw new Error('UMD globals missing');
     var MOCK = ${JSON.stringify(MOCK)};
@@ -193,6 +200,12 @@ const driver = `
       events: [],
       denied: null,
       bots: {},
+      wxDraft: '',
+      sgDraft: '',
+      wxAuto: false,
+      sgAuto: false,
+      wxPairHold: false,
+      sgPairHold: false,
       // One agent's own long-term store (PORT A agentMemory): a1 remembers two
       // things, a9 none. Written by chatting with the agent, read here only.
       memory: {
@@ -282,6 +295,8 @@ const driver = `
         var bind = DB.bindings.filter(function (b) { return b.channel === ch; })[0] || {};
         var connected = (bind.botId && String(bind.botId) === String(DB.connectedBot)) || !!DB.accountConnected[ch];
         if (m === 'status') {
+          if (ch === 'wechat' && DB.wxAuto && DB.wxDraft && !DB.wxPairHold) DB.connectedBot = DB.wxDraft;
+          if (ch === 'signal' && DB.sgAuto && DB.sgDraft && !DB.sgPairHold) DB.connectedBot = DB.sgDraft;
           var bots = DB.bots[ch]
             ? DB.bots[ch].map(function (b) { return Object.assign({}, b, { connected: String(b.id) === String(DB.connectedBot), denied: DB.denied }); })
             : null;
@@ -324,8 +339,8 @@ const driver = `
           if (ch === 'wechat') newRow.accountId = 'wxid_' + draftId;
           if (ch === 'signal') newRow.phone = '+8613800000000';
           DB.bots[ch] = (DB.bots[ch] || []).filter(function (b) { return String(b.id) !== draftId; }).concat([newRow]);
-          if (ch === 'wechat') return { bot: { id: draftId }, qr: QR, expiresInMs: 300000, bots: DB.bots[ch] };
-          if (ch === 'signal') return { botId: draftId, qr: QR, expiresInMs: 300000, bots: DB.bots[ch] };
+          if (ch === 'wechat') { DB.wxDraft = draftId; DB.wxAuto = true; return { ok: true, id: draftId, bot: { id: draftId }, qr: QR, expiresInMs: 300000, bots: DB.bots[ch] }; }
+          if (ch === 'signal') { DB.sgDraft = draftId; DB.sgAuto = true; return { ok: true, botId: draftId, qr: QR, expiresInMs: 300000, bots: DB.bots[ch] }; }
           return { bots: DB.bots[ch] };
         }
         if (m === 'botsSetEnabled') {
@@ -341,6 +356,8 @@ const driver = `
           // ONE account at a time — never a channel-level logout.
           if (DB.bots[ch]) DB.bots[ch] = DB.bots[ch].filter(function (b) { return String(b.id) !== String(args.args.botId); });
           if (String(DB.connectedBot) === String(args.args.botId)) DB.connectedBot = '';
+          if (ch === 'wechat' && String(args.args.botId) === String(DB.wxDraft)) DB.wxAuto = false;
+          if (ch === 'signal' && String(args.args.botId) === String(DB.sgDraft)) DB.sgAuto = false;
           DB.accountConnected[ch] = false;
           return { ok: true, bots: DB.bots[ch] || [] };
         }
@@ -349,14 +366,48 @@ const driver = `
           if (ch === 'feishu') return { max: 0, bots: [Object.assign({}, MOCK.feishuBot, { id: bind.botId || 'fb1' })] };
           return { max: 0, bots: [{ id: bind.botId || ch, label: 'B', username: 'x_bot', hasToken: false, enabled: false }] };
         }
-        if (m === 'loginStart' && ch === 'wechat') return { botId: args.args.botId || '', qr: QR, expiresInMs: 300000 };
-        if (m === 'allowlistText') return { text: '' };
+        if (m === 'loginStart' && ch === 'wechat') {
+          var wId = String((args.args && args.args.botId) || '') || 'wx-draft';
+          DB.wxDraft = wId;
+          DB.wxAuto = false; // the edit view's 重连 must not auto-complete in the stub
+          DB.bots.wechat = (DB.bots.wechat || []).filter(function (b) { return String(b.id) !== wId; }).concat([{ id: wId, accountId: 'wxid_' + wId, enabled: false, hasToken: false }]);
+          return { botId: wId, qr: QR, expiresInMs: 300000 };
+        }
+        if (m === 'allowlistText') return { text: '', dmPolicy: 'allowlist' };
         if (m === 'pairStart' && ch === 'feishu') return { status: 'polling', userCode: 'UC-1', qr: QR, intervalMs: 100000 };
         if (m === 'pairPoll' && ch === 'feishu') return { status: 'polling' };
         if (m === 'pairStart' && ch === 'qq') return { status: 'pending', qr: QR, expiresInMs: 300000 };
-        if (m === 'pairStart' && ch === 'signal') return { status: 'pending', botId: args.args.botId || '', qr: QR, expiresInMs: 300000 };
+        if (m === 'pairStart' && ch === 'signal') {
+          var sId = String((args.args && args.args.botId) || '') || 'sg-draft';
+          DB.sgDraft = sId;
+          DB.bots.signal = (DB.bots.signal || []).filter(function (b) { return String(b.id) !== sId; }).concat([{ id: sId, phone: '+8613800000000', enabled: false, hasToken: false }]);
+          return { status: 'pending', botId: sId, qr: QR, expiresInMs: 300000 };
+        }
+        if (m === 'pairStart' && ch === 'wechat') {
+          var pwId = String((args.args && args.args.botId) || '') || 'wx-draft';
+          DB.wxDraft = pwId;
+          DB.bots.wechat = (DB.bots.wechat || []).filter(function (b) { return String(b.id) !== pwId; }).concat([{ id: pwId, accountId: 'wxid_' + pwId, enabled: false, hasToken: false }]);
+          return { status: 'pending', botId: pwId, qr: QR, expiresInMs: 300000 };
+        }
         if (m === 'pairPoll' && ch === 'qq') return { status: 'pending' };
-        if (m === 'pairCancel') return { status: 'cancelled' };
+        if (m === 'pairPoll' && ch === 'wechat') return DB.wxPairHold ? { status: 'pending' } : { status: 'completed', botId: DB.wxDraft };
+        if (m === 'loginPoll' && ch === 'wechat') return DB.wxPairHold ? { status: 'pending' } : { status: 'completed', botId: DB.wxDraft };
+        if (m === 'pairPoll' && ch === 'signal') return DB.sgPairHold ? { status: 'pending' } : { status: 'completed', botId: DB.sgDraft };
+        if (m === 'pairCancel') {
+          // 多账号 = 多 bot: cancelling a pairing must clear the draft the flow
+          // created, so no unowned record survives a dismissed create.
+          if (ch === 'wechat' && DB.wxDraft) {
+            DB.bots.wechat = (DB.bots.wechat || []).filter(function (b) { return String(b.id) !== String(DB.wxDraft); });
+            DB.wxDraft = '';
+            DB.connectedBot = '';
+          }
+          if (ch === 'signal' && DB.sgDraft) {
+            DB.bots.signal = (DB.bots.signal || []).filter(function (b) { return String(b.id) !== String(DB.sgDraft); });
+            DB.sgDraft = '';
+            DB.connectedBot = '';
+          }
+          return { status: 'cancelled' };
+        }
         return { ok: true };
       }
       return {};
@@ -738,97 +789,186 @@ const driver = `
     ok('deleting the last agent returns to the list (empty state renders nothing)',
       bodyText().indexOf('还没有智能体') < 0 && withText(document.body, '创建智能体').length > 0 && textareas().length === 0, bodyText().slice(0, 160));
 
-    // ── the create flow offers an ALREADY PAIRED account: the agent is created
-    //    the moment that account is chosen (选用), bound to ITS id. A paired
-    //    account that is NOT ready would stay visible and rebindable instead.
-    var beforeReuse = callArgs('agentCreateWithChannel').length;
-    var beforeChannelSets = callArgs('channelSet').length;
-    DB.bindings = DB.bindings.filter(function (b) { return b.channel !== 'wechat'; });
-    DB.bots.wechat = [{ id: 'w-free', accountId: 'wxid_free', enabled: true, hasToken: true }];
-    DB.connectedBot = 'w-free';
-    clickText('创建智能体');
-    await waitFor(function () { return withText(document.body, '微信').length > 0; }, 5000, 'the create modal (reuse case)');
-    clickText('微信');
-    await waitFor(function () { return withText(document.body, '选用').length > 0; }, 8000, 'the unbound wechat account');
-    ok('an existing unbound account is offered in the create flow, labelled 未绑定',
-      norm(bodyText()).indexOf('wxid_free') >= 0 && norm(bodyText()).indexOf('未绑定') >= 0,
-      norm(bodyText()).slice(-220));
-    var useBtn = withText(document.body, '选用')[0];
-    ok('the unbound account offers 选用', !!useBtn);
-    if (useBtn) useBtn.click();
-    await waitFor(function () { return callArgs('agentCreateWithChannel').length === beforeReuse + 1; }, 8000, 'the create for the chosen account');
-    ok('choosing a paired account creates the agent bound to THAT account id (botId) — no extra confirm',
-      callArgs('agentCreateWithChannel')[beforeReuse].args.channel === 'wechat' &&
-      callArgs('agentCreateWithChannel')[beforeReuse].args.botId === 'w-free' &&
-      bodyText().indexOf('这个渠道已经连接过了') < 0,
-      JSON.stringify(callArgs('agentCreateWithChannel')[beforeReuse].args));
-    ok('the create flow binds nothing itself (channelSet is only the edit-page switcher)',
-      callArgs('channelSet').length === beforeChannelSets);
-    await waitFor(function () { return bodyText().indexOf('已创建') >= 0; }, 8000, 'the success line');
-    await clickEnabled('完成');
-    // The close must be asserted on something NON-vacuous: the wechat draft
-    // panel's only textarea lives in the collapsed 高级 layer, so
-    // 'textareas().length === 0' also holds while the modal is wide open. Assert
-    // the footer action itself is gone (and the success line with it), so a
-    // swallowed click can never pass this wait silently.
-    await waitFor(function () {
-      return textareas().length === 0 &&
-        withText(document.body, '完成').filter(visible).length === 0 &&
-        bodyText().indexOf('已创建') < 0;
-    }, 5000, 'the modal to close after the reuse create');
-    DB.accountConnected.wechat = false;
-    DB.connectedBot = '';
-    delete DB.bots.wechat;
-    DB.agents = DB.agents.filter(function (a) { return a.id !== 'a2'; });
-    DB.bindings = DB.bindings.filter(function (b) { return b.agentId !== 'a2'; });
-    if (!DB.bindings.some(function (b) { return b.channel === 'wechat'; })) DB.bindings = DB.bindings.concat([{ agentId: 'a9', channel: 'wechat', botId: 'account' }]);
-    await waitFor(function () { return bodyText().indexOf('微信 agent') < 0; }, 9000, 'the fixture to be restored (the list poll drops the reused agent)');
+    // ══ 微信 / Signal — 多账号 = 多 bot: the SINGLE-ACCOUNT shape ═════════════
+    //    An agent owns at most ONE bot on the channel. The panel renders only its
+    //    own record (one 启用 switch / 重连 / clear / folded 高级) — never a row
+    //    list, never another record's identity, never 添加账号 / 选用 / 未绑定.
+    //    The create flow pairs a NEW account only; cancelling it clears the draft.
 
-    // ── v14: 微信 is PER ACCOUNT — one row per account, per-account controls ──
+    // ── the edit view: only the agent's own wechat bot is rendered ──
+    var wxSw = function () {
+      return qsa('.ant-switch').filter(visible).filter(function (s) { return s.getAttribute('aria-label') === '启用'; });
+    };
+    DB.agents = DB.agents.concat([{ id: 'a5', name: '微信助手', persona: '', reuseFatiaoSkills: true, replyProgress: 'verbose' }]);
+    DB.bindings = DB.bindings.filter(function (b) { return b.channel !== 'wechat'; }).concat([{ agentId: 'a5', channel: 'wechat', botId: 'w-me' }]);
+    // TWO records sit on the channel; only w-me belongs to a5 — w-other must not show.
     DB.bots.wechat = [
-      { id: 'w-a', accountId: 'wxid_alpha', enabled: true, hasToken: true },
-      { id: 'w-b', accountId: 'wxid_beta', enabled: false, hasToken: true },
+      { id: 'w-me', accountId: 'wxid_me', enabled: true, hasToken: true, connected: false },
+      { id: 'w-other', accountId: 'wxid_other', enabled: true, hasToken: true, connected: false },
     ];
-    DB.agents = DB.agents.concat([{ id: 'a3', name: '双号助手', persona: '', reuseFatiaoSkills: true, replyProgress: 'verbose' }]);
-    DB.bindings = DB.bindings.filter(function (b) { return b.channel !== 'wechat'; }).concat([{ agentId: 'a3', channel: 'wechat', botId: 'w-a' }]);
-    await waitFor(function () { return norm(bodyText()).indexOf('双号助手') >= 0; }, 9000, 'the two-account agent row');
-    clickRow('双号助手');
-    await waitFor(function () { return withText(document.body, '添加账号').length > 0; }, 8000, 'the wechat account panel');
-    ok('the wechat panel lists one row per account (the account ids are the row names)',
-      norm(bodyText()).indexOf('wxid_alpha') >= 0 && norm(bodyText()).indexOf('wxid_beta') >= 0,
-      norm(bodyText()).slice(-260));
-    var switches2 = qsa('.ant-switch').filter(visible).filter(function (s) { return s.getAttribute('aria-label') === '启用'; });
-    ok('each account has its own enable switch', switches2.length >= 2, 'switches=' + switches2.length);
-    var beforeSetEnabled = callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'botsSetEnabled'; }).length;
-    if (switches2[1]) switches2[1].click();
-    await waitFor(function () {
-      return callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'botsSetEnabled'; }).length === beforeSetEnabled + 1;
-    }, 5000, 'the per-account enable call');
-    var en = callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'botsSetEnabled'; })[beforeSetEnabled];
-    ok('the enable switch is addressed to THAT account (botId), not the channel',
-      en && en.args.args.botId === 'w-b' && en.args.args.enabled === true, en ? JSON.stringify(en.args.args) : 'no call');
+    DB.connectedBot = '';
+    DB.accountConnected.wechat = false;
+    await waitFor(function () { return norm(bodyText()).indexOf('微信助手') >= 0; }, 9000, 'the wechat-bound agent row');
+    clickRow('微信助手');
+    await waitFor(function () { return bodyText().indexOf('身份（加到系统提示词末尾，只对这个智能体生效）') >= 0; }, 6000, 'the wechat edit view');
+    await waitFor(function () { return wxSw().length === 1; }, 12000, 'the agent’s single wechat bot');
+    ok('the wechat panel renders exactly ONE enable switch (its own bot — never a row list)',
+      wxSw().length === 1, 'switches=' + wxSw().length + ' :: ' + norm(bodyText()).slice(-240));
+    ok('the wechat panel offers no account pool (no 添加账号 / 选用 / 可选用)',
+      bodyText().indexOf('添加账号') < 0 && bodyText().indexOf('选用') < 0 && bodyText().indexOf('可选用') < 0,
+      norm(bodyText()).slice(-240));
+    ok('another record on the same channel never leaks into this agent’s panel',
+      norm(bodyText()).indexOf('wxid_other') < 0 && norm(bodyText()).indexOf('w-other') < 0,
+      norm(bodyText()).slice(-240));
+    ok('the panel keeps its own control set (重连 + a clear action) and a folded 高级 layer',
+      qsa('button').filter(function (b) { return visible(b) && norm(b.textContent) === '重连'; }).length >= 1 &&
+      (qsa('button[aria-label="移除渠道"]').filter(visible).length + qsa('button[aria-label="删除"]').filter(visible).length) >= 1 &&
+      qsa('.ant-collapse-header').filter(function (e) { return norm(e.textContent) === '高级'; }).length >= 1,
+      norm(bodyText()).slice(-240));
+    ok('the wechat 高级 layer stays folded (allowlist not in the DOM until opened)', bodyText().indexOf('白名单') < 0);
+    await sleep(200);
+    var beforeEnW = chCalls('wechat', 'botsSetEnabled').length;
+    if (wxSw()[0]) wxSw()[0].click();
+    await waitFor(function () { return chCalls('wechat', 'botsSetEnabled').length === beforeEnW + 1; }, 6000, 'the wechat enable switch');
+    var enW = chCalls('wechat', 'botsSetEnabled')[beforeEnW];
+    ok('the enable switch is addressed to the agent’s OWN bot (botId), never the channel',
+      enW && String(enW.args.args.botId) === 'w-me', enW ? JSON.stringify(enW.args.args) : 'no call');
     ok('no channel-level logout is ever called',
       callArgs('channelCall').every(function (c) { return c.args.method !== 'logout'; }));
-    // Let the enable re-render land before touching the (re-created) row buttons.
     await sleep(400);
-    var delBtns = qsa('button[aria-label="删除"]').filter(visible);
-    ok('every row has its own 删除 control', delBtns.length >= 2, 'del=' + delBtns.length);
-    var beforeRemove2 = callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'botsRemove'; }).length;
-    if (delBtns[1]) delBtns[1].click();
-    await waitFor(function () { return qsa('.ant-popover button').filter(function (b) { return norm(b.textContent) === '确定' && visible(b); })[0]; }, 5000, 'the per-account remove confirm');
-    qsa('.ant-popover button').filter(function (b) { return norm(b.textContent) === '确定' && visible(b); })[0].click();
+    // 重连 for a signed-out / expired session re-scans (loginStart) and for a live
+    // session reconnects (botsReconnect) — either way it must be botId-scoped.
+    var beforeRcW = chCalls('wechat', 'botsReconnect').length + chCalls('wechat', 'loginStart').length;
+    var rcW = qsa('button').filter(function (b) { return visible(b) && norm(b.textContent) === '重连'; })[0];
+    if (rcW) rcW.click();
     await waitFor(function () {
-      return callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'botsRemove'; }).length === beforeRemove2 + 1;
-    }, 5000, 'the per-account removal');
-    var rm = callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'botsRemove'; })[beforeRemove2];
-    ok('removing one account targets it by id and leaves the other one alone',
-      rm && rm.args.args.botId === 'w-b' && norm(bodyText()).indexOf('wxid_alpha') >= 0, rm ? JSON.stringify(rm.args.args) : 'no call');
-    clickText('← 返回');
-    await waitFor(function () { return withText(document.body, '创建智能体').length > 0; }, 6000, 'the list after the account panel');
-    DB.agents = DB.agents.filter(function (a) { return a.id !== 'a3'; });
-    DB.bindings = DB.bindings.filter(function (b) { return b.agentId !== 'a3'; });
-    if (!DB.bindings.some(function (b) { return b.channel === 'wechat'; })) DB.bindings = DB.bindings.concat([{ agentId: 'a9', channel: 'wechat', botId: 'account' }]);
+      return chCalls('wechat', 'botsReconnect').length + chCalls('wechat', 'loginStart').length === beforeRcW + 1;
+    }, 6000, 'the wechat reconnect');
+    var rcCall = chCalls('wechat', 'botsReconnect').concat(chCalls('wechat', 'loginStart')).slice(-1)[0];
+    ok('reconnect re-signs or reconnects the agent’s own bot (botId), never the channel',
+      rcCall && String(rcCall.args.args.botId) === 'w-me', rcCall ? rcCall.args.method + ' ' + JSON.stringify(rcCall.args.args) : 'no call');
+    // The clear action (= 断开渠道) targets THIS agent — channelClear with its id,
+    // or botsRemove of its own botId — and drops the binding.
+    await sleep(300);
+    var clearW = qsa('button[aria-label="移除渠道"]').filter(visible)[0] || qsa('button[aria-label="删除"]').filter(visible)[0];
+    ok('exactly one clear/remove control is offered for the agent’s own bot', !!clearW);
+    var beforeClearW = callArgs('channelClear').length + chCalls('wechat', 'botsRemove').length;
+    if (clearW) clearW.click();
+    await waitFor(function () { return qsa('.ant-popover button').filter(function (b) { return norm(b.textContent) === '确定' && visible(b); })[0]; }, 6000, 'the wechat remove confirm');
+    qsa('.ant-popover button').filter(function (b) { return norm(b.textContent) === '确定' && visible(b); })[0].click();
+    await waitFor(function () { return (callArgs('channelClear').length + chCalls('wechat', 'botsRemove').length) > beforeClearW; }, 8000, 'the wechat removal');
+    var clearCall = callArgs('channelClear')[callArgs('channelClear').length - 1];
+    ok('clearing the wechat channel targets THIS agent (channelClear / botsRemove with its botId)',
+      (clearCall && clearCall.args.agentId === 'a5') ||
+        chCalls('wechat', 'botsRemove').some(function (c) { return String(c.args.args.botId) === 'w-me'; }),
+      'clear=' + JSON.stringify(clearCall && clearCall.args) + ' remove=' + JSON.stringify(chCalls('wechat', 'botsRemove').map(function (c) { return c.args.args; })));
     delete DB.bots.wechat;
+    delete DB.accountConnected.wechat;
+    await waitFor(function () { return bodyText().indexOf('选择渠道') >= 0; }, 8000, 'the picker after clearing wechat');
+    clickText('← 返回');
+    await waitFor(function () { return withText(document.body, '创建智能体').length > 0; }, 6000, 'the list after the wechat edit');
+
+    // ── Signal: the SAME single-bot shape (only the agent's own record) ──
+    DB.agents = DB.agents.concat([{ id: 'a6', name: '信号助手', persona: '', reuseFatiaoSkills: true, replyProgress: 'verbose' }]);
+    DB.bindings = DB.bindings.filter(function (b) { return b.channel !== 'signal'; }).concat([{ agentId: 'a6', channel: 'signal', botId: 's-me' }]);
+    DB.bots.signal = [
+      { id: 's-me', phone: '+8613800000001', enabled: true, hasToken: true, connected: false },
+      { id: 's-other', phone: '+8613800000002', enabled: true, hasToken: true, connected: false },
+    ];
+    DB.connectedBot = '';
+    DB.accountConnected.signal = false;
+    await waitFor(function () { return norm(bodyText()).indexOf('信号助手') >= 0; }, 9000, 'the signal-bound agent row');
+    clickRow('信号助手');
+    await waitFor(function () { return bodyText().indexOf('身份（加到系统提示词末尾，只对这个智能体生效）') >= 0; }, 6000, 'the signal edit view');
+    await waitFor(function () { return wxSw().length === 1; }, 12000, 'the agent’s single signal bot');
+    ok('the signal panel renders exactly ONE enable switch (its own bot — never a row list)',
+      wxSw().length === 1, 'switches=' + wxSw().length + ' :: ' + norm(bodyText()).slice(-240));
+    ok('the signal panel offers no account pool and no other record’s identity',
+      bodyText().indexOf('添加账号') < 0 && bodyText().indexOf('选用') < 0 && bodyText().indexOf('可选用') < 0 &&
+      norm(bodyText()).indexOf('s-other') < 0,
+      norm(bodyText()).slice(-240));
+    var beforeEnS = chCalls('signal', 'botsSetEnabled').length;
+    if (wxSw()[0]) wxSw()[0].click();
+    await waitFor(function () { return chCalls('signal', 'botsSetEnabled').length === beforeEnS + 1; }, 6000, 'the signal enable switch');
+    ok('the signal enable switch is addressed to the agent’s own bot (botId)',
+      String(chCalls('signal', 'botsSetEnabled')[beforeEnS].args.args.botId) === 's-me');
+    clickText('← 返回');
+    await waitFor(function () { return withText(document.body, '创建智能体').length > 0; }, 6000, 'the list after the signal edit');
+    DB.agents = DB.agents.filter(function (a) { return a.id !== 'a6'; });
+    DB.bindings = DB.bindings.filter(function (b) { return b.agentId !== 'a6'; });
+    delete DB.bots.signal;
+
+    // ── the create flow pairs a NEW wechat account only (no list / no reuse) ──
+    DB.agents = DB.agents.filter(function (a) { return a.id !== 'a5'; });
+    DB.bindings = DB.bindings.filter(function (b) { return b.agentId !== 'a5'; });
+    delete DB.bots.wechat;
+    DB.wxPairHold = false;
+    var createsBeforeWxC = callArgs('agentCreateWithChannel').length;
+    var makeBtnW = await waitFor(function () {
+      var b = withText(document.body, '创建智能体').filter(visible)[0];
+      return b && b.disabled !== true ? b : null;
+    }, 8000, 'the 创建智能体 button to become enabled (agents=' + (DB.agents || []).length + ', body=' + bodyText().slice(-160) + ')');
+    makeBtnW.click();
+    await waitFor(function () { return bodyText().indexOf('选一个要连接的渠道') >= 0; }, 5000, 'the create picker');
+    clickText('微信');
+    await waitFor(function () { return qsa('.ant-modal .ant-btn-primary').filter(visible).length > 0; }, 8000, 'the wechat pairing entry');
+    var modalTextW = norm((qsa('.ant-modal').filter(visible)[0] || { innerText: '' }).innerText);
+    ok('picking 微信 offers ONLY “pair a new account” — no account list, no 选用 / 添加账号',
+      modalTextW.indexOf('添加账号') < 0 && modalTextW.indexOf('选用') < 0 && modalTextW.indexOf('可选用') < 0 &&
+      modalTextW.indexOf('连接微信') >= 0 &&
+      callArgs('agentCreateWithChannel').length === createsBeforeWxC,
+      modalTextW.slice(-220));
+    var botsAddBeforeWxC = chCalls('wechat', 'botsAdd').length;
+    qsa('.ant-modal .ant-btn-primary').filter(visible)[0].click();
+    await waitFor(function () { return chCalls('wechat', 'botsAdd').length === botsAddBeforeWxC + 1; }, 8000, 'the wechat NEW-account pairing to start');
+    ok('the create flow starts a NEW-account pairing (a bot the flow allocates), never adopts an existing record',
+      String(chCalls('wechat', 'botsAdd')[botsAddBeforeWxC].args.args.botId || '') === '',
+      JSON.stringify(chCalls('wechat', 'botsAdd')[botsAddBeforeWxC].args.args));
+    await waitFor(function () { return callArgs('agentCreateWithChannel').length === createsBeforeWxC + 1; }, 12000, 'the created wechat agent');
+    var createdW = callArgs('agentCreateWithChannel')[createsBeforeWxC];
+    ok('on ready the agent is created once, bound to the account the scan produced',
+      createdW.args.channel === 'wechat' && String(createdW.args.botId || '') === 'wx-draft' && createdW.args.locale === 'zh',
+      JSON.stringify(createdW.args));
+    await waitFor(function () { return bodyText().indexOf('已创建') >= 0; }, 8000, 'the wechat success line');
+    await clickEnabled('完成');
+    await waitFor(function () {
+      return withText(document.body, '完成').filter(visible).length === 0 && withText(document.body, '创建智能体').filter(visible).length > 0;
+    }, 6000, 'the wechat create modal to close');
+    DB.agents = DB.agents.filter(function (a) { return a.id !== 'a2'; });
+    DB.bindings = DB.bindings.filter(function (b) { return b.agentId !== 'a2'; });
+    delete DB.bots.wechat;
+    DB.connectedBot = '';
+    await waitFor(function () { return norm(bodyText()).indexOf('微信 agent') < 0; }, 9000, 'the created wechat agent to leave the fixture');
+
+    // ── cancelling mid-create clears the account the flow created ──
+    DB.wxPairHold = true;
+    var botsBeforeCancelC = (DB.bots.wechat || []).length;
+    var createsBeforeCancelC = callArgs('agentCreateWithChannel').length;
+    var cancelsBeforeC = chCalls('wechat', 'pairCancel').length + chCalls('wechat', 'botsRemove').length;
+    var makeBtnC = await waitFor(function () {
+      var b = withText(document.body, '创建智能体').filter(visible)[0];
+      return b && b.disabled !== true ? b : null;
+    }, 8000, 'the 创建智能体 button to become enabled (cancel run)');
+    makeBtnC.click();
+    await waitFor(function () { return bodyText().indexOf('选一个要连接的渠道') >= 0; }, 5000, 'the create picker (cancel run)');
+    clickText('微信');
+    await waitFor(function () { return qsa('.ant-modal .ant-btn-primary').filter(visible).length > 0; }, 8000, 'the wechat pairing entry (cancel run)');
+    qsa('.ant-modal .ant-btn-primary').filter(visible)[0].click();
+    await waitFor(function () { return document.querySelector('.ant-modal svg[role="img"]'); }, 8000, 'the held wechat QR');
+    // Dismiss the modal (its X = onClose): the create flow has no agent yet, so
+    // the whole rollback is the channel-side draft the flow allocated.
+    var closeC = qsa('.ant-modal-close').filter(visible)[0];
+    if (closeC) closeC.click();
+    await waitFor(function () { return bodyText().indexOf('把下面这个渠道配好') < 0; }, 6000, 'the cancelled create modal to close');
+    await sleep(600);
+    ok('cancelling mid-create creates no agent', callArgs('agentCreateWithChannel').length === createsBeforeCancelC);
+    ok('cancelling mid-create clears the account the flow created (pairCancel / botsRemove, and the record is gone)',
+      (chCalls('wechat', 'pairCancel').length + chCalls('wechat', 'botsRemove').length) > cancelsBeforeC &&
+      (DB.bots.wechat || []).length === botsBeforeCancelC,
+      'before=' + botsBeforeCancelC + ' after=' + JSON.stringify((DB.bots.wechat || []).map(function (b) { return b.id; })) +
+        ' clears=' + (chCalls('wechat', 'pairCancel').length + chCalls('wechat', 'botsRemove').length));
+    DB.wxPairHold = false;
+    DB.connectedBot = '';
 
     out.done = true;
   } catch (e) {
@@ -956,7 +1096,7 @@ try {
   await send('Runtime.enable')
   await send('Page.navigate', { url: `http://127.0.0.1:${port}/` })
 
-  const deadline = Date.now() + 90_000
+  const deadline = Date.now() + 150_000
   let out = null
   for (;;) {
     const res = await send('Runtime.evaluate', {

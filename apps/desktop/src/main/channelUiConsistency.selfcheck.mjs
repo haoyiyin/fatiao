@@ -179,7 +179,7 @@ check('every channelCall names a real channel + a method that channel serves', (
   for (const channel of CHANNELS) assert.ok(map[1].includes(`${channel}:`), `CHANNEL_PANELS has no ${channel} entry`)
 })
 
-check('wechat / signal are per-account: botId-scoped calls, no channel-level logout, no cap copy', () => {
+check('wechat / signal are per-account (多账号 = 多 bot): own record only, no pool, no channel-level logout, no cap copy', () => {
   const ui = uiSource()
   for (const channel of ['wechat', 'signal']) {
     // A channel-level logout would kill EVERY account of the channel — the UI
@@ -203,10 +203,24 @@ check('wechat / signal are per-account: botId-scoped calls, no channel-level log
   // The cap is gone globally (maxBots: 0 = 不设上限) — no cap copy may be rendered.
   assert.equal(/maxBots/.test(ui), false, 'the UI never renders an account cap')
   assert.equal(/最多\s*\d+\s*个(账号|微信号|机器人|手机号)/.test(ui), false, 'no “最多 N 个” cap copy')
-  // Both converted panels list accounts through the shared row factory and
-  // offer an explicit 添加账号 action (the single-account card is gone).
-  assert.ok(ui.includes('accountRowEl({') && ui.includes('const accountRows = (snap, excludeIds)'), 'the per-account row factory is missing')
-  assert.ok(ui.includes("tk('wx.add')") && ui.includes("tk('sg.add')"), 'both panels must offer 添加账号')
+  // 多账号 = 多 bot（用户定版 2026-10-01）：面板只渲染**本智能体自己那一条**记录，
+  // 界面上不存在「账号池」——没有共享行工厂、没有渠道级账号列表、没有 添加账号 /
+  // 选用 / 未绑定 这类复用入口。配对永远是「配一个新的 bot」（上面的 botsAdd），
+  // 所以这里反向锁死：池时代的三个标记一旦回来就红。
+  assert.equal(ui.includes('accountRowEl'), false, 'the account-pool row factory must be gone (多账号 = 多 bot)')
+  assert.equal(ui.includes('const accountRows ='), false, 'the account-pool list must be gone (多账号 = 多 bot)')
+  assert.equal(
+    /tk\('(wx|sg)\.(add|account|accounts|noAccounts|bound|unbound|openLogin|qrScaned|disconnect|use)'\)/.test(ui),
+    false,
+    'no account-pool copy may be referenced',
+  )
+  assert.equal(/tk\('ch\.(use|unbound|taken|check)'\)/.test(ui), false, 'no adoption/pool copy may be referenced')
+  // Each panel resolves its OWN record by id (never by index) — the shape the
+  // single-bot channels use. botOf's own no-bots[0] guard is asserted above.
+  assert.ok(
+    (ui.match(/botOf\(status,\s*(botId|cur\.botId|qr && qr\.botId|pair && pair\.botId)/g) || []).length >= 2,
+    'both panels must resolve their own record by botId',
+  )
 })
 
 check('the page root scrolls (the host .ft-main is overflow:hidden)', () => {

@@ -49,13 +49,14 @@ import { createCommands } from './commands.js'
 import { createDrainer } from './drain.js'
 import { createHooks, CHANNEL_APPENDIX } from './hooks.js'
 import { createInboundPipeline } from './inbound.js'
-import { createLoginFlow, isAbortLike } from './login.js'
+import { createLoginFlow, isAbortLike, pairingPatch } from './login.js'
 import { createSendFileTool } from './sendfile.js'
 import { clearAllSessions } from './sessionmap.js'
 import {
   LEGACY_ACCOUNT_ID,
   addAccount,
   getAccount,
+  getAccountByAccountId,
   listAccounts,
   patchAccountRuntime,
   removeAccount,
@@ -78,6 +79,8 @@ const PAUSE_ON_TOKEN_EXPIRED_MS = 60 * 60 * 1000
 const ERROR_LINGER_MS = 60_000
 const RUN_STALE_MS = 5 * 60 * 1000
 const MAX_INFLIGHT_DISPATCH = 8
+/** How long a resolved pairing (adopted id) stays visible in `status.pairing`. */
+const PAIR_RESOLUTION_TTL_MS = 120_000
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -173,6 +176,66 @@ export function createRuntime(deps) {
       patchAccountRuntime(dataDir(), botId, { accountId: str(acc?.accountId), lastError: '', lastErrorAt: 0 })
     } catch (e) {
       warnOnce(`paired:${botId}`, `could not enable account ${botId}: ${describeError(e)}`)
+    }
+  }
+
+  /** Last resolved pairing (draft id → the account record that actually owns it). */
+  let pairResolution = null
+
+  /**
+   * Retires ONE draft account: stops its login flow / poller, drops the record
+   * and deletes its private store dir. Used by cancellation and by an adopted
+   * pairing — a cancelled or deduped draft must leave NOTHING behind.
+   */
+  function retireDraft(botId) {
+    const id = str(botId)
+    if (!id) return
+    const acc = accounts.get(id)
+    if (acc) {
+      accounts.delete(id)
+      try {
+        acc.login.stop()
+      } catch {
+        /* best-effort */
+      }
+      void acc.stop({ notify: false })
+    }
+    try {
+      removeAccount(dataDir(), id)
+    } catch (e) {
+      warnOnce(`retire-record:${id}`, `could not remove the draft record ${id}: ${describeError(e)}`)
+    }
+    try {
+      rmSync(store.accountDir(id), { recursive: true, force: true })
+    } catch (e) {
+      warnOnce(`retire-dir:${id}`, `could not remove the draft store dir ${id}: ${describeError(e)}`)
+    }
+  }
+
+  /**
+   * Index.js side of an ADOPTED pairing (login.js detected that this WeChat
+   * identity already owns a record): write the credential into the EXISTING
+   * record, turn it on, retire the draft, and remember the resolved id so the
+   * create flow can adopt it (`status.pairing.botId`).
+   */
+  function onAdopted(draftId, ownerId, acc) {
+    try {
+      // 1. Write the credential into the EXISTING record FIRST — never lose it.
+      const patch = pairingPatch(store.readAccountConfig(ownerId), acc)
+      const channelEnabled = patch.enabled === true
+      delete patch.enabled
+      if (Object.keys(patch).length > 0) store.writeAccountConfig(ownerId, patch)
+      store.writeAccount(ownerId, { accountId: acc.accountId, userId: acc.userId })
+      store.writeAccountState(ownerId, { pausedUntil: 0, lastError: '', lastErrorAt: 0 })
+      if (channelEnabled && store.readConfig().enabled !== true) store.writeConfig({ enabled: true })
+      onPaired(ownerId, acc)
+      pairResolution = { draftId, botId: ownerId, adopted: true, at: Date.now() }
+      // 2. Only then retire the draft (its record + private store dir): one
+      //    identity must never be owned by two records.
+      retireDraft(draftId)
+      void accountFor(ownerId).start()
+    } catch (e) {
+      warnOnce(`adopt:${draftId}`, `account adoption failed: ${describeError(e)}`)
     }
   }
 
@@ -314,6 +377,13 @@ export function createRuntime(deps) {
       botId,
       startPolling: () => start(),
       onPaired,
+      // Identity dedupe: is this scanning account already on file under another
+      // record? (returns its id, or '').
+      ownerOfAccountId: (accountId, draftId) => {
+        const existing = getAccountByAccountId(dataDir(), accountId)
+        return existing && existing.id !== draftId ? existing.id : ''
+      },
+      onAdopted,
       warn: (message) => deps.warn(message),
     })
 
@@ -590,6 +660,26 @@ export function createRuntime(deps) {
     return rows[0].state
   }
 
+  /**
+   * The pairing surface the create modal consumes. While a QR login is in
+   * flight it names the draft; once the scan confirmed, it names the record that
+   * actually owns the account — which is the DRAFT id normally, but the EXISTING
+   * id when the same WeChat account was already on file (`adopted: true`). The
+   * create flow adopts `botId` from here, so a re-scan transfers the account.
+   */
+  function pairingInfo() {
+    for (const rec of accountRecords()) {
+      const snap = accountFor(rec.id).snapshot()
+      if (snap && (snap.status === 'wait' || snap.status === 'scaned' || snap.status === 'scaned_but_redirect')) {
+        return { botId: rec.id, draftId: rec.id, status: snap.status, adopted: false, at: Number(snap.startedAt) || 0 }
+      }
+    }
+    if (pairResolution && Date.now() - pairResolution.at < PAIR_RESOLUTION_TTL_MS) {
+      return { ...pairResolution, status: 'confirmed' }
+    }
+    return null
+  }
+
   function status() {
     const ch = store.readConfig()
     const rows = botRows()
@@ -614,6 +704,7 @@ export function createRuntime(deps) {
       outbox: rows.reduce((n, r) => n + r.queue, 0),
       config: channelConfigForUi(),
       qr,
+      pairing: pairingInfo(),
       ranges: ranges(),
     }
   }
@@ -736,6 +827,31 @@ export function createRuntime(deps) {
       }
       return { ok: true, bots: botRows() }
     },
+    /**
+     * Cancels a pairing/scan. An UNPAIRED draft is removed completely (record +
+     * its private store dir) so a cancelled create leaves nothing behind; a
+     * signed-in account only has its login flow stopped (cancel ≠ delete).
+     */
+    pairCancel: async (args) => {
+      const a = args && typeof args === 'object' ? args : {}
+      const botId = str(a.botId) || resolveBotId(a)
+      if (!botId) throw new Error('请指定要取消配对的账号')
+      const rec = accountRecord(botId)
+      if (!rec) return { ok: true, removed: false, bots: botRows() }
+      const acc = accountFor(botId)
+      try {
+        acc.login.stop()
+      } catch {
+        /* best-effort */
+      }
+      if (!store.readAccountConfig(botId).botToken) {
+        retireDraft(botId)
+        return { ok: true, removed: true, botId, bots: botRows() }
+      }
+      return { ok: true, removed: false, botId, bots: botRows() }
+    },
+    /** The resolved pairing target (draft id vs the record that owns it). */
+    pairingResult: () => pairingInfo(),
     botsSetEnabled: async (args) => {
       const a = args && typeof args === 'object' ? args : {}
       const botId = str(a.botId)

@@ -152,6 +152,25 @@ check('multi-account: one channel holds N accounts, one per agent (no channel ex
   }
 })
 
+check('transfer: re-pairing an existing account to a new agent leaves exactly one owner', () => {
+  const tr = mkdtempSync(join(tmpdir(), 'fatiao-agentbot-bindings-takeover-'))
+  try {
+    // A paired first; B re-pairs the SAME account (same identity → same botId).
+    bind(tr, { agentId: 'a1', channel: 'wechat', botId: 'w1' })
+    bind(tr, { agentId: 'a2', channel: 'wechat', botId: 'w1' })
+    assert.equal(bindingForBot(tr, 'wechat', 'w1').agentId, 'a2', 'the existing record now belongs to the new agent')
+    assert.equal(
+      listBindings(tr).filter((b) => b.channel === 'wechat' && b.botId === 'w1').length,
+      1,
+      'exactly one owner for the account',
+    )
+    assert.equal(bindingForAgent(tr, 'a1'), null, 'the old agent holds no binding (reads offline)')
+    assert.equal(bindingForAgent(tr, 'a2').botId, 'w1', 'the new agent owns the EXISTING id, never a fresh one')
+  } finally {
+    rmSync(tr, { recursive: true, force: true })
+  }
+})
+
 rmSync(dir, { recursive: true, force: true })
 console.log(`\nbindings.selfcheck: ${pass} passed, ${fail} failed`)
 process.exit(fail === 0 ? 0 : 1)

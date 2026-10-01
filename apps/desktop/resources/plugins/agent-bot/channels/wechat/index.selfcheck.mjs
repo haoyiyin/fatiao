@@ -270,6 +270,24 @@ await check('channel config has no persona / replyProgress / credential keys', a
   assert.ok('hasToken' in cfg && 'enabled' in cfg)
 })
 
+// ── 4. pairing surface: identity dedupe lookup + cancel/pairingResult ──
+
+await check('identity dedupe lookup finds the record that owns an accountId', async () => {
+  const accounts = await import('./accounts.js')
+  assert.equal(typeof accounts.getAccountByAccountId, 'function')
+  assert.equal(accounts.getAccountByAccountId(channelDir, 'bot-a@im.bot')?.id, BOT_A)
+  assert.equal(accounts.getAccountByAccountId(channelDir, 'bot-b@im.bot')?.id, BOT_B)
+  assert.equal(accounts.getAccountByAccountId(channelDir, 'nobody@im.bot'), null)
+  assert.equal(accounts.getAccountByAccountId(channelDir, ''), null)
+})
+
+await check('pairCancel + pairingResult are on the PORT A service table', async () => {
+  assert.equal(runtime.service('pairingResult'), null, 'nothing is pairing yet')
+  // An unknown method throws the channel-name error; pairCancel validates its arg
+  // instead — proof the method exists on this adapter's service table.
+  await assert.rejects(() => runtime.service('pairCancel'), /请指定要取消配对的账号/)
+})
+
 // ── teardown ──
 
 await runtime.stop()

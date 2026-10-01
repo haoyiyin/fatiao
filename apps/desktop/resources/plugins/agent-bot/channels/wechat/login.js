@@ -70,6 +70,12 @@ export function pairingPatch(cfg, acc) {
  *   botId: string,                          // the account this flow signs in
  *   startPolling: (botId: string) => Promise<any>,  // kicked after a confirmed pairing
  *   onPaired?: (botId: string, acc: object) => void, // enable record / patch accountId
+ *   ownerOfAccountId?: (accountId: string, draftBotId: string) => string,
+ *     // DEDUPE: the id of an EXISTING record that already owns this WeChat
+ *     // identity, or '' (mapped to index.js's accounts.json lookup)
+ *   onAdopted?: (draftBotId: string, existingBotId: string, acc: object) => void,
+ *     // index.js owns the I/O of an adoption: move the credential onto the
+ *     // existing record and retire this draft (record + store dir)
  *   log?: (message: string) => void,
  *   warn?: (message: string) => void,
  *   getTicker?: () => Date,                 // test seam
@@ -80,6 +86,10 @@ export function createLoginFlow(deps) {
   const botId = String(deps.botId || '')
   const warn = deps.warn ?? (() => {})
   const onPaired = typeof deps.onPaired === 'function' ? deps.onPaired : () => {}
+  // Identity dedupe: pairing the SAME WeChat account again must never allocate a
+  // second record — it hands the existing id back so the create flow adopts it.
+  const ownerOfAccountId = typeof deps.ownerOfAccountId === 'function' ? deps.ownerOfAccountId : () => ''
+  const onAdopted = typeof deps.onAdopted === 'function' ? deps.onAdopted : () => {}
   const now = deps.getTicker ?? Date.now
 
   let gen = 0
@@ -223,6 +233,18 @@ export function createLoginFlow(deps) {
 
   async function finishLogin(myGen, confirmed, base) {
     const acc = parseAccount(confirmed)
+    // DEDUPE BY ACCOUNT IDENTITY (frozen): this WeChat account may already own a
+    // record (paired by an older agent). Never write a second record — write into
+    // the EXISTING one and hand its id back, so the create flow adopts it and
+    // `bind()` moves the account off its previous owner (old agent goes offline).
+    const owner = String(ownerOfAccountId(acc.accountId, botId) || '')
+    if (owner && owner !== botId) {
+      // Retire this draft flow; index.js's onAdopted moves the credential and
+      // deletes the draft record + its private store dir.
+      if (myGen === gen) loginState = null
+      onAdopted(botId, owner, acc)
+      return { adoptedBotId: owner }
+    }
     const patch = pairingPatch(store.readAccountConfig(botId), acc)
     // `enabled` is channel-level in the multi-account layout: pairing the first
     // account is the explicit opt-in that turns the channel on.

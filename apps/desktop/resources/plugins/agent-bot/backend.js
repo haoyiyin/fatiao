@@ -33,7 +33,7 @@ import { fileURLToPath } from 'node:url'
 
 import { MAX_AGENTS, NAME_MAX, addAgent, defaultAgentName, getAgent, listAgents, removeAgent, updateAgent } from './agents.js'
 import { bindingForAgent, bindingForBot, listBindings, unbindAgent } from './bindings.js'
-import { clearAgentChannel, channelInfo, setAgentChannel } from './channelset.js'
+import { clearAgentChannel, channelInfo, readBotIds, removeBotsAddedAfter, setAgentChannel } from './channelset.js'
 import { migrateLegacyChannels } from './migrate.js'
 import {
   clearOnboarding,
@@ -370,12 +370,12 @@ function channelLabelFor(mod, brand, locale) {
  * naming. Fail-closed on an unknown channel and (through channelSet) on a
  * single-account channel another agent owns — the error names that owner.
  *
- * A failed create rolls back ONLY the fresh agent (its store row, its binding
- * and its own directory). A bot record the pairing panel wrote BEFORE the create
- * is a legitimate UNBOUND account, not an orphan: it survives the failure, its
- * credential is never deleted here, and the panel keeps showing it so the user
- * can retry or remove it. On a multi-account channel (wechat/signal included)
- * there is no channel-level record to clean up in the first place.
+ * A failed create rolls back the fresh agent (its store row, its binding and its
+ * own directory) AND any channel bot record the flow itself created: on a
+ * multi-account channel `channelSet` may allocate an account record for the new
+ * agent, and an abandoned allocation must not survive as a ghost poller. A bot
+ * record that existed BEFORE the call is the user's paired account and is never
+ * deleted here (cancel/back-out is a separate, explicit teardown).
  */
 async function agentCreateWithChannel(args) {
   const dir = dataDir()
@@ -388,6 +388,9 @@ async function agentCreateWithChannel(args) {
   const mod = modules.get(channel)
   if (!mod) throw new Error(`未知渠道：${channel}`)
   const name = defaultAgentName(channelLabelFor(mod, brand, args?.locale))
+  // Bot records as they stood BEFORE the create: anything the flow adds and then
+  // fails on is rolled back; anything here belongs to the user already.
+  const beforeIds = new Set(readBotIds(dir, channel))
   const agent = addAgent(dir, { name, persona: '', reuseFatiaoSkills: true })
   try {
     // Own (empty) skill tree from the first second: the user may already ask the
@@ -396,9 +399,20 @@ async function agentCreateWithChannel(args) {
     const bound = await channelSet({ agentId: agent.id, channel, brand, botId })
     return { agentId: agent.id, channel: bound.channel, botId: bound.botId, name: agent.name }
   } catch (e) {
-    // Rollback = the agent only. Never a channel record: a paired-but-unbound
-    // account is the user's, and deleting it would eat a credential that
-    // nothing else can recreate.
+    // Rollback = the agent + any bot record THIS call allocated (never a record
+    // that predates the flow: a paired-but-unbound account is the user's).
+    try {
+      await removeBotsAddedAfter({
+        dataDir: dir,
+        channel,
+        before: beforeIds,
+        infoFor,
+        runtimeFor: (ch) => runtimes.get(ch) || null,
+        warn,
+      })
+    } catch (cleanup) {
+      warn(`create rollback bot cleanup failed: ${cleanup instanceof Error ? cleanup.message : String(cleanup)}`)
+    }
     try {
       removeAgent(dir, agent.id)
     } catch (rollback) {

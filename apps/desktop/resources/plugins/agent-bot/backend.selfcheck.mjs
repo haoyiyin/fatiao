@@ -839,6 +839,50 @@ await check('agentCreateWithChannel rolls back ONLY the agent — a paired accou
   await call('agentsRemove', { agentId: owner.agent.id })
 })
 
+await check('create rollback removes a bot record the flow itself allocated (never a pre-existing one)', async () => {
+  const cs = await import(pathToFileURL(join(packDir, 'channelset.js')).href)
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-agentbot-rollback-'))
+  try {
+    // The channel store holds a user-made pairing draft AND a record the create
+    // flow allocated during this same call.
+    const file = join(dir, 'channels', 'flowtmp', 'bots.json')
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        nextNum: 3,
+        bots: [
+          { id: 'draft-1', label: '配对草稿', enabled: false, createdAt: 1 },
+          { id: 'fresh-9', label: '流程分配', enabled: false, createdAt: 2 },
+        ],
+      }),
+    )
+    const calls = []
+    const runtime = {
+      service: async (method, args) => {
+        calls.push([method, String(args?.botId ?? args?.id ?? '')])
+        return {}
+      },
+    }
+    const MA = { channel: 'flowtmp', caps: { bots: true, pair: true, brands: false, multiAccount: true }, label: 'TMP', fixedBotId: '' }
+    const removed = await cs.removeBotsAddedAfter({
+      dataDir: dir,
+      channel: 'flowtmp',
+      before: ['draft-1'],
+      infoFor: (ch) => (ch === 'flowtmp' ? MA : null),
+      runtimeFor: (ch) => (ch === 'flowtmp' ? runtime : null),
+      warn: () => {},
+    })
+    assert.deepEqual(removed, ['fresh-9'], 'only the newly-allocated record is rolled back')
+    assert.deepEqual(calls.map((c) => c[0]), ['botsRemove'], 'the adapter teardown drives the removal')
+    assert.deepEqual(calls.map((c) => c[1]), ['fresh-9'], 'the flow-created id is the one killed')
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).bots.map((b) => b.id), ['draft-1'], 'the pre-existing paired account is never touched')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 await check('pack core: a multi-account removal kills exactly THIS account (botsRemove, logout(botId) fallback)', async () => {
   const cs = await import(pathToFileURL(join(packDir, 'channelset.js')).href)
   const bindingsMod = await import(pathToFileURL(join(packDir, 'bindings.js')).href)
