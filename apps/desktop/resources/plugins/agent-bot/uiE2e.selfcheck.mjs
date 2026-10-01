@@ -769,7 +769,17 @@ async function waitForHttp(url, ms) {
 }
 
 const home = mkdtempSync(join(tmpdir(), 'fatiao-agentbot-e2e-profile-'))
-const debugPort = 9400 + (process.pid % 500)
+// A PID-derived port can collide with a leftover headless Chrome from a sibling
+// suite (uiDom uses the same pid trick) — /json/list then answers from THAT
+// browser and we drive the wrong page. Ask the OS for a free port instead.
+const debugPort = await new Promise((resolve, reject) => {
+  const s = createServer()
+  s.on('error', reject)
+  s.listen(0, '127.0.0.1', () => {
+    const p = s.address().port
+    s.close(() => resolve(p))
+  })
+})
 const child = spawn(
   chrome,
   [
@@ -782,7 +792,7 @@ const child = spawn(
     `--remote-debugging-port=${debugPort}`,
     'about:blank',
   ],
-  { stdio: ['ignore', 'pipe', 'pipe'] },
+  { stdio: ['ignore', 'pipe', 'pipe'], detached: true },
 )
 let stderr = ''
 child.stderr.on('data', (d) => (stderr += String(d)))
@@ -857,10 +867,17 @@ if (browserOut) {
   }
   for (const c of browserOut.checks) check(c.name, () => (c.ok ? undefined : Promise.reject(new Error(c.extra || 'failed'))))
 }
+// detached => the child is a process-group leader: kill the WHOLE group, so no
+// headless Chrome (or its renderer children) is left holding ports for the next
+// suite to trip over.
 try {
-  child.kill('SIGKILL')
+  process.kill(-child.pid, 'SIGKILL')
 } catch {
-  /* already gone */
+  try {
+    child.kill('SIGKILL')
+  } catch {
+    /* already gone */
+  }
 }
 
 // ── node half: dismissal cancellation + onboarding through the run path ──

@@ -917,7 +917,17 @@ const server = createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const port = server.address().port
 const home = mkdtempSync(join(tmpdir(), 'fatiao-agentbot-uiDom-'))
-const debugPort = 9000 + (process.pid % 900)
+// A PID-derived port can collide with a leftover headless Chrome from a sibling
+// suite — /json/list then answers from THAT browser and we drive the wrong page.
+// Ask the OS for a free port instead.
+const debugPort = await new Promise((resolve, reject) => {
+  const s = createServer()
+  s.on('error', reject)
+  s.listen(0, '127.0.0.1', () => {
+    const p = s.address().port
+    s.close(() => resolve(p))
+  })
+})
 const child = spawn(
   chrome,
   [
@@ -930,7 +940,7 @@ const child = spawn(
     `--remote-debugging-port=${debugPort}`,
     'about:blank',
   ],
-  { stdio: ['ignore', 'pipe', 'pipe'] },
+  { stdio: ['ignore', 'pipe', 'pipe'], detached: true },
 )
 let stderr = ''
 child.stderr.on('data', (d) => {
@@ -1003,10 +1013,16 @@ try {
   console.error(`FAIL - uiDom.selfcheck harness: ${String(e?.stack || e)}`)
   if (stderr.trim()) console.error(`chrome stderr: ${stderr.split('\n').slice(-3).join(' | ')}`)
 } finally {
+  // detached => the child is a process-group leader: kill the WHOLE group, so no
+  // headless Chrome (or its renderer children) survives this suite.
   try {
-    child.kill('SIGKILL')
+    process.kill(-child.pid, 'SIGKILL')
   } catch {
-    /* already gone */
+    try {
+      child.kill('SIGKILL')
+    } catch {
+      /* already gone */
+    }
   }
   server.close()
   try {
