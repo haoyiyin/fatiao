@@ -202,13 +202,24 @@ async function runWithLadder(ladderOpts) {
     '$OutputEncoding = [Text.Encoding]::UTF8',
     "$PSDefaultParameterValues['Get-Content:Encoding'] = 'utf8'",
     "$PSDefaultParameterValues['Select-String:Encoding'] = 'utf8'",
+    "$PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'",
+    "$PSDefaultParameterValues['Set-Content:Encoding'] = 'utf8'",
+    "$PSDefaultParameterValues['Add-Content:Encoding'] = 'utf8'",
+    "$PSDefaultParameterValues['Export-Csv:Encoding'] = 'utf8'",
   ]) {
     check(PS_UTF8_PREAMBLE.includes(stmt), `#18: preamble sets ${stmt.slice(0, 34)}…`)
   }
+  // Measured on the real box (PS 5.1.20348, cp936): `utf8NoBOM` is not a valid
+  // value there and silently degrades to the UTF-16LE default, so it must never
+  // appear in the preamble; the write side is pinned to 'utf8' (BOM accepted)
+  // because the alternatives lose data outright (Set-Content → cp936,
+  // Export-Csv → ASCII with '?').
+  check(!PS_UTF8_PREAMBLE.includes('utf8NoBOM'), '#18: no utf8NoBOM (rejected by PS 5.1 → silent UTF-16LE)')
   check(
-    !PS_UTF8_PREAMBLE.includes('Out-File') && !PS_UTF8_PREAMBLE.includes('Set-Content'),
-    '#18: Out-File/Set-Content defaults untouched (PS 5.1 utf8 writes a BOM)',
+    PS_UTF8_PREAMBLE.includes("['Export-Csv:Encoding']"),
+    '#18: Export-Csv default forced (its ASCII default replaces CJK with ?)',
   )
+  check(shellNote('git-bash') === '', '#18: bash hosts get no shell note at all')
   check(shellArgv('git-bash', 'ls').join(' ') === '-c ls', '#18: bash argv unchanged')
   check(
     shellArgv('cmd', 'dir').join(' ') === '/d /s /c chcp 65001>nul & dir',
@@ -216,6 +227,10 @@ async function runWithLadder(ladderOpts) {
   )
   check(shellArgv('cmd', 'type a.txt').at(-1)?.endsWith('& type a.txt') === true, '#18: cmd command preserved')
   check(shellNote('powershell').includes('-Encoding UTF8'), '#18: the 5.1 hint teaches -Encoding UTF8')
+  check(
+    shellNote('powershell').includes('BOM') && shellNote('powershell').includes('WriteAllText'),
+    '#18: the 5.1 hint names the BOM-free idioms (cmd redirect / WriteAllText)',
+  )
   check(shellNote('pwsh').includes('-Encoding UTF8'), '#18: the pwsh hint teaches -Encoding UTF8')
   check(shellNote('cmd').length > 0 && !shellNote('cmd').includes('Encoding'), '#18: cmd hint not touched')
 

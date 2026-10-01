@@ -50,9 +50,9 @@ export function shellLabel(kind: ShellKind): string {
 export function shellNote(kind: ShellKind): string {
   switch (kind) {
     case 'pwsh':
-      return '⚠ 当前终端 shell = PowerShell 7（不是 bash）：ls/cat/rm/cp 是对应 cmdlet 的内置别名可用，但 POSIX 参数（ls -l）无效；管道与 && 可用。读文件一律按 UTF-8：宿主已在每条命令前把控制台输入输出与 Get-Content/Select-String 的默认编码置为 UTF-8；若仍见乱码，显式加 -Encoding UTF8 再读一次。'
+      return '⚠ 当前终端 shell = PowerShell 7（不是 bash）：ls/cat/rm/cp 是对应 cmdlet 的内置别名可用，但 POSIX 参数（ls -l）无效；管道与 && 可用。读文件与写文件宿主都已按 UTF-8 设置（PowerShell 7 本身默认就是 UTF-8，且不带 BOM）；若仍见乱码，显式加 -Encoding UTF8 再读一次。'
     case 'powershell':
-      return '⚠ 当前终端 shell = Windows PowerShell 5.1（不是 bash）：ls/cat/rm/cp 是对应 cmdlet 的内置别名可用，但 POSIX 参数（ls -l）无效；&& 不支持，请用 ; 或分两条命令。读文件一律按 UTF-8：宿主已在每条命令前把 [Console]::OutputEncoding 与 Get-Content/Select-String 的默认编码置为 UTF-8（本机代码页常为 936）；若仍见乱码，显式加 -Encoding UTF8 再读一次。'
+      return '⚠ 当前终端 shell = Windows PowerShell 5.1（不是 bash）：ls/cat/rm/cp 是对应 cmdlet 的内置别名可用，但 POSIX 参数（ls -l）无效；&& 不支持，请用 ; 或分两条命令。读文件一律按 UTF-8：宿主已在每条命令前把 [Console]::OutputEncoding 与 Get-Content/Select-String 的默认编码置为 UTF-8（本机代码页常为 936）；若仍见乱码，显式加 -Encoding UTF8 再读一次。写文件同样已默认 UTF-8，但 5.1 的 utf8 一定带 BOM，且它不支持无 BOM 选项：需要无 BOM 的 UTF-8 就改用 cmd 重定向（cmd /c "<命令> > 文件"）或 [IO.File]::WriteAllText(路径,文本,[Text.UTF8Encoding]::new($false))；写产物优先用产物工具而不是 shell 重定向。'
     case 'cmd':
       return '⚠ 当前终端 shell = cmd.exe（不是 bash）：命令请用 cmd 语法 (dir/type/echo/copy/findstr)，勿用 POSIX (ls/cat/grep)。'
     default:
@@ -66,15 +66,26 @@ export function shellNote(kind: ShellKind): string {
  * On a cp936 box with no Git Bash, PowerShell is the only shell and it mangles
  * UTF-8 in both directions: `Get-Content`/`Select-String` decode files with the
  * ANSI code page, so a UTF-8 artifact the model itself wrote comes back as 乱码;
- * and `[Console]::OutputEncoding` (gb2312 there) decides how a native child's
- * stdout is decoded for `>` redirection. Either way the mangled bytes reach the
- * model as U+FFFD, i.e. the original text is destroyed before it is ever in
- * context — the model then debugs its own artifact from a corrupted copy.
+ * `[Console]::OutputEncoding` (gb2312 there) decides how a native child's stdout
+ * is decoded; and the write side is worse — measured on Windows PowerShell 5.1
+ * (10.0.20348.5622, cp936): `>` and `Out-File` default to **UTF-16LE + BOM**,
+ * `Set-Content`/`Add-Content` to **cp936** and `Export-Csv` to **ASCII with every
+ * non-ASCII character replaced by `?`** (silent data loss). A redirected file is
+ * therefore unreadable to anything but PS, and CSV loses its Chinese outright.
  *
  * These statements print nothing and never rewrite the caller's own command
- * (appended verbatim after them). `Out-File`/`Set-Content` defaults are
- * deliberately NOT forced: PS 5.1's `utf8` writes a BOM, and a redirected file
- * must stay byte-identical to the child's stdout.
+ * (appended verbatim after them).
+ *
+ * Two deliberate limits, both measured rather than assumed:
+ * - PS 5.1's `utf8` always writes a **BOM**, and there is no BOM-free option:
+ *   `-Encoding utf8NoBOM` is rejected and assigning a UTF8Encoding object to the
+ *   parameter default is rejected too ("does not belong to the set"). BOM-free
+ *   UTF-8 needs `cmd /c "... > file"` (raw byte pass-through) or
+ *   `[IO.File]::WriteAllText($p, $t, [Text.UTF8Encoding]::new($false))`.
+ * - Byte-identity with the child's stdout is NOT attainable through PS `>`
+ *   (it decodes the child's bytes and re-encodes them with Out-File's encoding,
+ *   and writes CRLF); the win here is correct characters plus a stable encoding,
+ *   not byte-equality.
  */
 export const PS_UTF8_PREAMBLE = [
   'try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}',
@@ -82,6 +93,10 @@ export const PS_UTF8_PREAMBLE = [
   "$PSDefaultParameterValues['Get-Content:Encoding'] = 'utf8'",
   "$PSDefaultParameterValues['Select-String:Encoding'] = 'utf8'",
   "$PSDefaultParameterValues['Import-Csv:Encoding'] = 'utf8'",
+  "$PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'",
+  "$PSDefaultParameterValues['Set-Content:Encoding'] = 'utf8'",
+  "$PSDefaultParameterValues['Add-Content:Encoding'] = 'utf8'",
+  "$PSDefaultParameterValues['Export-Csv:Encoding'] = 'utf8'",
 ].join('; ')
 
 /** argv for `<shell> <argv...> <command>` — cmd needs /d /s /c (pi's `-c` is interactive for cmd). */
