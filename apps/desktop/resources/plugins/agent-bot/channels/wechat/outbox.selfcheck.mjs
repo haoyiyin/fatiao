@@ -2,8 +2,9 @@
 //
 // Pure node, no Electron, no network. Covers the invariants the backend's drain
 // and the extension's enqueue rely on: atomic writes, corrupt/old input,
-// the entry cap (refuse the NEWEST, never silently drop the oldest) and the
-// read-time TTL filter.
+// the entry cap (refuse the NEWEST, never silently drop the oldest), the
+// read-time TTL filter, and the multi-account rule — an entry MUST name the
+// account it belongs to (botId), or it is refused.
 
 import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -26,23 +27,31 @@ function check(name, fn) {
 }
 
 const dir = mkdtempSync(join(tmpdir(), 'fatiao-wx-outbox-'))
+const BOT = 'w2'
 
 check('missing file reads as empty', () => {
   assert.deepEqual(readOutbox(dir), [])
 })
 
 check('enqueue appends with ts + attempts', () => {
-  enqueueOutbox(dir, { kind: 'text', peer: 'p@im.wechat', text: 'hi' })
+  enqueueOutbox(dir, { botId: BOT, kind: 'text', peer: 'p@im.wechat', text: 'hi' })
   const list = readOutbox(dir)
   assert.equal(list.length, 1)
   assert.equal(list[0].text, 'hi')
+  assert.equal(list[0].botId, BOT, 'the entry names its account')
   assert.equal(list[0].attempts, 0)
   assert.ok(Number(list[0].ts) > 0)
 })
 
 check('enqueue rejects entries without a peer', () => {
   const before = readOutbox(dir).length
-  enqueueOutbox(dir, { kind: 'text', text: 'no peer' })
+  enqueueOutbox(dir, { botId: BOT, kind: 'text', text: 'no peer' })
+  assert.equal(readOutbox(dir).length, before)
+})
+
+check('enqueue rejects entries without a botId (could never be routed)', () => {
+  const before = readOutbox(dir).length
+  enqueueOutbox(dir, { kind: 'text', peer: 'p@im.wechat', text: 'no account' })
   assert.equal(readOutbox(dir).length, before)
 })
 
@@ -58,12 +67,13 @@ check('corrupt file reads as empty instead of throwing', () => {
 })
 
 check('entries older than the TTL are dropped on read', () => {
-  writeOutbox(dir, [{ kind: 'text', peer: 'p', text: 'old', ts: Date.now() - OUTBOX_LIMITS.MAX_AGE_MS - 1000, attempts: 0 }])
+  writeOutbox(dir, [{ botId: BOT, kind: 'text', peer: 'p', text: 'old', ts: Date.now() - OUTBOX_LIMITS.MAX_AGE_MS - 1000, attempts: 0 }])
   assert.deepEqual(readOutbox(dir), [])
 })
 
 check('write keeps the newest MAX_ENTRIES entries', () => {
   const many = Array.from({ length: OUTBOX_LIMITS.MAX_ENTRIES + 10 }, (_, i) => ({
+    botId: BOT,
     kind: 'text',
     peer: 'p',
     text: `t${i}`,
@@ -80,7 +90,7 @@ check('write keeps the newest MAX_ENTRIES entries', () => {
 check('enqueue refuses the NEWEST entry when the queue is full (oldest survive)', () => {
   const before = readOutbox(dir)
   const firstText = before[0].text
-  enqueueOutbox(dir, { kind: 'text', peer: 'p', text: 'newest' })
+  enqueueOutbox(dir, { botId: BOT, kind: 'text', peer: 'p', text: 'newest' })
   const after = readOutbox(dir)
   assert.equal(after.length, OUTBOX_LIMITS.MAX_ENTRIES)
   assert.equal(after[0].text, firstText, 'oldest entry must survive')

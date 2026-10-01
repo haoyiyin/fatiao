@@ -23,9 +23,15 @@ network work (pollers, sockets, timers, child processes) starts in `start()` and
 stops in `stop()`; the pack's `extension.js` calls `createRuntime` in the
 agent seat to reach `hooks` and must never spawn a second poller.
 
-A channel with **no bot list** (a single linked account: `signal`) uses the
-fixed bot id `default` for `agentIdForBot` / bindings and reports exactly one
-virtual bot from `botsList` / `status().bots`.
+**Every shipped channel is multi-account** (v15): it keeps a real bot LIST
+(`data/channels/<ch>/bots.json`) whose rows ARE the accounts — telegram bots,
+feishu/Lark apps, QQ bots, 微信 accounts (iLink) and Signal phone numbers. A channel
+that declares `caps.multiAccount === false` (third-party packs only **today** —
+no shipped channel does) instead uses ONE fixed bot id (`info.fixedBotId`) for
+`agentIdForBot` / bindings and reports exactly one virtual bot from `botsList` /
+`status().bots`. Accounts that predate the switch keep their historical ids
+(微信 `account`, Signal `default`) so `roomKey = <agentId>|<channel>|<botId>|<peerKey>`
+and every session id derived from it keep resolving.
 
 ## The runtime object
 
@@ -58,6 +64,8 @@ virtual bot from `botsList` / `status().bots`.
 { enabled, bots: [{ id, label, state, running, connected, queue, lastError, lastErrorAt, lastInboundAt }],
   botCount, maxBots, totalPeers, outbox }
 ```
+`bots[]` has ONE row per account and `botCount` is that row count; `maxBots: 0`
+means **不设上限** (no channel ships an account limit any more — v15).
 Channel status ROWS also carry the last peer an allowlist drop turned away, so the
 UI can offer "allow TA": `denied: { id, at } | null` + `deniedPreview` (a
 first-3/last-3 mask of that id; same shape the QQ panel already reads). Only the
@@ -151,12 +159,23 @@ never in `options.json` (full replacement + scalar-only).
 * New session ids come from `deps.sessionIdFor` (`plugin_sess_bot_<sha1>`); old
   migrated ids stay mapped so history keeps resolving.
 
-## Single-account channels
+## Accounts (multi-account channels, v15)
 
-A channel with one global account and no bot list (wechat today) still exposes
-ONE synthetic bot so bindings, migrations and the session roomKey have a stable
-id: the adapter exports `ACCOUNT_BOT_ID = 'account'`, `botsList` returns that
-single entry, and `roomKey = <agentId>|<channel>|account|<peerKey>`.
+Every shipped channel holds a real account LIST: `data/channels/<ch>/bots.json`
+(`{bots:[{id,label,enabled,createdAt,…}], nextNum}`), one row per account, plus
+that account's private state under `data/channels/<ch>/accounts/<botId>/` (wechat:
+`config/state/account/sync/delivered/sessions`; signal: `config/state/delivered`).
+The channel-level `config.json` keeps only channel-wide keys. **No channel imposes
+an account limit** (`maxBots: 0` = 不设上限).
+
+`roomKey = <agentId>|<channel>|<botId>|<peerKey>`, so the bot id decides which
+account's credentials answer a peer: an id that predates the switch is kept
+verbatim (微信 `account`, Signal `default` — the v3 migration creates that row
+first and moves the legacy per-account files under it) while new accounts get
+`w2/w3…` (wechat) / `s2/s3…` (signal). Ids are never reused. `botsAdd` writes the
+row and starts pairing for it (wechat: a 扫码 login; signal: a device link), so an
+unlinked row is a legitimate, visible, unbound account; the per-account teardown
+(`botsRemove` / `logout{botId}`) is what actually clears a credential.
 
 ## Channel-specific PORT A methods (discovered by reading `channels/<id>/index.js`)
 
@@ -180,3 +199,17 @@ Channel-local state that is NOT the pack's (kept in `dataDir(channel)`): the
 per-chat record (`sessions/<sessionId>.json`: `chatType` + `lastSenderOpenId`,
 so a group reply can @ the asker), the long-connection runtime state, and
 `bots.json` (masked to the UI).
+
+* `wechat` (rows are 微信 iLink bots): `status`, `globalGet`, `globalSet`,
+  `botsList`, `botsAdd`, `botsRemove`, `botsSetEnabled`, `botsReconnect`,
+  `botsAllowPeer`, `allowlistText`, `loginStart`, `openLoginUrl`, `sync`,
+  `drainOutbox`, `logout`.
+* `signal` (rows are phone numbers, ONE shared daemon): `status`, `globalGet`,
+  `globalSet`, `config`, `botsList`, `botsAdd`, `botsRemove`, `botsSetEnabled`,
+  `botsReconnect`, `botsAllowPeer`, `allowlistText`, `pairStart`, `pairCancel`,
+  `logout`, `runtimeInstall`, `runtimeDelete`, `sync`, `drainOutbox`.
+
+Per account: `botsAdd` = write an `enabled:false` draft row and start ITS pairing
+(wechat 扫码 / signal device link); `logout` / `botsRemove` / `botsAllowPeer` take
+`{ botId }`; `runtimeDelete` (signal) is refused while any row exists. `maxBots: 0`
+on every shipped channel = 不设上限.

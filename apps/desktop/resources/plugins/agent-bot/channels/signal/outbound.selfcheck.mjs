@@ -6,8 +6,11 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { ERR_MEDIA_TOO_LARGE, ERR_RATE_LIMIT, ERR_SIGNAL_DOWN, ERR_UNTRUSTED } from './protocol.js'
+import { ERR_MEDIA_TOO_LARGE, ERR_NO_ACCOUNT, ERR_RATE_LIMIT, ERR_SIGNAL_DOWN, ERR_UNTRUSTED } from './protocol.js'
 import { OUTBOUND_LIMITS, classifySendError, isDeniedSendPath, sendMediaFile, sendText, sendTyping } from './outbound.js'
+
+/** The sender account every multi-account send must name. */
+const ACC = '+491700000000'
 
 let passed = 0
 let fails = 0
@@ -77,10 +80,10 @@ async function main() {
   {
     const rpc = fakeRpc()
     const sleeps = []
-    const res = await sendText({ rpc, peer: '+491711111111', text: 'hello', sleep: fakeSleep(sleeps) })
+    const res = await sendText({ rpc, peer: '+491711111111', account: ACC, text: 'hello', sleep: fakeSleep(sleeps) })
     assert('single chunk result', res.chunks, ['hello'])
     assert('one request', rpc.calls.length, 1)
-    assert('send method + params', { m: rpc.calls[0].method, p: rpc.calls[0].params }, { m: 'send', p: { recipient: ['+491711111111'], message: 'hello' } })
+    assert('send method + params', { m: rpc.calls[0].method, p: rpc.calls[0].params }, { m: 'send', p: { recipient: ['+491711111111'], message: 'hello', account: ACC } })
     assert('no sleep for one chunk', sleeps, [])
   }
 
@@ -88,7 +91,7 @@ async function main() {
     const rpc = fakeRpc()
     const sleeps = []
     const text = 'x'.repeat(300)
-    await sendText({ rpc, peer: '+49', text, chunkChars: 100, chunkDelayMs: 1200, sleep: fakeSleep(sleeps), timeoutMs: 60000 })
+    await sendText({ rpc, peer: '+49', account: ACC, text, chunkChars: 100, chunkDelayMs: 1200, sleep: fakeSleep(sleeps), timeoutMs: 60000 })
     assert('chunk count', rpc.calls.length, 3)
     assert('chunks are in order', rpc.calls.map((c) => c.params.message).join(''), text)
     assert('chunk size respected', rpc.calls.map((c) => c.params.message.length), [100, 100, 100])
@@ -101,7 +104,7 @@ async function main() {
     // Default delay when the caller does not pass one.
     const rpc = fakeRpc()
     const sleeps = []
-    await sendText({ rpc, peer: '+49', text: 'y'.repeat(20000), sleep: fakeSleep(sleeps) })
+    await sendText({ rpc, peer: '+49', account: ACC, text: 'y'.repeat(20000), sleep: fakeSleep(sleeps) })
     assertTrue('default chunk chars is 1800', rpc.calls.every((c) => c.params.message.length <= 1800))
     assertTrue('default gap is 1200ms', sleeps.every((ms) => ms === 1200))
   }
@@ -111,7 +114,7 @@ async function main() {
     const rpc = fakeRpc([{}, {}, new Error('unknown recipient')])
     let caught = null
     try {
-      await sendText({ rpc, peer: '+49', text: 'z'.repeat(250), chunkChars: 100, chunkDelayMs: 0, sleep: fakeSleep([]) })
+      await sendText({ rpc, peer: '+49', account: ACC, text: 'z'.repeat(250), chunkChars: 100, chunkDelayMs: 0, sleep: fakeSleep([]) })
     } catch (e) {
       caught = e
     }
@@ -125,14 +128,14 @@ async function main() {
     const rpc = fakeRpc([new Error('boom')])
     let caught = null
     try {
-      await sendText({ rpc, peer: '+49', text: 'q'.repeat(250), chunkChars: 100, sleep: fakeSleep([]) })
+      await sendText({ rpc, peer: '+49', account: ACC, text: 'q'.repeat(250), chunkChars: 100, sleep: fakeSleep([]) })
     } catch (e) {
       caught = e
     }
     assert('first-chunk failure keeps every chunk', caught?.remaining, ['q'.repeat(100), 'q'.repeat(100), 'q'.repeat(50)])
   }
 
-  assert('empty text sends nothing', (await sendText({ rpc: fakeRpc(), peer: '+49', text: '' })).chunks, [])
+  assert('empty text sends nothing', (await sendText({ rpc: fakeRpc(), peer: '+49', account: ACC, text: '' })).chunks, [])
 
   // ── rate limit handling ──
   {
@@ -143,7 +146,7 @@ async function main() {
       {},
     ])
     const sleeps = []
-    const res = await sendText({ rpc, peer: '+49', text: 'hi', sleep: fakeSleep(sleeps) })
+    const res = await sendText({ rpc, peer: '+49', account: ACC, text: 'hi', sleep: fakeSleep(sleeps) })
     assert('rate limit then success', res.chunks, ['hi'])
     assert('rate limit retried exactly once', rpc.calls.length, 2)
     assertTrue('in-band backoff is bounded', sleeps.length === 1 && sleeps[0] <= OUTBOUND_LIMITS.RATE_LIMIT_MAX_MS)
@@ -154,7 +157,7 @@ async function main() {
     const rpc = fakeRpc([rpcError(-5, 'rate limited'), rpcError(-5, 'rate limited'), rpcError(-5, 'rate limited'), rpcError(-5, 'rate limited')])
     let caught = null
     try {
-      await sendText({ rpc, peer: '+49', text: 'hi', sleep: fakeSleep([]) })
+      await sendText({ rpc, peer: '+49', account: ACC, text: 'hi', sleep: fakeSleep([]) })
     } catch (e) {
       caught = e
     }
@@ -167,7 +170,7 @@ async function main() {
     const rpc = fakeRpc([rpcError(-4, 'untrusted identity')])
     let caught = null
     try {
-      await sendText({ rpc, peer: '+49', text: 'hi', sleep: fakeSleep([]) })
+      await sendText({ rpc, peer: '+49', account: ACC, text: 'hi', sleep: fakeSleep([]) })
     } catch (e) {
       caught = e
     }
@@ -180,7 +183,7 @@ async function main() {
     const rpc = fakeRpc([downError()])
     let caught = null
     try {
-      await sendText({ rpc, peer: '+49', text: 'hi', sleep: fakeSleep([]) })
+      await sendText({ rpc, peer: '+49', account: ACC, text: 'hi', sleep: fakeSleep([]) })
     } catch (e) {
       caught = e
     }
@@ -194,11 +197,11 @@ async function main() {
     const file = join(dir, 'report.pdf')
     writeFileSync(file, 'PDF')
     const rpc = fakeRpc()
-    const res = await sendMediaFile({ rpc, peer: '+49', filePath: file, caption: '这是报告' })
+    const res = await sendMediaFile({ rpc, peer: '+49', account: ACC, filePath: file, caption: '这是报告' })
     assert('file result name', res.name, 'report.pdf')
     assert('file result size', res.size, 3)
     assert('file send method', rpc.calls[0].method, 'send')
-    assert('file params carry the absolute path', rpc.calls[0].params, { recipient: ['+49'], message: '这是报告', attachments: [file] })
+    assert('file params carry the absolute path', rpc.calls[0].params, { recipient: ['+49'], message: '这是报告', attachments: [file], account: ACC })
   }
 
   {
@@ -208,7 +211,7 @@ async function main() {
     const rpc = fakeRpc()
     let caught = null
     try {
-      await sendMediaFile({ rpc, peer: '+49', filePath: file, maxFileMB: 0.001 })
+      await sendMediaFile({ rpc, peer: '+49', account: ACC, filePath: file, maxFileMB: 0.001 })
     } catch (e) {
       caught = e
     }
@@ -222,7 +225,7 @@ async function main() {
     const rpc = fakeRpc()
     let caught = null
     try {
-      await sendMediaFile({ rpc, peer: '+49', filePath: dir })
+      await sendMediaFile({ rpc, peer: '+49', account: ACC, filePath: dir })
     } catch (e) {
       caught = e
     }
@@ -235,7 +238,7 @@ async function main() {
     const file = join(dir, 'a.txt')
     writeFileSync(file, 'x')
     const rpc = fakeRpc()
-    await sendMediaFile({ rpc, peer: '+49', filePath: file, caption: '' })
+    await sendMediaFile({ rpc, peer: '+49', account: ACC, filePath: file, caption: '' })
     assertTrue('empty caption is not sent as a second message', rpc.calls[0].params.message === undefined)
     assert('one message only', rpc.calls.length, 1)
   }
@@ -243,10 +246,43 @@ async function main() {
   // ── sendTyping ──
   {
     const rpc = fakeRpc()
-    await sendTyping({ rpc, peer: '+49', stop: false })
-    await sendTyping({ rpc, peer: '+49', stop: true })
-    assert('typing start params', rpc.calls[0], { method: 'sendTyping', params: { recipient: ['+49'], stop: false }, timeoutMs: 10000 })
-    assert('typing stop params', rpc.calls[1].params, { recipient: ['+49'], stop: true })
+    await sendTyping({ rpc, peer: '+49', account: ACC, stop: false })
+    await sendTyping({ rpc, peer: '+49', account: ACC, stop: true })
+    assert('typing start params', rpc.calls[0], { method: 'sendTyping', params: { recipient: ['+49'], stop: false, account: ACC }, timeoutMs: 10000 })
+    assert('typing stop params', rpc.calls[1].params, { recipient: ['+49'], stop: true, account: ACC })
+  }
+
+  // ── NEGATIVE CONTROL (mutant guard): "send without account" must FAIL ──
+  // The shared daemon serves every account; a send that omits `account` would
+  // let signal-cli pick an arbitrary sender. If a future change drops the guard
+  // and sends anyway, these assertions fail.
+  {
+    const rpc = fakeRpc()
+    let caught = null
+    try {
+      await sendText({ rpc, peer: '+49', text: 'hi' })
+    } catch (e) {
+      caught = e
+    }
+    assert('sendText without an account fails closed', caught?.code, ERR_NO_ACCOUNT)
+    assert('sendText without an account never hits the wire', rpc.calls.length, 0)
+
+    let mediaErr = null
+    try {
+      await sendMediaFile({ rpc, peer: '+49', filePath: '/definitely/missing.bin' })
+    } catch (e) {
+      mediaErr = e
+    }
+    assert('sendMediaFile without an account fails closed (before stat)', mediaErr?.code, ERR_NO_ACCOUNT)
+
+    let typingErr = null
+    try {
+      await sendTyping({ rpc, peer: '+49', stop: false })
+    } catch (e) {
+      typingErr = e
+    }
+    assert('sendTyping without an account fails closed', typingErr?.code, ERR_NO_ACCOUNT)
+    assert('no account-less request reached the wire', rpc.calls.length, 0)
   }
 
   // ── classifySendError ──

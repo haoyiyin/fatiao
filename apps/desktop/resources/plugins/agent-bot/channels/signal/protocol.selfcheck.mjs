@@ -18,6 +18,7 @@ import {
   SLUG,
   attachmentKey,
   attachmentList,
+  buildGetAttachmentParams,
   buildSendParams,
   buildTypingParams,
   attachmentFrameBytes,
@@ -230,7 +231,7 @@ function main() {
     assert('parse uri ignores junk', parseLinkUri('sgnl://otherthing?x=1'), '')
   }
 
-  // ── outbound params ──
+  // ── outbound params (multi-account: every send names its sender) ──
   {
     assert('send params text only', buildSendParams({ recipient: '+49', message: 'hi' }), { recipient: ['+49'], message: 'hi' })
     assert('send params with attachments', buildSendParams({ recipient: '+49', message: '', attachments: ['/tmp/a.pdf'] }), {
@@ -238,8 +239,28 @@ function main() {
       attachments: ['/tmp/a.pdf'],
     })
     assert('send params numbers quoted', buildSendParams({ recipient: 49 }).recipient, ['49'])
+    // The sender identity: signal-cli requires `account` in multi-account mode.
+    assert('send params carry the account', buildSendParams({ recipient: '+49', message: 'hi', account: '+491700000000' }), {
+      recipient: ['+49'],
+      message: 'hi',
+      account: '+491700000000',
+    })
+    assert('an empty account is omitted (not sent as "")', buildSendParams({ recipient: '+49', message: 'hi', account: '  ' }), {
+      recipient: ['+49'],
+      message: 'hi',
+    })
     assert('typing params start', buildTypingParams({ recipient: '+49' }), { recipient: ['+49'], stop: false })
     assert('typing params stop', buildTypingParams({ recipient: '+49', stop: true }), { recipient: ['+49'], stop: true })
+    assert('typing params carry the account', buildTypingParams({ recipient: '+49', account: '+491700000000' }), {
+      recipient: ['+49'],
+      stop: false,
+      account: '+491700000000',
+    })
+    assert('getAttachment params name the account', buildGetAttachmentParams({ id: 'a1', recipient: '+49', account: '+491700000000' }), {
+      id: 'a1',
+      recipient: '+49',
+      account: '+491700000000',
+    })
   }
 
   // ── numbers / allowlist ──

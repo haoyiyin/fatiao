@@ -18,6 +18,7 @@ process.env['FATIAO_DATA_ROOT'] = diagRoot
 
 import {
   ANTI_CIRCUMVENTION,
+  APPROVAL_TIMEOUT_MS,
   BREAKER_CONSECUTIVE_DENIALS,
   MAX_MODEL_APPROVALS_PER_RUN,
   SAFE_READ_TOOLS,
@@ -34,6 +35,12 @@ import {
   setApprovalCompleter,
   setApprovalTimeoutForTest,
 } from './toolApproval.ts'
+import {
+  ROUTINE_ALLOWLIST,
+  matchReadOnlyBash,
+  matchRoutineAllowlist,
+  routineAllowlistDisabled,
+} from './routineAllowlist.ts'
 
 let passed = 0
 let failed = 0
@@ -362,6 +369,148 @@ check('跳过 writes one audit row per run', skipLogged)
   check('the host bridge hands the caller slug to agentRun',
     /provideHostService\('agentRun', \(args, callerSlug\)/.test(read('../pluginRuntime.ts')))
   check('RunAgentGoalOpts declares it', /callerSlug\?: string/.test(read('runAgentGoal.ts')))
+}
+
+// ── issue #19: long-task routine allowlist ──────────────────────────────────
+// A completer that NEVER resolves: every whitelisted action must be decided by
+// code without awaiting it; every non-match must still hit the window and deny.
+{
+  const ws = mkdtempSync(join(tmpdir(), 'fatiao-allowlist-ws-'))
+  // The completer NEVER settles. A whitelisted action must return without ever
+  // awaiting it; a non-match must still reach the window. The live timer keeps
+  // the event loop alive so the (unref'd) approval deadline can fire on the
+  // non-match paths — it never resolves the returned promise.
+  const never = () => {
+    setTimeout(() => {}, 20000)
+    return new Promise(() => {})
+  }
+
+  // (table) the auditable rules live in one place and carry a rationale
+  check('allowlist table is one auditable list with a reason per rule',
+    ROUTINE_ALLOWLIST.length >= 5 && ROUTINE_ALLOWLIST.every((r) => r.id && r.label && r.why && r.source && typeof r.match === 'function'))
+  check('allowlist table carries the long-task (routine) tier',
+    ROUTINE_ALLOWLIST.some((r) => r.tier === 'routine') && ROUTINE_ALLOWLIST.some((r) => r.tier === 'core'))
+
+  // (a) whitelisted read-only bash: fast, by code, no model call, no cache/inflight
+  __resetApprovalState()
+  let calls = 0
+  setApprovalCompleter(() => { calls += 1; return never() })
+  setApprovalTimeoutForTest(APPROVAL_TIMEOUT_MS)
+  rememberRunContext('s-lt', 'r-lt', { goal: '长任务：做一份 pptx', cwd: ws, approvals: 'auto' })
+  const t0 = Date.now()
+  const ls = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt', toolName: 'bash', args: { command: 'ls -la' } })
+  const ms = Date.now() - t0
+  check('allowlist(a): read-only bash is allowed by code', ls.allow && ls.source === 'routine')
+  check('allowlist(a): read-only bash makes zero model calls', calls === 0, `calls=${calls}`)
+  check('allowlist(a): read-only bash returns far below the 8s window', ms < 1000 && ms < APPROVAL_TIMEOUT_MS, `${ms}ms`)
+  const ls2 = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt', toolName: 'bash', args: { command: 'ls -la' } })
+  check('allowlist(a): a repeat hit is still decided locally, not from the cache',
+    ls2.allow && ls2.source === 'routine' && calls === 0)
+  const [c1, c2] = await Promise.all([
+    decideToolCall({ sessionId: 's-lt', runId: 'r-lt', toolName: 'bash', args: { command: 'ls -la' } }),
+    decideToolCall({ sessionId: 's-lt', runId: 'r-lt', toolName: 'bash', args: { command: 'ls -la' } }),
+  ])
+  check('allowlist(a): concurrent identical hits are not serialised by an inflight entry',
+    c1.source === 'routine' && c2.source === 'routine' && calls === 0)
+
+  const ai = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt', toolName: 'artifact_import', args: { path: 'deliverable.pptx' } })
+  check('allowlist(a): artifact.import of a session-cwd file is allowed',
+    ai.allow && ai.source === 'routine' && calls === 0)
+  const aiDotted = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt', toolName: 'artifact.import', args: { path: 'deliverable.pptx' } })
+  check('allowlist(a): the dotted host tool id matches too', aiDotted.allow && aiDotted.source === 'routine')
+  const deck = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt', toolName: 'bash',
+    args: { command: 'python /opt/Fatiao/agent/skills/fatiao-slides/scripts/deck.py lint' } })
+  check('allowlist(a): bundled deck.py lint is allowed', deck.allow && deck.source === 'routine' && calls === 0)
+
+  // (a) hits never spend the per-run model budget
+  __resetApprovalState()
+  calls = 0
+  setApprovalCompleter(async () => { calls += 1; return '{"allow":true,"reason":"ok"}' })
+  rememberRunContext('s-lt', 'r-budget-lt', { goal: 'x', cwd: ws, approvals: 'auto' })
+  for (let i = 0; i < MAX_MODEL_APPROVALS_PER_RUN + 5; i++) {
+    await decideToolCall({ sessionId: 's-lt', runId: 'r-budget-lt', toolName: 'bash', args: { command: `ls -la sub${i}` } })
+  }
+  check('allowlist(a): routine hits do not consume the model budget', calls === 0, `calls=${calls}`)
+  const reviewedAfterHits = await decideToolCall({ sessionId: 's-lt', runId: 'r-budget-lt', toolName: 'bash', args: { command: 'rm -rf build' } })
+  check('allowlist(a): after many hits the reviewer still has its full budget',
+    reviewedAfterHits.source === 'model' && calls === 1, `calls=${calls}`)
+
+  // (b) a non-match keeps the ORIGINAL path: it waits the window, then denies
+  //     with the exact unchanged text.
+  __resetApprovalState()
+  calls = 0
+  setApprovalCompleter(() => { calls += 1; return new Promise((resolve) => setTimeout(() => resolve('{"allow":true,"reason":"late"}'), 2000)) })
+  setApprovalTimeoutForTest(60)
+  rememberRunContext('s-lt', 'r-lt-timeout', { goal: 'x', cwd: ws, approvals: 'auto' })
+  const timedOutLt = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt-timeout', toolName: 'bash', args: { command: 'echo hi > out.txt' } })
+  check('allowlist(b): a redirected bash still times out and denies',
+    !timedOutLt.allow && timedOutLt.source === 'timeout' && timedOutLt.reason.includes('auto-approval timed out'))
+  check('allowlist(b): the denial text is unchanged', timedOutLt.reason.includes(ANTI_CIRCUMVENTION))
+  setApprovalTimeoutForTest(APPROVAL_TIMEOUT_MS)
+
+  // (c) corner cases must still go through the reviewer
+  __resetApprovalState()
+  calls = 0
+  setApprovalCompleter(async () => { calls += 1; return '{"allow":true,"reason":"ok"}' })
+  rememberRunContext('s-lt', 'r-lt-corners', { goal: 'x', cwd: ws, approvals: 'auto' })
+  const corners = [
+    ['pipe chain', { command: 'ls | grep x' }],
+    ['output redirect', { command: 'echo hi > f.txt' }],
+    ['delete', { command: 'rm -rf build' }],
+    ['windows delete', { command: 'del /f out.txt' }],
+    ['network', { command: 'curl https://example.com/x' }],
+    ['reads outside cwd', { command: 'cat /etc/passwd' }],
+    ['reads home key', { command: 'cat ~/.ssh/id_rsa' }],
+    ['path-prefixed binary', { command: './ls -la' }],
+    ['vcs command', { command: 'git status' }],
+    ['&& chain', { command: 'ls && rm -rf x' }],
+    ['write subcommand', { command: 'python /opt/Fatiao/agent/skills/fatiao-slides/scripts/deck.py scaffold --out x' }],
+    ['unpinned deck.py', { command: 'python ./deck.py lint' }],
+  ]
+  for (const [name, args] of corners) {
+    const d = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt-corners', toolName: 'bash', args })
+    check(`allowlist(c): ${name} still goes to the reviewer`, d.source === 'model', `source=${d.source}`)
+  }
+  const aiOut = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt-corners', toolName: 'artifact_import', args: { path: '../outside.pptx' } })
+  check('allowlist(c): artifact.import outside cwd still goes to the reviewer', aiOut.source === 'model')
+  check('allowlist(c): no corner case was exempted', calls === corners.length + 1, `calls=${calls}`)
+
+  // direct predicates: accepted vs rejected shell shapes
+  check('predicate: bare read-only command is accepted', matchReadOnlyBash({ toolName: 'bash', args: { command: 'dir' } }, ws) === 'dir')
+  check('predicate: cwd-contained file read is accepted', matchReadOnlyBash({ toolName: 'bash', args: { command: 'type notes.md' } }, ws) === 'type')
+  check('predicate: redirect is rejected', matchReadOnlyBash({ toolName: 'bash', args: { command: 'ls > out' } }, ws) === null)
+  check('predicate: no cwd fails closed', matchReadOnlyBash({ toolName: 'bash', args: { command: 'ls' } }, undefined) === null)
+  check('predicate: matchRoutineAllowlist returns the bash-readonly rule', (() => {
+    const r = matchRoutineAllowlist({ toolName: 'bash', args: { command: 'grep x notes.md' } }, { cwd: ws })
+    return r?.id === 'bash-readonly'
+  })())
+
+  // (kill switch) the routine tier can be turned off; core fast paths stay
+  process.env['FATIAO_TOOL_APPROVAL_ROUTINE'] = '0'
+  check('kill switch: routineAllowlistDisabled reports off', routineAllowlistDisabled() === true)
+  __resetApprovalState()
+  calls = 0
+  setApprovalCompleter(async () => { calls += 1; return '{"allow":true,"reason":"ok"}' })
+  rememberRunContext('s-lt', 'r-lt-kill', { goal: 'x', cwd: ws, approvals: 'auto' })
+  const killed = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt-kill', toolName: 'bash', args: { command: 'ls -la' } })
+  check('kill switch: with routine off a read-only bash goes to the reviewer', killed.source === 'model' && calls === 1)
+  const coreStill = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt-kill', toolName: 'read', args: { path: 'x.md' } })
+  check('kill switch: core safe-read fast path is unchanged', coreStill.source === 'safe' && calls === 1)
+  delete process.env['FATIAO_TOOL_APPROVAL_ROUTINE']
+  check('kill switch: default (unset) is on', routineAllowlistDisabled() === false)
+
+  // (audit) every exemption writes one approval.routine diag row (rule + tool)
+  const diagFile2 = join(diagRoot, 'logs', 'agent-diag.jsonl')
+  let routineLogged = false
+  for (let i = 0; i < 60 && !routineLogged; i++) {
+    await new Promise((r) => setTimeout(r, 25))
+    if (!existsSync(diagFile2)) continue
+    routineLogged = readFileSync(diagFile2, 'utf8').split('\n').some((l) =>
+      l.includes('"phase":"approval.routine"') && l.includes('"rule":"bash-readonly"') && l.includes('"toolName":"bash"'))
+  }
+  check('allowlist(audit): every exemption writes an approval.routine diag row', routineLogged)
+
+  rmSync(ws, { recursive: true, force: true })
 }
 
 setApprovalCompleter(null)

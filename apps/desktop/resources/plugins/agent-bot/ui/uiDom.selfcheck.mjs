@@ -213,7 +213,7 @@ const driver = `
           feishu: { zh: '飞书 / Lark', en: 'Feishu / Lark' },
           signal: { zh: 'Signal', en: 'Signal' },
         }[id],
-        caps: { multiAccount: id !== 'wechat' && id !== 'signal' },
+        caps: { multiAccount: true },
         enabled: true,
         connected: 0,
         error: '',
@@ -268,8 +268,7 @@ const driver = `
       }
       if (method === 'globalGet' || method === 'globalSet') return { enabled: true };
       if (method === 'channelSet') {
-        var fixed = args.channel === 'wechat' || args.channel === 'signal';
-        var botId = fixed ? 'account' : args.agentId;
+        var botId = args.botId || args.agentId;
         DB.bindings = DB.bindings.filter(function (b) { return b.agentId !== args.agentId; }).concat([{ agentId: args.agentId, channel: args.channel, botId: botId }]);
         return { agentId: args.agentId, channel: args.channel, botId: botId };
       }
@@ -290,25 +289,74 @@ const driver = `
             if (!bots) bots = [Object.assign({}, MOCK.feishuBot, { connected: !!connected, denied: DB.denied })];
             return { enabled: true, state: connected ? 'online' : 'off', bots: bots, botCount: bots.length, totalPeers: 0, outbox: 0, config: {} };
           }
+          if (ch === 'wechat' || ch === 'signal') {
+            // Per-account rows: this account's own connection, never the channel's.
+            if (!bots) bots = [{ id: bind.botId || ch }];
+            var rows2 = bots.map(function (b) {
+              var on = String(b.id) === String(DB.connectedBot) || !!DB.accountConnected[ch];
+              return Object.assign({}, b, {
+                connected: on,
+                state: on ? 'connected' : 'logged-out',
+                accountId: b.accountId,
+                phone: b.phone,
+              });
+            });
+            var anyOn = rows2.some(function (r) { return r.connected; });
+            return {
+              enabled: true,
+              state: anyOn ? 'connected' : 'logged-out',
+              connected: anyOn,
+              bots: rows2,
+              botCount: rows2.length,
+              totalPeers: 0,
+              outbox: 0,
+              config: {},
+              runtime: { ready: true, supported: true },
+            };
+          }
           if (!bots) bots = [{ id: bind.botId || ch, connected: !!connected, state: connected ? 'connected' : 'idle', denied: DB.denied }];
           return { enabled: true, state: connected ? 'connected' : 'logged-out', connected: !!connected, bots: bots, botCount: bots.length, totalPeers: 0, outbox: 0, config: {} };
         }
         if (m === 'botsAllowPeer') { DB.denied = null; return { ok: true }; }
         if (m === 'botsAdd') {
-          var draftId = ch === 'telegram' ? 'telegram-draft' : ch + '-draft';
-          DB.bots[ch] = [{ id: draftId, label: (args.args.bot && args.args.bot.label) || 'B', hasToken: true, enabled: true }];
+          var draftId = ch === 'telegram' ? 'telegram-draft' : (ch === 'wechat' ? 'wx-draft' : (ch === 'signal' ? 'sg-draft' : ch + '-draft'));
+          var newRow = { id: draftId, label: (args.args.bot && args.args.bot.label) || 'B', hasToken: !!(args.args.bot && args.args.bot.secret), enabled: ch === 'telegram' };
+          if (ch === 'wechat') newRow.accountId = 'wxid_' + draftId;
+          if (ch === 'signal') newRow.phone = '+8613800000000';
+          DB.bots[ch] = (DB.bots[ch] || []).filter(function (b) { return String(b.id) !== draftId; }).concat([newRow]);
+          if (ch === 'wechat') return { bot: { id: draftId }, qr: QR, expiresInMs: 300000, bots: DB.bots[ch] };
+          if (ch === 'signal') return { botId: draftId, qr: QR, expiresInMs: 300000, bots: DB.bots[ch] };
           return { bots: DB.bots[ch] };
         }
-        if (m === 'botsList') {
-          if (DB.bots[ch]) return { max: 5, bots: DB.bots[ch] };
-          if (ch === 'feishu') return { max: 5, bots: [Object.assign({}, MOCK.feishuBot, { id: bind.botId || 'fb1' })] };
-          return { max: 5, bots: [{ id: bind.botId || ch, label: 'B', username: 'x_bot', hasToken: false, enabled: false }] };
+        if (m === 'botsSetEnabled') {
+          if (DB.bots[ch]) {
+            DB.bots[ch] = DB.bots[ch].map(function (b) {
+              return String(b.id) === String(args.args.botId) ? Object.assign({}, b, { enabled: args.args.enabled === true }) : b;
+            });
+          }
+          return { ok: true, bots: DB.bots[ch] || [] };
         }
-        if (m === 'allowlistText' && ch === 'wechat') return { text: '' };
+        if (m === 'botsReconnect') return { ok: true, bots: DB.bots[ch] || [] };
+        if (m === 'botsRemove') {
+          // ONE account at a time — never a channel-level logout.
+          if (DB.bots[ch]) DB.bots[ch] = DB.bots[ch].filter(function (b) { return String(b.id) !== String(args.args.botId); });
+          if (String(DB.connectedBot) === String(args.args.botId)) DB.connectedBot = '';
+          DB.accountConnected[ch] = false;
+          return { ok: true, bots: DB.bots[ch] || [] };
+        }
+        if (m === 'botsList') {
+          if (DB.bots[ch]) return { max: 0, bots: DB.bots[ch] };
+          if (ch === 'feishu') return { max: 0, bots: [Object.assign({}, MOCK.feishuBot, { id: bind.botId || 'fb1' })] };
+          return { max: 0, bots: [{ id: bind.botId || ch, label: 'B', username: 'x_bot', hasToken: false, enabled: false }] };
+        }
+        if (m === 'loginStart' && ch === 'wechat') return { botId: args.args.botId || '', qr: QR, expiresInMs: 300000 };
+        if (m === 'allowlistText') return { text: '' };
         if (m === 'pairStart' && ch === 'feishu') return { status: 'polling', userCode: 'UC-1', qr: QR, intervalMs: 100000 };
         if (m === 'pairPoll' && ch === 'feishu') return { status: 'polling' };
         if (m === 'pairStart' && ch === 'qq') return { status: 'pending', qr: QR, expiresInMs: 300000 };
+        if (m === 'pairStart' && ch === 'signal') return { status: 'pending', botId: args.args.botId || '', qr: QR, expiresInMs: 300000 };
         if (m === 'pairPoll' && ch === 'qq') return { status: 'pending' };
+        if (m === 'pairCancel') return { status: 'cancelled' };
         return { ok: true };
       }
       return {};
@@ -398,14 +446,17 @@ const driver = `
       cfgRoot.innerText.slice(0, 200));
     var wechatOut = rows.length ? rows[0].querySelector('button') : null;
     ok('an already connected channel is disconnectable from here', !!wechatOut && wechatOut.disabled !== true);
-    var beforeLogout = callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'logout'; }).length;
+    var beforeRemovals = callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'botsRemove'; }).length;
     if (wechatOut) wechatOut.click();
     await waitFor(function () { return qsa('.ant-popover button').filter(function (b) { return norm(b.textContent) === '确定' && visible(b); })[0]; }, 5000, 'the disconnect confirm');
     qsa('.ant-popover button').filter(function (b) { return norm(b.textContent) === '确定' && visible(b); })[0].click();
     await waitFor(function () {
-      return callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'logout'; }).length === beforeLogout + 1;
-    }, 5000, 'the channel logout from the config page');
-    ok('disconnecting from the config page calls the channel own logout', true);
+      return callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'botsRemove'; }).length === beforeRemovals + 1;
+    }, 5000, 'the per-account removal from the config page');
+    ok('disconnecting from the config page removes the channel records one account at a time (never a channel-level logout)',
+      callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'botsRemove'; })[beforeRemovals].args.args.botId === 'account');
+    ok('the UI never calls a channel-level logout',
+      callArgs('channelCall').every(function (c) { return c.args.method !== 'logout'; }));
     DB.accountConnected.wechat = false;
     await waitFor(function () { return cfgRoot.innerText.indexOf('已断开') >= 0; }, 6000, 'the disconnected notice');
     ok('the row reports the disconnect in place', cfgRoot.innerText.indexOf('已断开') >= 0);
@@ -525,17 +576,15 @@ const driver = `
     // ── create (v7): the channel list first, the agent only after the channel is ready ──
     clickText('创建智能体');
     await waitFor(function () { return bodyText().indexOf('选一个要连接的渠道') >= 0; }, 4000, 'channel picker');
-    ok('create opens a modal with the five channels and both feishu brands',
+    ok('create opens a modal with the five channels and both feishu brands — NONE greyed (every channel is multi-account)',
       qsa('.ant-modal').length === 1 &&
-      ['微信 · 已被「别的助手」占用', 'Telegram', 'QQ', '飞书', 'Lark', 'Signal'].every(function (t) { return withText(document.body, t).length > 0; }) &&
+      ['微信', 'Telegram', 'QQ', '飞书', 'Lark', 'Signal'].every(function (t) { return withText(document.body, t).length > 0; }) &&
+      bodyText().indexOf('已被') < 0 &&
       textareas().length === 0);
-    var ownedWechat = withText(document.body, '微信 · 已被「别的助手」占用')[0];
-    ok('an owned single-account channel is greyed out with the owner and NOT clickable',
-      !!ownedWechat && ownedWechat.disabled === true,
-      ownedWechat ? ownedWechat.className : 'wechat entry missing');
-    if (ownedWechat) ownedWechat.click();
-    await sleep(200);
-    ok('clicking a greyed-out channel creates nothing', callArgs('agentCreateWithChannel').length === 0 && bodyText().indexOf('选一个要连接的渠道') >= 0);
+    var wechatEntry = withText(document.body, '微信')[0];
+    ok('a channel another agent already uses stays clickable (no single-account owner)',
+      !!wechatEntry && wechatEntry.disabled !== true,
+      wechatEntry ? wechatEntry.className : 'wechat entry missing');
 
     clickText('Telegram');
     await sleep(300);
@@ -695,9 +744,9 @@ const driver = `
     await waitFor(function () { return qsa('.ant-popover button').filter(function (b) { return norm(b.textContent) === '确定' && visible(b); })[0]; }, 5000, 'unbind confirm');
     qsa('.ant-popover button').filter(function (b) { return norm(b.textContent) === '确定' && visible(b); })[0].click();
     await waitFor(function () { return bodyText().indexOf('选择渠道') >= 0; }, 5000, 'the channel picker after unbinding');
-    var wechatLabel = withText(document.body, '微信 · 已被「别的助手」占用')[0];
-    ok('a single-account channel owned by another agent is disabled with the owner name',
-      !!wechatLabel && wechatLabel.classList.contains('ant-radio-button-wrapper-disabled'),
+    var wechatLabel = withText(document.body, '微信')[0];
+    ok('a channel another agent uses is still selectable in the edit picker (no owner, no cap)',
+      !!wechatLabel && !wechatLabel.classList.contains('ant-radio-button-wrapper-disabled'),
       wechatLabel ? wechatLabel.className : 'wechat radio missing');
     clickText('QQ');
     await waitFor(function () { return callArgs('channelSet').some(function (c) { return c.args.channel === 'qq' && c.args.agentId === 'a1'; }); }, 5000, 'channelSet');
@@ -712,21 +761,32 @@ const driver = `
     ok('deleting the last agent returns to the list (empty state renders nothing)',
       bodyText().indexOf('还没有智能体') < 0 && withText(document.body, '创建智能体').length > 0 && textareas().length === 0, bodyText().slice(0, 160));
 
-    // ── v11: an already connected channel is REUSED (the agent is created at
-    //    once). The stale-config case is cleared by 移除渠道, which now wipes the
-    //    channel's own configuration, not by a second button in this modal.
+    // ── the create flow offers an ALREADY PAIRED account: the agent is created
+    //    the moment that account is chosen (选用), bound to ITS id. A paired
+    //    account that is NOT ready would stay visible and rebindable instead.
     var beforeReuse = callArgs('agentCreateWithChannel').length;
+    var beforeChannelSets = callArgs('channelSet').length;
     DB.bindings = DB.bindings.filter(function (b) { return b.channel !== 'wechat'; });
-    DB.accountConnected.wechat = true;
+    DB.bots.wechat = [{ id: 'w-free', accountId: 'wxid_free', enabled: true, hasToken: true }];
+    DB.connectedBot = 'w-free';
     clickText('创建智能体');
     await waitFor(function () { return withText(document.body, '微信').length > 0; }, 5000, 'the create modal (reuse case)');
-    await waitFor(function () { var b = withText(document.body, '微信')[0]; return b && b.disabled !== true; }, 9000, 'the wechat entry to become clickable');
     clickText('微信');
-    await waitFor(function () { return callArgs('agentCreateWithChannel').length === beforeReuse + 1; }, 8000, 'the reuse create');
-    ok('a channel that is already connected is reused: the agent is created without a second confirmation',
+    await waitFor(function () { return withText(document.body, '选用').length > 0; }, 8000, 'the unbound wechat account');
+    ok('an existing unbound account is offered in the create flow, labelled 未绑定',
+      norm(bodyText()).indexOf('wxid_free') >= 0 && norm(bodyText()).indexOf('未绑定') >= 0,
+      norm(bodyText()).slice(-220));
+    var useBtn = withText(document.body, '选用')[0];
+    ok('the unbound account offers 选用', !!useBtn);
+    if (useBtn) useBtn.click();
+    await waitFor(function () { return callArgs('agentCreateWithChannel').length === beforeReuse + 1; }, 8000, 'the create for the chosen account');
+    ok('choosing a paired account creates the agent bound to THAT account id (botId) — no extra confirm',
       callArgs('agentCreateWithChannel')[beforeReuse].args.channel === 'wechat' &&
+      callArgs('agentCreateWithChannel')[beforeReuse].args.botId === 'w-free' &&
       bodyText().indexOf('这个渠道已经连接过了') < 0,
       JSON.stringify(callArgs('agentCreateWithChannel')[beforeReuse].args));
+    ok('the create flow binds nothing itself (channelSet is only the edit-page switcher)',
+      callArgs('channelSet').length === beforeChannelSets);
     await waitFor(function () { return bodyText().indexOf('已创建') >= 0; }, 8000, 'the success line');
     await clickEnabled('完成');
     // The close must be asserted on something NON-vacuous: the wechat draft
@@ -740,10 +800,58 @@ const driver = `
         bodyText().indexOf('已创建') < 0;
     }, 5000, 'the modal to close after the reuse create');
     DB.accountConnected.wechat = false;
+    DB.connectedBot = '';
+    delete DB.bots.wechat;
     DB.agents = DB.agents.filter(function (a) { return a.id !== 'a2'; });
     DB.bindings = DB.bindings.filter(function (b) { return b.agentId !== 'a2'; });
     if (!DB.bindings.some(function (b) { return b.channel === 'wechat'; })) DB.bindings = DB.bindings.concat([{ agentId: 'a9', channel: 'wechat', botId: 'account' }]);
     await waitFor(function () { return bodyText().indexOf('微信 agent') < 0; }, 9000, 'the fixture to be restored (the list poll drops the reused agent)');
+
+    // ── v14: 微信 is PER ACCOUNT — one row per account, per-account controls ──
+    DB.bots.wechat = [
+      { id: 'w-a', accountId: 'wxid_alpha', enabled: true, hasToken: true },
+      { id: 'w-b', accountId: 'wxid_beta', enabled: false, hasToken: true },
+    ];
+    DB.agents = DB.agents.concat([{ id: 'a3', name: '双号助手', persona: '', reuseFatiaoSkills: true, replyProgress: 'verbose' }]);
+    DB.bindings = DB.bindings.filter(function (b) { return b.channel !== 'wechat'; }).concat([{ agentId: 'a3', channel: 'wechat', botId: 'w-a' }]);
+    await waitFor(function () { return norm(bodyText()).indexOf('双号助手') >= 0; }, 9000, 'the two-account agent row');
+    clickRow('双号助手');
+    await waitFor(function () { return withText(document.body, '添加账号').length > 0; }, 8000, 'the wechat account panel');
+    ok('the wechat panel lists one row per account (the account ids are the row names)',
+      norm(bodyText()).indexOf('wxid_alpha') >= 0 && norm(bodyText()).indexOf('wxid_beta') >= 0,
+      norm(bodyText()).slice(-260));
+    var switches2 = qsa('.ant-switch').filter(visible).filter(function (s) { return s.getAttribute('aria-label') === '启用'; });
+    ok('each account has its own enable switch', switches2.length >= 2, 'switches=' + switches2.length);
+    var beforeSetEnabled = callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'botsSetEnabled'; }).length;
+    if (switches2[1]) switches2[1].click();
+    await waitFor(function () {
+      return callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'botsSetEnabled'; }).length === beforeSetEnabled + 1;
+    }, 5000, 'the per-account enable call');
+    var en = callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'botsSetEnabled'; })[beforeSetEnabled];
+    ok('the enable switch is addressed to THAT account (botId), not the channel',
+      en && en.args.args.botId === 'w-b' && en.args.args.enabled === true, en ? JSON.stringify(en.args.args) : 'no call');
+    ok('no channel-level logout is ever called',
+      callArgs('channelCall').every(function (c) { return c.args.method !== 'logout'; }));
+    // Let the enable re-render land before touching the (re-created) row buttons.
+    await sleep(400);
+    var delBtns = qsa('button[aria-label="删除"]').filter(visible);
+    ok('every row has its own 删除 control', delBtns.length >= 2, 'del=' + delBtns.length);
+    var beforeRemove2 = callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'botsRemove'; }).length;
+    if (delBtns[1]) delBtns[1].click();
+    await waitFor(function () { return qsa('.ant-popover button').filter(function (b) { return norm(b.textContent) === '确定' && visible(b); })[0]; }, 5000, 'the per-account remove confirm');
+    qsa('.ant-popover button').filter(function (b) { return norm(b.textContent) === '确定' && visible(b); })[0].click();
+    await waitFor(function () {
+      return callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'botsRemove'; }).length === beforeRemove2 + 1;
+    }, 5000, 'the per-account removal');
+    var rm = callArgs('channelCall').filter(function (c) { return c.args.channel === 'wechat' && c.args.method === 'botsRemove'; })[beforeRemove2];
+    ok('removing one account targets it by id and leaves the other one alone',
+      rm && rm.args.args.botId === 'w-b' && norm(bodyText()).indexOf('wxid_alpha') >= 0, rm ? JSON.stringify(rm.args.args) : 'no call');
+    clickText('← 返回');
+    await waitFor(function () { return withText(document.body, '创建智能体').length > 0; }, 6000, 'the list after the account panel');
+    DB.agents = DB.agents.filter(function (a) { return a.id !== 'a3'; });
+    DB.bindings = DB.bindings.filter(function (b) { return b.agentId !== 'a3'; });
+    if (!DB.bindings.some(function (b) { return b.channel === 'wechat'; })) DB.bindings = DB.bindings.concat([{ agentId: 'a9', channel: 'wechat', botId: 'account' }]);
+    delete DB.bots.wechat;
 
     out.done = true;
   } catch (e) {
@@ -809,7 +917,17 @@ const server = createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const port = server.address().port
 const home = mkdtempSync(join(tmpdir(), 'fatiao-agentbot-uiDom-'))
-const debugPort = 9000 + (process.pid % 900)
+// A PID-derived port can collide with a leftover headless Chrome from a sibling
+// suite — /json/list then answers from THAT browser and we drive the wrong page.
+// Ask the OS for a free port instead.
+const debugPort = await new Promise((resolve, reject) => {
+  const s = createServer()
+  s.on('error', reject)
+  s.listen(0, '127.0.0.1', () => {
+    const p = s.address().port
+    s.close(() => resolve(p))
+  })
+})
 const child = spawn(
   chrome,
   [
@@ -822,7 +940,7 @@ const child = spawn(
     `--remote-debugging-port=${debugPort}`,
     'about:blank',
   ],
-  { stdio: ['ignore', 'pipe', 'pipe'] },
+  { stdio: ['ignore', 'pipe', 'pipe'], detached: true },
 )
 let stderr = ''
 child.stderr.on('data', (d) => {
@@ -895,10 +1013,16 @@ try {
   console.error(`FAIL - uiDom.selfcheck harness: ${String(e?.stack || e)}`)
   if (stderr.trim()) console.error(`chrome stderr: ${stderr.split('\n').slice(-3).join(' | ')}`)
 } finally {
+  // detached => the child is a process-group leader: kill the WHOLE group, so no
+  // headless Chrome (or its renderer children) survives this suite.
   try {
-    child.kill('SIGKILL')
+    process.kill(-child.pid, 'SIGKILL')
   } catch {
-    /* already gone */
+    try {
+      child.kill('SIGKILL')
+    } catch {
+      /* already gone */
+    }
   }
   server.close()
   try {

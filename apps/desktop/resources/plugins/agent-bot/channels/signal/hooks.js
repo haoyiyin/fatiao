@@ -18,6 +18,7 @@
 // Every hook is wrapped in try/catch — a spool failure must never break the run.
 
 import { enqueueOutbox as defaultEnqueueOutbox } from './outbox.js'
+import { getBot } from './bots.js'
 import { absoluteFilePath, canonicalFilePath } from '../../filekey.js'
 
 // Appended to the system prompt for this channel's sessions only.
@@ -212,12 +213,29 @@ export function createHooks(host) {
     return s && typeof s === 'object' && s.peerKey ? s : null
   }
 
-  /** Gateway ON + channel ON + linked account (fail-closed; never spool otherwise). */
+  /** One log line per (bot, sender) — never a user-visible surface. */
+  const warnedOnce = new Set()
+  function warnOnce(key, message) {
+    if (warnedOnce.has(key)) return
+    warnedOnce.add(key)
+    log(message)
+  }
+
+  /**
+   * Gateway ON + channel ON + the SESSION's account is linked and enabled. The
+   * reply belongs to ONE account now: spooling for an unknown/disabled/unlinked
+   * bot must fail closed, or a reply could leave through the wrong identity.
+   */
   function spoolable(hookCtx) {
-    if (!sessionOf(hookCtx)) return false
+    const session = sessionOf(hookCtx)
+    if (!session) return false
     const pack = host.readPackConfig()
     const channel = host.readChannelConfig()
-    return pack?.enabled !== false && channel?.enabled === true && typeof channel.account === 'string' && channel.account !== ''
+    if (pack?.enabled === false || channel?.enabled !== true) return false
+    const botId = String(session.botId || '')
+    if (!botId) return false
+    const bot = getBot(host.dataDir, botId)
+    return Boolean(bot && bot.enabled === true && bot.hasAccount === true)
   }
 
   /** 过程消息 level — from the AGENT record via the pack extension. */
@@ -235,7 +253,9 @@ export function createHooks(host) {
 
   function enqueue(hookCtx, entry) {
     try {
-      outbox.enqueue(host.dataDir, entry)
+      const session = sessionOf(hookCtx)
+      // The account is part of the entry: the drain picks the sender from it.
+      outbox.enqueue(host.dataDir, { botId: session?.botId ? String(session.botId) : '', ...entry })
       return true
     } catch (e) {
       log(`outbox enqueue failed: ${errText(e)}`)

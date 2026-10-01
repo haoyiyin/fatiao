@@ -14,9 +14,8 @@
 //          directly underneath, plus 「← 返回」 top-left.
 //
 // Creating = the 「创建智能体」 MODAL, channel FIRST and agent LAST:
-//   1. pick one of the five channels (feishu and Lark are two entries). A
-//      single-account channel another agent already owns is greyed out and not
-//      clickable.
+//   1. pick one of the five channels (feishu and Lark are two entries). Every
+//      channel is MULTI-ACCOUNT: nothing is ever greyed out for being "owned".
 //   2. the SAME modal shows that channel's pairing/credential panel with NO
 //      agent (agent: null). The panel talks to the channel; the channel writes
 //      its own bot/account record and nothing is bound yet.
@@ -24,8 +23,9 @@
 //      agentCreateWithChannel({channel, brand?, locale, botId?}) — the name is
 //      `<channel label> agent`, the persona is empty, reuse is on — then shows
 //      the success line, drops the QR and closes on 完成. Dismissing earlier
-//      creates NOTHING (no half-configured agent); the page never navigates to
-//      the edit view from this flow.
+//      creates NOTHING (no half-configured agent); a pairing that was cancelled
+//      leaves its unbound account visible and rebindable. The page never
+//      navigates to the edit view from this flow.
 // The three onboarding questions are asked by the agent itself, ONE per turn,
 // once the user messages it: no channel ever sends the first message, and no
 // panel promises it will (the post-pair line just points at the channel).
@@ -47,6 +47,10 @@
 //   status | channelCall({channel, method, args})
 //   agentMemory({agentId, op}) — the selected agent's memory: op 'list' reads it
 //   (entries are written by chatting with the agent), op 'clear' wipes it.
+//   agentCron({agentId, op, jobId?}) — one agent's OWN scheduled tasks: op 'list'
+//   reads them (jobs are created by chatting with the agent, never here),
+//   'toggle' flips enabled, 'remove' deletes, 'run' fires now. The block renders
+//   only when the agent has jobs; the delivery target never reaches the page.
 // skillsAdd / bindingsAdd / bindingsRemove no longer exist — own skills are
 // created BY CHATTING with the agent, channels are bound by channelSet.
 //
@@ -133,6 +137,21 @@ return (ctx) => {
       'mem.count': '{n} 条',
       'mem.clear': '清空记忆',
       'mem.clearConfirm': '清空这个智能体的记忆？它自己写下的内容会全部删掉，之后重新积累。',
+      'cron.title': '定时任务',
+      'cron.count': '{n} 条',
+      'cron.untitled': '未命名任务',
+      'cron.next': '下次',
+      'cron.last': '上次',
+      'cron.never': '未运行',
+      'cron.enable': '启用',
+      'cron.disable': '停用',
+      'cron.run': '立即执行',
+      'cron.delete': '删除',
+      'cron.deleteConfirm': '删除这个定时任务？删掉后就不会再触发，已经积累的执行记录也会一起清除。',
+      'cron.status.ok': '成功',
+      'cron.status.fail': '失败',
+      'cron.status.skipped': '已跳过',
+      'cron.status.running': '执行中',
       'ch.pick': '选择渠道',
       'ch.hint': '一个智能体绑一个渠道：选中它，再把下面的凭证填完或扫码。这个渠道收到的消息由这个智能体回答。',
       'ch.advanced': '高级',
@@ -147,6 +166,7 @@ return (ctx) => {
       'reason.stale-event': '过期消息，已跳过',
       'reason.run-failed': '这次回复没有跑完',
       'reason.pair-expired': '二维码已过期，重新生成即可',
+      'reason.bot-taken': '这个账号已改由别的智能体使用，原智能体显示不在线',
       'ch.switched': '已换到新渠道，原渠道已解绑。',
       'ch.taken': '已被「{name}」占用',
       'ch.clear': '移除渠道',
@@ -171,6 +191,9 @@ return (ctx) => {
       'ch.cancel': '取消',
       'ch.test': '验证',
       'ch.reconnect': '重连',
+      'ch.enable': '启用',
+      'ch.use': '选用',
+      'ch.unbound': '未绑定',
       'state.disabled': '已停用',
       'state.offline': '未连接',
       'state.connected': '已连接',
@@ -229,6 +252,21 @@ return (ctx) => {
       'mem.count': '{n} entries',
       'mem.clear': 'Clear memory',
       'mem.clearConfirm': 'Clear this agent’s memory? Everything it wrote for itself is removed; it collects again from scratch.',
+      'cron.title': 'Scheduled',
+      'cron.count': '{n}',
+      'cron.untitled': 'Untitled task',
+      'cron.next': 'Next',
+      'cron.last': 'Last',
+      'cron.never': 'Never',
+      'cron.enable': 'Enable',
+      'cron.disable': 'Disable',
+      'cron.run': 'Run now',
+      'cron.delete': 'Delete',
+      'cron.deleteConfirm': 'Delete this scheduled task? It will stop firing and its run history is removed too.',
+      'cron.status.ok': 'OK',
+      'cron.status.fail': 'Failed',
+      'cron.status.skipped': 'Skipped',
+      'cron.status.running': 'Running',
       'ch.pick': 'Channel',
       'ch.hint': 'One channel per agent: pick it, then finish the form or scan below. Messages that arrive on it run as this agent.',
       'ch.advanced': 'Advanced',
@@ -243,6 +281,7 @@ return (ctx) => {
       'reason.stale-event': 'Stale message — skipped',
       'reason.run-failed': 'The reply did not finish',
       'reason.pair-expired': 'The QR code expired — generate a new one',
+      'reason.bot-taken': 'Another agent now uses this account; the previous one shows offline',
       'ch.switched': 'Switched to the new channel; the previous one was unbound.',
       'ch.taken': 'Used by {name}',
       'ch.clear': 'Remove channel',
@@ -267,6 +306,9 @@ return (ctx) => {
       'ch.cancel': 'Cancel',
       'ch.test': 'Test',
       'ch.reconnect': 'Reconnect',
+      'ch.enable': 'Enable',
+      'ch.use': 'Use',
+      'ch.unbound': 'Unbound',
       'state.disabled': 'Disabled',
       'state.offline': 'Offline',
       'state.connected': 'Connected',
@@ -369,10 +411,17 @@ return (ctx) => {
     return uiLang() === 'zh' ? l.zh || l.en || id : l.en || l.zh || id
   }
 
-  /** The agent's single bot record inside one channel status snapshot. */
+  /**
+   * ONE bot/account record inside a channel status snapshot, resolved BY ID.
+   * The old `|| bots[0]` fallback silently handed an unknown/renamed id the
+   * channel's FIRST record — harmless with one account, another agent's account
+   * once a channel holds N. An unknown id now resolves to nothing.
+   */
   const botOf = (snap, botId) => {
+    const want = String(botId || '')
+    if (!want) return null
     const bots = Array.isArray(snap && snap.bots) ? snap.bots : []
-    return bots.find((b) => b && String(b.id) === String(botId)) || bots[0] || null
+    return bots.find((b) => b && String(b.id) === want) || null
   }
 
   /** Ready = the channel itself reports the account/bot connected. */
@@ -380,23 +429,34 @@ return (ctx) => {
     if (!snap) return false
     const bot = botOf(snap, botId)
     if (bot && bot.connected === true) return true
+    // With an explicit bot id an unknown record proves nothing (never fall back
+    // to the channel-level state of some other account).
+    if (String(botId || '') !== '') return false
     const state = String(snap.state || '')
     return state === 'connected' || state === 'online' || state === 'starting'
   }
 
   /**
    * Configured = the channel already holds a credentialed record / signed-in
-   * account. A freshly bound agent owns a bare empty-credential shell, so the
-   * page must show the pairing UI instead of a 移除渠道 button.
+   * account. With an explicit bot id only THAT account counts: a freshly bound
+   * agent owns a bare empty-credential shell, so the page must show the pairing
+   * UI instead of a 移除渠道 button — and another account being configured must
+   * never light up this binding.
    */
   const snapshotConfigured = (snap, botId) => {
     if (!snap) return false
+    const want = String(botId || '')
     const bot = botOf(snap, botId)
-    if (
-      bot &&
-      (bot.hasToken === true || bot.hasSecret === true || bot.connected === true || bot.enabled === true || String(bot.appId || '').trim() !== '' || String(bot.accountId || '').trim() !== '')
-    ) {
-      return true
+    if (want !== '') {
+      return Boolean(
+        bot &&
+          (bot.hasToken === true ||
+            bot.hasSecret === true ||
+            bot.connected === true ||
+            bot.enabled === true ||
+            String(bot.appId || '').trim() !== '' ||
+            String(bot.accountId || bot.phone || '').trim() !== ''),
+      )
     }
     const state = String(snap.state || '')
     return Boolean(
@@ -408,11 +468,69 @@ return (ctx) => {
     )
   }
 
-  /** Single-account channels can be owned by ONE agent only. */
-  const multiAccount = (channels, id) => {
-    const entry = (Array.isArray(channels) ? channels : []).find((c) => c && c.channel === id)
-    return !(entry && entry.caps && entry.caps.multiAccount === false)
+  /**
+   * The account rows the UI may show: the channel's own bot records minus the
+   * ids OTHER agents already bound. The create-flow draft panel must never see
+   * — nor adopt — another agent's account, and the edit view shows this agent's
+   * account plus any unbound leftover (rebindable after a cancelled pairing).
+   */
+  const accountRows = (snap, excludeIds) => {
+    const excluded = new Set((excludeIds || []).map((id) => String(id)))
+    const bots = Array.isArray(snap && snap.bots) ? snap.bots : []
+    return bots.filter((b) => b && b.id && !excluded.has(String(b.id)))
   }
+
+  /** The account's display name: 微信 accountId / Signal phone / label. */
+  const accountNameOf = (bot) =>
+    String((bot && (bot.accountId || bot.phone || bot.maskedAccount || bot.label || bot.id)) || '')
+
+  /** Per-account status dot. */
+  const accountDot = (bot) => {
+    const st = String((bot && bot.state) || '')
+    if (bot && bot.connected === true) return '#52c41a'
+    if (st === 'connected' || st === 'online') return '#52c41a'
+    if (st === 'error' || st === 'paused' || st === 'expired') return '#faad14'
+    return '#8c8c8c'
+  }
+
+  /**
+   * One account row: status dot + account name + per-account controls (enable /
+   * reconnect / remove). A plain element factory (no hooks) so N rows can never
+   * shift another component's hook namespace.
+   */
+  const accountRowEl = ({ bot, busy, extra, removeTitle, onToggle, onReconnect, onRemove, onSelect }) =>
+    h(
+      'div',
+      {
+        key: String(bot.id),
+        style: {
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          padding: '6px 8px',
+          border: '1px solid var(--ft-border, #e5e7eb)',
+          borderRadius: 8,
+          marginBottom: 6,
+          boxSizing: 'border-box',
+        },
+      },
+      h('span', { style: { color: accountDot(bot), fontSize: 10 } }, '●'),
+      h(
+        Text,
+        { strong: true, style: { fontSize: 13, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+        accountNameOf(bot),
+      ),
+      bot.enabled === false ? h(Tag, null, tk('state.disabled')) : null,
+      extra || null,
+      onSelect ? h(Btn, { size: 'small', disabled: busy, onClick: () => onSelect(bot.id) }, tk('ch.use')) : null,
+      h(Switch, { checked: bot.enabled !== false, disabled: busy, 'aria-label': tk('ch.enable'), onChange: (v) => onToggle(bot.id, v === true) }),
+      h(Btn, { size: 'small', disabled: busy, onClick: () => onReconnect(bot.id) }, tk('ch.reconnect')),
+      h(
+        Popconfirm,
+        { title: removeTitle, onConfirm: () => onRemove(bot.id), okText: tk('common.ok'), cancelText: tk('common.cancel') },
+        h(Btn, { size: 'small', danger: true, disabled: busy, 'aria-label': tk('list.delete'), title: tk('list.delete') }, h(TrashIcon, null)),
+      ),
+    )
 
   // ── QrView: run-length <rect> drawing of a pair matrix ({size, rows}) ──────
   // The wire format is a matrix, NOT a data: URL (a data URL silently renders as
@@ -814,6 +932,12 @@ return (ctx) => {
       'wx.state.expired': '二维码已过期',
       'wx.state.error': '异常',
       'wx.dmPolicyHint': '扫码配对后自动设为「仅白名单」，并把扫码的微信号加进去；之后可随时切换。',
+      'wx.add': '添加账号',
+      'wx.openLogin': '打开登录链接',
+      'wx.noAccounts': '还没有微信号，点「添加账号」扫码登录。',
+      'wx.bound': '本智能体的账号',
+      'wx.removeConfirm': '删除这个微信号？它的登录凭证会被清除，之后要重新扫码才能再用。',
+      'wx.qrFor': '正在为 {name} 登录',
     },
     {
       'wx.note': 'Direct messages only; group chats are not supported. Files are kept on this machine, and every conversation shows up in the task list.',
@@ -833,13 +957,25 @@ return (ctx) => {
       'wx.state.expired': 'QR code expired',
       'wx.state.error': 'Error',
       'wx.dmPolicyHint': 'Pairing sets “allowlist only” and adds the account that scanned the QR; you can switch later.',
+      'wx.add': 'Add account',
+      'wx.openLogin': 'Open sign-in link',
+      'wx.noAccounts': 'No WeChat account yet — click “Add account” and scan to sign in.',
+      'wx.bound': 'This agent’s account',
+      'wx.removeConfirm': 'Delete this WeChat account? Its sign-in is cleared and you will scan again to use it.',
+      'wx.qrFor': 'Signing in {name}',
     },
   )
 
-  const WechatPanel = ({ status, busy, setBusy, onError, label, refreshStatus }) => {
+  const WechatPanel = ({ botId, status, busy, setBusy, onError, onChanged, onReady, onBotId, label, refreshStatus, excludeBotIds, draft, onClearChannel }) => {
+    // In the create flow there is no agent yet: the CHANNEL status describes
+    // whatever account another agent already bound, so only THIS draft's account
+    // may drive the badge / post-pair line.
+    const statusForState = draft === true ? null : status
     const [qr, setQr] = React.useState(null)
     const [now, setNow] = React.useState(() => Date.now())
     const [allowlist, setAllowlist] = React.useState(null)
+    const [acct, setAcct] = React.useState(null)
+    const qrRef = React.useRef(null)
 
     React.useEffect(() => {
       let alive = true
@@ -851,17 +987,53 @@ return (ctx) => {
         clearInterval(clock)
       }
     }, [])
+
+    // The channel's own account records, minus the ids OTHER agents bound.
+    const rows = accountRows(status, excludeBotIds)
+    const bound = botId ? botOf(status, botId) : null
+    const connected = Boolean(bound && bound.connected === true)
+    // The account the 高级 dmPolicy / allowlist editor targets: this agent's
+    // bound account, else the account currently being paired, else the first row.
+    const focusId = String(botId || (qrRef.current && qrRef.current.botId) || (rows[0] && rows[0].id) || '')
+    const focusCfg = (status && status.config) || {}
+
+    // The per-account dmPolicy / allowlist are read through the channel
+    // (botId-scoped) and only seeded once per focused account, so an in-flight
+    // edit is never reset by the 3 s status poll.
     React.useEffect(() => {
       let alive = true
-      callChannel('wechat', 'allowlistText', {})
-        .then((r) => {
-          if (alive && r && typeof r.text === 'string') setAllowlist(r.text)
-        })
-        .catch(() => {})
-      return () => {
-        alive = false
+      setAllowlist(null)
+      setAcct(null)
+      if (!focusId) return () => { alive = false }
+      void Promise.all([
+        callChannel('wechat', 'allowlistText', { botId: focusId }).catch(() => null),
+        callChannel('wechat', 'globalGet', { botId: focusId }).catch(() => null),
+      ]).then(([text, cfg]) => {
+        if (!alive) return
+        setAllowlist((prev) => (prev !== null ? prev : text && typeof text.text === 'string' ? text.text : ''))
+        // The per-account policy (allowlistText carries it for signal; wechat's
+        // botId-scoped globalGet does) — never the channel-wide default.
+        const policy = (text && text.dmPolicy) || (cfg && cfg.dmPolicy)
+        if (policy) setAcct({ dmPolicy: policy === 'open' ? 'open' : 'allowlist' })
+      })
+      return () => { alive = false }
+    }, [focusId])
+
+    // The QR belongs to ONE draft account: the moment that account connects it
+    // goes away. Two pairings can never clobber each other — the channel keeps
+    // the QR per draft record and this panel only ever holds its own.
+    React.useEffect(() => {
+      const cur = qrRef.current
+      if (!cur || !cur.botId) return
+      const row = botOf(status, cur.botId)
+      if (!row) return
+      if (row.connected === true || String(row.state) === 'connected') {
+        qrRef.current = null
+        setQr(null)
+        if (typeof onBotId === 'function') onBotId(String(cur.botId))
+        if (typeof onReady === 'function') onReady()
       }
-    }, [])
+    }, [status, onReady, onBotId])
 
     const run = (promise, done) => {
       setBusy(true)
@@ -878,54 +1050,97 @@ return (ctx) => {
         })
     }
 
-    const state = String((status && (status.state || status.status)) || 'logged-out')
-    const connected = Boolean(status && (status.connected === true || state === 'connected' || state === 'paused'))
-    const showConnect = !connected || state === 'paused'
-    // A stale QR is worse than no QR: the moment the channel reports connected
-    // the local code goes away (it also disappears after a logout).
-    React.useEffect(() => {
-      if (connected) setQr(null)
-    }, [connected])
-    const cfg = (status && status.config) || {}
-    const expired = Boolean((qr && qr.expiresAt && now > qr.expiresAt) || state === 'expired')
-    const qrHint = expired ? tk('wx.qrExpired') : state === 'scaned' ? tk('wx.qrScaned') : tk('wx.qrHint')
-    const badgeColor = state === 'connected' ? '#52c41a' : state === 'error' || state === 'paused' ? '#faad14' : '#8c8c8c'
+    const showQr = (id, res) => {
+      const matrix = res && res.qr && Number(res.qr.size) > 0 ? res.qr : null
+      const ttl = Number(res && res.expiresInMs)
+      const rec = { botId: String(id || ''), matrix: matrix, expiresAt: Date.now() + (Number.isFinite(ttl) && ttl > 0 ? ttl : 300000) }
+      qrRef.current = rec
+      setQr(rec)
+      if (rec.botId && typeof onBotId === 'function') onBotId(rec.botId)
+    }
+    const idOf = (res) => String((res && res.bot && res.bot.id) || (res && res.id) || '')
 
-    const connect = () =>
-      run(callChannel('wechat', 'loginStart', {}), (r) => {
-        const res = r || {}
-        const matrix = res.qr && Number(res.qr.size) > 0 ? res.qr : null
-        const ttl = Number(res.expiresInMs)
-        if (matrix) setQr({ matrix: matrix, expiresAt: Date.now() + (Number.isFinite(ttl) && ttl > 0 ? ttl : 300000) })
-        else setQr({ matrix: null, expiresAt: 0 })
-      })
+    // 添加账号: the channel allocates a fresh draft record (enabled:false) and
+    // starts its login. A cancelled/failed pairing keeps that record — it stays
+    // visible here and can be rebound from the create modal.
+    const addAccount = () => {
+      setBusy(true)
+      onError('')
+      callChannel('wechat', 'botsAdd', { bot: { label: String(label || 'WeChat'), enabled: false }, enabled: false })
+        .then((res) => {
+          const id = idOf(res)
+          if (!id) throw new Error('channel did not return a bot id')
+          if (res && res.qr) return showQr(id, res)
+          return callChannel('wechat', 'loginStart', { botId: id }).then((r) => showQr(id, r))
+        })
+        .then(() => refreshStatus())
+        .catch((e) => onError(errText(e)))
+        .finally(() => setBusy(false))
+    }
+    const startLogin = (id) => run(callChannel('wechat', 'loginStart', { botId: id }), (r) => showQr(id, r))
+    const reconnect = (id) => {
+      const row = botOf(status, id)
+      const st = String((row && row.state) || '')
+      // A signed-out / expired account cannot be "reconnected" — it needs a new scan.
+      if (row && row.hasToken === false) return startLogin(id)
+      if (st === 'logged-out' || st === 'paused' || st === 'expired') return startLogin(id)
+      return run(callChannel('wechat', 'botsReconnect', { botId: id }))
+    }
+    const toggle = (id, enabled) => run(callChannel('wechat', 'botsSetEnabled', { botId: id, enabled: enabled }))
+    // 解绑/删除: the bound account unbinds this agent (channelClear clears the
+    // binding AND the credential); every other account is a plain per-account remove.
+    const removeAccount = (id) => {
+      if (!draft && botId && String(id) === String(botId) && typeof onClearChannel === 'function') return onClearChannel()
+      return run(callChannel('wechat', 'botsRemove', { botId: id }))
+    }
+    const useAccount = (id) => {
+      if (typeof onBotId === 'function') onBotId(String(id))
+      const row = botOf(status, id)
+      if (row && (row.connected === true || String(row.state) === 'connected') && typeof onReady === 'function') onReady()
+    }
+    const saveAccount = (patch) => run(callChannel('wechat', 'globalSet', { botId: focusId, patch: patch }))
+
+    const expired = Boolean(qr && qr.expiresAt && now > qr.expiresAt)
+    const qrHint = expired ? tk('wx.qrExpired') : tk('wx.qrHint')
+    const qrName = accountNameOf(botOf(status, qr && qr.botId) || {})
+    const focusRow = focusId ? botOf(status, focusId) : null
+    const dmPolicy = (acct && acct.dmPolicy) || (focusRow && focusRow.dmPolicy === 'open' ? 'open' : 'allowlist')
 
     return h(
       'div',
       null,
-      stateBadge(badgeColor, 'wx.state.' + state),
-      status && status.accountId ? h(Text, { type: 'secondary', style: { fontSize: 12, display: 'block' } }, `${tk('wx.account')}: ${maskAccountId(status.accountId)}`) : null,
+      h('div', { style: { fontSize: 12, color: '#8c8c8c', lineHeight: 1.7, margin: '0 0 8px' } }, tk('wx.note')),
+      rows.length > 0
+        ? rows.map((b) =>
+            accountRowEl({
+              bot: b,
+              busy: busy,
+              extra: draft ? h(Tag, null, tk('ch.unbound')) : botId && String(b.id) === String(botId) ? h(Tag, { color: 'blue' }, tk('wx.bound')) : undefined,
+              removeTitle: !draft && botId && String(b.id) === String(botId) ? tk('ch.clearConfirm') : tk('wx.removeConfirm'),
+              onToggle: toggle,
+              onReconnect: reconnect,
+              onRemove: removeAccount,
+              onSelect: draft ? useAccount : null,
+            }),
+          )
+        : h('div', { style: { fontSize: 12, color: '#8c8c8c' } }, tk('wx.noAccounts')),
+      h(
+        'div',
+        { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', margin: '8px 0' } },
+        h(Btn, { type: 'primary', disabled: busy, onClick: addAccount }, tk('wx.add')),
+        h(Btn, { disabled: busy, onClick: () => void callChannel('wechat', 'openLoginUrl', {}).catch(() => {}) }, tk('wx.openLogin')),
+        connected ? h(PostPairLine, { label: label || 'WeChat' }) : null,
+      ),
       qr && qr.matrix
         ? h(
             'div',
             { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, margin: '10px 0' } },
             QrView({ qr: qr.matrix, label: tk('wx.qrHint') }),
             h('div', { style: { fontSize: 12, color: expired ? '#ff4d4f' : '#8c8c8c' } }, qrHint),
+            qrName ? h('div', { style: { fontSize: 12, color: '#8c8c8c' } }, String(tk('wx.qrFor')).replace('{name}', qrName)) : null,
           )
         : null,
-      h(
-        'div',
-        { style: { display: 'flex', alignItems: 'center', gap: 10, margin: '10px 0' } },
-        showConnect ? h(Btn, { type: 'primary', disabled: busy, onClick: connect }, tk('wx.connect')) : null,
-        connected
-          ? h(
-              Popconfirm,
-              { title: tk('wx.disconnectConfirm'), onConfirm: () => void run(callChannel('wechat', 'logout', {}), () => setQr(null)), okText: tk('common.ok'), cancelText: tk('common.cancel') },
-              h(Btn, { danger: true, disabled: busy }, tk('wx.disconnect')),
-            )
-          : null,
-      ),
-      connected ? h(PostPairLine, { label: label || 'WeChat' }) : null,
+      statusForState && statusForState.needsAllowlist ? h('div', { style: { color: '#faad14', fontSize: 13, marginTop: 6 } }, tk('ch.allowlistEmpty')) : null,
       folds('wx.layers', [
         fold('wx.advanced', tk('ch.advanced'), [
           field(
@@ -933,10 +1148,10 @@ return (ctx) => {
             h(
               Select,
               {
-                value: cfg.dmPolicy === 'open' ? 'open' : 'allowlist',
+                value: dmPolicy,
                 style: { width: 260 },
-                disabled: busy || !status,
-                onChange: (v) => void run(callChannel('wechat', 'globalSet', { patch: { dmPolicy: v } })),
+                disabled: busy || !focusId,
+                onChange: (v) => void saveAccount({ dmPolicy: v }),
               },
               h(Select.Option, { value: 'allowlist' }, tk('ch.dmPolicy.allowlist')),
               h(Select.Option, { value: 'open' }, tk('ch.dmPolicy.open')),
@@ -951,19 +1166,18 @@ return (ctx) => {
               disabled: busy || allowlist === null,
               spellCheck: false,
               onChange: (e) => setAllowlist(e.target.value),
-              onBlur: (e) => void run(callChannel('wechat', 'globalSet', { patch: { allowedUserIds: e.target.value } })),
+              onBlur: (e) => void saveAccount({ allowedUserIds: e.target.value }),
             }),
             tk('ch.allowlistHint'),
           ),
           h(
             'div',
             { style: { display: 'flex', gap: 16, flexWrap: 'wrap' } },
-            field(tk('ch.chunkChars'), h(InputNumber, { value: Number(cfg.chunkChars) || 1800, min: 200, max: 2000, disabled: busy || !status, onBlur: (e) => void run(callChannel('wechat', 'globalSet', { patch: { chunkChars: numOr(e.target.value, 1800) } })) })),
-            field(tk('ch.maxFileMB'), h(InputNumber, { value: Number(cfg.maxFileMB) || 25, min: 1, max: 100, disabled: busy || !status, onBlur: (e) => void run(callChannel('wechat', 'globalSet', { patch: { maxFileMB: numOr(e.target.value, 25) } })) })),
+            field(tk('ch.chunkChars'), h(InputNumber, { value: Number(focusCfg.chunkChars) || 1800, min: 200, max: 2000, disabled: busy || !status, onBlur: (e) => void run(callChannel('wechat', 'globalSet', { patch: { chunkChars: numOr(e.target.value, 1800) } })) })),
+            field(tk('ch.maxFileMB'), h(InputNumber, { value: Number(focusCfg.maxFileMB) || 25, min: 1, max: 100, disabled: busy || !status, onBlur: (e) => void run(callChannel('wechat', 'globalSet', { patch: { maxFileMB: numOr(e.target.value, 25) } })) })),
           ),
         ]),
       ]),
-      h('div', { style: { color: '#8c8c8c', fontSize: 12, lineHeight: 1.7, marginTop: 8 } }, tk('wx.note')),
     )
   }
 
@@ -1637,6 +1851,11 @@ return (ctx) => {
       'sg.state.connected': '已连接',
       'sg.state.starting': '正在启动',
       'sg.state.error': '异常',
+      'sg.add': '添加账号',
+      'sg.noAccounts': '还没有关联任何手机号，点「添加账号」扫码关联。',
+      'sg.bound': '本智能体的账号',
+      'sg.removeConfirm': '删除这个手机号？它的登录凭证会被清除，之后要重新扫码关联。',
+      'sg.qrFor': '正在关联 {name}',
     },
     {
       'sg.note': 'Direct messages only; group chats are ignored. Files stay on this machine, and every conversation shows up in the task list. You can remove this computer from your phone under Settings → Linked devices at any time.',
@@ -1671,13 +1890,23 @@ return (ctx) => {
       'sg.state.connected': 'Connected',
       'sg.state.starting': 'Starting',
       'sg.state.error': 'Error',
+      'sg.add': 'Add account',
+      'sg.noAccounts': 'No phone linked yet — click “Add account” and scan to link.',
+      'sg.bound': 'This agent’s account',
+      'sg.removeConfirm': 'Delete this number? Its sign-in is cleared and you will link again.',
+      'sg.qrFor': 'Linking {name}',
     },
   )
 
-  const SignalPanel = ({ status, busy, setBusy, onError, label, refreshStatus }) => {
-    const [form, setForm] = React.useState({})
-    const [formAt, setFormAt] = React.useState(0)
+  const SignalPanel = ({ botId, status, busy, setBusy, onError, onChanged, onReady, onBotId, label, refreshStatus, excludeBotIds, draft, onClearChannel }) => {
+    // A draft panel must not read the shared channel status (another agent's
+    // linked phone): only THIS draft's account may drive the badge/post-pair line.
+    const statusForState = draft === true ? null : status
+    const [pair, setPair] = React.useState(null)
     const [now, setNow] = React.useState(() => Date.now())
+    const [allowlist, setAllowlist] = React.useState(null)
+    const [acct, setAcct] = React.useState(null)
+    const pairRef = React.useRef(null)
 
     React.useEffect(() => {
       let alive = true
@@ -1689,10 +1918,57 @@ return (ctx) => {
         clearInterval(clock)
       }
     }, [])
+
+    const rows = accountRows(status, excludeBotIds)
+    const bound = botId ? botOf(status, botId) : null
+    const connected = Boolean(bound && bound.connected === true)
+    const focusId = String(botId || (pairRef.current && pairRef.current.botId) || (rows[0] && rows[0].id) || '')
+    const focusCfg = (status && status.config) || {}
+    const rt = (status && status.runtime) || {}
+    const state = String((status && status.state) || 'disabled')
+    const size = fmtBytes(rt.downloadBytes)
+    const progress = rt.progress && rt.progress.percent != null ? Number(rt.progress.percent) : null
+    const botCount = Array.isArray(status && status.bots) ? status.bots.length : 0
+
     React.useEffect(() => {
-      if (!status || !status.config) return
-      setForm((prev) => (Date.now() - formAt < 4000 && Object.keys(prev).length > 0 ? prev : { ...status.config }))
-    }, [status, formAt])
+      let alive = true
+      setAllowlist(null)
+      setAcct(null)
+      if (!focusId) return () => { alive = false }
+      void Promise.all([
+        callChannel('signal', 'allowlistText', { botId: focusId }).catch(() => null),
+        callChannel('signal', 'globalGet', { botId: focusId }).catch(() => null),
+      ]).then(([text, cfg]) => {
+        if (!alive) return
+        if (text && typeof text.text === 'string') setAllowlist((prev) => (prev !== null ? prev : text.text))
+        else {
+          const raw = focusCfg.allowedUserIds
+          const fallback = typeof raw === 'string' ? raw : Array.isArray(raw) ? raw.join('\n') : ''
+          setAllowlist((prev) => (prev !== null ? prev : fallback))
+        }
+        // The per-account policy (allowlistText carries it for signal; wechat's
+        // botId-scoped globalGet does) — never the channel-wide default.
+        const policy = (text && text.dmPolicy) || (cfg && cfg.dmPolicy)
+        if (policy) setAcct({ dmPolicy: policy === 'open' ? 'open' : 'allowlist' })
+      })
+      return () => { alive = false }
+    }, [focusId])
+
+    // The link belongs to ONE draft account: when that row connects the code (and
+    // this panel's watch) goes away. Two links never clobber each other — the
+    // channel keeps the pairing per draft record.
+    React.useEffect(() => {
+      const cur = pairRef.current
+      if (!cur || !cur.botId) return
+      const row = botOf(status, cur.botId)
+      if (!row) return
+      if (row.connected === true || String(row.state) === 'connected') {
+        pairRef.current = null
+        setPair(null)
+        if (typeof onBotId === 'function') onBotId(String(cur.botId))
+        if (typeof onReady === 'function') onReady()
+      }
+    }, [status, onReady, onBotId])
 
     const run = (promise, done) => {
       setBusy(true)
@@ -1708,42 +1984,65 @@ return (ctx) => {
           onError(errText(e))
         })
     }
-    const set = (patch) => {
-      setForm((prev) => ({ ...prev, ...patch }))
-      setFormAt(Date.now())
-    }
 
-    const state = String((status && status.state) || 'disabled')
-    const rt = (status && status.runtime) || {}
-    const pair = status && status.pairing
-    const pairing = state === 'waiting-link' && pair
+    const idOf = (res) => String((res && res.bot && res.bot.id) || (res && res.botId) || (res && res.id) || '')
+    const startPair = (id, res) => {
+      const qr = res && res.qr && Number(res.qr.size) > 0 ? res.qr : null
+      const ttl = Number(res && res.expiresInMs)
+      const rec = { botId: String(id || ''), qr: qr, expiresAt: Date.now() + (Number.isFinite(ttl) && ttl > 0 ? ttl : 300000) }
+      pairRef.current = rec
+      setPair(rec)
+      if (rec.botId && typeof onBotId === 'function') onBotId(rec.botId)
+    }
+    // 添加账号: the channel allocates a fresh draft record and starts a link.
+    // A cancelled/failed link keeps that record — visible here, rebindable later.
+    const addAccount = () => {
+      setBusy(true)
+      onError('')
+      callChannel('signal', 'botsAdd', { bot: { label: String(label || 'Signal'), enabled: false }, enabled: false })
+        .then((res) => {
+          const id = idOf(res)
+          if (!id) throw new Error('channel did not return a bot id')
+          if (res && res.qr) return startPair(id, res)
+          return callChannel('signal', 'pairStart', { botId: id }).then((r) => startPair(id, r))
+        })
+        .then(() => refreshStatus())
+        .catch((e) => onError(errText(e)))
+        .finally(() => setBusy(false))
+    }
+    // 纳管 is gone: numbers linked in signal-cli but absent from bots.json are
+    // ignored by the adapter (fail-closed), so the UI never offers to adopt one.
+    const cancelPair = () => {
+      const cur = pairRef.current
+      pairRef.current = null
+      setPair(null)
+      if (cur && cur.botId) return run(callChannel('signal', 'pairCancel', { botId: cur.botId }))
+    }
+    const reconnect = (id) => {
+      const row = botOf(status, id)
+      const st = String((row && row.state) || '')
+      if (st === 'logged-out' || st === 'waiting-link') return run(callChannel('signal', 'pairStart', { botId: id }), (r) => startPair(id, r))
+      return run(callChannel('signal', 'botsReconnect', { botId: id }))
+    }
+    const toggle = (id, enabled) => run(callChannel('signal', 'botsSetEnabled', { botId: id, enabled: enabled }))
+    const removeAccount = (id) => {
+      if (!draft && botId && String(id) === String(botId) && typeof onClearChannel === 'function') return onClearChannel()
+      return run(callChannel('signal', 'botsRemove', { botId: id }))
+    }
+    const useAccount = (id) => {
+      if (typeof onBotId === 'function') onBotId(String(id))
+      const row = botOf(status, id)
+      if (row && (row.connected === true || String(row.state) === 'connected') && typeof onReady === 'function') onReady()
+    }
+    const saveAccount = (patch) => run(callChannel('signal', 'globalSet', { botId: focusId, patch: patch }))
+
     const expired = Boolean(pair && pair.expiresAt && now > pair.expiresAt)
-    const connected = state === 'connected' || state === 'starting'
-    const size = fmtBytes(rt.downloadBytes)
-    const progress = rt.progress && rt.progress.percent != null ? Number(rt.progress.percent) : null
-    const badgeColor = state === 'connected' ? '#52c41a' : state === 'error' || state === 'unsupported' ? '#ff4d4f' : state === 'waiting-link' || state === 'downloading' ? '#faad14' : '#8c8c8c'
-
-    const actions = []
-    if (state === 'need-runtime' || state === 'unsupported') {
-      actions.push(h(Btn, { key: 'dl', type: 'primary', disabled: busy || !rt.supported, onClick: () => void run(callChannel('signal', 'runtimeInstall', {})) }, tk('sg.runtime.download')))
-    }
-    if (state === 'logged-out') actions.push(h(Btn, { key: 'pair', type: 'primary', disabled: busy, onClick: () => void run(callChannel('signal', 'pairStart', {})) }, tk('sg.pair.start')))
-    if (pairing) {
-      actions.push(h(Btn, { key: 'repair', disabled: busy, onClick: () => void run(callChannel('signal', 'pairStart', {})) }, tk('sg.pair.restart')))
-      actions.push(h(Btn, { key: 'cancel', disabled: busy, onClick: () => void run(callChannel('signal', 'pairCancel', {})) }, tk('sg.pair.cancel')))
-    }
-    if (connected) {
-      actions.push(
-        h(
-          Popconfirm,
-          { key: 'unlink', title: tk('sg.pair.unlinkConfirm'), onConfirm: () => void run(callChannel('signal', 'logout', {})), okText: tk('common.ok'), cancelText: tk('common.cancel') },
-          h(Btn, { danger: true, disabled: busy }, tk('sg.pair.unlink')),
-        ),
-      )
-    }
-    if (state === 'error') actions.push(h(Btn, { key: 'retry', type: 'primary', disabled: busy, onClick: () => void run(callChannel('signal', 'sync', {})) }, tk('ch.check')))
+    const pairName = accountNameOf(botOf(status, pair && pair.botId) || {})
+    const focusRow = focusId ? botOf(status, focusId) : null
+    const dmPolicy = (acct && acct.dmPolicy) || (focusRow && focusRow.dmPolicy === 'open' ? 'open' : 'allowlist')
+    const allowText = allowlist === null ? '' : allowlist
     const runtimeDelete =
-      rt.hasJre || rt.hasApp
+      (rt.hasJre || rt.hasApp) && botCount === 0
         ? h(
             Popconfirm,
             { title: tk('sg.runtime.deleteConfirm'), onConfirm: () => void run(callChannel('signal', 'runtimeDelete', {})), okText: tk('common.ok'), cancelText: tk('common.cancel') },
@@ -1754,35 +2053,53 @@ return (ctx) => {
     return h(
       'div',
       null,
-      stateBadge(badgeColor, 'sg.state.' + state),
-      status && status.maskedAccount ? h(Text, { type: 'secondary', style: { fontSize: 12, display: 'block' } }, `${tk('sg.account')}: ${status.maskedAccount}`) : null,
+      rows.length > 0
+        ? rows.map((b) =>
+            accountRowEl({
+              bot: b,
+              busy: busy,
+              extra: draft ? h(Tag, null, tk('ch.unbound')) : botId && String(b.id) === String(botId) ? h(Tag, { color: 'blue' }, tk('sg.bound')) : undefined,
+              removeTitle: !draft && botId && String(b.id) === String(botId) ? tk('ch.clearConfirm') : tk('sg.removeConfirm'),
+              onToggle: toggle,
+              onReconnect: reconnect,
+              onRemove: removeAccount,
+              onSelect: draft ? useAccount : null,
+            }),
+          )
+        : h('div', { style: { fontSize: 12, color: '#8c8c8c' } }, tk('sg.noAccounts')),
+      h(
+        'div',
+        { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', margin: '8px 0' } },
+        h(Btn, { type: 'primary', disabled: busy, onClick: addAccount }, tk('sg.add')),
+        state === 'need-runtime' || state === 'unsupported'
+          ? h(Btn, { type: 'primary', disabled: busy || !rt.supported, onClick: () => void run(callChannel('signal', 'runtimeInstall', {})) }, tk('sg.runtime.download'))
+          : null,
+        pair ? h(Btn, { disabled: busy, onClick: cancelPair }, tk('sg.pair.cancel')) : null,
+        connected ? h(PostPairLine, { label: label || 'Signal' }) : null,
+      ),
       h('div', { style: { fontSize: 12, color: '#8c8c8c', marginTop: 6 } }, rt.ready ? tk('sg.runtime.ready') : `${tk('sg.runtime.missing')}${size ? ` — ${String(tk('sg.runtime.size')).replace('{n}', size)}` : ''}`),
       progress != null ? h(Progress, { percent: Math.max(0, Math.min(100, Math.round(progress))), size: 'small', status: 'active' }) : null,
-      pairing
+      pair && pair.qr
         ? h(
             'div',
             { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, margin: '8px 0' } },
-            pair.qr ? QrView({ qr: pair.qr, label: tk('sg.pair.start') }) : null,
+            QrView({ qr: pair.qr, label: tk('sg.pair.start') }),
             h('div', { style: { fontSize: 12, color: expired ? '#ff4d4f' : '#8c8c8c' } }, expired ? tk('sg.pair.expired') : tk('sg.pair.waiting')),
             h('div', { style: { fontSize: 12, color: '#8c8c8c', textAlign: 'center' } }, tk('sg.pair.phone')),
+            pairName ? h('div', { style: { fontSize: 12, color: '#8c8c8c' } }, String(tk('sg.qrFor')).replace('{name}', pairName)) : null,
           )
         : null,
-      h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', margin: '8px 0' } }, actions),
-      connected ? h(PostPairLine, { label: label || 'Signal' }) : null,
-      !connected && !pairing ? h('div', { style: { fontSize: 12, color: '#8c8c8c' } }, tk('sg.pair.hint')) : null,
-      status && status.needsAllowlist ? h('div', { style: { color: '#faad14', fontSize: 13, marginTop: 6 } }, tk('sg.warn.allowlist')) : null,
-      // Who may talk to it is part of the same decision as the phone link, not a
-      // hidden knob: an empty allowlist under the allowlist policy mutes the bot
-      // silently, so both fields stay outside 高级.
+      // Who may talk to the focused account is part of the same decision as the
+      // link: an empty allowlist under the allowlist policy mutes it silently.
       field(
         tk('ch.dmPolicy'),
         h(
           Select,
           {
-            value: form.dmPolicy === 'open' ? 'open' : 'allowlist',
+            value: dmPolicy,
             style: { width: 300 },
-            disabled: busy || !status,
-            onChange: (v) => void run(callChannel('signal', 'globalSet', { patch: { dmPolicy: v } })),
+            disabled: busy || !focusId,
+            onChange: (v) => void saveAccount({ dmPolicy: v }),
           },
           h(Select.Option, { value: 'allowlist' }, tk('ch.dmPolicy.allowlist')),
           h(Select.Option, { value: 'open' }, tk('ch.dmPolicy.open')),
@@ -1792,18 +2109,18 @@ return (ctx) => {
       field(
         tk('sg.allowed'),
         h(TextArea, {
-          value: typeof form.allowedUserIds === 'string' ? form.allowedUserIds : '',
+          value: allowText,
           rows: 3,
-          disabled: busy,
+          disabled: busy || allowlist === null,
           spellCheck: false,
-          onChange: (e) => set({ allowedUserIds: e.target.value }),
-          onBlur: (e) => void run(callChannel('signal', 'globalSet', { patch: { allowedUserIds: e.target.value } })),
+          onChange: (e) => setAllowlist(e.target.value),
+          onBlur: (e) => void saveAccount({ allowedUserIds: e.target.value }),
         }),
-        form.dmPolicy === 'allowlist' && !String(form.allowedUserIds || '').trim() ? tk('ch.allowlistEmpty') : tk('sg.allowedHint'),
+        dmPolicy === 'allowlist' && !String(allowText).trim() ? tk('ch.allowlistEmpty') : tk('sg.allowedHint'),
       ),
       folds('sg.layers', [
         fold('sg.advanced', tk('ch.advanced'), [
-          field(tk('sg.chunkChars'), h(InputNumber, { value: Number(form.chunkChars) || 1800, min: 200, max: 2000, disabled: busy, onBlur: (e) => void run(callChannel('signal', 'globalSet', { patch: { chunkChars: numOr(e.target.value, 1800) } })) }), tk('sg.chunkCharsHint')),
+          field(tk('sg.chunkChars'), h(InputNumber, { value: Number(focusCfg.chunkChars) || 1800, min: 200, max: 2000, disabled: busy, onBlur: (e) => void run(callChannel('signal', 'globalSet', { patch: { chunkChars: numOr(e.target.value, 1800) } })) }), tk('sg.chunkCharsHint')),
           runtimeDelete ? h('div', { style: { marginTop: 4 } }, runtimeDelete) : null,
         ]),
       ]),
@@ -1869,7 +2186,18 @@ return (ctx) => {
 
   const AgentRow = ({ agent, binding, channels, busy, onSelect, onDelete }) => {
     const entry = binding ? (channels || []).find((c) => c && c.channel === binding.channel) : null
-    const dotColor = !binding ? '#d9d9d9' : entry && entry.error ? '#ff4d4f' : entry && Number(entry.connected) > 0 ? '#52c41a' : '#d9d9d9'
+    // The agent's OWN account decides the dot. `entry.connected` is the channel's
+    // rollup (how many of its accounts are up) — with N accounts it would light up
+    // an agent whose own account went offline just because a sibling account runs
+    // (or was taken over by another agent).
+    const own = binding ? botOf(entry, binding.botId) : null
+    const dotColor = !binding
+      ? '#d9d9d9'
+      : entry && entry.error
+        ? '#ff4d4f'
+        : own && own.connected === true
+          ? '#52c41a'
+          : '#d9d9d9'
     const halt = (e) => {
       if (e && typeof e.stopPropagation === 'function') e.stopPropagation()
     }
@@ -2086,6 +2414,140 @@ return (ctx) => {
     )
   }
 
+  // ── scheduled tasks section (edit view only) ──────────────────────────────
+  // One agent's OWN cron store. Jobs are created by CHATTING with the agent (the
+  // agent-cron tool), so this block never offers a create form: it reads PORT A
+  // `agentCron` ({agentId, op: 'list' | 'toggle' | 'remove' | 'run'}) and renders
+  // NOTHING when the agent has no jobs — count-gated exactly like the memory
+  // clear button. The service hides the delivery target (peerKey/chatId), so only
+  // the human schedule text and the run stamps ever reach the page.
+
+  const CronSection = ({ agent, busy, setBusy, onError }) => {
+    const agentId = agent ? String(agent.id) : ''
+    const [snap, setSnap] = React.useState(null)
+    const [loaded, setLoaded] = React.useState(false)
+    // The service returns {count, max, jobs:[…]}; a missing/NaN count falls back
+    // to the list length so the block can never show a stale number.
+    const readList = (res) => {
+      const jobs = (Array.isArray(res && res.jobs) ? res.jobs : []).filter((j) => j && j.id)
+      const n = Math.floor(Number(res && res.count))
+      return { count: Number.isFinite(n) && n >= 0 ? n : jobs.length, jobs: jobs }
+    }
+    const load = () => {
+      if (!agentId) return Promise.resolve(null)
+      return call('agentCron', { agentId: agentId, op: 'list' })
+        .then((res) => {
+          setSnap(readList(res))
+          setLoaded(true)
+          return res
+        })
+        .catch((e) => {
+          setLoaded(true)
+          onError(errText(e))
+          return null
+        })
+    }
+    // Reset BEFORE the read so the previous agent's rows never linger under the
+    // new one (`loaded` keeps an empty block from flashing mid-flight).
+    React.useEffect(() => {
+      let alive = true
+      setSnap(null)
+      setLoaded(false)
+      if (!agentId) return () => { alive = false }
+      call('agentCron', { agentId: agentId, op: 'list' })
+        .then((res) => {
+          if (!alive) return
+          setSnap(readList(res))
+          setLoaded(true)
+        })
+        .catch((e) => {
+          if (!alive) return
+          setLoaded(true)
+          onError(errText(e))
+        })
+      return () => { alive = false }
+    }, [agentId])
+    if (!agentId) return null
+    const jobs = (snap && snap.jobs) || []
+    const count = snap ? snap.count : 0
+    if (!loaded || count <= 0 || jobs.length === 0) return null
+
+    const act = (op, job) => {
+      setBusy(true)
+      onError('')
+      return call('agentCron', { agentId: agentId, op: op, jobId: String((job && job.id) || '') })
+        .then(() => load())
+        .catch((e) => onError(errText(e)))
+        .finally(() => setBusy(false))
+    }
+    // No name ⇒ the prompt's FIRST line, so a long prompt never blows the row up.
+    const titleOf = (job) => {
+      const name = String((job && job.name) || '').trim()
+      if (name) return name
+      const first = String((job && job.prompt) || '').split('\n')[0].trim()
+      return first || tk('cron.untitled')
+    }
+    // A known status is localized; an unknown code is shown verbatim (like the
+    // channel reason codes) so a new backend status is still visible.
+    const statusText = (code) => {
+      const c = String(code || '')
+      if (!c) return ''
+      const table = uiLang() === 'zh' ? COPY.zh : COPY.en
+      return Object.prototype.hasOwnProperty.call(table, 'cron.status.' + c) ? table['cron.status.' + c] : c
+    }
+    // nextRunAt / lastRunAt arrive as a local stamp or a ms epoch; 0/empty = none.
+    const stamp = (v) => {
+      if (v === null || v === undefined || v === '') return ''
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        try {
+          return new Date(v).toLocaleString()
+        } catch {
+          return String(v)
+        }
+      }
+      const s = String(v)
+      return s === '0' ? '' : s
+    }
+    const metaLine = (job) => {
+      const next = stamp(job.nextRunAt)
+      const at = stamp(job.lastRunAt)
+      const status = statusText(job.lastStatus)
+      const nextPart = `${tk('cron.next')} ${next || tk('cron.never')}`
+      const lastPart = `${tk('cron.last')} ${at ? at + ' ' : ''}${status || tk('cron.never')}`
+      return `${nextPart} · ${lastPart}`
+    }
+    const row = (job) => {
+      const enabled = job.enabled === true
+      return h(
+        'div',
+        { key: String(job.id), style: { padding: '8px 0', borderTop: '1px solid var(--ft-border, #e5e7eb)' } },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
+          h(Text, { strong: true, style: { fontSize: 13 } }, titleOf(job)),
+          h(Text, { type: 'secondary', style: { fontSize: 12 } }, String((uiLang() === 'en' ? job.scheduleTextEn : job.scheduleText) || job.scheduleText || '')),
+        ),
+        h('div', { style: { fontSize: 12, color: '#8c8c8c', marginTop: 2 } }, metaLine(job)),
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, flexWrap: 'wrap' } },
+          h(Btn, { size: 'small', disabled: busy, onClick: () => void act('toggle', job) }, tk(enabled ? 'cron.disable' : 'cron.enable')),
+          h(Btn, { size: 'small', disabled: busy, onClick: () => void act('run', job) }, tk('cron.run')),
+          // Removing a job is destructive and irreversible from this page: the
+          // same Popconfirm second-confirm pattern the memory clear uses — no
+          // browser confirm dialog, no dialog helper.
+          h(
+            Popconfirm,
+            { title: tk('cron.deleteConfirm'), onConfirm: () => void act('remove', job), okText: tk('common.ok'), cancelText: tk('common.cancel') },
+            h(Btn, { size: 'small', danger: true, disabled: busy }, tk('cron.delete')),
+          ),
+        ),
+      )
+    }
+    const header = `${tk('cron.title')} · ${String(tk('cron.count')).replace('{n}', String(count))}`
+    return h('div', { style: { marginTop: 12 } }, folds('cron.layers', [fold('cron.jobs', h(Text, { strong: true, style: { fontSize: 13 } }, header), jobs.map(row))]))
+  }
+
   const setErrorClean = (onError) => {
     if (typeof onError === 'function') onError('')
   }
@@ -2118,13 +2580,6 @@ return (ctx) => {
       setReadySignal(false)
     }, [agentId, current])
 
-    const ownerOf = (channelId) => {
-      const other = (bindings || []).find((b) => b && b.channel === channelId && b.agentId !== agentId)
-      if (!other) return null
-      const owner = (agents || []).find((a) => a && a.id === other.agentId)
-      return (owner && owner.name) || other.agentId
-    }
-
     const bind = (channel) => {
       const previous = current && current !== channel ? channelLabel(channels, current) : ''
       setBusy(true)
@@ -2156,7 +2611,7 @@ return (ctx) => {
       ? ''
       : snapError || (entry && entry.error)
         ? 'state.error'
-        : Number(entry && entry.connected) > 0
+        : (botId ? snapshotReady(snap, botId) : Number(entry && entry.connected) > 0)
           ? 'state.connected'
           : entry && entry.enabled === false
             ? 'state.disabled'
@@ -2194,21 +2649,24 @@ return (ctx) => {
         .finally(() => setBusy(false))
     }
 
-    // Ready = the channel itself reports the account/bot connected (a panel may
-    // also report it explicitly, e.g. a scan that just completed). For a
-    // multi-account channel an unknown bot id proves nothing, so only the panel
-    // signal counts until the channel allocated its record.
-    const botReady = botId ? snapshotReady(snap, botId) : !multiAccount(channels, current) && snapshotReady(snap, '')
+    // Ready = the channel reports THIS account/bot connected (a panel may also
+    // report it explicitly, e.g. a scan that just completed). With N accounts an
+    // empty bot id proves nothing — it would read whatever account another agent
+    // bound — so only the draft's own record or the panel signal counts.
+    const botReady = botId ? snapshotReady(snap, botId) : false
     const ready = Boolean(current && (binding || draft) && (readySignal || botReady))
     React.useEffect(() => {
       if (ready && typeof onChannelReady === 'function') onChannelReady()
     }, [ready])
 
     const bound = Boolean(current && (binding || draft))
-    // In the create flow (draft) the entry's `connected` flag describes whatever
-    // bot the CHANNEL holds — possibly another agent's. The draft's own record is
-    // the only thing that may light this up (v13).
-    const online = bound && !(draft === true && !draftBotId) && Number(entry && entry.connected) > 0 && !snapError && !(entry && entry.error)
+    // N accounts: `entry.connected` is the CHANNEL's rollup (how many of its bot
+    // rows are up) — it must never speak for this agent's own account, or a bound
+    // agent whose account is signed out would show 已连接 while a sibling
+    // account runs. An explicit bot id reads that account's row; the rollup is
+    // only for the legacy no-id case (v13 / v14).
+    const accountOnline = botId ? snapshotReady(snap, botId) : Number(entry && entry.connected) > 0
+    const online = bound && !(draft === true && !draftBotId) && accountOnline && !snapError && !(entry && entry.error)
     const configured = Boolean(current && snapshotConfigured(snap, botId))
     // v5: an online bound channel shows only its status line + 解绑; the create
     // flow always shows the panel (the user is right in the middle of pairing).
@@ -2227,14 +2685,13 @@ return (ctx) => {
               h(
                 Radio.Group,
                 { value: current, disabled: busy, onChange: (e) => bind(e.target.value) },
-                (channels || []).map((c) => {
-                  const owner = c && c.caps && c.caps.multiAccount === false ? ownerOf(c.channel) : null
-                  return h(
+                (channels || []).map((c) =>
+                  h(
                     Radio.Button,
-                    { key: c.channel, value: c.channel, disabled: busy || Boolean(owner) },
-                    channelLabel(channels, c.channel) + (owner ? ` · ${String(tk('ch.taken')).replace('{name}', owner)}` : ''),
-                  )
-                }),
+                    { key: c.channel, value: c.channel, disabled: busy },
+                    channelLabel(channels, c.channel),
+                  ),
+                ),
               ),
             ),
           )
@@ -2291,6 +2748,7 @@ return (ctx) => {
             onChanged: onChanged,
             onReady: () => setReadySignal(true),
             onBotId: draft ? onBotId : undefined,
+            onClearChannel: draft ? undefined : clear,
             draftBrand: draft ? draftBrand : undefined,
             excludeBotIds: excludeBotIds,
             draft: draft === true,
@@ -2364,10 +2822,10 @@ return (ctx) => {
     }
 
     const channel = pick ? pick.channel : ''
-    // Ready = the channel itself reports connected (or a panel said so, e.g. a
-    // scan that just completed). An empty bot id on a multi-account channel
-    // proves nothing, so the panel signal is required there.
-    const botReady = draftBotId ? snapshotReady(snap, draftBotId) : !multiAccount(channels, channel) && snapshotReady(snap, '')
+    // Ready = the picked channel reports THIS draft account connected (or the
+    // panel said so). An empty bot id proves nothing on a channel that already
+    // holds another agent's account, so it never falls back to the channel state.
+    const botReady = draftBotId ? snapshotReady(snap, draftBotId) : false
     // A channel that is already connected is reused as-is: the agent is created
     // on the spot (v11 — the stale-config case is handled where it belongs, by
     // 移除渠道 clearing the channel's configuration, not by a second button here).
@@ -2409,33 +2867,22 @@ return (ctx) => {
       runCreate()
     }, [open, ready, phase, pick, draftBotId])
 
-    const takenBy = (channelId) => {
-      const entry = (channels || []).find((c) => c && c.channel === channelId)
-      // Only single-account channels can be owned; everyone has their own bot
-      // record on the multi-account ones.
-      if (!(entry && entry.caps && entry.caps.multiAccount === false)) return null
-      const other = (bindings || []).find((b) => b && b.channel === channelId && b.agentId)
-      if (!other) return null
-      const owner = (agents || []).find((a) => a && a.id === other.agentId)
-      return (owner && owner.name) || other.agentId
-    }
-
+    // Every channel is multi-account now: no channel is ever "owned", so the
+    // picker is a plain chooser — an agent gets its OWN account record.
     const known = (channels || []).filter((c) => c && c.channel)
     const ids = CHANNEL_ORDER.filter((id) => known.length === 0 || known.some((c) => c.channel === id))
-    const pickBtn = (key, channelId, brand, text) => {
-      const owner = takenBy(channelId)
-      return h(
+    const pickBtn = (key, channelId, brand, text) =>
+      h(
         Btn,
         {
           key: key,
-          disabled: busy || Boolean(owner),
+          disabled: busy,
           onClick: () => {
-            if (!owner && !busy) choose(channelId, brand)
+            if (!busy) choose(channelId, brand)
           },
         },
-        owner ? `${text} · ${String(tk('ch.taken')).replace('{name}', owner)}` : text,
+        text,
       )
-    }
     const buttons = []
     for (const id of ids) {
       if (id === 'feishu') {
@@ -2675,6 +3122,12 @@ return (ctx) => {
             setBusy: setBusy,
             onError: setError,
           }),
+          h(CronSection, {
+            agent: selected,
+            busy: busy,
+            setBusy: setBusy,
+            onError: setError,
+          }),
           h(ChannelSection, {
             agent: selected,
             channels: channels,
@@ -2723,12 +3176,11 @@ return (ctx) => {
 
   // ── config card (plugin.config) ───────────────────────────────────────────
 
-  // Each channel owns its own disconnect (wechat/signal hold one signed-in
-  // account; the bot-list channels hold records). This is the ONE entry point
-  // that always reaches a channel — a configuration left behind by an older
-  // version used to be unreachable until some agent page happened to show it.
-  const DISCONNECT_METHOD = { wechat: 'logout', signal: 'logout' }
-
+  // Each channel owns its own disconnect. This is the ONE entry point that
+  // always reaches a channel — a configuration left behind by an older version
+  // used to be unreachable until some agent page happened to show it. Every
+  // channel is a bot/account LIST now: disconnecting removes each account record
+  // through the channel (the adapter clears that account's credential/logout).
   const ChannelConnections = () => {
     const [data, setData] = React.useState(null)
     const [busy, setBusy] = React.useState('')
@@ -2796,14 +3248,9 @@ return (ctx) => {
       setBusy(id)
       try {
         const s = snaps[id]
-        const method = DISCONNECT_METHOD[id]
-        if (method) {
-          await callChannel(id, method, {})
-        } else {
-          const bots = s && Array.isArray(s.bots) ? s.bots : []
-          for (const b of bots) {
-            if (b && b.id) await callChannel(id, 'botsRemove', { botId: b.id })
-          }
+        const bots = s && Array.isArray(s.bots) ? s.bots : []
+        for (const b of bots) {
+          if (b && b.id) await callChannel(id, 'botsRemove', { botId: b.id })
         }
         const again = await callChannel(id, 'status', {}).catch(() => null)
         if (aliveRef.current) {

@@ -47,9 +47,13 @@ export function writeOutbox(dataDir, entries) {
   renameSync(tmp, file)
 }
 
-/** Appends one entry (`{kind:'text'|'file', peer, text|path, caption?}`). */
+/**
+ * Appends one entry (`{botId, kind:'text'|'file', peer, text|path, caption?}`).
+ * An entry without a peer or a botId is refused: it could never be routed, and
+ * a mis-routed retry is exactly the cross-account credential bleed we forbid.
+ */
 export function enqueueOutbox(dataDir, entry) {
-  if (!entry || typeof entry !== 'object' || !entry.peer) return 0
+  if (!entry || typeof entry !== 'object' || !entry.peer || !entry.botId) return 0
   const now = Date.now()
   const next = readOutbox(dataDir)
   if (next.length >= MAX_ENTRIES) {

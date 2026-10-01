@@ -16,7 +16,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
-  MAX_BOTS,
   SECRET_MASK,
   addBot,
   botsFile,
@@ -178,12 +177,21 @@ check('enable / disable is per bot and enabledBots filters', () => {
   assert.deepEqual(enabledBots(dir).map((b) => b.id), ['btest1'])
 })
 
-check('cap = 5 bots', () => {
-  while (listBots(dir).length < MAX_BOTS) {
-    addBot(dir, bot({ label: `b${listBots(dir).length}` }), { id: `cap${listBots(dir).length}` })
+check('there is no account cap: N apps are all accepted and each is validated', () => {
+  const start = listBots(dir).length
+  const firstId = `nocap${start}`
+  const target = start + 8
+  while (listBots(dir).length < target) {
+    const n = listBots(dir).length
+    addBot(dir, bot({ label: `n${n}`, appId: `cli_n${n}`, appSecret: `s-n${n}` }), { id: `nocap${n}` })
   }
-  assert.equal(listBots(dir).length, MAX_BOTS)
-  assert.throws(() => addBot(dir, bot({ label: 'sixth' })), /最多只能添加 5 个机器人/)
+  assert.equal(listBots(dir).length, target, 'every app beyond the old cap (5) was accepted')
+  const ids = listBots(dir).map((b) => b.id)
+  assert.equal(new Set(ids).size, ids.length, 'ids stay unique')
+  // ...and per-item validation still bites.
+  assert.throws(() => addBot(dir, { appId: '', appSecret: 'x' }, { id: 'ncap-x1' }), /appId/, 'a missing appId is still rejected')
+  assert.throws(() => addBot(dir, { appId: 'cli_x', appSecret: '' }, { id: 'ncap-x2' }), /appSecret/, 'a missing appSecret is still rejected')
+  assert.throws(() => addBot(dir, bot({ label: 'dup-id' }), { id: firstId }), /id 重复/, 'a duplicate id is still rejected')
 })
 
 check('writes are atomic (no tmp leftovers)', () => {

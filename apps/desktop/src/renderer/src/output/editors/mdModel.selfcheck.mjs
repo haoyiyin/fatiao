@@ -85,4 +85,21 @@ function eq(a, b, l) { assert.equal(a, b, l); console.log('PASS', l) }
   ok(html.includes('<pre>') && html.includes('hello'), 'code block html')
 }
 
+// 9. ordered-list numbering (issue #15, editor side)
+// The converter can preserve Word's numbering (`3. item3`), but the editor body
+// is rendered by markdownToHtml: without `start` the browser renumbers the block
+// from 1, and turndown (which DOES read `start`) wrote that 1. back on save.
+{
+  const MD15 = '1. item1\n2. item2\n\nPLAIN MIDDLE with numId=0\n\n3. item3'
+  const html = markdownToHtml(MD15)
+  ok(html.includes('<ol start="3">'), 'a resumed ordered list carries start=<first number>')
+  ok(/^<ol><li>item1<\/li><li>item2<\/li><\/ol>/.test(html), 'the first block keeps no start attribute')
+  eq(htmlToMarkdown(html).replace(/^(\d+)\.\s+/gm, '$1. '), MD15, 'the start number survives open -> save')
+  eq(markdownToHtml('1. a\n2. b'), '<ol><li>a</li><li>b</li></ol>', 'a list starting at 1 emits no start')
+  eq(markdownToHtml('3. c'), '<ol start="3"><li>c</li></ol>', 'a lone 3. item keeps its number')
+  eq(markdownToHtml('10. a\n11. b'), '<ol start="10"><li>a</li><li>b</li></ol>', 'multi-digit numbers are not truncated')
+  ok(!markdownToHtml('- 9. looks numbered').includes('start='), 'an unordered list never grows start')
+  eq(markdownToHtml('- a\n\n3. c'), '<ul><li>a</li></ul><ol start="3"><li>c</li></ol>', 'a bullet list between blocks leaks no start')
+}
+
 console.log('mdModel.selfcheck: all passed')

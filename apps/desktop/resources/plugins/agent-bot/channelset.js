@@ -1,5 +1,10 @@
-// channelset.js — v2 binding rule: ONE agent owns exactly ONE channel (and the
-// channel owns exactly one bot record per agent).
+// channelset.js — v2 binding rule: ONE agent owns exactly ONE channel, and a
+// channel holds exactly one bot RECORD per agent. Multi-account channels
+// (`caps.multiAccount === true` — all five shipped ones, wechat/signal included)
+// therefore have one account per agent and no channel-wide exclusivity; a
+// single-account channel (`caps.multiAccount === false`, third-party packs)
+// keeps its one channel-level credential and fails closed when another agent
+// owns it.
 //
 // Shared by the PORT A services (backend.js — channel runtimes available) and
 // the agent-seat tools (chat creation — the handler may run in the main seat OR
@@ -7,7 +12,9 @@
 // runtime is therefore optional: when present the channel's own botsAdd /
 // botsRemove services are used (they also stop/start pollers); otherwise the
 // bot shell is written to / removed from the channel's `bots.json`, whose store
-// shape every adapter accepts (`{version, nextNum?, bots:[…]}`).
+// shape every adapter accepts (`{version, nextNum?, bots:[…]}`). Removing a
+// record MUST really kill its account: `botsRemove` (or the per-account
+// `logout(botId)`) is the adapter's own teardown, never a channel-wide logout.
 //
 // Everything else (validation, the single-account conflict, the binding row) is
 // identical in both seats, so the two paths cannot drift.
@@ -16,8 +23,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path'
 
 import { getAgent } from './agents.js'
-import { bind, bindingForAgent, listBindings, unbindAgent } from './bindings.js'
+import { bind, bindingForAgent, bindingForBot, listBindings, unbindAgent } from './bindings.js'
 import { clearSessionContextsFor } from './sessionmap-core.js'
+import { appendEvent } from './channels/registry.js'
 
 function str(v) {
   return typeof v === 'string' ? v : ''
@@ -36,7 +44,12 @@ export function channelInfo(mod, channel) {
     channel: str(channel),
     caps,
     label: str(mod?.label?.zh) || str(channel),
-    fixedBotId: str(mod?.ACCOUNT_BOT_ID) || str(mod?.BOT_ID) || '',
+    // The synthetic id of a channel with NO bot list (`caps.multiAccount === false`,
+    // i.e. a channel-level account). A multi-account channel — all five shipped
+    // ones now, wechat/signal included — allocates ONE record per agent instead,
+    // so it has no fixed id and a stale `ACCOUNT_BOT_ID`/`BOT_ID` export must
+    // never come back as an allocation source.
+    fixedBotId: caps.multiAccount === true ? '' : str(mod?.ACCOUNT_BOT_ID) || str(mod?.BOT_ID) || '',
   }
 }
 
@@ -103,14 +116,31 @@ export function removeBotRow(dataDir, channel, botId) {
   return true
 }
 
-/** Removes the agent's bot record so the channel stops polling it. */
+/**
+ * Removes the agent's bot record so the channel stops polling it.
+ *
+ * MULTI-ACCOUNT (`caps.multiAccount === true` — all five shipped channels): one
+ * record per agent, and the credential dies WITH the record. The teardown is the
+ * adapter's own per-account `botsRemove` (CONTRACT: it clears that account's
+ * token/accountId/state and its session contexts, then stops the poller). A
+ * channel that does not serve `botsRemove` falls back to the frozen per-account
+ * `logout(botId)` — never a channel-wide logout, which would kill every other
+ * account on the channel. Both are SAME-NAME services on the frozen PORT A
+ * surface (CONTRACT.md); a channel serving neither keeps its credential and the
+ * warn says so.
+ *
+ * SINGLE-ACCOUNT (`caps.multiAccount === false`, e.g. a third-party pack): there
+ * is no bot record; the channel holds ONE credential. `clearAccount`
+ * distinguishes removing the channel (wipe the sign-in) from a channel SWITCH
+ * (keep it: the account is not the agent's property).
+ */
 export async function removeChannelBot({ dataDir, info, runtime, botId, warn, clearAccount = false }) {
   if (!botId) return
   if (info.caps.multiAccount !== true) {
-    // Single-account channels hold the credentials themselves (wechat/signal):
-    // there is no bot record to drop, so removing the channel must clear the
-    // account — otherwise a stale login (written by an older version, when no
-    // agent page showed it) survives forever and keeps consuming messages.
+    // Single-account channels hold the credentials themselves: there is no bot
+    // record to drop, so removing the channel must clear the account — otherwise
+    // a stale login (written by an older version, when no agent page showed it)
+    // survives forever and keeps consuming messages.
     // A channel SWITCH keeps it (clearAccount stays false): the account is not
     // the agent's property and switching back should not need a fresh scan.
     if (!clearAccount) return
@@ -129,16 +159,29 @@ export async function removeChannelBot({ dataDir, info, runtime, botId, warn, cl
     return
   }
   if (runtime) {
+    let removed = false
     try {
       // telegram reads `botId`, qq/feishu read `id`.
       await runtime.service('botsRemove', { botId, id: botId })
+      removed = true
     } catch (e) {
       warn?.(`channel '${info.channel}' bot cleanup failed: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    if (!removed) {
+      // Belt & braces for an older/drifted channel build: the frozen per-account
+      // teardown still kills THIS account without touching the others.
+      try {
+        await runtime.service('logout', { botId, id: botId })
+      } catch (e) {
+        warn?.(`channel '${info.channel}' logout('${botId}') failed: ${e instanceof Error ? e.message : String(e)}`)
+      }
     }
   }
   // Belt & braces: a channel whose service threw (or a worker-seat bind) must
   // still lose the record, otherwise the old poller keeps running.
   removeBotRow(dataDir, info.channel, botId)
+  // Session contexts are cleared for THIS account only (bot-scoped); another
+  // agent's account keeps its conversations.
   try {
     clearSessionContextsFor(dataDir, { channel: info.channel, botId })
   } catch (e) {
@@ -146,7 +189,12 @@ export async function removeChannelBot({ dataDir, info, runtime, botId, warn, cl
   }
 }
 
-/** Makes sure the channel holds exactly ONE bot record for this agent. */
+/**
+ * Makes sure the channel holds exactly ONE bot record for this agent — the
+ * multi-account path (wechat/signal included now). A single-account channel is
+ * a no-op: its id is fixed and the credential is channel-level. An adopted id
+ * (the record the pairing panel just wrote) is never duplicated.
+ */
 export async function ensureChannelBot({ dataDir, info, runtime, botId, label, brand, warn }) {
   if (info.caps.multiAccount !== true) return botId
   const shell = {
@@ -191,12 +239,17 @@ export async function ensureChannelBot({ dataDir, info, runtime, botId, label, b
 
 /**
  * Binds one agent to one channel (replace semantics). Switching channels first
- * removes the old channel's bot record so its poller stops. Single-account
- * channels (caps.multiAccount === false) fail closed when another agent owns
- * the account — the message names the current owner.
+ * removes the old channel's bot record so its poller stops. Channels that still
+ * declare `caps.multiAccount === false` (single-account: a third-party pack)
+ * fail closed when another agent owns the account — the message names the
+ * current owner. Multi-account channels (all five shipped ones, wechat/signal
+ * included) have no channel-wide exclusivity: one record per agent.
  *
- * `botId` (v7) adopts the record the PRE-AGENT pairing panel already wrote:
- * the channel keeps its own bot id instead of the agent-id default.
+ * `botId` (v7) adopts the record the PRE-AGENT pairing panel already wrote: the
+ * channel keeps its own bot id instead of the agent-id default. Without one, a
+ * re-bind of the SAME channel keeps the id the agent already owns — allocating a
+ * new id would orphan the account's legacy record (`account` / `default`) and
+ * every roomKey/session id derived from it.
  *
  * @param infoFor (channel) => channelInfo | null   (must reflect enabled channels only)
  * @param runtimeFor (channel) => runtime | null    (null in the worker seat)
@@ -216,15 +269,37 @@ export async function setAgentChannel({ dataDir, agentId, channel, brand, botId,
       )
     }
   }
+  const previous = bindingForAgent(dataDir, agent.id)
   // Multi-account: the pairing panel may hand in the record it created; without
-  // one the agent's own id is the bot id (create-then-pair order).
+  // one the agent keeps the id it already owns on this channel (a re-bind must
+  // not re-allocate), else the agent's own id (create-then-pair order).
   const explicitBotId = str(botId).trim()
-  const requested = info.caps.multiAccount === true ? explicitBotId || agent.id : info.fixedBotId
+  const owned = previous && previous.channel === info.channel ? str(previous.botId) : ''
+  const requested = info.caps.multiAccount === true ? explicitBotId || owned || agent.id : info.fixedBotId
   if (!requested) fail(`渠道 ${info.channel} 没有声明它的机器人 id`, 'E_CHANNEL_BOT_ID')
   const runtime = runtimeFor ? runtimeFor(info.channel) : null
   const boundBotId = await ensureChannelBot({ dataDir, info, runtime, botId: requested, label: agent.name, brand, warn })
-  const previous = bindingForAgent(dataDir, agent.id)
+  // An account can MOVE between agents (whichever agent binds it last owns it):
+  // that flexibility is intended, and the previous agent is never deleted — it
+  // simply loses the binding and reads as offline. Moving it must not be silent
+  // though, so leave one line in the channel event ring naming both sides.
+  const previousOwner =
+    info.caps.multiAccount === true && boundBotId ? bindingForBot(dataDir, info.channel, boundBotId) : null
+  const moved = previousOwner && previousOwner.agentId !== agent.id ? previousOwner : null
   bind(dataDir, { agentId: agent.id, channel: info.channel, botId: boundBotId })
+  if (moved) {
+    const from = getAgent(dataDir, moved.agentId)
+    const fromName = from ? from.name : moved.agentId
+    warn?.(`channel '${info.channel}': account '${boundBotId}' moved from agent '${moved.agentId}' to '${agent.id}'`)
+    appendEvent(dirname(dataDir), {
+      channel: info.channel,
+      reason: 'bot-taken',
+      detail: `账号「${boundBotId}」已改由「${agent.name}」使用（原「${fromName}」失去该账号，显示不在线）`,
+      botId: boundBotId,
+      from: moved.agentId,
+      to: agent.id,
+    })
+  }
   if (previous && (previous.channel !== info.channel || previous.botId !== boundBotId)) {
     const prevInfo = infoFor(previous.channel) || { channel: previous.channel, caps: {}, label: previous.channel }
     await removeChannelBot({
@@ -239,9 +314,10 @@ export async function setAgentChannel({ dataDir, agentId, channel, brand, botId,
 }
 
 /**
- * Unbinds the agent and clears what the channel held for it: the bot record on
- * a multi-account channel, the SIGN-IN on a single-account one (clearAccount).
- * Removing a channel therefore always clears its configuration.
+ * Unbinds the agent and clears what the channel held for it: the agent's own bot
+ * record on a multi-account channel (its account/credential dies with it — other
+ * agents' accounts are untouched), the SIGN-IN on a single-account one
+ * (clearAccount). Removing a channel therefore always clears its configuration.
  */
 export async function clearAgentChannel({ dataDir, agentId, infoFor, runtimeFor, warn }) {
   if (!getAgent(dataDir, agentId)) fail(`智能体不存在：${agentId}`, 'E_AGENT_NOT_FOUND')

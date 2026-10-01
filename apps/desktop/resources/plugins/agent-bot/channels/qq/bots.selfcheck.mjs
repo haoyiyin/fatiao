@@ -12,7 +12,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
-  MAX_BOTS,
   MASK,
   addBot,
   allowPeer,
@@ -78,10 +77,19 @@ check('addBot honors a caller-provided agent id, else allocates one', () => {
   }
 })
 
-check('the store is capped at MAX_BOTS', () => {
-  while (readBots(dir).length < MAX_BOTS) addBot(dir, { label: 'x', appId: 'a', appSecret: 's' })
-  assert.equal(readBots(dir).length, MAX_BOTS)
-  assert.throws(() => addBot(dir, { label: 'over' }), /最多只能添加/)
+check('there is no account cap: N accounts are all accepted and each is validated', () => {
+  const start = readBots(dir).length
+  const target = start + 8
+  while (readBots(dir).length < target) {
+    const bot = addBot(dir, { label: `no-cap-${readBots(dir).length}`, appId: 'a', appSecret: 's' })
+    assert.ok(bot.id, 'every account is accepted')
+  }
+  assert.equal(readBots(dir).length, target, 'every account beyond the old cap (5) was accepted')
+  // ...and per-item validation still bites: a malformed id is never stored as-is.
+  const bogus = addBot(dir, { id: 'Bad ID', label: 'bogus', appId: 'a', appSecret: 's' })
+  assert.match(bogus.id, /^b[a-z0-9]{2,15}$/, 'a malformed id is replaced with a valid one')
+  const ids = readBots(dir).map((b) => b.id)
+  assert.equal(new Set(ids).size, ids.length, 'ids stay unique')
 })
 
 check('ids are unique and never reused after a delete', () => {

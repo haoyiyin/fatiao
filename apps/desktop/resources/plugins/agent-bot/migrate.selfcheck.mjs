@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { LEGACY_CHANNEL_PACKS, migrateLegacyChannels, parseLegacyRoomKey } from './migrate.js'
+import { LEGACY_CHANNEL_PACKS, MIGRATION_VERSION, migrateLegacyChannels, migrateV3Channels, parseLegacyRoomKey } from './migrate.js'
 import { createStickyStore, roomKeyFor } from './sessionmap-core.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -152,7 +152,9 @@ check('every migrated bot is bound to the agent of ITS OWN bot', () => {
 check('channel data + credentials are copied into data/channels/<channel>/', () => {
   const ch = (name, file) => join(agentBotData(root), 'channels', name, file)
   assert.equal(read(ch('telegram', 'bots.json')).bots.length, 2)
-  assert.equal(read(ch('wechat', 'config.json')).botToken, 'tok-secret')
+  assert.equal(read(ch('wechat', 'accounts/account/config.json')).botToken, 'tok-secret', 'v3 moved the credential into the account dir')
+  assert.equal(read(ch('wechat', 'accounts/account/config.json')).userId, 'u1', 'v3 carried the owner id (account.json) across')
+  assert.equal('botToken' in read(ch('wechat', 'config.json')), false, 'and cut it out of the channel config')
   assert.equal(read(ch('wechat', 'account.json')).accountId, 'peer@im.bot')
   assert.equal(read(ch('telegram', 'delivered.json')).ids[0], '1')
   assert.ok(existsSync(ch('qq', 'bots.json')))
@@ -304,7 +306,7 @@ check('a v1 marker splits multi-bot agents (raw rows, not the collapsed view)', 
       ['a1:b1', `${moved.id}:b2`].sort(),
       'both bots stay bound, one agent each',
     )
-    assert.equal(read(join(data4, 'migrated.json')).version, 2, 'the marker is upgraded')
+    assert.equal(read(join(data4, 'migrated.json')).version, MIGRATION_VERSION, 'the marker is upgraded')
     // Idempotent: the patch only ever runs once per marker version.
     const again = migrateLegacyChannels({ dataRoot: root4, dataDir: data4, log: () => {} })
     assert.equal(again.migrated, false)
@@ -328,6 +330,264 @@ check('a fresh install (no old packs) imports nothing and creates no agents', ()
     assert.ok(existsSync(join(data3, 'migrated.json')), 'the marker still lands (no retry loop)')
   } finally {
     rmSync(root3, { recursive: true, force: true })
+  }
+})
+
+// ── v3: the single wechat / signal account becomes a bot record ─────────────
+//
+// The hard case is a user ALREADY on this pack: migrated.json is at v2, so the
+// import loop never runs again — without the v3 patch their one signed-in
+// account would have no bots.json and the multi-account adapter would be mute.
+
+const PHONE = '+491701234567'
+
+/** A current (v2 marker) install with ONE signed-in wechat + signal account. */
+function seedV2Install(root) {
+  const data = agentBotData(root)
+  write(join(data, 'migrated.json'), { version: 2, at: 1, channels: {} })
+  write(join(data, 'bindings.json'), {
+    version: 1,
+    bindings: [
+      { agentId: 'a1', channel: 'wechat', botId: 'account' },
+      { agentId: 'a1', channel: 'signal', botId: 'default' },
+    ],
+  })
+  const wx = join(data, 'channels', 'wechat')
+  write(join(wx, 'config.json'), {
+    enabled: true,
+    botToken: 'tok-v2',
+    accountId: 'peer@im.bot',
+    baseUrl: 'https://base',
+    dmPolicy: 'allowlist',
+    allowedUserIds: ['u1'],
+    chunkChars: 2000,
+    chunkDelayMs: 1200,
+    maxFileMB: 25,
+  })
+  write(join(wx, 'account.json'), { accountId: 'peer@im.bot', userId: 'u1', savedAt: 1 })
+  write(join(wx, 'state.json'), { pausedUntil: 0, lastError: '' })
+  write(join(wx, 'sync.json'), { getUpdatesBuf: 'cursor-1' })
+  write(join(wx, 'delivered.json'), { ids: ['peer:1'] })
+  write(join(wx, 'sessions', 's1.json'), { sessionId: 's1', peerId: 'peer@im.wechat' })
+  write(join(wx, 'session-ids.json'), { 'a1|wechat|account|peer@im.wechat': 'plugin_sess_wx_v2v2v2v2v2v2v2v2' })
+  write(join(wx, 'rooms.json'), { 'a1|wechat|account|peer@im.wechat': 1 })
+  write(join(wx, 'outbox.json'), [])
+  const sg = join(data, 'channels', 'signal')
+  write(join(sg, 'config.json'), {
+    enabled: true,
+    account: PHONE,
+    dmPolicy: 'allowlist',
+    allowedUserIds: [PHONE],
+    chunkChars: 1500,
+    javaPath: '/j',
+    cliPath: '/c',
+  })
+  write(join(sg, 'state.json'), { lastError: '' })
+  write(join(sg, 'delivered.json'), { ids: ['env:1'] })
+  write(join(sg, 'session-ids.json'), { 'a1|signal|default|+49138': 'plugin_sess_sg_v2v2v2v2v2v2v2v2' })
+  write(join(sg, 'rooms.json'), { 'a1|signal|default|+49138': 2 })
+  write(join(sg, 'outbox.json'), [])
+  return root
+}
+
+/**
+ * The invariants a real v3 run must satisfy — also the target of the negative
+ * controls below: a mutant that renames the legacy id or skips the file moves
+ * must make one of these assertions fail.
+ */
+function assertV3Invariants(root) {
+  const data = agentBotData(root)
+  const ch = (name, file) => join(data, 'channels', name, file)
+  // wechat: ONE record, the LEGACY id, identity + enabled carried over.
+  const wx = read(ch('wechat', 'bots.json'))
+  assert.equal(wx.nextNum, 2, 'the next new account id starts at 2 (w2/s2)')
+  assert.equal(wx.bots.length, 1)
+  assert.equal(wx.bots[0].id, 'account', 'the legacy wechat bot id must survive (history)')
+  assert.equal(wx.bots[0].accountId, 'peer@im.bot')
+  assert.equal(wx.bots[0].enabled, true)
+  assert.equal(wx.bots[0].label, 'peer@im.bot')
+  // the account-private keys were cut out of the channel config…
+  const wxAcc = read(ch('wechat', 'accounts/account/config.json'))
+  assert.equal(wxAcc.botToken, 'tok-v2')
+  assert.equal(wxAcc.accountId, 'peer@im.bot')
+  assert.equal(wxAcc.baseUrl, 'https://base')
+  assert.deepEqual(wxAcc.allowedUserIds, ['u1'])
+  assert.equal(wxAcc.userId, 'u1', 'the owner id (from account.json) is carried into the account config')
+  assert.equal('chunkChars' in wxAcc, false, 'channel-wide keys must not leak into the account config')
+  const wxChan = read(ch('wechat', 'config.json'))
+  assert.equal('botToken' in wxChan, false, 'the token was cut out of the channel config')
+  assert.equal('accountId' in wxChan, false)
+  assert.equal(wxChan.chunkChars, 2000, 'channel-wide keys stay in place')
+  assert.equal(wxChan.enabled, true)
+  // …and the per-account files were MOVED.
+  assert.ok(!existsSync(ch('wechat', 'state.json')), 'state.json moved away')
+  assert.ok(existsSync(ch('wechat', 'accounts/account/state.json')), 'state.json landed in the account dir')
+  assert.ok(existsSync(ch('wechat', 'accounts/account/sync.json')), 'sync.json moved')
+  assert.ok(existsSync(ch('wechat', 'accounts/account/delivered.json')), 'delivered.json moved')
+  assert.ok(existsSync(ch('wechat', 'accounts/account/sessions/s1.json')), 'sessions/ moved')
+  assert.ok(!existsSync(ch('wechat', 'sessions')), 'sessions/ is gone from the channel root')
+  // legacy account.json stays put (it is read for the identity, not moved).
+  assert.ok(existsSync(ch('wechat', 'account.json')), 'account.json stays at the channel level')
+  // bindings + sticky maps are untouched: the legacy id keeps resolving.
+  assert.deepEqual(
+    read(join(data, 'bindings.json')).bindings.map((b) => b.channel + ':' + b.botId),
+    ['wechat:account', 'signal:default'],
+  )
+  assert.equal(read(ch('wechat', 'session-ids.json'))['a1|wechat|account|peer@im.wechat'], 'plugin_sess_wx_v2v2v2v2v2v2v2v2')
+  assert.equal(read(ch('wechat', 'rooms.json'))['a1|wechat|account|peer@im.wechat'], 1)
+  // signal: same shape, no sessions/ dir.
+  const sg = read(ch('signal', 'bots.json'))
+  assert.equal(sg.bots.length, 1)
+  assert.equal(sg.bots[0].id, 'default', 'the legacy signal bot id must survive')
+  assert.equal(sg.bots[0].account, PHONE)
+  const sgAcc = read(ch('signal', 'accounts/default/config.json'))
+  assert.equal(sgAcc.account, PHONE)
+  assert.equal('chunkChars' in sgAcc, false)
+  assert.equal(read(ch('signal', 'config.json')).chunkChars, 1500, 'signal channel-wide keys stay')
+  assert.equal(read(ch('signal', 'config.json')).javaPath, '/j')
+  assert.ok(existsSync(ch('signal', 'accounts/default/state.json')))
+  assert.ok(existsSync(ch('signal', 'accounts/default/delivered.json')))
+  assert.equal(read(ch('signal', 'session-ids.json'))['a1|signal|default|+49138'], 'plugin_sess_sg_v2v2v2v2v2v2v2v2')
+  // diagnosis markers + the monotonic marker bump.
+  const wxMark = read(ch('wechat', '.migrated-v3.json'))
+  assert.equal(wxMark.legacyId, 'account')
+  assert.ok(wxMark.moved.includes('state.json') && wxMark.moved.includes('sessions/'), 'the marker names what moved')
+  assert.equal(read(ch('signal', '.migrated-v3.json')).legacyId, 'default')
+  assert.equal(read(join(data, 'migrated.json')).version, MIGRATION_VERSION, 'the marker is bumped to v3')
+}
+
+check('v2→v3: an already-migrated install gets its single account a bot record', () => {
+  const root = seedV2Install(mkdtempSync(join(tmpdir(), 'fatiao-agent-bot-migrate-v3-')))
+  const res = migrateLegacyChannels({ dataRoot: root, dataDir: agentBotData(root), log: () => {} })
+  try {
+    assert.equal(res.migrated, true, 'the v3 patch reports a change')
+    assertV3Invariants(root)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+check('v3 never touches bindings / sticky maps (the legacy id keeps resolving)', () => {
+  const root = seedV2Install(mkdtempSync(join(tmpdir(), 'fatiao-agent-bot-migrate-v3-bind-')))
+  const data = agentBotData(root)
+  const files = [
+    'bindings.json',
+    'channels/wechat/session-ids.json',
+    'channels/wechat/rooms.json',
+    'channels/signal/session-ids.json',
+    'channels/signal/rooms.json',
+  ]
+  const before = files.map((p) => readFileSync(join(data, p), 'utf8'))
+  migrateV3Channels({ dataDir: data, log: () => {} })
+  try {
+    assert.deepEqual(files.map((p) => readFileSync(join(data, p), 'utf8')), before, 'bindings + sticky maps are byte-identical')
+    const ids = read(join(data, 'channels', 'wechat', 'session-ids.json'))
+    assert.ok(
+      Object.keys(ids).every((k) => k.includes('|wechat|account|')),
+      'every sticky key keeps the legacy id segment',
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+check('v3 is idempotent: a second run changes nothing', () => {
+  const root = seedV2Install(mkdtempSync(join(tmpdir(), 'fatiao-agent-bot-migrate-v3-idem-')))
+  const data = agentBotData(root)
+  migrateLegacyChannels({ dataRoot: root, dataDir: data, log: () => {} })
+  const botsFile = join(data, 'channels', 'wechat', 'bots.json')
+  const before = readFileSync(botsFile, 'utf8')
+  const mtime = statSync(botsFile).mtimeMs
+  const again = migrateLegacyChannels({ dataRoot: root, dataDir: data, log: () => {} })
+  try {
+    assert.equal(again.migrated, false, 'the second run is a no-op')
+    assert.equal(readFileSync(botsFile, 'utf8'), before, 'the bot list is byte-identical')
+    assert.equal(statSync(botsFile).mtimeMs, mtime, 'and was not rewritten')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+check('v3 skips a channel that already has a multi-account bots.json', () => {
+  const root = seedV2Install(mkdtempSync(join(tmpdir(), 'fatiao-agent-bot-migrate-v3-skip-')))
+  const data = agentBotData(root)
+  const existing = { version: 1, nextNum: 3, bots: [{ id: 'account', label: '老账号' }, { id: 'w2', label: '新账号' }] }
+  write(join(data, 'channels', 'wechat', 'bots.json'), existing)
+  const res = migrateV3Channels({ dataDir: data, log: () => {} })
+  try {
+    assert.equal(res.channels.wechat.skipped, true, 'wechat is skipped')
+    assert.deepEqual(read(join(data, 'channels', 'wechat', 'bots.json')), existing, 'the list is never clobbered')
+    assert.equal(read(join(data, 'channels', 'wechat', 'config.json')).botToken, 'tok-v2', 'nothing is split')
+    assert.ok(existsSync(join(data, 'channels', 'wechat', 'state.json')), 'nothing is moved either')
+    assert.equal(res.channels.signal.migrated, true, 'the other channel is still adopted')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+check('v3 is a no-op on a fresh install (no legacy files)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fatiao-agent-bot-migrate-v3-fresh-'))
+  const data = agentBotData(root)
+  mkdirSync(data, { recursive: true })
+  const res = migrateV3Channels({ dataDir: data, log: () => {} })
+  try {
+    assert.equal(res.migrated, false)
+    assert.equal(res.channels.wechat.empty, true)
+    assert.equal(res.channels.signal.empty, true)
+    assert.ok(!existsSync(join(data, 'channels')), 'no channel dirs / bots.json / accounts are invented')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+check('v3 tolerates a corrupt config: record + account dir are made, the file is not clobbered', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fatiao-agent-bot-migrate-v3-corrupt-'))
+  const data = agentBotData(root)
+  const chDir = join(data, 'channels', 'wechat')
+  write(join(chDir, 'config.json'), '{ not json')
+  write(join(chDir, 'delivered.json'), { ids: ['peer:1'] })
+  const res = migrateV3Channels({ dataDir: data, log: () => {} })
+  try {
+    assert.equal(res.channels.wechat.migrated, true, 'the account is still adopted')
+    assert.equal(readFileSync(join(chDir, 'config.json'), 'utf8'), '{ not json', 'the corrupt channel config is left alone')
+    assert.deepEqual(read(join(chDir, 'accounts', 'account', 'config.json')), {}, 'an empty account config is written')
+    const rec = read(join(chDir, 'bots.json')).bots[0]
+    assert.equal(rec.id, 'account')
+    assert.equal(rec.label, '账号 1', 'the label falls back when the identity is unreadable')
+    assert.ok(existsSync(join(chDir, 'accounts', 'account', 'delivered.json')), 'a readable sibling file is still moved')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// Negative controls: a mutant that renames the id or moves nothing MUST fail.
+check('negative control: renaming the legacy id fails the invariants', () => {
+  const root = seedV2Install(mkdtempSync(join(tmpdir(), 'fatiao-agent-bot-migrate-v3-mutid-')))
+  process.env.FATIAO_MIGRATE_V3_RENAME = '1'
+  try {
+    migrateLegacyChannels({ dataRoot: root, dataDir: agentBotData(root), log: () => {} })
+  } finally {
+    delete process.env.FATIAO_MIGRATE_V3_RENAME
+  }
+  try {
+    assert.throws(() => assertV3Invariants(root), /legacy wechat bot id/, 'a renamed id must be caught')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+check('negative control: moving nothing fails the invariants', () => {
+  const root = seedV2Install(mkdtempSync(join(tmpdir(), 'fatiao-agent-bot-migrate-v3-mutmove-')))
+  process.env.FATIAO_MIGRATE_V3_NOMOVE = '1'
+  try {
+    migrateLegacyChannels({ dataRoot: root, dataDir: agentBotData(root), log: () => {} })
+  } finally {
+    delete process.env.FATIAO_MIGRATE_V3_NOMOVE
+  }
+  try {
+    assert.throws(() => assertV3Invariants(root), /moved away/, 'an unmoved file must be caught')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
   }
 })
 

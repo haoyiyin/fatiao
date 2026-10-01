@@ -38,7 +38,7 @@ import { createInbound } from './inbound.js'
 import { createPairing } from './pair.js'
 import { CHANNEL_APPENDIX, createHooks } from './hooks.js'
 import { createSendFileTool } from './sendfile.js'
-import { MAX_BOTS, addBot, getBot, healOwnerAllowlist, listBots, listPublicBots, publicBot, removeBot, setBotEnabled, touchBot, updateBot, withAllowedUserId } from './bots.js'
+import { addBot, getBot, healOwnerAllowlist, listBots, listPublicBots, publicBot, removeBot, setBotEnabled, touchBot, updateBot, withAllowedUserId } from './bots.js'
 
 export const id = 'feishu'
 export const label = { zh: '飞书 / Lark', en: 'Feishu / Lark' }
@@ -400,7 +400,7 @@ export function createRuntime(deps) {
       config: { ...cfg },
       bots: bots.map(botStatus),
       botCount: bots.length,
-      maxBots: MAX_BOTS,
+      maxBots: 0, // 0 = no cap (D1)
       maxFileMB: MAX_FILE_MB,
       totalPeers: bots.reduce((n, bot) => n + peerCount(bot.id), 0),
       outbox,

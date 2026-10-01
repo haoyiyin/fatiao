@@ -308,6 +308,8 @@ waits for. The three outputs are honest about what they carry:
 | PPTX | **editable** — shapes and text stay editable, fonts are embedded (Latin) | deck runtime chrome (page numbers, progress bar), `text-transform` casing, animations/transitions, shadows and background filters, CJK fonts (subsetted or substituted — the wrap check exists because of this) |
 | PDF | **fidelity** — the browser's own layout, fonts inlined | interactivity, editable text objects, and anything the print stylesheet drops |
 
+**The HTML carries its own print sheet.** `assets/base.css` declares `@page{size:1920px 1080px;margin:0}` in its print block, and `runtime.js` rewrites that rule to the deck's resolved canvas — `data-w`/`data-h`, then `--deck-w`/`--deck-h`, then the 1920×1080 default — because CSS `@page` cannot take `var()`. So 打印 / 另存为 PDF (Chrome's `--print-to-pdf`, the default path from the deck) lands one slide per page at 16:9 instead of collapsing into US Letter portrait (612×792pt), where the absolutely-sized 1920×1080 slides clipped and reflowed. A deck that runs without the runtime keeps the base.css default; `<body data-fit="fluid">` injects no page size and falls back to it too.
+
 - family capacity, `validate()` / `fill()` and the slot contracts: `references/slots.md`;
 - review contract, invalidation rules (`shared_hash` / page PNG hashes), findings and the
   export regression: `references/review.md`.

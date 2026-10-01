@@ -129,7 +129,9 @@ function stubDeps(tmp) {
 await check('every shipped channel exports the frozen contract surface (runtime shape)', async () => {
   const tmp = mkdtempSync(join(tmpdir(), 'fatiao-agentbot-contract-'))
   // v2: one account per bot (`multiAccount: true`) vs a single shared account.
-  const EXPECTED_MULTI_ACCOUNT = { feishu: true, qq: true, signal: false, telegram: true, wechat: false }
+  // Every shipped channel is now multi-account — wechat/signal too (one login /
+  // one linked phone per bot record, bindable to a different agent each).
+  const EXPECTED_MULTI_ACCOUNT = { feishu: true, qq: true, signal: true, telegram: true, wechat: true }
   try {
     for (const ch of REAL_CHANNELS) {
       const mod = await import(pathToFileURL(join(REAL_PACK, 'channels', ch, 'index.js')).href)
@@ -154,7 +156,9 @@ await check('every shipped channel exports the frozen contract surface (runtime 
         () => Promise.resolve(rt.service('drainOutbox', {})),
         `${ch}: runtime must serve drainOutbox (pack-core onboarding kick)`,
       )
-      // Single-account channels (wechat/signal) route only their fixed bot id.
+      // Every channel routes its bot ids through deps.bindings; the legacy id a
+      // single-account version used (`account` / `default`) must keep routing so
+      // existing bindings and roomKeys are not orphaned (D2 back-compat).
       const probeBot = mod.ACCOUNT_BOT_ID || mod.BOT_ID || 'b1'
       assert.equal(rt.agentIdForBot(probeBot), 'a1', `${ch}: agentIdForBot routes through deps.bindings`)
       assert.ok(calls.some((c) => c[0] === 'resolveAgentForBot'), `${ch}: the binding lookup is the parent's`)

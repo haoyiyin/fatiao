@@ -48,6 +48,9 @@ export const ERR_RATE_LIMIT = 'E_RATE_LIMIT'
 export const ERR_UNTRUSTED = 'E_UNTRUSTED'
 /** No linked account yet (pairing was never finished / config was cleared). */
 export const ERR_NOT_LINKED = 'E_NOT_LINKED'
+/** The send carried no `account`: in multi-account mode that would pick an
+ *  arbitrary sender, so every send must fail closed instead. */
+export const ERR_NO_ACCOUNT = 'E_NO_ACCOUNT'
 export const ERR_MEDIA_TOO_LARGE = 'E_MEDIA_TOO_LARGE'
 
 /** Default text chunking. Signal itself has no hard text cap; stay conservative. */
@@ -214,17 +217,40 @@ export function attachmentKey(att) {
  * Params for the `send` command. `recipient` is a single-element array: the
  * multi-value cli argument `recipient…` arrives as a JSON array, and
  * `attachments` is the plural form of cli `--attachment` (JsonRpcNamespace).
+ *
+ * `account` (the phone number / ACI) is REQUIRED by signal-cli in multi-account
+ * mode ("requests for a single account require an additional `account` param",
+ * man/signal-cli-jsonrpc.5.adoc → Multi-account mode). It is the sender identity:
+ * a reply must never leave through another account. Included only when non-empty
+ * so the pure codec stays usable in unit tests; outbound.js refuses an empty one.
  */
-export function buildSendParams({ recipient, message, attachments }) {
+export function buildSendParams({ recipient, message, attachments, account }) {
   const params = { recipient: [String(recipient)] }
   if (typeof message === 'string' && message !== '') params.message = message
   if (Array.isArray(attachments) && attachments.length > 0) params.attachments = attachments.map(String)
+  const acc = typeof account === 'string' ? account.trim() : ''
+  if (acc) params.account = acc
   return params
 }
 
-/** Params for `sendTyping` (cli `--stop` → JSON-RPC `stop`). */
-export function buildTypingParams({ recipient, stop }) {
-  return { recipient: [String(recipient)], stop: Boolean(stop) }
+/** Params for `sendTyping` (cli `--stop` → JSON-RPC `stop`); multi-account needs `account`. */
+export function buildTypingParams({ recipient, stop, account }) {
+  const params = { recipient: [String(recipient)], stop: Boolean(stop) }
+  const acc = typeof account === 'string' ? account.trim() : ''
+  if (acc) params.account = acc
+  return params
+}
+
+/**
+ * Params for `getAttachment` (GetAttachmentCommand). The attachment belongs to
+ * ONE account, so in multi-account mode the fetch must name it as well — another
+ * account would not be able to resolve the id.
+ */
+export function buildGetAttachmentParams({ id, recipient, account }) {
+  const params = { id: String(id), recipient: String(recipient) }
+  const acc = typeof account === 'string' ? account.trim() : ''
+  if (acc) params.account = acc
+  return params
 }
 
 /**

@@ -130,7 +130,7 @@ export function markdownToHtml(md: string): string {
   const lines = md.split('\n')
   const out: string[] = []
   let i = 0
-  let listStack: { type: 'ul' | 'ol' | 'task'; items: string[] } | null = null
+  let listStack: { type: 'ul' | 'ol' | 'task'; items: string[]; start?: number } | null = null
   let para: string[] = []
   let inCodeBlock = false
   let codeLang = ''
@@ -148,8 +148,17 @@ export function markdownToHtml(md: string): string {
   const flushList = () => {
     if (listStack) {
       const tag = listStack.type === 'ol' ? 'ol' : 'ul'
+      // A markdown ordered list keeps the number its first item carries
+      // (`3. item3` continues the list Word showed as 3.). Without `start` the
+      // browser renumbers every block from 1, so a conversion that preserved the
+      // numbering looked wrong as soon as the artifact was opened, and turndown
+      // (which DOES read `start`) wrote the 1. back on save.
+      const startAttr =
+        listStack.type === 'ol' && listStack.start !== undefined && listStack.start > 1
+          ? ` start="${listStack.start}"`
+          : ''
       out.push(
-        `<${tag}>${listStack.items.join('')}</${tag}>`,
+        `<${tag}${startAttr}>${listStack.items.join('')}</${tag}>`,
       )
       listStack = null
     }
@@ -319,15 +328,18 @@ export function markdownToHtml(md: string): string {
       continue
     }
     // Ordered
-    const ordered = line.match(/^\s*\d+\.\s+(.*)$/)
+    const ordered = line.match(/^\s*(\d+)\.\s+(.*)$/)
     if (ordered) {
       flushPara()
       flushTable()
       if (!listStack || listStack.type !== 'ol') {
         flushList()
-        listStack = { type: 'ol', items: [] }
+        // `start` = the number of the FIRST item in this block, so a list that
+        // resumes at 3 (`1. a / 2. b / <para> / 3. c`) stays 3 in the editor
+        // instead of silently restarting at 1 (issue #15, editor side).
+        listStack = { type: 'ol', items: [], start: Number(ordered[1]) }
       }
-      listStack.items.push(`<li>${inlineMd(ordered[1])}</li>`)
+      listStack.items.push(`<li>${inlineMd(ordered[2])}</li>`)
       i++
       continue
     }

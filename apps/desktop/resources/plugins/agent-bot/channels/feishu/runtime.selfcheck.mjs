@@ -359,7 +359,7 @@ await check('start() opens one long connection per enabled bot, handshake carrie
   eq(status.enabled, true, 'channel on')
   eq(status.bots.find((b) => b.id === 'bot-a').agentId, agentA.id, 'status resolves the bound agent')
   eq(status.bots.find((b) => b.id === 'bot-b').agentId, agentB.id, 'the other agent')
-  eq(status.maxBots, 5, 'cap exposed for the UI')
+  eq(status.maxBots, 0, 'no cap (0 = unlimited) exposed for the UI')
   for (const sock of sockets) sock.open()
   await waitFor(() => runtime.status().bots.every((b) => b.online), 'online')
   eq(sockets.every((s) => s.frames().some((f) => f.method === 0)), true, 'a ping went out')
@@ -954,7 +954,7 @@ await check('botsList masks the secret; unknown channel methods throw', async ()
   assert.throws(() => runtime.service('nope', {}), /unknown channel method/)
 })
 
-await check('disable/remove stops just that bot; the 6th bot is refused', async () => {
+await check('disable/remove stops just that bot; more than five bots are all accepted', async () => {
   const sockB = socketFor('cli_b')
   await runtime.service('botsSetEnabled', { id: 'bot-b', enabled: false })
   await waitFor(() => sockB.closed, 'bot-b socket closed')
@@ -963,13 +963,14 @@ await check('disable/remove stops just that bot; the 6th bot is refused', async 
   await runtime.service('botsSetEnabled', { id: 'bot-b', enabled: true })
   await waitFor(() => sockets.some((s) => s.url.includes('cli_b') && !s.closed), 'bot-b reconnected')
 
-  for (let i = 3; i <= 5; i++) {
+  for (let i = 3; i <= 9; i++) {
     await runtime.service('botsAdd', { label: `b${i}`, appId: `cli_${i}`, appSecret: `s${i}`, enabled: false })
   }
-  eq(listBots(dataDir).length, 5, 'cap reached')
-  await assert.rejects(() => runtime.service('botsAdd', { label: 'sixth', appId: 'cli_6', appSecret: 's6' }), /最多只能添加 5 个/)
+  eq(listBots(dataDir).length, 9, 'every bot beyond the old cap of five was accepted')
+  eq(runtime.status().maxBots, 0, 'no cap is reported (0 = unlimited)')
+  await assert.rejects(() => runtime.service('botsAdd', { label: 'bad', appId: '', appSecret: 's' }), /appId/, 'a missing appId is still refused')
   const listed = await runtime.service('botsList', {})
-  for (const b of listed.bots.filter((x) => /^b[3-5]$/.test(x.label))) await runtime.service('botsRemove', { id: b.id })
+  for (const b of listed.bots.filter((x) => /^b[3-9]$/.test(x.label))) await runtime.service('botsRemove', { id: b.id })
   eq(listBots(dataDir).length, 2, 'cleaned up')
 })
 

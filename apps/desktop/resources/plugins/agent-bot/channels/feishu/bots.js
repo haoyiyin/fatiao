@@ -30,7 +30,6 @@ import {
 } from './protocol.js'
 import { DEFAULT_BRAND, normalizeBrand } from './brands.js'
 
-export const MAX_BOTS = 5
 /** What the UI sees instead of a stored secret (same glyph the host uses). */
 export const SECRET_MASK = '••••'
 
@@ -287,9 +286,6 @@ function writeStore(dataDir, bots) {
 
 export function addBot(dataDir, input, opts = {}) {
   const bots = listBots(dataDir)
-  if (bots.length >= MAX_BOTS) {
-    throw new Error(`最多只能添加 ${MAX_BOTS} 个机器人（每个机器人是一个独立应用）`)
-  }
   // The pack normally allocates the id; an explicit well-formed one is honoured
   // (callers that already have an idempotent bot id — tests, hand-built stores).
   const requested = typeof input?.id === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(input.id) ? input.id : ''

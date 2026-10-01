@@ -58,7 +58,7 @@ bind(dataDir, { agentId: agentC.id, channel: 'wechat', botId: 'w1' })
 await check('bot → agent resolves through bindings (two agents, one channel)', () => {
   assert.equal(deps.resolveAgentForBot('telegram', 'b1').id, agentA.id)
   assert.equal(deps.resolveAgentForBot('telegram', 'b2').id, agentB.id)
-  assert.equal(deps.resolveAgentForBot('wechat', 'w1').id, agentC.id, 'the single-account channel routes to its owner')
+  assert.equal(deps.resolveAgentForBot('wechat', 'w1').id, agentC.id, 'a multi-account channel routes per account')
   assert.equal(deps.resolveAgentForBot('telegram', 'ghost'), null, 'unbound bot fails closed')
 })
 
@@ -172,6 +172,26 @@ await check('two agents on one channel never share a session id (per-agent rooms
   const kA2 = deps.roomKeyFor(agentA.id, 'wechat', 'w1', 'chat:7')
   const ids = [deps.sessionIdFor(kA, 'telegram'), deps.sessionIdFor(kB, 'telegram'), deps.sessionIdFor(kA2, 'wechat')]
   assert.equal(new Set(ids).size, 3, `one agent twice + two agents once must differ: ${ids.join(', ')}`)
+})
+
+await check('two accounts on ONE multi-account channel route independently (stale ids fail closed)', async () => {
+  // wechat is a normal multi-account channel now: two agents, two accounts, and
+  // the SAME peer on each account is a different room (no cross-account collision).
+  bind(dataDir, { agentId: agentC.id, channel: 'wechat', botId: 'w2' })
+  const agentD = addAgent(dataDir, { name: 'D' })
+  bind(dataDir, { agentId: agentD.id, channel: 'wechat', botId: 'w1' })
+  assert.equal(deps.resolveAgentForBot('wechat', 'w1').id, agentD.id)
+  assert.equal(deps.resolveAgentForBot('wechat', 'w2').id, agentC.id)
+  assert.equal(deps.resolveAgentForBot('wechat', 'w9'), null, 'a stale account id fails closed')
+  assert.equal(deps.resolveAgentForBot('wechat', ''), null)
+  const k1 = deps.roomKeyFor(agentD.id, 'wechat', 'w1', 'chat:same')
+  const k2 = deps.roomKeyFor(agentC.id, 'wechat', 'w2', 'chat:same')
+  assert.notEqual(k1, k2, 'the account id is part of the room key')
+  assert.notEqual(deps.sessionIdFor(k1, 'wechat'), deps.sessionIdFor(k2, 'wechat'))
+  // The legacy account id still routes (D2: existing rooms/bindings stay valid).
+  bind(dataDir, { agentId: agentD.id, channel: 'wechat', botId: 'account' })
+  assert.equal(deps.resolveAgentForBot('wechat', 'account').id, agentD.id)
+  assert.equal(deps.resolveAgentForBot('wechat', 'w1'), null, 'the moved claim left w1 unbound')
 })
 
 await check('a deleted agent leaves its bot fail-closed (binding kept, no agent)', () => {

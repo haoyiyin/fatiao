@@ -358,4 +358,116 @@ function assertXmlValid(xml, label) {
   assert(r.content.includes('1. cyclic item') && !r.content.includes('- cyclic item'), '16 cycle falls back to ordered')
 }
 
+// ---- issue #15: a w:numId="0" / w:numFmt="none" paragraph cutting a numbered list --------------
+// Word/WPS keep counting through it, so the item after the cut shows 3. (markdown start number).
+const DECIMAL_1 = W_NUM('<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>')
+const DECIMAL_1_2 = W_NUM('<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>')
+const BULLET_1 = W_NUM('<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>')
+const plainP = (text) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`
+
+// 17. the issue's fixture: item1/item2 (numId=1), plain (numId=0), item3 (numId=1)
+{
+  const f = await numberingDocx({
+    bodyXml: numP('1', '0', 'item1') + numP('1', '0', 'item2') + numP('0', '0', 'PLAIN MIDDLE with numId=0') + numP('1', '0', 'item3'),
+    numberingXml: DECIMAL_1,
+  })
+  const r = await convertDocxToMarkdown(f)
+  console.log('17 actual:', JSON.stringify(r.content))
+  assert(r.ok, '17 numId=0 mid-list ok')
+  assert(r.content === '1. item1\n2. item2\n\nPLAIN MIDDLE with numId=0\n\n3. item3', '17 mid-list numId=0 continues the same list at 3. (issue #15)')
+  assert(!r.content.includes('1. item3'), '17 mid-list item must not restart at 1.')
+  assert(!r.content.includes('2. item3'), '17 mid-list item must not shift by one')
+}
+// 18. contrast: numId=0 BEFORE and AFTER the list leaves the output byte-identical
+{
+  const f = await numberingDocx({
+    bodyXml: numP('0', '0', 'lead plain') + numP('1', '0', 'one') + numP('1', '0', 'two') + numP('0', '0', 'trail plain'),
+    numberingXml: DECIMAL_1,
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === 'lead plain\n\n1. one\n2. two\n\ntrail plain', '18 numId=0 before/after a list stays byte-identical (1./2., no continuation)')
+}
+// 18b. same, with an unordered list on both sides of the numId=0 paragraph
+{
+  const f = await numberingDocx({
+    bodyXml: numP('0', '0', 'lead plain') + numP('1', '0', 'bul one') + numP('1', '0', 'bul two') + numP('0', '0', 'trail plain'),
+    numberingXml: BULLET_1,
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === 'lead plain\n\n- bul one\n- bul two\n\ntrail plain', '18b numId=0 around an unordered list stays byte-identical')
+}
+// 19. interrupted UNORDERED list: no number to continue -> the run just restarts
+{
+  const f = await numberingDocx({
+    bodyXml: numP('1', '0', 'bul a') + numP('1', '0', 'bul b') + numP('0', '0', 'bul mid') + numP('1', '0', 'bul c'),
+    numberingXml: BULLET_1,
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === '- bul a\n- bul b\n\nbul mid\n\n- bul c', '19 interrupted unordered list restarts (nothing to continue)')
+}
+// 20. several suppressed paragraphs in a row -> exactly one continuation, at the right number
+{
+  const f = await numberingDocx({
+    bodyXml: numP('1', '0', 'one') + numP('1', '0', 'two') + numP('0', '0', 'gap A') + numP('0', '0', 'gap B') + numP('1', '0', 'three'),
+    numberingXml: DECIMAL_1,
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === '1. one\n2. two\n\ngap A\n\ngap B\n\n3. three', '20 consecutive numId=0 paragraphs keep a single continuation')
+}
+// 20b. an ignored blank paragraph between the cut and the list keeps the continuation
+{
+  const f = await numberingDocx({
+    bodyXml: numP('1', '0', 'one') + numP('1', '0', 'two') + numP('0', '0', 'cut') + '<w:p></w:p>' + numP('1', '0', 'three'),
+    numberingXml: DECIMAL_1,
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === '1. one\n2. two\n\ncut\n\n3. three', '20b a blank paragraph does not drop the continuation')
+}
+// 21. document starting with a numbered list starts at 1.
+{
+  const f = await numberingDocx({
+    bodyXml: numP('1', '0', 'first') + numP('1', '0', 'second') + numP('0', '0', 'tail'),
+    numberingXml: DECIMAL_1,
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === '1. first\n2. second\n\ntail', '21 a list at the start of the document starts at 1.')
+}
+// 22. the continuation is scoped to the SAME numId: another list keeps its own count
+{
+  const f = await numberingDocx({
+    bodyXml: numP('1', '0', 'main one') + numP('1', '0', 'main two') + numP('0', '0', 'cut') + numP('2', '0', 'other one') + numP('0', '0', 'cut two') + numP('2', '0', 'other two'),
+    numberingXml: DECIMAL_1_2,
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === '1. main one\n2. main two\n\ncut\n\n1. other one\n\ncut two\n\n2. other two', '22 continuation is per numId (a different list restarts at 1.)')
+}
+// 23. other visible content between the cut and the list drops the continuation
+{
+  const f = await numberingDocx({
+    bodyXml: numP('1', '0', 'alpha') + numP('1', '0', 'beta') + numP('0', '0', 'cut') + plainP('plain between') + numP('1', '0', 'gamma'),
+    numberingXml: DECIMAL_1,
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === '1. alpha\n2. beta\n\ncut\n\nplain between\n\n1. gamma', '23 a plain paragraph between the cut and the list drops the continuation')
+}
+// 23b. w:numFmt="none" cuts an ordered list the same way w:numId="0" does
+{
+  const f = await numberingDocx({
+    bodyXml: numP('1', '0', 'item1') + numP('1', '0', 'item2') + numP('2', '0', 'NONE MIDDLE') + numP('1', '0', 'item3'),
+    numberingXml: W_NUM('<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="none"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>'),
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.ok, '23b numFmt=none mid-list ok')
+  assert(r.content === '1. item1\n2. item2\n\nNONE MIDDLE\n\n3. item3', '23b numFmt=none cut continues at 3. as well')
+}
+// 23c. the cut list resumes at the exact next number when its own start was already offset
+{
+  const f = await numberingDocx({
+    bodyXml: numP('1', '0', 'a') + numP('1', '0', 'b') + numP('1', '0', 'c') + numP('0', '0', 'cut') + numP('1', '0', 'd') + numP('1', '0', 'e'),
+    numberingXml: DECIMAL_1,
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === '1. a\n2. b\n3. c\n\ncut\n\n4. d\n5. e', '23c continuation number equals the cut list length + 1 (4., 5.)')
+}
+
 console.log('convertToMd.selfcheck PASS')

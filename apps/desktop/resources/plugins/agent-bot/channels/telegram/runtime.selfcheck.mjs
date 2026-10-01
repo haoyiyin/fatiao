@@ -529,18 +529,18 @@ await check('disabling a bot stops its poller and its routing', async () => {
   assert.equal(runs.length, runsBefore, 'no new run')
 })
 
-await check('botsList masks tokens and the 6th bot is rejected', async () => {
+await check('botsList masks tokens and unbounded accounts are accepted', async () => {
   const ui = await call('botsList', {})
-  assert.equal(ui.max, 5)
+  assert.equal(ui.max, 0, 'no cap is reported (0 = unlimited)')
   assert.equal(ui.bots[0].secret.token, '••••')
   assert.equal(JSON.stringify(ui).includes('AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw'), false)
-  for (let i = listBots(dataDir).length; i < 5; i++) {
+  for (let i = listBots(dataDir).length; i < 11; i++) {
     addBot(dataDir, { label: `filler-${i}`, secret: { token: `30000000${i}:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw` } })
   }
-  assert.equal(readBots(dataDir).bots.length, 5)
+  assert.equal(readBots(dataDir).bots.length, 11, 'every account beyond the old cap of 5 is accepted')
   await assert.rejects(
-    () => call('botsAdd', { bot: { label: 'sixth', secret: { token: TOKEN_A } } }),
-    /最多/,
+    () => call('botsAdd', { bot: { label: 'dup', secret: { token: TOKEN_A } } }),
+    /已经在列表里/,
   )
 })
 
@@ -580,8 +580,9 @@ await check('a bot without a token reports no-token and is never polled', async 
   assert.equal(row.state, 'no-token')
   assert.equal(row.running, false)
   assert.equal(server.calls.filter((c) => c.token === token).length, before, 'clearing the token stops the API calls')
+  const remaining = listBots(dataDir).length
   await call('botsRemove', { botId: filler.id })
-  assert.equal(listBots(dataDir).length, 4)
+  assert.equal(listBots(dataDir).length, remaining - 1, 'removing the filler leaves one fewer account')
 })
 
 await check('a second row with the same token is rejected (one poller per bot token)', async () => {

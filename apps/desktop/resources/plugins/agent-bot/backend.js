@@ -57,6 +57,22 @@ import {
 } from './memory.js'
 import { createChannelDeps, discoverChannels, readEventRing } from './channels/registry.js'
 import { isSafeSkillSlug, agentSkillDir, agentSkillsRoot, listAgentSkills, removeAgentSkill } from './skillpaths.js'
+import {
+  MIN_INTERVAL_MS,
+  MAX_JOBS_PER_AGENT,
+  SCHEDULE_KINDS,
+  addAgentJob,
+  getAgentJob,
+  isDue,
+  missedAt,
+  listAgentJobs,
+  nextRunAtAfter,
+  describeSchedule,
+  recordAgentJobRun,
+  removeAgentJob,
+  updateAgentJob,
+  normalizeSchedule,
+} from './cron.js'
 
 const SLUG = 'agent-bot'
 const PACK_DIR = dirname(fileURLToPath(import.meta.url))
@@ -236,14 +252,18 @@ function channelStatus(channelId) {
   } catch (e) {
     error = e instanceof Error ? e.message : String(e)
   }
-  const bots = Array.isArray(snapshot?.bots) ? snapshot.bots : []
+  // One row per account (0..N). Every count below is derived from the ROWS, so
+  // a channel with no account yet reads as an honest empty state — never as a
+  // channel-level connection claim left over from the single-account shape.
+  const bots = (Array.isArray(snapshot?.bots) ? snapshot.bots : []).filter((b) => b && typeof b === 'object')
+  const declared = Number(snapshot?.botCount)
   return {
     channel: channelId,
     label: mod?.label ?? { zh: channelId, en: channelId },
     caps: mod?.caps ?? {},
     enabled: snapshot?.enabled === true,
-    botCount: Number(snapshot?.botCount) || bots.length,
-    connected: bots.filter((b) => b.connected).length,
+    botCount: bots.length > 0 ? bots.length : Number.isFinite(declared) && declared > 0 ? declared : 0,
+    connected: bots.filter((b) => b.connected === true).length,
     outbox: bots.reduce((n, b) => n + (Number(b.queue) || 0), 0),
     totalPeers: Number(snapshot?.totalPeers) || 0,
     error,
@@ -348,8 +368,14 @@ function channelLabelFor(mod, brand, locale) {
  * pairing just produced; omitted, the multi-account channels allocate their own
  * (id = agent id). The default name is the channel label + " agent" — no LLM
  * naming. Fail-closed on an unknown channel and (through channelSet) on a
- * single-account channel another agent owns — the error names that owner. A
- * failed bind rolls the fresh agent back so the list never shows a ghost.
+ * single-account channel another agent owns — the error names that owner.
+ *
+ * A failed create rolls back ONLY the fresh agent (its store row, its binding
+ * and its own directory). A bot record the pairing panel wrote BEFORE the create
+ * is a legitimate UNBOUND account, not an orphan: it survives the failure, its
+ * credential is never deleted here, and the panel keeps showing it so the user
+ * can retry or remove it. On a multi-account channel (wechat/signal included)
+ * there is no channel-level record to clean up in the first place.
  */
 async function agentCreateWithChannel(args) {
   const dir = dataDir()
@@ -370,10 +396,20 @@ async function agentCreateWithChannel(args) {
     const bound = await channelSet({ agentId: agent.id, channel, brand, botId })
     return { agentId: agent.id, channel: bound.channel, botId: bound.botId, name: agent.name }
   } catch (e) {
+    // Rollback = the agent only. Never a channel record: a paired-but-unbound
+    // account is the user's, and deleting it would eat a credential that
+    // nothing else can recreate.
     try {
       removeAgent(dir, agent.id)
     } catch (rollback) {
       warn(`create rollback failed: ${rollback instanceof Error ? rollback.message : String(rollback)}`)
+    }
+    try {
+      // A half-finished bind (a throw AFTER bind()) must not leave a row that
+      // points at an agent that no longer exists.
+      unbindAgent(dir, agent.id)
+    } catch (rollback) {
+      warn(`create rollback unbind failed: ${rollback instanceof Error ? rollback.message : String(rollback)}`)
     }
     try {
       rmSync(join(dir, 'agents', agent.id), { recursive: true, force: true })
@@ -601,6 +637,660 @@ async function sendFileTool(args, ctx) {
   return tool(args, ctx)
 }
 
+// ── per-agent cron (定时任务): store per agent, fire on the room's own session ──
+//
+// Every agent owns `data/agents/<agentId>/jobs.json` (cron.js). This block adds
+// the pack-owned tick + fire path + the two surfaces (the `agent-cron` host-seat
+// tool the model calls from a chat, and the PORT A `agentCron` service the page
+// calls). A fire runs the turn on the ROOM'S OWN sticky session, so the existing
+// channel reply pipeline (extension.js → channel agentSettled hook) delivers the
+// result back to that chat automatically — the tick sends nothing itself and no
+// new outbound API exists.
+//
+// SEAT: the tick is main-seat only (isWorkerSeat guard, same as the channel
+// runtimes) — a worker-seat interval would run with no channel ports.
+
+const TICK_MS = 30_000
+const CRON_ACTIONS = ['list', 'get', 'create', 'update', 'delete', 'enable', 'disable', 'run']
+const WEEKDAY_ALIASES = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 }
+
+let cronTimer = null
+let cronStarted = false
+/** `agentId|jobId` currently firing — one fire per job at a time. */
+const cronFiring = new Set()
+/** Injected clock (test seam); the cron path never calls Date.now directly. */
+let nowFn = Date.now
+
+const CRON_ERROR_TEXT = {
+  E_JOBS_FULL: `这个智能体的定时任务已达上限（${MAX_JOBS_PER_AGENT} 个），先删除一个再新建。`,
+  E_JOB_PROMPT: 'prompt 不能为空：写清到点时要做什么。',
+  E_JOB_NOT_FOUND: '找不到这个定时任务（它可能刚被删除）。',
+}
+
+/** Model-readable text for a cron.js store error (thrown `{code}`) or a real Error. */
+function cronErrorText(e) {
+  if (e instanceof Error) return e.message
+  if (e && typeof e === 'object') {
+    const code = str(e.code)
+    if (code && CRON_ERROR_TEXT[code]) return CRON_ERROR_TEXT[code]
+    if (typeof e.message === 'string' && e.message) return e.message
+    if (code) return code
+  }
+  return String(e)
+}
+
+/** One flat parameter, accepting kebab + camel + snake spellings (see automation). */
+function pick(args, key) {
+  const hit = args[key]
+  if (hit !== undefined && hit !== null) return hit
+  const camel = key.replace(/-([a-z])/g, (_, c) => c.toUpperCase())
+  const camelHit = args[camel]
+  if (camelHit !== undefined && camelHit !== null) return camelHit
+  const snake = key.replace(/-/g, '_')
+  const snakeHit = args[snake]
+  return snakeHit === null ? undefined : snakeHit
+}
+
+/** 'YYYY-MM-DD HH:MM' in LOCAL time (the box is Asia/Shanghai; never UTC math). */
+function localStamp(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return ''
+  const d = new Date(ms)
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+/** Parse the flat `days` CSV ("1,3,5" / "mon,wed") into sorted unique 0..6. */
+function parseDaysOfWeek(raw) {
+  const parts = Array.isArray(raw) ? raw.flat() : String(raw).split(/[,，;、\s]+/)
+  const days = []
+  for (const part of parts) {
+    const token = String(part).trim().toLowerCase()
+    if (!token) continue
+    let day
+    if (/^[0-6]$/.test(token)) day = Number(token)
+    else day = WEEKDAY_ALIASES[token.slice(0, 3)]
+    if (day === undefined) {
+      return {
+        error: {
+          ok: false,
+          message: `days 里无法识别 "${part}"；请用逗号分隔的星期数字 0=周日…6=周六（例如 "1,3,5" 表示周一/周三/周五）。`,
+        },
+      }
+    }
+    if (!days.includes(day)) days.push(day)
+  }
+  days.sort((a, b) => a - b)
+  return { days }
+}
+
+/**
+ * Build the stored schedule from the FLAT args, merging with `base` (the stored
+ * schedule on update) so one field can change at a time. Validation is delegated
+ * to cron.js `normalizeSchedule` — a rejected shape is a field error here.
+ */
+function scheduleFromArgs(args, base) {
+  const kindRaw = pick(args, 'schedule-kind')
+  const kind = typeof kindRaw === 'string' ? kindRaw.trim().toLowerCase() : ''
+  const baseKind = base && typeof base.kind === 'string' ? base.kind : ''
+  const chosen = kind || baseKind
+  if (!chosen) {
+    return {
+      error: {
+        ok: false,
+        message:
+          '需要 schedule-kind：interval（每隔 N 分钟）/ daily（每天 HH:MM）/ weekly（每周几天的 HH:MM）/ once（一次性 ISO8601 时间）。',
+      },
+    }
+  }
+  if (!SCHEDULE_KINDS.includes(chosen)) {
+    return { error: { ok: false, message: `schedule-kind 只能是 ${SCHEDULE_KINDS.join(' / ')}，收到 "${chosen}"。` } }
+  }
+
+  if (chosen === 'interval') {
+    const raw = pick(args, 'every-minutes')
+    let minutes
+    if (raw === undefined || raw === '') {
+      minutes =
+        base && base.kind === 'interval'
+          ? Math.max(1, Math.round((base.intervalMs || MIN_INTERVAL_MS) / 60000))
+          : 60
+    } else {
+      const n = typeof raw === 'number' ? raw : Number(raw)
+      if (!Number.isFinite(n) || n <= 0) {
+        return { error: { ok: false, message: `every-minutes 必须是正数（分钟），收到 "${String(raw)}"。` } }
+      }
+      minutes = Math.floor(n)
+    }
+    if (minutes < 1) minutes = 1
+    const schedule = normalizeSchedule({ kind: 'interval', intervalMs: Math.max(minutes * 60000, MIN_INTERVAL_MS) })
+    if (!schedule) return { error: { ok: false, message: `every-minutes 不合法（最少 1 分钟），收到 "${String(raw)}"。` } }
+    return { schedule }
+  }
+
+  if (chosen === 'daily') {
+    const raw = pick(args, 'at')
+    const at = raw === undefined ? (base && base.kind === 'daily' ? base.dailyAt : '09:00') : String(raw).trim()
+    const schedule = normalizeSchedule({ kind: 'daily', dailyAt: at })
+    if (!schedule) {
+      return { error: { ok: false, message: `at 必须写成 24 小时制 HH:MM（例如 09:30），收到 "${String(raw)}"。` } }
+    }
+    return { schedule }
+  }
+
+  if (chosen === 'weekly') {
+    const rawDays = pick(args, 'days')
+    let days
+    if (rawDays === undefined) {
+      days = base && base.kind === 'weekly' && Array.isArray(base.days) ? base.days.slice() : []
+    } else {
+      const parsed = parseDaysOfWeek(rawDays)
+      if (parsed.error) return { error: parsed.error }
+      days = parsed.days
+    }
+    if (days.length === 0) {
+      return {
+        error: {
+          ok: false,
+          message: 'weekly 需要 days：逗号分隔的星期数字 0=周日…6=周六（例如 "1,3,5" 表示周一/周三/周五）。',
+        },
+      }
+    }
+    const rawAt = pick(args, 'at')
+    const at = rawAt === undefined ? (base && base.kind === 'weekly' ? base.at : '09:00') : String(rawAt).trim()
+    const schedule = normalizeSchedule({ kind: 'weekly', days, at })
+    if (!schedule) {
+      return { error: { ok: false, message: `at 必须写成 24 小时制 HH:MM（例如 09:30），收到 "${String(rawAt)}"。` } }
+    }
+    return { schedule }
+  }
+
+  // once — `once-at` (or a parseable `at`) is the datetime itself.
+  const rawOnce = pick(args, 'once-at') !== undefined ? pick(args, 'once-at') : pick(args, 'at')
+  const onceAt = rawOnce === undefined ? (base && base.kind === 'once' ? base.at : '') : String(rawOnce).trim()
+  if (!onceAt) {
+    return {
+      error: {
+        ok: false,
+        message: 'once 需要 once-at：ISO8601 时间，例如 2026-10-01T09:00（本地时间）或 2026-10-01T09:00:00+08:00。',
+      },
+    }
+  }
+  const schedule = normalizeSchedule({ kind: 'once', at: onceAt })
+  if (!schedule) {
+    return { error: { ok: false, message: `once-at 解析不出时间（需要 ISO8601，例如 2026-10-01T09:00），收到 "${onceAt}"。` } }
+  }
+  return { schedule }
+}
+
+/** name → {present, name} | {error} (clamped by the store; '' clears it). */
+function cronNameFromArgs(args) {
+  const raw = pick(args, 'name')
+  if (raw === undefined) return { present: false }
+  const name = String(raw).trim()
+  return { present: true, name: name || undefined }
+}
+
+/** enabled → {enabled} | {error}; `fallback` when absent. */
+function cronEnabledFromArgs(args, fallback) {
+  const raw = pick(args, 'enabled')
+  if (raw === undefined || raw === '') return { enabled: fallback }
+  if (typeof raw === 'boolean') return { enabled: raw }
+  if (raw === 'true') return { enabled: true }
+  if (raw === 'false') return { enabled: false }
+  return { error: { ok: false, message: `enabled 必须是 true / false，收到 "${String(raw)}"。` } }
+}
+
+/** Last `runs` entry, or null. */
+function lastRunOf(job) {
+  const runs = Array.isArray(job.runs) ? job.runs : []
+  return runs.length > 0 ? runs[runs.length - 1] : null
+}
+
+/** Compact row for the tool's list/create/update replies (model-facing, zh). */
+function cronToolRow(job) {
+  const last = lastRunOf(job)
+  return {
+    id: job.id,
+    name: str(job.name),
+    prompt: str(job.prompt),
+    schedule: describeSchedule(job.schedule, 'zh'),
+    nextRunAt: localStamp(nextRunAtAfter(job, nowFn())),
+    enabled: job.enabled === true,
+    lastRunAt: localStamp(Number(job.lastRunAt) || 0),
+    lastStatus: last ? last.status : '',
+    runs: (Array.isArray(job.runs) ? job.runs : []).slice(-3).map((r) => ({
+      at: localStamp(Number(r.at) || 0),
+      status: r.status,
+      ...(typeof r.message === 'string' && r.message ? { message: r.message } : {}),
+      ...(typeof r.sessionId === 'string' && r.sessionId ? { sessionId: r.sessionId } : {}),
+    })),
+  }
+}
+
+/** Full row for the tool's `get` (raw schedule included so nothing is guessed). */
+function cronToolDetail(job) {
+  const last = lastRunOf(job)
+  return {
+    id: job.id,
+    name: str(job.name),
+    prompt: str(job.prompt),
+    schedule: describeSchedule(job.schedule, 'zh'),
+    scheduleRaw: job.schedule,
+    enabled: job.enabled === true,
+    createdAt: Number(job.createdAt) || 0,
+    lastRunAt: Number(job.lastRunAt) || 0,
+    nextRunAt: nextRunAtAfter(job, nowFn()),
+    lastStatus: last ? last.status : '',
+  }
+}
+
+/** Self-correcting hint: which job-ids this agent may actually use right now. */
+function cronIdsHint(dir, agentId) {
+  let ids = []
+  try {
+    ids = listAgentJobs(dir, agentId).map((j) => j.id)
+  } catch {
+    return '（暂时读不到任务列表，请稍后再试）'
+  }
+  return ids.length > 0 ? `当前可用的 job-id：${ids.join(', ')}` : '当前还没有任何定时任务，先用 action:"create" 新建。'
+}
+
+/** Resolve the required job-id argument to a job of THIS agent's own store. */
+function cronJobOf(dir, agentId, args) {
+  const raw = pick(args, 'job-id')
+  const id = typeof raw === 'string' ? raw.trim() : ''
+  if (!id) {
+    return { error: { ok: false, message: `这个 action 需要 job-id；请先用 action:"list" 取 id。${cronIdsHint(dir, agentId)}` } }
+  }
+  const job = getAgentJob(dir, agentId, id)
+  if (!job) return { error: { ok: false, message: `找不到 job-id "${id}"；${cronIdsHint(dir, agentId)}` } }
+  return { job }
+}
+
+/** Target copied from the CALLING session record — never from model args. */
+function cronTargetFromSession(session) {
+  return {
+    channel: str(session.channel),
+    botId: str(session.botId),
+    peerKey: str(session.peerKey),
+    chatId: str(session.chatId),
+    messageThreadId: Number(session.messageThreadId) || 0,
+    chatType: str(session.chatType),
+  }
+}
+
+function cronCreate(dir, agentId, session, args) {
+  const promptRaw = pick(args, 'prompt')
+  const prompt = typeof promptRaw === 'string' ? promptRaw.trim() : ''
+  if (!prompt) {
+    return { ok: false, message: 'create 需要 prompt（非空的任务描述，≤4000 字符）：写清到点时要做什么、产出什么，定时任务无人值守运行。' }
+  }
+  const sched = scheduleFromArgs(args, null)
+  if (sched.error) return sched.error
+  const nameRes = cronNameFromArgs(args)
+  if (nameRes.error) return nameRes.error
+  let job
+  try {
+    job = addAgentJob(dir, agentId, {
+      name: nameRes.name,
+      prompt,
+      schedule: sched.schedule,
+      target: cronTargetFromSession(session),
+      enabled: true,
+    })
+  } catch (e) {
+    return { ok: false, message: cronErrorText(e) }
+  }
+  return {
+    ok: true,
+    id: job.id,
+    job: cronToolRow(job),
+    message: `已创建定时任务 ${job.id}（${describeSchedule(job.schedule, 'zh')}）。到点后会在原对话里执行，结果自动发回这个聊天。`,
+  }
+}
+
+function cronUpdate(dir, agentId, job, args) {
+  const patch = {}
+  const promptRaw = pick(args, 'prompt')
+  if (promptRaw !== undefined) {
+    const prompt = typeof promptRaw === 'string' ? promptRaw.trim() : ''
+    if (!prompt) return { ok: false, message: 'prompt 不能为空（不改动 prompt 就省略这个字段）。' }
+    patch.prompt = prompt
+  }
+  const nameRes = cronNameFromArgs(args)
+  if (nameRes.error) return nameRes.error
+  if (nameRes.present) patch.name = nameRes.name
+  const enabledRaw = pick(args, 'enabled')
+  if (enabledRaw !== undefined) {
+    const en = cronEnabledFromArgs(args, job.enabled)
+    if (en.error) return en.error
+    patch.enabled = en.enabled
+  }
+  const scheduleInput = ['schedule-kind', 'every-minutes', 'at', 'days', 'once-at'].some((k) => pick(args, k) !== undefined)
+  if (scheduleInput) {
+    const sched = scheduleFromArgs(args, job.schedule)
+    if (sched.error) return sched.error
+    patch.schedule = sched.schedule
+  }
+  if (Object.keys(patch).length === 0) {
+    return {
+      ok: false,
+      message: 'update 没有要修改的字段：至少给出 prompt / name / schedule-kind（含 every-minutes、at、days、once-at）/ enabled 之一。',
+    }
+  }
+  let saved
+  try {
+    saved = updateAgentJob(dir, agentId, job.id, patch)
+  } catch (e) {
+    return { ok: false, message: cronErrorText(e) }
+  }
+  return {
+    ok: true,
+    id: saved.id,
+    job: cronToolRow(saved),
+    message: `已更新定时任务 ${saved.id}（${describeSchedule(saved.schedule, 'zh')}，${saved.enabled ? '已启用' : '已停用'}）。`,
+  }
+}
+
+/**
+ * The `agent-cron` tool handler (tools.json kind:'native', NO seat ⇒ the main
+ * pack instance in every mode). The agent is resolved from the CALLING SESSION
+ * (ctx.sessionId → data/sessions.json) exactly like agent-memory — a channel
+ * conversation can only ever manage its own agent's jobs, and a model-supplied
+ * id in args is ignored. Run: the goal text tells the model this is a scheduled
+ * fire whose reply already has a home; the turn runs on the room's sticky
+ * session, so extension.js routes the reply back to the chat with no extra send.
+ */
+async function agentCronTool(args, ctx) {
+  const dir = dataDir()
+  const sid = typeof ctx?.sessionId === 'string' ? ctx.sessionId : ''
+  const session = sid ? readSessionContext(dir, sid) : null
+  if (!session) throw new Error('当前会话不是渠道会话，无法确定这是哪个智能体的定时任务')
+  const agent = getAgent(dir, session.agentId)
+  if (!agent) throw new Error(`这个会话对应的智能体已经不存在了（${session.agentId}），定时任务暂时不可用`)
+  const incoming = args && typeof args === 'object' ? args : {}
+  try {
+    const action = str(pick(incoming, 'action')).trim().toLowerCase()
+    if (!action) return { ok: false, message: `action 必填，可选：${CRON_ACTIONS.join(' / ')}。` }
+    if (!CRON_ACTIONS.includes(action)) {
+      return { ok: false, message: `无法识别的 action "${action}"；可选：${CRON_ACTIONS.join(', ')}。` }
+    }
+    if (action === 'list') {
+      const jobs = listAgentJobs(dir, agent.id)
+      return { ok: true, count: jobs.length, max: MAX_JOBS_PER_AGENT, jobs: jobs.map(cronToolRow) }
+    }
+    if (action === 'create') return cronCreate(dir, agent.id, session, incoming)
+    const owned = cronJobOf(dir, agent.id, incoming)
+    if (owned.error) return owned.error
+    const job = owned.job
+    if (action === 'get') return { ok: true, id: job.id, job: cronToolDetail(job), recentRuns: cronToolRow(job).runs }
+    if (action === 'update') return cronUpdate(dir, agent.id, job, incoming)
+    if (action === 'delete') {
+      try {
+        removeAgentJob(dir, agent.id, job.id)
+      } catch (e) {
+        return { ok: false, message: cronErrorText(e) }
+      }
+      return { ok: true, id: job.id, deleted: true, message: `已删除定时任务 ${job.id}。` }
+    }
+    if (action === 'enable' || action === 'disable') {
+      const enable = action === 'enable'
+      let saved
+      try {
+        saved = updateAgentJob(dir, agent.id, job.id, { enabled: enable })
+      } catch (e) {
+        return { ok: false, message: cronErrorText(e) }
+      }
+      return { ok: true, id: saved.id, enabled: saved.enabled === true, message: `${enable ? '已启用' : '已停用'}定时任务 ${saved.id}。` }
+    }
+    // run — immediate fire, fire-and-forget (a turn can take minutes; the tool
+    // must NOT hold the model turn while the agent works).
+    void fireScheduledRun(agent, job)
+    return {
+      ok: true,
+      id: job.id,
+      started: true,
+      message: `定时任务 ${job.id} 已在原对话里立刻开始执行，结果会自动发回这个聊天（可能要几分钟，本工具不等待）。`,
+    }
+  } catch (e) {
+    return { ok: false, message: `定时任务操作失败：${cronErrorText(e)}` }
+  }
+}
+
+/**
+ * PORT A (page): one agent's jobs, toggled / removed / run from the agent edit
+ * page. Trusted renderer only, same shape as `agentMemory`. `target` (which
+ * embeds peerKey/chatId) stays server-side — the reply address is never exposed.
+ */
+function agentCronService(args) {
+  const a = args && typeof args === 'object' ? args : {}
+  const agentId = str(a.agentId)
+  if (!DATA_ROOT) throw new Error('agent-bot: dataRoot not initialized')
+  const dir = dataDir()
+  const agent = getAgent(dir, agentId)
+  if (!agent) throw new Error(`智能体不存在：${agentId}`)
+  const op = str(a.op).trim() || 'list'
+  const jobId = str(a.jobId)
+  if (op === 'toggle') {
+    const job = jobId ? getAgentJob(dir, agentId, jobId) : null
+    if (!job) throw new Error(`找不到定时任务：${jobId}`)
+    updateAgentJob(dir, agentId, job.id, { enabled: !job.enabled })
+  } else if (op === 'remove') {
+    const job = jobId ? getAgentJob(dir, agentId, jobId) : null
+    if (!job) throw new Error(`找不到定时任务：${jobId}`)
+    removeAgentJob(dir, agentId, job.id)
+  } else if (op === 'run') {
+    const job = jobId ? getAgentJob(dir, agentId, jobId) : null
+    if (!job) throw new Error(`找不到定时任务：${jobId}`)
+    void fireScheduledRun(agent, job)
+  } else if (op !== 'list') {
+    throw new Error(`未知操作：${op}`)
+  }
+  const jobs = listAgentJobs(dir, agentId)
+  const now = nowFn()
+  return {
+    agentId,
+    count: jobs.length,
+    max: MAX_JOBS_PER_AGENT,
+    jobs: jobs.map((job) => {
+      const last = lastRunOf(job)
+      return {
+        id: job.id,
+        name: str(job.name),
+        prompt: str(job.prompt),
+        schedule: job.schedule,
+        scheduleText: describeSchedule(job.schedule, 'zh'),
+        scheduleTextEn: describeSchedule(job.schedule, 'en'),
+        enabled: job.enabled === true,
+        nextRunAt: nextRunAtAfter(job, now),
+        lastRunAt: Number(job.lastRunAt) || 0,
+        lastStatus: last ? last.status : '',
+        lastMessage: last && typeof last.message === 'string' ? last.message : '',
+        channel: str(job.target?.channel),
+      }
+    }),
+  }
+}
+
+/** The turn goal text: a deterministic bilingual marker + the job's prompt. */
+function scheduledGoal(job, agent) {
+  void agent
+  const prompt = str(job.prompt)
+  return (
+    `定时任务触发：${prompt}\n` +
+    '（这是你在之前的对话里和对方约定好的定时任务，现在到点了。直接执行并给出最终结果——你的回复会自动发回原来的聊天，不要反问、不要先确认。）\n' +
+    `Scheduled task fired: ${prompt}\n` +
+    '(This is the scheduled task you agreed on with this chat earlier — its time is up. Do the work and produce the final result directly; your reply is delivered back to that chat automatically. Do not ask questions.)'
+  )
+}
+
+/** Starts the pack-owned 30s tick (idempotent; main seat only). */
+function startCron() {
+  if (isWorkerSeat()) return
+  if (cronStarted) return
+  cronStarted = true
+  cronTimer = setInterval(() => {
+    void tickCron()
+  }, TICK_MS)
+  if (cronTimer && typeof cronTimer.unref === 'function') cronTimer.unref()
+}
+
+/** Stops the tick (before-quit / plugin-disabled / disposer). */
+function stopCron() {
+  cronStarted = false
+  if (cronTimer) {
+    clearInterval(cronTimer)
+    cronTimer = null
+  }
+}
+
+/**
+ * One scan: fire every due job (never awaited — one fire per job per tick), and
+ * record ONE `skipped` run for an occurrence that fell outside its grace window
+ * (a machine asleep for a day must not fire a storm, but the miss is visible).
+ * Every error is caught and logged; nothing is thrown into the timer.
+ */
+async function tickCron() {
+  try {
+    if (!DEPS || isWorkerSeat() || !packEnabled()) return
+    const dir = dataDir()
+    const now = nowFn()
+    for (const agent of listAgents(dir)) {
+      let jobs = []
+      try {
+        jobs = listAgentJobs(dir, agent.id)
+      } catch (e) {
+        warn(`cron: cannot read jobs of ${agent.id}: ${e instanceof Error ? e.message : String(e)}`)
+        continue
+      }
+      for (const job of jobs) {
+        if (job.enabled !== true) continue
+        if (isDue(job, now)) {
+          void fireScheduledRun(agent, job)
+          continue
+        }
+        // A closed laptop must not fire a storm, but the miss stays visible:
+        // ONE `skipped` row pinned to the occurrence (cron.js owns the gate, so
+        // it can never drift from `isDue`).
+        const stale = missedAt(job, now)
+        if (stale === null) continue
+        try {
+          recordAgentJobRun(dir, agent.id, job.id, { at: stale, status: 'skipped', message: '错过了触发时间，已跳过' })
+        } catch (e) {
+          warn(`cron: cannot record the missed run of ${agent.id}/${job.id}: ${e instanceof Error ? e.message : String(e)}`)
+        }
+      }
+    }
+  } catch (e) {
+    warn(`cron: tick failed: ${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+
+/**
+ * Fire one job: verify the agent is still bound to the job's chat (fail-closed),
+ * run the turn on the ROOM'S OWN sticky session (so the channel reply pipeline
+ * delivers it back automatically), and finalize the run entry. `once` jobs are
+ * disabled after firing. Accepts the agent record or an agentId, and the job
+ * record or a jobId (the test seam `__cron.fire` uses this).
+ */
+async function fireScheduledRun(agentOrId, jobOrId) {
+  const dir = dataDir()
+  const agentId = typeof agentOrId === 'string' ? agentOrId : str(agentOrId?.id)
+  const wantedJobId = typeof jobOrId === 'string' ? jobOrId : str(jobOrId?.id)
+  if (!agentId || !wantedJobId) return
+  const key = `${agentId}|${wantedJobId}`
+  if (cronFiring.has(key)) return
+  cronFiring.add(key)
+  try {
+    if (!DEPS) return
+    const agent = getAgent(dir, agentId) || (agentOrId && typeof agentOrId === 'object' ? agentOrId : null)
+    if (!agent) {
+      warn(`cron: agent ${agentId} is gone — job ${wantedJobId} dropped`)
+      return
+    }
+    const job = (jobOrId && typeof jobOrId === 'object' ? jobOrId : null) || getAgentJob(dir, agentId, wantedJobId)
+    if (!job || !job.schedule) return
+
+    // Fail-closed binding check: the chat this job was agreed in must still
+    // belong to this agent, on the SAME channel (and bot, when the job names one).
+    const binding = bindingForAgent(dir, agentId)
+    const targetChannel = str(job.target?.channel)
+    const targetBotId = str(job.target?.botId)
+    const bound =
+      !!binding && binding.channel === targetChannel && (targetBotId ? binding.botId === targetBotId : true)
+    if (!bound) {
+      try {
+        recordAgentJobRun(dir, agentId, job.id, { at: nowFn(), status: 'skipped', message: '渠道已解绑，未执行' })
+      } catch (e) {
+        warn(`cron: cannot record the unbound skip of ${agentId}/${job.id}: ${e instanceof Error ? e.message : String(e)}`)
+      }
+      return
+    }
+
+    const channel = str(binding.channel)
+    const botId = str(binding.botId)
+    // The channel itself must also be loaded and switched ON: a run whose reply
+    // has nowhere to go is a wasted turn (every adapter drops a send while its
+    // channel is off), so fail closed and say so in the run history.
+    let channelOn = false
+    const runtime = runtimes.get(channel)
+    if (runtime) {
+      try {
+        channelOn = runtime.status()?.enabled === true
+      } catch {
+        channelOn = false
+      }
+    }
+    if (!channelOn) {
+      try {
+        recordAgentJobRun(dir, agentId, job.id, { at: nowFn(), status: 'skipped', message: '渠道已关闭，未执行' })
+      } catch (e) {
+        warn(`cron: cannot record the channel-off skip of ${agentId}/${job.id}: ${e instanceof Error ? e.message : String(e)}`)
+      }
+      return
+    }
+    const peerKey = str(job.target?.peerKey)
+    const chatId = str(job.target?.chatId)
+    const messageThreadId = Number(job.target?.messageThreadId) || 0
+    const chatType = str(job.target?.chatType)
+    const roomKey = DEPS.roomKeyFor(agentId, channel, botId, peerKey)
+    const sessionId = DEPS.sessionIdFor(roomKey, channel)
+    const ensured = await DEPS.ensureSession(sessionId)
+    const runSessionId = typeof ensured?.sessionId === 'string' && ensured.sessionId ? ensured.sessionId : sessionId
+    if (runSessionId !== sessionId) {
+      // Tombstoned id → the host allocated a fresh session; stick to it.
+      warn(`cron: session id rebound: ${sessionId} -> ${runSessionId} (sticking with the new one)`)
+      DEPS.rememberSessionId(roomKey, runSessionId, channel)
+    }
+
+    const at = nowFn()
+    recordAgentJobRun(dir, agentId, job.id, { at, status: 'running', sessionId: runSessionId })
+    const res = await DEPS.runAgent({
+      sessionId: runSessionId,
+      goal: scheduledGoal(job),
+      agent,
+      room: { roomKey, agentId, channel, botId, peerKey, chatId, messageThreadId, chatType },
+    })
+    recordAgentJobRun(dir, agentId, job.id, {
+      at,
+      status: res && res.ok === false ? 'fail' : 'ok',
+      message: res && res.message,
+      sessionId: runSessionId,
+    })
+    if (job.schedule.kind === 'once') {
+      try {
+        updateAgentJob(dir, agentId, job.id, { enabled: false })
+      } catch (e) {
+        warn(`cron: cannot disable the once job ${agentId}/${job.id}: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    }
+  } catch (e) {
+    warn(`cron: fire failed for ${agentId}/${wantedJobId}: ${e instanceof Error ? e.message : String(e)}`)
+  } finally {
+    cronFiring.delete(key)
+  }
+}
+
 // ── register ──
 
 export function register(bridge) {
@@ -619,6 +1309,11 @@ export function register(bridge) {
   // `agent/plugins/**`, where this pack's data dir lives).
   bridge.registerTool('agent-memory', agentMemoryTool)
   bridge.registerTool('agent-memory-search', agentMemorySearchTool)
+  // Host-seat tool (tools.json kind:'native', NO seat ⇒ the main pack instance
+  // in every mode): the per-agent scheduled tasks (定时任务). It resolves its
+  // agent from the CALLING SESSION (never from args), so a channel chat manages
+  // exactly its own agent's jobs.
+  bridge.registerTool('agent-cron', agentCronTool)
 
   // PORT A — the pack UI's only backend surface.
   bridge.registerService('agentsList', () => ({ max: MAX_AGENTS, agents: DATA_ROOT ? listAgents(dataDir()) : [] }))
@@ -663,6 +1358,11 @@ export function register(bridge) {
     }
   })
 
+
+  // PORT A (page): one agent's scheduled tasks (定时任务), read + toggle + run +
+  // 删除, same trusted-renderer style as agentMemory. The reply target (which
+  // embeds peerKey/chatId) is never exposed — only the channel name is.
+  bridge.registerService('agentCron', (args) => agentCronService(args))
 
   // bindingsList is READ-ONLY in v2 (one agent → one channel; use channelSet).
   bridge.registerService('bindingsList', (args) => {
@@ -718,9 +1418,15 @@ export function register(bridge) {
       const type = event && typeof event.type === 'string' ? event.type : ''
       if (type === 'app-ready' || type === 'plugin-enabled') {
         if (!DEPS && DATA_ROOT) await bindRoot(DATA_ROOT)
-        return sync()
+        const snapshot = await sync()
+        // Start the per-agent cron tick AFTER the runtimes are up (its fires need
+        // the room deps the bind/ sync produced). startCron is idempotent, so a
+        // host that emits both events still runs exactly one tick.
+        startCron()
+        return snapshot
       }
       if (type === 'before-quit' || type === 'plugin-disabled') {
+        stopCron()
         return stopAll()
       }
       return undefined
@@ -730,6 +1436,28 @@ export function register(bridge) {
   return () => {
     // Same guard: the worker's disposer must not touch channel runtimes.
     if (isWorkerSeat()) return
+    stopCron()
     void stopAll()
   }
+}
+
+/**
+ * TEST SEAM (mirrors `knowledge/backend.js`'s `__askScope`): lets a selfcheck
+ * drive the per-agent cron deterministically. `setNow` injects the wall clock the
+ * whole cron path reads (tick / fire / list stamps), so a due occurrence can be
+ * forced without waiting; `tick`/`fire`/`start`/`stop` expose the very functions
+ * the timer uses. The tick never fires twice for one due occurrence when driven
+ * repeatedly at the same injected clock (firing pins `lastRunAt` to the occasion).
+ */
+export const __cron = {
+  tick: tickCron,
+  start: startCron,
+  stop: stopCron,
+  fire: fireScheduledRun,
+  setNow: (fn) => {
+    nowFn = fn
+  },
+  resetNow: () => {
+    nowFn = Date.now
+  },
 }

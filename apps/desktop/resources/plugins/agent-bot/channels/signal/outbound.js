@@ -19,6 +19,7 @@ import {
   DEFAULT_CHUNK_CHARS,
   DEFAULT_CHUNK_DELAY_MS,
   ERR_MEDIA_TOO_LARGE,
+  ERR_NO_ACCOUNT,
   ERR_RATE_LIMIT,
   ERR_SIGNAL_DOWN,
   ERR_UNTRUSTED,
@@ -124,13 +125,24 @@ async function sendOnce({ rpc, params, timeoutMs, sleep, rateLimitRetries }) {
   }
 }
 
+function noAccountError() {
+  const err = new Error('signal: 缺少发送账号（多账号模式下必须指定 account）')
+  err.code = ERR_NO_ACCOUNT
+  return err
+}
+
 /**
  * Sends text, split into `chunkChars` pieces with `chunkDelayMs` between them.
  * Resolves with the chunk list that was sent. On failure the thrown error
  * carries `remaining` (the chunks that were NOT delivered) so the outbox can
  * queue only those — re-sending the whole text would duplicate delivered parts.
+ *
+ * `account` is the sender identity: the shared daemon serves every account, so
+ * a send without one is refused (never guess a sender).
  */
-export async function sendText({ rpc, peer, text, chunkChars, chunkDelayMs, sleep, timeoutMs, rateLimitRetries }) {
+export async function sendText({ rpc, peer, account, text, chunkChars, chunkDelayMs, sleep, timeoutMs, rateLimitRetries }) {
+  const acc = typeof account === 'string' ? account.trim() : ''
+  if (!acc) throw noAccountError()
   const chunks = chunkText(text, chunkChars ?? DEFAULT_CHUNK_CHARS)
   if (chunks.length === 0) return { chunks }
   const wait = typeof sleep === 'function' ? sleep : defaultSleep
@@ -140,7 +152,7 @@ export async function sendText({ rpc, peer, text, chunkChars, chunkDelayMs, slee
     try {
       await sendOnce({
         rpc,
-        params: buildSendParams({ recipient: peer, message: chunks[i] }),
+        params: buildSendParams({ recipient: peer, message: chunks[i], account: acc }),
         timeoutMs,
         sleep: wait,
         rateLimitRetries,
@@ -167,7 +179,9 @@ function tooLargeError(size, maxFileMB) {
  * SAME message — signal-cli turns `message` + `attachments` into one outgoing
  * message, and a separate text send would arrive as a second bubble.
  */
-export async function sendMediaFile({ rpc, peer, filePath, caption, maxFileMB = 25, sleep, timeoutMs, rateLimitRetries }) {
+export async function sendMediaFile({ rpc, peer, account, filePath, caption, maxFileMB = 25, sleep, timeoutMs, rateLimitRetries }) {
+  const acc = typeof account === 'string' ? account.trim() : ''
+  if (!acc) throw noAccountError()
   const st = statSync(filePath)
   if (!st.isFile()) {
     const err = new Error(`不是文件: ${filePath}`)
@@ -183,7 +197,7 @@ export async function sendMediaFile({ rpc, peer, filePath, caption, maxFileMB = 
 
   await sendOnce({
     rpc,
-    params: buildSendParams({ recipient: peer, message: typeof caption === 'string' ? caption : '', attachments: [filePath] }),
+    params: buildSendParams({ recipient: peer, message: typeof caption === 'string' ? caption : '', attachments: [filePath], account: acc }),
     timeoutMs,
     sleep,
     rateLimitRetries,
@@ -194,10 +208,13 @@ export async function sendMediaFile({ rpc, peer, filePath, caption, maxFileMB = 
 /**
  * Sends a typing indicator. signal-cli shows it for 15 seconds unless a STOP is
  * sent (SendTypingCommand help), so this is fire-and-forget: started when the
- * run is dispatched and stopped when it settles.
+ * run is dispatched and stopped when it settles. Multi-account mode needs the
+ * sender `account` here too.
  */
-export async function sendTyping({ rpc, peer, stop = false }) {
-  return rpc.request('sendTyping', buildTypingParams({ recipient: peer, stop }), { timeoutMs: 10_000 })
+export async function sendTyping({ rpc, peer, account, stop = false }) {
+  const acc = typeof account === 'string' ? account.trim() : ''
+  if (!acc) throw noAccountError()
+  return rpc.request('sendTyping', buildTypingParams({ recipient: peer, stop, account: acc }), { timeoutMs: 10_000 })
 }
 
 export const OUTBOUND_LIMITS = { RATE_LIMIT_RETRIES, RATE_LIMIT_STEP_MS, RATE_LIMIT_MAX_MS }
