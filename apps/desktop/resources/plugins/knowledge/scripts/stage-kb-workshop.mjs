@@ -277,31 +277,14 @@ const sizeTesseract = duBytes(tesseractPath);
 const pbsPythonPath = join(srcRuntime, 'pbs', 'extracted', 'python');
 const sizePbsPython = duBytes(pbsPythonPath);
 
-// one gguf
-let ggufSrc = null;
+// no gguf — ONNX is the shipped embedding runtime (see the note below)
 let sizeGguf = 0;
-let ggufLabel = 'gguf (none)';
-const nestedGgufQ4 = join(srcModels, 'embeddinggemma-300m', 'embeddinggemma-300M-Q4_K_M.gguf');
-const flatGgufQ4 = join(srcModels, 'embeddinggemma-300M-Q4_K_M.gguf');
-const nestedGguf = join(srcModels, 'embeddinggemma-300m', 'embeddinggemma-300M-Q8_0.gguf');
-const flatGguf = join(srcModels, 'embeddinggemma-300M-Q8_0.gguf');
-if (existsSync(nestedGgufQ4)) {
-  ggufSrc = nestedGgufQ4;
-  try { sizeGguf = statSync(nestedGgufQ4).size; } catch { sizeGguf = 0; }
-  ggufLabel = 'gguf q4 nested';
-} else if (existsSync(flatGgufQ4)) {
-  ggufSrc = flatGgufQ4;
-  try { sizeGguf = statSync(flatGgufQ4).size; } catch { sizeGguf = 0; }
-  ggufLabel = 'gguf q4 flat';
-} else if (existsSync(nestedGguf)) {
-  ggufSrc = nestedGguf;
-  try { sizeGguf = statSync(nestedGguf).size; } catch { sizeGguf = 0; }
-  ggufLabel = 'gguf q8 nested';
-} else if (existsSync(flatGguf)) {
-  ggufSrc = flatGguf;
-  try { sizeGguf = statSync(flatGguf).size; } catch { sizeGguf = 0; }
-  ggufLabel = 'gguf q8 flat';
-}
+let ggufLabel = 'gguf (skipped: onnx only)';
+// The gguf is deliberately NOT packed (2026-10-02). `kb-service/embed.py` defaults to
+// onnx on EVERY platform — only FATIAO_KB_EMBED_RUNTIME=gguf reaches llama.cpp — and
+// verify-bundled-payloads requires just the ONNX files, so a copied gguf is 239–334 MB
+// the sidecar never reads. It also shipped a half-truth: this script preferred Q4_K_M,
+// so the item carried Q4 while every doc claimed Q8_0.
 
 const whisperInfo = findWhisperInfo(srcModels, args.whisper);
 let sizeWhisper = 0;
@@ -367,10 +350,7 @@ if (!isApply) {
     console.log(`[stage-kb-workshop] whisper ${args.whisper}: MISSING (0 MB) — must be downloaded first; do not attempt network (dry-run).`);
     console.log(`[stage-kb-workshop] looked for ${join(srcModels, 'whisper', `models--Systran--faster-whisper-${args.whisper}`)} and ${join(srcModels, 'whisper', args.whisper)}`);
   }
-  // ensure we never plan both ggufs
-  if (existsSync(nestedGguf) && existsSync(flatGguf)) {
-    console.log('[stage-kb-workshop] note: both gguf locations exist; will copy only one (prefer nested).');
-  }
+  // gguf is deliberately not staged — see the note above the gguf row
   // check dest not polluted (dry-run must not have created runtime/models)
   // just report; actual verification is external
   if (projected >= LIMIT) {
@@ -465,28 +445,21 @@ console.log('[stage-kb-workshop] --apply: copying...');
   }
 }
 
-// 4. ONE gguf
+// 4. no gguf — and strip any gguf an older version of this script left in the dest pack
 {
   const destGgufDir = join(dest, 'models', 'embeddinggemma-300m');
-  // ensure dest models/whisper not created, and only one gguf
-  // remove flat dests if exist (should not)
-  for (const n of ['embeddinggemma-300M-Q4_K_M.gguf', 'embeddinggemma-300M-Q8_0.gguf']) {
+  const GGUF_NAMES = ['embeddinggemma-300M-Q4_K_M.gguf', 'embeddinggemma-300M-Q8_0.gguf'];
+  for (const n of GGUF_NAMES) {
     const flatDest = join(dest, 'models', n);
-    if (existsSync(flatDest)) rmSync(flatDest, { force: true });
+    if (existsSync(flatDest)) { rmSync(flatDest, { force: true }); console.log(`[stage-kb-workshop] removed stale flat gguf ${n}`); }
+    const nestedDest = join(destGgufDir, n);
+    if (existsSync(nestedDest)) { rmSync(nestedDest, { force: true }); console.log(`[stage-kb-workshop] removed stale gguf ${n}`); }
   }
-  if (ggufSrc) {
-    mkdirSync(destGgufDir, { recursive: true });
-    const base = ggufSrc.endsWith('Q4_K_M.gguf') ? 'embeddinggemma-300M-Q4_K_M.gguf' : 'embeddinggemma-300M-Q8_0.gguf';
-    const destGguf = join(destGgufDir, base);
-    // remove stale other quantization if present
-    const other = base.includes('Q4') ? 'embeddinggemma-300M-Q8_0.gguf' : 'embeddinggemma-300M-Q4_K_M.gguf';
-    const stale = join(destGgufDir, other);
-    if (existsSync(stale)) rmSync(stale, { force: true });
-    copyFileSync(ggufSrc, destGguf);
-    console.log(`[stage-kb-workshop] copied gguf ${ggufSrc} -> ${destGguf}`);
-  } else {
-    console.log('[stage-kb-workshop] skip gguf: not found');
-  }
+  // that dir existed only because of the gguf
+  try {
+    if (existsSync(destGgufDir) && readdirSync(destGgufDir).length === 0) rmSync(destGgufDir, { recursive: true, force: true });
+  } catch { /* best effort */ }
+  console.log('[stage-kb-workshop] gguf: not packed (onnx-only pack)');
 }
 
 // 5. Copy tesseract

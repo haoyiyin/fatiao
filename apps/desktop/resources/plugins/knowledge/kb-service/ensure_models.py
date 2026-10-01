@@ -1,7 +1,11 @@
-"""Ensure the embedding model (embeddinggemma-300M-Q8_0.gguf) is present locally.
+"""Ensure the embedding model is present locally.
 
-Pulled from ggml-org/embeddinggemma-300M-GGUF (llama.cpp official conversion).
-The Q8_0 quantization is ~318MB and near-lossless vs fp32 (cosine parity 0.9998).
+Default runtime is ONNX: ``ensure_embedding_models()`` provisions the bundled
+``embeddinggemma-300m-onnx`` export — ``model_quantized.onnx`` (+ ``_data``),
+int8 weight-only, ~309MB — from ``onnx-community/embeddinggemma-300m-ONNX``.
+Only ``FATIAO_KB_EMBED_RUNTIME=gguf`` falls back to llama.cpp, which pulls
+``embeddinggemma-300M-Q8_0.gguf`` (~333MB, 8.5 bpw, near-lossless vs fp32 —
+cosine parity 0.9998) from ``ggml-org/embeddinggemma-300M-GGUF``.
 """
 
 import os
