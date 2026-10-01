@@ -1,4 +1,5 @@
 import { app, BrowserWindow, Menu, shell, ipcMain, session, nativeTheme, powerSaveBlocker, powerMonitor } from 'electron'
+import { createRequire } from 'node:module'
 import { z } from 'zod'
 import { join } from 'path'
 import { homedir } from 'os'
@@ -302,27 +303,83 @@ installAsarNativePathRewrite()
 // the test-only bypass (owned by steamLaunchGate) are no-ops.
 let gotLock = false
 
-void (async () => {
+// ── P0-B5 · packaged E2E entry hook ─────────────────────────────────────────
+//
+// WHY THIS EXISTS
+// A PACKAGED Electron app ignores an app-path argument: launching
+//   <packaged>/fatiao-desktop <resources>/app.asar/out/main/packagedExportE2e.js
+// silently boots the REAL product (Steam init, main window, …) instead of the requested entry
+// (measured on the linux `--linux dir` build). The dev-time trick used by
+// scripts/run-e2e-all.mjs — `electron <entryPath>` — therefore stops working the moment the app
+// is packaged, and the P0-B5 smoke has to run the PACKAGED binary. This environment variable is
+// the only channel left.
+//
+// FAIL-CLOSED, AND WHY THAT IS THE POINT
+// The requested name is looked up in a hard-coded allowlist; nothing a caller supplies ever reaches
+// a path or a require(). An unknown value exits NON-ZERO instead of being ignored: silently
+// ignoring it would boot the product GUI inside the smoke run, which then looks like a pass (exit
+// 0) while the exports were never exercised. A loud failure is the only outcome that cannot be
+// misread as green — the same reason the smoke script refuses to SKIP a missing artifact directory.
+const PACKAGED_E2E_ENTRIES: Record<string, string> = {
+  packagedExportE2e: './packagedExportE2e',
+  // Kept so the packaged smoke can also drive an already-existing entry; harmless in the product
+  // because it is only reachable through this opt-in variable.
+  rendererClicksE2e: './rendererClicksE2e',
+}
+
+/** `undefined` when unset; the allowlisted relative bundle name, or `null` for an unknown value. */
+function resolvePackagedE2eEntry(raw: string | undefined): string | undefined | null {
+  const name = (raw ?? '').trim()
+  if (!name) return undefined
+  return PACKAGED_E2E_ENTRIES[name] ?? null
+}
+
+const packagedE2eEntryName = (process.env['FATIAO_E2E_ENTRY'] ?? '').trim()
+const packagedE2eEntryFile = resolvePackagedE2eEntry(process.env['FATIAO_E2E_ENTRY'])
+
+if (packagedE2eEntryFile === null) {
+  // Unknown value → fail closed (exit 2). Never fall through to the product boot.
+  console.error(
+    `[e2e-entry] refusing FATIAO_E2E_ENTRY=${JSON.stringify(packagedE2eEntryName)}: not in the allowlist ` +
+      `[${Object.keys(PACKAGED_E2E_ENTRIES).join(', ')}]. Unknown values fail closed; the product GUI is NOT started.`,
+  )
+  app.exit(2)
+} else if (packagedE2eEntryFile) {
+  // Load the entry from its own bundle next to index.js (out/main/<name>.js, inside app.asar when
+  // packaged). The path is built ONLY from `__dirname` plus the allowlist value — the env var itself
+  // never reaches a path or a require, so it cannot select an arbitrary module.
+  console.log(`[e2e-entry] running packaged E2E entry ${packagedE2eEntryName} (product boot skipped)`)
   try {
-    const { runSteamLaunchGateForAppStartup } = await import('./workshop/steamLaunchGate')
-    const gate = await runSteamLaunchGateForAppStartup({
-      dataRoot: resolveDataRoot(process.env, process.platform, homedir(), electronAppDataPath()),
-    })
-    if (gate !== 'continue') {
+    createRequire(__filename)(join(__dirname, packagedE2eEntryFile))
+  } catch (err) {
+    console.error(`[e2e-entry] failed to load entry ${packagedE2eEntryName}:`, err)
+    app.exit(2)
+  }
+} else {
+  // Normal product launch. Unchanged when FATIAO_E2E_ENTRY is unset: the whole launch sequence below
+  // is byte-identical to before this hook.
+  void (async () => {
+    try {
+      const { runSteamLaunchGateForAppStartup } = await import('./workshop/steamLaunchGate')
+      const gate = await runSteamLaunchGateForAppStartup({
+        dataRoot: resolveDataRoot(process.env, process.platform, homedir(), electronAppDataPath()),
+      })
+      if (gate !== 'continue') {
+        app.quit()
+        return
+      }
+    } catch (err) {
+      // fail-open: a gate crash must not brick a packaged install
+      console.error('[steam] launch gate failed open:', err)
+    }
+    gotLock = app.requestSingleInstanceLock()
+    if (!gotLock) {
       app.quit()
       return
     }
-  } catch (err) {
-    // fail-open: a gate crash must not brick a packaged install
-    console.error('[steam] launch gate failed open:', err)
-  }
-  gotLock = app.requestSingleInstanceLock()
-  if (!gotLock) {
-    app.quit()
-    return
-  }
-  bootstrap()
-})()
+    bootstrap()
+  })()
+}
 
 let mainWindow: BrowserWindow | null = null
 let isQuitting = false

@@ -288,26 +288,43 @@ for (const [label, text] of [
 const scripts = pkg.scripts || {}
 const macDir = scripts['package:mac:dir']
 check(typeof macDir === 'string', 'package.json defines scripts["package:mac:dir"]')
+// P0-B5 (packaged export smoke) appends a tail step to every package script:
+//   … electron-builder … <target> && node ./scripts/packaged-export-smoke.mjs --target <id> --allow-skip
+// So the target assertions anchor on the electron-builder target ARGUMENT (followed by whitespace/&&/EOS)
+// instead of end-of-string, and the only command allowed after it is that smoke tail.
+const SMOKE_TAIL_RE = /&&\s*node \.\/scripts\/packaged-export-smoke\.mjs[^&]*$/
+function hasTarget(script, target) {
+  const esc = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`${esc}(\\s|&&|$)`).test(script)
+}
 check(
-  typeof macDir === 'string' && /--mac dir\s*$/.test(macDir),
-  'scripts["package:mac:dir"] ends with `electron-builder ... --mac dir`',
+  typeof macDir === 'string' && hasTarget(macDir, '--mac dir'),
+  'scripts["package:mac:dir"] runs `electron-builder ... --mac dir`',
 )
 check(
   typeof macDir === 'string' && macDir.includes('--mac dir'),
   'scripts["package:mac:dir"] invokes the mac dir target',
 )
 // Existing Windows scripts must not have been changed into mac scripts.
-check(/--win nsis\s*$/.test(scripts.package || ''), 'scripts.package still runs `--win nsis` (unchanged)')
-check(/--win dir\s*$/.test(scripts['package:dir'] || ''), 'scripts["package:dir"] still runs `--win dir` (unchanged)')
+check(hasTarget(scripts.package || '', '--win nsis'), 'scripts.package still runs `--win nsis` (unchanged)')
+check(hasTarget(scripts['package:dir'] || '', '--win dir'), 'scripts["package:dir"] still runs `--win dir` (unchanged)')
 check(
-  /--win nsis\s*$/.test(scripts['package:desktop:x64'] || ''),
+  hasTarget(scripts['package:desktop:x64'] || '', '--win nsis') &&
+    !(scripts['package:desktop:x64'] || '').includes('--mac'),
   'scripts["package:desktop:x64"] still runs `--win nsis` (unchanged)',
 )
 check(
-  /--win nsis\s*$/.test(scripts['package:desktop:arm64'] || '') &&
+  hasTarget(scripts['package:desktop:arm64'] || '', '--win nsis') &&
     (scripts['package:desktop:arm64'] || '').includes('electron-builder.arm64.yml'),
   'scripts["package:desktop:arm64"] still targets electron-builder.arm64.yml + `--win nsis` (unchanged)',
 )
+// P0-B5 tail wiring must be present (and be the LAST command) on these scripts.
+for (const name of ['package', 'package:dir', 'package:mac:dir', 'package:desktop:x64', 'package:desktop:arm64']) {
+  check(
+    SMOKE_TAIL_RE.test(scripts[name] || ''),
+    `scripts["${name}"] ends with the packaged export smoke tail step (P0-B5)`,
+  )
+}
 
 if (failures > 0) {
   console.error(`\ncheck-crossplatform-config.selfcheck: ${failures} FAILURE(S)`)
