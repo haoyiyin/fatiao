@@ -33,17 +33,19 @@ function isInlineableText(name: string): boolean {
 }
 
 /**
- * Did the session-cwd import consume the source file?
+ * Will the session-cwd import turn this attachment into an artifact card?
  *
  * `session:uploadFiles` copies the picked file into `uploads/` and then calls
- * `importSessionCwdFile`, which DELETES that copy once an Office conversion
- * succeeds (`artifact/tools.ts`, "Office conversion succeeded → delete source").
- * The routing table owns which extensions that applies to (`deleteSource`), so
- * ask it instead of keeping a second list here.
+ * `importSessionCwdFile`, which converts an Office input into an artifact card. Issue #20 wanted the
+ * note to explain why a path is dead once the import has "consumed" the file — and this used to ask
+ * the routing table's `deleteSource`. Since 2026-10-01 the import never deletes its source
+ * (`deleteSource` is now always false; the app keeps a durable copy of the original instead), so
+ * that field would make this branch dead code and leave the agent with a bare "不存在". The fact
+ * that still holds is the routing table's `office` flag: an Office input becomes a card.
  */
 function sourceConsumedByImport(name: string): boolean {
   try {
-    return getImportRoute(extname(name), true).deleteSource
+    return getImportRoute(extname(name), true).office
   } catch {
     return false
   }
@@ -92,7 +94,7 @@ export function buildAttachmentContext(
         // There but unreadable (EISDIR/EACCES/…): do not misreport it as converted or absent.
         blocks.push(`[附件] ${a.name} — 无法用 read 读取 ${a.relPath}（${readErr}）`)
       } else if (sourceConsumedByImport(a.name)) {
-        blocks.push(`[附件] ${a.name} — 已由应用转换为产物卡，原文件不保留（无法用 read 读取 ${a.relPath}）`)
+        blocks.push(`[附件] ${a.name} — 已由应用转换为产物卡（会话目录中的 ${a.relPath} 已不在，无法用 read 读取）`)
       } else {
         blocks.push(`[附件] ${a.name} — 会话目录中不存在 ${a.relPath}，无法用 read 读取`)
       }

@@ -86,8 +86,9 @@ check(stripDisplayAttachmentSuffix(prefixNoteOnly + '\n\n' + typed) === typed, '
 check(stripDisplayAttachmentSuffix(inlineSuffix + '\n\n' + typed) === typed, 'strip prefix inline-only + typed → typed')
 
 // issue #20 — never promise a read for a file that is not there
-// (an Office attachment is converted into an artifact card and its source copy is
-//  deleted by the import, so `uploads/<name>` no longer exists)
+// (an Office attachment is converted into an artifact card; the app keeps its own copy of the
+//  original and the session-dir file above is gone — the point is that the note must not promise
+//  a read of a path that is not there)
 const goneDocx = buildAttachmentContext(sessionDir, [
   { name: 'report.docx', relPath: 'uploads/report.docx', size: 2027 },
 ])
@@ -110,7 +111,7 @@ const smallOnly = buildAttachmentContext(sessionDir, [{ name: 'small.txt', relPa
 check(smallOnly.includes('## 附件: small.txt') && !smallOnly.includes('可用 read 工具'), 'present small file still inlined, no note')
 
 // the new notes must not leak into the rendered chat (strip, both positions)
-const convertedNote = '\n\n[附件] report.docx — 已由应用转换为产物卡，原文件不保留（无法用 read 读取 uploads/report.docx）'
+const convertedNote = '\n\n[附件] report.docx — 已由应用转换为产物卡（会话目录中的 uploads/report.docx 已不在，无法用 read 读取）'
 const missingNote = '\n\n[附件] x.txt — 会话目录中不存在 uploads/x.txt，无法用 read 读取'
 // a file that exists but cannot be read must not be misreported as converted/absent
 mkdirSync(join(sessionDir, 'uploads', 'dir.docx'))
