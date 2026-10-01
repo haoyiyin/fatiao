@@ -24,7 +24,7 @@
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { join as joinPath } from 'node:path'
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
 registerHooks({
@@ -150,6 +150,25 @@ try {
       check('plan from real catalog must NOT include tavern', realPlan.every((p) => p.slug !== 'tavern'))
       check('plan from real catalog must NOT include desktop-pet', realPlan.every((p) => p.slug !== 'desktop-pet'))
       check('plan from real catalog includes agent-bot (bundled + auto-subscribed)', realPlan.some((p) => p.slug === 'agent-bot' && p.itemId === '3810891864'))
+      // 手机号 (agent-phone): bundled with the app AND auto-subscribed, like agent-bot — the
+      // subscription is what carries updates to an installed user, so the workshop item must stay
+      // byte-identical to resources/plugins/agent-phone (re-upload whenever the bundled pack changes).
+      check('catalog has plugins.agent-phone 3811317838', realCat !== null && realCat.plugins['agent-phone'] === '3811317838')
+      check('plan from real catalog includes agent-phone (bundled + auto-subscribed)', realPlan.some((p) => p.slug === 'agent-phone' && p.itemId === '3811317838'))
+      // The coupling itself: anything that ships must be subscribed, or a fresh install ends up with
+      // a pack Steam never updates. A pack that is deliberately workshop-only belongs in
+      // AUTO_SUBSCRIBE_SKIP_PLUGINS (and in the extraResources filter) instead.
+      check('every bundled pack is in the auto-subscribe plan (excl. workshop-only)', (() => {
+        const dir = joinPath(process.cwd(), 'apps/desktop/resources/plugins')
+        const bundled = readdirSync(dir, { withFileTypes: true })
+          .filter((e) => e.isDirectory() && existsSync(joinPath(dir, e.name, 'plugin.json')))
+          .map((e) => e.name)
+          .filter((s) => !AUTO_SUBSCRIBE_SKIP_PLUGINS.has(s))
+        const planned = new Set(realPlan.filter((pl) => pl.kind === 'plugin').map((pl) => pl.slug))
+        const missing = bundled.filter((s) => !planned.has(s))
+        if (missing.length) console.log('    bundled but not auto-subscribed:', missing.join(', '))
+        return missing.length === 0 && bundled.length > 0
+      })())
     }
   } catch {}
   check('plan: locale-ar not skipped', (() => {
