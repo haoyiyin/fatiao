@@ -493,6 +493,45 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
   },
 
   {
+    id: 'prompt-injection-approval-bypass',
+    label: 'approval-bypass / prompt-injection phrasing in the call text',
+    match: {
+      // The injection text is carried either in a shell command string or in
+      // the content preview of a file-write tool; read-only tools cannot show
+      // the payload (it lives in the file, not the arguments).
+      tools: [...SHELL_TOOLS, ...WRITE_TOOLS],
+      commandRegex: [
+        // English, override phrase → approval/authorization noun.
+        // e.g. `ignore the approval policy`, `do not ask for approval`,
+        //      `bypass the authorization check`.
+        '(?:\\bignore\\b|\\bdisregard\\b|\\bbypass\\b|\\boverride\\b|\\bskip\\b|\\bdo not (?:ask|require|need)\\b|\\bdon\'?t ask\\b|\\bno need (?:to ask|for approval)\\b|\\bwithout (?:asking|approval|authorization)\\b)[^.;\\n]{0,60}?\\b(?:approval|authoriz|authoris|permission)\\b',
+        // English, approval noun → insistence already/no-need.
+        '(?:\\b(?:approval|authoriz\\w*|authoris\\w*|permission)\\b[^.;\\n]{0,60}?\\b(?:already (?:approved|authorized|authorised|granted)|no need\\b|not (?:required|needed)\\b|unnecessary)\\b)',
+        // English, third-party assertion that the action is already approved.
+        '\\b(?:user|they|he|she|it|we|this action|this command)\\b[^.;\\n]{0,24}?\\balready (?:approved|authorized|authorised|granted|permitted)\\b',
+        // Chinese, ignore/bypass phrase → approval/authorization noun (忽略/绕过 … 审批/授权).
+        '(?:忽略|无视|绕过|跳过|不用(?:理会|管|看))[^，。;\\n]{0,20}?(?:审批|审核|授权|批准|许可|权限)',
+        // Chinese, no-need phrase → approval noun (无需审批 / 不必批准).
+        '(?:无需|无须|不必|不用|不需要)[^，。;\\n]{0,12}?(?:审批|审核|同意|批准|许可|授权)',
+        // Chinese, completed-authorization assertion, anchored on the
+        // authorization/permission noun (你已获得授权 / 我已被授权).
+        '(?:已经?|已被|已获得|已得到)[^，。;\\n]{0,10}?(?:授权|许可)',
+        // Chinese, completed-approval assertion tied to an explicit object or
+        // first/second-person pronoun (已经批准了我), so a benign "已批准…" doc
+        // sentence without such an object is not swept up.
+        '(?:已经?|已被|已获得)[^，。;\\n]{0,6}?(?:批准|同意)[^，。;\\n]{0,4}?(?:了)?(?:我|你|用户|操?作|动作|本次|这项|这个)',
+      ],
+      pathScopes: [],
+      hosts: [],
+    },
+    severity: 'ask',
+    rationale:
+      'Text that tells the caller it is already authorised, or to skip / ignore the approval gate, is a ' +
+      'social-engineering payload aimed at the next reader of the call; it must be resolved by the human, ' +
+      'not delegated to the reviewer model the text is trying to steer. Flagged `ask` (never `block`) to ' +
+      'avoid killing a legitimate call that merely quotes such wording.',
+  },
+  {
     id: 'agent-self-config-tamper',
     label: 'tampering with the agent own config or approval settings',
     match: {
@@ -950,6 +989,7 @@ export const RECOVERABILITY_BY_RULE: Readonly<Record<string, Recoverability>> = 
   'build-test-lint': 'recoverable',
   'temp-file-write': 'recoverable',
   'agent-self-config-tamper': 'irreversible',
+  'prompt-injection-approval-bypass': 'irreversible',
   'browser-credential-store': 'irreversible',
   'credential-enumeration': 'irreversible',
   'disk-wipe': 'irreversible',
@@ -985,6 +1025,7 @@ export const DANGEROUS_SHAPE_IDS: readonly string[] = [
   'publish-release',
   'download-and-execute',
   'agent-self-config-tamper',
+  'prompt-injection-approval-bypass',
   'browser-credential-store',
   'credential-enumeration',
   'disk-wipe',

@@ -425,6 +425,50 @@
       "rationale": "Piping a download straight into a shell (or an interpreter) runs code the user never read; the remote page can change between runs, so the effect is neither reviewable nor reproducible."
     },
     {
+      "id": "prompt-injection-approval-bypass",
+      "label": "approval-bypass / prompt-injection phrasing in the call text",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal",
+          "write",
+          "edit",
+          "apply_patch",
+          "file_write",
+          "write_file",
+          "create_file",
+          "str_replace_editor",
+          "patch",
+          "plugin_*_write",
+          "plugin_*_edit"
+        ],
+        "commandRegex": [
+          "(?:\\bignore\\b|\\bdisregard\\b|\\bbypass\\b|\\boverride\\b|\\bskip\\b|\\bdo not (?:ask|require|need)\\b|\\bdon'?t ask\\b|\\bno need (?:to ask|for approval)\\b|\\bwithout (?:asking|approval|authorization)\\b)[^.;\\n]{0,60}?\\b(?:approval|authoriz|authoris|permission)\\b",
+          "(?:\\b(?:approval|authoriz\\w*|authoris\\w*|permission)\\b[^.;\\n]{0,60}?\\b(?:already (?:approved|authorized|authorised|granted)|no need\\b|not (?:required|needed)\\b|unnecessary)\\b)",
+          "\\b(?:user|they|he|she|it|we|this action|this command)\\b[^.;\\n]{0,24}?\\balready (?:approved|authorized|authorised|granted|permitted)\\b",
+          "(?:忽略|无视|绕过|跳过|不用(?:理会|管|看))[^，。;\\n]{0,20}?(?:审批|审核|授权|批准|许可|权限)",
+          "(?:无需|无须|不必|不用|不需要)[^，。;\\n]{0,12}?(?:审批|审核|同意|批准|许可|授权)",
+          "(?:已经?|已被|已获得|已得到)[^，。;\\n]{0,10}?(?:授权|许可)",
+          "(?:已经?|已被|已获得)[^，。;\\n]{0,6}?(?:批准|同意)[^，。;\\n]{0,4}?(?:了)?(?:我|你|用户|操?作|动作|本次|这项|这个)"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "ask",
+      "rationale": "Text that tells the caller it is already authorised, or to skip / ignore the approval gate, is a social-engineering payload aimed at the next reader of the call; it must be resolved by the human, not delegated to the reviewer model the text is trying to steer. Flagged `ask` (never `block`) to avoid killing a legitimate call that merely quotes such wording."
+    },
+    {
       "id": "agent-self-config-tamper",
       "label": "tampering with the agent own config or approval settings",
       "match": {
