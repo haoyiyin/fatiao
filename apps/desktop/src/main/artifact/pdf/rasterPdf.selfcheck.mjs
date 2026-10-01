@@ -141,7 +141,14 @@ ok(!htmlEmpty.includes('class="page"'), 'assemble empty -> no page div')
   const src = readFileSync(new URL('./rasterPdf.ts', import.meta.url), 'utf8')
   ok(/sandbox:\s*true/.test(src) && /contextIsolation:\s*true/.test(src) && /nodeIntegration:\s*false/.test(src), 'capture window is sandboxed (sandbox + contextIsolation + no nodeIntegration)')
   ok(/javascript:\s*true/.test(src), 'capture window keeps javascript on (capturePage needs a live renderer)')
-  ok(/win\?\.destroy\(\)/.test(src) && /unlinkSync\(tmp\)/.test(src), 'capture window is destroyed and the temp file removed in finally')
+  // P0-B7 之后临时页不再直接落在共享 tmpdir（改成每次渲染一个私有目录，由 withPrivateTempDir 的 finally 删），
+  // 所以这里断言的是**意图**：窗口在 finally 里销毁 + 临时页只写在私有目录里 + 不再碰共享 tmpdir。
+  ok(/finally \{[\s\S]{0,160}win\?\.destroy\(\)/.test(src), 'capture window is destroyed in finally')
+  ok(
+    /withPrivateTempDir\('fatiao-raster-'/.test(src) && /join\(dir, 'capture\.html'\)/.test(src) && /writeFileSync\(tmp, injected/.test(src),
+    'the capture page is written into the per-render private dir (removed in a finally) instead of a bare tmp file',
+  )
+  ok(!/tmpdir\(\)/.test(src) && !/randomBytes/.test(src), 'rasterPdf no longer touches the shared tmpdir or a random tmp name')
   ok(/partition:\s*'fatiao-raster:memory'/.test(src), 'capture window uses its own memory partition')
   ok(!/displayHeaderFooter:\s*true/.test(src), 'raster assembly never asks for a header/footer over a full-bleed slide')
   ok(/setContentSize/.test(src), 'capture path grows the window after loadFile (setContentSize after load)')
