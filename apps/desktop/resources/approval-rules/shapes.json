@@ -22,7 +22,9 @@
           "plugin_*_terminal"
         ],
         "commandRegex": [
-          "\\brm\\b",
+          "\\brm\\b[^|;&]*\\s(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\\b",
+          "\\brm\\b[^|;&]*\\s(?:/|~|\\.\\.)",
+          "\\brm\\b[^|;&]*\\s\\*",
           "\\brmdir\\b",
           "\\bdel\\s+(?:/[a-z]+\\s+)*\\S",
           "\\btruncate\\b",
@@ -238,8 +240,6 @@
           "~/.gnupg/**",
           "**/.config/gcloud/**",
           "**/.docker/config.json",
-          "**/.npmrc",
-          ".npmrc",
           "**/.netrc",
           ".netrc",
           "**/.git-credentials",
@@ -1175,6 +1175,34 @@
       },
       "severity": "safe",
       "rationale": "Scratch files under the OS temp root are disposable by definition. They are marked safe here; an auto-allow still requires the temp root to be inside the session cwd (see composeRuleDecision)."
+    },
+    {
+      "id": "workspace-temp-cleanup",
+      "label": "removing a temp/build artifact inside the workspace",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\brm\\b[^|;&]*\\s(?:(?:build|dist|out|target|coverage|node_modules|tmp|temp)|\\.(?:cache|tmp|temp|build|dist|out))[/\\\\]"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "safe",
+      "rationale": "A plain (non-recursive) rm of a file under a temp/build directory removes a regenerable artifact, not user data; the workspace containment check still applies, while every recursive, globbed, home or absolute deletion stays destructive-delete and still asks."
     }
   ]
 }

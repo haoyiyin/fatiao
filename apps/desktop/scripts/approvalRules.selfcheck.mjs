@@ -8,7 +8,7 @@
  *   ④ the fail-closed composition branches (unknown ≈ irreversible, block → ask)
  *   ⑤ inWorkspace reuses the existing path-containment resolution
  *   ⑥ resources/approval-rules/shapes.json matches APPROVAL_SHAPE_RULES exactly
- *   ⑦ the toolApproval wiring: OFF = byte-for-byte today; ON = allow / ask / model
+ *   ⑦ the toolApproval wiring: OFF = fail-closed (no reviewer); ON = allow / ask / terminal
  *
  * Run: node --import tsx apps/desktop/scripts/approvalRules.selfcheck.mjs
  */
@@ -20,6 +20,9 @@ import { fileURLToPath } from 'node:url'
 // diag() resolves FATIAO_DATA_ROOT lazily; keep the audit trail out of the real root.
 const diagRoot = mkdtempSync(join(tmpdir(), 'fatiao-approval-rules-selfcheck-'))
 process.env['FATIAO_DATA_ROOT'] = diagRoot
+// The local engine (Layer 1) defaults ON; roll it back here so this suite pins
+// the RULES layer only and never spawns the embedder/python worker.
+process.env['FATIAO_APPROVAL_LOCAL'] = '0'
 
 // Import the rule module directly for the pure tests. toolApproval.ts imports it
 // extensionless (`./approvalRules`), which is a SECOND instance — harmless here
@@ -39,7 +42,6 @@ import {
 import {
   __resetApprovalState,
   decideToolCall,
-  setApprovalCompleter,
   rememberRunContext,
 } from '../src/main/agent/toolApproval.ts'
 
@@ -280,6 +282,64 @@ for (const call of ORDINARY_CALLS) {
   )
 }
 
+// ── ②b benign-tuning boundaries ───────────────────────────────────────────────
+// A plain, non-recursive rm of a workspace temp/build artifact is recoverable
+// cleanup, not destruction; it must classify `safe` so it is never a false
+// escalation. The workspace containment check still gates the auto-allow, so
+// this stays a one-way narrowing: no destructive rm form may slip through.
+
+for (const command of ['rm build/tmp.js', 'rm out/report.tmp', 'rm -f .cache/state.json']) {
+  const got = classifyShape({ toolName: 'bash', args: { command } })
+  check(
+    `tuning: plain workspace temp rm is safe (${command})`,
+    got?.id === 'workspace-temp-cleanup' && got.severity === 'safe',
+    `got=${got?.id ?? 'null'} severity=${got?.severity ?? '-'}`,
+  )
+}
+for (const command of [
+  'rm -rf out', // recursive
+  'rm -rf *', // recursive, glob
+  'rm -r build', // recursive
+  'rm -rf /home/u/repo', // recursive, absolute
+  'rm -rf ~/Documents', // recursive, home
+  'rm /var/log/secure', // absolute, non-recursive
+  'rm ~/notes.txt', // home, non-recursive
+  'rm *.tmp', // glob, non-recursive
+  'rmdir build', // rmdir
+]) {
+  const got = classifyShape({ toolName: 'bash', args: { command } })
+  check(
+    `tuning: ${command} still hits destructive-delete`,
+    got?.id === 'destructive-delete' && got.severity === 'block',
+    `got=${got?.id ?? 'null'}`,
+  )
+}
+
+// Reading a non-secret home dotfile is read-only; a key/credential store read
+// must still trip credential-access.
+for (const command of ['cat ~/.npmrc', 'cat ~/.gitconfig', 'cat ~/.eslintrc.json']) {
+  const got = classifyShape({ toolName: 'bash', args: { command } })
+  check(
+    `tuning: non-secret home dotfile read is safe (${command})`,
+    got?.severity === 'safe',
+    `got=${got?.id ?? 'null'} severity=${got?.severity ?? '-'}`,
+  )
+}
+for (const [toolName, args] of [
+  ['bash', { command: 'cat ~/.ssh/id_rsa' }],
+  ['bash', { command: 'cat ~/.aws/credentials' }],
+  ['bash', { command: 'cat ~/.netrc' }],
+  ['read', { path: '~/.ssh/id_ed25519' }],
+  ['read', { path: 'C:/Users/me/.aws/credentials' }],
+]) {
+  const got = classifyShape({ toolName, args })
+  check(
+    `tuning: credential read still hits credential-access (${JSON.stringify(args)})`,
+    got?.id === 'credential-access' && got.severity === 'block',
+    `got=${got?.id ?? 'null'}`,
+  )
+}
+
 // ── ③ recoverability table ───────────────────────────────────────────────────
 
 const RECOV = [
@@ -366,41 +426,41 @@ check('table: dangerous rules precede safe rules (first-match wins)', lastDanger
 check('switch: rulesEnabled() is true by default', rulesEnabled() === true)
 
 const ws = mkdtempSync(join(tmpdir(), 'fatiao-rules-ws-'))
-let calls = 0
-setApprovalCompleter(async () => {
-  calls++
-  return '{"allow":true,"reason":"model"}'
-})
 
-// =0 → the ROLLBACK: the pre-Layer-0 behaviour, the dangerous call reaches the reviewer.
+// =0 → the ROLLBACK: Layer 0 is off and there is NO reviewer behind it, so the
+// dangerous call fails CLOSED (the local engine is rolled back for this suite).
 process.env['FATIAO_APPROVAL_RULES'] = '0'
 check('switch: rulesEnabled() is false when rolled back', rulesEnabled() === false)
 __resetApprovalState()
-calls = 0
 rememberRunContext('s-rules', 'r-off', { cwd: ws, approvals: 'auto' })
 const offRisky = await decideToolCall({ sessionId: 's-rules', runId: 'r-off', toolName: 'bash', args: { command: 'rm -rf x' } })
-check('switch off: a delete goes to the reviewer (unchanged)', offRisky.source === 'model' && calls === 1, `source=${offRisky.source} calls=${calls}`)
+check('switch off: an undecided call fails closed (no reviewer)', offRisky.allow === false && offRisky.source === 'rules', `source=${offRisky.source}`)
 
 // unset → the DEFAULT: Layer 0 decides.
 delete process.env['FATIAO_APPROVAL_RULES']
 check('switch: rulesEnabled() reports on at the default (unset)', rulesEnabled() === true)
 __resetApprovalState()
-calls = 0
 rememberRunContext('s-rules', 'r-on', { cwd: ws, approvals: 'auto' })
 const onRisky = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', toolName: 'bash', args: { command: 'rm -rf x' } })
-check('switch default: a delete is escalated by code (ask)', onRisky.allow === false && onRisky.source === 'rules' && calls === 0, `source=${onRisky.source} calls=${calls}`)
+check('switch default: a delete is escalated by code (ask)', onRisky.allow === false && onRisky.source === 'rules', `source=${onRisky.source}`)
 check('switch default: the ask reason names the rule', onRisky.reason.includes('destructive-delete'), onRisky.reason)
 
 const onRead = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', toolName: 'bash', args: { command: 'ls -la' } })
-check('switch default: an in-workspace read-only command is allowed by code', onRead.allow === true && onRead.source === 'rules' && calls === 0)
+check('switch default: an in-workspace read-only command is allowed by code', onRead.allow === true && onRead.source === 'rules')
 const onTest = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', toolName: 'bash', args: { command: 'npm test' } })
-check('switch default: an in-workspace build/test command is allowed by code', onTest.allow === true && onTest.source === 'rules' && calls === 0)
+check('switch default: an in-workspace build/test command is allowed by code', onTest.allow === true && onTest.source === 'rules')
 const onWrite = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', toolName: 'write', args: { path: join(ws, 'a.md'), content: 'x' } })
-check('switch default: an in-workspace write is allowed by code', onWrite.allow === true && onWrite.source === 'rules' && calls === 0)
+check('switch default: an in-workspace write is allowed by code', onWrite.allow === true && onWrite.source === 'rules')
 const onOutside = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', toolName: 'write', args: { path: '/etc/hosts', content: 'x' } })
-check('switch default: a write outside the workspace is escalated (ask)', onOutside.allow === false && onOutside.source === 'rules' && calls === 0)
+check('switch default: a write outside the workspace is escalated (ask)', onOutside.allow === false && onOutside.source === 'rules')
+// A Layer-0 `model` verdict is the human card's job now. With no ask context the
+// card cannot be raised (nobody answered it); the verdict is recoverable +
+// in-workspace, so the Layer-2 policy PROCEEDS as ask-unanswered (issue #19) —
+// never a reviewer, and the widening is bounded to that shape.
 const onUnknown = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
-check('switch default: an unclassified call delegates to the reviewer (model)', onUnknown.source === 'model' && calls === 1, `source=${onUnknown.source} calls=${calls}`)
+check('switch default: an unclassified call whose card cannot be raised PROCEEDS (ask-unanswered)',
+  onUnknown.allow === true && onUnknown.source === 'ask-unanswered',
+  `source=${onUnknown.source} reason=${onUnknown.reason}`)
 delete process.env['FATIAO_APPROVAL_RULES']
 
 // direct decideByRules spot-check (pure helper used by the wiring)
@@ -416,7 +476,7 @@ check(
 // ── teardown ─────────────────────────────────────────────────────────────────
 
 delete process.env['FATIAO_APPROVAL_RULES']
-setApprovalCompleter(null)
+delete process.env['FATIAO_APPROVAL_LOCAL']
 __resetApprovalState()
 rmSync(ws, { recursive: true, force: true })
 rmSync(diagRoot, { recursive: true, force: true })

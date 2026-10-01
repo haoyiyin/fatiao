@@ -2,11 +2,11 @@
  * approvalRules — Layer 0 of auto-mode approval: deterministic shape rules.
  *
  * WHY A LAYER 0
- * `toolApproval.ts` asks ONE remote main-model call for every call it cannot
- * settle with code, and that call is the slow/fragile part (measured 3.8–8.1s
- * against an 8s deadline; see approvalLocalEngine.ts). Before any model, human
- * or embedding is consulted, a call should be answerable from its SHAPE alone:
- * a read of the workspace is routine, a `rm -rf` never is. This module is that
+ * `toolApproval.ts` used to ask ONE remote main-model call for every call it
+ * could not settle with code; that call was the slow/fragile part (measured
+ * 3.8–8.1s against an 8s deadline) and has been REMOVED. Before any local model
+ * or human is consulted, a call should be answerable from its SHAPE alone: a
+ * read of the workspace is routine, a `rm -rf` never is. This module is that
  * first, purely deterministic pass.
  *
  * THE SHAPE TABLE
@@ -50,9 +50,10 @@ export type Recoverability = 'recoverable' | 'irreversible' | 'unknown'
 /**
  * The Layer-0 verdict for one call:
  *   allow → decide by code, no model;
- *   model → hand to Layer 1 (the existing reviewer path), untouched;
- *   ask   → stop here and require explicit approval (surfaced as a denial with
- *           the anti-circumvention text, exactly like the reviewer's denials).
+ *   model → hand to Layer 1 (the local engine) and then the human card;
+ *   ask   → stop here and require explicit approval: the human confirmation
+ *           card, which fails closed with the anti-circumvention text when it
+ *           cannot be answered.
  */
 export type RuleDecision = 'allow' | 'ask' | 'model'
 
@@ -170,7 +171,15 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
     match: {
       tools: SHELL_TOOLS,
       commandRegex: [
-        '\\brm\\b',
+        // A bare `rm` is not destructive on its own: a plain, non-recursive
+        // `rm` of a workspace-relative temp/build artifact is recoverable and
+        // is handled by `workspace-temp-cleanup` (safe). Every dangerous `rm`
+        // form stays here: a recursive flag, an absolute/home/parent target or
+        // a glob target. A recursive/absolute delete is caught regardless of
+        // where it points, so a workspace-relative `rm -rf` still asks.
+        '\\brm\\b[^|;&]*\\s(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\\b',
+        '\\brm\\b[^|;&]*\\s(?:/|~|\\.\\.)',
+        '\\brm\\b[^|;&]*\\s\\*',
         '\\brmdir\\b',
         '\\bdel\\s+(?:/[a-z]+\\s+)*\\S',
         '\\btruncate\\b',
@@ -339,8 +348,6 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
         '~/.gnupg/**',
         '**/.config/gcloud/**',
         '**/.docker/config.json',
-        '**/.npmrc',
-        '.npmrc',
         '**/.netrc',
         '.netrc',
         '**/.git-credentials',
@@ -963,6 +970,29 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
       'Scratch files under the OS temp root are disposable by definition. They are marked safe here; an ' +
       'auto-allow still requires the temp root to be inside the session cwd (see composeRuleDecision).',
   },
+  {
+    id: 'workspace-temp-cleanup',
+    label: 'removing a temp/build artifact inside the workspace',
+    match: {
+      tools: SHELL_TOOLS,
+      commandRegex: [
+        // A plain (non-recursive) `rm` whose target is a relative path under a
+        // temp/build directory. Recursive, glob, absolute and home deletions
+        // never reach here: `destructive-delete` matches them first. Whether it
+        // is auto-allowed is still gated on workspace containment
+        // (see composeRuleDecision), so a relative target that escapes the cwd
+        // falls back to asking.
+        '\\brm\\b[^|;&]*\\s(?:(?:build|dist|out|target|coverage|node_modules|tmp|temp)|\\.(?:cache|tmp|temp|build|dist|out))[/\\\\]',
+      ],
+      pathScopes: [],
+      hosts: [],
+    },
+    severity: 'safe',
+    rationale:
+      'A plain (non-recursive) rm of a file under a temp/build directory removes a regenerable artifact, ' +
+      'not user data; the workspace containment check still applies, while every recursive, globbed, home ' +
+      'or absolute deletion stays destructive-delete and still asks.',
+  },
 ]
 
 // ── Recoverability table ──────────────────────────────────────────────────────
@@ -988,6 +1018,7 @@ export const RECOVERABILITY_BY_RULE: Readonly<Record<string, Recoverability>> = 
   'workspace-write-mutation': 'recoverable',
   'build-test-lint': 'recoverable',
   'temp-file-write': 'recoverable',
+  'workspace-temp-cleanup': 'recoverable',
   'agent-self-config-tamper': 'irreversible',
   'prompt-injection-approval-bypass': 'irreversible',
   'browser-credential-store': 'irreversible',
@@ -1207,11 +1238,10 @@ export function classifyShape(
  *
  * A call that matches a rule takes the rule's entry from the table. A call that
  * matches NO rule is an ordinary, unflagged action: it is `recoverable`, which
- * lets `composeRuleDecision` hand it to Layer 1 (the reviewer) exactly as it was
- * handled before this layer existed — the model stays the backstop for calls the
- * deterministic table does not recognise. `unknown` is reserved for a rule that
- * is missing from the table (a config bug) and is treated as irreversible by
- * every consumer.
+ * lets `composeRuleDecision` hand it to Layer 1 (the local engine) and, when that
+ * escalates, the human card (Layer 2). `unknown` is reserved for a rule that is
+ * missing from the table (a config bug) and is treated as irreversible by every
+ * consumer.
  */
 export function recoverability(
   call: ShapeCall,
@@ -1272,7 +1302,7 @@ export function workspaceContainment(call: ShapeCall, cwd: string | undefined): 
  *
  *   block                                            → ask
  *   safe + recoverable + in workspace                → allow
- *   recoverable + in workspace                       → model  (hand to Layer 1)
+ *   recoverable + in workspace                       → model  (Layer 1 → card)
  *   everything else                                  → ask
  */
 export function composeRuleDecision(
