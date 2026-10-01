@@ -5,6 +5,7 @@ import { t } from '../i18n/i18n'
 import { Markdown } from '../chat/Markdown'
 import type { ArtifactFormat } from '../types/session'
 import { toEditorContent, type EditorContent } from './artifactContent'
+import { previewTabs, SHEET_PREVIEW_COLS, SHEET_PREVIEW_ROWS } from './editors/sheetModelView'
 import { PdfViewer } from './pdf/PdfViewer'
 
 const { Text } = Typography
@@ -203,6 +204,40 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
                 ))}
               </tbody>
             </table>
+          </div>
+        )
+      }
+      case 'sheet': {
+        // 全表模型（.xlsx 导入的一等格式）。只读视图把所有工作表**都**列出来——「预览只显示第一张」
+        // 正是「跳过 N 张」的老毛病（导入 warnings 里也会明说）。
+        // 截断规则在 sheetModelView.previewTabs 里（可测），clipped 必须显示出来，不许静默截断。
+        const tabs = previewTabs(c.sheet)
+        if (tabs.length === 0) return <div className="ft-artifact-empty">{locale === 'zh' ? '空工作簿' : 'Empty workbook'}</div>
+        return (
+          <div className="ft-artifact-sheet">
+            {tabs.map((tab, ti) => (
+              <div key={`${tab.name}-${ti}`} className="ft-artifact-sheet-tab">
+                <div className="ft-artifact-sheet-tabname">{tab.name}</div>
+                <table className="ft-artifact-table">
+                  <tbody>
+                    {tab.rows.map((row, i) => (
+                      <tr key={i}>
+                        {row.map((cell, j) => (
+                          <td key={j}>{cell}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {tab.clipped ? (
+                  <div className="ft-artifact-note">
+                    {locale === 'zh'
+                      ? `仅预览前 ${SHEET_PREVIEW_ROWS} 行 / ${SHEET_PREVIEW_COLS} 列（完整数据在文件里，导出不截断）`
+                      : `Preview limited to ${SHEET_PREVIEW_ROWS} rows / ${SHEET_PREVIEW_COLS} cols (full data is intact; export is not truncated)`}
+                  </div>
+                ) : null}
+              </div>
+            ))}
           </div>
         )
       }

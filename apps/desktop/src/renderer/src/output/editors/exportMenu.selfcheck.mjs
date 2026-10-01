@@ -81,4 +81,20 @@ single({ format: 'file', sourcePath: 'a.pdf' }, 'file(pdf) → single')
   ok(m.mode === 'menu' && m.items[0] === 'pdf' && m.items[1] === 'pptx', 'deck pdf then pptx')
 }
 
+// sheet (full-workbook model: MANY worksheets kept) → menu [csv, xlsx] regardless of
+// tab count. The per-worksheet CSV selector is deliberately NOT a menu item: `ExportMenuInput`
+// carries no sheet count. The shell labels the csv entry with the editor's ACTIVE worksheet
+// ("导出当前表（<表名>）") and passes that `sheetName` through `artifact:export`; xlsx writes
+// every worksheet and needs no selection.
+menuEq({ format: 'sheet' }, ['csv', 'xlsx'], 'sheet (multi-sheet workbook) → [csv, xlsx]')
+{
+  const m = exportMenuItemsFor({ format: 'sheet' })
+  ok(m.mode === 'menu' && m.items.length === 2 && m.items[0] === 'csv',
+    'sheet menu still leads with csv (one CSV per active worksheet)')
+  ok(m.mode === 'menu' && m.items[1] === 'xlsx',
+    'sheet menu still offers xlsx (writes every worksheet, no selection needed)')
+  ok(m.mode === 'menu' && !m.items.some((k) => k === 'sheet' || k === 'csv-all'),
+    'no synthetic "all worksheets" menu item was added')
+}
+
 console.log(`\nALL PASS (${n} assertions)`)

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { SheetModel, SheetTab } from '@fatiao/shared'
 import type { ArtifactContent } from './useArtifactDraft'
 import {
   parseTsv,
@@ -15,23 +16,51 @@ import {
   draftFromGrid,
   type CsvGrid,
 } from './csvModel'
+// Full-workbook (`type:'sheet'`) view layer: one worksheet tab ⇄ the CsvGrid the
+// editor already knows how to render/edit. Kept in sheetModelView.ts so the
+// translation is unit-tested without a DOM.
+import { tabToGrid, gridToTab, tabNames, pickTab, replaceTab, clampTabIndex, colLetter } from './sheetModelView'
 import { isNavKey, nextCell } from './sheetNav'
 
 interface Props {
   draft: ArtifactContent | null
   setDraft: (next: ArtifactContent) => void
   locale: string
+  /**
+   * Which worksheet the editor shows for `type:'sheet'` drafts. Owned by the
+   * shell (together with the export menu, which must name the SAME sheet), so
+   * the editor only reports selection changes upward via `onSelectSheet`.
+   */
+  activeSheetIndex?: number
+  onSelectSheet?: (index: number) => void
 }
-function isSheet(c: ArtifactContent | null): c is Extract<ArtifactContent, { type: 'spreadsheet' }> {
+
+/** Legacy two-array spreadsheet shape. */
+function isSpreadsheetDraft(c: ArtifactContent | null): c is Extract<ArtifactContent, { type: 'spreadsheet' }> {
   return c != null && (c as { type?: string }).type === 'spreadsheet'
 }
-function colLetter(i: number): string {
-  let n = i, s = ''
-  do { s = String.fromCharCode(65 + (n % 26)) + s; n = Math.floor(n / 26) - 1 } while (n >= 0)
-  return s
+
+/** Full-workbook shape: `{ type:'sheet'; sheet: SheetModel }` (every worksheet kept). */
+type SheetArtifact = Extract<ArtifactContent, { type: 'sheet' }>
+function isSheetModelDraft(c: ArtifactContent | null): c is SheetArtifact {
+  if (c == null || (c as { type?: string }).type !== 'sheet') return false
+  const s = (c as { sheet?: unknown }).sheet
+  return s != null && typeof s === 'object'
 }
-export default function CsvEditor({ draft, setDraft, locale }: Props): JSX.Element {
-  const grid: CsvGrid = isSheet(draft) ? gridFromDraft((draft as {columns:string[];rows:string[][]}).columns, (draft as {rows:string[][]}).rows) : [['']]
+
+export default function CsvEditor({ draft, setDraft, locale, activeSheetIndex, onSelectSheet }: Props): JSX.Element {
+  // ── which tab is being edited ──
+  const sheetArtifact = isSheetModelDraft(draft) ? draft : null
+  const model: SheetModel | null = sheetArtifact ? sheetArtifact.sheet : null
+  const names = sheetArtifact ? tabNames(model) : []
+  const idx = sheetArtifact ? clampTabIndex(activeSheetIndex ?? 0, names.length) : 0
+  const sheetTab: SheetTab | undefined = sheetArtifact ? pickTab(model, idx) : undefined
+
+  const grid: CsvGrid = sheetArtifact
+    ? tabToGrid(sheetTab)
+    : isSpreadsheetDraft(draft)
+      ? gridFromDraft(draft.columns, draft.rows)
+      : [['']]
   const rows = grid.length
   const cols = grid[0]?.length ?? 1
 
@@ -51,13 +80,38 @@ export default function CsvEditor({ draft, setDraft, locale }: Props): JSX.Eleme
     if (sel.c >= cols) setSel(s=>({...s, c: Math.max(0, cols-1), c1: Math.max(0, cols-1)}))
   }, [rows, cols, sel.r, sel.c])
 
+  // Switching worksheets changes the whole grid: drop the caret/edit target so a
+  // stale (row,col) from the previous tab can't write into the new one.
+  useEffect(() => {
+    setEditing(null)
+    setSel({ r: 0, c: 0, r1: 0, c1: 0 })
+  }, [idx])
+
   useEffect(() => { if (editing && inputRef.current) { inputRef.current.focus(); inputRef.current.select() } }, [editing])
 
   const pushGrid = useCallback((next: CsvGrid) => {
+    // `type:'sheet'` — the edit lands in ONE worksheet; every other tab, and the
+    // tab's untouched metadata (merges/colWidths/rowHeights/frozen*), is untouched.
+    if (sheetArtifact) {
+      const sheets = Array.isArray(sheetArtifact.sheet?.sheets) ? sheetArtifact.sheet.sheets : []
+      if (sheets.length === 0) {
+        const fresh: SheetTab = { name: names[0] || 'Sheet1', cells: [], maxRow: 0, maxCol: 0 }
+        const m: SheetModel = {
+          version: 1,
+          sheets: [gridToTab(fresh, next)],
+          ...(sheetArtifact.sheet?.styles ? { styles: sheetArtifact.sheet.styles } : {}),
+        }
+        setDraft({ type: 'sheet', sheet: m })
+        return
+      }
+      const cur: SheetTab = sheets[idx] ?? { name: names[idx] || `Sheet${idx + 1}`, cells: [], maxRow: 0, maxCol: 0 }
+      setDraft({ type: 'sheet', sheet: replaceTab(sheetArtifact.sheet, idx, gridToTab(cur, next)) })
+      return
+    }
     const d = draftFromGrid(next)
     // keep spreadsheet type
     setDraft({ type: 'spreadsheet', columns: d.columns, rows: d.rows } as ArtifactContent)
-  }, [setDraft])
+  }, [setDraft, sheetArtifact, names, idx])
 
   const commitEdit = useCallback(() => {
     if (!editing) return
@@ -147,12 +201,44 @@ export default function CsvEditor({ draft, setDraft, locale }: Props): JSX.Eleme
     }
   }, [editing, sel, rows, cols, focusCell, startEdit, commitEdit, cancelEdit, grid, pushGrid])
 
-  if (!isSheet(draft)) {
+  if (!isSpreadsheetDraft(draft) && !sheetArtifact) {
     return <div className="ft-editor-sheet-empty"><span>{locale==='zh'?'无法加载表格':'Cannot load sheet'}</span></div>
   }
 
+  const multiSheet = sheetArtifact != null && names.length > 1
+
   return (
     <div className="ft-editor-sheet" onCopy={onCopy} onPaste={onPaste} onKeyDown={onKeyDown} tabIndex={0} ref={gridRef} style={{ outline:'none' }}>
+      {multiSheet && (
+        // Worksheet strip: one button per tab, workbook order. The active tab is
+        // what the grid below edits and what the header's CSV export names.
+        <div
+          className="ft-editor-sheet-tabs"
+          role="tablist"
+          style={{ display:'flex', gap:4, flexWrap:'wrap', padding:'6px 0', borderBottom:'1px solid var(--ant-color-border-secondary, #f0f0f0)' }}
+        >
+          {names.map((n, i) => (
+            <button
+              key={`${i}-${n}`}
+              type="button"
+              role="tab"
+              aria-selected={i === idx}
+              className={'ft-editor-sheet-tab' + (i === idx ? ' ft-editor-sheet-tab-active' : '')}
+              onClick={() => onSelectSheet?.(i)}
+              title={n}
+              style={{
+                padding:'2px 10px', fontSize:12, borderRadius:4, lineHeight:'18px',
+                border:'1px solid var(--ant-color-border, #d9d9d9)',
+                background: i === idx ? 'var(--ant-color-primary, #1677ff)' : 'transparent',
+                color: i === idx ? '#fff' : 'inherit',
+                cursor:'pointer', maxWidth:180, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap',
+              }}
+            >
+              {n || `Sheet${i + 1}`}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="ft-editor-sheet-toolbar">
         <button className="ft-editor-sheet-btn" onClick={doInsertRow}>{locale==='zh'?'插入行':'Insert row'}</button>
         <button className="ft-editor-sheet-btn" onClick={doDeleteRow} disabled={rows<=1}>{locale==='zh'?'删除行':'Delete row'}</button>

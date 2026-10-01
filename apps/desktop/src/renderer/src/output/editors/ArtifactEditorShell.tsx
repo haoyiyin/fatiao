@@ -10,6 +10,9 @@ import { useArtifactDraft } from './useArtifactDraft'
 import MarkdownEditor from './MarkdownEditor'
 import CsvEditor from './CsvEditor'
 import WebDeckEditor from './WebDeckEditor'
+// Full-workbook (`type:'sheet'`) tab addressing is shared with CsvEditor so the
+// header's per-sheet CSV export names the worksheet the editor currently shows.
+import { tabNames, clampTabIndex } from './sheetModelView'
 import type { ArtifactFormat } from '../../types/session'
 import type { ArtifactContent } from './useArtifactDraft'
 import { exportMenuItemsFor, type ExportItemKind } from './exportMenu'
@@ -101,6 +104,9 @@ function EditableEditor({
   const [engineHistory, setEngineHistory] = useState<EngineHistoryHandle | null>(null)
   // Host element for an editor-owned toolbar (ported into the header row, beside export).
   const [toolbarHost, setToolbarHost] = useState<HTMLSpanElement | null>(null)
+  // Selected worksheet index for `type:'sheet'` artifacts. Lives in the shell
+  // (not the editor) because the header's CSV export must name the same sheet.
+  const [activeSheetIndex, setActiveSheetIndex] = useState(0)
   const engineHistoryRef = useRef<EngineHistoryHandle | null>(null)
 
   const registerEngineHistory = useCallback<RegisterEngineHistory>((handle) => {
@@ -127,6 +133,14 @@ function EditableEditor({
   useEffect(() => () => {
     engineHistoryRef.current = null
   }, [])
+
+  // A new artifact starts on its first worksheet. Declared AFTER the
+  // artifact-change effect above on purpose: ArtifactEditorShell.selfcheck.mjs
+  // matches the first `useEffect(..., [artifactId])` and asserts it is the
+  // engine-history reset.
+  useEffect(() => {
+    setActiveSheetIndex(0)
+  }, [artifactId])
 
   /** One dispatch path for both the keys and the header buttons. */
   const runUndo = useCallback(() => {
@@ -170,12 +184,27 @@ function EditableEditor({
   const exportMenu = exportMenuItemsFor({ format, sourcePath })
   const downloadable = exportMenu.mode !== 'hidden'
 
+  // One worksheet is one CSV: main's export requires `sheetName` for a
+  // multi-sheet workbook (E_ARTIFACT_SHEET_SELECTION_REQUIRED) rather than
+  // silently exporting only the first. The editor shows `sheetIndex`, so the
+  // export targets exactly that tab.
+  const sheetNames = draft != null && draft.type === 'sheet' ? tabNames(draft.sheet) : []
+  const sheetIndex = clampTabIndex(activeSheetIndex, sheetNames.length)
+  const activeSheetName = sheetNames.length > 0 ? sheetNames[sheetIndex] : undefined
+
   const handleExport = async (ext?: 'pdf' | 'pptx' | 'docx' | 'md' | 'csv' | 'xlsx') => {
     if (exportState === 'exporting') return
     try {
       setExportState('exporting')
       const binary = ext === 'md' || ext === 'csv' ? false : true
-      const result: any = await window.api.artifactExport({ id: artifactId, ext: ext as any, binary })
+      const result: any = await window.api.artifactExport({
+        id: artifactId,
+        ext: ext as any,
+        binary,
+        // Per-sheet CSV selector (csv only; xlsx always writes every worksheet).
+        // env.d.ts 已补上 sheetName（主进程 zod 也认）；多表时把当前表名带上，避免 CSV 只导第一张。
+        ...(ext === 'csv' && activeSheetName ? { sheetName: activeSheetName } : {}),
+      })
       if (!result.ok) {
         setExportState({ error: result.message || t(locale, 'chat.unknownError') })
         return
@@ -207,7 +236,15 @@ function EditableEditor({
       case 'md':
         return locale === 'zh' ? '导出 Markdown' : 'Export Markdown'
       case 'csv':
-        return locale === 'zh' ? '导出 CSV' : 'Export CSV'
+        // Annotate so a multi-sheet workbook's user knows WHICH worksheet this
+        // CSV will contain (main exports one sheet per CSV, by name).
+        return activeSheetName
+          ? locale === 'zh'
+            ? `导出当前表（${activeSheetName}）`
+            : `Export current sheet (${activeSheetName})`
+          : locale === 'zh'
+            ? '导出 CSV'
+            : 'Export CSV'
       case 'xlsx':
         return locale === 'zh' ? '导出 Excel' : 'Export Excel'
       case 'pdf':
@@ -348,6 +385,8 @@ function EditableEditor({
           sourcePath={sourcePath}
           applyEpoch={applyEpoch}
           toolbarHost={toolbarHost}
+          activeSheetIndex={sheetIndex}
+          onSelectSheet={setActiveSheetIndex}
         />
       </div>
     </div>
@@ -366,6 +405,8 @@ function EditorBody({
   applyEpoch,
   onEngineHistory,
   toolbarHost,
+  activeSheetIndex,
+  onSelectSheet,
 }: {
   artifactId: string
   format: ArtifactFormat
@@ -378,6 +419,8 @@ function EditorBody({
   applyEpoch: number
   onEngineHistory: RegisterEngineHistory
   toolbarHost?: HTMLElement | null
+  activeSheetIndex: number
+  onSelectSheet: (index: number) => void
 }): JSX.Element {
   // Retired legacy types (doc/word/sheet/office) lazy-convert or read-only fallback
   // parse*/render*/*Ooxml/officeIngest retained; only UI retired.
@@ -399,7 +442,15 @@ function EditorBody({
       )
     case 'spreadsheet':
     case 'sheet':
-      return <CsvEditor draft={draft} setDraft={setDraft} locale={locale} />
+      return (
+        <CsvEditor
+          draft={draft}
+          setDraft={setDraft}
+          locale={locale}
+          activeSheetIndex={activeSheetIndex}
+          onSelectSheet={onSelectSheet}
+        />
+      )
     case 'html':
     case 'deck':
       return <WebDeckEditor draft={draft} setDraft={setDraft} locale={locale} toolbarHost={toolbarHost} />
@@ -417,7 +468,15 @@ function EditorBody({
         )
       }
       if (/\.xlsx$/i.test(extPath) || /\.csv$/i.test(extPath)) {
-        return <CsvEditor draft={draft} setDraft={setDraft} locale={locale} />
+        return (
+          <CsvEditor
+            draft={draft}
+            setDraft={setDraft}
+            locale={locale}
+            activeSheetIndex={activeSheetIndex}
+            onSelectSheet={onSelectSheet}
+          />
+        )
       }
       if (/\.pptx?$/i.test(extPath) || /\.html?$/i.test(extPath)) {
         return <WebDeckEditor draft={draft} setDraft={setDraft} locale={locale} toolbarHost={toolbarHost} />
