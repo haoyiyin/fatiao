@@ -11,6 +11,16 @@ import { randomUUID } from 'crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { BrowserWindow } from 'electron'
 import type { AgentEvent } from './types'
+import { approvalModeForRun } from './toolApproval'
+
+/**
+ * Returned by `raisePromptIntent` for unattended runs (issue #7 N4): the composer's
+ * 「跳过」/yolo mode and every scheduled automation job (`approvals:'skip'`) have
+ * nobody to answer a card, so the run must not park on one — the model gets an
+ * instruction it can act on instead. Exported so the selfcheck can pin the text.
+ */
+export const UNATTENDED_ASK =
+  'unattended run (approvals=skip): no human can answer this question. Decide yourself, state the assumption you made, or stop and report what you need from the user.'
 
 export type AskUserPromptKind = 'select' | 'input' | 'confirm'
 
@@ -76,6 +86,11 @@ export function runWithAskUserContext<T>(sessionId: string, fn: () => Promise<T>
   const ctx = contexts.get(sessionId)
   if (!ctx) return fn()
   return als.run(ctx, fn)
+}
+
+/** How many cards are waiting for an answer (diagnostics + selfchecks). */
+export function pendingAskCount(): number {
+  return pending.size
 }
 
 export function getCurrentAskUserSessionId(): string | undefined {
@@ -175,6 +190,16 @@ export function raisePromptIntent(
   if (!sessionId) return { ok: false, error: 'no active ask-user session context' }
   const ctx = contexts.get(sessionId)
   if (!ctx) return { ok: false, error: 'no active ask-user run context for this session' }
+
+  // Unattended runs have nobody to answer a card. The composer's 「跳过」/yolo mode
+  // says so explicitly, and every scheduled automation job runs that way
+  // (automation.fireAgentJob sends approvals:'skip' — "无人值守没有人类可审", see
+  // AGENTS.md). Raising the prompt there parked the run until it was killed, and
+  // the transcript just stopped growing (issue #7 N4). Fail closed *immediately*
+  // with an instruction the model can act on instead of hanging.
+  if (approvalModeForRun(ctx.runId) === 'skip') {
+    return { ok: false, error: UNATTENDED_ASK }
+  }
 
   const rec =
     payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
