@@ -12,7 +12,7 @@
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { join as joinPath } from 'node:path'
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -37,6 +37,7 @@ registerHooks({
 const {
   parsePluginManifest,
   readPluginManifestFile,
+  readPluginManifestFailure,
   userPackHasBrick,
   declaredBricksPresent,
   slugCollides,
@@ -548,6 +549,30 @@ check('E_PLUGIN_RESERVED_SLUG exists', PLUGIN_ERR.RESERVED_SLUG === 'E_PLUGIN_RE
     absentOk = true
   } catch { absentOk = false }
   check('purge absent accepted', absentOk)
+}
+
+// ── Every BUNDLED pack must pass the strict schema the host loads with ──
+// A manifest that violates a cap (name/nameEn ≤ 80, description/descriptionEn
+// ≤ 400, api === 2, unknown keys rejected, …) is not warned about: it throws
+// inside parsePluginManifest, so readPluginManifestFile returns null and the
+// WHOLE pack is rejected fail-closed — the plugin page shows a 清单错误 row and
+// none of its channels/services/tools register. Nothing in the repo validated
+// the shipped manifests against this schema (pluginPacks.selfcheck only looks at
+// id/api/version), which is how a 696-char descriptionEn shipped on master.
+{
+  const packsRoot = joinPath(process.cwd(), 'apps/desktop/resources/plugins')
+  const dirs = readdirSync(packsRoot, { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name)
+    .sort()
+  check(`bundled packs are present (${dirs.length})`, dirs.length > 10)
+  for (const name of dirs) {
+    const dir = joinPath(packsRoot, name)
+    if (!existsSync(joinPath(dir, 'plugin.json'))) continue
+    const failure = readPluginManifestFailure(dir)
+    check(`bundled manifest parses under the strict schema: ${name}${failure ? ` — ${failure}` : ''}`, failure === null)
+    check(`bundled manifest loads (non-null): ${name}`, readPluginManifestFile(dir) !== null)
+  }
 }
 
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)
