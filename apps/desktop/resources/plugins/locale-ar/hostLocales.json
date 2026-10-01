@@ -29,7 +29,7 @@
     "composer.model.deleted": "محذوف",
     "composer.context.usage": "السياق {used} / {window} ({percent}%)",
     "composer.context.unknown": "استخدام السياق غير معروف (يظهر بعد الإرسال)",
-    "composer.context.over": "السجل الحالي طويل جدًا؛ سيتم ضغطه تلقائيًا عند الإرسال",
+    "composer.context.over": "الجلسة ممتلئة؛ سيتم ضغطها تلقائيًا",
     "composer.context.compacting": "جارٍ ضغط السياق…",
     "composer.kbLabel": "قاعدة المعرفة",
     "hero.noSelection.title": "مهمة جديدة",

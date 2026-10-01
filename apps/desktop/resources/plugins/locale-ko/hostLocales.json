@@ -29,7 +29,7 @@
     "composer.model.deleted": "삭제됨",
     "composer.context.usage": "컨텍스트 {used} / {window} ({percent}%)",
     "composer.context.unknown": "컨텍스트 사용량 알 수 없음(전송 후 표시)",
-    "composer.context.over": "현재 기록이 너무 길어 보내면 자동으로 압축됩니다",
+    "composer.context.over": "세션이 가득 찼습니다. 자동으로 압축됩니다",
     "composer.context.compacting": "컨텍스트 압축 중…",
     "composer.kbLabel": "지식 베이스",
     "hero.noSelection.title": "새 작업",

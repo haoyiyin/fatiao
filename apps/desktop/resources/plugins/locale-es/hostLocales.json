@@ -29,7 +29,7 @@
     "composer.model.deleted": "eliminado",
     "composer.context.usage": "Contexto {used} / {window} ({percent}%)",
     "composer.context.unknown": "Uso de contexto desconocido (se muestra al enviar)",
-    "composer.context.over": "El historial es demasiado largo: se comprimirá automáticamente al enviar",
+    "composer.context.over": "La sesión está llena: se comprimirá automáticamente",
     "composer.context.compacting": "Comprimiendo contexto…",
     "composer.kbLabel": "BC",
     "hero.noSelection.title": "Nueva tarea",

@@ -29,7 +29,7 @@
     "composer.model.deleted": "削除済み",
     "composer.context.usage": "コンテキスト {used} / {window}（{percent}%）",
     "composer.context.unknown": "コンテキスト使用量は不明（送信後に表示）",
-    "composer.context.over": "履歴が長すぎるため、送信時に自動で圧縮されます",
+    "composer.context.over": "セッションがいっぱいのため、自動で圧縮されます",
     "composer.context.compacting": "コンテキストを圧縮中…",
     "composer.kbLabel": "ナレッジ",
     "hero.noSelection.title": "新規タスク",

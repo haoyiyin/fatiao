@@ -29,7 +29,7 @@
     "composer.model.deleted": "đã xóa",
     "composer.context.usage": "Ngữ cảnh {used} / {window} ({percent}%)",
     "composer.context.unknown": "Chưa rõ mức dùng ngữ cảnh (hiện sau khi gửi)",
-    "composer.context.over": "Lịch sử hiện tại quá dài: sẽ được tự động nén khi gửi",
+    "composer.context.over": "Phiên đã đầy: sẽ được tự động nén",
     "composer.context.compacting": "Đang nén ngữ cảnh…",
     "composer.kbLabel": "Knb",
     "hero.noSelection.title": "Tác vụ mới",
