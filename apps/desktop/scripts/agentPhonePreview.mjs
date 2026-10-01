@@ -54,19 +54,22 @@ const html = `<!doctype html><meta charset="utf-8"><style>
   .o3 { left: 224px; bottom: 300px; }
   .o4 { right: 206px; bottom: 268px; }
 
-  .titleblock { position: absolute; left: 0; right: 0; bottom: 84px; text-align: center; }
-  .kicker { font-size: 19px; letter-spacing: .42em; text-transform: uppercase; color: #6fb9ff; margin-bottom: 12px; }
-  h1 { font-size: 92px; font-weight: 800; letter-spacing: -.01em; line-height: 1;
+  .titleblock { position: absolute; left: 0; right: 0; bottom: 92px; text-align: center; }
+  .kicker { font-size: 19px; letter-spacing: .42em; text-transform: uppercase; color: #6fb9ff; margin-bottom: 16px; }
+  /* one lockup, one size: the two names are equals, not a headline plus a footnote */
+  h1 { font-size: 64px; font-weight: 700; letter-spacing: -.01em; line-height: 1.12;
        text-shadow: 0 6px 30px rgba(0,0,0,.55); }
+  h1 .cn { font-weight: 800; }
+  h1 .sep { color: rgba(160,195,240,.42); margin: 0 22px; font-weight: 400; }
   .brand { position: absolute; left: 0; right: 0; top: 66px; text-align: center; font-size: 15px;
            letter-spacing: .34em; text-transform: uppercase; color: rgba(160,195,240,.5); }
 </style>
 <body>
   <div class="ring r1"></div><div class="ring r2"></div>
-  <div class="brand">Fatiao plugin</div>
   <div class="hero">💬</div><div class="badge">3</div>
   <div class="orb o1">✉️</div><div class="orb o2">📞</div><div class="orb o3">🔔</div><div class="orb o4">🎙️</div>
-  <div class="titleblock"><div class="kicker">Phone Number</div><h1>手机号</h1></div>
+  <div class="titleblock"><div class="kicker">Fatiao plugin</div>
+    <h1>Phone Number<span class="sep">·</span><span class="cn">手机号</span></h1></div>
 </body>`
 
 if (!CHROME) {
