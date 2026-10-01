@@ -1,8 +1,13 @@
 /**
- * Bundle the KB embedding model (embeddinggemma-300M-Q8_0.gguf) into the installer.
+ * LEGACY: fetch the GGUF embedding model (embeddinggemma-300M-Q8_0.gguf) for the
+ * llama.cpp fallback path. The shipped runtime is the bundled ONNX export
+ * (models/embeddinggemma-300m-onnx/, int8, default on every platform) and the
+ * gguf only runs under FATIAO_KB_EMBED_RUNTIME=gguf — this script is NOT part of
+ * the package pipeline; keep it for manual local zips only.
  *
- * Copies the single GGUF file into apps/desktop/kb-models-bundle/, which
- * electron-builder ships as extraResources → resources/kb-models. The model file
+ * Copies the single GGUF file into apps/desktop/kb-models-bundle/, which a former
+ * electron-builder config shipped as extraResources → resources/kb-models (the app
+ * now carries no KB model bundle at all — see the package chain in AGENTS.md). The model file
  * itself is platform-independent (a single GGUF shared by all platforms).
  *
  * Source resolution order:
