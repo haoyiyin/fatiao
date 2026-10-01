@@ -9,14 +9,14 @@
 
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { t } from './i18n.js'
 
-export const PACK_SLUG = 'phone'
+export const PACK_SLUG = 'agent-phone'
 
 /** Declared in options.json; these are the fallbacks when config.json is absent/partial. */
 export const OPTION_DEFAULTS = {
   'account-sid': '',
   'auth-token': '',
-  'poll-seconds': 15,
   'sms-segments-max': 3,
   voice: 'zh-female',
   'record-calls': true,
@@ -24,9 +24,7 @@ export const OPTION_DEFAULTS = {
 }
 
 // Bounds are enforced in code, not in options.json (the host's option schema has no
-// min/max): a hand-edited config.json must not be able to turn polling into a hot loop.
-export const POLL_MIN_SECONDS = 5
-export const POLL_MAX_SECONDS = 300
+// min/max): a hand-edited config.json must not be able to push a value out of range.
 export const SEGMENTS_MIN = 1
 export const SEGMENTS_MAX = 10
 export const KEEP_DAYS_MIN = 1
@@ -50,13 +48,6 @@ function clamp(n, min, max) {
   return Math.min(max, Math.max(min, n))
 }
 
-/** `0` is meaningful for poll-seconds (= do not receive), so it is clamped to [0, max]. */
-export function clampPollSeconds(value) {
-  const n = Math.round(num(value, OPTION_DEFAULTS['poll-seconds']))
-  if (n <= 0) return 0
-  return clamp(n, POLL_MIN_SECONDS, POLL_MAX_SECONDS)
-}
-
 export function clampSegments(value) {
   return clamp(Math.round(num(value, OPTION_DEFAULTS['sms-segments-max'])), SEGMENTS_MIN, SEGMENTS_MAX)
 }
@@ -66,6 +57,36 @@ export function clampKeepDays(value) {
 }
 
 /** `config.json` path for this pack. `dataRoot` is the Fatiao data root (…/Fatiao). */
+/**
+ * The options the pack's own config card renders. The host's generic form is suppressed the moment
+ * a pack occupies the `plugin.config` seat, so the card has to supply the controls itself — and it
+ * offers these three (the number pool and the credentials live on the pack's page instead).
+ */
+export const CARD_OPTION_KEYS = ['voice', 'record-calls', 'log-keep-days']
+
+/**
+ * Coerce one option value the way `options.json` declares it, or refuse it. One place decides what
+ * a legal value is, so a typed value in the card and a hand-edited `config.json` agree — and the
+ * clamps that options.json cannot express (it has no min/max) live here in code.
+ */
+export function coerceOption(key, value) {
+  switch (key) {
+    case 'sms-segments-max':
+      return { ok: true, value: clampSegments(value) }
+    case 'log-keep-days':
+      return { ok: true, value: clampKeepDays(value) }
+    case 'record-calls':
+      return { ok: true, value: value === true || value === 'true' || value === 1 || value === '1' }
+    case 'voice': {
+      const v = String(value ?? '')
+      if (!VOICES[v]) return { ok: false, reason: 'value' }
+      return { ok: true, value: v }
+    }
+    default:
+      return { ok: false, reason: 'unknown' }
+  }
+}
+
 export function configFile(dataRoot) {
   return dataRoot ? join(dataRoot, 'agent', 'plugins', PACK_SLUG, 'config.json') : null
 }
@@ -94,7 +115,6 @@ export function readConfig(dataRoot) {
   return {
     accountSid: typeof pick('account-sid') === 'string' ? pick('account-sid').trim() : '',
     authToken: typeof pick('auth-token') === 'string' ? pick('auth-token').trim() : '',
-    pollSeconds: clampPollSeconds(pick('poll-seconds')),
     segmentsMax: clampSegments(pick('sms-segments-max')),
     voice,
     recordCalls: pick('record-calls') === undefined ? true : !!pick('record-calls'),
@@ -128,59 +148,46 @@ export function voiceOf(config) {
   return VOICES[config?.voice] || VOICES[DEFAULT_VOICE]
 }
 
-const SID_RE = /AC[0-9a-fA-F]{32}/
-const SK_RE = /SK[0-9a-fA-F]{32}/
-const HEX32_RE = /[0-9a-fA-F]{32}/
-
-/** First match of `re` in `text` that does not overlap any [start, end) span already claimed. */
-function findOutside(re, text, spans) {
-  const rx = new RegExp(re.source, 'g')
-  let m
-  while ((m = rx.exec(text))) {
-    const start = m.index
-    const end = start + m[0].length
-    if (!spans.some(([s, e]) => start < e && end > s)) return m
-    rx.lastIndex = start + 1
-  }
-  return null
-}
+/** Account SID: `AC` + 32 hex. The Auth Token is 32 hex; an API Key pair is `SK…:secret`. */
+export const SID_RE = /^[Aa][Cc][0-9a-fA-F]{32}$/
+const TOKEN_RE = /^[0-9a-fA-F]{32}$/
+const APIKEY_RE = /^SK[0-9a-fA-F]{32}$/
 
 /**
- * Parse whatever the user pasted into the credentials box.
+ * The credentials are two separate boxes in the pack's page, so each one is validated on
+ * its own and the message names the exact box the user has to fix. Validating them
+ * together only ever produced "认不出凭证" for a person who had filled in one of the two.
  *
- * Beginners do not copy two fields in the right order: they paste the Console row, a
- * `SID:token` line, two lines, a JSON blob, or a whole paragraph. Recognising the shapes
- * here (rather than asking them to try again) is the whole difference between a
- * 30-second setup and a support thread.
- *
- * The subtle part is the token: an Account SID's own 32 hex digits are a valid 32-hex run,
- * so the token search runs on a copy with the SIDs blanked out — otherwise the SID parses
- * as its own auth token and every request 401s.
+ * A stray space or a copy that swallowed the neighbouring line is the common case, so the
+ * value is trimmed before the shape is judged, and the shape is judged strictly: an
+ * `AC…` SID is exactly 34 characters, and the token is exactly 32 hex (a 33rd character
+ * means the paste ran on, and Twilio would answer 401 with nothing pointing at why).
  */
-export function parsePastedCredentials(text) {
-  const src = typeof text === 'string' ? text : ''
-  if (!src.trim()) return { ok: false, message: '请先粘贴 Twilio 的 Account SID 和 Auth Token。' }
-
-  const keyMatch = findOutside(SK_RE, src, [])
-  const keySpan = keyMatch ? [[keyMatch.index, keyMatch.index + keyMatch[0].length]] : []
-  const sidMatch = findOutside(SID_RE, src, keySpan)
-  const sid = sidMatch?.[0] ?? null
-  const apiKey = keyMatch?.[0] ?? null
-
-  let rest = src
-  if (sid) rest = rest.replace(sid, ' ')
-  if (apiKey) rest = rest.replace(apiKey, ' ')
-
-  // Labelled first ("Auth Token: …"), then any other 32-hex run that is not a SID.
-  const labelled = rest.match(/(?:auth[ _-]?token|token|密钥)\s*[:=]?\s*"?\s*([0-9a-fA-F]{32})/i)
-  let token = labelled?.[1] ?? findOutside(HEX32_RE, rest, [])?.[0] ?? null
-
-  if (!sid && !token) {
-    return { ok: false, message: '没认出 Twilio 的凭证：Account SID 是 AC 开头的 34 位，Auth Token 是 32 位十六进制。' }
+export function validateAccountSid(value, locale = 'zh') {
+  const sid = String(value ?? '').trim()
+  if (!sid) return { ok: false, message: t('err.sidEmpty', null, locale) }
+  if (!SID_RE.test(sid)) {
+    return { ok: false, message: t('err.sidFormat', { length: sid.length }, locale) }
   }
-  if (!sid) return { ok: false, message: '认出了 Auth Token，但没找到 Account SID（AC 开头）。请在 Twilio 控制台首页复制完整的一行。' }
-  if (!token) return { ok: false, message: '认出了 Account SID，但没找到 Auth Token。请点开 Auth Token 的「显示」再复制一次。' }
-  // An API Key keeps both halves: store them as `SK…:secret`.
-  if (apiKey && !token.includes(':')) token = `${apiKey}:${token}`
-  return { ok: true, accountSid: sid, authToken: token }
+  // Normalize the prefix: everything upstream sees the `AC…` spelling Twilio prints, even
+  // if the paste arrived lowercased.
+  return { ok: true, value: `AC${sid.slice(2)}` }
+}
+
+export function validateAuthToken(value, locale = 'zh') {
+  const token = String(value ?? '').trim()
+  if (!token) return { ok: false, message: t('err.tokenEmpty', null, locale) }
+  if (token.includes(':')) {
+    const idx = token.indexOf(':')
+    const key = token.slice(0, idx).trim()
+    const secret = token.slice(idx + 1).trim()
+    if (!APIKEY_RE.test(key) || !TOKEN_RE.test(secret)) {
+      return { ok: false, message: t('err.apiKeyFormat', null, locale) }
+    }
+    return { ok: true, value: `${key}:${secret}` }
+  }
+  if (!TOKEN_RE.test(token)) {
+    return { ok: false, message: t('err.tokenFormat', { length: token.length }, locale) }
+  }
+  return { ok: true, value: token }
 }

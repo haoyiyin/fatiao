@@ -18,6 +18,14 @@ function nextSid(prefix) {
   return `${prefix}${String(seq).padStart(4, '0')}`
 }
 
+/** Same shape as the real adapter so the page renders identically in mock mode. */
+export const MOCK_LINKS = {
+  provider: 'Mock',
+  buyNumber: 'https://example.com/mock/buy-number',
+  numbers: 'https://example.com/mock/numbers',
+  credentials: 'https://example.com/mock/credentials',
+}
+
 export function createMockProvider(opts = {}) {
   const state = {
     messages: new Map(),
@@ -47,6 +55,9 @@ export function createMockProvider(opts = {}) {
     id: 'mock',
     __state: state,
 
+    /** Same shape as the real adapter, from the static table above. */
+    links: MOCK_LINKS,
+
     /** Fixture hook: make the next poll see a received message. */
     __injectInbound({ to, from, text, at = Date.now(), sid = null }) {
       const msg = {
@@ -57,7 +68,7 @@ export function createMockProvider(opts = {}) {
         text,
         status: 'received',
         errorCode: null,
-        errorMessage: '',
+        errorRaw: '',
         price: null,
         segments: 1,
         at,
@@ -101,7 +112,7 @@ export function createMockProvider(opts = {}) {
         text: body,
         status: 'queued',
         errorCode: null,
-        errorMessage: '',
+        errorRaw: '',
         price: null,
         segments: estimateSegments(body),
         at: Date.now(),
@@ -118,7 +129,7 @@ export function createMockProvider(opts = {}) {
         sid: m.sid,
         status: m.status,
         errorCode: m.errorCode,
-        errorMessage: m.errorMessage,
+        errorRaw: m.errorRaw,
         price: m.price,
         segments: m.segments,
       }
@@ -163,7 +174,7 @@ export function createMockProvider(opts = {}) {
         status: c.status,
         durationSeconds: c.durationSeconds,
         errorCode: c.errorCode ?? null,
-        errorMessage: c.errorMessage ?? '',
+        errorRaw: c.errorRaw ?? '',
         price: c.price,
         answeredBy: c.answeredBy,
         to: c.to,

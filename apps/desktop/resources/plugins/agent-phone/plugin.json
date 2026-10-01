@@ -1,0 +1,14 @@
+{
+  "id": "agent-phone",
+  "name": "手机号",
+  "nameEn": "Phone Number",
+  "description": "用你自己的手机号（Twilio）收发短信、拨打电话：可同时管理多个号码，支持等验证码、语音播报、回铃转接（先打我的手机再接通对方）与通话录音。",
+  "descriptionEn": "Send and receive SMS and place calls from your own phone numbers (Twilio): manage several numbers, wait for verification codes, speak an announcement, click-to-connect calls, and call recording.",
+  "version": "0.1.0",
+  "api": 2,
+  "bricks": [
+    "tools",
+    "ui",
+    "i18n"
+  ]
+}

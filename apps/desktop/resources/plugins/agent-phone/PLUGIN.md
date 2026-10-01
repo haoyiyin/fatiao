@@ -1,0 +1,62 @@
+# 手机号（agent-phone）
+
+用你自己的 Twilio 手机号收发短信、拨打电话。**不经过任何服务器，也不需要公网地址** —— 所有调用都是本机直接请求 Twilio。
+
+## 能做什么
+
+- **发短信**：给任意手机号发一条短信（长短信会拆段，超过配置的段数会被拒绝）。
+- **收短信**：**按需去 Twilio 查一次**（插件不做后台轮询）——你说「看看有没有新短信」、页面点一下刷新、或者让 Fatiao 定时来查，它才会去上游取；取回来的记录在本机，可以按号码、方向、时间筛选。
+- **等验证码**：`wait-code` 会盯着新来的短信，把匹配到的验证码取出来返回（默认等 90 秒，可到 300 秒）。这是它自己的一次等待（约 30 秒一次地查），不是后台轮询。
+- **打电话 · 播报**：接通后念一段你写的话再挂断（通知、确认、催办这类）。
+- **打电话 · 回铃转接**：先拨你自己的手机，你接起来之后再接通对方；对方看到的来电显示是这个号码。真人对真人，agent 不在线也不会断。
+- **通话录音**：默认开，录完存在本机，页面上一键用系统播放器打开。开启时通话开头会自动播报「本通话会被录音」。
+- **多个号码**：一个 Twilio 账号下的号码可以全部加进号码池，指定默认号，也可以每次调用时指定用哪个号；每个号码单独记录、单独统计。
+
+## 第一次怎么配
+
+1. 在「插件 → 手机号」的页面里，把 Twilio 控制台首页的 **Account SID** 和 **Auth Token** 分别填进两个输入框（不是一整段粘贴：SID 框是明文、Auth Token 框是密码框），点「连接」→ 保存后立刻验证，并显示账号名和余额。
+   - 用 API Key 也行：上面填 Account SID，Auth Token 那栏填 `SK 开头:密钥`。
+   - 已经保存过之后，Auth Token 框留空表示「不修改」；只有 SID 框会用已保存的值预先填好。
+2. 打开「手机号」页面 → 「从 Twilio 拉取号码」→ 把你想要的号码加进号码池。
+3. 需要回铃转接的号码，填上「我的手机」。
+
+## 注意
+
+- **试用账号**只能给你在 Twilio 里验证过的手机号发短信/打电话，而且短信会带试用前缀；升级后才没有这些限制。
+- **费用**：短信按段计费，语音按分钟计费。本插件不做消费闸门（这是产品决定，不是遗漏）：模型可以自己决定给谁发、给谁打。记录页能按号码看到条数、时长和上游返回的费用字段，用来自查。
+- **没有「检查间隔」这个设置**：插件不会自己在后台定时查短信（一期就这个决定）。需要及时收到时，让 Fatiao 建一个定时任务来查，例如「每 5 分钟看一次手机号插件里有没有新短信，有就告诉我」。
+- **短信模板/报备**：这是 Twilio 账号侧的事，跟本插件无关。美国号码给别人发短信需要完成 A2P 10DLC 注册，否则会被过滤/拦截。
+- **美国长号发美国短信需要 A2P 10DLC 注册（真实机器上验证过）**：美国本地长号（long code）在完成 A2P 10DLC 的 brand + campaign 注册前，发往美国号码的短信会被运营商拦截，Twilio 记成 `undelivered`、`error_code=30034`、`error_message=null`。注册是 Twilio 控制台里的事，**不是本插件的 bug**。语音通话不受影响。为了让这种失败说得清：只要 Twilio 给了 error_code，记录里的原因就不会是空的 —— 优先用上游原文，否则用该错误码的说明（30034 会写明是 A2P 10DLC 拦截；30006 座机/无法接通；30007 被当成垃圾短信过滤）。
+
+## 语言 / locale
+
+- 所有用户可见文案都跟随 **应用当前的语言**（中文 zh / 英文 en，其它语言回落到英文）。文案集中在 `locales.json`（键是裸的 `nav.*` / `creds.*` / `numbers.*` / `records.*` / `diag.*` / `notice.*` / `err.*` / `twilio.*`），页面由宿主通过 `ctx.t('plugin.agent-phone.<key>')` 取，宿主用 `plugin.json` 的 `i18n` brick 注册。
+- **后端（backend.js / config.js / numbers.js / twiml.js / providers/twilio.js）没有翻译器、也拿不到宿主语言**：页面每次调用服务都会把当前语言放进 `args.locale`；后端记住它、落盘到 `<数据目录>/agent/plugins/agent-phone/data/locale.json`，下次启动读回来。没有任何一次上报过时按 `en` 兜底。
+- 通话开头会念的那句「本通话会被录音。」也跟随语言：拨号时后端把当前语言传给 TwiML 生成。
+
+## 明确做不到的（一期范围）
+
+- **别人打这个号码进来**：处理来电必须有一个平台能回调的公网地址，本插件没有、也不打算有。
+- **通话过程中的交互**：对方按了哪个键、听对方说什么再决定下一步、中途改接给别人 —— 这些都要平台把按键/事件推给我们，同样需要公网地址。目前的通话都是在拨出前就把「要做什么」定死的。
+- **录音自动转文字**：需要另外的语音识别服务（打包的 whisper 属于别的插件，包与包之间不能互相调用）。录音文件本身可以直接播放/下载。
+
+## 数据放在哪
+
+`<数据目录>/agent/plugins/agent-phone/`：
+
+- `config.json` — 由应用写入的配置（凭证在这里，只在本机）
+- `data/numbers.json` — 号码池
+- `data/log.json` — 短信与通话记录（按配置的天数自动清理）
+- `data/locale.json` — 最近一次由页面上报的语言（后端记住/读回，默认 `en`）
+- `data/recordings/` — 通话录音（mp3）
+
+## 开发者备忘
+
+- 卡片（详情页）：`phoneStatus.options` 下发三项设置（含双语标签/当前值/上下限），`phoneSaveOptions({patch})` 单项保存。
+- 工具（模型面）：`plugin.agent-phone.sms`、`plugin.agent-phone.call`、`plugin.agent-phone.numbers`（宿主的命名空间是点号；宿主座位执行，参数是扁平标量）。
+- 页面（人面）：完整页面注册在 `shell.main.plugin` 座位，详情页里的卡片注册在 `plugin.config` 座位 —— **因为注册了 `plugin.config`，宿主就不再渲染 options.json 的通用表单**（`PluginConfigPage.tsx` 的 `!hasConfigSeat` 分支），所以配置项的输入控件必须由本包自己的 UI 提供：卡片里直接渲染了「播报音色 / 通话录音 / 记录保留天数」三项（标签、选项、上下限全部从 `options.json` + `config.js` 读，保存走 `phoneSaveOptions`，只 patch 改动的那一个键、绝不碰凭证），两个凭证框和号码池在完整页面里；只有「单条短信最大段数」仍是手改 `config.json`（进阶项）。
+- **页面的信息密度（人面）**：同一屏里不重复说同一句话 —— 失败记录只显示一行短标签（`reason.short.<code>`，中英各一套），完整解释点「详情」展开；「刷新」全页只有一个（记录卡那个，语义 = 去上游查一次），号码池那行不再放第二个刷新；号码行的能力标签只在**缺失**时出现（`无短信` / `无语音`），正常的号不显示任何能力芯片；`停用 / 我的手机 / 移除` 收进「更多」里，行上只留「设为默认」；试用提示压成账号卡里一行，上游原文挂在 tooltip 上。
+- **按需检查（无定时器）**：`backend.js` 里没有 `setInterval`，也没有常驻的 `setTimeout` 链；唯一的定时器是 `wait-code` 等待时用的 `sleep()`。真正去上游取数据的只有 `fetchNow()`，由三个入口触发：`sms` 工具的 `inbox` / `wait-code`（经 `fetchNow`/自身等待）、页面记录卡的刷新（`phoneRecords` 服务）。所以日历上不会有「插件在背后查我」的行为。
+- 本机自检：`node apps/desktop/scripts/pluginPacks.selfcheck.mjs`；包自检见 `backend.selfcheck.mjs` / `numbers.selfcheck.mjs` / `twilio.selfcheck.mjs` / `config.selfcheck.mjs`。
+- i18n：`plugin.json` 的 `i18n` brick + `locales.json`（键裸写，宿主加 `plugin.agent-phone.` 前缀）；页面用 `ctx.t('plugin.agent-phone.<key>', 英文兜底)`，后端读同一份 `locales.json`，通过 `i18n.js` 的 `t(key, params, locale)` 取文。新增文案时 zh 和 en 都要写，占位符（`{name}`）两边一致 —— `config.selfcheck.mjs` 会校验目录完整性、双语齐全和占位符一致。
+- 想在没有凭证的情况下跑通全流程：`FATIAO_PHONE_PROVIDER=mock`（见 `providers/mock.js`，页面里还有 `phoneMockInject` 服务可以塞一条「收到的短信」）。

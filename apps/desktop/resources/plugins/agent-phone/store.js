@@ -15,11 +15,11 @@ import { writeJsonAtomic } from './numbers.js'
 export const MAX_RECORDS = 2000
 
 export function logFile(dataRoot) {
-  return dataRoot ? join(dataRoot, 'agent', 'plugins', 'phone', 'data', 'log.json') : null
+  return dataRoot ? join(dataRoot, 'agent', 'plugins', 'agent-phone', 'data', 'log.json') : null
 }
 
 export function recordingsDir(dataRoot) {
-  return dataRoot ? join(dataRoot, 'agent', 'plugins', 'phone', 'data', 'recordings') : null
+  return dataRoot ? join(dataRoot, 'agent', 'plugins', 'agent-phone', 'data', 'recordings') : null
 }
 
 /** Statuses that will never change again — polling skips these. */
@@ -88,7 +88,9 @@ export function upsertRecord(dataRoot, row) {
     sid,
     status: row.status ?? 'queued',
     errorCode: row.errorCode ?? null,
-    errorMessage: row.errorMessage ?? '',
+    // Raw upstream text (a legacy record's already-localized text is kept as-is so the old
+    // book still renders — it is never re-translated, only shown).
+    errorRaw: row.errorRaw ?? row.errorMessage ?? '',
     price: row.price ?? null,
     segments: row.segments ?? null,
     durationSeconds: row.durationSeconds ?? null,

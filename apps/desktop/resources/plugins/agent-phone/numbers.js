@@ -10,12 +10,13 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { t } from './i18n.js'
 
 /** A hard cap keeps a runaway sync from growing an unbounded picker. */
 export const MAX_NUMBERS = 50
 
 export function numbersFile(dataRoot) {
-  return dataRoot ? join(dataRoot, 'agent', 'plugins', 'phone', 'data', 'numbers.json') : null
+  return dataRoot ? join(dataRoot, 'agent', 'plugins', 'agent-phone', 'data', 'numbers.json') : null
 }
 
 export function writeJsonAtomic(file, value) {
@@ -114,17 +115,17 @@ function persist(dataRoot, rows, nextNum) {
   writeJsonAtomic(numbersFile(dataRoot), { numbers: rows, nextNum })
 }
 
-export function addNumber(dataRoot, input) {
+export function addNumber(dataRoot, input, locale = 'zh') {
   const phone = normalizePhone(input?.phone)
   if (!phone) {
-    return { ok: false, message: `号码格式不对：${input?.phone ?? ''}。请用国际格式，例如 +8613800138000。` }
+    return { ok: false, message: t('err.poolBadPhone', { number: input?.phone ?? '' }, locale) }
   }
   const { numbers, nextNum } = readNumbers(dataRoot)
   if (numbers.length >= MAX_NUMBERS) {
-    return { ok: false, message: `最多只能放 ${MAX_NUMBERS} 个号码，先移除一个再加。` }
+    return { ok: false, message: t('err.poolFull', { max: MAX_NUMBERS }, locale) }
   }
   const dup = numbers.find((r) => r.phone === phone)
-  if (dup) return { ok: false, message: `${phone} 已经在号码池里了（${dup.label || dup.id}）。` }
+  if (dup) return { ok: false, message: t('err.poolDup', { phone, label: dup.label || dup.id }, locale) }
   const row = {
     id: `n${nextNum}`,
     phone,
@@ -142,15 +143,15 @@ export function addNumber(dataRoot, input) {
   return { ok: true, row }
 }
 
-export function updateNumber(dataRoot, id, patch) {
+export function updateNumber(dataRoot, id, patch, locale = 'zh') {
   const { numbers, nextNum } = readNumbers(dataRoot)
   const idx = numbers.findIndex((r) => r.id === String(id ?? ''))
-  if (idx < 0) return { ok: false, message: `没有这个号码 id：${id ?? ''}（先用 list 看一遍）。` }
+  if (idx < 0) return { ok: false, message: t('err.noNumberId', { id: id ?? '' }, locale) }
   const row = { ...numbers[idx] }
   if (patch?.label !== undefined) row.label = String(patch.label).slice(0, 60)
   if (patch?.bridgeTo !== undefined) {
     const b = patch.bridgeTo ? normalizePhone(patch.bridgeTo) : ''
-    if (patch.bridgeTo && !b) return { ok: false, message: `「我的手机」格式不对：${patch.bridgeTo}` }
+    if (patch.bridgeTo && !b) return { ok: false, message: t('err.badBridge', { value: patch.bridgeTo }, locale) }
     row.bridgeTo = b || ''
   }
   if (patch?.canSms !== undefined) row.canSms = !!patch.canSms
@@ -161,10 +162,10 @@ export function updateNumber(dataRoot, id, patch) {
   return { ok: true, row }
 }
 
-export function removeNumber(dataRoot, id) {
+export function removeNumber(dataRoot, id, locale = 'zh') {
   const { numbers, nextNum } = readNumbers(dataRoot)
   const idx = numbers.findIndex((r) => r.id === String(id ?? ''))
-  if (idx < 0) return { ok: false, message: `没有这个号码 id：${id ?? ''}（先用 list 看一遍）。` }
+  if (idx < 0) return { ok: false, message: t('err.noNumberId', { id: id ?? '' }, locale) }
   const [gone] = numbers.splice(idx, 1)
   // Never leave the pool without a default: the next usable row inherits it.
   if (gone.isDefault && numbers.length) {
@@ -175,10 +176,10 @@ export function removeNumber(dataRoot, id) {
   return { ok: true, removed: gone }
 }
 
-export function setDefault(dataRoot, id) {
+export function setDefault(dataRoot, id, locale = 'zh') {
   const { numbers, nextNum } = readNumbers(dataRoot)
   const target = numbers.find((r) => r.id === String(id ?? ''))
-  if (!target) return { ok: false, message: `没有这个号码 id：${id ?? ''}（先用 list 看一遍）。` }
+  if (!target) return { ok: false, message: t('err.noNumberId', { id: id ?? '' }, locale) }
   for (const r of numbers) r.isDefault = r.id === target.id
   persist(dataRoot, numbers, nextNum)
   return { ok: true, row: target }

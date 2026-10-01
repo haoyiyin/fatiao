@@ -41,7 +41,7 @@ import {
   upsertRecord,
   updateRecordBySid,
 } from './store.js'
-import { connectTwiml, estimateSegments, escapeXml, speakTwiml, RECORDING_NOTICE_TEXT } from './twiml.js'
+import { connectTwiml, estimateSegments, escapeXml, noticeLocaleFor, speakTwiml, RECORDING_NOTICE_TEXT } from './twiml.js'
 
 let pass = 0
 let fail = 0
@@ -54,6 +54,7 @@ function eq(name, actual, expected) {
 
 const root = mkdtempSync(join(tmpdir(), 'fatiao-phone-numbers-'))
 const voice = { language: 'cmn-CN', voice: 'Polly.Zhiyu' }
+const VOICES_EN = { language: 'en-US', voice: 'Polly.Joanna' }
 
 try {
   // ── normalizePhone ──
@@ -84,6 +85,15 @@ try {
   const badPhone = addNumber(root, { phone: 'not-a-number' })
   ok('pool: a bad number is refused with the expected format', !badPhone.ok && badPhone.message.includes('+8613800138000'), JSON.stringify(badPhone))
 
+  // Same refusals, English: the callers now carry a locale (default zh).
+  const badPhoneEn = addNumber(root, { phone: 'not-a-number' }, 'en')
+  ok('pool: the en refusal is English with no Chinese tail',
+    !badPhoneEn.ok && badPhoneEn.message.includes('Bad number format') && !/[\u4e00-\u9fff]/.test(badPhoneEn.message), JSON.stringify(badPhoneEn))
+  const dupEn = addNumber(root, { phone: ' +1 (555) 000-1111 ' }, 'en')
+  ok('pool: the en duplicate refusal is English',
+    !dupEn.ok && dupEn.message.includes('already in the pool'), JSON.stringify(dupEn))
+  eq('pool: the default locale is still zh (byte-identical)', addNumber(root, { phone: 'not-a-number' }, 'zh').message, badPhone.message)
+
   // ── findNumber ──
   eq('resolve: by id', findNumber(root, 'n2').phone, '+15550002222')
   eq('resolve: by exact phone', findNumber(root, '+15550002222').id, 'n2')
@@ -99,6 +109,9 @@ try {
 
   const badBridge = updateNumber(root, 'n1', { bridgeTo: 'nope' })
   ok('update: an invalid "my phone" is refused', !badBridge.ok && badBridge.message.includes('我的手机'), JSON.stringify(badBridge))
+  const badBridgeEn = updateNumber(root, 'n1', { bridgeTo: 'nope' }, 'en')
+  ok('update: the en "my phone" refusal is English with no Chinese tail',
+    !badBridgeEn.ok && badBridgeEn.message.includes('My phone') && !/[\u4e00-\u9fff]/.test(badBridgeEn.message), JSON.stringify(badBridgeEn))
   const bridged = updateNumber(root, 'n1', { bridgeTo: '13800138000', canCall: false })
   ok('update: "my phone" is stored normalized', bridged.ok && bridged.row.bridgeTo === '+13800138000', JSON.stringify(bridged))
   eq('update: canCall can be turned off', listNumbers(root).find((r) => r.id === 'n1').canCall, false)
@@ -107,7 +120,7 @@ try {
   // A hand-edited/legacy file can hold rows with no default; one usable row must still
   // answer an empty ref (that is the one-number case), two must NOT be guessed.
   const solo = mkdtempSync(join(tmpdir(), 'fatiao-phone-solo-'))
-  mkdirSync(join(solo, 'agent', 'plugins', 'phone', 'data'), { recursive: true })
+  mkdirSync(join(solo, 'agent', 'plugins', 'agent-phone', 'data'), { recursive: true })
   writeFileSync(numbersFile(solo), JSON.stringify({
     numbers: [
       { id: 'n1', phone: '+15550009999', enabled: true, isDefault: false },
@@ -135,7 +148,7 @@ try {
   // ── the pool file is atomic and tolerant ──
   ok('pool file exists', existsSync(numbersFile(root)))
   ok('pool file is valid json', !!JSON.parse(readFileSync(numbersFile(root), 'utf-8')).numbers)
-  ok('no .tmp file is left behind', !readdirSync(join(root, 'agent', 'plugins', 'phone', 'data')).some((f) => f.endsWith('.tmp')))
+  ok('no .tmp file is left behind', !readdirSync(join(root, 'agent', 'plugins', 'agent-phone', 'data')).some((f) => f.endsWith('.tmp')))
   writeFileSync(numbersFile(root), '{ broken', 'utf-8')
   eq('a corrupt pool degrades to empty instead of throwing', listNumbers(root).length, 0)
   eq('a corrupt pool keeps the counter usable', readNumbers(root).nextNum, 1)
@@ -226,6 +239,18 @@ try {
   const textAt = speakRec.indexOf('你有一个预约')
   ok('speak: the recording notice is spoken before the content', noticeAt >= 0 && noticeAt < textAt, speakRec)
   ok('speak: a script injected by the model cannot escape the XML', !speakTwiml({ text: '</Say><Dial>+1</Dial>', voice, record: false }).includes('<Dial>'))
+
+  // The recording notice is spoken text: its language follows the VOICE that reads it (the
+  // same ears hear the announcement), with the reported locale only as a fallback.
+  eq('speak: the exported zh notice is unchanged', RECORDING_NOTICE_TEXT, '本通话会被录音。')
+  const speakEn = speakTwiml({ text: 'hello', voice: VOICES_EN, record: true, locale: 'zh' })
+  ok('speak: an en-US voice gets the English notice even when the app locale is zh',
+    speakEn.includes('This call will be recorded.') && !speakEn.includes('本通话会被录音。'), speakEn)
+  const speakZh = speakTwiml({ text: '你有一个预约', voice, record: true, locale: 'en' })
+  ok('speak: a cmn-CN voice keeps the Chinese notice even when the app locale is en',
+    speakZh.includes('本通话会被录音。') && !speakZh.includes('This call will be recorded.'), speakZh)
+  eq('speak: a voice with no language falls back to the reported locale',
+    noticeLocaleFor({ voice: 'X' }, 'en'), 'en')
 
   const connect = connectTwiml({ to: '+8613800138000', callerId: '+15550001111', voice, notice: '正在为您转接' })
   ok('connect: dials the target with the virtual number as caller id', connect.includes('<Dial callerId="+15550001111" timeout="45" answerOnBridge="true">+8613800138000</Dial>'), connect)

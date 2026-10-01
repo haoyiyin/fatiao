@@ -20,25 +20,24 @@
 //   GET  /Accounts/{sid}/Recordings.json          — recordings of one call
 //   GET  /Accounts/{sid}/Recordings/{sid}.wav     — download (auth required)
 
+import { lookup, t, normalizeLocale } from '../i18n.js'
+
 const API_BASE = 'https://api.twilio.com/2010-04-01'
 
 /**
- * Twilio error codes a beginner actually hits, with the sentence that unblocks them.
- * Anything else is surfaced verbatim (code + upstream text) — never swallowed.
+ * Twilio error codes a beginner actually hits. The sentences live in the pack's
+ * locales.json under `twilio.h<code>` (so they follow the locale); the codes
+ * listed here are the ones we ship a human sentence for. Anything else is
+ * surfaced verbatim (code + upstream text) — never swallowed.
+ *
+ * 30034/30006/30007 come from a real trial-account run: a US long code cannot
+ * deliver application-to-person SMS until A2P 10DLC registration is approved,
+ * so an undelivered message used to show an EMPTY reason. The message mapping
+ * below now always composes a reason from the code.
  */
-const ERROR_HINTS = {
-  20003: '账号或密钥不对：检查 Account SID 和 Auth Token（Auth Token 被重置过的话要重新复制）。',
-  20404: 'Twilio 说找不到这个资源（号码或消息 id）。',
-  21211: '收件人号码格式不对，要用国际格式，例如 +8613800138000。',
-  21214: '这个「发信号码」不能发短信，换一个号码或去 Twilio 确认它的短信能力。',
-  21606: '发信号码不是这个账号的号码。',
-  21608: '试用账号只能发给你在 Twilio 验证过的号码：先去控制台验证这个手机号。',
-  21610: '对方已经退订（回 STOP 过的号码收不到短信）。',
-  21612: '这个号码无法从当前线路发出，Twilio 不支持这条路由。',
-  21614: '这个号码不是手机号，收不了短信。',
-  13224: '主叫号码没有语音能力，换一个号码。',
-  21215: '国际通话被账号的权限限制挡下了。',
-}
+export const KNOWN_ERROR_CODES = [
+  20003, 20404, 21211, 21214, 21606, 21608, 21610, 21612, 21614, 13224, 21215, 30034, 30006, 30007,
+]
 
 export class TwilioError extends Error {
   constructor(message, { code = null, status = null, moreInfo = '' } = {}) {
@@ -50,20 +49,52 @@ export class TwilioError extends Error {
   }
 }
 
-function hintFor(code, upstreamMessage) {
-  const hint = code && ERROR_HINTS[code]
-  const tail = upstreamMessage ? `（Twilio 原文：${upstreamMessage}）` : ''
-  return hint ? `${hint}${code ? ` [${code}]` : ''}${tail}` : `${upstreamMessage || 'Twilio 请求失败'}${code ? ` [${code}]` : ''}`
+function hintFor(code, upstreamMessage, locale) {
+  const hint = code ? lookup(`twilio.h${code}`, locale) : null
+  const tail = upstreamMessage ? t('twilio.upstream', { message: upstreamMessage }, locale) : ''
+  return hint
+    ? `${hint}${code ? ` [${code}]` : ''}${tail}`
+    : `${upstreamMessage || t('twilio.requestFailed', null, locale)}${code ? ` [${code}]` : ''}`
+}
+
+/**
+ * The reason stored on a record when Twilio reports an error code but no
+ * error_message. A real trial-account US send came back exactly like that:
+ * status=undelivered, error_code=30034, error_message=null, and the pack's
+ * record showed an EMPTY reason (the user saw a failure with no explanation).
+ * Never empty when a code is present: prefer the upstream sentence, else the
+ * code's human hint, else the bare code.
+ */
+export function composeErrorReason(code, upstreamMessage, locale = 'zh') {
+  const upstream = String(upstreamMessage ?? '').trim()
+  if (upstream) return upstream
+  if (code) return lookup(`twilio.h${code}`, locale) || t('twilio.errorCodeOnly', { code }, locale)
+  return ''
+}
+
+/**
+ * The console pages this pack links out to. The pack itself neither buys numbers nor walks a
+ * beginner through credential reset, so it hands the person the provider's own page. Kept as
+ * a static export so the pages are reachable BEFORE credentials exist — the whole point of
+ * "buy a number" is the state where the account has none. A different upstream supplies its
+ * own table and the UI never opens a URL that came from a caller.
+ */
+export const TWILIO_LINKS = {
+  provider: 'Twilio',
+  buyNumber: 'https://console.twilio.com/us1/develop/phone-numbers/manage/search',
+  numbers: 'https://console.twilio.com/us1/develop/phone-numbers/manage/incoming',
+  credentials: 'https://console.twilio.com/us1/account/keys-credentials/api-keys',
 }
 
 /**
  * @param {{accountSid: string, user: string, secret: string}} credentials
- * @param {{fetchImpl?: typeof fetch}} [opts]
+ * @param {{fetchImpl?: typeof fetch, locale?: string}} [opts]
  */
 export function createTwilioProvider(credentials, opts = {}) {
   const fetchImpl = opts.fetchImpl || globalThis.fetch
+  const locale = normalizeLocale(opts.locale) || 'zh'
   const { accountSid, user, secret } = credentials
-  if (!accountSid || !user || !secret) throw new TwilioError('缺少 Twilio 凭证')
+  if (!accountSid || !user || !secret) throw new TwilioError(t('twilio.missingCreds', null, locale))
   const authHeader = `Basic ${Buffer.from(`${user}:${secret}`).toString('base64')}`
 
   async function request(path, { method = 'GET', form = null, expect = 'json' } = {}) {
@@ -80,10 +111,10 @@ export function createTwilioProvider(credentials, opts = {}) {
         body: form ? new URLSearchParams(form).toString() : undefined,
       })
     } catch (err) {
-      throw new TwilioError(`连不上 Twilio：${err instanceof Error ? err.message : String(err)}`)
+      throw new TwilioError(t('twilio.connectFailed', { message: err instanceof Error ? err.message : String(err) }, locale))
     }
     if (expect === 'buffer') {
-      if (!res.ok) throw new TwilioError(`下载录音失败（HTTP ${res.status}）`, { status: res.status })
+      if (!res.ok) throw new TwilioError(t('twilio.downloadHttp', { status: res.status }, locale), { status: res.status })
       return Buffer.from(await res.arrayBuffer())
     }
     const text = await res.text()
@@ -97,7 +128,7 @@ export function createTwilioProvider(credentials, opts = {}) {
       const code = body?.code ?? null
       // A gateway/HTML error page has no Twilio body: the HTTP status is then the only
       // diagnostic we have, so it must not be swallowed into a generic sentence.
-      const message = body ? hintFor(code, body.message) : `Twilio 返回 HTTP ${res.status}（响应不是 Twilio 的错误格式，可能是网络/代理问题）`
+      const message = body ? hintFor(code, body.message, locale) : t('twilio.http', { status: res.status }, locale)
       throw new TwilioError(message, { code, status: res.status, moreInfo: body?.more_info ?? '' })
     }
     return body
@@ -115,6 +146,9 @@ export function createTwilioProvider(credentials, opts = {}) {
 
   return {
     id: 'twilio',
+
+    /** The pages the pack links out to; the static table is exported above. */
+    links: TWILIO_LINKS,
 
     /** One authenticated call that proves the credentials and describes the account. */
     async verify() {
@@ -163,7 +197,9 @@ export function createTwilioProvider(credentials, opts = {}) {
         sid: m?.sid ?? sid,
         status: m?.status ?? '',
         errorCode: m?.error_code ?? null,
-        errorMessage: m?.error_message ?? '',
+        // Raw upstream text only: the reason is composed when it is SHOWN, so a stored record
+        // never keeps the language it happened to be fetched in.
+        errorRaw: m?.error_message ?? '',
         price: m?.price ?? null,
         segments: m?.num_segments ?? null,
       }
@@ -184,7 +220,8 @@ export function createTwilioProvider(credentials, opts = {}) {
         text: m.body ?? '',
         status: m.status ?? '',
         errorCode: m.error_code ?? null,
-        errorMessage: m.error_message ?? '',
+        // Same rule as getMessage: raw upstream text, composed when the record is shown.
+        errorRaw: m?.error_message ?? '',
         price: m.price ?? null,
         segments: m.num_segments ?? null,
         at: Date.parse(m.date_sent || m.date_created || '') || Date.now(),
@@ -212,7 +249,7 @@ export function createTwilioProvider(credentials, opts = {}) {
         status: c?.status ?? '',
         durationSeconds: c?.duration ? Number(c.duration) : null,
         errorCode: c?.error_code ?? null,
-        errorMessage: c?.error_message ?? '',
+        errorRaw: c?.error_message ?? '',
         price: c?.price ?? null,
         answeredBy: c?.answered_by ?? '',
         to: c?.to ?? '',

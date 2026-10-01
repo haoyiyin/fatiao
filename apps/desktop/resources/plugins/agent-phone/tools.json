@@ -3,11 +3,11 @@
     {
       "name": "sms",
       "kind": "native",
-      "description": "用虚拟号码收发短信（SMS）。Actions: send（给一个手机号发一条短信）、inbox（读最近的短信，收到的和发出的都有）、wait-code（等一条短信里的验证码，会一直等到收到或超时）。收发用的是本插件里已配置好的虚拟号码；from-number 不填就用默认号码。返回 {ok:true, ...} 或 {ok:false, message}，message 会说明要改什么（例如「还没有配置任何号码」「超出单条短信最大段数」）。",
-      "promptSnippet": "虚拟号收发短信：send / inbox / wait-code，可指定用哪个号码（from-number）。",
+      "description": "用你的手机号收发短信（SMS）。Actions: send（给一个手机号发一条短信）、inbox（读最近的短信，收到的和发出的都有）、wait-code（等一条短信里的验证码，会一直等到收到或超时）。收发用的是本插件里已配置好的号码；from-number 不填就用默认号码。返回 {ok:true, ...} 或 {ok:false, message}，message 会说明要改什么（例如「还没有配置任何号码」「超出单条短信最大段数」）。",
+      "promptSnippet": "手机号收发短信：send / inbox / wait-code，可指定用哪个号码（from-number）。",
       "promptGuidelines": [
         "用户说「发短信 / 短信通知 / 告诉 TA」时用 send，收件人写国际格式（+国家码 加 号码，例如 +8613800138000）；不确定格式时按用户给的原文发，报错信息会指出问题。",
-        "用户说「等验证码 / 收到验证码告诉我 / 收一下码」时用 wait-code：它会阻塞到收到匹配的短信为止，不要自己循环调用 inbox 去轮询。",
+        "用户说「等验证码 / 收到验证码告诉我 / 收一下码」时用 wait-code：它会阻塞到收到匹配的短信为止（插件不做后台轮询，只有工具调用和面板刷新才去上游取）。",
         "inbox 只读已经收到的记录，不会去上游重新拉；要最新的就别传 since-minutes。",
         "一次只发一条短信；长文本会被拆段计费，超过配置的最大段数会被拒绝，需要用户自己改内容或调配置。"
       ],
@@ -29,7 +29,7 @@
           },
           "from-number": {
             "type": "string",
-            "description": "可选：用哪个虚拟号发（号码本身或号码 id，见 numbers 工具）。不填用默认号码。"
+            "description": "可选：用哪个号发（号码本身或号码 id，见 numbers 工具）。不填用默认号码。"
           },
           "direction": {
             "type": "string",
@@ -59,8 +59,8 @@
     {
       "name": "call",
       "kind": "native",
-      "description": "用虚拟号码打电话。Actions: dial（拨出）、list（看最近的通话记录）、hangup（挂断一通还在进行的电话）。两种打法：mode=speak 接通后把 text 念给对方听然后挂断（通知/确认类，不需要你在场）；mode=connect 先打你本人的手机（bridge-to，或号码上配置的「我的手机」），你接起来之后再接通对方，用于真人对真人。返回 {ok:true, ...} 或 {ok:false, message}。",
-      "promptSnippet": "虚拟号打电话：dial（speak 念一段话 / connect 先打本人再转接）、list、hangup。",
+      "description": "用你的手机号打电话。Actions: dial（拨出）、list（看最近的通话记录）、hangup（挂断一通还在进行的电话）。两种打法：mode=speak 接通后把 text 念给对方听然后挂断（通知/确认类，不需要你在场）；mode=connect 先打你本人的手机（bridge-to，或号码上配置的「我的手机」），你接起来之后再接通对方，用于真人对真人。返回 {ok:true, ...} 或 {ok:false, message}。",
+      "promptSnippet": "手机号打电话：dial（speak 念一段话 / connect 先打本人再转接）、list、hangup。",
       "promptGuidelines": [
         "要「通知对方一件事」就用 mode=speak，text 写成口语化、能被念出来的整句，不要写 Markdown、链接或表情符号。",
         "要「让我自己和对方通话」就用 mode=connect，并按需要传 bridge-to（我的手机号）；不传就用号码上保存的那个。",
@@ -90,11 +90,11 @@
           },
           "bridge-to": {
             "type": "string",
-            "description": "connect 用：先拨这个号码（通常是你自己的手机）。不填用虚拟号上保存的「我的手机」。"
+            "description": "connect 用：先拨这个号码（通常是你自己的手机）。不填用该号码上保存的「我的手机」。"
           },
           "from-number": {
             "type": "string",
-            "description": "可选：用哪个虚拟号打（号码本身或号码 id）。不填用默认号码。"
+            "description": "可选：用哪个号打（号码本身或号码 id）。不填用默认号码。"
           },
           "record": {
             "type": "boolean",
@@ -119,8 +119,8 @@
     {
       "name": "numbers",
       "kind": "native",
-      "description": "管理本插件的虚拟号码。Actions: list（看当前有哪些号码、默认是哪个、各自是否可用）、sync（从 Twilio 账号里拉一遍你拥有的号码，看看有没有还没加进来的）、add（把一个号码加进来）、update（改标签 / 我的手机 / 是否可用于短信或电话）、remove（移除）、set-default（设为默认号码）。发短信和打电话都从这些号码里选一个作为主叫。",
-      "promptSnippet": "虚拟号码管理：list / sync / add / update / remove / set-default。",
+      "description": "管理本插件的手机号。Actions: list（看当前有哪些号码、默认是哪个、各自是否可用）、sync（从 Twilio 账号里拉一遍你拥有的号码，看看有没有还没加进来的）、add（把一个号码加进来）、update（改标签 / 我的手机 / 是否可用于短信或电话）、remove（移除）、set-default（设为默认号码）。发短信和打电话都从这些号码里选一个作为主叫。",
+      "promptSnippet": "手机号管理：list / sync / add / update / remove / set-default。",
       "promptGuidelines": [
         "用户问「我有几个号 / 哪个号是默认的 / 加个新号 / 换成另一个号发」时用这个工具，不要凭空猜号码。",
         "sync 只返回 Twilio 账号里已有的号码，不会买号；要买号得让用户去 Twilio 控制台自己买。",
@@ -160,7 +160,7 @@
           },
           "enabled": {
             "type": "boolean",
-            "description": "update 用：停用后不参与收短信轮询，也不能被选来发短信/打电话。"
+            "description": "update 用：停用后收短信时不会查这个号，也不能被选来发短信/打电话。"
           }
         },
         "required": ["action"]

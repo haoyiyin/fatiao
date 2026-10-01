@@ -6,7 +6,22 @@
 // a call does is decided up front (speak, or bridge two legs), and nothing is decided
 // while the call is live.
 
-const RECORDING_NOTICE = '本通话会被录音。'
+import { normalizeLocale, t } from './i18n.js'
+
+// Spoken text: the recording notice is heard by the SAME ears as the announcement and read
+// by the SAME voice, so its language follows the voice rather than the app UI. An English
+// UI must not make a Mandarin call open with an English warning (and the reverse). The
+// reported locale is only a fallback for a voice that declares no language.
+export function noticeLocaleFor(voice, locale = '') {
+  const language = String((voice && voice.language) || '')
+  if (/^(cmn|zh)/i.test(language)) return 'zh'
+  if (/^[a-z]{2}(-|$)/i.test(language)) return 'en'
+  return normalizeLocale(locale) || 'zh'
+}
+
+export function recordingNotice(voice, locale = 'zh') {
+  return t('spoken.recordingNotice', null, noticeLocaleFor(voice, locale))
+}
 
 export function escapeXml(text) {
   return String(text ?? '')
@@ -25,9 +40,9 @@ function say(text, voice) {
  * Speak one announcement, then hang up. `record` only affects billing/legal posture — the
  * caller decides; the notice is spoken first so the person hears it before the content.
  */
-export function speakTwiml({ text, voice, record = false }) {
+export function speakTwiml({ text, voice, record = false, locale = 'zh' }) {
   const parts = ['<Response>']
-  if (record) parts.push(say(RECORDING_NOTICE, voice), '<Pause length="1"/>')
+  if (record) parts.push(say(recordingNotice(voice, locale), voice), '<Pause length="1"/>')
   parts.push(say(text, voice))
   parts.push('<Pause length="1"/>', '<Hangup/>', '</Response>')
   return parts.join('')
@@ -64,4 +79,5 @@ export function estimateSegments(text) {
   return Math.ceil(s.length / multi)
 }
 
-export const RECORDING_NOTICE_TEXT = RECORDING_NOTICE
+/** The zh recording notice, for assertions and any caller that wants the constant. */
+export const RECORDING_NOTICE_TEXT = t('spoken.recordingNotice', null, 'zh')

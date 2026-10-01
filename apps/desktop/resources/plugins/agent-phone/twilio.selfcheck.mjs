@@ -9,7 +9,7 @@
 // 21608" and a beginner knowing they must verify their own number first.
 
 import assert from 'node:assert/strict'
-import { createTwilioProvider, TwilioError } from './providers/twilio.js'
+import { createTwilioProvider, TwilioError, composeErrorReason } from './providers/twilio.js'
 
 let pass = 0
 let fail = 0
@@ -39,8 +39,10 @@ function recorder({ status = 200, body = {}, bytes = null, throwOnFetch = null }
   return { calls, fetchImpl }
 }
 
-const provider = (rec, creds = { accountSid: SID, user: SID, secret: TOKEN, kind: 'auth-token' }) =>
-  createTwilioProvider(creds, { fetchImpl: rec.fetchImpl })
+// The locale travels into the provider factory (the backend rebuilds the provider on a
+// locale switch, so the cache key includes it).
+const provider = (rec, creds = { accountSid: SID, user: SID, secret: TOKEN, kind: 'auth-token' }, opts = {}) =>
+  createTwilioProvider(creds, { fetchImpl: rec.fetchImpl, ...opts })
 
 // ── verify / auth header ──
 {
@@ -225,6 +227,61 @@ await expectThrow('error: a transport failure is reported as a connection proble
     ok('guard: a provider cannot be built without credentials', false)
   } catch (err) {
     ok('guard: a provider cannot be built without credentials', err instanceof TwilioError)
+  }
+}
+
+// ── locale: the provider speaks the locale it was built with ──
+{
+  const rec = recorder({ status: 401, body: { code: 20003, message: 'Authenticate' } })
+  try {
+    await provider(rec, undefined, { locale: 'en' }).verify()
+    ok('locale: an en provider explains 20003 in English', false)
+  } catch (err) {
+    ok('locale: an en provider explains 20003 in English',
+      err.message.includes('Wrong account or key') && !/[\u4e00-\u9fff]/.test(err.message), err.message)
+  }
+}
+{
+  const zhHint = composeErrorReason(20003, null, 'zh')
+  const enHint = composeErrorReason(20003, null, 'en')
+  ok('locale: a code hint really switches text per locale',
+    zhHint !== enHint && /[\u4e00-\u9fff]/.test(zhHint) && !/[\u4e00-\u9fff]/.test(enHint), `${zhHint} | ${enHint}`)
+  eq('locale: the default locale stays zh', composeErrorReason(20003, null), zhHint)
+  eq('locale: upstream text wins over the code hint', composeErrorReason(30034, 'carrier said no', 'en'), 'carrier said no')
+  ok('locale: an unknown code still yields a non-empty reason', composeErrorReason(99999, null, 'en').length > 0)
+}
+
+// ── the real 30034 path: undelivered, error_code set, error_message null ──
+{
+  const rec = recorder({ body: { sid: 'SM1', status: 'undelivered', error_code: 30034, error_message: null } })
+  const out = await provider(rec).getMessage('SM1')
+  eq('10dlc: the delivery status comes through', out.status, 'undelivered')
+  eq('10dlc: the error code is kept', out.errorCode, 30034)
+  // The adapter hands back RAW upstream data; the reason is composed when a record is shown,
+  // which is what keeps a stored record from freezing the language it was fetched in.
+  eq('10dlc: the adapter does not pre-translate — raw upstream text only', out.errorRaw, '')
+  ok('10dlc: a code with no upstream text still composes a reason (never empty)',
+    composeErrorReason(out.errorCode, out.errorRaw, 'en').length > 0, JSON.stringify(out))
+  ok('10dlc: the reason names A2P 10DLC', composeErrorReason(out.errorCode, out.errorRaw, 'en').includes('10DLC'),
+    composeErrorReason(out.errorCode, out.errorRaw, 'en'))
+  const en = composeErrorReason(30034, '', 'en')
+  ok('10dlc: the en reason names A2P 10DLC and has no Chinese',
+    en.includes('10DLC') && !/[\u4e00-\u9fff]/.test(en), en)
+}
+{
+  // The poll path (listMessages) fills the record book, so it must compose too.
+  const rec = recorder({ body: { messages: [
+    { sid: 'SMU', direction: 'outbound-api', to: '+8613800138000', from: '+15550001111', body: 'hi', status: 'undelivered', error_code: 30034, date_sent: '2026-10-01T09:00:00Z' },
+  ] } })
+  const rows = await provider(rec).listMessages({ to: '+15550001111', sinceIso: '2026-09-30' })
+  eq('10dlc: the poll path stores the raw code + text, no translation', rows[0].errorCode, 30034)
+  ok('10dlc: the poll path composes the reason too',
+    composeErrorReason(rows[0].errorCode, rows[0].errorRaw, 'en').includes('10DLC'), JSON.stringify(rows[0]))
+}
+{
+  for (const code of [30006, 30007]) {
+    const reason = composeErrorReason(code, null, 'en')
+    ok(`hint: ${code} has a real sentence, not the bare code`, reason.length > 0 && !reason.includes('error code'), reason)
   }
 }
 
