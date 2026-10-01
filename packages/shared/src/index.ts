@@ -33,3 +33,21 @@ export { CURRENT_PIPELINE_VERSION, normalizeDeck, deckBlockLines, pickFg } from 
 export { renderDoc, renderDocBlock, CJK_FALLBACK } from './office/renderDoc'
 export { renderDeck, renderSlide, renderPara, renderRun, renderBlockInner, buildSlideHtml, clampPct, esc, normHex } from './office/renderDeck'
 export type { RenderOpts } from './office/renderDeck'
+export {
+  FONT_FALLBACK,
+  CJK_UI_FAMILIES,
+  EMOJI_UI_FAMILIES,
+  UI_CJK_STACK,
+  DECK_SLIDE_STACK,
+  WIN_LATIN_PREF,
+  WIN_EA_SAFE,
+  CJK_STACK_HINTS,
+  isCjkStackFamily,
+  categoryOf,
+  resolveFamily,
+  composeStack,
+  fontStackOf,
+  inventoryFromNames,
+  missingFonts,
+} from './office/fontFallback'
+export type { FontCategory, FontEntry, FontAvailable, Availability, FontInventory } from './office/fontFallback'

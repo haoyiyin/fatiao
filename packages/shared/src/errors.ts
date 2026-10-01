@@ -19,6 +19,7 @@ export const FatiaoErrorCode = {
   ARTIFACT_OUTPUT_TOO_LARGE: 'E_ARTIFACT_OUTPUT_TOO_LARGE',
   ARTIFACT_TIMEOUT: 'E_ARTIFACT_TIMEOUT',
   ARTIFACT_UNAVAILABLE: 'E_ARTIFACT_UNAVAILABLE',
+  ARTIFACT_SHEET_SELECTION_REQUIRED: 'E_ARTIFACT_SHEET_SELECTION_REQUIRED',
   // 死码：当前无引用，下一批 Office 引擎会真正发出，勿删。
   OFFICE_ENGINE: 'E_OFFICE_ENGINE',
   OFFICE_BINARY_MISSING: 'E_OFFICE_BINARY_MISSING',
@@ -77,6 +78,7 @@ export const FatiaoErrorMessageZh: Record<FatiaoErrorCode, string> = {
   E_ARTIFACT_OUTPUT_TOO_LARGE: '内容过大，无法完成。',
   E_ARTIFACT_TIMEOUT: '导出超时，请重试或改用其他格式。',
   E_ARTIFACT_UNAVAILABLE: '产物功能暂不可用。',
+  E_ARTIFACT_SHEET_SELECTION_REQUIRED: '该表格含多张工作表，请先选择要导出的一张。',
   E_OFFICE_ENGINE: 'Office 引擎执行失败。',
   E_OFFICE_BINARY_MISSING: 'Office 引擎未安装。',
   E_OFFICE_UNSUPPORTED: '不支持的 Office 文件。',

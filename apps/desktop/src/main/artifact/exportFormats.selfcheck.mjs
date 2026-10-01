@@ -628,4 +628,29 @@ section{background:var(--bg);color:var(--text-1)}
   ok(ef.deckCanvasSize('<html><body><h1>report</h1></body></html>') === null, 'a document with no slide has no deck canvas')
 }
 
+// ── 9. pickFonts: the Windows-safe tables moved into the shared fontFallback module ──
+// Behaviour must be byte-identical to the pre-extraction tables, so the real inputs the rest of this
+// suite (and a real deck) feeds in are pinned to their observed outputs.
+{
+  const p = ef.pickFonts
+  const c1 = p("'Inter','Noto Sans SC',Helvetica,Arial,sans-serif")
+  ok(c1.latin === 'Arial' && c1.ea === 'Microsoft YaHei', `webfont stack → Arial/YaHei (got ${JSON.stringify(c1)})`)
+  const c2 = p('Georgia,serif')
+  ok(c2.latin === 'Georgia' && c2.ea === 'SimSun', `serif stack → Georgia/SimSun (got ${JSON.stringify(c2)})`)
+  const c3 = p('Inter,Helvetica,sans-serif')
+  ok(c3.latin === 'Helvetica' && c3.ea === 'Microsoft YaHei', `Helvetica preferred over stack default (got ${JSON.stringify(c3)})`)
+  const c4 = p("'Songti SC','Times New Roman',serif")
+  ok(c4.latin === 'Times New Roman' && c4.ea === 'SimSun', `Songti/Times → Times/SimSun (got ${JSON.stringify(c4)})`)
+  const c5 = p('Inter, sans-serif', new Set(['inter']))
+  ok(c5.latin === 'Inter' && c5.ea === 'Microsoft YaHei', `embedded latin webfont names the latin side (got ${JSON.stringify(c5)})`)
+  const c6 = p("'Inter','Noto Sans SC',Helvetica,Arial,sans-serif", new Set(['noto sans sc']))
+  ok(c6.latin === 'Arial' && c6.ea === 'Noto Sans SC', `embedded CJK subset names the EA side, latin falls back to the system (got ${JSON.stringify(c6)})`)
+  const c7 = p('Inter, sans-serif', new Set(['noto sans sc']))
+  ok(c7.latin === 'Segoe UI' && c7.ea === 'Microsoft YaHei', `prefer set without a match keeps the default pair (got ${JSON.stringify(c7)})`)
+  const c8 = p('')
+  ok(c8.latin === 'Segoe UI' && c8.ea === 'Microsoft YaHei', `empty stack → the default pair (got ${JSON.stringify(c8)})`)
+  const c9 = p('Consolas,monospace')
+  ok(c9.latin === 'Consolas' && c9.ea === 'Microsoft YaHei', `mono stack keeps Consolas (got ${JSON.stringify(c9)})`)
+}
+
 console.log(`\nALL PASS (${n} assertions)`)

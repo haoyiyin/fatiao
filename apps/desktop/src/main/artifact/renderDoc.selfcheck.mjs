@@ -213,4 +213,27 @@ function countTag(html, tag) {
   assert(html4.includes('A\\\\B') || html4.includes('A\\B'), '11 backslash preserved')
 }
 
+// 12 declared non-latin slots + the shared fallback table (P0-A2/A3)
+{
+  // latin + ea + cs are emitted in script order and the table supplies the Latin substitute
+  const m = { version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'x', fontFamily: 'Calibri', fontFamilyEa: 'SimSun', fontFamilyCs: 'Arial' }] }] }
+  const html = renderDoc(m)
+  const iCal = html.indexOf('Calibri')
+  const iSun = html.indexOf('SimSun')
+  const iArial = html.indexOf('Arial')
+  const iYahei = html.indexOf('Microsoft YaHei')
+  assert(iCal >= 0 && iSun > iCal && iArial > iSun && iYahei > iArial, `12 latin→ea→cs→CJK ordering got ${html}`)
+  assert(html.includes('&quot;Calibri&quot;, &quot;Carlito&quot;'), `12 Calibri gets the shared Carlito substitute got ${html}`)
+  // an ea-only run still produces a stack (previously it produced none)
+  const m2 = { version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'x', fontFamilyEa: 'Microsoft YaHei' }] }] }
+  const html2 = renderDoc(m2)
+  assert(html2.includes('font-family:') && html2.includes('Microsoft YaHei'), '12 eastAsia-only run emits a font stack')
+  // a run with no declared family keeps emitting no font-family (unchanged)
+  const m3 = { version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'plain', bold: true, color: '#FF0000' }] }] }
+  assert(!renderDoc(m3).includes('font-family'), '12 no declared family still emits no font-family')
+  // unknown family reproduces the historical stack exactly (declared + shared CJK chain + generic)
+  const m4 = { version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'x', fontFamily: 'Totally Unknown' }] }] }
+  assert(renderDoc(m4).includes('&quot;Totally Unknown&quot;, &quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans SC&quot;, sans-serif'), `12 unknown family keeps the historical stack got ${renderDoc(m4)}`)
+}
+
 console.log('renderDoc.selfcheck: all passed')

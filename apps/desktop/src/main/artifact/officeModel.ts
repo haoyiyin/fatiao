@@ -23,6 +23,9 @@ const DocRunSchema = z.object({
   color: z.string().optional(),
   size: z.number().optional(),
   fontFamily: z.string().optional(),
+  // 声明值（w:eastAsia / w:cs）。同 Deck 的教训：漏了就会被 zod 在落盘→读回时静默剥掉。
+  fontFamilyEa: z.string().optional(),
+  fontFamilyCs: z.string().optional(),
 })
 
 const DocBlockSchema = z.discriminatedUnion('kind', [
@@ -149,6 +152,9 @@ const SheetTabSchema = z.object({
   colWidths: z.record(z.coerce.number().int().min(0), z.number().positive().max(255)).optional(),
   rowHeights: z.record(z.coerce.number().int().min(0), z.number().positive().max(409)).optional(),
   merges: z.array(SheetMergeSchema).optional(),
+  // 冻结窗格：漏了这两个字段会让「保存→重开」后冻结位置消失（且不报错）。
+  frozenCols: z.number().int().min(0).optional(),
+  frozenRows: z.number().int().min(0).optional(),
 })
 
 export const SheetModelSchema = z.object({

@@ -431,4 +431,37 @@ function slideBlocks(html) { return html }
   assert(renderDeck({ version: 1, width: 1280, height: 720, slides: [] }) === '', '18 empty still empty')
   assert(renderDeck(null) === '', '18 null still empty')
 }
+// 19) declared typefaces (a:latin/a:ea/a:cs) reach the rendered preview (P0-A2/A3)
+{
+  const model = { version: 2, width: 1280, height: 720, slides: [{ bg: '#FFFFFF', fg: '#111', blocks: [
+    { x: 0, y: 0, w: 50, h: 20, lines: ['plain'], latin: 'Calibri', ea: 'SimSun' },
+    { x: 50, y: 0, w: 50, h: 20, lines: ['rich'], paras: [{ runs: [{ text: 'rich', latin: 'Georgia' }] }] },
+    { x: 0, y: 30, w: 50, h: 20, lines: ['none'] },
+  ] }] }
+  const html = renderDeck(model)
+  const s0 = blockStyle(html, 0)
+  assert(s0.includes('font-family:'), `19 block with declared font emits font-family: ${s0}`)
+  assert(s0.includes('Calibri') && s0.includes('Carlito') && s0.includes('SimSun'), `19 block stack has declared + substitute + ea: ${s0}`)
+  assert(html.includes('font-family:') && html.includes('Georgia'), '19 run with declared font emits font-family')
+  const s2 = blockStyle(html, 2)
+  assert(!s2.includes('font-family:'), `19 block without declared font emits no font-family (compat): ${s2}`)
+  assert(html.includes("-apple-system,'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans SC','SimSun',sans-serif"), '19 section stack unchanged')
+}
+
+// 20) deck declared-font diagnostics use the shared missingFonts + an injected inventory (P0-A4)
+{
+  const df = await jiti.import('./deckFonts.ts')
+  const model = { version: 2, width: 1280, height: 720, slides: [{ bg: '#FFFFFF', fg: '#111', blocks: [
+    { x: 0, y: 0, w: 100, h: 100, lines: ['x'], latin: 'Calibri', ea: 'SimSun' },
+    { x: 0, y: 0, w: 100, h: 100, lines: ['y'], paras: [{ runs: [{ text: 'y', latin: 'calibri' }] }] },
+  ] }] }
+  const declared = df.declaredFamiliesOfDeck(model)
+  assert(declared.length === 2 && declared[0] === 'Calibri' && declared[1] === 'SimSun', `20 declaredFamiliesOfDeck dedupes + keeps order (got ${declared.join(',')})`)
+  const inv = (names) => ({ has: (f) => names.map((x) => x.toLowerCase()).includes(f.toLowerCase()) })
+  assert(df.missingDeckFonts(model, inv(['Carlito'])).join(',') === 'SimSun', '20 alias hit (Carlito) satisfies Calibri; SimSun reported')
+  assert(df.missingDeckFonts(model, inv(['carlito', 'simsun'])).length === 0, '20 both satisfied → nothing missing')
+  assert(df.missingDeckFonts(model, inv([])).join(',') === 'Calibri,SimSun', '20 nothing installed → both reported')
+  assert(df.declaredFamiliesOfDeck(null).length === 0, '20 null model → no declarations')
+}
+
 console.log('renderDeck.selfcheck: all passed')

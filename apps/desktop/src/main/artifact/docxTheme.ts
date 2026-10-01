@@ -132,18 +132,46 @@ function intAttr(el: Element, name: string): number | null {
   return Number.isFinite(n) ? n : null
 }
 
-// ponytail: only latin theme slots resolve to the latin typeface; major/minor EastAsia + cs + bidi are different
-// typefaces and are left unresolved. Upgrade when ea/cs/bidi font handling is needed.
-function resolveRPrFont(rFonts: Element, theme?: DocTheme): string | undefined {
+// Theme slot refs: the latin faces resolve through major/minor ascii/hAnsi, East-Asian faces
+// through *EastAsia, complex-script faces through *Bidi. Values arrive like `minorHAnsi` /
+// `minorEastAsia` / `minorBidi`; the major/minor prefix is what selects the slot.
+function themeSlot(themeRef: string, theme: DocTheme | undefined, kind: 'latin' | 'ea' | 'cs'): string | undefined {
+  if (!themeRef || !theme) return undefined
+  const ref = themeRef.trim().toLowerCase()
+  const major = ref.startsWith('major')
+  const minor = ref.startsWith('minor')
+  if (!major && !minor) return undefined
+  if (kind === 'latin') return major ? theme.majorFont : theme.minorFont
+  if (kind === 'ea') return major ? theme.majorFontEa : theme.minorFontEa
+  return major ? theme.majorFontCs : theme.minorFontCs
+}
+
+// w:rFonts carries four script slots: ascii/hAnsi (latin), eastAsia (ea), cs (complex/bidi). Each is
+// an explicit typeface or a theme ref; unresolved slots stay undefined (the caller keeps its default).
+function resolveRPrFonts(rFonts: Element, theme?: DocTheme): { latin?: string; ea?: string; cs?: string } {
+  const out: { latin?: string; ea?: string; cs?: string } = {}
   const ascii = (attr(rFonts, 'ascii') ?? '').trim()
   const hAnsi = (attr(rFonts, 'hAnsi') ?? '').trim()
-  if (ascii || hAnsi) return ascii || hAnsi
-  const themeRef = (attr(rFonts, 'asciiTheme') ?? attr(rFonts, 'hAnsiTheme') ?? '').trim().toLowerCase()
-  if (themeRef && theme) {
-    if (themeRef === 'majorhansi' || themeRef === 'majorascii') return theme.majorFont
-    if (themeRef === 'minorhansi' || themeRef === 'minorascii') return theme.minorFont
+  if (ascii || hAnsi) out.latin = ascii || hAnsi
+  else {
+    const ref = ((attr(rFonts, 'asciiTheme') ?? attr(rFonts, 'hAnsiTheme') ?? '') as string).trim()
+    const f = themeSlot(ref, theme, 'latin')
+    if (f) out.latin = f
   }
-  return undefined
+  const ea = (attr(rFonts, 'eastAsia') ?? '').trim()
+  if (ea) out.ea = ea
+  else {
+    const f = themeSlot((attr(rFonts, 'eastAsiaTheme') ?? '').trim(), theme, 'ea')
+    if (f) out.ea = f
+  }
+  // ECMA-376 spells the attribute `w:cstheme` (lowercase); accept the camel-case variant too.
+  const cs = (attr(rFonts, 'cs') ?? '').trim()
+  if (cs) out.cs = cs
+  else {
+    const f = themeSlot(((attr(rFonts, 'cstheme') ?? attr(rFonts, 'csTheme') ?? '') as string).trim(), theme, 'cs')
+    if (f) out.cs = f
+  }
+  return out
 }
 
 export function parseRunProperties(rPr: Element | null | undefined, theme?: DocTheme): DocRunDefaults {
@@ -182,8 +210,10 @@ export function parseRunProperties(rPr: Element | null | undefined, theme?: DocT
   }
   const rFonts = findLocal(rPr, 'rFonts')
   if (rFonts) {
-    const f = resolveRPrFont(rFonts, theme)
-    if (f) out.fontFamily = f
+    const f = resolveRPrFonts(rFonts, theme)
+    if (f.latin) out.fontFamily = f.latin
+    if (f.ea) out.fontFamilyEa = f.ea
+    if (f.cs) out.fontFamilyCs = f.cs
   }
   return out
 }
@@ -226,19 +256,32 @@ export function parseDocTheme(xml: string): DocTheme {
   const out: DocTheme = {}
   const doc = safeParse(xml)
   if (!doc) return out
+  // a:majorFont / a:minorFont each carry a:latin (western), a:ea (east-asian) and a:cs (complex
+  // script) typefaces. The ea/cs slots were previously dropped, so a document that stored its CJK
+  // face only in the theme parsed as "no CJK font".
+  const readFace = (face: Element, tag: string): string => {
+    const el = findLocal(face, tag)
+    return el ? (attr(el, 'typeface') ?? '').trim() : ''
+  }
   const fontScheme = findByLocal(doc, 'fontScheme')
   if (fontScheme) {
     const majorFont = findLocal(fontScheme, 'majorFont')
     if (majorFont) {
-      const latin = findLocal(majorFont, 'latin')
-      const tf = latin ? (attr(latin, 'typeface') ?? '').trim() : ''
-      if (tf) out.majorFont = tf
+      const latin = readFace(majorFont, 'latin')
+      if (latin) out.majorFont = latin
+      const ea = readFace(majorFont, 'ea')
+      if (ea) out.majorFontEa = ea
+      const cs = readFace(majorFont, 'cs')
+      if (cs) out.majorFontCs = cs
     }
     const minorFont = findLocal(fontScheme, 'minorFont')
     if (minorFont) {
-      const latin = findLocal(minorFont, 'latin')
-      const tf = latin ? (attr(latin, 'typeface') ?? '').trim() : ''
-      if (tf) out.minorFont = tf
+      const latin = readFace(minorFont, 'latin')
+      if (latin) out.minorFont = latin
+      const ea = readFace(minorFont, 'ea')
+      if (ea) out.minorFontEa = ea
+      const cs = readFace(minorFont, 'cs')
+      if (cs) out.minorFontCs = cs
     }
   }
   const clrScheme = findByLocal(doc, 'clrScheme')

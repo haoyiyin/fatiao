@@ -308,7 +308,7 @@ function spreadsheetToSheetModel(columns: string[], rows: string[][]): SheetMode
 
 export async function exportArtifactFile(
   doc: ArtifactDocumentType,
-  opts?: { binary?: boolean; ext?: string },
+  opts?: { binary?: boolean; ext?: string; sheetName?: string },
 ): Promise<ExportResult> {
   const binary = opts?.binary ?? false
   const ext = opts?.ext
@@ -403,6 +403,31 @@ export async function exportArtifactFile(
 
     // ── CSV ──
     case 'csv': {
+      // 一等格式 'sheet'（全表模型）：一次导出只能是一张 CSV，所以多表时必须**显式选表** ——
+      // 绝不悄悄只导第一张（那正是「跳过 N 张工作表」的老毛病）。
+      if (doc.content.format === 'sheet') {
+        const { sheetModelCsvExports } = await import('./convertSpreadsheet')
+        const sheets = Array.isArray(doc.content.sheet?.sheets) ? doc.content.sheet.sheets : []
+        // 多表且没点名 → 直接要用户选（sheetModelCsvExports 不给 sheetName 时会**返回全部表**，
+        // 拿 items[0] 就是悄悄只导第一张 —— 那正是要消灭的行为）。
+        if (opts?.sheetName == null && sheets.length > 1) {
+          throw fatiaoCodedError(
+            `CSV export needs a worksheet name (available: ${sheets.map((s) => s.name).join('、')})`,
+            FatiaoErrorCode.ARTIFACT_SHEET_SELECTION_REQUIRED,
+          )
+        }
+        const res = sheetModelCsvExports(doc.content.sheet, { artifactName: safeName, sheetName: opts?.sheetName })
+        if (res.items.length === 0) {
+          throw fatiaoCodedError(
+            res.reason ?? `CSV export needs a worksheet name (available: ${res.sheetNames.join('、')})`,
+            sheets.length > 1
+              ? FatiaoErrorCode.ARTIFACT_SHEET_SELECTION_REQUIRED
+              : FatiaoErrorCode.ARTIFACT_UNSUPPORTED_FORMAT,
+          )
+        }
+        const item = res.items[0]
+        return { filename: item.fileName, ext: 'csv', buffer: Buffer.from(item.csv, 'utf-8') }
+      }
       if (doc.content.format !== 'spreadsheet') {
         throw fatiaoCodedError('Content format mismatch for csv export', FatiaoErrorCode.ARTIFACT_UNSUPPORTED_FORMAT)
       }

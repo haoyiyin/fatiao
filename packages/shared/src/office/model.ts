@@ -1,4 +1,9 @@
-export type DocRun = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; color?: string /* #RRGGBB uppercase */; size?: number /* pt */; fontFamily?: string }
+// fontFamily / fontFamilyEa / fontFamilyCs are DECLARED typefaces as written in the source file
+// (w:rFonts w:ascii|w:hAnsi → latin, w:eastAsia → ea, w:cs → cs, including the theme slot they
+// reference), NOT "a font that is installed on this machine". A declared family may be missing at
+// render time; the fallback table (office/fontFallback.ts) and an injected FontInventory are what
+// turn a declaration into an available face. Same contract as DeckRun.latin/ea/cs below.
+export type DocRun = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; color?: string /* #RRGGBB uppercase */; size?: number /* pt */; fontFamily?: string; fontFamilyEa?: string; fontFamilyCs?: string }
 export type DocBlock =
   | { kind: 'paragraph'; runs: DocRun[] }
   | { kind: 'heading'; level: 1 | 2 | 3; runs: DocRun[] }
@@ -12,6 +17,8 @@ export type DocModel = { version: 1; blocks: DocBlock[]; styles?: DocStyles }
 // Colours #RRGGBB uppercase; sizes in pt; spacing/indent kept in raw twips (OOXML w:spacing/w:ind units).
 export type DocRunDefaults = {
   fontFamily?: string
+  fontFamilyEa?: string // w:eastAsia / w:eastAsiaTheme (declared, not installed)
+  fontFamilyCs?: string // w:cs / w:cstheme (declared, not installed)
   size?: number // pt (w:sz half-points ÷ 2)
   bold?: boolean
   italic?: boolean
@@ -33,6 +40,11 @@ export type DocStyle = {
 export type DocTheme = {
   majorFont?: string
   minorFont?: string
+  // a:majorFont/a:ea, a:majorFont/a:cs and the minor twins. Declared typefaces, not installed fonts.
+  majorFontEa?: string
+  majorFontCs?: string
+  minorFontEa?: string
+  minorFontCs?: string
   colors?: Record<string, string> // a:clrScheme slot (dk1/lt1/dk2/lt2/accent1..6/hlink/folHlink) → #RRGGBB
 }
 export type DocStyles = {

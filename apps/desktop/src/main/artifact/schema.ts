@@ -72,6 +72,8 @@ export const ArtifactContentSchema = z.discriminatedUnion('format', [
     sub: z.enum(['docx', 'xlsx', 'pptx']),
   }),
   z.object({ format: z.literal('doc'), doc: DocModelSchema }),
+  // Full workbook content (every worksheet). Since the "keep all sheets" import change this is
+  // the target of `.xlsx/.xls` imports (importRouting target 'sheet'), not only a legacy shape.
   z.object({ format: z.literal('sheet'), sheet: SheetModelSchema }),
   z.object({ format: z.literal('deck'), deck: DeckModelSchema }),
 ])

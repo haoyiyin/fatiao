@@ -4,6 +4,7 @@
 
 import type { DocBlock, DocModel, DocRun, SheetCell, SheetModel, SheetTab, DeckBlock, DeckModel } from './officeModel'
 import { parseDeckStyles, styleFor } from './deckCss'
+import { WIN_LATIN_PREF, WIN_EA_SAFE, isCjkStackFamily } from '@fatiao/shared'
 
 const SINGLE_LIMIT = 4 * 1024 * 1024
 const TOTAL_LIMIT = 24 * 1024 * 1024
@@ -1019,10 +1020,8 @@ export function deckCanvasSize(html: string): { w: number; h: number } | null {
  * are not installed for whoever opens the pptx, so declaring those names still lands on a substituted
  * default; map onto what the deck looks like on a normal Windows box. Exported for deckMeasure.
  */
-const LATIN_PREF: [string, string][] = [['Segoe UI', 'segoe ui'], ['Arial', 'arial'], ['Calibri', 'calibri'], ['Cambria', 'cambria'], ['Georgia', 'georgia'], ['Times New Roman', 'times new roman'], ['Verdana', 'verdana'], ['Tahoma', 'tahoma'], ['Trebuchet MS', 'trebuchet ms'], ['Consolas', 'consolas'], ['Courier New', 'courier new'], ['Helvetica', 'helvetica']]
-const EA_SAFE: [string, string][] = [['Microsoft YaHei', 'microsoft yahei'], ['Microsoft YaHei', 'msyh'], ['Microsoft JhengHei', 'microsoft jhenghei'], ['SimSun', 'simsun'], ['NSimSun', 'nsimsun'], ['SimHei', 'simhei'], ['KaiTi', 'kaiti'], ['DengXian', 'dengxian'], ['Yu Gothic', 'yu gothic'], ['Meiryo', 'meiryo'], ['Malgun Gothic', 'malgun gothic']]
-const CJK_HINTS = ['noto sans sc', 'noto serif sc', 'source han', '思源']
-function isCjkStackFamily(f: string): boolean { const low=f.toLowerCase(); return CJK_HINTS.some(h=>low.includes(h)) }
+// Windows-safe preference tables + the CJK webfont hint moved to shared fontFallback (WIN_LATIN_PREF /
+// WIN_EA_SAFE / isCjkStackFamily); the values are unchanged, so pickFonts' output is unchanged.
 export const pickFonts = (stack: string, prefer?: Set<string>): { latin: string; ea: string } => {
   const fams = stack.split(',').map((f) => f.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
   if (prefer && prefer.size > 0) {
@@ -1030,7 +1029,7 @@ export const pickFonts = (stack: string, prefer?: Set<string>): { latin: string;
     if (hit) {
       if (isCjkStackFamily(hit)) {
         // CJK subset embedded: name it on the EA side (pptx a:ea), keep latin as system fallback
-        const latinSafe = LATIN_PREF.find(([, lc]) => fams.map(x=>x.toLowerCase()).includes(lc))
+        const latinSafe = WIN_LATIN_PREF.find(([, lc]) => fams.map(x=>x.toLowerCase()).includes(lc))
         return { latin: latinSafe ? latinSafe[0] : 'Segoe UI', ea: hit }
       }
       return { latin: hit, ea: 'Microsoft YaHei' }
@@ -1040,8 +1039,8 @@ export const pickFonts = (stack: string, prefer?: Set<string>): { latin: string;
   const serif = fams.some((f) => /(serif|times|georgia|cambria|song|sun|\u5b8b)/i.test(f)) && !lower.some((f) => /sans/.test(f))
   // Walk by availability preference, not by stack order: a stack that lists Helvetica before Arial
   // should still land on a font the viewer actually has.
-  const latin = LATIN_PREF.find(([, lc]) => lower.includes(lc))
-  const ea = EA_SAFE.find(([, lc]) => lower.includes(lc))
+  const latin = WIN_LATIN_PREF.find(([, lc]) => lower.includes(lc))
+  const ea = WIN_EA_SAFE.find(([, lc]) => lower.includes(lc))
   return {
     latin: latin ? latin[0] : (serif ? 'Times New Roman' : 'Segoe UI'),
     ea: ea ? ea[0] : (serif ? 'SimSun' : 'Microsoft YaHei'),

@@ -1,4 +1,7 @@
 
+import type { DeckModel, FontInventory } from '@fatiao/shared'
+import { missingFonts } from '@fatiao/shared'
+
 /** Optional stage timing (FATIAO_DECK_TIMING=<file>): export speed regressions are invisible otherwise. */
 function stageTiming(stage: string, ms: number, extra?: Record<string, unknown>): void {
   const file = process.env.FATIAO_DECK_TIMING
@@ -598,5 +601,46 @@ export async function collectDeckSubsetFonts(html: string, opts?: { timeoutMs?: 
   if (faces.length === 0) return null
   const note = `CJK subset: ${faces.length} face(s), ${chars.length} unique chars, ${total} bytes, families: ${families.join(', ')} (single-URL only, budget ${SUBSET_BUDGET_BYTES})`
   return { faces, note, chars, families }
+}
+
+// ── declared-font diagnostics (P0-A4) ─────────────────────────────────────────────────────────
+// A deck's latin/ea/cs are DECLARED typefaces; the viewer may not have them. These helpers collect
+// the declarations and run them through the shared missingFonts against an INJECTED inventory, so
+// the production caller can feed document.fonts.check()/queryLocalFonts() (renderer) or the render
+// engine's font list (once wired) without this module knowing anything about the host.
+
+/** Unique declared typefaces across a deck's blocks and runs, in encounter order (case-insensitive). */
+export function declaredFamiliesOfDeck(model: DeckModel | null | undefined): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  const add = (f: unknown): void => {
+    if (typeof f !== 'string') return
+    const v = f.trim()
+    if (!v) return
+    const k = v.toLowerCase()
+    if (seen.has(k)) return
+    seen.add(k)
+    out.push(v)
+  }
+  for (const slide of model?.slides ?? []) {
+    for (const block of slide?.blocks ?? []) {
+      add(block.latin)
+      add(block.ea)
+      add(block.cs)
+      for (const para of block.paras ?? []) {
+        for (const run of para.runs ?? []) {
+          add(run.latin)
+          add(run.ea)
+          add(run.cs)
+        }
+      }
+    }
+  }
+  return out
+}
+
+/** Declared deck families the inventory does not cover (aliases/substitutes resolve, see missingFonts). */
+export function missingDeckFonts(model: DeckModel | null | undefined, inventory: FontInventory): string[] {
+  return missingFonts(declaredFamiliesOfDeck(model), inventory)
 }
 

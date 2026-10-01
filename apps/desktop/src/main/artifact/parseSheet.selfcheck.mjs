@@ -744,4 +744,31 @@ async function buildPaneXlsx(paneXml) {
   assert(a2 !== undefined && a2.value.v === '🖥️', `33 round-trip preserves astral emoji (got ${JSON.stringify(a2?.value.v)}, codepoints ${Array.from(a2?.value.v ?? '').map(c => 'U+' + c.codePointAt(0).toString(16).toUpperCase()).join(' ')})`)
 }
 
+{
+  // 34. multi-sheet workbook: every worksheet is parsed, in workbook order, with its own cells/dims.
+  // Guards the "keep all sheets" import path at the parseSheet layer (a first-sheet-only regression
+  // shows up here as sheets.length === 1).
+  const JSZip = (await import('jszip')).default
+  const zip = new JSZip()
+  zip.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.styles+xml"/></Types>`)
+  zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  zip.file('xl/workbook.xml', `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="一" sheetId="1" r:id="rId1"/><sheet name="二" sheetId="2" r:id="rId2"/><sheet name="三" sheetId="3" r:id="rId3"/></sheets></workbook>`)
+  zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/><Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`)
+  zip.file('xl/styles.xml', `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`)
+  zip.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>s1</t></is></c></row></sheetData></worksheet>`)
+  zip.file('xl/worksheets/sheet2.xml', `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="2"><c r="C2"><v>42</v></c></row></sheetData></worksheet>`)
+  zip.file('xl/worksheets/sheet3.xml', `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>`)
+  const p = tmpFile('multi3.xlsx', await zip.generateAsync({ type: 'nodebuffer' }))
+  const m = await parseSheet(p)
+  assert(m !== null, '34 multi-sheet not null')
+  assert(m.sheets.length === 3, `34 three sheets parsed (got ${m.sheets.length})`)
+  assert(m.sheets.map(s => s.name).join(',') === '一,二,三', `34 names+order (got ${m.sheets.map(s => s.name).join(',')})`)
+  const s1 = Object.fromEntries(m.sheets[0].cells.map(c => [c.ref, c.value]))
+  assert(s1.A1?.v === 's1', '34 sheet1 cell')
+  const s2 = Object.fromEntries(m.sheets[1].cells.map(c => [c.ref, c.value]))
+  assert(s2.C2?.t === 'n' && s2.C2?.v === 42, '34 sheet2 cell (not first sheet)')
+  assert(m.sheets[1].maxRow === 1 && m.sheets[1].maxCol === 2, `34 sheet2 dims 1/2 (got ${m.sheets[1].maxRow}/${m.sheets[1].maxCol})`)
+  assert(m.sheets[2].cells.length === 0 && m.sheets[2].name === '三', '34 empty sheet3 still present')
+}
+
 console.log('parseSheet.selfcheck: all passed')

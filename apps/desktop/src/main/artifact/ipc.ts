@@ -251,8 +251,9 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
           FatiaoErrorCode.ARTIFACT_NOT_FOUND,
         )
       }
-      // Legacy cards: doc/sheet/deck/office → md/csv/html (idempotent, persisted). Fail → read-only fallback (original content).
-      if (doc.content.format === 'doc' || doc.content.format === 'sheet' || doc.content.format === 'deck') {
+      // Legacy cards: doc/deck → md/html (idempotent, persisted). Fail → read-only fallback (original content).
+      // 注意：'sheet' 已是一等格式（导入 .xlsx 的全表模型），不能在这里被迁移成 spreadsheet —— 那会只留第一张表。
+      if (doc.content.format === 'doc' || doc.content.format === 'deck') {
         try {
           let converted: { format: ArtifactDocumentType['format']; content: ArtifactDocumentType['content'] } | null = null
           if (doc.content.format === 'doc') {
@@ -265,24 +266,6 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
               const blocks = dm.blocks as Array<{ kind: string; runs?: Array<{ text: string }> }>
               const lines = blocks.map(b => (b.runs ?? []).map(r => r.text).join('')).join('\n\n')
               converted = { format: 'document' as const, content: { format: 'document' as const, markdown: lines } as ArtifactDocumentType['content'] }
-            }
-          } else if (doc.content.format === 'sheet') {
-            const sm = (doc.content as { sheet?: unknown }).sheet as { sheets?: Array<{ cells?: unknown[] }> } | undefined
-            if (sm) {
-              const { renderSheet } = await import('./renderSheet')
-              void renderSheet
-              // sheet→csv via sheetToCsv-ish: flatten first sheet cells to csv string via exportFormats parse? Use simple join
-              const first = (sm.sheets ?? [])[0] as { cells?: Array<{ row: number; col: number; value: { v: string | number } }> } | undefined
-              if (first) {
-                const grid: Record<string, string> = {}
-                let maxR = 0, maxC = 0
-                for (const c of first.cells ?? []) { grid[`${c.row},${c.col}`]= String((c.value as { v: unknown }).v ?? ''); maxR=Math.max(maxR,c.row); maxC=Math.max(maxC,c.col) }
-                const rows: string[][] = []
-                for (let r=0;r<=maxR;r++){ const row:string[]=[]; for(let c2=0;c2<=maxC;c2++) row.push(grid[`${r},${c2}`]??''); rows.push(row) }
-                const cols = rows[0] ?? []
-                const rest = rows.slice(1)
-                converted = { format: 'spreadsheet' as const, content: { format: 'spreadsheet' as const, columns: cols, rows: rest } as unknown as ArtifactDocumentType['content'] }
-              }
             }
           } else if (doc.content.format === 'deck') {
             const deck = (doc.content as { deck?: unknown }).deck as unknown
@@ -695,6 +678,8 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
     id: z.string().min(1),
     binary: z.boolean().optional(),
     ext: z.enum(['pdf', 'pptx', 'docx', 'md', 'csv', 'xlsx']).optional(),
+    // 多表工作簿导出 CSV 时必须点名要哪一张（export.ts 的 'sheet' 分支会校验）
+    sheetName: z.string().min(1).optional(),
   })
 
   ipcMain.handle('artifact:export', async (_e, params: unknown): Promise<Result<unknown>> => {
@@ -702,7 +687,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       const parsed = ExportParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
 
-      const { id, binary: binaryParam, ext } = parsed.data
+      const { id, binary: binaryParam, ext, sheetName } = parsed.data
       assertSafeArtifactId(id)
 
       // S4.4: binary export default ON — S4.1 spike confirmed docx/xlsx/pptx bundles are valid.
@@ -757,7 +742,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         return success({ canceled: true })
       }
 
-      const result = await withExportTimeout(exportArtifactFile(doc, { binary, ext }))
+      const result = await withExportTimeout(exportArtifactFile(doc, { binary, ext, sheetName }))
       writeFileAtomicSync(filePath, result.buffer)
 
       return success({

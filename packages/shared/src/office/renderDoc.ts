@@ -1,15 +1,14 @@
 import type { DocBlock, DocModel, DocRun } from './model'
+import { CJK_UI_FAMILIES, composeStack } from './fontFallback'
 
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
 // CJK fallback: preference not override — emit run family first then guarantee CJK coverage.
-// Chose 3 widely-available CJK faces + generic fallback; covers Win/macOS/Linux Noto fallback.
-function cssQuote(s: string): string {
-  return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
-}
-export const CJK_FALLBACK = ', "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif'
+// The chain and the CSS quoting now live in fontFallback.composeStack so the preview, the print
+// wrapper and the pptx name picker share one table; CJK_FALLBACK stays exported (same bytes).
+export const CJK_FALLBACK = ', ' + CJK_UI_FAMILIES.map((f) => `"${f}"`).join(', ') + ', sans-serif'
 
 function renderRuns(runs: DocRun[]): string {
   if (!Array.isArray(runs) || runs.length === 0) return ''
@@ -22,11 +21,16 @@ function renderRuns(runs: DocRun[]): string {
     const color = typeof (r as DocRun)?.color === 'string' ? String((r as DocRun).color) : ''
     const size = typeof (r as DocRun)?.size === 'number' && Number.isFinite((r as DocRun).size as number) ? (r as DocRun).size as number : undefined
     const fontFamily = typeof (r as DocRun)?.fontFamily === 'string' ? String((r as DocRun).fontFamily) : ''
+    const fontFamilyEa = typeof (r as DocRun)?.fontFamilyEa === 'string' ? String((r as DocRun).fontFamilyEa) : ''
+    const fontFamilyCs = typeof (r as DocRun)?.fontFamilyCs === 'string' ? String((r as DocRun).fontFamilyCs) : ''
     // ponytail: no w:highlight, w:vertAlign, theme colors. Upgrade when those land.
     const styleParts: string[] = []
     if (/^#[0-9A-Fa-f]{6}$/.test(color)) styleParts.push(`color:${color}`)
     if (size != null) styleParts.push(`font-size:${size}pt`)
-    if (fontFamily) styleParts.push(`font-family:${esc(cssQuote(fontFamily) + CJK_FALLBACK)}`)
+    // Declared families in script order (latin, east-asian, complex) so the stack covers the run's
+    // scripts; un-styled runs keep emitting no font-family exactly as before.
+    const declared = [fontFamily, fontFamilyEa, fontFamilyCs].filter((f) => f !== '')
+    if (declared.length) styleParts.push(`font-family:${esc(composeStack(declared))}`)
     if (styleParts.length) text = `<span style="${styleParts.join(';')}">${text}</span>`
     if (underline) text = `<u>${text}</u>`
     if (bold && italic) {

@@ -1,7 +1,11 @@
 // importRouting.ts — pure decision table for Office → native SoR
 // No fs / no electron import. Keep table exhaustive + mutation-testable.
+//
+// `.xlsx/.xls` target 'sheet' (keep every worksheet). `.docx`→markdown / `.pptx`→html unchanged.
+// NOTE for callers: target 'sheet' is fulfilled by convertXlsxToSheets (full SheetModel);
+// convertXlsxToCsv (first worksheet only) is kept for callers that only take CSV text.
 
-export type ImportTarget = 'markdown' | 'csv' | 'html' | 'passthrough'
+export type ImportTarget = 'markdown' | 'csv' | 'sheet' | 'html' | 'passthrough'
 
 export type ImportRoute = {
   ext: string          // normalized lower ext with dot, e.g. ".docx"
@@ -15,8 +19,8 @@ export type ImportRoute = {
 const TABLE: Record<string, { target: ImportTarget; office: boolean; via: string | null }> = {
   '.docx': { target: 'markdown', office: true, via: 'convertToMd' },
   '.doc':  { target: 'markdown', office: true, via: 'convertToMd' },
-  '.xlsx': { target: 'csv', office: true, via: 'convertSpreadsheet' },
-  '.xls':  { target: 'csv', office: true, via: 'convertSpreadsheet' },
+  '.xlsx': { target: 'sheet', office: true, via: 'convertSpreadsheet' },
+  '.xls':  { target: 'sheet', office: true, via: 'convertSpreadsheet' },
   '.csv':  { target: 'csv', office: false, via: null },
   '.pptx': { target: 'html', office: true, via: 'convertDeck' },
   '.ppt':  { target: 'html', office: true, via: 'convertDeck' },
@@ -53,6 +57,7 @@ export function getImportRoute(ext: string, inSession: boolean): ImportRoute {
 }
 
 // Human-readable structured import result for renderer toast/i18n (A3 consumes keys).
+// sheetNames: for target 'sheet' — every worksheet kept in the artifact, in workbook order.
 export type ImportResultInfo = {
   converted: boolean
   convertedFrom?: string
@@ -60,14 +65,18 @@ export type ImportResultInfo = {
   deletedOriginal: boolean
   lossy: boolean
   warnings: string[]
+  sheetNames?: string[]
   reason?: string
 }
 
 export function importResultMessage(info: ImportResultInfo): string {
   if (!info.converted) return info.reason ?? ''
-  const map: Record<string, string> = { markdown: 'Markdown', csv: 'CSV', html: 'HTML' }
+  const map: Record<string, string> = { markdown: 'Markdown', csv: 'CSV', sheet: '表格', html: 'HTML' }
   const to = info.convertedTo ? (map[info.convertedTo] ?? info.convertedTo) : ''
   const del = info.deletedOriginal ? '原件已删除' : '原件保留'
   const loss = info.lossy ? '转换有损（样式与版式会降级）' : ''
-  return `已转换为 ${to}、${del}${loss ? '、' + loss : ''}`
+  const sheets = info.convertedTo === 'sheet' && info.sheetNames && info.sheetNames.length > 1
+    ? `共 ${info.sheetNames.length} 张工作表已保留（${info.sheetNames.join('、')}），预览显示第一张`
+    : ''
+  return `已转换为 ${to}、${del}${sheets ? '、' + sheets : ''}${loss ? '、' + loss : ''}`
 }

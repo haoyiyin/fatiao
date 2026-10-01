@@ -3,7 +3,7 @@
  * Node only. Temp dataRoot + session index. No electron.
  */
 import { createRequire } from 'module'
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'fs'
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'fs'
 import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import { tmpdir } from 'os'
@@ -102,6 +102,34 @@ try {
   // 6. No ALS session (call without withAgentSessionId)
   const noAls = await invokeTool('artifact.import', { path: 'note.md' })
   assert(noAls && noAls.ok === false, `no ALS ok:false (got ${JSON.stringify(noAls)})`)
+
+  // 7. .xlsx import keeps EVERY worksheet: route .xlsx→sheet, artifact content is the full model
+  {
+    const { loadArtifact } = await jiti.import('./store.ts')
+    const { default: JSZip } = await import('jszip')
+    const zip = new JSZip()
+    zip.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.styles+xml"/></Types>`)
+    zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+    zip.file('xl/workbook.xml', `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="第一张" sheetId="1" r:id="rId1"/><sheet name="第二张" sheetId="2" r:id="rId2"/></sheets></workbook>`)
+    zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`)
+    zip.file('xl/styles.xml', `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`)
+    zip.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>keep1</t></is></c></row></sheetData></worksheet>`)
+    zip.file('xl/worksheets/sheet2.xml', `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>keep2</t></is></c><c r="B1"><v>9</v></c></row></sheetData></worksheet>`)
+    writeFileSync(join(cwd, 'book.xlsx'), await zip.generateAsync({ type: 'nodebuffer' }))
+
+    const res = await withAgentSessionId(sessionId, () => invokeTool('artifact.import', { path: 'book.xlsx' }))
+    assert(res && res.ok === true, `xlsx import ok (got ${JSON.stringify(res)})`)
+    assert(res.value.format === 'sheet', `xlsx card format is sheet (got ${res.value.format})`)
+    const doc = await loadArtifact(res.value.id)
+    assert(doc && doc.content.format === 'sheet', 'stored artifact content.format sheet')
+    assert(doc.content.sheet.sheets.length === 2, `both worksheets stored (got ${doc.content.sheet.sheets.length})`)
+    assert(doc.content.sheet.sheets[0].name === '第一张' && doc.content.sheet.sheets[1].name === '第二张', 'worksheet names+order kept')
+    const b = doc.content.sheet.sheets[1].cells.map((c) => [c.ref, c.value.v])
+    assert(b.some(([ref, v]) => ref === 'A1' && v === 'keep2'), 'second worksheet cells kept')
+    assert(doc.sourcePath === 'book.xlsx', 'sourcePath recorded')
+    // conversion succeeded → original deleted inside the session cwd
+    assert(!existsSync(join(cwd, 'book.xlsx')), 'original .xlsx deleted after successful import')
+  }
 
   console.log('artifactImport.selfcheck: all passed')
 } finally {

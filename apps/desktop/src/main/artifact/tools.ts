@@ -221,7 +221,7 @@ async function buildImportedContent(
   artifactId: string,
   signal?: AbortSignal,
   preferFile?: boolean,
-): Promise<{ content: ArtifactContent; format: ArtifactFormatType } | null> {
+): Promise<{ content: ArtifactContent; format: ArtifactFormatType; warnings?: string[] } | null> {
   if (ext === '.md' || ext === '.mdx') {
     let markdown: string
     try {
@@ -285,18 +285,29 @@ async function buildImportedContent(
       format: 'spreadsheet',
     }
   }
-  // Office → native SoR via importRouting: .docx/.doc→md, .xlsx/.xls→csv, .pptx/.ppt→html
+  // Office → native SoR via importRouting: .docx/.doc→md, .xlsx/.xls→sheet (all worksheets), .pptx/.ppt→html
   {
     const route = getImportRoute(ext, true)
     if (route.office) {
       // try native conversion; on failure fall through to file preview
       let converted: { content: ArtifactContent; format: ArtifactFormatType } | null = null
+      // Degradations reported by the converter travel with the built content (never dropped silently).
+      let warnings: string[] = []
       try {
         if (route.target === 'markdown') {
           const { convertDocxToMarkdown } = await import('./convertToMd')
           const r = await convertDocxToMarkdown(abs)
           if (r.ok && r.content) converted = { content: { format: 'document', markdown: r.content }, format: 'document' }
+        } else if (route.target === 'sheet') {
+          // Keep EVERY worksheet: the artifact carries the full SheetModel (name/cells/maxRow/maxCol per tab).
+          const { convertXlsxToSheets } = await import('./convertSpreadsheet')
+          const r = await convertXlsxToSheets(abs, signal)
+          if (r.ok && r.model) {
+            converted = { content: { format: 'sheet', sheet: r.model }, format: 'sheet' }
+            warnings = r.warnings
+          }
         } else if (route.target === 'csv') {
+          // Kept for backward compat: CSV-text callers (first worksheet only).
           const { convertXlsxToCsv } = await import('./convertSpreadsheet')
           const r = await convertXlsxToCsv(abs)
           if (r.ok) {
@@ -314,6 +325,7 @@ async function buildImportedContent(
             } else if (r.content === '') {
               converted = { content: { format: 'spreadsheet', columns: [], rows: [] }, format: 'spreadsheet' }
             }
+            if (converted) warnings = r.warnings
           }
         } else if (route.target === 'html') {
           const { convertPptxToHtml } = await import('./convertDeck')
@@ -321,7 +333,7 @@ async function buildImportedContent(
           if (r.ok && r.content) converted = { content: { format: 'html', html: r.content }, format: 'html' }
         }
       } catch {}
-      if (converted) return converted
+      if (converted) return { content: converted.content, format: converted.format, ...(warnings.length ? { warnings } : {}) }
       // conversion failed → file card with preview as before
       let stamped
       try { stamped = validateFileContent({ path: relFromCwd }, sessionId) } catch { return null }
@@ -431,6 +443,12 @@ export async function importSessionCwdFile(opts: {
     tParseDone = performance.now()
     if (!built) { emit({ reason: 'build_null' }); return null }
     format = built.format
+    // Converter degradations (e.g. "N worksheets kept, preview shows the first sheet") are never
+    // dropped silently: they go on the diag row and the main-process log.
+    if (built.warnings && built.warnings.length) {
+      console.warn(`[importSessionCwdFile] ${relKey}: ${built.warnings.join(' | ')}`)
+      emit({ warnings: built.warnings })
+    }
     opts.signal?.throwIfAborted?.()
     // previewRef 含 artifactId（指针），剔除以避免 probeId→新id 漂移导致爆卡；
     // previewHash 为纯内容摘要，保留以在 spill 场景下区分不同内容。
@@ -499,7 +517,7 @@ export async function importSessionCwdFile(opts: {
     // Office conversion succeeded → delete source (jail: only inside sessionCwd, fail-open on unlink error)
     try {
       const r = getImportRoute(extLocal, true)
-      const isConvertedNative = r.office && (built.format === 'document' || built.format === 'spreadsheet' || built.format === 'html')
+      const isConvertedNative = r.office && (built.format === 'document' || built.format === 'spreadsheet' || built.format === 'sheet' || built.format === 'html')
       if (isConvertedNative && abs.startsWith(cwd + sep)) {
         try { unlinkSync(abs) } catch (e) { console.warn('[importSessionCwdFile] delete original failed:', e instanceof Error ? e.message : String(e)) }
       }

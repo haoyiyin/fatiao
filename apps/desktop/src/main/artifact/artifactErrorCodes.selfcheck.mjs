@@ -41,6 +41,7 @@ const NEW_CODES = [
   'ARTIFACT_OUTPUT_TOO_LARGE',
   'ARTIFACT_TIMEOUT',
   'ARTIFACT_UNAVAILABLE',
+  'ARTIFACT_SHEET_SELECTION_REQUIRED',
 ]
 for (const key of NEW_CODES) {
   const v = FatiaoErrorCode[key]
@@ -122,29 +123,65 @@ const ex = await jiti.import(join(here, 'export.ts'))
   assert(e && /Unsupported artifact format/.test(e.message), 'its message is preserved for old consumers')
 }
 {
+  // exportArtifactFile 的既有契约（实测）：要求的 ext 对该内容类型不可用时，resolveExportFormat 会
+  // 退到该内容类型允许的格式（document + csv → md），**不抛错**。这里把这条契约钉住，
+  // 免得以后有人误以为“不支持的组合”会抛错而写出与事实不符的错误处理。
+  const r = await ex.exportArtifactFile(
+    {
+      id: 'art_x', sessionId: 'sess', format: 'document', title: 't', status: 'draft', createdAt: 0, updatedAt: 0,
+      content: { format: 'document', markdown: '# t' },
+    },
+    { binary: true, ext: 'csv' },
+  )
+  assert(r.ext === 'md' && /\.md$/.test(r.filename), `a csv request on a document falls back to md (got ${r.filename})`)
+  assert(r.buffer.toString('utf-8') === '# t', 'the fallback still carries the real content')
+}
+
+// sheet（全表模型）导 CSV：多表不点名 = 明确要用户选表，不许悄悄只导第一张；单表直接导；空工作簿有明确原因
+const sheetDoc = (sheets) => ({
+  id: 'art_s', sessionId: 'sess', format: 'sheet', title: '预算', status: 'draft', createdAt: 0, updatedAt: 0,
+  content: { format: 'sheet', sheet: { version: 1, sheets } },
+})
+const tab = (name, rows) => ({
+  name,
+  cells: rows.flatMap((r, ri) => r.map((v, ci) => ({ ref: `${String.fromCharCode(65 + ci)}${ri + 1}`, row: ri, col: ci, value: { t: 's', v: String(v) } }))),
+  maxRow: rows.length - 1,
+  maxCol: Math.max(0, ...rows.map((r) => r.length - 1)),
+})
+{
   let e = null
   try {
-    await ex.exportArtifactFile(
-      {
-        id: 'art_x',
-        sessionId: 'sess',
-        format: 'sheet',
-        title: 't',
-        status: 'draft',
-        createdAt: 0,
-        updatedAt: 0,
-        content: { format: 'sheet', sheet: { version: 1, sheets: [] } },
-      },
-      { binary: true, ext: 'csv' },
-    )
+    await ex.exportArtifactFile(sheetDoc([tab('概览', [['a']]), tab('明细', [['b']])]), { binary: true, ext: 'csv' })
   } catch (err) {
     e = err
   }
   assert(
-    e && fatiaoCodeOf(e) === FatiaoErrorCode.ARTIFACT_UNSUPPORTED_FORMAT,
-    `"Content format mismatch" carries E_ARTIFACT_UNSUPPORTED_FORMAT (got ${e && fatiaoCodeOf(e)})`,
+    e && fatiaoCodeOf(e) === FatiaoErrorCode.ARTIFACT_SHEET_SELECTION_REQUIRED,
+    `multi-sheet CSV without a name asks for a selection (got ${e && fatiaoCodeOf(e)})`,
   )
-  assert(e && /mismatch/.test(e.message), 'its message is preserved')
+  assert(e && /概览/.test(e.message) && /明细/.test(e.message), `its message lists the available worksheets (got ${e && e.message})`)
+}
+{
+  // 点名了就导那一张，文件名带表名
+  const r = await ex.exportArtifactFile(sheetDoc([tab('概览', [['a']]), tab('明细', [['b', 'c']])]), { binary: true, ext: 'csv', sheetName: '明细' })
+  const text = r.buffer.toString('utf-8')
+  assert(text.includes('b') && text.includes('c') && !text.includes('a'), `sheetName exports only that worksheet (got ${JSON.stringify(text)})`)
+  assert(/明细/.test(r.filename), `the filename carries the worksheet name (got ${r.filename})`)
+}
+{
+  // 单表不需要点名
+  const r = await ex.exportArtifactFile(sheetDoc([tab('只有一张', [['z']])]), { binary: true, ext: 'csv' })
+  assert(r.buffer.toString('utf-8').includes('z'), 'a single-sheet workbook exports without an explicit name')
+}
+{
+  // 表名不存在：明确报错 + 列出可用表，不许退回第一张
+  let e = null
+  try {
+    await ex.exportArtifactFile(sheetDoc([tab('概览', [['a']])]), { binary: true, ext: 'csv', sheetName: '不存在' })
+  } catch (err) {
+    e = err
+  }
+  assert(e && /不存在/.test(e.message) && /概览/.test(e.message), `an unknown worksheet name reports it with the available list (got ${e && e.message})`)
 }
 
 // ── (e) artifactImportTools.ts: 每个失败返回都带码 ──

@@ -1,7 +1,13 @@
 import { basename, extname } from 'path'
 import { readFileSync } from 'fs'
+import { UI_CJK_STACK } from '@fatiao/shared'
 import type { ArtifactContent, ArtifactFormatType } from './schema'
 import { parseXlsxFirstSheet, sanitizeOfficeHtml } from './officeHtmlSanitize'
+
+// xlsx preview is a bare table with no typography, so it rendered in the card's default while doc/deck
+// previews got the CJK chain from the wrapper — the sheet looked like a different product. Reuse the
+// shared CJK/emoji stack; single-quoted family names keep the double-quoted style attribute valid.
+const PREVIEW_TABLE_STYLE = `font-family:${UI_CJK_STACK.replace(/"/g, "'")}`
 
 export type OfficeExt = '.docx' | '.xlsx' | '.pptx'
 
@@ -111,7 +117,7 @@ export async function ingestOfficeHtml(opts: {
       // Spreadsheet → table html for preview
       const th = parsed.columns.map((c) => `<th>${escapeHtml(c)}</th>`).join('')
       const trs = parsed.rows.map((r) => `<tr>${r.map((c) => `<td>${escapeHtml(c)}</td>`).join('')}</tr>`).join('')
-      const raw = `<table><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table>`
+      const raw = `<table style="${PREVIEW_TABLE_STYLE}"><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table>`
       return await sanitizeOfficeHtml(raw)
     }
     if (opts.ext === '.docx') {

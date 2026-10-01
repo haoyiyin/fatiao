@@ -86,6 +86,8 @@ function extractRuns(pEl: Element, defaults: DocRunDefaults, theme?: DocTheme): 
     const color = parsed.color ?? defaults.color
     const size = parsed.size ?? defaults.size
     const fontFamily = parsed.fontFamily ?? defaults.fontFamily
+    const fontFamilyEa = parsed.fontFamilyEa ?? defaults.fontFamilyEa
+    const fontFamilyCs = parsed.fontFamilyCs ?? defaults.fontFamilyCs
     const tEls = child.getElementsByTagName('w:t')
     if (tEls.length === 0) {
       // No text: could be <w:br/> — skip (no text run)
@@ -101,6 +103,8 @@ function extractRuns(pEl: Element, defaults: DocRunDefaults, theme?: DocTheme): 
       if (color) run.color = color
       if (size != null && Number.isFinite(size)) run.size = size
       if (fontFamily) run.fontFamily = fontFamily
+      if (fontFamilyEa) run.fontFamilyEa = fontFamilyEa
+      if (fontFamilyCs) run.fontFamilyCs = fontFamilyCs
       runs.push(run)
     }
   }
@@ -176,7 +180,7 @@ function parseTable(tblEl: Element, parsedStyles?: ParsedDocStyles, theme?: DocT
 function buildDocStylesField(parsedStyles: ParsedDocStyles | undefined, theme: DocTheme | undefined): DocStyles | undefined {
   const hasDocDefaults = !!parsedStyles?.docDefaults
   const hasStyles = !!parsedStyles && parsedStyles.styles.length > 0
-  const hasTheme = !!theme && (!!theme.majorFont || !!theme.minorFont || !!(theme.colors && Object.keys(theme.colors).length))
+  const hasTheme = !!theme && (!!theme.majorFont || !!theme.minorFont || !!theme.majorFontEa || !!theme.majorFontCs || !!theme.minorFontEa || !!theme.minorFontCs || !!(theme.colors && Object.keys(theme.colors).length))
   if (!hasDocDefaults && !hasStyles && !hasTheme) return undefined
   const out: DocStyles = {}
   if (parsedStyles?.docDefaults) out.docDefaults = parsedStyles.docDefaults

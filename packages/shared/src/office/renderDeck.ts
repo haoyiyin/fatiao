@@ -1,4 +1,5 @@
 import type { DeckBlock, DeckModel, DeckPara, DeckRun, DeckSlide } from './model'
+import { DECK_SLIDE_STACK, composeStack } from './fontFallback'
 
 export function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -76,6 +77,10 @@ export function renderRun(r: DeckRun): string {
   if (r.color) style.push(`color:${esc(r.color)}`)
   // ponytail: 96dpi points→px 1:1 assumption, upgrade when precise scaling needed.
   if (typeof r.size === 'number' && Number.isFinite(r.size)) style.push(`font-size:${r.size}px`)
+  // Declared typefaces (a:latin/a:ea/a:cs) are carried by the import; without them the preview
+  // silently ignored the font the file asked for. Runs without a declaration emit nothing new.
+  const declared = [r.latin, r.ea, r.cs].filter((f): f is string => typeof f === 'string' && f.length > 0)
+  if (declared.length) style.push(`font-family:${esc(composeStack(declared))}`)
   const runFill = (r as DeckRun).fill
   if (runFill && runFill.kind === 'gradient') {
     const css = gradientTextCss(runFill)
@@ -182,7 +187,7 @@ export function buildSlideHtml(slide: DeckSlide, index: number, w: number, h: nu
     ? `background-image:url("${esc(bgUri)}");background-size:cover;background-position:center;background-color:${esc(bg)}`
     : `background:${esc(bg)}`
   const blocks = Array.isArray(slide.blocks) ? slide.blocks : []
-  let html = `<section class="slide" data-bp-slide="${index}" style="position:relative;width:${w}px;height:${h}px;box-sizing:border-box;overflow:hidden;${bgStyle};color:${esc(fg)};font-family:-apple-system,'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans SC','SimSun',sans-serif">`
+  let html = `<section class="slide" data-bp-slide="${index}" style="position:relative;width:${w}px;height:${h}px;box-sizing:border-box;overflow:hidden;${bgStyle};color:${esc(fg)};font-family:${DECK_SLIDE_STACK}">`
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i] as DeckBlock
     if (!b) continue
@@ -208,6 +213,9 @@ export function buildSlideHtml(slide: DeckSlide, index: number, w: number, h: nu
     } else blockStyle += `;overflow:hidden`
     if ((b as DeckBlock).color) blockStyle += `;color:${esc((b as DeckBlock).color as string)}`
     if (typeof (b as DeckBlock).size === 'number' && Number.isFinite((b as DeckBlock).size as number)) blockStyle += `;font-size:${(b as DeckBlock).size}px`
+    // Declared typefaces on the block (measured/imported decks) shape its inheriting paragraphs too.
+    const blockFonts = [(b as DeckBlock).latin, (b as DeckBlock).ea, (b as DeckBlock).cs].filter((f): f is string => typeof f === 'string' && f.length > 0)
+    if (blockFonts.length) blockStyle += `;font-family:${esc(composeStack(blockFonts))}`
     // --- fills ---
     const fill = (b as DeckBlock).fill
     if (fill && typeof fill === 'object') {
