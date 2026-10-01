@@ -28,6 +28,7 @@ import {
   composerApplyPushAttachment,
 } from './composerBridge'
 import { dropRemovedStaged } from './dropStagedUpload'
+import { isAttachInFlight, withAttachLock } from './attachSingleFlight'
 import QueueStrip from './QueueStrip'
 import { ContextUsageRing } from './ContextUsageRing'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
@@ -410,7 +411,7 @@ export default function ChatComposer({
     })
   }, [options, modelsLoading, modelOverride, store.activeSessionId, dispatch, lastChatModel])
 
-  const handleUpload = useCallback(async () => {
+  const handleUploadUnlocked = useCallback(async () => {
     if (!store.activeSessionId) {
       msg.warning(t(locale, 'composer.needTask'))
       return
@@ -451,6 +452,18 @@ export default function ChatComposer({
     setPendingAttachments((prev) => [...prev, ...atts])
     for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
   }, [store.activeSessionId, locale, msg, pendingAttachments])
+
+  // #21: a second paperclip click while the first picker is still open opened a
+  // second native dialog and raced the first upload's materialisation. Main now
+  // survives that race (it resolves the destination after the picker); this keeps
+  // the double dialog from happening at all. No session yet → let the inner body
+  // raise its usual "select a task first" warning.
+  const handleUpload = useCallback(async () => {
+    const sid = store.activeSessionId
+    if (!sid) return handleUploadUnlocked()
+    if (isAttachInFlight(sid)) return
+    await withAttachLock(sid, handleUploadUnlocked)
+  }, [store.activeSessionId, handleUploadUnlocked])
 
   const send = useCallback(() => {
     const trimmed = textRef.current.trim()

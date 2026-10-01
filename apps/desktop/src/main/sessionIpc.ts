@@ -1,7 +1,7 @@
 import { ipcMain, dialog, BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { basename, join } from 'node:path'
-import { existsSync, statSync, copyFileSync, mkdirSync } from 'node:fs'
+import { existsSync, statSync, copyFileSync } from 'node:fs'
 import { computeSessionPrune } from '@fatiao/shared'
 import { isTrustedSender } from './ipcSender'
 import { importSessionCwdFile } from './artifact/tools'
@@ -14,11 +14,11 @@ import {
   listExistingSessionIds,
   listIndexEntries,
   listDeletedIds,
-  sessionStagingRootAbs,
   dropStagedUpload,
   pruneStagedUploads,
   scheduleSessionDirCleanup,
 } from './session/store'
+import { resolveUploadsTarget } from './session/uploadTarget'
 import { clearSession as clearPackSession } from './pluginHost/packHooks'
 import { runRegistry } from './agent/runRegistry'
 import { endAskUserRunContext } from './agent/askUserUi'
@@ -470,13 +470,15 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
 
       const { sessionId } = parsed.data
       // Attach before send: a session without an index entry has no folder yet,
-      // so uploads go to `sessions/.staging/<id>/uploads/`. The first send
-      // (ensureSessionDir) moves them into the real folder — same relative
-      // layout, so uploads/<name> stays valid and no empty session is created.
-      const entry = getSessionEntry(sessionId)
-      const cwdForUploads = entry ? ensureSessionDir(sessionId).absolutePath : sessionStagingRootAbs(sessionId)
-      const uploadsDir = join(cwdForUploads, 'uploads')
-      mkdirSync(uploadsDir, { recursive: true })
+      // so uploads stage in `sessions/.staging/<id>/uploads/`. The first send (or
+      // the first attach of a draft, which materialises it) moves them into the
+      // real folder — same relative layout, so uploads/<name> stays valid and no
+      // empty session is created.
+      //
+      // The destination is resolved AFTER the picker returns, not here: the modal
+      // can stay open for seconds, and by then this session may have been
+      // materialised — which deletes `.staging/<id>` out from under the copy
+      // (issue #21: two attach clicks in flight, second one died with ENOENT).
 
       // Pass the window (sheet mode): an app-modal panel with no parent can stay
       // invisible while it blocks the whole app — attach looked like a hang and
@@ -494,6 +496,8 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         ? await dialog.showOpenDialog(win, openOpts)
         : await dialog.showOpenDialog(openOpts)
       if (r.canceled || !r.filePaths.length) return success([])
+
+      const { cwdForUploads, uploadsDir } = resolveUploadsTarget(sessionId)
 
       const out: UploadValue[] = []
       for (const p of r.filePaths) {

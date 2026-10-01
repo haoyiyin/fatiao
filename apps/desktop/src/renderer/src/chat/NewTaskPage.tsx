@@ -14,6 +14,7 @@ import {
 } from './composerFocus'
 import { composerRegister, composerApplySetDraft, composerApplyPushAttachment } from './composerBridge'
 import { dropRemovedStaged } from './dropStagedUpload'
+import { isAttachInFlight, withAttachLock, DRAFT_ATTACH_KEY } from './attachSingleFlight'
 import { shuffleSuggestionKeys } from './suggestionChips'
 import { PermissionControls, ProjectSelect, ATTACHMENT_MAX } from './ChatComposer'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
@@ -165,7 +166,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     setPendingAttachments(atts)
   }, [store.activeSessionId, pendingAttachments])
 
-  const handleAttach = useCallback(async () => {
+  const handleAttachUnlocked = useCallback(async () => {
     // NOTE: no session/create dispatch here — see pendingDraftSidRef. The session
     // is created (and the draft handed over) only once the upload resolves, so
     // the text the user typed stays on screen while the file picker is open.
@@ -222,6 +223,15 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       for (const a of files) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
     }
   }, [store.activeSessionId, dispatch, locale, msg, pendingAttachments])
+
+  // #21: one picker at a time on this page — the draft's session id is created
+  // inside the inner body, so the page is the lock key. Main survives the race
+  // (it resolves the destination after the picker); this stops a second click
+  // from stacking another native dialog on top of the first.
+  const handleAttach = useCallback(async () => {
+    if (isAttachInFlight(DRAFT_ATTACH_KEY)) return
+    await withAttachLock(DRAFT_ATTACH_KEY, handleAttachUnlocked)
+  }, [handleAttachUnlocked])
 
   const send = useCallback(async () => {
     if (submittingRef.current) return
