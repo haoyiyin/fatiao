@@ -52,6 +52,11 @@ export function normalizeAccount(raw, fallbackId = '') {
     // Display identity, cached from the account's own config.json after pairing
     // (the UI shows it without opening every account directory).
     accountId: str(r.accountId),
+    // The STABLE WeChat account identity (`ilink_user_id`), cached in the row so
+    // pairing dedupe (and the pack's one-time self-heal) never need to open every
+    // account directory. `accountId` above is `ilink_bot_id` — minted FRESH on
+    // every login — so it must only ever be a secondary match.
+    userId: str(r.userId),
     // The last sender the allowlist turned away: the page offers 「允许 TA」 with
     // it (an empty allowlist is fail-closed, so without this the drop is silent).
     lastDenied: r.lastDenied && typeof r.lastDenied === 'object' ? { id: str(r.lastDenied.id), at: Number(r.lastDenied.at) || 0 } : null,
@@ -133,11 +138,30 @@ export function getAccount(dataDir, botId) {
 }
 
 /**
- * The record that already owns one WeChat account identity (accountId, e.g.
- * `ilink_bot_id`), or null. DEDUPE KEY for pairing: the same WeChat account must
- * never get a second record — pairing to an existing identity must write into
- * THAT record and hand its id back (the create flow then adopts it and `bind()`
- * moves the account off its previous agent).
+ * The record that already owns one WeChat ACCOUNT IDENTITY, or null. The STABLE
+ * key is `userId` (`ilink_user_id`, constant across re-logins); `accountId`
+ * (`ilink_bot_id`) is minted fresh on EVERY login and is kept only as a
+ * SECONDARY match for records written before the stable key existed. DEDUPE KEY
+ * for pairing: the same WeChat account must never get a second record.
+ *
+ * Row-only: an older record (e.g. the pre-multi-account `account`) may hold its
+ * identity ONLY in `accounts/<id>/config.json`, which index.js reads as a
+ * fallback after this lookup.
+ */
+export function getAccountByIdentity(dataDir, identity) {
+  const userId = str(identity?.userId).trim()
+  const accountId = str(identity?.accountId).trim()
+  if (!userId && !accountId) return null
+  return (
+    readAccounts(dataDir).bots.find(
+      (b) => (userId && str(b.userId).trim() === userId) || (accountId && str(b.accountId).trim() === accountId),
+    ) || null
+  )
+}
+
+/**
+ * Secondary / back-compat lookup by `accountId` alone (`ilink_bot_id`). Prefer
+ * `getAccountByIdentity`, which also matches the stable `userId`.
  */
 export function getAccountByAccountId(dataDir, accountId) {
   const acc = str(accountId).trim()

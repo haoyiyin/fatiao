@@ -56,7 +56,7 @@ import {
   LEGACY_ACCOUNT_ID,
   addAccount,
   getAccount,
-  getAccountByAccountId,
+  getAccountByIdentity,
   listAccounts,
   patchAccountRuntime,
   removeAccount,
@@ -173,7 +173,16 @@ export function createRuntime(deps) {
   function onPaired(botId, acc) {
     try {
       setAccountEnabled(dataDir(), botId, true)
-      patchAccountRuntime(dataDir(), botId, { accountId: str(acc?.accountId), lastError: '', lastErrorAt: 0 })
+      // Persist BOTH identity keys on the record ROW: userId is the stable one
+      // (future dedupe needs no per-account read); accountId stays for display /
+      // back-compat. The per-account account.json/config.json are written by the
+      // login flow's store.writeAccount.
+      patchAccountRuntime(dataDir(), botId, {
+        accountId: str(acc?.accountId),
+        userId: str(acc?.userId),
+        lastError: '',
+        lastErrorAt: 0,
+      })
     } catch (e) {
       warnOnce(`paired:${botId}`, `could not enable account ${botId}: ${describeError(e)}`)
     }
@@ -377,11 +386,25 @@ export function createRuntime(deps) {
       botId,
       startPolling: () => start(),
       onPaired,
-      // Identity dedupe: is this scanning account already on file under another
-      // record? (returns its id, or '').
-      ownerOfAccountId: (accountId, draftId) => {
-        const existing = getAccountByAccountId(dataDir(), accountId)
-        return existing && existing.id !== draftId ? existing.id : ''
+      // Identity dedupe: does this scanning WeChat ACCOUNT already own a record?
+      // The STABLE key is userId (`ilink_user_id`, constant across re-logins);
+      // accountId (`ilink_bot_id`) is minted fresh on every login and is only a
+      // secondary match. A record's identity lives in the bots.json row (written
+      // by pairing) OR — for records paired before that field existed — only in
+      // accounts/<id>/config.json, so we read BOTH (row first).
+      ownerOfIdentity: (identity, draftId) => {
+        const userId = str(identity?.userId).trim()
+        const accountId = str(identity?.accountId).trim()
+        if (!userId && !accountId) return ''
+        const rowHit = getAccountByIdentity(dataDir(), { userId, accountId })
+        if (rowHit && rowHit.id !== draftId) return rowHit.id
+        for (const rec of accountRecords()) {
+          if (rec.id === draftId) continue
+          const cfg = store.readAccountConfig(rec.id)
+          if (userId && str(cfg.userId).trim() === userId) return rec.id
+          if (accountId && str(cfg.accountId).trim() === accountId) return rec.id
+        }
+        return ''
       },
       onAdopted,
       warn: (message) => deps.warn(message),

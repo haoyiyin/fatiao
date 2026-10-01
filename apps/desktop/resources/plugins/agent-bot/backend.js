@@ -33,7 +33,7 @@ import { fileURLToPath } from 'node:url'
 
 import { MAX_AGENTS, NAME_MAX, addAgent, defaultAgentName, getAgent, listAgents, removeAgent, updateAgent } from './agents.js'
 import { bindingForAgent, bindingForBot, listBindings, unbindAgent } from './bindings.js'
-import { clearAgentChannel, channelInfo, readBotIds, removeBotsAddedAfter, setAgentChannel } from './channelset.js'
+import { clearAgentChannel, channelInfo, readBotIds, reconcileAllChannelAccounts, reconcileChannelAccounts, removeBotsAddedAfter, setAgentChannel } from './channelset.js'
 import { migrateLegacyChannels } from './migrate.js'
 import {
   clearOnboarding,
@@ -85,6 +85,13 @@ const runtimes = new Map()
 /** id -> channel module (for label/caps) */
 const modules = new Map()
 let discovery = null
+/**
+ * Channels whose ONE-TIME account self-repair already ran in this module
+ * instance. Cleared on every bindRoot, so "once per channel after startup" is
+ * once per data-root binding — a re-bind replays it, an already-repaired channel
+ * is skipped (a no-op run is cheap, but this keeps the intent explicit).
+ */
+const reconciled = new Set()
 
 function str(v) {
   return typeof v === 'string' ? v : ''
@@ -173,6 +180,8 @@ async function bindRoot(root) {
   }
   runtimes.clear()
   modules.clear()
+  // A fresh binding re-arms the one-time account self-repair for every channel.
+  reconciled.clear()
 
   DEPS = createChannelDeps({
     dataRoot: DATA_ROOT,
@@ -237,6 +246,32 @@ async function stopAll() {
     } catch {
       /* best-effort */
     }
+  }
+}
+
+/**
+ * One-time account self-repair (MAIN seat only): remove the duplicate records and
+ * empty dead drafts a pairing bug can leave behind, BEFORE a channel starts
+ * answering. Idempotent, traceable (an event per retirement) and fail-soft — a
+ * repair error is warned, never blocks startup. Once per channel per binding.
+ */
+async function reconcileAccounts() {
+  if (isWorkerSeat() || !DEPS) return []
+  const todo = [...runtimes.keys()].filter((channel) => !reconciled.has(channel))
+  if (todo.length === 0) return []
+  // Mark first: a re-entrant call while this one is awaiting must not double-run.
+  for (const channel of todo) reconciled.add(channel)
+  try {
+    return await reconcileAllChannelAccounts({
+      dataDir: dataDir(),
+      channels: todo,
+      infoFor,
+      runtimeFor: (channel) => runtimes.get(str(channel)) || null,
+      warn,
+    })
+  } catch (e) {
+    warn(`account self-repair failed: ${e instanceof Error ? e.message : String(e)}`)
+    return []
   }
 }
 
@@ -1419,6 +1454,9 @@ export function register(bridge) {
     if (DATA_ROOT) {
       await bindRoot(DATA_ROOT)
       await sync()
+      // Repair invalid account state before anything starts answering (the host
+      // calls this right after register, so it beats the app-ready replay).
+      await reconcileAccounts()
     }
     return { ok: true }
   })
@@ -1433,6 +1471,9 @@ export function register(bridge) {
       if (type === 'app-ready' || type === 'plugin-enabled') {
         if (!DEPS && DATA_ROOT) await bindRoot(DATA_ROOT)
         const snapshot = await sync()
+        // One-time account self-repair, after the runtimes are up (their teardown
+        // stops a retired account's poller) and before the cron tick fires.
+        await reconcileAccounts()
         // Start the per-agent cron tick AFTER the runtimes are up (its fires need
         // the room deps the bind/ sync produced). startCron is idempotent, so a
         // host that emits both events still runs exactly one tick.
@@ -1474,4 +1515,20 @@ export const __cron = {
   resetNow: () => {
     nowFn = Date.now
   },
+}
+
+/**
+ * TEST SEAM for the one-time account self-repair. `run` is the very function the
+ * app-ready / setDataRoot paths call (once per channel per binding); `reset`
+ * removes a channel from that once-set so a selfcheck can drive a second run and
+ * prove idempotency (mirrors `__cron.resetNow`). `reconcile` calls one channel
+ * directly, bypassing the once-set, when a fixture must be repaired in place.
+ */
+export const __repair = {
+  run: reconcileAccounts,
+  reset: (channel) => {
+    if (channel === undefined) reconciled.clear()
+    else reconciled.delete(str(channel))
+  },
+  reconcile: reconcileChannelAccounts,
 }

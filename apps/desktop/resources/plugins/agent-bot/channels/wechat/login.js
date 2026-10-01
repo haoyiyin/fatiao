@@ -70,9 +70,11 @@ export function pairingPatch(cfg, acc) {
  *   botId: string,                          // the account this flow signs in
  *   startPolling: (botId: string) => Promise<any>,  // kicked after a confirmed pairing
  *   onPaired?: (botId: string, acc: object) => void, // enable record / patch accountId
- *   ownerOfAccountId?: (accountId: string, draftBotId: string) => string,
+ *   ownerOfIdentity?: (identity: { userId: string, accountId: string }, draftBotId: string) => string,
  *     // DEDUPE: the id of an EXISTING record that already owns this WeChat
- *     // identity, or '' (mapped to index.js's accounts.json lookup)
+ *     // ACCOUNT identity, or '' (mapped to index.js's record lookup). The STABLE
+ *     // key is `userId` (`ilink_user_id`); `accountId` (`ilink_bot_id`) is a
+ *     // per-login bot id kept only as a secondary match.
  *   onAdopted?: (draftBotId: string, existingBotId: string, acc: object) => void,
  *     // index.js owns the I/O of an adoption: move the credential onto the
  *     // existing record and retire this draft (record + store dir)
@@ -88,7 +90,9 @@ export function createLoginFlow(deps) {
   const onPaired = typeof deps.onPaired === 'function' ? deps.onPaired : () => {}
   // Identity dedupe: pairing the SAME WeChat account again must never allocate a
   // second record — it hands the existing id back so the create flow adopts it.
-  const ownerOfAccountId = typeof deps.ownerOfAccountId === 'function' ? deps.ownerOfAccountId : () => ''
+  // The scrutinee is the scanned ACCOUNT identity ({ userId, accountId }), not a
+  // bare accountId: `ilink_bot_id` changes on every login, `ilink_user_id` does not.
+  const ownerOfIdentity = typeof deps.ownerOfIdentity === 'function' ? deps.ownerOfIdentity : () => ''
   const onAdopted = typeof deps.onAdopted === 'function' ? deps.onAdopted : () => {}
   const now = deps.getTicker ?? Date.now
 
@@ -234,10 +238,13 @@ export function createLoginFlow(deps) {
   async function finishLogin(myGen, confirmed, base) {
     const acc = parseAccount(confirmed)
     // DEDUPE BY ACCOUNT IDENTITY (frozen): this WeChat account may already own a
-    // record (paired by an older agent). Never write a second record — write into
-    // the EXISTING one and hand its id back, so the create flow adopts it and
-    // `bind()` moves the account off its previous owner (old agent goes offline).
-    const owner = String(ownerOfAccountId(acc.accountId, botId) || '')
+    // record (paired by an older agent). The STABLE identity is `userId`
+    // (`ilink_user_id`, constant across re-logins); `accountId` (`ilink_bot_id`)
+    // is minted fresh on every login and only kept as a secondary match. Never
+    // write a second record — write into the EXISTING one and hand its id back,
+    // so the create flow adopts it and `bind()` moves the account off its
+    // previous owner (old agent goes offline).
+    const owner = String(ownerOfIdentity({ userId: acc.userId, accountId: acc.accountId }, botId) || '')
     if (owner && owner !== botId) {
       // Retire this draft flow; index.js's onAdopted moves the credential and
       // deletes the draft record + its private store dir.

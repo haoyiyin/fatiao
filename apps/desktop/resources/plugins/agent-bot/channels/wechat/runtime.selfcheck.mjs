@@ -137,6 +137,9 @@ function writeAccountState(botId, patch) {
 function writeBots(bots, nextNum = 3) {
   writeJson(botsFile, { version: 1, nextNum, bots })
 }
+function readBotsRow(botId) {
+  return (readJson(botsFile).bots || []).find((b) => b.id === botId) || null
+}
 function botRow(id, label, accountId, enabled = true) {
   return { id, label, enabled, createdAt: Date.now(), accountId }
 }
@@ -992,6 +995,99 @@ await check('transfer: bind() moves the account to the new agent; the old agent 
   assert.equal(bindingForAgent(packData, agentA.id), null, 'the old agent lost the binding (offline)')
   assert.equal(runtime.agentIdForBot(BOT_A), agentC.id)
   assert.equal((await runtime.service('botsList')).bots.filter((b) => b.id === BOT_A).length, 1, 'still exactly one record for the account')
+})
+
+// ── 17. dedupe keys on the STABLE identity (userId), not the per-login bot id ──
+
+// A record in the OLD shape: identity only in accounts/<id>/config.json.
+const LEGACY_ID = 'legacy1'
+const LEGACY_USER = 'legacy-owner@im.wechat'
+
+await check('re-scan: SAME Ilink userId + DIFFERENT ilink_bot_id still ADOPTS the record', async () => {
+  // Regression that shipped 0.3.3: the key was accountId (ilink_bot_id), which is
+  // minted fresh on EVERY login, so a second scan never matched the existing
+  // record and duplicated it. Here the bot id DIFFERS from BOT_A's current one;
+  // only the stable ilink_user_id can identify the owner.
+  const draft = await runtime.service('botsAdd', { label: '换绑再扫' })
+  const id = draft.id
+  const code = readAccountState(id).qr.qrcode
+  server.qrStatusByCode[code].push({
+    status: 'confirmed',
+    ilink_bot_id: 'bot-legacy-reissued@im.bot', // DIFFERENT from BOT_A's current id
+    bot_token: 'TOKEN-RESCAN',
+    baseurl: 'https://ilinkai.weixin.qq.com',
+    ilink_user_id: 'ownerA@im.wechat', // SAME stable identity
+  })
+  await waitFor(async () => !(await runtime.service('botsList')).bots.some((b) => b.id === id), 12000, 'draft retired')
+  assert.equal((await runtime.service('botsList')).bots.some((b) => b.id === id), false, 'the duplicate draft record is gone')
+  assert.equal(existsSync(acctDir(id)), false, 'the duplicate draft store dir is gone')
+  const rows = readJson(botsFile).bots
+  assert.equal(rows.filter((b) => b.userId === 'ownerA@im.wechat').map((b) => b.id).join(','), BOT_A, 'exactly ONE record owns the stable userId')
+  assert.equal(readAccountConfig(BOT_A).botToken, 'TOKEN-RESCAN', 'the credential was written into the EXISTING record')
+  assert.equal(readAccountConfig(BOT_A).accountId, 'bot-legacy-reissued@im.bot', 'the existing record now carries the fresh bot id')
+  assert.equal(readBotsRow(BOT_A).userId, 'ownerA@im.wechat', 'the row caches the stable userId (next match needs no per-account read)')
+  const pairing = status().pairing
+  assert.deepEqual(
+    [pairing && pairing.botId, pairing && pairing.draftId, pairing && pairing.adopted],
+    [BOT_A, id, true],
+    'the adapter hands back the EXISTING botId, not the fresh draft',
+  )
+})
+
+await check('legacy record whose identity lives ONLY in accounts/<id>/config.json is still matched', async () => {
+  // Inject a record in the OLD shape (like the user's legacy `account`): the row
+  // carries only accountId, while the STABLE userId lives ONLY in the account's
+  // own config.json. A re-scan must still find it by that stored userId; the
+  // scanned bot id differs, so the row's accountId cannot match either.
+  const doc = readJson(botsFile)
+  writeJson(botsFile, { ...doc, bots: [...doc.bots, botRow(LEGACY_ID, '老账号', 'legacy-bot-old@im.bot')] })
+  writeAccountConfig(LEGACY_ID, {
+    baseUrl: 'https://ilinkai.weixin.qq.com',
+    accountId: 'legacy-bot-old@im.bot',
+    userId: LEGACY_USER,
+    dmPolicy: 'allowlist',
+    allowedUserIds: '',
+  })
+  assert.ok(!readBotsRow(LEGACY_ID).userId, 'precondition: no stable userId on the row')
+  assert.equal(readAccountConfig(LEGACY_ID).userId, LEGACY_USER, 'precondition: the identity lives in config.json only')
+  const draft = await runtime.service('botsAdd', { label: '老记录再扫' })
+  const id = draft.id
+  const code = readAccountState(id).qr.qrcode
+  server.qrStatusByCode[code].push({
+    status: 'confirmed',
+    ilink_bot_id: 'legacy-bot-reissued@im.bot', // different bot id → row accountId cannot match
+    bot_token: 'TOKEN-LEGACY-CFG',
+    baseurl: 'https://ilinkai.weixin.qq.com',
+    ilink_user_id: LEGACY_USER, // present only in LEGACY_ID's config.json
+  })
+  await waitFor(async () => !(await runtime.service('botsList')).bots.some((b) => b.id === id), 12000, 'legacy draft retired')
+  assert.equal((await runtime.service('botsList')).bots.some((b) => b.id === id), false, 'the draft was retired into the existing record')
+  assert.equal(existsSync(acctDir(id)), false, 'the draft store dir is gone')
+  assert.equal(readAccountConfig(LEGACY_ID).botToken, 'TOKEN-LEGACY-CFG', 'the credential went into the EXISTING legacy record')
+  assert.equal(status().pairing?.botId, LEGACY_ID, 'the adapter returns the existing record id')
+})
+
+await check('a DIFFERENT WeChat identity is NOT merged (no over-match)', async () => {
+  const before = readJson(botsFile).bots.length
+  const draft = await runtime.service('botsAdd', { label: '全新账号' })
+  const id = draft.id
+  const code = readAccountState(id).qr.qrcode
+  server.qrStatusByCode[code].push({
+    status: 'confirmed',
+    ilink_bot_id: 'bot-stranger@im.bot',
+    bot_token: 'TOKEN-STRANGER',
+    baseurl: 'https://ilinkai.weixin.qq.com',
+    ilink_user_id: 'stranger@im.wechat', // matches NO existing record on either key
+  })
+  await waitFor(() => readAccountConfig(id).botToken === 'TOKEN-STRANGER', 12000, 'stranger paired in place')
+  const rows = readJson(botsFile).bots
+  assert.equal(rows.some((b) => b.id === id), true, 'a distinct identity gets its OWN record (never retired as a duplicate)')
+  assert.equal(rows.length, before + 1, 'exactly one new record; nothing merged')
+  assert.equal(readBotsRow(id).accountId, 'bot-stranger@im.bot', 'the new record carries its own bot id')
+  assert.equal(readBotsRow(id).userId, 'stranger@im.wechat', 'the new record carries its own stable userId')
+  // The pre-existing identities are untouched (different userIds never cross-match).
+  assert.equal(readBotsRow(BOT_A).userId, 'ownerA@im.wechat', 'BOT_A keeps its record')
+  assert.equal(readBotsRow(LEGACY_ID).userId, LEGACY_USER, 'the legacy record keeps its identity')
 })
 
 // ── teardown ──

@@ -223,7 +223,10 @@ async function channelCaps(id) {
   return (st.channels.find((c) => c.channel === id) || {}).caps || {}
 }
 // The documented test seam: drive the per-agent cron with an injected clock.
-const { __cron } = backend
+const { __cron, __repair } = backend
+// The channel event ring + the binding store, read as the app does.
+const { readEventRing } = await import(pathToFileURL(join(packDir, 'channels', 'registry.js')).href)
+const { bind: bindDirect } = await import(pathToFileURL(join(packDir, 'bindings.js')).href)
 
 await check('register() exposes the v7 PORT A surface + its tools', () => {
   for (const name of [
@@ -1567,6 +1570,190 @@ await check('`run` returns immediately while the agent turn never settles', asyn
     agentRunBehavior = 'resolve'
   }
   await call('agentsRemove', { agentId: a.agent.id })
+})
+
+await check('one-time account self-repair: the user machine state (account + w2 + w4) keeps w4, retires the rest', async () => {
+  const sid = (v) => (typeof v === 'string' ? v : '')
+  const wxDir = join(packDir, 'data', 'channels', 'wechat')
+  const wxBots = () => {
+    const raw = JSON.parse(readFileSync(join(wxDir, 'bots.json'), 'utf8'))
+    return Array.isArray(raw) ? raw : raw.bots
+  }
+  const USER_ID = 'o9cq8015BYqzizonj5tR8WfzV__Y@im.wechat'
+  const writeAccountFiles = (id, { config, state }) => {
+    const dir = join(wxDir, 'accounts', id)
+    mkdirSync(dir, { recursive: true })
+    if (config) writeFileSync(join(dir, 'config.json'), JSON.stringify(config, null, 2))
+    if (state) writeFileSync(join(dir, 'state.json'), JSON.stringify(state, null, 2))
+  }
+  const NOW = Date.now()
+
+  // ── the user's exact machine state ──────────────────────────────────────────
+  // `account` (old owner, same userId, its upstream token already replaced →
+  // expired) + `w4` (new owner, live token) share ONE identity; `w2` is an empty,
+  // unbound, disabled draft.
+  mkdirSync(wxDir, { recursive: true })
+  let doc = { version: 1, nextNum: 5, bots: [] }
+  try {
+    doc = JSON.parse(readFileSync(join(wxDir, 'bots.json'), 'utf8'))
+  } catch {
+    /* first write */
+  }
+  const keptRows = (Array.isArray(doc?.bots) ? doc.bots : []).filter(
+    (b) => !['account', 'w2', 'w4'].includes(sid(b?.id)),
+  )
+  writeFileSync(
+    join(wxDir, 'bots.json'),
+    JSON.stringify(
+      {
+        version: 1,
+        nextNum: Math.max(Number(doc?.nextNum) || 0, 5),
+        bots: [
+          ...keptRows,
+          // The rows carry NO userId (the real machine keeps it only in the
+          // account config) — the repair must fall back to config.json.
+          { id: 'account', label: 'c5d678f6a75f@im.bot', enabled: true, createdAt: 1000, accountId: 'c5d678f6a75f@im.bot' },
+          { id: 'w2', label: '微信', enabled: false, createdAt: 2000, accountId: '' },
+          { id: 'w4', label: '微信', enabled: true, createdAt: 3000, accountId: '91a2e7c5a4aa@im.bot' },
+        ],
+      },
+      null,
+      2,
+    ),
+  )
+  writeAccountFiles('account', {
+    config: { botToken: 'tok-old', accountId: 'c5d678f6a75f@im.bot', userId: USER_ID, dmPolicy: 'allowlist' },
+    state: { pausedUntil: NOW + 3600_000, lastError: '登录已过期（-14）：请重新扫码登录', lastErrorAt: NOW },
+  })
+  writeAccountFiles('w4', {
+    config: { botToken: 'tok-new', accountId: '91a2e7c5a4aa@im.bot', userId: USER_ID, dmPolicy: 'allowlist' },
+    state: { lastEventAt: NOW },
+  })
+  writeAccountFiles('w2', { config: {}, state: {} }) // botsAdd materializes the draft dir
+
+  const oldAgent = (await call('agentsAdd', { agent: { name: '旧主' } })).agent
+  const newAgent = (await call('agentsAdd', { agent: { name: '新主' } })).agent
+  bindDirect(join(packDir, 'data'), { agentId: oldAgent.id, channel: 'wechat', botId: 'account' })
+  bindDirect(join(packDir, 'data'), { agentId: newAgent.id, channel: 'wechat', botId: 'w4' })
+
+  // ── run the REAL app-start path (the host calls this on every launch) ────────
+  __repair.reset('wechat')
+  await lifecycle[0]({ type: 'app-ready' })
+
+  // exactly ONE record for that identity, and it is w4
+  const ids = wxBots().map((b) => sid(b.id))
+  assert.ok(ids.includes('w4'), 'w4 (live token) is kept')
+  assert.equal(ids.includes('account'), false, 'the duplicate old record is gone from the list')
+  assert.equal(ids.includes('w2'), false, 'the empty dead draft is gone from the list')
+  assert.equal(wxBots().filter((b) => sid(b.id) === 'w4').length, 1, 'exactly one record for that userId')
+
+  // the old agent lost the account; the new agent keeps w4
+  const binds = (await call('bindingsList', {})).bindings
+  assert.equal(binds.some((b) => b.agentId === oldAgent.id), false, 'the old agent has NO binding (reads offline)')
+  assert.deepEqual(
+    binds.filter((b) => b.agentId === newAgent.id),
+    [{ agentId: newAgent.id, channel: 'wechat', botId: 'w4' }],
+    'the new agent keeps w4',
+  )
+
+  // credentials were MOVED, never silently deleted
+  const retiredRoot = join(wxDir, 'accounts', '.retired')
+  const retiredDirs = readdirSync(retiredRoot).filter((n) => n.startsWith('account-'))
+  assert.ok(retiredDirs.length >= 1, `accounts/account/ was moved to accounts/.retired/ (got ${readdirSync(retiredRoot).join(',')})`)
+  const preserved = JSON.parse(readFileSync(join(retiredRoot, retiredDirs[0], 'config.json'), 'utf8'))
+  assert.equal(preserved.userId, USER_ID, 'the retired credential (userId) is preserved')
+  assert.equal(preserved.botToken, 'tok-old', 'the retired token is preserved')
+  assert.equal(existsSync(join(wxDir, 'accounts', 'account')), false, 'the live dir is gone (no poller can read it)')
+  assert.equal(existsSync(join(wxDir, 'accounts', 'w2')), false, 'the dead draft dir is gone too')
+
+  // ONE account-merged ring event naming kept/retired/channel/identity, plus the
+  // dead draft traced under its own reason.
+  const ring = readEventRing(packDir)
+  const merges = ring.filter((e) => e.reason === 'account-merged' && e.channel === 'wechat')
+  assert.equal(merges.length, 1, `exactly one account-merged event (got ${merges.length})`)
+  assert.equal(merges[0].keptId, 'w4', 'the event names the kept id')
+  assert.equal(merges[0].retiredId, 'account', 'the event names the retired id')
+  assert.equal(merges[0].identity, USER_ID, 'the event names the identity')
+  const drafts = ring.filter((e) => e.reason === 'account-draft-retired' && e.channel === 'wechat')
+  assert.equal(drafts.length, 1, 'the dead draft is traced')
+  assert.equal(drafts[0].retiredId, 'w2')
+
+  // idempotent: a second repair run changes nothing
+  const beforeBots = JSON.stringify(wxBots())
+  const beforeRetired = readdirSync(retiredRoot).sort().join(',')
+  __repair.reset('wechat')
+  const second = await __repair.run()
+  assert.ok(
+    Array.isArray(second) && second.some((r) => r.channel === 'wechat' && r.retired.length === 0),
+    'the second run reports nothing retired',
+  )
+  assert.equal(JSON.stringify(wxBots()), beforeBots, 'records are unchanged')
+  assert.equal(readdirSync(retiredRoot).sort().join(','), beforeRetired, 'no second retired dir')
+  assert.equal(
+    readEventRing(packDir).filter((e) => e.reason === 'account-merged' && e.channel === 'wechat').length,
+    1,
+    'no second event',
+  )
+
+  // cleanup: the fixture agents leave (their surviving record goes with them)
+  await call('agentsRemove', { agentId: oldAgent.id })
+  await call('agentsRemove', { agentId: newAgent.id })
+})
+
+await check('one-time account self-repair: two records with DIFFERENT identities and different owners are both kept', async () => {
+  const sid = (v) => (typeof v === 'string' ? v : '')
+  const sigDir = join(packDir, 'data', 'channels', 'signal')
+  const sigBots = () => {
+    const raw = JSON.parse(readFileSync(join(sigDir, 'bots.json'), 'utf8'))
+    return Array.isArray(raw) ? raw : raw.bots
+  }
+  mkdirSync(sigDir, { recursive: true })
+  let doc = { version: 1, nextNum: 4, bots: [] }
+  try {
+    doc = JSON.parse(readFileSync(join(sigDir, 'bots.json'), 'utf8'))
+  } catch {
+    /* first write */
+  }
+  const keptRows = (Array.isArray(doc?.bots) ? doc.bots : []).filter((b) => !['s2', 's3'].includes(sid(b?.id)))
+  writeFileSync(
+    join(sigDir, 'bots.json'),
+    JSON.stringify(
+      {
+        version: 1,
+        nextNum: Math.max(Number(doc?.nextNum) || 0, 4),
+        bots: [
+          ...keptRows,
+          { id: 's2', label: '号码一', enabled: true, createdAt: 5000, account: '+15550000001', hasAccount: true },
+          { id: 's3', label: '号码二', enabled: true, createdAt: 6000, account: '+15550000002', hasAccount: true },
+        ],
+      },
+      null,
+      2,
+    ),
+  )
+  const a1 = (await call('agentsAdd', { agent: { name: '号码主一' } })).agent
+  const a2 = (await call('agentsAdd', { agent: { name: '号码主二' } })).agent
+  bindDirect(join(packDir, 'data'), { agentId: a1.id, channel: 'signal', botId: 's2' })
+  bindDirect(join(packDir, 'data'), { agentId: a2.id, channel: 'signal', botId: 's3' })
+
+  const beforeBots = JSON.stringify(sigBots())
+  __repair.reset('signal')
+  const report = await __repair.run()
+  const sigReport = report.find((r) => r.channel === 'signal')
+  assert.ok(sigReport, 'signal was repaired')
+  assert.deepEqual(sigReport.retired, [], 'nothing was retired — the identities differ')
+  assert.equal(JSON.stringify(sigBots()), beforeBots, 'both records survive unchanged')
+  const binds = (await call('bindingsList', {})).bindings
+  assert.deepEqual(binds.filter((b) => b.agentId === a1.id), [{ agentId: a1.id, channel: 'signal', botId: 's2' }])
+  assert.deepEqual(binds.filter((b) => b.agentId === a2.id), [{ agentId: a2.id, channel: 'signal', botId: 's3' }])
+  assert.equal(
+    readEventRing(packDir).filter((e) => e.channel === 'signal' && e.reason === 'account-merged').length,
+    0,
+    'no merge event for distinct identities',
+  )
+
+  await call('agentsRemove', { agentId: a1.id })
+  await call('agentsRemove', { agentId: a2.id })
 })
 
 await check('before-quit stops the cron tick; enabling starts exactly one interval', async () => {

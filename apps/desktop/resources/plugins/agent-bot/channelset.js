@@ -19,11 +19,11 @@
 // Everything else (validation, the single-account conflict, the binding row) is
 // identical in both seats, so the two paths cannot drift.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { getAgent } from './agents.js'
-import { bind, bindingForAgent, bindingForBot, listBindings, unbindAgent } from './bindings.js'
+import { bind, bindingForAgent, bindingForBot, listBindings, unbind, unbindAgent } from './bindings.js'
 import { clearSessionContextsFor } from './sessionmap-core.js'
 import { appendEvent } from './channels/registry.js'
 
@@ -360,4 +360,267 @@ export async function clearAgentChannel({ dataDir, agentId, infoFor, runtimeFor,
     clearAccount: true,
   })
   return { agentId, channel: previous.channel, botId: previous.botId }
+}
+
+// ── one-time account self-repair (multi-account channels) ────────────────────
+//
+// A pairing bug can leave TWO records for ONE upstream account — the SAME WeChat
+// userId / Signal phone — each believed to be online, plus a third, empty draft
+// with no owner. The account whose upstream token is still live is the one that
+// keeps answering; the older record is dead weight (its poller keeps running and
+// its agent still believes it owns the channel). `reconcileChannelAccounts`
+// cleans that state up once after startup:
+//
+//   1. group a channel's records by ACCOUNT IDENTITY — WeChat: `userId` (the
+//      stable ilink_user_id) from the row or `accounts/<id>/config.json`;
+//      Signal: the phone (`account`), itself stable. `accountId`
+//      (ilink_bot_id) is only a LAST resort for WeChat, because it is re-issued
+//      on every login and therefore cannot be the dedupe key;
+//   2. a record with an EMPTY identity and NO agent binding is a dead draft and
+//      is retired; an empty-identity record WITH a binding is left alone — it
+//      is unidentifiable, so guessing could retire a working account;
+//   3. in a group with more than one member KEEP exactly one — the HEALTHY one
+//      (state not error/expired/paused, and a newer state timestamp: that is the
+//      record whose upstream token is still live), else the one with an agent
+//      binding, else the newest `createdAt`;
+//   4. retire the rest: drop the record row, MOVE `accounts/<id>/` to
+//      `accounts/.retired/<id>-<ts>/` (credentials are kept for rollback, and no
+//      poller may read it again), unbind whatever agent held it (that agent then
+//      reads as offline/unbound), and append ONE ring event.
+//
+// Records alone in their identity group, and records whose identity differs from
+// every other, are NEVER touched. Fully idempotent: a second run changes nothing.
+
+/** Tolerant JSON read (a missing/corrupt file is `null`, never a throw). */
+function readJsonSafe(file) {
+  try {
+    return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null
+  } catch {
+    return null
+  }
+}
+
+function numOr0(v) {
+  const n = Number(v)
+  return Number.isFinite(n) ? n : 0
+}
+
+/** One account's private dir: `<dataDir>/channels/<channel>/accounts/<id>`. */
+function accountDirFor(dataDir, channel, botId) {
+  return join(String(dataDir), 'channels', str(channel), 'accounts', str(botId))
+}
+
+/** Rows of the channel store, unknown fields preserved; only rows with an id. */
+function readBotRows(dataDir, channel) {
+  const raw = readJsonSafe(botsFile(dataDir, channel))
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.bots) ? raw.bots : []
+  return list.filter((r) => r && typeof r === 'object' && str(r.id) !== '')
+}
+
+/**
+ * The stable upstream account identity of one record, or '' when it carries none
+ * anywhere (a pairing draft that never finished).
+ */
+export function accountIdentityOf(dataDir, channel, row) {
+  const ch = str(channel)
+  const dir = accountDirFor(dataDir, ch, row?.id)
+  const cfg = readJsonSafe(join(dir, 'config.json')) || {}
+  const acct = readJsonSafe(join(dir, 'account.json')) || {}
+  if (ch === 'wechat') {
+    // ilink_user_id is stable across logins; ilink_bot_id (accountId) is not, so
+    // accountId is only the last resort (legacy rows with no userId on disk).
+    return (
+      str(row?.userId).trim() ||
+      str(cfg.userId).trim() ||
+      str(acct.userId).trim() ||
+      str(row?.accountId).trim() ||
+      str(cfg.accountId).trim()
+    )
+  }
+  if (ch === 'signal') {
+    return str(row?.account).trim() || str(cfg.account).trim() || str(acct.account).trim()
+  }
+  return str(row?.accountId).trim() || str(cfg.accountId).trim()
+}
+
+/** Runtime health of one record, read from its own `state.json` (+ row facts). */
+export function accountHealthOf(dataDir, channel, row, now) {
+  const dir = accountDirFor(dataDir, channel, row?.id)
+  const st = readJsonSafe(join(dir, 'state.json')) || {}
+  const paused = numOr0(st.pausedUntil) > now
+  const limited = numOr0(st.rateLimitedUntil) > now
+  const errored = str(row?.lastError).trim() !== '' || str(st.lastError).trim() !== ''
+  const stamp = Math.max(
+    numOr0(st.lastEventAt),
+    numOr0(st.lastInboundAt),
+    numOr0(row?.lastInboundAt),
+    numOr0(st.lastErrorAt),
+    numOr0(row?.lastErrorAt),
+  )
+  return { healthy: !paused && !limited && !errored, stamp }
+}
+
+/** True when `a` should be KEPT over `b` (strict; ties keep the incumbent `b`). */
+function preferCandidate(a, b) {
+  if (a.health.healthy !== b.health.healthy) return a.health.healthy
+  if (a.health.stamp !== b.health.stamp) return a.health.stamp > b.health.stamp
+  if (a.hasBinding !== b.hasBinding) return a.hasBinding
+  return a.createdAt > b.createdAt
+}
+
+/**
+ * Retires ONE record: unbind, move its private dir out of the live tree, drop
+ * the row and stop its poller. Returns the retired dir (or ''), and never throws
+ * upward — a broken adapter teardown must still leave the row removed.
+ */
+async function retireRecord({ dataDir, channel, info, runtime, row, warn, now }) {
+  const id = str(row.id)
+  // 1. The old owner loses the account: unbind first, so the agent reads as
+  //    unbound/offline the moment the poller dies.
+  const binding = bindingForBot(dataDir, channel, id)
+  if (binding) {
+    try {
+      unbind(dataDir, { agentId: binding.agentId, channel, botId: id })
+    } catch (e) {
+      warn?.(`channel '${channel}' account '${id}' unbind failed: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+  // 2. Keep the credentials: MOVE the private dir out of the live tree BEFORE
+  //    the adapter's own teardown (the adapters delete it).
+  const live = accountDirFor(dataDir, channel, id)
+  let retiredTo = ''
+  if (existsSync(live)) {
+    const base = join(String(dataDir), 'channels', str(channel), 'accounts', '.retired')
+    let dest = join(base, `${id}-${now}`)
+    let n = 1
+    while (existsSync(dest)) dest = join(base, `${id}-${now}-${n++}`)
+    try {
+      mkdirSync(base, { recursive: true })
+      renameSync(live, dest)
+      retiredTo = dest
+    } catch (e) {
+      warn?.(`channel '${channel}' could not retire account '${id}': ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+  // 3. Stop the poller + drop the record via the adapter's own per-account
+  //    teardown; a channel that throws still loses the row via removeBotRow.
+  await removeChannelBot({ dataDir, info, runtime, botId: id, warn })
+  // 4. Belt & braces: the teardown must not leave a live dir behind (its writes
+  //    after the move could have recreated it). The credentials already live in
+  //    `.retired/`, so this removal is not silent.
+  if (existsSync(live)) {
+    try {
+      rmSync(live, { recursive: true, force: true })
+    } catch (e) {
+      warn?.(`channel '${channel}' leftover account dir '${id}' not removed: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+  return retiredTo
+}
+
+/**
+ * One-time self-repair of one multi-account channel's records. Idempotent and
+ * side-effect free when there is nothing to fix. Never throws: failures are
+ * warned and skipped. Returns a small report for the caller / selfcheck.
+ */
+export async function reconcileChannelAccounts({ dataDir, channel, info, runtime, warn, now = Date.now() }) {
+  const ch = str(channel)
+  const report = { channel: ch, kept: [], retired: [] }
+  if (!info || info.caps?.multiAccount !== true) return report
+  let rows
+  try {
+    rows = readBotRows(dataDir, ch)
+  } catch {
+    return report
+  }
+  if (rows.length === 0) return report
+
+  const entries = rows.map((row) => ({
+    row,
+    id: str(row.id),
+    createdAt: Number(row.createdAt) || 0,
+    identity: accountIdentityOf(dataDir, ch, row),
+    hasBinding: Boolean(bindingForBot(dataDir, ch, str(row.id))),
+    health: accountHealthOf(dataDir, ch, row, now),
+  }))
+
+  const groups = new Map()
+  const jobs = []
+  for (const e of entries) {
+    if (!e.identity) {
+      // Empty identity: only a record with NO binding is a dead draft. One that
+      // has an owner is left strictly alone (unidentifiable ≠ duplicate).
+      if (!e.hasBinding) jobs.push({ entry: e, kind: 'draft', identity: '', keptId: '' })
+      continue
+    }
+    const list = groups.get(e.identity)
+    if (list) list.push(e)
+    else groups.set(e.identity, [e])
+  }
+  for (const [identity, list] of groups) {
+    if (list.length < 2) continue // a record alone in its identity group is kept
+    const keeper = list.reduce((best, e) => (preferCandidate(e, best) ? e : best))
+    for (const e of list) if (e !== keeper) jobs.push({ entry: e, kind: 'merge', identity, keptId: keeper.id })
+  }
+
+  const retiredIds = new Set()
+  for (const job of jobs) {
+    const id = job.entry.id
+    try {
+      const retiredTo = await retireRecord({ dataDir, channel: ch, info, runtime, row: job.entry.row, warn, now })
+      retiredIds.add(id)
+      const merge = job.kind === 'merge'
+      appendEvent(dirname(String(dataDir)), {
+        channel: ch,
+        // A live identity merge keeps the `account-merged` name; a dead draft is
+        // traceable under its own reason so an identity merge stays countable.
+        reason: merge ? 'account-merged' : 'account-draft-retired',
+        botId: merge ? job.keptId : id,
+        from: id,
+        to: merge ? job.keptId : '',
+        keptId: merge ? job.keptId : '',
+        retiredId: id,
+        identity: job.identity,
+        detail: merge
+          ? `渠道「${ch}」账号「${job.identity}」有重复记录：保留「${job.keptId}」，回收「${id}」`
+          : `渠道「${ch}」回收未配对的空记录「${id}」`,
+      })
+      report.retired.push({ id, keptId: merge ? job.keptId : '', identity: job.identity, kind: job.kind, retiredTo })
+    } catch (e) {
+      warn?.(`channel '${ch}' account '${id}' self-repair failed: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+  report.kept = entries.filter((e) => !retiredIds.has(e.id)).map((e) => e.id)
+  if (report.retired.length > 0) {
+    warn?.(`channel '${ch}': account self-repair retired ${report.retired.map((r) => r.id).join(', ')}`)
+  }
+  return report
+}
+
+/**
+ * Runs the self-repair across several channels (skipping single-account ones and
+ * any channel whose registry entry failed to load). Per-channel fail-soft: one
+ * broken channel never stops the others.
+ */
+export async function reconcileAllChannelAccounts({ dataDir, channels, infoFor, runtimeFor, warn, now }) {
+  const out = []
+  for (const channel of Array.isArray(channels) ? channels : []) {
+    const info = typeof infoFor === 'function' ? infoFor(channel) : null
+    if (!info || info.caps?.multiAccount !== true) continue
+    try {
+      out.push(
+        await reconcileChannelAccounts({
+          dataDir,
+          channel,
+          info,
+          runtime: typeof runtimeFor === 'function' ? runtimeFor(channel) : null,
+          warn,
+          now,
+        }),
+      )
+    } catch (e) {
+      warn?.(`channel '${str(channel)}' account self-repair failed: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+  return out
 }

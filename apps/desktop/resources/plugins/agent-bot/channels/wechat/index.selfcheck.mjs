@@ -80,7 +80,7 @@ writeJson(join(channelDir, 'bots.json'), {
   version: 1,
   nextNum: 3,
   bots: [
-    { id: BOT_A, label: '账号 1', enabled: true, createdAt: Date.now(), accountId: 'bot-a@im.bot' },
+    { id: BOT_A, label: '账号 1', enabled: true, createdAt: Date.now(), accountId: 'bot-a@im.bot', userId: 'owner-a@im.wechat' },
     { id: BOT_B, label: '账号 2', enabled: true, createdAt: Date.now(), accountId: 'bot-b@im.bot' },
   ],
 })
@@ -272,11 +272,19 @@ await check('channel config has no persona / replyProgress / credential keys', a
 
 // ── 4. pairing surface: identity dedupe lookup + cancel/pairingResult ──
 
-await check('identity dedupe lookup finds the record that owns an accountId', async () => {
+await check('identity dedupe lookup keys on the STABLE userId, accountId secondary', async () => {
   const accounts = await import('./accounts.js')
-  assert.equal(typeof accounts.getAccountByAccountId, 'function')
+  assert.equal(typeof accounts.getAccountByIdentity, 'function')
+  // userId (stable across re-logins) — the primary key
+  assert.equal(accounts.getAccountByIdentity(channelDir, { userId: 'owner-a@im.wechat', accountId: '' })?.id, BOT_A)
+  // accountId — secondary match (back-compat / the bot id happens to be equal)
+  assert.equal(accounts.getAccountByIdentity(channelDir, { userId: '', accountId: 'bot-b@im.bot' })?.id, BOT_B)
+  // an empty identity never matches (a blank draft must not be merged into anything)
+  assert.equal(accounts.getAccountByIdentity(channelDir, {}), null)
+  assert.equal(accounts.getAccountByIdentity(channelDir, { userId: 'nobody@im.wechat' }), null)
+  assert.equal(accounts.getAccountByIdentity(channelDir, { accountId: 'nobody@im.bot' }), null)
+  // the legacy accountId-only helper still works (back-compat)
   assert.equal(accounts.getAccountByAccountId(channelDir, 'bot-a@im.bot')?.id, BOT_A)
-  assert.equal(accounts.getAccountByAccountId(channelDir, 'bot-b@im.bot')?.id, BOT_B)
   assert.equal(accounts.getAccountByAccountId(channelDir, 'nobody@im.bot'), null)
   assert.equal(accounts.getAccountByAccountId(channelDir, ''), null)
 })
