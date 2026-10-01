@@ -233,6 +233,25 @@ async function runWithLadder(ladderOpts) {
   )
   check(shellNote('pwsh').includes('-Encoding UTF8'), '#18: the pwsh hint teaches -Encoding UTF8')
   check(shellNote('cmd').length > 0 && !shellNote('cmd').includes('Encoding'), '#18: cmd hint not touched')
+  // #7 N7: the model created literal `%SystemDrive%\…` directories inside a session
+  // because PowerShell never expands cmd-style %VAR%. Both notes must say which
+  // syntax belongs to which shell.
+  check(
+    shellNote('powershell').includes('$env:') && shellNote('powershell').includes('%VAR%'),
+    '#7 N7: the 5.1 hint maps %VAR% → $env:VAR',
+  )
+  check(
+    shellNote('pwsh').includes('$env:') && shellNote('pwsh').includes('%VAR%'),
+    '#7 N7: the pwsh hint maps %VAR% → $env:VAR',
+  )
+  check(
+    shellNote('powershell').includes('字面目录名') || shellNote('powershell').includes('不会被展开'),
+    '#7 N7: the hint names the failure (a literal directory gets created)',
+  )
+  check(
+    shellNote('cmd').includes('%VAR%') && shellNote('cmd').includes('$env:'),
+    '#7 N7: the cmd hint keeps %VAR% and warns that $env: is PowerShell-only',
+  )
 
   const ps51Run = await runWithLadder({
     platform: 'win32',

@@ -50,11 +50,11 @@ export function shellLabel(kind: ShellKind): string {
 export function shellNote(kind: ShellKind): string {
   switch (kind) {
     case 'pwsh':
-      return '⚠ 当前终端 shell = PowerShell 7（不是 bash）：ls/cat/rm/cp 是对应 cmdlet 的内置别名可用，但 POSIX 参数（ls -l）无效；管道与 && 可用。读文件与写文件宿主都已按 UTF-8 设置（PowerShell 7 本身默认就是 UTF-8，且不带 BOM）；若仍见乱码，显式加 -Encoding UTF8 再读一次。'
+      return '⚠ 当前终端 shell = PowerShell 7（不是 bash）：ls/cat/rm/cp 是对应 cmdlet 的内置别名可用，但 POSIX 参数（ls -l）无效；管道与 && 可用。环境变量一律写 $env:VAR —— cmd 风格的 %VAR%（如 %SystemDrive%）在 PowerShell 里不会被展开，会被当字面目录名创建出来（issue #7 N7）。读文件与写文件宿主都已按 UTF-8 设置（PowerShell 7 本身默认就是 UTF-8，且不带 BOM）；若仍见乱码，显式加 -Encoding UTF8 再读一次。'
     case 'powershell':
-      return '⚠ 当前终端 shell = Windows PowerShell 5.1（不是 bash）：ls/cat/rm/cp 是对应 cmdlet 的内置别名可用，但 POSIX 参数（ls -l）无效；&& 不支持，请用 ; 或分两条命令。读文件一律按 UTF-8：宿主已在每条命令前把 [Console]::OutputEncoding 与 Get-Content/Select-String 的默认编码置为 UTF-8（本机代码页常为 936）；若仍见乱码，显式加 -Encoding UTF8 再读一次。写文件同样已默认 UTF-8，但 5.1 的 utf8 一定带 BOM，且它不支持无 BOM 选项：需要无 BOM 的 UTF-8 就改用 cmd 重定向（cmd /c "<命令> > 文件"）或 [IO.File]::WriteAllText(路径,文本,[Text.UTF8Encoding]::new($false))；写产物优先用产物工具而不是 shell 重定向。'
+      return '⚠ 当前终端 shell = Windows PowerShell 5.1（不是 bash）：ls/cat/rm/cp 是对应 cmdlet 的内置别名可用，但 POSIX 参数（ls -l）无效；&& 不支持，请用 ; 或分两条命令。环境变量一律写 $env:VAR —— cmd 风格的 %VAR%（如 %SystemDrive%）不会被展开，会被当字面目录名创建并写进会话目录（issue #7 N7）。读文件一律按 UTF-8：宿主已在每条命令前把 [Console]::OutputEncoding 与 Get-Content/Select-String 的默认编码置为 UTF-8（本机代码页常为 936）；若仍见乱码，显式加 -Encoding UTF8 再读一次。写文件同样已默认 UTF-8，但 5.1 的 utf8 一定带 BOM，且它不支持无 BOM 选项：需要无 BOM 的 UTF-8 就改用 cmd 重定向（cmd /c "<命令> > 文件"）或 [IO.File]::WriteAllText(路径,文本,[Text.UTF8Encoding]::new($false))；写产物优先用产物工具而不是 shell 重定向。'
     case 'cmd':
-      return '⚠ 当前终端 shell = cmd.exe（不是 bash）：命令请用 cmd 语法 (dir/type/echo/copy/findstr)，勿用 POSIX (ls/cat/grep)。'
+      return '⚠ 当前终端 shell = cmd.exe（不是 bash）：命令请用 cmd 语法 (dir/type/echo/copy/findstr)，勿用 POSIX (ls/cat/grep)。环境变量用 %VAR%（如 %SystemDrive%）；$env:VAR 是 PowerShell 写法，cmd 里不生效。'
     default:
       return ''
   }
