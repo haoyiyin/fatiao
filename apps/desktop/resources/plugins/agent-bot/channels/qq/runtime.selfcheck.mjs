@@ -692,13 +692,17 @@ await check('disabling a bot stops its connection', async () => {
   await waitFor(() => hostCalls.some((c) => c.name === 'agentRun'), 3000, 'runs again')
 })
 
-await check('a sixth bot is refused by the store', async () => {
+await check('accounts beyond the old cap of five are all accepted (no cap)', async () => {
   let lastFiller = null
-  while ((await call('botsList')).bots.length < 5) {
+  while ((await call('botsList')).bots.length < 9) {
     const res = await call('botsAdd', { label: 'filler', appId: 'APP-F', appSecret: 'SEC-F' })
     lastFiller = res.bot.id
   }
-  await assert.rejects(call('botsAdd', { label: 'over', appId: 'APP-X', appSecret: 'SEC-X' }), /最多只能添加/)
+  assert.ok(lastFiller, 'every account beyond the old cap is accepted')
+  assert.equal((await call('botsList')).bots.length, 9, 'the list grew past the old cap')
+  assert.equal((await call('status')).maxBots, 0, 'no cap is reported (0 = unlimited)')
+  // per-item validation still fails closed on an unknown id
+  await assert.rejects(call('botsRemove', { id: 'no-such-bot' }), /找不到机器人/, 'an unknown id is still refused')
   fillerId = lastFiller
 })
 

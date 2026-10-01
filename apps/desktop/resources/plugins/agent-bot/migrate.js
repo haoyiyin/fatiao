@@ -22,13 +22,15 @@
 //     only retries a pending old-folder cleanup and returns early. Its `version`
 //     is the contract: a v1 marker (or one without a version) on an install
 //     migrated by the old one-agent-per-pack code gets the one-shot SPLIT patch
-//     below (extra agents for the extra bots), then the marker becomes v2;
+//     below (extra agents for the extra bots), then the marker becomes v2; a
+//     marker below 3 additionally gets the idempotent v3 patch (the single
+//     wechat / signal account becomes its first bot record), then becomes v3;
 //   * `<dataDir>/migration-progress.json` records per-channel completion so a
 //     crash mid-run resumes instead of re-binding (or re-creating agents);
 //   * every copy is copy-if-absent: existing agent-bot data is never overwritten;
 //   * existing bindings are never moved; only unbound migrated bots are bound.
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { addAgent, getAgent, listAgents, updateAgent } from './agents.js'
@@ -42,8 +44,11 @@ export const LEGACY_CHANNEL_PACKS = [
   { pack: 'signal-channel', channel: 'signal', agent: 'Signal 助手' },
 ]
 
-/** Current marker contract: one agent per bot + the v1→v2 split patch ran. */
-export const MIGRATION_VERSION = 2
+/**
+ * Current marker contract: one agent per bot + the v1→v2 split patch ran + the
+ * v2→v3 patch gave the single wechat/signal account a real bot record.
+ */
+export const MIGRATION_VERSION = 3
 
 /** Files copied verbatim from `<pack>/data/` into `data/channels/<channel>/`. */
 const DATA_FILES = ['bots.json', 'rooms.json', 'session-ids.json', 'outbox.json', 'delivered.json']
@@ -354,6 +359,206 @@ function splitMultiBindingAgents(dir, log) {
   return created
 }
 
+// ── v2→v3: the single wechat / signal account becomes a real bot record ──────
+
+/**
+ * Legacy single-account channels, and where their account identity lives.
+ *
+ * wechat keeps its historical bot id `account`, signal its `default` (D2) — the
+ * id is hashed into every room key and session id, so renaming it would orphan
+ * every existing conversation. `private` lists the account-private keys that
+ * are cut out of the channel `config.json` (D3); `files`/`dirs` are the
+ * per-account runtime files that move into `accounts/<id>/` (D3, D8 = MOVE).
+ */
+const V3_CHANNELS = {
+  wechat: {
+    id: 'account',
+    labelKey: 'accountId',
+    private: ['botToken', 'accountId', 'baseUrl', 'dmPolicy', 'allowedUserIds', 'userId'],
+    // `userId` (the owner, always allowed) lived in account.json, not the channel
+    // config — carry it into the per-account config.json the adapter reads.
+    fromAccountFile: ['userId', 'accountId'],
+    files: ['state.json', 'sync.json', 'delivered.json'],
+    dirs: ['sessions'],
+    accountFile: 'account.json',
+  },
+  signal: {
+    id: 'default',
+    labelKey: 'account',
+    private: ['account', 'dmPolicy', 'allowedUserIds'],
+    fromAccountFile: [],
+    files: ['state.json', 'delivered.json'],
+    dirs: [],
+    accountFile: '',
+  },
+}
+
+/** Read JSON while remembering whether it was readable — a corrupt file is
+ *  tolerated as empty but must NOT be silently rewritten with `{}`. */
+function readJsonResult(file) {
+  try {
+    if (!existsSync(file)) return { ok: false, exists: false, value: null }
+    const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    return { ok: true, exists: true, value: parsed && typeof parsed === 'object' ? parsed : {} }
+  } catch {
+    return { ok: false, exists: existsSync(file), value: null }
+  }
+}
+
+/** Move one file/dir, falling back to copy+delete across devices (EXDEV). */
+function moveInto(src, dst) {
+  mkdirSync(dirname(dst), { recursive: true })
+  try {
+    renameSync(src, dst)
+    return true
+  } catch (e) {
+    if (!e || e.code !== 'EXDEV') throw e
+  }
+  if (statSync(src).isDirectory()) {
+    cpSync(src, dst, { recursive: true })
+    rmSync(src, { recursive: true, force: true })
+  } else {
+    copyFileSync(src, dst)
+    rmSync(src, { force: true })
+  }
+  return true
+}
+
+/**
+ * The v2→v3 patch. A user already on this pack has a `migrated.json` marker and
+ * therefore never enters the import loop again — without this patch their single
+ * wechat / signal account would have NO bot record (the multi-account adapter
+ * reads `bots.json`), i.e. it would silently stop working.
+ *
+ * For each legacy channel, when `<ch>/bots.json` is absent and a legacy account
+ * exists (`config.json` and/or `account.json`), it:
+ *   1. writes `bots.json` = one record with the LEGACY id (`account`/`default`);
+ *   2. cuts the account-private keys out of the channel `config.json` into
+ *      `accounts/<legacyId>/config.json` (an empty object is still written so the
+ *      account directory exists even when nothing was private), carrying the
+ *      owner id that only lived in `account.json` (`userId`) across;
+ *   3. MOVES `state.json` / `sync.json` / `delivered.json` / `sessions/` into it;
+ *   4. drops `data/channels/<ch>/.migrated-v3.json` = `{at, legacyId, moved}` for
+ *      diagnosis.
+ *
+ * Never touches `bindings.json`, `session-ids.json` or `rooms.json`: the legacy
+ * id is preserved, so every <agentId>|<channel>|<botId>|<peer> key keeps
+ * resolving. Idempotent (`bots.json` is the gate) and a no-op for fresh installs.
+ * It NEVER throws — a broken file is treated as empty (a corrupt channel config
+ * is left untouched) and logged once so startup is never blocked.
+ */
+export function migrateV3Channels({ dataDir, log } = {}) {
+  const dir = str(dataDir)
+  const out = {}
+  let migrated = false
+  if (!dir) return { migrated: false, channels: out }
+  for (const [channel, spec] of Object.entries(V3_CHANNELS)) {
+    try {
+      const chDir = join(dir, 'channels', channel)
+      const botsFile = join(chDir, 'bots.json')
+      if (existsSync(botsFile)) {
+        out[channel] = { migrated: false, skipped: true }
+        continue
+      }
+      const cfgFile = join(chDir, 'config.json')
+      const accountFile = spec.accountFile ? join(chDir, spec.accountFile) : ''
+      const cfgRead = readJsonResult(cfgFile)
+      const accountRead = accountFile ? readJsonResult(accountFile) : { ok: false, exists: false, value: null }
+      if (!cfgRead.exists && !accountRead.exists) {
+        // Fresh install (or this channel was never set up): nothing to adopt.
+        out[channel] = { migrated: false, empty: true }
+        continue
+      }
+      const cfg = cfgRead.value || {}
+      const account = accountRead.value || {}
+      // Mutation-testing seam: a renamed legacy id must break the selfcheck
+      // (the id is hashed into every room key, so renaming orphans history).
+      const renamed = process.env.FATIAO_MIGRATE_V3_RENAME === '1'
+      const legacyId = renamed ? `${channel === 'wechat' ? 'w' : 's'}1` : spec.id
+      const skipMoves = process.env.FATIAO_MIGRATE_V3_NOMOVE === '1'
+      const identity = str(account[spec.labelKey]) || str(cfg[spec.labelKey])
+      const accountDir = join(chDir, 'accounts', legacyId)
+
+      // 1. split the account-private keys out of the channel config
+      const accountCfg = {}
+      const channelCfg = {}
+      for (const [key, value] of Object.entries(cfg)) {
+        if (spec.private.includes(key)) accountCfg[key] = value
+        else channelCfg[key] = value
+      }
+      // Keys that only ever lived in account.json (wechat's owner id) are carried
+      // into the per-account config.json too, so the adapter finds them there.
+      for (const key of spec.fromAccountFile) {
+        const value = account[key]
+        if (value !== undefined && value !== null && String(value) !== '' && !str(accountCfg[key])) {
+          accountCfg[key] = value
+        }
+      }
+      mkdirSync(accountDir, { recursive: true })
+      writeJsonAtomic(join(accountDir, 'config.json'), accountCfg)
+      // A corrupt config was read as empty; leave the file alone rather than
+      // clobbering it (the account dir already exists, the record is below).
+      if (cfgRead.ok) writeJsonAtomic(cfgFile, channelCfg)
+
+      // 2. move the per-account runtime files into accounts/<legacyId>/
+      const moved = []
+      const move = skipMoves ? () => {} : moveInto
+      for (const file of spec.files) {
+        const src = join(chDir, file)
+        const dst = join(accountDir, file)
+        if (!existsSync(src)) continue
+        if (existsSync(dst)) {
+          moved.push(`${file} (destination existed)`)
+          continue
+        }
+        move(src, dst)
+        moved.push(file)
+      }
+      for (const sub of spec.dirs) {
+        const src = join(chDir, sub)
+        const dst = join(accountDir, sub)
+        if (!existsSync(src)) continue
+        if (existsSync(dst)) {
+          moved.push(`${sub}/ (destination existed)`)
+          continue
+        }
+        move(src, dst)
+        moved.push(`${sub}/`)
+      }
+
+      // 3. the ONE legacy record (legacy id preserved; next new id = w2/s2)
+      writeJsonAtomic(botsFile, {
+        version: 1,
+        nextNum: 2,
+        bots: [
+          {
+            id: legacyId,
+            label: identity || '账号 1',
+            enabled: cfg.enabled !== false,
+            createdAt: Date.now(),
+            [spec.labelKey]: identity,
+          },
+        ],
+      })
+
+      // 4. diagnosis marker — informational only, never blocks startup
+      try {
+        writeJsonAtomic(join(chDir, '.migrated-v3.json'), { at: Date.now(), legacyId, moved })
+      } catch (e) {
+        log?.(`migration v3: could not write ${channel} diagnosis marker: ${e instanceof Error ? e.message : String(e)}`)
+      }
+
+      migrated = true
+      out[channel] = { migrated: true, legacyId, moved }
+      log?.(`migration v3: ${channel} → account '${legacyId}' (${moved.length} file(s) moved)`)
+    } catch (e) {
+      out[channel] = { migrated: false, error: true }
+      log?.(`migration v3: channel '${channel}' failed: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+  return { migrated, channels: out }
+}
+
 /**
  * Imports every old pack that still exists on disk. Returns the per-channel
  * summary; never throws for one broken pack (that pack is skipped and retried
@@ -370,23 +575,32 @@ export function migrateLegacyChannels({ dataRoot, dataDir, log } = {}) {
 
   if (existsSync(marker)) {
     // Everything imported. A v1 marker (or one without a version) predates the
-    // one-agent-per-bot invariant: run the one-shot split patch, then upgrade
-    // the marker. Only agents.json + bindings.json are touched — channel data
-    // (session-ids / rooms / outbox) is never rewritten here.
+    // one-agent-per-bot invariant: run the one-shot split patch. A v2 marker
+    // predates the per-account bot records: run the idempotent v3 patch. The v3
+    // patch runs on every later start too — its gate is <channel>/bots.json, so
+    // it is a cheap no-op once done and can heal a half-finished run. The split
+    // only touches agents.json + bindings.json; channel data is never rewritten
+    // there.
     const raw = readJson(marker, null)
     const version = Math.trunc(Number(raw?.version)) || 1
     let split = 0
-    if (version < MIGRATION_VERSION) {
+    let changed = false
+    if (version < 2) {
       split = splitMultiBindingAgents(dir, log)
-      writeJsonAtomic(marker, { version: MIGRATION_VERSION, at: Date.now(), channels: raw?.channels || {} })
+      changed = true
       log?.(`migration: v1→v2 split patch — ${split} extra agent(s)`)
     }
+    if (migrateV3Channels({ dataDir: dir, log }).migrated) changed = true
+    // A marker older than the current contract is upgraded exactly once (a
+    // monotonic bump), even when no patch had anything left to do.
+    if (version < MIGRATION_VERSION) changed = true
+    if (changed) writeJsonAtomic(marker, { version: MIGRATION_VERSION, at: Date.now(), channels: raw?.channels || {} })
     // Only a folder that was locked by Windows is retried.
     if (progress.pendingCleanup.length > 0) {
       progress.pendingCleanup = cleanupPackDirs(root, progress.pendingCleanup, log)
       writeJsonAtomic(progressFile, progress)
     }
-    return { migrated: split > 0, marker, channels: {} }
+    return { migrated: changed, marker, channels: {} }
   }
 
   const summary = {}
@@ -477,6 +691,10 @@ export function migrateLegacyChannels({ dataRoot, dataDir, log } = {}) {
   // but a Steam sync or a stale catalog could still try).
   addTombstones(root, LEGACY_CHANNEL_PACKS.map((p) => p.pack))
   stripChromePins(root, LEGACY_CHANNEL_PACKS.map((p) => p.pack))
+
+  // The five packs just imported may have left the wechat / signal channel with
+  // a legacy single-account config and no bot record. Adopt it (idempotent).
+  if (migrateV3Channels({ dataDir: dir, log }).migrated) migrated = true
 
   const failed = Object.values(summary).some((s) => s.error)
   if (!failed) writeJsonAtomic(marker, { version: MIGRATION_VERSION, at: Date.now(), channels: summary })

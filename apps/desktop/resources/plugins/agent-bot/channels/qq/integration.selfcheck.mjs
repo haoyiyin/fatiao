@@ -734,9 +734,11 @@ await check('disabling one bot stops only that one; the masked secret survives a
   assert.equal((await call('status')).bots.find((b) => b.id === botA.id).label, 'A 改名')
 })
 
-await check('the sixth bot is refused by the store', async () => {
-  while ((await call('botsList')).bots.length < 5) await call('botsAdd', { label: 'filler', appId: 'APP-F', appSecret: 'SEC-F' })
-  await assert.rejects(call('botsAdd', { label: 'over', appId: 'APP-X', appSecret: 'SEC-X' }), /最多只能添加/)
+await check('accounts beyond the old cap of five are all accepted (no cap)', async () => {
+  while ((await call('botsList')).bots.length < 9) await call('botsAdd', { label: 'filler', appId: 'APP-F', appSecret: 'SEC-F' })
+  assert.equal((await call('botsList')).bots.length, 9, 'the list grew past the old cap')
+  assert.equal((await call('status')).maxBots, 0, 'no cap is reported (0 = unlimited)')
+  await assert.rejects(call('botsRemove', { id: 'no-such-bot' }), /找不到机器人/, 'an unknown id is still refused')
 })
 
 // ── 11. lifecycle ──
@@ -752,7 +754,8 @@ await check('stop() stops every connection and a reloaded instance connects and 
   runtime = next.runtime
   await waitFor(() => sockets.some((s) => !s.closed), 4000, 'a reloaded connection')
   const fresh = sockets.filter((s) => !s.closed)
-  assert.equal(fresh.length, 5, 'every enabled bot reconnects after a restart')
+  const enabledCount = readBots(dataDir).filter((b) => b.enabled !== false).length
+  assert.equal(fresh.length, enabledCount, 'every enabled bot reconnects after a restart')
   for (const sock of fresh) sock.hello()
   await waitFor(() => sockets.filter((s) => !s.closed).every((s) => s.identify()), 2000, 'identifies')
 

@@ -2,9 +2,17 @@
 //
 // Runs in BOTH seats (inproc Electron main + sandboxed agent worker) through the
 // pack's single extension.js: the extension resolves sessionId →
-// { agent, channel } and calls the owning channel's hooks with a hookCtx. Nothing
-// here opens a listener or starts a timer beyond the run — the long poll lives in
-// index.js (main seat only).
+// { agent, channel, peer, botId } and calls the owning channel's hooks with a
+// hookCtx. Nothing here opens a listener or starts a timer beyond the run — the
+// long polls live in index.js (main seat only).
+//
+// Multi-account rule: the session context names the owning ACCOUNT (`botId`); the
+// credentials come from that account's own config.json and the peer/context
+// token from that account's own sessions/<sessionId>.json. A session without a
+// context, a deleted/disabled account, a disabled channel or a missing token
+// emits nothing (fail-closed) — a token must never leak across accounts or into
+// a non-channel session. The queued fallback entry carries the botId too, so a
+// retry can never be sent with another account's credentials.
 //
 // Persona and 过程消息 level come from the AGENT record and were already applied
 // by the pack extension (base + persona + progress rules + this channel's
@@ -18,8 +26,9 @@
 //   * typing stop + an outbox drain kick, so a rate-limited reply does not wait
 //     for the next poll round
 //
-// Nothing is sent unless the gateway and this channel are ON and a token exists.
-// Every hook is wrapped in try/catch — a send failure must never break a run.
+// Nothing is sent unless the gateway and this channel are ON and the owning
+// account is enabled with a token. Every hook is wrapped in try/catch — a send
+// failure must never break a run.
 
 import { absoluteFilePath, canonicalFilePath } from '../../filekey.js'
 import { readSession as defaultReadSession } from './sessionmap.js'
@@ -55,6 +64,10 @@ const DENY_HINTS = ['阻止', '拒绝', 'denied', 'blocked', 'not allowed', 'E_A
 const MEDIA_LINE = /^\s*MEDIA:\s*(.+?)\s*$/
 
 // ── small helpers ──────────────────────────────────────────────────
+
+function str(v) {
+  return typeof v === 'string' ? v : ''
+}
 
 function contentText(content) {
   if (Array.isArray(content)) {
@@ -182,11 +195,14 @@ function artifactPath(event) {
 /**
  * @param host {{
  *   dataRoot: string,
- *   dataDir: string,                    // this channel's data dir
- *   readPackConfig: () => object,       // gateway master switch
- *   readChannelConfig: () => object,    // enabled / baseUrl / limits / token
+ *   dataDir: string,                            // this channel's data dir
+ *   readPackConfig: () => object,               // gateway master switch
+ *   readChannelConfig: () => object,            // enabled / chunk* / maxFileMB / botAgent
+ *   readAccountConfig: (botId) => object,       // botToken / accountId / baseUrl / dmPolicy / allowedUserIds
+ *   readAccountRecord: (botId) => object|null,  // bots.json record (enabled switch)
+ *   sessionDir: (botId) => string,              // accounts/<botId> (transport session files)
  *   log?: (message: string) => void,
- *   drain?: () => Promise<number>,      // outbox drain kick (settle), optional
+ *   drain?: () => Promise<number>,              // outbox drain kick (settle), optional
  *   // test seams (production callers pass nothing)
  *   sessionmap?: { readSession }, outbox?: { enqueue }, outbound?: {...},
  * }}
@@ -202,6 +218,9 @@ export function createHooks(host) {
     isDeniedSendPath: defaultIsDeniedSendPath,
   }
   const log = host.log ?? (() => {})
+  const readAccountConfig = host.readAccountConfig ?? (() => ({}))
+  const readAccountRecord = host.readAccountRecord ?? (() => null)
+  const sessionDir = host.sessionDir ?? (() => host.dataDir)
 
   // ── per-run state (in-process only; the run lives in one extension instance) ──
 
@@ -234,9 +253,10 @@ export function createHooks(host) {
   /** The channel session record (peer + context token), read fresh each call. */
   function channelSession(hookCtx) {
     const sid = keyOf(hookCtx)
-    if (!sid || sid === 'default') return null
+    const botId = str(hookCtx?.session?.botId)
+    if (!sid || sid === 'default' || !botId) return null
     try {
-      const s = sessionmap.readSession(host.dataDir, sid)
+      const s = sessionmap.readSession(sessionDir(botId), sid)
       return s && typeof s === 'object' ? s : null
     } catch {
       return null
@@ -244,21 +264,52 @@ export function createHooks(host) {
   }
 
   /**
-   * Gateway ON + channel ON + a token. Both switches are explicit; a channel with
-   * no sign-in can never send.
+   * The account that owns this run, read FRESH on every call: disabling an
+   * account must stop sends now, and the credentials are ALWAYS this account's.
    */
-  function sendable(cfg) {
+  function accountOf(hookCtx) {
+    const botId = str(hookCtx?.session?.botId)
+    if (!botId) return null
+    try {
+      const rec = readAccountRecord(botId)
+      if (!rec) return null
+      return { botId, rec, cfg: readAccountConfig(botId) || {} }
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Gateway ON + channel ON + this account enabled with a token. All switches are
+   * explicit; an unsigned account can never send.
+   */
+  function sendable(acc) {
     const pack = host.readPackConfig()
-    return pack?.enabled !== false && cfg?.enabled === true && typeof cfg?.botToken === 'string' && cfg.botToken !== ''
+    const channel = host.readChannelConfig()
+    return (
+      pack?.enabled !== false &&
+      channel?.enabled === true &&
+      Boolean(acc) &&
+      acc.rec.enabled === true &&
+      typeof acc.cfg.botToken === 'string' &&
+      acc.cfg.botToken !== ''
+    )
   }
 
   /** Context object expected by outbound.js (single-destructured-arg contract). */
-  function sendCtx(hookCtx, cfg) {
+  function sendCtx(hookCtx, acc) {
+    const channel = host.readChannelConfig()
     const session = channelSession(hookCtx)
     const peer = String(session?.peerId || hookCtx?.session?.peerKey || '')
-    const ctx = { baseUrl: cfg.baseUrl, token: cfg.botToken, peer }
+    const ctx = {
+      baseUrl: acc.cfg.baseUrl,
+      token: acc.cfg.botToken,
+      peer,
+      chunkChars: channel?.chunkChars,
+      chunkDelayMs: channel?.chunkDelayMs,
+    }
     if (session?.lastContextToken) ctx.contextToken = session.lastContextToken
-    if (cfg.botAgent) ctx.botAgent = cfg.botAgent
+    if (channel?.botAgent) ctx.botAgent = channel.botAgent
     return ctx
   }
 
@@ -269,74 +320,76 @@ export function createHooks(host) {
     return op && !msg.includes(String(op)) ? `${msg} (${op})` : msg
   }
 
-  /** Enqueue unsent chunks/files so the runtime drains them on the next tick. */
-  function queueOutbox(peer, pieces) {
+  /** Enqueue unsent chunks/files for THIS account so the drain can retry them. */
+  function queueOutbox(acc, peer, pieces) {
     try {
-      for (const piece of pieces) outbox.enqueue(host.dataDir, { peer, ...piece })
+      for (const piece of pieces) outbound && outbox.enqueue(host.dataDir, { botId: acc?.botId, peer, ...piece })
     } catch (e2) {
       log(`outbox enqueue failed: ${errText(e2)}`)
     }
   }
 
   /** Send one text line to the session's peer. Never throws. */
-  async function sendLine(hookCtx, cfg, text) {
+  async function sendLine(hookCtx, acc, text) {
+    if (!acc || !text) return
     const session = channelSession(hookCtx)
     const peer = String(session?.peerId || hookCtx?.session?.peerKey || '')
-    if (!peer || !text) return
+    if (!peer) return
     try {
-      if (!sendable(cfg)) return
-      await outbound.sendText({ ...sendCtx(hookCtx, cfg), text })
+      if (!sendable(acc)) return
+      await outbound.sendText({ ...sendCtx(hookCtx, acc), text })
     } catch (err) {
       log(`sendText failed: ${errText(err)}`)
       const remaining = Array.isArray(err?.remaining) && err.remaining.length > 0 ? err.remaining : [String(text)]
-      queueOutbox(peer, remaining.map((chunk) => ({ kind: 'text', text: chunk })))
+      queueOutbox(acc, peer, remaining.map((chunk) => ({ kind: 'text', text: chunk })))
     }
   }
 
   /** Send one local file to the session's peer. Never throws. Returns true on success. */
-  async function sendFile(hookCtx, cfg, filePath, caption) {
+  async function sendFile(hookCtx, acc, filePath, caption) {
+    if (!acc || !filePath) return false
     const session = channelSession(hookCtx)
     const peer = String(session?.peerId || hookCtx?.session?.peerKey || '')
-    if (!peer || !filePath) return false
+    if (!peer) return false
     try {
-      if (!sendable(cfg)) return false
+      if (!sendable(acc)) return false
       if (outbound.isDeniedSendPath(filePath, host.dataRoot)) {
         log(`refusing to send a path under dataRoot/agent: ${filePath}`)
         return false
       }
-      await outbound.sendMediaFile({ ...sendCtx(hookCtx, cfg), filePath, caption: caption || '' })
+      await outbound.sendMediaFile({ ...sendCtx(hookCtx, acc), filePath, caption: caption || '' })
       return true
     } catch (err) {
       log(`sendMediaFile failed: ${errText(err)}`)
-      queueOutbox(peer, [{ kind: 'file', path: filePath, caption: caption || '' }])
+      queueOutbox(acc, peer, [{ kind: 'file', path: filePath, caption: caption || '' }])
       return false
     }
   }
 
   /** Best-effort "typing…" stop so the WeChat client does not keep the dots. */
-  async function stopTyping(hookCtx, cfg) {
+  async function stopTyping(hookCtx, acc) {
     try {
       const session = channelSession(hookCtx)
-      if (!session?.peerId) return
+      if (!session?.peerId || !acc) return
       let ticket = session.typingTicket
       const at = Number(session.typingTicketAt) || 0
       if (!ticket || Date.now() - at > TYPING_TICKET_TTL_MS) {
         ticket = await outbound.fetchTypingTicket({
-          baseUrl: cfg.baseUrl,
-          token: cfg.botToken,
+          baseUrl: acc.cfg.baseUrl,
+          token: acc.cfg.botToken,
           peer: session.peerId,
           contextToken: session.lastContextToken,
-          botAgent: cfg.botAgent || undefined,
+          botAgent: acc.cfg.botAgent || undefined,
         })
       }
       if (!ticket) return
       await outbound.sendTyping({
-        baseUrl: cfg.baseUrl,
-        token: cfg.botToken,
+        baseUrl: acc.cfg.baseUrl,
+        token: acc.cfg.botToken,
         peer: session.peerId,
         ticket,
         status: 0,
-        botAgent: cfg.botAgent || undefined,
+        botAgent: acc.cfg.botAgent || undefined,
       })
     } catch (err) {
       log(`stopTyping failed: ${errText(err)}`)
@@ -358,7 +411,7 @@ export function createHooks(host) {
      */
     beforeAgentStart(hookCtx) {
       try {
-        if (!channelSession(hookCtx)) return undefined
+        if (!accountOf(hookCtx) || !channelSession(hookCtx)) return undefined
         resetRunState(hookCtx)
         return undefined
       } catch (err) {
@@ -378,7 +431,7 @@ export function createHooks(host) {
         const msg = hookCtx?.event?.message
         if (!msg || msg.role !== 'assistant') return
         if (!channelSession(hookCtx)) return
-        const cfg = host.readChannelConfig()
+        const acc = accountOf(hookCtx)
         const raw = contentText(msg.content)
         if (!raw.trim()) return
         const { text, files } = extractMedia(raw)
@@ -389,7 +442,7 @@ export function createHooks(host) {
         const interim = hasToolCall(msg)
         if (interim && text.trim()) {
           // verbose mode mirrors the run live (narration turns included).
-          if (progressLevel(hookCtx) === 'verbose') await sendLine(hookCtx, cfg, text)
+          if (progressLevel(hookCtx) === 'verbose') await sendLine(hookCtx, acc, text)
         } else if (!interim && text.trim()) {
           st.finalText = text
         }
@@ -402,8 +455,8 @@ export function createHooks(host) {
     async toolStart(hookCtx) {
       try {
         if (!channelSession(hookCtx)) return
-        const cfg = host.readChannelConfig()
-        if (!sendable(cfg)) return
+        const acc = accountOf(hookCtx)
+        if (!sendable(acc)) return
         const name = String(hookCtx?.event?.toolName || '')
         const level = progressLevel(hookCtx)
         if (level === 'off') return
@@ -415,7 +468,7 @@ export function createHooks(host) {
           st.lastProgressAt = now
         }
         // Fire-and-forget: a rate-limited progress line must not stall the turn.
-        void sendLine(hookCtx, cfg, `▸ ${name} …`)
+        void sendLine(hookCtx, acc, `▸ ${name} …`)
       } catch (err) {
         log(`toolStart hook failed: ${errText(err)}`)
       }
@@ -428,15 +481,15 @@ export function createHooks(host) {
     async toolEnd(hookCtx) {
       try {
         if (!channelSession(hookCtx)) return
-        const cfg = host.readChannelConfig()
-        if (!sendable(cfg)) return
+        const acc = accountOf(hookCtx)
+        if (!sendable(acc)) return
         const name = String(hookCtx?.event?.toolName || '')
         const level = progressLevel(hookCtx)
         if (level === 'off') return
         if (level === 'chat' && !isLongTool(name)) return
         const reason = truncate(contentText(hookCtx?.event?.result), REASON_MAX)
         if (!hookCtx?.event?.isError) {
-          if (level === 'verbose') void sendLine(hookCtx, cfg, `✓ ${name}`)
+          if (level === 'verbose') void sendLine(hookCtx, acc, `✓ ${name}`)
           return
         }
         if (looksDenied(reason)) return
@@ -446,7 +499,7 @@ export function createHooks(host) {
           if (now - st.lastProgressAt < PROGRESS_COALESCE_MS) return
           st.lastProgressAt = now
         }
-        void sendLine(hookCtx, cfg, `✗ ${name}：${reason || '失败'}`)
+        void sendLine(hookCtx, acc, `✗ ${name}：${reason || '失败'}`)
       } catch (err) {
         log(`toolEnd hook failed: ${errText(err)}`)
       }
@@ -458,14 +511,14 @@ export function createHooks(host) {
     async toolResult(hookCtx) {
       try {
         if (!channelSession(hookCtx)) return
-        const cfg = host.readChannelConfig()
+        const acc = accountOf(hookCtx)
         const event = hookCtx?.event
         const name = String(event?.toolName || '')
         const canonical = canonicalTool(name)
 
         if (event?.isError === true) {
           const reason = truncate(contentText(event?.content), REASON_MAX)
-          if (looksDenied(reason)) await sendLine(hookCtx, cfg, `已阻止 ${name || '工具'}：${denialReason(reason)}`)
+          if (looksDenied(reason)) await sendLine(hookCtx, acc, `已阻止 ${name || '工具'}：${denialReason(reason)}`)
           return
         }
 
@@ -477,7 +530,7 @@ export function createHooks(host) {
           const key = canonicalFilePath(path, hookCtx.api?.cwd)
           if (path && key && !st.sentFiles.has(key)) {
             st.sentFiles.add(key)
-            await sendFile(hookCtx, cfg, absoluteFilePath(path, hookCtx.api?.cwd), '')
+            await sendFile(hookCtx, acc, absoluteFilePath(path, hookCtx.api?.cwd), '')
           }
           return
         }
@@ -488,7 +541,7 @@ export function createHooks(host) {
         const line = currentTaskLine(tasksFromResult(event))
         if (!line) return
         st.todoSent = true
-        await sendLine(hookCtx, cfg, line)
+        await sendLine(hookCtx, acc, line)
       } catch (err) {
         log(`toolResult hook failed: ${errText(err)}`)
       }
@@ -497,8 +550,8 @@ export function createHooks(host) {
     /** Flush the run's final reply + files exactly once, then kick the outbox drain. */
     async agentSettled(hookCtx) {
       try {
-        const cfg = host.readChannelConfig()
         if (!channelSession(hookCtx)) return
+        const acc = accountOf(hookCtx)
         const st = runState(hookCtx)
         const text = st.finalText
         const files = st.files.slice()
@@ -507,7 +560,7 @@ export function createHooks(host) {
         const sent = st.sentFiles
         resetRunState(hookCtx)
         // Both are end-of-run side effects and must run even for a silent run.
-        await stopTyping(hookCtx, cfg)
+        await stopTyping(hookCtx, acc)
         // Kick the queue drain immediately so a rate-limited reply does not wait
         // for the next long-poll round. Inproc seat only: there the drain shares
         // its single-flight with the runtime's poll loop. In the worker seat the
@@ -517,15 +570,15 @@ export function createHooks(host) {
           void Promise.resolve(host.drain()).catch(() => {})
         }
         if (!text.trim() && files.length === 0) return
-        if (!sendable(cfg)) return
-        if (text.trim()) await sendLine(hookCtx, cfg, text)
+        if (!sendable(acc)) return
+        if (text.trim()) await sendLine(hookCtx, acc, text)
         for (const file of files) {
           // Canonical key: an artifact.import during the turn may have named the
           // same file relative while this MEDIA line names it absolute.
           const key = canonicalFilePath(file, hookCtx.api?.cwd)
           if (!key || sent.has(key)) continue
           sent.add(key)
-          await sendFile(hookCtx, cfg, absoluteFilePath(file, hookCtx.api?.cwd), '')
+          await sendFile(hookCtx, acc, absoluteFilePath(file, hookCtx.api?.cwd), '')
         }
       } catch (err) {
         log(`agentSettled hook failed: ${errText(err)}`)

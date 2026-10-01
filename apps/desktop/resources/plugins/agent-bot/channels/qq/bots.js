@@ -1,6 +1,6 @@
 // bots.js — the multi-bot store for the QQ channel.
 //
-// One channel can host up to MAX_BOTS open-platform apps; each bot has its own
+// One channel can host any number of open-platform apps; each bot has its own
 // AppID/AppSecret, policies and gateway connection. The list lives in
 // `data/channels/qq/bots.json` (atomic write) and is NEVER part of `config.json`:
 // that file is saved by full replacement and cannot hold an array. Persona and
@@ -15,7 +15,6 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-export const MAX_BOTS = 5
 export const MASK = '••••'
 
 // Bot ids are opaque here; generated ones look like `b3f9c`, but the pack core
@@ -152,16 +151,11 @@ function newBotId(existing) {
 }
 
 /**
- * Adds a bot. Enforces the MAX_BOTS cap here (not only in the UI) so the limit
- * holds for any caller, including a hand-edited script.
+ * Adds a bot. There is NO account cap (D1): only per-item validation applies
+ * (a caller-provided id must be SAFE, a taken id falls back to a fresh one).
  */
 export function addBot(dataDir, input) {
   const existing = readBots(dataDir)
-  if (existing.length >= MAX_BOTS) {
-    const err = new Error(`最多只能添加 ${MAX_BOTS} 个机器人（当前 ${existing.length} 个）`)
-    err.code = 'E_BOT_LIMIT'
-    throw err
-  }
   // A caller-provided SAFE id wins (the pack core binds one bot per agent and
   // needs the id to be the agent id, or a repeated channelSet would allocate a
   // second record and leak the first one). Absent/taken ids keep allocating.

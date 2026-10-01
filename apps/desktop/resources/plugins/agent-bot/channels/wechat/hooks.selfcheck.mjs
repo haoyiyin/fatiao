@@ -3,7 +3,9 @@
 // Two layers:
 //   A. direct hook calls with seam-injected senders — the ported extension
 //      suite (final flush once, MEDIA, artifact.import, filekey dedupe, jail,
-//      denials, progress, outbox fallback, typing stop);
+//      denials, progress, outbox fallback, typing stop) over the MULTI-ACCOUNT
+//      hooks host: credentials come from the account record, the channel config
+//      carries only channel-wide keys;
 //   B. the REAL pack extension + the REAL channel runtime over a fake iLink
 //      transport — persona and 过程消息 must come from the AGENT record, the
 //      channel appendix must be appended last, and an unknown channel session
@@ -42,18 +44,20 @@ function check(name, fn) {
 }
 
 const TYPING_TICKET_TTL_MS = 8 * 60 * 1000
+const BOT_ID = 'account' // legacy id
 
 let seq = 0
 
 // ── A. direct hooks (seams) ─────────────────────────────────────────────────
 
-function makeHarness({ enabled = true, record = true, progress = 'chat', seat = 'inproc' } = {}) {
+function makeHarness({ enabled = true, accountEnabled = true, record = true, progress = 'chat', seat = 'inproc', token = 'tok-123', baseUrl = 'https://ilinkai.weixin.test' } = {}) {
   const sessionId = `plugin_sess_bot_test_${++seq}`
   const root = mkdtempSync(join(tmpdir(), 'fatiao-wechat-hooks-'))
   const dataDir = join(root, 'agent', 'plugins', 'agent-bot', 'data', 'channels', 'wechat')
-  mkdirSync(dataDir, { recursive: true })
+  const accountDir = join(dataDir, 'accounts', BOT_ID)
+  mkdirSync(accountDir, { recursive: true })
   if (record) {
-    writeSession(dataDir, sessionId, {
+    writeSession(accountDir, sessionId, {
       peerId: 'peer@im.wechat',
       lastContextToken: 'ctx-1',
       typingTicket: 'TT-1',
@@ -64,25 +68,26 @@ function makeHarness({ enabled = true, record = true, progress = 'chat', seat = 
   const queued = []
   const typings = []
   const state = { drains: 0, failText: false }
-  const cfg = {
-    enabled,
-    botToken: 'tok-123',
-    baseUrl: 'https://ilinkai.weixin.test',
-    chunkChars: 1800,
-    chunkDelayMs: 0,
-    maxFileMB: 25,
-  }
+  // channel config: channel-wide keys ONLY (no credential, no persona)
+  const channelCfg = { enabled, chunkChars: 1800, chunkDelayMs: 0, maxFileMB: 25 }
+  // account config: this account's own sign-in
+  const accountCfg = { botToken: token, baseUrl, accountId: 'bot@im.bot', dmPolicy: 'allowlist', allowedUserIds: 'peer@im.wechat', userId: 'owner@im.wechat' }
   const hooks = createHooks({
     dataRoot: root,
     dataDir,
     readPackConfig: () => ({ enabled: true }),
-    readChannelConfig: () => cfg,
+    readChannelConfig: () => channelCfg,
+    readAccountConfig: (botId) => (botId === BOT_ID ? { ...accountCfg } : {}),
+    readAccountRecord: (botId) => (botId === BOT_ID ? { id: BOT_ID, enabled: accountEnabled } : null),
+    sessionDir: (botId) => join(dataDir, 'accounts', String(botId || BOT_ID)),
     log: () => {},
     drain: async () => {
       state.drains++
       return 0
     },
-    sessionmap: { readSession: (_dir, id) => (record && id === sessionId ? { peerId: 'peer@im.wechat', lastContextToken: 'ctx-1', typingTicket: 'TT-1', typingTicketAt: Date.now() } : null) },
+    sessionmap: {
+      readSession: (_dir, id) => (record && id === sessionId ? { peerId: 'peer@im.wechat', lastContextToken: 'ctx-1', typingTicket: 'TT-1', typingTicketAt: Date.now() } : null),
+    },
     outbox: {
       enqueue: (_dir, entry) => {
         queued.push(entry)
@@ -112,12 +117,12 @@ function makeHarness({ enabled = true, record = true, progress = 'chat', seat = 
   })
   const hookCtx = (event, level = progress) => ({
     api: { sessionId, cwd: root, seat },
-    session: { sessionId, channel: 'wechat', botId: 'account', peerKey: 'peer@im.wechat' },
+    session: { sessionId, channel: 'wechat', botId: BOT_ID, peerKey: 'peer@im.wechat' },
     agent: { id: 'a1', replyProgress: level },
     event,
     progress: level,
   })
-  return { root, dataDir, sessionId, hooks, hookCtx, sent, queued, typings, state, cfg, cleanup: () => rmSync(root, { recursive: true, force: true }) }
+  return { root, dataDir, accountDir, sessionId, hooks, hookCtx, sent, queued, typings, state, channelCfg, accountCfg, cleanup: () => rmSync(root, { recursive: true, force: true }) }
 }
 
 await check('non-channel session: no appendix, nothing sent', async () => {
@@ -135,6 +140,31 @@ await check('disabled channel: nothing sent even for a channel session', async (
   await h.hooks.agentSettled(h.hookCtx({}))
   assert.equal(h.sent.length, 0)
   h.cleanup()
+})
+
+await check('disabled ACCOUNT: nothing sent even with the channel on', async () => {
+  const h = makeHarness({ accountEnabled: false })
+  await h.hooks.messageEnd(h.hookCtx({ message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }] } }))
+  await h.hooks.agentSettled(h.hookCtx({}))
+  assert.equal(h.sent.length, 0, 'a disabled account never sends')
+  h.cleanup()
+})
+
+await check('the send context carries THIS account credentials (token/baseUrl), not a channel one', async () => {
+  const a = makeHarness({ token: 'tok-A', baseUrl: 'https://a.example' })
+  await a.hooks.messageEnd(a.hookCtx({ message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }] } }))
+  await a.hooks.agentSettled(a.hookCtx({}))
+  assert.equal(a.sent[0].token, 'tok-A')
+  assert.equal(a.sent[0].baseUrl, 'https://a.example')
+  assert.ok(!('botToken' in a.channelCfg), 'the channel config never holds a token')
+  a.cleanup()
+
+  const b = makeHarness({ token: 'tok-B', baseUrl: 'https://b.example' })
+  await b.hooks.messageEnd(b.hookCtx({ message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }] } }))
+  await b.hooks.agentSettled(b.hookCtx({}))
+  assert.equal(b.sent[0].token, 'tok-B', 'a second account sends with its OWN token')
+  assert.equal(b.sent[0].baseUrl, 'https://b.example')
+  b.cleanup()
 })
 
 await check('only the FINAL tool-free assistant text is flushed, once', async () => {
@@ -226,7 +256,7 @@ await check('filekey dedupe: a missing file is attempted exactly once, from a re
 
 await check('path jail: dataRoot/agent is never sent', async () => {
   const h = makeHarness()
-  const secret = join(h.root, 'agent', 'plugins', 'agent-bot', 'data', 'channels', 'wechat', 'config.json')
+  const secret = join(h.root, 'agent', 'plugins', 'agent-bot', 'data', 'channels', 'wechat', 'accounts', BOT_ID, 'config.json')
   writeFileSync(secret, '{"botToken":"SECRET"}', 'utf8')
   assert.equal(isDeniedSendPath(secret, h.root), true)
   await h.hooks.toolResult(h.hookCtx({ toolName: 'artifact_import', input: { path: secret }, content: [], isError: false }))
@@ -260,7 +290,7 @@ await check('progress lines are coalesced per run; off sends nothing', async () 
   h.cleanup()
 })
 
-await check('a failing send is queued (unsent chunks only), never dropped', async () => {
+await check('a failing send is queued (unsent chunks only) tagged with the account botId, never dropped', async () => {
   const h = makeHarness()
   h.state.failText = true
   await h.hooks.messageEnd(h.hookCtx({ message: { role: 'assistant', content: [{ type: 'text', text: '第一片\n第二片' }] } }))
@@ -269,6 +299,7 @@ await check('a failing send is queued (unsent chunks only), never dropped', asyn
   assert.equal(h.queued[0].text, '第二片')
   assert.equal(h.queued[0].kind, 'text')
   assert.equal(h.queued[0].peer, 'peer@im.wechat')
+  assert.equal(h.queued[0].botId, BOT_ID, 'the queued entry is account-scoped so the drain uses the right token')
   h.cleanup()
 })
 
@@ -295,8 +326,13 @@ const baseRoot = mkdtempSync(join(tmpdir(), 'fatiao-wechat-hooks-ext-'))
 const extPackDir = join(baseRoot, 'agent', 'plugins', 'agent-bot')
 const extPackData = join(extPackDir, 'data')
 const extChannelDir = join(extPackData, 'channels', 'wechat')
-mkdirSync(extChannelDir, { recursive: true })
+const extAccountDir = join(extChannelDir, 'accounts', BOT_ID)
+mkdirSync(extAccountDir, { recursive: true })
 
+function writeJson(file, value) {
+  mkdirSync(join(file, '..'), { recursive: true })
+  writeFileSync(file, JSON.stringify(value, null, 2))
+}
 function writeChannelConfig(patch) {
   const file = join(extChannelDir, 'config.json')
   const prev = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}
@@ -310,20 +346,37 @@ rememberSessionContext(extPackData, {
   roomKey: 'a1|wechat|account|peer@im.wechat',
   agentId: extAgent.id,
   channel: 'wechat',
-  botId: 'account',
+  botId: BOT_ID,
   peerKey: 'peer@im.wechat',
   chatId: 'peer@im.wechat',
   chatType: 'direct',
 })
 // A legacy-looking per-channel persona/replyProgress must be inert now.
-writeChannelConfig({ enabled: true, botToken: 'tok-ext', baseUrl: 'https://ilinkai.weixin.test', persona: '渠道人设不许出现', replyProgress: 'verbose' })
-writeSession(extChannelDir, extSession, { peerId: 'peer@im.wechat', lastContextToken: 'ctx-ext', typingTicket: 'TT', typingTicketAt: Date.now() + TYPING_TICKET_TTL_MS })
+writeChannelConfig({ enabled: true, persona: '渠道人设不许出现', replyProgress: 'verbose' })
+// The credential lives on the account record; a channel-level token must be ignored.
+writeChannelConfig({ botToken: 'tok-CHANNEL-MUST-BE-IGNORED' })
+writeJson(join(extChannelDir, 'bots.json'), {
+  version: 1,
+  nextNum: 2,
+  bots: [{ id: BOT_ID, label: '账号 1', enabled: true, createdAt: Date.now(), accountId: 'bot-ext@im.bot' }],
+})
+writeJson(join(extAccountDir, 'config.json'), {
+  botToken: 'tok-ext',
+  accountId: 'bot-ext@im.bot',
+  baseUrl: 'https://ilinkai.weixin.test',
+  dmPolicy: 'allowlist',
+  allowedUserIds: 'peer@im.wechat',
+  userId: 'owner@im.wechat',
+})
+writeSession(extAccountDir, extSession, { peerId: 'peer@im.wechat', lastContextToken: 'ctx-ext', typingTicket: 'TT', typingTicketAt: Date.now() + TYPING_TICKET_TTL_MS })
 
-const wire = { sends: [], typings: [] }
+const wire = { sends: [], typings: [], tokens: [] }
 setTransportForTest(async (req) => {
   const path = new URL(req.url).pathname
+  const token = String((req.headers || {}).Authorization || '').replace(/^Bearer\s+/i, '')
   if (path.endsWith('/sendmessage')) {
     wire.sends.push(JSON.parse(req.body).msg)
+    wire.tokens.push(token)
     return { status: 200, ok: true, headers: {}, body: Buffer.from(JSON.stringify({ ret: 0 })) }
   }
   if (path.endsWith('/sendtyping')) {
@@ -355,12 +408,12 @@ function makeFakePi() {
   }
 }
 
-function makeExt() {
+function makeExt(sessionId = extSession) {
   const api = {
     slug: 'agent-bot',
     dataRoot: baseRoot,
     dataDir: extPackData,
-    sessionId: extSession,
+    sessionId,
     cwd: baseRoot,
     log: () => {},
     require: async () => {
@@ -409,8 +462,9 @@ await check('process level follows agent updates (agent record, not channel conf
   assert.equal(wire.sends.length, 1, 'a verbose agent emits the progress line')
 })
 
-await check('extension flushes the final answer through the real outbound (fake wire)', async () => {
+await check('extension flushes the final answer through the real outbound with the ACCOUNT token', async () => {
   wire.sends.length = 0
+  wire.tokens.length = 0
   updateAgent(extPackData, extAgent.id, { replyProgress: 'chat' })
   const pi = makeExt()
   await pi.fire('before_agent_start', { systemPrompt: 'BASE' })
@@ -419,7 +473,8 @@ await check('extension flushes the final answer through the real outbound (fake 
   assert.equal(wire.sends.length, 1)
   assert.equal(wire.sends[0].item_list[0].text_item.text, '最终答案')
   assert.equal(wire.sends[0].to_user_id, 'peer@im.wechat')
-  assert.equal(wire.sends[0].context_token, 'ctx-ext', 'context token read from the channel session map')
+  assert.equal(wire.sends[0].context_token, 'ctx-ext', 'context token read from the account session map')
+  assert.equal(wire.tokens[0], 'tok-ext', 'the ACCOUNT token is used (channel-level token is ignored)')
 })
 
 await check('unknown channel session stays silent (fail-closed)', async () => {
@@ -432,23 +487,7 @@ await check('unknown channel session stays silent (fail-closed)', async () => {
     peerKey: 'p',
     chatType: 'private',
   })
-  const api = {
-    slug: 'agent-bot',
-    dataRoot: baseRoot,
-    dataDir: extPackData,
-    sessionId: other,
-    cwd: baseRoot,
-    log: () => {},
-    require: async () => {
-      throw new Error('unexpected require')
-    },
-    hostCall: async () => {
-      throw new Error('unexpected host.call')
-    },
-  }
-  const ext = createExtensions(api, { packDir: extPackDir, channels: new Map([['wechat', wechat]]) })
-  const pi = makeFakePi()
-  for (const factory of ext.agentHooks) factory(pi)
+  const pi = makeExt(other)
   const res = await pi.fire('before_agent_start', { systemPrompt: 'BASE' })
   assert.equal(res, undefined)
   const before = wire.sends.length

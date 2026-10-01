@@ -234,11 +234,18 @@ export function resolveRuntime(dataRoot, env = process.env, { platform = process
  * argv for one signal-cli invocation. `--data-dir` is a global option and must
  * come before the subcommand (man/signal-cli.1.adoc synopsis).
  *
+ * MULTI-ACCOUNT: the daemon is ALWAYS started without `-a/--account`. Without an
+ * account signal-cli runs in multi-account mode and serves every account
+ * registered in that one data dir (man/signal-cli-jsonrpc.5.adoc → Multi-account
+ * mode); `send`/`sendTyping`/`getAttachment` then name the account per request.
+ * There is exactly ONE signal-cli process for the whole channel — never one per
+ * account, and never a second `--data-dir`.
+ *
  * The `-D…encoding=UTF-8` flags matter: Java reads stdin/writes stdout with
  * `stdin.encoding`/`stdout.encoding`, which default to the native code page on
  * Windows — Chinese message text would be mangled in both directions.
  */
-export function buildArgs({ runtime, account, command = 'jsonRpc' }) {
+export function buildArgs({ runtime, command = 'jsonRpc' }) {
   const args = [
     '--enable-native-access=ALL-UNNAMED',
     '-Dfile.encoding=UTF-8',
@@ -251,7 +258,6 @@ export function buildArgs({ runtime, account, command = 'jsonRpc' }) {
     '--data-dir',
     runtime.configDir,
   ]
-  if (account) args.push('-a', account)
   args.push(command)
   return args
 }

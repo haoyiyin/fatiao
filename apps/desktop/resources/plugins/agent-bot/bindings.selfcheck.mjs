@@ -32,7 +32,9 @@ const dir = mkdtempSync(join(tmpdir(), 'fatiao-agentbot-bindings-'))
 
 check('bind + lookups', () => {
   bind(dir, { agentId: 'a1', channel: 'telegram', botId: 'b1' })
-  bind(dir, { agentId: 'a2', channel: 'wechat', botId: 'account' })
+  // wechat is a normal multi-account channel now (bot ids are ordinary records,
+  // not the legacy `account` synthetic id).
+  bind(dir, { agentId: 'a2', channel: 'wechat', botId: 'w1' })
   assert.equal(bindingForBot(dir, 'telegram', 'b1').agentId, 'a1')
   assert.equal(bindingForAgent(dir, 'a1').channel, 'telegram')
   assert.equal(bindingForAgent(dir, 'a1').botId, 'b1')
@@ -88,10 +90,10 @@ check('a corrupt file collapses to the v2 invariant (first row wins twice)', () 
         version: 1,
         bindings: [
           { agentId: 'a1', channel: 'telegram', botId: 'b1' },
-          { agentId: 'a1', channel: 'wechat', botId: 'account' }, // second channel for a1: dropped
+          { agentId: 'a1', channel: 'wechat', botId: 'w1' }, // second channel for a1: dropped
           { agentId: 'a2', channel: 'telegram', botId: 'b1' }, // second agent for b1: dropped
           { agentId: 'a2', channel: 'qq', botId: 'bq1' },
-          { agentId: 'a3', channel: 'signal', botId: 'default' },
+          { agentId: 'a3', channel: 'signal', botId: 's1' },
         ],
       }),
     )
@@ -115,6 +117,38 @@ check('a missing / corrupt file reads as empty', () => {
     assert.equal(bindingForAgent(bad, 'a1'), null)
   } finally {
     rmSync(bad, { recursive: true, force: true })
+  }
+})
+
+check('multi-account: one channel holds N accounts, one per agent (no channel exclusivity)', () => {
+  const ma = mkdtempSync(join(tmpdir(), 'fatiao-agentbot-bindings-ma-'))
+  try {
+    bind(ma, { agentId: 'a1', channel: 'wechat', botId: 'w1' })
+    bind(ma, { agentId: 'a2', channel: 'wechat', botId: 'w2' })
+    assert.equal(bindingForBot(ma, 'wechat', 'w1').agentId, 'a1')
+    assert.equal(bindingForBot(ma, 'wechat', 'w2').agentId, 'a2')
+    assert.equal(listBindings(ma).filter((b) => b.channel === 'wechat').length, 2, 'two accounts on one channel')
+    // The legacy account id still binds and routes (D2: existing rooms stay valid).
+    bind(ma, { agentId: 'a3', channel: 'wechat', botId: 'account' })
+    assert.equal(bindingForBot(ma, 'wechat', 'account').agentId, 'a3')
+    // Stale / unknown / wrong-channel ids fail closed.
+    assert.equal(bindingForBot(ma, 'wechat', 'w9'), null)
+    assert.equal(bindingForBot(ma, 'wechat', ''), null)
+    assert.equal(bindingForBot(ma, 'signal', 'w1'), null, 'the channel is part of the key')
+    assert.equal(bindingForBot(ma, 'wechat', 'W1'), null, 'ids are case-sensitive')
+    // Removing ONE account never touches the others.
+    unbind(ma, { agentId: 'a1', channel: 'wechat', botId: 'w1' })
+    assert.equal(bindingForBot(ma, 'wechat', 'w1'), null)
+    assert.equal(bindingForBot(ma, 'wechat', 'w2').agentId, 'a2', "the other agent's account is untouched")
+    assert.equal(bindingForBot(ma, 'wechat', 'account').agentId, 'a3')
+    // One bot still belongs to one agent: adopting a bot MOVES it off its owner.
+    bind(ma, { agentId: 'a2', channel: 'wechat', botId: 'account' })
+    assert.equal(bindingForBot(ma, 'wechat', 'account').agentId, 'a2')
+    assert.equal(bindingForBot(ma, 'wechat', 'w2'), null, "the agent's previous account was replaced, not appended")
+    assert.equal(bindingForAgent(ma, 'a3'), null, 'the previous owner was unbound, never duplicated')
+    assert.equal(listBindings(ma).filter((b) => b.botId === 'account').length, 1)
+  } finally {
+    rmSync(ma, { recursive: true, force: true })
   }
 })
 

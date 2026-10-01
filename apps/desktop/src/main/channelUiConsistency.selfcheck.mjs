@@ -13,7 +13,9 @@
 //      marker in the file (a missing section = a placeholder shipped as a page);
 //   3. PORT A legality: every pack-level `call('name')` is registered by
 //      backend.js and every `channelCall(<channel>, <method>)` names a real
-//      channel directory and a method its adapter actually serves;
+//      channel directory and a method its adapter actually serves; the two
+//      converted channels (wechat / signal) are PER ACCOUNT — every bots* call
+//      carries a botId and the channel-level logout is never used;
 //   4. exactly one antd.Modal (the v6 create flow); no Modal.confirm / window.confirm;
 //   5. user-facing copy carries no internal words;
 //   6. one QR vocabulary: the wire is qr:{size,rows}, the pack root owns the
@@ -175,6 +177,36 @@ check('every channelCall names a real channel + a method that channel serves', (
   const map = ui.match(/const CHANNEL_PANELS = \{([\s\S]*?)\}/)
   assert.ok(map, 'CHANNEL_PANELS map missing')
   for (const channel of CHANNELS) assert.ok(map[1].includes(`${channel}:`), `CHANNEL_PANELS has no ${channel} entry`)
+})
+
+check('wechat / signal are per-account: botId-scoped calls, no channel-level logout, no cap copy', () => {
+  const ui = uiSource()
+  for (const channel of ['wechat', 'signal']) {
+    // A channel-level logout would kill EVERY account of the channel — the UI
+    // must remove/reconnect ONE account at a time, by id.
+    assert.ok(
+      !new RegExp(`callChannel\\(\\s*'${channel}'\\s*,\\s*'logout'`).test(ui),
+      `${channel}: the UI must not call the channel-level logout`,
+    )
+    assert.ok(
+      new RegExp(`callChannel\\(\\s*'${channel}'\\s*,\\s*'botsRemove'\\s*,\\s*\\{\\s*botId:`).test(ui),
+      `${channel}: removal must be addressed to one account (botId)`,
+    )
+    assert.ok(new RegExp(`callChannel\\(\\s*'${channel}'\\s*,\\s*'botsSetEnabled'`).test(ui), `${channel}: enable is per account`)
+    assert.ok(new RegExp(`callChannel\\(\\s*'${channel}'\\s*,\\s*'botsReconnect'`).test(ui), `${channel}: reconnect is per account`)
+    assert.ok(new RegExp(`callChannel\\(\\s*'${channel}'\\s*,\\s*'botsAdd'`).test(ui), `${channel}: 添加账号 goes through botsAdd`)
+  }
+  // The account rows come from the channel's own records — never an index.
+  const botOfBody = ui.slice(ui.indexOf('const botOf = (snap, botId)'), ui.indexOf('const snapshotReady'))
+  assert.ok(botOfBody.length > 0, 'botOf is missing')
+  assert.equal(/bots\[0\]/.test(botOfBody), false, 'botOf resolves by id only (no silent bots[0] fallback)')
+  // The cap is gone globally (maxBots: 0 = 不设上限) — no cap copy may be rendered.
+  assert.equal(/maxBots/.test(ui), false, 'the UI never renders an account cap')
+  assert.equal(/最多\s*\d+\s*个(账号|微信号|机器人|手机号)/.test(ui), false, 'no “最多 N 个” cap copy')
+  // Both converted panels list accounts through the shared row factory and
+  // offer an explicit 添加账号 action (the single-account card is gone).
+  assert.ok(ui.includes('accountRowEl({') && ui.includes('const accountRows = (snap, excludeIds)'), 'the per-account row factory is missing')
+  assert.ok(ui.includes("tk('wx.add')") && ui.includes("tk('sg.add')"), 'both panels must offer 添加账号')
 })
 
 check('the page root scrolls (the host .ft-main is overflow:hidden)', () => {

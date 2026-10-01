@@ -180,11 +180,13 @@ await check('a bind-service retcode at start rejects and leaves the state idle',
   assert.equal(pairer.poll().status, 'idle')
 })
 
-await check('onBound failure (e.g. the 5-bot cap) surfaces as an error status', async () => {
+await check('an onBound validation failure surfaces as an error status', async () => {
+  // The old 5-bot cap is gone; onBound can still fail on per-item validation
+  // (e.g. the app is already in the list) and that must reach the UI.
   const { pairer } = fresh({
     onBound: () => {
-      const err = new Error('最多只能添加 5 个机器人（当前 5 个）')
-      err.code = 'E_BOT_LIMIT'
+      const err = new Error('这个应用已经在列表里了：APP-DUP')
+      err.code = 'E_BOT_DUPLICATE'
       throw err
     },
   })
@@ -192,7 +194,7 @@ await check('onBound failure (e.g. the 5-bot cap) surfaces as an error status', 
   server.status = 2
   for (let i = 0; i < 200 && pairer.poll().status === 'pending'; i++) await sleep(5)
   assert.equal(pairer.poll().status, 'error')
-  assert.match(pairer.poll().error, /最多只能添加 5 个机器人/)
+  assert.match(pairer.poll().error, /已经在列表里/)
 })
 
 await check('cancel stops the loop and forgets the task', async () => {

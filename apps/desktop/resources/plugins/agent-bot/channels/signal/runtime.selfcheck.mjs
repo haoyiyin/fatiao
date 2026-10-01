@@ -400,22 +400,26 @@ async function main() {
     assert('runtimeState cli version', rs.cliVersion, '0.14.8')
   }
 
-  // ── buildArgs ──
+  // ── buildArgs (multi-account: NEVER pins an account) ──
   {
     const runtime = { classpath: '/opt/sc/lib/*', mainClass: 'org.asamk.signal.Main', configDir: '/data/signal/config' }
-    const multi = buildArgs({ runtime, account: '', command: 'jsonRpc' })
-    const daemon = buildArgs({ runtime, account: '+491711111111' })
-    assertTrue('args include the native-access flag', multi.includes('--enable-native-access=ALL-UNNAMED'))
+    const args = buildArgs({ runtime })
+    const withCommand = buildArgs({ runtime, command: 'jsonRpc' })
+    assertTrue('args include the native-access flag', args.includes('--enable-native-access=ALL-UNNAMED'))
     assertTrue(
       'args pin every encoding (Windows code pages would mangle CJK both ways)',
-      ['-Dfile.encoding=UTF-8', '-Dstdin.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'].every((f) => multi.includes(f)),
+      ['-Dfile.encoding=UTF-8', '-Dstdin.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'].every((f) => args.includes(f)),
     )
-    assertTrue('classpath precedes the main class', multi.indexOf('/opt/sc/lib/*') < multi.indexOf('org.asamk.signal.Main'))
-    assertTrue('--data-dir precedes the subcommand', multi.indexOf('--data-dir') < multi.indexOf('jsonRpc'))
-    assert('data dir value', multi[multi.indexOf('--data-dir') + 1], '/data/signal/config')
-    assertTrue('multi-account mode omits -a (startLink/finishLink need it)', multi.includes('-a') === false)
-    assertTrue('single-account mode passes -a', daemon.includes('-a') && daemon.includes('+491711111111'))
-    assert('the command defaults to jsonRpc (stdio), never daemon/socket', daemon[daemon.length - 1], 'jsonRpc')
+    assertTrue('classpath precedes the main class', args.indexOf('/opt/sc/lib/*') < args.indexOf('org.asamk.signal.Main'))
+    assertTrue('--data-dir precedes the subcommand', args.indexOf('--data-dir') < args.indexOf('jsonRpc'))
+    assert('data dir value', args[args.indexOf('--data-dir') + 1], '/data/signal/config')
+    // NEGATIVE CONTROL (mutant guard): "single -a daemon" must FAIL. The one
+    // shared daemon always runs in multi-account mode so it can serve every
+    // account in the data dir; a future change that pins `-a` breaks this.
+    assertTrue('the argv never pins an account (-a/--account)', !args.includes('-a') && !args.includes('--account'))
+    assertTrue('the argv has no account value after -a', !args.includes('-a'))
+    assert('the command defaults to jsonRpc (stdio), never daemon/socket', args[args.length - 1], 'jsonRpc')
+    assert('an explicit command is still last', withCommand[withCommand.length - 1], 'jsonRpc')
   }
 
   // ── Windows extraction plan: the argv Windows will actually get ──

@@ -1,9 +1,15 @@
 // login.js — the QR login state machine for the WeChat (iLink) channel.
 //
+// ONE flow instance PER ACCOUNT (index.js builds one per account record): the
+// flow's generation counter and live snapshot are closures, and its persistence
+// is the ACCOUNT's own `state.json.qr` + `config.json`. Two concurrent
+// `loginStart()` calls for two different accounts therefore cannot clobber each
+// other's QR (the old single flow wrote one shared state.json.qr).
+//
 // Pairing is the whole setup: scan the QR with the WeChat account that should
-// become the bot, and the flow records the token/baseurl/account id into the
-// channel config. The live snapshot is persisted in state.json so the channel
-// page can show a pending QR across a reload.
+// become the bot, and the flow records token/accountId/baseUrl into THAT
+// account's config.json and flips the account record ON via the injected
+// `onPaired` callback.
 //
 // The state machine is injected with its I/O (store, senders, startPolling), so
 // it stays unit-testable without a transport — the fake server lives in the
@@ -35,9 +41,12 @@ function parseAllowlist(raw) {
 
 /**
  * Config patch applied after a successful QR confirm (pure — unit-tested).
- * Pairing is the whole setup: turn the channel on, switch to allowlist-only and
- * record the WeChat account that scanned the QR — but never overwrite an
- * allowlist the user already curated.
+ * Pairing is the whole setup: record the WeChat account that scanned the QR,
+ * switch to allowlist-only and turn the channel on — but never overwrite an
+ * allowlist the user already curated nor the policy they already picked.
+ *
+ * `enabled` in the result is CHANNEL-level (the caller routes it to
+ * config.json); every other key is ACCOUNT-level (accounts/<id>/config.json).
  */
 export function pairingPatch(cfg, acc) {
   const patch = {}
@@ -48,7 +57,7 @@ export function pairingPatch(cfg, acc) {
   if (cfg.enabled !== true) patch.enabled = true
   if (acc?.userId && !parseAllowlist(cfg.allowedUserIds).length) {
     patch.allowedUserIds = acc.userId
-    // Only the FIRST pairing forces allowlist-only; an existing config keeps the
+    // Only the FIRST pairing forces allowlist-only; an existing account keeps the
     // policy the user picked (e.g. open) across re-pairs.
     if (!cfg.accountId) patch.dmPolicy = 'allowlist'
   }
@@ -57,8 +66,10 @@ export function pairingPatch(cfg, acc) {
 
 /**
  * @param deps {{
- *   store: object,                          // channel store (config/state/account)
- *   startPolling: () => Promise<any>,       // kicked after a confirmed pairing
+ *   store: object,                          // channel store
+ *   botId: string,                          // the account this flow signs in
+ *   startPolling: (botId: string) => Promise<any>,  // kicked after a confirmed pairing
+ *   onPaired?: (botId: string, acc: object) => void, // enable record / patch accountId
  *   log?: (message: string) => void,
  *   warn?: (message: string) => void,
  *   getTicker?: () => Date,                 // test seam
@@ -66,7 +77,9 @@ export function pairingPatch(cfg, acc) {
  */
 export function createLoginFlow(deps) {
   const { store, startPolling } = deps
+  const botId = String(deps.botId || '')
   const warn = deps.warn ?? (() => {})
+  const onPaired = typeof deps.onPaired === 'function' ? deps.onPaired : () => {}
   const now = deps.getTicker ?? Date.now
 
   let gen = 0
@@ -79,13 +92,13 @@ export function createLoginFlow(deps) {
 
   function setLoginState(patch) {
     loginState = { ...loginState, ...patch }
-    store.writeState({ qr: loginState })
+    store.writeAccountState(botId, { qr: loginState })
   }
 
   function stop() {
     gen++
     loginState = null
-    store.writeState({ qr: null })
+    store.writeAccountState(botId, { qr: null })
   }
 
   /** Snapshot for status()/UI (never the token). */
@@ -97,6 +110,7 @@ export function createLoginFlow(deps) {
           startedAt: loginState.startedAt,
           expiresAt: loginState.expiresAt,
           qr: loginState.qr,
+          url: loginState.url,
         }
       : null
   }
@@ -107,7 +121,7 @@ export function createLoginFlow(deps) {
     // bumps `gen` synchronously, and a late capture would adopt the new one —
     // leaving two flows racing to write config and call notifyStart.
     const myGen = gen
-    const cfg = store.readConfig()
+    const cfg = store.readAccountConfig(botId)
     const base = cfg.baseUrl || ILINK_BASE_URL
     const qr = await getBotQrcode({ baseUrl: base, localTokenList: [] })
     const content = String(qr.qrcode_img_content || qr.qrcode || '')
@@ -122,9 +136,9 @@ export function createLoginFlow(deps) {
       expiresAt: now() + LOGIN_TTL_MS,
       qr: qrMatrixText(content),
     }
-    store.writeState({ qr: loginState })
+    store.writeAccountState(botId, { qr: loginState })
     void loginPollFlow(myGen, base, qrcode).catch((e) => {
-      store.writeState({ lastError: e instanceof Error ? e.message : String(e), lastErrorAt: now() })
+      store.writeAccountState(botId, { lastError: e instanceof Error ? e.message : String(e), lastErrorAt: now() })
       if (myGen === gen) setLoginState({ status: 'error' })
     })
     return { qr: loginState.qr, expiresInMs: LOGIN_TTL_MS }
@@ -152,7 +166,7 @@ export function createLoginFlow(deps) {
         if (myGen !== gen) return
         // Client-side poll timeouts are control flow, not failures.
         if (!isAbortLike(e)) {
-          store.writeState({ lastError: e instanceof Error ? e.message : String(e), lastErrorAt: now() })
+          store.writeAccountState(botId, { lastError: e instanceof Error ? e.message : String(e), lastErrorAt: now() })
         }
         continue
       }
@@ -186,13 +200,13 @@ export function createLoginFlow(deps) {
             expiresAt: now() + LOGIN_TTL_MS,
           })
         } catch (e) {
-          store.writeState({ lastError: e instanceof Error ? e.message : String(e), lastErrorAt: now() })
+          store.writeAccountState(botId, { lastError: e instanceof Error ? e.message : String(e), lastErrorAt: now() })
         }
         continue
       }
       if (status === 'verify_code_blocked') {
         setLoginState({ status: 'error' })
-        store.writeState({
+        store.writeAccountState(botId, {
           lastError: '登录被验证码拦截（verify_code_blocked），请在微信里按提示操作后重试',
           lastErrorAt: now(),
         })
@@ -209,20 +223,28 @@ export function createLoginFlow(deps) {
 
   async function finishLogin(myGen, confirmed, base) {
     const acc = parseAccount(confirmed)
-    const patch = pairingPatch(store.readConfig(), acc)
-    if (Object.keys(patch).length > 0) store.writeConfig(patch)
+    const patch = pairingPatch(store.readAccountConfig(botId), acc)
+    // `enabled` is channel-level in the multi-account layout: pairing the first
+    // account is the explicit opt-in that turns the channel on.
+    const channelEnabled = patch.enabled === true
+    delete patch.enabled
+    if (Object.keys(patch).length > 0) store.writeAccountConfig(botId, patch)
 
-    store.writeAccount({ accountId: acc.accountId, userId: acc.userId })
-    store.writeState({ pausedUntil: 0, lastError: '' })
+    store.writeAccount(botId, { accountId: acc.accountId, userId: acc.userId })
+    store.writeAccountState(botId, { pausedUntil: 0, lastError: '' })
+    if (channelEnabled && store.readConfig().enabled !== true) store.writeConfig({ enabled: true })
     // Keep the confirmed status but drop the QR payload: status() polls every 2s
     // and re-shipping the QR matrix would be dead weight.
     if (myGen === gen) setLoginState({ status: 'confirmed', qrcode: '', qr: null, url: '' })
 
-    const after = store.readConfig()
-    await notifyStart({ baseUrl: after.baseUrl, token: after.botToken, botAgent: after.botAgent || undefined }).catch((e) => {
+    onPaired(botId, acc)
+
+    const after = store.readAccountConfig(botId)
+    const botAgent = store.readConfig().botAgent
+    await notifyStart({ baseUrl: after.baseUrl, token: after.botToken, botAgent: botAgent || undefined }).catch((e) => {
       warn(`notifyStart failed: ${e instanceof Error ? e.message : String(e)}`)
     })
-    await startPolling()
+    await startPolling(botId)
   }
 
   return { loginStart, stop, snapshot, loginActive, pairingPatch }

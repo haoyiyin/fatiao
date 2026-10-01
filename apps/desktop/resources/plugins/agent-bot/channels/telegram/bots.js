@@ -15,8 +15,6 @@ import { dirname, join } from 'node:path'
 
 import { DEFAULT_CHUNK_CHARS, DEFAULT_CHUNK_DELAY_MS, isTelegramToken, maskToken } from './protocol.js'
 
-/** Hard cap on bots per pack (each one is an independent long poll). */
-export const MAX_BOTS = 5
 /** Mask sent to the renderer in place of a stored secret. */
 export const MASK = '••••'
 
@@ -211,12 +209,9 @@ export function mergeSecret(incoming, existing) {
   return { token: token === MASK ? str(prev.token) : token }
 }
 
-/** Creates a bot; validates the token shape and enforces MAX_BOTS. */
+/** Creates a bot; validates the token shape. The account count is unlimited. */
 export function addBot(dataDir, input) {
   const doc = readBots(dataDir)
-  if (doc.bots.length >= MAX_BOTS) {
-    fail(`最多只能添加 ${MAX_BOTS} 个机器人（当前 ${doc.bots.length} 个）`, 'E_BOTS_FULL')
-  }
   const label = str(input?.label).trim()
   if (!label) fail('请先给这个机器人起个名字', 'E_BOT_LABEL')
   const bot = normalizeBot({ ...input, id: '', enabled: input?.enabled !== false, createdAt: Date.now() }, '')
@@ -319,7 +314,8 @@ export function botForUi(bot) {
 
 export function botsForUi(bots) {
   return {
-    max: MAX_BOTS,
+    // 0 = no cap (D1): every channel accepts an unbounded number of accounts.
+    max: 0,
     bots: (Array.isArray(bots) ? bots : []).map(botForUi),
     ranges: { chunkChars: CHUNK_CHARS_RANGE, chunkDelayMs: CHUNK_DELAY_RANGE, maxFileMB: MAX_FILE_RANGE },
   }

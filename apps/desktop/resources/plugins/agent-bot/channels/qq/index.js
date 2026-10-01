@@ -67,7 +67,6 @@ export const COMMANDS = COMMAND_LIST
  *  Source: https://bot.q.qq.com/wiki/agent-qqbot/ links here. */
 export const QQ_PLATFORM_URL = 'https://q.qq.com/qqbot/openclaw/'
 
-const MAX_BOTS = 5
 const DELIVERED_MAX = 500
 const ERROR_LINGER_MS = 60_000
 /** A wedged run must not freeze a conversation forever. */
@@ -461,7 +460,7 @@ export function createRuntime(deps) {
       baseUrl: cfg.baseUrl,
       config: { ...cfg },
       botCount: bots.length,
-      maxBots: MAX_BOTS,
+      maxBots: 0,
       totalPeers: bots.reduce((n, b) => n + (Number(b.peerCount) || 0), 0),
       bots,
     }
@@ -515,18 +514,18 @@ export function createRuntime(deps) {
     },
     // On-demand flush of this channel's own outbox.
     drainOutbox: () => drainer.drain(),
-    botsList: () => ({ bots: maskBots(readBots(dataDir())), maxBots: MAX_BOTS }),
+    botsList: () => ({ bots: maskBots(readBots(dataDir())), maxBots: 0 }),
     botsAdd: async (args) => {
       const bot = addBot(dataDir(), args && typeof args === 'object' ? args.bot || args : {})
       syncConnections()
-      return { bot: maskBot(bot), bots: maskBots(readBots(dataDir())), maxBots: MAX_BOTS }
+      return { bot: maskBot(bot), bots: maskBots(readBots(dataDir())), maxBots: 0 }
     },
     botsUpdate: async (args) => {
       const a = args && typeof args === 'object' ? args : {}
       const patch = a.patch && typeof a.patch === 'object' ? a.patch : {}
       const bot = updateBot(dataDir(), botRef(a), patch)
       syncConnections()
-      return { bot: maskBot(bot), bots: maskBots(readBots(dataDir())), maxBots: MAX_BOTS }
+      return { bot: maskBot(bot), bots: maskBots(readBots(dataDir())), maxBots: 0 }
     },
     botsRemove: async (args) => {
       const id = botRef(args)
@@ -538,19 +537,19 @@ export function createRuntime(deps) {
       } catch (e) {
         warnOnce('clear-sessions', `clearSessionContexts failed: ${e instanceof Error ? e.message : String(e)}`)
       }
-      return { ok: true, bots: maskBots(readBots(dataDir())), maxBots: MAX_BOTS }
+      return { ok: true, bots: maskBots(readBots(dataDir())), maxBots: 0 }
     },
     botsSetEnabled: async (args) => {
       const bot = setBotEnabled(dataDir(), botRef(args), args?.enabled === true)
       syncConnections()
-      return { bot: maskBot(bot), bots: maskBots(readBots(dataDir())), maxBots: MAX_BOTS }
+      return { bot: maskBot(bot), bots: maskBots(readBots(dataDir())), maxBots: 0 }
     },
     botsReconnect: async (args) => {
       const id = botRef(args)
       stopBot(id)
       const bot = findBot(readBots(dataDir()), id)
       if (bot) startBot(bot)
-      return { ok: true, bots: maskBots(readBots(dataDir())), maxBots: MAX_BOTS }
+      return { ok: true, bots: maskBots(readBots(dataDir())), maxBots: 0 }
     },
     botsAllowPeer: async (args) => {
       const id = botRef(args)
@@ -558,7 +557,7 @@ export function createRuntime(deps) {
         const bot = allowPeer(dataDir(), id, args.peer)
         syncConnections()
         patchBotState(id, { lastDenied: null })
-        return { bot: maskBot(bot), bots: maskBots(readBots(dataDir())), maxBots: MAX_BOTS }
+        return { bot: maskBot(bot), bots: maskBots(readBots(dataDir())), maxBots: 0 }
       }
       // No explicit peer: use the last denied one recorded by the inbound path.
       const st = botState(id)
@@ -566,7 +565,7 @@ export function createRuntime(deps) {
       const bot = allowPeer(dataDir(), id, st.lastDenied.id)
       patchBotState(id, { lastDenied: null })
       syncConnections()
-      return { bot: maskBot(bot), bots: maskBots(readBots(dataDir())), maxBots: MAX_BOTS }
+      return { bot: maskBot(bot), bots: maskBots(readBots(dataDir())), maxBots: 0 }
     },
   }
 

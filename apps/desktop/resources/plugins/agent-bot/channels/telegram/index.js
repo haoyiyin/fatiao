@@ -30,7 +30,6 @@ import { createDrainer } from './drain.js'
 import { createSendFileTool } from './sendfile.js'
 import { createStore, idStr, str } from './store.js'
 import {
-  MAX_BOTS,
   addBot,
   allowPeer,
   allowedUser,
@@ -567,7 +566,8 @@ export function createRuntime(deps) {
       config: { ...cfg },
       bots: bots.map((bot) => ({ ...botStatus(bot), rateLimitedUntil: Number(botStates[bot.id]?.rateLimitedUntil) || 0 })),
       botCount: bots.length,
-      maxBots: MAX_BOTS,
+      // 0 = no cap: a channel may host an unbounded number of accounts (D1).
+      maxBots: 0,
       // Summary only (the per-bot field above is what the page shows); a rate limit
       // on one bot does not park the others.
       rateLimitedUntil: bots.reduce((n, bot) => Math.max(n, Number(botStates[bot.id]?.rateLimitedUntil) || 0), 0),

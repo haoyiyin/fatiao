@@ -278,6 +278,7 @@ function truncateReason(err) {
  *   sendText: (args) => Promise<any>,
  *   noteInbound?: (peer) => void,
  *   onInbound?: (event) => void,
+ *   denied?: (peer) => void,                    // allowlist drop (fail-closed)
  *   warn?: (message: string) => void,
  *   downloadMedia?: (args) => Promise<Buffer>,   // test seam
  * }}
@@ -301,6 +302,7 @@ export function createInboundPipeline(deps) {
     sendText,
     noteInbound = () => {},
     onInbound = () => {},
+    denied = () => {},
     warn = () => {},
   } = deps
   const botId = String(deps.botId || 'account')
@@ -380,18 +382,24 @@ export function createInboundPipeline(deps) {
     // upstream redelivery case where the same message comes back with a NEW id
     // (or none at all), so it must never run for a message that carried an id:
     // two identical "好的" replies are legitimate and both must be delivered.
+    // EVERY key carries the botId so the same peer on two accounts can never
+    // collide (the DedupeWindow/DeliveredStore are per account, and the prefix
+    // makes that explicit on disk too).
     if (id) {
-      const key = `${peer}:${id}`
+      const key = `${botId}:${peer}:${id}`
       if (dedupe.isDuplicate(`id:${key}`) || delivered.has(key)) return
       // Persist before the (long) dispatch: a crash mid-run must not replay it.
       delivered.remember(key)
     } else {
       const fingerprintSource = text || itemsSignature(items)
       const fingerprint = createHash('md5').update(fingerprintSource, 'utf8').digest('hex')
-      if (dedupe.isDuplicate(`content:${peer}:${fingerprint}`)) return
+      if (dedupe.isDuplicate(`content:${botId}:${peer}:${fingerprint}`)) return
     }
 
-    if (!peerAllowed(cfg, peer)) return
+    if (!peerAllowed(cfg, peer)) {
+      denied(peer)
+      return
+    }
 
     try {
       // Serialize the WHOLE delivery per peer (media download included): the agent

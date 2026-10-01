@@ -35,6 +35,44 @@ try {
   /* fresh copy has no data */
 }
 
+// A synthetic SINGLE-ACCOUNT channel (`caps.multiAccount === false`) so the
+// legacy contract — fixed bot id, channel-wide exclusivity, channel-level
+// credential cleared by `logout` — stays covered after every shipped channel
+// became multi-account. It is written into the pack COPY, never the repo pack.
+// `service('logout')` drops a marker file: the pack core must call it (and must
+// NEVER call it for a multi-account removal).
+mkdirSync(join(packDir, 'channels', 'legacy'), { recursive: true })
+writeFileSync(
+  join(packDir, 'channels', 'legacy', 'index.js'),
+  `import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+export const id = 'legacy'
+export const label = { zh: '旧渠道', en: 'Legacy' }
+export const caps = { bots: false, pair: false, brands: false, multiAccount: false }
+export const ACCOUNT_BOT_ID = 'account'
+export function createRuntime(deps) {
+  const stamp = (name) => {
+    const dir = deps.dataDir('legacy')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, name), '1')
+  }
+  return {
+    start() {},
+    stop() {},
+    status: () => ({ enabled: true, bots: [{ id: 'account', label: 'account', state: 'connected', running: true, connected: true, queue: 0, peerCount: 0 }], botCount: 1, totalPeers: 0, outbox: 0 }),
+    service: (method) => {
+      if (method === 'logout') stamp('logged-out.txt')
+      if (method === 'botsRemove') stamp('bots-removed.txt')
+      return {}
+    },
+    agentIdForBot: (botId) => deps.resolveAgentForBot('legacy', botId)?.id ?? null,
+    hooks: {},
+    tools: {},
+  }
+}
+`,
+)
+
 const backend = await import(pathToFileURL(join(packDir, 'backend.js')).href)
 const { setTransportForTest } = await import(pathToFileURL(join(packDir, 'channels', 'telegram', 'http.js')).href)
 const { setTransportForTest: setFeishuTransportForTest } = await import(
@@ -67,6 +105,34 @@ setFeishuTransportForTest(async (req) => {
   feishuRequests.push(`${req.method} ${new URL(req.url).pathname}`)
   return { status: 200, headers: {}, ok: true, body: Buffer.from(JSON.stringify({ code: 0, data: {} })) }
 })
+
+// WeChat is multi-account now: `botsAdd` starts a real login, so the channel's
+// HTTP transport is stubbed (no network in a selfcheck). The draft it writes is
+// what the pack-core assertions below are about.
+const { setTransportForTest: setWechatTransportForTest } = await import(
+  pathToFileURL(join(packDir, 'channels', 'wechat', 'http.js')).href
+)
+setWechatTransportForTest(async (req) => {
+  const path = req?.url ? new URL(req.url).pathname : ''
+  const json = (obj) => ({ status: 200, headers: {}, ok: true, body: Buffer.from(JSON.stringify(obj)) })
+  // A QR the login flow accepts (otherwise `botsAdd` would throw AFTER allocating
+  // its draft). The status poll answers `expired`, which ends the flow's refresh
+  // loop instead of leaving a 5-minute timer armed.
+  if (path.includes('get_qrcode_status')) return json({ ret: 0, status: 'expired' })
+  return json({
+    ret: 0,
+    msgs: [],
+    get_updates_buf: 'selfcheck-0',
+    qrcode: 'selfcheck-qrcode',
+    qrcode_img_content: 'selfcheck-qr-content',
+  })
+})
+
+// Signal multi-account: point the runtime at a non-existent CLI/JRE so a pairing
+// attempt fails fast and the DRAFT record (enabled:false) is what remains — no
+// download, no spawned daemon.
+process.env['FATIAO_SIGNAL_CLI'] = '/nonexistent/signal-cli'
+process.env['FATIAO_SIGNAL_JAVA'] = '/nonexistent/java'
 
 // ── cron tick capture (fake interval: the pack's 30s tick is driven by hand) ──
 // The interval is RECORDED, never armed: the run leaves no timer behind, and the
@@ -151,6 +217,11 @@ writeFileSync(join(packDir, 'config.json'), JSON.stringify(pluginConfig, null, 2
 const dispose = backend.register(bridge)
 // async so a synchronous service throw surfaces as a rejection the asserts can see.
 const call = async (name, args) => services.get(name)(args)
+/** Declared caps of a discovered channel, read from the pack's OWN status. */
+async function channelCaps(id) {
+  const st = await call('status', {})
+  return (st.channels.find((c) => c.channel === id) || {}).caps || {}
+}
 // The documented test seam: drive the per-agent cron with an injected clock.
 const { __cron } = backend
 
@@ -208,6 +279,35 @@ await check('setDataRoot discovers the telegram channel and is idempotent', asyn
   // The host replays setDataRoot after every reload.
   await call('setDataRoot', { root: dataRoot })
   assert.ok((await call('status', {})).channels.some((c) => c.channel === 'telegram'))
+})
+
+await check('channelStatus aggregates N account rows and reports an honest empty state', async () => {
+  // Nothing is bound to qq yet: honest zeros, never a channel-level claim.
+  const empty = (await call('status', {})).channels.find((c) => c.channel === 'qq')
+  assert.ok(empty, 'qq discovered')
+  assert.deepEqual(empty.bots, [], 'no account rows')
+  assert.equal(empty.botCount, 0)
+  assert.equal(empty.connected, 0)
+  assert.equal(empty.outbox, 0)
+  assert.equal(empty.caps.multiAccount, true, 'qq is multi-account')
+  // Two accounts on ONE channel: every number aggregates the rows.
+  const agg1 = await call('agentsAdd', { agent: { name: '聚合甲' } })
+  const agg2 = await call('agentsAdd', { agent: { name: '聚合乙' } })
+  const bound1 = await call('channelSet', { agentId: agg1.agent.id, channel: 'qq' })
+  const bound2 = await call('channelSet', { agentId: agg2.agent.id, channel: 'qq' })
+  assert.notEqual(bound1.botId, bound2.botId, 'two accounts, one channel')
+  const st = (await call('status', {})).channels.find((c) => c.channel === 'qq')
+  assert.equal(st.bots.length, 2, 'one row per account')
+  assert.equal(st.botCount, 2)
+  assert.equal(st.connected, st.bots.filter((x) => x.connected === true).length)
+  assert.equal(st.outbox, st.bots.reduce((n, x) => n + (Number(x.queue) || 0), 0))
+  await call('agentsRemove', { agentId: agg1.agent.id })
+  await call('agentsRemove', { agentId: agg2.agent.id })
+  const after = (await call('status', {})).channels.find((c) => c.channel === 'qq')
+  assert.equal(after.bots.length, 0)
+  assert.equal(after.botCount, 0)
+  assert.equal(after.connected, 0)
+  assert.equal(after.outbox, 0, 'deleting both agents emptied the channel honestly')
 })
 
 await check('agents CRUD through PORT A (the v1 avatar is ignored)', async () => {
@@ -276,31 +376,71 @@ await check('channelSet binds one channel, creates its bot shell, and is idempot
   )
   await assert.rejects(() => call('channelClear', { agentId: 'a999' }), /智能体不存在/)
 
-  // v11: removing a channel CLEARS what the channel held — on a single-account
-  // channel that is the sign-in itself (an older version could leave one behind
-  // with no page showing it). A SWITCH keeps it: the account is not the agent's.
+  // Removing a channel CLEARS what the channel held FOR THIS AGENT. On a
+  // single-account channel that is the sign-in itself (an older version could
+  // leave one behind with no page showing it); on a multi-account one it is the
+  // agent's own account record, whose credential dies with it. A SWITCH must
+  // never touch another agent's account either way.
   const chData = join(packDir, 'data', 'channels', 'wechat')
-  const readWechat = () => JSON.parse(readFileSync(join(chData, 'config.json'), 'utf8'))
-  const seedWechat = () =>
+  const readWechat = () => {
+    try {
+      return JSON.parse(readFileSync(join(chData, 'config.json'), 'utf8'))
+    } catch {
+      return {}
+    }
+  }
+  const seedWechat = () => {
+    mkdirSync(chData, { recursive: true })
     writeFileSync(join(chData, 'config.json'), JSON.stringify({ enabled: true, botToken: 'tok-123', accountId: 'acct@im.bot', dmPolicy: 'open' }, null, 2))
+  }
+  const wechatMulti = (await channelCaps('wechat')).multiAccount === true
 
-  seedWechat()
+  if (!wechatMulti) seedWechat()
   const wx = await call('agentsAdd', { agent: { name: '微信助手' } })
-  await call('channelSet', { agentId: wx.agent.id, channel: 'wechat' })
-  assert.equal(readWechat().botToken, 'tok-123', 'the fixture holds a credential')
+  const wxBound = await call('channelSet', { agentId: wx.agent.id, channel: 'wechat' })
+  assert.ok(wxBound.botId, 'the account was bound')
+  if (wechatMulti) {
+    const list = (await call('channelCall', { channel: 'wechat', method: 'botsList', args: {} })).bots
+    assert.ok(list.some((b) => b.id === wxBound.botId), 'the account record exists in the channel store')
+  } else {
+    assert.equal(readWechat().botToken, 'tok-123', 'the fixture holds a credential')
+  }
   await call('channelClear', { agentId: wx.agent.id })
   const afterClear = readWechat()
-  assert.equal(afterClear.botToken, '', '移除渠道 cleared the single-account credential')
-  assert.equal(afterClear.accountId, '', 'the account id went with it')
   assert.equal((await call('bindingsList', {})).bindings.length, 0, 'and the binding is gone')
+  if (wechatMulti) {
+    const list = (await call('channelCall', { channel: 'wechat', method: 'botsList', args: {} })).bots
+    assert.equal(list.some((b) => b.id === wxBound.botId), false, '移除渠道 removed exactly this account record')
+  } else {
+    assert.equal(afterClear.botToken, '', '移除渠道 cleared the single-account credential')
+    assert.equal(afterClear.accountId, '', 'the account id went with it')
+  }
 
-  seedWechat()
-  await call('channelSet', { agentId: wx.agent.id, channel: 'wechat' })
+  if (!wechatMulti) seedWechat()
+  const wxAgain = await call('channelSet', { agentId: wx.agent.id, channel: 'wechat' })
   const switchedAway = await call('channelSet', { agentId: wx.agent.id, channel: 'telegram' })
   assert.ok(switchedAway.botId, 'switched to telegram')
-  assert.equal(readWechat().botToken, 'tok-123', 'switching AWAY keeps the sign-in (only removing the channel clears it)')
+  if (wechatMulti) {
+    assert.equal(
+      (await call('channelCall', { channel: 'wechat', method: 'botsList', args: {} })).bots.some((b) => b.id === wxAgain.botId),
+      false,
+      'switching AWAY removed the old account record (multi-account: the record is the agent\'s)',
+    )
+  } else {
+    assert.equal(wxAgain.botId, 'account', 'single-account: the fixed id')
+    assert.equal(readWechat().botToken, 'tok-123', 'switching AWAY keeps the sign-in (only removing the channel clears it)')
+  }
   await call('channelClear', { agentId: wx.agent.id })
-  assert.equal(readWechat().botToken, 'tok-123', 'the switch already moved the agent; this clear touched telegram only')
+  if (wechatMulti) {
+    const list = (await call('channelCall', { channel: 'wechat', method: 'botsList', args: {} })).bots
+    assert.equal(
+      list.some((b) => b.id === wxAgain.botId || b.id === wxBound.botId),
+      false,
+      'the switch already moved the agent; this clear touched telegram only',
+    )
+  } else {
+    assert.equal(readWechat().botToken, 'tok-123', 'the switch already moved the agent; this clear touched telegram only')
+  }
   await call('agentsRemove', { agentId: wx.agent.id })
 
   const gone = await call('agentsAdd', { agent: { name: '删除助手' } })
@@ -313,27 +453,97 @@ await check('channelSet binds one channel, creates its bot shell, and is idempot
   )
 })
 
-await check('single-account channels are exclusive and name the current owner', async () => {
-  const a1 = await call('agentsAdd', { agent: { name: '微信账号' } })
-  const a2 = await call('agentsAdd', { agent: { name: '第二个' } })
-  const bound = await call('channelSet', { agentId: a1.agent.id, channel: 'wechat' })
-  assert.deepEqual(bound, { agentId: a1.agent.id, channel: 'wechat', botId: 'account' })
+await check('single-account channels (multiAccount:false) stay exclusive and name the current owner', async () => {
+  // The synthetic `legacy` channel keeps the retired channel-level contract
+  // covered: no shipped channel declares multiAccount:false any more.
+  assert.equal((await channelCaps('legacy')).multiAccount, false, 'the legacy channel is single-account')
+  const a1 = await call('agentsAdd', { agent: { name: '旧账号' } })
+  const a2 = await call('agentsAdd', { agent: { name: '旧账号二' } })
+  const bound = await call('channelSet', { agentId: a1.agent.id, channel: 'legacy' })
+  assert.deepEqual(bound, { agentId: a1.agent.id, channel: 'legacy', botId: 'account' }, 'the fixed id is used')
   await assert.rejects(
-    () => call('channelSet', { agentId: a2.agent.id, channel: 'wechat' }),
-    /已被智能体「微信账号」占用/,
+    () => call('channelSet', { agentId: a2.agent.id, channel: 'legacy' }),
+    /已被智能体「旧账号」占用/,
+    'a single-account channel still fails closed on a second owner',
   )
-  // multiAccount channels do not collide
-  const tg = await call('channelSet', { agentId: a2.agent.id, channel: 'telegram' })
-  assert.equal(tg.botId, a2.agent.id)
   // switching the owner away frees the account
-  await call('channelSet', { agentId: a1.agent.id, channel: 'signal' })
-  const retake = await call('channelSet', { agentId: a2.agent.id, channel: 'wechat' })
-  assert.deepEqual(retake, { agentId: a2.agent.id, channel: 'wechat', botId: 'account' })
+  await call('channelSet', { agentId: a1.agent.id, channel: 'telegram' })
+  const retake = await call('channelSet', { agentId: a2.agent.id, channel: 'legacy' })
+  assert.deepEqual(retake, { agentId: a2.agent.id, channel: 'legacy', botId: 'account' })
+  // Removing the channel really kills the sign-in: the channel-wide logout ran
+  // (the adapter's own marker proves it), and only THIS channel was touched.
+  const marker = join(packDir, 'data', 'channels', 'legacy', 'logged-out.txt')
+  rmSync(marker, { force: true })
+  await call('channelClear', { agentId: a2.agent.id })
+  assert.equal(existsSync(marker), true, 'channelClear called the single-account logout')
   const rows = (await call('bindingsList', {})).bindings
-  assert.deepEqual(rows.filter((b) => b.channel === 'wechat'), [
-    { agentId: a2.agent.id, channel: 'wechat', botId: 'account' },
-  ])
-  assert.equal(rows.filter((b) => b.agentId === a2.agent.id).length, 1, 'one channel per agent')
+  assert.equal(rows.filter((b) => b.channel === 'legacy').length, 0)
+  assert.equal(rows.filter((b) => b.channel === 'telegram').length, 1, 'the switched agent kept telegram')
+  await call('agentsRemove', { agentId: a1.agent.id })
+  await call('agentsRemove', { agentId: a2.agent.id })
+})
+
+await check('multi-account channels: a second agent on the same channel is allowed; accounts are removed one by one', async () => {
+  for (const channel of ['telegram', 'wechat', 'signal']) {
+    // free the channel so THIS check owns the accounts it asserts about
+    for (const held of (await call('bindingsList', {})).bindings.filter((b) => b.channel === channel)) {
+      await call('channelClear', { agentId: held.agentId })
+    }
+    const multi = (await channelCaps(channel)).multiAccount === true
+    const a = await call('agentsAdd', { agent: { name: `${channel} 甲` } })
+    const b = await call('agentsAdd', { agent: { name: `${channel} 乙` } })
+    const ba = await call('channelSet', { agentId: a.agent.id, channel })
+    assert.equal(ba.channel, channel, `${channel}: bound`)
+    if (!multi) {
+      // Pre-flip (the adapter lane has not landed): the pack core still treats the
+      // channel as single-account. registry.selfcheck pins the post-flip contract;
+      // this branch disappears with the flag flip.
+      assert.equal(ba.botId, channel === 'wechat' ? 'account' : 'default', `${channel}: legacy fixed id`)
+      await assert.rejects(
+        () => call('channelSet', { agentId: b.agent.id, channel }),
+        /已被智能体/,
+        `${channel}: single-account exclusivity still holds pre-flip`,
+      )
+      await call('agentsRemove', { agentId: b.agent.id })
+      await call('agentsRemove', { agentId: a.agent.id })
+      continue
+    }
+    // Post-flip: one channel, N accounts, one per agent — no E_CHANNEL_TAKEN.
+    const bb = await call('channelSet', { agentId: b.agent.id, channel })
+    assert.equal(bb.channel, channel, `${channel}: a second agent may bind`)
+    assert.notEqual(ba.botId, bb.botId, `${channel}: one record per agent`)
+    assert.equal(
+      (await call('bindingsList', {})).bindings.filter((r) => r.channel === channel).length,
+      2,
+      `${channel}: both agents hold the channel`,
+    )
+    const before = (await call('channelCall', { channel, method: 'botsList', args: {} })).bots
+    assert.equal(before.filter((x) => x.id === ba.botId).length, 1, `${channel}: A's record exists`)
+    assert.equal(before.filter((x) => x.id === bb.botId).length, 1, `${channel}: B's record exists`)
+    // Removing A's channel clears A's account (its credential dies with it) and
+    // leaves B's account completely untouched.
+    await call('channelClear', { agentId: a.agent.id })
+    const after = (await call('channelCall', { channel, method: 'botsList', args: {} })).bots
+    assert.equal(after.some((x) => x.id === ba.botId), false, `${channel}: A's account removed`)
+    assert.equal(after.some((x) => x.id === bb.botId), true, `${channel}: B's account survived`)
+    // The credential itself really died: the account's private store is gone
+    // (the per-account layout `accounts/<botId>/`), so it cannot keep consuming.
+    assert.equal(
+      existsSync(join(packDir, 'data', 'channels', channel, 'accounts', ba.botId)),
+      false,
+      `${channel}: A's credential store is gone`,
+    )
+    assert.equal(
+      (await call('bindingsList', {})).bindings.filter((r) => r.channel === channel && r.botId === bb.botId).length,
+      1,
+      `${channel}: B's binding untouched`,
+    )
+    // Deleting B's agent clears B's account too.
+    await call('agentsRemove', { agentId: b.agent.id })
+    const afterB = (await call('channelCall', { channel, method: 'botsList', args: {} })).bots
+    assert.equal(afterB.some((x) => x.id === bb.botId), false, `${channel}: agentsRemove killed B's account`)
+    await call('agentsRemove', { agentId: a.agent.id })
+  }
 })
 
 await check('channelCall validates the channel and the method', async () => {
@@ -441,10 +651,13 @@ await check('agentCreateWithChannel works on ALL five channels (defaults + bindi
   for (const held of (await call('bindingsList', {})).bindings.filter((b) => b.channel === 'wechat' || b.channel === 'signal')) {
     await call('channelClear', { agentId: held.agentId })
   }
-  // single-account channels own no bot record (their account is channel-level),
-  // so the returned botId is the channel's fixed id — multi-account channels
-  // own exactly one bot shell whose id is the agent id.
-  const EXPECTED_BOT = { wechat: 'account', telegram: null, qq: null, feishu: null, signal: 'default' }
+  // A single-account channel binds its fixed id (no record); a multi-account one
+  // binds an account record per agent — wechat/signal included now.
+  const LEGACY_FIXED = { wechat: 'account', signal: 'default' }
+  const EXPECTED_BOT = { wechat: null, telegram: null, qq: null, feishu: null, signal: null }
+  for (const ch of ['wechat', 'signal']) {
+    EXPECTED_BOT[ch] = (await channelCaps(ch)).multiAccount === true ? null : LEGACY_FIXED[ch]
+  }
   const EXPECTED_NAME = { wechat: '微信 agent', telegram: 'Telegram agent', qq: 'QQ agent', feishu: '飞书 agent', signal: 'Signal agent' }
   const createdIds = []
   const seen = []
@@ -453,7 +666,10 @@ await check('agentCreateWithChannel works on ALL five channels (defaults + bindi
     const res = await call('agentCreateWithChannel', { channel, locale: 'zh' })
     createdIds.push(res.agentId)
     assert.equal(res.channel, channel, channel)
-    assert.equal(res.botId, EXPECTED_BOT[channel] || res.agentId, `${channel}: botId`)
+    assert.ok(res.botId, `${channel}: botId`)
+    if (EXPECTED_BOT[channel] !== null) {
+      assert.equal(res.botId, EXPECTED_BOT[channel], `${channel}: a single-account channel binds the fixed id`)
+    }
     const agent = (await call('agentsList', {})).agents.find((a) => a.id === res.agentId)
     assert.ok(agent, `${channel}: the agent is listed`)
     assert.equal(agent.name, EXPECTED_NAME[channel], `${channel}: the channel label became the name`)
@@ -466,22 +682,35 @@ await check('agentCreateWithChannel works on ALL five channels (defaults + bindi
     )
     if (EXPECTED_BOT[channel] === null) {
       const bots = (await call('channelCall', { channel, method: 'botsList', args: {} })).bots
-      assert.ok(bots.some((b) => b.id === res.agentId), `${channel}: the bot shell exists in the channel store`)
-      // Idempotent: re-binding the SAME channel must not allocate a second bot.
+      assert.ok(bots.some((b) => b.id === res.botId), `${channel}: the account record exists in the channel store`)
+      // Idempotent: re-binding the SAME channel must not allocate a second record.
       const again = await call('channelSet', { agentId: res.agentId, channel })
       assert.deepEqual(again, { agentId: res.agentId, channel, botId: res.botId }, `${channel}: re-bind keeps the record`)
       const after = (await call('channelCall', { channel, method: 'botsList', args: {} })).bots
-      assert.equal(after.filter((b) => b.id === res.agentId).length, 1, `${channel}: exactly one bot record`)
+      assert.equal(after.filter((b) => b.id === res.botId).length, 1, `${channel}: exactly one account record`)
     }
     seen.push(channel)
   }
   assert.deepEqual(seen, ['wechat', 'telegram', 'qq', 'feishu', 'signal'])
-  // The exclusive account created above is now the owner the conflict names.
-  await assert.rejects(
-    () => call('agentCreateWithChannel', { channel: 'wechat', locale: 'zh' }),
-    /已被智能体「微信 agent」占用/,
-  )
-  assert.equal((await call('agentsList', {})).agents.length, before + 5, 'no ghost agent from the rejected create')
+  if ((await channelCaps('wechat')).multiAccount === true) {
+    // No channel-wide exclusivity any more: a SECOND agent on wechat succeeds.
+    const second = await call('agentCreateWithChannel', { channel: 'wechat', locale: 'zh' })
+    createdIds.push(second.agentId)
+    assert.ok(second.botId, 'a second wechat account was created')
+    assert.equal(
+      (await call('bindingsList', {})).bindings.filter((r) => r.channel === 'wechat').length,
+      2,
+      'two wechat agents, two accounts — no E_CHANNEL_TAKEN',
+    )
+    assert.equal((await call('agentsList', {})).agents.length, before + 6)
+  } else {
+    // The exclusive account created above is now the owner the conflict names.
+    await assert.rejects(
+      () => call('agentCreateWithChannel', { channel: 'wechat', locale: 'zh' }),
+      /已被智能体「微信 agent」占用/,
+    )
+    assert.equal((await call('agentsList', {})).agents.length, before + 5, 'no ghost agent from the rejected create')
+  }
   // Free the budget for the checks below (the five-channel contract is proven).
   for (const id of createdIds) await call('agentsRemove', { agentId: id })
   assert.equal((await call('agentsList', {})).agents.length, before)
@@ -527,18 +756,26 @@ await check('the UI `{botId, patch}` envelope reaches the qq/feishu credential s
   await call('agentsRemove', { agentId: fsAgent.agent.id })
 })
 
-await check('agentCreateWithChannel fails closed when the single account is taken — and rolls back', async () => {
-  const owner = await call('agentsAdd', { agent: { name: '微信主人' } })
-  // The single account may already be held by an agent from an earlier check:
-  // free it first so THIS owner is the one named by the error.
-  for (const held of (await call('bindingsList', {})).bindings.filter((b) => b.channel === 'wechat')) {
+await check('agentCreateWithChannel rolls back ONLY the agent — a paired account record survives', async () => {
+  // The synthetic single-account channel always refuses a second owner, so the
+  // rollback path is exercised whatever the shipped adapters declare.
+  for (const held of (await call('bindingsList', {})).bindings.filter((b) => b.channel === 'legacy')) {
     await call('channelClear', { agentId: held.agentId })
   }
-  await call('channelSet', { agentId: owner.agent.id, channel: 'wechat' })
+  const owner = await call('agentsAdd', { agent: { name: '旧渠道主人' } })
+  await call('channelSet', { agentId: owner.agent.id, channel: 'legacy' })
+  // A pairing flow may already have written a bot/account record before the
+  // create: it is an UNBOUND account, never an orphan to clean up.
+  const legacyBots = join(packDir, 'data', 'channels', 'legacy', 'bots.json')
+  mkdirSync(dirname(legacyBots), { recursive: true })
+  writeFileSync(
+    legacyBots,
+    JSON.stringify({ version: 1, nextNum: 2, bots: [{ id: 'draft-1', label: '配对草稿', enabled: false, createdAt: Date.now() }] }, null, 2),
+  )
   const before = (await call('agentsList', {})).agents.length
   await assert.rejects(
-    () => call('agentCreateWithChannel', { channel: 'wechat', locale: 'en' }),
-    /已被智能体「微信主人」占用/,
+    () => call('agentCreateWithChannel', { channel: 'legacy', locale: 'en' }),
+    /已被智能体「旧渠道主人」占用/,
   )
   assert.equal((await call('agentsList', {})).agents.length, before, 'the fresh agent was rolled back')
   const ids = new Set((await call('agentsList', {})).agents.map((a) => a.id))
@@ -546,7 +783,90 @@ await check('agentCreateWithChannel fails closed when the single account is take
     .filter((e) => e.isDirectory())
     .map((e) => e.name)
   assert.ok(dirs.every((d) => ids.has(d)), `ghost agent dirs left behind: ${dirs.filter((d) => !ids.has(d)).join(', ')}`)
+  assert.equal(
+    (await call('bindingsList', {})).bindings.filter((b) => b.channel === 'legacy').length,
+    1,
+    'the rolled-back agent left no binding behind',
+  )
+  const rows = JSON.parse(readFileSync(legacyBots, 'utf8')).bots
+  assert.ok(rows.some((b) => b.id === 'draft-1'), 'the pre-existing (paired) record survived the rolled-back create')
+  assert.equal(rows.length, 1, 'nothing was invented and nothing was deleted')
+  rmSync(legacyBots, { force: true })
   await call('agentsRemove', { agentId: owner.agent.id })
+})
+
+await check('pack core: a multi-account removal kills exactly THIS account (botsRemove, logout(botId) fallback)', async () => {
+  const cs = await import(pathToFileURL(join(packDir, 'channelset.js')).href)
+  const bindingsMod = await import(pathToFileURL(join(packDir, 'bindings.js')).href)
+  const smc = await import(pathToFileURL(join(packDir, 'sessionmap-core.js')).href)
+  const agentsMod = await import(pathToFileURL(join(packDir, 'agents.js')).href)
+  // channelInfo: a multi-account channel exposes NO fixed allocation id any more;
+  // a single-account one still hands out its synthetic id.
+  assert.equal(cs.channelInfo({ caps: { multiAccount: true }, ACCOUNT_BOT_ID: 'account' }, 'wechat').fixedBotId, '')
+  assert.equal(cs.channelInfo({ caps: { multiAccount: false }, ACCOUNT_BOT_ID: 'account' }, 'legacy').fixedBotId, 'account')
+
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-agentbot-channelset-'))
+  try {
+    const calls = []
+    const record = (method, args) => calls.push([method, String(args?.botId ?? args?.id ?? '')])
+    const runtime = {
+      service: async (method, args) => {
+        record(method, args)
+        if (method === 'botsAdd') return { bot: { id: String(args?.bot?.id ?? args?.id ?? '') } }
+        if (method === 'botsRemove') return { ok: true }
+        return {}
+      },
+    }
+    const MA = { channel: 'ma', caps: { bots: true, pair: true, brands: false, multiAccount: true }, label: 'MA', fixedBotId: '' }
+    const infoFor = (ch) => (ch === 'ma' ? MA : null)
+    const runtimeFor = (ch) => (ch === 'ma' ? runtime : null)
+    const warn = () => {}
+    const a1 = agentsMod.addAgent(dir, { name: 'A' })
+    const a2 = agentsMod.addAgent(dir, { name: 'B' })
+    // two agents, two accounts of ONE channel — no channel-wide exclusivity
+    const b1 = await cs.setAgentChannel({ dataDir: dir, agentId: a1.id, channel: 'ma', infoFor, runtimeFor, warn })
+    const b2 = await cs.setAgentChannel({ dataDir: dir, agentId: a2.id, channel: 'ma', infoFor, runtimeFor, warn })
+    assert.notEqual(b1.botId, b2.botId, 'one account record per agent')
+    // a re-bind keeps the owned id (never re-allocates: that would orphan the
+    // legacy `account`/`default` record and every roomKey derived from it)
+    const again = await cs.setAgentChannel({ dataDir: dir, agentId: a2.id, channel: 'ma', infoFor, runtimeFor, warn })
+    assert.equal(again.botId, b2.botId, 'a re-bind keeps the account id')
+    // an explicit pairing id is adopted verbatim
+    const a3 = agentsMod.addAgent(dir, { name: 'C' })
+    const b3 = await cs.setAgentChannel({ dataDir: dir, agentId: a3.id, channel: 'ma', botId: 'w-draft', infoFor, runtimeFor, warn })
+    assert.equal(b3.botId, 'w-draft', 'the pairing record id is adopted')
+    // one session context per account
+    smc.rememberSessionContext(dir, { sessionId: 'plugin_sess_bot_cs000000000001', roomKey: `${a1.id}|ma|${b1.botId}|peer`, agentId: a1.id, channel: 'ma', botId: b1.botId, peerKey: 'peer' })
+    smc.rememberSessionContext(dir, { sessionId: 'plugin_sess_bot_cs000000000002', roomKey: `${a2.id}|ma|${b2.botId}|peer`, agentId: a2.id, channel: 'ma', botId: b2.botId, peerKey: 'peer' })
+    assert.equal(smc.countSessionContextsFor(dir, { channel: 'ma', botId: b1.botId }), 1)
+    calls.length = 0
+    await cs.clearAgentChannel({ dataDir: dir, agentId: a1.id, infoFor, runtimeFor, warn })
+    assert.deepEqual(calls.map((c) => c[0]), ['botsRemove'], 'the adapter teardown drives the removal')
+    assert.deepEqual(calls.filter((c) => c[0] === 'botsRemove').map((c) => c[1]), [b1.botId], 'called with THIS account id')
+    assert.equal(calls.some((c) => c[0] === 'logout'), false, 'never a channel-wide logout on a multi-account channel')
+    assert.equal(smc.countSessionContextsFor(dir, { channel: 'ma', botId: b1.botId }), 0, "this account's contexts were cleared")
+    assert.equal(smc.countSessionContextsFor(dir, { channel: 'ma', botId: b2.botId }), 1, "the other account's contexts survive")
+    assert.equal(bindingsMod.bindingForBot(dir, 'ma', b1.botId), null)
+    assert.equal(bindingsMod.bindingForBot(dir, 'ma', b2.botId).agentId, a2.id, "B's account is untouched")
+    assert.equal(bindingsMod.bindingForBot(dir, 'ma', 'w-draft').agentId, a3.id, 'the adopted account is untouched')
+    // ...and when the channel does not serve botsRemove, the frozen per-account
+    // logout(botId) still kills exactly this account — never logout().
+    const dead = {
+      service: async (method, args) => {
+        record(method, args)
+        if (method === 'botsRemove') throw new Error('unknown channel method: botsRemove')
+        return {}
+      },
+    }
+    const a4 = agentsMod.addAgent(dir, { name: 'D' })
+    const b4 = await cs.setAgentChannel({ dataDir: dir, agentId: a4.id, channel: 'ma', infoFor, runtimeFor: () => dead, warn })
+    calls.length = 0
+    await cs.clearAgentChannel({ dataDir: dir, agentId: a4.id, infoFor, runtimeFor: () => dead, warn })
+    assert.deepEqual(calls.filter((c) => c[0] === 'logout').map((c) => c[1]), [b4.botId], 'the fallback is logout(botId), not logout()')
+    assert.equal(bindingsMod.bindingForBot(dir, 'ma', b2.botId).agentId, a2.id, 'still nothing else was touched')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 await check('agentCreateWithChannel adopts the pre-agent pairing record (botId) and binds in one step', async () => {
@@ -1070,6 +1390,43 @@ await check('a fire is skipped fail-closed when the agent is unbound or its chan
   await call('agentsRemove', { agentId: moved.agent.id })
 })
 
+await check('two accounts on ONE channel keep separate cron targets (channel + botId)', async () => {
+  const a = await call('agentsAdd', { agent: { name: '定时甲' } })
+  const b = await call('agentsAdd', { agent: { name: '定时乙' } })
+  const ba = await call('channelSet', { agentId: a.agent.id, channel: 'telegram' })
+  const bb = await call('channelSet', { agentId: b.agent.id, channel: 'telegram' })
+  assert.notEqual(ba.botId, bb.botId, 'two telegram accounts')
+  const sa = plantSession({ agentId: a.agent.id, channel: 'telegram', botId: ba.botId, peerKey: 'chat:ma', chatId: 'ma' })
+  const sb = plantSession({ agentId: b.agent.id, channel: 'telegram', botId: bb.botId, peerKey: 'chat:mb', chatId: 'mb' })
+  assert.notEqual(sa.roomKey, sb.roomKey, 'the account id is part of the room key')
+  for (const sid of [sa.sid, sb.sid]) {
+    const created = await tools.get('agent-cron')({ action: 'create', prompt: '按时提醒', 'schedule-kind': 'daily', at: '09:00' }, { sessionId: sid })
+    assert.equal(created.ok, true, created.message)
+  }
+  assert.equal(readJobs(a.agent.id)[0].target.botId, ba.botId, "A's job points at A's account")
+  assert.equal(readJobs(b.agent.id)[0].target.botId, bb.botId, "B's job points at B's account")
+  assert.equal(readJobs(a.agent.id)[0].target.channel, 'telegram')
+  // A stale (removed) account id fails closed at fire time: the binding is
+  // checked with the ACCOUNT, not just the channel name.
+  const jobsFile = join(packDir, 'data', 'agents', b.agent.id, 'jobs.json')
+  const raw = JSON.parse(readFileSync(jobsFile, 'utf8'))
+  raw.jobs[0].target.botId = 'ghost-account'
+  writeFileSync(jobsFile, JSON.stringify(raw, null, 2))
+  const occ = localAt(2, 9, 0)
+  __cron.setNow(() => occ + 30 * 60 * 1000)
+  agentRuns.length = 0
+  await __cron.tick()
+  await settleUntil(() => agentRuns.length >= 1)
+  assert.equal(agentRuns.length, 1, 'only the agent whose account still exists fired')
+  assert.equal(agentRuns[0].sessionId, sa.sid, "A's scheduled turn ran on A's account room")
+  const skipped = readJobs(b.agent.id)[0].runs.filter((r) => r.status === 'skipped')
+  assert.equal(skipped.length, 1, "B's stale account id was skipped")
+  assert.equal(skipped[0].message, '渠道已解绑，未执行')
+  __cron.resetNow()
+  await call('agentsRemove', { agentId: a.agent.id })
+  await call('agentsRemove', { agentId: b.agent.id })
+})
+
 await check('per-agent isolation: the tool resolves the agent from ctx.sessionId and never trusts args', async () => {
   const a = await call('agentsAdd', { agent: { name: '隔离A' } })
   const b = await call('agentsAdd', { agent: { name: '隔离B' } })
@@ -1152,6 +1509,7 @@ await check('the pack dir copy is untouched by the host dataRoot', () => {
 
 setTransportForTest(null)
 setFeishuTransportForTest(null)
+setWechatTransportForTest(null)
 rmSync(sandbox, { recursive: true, force: true })
 console.log(`\nbackend.selfcheck: ${pass} passed, ${fail} failed`)
 // No process.exit: the run must end ON ITS OWN. If the cron tick (or any

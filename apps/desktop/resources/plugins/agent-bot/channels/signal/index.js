@@ -9,17 +9,23 @@
 //   * channel settings live in deps.dataDir('signal')/config.json;
 //   * session ids come from the pack's sticky map (core owns the roomKey).
 //
+// MULTI-ACCOUNT (frozen):
+//   * ONE signal-cli `jsonRpc` child for the whole channel, launched without
+//     `-a` (multi-account mode) against the single `--data-dir` — its exclusive
+//     lock is unchanged. Per-account enable/disable is enforced at the app layer
+//     (routing / refusing), never by spawning a daemon per account.
+//   * accounts live in data/channels/signal/bots.json (bots.js); account-private
+//     state under data/channels/signal/accounts/<botId>/ (store.js).
+//   * inbound is routed by the notification's `account`; outbound always names
+//     the sender `account`. The legacy linked account keeps the id `default`.
+//
 // Responsibilities (the ONLY owner of the signal-cli process):
 //   1. start()/stop()           — daemon lifecycle + outbox drain timer
 //   2. status() / service(…)    — PORT A surface for the pack UI
-//   3. device-link pairing      — startLink → QR matrix → finishLink
+//   3. device-link pairing      — per account: startLink → QR matrix → finishLink
 //   4. inbound handoff          — daemon `receive` → inbound.js → deps.runAgent
 //   5. runtime (JRE + signal-cli) install/delete services
 //   6. send-file tool           — outbound media for the current chat
-//
-// Single-account channel: the account IS the bot. Its fixed bot id is `default`
-// (CONTRACT.md): bindings and agentIdForBot use it, and the UI's bot list shows
-// exactly one row. There is no bots.json — a second account is out of scope.
 //
 // Outbound replies during a run are NOT sent here: hooks.js spools them into
 // data/outbox.json (signal-cli locks the account dir, so the extension must
@@ -35,7 +41,6 @@ import { startRpc } from './jsonrpc.js'
 import { qrMatrixText } from '../../qr.js'
 import {
   buildArgs,
-  deleteConfigDir,
   deleteRuntime,
   installRuntime,
   resolveRuntime,
@@ -44,6 +49,17 @@ import {
 } from './runtime.js'
 import { isDeniedSendPath, sendMediaFile } from './outbound.js'
 import { CONFIG_KEYS, DEFAULTS, createStore, truncateReason } from './store.js'
+import { readOutbox } from './outbox.js'
+import {
+  MAX_BOTS,
+  addBot,
+  getBot,
+  listBots as listBotsOnDisk,
+  maskPhone,
+  removeBot,
+  setBotAccount,
+  setBotEnabled,
+} from './bots.js'
 
 /** The linking URI is short-lived; signal-cli refuses a stale one on its own. */
 const PAIR_TTL_MS = 180_000
@@ -60,7 +76,7 @@ const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)
 
 export const id = CHANNEL
 export const label = { zh: 'Signal', en: 'Signal' }
-export const caps = { bots: false, pair: true, brands: false, multiAccount: false }
+export const caps = { bots: true, pair: true, brands: false, multiAccount: true }
 export const promptAppendix = CHANNEL_APPENDIX
 
 function maskPeer(peer) {
@@ -69,47 +85,56 @@ function maskPeer(peer) {
   return `${s.slice(0, 3)}***${s.slice(-3)}`
 }
 
-function maskAccount(account) {
-  const s = String(account || '')
-  if (s.length <= 5) return s ? '***' : ''
-  return `${s.slice(0, 3)}***${s.slice(-2)}`
-}
-
-/** Config patch applied after a successful link (pure). The allowlist is
- *  deliberately NOT touched: Signal tells us nothing about who may talk to this
- *  account, and inventing an entry would silently widen access. */
-export function pairingPatch(cfg, account) {
-  const patch = {}
-  const acc = String(account ?? '').trim()
-  if (acc && acc !== cfg.account) patch.account = acc
-  if (cfg.enabled !== true) patch.enabled = true
-  return patch
-}
+const maskAccount = maskPhone
 
 export function createRuntime(deps) {
   const channel = id
   const store = createStore({
     dataDir: deps.dataDir(channel),
     warn: (line) => warnOnce('store', line),
-    // A denied sender is remembered on the account state so the page can offer
+    // A denied sender is remembered on the ACCOUNT state so the page can offer
     // 「允许 TA」, and the drop lands in the diagnostics ring with a short code.
     onDenied: (info) => {
-      const id = String(info?.peerKey || '').trim() || 'unknown'
-      try {
-        store.writeState({ lastDenied: { id, at: Date.now() } })
-      } catch (e) {
-        warnOnce('denied', `could not record the denied sender: ${e instanceof Error ? e.message : String(e)}`)
+      const botId = String(info?.botId || '').trim()
+      const peer = String(info?.peerKey || '').trim() || 'unknown'
+      if (botId) {
+        try {
+          store.writeAccountState(botId, { lastDenied: { id: peer, at: Date.now() } })
+        } catch (e) {
+          warnOnce('denied', `could not record the denied sender: ${e instanceof Error ? e.message : String(e)}`)
+        }
       }
-      deps.onInbound?.({ channel, kind: 'dropped', reason: 'not-allowed', detail: `sender ${id} is not in the allowlist`, botId: BOT_ID, at: Date.now() })
+      deps.onInbound?.({ channel, kind: 'dropped', reason: 'not-allowed', detail: `sender ${peer} is not in the allowlist`, botId: botId || BOT_ID, at: Date.now() })
     },
   })
+
+  function listBots() {
+    try {
+      return listBotsOnDisk(store.dataDir)
+    } catch (e) {
+      warnOnce('bots-read', `bots.json read failed: ${truncateReason(e)}`)
+      return []
+    }
+  }
+
+  function botById(botId) {
+    return getBot(store.dataDir, botId)
+  }
+
+  /** Records that carry a linked phone number (the daemon serves these). */
+  function botsWithAccount() {
+    return listBots().filter((b) => b.hasAccount && b.account)
+  }
 
   // ── per-runtime state ──
   // Generation counters guard every async flow: a reload / stop / new pairing
   // bumps the generation and the old flow then exits instead of racing the new one.
 
   let pairGen = 0
-  let pairProc = null // { rpc, uri, qr, startedAt, expiresAt }
+  /** botId -> { rpc, uri, qr, startedAt, expiresAt } — pairing state is per account. */
+  const pairSessions = new Map()
+  /** The bot currently holding the single pairing process (signal-cli's lock). */
+  let activePairBotId = null
 
   let daemonGen = 0
   let daemon = null // { rpc, startedAt }
@@ -145,8 +170,11 @@ export function createRuntime(deps) {
 
   // ── RPC sessions ──
 
-  /** Spawns one signal-cli JSON-RPC session. `account` empty = multi-account mode. */
-  function spawnRpc({ account, onNotification, onExit }) {
+  /**
+   * Spawns one signal-cli JSON-RPC session in MULTI-ACCOUNT mode (never `-a`):
+   * the single process serves every account in the channel data dir.
+   */
+  function spawnRpc({ onNotification, onExit }) {
     const env = store.runtimeEnv()
     const rt = resolveRuntime(deps.dataRoot, env)
     if (!rt.ready) {
@@ -154,24 +182,24 @@ export function createRuntime(deps) {
       err.code = 'E_RUNTIME_MISSING'
       throw err
     }
-    log(`spawn: ${basename(rt.java)} ${account ? `-a ${maskAccount(account)} ` : ''}jsonRpc`)
-    const args = buildArgs({ runtime: rt, account })
+    log('spawn: signal-cli jsonRpc (multi-account, no -a)')
+    const args = buildArgs({ runtime: rt })
     return startRpc({ command: rt.java, args, env, onNotification, onExit, log })
   }
 
-  // ── pairing (device link) ──
+  // ── pairing (device link, per account) ──
   // Linking uses signal-cli's multi-account seat (no `-a`): startLink/finishLink
   // are only offered there (man/signal-cli-jsonrpc.5.adoc, "Multi-account mode").
-  // Once the account exists the daemon restarts in single-account mode.
+  // Pairing state is kept PER DRAFT BOT so one account's link can never clobber
+  // another's record or QR. The process itself is shared (exclusive lock): a
+  // second link while one is pending is refused instead of stealing the slot.
 
-  function pairing() {
-    return Boolean(pairProc)
-  }
-
-  function pairInfo() {
-    const p = pairProc || store.readState().pair
+  function pairInfo(botId) {
+    const id = String(botId || '')
+    const p = (id && pairSessions.get(id)) || (id ? store.readAccountState(id).pair : null)
     if (!p) return null
     return {
+      botId: id,
       uri: typeof p.uri === 'string' ? p.uri : '',
       qr: p.qr && typeof p.qr === 'object' ? p.qr : null,
       startedAt: Number(p.startedAt) || 0,
@@ -179,18 +207,36 @@ export function createRuntime(deps) {
     }
   }
 
-  function stopPair() {
-    pairGen++
-    const p = pairProc
-    pairProc = null
-    store.writeState({ pair: null })
-    if (p?.rpc) {
+  function activePairInfo() {
+    return activePairBotId ? pairInfo(activePairBotId) : null
+  }
+
+  function killPairProcess(botId) {
+    const session = pairSessions.get(String(botId))
+    if (session?.rpc) {
       try {
-        p.rpc.kill()
+        session.rpc.kill()
       } catch {
         /* already gone */
       }
     }
+  }
+
+  function cancelPair(botId) {
+    const id = String(botId || '')
+    if (!id) return
+    pairGen++
+    const session = pairSessions.get(id)
+    pairSessions.delete(id)
+    if (activePairBotId === id) activePairBotId = null
+    if (session?.rpc) {
+      try {
+        session.rpc.kill()
+      } catch {
+        /* already gone */
+      }
+    }
+    store.writeAccountState(id, { pair: null })
   }
 
   async function ensureRuntime({ force = false } = {}) {
@@ -223,17 +269,14 @@ export function createRuntime(deps) {
       const list = await rpc.request('listAccounts', {}, { timeoutMs: 15_000 })
       const entries = Array.isArray(list) ? list : []
       const numbers = entries.map((a) => String(a?.number ?? '')).filter(Boolean)
-      // A numberless (username-only) account cannot be addressed with `-a`, and
-      // with more than one candidate we would be guessing. TODO(verify): expose the
-      // ACI once signal-cli reports it here (the master-branch man page says it will).
       return numbers.length === 1 ? numbers[0] : ''
     } catch {
       return ''
     }
   }
 
-  async function finishLinkFlow(gen, uri) {
-    const rpc = pairProc?.rpc
+  async function finishLinkFlow(gen, botId, uri) {
+    const rpc = pairSessions.get(botId)?.rpc
     if (!rpc) return
     try {
       // Blocks until the phone confirms or signal-cli gives up.
@@ -243,25 +286,49 @@ export function createRuntime(deps) {
         { timeoutMs: PAIR_TTL_MS + 30_000 },
       )
       if (gen !== pairGen) return
-      const account = String(res?.number ?? '') || (await accountFromList(rpc))
+      // A numberless account links to an ACI (man page: `finishLink` may return
+      // a null `number`); the ACI is still a valid `account` for signal-cli.
+      const account = String(res?.number ?? '') || String(res?.aci ?? '') || (await accountFromList(rpc))
       if (gen !== pairGen) return
-      if (!account) throw new Error('已关联但未取得账号标识（无手机号的账号暂不支持）')
-      const patch = pairingPatch(readConfig(), account)
-      if (Object.keys(patch).length > 0) store.writeConfig(patch)
-      if (gen !== pairGen) return
-      stopPair()
-      store.writeState({ lastError: '', lastErrorAt: 0 })
-      log(`已关联账号 ${maskAccount(account)}`)
+      if (!account) throw new Error('已关联但未取得账号标识')
+      setBotAccount(store.dataDir, botId, account)
+      store.writeAccountState(botId, { pair: null, lastError: '', lastErrorAt: 0 })
+      log(`已关联账号 ${maskAccount(account)}（${botId}）`)
+      killPairProcess(botId)
+      pairSessions.delete(botId)
+      activePairBotId = null
       await startDaemon()
     } catch (e) {
       if (gen !== pairGen) return
-      stopPair()
-      recordError(e)
+      cancelPair(botId)
+      store.recordAccountError(botId, e)
+      // The draft record survives a failed link (a later pairStart retries it),
+      // and the shared daemon is restored for the other accounts.
+      await startDaemon().catch(() => {})
     }
   }
 
-  async function pairStart() {
-    if (pairing()) return pairInfo()
+  async function pairStart(args) {
+    const a = args && typeof args === 'object' ? args : {}
+    const botId = String(a.botId || a.id || '').trim()
+    if (!botId) {
+      const err = new Error('缺少 botId')
+      err.code = 'E_BOT_ID'
+      throw err
+    }
+    const bot = botById(botId)
+    if (!bot) {
+      const err = new Error(`账号不存在：${botId}`)
+      err.code = 'E_BOT_NOT_FOUND'
+      throw err
+    }
+    // Idempotent for the same draft; refuse (never steal) another draft's slot.
+    if (pairSessions.has(botId) && pairSessions.get(botId).rpc?.alive !== false) return pairInfo(botId)
+    if (activePairBotId && activePairBotId !== botId && pairSessions.get(activePairBotId)?.rpc?.alive !== false) {
+      const err = new Error('已有一个账号正在配对，请先完成或取消它')
+      err.code = 'E_PAIR_BUSY'
+      throw err
+    }
     // signal-cli takes an exclusive lock on the account directory, so a running
     // daemon would make the pairing attempt fail with a confusing error.
     stopDaemon()
@@ -271,26 +338,27 @@ export function createRuntime(deps) {
     const gen = ++pairGen
     let rpc
     try {
-      rpc = spawnRpc({ account: '', onNotification: () => {}, onExit: (info) => onPairExit(gen, info) })
+      rpc = spawnRpc({ onNotification: () => {}, onExit: (info) => onPairExit(gen, info) })
     } catch (e) {
-      recordError(e)
+      store.recordAccountError(botId, e)
       throw e
     }
-    pairProc = { rpc, uri: '', qr: null, startedAt: Date.now(), expiresAt: 0 }
+    pairSessions.set(botId, { rpc, uri: '', qr: null, startedAt: Date.now(), expiresAt: 0 })
+    activePairBotId = botId
     try {
       const res = await rpc.request('startLink', {}, { timeoutMs: 30_000 })
-      if (gen !== pairGen) return pairInfo()
+      if (gen !== pairGen) return pairInfo(botId)
       const uri = typeof res?.deviceLinkUri === 'string' ? res.deviceLinkUri : ''
       if (!uri) throw new Error('signal-cli 未返回配对链接')
       const info = { uri, qr: qrMatrixText(uri), startedAt: Date.now(), expiresAt: Date.now() + PAIR_TTL_MS }
       // The wire carries the compact matrix only; the renderer draws the QR.
-      pairProc = { rpc, ...info }
-      store.writeState({ pair: info })
-      void finishLinkFlow(gen, uri)
-      return info
+      pairSessions.set(botId, { rpc, ...info })
+      store.writeAccountState(botId, { pair: info })
+      void finishLinkFlow(gen, botId, uri)
+      return pairInfo(botId)
     } catch (e) {
-      stopPair()
-      recordError(e)
+      cancelPair(botId)
+      store.recordAccountError(botId, e)
       throw e
     }
   }
@@ -303,12 +371,17 @@ export function createRuntime(deps) {
     warnOnce(`pair-exit:${gen}`, `signal-cli (pairing) exited code=${info?.code} ${tail ? `stderr: ${tail}` : ''}`)
   }
 
-  async function pairCancel() {
-    stopPair()
+  async function pairCancel(args) {
+    const a = args && typeof args === 'object' ? args : {}
+    const botId = String(a.botId || a.id || activePairBotId || '').trim()
+    if (botId) cancelPair(botId)
+    // The daemon was stopped to take the lock: bring it back for the accounts
+    // that are still linked (no accounts ⇒ startDaemon is a no-op).
+    await startDaemon().catch(() => {})
     return status()
   }
 
-  // ── daemon lifecycle ──
+  // ── daemon lifecycle (ONE shared process) ──
 
   function daemonRunning() {
     return Boolean(daemon && daemon.rpc?.alive)
@@ -387,18 +460,21 @@ export function createRuntime(deps) {
     daemonRestartTimer.unref?.()
   }
 
+  /** The daemon runs while the channel is on AND at least one account is linked. */
+  function shouldRunDaemon() {
+    return enabledNow() && botsWithAccount().length > 0
+  }
+
   async function startDaemon() {
-    const cfg = readConfig()
-    if (!cfg.enabled || !cfg.account) return status()
+    if (!shouldRunDaemon()) return status()
     if (daemonRunning()) return status()
     if (!resolvedRuntime().ready) return status()
 
-    store.loadDelivered()
+    for (const bot of botsWithAccount()) store.loadDelivered(bot.id)
     const gen = ++daemonGen
     let rpc
     try {
       rpc = spawnRpc({
-        account: cfg.account,
         onNotification: (msg) => inbound.handleNotification(msg),
         onExit: (info) => onDaemonExit(gen, info),
       })
@@ -417,11 +493,16 @@ export function createRuntime(deps) {
       daemonRestarts = 0
       daemonGaveUp = false
       store.clearStaleError()
-      log(`daemon ready (account ${maskAccount(cfg.account)})`)
+      log(`daemon ready (${botsWithAccount().length} account(s))`)
       // Anything the extension spooled while we were down goes out now.
       void inbound.drain().catch(() => {})
     })
     return status()
+  }
+
+  async function restartDaemon() {
+    stopDaemon()
+    return startDaemon()
   }
 
   // ── inbound (the pipeline needs the live daemon session) ──
@@ -437,46 +518,76 @@ export function createRuntime(deps) {
 
   // ── status ──
 
-  function uiState(cfg, st) {
+  function uiStateForBot(bot, st) {
+    const cfg = readConfig()
     if (!cfg.enabled) return 'disabled'
     if (deps.readConfig()?.enabled === false) return 'disabled'
+    if (!bot.enabled) return 'disabled'
     const rt = runtimeState(deps.dataRoot, store.runtimeEnv())
     if (!rt.supported) return 'unsupported'
     if (st.progress) return 'downloading'
-    if (pairing()) return 'waiting-link'
-    // Pairing itself needs signal-cli, so a missing runtime is always the first
-    // thing to fix — with or without an account on file.
+    if (pairSessions.has(bot.id)) return 'waiting-link'
     if (!rt.ready) return 'need-runtime'
-    if (!cfg.account) return 'logged-out'
+    if (!bot.hasAccount) return 'logged-out'
     if (daemonGaveUp) return 'error'
     if (daemonRunning()) return 'connected'
     return 'starting'
   }
 
-  function peerCount() {
+  function channelState() {
+    const cfg = readConfig()
+    const st = store.readState()
+    if (!cfg.enabled || deps.readConfig()?.enabled === false) return 'disabled'
+    const rt = runtimeState(deps.dataRoot, store.runtimeEnv())
+    if (!rt.supported) return 'unsupported'
+    if (st.progress) return 'downloading'
+    if (activePairBotId) return 'waiting-link'
+    if (!rt.ready) return 'need-runtime'
+    if (botsWithAccount().length === 0) return 'logged-out'
+    if (daemonGaveUp) return 'error'
+    if (daemonRunning()) return 'connected'
+    return 'starting'
+  }
+
+  function peerCount(botId) {
     try {
-      return deps.sessionCount(channel, BOT_ID)
+      return deps.sessionCount(channel, botId)
     } catch {
       return 0
     }
   }
 
-  function virtualBot(cfg, st) {
-    const agent = deps.resolveAgentForBot(channel, BOT_ID)
+  function outboxCountFor(botId) {
+    try {
+      return readOutbox(store.dataDir).filter((e) => String(e.botId || '') === String(botId)).length
+    } catch {
+      return 0
+    }
+  }
+
+  function botStatus(bot, index) {
+    const st = store.readAccountState(bot.id)
+    const agent = deps.resolveAgentForBot(channel, bot.id)
     return {
-      id: BOT_ID,
-      label: cfg.account ? maskAccount(cfg.account) : 'Signal',
-      enabled: cfg.enabled,
+      id: bot.id,
+      label: bot.label || maskAccount(bot.account) || `账号 ${index + 1}`,
+      enabled: bot.enabled,
       agentId: agent?.id || null,
-      state: uiState(cfg, st),
-      running: daemonRunning(),
-      connected: daemonRunning(),
-      queue: inbound.pendingCount(),
-      peerCount: cfg.account ? peerCount() : 0,
+      state: uiStateForBot(bot, st),
+      running: daemonRunning() && bot.hasAccount,
+      connected: daemonRunning() && bot.hasAccount,
+      queue: outboxCountFor(bot.id),
+      peerCount: bot.hasAccount ? peerCount(bot.id) : 0,
+      phone: maskAccount(bot.account),
+      maskedAccount: maskAccount(bot.account),
+      hasAccount: bot.hasAccount,
+      hasToken: bot.hasAccount,
+      createdAt: bot.createdAt,
       lastError: st.lastError,
       lastErrorAt: st.lastErrorAt,
       lastInboundAt: st.lastInboundAt,
       rateLimitedUntil: st.rateLimitedUntil,
+      pausedUntil: st.pausedUntil,
       denied: st.lastDenied || null,
       deniedPreview: st.lastDenied ? maskPeer(st.lastDenied.id) : '',
     }
@@ -486,25 +597,35 @@ export function createRuntime(deps) {
     const cfg = readConfig()
     const st = store.readState()
     const rt = runtimeState(deps.dataRoot, store.runtimeEnv())
-    const entries = String(cfg.allowedUserIds || '')
-      .split(/[\n,;]+/)
-      .map((s) => s.trim())
-      .filter(Boolean)
+    const bots = listBots()
+    const rows = bots.map((bot, i) => botStatus(bot, i))
+    const accountStates = bots.map((bot) => store.readAccountState(bot.id))
+    const primary = bots.find((b) => b.id === BOT_ID) || bots[0] || null
+    const allowlists = bots.map((bot) => store.readAccountConfig(bot.id))
+    const allowlistCount = allowlists.reduce((n, c) => n + parseAllowlist(c.allowedUserIds).length, 0)
+    const needsAllowlist = bots.some((bot, i) => allowlists[i].dmPolicy === 'allowlist' && parseAllowlist(allowlists[i].allowedUserIds).length === 0)
+    const pairing = activePairInfo()
     return {
       slug: channel,
-      state: uiState(cfg, st),
+      label: label.zh,
+      state: channelState(),
       enabled: cfg.enabled && deps.readConfig()?.enabled !== false,
-      account: cfg.account,
-      maskedAccount: maskAccount(cfg.account),
       connected: daemonRunning(),
-      pairing: pairInfo(),
-      allowlistCount: entries.length,
-      needsAllowlist: cfg.dmPolicy === 'allowlist' && entries.length === 0,
-      peerCount: cfg.account ? peerCount() : 0,
-      outboxPending: inbound.pendingCount(),
+      running: daemonRunning(),
+      pausedUntil: accountStates.reduce((n, s) => Math.max(n, Number(s.pausedUntil) || 0), 0),
       lastError: st.lastError,
       lastErrorAt: st.lastErrorAt,
-      lastInboundAt: st.lastInboundAt,
+      lastInboundAt: accountStates.reduce((n, s) => Math.max(n, Number(s.lastInboundAt) || 0), 0),
+      account: primary?.account || '',
+      maskedAccount: primary ? maskAccount(primary.account) : '',
+      pairing,
+      qr: pairing?.qr || null,
+      allowlistCount,
+      needsAllowlist,
+      peerCount: bots.reduce((n, bot) => n + (bot.hasAccount ? peerCount(bot.id) : 0), 0),
+      outbox: inbound.pendingCount(),
+      outboxPending: inbound.pendingCount(),
+      rateLimitedUntil: accountStates.reduce((n, s) => Math.max(n, Number(s.rateLimitedUntil) || 0), 0),
       runtime: {
         platform: rt.platform || '',
         supported: Boolean(rt.supported),
@@ -517,24 +638,24 @@ export function createRuntime(deps) {
         progress: st.progress,
       },
       config: cfg,
-      bots: [virtualBot(cfg, st)],
-      botCount: 1,
-      maxBots: 1,
-      totalPeers: cfg.account ? peerCount() : 0,
+      bots: rows,
+      botCount: rows.length,
+      maxBots: MAX_BOTS,
+      totalPeers: bots.reduce((n, bot) => n + (bot.hasAccount ? peerCount(bot.id) : 0), 0),
+      ranges: { chunkChars: [200, 2000], chunkDelayMs: [0, 60_000], maxFileMB: [1, 100] },
     }
   }
 
   // ── readiness / lifecycle ──
 
-  /** Gateway + channel ON and a linked account ⇒ the daemon may run. */
+  /** Gateway + channel ON. */
   function enabledNow() {
     const cfg = readConfig()
-    return deps.readConfig()?.enabled !== false && cfg.enabled && Boolean(cfg.account)
+    return deps.readConfig()?.enabled !== false && cfg.enabled === true
   }
 
   async function sync() {
-    if (!enabledNow()) {
-      stopPair()
+    if (!shouldRunDaemon()) {
       stopDaemon()
       return status()
     }
@@ -558,6 +679,17 @@ export function createRuntime(deps) {
     if (!cfg.enabled) throw new Error('Signal 渠道未开启，先在设置里打开')
     if (!daemonRunning()) throw new Error('Signal 未连接，无法发送文件')
 
+    // Peer AND account are run-scoped: guessing would send a file produced for
+    // peer A to peer B, or through the wrong account.
+    const sid = String(ctx?.sessionId ?? args?.sessionId ?? '')
+    const session = sid ? deps.sessionContext(sid) : null
+    const peer = String(session?.peerKey ?? '')
+    if (!peer) throw new Error('当前会话不是 Signal 会话，无法确定发送对象')
+    const botId = String(session?.botId ?? '')
+    const bot = botId ? botById(botId) : null
+    if (!bot || !bot.hasAccount) throw new Error('当前会话的 Signal 账号已不可用')
+    if (!bot.enabled) throw new Error('当前会话的 Signal 账号已停用')
+
     const filePath = String(args?.path ?? '').trim()
     if (!filePath) throw new Error('path is required')
     if (!isAbsolute(filePath)) throw new Error('path 必须是绝对路径')
@@ -571,15 +703,9 @@ export function createRuntime(deps) {
       throw new Error('拒绝发送 dataRoot/agent 下的文件（可能包含密钥）')
     }
 
-    // Peer resolution is run-scoped: guessing "the most recent session" would send
-    // a file produced for peer A to peer B, so a missing ctx fails closed.
-    const sid = String(ctx?.sessionId ?? args?.sessionId ?? '')
-    const session = sid ? deps.sessionContext(sid) : null
-    const peer = String(session?.peerKey ?? '')
-    if (!peer) throw new Error('当前会话不是 Signal 会话，无法确定发送对象')
-
     const result = await sendMediaFile({
       rpc: currentRpc(),
+      account: bot.account,
       peer,
       filePath,
       caption: String(args?.caption ?? ''),
@@ -589,32 +715,53 @@ export function createRuntime(deps) {
     return { status: 'ok', sent: true, name: result.name, size: result.size }
   }
 
-  // ── unlink ──
+  // ── unlink (one account) ──
 
-  /** Removes local account data: the phone keeps its (now stale) device entry. */
-  async function logout() {
-    stopPair()
-    stopDaemon()
-    daemonGaveUp = false
-    daemonRestarts = 0
-    deleteConfigDir(deps.dataRoot, store.runtimeEnv())
-    try {
-      deps.clearSessionContexts({ channel, botId: BOT_ID })
-    } catch (e) {
-      warnOnce('clear-sessions', `clearSessionContexts failed: ${truncateReason(e)}`)
+  /**
+   * Removes ONE account: the app record, its private state dir and the linked
+   * device entry in signal-cli's store (best effort). Other accounts and the
+   * shared daemon are untouched unless this was the last linked account.
+   */
+  async function logoutAccount(botId) {
+    const id = String(botId || '').trim()
+    if (!id) {
+      const err = new Error('缺少 botId')
+      err.code = 'E_BOT_ID'
+      throw err
     }
-    inbound._resetDrainCooldown()
-    // The delivered ids belonged to the sign-in that no longer exists: drop the
-    // file too, or a re-pair in the same process would replay nothing at all.
+    const bot = botById(id)
+    if (pairSessions.has(id)) cancelPair(id)
+    // Forget the account in signal-cli's own store so a re-link is clean. Best
+    // effort: the shared daemon holds the lock but answers RPC.
+    const live = currentRpc()
+    if (bot?.hasAccount && live) {
+      try {
+        await live.request('deleteLocalAccountData', { account: bot.account }, { timeoutMs: 15_000 })
+      } catch (e) {
+        warnOnce(`unlink:${id}`, `signal-cli deleteLocalAccountData failed: ${truncateReason(e)}`)
+      }
+    }
+    if (bot) {
+      try {
+        removeBot(store.dataDir, id)
+      } catch (e) {
+        warnOnce(`unlink-record:${id}`, `removing the account record failed: ${truncateReason(e)}`)
+      }
+    }
     try {
-      rmSync(join(store.dataDir, 'delivered.json'), { force: true })
+      rmSync(join(store.dataDir, 'accounts', id), { recursive: true, force: true })
     } catch {
       /* best-effort */
     }
-    store.resetDelivered()
-    store.writeState({ pair: null, lastError: '', lastErrorAt: 0, lastInboundAt: 0, rateLimitedUntil: 0, progress: null })
-    store.writeConfig({ account: '' })
-    log(`已清除本地账号数据（请在手机 Signal 的已连接设备里移除 ${LINK_DEVICE_NAME}）`)
+    try {
+      deps.clearSessionContexts({ channel, botId: id })
+    } catch (e) {
+      warnOnce('clear-sessions', `clearSessionContexts failed: ${truncateReason(e)}`)
+    }
+    store.resetDelivered(id)
+    inbound._resetDrainCooldown()
+    log(`已清除账号 ${id} 的本地数据（请在手机 Signal 的已连接设备里移除 ${LINK_DEVICE_NAME}）`)
+    if (botsWithAccount().length === 0) stopDaemon()
     return status()
   }
 
@@ -634,28 +781,79 @@ export function createRuntime(deps) {
       await sync()
       return status()
     },
-    botsAllowPeer: async (args) => {
-      const state = store.readState()
-      const peer = String(args?.peer || state.lastDenied?.id || '').trim()
-      if (peer) {
-        const cfg = store.readConfig()
-        const list = parseAllowlist(cfg.allowedUserIds)
-        if (!list.includes(peer)) list.push(peer)
-        store.writeConfig({ allowedUserIds: list.join('\n') })
-        store.writeState({ lastDenied: null })
+    botsList: () => ({ bots: status().bots, botCount: status().bots.length, maxBots: MAX_BOTS }),
+    botsAdd: async (args) => {
+      const a = args && typeof args === 'object' ? args : {}
+      const input = a.bot && typeof a.bot === 'object' ? { ...a.bot, ...a } : a
+      const bot = addBot(store.dataDir, { label: input.label, account: input.account, enabled: false })
+      // Signal's botsAdd starts ONE link for the new draft and returns its QR.
+      try {
+        await pairStart({ botId: bot.id })
+      } catch (e) {
+        // The draft stays (enabled:false) so the user can retry later; the
+        // reason is visible on the record.
+        store.recordAccountError(bot.id, e)
       }
-      return { ok: true, status: status() }
+      return { ...status(), botId: bot.id }
     },
-    botsList: () => ({ bots: [virtualBot(readConfig(), store.readState())] }),
+    botsRemove: async (args) => {
+      const a = args && typeof args === 'object' ? args : {}
+      return logoutAccount(a.botId || a.id)
+    },
     botsSetEnabled: async (args) => {
       const a = args && typeof args === 'object' ? args : {}
-      store.writeConfig({ enabled: a.enabled === true })
+      const botId = String(a.botId || a.id || '').trim()
+      setBotEnabled(store.dataDir, botId, a.enabled === true)
+      // The daemon is shared: an account toggle only changes routing. A sync
+      // still makes sure it is up if this was the first enabled account.
       await sync()
       return status()
     },
-    pairStart: () => pairStart().then(() => status()),
-    pairCancel: () => pairCancel(),
-    logout: () => logout(),
+    botsReconnect: async (args) => {
+      const a = args && typeof args === 'object' ? args : {}
+      const botId = String(a.botId || a.id || '').trim()
+      if (botId && !botById(botId)) {
+        const err = new Error(`账号不存在：${botId}`)
+        err.code = 'E_BOT_NOT_FOUND'
+        throw err
+      }
+      await restartDaemon()
+      return status()
+    },
+    botsAllowPeer: async (args) => {
+      const a = args && typeof args === 'object' ? args : {}
+      const botId = String(a.botId || a.id || listBots()[0]?.id || '').trim()
+      const bot = botId ? botById(botId) : null
+      if (!bot) {
+        const err = new Error(`账号不存在：${botId}`)
+        err.code = 'E_BOT_NOT_FOUND'
+        throw err
+      }
+      const st = store.readAccountState(botId)
+      const peer = String(a.peer || st.lastDenied?.id || '').trim()
+      if (peer) {
+        const accCfg = store.readAccountConfig(botId)
+        const list = parseAllowlist(accCfg.allowedUserIds)
+        if (!list.includes(peer)) list.push(peer)
+        store.writeAccountConfig(botId, { allowedUserIds: list.join('\n') })
+        store.writeAccountState(botId, { lastDenied: null })
+      }
+      return { ok: true, botId, peer, status: status() }
+    },
+    allowlistText: async (args) => {
+      const a = args && typeof args === 'object' ? args : {}
+      const botId = String(a.botId || a.id || listBots()[0]?.id || '').trim()
+      const cfg = store.readAccountConfig(botId)
+      return { botId, text: cfg.allowedUserIds || '', dmPolicy: cfg.dmPolicy }
+    },
+    pairStart: (args) => pairStart(args).then(() => status()),
+    pairCancel: (args) => pairCancel(args),
+    logout: async (args) => {
+      const a = args && typeof args === 'object' ? args : {}
+      const only = listBots()
+      const botId = String(a.botId || a.id || (only.length === 1 ? only[0].id : '')).trim()
+      return logoutAccount(botId)
+    },
     runtimeInstall: (args) => {
       // Fire-and-forget: the caller polls `status` for progress. With an account
       // already on file the daemon starts as soon as the runtime is usable.
@@ -665,14 +863,22 @@ export function createRuntime(deps) {
       return status()
     },
     runtimeDelete: () => {
+      if (listBots().length > 0) {
+        const err = new Error('仍有账号在线，先删除所有账号再删除运行环境')
+        err.code = 'E_ACCOUNTS_EXIST'
+        throw err
+      }
       stopDaemon()
       const res = deleteRuntime(deps.dataRoot, store.runtimeEnv())
       return { ...res, status: status() }
     },
     sync: () => sync(),
-    // On-demand flush of this channel's own outbox (pack-core onboarding spool).
+    // On-demand flush of this channel's own outbox (replies spooled by hooks).
     // No daemon yet → the entry stays queued and the drain timer picks it up.
-    drainOutbox: () => (daemonRunning() ? inbound.drain() : undefined),
+    drainOutbox: async () => {
+      if (daemonRunning()) await inbound.drain().catch(() => {})
+      return status()
+    },
   }
 
   function service(method, args) {
@@ -684,7 +890,7 @@ export function createRuntime(deps) {
   return {
     start: () => sync(),
     stop: () => {
-      stopPair()
+      for (const id of [...pairSessions.keys()]) cancelPair(id)
       stopDaemon()
     },
     status,

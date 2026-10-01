@@ -2,7 +2,7 @@
 //
 // Pure node, no network. A temp dataDir is used for data/bots.json and removed at
 // the end. These are the invariants the multi-bot requirement rests on: one
-// credential set per bot, secrets never leaving the machine unmasked, a hard cap,
+// credential set per bot, secrets never leaving the machine unmasked, no account cap,
 // and room keys that cannot collide between two bots.
 
 import assert from 'node:assert/strict'
@@ -12,7 +12,6 @@ import { join } from 'node:path'
 
 import {
   MASK,
-  MAX_BOTS,
   addBot,
   allowedUser,
   botsForUi,
@@ -90,7 +89,7 @@ check('the token is stored in clear text ON DISK (backend only) and never leaves
   assert.equal(ui.bots[0].tokenHint, '111111111:••••')
   assert.equal(ui.bots[0].hasToken, true)
   assert.equal(JSON.stringify(ui).includes('AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw'), false)
-  assert.equal(ui.max, MAX_BOTS)
+  assert.equal(ui.max, 0, 'no cap is reported (0 = unlimited)')
 })
 
 check('mergeSecret keeps the stored token when the mask is echoed back', () => {
@@ -185,12 +184,19 @@ check('nextBotId never recycles a retired id (session keys depend on it)', () =>
   removeBot(dir, again.id)
 })
 
-check('the bot cap is enforced with a clear message', () => {
-  for (let i = listBots(dir).length; i < MAX_BOTS; i++) {
-    addBot(dir, { label: `bot-${i}`, secret: { token: `123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw${i}` } })
+check('there is no account cap: N accounts are all accepted and each is still validated', () => {
+  const target = listBots(dir).length + 8
+  while (listBots(dir).length < target) {
+    const n = listBots(dir).length
+    const bot = addBot(dir, { label: `no-cap-${n}`, secret: { token: `12345678${n}:${'A'.repeat(30)}` } })
+    assert.ok(bot.id, 'every account is accepted')
   }
-  assert.equal(listBots(dir).length, MAX_BOTS)
-  assert.throws(() => addBot(dir, { label: 'one more', secret: { token: TOKEN_A } }), /最多/)
+  assert.equal(listBots(dir).length, target, 'every account beyond the old cap (5) was accepted')
+  const ids = listBots(dir).map((b) => b.id)
+  assert.equal(new Set(ids).size, ids.length, 'ids stay unique')
+  assert.throws(() => addBot(dir, { label: 'bad', secret: { token: 'nope' } }), /令牌格式/, 'a malformed token is still rejected')
+  assert.throws(() => addBot(dir, { label: '', secret: { token: `123456780:${'A'.repeat(30)}` } }), /名字/, 'a missing label is still rejected')
+  assert.throws(() => addBot(dir, { label: 'dup', secret: { token: TOKEN_A } }), /已经在列表里/, 'a duplicate token is still rejected')
 })
 
 // ── allowlist ──

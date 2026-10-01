@@ -47,7 +47,11 @@ export function writeOutbox(dataDir, entries) {
   renameSync(tmp, file)
 }
 
-/** Appends one entry (`{kind:'text'|'file', peer, text|path, caption?}`). */
+/** Appends one entry (`{kind:'text'|'file', botId, peer, text|path, caption?}`).
+ *
+ *  `botId` is REQUIRED in practice: the shared daemon serves every account, so
+ *  the drain cannot choose a sender without it. An entry without one is refused
+ *  by the drain (fail-closed) rather than sent through an arbitrary account. */
 export function enqueueOutbox(dataDir, entry) {
   if (!entry || typeof entry !== 'object' || !entry.peer) return 0
   const now = Date.now()

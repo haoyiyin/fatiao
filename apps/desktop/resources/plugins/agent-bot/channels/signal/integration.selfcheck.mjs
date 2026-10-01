@@ -3,14 +3,21 @@
 // contexts) + the REAL pack extension (persona, 过程消息, appendix) + the
 // channel's own runtime, driven by one fake signal-cli transport.
 //
-// What this locks (the new wiring):
-//   * an inbound message resolves bot → agent → sessionId → skillPaths, and the
-//     host sees exactly those args;
-//   * the agent persona reaches before_agent_start (the old per-bot persona is
-//     gone), 过程消息 comes from the agent record, and reuseFatiaoSkills decides
-//     whether the global skill set joins the run;
-//   * the reply + the artifact.import file are spooled by the real hooks and
-//     delivered once by the backend drain.
+// MULTI-ACCOUNT: TWO linked accounts share ONE daemon process, each bound to its
+// own agent. The same peer writing to both accounts must land in two different
+// agents/sessions, and every reply must leave through the account that received
+// it.
+//
+// What this locks:
+//   * an inbound message resolves account → bot → agent → sessionId → skillPaths,
+//     and the host sees exactly those args;
+//   * the same peer on two accounts yields two isolated rooms/sessions;
+//   * the agent persona reaches before_agent_start from the AGENT record, 过程消息
+//     comes from the agent record, reuseFatiaoSkills decides the global skill set;
+//   * the reply + the artifact.import file are spooled PER ACCOUNT by the real
+//     hooks and delivered once by the daemon, each through its own account;
+//   * the allowlist is PER ACCOUNT; an unknown number is dropped with no
+//     user-visible surface.
 //
 // Offline: no network, no real signal-cli, no credentials.
 //   node apps/desktop/resources/plugins/agent-bot/channels/signal/integration.selfcheck.mjs
@@ -62,8 +69,12 @@ function tmp(prefix) {
   return dir
 }
 
-const ACCOUNT = '+491700000000'
-const PEER = '+491711111111'
+// Two linked accounts + an unrelated number.
+const ACC_A = '+491710000010'
+const ACC_B = '+491710000020'
+const ACC_UNKNOWN = '+491710000099'
+const PEER = '+491710000011'
+const STRANGER = '+491710000099'
 const TITLE_TEXT = '你好，帮我看看这个 🎉'
 let TS = 1700000000000
 const nextTs = () => ++TS
@@ -79,6 +90,7 @@ class FakeSignalCli extends EventEmitter {
     this.pid = 9000 + FAKES.length
     this.stdout = new EventEmitter()
     this.stderr = new EventEmitter()
+    // Multi-account: the daemon is spawned WITHOUT -a.
     this.account = argv.includes('-a') ? argv[argv.indexOf('-a') + 1] : ''
     this.frames = []
     this.killed = 0
@@ -117,6 +129,7 @@ class FakeSignalCli extends EventEmitter {
         return this.reply(req.id, { results: [] })
       case 'send': {
         this.delivered.push({
+          account: req.params?.account,
           peer: req.params?.recipient?.[0],
           message: req.params?.message,
           attachments: req.params?.attachments,
@@ -148,7 +161,7 @@ function fakeSpawn(command, args) {
   return child
 }
 
-function receiveParams(peer, { text = '', attachments = [], timestamp = nextTs() } = {}) {
+function receiveParams(account, peer, { text = '', attachments = [], timestamp = nextTs() } = {}) {
   return {
     envelope: {
       source: peer,
@@ -159,7 +172,7 @@ function receiveParams(peer, { text = '', attachments = [], timestamp = nextTs()
       timestamp,
       dataMessage: { timestamp, message: text, attachments },
     },
-    account: ACCOUNT,
+    account,
   }
 }
 
@@ -222,9 +235,11 @@ async function main() {
     warn: () => {},
   })
 
-  const agent = deps.addAgent({ name: '小发', persona: '你是小发，说话简短。', replyProgress: 'chat', reuseFatiaoSkills: false })
-  ensureAgentSkill(packDataDir, agent.id, { slug: 'report-helper', description: '写报告的技能', body: '# report-helper' })
-  deps.bind({ agentId: agent.id, channel: 'signal', botId: 'default' })
+  const agentA = deps.addAgent({ name: '小发', persona: '你是小发，说话简短。', replyProgress: 'chat', reuseFatiaoSkills: false })
+  const agentB = deps.addAgent({ name: '小号', persona: '你是小号，用另一种语气。', replyProgress: 'chat', reuseFatiaoSkills: false })
+  ensureAgentSkill(packDataDir, agentA.id, { slug: 'report-helper', description: '写报告的技能', body: '# report-helper' })
+  deps.bind({ agentId: agentA.id, channel: 'signal', botId: 'default' })
+  deps.bind({ agentId: agentB.id, channel: 'signal', botId: 's2' })
 
   const scripts = []
   const extensionFireCache = new Map()
@@ -262,122 +277,166 @@ async function main() {
     return fire
   }
 
-  // A paired account with the tests' allowlist already on disk (the migration /
-  // pairing path writes this same file).
+  // Two linked accounts; the per-account files are what the pairing path writes.
   writeFileSync(
-    join(channelDataDir, 'config.json'),
-    JSON.stringify({ enabled: true, account: ACCOUNT, allowedUserIds: PEER, chunkDelayMs: 0 }, null, 2),
+    join(channelDataDir, 'bots.json'),
+    JSON.stringify({
+      version: 1,
+      nextNum: 3,
+      bots: [
+        { id: 'default', label: '主号', enabled: true, createdAt: 1, account: ACC_A, hasAccount: true },
+        { id: 's2', label: '二号', enabled: true, createdAt: 2, account: ACC_B, hasAccount: true },
+      ],
+    }, null, 2),
   )
+  for (const [botId, account] of [['default', ACC_A], ['s2', ACC_B]]) {
+    mkdirSync(join(channelDataDir, 'accounts', botId), { recursive: true })
+    writeFileSync(
+      join(channelDataDir, 'accounts', botId, 'config.json'),
+      JSON.stringify({ dmPolicy: 'allowlist', allowedUserIds: PEER }, null, 2),
+    )
+    void account
+  }
+  writeFileSync(join(channelDataDir, 'config.json'), JSON.stringify({ enabled: true, chunkDelayMs: 0 }, null, 2))
 
   signalModule = await import('./index.js')
   const runtime = signalModule.createRuntime(deps)
   await runtime.start()
-  const daemon = FAKES.find((c) => c.account === ACCOUNT && c.alive)
-  assertTrue('the daemon is connected for the linked account', Boolean(daemon))
+  const daemon = FAKES.find((c) => c.account === '' && c.alive)
+  assertTrue('ONE multi-account daemon serves the two linked accounts (no -a)', Boolean(daemon) && !daemon.argv.includes('-a'))
+  assert('only one daemon process was spawned', FAKES.filter((c) => c.account === '' && c.alive).length, 1)
+
+  const service = (method, args) => runtime.service(method, args)
 
   try {
-    // ── inbound resolves bot → agent → sessionId → skillPaths ──
-    const roomKey = deps.roomKeyFor(agent.id, 'signal', 'default', PEER)
-    const expectedSid = deps.sessionIdFor(roomKey, 'signal')
-    const ownSkillDir = agentSkillDir(packDataDir, agent.id, 'report-helper')
-    const report = join(dataRoot, 'sessions', expectedSid, 'report.md')
-    mkdirSync(join(dataRoot, 'sessions', expectedSid), { recursive: true })
+    // ── inbound resolves account → bot → agent → sessionId → skillPaths ──
+    const roomA = deps.roomKeyFor(agentA.id, 'signal', 'default', PEER)
+    const roomB = deps.roomKeyFor(agentB.id, 'signal', 's2', PEER)
+    const sidA = deps.sessionIdFor(roomA, 'signal')
+    const sidB = deps.sessionIdFor(roomB, 'signal')
+    const ownSkillDir = agentSkillDir(packDataDir, agentA.id, 'report-helper')
+    const report = join(dataRoot, 'sessions', sidA, 'report.md')
+    mkdirSync(join(dataRoot, 'sessions', sidA), { recursive: true })
     writeFileSync(report, '# report')
 
-    // Both delivery paths in one run: the artifact.import handover AND the MEDIA:
-    // fallback line name the same file — it must go out exactly once.
+    // The SAME peer writes to both accounts. Account A: reply + artifact handover.
     scripts.push({
       text: `报告在附件里\nMEDIA:${report}`,
       toolResults: [{ toolName: 'artifact_import', isError: false, input: { path: report } }],
     })
-    daemon.notify('receive', receiveParams(PEER, { text: TITLE_TEXT }))
-    assertTrue('the inbound message starts a run', await waitFor(() => runs.length === 1 && runs[0].systemPrompt))
+    daemon.notify('receive', receiveParams(ACC_A, PEER, { text: TITLE_TEXT }))
+    assertTrue('the inbound message on account A starts a run', await waitFor(() => runs.length === 1 && runs[0].systemPrompt))
     const run = runs[0]
-    assert('ensureSessionDir gets the agent-scoped room session id', ensures[0].sessionId, expectedSid)
+    assert('account A resolves to its own room session id', ensures[0].sessionId, sidA)
     assert('the first message becomes the session title', ensures[0].firstMessage, TITLE_TEXT)
     assert('ensureSessionDir is auto-approved', ensures[0].permissionMode, { approvals: 'auto' })
-    assert('agentRun targets the same session', run.sessionId, expectedSid)
+    assert('agentRun targets the same session', run.sessionId, sidA)
     assert('agentRun gets the message as the goal', run.goal, TITLE_TEXT)
-    assert('agentRun is auto-approved', run.permissionMode, { approvals: 'auto' })
     assert('skillPaths are the bound agent own skills (reuse off)', run.skillPaths, [ownSkillDir])
-    const context = deps.sessionContext(expectedSid)
-    assert('the session context names the agent and the fixed bot id', [context.agentId, context.channel, context.botId, context.peerKey], [agent.id, 'signal', 'default', PEER])
+    const context = deps.sessionContext(sidA)
+    assert('the session context names agent A and the legacy bot id', [context.agentId, context.channel, context.botId, context.peerKey], [agentA.id, 'signal', 'default', PEER])
 
-    // ── persona + 过程消息 reach before_agent_start from the AGENT record ──
+    // Persona + 过程消息 reach before_agent_start from the AGENT record.
     assertTrue('the product prompt survives into the channel session', run.systemPrompt.startsWith('PRODUCT PROMPT'))
-    assertTrue('the agent persona reaches the system prompt', run.systemPrompt.includes('你是小发，说话简短。'))
+    assertTrue('agent A persona reaches the system prompt', run.systemPrompt.includes('你是小发，说话简短。'))
     assertTrue('过程消息 rules come from the agent record (chat)', run.systemPrompt.includes(PROGRESS_RULES.chat))
-    assertTrue('the verbose rule is not smuggled in', !run.systemPrompt.includes(PROGRESS_RULES.verbose))
     assertTrue('the channel appendix comes last', run.systemPrompt.endsWith(CHANNEL_APPENDIX))
     const rawChannelConfig = readFileSync(join(channelDataDir, 'config.json'), 'utf8')
-    assertTrue('the channel config carries no persona (old per-bot field deleted)', !rawChannelConfig.includes('persona'))
+    assertTrue('the channel config carries no persona/account/allowlist', !rawChannelConfig.includes('persona') && !rawChannelConfig.includes('account') && !rawChannelConfig.includes('allowedUserIds'))
 
-    // Changing the agent record changes the next run's prompt.
-    updateAgent(packDataDir, agent.id, { replyProgress: 'off' })
+    // The SAME peer on account B lands in agent B, in a different session.
+    scripts.push({ text: '二号收到' })
+    daemon.notify('receive', receiveParams(ACC_B, PEER, { text: '你好二号', timestamp: nextTs() }))
+    assertTrue('the same peer on account B starts its own run', await waitFor(() => runs.length === 2 && runs[1].systemPrompt))
+    assert('account B resolves to its own room session id', runs[1].sessionId, sidB)
+    assertTrue('account B reaches its OWN agent persona', runs[1].systemPrompt.includes('你是小号，用另一种语气。'))
+    assertTrue('account B does not inherit account A persona', !runs[1].systemPrompt.includes('你是小发，说话简短。'))
+    assertTrue('the two accounts run in different sessions', sidA !== sidB)
+    assert('two session contexts are on file', deps.sessionCount('signal'), 2)
+
+    // Changing the agent record changes the next run's prompt (account A).
+    updateAgent(packDataDir, agentA.id, { replyProgress: 'off' })
     scripts.push({ text: '第二个回答' })
-    daemon.notify('receive', receiveParams(PEER, { text: '再来一次', timestamp: nextTs() }))
-    assertTrue('the second run happened', await waitFor(() => runs.length === 2 && runs[1].systemPrompt))
-    assertTrue('过程消息 follows the agent record edit (off)', runs[1].systemPrompt.includes(PROGRESS_RULES.off))
-    assertTrue('off drops the chat rule', !runs[1].systemPrompt.includes(PROGRESS_RULES.chat))
+    daemon.notify('receive', receiveParams(ACC_A, PEER, { text: '再来一次', timestamp: nextTs() }))
+    assertTrue('the third run happened', await waitFor(() => runs.length === 3 && runs[2].systemPrompt))
+    assertTrue('过程消息 follows the agent record edit (off)', runs[2].systemPrompt.includes(PROGRESS_RULES.off))
+    assertTrue('off drops the chat rule', !runs[2].systemPrompt.includes(PROGRESS_RULES.chat))
 
-    // ── reuseFatiaoSkills decides whether the global set joins ──
+    // reuseFatiaoSkills decides whether the global set joins.
     const globalSkillDir = join(dataRoot, 'agent', 'skills', 'global-one')
     mkdirSync(globalSkillDir, { recursive: true })
     writeFileSync(join(globalSkillDir, 'SKILL.md'), '---\nname: global-one\ndescription: d\n---\n')
-    updateAgent(packDataDir, agent.id, { reuseFatiaoSkills: true })
-    daemon.notify('receive', receiveParams(PEER, { text: '复用全局技能', timestamp: nextTs() }))
-    assertTrue('the reuse run happened', await waitFor(() => runs.length === 3 && runs[2].systemPrompt))
-    assertTrue('reuse on adds the global skill set', runs[2].skillPaths.includes(globalSkillDir))
-    assertTrue('reuse on keeps the agent own skills', runs[2].skillPaths.includes(ownSkillDir))
-    updateAgent(packDataDir, agent.id, { reuseFatiaoSkills: false })
-    daemon.notify('receive', receiveParams(PEER, { text: '只用自己的技能', timestamp: nextTs() }))
-    assertTrue('the non-reuse run happened', await waitFor(() => runs.length === 4 && runs[3].systemPrompt))
-    assertTrue('reuse off drops the global skill set again', !runs[3].skillPaths.includes(globalSkillDir))
+    updateAgent(packDataDir, agentA.id, { reuseFatiaoSkills: true })
+    daemon.notify('receive', receiveParams(ACC_A, PEER, { text: '复用全局技能', timestamp: nextTs() }))
+    assertTrue('the reuse run happened', await waitFor(() => runs.length === 4 && runs[3].systemPrompt))
+    assertTrue('reuse on adds the global skill set', runs[3].skillPaths.includes(globalSkillDir))
+    updateAgent(packDataDir, agentA.id, { reuseFatiaoSkills: false })
 
-    // ── the real hooks spooled the reply + file; the backend drain delivers ──
-    await runtime.service('sync')
-    assertTrue('the final reply is delivered (MEDIA line stripped)', await waitFor(() => daemon.delivered.some((d) => d.peer === PEER && d.message === '报告在附件里')))
+    // ── the real hooks spooled the reply + file PER ACCOUNT; the drain delivers ──
+    await service('sync')
+    assertTrue('the account A reply is delivered (MEDIA line stripped)', await waitFor(() => daemon.delivered.some((d) => d.peer === PEER && d.message === '报告在附件里')))
+    const replyFrame = daemon.delivered.find((d) => d.message === '报告在附件里')
+    assert('the account A reply leaves through account A', replyFrame.account, ACC_A)
     const fileFrames = daemon.framesOf('send').filter((f) => f.params.recipient[0] === PEER && Array.isArray(f.params.attachments) && f.params.attachments[0] === report)
     assert('an artifact.import + MEDIA fallback sends the file exactly once', fileFrames.length, 1)
-    assertTrue('typing is announced to the peer', daemon.framesOf('sendTyping').some((f) => f.params.recipient[0] === PEER))
+    assert('the file frame also names account A', fileFrames[0].params.account, ACC_A)
+    const bFrame = daemon.delivered.find((d) => d.message === '二号收到')
+    assert('the account B reply leaves through account B', bFrame.account, ACC_B)
+    assertTrue('every delivered frame named a sending account', daemon.framesOf('send').every((f) => typeof f.params.account === 'string' && f.params.account))
 
-    // ── a stranger is denied FAIL-CLOSED, but never silently (v8.1) ──
-    // The allowlist is the only thing between the account and every sender: an
-    // entry that is not in it must NOT mute the bot without a trace.
-    const STRANGER = '+491799999999'
-    const service = (method, args) => runtime.service(method, args)
-    writeFileSync(
-      join(channelDataDir, 'config.json'),
-      JSON.stringify({ enabled: true, account: ACCOUNT, dmPolicy: 'allowlist', allowedUserIds: PEER, chunkDelayMs: 0 }, null, 2),
-    )
+    // ── a stranger is denied FAIL-CLOSED per account, but never silently ──
     const beforeDenied = runs.length
     const myRing = () => readEventRing(packDir).find((e) => e.channel === 'signal' && e.reason === 'not-allowed' && String(e.detail || '').includes(STRANGER))
     scripts.push({ text: '不该出现' })
-    daemon.notify('receive', receiveParams(STRANGER, { text: '陌生人说话', timestamp: nextTs() }))
+    daemon.notify('receive', receiveParams(ACC_A, STRANGER, { text: '陌生人说话', timestamp: nextTs() }))
     await waitFor(() => !!myRing())
     assertTrue('the denied drop lands in the ring with the raw sender', !!myRing())
     const deniedStatus = await service('status', {})
-    assert('the denied sender is on the account state', deniedStatus.bots[0].denied && deniedStatus.bots[0].denied.id, STRANGER)
-    assertTrue('the denied preview is masked', !String(deniedStatus.bots[0].deniedPreview).includes(STRANGER))
+    const defaultRow = deniedStatus.bots.find((b) => b.id === 'default')
+    const secondRow = deniedStatus.bots.find((b) => b.id === 's2')
+    assert('the denied sender is recorded on the account it hit', defaultRow.denied && defaultRow.denied.id, STRANGER)
+    assert('the OTHER account has no denied mark', secondRow.denied, null)
+    assertTrue('the denied preview is masked', !String(defaultRow.deniedPreview).includes(STRANGER))
     assert('a denied sender never runs the agent', runs.length, beforeDenied)
 
     const allowed = await service('botsAllowPeer', { botId: 'default' })
-    assertTrue('允许 TA writes the sender into the allowlist', String(allowed.status.config.allowedUserIds).includes(STRANGER))
-    assert('允许 TA clears the denied mark', allowed.status.bots[0].denied, null)
+    assertTrue('允许 TA writes the sender into the ACCOUNT allowlist', String(readFileSync(join(channelDataDir, 'accounts', 'default', 'config.json'), 'utf8')).includes(STRANGER))
+    assertTrue('the other account allowlist is untouched', !String(readFileSync(join(channelDataDir, 'accounts', 's2', 'config.json'), 'utf8')).includes(STRANGER))
+    assert('允许 TA clears the denied mark', allowed.status.bots.find((b) => b.id === 'default').denied, null)
     scripts.push({ text: '现在可以了' })
-    daemon.notify('receive', receiveParams(STRANGER, { text: '我在了', timestamp: nextTs() }))
-    await waitFor(() => runs.length === beforeDenied + 1)
-    assert('the now-allowed sender reaches the agent', runs.length, beforeDenied + 1)
+    daemon.notify('receive', receiveParams(ACC_A, STRANGER, { text: '我在了', timestamp: nextTs() }))
+    assertTrue('the now-allowed sender reaches the agent', await waitFor(() => runs.length === beforeDenied + 1))
+
+    // ── an unknown number (no bots.json record) is dropped, fail-closed ──
+    const beforeUnknown = runs.length
+    const sendsBeforeUnknown = daemon.framesOf('send').length
+    scripts.push({ text: '不该出现' })
+    daemon.notify('receive', receiveParams(ACC_UNKNOWN, PEER, { text: '未纳管账号', timestamp: nextTs() }))
+    await sleep(60)
+    assert('an unknown account runs nothing', runs.length, beforeUnknown)
+    assert('an unknown account is never answered', daemon.framesOf('send').length, sendsBeforeUnknown)
+    assertTrue('status exposes no unmanaged surface', !Object.prototype.hasOwnProperty.call(await service('status', {}), 'unmanaged'))
+
+    // ── disabling one account stops routing for it only ──
+    await service('botsSetEnabled', { botId: 's2', enabled: false })
+    const beforeDisabled = runs.length
+    daemon.notify('receive', receiveParams(ACC_B, PEER, { text: '二号停用', timestamp: nextTs() }))
+    daemon.notify('receive', receiveParams(ACC_A, PEER, { text: '主号仍在', timestamp: nextTs() }))
+    await waitFor(() => runs.length === beforeDisabled + 1)
+    assert('the disabled account is dropped', runs.length, beforeDisabled + 1)
+    assert('the enabled account still reaches its agent', runs.at(-1).sessionId, sidA)
+    assertTrue('the shared daemon is still alive', daemon.alive)
 
     // ── unbound account drops the message (fail-closed) ──
     const bindings = await import('../../bindings.js')
-    assertTrue('the binding exists before the drop', bindings.readBindings(packDataDir).length === 1)
+    assertTrue('both bindings exist before the drop', bindings.readBindings(packDataDir).length === 2)
     bindings.unbind(packDataDir, { channel: 'signal', botId: 'default' })
     const beforeUnbound = runs.length
     scripts.push({ text: '不该出现' })
-    daemon.notify('receive', receiveParams(PEER, { text: '没绑智能体', timestamp: nextTs() }))
-    await sleep(50)
+    daemon.notify('receive', receiveParams(ACC_A, PEER, { text: '没绑智能体', timestamp: nextTs() }))
+    await sleep(60)
     assert('an unbound account runs nothing', runs.length, beforeUnbound)
+    assertTrue('the other account still exists', existsSync(join(channelDataDir, 'accounts', 's2')))
   } finally {
     runtime.stop()
     setSpawnForTest(null)

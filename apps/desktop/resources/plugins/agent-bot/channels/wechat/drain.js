@@ -6,6 +6,14 @@
 // data/channels/wechat/outbox.json and the runtime drains the queue on every
 // poll cycle (and the extension kicks a drain once per run at agent_settled).
 //
+// MULTI-ACCOUNT: the outbox is channel-level (one file) but every entry carries
+// the `botId` it belongs to, and the drain resolves THAT account's credentials
+// (token / baseUrl / limits). An entry without a botId is never sent with an
+// arbitrary account's token — the legacy single-account entries (queued before
+// the migration) are attributed to the legacy account ONLY when it exists.
+// A `-2` rate limit on one account parks only that account's entries; the
+// cooldown is written to that account's own state.json.
+//
 // Rules that matter (ported verbatim from the standalone pack):
 //   * read-merge-write: entries the extension appended while we were sending
 //     must survive (a blind snapshot write would clobber them)
@@ -16,6 +24,7 @@
 //   * a text entry that only partly went out keeps exactly the unsent chunks
 //     (`err.remaining`), so the user never sees a chunk twice
 
+import { LEGACY_ACCOUNT_ID } from './accounts.js'
 import { ERR_RATE_LIMIT, ERR_SESSION_NOT_READY } from './protocol.js'
 import { readOutbox, writeOutbox } from './outbox.js'
 import { sendMediaFile, sendText } from './outbound.js'
@@ -29,14 +38,23 @@ export const SESSION_NOT_READY_COOLDOWN_MS = 20_000
 
 /** Identity of one queue entry (stable while the drain rewrites the file). */
 export function outboxKey(e) {
-  return `${String(e.kind)}|${String(e.peer)}|${Number(e.ts) || 0}|${String(e.text ?? e.path)}`
+  return `${String(e.botId)}|${String(e.kind)}|${String(e.peer)}|${Number(e.ts) || 0}|${String(e.text ?? e.path)}`
+}
+
+/** The account an entry belongs to; legacy (no botId) only when it still exists. */
+export function entryBotId(e, hasAccount = () => false) {
+  const id = String(e?.botId || '')
+  if (id) return id
+  return hasAccount(LEGACY_ACCOUNT_ID) ? LEGACY_ACCOUNT_ID : ''
 }
 
 /**
  * @param deps {{
- *   readConfig: () => object,
- *   readState: () => object,
- *   writeState: (patch: object) => void,
+ *   dataDir: () => string,                 // channel dir (outbox.json lives here)
+ *   readConfig: (botId) => object,         // merged channel+account config
+ *   readState: (botId) => object,          // account state (rate limit cooldown)
+ *   writeState: (botId, patch) => void,
+ *   hasAccount: (botId) => boolean,        // record exists on disk
  *   log?: (message: string) => void,
  *   warn?: (message: string) => void,
  *   describe?: (e: unknown) => string,
@@ -48,6 +66,7 @@ export function createDrainer(deps) {
     readConfig,
     readState,
     writeState,
+    hasAccount = () => true,
     log = () => {},
     warn = () => {},
     describe = (e) => (e instanceof Error ? e.message : String(e)),
@@ -66,10 +85,13 @@ export function createDrainer(deps) {
     return `__fatiaoWechatDrain:${dataDir()}`
   }
 
-  /** Queue depth (shown in the status card). */
-  function queueDepth() {
+  /** Queue depth for one account (or the whole channel when no botId is given). */
+  function queueDepth(botId) {
     try {
-      return readOutbox(dataDir()).length
+      const list = readOutbox(dataDir())
+      const id = String(botId || '')
+      if (!id) return list.length
+      return list.filter((e) => entryBotId(e, hasAccount) === id).length
     } catch {
       return 0
     }
@@ -90,26 +112,37 @@ export function createDrainer(deps) {
   }
 
   async function drainInner() {
-    const cfg = readConfig()
-    if (!cfg.enabled || !cfg.botToken) return 0
-    if ((Number(readState().rateLimitedUntil) || 0) > Date.now()) return 0
     const entries = readOutbox(dataDir())
     if (entries.length === 0) return 0
 
     const deliveredKeys = new Set()
     const consumedKeys = new Set()
     const upserts = new Map()
+    /** Accounts parked by a rate limit / stale session in THIS pass. */
+    const pausedBots = new Set()
     let delivered = 0
-    let rateLimited = false
 
     for (const e of entries) {
       const key = outboxKey(e)
-      if (rateLimited) continue
+      const botId = entryBotId(e, hasAccount)
+      if (!botId) {
+        consumedKeys.add(key)
+        continue
+      }
+      if (pausedBots.has(botId)) continue
       const peer = String(e.peer || '')
       if (!peer) {
         consumedKeys.add(key)
         continue
       }
+      const cfg = readConfig(botId)
+      if (!cfg || cfg.enabled !== true || !cfg.botToken) {
+        // A deleted account can never send: drop the entry. A disabled / signed
+        // out account keeps it queued (it may come back).
+        if (!hasAccount(botId)) consumedKeys.add(key)
+        continue
+      }
+      if ((Number(readState(botId)?.rateLimitedUntil) || 0) > Date.now()) continue
       const ctx = { baseUrl: cfg.baseUrl, token: cfg.botToken, peer, botAgent: cfg.botAgent || undefined }
       try {
         if (e.kind === 'file') {
@@ -123,14 +156,14 @@ export function createDrainer(deps) {
         const isRateLimit = err?.code === ERR_RATE_LIMIT
         const notReady = err?.code === ERR_SESSION_NOT_READY
         if (isRateLimit || notReady) {
-          rateLimited = true
-          writeState({ rateLimitedUntil: Date.now() + (notReady ? SESSION_NOT_READY_COOLDOWN_MS : RATE_LIMIT_COOLDOWN_MS) })
+          pausedBots.add(botId)
+          writeState(botId, { rateLimitedUntil: Date.now() + (notReady ? SESSION_NOT_READY_COOLDOWN_MS : RATE_LIMIT_COOLDOWN_MS) })
         }
         // Neither is an attempt: the account is throttled / the session is stale,
         // our entry is fine — only real failures may age an entry out.
         const attempts = isRateLimit || notReady ? Number(e.attempts) || 0 : (Number(e.attempts) || 0) + 1
         if (attempts > MAX_ATTEMPTS) {
-          warn(`outbox entry dropped after ${attempts} attempts: ${describe(err)}`)
+          warn(`outbox entry dropped after ${attempts} attempts (${botId}): ${describe(err)}`)
           consumedKeys.add(key)
           continue
         }

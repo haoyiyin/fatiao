@@ -252,14 +252,18 @@ function channelStatus(channelId) {
   } catch (e) {
     error = e instanceof Error ? e.message : String(e)
   }
-  const bots = Array.isArray(snapshot?.bots) ? snapshot.bots : []
+  // One row per account (0..N). Every count below is derived from the ROWS, so
+  // a channel with no account yet reads as an honest empty state — never as a
+  // channel-level connection claim left over from the single-account shape.
+  const bots = (Array.isArray(snapshot?.bots) ? snapshot.bots : []).filter((b) => b && typeof b === 'object')
+  const declared = Number(snapshot?.botCount)
   return {
     channel: channelId,
     label: mod?.label ?? { zh: channelId, en: channelId },
     caps: mod?.caps ?? {},
     enabled: snapshot?.enabled === true,
-    botCount: Number(snapshot?.botCount) || bots.length,
-    connected: bots.filter((b) => b.connected).length,
+    botCount: bots.length > 0 ? bots.length : Number.isFinite(declared) && declared > 0 ? declared : 0,
+    connected: bots.filter((b) => b.connected === true).length,
     outbox: bots.reduce((n, b) => n + (Number(b.queue) || 0), 0),
     totalPeers: Number(snapshot?.totalPeers) || 0,
     error,
@@ -364,8 +368,14 @@ function channelLabelFor(mod, brand, locale) {
  * pairing just produced; omitted, the multi-account channels allocate their own
  * (id = agent id). The default name is the channel label + " agent" — no LLM
  * naming. Fail-closed on an unknown channel and (through channelSet) on a
- * single-account channel another agent owns — the error names that owner. A
- * failed bind rolls the fresh agent back so the list never shows a ghost.
+ * single-account channel another agent owns — the error names that owner.
+ *
+ * A failed create rolls back ONLY the fresh agent (its store row, its binding
+ * and its own directory). A bot record the pairing panel wrote BEFORE the create
+ * is a legitimate UNBOUND account, not an orphan: it survives the failure, its
+ * credential is never deleted here, and the panel keeps showing it so the user
+ * can retry or remove it. On a multi-account channel (wechat/signal included)
+ * there is no channel-level record to clean up in the first place.
  */
 async function agentCreateWithChannel(args) {
   const dir = dataDir()
@@ -386,10 +396,20 @@ async function agentCreateWithChannel(args) {
     const bound = await channelSet({ agentId: agent.id, channel, brand, botId })
     return { agentId: agent.id, channel: bound.channel, botId: bound.botId, name: agent.name }
   } catch (e) {
+    // Rollback = the agent only. Never a channel record: a paired-but-unbound
+    // account is the user's, and deleting it would eat a credential that
+    // nothing else can recreate.
     try {
       removeAgent(dir, agent.id)
     } catch (rollback) {
       warn(`create rollback failed: ${rollback instanceof Error ? rollback.message : String(rollback)}`)
+    }
+    try {
+      // A half-finished bind (a throw AFTER bind()) must not leave a row that
+      // points at an agent that no longer exists.
+      unbindAgent(dir, agent.id)
+    } catch (rollback) {
+      warn(`create rollback unbind failed: ${rollback instanceof Error ? rollback.message : String(rollback)}`)
     }
     try {
       rmSync(join(dir, 'agents', agent.id), { recursive: true, force: true })

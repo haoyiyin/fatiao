@@ -47,16 +47,37 @@ function nextPeer() {
 }
 
 function makeEnv({
-  channel = { enabled: true, account: '+491700000000' },
+  channel = { enabled: true },
   pack = { enabled: true },
   progress = 'chat',
   withSession = true,
   peer = nextPeer(),
+  botId = 'default',
+  recordId = null,
+  botRecord = true,
+  botEnabled = true,
+  botAccount = 'ACCOUNT',
 } = {}) {
   const dataDir = tmp('sig-hooks')
   const sessionId = `plugin_sess_bot_${String(peerSeq).padStart(16, '0')}`
   const calls = { pack: 0, channel: 0 }
   const api = { cwd: dataDir }
+  // The reply belongs to ONE account: hooks.json reads that account's record
+  // from bots.json and refuses to spool for a missing/disabled/unlinked one.
+  if (botRecord) {
+    writeFileSync(
+      join(dataDir, 'bots.json'),
+      JSON.stringify(
+        {
+          version: 1,
+          nextNum: 2,
+          bots: [{ id: recordId || botId, label: '', enabled: botEnabled, createdAt: 1, account: botAccount, hasAccount: Boolean(botAccount) }],
+        },
+        null,
+        2,
+      ),
+    )
+  }
   const hooks = createHooks({
     dataDir,
     readPackConfig: () => {
@@ -70,7 +91,7 @@ function makeEnv({
     log: () => {},
   })
   const session = withSession
-    ? { sessionId, agentId: 'a1', channel: 'signal', botId: 'default', peerKey: peer, chatType: 'direct' }
+    ? { sessionId, agentId: 'a1', channel: 'signal', botId, peerKey: peer, chatType: 'direct' }
     : null
   const ctx = (event) => ({ api, session, agent: { id: 'a1', replyProgress: progress }, event, progress })
   return { hooks, ctx, dataDir, calls, peer, sessionId, channel, pack }
@@ -118,6 +139,7 @@ async function main() {
     assert('the final reply is spooled', queue.length, 1)
     assert('the entry targets the peer', queue[0].peer, env.peer)
     assert('the entry is plain text', { kind: queue[0].kind, text: queue[0].text }, { kind: 'text', text: '这是最终回复' })
+    assert('the entry records the sending account (botId)', queue[0].botId, 'default')
     assert('attempts start at zero', queue[0].attempts, 0)
     assertTrue('the entry is timestamped', Number(queue[0].ts) > 0)
 
@@ -363,11 +385,52 @@ async function main() {
   }
 
   {
-    const env = makeEnv({ channel: { enabled: true, account: '' } })
+    const env = makeEnv({ botAccount: '' })
     await env.hooks.beforeAgentStart(env.ctx({}))
     await env.hooks.messageEnd(env.ctx(assistantMsg('没关联就不发')))
     await env.hooks.agentSettled(env.ctx({}))
-    assert('an unlinked channel spools nothing', readOutbox(env.dataDir).length, 0)
+    assert('an unlinked account spools nothing', readOutbox(env.dataDir).length, 0)
+  }
+
+  // ── per-account fail-closed gates (the reply belongs to ONE account) ──
+  {
+    const env = makeEnv({ botEnabled: false })
+    await env.hooks.beforeAgentStart(env.ctx({}))
+    await env.hooks.messageEnd(env.ctx(assistantMsg('停用的账号')))
+    await env.hooks.agentSettled(env.ctx({}))
+    assert('a disabled account spools nothing', readOutbox(env.dataDir).length, 0)
+  }
+  {
+    const env = makeEnv({ botRecord: false })
+    await env.hooks.beforeAgentStart(env.ctx({}))
+    await env.hooks.messageEnd(env.ctx(assistantMsg('没有记录')))
+    await env.hooks.agentSettled(env.ctx({}))
+    assert('an account with no bots.json record spools nothing', readOutbox(env.dataDir).length, 0)
+  }
+  {
+    const env = makeEnv({ botId: 's9', recordId: 'default' })
+    await env.hooks.beforeAgentStart(env.ctx({}))
+    await env.hooks.messageEnd(env.ctx(assistantMsg('别的账号')))
+    await env.hooks.agentSettled(env.ctx({}))
+    assert('a session naming an unknown account spools nothing', readOutbox(env.dataDir).length, 0)
+  }
+  {
+    // A session without a botId cannot be attributed: fail closed.
+    const env = makeEnv({ botId: '' })
+    await env.hooks.beforeAgentStart(env.ctx({}))
+    await env.hooks.messageEnd(env.ctx(assistantMsg('无归属')))
+    await env.hooks.agentSettled(env.ctx({}))
+    assert('a session without a botId spools nothing', readOutbox(env.dataDir).length, 0)
+  }
+  {
+    // The entry carries the botId of the SESSION's account, not a module default.
+    const env = makeEnv({ botId: 's2' })
+    await env.hooks.beforeAgentStart(env.ctx({}))
+    await env.hooks.toolResult(env.ctx({ toolName: 'artifact_import', isError: false, input: { path: '/x/y.md' } }))
+    await env.hooks.messageEnd(env.ctx(assistantMsg('给 s2 的回复')))
+    await env.hooks.agentSettled(env.ctx({}))
+    const queue = readOutbox(env.dataDir)
+    assertTrue('every spooled entry names the session account', queue.length > 0 && queue.every((e) => e.botId === 's2'))
   }
 
   {

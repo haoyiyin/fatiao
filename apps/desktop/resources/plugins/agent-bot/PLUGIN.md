@@ -21,7 +21,10 @@ data/session-ids.json                         没有 rotation 的渠道用包级
 data/rooms.json                               包级 `/new` 轮换计数
 data/agents/<agentId>/jobs.json               该智能体自己的定时任务（只有它自己看得到）
 data/events.json                              渠道段「最近错误」用的事件环形缓冲（诊断用，不是状态页）
-data/channels/<channel>/…                     各渠道自己的 bots/rooms/session-ids/outbox/cache
+data/channels/<channel>/config.json             该渠道的通道级配置（enabled / 分片 / 单文件上限…）
+data/channels/<channel>/bots.json               该渠道的**账号列表**（一账号一行：id/label/enabled/createdAt + 渠道私有字段）
+data/channels/<channel>/accounts/<botId>/…      该账号自己的凭证与状态（微信：config/state/account/sync/delivered/sessions；Signal：config/state/delivered）
+data/channels/<channel>/…                       渠道其余私有文件（rooms/session-ids/outbox/cache）
 data/migrated.json                            旧渠道包一次性迁移标记（见 migrate.js）
 ```
 

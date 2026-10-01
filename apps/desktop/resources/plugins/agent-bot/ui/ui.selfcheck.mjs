@@ -11,12 +11,13 @@
 //     auto-selection; clicking a row (or the pencil) opens EDIT; ← 返回 comes
 //     back; deleting the selected agent goes back to the list;
 //   * 过程消息 is an antd Select with the three levels (no Radio there);
-//   * CREATE = channel first, agent last: the channel list greys out (not
-//     clickable) a single-account channel another agent owns; picking one shows
-//     that channel's panel INSIDE the same modal with NO agent (agent: null);
-//     the agent is created ONLY once the channel reports ready, carrying the
-//     channel's own botId; the success line replaces the QR; dismissing before
-//     ready creates nothing and binds nothing; a failed create leaves nothing;
+//   * CREATE = channel first, agent last: EVERY channel is multi-account, so
+//     nothing is ever greyed out; picking one shows that channel's panel INSIDE
+//     the same modal with NO agent (agent: null); the agent is created ONLY once
+//     an account reports ready, bound to THAT account's botId (a paired account
+//     can also be explicitly 选用'd); the success line replaces the QR;
+//     dismissing before ready creates nothing and binds nothing; a failed create
+//     leaves the paired account visible and rebindable;
 //   * 移除渠道 renders only for a bound AND configured channel;
 //   * no proactive onboarding: the page never asks a channel to message first,
 //     the three questions are not in this file, agentOnboardStart is called once
@@ -24,10 +25,13 @@
 //   * a not-allowed drop is never an error: it renders as the denied hint line
 //     with 允许 TA, never under 最近错误;
 //   * channel radio calls channelSet, the inline form calls botsUpdate(botId);
-//   * single-account channels owned by another agent are disabled with the owner;
+//   * a channel another agent uses is still selectable (no owner, no cap);
+//   * wechat / signal are per-account panels: one row per account (dot + name +
+//     enable switch + 重连 + 删除) plus 添加账号; every call is botId-scoped and
+//     no channel-level logout exists;
 //   * every channel panel keeps its primary action visible with 手动填写/高级
 //     collapsed and carries the 快去 … 联系 Fatiao 吧 post-pair line;
-//   * a stale QR never survives: it clears the moment the channel connects;
+//   * a stale QR never survives: it clears the moment ITS account connects;
 //   * v7 copy: 复用全局技能 / 随时随地联系Fatiao and none of the deleted strings.
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
@@ -176,7 +180,8 @@ const CHANNEL_LABELS = {
 const CHANNELS = ['wechat', 'telegram', 'qq', 'feishu', 'signal'].map((id) => ({
   channel: id,
   label: CHANNEL_LABELS[id],
-  caps: { multiAccount: id !== 'wechat' && id !== 'signal' },
+  // v14: every channel is multi-account (the cap is gone; 0 = no limit).
+  caps: { multiAccount: true },
   enabled: true,
   connected: 0,
   error: '',
@@ -206,7 +211,7 @@ const JOBS = {
 const state = {
   agents: [AGENT, OWNER],
   bindings: [
-    { agentId: 'a9', channel: 'wechat', botId: 'account' },
+    { agentId: 'a9', channel: 'qq', botId: 'qq-a9' },
     { agentId: 'a1', channel: 'feishu', botId: 'fb1' },
   ],
   onboard: [],
@@ -238,10 +243,10 @@ const channelStatus = (channel, botId) => {
   const bots = botRecords(channel, botId)
   const anyConnected = bots.some((b) => b.connected)
   if (channel === 'wechat') {
-    return { enabled: true, state: anyConnected ? 'connected' : 'logged-out', connected: anyConnected, accountId: state.configured.wechat ? 'acc-1' : '', bots: bots, botCount: 1, totalPeers: 0, outbox: 0, config: {}, denied: state.denied }
+    return { enabled: true, state: anyConnected ? 'connected' : 'logged-out', connected: anyConnected, bots: bots, botCount: bots.length, totalPeers: 0, outbox: 0, config: {} }
   }
   if (channel === 'signal') {
-    return { enabled: true, state: anyConnected ? 'connected' : 'logged-out', connected: anyConnected, maskedAccount: state.configured.signal ? '+86***0000' : '', bots: bots, botCount: 1, totalPeers: 0, outbox: 0, config: {}, denied: state.denied }
+    return { enabled: true, state: anyConnected ? 'connected' : 'logged-out', connected: anyConnected, bots: bots, botCount: bots.length, totalPeers: 0, outbox: 0, config: {}, runtime: { ready: true, supported: true } }
   }
   if (channel === 'feishu') {
     return { enabled: true, state: anyConnected ? 'online' : 'off', bots: bots.map((b) => ({ ...b, state: b.connected ? 'online' : 'off', denied: state.denied })), botCount: bots.length, totalPeers: 0, outbox: 0, config: {} }
@@ -337,7 +342,7 @@ function makeCtx(registered, locale) {
           if (method === 'globalGet') return { enabled: true }
           if (method === 'globalSet') return { enabled: true }
           if (method === 'channelSet') {
-            const botId = CHANNELS.find((c) => c.channel === args.channel)?.caps.multiAccount === false ? 'account' : args.agentId
+            const botId = args.botId || args.agentId
             state.bindings = [...state.bindings.filter((b) => b.agentId !== args.agentId), { agentId: args.agentId, channel: args.channel, botId }]
             return { agentId: args.agentId, channel: args.channel, botId }
           }
@@ -351,18 +356,37 @@ function makeCtx(registered, locale) {
             const a = args.args || {}
             const bound = (state.bindings.find((b) => b.channel === ch) || {}).botId || ''
             if (m === 'status') return channelStatus(ch, bound)
-            if (m === 'botsList') return { max: 5, bots: state.bots[ch] || [{ id: bound || '', label: 'B', hasToken: false, enabled: false }] }
+            if (m === 'botsList') return { max: 0, bots: state.bots[ch] || [{ id: bound || '', label: 'B', hasToken: false, enabled: false }] }
             if (m === 'botsAdd') {
-              const id = `${ch}-draft`
-              state.bots[ch] = [...(state.bots[ch] || []), { id, label: a.bot?.label || 'B', hasToken: true, enabled: true }]
+              const id = ch === 'wechat' ? 'wx-draft' : ch === 'signal' ? 'sg-draft' : `${ch}-draft`
+              const row = { id, label: (a.bot && a.bot.label) || 'B', hasToken: false, enabled: a.bot ? a.bot.enabled === true : true }
+              if (ch === 'wechat') row.accountId = `wxid_${id}`
+              if (ch === 'signal') row.phone = '+8613800000000'
+              state.bots[ch] = [...(state.bots[ch] || []), row]
+              // wechat/signal: botsAdd starts a login/link — it answers with the
+              // draft record id AND that account's QR (spec §2).
+              if (ch === 'wechat') return { bot: { id }, qr: MATRIX, expiresInMs: 300000, bots: state.bots[ch] }
+              // signal's botsAdd answers with the STATUS + botId (D7 shape).
+              if (ch === 'signal') return { ...channelStatus('signal', id), botId: id, qr: MATRIX, expiresInMs: 300000 }
               return { bots: state.bots[ch] }
             }
             if (m === 'botsUpdate') return { ok: true, bots: state.bots[ch] || [] }
-            if (m === 'loginStart' && ch === 'wechat') return { qr: MATRIX, expiresInMs: 300000 }
-            if (m === 'allowlistText' && ch === 'wechat') return { text: '' }
-            if (m === 'pairStart' && (ch === 'feishu' || ch === 'qq')) {
-              state.pairs[ch] = { status: 'pending', botId: '', qr: MATRIX, expiresInMs: 300000 }
-              return ch === 'feishu' ? { status: 'pending', qr: MATRIX, intervalMs: 10 } : { status: 'pending', qr: MATRIX, expiresInMs: 300000 }
+            if (m === 'botsSetEnabled') {
+              state.bots[ch] = (state.bots[ch] || []).map((b) => (String(b.id) === String(a.botId) ? { ...b, enabled: a.enabled === true } : b))
+              return { bots: state.bots[ch] }
+            }
+            if (m === 'botsReconnect') return { bots: state.bots[ch] || [] }
+            if (m === 'botsRemove') {
+              state.bots[ch] = (state.bots[ch] || []).filter((b) => String(b.id) !== String(a.botId))
+              return { bots: state.bots[ch] }
+            }
+            if (m === 'loginStart' && ch === 'wechat') return { botId: a.botId || '', qr: MATRIX, expiresInMs: 300000 }
+            if (m === 'allowlistText') return { text: '' }
+            if (m === 'pairStart' && (ch === 'feishu' || ch === 'qq' || ch === 'signal')) {
+              state.pairs[ch] = { status: 'pending', botId: a.botId || '', qr: MATRIX, expiresInMs: 300000 }
+              return ch === 'feishu'
+                ? { status: 'pending', qr: MATRIX, intervalMs: 10 }
+                : { status: 'pending', botId: a.botId || '', qr: MATRIX, expiresInMs: 300000 }
             }
             if (m === 'pairPoll' && ch === 'feishu') return state.pairs.feishu ? { ...state.pairs.feishu } : { status: 'polling' }
             if (m === 'pairPoll' && ch === 'qq') return { ...(state.pairs.qq || { status: 'pending' }) }
@@ -386,7 +410,7 @@ function mountFresh(locale) {
   calls.length = 0
   state.agents = [{ ...AGENT }, { ...OWNER }]
   state.bindings = [
-    { agentId: 'a9', channel: 'wechat', botId: 'account' },
+    { agentId: 'a9', channel: 'qq', botId: 'qq-a9' },
     { agentId: 'a1', channel: 'feishu', botId: 'fb1' },
   ]
   state.onboard = []
@@ -643,7 +667,7 @@ await check('过程消息 is an antd Select with the three levels (no Radio ther
 
 // ── create flow (v7): channel first, agent last ─────────────────────────────
 
-await check('create step 1: channel list first; an owned single-account channel is greyed out and NOT clickable', async () => {
+await check('create step 1: channel list first — every channel is offered and NONE is greyed (multi-account)', async () => {
   const { page } = mountFresh()
   let tree = await render(page)
   assert.equal(hasText(tree, '选一个要连接的渠道'), false, 'a closed modal renders no picker')
@@ -651,18 +675,21 @@ await check('create step 1: channel list first; an owned single-account channel 
   const modal = walk(tree).find((n) => n.type === 'div' && n.props && n.props.open === true && n.props.title === '创建智能体')
   assert.ok(modal, 'the create modal must be open')
   assert.ok(hasText(tree, '选一个要连接的渠道'), 'the picker lives in the modal')
-  assert.ok(hasText(tree, 'Telegram') && hasText(tree, '飞书') && hasText(tree, 'Lark'), 'the five channels and both feishu brands are offered')
-  // a9 owns wechat → greyed out with the owner's name, and clicking it does nothing.
-  const wechat = findByText(tree, '微信 · 已被「别的助手」占用')
-  assert.ok(wechat, 'the owned wechat entry must show the owner')
-  assert.equal(wechat.props.disabled, true, 'the owned wechat entry must be disabled')
+  assert.ok(
+    hasText(tree, 'Telegram') && hasText(tree, '飞书') && hasText(tree, 'Lark') && hasText(tree, '微信') && hasText(tree, 'Signal'),
+    'the five channels and both feishu brands are offered',
+  )
+  // No channel is ever "owned" any more (the single-account notion is gone).
+  assert.equal(hasTextContaining(tree, '已被'), false, 'no channel may be greyed as owned')
+  const wechat = findByText(tree, '微信')
+  assert.ok(wechat, 'the wechat entry must be present')
+  assert.equal(wechat.props.disabled, false, 'wechat is clickable: every channel is multi-account')
   wechat.props.onClick()
   tree = await render(page)
-  assert.equal(callsOf('agentCreateWithChannel').length, 0, 'clicking a disabled channel must not pick it')
-  assert.equal(channelCalls('wechat', 'status').length, 0, 'the disabled channel must not even start polling')
-  // A multi-account channel is never greyed out, even with a bound bot.
-  assert.ok(findByText(tree, 'Telegram'), 'telegram stays available')
-  assert.equal(hasTextContaining(tree, 'Telegram · 已被'), false, 'multi-account channels are never owned')
+  assert.ok(hasText(tree, '添加账号'), 'the wechat account panel renders inside the modal')
+  assert.equal(callsOf('agentCreateWithChannel').length, 0, 'nothing is created before an account is ready')
+  assert.equal(callsOf('channelSet').length, 0, 'nothing is bound while pairing')
+  assert.ok(channelCalls('wechat', 'status').length >= 1, 'the panel only talks to the channel (status poll)')
 })
 
 await check('create step 2: the panel runs with agent: null — nothing is created or bound while pairing', async () => {
@@ -909,10 +936,12 @@ await check('the config page can reach and clear any channel, bound or not (the 
   // agent page — with no agent bound there was no way to see or clear it.
   assert.ok(source.includes('const ChannelConnections = () =>'), 'the channel connections section must exist')
   assert.ok(/h\(ChannelConnections, null\)/.test(source), 'the config card must render it')
-  assert.ok(source.includes("const DISCONNECT_METHOD = { wechat: 'logout', signal: 'logout' }"),
-    'wechat/signal disconnect through their own logout')
+  // Single-account channels no longer disconnect through their own channel-level
+  // logout: EVERY channel is cleared record by record, by account id.
+  assert.equal(source.includes('DISCONNECT_METHOD'), false, 'the channel-level logout table must be gone')
+  assert.equal(/callChannel\('(wechat|signal)', 'logout'/.test(source), false, 'no channel-level logout call may survive')
   assert.ok(/callChannel\(id, 'botsRemove', \{ botId: b\.id \}\)/.test(source),
-    'bot-list channels are cleared record by record')
+    'every channel is cleared record by record (per account id)')
   const section = source.slice(source.indexOf('const ChannelConnections = () =>'), source.indexOf('const AgentBotConfig = () =>'))
   assert.ok(section.includes('const rows = CHANNEL_ORDER.map('), 'every channel gets a row')
   const rowsSrc = section.slice(section.indexOf('const rows = CHANNEL_ORDER.map('))
@@ -947,7 +976,7 @@ await check('a draft panel never reads the shared channel status (it describes a
   // 快去 QQ 联系 — the panel and the section line were reading the CHANNEL
   // status, which belongs to whatever bot another agent already bound.
   const gated = source.match(/const statusForState = draft === true \? null : status/g) || []
-  assert.equal(gated.length, 3, 'telegram / qq / feishu must each gate their status on draft')
+  assert.equal(gated.length, 5, 'all five channel panels (incl. wechat / signal) must gate their status on draft')
   assert.ok(/snapshotReady\(statusForState, botId\)/.test(source), 'the post-pair line uses the gated status')
   assert.ok(/statusForState && Array\.isArray\(statusForState\.bots\)/.test(source), 'the qq badge uses the gated status')
   assert.ok(/const online = bound && !\(draft === true && !draftBotId\)/.test(source), 'the section post-pair line is gated too')
@@ -973,18 +1002,51 @@ await check('the draft panel never falls back to a record another agent owns', (
     'ChannelSection computes the bound ids and passes them to the panel')
 })
 
-await check('single-account channel owned by another agent is disabled with the owner name', async () => {
+await check('bot resolution is by account id — no silent bots[0] fallback', async () => {
+  assert.ok(/const botOf = \(snap, botId\) => \{/.test(source), 'botOf exists')
+  const fn = source.slice(source.indexOf('const botOf = (snap, botId) => {'), source.indexOf('const snapshotReady'))
+  assert.equal(/bots\[0\]/.test(fn), false, 'botOf must never fall back to the first record')
+  assert.ok(/if \(!want\) return null/.test(fn), 'an empty id resolves to nothing')
+  assert.ok(/String\(b\.id\) === want/.test(fn), 'it resolves by exact id')
+  assert.equal(/bots\.find\(\(b\) => b && String\(b\.id\) === String\(botId\)\) \|\| bots\[0\]/.test(source), false,
+    'the old bots[0] fallback must be gone')
+})
+
+await check('wechat / signal are per-account panels: rows, per-account controls, no channel-level logout', async () => {
+  for (const ch of ['wechat', 'signal']) {
+    assert.ok(source.includes(`callChannel('${ch}', 'botsAdd'`), `${ch} must add an account through botsAdd`)
+    assert.ok(source.includes(`callChannel('${ch}', 'botsRemove'`) && /'botsRemove', \{ botId:/.test(source), `${ch} must remove by botId`)
+    assert.ok(source.includes(`callChannel('${ch}', 'botsSetEnabled'`), `${ch} must toggle per account`)
+    assert.ok(source.includes(`callChannel('${ch}', 'botsReconnect'`), `${ch} must reconnect per account`)
+    assert.equal(new RegExp(`callChannel\\('${ch}', 'logout'`).test(source), false, `${ch} must not call a channel-level logout`)
+  }
+  assert.ok(/const accountRows = \(snap, excludeIds\)/.test(source) && /accountRowEl\(\{/.test(source),
+    'the shared per-account row helpers exist')
+  assert.ok(source.includes("callChannel('wechat', 'loginStart', { botId:"), 'wechat login is per account')
+  assert.ok(source.includes("callChannel('signal', 'pairStart', { botId:"), 'signal linking is per account')
+  // The cap copy is gone globally: the UI never renders an account limit.
+  assert.equal(/maxBots/.test(source), false, 'no maxBots cap is rendered')
+  assert.equal(/最多\s*\d+\s*个(账号|微信号|机器人|手机号)/.test(source), false, 'no “最多 N 个” account-cap copy survives')
+  assert.equal(/账号已满|渠道已满|已达账号上限/.test(code), false, 'no “accounts full” copy survives')
+})
+
+await check('a channel another agent uses is still selectable — no single-account owner', async () => {
   const { page } = mountFresh()
   let tree = await openEdit(page, '工作助理')
   const clearBtn = walk(tree).find((n) => n.props && typeof n.props.onConfirm === 'function' && String(n.props.title).includes('移除这个渠道'))
   assert.ok(clearBtn, 'the 解绑 control must be there while bound')
   clearBtn.props.onConfirm()
   await sleep(10)
+  // Another agent binds wechat: the edit-page radio must stay clickable.
+  state.bindings = [...state.bindings, { agentId: 'a9', channel: 'wechat', botId: 'w-a9' }]
   tree = await render(page)
   const wechat = walk(tree).find((n) => n.type === 'button' && n.props && n.props.value === 'wechat')
   assert.ok(wechat, 'wechat radio missing')
-  assert.equal(wechat.props.disabled, true, 'wechat must be disabled while another agent owns it')
-  assert.ok(textOf(wechat).includes('已被「别的助手」占用'), 'the owner name must be shown')
+  assert.equal(wechat.props.disabled, false, 'a channel another agent uses must stay selectable')
+  assert.equal(textOf(wechat).includes('已被'), false, 'no owner name is attached to the radio')
+  // The channel-level greying/owner logic is gone from the source too.
+  assert.equal(/disabled: busy \|\| Boolean\(owner\)/.test(source), false, 'the owner-gated radio must be gone')
+  assert.equal(/caps\.multiAccount === false \? ownerOf/.test(source), false, 'the single-account owner lookup must be gone')
 })
 
 await check('no status tab / master switch / 新增机器人 / per-bot switch / 新建技能', async () => {
@@ -1399,17 +1461,23 @@ await check('every channel panel: primary action visible, everything else in 手
     sections[ids[i]] = source.slice(at, next > at ? next : source.length)
   }
   for (const [id, primary] of Object.entries({
-    wechat: "tk('wx.connect')",
+    wechat: "tk('wx.add')",
     telegram: "tk('tg.form.token')",
     qq: "tk('qq.pair.connect')",
     feishu: "tk('fs.pair.start')",
-    signal: "tk('sg.pair.start')",
+    signal: "tk('sg.add')",
   })) {
     assert.ok(sections[id].includes(primary), `${id}: primary action missing from its section`)
   }
   for (const id of ids) {
     assert.ok(sections[id].includes('fold('), `${id}: no collapsed layer`)
     assert.ok(sections[id].includes('PostPairLine'), `${id}: the post-pair line is missing`)
+    // the account-list shape is required of the two channels converted from the
+    // single-account card (telegram/qq/feishu had it already).
+    if (id === 'wechat' || id === 'signal') {
+      assert.ok(sections[id].includes('accountRowEl({'), `${id}: account rows missing`)
+      assert.ok(sections[id].includes("callChannel('" + id + "', 'botsRemove'"), `${id}: no per-account removal`)
+    }
   }
   assert.ok(sections.wechat.includes("fold('wx.advanced'") && sections.telegram.includes("fold('tg.advanced'"), 'wechat/telegram advanced layer moved')
   assert.ok(sections.signal.includes("fold('sg.advanced'"), 'signal advanced layer moved')
@@ -1437,8 +1505,9 @@ await check('every panel keeps only the primary action visible while its layers 
     visit(tree, false)
     return out
   }
-  const bind = (channel, botId) => {
+  const bind = (channel, botId, bots) => {
     state.bindings = [...state.bindings.filter((b) => b.agentId !== 'a1'), { agentId: 'a1', channel: channel, botId: botId }]
+    if (bots) state.bots[channel] = bots.map((b) => ({ ...b }))
   }
   const panelRoot = (tree, anchor) => {
     let node = anchor
@@ -1455,15 +1524,18 @@ await check('every panel keeps only the primary action visible while its layers 
     // decision as the token, so they live in the primary area (3 controls), not
     // behind 高级 — an empty allowlist would otherwise mute the bot silently.
     { channel: 'telegram', botId: 'a1', controls: 3, primary: '123456789:AA…（从 @BotFather 复制）', placeholder: true },
-    { channel: 'wechat', botId: 'account', controls: 0, primary: '连接微信' },
-    { channel: 'qq', botId: 'a1', controls: 0, primary: '扫码绑定' },
+    // wechat: the account list (one switch per row) is the primary area; the DM
+    // policy + allowlist stay per account behind 高级.
+    { channel: 'wechat', botId: 'w-me', bots: [{ id: 'w-me', accountId: 'wxid_me', enabled: true, hasToken: true, connected: false }], controls: 1, primary: '添加账号' },
+    { channel: 'qq', botId: 'a1', bots: [{ id: 'a1' }], controls: 0, primary: '扫码绑定' },
     { channel: 'feishu', botId: 'fb1', controls: 0, primary: '扫码创建应用' },
     // signal is manual too: the DM policy + allowlist ride with the phone link
-    // (an empty allowlist under the allowlist policy mutes the bot silently).
-    { channel: 'signal', botId: 'account', controls: 2, primary: '生成二维码', allowlistVisible: true },
+    // (an empty allowlist under the allowlist policy mutes the bot silently),
+    // plus one switch per linked account.
+    { channel: 'signal', botId: 's-me', bots: [{ id: 's-me', phone: '+8613800138001', enabled: true, hasToken: true, connected: false }], controls: 3, primary: '添加账号', allowlistVisible: true },
   ]
   for (const c of cases) {
-    bind(c.channel, c.botId)
+    bind(c.channel, c.botId, c.bots)
     let tree = await render(page)
     if (!editViewOpen(tree)) tree = await openEdit(page, '工作助理')
     const anchor = c.placeholder
@@ -1543,28 +1615,28 @@ await check('the QR helper draws a run-length matrix (no data: URL) and survives
   assert.ok(/React\.useEffect\(\(\) => \{\s*aliveRef\.current = true/.test(pair), 'FeishuPair must re-arm aliveRef in an effect')
 })
 
-await check('a stale QR never survives: the wechat code clears the moment the channel connects', async () => {
+await check('a stale QR never survives: the code clears the moment ITS account connects', async () => {
   const { page } = mountFresh()
-  // Free the single-account channel first, and let the create FAIL so the panel
-  // stays mounted after the channel connects (otherwise the success screen would
-  // hide the QR no matter whether the local state was cleared).
-  state.bindings = state.bindings.filter((b) => b.agentId !== 'a9')
+  // Let the create FAIL so the panel stays mounted after the account connects
+  // (otherwise the success screen would hide the QR no matter what the local
+  // state did).
   state.createFails = true
   let tree = await openCreate(page)
   findByText(tree, '微信').props.onClick()
   tree = await render(page)
-  findByText(tree, '连接微信').props.onClick()
+  findByText(tree, '添加账号').props.onClick()
   await sleep(10)
   tree = await render(page)
   assert.ok(qrOf(tree), 'the login QR is rendered while waiting for the scan')
+  // The account the QR belongs to connects → the code goes away.
   state.connectedChannel = 'wechat'
   tree = await render(page)
   assert.ok(hasTextContaining(tree, '创建失败，没有创建任何东西。'), 'the create ran and failed, so the panel is still mounted')
-  assert.equal(qrOf(tree), undefined, 'the QR must clear the moment the channel reports connected')
-  // A later logout (channel back to logged-out) must not resurrect the old code.
+  assert.equal(qrOf(tree), undefined, 'the QR must clear the moment ITS account reports connected')
+  // A later disconnect must not resurrect the stale code.
   state.connectedChannel = ''
   tree = await render(page)
-  assert.equal(qrOf(tree), undefined, 'a logged-out channel must not bring the stale QR back')
+  assert.equal(qrOf(tree), undefined, 'an offline account must not bring the stale QR back')
   // The retry path still works afterwards.
   state.createFails = false
   findByText(tree, '重试').props.onClick()
@@ -1572,7 +1644,71 @@ await check('a stale QR never survives: the wechat code clears the moment the ch
   tree = await render(page)
   assert.ok(hasTextContaining(tree, '智能体「微信 agent」已创建'), 'the create still succeeds after the QR cleared')
   const wechatSection = source.slice(source.indexOf('// ── channel: wechat ──'), source.indexOf('// ── channel: qq ──'))
-  assert.ok(/callChannel\('wechat', 'logout', \{\}\), \(\) => setQr\(null\)\)/.test(wechatSection), 'the logout path must clear the local QR too')
+  assert.ok(/const row = botOf\(status, cur\.botId\)/.test(wechatSection), 'the QR clears per ACCOUNT (botOf by id)')
+  assert.ok(/botId: id/.test(wechatSection) && /qrRef\.current = rec/.test(wechatSection), 'the QR remembers WHICH account it belongs to')
+  assert.equal(/callChannel\('wechat', 'logout'/.test(wechatSection), false, 'no channel-level logout may clear the QR')
+})
+
+await check('wechat panel: two accounts render as two independent rows with per-account controls', async () => {
+  const { page } = mountFresh()
+  state.bots.wechat = [
+    { id: 'w1', accountId: 'wxid_alpha', enabled: true, hasToken: true },
+    { id: 'w2', accountId: 'wxid_beta', enabled: false, hasToken: true },
+  ]
+  state.bindings = [...state.bindings.filter((b) => b.agentId !== 'a1'), { agentId: 'a1', channel: 'wechat', botId: 'w1' }]
+  let tree = await openEdit(page, '工作助理')
+  assert.ok(hasText(tree, 'wxid_alpha') && hasText(tree, 'wxid_beta'), 'both accounts render as rows')
+  assert.ok(hasText(tree, '添加账号'), 'the add-account action is present')
+  const switches = walk(tree).filter((n) => n.type === 'input' && typeof n.props.onChange === 'function' && n.props['aria-label'] === '启用')
+  assert.equal(switches.length, 2, 'one enable switch per account')
+  assert.equal(switches[0].props.checked, true, 'w1 is enabled')
+  assert.equal(switches[1].props.checked, false, 'w2 is disabled — independently')
+  switches[1].props.onChange(true)
+  await sleep(10)
+  const toggles = channelCalls('wechat', 'botsSetEnabled')
+  assert.equal(toggles.length, 1, 'toggling an account calls botsSetEnabled')
+  assert.equal(toggles[0].args.args.botId, 'w2', 'the toggle is addressed to THAT account')
+  assert.equal(toggles[0].args.args.enabled, true, 'and carries the new value')
+  tree = await render(page)
+  const recons = walk(tree).filter((n) => n.type === 'button' && textOf(n) === '重连')
+  assert.equal(recons.length, 2, 'one 重连 per account')
+  recons[1].props.onClick()
+  await sleep(10)
+  assert.ok(channelCalls('wechat', 'botsReconnect').some((c) => c.args.args.botId === 'w2'), 'reconnect addresses the clicked account')
+  tree = await render(page)
+  const del = walk(tree).find((n) => typeof n.props.onConfirm === 'function' && String(n.props.title).includes('删除这个微信号'))
+  assert.ok(del, 'an unbound account offers 删除')
+  del.props.onConfirm()
+  await sleep(10)
+  assert.ok(channelCalls('wechat', 'botsRemove').some((c) => c.args.args.botId === 'w2'), 'remove addresses w2 (never a channel-level logout)')
+  tree = await render(page)
+  const unbind = walk(tree).find((n) => typeof n.props.onConfirm === 'function' && String(n.props.title).includes('移除这个渠道'))
+  assert.ok(unbind, 'the bound account offers 解绑 (clear the binding)')
+  unbind.props.onConfirm()
+  await sleep(10)
+  assert.equal(callsOf('channelClear').length, 1, 'removing the bound account clears the binding')
+  assert.equal(callsOf('channelClear')[0].args.agentId, 'a1', 'channelClear targets the bound agent')
+})
+
+await check('create flow: a paired unbound account is selectable and the agent binds BY botId', async () => {
+  const { page } = mountFresh()
+  state.bots.wechat = [{ id: 'w-free', accountId: 'wxid_free', enabled: true, hasToken: true }]
+  state.connectedBot = 'w-free'
+  let tree = await openCreate(page)
+  findByText(tree, '微信').props.onClick()
+  tree = await render(page)
+  assert.ok(hasText(tree, 'wxid_free'), 'the existing unbound account is offered in the create panel')
+  assert.ok(hasText(tree, '未绑定'), 'the unbound account is labelled as not-yet-bound')
+  const use = findByText(tree, '选用')
+  assert.ok(use, 'an unbound account offers 选用')
+  use.props.onClick()
+  await sleep(20)
+  tree = await render(page)
+  const creates = callsOf('agentCreateWithChannel')
+  assert.equal(creates.length, 1, 'a ready account creates the agent')
+  assert.equal(creates[0].args.channel, 'wechat', 'the agent is created on wechat')
+  assert.equal(creates[0].args.botId, 'w-free', 'and BOUND TO THE CHOSEN account (botId)')
+  assert.equal(creates[0].args.locale, 'zh', 'the locale still rides along')
 })
 
 console.log(`\nui.selfcheck: ${pass} passed, ${fail} failed`)
