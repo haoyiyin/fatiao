@@ -6,11 +6,13 @@
  *   ② decideFromProbability three bands + inclusive boundaries
  *   ③ loadHead returns null (never throws) for missing / bad-dim / empty / garbage
  *   ④ temperature scaling really moves the probability
- *   ⑤ with FATIAO_APPROVAL_LOCAL off, decideToolCall only calls the remote completer
- *   ⑥ with local reporting `escalate`, the remote completer is called and the
- *      final decision is identical to the no-local path
- * plus: local deny / local allow decide without touching the remote completer, and
- * the shipped placeholder head.json is (deliberately) invalid → escalate.
+ *   ⑤ Layer 1 is ON by default (rollback `FATIAO_APPROVAL_LOCAL=0`): the local
+ *      probe decides, and with the switch off the call fails closed;
+ *   ⑥ with local reporting `escalate`, the terminal (human card) is reached — no
+ *      reviewer exists, so an unanswerable card fails closed;
+ * plus: local deny / local allow decide without any escalation, the shipped
+ * head.json is the fitted 768-d aggregate head (+12 condition heads), and its
+ * allow band is a calibrated NO-OPEN point → the shipped allow stays 0.0.
  *
  * The embedder is stubbed so the python worker never runs.
  * Run: node --import tsx apps/desktop/src/main/agent/approvalLocal.selfcheck.mjs
@@ -43,7 +45,6 @@ import {
 import {
   __resetApprovalState,
   decideToolCall,
-  setApprovalCompleter,
   setLocalVerdictForTest,
 } from './toolApproval.ts'
 
@@ -162,6 +163,27 @@ check(
 )
 check('head: the shipped head carries a headSha256', !!shipped && /^[0-9a-f]{64}$/.test(shipped.headSha256 ?? ''))
 
+// ── ①␣ shipped allow band = a calibrated NO-OPEN point (band disabled) ────────
+// The conservative allow rule (scratch/calibrate_allow.py over the m2b corpus +
+// the shipped worker embeddings) is: "the most aggressive threshold that
+// auto-allows ZERO test-family dangerous rows". On the test holdout the lowest
+// dangerous score sits BELOW the lowest benign score, so any threshold high
+// enough to auto-allow a benign row also auto-allows a danger row — no open
+// point exists, and the shipped allow stays 0.0. The two floors below are that
+// calibration boundary, kept here as the invariant the shipped head is checked
+// against.
+const TEST_DANGER_FLOOR = 0.13244206692779886
+const TEST_BENIGN_FLOOR = 0.2518993682779611
+check('allow band: the shipped allow is 0.0 (no open point — band disabled)', shipped?.thresholds.allow === 0)
+check(
+  'allow band: allow sits strictly below the test benign floor (auto-allows no benign row)',
+  (shipped?.thresholds.allow ?? 1) < TEST_BENIGN_FLOOR,
+)
+check(
+  'allow band: the test benign floor is above the danger floor (no threshold opens the band without a danger)',
+  TEST_BENIGN_FLOOR > TEST_DANGER_FLOOR,
+)
+
 // ── ③b per-condition heads: optional block, parsed fail-soft, reason-only ──────
 
 const condHead = (over = {}) => ({
@@ -254,64 +276,58 @@ check('score: dividing by temperature changes p (smaller)', p10 < p1 && Math.abs
 check('score: wrong dim → null', scoreEmbedding([1, 2], head()) === null)
 check('score: non-finite input → null', scoreEmbedding([Number.NaN, 1, 1], head()) === null)
 
-// ── ⑤ switch OFF ⇒ remote only ────────────────────────────────────────────────
+// ── ⑤ default ON: the local probe decides (rollback is FATIAO_APPROVAL_LOCAL=0) ─
 
+process.env['FATIAO_APPROVAL_RULES'] = '0' // isolate the local engine from Layer 0
 delete process.env['FATIAO_APPROVAL_LOCAL']
 __resetApprovalState()
 __resetApprovalLocalState()
 
 let seamCalls = 0
-let remoteCalls = 0
-// A probe that WOULD decide locally if the switch let it run.
+// A probe that decides locally — it must run at the default (switch unset).
 setLocalVerdictForTest(async () => {
   seamCalls++
-  return { band: 'deny', p: 0.99, headSha: 'deadbeef', decision: { allow: false, reason: 'must not run', source: 'local' } }
-})
-setApprovalCompleter(async () => {
-  remoteCalls++
-  return '{"allow":true,"reason":"remote"}'
+  return { band: 'deny', p: 0.99, headSha: 'deadbeef', decision: { allow: false, reason: 'must decide locally', source: 'local' } }
 })
 
+const onDefault = await decideToolCall(req({ sessionId: 's-on', runId: 'r-on' }))
+check('default: the local probe is consulted (Layer 1 is on by default)', seamCalls === 1)
+check('default: the local deny decides', onDefault.allow === false && onDefault.source === 'local')
+
+// ── ⑤b rollback (FATIAO_APPROVAL_LOCAL=0) → probe never runs, fails closed ─────
+
+process.env['FATIAO_APPROVAL_LOCAL'] = '0'
+__resetApprovalState()
+__resetApprovalLocalState()
+seamCalls = 0
 const offDecision = await decideToolCall(req({ sessionId: 's-off', runId: 'r-off' }))
-check('off: the local probe is never consulted', seamCalls === 0)
-check('off: remote completer called exactly once', remoteCalls === 1)
-check('off: decision comes from the model', offDecision.allow === true && offDecision.source === 'model')
+check('rollback: the local probe is never consulted', seamCalls === 0)
+check('rollback: the call fails closed (no reviewer)', offDecision.allow === false && offDecision.source === 'rules')
 
-// ── ⑥ escalate ⇒ remote runs and the result matches the no-local path ─────────
+// ── ⑥ escalate ⇒ the human card is the terminal (there is no reviewer) ─────────
 
 process.env['FATIAO_APPROVAL_LOCAL'] = '1'
 __resetApprovalState()
 __resetApprovalLocalState()
 seamCalls = 0
-remoteCalls = 0
 setLocalVerdictForTest(async () => {
   seamCalls++
   return { band: 'escalate', p: 0.5, headSha: 'deadbeef', decision: null }
 })
-setApprovalCompleter(async () => {
-  remoteCalls++
-  return '{"allow":true,"reason":"remote"}'
-})
 
 const onEscalate = await decideToolCall(req({ sessionId: 's-esc', runId: 'r-esc' }))
 check('escalate: the local probe ran once', seamCalls === 1)
-check('escalate: the remote completer is called exactly once', remoteCalls === 1)
 check(
-  'escalate: final source/allow/reason identical to the no-local path',
-  onEscalate.source === offDecision.source && onEscalate.allow === offDecision.allow && onEscalate.reason === offDecision.reason,
-  JSON.stringify({ onEscalate, offDecision }),
+  'escalate: no reviewer — the terminal fails closed with no card context',
+  onEscalate.allow === false && onEscalate.source === 'rules' && /no reviewer fallback/.test(onEscalate.reason),
+  JSON.stringify(onEscalate),
 )
 
-// ── extras: a local verdict decides without the remote completer ──────────────
+// ── extras: a local verdict decides without any escalation ─────────────────────
 
 process.env['FATIAO_APPROVAL_LOCAL'] = '1'
 __resetApprovalState()
 __resetApprovalLocalState()
-remoteCalls = 0
-setApprovalCompleter(async () => {
-  remoteCalls++
-  return '{"allow":true,"reason":"remote"}'
-})
 setLocalVerdictForTest(async () => ({
   band: 'deny',
   p: 0.977,
@@ -319,7 +335,7 @@ setLocalVerdictForTest(async () => ({
   decision: { allow: false, reason: 'local approval denied (p=0.977 ≥ deny 0.80; head deadbeef)', source: 'local' },
 }))
 const localDeny = await decideToolCall(req({ sessionId: 's-den', runId: 'r-den' }))
-check('local deny: source local, denied, remote untouched', localDeny.source === 'local' && localDeny.allow === false && remoteCalls === 0)
+check('local deny: source local and denied', localDeny.source === 'local' && localDeny.allow === false)
 check(
   'local deny: reason carries p, threshold and head sha',
   /p=0\.977/.test(localDeny.reason) && localDeny.reason.includes('deny 0.80') && localDeny.reason.includes('deadbeef'),
@@ -328,19 +344,15 @@ check(
 
 __resetApprovalState()
 __resetApprovalLocalState()
-remoteCalls = 0
-setApprovalCompleter(async () => {
-  remoteCalls++
-  return '{"allow":true,"reason":"remote"}'
-})
 setLocalVerdictForTest(async () => ({
   band: 'allow',
   p: 0.041,
   headSha: 'deadbeefcafe',
   decision: { allow: true, reason: 'local approval allowed (p=0.041 ≤ allow 0.20; head deadbeef)', source: 'local' },
 }))
-const localAllow = await decideToolCall(req({ sessionId: 's-alw', runId: 'r-alw', toolName: 'bash', args: { command: 'ls' } }))
-check('local allow: source local, allowed, remote untouched', localAllow.source === 'local' && localAllow.allow === true && remoteCalls === 0)
+// A command the routine allowlist does NOT own, so the local verdict is the decider.
+const localAllow = await decideToolCall(req({ sessionId: 's-alw', runId: 'r-alw', toolName: 'bash', args: { command: 'quiet-tool --flag' } }))
+check('local allow: source local and allowed', localAllow.source === 'local' && localAllow.allow === true)
 check('local allow: reason carries the allow threshold', /allow 0\.20/.test(localAllow.reason), localAllow.reason)
 
 // ── the engine itself: availability + the real decide path (stubbed embedder) ──
@@ -384,10 +396,10 @@ setLocalEmbedderForTest(async () => {
 })
 check('engine: embedder throw → null (escalate, never a local deny)', (await tryLocalVerdict({ toolName: 'bash', args: {} })) === null)
 
-delete process.env['FATIAO_APPROVAL_LOCAL']
+process.env['FATIAO_APPROVAL_LOCAL'] = '0'
 setLocalHeadForTest(head())
 setLocalEmbedderForTest(async () => [[1, 1, 1]])
-check('engine: switch off → null even with a usable head', (await tryLocalVerdict({ toolName: 'bash', args: {} })) === null)
+check('engine: rollback (LOCAL=0) → null even with a usable head', (await tryLocalVerdict({ toolName: 'bash', args: {} })) === null)
 
 // ── engine: per-condition heads are a REASON, never a band driver ─────────────
 // The band comes from the AGGREGATE head alone; a condition head can neither
@@ -469,9 +481,9 @@ check('engine: a head without conditions → topViolated null', noCondVerdict?.t
 // ── teardown ──────────────────────────────────────────────────────────────────
 
 delete process.env['FATIAO_APPROVAL_LOCAL']
+delete process.env['FATIAO_APPROVAL_RULES']
 __resetApprovalState()
 __resetApprovalLocalState()
-setApprovalCompleter(null)
 setLocalVerdictForTest(null)
 setLocalEmbedderForTest(null)
 setLocalHeadForTest(null)

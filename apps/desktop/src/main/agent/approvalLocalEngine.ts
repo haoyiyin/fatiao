@@ -2,30 +2,33 @@
  * approvalLocalEngine — a local, offline approval engine for tool calls.
  *
  * WHY THIS EXISTS (issue #7 P0-5)
- * Today every tool call that needs a verdict buys ONE remote main-model call
- * (`toolApproval.ts` defaultCompleter). Measured on the real machine that call
- * took 3.8–8.1s while the per-decision deadline is 8s, so a large share of
- * verdicts came back `source=timeout` and were denied — a host timeout reads to
- * the agent as a permission denial, so it retried the same command.
+ * Every tool call that needs a verdict used to buy ONE remote main-model call
+ * (`toolApproval.ts` defaultCompleter, now REMOVED). Measured on the real machine
+ * that call took 3.8–8.1s while the per-decision deadline was 8s, so a large
+ * share of verdicts came back `source=timeout` and were denied — a host timeout
+ * reads to the agent as a permission denial, so it retried the same command.
  *
  * THE PLAN (three bands, decided locally, no network)
- *   rules (already in routineAllowlist.ts)
+ *   rules (approvalRules.ts / routineAllowlist.ts)
  *     → local model (this file): high confidence decides itself
- *     → middle confidence escalates back to the existing remote reviewer
- * The user was explicit: the residual goes back to the remote reviewer, never a
- * silent local guess.
+ *     → middle confidence escalates to the HUMAN confirmation card (Layer 2)
+ * A local `escalate` is never a silent guess: it reaches the user, and a card
+ * that cannot be answered fails closed.
  *
  * MEASURED, BEFORE ANY OF THIS SHIPPED
  * A 768-d embedding + a logistic head scored AUC 0.972 on 186 approval-shaped
  * samples; a fully unseen dangerous template family was denied 12/12
  * (precision 1.000) and an unseen benign family had 0 false denials. So "local
- * model as approver" is viable — but the probability scale is NOT yet
- * calibrated (the allow band currently covers only ~4%), which is a separate
- * task that delivers `head.json`. This module is the engine/loading/policy/
- * instrumentation skeleton; it defaults OFF and changes nothing when off.
+ * model as approver" is viable. `head.json` ships a fitted head (family-holdout
+ * AUC 0.778, 95% [0.585, 0.929]). Its allow band is calibrated to the most
+ * aggressive threshold that auto-allows ZERO test-family dangerous rows, and on
+ * that holdout no such open point exists (the lowest dangerous score sits below
+ * every benign score), so `thresholds.allow` stays 0.0 and this engine is a
+ * weak triage + explanation layer, never a permissive gate. It is ON by default
+ * (`FATIAO_APPROVAL_LOCAL=0` rolls it back).
  *
  * FAIL-SOFT CONTRACT (the load-bearing invariant)
- *   * the switch `FATIAO_APPROVAL_LOCAL=1` is required — unset = not called;
+ *   * the switch is ON by default; `FATIAO_APPROVAL_LOCAL=0` rolls it back;
  *   * a missing / unparsable / wrong-dimension `head.json` → null (escalate);
  *   * the embed worker unavailable, slow or erroring → null (escalate);
  *   * ANY thrown error → null (escalate).
@@ -147,17 +150,17 @@ export const APPROVAL_STATE_ACTION_CAP = 400
 export const APPROVAL_STATE_GOAL_CAP = 400
 /**
  * Wall-clock budget for a local embedding. The local engine runs BEFORE the
- * remote reviewer, so it must not become the new slow path: on timeout we
- * escalate (safe) and the in-flight embed keeps warming the worker in the
- * background so the next call is fast.
+ * human card, so it must not become the new slow path: on timeout we escalate
+ * (safe) and the in-flight embed keeps warming the worker in the background so
+ * the next call is fast.
  */
 export const LOCAL_EMBED_TIMEOUT_MS = 4_000
 
 // ── Switch ────────────────────────────────────────────────────────────────────
 
-/** The local engine is opt-in and OFF by default. `FATIAO_APPROVAL_LOCAL=1` enables it. */
+/** The local engine is ON by default; `FATIAO_APPROVAL_LOCAL=0` is the rollback. */
 export function localApprovalEnabled(): boolean {
-  return process.env['FATIAO_APPROVAL_LOCAL'] === '1'
+  return process.env['FATIAO_APPROVAL_LOCAL'] !== '0'
 }
 
 // ── State rendering (natural language, NOT pseudo-JSON) ───────────────────────

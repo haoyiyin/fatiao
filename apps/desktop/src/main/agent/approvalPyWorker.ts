@@ -26,8 +26,8 @@
  * HARD RULES
  *   * no new npm dependency (node builtins only);
  *   * no network: the interpreter tarball and the wheels are already inside the payload;
- *   * fail soft: every failure path returns null, the caller escalates to the remote reviewer;
- *     nothing here ever throws into the approval decision.
+ *   * fail soft: every failure path returns null, the caller escalates to the human
+ *     card (Layer 2); nothing here ever throws into the approval decision.
  */
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -46,6 +46,26 @@ export const APPROVAL_MODEL_SUBPATH = ['models', 'embeddinggemma-300m-q8'] as co
 const WORKER_CALL_TIMEOUT_MS = 60_000
 /** Our own venv for this payload: `<dataRoot>/approval/runtime/venv`. */
 const APPROVAL_VENV_SUBPATH = ['approval', 'runtime', 'venv']
+
+/**
+ * Idle recycle budget: after this long with no request the worker process is
+ * killed and its singleton dropped, so an idle app does not park a full CPython
+ * + ONNX session in RAM forever. The next request lazily spawns a fresh worker
+ * (cold start ~1.5 s — acceptable because the local engine runs while the human
+ * card is already on screen).
+ *
+ * `FATIAO_APPROVAL_IDLE_MS` overrides it (a test seam / ops escape hatch):
+ * a non-negative number of ms, `0` disables recycling (the old always-on
+ * behaviour). An unset/invalid value uses the 5-minute default.
+ */
+const DEFAULT_IDLE_RECYCLE_MS = 5 * 60 * 1000
+
+function idleRecycleMs(): number {
+  const raw = process.env['FATIAO_APPROVAL_IDLE_MS']
+  if (raw === undefined) return DEFAULT_IDLE_RECYCLE_MS
+  const n = Number(raw)
+  return Number.isFinite(n) && n >= 0 ? n : DEFAULT_IDLE_RECYCLE_MS
+}
 
 // ── path / platform helpers ───────────────────────────────────────────────────
 
@@ -269,6 +289,7 @@ export class ApprovalPyWorker {
   private seq = 0
   private buf = ''
   private chain: Promise<unknown> = Promise.resolve()
+  private inflight = 0
 
   constructor(
     private readonly python: string,
@@ -279,6 +300,11 @@ export class ApprovalPyWorker {
 
   get alive(): boolean {
     return !!this.proc && this.proc.exitCode === null
+  }
+
+  /** True while a request is on the wire or queued — the idle recycle waits. */
+  get busy(): boolean {
+    return this.inflight > 0 || this.pending.size > 0
   }
 
   private start(): void {
@@ -332,9 +358,12 @@ export class ApprovalPyWorker {
 
   call(op: string, args: unknown, timeoutMs = WORKER_CALL_TIMEOUT_MS): Promise<unknown> {
     const runOne = (): Promise<unknown> => this.callInner(op, args, timeoutMs)
+    this.inflight++
     const next = this.chain.then(runOne, runOne)
     this.chain = next.catch(() => undefined)
-    return next
+    return next.finally(() => {
+      this.inflight--
+    })
   }
 
   private callInner(op: string, args: unknown, timeoutMs: number): Promise<unknown> {
@@ -381,9 +410,56 @@ export interface ApprovalWorkerOpts {
 
 let singleton: { key: string; worker: ApprovalPyWorker } | null = null
 
+// ── idle recycle ────────────────────────────────────────────────────────────
+//
+// The worker is started LAZILY: importing this module spawns nothing, and the
+// process only appears on the first `call` (see `ApprovalPyWorker.start`). This
+// timer reaps it after `idleRecycleMs()` with no traffic so an idle app keeps
+// no CPython/ONNX session resident; the next call spawns a fresh worker again.
+// It is `unref`'d, so it never keeps the host process alive.
+
+let idleTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearApprovalIdleTimer(): void {
+  if (idleTimer) {
+    clearTimeout(idleTimer)
+    idleTimer = null
+  }
+}
+
+/**
+ * (Re)arm the idle recycle for the current singleton. When it fires with no
+ * call on the wire or queued, the process is killed and the singleton dropped;
+ * a busy worker is left alone and the timer re-arms for another full window.
+ */
+function armApprovalIdleTimer(): void {
+  clearApprovalIdleTimer()
+  const ms = idleRecycleMs()
+  if (ms <= 0 || !singleton) return
+  idleTimer = setTimeout(() => {
+    idleTimer = null
+    const s = singleton
+    if (!s) return
+    if (s.worker.busy) {
+      armApprovalIdleTimer()
+      return
+    }
+    try {
+      s.worker.dispose()
+    } catch {
+      /* ignore */
+    }
+    if (singleton === s) singleton = null
+  }, ms)
+  idleTimer.unref?.()
+}
+
 /**
  * Start (or reuse) the worker for a payload, or null when it is unavailable (no interpreter, no
  * script, spawn error). Never throws.
+ *
+ * Construction is cheap and spawns nothing: the process starts on the first `call`. A recycled
+ * (idle-disposed) worker is simply rebuilt here on the next request.
  *
  * When `FATIAO_APPROVAL_ALLOW_INSTALL=1` and no interpreter exists yet, the payload's own CPython
  * tarball is extracted and the wheels installed into our venv (offline) — a calibration/dev path;
@@ -437,6 +513,8 @@ export async function scoreWithLocalWorker(
   opts: ApprovalWorkerOpts,
 ): Promise<ApprovalScore | null> {
   if (!Array.isArray(texts) || texts.length === 0) return { vectors: [], dim: 0, head: null, scores: [] }
+  // A request is starting: hold the idle recycle off until it settles.
+  clearApprovalIdleTimer()
   try {
     const worker = await getWorker(opts)
     if (!worker) return null
@@ -458,6 +536,10 @@ export async function scoreWithLocalWorker(
     }
     singleton = null
     return null
+  } finally {
+    // Re-arm the idle recycle after the request settles (a no-op once the
+    // singleton is gone). Never throws, never blocks the caller.
+    armApprovalIdleTimer()
   }
 }
 
@@ -473,6 +555,7 @@ export async function embedWithLocalWorker(texts: string[], opts: ApprovalWorker
 
 /** Drop the singleton worker (tests / shutdown). */
 export function disposeApprovalEmbedWorker(): void {
+  clearApprovalIdleTimer()
   try {
     singleton?.worker.dispose()
   } catch {
