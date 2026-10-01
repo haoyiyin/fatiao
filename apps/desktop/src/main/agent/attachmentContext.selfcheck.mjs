@@ -129,6 +129,44 @@ check(stripDisplayAttachmentSuffix(typed + smallOnly + convertedNote) === typed,
 check(stripDisplayAttachmentSuffix(typed + missingNote + missingNote) === typed, 'strip two missing-notes')
 check(stripDisplayAttachmentSuffix('附件里说无法用 read 读取吗？') === '附件里说无法用 read 读取吗？', 'do NOT strip a user sentence about 附件')
 
+// inline is whitelist-only: "≤16KB and no U+FFFD" is not proof of text
+writeFileSync(join(sessionDir, 'uploads', 'blob.bin'), Buffer.alloc(64, 0x07))
+const blob = buildAttachmentContext(sessionDir, [{ name: 'blob.bin', relPath: 'uploads/blob.bin', size: 64 }])
+check(!blob.includes('## 附件: blob.bin'), 'a UTF-8-clean binary is NOT inlined')
+check(blob.includes('可用 read 工具按相对路径读取'), 'a UTF-8-clean binary gets the path note instead')
+
+writeFileSync(join(sessionDir, 'uploads', 'notes.weird'), 'plain ascii text', 'utf8')
+check(
+  !buildAttachmentContext(sessionDir, [{ name: 'notes.weird', relPath: 'uploads/notes.weird', size: 16 }]).includes('## 附件:'),
+  'an unknown extension is NOT inlined',
+)
+
+writeFileSync(join(sessionDir, 'uploads', 'README'), 'no extension here', 'utf8')
+check(
+  !buildAttachmentContext(sessionDir, [{ name: 'README', relPath: 'uploads/README', size: 18 }]).includes('## 附件:'),
+  'an extensionless file is NOT inlined',
+)
+
+writeFileSync(join(sessionDir, 'uploads', 'clean.docx'), 'x'.repeat(32), 'utf8')
+check(
+  !buildAttachmentContext(sessionDir, [{ name: 'clean.docx', relPath: 'uploads/clean.docx', size: 32 }]).includes('## 附件: clean.docx'),
+  'a .docx is never inlined even when its bytes look like text',
+)
+
+for (const [name, body] of [
+  ['note.md', '# hi'],
+  ['data.json', '{"a":1}'],
+  ['rows.csv', 'a,b'],
+  ['page.HTML', '<p>hi</p>'],
+  ['script.py', 'print(1)'],
+]) {
+  writeFileSync(join(sessionDir, 'uploads', name), body, 'utf8')
+  check(
+    buildAttachmentContext(sessionDir, [{ name, relPath: `uploads/${name}`, size: body.length }]).includes(`## 附件: ${name}`),
+    `${name} is inlined (case-insensitive extension match)`,
+  )
+}
+
 rmSync(sessionDir, { recursive: true, force: true })
 console.log(failed === 0 ? 'ALL PASS' : `${failed} FAILED`)
 process.exit(failed === 0 ? 0 : 1)

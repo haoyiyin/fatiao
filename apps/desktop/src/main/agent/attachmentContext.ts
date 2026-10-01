@@ -6,6 +6,33 @@ import { getImportRoute } from '../artifact/importRouting'
 const INLINE_MAX_BYTES = 16384
 
 /**
+ * Extensions we are willing to inline as text.
+ *
+ * `≤ INLINE_MAX_BYTES and no U+FFFD` is NOT proof that a file is text: a small
+ * binary whose bytes happen to be valid UTF-8 (control bytes, a packed blob)
+ * passed that test and was pasted into the agent's message as garbage. Inline
+ * only formats that are text by construction; anything else (an Office file, an
+ * archive, an image, an unknown or missing extension) gets the path note — and
+ * since the note is only emitted when the file really exists, the agent can
+ * still read it. Nothing is lost, only the garbage-inline path is closed.
+ */
+const INLINE_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.txt', '.text', '.md', '.mdx', '.markdown', '.rst', '.org', '.log',
+  '.csv', '.tsv', '.json', '.jsonl', '.ndjson', '.geojson', '.yaml', '.yml',
+  '.toml', '.ini', '.cfg', '.conf', '.properties', '.env', '.xml', '.svg',
+  '.html', '.htm', '.css', '.scss', '.less', '.js', '.mjs', '.cjs', '.jsx',
+  '.ts', '.tsx', '.py', '.rb', '.go', '.rs', '.java', '.kt', '.c', '.h',
+  '.cpp', '.hpp', '.cs', '.php', '.sh', '.bash', '.zsh', '.ps1', '.bat',
+  '.cmd', '.sql', '.graphql', '.gql', '.srt', '.vtt', '.tex', '.diff', '.patch',
+])
+
+function isInlineableText(name: string): boolean {
+  const dot = name.lastIndexOf('.')
+  if (dot <= 0) return false // no extension (Makefile, LICENSE, …) → path note
+  return INLINE_TEXT_EXTENSIONS.has(name.slice(dot).toLowerCase())
+}
+
+/**
  * Did the session-cwd import consume the source file?
  *
  * `session:uploadFiles` copies the picked file into `uploads/` and then calls
@@ -46,7 +73,7 @@ export function buildAttachmentContext(
         const buf = readFileSync(p)
         present = true
         const text = buf.toString('utf8')
-        if (buf.length <= INLINE_MAX_BYTES && !text.includes('\uFFFD')) {
+        if (buf.length <= INLINE_MAX_BYTES && !text.includes('\uFFFD') && isInlineableText(a.name)) {
           blocks.push(`## 附件: ${a.name}\n\n\`\`\`txt\n${text}\n\`\`\``)
           inlined = true
         }
