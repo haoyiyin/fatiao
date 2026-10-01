@@ -128,17 +128,13 @@ apps/desktop/resources/plugins/knowledge/runtime/
 apps/desktop/resources/plugins/computer-use/vendor/
 # crawl4ai ships Playwright Chromium zips with the app (see verify-bundled-payloads.mjs)
 apps/desktop/resources/plugins/crawl4ai/vendor/
-# laya: heavy assets are staged into the app data root (see stage-decisions-workshop.mjs),
-# never into the repo; the probe cache and generated runtime state stay out of git too.
-apps/desktop/resources/plugins/decisions/models/
-apps/desktop/resources/plugins/decisions/runtime/
-apps/desktop/resources/plugins/decisions/wheels/
-apps/desktop/resources/plugins/decisions/pylibs/
-apps/desktop/resources/plugins/decisions/.probe-cache/
-apps/desktop/resources/plugins/decisions/status.json
-apps/desktop/resources/plugins/decisions/control.json
-apps/desktop/resources/plugins/decisions/config.json
-apps/desktop/resources/plugins/decisions/STAGED.json
+# approval-model: the local approval engine's self-contained payload (EmbeddingGemma-300M q8 ONNX
+# + a CPython runtime and the wheel set per shipped target) is staged into the working tree by
+# stage-approval-model.mjs and never committed; payload.json (bytes + sha256 per file) IS committed
+# and is what verify-bundled-payloads.mjs gates the build on.
+apps/desktop/resources/approval-model/models/
+apps/desktop/resources/approval-model/runtime/
+apps/desktop/resources/approval-model/wheels/
 apps/desktop/resources/plugins/freeai/.pool.json
 
 # tsc incremental build info (build artifact)

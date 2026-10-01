@@ -1409,7 +1409,7 @@ async function spawnFreshWorker(args: {
     // Low-IL write allowance for the pack stores the sandboxed worker writes.
     // Filesystem-level only: a pack store the worker writes must be listed here.
     // The whole agent/plugins tree also holds GB-scale pack payloads (knowledge venv,
-    // decisions models), so label just the data dirs instead of recursing into all.
+    // whisper/OCR models), so label just the data dirs instead of recursing into all.
     const packDataDirs = [
       join(agentDirPath, 'plugins', 'memory', 'data'),
       join(agentDirPath, 'plugins', 'evolution', 'data'),

@@ -275,8 +275,8 @@ export function loadHead(artifactPath: string): ApprovalHead | null {
 
 /**
  * Score one embedding: `logit = w·v + b`, then `p = sigmoid(logit / temperature)`.
- * (Same shape as the decisions pack's calibration: divide the logits by the
- * fitted temperature before the nonlinearity.)
+ * (The shape the head fitter writes into head.json: the fitted temperature divides
+ * the logits before the nonlinearity.)
  *
  * Returns null (fail-soft) when the vector is missing, has the wrong dimension,
  * or holds a non-finite number — the caller then escalates.
@@ -367,9 +367,10 @@ let embedderOverrideSet = false
 let embedderOverride: LocalEmbedder | null = null
 
 /**
- * Default embedder: the private CPython worker that runs the knowledge pack's
- * embeddinggemma ONNX model. Imported lazily so the pure-node selfcheck (which
- * injects a stub) never touches child_process / python. Bounded by
+ * Default embedder: the private CPython worker driving the host's OWN EmbeddingGemma-300M int8
+ * ONNX copy (`resources/approval-model/` — model, interpreter and wheels ride in the app package,
+ * no plugin is involved and uninstalling one cannot break this path). Imported lazily so the
+ * pure-node selfcheck (which injects a stub) never touches child_process / python. Bounded by
  * LOCAL_EMBED_TIMEOUT_MS so the local engine can never become the slow path; on
  * timeout the in-flight embed is left running to warm the worker.
  */

@@ -28,7 +28,6 @@ const FACTORY_SLUGS = new Set([
   'maps',
   'himalaya',
   'email-inbox-triage',
-  'typed-decisions',
   'agent-browser',
   'plugin-authoring',
   'write-a-skill',

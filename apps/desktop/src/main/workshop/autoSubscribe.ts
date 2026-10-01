@@ -156,11 +156,13 @@ export function isFreshInstall(dataRoot: string, existsAt: (p: string) => boolea
 // deepseek-web / doubao-web ship AND auto-subscribe like freeai — seed gives
 // the offline baseline, the workshop subscription keeps the Steam copy in
 // sync for updates/reinstall.
-// The payload packs (decisions, knowledge, computer-use) ship their models/runtime
+// The payload packs (knowledge, computer-use) ship their models/runtime
 // inside the app package *and* stay subscribed: the app copy makes the plugin usable
 // the moment Steam finishes installing, the subscription carries updates. The two must
 // therefore describe the same content - whenever the bundled payload changes, re-upload
 // the item, otherwise the startup sync replaces the bundled copy with the older one.
+// (The approval payload is NOT in this list: `resources/approval-model/` is not a plugin,
+// so it has no catalog entry and no workshop item — it ships with the app only.)
 // Workshop-only packs: never bundled and never auto-subscribed — the user
 // installs them from the workshop panel when wanted (windows = Win32 koffi
 // family, desktop-pet = cosmetic, tavern = roleplay web page). They keep their

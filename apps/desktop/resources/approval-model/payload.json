@@ -1,0 +1,116 @@
+{
+  "schemaVersion": 1,
+  "script": "stage-approval-model.mjs",
+  "scriptVersion": "1.0.0",
+  "stagedAt": "2026-10-01T17:33:21.525Z",
+  "model": {
+    "dir": "models/embeddinggemma-300m-q8",
+    "files": [
+      "model_quantized.onnx",
+      "model_quantized.onnx_data",
+      "tokenizer.json"
+    ],
+    "embedding": "EmbeddingGemma-300M q8 ONNX, mean pooling + L2 normalization (max 2048 tokens)"
+  },
+  "platforms": {
+    "darwin-arm64": {
+      "python": "3.12.14",
+      "pbsTarget": "aarch64-apple-darwin",
+      "runtime": "runtime/cpython-3.12.14+20260825-aarch64-apple-darwin-install_only.tar.gz",
+      "wheels": [
+        "numpy-2.5.3-cp312-cp312-macosx_11_0_arm64.whl",
+        "onnxruntime-1.23.2-cp312-cp312-macosx_13_0_arm64.whl",
+        "onnxruntime-1.30.0-cp312-cp312-macosx_14_0_arm64.whl",
+        "tokenizers-0.23.2-cp310-abi3-macosx_11_0_arm64.whl"
+      ]
+    },
+    "win32-x64": {
+      "python": "3.12.14",
+      "pbsTarget": "x86_64-pc-windows-msvc",
+      "runtime": "runtime/cpython-3.12.14+20260825-x86_64-pc-windows-msvc-install_only.tar.gz",
+      "wheels": [
+        "numpy-2.5.3-cp312-cp312-win_amd64.whl",
+        "onnxruntime-1.30.0-cp312-cp312-win_amd64.whl",
+        "tokenizers-0.23.2-cp310-abi3-win_amd64.whl"
+      ]
+    },
+    "win32-arm64": {
+      "python": "3.12.14",
+      "pbsTarget": "aarch64-pc-windows-msvc",
+      "runtime": "runtime/cpython-3.12.14+20260825-aarch64-pc-windows-msvc-install_only.tar.gz",
+      "wheels": [
+        "numpy-2.5.3-cp312-cp312-win_arm64.whl",
+        "onnxruntime-1.30.0-cp312-cp312-win_arm64.whl",
+        "tokenizers-0.23.2-cp310-abi3-win_arm64.whl"
+      ]
+    }
+  },
+  "fileCount": 16,
+  "totalBytes": 554970269,
+  "files": {
+    "models/embeddinggemma-300m-q8/model_quantized.onnx": {
+      "bytes": 567874,
+      "sha256": "172efde319fe1542dc41f31be6154910b05b78f7a861c265c4600eec906bd6d8"
+    },
+    "models/embeddinggemma-300m-q8/model_quantized.onnx_data": {
+      "bytes": 308890624,
+      "sha256": "705626e28e4c23c82ade34566b4197d97f534c12275fa406dfb71e9937d388c0"
+    },
+    "models/embeddinggemma-300m-q8/tokenizer.json": {
+      "bytes": 20323312,
+      "sha256": "4dda02faaf32bc91031dc8c88457ac272b00c1016cc679757d1c441b248b9c47"
+    },
+    "runtime/cpython-3.12.14+20260825-aarch64-apple-darwin-install_only.tar.gz": {
+      "bytes": 25128196,
+      "sha256": "62eef3fcf48fa4f792d0d6d267c140b81aaea0edca4ae0641d8021854314f966"
+    },
+    "runtime/cpython-3.12.14+20260825-aarch64-pc-windows-msvc-install_only.tar.gz": {
+      "bytes": 42921225,
+      "sha256": "57dd692b459609127d1b2d448e2033606da7089b9c5d3f9868a54899a87fad26"
+    },
+    "runtime/cpython-3.12.14+20260825-x86_64-pc-windows-msvc-install_only.tar.gz": {
+      "bytes": 46154932,
+      "sha256": "15d25c455ea25d6b24d7e58eabdf744fd0db3cfb977934ae08fd2237acd8ccc1"
+    },
+    "wheels/darwin-arm64/numpy-2.5.3-cp312-cp312-macosx_11_0_arm64.whl": {
+      "bytes": 12009327,
+      "sha256": "f59a878c33d6b88122d80d239bb3b845d58708750b0cb06a09aebb9b18ec696c"
+    },
+    "wheels/darwin-arm64/onnxruntime-1.23.2-cp312-cp312-macosx_13_0_arm64.whl": {
+      "bytes": 17195929,
+      "sha256": "b8f029a6b98d3cf5be564d52802bb50a8489ab73409fa9db0bf583eabb7c2321"
+    },
+    "wheels/darwin-arm64/onnxruntime-1.30.0-cp312-cp312-macosx_14_0_arm64.whl": {
+      "bytes": 21544867,
+      "sha256": "001ed726c9bd5e2bc92faade7d37d889e9606a350b7d5529f0227df2e3bb57fd"
+    },
+    "wheels/darwin-arm64/tokenizers-0.23.2-cp310-abi3-macosx_11_0_arm64.whl": {
+      "bytes": 3101593,
+      "sha256": "986670e43691469dcee610ea0f846f91a8f84e91fc6f7a48d4c064414c0ec2bf"
+    },
+    "wheels/win32-arm64/numpy-2.5.3-cp312-cp312-win_arm64.whl": {
+      "bytes": 10485432,
+      "sha256": "ccb32e0525d29e8b0572eb84c9a57af0e7a4e615726927506f55063c62414034"
+    },
+    "wheels/win32-arm64/onnxruntime-1.30.0-cp312-cp312-win_arm64.whl": {
+      "bytes": 14175072,
+      "sha256": "dc4c706f1935ebb62356e6a095b047859badd854482c40560888e95c328ed262"
+    },
+    "wheels/win32-arm64/tokenizers-0.23.2-cp310-abi3-win_arm64.whl": {
+      "bytes": 2729352,
+      "sha256": "e49c394456dd9985787fec76132438ba3fb8911f857b1bf3d40119f9292d41aa"
+    },
+    "wheels/win32-x64/numpy-2.5.3-cp312-cp312-win_amd64.whl": {
+      "bytes": 12567828,
+      "sha256": "0a59a421a32580a009e8a1751345bf829631b990dc1794b80514ab722b435def"
+    },
+    "wheels/win32-x64/onnxruntime-1.30.0-cp312-cp312-win_amd64.whl": {
+      "bytes": 14311470,
+      "sha256": "f3501472571f1b1eee50e017851e7929f5ea37312d2d8c2494a19e8fc58b4a38"
+    },
+    "wheels/win32-x64/tokenizers-0.23.2-cp310-abi3-win_amd64.whl": {
+      "bytes": 2863236,
+      "sha256": "2e96f5699d5249c9c64aa8412e044f727aae3a4098cf830f9901ec1afc361cde"
+    }
+  }
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Build main then run the guiToolsE2e entry (gui-step on a form + browser.dom on a fixture). */
+/** Build main then run the guiToolsE2e entry (browser.dom on a real Chromium fixture). */
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'

@@ -13,6 +13,11 @@
 //   node apps/desktop/scripts/verify-bundled-payloads.mjs --dir <packaged resources dir>
 //   node apps/desktop/scripts/verify-bundled-payloads.mjs --platform win32-x64
 //
+// Two payloads are NOT plugin packs and are checked as their own entries: the Office engine tree
+// (`resources/office/<platform>/`, staged by stage-office-engine.mjs) and the approval payload
+// (`resources/approval-model/`, staged by stage-approval-model.mjs). Both are extraResources
+// entries and both would otherwise ship hollow.
+//
 // Exit 0 = every declared payload is present, 1 = something is missing.
 
 import { createHash } from 'node:crypto'
@@ -45,6 +50,12 @@ const OFFICE_PLATFORMS = {
 }
 const ENGINE_PREFIX = '@deepseek-ai/libreoffice-kit'
 const officeRoot = argDir >= 0 ? join(root, 'office') : join(REPO, 'apps', 'desktop', 'resources', 'office')
+// The approval payload is not a plugin either: `resources/approval-model/` is its own extraResources
+// entry (→ <resources>/approval-model), holding the self-contained EmbeddingGemma-300M q8 ONNX
+// model, a CPython runtime tarball per shipped target and that target's wheel set. Same contract as
+// the office engine: a build that forgot `stage-approval-model.mjs` must fail HERE, not ship a
+// directory whose only failure mode is a silent escalation on the user's machine.
+const approvalRoot = argDir >= 0 ? join(dirname(root), 'approval-model') : join(REPO, 'apps', 'desktop', 'resources', 'approval-model')
 /** Hand-written engine launchers live here (not a payload platform) — see officePlatforms(). */
 const ENGINE_BIN_DIR = 'bin'
 const readFileText = (p) => readFileSync(p, 'utf8')
@@ -293,19 +304,98 @@ if (office.error) {
 }
 
 /**
+ * The approval payload's own requirement, stated INDEPENDENTLY of payload.json: the manifest is
+ * verified, but a manifest that simply forgot a file must not pass. So the shipped targets and the
+ * per-target wheel packages are re-derived here, and only then is the manifest used to prove the
+ * bytes. Kept in sync with PLATFORMS/WHEELS in stage-approval-model.mjs by hand (the gate must not
+ * import the stager's table — a stager that dropped a platform would otherwise shrink the gate).
+ */
+const APPROVAL = {
+  shipped: {
+    'darwin-arm64': { pbs: 'aarch64-apple-darwin', wheels: 'darwin-arm64' },
+    'win32-x64': { pbs: 'x86_64-pc-windows-msvc', wheels: 'win32-x64' },
+    'win32-arm64': { pbs: 'aarch64-pc-windows-msvc', wheels: 'win32-arm64' },
+  },
+  modelDir: 'models/embeddinggemma-300m-q8',
+  modelFiles: ['model_quantized.onnx', 'model_quantized.onnx_data', 'tokenizer.json'],
+  wheelPackages: ['numpy', 'onnxruntime', 'tokenizers'],
+}
+
+async function checkApprovalModel() {
+  const problems = []
+  const facts = []
+  if (!existsSync(approvalRoot)) {
+    return { problems: [`not staged — run: node apps/desktop/scripts/stage-approval-model.mjs`], facts }
+  }
+  // The two git-side files the payload cannot work without (the worker itself and the fitted head).
+  for (const rel of ['embed_worker.py', 'head.json']) {
+    if (!existsSync(join(approvalRoot, rel))) problems.push(`missing ${rel} (it is committed, not staged)`)
+  }
+  for (const f of APPROVAL.modelFiles) {
+    if (!existsSync(join(approvalRoot, APPROVAL.modelDir, f))) problems.push(`missing ${APPROVAL.modelDir}/${f}`)
+  }
+  for (const [platform, spec] of Object.entries(APPROVAL.shipped)) {
+    const tarballs = existsSync(join(approvalRoot, 'runtime'))
+      ? readdirSync(join(approvalRoot, 'runtime')).filter((f) => f.endsWith('.tar.gz') && f.includes(spec.pbs))
+      : []
+    if (!tarballs.length) problems.push(`runtime/: no CPython tarball for ${platform} (${spec.pbs})`)
+    const wheelDir = join(approvalRoot, 'wheels', spec.wheels)
+    const wheels = existsSync(wheelDir) ? readdirSync(wheelDir).filter((f) => f.endsWith('.whl')) : []
+    for (const pkg of APPROVAL.wheelPackages) {
+      if (!wheels.some((f) => f.startsWith(`${pkg}-`))) problems.push(`wheels/${spec.wheels}/: no ${pkg} wheel`)
+    }
+  }
+
+  // payload.json — bytes + sha256 per file, written by stage-approval-model.mjs.
+  const manifestPath = join(approvalRoot, 'payload.json')
+  let manifest
+  if (!existsSync(manifestPath)) {
+    problems.push('payload.json missing (the staged payload was not produced by stage-approval-model.mjs)')
+  } else {
+    try {
+      manifest = JSON.parse(readFileText(manifestPath))
+    } catch (e) {
+      problems.push(`payload.json is not valid JSON (${e.message})`)
+    }
+  }
+  if (manifest) {
+    if (manifest.schemaVersion !== 1) problems.push(`payload.json schemaVersion ${manifest.schemaVersion} != 1`)
+    const entries = Object.entries(manifest.files ?? {})
+    if (!entries.length) problems.push('payload.json files is empty')
+    let bytes = 0
+    let missing = 0
+    let bad = 0
+    let firstBad = ''
+    for (const [rel, meta] of entries) {
+      const p = join(approvalRoot, rel)
+      if (!existsSync(p)) {
+        missing++
+        if (!firstBad) firstBad = `missing ${rel}`
+        continue
+      }
+      bytes += statSync(p).size
+      if (statSync(p).size !== meta.bytes || (await sha256File(p)) !== meta.sha256) {
+        bad++
+        if (!firstBad) firstBad = `sha256/size mismatch ${rel}`
+      }
+    }
+    if (missing) problems.push(`${missing} file(s) named in payload.json are absent (${firstBad})`)
+    if (bad) problems.push(`${bad} file(s) do not match payload.json sha256/size (${firstBad})`)
+    if (!problems.length) {
+      facts.push(`${entries.length} files, ${(bytes / 1048576).toFixed(1)} MiB, sha256 verified`)
+      facts.push(`targets: ${Object.keys(APPROVAL.shipped).join(', ')}`)
+    }
+  }
+  return { problems, facts }
+}
+
+const approval = await checkApprovalModel()
+
+/**
  * Each entry lists what a pack needs before it can work with no network at all.
  * `anyOf` = at least one of these must exist (platform variants), `allOf` = all must.
  */
 const REQUIRED = {
-  decisions: {
-    why: 'local engine: the model, the bundled CPython and the wheels ride along so the first use is offline',
-    allOf: [
-      'models/laya-multilingual-fp16/model.onnx',
-      'models/laya-multilingual-fp16/tokenizer/tokenizer.json',
-    ],
-    anyOf: ['runtime'],          // one tarball per shipped platform, checked below
-    minFiles: { wheels: 3, runtime: 1 },
-  },
   'voice-input': {
     why: 'offline speech-to-text: whisper weights + the bundled transformers.js / onnxruntime-web runtime',
     allOf: [
@@ -429,7 +519,11 @@ for (const { platform, problems, facts } of officeRows) {
   console.log(`  ${problems.length ? 'FAIL' : 'ok  '} ${`office/${platform}`.padEnd(officeWidth + 7)}  ${problems.join('; ') || facts.join('; ')}`)
 }
 
-console.log(`\nverify-bundled-payloads: ${rows.length - (failed - officeFailed)}/${rows.length} plugin packs, ${officeRows.length - officeFailed}/${officeRows.length} office engine platform(s) (root: ${root})`)
+// approval-model (its own extraResources entry, not a plugin pack).
+failed += approval.problems.length ? 1 : 0
+console.log(`  ${approval.problems.length ? 'FAIL' : 'ok  '} ${'approval-model'.padEnd(width)}  ${approval.problems.join('; ') || approval.facts.join('; ')}`)
+
+console.log(`\nverify-bundled-payloads: ${rows.length - (failed - officeFailed - (approval.problems.length ? 1 : 0))}/${rows.length} plugin packs, ${officeRows.length - officeFailed}/${officeRows.length} office engine platform(s), approval-model ${approval.problems.length ? 'FAIL' : 'ok'} (root: ${root})`)
 if (failed) {
   console.log('Packaging aborted: run the payload staging step (see AGENTS.md, "真随包") before building.')
 }

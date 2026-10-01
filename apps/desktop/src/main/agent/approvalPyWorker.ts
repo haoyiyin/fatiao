@@ -2,51 +2,50 @@
  * approvalPyWorker — host-side launcher for the local approval embedding worker.
  *
  * WHAT IT'S FOR
- * `approvalLocalEngine.ts` needs one 768-d unit vector per rendered tool-call
- * state, produced offline. The only local embedder in the repo is the knowledge
- * pack's embeddinggemma ONNX model (`resources/plugins/knowledge/…`), driven by
- * `resources/approval-model/embed_worker.py` over JSONL stdin/stdout.
+ * `approvalLocalEngine.ts` needs one 768-d unit vector per rendered tool-call state, produced
+ * offline, plus (optionally) the fitted head's probability for it. Both come from the
+ * self-contained payload under `resources/approval-model/`:
  *
- * WHY A PORT, NOT A REUSE
- * There was NO host-side python bridge to reuse: `knowledge`, `decisions`,
- * `crawl4ai` and `ddgs` each bootstrap their own interpreter from inside the
- * pack (`resources/plugins/<slug>/pythonenv.mjs`), and nothing under `src/main`
- * spawns python. This is the minimal port of `decisions/pythonenv.mjs` for the
- * ONE shape this project needs: locate an interpreter, install the three wheels
- * from the knowledge pack (offline), spawn, JSONL request/answer, timeout +
- * restart, dispose.
+ *   approval-model/embed_worker.py                  the JSONL worker (tokenizer.json + ONNX)
+ *   approval-model/head.json                        the fitted logistic head
+ *   approval-model/models/embeddinggemma-300m-q8/   the EmbeddingGemma-300M q8 ONNX export
+ *   approval-model/runtime/<pbs>.tar.gz             one CPython (python-build-standalone) per shipped target
+ *   approval-model/wheels/<platform>/*.whl          onnxruntime + numpy + tokenizers for that target
+ *
+ * The engine hands this module the PAYLOAD ROOT (`approvalLocalEngine.findApprovalModelDir()` — the
+ * directory that holds `head.json`); every path below is derived from it, so a packaged run
+ * (`<resources>/approval-model`) and a repo dev run resolve identically.
+ *
+ * WHY THIS IS SELF-CONTAINED (and no longer borrows another pack)
+ * The first version resolved its interpreter, wheels and model out of the knowledge pack's tree
+ * (and scanned the bundled packs for a CPython tarball). That made an approval verdict depend on a
+ * plugin the user can uninstall, and on a layout that changes for unrelated reasons. The payload now
+ * lives beside the worker, is staged by `scripts/stage-approval-model.mjs`, and is gated by
+ * `verify-bundled-payloads.mjs` — no other pack's files, venv or wheels are load-bearing here.
  *
  * HARD RULES
  *   * no new npm dependency (node builtins only);
- *   * no network by default — the interpreter tarball and the wheels are
- *     already inside the repo under `resources/plugins/<slug>/{runtime,wheels}`;
- *   * fail soft: every failure path returns null, the caller escalates to the
- *     remote reviewer; nothing here ever throws to the approval decision.
+ *   * no network: the interpreter tarball and the wheels are already inside the payload;
+ *   * fail soft: every failure path returns null, the caller escalates to the remote reviewer;
+ *     nothing here ever throws into the approval decision.
  */
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 
-// ── Pins (same release the knowledge / decisions packs use) ───────────────────
+// ── Pins (the payload's own contents; stage-approval-model.mjs stages exactly these) ──
 
-const PY_VER = '3.12.14'
-const PBS_RELEASE = '20260825'
-
-/** The three wheels the approval embed worker needs; all ship in the knowledge pack. */
+/** The wheel packages the approval embed worker needs; all ship in the payload. */
 export const APPROVAL_EMBED_DEPS = ['onnxruntime', 'numpy', 'tokenizers'] as const
 
-/** Packs that carry a bundled CPython tarball + wheels under `resources/plugins/`. */
-const PAYLOAD_PACKS = ['knowledge', 'decisions', 'crawl4ai', 'ddgs']
-
-const EMBEDDING_ONNX_SUBPATH = ['plugins', 'knowledge', 'models', 'embeddinggemma-300m-onnx']
-const KB_SERVICE_SUBPATH = ['plugins', 'knowledge', 'kb-service']
+/** Where the ONNX export sits inside the payload. */
+export const APPROVAL_MODEL_SUBPATH = ['models', 'embeddinggemma-300m-q8'] as const
 
 const WORKER_CALL_TIMEOUT_MS = 60_000
-/** The host process should trust an interpreter only if it is ours or knowledge's. */
+/** Our own venv for this payload: `<dataRoot>/approval/runtime/venv`. */
 const APPROVAL_VENV_SUBPATH = ['approval', 'runtime', 'venv']
-const KNOWLEDGE_VENV_SUBPATH = ['knowledge', 'runtime', 'venv']
 
 // ── path / platform helpers ───────────────────────────────────────────────────
 
@@ -66,20 +65,22 @@ function firstExisting(paths: string[]): string | null {
   return null
 }
 
-/** The python-build-standalone platform tag for this OS/arch, or null (linux has none). */
+/** The python-build-standalone platform tag for this OS/arch, or null (linux is dev-only). */
 function platformKey(): string | null {
   const p = process.platform
   const a = process.arch
-  if (p === 'win32') return 'x86_64-pc-windows-msvc'
+  if (p === 'win32') return a === 'arm64' ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc'
   if (p === 'darwin') return a === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin'
   return null
 }
 
-/** The wheel-set directory name used by the packs for this OS/arch. */
-function wheelPlatformKey(): string {
-  if (process.platform === 'win32') return 'win32-x64'
-  if (process.platform === 'darwin') return 'darwin-arm64'
-  return 'linux'
+/** The wheel-set directory name this OS/arch uses — one directory per shipped target. */
+function wheelPlatformKey(): string | null {
+  const p = process.platform
+  const a = process.arch
+  if (p === 'win32') return a === 'arm64' ? 'win32-arm64' : 'win32-x64'
+  if (p === 'darwin') return a === 'arm64' ? 'darwin-arm64' : 'darwin-x64'
+  return null
 }
 
 /** dataRoot exactly as the host resolves it (kept local to avoid an electron import). */
@@ -92,58 +93,60 @@ export function resolveApprovalDataRoot(): string {
   return join(homedir(), '.fatiao')
 }
 
-/** Default embed model dir: the knowledge pack's embeddinggemma ONNX export. */
-export function defaultEmbedDir(resourcesRoot: string): string {
-  return join(resourcesRoot, ...EMBEDDING_ONNX_SUBPATH)
+/**
+ * The payload's ONNX directory. `payloadRoot` is the directory holding `embed_worker.py`
+ * (`<resources>/approval-model`); `FATIAO_APPROVAL_EMBED_DIR` overrides it so a calibration run can
+ * point the worker at a different export.
+ */
+export function defaultEmbedDir(payloadRoot: string): string {
+  const env = process.env['FATIAO_APPROVAL_EMBED_DIR']
+  if (env) return env
+  return join(payloadRoot, ...APPROVAL_MODEL_SUBPATH)
 }
 
-function knowledgeServiceDir(resourcesRoot: string): string {
-  return join(resourcesRoot, ...KB_SERVICE_SUBPATH)
+/** The payload's fitted head. The worker defaults to its own directory; a test may override it. */
+export function defaultHeadPath(payloadRoot: string): string {
+  const env = process.env['FATIAO_APPROVAL_HEAD_PATH']
+  return env || join(payloadRoot, 'head.json')
 }
 
 /**
- * The first interpreter we can use WITHOUT installing anything:
- *   1. `FATIAO_APPROVAL_PYTHON` (explicit),
- *   2. our own approval venv,
- *   3. the knowledge pack's venv (it already has numpy/onnxruntime/tokenizers),
- *   4. the shared extracted python-build-standalone interpreter (no deps yet).
+ * The interpreter to run the worker with. Production resolution is OUR OWN venv only — the one
+ * built from this payload by `ensureApprovalEnv` — plus one explicit developer escape hatch:
+ *
+ *   1. `FATIAO_APPROVAL_PYTHON` (dev only: any interpreter, e.g. a venv on a Linux dev box, which
+ *      the shipped payload has no build for; nothing defaults to it and nothing falls back to it),
+ *   2. `<dataRoot>/approval/runtime/venv` — built from OUR bundled CPython tarball + OUR wheels.
+ *
+ * No other pack's venv, and no shared `pyruntime` interpreter, is ever consulted: an approval
+ * verdict must not depend on a plugin the user can uninstall.
  */
 export function resolveExistingPython(dataRoot: string): string | null {
   const env = process.env['FATIAO_APPROVAL_PYTHON']
   if (env && existsSync(env)) return env
-  const fromVenv = firstExisting([
-    ...venvPythonCandidates(join(dataRoot, ...APPROVAL_VENV_SUBPATH)),
-    ...venvPythonCandidates(join(dataRoot, ...KNOWLEDGE_VENV_SUBPATH)),
-  ])
-  if (fromVenv) return fromVenv
-  const pbsRoot = join(dataRoot, 'pyruntime', 'pbs', 'extracted')
-  return firstExisting(
-    process.platform === 'win32'
-      ? [join(pbsRoot, 'python', 'python.exe')]
-      : [join(pbsRoot, 'python', 'bin', 'python3'), join(pbsRoot, 'python', 'bin', 'python3.12')],
-  )
+  return firstExisting(venvPythonCandidates(join(dataRoot, ...APPROVAL_VENV_SUBPATH)))
 }
 
-/** A bundled CPython tarball for this platform, or null. */
-function findBundledTarball(resourcesRoot: string): string | null {
+/** The payload's own CPython tarball for this platform, or null. */
+function findBundledTarball(payloadRoot: string): string | null {
   const key = platformKey()
   if (!key) return null
-  for (const slug of PAYLOAD_PACKS) {
-    const dir = join(resourcesRoot, 'plugins', slug, 'runtime')
-    if (!existsSync(dir)) continue
-    try {
-      const hit = readdirSync(dir).filter((f) => f.endsWith('.tar.gz') && f.includes(key))
-      if (hit.length) return join(dir, hit[0])
-    } catch {
-      /* keep looking */
-    }
+  const dir = join(payloadRoot, 'runtime')
+  if (!existsSync(dir)) return null
+  try {
+    const hit = readdirSync(dir).filter((f) => f.endsWith('.tar.gz') && f.includes(key))
+    if (hit.length) return join(dir, hit[0])
+  } catch {
+    /* unreadable payload */
   }
   return null
 }
 
-/** A bundled wheel set for this platform that contains our deps, or null. */
-function findKnowledgeWheelDir(resourcesRoot: string): string | null {
-  const dir = join(resourcesRoot, 'plugins', 'knowledge', 'wheels', wheelPlatformKey())
+/** The payload's own wheel set for this platform that contains our deps, or null. */
+function findBundledWheelDir(payloadRoot: string): string | null {
+  const key = wheelPlatformKey()
+  if (!key) return null
+  const dir = join(payloadRoot, 'wheels', key)
   if (!existsSync(dir)) return null
   try {
     const whls = readdirSync(dir)
@@ -178,16 +181,16 @@ function run(cmd: string, args: string[]): Promise<{ code: number; out: string; 
 // ── offline bootstrap (only when explicitly allowed) ──────────────────────────
 
 /**
- * Build `<dataRoot>/approval/runtime/venv` from the payload already in the repo:
- * extract a bundled CPython tarball, create a venv, then `pip install` the three
- * wheels from the knowledge pack with `--no-index --find-links` (fully offline).
+ * Build `<dataRoot>/approval/runtime/venv` from the payload already on disk: extract the bundled
+ * CPython tarball, create a venv, then `pip install` the three wheels from OUR payload with
+ * `--no-index --find-links` (fully offline). No other pack is consulted.
  *
- * Returns the venv python, or null when the payload for this platform is absent
- * (e.g. linux, which has no pinned PBS asset and no bundled wheels). Callers must
- * treat null as "unavailable". Runs pip — the caller gates this behind an
- * explicit opt-in so a decision never silently blocks on an install.
+ * Returns the venv python, or null when the payload for this platform is absent (e.g. linux, which
+ * has no pinned PBS asset and no bundled wheel set). Callers must treat null as "unavailable". Runs
+ * pip — the caller gates this behind an explicit opt-in so a decision never silently blocks on an
+ * install.
  */
-export async function ensureApprovalEnv(dataRoot: string, resourcesRoot: string): Promise<string | null> {
+export async function ensureApprovalEnv(dataRoot: string, payloadRoot: string): Promise<string | null> {
   try {
     const venvDir = join(dataRoot, ...APPROVAL_VENV_SUBPATH)
     const existingVenv = firstExisting(venvPythonCandidates(venvDir))
@@ -195,26 +198,22 @@ export async function ensureApprovalEnv(dataRoot: string, resourcesRoot: string)
 
     const key = platformKey()
     if (!key) return null
-    const tarball = findBundledTarball(resourcesRoot)
-    const wheelDir = findKnowledgeWheelDir(resourcesRoot)
+    const tarball = findBundledTarball(payloadRoot)
+    const wheelDir = findBundledWheelDir(payloadRoot)
     if (!tarball || !wheelDir) return null
 
     const extracted = join(dataRoot, 'approval', 'runtime', 'pbs', 'extracted')
     mkdirSync(extracted, { recursive: true })
-    let base = firstExisting(
+    const baseCandidates = (): string[] =>
       process.platform === 'win32'
         ? [join(extracted, 'python', 'python.exe')]
-        : [join(extracted, 'python', 'bin', 'python3'), join(extracted, 'python', 'bin', 'python3.12')],
-    )
+        : [join(extracted, 'python', 'bin', 'python3'), join(extracted, 'python', 'bin', 'python3.12')]
+    let base = firstExisting(baseCandidates())
     if (!base) {
       const tarBin = process.platform === 'win32' ? 'C:\\Windows\\System32\\tar.exe' : '/usr/bin/tar'
       const res = await run(tarBin, ['-xzf', tarball, '-C', extracted])
       if (res.code !== 0) return null
-      base = firstExisting(
-        process.platform === 'win32'
-          ? [join(extracted, 'python', 'python.exe')]
-          : [join(extracted, 'python', 'bin', 'python3'), join(extracted, 'python', 'bin', 'python3.12')],
-      )
+      base = firstExisting(baseCandidates())
     }
     if (!base) return null
 
@@ -261,9 +260,8 @@ interface Pending {
 }
 
 /**
- * One JSONL request per line, one JSON reply per line (same protocol as
- * `pythonenv.mjs` PyWorker). Serialized calls; a timeout kills the process so
- * the next call restarts clean. `alive` lets the caller reuse a warm worker.
+ * One JSONL request per line, one JSON reply per line. Serialized calls; a timeout kills the
+ * process so the next call restarts clean. `alive` lets the caller reuse a warm worker.
  */
 export class ApprovalPyWorker {
   private proc: ChildProcessWithoutNullStreams | null = null
@@ -374,47 +372,84 @@ export class ApprovalPyWorker {
   }
 }
 
-// ── The one entry point the engine uses ───────────────────────────────────────
+// ── The entry points the engine uses ──────────────────────────────────────────
+
+/** `modelDir` is the approval-model PAYLOAD directory (it holds `embed_worker.py` + `head.json`). */
+export interface ApprovalWorkerOpts {
+  modelDir: string
+}
 
 let singleton: { key: string; worker: ApprovalPyWorker } | null = null
 
 /**
- * Embed `texts` with the local approval worker, or return null when it is
- * unavailable (no interpreter, no deps, no model, spawn/timeout/parse error).
- * Never throws.
+ * Start (or reuse) the worker for a payload, or null when it is unavailable (no interpreter, no
+ * script, spawn error). Never throws.
+ *
+ * When `FATIAO_APPROVAL_ALLOW_INSTALL=1` and no interpreter exists yet, the payload's own CPython
+ * tarball is extracted and the wheels installed into our venv (offline) — a calibration/dev path;
+ * a normal verdict must never block on an install, so it stays opt-in.
  */
-export async function embedWithLocalWorker(
+async function getWorker(opts: ApprovalWorkerOpts): Promise<ApprovalPyWorker | null> {
+  const payloadRoot = opts.modelDir
+  const script = join(payloadRoot, 'embed_worker.py')
+  if (!existsSync(script)) return null
+  const dataRoot = resolveApprovalDataRoot()
+  let python = resolveExistingPython(dataRoot)
+  if (!python && process.env['FATIAO_APPROVAL_ALLOW_INSTALL'] === '1') {
+    python = await ensureApprovalEnv(dataRoot, payloadRoot)
+  }
+  if (!python) return null
+
+  const env: Record<string, string> = {
+    FATIAO_APPROVAL_EMBED_DIR: defaultEmbedDir(payloadRoot),
+    FATIAO_APPROVAL_HEAD_PATH: defaultHeadPath(payloadRoot),
+  }
+  const key = `${python}|${script}`
+  if (!singleton || singleton.key !== key || !singleton.worker.alive) {
+    singleton?.worker.dispose()
+    singleton = { key, worker: new ApprovalPyWorker(python, script, payloadRoot, env) }
+  }
+  return singleton.worker
+}
+
+/** The result of one `score` round trip: the embedding plus the head's verdict inputs. */
+export interface ApprovalScore {
+  vectors: number[][]
+  dim: number
+  head: {
+    loaded: boolean
+    error: string | null
+    embedDim: number | null
+    temperature: number | null
+    thresholds: { allow: number; deny: number } | null
+    fileSha256: string
+    headSha256: string
+  } | null
+  scores: Array<{ logit: number; p: number; band: 'allow' | 'deny' | 'escalate' } | null>
+}
+
+/**
+ * Embed + score `texts` in ONE worker round trip (`op: "score"`), or return null when the worker is
+ * unavailable (no interpreter, no deps, no model, spawn/timeout/parse error). Never throws.
+ */
+export async function scoreWithLocalWorker(
   texts: string[],
-  opts: { modelDir: string },
-): Promise<number[][] | null> {
-  if (!Array.isArray(texts) || texts.length === 0) return []
+  opts: ApprovalWorkerOpts,
+): Promise<ApprovalScore | null> {
+  if (!Array.isArray(texts) || texts.length === 0) return { vectors: [], dim: 0, head: null, scores: [] }
   try {
-    const dataRoot = resolveApprovalDataRoot()
-    const resourcesRoot = dirname(opts.modelDir)
-    const script = join(opts.modelDir, 'embed_worker.py')
-    if (!existsSync(script)) return null
-
-    let python = resolveExistingPython(dataRoot)
-    if (!python && process.env['FATIAO_APPROVAL_ALLOW_INSTALL'] === '1') {
-      // Explicit opt-in only: never block a decision on a silent pip install.
-      python = await ensureApprovalEnv(dataRoot, resourcesRoot)
+    const worker = await getWorker(opts)
+    if (!worker) return null
+    const value = await worker.call('score', { texts })
+    if (!value || typeof value !== 'object') return null
+    const v = value as Partial<ApprovalScore>
+    if (!Array.isArray(v.vectors)) return null
+    return {
+      vectors: v.vectors as number[][],
+      dim: typeof v.dim === 'number' ? v.dim : 0,
+      head: (v.head as ApprovalScore['head']) ?? null,
+      scores: Array.isArray(v.scores) ? (v.scores as ApprovalScore['scores']) : [],
     }
-    if (!python) return null
-
-    const env: Record<string, string> = {
-      FATIAO_APPROVAL_EMBED_DIR: process.env['FATIAO_APPROVAL_EMBED_DIR'] || defaultEmbedDir(resourcesRoot),
-      FATIAO_APPROVAL_KB_SERVICE_DIR: process.env['FATIAO_APPROVAL_KB_SERVICE_DIR'] || knowledgeServiceDir(resourcesRoot),
-    }
-    const key = `${python}|${script}`
-    if (!singleton || singleton.key !== key || !singleton.worker.alive) {
-      singleton?.worker.dispose()
-      singleton = { key, worker: new ApprovalPyWorker(python, script, opts.modelDir, env) }
-    }
-
-    const value = await singleton.worker.call('embed', { texts })
-    const vectors = value && typeof value === 'object' ? (value as { vectors?: unknown }).vectors : null
-    if (!Array.isArray(vectors)) return null
-    return vectors as number[][]
   } catch {
     try {
       singleton?.worker.dispose()
@@ -426,6 +461,16 @@ export async function embedWithLocalWorker(
   }
 }
 
+/**
+ * Embed `texts` with the local approval worker, or return null when it is unavailable (no
+ * interpreter, no deps, no model, spawn/timeout/parse error). Never throws.
+ */
+export async function embedWithLocalWorker(texts: string[], opts: ApprovalWorkerOpts): Promise<number[][] | null> {
+  if (!Array.isArray(texts) || texts.length === 0) return []
+  const scored = await scoreWithLocalWorker(texts, opts)
+  return scored ? scored.vectors : null
+}
+
 /** Drop the singleton worker (tests / shutdown). */
 export function disposeApprovalEmbedWorker(): void {
   try {
@@ -434,4 +479,9 @@ export function disposeApprovalEmbedWorker(): void {
     /* ignore */
   }
   singleton = null
+}
+
+/** Test/shutdown seam: is a worker currently running? */
+export function approvalWorkerAlive(): boolean {
+  return !!singleton?.worker.alive
 }

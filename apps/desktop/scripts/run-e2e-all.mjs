@@ -44,7 +44,7 @@ const ENTRIES = [
   { name: 'agentFaceE2e', win32Only: true, needsModel: false, needsDisplay: false, why: 'the Win32 koffi tool face + restricted-token worker spawn', note: 'registry/schema/bash/skills/extension surface' },
   { name: 'bashEscapeE2e', win32Only: true, needsModel: false, needsDisplay: false, why: 'the Win32 restricted-token worker write probes', note: 'sandbox escape + workspace-write probes' },
   { name: 'browserFetchE2e', win32Only: false, needsModel: false, needsDisplay: false, why: '', note: 'hidden BrowserWindow fetch + web.fetch (needs network)' },
-  { name: 'guiToolsE2e', win32Only: false, needsModel: false, needsDisplay: true, why: '', note: 'gui-step + browser.dom on real Chromium pages' },
+  { name: 'guiToolsE2e', win32Only: false, needsModel: false, needsDisplay: true, why: '', note: 'browser.dom on a real Chromium fixture' },
   { name: 'pluginStressE2e', win32Only: true, needsModel: false, needsDisplay: false, why: 'the Win32 koffi plugin tool families', note: 'stress over all plugin tool families' },
   { name: 'rendererClicksE2e', win32Only: false, needsModel: false, needsDisplay: true, why: '', note: 'real renderer DOM clicks (md/csv/webdeck/pdf)' },
   { name: 'reproEconnE2e', win32Only: false, needsModel: false, needsDisplay: false, why: '', note: 'ECONNRESET/uncaughtException repro' },
