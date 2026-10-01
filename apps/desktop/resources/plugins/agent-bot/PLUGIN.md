@@ -19,6 +19,7 @@ data/onboarding.json                          引导状态（一步一个问题�
 data/sessions.json                            sessionId → {agent, channel, bot, peer} 上下文
 data/session-ids.json                         没有 rotation 的渠道用包级 sticky 映射
 data/rooms.json                               包级 `/new` 轮换计数
+data/agents/<agentId>/jobs.json               该智能体自己的定时任务（只有它自己看得到）
 data/events.json                              渠道段「最近错误」用的事件环形缓冲（诊断用，不是状态页）
 data/channels/<channel>/…                     各渠道自己的 bots/rooms/session-ids/outbox/cache
 data/migrated.json                            旧渠道包一次性迁移标记（见 migrate.js）
@@ -58,6 +59,20 @@ data/migrated.json                            旧渠道包一次性迁移标记�
 * `agent-update`（native, seat:agent）：把用户回的答案写进当前对话所属的智能体（`name` / `persona`（身份）/ `reuseFatiaoSkills`，只传回答了的字段）；agentId 由会话的引导记录解析（兜底：该渠道的绑定），写成功后引导标记 done，不再追问。
 * `agent-memory`（native, seat:agent）：写当前对话所属智能体**自己**的记忆 —— `action` = add / replace / remove，`target` = user / memory / failure，replace/remove 需要 `old-text`（原文里唯一能定位的片段）。agentId 从 `ctx.sessionId` 解析（和 agent-update 同一条链），模型永远拿不到也传不进别的智能体的 id。
 * `agent-memory-search`（native, seat:agent）：按关键词搜当前智能体自己的记忆（可选 `target` / `limit`），用于「是不是已经记过」和摘要被截断时读剩下的条目。
+* `agent-cron`（native，**host 座位**（tools.json 不写 `seat` ⇒ 主进程 pack 实例，两种模式下都可用）：管理**当前对话这个智能体自己**的定时任务。`action` = list / get / create / update / delete / enable / disable / run；`create` 需要 `prompt` + `schedule-kind`（`interval`+`every-minutes` / `daily`+`at` / `weekly`+`days`(CSV,0=周日)+`at` / `once`+`once-at` ISO8601），其余 action 需要 `job-id`。参数是**扁平 kebab-case**（同 automation 的 `job` 工具，camelCase/snake_case 也认）。agentId 一律从 `ctx.sessionId`（`data/sessions.json`）解析，**永远不接受模型传 id**；`target` 直接抄当前会话（channel/botId/peerKey/chatId/messageThreadId/chatType），所以「结果发回哪里」用户不需要说、也改不了。`run` = 立刻在本对话里跑一次，**fire-and-forget**（一次 run 几分钟，await 会把模型这一轮挂死）。
+
+页面（PORT A）只提供 `agentCron({agentId, op:'list'|'toggle'|'remove'|'run', jobId?})`：列表带 `scheduleText`（zh）+ `scheduleTextEn`（en，UI 按 `uiLang()` 选）、`nextRunAt`、`lastStatus`、`channel`；**不返回** `peerKey`/`chatId`/`roomKey`/`target`（回复地址不出后端，同 `agentMemory` 隐藏 `room`）。页面不提供新建表单 —— 任务由聊天创建。
+
+## 每个智能体自己的定时任务（v14，纯插件 cron）
+
+* **存储 = `data/agents/<agentId>/jobs.json`**（`cron.js`，`{version:1,nextNum,jobs:[…]}`，原子写；id `c<n>` 只增不复用；`MAX_JOBS_PER_AGENT=20`、`RUNS_HISTORY=20`、`prompt ≤4000`）。**按 agentId 隔离**：别的智能体、以及发条桌面会话永远看不到、也改不到（工具解析出的 agentId 决定文件；agent 被删除时目录随 `rmSync` 一起消失）。
+* **触发 = 包自己的 tick**：`backend.js` 在 `app-ready`/`plugin-enabled` 上 `startCron()`（30s、`unref()`、主座位 only），`before-quit`/`plugin-disabled` 与 disposer 上 `stopCron()`。**不声明 `capabilities.schedule`**（那个门早就是死的残留），也没有宿主的调度器参与。
+* **到期规则（`cron.js` 是唯一实现，tick 只调用）**：`interval` 从 `lastRunAt`（新建时 = 创建时刻，所以第一次触发是「一个完整间隔之后」）算周期；`daily`/`weekly` 用**本地墙钟**；`once` 存 ISO 瞬间，跑完自动停用。错过窗口：daily/weekly 超过 `GRACE_MS`（1h）、once 超过 `ONCE_GRACE_MS`（24h）只记**一条** `skipped`（「错过了触发时间，已跳过」）不补跑；interval 的宽限就是它自己的间隔（睡一夜醒来仍会跑一次，不会雪崩）。同一个 job 同一时刻只允许一次在飞（`cronFiring`），触发后 `lastRunAt` 前移，所以同一次到期不会重复执行。
+* **发回渠道是复用的，不是新通道**：tick 用 `roomKeyFor(agentId, channel, botId, peerKey)` → `sessionIdFor(...)` 取**该对话自己的 sticky 会话**，`rememberSessionId` 处理 tombstone 重绑，再走 `deps.runAgent({sessionId, goal, agent, room})` —— 与入站消息完全同一条路。于是 `extension.js` 照常把这一轮的助手文本路由到该渠道的 `agentSettled`，**适配器本来就负责把最终回复发出去**：包不需要新的出站 API，也不违反「渠道不主动发消息」（这条 run 是用户自己定的任务触发的，reply 走的是既有回复管道）。
+* **定时那一轮的提示词**：`scheduledGoal()` 拼一个确定性的双语标记（`定时任务触发：<prompt>` + 「回复会自动发回原来的聊天，不要反问/不要先确认」+ 英文同义句）。因为会话 id 不变，这一轮仍然拿到该智能体的身份、过程消息档位、它自己的技能目录、它自己的记忆和渠道附录 —— 是完整的 agent turn，不是一次性补全。
+* **fail-closed**：绑定不存在、或绑定的渠道/bot 与 `target` 不一致（用户换绑/解绑过）→ 不跑，只记 `skipped`「渠道已解绑，未执行」；该渠道没加载或**被关掉**（渠道级开关关着时适配器本来也发不出去）→ 不跑，记 `skipped`「渠道已关闭，未执行」；agent 被删 → 任务随目录消失；包停用/主进程没起 → 不 tick。`agentRun` 返回 `ok:false` 记 `fail` 并保留 message。
+* **UI**：智能体编辑页「定时任务 · N 条」区块（`CronSection`），无任务时整块不渲染；每行 = 名字（或 prompt 首行）+ 日程文本 + 下次/上次 + 状态，操作为 启用/停用、立即执行、删除（Popconfirm 二次确认，同「清空记忆」）。
+* **`__cron` 测试缝**（`{tick,start,stop,fire,setNow,resetNow}`）：cron 路径里所有时钟都走模块级 `nowFn`，自检可以注入时钟精确驱动到期/错过判定，不必真等 30 秒。
 
 页面（PORT A）只提供 `agentMemory({agentId, op:'list'|'clear'})`：条目由聊天写入，编辑页只显示一**行**计数（`记忆 · N 条`，取 `count`，不渲染条目内容、不给逐条操作）＋ 计数非零时的「清空记忆」按钮（Popconfirm 二次确认）。`list` 的响应仍带 `entries`（不含 `room`，避免把对方标识带进 UI），页面当前不使用它——以后要恢复明细不必改后端。
 
@@ -70,6 +85,8 @@ node apps/desktop/resources/plugins/agent-bot/onboarding.selfcheck.mjs
 node apps/desktop/resources/plugins/agent-bot/sessionmap-core.selfcheck.mjs
 node apps/desktop/resources/plugins/agent-bot/skillpaths.selfcheck.mjs
 node apps/desktop/resources/plugins/agent-bot/memory.selfcheck.mjs
+node apps/desktop/resources/plugins/agent-bot/cron.selfcheck.mjs
+node apps/desktop/resources/plugins/agent-bot/cronDelivery.selfcheck.mjs
 node apps/desktop/resources/plugins/agent-bot/routing.selfcheck.mjs
 node apps/desktop/resources/plugins/agent-bot/backend.selfcheck.mjs
 node apps/desktop/resources/plugins/agent-bot/seat.selfcheck.mjs

@@ -43,7 +43,9 @@ const { setTransportForTest: setFeishuTransportForTest } = await import(
 const { ensureAgentSkill, agentSkillDir } = await import(pathToFileURL(join(packDir, 'skillpaths.js')).href)
 const { defaultAgentName } = await import(pathToFileURL(join(packDir, 'agents.js')).href)
 const { markOnboardingSteps, pendingFor, readOnboardingFor } = await import(pathToFileURL(join(packDir, 'onboarding.js')).href)
-const { rememberSessionContext } = await import(pathToFileURL(join(packDir, 'sessionmap-core.js')).href)
+const { rememberSessionContext, readSessionContext, newSessionId, roomKeyFor } = await import(
+  pathToFileURL(join(packDir, 'sessionmap-core.js')).href,
+)
 
 // Recording Bot API (only sendMessage/sendPhoto/sendDocument are ever reached).
 const sentFiles = []
@@ -66,12 +68,46 @@ setFeishuTransportForTest(async (req) => {
   return { status: 200, headers: {}, ok: true, body: Buffer.from(JSON.stringify({ code: 0, data: {} })) }
 })
 
+// ── cron tick capture (fake interval: the pack's 30s tick is driven by hand) ──
+// The interval is RECORDED, never armed: the run leaves no timer behind, and the
+// "before-quit cleared it" assertion is exact. `setTimeout` stays real (the
+// channel poll loops/sleeps use it, and the checks drain them before exiting).
+const intervalHandles = []
+const realClearInterval = globalThis.clearInterval
+globalThis.setInterval = (fn, ms) => {
+  const handle = {
+    fn,
+    ms: Number(ms),
+    cleared: false,
+    unref() {
+      return this
+    },
+  }
+  intervalHandles.push(handle)
+  return handle
+}
+globalThis.clearInterval = (handle) => {
+  if (handle && typeof handle === 'object' && 'cleared' in handle) {
+    handle.cleared = true
+    return undefined
+  }
+  return realClearInterval(handle)
+}
+/** The pack's cron handle (a channel drains on 30s too, so match the callback). */
+const isCronTick = (h) => !!h && h.ms === 30_000 && typeof h.fn === 'function' && String(h.fn).includes('tickCron')
+const liveCronTicks = () => intervalHandles.filter((h) => isCronTick(h) && !h.cleared)
+
 // ── stub host ──
 
 const services = new Map()
 const lifecycle = []
 const tools = new Map()
 let pluginConfig = { enabled: true }
+/** Recorded `agentRun` args (the cron fire path) + the never-settling switch. */
+const agentRuns = []
+let agentRunBehavior = 'resolve'
+/** The session context as seen at the instant `agentRun` was called. */
+let lastRunContextAtCall = null
 // The LLM name seam (v4 §11): the selfcheck switches the answer per case.
 let completeOnceAnswer = { ok: true, text: '' }
 let completeOnceCalls = 0
@@ -92,7 +128,13 @@ const bridge = {
         return pluginConfig
       }
       if (name === 'ensureSessionDir') return { sessionId: args.sessionId, absolutePath: join(sandbox, 'sessions', args.sessionId), relativeDir: 'x' }
-      if (name === 'agentRun') return { ok: true }
+      if (name === 'agentRun') {
+        if (agentRunBehavior === 'never') return new Promise(() => {})
+        agentRuns.push(args)
+        // Proof the session context is written BEFORE the turn starts.
+        lastRunContextAtCall = readSessionContext(join(packDir, 'data'), args.sessionId)
+        return { ok: true }
+      }
       if (name === 'agentCancel') return { ok: true, value: { alreadyIdle: true } }
       return { ok: true }
     },
@@ -109,14 +151,17 @@ writeFileSync(join(packDir, 'config.json'), JSON.stringify(pluginConfig, null, 2
 const dispose = backend.register(bridge)
 // async so a synchronous service throw surfaces as a rejection the asserts can see.
 const call = async (name, args) => services.get(name)(args)
+// The documented test seam: drive the per-agent cron with an injected clock.
+const { __cron } = backend
 
-await check('register() exposes the v7 PORT A surface + its two tools', () => {
+await check('register() exposes the v7 PORT A surface + its tools', () => {
   for (const name of [
     'agentsList',
     'agentsAdd',
     'agentsUpdate',
     'agentsRemove',
     'agentMemory',
+    'agentCron',
     'bindingsList',
     'channelSet',
     'channelClear',
@@ -137,8 +182,12 @@ await check('register() exposes the v7 PORT A surface + its two tools', () => {
   // The tool surface is exactly what tools.json declares (the host drift rule:
   // declared AND registered, nothing else on either side).
   const declared = JSON.parse(readFileSync(join(packDir, 'tools.json'), 'utf8')).tools.map((t) => t.name).sort()
-  assert.deepEqual(declared, ['agent-memory', 'agent-memory-search', 'agent-update', 'send-file'])
-  assert.deepEqual([...tools.keys()].sort(), ['agent-memory', 'agent-memory-search', 'agent-update', 'send-file'], 'registered tools == declared tools')
+  assert.deepEqual(declared, ['agent-cron', 'agent-memory', 'agent-memory-search', 'agent-update', 'send-file'])
+  assert.deepEqual(
+    [...tools.keys()].sort(),
+    ['agent-cron', 'agent-memory', 'agent-memory-search', 'agent-update', 'send-file'],
+    'registered tools == declared tools',
+  )
   for (const gone of ['agent-create', 'agent-bind-channel', 'agent-list']) {
     assert.equal(tools.has(gone), false, `${gone} must be gone (v4 §11)`)
   }
@@ -786,6 +835,308 @@ await check('agent-memory fails closed: no session, unknown agent, bad action/ta
   await assert.rejects(() => tools.get('agent-memory')({ action: 'add', target: 'user', content: 'x' }, { sessionId: sid2 }), /智能体已经不存在/)
 })
 
+// ── per-agent cron: the `agent-cron` tool, the tick/fire, and PORT A ──
+
+/** A local wall-clock instant `days` from now at hh:mm (the box is Asia/Shanghai). */
+function localAt(days, h, mi) {
+  const d = new Date(Date.now() + days * 86_400_000)
+  d.setHours(h, mi, 0, 0)
+  return d.getTime()
+}
+
+/** Poll until `pred()` is true or the budget runs out (real timers). */
+async function settleUntil(pred, ms = 1500) {
+  const end = Date.now() + ms
+  while (!pred() && Date.now() < end) await new Promise((r) => setTimeout(r, 2))
+}
+
+/** Remember the calling chat: one session context + its sticky derivation. */
+function plantSession({ agentId, channel, botId, peerKey, chatId = peerKey, chatType = 'private', messageThreadId = 0 }) {
+  const roomKey = roomKeyFor(agentId, channel, botId, peerKey)
+  const sid = newSessionId(roomKey)
+  rememberSessionContext(join(packDir, 'data'), {
+    sessionId: sid,
+    roomKey,
+    agentId,
+    channel,
+    botId,
+    peerKey,
+    chatId,
+    chatType,
+    messageThreadId,
+  })
+  return { sid, roomKey }
+}
+
+const readJobs = (agentId) => JSON.parse(readFileSync(join(packDir, 'data', 'agents', agentId, 'jobs.json'), 'utf8')).jobs
+
+await check('the agent-cron tool creates a job whose target is copied from the CALLING session (never from args)', async () => {
+  const a = await call('agentsAdd', { agent: { name: '定时助手' } })
+  const bound = await call('channelSet', { agentId: a.agent.id, channel: 'telegram' })
+  const { sid } = plantSession({ agentId: a.agent.id, channel: 'telegram', botId: bound.botId, peerKey: 'chat:77', chatId: '77' })
+  const res = await tools.get('agent-cron')(
+    {
+      action: 'create',
+      agentId: 'a999', // a model-supplied id must be ignored
+      prompt: '把今天的日程整理成简报',
+      name: '每日简报',
+      'schedule-kind': 'daily',
+      at: '09:00',
+      target: { channel: 'qq', peerKey: 'attacker' }, // and so must a target
+    },
+    { sessionId: sid },
+  )
+  assert.equal(res.ok, true, res.message)
+  assert.match(res.id, /^c\d+$/, `unexpected job id ${res.id}`)
+  const stored = readJobs(a.agent.id)
+  assert.equal(stored.length, 1)
+  assert.equal(stored[0].name, '每日简报')
+  assert.equal(stored[0].enabled, true)
+  assert.deepEqual(stored[0].target, {
+    channel: 'telegram',
+    botId: bound.botId,
+    peerKey: 'chat:77',
+    chatId: '77',
+    messageThreadId: 0,
+    chatType: 'private',
+  })
+  // PORT A (the page) sees the job but NEVER the reply address.
+  const page = await call('agentCron', { agentId: a.agent.id })
+  assert.equal(page.count, 1)
+  assert.equal(page.max, 20)
+  const row = page.jobs[0]
+  for (const hidden of ['peerKey', 'chatId', 'roomKey', 'target']) {
+    assert.equal(Object.hasOwn(row, hidden), false, `agentCron must not return ${hidden}`)
+  }
+  assert.equal(row.channel, 'telegram')
+  assert.equal(row.id, res.id)
+  assert.equal(typeof row.scheduleText, 'string')
+  assert.ok(row.scheduleText.includes('09:00'), row.scheduleText)
+  // PORT A mutations: toggle flips, remove deletes (unknown agent/op fail closed).
+  await assert.rejects(() => call('agentCron', { agentId: 'a999' }), /智能体不存在/)
+  await assert.rejects(() => call('agentCron', { agentId: a.agent.id, op: 'nope' }), /未知操作/)
+  const toggled = await call('agentCron', { agentId: a.agent.id, op: 'toggle', jobId: res.id })
+  assert.equal(toggled.jobs[0].enabled, false, 'toggle flipped enabled off')
+  const toggledBack = await call('agentCron', { agentId: a.agent.id, op: 'toggle', jobId: res.id })
+  assert.equal(toggledBack.jobs[0].enabled, true, 'toggle flips back on')
+  const removed = await call('agentCron', { agentId: a.agent.id, op: 'remove', jobId: res.id })
+  assert.equal(removed.count, 0, 'remove deleted the job')
+  await call('agentsRemove', { agentId: a.agent.id })
+})
+
+await check('a tick fires a due job exactly once, on the room sticky session, with the scheduled goal + room context', async () => {
+  const a = await call('agentsAdd', { agent: { name: '触发助手' } })
+  const bound = await call('channelSet', { agentId: a.agent.id, channel: 'telegram' })
+  const { sid, roomKey } = plantSession({ agentId: a.agent.id, channel: 'telegram', botId: bound.botId, peerKey: 'chat:88', chatId: '88' })
+  const created = await tools.get('agent-cron')({ action: 'create', prompt: '整理今日日程', 'schedule-kind': 'daily', at: '09:00' }, { sessionId: sid })
+  assert.equal(created.ok, true, created.message)
+
+  const occ = localAt(2, 9, 0) // an occurrence safely after the job's createdAt
+  __cron.setNow(() => occ + 30 * 60 * 1000) // 30 min late — inside the 1h grace
+  agentRuns.length = 0
+  lastRunContextAtCall = null
+  await __cron.tick()
+  await settleUntil(() => agentRuns.length >= 1)
+  assert.equal(agentRuns.length, 1, 'exactly one fire')
+
+  const run = agentRuns[0]
+  assert.equal(run.sessionId, sid, 'the turn ran on the room sticky session')
+  assert.match(run.goal, /定时任务触发：整理今日日程/)
+  assert.match(run.goal, /Scheduled task fired: 整理今日日程/)
+  assert.deepEqual(run.permissionMode, { approvals: 'auto' })
+  // The room fields reach the run through the session context the registry
+  // writes before calling agentRun (that is what extension.js routes on).
+  assert.ok(lastRunContextAtCall, 'the session context existed at run time')
+  assert.deepEqual(
+    {
+      roomKey: lastRunContextAtCall.roomKey,
+      agentId: lastRunContextAtCall.agentId,
+      channel: lastRunContextAtCall.channel,
+      botId: lastRunContextAtCall.botId,
+      peerKey: lastRunContextAtCall.peerKey,
+      chatId: lastRunContextAtCall.chatId,
+      messageThreadId: lastRunContextAtCall.messageThreadId,
+      chatType: lastRunContextAtCall.chatType,
+    },
+    {
+      roomKey,
+      agentId: a.agent.id,
+      channel: 'telegram',
+      botId: bound.botId,
+      peerKey: 'chat:88',
+      chatId: '88',
+      messageThreadId: 0,
+      chatType: 'private',
+    },
+    'the scheduled fire wrote the full room context before the run',
+  )
+  // … and it is on disk in data/sessions.json.
+  const sessions = JSON.parse(readFileSync(join(packDir, 'data', 'sessions.json'), 'utf8')).sessions
+  assert.equal(sessions[sid].agentId, a.agent.id)
+  assert.equal(sessions[sid].peerKey, 'chat:88')
+  // The run row landed on the job (running → ok), keyed to that session. The
+  // 'ok' finalize lands after the turn resolves, so wait for it on disk.
+  await settleUntil(() => readJobs(a.agent.id)[0].runs.some((r) => r.status === 'ok'))
+  const job = readJobs(a.agent.id)[0]
+  assert.ok(job.runs.some((r) => r.status === 'ok'), 'a finalized run was recorded')
+  assert.ok(job.runs.some((r) => r.status === 'running' && r.sessionId === sid), 'the running claim carried the session')
+  assert.equal(job.lastRunAt, occ + 30 * 60 * 1000, 'firing pinned lastRunAt')
+
+  // The SAME clock again must not fire (nor re-report) the same occurrence.
+  await __cron.tick()
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(agentRuns.length, 1, 'no second fire for the same occurrence')
+  __cron.resetNow()
+  await call('agentsRemove', { agentId: a.agent.id })
+})
+
+await check('a `once` job is disabled after it fires (and never fires again)', async () => {
+  const a = await call('agentsAdd', { agent: { name: '单次助手' } })
+  const bound = await call('channelSet', { agentId: a.agent.id, channel: 'telegram' })
+  const { sid } = plantSession({ agentId: a.agent.id, channel: 'telegram', botId: bound.botId, peerKey: 'chat:99', chatId: '99' })
+  const nowMs = Date.now()
+  const created = await tools.get('agent-cron')(
+    { action: 'create', prompt: '只跑一次', 'schedule-kind': 'once', 'once-at': new Date(nowMs - 60 * 60 * 1000).toISOString() },
+    { sessionId: sid },
+  )
+  assert.equal(created.ok, true, created.message)
+  __cron.setNow(() => nowMs)
+  agentRuns.length = 0
+  await __cron.tick()
+  await settleUntil(() => agentRuns.length >= 1)
+  assert.equal(agentRuns.length, 1, 'the once job fired')
+  // The disable lands after the turn resolves — wait for it on disk.
+  await settleUntil(() => readJobs(a.agent.id)[0].enabled === false)
+  assert.equal((await call('agentCron', { agentId: a.agent.id })).jobs[0].enabled, false, 'a fired once job is disabled')
+  await __cron.tick()
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(agentRuns.length, 1, 'a disabled once job cannot fire again')
+  __cron.resetNow()
+  await call('agentsRemove', { agentId: a.agent.id })
+})
+
+await check('a missed daily occurrence is recorded once as skipped and never re-reported', async () => {
+  const a = await call('agentsAdd', { agent: { name: '错过助手' } })
+  const bound = await call('channelSet', { agentId: a.agent.id, channel: 'telegram' })
+  const { sid } = plantSession({ agentId: a.agent.id, channel: 'telegram', botId: bound.botId, peerKey: 'chat:55', chatId: '55' })
+  const created = await tools.get('agent-cron')({ action: 'create', prompt: '错过了就不跑', 'schedule-kind': 'daily', at: '09:00' }, { sessionId: sid })
+  assert.equal(created.ok, true, created.message)
+  const occ = localAt(2, 9, 0)
+  __cron.setNow(() => occ + 3 * 60 * 60 * 1000) // 3h late — well past the 1h grace
+  agentRuns.length = 0
+  await __cron.tick()
+  assert.equal(agentRuns.length, 0, 'a missed occurrence never runs the agent')
+  let job = readJobs(a.agent.id)[0]
+  assert.equal(job.lastStatus, undefined)
+  assert.equal(job.runs.filter((r) => r.status === 'skipped').length, 1, 'exactly one skipped row')
+  assert.equal(job.runs[0].message, '错过了触发时间，已跳过')
+  assert.equal(job.lastRunAt, occ, 'the clock moved to the missed occurrence')
+  // Same clock again: no second report.
+  await __cron.tick()
+  job = readJobs(a.agent.id)[0]
+  assert.equal(job.runs.filter((r) => r.status === 'skipped').length, 1, 'the miss is reported exactly once')
+  __cron.resetNow()
+  await call('agentsRemove', { agentId: a.agent.id })
+})
+
+await check('a fire is skipped fail-closed when the agent is unbound or its channel changed', async () => {
+  const make = async (peer) => {
+    const a = await call('agentsAdd', { agent: { name: `解绑-${peer}` } })
+    const bound = await call('channelSet', { agentId: a.agent.id, channel: 'telegram' })
+    const { sid } = plantSession({ agentId: a.agent.id, channel: 'telegram', botId: bound.botId, peerKey: peer, chatId: peer })
+    const created = await tools.get('agent-cron')({ action: 'create', prompt: '解绑后不该跑', 'schedule-kind': 'daily', at: '09:00' }, { sessionId: sid })
+    assert.equal(created.ok, true, created.message)
+    return a
+  }
+  const unbound = await make('chat:61')
+  await call('channelClear', { agentId: unbound.agent.id })
+  const moved = await make('chat:62')
+  await call('channelSet', { agentId: moved.agent.id, channel: 'qq' })
+
+  const occ = localAt(2, 9, 0)
+  __cron.setNow(() => occ + 30 * 60 * 1000)
+  agentRuns.length = 0
+  await __cron.tick()
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(agentRuns.length, 0, 'a fail-closed job never starts an agent turn')
+  for (const a of [unbound, moved]) {
+    const runs = readJobs(a.agent.id)[0].runs
+    assert.equal(runs.length, 1, `${a.agent.id}: exactly one skipped row`)
+    assert.equal(runs[0].status, 'skipped')
+    assert.equal(runs[0].message, '渠道已解绑，未执行')
+  }
+  __cron.resetNow()
+  await call('agentsRemove', { agentId: unbound.agent.id })
+  await call('agentsRemove', { agentId: moved.agent.id })
+})
+
+await check('per-agent isolation: the tool resolves the agent from ctx.sessionId and never trusts args', async () => {
+  const a = await call('agentsAdd', { agent: { name: '隔离A' } })
+  const b = await call('agentsAdd', { agent: { name: '隔离B' } })
+  const boundA = await call('channelSet', { agentId: a.agent.id, channel: 'telegram' })
+  const boundB = await call('channelSet', { agentId: b.agent.id, channel: 'qq' })
+  const { sid: sidA } = plantSession({ agentId: a.agent.id, channel: 'telegram', botId: boundA.botId, peerKey: 'chat:a' })
+  const { sid: sidB } = plantSession({ agentId: b.agent.id, channel: 'qq', botId: boundB.botId, peerKey: 'chat:b' })
+
+  const createdA = await tools.get('agent-cron')({ action: 'create', prompt: 'A 的任务', 'schedule-kind': 'interval', 'every-minutes': 30 }, { sessionId: sidA })
+  assert.equal(createdA.ok, true, createdA.message)
+  // B's chat cannot see A's jobs …
+  assert.equal((await tools.get('agent-cron')({ action: 'list' }, { sessionId: sidB })).count, 0)
+  // … and every job-id action fails on A's id from B's session.
+  for (const action of ['get', 'update', 'delete', 'enable', 'disable', 'run']) {
+    const res = await tools.get('agent-cron')({ action, 'job-id': createdA.id, prompt: 'x', 'schedule-kind': 'interval', 'every-minutes': 30 }, { sessionId: sidB })
+    assert.equal(res.ok, false, `${action} on a foreign job-id must fail`)
+    assert.match(res.message, /找不到 job-id|需要 job-id/)
+  }
+  assert.equal((await call('agentCron', { agentId: a.agent.id })).count, 1, 'A job survived B attempts')
+  // A model-supplied agentId must NOT redirect the write: B's create lands in B.
+  const createdB = await tools.get('agent-cron')({ action: 'create', agentId: a.agent.id, prompt: 'B 的任务', 'schedule-kind': 'interval', 'every-minutes': 15 }, { sessionId: sidB })
+  assert.equal(createdB.ok, true, createdB.message)
+  assert.equal((await call('agentCron', { agentId: b.agent.id })).count, 1)
+  assert.equal((await call('agentCron', { agentId: a.agent.id })).count, 1, 'A was not touched by B')
+  await call('agentsRemove', { agentId: a.agent.id })
+  await call('agentsRemove', { agentId: b.agent.id })
+})
+
+await check('`run` returns immediately while the agent turn never settles', async () => {
+  const a = await call('agentsAdd', { agent: { name: '立即执行' } })
+  const bound = await call('channelSet', { agentId: a.agent.id, channel: 'telegram' })
+  const { sid } = plantSession({ agentId: a.agent.id, channel: 'telegram', botId: bound.botId, peerKey: 'chat:run', chatId: 'run' })
+  const created = await tools.get('agent-cron')({ action: 'create', prompt: '跑起来', 'schedule-kind': 'interval', 'every-minutes': 30 }, { sessionId: sid })
+  assert.equal(created.ok, true, created.message)
+  agentRunBehavior = 'never'
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('`run` awaited the multi-minute agent turn')), 800)
+  })
+  try {
+    const res = await Promise.race([
+      tools.get('agent-cron')({ action: 'run', 'job-id': created.id }, { sessionId: sid }),
+      timeout,
+    ])
+    assert.equal(res.ok, true)
+    assert.equal(res.started, true)
+    assert.match(res.message, /立刻开始执行/)
+  } finally {
+    clearTimeout(timer)
+    agentRunBehavior = 'resolve'
+  }
+  await call('agentsRemove', { agentId: a.agent.id })
+})
+
+await check('before-quit stops the cron tick; enabling starts exactly one interval', async () => {
+  await lifecycle[0]({ type: 'app-ready' })
+  assert.equal(liveCronTicks().length, 1, 'app-ready started exactly one 30s cron tick')
+  await lifecycle[0]({ type: 'plugin-enabled' })
+  assert.equal(liveCronTicks().length, 1, 'startCron is idempotent (no second tick)')
+  await lifecycle[0]({ type: 'before-quit' })
+  assert.equal(liveCronTicks().length, 0, 'before-quit cleared the cron interval')
+  await lifecycle[0]({ type: 'plugin-enabled' })
+  assert.equal(liveCronTicks().length, 1, 'plugin-enabled starts one tick')
+  await lifecycle[0]({ type: 'plugin-disabled' })
+  assert.equal(liveCronTicks().length, 0, 'plugin-disabled cleared it too')
+})
+
 await check('lifecycle drives start/stop of the channel runtimes', async () => {
   assert.ok(lifecycle.length >= 1)
   await lifecycle[0]({ type: 'app-ready' })
@@ -803,4 +1154,7 @@ setTransportForTest(null)
 setFeishuTransportForTest(null)
 rmSync(sandbox, { recursive: true, force: true })
 console.log(`\nbackend.selfcheck: ${pass} passed, ${fail} failed`)
-process.exit(fail === 0 ? 0 : 1)
+// No process.exit: the run must end ON ITS OWN. If the cron tick (or any
+// channel timer) were left armed, the event loop would stay alive and this
+// selfcheck would hang — the strongest proof that before-quit stopped the timer.
+process.exitCode = fail === 0 ? 0 : 1

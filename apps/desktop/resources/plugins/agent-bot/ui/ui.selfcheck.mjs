@@ -191,6 +191,17 @@ const MEMORY = {
   ],
   a9: [],
 }
+// One agent's own scheduled tasks (PORT A `agentCron`, jobs are created by
+// chatting with the agent). a1 has two — one named, one named only by its
+// prompt's first line — and a9 none, so one suite covers the count line, the row
+// content, the actions and the "no jobs ⇒ no block" case.
+const JOBS = {
+  a1: [
+    { id: 'c1', name: '每日简报', prompt: '总结今天的消息', scheduleText: '每天 09:00', enabled: true, nextRunAt: '2026-10-02 09:00', lastRunAt: '2026-10-01 09:00', lastStatus: 'ok', lastMessage: '', channel: 'feishu' },
+    { id: 'c2', name: '', prompt: '每周复盘\n第二行不该出现', scheduleText: '每周一 09:00', enabled: false, nextRunAt: '', lastRunAt: '', lastStatus: 'skipped', lastMessage: '错过了触发时间', channel: 'feishu' },
+  ],
+  a9: [],
+}
 
 const state = {
   agents: [AGENT, OWNER],
@@ -208,6 +219,7 @@ const state = {
   pairs: {}, // channel -> { status, botId }
   createFails: false,
   memory: {}, // agentId -> memory entries (the agent's own store)
+  cron: {}, // agentId -> scheduled jobs (the agent's own cron store)
 }
 
 const botRecords = (channel, botId) => {
@@ -288,6 +300,23 @@ function makeCtx(registered, locale) {
               return { agentId: args.agentId, count: 0, used: 0, max: 50, removed: mine.length, entries: [] }
             }
             return { agentId: args.agentId, count: mine.length, used: 0, max: 50, entries: mine.map((e) => ({ ...e })) }
+          }
+          if (method === 'agentCron') {
+            const mine = () => state.cron[args.agentId] || []
+            const hit = (id) => mine().find((j) => String(j.id) === String(id))
+            const op = String(args.op || 'list')
+            if (op === 'toggle') {
+              const j = hit(args.jobId)
+              if (j) j.enabled = j.enabled !== true
+            } else if (op === 'remove') {
+              state.cron[args.agentId] = mine().filter((j) => String(j.id) !== String(args.jobId))
+            } else if (op === 'run') {
+              // Fire-and-forget on the backend: just mark it so the next list shows it.
+              const j = hit(args.jobId)
+              if (j) j.lastStatus = 'running'
+            }
+            const list = mine()
+            return { agentId: args.agentId, count: list.length, max: 20, jobs: list.map((j) => ({ ...j })) }
           }
           if (method === 'bindingsList') return { bindings: state.bindings, channels: [] }
           if (method === 'skillsList') return { agentId: args.agentId, skills: [] }
@@ -370,6 +399,9 @@ function mountFresh(locale) {
   state.pairs = {}
   state.createFails = false
   state.memory = Object.fromEntries(Object.entries(MEMORY).map(([id, list]) => [id, list.map((e) => ({ ...e }))]))
+  // No jobs by default: the cron block must not render unless an agent has some
+  // (and its reads must never leak into the memory/list assertions above).
+  state.cron = {}
   const registered = []
   const { ctx } = makeCtx(registered, locale)
   const disposer = new Function('React', 'antd', source)(React, antd)(ctx)
@@ -1050,6 +1082,137 @@ await check('the memory block is localized (en) and reads nothing without an age
   const modal = await openCreate(createPage)
   assert.equal(callsOf('agentMemory').length, 0, 'the create flow must never read a memory')
   assert.equal(hasText(modal, '记忆'), false, 'the create flow must not render the memory block')
+})
+
+await check('the cron block: count-gated, reads only the SELECTED agent, one row per job', async () => {
+  const { page } = mountFresh()
+  // No jobs anywhere → the list AND the editor render no block and read nothing.
+  let tree = await render(page)
+  assert.equal(callsOf('agentCron').length, 0, 'the list must not read jobs')
+  tree = await openEdit(page, '工作助理')
+  assert.ok(callsOf('agentCron').length >= 1, 'opening the editor must read the jobs')
+  assert.equal(
+    callsOf('agentCron').every((c) => c.args.agentId === 'a1' && c.args.op === 'list'),
+    true,
+    `reads=${JSON.stringify(callsOf('agentCron').map((c) => c.args))}`,
+  )
+  assert.equal(hasText(tree, '定时任务'), false, 'an agent with no jobs must render no block')
+  assert.equal(hasTextContaining(tree, '定时任务'), false, 'no cron copy with zero jobs')
+
+  // a1 has jobs now: the count line + one row per job.
+  state.cron = { a1: JOBS.a1.map((j) => ({ ...j })) }
+  tree = await render(page)
+  assert.ok(hasText(tree, '定时任务 · 2 条'), 'the count line is missing')
+  assert.ok(hasText(tree, '每日简报'), 'the named job is missing')
+  assert.ok(hasText(tree, '每周复盘'), 'a nameless job must show the prompt first line')
+  assert.equal(hasTextContaining(tree, '第二行不该出现'), false, 'only the prompt FIRST line may render')
+  assert.ok(hasTextContaining(tree, '每天 09:00') && hasTextContaining(tree, '每周一 09:00'), 'the human schedule text is missing')
+  assert.ok(hasTextContaining(tree, '下次 2026-10-02 09:00'), 'the next-run stamp is missing')
+  assert.ok(hasTextContaining(tree, '上次 2026-10-01 09:00 成功'), 'the last status is missing')
+  assert.ok(hasTextContaining(tree, '下次 未运行') && hasTextContaining(tree, '上次 已跳过'), 'an unknown/empty stamp must fall back to 未运行 / the localized status')
+  assert.equal(rawKeyPattern.test(textOf(tree)), false, `a raw copy key leaked: ${textOf(tree).match(rawKeyPattern)}`)
+  // Placed next to the memory line: below memory, above the channel block.
+  const order = textOf(tree)
+  assert.ok(order.indexOf('定时任务') > order.indexOf('记忆'), 'the cron block must sit below the memory line')
+  assert.ok(order.indexOf('定时任务') < order.indexOf('飞书 / Lark'), 'the cron block must sit above the channel block')
+
+  // Another agent = another store (a9 has none): the block must follow the selection.
+  findByText(tree, '← 返回').props.onClick()
+  const other = await openEdit(page, '别的助手')
+  assert.deepEqual(callsOf('agentCron').slice(-1)[0].args, { agentId: 'a9', op: 'list' })
+  assert.equal(hasText(other, '定时任务'), false, 'the previous agent’s jobs must not linger')
+})
+
+await check('the cron block localizes to en (Scheduled · N)', async () => {
+  const { page } = mountFresh('en')
+  state.cron = { a1: JOBS.a1.map((j) => ({ ...j })) }
+  const tree = await openEdit(page, '工作助理')
+  assert.ok(hasText(tree, 'Scheduled · 2'), 'the en count line is missing')
+  assert.ok(hasText(tree, 'Run now') && hasText(tree, 'Disable') && hasText(tree, 'Enable'), 'the en actions are missing')
+  assert.ok(hasTextContaining(tree, 'Skipped'), 'the en status is missing')
+  assert.equal(/[：、。「」]/.test(textOf(tree)), false, `Chinese punctuation in the en UI: ${textOf(tree).match(/[：、。「」]/g)}`)
+})
+
+await check('cron rows act through agentCron: toggle, run, and remove behind a Popconfirm', async () => {
+  const { page } = mountFresh()
+  state.cron = { a1: JOBS.a1.map((j) => ({ ...j })) }
+  let tree = await openEdit(page, '工作助理')
+  // The toggle shows the ACTION: an enabled job offers 停用, a disabled one 启用.
+  const toggles = () => walk(tree).filter((n) => n.type === 'button' && (textOf(n) === '停用' || textOf(n) === '启用'))
+  assert.equal(toggles().length, 2, 'one toggle per job')
+  assert.equal(toggles().filter((b) => textOf(b) === '停用').length, 1, 'the enabled job offers 停用')
+  assert.equal(toggles().filter((b) => textOf(b) === '启用').length, 1, 'the disabled job offers 启用')
+  assert.equal(walk(tree).filter((n) => n.type === 'button' && textOf(n) === '立即执行').length, 2, 'one 立即执行 per job')
+
+  // 立即执行 fires through the service (fire-and-forget on the backend).
+  walk(tree).filter((n) => n.type === 'button' && textOf(n) === '立即执行')[0].props.onClick()
+  await sleep(10)
+  assert.deepEqual(
+    callsOf('agentCron').filter((c) => c.args.op === 'run').map((c) => c.args),
+    [{ agentId: 'a1', op: 'run', jobId: 'c1' }],
+  )
+
+  // Toggling the disabled job flips it.
+  tree = await render(page)
+  walk(tree).find((n) => n.type === 'button' && textOf(n) === '启用').props.onClick()
+  await sleep(10)
+  assert.deepEqual(
+    callsOf('agentCron').filter((c) => c.args.op === 'toggle').map((c) => c.args),
+    [{ agentId: 'a1', op: 'toggle', jobId: 'c2' }],
+  )
+  tree = await render(page)
+  assert.equal(walk(tree).some((n) => n.type === 'button' && textOf(n) === '启用'), false, 'both jobs now offer 停用')
+
+  // 删除 is a Popconfirm (the memory-clear pattern), never a confirm dialog.
+  const dels = walk(tree).filter((n) => n.props && typeof n.props.onConfirm === 'function' && String(n.props.title).includes('删除这个定时任务'))
+  assert.equal(dels.length, 2, 'every row must guard its delete with a Popconfirm')
+  dels[0].props.onConfirm()
+  await sleep(10)
+  assert.deepEqual(
+    callsOf('agentCron').filter((c) => c.args.op === 'remove').map((c) => c.args),
+    [{ agentId: 'a1', op: 'remove', jobId: 'c1' }],
+  )
+  tree = await render(page)
+  assert.ok(hasText(tree, '定时任务 · 1 条'), 'the count must follow the removal')
+  assert.equal(hasText(tree, '每日简报'), false, 'a removed job must not render')
+  assert.equal(
+    walk(tree).filter((n) => n.props && String(n.props.title || '').includes('删除这个定时任务')).length,
+    1,
+    'the surviving job keeps its Popconfirm',
+  )
+})
+
+await check('cron: zh+en copy keys present; no window.confirm / Modal.* helper, one Modal', () => {
+  const zhBlock = source.slice(source.indexOf('    zh: {'), source.indexOf('    en: {'))
+  const enEnd = source.indexOf('\n  }', source.indexOf('    en: {'))
+  const enBlock = source.slice(source.indexOf('    en: {'), enEnd)
+  for (const key of [
+    'cron.title',
+    'cron.count',
+    'cron.untitled',
+    'cron.next',
+    'cron.last',
+    'cron.never',
+    'cron.enable',
+    'cron.disable',
+    'cron.run',
+    'cron.delete',
+    'cron.deleteConfirm',
+    'cron.status.ok',
+    'cron.status.fail',
+    'cron.status.skipped',
+    'cron.status.running',
+  ]) {
+    assert.ok(zhBlock.includes(`'${key}'`), `zh copy is missing '${key}'`)
+    assert.ok(enBlock.includes(`'${key}'`), `en copy is missing '${key}'`)
+  }
+  assert.ok(source.includes("call('agentCron'"), 'the block must read the jobs through PORT A agentCron')
+  assert.ok(/op: 'list'/.test(source), 'the list op is missing')
+  assert.ok(source.includes('h(CronSection, {'), 'the edit view must render the cron block')
+  assert.ok(source.includes("act('toggle'") && source.includes("act('run'") && source.includes("act('remove'"), 'the three row actions are missing')
+  assert.equal(/window\.confirm/.test(source), false, 'window.confirm must not appear')
+  assert.equal(/\bModal\s*\.\s*(?:confirm|info|success|error|warning|destroyAll)\b/.test(source), false, 'a Modal.* helper must not appear')
+  assert.equal((source.match(/\bantd\.Modal\b/g) || []).length, 1, 'only the create flow may hold a Modal')
 })
 
 await check('a reason code renders through the copy table; detail appended; unknown codes verbatim', async () => {

@@ -47,6 +47,10 @@
 //   status | channelCall({channel, method, args})
 //   agentMemory({agentId, op}) — the selected agent's memory: op 'list' reads it
 //   (entries are written by chatting with the agent), op 'clear' wipes it.
+//   agentCron({agentId, op, jobId?}) — one agent's OWN scheduled tasks: op 'list'
+//   reads them (jobs are created by chatting with the agent, never here),
+//   'toggle' flips enabled, 'remove' deletes, 'run' fires now. The block renders
+//   only when the agent has jobs; the delivery target never reaches the page.
 // skillsAdd / bindingsAdd / bindingsRemove no longer exist — own skills are
 // created BY CHATTING with the agent, channels are bound by channelSet.
 //
@@ -133,6 +137,21 @@ return (ctx) => {
       'mem.count': '{n} 条',
       'mem.clear': '清空记忆',
       'mem.clearConfirm': '清空这个智能体的记忆？它自己写下的内容会全部删掉，之后重新积累。',
+      'cron.title': '定时任务',
+      'cron.count': '{n} 条',
+      'cron.untitled': '未命名任务',
+      'cron.next': '下次',
+      'cron.last': '上次',
+      'cron.never': '未运行',
+      'cron.enable': '启用',
+      'cron.disable': '停用',
+      'cron.run': '立即执行',
+      'cron.delete': '删除',
+      'cron.deleteConfirm': '删除这个定时任务？删掉后就不会再触发，已经积累的执行记录也会一起清除。',
+      'cron.status.ok': '成功',
+      'cron.status.fail': '失败',
+      'cron.status.skipped': '已跳过',
+      'cron.status.running': '执行中',
       'ch.pick': '选择渠道',
       'ch.hint': '一个智能体绑一个渠道：选中它，再把下面的凭证填完或扫码。这个渠道收到的消息由这个智能体回答。',
       'ch.advanced': '高级',
@@ -229,6 +248,21 @@ return (ctx) => {
       'mem.count': '{n} entries',
       'mem.clear': 'Clear memory',
       'mem.clearConfirm': 'Clear this agent’s memory? Everything it wrote for itself is removed; it collects again from scratch.',
+      'cron.title': 'Scheduled',
+      'cron.count': '{n}',
+      'cron.untitled': 'Untitled task',
+      'cron.next': 'Next',
+      'cron.last': 'Last',
+      'cron.never': 'Never',
+      'cron.enable': 'Enable',
+      'cron.disable': 'Disable',
+      'cron.run': 'Run now',
+      'cron.delete': 'Delete',
+      'cron.deleteConfirm': 'Delete this scheduled task? It will stop firing and its run history is removed too.',
+      'cron.status.ok': 'OK',
+      'cron.status.fail': 'Failed',
+      'cron.status.skipped': 'Skipped',
+      'cron.status.running': 'Running',
       'ch.pick': 'Channel',
       'ch.hint': 'One channel per agent: pick it, then finish the form or scan below. Messages that arrive on it run as this agent.',
       'ch.advanced': 'Advanced',
@@ -2086,6 +2120,140 @@ return (ctx) => {
     )
   }
 
+  // ── scheduled tasks section (edit view only) ──────────────────────────────
+  // One agent's OWN cron store. Jobs are created by CHATTING with the agent (the
+  // agent-cron tool), so this block never offers a create form: it reads PORT A
+  // `agentCron` ({agentId, op: 'list' | 'toggle' | 'remove' | 'run'}) and renders
+  // NOTHING when the agent has no jobs — count-gated exactly like the memory
+  // clear button. The service hides the delivery target (peerKey/chatId), so only
+  // the human schedule text and the run stamps ever reach the page.
+
+  const CronSection = ({ agent, busy, setBusy, onError }) => {
+    const agentId = agent ? String(agent.id) : ''
+    const [snap, setSnap] = React.useState(null)
+    const [loaded, setLoaded] = React.useState(false)
+    // The service returns {count, max, jobs:[…]}; a missing/NaN count falls back
+    // to the list length so the block can never show a stale number.
+    const readList = (res) => {
+      const jobs = (Array.isArray(res && res.jobs) ? res.jobs : []).filter((j) => j && j.id)
+      const n = Math.floor(Number(res && res.count))
+      return { count: Number.isFinite(n) && n >= 0 ? n : jobs.length, jobs: jobs }
+    }
+    const load = () => {
+      if (!agentId) return Promise.resolve(null)
+      return call('agentCron', { agentId: agentId, op: 'list' })
+        .then((res) => {
+          setSnap(readList(res))
+          setLoaded(true)
+          return res
+        })
+        .catch((e) => {
+          setLoaded(true)
+          onError(errText(e))
+          return null
+        })
+    }
+    // Reset BEFORE the read so the previous agent's rows never linger under the
+    // new one (`loaded` keeps an empty block from flashing mid-flight).
+    React.useEffect(() => {
+      let alive = true
+      setSnap(null)
+      setLoaded(false)
+      if (!agentId) return () => { alive = false }
+      call('agentCron', { agentId: agentId, op: 'list' })
+        .then((res) => {
+          if (!alive) return
+          setSnap(readList(res))
+          setLoaded(true)
+        })
+        .catch((e) => {
+          if (!alive) return
+          setLoaded(true)
+          onError(errText(e))
+        })
+      return () => { alive = false }
+    }, [agentId])
+    if (!agentId) return null
+    const jobs = (snap && snap.jobs) || []
+    const count = snap ? snap.count : 0
+    if (!loaded || count <= 0 || jobs.length === 0) return null
+
+    const act = (op, job) => {
+      setBusy(true)
+      onError('')
+      return call('agentCron', { agentId: agentId, op: op, jobId: String((job && job.id) || '') })
+        .then(() => load())
+        .catch((e) => onError(errText(e)))
+        .finally(() => setBusy(false))
+    }
+    // No name ⇒ the prompt's FIRST line, so a long prompt never blows the row up.
+    const titleOf = (job) => {
+      const name = String((job && job.name) || '').trim()
+      if (name) return name
+      const first = String((job && job.prompt) || '').split('\n')[0].trim()
+      return first || tk('cron.untitled')
+    }
+    // A known status is localized; an unknown code is shown verbatim (like the
+    // channel reason codes) so a new backend status is still visible.
+    const statusText = (code) => {
+      const c = String(code || '')
+      if (!c) return ''
+      const table = uiLang() === 'zh' ? COPY.zh : COPY.en
+      return Object.prototype.hasOwnProperty.call(table, 'cron.status.' + c) ? table['cron.status.' + c] : c
+    }
+    // nextRunAt / lastRunAt arrive as a local stamp or a ms epoch; 0/empty = none.
+    const stamp = (v) => {
+      if (v === null || v === undefined || v === '') return ''
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        try {
+          return new Date(v).toLocaleString()
+        } catch {
+          return String(v)
+        }
+      }
+      const s = String(v)
+      return s === '0' ? '' : s
+    }
+    const metaLine = (job) => {
+      const next = stamp(job.nextRunAt)
+      const at = stamp(job.lastRunAt)
+      const status = statusText(job.lastStatus)
+      const nextPart = `${tk('cron.next')} ${next || tk('cron.never')}`
+      const lastPart = `${tk('cron.last')} ${at ? at + ' ' : ''}${status || tk('cron.never')}`
+      return `${nextPart} · ${lastPart}`
+    }
+    const row = (job) => {
+      const enabled = job.enabled === true
+      return h(
+        'div',
+        { key: String(job.id), style: { padding: '8px 0', borderTop: '1px solid var(--ft-border, #e5e7eb)' } },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
+          h(Text, { strong: true, style: { fontSize: 13 } }, titleOf(job)),
+          h(Text, { type: 'secondary', style: { fontSize: 12 } }, String((uiLang() === 'en' ? job.scheduleTextEn : job.scheduleText) || job.scheduleText || '')),
+        ),
+        h('div', { style: { fontSize: 12, color: '#8c8c8c', marginTop: 2 } }, metaLine(job)),
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, flexWrap: 'wrap' } },
+          h(Btn, { size: 'small', disabled: busy, onClick: () => void act('toggle', job) }, tk(enabled ? 'cron.disable' : 'cron.enable')),
+          h(Btn, { size: 'small', disabled: busy, onClick: () => void act('run', job) }, tk('cron.run')),
+          // Removing a job is destructive and irreversible from this page: the
+          // same Popconfirm second-confirm pattern the memory clear uses — no
+          // browser confirm dialog, no dialog helper.
+          h(
+            Popconfirm,
+            { title: tk('cron.deleteConfirm'), onConfirm: () => void act('remove', job), okText: tk('common.ok'), cancelText: tk('common.cancel') },
+            h(Btn, { size: 'small', danger: true, disabled: busy }, tk('cron.delete')),
+          ),
+        ),
+      )
+    }
+    const header = `${tk('cron.title')} · ${String(tk('cron.count')).replace('{n}', String(count))}`
+    return h('div', { style: { marginTop: 12 } }, folds('cron.layers', [fold('cron.jobs', h(Text, { strong: true, style: { fontSize: 13 } }, header), jobs.map(row))]))
+  }
+
   const setErrorClean = (onError) => {
     if (typeof onError === 'function') onError('')
   }
@@ -2670,6 +2838,12 @@ return (ctx) => {
             onSaved: () => void refresh(),
           }),
           h(MemorySection, {
+            agent: selected,
+            busy: busy,
+            setBusy: setBusy,
+            onError: setError,
+          }),
+          h(CronSection, {
             agent: selected,
             busy: busy,
             setBusy: setBusy,

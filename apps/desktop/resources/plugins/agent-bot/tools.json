@@ -104,6 +104,60 @@
         },
         "required": ["query"]
       }
+    },
+    {
+      "name": "agent-cron",
+      "kind": "native",
+      "description": "Manage THIS conversation's agent's own scheduled tasks (定时任务) — the ones that fire an unattended run LATER and deliver the result back into this same chat. The agent is resolved from the current conversation: never ask the user for an id, and never pass one.\\n\\nactions: list (default) | get | create | update | delete | enable | disable | run. create needs prompt + schedule-kind (interval with every-minutes, daily with at HH:MM, weekly with days 0=Sun…6=Sat + at, once with once-at ISO8601). get/update/delete/enable/disable/run need job-id (take it from list). update changes only the fields you pass. run starts one immediately in this chat and returns at once — do NOT await the result. The reply is delivered back to this chat automatically; never promise to send it yourself.\\n\\n管理当前对话这个智能体自己的定时任务（会在之后自动执行、并把结果发回这个聊天）。智能体从当前会话确定，不要让用户提供 id，也不要自己传。create 需要 prompt + schedule-kind（interval+every-minutes / daily+at / weekly+days+at / once+once-at）；其余 action 需要 job-id。run 会立刻在本对话里执行一次并立即返回，不要等结果；结果会自动发回本聊天，不要自己承诺发送。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["list", "get", "create", "update", "delete", "enable", "disable", "run"],
+            "description": "list = show this agent's tasks (default); get = one task; create = new task; update = change fields; delete = remove; enable/disable = toggle; run = fire it now in this chat."
+          },
+          "job-id": {
+            "type": "string",
+            "description": "The task id from action:\"list\" (e.g. c1). Required for get/update/delete/enable/disable/run."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "What to do when the task fires (≤4000 chars) — the goal text of the scheduled run. Required for create."
+          },
+          "schedule-kind": {
+            "type": "string",
+            "enum": ["interval", "daily", "weekly", "once"],
+            "description": "interval = every N minutes; daily = every day at HH:MM; weekly = chosen weekdays at HH:MM; once = one ISO8601 instant."
+          },
+          "every-minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "For interval: minutes between runs (minimum 1)."
+          },
+          "at": {
+            "type": "string",
+            "description": "For daily/weekly: 24h HH:MM, e.g. 09:30."
+          },
+          "days": {
+            "type": "string",
+            "description": "For weekly: comma-separated weekdays, 0=Sunday…6=Saturday, e.g. \"1,3,5\"."
+          },
+          "once-at": {
+            "type": "string",
+            "description": "For once: an ISO8601 instant, e.g. 2026-10-02T09:00:00+08:00."
+          },
+          "name": {
+            "type": "string",
+            "description": "Optional short label shown in the UI (≤200 chars); empty shows the prompt's first line."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Optional: enable/disable the task (update). New tasks are enabled."
+          }
+        },
+        "required": ["action"]
+      }
     }
   ]
 }
