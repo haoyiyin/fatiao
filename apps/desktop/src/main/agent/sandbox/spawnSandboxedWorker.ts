@@ -211,6 +211,12 @@ export function buildWorkerEnv(extra: Record<string, string>): NodeJS.ProcessEnv
     // the worker under the same name the parent used (see winToken.ts
     // denyAdminEnabled + evaluateTokenHardening opts.denyAdmin).
     'FATIAO_TOKEN_DENY_ADMIN',
+    // Office engine CLI (P1-C3): the host exports the bundled launcher's absolute
+    // path at boot (index.ts bootstrap). PATH is already forwarded above and already
+    // carries the prepended <resources>/office/bin, so this single variable is the
+    // only addition needed for the skills' Python to resolve the engine — no other
+    // host state crosses into the worker for it.
+    'FATIAO_OFFICE_CLI',
   ]
   const env: NodeJS.ProcessEnv = {}
   for (const k of pass) {

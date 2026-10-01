@@ -31,6 +31,12 @@ files:
   - package.json
   - build/icon.ico
   - build/icon.png
+  # The engine platform packages (@deepseek-ai/libreoffice-kit-<target>) are production deps of
+  # the kit, so electron-builder would copy them into app.asar by default — a second, ~182 MB
+  # copy of the engine *inside* the archive (and asar-packed native binaries cannot execute
+  # anyway). 引擎一律经 resources/office/<platform>/ 随包（见 extraResources 与
+  # scripts/stage-office-engine.mjs），所以这里必须排除。
+  - '!node_modules/@deepseek-ai/libreoffice-kit-*/**'
 asar: true
 extraResources:
   - from: resources/skills
@@ -59,6 +65,13 @@ extraResources:
   - from: dist-helper-x64
     to: steam-helper-x64
 asarUnpack:
+  # 引擎包本体必须解包到 app.asar.unpacked：kit 用 lstatSync(p,{throwIfNoEntry:false}) 判断
+  # 平台包是否存在，而在 asar 内 Electron 的补丁实现返回 null（不是 undefined），
+  # 于是「本机没有的原生包」被读成「已安装」→ CLI 报 "Installed LibreOfficeKit package is
+  # incomplete"，不再回退到随包的 wasm 引擎（P1-C3 在 Linux 实测）。解包后探测走真实
+  # 文件系统，能正确判断「没有原生包 → 用 wasm」。注意只解包 kit 本体（~300 KB），
+  # 平台引擎包见下面的 files 排除项，不要一起解包。
+  - "**/node_modules/@deepseek-ai/libreoffice-kit/**"
   - "**/*.node"
   - "**/*.dylib"
   - "**/koffi/**"

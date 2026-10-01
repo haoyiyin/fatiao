@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """Render every slide of a .pptx to per-slide PNG images.
 
-Pipeline: LibreOffice (soffice --headless --convert-to pdf) turns the deck
-into a PDF, then poppler (pdftoppm, or pdftocairo as an alternate) splits
-the PDF into one PNG per slide.
+Pipeline: an office backend turns the deck into a PDF, then poppler (pdftoppm, or
+pdftocairo as an alternate) splits the PDF into one PNG per slide.
+
+The office backend is resolved once, by the shared helper
+(fatiao-docs/scripts/office/soffice.py -> resolve_office_cli):
+  * the engine CLI bundled with the app -- `dsoffice convert --input … --output …`
+  * a user-installed LibreOffice -- `soffice --headless --convert-to pdf --outdir …`
+Those two take *different arguments*, and the helper (run_office +
+engine_convert_args) is what keeps the shapes apart; this script never builds a
+`soffice` command line itself.
 
 Output is JSON. When both tools are present:
   {"rendered": true, "files": ["render/slide-1.png", ...]}
-When either tool is missing the script still exits 0 and reports:
-  {"rendered": false, "missing": ["soffice"], "guidance": "..."}
+When a tool is missing the script still exits 0 and reports:
+  {"rendered": false, "missing": ["office-engine-or-soffice"], "guidance": "..."}
 so callers can degrade gracefully (fall back to pptx_read.py --outline).
 """
 import argparse
@@ -18,6 +25,7 @@ import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 try:  # UTF-8 console + interpreter candidates; same directory as this script
     from runner import reconfigure_stdio
@@ -26,41 +34,99 @@ except ImportError:  # pragma: no cover - defensive only
         pass
 import tempfile
 
+_HERE = Path(__file__).resolve().parent
+_SKILLS_ROOT = _HERE.parent.parent  # <skills>/<slug>/scripts -> <skills>
+
+# What `missing` names when neither the bundled engine nor LibreOffice is around.
+MISSING_OFFICE = "office-engine-or-soffice"
+
+
+def _office_helper():
+    """The shared `office.soffice` module (owned by the fatiao-docs skill), or None.
+
+    A skill script only has its OWN scripts dir on sys.path, so the sibling
+    fatiao-docs scripts dir has to be added before `import office`. Lazy (not at
+    import time) so a missing helper degrades to `rendered: false` instead of a
+    traceback.
+    """
+    try:
+        from office import soffice
+
+        return soffice
+    except ImportError:
+        pass
+    sibling = _SKILLS_ROOT / "fatiao-docs" / "scripts"
+    try:
+        if (sibling / "office" / "soffice.py").is_file():
+            sys.path.insert(0, str(sibling))
+            from office import soffice
+
+            return soffice
+    except OSError:  # pragma: no cover - defensive
+        pass
+    return None
+
 
 def find_tools():
-    """Return (soffice, splitter, missing) using shutil.which."""
-    soffice = shutil.which("soffice")
+    """Return (office_backend, splitter, missing).
+
+    `office_backend` is the shared helper's `resolve_office_cli()` result, or None
+    when neither the engine nor LibreOffice can be found.
+    """
+    office = _office_helper()
+    backend = office.resolve_office_cli() if office is not None else None
     splitter = shutil.which("pdftoppm") or shutil.which("pdftocairo")
     missing = []
-    if not soffice:
-        missing.append("soffice")
+    if backend is None:
+        missing.append(MISSING_OFFICE)
     if not splitter:
         missing.append("pdftoppm (or pdftocairo)")
-    return soffice, splitter, missing
+    return backend, splitter, missing
+
+
+def _to_pdf(pptx_path, work_dir, timeout=300):
+    """Deck -> PDF through whichever office backend is resolved; returns the PDF path.
+
+    Its own function so the dispatch can be asserted directly: the engine wants
+    `convert --input X --output Y` (a path that must not exist yet) while
+    LibreOffice wants `--convert-to pdf --outdir D` and names the output itself.
+    """
+    office = _office_helper()
+    if office is None:
+        raise SystemExit("the shared office helper (fatiao-docs skill) is not installed")
+    backend = office.resolve_office_cli()
+    if backend is None:
+        raise SystemExit(office.office_cli_missing_message())
+
+    pdf_path = os.path.join(work_dir, os.path.splitext(os.path.basename(pptx_path))[0] + ".pdf")
+    if backend.kind == "engine":
+        args = office.engine_convert_args(pptx_path, pdf_path)
+    else:
+        args = ["--headless", "--convert-to", "pdf", "--outdir", work_dir, pptx_path]
+
+    proc = office.run_office(
+        args, timeout=timeout, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", backend=backend)
+    if proc.returncode != 0 or not os.path.exists(pdf_path):
+        detail = (proc.stderr or "").strip() or f"exited {proc.returncode}"
+        raise SystemExit(f"office PDF conversion failed: {detail}")
+    return pdf_path
 
 
 def render(pptx_path, out_dir, prefix, dpi):
-    soffice, splitter, missing = find_tools()
+    _, splitter, missing = find_tools()
     if missing:
         return {
             "rendered": False, "missing": missing,
-            "guidance": "Install LibreOffice (soffice) and poppler-utils "
-                        "(pdftoppm/pdftocairo) to render slides. Without "
-                        "them, verify decks with pptx_read.py --outline "
-                        "instead.",
+            "guidance": "Install LibreOffice or the app's bundled office engine "
+                        "(dsoffice), plus poppler-utils (pdftoppm/pdftocairo), to "
+                        "render slides. Without them, verify decks with "
+                        "pptx_read.py --outline instead.",
         }
 
     os.makedirs(out_dir, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
-        proc = subprocess.run(
-            [soffice, "--headless", "--convert-to", "pdf",
-             "--outdir", tmp, pptx_path],
-            capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=300)
-        pdfs = glob.glob(os.path.join(tmp, "*.pdf"))
-        if proc.returncode != 0 or not pdfs:
-            raise SystemExit(f"soffice PDF conversion failed: {proc.stderr}")
-        pdf = pdfs[0]
+        pdf = _to_pdf(pptx_path, tmp)
         out_prefix = os.path.join(out_dir, prefix)
         proc = subprocess.run(
             [splitter, "-png", "-r", str(dpi), pdf, out_prefix],

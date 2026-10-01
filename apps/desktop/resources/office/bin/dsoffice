@@ -1,0 +1,123 @@
+#!/bin/sh
+# dsoffice — launch the LibreOffice engine CLI that ships inside the app.
+# POSIX sibling of dsoffice.cmd; the desktop host exports FATIAO_OFFICE_CLI
+# pointing at this file and prepends its directory to PATH.
+#
+# WHY A LAUNCHER AT ALL
+# The engine payload (@deepseek-ai/libreoffice-kit-<platform>, 145-190 MB) is an
+# electron-builder *extraResource*, while the kit body that owns lib/cli.js lives
+# in the app's own module tree. The kit locates the engine by npm module name --
+# `require.resolve('@deepseek-ai/libreoffice-kit-<target>/package.json')` -- and its
+# public API has no path or env override. The only supported seam is therefore
+# Node's own NODE_PATH, and the LEVEL matters: every NODE_PATH entry is searched as
+# if it were itself a node_modules directory, so the entry has to be
+# `…/office/<platform>/node_modules` (not its parent -- measured in P1-C2).
+#
+# WHY ELECTRON AND NOT `node`
+# In a packaged build the kit body sits inside app.asar, and asar support exists
+# only in Electron's own Node fork. Measured on Electron 44: under
+# ELECTRON_RUN_AS_NODE=1 the app binary loads an ESM entry from inside an .asar and
+# resolves bare specifiers through NODE_PATH; plain `node` fails on the archive.
+# ELECTRON_RUN_AS_NODE=1 makes the app binary behave as plain Node -- same
+# precedent as the steam helper (src/main/workshop/steamHelper/helperHost.ts).
+#
+# DEVELOPER / TEST OVERRIDES
+#   FATIAO_OFFICE_ELECTRON  explicit Electron (or plain node) binary
+#   FATIAO_OFFICE_KIT_CLI   explicit path to the kit's lib/cli.js
+#   FATIAO_NODE             extra NODE_PATH entry, appended after the staged dir
+#
+# Everything the launcher cannot find is a hard error with a non-zero exit: a
+# silent no-op would look like a conversion that succeeded and produced nothing.
+set -u
+
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)   # <resources>/office/bin
+OFFICE_DIR=$(dirname -- "$HERE")                     # <resources>/office
+RESOURCES=$(dirname -- "$OFFICE_DIR")                # <resources>
+REPO=$(CDPATH= cd -- "$RESOURCES/../../.." && pwd) || REPO=''
+
+fail() {
+  echo "dsoffice: $1" >&2
+  exit "${2:-1}"
+}
+
+# ── the staged platform directory (its name is the platform id everywhere) ─────
+case "$(uname -s 2>/dev/null)" in
+  Darwin)
+    case "$(uname -m 2>/dev/null)" in
+      arm64|aarch64) PLATFORM=darwin-arm64 ;;
+      *)             PLATFORM=darwin-x64 ;;
+    esac
+    ;;
+  Linux)
+    PLATFORM=linux-x64
+    ;;
+  *)
+    fail "unsupported platform '$(uname -s 2>/dev/null)': this POSIX launcher covers Linux and macOS (use dsoffice.cmd on Windows)" 3
+    ;;
+esac
+
+# ── the engine payload must be staged, or there is nothing to launch ───────────
+STAGED_MODULES="$OFFICE_DIR/$PLATFORM/node_modules"
+if [ ! -d "$STAGED_MODULES/@deepseek-ai" ]; then
+  fail "engine payload is not staged: $STAGED_MODULES/@deepseek-ai is missing. Stage it with 'node apps/desktop/scripts/stage-office-engine.mjs --platform $PLATFORM' or reinstall the app." 4
+fi
+
+# ── NODE_PATH: the staged node_modules, plus any dev/test extras ───────────────
+NODE_PATH_NEW="$STAGED_MODULES"
+if [ -n "${FATIAO_NODE:-}" ]; then
+  NODE_PATH_NEW="$NODE_PATH_NEW:$FATIAO_NODE"
+fi
+if [ -n "${NODE_PATH:-}" ]; then
+  NODE_PATH_NEW="$NODE_PATH_NEW:$NODE_PATH"
+fi
+
+# ── lib/cli.js: first hit wins. app.asar.unpacked is listed BEFORE app.asar on
+#    purpose: an engineer measured in this batch that the kit's engine probe cannot
+#    work when the kit body is loaded FROM inside an asar (Electron's asar-patched
+#    lstatSync answers null for a miss where the kit tests for undefined, so the
+#    absent linux-x64-glibc package reads as "installed but incomplete" instead of
+#    falling through to the shipped wasm engine). The virtual asar entry stays as a
+#    last-resort candidate; an unpacked kit is the packaged shape that works. ──────
+KIT_CLI="${FATIAO_OFFICE_KIT_CLI:-}"
+KIT_REL="node_modules/@deepseek-ai/libreoffice-kit/lib/cli.js"
+if [ -z "$KIT_CLI" ] && [ -f "$OFFICE_DIR/kit/lib/cli.js" ]; then
+  KIT_CLI="$OFFICE_DIR/kit/lib/cli.js"
+fi
+if [ -z "$KIT_CLI" ] && [ -f "$RESOURCES/app.asar.unpacked/$KIT_REL" ]; then
+  KIT_CLI="$RESOURCES/app.asar.unpacked/$KIT_REL"
+fi
+if [ -z "$KIT_CLI" ] && [ -f "$RESOURCES/app.asar" ]; then
+  KIT_CLI="$RESOURCES/app.asar/$KIT_REL"
+fi
+if [ -z "$KIT_CLI" ] && [ -n "$REPO" ] && [ -f "$REPO/$KIT_REL" ]; then
+  KIT_CLI="$REPO/$KIT_REL"
+fi
+if [ -z "$KIT_CLI" ] && [ -f "$STAGED_MODULES/@deepseek-ai/libreoffice-kit/lib/cli.js" ]; then
+  KIT_CLI="$STAGED_MODULES/@deepseek-ai/libreoffice-kit/lib/cli.js"
+fi
+if [ -z "$KIT_CLI" ]; then
+  fail "cannot locate the engine CLI ($KIT_REL): looked in <resources>/office/kit, app.asar[.unpacked], the staged tree and the dev repo. Set FATIAO_OFFICE_KIT_CLI to override." 5
+fi
+
+# ── the interpreter: the app's own Electron, else the dev checkout, else node ──
+ELECTRON_BIN="${FATIAO_OFFICE_ELECTRON:-}"
+if [ -z "$ELECTRON_BIN" ] && [ -x "$RESOURCES/../MacOS/Fatiao" ]; then
+  ELECTRON_BIN="$RESOURCES/../MacOS/Fatiao"
+fi
+if [ -z "$ELECTRON_BIN" ] && [ -x "$RESOURCES/../Fatiao.exe" ]; then
+  ELECTRON_BIN="$RESOURCES/../Fatiao.exe"
+fi
+if [ -z "$ELECTRON_BIN" ] && [ -n "$REPO" ] && [ -x "$REPO/node_modules/electron/dist/electron" ]; then
+  ELECTRON_BIN="$REPO/node_modules/electron/dist/electron"
+fi
+if [ -z "$ELECTRON_BIN" ]; then
+  ELECTRON_BIN=$(command -v node 2>/dev/null || true)
+fi
+if [ -z "$ELECTRON_BIN" ]; then
+  fail "no interpreter found: no Electron next to <resources>, no dev node_modules/electron, and no 'node' on PATH. Set FATIAO_OFFICE_ELECTRON." 6
+fi
+
+ELECTRON_RUN_AS_NODE=1
+export ELECTRON_RUN_AS_NODE
+export NODE_PATH="$NODE_PATH_NEW"
+exec "$ELECTRON_BIN" "$KIT_CLI" "$@"

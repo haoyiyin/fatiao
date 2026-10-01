@@ -14,12 +14,39 @@ skill at all. `deck.ps1` / `deck.sh` mirror the same candidate order in shell;
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 APP_NAME = "Fatiao"
+
+_HERE = Path(__file__).resolve().parent
+_SKILLS_ROOT = _HERE.parent.parent  # <skills>/<slug>/scripts -> <skills>
+
+
+def _office_helper():
+    """The shared `office.soffice` module (owned by the fatiao-docs skill), or None.
+
+    Same reason as in recalc.py / pptx_render.py: a skill script only has its OWN
+    scripts dir on sys.path, so the sibling fatiao-docs scripts dir has to be added
+    before `import office`. Never raises -- `doctor` must keep working without it.
+    """
+    try:
+        from office import soffice
+
+        return soffice
+    except ImportError:
+        pass
+    sibling = _SKILLS_ROOT / "fatiao-docs" / "scripts"
+    try:
+        if (sibling / "office" / "soffice.py").is_file():
+            sys.path.insert(0, str(sibling))
+            from office import soffice
+
+            return soffice
+    except OSError:  # pragma: no cover - defensive
+        pass
+    return None
 
 
 def reconfigure_stdio() -> None:
@@ -152,9 +179,13 @@ def probe_capabilities(python: Path | None = None) -> dict[str, object]:
                 info["python_pptx"] = proc.stdout.strip() or "unknown"
         except Exception:
             info["python_pptx"] = None
-    for name in ("soffice", "libreoffice"):
-        found = shutil.which(name)
-        if found:
-            info["libreoffice"] = found
-            break
+    info["office_backend"] = None
+    office = _office_helper()
+    backend = office.resolve_office_cli() if office is not None else None
+    if backend is not None:
+        # `libreoffice` keeps its historical key (deck.py doctor prints the line and
+        # SKILL.md's capability table mirrors it). It now names whichever backend won
+        # -- the bundled engine CLI is NOT LibreOffice, so the new key says which.
+        info["libreoffice"] = backend.argv[0]
+        info["office_backend"] = backend.kind
     return info

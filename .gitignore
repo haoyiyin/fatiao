@@ -42,7 +42,12 @@ apps/desktop/resources/officecli/
 # DeepSeek LibreOffice engine payload — materialised per platform by
 # scripts/stage-office-engine.mjs at packaging time (184 MB/平台, plus a
 # per-file receipt). Never committed; the packaging gate re-stages and re-hashes.
-apps/desktop/resources/office/
+#
+# The payload dirs are excluded one level down instead of the directory itself, so the
+# hand-written launcher shims in office/bin/ stay tracked — git cannot re-include a file
+# whose parent directory is excluded, and `office/` would have excluded them with it.
+apps/desktop/resources/office/*
+!apps/desktop/resources/office/bin/
 apps/desktop/dist-electron/
 apps/desktop/dist/
 apps/desktop/.cache/

@@ -504,6 +504,7 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     print(f"version={info['version']}")
     print(f"python-pptx={info['python_pptx'] or 'MISSING'}")
     print(f"libreoffice={info['libreoffice'] or 'MISSING'}")
+    print(f"office-backend={info.get('office_backend') or 'MISSING'}")
     print("capabilities:")
     print("  scaffold / slots / lint / check / inline: ok (stdlib only, always available)")
     if info["python_pptx"]:
@@ -511,9 +512,11 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     else:
         print("  pptx_read / pptx_edit: MISSING python-pptx (only needed to read/edit an existing .pptx)")
     if info["libreoffice"]:
-        print(f"  pptx_render: ok ({info['libreoffice']})")
+        which = info.get("office_backend") or "soffice"
+        print(f"  pptx_render: ok ({which}: {info['libreoffice']})")
     else:
-        print("  pptx_render: MISSING LibreOffice (fallback: export from the app's slides editor)")
+        print("  pptx_render: MISSING an office backend (bundled engine or LibreOffice); "
+              "fallback: export from the app's slides editor")
     print("interpreter candidates:" if not info["python"] else "candidate paths:")
     print(candidate_report())
     return 0

@@ -57,6 +57,7 @@ import { setupTray, setTrayLocale, destroyTray } from './tray'
 import { browserViewHost } from './browser/browserViewHost'
 import { setRunActivityObserver } from './agent/runRegistry'
 import { applyDarwinPathAugmentation } from './agent/pathAugment'
+import { applyOfficeCliEnv } from './artifact/officeCli'
 
 // BEGIN dataroot-helper
 /**
@@ -480,6 +481,17 @@ function createWindow(): void {
 // Only register main-process handlers if we hold the instance lock (invoked once
 // the lock is known — see the launch sequence above).
 function bootstrap(): void {
+  // Office engine CLI (P1-C3): export FATIAO_OFFICE_CLI and prepend
+  // <resources>/office/bin to process.env.PATH BEFORE any plugin host / sandbox worker
+  // spawns, so the skills' Python resolves the bundled engine before any user-installed
+  // LibreOffice (`soffice` stays reachable as the documented last-resort fallback, and is
+  // never removed from PATH). Strictly fail-closed: nothing is exported when the launcher
+  // is not on disk — a path to a missing file would turn "engine not bundled" into a
+  // spawn ENOENT, a worse diagnosis than the Python side's own clear message.
+  if (applyOfficeCliEnv(process.env)) {
+    console.log('[boot] office engine CLI:', process.env['FATIAO_OFFICE_CLI'])
+  }
+
   // POSIX PATH (plan 3.1): a Finder/Dock/Steam launch inherits launchd's minimal
   // PATH, so the agent shell cannot see Homebrew node/python3/brew/ffmpeg/yt-dlp.
   // Augment process.env.PATH BEFORE any plugin host / worker spawns. Strict no-op

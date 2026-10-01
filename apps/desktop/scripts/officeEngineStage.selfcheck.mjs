@@ -182,6 +182,23 @@ try {
         assert(to === `office/${from}`, `${yml}: resources/office/${from} must land at office/${from} (got ${to})`)
       }
     }
+    // 打包完整性：引擎只能在 resources/office/<platform>/ 里随包一份。平台引擎包是 kit 的
+    // production deps，不排除的话 electron-builder 会把它们再塞进 app.asar（多一份 ~182 MB，
+    // 而且 asar 里的原生二进制根本执行不了）。
+    for (const yml of ['electron-builder.yml', 'electron-builder.arm64.yml']) {
+      const text = readFileSync(join(REPO, 'apps', 'desktop', yml), 'utf8')
+      assert(
+        text.includes("- '!node_modules/@deepseek-ai/libreoffice-kit-*/**'"),
+        `${yml}: excludes the engine platform packages from the app bundle`,
+      )
+      // kit 本体必须解包：asar 内的 lstatSync 探测会把「不存在的原生包」读成「已安装」，
+      // 于是不回退到随包 wasm 引擎（实测报 Installed LibreOfficeKit package is incomplete）。
+      const unpack = text.slice(text.indexOf('asarUnpack:'))
+      assert(
+        /\*\*\/node_modules\/@deepseek-ai\/libreoffice-kit\/\*\*/.test(unpack.slice(0, unpack.indexOf('win:'))),
+        `${yml}: asar-unpacks the kit body (so its engine probe hits the real filesystem)`,
+      )
+    }
 
     // MPL-2.0 obligations: licences + corresponding sources + manifest ride along.
     const licenses = existsSync(join(pkgDir, 'licenses')) ? readdirSync(join(pkgDir, 'licenses')).sort() : []

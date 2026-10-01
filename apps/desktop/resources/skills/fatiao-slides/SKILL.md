@@ -336,7 +336,7 @@ bash "$SKILL/deck.sh" lint --help >/dev/null            # (launcher sanity; any 
 & $env:SKILL\deck.ps1 doctor                            # what is available on this machine
 # and the tools themselves:
 #   pptx_read.py   slides.pptx --outline | --notes | --images DIR
-#   pptx_render.py slides.pptx ./png      # needs LibreOffice (doctor says if it is there)
+#   pptx_render.py slides.pptx ./png      # bundled office engine, else LibreOffice (doctor reports which)
 #   pptx_edit.py   slides.pptx --replace-text "Old" "New"
 ```
 
@@ -344,7 +344,7 @@ bash "$SKILL/deck.sh" lint --help >/dev/null            # (launcher sanity; any 
 |---|---|---|
 | `pptx_read.py` outline/notes/images | `python-pptx` | run `deck.py doctor`; the field is optional for making decks |
 | `pptx_edit.py` replace-text | `python-pptx` | tell the user; do not hand-edit OOXML |
-| `pptx_render.py` | LibreOffice | fall back to exporting from the app's editor (`deck.py doctor` reports it) |
+| `pptx_render.py` | bundled office engine, else LibreOffice | fall back to exporting from the app's editor (`deck.py doctor` reports it) |
 
 Creating `.pptx` from scratch is out of scope: write HTML, export in the editor.
 
