@@ -55,7 +55,17 @@ extraResources:
     to: skills
   - from: resources/plugins
     to: plugins
-    filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}']
+    # 随包白名单（2026-10-02 定版）：安装包只带 7 个 locale-* 与 7 个能力包
+    # （crawl4ai / knowledge / cf-publish / ddgs / voice-input / computer-use / freeai）。
+    # 其余出厂包一律不随包，分两类：
+    #   workshop-only（不随包也不订阅） windows / desktop-pet / tavern
+    #   subscribe-only（不随包，新用户首启自动订阅工坊条目） agent-bot / agent-phone /
+    #     evolution / memory / models / automation / todo / deepseek-web / doubao-web /
+    #     subagent / fatiao-ai / web / ask / browser / file / prompt / three-tone-chime
+    #   —— 订阅通道 = src/main/workshop/autoSubscribe.ts + resources/workshop/catalog.json。
+    # filter 只能写「排除」，所以漏掉一个新包 = 它会静默进安装包（2.4GB 载荷）；
+    # check-crossplatform-config.selfcheck 把「磁盘包集合 = 白名单 ∪ 排除集合」钉死，漏即红。
+    filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}', '!agent-bot{,/**}', '!agent-phone{,/**}', '!evolution{,/**}', '!memory{,/**}', '!models{,/**}', '!automation{,/**}', '!todo{,/**}', '!deepseek-web{,/**}', '!doubao-web{,/**}', '!subagent{,/**}', '!fatiao-ai{,/**}', '!web{,/**}', '!ask{,/**}', '!browser{,/**}', '!file{,/**}', '!prompt{,/**}', '!three-tone-chime{,/**}']
   # 本地审批引擎的模型件（head.json + embed_worker.py，见 src/main/agent/approvalLocalEngine.ts）。
   # findApprovalModelDir() 先探 process.resourcesPath/approval-model；不进包则该目录不存在，
   # 引擎恒 escalate（安全但功能惰性 —— 打包实测才发现漏了这条）。Keep identical in both configs.

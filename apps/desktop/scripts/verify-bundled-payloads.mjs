@@ -18,6 +18,12 @@
 // (`resources/approval-model/`, staged by stage-approval-model.mjs). Both are extraResources
 // entries and both would otherwise ship hollow.
 //
+// With --dir it also verifies the INSTALLER CONTENT: the packaged resources/plugins tree must
+// hold exactly the bundled packs (locale-* + the payload/offline packs) and nothing else. The
+// extraResources filter is the only thing that decides that, and a filter regression is
+// invisible in the repo tree — every pack is always present here, so only the packaged tree
+// can prove it. (Config side: check-crossplatform-config.selfcheck.)
+//
 // Exit 0 = every declared payload is present, 1 = something is missing.
 
 import { createHash } from 'node:crypto'
@@ -511,6 +517,44 @@ for (const { slug, problems } of rows) {
   console.log(`  ${problems.length ? 'FAIL' : 'ok  '} ${slug.padEnd(width)}  ${problems.join('; ') || REQUIRED[slug].why}`)
 }
 
+// Installer content (--dir only): the packaged plugins tree must be exactly the bundled set.
+// Deliberately a separate counter — the summary below counts REQUIRED packs, not bundles.
+let bundleFailed = 0
+{
+  const BUNDLED_PACKS = [
+    'cf-publish',
+    'computer-use',
+    'crawl4ai',
+    'ddgs',
+    'freeai',
+    'knowledge',
+    'locale-ar',
+    'locale-es',
+    'locale-ja',
+    'locale-ko',
+    'locale-ru',
+    'locale-vi',
+    'locale-zh-hant',
+    'voice-input',
+  ]
+  if (argDir < 0) {
+    console.log(`  --   ${'bundle-set'.padEnd(width)}  not checked (repo tree: every pack is present by definition)`)
+  } else {
+    const found = existsSync(root)
+      ? readdirSync(root, { withFileTypes: true })
+          .filter((e) => e.isDirectory() && existsSync(join(root, e.name, 'plugin.json')))
+          .map((e) => e.name)
+      : []
+    const unexpected = found.filter((s) => !BUNDLED_PACKS.includes(s)).sort()
+    const absent = BUNDLED_PACKS.filter((s) => !found.includes(s)).sort()
+    const problems = []
+    if (unexpected.length) problems.push(`${unexpected.length} pack(s) that must NOT ship: ${unexpected.join(', ')}`)
+    if (absent.length) problems.push(`${absent.length} bundled pack(s) missing: ${absent.join(', ')}`)
+    bundleFailed = problems.length ? 1 : 0
+    console.log(`  ${problems.length ? 'FAIL' : 'ok  '} ${'bundle-set'.padEnd(width)}  ${problems.join('; ') || `exactly the ${BUNDLED_PACKS.length} bundled packs`}`)
+  }
+}
+
 // Office engine (per-platform payload tree, not a plugin pack).
 const officeFailed = officeRows.filter((r) => r.problems.length).length
 failed += officeFailed
@@ -524,6 +568,7 @@ failed += approval.problems.length ? 1 : 0
 console.log(`  ${approval.problems.length ? 'FAIL' : 'ok  '} ${'approval-model'.padEnd(width)}  ${approval.problems.join('; ') || approval.facts.join('; ')}`)
 
 console.log(`\nverify-bundled-payloads: ${rows.length - (failed - officeFailed - (approval.problems.length ? 1 : 0))}/${rows.length} plugin packs, ${officeRows.length - officeFailed}/${officeRows.length} office engine platform(s), approval-model ${approval.problems.length ? 'FAIL' : 'ok'} (root: ${root})`)
+if (argDir >= 0) console.log(`installer bundle set: ${bundleFailed ? 'FAIL' : `ok (${root})`}`)
 if (failed) {
   console.log('Packaging aborted: run the payload staging step (see AGENTS.md, "真随包") before building.')
 }
@@ -542,4 +587,4 @@ if (argDir >= 0) {
     console.log('  ok   worker        agentWorker.js')
   }
 }
-process.exit(failed || workerMissing ? 1 : 0)
+process.exit(failed || workerMissing || bundleFailed ? 1 : 0)

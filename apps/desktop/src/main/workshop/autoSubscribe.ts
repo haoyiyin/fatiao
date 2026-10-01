@@ -152,21 +152,22 @@ export function isFreshInstall(dataRoot: string, existsAt: (p: string) => boolea
   )
 }
 
-// Only windows is excluded: it is workshop-only (ships without the app).
-// deepseek-web / doubao-web ship AND auto-subscribe like freeai — seed gives
-// the offline baseline, the workshop subscription keeps the Steam copy in
-// sync for updates/reinstall.
-// The payload packs (knowledge, computer-use) ship their models/runtime
-// inside the app package *and* stay subscribed: the app copy makes the plugin usable
-// the moment Steam finishes installing, the subscription carries updates. The two must
-// therefore describe the same content - whenever the bundled payload changes, re-upload
-// the item, otherwise the startup sync replaces the bundled copy with the older one.
+// Which catalog entries a fresh install subscribes to. The installer itself carries only
+// the bundled set (7 locale packs + crawl4ai / knowledge / cf-publish / ddgs / voice-input /
+// computer-use / freeai), so for every other pack the subscription is the delivery channel:
+// the first launch with a Steam client available pulls them (marker
+// agent/workshop-auto-subscribed.json; no Steam → retried on the next launch). Bundled
+// packs stay subscribed too — the catalog entry is what carries updates/re-installs, so
+// whenever a bundled payload changes, re-upload the item, otherwise the startup sync
+// replaces the bundled copy with the older one. The two must describe the same content.
+//   subscribe-only (not bundled, MUST auto-subscribe): agent-bot, agent-phone, evolution,
+//     memory, models, automation, todo, deepseek-web, doubao-web, subagent, fatiao-ai, web,
+//     ask, browser, file, prompt, three-tone-chime.
+//   workshop-only (never bundled and never auto-subscribed — the user installs them from
+//     the market panel when wanted; the catalog entry is only the publication registry):
+//     windows = Win32 koffi family, desktop-pet = cosmetic, tavern = roleplay web page.
 // (The approval payload is NOT in this list: `resources/approval-model/` is not a plugin,
 // so it has no catalog entry and no workshop item — it ships with the app only.)
-// Workshop-only packs: never bundled and never auto-subscribed — the user
-// installs them from the workshop panel when wanted (windows = Win32 koffi
-// family, desktop-pet = cosmetic, tavern = roleplay web page). They keep their
-// catalog entry as the publication registry, not as a subscribe instruction.
 export const AUTO_SUBSCRIBE_SKIP_PLUGINS = new Set<string>(['windows', 'desktop-pet', 'tavern'])
 
 /**

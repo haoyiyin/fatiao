@@ -1445,10 +1445,13 @@ rmSync(importRoot, { recursive: true, force: true })
     const seedData = join(tmpdir(), 'fatiao-slot-demo-seed-' + process.pid)
     rmSync(seedData, { recursive: true, force: true })
     seedBundledPlugins(seedData)
-    // deepseek-web / doubao-web ship with the app. Workshop-only packs
-    // (windows = platform-specific koffi family, desktop-pet = cosmetic,
-    // tavern = roleplay web page) are never seeded — they arrive from the
-    // workshop (tavern via first-run auto-subscribe).
+    // Every pack the seed root holds is copied: in DEV that root is the repo tree, so all
+    // packs (subscribe-only ones included) land in dataRoot and the local workspace works
+    // offline. The installer only carries the bundled set (extraResources filter) and
+    // workshop-only packs — windows (platform-specific koffi family), desktop-pet
+    // (cosmetic), tavern (roleplay web page) — are never seeded at all: they arrive from
+    // the market panel (the subscribe-only ones are also pulled by first-run auto-subscribe
+    // on a real install).
     const SEED_SKIP = new Set(['windows', 'desktop-pet', 'tavern'])
     for (const slug of seedPacks) {
       if (SEED_SKIP.has(slug)) {
