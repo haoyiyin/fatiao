@@ -127,8 +127,11 @@ try {
     const b = doc.content.sheet.sheets[1].cells.map((c) => [c.ref, c.value.v])
     assert(b.some(([ref, v]) => ref === 'A1' && v === 'keep2'), 'second worksheet cells kept')
     assert(doc.sourcePath === 'book.xlsx', 'sourcePath recorded')
-    // conversion succeeded → original deleted inside the session cwd
-    assert(!existsSync(join(cwd, 'book.xlsx')), 'original .xlsx deleted after successful import')
+    // 2026-10-01: conversion succeeds but the original is KEPT (no delete-on-import) and a copy is
+    // preserved under artifacts/ so a later PDF export can re-render it with the engine.
+    assert(existsSync(join(cwd, 'book.xlsx')), 'original .xlsx KEPT after successful import')
+    assert(typeof doc.originalRef === 'string' && doc.originalRef.endsWith('.xlsx'), `originalRef recorded (${doc.originalRef})`)
+    assert(existsSync(join(root, doc.originalRef)), 'preserved original copy exists on disk')
   }
 
   console.log('artifactImport.selfcheck: all passed')

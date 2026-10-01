@@ -20,6 +20,8 @@ interface ArtifactData {
   sourcePath?: string
   /** P1-D1: dataRoot-relative ref to the engine-rendered fidelity preview of the imported original. */
   fidelityPdfRef?: string
+  /** P1-D1②: dataRoot-relative ref to the PRESERVED ORIGINAL copy of the imported Office file. */
+  originalRef?: string
 }
 
 interface FilePreviewState {
@@ -403,6 +405,16 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
                 ? '查看原件保真预览'
                 : 'View fidelity preview'}
           </Button>
+        </div>
+      ) : null}
+      {/* P1-D1②: the import also KEPT the original bytes (under dataRoot/artifacts) so "export PDF"
+          re-renders the file's OWN layout through the engine instead of re-setting our md/sheet model.
+          Plain fact label beside the fidelity note; same inline zh/en style as the rest of this view. */}
+      {data.originalRef ? (
+        <div className="ft-artifact-note" role="note">
+          {locale === 'zh'
+            ? '已保留原件（用于导出原件 PDF，导出时按原件排版渲染）'
+            : 'Original kept for fidelity PDF export (export re-renders the original layout)'}
         </div>
       ) : null}
       {showFidelity ? <PdfViewer artifactId={artifactId} /> : renderContent()}

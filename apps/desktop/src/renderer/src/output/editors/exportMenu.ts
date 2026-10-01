@@ -21,8 +21,12 @@ const PPTX_RE = /\.pptx?$/i
  * with `OFFICE_SOURCE_EXTS` in main/artifact/officeIngest.ts — the menu may only OFFER what the main
  * process will actually take the engine road for, otherwise 'export PDF' silently becomes printToPDF
  * and the user gets a re-set document while the UI implies fidelity.
+ *
+ * SYNC NOTE (why this is a hand-copied regex and not an import): the renderer bundle must not import
+ * main-process code, so the set is duplicated here. As of 2026-10-01 `OFFICE_SOURCE_EXTS` is the six
+ * Office families below.
  */
-const ENGINE_PDF_SRC_RE = /\.(docx|pptx|xlsx)$/i
+const ENGINE_PDF_SRC_RE = /\.(docx|xlsx|pptx|doc|xls|ppt)$/i
 
 export function exportMenuItemsFor({ format, sourcePath }: ExportMenuInput): ExportMenuSpec {
   if (format === 'app') return { mode: 'hidden' }

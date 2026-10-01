@@ -23,6 +23,8 @@ export interface DraftState {
   sourcePath?: string
   /** P1-D1: dataRoot-relative ref to the engine-rendered fidelity PREVIEW of the original, if any. */
   fidelityPdfRef?: string
+  /** P1-D1②: dataRoot-relative ref to the PRESERVED ORIGINAL copy of an imported Office file. */
+  originalRef?: string
   status: 'draft' | 'final' | undefined
   dirty: boolean
   saving: boolean
@@ -55,6 +57,7 @@ export function useArtifactDraft(artifactId: string): DraftState {
   const [format, setFormat] = useState<ArtifactFormat>('app')
   const [sourcePath, setSourcePath] = useState<string | undefined>(undefined)
   const [fidelityPdfRef, setFidelityPdfRef] = useState<string | undefined>(undefined)
+  const [originalRef, setOriginalRef] = useState<string | undefined>(undefined)
   const [status, setStatus] = useState<'draft' | 'final' | undefined>(undefined)
   const [applyEpoch, setApplyEpoch] = useState(0)
   const mountedRef = useRef(true)
@@ -101,6 +104,7 @@ export function useArtifactDraft(artifactId: string): DraftState {
           format?: ArtifactFormat
           sourcePath?: string
           fidelityPdfRef?: string
+          originalRef?: string
           status?: 'draft' | 'final'
           content?: unknown
         }
@@ -113,6 +117,8 @@ export function useArtifactDraft(artifactId: string): DraftState {
         if (typeof v.sourcePath === 'string') setSourcePath(v.sourcePath)
         // P1-D1: the fidelity preview ref rides along with the doc (absent unless the bypass ran).
         setFidelityPdfRef(typeof v.fidelityPdfRef === 'string' && v.fidelityPdfRef ? v.fidelityPdfRef : undefined)
+        // P1-D1②: the preserved-original ref rides along too (absent for non-Office / pre-existing cards).
+        setOriginalRef(typeof v.originalRef === 'string' && v.originalRef ? v.originalRef : undefined)
         if (v.status) setStatus(v.status)
         if (v.content) {
           const c = toEditorContent(v.content) as DraftContent
@@ -194,6 +200,7 @@ export function useArtifactDraft(artifactId: string): DraftState {
     format,
     sourcePath,
     fidelityPdfRef,
+    originalRef,
     status,
     dirty: view.dirty,
     saving: view.saving,

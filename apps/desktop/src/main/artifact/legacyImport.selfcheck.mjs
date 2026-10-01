@@ -11,7 +11,8 @@
  * A. the fixed chain, END TO END, ON REAL OLE FILES: a genuine BIFF8 `.doc`/`.xls`/`.ppt` (magic
  *    D0CF11E0A1B11AE1, NOT a renamed zip) is imported through `importSessionCwdFile` and the card's
  *    md / SheetModel / html is asserted to carry the fixture's own Chinese text, the FULL multi-sheet
- *    workbook, and the bold marker. The original is deleted on success (deleteSource contract).
+ *    workbook, and the bold marker. The original is KEPT and a copy is preserved under artifacts/
+ *    (2026-10-01: no delete-on-import), and the .doc digest then EXPORTS its PDF through the engine.
  * B. THE ANTI-`→txt` PROBE: the engine's own `.doc → .txt` product is generated next to ours and
  *    asserted to be MISSING the `**bold**` marker that our markdown carries. That is what makes "we
  *    took the OOXML detour, not the txt shortcut" a measured fact instead of a claim (plan §7.2).
@@ -25,9 +26,10 @@
  * D. blast radius: `.docx` and `.md` imports are UNAFFECTED by the engine being out of the picture.
  * E. `.wps` (engine cannot read it) → `E_OFFICE_UNSUPPORTED` + original kept; never a silent card.
  * F. no half-written products: no `fatiao-legacy-ooxml-*` dir survives any of the runs.
- * G. the pure tables stay honest: OFFICE_SOURCE_EXTS is still the three native imports (the D2
- *    decision to NOT widen the engine-PDF road), `planPdfExport` sends legacy to Chromium, and
- *    `importRouting` carries the normalize target / unsupported flag.
+ * G. the pure tables stay honest: since 2026-10-01 OFFICE_SOURCE_EXTS is all SIX Office families (the
+ *    engine-PDF road was widened by user decision together with "keep the original"), `planPdfExport`
+ *    sends every legacy digest to the engine, and `importRouting` carries the normalize target /
+ *    unsupported flag.
  *
  * FIXTURES: `mkdtempSync(<tmp>/fatiao-…)`, removed in a finally. The 145 MB payload is NOT copied —
  * the staged root under apps/desktop/resources/office/linux-x64 is used in place.
@@ -71,6 +73,7 @@ const { disposeConverter, convertWithEngine } = await import('./officeEngine')
 const { LEGACY_OFFICE_EXTS, isLegacyOfficeExt, legacyNormalizeTarget, isEngineUnsupportedOfficeExt, withNormalizedOoxml, WPS_NEEDS_ENGINE_MESSAGE } =
   await import('./legacyConvert')
 const { getImportRoute } = await import('./importRouting')
+const { exportArtifactFile } = await import('./export')
 const { docToDocx } = await import('./docxOoxml')
 const { sheetToXlsx } = await import('./xlsxOoxml')
 const { deckToPptx } = await import('./pptxOoxml')
@@ -212,11 +215,15 @@ try {
   ok(legacyNormalizeTarget('.csv') === null, 'an unsupported ext has no normalize target')
   ok(isEngineUnsupportedOfficeExt('.wps') && !isEngineUnsupportedOfficeExt('.doc'), '.wps is the declared unsupported family')
   ok(
-    OFFICE_SOURCE_EXTS.join(',') === '.docx,.pptx,.xlsx',
-    `the engine-PDF road is NOT widened by D2 (${OFFICE_SOURCE_EXTS.join(',')}) — a decision, not an oversight`,
+    OFFICE_SOURCE_EXTS.join(',') === '.docx,.xlsx,.pptx,.doc,.xls,.ppt',
+    `the engine-PDF road IS widened to all six Office families (2026-10-01 decision) (${OFFICE_SOURCE_EXTS.join(',')})`,
   )
-  ok(planPdfExport({ sourcePath: '别人给的.doc' }).road === 'chromium', 'a legacy digest exports its PDF on the Chromium road (stated consequence)')
-  ok(planPdfExport({ sourcePath: '别人给的.xls' }).road === 'chromium' && planPdfExport({ sourcePath: '别人给的.ppt' }).road === 'chromium', 'same for .xls/.ppt')
+  // (d) legacy digests now take the ENGINE road, not the Chromium re-set
+  ok(planPdfExport({ sourcePath: '别人给的.doc' }).road === 'engine', 'a .doc digest exports its PDF through the engine now')
+  ok(
+    planPdfExport({ sourcePath: '别人给的.xls' }).road === 'engine' && planPdfExport({ sourcePath: '别人给的.ppt' }).road === 'engine',
+    'same for .xls/.ppt',
+  )
   ok(getImportRoute('.doc', true).legacyTo === '.docx' && getImportRoute('.xls', true).legacyTo === '.xlsx' && getImportRoute('.ppt', true).legacyTo === '.pptx', 'the routing table carries the OOXML normalize target')
   ok(getImportRoute('.docx', true).legacyTo === null, 'a native import has no normalize step')
   ok(getImportRoute('.wps', true).unsupportedOffice === true && getImportRoute('.wps', true).office === false, '.wps is flagged unsupported AND never deleteable')
@@ -246,7 +253,23 @@ try {
     ok(md.includes('季度经营报告'), `the markdown carries the fixture heading (${JSON.stringify(md.slice(0, 40))})`)
     ok(md.includes('第一项要点'), 'the markdown carries the fixture list item')
     ok(md.includes('**增长显著**'), 'the markdown keeps the **bold** MARKER (our convertToMd output, not engine →txt)')
-    ok(!docImport.target || !existsSync(docImport.target), 'the original .doc is deleted after a successful conversion (deleteSource)')
+    ok(existsSync(docImport.target), 'the original .doc is KEPT after import (no delete-on-import since 2026-10-01)')
+    ok(
+      typeof docArt.originalRef === 'string' && existsSync(join(dataRoot, docArt.originalRef)),
+      `the preserved copy is stored under artifacts/ (${docArt.originalRef})`,
+    )
+    ok(
+      readFileSync(join(dataRoot, docArt.originalRef)).subarray(0, 8).toString('hex') === OLE_MAGIC,
+      'the preserved copy is the ORIGINAL OLE bytes, not the normalized OOXML',
+    )
+    // (d) end-to-end: a PDF export of the .doc digest goes through the ENGINE on the preserved copy —
+    // printToPDF would THROW headless, so real `%PDF-` bytes here prove the engine road was taken.
+    const docPdf = await exportArtifactFile(docArt, { ext: 'pdf' })
+    ok(
+      docPdf.ext === 'pdf' && docPdf.buffer.subarray(0, 5).toString('latin1') === '%PDF-',
+      `a .doc digest exports a real engine PDF (${docPdf.buffer.length} bytes)`,
+    )
+    ok(docPdf.degradations.length === 0, `the .doc engine PDF export carries no degradation (${JSON.stringify(docPdf.degradations)})`)
 
     // ── B. the anti-`→txt` probe: the engine CAN emit txt, and its txt LOSES the marker ───────────
     const txtOut = join(staging, 'engine-probe.txt')
@@ -272,7 +295,11 @@ try {
       sheets.some((s) => s.cells.some((c) => c.formula === '=1+2')),
       `formulas survive the .xls → .xlsx round trip (${JSON.stringify(sheets.flatMap((s) => s.cells.filter((c) => c.formula).map((c) => c.formula)))})`,
     )
-    ok(!existsSync(xlsImport.target), 'the original .xls is deleted after a successful conversion')
+    ok(existsSync(xlsImport.target), 'the original .xls is KEPT after import')
+    ok(
+      typeof xlsArt.originalRef === 'string' && existsSync(join(dataRoot, xlsArt.originalRef)),
+      `the .xls preserved copy is stored (${xlsArt.originalRef})`,
+    )
 
     // .ppt → engine → .pptx → convertPptxToHtml → deck html
     const pptImport = await importFixture('src.ppt', '演示.ppt')
@@ -282,7 +309,11 @@ try {
     const html = pptArt.content.html
     ok(html.includes('发条演示标题'), 'slide 1 text is in the html')
     ok(html.includes('第二页要点'), 'slide 2 text is in the html (every slide kept)')
-    ok(!existsSync(pptImport.target), 'the original .ppt is deleted after a successful conversion')
+    ok(existsSync(pptImport.target), 'the original .ppt is KEPT after import')
+    ok(
+      typeof pptArt.originalRef === 'string' && existsSync(join(dataRoot, pptArt.originalRef)),
+      `the .ppt preserved copy is stored (${pptArt.originalRef})`,
+    )
 
     ok(legacyTmpDirs().length === 0, `no fatiao-legacy-ooxml-* dir survives a successful run (${legacyTmpDirs().length})`)
   }

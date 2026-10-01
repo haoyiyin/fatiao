@@ -27,13 +27,16 @@ writeFileSync(docxPath, buf)
 const { importSessionCwdFile } = await jiti.import('./tools.ts')
 const { loadArtifact } = await jiti.import('./store.ts')
 
-// happy path: docx → md native, source deleted
+// happy path: docx → md native, source KEPT + a copy preserved under artifacts/ (2026-10-01)
 const meta = await importSessionCwdFile({ absPath: docxPath, sessionCwd, sessionId })
 assert.ok(meta, 'meta exists')
-assert.equal(existsSync(docxPath), false, 'source deleted after convert')
+assert.equal(existsSync(docxPath), true, 'source KEPT after convert (no delete-on-import since 2026-10-01)')
 const doc = await loadArtifact(meta.id)
 assert.equal(doc.content.format, 'document', 'converted to document')
 assert.ok(doc.content.markdown.includes('Hello'), 'markdown content')
+assert.equal(typeof doc.originalRef, 'string', 'originalRef recorded on the card')
+assert.ok(existsSync(join(dataRoot, doc.originalRef)), `preserved original copy exists (${doc.originalRef})`)
+assert.ok(readFileSync(join(dataRoot, doc.originalRef)).equals(buf), 'preserved copy bytes match the imported source')
 
 // failure path: malformed docx must keep source
 const badPath = join(sessionCwd, 'bad.docx')
@@ -41,6 +44,10 @@ writeFileSync(badPath, Buffer.from('not a zip'))
 const meta2 = await importSessionCwdFile({ absPath: badPath, sessionCwd, sessionId })
 assert.ok(meta2, 'bad file still gets card via file fallback')
 assert.equal(existsSync(badPath), true, 'bad source kept')
+const badDoc = await loadArtifact(meta2.id)
+assert.equal(badDoc.content.format, 'file', 'bad docx stays a file card')
+assert.equal(typeof badDoc.originalRef, 'string', 'the preserved copy is taken for ANY Office source, even a file-fallback card')
+assert.ok(existsSync(join(dataRoot, badDoc.originalRef)), 'the file-fallback copy is on disk')
 
 // jail: outside session file must be ignored
 const outside = join(tmpdir(), 'outside-'+Date.now()+'.docx')

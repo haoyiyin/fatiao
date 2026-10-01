@@ -12,17 +12,21 @@ function eq(a,b,l){ assert.equal(a,b,l); console.log('PASS',l) }
 // table
 eq(getImportRoute('.docx', true).target,'markdown','.docx→md')
 eq(getImportRoute('.docx', true).office,true,'docx office')
-eq(getImportRoute('.docx', true).deleteSource,true,'docx inSession delete')
+eq(getImportRoute('.docx', true).deleteSource,false,'docx inSession: source is KEPT now (2026-10-01, no delete-on-import)')
 eq(getImportRoute('.docx', false).deleteSource,false,'docx outSession keep')
 eq(getImportRoute('.DOCX', true).target,'markdown','case insensitive')
 eq(getImportRoute('.doc', true).via,'convertToMd','.doc via')
 eq(getImportRoute('.xlsx', true).target,'sheet','xlsx→sheet (all worksheets, not csv)')
 eq(getImportRoute('.xls', true).target,'sheet','xls→sheet (all worksheets, not csv)')
-eq(getImportRoute('.xlsx', true).office,true,'xlsx still office (source deleted on import)')
+eq(getImportRoute('.xlsx', true).office,true,'xlsx still office (a copy is preserved for the engine PDF road)')
 eq(getImportRoute('.xlsx', true).via,'convertSpreadsheet','xlsx via convertSpreadsheet')
 eq(getImportRoute('.XLSX', true).target,'sheet','xlsx case insensitive')
 eq(getImportRoute('.csv', true).office,false,'csv not office')
 eq(getImportRoute('.csv', true).deleteSource,false,'csv never delete')
+// 2026-10-01: NO extension deletes its source any more — every Office ext keeps it (and stores a copy).
+for (const e of ['.docx','.doc','.xlsx','.xls','.pptx','.ppt','.csv','.md','.html']) {
+  eq(getImportRoute(e, true).deleteSource, false, `no delete-on-import for ${e}`)
+}
 eq(getImportRoute('.pptx', true).target,'html','pptx→html')
 eq(getImportRoute('.ppt', true).office,true,'ppt office')
 eq(getImportRoute('.html', true).target,'html','html passthrough not office')
@@ -40,6 +44,10 @@ eq(getImportRoute('.md', true).via,null,'md no converter')
 eq(importResultMessage({converted:true, convertedTo:'markdown', deletedOriginal:true, lossy:true, warnings:[]}).includes('已转换为'),true,'msg converted')
 eq(importResultMessage({converted:false, deletedOriginal:false, lossy:false, warnings:[], reason:'bad'}),'bad','msg reason')
 eq(importResultMessage({converted:true, convertedTo:'csv', deletedOriginal:false, lossy:true, warnings:[]}).includes('CSV'),true,'msg csv')
+// 2026-10-01: an Office import that stored a copy says so; a plain non-Office import just says "原件保留".
+eq(importResultMessage({converted:true, convertedTo:'markdown', deletedOriginal:false, preservedCopy:true, lossy:true, warnings:[]}).includes('原件'),true,'msg keeps original')
+eq(importResultMessage({converted:true, convertedTo:'markdown', deletedOriginal:false, preservedCopy:true, lossy:true, warnings:[]}).includes('副本'),true,'msg preserved copy is named')
+eq(importResultMessage({converted:true, convertedTo:'markdown', deletedOriginal:false, lossy:false, warnings:[]}).includes('原件保留'),true,'msg non-office keeps original (no copy clause)')
 // sheet route: names every worksheet and says the preview shows the first one (never silent)
 {
   const msg = importResultMessage({converted:true, convertedTo:'sheet', deletedOriginal:true, lossy:true, warnings:[], sheetNames:['概览','明细','空表']})

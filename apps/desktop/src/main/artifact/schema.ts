@@ -105,6 +105,19 @@ export const ArtifactDocument = z.object({
    * keys — a field the schema does not know about disappears on the next read.
    */
   fidelityPdfRef: z.string().max(2048).optional(),
+  /**
+   * Preserved ORIGINAL bytes of an imported Office file, dataRoot-relative
+   * (e.g. `artifacts/<id>.orig.docx`), written once at import (2026-10-01 decision: keep the original
+   * so "import somebody's .docx, then export PDF" really takes the ENGINE — the source file's own
+   * layout — instead of falling back to Chromium re-setting our md/csv/html model).
+   *
+   * Additive + backward compatible: absent on every card imported before this field existed and on
+   * every self-produced artifact; `planPdfExport` still keys off `sourcePath`, so a card without it
+   * just has no live copy to render and takes the same fail-open road as before. Optional (not
+   * defaulted) so `loadDoc` round-trips old JSON unchanged and `artifactUpdate` literals that do not
+   * mention it stay valid.
+   */
+  originalRef: z.string().max(2048).optional(),
   pipelineVersion: z.number().int().min(0).optional(),
 })
 

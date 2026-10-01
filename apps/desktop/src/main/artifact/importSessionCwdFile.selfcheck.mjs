@@ -299,14 +299,18 @@ try {
       // A3: .docx now converts to document markdown via convertToMd; old spill path (file+previewRef) only when conversion fails.
       // Adapt selfcheck: handle both outcomes.
       if (c1s.format === 'document') {
-        // converted path: .docx → document (importRouting), source deleted on success. Dedup reuse via stat fails (file gone).
+        // converted path: .docx → document (importRouting). 2026-10-01: the source is KEPT (no
+        // delete-on-import) and a copy is preserved under artifacts/, so a re-import reuses instead of
+        // hitting a missing file.
         assert(typeof c1s.markdown === 'string' && c1s.markdown.length > 0, 'spill: docx converted to document markdown')
         assert(c1s.markdown.includes('Para A-0'), 'spill: markdown contains A marker')
-        // file was deleted after successful office convert (A3 deleteOriginal) — second import is null by design
+        assert(exS(spillFile), 'spill: docx source file KEPT after convert (no delete-on-import)')
+        assert(typeof d1.originalRef === 'string' && exS(j2(root, d1.originalRef)), `spill: preserved original copy exists (${d1.originalRef})`)
+        assert(rfsS(j2(root, d1.originalRef)).equals(rfsS(spillFile)), 'spill: preserved copy bytes equal the source')
+        // source still there → same content re-import reuses the SAME card
         const s1b = await importSessionCwdFile({ absPath: spillFile, sessionCwd: cwdSpillBig, sessionId: sidSpillBig })
-        assert(s1b == null, `spill: doc deleted, second import is null (got ${s1b && s1b.id})`)
-        assert(!exS(spillFile), 'spill: docx source file deleted after convert')
-        assert(listMeta({ sessionId: sidSpillBig }).length === 1, `spill: still 1 card after deleted-source null (got ${listMeta({ sessionId: sidSpillBig }).length})`)
+        assert(s1b && s1b.id === s1.id, `spill: source kept → re-import reuses the card (got ${s1b && s1b.id} vs ${s1.id})`)
+        assert(listMeta({ sessionId: sidSpillBig }).length === 1, `spill: still 1 card after same-content re-import (got ${listMeta({ sessionId: sidSpillBig }).length})`)
         await writeBigDocx(spillFile, 'B')
         const s2 = await importSessionCwdFile({ absPath: spillFile, sessionCwd: cwdSpillBig, sessionId: sidSpillBig })
         assert(s2 && s2.id !== s1.id, `spill: changed content yields new id (got ${s2 && s2.id} vs ${s1.id})`)
@@ -315,11 +319,10 @@ try {
         assert(d2.content.markdown.includes('Para B-0'), 'spill: second markdown contains B marker')
         const d1AfterDoc = await loadArt(s1.id)
         assert(d1AfterDoc.content.markdown.includes('Para A-0'), 'spill: old doc markdown still A')
-        // B file also deleted after its convert
-        assert(!exS(spillFile), 'spill: B docx also deleted after convert')
+        assert(exS(spillFile), 'spill: B docx kept after convert')
         await writeBigDocx(spillFile, 'B')
         const s2b = await importSessionCwdFile({ absPath: spillFile, sessionCwd: cwdSpillBig, sessionId: sidSpillBig })
-        // same B content re-import: file was deleted, re-written with identical B → hash==existing B → reuse B's id
+        // same B content re-import: hash==existing B → reuse B's id
         assert(s2b && s2b.id === s2.id, 'spill reuse B keeps same id (after re-write)')
       } else {
         assert(c1s.format === 'file' && typeof c1s.previewRef === 'string' && !c1s.previewHtml, `spill: first card uses spill (previewRef only, got previewRef=${String(c1s.previewRef)} previewHtml=${String(c1s.previewHtml)?.slice(0,20)})`)

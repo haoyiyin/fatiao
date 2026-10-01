@@ -17,10 +17,17 @@ export type ImportTarget = 'markdown' | 'csv' | 'sheet' | 'html' | 'passthrough'
 export type ImportRoute = {
   ext: string          // normalized lower ext with dot, e.g. ".docx"
   target: ImportTarget // native artifact intent
-  office: boolean      // true => source is Office file (delete after successful convert when jailed)
+  office: boolean      // true => source is an Office file (a copy is preserved for the engine PDF road)
   lossy: boolean       // true => conversion degrades layout/styles
   via: string | null   // converter module hint
-  deleteSource: boolean // office && inSession
+  /**
+   * Whether importing this extension deletes the source file. ALWAYS `false` since 2026-10-01: the
+   * user decided "别人给的 Office 文件" keeps its original (the engine needs those bytes for the
+   * fidelity PDF, and the durable copy lives under `artifacts/<id>.orig.<ext>`). Kept as a field
+   * rather than removed because callers/tests read it as the statement of the contract; it used to be
+   * `office && inSession`, which is exactly the behaviour that was retired.
+   */
+  deleteSource: boolean
   /** P1-D2: when set, the engine normalizes the source to this OOXML ext first (e.g. '.doc' → '.docx'). */
   legacyTo: string | null
   /**
@@ -66,7 +73,12 @@ export function isOfficeExt(ext: string): boolean {
   return !!r?.office
 }
 
-export function getImportRoute(ext: string, inSession: boolean): ImportRoute {
+/**
+ * `inSession` is retained for call-site compatibility but no longer changes the result: imports do not
+ * delete their source any more (see `ImportRoute.deleteSource`), so nothing here depends on the file
+ * living inside the session cwd.
+ */
+export function getImportRoute(ext: string, _inSession: boolean): ImportRoute {
   const n = normalizeExt(ext)
   const hit = TABLE[n]
   if (hit) {
@@ -76,7 +88,7 @@ export function getImportRoute(ext: string, inSession: boolean): ImportRoute {
       office: hit.office,
       lossy: hit.office, // only Office conversions are lossy; natives are lossless
       via: hit.via,
-      deleteSource: hit.office && !!inSession,
+      deleteSource: false,
       legacyTo: hit.legacyTo ?? null,
       unsupportedOffice: hit.unsupportedOffice === true,
     }
@@ -90,7 +102,14 @@ export type ImportResultInfo = {
   converted: boolean
   convertedFrom?: string
   convertedTo?: ImportTarget
+  /**
+   * @deprecated Since 2026-10-01 imports never delete their source (see `ImportRoute.deleteSource`);
+   * the message no longer says "原件已删除" for any input. Kept on the type so older callers/tests still
+   * compile and are byte-compatible.
+   */
   deletedOriginal: boolean
+  /** The import kept a durable copy of the original for the engine PDF road (`originalRef`). */
+  preservedCopy?: boolean
   lossy: boolean
   warnings: string[]
   sheetNames?: string[]
@@ -101,7 +120,13 @@ export function importResultMessage(info: ImportResultInfo): string {
   if (!info.converted) return info.reason ?? ''
   const map: Record<string, string> = { markdown: 'Markdown', csv: 'CSV', sheet: '表格', html: 'HTML' }
   const to = info.convertedTo ? (map[info.convertedTo] ?? info.convertedTo) : ''
-  const del = info.deletedOriginal ? '原件已删除' : '原件保留'
+  // 2026-10-01: never "原件已删除" — imports keep the original. An Office import additionally keeps a
+  // copy under artifacts/ so exporting a PDF can re-render the ORIGINAL layout with the engine.
+  const del = info.deletedOriginal
+    ? '原件已删除'
+    : info.preservedCopy
+      ? '原件已保留（并留存原件副本，导出 PDF 时按原件排版）'
+      : '原件保留'
   const loss = info.lossy ? '转换有损（样式与版式会降级）' : ''
   const sheets = info.convertedTo === 'sheet' && info.sheetNames && info.sheetNames.length > 1
     ? `共 ${info.sheetNames.length} 张工作表已保留（${info.sheetNames.join('、')}），预览显示第一张`

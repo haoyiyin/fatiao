@@ -276,6 +276,23 @@ export function tryUnlinkFidelityPdf(id: string): void {
   } catch { /* swallow */ }
 }
 
+/**
+ * Unlink the preserved ORIGINAL copy of an imported Office file (artifacts/<id>.orig.<ext>). Deleting
+ * the card must not leave a copy of somebody else's document on disk — same rationale as
+ * `tryUnlinkFidelityPdf`. The suffix varies by source format, so scan the artifacts dir for the
+ * `<id>.orig` prefix (the dot in the prefix keeps `art_1.orig*` from matching `art_10.orig*`) instead
+ * of trying to reconstruct the extension.
+ */
+export function tryUnlinkPreservedOriginal(id: string): void {
+  try {
+    const safe = assertSafeArtifactId(id)
+    const prefix = `${safe}.orig`
+    for (const name of readdirSync(artifactsDir())) {
+      if (name.startsWith(prefix)) tryUnlinkSync(join(artifactsDir(), name))
+    }
+  } catch { /* swallow — artifacts dir may be missing */ }
+}
+
 /** Unlink media sidecar dir for an artifact (artifacts/<id>.media/). Non-fatal if missing. */
 export function tryUnlinkMediaDir(id: string): void {
   try {
@@ -461,6 +478,7 @@ export function deleteArtifact(id: string): Promise<boolean> {
     tryUnlinkOfficeFiles(id)
     tryUnlinkPreviewFile(id)
     tryUnlinkFidelityPdf(id)
+    tryUnlinkPreservedOriginal(id)
     tryUnlinkMediaDir(id)
     removeIndexEntry(id)
     return Promise.resolve(true)
@@ -480,6 +498,7 @@ export function deleteArtifactsBySession(sessionId: string): Promise<number> {
       tryUnlinkOfficeFiles(m.id)
       tryUnlinkPreviewFile(m.id)
       tryUnlinkFidelityPdf(m.id)
+      tryUnlinkPreservedOriginal(m.id)
       tryUnlinkMediaDir(m.id)
       removeIndexEntry(m.id)
       count++

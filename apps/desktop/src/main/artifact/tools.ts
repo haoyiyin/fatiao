@@ -6,7 +6,7 @@ import {
   tryUnlinkPreviewFile,
 } from './store'
 import type { ArtifactContent, ArtifactFormatType, ArtifactDocumentType, ArtifactMetaType } from './schema'
-import { ingestOfficeHtml, OFFICE_SOURCE_EXTS, persistDeckMedia, type OfficeExt } from './officeIngest'
+import { ingestOfficeHtml, OFFICE_SOURCE_EXTS, persistDeckMedia, preserveOriginalFile, type OfficeExt } from './officeIngest'
 import { parseCsvSheet, SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
 import { getImportRoute, isOfficeExt } from './importRouting'
 import { legacyNeedsEngineMessage, WPS_NEEDS_ENGINE_MESSAGE, withNormalizedOoxml } from './legacyConvert'
@@ -583,16 +583,45 @@ export async function importSessionCwdFile(opts: {
     }
     artifactIdForDiag = artifactId
 
-    // P1-D1 ①: while the original is still on disk (deleted a few lines below), render ONE fidelity
+    // P1-D1②: KEEP THE ORIGINAL for the engine PDF road (2026-10-01 user decision).
+    //
+    // WHY ONLY OFFICE SOURCES: the engine road exists to reproduce SOMEBODY ELSE'S layout, so it needs
+    // their original bytes. A self-produced/`md`/`csv`/`html` import IS the SoR — there is no other
+    // layout to preserve, so keeping a copy would only double the disk cost for nothing.
+    // WHY A COPY and not just leaving the session file: `preserveOriginalFile` explains it (the session
+    // cwd is the user's scratch space; every durable product lives under `artifacts/`).
+    //  · Non-fatal by design: a failed copy costs this card only the engine PDF road (warn + diag);
+    //    the md/csv/html SoR is already built and saved, and the import must still succeed.
+    let originalRef: string | undefined
+    if (OFFICE_SOURCE_EXTS.includes(extLocal)) {
+      const preserveRoot = process.env['FATIAO_DATA_ROOT'] ?? ''
+      if (preserveRoot) {
+        try {
+          const kept = preserveOriginalFile({ abs, ext: extLocal, artifactId, dataRoot: preserveRoot })
+          if (kept.ok) {
+            originalRef = kept.ref
+          } else {
+            console.warn(`[importSessionCwdFile] preserved original skipped (${kept.code}): ${kept.message}`)
+            emit({ preservedOriginal: 'failed', preservedOriginalCode: kept.code })
+          }
+        } catch (e) {
+          console.warn('[importSessionCwdFile] preserved original crashed (non-fatal):', e instanceof Error ? e.message : String(e))
+          emit({ preservedOriginal: 'crashed' })
+        }
+      }
+    }
+
+    // P1-D1 ①: while the original is still on disk, render ONE fidelity
     // PDF with the engine and keep it as a non-editable preview of the file we were given.
     //  · Opt-in (`FATIAO_OFFICE_FIDELITY_PDF=1`): this is a full engine render ON the import path.
     //  · SoR is unchanged — md/sheet/html above is already authoritative and already saved.
     //  · A failure here can never fail the import: logged, noted on the diag row, and the card simply
     //    carries no fidelity preview. That is exactly why it must not share the conversion's try/catch:
     //    an engine that is missing/unsupported/timed-out is a PREVIEW miss, not an import failure.
-    //  · Gated on `OFFICE_SOURCE_EXTS` — the very set `planPdfExport` reads for the export road — so a
-    //    digest whose PDF would be produced by Chromium never burns a full engine render here. P1-D2
-    //    leaves `.doc/.xls/.ppt` out of that set, so a legacy import takes no bypass render.
+    //  · Gated on `OFFICE_SOURCE_EXTS` — the very set `planPdfExport` reads for the export road — so
+    //    only a digest whose PDF would be produced by the engine ever burns a full render here. Since
+    //    2026-10-01 that set covers all six Office extensions (the preserved-original decision above),
+    //    so a `.doc/.xls/.ppt` import takes the bypass too when the env opt-in is set.
     let fidelityPdfRef: string | undefined
     if (OFFICE_SOURCE_EXTS.includes(extLocal) && built.format !== 'file') {
       try {
@@ -635,6 +664,9 @@ export async function importSessionCwdFile(opts: {
       sourcePath: relKey,
       // P1-D1 ①: set only when the bypass ran AND produced a real PDF. Absent = today's behavior.
       ...(fidelityPdfRef ? { fidelityPdfRef } : {}),
+      // P1-D1②: the preserved copy of somebody else's Office file (absent for non-Office imports and
+      // whenever the copy failed — the card is still valid either way).
+      ...(originalRef ? { originalRef } : {}),
       ...(built.format === 'doc' || built.format === 'deck' || built.format === 'sheet' ? { pipelineVersion: PV } : {}),
     }
     // 仅复用时清理孤儿 preview（覆盖旧 json 且新内容无 spill）；新建卡旧卡资源保留
@@ -644,14 +676,13 @@ export async function importSessionCwdFile(opts: {
     }
     const meta = await saveArtifact(doc)
     tSaveDone = performance.now()
-    // Office conversion succeeded → delete source (jail: only inside sessionCwd, fail-open on unlink error)
-    try {
-      const r = getImportRoute(extLocal, true)
-      const isConvertedNative = r.office && (built.format === 'document' || built.format === 'spreadsheet' || built.format === 'sheet' || built.format === 'html')
-      if (isConvertedNative && abs.startsWith(cwd + sep)) {
-        try { unlinkSync(abs) } catch (e) { console.warn('[importSessionCwdFile] delete original failed:', e instanceof Error ? e.message : String(e)) }
-      }
-    } catch {}
+    // 2026-10-01: the imported source is NO LONGER DELETED. A successful Office conversion used to
+    // unlink the session-cwd file right here ("Office conversion succeeded → delete source"). That
+    // silently destroyed the only bytes the engine could render, so "导出原件 PDF" always fell back to
+    // Chromium re-setting our md/csv/html model. The user decision is to KEEP the original; the durable
+    // copy is written above (`originalRef`), and this file stays where the user put it too. Nothing
+    // else deletes imports (non-Office sources were never deleted — an .md IS the SoR), so the whole
+    // delete-on-import contract is gone; see `importRouting.deleteSource`.
     // ponytail: single impl via persistDeckMedia (re-opens zip, content-addressed, non-fatal). Upgrade when buildImportedContent carries entries.
     if (extLocal === '.pptx' && !opts.signal?.aborted) {
       try { await persistDeckMedia(artifactId, abs, opts.signal) } catch {}

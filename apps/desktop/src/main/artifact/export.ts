@@ -503,7 +503,10 @@ export async function exportImportedOfficePdf(
       id: doc.id,
       sessionId: doc.sessionId,
       sourcePath: doc.sourcePath,
-      fidelityPdfRef: (doc as { fidelityPdfRef?: string }).fidelityPdfRef,
+      fidelityPdfRef: doc.fidelityPdfRef,
+      // 2026-10-01: the import-time copy of the ORIGINAL — the normal road for a PDF export, since the
+      // fidelity bypass is off by default. Absent on cards imported before the field existed.
+      originalRef: doc.originalRef,
     },
     opts,
   )

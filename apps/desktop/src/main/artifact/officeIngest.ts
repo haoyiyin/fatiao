@@ -5,6 +5,7 @@ import type { ArtifactContent, ArtifactFormatType } from './schema'
 import { parseXlsxFirstSheet, sanitizeOfficeHtml } from './officeHtmlSanitize'
 import { convertWithEngine, type ConverterRequest, type EngineOutcome } from './officeEngine'
 import { withPrivateTempDir } from './privateTemp'
+import { copyFileAtomicSync } from './writeAtomic'
 import { isLegacyOfficeExt, legacyNeedsEngineMessage, withNormalizedOoxml } from './legacyConvert'
 
 // xlsx preview is a bare table with no typography, so it rendered in the card's default while doc/deck
@@ -341,19 +342,20 @@ export async function ingestOffice(opts: {
 // The road is chosen from a FACT the card records — never from a preference, a title, or a guess.
 
 /**
- * The Office extensions whose import road is native AND that `CONVERSION_MATRIX` can render to PDF.
+ * The Office extensions whose import road is native AND that the engine can render to PDF — the set
+ * `planPdfExport` reads to choose the engine road for a PDF export.
  *
- * `.doc/.ppt/.xls` (P1-D2) are deliberately STILL absent after D2 landed:
- *   • the plan's decision record (§6, 2026-10-01) fixes this set's口径 as “只有别人给的三件套走引擎
- *     出 PDF”; the D2 scope does not include a拍板 to widen it;
- *   • widening it is a ONE-line change (`[..., '.doc', '.pptx'→…, '.xls', '.ppt']`) plus the set
- *     assertion in `officeFidelityPdf.selfcheck.mjs`, and it would couple D2 to D1's contract — so it
- *     is left for an explicit decision rather than folded in silently (no silent scope expansion).
- * The consequence is stated rather than hidden: a `.doc/.ppt/.xls` digest exports its PDF on the
- * Chromium road (from the md/csv/html SoR), not via the engine. Since the fidelity bypass is OFF by
- * default that is also today's behaviour, so nothing regresses.
+ * WIDENED TO ALL SIX ON 2026-10-01 (user decision), after the D2 normalize road landed:
+ *   • `.doc/.ppt/.xls` are "别人给的文件" exactly like the OOXML three — the user's rule was “导入别人的
+ *     Office 文件之后再导出 PDF 要拿到原件排版”, and a legacy OLE file is still somebody else's layout.
+ *     Leaving them out meant their PDF fell back to Chromium re-setting OUR md/csv/html model.
+ *   • Widening is only sound because the ORIGINAL is now preserved at import (see
+ *     `preserveOriginalFile` / `originalRefFor`): before this round the importer deleted the source
+ *     after a successful conversion, so the engine road had no bytes to render and always fell back.
+ * Keeping the set here (not a second list next to the parsers) is deliberate: `planPdfExport` and the
+ * import-side fidelity bypass both gate on it, so there is exactly one definition of "engine PDF source".
  */
-export const OFFICE_SOURCE_EXTS: readonly string[] = ['.docx', '.pptx', '.xlsx']
+export const OFFICE_SOURCE_EXTS: readonly string[] = ['.docx', '.xlsx', '.pptx', '.doc', '.xls', '.ppt']
 
 export type PdfExportRoad =
   /** Imported Office source → the ORIGINAL bytes go to the engine. */
@@ -400,15 +402,73 @@ export function fidelityPdfRefFor(artifactId: string): string {
   return `artifacts/${artifactId}.fidelity.pdf`
 }
 
+// ── ①b the import-side PRESERVED ORIGINAL: bytes under artifacts/, never the session path ────────
+
+/**
+ * dataRoot-relative path of an artifact's PRESERVED ORIGINAL — the imported Office file's bytes kept
+ * for the engine PDF road. Same `artifacts/` convention as `fidelityPdfRefFor`, so it inherits the
+ * existing delete/cleanup habits of that directory. `<id>.orig.docx` reads as one suffix unit (the
+ * stored `ext` already carries its dot), not the doubled `.orig..docx` a literal `orig.<ext>` gives.
+ */
+export function originalRefFor(artifactId: string, ext: string): string {
+  // The ext comes from `extname(abs)` (always `.docx`-shaped), but an id/ext pair flowing into a path
+  // must never be able to climb out of `artifacts/`; keep only a plain dotted suffix.
+  const safeExt = ext.toLowerCase().replace(/[^a-z0-9.]/g, '')
+  return `artifacts/${artifactId}.orig${safeExt}`
+}
+
+export type PreserveOriginalOutcome =
+  | { ok: true; ref: string; bytes: number }
+  | { ok: false; code: FatiaoErrorCode; message: string }
+
+/**
+ * Copy the ORIGINAL imported Office file into the app data directory so a later PDF export can hand
+ * the engine the bytes the user was given — even though the file also still lives in the session cwd.
+ *
+ * WHY A COPY AND NOT A REFERENCE TO THE SESSION PATH:
+ *   • the session cwd is the user's scratch space — they may rename/move/delete the file, or the
+ *     session folder may be cleaned out; the export road must not silently lose fidelity because of that;
+ *   • every other durable artifact product already lives dataRoot-relative under `artifacts/`
+ *     (`previewRef`, `fidelityPdfRef`), so the export resolver has one jail to reason about instead of
+ *     a second, weaker path (session-cwd-relative) that project sessions keep OUTSIDE dataRoot.
+ * The copy is written with the same atomic 0600 writer the other user-visible products use, so a crash
+ * can never leave a half-copied "original" that the engine would then render as a corrupt PDF.
+ *
+ * Non-fatal by contract: a failed copy returns a code and the caller keeps importing (the md/csv/html
+ * SoR is untouched); it only costs this card the engine PDF road.
+ */
+export function preserveOriginalFile(opts: {
+  abs: string
+  ext: string
+  artifactId: string
+  dataRoot: string
+}): PreserveOriginalOutcome {
+  const ref = originalRefFor(opts.artifactId, opts.ext)
+  try {
+    const out = join(opts.dataRoot, ref)
+    mkdirSync(dirname(out), { recursive: true })
+    copyFileAtomicSync(opts.abs, out)
+    const bytes = statSync(out).size
+    // A zero-byte "copy" is not an original; refuse it so the export road fails closed (the engine
+    // would only reject the empty file) instead of pretending bytes exist.
+    if (bytes === 0) return { ok: false, code: FatiaoErrorCode.OFFICE_ENGINE, message: '保留的原件为空（复制未写出内容）。' }
+    return { ok: true, ref, bytes }
+  } catch (e) {
+    return { ok: false, code: FatiaoErrorCode.OFFICE_ENGINE, message: `原件副本写入失败：${e instanceof Error ? e.message : String(e)}` }
+  }
+}
+
 export type FidelityPdfOutcome =
   | { ok: true; ref: string; bytes: number; backend?: 'native' | 'wasm'; missingFonts: string[]; reused: boolean }
   | { ok: false; code: FatiaoErrorCode; message: string }
 
 /**
  * Import-time bypass: render the ORIGINAL file to `<dataRoot>/artifacts/<id>.fidelity.pdf` while the
- * original is still on disk (the importer deletes it right after a successful conversion — see
- * `importSessionCwdFile`), so the card can carry a fidelity preview AND a later PDF export has the
- * engine's product even though the source is gone.
+ * original is still on disk, so the card can carry a fidelity preview AND a later PDF export has the
+ * engine's product. Since 2026-10-01 the importer also KEEPS the original (a copy under `artifacts/`,
+ * `originalRef`) and no longer deletes the session-cwd source, so this bypass is now only about
+ * showing the render at import time — the export road can re-render from the preserved copy when the
+ * bypass is off.
  *
  * NEVER throws and NEVER fails an import on its own: an engine that is not staged answers
  * `{ ok: false, code: E_OFFICE_BINARY_MISSING }` and the caller keeps the md/csv/html SoR it already
@@ -471,6 +531,12 @@ export type FidelityPdfExportDoc = {
   sessionId: string
   sourcePath?: string
   fidelityPdfRef?: string
+  /**
+   * Preserved ORIGINAL copy (dataRoot-relative, written by `preserveOriginalFile` at import). This is
+   * the road a normal user hits: the fidelity bypass is off by default, so no `fidelityPdfRef` exists
+   * and the engine must re-render these bytes.
+   */
+  originalRef?: string
 }
 
 export type FidelityPdfExportOptions = {
@@ -489,7 +555,10 @@ export type FidelityPdfExportOptions = {
 export type FidelityPdfSeams = {
   /** Stand-in for the engine write. Default: the real `ingestOfficePdf`. */
   render?: (req: IngestOfficePdfRequest) => Promise<EngineOutcome>
-  /** Where the ORIGINAL bytes are. Default: jail `sourcePath` to the session (store.ts). */
+  /** Where the ORIGINAL bytes are. Default: read the preserved copy `<dataRoot>/<originalRef>` first,
+   *  then jail `sourcePath` to the session (store.ts) as the optional fallback. */
+  originalAbsOf?: (doc: FidelityPdfExportDoc) => string | null
+  /** The preserved-copy reader's session-path fallback. Default: jail `sourcePath` to the session. */
   sourceAbsOf?: (doc: FidelityPdfExportDoc) => string | null
   /** The stored fidelity preview. Default: read `<dataRoot>/<fidelityPdfRef>`. */
   readStored?: (doc: FidelityPdfExportDoc) => Buffer | null
@@ -517,6 +586,19 @@ async function defaultReadStored(doc: FidelityPdfExportDoc): Promise<Buffer | nu
   }
 }
 
+async function defaultOriginalAbsOf(doc: FidelityPdfExportDoc): Promise<string | null> {
+  const ref = typeof doc.originalRef === 'string' ? doc.originalRef : ''
+  if (!ref) return null
+  try {
+    // Lazy for the same reason as `defaultReadStored`: officeIngest must stay importable with no dataRoot.
+    const { resolveArtifactPath } = await import('./store')
+    const abs = resolveArtifactPath(ref)
+    return existsSync(abs) && statSync(abs).isFile() ? abs : null
+  } catch {
+    return null
+  }
+}
+
 async function defaultSourceAbsOf(doc: FidelityPdfExportDoc): Promise<string | null> {
   const raw = typeof doc.sourcePath === 'string' ? doc.sourcePath : ''
   if (!raw) return null
@@ -536,15 +618,19 @@ export type FidelityPdfBytes =
 /**
  * The bytes a PDF export of an imported-Office digest should ship.
  *
- * Order matters, and both halves are the SAME engine:
- *  ① the import bypass already rendered this file → reuse it. It is also the ONLY road left once the
- *     importer deleted the original (which it does by design, on a successful conversion);
- *  ② no stored preview (bypass was off) but the original is still on disk (re-import, or a source the
- *     importer kept) → render it now, into a private 0700 temp dir so the output path is guaranteed
- *     fresh (the engine refuses to overwrite) and is torn down on every exit path.
+ * Order matters, and the last two are the SAME engine; the copy is preferred over the session source
+ * because it is the durable one (see `preserveOriginalFile` for why a copy, not the session path):
+ *  ① the import bypass already rendered this file → reuse it (no engine cost). Only present when the
+ *     opt-in `FATIAO_OFFICE_FIDELITY_PDF=1` bypass ran at import;
+ *  ② the PRESERVED ORIGINAL COPY under `<dataRoot>/artifacts/` → render it now. This is the normal case
+ *     (branch ① is off by default) and works even after the user deletes the file from their cwd;
+ *  ③ the session-cwd source, if it is still there (the importer no longer deletes it, but the user may
+ *     have cleared it) → render it too.
+ * The live render goes into a private 0700 temp dir so the output path is guaranteed fresh (the engine
+ * refuses to overwrite) and is torn down on every exit path.
  *
- * Fail-closed and non-throwing: a missing original or an unavailable/unsupported/timed-out engine
- * comes back as an `E_OFFICE_*` code. The CALLER decides what to do — by contract it labels the
+ * Fail-closed and non-throwing: no stored preview and neither an original copy nor a session source
+ * comes back as `E_OFFICE_BINARY_MISSING`. The CALLER decides what to do — by contract it labels the
  * export (`degradations: engine`) and falls through to the Chromium road; it never turns this into a
  * failed export. An abort still throws.
  */
@@ -554,15 +640,19 @@ export async function fidelityPdfBytesForExport(
 ): Promise<FidelityPdfBytes> {
   const seams = opts.seams ?? fidelitySeams ?? {}
 
+  // ① the stored bypass product is the cheapest and exactly the bytes the user already saw.
   const stored = seams.readStored ? seams.readStored(doc) : await defaultReadStored(doc)
   if (stored && stored.length > 0) return { ok: true, buffer: stored, from: 'stored' }
 
-  const abs = seams.sourceAbsOf ? seams.sourceAbsOf(doc) : await defaultSourceAbsOf(doc)
+  // ② the preserved copy, ③ then the session source as the optional fallback. One resolver each so a
+  // test can drive either half without the other.
+  const fromCopy = seams.originalAbsOf ? seams.originalAbsOf(doc) : await defaultOriginalAbsOf(doc)
+  const abs = fromCopy ?? (seams.sourceAbsOf ? seams.sourceAbsOf(doc) : await defaultSourceAbsOf(doc))
   if (!abs) {
     return {
       ok: false,
       code: FatiaoErrorCode.OFFICE_BINARY_MISSING,
-      message: '原件已不在磁盘上，且没有保真 PDF 旁路产物（导入时未开启保真预览，或原件已被清理）。',
+      message: '原件副本与会话内的原件都不在磁盘上，且没有保真 PDF 旁路产物（导入时未开启保真预览，或原件已被清理）。',
     }
   }
 

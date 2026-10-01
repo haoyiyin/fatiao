@@ -10,7 +10,8 @@
  *
  * What is covered, and why each part is here rather than in a unit test:
  *   A the bypass gate (default OFF, opt-in by env) — silent behaviour change is the thing to avoid
- *   B the road predicate `planPdfExport`: only a RECORDED imported-Office source takes the engine
+ *   B the road predicate `planPdfExport`: only a RECORDED imported-Office source takes the engine —
+ *     all SIX Office families since 2026-10-01 (`.doc/.xls/.ppt` included)
  *   C the main road still works on the same fixture (baseline for D/E)
  *   D THE REAL THING: a hand-made minimal .docx rendered by the staged wasm engine → real `%PDF-`
  *     bytes on disk at `artifacts/<id>.fidelity.pdf`, and a second call reuses instead of re-rendering
@@ -22,12 +23,17 @@
  *     thrown here), plus the `engine` degradation is recorded when the engine road fails
  *   H the negative half of the same predicate: a self-produced md keeps the Chromium road, and a
  *     planted `artifacts/<id>.fidelity.pdf` is NOT consumed for it
+ *   I (2026-10-01) the PRESERVED-ORIGINAL road with the bypass OFF: a card carrying only `originalRef`
+ *     exports the ENGINE's PDF of that copy (the user flow "import 别人的 docx → export PDF"), and the
+ *     copy is preferred over a session source (seam-level ordering proof)
+ *   J fail-closed when that copy is gone: `E_OFFICE_BINARY_MISSING`, exactly ONE `engine` degradation,
+ *     and the dispatch falls through to Chromium without surfacing an engine error
  *
  * Fixtures: mkdtemp(<tmp>/fatiao-…), removed in a finally. The 146 MB payload is NOT copied — the
  * staged root under apps/desktop/resources/office/linux-x64 is pointed at directly.
  */
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -45,6 +51,7 @@ const {
   fidelityPdfEnabled,
   fidelityPdfRefFor,
   ingestOffice,
+  originalRefFor,
   planPdfExport,
   renderFidelityPdf,
 } = await import('./officeIngest')
@@ -103,6 +110,7 @@ function docOf(partial) {
     content: partial.content,
     ...(partial.sourcePath !== undefined ? { sourcePath: partial.sourcePath } : {}),
     ...(partial.fidelityPdfRef !== undefined ? { fidelityPdfRef: partial.fidelityPdfRef } : {}),
+    ...(partial.originalRef !== undefined ? { originalRef: partial.originalRef } : {}),
   }
 }
 
@@ -116,11 +124,15 @@ try {
   ok(fidelityPdfRefFor('art_1') === 'artifacts/art_1.fidelity.pdf', 'the ref follows the artifacts/ convention')
 
   // ── B. which digest may take the engine road (pure, from the card's own record) ───────────────
-  ok(OFFICE_SOURCE_EXTS.join(',') === '.docx,.pptx,.xlsx', `the office-source set is the three native imports (${OFFICE_SOURCE_EXTS.join(',')})`)
+  ok(OFFICE_SOURCE_EXTS.join(',') === '.docx,.xlsx,.pptx,.doc,.xls,.ppt', `the office-source set is all six Office families (${OFFICE_SOURCE_EXTS.join(',')})`)
   const docxRoad = planPdfExport({ sourcePath: '别人给的报告.docx' })
   ok(docxRoad.road === 'engine' && docxRoad.sourceExt === '.docx', "an imported .docx takes the engine road")
   ok(planPdfExport({ sourcePath: 'slides.PPTX' }).road === 'engine', 'the recorded extension is matched case-insensitively')
   ok(planPdfExport({ sourcePath: 'sub/dir/账本.xlsx' }).road === 'engine', 'a recorded source in a subdirectory is still an office source')
+  // (d) the legacy families are on the engine road too (2026-10-01 decision: .doc/.xls/.ppt ARE "别人给的")
+  ok(planPdfExport({ sourcePath: '别人给的旧稿.doc' }).road === 'engine', 'a .doc digest takes the engine road')
+  ok(planPdfExport({ sourcePath: '别人给的旧账.xls' }).road === 'engine', 'a .xls digest takes the engine road')
+  ok(planPdfExport({ sourcePath: '别人给的旧演示.ppt' }).road === 'engine', 'a .ppt digest takes the engine road')
   ok(planPdfExport({ sourcePath: 'notes.md' }).road === 'chromium', 'an imported .md stays on printToPDF (md IS the SoR)')
   ok(planPdfExport({ sourcePath: 'deck.html' }).road === 'chromium', 'an html digest stays on printToPDF')
   ok(planPdfExport({}).road === 'chromium', 'an agent-authored card (no sourcePath) is self-produced by construction')
@@ -234,6 +246,86 @@ try {
     new Promise((r) => setTimeout(() => r('timeout'), 8000)),
   ])
   ok(attempts !== 'engine', `a self-produced digest never ships the engine route (outcome=${attempts}; printToPDF needs a BrowserWindow and is not exercised headless)`)
+
+  // ── I. (c) the PRESERVED-ORIGINAL road with the bypass OFF — the user flow this round exists for ─
+  // "Import somebody's .docx, then export PDF" must take the ENGINE even though the fidelity bypass
+  // (FATIAO_OFFICE_FIDELITY_PDF) is off, so the bytes have to come from the copy the importer stores
+  // under artifacts/. printToPDF is the reverse probe again: headless it THROWS, so a real `%PDF-` here
+  // can only be the engine rendering that copy.
+  {
+    const artId = 'art_preserved_1'
+    const ref = originalRefFor(artId, '.docx')
+    ok(ref === `artifacts/${artId}.orig.docx`, `originalRefFor names the copy consistently (${ref})`)
+    mkdirSync(join(dataRoot, 'artifacts'), { recursive: true })
+    copyFileSync(FIXTURE, join(dataRoot, ref))
+    const preservedDoc = docOf({
+      id: artId,
+      sourcePath: '别人给的报告.docx',
+      originalRef: ref,
+      content: { format: 'document', markdown: '# 报告\n\n（我们的 md SoR）' },
+    })
+    const exported = await exportArtifactFile(preservedDoc, { ext: 'pdf' })
+    ok(
+      exported.ext === 'pdf' && exported.buffer.subarray(0, 5).toString('latin1') === '%PDF-' && exported.buffer.length > 0,
+      `the preserved-original road exports a real engine PDF (${exported.buffer.length} bytes)`,
+    )
+    ok(exported.degradations.length === 0, `the preserved-original export is clean (${JSON.stringify(exported.degradations)})`)
+  }
+
+  // ordering, via injectable seams: the PRESERVED COPY is consulted and the session source is not
+  {
+    const seen = []
+    const ordered = await fidelityPdfBytesForExport(
+      { id: 'art_order', sessionId: 'sess-fidelity', sourcePath: 'session.docx', originalRef: 'artifacts/copy.docx' },
+      {
+        seams: {
+          readStored: () => null,
+          originalAbsOf: () => FIXTURE,
+          sourceAbsOf: () => {
+            seen.push('session')
+            return null
+          },
+          render: async (req) => {
+            seen.push(req.abs)
+            writeFileSync(req.outPath, fakePdf)
+            return { ok: true, backend: 'wasm', missingFonts: [], outputPath: req.outPath }
+          },
+        },
+      },
+    )
+    ok(
+      ordered.ok === true && ordered.from === 'engine' && seen.length === 1 && seen[0] === FIXTURE,
+      'the preserved copy is used and the session source is never consulted',
+    )
+  }
+
+  // ── J. (e) preserved copy GONE: fail-closed, exactly one engine degradation, Chromium fall-through ─
+  {
+    const goneDoc = docOf({
+      id: 'art_preserved_gone',
+      sourcePath: '会话里也没有.docx',
+      originalRef: originalRefFor('art_preserved_gone', '.docx'), // deliberately never written
+      content: { format: 'document', markdown: '# x' },
+    })
+    const accountedGone = await collectDegradations(() => exportImportedOfficePdf(goneDoc))
+    ok(
+      accountedGone.result.ok === false && accountedGone.result.code === 'E_OFFICE_BINARY_MISSING',
+      `a missing preserved copy is E_OFFICE_BINARY_MISSING (${accountedGone.result.ok ? 'ok' : accountedGone.result.code})`,
+    )
+    const goneDegs = accountedGone.degradations.filter((d) => d.kind === 'engine' && d.count > 0)
+    ok(
+      goneDegs.length === 1 && accountedGone.degradations.length === 1,
+      `exactly one 'engine' degradation is recorded (${JSON.stringify(accountedGone.degradations)})`,
+    )
+    // The DISPATCH must not surface an engine error: it labels the miss and falls through to the
+    // Chromium road (which, headless, throws for its OWN unrelated reason — no BrowserWindow). An
+    // E_OFFICE message escaping here would be a real bug.
+    const fall = await exportArtifactFile(goneDoc, { ext: 'pdf' }).then(
+      (r) => ({ ok: true, msg: `pdf ${r.buffer.length}B` }),
+      (e) => ({ ok: false, msg: e instanceof Error ? e.message : String(e) }),
+    )
+    ok(!(fall.ok === false && /E_OFFICE/.test(fall.msg)), `the export falls through to Chromium instead of failing on the engine (${fall.msg})`)
+  }
 
   console.log(`\nALL PASS (${n} assertions)`)
 } finally {

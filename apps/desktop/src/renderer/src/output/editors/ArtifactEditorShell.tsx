@@ -125,7 +125,7 @@ function EditableEditor({
   artifactId: string
   locale: string
 }): JSX.Element {
-  const { draft, lastSaved, title, format, sourcePath, fidelityPdfRef, dirty, saving, saveError, setDraft, canUndo, canRedo, undo, redo, applyEpoch } =
+  const { draft, lastSaved, title, format, sourcePath, fidelityPdfRef, originalRef, dirty, saving, saveError, setDraft, canUndo, canRedo, undo, redo, applyEpoch } =
     useArtifactDraft(artifactId)
 
   // Engine history of the *active* editor, registered via `onEngineHistory`.
@@ -304,6 +304,14 @@ function EditableEditor({
           {fidelityPdfRef && (
             <Text type="secondary" style={{ fontSize: 11, marginRight: 8 }}>
               {locale === 'zh' ? '含原件保真预览（不可编辑）' : 'Fidelity preview (read-only)'}
+            </Text>
+          )}
+          {/* P1-D1②: the import kept a copy of somebody else's Office file so a PDF export can re-render
+              its ORIGINAL layout with the engine. Same inline zh/en label style as the note above — a
+              statement of fact about the card, never a promise of pixel equality. */}
+          {originalRef && (
+            <Text type="secondary" style={{ fontSize: 11, marginRight: 8 }}>
+              {locale === 'zh' ? '已保留原件（用于导出原件 PDF）' : 'Original kept (for fidelity PDF export)'}
             </Text>
           )}
           {saving && (

@@ -41,6 +41,14 @@ menuEq({ format: 'html', sourcePath: 'a.pptx' }, ['pdf', 'pptx'], 'html(pptx-lin
 menuEq({ format: 'html', sourcePath: 'a.docx' }, ['pdf', 'pptx'], 'html(docx-lineage) → [pdf, pptx]')
 menuEq({ format: 'html', sourcePath: 'a.doc' }, ['pdf', 'pptx'], 'html(.doc-lineage) → [pdf, pptx]')
 
+// 2026-10-01: the engine-PDF set widened to all six Office families — the menu now offers PDF for a
+// document/sheet card whose recorded source is .doc/.xls too (main takes the engine road for those).
+menuEq({ format: 'document', sourcePath: 'a.doc' }, ['pdf', 'md', 'docx'], 'document(.doc-lineage) → [pdf, md, docx]')
+menuEq({ format: 'sheet', sourcePath: 'a.xls' }, ['pdf', 'csv', 'xlsx'], 'sheet(.xls-lineage) → [pdf, csv, xlsx]')
+menuEq({ format: 'document', sourcePath: 'a.docx' }, ['pdf', 'md', 'docx'], 'document(.docx-lineage) → [pdf, md, docx]')
+menuEq({ format: 'sheet', sourcePath: 'a.xlsx' }, ['pdf', 'csv', 'xlsx'], 'sheet(.xlsx-lineage) → [pdf, csv, xlsx]')
+menuEq({ format: 'document', sourcePath: 'a.md' }, ['md', 'docx'], 'document(.md) → [md, docx] (no engine PDF)')
+
 // file fallback same as main
 menuEq({ format: 'file', sourcePath: 'a.pptx' }, ['pdf', 'pptx'], 'file(pptx) → [pdf, pptx]')
 menuEq({ format: 'file', sourcePath: 'a.docx' }, ['md', 'docx'], 'file(docx) → [md, docx]')

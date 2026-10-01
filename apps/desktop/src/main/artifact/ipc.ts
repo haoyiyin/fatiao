@@ -462,6 +462,9 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         // P1-D1: an agent edit must not silently drop the fidelity preview (this literal does not
         // spread `existing`; unknown fields are stripped by ArtifactDocument.parse on the next load).
         fidelityPdfRef: existing.fidelityPdfRef,
+        // P1-D1②: same for the preserved ORIGINAL copy — losing this ref would silently downgrade a
+        // later PDF export from the engine road to Chromium.
+        originalRef: existing.originalRef,
       } as ArtifactDocumentType
 
       // Full re-validate against schema
@@ -641,9 +644,9 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         // P1-D1: a converted digest may carry an engine-rendered fidelity preview of the ORIGINAL it
         // was imported from. Serve it through this SAME channel — the renderer already asks for a PDF
         // by artifact id, so no new IPC/preload surface is needed — so the user can look at the file
-        // they were given instead of only at our re-rendered model. The original bytes are usually
-        // gone by now (the importer deletes them after a successful conversion), which is precisely
-        // why the import bypass writes this file while it still can.
+        // they were given instead of only at our re-rendered model. Since 2026-10-01 the ORIGINAL is
+        // also kept (a copy under artifacts/, `originalRef`), so this preview is a convenience — the
+        // export road can re-render the original from that copy when the bypass did not run.
         const ref = (doc as { fidelityPdfRef?: string }).fidelityPdfRef
         if (typeof ref !== 'string' || !ref) return failure('Not a PDF artifact', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
         const fAbs = resolveArtifactPath(ref)
