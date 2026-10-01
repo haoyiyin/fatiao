@@ -5,9 +5,48 @@
 import type { DocBlock, DocModel, DocRun, SheetCell, SheetModel, SheetTab, DeckBlock, DeckModel } from './officeModel'
 import { parseDeckStyles, styleFor } from './deckCss'
 import { WIN_LATIN_PREF, WIN_EA_SAFE, isCjkStackFamily } from '@fatiao/shared'
+import { AsyncLocalStorage } from 'node:async_hooks'
 
 const SINGLE_LIMIT = 4 * 1024 * 1024
 const TOTAL_LIMIT = 24 * 1024 * 1024
+
+// ── Degradation accounting (P0-B4) ──────────────────────────────────────────
+// Export is fail-open by design: fonts that cannot be inlined, media that cannot be read, or a
+// raster/measure fallback must never fail an export. But the old code only `console.warn`-ed, so the
+// user got a silently worse file. Every fallback now records a CLASSED, countable degradation;
+// export.ts attaches the tally to the ExportResult and the renderer LABELS it (never fails).
+export type DegradationKind = 'fonts' | 'media' | 'raster' | 'engine'
+export interface Degradation { kind: DegradationKind; count: number }
+
+/** Fixed order so the emitted array (and its assertions) is deterministic. */
+export const DEGRADATION_KINDS: readonly DegradationKind[] = ['fonts', 'media', 'raster', 'engine']
+
+// AsyncLocalStorage, not a module global: a pptx export is NOT serialized behind the pdf queue, so
+// two concurrent exports must not share one tally. One sink per `collectDegradations` scope;
+// `recordDegradation` is a no-op outside any scope (exportFormats is also used by import/preview
+// paths that have no ExportResult to label).
+const degradationSink = new AsyncLocalStorage<Map<DegradationKind, number>>()
+
+/** Count one (or `count`) degradation of `kind` on the current export's sink. Never throws. */
+export function recordDegradation(kind: DegradationKind, count = 1): void {
+  const n = Math.floor(count)
+  if (!(n > 0)) return
+  const sink = degradationSink.getStore()
+  if (!sink) return
+  sink.set(kind, (sink.get(kind) ?? 0) + n)
+}
+
+/** Snapshot a sink in fixed kind order, dropping zero counts (same kind ⇒ one merged entry). */
+export function degradationList(sink: Map<DegradationKind, number>): Degradation[] {
+  return DEGRADATION_KINDS.filter((k) => (sink.get(k) ?? 0) > 0).map((k) => ({ kind: k, count: sink.get(k) as number }))
+}
+
+/** Run `fn` under a fresh degradation sink and return its result plus the tally. */
+export async function collectDegradations<T>(fn: () => Promise<T>): Promise<{ result: T; degradations: Degradation[] }> {
+  const sink = new Map<DegradationKind, number>()
+  const result = await degradationSink.run(sink, fn)
+  return { result, degradations: degradationList(sink) }
+}
 
 // ── data URL helpers (exported for mutation test) ───────────────────────────
 
@@ -65,7 +104,11 @@ export function collectDataUrlImages(mdOrHtml: string, opts?: { singleLimit?: nu
     const altM = /alt\s*=\s*["']([^"']*)["']/i.exec(m[0])
     push(altM ? altM[1] : 'image', src)
   }
-  if (warnings.length) for (const w of warnings) console.warn('[exportFormats] ' + w)
+  if (warnings.length) {
+    for (const w of warnings) console.warn('[exportFormats] ' + w)
+    // P0-B4: every warning here is an image that was DROPPED (invalid / oversized / over budget).
+    recordDegradation('media', warnings.length)
+  }
   return { images, warnings }
 }
 
@@ -1234,8 +1277,13 @@ export async function htmlToPptxBuffer(html: string): Promise<Buffer> {
           prefer!.add(sf.family.toLowerCase())
         }
       }
-    } catch { /* subset best-effort */ }
+    } catch { /* subset best-effort */
+      // P0-B4: no CJK subset ⇒ the pptx falls back to a system-font name for CJK runs.
+      recordDegradation('fonts')
+    }
   } catch {
+    // P0-B4: no webfont assets at all ⇒ nothing embedded, viewer uses system fonts.
+    recordDegradation('fonts')
     assets = null
   }
   const fonts = (assets?.faces ?? [])
@@ -1266,6 +1314,8 @@ export async function htmlToPptxBuffer(html: string): Promise<Buffer> {
       }
     }
   } catch {
+    // P0-B4: Chromium measurement failed ⇒ the CSS approximation lays the deck out.
+    recordDegradation('engine')
     model = null
   }
   if (!model) model = htmlToDeckModel(html, prefer)
@@ -1311,7 +1361,9 @@ export async function htmlToPptxBuffer(html: string): Promise<Buffer> {
       }
     }
   } catch {
-    // an uncapturable graphic degrades to the writer's alt-text placeholder, never to a missing shape
+    // P0-B4: an uncapturable graphic degrades to the writer's alt-text placeholder, never to a
+    // missing shape — label it so the degraded diagram is not a surprise.
+    recordDegradation('engine')
   }
 
   if (byPrefix.size === 0) return deckToPptx(model, { fonts })

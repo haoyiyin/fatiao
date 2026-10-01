@@ -19,7 +19,7 @@ import {
   resolveArtifactPath,
   resolveArtifactPathForSession,
 } from './store'
-import { exportArtifactFile, exportFileName, resolveExportFormat, withExportTimeout, ExportTimeoutError } from './export'
+import { exportArtifactFile, exportFileName, resolveExportFormat, withExportTimeout, ExportTimeoutError, resolveExportTotalTimeoutMs, resolveExportTimeoutMs } from './export'
 import { ingestOffice, officeFileContent, persistDeckMedia, type OfficeExt } from './officeIngest'
 import { ensurePdfGenerated } from './pdf/generate'
 import { readFileSync, statSync, existsSync } from 'fs'
@@ -438,7 +438,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
           id: existing.id,
           markdown: (content as Record<string, unknown>).markdown as string,
           pdfFile: existing.content.pdfFile,
-        }))
+        }), resolveExportTotalTimeoutMs())
         // Extracted text is tied to the old markdown — drop it so the next
         // preview re-extracts from the freshly generated PDF.
         const { text: _staleText, ...contentWithoutText } = content as Record<string, unknown> & { text?: unknown }
@@ -647,7 +647,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
           id: doc.id,
           markdown: doc.content.markdown,
           pdfFile: doc.content.pdfFile,
-        }))
+        }), resolveExportTotalTimeoutMs())
         pdfFileRel = result.pdfFile
         // Persist updated pdfFile so later reads hit the cache.
         doc.content.pdfFile = pdfFileRel
@@ -742,12 +742,18 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         return success({ canceled: true })
       }
 
-      const result = await withExportTimeout(exportArtifactFile(doc, { binary, ext, sheetName }))
+      // 总墙上限只适用于走渲染队列的 PDF（队列内部同时施加 run-deadline 与总上限）；
+      // 其它格式没有队列，必须继续用「单项 deadline」，否则单个卡死的导出会从 300s 放宽到总上限。
+      const boundMs = format.ext === 'pdf' ? resolveExportTotalTimeoutMs() : resolveExportTimeoutMs()
+      const result = await withExportTimeout(exportArtifactFile(doc, { binary, ext, sheetName }), boundMs)
       writeFileAtomicSync(filePath, result.buffer)
 
       return success({
         path: filePath,
         ext: format.ext,
+        // P0-B4: fail-open degradations (fonts/media/raster/engine), counted per kind. Empty = clean
+        // export. The renderer only LABELS these — never fails the export for them.
+        degradations: result.degradations ?? [],
         // PPTX only: extra fields, absent for every other format (existing consumers unaffected).
         ...(result.pptx ? { imageOnly: result.pptx.imageOnly, pptxCounts: result.pptx } : {}),
       })
@@ -832,7 +838,9 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
           filters: [{ name: fmt.ext.toUpperCase(), extensions: [fmt.ext] }],
         })
         if (canceled || !filePath) return success({ canceled: true })
-        const result = await withExportTimeout(exportArtifactFile(doc, { binary }))
+        // 同上：非 PDF 保持单项 deadline；PDF 走队列，由队列施加 run-deadline + 总上限。
+        const boundMs = fmt.ext === 'pdf' ? resolveExportTotalTimeoutMs() : resolveExportTimeoutMs()
+        const result = await withExportTimeout(exportArtifactFile(doc, { binary }), boundMs)
         writeFileAtomicSync(filePath, result.buffer)
         return success({ saved: true })
       }

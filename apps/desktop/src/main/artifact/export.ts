@@ -1,7 +1,7 @@
 import type { ArtifactDocumentType } from './schema'
 import { FatiaoErrorCode, fatiaoCodedError } from '@fatiao/shared'
 import type { SheetCell, SheetModel } from './officeModel'
-import { deckPrintCss, injectHeadStyle } from './exportFormats'
+import { deckPrintCss, injectHeadStyle, collectDegradations, recordDegradation, type Degradation } from './exportFormats'
 import { resolveArtifactPath, resolveArtifactPathForSession } from './store'
 import { existsSync, readFileSync } from 'fs'
 import { extname } from 'path'
@@ -20,6 +20,11 @@ export interface ExportResult {
   buffer: Buffer
   /** PPTX only: object-level census of the produced package (see `inspectPptxBuffer`). */
   pptx?: PptxInspection
+  /**
+   * P0-B4: fail-open degradations, counted per kind (empty array = clean export). Never a reason to
+   * fail the export — the renderer only LABELS it (same shape of contract as `pptx.imageOnly`).
+   */
+  degradations: Degradation[]
 }
 
 export interface ExportFormat {
@@ -58,11 +63,60 @@ export function resolveExportTimeoutMs(env: NodeJS.ProcessEnv = process.env): nu
   return Math.min(n, MAX_TIMER_MS)
 }
 
-/** Thrown by `withExportTimeout`; message is already user-facing (main-process messages are zh). */
+/**
+ * Default wall-clock cap for ONE export request (enqueue → bytes): 4× the per-render bound.
+ *
+ * P0-B3: the per-render deadline only bounds the actual render. A serial queue (pdf/generate.ts)
+ * can still be made unbounded by a long run of items that each finish just under the deadline — so
+ * every request also gets a hard total cap, measured from the moment it was submitted. It is
+ * deliberately separate from `FATIAO_EXPORT_TIMEOUT_MS` (render bound): the total must be ≥ one
+ * render bound or a legitimate render could never finish.
+ *
+ * `FATIAO_EXPORT_TOTAL_TIMEOUT_MS` overrides it (`0` = no bound). Unset ⇒ the derived default.
+ * `FATIAO_EXPORT_TIMEOUT_MS=0` (the documented "no bound" escape hatch) also disables the derived
+ * total (0) — "no bound" was the user's explicit choice, not an invitation to bound the queue.
+ */
+export const EXPORT_TOTAL_TIMEOUT_FACTOR = 4
+
+export function resolveExportTotalTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const perCall = resolveExportTimeoutMs(env)
+  const fallback = perCall > 0 ? Math.min(perCall * EXPORT_TOTAL_TIMEOUT_FACTOR, MAX_TIMER_MS) : 0
+  const raw = (env.FATIAO_EXPORT_TOTAL_TIMEOUT_MS ?? '').trim()
+  if (raw === '') return fallback
+  const n = Number(raw)
+  // Same validation as the per-render bound: whole ms only, 0 = the only "no bound" value.
+  if (!Number.isInteger(n) || n < 0) return fallback
+  return Math.min(n, MAX_TIMER_MS)
+}
+
+/** Format an ms budget the way the error text does (sub-second stays in ms, never \"0 秒\"). */
+function fmtMs(ms: number): string {
+  return ms < 1000 ? `${ms} 毫秒` : `${Math.round(ms / 1000)} 秒`
+}
+
+/**
+ * Thrown when an export/render bound fires. Message is already user-facing (main-process messages
+ * are zh). `queueMs` / `runMs` separate the two things the old message conflated: a request that
+ * waited in the serialized render queue is NOT the same as a render that ran too long.
+ */
 export class ExportTimeoutError extends Error {
-  constructor(ms: number) {
-    super(`导出超时：超过 ${ms < 1000 ? `${ms} 毫秒` : `${Math.round(ms / 1000)} 秒`}未完成，已停止等待。请重试，或改用其他格式导出。`)
+  /** ms this request waited in the serialized queue before its render started (0 = ran at once). */
+  readonly queueMs: number
+  /** ms the render actually ran (0 when the bound fired while the request was still queued). */
+  readonly runMs: number
+  constructor(ms: number, timing?: { queueMs?: number; runMs?: number }) {
+    const queueMs = Math.max(0, Math.floor(timing?.queueMs ?? 0))
+    const runMs = Math.max(0, Math.floor(timing?.runMs ?? 0))
+    const where =
+      queueMs > 0 && runMs > 0
+        ? `排队 ${fmtMs(queueMs)} + 渲染 ${fmtMs(runMs)}，合计超过 ${fmtMs(ms)} 上限`
+        : queueMs > 0
+          ? `排队 ${fmtMs(queueMs)} 仍未轮到渲染（上限 ${fmtMs(ms)}）`
+          : `运行 ${fmtMs(runMs > 0 ? runMs : ms)} 超过上限 ${fmtMs(ms)}`
+    super(`导出超时：${where}，已停止等待。请重试，或改用其他格式导出。`)
     this.name = 'ExportTimeoutError'
+    this.queueMs = queueMs
+    this.runMs = runMs
   }
 }
 
@@ -80,12 +134,124 @@ export async function withExportTimeout<T>(
       new Promise<never>((_resolve, reject) => {
         // Ref'd on purpose: the bound must fire even when nothing else keeps the loop alive
         // (an unref'd timer left `await withExportTimeout(never)` unsettled → process exit 13).
-        timer = setTimeout(() => reject(new ExportTimeoutError(delay)), delay)
+        // This is the CALLER-level wall-clock bound: no queue visibility here, so the reported
+        // run time is the nominal bound (the queue itself reports true queueMs/runMs).
+        timer = setTimeout(() => reject(new ExportTimeoutError(delay, { runMs: delay })), delay)
       }),
     ])
   } finally {
     if (timer) clearTimeout(timer)
   }
+}
+
+// ── Serialized render queue with honest deadline accounting (P0-B3) ──
+// The old bound armed at CALL time while the render ran inside pdf/generate.ts's serialized queue:
+// on a busy queue the second export was declared timed out before it had rendered a page, and the
+// message blamed the render for the waiting. Here the per-item deadline starts when the item's
+// work actually STARTS; the wait is reported separately as `queueMs`. A per-item `totalMs` cap
+// (armed at enqueue) keeps the queue bounded even when no single item stalls.
+//
+// The clock is injectable so the accounting can be asserted deterministically — see
+// exportTimeoutQueueAccount.selfcheck.mjs (virtual clock + controllable fake renderers).
+export interface DeadlineClock {
+  now(): number
+  setTimeout(fn: () => void, ms: number): unknown
+  clearTimeout(handle: unknown): void
+}
+
+/** Measured, not nominal: how long the request waited, and how long its work actually ran. */
+export interface WorkAccounting {
+  queueMs: number
+  runMs: number
+}
+
+export interface DeadlineRun<T> extends WorkAccounting {
+  value: T
+}
+
+const SYSTEM_CLOCK: DeadlineClock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+}
+
+export function createDeadlineQueue(clock: DeadlineClock = SYSTEM_CLOCK): {
+  run<T>(fn: () => Promise<T>, opts?: { deadlineMs?: number; totalMs?: number }): Promise<DeadlineRun<T>>
+} {
+  // Serial chain: a task's successor only starts after the task's WORK settles (not after its
+  // caller-visible promise rejects — otherwise a timed-out render would run in parallel).
+  let tail: Promise<unknown> = Promise.resolve()
+
+  function run<T>(fn: () => Promise<T>, opts?: { deadlineMs?: number; totalMs?: number }): Promise<DeadlineRun<T>> {
+    const now = clock.now.bind(clock)
+    const queuedAt = now()
+    const deadlineMs = Math.max(0, Math.floor(opts?.deadlineMs ?? 0))
+    const totalMs = Math.max(0, Math.floor(opts?.totalMs ?? 0))
+
+    let resolveVisible!: (v: DeadlineRun<T>) => void
+    let rejectVisible!: (e: unknown) => void
+    const visible = new Promise<DeadlineRun<T>>((res, rej) => {
+      resolveVisible = res
+      rejectVisible = rej
+    })
+
+    let startedAt: number | null = null
+    let renderTimer: unknown = null
+    let totalTimer: unknown = null
+    let visibleSettled = false
+    const settleVisible = (ok: boolean, v: unknown): void => {
+      if (visibleSettled) return
+      visibleSettled = true
+      if (totalTimer != null) clock.clearTimeout(totalTimer)
+      if (renderTimer != null) clock.clearTimeout(renderTimer)
+      if (ok) resolveVisible(v as DeadlineRun<T>)
+      else rejectVisible(v)
+    }
+
+    // Total cap armed at ENQUEUE, so it also bounds a request whose predecessor poisoned the chain
+    // (a stalled printToPDF is not cancellable and never advances it).
+    if (totalMs > 0) {
+      totalTimer = clock.setTimeout(() => {
+        const elapsed = Math.max(0, Math.floor(now() - queuedAt))
+        const runMs = startedAt == null ? 0 : Math.max(0, Math.min(elapsed, Math.floor(now() - startedAt)))
+        settleVisible(false, new ExportTimeoutError(totalMs, { queueMs: Math.max(0, elapsed - runMs), runMs }))
+      }, Math.min(totalMs, MAX_TIMER_MS))
+    }
+
+    const completion = tail.then(async () => {
+      const waited = Math.max(0, Math.floor(now() - queuedAt))
+      if (totalMs > 0 && waited >= totalMs) {
+        // Gave up while queued: do not run the work at all (the caller already saw the timeout).
+        settleVisible(false, new ExportTimeoutError(totalMs, { queueMs: waited, runMs: 0 }))
+        return
+      }
+      startedAt = now()
+      const queueMs = Math.max(0, Math.floor(startedAt - queuedAt))
+      // Never let the render bound exceed what the total cap still allows.
+      const runBound =
+        totalMs > 0 ? Math.min(deadlineMs > 0 ? deadlineMs : totalMs, Math.max(1, totalMs - queueMs)) : deadlineMs
+      const work = fn()
+      if (runBound > 0) {
+        renderTimer = clock.setTimeout(() => {
+          const runMs = Math.max(0, Math.floor(now() - (startedAt as number)))
+          settleVisible(false, new ExportTimeoutError(runBound, { queueMs, runMs }))
+        }, Math.min(runBound, MAX_TIMER_MS))
+      }
+      try {
+        const value = await work
+        settleVisible(true, { value, queueMs, runMs: Math.max(0, Math.floor(now() - (startedAt as number))) })
+      } catch (e) {
+        settleVisible(false, e)
+      }
+    })
+    tail = completion.then(
+      () => {},
+      () => {},
+    )
+    return visible
+  }
+
+  return { run }
 }
 
 // ── PPTX object-level inspection (issue #7 R22) ──
@@ -306,10 +472,23 @@ function spreadsheetToSheetModel(columns: string[], rows: string[][]): SheetMode
 
 // ── Main export ──
 
+/**
+ * P0-B4: one degradation sink per export; the tally rides on the result. AsyncLocalStorage keeps a
+ * concurrent pptx export from mixing into this one, and a clean export yields `degradations: []`.
+ * Degradations NEVER fail the export — they are diagnostics the renderer labels.
+ */
 export async function exportArtifactFile(
   doc: ArtifactDocumentType,
   opts?: { binary?: boolean; ext?: string; sheetName?: string },
 ): Promise<ExportResult> {
+  const { result, degradations } = await collectDegradations(() => exportArtifactFileInner(doc, opts))
+  return { ...result, degradations }
+}
+
+async function exportArtifactFileInner(
+  doc: ArtifactDocumentType,
+  opts?: { binary?: boolean; ext?: string; sheetName?: string },
+): Promise<Omit<ExportResult, 'degradations'>> {
   const binary = opts?.binary ?? false
   const ext = opts?.ext
   const format = resolveExportFormat(doc, binary, ext)
@@ -455,8 +634,24 @@ export async function exportArtifactFile(
         let pptxBuf: Buffer
         try {
           const { readMediaFile } = await import('./pptxMedia')
-          pptxBuf = await deckToPptx(deck, { artifactId: doc.id, readMedia: (ref: string) => readMediaFile(doc.id, ref) })
+          pptxBuf = await deckToPptx(deck, {
+            artifactId: doc.id,
+            // P0-B4: a ref that cannot be read silently becomes the writer's placeholder (or is
+            // dropped); count it as a media degradation instead of losing the image without a word.
+            readMedia: async (ref: string) => {
+              try {
+                const bytes = await readMediaFile(doc.id, ref)
+                if (bytes == null) recordDegradation('media')
+                return bytes
+              } catch (e) {
+                recordDegradation('media')
+                throw e
+              }
+            },
+          })
         } catch {
+          // The whole media pass failed (e.g. dataRoot unset): the deck still exports, without images.
+          recordDegradation('media')
           pptxBuf = await deckToPptx(deck)
         }
         return { filename: `${safeName}.pptx`, ext: 'pptx', buffer: pptxBuf, pptx: await inspectPptxSafe(pptxBuf) }
@@ -480,6 +675,9 @@ export async function exportArtifactFile(
           const { collectDeckWebfonts, inlineWebfonts } = await import('./deckFonts')
           return inlineWebfonts(page, await collectDeckWebfonts(page))
         } catch {
+          // P0-B4: inlining failed → the print window falls back to the system font stack. Fail-open
+          // (never fail the export) but label it: the PDF/pptx will not carry the deck's faces.
+          recordDegradation('fonts')
           return page
         }
       }
@@ -509,8 +707,14 @@ export async function exportArtifactFile(
                 const mimeMap: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', webp: 'image/webp', svg: 'image/svg+xml' }
                 const mime = mimeMap[ext2] ?? 'image/png'
                 cache.set(ref, `data:${mime};base64,${bytes.toString('base64')}`)
+              } else {
+                // P0-B4: the media sidecar is missing → the slide renders without that image.
+                recordDegradation('media')
               }
-            } catch {}
+            } catch {
+              // P0-B4: media read failed (missing/corrupt/oversized) → image dropped from the PDF.
+              recordDegradation('media')
+            }
           }
           html = renderDeck(deck, { mediaDataUri: (ref: string) => cache.get(ref) ?? null })
         } catch {

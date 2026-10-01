@@ -117,7 +117,25 @@ const artifactImportTool: ToolDef = {
     const chunkLoadMs = Math.round(performance.now() - tChunk0)
     // invoke context carries runId as AbortSignal dance; registry threads ctx.signal. Use it as callId-ish via runId if present.
     const callIdForDiag = (ctx as unknown as { runId?: string })?.runId ?? undefined
-    const meta = await importSessionCwdFile({ absPath, sessionCwd: cwd, sessionId: sid, signal: ctx?.signal, chunkLoadMs, callId: callIdForDiag, preferFile: preferFile ?? false })
+    // P0-B3: this path had NO deadline at all — a stalled parse/ingest hung the tool call with no
+    // error, no card and no message. Same env switch as export (FATIAO_EXPORT_TIMEOUT_MS, default
+    // 300s); there is no render queue on this path, so the bound measures the import work itself.
+    // Non-cancellable, exactly like printToPDF: the parse may still finish after we stop waiting.
+    const { withExportTimeout, resolveExportTimeoutMs, ExportTimeoutError } = await import('../artifact/export')
+    let meta: Awaited<ReturnType<typeof importSessionCwdFile>> | null
+    try {
+      meta = await withExportTimeout(
+        importSessionCwdFile({ absPath, sessionCwd: cwd, sessionId: sid, signal: ctx?.signal, chunkLoadMs, callId: callIdForDiag, preferFile: preferFile ?? false }),
+        resolveExportTimeoutMs(),
+      )
+    } catch (err) {
+      if (err instanceof ExportTimeoutError) {
+        // Same code the export path uses for a deadline (E_ARTIFACT_TIMEOUT) — one timeout semantics.
+        return { ok: false, message: `无法发卡：导入超时（${relPath}）。请重试。`, fatiaoCode: FatiaoErrorCode.ARTIFACT_TIMEOUT }
+      }
+      // Any other failure keeps the old behavior (the tool call surfaces it).
+      throw err
+    }
     if (!meta) {
       return {
         ok: false,

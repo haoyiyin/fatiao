@@ -223,7 +223,19 @@ const watchdog = setTimeout(() => {
       `ipc.ts: every ${fn}( occurrence is wrapped in withExportTimeout (no aliased/parenthesized bypass)`,
     )
   }
-  assert(/\{ binary, ext \}\)\)\n/.test(ipcSrc) && /imageOnly: result\.pptx\.imageOnly/.test(ipcSrc), 'artifact:export payload carries imageOnly + pptxCounts')
+  // 调用形状会随参数演进而变（例如加了 sheetName），所以只断言「确实是 exportArtifactFile(doc, {...}) 调用」
+  // 这条断言的**意图**是「artifact:export 的返回值带 imageOnly/pptxCounts」，形状匹配不要写死。
+  assert(
+    /withExportTimeout\(exportArtifactFile\(doc, \{ binary, ext[^}]*\}\), boundMs\)/.test(ipcSrc) &&
+      /imageOnly: result\.pptx\.imageOnly/.test(ipcSrc),
+    'artifact:export payload carries imageOnly + pptxCounts',
+  )
+  // 超时策略：只有走渲染队列的 PDF 才吃「总墙上限」，其它格式必须保留「单项 deadline」，
+  // 否则单个卡死的导出会从 300s 悄悄放宽到总上限（P0-B3 的回归点）。
+  assert(
+    (ipcSrc.match(/\.ext === 'pdf' \? resolveExportTotalTimeoutMs\(\) : resolveExportTimeoutMs\(\)/g) ?? []).length === 2,
+    'every generic export site keeps the per-item deadline for non-pdf (total cap is the pdf queue only)',
+  )
   assert(!/imageOnly: result\.pptx\.imageOnly/.test(exportSrc), 'export.ts does not pre-shape the IPC payload (ipc.ts owns it)')
   assert((exportSrc.match(/inspectPptxSafe\(pptxBuf\)/g) ?? []).length === 2, 'every pptx branch of exportArtifactFile inspects its buffer')
   assert(/inspectPptxBuffer\(buffer\)[\s\S]{0,120}console\.warn\('\[export\] pptx inspection failed:'/.test(exportSrc), 'inspection failure is logged, not swallowed silently')

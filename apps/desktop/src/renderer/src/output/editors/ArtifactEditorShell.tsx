@@ -37,6 +37,35 @@ function imageOnlyNote(kind: ImageOnlyKind, locale: string): string {
   return locale === 'zh' ? '（每页含整页图片，可能遮挡文字）' : '(full-page image on every slide, may cover text)'
 }
 
+/**
+ * P0-B4: fail-open degradations the export reported (fonts not embedded, images dropped, raster/engine
+ * fallback). Counted per kind by main; the shell only LABELS them — the export already succeeded and
+ * must never be turned into a failure here. Same shape of contract as `imageOnly` above.
+ */
+type DegradationKind = 'fonts' | 'media' | 'raster' | 'engine'
+interface Degradation {
+  kind: DegradationKind
+  count: number
+}
+
+const DEGRADATION_NAMES: Record<DegradationKind, { zh: string; en: string }> = {
+  fonts: { zh: '字体未内嵌', en: 'fonts not embedded' },
+  media: { zh: '图片缺失', en: 'images missing' },
+  raster: { zh: '光栅回退为矢量', en: 'raster fell back to vector' },
+  engine: { zh: '渲染降级', en: 'render degraded' },
+}
+
+function degradationNote(list: Degradation[], locale: string): string {
+  const parts = list
+    .filter((d) => d && typeof d.count === 'number' && d.count > 0 && DEGRADATION_NAMES[d.kind])
+    .map((d) => {
+      const name = DEGRADATION_NAMES[d.kind][locale === 'zh' ? 'zh' : 'en']
+      return d.count > 1 ? `${name}×${d.count}` : name
+    })
+  if (parts.length === 0) return ''
+  return locale === 'zh' ? `（部分内容降级：${parts.join('、')}）` : `(degraded: ${parts.join(', ')})`
+}
+
 interface ArtifactEditorShellProps {
   artifactId: string
   editable: boolean
@@ -178,7 +207,7 @@ function EditableEditor({
   }, [runUndo, runRedo])
 
   const [exportState, setExportState] = useState<
-    'idle' | 'exporting' | { done: true; ext?: string; imageOnly?: ImageOnlyKind } | { error: string }
+    'idle' | 'exporting' | { done: true; ext?: string; imageOnly?: ImageOnlyKind; degradations?: Degradation[] } | { error: string }
   >('idle')
 
   const exportMenu = exportMenuItemsFor({ format, sourcePath })
@@ -225,6 +254,8 @@ function EditableEditor({
               ? 'no-text'
               : 'covered'
             : undefined,
+        // P0-B4: only a label — main already decided these are non-fatal.
+        degradations: Array.isArray(value?.degradations) ? (value.degradations as Degradation[]) : undefined,
       })
     } catch (err: any) {
       setExportState({ error: err?.message || t(locale, 'chat.unknownError') })
@@ -332,6 +363,16 @@ function EditableEditor({
                 {imageOnlyNote(exportState.imageOnly, locale)}
               </Text>
             )}
+            {/* P0-B4: the export succeeded with a silently-worse result (no embedded fonts, dropped
+                images, raster/engine fallback). Label it — never turn it into an error. */}
+            {typeof exportState === 'object' &&
+              'done' in exportState &&
+              Array.isArray(exportState.degradations) &&
+              exportState.degradations.length > 0 && (
+                <Text type="warning" style={{ fontSize: 11, marginLeft: 6 }}>
+                  {degradationNote(exportState.degradations, locale)}
+                </Text>
+              )}
             {typeof exportState === 'object' && 'error' in exportState && (
               <Text type="danger" style={{ fontSize: 11 }}>
                 {exportState.error}

@@ -15,6 +15,14 @@ import { wrapHtmlDocument } from './wrapHtml'
 import type { PdfPrintFormat } from './wrapHtml'
 import { withPrivateTempDir } from '../privateTemp'
 import { assertSafeArtifactId, pdfPath } from '../store'
+import {
+  createDeadlineQueue,
+  resolveExportTimeoutMs,
+  resolveExportTotalTimeoutMs,
+  type DeadlineRun,
+  type WorkAccounting,
+} from '../export'
+import { recordDegradation } from '../exportFormats'
 
 // ── HTML escape ──
 
@@ -305,20 +313,23 @@ export function htmlPdfCacheKey(
   return createHash('sha256').update(`${version}\n${wrapped}`).digest('hex')
 }
 
-// ── Serialized queue ──
+// ── Serialized queue (P0-B3: deadline measured from RUN start, not from call/enqueue) ──
 // All PDF generation goes through this queue — one BrowserWindow can only
 // handle one load/print cycle at a time.  This prevents races where two
 // concurrent calls would both call loadURL on the same window.
+//
+// The per-render deadline used to be armed by the CALLER before the work was even queued, so a busy
+// queue declared later exports "timed out" without a page rendered and blamed the render for the
+// wait. `createDeadlineQueue` starts the deadline when the item actually starts and reports the wait
+// as `queueMs`; `totalMs` caps queue-wait + render per request.
 
-let _queue: Promise<void> = Promise.resolve()
+const renderQueue = createDeadlineQueue()
 
-function serialized<T>(fn: () => Promise<T>): Promise<T> {
-  const p = _queue.then(() => fn())
-  _queue = p.then(
-    () => {},
-    () => {},
-  )
-  return p
+function serialized<T>(fn: () => Promise<T>): Promise<DeadlineRun<T>> {
+  return renderQueue.run(fn, {
+    deadlineMs: resolveExportTimeoutMs(),
+    totalMs: resolveExportTotalTimeoutMs(),
+  })
 }
 
 // ── Hidden BrowserWindow singleton for printToPDF ──
@@ -451,7 +462,12 @@ async function tryRasterPdf(html: string, pdfFileAbs: string, format?: PdfPrintF
     const { resolveCanvas, captureDeckPngs, assembleRasterHtml } = await import('./rasterPdf')
     const canvas = resolveCanvas(html)
     const captured = await captureDeckPngs(html, canvas)
-    if (!captured || captured.pngs.length === 0) return false
+    if (!captured || captured.pngs.length === 0) {
+      // P0-B4: a deck that should rasterize produced no pages → the export falls back to vector
+      // (layouts can shift). Fail-open, but label it.
+      recordDegradation('raster')
+      return false
+    }
     const assembled = assembleRasterHtml(captured.pngs, canvas)
     // Reuse JS-off print window; deck pages are full-bleed, no header/footer inside slide
     const win = await getPdfWindow()
@@ -469,12 +485,14 @@ async function tryRasterPdf(html: string, pdfFileAbs: string, format?: PdfPrintF
     renameSync(tmp2, pdfFileAbs)
     return true
   } catch (e) {
+    // P0-B4: raster capture failed → vector fallback. The deck still exports; label the downgrade.
+    recordDegradation('raster')
     console.warn('[rasterPdf] fall back to vector:', (e as Error)?.message ?? String(e))
     return false
   }
 }
 
-function generatePdf(html: string, pdfFileAbs: string, opts?: { preferCssPageSize?: boolean; format?: PdfPrintFormat }): Promise<void> {
+function generatePdf(html: string, pdfFileAbs: string, opts?: { preferCssPageSize?: boolean; format?: PdfPrintFormat }): Promise<WorkAccounting> {
   return serialized(async () => {
     // Raster path for decks: one render per slide -> PNG -> assembled doc -> printToPDF
     // Capture never uses the shared pdf window; assembly/printing reuses it.
@@ -506,7 +524,7 @@ function generatePdf(html: string, pdfFileAbs: string, opts?: { preferCssPageSiz
     const tmp = `${pdfFileAbs}.tmp`
     writeFileSync(tmp, buf)
     renameSync(tmp, pdfFileAbs)
-  })
+  }).then((r) => ({ queueMs: r.queueMs, runMs: r.runMs }))
 }
 
 // ── Public API ──
@@ -529,7 +547,7 @@ function generatePdf(html: string, pdfFileAbs: string, opts?: { preferCssPageSiz
 export async function ensurePdfGenerated(
   doc: { id: string; markdown: string; pdfFile?: string | null },
   _opts?: Record<string, unknown>,
-): Promise<{ pdfFile: string }> {
+): Promise<{ pdfFile: string; timing?: WorkAccounting }> {
   assertSafeArtifactId(doc.id)
 
   const newHash = hashMarkdown(doc.markdown)
@@ -556,7 +574,7 @@ export async function ensurePdfGenerated(
   const html = mdToHtml(doc.markdown)
 
   // Generate PDF (serialized) — markdown artifacts are documents: portrait + text margins
-  await generatePdf(html, pdfFileAbs, { format: 'doc' })
+  const timing = await generatePdf(html, pdfFileAbs, { format: 'doc' })
 
   // Write hash cache
   const hashFile = `${pdfFileAbs}.mdhash`
@@ -564,7 +582,7 @@ export async function ensurePdfGenerated(
   // Invalidate the other generator's hash (html renders a different PDF)
   tryUnlinkSync(`${pdfFileAbs}.htmlhash`)
 
-  return { pdfFile: `artifacts/${doc.id}.pdf` }
+  return { pdfFile: `artifacts/${doc.id}.pdf`, timing }
 }
 
 /**
@@ -580,7 +598,7 @@ export async function ensurePdfGenerated(
 export async function ensureHtmlPdfGenerated(
   doc: { id: string; html: string; pdfFile?: string | null },
   opts?: { preferCssPageSize?: boolean; format?: PdfPrintFormat },
-): Promise<{ pdfFile: string }> {
+): Promise<{ pdfFile: string; timing?: WorkAccounting }> {
   assertSafeArtifactId(doc.id)
 
   const newHash = htmlPdfCacheKey(doc.html, opts?.format, HTML_PDF_PIPELINE_VERSION)
@@ -602,7 +620,7 @@ export async function ensureHtmlPdfGenerated(
   }
 
   // Generate PDF directly from HTML (no mdToHtml) — wrapped at generatePdf choke point; hash above is of wrapped output
-  await generatePdf(wrappedForHash, pdfFileAbs, { preferCssPageSize: opts?.preferCssPageSize, format: opts?.format })
+  const timing = await generatePdf(wrappedForHash, pdfFileAbs, { preferCssPageSize: opts?.preferCssPageSize, format: opts?.format })
 
   // Write hash cache
   const hashFile = `${pdfFileAbs}.htmlhash`
@@ -610,5 +628,5 @@ export async function ensureHtmlPdfGenerated(
   // Invalidate the other generator's hash (html renders a different PDF)
   tryUnlinkSync(`${pdfFileAbs}.mdhash`)
 
-  return { pdfFile: `artifacts/${doc.id}.pdf` }
+  return { pdfFile: `artifacts/${doc.id}.pdf`, timing }
 }
