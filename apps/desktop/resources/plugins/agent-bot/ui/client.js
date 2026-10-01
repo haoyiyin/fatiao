@@ -2640,8 +2640,14 @@ return (ctx) => {
             ? 'state.disabled'
             : ''
     const stateColor = stateKey === 'state.connected' ? '#52c41a' : stateKey === 'state.error' ? '#ff4d4f' : '#8c8c8c'
+    // MAINTENANCE events are traces, not failures — the account self-repair and an
+    // account moving between agents land in the ring as `kind: 'repair'` (or by
+    // reason, for entries written before the kind existed). They must never render
+    // under 最近错误: the user read a successful cleanup as an error. A real drop
+    // still does — that is the line the user acts on.
+    const MAINTENANCE = { repair: true, 'account-merged': true, 'account-draft-retired': true, 'bot-taken': true }
     const lastEvent = (events || [])
-      .filter((e) => e && e.channel === current)
+      .filter((e) => e && e.channel === current && !MAINTENANCE[String(e.kind || '')] && !MAINTENANCE[String(e.reason || '')])
       .slice(-1)[0]
     const reasonCode = lastEvent ? String(lastEvent.reason || '') : ''
     const detail = lastEvent ? String(lastEvent.detail || '') : ''

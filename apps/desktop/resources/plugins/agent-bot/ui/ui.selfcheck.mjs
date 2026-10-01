@@ -1474,6 +1474,36 @@ await check('the English UI renders no Chinese punctuation at all', async () => 
   state.denied = null
 })
 
+await check('a MAINTENANCE event never renders as 最近错误 (a real drop still does)', async () => {
+  const { page } = mountFresh()
+  await openEdit(page, '工作助理')
+  // The account self-repair writes kind:'repair'. It is cosmetic maintenance, and
+  // the user read it as a failure once —
+  // 「最近错误: 渠道「wechat」回收未配对的空记录「w2」」.
+  state.events = [
+    { channel: 'feishu', kind: 'repair', reason: 'account-draft-retired', detail: '渠道「feishu」已清理未配对的空记录「w2」', at: 2 },
+  ]
+  let tree = await render(page)
+  let text = textOf(tree)
+  assert.equal(text.includes('最近错误'), false, `a repair event must not render as 最近错误: ${JSON.stringify(text.slice(0, 200))}`)
+  assert.equal(text.includes('已清理未配对的空记录'), false, 'the maintenance detail must not surface as an error')
+  // It must not MASK a real problem that came before it either.
+  state.events = [
+    { channel: 'feishu', kind: 'dropped', reason: 'run-failed', detail: 'raw detail', at: 1 },
+    { channel: 'feishu', kind: 'repair', reason: 'account-merged', detail: '维护事件', at: 2 },
+  ]
+  tree = await render(page)
+  text = textOf(tree)
+  assert.ok(text.includes('最近错误'), `the real drop must still render: ${JSON.stringify(text.slice(0, 200))}`)
+  assert.ok(text.includes('raw detail'), 'the real drop keeps its detail')
+  // A repair entry written BEFORE the kind existed is recognised by its reason.
+  state.events = [{ channel: 'feishu', reason: 'account-draft-retired', detail: '旧格式维护事件', at: 3 }]
+  tree = await render(page)
+  text = textOf(tree)
+  assert.equal(text.includes('最近错误'), false, 'a legacy repair entry (no kind) is recognised by its reason')
+  state.events = []
+})
+
 await check('every channel directory has a section marker, a real panel and the post-pair line', () => {
   assert.equal(source.includes('装配阶段接入'), false, 'placeholder copy survives')
   assert.equal(source.includes('CHANNEL_NOTES'), false, 'placeholder note table survives')

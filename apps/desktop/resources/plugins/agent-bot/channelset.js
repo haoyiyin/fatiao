@@ -572,8 +572,11 @@ export async function reconcileChannelAccounts({ dataDir, channel, info, runtime
       const merge = job.kind === 'merge'
       appendEvent(dirname(String(dataDir)), {
         channel: ch,
+        // MAINTENANCE, not a failure: `kind: 'repair'` keeps the self-repair out of
+        // the panel's 最近错误 line (the UI renders the last PROBLEM event there).
         // A live identity merge keeps the `account-merged` name; a dead draft is
         // traceable under its own reason so an identity merge stays countable.
+        kind: 'repair',
         reason: merge ? 'account-merged' : 'account-draft-retired',
         botId: merge ? job.keptId : id,
         from: id,
@@ -583,7 +586,7 @@ export async function reconcileChannelAccounts({ dataDir, channel, info, runtime
         identity: job.identity,
         detail: merge
           ? `渠道「${ch}」账号「${job.identity}」有重复记录：保留「${job.keptId}」，回收「${id}」`
-          : `渠道「${ch}」回收未配对的空记录「${id}」`,
+          : `渠道「${ch}」已清理未配对的空记录「${id}」`,
       })
       report.retired.push({ id, keptId: merge ? job.keptId : '', identity: job.identity, kind: job.kind, retiredTo })
     } catch (e) {
