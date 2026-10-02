@@ -204,18 +204,17 @@ check('registered handler executes questionnaire', /option → A/.test(await reg
   check('ask ui: other session survives its own drop', card({ sessionId: 'sess-B' }) === null)
   check('ask ui: ask_user without requestId is ignored', (() => { emit({ kind: 'ask_user', sessionId: 'sess-A' }); return card({ sessionId: 'sess-A' }) === null })())
   // ── M1b: the tool-approval confirmation card (what / why / impact + 3 buttons) ──
-  // The spec: show 做什么 (tool + key args), 为什么问你 (matched rule label, plus
-  // any local-model reason) and 影响面 (paths/domains + reversible?), then offer
-  // 批准 / 拒绝 / 这类以后别问 — the third button ONLY for a recoverable,
-  // in-workspace shape (an irreversible call must never be whitelisted).
+  // The spec: show 做什么 (Chinese verb + abbreviated target), 为什么问你 (the RISK
+  // of the action — approvalCopy.ts builds both, no model call) and 影响面
+  // (paths/domains + reversible?), then offer 批准 / 拒绝 / 这类以后别问 — the third
+  // button ONLY for a recoverable, in-workspace shape with a concrete shape id.
   emit({
     kind: 'ask_user', requestId: 'AP1', askKind: 'approval', title: '需要批准', sessionId: 'sess-A',
-    message: 'bash rm -rf build',
+    message: '执行命令 rm -rf build',
     approval: {
-      action: 'bash rm -rf build',
+      action: '执行命令 rm -rf build',
       ruleId: 'destructive-delete',
-      ruleLabel: 'destructive deletion or log truncation',
-      rationale: 'the destroyed bytes are gone the moment the command runs',
+      rationale: '会永久删除文件或数据，删除后无法恢复。',
       paths: ['build'],
       recoverability: 'irreversible',
       inWorkspace: true,
@@ -223,8 +222,9 @@ check('registered handler executes questionnaire', /option → A/.test(await reg
   })
   const apCard = card({ sessionId: 'sess-A' })
   const apText = textOf(apCard)
-  check('approval card: renders — the "what" (tool + key args)', !!apCard && apText.includes('bash rm -rf build'))
-  check('approval card: renders — the "why" (matched rule label)', apText.includes('destructive deletion or log truncation'))
+  check('approval card: renders — the "what" (verb + key args)', !!apCard && apText.includes('执行命令 rm -rf build'))
+  check('approval card: renders — the "why" (the risk sentence, never the rule label)',
+    apText.includes('会永久删除文件或数据') && !apText.includes('destructive deletion'))
   check('approval card: renders — the "impact" (path + reversibility + scope)',
     apText.includes('build') && apText.includes('plugin.ask.irreversible') && apText.includes('plugin.ask.inWorkspace'))
   check('approval card: labels the three sections',
@@ -294,40 +294,37 @@ check('registered handler executes questionnaire', /option → A/.test(await reg
   findButtons(card({ sessionId: 'sess-A' })).find((n) => btnText(n) === 'plugin.ask.deny').props.onClick()
   check('approval card: canRemember=false card still answers 拒绝', answers[answers.length - 1].requestId === 'AP5' && answers[answers.length - 1].value === 'deny')
 
-  // ── Phase B: async AI copy upgrades an ALREADY-RAISED approval card ──
-  // The card opens with the static rule view + 「正在分析…」 on the what row, then
-  // a later ask_user_explain event (matched by requestId) replaces both lines with
-  // the model's Chinese sentences.
+  // ── approval copy: DETERMINISTIC, no model call ─────────────────────────────
+  // The card renders exactly what the host put on the approval view: a Chinese
+  // 「要做什么」 (verb + abbreviated target) and a Chinese 「为什么问你」 (the risk).
+  // There is no async upgrade — `ask_user_explain` is not part of the protocol
+  // anymore, so a stray event of that kind must leave the card untouched.
   emit({
     kind: 'ask_user', requestId: 'AP4', askKind: 'approval', sessionId: 'sess-A',
     approval: {
-      action: 'read /docs/SKILL.md',
+      action: '读取 …/skills/fatiao-slides/SKILL.md',
       ruleId: 'read-only-tool',
-      ruleLabel: 'read-only tool',
-      rationale: 'Read/search/list tools only observe; they never change state.',
+      rationale: '只读取信息，不会改动任何内容。',
       recoverability: 'recoverable',
       inWorkspace: false,
     },
   })
-  check('explain: the what row keeps the raw action and adds the analyzing hint until the model answers',
-    (() => { const s = textOf(card({ sessionId: 'sess-A' })); return s.includes('read /docs/SKILL.md') && s.includes('plugin.ask.explaining') })())
-  emit({
-    kind: 'ask_user_explain', requestId: 'AP4', sessionId: 'sess-A',
-    what: '读取幻灯片技能文档，以便按它的规范生成你的 PPT',
-    why: '该文件在当前工作区外，读取前需要你确认',
-  })
-  const apAfterText = textOf(card({ sessionId: 'sess-A' }))
-  check('explain: the AI "what" replaces the raw preview and drops the analyzing hint',
-    (() => { const s = textOf(card({ sessionId: 'sess-A' })); return s.includes('读取幻灯片技能文档') && !s.includes('plugin.ask.explaining') && !s.includes('read /docs/SKILL.md') })())
-  check('explain: the AI "why" replaces the English rule rationale',
-    apAfterText.includes('该文件在当前工作区外') && !apAfterText.includes('Read/search/list tools only observe'))
-  findButtons(card({ sessionId: 'sess-A' })).find((n) => btnText(n) === 'plugin.ask.deny').props.onClick()
-  check('explain: the card can still be answered after the copy upgrade',
-    answers[answers.length - 1].requestId === 'AP4' && answers[answers.length - 1].value === 'deny')
-  check('explain: an explain event for an unknown requestId is ignored', (() => {
-    emit({ kind: 'ask_user_explain', requestId: 'NOPE', sessionId: 'sess-A', what: 'x', why: 'y' })
-    return card({ sessionId: 'sess-A' }) === null
+  check('approval copy: the host copy is rendered verbatim (what + why)', (() => {
+    const s = textOf(card({ sessionId: 'sess-A' }))
+    return s.includes('读取 …/skills/fatiao-slides/SKILL.md') && s.includes('只读取信息，不会改动任何内容。')
   })())
+  check('approval copy: no English rule label leaks into the card', (() => {
+    const s = textOf(card({ sessionId: 'sess-A' }))
+    return !s.includes('read-only tool') && !s.includes('only observe')
+  })())
+  check('approval copy: a late ask_user_explain event is ignored (protocol removed)', (() => {
+    const before = textOf(card({ sessionId: 'sess-A' }))
+    emit({ kind: 'ask_user_explain', requestId: 'AP4', sessionId: 'sess-A', what: 'X', why: 'Y' })
+    return textOf(card({ sessionId: 'sess-A' })) === before
+  })())
+  findButtons(card({ sessionId: 'sess-A' })).find((n) => btnText(n) === 'plugin.ask.deny').props.onClick()
+  check('approval copy: the card can still be answered',
+    answers[answers.length - 1].requestId === 'AP4' && answers[answers.length - 1].value === 'deny')
 
   check('ask ui: disposer is a function', typeof dispose === 'function')
 }

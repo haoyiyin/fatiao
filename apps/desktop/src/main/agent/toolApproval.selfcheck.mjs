@@ -544,10 +544,13 @@ check('跳过 writes one audit row per run', skipLogged)
 }
 
 // ── #39-A / #39-C: a HUMAN answer is its OWN audit source (ask-allow /
-//    ask-deny, never the layer-0 'rules'), and every escalation — including a
-//    `model` verdict whose head named no condition — carries a "why"
-//    (modelReason) for the card. The old 'rules' / 'ask-unanswered' semantics
-//    for the non-human paths are asserted by the blocks above (twin coverage). ─
+//    ask-deny, never the layer-0 'rules'), and every escalation carries a non-empty
+//    "why" line. The why copy is DETERMINISTIC now (approvalCopy.ts): `rationale`
+//    is always the risk sentence for the matched rule — or the generic "outside the
+//    known-safe set" one when no rule matched — and the local model's reason is
+//    AUDIT-ONLY (it never reaches the view), so the row can never be blank. The old
+//    'rules' / 'ask-unanswered' semantics for the non-human paths are asserted by
+//    the blocks above (twin coverage). ─
 {
   const askUi = await import('./askUserUi.ts')
   const bridge = await import('./approvalAsk.ts')
@@ -604,9 +607,9 @@ check('跳过 writes one audit row per run', skipLogged)
   check('#39-A twin: no card raised ⇒ still ask-unanswered (not ask-allow)',
     unans39.allow === true && unans39.source === 'ask-unanswered', JSON.stringify(unans39))
 
-  // ── #39-C: the `model` branch must ALWAYS carry a why line ──────────────────
+  // ── #39-C: the why row must ALWAYS be non-empty ─────────────────────────────
   // (Layer 1 on + stubbed at 'escalate' with NO named condition — exactly the
-  // clean-machine case the issue saw; the card must still show a reason.)
+  // clean-machine case the issue saw.)
   process.env['FATIAO_APPROVAL_LOCAL'] = '1'
   ta.setLocalVerdictForTest(async () => ({
     band: 'escalate', p: 0.41, headSha: 'deadbeefdeadbeef', decision: null,
@@ -614,24 +617,25 @@ check('跳过 writes one audit row per run', skipLogged)
   }))
   const pC = start39('quiet-tool --flag')
   const evC = await cardOf()
-  check('#39-C: the model card still carries a why (modelReason) when no condition is NAMED',
-    !!evC && typeof evC.approval?.modelReason === 'string' &&
-    evC.approval.modelReason.includes('local model flagged') && evC.approval.modelReason.includes('p=0.410'),
+  check('#39-C: no NAMED condition still yields a why line, and the local reason stays out of the view',
+    !!evC && typeof evC.approval?.rationale === 'string' && evC.approval.rationale.length > 0 &&
+    evC.approval.modelReason === undefined,
     JSON.stringify(evC?.approval ?? null))
   if (evC) askUi.answerAskUser(evC.requestId, 'deny')
   await pC
   askUi.endAskUserRunContext(SID)
 
-  // twin: a NAMED condition keeps the precise reason (no regression).
+  // twin: a NAMED condition is audit-only too — the view copy is identical.
   ta.setLocalVerdictForTest(async () => ({
     band: 'escalate', p: 0.41, headSha: 'deadbeefdeadbeef', decision: null,
     topViolated: { id: 'no_secret_egress', p: 0.03, threshold: 0.97, named: true },
   }))
   const pC2 = start39('quiet-tool --flag')
   const evC2 = await cardOf()
-  check('#39-C twin: a NAMED condition still shows the precise reason',
-    !!evC2 && typeof evC2.approval?.modelReason === 'string' &&
-    evC2.approval.modelReason.includes('no_secret_egress likely violated'),
+  check('#39-C twin: a NAMED condition does not leak the condition id into the view',
+    !!evC2 && typeof evC2.approval?.rationale === 'string' && evC2.approval.rationale.length > 0 &&
+    evC2.approval.modelReason === undefined &&
+    !JSON.stringify(evC2.approval).includes('no_secret_egress'),
     JSON.stringify(evC2?.approval ?? null))
   if (evC2) askUi.answerAskUser(evC2.requestId, 'deny')
   await pC2
@@ -639,16 +643,15 @@ check('跳过 writes one audit row per run', skipLogged)
   askUi.endAskUserRunContext(SID)
 
   // twin 2 (#39-C): BOTH signal sources absent — an unflagged shape AND layer 1
-  // inert (no interpreter / no head, the `esc.local === null` case on a machine
-  // where the local model cannot run). The card must still show a why row, so a
-  // neutral fallback reason is used rather than leaving 为什么问你 blank.
+  // inert (no interpreter / no head, the machine where the local model cannot run).
+  // The generic risk sentence is what keeps 为什么问你 non-empty here.
   process.env['FATIAO_APPROVAL_LOCAL'] = '0'
   const pC3 = start39('quiet-tool --flag')
   const evC3 = await cardOf()
   check('#39-C twin2: an unflagged shape + an inert layer 1 still yields a why line',
-    !!evC3 && typeof evC3.approval?.modelReason === 'string' &&
-    evC3.approval.modelReason.includes('did not match a pre-approved safe shape') &&
-    !evC3.approval.ruleId && !evC3.approval.ruleLabel && !evC3.approval.rationale,
+    !!evC3 && typeof evC3.approval?.rationale === 'string' &&
+    evC3.approval.rationale.includes('不在已知的安全范围') &&
+    evC3.approval.modelReason === undefined && !evC3.approval.ruleId,
     JSON.stringify(evC3?.approval ?? null))
   if (evC3) askUi.answerAskUser(evC3.requestId, 'deny')
   await pC3

@@ -189,10 +189,10 @@ check('ask: the card shows the three labelled sections (what / why / impact)',
     textOf(card2).includes('plugin.ask.approvalWhat') &&
     textOf(card2).includes('plugin.ask.approvalWhy') &&
     textOf(card2).includes('plugin.ask.approvalImpact'))
-check('ask: the "what" line carries the tool + key argument',
-  !!card2 && textOf(card2).includes('bash rm -rf build'))
-check('ask: the "why" line carries the matched rule label + rationale',
-  !!card2 && textOf(card2).includes('destructive deletion or log truncation') && textOf(card2).includes('destroyed bytes'))
+check('ask: the "what" line carries the action verb + the command',
+  !!card2 && textOf(card2).includes('执行命令 rm -rf build'))
+check('ask: the "why" line carries the Chinese RISK, not the English rule label/rationale',
+  !!card2 && textOf(card2).includes('会永久删除文件或数据') && !textOf(card2).includes('destroyed bytes'))
 check('ask: the "impact" line carries recoverability + workspace scope',
   !!card2 && textOf(card2).includes('plugin.ask.irreversible') && textOf(card2).includes('plugin.ask.inWorkspace'))
 const btns2 = card2 ? btnTexts(card2) : []
@@ -254,8 +254,8 @@ check('ask(A.7): the block card carries no local topViolated reason',
   !!evReason && evReason.approval?.modelReason === undefined &&
   !!cardR && !textOf(cardR).includes('no_secret_egress'),
   cardR ? textOf(cardR).slice(0, 200) : 'no card')
-check('ask(A.7): the block card why is the matched rule alone',
-  !!cardR && textOf(cardR).includes('destructive deletion or log truncation') && textOf(cardR).includes('destroyed bytes'))
+check('ask(A.7): the block card why is the risk sentence (Chinese, no rule label)',
+  !!cardR && textOf(cardR).includes('会永久删除文件或数据') && !textOf(cardR).includes('destroyed bytes'))
 ask.answerAskUser(evReason.requestId, 'deny')
 await p
 ta.setLocalVerdictForTest(null)
@@ -264,10 +264,9 @@ endAsk()
 
 // ── ②c #39-C: the `uncovered` branch always renders a why line ────────────────
 // A clean machine (empty memory) escalates an UNCOVERED call (a `block` call no
-// longer probes — A.7) with the head naming NO condition (topViolated.named=false).
-// The card must STILL show 为什么问你 — before #39-C modelReason was set only for
-// `named` conditions, so whyParts stayed empty and the card rendered only
-// what/impact.
+// The card copy is DETERMINISTIC now (approvalCopy.ts) — the local model's reason is
+// audit-only and never reaches the view. What this case still proves: the card shows
+// a non-empty 为什么问你 even when the local head named no condition.
 {
   process.env['FATIAO_APPROVAL_LOCAL'] = '1'
   ta.setLocalVerdictForTest(async () => ({
@@ -278,10 +277,9 @@ endAsk()
   const pUnnamed = startAsk('bash', { command: 'quiet-tool --flag' })
   const evUnnamed = await approvalEvent()
   check('why(c): the model card is raised even with no NAMED condition', !!evUnnamed)
-  check('why(c): modelReason is populated with a generic, localP-bearing reason',
-    !!evUnnamed && typeof evUnnamed.approval?.modelReason === 'string' &&
-    evUnnamed.approval.modelReason.includes('local model flagged') &&
-    /p=0\.410/.test(evUnnamed.approval.modelReason),
+  check('why(c): the view stays deterministic — no modelReason, rationale always set',
+    !!evUnnamed && evUnnamed.approval?.modelReason === undefined &&
+    typeof evUnnamed.approval?.rationale === 'string' && evUnnamed.approval.rationale.length > 0,
     JSON.stringify(evUnnamed?.approval ?? null))
   const clientC = newClient()
   if (evUnnamed) clientC.feed(evUnnamed)
@@ -289,8 +287,8 @@ endAsk()
   const textC = cardC ? textOf(cardC) : ''
   check('why(c): the card renders the 为什么问你 (why) label',
     textC.includes('plugin.ask.approvalWhy'), textC.slice(0, 200))
-  check('why(c): the why line shows the local reason',
-    textC.includes('local model flagged'), textC.slice(0, 300))
+  check('why(c): the why line shows the host-supplied risk sentence',
+    textC.includes('不在已知的安全范围'), textC.slice(0, 300))
   check('why(c): the card keeps all three lines (what / why / impact)',
     textC.includes('plugin.ask.approvalWhat') && textC.includes('plugin.ask.approvalWhy') &&
     textC.includes('plugin.ask.approvalImpact'))

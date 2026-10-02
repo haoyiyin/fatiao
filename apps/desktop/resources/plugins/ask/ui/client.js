@@ -63,7 +63,6 @@ return (ctx) => {
   const whatText = () => (t('plugin.ask.approvalWhat') || 'What it does')
   const whyText = () => (t('plugin.ask.approvalWhy') || "Why you're asked")
   const impactText = () => (t('plugin.ask.approvalImpact') || 'Impact')
-  const explainingText = () => (t('plugin.ask.explaining') || 'Analyzing…')
   const revText = (rec) =>
     rec === 'recoverable'
       ? (t('plugin.ask.recoverable') || 'Reversible')
@@ -98,37 +97,14 @@ return (ctx) => {
           ? payload.options.filter((o) => typeof o === 'string')
           : [],
         placeholder: typeof payload.placeholder === 'string' ? payload.placeholder : '',
-        // M1b: the tool-approval confirmation view (what / why / impact).
+        // M1b: the tool-approval confirmation view (what / why / impact), sent
+        // whole by the host. approvalCopy.ts owns the wording — deterministic,
+        // no model call, paths already abbreviated.
         approval: payload.approval && typeof payload.approval === 'object' ? payload.approval : null,
-        // Phase B: the model-generated Chinese copy arrives LATER on a
-        // separate ask_user_explain event, matched by requestId.
-        explain: null,
-        explainPending: true,
         sessionId: payload.sessionId != null ? String(payload.sessionId) : null,
       }
       pending.push(item)
-      // Phase B: if the host never sends ask_user_explain (no model, timeout,
-      // run teardown) clear the「正在分析…」placeholder so the card falls back to
-      // the raw tool preview instead of showing it forever.
-      if (item.approval) {
-        const timer = setTimeout(() => {
-          item.explainPending = false
-          notify()
-        }, 8000)
-        if (timer.unref) timer.unref()
-      }
       notify()
-    } else if (payload.kind === 'ask_user_explain') {
-      // Phase B: the main model finished writing 要做什么 / 为什么问你 for an
-      // open card. Fold it in by requestId; a card already answered/vanished is
-      // simply not found (host is display-only here).
-      const rid = payload.requestId != null ? String(payload.requestId) : null
-      const i = rid == null ? -1 : pending.findIndex((a) => a.requestId === rid)
-      if (i !== -1 && payload.what && payload.why) {
-        pending[i].explain = { what: String(payload.what), why: String(payload.why) }
-        pending[i].explainPending = false
-        notify()
-      }
     } else if (payload.kind === 'ask_user_answered') {
       // Answered elsewhere (e.g. host card during the replace transition):
       // drop the matching pending ask without re-answering.
@@ -179,33 +155,15 @@ return (ctx) => {
           React.createElement('span', { style: { color: 'var(--ft-text-muted, #888)' } }, label + '：'),
           React.createElement('span', null, value),
         )
-      // 「要做什么」— prefer the AI-written sentence. While it is still being
-      // generated keep the raw tool preview visible and append a 「正在分析…」
-      // hint (the card must never hide WHAT is about to run, and an existing
-      // selfcheck pins that the raw action is on screen from the first paint);
-      // if there is no raw action at all show just the hint. A timeout/no-model
-      // clears `explainPending` (fallback timer below) and the hint goes away.
-      const whatBase = ap.action || ''
-      const whatValue =
-        ask.explain && ask.explain.what
-          ? ask.explain.what
-          : ask.explainPending
-            ? (whatBase ? whatBase + '（' + explainingText() + '）' : explainingText())
-            : whatBase
-      // 「为什么问你」— AI sentence first; otherwise the old rule
-      // label/rationale/modelReason (never the placeholder, so the row is never
-      // left blank while generation is in flight).
+      // 「要做什么」— the host sends a deterministic verb + ABBREVIATED target
+      // (approvalCopy.ts): no model round-trip, so there is nothing to wait for
+      // and no placeholder state to clear.
+      const whatValue = ap.action || ''
+      // 「为什么问你」— the RISK of the action, sent by the host (also Chinese).
+      // The English rule label/id stay out of the card: internal vocabulary.
       const whyParts = []
-      if (ap.ruleLabel) whyParts.push(ap.ruleLabel)
-      else if (ap.ruleId) whyParts.push(ap.ruleId)
       if (ap.rationale) whyParts.push(ap.rationale)
-      if (ap.modelReason) whyParts.push(ap.modelReason)
-      const whyValue =
-        ask.explain && ask.explain.why
-          ? ask.explain.why
-          : whyParts.length
-            ? whyParts.join(' — ')
-            : null
+      const whyValue = whyParts.length ? whyParts.join(' — ') : null
       const impactParts = []
       if (Array.isArray(ap.paths) && ap.paths.length) impactParts.push(ap.paths.join(', '))
       if (Array.isArray(ap.hosts) && ap.hosts.length) impactParts.push(ap.hosts.join(', '))

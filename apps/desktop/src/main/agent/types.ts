@@ -126,9 +126,6 @@ export type AgentEventKind =
   | 'error'
   | 'cancelled'
   | 'ask_user'
-  /** Phase B: AI-generated card copy, pushed AFTER the card is raised (see
-   *  approvalExplain.ts + askUserUi.emitAskUserExplain). */
-  | 'ask_user_explain'
   | 'todo'
   | 'follow_ups'
   | 'subagent'
@@ -190,14 +187,6 @@ export type AgentEvent = {
   placeholder?: string
   /** M1b: confirmation-card view when askKind === 'approval'. */
   approval?: ApprovalAskView
-  /**
-   * Phase B (`kind === 'ask_user_explain'`): the model-generated Chinese copy
-   * for an ALREADY-RAISED approval card. Matched to the card by `requestId`;
-   * absent means the generation failed/timed out and the card keeps the static
-   * rule view above. `what` = 要做什么, `why` = 为什么问你.
-   */
-  what?: string
-  why?: string
   /** todo snapshot */
   tasks?: Array<{
     id: number

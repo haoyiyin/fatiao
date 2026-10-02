@@ -38,6 +38,7 @@
 
 import type { ApprovalAskView } from './types'
 import type { Recoverability } from './approvalRules'
+import { abbreviatePath, buildApprovalCopy } from './approvalCopy'
 
 // ── Tunables ──────────────────────────────────────────────────────────────────
 
@@ -107,17 +108,6 @@ export type ApprovalAskOutcome =
  */
 export function approvalAskEnabled(): boolean {
   return process.env['FATIAO_APPROVAL_ASK'] !== '0'
-}
-
-/**
- * Kill switch for the Phase-B AI explanation (the Chinese 做什么/为什么问你 copy
- * generated asynchronously after the card is up). ON by default;
- * `FATIAO_APPROVAL_EXPLAIN=0` skips the whole block for a fast rollback or to
- * debug a card without a model call. It only ever affects DISPLAY — the
- * decision path (and the static rule copy the card falls back to) is untouched.
- */
-export function explainEnabled(): boolean {
-  return process.env['FATIAO_APPROVAL_EXPLAIN'] !== '0'
 }
 
 let askTimeoutOverrideMs: number | null = null
@@ -202,8 +192,13 @@ export function approvalTargets(args: unknown): { paths?: string[]; hosts?: stri
 
 /** Compose the display view carried on the emitted `ask_user` approval event. */
 export function buildApprovalAskView(input: ApprovalAskInput): ApprovalAskView {
+  // Deterministic copy — NO model call. 「要做什么」= verb + abbreviated target;
+  // 「为什么问你」= the RISK of that action. The English rule label/rationale stay out
+  // of the card: they are internal vocabulary and mean nothing to the person asked.
+  const copy = buildApprovalCopy({ toolName: input.toolName, args: input.args, rule: input.rule })
   const view: ApprovalAskView = {
-    action: approvalActionPreview(input.toolName, input.args),
+    action: copy.what,
+    rationale: copy.why,
     recoverability: input.recoverability,
     inWorkspace: input.inWorkspace,
     // Wave 5 — the "这类以后别问" (project-scope) button is offered ONLY when the
@@ -214,11 +209,10 @@ export function buildApprovalAskView(input: ApprovalAskInput): ApprovalAskView {
     canRemember: input.recoverability === 'recoverable' && !!input.rule?.id && input.rule.id !== 'none',
   }
   if (input.rule?.id) view.ruleId = input.rule.id
-  if (input.rule?.label) view.ruleLabel = input.rule.label
-  if (input.rule?.rationale) view.rationale = input.rule.rationale
-  if (input.modelReason) view.modelReason = input.modelReason
+  // 影响面 — the target paths are abbreviated too; a full `/Users/<name>/…` prefix is
+  // machine-specific noise and must not be the thing the user reads.
   const targets = approvalTargets(input.args)
-  if (targets.paths) view.paths = targets.paths
+  if (targets.paths) view.paths = targets.paths.map((p) => abbreviatePath(p))
   if (targets.hosts) view.hosts = targets.hosts
   return view
 }
@@ -297,38 +291,6 @@ export async function raiseApprovalCard(input: ApprovalAskInput): Promise<Approv
   if (!raised.ok) return { ok: false, reason: 'unavailable', detail: raised.error }
 
   const requestId = raised.event.requestId ?? ''
-  // Phase B — start the Chinese explanation NOW, in the background, and NEVER
-  // await it: the card is already on screen waiting for the human, and the model
-  // call has a 6 s ceiling. Blocking here would make the user stare at the card
-  // for up to 6 s before it could be answered. `emitAskUserExplain` pushes the
-  // result onto the still-open card by requestId (a no-op if it was answered
-  // first). Any failure is swallowed — the explanation must never affect the
-  // approval. Gated by its own kill switch (`FATIAO_APPROVAL_EXPLAIN=0`).
-  if (explainEnabled() && requestId && input.sessionId) {
-    const sid = input.sessionId
-    void (async () => {
-      try {
-        // Dynamic imports: keep the model/runtime stack (approvalExplain) and the
-        // BrowserWindow-adjacent transport (askUserUi) out of this module's load
-        // path, mirroring the existing `await import('./askUserUi')` style.
-        const [{ explainApproval }, { emitAskUserExplain }] = await Promise.all([
-          import('./approvalExplain'),
-          import('./askUserUi'),
-        ])
-        const r = await explainApproval({
-          toolName: input.toolName,
-          ...(input.args !== undefined ? { args: input.args } : {}),
-          rule: input.rule,
-          ...(input.goal ? { goal: input.goal } : {}),
-          ...(input.projectPath ? { cwd: input.projectPath } : {}),
-          ...(input.signal ? { signal: input.signal } : {}),
-        })
-        if (r) emitAskUserExplain(sid, requestId, r.what, r.why)
-      } catch {
-        /* the explanation is display-only: a failure must never touch approval */
-      }
-    })()
-  }
   const answer = await waitForAnswer(raised.promise, input.signal)
   if (answer.value === undefined) {
     return {
