@@ -152,6 +152,14 @@ const deps = createChannelDeps({
   log: () => {},
   warn: () => {},
 })
+// Lane F: capture the titler target the pipeline passes as ensureSession's 3rd arg.
+const ensureTargets = []
+const nativeEnsure = deps.ensureSession
+deps.ensureSession = (sessionId, firstMessage, target) => {
+  ensureTargets.push({ sessionId, firstMessage, target })
+  return nativeEnsure(sessionId, firstMessage, target)
+}
+
 const runtime = createRuntime(deps)
 runtime.start()
 
@@ -192,6 +200,10 @@ await check('inbound routes to the bot owner agent: right sessionId + skillPaths
   const ensure = hostCalls.find((c) => c.name === 'ensureSessionDir')
   assert.equal(ensure.args.sessionId, run.args.sessionId)
   assert.equal(ensure.args.firstMessage, '你好')
+  const target = ensureTargets.find((e) => e.sessionId === ensure.args.sessionId).target
+  assert.equal(target.botId, botA.id, 'target carries this bot id')
+  assert.equal(target.channel, 'qq', 'target carries the channel id')
+  assert.equal(target.agent.id, agentA.id, 'target carries the bound agent')
 })
 
 await check('a different bot bound to another agent gets a different session + skills', async () => {

@@ -62,6 +62,15 @@
 //   7. no proactive send ever hit the fake platform BEFORE any inbound run
 //      (zero /im/v1/messages requests; after 6c every send is a run reply).
 //
+// SESSION TITLES (this lane's addition): the same run is asserted to drive the
+// REAL titler through the REAL host port — the feishu inbound materializes the
+// conversation (#1) and the fake agent seat settles it (#3), so `setSessionTitle`
+// must carry `<agent name> · <channel label>` (飞书 agent · 飞书); after the real
+// rename (`agentsUpdate`) the very next title write must read the NEW name and go
+// to EVERY known conversation of that agent (#2). The host port is a live stub
+// (the desktop host's `sessionTitle.ts` owns the store write), so the assertion
+// is on the port the task list row ultimately renders from.
+//
 // No Chrome / no node_modules UMD builds → loud SKIP, exit 0.
 //
 // Run: node apps/desktop/resources/plugins/agent-bot/uiE2e.selfcheck.mjs
@@ -331,6 +340,10 @@ setWsFactoryForTest((url) => new FakeSocket(url))
 const services = new Map()
 const tools = new Map()
 const hostCalls = []
+// The live session title per session id: the LAST `setSessionTitle` the pack ever
+// wrote, i.e. exactly the text the left task list row renders (a later write wins,
+// same as the real broadcast/`session/rename` path).
+const sessionTitles = new Map()
 let pluginConfig = { enabled: true }
 // Installed by the node half for scenario 5c: a fake agent seat standing in for
 // the host + model (the default `{ok:true}` keeps the manual scenarios inert).
@@ -347,6 +360,13 @@ const bridge = {
         return pluginConfig
       }
       if (name === 'ensureSessionDir') return { sessionId: args.sessionId, absolutePath: join(sandbox, 'sessions', args.sessionId), relativeDir: `x/${args.sessionId}` }
+      // The generic rename port. The real host (src/main/session/sessionTitle.ts)
+      // rewrites the session store + broadcasts; here the memory of the title the
+      // task list row would render is what the title assertions read.
+      if (name === 'setSessionTitle') {
+        sessionTitles.set(args.sessionId, String(args.title))
+        return { ok: true, value: { changed: true, title: args.title } }
+      }
       if (name === 'agentRun') return fakeAgentRun ? fakeAgentRun(args) : { ok: true }
       if (name === 'agentCancel') return { ok: true, value: { alreadyIdle: true } }
       return { ok: true }
@@ -1122,6 +1142,11 @@ if (browserOut && browserOut.done) {
   }
 
   const agentRuns = () => hostCalls.filter((c) => c.name === 'agentRun')
+  /** `setSessionTitle` args of one session (the pack runs several writers per turn). */
+  const titleCallsFor = (sessionId) =>
+    hostCalls.filter((c) => c.name === 'setSessionTitle' && String(c.args?.sessionId) === String(sessionId)).map((c) => String(c.args.title))
+  /** Every session id that has ever carried a title write — the rename backfill's scope. */
+  const titledSessionIds = () => [...sessionTitles.keys()]
   const outboxEntries = () => {
     const out = []
     for (const ch of ['feishu', 'wechat', 'telegram', 'qq', 'signal']) {
@@ -1185,11 +1210,36 @@ if (browserOut && browserOut.done) {
       assert.equal(run1.permissionMode && run1.permissionMode.approvals, 'auto')
       assert.ok(Array.isArray(run1.skillPaths), 'skillPaths present')
     })
+    // SESSION TITLE (#1 + #3): the first inbound materialized the conversation (the
+    // feishu `ensureSession` re-assert) and the run settled (the `agent_settled`
+    // re-assert) — both write the agent's name. The LAST write is what the task
+    // list row shows. Snapshot NOW (checks run after the whole node half, and 5c
+    // re-titles this same row).
+    const firstTitles = titleCallsFor(run1.sessionId)
+    const firstRowTitle = sessionTitles.get(run1.sessionId)
+    check('the conversation row is titled <agent name> · <channel label> after the first inbound message', () => {
+      assert.ok(firstTitles.length >= 1, 'the first inbound must drive setSessionTitle')
+      assert.equal(firstRowTitle, '飞书 agent · 飞书', `writes=${JSON.stringify(firstTitles)}`)
+      assert.ok(firstTitles.includes('飞书 agent · 飞书'), `writes=${JSON.stringify(firstTitles)}`)
+    })
     const r1 = await tools.get('agent-update')({ name: '小飞' }, { sessionId: run1.sessionId })
     check('answer 1 lands through agent-update and advances to the persona step', () => {
       assert.equal(r1.name, '小飞')
       assert.equal(r1.onboardingStep, 'persona')
       assert.equal(r1.onboardingDone, false)
+    })
+    // SESSION TITLE rename (#2, chat tool): the rename backfill is fire-and-forget,
+    // so wait for it — every known conversation of the agent must now read the NEW
+    // name (the module label is unchanged, so the row flips 飞书 agent → 小飞).
+    // Snapshot NOW: checks run after the whole node half, and 5c later renames this
+    // same agent back and re-titles the row (飞书 agent), so the value must be
+    // captured at this point, like every other assertion here.
+    await waitFor(() => sessionTitles.get(run1.sessionId) === '小飞 · 飞书', 'the row to follow the chat rename', 8000)
+    const renamedRowTitle = sessionTitles.get(run1.sessionId)
+    const backfilledToNewName = titledSessionIds().filter((id) => sessionTitles.get(id) === '小飞 · 飞书')
+    check('the row title follows the new name after the agent-update rename (every known conversation)', () => {
+      assert.equal(renamedRowTitle, '小飞 · 飞书')
+      assert.ok(backfilledToNewName.includes(run1.sessionId), `titled ids=${JSON.stringify(titledSessionIds())}`)
     })
 
     // turn 2 — persona (empty counts)
@@ -1564,6 +1614,16 @@ if (browserOut && browserOut.done) {
       )
     })
 
+    // ── SESSION TITLE name-change (#2, page half): the browser half renamed a
+    //    DIFFERENT agent (微信甲). The rename backfill is fire-and-forget, so give
+    //    it a beat then snapshot — an agent with zero known conversations must be a
+    //    clean no-op (no stray title invented for some other row).
+    await sleep(1500)
+    const strayTitles = titledSessionIds().filter((id) => String(sessionTitles.get(id) || '').startsWith('微信甲'))
+    check('renaming an agent with no known conversations writes no stray title', () => {
+      assert.deepEqual(strayTitles, [], `stray title rows: ${JSON.stringify([...sessionTitles.entries()])}`)
+    })
+
     // A real not-allowed drop: the runtime reports it to the diagnostics ring
     // and records the sender; no run happens (and no error is thrown at anyone).
     const runsBeforeStranger = agentRuns().length
@@ -1592,6 +1652,23 @@ if (browserOut && browserOut.done) {
     check('cleanup removed the throwaway agent + its binding', () => {
       assert.ok(!agentsMod.listAgents(dataDir).some((a) => a.id === created.agentId))
     })
+
+    // ── SESSION TITLE rename (#2, page half): `agentsUpdate` (the browser half's
+    //    exact call) on an agent that OWNS a known conversation must backfill every
+    //    one of its rows. 飞书 agent was renamed to 小飞 earlier, but 飞书 agent owns
+    //    the feishu conversation, so this closes the loop: after the page-side rename
+    //    the row follows the NEW name on its own (fire-and-forget backfill). ──
+    const renameTargetSid = run1.sessionId
+    await call('agentsUpdate', { agentId: feishuAgent.id, patch: { name: '飞书大管家' } })
+    await waitFor(() => sessionTitles.get(renameTargetSid) === '飞书大管家 · 飞书', 'the page rename to reach the row', 8000)
+    const pageRenamedTitle = sessionTitles.get(renameTargetSid)
+    check('agentsUpdate renames every known conversation row (page-side name change)', () => {
+      assert.equal(pageRenamedTitle, '飞书大管家 · 飞书')
+    })
+    // Restore the name the v12 script below asserts (checks run at flush, so the
+    // record must read 飞书 agent by then). The rename backfill is idempotent.
+    await call('agentsUpdate', { agentId: feishuAgent.id, patch: { name: '飞书 agent' } })
+    await waitFor(() => sessionTitles.get(renameTargetSid) === '飞书 agent · 飞书', 'the name restore to reach the row', 8000)
   } catch (e) {
     check('onboarding half completes', () => {
       throw e

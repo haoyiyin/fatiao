@@ -325,7 +325,7 @@ export function createRuntime(deps) {
     rememberSession: (record) => deps.rememberSession(record),
     sessionContext: (sessionId) => deps.sessionContext(sessionId),
     patchBotRuntime: (botId, patch) => patchBotState(botId, patch),
-    ensureSession: (sessionId, firstMessage) => deps.ensureSession(sessionId, firstMessage),
+    ensureSession: (sessionId, firstMessage, target) => deps.ensureSession(sessionId, firstMessage, target),
     runAgent: (args) => deps.runAgent(args),
     runSerialized,
     download: ({ url, maxBytes }) => downloadAttachment({ url, maxBytes }),

@@ -177,6 +177,9 @@ let lastRunContextAtCall = null
 // The LLM name seam (v4 §11): the selfcheck switches the answer per case.
 let completeOnceAnswer = { ok: true, text: '' }
 let completeOnceCalls = 0
+/** Recorded `setSessionTitle` host calls + a rejection switch (the titler must swallow it). */
+const titleCalls = []
+let titleBehavior = 'ok'
 const bridge = {
   dataRoot,
   host: {
@@ -185,6 +188,11 @@ const bridge = {
         completeOnceCalls++
         if (completeOnceAnswer instanceof Error) throw completeOnceAnswer
         return completeOnceAnswer
+      }
+      if (name === 'setSessionTitle') {
+        titleCalls.push({ sessionId: args?.sessionId, title: args?.title })
+        if (titleBehavior === 'reject') throw new Error('setSessionTitle: host down')
+        return { ok: true, value: { changed: true, title: args?.title } }
       }
       if (name === 'getPluginConfig') return pluginConfig
       if (name === 'setPluginConfig') {
@@ -223,7 +231,7 @@ async function channelCaps(id) {
   return (st.channels.find((c) => c.channel === id) || {}).caps || {}
 }
 // The documented test seam: drive the per-agent cron with an injected clock.
-const { __cron, __repair } = backend
+const { __cron, __repair, __titles } = backend
 // The channel event ring + the binding store, read as the app does.
 const { readEventRing } = await import(pathToFileURL(join(packDir, 'channels', 'registry.js')).href)
 const { bind: bindDirect } = await import(pathToFileURL(join(packDir, 'bindings.js')).href)
@@ -1775,6 +1783,88 @@ await check('lifecycle drives start/stop of the channel runtimes', async () => {
   await lifecycle[0]({ type: 'before-quit' })
   await lifecycle[0]({ type: 'plugin-disabled' })
   assert.ok(true, 'lifecycle handlers never throw')
+})
+
+await check('session titles: locale persists, rename + boot backfill, and a rejecting host never throws', async () => {
+  const dir = join(packDir, 'data')
+  const readAgent = (id) => JSON.parse(readFileSync(join(dir, 'agents.json'), 'utf8')).agents.find((a) => a.id === id)
+
+  // (a) the RAW args.locale reaches addAgent; normalizeAgent is the only writer
+  // of the normalized value that later picks the label (微信 vs WeChat).
+  const en = await call('agentCreateWithChannel', { channel: 'wechat', locale: 'en-US' })
+  assert.equal(readAgent(en.agentId).locale, 'en', 'the raw en locale lands in agents.json')
+  const zh = await call('agentCreateWithChannel', { channel: 'wechat', locale: 'zh-CN' })
+  assert.equal(readAgent(zh.agentId).locale, 'zh', 'the raw zh locale lands in agents.json')
+
+  // A known conversation of an agent: exactly the record a channel writes on the
+  // first inbound (sessionmap-core#rememberSessionContext).
+  const plant = (agentId, botId, peer, sid) => {
+    rememberSessionContext(dir, {
+      sessionId: sid,
+      roomKey: `${agentId}|wechat|${botId}|${peer}`,
+      agentId,
+      channel: 'wechat',
+      botId,
+      peerKey: peer,
+      chatId: peer,
+    })
+    return sid
+  }
+  const enSid = plant(en.agentId, en.botId, 'chat:title-en', 'plugin_sess_bot_title00000001')
+  const zhSid = plant(zh.agentId, zh.botId, 'chat:title-zh', 'plugin_sess_bot_title00000002')
+
+  // (b) agentsUpdate with a name triggers a fire-and-forget backfill that titles
+  // every known conversation `<name> · <channel label>`; the label follows the
+  // agent's own locale (en → WeChat, zh → 微信).
+  titleCalls.length = 0
+  await call('agentsUpdate', { agentId: en.agentId, patch: { name: 'Work assistant' } })
+  await call('agentsUpdate', { agentId: zh.agentId, patch: { name: '工作助理' } })
+  await settleUntil(() => titleCalls.some((c) => c.sessionId === enSid) && titleCalls.some((c) => c.sessionId === zhSid))
+  assert.equal(titleCalls.find((c) => c.sessionId === enSid).title, 'Work assistant · WeChat', 'en agent → WeChat label')
+  assert.equal(titleCalls.find((c) => c.sessionId === zhSid).title, '工作助理 · 微信', 'zh agent → 微信 label')
+
+  // An unrelated patch must NOT walk the conversations (backfill is idempotent,
+  // but skipping avoids pointless work).
+  const before = titleCalls.length
+  await call('agentsUpdate', { agentId: en.agentId, patch: { replyProgress: 'chat' } })
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(titleCalls.length, before, 'a non-name patch does not backfill')
+
+  // (c) a migrated / pre-feature conversation (a context record with no title) is
+  // titled by the boot backfill seam — the very path boot / app-ready drive.
+  const migratedSid = plant(zh.agentId, zh.botId, 'chat:title-old', 'plugin_sess_bot_title00000003')
+  titleCalls.length = 0
+  const report = await __titles.backfillAll()
+  assert.ok(report.considered >= 3, `backfillAll walked every context (considered ${report.considered})`)
+  assert.equal(titleCalls.find((c) => c.sessionId === migratedSid).title, '工作助理 · 微信', 'the migrated conversation is titled')
+
+  // ...and the real #4 boot wiring (the app-ready lifecycle branch) does the very
+  // same for a conversation it has not seen yet. `reset` clears the once-per-
+  // binding guard exactly like a fresh bindRoot would.
+  const bootSid = plant(en.agentId, en.botId, 'chat:title-boot', 'plugin_sess_bot_title00000004')
+  titleCalls.length = 0
+  __titles.reset()
+  await lifecycle[0]({ type: 'app-ready' })
+  await settleUntil(() => titleCalls.some((c) => c.sessionId === bootSid))
+  assert.equal(titleCalls.find((c) => c.sessionId === bootSid).title, 'Work assistant · WeChat', 'the boot branch titles the migrated conversation')
+
+  // (d) a host port that REJECTS must never throw out of any title path: the
+  // page rename, the boot backfill, the per-agent seam and the agent-seat tool.
+  titleBehavior = 'reject'
+  titleCalls.length = 0
+  await assert.doesNotReject(() => call('agentsUpdate', { agentId: zh.agentId, patch: { name: '改名乙' } }))
+  await settleUntil(() => titleCalls.length > 0)
+  await assert.doesNotReject(() => __titles.backfillAll())
+  await assert.doesNotReject(() => __titles.backfillAgent(zh.agentId))
+  await assert.doesNotReject(() => tools.get('agent-update')({ name: '改名丙' }, { sessionId: zhSid }))
+  titleBehavior = 'ok'
+
+  // The app-ready above re-armed the runtimes; stop them again so the run leaves
+  // nothing behind (the file's "no armed timer" invariant).
+  await lifecycle[0]({ type: 'before-quit' })
+
+  await call('agentsRemove', { agentId: en.agentId })
+  await call('agentsRemove', { agentId: zh.agentId })
 })
 
 await check('the pack dir copy is untouched by the host dataRoot', () => {

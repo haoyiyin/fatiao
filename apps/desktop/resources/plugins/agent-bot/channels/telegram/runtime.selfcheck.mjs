@@ -217,6 +217,14 @@ const deps = createChannelDeps({
   log: (m) => { if (process.env.TG_DEBUG) console.log('LOG', m) },
   warn: (m) => { if (process.env.TG_DEBUG) console.warn('WARN', m) },
 })
+// Lane F: capture the titler target the pipeline passes as ensureSession's 3rd arg.
+const ensureTargets = []
+const nativeEnsure = deps.ensureSession
+deps.ensureSession = (sessionId, firstMessage, target) => {
+  ensureTargets.push({ sessionId, firstMessage, target })
+  return nativeEnsure(sessionId, firstMessage, target)
+}
+
 const runtime = createRuntime(deps)
 const call = (method, args) => runtime.service(method, args)
 
@@ -277,6 +285,10 @@ await check('a private message runs the agent with the auto permission mode', as
   const ensure = ensureCalls.at(-1)
   assert.equal(ensure.firstMessage, '帮我看下这份表', 'first message becomes the session title')
   assert.deepEqual(ensure.permissionMode, { approvals: 'auto' })
+  const target = ensureTargets.at(-1).target
+  assert.equal(target.botId, botA.id, 'target carries this bot id')
+  assert.equal(target.channel, 'telegram', 'target carries the channel id')
+  assert.equal(target.agent.id, agent.id, 'target carries the bound agent')
 })
 
 await check('the cursor advances only after the batch is handed off, and replays are dropped', async () => {

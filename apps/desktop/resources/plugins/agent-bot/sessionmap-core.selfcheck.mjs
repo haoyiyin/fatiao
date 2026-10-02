@@ -9,6 +9,7 @@ import {
   countSessionContextsFor,
   createStickyStore,
   isSessionId,
+  listSessionContexts,
   newSessionId,
   readSessionContext,
   rememberSessionContext,
@@ -105,6 +106,31 @@ check('session context round-trip + fail-closed validation', () => {
   assert.equal(readSessionContext(dir, 'plugin_sess_bot_unknown0000000'), null)
   assert.equal(readSessionContext(dir, '../etc'), null)
   assert.throws(() => rememberSessionContext(dir, { sessionId: '../etc' }), /invalid session id/)
+})
+
+check('listSessionContexts mirrors the read filter and every row carries sessionId', () => {
+  // Fresh dir so earlier checks' records do not leak into the expected set.
+  const list = mkdtempSync(join(tmpdir(), 'fatiao-agentbot-listctx-'))
+  try {
+    const good = newSessionId('a1|telegram|b1|chat:1')
+    rememberSessionContext(list, { sessionId: good, roomKey: 'a1|telegram|b1|chat:1', agentId: 'a1', channel: 'telegram', botId: 'b1', peerKey: 'chat:1', lastInboundAt: 200 })
+    const alsoGood = newSessionId('a1|wechat|b2|chat:2')
+    rememberSessionContext(list, { sessionId: alsoGood, roomKey: 'a1|wechat|b2|chat:2', agentId: 'a1', channel: 'wechat', botId: 'b2', peerKey: 'chat:2', lastInboundAt: 100 })
+    // Write a record that MISSES a routing field: readSessionContext drops it, so
+    // the enumerator must too.
+    const missingAgent = newSessionId('a1|qq|b3|chat:3')
+    rememberSessionContext(list, { sessionId: missingAgent, channel: 'qq', botId: 'b3' })
+    const rows = listSessionContexts(list)
+    assert.equal(rows.length, 2, 'rows without channel/botId/agentId are filtered out')
+    assert.deepEqual(rows.map((r) => r.sessionId).sort(), [good, alsoGood].sort())
+    for (const r of rows) assert.ok(r.sessionId && r.agentId && r.channel && r.botId)
+    assert.equal(rows[0].sessionId, alsoGood, 'ordered by lastInboundAt ascending (oldest first)')
+    // fail-closed: a corrupt file enumerates to nothing, never throws
+    writeFileSync(join(list, 'sessions.json'), '{not json')
+    assert.deepEqual(listSessionContexts(list), [])
+  } finally {
+    rmSync(list, { recursive: true, force: true })
+  }
 })
 
 check('counting + clearing are scoped per channel/bot', () => {

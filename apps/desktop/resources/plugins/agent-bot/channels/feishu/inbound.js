@@ -476,7 +476,7 @@ export function createInbound(spec) {
     const isNewSession = !readSession(dir(), sessionId) && !core.sessionContext(sessionId)
     const firstMessage = str(msg.text) || clockTitleLocal()
 
-    const ensured = await core.ensureSession(sessionId, isNewSession ? firstMessage : undefined)
+    const ensured = await core.ensureSession(sessionId, isNewSession ? firstMessage : undefined, { agent, channel, botId: bot.id, ...(bot.brand ? { brand: bot.brand } : {}) })
     const runSessionId = str(ensured?.sessionId) || sessionId
     if (runSessionId !== sessionId) {
       warn(`session id rebound: ${sessionId} -> ${runSessionId} (sticking with the new one)`)

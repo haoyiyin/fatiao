@@ -269,7 +269,7 @@ function truncateReason(err) {
  *   rememberSessionId: (roomKey, sessionId, channel) => void,
  *   rememberSession: (record) => void,
  *   sessionContext: (sessionId) => object|null,
- *   ensureSession: (sessionId, firstMessage?) => Promise<{sessionId, absolutePath}>,
+ *   ensureSession: (sessionId, firstMessage?, target?) => Promise<{sessionId, absolutePath}>, // target = {agent, channel, botId} for the titler
  *   runAgent: (args) => Promise<any>,
  *   handleCommand: (args) => Promise<boolean>,   // { cfg, peer, text, agent, roomKey }
  *   startTyping: (args) => () => void,
@@ -436,7 +436,7 @@ export function createInboundPipeline(deps) {
     // never carry a title at all (the host stamps the index title write-once).
     const firstMessage = text || clockTitle()
     const isNewSession = !sessionContext(sessionId)
-    const ensured = await ensureSession(sessionId, isNewSession ? firstMessage : undefined)
+    const ensured = await ensureSession(sessionId, isNewSession ? firstMessage : undefined, { agent, channel, botId })
     const runSessionId = typeof ensured?.sessionId === 'string' && ensured.sessionId ? ensured.sessionId : sessionId
     if (runSessionId !== sessionId) {
       // Tombstoned id → the host allocated a fresh session. Stick to it, or every

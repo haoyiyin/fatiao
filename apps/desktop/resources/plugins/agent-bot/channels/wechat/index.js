@@ -366,7 +366,7 @@ export function createRuntime(deps) {
       rememberSessionId: (roomKey, sessionId, ch) => deps.rememberSessionId(roomKey, sessionId, ch),
       rememberSession: (record) => deps.rememberSession(record),
       sessionContext: (sessionId) => deps.sessionContext(sessionId),
-      ensureSession: (sessionId, firstMessage) => deps.ensureSession(sessionId, firstMessage),
+      ensureSession: (sessionId, firstMessage, target) => deps.ensureSession(sessionId, firstMessage, target),
       runAgent: (args) => deps.runAgent(args),
       handleCommand: (args) => commands.handleCommand(args),
       startTyping: (args) => commands.startTyping(args),

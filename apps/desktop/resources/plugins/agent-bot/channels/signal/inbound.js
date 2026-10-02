@@ -270,7 +270,7 @@ export function createInbound({ deps, store, getRpc, outbound, warn, recordError
     // never carry a title (the host stamps it write-once).
     const firstMessage = text || clockTitle()
 
-    const ensured = await deps.ensureSession(sessionId, isNewSession ? firstMessage : undefined)
+    const ensured = await deps.ensureSession(sessionId, isNewSession ? firstMessage : undefined, { agent, channel: CHANNEL, botId: bot.id })
     const runSessionId = typeof ensured?.sessionId === 'string' && ensured.sessionId ? ensured.sessionId : sessionId
     if (runSessionId !== sessionId) {
       // Tombstoned id → the host allocated a fresh session. Stick to it, or every

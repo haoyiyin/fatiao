@@ -31,6 +31,7 @@ import {
   roomKeyFor,
 } from '../sessionmap-core.js'
 import { computeRunSkillPaths } from '../skillpaths.js'
+import { createTitler } from '../sessiontitle.js'
 
 const SAFE_SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/
 /** Declared global knobs this pack may persist (options.json). */
@@ -187,6 +188,27 @@ export function createChannelDeps({ dataRoot, packDir, hostCall, hostRequire, lo
    * appendix asks exactly one question per turn inside the agent's own reply.
    */
 
+  // ONE titler per deps object (hence per process/seat). backend (main seat) and
+  // extension (agent seat) each build their own deps and therefore their own
+  // titler; the channel modules load at most once inside it.
+  const titler = createTitler({ dataDir, packDir: pack, hostCall: call, log: info })
+
+  /** Best-effort wrappers: callers never need a try/catch (failures → null / {ok:false}). */
+  const titleForSession = async (session) => {
+    try {
+      return await titler.titleFor(session)
+    } catch {
+      return null
+    }
+  }
+  const applySessionTitle = async (session) => {
+    try {
+      return await titler.apply(session)
+    } catch {
+      return { ok: false, message: 'sessiontitle failed' }
+    }
+  }
+
   return {
     dataRoot: root,
     packDir: pack,
@@ -227,12 +249,23 @@ export function createChannelDeps({ dataRoot, packDir, hostCall, hostRequire, lo
     sessionCount: (channel, botId) => countSessionContextsFor(dataDir, { channel, botId }),
     clearSessionContexts: (filter) => clearSessionContextsFor(dataDir, filter),
 
-    ensureSession: (sessionId, firstMessage) =>
+    ensureSession: (sessionId, firstMessage, target) =>
       call('ensureSessionDir', {
         sessionId,
         ...(firstMessage ? { firstMessage } : {}),
         permissionMode: { approvals: 'auto' },
+      }).then((res) => {
+        // #1: the session materialised — best-effort re-assert its title. The
+        // titler call is fire-and-forget and MUST NOT delay or change `res`
+        // (ensureSessionDir stays write-once; the title is a follow-up only).
+        if (target) void titler.apply({ ...target, sessionId: res?.sessionId || sessionId })
+        return res
       }),
+
+    /** Shared titler + fail-closed pass-throughs (backend / extension reuse ONE impl). */
+    titler,
+    applySessionTitle,
+    titleForSession,
 
     /** Records the room context, then runs the agent turn. */
     runAgent: async ({ sessionId, goal, attachments, agent, room } = {}) => {

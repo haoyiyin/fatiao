@@ -268,6 +268,13 @@ await check('createChannelDeps exposes the whole frozen surface', () => {
   for (const key of required) {
     assert.equal(typeof deps[key], key === 'dataRoot' || key === 'packDir' ? 'string' : 'function', `deps.${key}`)
   }
+  // Lane C: ONE shared titler plus error-swallowing pass-throughs so backend (D)
+  // and extension (E) never need their own try/catch.
+  assert.equal(typeof deps.titler, 'object', 'deps.titler')
+  assert.equal(typeof deps.titler.titleFor, 'function')
+  assert.equal(typeof deps.titler.apply, 'function')
+  assert.equal(typeof deps.applySessionTitle, 'function')
+  assert.equal(typeof deps.titleForSession, 'function')
   assert.equal(deps.dataDir('telegram'), join(packDir, 'data', 'channels', 'telegram'))
 })
 
@@ -305,6 +312,55 @@ await check('the event ring appends, reads and caps', () => {
 await check('a corrupt event ring reads as empty', () => {
   writeFileSync(join(packDir, 'data', 'events.json'), '{not json')
   assert.deepEqual(readEventRing(packDir), [])
+})
+
+await check('ensureSession keeps write-once semantics and fires a best-effort title', async () => {
+  // The titler reads agents.json from the pack data dir; give it an agent.
+  const { addAgent } = await import('../agents.js')
+  const agent = addAgent(join(packDir, 'data'), { name: 'Bot', locale: 'en' })
+  const hostCalls = []
+  const deps = createChannelDeps({
+    dataRoot: root,
+    packDir,
+    hostCall: async (name, args) => {
+      hostCalls.push([name, args])
+      if (name === 'ensureSessionDir') return { sessionId: args.sessionId, absolutePath: '/tmp/x' }
+      if (name === 'setSessionTitle') return { ok: true, value: { changed: true, title: args.title } }
+      return {}
+    },
+    log: () => {},
+    warn: () => {},
+  })
+  const res = await deps.ensureSession('plugin_sess_bot_ensuresession01', 'hi', { agent: { id: agent.id, name: 'Bot', locale: 'en' }, channel: 'telegram', botId: 'b1' })
+  // The returned value is exactly ensureSessionDir's — the title call never
+  // changes or delays it.
+  assert.deepEqual(res, { sessionId: 'plugin_sess_bot_ensuresession01', absolutePath: '/tmp/x' })
+  assert.equal(hostCalls[0][0], 'ensureSessionDir', 'the dir is ensured first')
+  assert.deepEqual(hostCalls[0][1].firstMessage, 'hi')
+  // The title is a no-await follow-up: poll for it rather than assuming a
+  // fixed number of ticks (module discovery is async).
+  for (let i = 0; i < 50 && !hostCalls.some((c) => c[0] === 'setSessionTitle'); i++) await new Promise((r) => setTimeout(r, 10))
+  const titleCall = hostCalls.find((c) => c[0] === 'setSessionTitle')
+  assert.ok(titleCall, 'a best-effort setSessionTitle follows ensureSessionDir')
+  assert.equal(titleCall[1].sessionId, 'plugin_sess_bot_ensuresession01')
+  assert.equal(titleCall[1].title, 'Bot · Telegram', 'name + the agent locale channel label')
+})
+
+await check('ensureSession without a target still calls ensureSessionDir, never the titler', async () => {
+  const hostCalls = []
+  const deps = createChannelDeps({
+    dataRoot: root,
+    packDir,
+    hostCall: async (name, args) => {
+      hostCalls.push([name, args])
+      return { sessionId: args.sessionId }
+    },
+    log: () => {},
+    warn: () => {},
+  })
+  await deps.ensureSession('plugin_sess_bot_ensuresession02')
+  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 5))
+  assert.equal(hostCalls.filter((c) => c[0] === 'setSessionTitle').length, 0)
 })
 
 await check('the fake channel runtime receives the deps (routing wiring)', async () => {

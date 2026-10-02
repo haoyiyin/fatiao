@@ -219,6 +219,9 @@ const hostCall = async (name, args) => {
   return { ok: true }
 }
 
+// Lane F: collect the titler target the pipeline passes as ensureSession's 3rd
+// arg (titler-only, so it never reaches hostCall).
+const ensureTargets = []
 function makeRuntime() {
   const deps = createChannelDeps({
     dataRoot: root,
@@ -228,6 +231,11 @@ function makeRuntime() {
     log: () => {},
     warn: () => {},
   })
+  const nativeEnsure = deps.ensureSession
+  deps.ensureSession = (sessionId, firstMessage, target) => {
+    ensureTargets.push({ sessionId, firstMessage, target })
+    return nativeEnsure(sessionId, firstMessage, target)
+  }
   const runtime = createRuntime(deps)
   runtime.start()
   return { deps, runtime }
@@ -320,6 +328,10 @@ await check('inbound text → session/run → the reply goes to the right peer w
   assert.ok(ensure.args.sessionId.startsWith('plugin_sess_bot_'), 'channel session id')
   assert.equal(ensure.args.firstMessage, '帮我看看这个', 'the first turn carries the title')
   assert.deepEqual(ensure.args.permissionMode, { approvals: 'auto' })
+  const target = ensureTargets.find((e) => e.sessionId === ensure.args.sessionId).target
+  assert.equal(target.botId, botA.id, 'target carries this bot id')
+  assert.equal(target.channel, 'qq', 'target carries the channel id')
+  assert.equal(target.agent.id, agentA.id, 'target carries the bound agent')
   const run = lastRun()
   assert.equal(run.args.sessionId, ensure.args.sessionId)
   assert.equal(run.args.goal, '帮我看看这个')

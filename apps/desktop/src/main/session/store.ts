@@ -683,6 +683,45 @@ export function isSessionDeleted(sessionId: string): boolean {
   return (idx.deleted ?? []).includes(safe)
 }
 
+export interface SetSessionTitleResult {
+  changed: boolean
+  title: string
+  /** The title replaced, when the entry had one (absent for a previously untitled row). */
+  previous?: string
+}
+
+/**
+ * Rewrite the title of an EXISTING session index entry — the write side of the
+ * `setSessionTitle` host service. Unlike the first-send backfill this one
+ * overwrites, so a pack can keep a session labelled after its source (agent-bot
+ * titles channel conversations `<name> · <channel>` and re-asserts on rename).
+ *
+ * The entry must already exist and must not be tombstoned: unknown / poisoned /
+ * deleted ids throw 'session not found' and are NEVER created or resurrected.
+ * `title` is collapsed to one line and truncated to 60 chars (same shape as
+ * sessionTitleFrom) — a caller's over-long title is not a reason to fail.
+ * createdAt / firstMessageAt stay untouched: only the label changes.
+ */
+export function setSessionTitle(sessionId: string, title: string): SetSessionTitleResult {
+  const safe = assertSafeSessionId(sessionId)
+  const normalized = String(title ?? '').replace(/\s+/g, ' ').trim().slice(0, 60)
+  if (!normalized) throw new Error('Invalid session title')
+  // An unknown id must never materialize an entry (that is ensureSessionDir's
+  // job); a tombstoned id is just as gone and must stay gone.
+  const idx = loadIndex()
+  const item = idx.items.find((it) => it.sessionId === safe)
+  if (!item) throw new Error('session not found')
+  if ((idx.deleted ?? []).includes(safe)) throw new Error('session not found')
+  const previous = item.title
+  if (previous === normalized) {
+    return { changed: false, title: normalized, ...(previous !== undefined ? { previous } : {}) }
+  }
+  // Single-item mutation on a freshly loaded index: every other field survives.
+  item.title = normalized
+  saveIndex(idx)
+  return { changed: true, title: normalized, ...(previous !== undefined ? { previous } : {}) }
+}
+
 /**
  * Idempotent: create or retrieve a per-session folder on disk.
  * - sessionId already in index → return existing (mkdir in case dir was lost).

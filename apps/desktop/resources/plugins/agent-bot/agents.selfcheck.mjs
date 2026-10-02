@@ -49,11 +49,34 @@ check('a legacy record with an emoji still loads and drops the key on rewrite', 
     assert.equal(loaded[0].name, '老助手')
     assert.equal(loaded[0].persona, '旧人设')
     assert.equal(Object.hasOwn(loaded[0], 'emoji'), false, 'the legacy emoji is ignored')
+    assert.equal(loaded[0].locale, 'zh', 'a legacy record without locale reads as zh')
     updateAgent(legacy, 'a1', { replyProgress: 'off' })
     const onDisk = JSON.parse(readFileSync(join(legacy, 'agents.json'), 'utf8'))
     assert.equal(Object.hasOwn(onDisk.agents[0], 'emoji'), false, 'the next write drops the key')
   } finally {
     rmSync(legacy, { recursive: true, force: true })
+  }
+})
+
+check('locale persists through add/update (zh unless it starts with zh)', () => {
+  // Its own dir: the shared `dir` is asserted against exact ids below.
+  const loc = mkdtempSync(join(tmpdir(), 'fatiao-agentbot-locale-'))
+  try {
+    const en = addAgent(loc, { name: 'English agent', locale: 'en' })
+    assert.equal(en.locale, 'en')
+    assert.equal(listAgents(loc).find((a) => a.id === en.id).locale, 'en', 'locale survives the round-trip to disk')
+    const ja = addAgent(loc, { name: 'Japanese agent', locale: 'ja' })
+    assert.equal(ja.locale, 'en', 'only zh* reads as zh; ja/de/fr all render English')
+    const zh = addAgent(loc, { name: '中文智能体', locale: 'zh-CN' })
+    assert.equal(zh.locale, 'zh')
+    const missing = addAgent(loc, { name: 'no locale' })
+    assert.equal(missing.locale, 'zh', 'no locale field reads as zh')
+    // A patch that omits locale must keep the stored value, not reset it.
+    const kept = updateAgent(loc, en.id, { name: 'Renamed' })
+    assert.equal(kept.locale, 'en', 'updateAgent preserves an existing locale when the patch omits it')
+    assert.equal(updateAgent(loc, en.id, { locale: 'zh' }).locale, 'zh', 'an explicit patch still flips it')
+  } finally {
+    rmSync(loc, { recursive: true, force: true })
   }
 })
 

@@ -41,7 +41,7 @@ Two habits follow from this table:
 | **A** — `registerService(name, fn)` | your UI half calls it with `ctx.host.call(name, args)` (`plugins:call` → `invokePluginService`). Envelope: the returned value becomes `{ok:true,value}`, a thrown `Error` becomes `{ok:false,message}`. Slug-bound and gated on the pack being enabled. |
 | **B** — `extension.js` → `createExtensions(api)` returning `{ agentHooks: [(agent) => {…}] }` | runtime-native hooks inside whatever process hosts the run. See below. |
 | **C** — `bridge.require('better-sqlite3')` | a pack may keep its own SQLite store (asar-unpacked, bundle-relative). |
-| `bridge.host.call(name, args)` | the 14 reviewed host services below. Unknown names throw. |
+| `bridge.host.call(name, args)` | the 15 reviewed host services below. Unknown names throw. |
 
 Every `register*` call returns a disposer; the function your `register(bridge)` returns is the **pack
 disposer** the host runs on disable / uninstall / reload — clean up timers, sockets, child processes and
@@ -99,6 +99,14 @@ Keep worker-reachable code free of renderer/IPC assumptions.
   PORT A CRUD services, with secrets masked on the way out and a hard cap on the list length. The host
   replays `setDataRoot` after every backend reload, so re-read the file after that instead of trusting
   module-level state.
+- **Session rows are host-owned — name them through the two ports, never by writing `sessions/index.json`**:
+  the session index (`<dataRoot>/sessions/index.json`) is the single authority for a row's identity,
+  group, title and times, and it is a live cache the host rewrites on every run. A pack only ever
+  *asks*: `ensureSessionDir` mints/broadcasts the row (with the write-once `firstMessage` title) and
+  `setSessionTitle` overwrites that title later (idempotent, existing rows only). Keep the pack's own
+  routing registry in `dataDir` and drive titles from it — that is exactly what agent-bot does to keep
+  every channel conversation labelled `<agent name> · <channel label>` (aligned on first message, on
+  rename, after every settled run, and once on boot), without ever touching the host's index file.
 | `bridge.registerTool(name, fn)` | a tool declared in `tools.json` (`kind:'native'`). The checker greps for the literal `registerTool('<name>'`. |
 | `bridge.onBeforeAgentStart(fn)` / `bridge.onAgentSettled(fn)` | per-run hooks: `before_agent_start` may return `{systemPrompt}` (chained across packs, in slug order); `agent_settled` is fire-and-forget after the run. |
 | `bridge.emitAgentEvent(event)` | push an agent event into the renderer (no active run → no-op). |
@@ -109,7 +117,7 @@ Keep worker-reachable code free of renderer/IPC assumptions.
 
 `agentRun`, `invokePluginTool`, `getPluginToolDef`, `ensureSessionDir`, `setPluginConfig`,
 `getPluginConfig`, `askRaise`, `memoryOps`, `refineOnce`, `completeOnce`, `modelStoreChanged`,
-`annotateMessage`, `agentCancel`, `toolApproval`.
+`annotateMessage`, `agentCancel`, `toolApproval`, `setSessionTitle`.
 
 Notes that save a debugging session:
 
@@ -150,6 +158,12 @@ Notes that save a debugging session:
   and is **write-once**: pass it only on the first turn of a conversation, and when that turn has no text
   (a file- or voice-only message) pass a local `YYYYMMDDHHmmss` stamp — an empty string leaves the row
   untitled, which is what the app reserves for "never sent".
+- `setSessionTitle({sessionId, title})` renames an **existing** session row after the fact. The title is
+  written only into the session index, and the host rejects an unknown or deleted id with `{ok:false}` —
+  this service never creates a session, so it makes an EXISTING row's title follow whatever the pack wants
+  (agent-bot uses it so every channel conversation reads `<agent name> · <channel label>`). It is
+  idempotent (an unchanged title writes nothing) and broadcasts `session:changed`, so the sidebar updates
+  live without a reload.
 - `annotateMessage` attaches durable chips to a chat message.
 - `toolApproval` is the host approval gate — call it only inside the agent seat.
 - `refineOnce` / `memoryOps` are cross-pack seams (provided by the evolution / memory packs); treat them

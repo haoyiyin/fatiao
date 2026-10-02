@@ -587,6 +587,15 @@ export async function createExtensions(api) {
         /annotateMessage[\s\S]{0,300}callerSlug/.test(PLUGIN_RUNTIME_SRC),
     )
     check(
+      'S14 host HOST_SERVICE_ALLOWLIST admits setSessionTitle',
+      /HOST_SERVICE_ALLOWLIST[^\n]*'setSessionTitle'/.test(HOST_BRIDGE_SRC),
+    )
+    check(
+      'S14 setSessionTitle is provided by the host via the sessionTitle service',
+      /provideHostService\('setSessionTitle'/.test(PLUGIN_RUNTIME_SRC) &&
+        /setSessionTitle[\s\S]{0,300}setSessionTitleService/.test(PLUGIN_RUNTIME_SRC),
+    )
+    check(
       'S14 inproc seat supplies emitEvent/askRaise/createChildSession',
       /emitEvent:/.test(PI_SESSION_SRC) && /askRaise:/.test(PI_SESSION_SRC) && /createChildSession:/.test(PI_SESSION_SRC),
     )

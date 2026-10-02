@@ -52,6 +52,19 @@ data/migrated.json                            旧渠道包一次性迁移标记�
 
 `extension.js`（PORT B）按 `sessionId → 上下文 → 智能体 → 渠道模块` 路由到渠道 hooks；系统提示拼装 = 产品模板 + 智能体身份 + 过程消息规则 + 自己的技能目录行 + **这个智能体自己的记忆（策略 + 已存条目）** +（仅当引导 pending）+ 渠道附录（附录在最后，是必须生效的操作约束）。找不到上下文 / 智能体 / 渠道 → 什么都不发（fail-closed）。
 
+### 会话标题 = 智能体名字
+
+每个渠道会话在左侧任务列表里的标题 = `<智能体名> · <渠道名>`（例：`微信 agent · 微信`、`工作助理 · 飞书`、`Telegram agent · Telegram`）。渠道名的语言跟随**该智能体自己创建时记录的 locale**（`agents.json` 的 `locale` 字段，`agents.js#normalizeAgent` 是唯一写入者）——在哪个语言的界面里建的，就一直用那个语言（zh → `微信`，其它语言 → `WeChat`）。
+
+标题在四个时刻对齐，且每次都**再断言（re-assert）**，所以智能体名字永远压过任何其它写手：
+
+* 会话在**第一条消息时物化**（`channels/registry.js#ensureSession`，`ensureSessionDir` 之后 best-effort 补一次）；
+* **智能体改名**（页面 `agentsUpdate` 与聊天里的 `agent-update` 工具）→ 该智能体**所有**已知会话；
+* **每轮 run 结束**（`extension.js` 的 `agent_settled`）→ 该会话再断言一次；
+* **启动回填**（`backend.js`，主座位 `setDataRoot` / `app-ready`，每绑定只跑一次）→ 升级后把**旧对话一次性改名**。
+
+宿主端口 = `setSessionTitle`（`host.call`，通用、幂等、**只改已存在的会话**：未知 / 已删 / 墓碑 id → `session not found`，绝不新建、绝不复活）。标题纯由 `sessiontitle.js` 合成（`<名> · <渠道名>`，上限 60 字符，一侧为空则只留另一侧）；渠道名从渠道模块自己的导出解析（`labelForBrand(brand, lang)` / `label`），只有模块缺失才回退到包内 `DEFAULT_LABELS`。回填以 `data/sessions.json` 为准（上限 2000 条会话上下文），所以**同名智能体会得到同名标题行**。任何一次标题写入失败都只是跳过，绝不影响 run / 创建 / 工具调用。
+
 **每个智能体自己的长期记忆（`memory.js` + `data/agents/<agentId>/memory.json`）：** 所有内容按 **agentId** 存，不按 sessionId —— 同一个智能体的多个联系人共享它的记忆（像一个助理记得住所有对话），别的智能体、以及发条桌面会话永远读不到（注入只在渠道会话解析成功后才发生）。三个桶 `user` / `memory` / `failure` 各有字符预算（user 5000 / memory 5000 / failure 10000，单条 ≤1000），写满时工具会报「满了，先整理旧条目」。系统提示里注入摘要（上限 2000 字符，截断后写明还有几条并用 `agent-memory-search` 查）；写入走两条 agent-seat 工具。**自动学习**：每轮 run 结束时（`agent_settled`）若这一轮的用户+助手文本 ≥ 300 字符，用宿主一次性 LLM 端口（`completeOnce`）把对话提炼成 add/replace/remove 操作再落盘，每轮最多一次、整包串行（宿主每包在飞 LLM 有上限），失败/超时一律静默跳过——学习永远不会影响回复。内容落盘前过一遍扫描器（注入话术 / API key / JWT / 私钥一律拒收）。
 
 **座位隔离（v9）：** `backend.js` 在主座位拥有渠道 runtime（网络连接 / 轮询）；沙箱 agent worker 会为 agent-seat 工具再加载一次同一个模块，但其 `app-ready` 一律不启停任何 runtime（worker 缺少 run 级端口，在那里轮询只会把「dispatch failed」发给真实用户）。worker 侧照常通过 `extension.js` 使用渠道模块（hooks / 媒体 / 进度）。
@@ -96,6 +109,7 @@ node apps/desktop/resources/plugins/agent-bot/agents.selfcheck.mjs
 node apps/desktop/resources/plugins/agent-bot/bindings.selfcheck.mjs
 node apps/desktop/resources/plugins/agent-bot/onboarding.selfcheck.mjs
 node apps/desktop/resources/plugins/agent-bot/sessionmap-core.selfcheck.mjs
+node apps/desktop/resources/plugins/agent-bot/sessiontitle.selfcheck.mjs
 node apps/desktop/resources/plugins/agent-bot/skillpaths.selfcheck.mjs
 node apps/desktop/resources/plugins/agent-bot/memory.selfcheck.mjs
 node apps/desktop/resources/plugins/agent-bot/cron.selfcheck.mjs

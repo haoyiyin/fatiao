@@ -253,10 +253,10 @@ function makeDeps({ dataRoot, packDir }) {
       }
       return removed
     },
-    ensureSession: async (sessionId, firstMessage) => {
+    ensureSession: async (sessionId, firstMessage, target) => {
       const abs = join(dataRoot, 'sessions', sessionId)
       mkdirSync(abs, { recursive: true })
-      calls.ensure.push({ sessionId, firstMessage })
+      calls.ensure.push({ sessionId, firstMessage, target })
       return { sessionId, relativeDir: `sessions/${sessionId}`, absolutePath: abs, recreated: false }
     },
     runAgent: async (args) => {
@@ -395,6 +395,13 @@ async function main() {
     assert('account B routed to its own agent/room/session', [runB.agent.id, runB.room.botId, runB.room.agentId], [agentB.id, 's2', agentB.id])
     assertTrue('the two rooms (same peer) are distinct', roomA !== roomB)
     assertTrue('the two sessions (same peer) are distinct', sidA !== sidB)
+    // Lane F: each ensureSession call carries this account's own titler target.
+    const targetA = host.calls.ensure.find((e) => e.sessionId === sidA).target
+    const targetB = host.calls.ensure.find((e) => e.sessionId === sidB).target
+    assert('account A target bot id', targetA.botId, BOT_ID)
+    assert('account B target bot id', targetB.botId, 's2')
+    assert('target channel id', targetA.channel, 'signal')
+    assert('account A target agent', targetA.agent.id, agentA.id)
     assertTrue('the two goals are not crossed', runA.goal === '给主号' && runB.goal === '给二号')
 
     // dedupe still works PER account.

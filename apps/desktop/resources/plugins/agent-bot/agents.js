@@ -16,6 +16,8 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
+import { onboardLocale } from './onboarding.js'
+
 /** Hard cap: every agent is a persona + a skill tree + its own bots. */
 export const MAX_AGENTS = 20
 export const PROGRESS_LEVELS = ['off', 'chat', 'verbose']
@@ -70,6 +72,9 @@ export function normalizeAgent(raw, fallbackId = '') {
     persona: str(r.persona).slice(0, PERSONA_MAX),
     reuseFatiaoSkills: r.reuseFatiaoSkills === true,
     replyProgress: PROGRESS_LEVELS.includes(str(r.replyProgress)) ? str(r.replyProgress) : DEFAULT_PROGRESS,
+    // The UI language the agent was created in; it picks the channel label the
+    // titles use (微信 vs WeChat). Legacy records have no field → 'zh'.
+    locale: onboardLocale(r.locale),
     createdAt: Number(r.createdAt) || 0,
   }
 }

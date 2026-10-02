@@ -319,6 +319,15 @@ const deps = createChannelDeps({
   log: () => {},
   warn: () => {},
 })
+// Lane F: the inbound pipeline hands the titler target as the 3rd arg. Capture
+// it at the deps seam so the assertion sees exactly what the channel passed.
+const ensureTargets = []
+const nativeEnsure = deps.ensureSession
+deps.ensureSession = (sessionId, firstMessage, target) => {
+  ensureTargets.push({ sessionId, firstMessage, target })
+  return nativeEnsure(sessionId, firstMessage, target)
+}
+
 const runtime = createRuntime(deps)
 
 const status = () => runtime.status()
@@ -396,6 +405,15 @@ await check('inbound routes to the owning account; cursors/delivered/sessions ar
   assert.equal(ctxA.agentId, agentA.id)
   assert.equal(ctxB.botId, BOT_B)
   assert.equal(ctxB.agentId, agentB.id)
+
+  // The titler target names the owning account, the channel and the bound agent.
+  const targetA = ensureTargets.find((e) => e.sessionId === SESSION_A).target
+  assert.equal(targetA.botId, BOT_A, 'target bot id = account A')
+  assert.equal(targetA.channel, 'wechat', 'target channel id')
+  assert.equal(targetA.agent.id, agentA.id, 'target agent = account A owner')
+  const targetB = ensureTargets.find((e) => e.sessionId === SESSION_B).target
+  assert.equal(targetB.botId, BOT_B, 'target bot id = account B')
+  assert.equal(targetB.agent.id, agentB.id, 'target agent = account B owner')
 
   // delivered keys are botId-prefixed and live in the account's own dir.
   const deliveredA = readJson(join(acctDir(BOT_A), 'delivered.json'), { ids: [] })

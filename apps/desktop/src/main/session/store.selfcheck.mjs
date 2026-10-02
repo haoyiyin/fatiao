@@ -35,6 +35,7 @@ const {
   pruneOrphanSessionDirs,
   scheduleSessionDirCleanup,
   sessionTitleFrom,
+  setSessionTitle,
   ensureSessionStagingUploadsDir,
   sessionStagingRootAbs,
   deleteSessionStaging,
@@ -290,6 +291,36 @@ try {
   check('title caps at 60 chars', sessionTitleFrom('x'.repeat(120))?.length === 60)
   check('title collapses newlines', sessionTitleFrom('第一行\n第二行') === '第一行 第二行')
   check('empty text yields undefined', sessionTitleFrom('  \n ') === undefined)
+
+  // ── 9b. setSessionTitle rewrites an EXISTING entry only ──
+  const retitled = 'sess-retitle-1'
+  ensureSessionDir(retitled)
+  const rt1 = setSessionTitle(retitled, '  微信 agent   微信  ')
+  check('setSessionTitle reports changed', rt1.changed === true && rt1.title === '微信 agent 微信', JSON.stringify(rt1))
+  check('setSessionTitle persists the title', entryOf(retitled)?.title === '微信 agent 微信', JSON.stringify(entryOf(retitled)))
+  const rt2 = setSessionTitle(retitled, '工作助理 · 飞书')
+  check('setSessionTitle overwrites and reports previous', rt2.changed === true && rt2.title === '工作助理 · 飞书' && rt2.previous === '微信 agent 微信', JSON.stringify(rt2))
+  const rt3 = setSessionTitle(retitled, '工作助理 · 飞书')
+  check('setSessionTitle is idempotent on the same title', rt3.changed === false && rt3.title === '工作助理 · 飞书' && rt3.previous === '工作助理 · 飞书', JSON.stringify(rt3))
+  check('setSessionTitle truncates at 60 chars', setSessionTitle(retitled, 'y'.repeat(120)).title.length === 60)
+  let setTitleRejectedEmpty = false
+  try { setSessionTitle(retitled, '   ') } catch (err) { setTitleRejectedEmpty = err instanceof Error && err.message === 'Invalid session title' }
+  check('setSessionTitle rejects an empty title', setTitleRejectedEmpty)
+  check('rejected empty title left the entry unchanged', entryOf(retitled)?.title === 'y'.repeat(60))
+
+  // ── 9c. setSessionTitle never creates or resurrects an entry ──
+  const neverMade = 'sess-retitle-missing'
+  let setTitleMissingThrew = false
+  try { setSessionTitle(neverMade, 'x') } catch (err) { setTitleMissingThrew = err instanceof Error && err.message === 'session not found' }
+  check('setSessionTitle refuses a missing entry', setTitleMissingThrew)
+  check('setSessionTitle does not create a missing entry', entryOf(neverMade) === null, JSON.stringify(entryOf(neverMade)))
+  const tombId = 'sess-retitle-gone'
+  ensureSessionDir(tombId, '准备删除')
+  deleteSessionDir(tombId)
+  let setTitleTombThrew = false
+  try { setSessionTitle(tombId, '复活') } catch (err) { setTitleTombThrew = err instanceof Error && err.message === 'session not found' }
+  check('setSessionTitle refuses a tombstoned id', setTitleTombThrew)
+  check('setSessionTitle never resurrects a tombstone', entryOf(tombId) === null)
 
   // ── 10. attach-before-send staging ──
   const draft = 'sess-draft-1'

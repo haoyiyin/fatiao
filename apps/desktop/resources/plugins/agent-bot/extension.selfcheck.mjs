@@ -5,7 +5,7 @@
 // system-prompt order. The telegram channel itself is covered by
 // channels/telegram/hooks.selfcheck.mjs.
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -42,6 +42,17 @@ const f = 'chat:7'
 const roomKey = roomKeyFor(agent.id, 'fake', 'b1', f)
 const sessionId = newSessionId(roomKey)
 rememberSessionContext(dataDir, { sessionId, roomKey, agentId: agent.id, channel: 'fake', botId: 'b1', peerKey: f, chatId: '7', chatType: 'private' })
+
+// Title re-assert (lane E): the titler resolves the channel module through the
+// titler's OWN `discoverChannels(packDir)`, which reads `channels/<id>/index.js`
+// FROM DISK (overrides.channels is only a routing seam for createExtensions).
+// A real fake module in the pack dir lets the composed label come from a module,
+// exactly as a shipped channel does.
+mkdirSync(join(packDir, 'channels', 'fake'), { recursive: true })
+writeFileSync(
+  join(packDir, 'channels', 'fake', 'index.js'),
+  "export const id = 'fake'\nexport const label = { zh: '假', en: 'Fake' }\nexport const caps = { multiAccount: true }\nexport function createRuntime() { return {} }\n",
+)
 
 const hits = []
 function makeChannelModule() {
@@ -437,6 +448,39 @@ await check('runLearnPass: agent-less and too-short inputs write nothing', async
   const short = await runLearnPass({ api, agentId: agent.id, transcript: 'too short' })
   assert.equal(short.reason, 'too-short')
   assert.ok(!readAgentMemory(dataDir, agent.id).entries.some((e) => e.content === 'nope'))
+})
+
+await check('a settled channel run re-asserts the session title (exactly ONE setSessionTitle)', async () => {
+  const calls = []
+  const hooks = hooksFor(sessionId, {
+    hostCall: async (name, args) => {
+      calls.push([name, args])
+      if (name === 'setSessionTitle') return { ok: true, value: { changed: true, title: args.title } }
+      // The learn pass rides the same settled event; keep it soft + irrelevant here.
+      return { ok: true, text: '[]' }
+    },
+  })
+  await hooks.get('before_agent_start')({ systemPrompt: 'BASE', prompt: 'hi' })
+  await hooks.get('agent_settled')({})
+  // The title write is fire-and-forget (the run is over): let it flush.
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  const titles = calls.filter((c) => c[0] === 'setSessionTitle')
+  assert.equal(titles.length, 1, 'exactly one title re-assert per settled run')
+  // <agent name> · <channel module label> — the agent locale is zh (the default).
+  assert.deepEqual(titles[0][1], { sessionId, title: `${agent.name} · 假` })
+})
+
+await check('a settled run of a session with no context record titles nothing', async () => {
+  const calls = []
+  const hooks = hooksFor('plugin_sess_bot_titleunknown001', {
+    hostCall: async (name, args) => {
+      calls.push([name, args])
+      return { ok: true, value: { changed: true, title: args?.title } }
+    },
+  })
+  await hooks.get('agent_settled')({})
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.deepEqual(calls.filter((c) => c[0] === 'setSessionTitle'), [], 'no context record → no title call')
 })
 
 rmSync(root, { recursive: true, force: true })

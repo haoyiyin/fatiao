@@ -235,6 +235,19 @@ async function main() {
     warn: () => {},
   })
 
+  // Lane F: the titler target rides ensureSession's 3rd arg (titler-only, so it
+  // never reaches hostCall); capture it at the seam.
+  const targets = []
+  const nativeEnsure = deps.ensureSession
+  deps.ensureSession = (sessionId, firstMessage, target) => {
+    targets.push({ sessionId, target })
+    return nativeEnsure(sessionId, firstMessage, target)
+  }
+  const targetFor = (sessionId) => {
+    const rec = targets.find((t) => t.sessionId === sessionId)
+    return rec && rec.target ? { channel: rec.target.channel, botId: rec.target.botId, agentId: rec.target.agent?.id } : null
+  }
+
   const agentA = deps.addAgent({ name: '小发', persona: '你是小发，说话简短。', replyProgress: 'chat', reuseFatiaoSkills: false })
   const agentB = deps.addAgent({ name: '小号', persona: '你是小号，用另一种语气。', replyProgress: 'chat', reuseFatiaoSkills: false })
   ensureAgentSkill(packDataDir, agentA.id, { slug: 'report-helper', description: '写报告的技能', body: '# report-helper' })
@@ -330,6 +343,9 @@ async function main() {
     assert('account A resolves to its own room session id', ensures[0].sessionId, sidA)
     assert('the first message becomes the session title', ensures[0].firstMessage, TITLE_TEXT)
     assert('ensureSessionDir is auto-approved', ensures[0].permissionMode, { approvals: 'auto' })
+    // Lane F: the ensureSessionDir call carries no target (deps strips it), but
+    // the deps.ensureSession seam must have seen this account's titler target.
+    assert('the titler target names the receiving account', targetFor(sidA), { channel: 'signal', botId: 'default', agentId: agentA.id })
     assert('agentRun targets the same session', run.sessionId, sidA)
     assert('agentRun gets the message as the goal', run.goal, TITLE_TEXT)
     assert('skillPaths are the bound agent own skills (reuse off)', run.skillPaths, [ownSkillDir])

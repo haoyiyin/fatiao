@@ -128,7 +128,7 @@ function truncateReason(e) {
  *   rememberSession: (record) => void,
  *   sessionContext: (sessionId) => object|null,
  *   patchBotRuntime: (botId, patch) => void,
- *   ensureSession: (sessionId, firstMessage?) => Promise<{sessionId, absolutePath}>,
+ *   ensureSession: (sessionId, firstMessage?, target?) => Promise<{sessionId, absolutePath}>, // target = {agent, channel, botId} for the titler
  *   runAgent: (args) => Promise<any>,
  *   runSerialized: (sessionId, fn) => Promise<any>,
  *   download: ({url, maxBytes}) => Promise<Buffer>,
@@ -235,7 +235,7 @@ export function createInboundPipeline(deps) {
     // Host re-broadcasts whatever text we pass as the live row title, so only the
     // FIRST message of a conversation may carry a title.
     const firstMessage = ev.text || clockTitle(new Date(ev.receivedAt || Date.now()))
-    const ensured = await deps.ensureSession(sessionId, isNewSession ? firstMessage : undefined)
+    const ensured = await deps.ensureSession(sessionId, isNewSession ? firstMessage : undefined, { agent, channel: deps.channel, botId: bot.id })
     const runSessionId = String(ensured?.sessionId || sessionId)
     if (runSessionId !== sessionId) {
       log(`session id rebound: ${sessionId} -> ${runSessionId} (sticking with the new one)`)

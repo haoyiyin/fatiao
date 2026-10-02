@@ -44,6 +44,7 @@ import {
   startOnboarding,
 } from './onboarding.js'
 import { readSessionContext } from './sessionmap-core.js'
+import { createTitler } from './sessiontitle.js'
 import {
   MEMORY_TARGETS,
   TARGET_CHAR_LIMITS,
@@ -92,6 +93,20 @@ let discovery = null
  * is skipped (a no-op run is cheap, but this keeps the intent explicit).
  */
 const reconciled = new Set()
+/**
+ * The boot title backfill (#4) already ran for this data-root binding. Cleared on
+ * every bindRoot (same once-per-binding rule as `reconciled`): a re-bind — or the
+ * app-ready replay right after setDataRoot — must not walk every conversation
+ * twice, but the first bind after an upgrade must still rename the old rooms.
+ */
+let titlesBackfilled = false
+/**
+ * Lazily-built titler for the agent-seat tool path. The main seat uses the ONE
+ * titler on the channel deps; the sandbox worker never runs bindRoot and so has
+ * no deps, but it does have the same `hostCall` port — so a worker-seat rename
+ * builds its own instance from the very same `sessiontitle.js`.
+ */
+let toolTitler = null
 
 function str(v) {
   return typeof v === 'string' ? v : ''
@@ -161,6 +176,44 @@ function agentById(agentId) {
   return getAgent(dataDir(), agentId)
 }
 
+/** The pack's titler: the deps one in the main seat, else a lazily built instance. */
+function titlerForTitles() {
+  if (DEPS && DEPS.titler) return DEPS.titler
+  if (!toolTitler) toolTitler = createTitler({ dataDir: dataDir(), packDir: PACK_DIR, hostCall, log })
+  return toolTitler
+}
+
+/**
+ * Best-effort backfill for ONE renamed agent: fire-and-forget and fully wrapped,
+ * so an unset DEPS, a missing titler or a rejecting host call can never throw
+ * out of the page service or the agent-seat tool. The titler is idempotent, so a
+ * second call after the same rename is cheap and a failure is only a skip.
+ */
+function backfillAgentTitles(agentId) {
+  try {
+    void Promise.resolve(titlerForTitles().backfillAgent(agentId)).catch(() => {})
+  } catch {
+    /* a title failure never fails a rename */
+  }
+}
+
+/**
+ * #4 boot backfill (MAIN seat only): re-title every already-known conversation
+ * once per binding, so a migrated / pre-feature conversation carries its agent's
+ * name from the first boot after the upgrade. Never awaited: the channel
+ * runtimes must not block on title writes, and a failure is only a warning. The
+ * `titlesBackfilled` guard mirrors `reconciled` (once per bindRoot).
+ */
+function backfillAllTitles() {
+  if (isWorkerSeat() || !DEPS || titlesBackfilled) return
+  titlesBackfilled = true
+  const titler = DEPS.titler
+  if (!titler || typeof titler.backfillAll !== 'function') return
+  void Promise.resolve(titler.backfillAll()).catch((e) => {
+    warn(`title backfill failed: ${e instanceof Error ? e.message : String(e)}`)
+  })
+}
+
 /** Binds the pack to one data root: deps + one runtime per discovered channel. */
 async function bindRoot(root) {
   // Worker seat: no channel runtimes, ever (their ports are run-scoped there).
@@ -182,6 +235,9 @@ async function bindRoot(root) {
   modules.clear()
   // A fresh binding re-arms the one-time account self-repair for every channel.
   reconciled.clear()
+  // ...and the one-shot boot title backfill (a re-bind replays it, the
+  // app-ready replay right after this bind is a no-op).
+  titlesBackfilled = false
 
   DEPS = createChannelDeps({
     dataRoot: DATA_ROOT,
@@ -216,6 +272,9 @@ async function bindRoot(root) {
     }
   }
   log(`channels: ${[...runtimes.keys()].join(', ') || 'none'}`)
+  // #4: title every already-known conversation once. Fire-and-forget — a slow
+  // title must never delay the channel runtimes coming up.
+  backfillAllTitles()
 }
 
 function packEnabled() {
@@ -426,7 +485,10 @@ async function agentCreateWithChannel(args) {
   // Bot records as they stood BEFORE the create: anything the flow adds and then
   // fails on is rolled back; anything here belongs to the user already.
   const beforeIds = new Set(readBotIds(dir, channel))
-  const agent = addAgent(dir, { name, persona: '', reuseFatiaoSkills: true })
+  // `locale` is the RAW host locale string; `agents.js#normalizeAgent` is the
+  // only writer of the normalized 'zh'|'en' value (it picks the channel label
+  // the session titles use: 微信 vs WeChat).
+  const agent = addAgent(dir, { name, persona: '', reuseFatiaoSkills: true, locale: str(args?.locale) })
   try {
     // Own (empty) skill tree from the first second: the user may already ask the
     // agent to write itself a skill before the channel even comes online.
@@ -538,6 +600,10 @@ async function agentUpdateTool(args, ctx) {
     throw new Error('至少提供一项：名字（name）、身份（persona）或是否复用全局技能（reuseFatiaoSkills）。')
   }
   const agent = updateAgent(dir, agentId, patch)
+  // #2 (chat `agent-update` rename): a new name must follow into every known
+  // conversation of that agent. Fire-and-forget and silent — the tool runs in
+  // BOTH seats and a title failure must never fail the call.
+  if ('name' in patch) backfillAgentTitles(agent.id)
   // v7 one-question-per-turn: every FIELD PRESENT in this call marks its step
   // answered (an empty persona counts); after the third the record is done and
   // the appendix disappears. A session without an on-boarding record (an agent
@@ -1374,7 +1440,12 @@ export function register(bridge) {
   })
   bridge.registerService('agentsUpdate', (args) => {
     const a = args && typeof args === 'object' ? args : {}
-    const agent = updateAgent(dataDir(), a.agentId, a.patch || {})
+    const patch = a.patch && typeof a.patch === 'object' ? a.patch : {}
+    const agent = updateAgent(dataDir(), a.agentId, patch)
+    // #2 (page rename): backfill only when the patch actually carries a name
+    // (the titler is idempotent, but an unrelated edit must not walk every
+    // conversation). Fire-and-forget + wrapped: never throws into the page.
+    if ('name' in patch) backfillAgentTitles(agent.id)
     return { agent, agents: listAgents(dataDir()) }
   })
   bridge.registerService('agentsRemove', (args) => agentsRemove(args))
@@ -1474,6 +1545,10 @@ export function register(bridge) {
         // One-time account self-repair, after the runtimes are up (their teardown
         // stops a retired account's poller) and before the cron tick fires.
         await reconcileAccounts()
+        // #4: the boot backfill also rides the app-ready/plugin-enabled branch
+        // (setDataRoot usually already ran it; the once-flag makes this a no-op).
+        // Never awaited: the channel runtimes must not block on a title write.
+        backfillAllTitles()
         // Start the per-agent cron tick AFTER the runtimes are up (its fires need
         // the room deps the bind/ sync produced). startCron is idempotent, so a
         // host that emits both events still runs exactly one tick.
@@ -1531,4 +1606,19 @@ export const __repair = {
     else reconciled.delete(str(channel))
   },
   reconcile: reconcileChannelAccounts,
+}
+
+/**
+ * TEST SEAM for the session-title wiring (mirrors `__cron` / `__repair`).
+ * `backfillAll` / `backfillAgent` expose the same titler the boot and rename
+ * paths drive (through the deps instance in the main seat, a lazily built one in
+ * the worker); `reset` clears the once-per-binding guard so a selfcheck can drive
+ * the boot backfill a second time and prove the guard's intent.
+ */
+export const __titles = {
+  backfillAll: () => titlerForTitles().backfillAll(),
+  backfillAgent: (id) => titlerForTitles().backfillAgent(id),
+  reset: () => {
+    titlesBackfilled = false
+  },
 }

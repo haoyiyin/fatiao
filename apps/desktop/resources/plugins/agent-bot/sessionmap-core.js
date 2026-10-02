@@ -149,6 +149,25 @@ export function readSessionContext(dataDir, sessionId) {
   return { ...rec, sessionId: sid }
 }
 
+/**
+ * Every context record that passes the SAME validity filter as
+ * `readSessionContext` (safe session id + channel + botId + agentId), each
+ * carrying its own `sessionId`. Backfill walks this instead of the host's
+ * `sessions/index.json`: the pack registry survives seat restarts and holds the
+ * routing fields (channel/botId/agentId) the title needs.
+ * Order: `lastInboundAt` ascending (oldest first) — stable, not load-bearing.
+ */
+export function listSessionContexts(dataDir) {
+  const out = []
+  for (const [sid, rec] of Object.entries(readContextsDoc(dataDir))) {
+    if (!isSessionId(sid) || !rec || typeof rec !== 'object') continue
+    if (!str(rec.channel) || !str(rec.botId) || !str(rec.agentId)) continue
+    out.push({ ...rec, sessionId: sid })
+  }
+  out.sort((a, b) => (Number(a.lastInboundAt) || 0) - (Number(b.lastInboundAt) || 0))
+  return out
+}
+
 /** Writes/updates one session's context record (written BEFORE the run). */
 export function rememberSessionContext(dataDir, record) {
   const sid = str(record?.sessionId)

@@ -170,6 +170,15 @@ const deps = createChannelDeps({
   warn: () => {},
 })
 
+// Lane F: capture the titler target the pipeline passes as ensureSession's 3rd
+// arg (feishu is the ONE channel that also knows its bot's brand).
+const ensureTargets = []
+const nativeEnsure = deps.ensureSession
+deps.ensureSession = (sessionId, firstMessage, target) => {
+  ensureTargets.push({ sessionId, firstMessage, target })
+  return nativeEnsure(sessionId, firstMessage, target)
+}
+
 const ringEvents = []
 const nativeOnInbound = deps.onInbound
 deps.onInbound = (event) => {
@@ -385,6 +394,11 @@ await check('inbound resolves bot → AGENT → sessionId + the agent skillPaths
   assert.equal(host.ensured[0].sessionId, sessionId, 'ensureSessionDir used the same id')
   eq(host.ensured[0].firstMessage, '第一个问题', 'first message becomes the session title')
   eq(host.ensured[0].permissionMode, { approvals: 'auto' }, 'same mode as the run')
+  const target = ensureTargets.find((e) => e.sessionId === sessionId).target
+  eq(target.botId, 'bot-a', 'target carries this bot id')
+  eq(target.channel, 'feishu', 'target carries the channel id')
+  eq(target.agent.id, agentA.id, 'target carries the bound agent')
+  eq(target.brand, 'feishu', 'feishu passes the bot brand it already knows')
 
   // The pack-level record the extension reads names the agent + bot + chat.
   const ctx = deps.sessionContext(sessionId)

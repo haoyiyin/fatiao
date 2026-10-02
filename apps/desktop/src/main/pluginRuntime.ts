@@ -754,8 +754,8 @@ async function invokePluginToolInner(
 //
 // Host services a pack backend may call via bridge.host.call (the canonical
 // allowlist lives in plugins/hostBridge.ts): agentRun, invokePluginTool,
-// getPluginToolDef, ensureSessionDir, annotateMessage, plus the config/LLM
-// services. Dynamic imports (runAgentGoal, ensureSessionDir,
+// getPluginToolDef, ensureSessionDir, annotateMessage, setSessionTitle, plus
+// the config/LLM services. Dynamic imports (runAgentGoal, ensureSessionDir,
 // getAutomationsDataRoot) avoid load-order cycles. Idempotent via
 // provideHostService skip-with-log.
 let hostRuntimeHooks: {
@@ -818,6 +818,16 @@ export async function provideHostServices(): Promise<void> {
     // merges + persists). Cosmetic data only — never throws at the pack boundary.
     const { annotateMessage } = await import('./agent/messageAnnotations')
     return annotateMessage(args, callerSlug)
+  })
+  provideHostService('setSessionTitle', async (args) => {
+    // Generic "any pack may title an existing session" seam. The session index
+    // (sessions/index.json) is the ONLY authority for a row's title, so packs
+    // must go through here rather than writing it themselves; the host rewrites
+    // that row only, broadcasts session:changed and records a title ui-event.
+    // Unknown/deleted ids answer {ok:false} and are never created. Not an LLM
+    // service — deliberately absent from LLM_HOST_SERVICES.
+    const { setSessionTitleService } = await import('./session/sessionTitle')
+    return setSessionTitleService(args)
   })
   provideHostService('agentCancel', async (args) => {
     // Generic cancel seam: any pack (a channel pack's /stop, an automation job)

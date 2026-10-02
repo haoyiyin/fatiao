@@ -147,6 +147,14 @@ const deps = createChannelDeps({
   log: () => {},
   warn: () => {},
 })
+// Lane F: capture the titler target the index wrapper forwards as the 3rd arg.
+const ensureTargets = []
+const nativeEnsure = deps.ensureSession
+deps.ensureSession = (sessionId, firstMessage, target) => {
+  ensureTargets.push({ sessionId, firstMessage, target })
+  return nativeEnsure(sessionId, firstMessage, target)
+}
+
 const runtime = wechat.createRuntime(deps)
 await runtime.start()
 
@@ -169,6 +177,11 @@ await check('inbound on account A resolves agent A + sessionId + skillPaths', as
   assert.deepEqual(run.skillPaths, [ownSkillDir], 'reuse off = only agent A own skill dir')
   assert.equal(run.goal, '你好')
   assert.deepEqual(hostCalls.ensureSessionDir[0].permissionMode, { approvals: 'auto' })
+  // The index wrapper must forward the 3rd (target) arg unchanged.
+  const target = ensureTargets.find((e) => e.sessionId === DERIVED_A).target
+  assert.equal(target.botId, BOT_A, 'target carries this account id')
+  assert.equal(target.channel, 'wechat', 'target carries the channel id')
+  assert.equal(target.agent.id, agentA.id, 'target carries the bound agent')
 })
 
 await check('inbound on account B resolves agent B (own session id + own skills)', async () => {

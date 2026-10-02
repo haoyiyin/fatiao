@@ -282,10 +282,17 @@ export async function requireHostModule(id: string, slug = 'host'): Promise<any>
 //                       the native queue; mark the session skip-drain). Returns
 //                       {ok:true} / {ok:true,value:{alreadyIdle:true}} and never
 //                       throws for an unknown or idle session.
-// No further names are added: PORT B ships the port, not consumer packs, so the
-// list stays minimal until a real extension demonstrates a concrete need.
+//   setSessionTitle   — rename an EXISTING session row. Channel packs keep a
+//                       conversation's title following its agent (agent name,
+//                       not the first message), so the host sews the session
+//                       index: it rewrites that row only, broadcasts
+//                       session:changed and writes a title ui-event. Unknown /
+//                       deleted ids answer {ok:false} and are never created.
+// The list stays minimal, but it is not closed: a shipped pack with a concrete
+// need (setSessionTitle, for the agent-bot channel titles) adds a reviewed
+// entry rather than hiding the write inside the pack.
 type HostServiceFn = (args: unknown, callerSlug?: string) => unknown | Promise<unknown>
-const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir', 'setPluginConfig', 'getPluginConfig', 'askRaise', 'memoryOps', 'refineOnce', 'completeOnce', 'modelStoreChanged', 'annotateMessage', 'agentCancel', 'toolApproval'] as const
+const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir', 'setPluginConfig', 'getPluginConfig', 'askRaise', 'memoryOps', 'refineOnce', 'completeOnce', 'modelStoreChanged', 'annotateMessage', 'agentCancel', 'toolApproval', 'setSessionTitle'] as const
 const hostServices = new Map<string, HostServiceFn>()
 
 // ── LLM host-service guard (runaway spend, TASK C) ──

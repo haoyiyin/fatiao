@@ -367,6 +367,23 @@ export function createExtensions(api, overrides) {
         }).catch(() => undefined),
       )
     })
+    // Title re-assert (#3), LAST so the channel route / learn pass see the
+    // settled event first: the agent NAME always wins after every run, even
+    // when something renamed the conversation in between. The titler is the
+    // deps-object instance (ONE per process); a non-channel session resolves to
+    // null and does nothing. Fire-and-forget: the run is already over, so the
+    // try/catch keeps a title failure from ever surfacing to the user.
+    agent.on('agent_settled', () => {
+      void (async () => {
+        try {
+          const resolved = await resolveRuntime()
+          if (!resolved) return
+          await deps.titler?.apply?.(resolved.session)
+        } catch (e) {
+          log(`title re-assert failed: ${e instanceof Error ? e.message : String(e)}`)
+        }
+      })()
+    })
   }
 
   return {
