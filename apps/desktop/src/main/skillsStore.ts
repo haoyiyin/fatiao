@@ -37,7 +37,6 @@ export const FACTORY_SKILLS: ReadonlyArray<string> = [
   'fatiao-slides',
   'pdf',
   'ocr-and-documents',
-  'smart-ocr',
   'document-to-action-items',
   'meeting-action-items',
   'weekly-review-planning',

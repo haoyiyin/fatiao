@@ -6,8 +6,9 @@
 // (bundled via electron-builder extraResources) and, if absent, into the runtime
 // dataRoot agent/skills/<slug>/ (mirrors seedDefaultSkills "never overwrite").
 // Keep the slug list in sync with FACTORY_SKILLS in src/main/skillsStore.ts.
-// Local-only (vendored in resources, not in SOURCES): write-a-skill, smart-ocr, caveman, ponytail,
+// Local-only (vendored in resources, not in SOURCES): write-a-skill, caveman, ponytail,
 // cloudflare-deploy (ships with the cf-publish plugin), agent-browser.
+// (smart-ocr was merged into ocr-and-documents on 2026-10-02 — one skill for docs + images.)
 // Flat layout: no category subdirs.
 import { join, dirname, resolve } from 'path'
 import { mkdirSync, writeFileSync, existsSync } from 'fs'

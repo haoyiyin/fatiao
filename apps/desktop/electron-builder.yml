@@ -54,14 +54,14 @@ extraResources:
     # 随包白名单 + 排除（2026-10-02）：只随包「7 个 locale-* + 3 个需要离线载荷/开箱即用的
     # 能力包」（voice-input / computer-use / freeai）
     # 之外的都显式排除。排除项分两类：
-    #   workshop-only   windows / desktop-pet / tavern / crawl4ai / knowledge / cf-publish / ddgs
-    #                   —— 不随包、不自动订阅（用户从工坊面板手动装）。其中 crawl4ai 与 ddgs 的
+    #   workshop-only   windows / desktop-pet / tavern / crawl4ai / knowledge / cf-publish / ddgs / web
+    #                   —— 不随包、不自动订阅（用户从工坊面板手动装）。其中 crawl4ai / ddgs / web 的
     #                   能力改由随包技能承担（skills/crawl4ai、skills/web-search）；
     #                   knowledge / cf-publish 的工坊条目仅保留可装。
     #   subscribe-only  fatiao-ai —— 不随包，新用户首启自动订阅工坊条目
     #     （src/main/workshop/autoSubscribe.ts + resources/workshop/catalog.json）。
     # 将来新增包若忘了分类会被 check-crossplatform-config.selfcheck 挡下（磁盘包集合必须闭合）。
-    filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}', '!crawl4ai{,/**}', '!knowledge{,/**}', '!cf-publish{,/**}', '!ddgs{,/**}', '!fatiao-ai{,/**}']
+    filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}', '!crawl4ai{,/**}', '!knowledge{,/**}', '!cf-publish{,/**}', '!ddgs{,/**}', '!web{,/**}', '!fatiao-ai{,/**}']
   # 本地审批引擎的模型件（head.json + embed_worker.py，见 src/main/agent/approvalLocalEngine.ts）。
   # findApprovalModelDir() 先探 process.resourcesPath/approval-model；不进包则该目录不存在，
   # 引擎恒 escalate（安全但功能惰性 —— 打包实测才发现漏了这条）。Keep identical in both configs.

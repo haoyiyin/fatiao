@@ -211,7 +211,7 @@ check(
 //     decision: bundle shrink. Their catalog itemIds stay only as the manual-install registry;
 //     the bundled `crawl4ai` / `web-search` skills — not the 1.04 GB/135 MB plugins — carry
 //     page-scraping and multi-engine search now.)
-const WORKSHOP_ONLY = ['windows', 'desktop-pet', 'tavern', 'crawl4ai', 'knowledge', 'cf-publish', 'ddgs']
+const WORKSHOP_ONLY = ['windows', 'desktop-pet', 'tavern', 'crawl4ai', 'knowledge', 'cf-publish', 'ddgs', 'web']
 const SUBSCRIBE_ONLY = ['fatiao-ai']
 const NOT_BUNDLED = [...WORKSHOP_ONLY, ...SUBSCRIBE_ONLY]
 const EXPECTED_BUNDLED = [
@@ -240,7 +240,6 @@ const EXPECTED_BUNDLED = [
   'three-tone-chime',
   'todo',
   'voice-input',
-  'web',
 ].sort()
 const sortedEq = (a, b) => a.length === b.length && [...a].sort().join('\n') === [...b].sort().join('\n')
 for (const [label, text] of [
@@ -284,7 +283,7 @@ for (const [label, text] of [
   const bundled = onDisk.filter((s) => !NOT_BUNDLED.includes(s))
   check(
     JSON.stringify(bundled) === JSON.stringify(EXPECTED_BUNDLED),
-    `installer bundle is exactly the 7 locale packs + 3 payload/offline packs (${EXPECTED_BUNDLED.length}) — got ${JSON.stringify(bundled)}`,
+    `installer bundle is exactly the locale packs + remaining payload/offline packs (${EXPECTED_BUNDLED.length} pack(s)) — got ${JSON.stringify(bundled)}`,
   )
   const stale = NOT_BUNDLED.filter((s) => !onDisk.includes(s))
   check(stale.length === 0, `every excluded slug still exists in resources/plugins (stale: ${stale.join(', ') || 'none'})`)

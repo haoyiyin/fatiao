@@ -122,7 +122,6 @@ const TARGETS = [
   { slug: 'pretext', itemId: '3790847169', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/pretext/preview.png' },
   { slug: 'prompt', itemId: '3790848323', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/prompt/preview.png' },
   { slug: 'sketch', itemId: '3790847392', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/sketch/preview.png' },
-  { slug: 'smart-ocr', itemId: '3790847445', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/smart-ocr/preview.png' },
   { slug: 'three-tone-chime', itemId: '3787333944', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/three-tone-chime/preview.png' },
   { slug: 'web', itemId: '3790848555', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/web/preview.png' },
   // 2026-10-02: the web-search skill (hec-ovi/websearch-skill, MIT) — bundled in
