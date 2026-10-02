@@ -34,6 +34,15 @@
  *   * ANY thrown error → null (escalate).
  * `tryLocalVerdict()` NEVER throws and never returns a decision on a bad
  * input; the caller falls through to the remote path byte-for-byte.
+ *
+ * RESIDENT MEMORY (issue #38)
+ * The default embedder parks one CPython + ONNX session between calls so a second
+ * verdict is warm. That residency is bounded two ways: the ONNX session's own memory
+ * layout is shrunk in `embed_worker.py`, and the host recycles an idle worker
+ * (`approvalPyWorker`'s `FATIAO_APPROVAL_IDLE_MS`). `releaseApprovalLocalWorker()`
+ * adds the missing third edge — a rollback (`FATIAO_APPROVAL_LOCAL=0`) releases a
+ * parked worker at once, because nothing can read it and its RSS would otherwise
+ * sit there for a whole idle window.
  */
 
 import { createHash } from 'node:crypto'
@@ -503,6 +512,48 @@ function currentHead(): ApprovalHead | null {
 let embedderOverrideSet = false
 let embedderOverride: LocalEmbedder | null = null
 
+// ── Resident worker lifecycle (issue #38) ─────────────────────────────────────
+//
+// The default embedder parks ONE private CPython + ONNX session between calls
+// (`approvalPyWorker`'s idle recycle) so a second verdict is warm. That residency
+// is worth paying only while the engine can actually read it: with the layer
+// rolled back (`FATIAO_APPROVAL_LOCAL=0`) a parked worker is pure resident memory
+// and no call will ever consult it, so the rollback path releases it here instead
+// of waiting out the idle window.
+//
+// The worker module is loaded LAZILY and cached from the first real embed, so on
+// a run that never embeds — the pure-node selfcheck, which injects a stub — this
+// seam stays a no-op and `node:child_process` is never imported at all.
+let pyWorkerModule: typeof import('./approvalPyWorker') | null = null
+
+async function loadPyWorker(): Promise<typeof import('./approvalPyWorker')> {
+  if (!pyWorkerModule) pyWorkerModule = await import('./approvalPyWorker')
+  return pyWorkerModule
+}
+
+/**
+ * Test seam: inject the worker module (or null) so `releaseApprovalLocalWorker`'s
+ * behaviour is observable without spawning a real CPython. `null` restores the lazy
+ * load; the pure-node selfcheck never loads the real module, so this is its only way
+ * to see the #38 release.
+ */
+export function setApprovalPyWorkerModuleForTest(mod: typeof import('./approvalPyWorker') | null): void {
+  pyWorkerModule = mod
+}
+
+/**
+ * Drop a parked embed worker, if one was ever started. A no-op when this module
+ * never loaded the worker (nothing was spawned) and never throws — releasing
+ * resident memory must not become a new failure path for a verdict.
+ */
+export function releaseApprovalLocalWorker(): void {
+  try {
+    pyWorkerModule?.disposeApprovalEmbedWorker()
+  } catch {
+    /* the worker's own dispose swallows process errors; belt and braces */
+  }
+}
+
 /**
  * Default embedder: the private CPython worker driving the host's OWN EmbeddingGemma-300M int8
  * ONNX copy (`resources/approval-model/` — model, interpreter and wheels ride in the app package,
@@ -514,7 +565,7 @@ let embedderOverride: LocalEmbedder | null = null
 async function defaultEmbed(texts: string[]): Promise<number[][] | null> {
   const dir = findApprovalModelDir()
   if (!dir) return null
-  const mod = await import('./approvalPyWorker')
+  const mod = await loadPyWorker()
   const work = mod.embedWithLocalWorker(texts, { modelDir: dir })
   work.catch(() => undefined)
   if (LOCAL_EMBED_TIMEOUT_MS <= 0) return work
@@ -573,7 +624,13 @@ export async function tryLocalVerdict(
   req: ApprovalLocalRequest,
   ctx?: ApprovalLocalContext,
 ): Promise<LocalVerdict | null> {
-  if (!localApprovalEnabled()) return null
+  if (!localApprovalEnabled()) {
+    // Rolled back. A worker parked by an earlier, enabled run is pure resident
+    // memory that no verdict will read, so release it now rather than waiting out
+    // the idle window (issue #38). No-op when this module never embedded anything.
+    releaseApprovalLocalWorker()
+    return null
+  }
   try {
     const head = currentHead()
     if (!head) return null

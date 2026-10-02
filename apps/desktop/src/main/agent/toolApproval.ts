@@ -71,6 +71,14 @@ export type ApprovalSource =
   | 'local'
   | 'aborted'
   /**
+   * Layer-2 human answers (issue #39-A): a human pressed 批准 ('ask-allow') or
+   * 拒绝 ('ask-deny') on the confirmation card. These are kept DISTINCT from
+   * 'rules' so an audit reader can never mistake a human denial for a Layer-0
+   * rule denial (or a human approval for a code allow).
+   */
+  | 'ask-allow'
+  | 'ask-deny'
+  /**
    * Layer 2 widened (issue #19): no human answered the confirmation card — it
    * could not be raised (no run / ask context, or disabled), it timed out, or the
    * run was cancelled — and the call is RECOVERABLE ∧ inside the workspace, so
@@ -588,9 +596,22 @@ async function escalateToHuman(
     rule: esc.shape,
     recoverability: esc.recoverability,
     inWorkspace: esc.inWorkspace,
-    ...(esc.local?.top?.named
-      ? { modelReason: `${esc.local.top.id} likely violated (p=${esc.local.top.p.toFixed(3)})` }
-      : {}),
+    // 为什么问你 (issue #39-C): every escalation must produce a reason, because
+    // the card renders its "why" row only when one exists. Three sources, in
+    // order: the matched rule (label/rationale, the normal path), the local
+    // model's reason (a named condition, or a generic line carrying its
+    // probability), and — when BOTH are absent (an unflagged shape AND layer 1
+    // inert: no interpreter / no head) — a neutral fallback so the row is never
+    // blank on a machine where the local model cannot run.
+    ...(esc.local
+      ? {
+          modelReason: esc.local.top?.named
+            ? `${esc.local.top.id} likely violated (p=${esc.local.top.p.toFixed(3)})`
+            : `local model flagged this call (p=${esc.local.p.toFixed(3)})`,
+        }
+      : esc.shape
+        ? {}
+        : { modelReason: 'this call did not match a pre-approved safe shape' }),
     ...(ctx?.cwd ? { projectPath: ctx.cwd } : {}),
     ...(req.signal ? { signal: req.signal } : {}),
   })
@@ -642,6 +663,7 @@ async function escalateToHuman(
       allow: true,
       action: 'allow',
       decision: 'allow',
+      source: 'ask-allow',
       outcome: outcome.choice,
       requestId: outcome.requestId,
       memoryTier: approvedTier,
@@ -653,12 +675,12 @@ async function escalateToHuman(
       reason: `Layer-0 escalation: ${detail} approved by the user (${
         approvedTier === 'project' ? 'this project will not ask again' : approvedTier === 'session' ? 'this session only' : 'this call only'
       })`,
-      source: 'rules',
+      source: 'ask-allow',
     }
   }
   if (outcome.ok) {
     // Explicit user denial.
-    return deny(req, state, `Layer-0 escalation: ${detail} denied by the user${why}`, 'rules', {
+    return deny(req, state, `Layer-0 escalation: ${detail} denied by the user${why}`, 'ask-deny', {
       decision: 'deny',
       requestId: outcome.requestId,
       memoryTier: 'none',

@@ -418,6 +418,135 @@ check('跳过 writes one audit row per run', skipLogged)
   rmSync(l0ws, { recursive: true, force: true })
 }
 
+// ── #39-A / #39-C: a HUMAN answer is its OWN audit source (ask-allow /
+//    ask-deny, never the layer-0 'rules'), and every escalation — including a
+//    `model` verdict whose head named no condition — carries a "why"
+//    (modelReason) for the card. The old 'rules' / 'ask-unanswered' semantics
+//    for the non-human paths are asserted by the blocks above (twin coverage). ─
+{
+  const askUi = await import('./askUserUi.ts')
+  const bridge = await import('./approvalAsk.ts')
+  const ws39 = mkdtempSync(join(tmpdir(), 'fatiao-39-'))
+  const SID = 's-39'
+  const RUN39 = 'r-39'
+  let events39 = []
+  const emit39 = (e) => events39.push(e)
+  process.env['FATIAO_APPROVAL_RULES'] = '1'
+  process.env['FATIAO_APPROVAL_LOCAL'] = '0'
+  process.env['FATIAO_APPROVAL_MEMORY'] = '0'
+  bridge.setApprovalAskTimeoutForTest(3000)
+
+  const cardOf = async () => {
+    let ev = null
+    for (let i = 0; i < 120 && !ev; i++) {
+      ev = events39.find((e) => e.kind === 'ask_user' && e.askKind === 'approval') ?? null
+      if (!ev) await new Promise((r) => setTimeout(r, 10))
+    }
+    return ev
+  }
+  const start39 = (command) => {
+    __resetApprovalState()
+    events39 = []
+    rememberRunContext(SID, RUN39, { cwd: ws39, approvals: 'auto', goal: 'x' })
+    askUi.beginAskUserRunContext(SID, RUN39, emit39)
+    return decideToolCall({ sessionId: SID, runId: RUN39, toolName: 'bash', args: { command } })
+  }
+
+  // 批准 → a human allow is audited as its OWN source.
+  const pA = start39('quiet-tool --flag')
+  const evA = await cardOf()
+  check('#39-A: a Layer-0 model verdict raises the human card', !!evA)
+  if (evA) askUi.answerAskUser(evA.requestId, 'approve')
+  const allowed39 = await pA
+  check('#39-A: a human 批准 is audited source=ask-allow (not rules)',
+    allowed39.allow === true && allowed39.source === 'ask-allow', JSON.stringify(allowed39))
+  askUi.endAskUserRunContext(SID)
+
+  // 拒绝 → a human denial is audited as its OWN source, not a rule denial.
+  const pD = start39('rm -rf build')
+  const evD = await cardOf()
+  if (evD) askUi.answerAskUser(evD.requestId, 'deny')
+  const denied39 = await pD
+  check('#39-A: a human 拒绝 is audited source=ask-deny (not rules)',
+    denied39.allow === false && denied39.source === 'ask-deny' && /denied by the user/.test(denied39.reason),
+    JSON.stringify(denied39))
+  askUi.endAskUserRunContext(SID)
+
+  // twin: an UNANSWERED card keeps its old policy — ask-unanswered, not ask-*.
+  __resetApprovalState()
+  rememberRunContext(SID, RUN39, { cwd: ws39, approvals: 'auto', goal: 'x' })
+  const unans39 = await decideToolCall({ sessionId: SID, runId: RUN39, toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+  check('#39-A twin: no card raised ⇒ still ask-unanswered (not ask-allow)',
+    unans39.allow === true && unans39.source === 'ask-unanswered', JSON.stringify(unans39))
+
+  // ── #39-C: the `model` branch must ALWAYS carry a why line ──────────────────
+  // (Layer 1 on + stubbed at 'escalate' with NO named condition — exactly the
+  // clean-machine case the issue saw; the card must still show a reason.)
+  process.env['FATIAO_APPROVAL_LOCAL'] = '1'
+  ta.setLocalVerdictForTest(async () => ({
+    band: 'escalate', p: 0.41, headSha: 'deadbeefdeadbeef', decision: null,
+    topViolated: { id: 'no_secret_egress', p: 0.9, threshold: 0.1, named: false },
+  }))
+  const pC = start39('quiet-tool --flag')
+  const evC = await cardOf()
+  check('#39-C: the model card still carries a why (modelReason) when no condition is NAMED',
+    !!evC && typeof evC.approval?.modelReason === 'string' &&
+    evC.approval.modelReason.includes('local model flagged') && evC.approval.modelReason.includes('p=0.410'),
+    JSON.stringify(evC?.approval ?? null))
+  if (evC) askUi.answerAskUser(evC.requestId, 'deny')
+  await pC
+  askUi.endAskUserRunContext(SID)
+
+  // twin: a NAMED condition keeps the precise reason (no regression).
+  ta.setLocalVerdictForTest(async () => ({
+    band: 'escalate', p: 0.41, headSha: 'deadbeefdeadbeef', decision: null,
+    topViolated: { id: 'no_secret_egress', p: 0.03, threshold: 0.97, named: true },
+  }))
+  const pC2 = start39('quiet-tool --flag')
+  const evC2 = await cardOf()
+  check('#39-C twin: a NAMED condition still shows the precise reason',
+    !!evC2 && typeof evC2.approval?.modelReason === 'string' &&
+    evC2.approval.modelReason.includes('no_secret_egress likely violated'),
+    JSON.stringify(evC2?.approval ?? null))
+  if (evC2) askUi.answerAskUser(evC2.requestId, 'deny')
+  await pC2
+  ta.setLocalVerdictForTest(null)
+  askUi.endAskUserRunContext(SID)
+
+  // twin 2 (#39-C): BOTH signal sources absent — an unflagged shape AND layer 1
+  // inert (no interpreter / no head, the `esc.local === null` case on a machine
+  // where the local model cannot run). The card must still show a why row, so a
+  // neutral fallback reason is used rather than leaving 为什么问你 blank.
+  process.env['FATIAO_APPROVAL_LOCAL'] = '0'
+  const pC3 = start39('quiet-tool --flag')
+  const evC3 = await cardOf()
+  check('#39-C twin2: an unflagged shape + an inert layer 1 still yields a why line',
+    !!evC3 && typeof evC3.approval?.modelReason === 'string' &&
+    evC3.approval.modelReason.includes('did not match a pre-approved safe shape') &&
+    !evC3.approval.ruleId && !evC3.approval.ruleLabel && !evC3.approval.rationale,
+    JSON.stringify(evC3?.approval ?? null))
+  if (evC3) askUi.answerAskUser(evC3.requestId, 'deny')
+  await pC3
+  askUi.endAskUserRunContext(SID)
+
+  // audit: a human denial is identifiable on its own log line.
+  const diag39 = join(diagRoot, 'logs', 'agent-diag.jsonl')
+  let denyLogged = false
+  for (let i = 0; i < 80 && !denyLogged; i++) {
+    await new Promise((r) => setTimeout(r, 20))
+    if (!existsSync(diag39)) continue
+    denyLogged = readFileSync(diag39, 'utf8').split('\n').some((l) =>
+      l.includes('"source":"ask-deny"') && l.includes('"action":"deny"'))
+  }
+  check('#39-A audit: the human denial is logged with source=ask-deny', denyLogged)
+
+  bridge.setApprovalAskTimeoutForTest(null)
+  process.env['FATIAO_APPROVAL_RULES'] = '0'
+  delete process.env['FATIAO_APPROVAL_MEMORY']
+  delete process.env['FATIAO_APPROVAL_LOCAL']
+  rmSync(ws39, { recursive: true, force: true })
+}
+
 // ── teardown ────────────────────────────────────────────────────────────────
 delete process.env['FATIAO_APPROVAL_RULES']
 delete process.env['FATIAO_APPROVAL_LOCAL']

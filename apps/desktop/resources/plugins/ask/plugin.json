@@ -4,7 +4,7 @@
   "nameEn": "Ask",
   "description": "向用户提问确认：通过选择题、自由输入或确认弹窗收集你的决定。",
   "descriptionEn": "Agent-facing ask-user HITL tool, discovered via its tools.json description (Describer).",
-  "version": "1.0.0",
+  "version": "1.1.0-bundled",
   "api": 2,
   "bricks": ["tools", "ui", "i18n"],
   "capabilities": { "askUser": true }

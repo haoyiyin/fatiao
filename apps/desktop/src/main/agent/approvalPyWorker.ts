@@ -40,6 +40,15 @@ import { join } from 'node:path'
 /** The wheel packages the approval embed worker needs; all ship in the payload. */
 export const APPROVAL_EMBED_DEPS = ['onnxruntime', 'numpy', 'tokenizers'] as const
 
+/**
+ * The names pip is asked to install from the payload's `--find-links` directory.
+ * `APPROVAL_EMBED_DEPS` are the ones the worker imports; `setuptools`/`wheel` are the
+ * build backend a from-source install of a dependency can need. The payload ships the
+ * FULL OFFLINE CLOSURE of all of these (issue #39-B), so pip resolves every transitive
+ * dependency from disk and the `--no-index` install cannot fail on a missing package.
+ */
+const APPROVAL_PIP_REQUIREMENTS = [...APPROVAL_EMBED_DEPS, 'setuptools', 'wheel'] as const
+
 /** Where the ONNX export sits inside the payload. */
 export const APPROVAL_MODEL_SUBPATH = ['models', 'embeddinggemma-300m-q8'] as const
 
@@ -147,6 +156,59 @@ export function resolveExistingPython(dataRoot: string): string | null {
   return firstExisting(venvPythonCandidates(join(dataRoot, ...APPROVAL_VENV_SUBPATH)))
 }
 
+/** Why layer 1 has no interpreter to run. Enough to tell an operator what to fix. */
+export type ApprovalEnvReason = 'ok' | 'no-interpreter' | 'payload-absent' | 'payload-incomplete' | 'pip-failed'
+
+/**
+ * Best-effort reason the embed worker has no interpreter, for diagnostics + audit
+ * (issue #39-B). A from-source run with no `FATIAO_APPROVAL_PYTHON` and no
+ * `<dataRoot>/approval/runtime/venv` used to be INDISTINGUISHABLE from a healthy
+ * run: cards still raised and nothing anywhere said layer 1 was inert. This never
+ * installs and never throws — it only classifies the current state.
+ */
+export function approvalEnvVisibility(
+  dataRoot: string,
+  payloadRoot: string,
+): { available: boolean; reason: ApprovalEnvReason } {
+  if (resolveExistingPython(dataRoot)) return { available: true, reason: 'ok' }
+  if (!existsSync(join(payloadRoot, 'embed_worker.py'))) {
+    return { available: false, reason: 'payload-absent' }
+  }
+  const tarball = findBundledTarball(payloadRoot)
+  const wheelDir = findBundledWheelDir(payloadRoot)
+  if (!tarball || !wheelDir) return { available: false, reason: 'payload-incomplete' }
+  return { available: false, reason: 'no-interpreter' }
+}
+
+/**
+ * Record layer-1 unavailability in the host diagnostics ONCE per reason per process,
+ * so an operator can tell "the local model really did not run" from "it silently did
+ * nothing". Fire-and-forget and never fatal: an audit hiccup must not affect a verdict.
+ */
+const reportedApprovalEnv = new Set<ApprovalEnvReason>()
+function reportApprovalEnvOnce(dataRoot: string, reason: ApprovalEnvReason): void {
+  if (reason === 'ok' || reportedApprovalEnv.has(reason)) return
+  reportedApprovalEnv.add(reason)
+  void (async () => {
+    try {
+      const { appendDiag } = await import('./agentDiag')
+      appendDiag(dataRoot, {
+        phase: 'approval.localEngine',
+        available: false,
+        reason,
+        hint:
+          reason === 'no-interpreter'
+            ? 'set FATIAO_APPROVAL_PYTHON, or run with FATIAO_APPROVAL_ALLOW_INSTALL=1 once to build the venv offline from the bundled payload'
+            : 'the bundled approval-model payload is incomplete for this platform (rebuild it with stage-approval-model.mjs)',
+        ms: 0,
+      })
+    } catch {
+      /* diagnostics must never break a verdict */
+    }
+  })()
+}
+
+
 /** The payload's own CPython tarball for this platform, or null. */
 function findBundledTarball(payloadRoot: string): string | null {
   const key = platformKey()
@@ -252,11 +314,14 @@ export async function ensureApprovalEnv(dataRoot: string, payloadRoot: string): 
       '--no-index',
       '--find-links',
       wheelDir,
-      'setuptools',
-      'wheel',
-      ...APPROVAL_EMBED_DEPS,
+      ...APPROVAL_PIP_REQUIREMENTS,
     ])
-    if (pip.code !== 0) return null
+    if (pip.code !== 0) {
+      // The bundled set could not satisfy the closure (issue #39-B): surface WHY
+      // instead of returning a bare null, so a source run is not silently inert.
+      reportApprovalEnvOnce(dataRoot, 'pip-failed')
+      return null
+    }
     try {
       writeFileSync(
         join(venvDir, '.fatiao-deps-ok'),
@@ -474,7 +539,12 @@ async function getWorker(opts: ApprovalWorkerOpts): Promise<ApprovalPyWorker | n
   if (!python && process.env['FATIAO_APPROVAL_ALLOW_INSTALL'] === '1') {
     python = await ensureApprovalEnv(dataRoot, payloadRoot)
   }
-  if (!python) return null
+  if (!python) {
+    // No interpreter: layer 1 is inert for this run. Say so ONCE (issue #39-B) so an
+    // operator can attribute "no local probability in the audit" to a real cause.
+    reportApprovalEnvOnce(dataRoot, approvalEnvVisibility(dataRoot, payloadRoot).reason)
+    return null
+  }
 
   const env: Record<string, string> = {
     FATIAO_APPROVAL_EMBED_DIR: defaultEmbedDir(payloadRoot),

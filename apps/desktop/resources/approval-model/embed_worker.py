@@ -57,6 +57,19 @@ the host can fall back to the remote reviewer.
 PATH RESOLUTION
 Model dir  : ``FATIAO_APPROVAL_EMBED_DIR``, else ``<this file>/models/embeddinggemma-300m-q8``.
 Head file  : ``FATIAO_APPROVAL_HEAD_PATH``, else ``<this file>/head.json``.
+
+RESIDENT MEMORY (issue #38)
+The host keeps this process alive between calls, so its RSS — not its latency —
+is what an 8 GB machine pays for. A default ``InferenceSession`` is tuned for
+throughput: ORT's CPU arena pre-reserves a peak-sized block for the session's
+whole lifetime and the memory-pattern planner sizes that block off the model's
+peak tensor demand, so a 319 MB int8 graph settles at ~1492 MiB resident.
+``_session_options`` turns both off (measured: 1492 → ~680 MiB steady).
+``FATIAO_APPROVAL_ORT_ARENA`` / ``FATIAO_APPROVAL_ORT_MEM_PATTERN`` roll each
+knob back to the pre-fix value, and ``FATIAO_APPROVAL_ORT_THREADS`` is an
+opt-in intra-op cap for a high-core-count box. None of these knobs changes the
+embedding math below, and the two that ship changed are bit-identical on the
+vector (so a fitted head over these vectors stays exactly as valid).
 """
 from __future__ import annotations
 
@@ -76,6 +89,34 @@ DEFAULT_MODEL_SUBDIR = ("models", "embeddinggemma-300m-q8")
 ONNX_FILENAME = "model_quantized.onnx"
 TOKENIZER_FILENAME = "tokenizer.json"
 HEAD_FILENAME = "head.json"
+
+# Rollback knobs for the resident-memory layout (issue #38). Each names the OLD,
+# pre-fix value, so the pair restores the previous session byte-for-byte. The
+# threads knob is the other way round: unset keeps ORT's default (today's
+# behaviour), a positive integer caps intra-op threads.
+_ENV_MEM_PATTERN = "FATIAO_APPROVAL_ORT_MEM_PATTERN"  # =1 → ORT's default True
+_ENV_ARENA = "FATIAO_APPROVAL_ORT_ARENA"  # =1 → ORT's default True
+_ENV_THREADS = "FATIAO_APPROVAL_ORT_THREADS"  # unset → ORT's default core count
+
+
+def _env_truthy(name: str, default: bool) -> bool:
+    """Boolean env knob: unset → ``default``; truthy only for ``1``/``true``/``yes``/``on``."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_int_opt(name: str) -> int | None:
+    """Optional positive-int env knob: unset/invalid/≤0 → ``None`` (caller default). Never raises."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return None
+    try:
+        n = int(raw.strip())
+    except ValueError:
+        return None
+    return n if n > 0 else None
 
 
 # ── paths ─────────────────────────────────────────────────────────────────────
@@ -270,6 +311,62 @@ _model_error: str | None = None
 _dim: int | None = None
 
 
+def _session_options(ort):
+    """Session options that bound RESIDENT memory (issue #38).
+
+    ORT's defaults are throughput-shaped and this worker is memory-shaped: the host
+    keeps it alive between calls, and a verdict needs one ~270-token forward pass,
+    not a workspace tuned for the model's theoretical peak. Measured on the shipped
+    int8 graph (8 cores, ~270-token state), the two layout knobs below move steady
+    RSS 1492 → 680 MiB and leave the vector bit-identical:
+
+      * ``enable_cpu_mem_arena`` → False (rollback ``FATIAO_APPROVAL_ORT_ARENA=1``):
+        the arena pre-reserves a peak-sized block for the session's whole lifetime;
+        without it the allocator holds only what a run actually touched. This knob
+        alone accounts for the whole saving (measured 1492 → 680 MiB).
+      * ``enable_mem_pattern`` → False (rollback ``FATIAO_APPROVAL_ORT_MEM_PATTERN=1``):
+        the pattern planner is what sizes that block off the peak tensor demand. It
+        is a no-op once the arena is off, but it is the reason the arena's default
+        reservation is so large, so both flip together.
+
+    Deliberately NOT set: ``intra_op_num_threads``. Measured, forcing it to 1 halves
+    the warm latency for NO memory saving a different session option did not already
+    give AND perturbs the embedding (max |Δ| ~1e-7, i.e. a changed int8 kernel GEMM),
+    which would invalidate the fitted head. It stays an opt-in cap for a
+    high-core-count box via ``FATIAO_APPROVAL_ORT_THREADS``, unset by default, so
+    the host's vectors are unchanged by this fix.
+    """
+    so = ort.SessionOptions()
+    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+
+    threads = _env_int_opt(_ENV_THREADS)
+    if threads is not None:
+        so.intra_op_num_threads = threads
+    so.inter_op_num_threads = 1
+
+    mem_pattern = _env_truthy(_ENV_MEM_PATTERN, False)
+    if hasattr(so, "enable_mem_pattern"):
+        so.enable_mem_pattern = mem_pattern
+
+    arena = _env_truthy(_ENV_ARENA, False)
+    if hasattr(so, "enable_cpu_mem_arena"):
+        so.enable_cpu_mem_arena = arena
+        # Only reachable on a rollback (arena on): bias any extension toward the
+        # requested size instead of the model-sized default. `ArenaExtendStrategy`
+        # moved between ORT releases, so resolve it defensively — a missing symbol
+        # is not a reason to fail a status/embed call.
+        if arena:
+            strat = getattr(ort, "ArenaExtendStrategy", None)
+            if strat is not None and hasattr(so, "arena_extend_strategy"):
+                same = getattr(strat, "kSameAsRequested", None)
+                if same is not None:
+                    try:
+                        so.arena_extend_strategy = same
+                    except Exception:  # noqa: BLE001 — a layout knob must never fail a call
+                        pass
+    return so
+
+
 class _OnnxEmbedder:
     """tokenizers + onnxruntime only. Lazy: the session is built on first encode."""
 
@@ -298,9 +395,9 @@ class _OnnxEmbedder:
         tok.enable_truncation(max_length=_MAX_TOKENS)
         tok.enable_padding()
 
-        so = ort.SessionOptions()
-        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        sess = ort.InferenceSession(str(onnx_path), sess_options=so, providers=["CPUExecutionProvider"])
+        sess = ort.InferenceSession(
+            str(onnx_path), sess_options=_session_options(ort), providers=["CPUExecutionProvider"]
+        )
 
         self._tok = tok
         self._sess = sess

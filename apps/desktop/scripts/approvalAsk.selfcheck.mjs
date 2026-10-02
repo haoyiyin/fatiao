@@ -200,13 +200,15 @@ check('ask: an IRREVERSIBLE shape shows exactly 2 buttons (批准 / 拒绝)',
   btns2.length === 2 && btns2.includes('plugin.ask.approve') && btns2.includes('plugin.ask.deny') && !btns2.includes('plugin.ask.always'),
   JSON.stringify(btns2))
 
-// approve → allow, source rules
+// approve → allow, source ask-allow (#39-A: a human answer is its own source)
 const answered = () => ask.answerAskUser(ev.requestId, 'approve')
 answered()
 const approved = await p
-check('ask: 批准 allows the call (source=rules)',
-  approved.allow === true && approved.source === 'rules' && /approved by the user/.test(approved.reason),
+check('ask: 批准 allows the call (source=ask-allow, NOT rules)',
+  approved.allow === true && approved.source === 'ask-allow' && /approved by the user/.test(approved.reason),
   JSON.stringify(approved))
+check('ask: a human allow is distinguishable from a code allow',
+  approved.source !== 'rules' && approved.source !== 'safe')
 check('ask: an irreversible approval writes NO memory (rememberApproval refuses it)',
   mem.list().length === 0)
 endAsk()
@@ -217,9 +219,11 @@ p = startAsk('bash', { command: 'rm -rf build' })
 const evDeny = await approvalEvent()
 ask.answerAskUser(evDeny.requestId, 'deny')
 const denied = await p
-check('ask: 拒绝 denies the call (fail-closed wording kept)',
-  denied.allow === false && denied.source === 'rules' && /denied by the user/.test(denied.reason) && denied.reason.includes(ta.ANTI_CIRCUMVENTION.slice(0, 30)),
+check('ask: 拒绝 denies the call (source=ask-deny, fail-closed wording kept)',
+  denied.allow === false && denied.source === 'ask-deny' && /denied by the user/.test(denied.reason) && denied.reason.includes(ta.ANTI_CIRCUMVENTION.slice(0, 30)),
   JSON.stringify(denied))
+check('ask: a human denial is NOT audited as a Layer-0 rule denial',
+  denied.source !== 'rules')
 endAsk()
 
 // ── ②b a topViolated local reason reaches the card + the audit row ────────────
@@ -244,6 +248,44 @@ await p
 ta.setLocalVerdictForTest(null)
 process.env['FATIAO_APPROVAL_LOCAL'] = '0'
 endAsk()
+
+// ── ②c #39-C: the `model` branch always renders a why line ────────────────────
+// A clean machine (empty memory) escalates with the head naming NO condition
+// (topViolated.named=false). The card must STILL show 为什么问你 — before #39-C
+// modelReason was only set for `named` conditions, so whyParts stayed empty and
+// the card rendered only what/impact.
+{
+  process.env['FATIAO_APPROVAL_LOCAL'] = '1'
+  ta.setLocalVerdictForTest(async () => ({
+    band: 'escalate', p: 0.41, headSha: 'deadbeefdeadbeef', decision: null,
+    topViolated: { id: 'no_secret_egress', p: 0.9, threshold: 0.1, named: false },
+  }))
+  ta.__resetApprovalState()
+  const pUnnamed = startAsk('bash', { command: 'rm -rf build' })
+  const evUnnamed = await approvalEvent()
+  check('why(c): the model card is raised even with no NAMED condition', !!evUnnamed)
+  check('why(c): modelReason is populated with a generic, localP-bearing reason',
+    !!evUnnamed && typeof evUnnamed.approval?.modelReason === 'string' &&
+    evUnnamed.approval.modelReason.includes('local model flagged') &&
+    /p=0\.410/.test(evUnnamed.approval.modelReason),
+    JSON.stringify(evUnnamed?.approval ?? null))
+  const clientC = newClient()
+  if (evUnnamed) clientC.feed(evUnnamed)
+  const cardC = evUnnamed ? clientC.card({ sessionId: SID }) : null
+  const textC = cardC ? textOf(cardC) : ''
+  check('why(c): the card renders the 为什么问你 (why) label',
+    textC.includes('plugin.ask.approvalWhy'), textC.slice(0, 200))
+  check('why(c): the why line shows the local reason',
+    textC.includes('local model flagged'), textC.slice(0, 300))
+  check('why(c): the card keeps all three lines (what / why / impact)',
+    textC.includes('plugin.ask.approvalWhat') && textC.includes('plugin.ask.approvalWhy') &&
+    textC.includes('plugin.ask.approvalImpact'))
+  if (evUnnamed) ask.answerAskUser(evUnnamed.requestId, 'deny')
+  await pUnnamed
+  ta.setLocalVerdictForTest(null)
+  process.env['FATIAO_APPROVAL_LOCAL'] = '0'
+  endAsk()
+}
 
 // audit: the approval.ask row carries rule + recoverability + scope + topViolated
 const diagFile = join(root, 'logs', 'agent-diag.jsonl')
@@ -410,8 +452,8 @@ check('model: the card is recoverable + in-workspace (3 buttons available)',
   !!evModel && evModel.approval?.recoverability === 'recoverable' && evModel.approval?.inWorkspace === true)
 if (evModel) ask.answerAskUser(evModel.requestId, 'deny')
 const modelDenied = await pModel
-check('model: 拒绝 denies it (source=rules, never source=model)',
-  modelDenied.allow === false && modelDenied.source === 'rules' && /denied by the user/.test(modelDenied.reason),
+check('model: 拒绝 denies it (source=ask-deny, never source=model)',
+  modelDenied.allow === false && modelDenied.source === 'ask-deny' && /denied by the user/.test(modelDenied.reason),
   JSON.stringify(modelDenied))
 ask.endAskUserRunContext(SID)
 ta.forgetRun('r-model')
