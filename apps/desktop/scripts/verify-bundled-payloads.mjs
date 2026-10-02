@@ -611,29 +611,6 @@ const REQUIRED = {
     why: 'the desktop driver binary (otherwise it is fetched from the internet on first use)',
     minFiles: { vendor: 1 },
   },
-  knowledge: {
-    why: 'local embeddings + the interpreter, the wheel set per platform and tesseract to build the sidecar offline',
-    allOf: [
-      'models',
-      'models/embeddinggemma-300m-onnx/model_quantized.onnx',
-      'models/embeddinggemma-300m-onnx/tokenizer.json',
-      // Audio ingest (faster-whisper) used to pip-install from PyPI on first use
-      // (macOS fresh-install audit, 2026-09-24). Pin one file per package per
-      // platform so a re-staged wheel set cannot silently drop the audio stack.
-      'wheels/darwin-arm64/faster_whisper-1.2.1-py3-none-any.whl',
-      'wheels/darwin-arm64/ctranslate2-4.8.2-cp312-cp312-macosx_11_0_arm64.whl',
-      'wheels/darwin-arm64/av-14.1.0-cp312-cp312-macosx_11_0_arm64.whl',
-      'wheels/win32-x64/faster_whisper-1.2.1-py3-none-any.whl',
-      'wheels/win32-x64/ctranslate2-4.8.2-cp312-cp312-win_amd64.whl',
-      'wheels/win32-x64/av-18.1.0-cp311-abi3-win_amd64.whl',
-    ],
-    minFiles: {
-      runtime: 3,              // one CPython tarball per shipped platform
-      'wheels/darwin-arm64': 10,
-      'wheels/win32-x64': 10,
-      'runtime/tesseract': 1,  // OCR ships with the app too
-    },
-  },
   ddgs: {
     why: 'offline Python runtime and wheel sets for aggregated search',
     minFiles: {
@@ -642,34 +619,11 @@ const REQUIRED = {
       'wheels/win32-x64': 4,
     },
   },
-  'cf-publish': {
-    // Binaries are gitignored (**/bin/, same convention as officecli) and live only
-    // in the working tree: a clean clone must run
-    // apps/desktop/resources/plugins/cf-publish/scripts/fetch-cloudflared.mjs first.
-    why: 'offline cloudflared per platform: publishing works with no download and no Cloudflare account',
-    allOf: [
-      'bin/darwin-arm64/cloudflared',
-      'bin/darwin-x64/cloudflared',
-      'bin/linux-x64/cloudflared',
-      'bin/win32-x64/cloudflared.exe',
-    ],
-  },
-  crawl4ai: {
-    why: 'offline Python runtime, wheel sets and Chromium so crawl works with no system Chrome/Edge',
-    allOf: [
-      'vendor/win32-x64/chromium-1243.zip',
-      'vendor/win32-x64/chromium-headless-shell-1243.zip',
-      'vendor/darwin-arm64/chromium-1243.zip',
-      'vendor/darwin-arm64/chromium-headless-shell-1243.zip',
-    ],
-    minFiles: {
-      runtime: 3,              // one CPython tarball per shipped platform
-      'wheels/darwin-arm64': 90,
-      'wheels/win32-x64': 90,
-      vendor: 2,
-    },
-  },
 }
+
+// crawl4ai / knowledge / cf-publish were REMOVED from REQUIRED on 2026-10-02 (user decision):
+// they no longer ship in the installer, so their payloads are no longer a packaging prerequisite.
+// They live in the working tree and are delivered through their workshop items instead.
 
 let failed = 0
 let workerMissing = false

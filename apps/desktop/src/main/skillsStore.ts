@@ -52,6 +52,9 @@ export const FACTORY_SKILLS: ReadonlyArray<string> = [
   // research
   'grounded-citations',
   'llm-wiki',
+  // web fetch/crawl via the crawl4ai library (the bundled skill; the heavy crawl4ai *plugin*
+  // is workshop-only — see electron-builder filter / AUTO_SUBSCRIBE_SKIP_PLUGINS)
+  'crawl4ai',
   // creative
   'frontend-design',
   'easy-subtitle',

@@ -47,6 +47,9 @@ const TARGETS = [
   { slug: 'windows', itemId: '3790848624', preview: 'apps/desktop/scripts/workshop-previews/windows/preview.png' },
   { slug: 'ddgs', itemId: '3805005620', preview: 'apps/desktop/scripts/workshop-previews/ddgs/preview.png' },
   { slug: 'crawl4ai', itemId: '3805005675', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/crawl4ai/preview.png' },
+  // 2026-10-02: the crawl4ai *skill* (a lone SKILL.md, workshop item 3796615340) — bundled in
+  // resources/skills/crawl4ai and auto-subscribed. Distinct slug-space from the plugin above.
+  { slug: 'crawl4ai', itemId: '3796615340', kind: 'skill', fromRepo: true },
   { slug: 'knowledge', itemId: '3790848051', fromRepo: false, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/knowledge/preview.png' },
   { slug: 'voice-input', itemId: '3790849087', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/voice-input/preview.png' },
   { slug: 'ask', itemId: '3790847722', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/ask/preview.png' },

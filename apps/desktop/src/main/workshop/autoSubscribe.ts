@@ -167,7 +167,17 @@ export function isFreshInstall(dataRoot: string, existsAt: (p: string) => boolea
 // installs them from the workshop panel when wanted (windows = Win32 koffi
 // family, desktop-pet = cosmetic, tavern = roleplay web page). They keep their
 // catalog entry as the publication registry, not as a subscribe instruction.
-export const AUTO_SUBSCRIBE_SKIP_PLUGINS = new Set<string>(['windows', 'desktop-pet', 'tavern'])
+export const AUTO_SUBSCRIBE_SKIP_PLUGINS = new Set<string>([
+  'windows',
+  'desktop-pet',
+  'tavern',
+  // 2026-10-02: 用户定版 —— crawl4ai / knowledge / cf-publish 既不随包、也不自动订阅，
+  // 只在工坊面板手动安装。crawl4ai 的「会抓网页」改由随包技能 resources/skills/crawl4ai
+  // 承担（工坊技能条目 3796615340，随包技能照常自动订阅）。
+  'crawl4ai',
+  'knowledge',
+  'cf-publish',
+])
 
 /**
  * Pure plan: which catalog entries to subscribe given tombstones + the
