@@ -15,6 +15,8 @@ metadata:
 
 Convert an existing transcript or notes set into accountable follow-through. `teams-meeting-pipeline` can retrieve Teams artifacts; this skill begins once notes/transcript content is available, from any source.
 
+> **Sibling skill:** for source material that is *documents* (contracts, reports, forms, scanned attachments) rather than a meeting, use `document-to-action-items` instead — same "cited obligations + owners + tickets" output, different intake (per-page provenance and contracts/reports specifics). This skill owns **meetings** (who said what, decisions vs. discussion).
+
 ## When to Use
 
 - "Extract action items from this meeting."

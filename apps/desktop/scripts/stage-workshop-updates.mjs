@@ -47,6 +47,9 @@ const TARGETS = [
   { slug: 'windows', itemId: '3790848624', preview: 'apps/desktop/scripts/workshop-previews/windows/preview.png' },
   { slug: 'ddgs', itemId: '3805005620', preview: 'apps/desktop/scripts/workshop-previews/ddgs/preview.png' },
   { slug: 'crawl4ai', itemId: '3805005675', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/crawl4ai/preview.png' },
+  // 2026-10-02: the crawl4ai *skill* (a lone SKILL.md, workshop item 3796615340) — bundled in
+  // resources/skills/crawl4ai and auto-subscribed. Distinct slug-space from the plugin above.
+  { slug: 'crawl4ai', itemId: '3796615340', kind: 'skill', fromRepo: true },
   { slug: 'knowledge', itemId: '3790848051', fromRepo: false, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/knowledge/preview.png' },
   { slug: 'voice-input', itemId: '3790849087', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/voice-input/preview.png' },
   { slug: 'ask', itemId: '3790847722', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/ask/preview.png' },
@@ -119,9 +122,13 @@ const TARGETS = [
   { slug: 'pretext', itemId: '3790847169', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/pretext/preview.png' },
   { slug: 'prompt', itemId: '3790848323', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/prompt/preview.png' },
   { slug: 'sketch', itemId: '3790847392', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/sketch/preview.png' },
-  { slug: 'smart-ocr', itemId: '3790847445', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/smart-ocr/preview.png' },
   { slug: 'three-tone-chime', itemId: '3787333944', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/three-tone-chime/preview.png' },
   { slug: 'web', itemId: '3790848555', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/web/preview.png' },
+  // 2026-10-02: the web-search skill (hec-ovi/websearch-skill, MIT) — bundled in
+  // resources/skills/web-search and auto-subscribed. Created 2026-10-02; steamcmd wrote the id
+  // back (item 3811817455). NOTE: the item still needs the `skill` tag added by hand — steamcmd
+  // cannot set tags.
+  { slug: 'web-search', itemId: '3811817455', kind: 'skill', fromRepo: true },
   { slug: 'weekly-review-planning', itemId: '3790847566', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/weekly-review-planning/preview.png' },
   { slug: 'youtube-content', itemId: '3790847672', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/youtube-content/preview.png' },
 ]
@@ -256,7 +263,10 @@ if (APPLY) {
 if (APPLY) {
   for (const r of rows.filter((x) => x.status === 'staged')) {
     const m = meta.get(r.itemId) ?? {}
-    const t = TARGETS.find((x) => x.slug === r.slug)
+    // Match on BOTH slug and itemId: a slug can legitimately name two targets (crawl4ai exists as
+    // both the plugin 3805005675 and the skill 3796615340), and slug-only lookup hands the skill the
+    // plugin's title/description/preview.
+    const t = TARGETS.find((x) => x.slug === r.slug && x.itemId === r.itemId)
     // Skills have no plugin.json; plugins do (used only as a fallback when the
     // item has no online title/description yet).
     const plugin =

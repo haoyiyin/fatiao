@@ -337,11 +337,6 @@ const NAMES = {
     "zh": "设计草图",
     "kind": "skills"
   },
-  "smart-ocr": {
-    "en": "Smart OCR",
-    "zh": "智能 OCR",
-    "kind": "skills"
-  },
   "weekly-review-planning": {
     "en": "Weekly Review & Planning",
     "zh": "周度复盘",
@@ -432,7 +427,6 @@ const SKILLS = {
   'popular-web-designs': ['Popular Web Designs', '热门网页设计', '🖼️', ['🟣', '🔵', '⚫', '✨'], '#7c8cff'],
   'pretext':       ['Pretext', '文本排版', '🔤', ['📐', '📏', '🖋️', '🧭'], '#8aa0c0'],
   'sketch':        ['Sketch', '设计草图', '✏️', ['🧻', '🎨', '🖼️', '✨'], '#c0a26b'],
-  'smart-ocr':     ['Smart OCR', '智能 OCR', '🖼️', ['🔤', '📄', '🧠', '✅'], '#5ec8f2'],
   'weekly-review-planning': ['Weekly Review & Planning', '周度复盘', '🗓️', ['✅', '🎯', '📈', '📌'], '#4ad6a0'],
   'youtube-content': ['YouTube Content', 'YouTube 内容', '📺', ['🎬', '📝', '🔗', '▶️'], '#ff5a5a'],
   // plugins still without a cover

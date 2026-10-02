@@ -1,13 +1,13 @@
 ---
 name: ocr-and-documents
-description: "Extract text from PDFs/scans (pymupdf, marker-pdf)."
-version: 2.3.0
-author: Hermes Agent
+description: "Extract text from PDFs, scans, and images (pymupdf, marker-pdf, PaddleOCR)."
+version: 3.0.0
+author: Hermes Agent (PaddleOCR section derived from claude-office-skills smart-ocr, MIT)
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
   hermes:
-    tags: [PDF, Documents, Research, Arxiv, Text-Extraction, OCR]
+    tags: [PDF, Documents, Images, Screenshots, Research, Arxiv, Text-Extraction, OCR]
     related_skills: [pdf, fatiao-docs, fatiao-sheets, fatiao-slides]
 ---
 
@@ -16,9 +16,21 @@ metadata:
 For DOCX: see the `fatiao-docs` skill (documents are Markdown now; it also owns in-place .docx edits) or use `python-docx` for structured reads.
 For PPTX: see the `fatiao-slides` skill (decks are paged HTML now; it owns .pptx read and in-place edit).
 For PDF manipulation (merge, split, forms, watermarks, creation): see the `pdf` skill.
-This skill covers **text extraction from PDFs and scanned documents**.
+This skill covers **text extraction from PDFs, scanned documents, and images** (OCR).
 
 > **Coming from a `read_file` EXTRACTION COVERAGE WARNING?** `read_file` auto-converts local PDFs but reads the text layer only; the warning footer lists the pages that yielded no text (scanned images). For a handful of pages, render + vision is fastest: `pdftoppm -jpeg -r 150 -f N -l N file.pdf /tmp/page` then `vision_analyze` each image. For bulk OCR of many pages, use marker-pdf below (Step 2).
+
+## Step 0: What are you extracting from?
+
+| Input | Engine | Where |
+|-------|--------|-------|
+| Anything with a URL | `web_extract` (Firecrawl) | Step 1 |
+| Text-based PDF | pymupdf | below |
+| Scanned PDF, equations, tables, forms, complex layout | marker-pdf | below |
+| A standalone **image / screenshot / photo** (no PDF) | **PaddleOCR** | below |
+| Arxiv paper | `web_extract` | below |
+
+Rule of thumb: **PDF or scan → pymupdf first, marker-pdf when quality matters; a plain image → PaddleOCR; a URL → `web_extract`.**
 
 ## Step 1: Remote URL Available?
 
@@ -113,6 +125,64 @@ marker /path/to/folder --workers 4    # Batch
 
 ---
 
+## PaddleOCR (standalone images, screenshots, 100+ languages)
+
+Use this when the input is an **image** (`.png/.jpg/.webp`, a screenshot, a photo of a page/business card/receipt) rather than a PDF. For scanned **PDFs** marker-pdf is usually better (it preserves document structure); reach for PaddleOCR when you need per-line boxes, confidence scores, or a language marker-pdf's default OCR set does not cover.
+
+```bash
+# CPU
+pip install paddlepaddle paddleocr
+# GPU (CUDA 11.x)
+pip install paddlepaddle-gpu paddleocr
+# helpers used below
+pip install pdf2image Pillow
+```
+
+```python
+from paddleocr import PaddleOCR
+
+ocr = PaddleOCR(use_angle_cls=True, lang='en')   # 'ch', 'cht', 'japan', 'korean',
+                                                 # 'french', 'german', 'spanish',
+                                                 # 'russian', 'arabic', 'vi', ...
+result = ocr.ocr('image.png', cls=True)          # -> [[ [box, (text, confidence)], ... ]]
+
+for line in result[0]:
+    box  = line[0]      # [[x1,y1],[x2,y2],[x3,y3],[x4,y4]]
+    text = line[1][0]   # recognized string
+    conf = line[1][1]   # 0..1
+    print(f"{text} ({conf:.2f})")
+```
+
+**Scanned PDF → images → PaddleOCR** (when you want lines+confidence, not a markdown doc):
+```python
+from pdf2image import convert_from_path
+for i, img in enumerate(convert_from_path('scanned.pdf')):
+    img.save(f'/tmp/p{i}.png')
+    res = ocr.ocr(f'/tmp/p{i}.png')
+    print(f'--- page {i+1} ---')
+    print('\n'.join(l[1][0] for l in res[0]))
+```
+
+**Reconstruct reading order** — sort by box position and group near-equal `y`:
+```python
+lines = sorted(
+    ({'t': l[1][0], 'y': min(p[1] for p in l[0]), 'x': min(p[0] for p in l[0])} for l in result[0]),
+    key=lambda r: (r['y'], r['x']),
+)
+```
+
+**Preprocess before OCR** when the scan is noisy (grayscale + contrast + sharpen):
+```python
+from PIL import Image, ImageEnhance, ImageFilter
+img = Image.open('scan.jpg').convert('L')
+img = ImageEnhance.Contrast(img).enhance(2.0).filter(ImageFilter.SHARPEN)
+img.save('/tmp/clean.png')
+```
+
+Limitations: handwriting accuracy varies; very small text may be missed; complex backgrounds and strong rotation hurt recall (angle classification helps); GPU is recommended for bulk. Tune with `det_db_thresh` / `det_db_box_thresh` / `det_limit_side_len` when detection is too aggressive or too lax. Full model/language list: <https://github.com/PaddlePaddle/PaddleOCR>.
+
+---
+
 ## Arxiv Papers
 
 ```
@@ -169,7 +239,9 @@ No extra dependencies needed — pymupdf covers split, merge, search, and text e
 - `web_extract` is always first choice for URLs
 - pymupdf is the safe default — instant, no models, works everywhere
 - marker-pdf is for OCR, scanned docs, equations, complex layouts — install only when needed
+- PaddleOCR is for **plain images** (screenshots, photos) and per-line boxes/confidence
 - Both helper scripts accept `--help` for full usage
 - marker-pdf downloads ~2.5GB of models to `~/.cache/huggingface/` on first use
 - For Word docs: `pip install python-docx` (better than OCR — parses actual structure)
 - For PowerPoint: see the `fatiao-slides` skill (uses python-pptx for reading)
+- PaddleOCR section adapted from claude-office-skills `smart-ocr` (MIT); see `THIRD_PARTY_LICENSES.md`

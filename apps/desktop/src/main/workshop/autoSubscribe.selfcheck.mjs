@@ -125,6 +125,13 @@ try {
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has windows', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('windows'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has desktop-pet (workshop-only, not bundled)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('desktop-pet'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has tavern (pure workshop plugin: no bundle, no auto-subscribe)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('tavern'))
+  // 2026-10-02 (user decision): the three heavy payload packs left the bundle AND the auto-subscribe
+  // plan — workshop panel manual install only. They must NOT sit in the real catalog plan either.
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has crawl4ai (workshop-only: payload pack, bundle shrink)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('crawl4ai'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has knowledge (workshop-only: payload pack, bundle shrink)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('knowledge'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has cf-publish (workshop-only: payload pack, bundle shrink)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('cf-publish'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has ddgs (workshop-only: search payload pack, bundle shrink)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('ddgs'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has web (workshop-only: replaced by the web-search skill)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('web'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits deepseek-web (ships + auto-subscribes like freeai)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('deepseek-web'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits doubao-web (ships + auto-subscribes like freeai)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('doubao-web'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits agent-bot (ships + auto-subscribes)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('agent-bot'))
@@ -149,6 +156,21 @@ try {
       // the publication registry.
       check('plan from real catalog must NOT include tavern', realPlan.every((p) => p.slug !== 'tavern'))
       check('plan from real catalog must NOT include desktop-pet', realPlan.every((p) => p.slug !== 'desktop-pet'))
+      check('plan from real catalog must NOT include crawl4ai plugin (workshop-only now)', realPlan.every((p) => !(p.kind === 'plugin' && p.slug === 'crawl4ai')))
+      check('plan from real catalog must NOT include knowledge plugin (workshop-only now)', realPlan.every((p) => !(p.kind === 'plugin' && p.slug === 'knowledge')))
+      check('plan from real catalog must NOT include cf-publish plugin (workshop-only now)', realPlan.every((p) => !(p.kind === 'plugin' && p.slug === 'cf-publish')))
+      check('plan from real catalog must NOT include ddgs plugin (workshop-only now)', realPlan.every((p) => !(p.kind === 'plugin' && p.slug === 'ddgs')))
+      check('catalog keeps plugins.ddgs 3805005620 (publication registry only)', realCat !== null && realCat.plugins.ddgs === '3805005620')
+      check('plan from real catalog must NOT include web plugin (workshop-only now)', realPlan.every((p) => !(p.kind === 'plugin' && p.slug === 'web')))
+      check('catalog keeps plugins.crawl4ai 3805005675 (publication registry only)', realCat !== null && realCat.plugins.crawl4ai === '3805005675')
+      check('catalog keeps plugins.knowledge 3790848051 (publication registry only)', realCat !== null && realCat.plugins.knowledge === '3790848051')
+      check('catalog keeps plugins.cf-publish 3810305810 (publication registry only)', realCat !== null && realCat.plugins['cf-publish'] === '3810305810')
+      // The bundled crawl4ai SKILL is the one that auto-subscribes (the plugin of the same name does not).
+      check('catalog has skills.crawl4ai 3796615340 (bundled skill)', realCat !== null && realCat.skills.crawl4ai === '3796615340')
+      check('plan from real catalog includes crawl4ai skill (bundled + auto-subscribed)', realPlan.some((p) => p.kind === 'skill' && p.slug === 'crawl4ai' && p.itemId === '3796615340'))
+      // web-search (hec-ovi/websearch-skill) replaced the ddgs plugin as the bundled search capability.
+      check('catalog has skills.web-search 3811817455 (bundled skill)', realCat !== null && realCat.skills['web-search'] === '3811817455')
+      check('plan from real catalog includes web-search skill (bundled + auto-subscribed)', realPlan.some((p) => p.kind === 'skill' && p.slug === 'web-search' && p.itemId === '3811817455'))
       check('plan from real catalog includes agent-bot (bundled + auto-subscribed)', realPlan.some((p) => p.slug === 'agent-bot' && p.itemId === '3810891864'))
       // 手机号 (agent-phone): bundled with the app AND auto-subscribed, like agent-bot — the
       // subscription is what carries updates to an installed user, so the workshop item must stay
