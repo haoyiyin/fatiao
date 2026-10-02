@@ -174,6 +174,9 @@ check('wiring: rules OFF → memory is inert and the call fails closed', offWith
 
 // rules ON:
 process.env['FATIAO_APPROVAL_RULES'] = '1'
+// The card is the ROLLBACK terminal now (the reviewer is the default). Sections
+// (b) and (g) pin the card/fail-closed terminal, so roll the reviewer back.
+process.env['FATIAO_APPROVAL_REVIEW'] = '0'
 ta.__resetApprovalState()
 wipe()
 
@@ -293,6 +296,7 @@ ask.endAskUserRunContext(cardSession)
 delete process.env['FATIAO_APPROVAL_RULES']
 delete process.env['FATIAO_APPROVAL_MEMORY']
 delete process.env['FATIAO_APPROVAL_LOCAL']
+delete process.env['FATIAO_APPROVAL_REVIEW']
 ta.__resetApprovalState()
 mem.clear()
 rmSync(ws, { recursive: true, force: true })

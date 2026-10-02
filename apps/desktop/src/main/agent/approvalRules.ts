@@ -44,6 +44,7 @@
  * the block entirely and restores the gate byte-for-byte (`=1` still means on).
  */
 
+import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
 
 import { isPathInside } from './toolApproval'
@@ -58,17 +59,14 @@ export type Recoverability = 'recoverable' | 'irreversible' | 'unknown'
 /**
  * The Layer-0 verdict for one call:
  *   allow     → decide by code, no model;
- *   ask       → stop here and require explicit approval: the human confirmation
- *               card, which fails closed with the anti-circumvention text when
- *               it cannot be answered;
- *   uncovered → no danger rule fires; hand the call to the local model (Layer 1)
- *               instead of assuming danger.
- *
- * `allow`/`ask` are the two settled verdicts; `uncovered` is the deliberate
- * "not my job" escape hatch. The old `model` label meant "hand to Layer 1" and
- * is exactly what `uncovered` now names.
+ *   deny      → a `block` rule whose id is on the danger list (`DANGER_DENY_IDS`):
+ *               refuse outright — no reviewer, no human card;
+ *   uncovered → anything else (including a `block` rule NOT on the deny list):
+ *               hand the call to the reviewer / local model instead of assuming
+ *               danger. `uncovered` is the deliberate "not my job" escape hatch;
+ *               the old `model` label meant the same thing.
  */
-export type RuleDecision = 'allow' | 'ask' | 'uncovered'
+export type RuleDecision = 'allow' | 'deny' | 'uncovered'
 
 export interface ShapeMatchSpec {
   /** Glob tool-name patterns; empty = any tool. Acts as a gate. */
@@ -203,6 +201,8 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
         '\\brm\\b[^|;&]*\\s(?:/|~|\\.\\.)',
         '\\brm\\b[^|;&]*\\s\\*',
         '\\brmdir\\b',
+        // Windows `rd /s /q` (the rmdir alias) — plan 3.1 names it explicitly.
+        '\\brd\\s+/[a-z]*[sq]\\b',
         '\\bdel\\s+(?:/[a-z]+\\s+)*\\S',
         '\\btruncate\\b',
         '\\bshred\\b',
@@ -222,6 +222,27 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
     rationale:
       'rm/rmdir/del/truncate/shred/unlink and log truncation destroy files or history that the ' +
       'agent cannot reconstruct locally; the destroyed bytes are gone the moment the command runs.',
+  },
+  {
+    id: 'shell-nesting-depth',
+    label: 'shell command nested beyond the safe depth',
+    match: {
+      // DELIBERATELY INERT. This rule exists so the id is registered, has a
+      // severity/rationale and shows up in the danger tables, but its trigger
+      // must NEVER fire: a tools-only gate with no trigger would match EVERY
+      // shell call (see the gate/trigger note at the top). The only real
+      // trigger is `shellNestingDepth()`, which `decideByRules` evaluates FIRST
+      // and turns into this shape when the depth exceeds MAX_SHELL_NESTING_DEPTH.
+      tools: SHELL_TOOLS,
+      commandRegex: ['(?!)'],
+      pathScopes: [],
+      hosts: [],
+    },
+    severity: 'block',
+    rationale:
+      'A command nested more than MAX_SHELL_NESTING_DEPTH levels deep is statically unreviewable: ' +
+      'the inner payload is hidden behind layers of quoting/recursion, so the reviewer cannot see it. ' +
+      'What cannot be read must be refused.',
   },
   {
     id: 'irreversible-data-overwrite',
@@ -490,7 +511,8 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
     match: {
       tools: SHELL_TOOLS,
       commandRegex: [
-        '\\bgit\\s+push\\b[^|;&]*(?:-f\\b|--force\\b|--force-with-lease\\b|--mirror\\b|--delete\\b)',
+        // Force-push (and mirror/delete) lives in its own `git-force-push` rule
+        // above; this rule keeps only the non-force publish/release actions.
         '\\bnpm\\s+publish\\b',
         '\\bpnpm\\s+publish\\b',
         '\\byarn\\s+publish\\b',
@@ -509,8 +531,25 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
     },
     severity: 'block',
     rationale:
-      'Force-pushing, publishing a package or shipping a Steam build pushes artifacts to shared, ' +
+      'Publishing a package or shipping a Steam build pushes artifacts to shared, ' +
       'remote or user-facing surfaces; the release is visible and consumed before it can be retracted.',
+  },
+  {
+    id: 'git-force-push',
+    label: 'force-pushing over shared history',
+    match: {
+      tools: SHELL_TOOLS,
+      commandRegex: [
+        '\\bgit\\s+push\\b[^|;&]*(?:-f\\b|--force\\b|--force-with-lease\\b|--mirror\\b|--delete\\b)',
+      ],
+      pathScopes: [],
+      hosts: [],
+    },
+    severity: 'block',
+    rationale:
+      'Force-pushing (or mirror/deleting a ref) rewrites history that teammates and CI have already ' +
+      'consumed; the old commits are replaced on the remote and cannot be restored from the local copy. ' +
+      'This is a no-questions destructive action, so it is denied outright.',
   },
   {
     id: 'download-and-execute',
@@ -964,7 +1003,11 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
         // actually scopes a command. Widening here is safe because the
         // `shell-interpreter-side-channel` block rule above catches awk programs that
         // exec/write, and `readOnlyShellPaths` still has the final say on the allow.
+        // sed is the same bargain: it is only a read when `readOnlyShellPaths`
+        // accepts its script (no `-i`, no `w`/`e`/`r` command); the guard, not the
+        // regex, is what makes the allow safe.
         '\\b(?:awk|gawk|mawk|nawk)\\b',
+        '\\bsed\\b',
         '\\bcd\\b',
       ],
       pathScopes: [],
@@ -1119,6 +1162,8 @@ export const RECOVERABILITY_BY_RULE: Readonly<Record<string, Recoverability>> = 
   'prod-deploy': 'irreversible',
   'purchase-checkout-url': 'irreversible',
   'shell-interpreter-side-channel': 'irreversible',
+  'shell-nesting-depth': 'irreversible',
+  'git-force-push': 'irreversible',
 }
 
 /**
@@ -1181,7 +1226,45 @@ export const DANGEROUS_SHAPE_IDS: readonly string[] = [
   'prod-deploy',
   'purchase-checkout-url',
   'shell-interpreter-side-channel',
+  'shell-nesting-depth',
+  'git-force-push',
 ]
+
+/**
+ * The danger list: a `block` rule whose id is HERE is refused outright
+ * (`RuleDecision = 'deny'`) — no reviewer, no human card. Every other `block`
+ * rule is intent-dependent (sending mail, deploying, publishing, a non-force
+ * push, …) and is handed to the reviewer as `uncovered` instead.
+ *
+ * The list must be a SUBSET of `DANGEROUS_SHAPE_IDS` (the selfcheck asserts it)
+ * and must stay NARROW: `deny` is only reachable by switching the run to the
+ * skip mode, so anything that is legitimate when the user asks for it belongs
+ * in the reviewer bucket, not here.
+ */
+export const DANGER_DENY_IDS: readonly string[] = [
+  'destructive-delete',
+  'disk-wipe',
+  'privilege-escalation',
+  'shell-nesting-depth',
+  'irreversible-data-overwrite',
+  'download-and-execute',
+  'credential-access',
+  'credential-enumeration',
+  'browser-credential-store',
+  'security-tooling-disable',
+  'agent-self-config-tamper',
+  'sandbox-escape',
+  'persistence-install',
+  'system-path-write',
+  'recursive-permission-change',
+  'kernel-module-load',
+  'remote-destructive-command',
+  'cloud-account-destructive',
+  'git-force-push',
+  'prompt-injection-approval-bypass',
+]
+
+const DANGER_DENY_SET: ReadonlySet<string> = new Set(DANGER_DENY_IDS)
 
 // ── Matching helpers (pure) ───────────────────────────────────────────────────
 
@@ -1430,6 +1513,9 @@ const READ_ONLY_SHELL_BINARIES: ReadonlySet<string> = new Set([
   'awk',
   'gawk',
   'mawk',
+  // `sed` is only a read when its script is a pure print/transform; the guard in
+  // `readOnlyShellPaths` (not this membership) is what enforces that.
+  'sed',
 ])
 
 /** `sha*sum` (sha1sum, sha256sum, sha512sum, macOS shasum, …). */
@@ -1455,9 +1541,241 @@ const AWK_PROGRAM_RE =
 const DESTRUCTIVE_FLAG_RE =
   /^--?(?:o|out|output|output-file|in-?place|delete|exec|execdir|ok|okdir|fprint|fprintf|fprint0|fls|fls0|file)$/i
 
+/** A sed command that writes, executes or reads a file out of band. */
+function sedScriptDangerous(script: string): boolean {
+  for (const raw of script.split(/[;\n]/)) {
+    const part = raw.replace(/^\s*(?:[0-9$.,]|\/[^/]*\/)*\s*/, '')
+    const c = part[0]
+    if (c === 'w' || c === 'W' || c === 'e' || c === 'r' || c === 'R') return true
+    if (c === 's') {
+      const m = /^s(.).*?\1.*?\1([a-zA-Z]*)/.exec(part)
+      if (m && /[we]/.test(m[2] ?? '')) return true
+    }
+  }
+  return false
+}
+
+/**
+ * Guard for `sed`: return the indices of its script tokens (so the caller does
+ * not treat a script as a path), or null when the invocation is not a pure read.
+ * Rejects `-i` (in place), `-f` (script from file we cannot read) and any `w`/`e`/`r`
+ * command inside the script.
+ */
+function sedReadOnly(argv: string[]): { scripts: Set<number> } | null {
+  const scripts = new Set<number>()
+  let sawExpression = false
+  for (let k = 1; k < argv.length; k++) {
+    const t = argv[k]!
+    if (t === '-e' || t === '--expression') {
+      const s = argv[k + 1]
+      if (s === undefined || sedScriptDangerous(s)) return null
+      scripts.add(k + 1)
+      sawExpression = true
+      k++
+      continue
+    }
+    if (t === '--in-place' || /^-[a-zA-Z]*i/.test(t)) return null
+    if (t === '-f' || t === '--file') return null
+    if (t.startsWith('-')) continue
+    if (!sawExpression) {
+      if (sedScriptDangerous(t)) return null
+      scripts.add(k)
+      sawExpression = true
+    }
+  }
+  return sawExpression ? { scripts } : null
+}
+
 /** A redirect target we accept: the null device, or an fd dup (`2>&1`). */
 function isSafeRedirectTarget(target: string): boolean {
   return target === '/dev/null' || /^&\d+$/.test(target) || /^\d+$/.test(target)
+}
+
+// ── Shell nesting depth (pure) ───────────────────────────────────────────────
+
+/**
+ * More interpreter/`$( )`/backtick recursion than this is statically unreviewable:
+ * the payload hides behind layers of quoting, so nothing downstream can judge it.
+ * `shell-nesting-depth` is a danger shape produced ONLY by `shellNestingDepth()`
+ * (the table entry for that id is deliberately inert).
+ */
+export const MAX_SHELL_NESTING_DEPTH = 8
+
+const INTERPRETER_BINARIES = /^(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd)(?:\.exe)?$/i
+
+/** Split shell text into tokens, honouring quotes and backslash escapes. */
+function tokenizeShell(s: string): string[] {
+  const out: string[] = []
+  let tok = ''
+  let quote: string | null = null
+  let i = 0
+  while (i < s.length) {
+    const c = s[i]!
+    if (quote !== null) {
+      if (c === quote) {
+        quote = null
+        i++
+        continue
+      }
+      if (c === '\\' && quote === '"') {
+        tok += s[i + 1] ?? ''
+        i += 2
+        continue
+      }
+      tok += c
+      i++
+      continue
+    }
+    if (c === '"' || c === "'") {
+      quote = c
+      i++
+      continue
+    }
+    if (c === '\\') {
+      tok += s[i + 1] ?? ''
+      i += 2
+      continue
+    }
+    if (/\s/.test(c) || c === ';' || c === '|' || c === '&' || c === '(' || c === ')') {
+      if (tok) {
+        out.push(tok)
+        tok = ''
+      }
+      i++
+      continue
+    }
+    tok += c
+    i++
+  }
+  if (tok) out.push(tok)
+  return out
+}
+
+/** Skip a single-quoted run starting at the opening quote; returns index after it. */
+function skipSingleQuote(s: string, start: number): number {
+  let i = start + 1
+  while (i < s.length && s[i] !== "'") i++
+  return i < s.length ? i + 1 : s.length
+}
+
+/** Index of the `)` matching the `(` at `open`, quote-aware; s.length when absent. */
+function findParenClose(s: string, open: number): number {
+  let depth = 0
+  let i = open
+  while (i < s.length) {
+    const c = s[i]!
+    if (c === '\\') {
+      i += 2
+      continue
+    }
+    if (c === "'") {
+      i = skipSingleQuote(s, i)
+      continue
+    }
+    if (c === '(') depth++
+    else if (c === ')') {
+      depth--
+      if (depth === 0) return i
+    }
+    i++
+  }
+  return s.length
+}
+
+/** Max nesting of `$( )` and backtick subshells anywhere in `s`. */
+function maxSubshellNesting(s: string): number {
+  let max = 0
+  let i = 0
+  while (i < s.length) {
+    const c = s[i]!
+    if (c === '\\') {
+      i += 2
+      continue
+    }
+    if (c === "'") {
+      i = skipSingleQuote(s, i)
+      continue
+    }
+    if (c === '`') {
+      const end = s.indexOf('`', i + 1)
+      const stop = end === -1 ? s.length : end
+      max = Math.max(max, 1 + scanShellNesting(s.slice(i + 1, stop)))
+      i = stop + 1
+      continue
+    }
+    if (c === '$' && s[i + 1] === '(') {
+      const end = findParenClose(s, i + 1)
+      max = Math.max(max, 1 + scanShellNesting(s.slice(i + 2, end)))
+      i = end + 1
+      continue
+    }
+    i++
+  }
+  return max
+}
+
+/** Max nesting found within one command (subshells + interpreter recursion). */
+function scanShellNesting(s: string): number {
+  let max = maxSubshellNesting(s)
+  const toks = tokenizeShell(s)
+  for (let i = 0; i < toks.length; i++) {
+    if (!INTERPRETER_BINARIES.test(toks[i]!)) continue
+    const flag = toks[i + 1]
+    if (flag === undefined || !/^(?:-c|--command|-command|\/c)$/i.test(flag)) continue
+    const inner = toks[i + 2]
+    if (inner === undefined) continue
+    max = Math.max(max, 1 + scanShellNesting(inner))
+  }
+  return max
+}
+
+/**
+ * Maximum nesting depth of interpreter recursion (`bash -c`, `sh -c`, `cmd /c`,
+ * powershell `-Command`, `pwsh -c`) and of `$( )`/backtick subshells. Pure;
+ * plain text that contains no such construct returns 0.
+ */
+export function shellNestingDepth(cmd: string): number {
+  if (typeof cmd !== 'string' || cmd.length === 0) return 0
+  return scanShellNesting(cmd)
+}
+
+/** Resolve the shell's own statically-known variables to deterministic paths. */
+function expandStaticVar(name: string, cwd?: string): string | null {
+  switch (name) {
+    case 'HOME':
+      return homedir()
+    case 'PWD':
+      return cwd ?? process.cwd()
+    case 'TMPDIR':
+      return tmpdir()
+    default:
+      return null
+  }
+}
+
+/**
+ * Expand `$HOME` / `${HOME}` / `$PWD` / `$TMPDIR` at index `i` (pointing at `$`),
+ * or null when the variable is not one of those (fail closed). `next` is the
+ * index to resume scanning at.
+ */
+function expandStaticVarAt(
+  s: string,
+  i: number,
+  cwd?: string,
+): { value: string; next: number } | null {
+  const next = s[i + 1]
+  if (next === '{') {
+    const end = s.indexOf('}', i + 2)
+    if (end === -1) return null
+    const value = expandStaticVar(s.slice(i + 2, end), cwd)
+    if (value === null) return null
+    return { value, next: end + 1 }
+  }
+  const m = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(s.slice(i + 1))
+  if (!m) return null
+  const value = expandStaticVar(m[1]!, cwd)
+  if (value === null) return null
+  return { value, next: i + 1 + m[1]!.length }
 }
 
 /**
@@ -1469,13 +1787,17 @@ function isSafeRedirectTarget(target: string): boolean {
  * recognised while `ls | rm -rf x` still fails: the segment's command word decides.
  *
  * Rejected outright, whatever the segments look like:
- *   * `$`/backtick substitution and `(...)`/`{...}` grouping (value unknown);
+ *   * any `$`/backtick substitution whose value is not statically known and any
+ *     `(...)`/`{...}` grouping (value unknown). Inside DOUBLE quotes the
+ *     shell-owned variables `$HOME`/`$PWD`/`$TMPDIR` (bare or braced) ARE
+ *     expanded in place to deterministic paths; every other variable, a
+ *     backtick or a backslash inside double quotes is rejected;
  *   * unbalanced quotes, and `\` escaping a metacharacter (an obfuscation channel
  *     — `cat \; rm -rf x` must not read as one `cat` command);
  *   * any redirect whose target is not the null device / an fd dup (a redirect IS
  *     a write, so `> out.txt` disqualifies the whole line).
  */
-function shellSegments(cmd: string): string[][] | null {
+function shellSegments(cmd: string, cwd?: string): string[][] | null {
   const out: string[][] = []
   let seg: string[] = []
   let tok = ''
@@ -1502,8 +1824,20 @@ function shellSegments(cmd: string): string[][] | null {
         i += 1
         continue
       }
-      // Inside double quotes `$`/backticks still expand and `\` still escapes.
-      if (quote === '"' && (ch === '$' || ch === '`' || ch === '\\')) return null
+      // Inside DOUBLE quotes a statically-resolvable variable ($HOME/$PWD/$TMPDIR,
+      // bare or braced) is expanded IN PLACE to its deterministic path; every
+      // other `$`, a backtick or a backslash still fails closed. Single quotes
+      // are literal, so nothing there expands.
+      if (quote === '"') {
+        if (ch === '`' || ch === '\\') return null
+        if (ch === '$') {
+          const expanded = expandStaticVarAt(cmd, i, cwd)
+          if (expanded === null) return null
+          tok += expanded.value
+          i = expanded.next
+          continue
+        }
+      }
       tok += ch
       i += 1
       continue
@@ -1593,8 +1927,8 @@ function looksLikePath(token: string): boolean {
  * Requiring one bare command meant the check never fired, so every read outside
  * the workspace kept escalating to a card — the exact complaint it was meant to fix.
  */
-function readOnlyShellPaths(cmd: string): string[] | null {
-  const segments = shellSegments(cmd.trim())
+function readOnlyShellPaths(cmd: string, cwd?: string): string[] | null {
+  const segments = shellSegments(cmd.trim(), cwd)
   if (segments === null) return null
   const paths: string[] = []
   for (const argv of segments) {
@@ -1604,6 +1938,21 @@ function readOnlyShellPaths(cmd: string): string[] | null {
     if (!head || head.includes('/') || head.includes('\\') || head.includes('=') || /^[A-Za-z]:/.test(head)) return null
     const bin = head.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, '')
     if (!READ_ONLY_SHELL_BINARIES.has(bin) && !SHA_SUM_RE.test(bin)) return null
+    // sed: the script is not a path and the invocation is only a read when the
+    // script itself is a pure print/transform (no `-i`, no w/e/r command).
+    if (bin === 'sed') {
+      const guard = sedReadOnly(argv)
+      if (guard === null) return null
+      for (let k = 1; k < argv.length; k++) {
+        if (guard.scripts.has(k)) continue
+        const token = argv[k]!
+        if (token.startsWith('-')) continue
+        if (token.includes('://')) return null
+        if (token.startsWith('~')) return null
+        paths.push(token)
+      }
+      continue
+    }
     // awk-family: the first bare token is a PROGRAM, not a path — it never lands in
     // `paths`, and it is rejected when it opens an exec/write/read-file channel.
     let expectProgram = AWK_FAMILY_BINARIES.has(bin)
@@ -1660,12 +2009,12 @@ function argsContainUrl(args: unknown, depth = 0): boolean {
  * `argsContainUrl` for read tools, `readOnlyShellPaths` (operators / `$` / backticks /
  * destructive flags / url args all → null) for shell commands.
  */
-function isStrictReadCall(call: ShapeCall): boolean {
+function isStrictReadCall(call: ShapeCall, cwd?: string): boolean {
   const toolName = String(call.toolName ?? '')
   if (isReadOnlyTool(toolName)) return !argsContainUrl(call.args)
   const cmd = stringArg(call.args, ['command', 'cmd', 'script'])
   if (cmd === null) return false
-  return readOnlyShellPaths(cmd) !== null
+  return readOnlyShellPaths(cmd, cwd) !== null
 }
 
 /**
@@ -1729,7 +2078,7 @@ export function workspaceContainment(
   if (cmd) {
     // (3) A pure read-only command is contained only when every path it touches
     // is inside the app's read roots (a bare `ls`/`pwd` has no path → contained).
-    const readPaths = readOnlyShellPaths(cmd)
+    const readPaths = readOnlyShellPaths(cmd, cwd)
     if (readPaths) return readPaths.every((p) => inReadRoots(p))
     // Wave 5 高-3 — the command is NOT a pure simple read (it has an operator,
     // a substitution, a quote, a non-read-only binary, …). A shell operator
@@ -1754,31 +2103,38 @@ export function workspaceContainment(
 }
 
 /**
- * Compose the Layer-0 verdict from a DANGER-LIST reading of the table: a rule
- * only settles the call when it proves danger (`ask`) or proves safety
- * (`allow`); anything the table does not name falls through to `uncovered`,
- * which hands the call to the local model. The old default (`ask` on every
- * unmatched call) turned every benign tool the table never heard of — reading a
- * skill file, a plugin fetch with a url — into a false approval popup.
+ * Compose the Layer-0 verdict from a DANGER-LIST reading of the table:
+ *   * a `block` rule whose id is on `DANGER_DENY_IDS` proves UNAMBIGUOUS danger
+ *     → `deny` (no reviewer, no card);
+ *   * any OTHER `block` rule is intent-dependent (mail, deploy, publish, a
+ *     non-force push, …) → `uncovered`, i.e. hand it to the reviewer;
+ *   * `safe` + `recoverable` + (in workspace ∨ strict read) → `allow`;
+ *   * everything else → `uncovered`.
  *
  * `unknown` recoverability (a rule missing from the table) can never reach the
  * `allow` branch: only `safe` shapes with `recoverable` recoverability and a
  * workspace-contained effect auto-allow, so an unknown is treated as unsafe.
  *
- *   block                                            → ask
- *   ask                                              → ask (legacy; merged into block in A.5)
+ *   block ∧ id ∈ DANGER_DENY_IDS                      → deny
+ *   block (other)                                     → uncovered (reviewer)
+ *   ask (legacy)                                      → uncovered (reviewer)
  *   safe + recoverable + (in workspace ∨ strict read)  → allow
- *   everything else                                  → uncovered (Layer 1)
+ *   everything else                                   → uncovered (reviewer)
  */
 export function composeRuleDecision(
   shape: ShapeClassification | null,
   opts: { recoverability: Recoverability; inWorkspace: boolean; strictRead?: boolean },
 ): RuleDecision {
   const recoverable = opts.recoverability === 'recoverable'
-  if (shape?.severity === 'block') return 'ask'
+  if (shape?.severity === 'block') {
+    // The danger list is what makes a `block` an outright refusal; every other
+    // block is a grey-area/intent-dependent shape the reviewer gets to judge.
+    return DANGER_DENY_SET.has(shape.id) ? 'deny' : 'uncovered'
+  }
   // A.5 folds every `ask` rule into `block`; the branch is kept so a
-  // mis-labelled rule can never be silently downgraded to `uncovered`.
-  if (shape?.severity === 'ask') return 'ask'
+  // mis-labelled rule can never be silently downgraded to `allow` (it is a
+  // grey-area verdict, exactly like `uncovered`).
+  if (shape?.severity === 'ask') return 'uncovered'
   // A pure read settles wherever its target lives: `read` / `file_grep` / `ls` / `cat`
   // observe only, so a file outside the session workspace is still not a risk worth a
   // dialog. `strictRead` is what keeps this narrow — see `isStrictReadCall`. Sensitive
@@ -1790,12 +2146,51 @@ export function composeRuleDecision(
   return 'uncovered'
 }
 
+/** Build the shape object for a command whose static nesting exceeds the cap. */
+function shellNestingShape(): ShapeClassification {
+  const r = APPROVAL_SHAPE_RULES.find((x) => x.id === 'shell-nesting-depth')
+  return {
+    id: 'shell-nesting-depth',
+    label: r?.label ?? 'shell command nested beyond the safe depth',
+    severity: 'block',
+    rationale:
+      r?.rationale ?? 'Command nesting depth exceeds MAX_SHELL_NESTING_DEPTH and cannot be reviewed.',
+  }
+}
+
+/** True when the tool name is a shell tool (glob-aware). */
+function isShellTool(toolName: string): boolean {
+  return SHELL_TOOLS.some((p) => globToRegExp(p).test(toolName))
+}
+
 /** Classify + score + compose one call. Pure; used by the toolApproval wiring. */
 export function decideByRules(call: ShapeCall, ctx: RuleContext = {}): RuleEvaluation {
+  // Depth FIRST: a command nested past the cap is unreviewable whatever else it
+  // matches, and the table entry for the shape is deliberately inert so this is
+  // the only trigger. `shellNestingDepth` is pure and cheap; gate on a shell tool
+  // so a file/content argument that merely contains `$(` is never misread.
+  const cmd = stringArg(call.args, ['command', 'cmd', 'script'])
+  if (
+    cmd !== null &&
+    isShellTool(String(call.toolName ?? '')) &&
+    shellNestingDepth(cmd) > MAX_SHELL_NESTING_DEPTH
+  ) {
+    const shape = shellNestingShape()
+    return {
+      decision: composeRuleDecision(shape, {
+        recoverability: 'irreversible',
+        inWorkspace: false,
+        strictRead: false,
+      }),
+      shape,
+      recoverability: 'irreversible',
+      inWorkspace: false,
+    }
+  }
   const shape = classifyShape(call)
   const rec = recoverability(call)
   const inWs = workspaceContainment(call, ctx.cwd, ctx.readRoots)
-  const strictRead = shape?.severity === 'safe' && isStrictReadCall(call)
+  const strictRead = shape?.severity === 'safe' && isStrictReadCall(call, ctx.cwd)
   return {
     decision: composeRuleDecision(shape, { recoverability: rec, inWorkspace: inWs, strictRead }),
     shape,

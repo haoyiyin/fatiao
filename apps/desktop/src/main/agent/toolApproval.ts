@@ -1,45 +1,41 @@
 /**
  * toolApproval — the auto-approval gate for tool calls.
  *
- * THREE LAYERS, cheapest first, with the human as the terminal (issue #19 / #7
- * P0-5). The remote/main-model reviewer is GONE: it made one fresh main-model
- * call per undecided tool call, measured at 3.8–8.1 s against an 8 s deadline, so
- * a large share of verdicts came back `source=timeout` and were denied — and a
- * host timeout reads to the agent as a permission denial, so it retried the same
- * call.
+ * THREE LAYERS, cheapest first, with the MODEL REVIEWER as the terminal
+ * (Codex-style auto-approval, 2026-10-03). Auto mode must not disturb the user:
+ * the rules settle what they can, and the rule-stripped remainder is reviewed by
+ * the model. A model "no" is a silent, fail-closed denial.
  *
  *   Layer 0  deterministic shape rules (`approvalRules.ts`, ON by default).
- *            A `block` / irreversible / outside-workspace call is an `ask`; a
- *            `safe`, recoverable, in-workspace call is allowed by code; anything
- *            else is an `uncovered` verdict carried to the later layers.
+ *            `deny`  — a DANGER_DENY_IDS call (plan 3.1) is denied outright: no
+ *                     local probe, no reviewer, no card.
+ *            `allow` — a safe, recoverable, in-workspace (or strict-read) call
+ *                     is allowed by code.
+ *            `uncovered` — everything else (including a `block` rule that is not
+ *                     on the deny list) is carried to the later layers.
  *   Layer 1  local embedding head (`approvalLocalEngine.ts`, ON by default).
  *            allow / deny by code; `escalate` (or an unavailable engine) falls
- *            through. It is reached ONLY for an `uncovered` verdict: a Layer-0
- *            `ask` is an EXPLICIT danger signal, so it goes straight to the card
- *            (A.7 — no second model call to re-litigate a call already known to
- *            be dangerous).
- *   Layer 2  human confirmation card (`approvalAsk.ts` → ask plugin HITL).
- *            The TERMINAL: both a Layer-0 `ask` and a Layer-0 `uncovered` verdict
- *            the local engine did not settle raise the card, and the human's
- *            answer decides. A card NOBODY answered — it could not be raised (no run /
- *            ask context, or the card is disabled), it timed out, or the run was
- *            cancelled — is then answered by CODE: a RECOVERABLE call that stays
- *            inside the workspace PROCEEDS (`source=ask-unanswered`, audited
- *            `unanswered:true`) so an unattended long task is not interrupted by
- *            a card deadline (issue #19); an irreversible or out-of-workspace
- *            call still FAILS CLOSED, as does a card that errored. There is NO
- *            model fallback.
+ *            through. It is reached ONLY for an `uncovered` verdict.
+ *   Layer 2  model reviewer (`approvalReview.ts`) — the TERMINAL for an
+ *            `uncovered` verdict the local engine did not settle. Four outcomes,
+ *            none of which raises a card: allow → run (+ a 5-minute call-tier
+ *            cache); deny → fail closed (`source=model`); timeout → fail closed
+ *            (`source=timeout`); error/no model → fail closed (`source=error`).
+ *            `FATIAO_APPROVAL_REVIEW=0` rolls the terminal back to the human
+ *            confirmation card (`approvalAsk.ts` → ask plugin HITL),
+ *            byte-for-byte the pre-2026-10-03 behaviour (including the
+ *            `ask-unanswered` widening for a recoverable, in-workspace call).
  *
  * Before Layer 0 sit the builtin fast paths, decided by code with no model call:
  * Tier 1 safe reads (`SAFE_READ_TOOLS`), Tier 2 in-workspace writes and the
  * calling pack's own tools (`routineAllowlist.ts`). `approvals: 'skip'`
  * (composer 跳过 / yolo) bypasses the whole gate.
  *
- * Fail-closed EXCEPT the one bounded widening above (an unanswered card on a
- * recoverable, in-workspace call PROCEEDS): an aborted run, an unanswered card on
- * an irreversible / out-of-workspace call, a card that errored, an unparsable
- * answer and a local deny all DENY, and the reason is handed back to the model as
- * the blocked tool result (with the anti-circumvention instruction) so it can adapt.
+ * Fail-closed throughout: an aborted run, a reviewer deny/timeout/error, a local
+ * deny and a danger-list deny all DENY, and the reason is handed back to the model
+ * as the blocked tool result (with the anti-circumvention instruction) so it can
+ * adapt. The only widenings are the bounded card-rollback behaviour above and the
+ * rules' strict-read allow.
  */
 
 import { lstatSync, realpathSync } from 'node:fs'
@@ -54,6 +50,19 @@ import {
   type ShapeClassification,
 } from './approvalRules'
 import { raiseApprovalCard } from './approvalAsk'
+import {
+  reviewEnabled,
+  reviewToolCall,
+  setReviewCompleterForTest,
+  setReviewTimeoutForTest,
+  type ReviewInput,
+} from './approvalReview'
+
+// Test seams re-exported through THIS module for the same reason
+// `setLocalVerdictForTest` lives here: a plain-node selfcheck importing
+// `./approvalReview.ts` directly gets a SECOND module instance under tsx, so a
+// seam set there would never reach the reviewer this module actually calls.
+export { setReviewCompleterForTest, setReviewTimeoutForTest }
 import {
   approvalMemoryEnabled,
   callKeyFor,
@@ -72,6 +81,15 @@ export type ApprovalSource =
   | 'rules'
   | 'memory'
   | 'local'
+  /**
+   * Layer 2 reviewer verdicts (Codex-style auto-approval, 2026-10-03). `'model'`
+   * is both the reviewer allow and its explicit deny; `'timeout'` / `'error'`
+   * are the fail-closed terminals when the reviewer cannot decide. All four are
+   * card-free: the human card is reachable only with `FATIAO_APPROVAL_REVIEW=0`.
+   */
+  | 'model'
+  | 'timeout'
+  | 'error'
   | 'aborted'
   /**
    * Layer-2 human answers (issue #39-A): a human pressed 批准 ('ask-allow') or
@@ -736,6 +754,129 @@ async function escalateToHuman(
   })
 }
 
+/** The same key the approval-memory call tier uses (single definition there). */
+function cacheKey(req: ApprovalRequest): string {
+  return callKeyFor({ sessionId: req.sessionId, toolName: req.toolName, args: req.args })
+}
+
+/**
+ * Layer 2 (Codex-style, 2026-10-03) — the MODEL REVIEWER is the terminal for a
+ * Layer-0 `uncovered` verdict the local engine could not settle.
+ *
+ * Four outcomes, NONE of which raises a card:
+ *   allow   → run, and remember the exact call for 5 minutes (the same call-tier
+ *             map approval memory delegates to via `setCallTierStore`);
+ *   deny    → fail closed with source `'model'`;
+ *   timeout → fail closed with source `'timeout'` (the reviewer is aborted);
+ *   error   → fail closed with source `'error'` (no model, bad answer, abort).
+ *
+ * `reviewToolCall` never throws, so a reviewer failure can only ever deny — it
+ * can never become an allow and it can never reach the human card. The card is
+ * still reachable, byte-for-byte, when `FATIAO_APPROVAL_REVIEW=0` rolls back.
+ */
+/**
+ * The single terminal for an `uncovered` verdict the local engine did not settle:
+ * the model reviewer by default, or the human card when `FATIAO_APPROVAL_REVIEW=0`
+ * rolls back. Both raise NO card unless the reviewer is rolled back.
+ */
+function terminal(
+  req: ApprovalRequest,
+  state: RunState | undefined,
+  ctx: ApprovalRunContext | undefined,
+  ruled: RuleEvaluation,
+  local: LocalVerdict | null,
+): Promise<ApprovalDecision> {
+  if (!reviewEnabled()) {
+    return escalateToHuman(req, state, ctx, {
+      shape: ruled.shape,
+      recoverability: ruled.recoverability,
+      inWorkspace: ruled.inWorkspace,
+      local: escalationLocalOf(local),
+    })
+  }
+  return reviewEscalation(req, state, ctx, ruled, local)
+}
+
+async function reviewEscalation(
+  req: ApprovalRequest,
+  state: RunState | undefined,
+  ctx: ApprovalRunContext | undefined,
+  ruled: RuleEvaluation,
+  local: LocalVerdict | null,
+): Promise<ApprovalDecision> {
+  const input: ReviewInput = {
+    toolName: req.toolName,
+    ...(req.args !== undefined ? { args: req.args } : {}),
+    ...(req.risk ? { risk: req.risk } : {}),
+    ...(ctx?.cwd ? { cwd: ctx.cwd } : {}),
+    ...(ctx?.goal ? { goal: ctx.goal } : {}),
+    ...(ruled.shape
+      ? {
+          rule: {
+            id: ruled.shape.id,
+            label: ruled.shape.label,
+            rationale: ruled.shape.rationale,
+            severity: ruled.shape.severity,
+          },
+        }
+      : {}),
+    recoverability: ruled.recoverability,
+    inWorkspace: ruled.inWorkspace,
+    ...(local ? { localP: local.p } : {}),
+  }
+  const verdict = await reviewToolCall(input, {
+    ...(req.signal ? { signal: req.signal } : {}),
+    ...(ctx?.model ? { model: ctx.model } : {}),
+  })
+  const localFields = localAuditFields(local)
+  const detail = ruled.shape
+    ? `rule ${ruled.shape.id} (${ruled.shape.label})`
+    : 'no matching safe shape'
+  if (verdict.outcome === 'allow') {
+    // Reviewer allow = a fresh verdict; remember the exact call for 5 minutes so a
+    // repeated identical call is settled by code (source 'memory', no new review).
+    cache.set(cacheKey(req), {
+      allow: true,
+      reason: verdict.reason,
+      expiresAt: Date.now() + APPROVAL_CACHE_TTL_MS,
+    })
+    pruneCache(Date.now())
+    record(state, false)
+    diag({
+      phase: 'approval.review',
+      sessionId: req.sessionId,
+      runId: req.runId,
+      toolName: req.toolName,
+      allow: true,
+      action: 'allow',
+      decision: 'allow',
+      source: 'model',
+      rule: ruled.shape?.id,
+      recoverability: ruled.recoverability,
+      inWorkspace: ruled.inWorkspace,
+      modelReason: verdict.reason,
+      ms: verdict.ms,
+      ...localFields,
+    })
+    return { allow: true, reason: `Reviewer allowed ${detail}: ${verdict.reason}`, source: 'model' }
+  }
+  const source: ApprovalSource =
+    verdict.outcome === 'deny' ? 'model' : verdict.outcome === 'timeout' ? 'timeout' : 'error'
+  const reason =
+    verdict.outcome === 'deny'
+      ? `Reviewer denied ${detail}: ${verdict.reason}`
+      : verdict.outcome === 'timeout'
+        ? `Reviewer could not decide ${detail} in time; failing closed`
+        : `Reviewer unavailable for ${detail} (${verdict.reason}); failing closed`
+  return deny(req, state, reason, source, {
+    decision: 'deny',
+    reviewOutcome: verdict.outcome,
+    ...(verdict.outcome === 'deny' ? { modelReason: verdict.reason } : {}),
+    ms: verdict.ms,
+    ...localFields,
+  })
+}
+
 export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDecision> {
   const state = stateFor(req.runId)
   const ctx = req.runId ? runCtx.get(req.runId) : undefined
@@ -784,43 +925,42 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
         source: 'rules',
       }
     }
-    if (ruled.decision === 'ask') {
-      // A.7 / Wave 3 — this branch is the `decision === 'ask'` terminal, which
-      // per `composeRuleDecision` ONLY fires when a `block` rule matched (a safe
-      // shape can never ask). block = an EXPLICIT danger verdict.
-      //
-      // Defense in depth: approval memory is NEVER consulted here, regardless of
-      // the shape's recoverability. Memory only serves UNCOVERED (grey-area)
-      // shapes — a clearly dangerous shape must always get a fresh human card.
-      // Layer 1 (`user-data-overwrite` ⇒ irreversible) plus the
-      // `assertBlockNeverRecoverable` invariant already make a memorizable block
-      // shape impossible; skipping the lookup here means even a future
-      // reclassification slip cannot auto-allow a dangerous call. (Before Wave 3
-      // this branch called lookupMemory, whose only block+recoverable hit was
-      // `user-data-overwrite` — the reproduced memory-bypass regression.)
-      // M2c — Layer 2: raise the ask plugin's human confirmation card instead of
-      // a silent denial. A card that cannot be raised (no run context / disabled
-      // / error) or is answered by timeout / cancel falls back to the identical
-      // pre-M2c fail-closed denial.
-      //
-      // A.7 — this is an EXPLICIT danger verdict (a `block` rule fired). Asking
-      // the local model to re-decide/re-explain a call already known to be
-      // dangerous buys nothing, so NO local probe runs here: `local: null` (one
-      // fewer model call per dangerous escalation). The card still carries the
-      // rule's own label/rationale as its why.
-      return escalateToHuman(req, state, ctx, {
-        shape: ruled.shape,
-        recoverability: ruled.recoverability,
-        inWorkspace: ruled.inWorkspace,
-        local: null,
-      })
+    if (ruled.decision === 'deny') {
+      // DANGER_DENY_IDS (plan 3.1) — an UNCONDITIONAL danger verdict. The user
+      // decided a narrow class of actions is never acceptable in auto mode,
+      // whatever the goal says. Decided by CODE only: no local probe, no
+      // reviewer, no card. Switching to 跳过 is the only way to run one.
+      return deny(
+        req,
+        state,
+        `Layer-0 danger rule ${
+          ruled.shape ? `${ruled.shape.id} (${ruled.shape.label})` : 'matched'
+        } is denied outright in auto mode`,
+        'rules',
+        {
+          decision: 'deny',
+          rule: ruled.shape?.id,
+          severity: ruled.shape?.severity,
+          recoverability: ruled.recoverability,
+          inWorkspace: ruled.inWorkspace,
+          memoryTier: 'none',
+        },
+      )
     }
-    // decision === 'uncovered' → no danger rule fired; the terminal is the HUMAN
-    // card, never a reviewer. The approval memory is consulted first (M1b): a
-    // remembered shape is decided by code with no escalation; with an empty
-    // memory this is a no-op. `layer0Model` remembers the verdict so the body
-    // below can run the routine allowlist (which may still exempt the call) and
-    // Layer 1 before offering the human card.
+    // decision === 'uncovered'.
+    if (ruled.shape?.severity === 'block') {
+      // A `block` rule NOT on the deny list is still an EXPLICIT danger verdict
+      // (plan 3.2): the reviewer decides it (or the card on rollback) and nothing
+      // cheaper may. The approval memory is never consulted (a dangerous shape
+      // must never be memorizable), the routine allowlist may not exempt it, and
+      // no local probe re-litigates it.
+      return terminal(req, state, ctx, ruled, null)
+    }
+    // No DANGER_DENY rule fired and no danger rule matched at all. The approval
+    // memory is consulted first (M1b): a remembered shape is decided by code with
+    // no escalation; with an empty memory this is a no-op. `layer0Model`
+    // remembers the verdict so the body below can run the routine allowlist
+    // (which may still exempt the call) and Layer 1 before the terminal.
     const memory = lookupMemory(req, ctx, ruled.shape, ruled.recoverability, ruled.inWorkspace)
     if (memory) return memoryAllow(req, state, ruled.shape, ruled.recoverability, ruled.inWorkspace, memory)
     // ALWAYS remember the uncovered verdict. Wave 1 no longer guarantees it is
@@ -900,20 +1040,14 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
     return { allow: true, reason, source: 'local' }
   }
 
-  // Layer 2 — the human card is the TERMINAL. With the reviewer removed there is
-  // no model fallback: a Layer-0 `uncovered` verdict the local engine did not
-  // settle is raised as the ask card. An unanswerable card on a recoverable,
-  // in-workspace call PROCEEDS (ask-unanswered); on an irreversible /
-  // out-of-workspace call it still fails closed.
+  // Layer 2 — the terminal. By default (Codex-style auto-approval, 2026-10-03)
+  // the MODEL REVIEWER decides a Layer-0 `uncovered` verdict the local engine
+  // did not settle: allow → run, deny/timeout/error → fail closed, and NEVER a
+  // card. `FATIAO_APPROVAL_REVIEW=0` restores the human card byte-for-byte.
   if (layer0Model) {
-    return escalateToHuman(req, state, ctx, {
-      shape: layer0Model.shape,
-      recoverability: layer0Model.recoverability,
-      inWorkspace: layer0Model.inWorkspace,
-      // Layer-1 telemetry: the head's probability on this exact call, even when it
-      // named no single violated condition (issue #19).
-      local: escalationLocalOf(local),
-    })
+    // `local` carries Layer-1 telemetry (the head's probability on this exact
+    // call, even when it named no single violated condition — issue #19).
+    return terminal(req, state, ctx, layer0Model, local)
   }
 
   // Reached only with Layer 0 rolled back (`FATIAO_APPROVAL_RULES=0`): there is no
