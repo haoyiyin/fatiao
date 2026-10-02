@@ -1014,6 +1014,36 @@
       "rationale": "A fetch against a checkout/billing/upgrade URL can place an order or start a payment; the commitment is outward and financial, so it always requires explicit approval."
     },
     {
+      "id": "shell-interpreter-side-channel",
+      "label": "shell interpreter program that executes or writes from inside",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\b(?:awk|gawk|mawk|nawk)\\b[\\s\\S]*\\b(?:system|exec|getline|ENVIRON|close)\\b",
+          "\\b(?:awk|gawk|mawk|nawk)\\b[\\s\\S]*>>?\\s*[\"']",
+          "\\b(?:awk|gawk|mawk|nawk)\\b[\\s\\S]*\\|\\s*[\"']"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "An awk-family program that runs commands, writes files or reads files out of band is not inspection any more; the read-only shape must not cover it."
+    },
+    {
       "id": "read-only-tool",
       "label": "read-only inspection tool",
       "match": {
@@ -1078,7 +1108,9 @@
           "\\bdu\\b",
           "\\bdf\\b",
           "\\bdate\\b",
-          "\\bprintenv\\b"
+          "\\bprintenv\\b",
+          "\\b(?:awk|gawk|mawk|nawk)\\b",
+          "\\bcd\\b"
         ],
         "pathScopes": [],
         "hosts": []

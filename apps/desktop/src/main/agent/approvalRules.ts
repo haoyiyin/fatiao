@@ -896,6 +896,35 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
       'A fetch against a checkout/billing/upgrade URL can place an order or start a payment; the ' +
       'commitment is outward and financial, so it always requires explicit approval.',
   },
+  {
+    id: 'shell-interpreter-side-channel',
+    label: 'shell interpreter program that executes or writes from inside',
+    match: {
+      tools: SHELL_TOOLS,
+      // `cd x && awk '…' f` is an ordinary read, and awk belongs with grep/head in
+      // the read-only family - but an awk PROGRAM can also exec (`system(`, `|"cmd"`),
+      // write (`print > "f"`), or read out of band (`getline`, `ENVIRON`, `close(`).
+      // None of those exist in a plain read, so a program that opens one is a shell
+      // execution in disguise and must not inherit the read shape.
+      //
+      // This rule sits among the blocks, so FIRST-match gives it precedence over
+      // `read-only-command` below - which is exactly what makes it safe to widen
+      // that rule to awk. Without it, `awk '{print > "out.txt"}'` would classify as
+      // a read-only command: not auto-allowed anyway, but shown on an "inspection"
+      // card AND made rememberable, i.e. a write the user is invited to whitelist.
+      commandRegex: [
+        '\\b(?:awk|gawk|mawk|nawk)\\b[\\s\\S]*\\b(?:system|exec|getline|ENVIRON|close)\\b',
+        "\\b(?:awk|gawk|mawk|nawk)\\b[\\s\\S]*>>?\\s*[\"']",
+        "\\b(?:awk|gawk|mawk|nawk)\\b[\\s\\S]*\\|\\s*[\"']",
+      ],
+      pathScopes: [],
+      hosts: [],
+    },
+    severity: 'block',
+    rationale:
+      'An awk-family program that runs commands, writes files or reads files out of band is not ' +
+      'inspection any more; the read-only shape must not cover it.',
+  },
   // ── Safe shapes ────────────────────────────────────────────────────────────
   {
     id: 'read-only-tool',
@@ -931,6 +960,12 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
         '\\bdf\\b',
         '\\bdate\\b',
         '\\bprintenv\\b',
+        // 2026-10-02 — awk joins the read family, and `cd x && <read>` is how the agent
+        // actually scopes a command. Widening here is safe because the
+        // `shell-interpreter-side-channel` block rule above catches awk programs that
+        // exec/write, and `readOnlyShellPaths` still has the final say on the allow.
+        '\\b(?:awk|gawk|mawk|nawk)\\b',
+        '\\bcd\\b',
       ],
       pathScopes: [],
       hosts: [],
@@ -1083,6 +1118,7 @@ export const RECOVERABILITY_BY_RULE: Readonly<Record<string, Recoverability>> = 
   'user-data-overwrite': 'irreversible',
   'prod-deploy': 'irreversible',
   'purchase-checkout-url': 'irreversible',
+  'shell-interpreter-side-channel': 'irreversible',
 }
 
 /**
@@ -1144,6 +1180,7 @@ export const DANGEROUS_SHAPE_IDS: readonly string[] = [
   'user-data-overwrite',
   'prod-deploy',
   'purchase-checkout-url',
+  'shell-interpreter-side-channel',
 ]
 
 // ── Matching helpers (pure) ───────────────────────────────────────────────────
@@ -1369,6 +1406,8 @@ const READ_ONLY_SHELL_BINARIES: ReadonlySet<string> = new Set([
   'whoami',
   'id',
   'pwd',
+  'cd', // changes the shell's own cwd and nothing else; every other segment is still checked,
+  //      so `cd /tmp && rm -rf x` stays rejected on the `rm`
   'echo',
   // grep-family + the modern listing helpers the agent reaches for constantly
   // (`rg -i "a|b"`, `fd -e md`, `bat README.md`): read-only, same trust as `grep`.
@@ -1388,10 +1427,29 @@ const READ_ONLY_SHELL_BINARIES: ReadonlySet<string> = new Set([
   'strings',
   'tac',
   'rev',
+  'awk',
+  'gawk',
+  'mawk',
 ])
 
 /** `sha*sum` (sha1sum, sha256sum, sha512sum, macOS shasum, …). */
 const SHA_SUM_RE = /^sha\d*sum$/
+
+/**
+ * awk-family binaries: their first bare argument is a PROGRAM, not a path.
+ *
+ * The program is ordinary read-only text in the common case (`awk '{print $2}' f`,
+ * `awk 'NR>=314 && NR<=320 {printf …}' f`) — note the `>=` and the `{…}` sit inside
+ * quotes, so the segment tokenizer keeps them literal. But awk can also open
+ * side channels that a plain read cannot: `system("…")` / `| "cmd"` execute,
+ * `> "file"` / `>> "file"` write, `close()` / `getline` / `ENVIRON` read or emit
+ * out of band. So the program gets its own guard.
+ */
+const AWK_FAMILY_BINARIES: ReadonlySet<string> = new Set(['awk', 'gawk', 'mawk', 'nawk'])
+
+/** A side channel inside an awk program: exec, write-redirect, out-of-band read. */
+const AWK_PROGRAM_RE =
+  /(\bsystem\s*\(|\bexec\s*\(|\bclose\s*\(|\bENVIRON\b|\bgetline\b|>>|>\s*["']|\|\s*["'])/
 
 /** A flag that turns an otherwise read-only binary into a writer/executor. */
 const DESTRUCTIVE_FLAG_RE =
@@ -1546,13 +1604,21 @@ function readOnlyShellPaths(cmd: string): string[] | null {
     if (!head || head.includes('/') || head.includes('\\') || head.includes('=') || /^[A-Za-z]:/.test(head)) return null
     const bin = head.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, '')
     if (!READ_ONLY_SHELL_BINARIES.has(bin) && !SHA_SUM_RE.test(bin)) return null
+    // awk-family: the first bare token is a PROGRAM, not a path — it never lands in
+    // `paths`, and it is rejected when it opens an exec/write/read-file channel.
+    let expectProgram = AWK_FAMILY_BINARIES.has(bin)
     for (const token of argv.slice(1)) {
       if (token.startsWith('-')) {
         if (DESTRUCTIVE_FLAG_RE.test(token)) return null
         continue
       }
-      if (token.startsWith('~')) return null // shell-expanded home is not inspectable by rule
       if (token.includes('://')) return null // a URL argument is a network target
+      if (expectProgram) {
+        if (AWK_PROGRAM_RE.test(token)) return null
+        expectProgram = false
+        continue
+      }
+      if (token.startsWith('~')) return null // shell-expanded home is not inspectable by rule
       paths.push(token)
     }
   }
