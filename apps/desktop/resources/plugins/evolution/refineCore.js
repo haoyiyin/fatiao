@@ -21,7 +21,6 @@ const FACTORY_SLUGS = new Set([
   'fatiao-slides',
   'pdf',
   'ocr-and-documents',
-  'smart-ocr',
   'document-to-action-items',
   'meeting-action-items',
   'weekly-review-planning',
@@ -36,6 +35,10 @@ const FACTORY_SLUGS = new Set([
   // research
   'grounded-citations',
   'llm-wiki',
+  // web fetch/crawl via the crawl4ai library (bundled skill; the heavy crawl4ai plugin is workshop-only)
+  'crawl4ai',
+  // keyless multi-engine search + clean-Markdown reader (hec-ovi/websearch-skill, MIT)
+  'web-search',
   // creative
   'frontend-design',
   'easy-subtitle',
