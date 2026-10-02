@@ -21,7 +21,7 @@
 //   node apps/desktop/scripts/stage-workshop-updates.mjs --apply --only browser,ddgs
 
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync, readFileSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { dirname, extname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
@@ -40,6 +40,11 @@ const STEAM = STEAM_CANDIDATES.find((p) => existsSync(p)) || STEAM_CANDIDATES[0]
 const STAGE = join(homedir(), 'fatiao-ws-stage')
 const SKIP_DIRS = new Set(['.probe-cache', 'pylibs', '__pycache__', 'node_modules', 'screenshots'])
 const SKIP_FILES = new Set(['config.json', 'status.json', 'control.json', 'STAGED.json'])
+// 2026-10-02 用户定版：KB 只随 ONNX int8，gguf 永不进插件。仓库 working tree 里可能残留一份
+// 本地产物 gguf（gitignored，供 FATIAO_KB_EMBED_RUNTIME=gguf 兜底），overlay 会把它重新带回
+// 上传包——曾经只能手工 rm 暂存树才修好。这里从两条路径同时堵：`listFiles`（覆盖/计数）与
+// `pruneExt`（cpSync 是全量拷，listFiles 管不到）。
+const SKIP_EXT = new Set(['.gguf'])
 
 const TARGETS = [
   { slug: 'browser', itemId: '3790847820', descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/browser/preview.png' },
@@ -146,7 +151,8 @@ function listFiles(root) {
       const p = join(d, e.name)
       if (e.isDirectory()) walk(p, depth + 1)
       // pack-root settings only: a nested config.json belongs to a model, not to the pack
-      else if (!(depth === 0 && SKIP_FILES.has(e.name))) out.push(p)
+      // SKIP_EXT: never ship a local-only payload artifact (gguf) — see SKIP_EXT above.
+      else if (!(depth === 0 && SKIP_FILES.has(e.name)) && !SKIP_EXT.has(extname(e.name))) out.push(p)
     }
   }
   if (existsSync(root)) walk(root)
@@ -161,13 +167,30 @@ function overlay(fromRoot, toRoot) {
   }
 }
 
+/**
+ * Delete every file whose extension is in `exts` under `root`.
+ * Needed because a `fromRepo:false` target is materialised with `cpSync(publishedRoot, staging)`
+ * — a WHOLE-TREE copy that never goes through `listFiles`, so a gguf sitting in the downloaded
+ * copy would ride along into the upload while `listFiles` correctly reported it as absent.
+ */
+function pruneExt(root, exts) {
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name)
+      if (e.isDirectory()) walk(p)
+      else if (exts.has(extname(e.name))) rmSync(p, { force: true })
+    }
+  }
+  if (existsSync(root)) walk(root)
+}
+
 function sizeOf(root) {
   let n = 0
   const walk = (d) => {
     for (const e of readdirSync(d, { withFileTypes: true })) {
       const p = join(d, e.name)
       if (e.isDirectory()) walk(p)
-      else n += statSync(p).size
+      else if (!SKIP_EXT.has(extname(e.name))) n += statSync(p).size
     }
   }
   if (existsSync(root)) walk(root)
@@ -230,6 +253,7 @@ for (const t of targets) {
     if (!t.fromRepo) cpSync(publishedRoot, staging, { recursive: true })
     overlay(repo, staging)
     for (const bad of ['config.json', 'status.json', 'control.json']) rmSync(join(staging, bad), { force: true })
+    pruneExt(staging, SKIP_EXT)
   }
   rows.push({
     slug: t.slug,
