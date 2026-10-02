@@ -1370,6 +1370,24 @@ const READ_ONLY_SHELL_BINARIES: ReadonlySet<string> = new Set([
   'id',
   'pwd',
   'echo',
+  // grep-family + the modern listing helpers the agent reaches for constantly
+  // (`rg -i "a|b"`, `fd -e md`, `bat README.md`): read-only, same trust as `grep`.
+  'rg',
+  'fdfind',
+  'fd',
+  'find',
+  'bat',
+  'sort',
+  'nl',
+  'tr',
+  'du',
+  'df',
+  'jq',
+  'od',
+  'xxd',
+  'strings',
+  'tac',
+  'rev',
 ])
 
 /** `sha*sum` (sha1sum, sha256sum, sha512sum, macOS shasum, …). */
@@ -1377,10 +1395,124 @@ const SHA_SUM_RE = /^sha\d*sum$/
 
 /** A flag that turns an otherwise read-only binary into a writer/executor. */
 const DESTRUCTIVE_FLAG_RE =
-  /^--?(?:o|out|output|output-file|in-?place|delete|exec|execdir|ok|okdir|fprint|fprint0|fls|file)$/i
+  /^--?(?:o|out|output|output-file|in-?place|delete|exec|execdir|ok|okdir|fprint|fprintf|fprint0|fls|fls0|file)$/i
 
-/** Any operator/redirect/substitution/quote makes the line no longer "a read". */
-const SHELL_OPERATORS_RE = /[;&|<>`$(){}'"\r\n\0]/
+/** A redirect target we accept: the null device, or an fd dup (`2>&1`). */
+function isSafeRedirectTarget(target: string): boolean {
+  return target === '/dev/null' || /^&\d+$/.test(target) || /^\d+$/.test(target)
+}
+
+/**
+ * Split a shell line into per-command argv segments, or null when the line is
+ * not statically decidable.
+ *
+ * Compound lines are FINE — what matters is that EVERY segment is itself a
+ * read-only invocation. That is what lets `ls "<dir>" | head -40; wc -l f` be
+ * recognised while `ls | rm -rf x` still fails: the segment's command word decides.
+ *
+ * Rejected outright, whatever the segments look like:
+ *   * `$`/backtick substitution and `(...)`/`{...}` grouping (value unknown);
+ *   * unbalanced quotes, and `\` escaping a metacharacter (an obfuscation channel
+ *     — `cat \; rm -rf x` must not read as one `cat` command);
+ *   * any redirect whose target is not the null device / an fd dup (a redirect IS
+ *     a write, so `> out.txt` disqualifies the whole line).
+ */
+function shellSegments(cmd: string): string[][] | null {
+  const out: string[][] = []
+  let seg: string[] = []
+  let tok = ''
+  let quote: '"' | "'" | null = null
+  let i = 0
+  const endTok = (): void => {
+    if (tok) {
+      seg.push(tok)
+      tok = ''
+    }
+  }
+  const endSeg = (): void => {
+    endTok()
+    if (seg.length > 0) {
+      out.push(seg)
+      seg = []
+    }
+  }
+  while (i < cmd.length) {
+    const ch = cmd[i]!
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null
+        i += 1
+        continue
+      }
+      // Inside double quotes `$`/backticks still expand and `\` still escapes.
+      if (quote === '"' && (ch === '$' || ch === '`' || ch === '\\')) return null
+      tok += ch
+      i += 1
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      i += 1
+      continue
+    }
+    if (ch === '\\') {
+      const next = cmd[i + 1]
+      if (next === undefined || ';&|<>`$(){}"\'\\'.includes(next)) return null
+      tok += ch
+      i += 1
+      continue
+    }
+    if (ch === '$' || ch === '`' || ch === '(' || ch === ')' || ch === '{' || ch === '}') return null
+    if (ch === '\n' || ch === '\r' || ch === '\0' || ch === ';') {
+      endSeg()
+      i += 1
+      continue
+    }
+    if (ch === '|') {
+      endSeg()
+      i += cmd[i + 1] === '|' ? 2 : 1
+      continue
+    }
+    if (ch === '&') {
+      if (cmd[i + 1] === '&') {
+        endSeg()
+        i += 2
+        continue
+      }
+      if (cmd[i + 1] === '>') return null // `&>file` — a redirect we do not model
+      endSeg()
+      i += 1
+      continue
+    }
+    if (ch === '>' || ch === '<') {
+      // `2>`, `>>`, `>&` all start here. A bare digit glued to the operator is an
+      // fd; anything else glued to it is not a redirect we can read.
+      if (tok !== '' && !/^\d+$/.test(tok)) return null
+      tok = ''
+      let j = i + 1
+      if (cmd[j] === '>' || cmd[j] === '&') j += 1
+      while (cmd[j] === ' ' || cmd[j] === '\t') j += 1
+      let target = ''
+      while (j < cmd.length && !/[\s;&|<>`$(){}'"]/.test(cmd[j]!)) {
+        target += cmd[j]
+        j += 1
+      }
+      if (!isSafeRedirectTarget(target)) return null
+      i = j
+      continue
+    }
+    if (ch === ' ' || ch === '\t') {
+      endTok()
+      i += 1
+      continue
+    }
+    tok += ch
+    i += 1
+  }
+  if (quote !== null) return null
+  endSeg()
+  return out.length > 0 ? out : null
+}
 
 function looksLikePath(token: string): boolean {
   return (
@@ -1392,30 +1524,37 @@ function looksLikePath(token: string): boolean {
 }
 
 /**
- * The path tokens of a single read-only shell invocation, or null when the
- * command is not a pure read. Wave 4 高-1: the caller resolves each token and
- * trusts only the app's own read roots — a read bin does NOT make an arbitrary
- * path (`cat .npmrc`, `grep -r secret /Users/yi`) workspace-contained.
+ * The path tokens of a read-only shell line, or null when the line is not a pure
+ * read. Wave 4 高-1: the caller resolves each token and trusts only the app's own
+ * read roots — a read bin does NOT make an arbitrary path (`cat .npmrc`,
+ * `grep -r secret /Users/yi`) workspace-contained.
+ *
+ * 2026-10-02 — EVERY segment must qualify, and that is the point: the relaxation
+ * that lets a pure read run outside the workspace was DEAD in practice, because
+ * real agent commands are `ls x | head; wc -l f`, not a single bare command.
+ * Requiring one bare command meant the check never fired, so every read outside
+ * the workspace kept escalating to a card — the exact complaint it was meant to fix.
  */
 function readOnlyShellPaths(cmd: string): string[] | null {
-  const trimmed = cmd.trim()
-  if (!trimmed) return null
-  if (SHELL_OPERATORS_RE.test(trimmed)) return null
-  const argv = trimmed.split(/\s+/)
-  const head = argv[0] ?? ''
-  // A path-qualified head (`./ls`, `/bin/cat`) is ambiguous and never trusted.
-  if (!head || head.includes('/') || head.includes('\\') || /^[A-Za-z]:/.test(head)) return null
-  const bin = head.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, '')
-  if (!READ_ONLY_SHELL_BINARIES.has(bin) && !SHA_SUM_RE.test(bin)) return null
+  const segments = shellSegments(cmd.trim())
+  if (segments === null) return null
   const paths: string[] = []
-  for (const token of argv.slice(1)) {
-    if (token.startsWith('-')) {
-      if (DESTRUCTIVE_FLAG_RE.test(token)) return null
-      continue
+  for (const argv of segments) {
+    const head = argv[0] ?? ''
+    // A path-qualified head (`./ls`, `/bin/cat`), an assignment prefix
+    // (`SKILL=… ls`) or an empty segment is ambiguous and never trusted.
+    if (!head || head.includes('/') || head.includes('\\') || head.includes('=') || /^[A-Za-z]:/.test(head)) return null
+    const bin = head.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, '')
+    if (!READ_ONLY_SHELL_BINARIES.has(bin) && !SHA_SUM_RE.test(bin)) return null
+    for (const token of argv.slice(1)) {
+      if (token.startsWith('-')) {
+        if (DESTRUCTIVE_FLAG_RE.test(token)) return null
+        continue
+      }
+      if (token.startsWith('~')) return null // shell-expanded home is not inspectable by rule
+      if (token.includes('://')) return null // a URL argument is a network target
+      paths.push(token)
     }
-    if (token.startsWith('~')) return null // shell-expanded home is not inspectable by rule
-    if (token.includes('://')) return null // a URL argument is a network target
-    paths.push(token)
   }
   return paths
 }
