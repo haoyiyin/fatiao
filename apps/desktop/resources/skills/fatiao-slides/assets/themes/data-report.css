@@ -1,0 +1,21 @@
+/* theme: data-report — 数据报告：等宽标签 + 冷静表格色 | Strictly avoid: source-less fake precision, rainbow chart series, decorative full-bleed imagery. */
+:root{
+  --bg:#ffffff;--bg-soft:#f4f6f8;--surface:#ffffff;--surface-2:#eef1f4;
+  --border:rgba(20,40,60,.14);--border-strong:rgba(20,40,60,.3);
+  --text-1:#0f1c26;--text-2:#41525f;--text-3:#7e8d99;
+  --accent:#0f766e;--accent-2:#1d4ed8;--accent-3:#b45309;
+  --good:#15803d;--warn:#b45309;--bad:#b91c1c;
+  --grad:linear-gradient(135deg,#0f766e,#1d4ed8);
+  --grad-soft:linear-gradient(135deg,#eef6f5,#e8eefb);
+  --radius:2px;--radius-sm:2px;--radius-lg:4px;
+  --shadow:none;--shadow-lg:0 1px 0 rgba(20,40,60,.12);
+  --font-sans:'Inter','Noto Sans SC',sans-serif;
+  --font-mono:'IBM Plex Mono','JetBrains Mono',monospace;
+  --font-display:'IBM Plex Mono', 'JetBrains Mono', 'Noto Sans SC', monospace;
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --fs-h1:60px;
+  --tracking-display:0.011em;
+  --chart-1:#0f766e;--chart-2:#1d4ed8;--chart-3:#b45309;--chart-4:#7e8d99;
+}
+.card{border:1px solid var(--border);box-shadow:none}
+.kicker{font-family:var(--font-mono);color:var(--accent);letter-spacing:.16em}

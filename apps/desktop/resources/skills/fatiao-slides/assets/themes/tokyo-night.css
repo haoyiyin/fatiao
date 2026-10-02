@@ -1,4 +1,4 @@
-/* theme: tokyo-night */
+/* theme: tokyo-night | Strictly avoid: warm whites, heavy saturation, serif display. */
 :root{
   --bg:#1a1b26;--bg-soft:#16161e;--surface:#24283b;--surface-2:#2f334d;
   --border:rgba(192,202,245,.12);--border-strong:rgba(192,202,245,.24);
@@ -11,4 +11,13 @@
   --shadow:0 10px 30px rgba(0,0,0,.45);
   --shadow-lg:0 24px 62px rgba(0,0,0,.6);
   --font-sans:'Inter','Noto Sans SC',sans-serif;
+}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --font-display:var(--font-sans);
+  --fs-h1:72px;
+  --tracking-display:-0.016em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
 }

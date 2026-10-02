@@ -1,4 +1,4 @@
-/* theme: dracula — dracula 深色 */
+/* theme: dracula — dracula 深色 | Strictly avoid: light backgrounds, low-saturation greys, serif display. */
 :root{
   --bg:#282a36;--bg-soft:#21222c;--surface:#343746;--surface-2:#44475a;
   --border:rgba(248,248,242,.12);--border-strong:rgba(248,248,242,.24);
@@ -11,4 +11,13 @@
   --shadow:0 10px 30px rgba(0,0,0,.4);
   --shadow-lg:0 22px 60px rgba(0,0,0,.55);
   --font-sans:'Inter','Noto Sans SC',sans-serif;
+}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --font-display:var(--font-sans);
+  --fs-h1:72px;
+  --tracking-display:-0.019em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
 }

@@ -1,4 +1,4 @@
-/* theme: blueprint — 蓝图工程 */
+/* theme: blueprint — 蓝图工程 | Strictly avoid: warm colour, serif type, soft rounded corners. */
 :root{
   --bg:#0b3a6f;--bg-soft:#0a3260;--surface:rgba(255,255,255,.06);--surface-2:rgba(255,255,255,.1);
   --border:rgba(190,220,255,.3);--border-strong:rgba(190,220,255,.55);
@@ -10,10 +10,18 @@
   --radius:2px;--radius-sm:2px;--radius-lg:4px;
   --shadow:none;--shadow-lg:0 16px 40px rgba(0,0,0,.3);
   --font-sans:'JetBrains Mono','IBM Plex Mono',monospace;
-  --font-display:'JetBrains Mono',monospace;
+  --font-display:'JetBrains Mono', 'Noto Sans SC', monospace;
 }
 body{background:
   linear-gradient(rgba(255,255,255,.06) 1px,transparent 1px) 0 0/40px 40px,
   linear-gradient(90deg,rgba(255,255,255,.06) 1px,transparent 1px) 0 0/40px 40px,
   #0b3a6f}
 .card{border:1px dashed rgba(190,220,255,.45);background:rgba(255,255,255,.04)}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'JetBrains Mono','IBM Plex Mono','Noto Sans SC',monospace;
+  --fs-h1:72px;
+  --tracking-display:0.015em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

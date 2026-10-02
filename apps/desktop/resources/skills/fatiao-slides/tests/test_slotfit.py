@@ -20,7 +20,6 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import slotfit  # noqa: E402
-import assemble_deck  # noqa: E402  (the `--style-slots` fill path)
 
 failures = 0
 
@@ -51,7 +50,7 @@ def mask_slot_text(html: str) -> str:
 
 # ── catalog ───────────────────────────────────────────────────────────────
 listing = slotfit.slots_listing()
-check("slots_listing covers exactly the two finished families",
+check("slots_listing covers exactly the shipped families",
       [x["family"] for x in listing] == FAMILIES, str([x["family"] for x in listing]))
 check("slots_listing carries template/slots/capacity",
       all({"template", "slots", "capacity"} <= set(x) for x in listing))
@@ -296,9 +295,9 @@ for spelling in ("single", "unquoted", "spaced"):
 # data-slot). This one rewrites **every** double-quoted attribute on the shipped
 # template - style, data-title, href, id, everything - so a matcher that only knows
 # `attr="..."` cannot slip back in unnoticed. The whole engine must read the same page:
-# the slot scan, the capacity findings, the `fill()` splice and `assemble_deck.fill_slots`
-# (the `--style-slots` path, whose own double-quote-only regex used to return the
-# section unfilled).
+# the slot scan, the capacity findings, the `fill()` splice and `slotfit.splice_section`
+# (the block-model splice path; assemble_deck's old double-quote-only fill helper used to
+# return the section unfilled).
 def requote_all(markup: str, spelling: str) -> str:
     """Rewrite every double-quoted attribute of `markup` in another HTML spelling."""
     pattern = re.compile(r'(?P<name>[a-zA-Z_:][-\w:.]*)\s*=\s*"(?P<value>[^"]*)"')
@@ -329,8 +328,8 @@ for spelling in ("single", "spaced", "unquoted"):
     refill = slotfit.fill("hero-number", {"metric": "87%", "headline": "续费率"})
     check(f"every-attribute {spelling} requote: fill() still splices its own template",
           refill.html.count('data-slot') == 4 and "87%" in refill.html)
-    spliced = assemble_deck.fill_slots(page, {"metric": "7x"})
-    check(f"every-attribute {spelling} requote: assemble_deck.fill_slots splices the slot",
+    spliced = slotfit.splice_section(page, {"metric": "7x"})
+    check(f"every-attribute {spelling} requote: slotfit.splice_section splices the slot",
           "7x" in spliced and ">42%<" not in spliced,
           spliced[spliced.find("data-slot"):][:70])
 
@@ -368,8 +367,8 @@ except ValueError as exc:
 check("entity-encoded attributes: capacity_report measures the copy",
       isinstance(entity_report.get("metric"), dict) and entity_report["metric"]["chars"] == 200,
       str(entity_report)[:200])
-entity_spliced = assemble_deck.fill_slots(hero_entity, {"metric": "7x"})
-check("entity-encoded attributes: assemble_deck.fill_slots splices the slot",
+entity_spliced = slotfit.splice_section(hero_entity, {"metric": "7x"})
+check("entity-encoded attributes: slotfit.splice_section splices the slot",
       "7x" in entity_spliced and ">42%<" not in entity_spliced,
       entity_spliced[entity_spliced.find("data-slot"):][:70])
 # The false-blocker half (B-NEW2): a *valid* page whose slot id is only entity-encoded
@@ -502,6 +501,43 @@ gate_single = subprocess.run([sys.executable, str(ROOT / "scripts" / "deck.py"),
                              encoding="utf-8", errors="replace")
 check("...including the single-quoted data-slot spelling (no quote-style escape)",
       gate_single.returncode == 1, (gate_single.stdout + gate_single.stderr)[-300:])
+
+# ── L5: narrative families added on top of the composition vocabulary ─────
+# The generic reverse-check above already covers ids/order/placeholder/fill round-trip for
+# every contract. These are the per-family capacity / validate / fill cases the L5 spec
+# asks for: a required slot dropped is a blocker, an over-capacity value is a max_chars
+# finding, and fill() substitutes in its own slot only.
+NEW_FAMILIES = ("agenda", "kpi-row", "funnel", "pyramid", "quote-portrait",
+                "timeline-vertical", "code-diff")
+check("every L5 narrative family has a slot contract",
+      set(NEW_FAMILIES) <= set(FAMILIES), str(sorted(set(NEW_FAMILIES) - set(FAMILIES))))
+
+for family in NEW_FAMILIES:
+    spec = slotfit.family_spec(family)
+    base = template_content(family)
+    check(f"{family}: shipped copy validates clean", slotfit.validate(base, family) == [],
+          str(slotfit.validate(base, family)))
+    required = next(s["id"] for s in spec["slots"] if s["required"])
+    missing = {k: v for k, v in base.items() if k != required}
+    missing_problems = slotfit.validate(missing, family)
+    check(f"{family}: dropping required {required!r} is a blocker",
+          any(p.rule == "slot.required" and p.slot == required and p.severity == "blocker"
+              for p in missing_problems), str(missing_problems))
+    widest = max(spec["slots"], key=lambda s: s["max_chars"])
+    over = dict(base, **{widest["id"]: "长" * (widest["max_chars"] + 40)})
+    over_rules = {p.rule for p in slotfit.validate(over, family)}
+    check(f"{family}: over-capacity {widest['id']!r} reports slot.max_chars",
+          "slot.max_chars" in over_rules, str(sorted(over_rules)))
+    filled = slotfit.fill(family, base)
+    check(f"{family}: fill round-trips the shipped copy byte-for-byte",
+          filled.html == slotfit.template_section(family) and not filled.degraded,
+          str(filled.problems))
+    first = spec["slots"][0]["id"]
+    swapped = slotfit.fill(family, dict(base, **{first: "替换文案"}))
+    check(f"{family}: fill substitutes {first!r} verbatim, geometry untouched",
+          "替换文案" in swapped.html and not swapped.degraded
+          and mask_slot_text(swapped.html) == mask_slot_text(slotfit.template_section(family)),
+          str(swapped.problems))
 
 # ── asym-2-1 geometry under a real re-fill ────────────────────────────────
 asym = template_content("asym-2-1")

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Issue #7 P0/P1 acceptance tests for the fatiao-slides entry point.
 
-Covers: doctor, stats, the filled cover slots + --check-copy (R05), lint --json /
+Covers: doctor, stats, the removal of the style picker (L1: `slots` / `--check-copy`
+rejected, no `cover-*.html` generator survives), lint --json /
 --fix-plan (R02), the P1 forwarding subcommands (R06 fit / R07 review / R08 emit+render),
 the inlining gate in `check` (R16) and the docs/scripts consistency gate (R03/R04).
 Every command runs through the real launcher so the interpreter-resolution path is
@@ -92,29 +93,23 @@ for key in ("themes", "families"):
     if key in pairs:
         check(f"stats {key} is a positive int", pairs[key].isdigit() and int(pairs[key]) > 0, pairs[key])
 
-# ── slots: filled covers, no edit pass, --check-copy clean ───────────────
-preview = tmp / "preview"
-slots = run("slots", "--title", "把一件事讲清楚", "--subtitle", "季度回顾", "--author", "发条",
-            "--date", "2026-09", "--out", str(preview), cwd=tmp)
-check("slots exits 0", slots.returncode == 0, slots.stderr[-200:])
-covers = sorted(preview.glob("cover-*.html"))
-check("slots writes three covers", len(covers) == 3, str(covers))
-check("slots writes slots.json", (preview / "slots.json").is_file())
-if covers:
-    first = covers[0].read_text(encoding="utf-8")
-    check("cover carries the real title (no edit pass)", "把一件事讲清楚" in first)
-    check("cover <title> is not the theme slug",
-          "<title>把一件事讲清楚</title>" in first and "Slides ·" not in first.split("</title>")[0])
-    check("fill_slots did not touch the canvas", 'class="deck"' in first and "1920" in first)
-copy = run("slots", "--check-copy", *[str(c) for c in covers], cwd=tmp)
-check("--check-copy passes on filled covers", copy.returncode == 0, copy.stderr[-200:])
-
-legacy = tmp / "legacy"
-run("slots", "--out", str(legacy), cwd=tmp)  # no copy: the old, theme-titled output
-legacy_covers = sorted(legacy.glob("cover-*.html"))
-legacy_check = run("slots", "--check-copy", *[str(c) for c in legacy_covers], cwd=tmp)
-check("--check-copy fails on unfilled covers (theme slug in <title>)",
-      legacy_check.returncode == 1 and "theme slug" in legacy_check.stderr, legacy_check.stderr[-200:])
+# ── the style picker is gone (L1) ─────────────────────────────────────
+# `slots` used to write three `preview/cover-N.html` files and `--check-copy` policed
+# their visible text. The whole flow is retired, so these are REVERSE assertions: the
+# subcommand must be rejected and no generator may survive in scripts/.
+gone = run("slots", "--out", str(tmp / "preview"), cwd=tmp)
+check("`slots` is no longer a subcommand (argparse rejects it)",
+      gone.returncode != 0 and "invalid choice" in gone.stderr, gone.stderr[-200:])
+gone_copy = run("slots", "--check-copy", str(tmp / "deck.html"), cwd=tmp)
+check("`slots --check-copy` is rejected too",
+      gone_copy.returncode != 0 and "invalid choice" in gone_copy.stderr, gone_copy.stderr[-200:])
+scripts_src = "\n".join(p.read_text(encoding="utf-8") for p in sorted((ROOT / "scripts").glob("*.py")))
+check("no script generates cover-*.html previews (or the slots.json index)",
+      "cover-{" not in scripts_src and "slots.json" not in scripts_src,
+      "a preview generator survived in scripts/")
+for _dead in ("write_style_slots", "pick_style_slots", "check_copy", "fill_slots",
+              "_expand_copy_paths", "cmd_slots", "_run_assemble_escaped"):
+    check(f"removed helper {_dead} is gone from scripts/", f"def {_dead}" not in scripts_src)
 
 # ── lint --json / --fix-plan ─────────────────────────────────────────────
 bad = tmp / "bad.html"
@@ -250,15 +245,15 @@ skill_text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
 pristine = cons.stat_claim_problems(skill_text, cat_stats, "SKILL.md")
 check("stats gate is clean on the pristine SKILL.md", pristine == [], str(pristine[:2]))
 for label, old, new in (
-    ("stats line families=20", "families=20", "families=19"),
-    ("bold **39 themes**", "**39 themes**", "**36 themes**"),
-    ("heading ### The 20 families", "### The 20 families", "### The 21 families"),
-    ("phrase 25 of the 39 themes", "25 of the 39 themes", "24 of the 39 themes"),
-    ("bold **54 single-page layouts**", "**54 single-page layouts**", "**53 single-page layouts**"),
-    ("bold id list all **39** ids", "lists all **39** ids", "lists all **36** ids"),
-    ("family-pages total", "the 20 are the 16 family pages", "the 21 are the 17 family pages"),
-    ("family-pages split", "the 16 family pages", "the 17 family pages"),
-    ("family-pages phrase replaced", "the 20 are the 16 family pages", "21 are the 17"),
+    ("stats line families=27", "families=27", "families=26"),
+    ("bold **39 themes**", "**52 themes**", "**36 themes**"),
+    ("heading ### The 27 families", "### The 27 families", "### The 28 families"),
+    ("phrase 25 of them carry their own display face", "38 of them carry their own display face", "24 of them carry their own display face"),
+    ("bold **61 single-page layouts**", "**61 single-page layouts**", "**60 single-page layouts**"),
+    ("bold id list all **39** ids", "lists all **52** ids", "lists all **36** ids"),
+    ("family-pages total", "The 27 are the 23 family pages", "The 28 are the 24 family pages"),
+    ("family-pages split", "the 23 family pages", "the 24 family pages"),
+    ("family-pages phrase replaced", "The 27 are the 23 family pages", "28 are the 24"),
 ):
     mutated = skill_text.replace(old, new)
     if mutated == skill_text:
@@ -319,7 +314,7 @@ check("check --limit 5 FILE works",
       limited.returncode == 0 and "not a file" not in limited.stderr, limited.stderr[-200:])
 check("check still fails the bad deck with --limit", run("check", str(bad), "--limit", "5").returncode == 1)
 
-# ── V5 repair r2: quote-aware image gate + R16 alt/4MB/24MB, slots CLI, title escape
+# ── V5 repair r2: quote-aware image gate + R16 alt/4MB/24MB ──
 img2 = tmp / "imggate2"
 img2.mkdir()
 (img2 / "shot.png").write_bytes(png)
@@ -367,21 +362,11 @@ check("check enforces the per-image 4MB budget (scaled)",
 check("check enforces the 24MB document budget (scaled)",
       any("document budget" in p for p in budget_problems), str(budget_problems))
 
-# `slots --theme` was accepted and silently dropped
-reject_dir = tmp / "slot-theme"
-theme_reject = run("slots", "--theme", "aurora", "--out", str(reject_dir), cwd=tmp)
-check("slots --theme is rejected, not silently ignored",
-      theme_reject.returncode == 2 and "not supported" in theme_reject.stderr, theme_reject.stderr[-200:])
-check("...and writes no covers", not reject_dir.exists())
-
-# `slots --title` must not break out of <title>
-escape_dir = tmp / "slot-escape"
-escape = run("slots", "--title", "</title><script>alert(1)</script>", "--out", str(escape_dir), cwd=tmp)
-escape_html = (escape_dir / "cover-1.html").read_text(encoding="utf-8") if escape_dir.is_dir() else ""
-check("slots escapes the <title> text",
-      escape.returncode == 0 and "<title>&lt;/title&gt;&lt;script&gt;" in escape_html,
-      escape.stderr[-200:])
-check("...and the payload never lands as a live element", "<script>alert(1)" not in escape_html)
+# (L1) `slots --theme` (rejected-and-silently-dropped) and `slots --title` (<title>
+# escaping) used to be asserted here. Both call a subcommand and an assemble_deck flag
+# that no longer exist, so the cases are deleted rather than kept ever-green. The
+# surviving reverse assertions live in the style-picker block above; no user copy
+# reaches <title> any more (scaffold generates it internally).
 
 # the starter carries prose <img> mentions and placeholders - the gate must stay quiet
 check("scaffold output still passes check", run("check", str(deck), cwd=tmp).returncode == 0)
@@ -697,7 +682,7 @@ check("SKILL.md Images bullet names the widened gate set truthfully",
       and "`inline` pass also cover" in images_bullet,
       images_bullet[:160])
 
-# ── D repair r6: srcset commas, --check-copy globs, inline masking, JSON truth ──
+# ── D repair r6: srcset commas, inline masking, JSON truth ──
 r6 = tmp / "r6"
 r6.mkdir()
 for name in ("a.png", "b.png", "draft.png", "btn.png", "bg.png", "poster.png"):
@@ -735,19 +720,9 @@ check("D-NEW1 inline rewrites both comma-separated candidates",
 check("D-NEW1 check -> inline -> check converges for the comma form",
       run("check", str(srcset_comma), cwd=r6).returncode == 0)
 
-# D-NEW2: cmd/PowerShell pass `preview/cover-*.html` literally; the tool must expand it.
-copy_preview = r6 / "preview"
-slots_run = run("slots", "--title", "R6", "--subtitle", "s", "--out", str(copy_preview), cwd=r6)
-check("D-NEW2 slots fixture wrote covers", slots_run.returncode == 0 and len(list(copy_preview.glob("cover-*.html"))) == 3,
-      slots_run.stderr[-200:])
-glob_copy = run("slots", "--check-copy", "preview/cover-*.html", cwd=r6)
-check("D-NEW2 --check-copy expands a literal glob (the documented Windows call)",
-      glob_copy.returncode == 0, glob_copy.stderr[-300:])
-dir_copy = run("slots", "--check-copy", "preview", cwd=r6)
-check("D-NEW2 --check-copy accepts the directory itself", dir_copy.returncode == 0, dir_copy.stderr[-300:])
-nomatch_copy = run("slots", "--check-copy", "preview/nope-*.html", cwd=r6)
-check("D-NEW2 a pattern that matches nothing still fails as 'not a file'",
-      nomatch_copy.returncode == 1 and "not a file" in nomatch_copy.stderr, nomatch_copy.stderr[-300:])
+# (L1) D-NEW2 used to pin `--check-copy`'s glob/directory expansion. The whole
+# capability is retired (`slots` is rejected above), so its cases are deleted rather
+# than kept ever-green.
 
 # D-NEW3: inline must mask comments/scripts the way check does.
 prose_only = r6_page(
@@ -1018,6 +993,142 @@ else:
     check("launcher gate fails when a call bypasses Invoke-DeckPython",
           any("outside Invoke-DeckPython" in p for p in cons._ps1_wrapper_problems(direct)),
           str(cons._ps1_wrapper_problems(direct)[:2]))
+
+# ── L6: restyle / swap / pages (single-page surgery) ─────────────────────
+# The three editing commands reuse deck.py's own loaders (`_style_block`, the
+# assemble_deck section loader, the slotfit contract helpers), so these cases run the
+# real subcommands end to end and assert both halves: the markup that changed and the
+# markup that was copied through untouched.
+edit_dir = tmp / "l6"
+edit_dir.mkdir()
+edit_deck = edit_dir / "deck.html"
+made = run("scaffold", "--audience", "tech-share", "--out", str(edit_deck), cwd=edit_dir)
+check("L6 fixture: scaffold writes a 5-page deck",
+      made.returncode == 0 and edit_deck.is_file(), made.stderr[-200:])
+
+def visible_text(path: Path) -> str:
+    text = path.read_text(encoding="utf-8")
+    head_end = text.index("</head>")  # a CSS comment mentions `<body`; only the tag counts
+    tag = re.search(r"<body\b[^>]*>", text[head_end:])
+    body = text[head_end + tag.end():] if tag else text
+    return " ".join(re.sub(r"<[^>]+>", " ", body).split())
+
+text_before = visible_text(edit_deck)
+
+restyled = edit_dir / "deck.aurora.html"
+rs = run("restyle", str(edit_deck), "--theme", "aurora", "--out", str(restyled), cwd=edit_dir)
+restyled_text = restyled.read_text(encoding="utf-8") if restyled.is_file() else ""
+check("restyle exits 0, writes the output and prints `wrote`",
+      rs.returncode == 0 and restyled.is_file() and "wrote" in rs.stdout, rs.stderr[-200:])
+check("restyle replaces the theme marker and not the content",
+      "/* theme: aurora" in restyled_text and "/* theme: poster-acid" not in restyled_text)
+check("restyle keeps every page's text identical", visible_text(restyled) == text_before)
+check("restyle output passes check", run("check", str(restyled), cwd=edit_dir).returncode == 0)
+rlist = run("restyle", "--list")
+check("restyle --list prints the theme ids", rlist.returncode == 0 and "aurora" in rlist.stdout,
+      rlist.stderr[-160:])
+check("restyle rejects an unknown theme with a coded error",
+      "E_THEME_UNKNOWN" in run("restyle", str(edit_deck), "--theme", "nope",
+                               "--out", str(edit_dir / "x.html"), cwd=edit_dir).stderr)
+check("restyle without --theme or --list is a coded usage error",
+      "E_USAGE" in run("restyle", str(edit_deck), "--out", str(edit_dir / "x.html"),
+                       cwd=edit_dir).stderr)
+nomarker = edit_dir / "nomarker.html"
+nomarker.write_text(
+    '<!doctype html><html><head><style>body{margin:0}</style></head><body>'
+    '<div class="deck"><section class="slide" data-page="1">x</section></div></body></html>',
+    encoding="utf-8",
+)
+check("restyle refuses a deck with no theme marker",
+      "E_DECK_NO_THEME_BLOCK" in run("restyle", str(nomarker), "--theme", "aurora",
+                                     "--out", str(edit_dir / "n.html"), cwd=edit_dir).stderr)
+default_rs = run("restyle", "deck.html", "--theme", "dracula", cwd=edit_dir)
+check("restyle default output is a sibling file, never the input",
+      default_rs.returncode == 0 and (edit_dir / "deck.restyle.html").is_file()
+      and "/* theme: poster-acid" in edit_deck.read_text(encoding="utf-8"),
+      default_rs.stderr[-200:])
+inplace_file = edit_dir / "inplace.html"
+shutil.copyfile(edit_deck, inplace_file)
+run("restyle", str(inplace_file), "--theme", "aurora", "--in-place", cwd=edit_dir)
+check("restyle --in-place overwrites the input file",
+      "/* theme: aurora" in inplace_file.read_text(encoding="utf-8"))
+
+# swap: craft a page whose slot ids partly overlap the target family (hero-number),
+# so the run exercises both the migrated and the dropped halves of the report.
+swap_src = edit_dir / "swap-src.html"
+custom_page = (
+    '<section data-page="2" class="slide" data-family="hero-number">\n'
+    '<div data-slot="metric">7x</div>\n'
+    '<h2 data-slot="headline">跨家族迁移</h2>\n'
+    '<p data-slot="wild">新家族没有这个槽位</p>\n'
+    '</section>'
+)
+custom_html, replaced = re.subn(r'<section data-page="2".*?</section>', custom_page,
+                                edit_deck.read_text(encoding="utf-8"), count=1, flags=re.S)
+check("L6 fixture: crafted swap source", replaced == 1)
+swap_src.write_text(custom_html, encoding="utf-8")
+swapped = edit_dir / "swapped.html"
+sw = run("swap", str(swap_src), "--slide", "2", "--family", "hero-number",
+         "--out", str(swapped), cwd=edit_dir)
+swapped_text = swapped.read_text(encoding="utf-8") if swapped.is_file() else ""
+check("swap migrates matching slots by data-slot id",
+      sw.returncode == 0 and "7x" in swapped_text and "跨家族迁移" in swapped_text,
+      sw.stderr[-200:])
+check("swap lists the dropped field on stderr", "dropped slot 'wild'" in sw.stderr, sw.stderr[-200:])
+check("swap does not silently keep the un-migratable text", "新家族没有这个槽位" not in swapped_text)
+check("swap output passes check", run("check", str(swapped), cwd=edit_dir).returncode == 0)
+check("swap out-of-range slide is a coded error",
+      "E_SLIDE_RANGE" in run("swap", str(edit_deck), "--slide", "99", "--family", "chart-bars",
+                             "--out", str(edit_dir / "s.html"), cwd=edit_dir).stderr)
+check("swap unknown family is a coded error",
+      "E_FAMILY_UNKNOWN" in run("swap", str(edit_deck), "--slide", "1", "--family", "nope-family",
+                                "--out", str(edit_dir / "s.html"), cwd=edit_dir).stderr)
+# A source page with no data-slot fields cannot be migrated at all; the run must say so
+# instead of replacing the page silently.
+noslot_src = edit_dir / "noslot-src.html"
+plain_page = ('<section data-page="2" class="slide"><h1>纯文本页</h1><p>没有槽位</p></section>')
+noslot_html, noslot_replaced = re.subn(r'<section data-page="2".*?</section>', plain_page,
+                                       edit_deck.read_text(encoding="utf-8"), count=1, flags=re.S)
+check("L6 fixture: crafted no-slot source", noslot_replaced == 1)
+noslot_src.write_text(noslot_html, encoding="utf-8")
+noslot = run("swap", str(noslot_src), "--slide", "2", "--family", "chart-bars",
+             "--out", str(edit_dir / "noslot.html"), cwd=edit_dir)
+check("swap warns when the source page has no data-slot fields",
+      noslot.returncode == 0 and "no data-slot fields" in noslot.stderr, noslot.stderr[-200:])
+
+# pages: move / delete / insert all renumber data-page continuously, and the result
+# still passes the real gate.
+def pages_of(path: Path) -> list[str]:
+    return re.findall(r'data-page="(\d+)"', path.read_text(encoding="utf-8"))
+
+pg_del = edit_dir / "pg-del.html"
+pd = run("pages", str(edit_deck), "--delete", "2", "--out", str(pg_del), cwd=edit_dir)
+check("pages --delete removes one page and renumbers continuously",
+      pd.returncode == 0 and pages_of(pg_del) == ["1", "2", "3", "4"], str(pages_of(pg_del)))
+check("pages --delete output passes check", run("check", str(pg_del), cwd=edit_dir).returncode == 0)
+pg_mv = edit_dir / "pg-mv.html"
+pm = run("pages", str(edit_deck), "--move", "1:3", "--out", str(pg_mv), cwd=edit_dir)
+check("pages --move renumbers continuously",
+      pm.returncode == 0 and pages_of(pg_mv) == ["1", "2", "3", "4", "5"], str(pages_of(pg_mv)))
+check("pages --move output passes check", run("check", str(pg_mv), cwd=edit_dir).returncode == 0)
+pg_ins = edit_dir / "pg-ins.html"
+pi_run = run("pages", str(edit_deck), "--insert", "3", "--family", "chart-bars",
+             "--out", str(pg_ins), cwd=edit_dir)
+check("pages --insert adds a page and renumbers continuously",
+      pi_run.returncode == 0 and pages_of(pg_ins) == ["1", "2", "3", "4", "5", "6"],
+      str(pages_of(pg_ins)))
+check("pages --insert output passes check", run("check", str(pg_ins), cwd=edit_dir).returncode == 0)
+check("pages --delete out of range is a coded error",
+      "E_SLIDE_RANGE" in run("pages", str(edit_deck), "--delete", "99",
+                             "--out", str(edit_dir / "p.html"), cwd=edit_dir).stderr)
+check("pages --move out of range is a coded error",
+      "E_SLIDE_RANGE" in run("pages", str(edit_deck), "--move", "0:1",
+                             "--out", str(edit_dir / "p.html"), cwd=edit_dir).stderr)
+check("pages --insert without --family is a coded error",
+      "E_USAGE" in run("pages", str(edit_deck), "--insert", "3",
+                       "--out", str(edit_dir / "p.html"), cwd=edit_dir).stderr)
+check("pages requires exactly one operation (argparse)",
+      run("pages", str(edit_deck), "--out", str(edit_dir / "p.html"), cwd=edit_dir).returncode == 2)
 
 print(f"\ntest_deck_entry: {'OK' if failures == 0 else str(failures) + ' FAILED'}")
 raise SystemExit(1 if failures else 0)

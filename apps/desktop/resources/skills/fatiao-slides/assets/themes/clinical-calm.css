@@ -1,0 +1,21 @@
+/* theme: clinical-calm — 医疗健康：清新薄荷 + 温和圆角 | Strictly avoid: red-cross motifs, fear-marketing colours, icon clutter. */
+:root{
+  --bg:#f2fbf8;--bg-soft:#e4f5ef;--surface:#ffffff;--surface-2:#e8f6f1;
+  --border:rgba(15,80,70,.14);--border-strong:rgba(15,80,70,.28);
+  --text-1:#10312b;--text-2:#33564e;--text-3:#6f8f88;
+  --accent:#0d9488;--accent-2:#2563eb;--accent-3:#f59e0b;
+  --good:#15803d;--warn:#d97706;--bad:#dc2626;
+  --grad:linear-gradient(135deg,#0d9488,#2563eb);
+  --grad-soft:linear-gradient(135deg,#e8f6f1,#e6effb);
+  --radius:16px;--radius-sm:10px;--radius-lg:24px;
+  --shadow:0 6px 20px rgba(15,80,70,.1);
+  --shadow-lg:0 20px 50px rgba(15,80,70,.16);
+  --font-sans:'Inter','Noto Sans SC',sans-serif;
+  --font-display:'Inter','Noto Sans SC',sans-serif;
+  --font-body:'Noto Sans SC','Inter',sans-serif;
+  --fs-h1:62px;
+  --tracking-display:-0.0045em;
+  --chart-1:#0d9488;--chart-2:#2563eb;--chart-3:#f59e0b;--chart-4:#6f8f88;
+}
+.card{border:1px solid var(--border)}
+.pill-accent{background:color-mix(in srgb,var(--accent) 12%,transparent)}

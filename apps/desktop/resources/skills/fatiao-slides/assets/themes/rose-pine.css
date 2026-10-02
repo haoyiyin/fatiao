@@ -1,4 +1,4 @@
-/* theme: rose-pine */
+/* theme: rose-pine | Strictly avoid: neon saturation, pure black, generic corporate blue. */
 :root{
   --bg:#191724;--bg-soft:#1f1d2e;--surface:#26233a;--surface-2:#2a2740;
   --border:rgba(224,222,244,.12);--border-strong:rgba(224,222,244,.24);
@@ -11,4 +11,13 @@
   --shadow:0 10px 30px rgba(0,0,0,.4);
   --shadow-lg:0 22px 58px rgba(0,0,0,.55);
   --font-sans:'Inter','Noto Sans SC',sans-serif;
+}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --font-display:var(--font-sans);
+  --fs-h1:72px;
+  --tracking-display:-0.014em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
 }

@@ -1,0 +1,21 @@
+/* theme: craft-market — 手作市集：牛皮纸暖调 + 圆角 + 大地色 | Strictly avoid: industrial cold grey, hard right angles, electronic blue. */
+:root{
+  --bg:#f7efe4;--bg-soft:#efe3d2;--surface:#fff8ee;--surface-2:#f2e6d4;
+  --border:rgba(80,55,30,.18);--border-strong:rgba(80,55,30,.36);
+  --text-1:#2e2419;--text-2:#5d4b36;--text-3:#948066;
+  --accent:#b45309;--accent-2:#4d7c5a;--accent-3:#9a3412;
+  --good:#4d7c5a;--warn:#b45309;--bad:#9a3412;
+  --grad:linear-gradient(135deg,#b45309,#4d7c5a);
+  --grad-soft:linear-gradient(135deg,#f7efe4,#efe3d2);
+  --radius:22px;--radius-sm:14px;--radius-lg:30px;
+  --shadow:0 10px 26px rgba(80,55,30,.12);
+  --shadow-lg:0 24px 56px rgba(80,55,30,.2);
+  --font-sans:'Noto Sans SC','Inter',sans-serif;
+  --font-display:'Space Grotesk','Inter','Noto Sans SC',sans-serif;
+  --font-body:'Noto Sans SC','Inter',sans-serif;
+  --fs-h1:70px;
+  --tracking-display:0.0145em;
+  --chart-1:#b45309;--chart-2:#4d7c5a;--chart-3:#9a3412;--chart-4:#948066;
+}
+.card{background:var(--surface);border:1px solid var(--border)}
+.kicker{color:var(--accent);letter-spacing:.16em}

@@ -1,0 +1,21 @@
+/* theme: sticky-notes — 手写便签：便签黄 + 手写体标题 + 圆角卡片 | Strictly avoid: formal corporate navy, sharp right angles, dense small type. */
+:root{
+  --bg:#fdf3d7;--bg-soft:#f8e9bd;--surface:#fffbea;--surface-2:#f9efc9;
+  --border:rgba(90,70,30,.22);--border-strong:rgba(90,70,30,.4);
+  --text-1:#3a2f1b;--text-2:#6b5a3a;--text-3:#a08d63;
+  --accent:#a8442a;--accent-2:#3d405b;--accent-3:#81b29a;
+  --good:#5a8f5a;--warn:#d99a2b;--bad:#c85a4a;
+  --grad:linear-gradient(135deg,#a8442a,#e0a05f);
+  --grad-soft:linear-gradient(135deg,#fdf3d7,#f8e9bd);
+  --radius:4px;--radius-sm:3px;--radius-lg:8px;
+  --shadow:2px 3px 0 rgba(90,70,30,.14);
+  --shadow-lg:5px 7px 0 rgba(90,70,30,.2);
+  --font-sans:'Inter','Noto Sans SC',sans-serif;
+  --font-display:cursive,'Noto Sans SC',sans-serif;
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --fs-h1:66px;
+  --tracking-display:0.0065em;
+  --chart-1:#a8442a;--chart-2:#3d405b;--chart-3:#81b29a;--chart-4:#a08d63;
+}
+.card{background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow)}
+.kicker{color:var(--accent-2)}

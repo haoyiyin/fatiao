@@ -1,0 +1,21 @@
+/* theme: deep-tech — 深色科技：冷蓝光 + 紫色辅助，克制发光 | Strictly avoid: pure black + pure white body text, stacked neon glows, decorative grid lines. */
+:root{
+  --bg:#070b14;--bg-soft:#0b1120;--surface:#0e1424;--surface-2:#141d33;
+  --border:rgba(120,160,220,.16);--border-strong:rgba(120,160,220,.32);
+  --text-1:#e6eefc;--text-2:#a9b8d4;--text-3:#63759a;
+  --accent:#38bdf8;--accent-2:#a78bfa;--accent-3:#22d3ee;
+  --good:#34d399;--warn:#fbbf24;--bad:#f87171;
+  --grad:linear-gradient(135deg,#38bdf8,#a78bfa);
+  --grad-soft:linear-gradient(135deg,#0e1424,#141d33);
+  --radius:12px;--radius-sm:8px;--radius-lg:20px;
+  --shadow:0 10px 30px rgba(0,0,0,.5);
+  --shadow-lg:0 26px 60px rgba(0,0,0,.65);
+  --font-sans:'Inter','Noto Sans SC',sans-serif;
+  --font-display:'Space Grotesk','Inter','Noto Sans SC',sans-serif;
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --fs-h1:70px;
+  --tracking-display:-0.0285em;
+  --chart-1:#38bdf8;--chart-2:#a78bfa;--chart-3:#22d3ee;--chart-4:#63759a;
+}
+.card{background:var(--surface);border:1px solid var(--border)}
+.gradient-text{background:var(--grad)}

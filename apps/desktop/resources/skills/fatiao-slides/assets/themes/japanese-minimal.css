@@ -1,4 +1,4 @@
-/* theme: japanese-minimal — 和风极简 */
+/* theme: japanese-minimal — 和风极简 | Strictly avoid: saturated colour blocks, heavy shadows, western display faces. */
 :root{
   --bg:#fafaf5;--bg-soft:#f2f0e6;--surface:#ffffff;--surface-2:#f5f3ea;
   --border:rgba(40,30,20,.1);--border-strong:rgba(40,30,20,.3);
@@ -19,3 +19,11 @@ h1.title,h2.title,.h1,.h2{font-weight:500;letter-spacing:.04em}
 .divider-accent{background:var(--accent);height:2px;width:48px}
 .kicker{color:var(--accent);letter-spacing:.2em}
 .slide{padding:96px 128px}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --fs-h1:72px;
+  --tracking-display:0.021em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

@@ -1,4 +1,4 @@
-/* theme: noir-brass — 深夜古典：Playfair Display 高对比衬线 + 黄铜色，等宽字体做标注 */
+/* theme: noir-brass — 深夜古典：Playfair Display 高对比衬线 + 黄铜色，等宽字体做标注 | Strictly avoid: bright white surfaces, neon colour, sans-serif display. */
 :root{
   --bg:#0e0e10;--bg-soft:#141418;--surface:#17171b;--surface-2:#1f1f24;
   --border:#2c2c33;--border-strong:#3a3a43;
@@ -18,3 +18,11 @@
 .kicker,.eyebrow{font-family:'IBM Plex Mono','JetBrains Mono',monospace;color:var(--accent);letter-spacing:.18em}
 .dim2,.mono{font-family:'IBM Plex Mono','JetBrains Mono',monospace}
 .divider-accent{height:2px;width:88px}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --fs-h1:72px;
+  --tracking-display:-0.012em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

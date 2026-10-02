@@ -1,9 +1,9 @@
-/* theme: retro-tv — 复古显像管 */
+/* theme: retro-tv — 复古显像管 | Strictly avoid: cool modern blues, flat white, sharp sans headlines. */
 :root{
   --bg:#f5ecd7;--bg-soft:#efe4c6;--surface:#fbf5e2;--surface-2:#efe3c2;
   --border:rgba(120,70,20,.22);--border-strong:rgba(120,70,20,.45);
   --text-1:#2a1a08;--text-2:#6b4a22;--text-3:#a68656;
-  --accent:#e67e14;--accent-2:#c73a1f;--accent-3:#f2b544;
+  --accent:#c76d11;--accent-2:#c73a1f;--accent-3:#f2b544;
   --good:#3e8940;--warn:#e67e14;--bad:#c73a1f;
   --grad:linear-gradient(135deg,#c73a1f,#e67e14 55%,#f2b544);
   --grad-soft:linear-gradient(135deg,#fde6c4,#fbd9a0);
@@ -20,3 +20,11 @@ body{background:
   background:repeating-linear-gradient(0deg,rgba(0,0,0,.035) 0 2px,transparent 2px 4px);z-index:1}
 .slide > *{position:relative;z-index:2}
 h1.title,.h1{color:var(--accent-2)}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --fs-h1:72px;
+  --tracking-display:0.003em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

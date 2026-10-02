@@ -1,4 +1,4 @@
-/* theme: bauhaus — 几何+原色 */
+/* theme: bauhaus — 几何+原色 | Strictly avoid: gradients, rounded corners, low-contrast pastel palettes. */
 :root{
   --bg:#f4efe3;--bg-soft:#e8e2d1;--surface:#ffffff;--surface-2:#f4efe3;
   --border:#111111;--border-strong:#111111;
@@ -10,7 +10,15 @@
   --radius:0;--radius-sm:0;--radius-lg:0;
   --shadow:4px 4px 0 #111;--shadow-lg:8px 8px 0 #111;
   --font-sans:'Space Grotesk','Inter','Noto Sans SC',sans-serif;
-  --font-display:'Archivo Black',sans-serif;
+  --font-display:'Archivo Black', 'Noto Sans SC', sans-serif;
   --letter-tight:-.03em;
 }
 .card{border:2px solid #111}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Space Grotesk','Inter','Noto Sans SC',sans-serif;
+  --fs-h1:72px;
+  --tracking-display:-0.021em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

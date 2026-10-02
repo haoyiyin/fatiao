@@ -1,4 +1,4 @@
-/* theme: xiaohongshu-white — 小红书白底高级感 */
+/* theme: xiaohongshu-white — 小红书白底高级感 | Strictly avoid: cold greys, heavy shadows, dark backgrounds. */
 :root{
   --bg:#fffdfb;--bg-soft:#fff6f1;--surface:#ffffff;--surface-2:#fff1ea;
   --border:rgba(60,30,20,.1);--border-strong:rgba(60,30,20,.22);
@@ -13,4 +13,12 @@
   --font-sans:'Noto Sans SC','Inter',sans-serif;
   --font-display:'Noto Serif SC','Playfair Display',serif;
   --letter-tight:-.02em;
+}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Noto Sans SC','Inter',sans-serif;
+  --fs-h1:72px;
+  --tracking-display:-0.002em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
 }

@@ -1,0 +1,22 @@
+/* theme: paper-ink — 极简白：暖纸底 + 衬线标题的克制版 | Strictly avoid: grey text on grey fill, more than three weights, decorative shadows. */
+:root{
+  --bg:#fcfcfa;--bg-soft:#f4f4f0;--surface:#ffffff;--surface-2:#f1f1ec;
+  --border:rgba(20,22,26,.1);--border-strong:rgba(20,22,26,.22);
+  --text-1:#14161a;--text-2:#53575f;--text-3:#9a9ea6;
+  --accent:#14161a;--accent-2:#6b7280;--accent-3:#b45309;
+  --good:#15803d;--warn:#b45309;--bad:#b91c1c;
+  --grad:linear-gradient(135deg,#14161a,#6b7280);
+  --grad-soft:linear-gradient(135deg,#f7f7f4,#ecece6);
+  --radius:6px;--radius-sm:4px;--radius-lg:10px;
+  --shadow:0 1px 2px rgba(20,22,26,.04);
+  --shadow-lg:0 16px 40px rgba(20,22,26,.08);
+  --font-sans:'Inter','Noto Sans SC',sans-serif;
+  --font-serif:'Playfair Display','Noto Serif SC',serif;
+  --font-display:'Playfair Display','Noto Serif SC',serif;
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --fs-h1:74px;
+  --tracking-display:-0.0295em;
+  --chart-1:#14161a;--chart-2:#6b7280;--chart-3:#b45309;--chart-4:#9a9ea6;
+}
+h1.title,.h1,h2.title,.h2{font-weight:600}
+.card{border:1px solid var(--border);box-shadow:none}

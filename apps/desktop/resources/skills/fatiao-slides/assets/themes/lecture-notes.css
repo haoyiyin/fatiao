@@ -1,0 +1,23 @@
+/* theme: lecture-notes — 教育讲义：清晰层级 + 板书感重点 | Strictly avoid: wall-to-wall formulas with no margin, low-contrast yellow-on-white, more than two highlight colours. */
+:root{
+  --bg:#f7f9fc;--bg-soft:#eef3fb;--surface:#ffffff;--surface-2:#e9f0fa;
+  --border:rgba(30,60,110,.14);--border-strong:rgba(30,60,110,.28);
+  --text-1:#12233d;--text-2:#3f5573;--text-3:#7b8ca6;
+  --accent:#2563eb;--accent-2:#f59e0b;--accent-3:#0d9488;
+  --good:#15803d;--warn:#d97706;--bad:#dc2626;
+  --grad:linear-gradient(135deg,#2563eb,#0d9488);
+  --grad-soft:linear-gradient(135deg,#eef3fb,#e6f5f2);
+  --radius:10px;--radius-sm:6px;--radius-lg:16px;
+  --shadow:0 2px 8px rgba(30,60,110,.08);
+  --shadow-lg:0 14px 40px rgba(30,60,110,.14);
+  --font-sans:'Inter','Noto Sans SC',sans-serif;
+  --font-display:'Space Grotesk','Inter','Noto Sans SC',sans-serif;
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --fs-h1:68px;
+  --tracking-display:-0.0235em;
+  --chart-1:#2563eb;--chart-2:#f59e0b;--chart-3:#0d9488;--chart-4:#7b8ca6;
+}
+h1.title,.h1{font-weight:800}
+h2.title,.h2{font-family:var(--font-body)}
+.card{border:1px solid var(--border)}
+.kicker{color:var(--accent-2);letter-spacing:.14em}

@@ -1,4 +1,4 @@
-/* theme: arctic-cool — 冷色调 蓝/青/石板灰 */
+/* theme: arctic-cool — 冷色调 蓝/青/石板灰 | Strictly avoid: warm hues, heavy saturation, dark backgrounds. */
 :root{
   --bg:#f2f6fb;--bg-soft:#e7eef7;--surface:#ffffff;--surface-2:#edf3fa;
   --border:rgba(40,70,110,.12);--border-strong:rgba(40,70,110,.24);
@@ -11,4 +11,13 @@
   --shadow:0 10px 28px rgba(40,70,110,.12);
   --shadow-lg:0 24px 60px rgba(40,70,110,.18);
   --font-sans:'Inter','Noto Sans SC',sans-serif;
+}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --font-display:var(--font-sans);
+  --fs-h1:72px;
+  --tracking-display:-0.011em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
 }

@@ -1,0 +1,14 @@
+{
+  "family": "pyramid",
+  "template": "templates/single-page/pyramid.html",
+  "slots": [
+    {"id": "heading", "required": true, "kind": "text", "max_chars": 22, "max_lines": 2, "role": "headline", "token": "--text-1"},
+    {"id": "lede", "required": false, "kind": "text", "max_chars": 48, "max_lines": 2, "role": "lede", "token": "--text-2"},
+    {"id": "level-1", "required": true, "kind": "text", "max_chars": 14, "max_lines": 1, "role": "label", "token": "--text-1"},
+    {"id": "level-2", "required": true, "kind": "text", "max_chars": 14, "max_lines": 1, "role": "label", "token": "--text-1"},
+    {"id": "level-3", "required": false, "kind": "text", "max_chars": 14, "max_lines": 1, "role": "label", "token": "--text-1"},
+    {"id": "level-4", "required": false, "kind": "text", "max_chars": 14, "max_lines": 1, "role": "label", "token": "--text-1"},
+    {"id": "note", "required": false, "kind": "text", "max_chars": 40, "max_lines": 2, "role": "source", "token": "--text-3"}
+  ],
+  "capacity": {"fill_ratio_min": 0.3, "fill_ratio_max": 0.85}
+}

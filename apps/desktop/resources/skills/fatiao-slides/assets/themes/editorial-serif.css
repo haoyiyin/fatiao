@@ -1,4 +1,4 @@
-/* theme: editorial-serif — 杂志风衬线，高级 */
+/* theme: editorial-serif — 杂志风衬线，高级 | Strictly avoid: sans-serif headlines, neon accents, rounded cards. */
 :root{
   --bg:#faf7f2;--bg-soft:#f3efe6;--surface:#ffffff;--surface-2:#f7f2e8;
   --border:rgba(40,28,18,.12);--border-strong:rgba(40,28,18,.24);
@@ -16,3 +16,11 @@
   --letter-tight:-.02em;
 }
 .h1,.h2,h1.title,h2.title{font-style:italic;font-weight:600}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Playfair Display','Noto Serif SC',serif;
+  --fs-h1:72px;
+  --tracking-display:-0.001em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

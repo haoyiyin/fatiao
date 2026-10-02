@@ -1,4 +1,4 @@
-/* theme: engineering-whiteprint — 工程白图 */
+/* theme: engineering-whiteprint — 工程白图 | Strictly avoid: decorative serif type, colour accents, rounded corners. */
 :root{
   --bg:#ffffff;--bg-soft:#f8fafc;--surface:#ffffff;--surface-2:#f4f7fb;
   --border:rgba(10,30,70,.22);--border-strong:#0a1e46;
@@ -12,7 +12,7 @@
   --shadow-lg:0 0 0 1px var(--border-strong);
   --font-sans:'Inter','Noto Sans SC',sans-serif;
   --font-mono:'JetBrains Mono','IBM Plex Mono',monospace;
-  --font-display:'JetBrains Mono','Inter',monospace;
+  --font-display:'JetBrains Mono', 'Inter', 'Noto Sans SC', monospace;
 }
 body{background:
   repeating-linear-gradient(0deg,rgba(10,30,70,.07) 0 1px,transparent 1px 40px),
@@ -24,3 +24,11 @@ body{background:
 .kicker{font-family:var(--font-mono);color:var(--accent-2);letter-spacing:.18em}
 h1.title,h2.title,.h1,.h2{font-weight:600}
 .pill{font-family:var(--font-mono);border:1px solid var(--border-strong);border-radius:0}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --fs-h1:72px;
+  --tracking-display:0.013em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

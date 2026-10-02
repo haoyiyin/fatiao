@@ -1,4 +1,4 @@
-/* theme: pitch-deck-vc — YC 风融资 pitch */
+/* theme: pitch-deck-vc — YC 风融资 pitch | Strictly avoid: busy decoration, dark backgrounds, more than one gradient accent. */
 :root{
   --bg:#ffffff;--bg-soft:#fafbfc;--surface:#ffffff;--surface-2:#f5f7fa;
   --border:rgba(20,30,50,.1);--border-strong:rgba(20,30,50,.22);
@@ -15,7 +15,16 @@
 }
 .slide{padding:88px 120px}
 h1.title,.h1{font-weight:800;letter-spacing:-.035em}
-h1.title .gradient-text,.h1 .gradient-text{background:var(--grad);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+/* background-clip:text is banned by H1: Chromium print paints a stray strip and the PPTX loses
+   the gradient. Keep the YC gradient as a divider / solid accent instead of gradient text. */
 .card{border:1px solid var(--border)}
 .divider-accent{background:var(--grad);height:4px;width:64px;border-radius:2px}
-.kicker{background:var(--grad);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;color:transparent}
+.kicker{color:var(--accent-2)}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --fs-h1:72px;
+  --tracking-display:-0.034em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

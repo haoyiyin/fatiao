@@ -1,4 +1,4 @@
-/* theme: sunset-warm — 暖色调 橘/珊瑚/琥珀 */
+/* theme: sunset-warm — 暖色调 橘/珊瑚/琥珀 | Strictly avoid: cool blues, muted greys, harsh contrast. */
 :root{
   --bg:#fff7ef;--bg-soft:#ffeedc;--surface:#ffffff;--surface-2:#fff2e0;
   --border:rgba(120,60,20,.12);--border-strong:rgba(120,60,20,.22);
@@ -11,4 +11,13 @@
   --shadow:0 12px 32px rgba(227,106,45,.16);
   --shadow-lg:0 24px 64px rgba(227,106,45,.22);
   --font-sans:'Inter','Noto Sans SC',sans-serif;
+}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --font-display:var(--font-sans);
+  --fs-h1:72px;
+  --tracking-display:0.007em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
 }

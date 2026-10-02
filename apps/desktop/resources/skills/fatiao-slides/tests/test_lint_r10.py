@@ -1244,6 +1244,225 @@ check("H7 folds a 9-deep content-free wrapper chain (no depth cap)",
 check("constraints.md documents the fourth re-audit behaviour",
       all(term in doc for term in ("css escapes", "element-local", "`inset`", "@media")), "")
 
+# ── 11. quality gates (Q1-Q4): fire on a violation, stay quiet on a clean page ──
+check("RULE_ORDER still holds exactly H1-H8 (check_consistency derives the doc range from it)",
+      lint.RULE_ORDER == ["H1", "H2", "H3a", "H3b", "H3c", "H3d", "H4", "H5", "H6", "H7", "H8"],
+      str(lint.RULE_ORDER))
+check("the quality gates live in their own list, apart from RULE_ORDER",
+      getattr(lint, "QUALITY_RULE_ORDER", None) == ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8"],
+      str(getattr(lint, "QUALITY_RULE_ORDER", None)))
+
+# 10a. Q1 contrast: resolved through the class + var() + !important route, measured in the --json.
+Q1_VIOLATION = (
+    '<!doctype html><html><head><meta charset="utf-8"><style>'
+    ':root{--bg:#ffffff;--text-1:#111216;--lo:#c9c9c9}'
+    '.deck{position:relative;width:1920px;height:1080px;overflow:hidden;background:var(--bg)}'
+    '.slide{position:absolute;inset:0}'
+    'h1{font-size:72px;color:var(--text-1)}'
+    '.lede{font-size:22px;color:var(--lo)!important}'
+    '</style></head><body><div class="deck">'
+    '<section class="slide" data-page="1"><h1>Title</h1>'
+    '<p class="lede">This body copy is too light to read.</p></section>'
+    '</div></body></html>')
+q1_file = tmp / "q1-contrast.html"
+q1_file.write_text(Q1_VIOLATION, encoding="utf-8")
+q1_run = run(q1_file)
+check("Q1 fires on low-contrast body copy", q1_run.returncode == 1 and "[Q1]" in q1_run.stdout,
+      q1_run.stdout)
+q1_json = subprocess.run([sys.executable, str(LINT), str(q1_file), "--json"],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace")
+try:
+    q1_payload = json.loads(q1_json.stdout)
+except Exception as exc:  # noqa: BLE001
+    q1_payload = {}
+    print("q1 json parse error:", exc)
+q1_issue = next((i for i in q1_payload.get("files", [{}])[0].get("issues", [])
+                 if i.get("rule") == "Q1"), {})
+check("Q1 --json carries measured ratio + fg + bg",
+      q1_issue.get("measured", {}).get("ratio", 99) < 4.5
+      and q1_issue.get("measured", {}).get("fg") and q1_issue.get("measured", {}).get("bg"),
+      str(q1_issue.get("measured")))
+check("Q1 reads the resolved class/var()/!important declaration, not the raw text",
+      "c9c9c9" in q1_run.stdout and "ffffff" in q1_run.stdout, q1_run.stdout)
+check("lint --json carries per-page richness/density metrics (new key)",
+      bool(q1_payload.get("files", [{}])[0].get("metrics")),
+      str(q1_payload.get("files", [{}])[0].get("metrics")))
+q1_ok = tmp / "q1-ok.html"
+q1_ok.write_text(Q1_VIOLATION.replace("--lo:#c9c9c9", "--lo:#3a3a3a"), encoding="utf-8")
+check("Q1 stays quiet on compliant contrast", run(q1_ok).returncode == 0, run(q1_ok).stdout)
+
+# 10b. Q2 type scale: body below the 16px floor fires; 16px body and a 12px caption pass.
+Q2_BASE = (
+    '<!doctype html><html><head><meta charset="utf-8"><style>'
+    ':root{--bg:#0b0b0f;--text-1:#ffffff;--fs-body:16px;--fs-caption:12px}'
+    '.deck{position:relative;width:1920px;height:1080px;overflow:hidden;background:var(--bg)}'
+    '.slide{position:absolute;inset:0}'
+    'h1{font-size:72px;color:var(--text-1)}'
+    '.body{font-size:%dpx;color:var(--text-1)}'
+    '.cap{font-size:11px;color:var(--text-1)}'
+    '</style></head><body><div class="deck">'
+    '<section class="slide" data-page="1"><h1>Title</h1>'
+    '<p class="body">Body copy.</p><p class="cap mono">caption</p></section>'
+    '</div></body></html>')
+q2_bad = tmp / "q2-typescale.html"
+q2_bad.write_text(Q2_BASE % 14, encoding="utf-8")
+q2_run = run(q2_bad)
+check("Q2 fires on body copy below the 16px floor",
+      q2_run.returncode == 1 and "[Q2]" in q2_run.stdout, q2_run.stdout)
+check("Q2 fires on a caption below the 12px caption floor",
+      q2_run.stdout.count("[Q2]") >= 2, q2_run.stdout)
+q2_ok = tmp / "q2-ok.html"
+q2_ok.write_text((Q2_BASE % 16).replace(".cap{font-size:11px", ".cap{font-size:12px"), encoding="utf-8")
+check("Q2 stays quiet at 16px body / 12px caption", run(q2_ok).returncode == 0, run(q2_ok).stdout)
+
+# 10c. Q3 diversity: repeated/adjacent families, equal-card grid and identical density fire.
+Q3_VIOLATION = ('<!doctype html><html><head></head><body><div class="deck">'
+                '<section class="slide" data-page="1"><h1>One</h1></section>'
+                '<section class="slide" data-page="2"><h1>Two</h1></section>'
+                '<section class="slide" data-page="3"><h1>Three</h1></section>'
+                '</div></body></html>')
+q3_bad = tmp / "q3-diversity.html"
+q3_bad.write_text(Q3_VIOLATION, encoding="utf-8")
+q3_run = run(q3_bad)
+check("Q3 fires when families repeat",
+      q3_run.returncode == 1 and "[Q3]" in q3_run.stdout, q3_run.stdout)
+check("Q3 flags the adjacent twin and the identical density",
+      "adjacent" in q3_run.stdout and "identical density" in q3_run.stdout, q3_run.stdout)
+q3_ok = tmp / "q3-ok.html"
+q3_ok.write_text('<!doctype html><html><head></head><body><div class="deck">'
+                 '<section class="slide" data-page="1" data-family="cover"><h1>One</h1></section>'
+                 '<section class="slide" data-page="2" data-family="split"><h2>Two</h2>'
+                 '<p>A different shape with far more copy on the page.</p></section>'
+                 '<section class="slide" data-page="3" data-family="list"><ul>'
+                 '<li>alpha</li><li>beta</li></ul></section>'
+                 '</div></body></html>', encoding="utf-8")
+check("Q3 stays quiet on a varied three-family deck", run(q3_ok).returncode == 0, run(q3_ok).stdout)
+Q3_GRID = ('<!doctype html><html><head></head><body><div class="deck">'
+           '<section class="slide" data-page="1" data-family="a"><h1>One</h1></section>'
+           '<section class="slide" data-page="2" data-family="b"><div class="grid g3">'
+           '<div class="card">a</div><div class="card">b</div><div class="card">c</div>'
+           '</div></section>'
+           '<section class="slide" data-page="3" data-family="c"><div class="grid g3">'
+           '<div class="card">a</div><div class="card">b</div><div class="card">c</div>'
+           '</div></section></div></body></html>')
+q3_grid = tmp / "q3-grid.html"
+q3_grid.write_text(Q3_GRID, encoding="utf-8")
+check("Q3 fires on an equal-card grid (twice, and on page 2)",
+      run(q3_grid).returncode == 1 and "equal-card grid" in run(q3_grid).stdout
+      and "page 2" in run(q3_grid).stdout, run(q3_grid).stdout)
+q3_grid_ok = tmp / "q3-grid-ok.html"
+q3_grid_ok.write_text('<!doctype html><html><head></head><body><div class="deck">'
+                      '<section class="slide" data-page="1" data-family="a"><h1>One</h1></section>'
+                      '<section class="slide" data-page="2" data-family="b"><h2>Two</h2>'
+                      '<p>A different shape with far more copy on the page.</p></section>'
+                      '<section class="slide" data-page="3" data-family="c"><div class="grid g3">'
+                      '<div class="card">a</div><div class="card">b</div>'
+                      '<div class="card">c</div></div></section>'
+                      '</div></body></html>', encoding="utf-8")
+check("Q3 allows a single equal-card grid (not on page 2)",
+      run(q3_grid_ok).returncode == 0, run(q3_grid_ok).stdout)
+tenv = tmp / "templates" / "full-decks" / "dup" / "index.html"
+tenv.parent.mkdir(parents=True, exist_ok=True)
+tenv.write_text(Q3_VIOLATION, encoding="utf-8")
+check("Q3 is exempt for the skill's own templates/ catalog (check_consistency owns it)",
+      run(tenv).returncode == 0, run(tenv).stdout)
+
+# 10d. Q4 content: filler, unsourced growth figure and a topic-label title fire; a sourced,
+# verb-led page passes.
+Q4_VIOLATION = ('<!doctype html><html><head></head><body><div class="deck">'
+                '<section class="slide" data-page="1"><h1>\u5173\u4e8e\u6211\u4eec</h1>'
+                '<p>\u6211\u4eec\u5c06\u5168\u65b9\u4f4d\u8d4b\u80fd\u751f\u6001\uff0c'
+                '\u589e\u957f 37.2%\u3002</p></section></div></body></html>')
+q4_bad = tmp / "q4-content.html"
+q4_bad.write_text(Q4_VIOLATION, encoding="utf-8")
+q4_run = run(q4_bad)
+check("Q4 fires on filler + unsourced growth + topic label",
+      q4_run.returncode == 1 and q4_run.stdout.count("[Q4]") >= 3, q4_run.stdout)
+q4_ok = tmp / "q4-ok.html"
+q4_ok.write_text('<!doctype html><html><head></head><body><div class="deck">'
+                 '<section class="slide" data-page="1"><h1>\u652f\u4ed8\u8f6c\u5316\u7387\u56de\u5230 3.8%</h1>'
+                 '<p>\u6765\u6e90\uff1a\u8d22\u52a1 2026-07\u3002</p></section>'
+                 '</div></body></html>', encoding="utf-8")
+check("Q4 stays quiet with a named source and no filler", run(q4_ok).returncode == 0, run(q4_ok).stdout)
+check("Q4 note: a KPI-table decimal is real data, not fake precision",
+      run(deck(S8 + '<h1>x</h1><p>\u652f\u4ed8\u8f6c\u5316\u7387 3.82%</p></section>')).returncode == 0,
+      "")
+
+# 10e. Q5-Q8 Chinese/Latin typography (L4). Fire on a violation, quiet on a compliant page.
+
+# Q5: a Chinese body paragraph with tight leading fires; 1.6 inherits and passes.
+Q5_BAD = deck(S8 + "<p class=\"t\">\u8fd9\u6bb5\u4e2d\u6587\u6b63\u6587\u884c\u8ddd\u592a\u7d27\uff0c\u8bfb\u8d77\u6765\u4f1a\u6324\u5728\u4e00\u8d77\u3002</p></section>",
+              ".t{font-size:18px;line-height:1.2}")
+q5_run = run(Q5_BAD)
+check("Q5 fires on Chinese body copy below the 1.5 line-height floor",
+      q5_run.returncode == 1 and "[Q5]" in q5_run.stdout, q5_run.stdout)
+q5_json = subprocess.run([sys.executable, str(LINT), str(Q5_BAD), "--json"],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace")
+q5_issue = next((i for i in json.loads(q5_json.stdout)["files"][0]["issues"] if i["rule"] == "Q5"), {})
+check("Q5 --json carries the measured line-height",
+      q5_issue.get("measured", {}).get("line_height") == 1.2, str(q5_issue))
+q5_ok = deck(S8 + "<p class=\"t\">\u8fd9\u6bb5\u4e2d\u6587\u6b63\u6587\u884c\u8ddd\u8206\u9002\u3002</p></section>",
+             ".t{font-size:18px;line-height:1.6}")
+check("Q5 stays quiet at the 1.6 body leading", run(q5_ok).returncode == 0, run(q5_ok).stdout)
+# A theme can lower --lh-body and inherit it: the gate must resolve the var() chain, not skip.
+q5_inherited = deck(S8 + "<p>\u8fd9\u6bb5\u4e2d\u6587\u6b63\u6587\u884c\u8ddd\u592a\u7d27\uff0c\u8bfb\u8d77\u6765\u4f1a\u6324\u5728\u4e00\u8d77\u3002</p></section>",
+                   ":root{--lh-body:1.2}body{line-height:var(--lh-body)}")
+check("Q5 reads an inherited line-height through a var() chain",
+      run(q5_inherited).returncode == 1 and "[Q5]" in run(q5_inherited).stdout, run(q5_inherited).stdout)
+
+# Q6: negative tracking on a small Chinese title fires; a display title (>=48px) defers to H3b.
+q6_bad = deck(S8 + '<h2 class="t">\u4e2d\u6807\u9898\u5b57\u8ddd\u6d4b\u8bd5</h2></section>',
+              ".t{font-size:38px;letter-spacing:-0.05em}")
+q6_run = run(q6_bad)
+check("Q6 fires on a negatively tracked Chinese title below 48px",
+      q6_run.returncode == 1 and "[Q6]" in q6_run.stdout, q6_run.stdout)
+q6_display = deck(S8 + '<h2 class="t">\u4e2d\u6807\u9898\u5b57\u8ddd\u6d4b\u8bd5</h2></section>',
+                  ".t{font-size:84px;letter-spacing:-0.03em}")
+check("Q6 allows a mild negative on a display-size Chinese title (H3b owns >=48px)",
+      run(q6_display).returncode == 0, run(q6_display).stdout)
+q6_ok = deck(S8 + '<h2 class="t">\u4e2d\u6807\u9898\u5b57\u8ddd\u6d4b\u8bd5</h2></section>',
+             ".t{font-size:38px;letter-spacing:0.01em}")
+check("Q6 stays quiet on a non-negative Chinese title", run(q6_ok).returncode == 0, run(q6_ok).stdout)
+
+# Q7: a Latin-only body stack on Chinese copy fires; adding Noto Sans SC passes.
+q7_bad = deck(S8 + '<p class="t">\u8fd9\u662f\u4e00\u6bb5\u4e2d\u6587\u6b63\u6587\u3002</p></section>',
+              ".t{font-size:18px;line-height:1.6;font-family:'Inter',sans-serif}")
+q7_run = run(q7_bad)
+check("Q7 fires when the Chinese body stack names no Chinese family",
+      q7_run.returncode == 1 and "[Q7]" in q7_run.stdout, q7_run.stdout)
+q7_ok = deck(S8 + '<p class="t">\u8fd9\u662f\u4e00\u6bb5\u4e2d\u6587\u6b63\u6587\u3002</p></section>',
+             ".t{font-size:18px;line-height:1.6;font-family:'Inter','Noto Sans SC',sans-serif}")
+check("Q7 stays quiet once the stack carries a Chinese family", run(q7_ok).returncode == 0, run(q7_ok).stdout)
+
+# Q8: mixed CJK/Latin at display size needs text-autospace on an assembled deck.
+def _assembled_q8(css_body: str) -> Path:
+    f = tmp / f"q8-{abs(hash(css_body)) % 100000}.html"
+    f.write_text(
+        '<!doctype html><html lang="zh-CN"><head><style>/* html-ppt :: base.css */\n'
+        '.deck{position:relative;width:1920px;height:1080px}'
+        '.slide{position:absolute;inset:0}'
+        f'{css_body}</style></head><body><div class="deck">'
+        '<section class="slide"><h1 class="t">\u53d1\u6761Fatiao\u624b\u518c</h1></section></div></body></html>',
+        encoding="utf-8")
+    return f
+
+q8_bad = _assembled_q8(".t{font-size:54px}")
+q8_run = run(q8_bad)
+check("Q8 fires on mixed CJK/Latin at display size without text-autospace",
+      q8_run.returncode == 1 and "[Q8]" in q8_run.stdout, q8_run.stdout)
+q8_ok = _assembled_q8("body{text-autospace:normal}\n.t{font-size:54px}")
+check("Q8 stays quiet when text-autospace:normal is declared", run(q8_ok).returncode == 0, run(q8_ok).stdout)
+q8_off = _assembled_q8("body{text-autospace:no-autospace}\n.t{font-size:54px}")
+check("Q8 fires on an explicit no-autospace override",
+      run(q8_off).returncode == 1 and "[Q8]" in run(q8_off).stdout, run(q8_off).stdout)
+# Allowlist: a bare (non-assembled) template has no resolvable cascade, so Q8 is silent.
+q8_bare = deck(S8 + '<h1 class="t" style="font-size:54px">\u53d1\u6761Fatiao\u624b\u518c</h1></section>')
+check("Q8 is silent on a bare template (no inlined design system to judge)",
+      run(q8_bare).returncode == 0, run(q8_bare).stdout)
+check("each new rule carries a fix hint and fix class",
+      all(lint.FIX_HINTS.get(r) and lint.FIX_CLASS_OF.get(r) for r in ("Q5", "Q6", "Q7", "Q8")),
+      "")
+
 print()
 if failures:
     print(f"test_lint_r10: {failures} failure(s)")

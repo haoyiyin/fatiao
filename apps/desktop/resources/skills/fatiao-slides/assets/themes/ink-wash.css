@@ -1,0 +1,22 @@
+/* theme: ink-wash — 水墨：墨黑 + 宣纸底 + 朱砂点题 | Strictly avoid: full-bleed heavy ink blocks, colour gradients, western display faces stealing the show. */
+:root{
+  --bg:#f6f4ef;--bg-soft:#ece9e1;--surface:#fffefb;--surface-2:#eeece4;
+  --border:rgba(28,28,28,.16);--border-strong:rgba(28,28,28,.34);
+  --text-1:#1c1c1c;--text-2:#4f4f4a;--text-3:#8c8a82;
+  --accent:#2f3542;--accent-2:#7d6b4f;--accent-3:#a8322a;
+  --good:#4a6b5a;--warn:#8a6a1a;--bad:#a8322a;
+  --grad:linear-gradient(135deg,#2f3542,#7d6b4f);
+  --grad-soft:linear-gradient(135deg,#f6f4ef,#ece9e1);
+  --radius:0px;--radius-sm:0px;--radius-lg:2px;
+  --shadow:none;--shadow-lg:0 1px 0 rgba(28,28,28,.14);
+  --font-sans:'Noto Sans SC','PingFang SC',sans-serif;
+  --font-serif:'Noto Serif SC',SimSun,serif;
+  --font-display:'Noto Serif SC',SimSun,serif;
+  --font-body:'Noto Sans SC','PingFang SC',sans-serif;
+  --fs-h1:80px;
+  --tracking-display:0.023em;
+  --chart-1:#2f3542;--chart-2:#7d6b4f;--chart-3:#a8322a;--chart-4:#8c8a82;
+}
+h1.title,.h1,h2.title,.h2{font-weight:500;letter-spacing:.04em}
+.card{border:1px solid var(--border);box-shadow:none}
+.divider-accent{background:var(--accent-3);height:2px;width:56px}

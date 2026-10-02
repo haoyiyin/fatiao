@@ -1,4 +1,4 @@
-/* theme: minimal-white — 极简白，克制高级 */
+/* theme: minimal-white — 极简白，克制高级 | Strictly avoid: decorative borders, colour accents, heavy shadows. */
 :root{
   --bg:#ffffff;--bg-soft:#fafafa;--surface:#ffffff;--surface-2:#f5f5f6;
   --border:rgba(17,18,22,.08);--border-strong:rgba(17,18,22,.16);
@@ -13,4 +13,12 @@
   --font-sans:'Inter','Noto Sans SC',sans-serif;
   --font-display:'Inter','Noto Sans SC',sans-serif;
   --letter-tight:-.035em;
+}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --fs-h1:72px;
+  --tracking-display:-0.031em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
 }

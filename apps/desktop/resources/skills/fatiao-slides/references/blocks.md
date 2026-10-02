@@ -27,13 +27,13 @@ the source of truth and HTML the derived artifact, or the other way round.
 {
   "version": 2,
   "width": 1920, "height": 1080,
-  "theme": "tokyo-night",           // 39 themes — store the id, not the file (deck.py themes)
+  "theme": "tokyo-night",           // 52 themes — store the id, not the file (deck.py themes)
   "shell": { "head": "<!doctype html>…", "tail": "…</html>\n" },  // the document around the pages
   "slides": [
     {
       "id": "s_001",
       "page": 1,                    // data-page; the render writes it back
-      "family": "hero-number",      // one of the 20 families, see layouts.md
+      "family": "hero-number",      // one of the 27 families, see layouts.md
       "prefix": "\n  ",             // whitespace before the section (round-trip fidelity)
       "source": "<section …>…</section>",  // the emitted markup; a hand-written JSON may omit it
       "blocks": [

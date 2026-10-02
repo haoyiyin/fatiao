@@ -1,4 +1,4 @@
-/* theme: cyberpunk-neon — 赛博朋克霓虹 */
+/* theme: cyberpunk-neon — 赛博朋克霓虹 | Strictly avoid: pale pastels, soft serif type, anything that does not glow. */
 :root{
   --bg:#000000;--bg-soft:#0a0a12;--surface:#0f0f1a;--surface-2:#14141f;
   --border:rgba(255,0,170,.25);--border-strong:rgba(0,240,255,.55);
@@ -11,7 +11,7 @@
   --shadow:0 0 0 1px rgba(255,43,214,.35),0 0 24px rgba(255,43,214,.35),0 0 48px rgba(0,240,255,.18);
   --shadow-lg:0 0 0 1px rgba(0,240,255,.5),0 0 40px rgba(0,240,255,.45),0 0 80px rgba(255,43,214,.3);
   --font-sans:'Inter','Noto Sans SC',sans-serif;
-  --font-display:'JetBrains Mono','IBM Plex Mono',monospace;
+  --font-display:'JetBrains Mono', 'IBM Plex Mono', 'Noto Sans SC', monospace;
 }
 body{background:
   radial-gradient(ellipse at 15% 0%,rgba(255,43,214,.22),transparent 60%),
@@ -21,3 +21,11 @@ h1.title,h2.title,.h1,.h2{text-shadow:0 0 12px rgba(255,43,214,.6),0 0 30px rgba
 .kicker{color:var(--accent-2);text-shadow:0 0 8px rgba(0,240,255,.6)}
 .card{background:rgba(15,15,26,.72);backdrop-filter:blur(8px)}
 .divider-accent{background:var(--grad);box-shadow:0 0 12px var(--accent)}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --fs-h1:72px;
+  --tracking-display:-0.006em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

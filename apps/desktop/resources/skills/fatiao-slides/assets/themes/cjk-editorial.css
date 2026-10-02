@@ -1,0 +1,24 @@
+/* theme: cjk-editorial — 中文杂志体：宋体标题 + 黑体正文 | Strictly avoid: sans-serif CJK headlines, gold-on-gold fuss, rounded cards. */
+:root{
+  --bg:#fbf8f2;--bg-soft:#f3ede1;--surface:#ffffff;--surface-2:#f6f0e6;
+  --border:rgba(60,40,25,.14);--border-strong:rgba(60,40,25,.3);
+  --text-1:#1a1613;--text-2:#4f463d;--text-3:#8b8177;
+  --accent:#b02418;--accent-2:#1f3a5f;--accent-3:#a8823c;
+  --good:#3f7d4f;--warn:#b07a1f;--bad:#b02418;
+  --grad:linear-gradient(135deg,#b02418,#1f3a5f);
+  --grad-soft:linear-gradient(135deg,#fbf8f2,#f3ede1);
+  --radius:0px;--radius-sm:0px;--radius-lg:0px;
+  --shadow:none;--shadow-lg:0 1px 0 rgba(60,40,25,.12);
+  --font-sans:'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif;
+  --font-serif:'Noto Serif SC',SimSun,Georgia,serif;
+  --font-display:'Noto Serif SC',SimSun,Georgia,serif;
+  --font-body:'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif;
+  --fs-h1:76px;
+  --tracking-display:0.001em;
+  --chart-1:#b02418;--chart-2:#1f3a5f;--chart-3:#a8823c;--chart-4:#8b8177;
+}
+h1.title,.h1,h2.title,.h2{font-weight:700}
+h1.title,.h1{letter-spacing:.02em}
+.card{border:1px solid var(--border);box-shadow:none}
+.divider-accent{background:var(--accent);height:3px;width:64px}
+.kicker{color:var(--accent);letter-spacing:.24em}

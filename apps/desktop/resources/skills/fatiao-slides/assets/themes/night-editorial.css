@@ -1,0 +1,22 @@
+/* theme: night-editorial — 深色杂志体：暖黑底 + 衬线标题 + 琥珀点缀 | Strictly avoid: bright white backgrounds, fluorescent clashes, sans-serif headlines. */
+:root{
+  --bg:#12100e;--bg-soft:#17140f;--surface:#1c1814;--surface-2:#241f19;
+  --border:rgba(224,200,160,.14);--border-strong:rgba(224,200,160,.3);
+  --text-1:#f0e7d8;--text-2:#c3b49c;--text-3:#867767;
+  --accent:#e0a458;--accent-2:#8fa6a0;--accent-3:#c96f5a;
+  --good:#7fa76a;--warn:#e0a458;--bad:#c96f5a;
+  --grad:linear-gradient(135deg,#e0a458,#c96f5a);
+  --grad-soft:linear-gradient(135deg,#1c1814,#241f19);
+  --radius:2px;--radius-sm:2px;--radius-lg:4px;
+  --shadow:none;--shadow-lg:0 24px 60px rgba(0,0,0,.55);
+  --font-sans:'Noto Sans SC','Inter',sans-serif;
+  --font-serif:'Noto Serif SC','Playfair Display',Georgia,serif;
+  --font-display:'Noto Serif SC','Playfair Display',Georgia,serif;
+  --font-body:'Noto Sans SC','Inter',sans-serif;
+  --fs-h1:76px;
+  --tracking-display:0.012em;
+  --chart-1:#e0a458;--chart-2:#8fa6a0;--chart-3:#c96f5a;--chart-4:#867767;
+}
+h1.title,.h1,h2.title,.h2{font-weight:700}
+.card{background:var(--surface);border:1px solid var(--border);box-shadow:none}
+.kicker{color:var(--accent);letter-spacing:.18em}

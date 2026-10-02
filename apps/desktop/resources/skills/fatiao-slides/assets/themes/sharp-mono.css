@@ -1,4 +1,4 @@
-/* theme: sharp-mono — 锐利黑白高对比 */
+/* theme: sharp-mono — 锐利黑白高对比 | Strictly avoid: colour accents, rounded corners, gradients, thin type. */
 :root{
   --bg:#ffffff;--bg-soft:#ffffff;--surface:#ffffff;--surface-2:#000000;
   --border:#000000;--border-strong:#000000;
@@ -10,8 +10,16 @@
   --radius:0;--radius-sm:0;--radius-lg:0;
   --shadow:4px 4px 0 #000;--shadow-lg:8px 8px 0 #000;
   --font-sans:'Archivo Black','Inter','Noto Sans SC',sans-serif;
-  --font-display:'Archivo Black',sans-serif;
+  --font-display:'Archivo Black', 'Noto Sans SC', sans-serif;
   --letter-tight:-.04em;
 }
 .h1,.h2,h1.title,h2.title{text-transform:uppercase}
 .card{border:2px solid #000}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Archivo Black','Inter','Noto Sans SC',sans-serif;
+  --fs-h1:72px;
+  --tracking-display:-0.036em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

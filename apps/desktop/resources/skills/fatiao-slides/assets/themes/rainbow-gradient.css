@@ -1,4 +1,4 @@
-/* theme: rainbow-gradient — 彩虹渐变点缀（白底） */
+/* theme: rainbow-gradient — 彩虹渐变点缀（白底） | Strictly avoid: monochrome restraint, dark backgrounds, heavy shadows. */
 :root{
   --bg:#ffffff;--bg-soft:#f8f8fb;--surface:#ffffff;--surface-2:#f4f4f8;
   --border:rgba(20,20,40,.08);--border-strong:rgba(20,20,40,.2);
@@ -14,3 +14,12 @@
 }
 .gradient-text{background-size:200% auto;animation:rbflow 6s linear infinite}
 @keyframes rbflow{to{background-position:200% 0}}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --font-display:var(--font-sans);
+  --fs-h1:72px;
+  --tracking-display:-0.008em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

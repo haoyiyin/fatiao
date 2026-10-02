@@ -1,4 +1,4 @@
-/* theme: vaporwave — 蒸汽波 */
+/* theme: vaporwave — 蒸汽波 | Strictly avoid: muted neutrals, sharp corners, corporate blues. */
 :root{
   --bg:#1a0938;--bg-soft:#261050;--surface:rgba(255,255,255,.06);--surface-2:rgba(255,255,255,.1);
   --border:rgba(255,110,199,.28);--border-strong:rgba(0,245,255,.5);
@@ -10,12 +10,20 @@
   --shadow:0 20px 60px rgba(255,110,199,.2),0 0 1px rgba(0,245,255,.6);
   --shadow-lg:0 30px 80px rgba(255,110,199,.3),0 0 2px rgba(0,245,255,.8);
   --font-sans:'Space Grotesk','Inter','Noto Sans SC',sans-serif;
-  --font-display:'Space Grotesk','Inter',sans-serif;
+  --font-display:'Space Grotesk', 'Inter', 'Noto Sans SC', sans-serif;
 }
 body{background:
   linear-gradient(180deg,#1a0938 0%,#3a0f5c 45%,#7a1f6b 85%,#e85d9c 100%),
   radial-gradient(ellipse at 50% 80%,rgba(0,245,255,.3),transparent 60%)}
-h1.title,.h1{background:var(--grad);-webkit-background-clip:text;background-clip:text;
-  -webkit-text-fill-color:transparent;color:transparent}
+/* background-clip:text is banned by H1: solid accent title, steam gradient kept on .divider-accent. */
+h1.title,.h1{color:var(--accent)}
 .card{backdrop-filter:blur(18px)}
 .divider-accent{background:var(--grad);height:4px;width:120px;box-shadow:0 0 20px var(--accent)}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Space Grotesk','Inter','Noto Sans SC',sans-serif;
+  --fs-h1:72px;
+  --tracking-display:-0.018em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

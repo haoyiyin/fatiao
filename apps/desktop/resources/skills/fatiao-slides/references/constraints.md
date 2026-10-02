@@ -1,7 +1,9 @@
 # Constraints — HARD vs FREE
 
-There are eight hard rules. Everything else is taste advice (see **FREE** below).
-`scripts/lint-deck.py` (through `deck.py lint`) enforces **only** H1–H8 (fail-closed). Taste violations never
+There are eight hard **export** rules (H1–H8) and four hard **quality** gates (Q1–Q4). Everything else is
+taste advice (see **FREE** below).
+`scripts/lint-deck.py` (through `deck.py lint`) enforces **only** H1–H8 **and** Q1–Q4 (fail-closed); the two
+families print under different ids so a quality regression never changes the H totals. Taste violations never
 fail the lint. H5 is the canvas rule: pages loose in `<body>` are measured against the whole document, so the
 exported PPTX prints text on top of itself.
 
@@ -254,20 +256,73 @@ template's boxes are never the thing to resize (that is how the families drifted
 Failed export symptom if violated: text overruns its measured box, wraps over the next block, and the
 PPTX prints overlapping lines exactly where the browser had fitted them.
 
+---
+
+## QUALITY (Q1–Q4; fail-closed like H8)
+
+These answer "is the page readable, and does it read as generated?". They resolve declarations through
+the same anti-evasion reader as H3/H4 (CSS escapes, HTML entities, `!important`, specificity,
+element-local `var()` chains) and report a `measured` object in `--json`. A role the spec does not
+test — captions, chrome and chart labels (`.dim`, `.dim2`, `.mono`, `.eyebrow`, `.kicker`, `.pill`,
+`.img-cap`, deck header/footer, table/figure/svg content) — is exempt from both Q1 and Q2.
+
+### Q1 — Contrast
+
+Reject: body copy and headings whose resolved text colour vs their resolved background is below
+**4.5:1** (below **3.0:1** for text at **≥32px**). Backgrounds resolve through the real ancestor
+chain (`.card` / `.card-soft` / `.pill`), gradients are sampled at their worst stop, alpha is
+composited over the layer below. When a colour or background cannot be resolved (`color-mix()`,
+`currentColor`, an unresolvable `var()`), the element is skipped — a value the gate cannot prove is
+never used to fail a page. Fix: pick a token pair with enough luminance difference, or step the type
+up to ≥32px where 3:1 applies.
+
+### Q2 — Type scale
+
+Reject: body copy below **16px** and any text (caption included) below **12px**, measured on the
+fixed 1920×1080 canvas. The theme's `--fs-body` raises the body floor when it is larger; the caption
+floor stays 12px because the shipped scaffold uses 12px captions. Fix: use the theme's type scale
+(`var(--fs-body)` / `var(--fs-caption)`).
+
+### Q3 — Diversity / density
+
+Reject, on a deck of three or more pages: the same layout family on two pages (including adjacent
+twins — family is the `data-family` attribute when present, else the page's class signature); an
+equal-card `.grid` on more than one page or on page 2; more than **2** kicker/eyebrow pages; and two
+adjacent pages with an identical block/text-run count. Fix: rotate families, move or drop the grid,
+cut kickers, vary the rhythm. Declared ceiling: a file under the skill's own `templates/` corpus
+skips Q3 — those are the design system's reference decks and `check_consistency.py` owns their
+accounting through the `[H1-VIOLATION]` marker; Q1/Q2/Q4 still run on them.
+
+### Q4 — Content lint (narrow: misses rather than misfires)
+
+Reject: an empty filler word from the shipped list (赋能 / 抓手 / 闭环 / 全方位 / 颗粒度 / 拉通 /
+势能 / 组合拳 / 底层逻辑 / 顶层设计 / 降本增效 / 提质增效 / 形成合力 / 多点开花); a decimal
+percentage attached to a growth claim with **no source on the page** (a KPI cell, a chart label or a
+target value is real data and is not flagged); ≥3 consecutive bullets that share the same length and
+opening character; and a title that is a topic label (`关于 X`, `X 介绍/概述/简介`). Fix: replace the
+claim with a concrete, sourced one.
 
 ---
 
 ## FREE (the lint never fails on these — the design contract still applies)
 
-FREE means **`lint-deck.py` will not fail you**. It does not mean "no opinion": `SKILL.md`
-§Composition is the design contract, and the `[note]` lines lint prints come straight from it.
-Layout repetition is the taste mistake users actually notice, so §Composition states it as a rule.
+FREE means **`lint-deck.py` will not fail you on an H or Q rule**. It does not mean "no opinion":
+`SKILL.md` §Composition is the design contract, and the `[note]` lines lint prints come straight from
+it. The composition rules that used to be FREE notes are now the hard **Q3** gate (repeated family,
+equal-card grid, kicker budget, identical density) — see the Q section above.
 
 - **Emoji as icons:** now allowed (raster PDF is a screenshot, so emoji render next to text correctly; PPTX keeps real text and modern Office renders emoji). But **geometry or numerals usually read as stronger design** — an emoji icon rarely beats a 8px dot + label.
-- **Equal-card grids:** `.grid.g3` / `.grid.g4` of equal cards tend to **say nothing** (three parallel statements = no hierarchy). Budget: **at most once per slides, never on page 2** (§Composition #3). Prefer an asymmetric split (1.6 : 1) or one hero + 2–3 small, so one card clearly owns the message.
-- **Kicker counts:** guidance is ≤1 kicker per 3 slides, cover = 0 — because a kicker on every slide **erases its own signal**. If your story truly needs more kickers, use them; the lint won't complain.
-- **Family rotation:** one family per page, no repeats — not even adjacent (§Composition #1). Covers once; bleed images at most once. That is what keeps slides from feeling like "copied cards".
-- **Density:** per-page ceilings that read well — `lede ≤ 62ch`, lists ≤4 items, tables 3–6×4, steps ≤5, timeline dots ≤6, roadmap ≤4 lanes × 2–3 items. Longer content → split the page.
+- **Equal-card grids:** now a **Q3 hard gate** — `.grid` + equal `.card`s at most once per deck,
+  never on page 2. Prefer an asymmetric split (1.6 : 1) or one hero + 2–3 small, so one card clearly
+  owns the message.
+- **Kicker counts:** now a **Q3 hard gate** — ≤2 kicker/eyebrow per deck, cover = 0, because a
+  kicker on every page **erases its own signal**.
+- **Family rotation:** now a **Q3 hard gate** — one family per page, no repeats, not even adjacent
+  (§Composition #1). Covers once; bleed images at most once. That is what keeps slides from feeling
+  like "copied cards".
+- **Density:** adjacent pages must not have the same block/text count (Q3); per-page ceilings that
+  read well — `lede ≤ 62ch`, lists ≤4 items, tables 3–6×4, steps ≤5, timeline dots ≤6, roadmap ≤4
+  lanes × 2–3 items. Longer content → split the page.
 - **Cover / motion / alignment:** left-aligned or split covers read more editorially than centered kickers with pill rows; motion stays low (default `MOTION=2`) because the PDF is a static snapshot (LibreOffice doesn't run CSS/JS).
 
 ---
@@ -281,6 +336,7 @@ Layout repetition is the taste mistake users actually notice, so §Composition s
 - [ ] No font outside H6's table — shipped families (`Inter` / `Noto Sans SC` / `Noto Serif SC` / `JetBrains Mono` / `Playfair Display` / `Space Grotesk` / `IBM Plex Mono` / `Archivo Black`) or a platform fallback.
 - [ ] Charts are inline `<svg>` from `references/graphics.md` with real values; no bare-div bar/line charts (or mark a deliberate non-chart with `data-chart` on the figure).
 - [ ] A slot-contract page (`data-slot`) fits its family ceilings — run `slotfit.py validate` or let H8 catch it; shrink the type, then the copy, then a different family.
+- [ ] Q1: body/headings clear 4.5:1 (3:1 at ≥32px); Q2: body ≥16px, captions ≥12px; Q3: families rotate, ≤1 equal-card grid (not on page 2), ≤2 kickers, neighbours differ in density; Q4: no filler / unsourced growth figure / topic-label title.
 - [ ] One idea per page; **every page a different family** (no repeats at all); ≤1 equal-card grid and not on page 2; kicker on ≤2 pages; sources on figures; concrete verbs, no "Unleash / Elevate".
 
 See also: `references/blocks.md` (the block model) and `references/layouts.md` (the layout family catalogue).

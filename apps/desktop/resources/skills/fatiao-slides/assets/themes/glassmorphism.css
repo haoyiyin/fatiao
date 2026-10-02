@@ -1,4 +1,4 @@
-/* theme: glassmorphism — 毛玻璃 */
+/* theme: glassmorphism — 毛玻璃 | Strictly avoid: opaque flat cards, hard borders, more than three glow hues. */
 :root{
   --bg:#0b1024;--bg-soft:#0e1530;--surface:rgba(255,255,255,.06);--surface-2:rgba(255,255,255,.1);
   --border:rgba(255,255,255,.14);--border-strong:rgba(255,255,255,.28);
@@ -19,3 +19,12 @@ body{background:
   #0b1024}
 .card{backdrop-filter:blur(28px) saturate(180%);-webkit-backdrop-filter:blur(28px) saturate(180%);
   background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.18)}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --font-display:var(--font-sans);
+  --fs-h1:72px;
+  --tracking-display:-0.023em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

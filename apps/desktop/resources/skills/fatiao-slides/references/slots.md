@@ -44,7 +44,7 @@ templates/slots/<family>.json
 | `kind` | `text` today (`shape`/`image`/`table`/`chart` are reserved for the R08 block model and are not fillable yet). The block-JSON render refuses an edit to a non-text slot block (image `mediaRef`, table cells, chart series, shape fill) with the block named, instead of accepting it and dropping it silently. |
 | `max_chars` | character ceiling for the copy, whitespace collapsed. |
 | `max_lines` | rendered-line ceiling; a line is estimated at `max_chars // max_lines` characters and every `\n` in the value starts a new line. |
-| `role` | what the slot says (`headline` / `metric` / `lede` / `point` / `label` / `value` / `source` / `support` / `eyebrow`). Docs and fix hints use it. |
+| `role` | what the slot says (`headline` / `metric` / `lede` / `point` / `label` / `value` / `source` / `support` / `eyebrow` / `quote` / `code`). Docs and fix hints use it. |
 | `token` | the design token the template styles it with (`--accent`, `--text-3`, …) — documentation, not a second source of truth. |
 | `capacity.fill_ratio_min` / `_max` | the family's total copy (chars) over its total capacity must land in this band once every required slot has copy. |
 
@@ -196,5 +196,5 @@ The slot scanner (`slotfit.scan_slots`) and the section scanner
 `data-slot = "metric"` and `data-slot=metric` all count, and so do the same spellings of
 `class=…slide…` — and `deckjson.py` imports them. A page written in any other HTML-legal
 spelling cannot slip past the capacity gate or fall to the block model's positional patch.
-`assemble_deck.fill_slots` (the `--style-slots` fill path) splices through
-`slotfit.scan_slots` too, so it reads the same spellings.
+Every slot edit goes through `slotfit.splice_section` (over `slotfit.scan_slots`, the same
+scanner), so the splicer reads the same spellings.

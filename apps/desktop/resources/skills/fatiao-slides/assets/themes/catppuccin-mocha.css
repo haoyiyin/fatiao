@@ -1,4 +1,4 @@
-/* theme: catppuccin-mocha — catppuccin 深 */
+/* theme: catppuccin-mocha — catppuccin 深 | Strictly avoid: pure black background, neon overload, light body text on light surfaces. */
 :root{
   --bg:#1e1e2e;--bg-soft:#181825;--surface:#313244;--surface-2:#45475a;
   --border:rgba(205,214,244,.12);--border-strong:rgba(205,214,244,.24);
@@ -11,4 +11,13 @@
   --shadow:0 10px 30px rgba(0,0,0,.35);
   --shadow-lg:0 24px 60px rgba(0,0,0,.5);
   --font-sans:'Inter','Noto Sans SC',sans-serif;
+}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --font-display:var(--font-sans);
+  --fs-h1:72px;
+  --tracking-display:-0.009em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
 }

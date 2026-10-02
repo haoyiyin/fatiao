@@ -1,4 +1,4 @@
-/* theme: corporate-clean — 企业商务 */
+/* theme: corporate-clean — 企业商务 | Strictly avoid: playful display faces, saturated gradients, oversized radii. */
 :root{
   --bg:#ffffff;--bg-soft:#f5f7fa;--surface:#ffffff;--surface-2:#f0f3f7;
   --border:rgba(10,37,64,.12);--border-strong:rgba(10,37,64,.28);
@@ -17,3 +17,11 @@
 .divider-accent{background:var(--accent);height:3px;width:56px}
 .kicker{color:var(--accent-2)}
 h1.title,h2.title,.h1,.h2{font-weight:700;color:var(--accent)}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --fs-h1:72px;
+  --tracking-display:-0.013em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

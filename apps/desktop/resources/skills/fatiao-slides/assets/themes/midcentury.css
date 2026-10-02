@@ -1,9 +1,9 @@
-/* theme: midcentury — 世纪中期现代 */
+/* theme: midcentury — 世纪中期现代 | Strictly avoid: neon colour, glassmorphism, futuristic mono type. */
 :root{
   --bg:#f3ead8;--bg-soft:#ebdfc4;--surface:#f9f2e0;--surface-2:#e8dcbe;
   --border:rgba(60,40,20,.18);--border-strong:rgba(60,40,20,.4);
   --text-1:#201810;--text-2:#5a4830;--text-3:#9a8868;
-  --accent:#d4902a;--accent-2:#2a7a7f;--accent-3:#c7502a;
+  --accent:#b07823;--accent-2:#2a7a7f;--accent-3:#c7502a;
   --good:#5a7a3a;--warn:#d4902a;--bad:#c7502a;
   --grad:linear-gradient(135deg,#d4902a,#c7502a 55%,#2a7a7f);
   --grad-soft:linear-gradient(135deg,#f4e0b6,#eac7a8);
@@ -17,3 +17,11 @@
 .divider-accent{background:var(--accent-3);height:4px;width:80px}
 .kicker{color:var(--accent-2)}
 h1.title,.h1{color:var(--accent-3)}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --fs-h1:72px;
+  --tracking-display:-0.003em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

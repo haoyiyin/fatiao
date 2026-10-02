@@ -12,13 +12,11 @@ Fatiao's editor now runs the native html-ppt runtime (1920×1080):
 from __future__ import annotations
 
 import argparse
-import hashlib
 import html as html_mod
 import json
 import os
 import re
 import sys
-import tempfile
 from pathlib import Path
 
 try:  # same directory; direct invocation also puts it on sys.path[0]
@@ -79,7 +77,8 @@ def load_theme(name: str) -> str:
 # previous 2-page starter opened cover + a 3-equal-card grid, and agents cloned that grid onto
 # every remaining page; the slides came out monotonous even though the family list was right there.
 # Built from templates/single-page so it can never drift from the family catalog.
-# The 16 composition families, in the order references/layouts.md documents them. Each page picks
+# The 27 composition families, in the order references/layouts.md documents them (16 original
+# family pages + 4 chart/diagram families + the 7 narrative families added with the layout expansion). Each page picks
 # one per page and never repeats one (see SKILL.md §Composition). templates/single-page/ also
 # holds older one-off layouts; they are usable, but they are not the composition vocabulary.
 FAMILIES = (
@@ -103,6 +102,13 @@ FAMILIES = (
     "chart-trend",
     "matrix-2x2",
     "stack-layers",
+    "agenda",
+    "kpi-row",
+    "funnel",
+    "pyramid",
+    "quote-portrait",
+    "timeline-vertical",
+    "code-diff",
 )
 
 # Audience -> candidate themes, in rotation order. The first entry of each list is deliberately NOT
@@ -123,58 +129,78 @@ DEFAULT_ROTATION = ("poster-acid", "grotesk-bone", "noir-brass", "editorial-seri
                     "magazine-bold", "arctic-cool", "dracula", "tokyo-night")
 
 
-def _rotation_state_path(audience: str | None = None) -> Path:
-    """Where the last auto-picked theme is remembered.
+# The style is decided by the tool, never by the user: there is no preview/pick step any more.
+# What must survive is the old rotation intent - two decks made back to back in the same folder
+# should not come out with the same theme. The memory lives in the session cwd (`.deck-style.json`,
+# the model's only writable place), and every read/write failure is ignored: an unwritable folder
+# must never block a build.
 
-    Keyed by the working directory and kept in the OS temp dir: several slides built in one session
-    rotate instead of repeating, and nothing lands next to the user's deliverables.
+STYLE_STATE_FILE = ".deck-style.json"
+
+def theme_candidates(audience: str | None) -> tuple[str, ...]:
+    """The rotation line for an audience (the default spread when none is named)."""
+    return AUDIENCES.get(audience or "", DEFAULT_ROTATION)
+
+def next_theme(audience: str | None, recent: list[str] | None) -> str:
+    """First theme of the audience line `recent` has not used; the row head once all are used.
+
+    Pure - no I/O - so the rotation rule is testable on its own.
     """
-    key = hashlib.sha1((str(Path.cwd()) + "|" + (audience or "")).encode("utf-8")).hexdigest()[:8]
-    return Path(tempfile.gettempdir()) / f"fatiao-deck-theme-{key}.json"
+    candidates = theme_candidates(audience)
+    used = {t for t in (recent or []) if isinstance(t, str)}
+    for theme in candidates:
+        if theme not in used:
+            return theme
+    return candidates[0]
 
+def read_recent_themes(audience: str | None) -> list[str]:
+    """Themes already used for `audience` in this cwd, newest first. Never raises."""
+    try:
+        data = json.loads(Path(STYLE_STATE_FILE).read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    recent = data.get("recent") if isinstance(data, dict) else None
+    if not isinstance(recent, list):
+        return []
+    candidates = theme_candidates(audience)
+    return [t for t in recent if isinstance(t, str) and t in candidates]
 
-def resolve_theme(explicit, audience, out):
-    """(theme, why). An explicit --theme always wins; otherwise rotate within the audience list."""
+def remember_theme(audience: str | None, theme: str, recent: list[str]) -> None:
+    """Record `theme` as the newest used one for the next run. Never raises.
+
+    Trimmed to `len(line) - 1` so the line keeps walking: once every theme has been used the
+    oldest entry falls off and the next run restarts the line instead of repeating the head.
+    """
+    candidates = theme_candidates(audience)
+    updated = [theme, *[t for t in recent if t != theme]][:max(len(candidates) - 1, 1)]
+    try:
+        Path(STYLE_STATE_FILE).write_text(json.dumps({"recent": updated}), encoding="utf-8")
+    except Exception:
+        pass  # a read-only cwd must never break a build
+
+def resolve_theme(explicit, audience):
+    """(theme, why). An explicit --theme always wins; otherwise rotate within the audience line."""
     if explicit:
         return explicit, "explicit --theme"
-    candidates = AUDIENCES.get(audience or "", DEFAULT_ROTATION)
-    state = _rotation_state_path(audience)
-    # Advance an INDEX, do not just avoid the previous name: skipping only the last pick oscillates
-    # between the first two themes instead of walking the list (measured: run3 == run1).
-    prev = -1
-    try:
-        prev = int(json.loads(state.read_text(encoding="utf-8")).get("i", -1))
-    except Exception:
-        prev = -1
-    idx = (prev + 1) % len(candidates)
-    pick = candidates[idx]
-    try:
-        state.write_text(json.dumps({"i": idx, "last": pick}), encoding="utf-8")
-    except Exception:
-        # A read-only temp dir must never break a build; derive the choice from the output path so
-        # two slides still differ.
-        digest = hashlib.sha1(str(out or pick).encode("utf-8")).hexdigest()
-        idx = int(digest[:8], 16) % len(candidates)
-        pick = candidates[idx]
+    recent = read_recent_themes(audience)
+    pick = next_theme(audience, recent)
+    remember_theme(audience, pick, recent)
+    candidates = theme_candidates(audience)
     where = "audience=" + audience if audience in AUDIENCES else "default"
     return pick, ("auto-picked, rotation %d/%d, %s - pass --theme to choose"
-                  % (idx + 1, len(candidates), where))
+                  % (candidates.index(pick) + 1, len(candidates), where))
 
 
 STARTER_FAMILIES = ("cover-split", "hero-number", "asym-2-1", "steps-vertical", "cta-closing")
 
-# ── style-slot previews ────────────────────────────────────────────────
-# The style-discovery step shows three real covers and lets the user pick. The three THEMES must not be
-# copyable constants: a documented example ("--theme poster-acid --theme grotesk-bone --theme noir-brass")
-# was copied verbatim every session, so every user saw the same trio. The slots are therefore picked by
-# this tool, rotating per (cwd, audience); the docs show the command, not theme names.
+# ── catalog: themes that carry their own display face ──────────────────
 
 def strong_display_themes() -> list[str]:
     """Themes that give the display face its own family.
 
     Derived from the CSS (a theme overriding --font-display) instead of a hardcoded list: base.css sets
     --font-display: var(--font-sans), so a theme that keeps that line can only vary colour, not the
-    skeleton - those are the quiet ones and they make poor "bold" slots.
+    skeleton. `deck.py stats` reports the count as `display_face`.
     """
     out = []
     for css_path in sorted(THEMES.glob("*.css")):
@@ -184,39 +210,6 @@ def strong_display_themes() -> list[str]:
                 out.append(css_path.stem)
                 break
     return out
-
-def _style_state_path(audience: str | None) -> Path:
-    """Separate from the theme-rotation state: resolve_theme rewrites its file wholesale."""
-    key = hashlib.sha1((str(Path.cwd()) + "|" + (audience or "")).encode("utf-8")).hexdigest()[:8]
-    return Path(tempfile.gettempdir()) / f"fatiao-deck-styles-{key}.json"
-
-def pick_style_slots(audience: str | None) -> tuple[list[str], str]:
-    """(themes, why) for safe / bold / wildcard - three distinct themes, advancing each run.
-
-    All three advance: a fixed "safe" pick meant the same theme came back every session for the same
-    audience, which is half of what made the trio look like a fixed menu.
-    """
-    audience_line = AUDIENCES.get(audience or "", DEFAULT_ROTATION)
-    state = _style_state_path(audience)
-    n = 0
-    try:
-        n = int(json.loads(state.read_text(encoding="utf-8")).get("n", 0))
-    except Exception:
-        n = 0
-    safe = audience_line[n % len(audience_line)]
-    strong = [t for t in strong_display_themes() if t != safe] or [t for t in DEFAULT_ROTATION if t != safe]
-    bold = strong[n % len(strong)]
-    wildcard = strong[(n + max(1, len(strong) // 2)) % len(strong)]
-    if wildcard == bold:
-        wildcard = strong[(n + 1) % len(strong)]
-    try:
-        state.write_text(json.dumps({"n": n + 1, "last": [safe, bold, wildcard]}), encoding="utf-8")
-    except Exception:
-        pass  # a read-only temp dir must never break a build
-    where = "audience=" + audience if audience in AUDIENCES else "default"
-    why = ("%s: safe rotates in its line (%d), bold/wildcard over %d display-face themes"
-           % (where, len(audience_line), len(strong)))
-    return [safe, bold, wildcard], why
 
 def _refuse_skill_dir(target: Path) -> None:
     """Fail closed when an output path lands inside the skill folder.
@@ -237,59 +230,9 @@ def _refuse_skill_dir(target: Path) -> None:
         "  under your cwd, and writes there are denied too. Write the deliverable into the session instead,\n"
         "  calling this script by absolute path so the cwd stays put:\n"
         "      python \"%s\" --audience <kind> --out slides.html          # -> <session cwd>/slides.html\n"
-        "      python \"%s\" --audience <kind> --style-slots preview/     # -> <session cwd>/preview/cover-N.html\n"
-        % (resolved, Path(__file__).resolve(), Path(__file__).resolve())
+        % (resolved, Path(__file__).resolve())
     )
 
-def write_style_slots(audience: str | None, outdir: Path, values: dict[str, str] | None = None) -> list[tuple[Path, str]]:
-    """Three cover-split starters, one per slot, filled with the deck's real copy.
-
-    Filenames stay neutral (cover-1/2/3 = the order the options are offered in); the theme mapping goes to
-    stderr for the agent and into `slots.json` for tools - never onto the slide. `values` are the slot
-    values (`title`/`subtitle`/`meta`); when given, the covers are deliverable as-is (issue #7 R05: the
-    old flow needed one read + one edit per cover, and an un-edited one shipped `<title>Slides · theme`).
-    """
-    slots, why = pick_style_slots(audience)
-    outdir.mkdir(parents=True, exist_ok=True)
-    written: list[tuple[Path, str]] = []
-    section = _load_layout_section("cover-split")
-    for i, theme in enumerate(slots, 1):
-        path = outdir / f"cover-{i}.html"
-        body = section if not values else fill_slots(section, values)
-        title = (values or {}).get("title") or f"Slides · {theme}"
-        path.write_text(
-            _page(theme, title, f'<div class="deck">\n{body}\n</div>'),
-            encoding="utf-8",
-        )
-        written.append((path, theme))
-    if values:
-        print("wrote 3 covers (already filled with the real copy - no edit pass needed):")
-    else:
-        print("style slots (replace each cover's copy with the real title/subtitle/date):")
-    for (path, theme), slot in zip(written, ("safe", "bold", "wildcard")):
-        print(f"  wrote {path} ({path.stat().st_size} bytes) [{slot}] theme={theme}")
-    print(f"  chosen: {why}", file=sys.stderr)
-    meta = {
-        "slots": {written[i][0].name: name for i, name in enumerate(("safe", "bold", "wildcard"))},
-        "themes": {p.name: t for p, t in written},
-        "why": why,
-    }
-    (outdir / "slots.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"  wrote {outdir / 'slots.json'} ({(outdir / 'slots.json').stat().st_size} bytes)")
-    return written
-
-# ── slot filling (issue #7 R05) ────────────────────────────────────────
-# The style-discovery step used to end with "now edit each cover's copy": three reads +
-# three edits per generation, and a cover that was not edited shipped `<title>Slides ·
-# grotesk-bone</title>` - process text on a user-facing preview. Values are the engine's
-# job; the model only supplies them.
-
-PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-z0-9_-]+)\s*\}\}", re.I)
-
-# What may never appear on a preview (SKILL.md §Style discovery): internals and the
-# theme slug the picker is supposed to be blind to. Checked by `--check-copy`.
-COPY_TOKEN_RE = re.compile(r"\b(?:preview|template|option)\b", re.I)
-COPY_STYLE_RE = re.compile(r"\bStyle\s*[ABC]\b")
 VIOLATION_MARKER = "[H1-VIOLATION]"
 
 def _matching_close_start(html: str, tag: str, from_index: int) -> int:
@@ -304,65 +247,6 @@ def _matching_close_start(html: str, tag: str, from_index: int) -> int:
         else:
             depth += 1
     return -1
-
-def fill_slots(html: str, values: dict[str, str]) -> str:
-    """Replace `data-slot="x"` element text and `{{x}}` placeholders with `values[x]`.
-
-    Only text nodes change: sizes, colours and every attribute of the template stay
-    byte-identical (issue #7 R06's `validate()` relies on that property). Values may
-    contain `\n`, rendered as `<br>` so a two-line title keeps its break.
-
-    The slot scanner is `slotfit.scan_slots` (imported lazily: slotfit imports this
-    module at load time). It knows **every HTML spelling** of the attribute
-    (`data-slot="x"` / `'x'` / `x`, whitespace around `=`) - this helper's own regex used
-    to require the double-quoted form, so a requoted section was returned unfilled
-    (review NEW-1).
-    """
-    from slotfit import scan_slots  # noqa: PLC0415 - single matcher, lazily to avoid the import cycle
-
-    out = html
-    for found in reversed(scan_slots(html)):
-        if found["id"] not in values:
-            continue
-        text = html_mod.escape(values[found["id"]], quote=False).replace("\n", "<br>")
-        out = out[: found["start"]] + text + out[found["end"]:]
-    for key, value in values.items():
-        if value is None:
-            continue
-        out = out.replace("{{" + key + "}}", html_mod.escape(str(value), quote=False))
-    out = PLACEHOLDER_RE.sub("", out)  # unfilled placeholders must not ship either
-    return out
-
-def visible_text(html: str) -> str:
-    """Text a user would read: comments/scripts/styles/tags stripped, title included."""
-    t = re.sub(r"<!--[\s\S]*?-->", " ", html)
-    t = re.sub(r"<script[\s\S]*?</script>", " ", t, flags=re.I)
-    t = re.sub(r"<style[\s\S]*?</style>", " ", t, flags=re.I)
-    title = re.search(r"<title[^>]*>([\s\S]*?)</title>", t, re.I)
-    body = re.sub(r"<[^>]+>", " ", t)
-    joined = (title.group(1) if title else "") + " " + body
-    return re.sub(r"\s+", " ", joined).strip()
-
-def check_copy(paths: list[Path]) -> list[str]:
-    """Forbidden strings on a user-facing preview. Empty list = clean."""
-    problems: list[str] = []
-    themes = sorted(p.stem for p in THEMES.glob("*.css"))
-    for path in paths:
-        if not path.is_file():
-            problems.append(f"{path}: not a file")
-            continue
-        text = visible_text(path.read_text(encoding="utf-8"))
-        for m in COPY_TOKEN_RE.finditer(text):
-            ctx = text[max(0, m.start() - 40): m.end() + 40]
-            problems.append(f'{path}: internal word {m.group(0)!r} - ...{ctx}...')
-        for m in COPY_STYLE_RE.finditer(text):
-            ctx = text[max(0, m.start() - 40): m.end() + 40]
-            problems.append(f'{path}: option label {m.group(0)!r} - ...{ctx}...')
-        for slug in themes:
-            for m in re.finditer(r"\b%s\b" % re.escape(slug), text, re.I):
-                ctx = text[max(0, m.start() - 40): m.end() + 40]
-                problems.append(f'{path}: theme slug {slug!r} - ...{ctx}...')
-    return problems
 
 # ── catalog stats + violation filter (issue #7 R03) ─────────────────────
 
@@ -490,23 +374,8 @@ def main() -> None:
     ap.add_argument("--list-themes", action="store_true")
     ap.add_argument("--layout", type=str, default=None, help="single-page family slug (e.g. hero-number)")
     ap.add_argument("--list-layouts", action="store_true", help="list available layout slugs")
-    ap.add_argument("--style-slots", type=Path, default=None, metavar="DIR",
-                    help="write three cover-split previews (safe/bold/wildcard themes, rotated) into DIR")
-    ap.add_argument("--title", default=None, help="cover copy (style-slots): slide title")
-    ap.add_argument("--subtitle", default=None, help="cover copy (style-slots): subtitle")
-    ap.add_argument("--author", default=None, help="cover copy (style-slots): author line")
-    ap.add_argument("--date", default=None, help="cover copy (style-slots): date line")
-    ap.add_argument("--kicker", default=None, help="cover copy (style-slots): kicker/eyebrow, when the cover has one")
-    ap.add_argument("--check-copy", nargs="+", type=Path, metavar="FILE",
-                    help="fail (exit 1) when a preview carries internal copy or a theme slug")
     ap.add_argument("--stats", action="store_true", help="print the catalog counts the docs quote")
     args = ap.parse_args()
-    if args.check_copy:
-        problems = check_copy(args.check_copy)
-        for p in problems:
-            print(f"FAIL {p}", file=sys.stderr)
-        print("copy check: " + ("PASS" if not problems else f"{len(problems)} problem(s)"), file=sys.stderr)
-        raise SystemExit(1 if problems else 0)
     if args.stats:
         for key, value in stats().items():
             print(f"{key}={value}")
@@ -519,23 +388,7 @@ def main() -> None:
     if args.list_layouts:
         print("\n".join(listed_layouts()))
         return
-    if args.style_slots is not None:
-        _refuse_skill_dir(args.style_slots)
-        values: dict[str, str] = {}
-        if args.title:
-            values["title"] = args.title
-        if args.subtitle:
-            values["subtitle"] = args.subtitle
-        if args.kicker:
-            values["kicker"] = args.kicker
-        meta = " · ".join(x for x in (args.author, args.date) if x)
-        if meta:
-            values["meta"] = meta
-        if values and "title" not in values:
-            raise SystemExit("--style-slots: --title is required when filling copy")
-        write_style_slots(args.audience, args.style_slots, values or None)
-        return
-    theme, why = resolve_theme(args.theme, args.audience, args.out)
+    theme, why = resolve_theme(args.theme, args.audience)
     if args.out is not None:
         _refuse_skill_dir(args.out)
     # Log lines go to stderr: with no --out, stdout IS the document (a trailing note

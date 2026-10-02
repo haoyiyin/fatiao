@@ -1104,9 +1104,8 @@ def _render_slide(slide: dict, index: int, canvas: tuple[float, float]) -> str:
         _refuse_unfillable_slots(index, family, blocks, source)
         # Patch the emitted markup in place: only the changed slot texts are spliced, so
         # unchanged text keeps its exact bytes and markup the contract does not name is
-        # preserved. The splicer is slotfit's (never `assemble_deck.fill_slots`, which also
-        # does a family-wide `{{key}}` replace and deletes leftover `{{...}}` - that ate
-        # braces in supplied copy and interpolated one slot into another). `slotfit.fill`
+        # preserved. The splicer is slotfit's, the only slot-edit path (assemble_deck's old
+        # fill helper is gone). `slotfit.fill`
         # rebuilds from the family template only when there is no source at all (a
         # hand-written JSON document).
         section = slotfit.splice_section(_fix_page(source, page), _slot_values(blocks, source))

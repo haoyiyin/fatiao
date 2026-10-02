@@ -1,4 +1,4 @@
-/* theme: poster-acid — 海报体：Archivo Black + 荧光黄，零圆角、零阴影、硬规则 */
+/* theme: poster-acid — 海报体：Archivo Black + 荧光黄，零圆角、零阴影、硬规则 | Strictly avoid: pastel tints, rounded corners, soft drop shadows, sentence-case headlines. */
 :root{
   --bg:#0c0c0d;--bg-soft:#141416;--surface:#141416;--surface-2:#1d1d20;
   --border:#2a2a2e;--border-strong:#3d3d42;
@@ -10,7 +10,7 @@
   --radius:0px;--radius-sm:0px;--radius-lg:0px;
   --shadow:none;--shadow-lg:none;
   --font-sans:'Space Grotesk','Inter','Noto Sans SC',sans-serif;
-  --font-display:'Archivo Black','Space Grotesk',sans-serif;
+  --font-display:'Archivo Black', 'Space Grotesk', 'Noto Sans SC', sans-serif;
   --letter-tight:-.04em;
 }
 /* Poster voice: display type is uppercase and tight; body stays readable. */
@@ -18,3 +18,11 @@ h1.title,.h1,h2.title,.h2{text-transform:uppercase;letter-spacing:-.02em}
 .kicker,.eyebrow{color:var(--accent)}
 .card{border-width:1px;border-color:var(--border-strong)}
 .divider-accent{height:6px}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Space Grotesk','Inter','Noto Sans SC',sans-serif;
+  --fs-h1:72px;
+  --tracking-display:-0.038em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

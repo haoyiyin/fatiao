@@ -1,4 +1,4 @@
-/* theme: academic-paper — 学术论文 */
+/* theme: academic-paper — 学术论文 | Strictly avoid: sans-serif display type, colour beyond ink blue/red, drop shadows. */
 :root{
   --bg:#fdfcf8;--bg-soft:#f7f5ed;--surface:#ffffff;--surface-2:#f5f3ea;
   --border:rgba(20,20,20,.14);--border-strong:rgba(20,20,20,.35);
@@ -21,3 +21,11 @@ h1.title,h2.title,.h1,.h2{font-weight:700;font-family:var(--font-serif)}
 .divider-accent{background:var(--text-1);height:2px;width:100%}
 a{color:var(--accent);text-decoration:underline}
 .kicker{color:var(--accent);font-style:italic;text-transform:none;letter-spacing:0;font-weight:400}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Latin Modern Roman','Playfair Display','Noto Serif SC',Georgia,serif;
+  --fs-h1:72px;
+  --tracking-display:0.000em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

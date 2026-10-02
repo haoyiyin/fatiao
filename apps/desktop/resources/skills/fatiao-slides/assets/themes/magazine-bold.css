@@ -1,4 +1,4 @@
-/* theme: magazine-bold — 杂志大标题 */
+/* theme: magazine-bold — 杂志大标题 | Strictly avoid: small headlines, muted palette, symmetric safe layouts. */
 :root{
   --bg:#f5efe2;--bg-soft:#ebe4d2;--surface:#fbf6e8;--surface-2:#ede5d0;
   --border:rgba(10,10,10,.16);--border-strong:#0a0a0a;
@@ -19,3 +19,11 @@ h2.title,.h2{font-size:72px;font-weight:800;font-family:var(--font-serif)}
 .card{border:1.5px solid var(--text-1)}
 .divider-accent{background:var(--accent);height:6px;width:90px}
 .kicker{color:var(--accent);text-transform:uppercase;font-weight:700;letter-spacing:.25em}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --fs-h1:72px;
+  --tracking-display:-0.039em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

@@ -1,4 +1,4 @@
-/* theme: aurora — 极光渐变 */
+/* theme: aurora — 极光渐变 | Strictly avoid: flat single-colour backgrounds, hard opaque borders, more than three accent hues. */
 :root{
   --bg:#06091c;--bg-soft:#0a1130;--surface:rgba(255,255,255,.05);--surface-2:rgba(255,255,255,.08);
   --border:rgba(180,220,255,.14);--border-strong:rgba(180,220,255,.28);
@@ -18,3 +18,12 @@ body{background:
   radial-gradient(70% 60% at 50% 100%,rgba(201,132,255,.3),transparent 70%),
   #06091c}
 .card{backdrop-filter:blur(24px) saturate(160%);-webkit-backdrop-filter:blur(24px) saturate(160%)}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --font-display:var(--font-sans);
+  --fs-h1:72px;
+  --tracking-display:-0.017em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

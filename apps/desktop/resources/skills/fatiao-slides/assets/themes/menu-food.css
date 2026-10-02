@@ -1,0 +1,23 @@
+/* theme: menu-food — 餐饮菜单：暖木色 + 衬线标题 + 深色底 | Strictly avoid: cold fluorescent colour, dense small type, cheap gold foil. */
+:root{
+  --bg:#1b1410;--bg-soft:#221a13;--surface:#241b15;--surface-2:#2e231a;
+  --border:rgba(232,200,150,.16);--border-strong:rgba(232,200,150,.32);
+  --text-1:#f5e9d8;--text-2:#cbb79b;--text-3:#8f7c63;
+  --accent:#e8a04b;--accent-2:#c0392b;--accent-3:#7fb069;
+  --good:#7fb069;--warn:#e8a04b;--bad:#c0392b;
+  --grad:linear-gradient(135deg,#e8a04b,#c0392b);
+  --grad-soft:linear-gradient(135deg,#241b15,#2e231a);
+  --radius:6px;--radius-sm:4px;--radius-lg:12px;
+  --shadow:0 10px 30px rgba(0,0,0,.5);
+  --shadow-lg:0 24px 60px rgba(0,0,0,.65);
+  --font-sans:'Noto Sans SC','Inter',sans-serif;
+  --font-serif:'Playfair Display','Noto Serif SC',serif;
+  --font-display:'Playfair Display','Noto Serif SC',serif;
+  --font-body:'Noto Sans SC','Inter',sans-serif;
+  --fs-h1:72px;
+  --tracking-display:0.0125em;
+  --chart-1:#e8a04b;--chart-2:#c0392b;--chart-3:#7fb069;--chart-4:#8f7c63;
+}
+h1.title,.h1,h2.title,.h2{font-weight:700}
+.card{background:var(--surface);border:1px solid var(--border)}
+.kicker{color:var(--accent);letter-spacing:.2em}

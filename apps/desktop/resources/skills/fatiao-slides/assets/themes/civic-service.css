@@ -1,0 +1,22 @@
+/* theme: civic-service — 公共服务：清晰、稳重、无装饰 | Strictly avoid: decorative illustration, playful display faces, low-contrast grey-on-grey. */
+:root{
+  --bg:#f5f7fa;--bg-soft:#eaeef4;--surface:#ffffff;--surface-2:#edf1f6;
+  --border:rgba(30,50,80,.16);--border-strong:rgba(30,50,80,.32);
+  --text-1:#14273d;--text-2:#3c5470;--text-3:#7c8ba0;
+  --accent:#b91c1c;--accent-2:#1d4ed8;--accent-3:#047857;
+  --good:#047857;--warn:#b45309;--bad:#b91c1c;
+  --grad:linear-gradient(135deg,#b91c1c,#1d4ed8);
+  --grad-soft:linear-gradient(135deg,#eef2f8,#e6eefb);
+  --radius:4px;--radius-sm:3px;--radius-lg:8px;
+  --shadow:0 1px 2px rgba(30,50,80,.06);
+  --shadow-lg:0 10px 30px rgba(30,50,80,.1);
+  --font-sans:'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif;
+  --font-display:'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif;
+  --font-body:'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif;
+  --fs-h1:64px;
+  --tracking-display:0.0005em;
+  --chart-1:#b91c1c;--chart-2:#1d4ed8;--chart-3:#047857;--chart-4:#7c8ba0;
+}
+h1.title,.h1,h2.title,.h2{font-weight:700}
+.card{border:1px solid var(--border);box-shadow:none}
+.kicker{color:var(--accent-2);letter-spacing:.14em}

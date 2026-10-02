@@ -1,4 +1,4 @@
-# Layouts catalog — 20 families
+# Layouts catalog — 27 families
 
 Every layout lives in `templates/single-page/<slug>.html` as a fully
 functional standalone page (1920×1080). Open any file directly in Chrome to
@@ -9,7 +9,7 @@ theme + animations).
 
 Demo copy is intentionally generic — no fake-precise numbers claimed as facts.
 
-## The 20
+## The 27
 
 | # | slug | name | family | when to use | anti-example |
 |---|---|---|---|---|---|
@@ -33,6 +33,13 @@ Demo copy is intentionally generic — no fake-precise numbers claimed as facts.
 | 18 | `chart-trend` | Trend | chart | Change over 6–8 periods, with a bend worth naming | A bar chart pretending to be a trend; a line with no axis labels |
 | 19 | `matrix-2x2` | Matrix | diagram | A trade-off on two axes; where each option lands | Four equal cards labelled "opportunity/threat" |
 | 20 | `stack-layers` | Layers | diagram | Layered architecture and its dependency direction | Boxes nested three deep like a folder tree |
+| 21 | `agenda` | Agenda | agenda | A 2–4 topic contents page, the first one owned | An evenly numbered list with no emphasis, or a full slide per topic |
+| 22 | `kpi-row` | KPI Row | stat | Several metrics of unequal importance on one baseline | Three/four equal KPI cards with the same box |
+| 23 | `funnel` | Funnel | process | Conversion stages that narrow, each with its own count | Bars that do not match the values |
+| 24 | `pyramid` | Pyramid | diagram | A hierarchy read bottom-up (tool → process → strategy → goal) | Nested boxes three deep, or a stack with equal widths |
+| 25 | `quote-portrait` | Quote Portrait | quote | A sentence in a named person's voice, next to their portrait frame | A quote trapped in an equal-padding card |
+| 26 | `timeline-vertical` | Timeline Vertical | timeline | 3–5 past events read top to bottom, present emphasised | A horizontal row of equal cards |
+| 27 | `code-diff` | Code Diff | code | One before/after pair of short code or config lines | Two full files side by side |
 
 **File map** (slug → theme used for the demo render):
 
@@ -42,6 +49,10 @@ Demo copy is intentionally generic — no fake-precise numbers claimed as facts.
 `terminal`→`terminal-green`, `table-sparse`→`arctic-cool`, `mosaic`→`japanese-minimal`,
 `roadmap`→`soft-pastel`, `cta-closing`→`catppuccin-latte`, `flow-pipeline`→`pitch-deck-vc`,
 `section-break`→`magazine-bold`.
+
+The seven narrative families ship with a `data-family` marker, a slot contract and the same house
+rules as the rest (1920×1080, token colours only, no animation, no `<link>`/script).
+
 
 ## How to pick
 
@@ -55,19 +66,26 @@ Demo copy is intentionally generic — no fake-precise numbers claimed as facts.
 - **Past** → `timeline-h`; **Future** → `roadmap`
 - **N images** → `mosaic` (one big) vs. `bleed-image` (full-bleed single)
 - **Table** → `table-sparse`
-- **Code** → `terminal`
+- **Contents / agenda** → `agenda`
+- **Several metrics, unequal** → `kpi-row`
+- **Conversion stages** → `funnel`
+- **Hierarchy** → `pyramid`
+- **Named voice + portrait** → `quote-portrait`
+- **Events down the page** → `timeline-vertical`
+- **Code** → `terminal` (one block) or `code-diff` (before/after)
 - **Chapter break** → `section-break`
 - **Closer** → `cta-closing`
 
 ## Slot contracts (constrained copy)
 
-`hero-number` and `asym-2-1` ship a **slot contract** under
-`templates/slots/<family>.json`: the text elements carry `data-slot` ids, each has a
+`hero-number`, `asym-2-1` and the seven narrative families above ship a **slot contract**
+under `templates/slots/<family>.json`: the text elements carry `data-slot` ids, each has a
 copy ceiling, and `scripts/slotfit.py` (through `deck.py fit list|report|validate`)
-answers whether the copy still fits the box it is typed into. Prefer that path for those
-two families — it is the only one that can prove the page still fits before a render.
+answers whether the copy still fits the box it is typed into. Prefer that path for every
+family that has a contract — it is the only one that can prove the page still fits before
+a render.
 Contract shape, engine semantics and the fix order: `references/slots.md`.
-`deck.py fit list` prints the families that have a contract today; more will follow.
+`deck.py fit list` prints the families that have a contract today.
 
 ## Working with images
 

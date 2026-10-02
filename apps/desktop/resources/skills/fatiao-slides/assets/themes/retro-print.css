@@ -1,0 +1,22 @@
+/* theme: retro-print — 复古印刷：赭石/墨绿/油墨红 + 衬线 | Strictly avoid: modern geometric sans mixed in, fluorescent saturation, rounded corners or soft shadows. */
+:root{
+  --bg:#efe6d2;--bg-soft:#e7dcc3;--surface:#f8f1e0;--surface-2:#e9ddc2;
+  --border:rgba(43,33,20,.24);--border-strong:rgba(43,33,20,.45);
+  --text-1:#2b2114;--text-2:#5a4a32;--text-3:#8f8068;
+  --accent:#a3271f;--accent-2:#1f4f3a;--accent-3:#b7791f;
+  --good:#1f4f3a;--warn:#b7791f;--bad:#a3271f;
+  --grad:linear-gradient(135deg,#a3271f,#b7791f);
+  --grad-soft:linear-gradient(135deg,#f3ead6,#e7dcc3);
+  --radius:0px;--radius-sm:0px;--radius-lg:0px;
+  --shadow:none;--shadow-lg:3px 3px 0 rgba(43,33,20,.25);
+  --font-sans:'Noto Serif SC','Georgia',serif;
+  --font-serif:'Noto Serif SC','Playfair Display',Georgia,serif;
+  --font-display:'Noto Serif SC','Playfair Display',Georgia,serif;
+  --font-body:'Noto Serif SC','Georgia',serif;
+  --fs-h1:78px;
+  --tracking-display:0.009em;
+  --chart-1:#a3271f;--chart-2:#1f4f3a;--chart-3:#b7791f;--chart-4:#8f8068;
+}
+h1.title,.h1,h2.title,.h2{font-weight:700}
+.card{border:1px solid var(--border-strong);box-shadow:none;background:var(--surface)}
+.kicker{color:var(--accent);letter-spacing:.18em}

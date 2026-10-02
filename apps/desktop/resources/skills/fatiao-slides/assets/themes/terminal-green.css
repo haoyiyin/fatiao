@@ -1,4 +1,4 @@
-/* theme: terminal-green — 绿屏终端 */
+/* theme: terminal-green — 绿屏终端 | Strictly avoid: non-mono body type, warm hues, anything that is not phosphor-toned. */
 :root{
   --bg:#030a04;--bg-soft:#041308;--surface:#0a1b10;--surface-2:#0d2614;
   --border:rgba(0,255,120,.22);--border-strong:rgba(0,255,120,.42);
@@ -11,8 +11,16 @@
   --shadow:0 0 30px rgba(0,255,136,.15);
   --shadow-lg:0 0 60px rgba(0,255,136,.28);
   --font-sans:'JetBrains Mono','IBM Plex Mono',monospace;
-  --font-display:'JetBrains Mono',monospace;
+  --font-display:'JetBrains Mono', 'Noto Sans SC', monospace;
   --letter-tight:-.01em;
 }
 body{text-shadow:0 0 2px rgba(0,255,136,.5)}
 .card{border:1px solid rgba(0,255,120,.3);background:rgba(10,27,16,.6)}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'JetBrains Mono','IBM Plex Mono','Noto Sans SC',monospace;
+  --fs-h1:72px;
+  --tracking-display:0.017em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}

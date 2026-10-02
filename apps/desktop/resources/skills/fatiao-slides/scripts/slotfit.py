@@ -76,9 +76,8 @@ FIX_ORDER = ("shrink the type first; if it still overflows, shorten the copy; "
 # reading: HTML allows `class="slide"`, `class='slide'`, `class = "slide"` and
 # `class=slide`, and a page written in any other spelling used to be invisible to the whole
 # engine - its slot capacity was never checked and its blocks fell to the block model's
-# positional patch (review NEW-1). The scanner lives here, not in assemble_deck.py (whose
-# historical `fill_slots` regex only knows `data-slot="…"`), and `deckjson.py` imports it,
-# so the linter seam, the block model and this engine cannot disagree.
+# positional patch (review NEW-1). The scanner lives here, not in assemble_deck.py, and
+# `deckjson.py` imports it, so the linter seam, the block model and this engine cannot disagree.
 ATTRS_SPAN = r'''(?:[^>"']|"[^"]*"|'[^']*')'''
 SECTION_OPEN_RE = re.compile(r"<section\b(" + ATTRS_SPAN + r"*?)>", re.S | re.I)
 SECTION_CLOSE_RE = re.compile(r"</section\s*>", re.I)
@@ -610,11 +609,10 @@ def validate(content: dict | None, family: str) -> list[Problem]:
 def splice_section(section: str, values: dict[str, str]) -> str:
     """Replace the inner text of each supplied `data-slot` element, one splice per slot.
 
-    Deliberately not `assemble_deck.fill_slots()`: that helper also runs a family-wide
-    `{{key}}` replacement and strips every remaining `{{...}}` at the end, which deletes
-    copy that happens to contain braces and can splice one slot's text into another
-    (`metric="{{headline}}"`). Here a value lands in its own element, HTML-escaped,
-    verbatim - `\n` becomes `<br>` for a deliberate line break, nothing else is rewritten.
+    The splicer is this module's: `scan_slots` reads every HTML spelling of `data-slot`,
+    so this is the only slot-edit path (assemble_deck's old fill helper is gone). A value
+    lands in its own element, HTML-escaped, verbatim - `\n` becomes `<br>` for a
+    deliberate line break, nothing else is rewritten.
 
     Public because the block-JSON render (`deckjson.py`) must splice with exactly this
     contract; `fill()` is the only other caller.
