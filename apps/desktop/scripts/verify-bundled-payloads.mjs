@@ -611,15 +611,11 @@ const REQUIRED = {
     why: 'the desktop driver binary (otherwise it is fetched from the internet on first use)',
     minFiles: { vendor: 1 },
   },
-  ddgs: {
-    why: 'offline Python runtime and wheel sets for aggregated search',
-    minFiles: {
-      runtime: 3,              // one CPython tarball per shipped platform
-      'wheels/darwin-arm64': 4,
-      'wheels/win32-x64': 4,
-    },
-  },
 }
+
+// ddgs also left the bundle on 2026-10-02 (see crawl4ai / knowledge / cf-publish above): the
+// multi-engine search it used to provide now ships as the `web-search` skill, and the pack stays
+// reachable through its workshop item for anyone who wants the offline Python runtime.
 
 // crawl4ai / knowledge / cf-publish were REMOVED from REQUIRED on 2026-10-02 (user decision):
 // they no longer ship in the installer, so their payloads are no longer a packaging prerequisite.
