@@ -18,7 +18,10 @@ function isPluginBundleRoot(p: string): boolean {
   }
 }
 
-function findPluginSeedRoot(): string | null {
+// Wave 4 高-1: exported so `agentIpc.ts` can add the factory resources dir
+// (`…/resources`) to the trusted read roots — the code below already derives the
+// `resources/plugins` dir, and its parent is the factory skills root.
+export function findPluginSeedRoot(): string | null {
   const candidates: string[] = []
   try {
     // eslint-disable-next-line @typescript-eslint/no-var-requires

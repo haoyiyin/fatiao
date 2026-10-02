@@ -170,6 +170,44 @@ function emitPrompt(p: PendingAsk): void {
 }
 
 /**
+ * Phase B — push the AI-generated copy onto an ALREADY-RAISED approval card.
+ *
+ * The explanation is produced asynchronously (approvalExplain.ts) so the card
+ * appears immediately with the static rule view and upgrades in place once the
+ * model answers. Mirrors emitPrompt's transport choice: the session run context
+ * when present, otherwise the agent:log channel on the main window. A missing or
+ * already-answered request is a silent no-op: this is display-only and must never
+ * affect the decision.
+ */
+export function emitAskUserExplain(
+  sessionId: string,
+  requestId: string,
+  what: string,
+  why: string,
+): void {
+  if (!sessionId || !requestId) return
+  const p = pending.get(requestId)
+  // Only for a card that is still waiting on the human AND belongs to this
+  // session (defends against a stale/foreign requestId).
+  if (!p || p.sessionId !== sessionId) return
+  const event: AgentEvent = {
+    sessionId: p.sessionId,
+    runId: p.runId,
+    kind: 'ask_user_explain',
+    ts: Date.now(),
+    requestId,
+    what,
+    why,
+  }
+  const ctx = contexts.get(p.sessionId)
+  if (ctx) {
+    ctx.emit(event)
+    return
+  }
+  getMainWindow?.()?.webContents.send('agent:log', event)
+}
+
+/**
  * Convenience entry point for callers that only need the user's answer (pack
  * pi extensions, the host-side 'askRaise' service). Rejects with a clear error
  * when no run context is active; otherwise resolves with the answer, or with
@@ -207,6 +245,11 @@ function coerceApprovalView(raw: unknown): ApprovalAskView | null {
     recoverability: rec,
     inWorkspace: o['inWorkspace'] === true,
   }
+  // Wave 5 — carry the "这type以后别问" persistability flag through the re-emit
+  // (approvalAsk builds it; this function re-coerces the same view for the
+  // event). Absent stays absent so an older/raw event keeps the recoverability
+  // fallback in the card.
+  if (typeof o['canRemember'] === 'boolean') view.canRemember = o['canRemember']
   if (typeof o['ruleId'] === 'string') view.ruleId = o['ruleId']
   if (typeof o['ruleLabel'] === 'string') view.ruleLabel = o['ruleLabel']
   if (typeof o['rationale'] === 'string') view.rationale = o['rationale']

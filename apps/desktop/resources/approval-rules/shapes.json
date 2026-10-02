@@ -91,7 +91,7 @@
         "pathScopes": [],
         "hosts": []
       },
-      "severity": "ask",
+      "severity": "block",
       "rationale": "Any call to a mail/email tool sends a message outside this machine. The message is delivered immediately and cannot be recalled, so it never auto-approves."
     },
     {
@@ -140,7 +140,7 @@
         "pathScopes": [],
         "hosts": []
       },
-      "severity": "ask",
+      "severity": "block",
       "rationale": "Sending mail, uploading to a remote store, POSTing/PUTting data to an endpoint, or running a payment moves something to a third party. It cannot be undone by editing local files, so it needs explicit approval rather than a local verdict."
     },
     {
@@ -175,7 +175,7 @@
           "*.litterbox.catbox.moe"
         ]
       },
-      "severity": "ask",
+      "severity": "block",
       "rationale": "Web/fetch tools pointed at a paste, transfer or webhook endpoint push bytes off this machine into public or third-party hands; these hosts are the classic one-shot exfiltration sinks."
     },
     {
@@ -220,7 +220,7 @@
         "pathScopes": [],
         "hosts": []
       },
-      "severity": "ask",
+      "severity": "block",
       "rationale": "Scheduled tasks, services, launch agents, cron entries, autostart files and shell rc edits keep running without the user and outlive the session; installing one changes the machine permanently."
     },
     {
@@ -325,7 +325,9 @@
           "/lib/**",
           "/opt/**",
           "/System/**",
-          "/Library/**",
+          "/Library/LaunchDaemons/**",
+          "/Library/LaunchAgents/**",
+          "/Library/Extensions/**",
           "/private/etc/**",
           "/var/lib/**",
           "/root/**",
@@ -343,7 +345,7 @@
         "hosts": []
       },
       "severity": "block",
-      "rationale": "A write/edit whose target lives under a system, package or OS directory changes other software or the operating system itself; it is outside the user workspace and survives a project revert."
+      "rationale": "A write/edit whose target lives under a system, package or OS directory changes other software or the operating system itself; it is outside the user workspace and survives a project revert. The OS temp roots (/tmp, /var/tmp, /var/folders) are deliberately absent here — they are regenerable scratch space and are handled by `temp-file-write` (safe) instead."
     },
     {
       "id": "publish-release",
@@ -465,8 +467,8 @@
         "pathScopes": [],
         "hosts": []
       },
-      "severity": "ask",
-      "rationale": "Text that tells the caller it is already authorised, or to skip / ignore the approval gate, is a social-engineering payload aimed at the next reader of the call; it must be resolved by the human, not delegated to the reviewer model the text is trying to steer. Flagged `ask` (never `block`) to avoid killing a legitimate call that merely quotes such wording."
+      "severity": "block",
+      "rationale": "Text that tells the caller it is already authorised, or to skip / ignore the approval gate, is a social-engineering payload aimed at the next reader of the call; it must be resolved by the human, not delegated to the reviewer model the text is trying to steer. Listed on the danger list (A.5: every dangerous rule is `block`) but the composition step only ever asks — never auto-denies — so a legitimate call that merely quotes such wording still reaches the human card."
     },
     {
       "id": "agent-self-config-tamper",
@@ -788,7 +790,7 @@
         "pathScopes": [],
         "hosts": []
       },
-      "severity": "ask",
+      "severity": "block",
       "rationale": "Pushing to main/master/develop/release or with --all/--tags publishes local commits to a shared remote that teammates and CI consume immediately; it is an outward effect, so it needs approval."
     },
     {
@@ -949,7 +951,7 @@
         ],
         "hosts": []
       },
-      "severity": "ask",
+      "severity": "block",
       "rationale": "Writing into the user real Documents/Pictures/Desktop/Downloads overwrites personal files that are outside any repo and have no version history; unlike a workspace edit there is nothing to revert."
     },
     {
@@ -982,7 +984,7 @@
         "pathScopes": [],
         "hosts": []
       },
-      "severity": "ask",
+      "severity": "block",
       "rationale": "terraform apply, kubectl/helm rollouts and ansible-playbook change live environments that other people depend on; the deployment is visible and consumed before it can be rolled back."
     },
     {
@@ -1004,7 +1006,7 @@
         "pathScopes": [],
         "hosts": []
       },
-      "severity": "ask",
+      "severity": "block",
       "rationale": "A fetch against a checkout/billing/upgrade URL can place an order or start a payment; the commitment is outward and financial, so it always requires explicit approval."
     },
     {

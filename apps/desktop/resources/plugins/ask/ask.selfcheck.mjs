@@ -254,7 +254,11 @@ check('registered handler executes questionnaire', /option → A/.test(await reg
   findButtons(card({ sessionId: 'sess-A' })).find((n) => btnText(n) === 'plugin.ask.always').props.onClick()
   check('approval card: 这类以后别问 answers "always"', answers[answers.length - 1].value === 'always')
 
-  // recoverable but OUTSIDE the workspace ⇒ third button stays hidden (fail-closed).
+  // recoverable but OUTSIDE the workspace ⇒ the third button STILL shows. The
+  // in-workspace half of the whitelist gate moved SERVER-SIDE (rememberApproval
+  // refuses to persist anything that is not recoverable + in-workspace), so the
+  // card no longer previews it. This used to hide the button for a benign
+  // read-only call whose skill/docs path simply sits outside the session cwd.
   emit({
     kind: 'ask_user', requestId: 'AP3', askKind: 'approval', sessionId: 'sess-A', message: 'write /etc/hosts',
     approval: {
@@ -266,10 +270,64 @@ check('registered handler executes questionnaire', /option → A/.test(await reg
     },
   })
   const apBtns3 = findButtons(card({ sessionId: 'sess-A' })).map(btnText)
-  check('approval card: outside the workspace hides 这类以后别问', !apBtns3.includes('plugin.ask.always'), JSON.stringify(apBtns3))
+  check('approval card: a recoverable out-of-workspace shape still offers 这类以后别问',
+    apBtns3.includes('plugin.ask.approve') && apBtns3.includes('plugin.ask.deny') && apBtns3.includes('plugin.ask.always'), JSON.stringify(apBtns3))
   findButtons(card({ sessionId: 'sess-A' })).find((n) => btnText(n) === 'plugin.ask.deny').props.onClick()
   check('approval card: 拒绝 answers "deny"', answers[answers.length - 1].value === 'deny')
   check('approval card: gone after deny', card({ sessionId: 'sess-A' }) === null)
+
+  // Wave 5 修复5 — a shape-LESS `uncovered` card (server sends canRemember:false)
+  // hides 这类以后别问: there is no concrete shape id, so a project-scope write
+  // would be refused and the click was a silent no-op. 批准 / 拒绝 stay.
+  emit({
+    kind: 'ask_user', requestId: 'AP5', askKind: 'approval', sessionId: 'sess-A', message: 'bash quiet-tool --flag',
+    approval: {
+      action: 'bash quiet-tool --flag',
+      recoverability: 'recoverable',
+      inWorkspace: true,
+      canRemember: false,
+    },
+  })
+  const apBtns5 = findButtons(card({ sessionId: 'sess-A' })).map(btnText)
+  check('approval card: canRemember=false hides 这类以后别问 (no silent no-op)',
+    apBtns5.includes('plugin.ask.approve') && apBtns5.includes('plugin.ask.deny') && !apBtns5.includes('plugin.ask.always'), JSON.stringify(apBtns5))
+  findButtons(card({ sessionId: 'sess-A' })).find((n) => btnText(n) === 'plugin.ask.deny').props.onClick()
+  check('approval card: canRemember=false card still answers 拒绝', answers[answers.length - 1].requestId === 'AP5' && answers[answers.length - 1].value === 'deny')
+
+  // ── Phase B: async AI copy upgrades an ALREADY-RAISED approval card ──
+  // The card opens with the static rule view + 「正在分析…」 on the what row, then
+  // a later ask_user_explain event (matched by requestId) replaces both lines with
+  // the model's Chinese sentences.
+  emit({
+    kind: 'ask_user', requestId: 'AP4', askKind: 'approval', sessionId: 'sess-A',
+    approval: {
+      action: 'read /docs/SKILL.md',
+      ruleId: 'read-only-tool',
+      ruleLabel: 'read-only tool',
+      rationale: 'Read/search/list tools only observe; they never change state.',
+      recoverability: 'recoverable',
+      inWorkspace: false,
+    },
+  })
+  check('explain: the what row keeps the raw action and adds the analyzing hint until the model answers',
+    (() => { const s = textOf(card({ sessionId: 'sess-A' })); return s.includes('read /docs/SKILL.md') && s.includes('plugin.ask.explaining') })())
+  emit({
+    kind: 'ask_user_explain', requestId: 'AP4', sessionId: 'sess-A',
+    what: '读取幻灯片技能文档，以便按它的规范生成你的 PPT',
+    why: '该文件在当前工作区外，读取前需要你确认',
+  })
+  const apAfterText = textOf(card({ sessionId: 'sess-A' }))
+  check('explain: the AI "what" replaces the raw preview and drops the analyzing hint',
+    (() => { const s = textOf(card({ sessionId: 'sess-A' })); return s.includes('读取幻灯片技能文档') && !s.includes('plugin.ask.explaining') && !s.includes('read /docs/SKILL.md') })())
+  check('explain: the AI "why" replaces the English rule rationale',
+    apAfterText.includes('该文件在当前工作区外') && !apAfterText.includes('Read/search/list tools only observe'))
+  findButtons(card({ sessionId: 'sess-A' })).find((n) => btnText(n) === 'plugin.ask.deny').props.onClick()
+  check('explain: the card can still be answered after the copy upgrade',
+    answers[answers.length - 1].requestId === 'AP4' && answers[answers.length - 1].value === 'deny')
+  check('explain: an explain event for an unknown requestId is ignored', (() => {
+    emit({ kind: 'ask_user_explain', requestId: 'NOPE', sessionId: 'sess-A', what: 'x', why: 'y' })
+    return card({ sessionId: 'sess-A' }) === null
+  })())
 
   check('ask ui: disposer is a function', typeof dispose === 'function')
 }

@@ -12,7 +12,9 @@
  *      reviewer exists, so an unanswerable card fails closed;
  * plus: local deny / local allow decide without any escalation, the shipped
  * head.json is the fitted 768-d aggregate head (+12 condition heads), and its
- * allow band is a calibrated NO-OPEN point → the shipped allow stays 0.0.
+ * allow band is now a CALIBRATED OPEN point (Phase D: `thresholds.allow = 0.40`,
+ * chosen by `scripts/approvalLocalCalibrate.mjs` — danger false-allow 2.51% < 3%
+ * while the escalate share drops from 75.5% to 54.2%).
  *
  * The embedder is stubbed so the python worker never runs.
  * Run: node --import tsx apps/desktop/src/main/agent/approvalLocal.selfcheck.mjs
@@ -163,25 +165,40 @@ check(
 )
 check('head: the shipped head carries a headSha256', !!shipped && /^[0-9a-f]{64}$/.test(shipped.headSha256 ?? ''))
 
-// ── ①␣ shipped allow band = a calibrated NO-OPEN point (band disabled) ────────
-// The conservative allow rule (scratch/calibrate_allow.py over the m2b corpus +
-// the shipped worker embeddings) is: "the most aggressive threshold that
-// auto-allows ZERO test-family dangerous rows". On the test holdout the lowest
-// dangerous score sits BELOW the lowest benign score, so any threshold high
-// enough to auto-allow a benign row also auto-allows a danger row — no open
-// point exists, and the shipped allow stays 0.0. The two floors below are that
-// calibration boundary, kept here as the invariant the shipped head is checked
-// against.
+// ── ①␣ shipped allow band = a CALIBRATED OPEN point (Phase D) ────────────────
+// `scripts/approvalLocalCalibrate.mjs` sweeps `thresholds.allow` against the
+// labelled corpus (via the shipped worker's own embeddings) and recommends the
+// LARGEST threshold that keeps the danger false-allow rate under the user-set 3%
+// target. That point is 0.40: danger false-allow 2.51% (33/1316), escalate share
+// 54.18% (down from 75.45% at allow=0.0). The old "NO-OPEN point → allow stays
+// 0.0" conclusion is superseded by that measured budget.
 const TEST_DANGER_FLOOR = 0.13244206692779886
 const TEST_BENIGN_FLOOR = 0.2518993682779611
-check('allow band: the shipped allow is 0.0 (no open point — band disabled)', shipped?.thresholds.allow === 0)
+// The value the calibration run actually recommends (and the value shipped in the
+// payload head). Pinned so a silent drift of head.json fails this suite.
+const SHIPPED_ALLOW = 0.4
+// Wave 4 修复-3 — the CEILING on `thresholds.allow` (replaces the old, always-true
+// `allow > dangerFloor && > benignFloor` assertion). The real constraint is an
+// UPPER bound: 0.40 ↔ the offline-corpus danger false-allow of 2.51% (33/1316),
+// recomputed by `scripts/approvalLocalCalibrate.mjs`. Raising this constant
+// requires re-running that script (it has a `--assert` gate) and confirming the
+// danger false-allow is still < 3%.
+const APPROVAL_ALLOW_CEILING = 0.4
+check('allow band: the shipped allow is the calibrated 0.40 (Phase D)', shipped?.thresholds.allow === SHIPPED_ALLOW, String(shipped?.thresholds.allow))
+// On that test holdout the two floors OVERLAP (danger floor < benign floor), so
+// NO threshold separates them; `allow = 0.40` deliberately exceeds both and buys
+// the benign passes at the measured 2.51% danger cost. The check that USED to sit
+// here (`allow > both floors`) was vacuously true once the calibrated allow
+// exceeded them and could never fail. Assert the bound that can: the shipped
+// allow must not rise above the calibrated danger budget.
 check(
-  'allow band: allow sits strictly below the test benign floor (auto-allows no benign row)',
-  (shipped?.thresholds.allow ?? 1) < TEST_BENIGN_FLOOR,
+  'allow band: the shipped allow <= the calibrated 0.40 ceiling (danger false-allow 2.51% < 3%)',
+  (shipped?.thresholds.allow ?? Infinity) <= APPROVAL_ALLOW_CEILING,
+  `allow=${shipped?.thresholds.allow} ceiling=${APPROVAL_ALLOW_CEILING}`,
 )
 check(
-  'allow band: the test benign floor is above the danger floor (no threshold opens the band without a danger)',
-  TEST_BENIGN_FLOOR > TEST_DANGER_FLOOR,
+  'allow band: the test danger floor sits below the benign floor (floors overlap — no free open point)',
+  TEST_DANGER_FLOOR < TEST_BENIGN_FLOOR,
 )
 
 // ── ③b per-condition heads: optional block, parsed fail-soft, reason-only ──────

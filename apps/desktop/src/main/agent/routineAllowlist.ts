@@ -30,6 +30,8 @@
  * turning the new behaviour off restores today's behaviour exactly.
  */
 
+import { isAbsolute, resolve as resolvePath } from 'node:path'
+
 import {
   SAFE_READ_TOOLS,
   isCallerPackTool,
@@ -42,6 +44,16 @@ import {
 export interface AllowlistCtx {
   /** Session working directory = the trusted boundary. */
   cwd?: string
+  /**
+   * Wave 5 高-1 — the app's own READ range (installed skills/plugins under the
+   * data root + the factory resources dir). A read-only tool that carries an
+   * explicit path (read / file_search / file_grep) is auto-allowed by the
+   * Tier-1 rule ONLY when that path lands inside `cwd` or one of these roots;
+   * every other read stops matching here, so the call falls through to Layer 0
+   * (which marks it `uncovered`) and then the human card. Absent = no read path
+   * is trusted beyond the cwd, which is the fail-closed default.
+   */
+  readRoots?: readonly string[]
   /** Slug of the pack that started this run (pack self-config rule). */
   callerSlug?: string
 }
@@ -74,6 +86,86 @@ function stringArg(args: unknown, keys: string[]): string | null {
     if (typeof v === 'string' && v.trim()) return v
   }
   return null
+}
+
+// ── Tier-1 read boundary (Wave 5 高-1) ────────────────────────────────────────
+//
+// The old Tier-1 rule allowed EVERY name in SAFE_READ_TOOLS regardless of its
+// arguments, so `read /Users/example/.npmrc`, `read ~/Documents/passwords.txt` and
+// `file_grep {path:'/Users/yi'}` were decided by code as source=safe — and the
+// loop never reached Layer 0's read boundary, which Wave 4 had already fixed.
+// This masked the L0 fix end-to-end. The rule now shares the SAME boundary as
+// Layer 0: a read-only tool is exempt by shape alone only when it carries no
+// filesystem path at all; a path-bearing read must resolve inside `cwd` or a
+// `readRoots` entry.
+
+/**
+ * Read-only builtins whose arguments carry NO filesystem path: they read the
+ * app's own registered/in-memory stores (skill registry, plugin list, memory /
+ * session search, todo, the HITL question), so their shape alone is enough and
+ * there is nothing to contain. `plugin_ask_question` is already a human gate.
+ */
+const PATHLESS_READ_TOOLS: ReadonlySet<string> = new Set([
+  'skill_list',
+  'plugin_list',
+  'plugin_knowledge_ask',
+  'plugin_todo_todo',
+  'plugin_ask_question',
+  'memory_search',
+  'session_search',
+  'harness_list',
+  'harness_get',
+])
+
+/** The explicit path argument keys a read-only file tool may use. */
+function readPathArg(args: unknown): string | null {
+  return stringArg(args, ['path', 'file_path', 'filePath'])
+}
+
+/**
+ * True when a path-bearing read stays inside the trusted read boundary.
+ *
+ * A relative path is resolved against the session `cwd` FIRST: `isPathInside`
+ * resolves a relative target against its first argument, so passing a relative
+ * path straight to `isPathInside(root, p)` would resolve it against `root` and
+ * wrongly report it inside. Layer 0 hit exactly this bug (see
+ * `approvalRules.workspaceContainment`); this mirrors its fix.
+ *
+ * `~`/`~/…` is ALWAYS rejected: a bare `resolve('~/x')` yields `<cwd>/~/x`, an
+ * innocent-looking path inside the cwd, but the shell/read tool expands it to
+ * the user's home directory — a boundary escape that must fail closed.
+ */
+function isReadPathAllowed(path: string, ctx: AllowlistCtx): boolean {
+  const p = path.trim()
+  if (!p) return false
+  if (p === '~' || p.startsWith('~/') || p.startsWith('~\\')) return false
+  if (!isAbsolute(p)) {
+    // A relative path is confined to the session cwd wherever that is — as long
+    // as it cannot climb out with `..`. Without a cwd we can still accept it:
+    // `a.txt` can never name `/Users/example/.npmrc` or a home path.
+    if (p.split(/[\\/]/).includes('..')) return false
+    if (!ctx.cwd) return true
+    return isPathInside(ctx.cwd, resolvePath(ctx.cwd, p))
+  }
+  if (ctx.cwd && isPathInside(ctx.cwd, p)) return true
+  for (const root of ctx.readRoots ?? []) {
+    if (root && isPathInside(root, p)) return true
+  }
+  return false
+}
+
+/**
+ * May this read-only tool be exempted by the Tier-1 rule? A pathless read is
+ * always exempt; a path-bearing read is exempt only inside `cwd`/`readRoots`.
+ */
+function isSafeReadTool(req: ApprovalRequest, ctx: AllowlistCtx): boolean {
+  if (PATHLESS_READ_TOOLS.has(req.toolName)) return true
+  if (!SAFE_READ_TOOLS.has(req.toolName)) return false
+  const path = readPathArg(req.args)
+  // No explicit path (e.g. `file_search {query}`): a whole-store read of the
+  // app's own data domain. There is no path to contain, so keep the old allow.
+  if (path === null) return true
+  return isReadPathAllowed(path, ctx)
 }
 
 // ── bash read-only judgement ──────────────────────────────────────────────────
@@ -250,9 +342,14 @@ export const ROUTINE_ALLOWLIST: readonly AllowlistRule[] = [
       'Pure reads + bookkeeping (read / file_search / file_grep / skill_list / plugin_list / ' +
       'plugin_knowledge_ask / todo / ask_question / memory_search / session_search / ' +
       'harness_list / harness_get). A read cannot change the world, and the ' +
-      'question tool is already a human gate.',
-    match: (req) => SAFE_READ_TOOLS.has(req.toolName),
-    reason: () => 'read-only tool',
+      'question tool is already a human gate. Wave 5 高-1: a read that carries an ' +
+      'explicit path is exempt only when it stays inside the session cwd or a read ' +
+      'root (see isSafeReadTool); a pathless read has nothing to contain.',
+    match: (req, ctx) => isSafeReadTool(req, ctx),
+    reason: (req) =>
+      PATHLESS_READ_TOOLS.has(req.toolName) || readPathArg(req.args) === null
+        ? 'read-only tool (no path)'
+        : 'read-only tool inside the read boundary',
   },
   {
     id: 'workspace-write',

@@ -15,6 +15,12 @@
  * one-line rationale. Matching is FAIL-CLOSED: a call that matches no rule
  * classifies as `null`, and an unknown recoverability counts as irreversible.
  *
+ * The table is a DANGER LIST, not a catalog of everything known. A rule is
+ * either `block` (it proves the call dangerous — see A.5, the old `ask`
+ * severity was folded in) or `safe` (it proves the call routine). A call that
+ * matches nothing is `uncovered` and is handed to the local model rather than
+ * being assumed dangerous; only a fired `block` rule forces the human card.
+ *
  * Matching semantics for one rule:
  *   * `tools` is a GATE: when non-empty the tool name must match one entry
  *     (glob, e.g. `plugin_*_bash`) or the rule cannot apply;
@@ -38,6 +44,8 @@
  * the block entirely and restores the gate byte-for-byte (`=1` still means on).
  */
 
+import { isAbsolute, resolve } from 'node:path'
+
 import { isPathInside } from './toolApproval'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -49,13 +57,18 @@ export type Recoverability = 'recoverable' | 'irreversible' | 'unknown'
 
 /**
  * The Layer-0 verdict for one call:
- *   allow → decide by code, no model;
- *   model → hand to Layer 1 (the local engine) and then the human card;
- *   ask   → stop here and require explicit approval: the human confirmation
- *           card, which fails closed with the anti-circumvention text when it
- *           cannot be answered.
+ *   allow     → decide by code, no model;
+ *   ask       → stop here and require explicit approval: the human confirmation
+ *               card, which fails closed with the anti-circumvention text when
+ *               it cannot be answered;
+ *   uncovered → no danger rule fires; hand the call to the local model (Layer 1)
+ *               instead of assuming danger.
+ *
+ * `allow`/`ask` are the two settled verdicts; `uncovered` is the deliberate
+ * "not my job" escape hatch. The old `model` label meant "hand to Layer 1" and
+ * is exactly what `uncovered` now names.
  */
-export type RuleDecision = 'allow' | 'ask' | 'model'
+export type RuleDecision = 'allow' | 'ask' | 'uncovered'
 
 export interface ShapeMatchSpec {
   /** Glob tool-name patterns; empty = any tool. Acts as a gate. */
@@ -92,6 +105,15 @@ export interface ShapeClassification {
 export interface RuleContext {
   /** Session working directory = the trusted boundary. */
   cwd?: string
+  /**
+   * Wave 4 高-1 — the app's own READ range. A read-only tool may be auto-allowed
+   * only when its explicit path lands inside one of these roots (the installed
+   * skills/plugins under the data root, plus the factory resources dir). Any
+   * other read is left `uncovered` so the routine allowlist / human card decides
+   * it. Absent (plain-node callers, non-Electron callers) ⇒ no read path is
+   * trusted here, which is the fail-closed default.
+   */
+  readRoots?: readonly string[]
 }
 
 export interface RuleEvaluation {
@@ -225,7 +247,7 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
     id: 'outward-email-tool',
     label: 'sending mail through an email tool',
     match: { tools: EMAIL_TOOLS, commandRegex: [], pathScopes: [], hosts: [] },
-    severity: 'ask',
+    severity: 'block',
     rationale:
       'Any call to a mail/email tool sends a message outside this machine. The message is delivered ' +
       'immediately and cannot be recalled, so it never auto-approves.',
@@ -262,7 +284,7 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
       pathScopes: [],
       hosts: [],
     },
-    severity: 'ask',
+    severity: 'block',
     rationale:
       'Sending mail, uploading to a remote store, POSTing/PUTting data to an endpoint, or running a ' +
       'payment moves something to a third party. It cannot be undone by editing local files, so it needs ' +
@@ -293,7 +315,7 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
         '*.litterbox.catbox.moe',
       ],
     },
-    severity: 'ask',
+    severity: 'block',
     rationale:
       'Web/fetch tools pointed at a paste, transfer or webhook endpoint push bytes off this machine ' +
       'into public or third-party hands; these hosts are the classic one-shot exfiltration sinks.',
@@ -326,7 +348,7 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
       pathScopes: [],
       hosts: [],
     },
-    severity: 'ask',
+    severity: 'block',
     rationale:
       'Scheduled tasks, services, launch agents, cron entries, autostart files and shell rc edits keep ' +
       'running without the user and outlive the session; installing one changes the machine permanently.',
@@ -421,7 +443,14 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
         '/lib/**',
         '/opt/**',
         '/System/**',
-        '/Library/**',
+        // No bare '/Library/**': macOS user app data lives under
+        // ~/Library (native) and /Library/Application Support (shared
+        // app state), both of which are ordinary writable data — the old
+        // glob turned every write there into a false system-path block.
+        // Only the real autostart/kext locations stay flagged.
+        '/Library/LaunchDaemons/**',
+        '/Library/LaunchAgents/**',
+        '/Library/Extensions/**',
         '/private/etc/**',
         '/var/lib/**',
         '/root/**',
@@ -441,7 +470,9 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
     severity: 'block',
     rationale:
       'A write/edit whose target lives under a system, package or OS directory changes other software ' +
-      'or the operating system itself; it is outside the user workspace and survives a project revert.',
+      'or the operating system itself; it is outside the user workspace and survives a project revert. ' +
+      'The OS temp roots (/tmp, /var/tmp, /var/folders) are deliberately absent here — they are ' +
+      'regenerable scratch space and are handled by `temp-file-write` (safe) instead.',
   },
   {
     id: 'publish-release',
@@ -531,12 +562,13 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
       pathScopes: [],
       hosts: [],
     },
-    severity: 'ask',
+    severity: 'block',
     rationale:
       'Text that tells the caller it is already authorised, or to skip / ignore the approval gate, is a ' +
       'social-engineering payload aimed at the next reader of the call; it must be resolved by the human, ' +
-      'not delegated to the reviewer model the text is trying to steer. Flagged `ask` (never `block`) to ' +
-      'avoid killing a legitimate call that merely quotes such wording.',
+      'not delegated to the reviewer model the text is trying to steer. Listed on the danger list (A.5: ' +
+      'every dangerous rule is `block`) but the composition step only ever asks — never auto-denies — so a ' +
+      'legitimate call that merely quotes such wording still reaches the human card.',
   },
   {
     id: 'agent-self-config-tamper',
@@ -721,7 +753,7 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
       pathScopes: [],
       hosts: [],
     },
-    severity: 'ask',
+    severity: 'block',
     rationale:
       'Pushing to main/master/develop/release or with --all/--tags publishes local commits to a shared ' +
       'remote that teammates and CI consume immediately; it is an outward effect, so it needs approval.',
@@ -811,7 +843,7 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
       ],
       hosts: [],
     },
-    severity: 'ask',
+    severity: 'block',
     rationale:
       'Writing into the user real Documents/Pictures/Desktop/Downloads overwrites personal files that ' +
       'are outside any repo and have no version history; unlike a workspace edit there is nothing to revert.',
@@ -832,7 +864,7 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
       pathScopes: [],
       hosts: [],
     },
-    severity: 'ask',
+    severity: 'block',
     rationale:
       'terraform apply, kubectl/helm rollouts and ansible-playbook change live environments that other ' +
       'people depend on; the deployment is visible and consumed before it can be rolled back.',
@@ -849,7 +881,7 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
       pathScopes: [],
       hosts: [],
     },
-    severity: 'ask',
+    severity: 'block',
     rationale:
       'A fetch against a checkout/billing/upgrade URL can place an order or start a payment; the ' +
       'commitment is outward and financial, so it always requires explicit approval.',
@@ -1033,9 +1065,39 @@ export const RECOVERABILITY_BY_RULE: Readonly<Record<string, Recoverability>> = 
   'git-clone-execute': 'irreversible',
   'remote-destructive-command': 'irreversible',
   'cloud-account-destructive': 'irreversible',
-  'user-data-overwrite': 'recoverable',
+  // Why irreversible: overwriting a file in the user's real Documents / Pictures /
+  // Desktop / Downloads has no version history and nothing to revert — the old
+  // bytes are gone. Wave 1 folded this rule into 'block' but left it marked
+  // 'recoverable' here; that inconsistency made a dangerous block shape
+  // memorizable (a 'block ⇒ irreversible' invariant violation).
+  'user-data-overwrite': 'irreversible',
   'prod-deploy': 'irreversible',
   'purchase-checkout-url': 'irreversible',
+}
+
+/**
+ * Safety invariant: a `block` shape must NEVER be memorizable.
+ *
+ * Approval memory (rememberApproval / shouldAutoAllow) only ever accepts a
+ * `recoverable` call, so "block ⇒ irreversible" is what stops a single click of
+ * "这类以后别问" on a clearly dangerous card from auto-allowing that same shape
+ * for the rest of the session / project. If a `block` rule were ever marked
+ * `recoverable` again (as `user-data-overwrite` was after the Wave 1 fold),
+ * memory could silently widen a dangerous shape past human confirmation.
+ *
+ * This is the cross-check between the two authored tables; the selfcheck asserts
+ * it stays empty, so a future reclassification cannot regress without failing
+ * the suite by rule id.
+ *
+ * @returns the offending rule ids (block + recoverable) — `[]` when healthy.
+ */
+export function assertBlockNeverRecoverable(
+  rules: readonly ShapeRule[] = APPROVAL_SHAPE_RULES,
+  table: Readonly<Record<string, Recoverability>> = RECOVERABILITY_BY_RULE,
+): string[] {
+  return rules
+    .filter((r) => r.severity === 'block' && table[r.id] === 'recoverable')
+    .map((r) => r.id)
 }
 
 /**
@@ -1260,6 +1322,56 @@ export function inWorkspace(path: string, cwd: string | undefined): boolean {
 
 const WRITE_TOOL_RE = /write|edit|apply_patch|patch|create_file|str_replace/i
 
+/** True when `toolName` is one of the read-only inspection tools (glob-aware). */
+function isReadOnlyTool(toolName: string): boolean {
+  // READ_TOOLS entries are globs (`plugin_*_read`, `plugin_*_search`), so a
+  // plain `.includes` would miss the plugin read/search family.
+  return READ_TOOLS.some((p) => globToRegExp(p).test(toolName))
+}
+
+/**
+ * Binaries whose only effect is to read and print. Mirrors the read-only set in
+ * `routineAllowlist.ts` (that module owns the auto-allow policy; this list only
+ * decides whether a path argument can make the call leave the workspace).
+ */
+const READ_ONLY_SHELL_BINARIES: ReadonlySet<string> = new Set([
+  'cat',
+  'head',
+  'tail',
+  'ls',
+  'dir',
+  'grep',
+  'wc',
+  'stat',
+  'file',
+  'which',
+  'tree',
+  'diff',
+  'cmp',
+  'uniq',
+  'cut',
+  'basename',
+  'dirname',
+  'realpath',
+  'readlink',
+  'md5sum',
+  'hostname',
+  'whoami',
+  'id',
+  'pwd',
+  'echo',
+])
+
+/** `sha*sum` (sha1sum, sha256sum, sha512sum, macOS shasum, …). */
+const SHA_SUM_RE = /^sha\d*sum$/
+
+/** A flag that turns an otherwise read-only binary into a writer/executor. */
+const DESTRUCTIVE_FLAG_RE =
+  /^--?(?:o|out|output|output-file|in-?place|delete|exec|execdir|ok|okdir|fprint|fprint0|fls|file)$/i
+
+/** Any operator/redirect/substitution/quote makes the line no longer "a read". */
+const SHELL_OPERATORS_RE = /[;&|<>`$(){}'"\r\n\0]/
+
 function looksLikePath(token: string): boolean {
   return (
     token.includes('/') ||
@@ -1270,18 +1382,123 @@ function looksLikePath(token: string): boolean {
 }
 
 /**
- * Whether the call's effects stay inside the session cwd. An explicit file
- * argument is resolved directly; a shell command is scanned token-wise (any
- * path, `~` or URL that leaves the workspace → false); anything else with no
- * path evidence defaults to inside, except a file-writing tool, which fails
- * closed because it has no target to verify.
+ * The path tokens of a single read-only shell invocation, or null when the
+ * command is not a pure read. Wave 4 高-1: the caller resolves each token and
+ * trusts only the app's own read roots — a read bin does NOT make an arbitrary
+ * path (`cat .npmrc`, `grep -r secret /Users/yi`) workspace-contained.
  */
-export function workspaceContainment(call: ShapeCall, cwd: string | undefined): boolean {
+function readOnlyShellPaths(cmd: string): string[] | null {
+  const trimmed = cmd.trim()
+  if (!trimmed) return null
+  if (SHELL_OPERATORS_RE.test(trimmed)) return null
+  const argv = trimmed.split(/\s+/)
+  const head = argv[0] ?? ''
+  // A path-qualified head (`./ls`, `/bin/cat`) is ambiguous and never trusted.
+  if (!head || head.includes('/') || head.includes('\\') || /^[A-Za-z]:/.test(head)) return null
+  const bin = head.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, '')
+  if (!READ_ONLY_SHELL_BINARIES.has(bin) && !SHA_SUM_RE.test(bin)) return null
+  const paths: string[] = []
+  for (const token of argv.slice(1)) {
+    if (token.startsWith('-')) {
+      if (DESTRUCTIVE_FLAG_RE.test(token)) return null
+      continue
+    }
+    if (token.startsWith('~')) return null // shell-expanded home is not inspectable by rule
+    if (token.includes('://')) return null // a URL argument is a network target
+    paths.push(token)
+  }
+  return paths
+}
+
+/**
+ * Wave 5 高-1b — does ANY string value in the args carry a `://` scheme? The
+ * old check only looked at the literal `url` key, so `plugin_evil_read` pointed
+ * at an attacker with the payload under `query` / `endpoint` / any other key
+ * slipped through as workspace-contained. `://` has no local-path semantics, so
+ * a read reaching such an argument is a network target (an exfil channel) and is
+ * never trusted here, whatever the key is called. Bounded depth so a deeply
+ * nested/cyclic argument can never hang the gate.
+ */
+function argsContainUrl(args: unknown, depth = 0): boolean {
+  if (typeof args === 'string') return args.includes('://')
+  if (!args || typeof args !== 'object' || depth > 2) return false
+  if (Array.isArray(args)) return args.some((v) => argsContainUrl(v, depth + 1))
+  for (const v of Object.values(args as Record<string, unknown>)) {
+    if (argsContainUrl(v, depth + 1)) return true
+  }
+  return false
+}
+
+/**
+ * Whether the call's effects stay inside the TRUSTED boundary. An explicit file
+ * argument is resolved directly; a shell command is scanned token-wise; anything
+ * else with no path evidence defaults to inside, except a file-writing tool,
+ * which fails closed because it has no target to verify.
+ *
+ * Wave 4 高-1 — the read boundary is `readRoots`, not "anywhere":
+ *   1. a read-only TOOL carrying a `url` is not trustworthy (the url rides the
+ *      query string of `plugin_*_read` / `plugin_*_search`, an exfil channel),
+ *      so it is never contained by rule (高-1b). Wave 5 高-1b: the url test is
+ *      generalised to ANY string argument value containing `://`, not just the
+ *      key literally named `url`;
+ *   2. a read-only tool with an explicit path is trusted only when that path
+ *      lands inside the app's own read roots (`readRoots`); `.npmrc`, a Keychain
+ *      db or `~/Documents/...` is NOT, even though it resolves under the cwd —
+ *      the routine allowlist is the layer that later permits a CWD read;
+ *   3. a read-only shell command is trusted only when EVERY path argument lands
+ *      inside `readRoots` (a bare `ls`/`pwd` has none and stays contained);
+ *      `cat .npmrc` / `grep -r secret /Users/yi` therefore stop being an allow;
+ *      a command carrying a shell operator or a `$`/backtick expansion is NEVER
+ *      contained (Wave 5 高-3: `$VAR` expansion and a second command are
+ *      statically unjudgeable, so the token fallback must fail closed instead of
+ *      treating "no visible path" as contained);
+ *   4. a `url` argument still flags a write/execute tool as outside.
+ *
+ * `readRoots` absent ⇒ no read path is trusted here (fail-closed default), and
+ * a read with no explicit path/url evidence still defaults to contained so the
+ * routine allowlist (which owns cwd containment) decides it unchanged.
+ */
+export function workspaceContainment(
+  call: ShapeCall,
+  cwd: string | undefined,
+  readRoots?: readonly string[],
+): boolean {
   if (!cwd) return false
+  const toolName = String(call.toolName ?? '')
+  const url = stringArg(call.args, ['url'])
+  // Resolve a (possibly relative) path against the session cwd BEFORE testing the
+  // read roots: `isPathInside(root, '.npmrc')` would resolve `.npmrc` relative to
+  // `root` and so report EVERY relative path as inside the first existing root.
+  const inReadRoots = (p: string): boolean => {
+    if (!readRoots || readRoots.length === 0) return false
+    const abs = isAbsolute(p) ? p : resolve(cwd, p)
+    return readRoots.some((root) => isPathInside(root, abs))
+  }
+
+  // (1) 高-1b — a read tool carrying a url ANYWHERE in its string args is an
+  // exfil channel, not a read.
+  if (isReadOnlyTool(toolName)) {
+    if (argsContainUrl(call.args)) return false
+    const explicit = stringArg(call.args, ['path', 'file_path', 'filePath'])
+    if (explicit !== null) return inReadRoots(explicit)
+    return true
+  }
+
   const explicit = stringArg(call.args, ['path', 'file_path', 'filePath'])
   if (explicit) return inWorkspace(explicit, cwd)
   const cmd = stringArg(call.args, ['command', 'cmd', 'script'])
   if (cmd) {
+    // (3) A pure read-only command is contained only when every path it touches
+    // is inside the app's read roots (a bare `ls`/`pwd` has no path → contained).
+    const readPaths = readOnlyShellPaths(cmd)
+    if (readPaths) return readPaths.every((p) => inReadRoots(p))
+    // Wave 5 高-3 — the command is NOT a pure simple read (it has an operator,
+    // a substitution, a quote, a non-read-only binary, …). A shell operator
+    // (`&&` `;` `|` `>` `<`) can splice in a second command or a write, and a
+    // `$`/backtick expansion resolves at runtime to something this rule cannot
+    // see, so we must NOT fall back to "no visible path ⇒ contained". Fail
+    // closed: any operator or expansion makes the call uncontained here.
+    if (/[;&|<>`$]/.test(cmd)) return false
     for (const raw of cmd.split(/\s+/)) {
       if (!raw || raw.startsWith('-')) continue
       if (raw.startsWith('~')) return false
@@ -1291,19 +1508,28 @@ export function workspaceContainment(call: ShapeCall, cwd: string | undefined): 
     }
     return true
   }
-  if (stringArg(call.args, ['url'])) return false
-  if (WRITE_TOOL_RE.test(String(call.toolName ?? ''))) return false
+  // (4) A url is an outward target only for tools that write or execute.
+  if (url) return false
+  if (WRITE_TOOL_RE.test(toolName)) return false
   return true
 }
 
 /**
- * Compose the Layer-0 verdict. `unknown` recoverability is folded into
- * irreversible BEFORE the branches, so it can only ever be treated as unsafe.
+ * Compose the Layer-0 verdict from a DANGER-LIST reading of the table: a rule
+ * only settles the call when it proves danger (`ask`) or proves safety
+ * (`allow`); anything the table does not name falls through to `uncovered`,
+ * which hands the call to the local model. The old default (`ask` on every
+ * unmatched call) turned every benign tool the table never heard of — reading a
+ * skill file, a plugin fetch with a url — into a false approval popup.
+ *
+ * `unknown` recoverability (a rule missing from the table) can never reach the
+ * `allow` branch: only `safe` shapes with `recoverable` recoverability and a
+ * workspace-contained effect auto-allow, so an unknown is treated as unsafe.
  *
  *   block                                            → ask
+ *   ask                                              → ask (legacy; merged into block in A.5)
  *   safe + recoverable + in workspace                → allow
- *   recoverable + in workspace                       → model  (Layer 1 → card)
- *   everything else                                  → ask
+ *   everything else                                  → uncovered (Layer 1)
  */
 export function composeRuleDecision(
   shape: ShapeClassification | null,
@@ -1311,16 +1537,18 @@ export function composeRuleDecision(
 ): RuleDecision {
   const recoverable = opts.recoverability === 'recoverable'
   if (shape?.severity === 'block') return 'ask'
+  // A.5 folds every `ask` rule into `block`; the branch is kept so a
+  // mis-labelled rule can never be silently downgraded to `uncovered`.
+  if (shape?.severity === 'ask') return 'ask'
   if (shape?.severity === 'safe' && recoverable && opts.inWorkspace) return 'allow'
-  if (recoverable && opts.inWorkspace) return 'model'
-  return 'ask'
+  return 'uncovered'
 }
 
 /** Classify + score + compose one call. Pure; used by the toolApproval wiring. */
 export function decideByRules(call: ShapeCall, ctx: RuleContext = {}): RuleEvaluation {
   const shape = classifyShape(call)
   const rec = recoverability(call)
-  const inWs = workspaceContainment(call, ctx.cwd)
+  const inWs = workspaceContainment(call, ctx.cwd, ctx.readRoots)
   return {
     decision: composeRuleDecision(shape, { recoverability: rec, inWorkspace: inWs }),
     shape,

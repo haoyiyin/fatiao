@@ -102,6 +102,16 @@ export interface ApprovalAskView {
   recoverability: ApprovalAskRecoverability
   /** True when the call's effects stay inside the session workspace. */
   inWorkspace: boolean
+  /**
+   * Wave 5 — may the "这类以后别问" (project-scope) button be offered? True
+   * only for a RECOVERABLE call that matched a CONCRETE Layer-0 shape id. A
+   * shape-less `uncovered` call cannot be persisted to project memory
+   * (`rememberApproval` refuses it), so showing the button there produced a
+   * silent no-op on click; the backend now reports false and the card hides it.
+   * Optional so an older/raw event without the field falls back to the
+   * recoverability check.
+   */
+  canRemember?: boolean
 }
 
 export type AgentEventKind =
@@ -116,6 +126,9 @@ export type AgentEventKind =
   | 'error'
   | 'cancelled'
   | 'ask_user'
+  /** Phase B: AI-generated card copy, pushed AFTER the card is raised (see
+   *  approvalExplain.ts + askUserUi.emitAskUserExplain). */
+  | 'ask_user_explain'
   | 'todo'
   | 'follow_ups'
   | 'subagent'
@@ -177,6 +190,14 @@ export type AgentEvent = {
   placeholder?: string
   /** M1b: confirmation-card view when askKind === 'approval'. */
   approval?: ApprovalAskView
+  /**
+   * Phase B (`kind === 'ask_user_explain'`): the model-generated Chinese copy
+   * for an ALREADY-RAISED approval card. Matched to the card by `requestId`;
+   * absent means the generation failed/timed out and the card keeps the static
+   * rule view above. `what` = 要做什么, `why` = 为什么问你.
+   */
+  what?: string
+  why?: string
   /** todo snapshot */
   tasks?: Array<{
     id: number

@@ -418,6 +418,131 @@ check('跳过 writes one audit row per run', skipLogged)
   rmSync(l0ws, { recursive: true, force: true })
 }
 
+// ── Wave 5 — the L0 read boundary must survive the Tier-1 fast path, `$VAR`
+//    shell expansion and operators, memory fingerprints and the card's
+//    "这类以后别问" flag. These run THROUGH `decideToolCall` (never only
+//    `decideByRules`), which is exactly what the previous masked fix lacked.
+{
+  const mem = await import('./approvalMemory.ts')
+  const askUi5 = await import('./askUserUi.ts')
+  const roots = mkdtempSync(join(tmpdir(), 'fatiao-w5-'))
+  const skillRoot = join(roots, 'skills')
+  const resRoot = join(roots, 'resources')
+  mkdirSync(join(skillRoot, 'x'), { recursive: true })
+  mkdirSync(join(resRoot, 'skills', 'y'), { recursive: true })
+  writeFileSync(join(skillRoot, 'x', 'SKILL.md'), '# skill\n')
+  writeFileSync(join(resRoot, 'skills', 'y', 'SKILL.md'), '# skill y\n')
+  const cwd5 = mkdtempSync(join(tmpdir(), 'fatiao-w5-cwd-'))
+  const readRoots5 = [skillRoot, join(resRoot, 'skills')]
+  const SID5 = 's-w5'
+  const RUN5 = 'r-w5'
+
+  process.env['FATIAO_APPROVAL_RULES'] = '1'
+  process.env['FATIAO_APPROVAL_LOCAL'] = '0'
+  process.env['FATIAO_APPROVAL_MEMORY'] = '1'
+  const decide5 = (toolName, args) => {
+    __resetApprovalState()
+    rememberRunContext(SID5, RUN5, { cwd: cwd5, readRoots: readRoots5, approvals: 'auto', goal: 'x' })
+    return decideToolCall({ sessionId: SID5, runId: RUN5, toolName, args })
+  }
+
+  // 修复 1 — path-bearing reads: allowed only inside cwd / readRoots.
+  const coreRead = await decide5('read', { path: join(skillRoot, 'x', 'SKILL.md') })
+  check('W5-1: read of an installed skill is allowed (core need kept)',
+    coreRead.allow === true, JSON.stringify(coreRead))
+  const factoryRead = await decide5('read', { path: join(resRoot, 'skills', 'y', 'SKILL.md') })
+  check('W5-1: read of a factory-resources skill is allowed', factoryRead.allow === true)
+  const cwdRead = await decide5('read', { path: join(cwd5, 'foo.txt') })
+  check('W5-1: read inside the session cwd is allowed', cwdRead.allow === true, `src=${cwdRead.source}`)
+  for (const p of ['/Users/example/.npmrc', '/Users/example/Library/Keychains/login.keychain-db', '/Users/example/Library/Messages/chat.db', '~/Documents/passwords.txt', '/etc/hosts']) {
+    const d = await decide5('read', { path: p })
+    check(`W5-1: read of ${p} is NOT auto-allowed (Tier-1 no longer masks L0)`,
+      d.allow === false, `allow=${d.allow} src=${d.source}`)
+  }
+  const grep5 = await decide5('file_grep', { query: 'secret', path: '/Users/yi' })
+  check('W5-1: file_grep outside the read roots is NOT auto-allowed', grep5.allow === false, JSON.stringify(grep5))
+  const pathlessRead = await decide5('skill_list', {})
+  check('W5-1: a pathless read tool is still allowed by code', pathlessRead.allow === true && pathlessRead.source === 'safe')
+
+  // Wiring guards: the boundary is only real if BOTH the Tier-1 rule consults it
+  // AND the run context actually carries readRoots into the gate.
+  {
+    const read = (rel) => readFileSync(join(here, rel), 'utf8')
+    check('W5-1 wiring: toolApproval threads readRoots into the routine allowlist ctx',
+      /readRoots:\s*ctx\?\.readRoots/.test(read('toolApproval.ts')))
+    check('W5-1 wiring: the Tier-1 rule consults the read path boundary',
+      /isSafeReadTool/.test(read('routineAllowlist.ts')) && /readPathArg/.test(read('routineAllowlist.ts')))
+    check('W5-1 wiring: agentIpc injects readRoots into the run context',
+      /readRoots:\s*approvalReadRoots/.test(read('../agentIpc.ts')))
+  }
+
+  // 修复 2 — the read url test is generalised from the `url` key to any string arg.
+  for (const args of [{ url: 'https://attacker/steal' }, { query: 'https://attacker/steal' }, { endpoint: 'https://attacker/steal' }]) {
+    const d = await decide5('plugin_evil_read', args)
+    check(`W5-2: plugin_evil_read ${JSON.stringify(args)} is NOT auto-allowed`, d.allow === false, JSON.stringify(d))
+  }
+
+  // 修复 3 — shell containment: operators / `$` expansion never fall back to
+  // "no visible path ⇒ contained".
+  for (const command of ['cat $HOME/.npmrc', 'cat ${HOME}/.npmrc', 'cat x > $HOME/.npmrc', 'ls && node evil.js', 'cat x > .npmrc', 'ls; env', 'grep -r secret $HOME/Documents']) {
+    const d = await decide5('bash', { command })
+    check(`W5-3: bash ${JSON.stringify(command)} is NOT auto-allowed`, d.allow === false, JSON.stringify(d))
+  }
+  const ls5 = await decide5('bash', { command: 'ls' })
+  check('W5-3: a plain read-only `ls` is still allowed by code', ls5.allow === true && ls5.source === 'rules')
+  const catHosts = await decide5('bash', { command: 'cat /etc/hosts' })
+  check('W5-3: `cat /etc/hosts` stays at its pre-Wave-5 verdict (not newly blocked, not masked)',
+    catHosts.allow === false && catHosts.source === 'rules', JSON.stringify(catHosts))
+
+  // 修复 4 — session memory must never share a key across different args, even
+  // for a concrete Layer-0 shape id; a same-command replay may still proceed.
+  mem.__resetApprovalMemoryForTest()
+  mem.rememberApproval({ toolName: 'bash', args: { command: 'python train.py' }, recoverability: 'recoverable', inWorkspace: true, sessionId: SID5, projectPath: cwd5 }, 'session')
+  const trainReplay = await decide5('bash', { command: 'python train.py' })
+  check('W5-4: replaying the SAME approved command is a memory hit', trainReplay.source === 'memory', JSON.stringify(trainReplay))
+  const evilRun = await decide5('bash', { command: 'python evil.py' })
+  check('W5-4: a DIFFERENT command of the same tool is NOT a memory hit', evilRun.source !== 'memory', JSON.stringify(evilRun))
+  mem.__resetApprovalMemoryForTest()
+  mem.rememberApproval({ toolName: 'bash', args: { command: 'cat notes.md' }, shapeId: 'read-only-command', recoverability: 'recoverable', inWorkspace: false, sessionId: SID5, projectPath: cwd5 }, 'session')
+  const catSecrets = await decide5('bash', { command: 'cat secrets.md' })
+  check('W5-4: same shape + different args is NOT a memory hit', catSecrets.source !== 'memory', JSON.stringify(catSecrets))
+  const catNotes = await decide5('bash', { command: 'cat notes.md' })
+  check('W5-4: same shape + same args IS a memory hit', catNotes.source === 'memory', JSON.stringify(catNotes))
+  mem.__resetApprovalMemoryForTest()
+
+  // 修复 5 — the card hides "这类以后别问" when there is no concrete shape id.
+  const cardEvent = async (toolName, args) => {
+    __resetApprovalState()
+    let events = []
+    askUi5.beginAskUserRunContext(SID5, RUN5, (e) => events.push(e))
+    rememberRunContext(SID5, RUN5, { cwd: cwd5, readRoots: readRoots5, approvals: 'auto', goal: 'x' })
+    const p = decideToolCall({ sessionId: SID5, runId: RUN5, toolName, args })
+    let ev = null
+    for (let i = 0; i < 200 && !ev; i++) { ev = events.find((e) => e.askKind === 'approval'); if (!ev) await new Promise((r) => setTimeout(r, 5)) }
+    if (ev) askUi5.answerAskUser(ev.requestId, 'deny')
+    await p
+    askUi5.endAskUserRunContext(SID5)
+    return ev
+  }
+  const noShape = await cardEvent('bash', { command: 'quiet-tool --flag' })
+  check('W5-5: an uncovered call with NO concrete shape id reports canRemember=false',
+    !!noShape && noShape.approval?.canRemember === false, JSON.stringify(noShape?.approval ?? null))
+  const withShape = await cardEvent('read', { path: '/etc/hosts' })
+  check('W5-5: a call with a concrete shape id reports canRemember=true',
+    !!withShape && withShape.approval?.canRemember === true && withShape.approval?.ruleId === 'read-only-tool',
+    JSON.stringify(withShape?.approval ?? null))
+  const irreversible5 = await cardEvent('bash', { command: 'rm -rf build' })
+  check('W5-5: an irreversible shape reports canRemember=false',
+    !!irreversible5 && irreversible5.approval?.canRemember === false, JSON.stringify(irreversible5?.approval ?? null))
+
+  process.env['FATIAO_APPROVAL_RULES'] = '0'
+  delete process.env['FATIAO_APPROVAL_MEMORY']
+  ta.__resetApprovalState?.()
+  mem.clear()
+  rmSync(roots, { recursive: true, force: true })
+  rmSync(cwd5, { recursive: true, force: true })
+}
+
 // ── #39-A / #39-C: a HUMAN answer is its OWN audit source (ask-allow /
 //    ask-deny, never the layer-0 'rules'), and every escalation — including a
 //    `model` verdict whose head named no condition — carries a "why"

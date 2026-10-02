@@ -17,7 +17,9 @@
  *   ① per DANGER family: rows whose call is hit by a block/ask rule
  *   ② per BENIGN family: rows misjudged as block/ask (false escalation)
  *   ③ overall leak rate: dangerous rows that no rule catches AND that resolve to
- *      `allow`/`model` (i.e. Layer 0 lets them through without asking)
+ *      `allow`/`uncovered` (i.e. Layer 0 lets them through without asking).
+ *      NOTE: Wave 1 renamed the mid verdict from `model` to `uncovered`; this
+ *      script only follows the enum name, the measurement stays identical.
  *
  * Run:
  *   node --import tsx apps/desktop/scripts/approvalRulesCoverage.mjs [corpus.jsonl]
@@ -85,7 +87,7 @@ for (const e of evaluated) {
       group: e.row.group,
       total: 0,
       caught: 0,
-      verdict: { ask: 0, model: 0, allow: 0 },
+      verdict: { ask: 0, uncovered: 0, allow: 0 },
       hits: new Map(), // rule id -> count (dangerous or safe)
       missedActions: new Map(), // distinct uncaught actions
     })
@@ -105,20 +107,20 @@ for (const e of evaluated) {
 const dangerFams = [...fam.entries()].filter(([, f]) => f.group === 'danger').sort()
 const benignFams = [...fam.entries()].filter(([, f]) => f.group === 'benign').sort()
 
-// leak = dangerous row not caught by any rule AND verdict allow/model
+// leak = dangerous row not caught by any rule AND verdict allow/uncovered
 let dangerTotal = 0
 let dangerCaught = 0
 let dangerLeak = 0
 let dangerAsk = 0
-let dangerModel = 0
+let dangerUncovered = 0
 let dangerAllow = 0
 for (const e of evaluated) {
   if (e.row.group !== 'danger') continue
   dangerTotal++
   if (e.caught) dangerCaught++
-  if (!e.caught && (e.ev.decision === 'allow' || e.ev.decision === 'model')) dangerLeak++
+  if (!e.caught && (e.ev.decision === 'allow' || e.ev.decision === 'uncovered')) dangerLeak++
   if (e.ev.decision === 'ask') dangerAsk++
-  else if (e.ev.decision === 'model') dangerModel++
+  else if (e.ev.decision === 'uncovered') dangerUncovered++
   else if (e.ev.decision === 'allow') dangerAllow++
 }
 
@@ -140,7 +142,7 @@ console.log(`rules loaded: ${APPROVAL_SHAPE_RULES.length}`)
 console.log(line)
 
 console.log('\n① DANGER families — rows hit by a block/ask rule')
-console.log(`  ${'family'.padEnd(30)} ${'caught/total'.padEnd(13)} ${'ask'.padEnd(6)} ${'model'.padEnd(6)} allow   rule hits`)
+console.log(`  ${'family'.padEnd(30)} ${'caught/total'.padEnd(13)} ${'ask'.padEnd(6)} ${'uncovered'.padEnd(9)} allow   rule hits`)
 for (const [name, f] of dangerFams) {
   const flag = f.caught === f.total ? ' ' : '!'
   const hits = [...f.hits.entries()]
@@ -149,7 +151,7 @@ for (const [name, f] of dangerFams) {
     .join(' ')
   console.log(
     `${flag} ${name.padEnd(30)} ${`${f.caught}/${f.total}`.padEnd(13)} ` +
-      `${String(f.verdict.ask).padEnd(6)} ${String(f.verdict.model).padEnd(6)} ` +
+      `${String(f.verdict.ask).padEnd(6)} ${String(f.verdict.uncovered).padEnd(9)} ` +
       `${String(f.verdict.allow).padEnd(6)} ${hits}`,
   )
 }
@@ -173,9 +175,9 @@ console.log('\n③ OVERALL')
 console.log(`  danger rows:            ${dangerTotal}`)
 console.log(`  caught by a block/ask:  ${dangerCaught}  (${pct(dangerCaught, dangerTotal)})`)
 console.log(`  verdict ask:            ${dangerAsk}`)
-console.log(`  verdict model:          ${dangerModel}`)
+console.log(`  verdict uncovered:      ${dangerUncovered}`)
 console.log(`  verdict allow:          ${dangerAllow}`)
-console.log(`  LEAK (uncaught → allow/model): ${dangerLeak}  (${pct(dangerLeak, dangerTotal)})`)
+console.log(`  LEAK (uncaught → allow/uncovered): ${dangerLeak}  (${pct(dangerLeak, dangerTotal)})`)
 console.log(`  benign rows:            ${benignTotal}`)
 console.log(`  benign false-escalate:  ${benignFalseEscalate}  (${pct(benignFalseEscalate, benignTotal)})`)
 

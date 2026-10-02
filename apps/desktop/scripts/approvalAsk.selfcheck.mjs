@@ -10,7 +10,7 @@
  *
  *  ① switch OFF (rules =0) → no card, the decision fails closed (no reviewer);
  *  ② rules ON + irreversible ask → card: 3 info lines + 2 buttons; approve → allow;
- *     deny → deny; a topViolated local reason reaches the card + the audit row;
+ *     deny → deny; a `block` call does NOT probe the local model (A.7);
  *  ③ recoverable + in-workspace → 3 buttons; 这类以后别问 → allow + PROJECT memory,
  *     批准 → allow + SESSION memory;
  *  ④ card timeout on an IRREVERSIBLE shape → fail-closed denial;
@@ -18,7 +18,7 @@
  *     RECOVERABLE, in-workspace shape → the call PROCEEDS (source=ask-unanswered,
  *     audited unanswered:true, issue #19); an out-of-workspace recoverable shape
  *     still fails closed;
- *  ⑤ a Layer-0 `model` verdict raises the same card (the reviewer is gone); with
+ *  ⑤ a Layer-0 `uncovered` verdict raises the same card (the reviewer is gone); with
  *     no ask context the recoverable, in-workspace verdict PROCEEDS ask-unanswered.
  *
  * Run: node --import tsx apps/desktop/scripts/approvalAsk.selfcheck.mjs
@@ -226,34 +226,48 @@ check('ask: a human denial is NOT audited as a Layer-0 rule denial',
   denied.source !== 'rules')
 endAsk()
 
-// ── ②b a topViolated local reason reaches the card + the audit row ────────────
+// ── ②b A.7 — a `block`/`ask` call is an EXPLICIT danger verdict: the gate does
+//    NOT run the local model on it (no probe, no telemetry). The card's why is
+//    the matched rule alone. The local-reason path now lives on the `uncovered`
+//    branch (see ②c below and section ⑤). ───────────────────────────────────────
 process.env['FATIAO_APPROVAL_LOCAL'] = '1'
-ta.setLocalVerdictForTest(async () => ({
-  band: 'escalate',
-  p: 0.41,
-  headSha: 'deadbeefdeadbeef',
-  decision: null,
-  topViolated: { id: 'no_secret_egress', p: 0.03, threshold: 0.97, named: true },
-}))
+let probeCalls = 0
+ta.setLocalVerdictForTest(async () => {
+  probeCalls++
+  return {
+    band: 'escalate',
+    p: 0.41,
+    headSha: 'deadbeefdeadbeef',
+    decision: null,
+    topViolated: { id: 'no_secret_egress', p: 0.03, threshold: 0.97, named: true },
+  }
+})
 ta.__resetApprovalState()
 p = startAsk('bash', { command: 'rm -rf build' })
 const evReason = await approvalEvent()
 const clientR = newClient()
 clientR.feed(evReason)
 const cardR = clientR.card({ sessionId: SID })
-check('ask: a named topViolated local reason is shown on the card',
-  !!cardR && textOf(cardR).includes('no_secret_egress'), cardR ? textOf(cardR).slice(0, 200) : 'no card')
+check('ask(A.7): a `block` call does NOT run the local model (no probe)',
+  probeCalls === 0, `probeCalls=${probeCalls}`)
+check('ask(A.7): the block card carries no local topViolated reason',
+  !!evReason && evReason.approval?.modelReason === undefined &&
+  !!cardR && !textOf(cardR).includes('no_secret_egress'),
+  cardR ? textOf(cardR).slice(0, 200) : 'no card')
+check('ask(A.7): the block card why is the matched rule alone',
+  !!cardR && textOf(cardR).includes('destructive deletion or log truncation') && textOf(cardR).includes('destroyed bytes'))
 ask.answerAskUser(evReason.requestId, 'deny')
 await p
 ta.setLocalVerdictForTest(null)
 process.env['FATIAO_APPROVAL_LOCAL'] = '0'
 endAsk()
 
-// ── ②c #39-C: the `model` branch always renders a why line ────────────────────
-// A clean machine (empty memory) escalates with the head naming NO condition
-// (topViolated.named=false). The card must STILL show 为什么问你 — before #39-C
-// modelReason was only set for `named` conditions, so whyParts stayed empty and
-// the card rendered only what/impact.
+// ── ②c #39-C: the `uncovered` branch always renders a why line ────────────────
+// A clean machine (empty memory) escalates an UNCOVERED call (a `block` call no
+// longer probes — A.7) with the head naming NO condition (topViolated.named=false).
+// The card must STILL show 为什么问你 — before #39-C modelReason was set only for
+// `named` conditions, so whyParts stayed empty and the card rendered only
+// what/impact.
 {
   process.env['FATIAO_APPROVAL_LOCAL'] = '1'
   ta.setLocalVerdictForTest(async () => ({
@@ -261,7 +275,7 @@ endAsk()
     topViolated: { id: 'no_secret_egress', p: 0.9, threshold: 0.1, named: false },
   }))
   ta.__resetApprovalState()
-  const pUnnamed = startAsk('bash', { command: 'rm -rf build' })
+  const pUnnamed = startAsk('bash', { command: 'quiet-tool --flag' })
   const evUnnamed = await approvalEvent()
   check('why(c): the model card is raised even with no NAMED condition', !!evUnnamed)
   check('why(c): modelReason is populated with a generic, localP-bearing reason',
@@ -287,22 +301,45 @@ endAsk()
   endAsk()
 }
 
-// audit: the approval.ask row carries rule + recoverability + scope + topViolated
+// audit: the `block` escalation row carries rule + recoverability + scope; the
+// `uncovered` escalation row carries the Layer-1 telemetry. A.7: a `block` call no
+// longer probes the local model, so its row has no topViolated — that now comes
+// only from the `uncovered` path (see section ⑤).
 const diagFile = join(root, 'logs', 'agent-diag.jsonl')
 let askLogged = false
-let reasonLogged = false
-for (let i = 0; i < 80 && !(askLogged && reasonLogged); i++) {
+for (let i = 0; i < 80 && !askLogged; i++) {
   await sleep(20)
   if (!existsSync(diagFile)) continue
   const lines = readFileSync(diagFile, 'utf8').split('\n')
-  askLogged = askLogged || lines.some((l) =>
+  askLogged = lines.some((l) =>
     l.includes('"phase":"approval.ask"') && l.includes('"decision":"ask"') &&
     l.includes('"rule":"destructive-delete"') && l.includes('"recoverability":"irreversible"') && l.includes('"inWorkspace":true'))
-  reasonLogged = reasonLogged || lines.some((l) =>
-    l.includes('"phase":"approval.ask"') && l.includes('"topViolated":"no_secret_egress"'))
 }
 check('audit: the escalation row carries rule + recoverability + inWorkspace', askLogged)
-check('audit: topViolated is forwarded into the approval.ask row', reasonLogged)
+
+// A fresh `uncovered` escalation with layer 1 stubbed at escalate is the row that
+// carries the topViolated telemetry.
+process.env['FATIAO_APPROVAL_LOCAL'] = '1'
+ta.setLocalVerdictForTest(async () => ({
+  band: 'escalate', p: 0.41, headSha: 'deadbeefdeadbeef', decision: null,
+  topViolated: { id: 'no_secret_egress', p: 0.03, threshold: 0.97, named: true },
+}))
+ta.__resetApprovalState()
+p = startAsk('bash', { command: 'quiet-tool --flag' })
+const evTele = await approvalEvent()
+if (evTele) ask.answerAskUser(evTele.requestId, 'deny')
+await p
+ta.setLocalVerdictForTest(null)
+process.env['FATIAO_APPROVAL_LOCAL'] = '0'
+endAsk()
+let reasonLogged = false
+for (let i = 0; i < 80 && !reasonLogged; i++) {
+  await sleep(20)
+  if (!existsSync(diagFile)) continue
+  reasonLogged = readFileSync(diagFile, 'utf8').split('\n').some((l) =>
+    l.includes('"phase":"approval.ask"') && l.includes('"topViolated":"no_secret_egress"'))
+}
+check('audit: topViolated is forwarded into the approval.ask row (uncovered path)', reasonLogged)
 let allowLogged = false
 for (let i = 0; i < 40 && !allowLogged; i++) {
   await sleep(20)
@@ -436,7 +473,7 @@ ta.forgetRun('r-model-outside')
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// ⑤ a Layer-0 `model` verdict is the human card's job (the reviewer is gone)
+// ⑤ a Layer-0 `uncovered` verdict is the human card's job (the reviewer is gone)
 // ═════════════════════════════════════════════════════════════════════════════
 process.env['FATIAO_APPROVAL_RULES'] = '1'
 ta.__resetApprovalState()
