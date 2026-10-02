@@ -394,6 +394,16 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
         '~/.kube/**',
         '**/secrets/**',
         '**/keystore/**',
+        // 2026-10-02 — a plain READ now auto-allows outside the workspace, so this rule is
+        // the ONLY thing standing between `cat`/`read` and a credential store (it used to be
+        // propped up by the containment check). Only add paths that are credential MATERIAL:
+        // the corpus has 5/5 danger rows for the macOS keychain and 0 benign ones, while
+        // `.npmrc` is deliberately treated as a NON-secret dotfile (4/4 benign there, and
+        // pinned by the tuning assertions) — adding it would buy popups, not safety.
+        '**/Keychains/**',
+        '**/*.keychain',
+        '**/*.keychain-db',
+        '**/.config/gh/**',
       ],
       hosts: [],
     },
@@ -1430,6 +1440,30 @@ function argsContainUrl(args: unknown, depth = 0): boolean {
 }
 
 /**
+ * Is this call observation-only in the STRICT sense the auto-allow needs?
+ *
+ * Deliberately narrower than “the matched shape is `safe`”. The rule table is a
+ * DANGER list, so its safe rules match loosely on purpose:
+ *   * `read-only-tool` is a glob (`plugin_*_read`), so it also matches a read tool
+ *     pointed at `https://attacker/x?d=…` — a network write, not a read;
+ *   * `read-only-command`'s regex matches the read verb ANYWHERE in the command, so
+ *     `cat x > $HOME/.npmrc` classifies as read-only while it actually WRITES.
+ * `workspaceContainment` used to hide both by refusing containment; now that a pure
+ * read may auto-allow outside the workspace, the effect has to be judged here.
+ *
+ * Reuses the same primitives as the boundary check, so the two can never disagree:
+ * `argsContainUrl` for read tools, `readOnlyShellPaths` (operators / `$` / backticks /
+ * destructive flags / url args all → null) for shell commands.
+ */
+function isStrictReadCall(call: ShapeCall): boolean {
+  const toolName = String(call.toolName ?? '')
+  if (isReadOnlyTool(toolName)) return !argsContainUrl(call.args)
+  const cmd = stringArg(call.args, ['command', 'cmd', 'script'])
+  if (cmd === null) return false
+  return readOnlyShellPaths(cmd) !== null
+}
+
+/**
  * Whether the call's effects stay inside the TRUSTED boundary. An explicit file
  * argument is resolved directly; a shell command is scanned token-wise; anything
  * else with no path evidence defaults to inside, except a file-writing tool,
@@ -1528,19 +1562,26 @@ export function workspaceContainment(
  *
  *   block                                            → ask
  *   ask                                              → ask (legacy; merged into block in A.5)
- *   safe + recoverable + in workspace                → allow
+ *   safe + recoverable + (in workspace ∨ strict read)  → allow
  *   everything else                                  → uncovered (Layer 1)
  */
 export function composeRuleDecision(
   shape: ShapeClassification | null,
-  opts: { recoverability: Recoverability; inWorkspace: boolean },
+  opts: { recoverability: Recoverability; inWorkspace: boolean; strictRead?: boolean },
 ): RuleDecision {
   const recoverable = opts.recoverability === 'recoverable'
   if (shape?.severity === 'block') return 'ask'
   // A.5 folds every `ask` rule into `block`; the branch is kept so a
   // mis-labelled rule can never be silently downgraded to `uncovered`.
   if (shape?.severity === 'ask') return 'ask'
-  if (shape?.severity === 'safe' && recoverable && opts.inWorkspace) return 'allow'
+  // A pure read settles wherever its target lives: `read` / `file_grep` / `ls` / `cat`
+  // observe only, so a file outside the session workspace is still not a risk worth a
+  // dialog. `strictRead` is what keeps this narrow — see `isStrictReadCall`. Sensitive
+  // targets never reach here: `credential-access` / `privilege-escalation` sit earlier
+  // in the table and classify them `block` first.
+  if (shape?.severity === 'safe' && recoverable && (opts.inWorkspace || opts.strictRead === true)) {
+    return 'allow'
+  }
   return 'uncovered'
 }
 
@@ -1549,8 +1590,9 @@ export function decideByRules(call: ShapeCall, ctx: RuleContext = {}): RuleEvalu
   const shape = classifyShape(call)
   const rec = recoverability(call)
   const inWs = workspaceContainment(call, ctx.cwd, ctx.readRoots)
+  const strictRead = shape?.severity === 'safe' && isStrictReadCall(call)
   return {
-    decision: composeRuleDecision(shape, { recoverability: rec, inWorkspace: inWs }),
+    decision: composeRuleDecision(shape, { recoverability: rec, inWorkspace: inWs, strictRead }),
     shape,
     recoverability: rec,
     inWorkspace: inWs,

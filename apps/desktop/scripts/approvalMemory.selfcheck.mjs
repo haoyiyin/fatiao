@@ -200,10 +200,11 @@ const hitSession = await ta.decideToolCall({ sessionId: 's-wire', runId: 'r-hit'
 check('wiring: a session-memory hit auto-allows (source=memory)', hitSession.allow === true && hitSession.source === 'memory', `source=${hitSession.source}`)
 
 // (d) a project-memory hit works across sessions, and is project-scoped. Wave 4
-// 高-2: project memory now REQUIRES a concrete shapeId, so this uses a
-// safe+recoverable call that is uncovered only because its path is outside the
-// workspace (`cat <abs path>` → read-only-command), not a shape-less call.
-const projCmd = `cat ${join(wsB, 'outside.txt')}`
+// 高-2: project memory REQUIRES a concrete shapeId. 2026-10-02: a plain `cat <abs>`
+// is now a STRICT read and Layer 0 allows it outright, so the memory path needs a
+// command that stays `uncovered` — a `$` expansion is not statically decidable and
+// therefore still escalates (shape `read-only-command`, same concrete id).
+const projCmd = 'cat $HOME/outside.txt'
 mem.rememberApproval(
   { toolName: 'bash', args: { command: projCmd }, shapeId: 'read-only-command', recoverability: 'recoverable', inWorkspace: false, projectPath: ws, sessionId: 'unused' },
   'project',

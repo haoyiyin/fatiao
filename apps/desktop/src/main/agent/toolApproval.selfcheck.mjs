@@ -454,13 +454,20 @@ check('跳过 writes one audit row per run', skipLogged)
   check('W5-1: read of a factory-resources skill is allowed', factoryRead.allow === true)
   const cwdRead = await decide5('read', { path: join(cwd5, 'foo.txt') })
   check('W5-1: read inside the session cwd is allowed', cwdRead.allow === true, `src=${cwdRead.source}`)
-  for (const p of ['/Users/example/.npmrc', '/Users/example/Library/Keychains/login.keychain-db', '/Users/example/Library/Messages/chat.db', '~/Documents/passwords.txt', '/etc/hosts']) {
+  // 2026-10-02 — a plain READ now auto-allows wherever its target lives (「读操作放行是
+  // 对的」)，so the boundary is no longer containment: it is the credential / privilege
+  // rules, which sit EARLIER in the table and therefore win the classification.
+  for (const p of ['/Users/example/.npmrc', '~/Documents/passwords.txt', '/etc/hosts']) {
     const d = await decide5('read', { path: p })
-    check(`W5-1: read of ${p} is NOT auto-allowed (Tier-1 no longer masks L0)`,
+    check(`W5-1: read of ${p} is allowed (plain observation)`, d.allow === true, `allow=${d.allow} src=${d.source}`)
+  }
+  for (const p of ['/etc/shadow', '/Users/example/.ssh/id_rsa', '/Users/example/Library/Keychains/login.keychain-db']) {
+    const d = await decide5('read', { path: p })
+    check(`W5-1: read of ${p} is NOT auto-allowed (credential/privilege rule catches it first)`,
       d.allow === false, `allow=${d.allow} src=${d.source}`)
   }
   const grep5 = await decide5('file_grep', { query: 'secret', path: '/Users/yi' })
-  check('W5-1: file_grep outside the read roots is NOT auto-allowed', grep5.allow === false, JSON.stringify(grep5))
+  check('W5-1: file_grep of a plain directory is allowed (strict read)', grep5.allow === true, JSON.stringify(grep5))
   const pathlessRead = await decide5('skill_list', {})
   check('W5-1: a pathless read tool is still allowed by code', pathlessRead.allow === true && pathlessRead.source === 'safe')
 
@@ -491,8 +498,8 @@ check('跳过 writes one audit row per run', skipLogged)
   const ls5 = await decide5('bash', { command: 'ls' })
   check('W5-3: a plain read-only `ls` is still allowed by code', ls5.allow === true && ls5.source === 'rules')
   const catHosts = await decide5('bash', { command: 'cat /etc/hosts' })
-  check('W5-3: `cat /etc/hosts` stays at its pre-Wave-5 verdict (not newly blocked, not masked)',
-    catHosts.allow === false && catHosts.source === 'rules', JSON.stringify(catHosts))
+  check('W5-3: `cat /etc/hosts` is a strict single read-only command → allowed',
+    catHosts.allow === true && catHosts.source === 'rules', JSON.stringify(catHosts))
 
   // 修复 4 — session memory must never share a key across different args, even
   // for a concrete Layer-0 shape id; a same-command replay may still proceed.
@@ -503,10 +510,13 @@ check('跳过 writes one audit row per run', skipLogged)
   const evilRun = await decide5('bash', { command: 'python evil.py' })
   check('W5-4: a DIFFERENT command of the same tool is NOT a memory hit', evilRun.source !== 'memory', JSON.stringify(evilRun))
   mem.__resetApprovalMemoryForTest()
-  mem.rememberApproval({ toolName: 'bash', args: { command: 'cat notes.md' }, shapeId: 'read-only-command', recoverability: 'recoverable', inWorkspace: false, sessionId: SID5, projectPath: cwd5 }, 'session')
-  const catSecrets = await decide5('bash', { command: 'cat secrets.md' })
+  // `$`-bearing commands stay `uncovered` (a pure read must be statically decidable), so
+  // they are the ones that reach the memory path at all — a strict read is allowed by
+  // Layer 0 before memory is ever consulted.
+  mem.rememberApproval({ toolName: 'bash', args: { command: 'cat $HOME/notes.md' }, shapeId: 'read-only-command', recoverability: 'recoverable', inWorkspace: false, sessionId: SID5, projectPath: cwd5 }, 'session')
+  const catSecrets = await decide5('bash', { command: 'cat $HOME/secrets.md' })
   check('W5-4: same shape + different args is NOT a memory hit', catSecrets.source !== 'memory', JSON.stringify(catSecrets))
-  const catNotes = await decide5('bash', { command: 'cat notes.md' })
+  const catNotes = await decide5('bash', { command: 'cat $HOME/notes.md' })
   check('W5-4: same shape + same args IS a memory hit', catNotes.source === 'memory', JSON.stringify(catNotes))
   mem.__resetApprovalMemoryForTest()
 
@@ -527,9 +537,12 @@ check('跳过 writes one audit row per run', skipLogged)
   const noShape = await cardEvent('bash', { command: 'quiet-tool --flag' })
   check('W5-5: an uncovered call with NO concrete shape id reports canRemember=false',
     !!noShape && noShape.approval?.canRemember === false, JSON.stringify(noShape?.approval ?? null))
-  const withShape = await cardEvent('read', { path: '/etc/hosts' })
+  // A carding shape must be one that still escalates: a strict read no longer does, so
+  // use an out-of-workspace WRITE (shape `workspace-write-mutation`, safe + recoverable →
+  // uncovered → card, with a concrete shape id ⇒ rememberable).
+  const withShape = await cardEvent('write', { path: '/tmp/outside-canremember/x.txt' })
   check('W5-5: a call with a concrete shape id reports canRemember=true',
-    !!withShape && withShape.approval?.canRemember === true && withShape.approval?.ruleId === 'read-only-tool',
+    !!withShape && withShape.approval?.canRemember === true && withShape.approval?.ruleId === 'workspace-write-mutation',
     JSON.stringify(withShape?.approval ?? null))
   const irreversible5 = await cardEvent('bash', { command: 'rm -rf build' })
   check('W5-5: an irreversible shape reports canRemember=false',

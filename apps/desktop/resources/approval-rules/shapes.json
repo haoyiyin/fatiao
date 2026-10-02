@@ -263,7 +263,11 @@
           "**/.kube/**",
           "~/.kube/**",
           "**/secrets/**",
-          "**/keystore/**"
+          "**/keystore/**",
+          "**/Keychains/**",
+          "**/*.keychain",
+          "**/*.keychain-db",
+          "**/.config/gh/**"
         ],
         "hosts": []
       },
