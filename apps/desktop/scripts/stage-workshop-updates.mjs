@@ -259,7 +259,10 @@ if (APPLY) {
 if (APPLY) {
   for (const r of rows.filter((x) => x.status === 'staged')) {
     const m = meta.get(r.itemId) ?? {}
-    const t = TARGETS.find((x) => x.slug === r.slug)
+    // Match on BOTH slug and itemId: a slug can legitimately name two targets (crawl4ai exists as
+    // both the plugin 3805005675 and the skill 3796615340), and slug-only lookup hands the skill the
+    // plugin's title/description/preview.
+    const t = TARGETS.find((x) => x.slug === r.slug && x.itemId === r.itemId)
     // Skills have no plugin.json; plugins do (used only as a fallback when the
     // item has no online title/description yet).
     const plugin =
