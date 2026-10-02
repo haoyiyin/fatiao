@@ -410,6 +410,11 @@ export function readConfig(dataRoot) {
  * `account-sid` / `auth-token` default to '' (so `credentialsOf` → null and the pack
  * refuses to call out), and the knobs take OPTION_DEFAULTS. Only keys options.json
  * declares, so the host's unknown-key guard never fires.
+ *
+ * For that reason the two credential keys must NOT be marked `required` in options.json:
+ * the host's pluginsStore.setPluginConfig rejects an empty value with
+ * "Option <key> is required", which would turn this button into 「清除配置失败」.
+ * (The empty credentials stay safe — the pack still refuses to call out without them.)
  */
 export function clearedOptionsPatch() {
   return { ...OPTION_DEFAULTS }

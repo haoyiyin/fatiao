@@ -5,7 +5,6 @@
       "label": "Twilio Account SID",
       "labelEn": "Twilio Account SID",
       "type": "string",
-      "required": true,
       "default": "",
       "description": "以 AC 开头的 34 位（Twilio 控制台首页右侧可见）。填在插件页面的第一个输入框里。",
       "descriptionEn": "The 34-character AC… string on the Twilio Console home page (Account Info). Paste it into the first box on the plugin page."
@@ -15,7 +14,6 @@
       "label": "Twilio Auth Token",
       "labelEn": "Twilio Auth Token",
       "type": "password",
-      "required": true,
       "default": "",
       "description": "Twilio 控制台里点开 Auth Token 的「显示」后复制，填在第二个输入框（密码框）。只保存在本机。也可以用 API Key：填成 SK 开头:密钥 的形式。",
       "descriptionEn": "Reveal it in the Twilio Console (Auth Token → “show”) and paste it into the second (password) box. Stored on this machine only. An API Key also works: use the SK…:secret form."

@@ -10,9 +10,9 @@
 // inbound message and get the account rate-limited, so "worker arms no timer" is asserted
 // through a second module instance (query-string cache bust) rather than assumed.
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 let pass = 0
@@ -27,6 +27,27 @@ function eq(name, actual, expected) {
 const root = mkdtempSync(join(tmpdir(), 'fatiao-phone-backend-'))
 const configDir = join(root, 'agent', 'plugins', 'agent-phone')
 mkdirSync(configDir, { recursive: true })
+
+// The fixture has to be a real plugin directory as far as the host is concerned
+// (pluginRuntime.ts:863 hands the merged config to pluginsStore.setPluginConfig, which
+// stats the dir and reads plugin.json/options.json/tools.json). config.json is written
+// by the host itself — it must not be pre-seeded or "empty creds are refused" becomes moot.
+for (const packFile of ['plugin.json', 'options.json', 'tools.json', 'backend.js', 'ui/client.js']) {
+  const dest = join(configDir, packFile)
+  mkdirSync(dirname(dest), { recursive: true })
+  copyFileSync(join(import.meta.dirname, packFile), dest)
+}
+
+// The REAL host store (src/main/pluginsStore.ts — no electron, only node:path/fs), loaded
+// lazily so the rest of the file still runs without touching it. tsx can hand a typeless
+// package back as CJS interop (`{ default: exports }`), so unwrap when names are missing.
+let hostStorePromise = null
+function hostStore() {
+  hostStorePromise ||= import('../../../src/main/pluginsStore.ts').then((m) =>
+    m.default && typeof m.default.setPluginConfig === 'function' ? m.default : m,
+  )
+  return hostStorePromise
+}
 
 process.env.FATIAO_PHONE_PROVIDER = 'mock'
 process.env.FATIAO_DATA_ROOT = root
@@ -52,19 +73,15 @@ function makeBridge(seat = 'main') {
       call: async (name, args) => {
         hostCalls.push({ name, args })
         if (name === 'setPluginConfig') {
-          // The host merges the patch into the RAW stored config (pluginRuntime.ts reads it
-          // unmasked before writing), so the harness has to do the same — otherwise
-          // "an empty token box keeps the stored token" is untestable here.
-          const file = join(configDir, 'config.json')
-          let cur = {}
-          if (existsSync(file)) {
-            try {
-              cur = JSON.parse(readFileSync(file, 'utf-8')) || {}
-            } catch {
-              cur = {}
-            }
-          }
-          writeFileSync(file, JSON.stringify({ ...cur, ...(args?.patch || {}) }), 'utf-8')
+          // Same shape as the host (pluginRuntime.ts:863): merge the patch into the RAW stored
+          // config, then go through the REAL pluginsStore.setPluginConfig. A merge-and-write
+          // stand-in would skip the host's options.json guards, i.e. it could never fail —
+          // and the guards are exactly what broke the clear button.
+          const store = await hostStore()
+          const merged = { ...store.readPluginConfig(configDir), ...(args?.patch || {}) }
+          // Errors are deliberately not swallowed: the pack's service wrapper turns them into
+          // err.saveFailed / err.clearFailed, which is the user-visible half of the contract.
+          return { ok: true, value: store.setPluginConfig(root, 'agent-phone', merged) }
         }
         return { ok: true, value: {} }
       },
@@ -332,6 +349,48 @@ try {
     // Put a working account back for the rest of the suite.
     await svc('phoneSaveCredentials', { 'account-sid': 'AC0123456789abcdef0123456789abcdef', 'auth-token': 'fedcba9876543210fedcba9876543210' })
     eq('clear: the account can be connected again afterwards', (await svc('phoneStatus')).configured, true)
+  }
+  {
+    // ── clear, against the REAL host port (pluginsStore.setPluginConfig) ──
+    // The pack can only ever clear credentials by sending an empty patch, and whether the host
+    // accepts an empty credential is decided by the pack's own options.json. Both directions are
+    // asserted here: the shipped declaration must clear, and a `required: true` declaration must
+    // be refused by the host — the negative control is what proves the host guard is really in
+    // play (a merge-and-write stub would pass both).
+    const SID = 'AC0123456789abcdef0123456789abcdef'
+    const TOKEN = 'fedcba9876543210fedcba9876543210'
+    const configFile = join(configDir, 'config.json')
+    const storedConfig = () => JSON.parse(readFileSync(configFile, 'utf-8'))
+
+    // Positive: credentials on disk → clear → both credential keys empty on disk.
+    eq('clear (real host): the fixture starts with a stored token', storedConfig()['auth-token'], TOKEN)
+    const clearedByHost = await svc('phoneClearConfig')
+    ok('clear (real host): the host accepts the cleared patch', clearedByHost.ok, JSON.stringify(clearedByHost))
+    eq('clear (real host): account-sid is emptied on disk', storedConfig()['account-sid'], '')
+    eq('clear (real host): auth-token is emptied on disk', storedConfig()['auth-token'], '')
+
+    // Negative control: same call, but the FIXTURE's options.json marks the credentials required
+    // again (never the repo copy — that declaration is the fix under test).
+    await svc('phoneSaveCredentials', { 'account-sid': SID, 'auth-token': TOKEN })
+    const optionsFile = join(configDir, 'options.json')
+    const shippedOptions = readFileSync(optionsFile, 'utf-8')
+    const requiredAgain = JSON.parse(shippedOptions)
+    for (const opt of requiredAgain.options) {
+      if (opt.key === 'account-sid' || opt.key === 'auth-token') opt.required = true
+    }
+    writeFileSync(optionsFile, JSON.stringify(requiredAgain, null, 2) + '\n', 'utf-8')
+
+    const refused = await svc('phoneClearConfig')
+    ok(
+      'clear (negative control): a `required: true` credential declaration is refused by the host guard, not silently accepted',
+      !refused.ok && String(refused.message).includes('Option account-sid is required'),
+      JSON.stringify(refused),
+    )
+
+    // Restore the fixture (and the account is still on disk, since the refused write never landed).
+    writeFileSync(optionsFile, shippedOptions, 'utf-8')
+    const afterRestore = await svc('phoneStatus')
+    eq('clear (negative control): the fixture is restored and the account is still connected', afterRestore.configured, true)
   }
   {
     const res = await svc('phoneNumbers', { action: 'set-default', 'number-id': 'n2' })
