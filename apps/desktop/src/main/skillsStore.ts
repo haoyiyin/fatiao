@@ -55,6 +55,9 @@ export const FACTORY_SKILLS: ReadonlyArray<string> = [
   // web fetch/crawl via the crawl4ai library (the bundled skill; the heavy crawl4ai *plugin*
   // is workshop-only — see electron-builder filter / AUTO_SUBSCRIBE_SKIP_PLUGINS)
   'crawl4ai',
+  // keyless multi-engine search + clean-Markdown reader (hec-ovi/websearch-skill, MIT).
+  // Replaces the ddgs plugin, which is workshop-only now.
+  'web-search',
   // creative
   'frontend-design',
   'easy-subtitle',

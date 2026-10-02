@@ -125,6 +125,11 @@ const TARGETS = [
   { slug: 'smart-ocr', itemId: '3790847445', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/smart-ocr/preview.png' },
   { slug: 'three-tone-chime', itemId: '3787333944', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/three-tone-chime/preview.png' },
   { slug: 'web', itemId: '3790848555', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/web/preview.png' },
+  // 2026-10-02: the web-search skill (hec-ovi/websearch-skill, MIT) — bundled in
+  // resources/skills/web-search and auto-subscribed. Created 2026-10-02; steamcmd wrote the id
+  // back (item 3811817455). NOTE: the item still needs the `skill` tag added by hand — steamcmd
+  // cannot set tags.
+  { slug: 'web-search', itemId: '3811817455', kind: 'skill', fromRepo: true },
   { slug: 'weekly-review-planning', itemId: '3790847566', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/weekly-review-planning/preview.png' },
   { slug: 'youtube-content', itemId: '3790847672', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/youtube-content/preview.png' },
 ]

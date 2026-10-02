@@ -166,6 +166,9 @@ try {
       // The bundled crawl4ai SKILL is the one that auto-subscribes (the plugin of the same name does not).
       check('catalog has skills.crawl4ai 3796615340 (bundled skill)', realCat !== null && realCat.skills.crawl4ai === '3796615340')
       check('plan from real catalog includes crawl4ai skill (bundled + auto-subscribed)', realPlan.some((p) => p.kind === 'skill' && p.slug === 'crawl4ai' && p.itemId === '3796615340'))
+      // web-search (hec-ovi/websearch-skill) replaced the ddgs plugin as the bundled search capability.
+      check('catalog has skills.web-search 3811817455 (bundled skill)', realCat !== null && realCat.skills['web-search'] === '3811817455')
+      check('plan from real catalog includes web-search skill (bundled + auto-subscribed)', realPlan.some((p) => p.kind === 'skill' && p.slug === 'web-search' && p.itemId === '3811817455'))
       check('plan from real catalog includes agent-bot (bundled + auto-subscribed)', realPlan.some((p) => p.slug === 'agent-bot' && p.itemId === '3810891864'))
       // 手机号 (agent-phone): bundled with the app AND auto-subscribed, like agent-bot — the
       // subscription is what carries updates to an installed user, so the workshop item must stay
