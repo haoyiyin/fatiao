@@ -312,6 +312,28 @@ try {
     ok('wizard: a malformed token is refused and names the box', !res.ok && res.message.includes('Auth Token 格式'), JSON.stringify(res))
   }
   {
+    // ── 清除配置: the ONE way to take the account back out ──
+    // The token box can only replace a value (empty = keep), so without this the
+    // stored credentials could never be removed from the card.
+    const before = bridge.__hostCalls.length
+    const cleared = await svc('phoneClearConfig')
+    ok('clear: the clear service answers ok and hands back the fresh status', cleared.ok && cleared.status && cleared.status.configured === false, JSON.stringify(cleared))
+    const write = bridge.__hostCalls.slice(before).find((c) => c.name === 'setPluginConfig')
+    ok('clear: exactly one config write is made', !!write, JSON.stringify(bridge.__hostCalls.slice(before)))
+    eq('clear: credentials are emptied in that write', `${write.args.patch['account-sid']}|${write.args.patch['auth-token']}`, '|')
+    ok('clear: the knobs return to their declared defaults',
+      write.args.patch['log-keep-days'] === 30 && write.args.patch['record-calls'] === true && write.args.patch.voice === 'zh-female',
+      JSON.stringify(write.args.patch))
+    const st = await svc('phoneStatus')
+    eq('clear: the panel now reads as unconfigured', st.configured, false)
+    eq('clear: the editable SID box is empty again', st.accountSid, '')
+    eq('clear: no token is reported any more', st.hasToken, false)
+    ok('clear: status exposes no cleared secret', !JSON.stringify(st).includes('fedcba'), JSON.stringify(st).slice(0, 120))
+    // Put a working account back for the rest of the suite.
+    await svc('phoneSaveCredentials', { 'account-sid': 'AC0123456789abcdef0123456789abcdef', 'auth-token': 'fedcba9876543210fedcba9876543210' })
+    eq('clear: the account can be connected again afterwards', (await svc('phoneStatus')).configured, true)
+  }
+  {
     const res = await svc('phoneNumbers', { action: 'set-default', 'number-id': 'n2' })
     ok('panel: set-default works', res.ok && res.defaultNumber === '+15550002222', JSON.stringify(res))
     const upd = await svc('phoneNumbers', { action: 'update', 'number-id': 'n2', enabled: false })

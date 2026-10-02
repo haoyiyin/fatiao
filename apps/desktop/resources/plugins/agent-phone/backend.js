@@ -26,7 +26,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { SEGMENTS_MIN, SEGMENTS_MAX, KEEP_DAYS_MIN, KEEP_DAYS_MAX, readConfig, credentialsOf, voiceOf,
-  voiceCatalog, validateAccountSid, validateAuthToken, packDataDir, CARD_OPTION_KEYS, coerceOption } from './config.js'
+  voiceCatalog, validateAccountSid, validateAuthToken, packDataDir, CARD_OPTION_KEYS, coerceOption,
+  clearedOptionsPatch } from './config.js'
 import { t, normalizeLocale } from './i18n.js'
 import {
   listNumbers,
@@ -1069,6 +1070,29 @@ async function serviceSaveCredentials(args) {
   return serviceTest()
 }
 
+/**
+ * Clear the whole config: credentials → the host, everything else → defaults.
+ *
+ * The card's credential boxes can only ever *replace* a value (an empty token box
+ * means "keep the stored one", by design), so there was no way to take the account
+ * back out — the 「清除配置」 button is that way. The patch is one full replacement
+ * through the same slug-bound host port the wizard uses, so it is a single write
+ * (credentials can never be left half-cleared) and an unknown key can never sneak in.
+ */
+async function serviceClearConfig() {
+  const bridge = BRIDGE
+  if (!bridge?.host?.call) return fail(msg('err.noHostConfig'))
+  try {
+    await bridge.host.call('setPluginConfig', { patch: clearedOptionsPatch() })
+  } catch (err) {
+    return fail(msg('err.clearFailed', { message: errorMessage(err) }))
+  }
+  providerCache = { key: '', provider: null }
+  // The status call carries the fresh, empty options back to the card and re-reads
+  // the now-default config, so the page and the card both move on immediately.
+  return ok({ cleared: true, status: serviceStatus() })
+}
+
 function serviceNumbers(args) {
   const root = resolveDataRoot()
   const action = String(args?.action ?? 'list')
@@ -1208,6 +1232,7 @@ export function register(bridge) {
   bridge.registerService('phoneStatus', withLocale(() => serviceStatus()))
   bridge.registerService('phoneTest', withLocale(() => serviceTest()))
   bridge.registerService('phoneSaveCredentials', withLocale((args) => serviceSaveCredentials(args)))
+  bridge.registerService('phoneClearConfig', withLocale(() => serviceClearConfig()))
   bridge.registerService('phoneSaveOptions', withLocale((args) => serviceSaveOptions(args)))
   bridge.registerService('phoneNumbers', withLocale((args) => serviceNumbers(args)))
   bridge.registerService('phoneRecords', withLocale((args) => serviceRecords(args)))

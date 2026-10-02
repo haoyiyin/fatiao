@@ -404,6 +404,18 @@ export function readConfig(dataRoot) {
 }
 
 /**
+ * The patch that returns every option to its declared default, credentials included.
+ *
+ * A cleared config must really be cleared — that is the whole point of the button:
+ * `account-sid` / `auth-token` default to '' (so `credentialsOf` → null and the pack
+ * refuses to call out), and the knobs take OPTION_DEFAULTS. Only keys options.json
+ * declares, so the host's unknown-key guard never fires.
+ */
+export function clearedOptionsPatch() {
+  return { ...OPTION_DEFAULTS }
+}
+
+/**
  * Credentials in the shape the REST adapter needs.
  *
  * Two accepted forms, both stored in the single `auth-token` option so a beginner only
