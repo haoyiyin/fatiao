@@ -2261,21 +2261,31 @@ return (ctx) => {
         },
         h(PencilIcon, null),
       ),
+      // The Popconfirm's overlay is a React child of this row, so the 确定 click
+      // bubbles (portal or not) to the row's onClick and would open the editor
+      // for the agent being deleted — the 「跳转到 agent 配置页再删除」 flash.
+      // Intercepting on a wrapper between the popover and the row kills that
+      // bubble before it reaches onSelect, so deleting IS the only thing a
+      // confirm does. (`halt` on the trigger stops the opening click the same way.)
       h(
-        Popconfirm,
-        { title: tk('list.deleteConfirm'), onConfirm: () => onDelete(agent.id), okText: tk('common.ok'), cancelText: tk('common.cancel') },
+        'span',
+        { onClick: halt },
         h(
-          Btn,
-          {
-            size: 'small',
-            type: 'text',
-            danger: true,
-            disabled: busy,
-            title: tk('list.delete'),
-            'aria-label': tk('list.delete'),
-            onClick: halt,
-          },
-          h(TrashIcon, null),
+          Popconfirm,
+          { title: tk('list.deleteConfirm'), onConfirm: () => onDelete(agent.id), okText: tk('common.ok'), cancelText: tk('common.cancel') },
+          h(
+            Btn,
+            {
+              size: 'small',
+              type: 'text',
+              danger: true,
+              disabled: busy,
+              title: tk('list.delete'),
+              'aria-label': tk('list.delete'),
+              onClick: halt,
+            },
+            h(TrashIcon, null),
+          ),
         ),
       ),
     )

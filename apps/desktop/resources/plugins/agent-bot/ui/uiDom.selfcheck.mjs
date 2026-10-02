@@ -7,7 +7,10 @@
 // clicks real buttons and asserts the real DOM + the PORT A calls the handlers
 // make. It is the regression lock for:
 //   * the three seat registrations, the robot nav glyph and the 养龙虾 label;
-//   * list rows with pencil/trash icon buttons (trash asks first);
+//   * list rows with pencil/trash icon buttons (trash asks first) — and the trash
+//     deletes DIRECTLY: the confirm must never flash the edit view first (the
+//     Popconfirm overlay is a React child of the clickable row, so its 确定 click
+//     would otherwise bubble into the row's onClick and open the editor);
 //   * v7 create = channel list first (every channel is a plain chooser — no
 //     channel is owned, so none is greyed) → the channel's panel INSIDE the modal
 //     with NO agent → the channel writes its own bot record →
@@ -206,6 +209,7 @@ const driver = `
       sgAuto: false,
       wxPairHold: false,
       sgPairHold: false,
+      latency: 0,
       // One agent's own long-term store (PORT A agentMemory): a1 remembers two
       // things, a9 none. Written by chatting with the agent, read here only.
       memory: {
@@ -235,6 +239,10 @@ const driver = `
     var hostCall = async function (method, args) {
       args = args || {};
       out.calls.push({ method: method, args: JSON.parse(JSON.stringify(args)) });
+      // Real IPC has a round-trip. Without it the delete's refresh lands before
+      // React commits the click, so a bubbling 确定 (which opens the editor) is
+      // masked by the already-deleted agent and the flash guard cannot see it.
+      if (DB.latency && /^(agentsRemove|agentsList|bindingsList|status)$/.test(method)) await sleep(DB.latency);
       if (method === 'agentsList') return { max: 20, agents: DB.agents };
       if (method === 'agentsUpdate') {
         var hit = DB.agents.filter(function (a) { return a.id === args.agentId; })[0];
@@ -504,6 +512,39 @@ const driver = `
       callArgs('agentsList').length >= 1 && callArgs('bindingsList').length >= 1 && callArgs('status').length >= 1 &&
       qsa('button[aria-label="编辑"]').length >= 1 && qsa('button[aria-label="删除"]').length >= 1);
     ok('no avatar emoji anywhere on the page', !/[\\u{1F300}-\\u{1FAFF}]/u.test(bodyText()), bodyText().slice(0, 200));
+
+    // ── 删除 = 直接删: the row trash must delete WITHOUT flashing the editor ──
+    // The Popconfirm overlay is a React child of the clickable row, so unless the
+    // wrapper between them stops the bubble, the 确定 click reaches the row's
+    // onClick and opens the editor for the agent being deleted — the
+    // 「跳转到 agent 配置页再删除」 flash the user reported. Delete '别的助手'
+    // (a9) and sample the DOM on every frame while the delete lands: the list must
+    // stay the list (no textarea, no ← 返回) from the confirm to the refresh.
+    var a9 = DB.agents.filter(function (a) { return a.id === 'a9'; })[0];
+    var rowTrash = rowButton('别的助手', '删除');
+    var remBefore = callArgs('agentsRemove').length;
+    DB.latency = 80; // simulate the IPC round-trip the flash hides behind
+    rowTrash.click();
+    var delOk = await waitFor(function () {
+      return qsa('.ant-popover button').filter(function (b) { return norm(b.textContent) === '确定' && visible(b); })[0];
+    }, 5000, 'the delete confirm');
+    delOk.click();
+    var sawEditor = false;
+    for (var fr = 0; fr < 24; fr++) {
+      if (textareas().length > 0 || withText(document.body, '← 返回').length > 0) sawEditor = true;
+      await sleep(25);
+    }
+    DB.latency = 0;
+    var lastRem = callArgs('agentsRemove').slice(-1)[0];
+    ok('删除 asks first, deletes the row DIRECTLY (agentsRemove with its id, record gone)',
+      callArgs('agentsRemove').length === remBefore + 1 && lastRem && lastRem.args.agentId === 'a9' &&
+      !!a9 && DB.agents.filter(function (a) { return a.id === 'a9'; }).length === 0,
+      'removes=' + JSON.stringify(callArgs('agentsRemove').slice(-1).map(function (c) { return c.args; })) +
+        ' stillInDb=' + DB.agents.some(function (a) { return a.id === 'a9'; }));
+    ok('删除 never flashes the edit view: the page stays on the list the whole time',
+      !sawEditor && textareas().length === 0 && withText(document.body, '← 返回').length === 0,
+      'editorFlashed=' + sawEditor + ' body=' + bodyText().slice(0, 160));
+    await sleep(200);
 
     // ── row click → EDIT view ──
     clickRow('工作助理');

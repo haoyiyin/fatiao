@@ -32,6 +32,7 @@ process.env['FATIAO_APPROVAL_LOCAL'] = '0'
 const mem = await import('../src/main/agent/approvalMemory.ts')
 const ta = await import('../src/main/agent/toolApproval.ts')
 const ask = await import('../src/main/agent/askUserUi.ts')
+const rules = await import('../src/main/agent/approvalRules.ts')
 
 let passed = 0
 let failed = 0
@@ -119,11 +120,22 @@ for (const recov of ['irreversible', 'unknown']) {
 check('refuse: an irreversible delete is never written', !existsSync(filePath))
 check('refuse: list() stays empty after every refusal', mem.list().length === 0)
 
-// ── ④ recoverable but OUTSIDE the workspace is refused too ───────────────────
+// ── ④ C.1 — recoverability ALONE gates the memory; `inWorkspace` is NOT a
+//    condition any more. A recoverable call outside the session cwd (a benign
+//    plugin fetch, a skill read under dataRoot) MAY be remembered, and a missing
+//    `inWorkspace` flag no longer fails closed. Only recoverability + the
+//    scope-specific owner (session id / project path) can still refuse.
 const out = mem.rememberApproval(rec({ inWorkspace: false }), 'session')
-check('refuse: outside the workspace is never remembered', out.ok === false, JSON.stringify(out))
-check('refuse: outside the workspace is never auto-allowed', mem.shouldAutoAllow(rec({ inWorkspace: false })) === null)
-check('refuse: a missing inWorkspace flag fails closed', mem.rememberApproval(rec({ inWorkspace: undefined }), 'session').ok === false)
+check('C.1: an out-of-workspace recoverable shape IS remembered', out.ok === true && out.scope === 'session', JSON.stringify(out))
+check('C.1: the out-of-workspace shape then auto-allows from the session tier',
+  mem.shouldAutoAllow(rec({ inWorkspace: false }))?.scope === 'session')
+check('C.1: a missing inWorkspace flag no longer fails closed',
+  mem.rememberApproval(rec({ inWorkspace: undefined }), 'session').ok === true)
+wipe()
+// The recoverability gate is UNCHANGED: an irreversible shape is still refused
+// even with inWorkspace true.
+check('refuse: irreversible + in-workspace is still refused',
+  mem.rememberApproval(rec({ recoverability: 'irreversible', inWorkspace: true }), 'session').ok === false)
 check('refuse: project scope without a project path is refused', mem.rememberApproval(rec({ projectPath: undefined }), 'project').ok === false)
 check('refuse: session scope without a session id is refused', mem.rememberApproval(rec({ sessionId: undefined }), 'session').ok === false)
 
@@ -187,19 +199,25 @@ ta.rememberRunContext('s-wire', 'r-hit', { cwd: ws, approvals: 'auto' })
 const hitSession = await ta.decideToolCall({ sessionId: 's-wire', runId: 'r-hit', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
 check('wiring: a session-memory hit auto-allows (source=memory)', hitSession.allow === true && hitSession.source === 'memory', `source=${hitSession.source}`)
 
-// (d) a project-memory hit works across sessions, and is project-scoped.
+// (d) a project-memory hit works across sessions, and is project-scoped. Wave 4
+// 高-2: project memory now REQUIRES a concrete shapeId, so this uses a
+// safe+recoverable call that is uncovered only because its path is outside the
+// workspace (`cat <abs path>` → read-only-command), not a shape-less call.
+const projCmd = `cat ${join(wsB, 'outside.txt')}`
 mem.rememberApproval(
-  { toolName: 'bash', args: { command: 'quiet-tool --flag' }, recoverability: 'recoverable', inWorkspace: true, projectPath: ws, sessionId: 'unused' },
+  { toolName: 'bash', args: { command: projCmd }, shapeId: 'read-only-command', recoverability: 'recoverable', inWorkspace: false, projectPath: ws, sessionId: 'unused' },
   'project',
 )
 ta.rememberRunContext('s-wire', 'r-proj', { cwd: ws, approvals: 'auto' })
-const hitProject = await ta.decideToolCall({ sessionId: 's-other', runId: 'r-proj', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+const hitProject = await ta.decideToolCall({ sessionId: 's-other', runId: 'r-proj', toolName: 'bash', args: { command: projCmd } })
 check('wiring: a project-memory hit auto-allows in another session (source=memory)', hitProject.allow === true && hitProject.source === 'memory', `source=${hitProject.source}`)
+check('wiring: a shape-less call is NOT persisted to project memory (高-2)',
+  mem.rememberApproval({ toolName: 'bash', args: { command: 'quiet-tool --flag' }, recoverability: 'recoverable', inWorkspace: true, projectPath: ws, sessionId: 'unused' }, 'project').ok === false)
 
 // (e) another project does NOT inherit the whitelist — it must NOT be a memory hit
 // (the recoverable shape then proceeds via the unmatched-card path, not memory).
 ta.rememberRunContext('s-wire', 'r-other-proj', { cwd: wsB, approvals: 'auto' })
-const otherProject = await ta.decideToolCall({ sessionId: 's-other', runId: 'r-other-proj', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+const otherProject = await ta.decideToolCall({ sessionId: 's-other', runId: 'r-other-proj', toolName: 'bash', args: { command: projCmd } })
 check('wiring: another project does not inherit the whitelist (no memory hit)',
   otherProject.source !== 'memory', `source=${otherProject.source}`)
 
@@ -214,6 +232,25 @@ for (let i = 0; i < 60 && !memoryLogged; i++) {
     .some((l) => l.includes('"phase":"approval.memory"') && l.includes('"source":"memory"') && l.includes('"memoryTier":"project"'))
 }
 check('wiring: a memory allow writes an approval.memory audit row with its tier', memoryLogged)
+
+// (g) Wave 3 regression: a `block` shape must never be memorizable. The old
+// `user-data-overwrite` rule was block+recoverable, so once the user clicked
+// "这类以后别问" the same shape auto-allowed from memory on the next call — a real
+// safety regression. Pin BOTH halves: memory refuses it, and the block branch of
+// the gate skips the memory lookup entirely (unforgettable even if a store were
+// seeded out of band).
+wipe()
+const docWrite = { toolName: 'write', args: { path: join(ws, 'Documents', 'notes.md'), content: 'x' } }
+check('wiring(g): user-data-overwrite is block + irreversible',
+  rules.classifyShape(docWrite)?.id === 'user-data-overwrite' && rules.recoverability(docWrite) === 'irreversible',
+  `${rules.classifyShape(docWrite)?.id}/${rules.recoverability(docWrite)}`)
+const docReq = { toolName: 'write', args: docWrite.args, shapeId: 'user-data-overwrite', recoverability: 'irreversible', inWorkspace: true, sessionId: 's-doc', projectPath: ws }
+check('wiring(g): rememberApproval refuses an irreversible block shape', mem.rememberApproval(docReq, 'project').ok === false)
+check('wiring(g): shouldAutoAllow never hits for a block shape', mem.shouldAutoAllow(docReq) === null)
+ta.rememberRunContext('s-doc', 'r-doc', { cwd: ws, approvals: 'auto' })
+const docAsk = await ta.decideToolCall({ sessionId: 's-doc', runId: 'r-doc', toolName: 'write', args: docWrite.args })
+check('wiring(g): the block branch escalates (never source=memory)',
+  docAsk.allow === false && docAsk.source === 'rules', `source=${docAsk.source}`)
 
 // ── ⑧ answering an approval card records the approval (M1b) ──────────────────
 wipe()

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "script": "stage-approval-model.mjs",
   "scriptVersion": "1.0.0",
-  "stagedAt": "2026-10-02T01:17:06.810Z",
+  "stagedAt": "2026-10-02T07:36:46.579Z",
   "model": {
     "dir": "models/embeddinggemma-300m-q8",
     "files": [

@@ -1,7 +1,7 @@
 import { ipcMain, BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { readFileSync } from 'fs'
-import { join } from 'path'
+import { dirname, join } from 'path'
 import { FatiaoErrorCode, FatiaoErrorMessageZh, PermissionConfigSchema } from '@fatiao/shared'
 import type { PermissionConfig } from '@fatiao/shared'
 import { MountsSchema, normalizeMounts } from './agent/mounts'
@@ -286,10 +286,27 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     } catch {
       /* no session dir yet — the reviewer prompt just omits the boundary */
     }
+    // Wave 4 高-1 — the app's own READ range for the Layer-0 containment check.
+    // Reads of installed skills/plugins (dataRoot/agent/{skills,plugins}) and of
+    // the factory resources dir are routine and may be auto-allowed; every other
+    // read (`.npmrc`, a Keychain db, `~/Documents/...`) is left to the routine
+    // allowlist / human card. Wrapped so a non-Electron caller just omits it.
+    let approvalReadRoots: string[] | undefined
+    try {
+      const dataRoot = resolveLlmDataRoot()
+      const roots = [join(dataRoot, 'agent', 'skills'), join(dataRoot, 'agent', 'plugins')]
+      const { findPluginSeedRoot } = await import('./seedPlugins')
+      const seed = findPluginSeedRoot()
+      if (seed) roots.push(dirname(seed))
+      approvalReadRoots = roots
+    } catch {
+      /* non-Electron / no seed root — no readRoots, which fails closed */
+    }
     rememberRunContext(sessionId, handle.runId, {
       goal: displayGoal,
       ...(effectiveOverride ? { model: effectiveOverride } : {}),
       ...(approvalCwd ? { cwd: approvalCwd } : {}),
+      ...(approvalReadRoots ? { readRoots: approvalReadRoots } : {}),
       ...(callerSlug ? { callerSlug } : {}),
       approvals: permissionMode.approvals,
     })

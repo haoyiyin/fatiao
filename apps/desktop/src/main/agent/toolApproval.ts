@@ -11,14 +11,17 @@
  *   Layer 0  deterministic shape rules (`approvalRules.ts`, ON by default).
  *            A `block` / irreversible / outside-workspace call is an `ask`; a
  *            `safe`, recoverable, in-workspace call is allowed by code; anything
- *            else is a `model` verdict carried to the later layers.
+ *            else is an `uncovered` verdict carried to the later layers.
  *   Layer 1  local embedding head (`approvalLocalEngine.ts`, ON by default).
  *            allow / deny by code; `escalate` (or an unavailable engine) falls
- *            through.
+ *            through. It is reached ONLY for an `uncovered` verdict: a Layer-0
+ *            `ask` is an EXPLICIT danger signal, so it goes straight to the card
+ *            (A.7 — no second model call to re-litigate a call already known to
+ *            be dangerous).
  *   Layer 2  human confirmation card (`approvalAsk.ts` → ask plugin HITL).
- *            The TERMINAL: both a Layer-0 `ask` and a Layer-0 `model` verdict the
- *            local engine did not settle raise the card, and the human's answer
- *            decides. A card NOBODY answered — it could not be raised (no run /
+ *            The TERMINAL: both a Layer-0 `ask` and a Layer-0 `uncovered` verdict
+ *            the local engine did not settle raise the card, and the human's
+ *            answer decides. A card NOBODY answered — it could not be raised (no run /
  *            ask context, or the card is disabled), it timed out, or the run was
  *            cancelled — is then answered by CODE: a RECOVERABLE call that stays
  *            inside the workspace PROCEEDS (`source=ask-unanswered`, audited
@@ -105,6 +108,15 @@ export interface ApprovalRunContext {
   model?: { providerId: string; modelId: string }
   /** Session working directory = the trusted boundary (Tier 2). */
   cwd?: string
+  /**
+   * Wave 4 高-1 — the app's own READ range (installed skills/plugins under the
+   * data root + the factory resources dir). A read-only tool/shell command is
+   * auto-allowed by Layer 0 only when its explicit path lands inside one of
+   * these roots; every other read falls through to the routine allowlist or the
+   * human card. Filled by `agentIpc.ts` beside `cwd`; absent for non-Electron
+   * callers, which keeps the fail-closed default.
+   */
+  readRoots?: string[]
   /** Composer run-permission mode; 'skip' (跳过) bypasses the gate entirely. */
   approvals?: 'auto' | 'skip'
   /**
@@ -464,32 +476,11 @@ function escalationLocalOf(v: LocalVerdict | null | undefined): EscalationLocal 
 }
 
 /**
- * M2c — a local-engine REASON for the ask card / audit, never a decision. It runs
- * only when the local engine is on (default; `FATIAO_APPROVAL_LOCAL=0` rolls
- * back), reuses the same test seam + `tryLocalVerdict` the Layer-1 path uses, and
- * reports the head's probability (`p`) for the audit line plus the most-violated
- * condition id when it named one. Any failure is null.
- */
-async function probeLocalReason(
-  req: ApprovalRequest,
-  ctx: ApprovalRunContext | undefined,
-): Promise<EscalationLocal | null> {
-  if (!localApprovalEnabled()) return null
-  try {
-    const v = localVerdictOverride
-      ? await localVerdictOverride(req, ctx)
-      : await tryLocalVerdict(req, { goal: ctx?.goal, cwd: ctx?.cwd })
-    return escalationLocalOf(v)
-  } catch {
-    return null
-  }
-}
-
-/**
  * M1b — approval memory lookup for one Layer-0 evaluation. Returns the matched
- * tier, or null when memory is off / nothing is remembered. Only a recoverable,
- * in-workspace call can ever hit (approvalMemory refuses everything else), so an
- * irreversible shape is never auto-allowed.
+ * tier, or null when memory is off / nothing is remembered. Only a recoverable
+ * call can ever hit (approvalMemory refuses everything else), so an irreversible
+ * shape is never auto-allowed. `inWorkspace` is forwarded for audit only — it no
+ * longer gates the memory (C.1).
  */
 function lookupMemory(
   req: ApprovalRequest,
@@ -550,8 +541,8 @@ function memoryAllow(
  * @param esc.local Layer-1 telemetry (probability + named condition) for the audit
  *
  * The SINGLE terminal every escalation goes through: a Layer-0 `ask` verdict and
- * a Layer-0 `model` verdict the local engine could not settle both land here. The
- * card carries 做什么 / 为什么问 / 影响面 and the three answers (批准 / 拒绝 /
+ * a Layer-0 `uncovered` verdict the local engine could not settle both land here.
+ * The card carries 做什么 / 为什么问 / 影响面 and the three answers (批准 / 拒绝 /
  * 这类以后别问, the last only for a recoverable, in-workspace shape). Any outcome
  * that is not a real human answer — no ask context, a disabled card, a timeout or
  * a cancel — is then answered by CODE: a recoverable, in-workspace call PROCEEDS
@@ -613,23 +604,33 @@ async function escalateToHuman(
         ? {}
         : { modelReason: 'this call did not match a pre-approved safe shape' }),
     ...(ctx?.cwd ? { projectPath: ctx.cwd } : {}),
+    // Phase B: the run's original goal is handed to the EXPLAINER (it writes the
+    // card's 做什么/为什么问你 in Chinese); it never influences the decision.
+    ...(ctx?.goal ? { goal: ctx.goal } : {}),
     ...(req.signal ? { signal: req.signal } : {}),
   })
   // A card actually reached a human (answered, or raised then timed out /
   // cancelled). Record the escalation itself — the "升级" audit row, carrying
   // the rule, recoverability, workspace scope and the local reason.
   const cardRaised = outcome.ok || outcome.reason === 'timeout' || outcome.reason === 'cancelled'
-  // Memory is only ever written for a recoverable, in-workspace shape
-  // (rememberApproval refuses anything else), so report the tier that was
-  // ACTUALLY recorded — 'none' when an irreversible/out-of-workspace call was
-  // approved one-off, or when the card was denied / timed out.
-  const canRemember = esc.recoverability === 'recoverable' && esc.inWorkspace
+  // Memory is only ever written for a recoverable shape (rememberApproval
+  // refuses anything else), so report the tier that was ACTUALLY recorded —
+  // 'none' when an irreversible call was approved one-off, or when the card was
+  // denied / timed out. `inWorkspace` is no longer part of this gate (C.1).
+  // Wave 5 — an 'always' (这类以后别问) answer only persists at PROJECT scope when
+  // the call carries a CONCRETE shape id (rememberApproval refuses a shape-less
+  // project entry); report 'none' in that case instead of a tier that was not
+  // written, mirroring the card's canRemember flag.
+  const canPersistSession = esc.recoverability === 'recoverable'
+  const canPersistProject = canPersistSession && !!esc.shape?.id && esc.shape.id !== 'none'
   const approvedTier: 'project' | 'session' | 'none' =
     outcome.ok && outcome.choice !== 'deny'
-      ? !canRemember
+      ? !canPersistSession
         ? 'none'
         : outcome.choice === 'always'
-          ? 'project'
+          ? canPersistProject
+            ? 'project'
+            : 'none'
           : 'session'
       : 'none'
   if (cardRaised) {
@@ -754,7 +755,12 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
   // reviewer round-trip anywhere.
   let layer0Model: RuleEvaluation | null = null
   if (rulesEnabled()) {
-    const ruled = decideByRules({ toolName: req.toolName, args: req.args }, { cwd: ctx?.cwd })
+    // NOTE: the variable is still called layer0Model for churn-minimalism, but
+    // Wave 1 renamed the Layer-0 verdict it carries from 'model' to 'uncovered'.
+    const ruled = decideByRules(
+      { toolName: req.toolName, args: req.args },
+      { cwd: ctx?.cwd, readRoots: ctx?.readRoots },
+    )
     if (ruled.decision === 'allow') {
       record(state, false)
       diag({
@@ -779,42 +785,63 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
       }
     }
     if (ruled.decision === 'ask') {
-      // M1b — before asking again, consult the approval memory: a shape the
-      // user already approved for this call / session / project may run without
-      // a second prompt. Only a recoverable, in-workspace call can ever hit
-      // (approvalMemory refuses everything else), so an irreversible shape is
-      // never auto-allowed and is never written to any whitelist.
-      const memory = lookupMemory(req, ctx, ruled.shape, ruled.recoverability, ruled.inWorkspace)
-      if (memory) return memoryAllow(req, state, ruled.shape, ruled.recoverability, ruled.inWorkspace, memory)
+      // A.7 / Wave 3 — this branch is the `decision === 'ask'` terminal, which
+      // per `composeRuleDecision` ONLY fires when a `block` rule matched (a safe
+      // shape can never ask). block = an EXPLICIT danger verdict.
+      //
+      // Defense in depth: approval memory is NEVER consulted here, regardless of
+      // the shape's recoverability. Memory only serves UNCOVERED (grey-area)
+      // shapes — a clearly dangerous shape must always get a fresh human card.
+      // Layer 1 (`user-data-overwrite` ⇒ irreversible) plus the
+      // `assertBlockNeverRecoverable` invariant already make a memorizable block
+      // shape impossible; skipping the lookup here means even a future
+      // reclassification slip cannot auto-allow a dangerous call. (Before Wave 3
+      // this branch called lookupMemory, whose only block+recoverable hit was
+      // `user-data-overwrite` — the reproduced memory-bypass regression.)
       // M2c — Layer 2: raise the ask plugin's human confirmation card instead of
-      // a silent denial. The local engine may lend a REASON (topViolated) when it
-      // is on — it never changes this decision. A card that cannot be raised (no
-      // run context / disabled / error) or is answered by timeout / cancel falls
-      // back to the identical pre-M2c fail-closed denial.
+      // a silent denial. A card that cannot be raised (no run context / disabled
+      // / error) or is answered by timeout / cancel falls back to the identical
+      // pre-M2c fail-closed denial.
+      //
+      // A.7 — this is an EXPLICIT danger verdict (a `block` rule fired). Asking
+      // the local model to re-decide/re-explain a call already known to be
+      // dangerous buys nothing, so NO local probe runs here: `local: null` (one
+      // fewer model call per dangerous escalation). The card still carries the
+      // rule's own label/rationale as its why.
       return escalateToHuman(req, state, ctx, {
         shape: ruled.shape,
         recoverability: ruled.recoverability,
         inWorkspace: ruled.inWorkspace,
-        local: await probeLocalReason(req, ctx),
+        local: null,
       })
     }
-    // decision === 'model' → the terminal is the HUMAN card, never a reviewer.
-    // The approval memory is consulted first (M1b): a remembered, recoverable,
-    // in-workspace shape is decided by code with no escalation; with an empty
+    // decision === 'uncovered' → no danger rule fired; the terminal is the HUMAN
+    // card, never a reviewer. The approval memory is consulted first (M1b): a
+    // remembered shape is decided by code with no escalation; with an empty
     // memory this is a no-op. `layer0Model` remembers the verdict so the body
-    // below can offer the human card after the routine allowlist has had its
-    // chance to exempt the call.
+    // below can run the routine allowlist (which may still exempt the call) and
+    // Layer 1 before offering the human card.
     const memory = lookupMemory(req, ctx, ruled.shape, ruled.recoverability, ruled.inWorkspace)
     if (memory) return memoryAllow(req, state, ruled.shape, ruled.recoverability, ruled.inWorkspace, memory)
-    // A `model` verdict is recoverable + in-workspace by construction
-    // (composeRuleDecision only returns `model` for that pair).
-    if (ruled.recoverability === 'recoverable' && ruled.inWorkspace) layer0Model = ruled
+    // ALWAYS remember the uncovered verdict. Wave 1 no longer guarantees it is
+    // recoverable + in-workspace: an unmatched call can carry `unknown`
+    // recoverability (a rule missing from the table) or sit outside the cwd. The
+    // old `if (recoverable && inWorkspace)` guard then LEFT layer0Model null, so
+    // an uncovered call whose Layer-1 verdict escalated fell through to the
+    // fail-closed "no reviewer" deny instead of reaching the card. Carrying the
+    // verdict unconditionally restores the terminal contract: Layer 1 decides
+    // when it can, and the card (which itself fails closed for a non-recoverable
+    // or out-of-workspace shape nobody answered) is reached otherwise.
+    layer0Model = ruled
   }
 
   // Local deterministic allowlist (see routineAllowlist.ts for the auditable
   // table + rationale): Tier-1/2 core rules plus the long-task-mode routine
   // rules. A hit is decided by code — no model round-trip and no card.
-  const allowCtx = { cwd: ctx?.cwd, callerSlug: ctx?.callerSlug }
+  // Wave 5 高-1: readRoots is threaded through so the Tier-1 safe-read rule
+  // shares Layer 0's read boundary (a path-bearing read must land in cwd or a
+  // read root, otherwise it must fall through to the card).
+  const allowCtx = { cwd: ctx?.cwd, readRoots: ctx?.readRoots, callerSlug: ctx?.callerSlug }
   const allow = matchRoutineAllowlist(req, allowCtx)
   if (allow) {
     record(state, false)
@@ -874,10 +901,10 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
   }
 
   // Layer 2 — the human card is the TERMINAL. With the reviewer removed there is
-  // no model fallback: a Layer-0 `model` verdict the local engine did not settle
-  // is raised as the ask card. An unanswerable card on a recoverable, in-workspace
-  // call PROCEEDS (ask-unanswered); on an irreversible / out-of-workspace call it
-  // still fails closed.
+  // no model fallback: a Layer-0 `uncovered` verdict the local engine did not
+  // settle is raised as the ask card. An unanswerable card on a recoverable,
+  // in-workspace call PROCEEDS (ask-unanswered); on an irreversible /
+  // out-of-workspace call it still fails closed.
   if (layer0Model) {
     return escalateToHuman(req, state, ctx, {
       shape: layer0Model.shape,

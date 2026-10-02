@@ -40,6 +40,7 @@ return (ctx) => {
   const Alert = antd.Alert || 'div'
   const Card = antd.Card || 'div'
   const Tooltip = antd.Tooltip || 'span'
+  const Popconfirm = antd.Popconfirm || 'span'
 
   // ── i18n ──────────────────────────────────────────────────────────────────
   //
@@ -77,6 +78,11 @@ return (ctx) => {
     "creds.connect": "Connect",
     "creds.needPaste": "Fill in the Account SID and the Auth Token first.",
     "creds.connectOk": "Connected. Credentials saved.",
+    "creds.clear": "Clear config",
+    "creds.clearConfirm": "Clear all config? Credentials are emptied and settings go back to their defaults — you will have to fill them in again.",
+    "creds.clearOk": "Config cleared.",
+    "common.ok": "OK",
+    "common.cancel": "Cancel",
     "creds.accountLine": "Account: {name}",
     "creds.balance": "Balance",
     "creds.retest": "Fetch",
@@ -257,6 +263,11 @@ return (ctx) => {
   const CheckIcon = mkIcon([h('path', { key: 'p', d: 'M9.6 16.2 5.4 12 4 13.4l5.6 5.6L20 8.2 18.6 6.8 9.6 16.2z' })])
   const CloseIcon = mkIcon([h('path', { key: 'p', d: 'M18.4 7 17 5.6l-5 5-5-5L5.6 7l5 5-5 5L7 18.4l5-5 5 5 1.4-1.4-5-5 5-5z' })])
   const KeyIcon = mkIcon([h('path', { key: 'p', d: 'M15 3a6 6 0 0 1 2.8 11.3L18.5 17H21v2h-2v2h-2.8l-.7-2.3-1.5-.5V16h2.2A6 6 0 0 1 15 3zm0 2a4 4 0 1 0 0 8 4 4 0 0 0 0-8z' })])
+  // 清除配置: an eraser — emptying the boxes is a different act from removing a number,
+  // so it does not borrow the trash glyph.
+  const ClearIcon = mkIcon([
+    h('path', { key: 'a', d: 'M14.7 3.3a1 1 0 0 1 1.4 0l4.6 4.6a1 1 0 0 1 0 1.4l-7 7H21v2H8.5l-3.9-3.9a1 1 0 0 1 0-1.4l10.1-10.1zM8.9 15.3l3.5 3.5 3.4-3.4-3.5-3.6-3.4 3.5z' }),
+  ])
 
   /** Icon-only button: the label survives as hover text and as the accessibility name. */
   const iconBtn = (label, Icon, props) =>
@@ -377,6 +388,27 @@ return (ctx) => {
       setTest(res || null)
     }
 
+    // 清除配置: empty the two credential boxes and put every knob back to its default.
+    // One backend call (a single config write), then reload — the card, and the page
+    // behind 「打开」, both see the cleared state on their next read.
+    const clearConfig = async () => {
+      setBusy('clear')
+      setNote(null)
+      const res = await call('phoneClearConfig')
+      setBusy('')
+      if (isErr(res)) {
+        setNote({ type: 'error', text: res.error })
+        await load()
+        return
+      }
+      setSid('')
+      setToken('')
+      setCredsOpen(false)
+      setTest(null)
+      setNote({ type: 'success', text: tx('creds.clearOk') })
+      await load()
+    }
+
     // Buying a number is the provider's own job: the pack hands over their console page, with the
     // URL resolved from the adapter (the UI only names the page).
     const openProviderPage = async (what) => {
@@ -442,6 +474,18 @@ return (ctx) => {
           : h(Button, { size: 'small', type: 'primary', onClick: () => openProviderPage('buyNumber') }, tx('card.buy')),
         configured
           ? iconBtn(tx('numbers.buyNumber', { provider: providerName }), PlusIcon, { onClick: () => openProviderPage('buyNumber') })
+          : null,
+        configured
+          ? h(
+              Popconfirm,
+              {
+                title: tx('creds.clearConfirm'),
+                onConfirm: () => void clearConfig(),
+                okText: tx('common.ok'),
+                cancelText: tx('common.cancel'),
+              },
+              iconBtn(tx('creds.clear'), ClearIcon, { danger: true, loading: busy === 'clear', disabled: !!busy }),
+            )
           : null,
       ),
       // Account read-out and the two credential boxes — moved here from the page.
