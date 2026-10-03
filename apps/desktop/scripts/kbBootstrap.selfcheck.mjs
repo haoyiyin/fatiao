@@ -67,12 +67,17 @@ assert('backend.js readable', backend.length > 0)
   assert('kb-node has modules', files.length > 0)
   let bad = []
   for (const f of files) {
+    // The invariant covers SHIPPED RUNTIME modules: they must never spawn a subprocess or reach for
+    // the retired Python runtime. `*.selfcheck.mjs` is harness-only (backend.js never imports it) and
+    // may shell out to build fixtures — the audio-container test uses ffmpeg and skips itself when
+    // ffmpeg is missing. Everything under kb-node/ that the runtime loads is still checked.
+    if (/\.selfcheck\.mjs$/.test(f)) continue
     const code = stripComments(read(f))
     if (/python-build-standalone/i.test(code)) bad.push(`${f}: python-build-standalone`)
     if (/['"`]kb-service/.test(code)) bad.push(`${f}: kb-service path`)
     if (/child_process/.test(code)) bad.push(`${f}: child_process`)
   }
-  assert('kb-node/** uses no child_process / kb-service / PBS', bad.length === 0)
+  assert('kb-node runtime modules use no child_process / kb-service / PBS', bad.length === 0)
   if (bad.length) for (const b of bad) console.error('    ' + b)
 }
 
