@@ -1174,6 +1174,36 @@ check("issue anchors: 0 is the whole deck and a rendered page is fine",
 check("issue anchors: a page the render does not have is refused",
       "slide 9" in (review.issue_slide_problem([{"slide": 9}], {1, 2}) or ""))
 
+# ── occupancy / richness: the measured metrics and the two whitespace gates ──
+def _blk(i, text, x, y, w, h, cls="", children=0, tag="p"):
+    return {"i": i, "depth": 1, "tag": tag, "cls": cls, "text": text, "has_text": bool(text),
+            "rect": {"x": x, "y": y, "w": w, "h": h}, "scroll": {"w": w, "h": h},
+            "client": {"w": w, "h": h}, "overflow": "visible/visible", "font_size": 24,
+            "child_count": children, "clipped": False}
+
+band_page = {"page": 1, "canvas": {"w": 1920, "h": 1080},
+             "blocks": [_blk(1, "Header", 100, 80, 600, 50),
+                        _blk(2, "Middle", 100, 200, 600, 50),
+                        _blk(3, "Footer", 100, 1000, 600, 50)]}
+band = review._text_band_metrics(band_page, 1920, 1080)
+check("occupancy measures the largest blank band between text bands",
+      band["text_blocks"] == 3 and band["bands"] == 3 and band["max_blank_band_px"] == 750, str(band))
+check("a dead middle band is a sparse_band finding",
+      any(f["kind"] == "sparse_band" for f in review._occupancy_findings(band_page, 1920, 1080)),
+      str(review._occupancy_findings(band_page, 1920, 1080)))
+card_page = {"page": 2, "canvas": {"w": 1920, "h": 1080},
+             "blocks": [_blk(1, "Title", 100, 80, 600, 60),
+                        _blk(2, "", 100, 300, 1400, 600, cls="card")]}
+check("an empty card is an empty_card finding",
+      any(f["kind"] == "empty_card" for f in review._occupancy_findings(card_page, 1920, 1080)),
+      str(review._occupancy_findings(card_page, 1920, 1080)))
+check("a two-block cover page never fires sparse_band",
+      review._occupancy_findings({"page": 3, "blocks": [_blk(1, "Cover", 100, 100, 600, 80),
+                                                        _blk(2, "sub", 100, 240, 600, 40)]},
+                                 1920, 1080) == [], "")
+check("richness counts text + card visual events",
+      review.richness_metrics(card_page) == 2, str(review.richness_metrics(card_page)))
+
 # ── render / record / finalize (needs a real Chromium) ───────────────────
 
 chrome = review.find_chrome()
@@ -1442,6 +1472,38 @@ else:
           "content_overflow" in spill_kinds, str(spill_kinds))
     check("...and the box itself produced no out_of_canvas finding",
           "out_of_canvas" not in spill_kinds, str(spill_kinds))
+
+    # Occupancy gate (L3): an empty card and a dead middle band are measured findings, and the
+    # richness/occupancy numbers land in render.json + `render --json`.
+    occ_deck = tmp / "deck_occupancy.html"
+    occ_deck.write_text(
+        '<!doctype html><html><head><style>'
+        'html,body{margin:0;padding:0}'
+        '.deck{position:relative;width:1920px;height:1080px;overflow:hidden;background:#101418}'
+        '.slide{position:absolute;inset:0;overflow:hidden;padding:80px;box-sizing:border-box;color:#f5f7fa}'
+        'h1{font-size:92px;line-height:1.15;margin:0}'
+        '.card{background:#1b2130;border:1px solid #333;width:1400px;height:600px}'
+        '</style></head><body><div class="deck">'
+        '<section data-page="1" class="slide is-active"><h1>Empty card</h1>'
+        '<div class="card"></div></section>'
+        '</div></body></html>', encoding="utf-8")
+    occ_review = tmp / ".review-occupancy"
+    res = run("render", str(occ_deck), "--out", str(occ_review), cwd=tmp)
+    check("a deck with an empty card renders", res.returncode == 0, res.stderr[-300:])
+    occ_page = json.loads((occ_review / "render.json").read_text(encoding="utf-8"))["pages"][0]
+    check("the empty card is a measured finding",
+          "empty_card" in [f["kind"] for f in occ_page["findings"]], str(occ_page["findings"]))
+    check("render.json carries richness + occupancy numbers",
+          occ_page.get("occupancy", {}).get("richness", 0) >= 1
+          and "max_blank_band_ratio" in occ_page.get("occupancy", {}),
+          str(occ_page.get("occupancy")))
+    res = run("render", str(occ_deck), "--out", str(occ_review), "--json", cwd=tmp)
+    check("render --json prints the document with occupancy + findings",
+          res.returncode == 0 and '"occupancy"' in res.stdout and '"findings"' in res.stdout,
+          res.stdout[-200:])
+    res = run("finalize", "--out", str(occ_review), cwd=tmp)
+    check("finalize blocks on the measured empty card",
+          res.returncode == 1 and "empty_card" in res.stdout, res.stdout[-300:])
 
     # R07 repair (round 2 + round 4): a non-slide <section data-page="2"> earlier in the
     # document used to shadow the real slide 2 (the probe selected any section[data-page])

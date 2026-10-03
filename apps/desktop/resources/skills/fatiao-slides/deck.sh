@@ -2,7 +2,7 @@
 # fatiao-slides launcher. The target machine has NO python / python3 / bash on PATH
 # (measured), so the interpreter is resolved the same way scripts/runner.py does:
 # the app's own runtimes first, PATH only as a last resort. Every subcommand is one
-# call:  ./deck.sh slots --title "..." --subtitle "..." --out preview/
+# call:  ./deck.sh scaffold --audience tech-share --out slides.html
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 # The child writes UTF-8 out of deck.py; pin the codec so neither the caller's code page

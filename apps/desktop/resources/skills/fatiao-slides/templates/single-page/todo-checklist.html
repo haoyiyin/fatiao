@@ -4,9 +4,9 @@
 <link rel="stylesheet" href="../../assets/base.css">
 <link rel="stylesheet" id="theme-link" href="../../assets/themes/minimal-white.css">
 <style>
-.todo{max-width:820px;margin-top:26px}
-.todo li{list-style:none;display:flex;align-items:flex-start;gap:14px;padding:14px 18px;border-bottom:1px solid var(--border)}
-.todo li .b{flex-shrink:0;width:22px;height:22px;border:2px solid var(--border-strong);border-radius:6px;display:flex;align-items:center;justify-content:center;margin-top:2px}
+.todo{max-width:820px;margin-top:24px}
+.todo li{list-style:none;display:flex;align-items:flex-start;gap:16px;padding:16px 16px;border-bottom:1px solid var(--border)}
+.todo li .b{flex-shrink:0;width:22px;height:22px;border:2px solid var(--border-strong);border-radius:6px;display:flex;align-items:center;justify-content:center;margin-top:4px}
 .todo li.done .b{background:var(--good);border-color:var(--good);color:#fff}
 .todo li.done .b::after{content:"✓";font-weight:900}
 .todo li.done .t{text-decoration:line-through;color:var(--text-3)}
@@ -14,9 +14,9 @@
 .todo li .tag{margin-left:auto;font-size:12px;color:var(--text-3)}
 </style>
 </head><body class="single">
-<div class="deck"><section class="slide is-active" data-title="Checklist">
+<div class="deck"><section class="slide is-active" data-title="Checklist" data-family="todo-checklist">
   <p class="kicker">Launch · 上线前检查清单</p>
-  <h2 class="h2">发版前必过的 8 件事</h2>
+  <h2 class="h2" data-slot="heading">发版前必过的 8 件事</h2>
   <ul class="todo">
     <li class="done"><span class="b"></span><span class="t">所有 slide 在 Chrome 打开无控制台报错</span><span class="tag">#sanity</span></li>
     <li class="done"><span class="b"></span><span class="t">字体回退链路正确（Noto Sans SC）</span><span class="tag">#fonts</span></li>

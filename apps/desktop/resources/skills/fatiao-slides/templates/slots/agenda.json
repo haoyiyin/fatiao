@@ -1,0 +1,83 @@
+{
+  "family": "agenda",
+  "template": "templates/single-page/agenda.html",
+  "slots": [
+    {
+      "id": "heading",
+      "required": true,
+      "kind": "text",
+      "max_chars": 22,
+      "max_lines": 2,
+      "role": "headline",
+      "token": "--text-1"
+    },
+    {
+      "id": "lede",
+      "required": false,
+      "kind": "text",
+      "max_chars": 44,
+      "max_lines": 2,
+      "role": "lede",
+      "token": "--text-2"
+    },
+    {
+      "id": "item-1",
+      "required": true,
+      "kind": "text",
+      "max_chars": 22,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "item-2",
+      "required": true,
+      "kind": "text",
+      "max_chars": 22,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "item-3",
+      "required": false,
+      "kind": "text",
+      "max_chars": 22,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "item-4",
+      "required": false,
+      "kind": "text",
+      "max_chars": 22,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "note",
+      "required": false,
+      "kind": "text",
+      "max_chars": 40,
+      "max_lines": 2,
+      "role": "source",
+      "token": "--text-3"
+    }
+  ],
+  "counts": {
+    "items": {
+      "min": 2,
+      "max": 4,
+      "default": 3
+    }
+  },
+  "fixed": [
+    "heading"
+  ],
+  "capacity": {
+    "fill_ratio_min": 0.3,
+    "fill_ratio_max": 0.85
+  }
+}

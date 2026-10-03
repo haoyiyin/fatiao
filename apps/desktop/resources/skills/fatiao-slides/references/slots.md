@@ -17,6 +17,7 @@ maximum copy each one takes, and the fill band the whole page must land in. The 
 | `capacity_reports(html)` | the same **per page**, for a whole deck: `[{index, family, slots}]` |
 | `section_problems(html)` | capacity findings for one filled page, in `validate()`'s rule/severity shapes |
 | `deck_problems(html)` | capacity findings per page for a whole deck — the lint seam |
+| `count_problems(counts, family)` | do the supplied array lengths fall inside the family's `counts` min/max? |
 | `slots_listing()` | every contract, for tools and docs |
 
 ## The contract
@@ -33,7 +34,9 @@ templates/slots/<family>.json
     {"id": "metric", "required": true, "kind": "text", "max_chars": 12,
      "max_lines": 1, "role": "metric", "token": "--accent"}
   ],
-  "capacity": {"fill_ratio_min": 0.35, "fill_ratio_max": 0.85}
+  "capacity": {"fill_ratio_min": 0.35, "fill_ratio_max": 0.85},
+  "counts": {"cards": {"min": 2, "max": 6, "default": 4}},
+  "fixed": ["heading"]
 }
 ```
 
@@ -44,9 +47,11 @@ templates/slots/<family>.json
 | `kind` | `text` today (`shape`/`image`/`table`/`chart` are reserved for the R08 block model and are not fillable yet). The block-JSON render refuses an edit to a non-text slot block (image `mediaRef`, table cells, chart series, shape fill) with the block named, instead of accepting it and dropping it silently. |
 | `max_chars` | character ceiling for the copy, whitespace collapsed. |
 | `max_lines` | rendered-line ceiling; a line is estimated at `max_chars // max_lines` characters and every `\n` in the value starts a new line. |
-| `role` | what the slot says (`headline` / `metric` / `lede` / `point` / `label` / `value` / `source` / `support` / `eyebrow`). Docs and fix hints use it. |
+| `role` | what the slot says (`headline` / `metric` / `lede` / `point` / `label` / `value` / `source` / `support` / `eyebrow` / `quote` / `code`). Docs and fix hints use it. |
 | `token` | the design token the template styles it with (`--accent`, `--text-3`, …) — documentation, not a second source of truth. |
 | `capacity.fill_ratio_min` / `_max` | the family's total copy (chars) over its total capacity must land in this band once every required slot has copy. |
+| `counts` | optional: `{name: {min, max, default?, presets?}}` — how many **elements of an enumerable array** (cards, stages, nodes) a page carries. `count_problems({name: n}, family)` is clean when `min <= n <= max` and a **major** finding (`count.min` / `count.max`) when it is not; an unknown name is a minor `count.unknown`. This is the layer that lets a model safely add/remove cards. |
+| `fixed` | optional: slot ids that must not be dropped (the page stops being the family without them). Unknown ids are a contract load error. |
 
 The template keeps the geometry: `data-family="<family>"` on the `<section>`, and
 `data-slot="<id>"` on each text element the contract names. **`data-slot` is a pure
@@ -141,6 +146,9 @@ Every contract is checked against its template by `tests/test_slotfit.py`:
 - no duplicate ids; every id has a `data-slot` element and vice versa;
 - `required` is a boolean and at least one slot is required;
 - every `kind` is known; capacity bounds satisfy `0 ≤ min < max ≤ 1`;
+- every contract declares at least one enumerable `counts` range, and an out-of-range
+  length is a **major** finding while an in-range one is clean (`tests/test_slotfit.py`);
+- every `fixed` id names a declared slot;
 - the **shipped placeholder copy itself validates clean** (the template can never
   advertise a page it cannot fill);
 - `fill()` with the placeholder copy round-trips **byte-identical** to the template,
@@ -175,6 +183,7 @@ SKILL="$APPDATA/Fatiao/agent/skills/fatiao-slides"   # PowerShell: $env:SKILL = 
 "$PY" "$SKILL/scripts/slotfit.py" list --json                 # machine-readable
 "$PY" "$SKILL/scripts/slotfit.py" report slides.html          # one page: flat {slot: …}; several: per-page list
 "$PY" "$SKILL/scripts/slotfit.py" validate hero-number copy.json
+"$PY" "$SKILL/scripts/slotfit.py" counts agenda counts.json   # {"items": 3} -> exit 0; {"items": 9} -> exit 1
 ```
 
 Scripts use the same functions instead of re-parsing HTML:
@@ -196,5 +205,5 @@ The slot scanner (`slotfit.scan_slots`) and the section scanner
 `data-slot = "metric"` and `data-slot=metric` all count, and so do the same spellings of
 `class=…slide…` — and `deckjson.py` imports them. A page written in any other HTML-legal
 spelling cannot slip past the capacity gate or fall to the block model's positional patch.
-`assemble_deck.fill_slots` (the `--style-slots` fill path) splices through
-`slotfit.scan_slots` too, so it reads the same spellings.
+Every slot edit goes through `slotfit.splice_section` (over `slotfit.scan_slots`, the same
+scanner), so the splicer reads the same spellings.

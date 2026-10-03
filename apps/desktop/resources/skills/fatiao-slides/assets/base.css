@@ -30,13 +30,57 @@
   --letter-tight: -.03em;
   --letter-normal: -.01em;
   --ease: cubic-bezier(.4,0,.2,1);
+
+  /* ================= DESIGN-SYSTEM CARD (L2) =================
+     The tokens a theme is expected to set as a whole "design system card":
+     an explicit body face, a type scale, line-heights, tracking, an 8px space
+     scale, per-page chrome colours and a chart palette. Every default below
+     reproduces the value that was hardcoded before the token existed, so an
+     existing theme renders identically whether or not it sets them. */
+  --font-latin: 'Inter',-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif;
+  --font-cjk: 'Noto Sans SC','Noto Serif SC',system-ui,sans-serif;
+  --font-body: var(--font-sans);
+
+  --fs-display: 200px;
+  --fs-h1: 72px;
+  --fs-h2: 54px;
+  --fs-h3: 32px;
+  --fs-body: 16px;
+  --fs-caption: 12px;
+  --lh-tight: 1.05;
+  --lh-snug: 1.1;
+  --lh-body: 1.6;
+  --tracking-display: var(--letter-tight);
+  /* Chinese glyphs must not be negatively tracked (see the CJK block below): this
+     is the value a `lang="zh*"` heading uses instead of --tracking-display. */
+  --tracking-display-cjk: 0;
+  --tracking-kicker: .08em;
+
+  --space-1: 8px;
+  --space-2: 16px;
+  --space-3: 24px;
+  --space-4: 32px;
+  --space-5: 48px;
+  --space-6: 64px;
+
+  --chrome-rule: var(--border);
+  --chrome-ink: var(--text-3);
+
+  --chart-1: var(--accent);
+  --chart-2: var(--accent-2);
+  --chart-3: var(--accent-3);
+  --chart-4: var(--text-3);
 }
 
 *,*::before,*::after{box-sizing:border-box}
 html,body{margin:0;padding:0;background:var(--bg);color:var(--text-1);
-  font-family:var(--font-sans);font-weight:400;line-height:1.6;
+  font-family:var(--font-body);font-size:var(--fs-body);font-weight:400;line-height:var(--lh-body);
   -webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;
-  letter-spacing:var(--letter-normal)}
+  letter-spacing:var(--letter-normal);
+  /* CJK/Latin interface (L4): text-autospace inserts the traditional 1/4em gap at a
+     Chinese/Latin boundary, text-spacing-trim squeezes full-width punctuation at the
+     line edges. Both are inherited; both are no-ops where unsupported. */
+  text-autospace:normal;text-spacing-trim:space-first}
 
 /* Viewport host: centres the fixed-size design canvas and letterboxes the rest.
    Every px in a slide therefore means the same thing in the browser, in an
@@ -85,11 +129,11 @@ body.single .slide{position:relative;width:100%;height:100%;opacity:1;transform:
 body[data-fit="fluid"].single .slide{width:100vw;height:100vh}
 
 /* ================= TYPOGRAPHY ================= */
-.eyebrow{font-size:13px;font-weight:500;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3)}
-.kicker{font-size:14px;font-weight:600;color:var(--accent);letter-spacing:.08em;text-transform:uppercase}
-h1.title,.h1{font-family:var(--font-display);font-size:72px;line-height:1.05;font-weight:800;letter-spacing:var(--letter-tight);margin:0 0 18px;color:var(--text-1)}
-h2.title,.h2{font-family:var(--font-display);font-size:54px;line-height:1.1;font-weight:700;letter-spacing:var(--letter-tight);margin:0 0 14px}
-h3,.h3{font-size:32px;line-height:1.2;font-weight:600;letter-spacing:var(--letter-normal);margin:0 0 10px}
+.eyebrow{font-size:var(--fs-caption);font-weight:500;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3)}
+.kicker{font-size:14px;font-weight:600;color:var(--accent);letter-spacing:var(--tracking-kicker);text-transform:uppercase}
+h1.title,.h1{font-family:var(--font-display);font-size:var(--fs-h1);line-height:var(--lh-tight);font-weight:800;letter-spacing:var(--tracking-display);margin:0 0 18px;color:var(--text-1)}
+h2.title,.h2{font-family:var(--font-display);font-size:var(--fs-h2);line-height:var(--lh-snug);font-weight:700;letter-spacing:var(--tracking-display);margin:0 0 14px}
+h3,.h3{font-size:var(--fs-h3);line-height:1.2;font-weight:600;letter-spacing:var(--letter-normal);margin:0 0 10px}
 h4,.h4{font-size:22px;line-height:1.3;font-weight:600;margin:0 0 8px}
 .lede{font-size:22px;line-height:1.55;color:var(--text-2);font-weight:300;max-width:62ch}
 .dim{color:var(--text-2)}
@@ -126,7 +170,7 @@ h4,.h4{font-size:22px;line-height:1.3;font-weight:600;margin:0 0 8px}
 .pill-accent{background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent);border-color:color-mix(in srgb,var(--accent) 28%,transparent)}
 
 /* ================= BARS / DIVIDERS ================= */
-.divider{height:1px;background:var(--border);width:100%}
+.divider{height:1px;background:var(--chrome-rule);width:100%}
 .divider-accent{height:3px;width:72px;background:var(--accent);border-radius:2px}
 
 /* ================= IMAGES (issue #17) =================
@@ -155,9 +199,9 @@ h4,.h4{font-size:22px;line-height:1.3;font-weight:600;margin:0 0 8px}
 
 /* ================= CHROME (header/footer/progress) ================= */
 .deck-header{position:absolute;top:24px;left:40px;right:40px;display:flex;align-items:center;justify-content:space-between;
-  font-size:12px;color:var(--text-3);letter-spacing:.12em;text-transform:uppercase;z-index:10;pointer-events:none}
+  font-size:12px;color:var(--chrome-ink);letter-spacing:.12em;text-transform:uppercase;z-index:10;pointer-events:none}
 .deck-footer{position:absolute;bottom:24px;left:40px;right:40px;display:flex;align-items:center;justify-content:space-between;
-  font-size:12px;color:var(--text-3);z-index:10;pointer-events:none}
+  font-size:12px;color:var(--chrome-ink);z-index:10;pointer-events:none}
 .slide-number::before{content:attr(data-current)}
 .slide-number::after{content:" / " attr(data-total)}
 .progress-bar{position:fixed;left:0;right:0;bottom:0;height:3px;background:transparent;z-index:20}
@@ -179,11 +223,57 @@ h4,.h4{font-size:22px;line-height:1.3;font-weight:600;margin:0 0 8px}
 .deck-logo[data-pos="bottom-right"] {bottom:var(--logo-inset-y,28px);right:var(--logo-inset-x,40px)}
 .deck-logo:not([data-pos])          {top:28px;right:40px}
 
+/* ================= CJK / LATIN MIXED TYPESETTING (L4) =================
+ * Chinese is the primary audience, so the system owns the CJK/Latin interface:
+ *   - --font-latin / --font-cjk name the two halves of the body stack (a theme may
+ *     override either); --font-body is the composed stack a theme actually sets.
+ *   - Chinese text is never negatively tracked. Latin display faces earn their
+ *     tightness from Latin letterforms; the same tracking collides hanzi, so a
+ *     `lang="zh*"` document resets headings to --tracking-display-cjk (0). The same
+ *     reset is reachable with an explicit .cjk wrapper for a Chinese passage inside
+ *     an English deck. Lint rule Q6 guards author overrides of this reset.
+ *   - text-spacing-trim keeps full-width punctuation from opening a hole at the
+ *     line start (Chromium supports `space-first`; `trim-both` is not implemented).
+ *   - Chinese body copy stays at 400: a 300 hairline reads as broken on a CJK face
+ *     and many Chinese system fonts ship only Regular/Bold, so a lighter weight is
+ *     silently rounded by the fallback anyway. The `.lede` default is 300 for Latin,
+ *     so a `lang="zh*"` document pins it back to 400.
+ * Language matching uses :lang(), which is a no-op when the document declares no
+ * language, so an English deck is untouched. */
+:lang(zh) h1, :lang(zh) h2, :lang(zh) h3, :lang(zh) h4,
+:lang(zh) h1.title, :lang(zh) h2.title,
+:lang(zh) .h1, :lang(zh) .h2, :lang(zh) .h3, :lang(zh) .h4,
+.cjk h1, .cjk h2, .cjk h3, .cjk h4,
+.cjk .h1, .cjk .h2, .cjk .h3, .cjk .h4 {
+  letter-spacing: var(--tracking-display-cjk, 0);
+}
+:lang(zh) .lede, .cjk .lede { font-weight: 400; }
+
 /* ================= UTILITY ================= */
 .hidden{display:none!important}
 .nowrap{white-space:nowrap}
 .tr{text-align:right}.tc{text-align:center}.tl{text-align:left}
 .uppercase{text-transform:uppercase;letter-spacing:.12em}
+
+/* ================= COMPONENTS (composable) =================
+ * Optional building blocks the families and the agent can stack instead of re-inventing
+ * inline spacing. Every value sits on the 8pt grid (Q14) and every colour is a token, so a
+ * theme swap recolours them with no markup change. `.stack-tight` / `.stack-loose` replace
+ * ad-hoc `margin-top` chains. */
+.surface{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:24px}
+.scrim{position:absolute;inset:0;background:linear-gradient(180deg,transparent 48%,color-mix(in srgb,var(--bg) 78%,transparent))}
+.rule{height:1px;width:100%;background:var(--chrome-rule)}
+.rule-top{border-top:1px solid var(--chrome-rule)}
+.rule-bottom{border-bottom:1px solid var(--chrome-rule)}
+.rule-accent{height:3px;width:64px;background:var(--accent);border-radius:2px}
+.grid-12{display:grid;grid-template-columns:repeat(12,1fr);gap:24px}
+.grid-12 > .span-3{grid-column:span 3}
+.grid-12 > .span-4{grid-column:span 4}
+.grid-12 > .span-6{grid-column:span 6}
+.grid-12 > .span-8{grid-column:span 8}
+.grid-12 > .span-12{grid-column:span 12}
+.stack-tight > * + *{margin-top:8px}
+.stack-loose > * + *{margin-top:32px}
 
 /* ================= PRINT ================= */
 @media print{

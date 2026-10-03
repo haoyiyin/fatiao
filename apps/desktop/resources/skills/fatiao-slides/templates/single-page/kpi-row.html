@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="arctic-cool">
+<head>
+<meta charset="utf-8"><title>KPI Row — html-ppt</title>
+<link rel="stylesheet" href="../../assets/fonts.css">
+<link rel="stylesheet" href="../../assets/base.css">
+<link rel="stylesheet" id="theme-link" href="../../assets/themes/arctic-cool.css">
+</head>
+<body class="single">
+<div class="deck">
+  <section class="slide is-active" data-family="kpi-row" data-title="KPI Row">
+  <h2 class="h2" data-slot="heading">关键指标一览</h2>
+  <p class="lede" data-slot="lede" style="max-width:46ch">三个指标按重要性排布，主数字给足空间，另两个只做对照。</p>
+  <div class="row mt-l" data-graphic style="align-items:flex-end;gap:0;flex:1;min-height:0">
+    <div style="flex:1.7;min-width:0;padding-right:48px">
+      <p class="mono dim2" data-slot="metric-a-label" style="margin:0;font-size:14px;letter-spacing:.1em">收入</p>
+      <div data-slot="metric-a-value" style="margin-top:16px;font-size:132px;line-height:1.15;padding-bottom:0.06em;padding-right:0.12em;font-weight:800;letter-spacing:-0.03em;color:var(--accent);white-space:nowrap">¥ 1.2M</div>
+      <p class="dim mt-m" data-slot="metric-a-note" style="margin:0;max-width:26ch">环比上升，口径与上个季度一致。</p>
+    </div>
+    <div style="width:1px;align-self:stretch;background:var(--border);flex:none"></div>
+    <div style="flex:1;min-width:0;padding:0 40px">
+      <p class="mono dim2" data-slot="metric-b-label" style="margin:0;font-size:14px;letter-spacing:.1em">活跃用户</p>
+      <div data-slot="metric-b-value" style="margin-top:12px;font-size:64px;line-height:1.15;padding-bottom:0.06em;padding-right:0.12em;font-weight:700;letter-spacing:-0.03em;color:var(--text-1);white-space:nowrap">82k</div>
+      <p class="dim mt-m" data-slot="metric-b-note" style="margin:0;max-width:22ch">最近 30 天去重。</p>
+    </div>
+    <div style="width:1px;align-self:stretch;background:var(--border);flex:none"></div>
+    <div style="flex:1;min-width:0;padding-left:40px">
+      <p class="mono dim2" data-slot="metric-c-label" style="margin:0;font-size:14px;letter-spacing:.1em">留存</p>
+      <div data-slot="metric-c-value" style="margin-top:12px;font-size:64px;line-height:1.15;padding-bottom:0.06em;padding-right:0.12em;font-weight:700;letter-spacing:-0.03em;color:var(--text-1);white-space:nowrap">74%</div>
+      <p class="dim mt-m" data-slot="metric-c-note" style="margin:0;max-width:22ch">第 7 天回访。</p>
+    </div>
+  </div>
+</section>
+</div>
+<script src="../../assets/runtime.js"></script>
+</body></html>

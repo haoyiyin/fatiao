@@ -3,7 +3,7 @@
 # the same way scripts/runner.py does: the app's own runtimes first, PATH only as a
 # last resort. Every subcommand is one call:
 #   & "$env:APPDATA\Fatiao\agent\skills\fatiao-slides\deck.ps1" doctor
-#   & $env:SKILL\deck.ps1 slots --title "..." --subtitle "..." --out preview/
+#   & $env:SKILL\deck.ps1 scaffold --audience tech-share --out slides.html
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $deck = Join-Path $here 'scripts\deck.py'

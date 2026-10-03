@@ -1,0 +1,29 @@
+{
+  "family": "comparison",
+  "template": "templates/single-page/comparison.html",
+  "slots": [
+    {
+      "id": "heading",
+      "required": true,
+      "kind": "text",
+      "max_chars": 30,
+      "max_lines": 2,
+      "role": "headline",
+      "token": "--text-1"
+    }
+  ],
+  "counts": {
+    "columns": {
+      "min": 2,
+      "max": 2,
+      "default": 2
+    }
+  },
+  "fixed": [
+    "heading"
+  ],
+  "capacity": {
+    "fill_ratio_min": 0.27,
+    "fill_ratio_max": 0.72
+  }
+}

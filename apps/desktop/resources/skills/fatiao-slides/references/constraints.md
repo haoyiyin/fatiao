@@ -1,7 +1,9 @@
 # Constraints — HARD vs FREE
 
-There are eight hard rules. Everything else is taste advice (see **FREE** below).
-`scripts/lint-deck.py` (through `deck.py lint`) enforces **only** H1–H8 (fail-closed). Taste violations never
+There are eight hard **export** rules (H1–H8) and four hard **quality** gates (Q1–Q4). Everything else is
+taste advice (see **FREE** below).
+`scripts/lint-deck.py` (through `deck.py lint`) enforces **only** H1–H8 **and** Q1–Q4 (fail-closed); the two
+families print under different ids so a quality regression never changes the H totals. Taste violations never
 fail the lint. H5 is the canvas rule: pages loose in `<body>` are measured against the whole document, so the
 exported PPTX prints text on top of itself.
 
@@ -53,6 +55,29 @@ section, so a chain written from the canvas outward still resolves to the bar it
 system that
 `assemble_deck.py` writes carries the `html-ppt ::` banner and is skipped wholesale — fonts.css / base.css /
 themes are the design system's own rules, and flagging them made every template-generated slides fail.
+
+### The canvas `data-variant` is part of the ancestor chain (P4-bis)
+
+Because the gates parse **one `<section>`** and hang the real document ancestors above it, those ancestors
+must carry the canvas's real attributes — otherwise every rule written under an attribute selector is
+invisible. The chain is `body > div.deck`, and `div.deck` carries its **real `data-variant`** when the deck
+declares one (`<div class="deck" data-variant="editorial">`). So `[data-variant="editorial"] .lede{…}` — the
+new spelling P3's variant layer makes reachable — resolves against a matching deck instead of passing
+silently. Two load-bearing details:
+
+- **A deck with no `data-variant` gets a bare ancestor.** No phantom attribute is invented, so no variant
+  rule can match out of thin air; the hit-set for a variant-free deck is **identical** before and after this
+  change (the P4-bis baseline contract).
+- **One variant at a time, never a union.** The ancestors carry the value the file declares, so a rule keyed
+  to `brutalist` never matches an `editorial` deck. A deck that wants a second variant must be evaluated
+  again with that variant attached; the gate never evaluates "every variant's" rules at once, because a
+  union would inflate false positives.
+
+The value is read from the `<div class="deck">` that actually encloses the first `<section class="slide">`,
+via the same open-element replay H7 uses — a `data-variant` on an unrelated element, in a comment or in the
+stylesheet is not the canvas's own. This is what closes the P3-reported hole: before it,
+`[data-variant="editorial"] .lede{color:#f4f4f4}` reported **0** Q1 hits while `.lede{color:#f4f4f4}`
+reported several — the same violation, hidden only by the selector spelling.
 
 ---
 
@@ -254,20 +279,167 @@ template's boxes are never the thing to resize (that is how the families drifted
 Failed export symptom if violated: text overruns its measured box, wraps over the next block, and the
 PPTX prints overlapping lines exactly where the browser had fitted them.
 
+---
+
+## QUALITY (Q1–Q4; fail-closed like H8)
+
+These answer "is the page readable, and does it read as generated?". They resolve declarations through
+the same anti-evasion reader as H3/H4 (CSS escapes, HTML entities, `!important`, specificity,
+element-local `var()` chains) and report a `measured` object in `--json`. A role the spec does not
+test — captions, chrome and chart labels (`.dim`, `.dim2`, `.mono`, `.eyebrow`, `.kicker`, `.pill`,
+`.img-cap`, deck header/footer, table/figure/svg content) — is exempt from both Q1 and Q2.
+
+### Q1 — Contrast
+
+Reject: body copy and headings whose resolved text colour vs their resolved background is below
+**4.5:1** (below **3.0:1** for text at **≥32px**). Backgrounds resolve through the real ancestor
+chain (`.card` / `.card-soft` / `.pill`), gradients are sampled at their worst stop, alpha is
+composited over the layer below. When a colour or background cannot be resolved (`color-mix()`,
+`currentColor`, an unresolvable `var()`), the element is skipped — a value the gate cannot prove is
+never used to fail a page. Fix: pick a token pair with enough luminance difference, or step the type
+up to ≥32px where 3:1 applies.
+
+### Q2 — Type scale
+
+Reject: body copy below **16px** and any text (caption included) below **12px**, measured on the
+fixed 1920×1080 canvas. The theme's `--fs-body` raises the body floor when it is larger; the caption
+floor stays 12px because the shipped scaffold uses 12px captions. Fix: use the theme's type scale
+(`var(--fs-body)` / `var(--fs-caption)`).
+
+### Q3 — Diversity / density
+
+Reject, on a deck of three or more pages: the same layout family on two pages (including adjacent
+twins — family is the `data-family` attribute when present, else the page's class signature); an
+equal-card `.grid` on more than one page or on page 2; more than **2** kicker/eyebrow pages; and two
+adjacent pages with an identical block/text-run count. Fix: rotate families, move or drop the grid,
+cut kickers, vary the rhythm. Declared ceiling: a file under the skill's own `templates/` corpus
+skips Q3 — those are the design system's reference decks and `check_consistency.py` owns their
+accounting through the `[H1-VIOLATION]` marker; Q1/Q2/Q4 still run on them.
+
+### Q4 — Content lint (narrow: misses rather than misfires)
+
+Reject: an empty filler word from the shipped list (赋能 / 抓手 / 闭环 / 全方位 / 颗粒度 / 拉通 /
+势能 / 组合拳 / 底层逻辑 / 顶层设计 / 降本增效 / 提质增效 / 形成合力 / 多点开花); a decimal
+percentage attached to a growth claim with **no source on the page** (a KPI cell, a chart label or a
+target value is real data and is not flagged); ≥3 consecutive bullets that share the same length and
+opening character; and a title that is a topic label (`关于 X`, `X 介绍/概述/简介`). Fix: replace the
+claim with a concrete, sourced one. Q4 is the mechanical half of the rule "a title must be an
+assertion, not a noun label" — see the negative list below.
+
+---
+
+## AESTHETIC THRESHOLDS (Q9–Q15; fail-closed like H8)
+
+Seven numeric gates for the "beginner / AI-generated" tells that a human eye catches but a colour or
+type rule cannot. Every hit carries its **measured value** in `--json`, so a false positive is
+visible without re-deriving the number by hand. They run on a **generated (assembled) deck only**: a
+bare single-page file links `assets/base.css`, so its cascade and colour tokens are not resolvable
+and it is left to `check_consistency.py` — the same allow-list Q8 uses. Numbers come from the fixed
+1920×1080 canvas in `docs/analysis/slides-v2-lanes.md` §4 (8pt grid, safe margins, 60-30-10,
+≥3 type levels); the rule names come from the SlideSpeak `quality-lint` family.
+
+### Q9 — Uniform bullets (`uniform-bullets`)
+
+Reject: **≥3 consecutive pages** whose *whole* content is a `<ul>`/`<ol>` and whose `<li>` count is
+identical. A titled page that happens to use a list is not a tell, so only a page with no heading, no
+media and no text outside the list counts. `measured`: the page run, the shared item count, the
+minimum run (3). Fix: give one of the pages a claim, a diagram or a metric.
+
+### Q10 — Density monotony (`density-monotony`)
+
+Reject: **≥3 consecutive pages** whose static richness (the same `richness` number `lint --json`
+prints per page) never steps by **≥10%** between neighbours. `measured`: the page run, the per-page
+richness, the measured max step and the 10% threshold. Fix: introduce a density step (a hero number,
+a full-bleed figure, a short statement page).
+
+### Q11 — Eyebrow overuse (`eyebrow-overuse`)
+
+Reject: a single page with **>2** `.kicker/.eyebrow` elements, or a deck with **more labels than
+pages**. Q3 already caps the number of kicker *pages* (≤2); Q11 counts *elements*, so the two gates
+do not double-count. `measured`: the element count and the per-page budget (2), or the deck total and
+its page count. Fix: keep one small label as a signal, not several as decoration.
+
+### Q12 — Accent overuse (the 60-30-10 rule)
+
+Reject: **>3 accent units on one page** wearing the resolved `--accent` colour (in `background`,
+`color`, a border, `fill`/`stroke` or a gradient stop). Captions and decorative nodes are exempt.
+The **only** chart exemption is an explicit `data-chart` / `data-graphic` opt-in on the figure or an
+ancestor: that whole subtree is **one** accent unit no matter how many nodes (or inline-`<svg>`
+internals) it paints, so a real chart page does not fail and a dark-accent theme's chart dots do not
+inflate the count. A plain `<figure>` is **not** an implicit exemption (wrapping an accent wall in a
+figure must not buy a pass). `measured`: the resolved accent hex, the count and the budget (3). Fix:
+keep the accent for the one thing that matters; the rest uses `--text-2` / `--border`.
+
+### Q13 — Type levels
+
+Reject: a page with **fewer than 3 distinct resolved font sizes**. A two-level page
+(title + body) is the classic generated tell. `measured`: the sorted distinct sizes, the count and
+the required level count (3). Fix: build a scale with display / subhead / body (/ caption) from the
+theme tokens.
+
+### Q14 — Grid conformance (8pt grid)
+
+Reject: an **author** `margin`/`padding`/`gap` (any side or the shorthand, `rem` converted at 16px)
+whose px value is not in **{4, 8, 12, 16, 24, 32, 40, 48, 64, 80, 96, 128, 160}**. Only the deck's
+own spacing is judged — inline styles plus the author's `<style>` blocks; the inlined design system
+(`assets/base.css`) is not. 0 is always allowed, 1–2px is for borders (not read here), and a value
+that is not a single provable length (`auto`, `calc()`, `%`, an unresolved `var()`) is skipped rather
+than guessed. `measured`: the offending property/value/px list, the count and the full grid. Fix: snap
+the value to a grid step.
+
+### Q15 — Safe margin
+
+Reject: an **absolutely positioned text block** whose edge lands inside the 1920×1080 safe margins —
+**≥96px** left/right, **≥72px** top, **≥40px** clear at the bottom. The `.slide` box already pads
+72px/96px, so the block's own offset is measured on top of that padding; a `::before`/`::after`
+rule is never read as the element's own box. `measured`: the axis, the measured position, the
+requirement and the overflow. Fix: move the block back inside the margins.
+
+### Negative list — the four "AI slop" patterns (Plus AI)
+
+Written as avoid-list prose (the cheap way to suppress the look), with the mechanical gate that
+catches each one where a gate exists:
+
+1. **Italic serif tail on a title** — the "AI watermark" look (Plus AI). Never end a display title
+   with an italic serif flourish; a title is a claim, and its emphasis comes from weight/size, not
+   a decorative serif tail.
+2. **A coloured accent bar on every card + an ALL-CAPS eyebrow** — the label-on-everything tic.
+   Q11 caps the eyebrows (`eyebrow-overuse`), Q12 caps the accent elements (the 60-30-10 rule); a
+   coloured bar above every card is a Q12/Q3 violation long before it is a style choice.
+3. **Every number boxed into a "dashboard" frame** — box-in-box dashboards (the Kimi/虎嗅
+   complaint). If a value is real, put it in a metric block (`.kpi-row`, a `fact-trio`), not a
+   nested card; Q12 keeps a page from turning into a wall of accent boxes, and Q13 wants the metric
+   sized as its own type level.
+4. **Cream/beige background + the default accent gradient** — the universal "world PPT" look. The
+   palette must come from the theme tokens (`var(--bg)`, `var(--accent)`), and the accent must be
+   used, not smeared: raw cream + a blue-purple gradient is a Q12 (accent overuse) and H1
+   (`gradient-text`) problem at once.
+
+Plus the content rule that outranks all four: **a title must be an assertion, not a noun label**
+("Q3 revenue grew 12%, led by enterprise" — not "Q3 Revenue"). That is what **Q4** mechanically
+checks (the `topic-label` title), and what Perceptis calls the single biggest content fix.
 
 ---
 
 ## FREE (the lint never fails on these — the design contract still applies)
 
-FREE means **`lint-deck.py` will not fail you**. It does not mean "no opinion": `SKILL.md`
-§Composition is the design contract, and the `[note]` lines lint prints come straight from it.
-Layout repetition is the taste mistake users actually notice, so §Composition states it as a rule.
+FREE means **`lint-deck.py` will not fail you on an H or Q rule**. It does not mean "no opinion":
+`SKILL.md` §Composition is the design contract, and the `[note]` lines lint prints come straight from
+it. The composition rules that used to be FREE notes are now the hard **Q3** gate (repeated family,
+equal-card grid, kicker budget, identical density) — see the Q section above.
 
 - **Emoji as icons:** now allowed (raster PDF is a screenshot, so emoji render next to text correctly; PPTX keeps real text and modern Office renders emoji). But **geometry or numerals usually read as stronger design** — an emoji icon rarely beats a 8px dot + label.
-- **Equal-card grids:** `.grid.g3` / `.grid.g4` of equal cards tend to **say nothing** (three parallel statements = no hierarchy). Budget: **at most once per slides, never on page 2** (§Composition #3). Prefer an asymmetric split (1.6 : 1) or one hero + 2–3 small, so one card clearly owns the message.
-- **Kicker counts:** guidance is ≤1 kicker per 3 slides, cover = 0 — because a kicker on every slide **erases its own signal**. If your story truly needs more kickers, use them; the lint won't complain.
-- **Family rotation:** one family per page, no repeats — not even adjacent (§Composition #1). Covers once; bleed images at most once. That is what keeps slides from feeling like "copied cards".
-- **Density:** per-page ceilings that read well — `lede ≤ 62ch`, lists ≤4 items, tables 3–6×4, steps ≤5, timeline dots ≤6, roadmap ≤4 lanes × 2–3 items. Longer content → split the page.
+- **Equal-card grids:** now a **Q3 hard gate** — `.grid` + equal `.card`s at most once per deck,
+  never on page 2. Prefer an asymmetric split (1.6 : 1) or one hero + 2–3 small, so one card clearly
+  owns the message.
+- **Kicker counts:** now a **Q3 hard gate** — ≤2 kicker/eyebrow per deck, cover = 0, because a
+  kicker on every page **erases its own signal**.
+- **Family rotation:** now a **Q3 hard gate** — one family per page, no repeats, not even adjacent
+  (§Composition #1). Covers once; bleed images at most once. That is what keeps slides from feeling
+  like "copied cards".
+- **Density:** adjacent pages must not have the same block/text count (Q3); per-page ceilings that
+  read well — `lede ≤ 62ch`, lists ≤4 items, tables 3–6×4, steps ≤5, timeline dots ≤6, roadmap ≤4
+  lanes × 2–3 items. Longer content → split the page.
 - **Cover / motion / alignment:** left-aligned or split covers read more editorially than centered kickers with pill rows; motion stays low (default `MOTION=2`) because the PDF is a static snapshot (LibreOffice doesn't run CSS/JS).
 
 ---
@@ -281,6 +453,9 @@ Layout repetition is the taste mistake users actually notice, so §Composition s
 - [ ] No font outside H6's table — shipped families (`Inter` / `Noto Sans SC` / `Noto Serif SC` / `JetBrains Mono` / `Playfair Display` / `Space Grotesk` / `IBM Plex Mono` / `Archivo Black`) or a platform fallback.
 - [ ] Charts are inline `<svg>` from `references/graphics.md` with real values; no bare-div bar/line charts (or mark a deliberate non-chart with `data-chart` on the figure).
 - [ ] A slot-contract page (`data-slot`) fits its family ceilings — run `slotfit.py validate` or let H8 catch it; shrink the type, then the copy, then a different family.
+- [ ] Q1: body/headings clear 4.5:1 (3:1 at ≥32px); Q2: body ≥16px, captions ≥12px; Q3: families rotate, ≤1 equal-card grid (not on page 2), ≤2 kickers, neighbours differ in density; Q4: no filler / unsourced growth figure / topic-label title.
+- [ ] Q9: no 3-page run of the same bullet list; Q10: neighbouring pages step >10% in density; Q11: ≤2 kicker/eyebrow **elements** per page and no more labels than pages; Q12: ≤3 accent units per page (60-30-10; a `data-chart`/`data-graphic` subtree counts as one); Q13: ≥3 distinct font sizes per page; Q14: every author margin/padding/gap on the 8pt grid; Q15: absolutely positioned text stays inside the 96/72/40px safe margins.
 - [ ] One idea per page; **every page a different family** (no repeats at all); ≤1 equal-card grid and not on page 2; kicker on ≤2 pages; sources on figures; concrete verbs, no "Unleash / Elevate".
+- [ ] The negative list: no italic-serif title tail, no accent bar + ALL-CAPS eyebrow on every card, no box-in-box "dashboard" for every number, no cream-background + default accent gradient; titles are assertions, not noun labels.
 
 See also: `references/blocks.md` (the block model) and `references/layouts.md` (the layout family catalogue).

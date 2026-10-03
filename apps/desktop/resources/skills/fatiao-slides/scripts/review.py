@@ -88,6 +88,9 @@ TEXT_LEN = 60              # probe text snippet (`text.slice(0, TEXT_LEN)`); a s
 FINDING_TOL = 2.0          # px of slack before "outside the canvas" counts
 OVERLAP_MIN_PX2 = 400.0    # ignore hairline touches between two text blocks
 OVERLAP_RATIO = 0.15       # ...and require 15% of the smaller block to be covered
+EMPTY_CARD_MIN_RATIO = 0.04  # a border-only card must cover >=4% of the canvas to count
+SPARSE_BAND_RATIO = 0.40     # a blank band between text bands counts past 40% of the height
+SPARSE_BAND_MIN_BLOCKS = 3   # ...and only on a page with at least three text blocks
 SEVERITIES = ("blocker", "major", "minor")
 VERDICTS = ("pass", "fail", "unjudgeable")
 
@@ -1187,6 +1190,102 @@ def page_findings(page: dict, canvas: tuple[int, int] | None = None) -> list[dic
                 "prescription": ("separate the two text blocks (move or resize one) or make the page a "
                                  "single-block layout; overlapping text is unreadable in every export"),
             })
+    found.extend(_occupancy_findings(page, cw, ch))
+    return found
+
+
+def _text_band_metrics(page: dict, cw: int, ch: int) -> dict:
+    """Sparse-band / occupancy numbers for one page, all in canvas pixels."""
+    blocks = page.get("blocks", [])
+    texts = [b for b in blocks if b.get("has_text") and isinstance(b.get("rect"), dict)]
+    texts.sort(key=lambda b: b["rect"]["y"])
+    bands: list[list[float]] = []
+    for b in texts:
+        r = b["rect"]
+        top, bottom = r["y"], r["y"] + r["h"]
+        if bands and top <= bands[-1][1]:
+            bands[-1][1] = max(bands[-1][1], bottom)
+        else:
+            bands.append([top, bottom])
+    max_gap = 0.0
+    for i in range(len(bands) - 1):
+        max_gap = max(max_gap, bands[i + 1][0] - bands[i][1])
+    area = 0.0
+    for b in texts:
+        r = b["rect"]
+        area += max(0.0, r["w"]) * max(0.0, r["h"])
+    denom = float(cw * ch) or 1.0
+    return {
+        "text_blocks": len(texts),
+        "bands": len(bands),
+        "max_blank_band_px": round(max_gap, 1),
+        "max_blank_band_ratio": round(min(1.0, max_gap / (ch or 1)), 4),
+        "text_area_ratio": round(min(1.0, area / denom), 4),
+    }
+
+
+def richness_metrics(page: dict) -> int:
+    """Visual events on the page (text blocks + svg/img marks + cards/pills).
+
+    A number the model can steer on: a page that is all text (low richness) and a page that is all
+    decoration (a card on every slot) both read as generated. Reported in render.json and the
+    `render --json` output, never a gate on its own.
+    """
+    count = 0
+    for b in page.get("blocks", []):
+        tag = str(b.get("tag", "")).lower()
+        classes = set(str(b.get("cls") or "").split())
+        if b.get("has_text"):
+            count += 1
+        if tag in ("svg", "rect", "circle", "path", "polyline", "line", "img", "figure"):
+            count += 1
+        if classes & {"card", "card-soft", "card-outline", "card-accent", "pill", "pill-accent"}:
+            count += 1
+    return count
+
+
+def _card_like(cls: str) -> bool:
+    return bool(set(cls.split()) & {"card", "card-soft", "card-outline", "card-accent"})
+
+
+def _occupancy_findings(page: dict, cw: int, ch: int) -> list[dict]:
+    """Whitespace defects a screenshot alone tends to miss: an empty card, a dead middle band.
+
+    Deliberately conservative so a title slide or a single-block page never fires: an empty card
+    only counts when it covers >=4% of the canvas, and a blank band only on a page with at least
+    three text blocks (so the ordinary cover/lede page is untouched).
+    """
+    found: list[dict] = []
+    denom = float(cw * ch) or 1.0
+    for b in page.get("blocks", []):
+        cls = str(b.get("cls") or "")
+        if not _card_like(cls):
+            continue
+        if b.get("has_text") or int(b.get("child_count") or 0) > 0:
+            continue
+        r = b.get("rect") or {}
+        area = max(0.0, r.get("w", 0)) * max(0.0, r.get("h", 0))
+        if area < denom * EMPTY_CARD_MIN_RATIO:
+            continue
+        found.append({
+            "kind": "empty_card", "severity": "major", "page": page.get("page"),
+            "detail": (f"{_label(b)} is an empty card ({r.get('w', 0):.0f}x{r.get('h', 0):.0f}px, "
+                       f"no text and no children) - a hollow surface reads as generated"),
+            "prescription": ("put real content in the card, drop the border, or delete it; an "
+                             "outline with nothing inside is the classic AI-slide placeholder"),
+        })
+    metrics = _text_band_metrics(page, cw, ch)
+    if metrics["text_blocks"] >= SPARSE_BAND_MIN_BLOCKS \
+            and metrics["max_blank_band_px"] > ch * SPARSE_BAND_RATIO:
+        found.append({
+            "kind": "sparse_band", "severity": "major", "page": page.get("page"),
+            "detail": (f"a {metrics['max_blank_band_px']:.0f}px blank band "
+                       f"({metrics['max_blank_band_ratio'] * 100:.0f}% of the canvas) sits between "
+                       f"two blocks of text - the page is split in half"),
+            "prescription": ("move the two groups together, add the missing middle content, or "
+                             "split the page; a deliberate single-block cover has only one band "
+                             "and never fires"),
+        })
     return found
 
 
@@ -1337,6 +1436,9 @@ def cmd_render(args: argparse.Namespace) -> int:
             "overflow_blocks": payload.get("overflow_blocks", []),
             "measure_seconds": round(time.time() - started, 2),
         }
+        metrics = _text_band_metrics(info, canvas[0], canvas[1])
+        metrics["richness"] = richness_metrics(info)
+        info["occupancy"] = metrics
         info["findings"] = page_findings(info, canvas)
         truncated = truncation_problem(info)
         if truncated:
@@ -1368,6 +1470,9 @@ def cmd_render(args: argparse.Namespace) -> int:
     }
     (review_dir / "render.json").write_text(json.dumps(render, ensure_ascii=False, indent=1), encoding="utf-8")
     shutil.rmtree(tmp, ignore_errors=True)
+    if getattr(args, "json", False):
+        print(json.dumps(render, ensure_ascii=False, indent=1))
+        return 0
     print(f"wrote {review_dir / 'render.json'} ({len(infos)} pages, {(review_dir / 'render.json').stat().st_size} bytes)")
     for info in infos:
         n_find = len(info["findings"])
@@ -1376,7 +1481,8 @@ def cmd_render(args: argparse.Namespace) -> int:
             worst = " - " + "; ".join(f"{f['kind']}({f['severity']})" for f in info["findings"][:3])
         print(f"  page {info['page']}: {info['png']} ({info['png_bytes']} bytes, "
               f"{'fonts ready' if info['fonts_ready'] else 'FONTS NOT READY'}, "
-              f"{len(info['blocks'])} blocks){worst}")
+              f"{len(info['blocks'])} blocks, richness={info['occupancy']['richness']}, "
+              f"blank={info['occupancy']['max_blank_band_ratio'] * 100:.0f}%){worst}")
     return 0
 
 
@@ -1694,6 +1800,8 @@ def main() -> None:
     p_r = sub.add_parser("render", help="screenshot + measure every page with a real Chromium")
     p_r.add_argument("deck", type=Path)
     p_r.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    p_r.add_argument("--json", action="store_true",
+                     help="print the render document (blocks, findings, richness, occupancy) as JSON")
     p_r.set_defaults(fn=cmd_render)
 
     p_rec = sub.add_parser("record", help="append one page/deck review")

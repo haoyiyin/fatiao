@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="tokyo-night">
+<head>
+<meta charset="utf-8"><title>Funnel — html-ppt</title>
+<link rel="stylesheet" href="../../assets/fonts.css">
+<link rel="stylesheet" href="../../assets/base.css">
+<link rel="stylesheet" id="theme-link" href="../../assets/themes/tokyo-night.css">
+</head>
+<body class="single">
+<div class="deck">
+  <section class="slide is-active" data-family="funnel" data-title="Funnel">
+  <h2 class="h2" data-slot="heading">从访客到付费</h2>
+  <p class="lede" data-slot="lede" style="max-width:46ch">四级漏斗，越往下越窄；数字写在每一级上，不另做图例。</p>
+  <div data-graphic style="display:flex;flex-direction:column;align-items:center;gap:16px;margin-top:32px;flex:1;min-height:0;justify-content:center">
+    <div class="row" style="width:100%;padding:24px 32px;justify-content:space-between;border-radius:var(--radius);background:var(--surface-2);border:2px solid var(--accent);color:var(--text-1)">
+      <span data-slot="stage-1-label" style="font-size:22px;font-weight:600">访问</span>
+      <span class="mono" data-slot="stage-1-value" style="font-size:22px;font-weight:700">100</span>
+    </div>
+    <div class="row" style="width:82%;padding:24px 32px;justify-content:space-between;border-radius:var(--radius);background:var(--surface-2);border:1px solid var(--border);color:var(--text-1)">
+      <span data-slot="stage-2-label" style="font-size:22px;font-weight:600">试用</span>
+      <span class="mono" data-slot="stage-2-value" style="font-size:22px;font-weight:700">42</span>
+    </div>
+    <div class="row" style="width:64%;padding:24px 32px;justify-content:space-between;border-radius:var(--radius);background:var(--surface-2);border:1px solid var(--border);color:var(--text-1)">
+      <span data-slot="stage-3-label" style="font-size:22px;font-weight:600">付费</span>
+      <span class="mono" data-slot="stage-3-value" style="font-size:22px;font-weight:700">18</span>
+    </div>
+    <div class="row" style="width:46%;padding:24px 32px;justify-content:space-between;border-radius:var(--radius);background:var(--surface-2);border:1px solid var(--border);color:var(--text-1)">
+      <span data-slot="stage-4-label" style="font-size:22px;font-weight:600">续费</span>
+      <span class="mono" data-slot="stage-4-value" style="font-size:22px;font-weight:700">11</span>
+    </div>
+  </div>
+  <p class="dim2 mt-m" data-slot="source" style="margin:0;font-size:14px">口径：同一自然月内去重。来源：产品埋点。</p>
+</section>
+</div>
+<script src="../../assets/runtime.js"></script>
+</body></html>

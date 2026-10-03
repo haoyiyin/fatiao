@@ -79,26 +79,50 @@ with _tf.TemporaryDirectory() as _td:
     check("H5 fails a canvas-less flow deck", _b.returncode == 1 and "H5" in _b.stdout and "no .deck canvas" in _b.stdout,
           _b.stdout[-200:])
 
-# Style discovery previews must ROTATE, not repeat. A documented trio ("--theme poster-acid ...
-# --theme grotesk-bone ... --theme noir-brass") was copied verbatim every session, so every user saw the same
-# three "templates"; the slots are chosen by the tool now, so two runs in one project must differ.
+# (L1) The style-picker previews are retired: no `--style-slots`, no `cover-*.html`. The
+# rotation intent they carried survives INSIDE the tool - consecutive scaffolds in one folder
+# must not repeat a theme - and that is what is asserted here instead.
+sys.path.insert(0, str(HERE.parent / "scripts"))
+import assemble_deck as _asm  # noqa: E402
+
+_tech_line = _asm.AUDIENCES["tech-share"]
+check("next_theme walks the audience line and wraps to its head",
+      _asm.next_theme("tech-share", []) == _tech_line[0]
+      and _asm.next_theme("tech-share", [_tech_line[0]]) == _tech_line[1]
+      and _asm.next_theme("tech-share", list(_tech_line)) == _tech_line[0],
+      f"{_asm.next_theme('tech-share', [])} / {_asm.next_theme('tech-share', list(_tech_line))}")
+
 with _tf.TemporaryDirectory() as _td3:
-    _trios = []
-    for _i in (1, 2):
-        _d = Path(_td3) / "covers" / f"r{_i}"
-        _r = _sp.run([sys.executable, str(SCRIPT), "--audience", "tech-share", "--style-slots", str(_d)],
+    _picked = []
+    for _i in (1, 2, 3):
+        _r = _sp.run([sys.executable, str(SCRIPT), "--audience", "tech-share",
+                      "--out", str(Path(_td3) / f"deck{_i}.html")],
                      capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=_td3)
-        _themes = re.findall(r"theme=([a-z0-9-]+)", _r.stdout)
-        check(f"style slots run {_i}: three covers written", len(_themes) == 3 and all((_d / f"cover-{j}.html").exists() for j in (1, 2, 3)),
-              f"expected 3 covers, got {_themes}")
-        check(f"style slots run {_i}: three distinct themes", len(set(_themes)) == 3, f"duplicate theme in {_themes}")
-        # '<div class="deck">' (not a bare class="deck" count): the inlined runtime documents its own
-        # data-w/data-h override in a comment, so the bare string appears twice.
-        check(f"style slots run {_i}: covers carry a .deck canvas",
-              all('<div class="deck">' in (_d / f"cover-{j}.html").read_text(encoding="utf-8") for j in (1, 2, 3)),
-              "cover without a .deck canvas")
-        _trios.append(tuple(_themes))
-    check("style slots rotate between runs", _trios[0] != _trios[1], f"same trio twice: {_trios[0]}")
+        _m = re.search(r"theme=([a-z0-9-]+)", _r.stderr)
+        check(f"scaffold run {_i} exits 0 and names a theme", _r.returncode == 0 and _m is not None, _r.stderr[-200:])
+        _picked.append(_m.group(1) if _m else "")
+    check("three scaffolds in one folder use three different themes",
+          len(set(_picked)) == 3, f"themes: {_picked}")
+    check("every picked theme is in the audience line",
+          all(t in _tech_line for t in _picked), f"{_picked} not all in {_tech_line}")
+    check(".deck-style.json was written in the cwd", (Path(_td3) / ".deck-style.json").is_file())
+
+    # A corrupt state file must not break a build (read failure -> the row head).
+    (Path(_td3) / ".deck-style.json").write_text("{not json", encoding="utf-8")
+    _corrupt = _sp.run([sys.executable, str(SCRIPT), "--audience", "tech-share",
+                        "--out", str(Path(_td3) / "corrupt.html")],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=_td3)
+    check("a corrupt .deck-style.json still scaffolds (exit 0, row head)",
+          _corrupt.returncode == 0 and Path(_td3, "corrupt.html").is_file(), _corrupt.stderr[-200:])
+
+    # An unwritable state file (a directory where the file goes) must not break a build either.
+    (Path(_td3) / ".deck-style.json").unlink()
+    (Path(_td3) / ".deck-style.json").mkdir()
+    _unwritable = _sp.run([sys.executable, str(SCRIPT), "--audience", "tech-share",
+                           "--out", str(Path(_td3) / "dir.html")],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=_td3)
+    check("an unwritable .deck-style.json still scaffolds (exit 0)",
+          _unwritable.returncode == 0 and Path(_td3, "dir.html").is_file(), _unwritable.stderr[-200:])
 
 
 
@@ -132,7 +156,7 @@ themes = subprocess.run(
     errors="replace",
     check=True,
 ).stdout.split()
-check("39 themes", len(themes) == 39, str(len(themes)))
+check("at least 50 themes (L2 catalog expansion)", len(themes) >= 50, str(len(themes)))
 check("tokyo-night listed", "tokyo-night" in themes)
 for _t in ("poster-acid", "grotesk-bone", "noir-brass"):
     check(f"bold theme {_t} listed", _t in themes, str(themes[:6]))
@@ -195,6 +219,19 @@ for _need in ["cover-split", "hero-number", "dual-compare", "asym-2-1", "bleed-i
               "chart-bars", "chart-trend", "matrix-2x2", "stack-layers"]:
     check(f"layout listed {_need}", _need in layouts, str(layouts[:5]))
 
+# L5 narrative families: each ships a single-page template (and a slot contract, checked in
+# tests/test_slotfit.py). `deck.py layouts` lists composition families first and the rest
+# after, so presence in the full list is the seam that matters here.
+L5_FAMILIES = ["agenda", "kpi-row", "funnel", "pyramid", "quote-portrait",
+               "timeline-vertical", "code-diff"]
+for _need in L5_FAMILIES:
+    check(f"L5 layout listed {_need}", _need in layouts, str(layouts[-8:])
+          if len(layouts) >= 8 else str(layouts))
+    check(f"L5 layout {_need} has a single-page template",
+          (HERE.parent / "templates" / "single-page" / f"{_need}.html").is_file())
+    check(f"L5 layout {_need} has a slot contract",
+          (HERE.parent / "templates" / "slots" / f"{_need}.json").is_file())
+
 # ── Composition contract: the starter must already be a VARIED deck ──
 # History: the starter opened cover + a 3-equal-card grid, and agents cloned that grid onto every
 # remaining page, so decks came out monotonous even though the family catalog was right there.
@@ -203,7 +240,8 @@ for _need in ["cover-split", "hero-number", "dual-compare", "asym-2-1", "bleed-i
 FAMILIES = ["cover-split", "hero-number", "dual-compare", "asym-2-1", "bleed-image", "quote-large",
                "steps-vertical", "timeline-h", "compare-weighted", "terminal", "table-sparse", "mosaic",
                "roadmap", "cta-closing", "flow-pipeline", "section-break",
-               "chart-bars", "chart-trend", "matrix-2x2", "stack-layers"]
+               "chart-bars", "chart-trend", "matrix-2x2", "stack-layers",
+               "agenda", "kpi-row", "funnel", "pyramid", "quote-portrait", "timeline-vertical", "code-diff"]
 
 def _strip_blocks(src: str) -> str:
     src = re.sub(r"<style[\s\S]*?</style>", "", src, flags=re.I)

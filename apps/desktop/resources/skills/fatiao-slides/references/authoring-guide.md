@@ -26,20 +26,20 @@ The audience + tone map to a theme; the length maps to slide count. The
 deliverable is always the same: one fixed-canvas `.html` that exports to PDF
 (one page per screenshot) and PPTX (editable text).
 
-## 2. Style discovery, then the theme
+## 2. Decide the theme (the tool does, the user does not)
 
-Do not pick a theme silently: run the three-cover preview flow (SKILL.md
-§Style discovery) and let the user choose by look. The command fills the real
-title/subtitle/author/date — no edit pass afterwards:
+There is no preview-and-pick step: do not generate cover previews and do not ask
+the user to choose a style. Decide from the Design Read and scaffold:
 
 ```bash
-"$SKILL/deck.sh" slots --title "…" --subtitle "…" --author "…" --date "…" --out preview/
-"$SKILL/deck.sh" slots --check-copy preview/cover-*.html      # glob or directory; exit 1 if internals leaked
+"$SKILL/deck.sh" scaffold --audience tech-share --out slides.html   # the audience line picks the theme
+"$SKILL/deck.sh" scaffold --theme aurora --out slides.html          # or a theme the user named
 ```
 
-When the user has already named a look (or says "you pick"), use the audience
-line in SKILL.md's theme map. `references/themes.md` has the full catalog —
-`deck.py themes` lists the ids, `deck.py stats` prints the measured counts.
+`--audience <kind>` walks that audience's line in SKILL.md's theme map, so two
+decks made in one session do not come out identical. When the user has already
+named a look, honour it with `--theme`. `references/themes.md` has the full
+catalog — `deck.py themes` lists the ids, `deck.py stats` prints the measured counts.
 
 The theme is applied by the scaffolder (`--theme NAME` / `--audience KIND`),
 which inlines `base.css` + the theme + `fonts.css` into one `<style>`. Do **not**

@@ -70,11 +70,11 @@ def check_script_refs(problems: list[str]) -> int:
 
 # A `deck.py <name>` / `deck.sh <name>` / `deck.ps1 <name>` command in the docs must
 # name a real subcommand (the launcher forms are how the docs actually call the skill -
-# `"$SKILL/deck.sh" slots …`). They are the model's only interface; `deck.py verify`
+# `"$SKILL/deck.sh" lint deck.html`). They are the model's only interface; `deck.py verify`
 # reads exactly like a command and used to pass every gate because only referenced
 # *files* were checked, never the subcommand set (D-7). The scan is case-sensitive on
 # the name: `deck.py Check` fails at the dispatcher, so the gate has to see it too
-# (issue #7 D-7 follow-up). The optional quote covers `deck.sh" slots`.
+# (issue #7 D-7 follow-up). The optional quote covers `deck.sh" lint`.
 DECK_SUBCOMMAND_RE = re.compile(r"\b(?P<launcher>deck\.(?:py|sh|ps1))[\"']?\s+([A-Za-z][A-Za-z0-9-]*)\b")
 
 def check_deck_subcommands(problems: list[str], deck) -> int:

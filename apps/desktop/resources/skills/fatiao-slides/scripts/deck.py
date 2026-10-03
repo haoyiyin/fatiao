@@ -14,7 +14,6 @@ Subcommands
     themes                     theme names, sorted
     layouts                    composition families first, then the other layouts
     scaffold --audience K      starter deck  (--theme / --layout / --out)
-    slots --title ...          three cover previews, copy already filled
     fit ...                    slot contracts: list / report / validate (slotfit.py)
     lint FILE... [--json]      H1-H7 gate (--fix-plan for a repair list)
     inline FILE                inline local image refs as data URLs
@@ -22,6 +21,9 @@ Subcommands
     review ...                 render / record / finalize delivery gate (review.py)
     emit [json] FILE           HTML -> block JSON (deckjson.py; --measured / --out)
     render --from-json F       block JSON -> HTML (deckjson.py)
+    restyle FILE --theme T     swap the theme block, content untouched  (--list for themes)
+    swap FILE --slide N        replace one page with a family skeleton (--family)
+    pages FILE                 move / delete / insert pages          (--move F:T | ...)
 
 `fit`, `review`, `emit`, `render`, `lint`, `inline` and `check` forward to their sibling
 module under the same interpreter, so the delivery flow (`scaffold -> author -> lint ->
@@ -39,7 +41,6 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
-import glob
 import html as html_mod
 import importlib.util
 import io
@@ -71,8 +72,9 @@ DOC_MAX_BYTES = 24 * 1024 * 1024
 # set, so a renamed or invented subcommand in the docs fails that gate instead of reading
 # as a valid command (issue #7 D-7).
 SUBCOMMANDS = frozenset({
-    "doctor", "stats", "themes", "layouts", "scaffold", "slots", "fit", "lint",
+    "doctor", "stats", "themes", "layouts", "scaffold", "fit", "lint",
     "inline", "check", "review", "regress", "emit", "render",
+    "restyle", "swap", "pages", "plan",
 })
 
 # `<img src>` was the only shape the R16 gate parsed, so the documented logo
@@ -406,6 +408,305 @@ def _module(name: str, filename: str):
 def _assemble():
     return _module("fatiao_assemble", "assemble_deck.py")
 
+_SLOTFIT = None
+
+def _slotfit():
+    """slotfit.py, loaded once (it re-exports the section scanner deck edits rely on)."""
+    global _SLOTFIT
+    if _SLOTFIT is None:
+        _SLOTFIT = _module("fatiao_slotfit_edit", "slotfit.py")
+    return _SLOTFIT
+
+# ── editing commands (L6: restyle / swap / pages) ─────────────────────────
+
+class DeckEditError(Exception):
+    """A coded, one-line failure the edit commands print instead of a traceback.
+
+    The E_* codes are the skill's own family (docs/editing.md lists them): the target
+    machine has no console that could make a stack trace useful, so every bad input is
+    named in the code plus one actionable sentence.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+# The theme is the tail of the head `<style>` block (fonts.css + base.css + theme.css);
+# every theme file opens with this marker, base.css/fonts.css carry none, so the marker
+# names both the current theme and where the replaceable span starts.
+THEME_HEADER_RE = re.compile(r"(?m)^/\* theme: ([a-z0-9-]+)")
+# One attribute value, quote-aware (data-page is written unquoted here on purpose: it is
+# replaced, never parsed).
+PAGE_ATTR_RE = re.compile(r'''(?<![\w-])data-page\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']+)''')
+SECTION_OPEN_ONLY_RE = re.compile(r'''<section\b(?:[^>"']|"[^"]*"|'[^']*')*>''', re.I)
+_BR_RE = re.compile(r"<br\b[^>]*>", re.I)
+
+def _read_deck(path: Path) -> str:
+    if not path.is_file():
+        raise DeckEditError("E_DECK_READ", f"no such file: {path}")
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise DeckEditError("E_DECK_READ", f"not UTF-8 text: {path} - re-save the file as UTF-8")
+    except OSError as exc:
+        raise DeckEditError("E_DECK_READ", f"cannot read {path}: {exc}")
+
+def _edit_output(path: Path, args: argparse.Namespace, cmd: str) -> Path:
+    """Where an edit lands: --out, --in-place, or a sibling `<stem>.<cmd>.html`.
+
+    The default is deliberately NOT the input path: a model that forgets --out must not
+    silently overwrite the only copy of the deck. `--in-place` is the explicit opt-in.
+    """
+    if getattr(args, "in_place", False) and getattr(args, "out", None):
+        raise DeckEditError("E_USAGE", "--in-place and --out are mutually exclusive")
+    if getattr(args, "in_place", False):
+        out = path
+    elif getattr(args, "out", None):
+        out = Path(args.out)
+    else:
+        out = path.with_name(f"{path.stem}.{cmd}{path.suffix}")
+    if out.resolve() == path.resolve() and not getattr(args, "in_place", False):
+        raise DeckEditError("E_USAGE", "output would overwrite the input; pass --in-place to confirm")
+    try:
+        _assemble()._refuse_skill_dir(out)  # the session cwd is the only writable place
+    except SystemExit as exc:
+        raise DeckEditError("E_DECK_WRITE", str(exc))
+    return out
+
+def _edit_write(out: Path, text: str) -> None:
+    """Atomic write: a sibling tmp file, then rename. Prints the recovery point."""
+    tmp: Path | None = None
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_name(out.name + f".{os.getpid()}.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, out)
+    except OSError as exc:
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+        raise DeckEditError("E_DECK_WRITE", f"cannot write {out}: {exc}")
+    print(f"wrote {out} ({out.stat().st_size} bytes)")
+
+def _slide_spans(html: str) -> list[tuple[int, int]]:
+    """(start, end) of every top-level `<section class="slide">` block, in order.
+
+    The scanner is slotfit's (the same section/class reading lint and the block model
+    use); the close-tag match is assemble_deck's depth-aware helper. Only outermost
+    slides are returned, so a nested `<section>` cannot produce a duplicate span.
+    """
+    sl = _slotfit()
+    masked = sl.mask_comments(html)
+    spans: list[tuple[int, int]] = []
+    last_end = -1
+    for m in sl.SECTION_OPEN_RE.finditer(masked):
+        cm = sl.CLASS_ATTR_RE.search(m.group(1))
+        if not cm or "slide" not in sl.attr_value(cm).split():
+            continue
+        close = _assemble()._matching_close_start(masked, "section", m.end())
+        if close < 0:
+            continue
+        gt = masked.find(">", close)
+        if gt < 0:
+            continue
+        if m.start() < last_end:  # nested inside an already-collected slide
+            continue
+        spans.append((m.start(), gt + 1))
+        last_end = gt + 1
+    return spans
+
+def _stamp_page(section: str, page: int) -> str:
+    """`data-page="<page>"` on a section: replace the attribute or insert it."""
+    if PAGE_ATTR_RE.search(section):
+        return PAGE_ATTR_RE.sub(f'data-page="{page}"', section, count=1)
+    m = SECTION_OPEN_ONLY_RE.search(section)
+    if not m:
+        raise DeckEditError("E_DECK_LAYOUT", "section has no opening <section> tag; data-page cannot be set")
+    return section[: m.end() - 1] + f' data-page="{page}"' + section[m.end() - 1:]
+
+def _family_section(assemble, family: str, page: int) -> str:
+    """The family's `<section>` skeleton, stamped for `page` (assemble's own loader)."""
+    tpl = assemble.ROOT / "templates" / "single-page" / f"{family}.html"
+    if assemble.template_violation(tpl):
+        raise DeckEditError(
+            "E_FAMILY_UNKNOWN",
+            f"family {family!r} is marked {assemble.VIOLATION_MARKER} and cannot pass lint",
+        )
+    try:
+        return assemble._load_layout_section(family, page=page)
+    except SystemExit as exc:
+        raise DeckEditError("E_FAMILY_UNKNOWN", str(exc))
+
+def _slot_text_lines(inner: str) -> str:
+    """A slot's visible text with `<br>` preserved as `\n` (one line per `<br>`)."""
+    sl = _slotfit()
+    parts = [sl.slot_text(piece) for piece in _BR_RE.split(inner)]
+    return "\n".join(p for p in parts if p)
+
+def _migrate_slots(src: str, new_section: str):
+    """Migrate source text into the new section by `data-slot` id, and report the rest.
+
+    Returns (values, migrated_count, dropped_text, dropped_nontext). `values` is what
+    `slotfit.splice_section` writes; every source slot that carries content the new
+    family has no home for is returned in a dropped list - never dropped silently.
+    """
+    sl = _slotfit()
+    text_by_id = {found["id"]: _slot_text_lines(found["html"]) for found in sl.scan_slots(src)}
+    source_ids: list[str] = []
+    for m in sl.SLOT_ATTR_RE.finditer(sl.mask_comments(src)):
+        sid = sl.slot_id_of(m)
+        if sid and sid not in source_ids:
+            source_ids.append(sid)
+    new_ids = {found["id"] for found in sl.scan_slots(new_section)}
+    values: dict[str, str] = {}
+    migrated = 0
+    dropped_text: list[tuple[str, str]] = []
+    dropped_nontext: list[str] = []
+    for sid in source_ids:
+        text = text_by_id.get(sid)
+        if sid in new_ids and text is not None and text.strip():
+            values[sid] = text
+            migrated += 1
+        elif text is not None and text.strip():
+            dropped_text.append((sid, text))
+        elif text is None:
+            dropped_nontext.append(sid)
+    return values, migrated, dropped_text, dropped_nontext, source_ids
+
+def _report_swap(slide: int, family: str, migrated: int, dropped_text, dropped_nontext,
+                 source_ids: list[str]) -> None:
+    """Print the migration record on stderr: what moved, and every field left behind."""
+    if not source_ids:
+        print(
+            f"swap: slide {slide} has no data-slot fields; nothing could be migrated "
+            f"(page replaced by the {family!r} skeleton)",
+            file=sys.stderr,
+        )
+    print(f"swap: migrated {migrated} slot(s) into slide {slide}", file=sys.stderr)
+    for sid, text in dropped_text:
+        excerpt = " ".join(text.split())[:60]
+        print(f"swap: dropped slot {sid!r} ({len(text)} chars): {excerpt}", file=sys.stderr)
+    for sid in dropped_nontext:
+        print(f"swap: dropped non-text slot {sid!r} (swap migrates text only)", file=sys.stderr)
+
+def _parse_move(spec: str, count: int) -> tuple[int, int]:
+    """`--move F:T` -> (from, to); both 1-based and inside the deck."""
+    if ":" not in spec:
+        raise DeckEditError("E_USAGE", f"--move expects F:T (e.g. --move 1:3), got {spec!r}")
+    raw_from, _, raw_to = spec.partition(":")
+    try:
+        src, dst = int(raw_from), int(raw_to)
+    except ValueError:
+        raise DeckEditError("E_USAGE", f"--move expects two integers F:T, got {spec!r}")
+    for value, label in ((src, "F"), (dst, "T")):
+        if not 1 <= value <= count:
+            raise DeckEditError("E_SLIDE_RANGE", f"--move {label}={value} is out of range 1..{count}")
+    return src, dst
+
+def _apply_theme(html: str, theme: str, assemble) -> str:
+    """Replace the theme span inside the head `<style>` block, nothing else."""
+    m = STYLE_BLOCK_RE.search(html)
+    if not m:
+        raise DeckEditError("E_DECK_NO_THEME_BLOCK", "no <style> block found; cannot restyle this deck")
+    inner = m.group(1)
+    header = THEME_HEADER_RE.search(inner)
+    if not header:
+        raise DeckEditError(
+            "E_DECK_NO_THEME_BLOCK",
+            "the <style> block has no theme marker (`/* theme: <id> */`); cannot restyle this deck",
+        )
+    start = header.start()
+    end = len(inner)
+    try:  # replace exactly the theme file that was inlined; keep anything after it
+        current_css = assemble.load_theme(header.group(1))
+    except SystemExit:
+        current_css = None
+    if current_css and inner.find(current_css, start) == start:
+        end = start + len(current_css)
+    try:
+        new_css = assemble.load_theme(theme)
+    except SystemExit as exc:  # validated by the caller; belt and braces
+        raise DeckEditError("E_THEME_UNKNOWN", str(exc))
+    return html[: m.start(1)] + inner[:start] + new_css + inner[end:] + html[m.end(1):]
+
+def cmd_restyle(args: argparse.Namespace) -> int:
+    assemble = _assemble()
+    themes = assemble.theme_names()
+    if args.list_themes:
+        print("\n".join(themes))
+        return 0
+    if not args.deck:
+        raise DeckEditError("E_USAGE", "restyle needs a deck path (or --list for the theme names)")
+    if not args.theme:
+        raise DeckEditError("E_USAGE", "restyle needs --theme <id> (or --list for the theme names)")
+    if args.theme not in themes:
+        raise DeckEditError(
+            "E_THEME_UNKNOWN", f"unknown theme {args.theme!r}. available: {', '.join(themes)}"
+        )
+    path = Path(args.deck)
+    html = _read_deck(path)
+    new_html = _apply_theme(html, args.theme, assemble)
+    _edit_write(_edit_output(path, args, "restyle"), new_html)
+    return 0
+
+def cmd_swap(args: argparse.Namespace) -> int:
+    assemble = _assemble()
+    sl = _slotfit()
+    path = Path(args.deck)
+    html = _read_deck(path)
+    spans = _slide_spans(html)
+    slide = args.slide
+    if not 1 <= slide <= len(spans):
+        raise DeckEditError("E_SLIDE_RANGE", f"--slide {slide} is out of range 1..{len(spans)}")
+    start, end = spans[slide - 1]
+    src = html[start:end]
+    new_section = _family_section(assemble, args.family, slide)
+    values, migrated, dropped_text, dropped_nontext, source_ids = _migrate_slots(src, new_section)
+    try:
+        new_section = sl.splice_section(new_section, values)
+    except ValueError as exc:
+        raise DeckEditError("E_DECK_LAYOUT", str(exc))
+    _report_swap(slide, args.family, migrated, dropped_text, dropped_nontext, source_ids)
+    _edit_write(_edit_output(path, args, "swap"), html[:start] + new_section + html[end:])
+    return 0
+
+def cmd_pages(args: argparse.Namespace) -> int:
+    assemble = _assemble()
+    path = Path(args.deck)
+    html = _read_deck(path)
+    spans = _slide_spans(html)
+    if not spans:
+        raise DeckEditError("E_DECK_LAYOUT", "no <section class=\"slide\"> page found")
+    for i in range(1, len(spans)):
+        between = html[spans[i - 1][1]:spans[i][0]]
+        if between.strip():  # a rewrite that reorders pages would drop this markup
+            raise DeckEditError(
+                "E_DECK_LAYOUT",
+                f"markup between slide {i} and {i + 1} is not whitespace; pages refuses to rewrite this deck",
+            )
+    sections = [html[start:end] for start, end in spans]
+    count = len(sections)
+    if args.move is not None:
+        src, dst = _parse_move(args.move, count)
+        sections.insert(dst - 1, sections.pop(src - 1))
+    elif args.delete is not None:
+        if not 1 <= args.delete <= count:
+            raise DeckEditError("E_SLIDE_RANGE", f"--delete {args.delete} is out of range 1..{count}")
+        if count == 1:
+            raise DeckEditError("E_LAST_PAGE", "cannot delete the only page")
+        sections.pop(args.delete - 1)
+    else:
+        if not args.family:
+            raise DeckEditError("E_USAGE", "--insert needs --family <slug>")
+        if not 1 <= args.insert <= count + 1:
+            raise DeckEditError("E_SLIDE_RANGE", f"--insert {args.insert} is out of range 1..{count + 1}")
+        sections.insert(args.insert - 1, _family_section(assemble, args.family, args.insert))
+    sections = [_stamp_page(section, page) for page, section in enumerate(sections, 1)]
+    new_html = html[: spans[0][0]] + "\n".join(sections) + html[spans[-1][1]:]
+    _edit_write(_edit_output(path, args, "pages"), new_html)
+    return 0
+
 
 def _friendly_message(name: str, message: str) -> str:
     """One actionable line for an exception (issue #7 D-6).
@@ -506,7 +807,7 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     print(f"libreoffice={info['libreoffice'] or 'MISSING'}")
     print(f"office-backend={info.get('office_backend') or 'MISSING'}")
     print("capabilities:")
-    print("  scaffold / slots / lint / check / inline: ok (stdlib only, always available)")
+    print("  scaffold / lint / check / inline: ok (stdlib only, always available)")
     if info["python_pptx"]:
         print(f"  pptx_read / pptx_edit: ok (python-pptx {info['python_pptx']})")
     else:
@@ -546,88 +847,13 @@ def cmd_scaffold(args: argparse.Namespace) -> int:
         rest += ["--audience", args.audience]
     if args.layout:
         rest += ["--layout", args.layout]
+    if getattr(args, "plan", None):
+        rest += ["--plan", str(args.plan)]
+    if getattr(args, "variant", None):
+        rest += ["--variant", args.variant]
     if args.out:
         rest += ["--out", str(args.out)]
     return _forward("assemble_deck.py", rest, "deck.py scaffold")
-
-
-def _run_assemble_escaped(rest: list[str]) -> int:
-    """Run assemble_deck's CLI in-process with the title escaped for `<title>`.
-
-    `slots` is the only deck.py path that feeds user copy into assemble_deck._page,
-    which writes the title raw - `--title '</title><script>…'` escaped the element.
-    Escape at this boundary instead of editing the sibling file;
-    html.escape(html.unescape(x)) is idempotent, so this stays correct if
-    assemble_deck starts escaping too.
-    """
-    asm = _assemble()
-    original = asm._page
-
-    def safe_page(theme: str, title: str, body: str) -> str:
-        return original(theme, html_mod.escape(html_mod.unescape(title), quote=False), body)
-
-    asm._page = safe_page
-    saved = sys.argv
-    try:
-        sys.argv = ["assemble_deck.py", *rest]
-        asm.main()
-    except SystemExit as exc:
-        code = exc.code
-        if isinstance(code, str):
-            print(code, file=sys.stderr)
-            return 1
-        return code if isinstance(code, int) else (0 if code is None else 1)
-    finally:
-        asm._page = original
-        sys.argv = saved
-    return 0
-
-def _expand_copy_paths(paths: list[Path]) -> list[Path]:
-    """Accept a glob or a directory for `--check-copy` (issue #7 D-NEW2).
-
-    The documented call passes `preview/cover-*.html`; bash expands it but cmd and
-    PowerShell pass the pattern literally, so the tool has to expand it. A directory
-    means its `*.html` files, and a pattern that matches nothing is kept as-is so the
-    real `not a file` error still names it.
-    """
-    out: list[Path] = []
-    for raw in paths:
-        if raw.is_file():
-            out.append(raw)
-            continue
-        if raw.is_dir():
-            matches = sorted(raw.glob("*.html"))
-            out.extend(matches or [raw])
-            continue
-        matches = sorted(Path(match) for match in glob.glob(str(raw)))
-        files = [match for match in matches if match.is_file()]
-        out.extend(files or [raw])
-    return out
-
-def cmd_slots(args: argparse.Namespace) -> int:
-    if args.check_copy:
-        return _forward(
-            "assemble_deck.py",
-            ["--check-copy", *[str(p) for p in _expand_copy_paths(args.check_copy)]],
-            "deck.py slots",
-        )
-    if args.theme:
-        print(
-            "deck.py slots: --theme is not supported - the three slots come from the rotation "
-            "(that is the point of the preview).\n"
-            "  To honour a theme the user named, run: deck.py scaffold --theme <name> "
-            "--layout cover-split --out cover-1.html (then deck.py slots --out preview/ for the rest).",
-            file=sys.stderr,
-        )
-        return 2
-    rest = ["--style-slots", str(args.out)]
-    if args.audience:
-        rest += ["--audience", args.audience]
-    for flag, value in (("--title", args.title), ("--subtitle", args.subtitle),
-                        ("--author", args.author), ("--date", args.date), ("--kicker", args.kicker)):
-        if value:
-            rest += [flag, value]
-    return _run_assemble_escaped(rest)
 
 
 # lint-deck.py's value-taking flags; `check` forwards everything to the linter but must
@@ -986,6 +1212,8 @@ def _forward_cmd(argv: list[str]) -> int | None:
     if not argv:
         return None
     cmd, rest = argv[0], list(argv[1:])
+    if cmd == "plan":
+        return _forward("assemble_deck.py", ["plan", *rest], "deck.py plan")
     if cmd == "fit":
         return _forward("slotfit.py", rest, "deck.py fit")
     if cmd == "review":
@@ -1022,24 +1250,38 @@ def main() -> None:
     p_sc.add_argument("--theme")
     p_sc.add_argument("--audience")
     p_sc.add_argument("--layout")
+    p_sc.add_argument("--plan", type=Path, help="consume a plan.json written by `plan`")
+    p_sc.add_argument("--variant", help="deck variant: editorial / brutalist / soft / paper / boardroom / signal")
     p_sc.add_argument("--out", type=Path)
-    p_sl = sub.add_parser("slots")
-    p_sl.add_argument("--audience")
-    p_sl.add_argument("--theme", help="not supported: the three slots come from the rotation; to pin a theme the user named, use `deck.py scaffold --theme <name> --layout cover-split --out cover-1.html`")
-    p_sl.add_argument("--title")
-    p_sl.add_argument("--subtitle")
-    p_sl.add_argument("--author")
-    p_sl.add_argument("--date")
-    p_sl.add_argument("--kicker")
-    p_sl.add_argument("--out", type=Path, default=Path("preview"))
-    p_sl.add_argument("--check-copy", nargs="+", type=Path, metavar="FILE")
     p_li = sub.add_parser("lint")
     p_li.add_argument("rest", nargs=argparse.REMAINDER)
     p_in = sub.add_parser("inline")
     p_in.add_argument("rest", nargs=argparse.REMAINDER)
     p_ck = sub.add_parser("check")
     p_ck.add_argument("rest", nargs=argparse.REMAINDER)
+    p_rs = sub.add_parser("restyle", help="swap the theme block, content untouched")
+    p_rs.add_argument("deck", nargs="?", help="deck html (optional with --list)")
+    p_rs.add_argument("--theme", help="theme id (see --list)")
+    p_rs.add_argument("--list", action="store_true", dest="list_themes", help="print the available themes")
+    p_rs.add_argument("--out", type=Path, help="output path (default: <stem>.restyle.html)")
+    p_rs.add_argument("--in-place", action="store_true", help="overwrite the input file")
+    p_sw = sub.add_parser("swap", help="replace one page with a family skeleton")
+    p_sw.add_argument("deck")
+    p_sw.add_argument("--slide", type=int, required=True, help="1-based page number")
+    p_sw.add_argument("--family", required=True, help="single-page family slug (see layouts)")
+    p_sw.add_argument("--out", type=Path, help="output path (default: <stem>.swap.html)")
+    p_sw.add_argument("--in-place", action="store_true", help="overwrite the input file")
+    p_pg = sub.add_parser("pages", help="move / delete / insert pages")
+    p_pg.add_argument("deck")
+    p_pg_op = p_pg.add_mutually_exclusive_group(required=True)
+    p_pg_op.add_argument("--move", metavar="F:T", help="move page F to position T")
+    p_pg_op.add_argument("--delete", type=int, metavar="N", help="delete page N")
+    p_pg_op.add_argument("--insert", type=int, metavar="N", help="insert a page at position N (needs --family)")
+    p_pg.add_argument("--family", help="family slug for --insert")
+    p_pg.add_argument("--out", type=Path, help="output path (default: <stem>.pages.html)")
+    p_pg.add_argument("--in-place", action="store_true", help="overwrite the input file")
     for name, help_text in (
+        ("plan", "plan the page sequence: --audience X [--pages N] [--out plan.json] [--seed N] (assemble_deck.py)"),
         ("fit", "slot contracts: list / report / validate (slotfit.py)"),
         ("review", "render / record / finalize delivery gate (review.py)"),
         ("emit", "HTML -> block JSON: emit [json] FILE [--measured R] [--out J] (deckjson.py)"),
@@ -1049,9 +1291,14 @@ def main() -> None:
     args = ap.parse_args()
     handler = {
         "doctor": cmd_doctor, "stats": cmd_stats, "themes": cmd_themes, "layouts": cmd_layouts,
-        "scaffold": cmd_scaffold, "slots": cmd_slots,
+        "scaffold": cmd_scaffold, "restyle": cmd_restyle, "swap": cmd_swap, "pages": cmd_pages,
     }[args.cmd]
-    raise SystemExit(handler(args))
+    try:
+        code = handler(args)
+    except DeckEditError as exc:
+        print(f"deck.py {args.cmd}: {exc.code}: {exc.message}", file=sys.stderr)
+        raise SystemExit(1) from None
+    raise SystemExit(code)
 
 
 if __name__ == "__main__":

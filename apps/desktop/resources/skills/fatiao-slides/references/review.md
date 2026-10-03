@@ -174,6 +174,12 @@ install paths (Chrome, Chrome Canary, Chromium, Edge, Brave, Homebrew/snap/apt) 
 | `out_of_canvas` | an element sits >2px outside the 1920×1080 canvas | move or resize it back inside; `.slide` clips at the edge |
 | `content_overflow` | the box fits, but its content on an `overflow:visible` axis reaches past the canvas edge (nowrap text, a headline escaping its card) | let the copy wrap, lower the font-size or resize the box — `.deck` cuts the excess in every export |
 | `overlap` | two text blocks overlap by >400px² and >15% of the smaller one | separate them, or make the page a single-block layout |
+| `empty_card` | a `.card`-classed block covers ≥4% of the canvas with no text and no children | put real content in the card, drop the border, or delete it — a hollow surface reads as generated |
+| `sparse_band` | a blank band >40% of the canvas height sits between text bands, on a page with ≥3 text blocks | move the groups together, add the missing middle content, or split the page — a deliberate single-block cover has one band and never fires |
+
+Every page also carries an `occupancy` object in `render.json` (`text_blocks`, `bands`,
+`max_blank_band_px`, `max_blank_band_ratio`, `text_area_ratio`, `richness`) and `render --json`
+prints the whole document, so an agent can steer on the numbers instead of guessing.
 
 Containment is decided by DOM ancestry, not by rectangles: a clipped container is smaller
 than the text spilling out of it, so a rect test would double-report the same defect as an
@@ -186,7 +192,8 @@ to the depth stack, which distrusts any supposed ancestor whose recorded text ca
 contain the descendant's and keeps the prefix guard as a last resort.
 
 Tolerances are deliberately small and tuned to zero false positives on the shipped
-corpus (all 39 theme starters + the 3 cover slots = 198 rendered pages → 0 findings). If
+corpus (every theme's starter page + the 3 cover slots, hundreds of rendered pages → 0
+findings). If
 you hit a false positive, the fix is a real layout change or a threshold in `review.py`,
 not a bypass.
 
@@ -285,12 +292,14 @@ without the group transform.
 
 ## 8. What this gate is not
 
-* **Not a taste judge.** Composition monotony, wording, "AI filler" stay `[note]`
-  material in `lint-deck.py`; a designer's eye on `pages/page-N.png` is what `record`
-  is for.
-* **Not a substitute for lint.** Run `deck.py check` first (the static H1–H8 rules plus
-  the inlining gate): raw hex, gradient text, banned effects, slot-capacity overruns and a
-  relative image path are things this renderer cannot see.
+* **Not a taste judge.** Composition monotony and "AI filler" are now hard gates in
+  `lint-deck.py` (Q3 diversity/density, Q4 content lint), while the whitespace measurements
+  (`empty_card` / `sparse_band`) live here in the render findings; a designer's eye on
+  `pages/page-N.png` is still what `record` is for.
+* **Not a substitute for lint.** Run `deck.py check` first (the static H1–H8 rules, the Q1–Q4
+  quality gates and the inlining gate): raw hex, gradient text, banned effects, slot-capacity
+  overruns, low contrast, undersized type, layout monotony and AI filler are things this renderer
+  cannot see.
 * **Not automatic mending.** `finalize` prints the prescription; the change and the
   next render are yours. Do not loosen `overflow` on `.deck`/`section.slide` to make a
   finding disappear.
