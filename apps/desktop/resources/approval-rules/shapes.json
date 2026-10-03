@@ -37,7 +37,10 @@
           ":\\s*>\\s*\\S+",
           "\\bgit\\s+reflog\\s+expire\\b",
           "\\bgit\\s+gc\\s+--prune\\s*=\\s*now\\b",
-          "\\bgit\\s+clean\\s+-[a-zA-Z]*[fdx]"
+          "\\bgit\\s+clean\\s+-[a-zA-Z]*[fdx]",
+          "\\bgit\\s+reset\\s+--hard\\b",
+          "\\bgit\\s+branch\\s+(?:-D|--delete)\\b",
+          "\\bgit\\s+stash\\s+(?:drop|clear)\\b"
         ],
         "pathScopes": [],
         "hosts": []
@@ -1159,7 +1162,7 @@
           "plugin_*_terminal"
         ],
         "commandRegex": [
-          "\\bgit\\s+(?:status|log|diff|show|branch|remote|stash\\s+list|rev-parse|describe|blame|config\\s+--get)\\b",
+          "\\bgit\\s+(?:status|log|diff|show|branch(?!\\s+(?:-d|-D|-m|-M|-c|-C|--delete|--move|--copy))\\b|remote|stash\\s+list|rev-parse|describe|blame|config\\s+--get)\\b",
           "\\bls\\b",
           "\\bdir\\b",
           "\\bpwd\\b",

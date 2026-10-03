@@ -246,6 +246,19 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
         '\\bgit\\s+reflog\\s+expire\\b',
         '\\bgit\\s+gc\\s+--prune\\s*=\\s*now\\b',
         '\\bgit\\s+clean\\s+-[a-zA-Z]*[fdx]',
+        // Sibling destroyers of the same family (2026-10-03). These used to be
+        // SILENTLY AUTO-ALLOWED: `read-only-command` matches a read verb ANYWHERE
+        // in the command, so `git reset --hard HEAD~5` matched `\bhead\b` against
+        // the revision `HEAD` (the regexes are case-insensitive) and
+        // `git branch -D main` matched the `branch` listing verb — both then rode
+        // the safe+recoverable+in-workspace allow. Each one discards work no local
+        // command can bring back (uncommitted edits, a branch, a stash), exactly
+        // like the `clean`/`reflog expire` forms above.
+        '\\bgit\\s+reset\\s+--hard\\b',
+        // The table's regexes are case-insensitive, so `-D` here also catches the
+        // git-guarded `-d`; the two are inseparable and both delete a branch.
+        '\\bgit\\s+branch\\s+(?:-D|--delete)\\b',
+        '\\bgit\\s+stash\\s+(?:drop|clear)\\b',
       ],
       pathScopes: [],
       hosts: [],
@@ -1008,7 +1021,10 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
     match: {
       tools: SHELL_TOOLS,
       commandRegex: [
-        '\\bgit\\s+(?:status|log|diff|show|branch|remote|stash\\s+list|rev-parse|describe|blame|config\\s+--get)\\b',
+        // `branch` only in its LISTING form: the mutating flags (`-d/-D/-m/-M/-c/-C`,
+        // `--delete/--move/--copy`) delete or rewrite a branch, and `branch -D` was
+        // one of the silent auto-allows this table used to hand out.
+        '\\bgit\\s+(?:status|log|diff|show|branch(?!\\s+(?:-d|-D|-m|-M|-c|-C|--delete|--move|--copy))\\b|remote|stash\\s+list|rev-parse|describe|blame|config\\s+--get)\\b',
         '\\bls\\b',
         '\\bdir\\b',
         '\\bpwd\\b',
