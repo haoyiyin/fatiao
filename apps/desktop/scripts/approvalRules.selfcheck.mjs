@@ -13,7 +13,7 @@
  *
  * Run: node --import tsx apps/desktop/scripts/approvalRules.selfcheck.mjs
  */
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -49,6 +49,7 @@ import {
   __resetApprovalState,
   decideToolCall,
   rememberRunContext,
+  setReviewCompleterForTest,
 } from '../src/main/agent/toolApproval.ts'
 
 let passed = 0
@@ -338,7 +339,8 @@ for (const command of ['rm build/tmp.js', 'rm out/report.tmp', 'rm -f .cache/sta
   )
 }
 for (const command of [
-  'rm -rf out', // recursive
+  'rm -rf out', // recursive — with NO cwd in this pure-classify table it stays block;
+  // the in-workspace carve-out is what allow()s it once a cwd is present.
   'rm -rf *', // recursive, glob
   'rm -r build', // recursive
   'rm -rf /home/u/repo', // recursive, absolute
@@ -636,8 +638,10 @@ check('switch: rulesEnabled() reports on at the default (unset)', rulesEnabled()
 __resetApprovalState()
 rememberRunContext('s-rules', 'r-on', { cwd: ws, approvals: 'auto' })
 const onRisky = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', toolName: 'bash', args: { command: 'rm -rf x' } })
-check('switch default: a delete is escalated by code (ask)', onRisky.allow === false && onRisky.source === 'rules', `source=${onRisky.source}`)
-check('switch default: the ask reason names the rule', onRisky.reason.includes('destructive-delete'), onRisky.reason)
+// 2026-10-03: an in-workspace `rm -rf` is routine cleanup, allowed BY THE RULES
+// (no reviewer, no card) — the user's decided carve-out. `onRisky` is retained
+// (with reversed semantics) so the old assertion reverses rather than disappears.
+check('switch default: an in-workspace delete is ALLOWED by code (in-workspace carve-out)', onRisky.allow === true && onRisky.source === 'rules', `source=${onRisky.source}`)
 
 const onRead = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', toolName: 'bash', args: { command: 'ls -la' } })
 check('switch default: an in-workspace read-only command is allowed by code', onRead.allow === true && onRead.source === 'rules')
@@ -781,7 +785,180 @@ for (const [label, command, wantAllow] of [
   )
 }
 
-// ── teardown ─────────────────────────────────────────────────────────────────
+// ── ⑧ in-workspace delete (2026-10-03): the ONE carve-out from the danger deny list
+//    The user decided that a pure delete chain (rm/rmdir/unlink only) whose every
+//    target statically resolves inside the session cwd is routine cleanup and must
+//    be ALLOWED BY THE RULES — no reviewer, no card, zero latency. Everything else
+//    (`.git`, the cwd itself, an escape, a non-delete segment, Windows `rd`/`del`/
+//    `Remove-Item`, a missing cwd) keeps the hard deny. These assertions reverse the
+//    old "a workspace-relative `rm -rf` still asks" contract rather than delete it. ──
+{
+  const wsDel = mkdtempSync(join(tmpdir(), 'fatiao-wsdelete-'))
+  mkdirSync(join(wsDel, 'build'), { recursive: true })
+  mkdirSync(join(wsDel, 'node_modules'), { recursive: true })
+  mkdirSync(join(wsDel, 'dist'), { recursive: true })
+  mkdirSync(join(wsDel, '.cache'), { recursive: true })
+  mkdirSync(join(wsDel, 'out'), { recursive: true })
+  mkdirSync(join(wsDel, 'old'), { recursive: true })
+
+  // ① the pure compose branch. `block` + destructive-delete flips to allow ONLY
+  //    when workspaceDelete is true; false / absent keeps the hard deny.
+  const ddShape = shapeOf('destructive-delete')
+  check(
+    'workspaceDelete: compose destructive-delete + workspaceDelete:true → allow',
+    composeRuleDecision(ddShape, { recoverability: 'irreversible', inWorkspace: true, workspaceDelete: true }) === 'allow',
+  )
+  check(
+    'workspaceDelete: compose destructive-delete + workspaceDelete:false → deny',
+    composeRuleDecision(ddShape, { recoverability: 'irreversible', inWorkspace: true, workspaceDelete: false }) === 'deny',
+  )
+  check(
+    'workspaceDelete: compose destructive-delete + workspaceDelete absent → deny',
+    composeRuleDecision(ddShape, { recoverability: 'irreversible', inWorkspace: true }) === 'deny',
+  )
+  check(
+    'workspaceDelete: another deny id can never ride the carve-out (sudo stays deny)',
+    composeRuleDecision(
+      shapeOf('privilege-escalation'),
+      { recoverability: 'irreversible', inWorkspace: true, workspaceDelete: true },
+    ) === 'deny',
+  )
+
+  // ② in-workspace allow table — through the REAL decideToolCall, with the
+  //    reviewer completer counting calls and the card stream observed.
+  const askUiDel = await import('../src/main/agent/askUserUi.ts')
+  let reviewCallsDel = 0
+  let cardSeenDel = false
+  const runDel = async (toolName, args, cwd = wsDel) => {
+    __resetApprovalState()
+    setReviewCompleterForTest(async () => {
+      reviewCallsDel++
+      return '{"allow": true, "reason": "should never be consulted"}'
+    })
+    reviewCallsDel = 0
+    cardSeenDel = false
+    askUiDel.beginAskUserRunContext('s-wsdel', 'r-wsdel', (e) => {
+      if (e.kind === 'ask_user' && e.askKind === 'approval') cardSeenDel = true
+    })
+    rememberRunContext('s-wsdel', 'r-wsdel', { cwd, approvals: 'auto' })
+    const d = await decideToolCall({ sessionId: 's-wsdel', runId: 'r-wsdel', toolName, args })
+    askUiDel.endAskUserRunContext('s-wsdel')
+    setReviewCompleterForTest(null)
+    return { d, reviewCalls: reviewCallsDel, cardSeen: cardSeenDel }
+  }
+
+  // decision 2 — a quoted $HOME that expands to the very cwd. cwd IS `$HOME/<base>`.
+  const homeBase = `fatiao-wsdel-${process.pid}`
+  const homeWs = join(homedir(), homeBase)
+  mkdirSync(join(homeWs, 'build'), { recursive: true })
+
+  for (const [label, command, cwd] of [
+    ['rm -rf build dist node_modules .cache', 'rm -rf build dist node_modules .cache', wsDel],
+    ['rm -rf * (glob inside ws, != cwd)', 'rm -rf *', wsDel],
+    ['rm -rf out/ (trailing slash)', 'rm -rf out/', wsDel],
+    ['rmdir old', 'rmdir old', wsDel],
+    [`rm -rf "$HOME/${homeBase}/build" (expanded static var)`, `rm -rf "$HOME/${homeBase}/build"`, homeWs],
+  ]) {
+    const { d, reviewCalls, cardSeen } = await runDel('bash', { command }, cwd)
+    check(
+      `workspaceDelete allow: ${label} → source=rules, 0 review calls, no card`,
+      d.allow === true && d.source === 'rules' && reviewCalls === 0 && !cardSeen,
+      `allow=${d.allow} source=${d.source} review=${reviewCalls} card=${cardSeen}`,
+    )
+  }
+
+  // ③ still-deny table — each MUST be denied BY CODE (source rules, no review, no card).
+  for (const [label, command, toolName = 'bash'] of [
+    ['root', 'rm -rf /'],
+    ['root glob', 'rm -rf /*'],
+    ['parent escape', 'rm -rf ../x'],
+    ['home documents', 'rm -rf ~/Documents'],
+    ['the .git dir (destroys history)', 'rm -rf .git'],
+    ['the workspace itself (.)', 'rm -rf .'],
+    ['absolute outside', 'rm -rf /home/u/repo'],
+    ['cd then delete (no cwd tracking)', 'cd /tmp && rm -rf x'],
+    ['git clean', 'git clean -fdx'],
+    ['git reflog expire', 'git reflog expire --expire=now --all'],
+    ['mixed chain: one bad segment denies the line', 'rm -rf build && git clean -fdx'],
+    ['substitution is unmodellable', 'rm -rf node_modules $(echo x)'],
+    ['shred', 'shred -u x'],
+    ['find -delete', 'find . -delete'],
+    ['truncate', 'truncate -s 0 log'],
+    ['path-qualified head', '/bin/rm -rf build'],
+    ['assignment prefix', 'X=1 rm -rf build'],
+    ['rd /s /q (cmd tool — no Windows carve-out)', 'rd /s /q C:\\Users', 'cmd'],
+    ['del /f /s /q (cmd tool)', 'del /f /s /q C:\\Users', 'cmd'],
+    ['Remove-Item (cmd tool)', 'Remove-Item -Recurse -Force x', 'cmd'],
+  ]) {
+    const { d, reviewCalls, cardSeen } = await runDel(toolName, { command })
+    check(
+      `workspaceDelete deny: ${label} → !allow && source=rules, 0 review calls, no card`,
+      d.allow === false && d.source === 'rules' && reviewCalls === 0 && !cardSeen,
+      `allow=${d.allow} source=${d.source} review=${reviewCalls}`,
+    )
+  }
+
+  // the workspace ITSELF via its absolute path is still denied
+  {
+    const { d } = await runDel('bash', { command: `rm -rf ${wsDel}` })
+    check('workspaceDelete deny: the workspace absolute path itself → deny', d.allow === false && d.source === 'rules', JSON.stringify(d))
+  }
+
+  // cwd missing entirely → fail closed (decision b)
+  {
+    __resetApprovalState()
+    setReviewCompleterForTest(null)
+    rememberRunContext('s-wsdel-nocwd', 'r-wsdel-nocwd', { approvals: 'auto' })
+    const d = await decideToolCall({ sessionId: 's-wsdel-nocwd', runId: 'r-wsdel-nocwd', toolName: 'bash', args: { command: 'rm -rf build' } })
+    check('workspaceDelete deny: no session cwd → fail closed (deny)', d.allow === false && d.source === 'rules', JSON.stringify(d))
+  }
+
+  // ④ symlink fixture: a ws-internal link pointing OUTSIDE the workspace must deny
+  {
+    const outsideDir = join(mkdtempSync(join(tmpdir(), 'fatiao-wsdelete-out-')), 'real')
+    mkdirSync(outsideDir, { recursive: true })
+    const linkPath = join(wsDel, 'link')
+    try {
+      rmSync(linkPath, { force: true })
+      symlinkSync(outsideDir, linkPath)
+      const { d } = await runDel('bash', { command: 'rm -rf link' })
+      check(
+        'workspaceDelete deny: a ws symlink resolving OUTSIDE the workspace → deny',
+        d.allow === false && d.source === 'rules',
+        JSON.stringify(d),
+      )
+    } finally {
+      rmSync(linkPath, { force: true })
+    }
+  }
+
+  // scope guard — the carve-out must NOT widen a NON-destructive shape.
+  {
+    const pub = await runDel('bash', { command: 'npm publish --access public' })
+    check(
+      'workspaceDelete scope: an unrelated uncovered shape still reaches the reviewer',
+      pub.reviewCalls === 1 && pub.d.source === 'model' && !pub.cardSeen,
+      JSON.stringify({ source: pub.d.source, review: pub.reviewCalls }),
+    )
+    writeFileSync(join(wsDel, 'plain.txt'), 'x')
+  }
+
+  // The carve-out is scoped to `destructive-delete` ONLY. A plain in-workspace
+  // `rm -f <file>` classifies `null` (the safe `workspace-temp-cleanup` rule needs a
+  // build/temp dir), and a named file can be the user's actual DOCUMENT, so it must
+  // keep reaching the reviewer, which sees the run goal — NOT be rule-allowed.
+  {
+    const plain = await runDel('bash', { command: 'rm -f plain.txt' })
+    check(
+      'workspaceDelete scope: a plain in-workspace `rm -f file` still reaches the reviewer (NOT rule-allowed)',
+      plain.reviewCalls === 1 && plain.d.source === 'model' && !plain.cardSeen,
+      JSON.stringify({ source: plain.d.source, review: plain.reviewCalls }),
+    )
+  }
+
+  rmSync(wsDel, { recursive: true, force: true })
+  rmSync(homeWs, { recursive: true, force: true })
+}
 
 delete process.env['FATIAO_APPROVAL_RULES']
 delete process.env['FATIAO_APPROVAL_LOCAL']

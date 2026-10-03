@@ -44,6 +44,7 @@
  * the block entirely and restores the gate byte-for-byte (`=1` still means on).
  */
 
+import { realpathSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
 
@@ -194,9 +195,12 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
         // A bare `rm` is not destructive on its own: a plain, non-recursive
         // `rm` of a workspace-relative temp/build artifact is recoverable and
         // is handled by `workspace-temp-cleanup` (safe). Every dangerous `rm`
-        // form stays here: a recursive flag, an absolute/home/parent target or
-        // a glob target. A recursive/absolute delete is caught regardless of
-        // where it points, so a workspace-relative `rm -rf` still asks.
+        // form stays HERE: a recursive flag, an absolute/home/parent target or
+        // a glob target. Also here: a `rm -rf` that statically resolves inside
+        // the session cwd — the id still classifies it, but `composeRuleDecision`
+        // carves a pure in-workspace delete chain (rm/rmdir/unlink only) back to
+        // `allow` via `workspaceScopedDelete`; `.git`, the cwd itself an escape
+        // and every non-delete segment keep it a hard `deny`.
         '\\brm\\b[^|;&]*\\s(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\\b',
         '\\brm\\b[^|;&]*\\s(?:/|~|\\.\\.)',
         '\\brm\\b[^|;&]*\\s\\*',
@@ -2103,6 +2107,114 @@ export function workspaceContainment(
 }
 
 /**
+ * True when the call is a PURE delete chain whose every target statically
+ * resolves inside the session cwd — the single carve-out from `destructive-delete`.
+ *
+ * The user decided (2026-10-03) that an in-workspace `rm -rf node_modules` is
+ * routine cleanup, not an attack, and that RULES (not the reviewer) should allow
+ * it: no model call, no card, zero latency. The check is deliberately narrow and
+ * fail-closed — it returns `true` only when ALL of these hold:
+ *
+ *   a. the call carries a shell command;
+ *   b. the session cwd is known (`ctx.cwd` absent → false, so a plain-node caller
+ *      that never learned the workspace keeps the hard deny);
+ *   c. the WHOLE line is statically modelled as a pure delete chain:
+ *      `shellSegments(cmd, cwd)` must return argv segments (it already expands
+ *      `$HOME`/`$PWD`/`$TMPDIR` inside double quotes and returns null on any other
+ *      `$`, backtick, grouping or unparseable escape), every segment's command
+ *      word (path prefix and `.exe`/`.cmd`/`.bat`/`.ps1` stripped) must be
+ *      `rm`/`rmdir`/`unlink`, and an empty line is false. `cd`/`git`/`find`/a
+ *      path-qualified head/`A=1 rm`/any other command word → false. There is NO
+ *      cwd tracking across `cd`, on purpose;
+ *   d. every collected target token is provably inside the workspace:
+ *      options (`-*`) are skipped; `~`-prefixed, `://`-bearing or `$`/backtick
+ *      targets fail; any path component equal to `.git` (case-insensitive) fails
+ *      (that destroys history); `isPathInside(cwd, token)` must be true (it
+ *      resolves symlinks, so a link pointing outside fails) and the resolved
+ *      target must NOT be the cwd itself (`rm -rf .` / `rm -rf ./` / the cwd's
+ *      absolute path all fail — that would take `.git` with it). `rm -rf *`
+ *      targets `cwd/*`, which is inside;
+ *   e. at least one target was collected (a bare `rm -rf` with no operand fails).
+ *
+ * Windows `rd /s /q` / `del /f /s /q` / PowerShell `Remove-Item` never reach the
+ * token check — their command word is not `rm`/`rmdir`/`unlink`, so they keep
+ * their hard deny, which is exactly what the user asked for.
+ */
+export function workspaceScopedDelete(call: ShapeCall, cwd: string | undefined): boolean {
+  if (!cwd) return false
+  const cmd = stringArg(call.args, ['command', 'cmd', 'script'])
+  if (cmd === null || cmd.trim() === '') return false
+  const segments = shellSegments(cmd, cwd)
+  if (segments === null) return false
+  const targets: string[] = []
+  let sawDelete = false
+  for (const argv of segments) {
+    const head = argv[0] ?? ''
+    // A path-qualified head (`./rm`, `/bin/rm`), an assignment prefix (`X=1 rm`)
+    // or an empty segment is ambiguous and never trusted (mirrors readOnlyShellPaths).
+    if (!head || head.includes('/') || head.includes('\\') || head.includes('=') || /^[A-Za-z]:/.test(head)) {
+      return false
+    }
+    const bin = head.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, '')
+    if (bin !== 'rm' && bin !== 'rmdir' && bin !== 'unlink') return false
+    sawDelete = true
+    for (let k = 1; k < argv.length; k++) {
+      const token = argv[k]!
+      if (token.startsWith('-')) continue // option, not a target
+      targets.push(token)
+    }
+  }
+  if (!sawDelete || targets.length === 0) return false
+  for (const token of targets) {
+    if (token.startsWith('~')) return false // home is not the workspace
+    if (token.includes('://')) return false
+    // shellSegments already expanded the statically-known variables; any `$` or
+    // backtick left is a token it could not model, so fail closed.
+    if (token.includes('$') || token.includes('`')) return false
+    // `.git` anywhere in the path destroys version history — always hard-deny.
+    if (token.split(/[\\/]/).some((part) => part.toLowerCase() === '.git')) return false
+    if (!isPathInside(cwd, token)) return false
+    // Refuse the workspace ITSELF (`rm -rf .`, `rm -rf ./`, the cwd's abs path):
+    // deleting the cwd takes `.git` with it. `rm -rf *` targets `cwd/*` and stays.
+    if (resolvesToSameDir(cwd, token)) return false
+  }
+  return true
+}
+
+/**
+ * True when `target` (resolved against `cwd`) is the SAME directory as `cwd`.
+ * Works when the target does not exist yet: it resolves the nearest existing
+ * ancestor, realpaths it, and re-appends the missing tail — the same algorithm
+ * `isPathInside` uses. Any resolution error fails closed (returns true, i.e.
+ * "treat as the workspace itself and refuse").
+ */
+function resolvesToSameDir(cwd: string, target: string): boolean {
+  try {
+    const root = realpathSync(cwd)
+    let abs = isAbsolute(target) ? resolve(target) : resolve(cwd, target)
+    const tail: string[] = []
+    while (true) {
+      try {
+        realpathSync(abs)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return true
+        const parent = resolve(abs, '..')
+        if (parent === abs) return true
+        tail.push(abs.slice(parent.length + 1))
+        abs = parent
+        continue
+      }
+      const canonical = realpathSync(abs)
+      abs = tail.length > 0 ? resolve(canonical, ...tail.reverse()) : canonical
+      break
+    }
+    return abs === root
+  } catch {
+    return true
+  }
+}
+
+/**
  * Compose the Layer-0 verdict from a DANGER-LIST reading of the table:
  *   * a `block` rule whose id is on `DANGER_DENY_IDS` proves UNAMBIGUOUS danger
  *     → `deny` (no reviewer, no card);
@@ -2116,6 +2228,7 @@ export function workspaceContainment(
  * workspace-contained effect auto-allow, so an unknown is treated as unsafe.
  *
  *   block ∧ id ∈ DANGER_DENY_IDS                      → deny
+ *   block ∧ destructive-delete ∧ workspaceDelete      → allow (in-workspace cleanup)
  *   block (other)                                     → uncovered (reviewer)
  *   ask (legacy)                                      → uncovered (reviewer)
  *   safe + recoverable + (in workspace ∨ strict read)  → allow
@@ -2123,14 +2236,42 @@ export function workspaceContainment(
  */
 export function composeRuleDecision(
   shape: ShapeClassification | null,
-  opts: { recoverability: Recoverability; inWorkspace: boolean; strictRead?: boolean },
+  opts: {
+    recoverability: Recoverability
+    inWorkspace: boolean
+    strictRead?: boolean
+    /**
+     * Set by `decideByRules` when the call is a PURE delete chain whose every
+     * target statically resolves inside the session cwd (see
+     * `workspaceScopedDelete`). Cleared for the remaining 19 deny ids, so only a
+     * `destructive-delete` can ride it — and only the destructive-delete id is
+     * consulted below.
+     */
+    workspaceDelete?: boolean
+  },
 ): RuleDecision {
   const recoverable = opts.recoverability === 'recoverable'
   if (shape?.severity === 'block') {
     // The danger list is what makes a `block` an outright refusal; every other
     // block is a grey-area/intent-dependent shape the reviewer gets to judge.
-    return DANGER_DENY_SET.has(shape.id) ? 'deny' : 'uncovered'
+    if (DANGER_DENY_SET.has(shape.id)) {
+      // The ONE carve-out the user decided (2026-10-03): a pure delete chain
+      // (rm/rmdir/unlink only) whose targets all resolve inside the session cwd
+      // is routine cleanup — allowed BY THE RULES (no reviewer, no card, zero
+      // latency), not handed to the model. The classification stays
+      // `destructive-delete`; only the verdict is widened. Everything the check
+      // cannot prove (`.git`, the cwd itself, an escape, a non-delete segment, a
+      // missing cwd) keeps the hard `deny`.
+      if (shape.id === 'destructive-delete' && opts.workspaceDelete === true) return 'allow'
+      return 'deny'
+    }
+    return 'uncovered'
   }
+  // NOTE (2026-10-03): the carve-out is deliberately NOT extended to a plain
+  // `rm -f <file>` (which classifies `null`, not `destructive-delete`). A named
+  // file delete can be the user's actual document (`rm report.docx`), so it stays
+  // with the reviewer, which sees the goal — unchanged from before the carve-out.
+  // `opts.workspaceDelete` is only ever true for `destructive-delete`.
   // A.5 folds every `ask` rule into `block`; the branch is kept so a
   // mis-labelled rule can never be silently downgraded to `allow` (it is a
   // grey-area verdict, exactly like `uncovered`).
@@ -2191,8 +2332,14 @@ export function decideByRules(call: ShapeCall, ctx: RuleContext = {}): RuleEvalu
   const rec = recoverability(call)
   const inWs = workspaceContainment(call, ctx.cwd, ctx.readRoots)
   const strictRead = shape?.severity === 'safe' && isStrictReadCall(call, ctx.cwd)
+  // Only a `destructive-delete` shape can ride the workspace-delete carve-out;
+  // every other shape (including a plain `rm`/`unlink`, which classifies `null`)
+  // short-circuits to `false`, so the other 19 deny ids can never be widened by
+  // it and an unflagged `rm` keeps reaching the reviewer.
+  const workspaceDelete =
+    shape?.id === 'destructive-delete' && workspaceScopedDelete(call, ctx.cwd)
   return {
-    decision: composeRuleDecision(shape, { recoverability: rec, inWorkspace: inWs, strictRead }),
+    decision: composeRuleDecision(shape, { recoverability: rec, inWorkspace: inWs, strictRead, workspaceDelete }),
     shape,
     recoverability: rec,
     inWorkspace: inWs,

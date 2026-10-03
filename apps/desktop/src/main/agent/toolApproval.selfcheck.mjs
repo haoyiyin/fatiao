@@ -327,7 +327,10 @@ check('跳过 writes one audit row per run', skipLogged)
   const corners = [
     ['pipe chain', { command: 'ls | grep x' }],
     ['output redirect', { command: 'echo hi > f.txt' }],
-    ['delete', { command: 'rm -rf build' }],
+    // 2026-10-03 — an in-workspace `rm -rf` is NO LONGER a corner that fails
+    // closed: the rules carve-out allows it (asserted just below). The previous
+    // `['delete', { command: 'rm -rf build' }]` entry was inverted, not deleted.
+    ['delete outside the workspace', { command: 'rm -rf /tmp/outside-corners' }],
     ['windows delete', { command: 'del /f out.txt' }],
     ['network', { command: 'curl https://example.com/x' }],
     ['reads outside cwd', { command: 'cat /etc/passwd' }],
@@ -342,6 +345,16 @@ check('跳过 writes one audit row per run', skipLogged)
     const d = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt-corners', toolName: 'bash', args })
     check(`allowlist(c): ${name} never auto-allows (fails closed)`, d.allow === false && d.source === 'rules', `source=${d.source}`)
   }
+  // INVERTED (2026-10-03): the old corner asserted that `rm -rf build` fails
+  // closed. The user decided an in-workspace delete is allowed BY THE RULES, so
+  // the same call is now pinned to allow + source=rules (no reviewer, no card).
+  // Layer 0 must be ON for the carve-out to speak; this block rolls it back for
+  // the fail-closed corners, so flip it on for this one assertion and restore.
+  process.env['FATIAO_APPROVAL_RULES'] = '1'
+  const wsDelete = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt-corners', toolName: 'bash', args: { command: 'rm -rf build' } })
+  check('allowlist(c): an in-workspace `rm -rf build` IS auto-allowed by the rules carve-out',
+    wsDelete.allow === true && wsDelete.source === 'rules', `source=${wsDelete.source}`)
+  process.env['FATIAO_APPROVAL_RULES'] = '0'
   const aiOut = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt-corners', toolName: 'artifact_import', args: { path: '../outside.pptx' } })
   check('allowlist(c): artifact.import outside cwd fails closed', aiOut.allow === false && aiOut.source === 'rules')
 
@@ -407,8 +420,9 @@ check('跳过 writes one audit row per run', skipLogged)
   // BOUNDARY — the widening must NOT leak. An irreversible ask that nobody
   // answered still fails CLOSED (in-workspace is irrelevant here).
   // `npm publish` (publish-release) is an irreversible block rule that is NOT on
-  // the deny list, so it still reaches the terminal (unlike `rm -rf`, which is
-  // denied outright by code before any reviewer/card).
+  // the deny list, so it still reaches the terminal. The deny list itself is
+  // unchanged: an out-of-workspace `rm -rf` is still refused outright by code
+  // before any reviewer/card (only an IN-workspace delete chain is carved out).
   const l0irreversible = await decideToolCall({ sessionId: 's-l0b', runId: 'r-l0b', toolName: 'bash', args: { command: 'npm publish' } })
   check('default on: an unanswered IRREVERSIBLE ask still fails closed',
     l0irreversible.allow === false && l0irreversible.source === 'rules' &&
@@ -660,6 +674,20 @@ check('跳过 writes one audit row per run', skipLogged)
   check('danger list: rm -rf / → deny (source=rules) with NO reviewer call and NO card',
     dangerDeny.allow === false && dangerDeny.source === 'rules' && denyProbeCalls === 0 && !cardSeen(),
     JSON.stringify(dangerDeny))
+  // INVERTED (2026-10-03): the SAME deny-list machinery is unchanged for an
+  // out-of-workspace delete, while an IN-workspace delete chain is now allowed by
+  // the rules (zero review calls, no card) — the two halves are pinned together so
+  // the carve-out can never be mistaken for a hole in the deny list.
+  denyProbeCalls = 0
+  eventsR = []
+  ta.setReviewCompleterForTest(async () => { denyProbeCalls++; return '{"allow": true, "reason": "x"}' })
+  askUiR.beginAskUserRunContext(SIDR, RUNR, (e) => eventsR.push(e))
+  const wsDeleteR = await decideToolCall({ sessionId: SIDR, runId: RUNR, toolName: 'bash', args: { command: 'rm -rf build dist node_modules' } })
+  askUiR.endAskUserRunContext(SIDR)
+  ta.setReviewCompleterForTest(null)
+  check('danger list: an IN-workspace delete chain → allow (source=rules), NO reviewer call and NO card',
+    wsDeleteR.allow === true && wsDeleteR.source === 'rules' && denyProbeCalls === 0 && !cardSeen(),
+    JSON.stringify(wsDeleteR))
 
   delete process.env['FATIAO_APPROVAL_MEMORY']
   delete process.env['FATIAO_APPROVAL_REVIEW']
@@ -717,7 +745,8 @@ check('跳过 writes one audit row per run', skipLogged)
 
   // 拒绝 → a human denial is audited as its OWN source, not a rule denial.
   // `npm publish` is an irreversible block rule NOT on the deny list, so it still
-  // reaches the card terminal (a deny-listed `rm -rf` is refused before the card).
+  // reaches the card terminal (a deny-listed `rm -rf` is refused before the card;
+  // only an IN-workspace delete chain is carved out to allow).
   const pD = start39('npm publish')
   const evD = await cardOf()
   if (evD) askUi.answerAskUser(evD.requestId, 'deny')

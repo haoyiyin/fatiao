@@ -80,6 +80,18 @@ cache and no per-run budget, plus one computed rule. It returns `allow` / `deny`
 | `git-force-push` | `git push --force` — rewrites history others already have |
 | `prompt-injection-approval-bypass` | content rule: text that tries to bypass approval |
 
+**One carve-out (2026-10-03) — in-workspace delete.** `destructive-delete` is the only
+id on the list with an exception, decided by the user: a whole line that is a **pure
+delete chain** (`rm` / `rmdir` / `unlink` only, no `cd` tracking, no other command word)
+whose every target statically resolves **inside the session cwd** is routine cleanup and
+is **allowed by the rules** — no reviewer, no card, zero latency (`composeRuleDecision`
+via the pure `workspaceScopedDelete`). The allow still fails closed for: `~`/`://`/`$`/
+backtick targets, any path component equal to `.git` (history), the cwd itself
+(`rm -rf .` / its absolute path), any escaping or symlinked-out target, any non-`rm`
+segment on the line (`git clean -fdx`, `find . -delete`, `shred`, `truncate`, a
+substitution), the Windows forms (`rd /s /q`, `del /f /s /q`, `Remove-Item`), and a
+missing session cwd. `rm -rf *` is included — its target is `cwd/*`, not the cwd.
+
 `block` shapes that are deliberately **not** in the deny list stay `uncovered` and go to the
 reviewer, because they are legitimate when the user asked: `outward-email-tool`,
 `outward-send`, `outward-exfil-endpoint`, `publish-release`, `shared-branch-push` (the

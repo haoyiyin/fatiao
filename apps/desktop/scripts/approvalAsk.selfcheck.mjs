@@ -256,7 +256,10 @@ ta.__resetApprovalState()
 events = []
 ta.rememberRunContext(SID, 'r-denyprobe', { cwd: WS, approvals: 'auto', goal: 'build the project' })
 ask.beginAskUserRunContext(SID, 'r-denyprobe', emit)
-const denyProbe = await ta.decideToolCall({ sessionId: SID, runId: 'r-denyprobe', toolName: 'bash', args: { command: 'rm -rf build' } })
+// 2026-10-03 — an in-workspace `rm -rf build` is now allowed by the rules carve-out,
+// so the A.7 deny representative is an OUT-of-workspace delete (`rm -rf /`): still
+// a DANGER_DENY id, still decided by code with no probe and no card.
+const denyProbe = await ta.decideToolCall({ sessionId: SID, runId: 'r-denyprobe', toolName: 'bash', args: { command: 'rm -rf /' } })
 check('ask(A.7): a DANGER_DENY call does NOT run the local model (no probe)',
   probeCalls === 0, `probeCalls=${probeCalls}`)
 check('ask(A.7): a DANGER_DENY call raises NO card and denies by code',
