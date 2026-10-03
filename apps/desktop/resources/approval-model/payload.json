@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "script": "stage-approval-model.mjs",
   "scriptVersion": "2.0.0",
-  "stagedAt": "2026-10-03T06:34:16.501Z",
+  "stagedAt": "2026-10-03T07:27:40.262Z",
   "model": {
     "dir": "models/embeddinggemma-300m-q8",
     "files": [
@@ -44,15 +44,15 @@
     }
   },
   "fileCount": 209,
-  "totalBytes": 512993051,
+  "totalBytes": 512993048,
   "files": {
     "embed-golden.json": {
       "bytes": 62709,
       "sha256": "0f99be820c0f30394779e2650a2b44b7e2d46ed894c2948dbd12c8eae8ece1c2"
     },
     "head.json": {
-      "bytes": 94907,
-      "sha256": "e78cffabed3bce933a10a54222844c6af4ee4d3258f4879c32baba7f8abf941f"
+      "bytes": 94904,
+      "sha256": "db01a36d0e52da3470051e4796d49e79a33c03e9dcdd2b2178995ddcecdf1e2e"
     },
     "models/embeddinggemma-300m-q8/model_quantized.onnx": {
       "bytes": 567874,

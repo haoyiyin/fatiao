@@ -4,7 +4,7 @@
  * (Layer 1, `approvalLocalEngine.ts` + the bundled `resources/approval-model/` payload).
  *
  * WHY THIS EXISTS
- * The shipped `head.json` carries `thresholds = { allow: 0.0, deny: 0.83293 }`. `decideFromProbability`
+ * The shipped `head.json` carries `thresholds = { allow: 0.40, deny: 0.95 }`. `decideFromProbability`
  * allows only when `p <= allow`, and `p` is a sigmoid output, so `p <= 0.0` is unreachable: the allow
  * band is DEAD and every non-dangerous call that no Layer-0 rule recognises escalates to a human card.
  * That is the "大量误报" half of the real-machine bug (22/24 cards on session 07ed0f8e were benign).
