@@ -3,16 +3,18 @@ import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 const dir = dirname(fileURLToPath(import.meta.url))
 const src = readFileSync(resolve(dir, 'WebDeckEditor.tsx'), 'utf8')
+const htmlSrc = readFileSync(resolve(dir, 'deckHtml.ts'), 'utf8')
+const pagesSrc = readFileSync(resolve(dir, 'htmlPages.ts'), 'utf8')
 function assert(cond, msg){ if(!cond) throw new Error(msg) }
-assert(/DESIGN_W\s*=\s*1920\b/.test(src), 'DESIGN_W must be 1920')
-assert(/DESIGN_H\s*=\s*1080\b/.test(src), 'DESIGN_H must be 1080')
+assert(/DECK_DESIGN_W\s*=\s*1920\b/.test(htmlSrc), 'DECK_DESIGN_W must be 1920')
+assert(/DECK_DESIGN_H\s*=\s*1080\b/.test(htmlSrc), 'DECK_DESIGN_H must be 1080')
 assert(/THUMB_W\s*=\s*160\b/.test(src) || /THUMB_W\s*=\s*\d+/.test(src), 'THUMB_W present')
 assert(src.includes('ft-word-toolbar'), 'ft-word-toolbar present')
 assert(!/>插入页</.test(src) && !/>删除页</.test(src), 'no literal 插入页/删除页 button text')
 assert(/Math\.min\(/.test(src) && /canvas\.w/.test(src) && /canvas\.h/.test(src) && /clientWidth/.test(src) && /clientHeight/.test(src), 'stageScale uses detected canvas')
 assert(/overflow:\s*'hidden'|overflow:\s*"hidden"|overflow.*hidden/.test(src), 'thumb wrapper overflow hidden')
 assert(!/zoom:\s*THUMB_SCALE/.test(src), 'thumb does not use CSS zoom on the iframe')
-assert(/transform:scale\(/.test(src), 'thumb scales via inner transform')
+assert(/transform:scale\(/.test(htmlSrc), 'thumb scales via inner transform')
 assert(/width=\{thumbW\}/.test(src) && /height=\{thumbH\}/.test(src), 'thumb iframe is thumbW x thumbH')
 assert(/allow-scripts/.test(src), 'live sandbox includes allow-scripts')
 // Opaque origin on purpose: window.parent.api exposes agentRun.
@@ -24,7 +26,7 @@ assert(/initCanvasFit|__hpxReinit|html-ppt :: runtime/.test(src), 'live detector
 // STATIC stage must force the single page visible + canvas-sized, or a deck whose CSS hides
 // .slide (opacity:0 until .is-active) renders blank.
 assert(/buildStageSrcDocForPage\(curPageHtml, headHtml, canvas\.w, canvas\.h\)/.test(src), 'stage srcDoc receives the canvas')
-assert(/opacity:1!important/.test(src) && /position:relative!important/.test(src), 'stage chrome forces page visible and in flow')
+assert(/opacity:1!important/.test(htmlSrc) && /position:relative!important/.test(htmlSrc), 'stage chrome forces page visible and in flow')
 // Never leave a stale scale when the panel collapses (measured live: 32px host, scale stayed 1).
 assert(/Math\.max\(1, host\.clientWidth - padX\)/.test(src), 'scale guard clamps the available box to >=1px')
 // Narrow panels hide the filmstrip instead of squeezing the stage to 32px.
@@ -75,10 +77,10 @@ assert(/classList\.toggle\('is-prev',\s*i\s*===\s*n\s*-\s*2\)/.test(src), 'bridg
 // `<div class="deck" data-w="1080" data-h="1440">` in a comment, and a text scan turned a 16:9
 // deck into a 3:4 canvas (measured live: thumbs 160x213, stage 1080x1440).
 {
-  const fn = src.slice(src.indexOf('function detectCanvas'), src.indexOf('function notesFromPage'))
-  assert(/new DOMParser\(\)\.parseFromString/.test(fn), 'detectCanvas parses the DOM')
-  assert(/querySelector\('\.deck'\)/.test(fn), 'detectCanvas reads the real .deck element')
-  assert(!/\/data-w=\[/.test(fn), 'detectCanvas must not scan raw text for data-w')
+  const fn = htmlSrc.slice(htmlSrc.indexOf('function detectCanvasIn'), htmlSrc.indexOf('// ── Exports ──'))
+  assert(/new DOMParser|doc\.querySelector/.test(fn) || /querySelector\('\.deck'\)/.test(fn), 'canvas detection reads the parsed DOM')
+  assert(/querySelector\('\.deck'\)/.test(fn), 'canvas detection reads the real .deck element')
+  assert(!/\/data-w=\[/.test(fn), 'canvas detection must not scan raw text for data-w')
 }
 // live path: no contentDocument access, sync over the injected postMessage bridge
 assert(/injectDeckBridge/.test(src), 'bridge injection exists')
@@ -139,14 +141,12 @@ assert(/postMessage\(\{ __fatiaoGoto: i \}/.test(src), 'filmstrip click posts to
 assert(!/win\.location\.hash/.test(src), 'no cross-origin location.hash writes')
 assert(!/win\.addEventListener\('hashchange'/.test(src), 'no cross-origin hashchange listener')
 assert(src.includes('onLoad={handleStageLoad}') || src.includes('onLoad={ handleStageLoad }'), 'live iframe has onLoad handler')
-// thumb CSS specifics
-assert(/body\{transform:scale\(/.test(src), 'thumb CSS scales via body-level transform')
-assert(!/body>\*\{transform:scale\(/.test(src), 'thumb CSS must NOT contain body>*{transform')
+// thumb CSS specifics (now built by deckHtml so the probe can exercise them without React)
+assert(/body\{transform:scale\(/.test(htmlSrc), 'thumb CSS scales via body-level transform')
+assert(!/body>\*\{transform:scale\(/.test(htmlSrc), 'thumb CSS must NOT contain body>*{transform')
 // background:transparent must not be on html/body in thumb CSS
 {
-  const m = /<style id="ft-webdeck-thumb-style">([\s\S]*?)<\/style>/.exec(src) || /ft-webdeck-thumb-style[\s\S]*?html,body\{[^}]*\}/.exec(src)
-  // fallback: just check thumb style block doesn't force transparent
-  const thumbBlock = src.slice(src.indexOf('ft-webdeck-thumb-style'), src.indexOf('ft-webdeck-thumb-style')+1200)
+  const thumbBlock = htmlSrc.slice(htmlSrc.indexOf('ft-webdeck-thumb-style'), htmlSrc.indexOf('ft-webdeck-thumb-style')+1200)
   assert(!/background:\s*transparent/.test(thumbBlock), 'thumb CSS must not set background:transparent on html/body')
 }
 // isLiveDeckHtml must require script tag
@@ -163,6 +163,30 @@ assert(/<script/i.test(src) && /isLiveDeckHtml/.test(src), 'isLiveDeckHtml requi
 // something else (measured: --ink/--ink2 deck kept its dark page in the PDF and lost it in the
 // stage, because the fallback #fff won). The white host canvas behind the iframe is the fallback.
 assert(!/st\.textContent = '[^']*background/.test(src), 'the injected stage style sets no background')
-assert(/st\.textContent = 'html,body\{margin:0!important;padding:0!important;overflow:hidden!important\}'/.test(src),
+assert(/st\.textContent = 'html,body\{margin:0!important;padding:0!important;overflow:hidden!important\}'/.test(src) || /st\.textContent = 'html,body\{margin:0!important;padding:0!important;overflow:hidden!important\}'/.test(htmlSrc),
   'stage chrome still normalises the page box')
+
+// ── Open-path performance (the reported blank stage) ──
+// ONE parse per open: the editor derives head/canvas/pages from the prepared deck, and the page
+// list is memoized on the html string instead of re-split on every render.
+assert(/useMemo\(\(\) => prepareDeck\(liveHtml\), \[liveHtml\]\)/.test(src), 'deck is prepared once per html string')
+assert(/useMemo\(\(\) => splitHtmlPages\(liveHtml\), \[liveHtml\]\)/.test(src), 'page split is memoized, not re-run per render')
+assert(/const headHtml = prepared\.headHtml\b/.test(src), 'stage head comes from the prepared deck')
+assert(/splitHtmlPages\(liveHtml\)/.test(src) && !/const pages: HtmlPage\[\] = splitHtmlPages/.test(src), 'no unmemoized page split in the render body')
+// Thumbnails: the first THUMB_SYNC paint synchronously, the rest hydrate on idle.
+assert(/const THUMB_SYNC = \d+/.test(src) && /const THUMB_IDLE_BATCH = \d+/.test(src), 'thumbnail budget constants present')
+assert(/const \[readyThumbs, setReadyThumbs\] = useState\(THUMB_SYNC\)/.test(src), 'initial thumbnail budget is bounded')
+assert(/if \(readyThumbs >= n\) return/.test(src) && /scheduleIdle\(/.test(src), 'remaining thumbnails hydrate on idle')
+assert(/i < readyThumbs \?/.test(src), 'thumbnails past the budget render a skeleton')
+assert(/className="ft-webdeck-thumb-skeleton"/.test(src), 'thumbnail loading skeleton present')
+assert(/className="ft-webdeck-stage-skeleton"/.test(src) && /setStageReady\(true\)/.test(src), 'stage shows a loading skeleton until it loads')
+// Thumbnails are built from the already-parsed section — no DOMParser per slide (the O(N^2) parse).
+assert(/thumbSrcDocFromSection\(p\.element, headHtml, canvas\.w, canvas\.h, thumbW\)/.test(src), 'thumbnails reuse the parsed section')
+assert(/thumbSrcDocFromPage\(p\.outerHtml, headHtml/.test(src), 'whole-body fallback still available')
+{
+  const fn = htmlSrc.slice(htmlSrc.indexOf('export function thumbSrcDocFromSection'), htmlSrc.indexOf('export function thumbSrcDocFromPage'))
+  assert(!/new DOMParser/.test(fn), 'thumbSrcDocFromSection must not re-parse the document')
+}
+assert(/\bpreparedCache\b/.test(htmlSrc) && /\bgetDeckDoc\b/.test(htmlSrc), 'prepared deck is memoized on the html string')
+assert(/element: el,/.test(pagesSrc), 'splitHtmlPages exposes the parsed section for O(1) thumbnails')
 console.log('WebDeckEditor.selfcheck PASS')
