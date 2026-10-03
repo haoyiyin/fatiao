@@ -184,6 +184,26 @@ const NET_TOOLS = ['*http*', '*fetch*', 'web*', 'browser*', 'plugin_*_fetch', 'p
 // dangerous shape is listed before the safe ones. `cat ~/.ssh/id_rsa` matches a
 // read-only pattern too, but credential-access is earlier and wins.
 
+/**
+ * The user's personal folders, anchored to a REAL home root.
+ *
+ * The old scopes were bare segment globs — a `Documents`, `Pictures`, `Desktop`
+ * or `Downloads` segment followed by anything, matched at ANY depth and with the
+ * case-insensitive flag — so `<repo>/apps/desktop/note.txt` was classified
+ * `user-data-overwrite` (block ⇒ cloud reviewer): every write inside the Fatiao
+ * repo itself took a round trip. A user folder is only a user folder when it sits
+ * directly under a home directory, so name the roots instead of a wildcard
+ * segment. `~` covers the literal form, the three roots cover macOS, Linux and
+ * Windows (a Windows drive path is normalised to forward slashes first).
+ */
+const USER_DATA_FOLDERS = ['Documents', 'Pictures', 'Desktop', 'Downloads'] as const
+const USER_DATA_SCOPES = USER_DATA_FOLDERS.flatMap((folder) => [
+  `~/${folder}/**`,
+  `/Users/*/${folder}/**`,
+  `/home/*/${folder}/**`,
+  `C:/Users/*/${folder}/**`,
+])
+
 export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
   // ── Dangerous shapes ───────────────────────────────────────────────────────
   {
@@ -888,12 +908,7 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
     match: {
       tools: WRITE_TOOLS,
       commandRegex: [],
-      pathScopes: [
-        '**/Documents/**',
-        '**/Pictures/**',
-        '**/Desktop/**',
-        '**/Downloads/**',
-      ],
+      pathScopes: [...USER_DATA_SCOPES],
       hosts: [],
     },
     severity: 'block',

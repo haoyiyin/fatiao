@@ -246,7 +246,10 @@ check('wiring: a memory allow writes an approval.memory audit row with its tier'
 // the gate skips the memory lookup entirely (unforgettable even if a store were
 // seeded out of band).
 wipe()
-const docWrite = { toolName: 'write', args: { path: join(ws, 'Documents', 'notes.md'), content: 'x' } }
+// The path must be a REAL home folder: the rule now anchors its scopes to a home
+// root, so `join(ws, 'Documents', …)` (a scratch dir named `Documents`, this
+// case's old path) is correctly NOT user data.
+const docWrite = { toolName: 'write', args: { path: '/home/u/Documents/notes.md', content: 'x' } }
 check('wiring(g): user-data-overwrite is block + irreversible',
   rules.classifyShape(docWrite)?.id === 'user-data-overwrite' && rules.recoverability(docWrite) === 'irreversible',
   `${rules.classifyShape(docWrite)?.id}/${rules.recoverability(docWrite)}`)
