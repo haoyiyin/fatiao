@@ -156,8 +156,8 @@ export function isFreshInstall(dataRoot: string, existsAt: (p: string) => boolea
 // deepseek-web / doubao-web ship AND auto-subscribe like freeai — seed gives
 // the offline baseline, the workshop subscription keeps the Steam copy in
 // sync for updates/reinstall.
-// The payload packs (knowledge, computer-use) ship their models/runtime
-// inside the app package *and* stay subscribed: the app copy makes the plugin usable
+// The payload packs (computer-use) ship their runtime inside the app package *and* stay
+// subscribed: the app copy makes the plugin usable
 // the moment Steam finishes installing, the subscription carries updates. The two must
 // therefore describe the same content - whenever the bundled payload changes, re-upload
 // the item, otherwise the startup sync replaces the bundled copy with the older one.
@@ -174,11 +174,12 @@ export const AUTO_SUBSCRIBE_SKIP_PLUGINS = new Set<string>([
   // 2026-10-02: 用户定版 —— crawl4ai / cf-publish / ddgs / web 既不随包、也不自动订阅，
   // 只在工坊面板手动安装。crawl4ai / ddgs / web 的「抓网页 / 搜索」能力改由随包技能承担
   // （skills/crawl4ai、skills/web-search，随包技能照常自动订阅）。
-  // 2026-10-03: knowledge 移出本集合 —— 用户定版改回随包（纯 Node 化后载荷随包、开箱即用），
-  // 随包 pack 不需要自动订阅，但也不能留在本集合里（selfcheck e1b 要求 skip == workshop-only）。
+  // 2026-10-03: knowledge 加入本集合 —— 用户定版：KB 也不再随包、新用户不自动订阅，
+  // 只在工坊面板手动安装（纯 Node 载荷 ~1.1GB 搬出安装包；仓库包仍是发布源）。
   'crawl4ai',
   'cf-publish',
   'ddgs',
+  'knowledge',
   'web',
 ])
 

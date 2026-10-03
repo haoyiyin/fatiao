@@ -475,28 +475,10 @@ const REQUIRED = {
     why: 'the desktop driver binary (otherwise it is fetched from the internet on first use)',
     minFiles: { vendor: 1 },
   },
-  // knowledge moved BACK into the installer on 2026-10-03 (pure-Node rewrite, user decision):
-  // its local inference payload (onnxruntime-node + tokenizers + the embedding model) rides in
-  // the pack so it works offline with no Python/venv. A missing payload means a silently broken
-  // knowledge pack, so it must fail packaging here.
-  knowledge: {
-    why: 'offline local inference: onnxruntime-node + tokenizers + the embedding model + OCR/ASR payloads + the permissive wasm audio codecs, all in-pack (no Python/venv)',
-    allOf: [
-      'vendor/onnxruntime-node',
-      'vendor/onnxruntime-common',
-      'vendor/tokenizers',
-      'vendor/ocr',
-      'vendor/whisper',
-      // brief #6: permissive-only codecs (mp3/flac/ogg). A missing set silently breaks audio
-      // ingest, so it must fail packaging here rather than at runtime.
-      'vendor/node_modules/@audio/decode-wav',
-      'vendor/node_modules/libflacjs',
-      'vendor/node_modules/minimp3-wasm',
-      'vendor/node_modules/stb-vorbis',
-    ],
-    anyOf: ['vendor/embeddinggemma-300m'],
-    minFiles: { vendor: 1 },
-  },
+  // knowledge LEFT the bundle on 2026-10-03 (user decision): the pack is workshop-only now,
+  // so its ~1.1 GB payload (onnxruntime-node + tokenizers + embedding model + OCR/ASR) is no
+  // longer a packaging prerequisite. It lives in the working tree and ships via its workshop
+  // item (3790848051); runtime selfchecks (kbFresh.probe / kbNodeFresh.probe) still cover it.
 }
 
 // ddgs also left the bundle on 2026-10-02 (see crawl4ai / cf-publish above): the
@@ -506,7 +488,7 @@ const REQUIRED = {
 // crawl4ai / cf-publish were REMOVED from REQUIRED on 2026-10-02 (user decision):
 // they no longer ship in the installer, so their payloads are no longer a packaging prerequisite.
 // They live in the working tree and are delivered through their workshop items instead.
-// (knowledge was removed then too, but moved BACK on 2026-10-03 — see its entry above.)
+// (knowledge was removed from REQUIRED on 2026-10-03 for the same reason — see the note above.)
 
 let failed = 0
 let workerMissing = false

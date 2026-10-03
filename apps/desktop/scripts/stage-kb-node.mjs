@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // stage-kb-node.mjs — materialise the pure-Node knowledge pack's runtime payload into
-// apps/desktop/resources/plugins/knowledge/vendor/ so the installer can ship it
-// (electron-builder extraResources → <resources>/plugins/knowledge) and so
-// verify-bundled-payloads.mjs can gate a build that forgot this step.
+// apps/desktop/resources/plugins/knowledge/vendor/ so the WORKSHOP item can ship it
+// (the pack left the installer on 2026-10-03: workshop-only, installed from the panel —
+// so this script is no longer wired into the `package:*` chains).
 //
 // WHY THIS EXISTS
 // The knowledge pack was rewritten from the retired Python/venv sidecar to a pure-ESM
@@ -12,8 +12,7 @@
 // script they were placed by hand: a clean clone had an EMPTY payload, and a build
 // that skipped the hand step shipped a knowledge pack that failed only on a user's
 // machine. `vendor/` is gitignored, so this script is the only committed record of
-// what ships; `verify-bundled-payloads.mjs` now refuses a build whose payload is
-// missing (knowledge was moved back into the installer on 2026-10-03).
+// what the pack ships; run it with `--platform all` before a workshop upload.
 //
 // WHY THE PAYLOAD IS SHAPED THIS WAY
 // - `vendor/` is NOT a node_modules directory, so a bare `require('onnxruntime-node')`
@@ -41,9 +40,9 @@
 //   node apps/desktop/scripts/stage-kb-node.mjs --verify            # re-verify vendor/ vs its manifest
 //   node apps/desktop/scripts/stage-kb-node.mjs --verify --against <dir>   # tree diff
 //
-// `--platform` takes one target (the installer ships one), a comma list, or `all` —
-// the workshop item is a single item subscribed from every platform, so its payload has
-// to be the union, while the packaging chain keeps asking for exactly one.
+// `--platform` takes one target, a comma list, or `all` — the workshop item is a single
+// item subscribed from every platform, so its payload has to be the union (`all` is the
+// mode used for uploads now that the pack is workshop-only).
 //
 // Exit 0 = staged + every staged byte hash-verified (or --verify clean). The build
 // directory is a sibling of the destination and is only renamed into place at the very

@@ -60,19 +60,18 @@ extraResources:
     to: skills
   - from: resources/plugins
     to: plugins
-    # 随包白名单 + 排除（2026-10-03）：随包「7 个 locale-* + 4 个需要离线载荷/开箱即用的
-    # 能力包」（voice-input / computer-use / freeai / knowledge）
+    # 随包白名单 + 排除（2026-10-03）：随包「7 个 locale-* + 3 个需要离线载荷/开箱即用的
+    # 能力包」（voice-input / computer-use / freeai）
     # 之外的都显式排除。排除项分两类：
-    #   workshop-only   windows / desktop-pet / tavern / crawl4ai / cf-publish / ddgs / web
+    #   workshop-only   windows / desktop-pet / tavern / crawl4ai / cf-publish / ddgs / web / knowledge
     #                   —— 不随包、不自动订阅（用户从工坊面板手动装）。其中 crawl4ai / ddgs / web 的
     #                   能力改由随包技能承担（skills/crawl4ai、skills/web-search）；
-    #                   cf-publish 的工坊条目仅保留可装。
+    #                   cf-publish / knowledge 的工坊条目仅保留可装（knowledge 于 2026-10-03
+    #                   再由随包改回 workshop-only：纯 Node 载荷 ~1.1GB 不再进安装包）。
     #   subscribe-only  fatiao-ai —— 不随包，新用户首启自动订阅工坊条目
     #     （src/main/workshop/autoSubscribe.ts + resources/workshop/catalog.json）。
-    #                   （knowledge 于 2026-10-03 由 workshop-only 改回随包：用户定版 —— 纯 Node 化后
-    #                   载荷（onnxruntime-node + tokenizers + 嵌入模型）随包，开箱即用、离线可用。）
     # 将来新增包若忘了分类会被 check-crossplatform-config.selfcheck 挡下（磁盘包集合必须闭合）。
-    filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}', '!crawl4ai{,/**}', '!cf-publish{,/**}', '!ddgs{,/**}', '!web{,/**}', '!fatiao-ai{,/**}']
+    filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}', '!crawl4ai{,/**}', '!cf-publish{,/**}', '!ddgs{,/**}', '!web{,/**}', '!fatiao-ai{,/**}', '!knowledge{,/**}']
   # 本地审批引擎的载荷（head.json + models/ + 各平台 Node 运行时 node_modules/，见 src/main/agent/approvalLocalEngine.ts）。
   # findApprovalModelDir() 先探 process.resourcesPath/approval-model；不进包则该目录不存在，
   # 引擎恒 escalate（安全但功能惰性 —— 打包实测才发现漏了这条）。Keep identical in both configs.
