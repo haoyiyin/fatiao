@@ -270,6 +270,24 @@ async function main() {
     const p = engineTreeFiles(root, platform)
     for (const msg of p) problems.push(`${platform}: ${msg}`)
   }
+  // 2a. Per-target resolution table: for every requested platform print the exact binding +
+  // tokenizers native the runtime will `require()` for `process.platform/process.arch`, and whether
+  // it is on disk. `host` marks the triple THIS machine loads — so a build log / bug report shows
+  // exactly which target is covered, instead of one opaque "OK".
+  const hostTarget = `${process.platform}-${process.arch}`
+  for (const platform of platforms) {
+    const bindingRel = `node_modules/onnxruntime-node/bin/napi-v6/${ORT_BIN[platform]}/onnxruntime_binding.node`
+    const tokRel = `node_modules/tokenizers/${TOKENIZERS_FILE[platform]}`
+    const bindOk = existsSync(join(root, bindingRel))
+    const tokOk = existsSync(join(root, tokRel))
+    const host = platform === hostTarget ? ' (host)' : ''
+    console.log(
+      `  ${platform.padEnd(13)}${host.padEnd(8)} binding ${bindOk ? 'ok  ' : 'MISS'} ${bindingRel}  tokenizers ${tokOk ? 'ok  ' : 'MISS'} ${TOKENIZERS_FILE[platform]}`,
+    )
+  }
+  console.log(
+    `  host triple   ${hostTarget} ${platforms.includes(hostTarget) ? 'is staged (this machine can load the local engine)' : 'is NOT among the staged platforms (the local engine reports unavailable here)'}`,
+  )
   const nmDir = join(root, 'node_modules')
   if (existsSync(nmDir)) {
     for (const rel of walk(nmDir)) engineFilesList.push(`node_modules/${rel}`)

@@ -41,6 +41,9 @@ import {
   scoreEmbedding,
   setLocalEmbedderForTest,
   setLocalHeadForTest,
+  setApprovalNodeEmbedderModuleForTest,
+  approvalLocalEngineDiagForTest,
+  __resetApprovalLocalEngineDiag,
   topViolatedCondition,
   tryLocalVerdict,
 } from './approvalLocalEngine'
@@ -512,6 +515,60 @@ setLocalHeadForTest(head())
 setLocalEmbedderForTest(async () => [[1, 1, 1]])
 const noCondVerdict = await tryLocalVerdict({ toolName: 'bash', args: {} })
 check('engine: a head without conditions → topViolated null', noCondVerdict?.topViolated === null)
+
+// ── ⑦ honest failure reporting (a fresh mac/arm "unavailable" must be diagnosable) ─
+
+process.env['FATIAO_APPROVAL_LOCAL'] = '1'
+__resetApprovalState()
+__resetApprovalLocalState()
+__resetApprovalLocalEngineDiag()
+setLocalVerdictForTest(null)
+setLocalEmbedderForTest(null)
+setLocalHeadForTest(head())
+// Inject a node embedder whose load fails with a synthetic, host-specific error. `tryLocalVerdict`
+// then routes through `defaultEmbed` (the only place the diag is emitted) without a native module.
+const syntheticTarget = `${process.platform}-${process.arch}`
+const syntheticBinding = join(
+  '/payload',
+  'node_modules',
+  'onnxruntime-node',
+  'bin',
+  'napi-v6',
+  process.platform,
+  process.arch,
+  'onnxruntime_binding.node',
+)
+setApprovalNodeEmbedderModuleForTest({
+  embedWithNodeRuntime: async () => null,
+  approvalEmbedderLastFailure: () => ({
+    target: syntheticTarget,
+    modelDir: '/payload/models/embeddinggemma-300m-q8',
+    nodeModulesDir: '/payload/node_modules',
+    bindingPath: syntheticBinding,
+    tokenizerPath: '/payload/node_modules/tokenizers/x.node',
+    detail: 'SYNTHETIC_LOAD_FAILURE: The specified module could not be found',
+  }),
+  disposeApprovalNodeEmbedder: () => {},
+})
+const nilVerdict = await tryLocalVerdict(
+  { toolName: 'bash', args: { command: 'ls -la' } },
+  { cwd: '/w' },
+)
+const localDiag = approvalLocalEngineDiagForTest()
+setApprovalNodeEmbedderModuleForTest(null)
+check('null local verdict: a diag is emitted', !!localDiag)
+check('null local verdict: available:false', localDiag?.available === false)
+check(
+  'the diag names the exact host triple',
+  localDiag?.target === syntheticTarget && String(localDiag?.reason).includes(syntheticTarget),
+  JSON.stringify(localDiag),
+)
+check(
+  'the diag carries a substantive reason (never a bare "unavailable")',
+  typeof localDiag?.reason === 'string' && localDiag.reason.length > 20 && !/^unavailable\.?$/i.test(localDiag.reason),
+  JSON.stringify(localDiag),
+)
+check('the null verdict stays fail-soft (null, not a throw)', nilVerdict === null)
 
 // ── teardown ──────────────────────────────────────────────────────────────────
 
