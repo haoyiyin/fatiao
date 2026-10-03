@@ -250,7 +250,13 @@ for (const [label, text] of [
   ['electron-builder.arm64.yml', arm64Text],
 ]) {
   const block = extractBlock(text, 'extraResources')
-  const filterLine = block.find((l) => /^\s*filter:/.test(l)) ?? ''
+  // The plugins entry is not the only one carrying a filter (the skills and
+  // approval-model extraResources carry one too, and they sit above it), so take
+  // the filter of the entry that actually starts at `from: resources/plugins` —
+  // otherwise this reads someone else's filter and the assertions below judge the
+  // wrong list.
+  const pluginsAt = block.findIndex((l) => /^\s*-\s*from:\s*resources\/plugins\s*$/.test(l))
+  const filterLine = (pluginsAt >= 0 ? block.slice(pluginsAt) : block).find((l) => /^\s*filter:/.test(l)) ?? ''
   // NB: a hand-rolled split on ',' would break on `{,/**}` — pull the quoted tokens out
   // and prove nothing else is left (an unquoted entry would otherwise vanish silently).
   const raw = filterLine.replace(/^\s*filter:\s*/, '').trim()
