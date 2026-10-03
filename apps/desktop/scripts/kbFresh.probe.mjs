@@ -163,7 +163,8 @@ try {
   const hit = items.find((it) => String(it.chunk || '').includes('梧桐雨巷'))
   if (!hit) throw new Error('ask miss: ' + JSON.stringify(res).slice(0, 300))
   const score = hit.score
-  if (!(typeof score === 'number' && score >= 0 && score <= 4)) throw new Error('score out of [0,4]: ' + score)
+  // score is 1 - cos (Chroma-style cosine distance), so the ceiling is 2, not the retired 2-2cos 4.
+  if (!(typeof score === 'number' && score >= 0 && score <= 2)) throw new Error('score out of [0,2]: ' + score)
   console.log(`ask: hit zh.txt (score=${score}, ${items.length} chunks)`)
   console.log('runtime stats: ' + JSON.stringify(kb.stats ? kb.stats() : {}))
 
