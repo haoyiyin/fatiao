@@ -107,7 +107,11 @@ _MASK_RE = (
 )
 
 _SLOT_KEYS = {"id", "required", "kind", "max_chars", "max_lines", "role", "token"}
+# `counts` (enumerable array min/max/default, spec §5 B) and `fixed` (slots that may not be
+# dropped) are optional additions, so every contract written before them still loads.
 _SPEC_KEYS = {"family", "template", "slots", "capacity"}
+_OPTIONAL_SPEC_KEYS = {"counts", "fixed"}
+_COUNT_KEYS = {"min", "max", "default", "presets"}
 
 class Problem(NamedTuple):
     """One validate() finding. `severity` is blocker | major | minor."""
@@ -142,8 +146,9 @@ def family_spec(family: str) -> dict:
             f"known families: {', '.join(family_names()) or '(none)'}"
         )
     spec = json.loads(path.read_text(encoding="utf-8"))
-    if set(spec) != _SPEC_KEYS:
-        raise ValueError(f"{path}: expected keys {sorted(_SPEC_KEYS)}, got {sorted(spec)}")
+    if set(spec) - _OPTIONAL_SPEC_KEYS != _SPEC_KEYS:
+        raise ValueError(f"{path}: expected keys {sorted(_SPEC_KEYS)} + optional "
+                         f"{sorted(_OPTIONAL_SPEC_KEYS)}, got {sorted(spec)}")
     if spec["family"] != family:
         raise ValueError(f"{path}: family is {spec['family']!r}, filename says {family!r}")
     if not isinstance(spec["slots"], list) or not spec["slots"]:
@@ -167,19 +172,94 @@ def family_spec(family: str) -> dict:
         raise ValueError(f"{path}: capacity keys must be fill_ratio_min / fill_ratio_max")
     if not 0.0 <= cap["fill_ratio_min"] < cap["fill_ratio_max"] <= 1.0:
         raise ValueError(f"{path}: capacity bounds must satisfy 0 <= min < max <= 1")
+    _validate_counts(spec, path, seen)
     return spec
+
+
+def _validate_counts(spec: dict, path: Path, slot_ids: set[str]) -> None:
+    """Structural check of the optional `counts` / `fixed` blocks (spec §5 B).
+
+    `counts` names the arrays a family can grow/shrink (cards, stages, nodes…), each with a
+    min/max/default; `fixed` names slots that must stay in the page. Fail-closed so a broken
+    contract is a load error, not a silently ignored range.
+    """
+    counts = spec.get("counts")
+    if counts is not None:
+        if not isinstance(counts, dict) or not counts:
+            raise ValueError(f"{path}: counts must be a non-empty object")
+        for name, rng in counts.items():
+            if not isinstance(rng, dict) or not set(rng) <= _COUNT_KEYS or "min" not in rng or "max" not in rng:
+                raise ValueError(f"{path}: counts.{name} keys must be a subset of {sorted(_COUNT_KEYS)} "
+                                 f"and include min/max")
+            lo, hi = rng["min"], rng["max"]
+            if not (isinstance(lo, int) and isinstance(hi, int) and 0 <= lo <= hi):
+                raise ValueError(f"{path}: counts.{name} needs ints 0 <= min <= max")
+            if "default" in rng and not (isinstance(rng["default"], int)
+                                         and lo <= rng["default"] <= hi):
+                raise ValueError(f"{path}: counts.{name}.default must be an int in [min, max]")
+            for key in (rng.get("presets") or {}):
+                if not (isinstance(key, str) and key.isdigit() and lo <= int(key) <= hi):
+                    raise ValueError(f"{path}: counts.{name}.presets keys must be ints in [min, max]")
+    fixed = spec.get("fixed")
+    if fixed is not None:
+        if not isinstance(fixed, list) or not all(isinstance(f, str) for f in fixed):
+            raise ValueError(f"{path}: fixed must be a list of slot ids")
+        unknown = [f for f in fixed if f not in slot_ids]
+        if unknown:
+            raise ValueError(f"{path}: fixed names unknown slot(s) {unknown}")
+
+
+def count_problems(given: dict, family: str) -> list[Problem]:
+    """Does each supplied array length fall inside the family's declared min/max? (spec §5 B)
+
+    `given` maps a count name to how many elements the page will actually carry. Unknown names
+    are minor (forward compatible); an out-of-range length is major, so a caller cannot silently
+    grow a family past the boxes it was measured for. Counts the contract does not declare are
+    not guessed: a family with no `counts` block simply has nothing to check.
+    """
+    spec = family_spec(family)
+    ranges = spec.get("counts") or {}
+    problems: list[Problem] = []
+    for name in sorted(set(given) - set(ranges)):
+        problems.append(Problem("count.unknown", str(name), "minor",
+                                f"family {family!r} declares no count {name!r}",
+                                f"use one of: {', '.join(sorted(ranges)) or '(none)'}"))
+    for name, rng in ranges.items():
+        if name not in given:
+            continue
+        value = given[name]
+        if not isinstance(value, int) or isinstance(value, bool):
+            problems.append(Problem("count.kind", name, "major",
+                                    f"count {name!r} must be an integer, got {type(value).__name__}",
+                                    "pass the element count as an int"))
+            continue
+        if value < rng["min"]:
+            problems.append(Problem("count.min", name, "major",
+                                    f"{family}: {name} count {value} < min {rng['min']}",
+                                    f"add elements until {name} >= {rng['min']}, or pick a different family"))
+        elif value > rng["max"]:
+            problems.append(Problem("count.max", name, "major",
+                                    f"{family}: {name} count {value} > max {rng['max']}",
+                                    f"drop elements until {name} <= {rng['max']}, or pick a family that holds more"))
+    return problems
 
 def slots_listing() -> list[dict]:
     """Every family contract, sorted by family - the machine-readable catalog."""
-    return [
-        {
+    out = []
+    for name in family_names():
+        spec = family_spec(name)
+        row = {
             "family": spec["family"],
             "template": spec["template"],
             "slots": [dict(s) for s in spec["slots"]],
             "capacity": dict(spec["capacity"]),
         }
-        for spec in (family_spec(name) for name in family_names())
-    ]
+        if "counts" in spec:
+            row["counts"] = spec["counts"]
+        if "fixed" in spec:
+            row["fixed"] = spec["fixed"]
+        out.append(row)
+    return out
 
 # ── template scanning ─────────────────────────────────────────────────────
 
@@ -692,6 +772,9 @@ def main() -> None:
     p_val = sub.add_parser("validate", help="check a content JSON against a family")
     p_val.add_argument("family")
     p_val.add_argument("content", type=Path)
+    p_cnt = sub.add_parser("counts", help="check enumerable array counts against a family")
+    p_cnt.add_argument("family")
+    p_cnt.add_argument("counts", type=Path, help="JSON object mapping count name to an int")
     args = ap.parse_args()
     if args.cmd == "list":
         listing = slots_listing()
@@ -717,6 +800,14 @@ def main() -> None:
             raise SystemExit(f"slotfit.py report: {exc}")
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return
+    if args.cmd == "counts":
+        given = json.loads(args.counts.read_text(encoding="utf-8"))
+        problems = count_problems(given, args.family)
+        _print_problems(problems)
+        degraded = any(p.severity in ("blocker", "major") for p in problems)
+        print(f"{args.family}: {'DEGRADED' if degraded else 'ok'} "
+              f"({len(problems)} count problem(s))")
+        raise SystemExit(1 if degraded else 0)
     content = json.loads(args.content.read_text(encoding="utf-8"))
     problems = validate(content, args.family)
     _print_problems(problems)

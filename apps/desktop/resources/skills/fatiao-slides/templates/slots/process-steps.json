@@ -1,0 +1,29 @@
+{
+  "family": "process-steps",
+  "template": "templates/single-page/process-steps.html",
+  "slots": [
+    {
+      "id": "heading",
+      "required": true,
+      "kind": "text",
+      "max_chars": 30,
+      "max_lines": 2,
+      "role": "headline",
+      "token": "--text-1"
+    }
+  ],
+  "counts": {
+    "steps": {
+      "min": 2,
+      "max": 4,
+      "default": 4
+    }
+  },
+  "fixed": [
+    "heading"
+  ],
+  "capacity": {
+    "fill_ratio_min": 0.17,
+    "fill_ratio_max": 0.62
+  }
+}

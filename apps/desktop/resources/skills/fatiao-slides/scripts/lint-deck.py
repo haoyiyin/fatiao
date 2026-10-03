@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lint an html-deck HTML file against ONLY the HARD rules (H1–H8) and the quality gates (Q1–Q8).
+"""Lint an html-deck HTML file against ONLY the HARD rules (H1–H8) and the quality gates (Q1–Q15).
 
 Fails closed: exit 0 iff the file passes every check; non-zero otherwise.
 
@@ -55,8 +55,22 @@ What is checked (exactly; nothing else):
       the OS picks the fallback and the theme's font choice is lost across platforms.
   Q8  CJK/Latin autospace: a >28px run that joins Chinese and Latin without a space needs
       `text-autospace: normal` (the design system sets it; this is the regression guard).
-  Q1-Q8 print under their own ids and never move the H totals (check_consistency derives the doc
-  range from RULE_ORDER, which stays H1-H8).
+  Q9  uniform bullets: >=3 consecutive pages whose whole content is a bullet list with the same
+      item count (the "every page is the same list" tell).
+  Q10 density monotony: >=3 consecutive pages whose static richness differs by <10% at every step.
+  Q11 eyebrow overuse: a page with >2 `.kicker/.eyebrow` labels, or a deck with more labels than
+      pages (Q3 owns the <=2 page budget; this gate counts elements, so they never double-count).
+  Q12 accent overuse: >3 elements on one page wearing the resolved `--accent` colour
+      (the 60-30-10 rule as a per-page element budget; `<svg>` internals and captions are exempt).
+  Q13 type levels: fewer than 3 distinct resolved font sizes on a page.
+  Q14 grid conformance: an author margin/padding/gap value that is not on the 8pt grid
+      {4,8,12,16,24,32,40,48,64,80,96,128,160} (the inlined design system is not judged).
+  Q15 safe margin: an absolutely positioned text block whose edge lands inside the 1920x1080 safe
+      margins (>=96px left/right, >=72px top, >=40px clear at the bottom).
+  Q1-Q15 print under their own ids and never move the H totals (check_consistency derives the doc
+  range from RULE_ORDER, which stays H1-H8). Q9-Q15 run only on an assembled deck (the inlined
+  design system carries the `html-ppt ::` banner): a bare template's cascade and tokens are not
+  resolvable, so it is left to check_consistency.py, exactly like Q8.
 
 H3/H4 also cover the CSS rules a slide element actually matches — element-only (`h1{…}`),
 single-class (`.big{…}`), compound (`.a.b{…}`), id (`#big{…}`), attribute (`[data-big]{…}`),
@@ -1444,6 +1458,39 @@ def _open_ancestors(html: str, offset: int) -> list[tuple[str, str]]:
             stack.append((tag, attrs))
     return stack
 
+def deck_variant(html: str) -> str:
+    """The `data-variant` value on the deck canvas that wraps the slides (`""` when unset).
+
+    Read from the real `<div class="deck">` that encloses the **first** slide, via the same
+    open-element replay H7 uses, so a `data-variant` written on an unrelated element (or inside a
+    comment / the stylesheet) is not mistaken for the canvas's own. The value and its spelling are
+    kept as written; the selector matcher decodes entities itself.
+    """
+    slides = extract_slides(html)
+    if not slides:
+        return ""
+    for tag, attrs in reversed(_open_ancestors(html, slides[0][1])):
+        if tag == "div" and "deck" in _class_attr(attrs):
+            return _parse_element_attrs(attrs).get("data-variant", "")
+    return ""
+
+def canvas_ancestors(variant: str = "") -> list[tuple[str, str]]:
+    """The synthetic document ancestors above a parsed `<section>`, `data-variant` included.
+
+    `_element_nodes` parses one `<section>`, so a selector written from the canvas outward
+    (`.deck .b1{…}`, `[data-variant="editorial"] .lede{…}`) matches only when the real enclosing
+    elements hang above it. The chain is `body > div.deck` exactly as before; the canvas's REAL
+    `data-variant` (from `deck_variant`) is appended so attribute-selector rules resolve. A deck
+    that declares no `data-variant` gets the bare ancestor, so no variant rule can match out of
+    thin air (the fixed claim of the P4-bis delivery: the no-variant hit-set is byte-identical
+    before/after).
+    """
+    attrs = 'class="deck"'
+    if variant:
+        quote = "'" if '"' in variant else '"'
+        attrs += f" data-variant={quote}{variant}{quote}"
+    return [("body", ""), ("div", attrs)]
+
 def _element_nodes(slide_html: str,
                    ancestors: list[tuple[str, str]] | None = None) -> dict[str, object]:
     """Tiny stack-based element tree of one slide (regex, no parser dependency).
@@ -1692,7 +1739,7 @@ def hand_drawn_chart_issues(slides: list[tuple[str, int]],
     return hits
 
 # ---------------------------------------------------------------------------
-# Quality gates (Q1-Q8): aesthetics and Chinese typography as checkable numbers.
+# Quality gates (Q1-Q15): aesthetics and Chinese typography as checkable numbers.
 #
 # Same fail-closed contract as H1-H8, but a different question (is the page readable, and does it
 # read as generated?), so they print under their own Q ids and never move the H1-H8 totals. They
@@ -1701,7 +1748,8 @@ def hand_drawn_chart_issues(slides: list[tuple[str, int]],
 # declaration, never a raw regex. Ceilings are documented in references/constraints.md.
 # ---------------------------------------------------------------------------
 
-QUALITY_RULE_ORDER = ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8"]
+QUALITY_RULE_ORDER = ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8",
+                      "Q9", "Q10", "Q11", "Q12", "Q13", "Q14", "Q15"]
 
 # Roles that legitimately sit below body size (captions, chrome, chart labels). A gate that flagged
 # these would punish every shipped template, so they are exempt from the body-size floor and from
@@ -2005,10 +2053,11 @@ def _background_options(node: dict[str, object], rules: list[dict[str, object]],
 
 
 def _contrast_findings(slides: list[tuple[str, int]], custom: dict[str, str],
-                       rules: list[dict[str, object]], fallback) -> list[dict[str, object]]:
+                       rules: list[dict[str, object]], fallback,
+                       variant: str = "") -> list[dict[str, object]]:
     out: list[dict[str, object]] = []
     for idx, (slide_html, slide_start) in enumerate(slides, 1):
-        root = _element_nodes(slide_html, ancestors=[("body", ""), ("div", 'class="deck"')])
+        root = _element_nodes(slide_html, ancestors=canvas_ancestors(variant))
         seen: set[tuple] = set()
         for node in _iter_nodes(root):
             if str(node["tag"]).lower() in ("style", "script", "template"):
@@ -2049,7 +2098,8 @@ def _contrast_findings(slides: list[tuple[str, int]], custom: dict[str, str],
 
 
 def _type_findings(slides: list[tuple[str, int]], custom: dict[str, str],
-                   rules: list[dict[str, object]], has_bg: bool) -> list[dict[str, object]]:
+                   rules: list[dict[str, object]], has_bg: bool,
+                   variant: str = "") -> list[dict[str, object]]:
     out: list[dict[str, object]] = []
     scale: dict[str, float] = {}
     for name in ("--fs-display", "--fs-h1", "--fs-h2", "--fs-h3", "--fs-body", "--fs-caption"):
@@ -2069,7 +2119,7 @@ def _type_findings(slides: list[tuple[str, int]], custom: dict[str, str],
     body_floor = max(16.0, scale.get("--fs-body", 16.0))
     caption_floor = 12.0
     for idx, (slide_html, slide_start) in enumerate(slides, 1):
-        root = _element_nodes(slide_html, ancestors=[("body", ""), ("div", 'class="deck"')])
+        root = _element_nodes(slide_html, ancestors=canvas_ancestors(variant))
         seen: set[tuple] = set()
         for node in _iter_nodes(root):
             if str(node["tag"]).lower() in ("style", "script", "template"):
@@ -2207,7 +2257,7 @@ def _is_heading_text(node: dict[str, object], fs: float | None) -> bool:
 
 def _cjk_findings(slides: list[tuple[str, int]], custom: dict[str, str],
                   rules: list[dict[str, object]], author_rules: list[dict[str, object]],
-                  html: str) -> list[dict[str, object]]:
+                  html: str, variant: str = "") -> list[dict[str, object]]:
     """Q5-Q8 in one pass over the pages that contain Chinese."""
     out: list[dict[str, object]] = []
     # Q8 only fires on an assembled deck (the inlined design system carries the banner):
@@ -2215,7 +2265,7 @@ def _cjk_findings(slides: list[tuple[str, int]], custom: dict[str, str],
     # autospace declaration cannot be seen. See references/typography.md.
     assembled = DESIGN_SYSTEM_BANNER in html
     for idx, (slide_html, slide_start) in enumerate(slides, 1):
-        root = _element_nodes(slide_html, ancestors=[("body", ""), ("div", 'class="deck"')])
+        root = _element_nodes(slide_html, ancestors=canvas_ancestors(variant))
         seen: set[tuple] = set()
         for node in _iter_nodes(root):
             tag = str(node["tag"]).lower()
@@ -2487,39 +2537,555 @@ def _content_findings(slides: list[tuple[str, int]]) -> list[dict[str, object]]:
                     "measured": {"title": title}})
     return out
 
+# ---------------------------------------------------------------------------
+# Q9-Q15: the "AI-tell" numeric gates.
+#
+# Thresholds are the ones measured for the fixed 1920x1080 canvas in wsC (8pt grid,
+# safe margins, the 60-30-10 accent budget, >=3 type levels), and the rule names are the
+# SlideSpeak family wsB lists (uniform-bullets / density-monotony / eyebrow-overuse).
+# Each gate answers "does this page read as generated?" with a number, and every hit
+# carries that number in `measured` so a false positive is visible without re-deriving
+# it by hand.
+#
+# They run on a generated deck, not on the skill's own `templates/` catalog. A bare
+# template links `assets/base.css` instead of inlining it, so its real cascade and its
+# colour tokens are not resolvable here (the same reason Q8 stays quiet on a bare
+# template), and the catalog's own accounting belongs to `check_consistency.py`. A
+# generated deck is always assembled, so the gates run exactly where they matter.
+# ---------------------------------------------------------------------------
+
+# 8pt grid (wsC 3.1: Carbon / Radix spacing tokens). 0 is always allowed; 1-2px optical
+# corrections are not in the set but are only reachable through a border/stroke, which
+# this gate never reads (it reads margin/padding/gap only).
+GRID_8PT = frozenset({4, 8, 12, 16, 24, 32, 40, 48, 64, 80, 96, 128, 160})
+_SPACE_PROPS = (
+    "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
+    "margin-block", "margin-block-start", "margin-block-end",
+    "margin-inline", "margin-inline-start", "margin-inline-end",
+    "padding", "padding-top", "padding-right", "padding-bottom", "padding-left",
+    "padding-block", "padding-block-start", "padding-block-end",
+    "padding-inline", "padding-inline-start", "padding-inline-end",
+    "gap", "row-gap", "column-gap",
+)
+# One length token: the sign/decimals are kept, and the reader works off resolved values
+# rather than a name-only regex, so it never skips a custom property whose name carries a
+# digit (`--text-1`, `--fs-h1`, `--accent-2` - a trap this repo has hit before).
+_PX_TOKEN_RE = re.compile(r"(?<![\w.%-])(-?\d+(?:\.\d+)?)(px|rem)\b", re.I)
+# A value carrying any of these is not one grid number, so it is skipped, not guessed.
+_UNPROVABLE_LENGTH = ("auto", "calc(", "%", "var(", "fit-content", "min(", "max(", "clamp(")
+_ACCENT_PROPS = ("background", "background-color", "color", "border-color",
+                 "border-top-color", "border-right-color", "border-bottom-color",
+                 "border-left-color", "fill", "stroke")
+# Chart internals are not layout "accent elements": a coloured bar or dot inside an inline
+# <svg> is one accent use, not a dozen.
+_SVG_INTERNAL_TAGS = frozenset({"svg", "circle", "rect", "path", "line", "polyline",
+                                "polygon", "ellipse", "g", "defs", "text", "tspan", "use"})
+# Safe margins, fixed 1920x1080 (wsC 3.4). The `.slide` box already pads 72px/96px
+# (assets/base.css), so an absolutely positioned text block adds its own offset on top of
+# that padding; the bottom zone keeps 40px clear for the page number / source line.
+SAFE_MARGIN_LEFT = 96.0
+SAFE_MARGIN_TOP = 72.0
+SAFE_MARGIN_RIGHT = 96.0
+SAFE_MARGIN_BOTTOM = 40.0
+_SLIDE_PAD_X = 96.0   # assets/base.css `.slide{padding:72px 96px}`
+_SLIDE_PAD_Y = 72.0
+_CANVAS_W, _CANVAS_H = 1920.0, 1080.0
+
+
+def _px_tokens(value: str | None) -> list[float]:
+    """The px magnitudes of a length value, or [] when it cannot be proven.
+
+    `rem` converts at 16px (ROOT_FONT_PX). `auto` / `calc()` / `%` / an unresolved `var()`
+    is not a single grid number, so it is skipped rather than guessed - the same fail-open
+    contract the contrast gate uses for values it cannot resolve.
+    """
+    if not value:
+        return []
+    raw = _strip_important(value)
+    if any(token in raw for token in _UNPROVABLE_LENGTH):
+        return []
+    out: list[float] = []
+    for m in _PX_TOKEN_RE.finditer(raw):
+        n = float(m.group(1))
+        if m.group(2).lower() == "rem":
+            n *= ROOT_FONT_PX
+        out.append(n)
+    return out
+
+
+def _first_px(value: str | None) -> float | None:
+    tokens = _px_tokens(value)
+    return tokens[0] if tokens else None
+
+
+def _content_nodes(root: dict[str, object]):
+    for node in _iter_nodes(root):
+        tag = str(node["tag"]).lower()
+        if not tag or tag in ("style", "script", "template"):
+            continue
+        yield node
+
+
+def _color_wears(value: str | None, target: tuple[float, float, float, float],
+                 custom: dict[str, str]) -> bool:
+    """True when a declaration value resolves to the target colour (gradient stops included)."""
+    if not value:
+        return False
+    if "gradient(" in value.lower():
+        colors = _gradient_colors(value, custom)
+    else:
+        c = _parse_css_color(value, custom)
+        colors = [c] if c is not None else []
+    for c in colors:
+        if c[3] > 0 and all(abs(c[i] - target[i]) <= 1.0 for i in range(3)):
+            return True
+    return False
+
+
+def _uniform_bullet_findings(slides: list[tuple[str, int]]) -> list[dict[str, object]]:
+    """Q9: >=3 consecutive pages that are nothing but a bullet list of the same length.
+
+    A page counts only when its whole visible content is `<ul>/<ol><li>` (no heading, no
+    media, no stray text outside the list) - the tell is "every page is the same bulleted
+    list", not a titled page that happens to use bullets.
+    """
+    out: list[dict[str, object]] = []
+    pages: list[tuple[bool, int]] = []
+    for slide_html, _start in slides:
+        markup = re.sub(r"<style[\s\S]*?</style>|<script[\s\S]*?</script>|<!--[\s\S]*?-->",
+                        " ", slide_html, flags=re.I)
+        lists = re.findall(r"<(?:ul|ol)\b[\s\S]*?</(?:ul|ol)>", markup, re.I)
+        without_lists = re.sub(r"<(?:ul|ol)\b[\s\S]*?</(?:ul|ol)>", "", markup, flags=re.I)
+        has_media = bool(re.search(r"<(?:img|svg|figure|table|canvas|video)\b", markup, re.I))
+        leftover = re.sub(r"<[^>]+>", " ", without_lists)
+        leftover = unescape(leftover).strip()
+        li_count = sum(len(re.findall(r"<li\b", block, re.I)) for block in lists)
+        bullet_only = bool(lists) and not has_media and not leftover
+        pages.append((bullet_only, li_count))
+    i = 0
+    while i < len(pages):
+        if not pages[i][0]:
+            i += 1
+            continue
+        j = i + 1
+        while j < len(pages) and pages[j][0] and pages[j][1] == pages[i][1]:
+            j += 1
+        if j - i >= 3:
+            run = list(range(i + 1, j + 1))
+            out.append({
+                "rule": "Q9", "slide": i + 1, "offset": 0,
+                "excerpt": f"pages {','.join(str(p) for p in run)} are the same {pages[i][1]}-item bullet list",
+                "message": (f"pages {', '.join(str(p) for p in run)} are each nothing but a "
+                            f"{pages[i][1]}-item bullet list - the same shape repeated reads as "
+                            f"generated; give the pages a diagram, a metric or a claim"),
+                "measured": {"pages": run, "items": pages[i][1], "min_run": 3}})
+        i = j
+    return out
+
+
+def _density_monotony_findings(slides: list[tuple[str, int]]) -> list[dict[str, object]]:
+    """Q10: >=3 consecutive pages with no meaningful density step (<10% within the run).
+
+    Density is the static richness estimate `lint --json` already exposes per page, so the
+    number a hit reports here is the same one the metrics block prints.
+    """
+    out: list[dict[str, object]] = []
+    values = [_static_richness(s) for s, _ in slides]
+    i = 0
+    while i < len(values) - 1:
+        j = i + 1
+        while j < len(values):
+            hi = max(values[j - 1], values[j])
+            diff = abs(values[j] - values[j - 1]) / hi if hi else 0.0
+            if diff >= 0.10:
+                break
+            j += 1
+        if j - i >= 3:
+            run = list(range(i + 1, j + 1))
+            spread = 0.0
+            for k in range(i, j - 1):
+                hi = max(values[k], values[k + 1])
+                spread = max(spread, abs(values[k + 1] - values[k]) / hi if hi else 0.0)
+            out.append({
+                "rule": "Q10", "slide": i + 1, "offset": 0,
+                "excerpt": f"pages {','.join(str(p) for p in run)} barely change density",
+                "message": (f"pages {', '.join(str(p) for p in run)} have almost the same "
+                            f"richness ({', '.join(str(values[k]) for k in range(i, j))}; "
+                            f"max step {spread * 100:.0f}%) - vary the visual weight page to page"),
+                "measured": {"pages": run, "richness": [values[k] for k in range(i, j)],
+                             "max_spread_pct": round(spread * 100, 1), "threshold_pct": 10}})
+        i = j
+    return out
+
+
+def _eyebrow_overuse_findings(slides: list[tuple[str, int]]) -> list[dict[str, object]]:
+    """Q11: `.kicker/.eyebrow` element counts, not the Q3 page budget.
+
+    Q3 already caps the number of *pages* carrying a kicker (<=2). Q11 answers the other
+    question - a single page stacking several small labels (>2), or the deck carrying more
+    labels in total than it has pages - so the two gates do not double-count.
+    """
+    out: list[dict[str, object]] = []
+    per_page: list[int] = []
+    for slide_html, _start in slides:
+        n = 0
+        for m in CLASS_ATTR_RE.finditer(slide_html):
+            if set(_class_names(_attr_value(m))) & {"kicker", "eyebrow"}:
+                n += 1
+        per_page.append(n)
+    for idx, n in enumerate(per_page, 1):
+        if n > 2:
+            out.append({
+                "rule": "Q11", "slide": idx, "offset": 0,
+                "excerpt": f"{n} kicker/eyebrow labels on one page",
+                "message": (f"slide {idx} carries {n} kicker/eyebrow labels - at most 2 per page; "
+                            f"one small label is a signal, several are decoration"),
+                "measured": {"count": n, "per_page_budget": 2}})
+    total = sum(per_page)
+    if total > len(slides):
+        out.append({
+            "rule": "Q11", "slide": 1, "offset": 0,
+            "excerpt": f"{total} kicker/eyebrow labels across {len(slides)} pages",
+            "message": (f"the deck carries {total} kicker/eyebrow labels over {len(slides)} pages - "
+                        f"more labels than pages; drop some so the pattern does not read as a template"),
+            "measured": {"total": total, "pages": len(slides)}})
+    return out
+
+
+# Q12 reads the caption contract with `figure` removed: a plain `<figure>` used to be an
+# implicit chart exemption (any accent wall could hide inside one). The chart exemption is now
+# an explicit opt-in — a `data-chart` / `data-graphic` subtree — so Q1/Q2 keep the shipped
+# caption contract while Q12 stops treating `<figure>` as a chart marker.
+_CAPTION_ANCESTORS_Q12 = _CAPTION_ANCESTORS - frozenset({"figure"})
+
+def _is_caption_q12(node: dict[str, object]) -> bool:
+    """The caption exemption for Q12, minus the `<figure>` implicit chart exemption."""
+    if set(node["class_list"]) & _CAPTION_CLASSES:  # type: ignore[arg-type]
+        return True
+    if str(node["tag"]).lower() in _CAPTION_TAGS:
+        return True
+    slot = str(node["attrs_map"].get("data-slot", "")).lower()  # type: ignore[union-attr]
+    if slot in _CAPTION_SLOTS:
+        return True
+    cur = node["parent"]
+    while cur is not None:
+        if str(cur["tag"]).lower() in _CAPTION_ANCESTORS_Q12:  # type: ignore[union-attr]
+            return True
+        cur = cur["parent"]  # type: ignore[union-attr]
+    return False
+
+def _explicit_chart_root(node: dict[str, object]) -> dict[str, object] | None:
+    """Nearest self-or-ancestor carrying the explicit `data-chart` / `data-graphic` opt-in."""
+    cur: dict[str, object] | None = node
+    while cur is not None:
+        attrs = cur["attrs_map"]  # type: ignore[union-attr]
+        if "data-chart" in attrs or "data-graphic" in attrs:  # type: ignore[operator]
+            return cur
+        cur = cur["parent"]  # type: ignore[assignment]
+    return None
+
+def _wears_accent(node: dict[str, object], rules: list[dict[str, object]],
+                  custom: dict[str, str], accent: tuple[float, float, float, float]) -> bool:
+    """True when the element's own declarations paint the resolved accent token."""
+    merged = _decls_of(node, rules, custom)
+    return any(_color_wears(merged.get(prop, (None, None))[0], accent, custom)
+               for prop in _ACCENT_PROPS)
+
+def _accent_overuse_findings(slides: list[tuple[str, int]], rules: list[dict[str, object]],
+                             custom: dict[str, str],
+                             variant: str = "") -> list[dict[str, object]]:
+    """Q12: more than 3 accent units on a page (wsC 4.1).
+
+    The accent is the resolved `--accent` token; a gradient stop counts. An explicit
+    `data-chart` / `data-graphic` subtree is ONE accent unit no matter how many nodes (or inline
+    `<svg>` internals) it paints: the opt-in is the only chart exemption, a bare `<figure>` is
+    not one. Captions and decorative nodes are exempt, exactly as the contrast gate exempts
+    them, except that `<figure>` no longer stands in for a chart marker.
+    """
+    out: list[dict[str, object]] = []
+    accent = _parse_css_color(custom.get("--accent"), custom)
+    if accent is None:
+        return out
+    for idx, (slide_html, _start) in enumerate(slides, 1):
+        root = _element_nodes(slide_html, ancestors=canvas_ancestors(variant))
+        count = 0
+        counted_charts: set[int] = set()
+        for node in _content_nodes(root):
+            chart = _explicit_chart_root(node)
+            if chart is not None:
+                key = id(chart)
+                if key in counted_charts:
+                    continue
+                counted_charts.add(key)
+                if any(_wears_accent(n, rules, custom, accent) for n in _iter_nodes(chart)):
+                    count += 1
+                continue
+            if str(node["tag"]).lower() in _SVG_INTERNAL_TAGS:
+                continue
+            merged = _decls_of(node, rules, custom)
+            if _is_caption_q12(node) or _is_decorative(node, merged):
+                continue
+            if _wears_accent(node, rules, custom, accent):
+                count += 1
+        if count > 3:
+            out.append({
+                "rule": "Q12", "slide": idx, "offset": 0,
+                "excerpt": f"{count} accent elements on one page",
+                "message": (f"slide {idx} paints {count} elements with the accent colour - the "
+                            f"60-30-10 rule keeps the accent to <=3 per page; keep it for the one "
+                            f"thing that matters"),
+                "measured": {"accent": _hex_color(accent), "count": count, "budget": 3}})
+    return out
+
+
+def _type_level_findings(slides: list[tuple[str, int]], rules: list[dict[str, object]],
+                         custom: dict[str, str],
+                         variant: str = "") -> list[dict[str, object]]:
+    """Q13: fewer than 3 distinct font sizes on a page (wsC 2.2).
+
+    Distinct resolved sizes of the page's text leaves. A two-level page (title + body) is
+    the classic generated tell; the type scale wants display / subhead / body / caption. A
+    page that declares no font-size of its own (every leaf inherits one value) is skipped: its
+    type levels cannot be judged here - the same fail-open rule the contrast gate uses for an
+    unresolvable colour.
+    """
+    out: list[dict[str, object]] = []
+    for idx, (slide_html, _start) in enumerate(slides, 1):
+        root = _element_nodes(slide_html, ancestors=canvas_ancestors(variant))
+        sizes: set[float] = set()
+        declared = 0
+        for node in _content_nodes(root):
+            if not _text_leaf(node):
+                continue
+            merged = _decls_of(node, rules, custom)
+            fs_val, _src = _type_values(merged, custom).get("font-size", (None, None))
+            own = bool(fs_val)
+            fs = _font_size_px(fs_val) if fs_val else _font_size_of(node, rules, custom)
+            if fs is not None:
+                sizes.add(round(fs, 2))
+            if own:
+                declared += 1
+        if declared and sizes and len(sizes) < 3:
+            out.append({
+                "rule": "Q13", "slide": idx, "offset": 0,
+                "excerpt": f"only {len(sizes)} distinct font size(s) on the page",
+                "message": (f"slide {idx} uses just {len(sizes)} distinct font size(s) "
+                            f"({', '.join(f'{s:g}px' for s in sorted(sizes))}) - build a type scale "
+                            f"with at least 3 levels (display / subhead / body)"),
+                "measured": {"sizes": sorted(sizes), "count": len(sizes), "required": 3}})
+    return out
+
+
+def _grid_conformance_findings(slides: list[tuple[str, int]],
+                               author_rules: list[dict[str, object]],
+                               custom: dict[str, str],
+                               variant: str = "") -> list[dict[str, object]]:
+    """Q14: an author margin/padding/gap that is not on the 8pt grid (wsC 3.1).
+
+    Only the deck's OWN spacing is read (inline styles + the author's `<style>` blocks);
+    the inlined design system is excluded, so the gate judges the generated content, not
+    `assets/base.css`. A value that is not a single provable length (auto/calc/%/var) is
+    skipped rather than guessed.
+    """
+    out: list[dict[str, object]] = []
+    allowed = sorted(GRID_8PT)
+    for idx, (slide_html, _start) in enumerate(slides, 1):
+        root = _element_nodes(slide_html, ancestors=canvas_ancestors(variant))
+        offenders: list[dict[str, object]] = []
+        for node in _content_nodes(root):
+            inline = css_declarations(unescape(_style_attr(str(node["attrs"]))))
+            merged = _merged_declarations(node, author_rules, inline, custom, chains=True)
+            for prop in _SPACE_PROPS:
+                value, src = merged.get(prop, (None, None))
+                if not value:
+                    continue
+                for n in _px_tokens(value):
+                    if n and n not in GRID_8PT:
+                        offenders.append({"property": prop, "value": _strip_important(value),
+                                          "px": n, "source": src})
+        if offenders:
+            sample = offenders[:6]
+            shown = ", ".join(f"{o['property']}:{o['value']}" for o in sample)
+            out.append({
+                "rule": "Q14", "slide": idx, "offset": 0,
+                "excerpt": f"{len(offenders)} off-grid spacing value(s): {shown}",
+                "message": (f"slide {idx} sets {len(offenders)} margin/padding/gap value(s) off the "
+                            f"8pt grid ({shown}) - snap them to {{4, 8, 12, 16, 24, 32, 40, 48, 64, "
+                            f"80, 96, 128, 160}}"),
+                "measured": {"count": len(offenders), "values": sample, "grid": allowed}})
+    return out
+
+
+def _offset_parent(node: dict[str, object], rules: list[dict[str, object]],
+                   custom: dict[str, str]) -> dict[str, object] | None:
+    """The nearest ancestor that establishes a containing block (position != static), or None.
+
+    An absolutely positioned element resolves `top/left` against its nearest positioned ancestor,
+    not against the slide, so Q15 must find that ancestor before it can turn an offset into a
+    canvas coordinate. A node whose offset parent is an inner box (`.step`, a card, ...) is skipped:
+    its pixels are relative to that box and the safe-margin maths would be wrong.
+    """
+    cur = node.get("parent")
+    while cur is not None:
+        tag = str(cur["tag"]).lower()
+        if not tag:
+            return None  # the synthetic root / document: no positioned box
+        pos = str(_decls_of(cur, rules, custom).get("position", (None, None))[0]
+                  or "").strip().lower()
+        if pos in ("absolute", "relative", "fixed", "sticky"):
+            return cur
+        cur = cur.get("parent")
+    return None
+
+
+def _safe_margin_findings(slides: list[tuple[str, int]], rules: list[dict[str, object]],
+                          custom: dict[str, str],
+                          variant: str = "") -> list[dict[str, object]]:
+    """Q15: an absolutely positioned text block enters the safe margin (wsC 3.4).
+
+    `.slide{position:absolute;inset:0;padding:72px 96px}` is the containing block for a direct
+    child, so the block's own offset is measured on top of that padding. Only a node whose offset
+    parent *is* the slide is measured (an inner positioned box makes the maths wrong); pixels the
+    gate cannot prove (percentage / auto / unresolved var) are not guessed, and a `::before`/
+    `::after` rule is never read as the element's own box: the pseudo-element rules are filtered
+    out of `rules` before this walk (see `_targets_pseudo_element`).
+    """
+    out: list[dict[str, object]] = []
+    for idx, (slide_html, _start) in enumerate(slides, 1):
+        root = _element_nodes(slide_html, ancestors=canvas_ancestors(variant))
+        section = next((c for c in root["children"]  # type: ignore[arg-type]
+                        if str(c["tag"]).lower() == "section"), None)
+        if section is None:
+            continue
+        for node in _content_nodes(root):
+            if node is section or not _text_leaf(node):
+                continue
+            if _offset_parent(node, rules, custom) is not section:
+                continue
+            merged = _decls_of(node, rules, custom)
+            pos = str(merged.get("position", (None, None))[0] or "").strip().lower()
+            if pos not in ("absolute", "fixed"):
+                continue
+            left = _first_px(merged.get("left", (None, None))[0])
+            right = _first_px(merged.get("right", (None, None))[0])
+            top = _first_px(merged.get("top", (None, None))[0])
+            bottom = _first_px(merged.get("bottom", (None, None))[0])
+            height = _first_px(merged.get("height", (None, None))[0])
+            margin_left = _first_px(merged.get("margin-left", (None, None))[0]) or 0.0
+            margin_top = _first_px(merged.get("margin-top", (None, None))[0]) or 0.0
+            checks: list[tuple[str, float, float]] = []  # (axis, measured, required)
+            if left is not None:
+                checks.append(("left", _SLIDE_PAD_X + left + margin_left, SAFE_MARGIN_LEFT))
+            elif right is not None:
+                checks.append(("right", _SLIDE_PAD_X + right, SAFE_MARGIN_RIGHT))
+            if top is not None:
+                y = _SLIDE_PAD_Y + top + margin_top
+                checks.append(("top", y, SAFE_MARGIN_TOP))
+                if height is not None:
+                    checks.append(("bottom", _CANVAS_H - y - height, SAFE_MARGIN_BOTTOM))
+            elif bottom is not None:
+                checks.append(("bottom", _SLIDE_PAD_Y + bottom, SAFE_MARGIN_BOTTOM))
+            for axis, measured, required in checks:
+                if axis == "left" and measured < required - 0.5:
+                    out.append({
+                        "rule": "Q15", "slide": idx, "offset": 0,
+                        "excerpt": f"text block left edge at {measured:g}px (< {required:g}px)",
+                        "message": (f"slide {idx}: an absolutely positioned text block sits "
+                                    f"{measured:g}px from the left edge, inside the {required:g}px "
+                                    f"safe margin - keep text out of the edge zone"),
+                        "measured": {"axis": axis, "position_px": round(measured, 1),
+                                     "required_px": required,
+                                     "overflow_px": round(required - measured, 1)}})
+                elif axis == "top" and measured < required - 0.5:
+                    out.append({
+                        "rule": "Q15", "slide": idx, "offset": 0,
+                        "excerpt": f"text block top edge at {measured:g}px (< {required:g}px)",
+                        "message": (f"slide {idx}: an absolutely positioned text block sits "
+                                    f"{measured:g}px from the top edge, inside the {required:g}px "
+                                    f"safe margin - keep text out of the edge zone"),
+                        "measured": {"axis": axis, "position_px": round(measured, 1),
+                                     "required_px": required,
+                                     "overflow_px": round(required - measured, 1)}})
+                elif axis == "right" and measured < required - 0.5:
+                    out.append({
+                        "rule": "Q15", "slide": idx, "offset": 0,
+                        "excerpt": f"text block right offset {measured:g}px (< {required:g}px)",
+                        "message": (f"slide {idx}: an absolutely positioned text block leaves only "
+                                    f"{measured:g}px to the right edge, inside the {required:g}px safe "
+                                    f"margin"),
+                        "measured": {"axis": axis, "position_px": round(measured, 1),
+                                     "required_px": required,
+                                     "overflow_px": round(required - measured, 1)}})
+                elif axis == "bottom" and measured < required - 0.5:
+                    out.append({
+                        "rule": "Q15", "slide": idx, "offset": 0,
+                        "excerpt": f"text block bottom gap {measured:g}px (< {required:g}px)",
+                        "message": (f"slide {idx}: an absolutely positioned text block keeps only "
+                                    f"{measured:g}px to the bottom edge, inside the {required:g}px "
+                                    f"safe zone"),
+                        "measured": {"axis": axis, "position_px": round(measured, 1),
+                                     "required_px": required,
+                                     "overflow_px": round(required - measured, 1)}})
+    return out
+
+
+def _design_gate_findings(html: str, slides: list[tuple[str, int]], custom: dict[str, str],
+                          rules: list[dict[str, object]],
+                          author_rules: list[dict[str, object]],
+                          variant: str = "") -> list[dict[str, object]]:
+    """Q9-Q15 in one pass (pseudo-element rules already filtered out by the caller)."""
+    out: list[dict[str, object]] = []
+    out.extend(_uniform_bullet_findings(slides))
+    out.extend(_density_monotony_findings(slides))
+    out.extend(_eyebrow_overuse_findings(slides))
+    out.extend(_accent_overuse_findings(slides, rules, custom, variant))
+    out.extend(_type_level_findings(slides, rules, custom, variant))
+    out.extend(_grid_conformance_findings(slides, author_rules, custom, variant))
+    out.extend(_safe_margin_findings(slides, rules, custom, variant))
+    return out
+
 
 def quality_findings(html: str, slides: list[tuple[str, int]], custom: dict[str, str],
                      rules: list[dict[str, object]], is_template: bool = False,
                      author_rules: list[dict[str, object]] | None = None) -> list[dict[str, object]]:
-    """Run the Q1-Q8 gates in one pass. Empty list = every quality gate passed.
+    """Run the Q1-Q15 gates in one pass. Empty list = every quality gate passed.
 
-    `is_template=True` (a file under the skill's own `templates/` corpus) skips **Q3 only**: the
-    shipped catalog examples are reference material the design system ships, and
-    `check_consistency.py` already owns their accounting through the `[H1-VIOLATION]` marker. Q1/Q2
-    (legibility) and Q4 (content) still run on them; a generated deck is never under `templates/`,
-    so Q3 still gates real output.
+    `is_template=True` (a file under the skill's own `templates/` corpus) skips **Q3** and the
+    Q9-Q15 design gates: the shipped catalog examples are reference material the design system
+    ships, and `check_consistency.py` already owns their accounting through the
+    `[H1-VIOLATION]` marker. Q1/Q2 (legibility) and Q4 (content) still run on them; a generated
+    deck is never under `templates/`, so Q3 still gates real output.
+
+    The Q9-Q15 gates additionally require the deck to be *assembled* (the inlined design system
+    carries the `html-ppt ::` banner). A bare single-page file links `assets/base.css`, so its
+    cascade and colour tokens are not resolvable here; that is the same allow-list Q8 uses, and it
+    keeps the catalog accounting with `check_consistency.py`.
     """
     out: list[dict[str, object]] = []
     if not slides:
         return out
+    variant = deck_variant(html)
     # Quality gates ask "what paints in the element's own box"; pseudo-element rules are filtered so a
     # `::before` decoration is never read as the element's background/text colour (the H rules keep
     # them for anti-evasion - see `_targets_pseudo_element`).
     rules = [r for r in rules if not _targets_pseudo_element(r)]
+    author = author_rules if author_rules is not None else css_class_rules(html)
     fallback = _parse_css_color(custom.get("--bg"), custom)
     has_bg = fallback is not None
     if has_bg:
-        out.extend(_contrast_findings(slides, custom, rules, fallback))
-    out.extend(_type_findings(slides, custom, rules, has_bg))
+        out.extend(_contrast_findings(slides, custom, rules, fallback, variant))
+    out.extend(_type_findings(slides, custom, rules, has_bg, variant))
     if not is_template:
         out.extend(_diversity_findings(slides))
+        # Q9-Q15 (aesthetic thresholds): only on an assembled deck, where the design-system
+        # tokens and the real cascade are present. A bare template is left to check_consistency.
+        if DESIGN_SYSTEM_BANNER in html:
+            out.extend(_design_gate_findings(html, slides, custom, rules, author, variant))
     out.extend(_content_findings(slides))
     # Q5-Q8: Chinese/Latin typography. They run on templates too: a raw template cannot
     # resolve the linked base.css, so the gates stay quiet there on their own, while an
     # inline Chinese violation in the file itself is still caught.
-    out.extend(_cjk_findings(slides, custom, rules,
-                             author_rules if author_rules is not None else css_class_rules(html),
-                             html))
+    out.extend(_cjk_findings(slides, custom, rules, author, html, variant))
     return out
 
 
@@ -2531,6 +3097,8 @@ SEVERITY_OF = {
     "H3a": "major", "H3b": "major", "H3c": "major", "H4": "major", "H7": "major", "H8": "major",
     "Q1": "major", "Q2": "major", "Q3": "major", "Q4": "major",
     "Q5": "major", "Q6": "major", "Q7": "major", "Q8": "major",
+    "Q9": "major", "Q10": "major", "Q11": "major", "Q12": "major",
+    "Q13": "major", "Q14": "major", "Q15": "major",
 }
 FIX_CLASS_OF = {
     "H1": "markup", "H2": "markup", "H3a": "type", "H3b": "type",
@@ -2538,6 +3106,8 @@ FIX_CLASS_OF = {
     "H6": "type", "H7": "markup", "H8": "type",
     "Q1": "color", "Q2": "type", "Q3": "layout", "Q4": "content",
     "Q5": "type", "Q6": "type", "Q7": "type", "Q8": "type",
+    "Q9": "layout", "Q10": "layout", "Q11": "content", "Q12": "color",
+    "Q13": "type", "Q14": "layout", "Q15": "layout",
 }
 FIX_HINTS = {
     "H1": "remove the gradient text (background-clip:text) and use one solid token colour, e.g. style=\"color:var(--fg)\"",
@@ -2559,6 +3129,13 @@ FIX_HINTS = {
     "Q6": "drop the negative letter-spacing on the Chinese title (letter-spacing:var(--tracking-display-cjk) resets it to 0); tighten Latin only, or use weight/size for emphasis",
     "Q7": "add a Chinese family to the body stack (var(--font-body) already carries 'Noto Sans SC'); a Latin-only stack lets each OS pick its own Chinese fallback",
     "Q8": "let text-autospace add the CJK/Latin gap (the design system sets text-autospace:normal on body); do not override it with no-autospace on a mixed >28px run",
+    "Q9": "break the run: turn at least one of the pages into a claim, a diagram or a metric page so three consecutive pages are not the same bullet list",
+    "Q10": "introduce a density step (a hero number, a full-bleed figure, a short statement page) so neighbouring pages differ by more than 10% richness",
+    "Q11": "keep at most 2 kicker/eyebrow labels per page and no more labels than pages - one small label is a signal, several are decoration",
+    "Q12": "keep the accent to <=3 elements per page (60-30-10): paint the one thing that matters and let the rest use --text-2 / --border",
+    "Q13": "add type levels (display / subhead / body / caption) using the theme scale (var(--fs-h1) / --fs-body / --fs-caption); two sizes on a page is the generated tell",
+    "Q14": "snap every margin/padding/gap to the 8pt grid {4, 8, 12, 16, 24, 32, 40, 48, 64, 80, 96, 128, 160} (1-2px is only for borders)",
+    "Q15": "move the absolutely positioned text block inside the safe margins (>=96px left/right, >=72px top, >=40px clear at the bottom)",
 }
 
 def _authored_slide_of(slides: list[tuple[str, int]], joined_offset: int) -> int:
@@ -2585,7 +3162,7 @@ def lint_records(html: str, filename: str) -> list[dict[str, object]]:
     measured}.
 
     `message` is the exact string the human/report output always printed; the extra fields are
-    what `--json` / `--fix-plan` expose (`measured` carries the numbers the Q1-Q8 gates computed,
+    what `--json` / `--fix-plan` expose (`measured` carries the numbers the Q1-Q15 gates computed,
     e.g. the contrast ratio and both hex colours). Kept in one traversal so the two views cannot
     drift.
     """
@@ -2813,7 +3390,8 @@ def lint_records(html: str, filename: str) -> list[dict[str, object]]:
                 f'{problem.description} - fix: {problem.suggested_fix}',
                 slide_no, offset, f'{problem.rule} {problem.slot}')
 
-    # Q1-Q8: the aesthetic gates (contrast / type scale / diversity / AI-filler) and the CJK
+    # Q1-Q15: the aesthetic gates (contrast / type scale / diversity / AI-filler), the numeric
+    # design thresholds (Q9-Q15) and the CJK
     # typography gates (Q5-Q8). They share the
     # anti-evasion declarations reader, so a violation moved into a class, a CSS escape, an HTML
     # entity or a `!important` is still the declaration the gate reads.
@@ -2899,7 +3477,7 @@ def _json_result(path: Path, html: str) -> dict[str, object]:
 
 def main() -> None:
     reconfigure_stdio()
-    ap = argparse.ArgumentParser(description="Lint an html-deck file against H1-H8 (fail-closed)")
+    ap = argparse.ArgumentParser(description="Lint an html-deck file against H1-H8 and Q1-Q15 (fail-closed)")
     ap.add_argument("files", nargs="+", type=Path, help="HTML file(s) to lint")
     ap.add_argument("--limit", type=int, default=0, help="max files to report per rule (0=10)")
     ap.add_argument("--json", action="store_true",

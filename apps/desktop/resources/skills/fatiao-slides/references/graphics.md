@@ -1,10 +1,14 @@
 # Graphics — inline SVG, and how it survives export
 
-The 27 families are mostly typography. A slides of five text pages reads as plain no matter how good the
+The 37 families are mostly typography. A slides of five text pages reads as plain no matter how good the
 type is; **a figure is what makes a page look designed.** This file is the vocabulary and the rules.
 
 Anchors to copy: `templates/single-page/chart-bars.html` · `chart-trend.html` · `matrix-2x2.html` ·
-`stack-layers.html`. Open the file whose shape matches your idea and adapt its numbers.
+`stack-layers.html` · `mindmap.html` · `gantt.html`. Open the file whose shape matches your idea and adapt its numbers.
+
+When a figure legitimately paints more than three accent elements (a chart's own marks), mark its
+wrapper with `data-chart` (or `data-graphic`) so the Q12 gate counts it as **one** accent unit instead
+of one per element — the gate is an explicit opt-in and no longer exempts a bare `<figure>`.
 
 ## The export contract (why inline SVG, and what it costs)
 

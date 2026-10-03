@@ -33,7 +33,7 @@ the source of truth and HTML the derived artifact, or the other way round.
     {
       "id": "s_001",
       "page": 1,                    // data-page; the render writes it back
-      "family": "hero-number",      // one of the 27 families, see layouts.md
+      "family": "hero-number",      // one of the 37 families, see layouts.md
       "prefix": "\n  ",             // whitespace before the section (round-trip fidelity)
       "source": "<section …>…</section>",  // the emitted markup; a hand-written JSON may omit it
       "blocks": [

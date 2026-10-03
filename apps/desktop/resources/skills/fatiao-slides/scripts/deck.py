@@ -74,7 +74,7 @@ DOC_MAX_BYTES = 24 * 1024 * 1024
 SUBCOMMANDS = frozenset({
     "doctor", "stats", "themes", "layouts", "scaffold", "fit", "lint",
     "inline", "check", "review", "regress", "emit", "render",
-    "restyle", "swap", "pages",
+    "restyle", "swap", "pages", "plan",
 })
 
 # `<img src>` was the only shape the R16 gate parsed, so the documented logo
@@ -847,6 +847,10 @@ def cmd_scaffold(args: argparse.Namespace) -> int:
         rest += ["--audience", args.audience]
     if args.layout:
         rest += ["--layout", args.layout]
+    if getattr(args, "plan", None):
+        rest += ["--plan", str(args.plan)]
+    if getattr(args, "variant", None):
+        rest += ["--variant", args.variant]
     if args.out:
         rest += ["--out", str(args.out)]
     return _forward("assemble_deck.py", rest, "deck.py scaffold")
@@ -1208,6 +1212,8 @@ def _forward_cmd(argv: list[str]) -> int | None:
     if not argv:
         return None
     cmd, rest = argv[0], list(argv[1:])
+    if cmd == "plan":
+        return _forward("assemble_deck.py", ["plan", *rest], "deck.py plan")
     if cmd == "fit":
         return _forward("slotfit.py", rest, "deck.py fit")
     if cmd == "review":
@@ -1244,6 +1250,8 @@ def main() -> None:
     p_sc.add_argument("--theme")
     p_sc.add_argument("--audience")
     p_sc.add_argument("--layout")
+    p_sc.add_argument("--plan", type=Path, help="consume a plan.json written by `plan`")
+    p_sc.add_argument("--variant", help="deck variant: editorial / brutalist / soft / paper / boardroom / signal")
     p_sc.add_argument("--out", type=Path)
     p_li = sub.add_parser("lint")
     p_li.add_argument("rest", nargs=argparse.REMAINDER)
@@ -1273,6 +1281,7 @@ def main() -> None:
     p_pg.add_argument("--out", type=Path, help="output path (default: <stem>.pages.html)")
     p_pg.add_argument("--in-place", action="store_true", help="overwrite the input file")
     for name, help_text in (
+        ("plan", "plan the page sequence: --audience X [--pages N] [--out plan.json] [--seed N] (assemble_deck.py)"),
         ("fit", "slot contracts: list / report / validate (slotfit.py)"),
         ("review", "render / record / finalize delivery gate (review.py)"),
         ("emit", "HTML -> block JSON: emit [json] FILE [--measured R] [--out J] (deckjson.py)"),

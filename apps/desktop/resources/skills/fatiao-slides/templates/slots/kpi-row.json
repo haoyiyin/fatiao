@@ -2,17 +2,120 @@
   "family": "kpi-row",
   "template": "templates/single-page/kpi-row.html",
   "slots": [
-    {"id": "heading", "required": true, "kind": "text", "max_chars": 22, "max_lines": 2, "role": "headline", "token": "--text-1"},
-    {"id": "lede", "required": false, "kind": "text", "max_chars": 48, "max_lines": 2, "role": "lede", "token": "--text-2"},
-    {"id": "metric-a-label", "required": true, "kind": "text", "max_chars": 12, "max_lines": 1, "role": "label", "token": "--text-3"},
-    {"id": "metric-a-value", "required": true, "kind": "text", "max_chars": 12, "max_lines": 1, "role": "value", "token": "--accent"},
-    {"id": "metric-a-note", "required": false, "kind": "text", "max_chars": 34, "max_lines": 2, "role": "support", "token": "--text-2"},
-    {"id": "metric-b-label", "required": true, "kind": "text", "max_chars": 12, "max_lines": 1, "role": "label", "token": "--text-3"},
-    {"id": "metric-b-value", "required": true, "kind": "text", "max_chars": 10, "max_lines": 1, "role": "value", "token": "--text-1"},
-    {"id": "metric-b-note", "required": false, "kind": "text", "max_chars": 30, "max_lines": 2, "role": "support", "token": "--text-2"},
-    {"id": "metric-c-label", "required": false, "kind": "text", "max_chars": 12, "max_lines": 1, "role": "label", "token": "--text-3"},
-    {"id": "metric-c-value", "required": false, "kind": "text", "max_chars": 10, "max_lines": 1, "role": "value", "token": "--text-1"},
-    {"id": "metric-c-note", "required": false, "kind": "text", "max_chars": 30, "max_lines": 2, "role": "support", "token": "--text-2"}
+    {
+      "id": "heading",
+      "required": true,
+      "kind": "text",
+      "max_chars": 22,
+      "max_lines": 2,
+      "role": "headline",
+      "token": "--text-1"
+    },
+    {
+      "id": "lede",
+      "required": false,
+      "kind": "text",
+      "max_chars": 48,
+      "max_lines": 2,
+      "role": "lede",
+      "token": "--text-2"
+    },
+    {
+      "id": "metric-a-label",
+      "required": true,
+      "kind": "text",
+      "max_chars": 12,
+      "max_lines": 1,
+      "role": "label",
+      "token": "--text-3"
+    },
+    {
+      "id": "metric-a-value",
+      "required": true,
+      "kind": "text",
+      "max_chars": 12,
+      "max_lines": 1,
+      "role": "value",
+      "token": "--accent"
+    },
+    {
+      "id": "metric-a-note",
+      "required": false,
+      "kind": "text",
+      "max_chars": 34,
+      "max_lines": 2,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "metric-b-label",
+      "required": true,
+      "kind": "text",
+      "max_chars": 12,
+      "max_lines": 1,
+      "role": "label",
+      "token": "--text-3"
+    },
+    {
+      "id": "metric-b-value",
+      "required": true,
+      "kind": "text",
+      "max_chars": 10,
+      "max_lines": 1,
+      "role": "value",
+      "token": "--text-1"
+    },
+    {
+      "id": "metric-b-note",
+      "required": false,
+      "kind": "text",
+      "max_chars": 30,
+      "max_lines": 2,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "metric-c-label",
+      "required": false,
+      "kind": "text",
+      "max_chars": 12,
+      "max_lines": 1,
+      "role": "label",
+      "token": "--text-3"
+    },
+    {
+      "id": "metric-c-value",
+      "required": false,
+      "kind": "text",
+      "max_chars": 10,
+      "max_lines": 1,
+      "role": "value",
+      "token": "--text-1"
+    },
+    {
+      "id": "metric-c-note",
+      "required": false,
+      "kind": "text",
+      "max_chars": 30,
+      "max_lines": 2,
+      "role": "support",
+      "token": "--text-2"
+    }
   ],
-  "capacity": {"fill_ratio_min": 0.3, "fill_ratio_max": 0.85}
+  "counts": {
+    "metrics": {
+      "min": 1,
+      "max": 3,
+      "default": 3
+    }
+  },
+  "fixed": [
+    "heading",
+    "metric-a-label",
+    "metric-a-value"
+  ],
+  "capacity": {
+    "fill_ratio_min": 0.3,
+    "fill_ratio_max": 0.85
+  }
 }

@@ -589,5 +589,78 @@ check("template drift: the surviving slot still gets its copy", "H" in drift.htm
 check("the drift guard is inert on the shipped templates",
       slotfit.fill("hero-number", {"metric": "999", "headline": "H"}).problems == ())
 
+# ── §5 B: enumerable-array counts (min/max) are part of the contract ─────
+# Every contract may declare `counts` (how many cards/stages/nodes a page carries)
+# and `fixed` (slots that may not be dropped). The engine answers "does this length
+# fit?" and an out-of-range length is a major finding, never a silent pass.
+import contextlib as _contextlib  # noqa: E402
+import io as _io  # noqa: E402
+import os as _os  # noqa: E402
+import assemble_deck as assemble  # noqa: E402
+
+_counted = [f for f in FAMILIES if (slotfit.family_spec(f).get("counts") or {})]
+check("every contract declares at least one enumerable count (spec B)",
+      len(_counted) == len(FAMILIES), str(sorted(set(FAMILIES) - set(_counted))))
+for family in FAMILIES:
+    spec = slotfit.family_spec(family)
+    fixed = spec.get("fixed")
+    check(f"{family}: fixed names only declared slots",
+          fixed is None or set(fixed) <= {s["id"] for s in spec["slots"]}, str(fixed))
+    ranges = spec.get("counts") or {}
+    for name, rng in ranges.items():
+        check(f"{family}: count {name!r} is a sane range",
+              0 <= rng["min"] <= rng["max"] and rng["min"] <= rng.get("default", rng["min"]) <= rng["max"],
+              str(rng))
+    if ranges:
+        name, rng = next(iter(ranges.items()))
+        # in-range -> clean; below min / above max -> major (the reverse proof: the two
+        # length mutations must flip the verdict).
+        mid = rng["default"] if "default" in rng else rng["min"]
+        check(f"{family}: count {name!r} at {mid} is accepted",
+              slotfit.count_problems({name: mid}, family) == [],
+              str(slotfit.count_problems({name: mid}, family)))
+        if rng["min"] > 0:
+            low = slotfit.count_problems({name: rng["min"] - 1}, family)
+            check(f"{family}: count {name!r} below min is major",
+                  any(p.rule == "count.min" and p.severity == "major" for p in low), str(low))
+        over = slotfit.count_problems({name: rng["max"] + 1}, family)
+        check(f"{family}: count {name!r} above max is major",
+              any(p.rule == "count.max" and p.severity == "major" for p in over), str(over))
+    check(f"{family}: unknown count name is minor, not a crash",
+          any(p.rule == "count.unknown" and p.severity == "minor"
+              for p in slotfit.count_problems({"nope": 1}, family)),
+          str(slotfit.count_problems({"nope": 1}, family)))
+
+# ── §5 C: the role table is only meaningful with >= 2 families per role ──
+check("every narrative role maps to >= 2 different families",
+      all(len(assemble.ROLE_CANDIDATES.get(role, ())) >= 2 for role in assemble.ROLES),
+      str({r: len(assemble.ROLE_CANDIDATES.get(r, ())) for r in assemble.ROLES}))
+
+# ── §5 A.1/item 3: a chapter divider must never open or close a deck ──────
+check("section-break is not a cover candidate",
+      "section-break" not in assemble.ROLE_CANDIDATES["cover"])
+check("section-break is not a closing candidate",
+      "section-break" not in assemble.ROLE_CANDIDATES["closing"])
+check("the cover/closing pools name the title/call-to-action templates",
+      "cover" in assemble.ROLE_CANDIDATES["cover"] and "cta" in assemble.ROLE_CANDIDATES["closing"])
+
+_plan_cwd = Path(tempfile.mkdtemp(prefix="fatiao-slotfit-plan-"))
+_saved_cwd = _os.getcwd()
+try:
+    _os.chdir(_plan_cwd)
+    for _aud in assemble.AUDIENCES:
+        with _contextlib.redirect_stderr(_io.StringIO()):
+            _plan = assemble.make_plan(_aud, 8, seed=3)
+        _first = _plan["pages"][0]["family"]
+        _last = _plan["pages"][-1]["family"]
+        check(f"{_aud}: page 1 is never section-break", _first != "section-break", _first)
+        check(f"{_aud}: last page is never section-break", _last != "section-break", _last)
+        check(f"{_aud}: page 1 is a cover-role family",
+              _first in assemble.ROLE_CANDIDATES["cover"], _first)
+        check(f"{_aud}: last page is a closing-role family",
+              _last in assemble.ROLE_CANDIDATES["closing"], _last)
+finally:
+    _os.chdir(_saved_cwd)
+
 print("\ntest_slotfit: " + ("OK" if failures == 0 else f"{failures} FAILED"))
 sys.exit(1 if failures else 0)

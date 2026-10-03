@@ -9,6 +9,8 @@ CSS file in `assets/themes/` that declares, as a whole:
   (`--tracking-display`, `--tracking-kicker`);
 * the surface voice (radius / shadow);
 * a chart palette (`--chart-1` … `--chart-4`);
+* a **layout language**: the four non-colour axes in the next section, plus the
+  six `data-variant` overrides of them;
 * one `Strictly avoid:` line in the header comment naming what makes *this*
   theme ugly—the trap to walk around when filling slides with content.
 
@@ -20,6 +22,95 @@ There are **52 themes**; **38 of the 52 themes carry their own display face**
 (a `--font-display` that is not `var(--font-sans)`), and the other 14 inherit
 the body face. `deck.py stats` prints both numbers (`themes=52 display_face=38`),
 so the catalog below and the code cannot drift apart.
+
+## A theme is a language, not only a palette
+
+Colour was the visible axis and the least important one: 52 palettes that change
+nothing else are 52 ways to say "different hex, same page". Since P3 every theme
+also declares **four or more non-colour axes**, each one a `--vp-*` token plus a
+rule that consumes it, so the axis moves real pixels rather than merely existing:
+
+| axis | token(s) | what it changes |
+|---|---|---|
+| **density** | `--vp-pad-y`, `--vp-pad-x` | the `.slide` safe area: how much canvas the content may use. Tight padding = dense, busy page; loose padding = calm, editorial page. |
+| **rhythm** | `--vp-gap` | the vertical rhythm between stacked blocks (`.stack > * + *`). Small gaps bind a block together; large gaps split the page into statements. |
+| **measure** | `--vp-measure` | the max line length of a `.lede` in px, i.e. how wide body copy runs. 960–1240px keeps 20–28 Chinese characters per line. |
+| **card form** | `--vp-card-rule`, `--vp-card-ink`, `--vp-card-pad`, `--vp-radius` | the card's edge: heavy ink rule / hairline / no border, plus its internal padding. |
+| **decoration** | `--vp-rule-w`, `--vp-rule-ink` | the accent rule (`.divider-accent`): a wide banner, a hairline, or a short tick. |
+| **image treatment** | `--vp-scrim` | the opacity of the `.img-scrim` gradient over a photo — how strongly the image is veiled under text. |
+
+A theme that sets no axis but colour still passes lint, but it will look like
+every other theme in the catalog: prefer the ones whose default axis values are
+distinct (wide density + tight measure is a completely different page from tight
+density + wide measure, at the same hex).
+
+## Variants — one theme, six design languages
+
+`data-variant` on the deck root (`<div class="deck" data-variant="…">`)
+re-tunes the axes for one deck, without touching the palette's identity. The
+vocabulary is **frozen**: exactly these six values, no others.
+
+`data-variant` is not a spacing preset. **P3 shipped six variants that an
+independent visual review could not tell apart** ("mostly the same layout with
+subtle tonal/spacing modifications; editorial vs brutalist you could not tell
+apart without labels"). P3-bis re-cut them so each is a *design language* — a
+combination of safe area, rhythm, sortable type scale, card form, decoration and
+image treatment — and `tests/test_themes.py` asserts the spread, not merely that
+"some axis changed":
+
+| variant | design language | safe area (y/x) | rhythm (gap/measure) | display | body | card form | decoration | image |
+|---|---|---|---|---|---|---|---|---|
+| *(unset)* | the theme's own voice | theme default | theme default | `var(--fs-h1)` | theme default | theme default | theme default | theme default |
+| set `editorial` | magazine / long-form argument | 48/160 | 32 / 1152 | **1.30×** | 20px | hairline bottom rule, radius 0, `space-between` | hairline top **and** bottom + long 140px accent rule | .74 |
+| set `brutalist` | manifesto / loud statement | 48/64 | 16 / 1504 | **1.55×** | 24px | 4px ink border, radius 0, `flex-start` | 16px full-width top **bar** + 12px accent block | .90 |
+| set `soft` | friendly product / onboarding | 96/128 | 32 / 960 | **1.00×** | 26px | borderless, radius **32**, `center` | **none** (accent tick 48px only) | .76 |
+| set `paper` | report / print-like document | 80/128 | 24 / 1120 | **1.12×** | 22px | hairline, radius 4, `center` | double hairline top rule (5px band) | .78 |
+| set `boardroom` | executive update / decision memo | 64/96 | 16 / 1280 | **0.85×** | 18px | 1px strong border, radius 8, `flex-start` | **none** (full-width hairline rule) | .82 |
+| set `signal` | data / alert / "look here" | 48/80 | 16 / 1400 | **1.40×** | 20px | 3px accent border, radius 0, `space-between` | 16px full-height left band **and** 16px top band | .86 |
+
+(pad/measure in px; the display multiplier is `calc(var(--fs-h1) × k)` so a theme
+whose headlines run large keeps that voice; `--vp-body` is an absolute px floor,
+never below the Q2 legibility floor of 16px. The numbers are the same in every
+theme by design: the variant is the *vocabulary*, the theme's own defaults are
+its *voice* — a variant moves geometry, type scale and decoration, never colour.)
+
+Six axes, measured across the six variants (this is the table the test asserts):
+
+| axis | token(s) | the span the six must clear |
+|---|---|---|
+| density | `--vp-pad-y`, `--vp-pad-x` | max − min of `--vp-pad-x` ≥ **96px** |
+| scale | `--vp-h1`, `--vp-body` | display max/min ≥ **1.15×**, body ≥ **1.10×**, body ≥ 16px |
+| card form | `--vp-radius` | one variant ≤ **4px** and one ≥ **20px** |
+| decoration | `.slide::before/::after` rules | one variant adds ≥1, one adds **none** |
+| density (rendered) | real blank band | max blank% spread ≥ **25%** |
+| vocabulary | any two variants | differ on ≥ **3** of the six axes |
+
+How the contract behaves:
+
+* **unset is exactly today.** Every `--vp-*` default is the value the theme
+  already shipped (the theme's own `.slide` padding, its own divider width, its
+  own `--radius`), so omitting `data-variant` renders the pre-P3 file unchanged —
+  proven by rendering the same scaffold twice and comparing the PNG **hashes**
+  (byte-identical, not just "same size").
+* **all six degrade.** A variant the theme does not specially tune still resolves
+  through the `:root` defaults and the `[data-variant]` rules, so no variant is
+  ever an empty stylesheet.
+* **a variant never declares a colour.** No `[data-variant=…]` rule sets `color`
+  or a colour-valued property to a literal: the decorative bands read
+  `var(--vp-rule-ink)` / `var(--vp-card-ink)`. That is why the Q1 contrast gate
+  cannot move because of a variant, and the assertion that proves it stays.
+* **the spread is measured, not asserted by proxy.** `tests/test_themes.py`
+  renders `quote-large` in all six variants, for three temperaments, and requires
+  the max blank-band spread ≥ 25%. If the six ever collapse back into six
+  spacings, that render assertion goes red even though "each overrides ≥1 axis"
+  still passes.
+
+```bash
+# one theme, two species — the deck-level attribute is the only difference
+bash "$SKILL/deck.sh" scaffold --audience exec --theme grotesk-bone --out a.html
+# then set data-variant on the deck root and re-render
+#   <div class="deck" data-variant="brutalist">
+```
 
 ## Card fields
 
@@ -143,13 +234,45 @@ bash "$SKILL/deck.sh" themes          # every theme id, sorted
 ```
 
 Themes only override the `:root` tokens in `assets/base.css`. Never edit a theme
-to adjust one page—change the page's markup instead.
+to adjust one page—change the page's markup instead (or set `data-variant`, which
+is a per-deck knob rather than a per-page one).
 
-## How to extend
+## How to write a new theme
 
-Copy an existing theme, rename it, and set the whole card: palette,
-`--font-display`/`--font-body`, `--fs-h1` and the rest of the scale,
-`--tracking-display`, radius/shadow, `--chart-1`…`--chart-4`, plus a header
-`Strictly avoid:` line. Only use a face that `assets/fonts.css` imports or a
-system family. Keep each theme under ~120 lines and prefer tokens to new
-selectors.
+A new theme is a copy of an existing file plus its own decisions, in this order:
+
+1. **Copy a neighbour, rename it.** `cp assets/themes/grotesk-bone.css
+   assets/themes/my-theme.css`. The file name (minus `.css`) is the id used by
+   `--theme`, `deck.py themes` and the column this catalog checks, so no other
+   registry needs touching. `tests/test_themes.py` picks it up by globbing.
+2. **Set the palette.** Every token: backgrounds/surfaces/ink, accents, semantic
+   colours, `--grad`/`--grad-soft` (two stops and an angle only — a 3-stop
+   gradient silently flattens in the PPTX export), radius and shadow.
+3. **Set the type.** An explicit `--font-display` (distinct from `--font-body`
+   if you want the theme to read as designed rather than quiet), `--font-body`
+   ending in a CJK family, `--fs-h1`, `--tracking-display`, and the
+   `--chart-1`…`--chart-4` series.
+4. **Set the layout language.** The `--vp-*` block must (a) keep the theme's own
+   `.slide` padding / divider width / radius as the **defaults**, so an unset
+   deck is unchanged, and (b) give each of the six frozen variants its own
+   values. Copy the six `[data-variant=…]` lines and re-tune them to the theme's
+   temperament. A variant must be a *design language*, not a nudge: across the
+   six, `--vp-pad-x` spans ≥96px, the display scale spans ≥1.15× (body ≥1.10×,
+   never below 16px), a radius reaches ≤4px and ≥20px, at least one variant adds
+   a decoration and one adds none, and the rendered blank-band spread is ≥25%.
+   `tests/test_themes.py` measures all of that on `quote-large`, so a theme
+   whose six variants only differ by padding fails the render assertion. Do not
+   add a seventh value, rename one, or let a variant declare a colour — the
+   vocabulary is frozen and linted.
+5. **Write the `Strictly avoid:` line.** One line in the header comment naming
+   the trap this theme must not fall into.
+6. **Run the gates.** `"$SKILL/deck.sh" lint assets/themes/my-theme.css` for the
+   H/Q rules, and the skill's own suite via its selfcheck (which resolves the
+   interpreter, unlike a bare `python`). `tests/test_themes.py` proves the axes,
+   the six variants, the unchanged palette digest, the safe-area/scale/radius/
+   decoration spans and the rendered density spread.
+   Two different variants of the new theme must render to measurably different
+   `review render` geometry; if they do not, the axis you tuned is not wired.
+
+Keep each theme under ~120 lines and prefer tokens to new selectors. Only use a
+face that `assets/fonts.css` imports or a system family.

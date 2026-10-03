@@ -4,19 +4,19 @@
 <link rel="stylesheet" href="../../assets/base.css">
 <link rel="stylesheet" id="theme-link" href="../../assets/themes/minimal-white.css">
 <style>
-.pc{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:30px}
-.pc .card h3{display:flex;align-items:center;gap:10px}
+.pc{display:grid;grid-template-columns:1fr 1fr;gap:32px;margin-top:32px}
+.pc .card h3{display:flex;align-items:center;gap:12px}
 .pc .card h3 .b{display:inline-flex;width:36px;height:36px;border-radius:10px;align-items:center;justify-content:center;font-size:20px}
 .pc .pro h3 .b{background:color-mix(in srgb,var(--good) 18%,transparent);color:var(--good)}
 .pc .con h3 .b{background:color-mix(in srgb,var(--bad) 18%,transparent);color:var(--bad)}
-.pc ul{padding-left:22px;line-height:1.8;color:var(--text-2)}
+.pc ul{padding-left:24px;line-height:1.8;color:var(--text-2)}
 .pc .pro{border-top:3px solid var(--good)}
 .pc .con{border-top:3px solid var(--bad)}
 </style>
 </head><body class="single">
-<div class="deck"><section class="slide is-active" data-title="Pros Cons">
+<div class="deck"><section class="slide is-active" data-title="Pros Cons" data-family="pros-cons">
   <p class="kicker">Trade-offs · 诚实的取舍</p>
-  <h2 class="h2">纯 HTML 演讲：好在哪里，痛在哪里</h2>
+  <h2 class="h2" data-slot="heading">纯 HTML 演讲：好在哪里，痛在哪里</h2>
   <div class="pc">
     <div class="card pro"><h3><span class="b">✓</span> 好处</h3>
       <ul><li>零构建：一个文件就能跑</li><li>可 diff：Git 友好，好 review</li><li>可编程：动效自由定制</li><li>可分发：URL / PDF / PNG 都行</li></ul>

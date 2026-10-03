@@ -1,4 +1,4 @@
-# Layouts catalog — 27 families
+# Layouts catalog — 37 families
 
 Every layout lives in `templates/single-page/<slug>.html` as a fully
 functional standalone page (1920×1080). Open any file directly in Chrome to
@@ -9,7 +9,7 @@ theme + animations).
 
 Demo copy is intentionally generic — no fake-precise numbers claimed as facts.
 
-## The 27
+## The 37
 
 | # | slug | name | family | when to use | anti-example |
 |---|---|---|---|---|---|
@@ -40,6 +40,16 @@ Demo copy is intentionally generic — no fake-precise numbers claimed as facts.
 | 25 | `quote-portrait` | Quote Portrait | quote | A sentence in a named person's voice, next to their portrait frame | A quote trapped in an equal-padding card |
 | 26 | `timeline-vertical` | Timeline Vertical | timeline | 3–5 past events read top to bottom, present emphasised | A horizontal row of equal cards |
 | 27 | `code-diff` | Code Diff | code | One before/after pair of short code or config lines | Two full files side by side |
+| 28 | `cover` | Cover | cover | Alternate title page — editorial left column, keeps the title alone | Centred kicker + giant title + four pills |
+| 29 | `cta` | CTA | closing | Alternate closer — one verb, one link, no confetti | "Thank you" wallpaper |
+| 30 | `table` | Table | table | A dense 5–6×6 table — numbers you need to compare | Every cell bordered and centred like an Excel screenshot |
+| 31 | `comparison` | Comparison | compare | Before → after, two leaning columns | Two identical cards pretending to be neutral |
+| 32 | `big-quote` | Big Quote | quote | One pull-quote plus its attribution | A quote trapped in an equal-padding card |
+| 33 | `mindmap` | Mindmap | diagram | A centre concept with 3–8 branches | Four equal cards labelled "theme/layout/runtime" |
+| 34 | `process-steps` | Process Steps | process | 2–4 numbered steps in a horizontal row | A vertical four-card list |
+| 35 | `pros-cons` | Pros / Cons | compare | An honest two-column trade-off | A table pretending to be neutral |
+| 36 | `todo-checklist` | Checklist | list | A 1–8 item launch checklist with states | Bullets with no state |
+| 37 | `gantt` | Gantt | timeline | 1–6 parallel tracks over 12 weeks | A bar chart with no time axis |
 
 **File map** (slug → theme used for the demo render):
 
@@ -50,22 +60,22 @@ Demo copy is intentionally generic — no fake-precise numbers claimed as facts.
 `roadmap`→`soft-pastel`, `cta-closing`→`catppuccin-latte`, `flow-pipeline`→`pitch-deck-vc`,
 `section-break`→`magazine-bold`.
 
-The seven narrative families ship with a `data-family` marker, a slot contract and the same house
+Eighteen of them ship a slot contract, a `data-family` marker and the same house
 rules as the rest (1920×1080, token colours only, no animation, no `<link>`/script).
 
 
 ## How to pick
 
-- **Opener** → `cover-split` (only once)
+- **Opener** → `cover-split` or `cover`
 - **One number** → `hero-number`
-- **Two numbers / before-after** → `dual-compare` or `compare-weighted` (equal weight vs. weight toward the new)
+- **Two numbers / before-after** → `dual-compare`, `comparison` or `compare-weighted` (equal weight vs. two leaning columns vs. weight toward the new)
 - **Claim + proof** → `asym-2-1`
 - **Mood photo** → `bleed-image`
-- **Human voice** → `quote-large`
-- **Steps / pipeline** → `steps-vertical` or `flow-pipeline` (vertical prose vs. horizontal pipeline)
-- **Past** → `timeline-h`; **Future** → `roadmap`
+- **Human voice** → `quote-large` or `big-quote`
+- **Steps / pipeline** → `steps-vertical`, `process-steps` or `flow-pipeline`
+- **Past** → `timeline-h` / `timeline`; **Plan over time** → `gantt`; **Future** → `roadmap`
 - **N images** → `mosaic` (one big) vs. `bleed-image` (full-bleed single)
-- **Table** → `table-sparse`
+- **Table** → `table-sparse` (airy) or `table` (dense)
 - **Contents / agenda** → `agenda`
 - **Several metrics, unequal** → `kpi-row`
 - **Conversion stages** → `funnel`
@@ -73,17 +83,46 @@ rules as the rest (1920×1080, token colours only, no animation, no `<link>`/scr
 - **Named voice + portrait** → `quote-portrait`
 - **Events down the page** → `timeline-vertical`
 - **Code** → `terminal` (one block) or `code-diff` (before/after)
+- **Trade-off** → `pros-cons`
+- **Checklist** → `todo-checklist`
+- **Concept map** → `mindmap`
 - **Chapter break** → `section-break`
-- **Closer** → `cta-closing`
+- **Closer** → `cta-closing` or `cta`
+
+## Roles
+
+A role is what a page does in the argument, not what it looks like — the planner (`deck.py plan`)
+picks a family per role. `assemble_deck.ROLE_CANDIDATES` is the machine-readable table; this is the
+human one. Every role names **at least two** different families (a role with one family is not a
+role, it is a family), so a planner can never fall back to the same page twice.
+
+| role | what the page does | candidate families (best fit first) |
+|---|---|---|
+| `cover` | opens the deck with the thesis | `cover-split`, `cover` |
+| `agenda` | lists what is coming | `agenda`, `roadmap`, `steps-vertical` |
+| `claim` | states the one thing to remember | `asym-2-1`, `section-break`, `quote-large`, `dual-compare` |
+| `evidence` | proves the claim (table, code, list) | `table-sparse`, `terminal`, `code-diff`, `steps-vertical`, `mosaic`, `table`, `process-steps`, `todo-checklist` |
+| `diagram` | draws a relationship | `stack-layers`, `matrix-2x2`, `funnel`, `pyramid`, `chart-trend`, `chart-bars`, `mindmap`, `process-steps` |
+| `metric` | one number or several, weighted | `hero-number`, `kpi-row`, `chart-bars`, `chart-trend` |
+| `comparison` | holds two things side by side | `dual-compare`, `matrix-2x2`, `table-sparse`, `table`, `pros-cons`, `comparison` |
+| `timeline` | orders events in time | `timeline-h`, `timeline-vertical`, `roadmap`, `funnel`, `pyramid`, `gantt` |
+| `quote` | a human voice | `quote-large`, `quote-portrait`, `section-break`, `big-quote` |
+| `closing` | lands the action | `cta-closing`, `cta`, `quote-large` |
+
+A chapter divider (`section-break`) is deliberately **not** a `cover` or `closing` candidate: its
+copy is a chapter remit, so a deck that opens or closes on it has no thesis and no call to action.
+`tests/test_slotfit.py` asserts page 1 and the last page of every audience plan are never it.
 
 ## Slot contracts (constrained copy)
 
-`hero-number`, `asym-2-1` and the seven narrative families above ship a **slot contract**
-under `templates/slots/<family>.json`: the text elements carry `data-slot` ids, each has a
-copy ceiling, and `scripts/slotfit.py` (through `deck.py fit list|report|validate`)
-answers whether the copy still fits the box it is typed into. Prefer that path for every
-family that has a contract — it is the only one that can prove the page still fits before
-a render.
+Eighteen families ship a **slot contract** under `templates/slots/<family>.json`: the text
+elements carry `data-slot` ids, each has a copy ceiling, and `scripts/slotfit.py` (through
+`deck.py fit list|report|validate|counts`) answers whether the copy still fits the box it is
+typed into. Prefer that path for every family that has a contract — it is the only one that
+can prove the page still fits before a render.
+Each contract may also declare `counts` (how many cards/stages/nodes the page carries, with a
+min/max/default) and `fixed` (slots that may not be dropped); `deck.py fit counts <family>
+counts.json` fails when a length is outside its range.
 Contract shape, engine semantics and the fix order: `references/slots.md`.
 `deck.py fit list` prints the families that have a contract today.
 
@@ -119,7 +158,7 @@ not be used as the first page or as a repeating pattern:
 | `image-grid.html` | Uniform bento — prefer `mosaic` (asymmetric) or `bleed-image` |
 | `chart-bar.html` / `chart-line.html` / `chart-pie.html` / `chart-radar.html` | Hand-drawn `div` bars/lines — PPTX cannot carry values from them. Prefer the inline SVG charts (`chart-bars`, `chart-trend`) from `references/graphics.md` |
 | `code.html` | Generic `pre` — prefer `terminal` for demo copy |
-| `thanks.html` / `cta.html` | Gradient headline — prefer the editorial `cta-closing` / `section-break` closers |
+| `thanks.html` | Gradient headline — prefer the editorial `cta-closing` / `cta` closers |
 
 If you must use a deprecated file for a legacy slides, correct the hard violations first:
 replace `gradient-text` with `color:var(--accent)`, remove `box-shadow` / `backdrop-filter` duplicates, remove raw hex in slide markup, and fix type with `line-height≥1.15` for `≥48px`.

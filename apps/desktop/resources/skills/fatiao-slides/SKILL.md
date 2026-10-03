@@ -7,9 +7,9 @@ license: MIT (html-ppt design system by lewis) + Fatiao editor contract
 # Presentations are HTML (html-ppt inside Fatiao — 1920×1080 + runtime)
 
 Design system from [html-ppt](https://github.com/lewislulu/html-ppt-skill)
-(MIT, lewis): **52 themes** (38 of them carry their own display face), **27 families**,
+(MIT, lewis): **52 themes** (38 of them carry their own display face), **37 families**,
 **61 single-page layouts**, **14 full decks**, token CSS. Every count here is measured —
-`deck.py stats` prints them (`themes=52 display_face=38 families=27 single_page=61
+`deck.py stats` prints them (`themes=52 display_face=38 families=37 single_page=61
 full_decks=14`). Fatiao's WebDeckEditor runs it natively at **1920×1080 with runtime**.
 
 | html-ppt (browser) | Fatiao WebDeckEditor |
@@ -122,7 +122,7 @@ The `assemble_deck.py` starter already follows all six; build your slides the sa
    `write` tool is denied there and `artifact.import` cannot read it, so a deck built there can never reach the
    chat (the assembler now refuses such a path and prints the correct call). Deliverables — the deck,
    exports, scratch files — all belong in your session cwd; import them by their path relative to it.
-   That inlines `assets/base.css` + the theme + `assets/fonts.css` and already uses `data-page` and an inlined `<script>` runtime. It ships **five pages in five different families** (`cover-split`, `hero-number`, `asym-2-1`, `steps-vertical`, `cta-closing`) — replace the copy, keep the families (see §Composition). Layout ideas: copy inner markup from `templates/single-page/<slug>.html` — all 27 families are catalogued in `references/layouts.md`: the composition pages first, then the chart/diagram families, then the narrative ones.
+   That inlines `assets/base.css` + the theme + `assets/fonts.css` and already uses `data-page` and an inlined `<script>` runtime. It ships **five pages in five different families** (`cover-split`, `hero-number`, `asym-2-1`, `steps-vertical`, `cta-closing`) — replace the copy, keep the families (see §Composition). Layout ideas: copy inner markup from `templates/single-page/<slug>.html` — all 37 families are catalogued in `references/layouts.md`: the composition pages first, then the chart/diagram families, then the narrative ones.
 5. **Tokens, not raw hex** for colours: `var(--bg)`, `var(--text-1)`, `var(--accent)`, `var(--grad)`, `var(--surface)`. Themes only override `:root`. See H4 in `references/constraints.md`.
 6. **Images:** draft `<img src="assets/shot.png" alt="…">`, then `deck.py inline slides.html` (≤4 MB each, ≤24 MB total; `deck.py check` fails on an un-inlined or alt-less `<img>` — a `srcset`-only one counts). The same gate and the same `inline` pass also cover, quoted or not: a relative `data-logo`, a `srcset` candidate on `<img>` or `<source>` (comma-separated forms included), an SVG `<image href>`, a CSS `url(...)`, a `<video poster>`, an `<input type=image src>` and a legacy `background=`; a local `<link rel=stylesheet href>` / `<script src>` / other file type is refused by `check` like the render gate refuses it — a reference `inline` cannot rewrite (unknown type, over budget) is reported with that reason instead of an `inline` hint. Never `read` the file after inlining.
 7. **Motion: none.** Animations are not shipped — they cannot be exported (the PDF is one screenshot per page, the PPTX is a static picture per figure), so do not author `data-anim`, `anim-*` classes, animation CSS or canvas FX. The resting frame must already be the finished design.
@@ -190,9 +190,9 @@ scripts accept (these are the only seven valid names).
 `glassmorphism`, `rainbow-gradient`, `soft-pastel`, `solarized-light`, `sunset-warm`. Three quiet themes
 differ in palette, not in type — which is exactly what makes slides feel identical.
 
-### The 27 families
+### The 37 families
 
-**The 27 are the 23 family pages plus `chart-bars`, `chart-trend`, `matrix-2x2`, `stack-layers`** — the four graphic layouts close the set. `references/layouts.md` documents each one with a when-to-use and an anti-example.
+**The 37 are the 23 family pages plus `chart-bars`, `chart-trend`, `matrix-2x2`, `stack-layers`, `cover`, `cta`, `table`, `comparison`, `big-quote`, `mindmap`, `process-steps`, `pros-cons`, `todo-checklist`, `gantt`** — the four graphic layouts plus the ten templates wired up by issue #7. `references/layouts.md` documents each one with a when-to-use and an anti-example.
 
 **HARD rules are H1–H8** (export) **and Q1–Q8** (quality: contrast, type scale, diversity/density, content lint, and the four Chinese/Latin typography gates — `references/constraints.md`, `references/typography.md`); H5 (a `.deck` canvas must exist), H6 (font whitelist), H7 (charts are native inline SVG) and H8 (slot-contract capacity) are enforced with the same fail-closed severity as the other hard rules. Everything else below is guidance — taste, not a lint failure. See `references/constraints.md` for the WHY behind each hard rule.
 
@@ -225,6 +225,16 @@ differ in palette, not in type — which is exactly what makes slides feel ident
 | 25 | `quote-portrait` | quote | a sentence in a named person's voice, next to their portrait frame | a quote trapped in an equal-padding card |
 | 26 | `timeline-vertical` | timeline | 3–5 past events read top to bottom, present emphasised | a horizontal row of equal cards |
 | 27 | `code-diff` | code | one before/after pair of short code or config lines | two full files side by side |
+| 28 | `cover` | cover | alternate title page — editorial left column | centred title + pills |
+| 29 | `cta` | closing | alternate closer — one verb + a link | "Thank you" wallpaper |
+| 30 | `table` | table | a dense 5–6×6 table (numbers to compare) | every cell bordered and centred |
+| 31 | `comparison` | compare | before → after, two leaning columns | two identical cards |
+| 32 | `big-quote` | quote | one pull-quote with an attribution | quote trapped in a card |
+| 33 | `mindmap` | diagram | a centre concept with 3–8 branches | four equal cards |
+| 34 | `process-steps` | process | 2–4 numbered steps in a row | a vertical 4-card list |
+| 35 | `pros-cons` | compare | honest two-column trade-off | a table pretending to be neutral |
+| 36 | `todo-checklist` | list | a 1–8 item launch checklist | bullets with no state |
+| 37 | `gantt` | timeline | 1–6 parallel tracks over 12 weeks | a bar chart with no time axis |
 
 Full table with anti-examples: `references/layouts.md`.
 
