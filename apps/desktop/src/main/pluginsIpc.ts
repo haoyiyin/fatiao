@@ -14,9 +14,9 @@ import {
 import { readPluginManifestFile } from './pluginManifest'
 import { collectEnabledPluginLocales } from './pluginLocales'
 import {
-  getAnyPlugin,
   getAnyPluginDetail,
   listAllPlugins,
+  removablePluginSlug,
   removeAnyPlugin,
   setAnyPluginEnabled,
 } from './pluginHost/registry'
@@ -244,11 +244,15 @@ export function registerPluginsIpc(
         if (!parsed.success) {
           return failure(formatZodError(parsed.error))
         }
-        const row = getAnyPlugin(dataRoot, parsed.data.pluginId)
-        if (!row) {
+        // Resolve the slug against the plugins root itself: a leftover dir with
+        // a missing/invalid plugin.json does not load as a row (getAnyPlugin →
+        // null) but is a real directory the user must be able to uninstall.
+        // removablePluginSlug keeps the safe-slug + path-jail guarantees.
+        const slug = removablePluginSlug(dataRoot, parsed.data.pluginId)
+        if (!slug) {
           return failure('Plugin not found')
         }
-        await removeAnyPlugin(dataRoot, parsed.data.pluginId)
+        await removeAnyPlugin(dataRoot, slug)
         void syncPluginProviders(dataRoot)
           .then(() => notifyProvidersChanged())
           .catch(() => { /* runtime not ready */ })

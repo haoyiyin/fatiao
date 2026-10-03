@@ -41,6 +41,8 @@ const {
   removePlugin,
   getPlugin,
   getPluginDetail,
+  getPluginDetailAny,
+  parsePluginId,
   setPluginConfig,
   resolvePluginModelConfigKey,
   resolvePluginChatModel,
@@ -2230,6 +2232,51 @@ check(badCapMsg.includes('plugin manifest invalid'), 'unknown capability error n
   )
   await disposePackBackend('race')
   rmSync(raceRoot, { recursive: true, force: true })
+}
+
+// ── stale / invalid plugin dirs stay removable (「清单无效」 rows) ─────────
+// A leftover dir (failed/partial delete: no plugin.json, or schema-invalid)
+// does not load as a row, but it is a real directory the UI must uninstall.
+{
+  const staleRoot = mkdtempSync(join(tmpdir(), 'pluginsStoreStale-'))
+  const stalePlugins = join(staleRoot, 'agent', 'plugins')
+  const leftoverDir = join(stalePlugins, 'local-ai')
+  fs.mkdirSync(leftoverDir, { recursive: true })
+  fs.writeFileSync(join(leftoverDir, 'cache.bin'), 'x')
+  const invalidDir = join(stalePlugins, 'broken-pack')
+  fs.mkdirSync(invalidDir, { recursive: true })
+  fs.writeFileSync(join(invalidDir, 'plugin.json'), JSON.stringify({ name: 42 }))
+
+  check(parsePluginId('plugin:local-ai') === 'local-ai', 'stale: parsePluginId strips plugin: prefix')
+  check(parsePluginId('local-ai') === 'local-ai', 'stale: parsePluginId accepts bare safe slug')
+  check(parsePluginId('../evil') === null, 'stale: parsePluginId rejects traversal')
+
+  const listed = listPlugins(staleRoot)
+  const localAi = listed.find((r) => r.slug === 'local-ai')
+  const broken = listed.find((r) => r.slug === 'broken-pack')
+  check(
+    localAi?.loadError === 'plugin.json missing',
+    'stale: leftover dir surfaces with loadError',
+  )
+  check(!!broken?.loadError, 'stale: invalid manifest surfaces with loadError')
+  check(getPlugin(staleRoot, 'local-ai') === null, 'stale: getPlugin stays null for a leftover')
+  const staleDetail = getPluginDetailAny(staleRoot, 'local-ai')
+  check(
+    staleDetail?.loadError === 'plugin.json missing' && staleDetail.options.length === 0,
+    'stale: getPluginDetailAny returns honest loadError detail',
+  )
+  check(getPluginDetailAny(staleRoot, 'nope') === null, 'stale: getPluginDetailAny null for absent slug')
+
+  await removePlugin(staleRoot, 'plugin:local-ai')
+  check(!fs.existsSync(leftoverDir), 'stale: removePlugin deletes a leftover dir')
+  await removePlugin(staleRoot, 'broken-pack')
+  check(!fs.existsSync(invalidDir), 'stale: removePlugin deletes an invalid-manifest dir')
+  const staleTomb = JSON.parse(fs.readFileSync(join(stalePlugins, 'uninstalled.json'), 'utf-8'))
+  check(
+    staleTomb.includes('local-ai') && staleTomb.includes('broken-pack'),
+    'stale: removals tombstone both slugs',
+  )
+  rmSync(staleRoot, { recursive: true, force: true })
 }
 
 rmSync(dataRoot, { recursive: true, force: true })

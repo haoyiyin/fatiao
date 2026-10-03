@@ -614,7 +614,7 @@ export function readPluginProvider(pluginDir: string): PluginProvider | null {
   }
 }
 
-function parsePluginId(pluginIdOrSlug: string): string | null {
+export function parsePluginId(pluginIdOrSlug: string): string | null {
   const prefixed = /^plugin:([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(pluginIdOrSlug)
   if (prefixed) return prefixed[1]
   if (isSafeSlug(pluginIdOrSlug)) return pluginIdOrSlug
@@ -737,6 +737,27 @@ function readPluginRow(
     toolsCount: toolNames.length,
     toolNames: toolNames.map((t) => `plugin.${slug}.${t}`),
     capabilities: manifest.capabilities,
+  }
+}
+
+/**
+ * Row for a plugin directory that EXISTS on disk but does not load (missing or
+ * schema-invalid plugin.json). `listPlugins` surfaces these as 「清单无效」 rows;
+ * the row must stay uninstallable — the dir is a real leftover, not a phantom.
+ */
+export function invalidPluginRow(
+  pluginDir: string,
+  slug: string,
+  enabled = false,
+): PluginRow {
+  return {
+    pluginId: `plugin:${slug}`,
+    slug,
+    name: slug,
+    enabled,
+    toolsCount: 0,
+    toolNames: [],
+    loadError: readPluginManifestFailure(pluginDir) ?? 'invalid manifest',
   }
 }
 
@@ -1002,19 +1023,7 @@ export function listPlugins(dataRoot: string): PluginRow[] {
       continue
     }
     const row = readPluginRow(pluginDir, ent.name, disabled)
-    if (row) {
-      rows.push(row)
-    } else {
-      rows.push({
-        pluginId: `plugin:${ent.name}`,
-        slug: ent.name,
-        name: ent.name,
-        enabled: false,
-        toolsCount: 0,
-        toolNames: [],
-        loadError: readPluginManifestFailure(pluginDir) ?? 'invalid manifest',
-      })
-    }
+    rows.push(row ?? invalidPluginRow(pluginDir, ent.name))
   }
   return rows
 }
@@ -1040,6 +1049,26 @@ export function getPluginDetail(dataRoot: string, pluginIdOrSlug: string): Plugi
     options,
     config: filterConfig(options, readPluginConfig(pluginDir)),
   }
+}
+
+/**
+ * Detail for any real plugin DIRECTORY, including a leftover whose manifest is
+ * missing/invalid. `plugins:get` resolves row clicks through this so a stale
+ * row reports its `loadError` instead of a misleading "Plugin not found".
+ * Returns null only when no directory exists for the slug.
+ */
+export function getPluginDetailAny(
+  dataRoot: string,
+  pluginIdOrSlug: string,
+): PluginDetail | null {
+  const existing = getPluginDetail(dataRoot, pluginIdOrSlug)
+  if (existing) return existing
+  const slug = parsePluginId(pluginIdOrSlug)
+  if (!slug) return null
+  const pluginDir = resolvePluginDir(dataRoot, slug)
+  if (!pluginDir) return null
+  const enabled = !readDisabled(dataRoot).has(slug)
+  return { ...invalidPluginRow(pluginDir, slug, enabled), options: [], config: {} }
 }
 
 export function authorPlugin(
@@ -1322,7 +1351,10 @@ function removePluginDir(dir: string): void {
     }
   }
   if (existsSync(dir)) {
-    console.warn(`[plugins] pack dir still exists after removal attempts: ${dir}`)
+    // A locked handle (win32 native .node / vendor payload, AV scan) can leave
+    // the directory behind. Surface it instead of reporting a silent success:
+    // the caller must not claim {removed:true} for a row that is still on disk.
+    throw new Error(`Failed to delete plugin directory (still present): ${dir}`)
   }
 }
 

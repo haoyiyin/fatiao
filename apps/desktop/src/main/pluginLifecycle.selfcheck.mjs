@@ -14,7 +14,7 @@
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { join as joinPath, join, resolve } from 'node:path'
-import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
 registerHooks({
@@ -39,6 +39,7 @@ const {
   authorPlugin,
   listPlugins,
   getPlugin,
+  getPluginDetailAny,
   removePlugin,
   setPluginEnabled,
   listEnabledPluginUi,
@@ -178,6 +179,24 @@ check(
   'f. resetLocaleOverlays() → listLocales back to [zh, en]',
 )
 
+// ── h. stale / invalid dirs stay removable (「清单无效」 rows) ──
+// A leftover dir (partial delete: no plugin.json, or schema-invalid manifest)
+// does not load as a row, but it is a real directory the user must uninstall.
+const staleDir = join(pluginsRoot(dataRoot), 'local-ai')
+mkdirSync(staleDir, { recursive: true })
+writeFileSync(join(staleDir, 'stale.bin'), 'x')
+check(
+  listPlugins(dataRoot).find((r) => r.slug === 'local-ai')?.loadError === 'plugin.json missing',
+  'h. leftover dir surfaces as a row with loadError',
+)
+check(getPlugin(dataRoot, 'local-ai') === null, 'h. getPlugin stays null for a leftover')
+check(
+  getPluginDetailAny(dataRoot, 'local-ai')?.loadError === 'plugin.json missing',
+  'h. getPluginDetailAny returns an honest loadError detail',
+)
+await removePlugin(dataRoot, 'plugin:local-ai')
+check(!existsSync(staleDir), 'h. removePlugin deletes a leftover dir')
+
 // ── g. static lifecycle assertions (source inspection) ──
 // Prove the plugin-remove lifecycle runs disposers and awaits disk removal by
 // inspecting the real sources: registry.ts must runDispose before removePlugin,
@@ -202,8 +221,18 @@ const ipcSrc = readFileSync(
   'utf-8',
 )
 check(
-  /await removeAnyPlugin\(dataRoot, parsed\.data\.pluginId\)/.test(ipcSrc),
+  /await removeAnyPlugin\(dataRoot, slug\)/.test(ipcSrc),
   'g. plugins:remove handler awaits removeAnyPlugin',
+)
+// Stale-row fix: the remove handler must resolve against the plugins root
+// itself (removablePluginSlug) — gating on getAnyPlugin blocked leftover dirs.
+check(
+  /removablePluginSlug\(dataRoot, parsed\.data\.pluginId\)/.test(ipcSrc),
+  'g. plugins:remove resolves target via removablePluginSlug (leftover-aware)',
+)
+check(
+  registrySrc.includes('export function removablePluginSlug'),
+  'g. registry exports removablePluginSlug',
 )
 
 rmSync(dataRoot, { recursive: true, force: true })
