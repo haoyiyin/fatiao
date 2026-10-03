@@ -5,7 +5,7 @@
  *
  * WHY: the darwin port added behaviour that is invisible on Windows and easy to
  * delete by accident — a Steam-depot-shaped package target, TCC usage strings,
- * menu-bar assets, a pinned (and integrity-gated) embedding wheel, a kernel
+ * menu-bar assets, a pure-Node knowledge runtime, a kernel
  * sandbox profile, a test-only Steam bypass, and a native-path rewrite for
  * libraries loaded through app.asar. Each of those was verified once by hand.
  * This file makes them re-verifiable in one fast, dependency-free command, so a
@@ -142,26 +142,27 @@ section('tray template assets')
   eq(d2.h, 32, 'trayTemplate@2x.png is 32px tall')
 }
 
-// ── (3) knowledge: pinned + integrity-gated embedding wheel ──────────────────
-section('knowledge KB (llama-cpp-python pin + integrity gate)')
+// ── (3) knowledge: pure-Node runtime (no Python sidecar) ─────────────────────
+section('knowledge KB (pure-Node runtime)')
 {
   const backend = read('apps/desktop/resources/plugins/knowledge/backend.js')
-  const reqs = read('apps/desktop/resources/plugins/knowledge/kb-service/requirements.txt')
+  const code = backend.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:])\/\/[^\n]*/g, '$1 ')
   check(
-    /LLAMA_CPP_PIN\s*=\s*'llama-cpp-python==0\.3\.29'/.test(backend),
-    'backend.js pins llama-cpp-python==0.3.29 (unpinned resolves to a CORRUPT wheel on darwin-arm64)',
+    !/\bpython\b/i.test(code) && !/uvicorn/i.test(code) && !/\bvenv\b/i.test(code) && !/\bpip\b/i.test(code),
+    'backend.js has no Python/venv/pip literals',
+  )
+  check(!/spawn(Sync)?\s*\(/.test(code), 'backend.js spawns no process')
+  check(
+    existsSync(join(REPO, 'apps/desktop/resources/plugins/knowledge/kb-node/index.mjs')),
+    'kb-node runtime is present',
   )
   check(
-    /^llama-cpp-python==0\.3\.29$/m.test(reqs),
-    'requirements.txt pins the same version (single source of truth for the sidecar)',
+    existsSync(join(REPO, 'apps/desktop/resources/plugins/knowledge/kb-node/vendor.cjs')),
+    'kb-node/vendor.cjs loader is present',
   )
   check(
-    /testzip|Bad CRC|BadZipFile/.test(backend),
-    'backend.js gates the wheel with a zip-integrity check before install',
-  )
-  check(
-    /EXTRA_INDEX_URL\s*=\s*'https:\/\/abetlen\.github\.io\/llama-cpp-python\/whl\/cpu'/.test(backend),
-    'backend.js still uses the cpu wheel index the pin was verified against',
+    !existsSync(join(REPO, 'apps/desktop/resources/plugins/knowledge/kb-service')),
+    'kb-service/ (Python sidecar) is gone',
   )
 }
 

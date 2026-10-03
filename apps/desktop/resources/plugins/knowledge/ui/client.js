@@ -330,7 +330,9 @@ return (ctx) => {
     }, [kb.files, draftRemoveIds])
 
     const pendingCount = (kb.files || []).filter(function(f){ return f.status === 'pending' }).length
-    const statusText = pendingCount > 0
+    const statusText = kb.needsReimport
+      ? t('plugin.knowledge.kb.needsReimportShort')
+      : pendingCount > 0
       ? (t('plugin.knowledge.kb.pending') || 'pending') + ' ' + pendingCount
       : statusInfo ? (function(s){
           if (s.state === 'failed' && (s.error || s.fatiaoCode)) return (t('plugin.knowledge.kb.status.errorLabel') || 'Error:') + String(kbfErrText(s, t) || s.error)
@@ -419,6 +421,7 @@ return (ctx) => {
         React.createElement(antd.Button, { size: 'small', onClick: function(){ if(savingRef.current) return; const ids=draftAdds.map(function(p){return p.pickId}); if(ids.length>0&&apiKb.kbDropPicks)try{void apiKb.kbDropPicks(kb.id,ids)}catch(e){}; setDraftAdds([]); setDraftRemoveIds([]) }, disabled: !dirty || saving }, t('plugin.knowledge.kb.discard')),
         React.createElement(antd.Button, { size: 'small', type: 'primary', disabled: !dirty, loading: saving, onClick: handleSave }, t('plugin.knowledge.kb.save'))
       ),
+      kb.needsReimport ? React.createElement(antd.Alert, { type: 'warning', showIcon: true, message: t('plugin.knowledge.kb.needsReimport'), description: kb.needsReimportReason || undefined, style: { margin: '8px 12px 0' } }) : null,
       React.createElement(antd.Typography.Text || 'span', { type: 'secondary', style: { fontSize: 12, padding: '4px 12px' } }, t('plugin.knowledge.kb.files') + ': ' + visibleFiles.length + (draftAdds.length ? ' +' + draftAdds.length + ' draft' : '') + (draftRemoveIds.length ? ' -' + draftRemoveIds.length : '')),
       React.createElement('div', { className: 'ft-skills-body', style: { flex: 1, overflow: 'auto', padding: '8px 12px' } }, listEl)
     )
@@ -532,7 +535,7 @@ return (ctx) => {
                         onKeyDown: function(e){ if (e.key === 'Escape') { e.stopPropagation(); setRenamingId(null) } },
                       })
                     : React.createElement('div', { className: 'ft-auto-item-name', style: { fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, kb.name),
-                  !isRenaming ? React.createElement('div', { className: 'ft-auto-item-meta', style: { fontSize: 12, color: '#999' } }, t('plugin.knowledge.kb.files') + ': ' + (kb.files||[]).length + ((kb.files||[]).some(function(f){return f.status==='pending'}) ? ' \u00b7 ' + t('plugin.knowledge.kb.pending') : '')) : null
+                  !isRenaming ? React.createElement('div', { className: 'ft-auto-item-meta', style: { fontSize: 12, color: '#999' } }, t('plugin.knowledge.kb.files') + ': ' + (kb.files||[]).length + ((kb.files||[]).some(function(f){return f.status==='pending'}) ? ' \u00b7 ' + t('plugin.knowledge.kb.pending') : '') + (kb.needsReimport ? ' \u00b7 ' + t('plugin.knowledge.kb.needsReimportShort') : '')) : null
                 ),
                 React.createElement(antd.Space, { size: 4, onClick: function(e){ e.stopPropagation() } },
                   !isRenaming ? React.createElement(antd.Button, { type: 'text', size: 'small', icon: iconEdit(), title: t('plugin.knowledge.kb.rename'), 'aria-label': t('plugin.knowledge.kb.rename'), onClick: function(e){ e.stopPropagation(); setRenamingId(kb.id); setRenameValue(kb.name) } }) : null,

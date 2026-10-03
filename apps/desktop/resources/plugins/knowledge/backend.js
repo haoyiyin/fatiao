@@ -1,39 +1,34 @@
-// knowledge/backend.js — KB execution layer (S10).
+// knowledge/backend.js — KB execution layer, pure Node.
 //
-// Plain ESM. Ports the host KB execution layer into the pack so S11 can switch
-// host callers over without touching host knowledge/ source:
-//   - kbStore.ts            → store services (kbList/kbCreate/.../kbClearData)
-//   - sidecarManager.ts     → sidecar services (initSidecarManager/ensureReady/
-//                             sidecarFetch/stopSidecar/getters) — spawns the
-//                             bundled kb-service uvicorn directly via node:child_process
-//   - knowledgeTools.ts     → retrieval handler (stateless: kbIds existence only)
-//   - kbIpc.ts              → the 9 knowledge:* IPC channels (+ job poller +
-//                             knowledge:progress push)
+// The retired sidecar (an out-of-process FastAPI app) is replaced by in-process
+// calls into the pack-local `kb-node` runtime (see docs/plans/kb-node-embedding.md).
+// This file keeps the SAME external surface the host and the model depend on:
+//   - 9 `knowledge:*` IPC channels (registered via bridge.registerIpcChannel);
+//   - the retrieval seat (`bridge.registerRetrieval`) for plugin.knowledge.ask;
+//   - the host-seat native tool `kb` (bridge.registerTool('kb', …));
+//   - the store / runtime service names;
+//   - the `knowledge:progress` payload shape;
+//   - the `register(bridge)` / `dispose()` exports.
 //
-// Loaded by pluginRuntime.loadPackBackend via pathToFileURL import; register
-// (bridge) wires store/sidecar services, IPC channels, the retrieval handler,
-// and lifecycle hooks. Packs run in the host main process but cannot import
-// @fatiao/shared or host TS modules, so every constant, error code, schema, and
-// helper is inlined. Function names and arg/return shapes mirror the TS sources
-// 1:1 so S11 can swap host handlers with zero semantic drift. Node builtins are
-// imported bare (node:*). The only host port is bridge.require('electron')
-// (allowlisted) for app/dialog/BrowserWindow.
+// The knowledge store + embedder + parser live under kb-node/ and are pulled in
+// lazily through a factory, so this module loads even before they are needed and
+// the tests can inject an in-memory runtime.
+//
+// Hard boundary: no host imports, no child processes, `node:*` + pack-relative
+// paths only.
 
-import { closeSync, createReadStream, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, copyFileSync, cpSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { join, dirname, resolve, basename, extname, isAbsolute } from 'node:path'
-import { createHash, randomUUID } from 'node:crypto'
-import { createServer } from 'node:net'
-import { spawn, execFile } from 'node:child_process'
-import { request as httpRequest } from 'node:http'
-import { get as httpsGet } from 'node:https'
-import { pipeline } from 'node:stream/promises'
+import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 
-// Pack root — backend.js always lives at <pack>/backend.js; kb-service sidecar ships inside the pack (S7 decouple).
+// Pack root — backend.js always lives at <pack>/backend.js.
 const here = dirname(fileURLToPath(import.meta.url))
 
-// Pure config parser. Never throws: invalid values fall back to defaults; concurrency null means automatic.
+// ── config parser (kept from the sidecar era; drives the in-process embedder) ─
+
+/** Never throws: invalid values fall back to defaults; concurrency null = automatic. */
 export function parseEmbedConfig(raw) {
   const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
   const mode = r.embeddingMode === 'cloud' ? 'cloud' : 'local'
@@ -46,271 +41,12 @@ export function parseEmbedConfig(raw) {
     typeof r.cloudModel === 'string' && r.cloudModel.trim()
       ? r.cloudModel.trim()
       : 'text-embedding-3-small'
-  const concurrency = Number.isFinite(r.embedConcurrency) && Number.isInteger(r.embedConcurrency) && r.embedConcurrency >= 1 && r.embedConcurrency <= 16
-    ? r.embedConcurrency
-    : null
+  const concurrency =
+    Number.isFinite(r.embedConcurrency) && Number.isInteger(r.embedConcurrency) && r.embedConcurrency >= 1 && r.embedConcurrency <= 16
+      ? r.embedConcurrency
+      : null
   return { mode, baseUrl, apiKey, model, concurrency }
 }
-
-// ── Host require port (captured at register time) ──
-let hostRequire = null
-let electronMod = null
-async function getElectron() {
-  if (!electronMod) electronMod = await hostRequire('electron')
-  return electronMod
-}
-
-// ── Inlined error codes (port of @fatiao/shared FatiaoErrorCode) ──
-const E = {
-  KB_SIDECAR_UNREACHABLE: 'E_KB_SIDECAR_UNREACHABLE',
-  KB_TIMEOUT: 'E_KB_TIMEOUT',
-  KB_BOOTSTRAP_FAILED: 'E_KB_BOOTSTRAP_FAILED',
-  KB_PYTHON_NOT_FOUND: 'E_KB_PYTHON_NOT_FOUND',
-  KB_PARSE_FAILED: 'E_KB_PARSE_FAILED',
-  KB_UNSUPPORTED_FORMAT: 'E_KB_UNSUPPORTED_FORMAT',
-  KB_NOT_FOUND: 'E_KB_NOT_FOUND',
-  KB_DUPLICATE_NAME: 'E_KB_DUPLICATE_NAME',
-  PLUGIN_DISABLED: 'E_PLUGIN_DISABLED',
-}
-const PLUGIN_DISABLED_ZH = '该能力所属出厂插件已关闭。'
-
-// Shared data root (set via setDataRoot / initStore / initSidecarManager).
-let _dataRoot = ''
-const AUDIO_EXT = new Set(['mp3', 'wav', 'm4a', 'flac', 'ogg'])
-let audioDepsReady = false
-let audioDepsInFlight = null
-
-function setDataRoot(root) {
-  if (root) _dataRoot = root
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Store (port of kbStore.ts)
-// ─────────────────────────────────────────────────────────────────────────────
-
-const KB_INDEX_VERSION = 1
-const EMBED_SPACE = 'gguf-q8-bare-v1'
-let kbDataRoot = null
-
-function kbEnsureDataRoot() {
-  if (!kbDataRoot) throw new Error('Knowledge base dataRoot not initialized')
-  return kbDataRoot
-}
-function kbDir() {
-  return join(kbEnsureDataRoot(), 'knowledge')
-}
-function kbIndexPath() {
-  return join(kbDir(), 'index.json')
-}
-function kbLoad() {
-  const fp = kbIndexPath()
-  try {
-    if (!existsSync(fp)) return { version: KB_INDEX_VERSION, kbs: [] }
-    const raw = readFileSync(fp, 'utf-8')
-    const json = JSON.parse(raw)
-    if (!Array.isArray(json && json.kbs)) throw new Error('invalid index')
-    return { version: KB_INDEX_VERSION, kbs: json.kbs }
-  } catch {
-    try {
-      if (existsSync(fp)) renameSync(fp, `${fp}.bak`)
-    } catch {
-      // best-effort
-    }
-    return { version: KB_INDEX_VERSION, kbs: [] }
-  }
-}
-function kbSave(idx) {
-  const dir = kbDir()
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-  const fp = kbIndexPath()
-  const tmp = `${fp}.tmp`
-  writeFileSync(tmp, JSON.stringify(idx, null, 2), 'utf-8')
-  renameSync(tmp, fp)
-}
-function kbMigrateEmbedSpace() {
-  const markerPath = join(kbDir(), 'embed_space')
-  const chromaPath = join(kbEnsureDataRoot(), 'chroma')
-  let markerValue = ''
-  try {
-    if (existsSync(markerPath)) markerValue = readFileSync(markerPath, 'utf-8').trim()
-  } catch {
-    // Unreadable marker counts as old — migrate.
-  }
-  if (markerValue === EMBED_SPACE) return
-  try {
-    rmSync(chromaPath, { recursive: true, force: true })
-  } catch (err) {
-    console.warn('[kbStore] embed-space migration: failed to wipe chroma dir', err)
-  }
-  let chromaStillNonEmpty = false
-  try {
-    chromaStillNonEmpty = existsSync(chromaPath) && readdirSync(chromaPath).length > 0
-  } catch {
-    chromaStillNonEmpty = existsSync(chromaPath)
-  }
-  if (chromaStillNonEmpty) {
-    console.warn('[kbStore] embed-space migration: chroma dir still non-empty; skipping')
-    return
-  }
-  writeFileSync(markerPath, EMBED_SPACE, 'utf-8')
-  const idx = kbLoad()
-  let dirty = false
-  for (const kb of idx.kbs) {
-    for (const f of kb.files) {
-      if (f.status !== 'done') continue
-      f.status = 'error'
-      f.error = '嵌入空间已更新，请重新上传'
-      delete f.chunks
-      delete f.ingestedAt
-      dirty = true
-    }
-  }
-  if (dirty) kbSave(idx)
-}
-function kbInit(dataRootPath) {
-  kbDataRoot = dataRootPath
-  setDataRoot(dataRootPath)
-  const dir = kbDir()
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-  kbMigrateEmbedSpace()
-  kbLoad()
-}
-const KB_STALE_PENDING_MS = 30 * 60 * 1000
-function kbList() {
-  const idx = kbLoad()
-  const now = Date.now()
-  let dirty = false
-  for (const kb of idx.kbs) {
-    for (const f of kb.files) {
-      if (f.status !== 'pending' || !f.pendingAt) continue
-      const t = Date.parse(f.pendingAt)
-      if (!Number.isFinite(t) || now - t < KB_STALE_PENDING_MS) continue
-      f.status = 'error'
-      f.error = f.error || '上传超时'
-      dirty = true
-    }
-  }
-  if (dirty) kbSave(idx)
-  return idx.kbs
-}
-/** KB names render verbatim into the model-facing prompt ({{kbs}} JSON), so
- * collapse whitespace/newlines and cap the length — a name must not be able to
- * smuggle prompt instructions text (local-user self-inflicted today, but the
- * prompt is an UNTRUSTED boundary by policy). */
-export function kbSanitizeName(raw) {
-  return String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
-}
-function kbCreate(name) {
-  const trimmed = kbSanitizeName(name)
-  if (!trimmed) throw new Error('知识库名称不能为空')
-  const idx = kbLoad()
-  if (idx.kbs.some((kb) => kb.name === trimmed)) {
-    throw kbErr('知识库名称已存在', E.KB_DUPLICATE_NAME)
-  }
-  const kb = {
-    id: randomUUID(),
-    name: trimmed,
-    createdAt: new Date().toISOString(),
-    files: [],
-  }
-  idx.kbs.push(kb)
-  kbSave(idx)
-  return kb
-}
-function kbRename(id, name) {
-  const trimmed = kbSanitizeName(name)
-  if (!trimmed) throw new Error('知识库名称不能为空')
-  const idx = kbLoad()
-  const kb = idx.kbs.find((k) => k.id === id)
-  if (!kb) throw kbErr('知识库不存在', E.KB_NOT_FOUND)
-  if (idx.kbs.some((k) => k.id !== id && k.name === trimmed)) {
-    throw kbErr('知识库名称已存在', E.KB_DUPLICATE_NAME)
-  }
-  kb.name = trimmed
-  kbSave(idx)
-  return kb
-}
-function kbRemove(id) {
-  const idx = kbLoad()
-  const before = idx.kbs.length
-  idx.kbs = idx.kbs.filter((kb) => kb.id !== id)
-  if (idx.kbs.length === before) return false
-  kbSave(idx)
-  return true
-}
-function kbRemoveFile(kbId, fileId) {
-  const idx = kbLoad()
-  const kb = idx.kbs.find((k) => k.id === kbId)
-  if (!kb) return false
-  const before = kb.files.length
-  kb.files = kb.files.filter((f) => f.id !== fileId)
-  if (kb.files.length === before) return false
-  kbSave(idx)
-  return true
-}
-function kbIsIngested(kbId) {
-  const kb = kbLoad().kbs.find((k) => k.id === kbId)
-  if (!kb || kb.files.length === 0) return false
-  return kb.files.some((f) => f.status === 'done')
-}
-function kbAddFile(kbId, meta) {
-  const idx = kbLoad()
-  const kb = idx.kbs.find((k) => k.id === kbId)
-  if (!kb) return null
-  const file = { status: 'pending', pendingAt: new Date().toISOString(), ...meta }
-  kb.files.push(file)
-  kbSave(idx)
-  return file
-}
-function kbUpdateFile(kbId, fileId, patch) {
-  const idx = kbLoad()
-  const file = idx.kbs.find((k) => k.id === kbId)?.files.find((f) => f.id === fileId)
-  if (!file) return null
-  Object.assign(file, patch)
-  kbSave(idx)
-  return file
-}
-function kbGetNames(ids) {
-  const idx = kbLoad()
-  const out = {}
-  for (const id of ids) {
-    const kb = idx.kbs.find((k) => k.id === id)
-    if (kb) out[id] = kb.name
-  }
-  return out
-}
-function kbClearKnowledgeData(dataRoot) {
-  rmSync(join(dataRoot, 'knowledge'), { recursive: true, force: true })
-  rmSync(join(dataRoot, 'chroma'), { recursive: true, force: true })
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Sidecar (port of sidecarManager.ts)
-// ─────────────────────────────────────────────────────────────────────────────
-
-let electronApp = null
-async function getApp() {
-  if (!electronApp) {
-    const e = await getElectron()
-    electronApp = e.app
-  }
-  return electronApp
-}
-
-let sidecarDataRoot = ''
-let sidecarState = 'idle'
-let currentChild = null
-let currentPort = 0
-let currentToken = ''
-let hasBeenReady = false
-let modelsReady = false
-let bootPromise = null
-let discovered = null
-let pythonError = null
-let lastMessage = ''
-let lastCode = undefined
-let sidecarQuitHooked = false
-let lastEmbedCfgKey = null
 
 function kbReadEmbedConfig() {
   const fp = join(here, 'config.json')
@@ -321,833 +57,223 @@ function kbReadEmbedConfig() {
     return parseEmbedConfig({})
   }
 }
-function kbApplyEmbedConfig() {
-  const cfg = kbReadEmbedConfig()
-  const key = JSON.stringify(cfg)
-  if (lastEmbedCfgKey !== null && lastEmbedCfgKey !== key) kbSidecarStop()
-  lastEmbedCfgKey = key
-  return cfg
-}
 
-// ── PBS on-demand bootstrap (S11) ──
-// Printed once at load: which revision of the pack is running and whether the payload
-// that ships inside it is present. Device-side debugging used to be guesswork.
-try {
-  console.log(
-    '[knowledge] bundled payload revision 1.2.0 | runtime=' + existsSync(new URL('./runtime', import.meta.url)) +
-      ' wheels=' + existsSync(new URL('./wheels', import.meta.url)) +
-      ' models=' + existsSync(new URL('./models', import.meta.url)) +
-      ' onnx=' + existsSync(new URL('./models/embeddinggemma-300m-onnx/model_quantized.onnx', import.meta.url)),
-  )
-} catch {
-  /* logging must never break the pack */
-}
-
-const PBS_RELEASE = '20260825'
-const PY_VER = '3.12.14'
-const PBS_BASE = `https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_RELEASE}`
-const PBS_HASHES = {
-  'cpython-3.12.14+20260825-aarch64-pc-windows-msvc-install_only.tar.gz':
-    '57dd692b459609127d1b2d448e2033606da7089b9c5d3f9868a54899a87fad26',
-  'cpython-3.12.14+20260825-x86_64-pc-windows-msvc-install_only.tar.gz':
-    '15d25c455ea25d6b24d7e58eabdf744fd0db3cfb977934ae08fd2237acd8ccc1',
-  'cpython-3.12.14+20260825-aarch64-apple-darwin-install_only.tar.gz':
-    '62eef3fcf48fa4f792d0d6d267c140b81aaea0edca4ae0641d8021854314f966',
-  'cpython-3.12.14+20260825-x86_64-apple-darwin-install_only.tar.gz':
-    '65da7bc373ea36cb7e413f2a20bcced9eeb7e5a83fa554ce9f6ec79abb8d7e31',
-}
-const EXTRA_INDEX_URL = 'https://abetlen.github.io/llama-cpp-python/whl/cpu'
-// Pinned: an unpinned resolve picks 0.3.35, whose macosx_11_0_arm64 wheel is
-// corrupt ("Bad uncompressed size ... lib/libggml-base.0.20.0.dylib"). 0.3.29 on
-// this CPU index is clean on macosx_11_0_arm64 (Phase 0.8). Keep in sync with
-// kb-service/requirements.txt and kbBootstrap.selfcheck.mjs.
-const LLAMA_CPP_PIN = 'llama-cpp-python==0.3.29'
-
-// ── embedding model on-demand (S11) ──
-const MODEL_FILENAME = 'embeddinggemma-300M-Q8_0.gguf'
-const MODEL_SHA256 = 'b5ce9d77a3fc4b3b39ccb5643c36777911cc4eb46a66962eadfa3f5f60490d63'
-const MODEL_FILENAME_Q4 = 'embeddinggemma-300M-Q4_K_M.gguf'
-const MODEL_SHA256_Q4 = '1116f16ff6b3e24361d1a030a51797607820810da38c744e270f7b0eb59fde2c'
-function kbModelUrl() {
-  const src = process.env['FATIAO_KB_MODEL_SRC']
-  if (src) {
-    if (src.endsWith('.gguf')) return src
-    return src.replace(/\/+$/, '') + '/' + MODEL_FILENAME
-  }
-  const hf = process.env['HF_ENDPOINT'] || 'https://huggingface.co'
-  return `${hf}/ggml-org/embeddinggemma-300M-GGUF/resolve/main/${MODEL_FILENAME}`
-}
-async function kbEnsureModel() {
-  // Default runtime is ONNX: a present ONNX payload is enough. Do not fetch GGUF
-  // just because the sidecar still sets FATIAO_KB_MODEL_DIR for the gguf fallback.
-  if (kbBundledOnnxDir()) {
-    const ggufDir = kbBundledModelDir()
-    if (existsSync(join(ggufDir, MODEL_FILENAME_Q4)) || existsSync(join(ggufDir, MODEL_FILENAME))) return ggufDir
-    return kbBundledOnnxDir()
-  }
-  const bundledDirQ4 = existsSync(join(kbBundledModelDir(), MODEL_FILENAME_Q4))
-  if (bundledDirQ4) return kbBundledModelDir()
-  const bundledDir = kbBundledModelDir()
-  if (existsSync(join(bundledDir, MODEL_FILENAME))) return bundledDir
-  const destQ4 = join(sidecarDataRoot, 'knowledge', 'models', MODEL_FILENAME_Q4)
-  if (existsSync(destQ4)) {
-    const got = await kbHashFile(destQ4)
-    if (got.toLowerCase() === MODEL_SHA256_Q4.toLowerCase()) return join(sidecarDataRoot, 'knowledge', 'models')
-  }
-  const destDir = join(sidecarDataRoot, 'knowledge', 'models')
-  const dest = join(destDir, MODEL_FILENAME)
-  const part = dest + '.part'
-  mkdirSync(destDir, { recursive: true })
-  if (existsSync(dest)) {
-    lastMessage = '校验模型哈希…'
-    const got = await kbHashFile(dest)
-    if (got.toLowerCase() === MODEL_SHA256.toLowerCase()) return destDir
-    try { rmSync(dest, { force: true }) } catch {}
-    lastMessage = '模型哈希校验失败'
-    lastCode = 'E_KB_BOOTSTRAP_FAILED'
-    throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
-  }
-  const url = kbModelUrl()
-  const delays = [2000, 5000, 10000]
-  let lastErr = null
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      if (attempt === 0) lastMessage = '下载嵌入模型…'
-      let sz = 0
-      try { if (existsSync(part)) sz = (await stat(part)).size } catch {}
-      await kbHttpsDownload(url, part, sz)
-      lastMessage = '校验模型哈希…'
-      const got = await kbHashFile(part)
-      if (got.toLowerCase() !== MODEL_SHA256.toLowerCase()) {
-        try { rmSync(part, { force: true }) } catch {}
-        lastMessage = '模型哈希校验失败'
-        lastCode = 'E_KB_BOOTSTRAP_FAILED'
-        throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
-      }
-      renameSync(part, dest)
-      break
-    } catch (e) {
-      lastErr = e
-      if (e && e.fatiaoCode === 'E_KB_BOOTSTRAP_FAILED') throw e
-      if (attempt === 2) break
-      await kbSleep(delays[attempt] ?? 5000)
-    }
-  }
-  if (!existsSync(dest)) {
-    if (lastErr && lastErr.fatiaoCode) throw lastErr
-    lastMessage = (lastErr && lastErr.message) || '下载嵌入模型失败'
-    lastCode = 'E_KB_BOOTSTRAP_FAILED'
-    throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
-  }
-  return destDir
-}
-function kbPbsAsset() {
-  const p = process.platform
-  const a = process.arch
-  let asset = null
-  // win-arm64 has no chromadb wheel and no llama-cpp-python CPU build, so an ARM64
-  // Windows device runs the x64 interpreter under emulation instead (see the
-  // system-python probe, which refuses Python312-arm64 for the same reason).
-  if (p === 'win32' && (a === 'x64' || a === 'arm64')) asset = `cpython-${PY_VER}+${PBS_RELEASE}-x86_64-pc-windows-msvc-install_only.tar.gz`
-  else if (p === 'darwin' && a === 'x64') asset = `cpython-${PY_VER}+${PBS_RELEASE}-x86_64-apple-darwin-install_only.tar.gz`
-  else if (p === 'darwin' && a === 'arm64') asset = `cpython-${PY_VER}+${PBS_RELEASE}-aarch64-apple-darwin-install_only.tar.gz`
-  else return null
-  const sha256 = PBS_HASHES[asset] ?? null
-  const base = process.env['FATIAO_KB_PYTHON_SRC'] || PBS_BASE
-  const url = `${base.replace(/\/+$/, '')}/${asset.replace('+', '%2B')}`
-  return { asset, url, sha256 }
-}
-function kbHttpsDownload(url, dest, resumeFrom) {
-  return new Promise((resolve, reject) => {
-    const headers = {}
-    if (resumeFrom > 0) headers['Range'] = `bytes=${resumeFrom}-`
-    const req = httpsGet(url, { headers }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        res.resume()
-        kbHttpsDownload(res.headers.location, dest, resumeFrom).then(resolve, reject)
-        return
-      }
-      if (res.statusCode !== 200 && res.statusCode !== 206) {
-        res.resume()
-        reject(new Error(`HTTP ${res.statusCode} for ${url}`))
-        return
-      }
-      const flags = res.statusCode === 206 ? 'a' : 'w'
-      const ws = createWriteStream(dest, { flags })
-      pipeline(res, ws).then(() => resolve(), reject)
-    })
-    req.on('error', reject)
-  })
-}
-async function kbHashFile(file) {
-  const h = createHash('sha256')
-  await pipeline(createReadStream(file), h)
-  return h.digest('hex')
-}
-// ── bundled payload (真随包) ──────────────────────────────────────────────────
-// The interpreter tarball and the wheel set ship inside this pack so the first run
-// needs no network at all. Both are verified against the same pinned hashes the
-// download path uses; the network stays as a fallback when a platform is missing.
-let kbBundledWheelsUsed = false
-function kbPbsPlatformKey() {
-  const p = process.platform
-  const a = process.arch
-  // always x64 on Windows: see kbPbsAsset()
-  if (p === 'win32') return 'x86_64-pc-windows-msvc'
-  if (p === 'darwin') return a === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin'
-  return 'linux'
-}
-function kbBundledPbsTarball(info) {
-  const dir = join(here, 'runtime')
-  if (!existsSync(dir)) return null
-  if (existsSync(join(dir, info.asset))) return join(dir, info.asset)
-  const hit = readdirSync(dir).filter((f) => f.endsWith('.tar.gz') && f.includes(kbPbsPlatformKey()))
-  return hit.length ? join(dir, hit[0]) : null
-}
-function kbBundledWheelDir() {
-  const base = join(here, 'wheels')
-  if (!existsSync(base)) return null
-  // always the x64 wheel set on Windows: see kbPbsAsset()
-  const key = process.platform === 'win32' ? 'win32-x64' : process.platform === 'darwin' ? 'darwin-arm64' : 'linux'
-  const dir = join(base, key)
-  if (!existsSync(dir)) return null
-  return readdirSync(dir).some((f) => f.endsWith('.whl')) ? dir : null
-}
-function kbPipIndexArgs() {
-  return kbBundledWheelsUsed ? ['--no-index'] : ['--extra-index-url', EXTRA_INDEX_URL]
-}
-
-function kbLog(msg) { try { console.log('[knowledge] ' + msg) } catch {} }
-async function kbBootstrapPbs() {
-  const info = kbPbsAsset()
-  if (!info || !info.sha256) return { ok: false }
-  const pbsRoot = join(sidecarDataRoot, 'knowledge', 'runtime', 'pbs')
-  const dest = join(pbsRoot, info.asset)
-  const part = dest + '.part'
-  const extracted = join(pbsRoot, 'extracted')
-  mkdirSync(pbsRoot, { recursive: true })
-  let skipDownload = false
-  if (existsSync(dest)) {
-    try {
-      const got = await kbHashFile(dest)
-      if (got.toLowerCase() === info.sha256.toLowerCase()) skipDownload = true
-      else try { rmSync(dest, { force: true }) } catch {}
-    } catch {}
-  }
-  // The pack ships this very tarball (runtime/). Use it before touching the network: a
-  // machine that cannot reach the release host could otherwise never finish setup, and
-  // the download failure surfaced as a Python-not-found hint (see kbEnsureVenv's catch).
-  if (!skipDownload) {
-    const bundled = kbBundledPbsTarball(info)
-    if (bundled) {
-      try {
-        const got = await kbHashFile(bundled)
-        if (got.toLowerCase() === info.sha256.toLowerCase()) {
-          try { rmSync(part, { force: true }) } catch {}
-          copyFileSync(bundled, dest)
-          skipDownload = true
-          kbLog('python runtime taken from the pack: ' + info.asset)
-        } else {
-          kbLog('bundled python runtime hash mismatch → downloading instead: ' + bundled)
-        }
-      } catch (e) {
-        kbLog('bundled python runtime unusable (' + ((e && e.message) || 'error') + ') → downloading instead')
-      }
-    }
-  }
-  const delays = [2000, 5000, 10000]
-  let lastErr = null
-  for (let attempt = 0; skipDownload ? false : attempt < 3; attempt++) {
-    try {
-      if (attempt === 0) lastMessage = '下载 Python 运行时…'
-      let sz = 0
-      try { if (existsSync(part)) sz = (await stat(part)).size } catch {}
-      await kbHttpsDownload(info.url, part, sz)
-      lastMessage = '校验哈希…'
-      const got = await kbHashFile(part)
-      if (got.toLowerCase() !== info.sha256.toLowerCase()) {
-        try { rmSync(part, { force: true }) } catch {}
-        lastMessage = '哈希校验失败'
-        lastCode = 'E_KB_BOOTSTRAP_FAILED'
-        throw Object.assign(new Error('哈希校验失败'), { fatiaoCode: 'E_KB_BOOTSTRAP_FAILED' })
-      }
-      try { rmSync(dest, { force: true }) } catch {}
-      renameSync(part, dest)
-      break
-    } catch (e) {
-      lastErr = e
-      if (e && e.fatiaoCode === 'E_KB_BOOTSTRAP_FAILED') throw e
-      if (attempt === 2) break
-      await kbSleep(delays[attempt] ?? 5000)
-    }
-  }
-  if (!existsSync(dest)) {
-    if (lastErr && lastErr.fatiaoCode) throw lastErr
-    lastMessage = (lastErr && lastErr.message) || '下载 Python 运行时失败'
-    lastCode = 'E_KB_BOOTSTRAP_FAILED'
-    throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
-  }
-  lastMessage = '解压…'
-  mkdirSync(extracted, { recursive: true })
-  const tarBin = process.platform === 'win32' ? 'C:\\Windows\\System32\\tar.exe' : '/usr/bin/tar'
-  const tarRes = await kbRunFile(tarBin, ['-xzf', dest, '-C', extracted])
-  if (tarRes.code !== 0) {
-    // ponytail: pure-JS untar only if system tar missing
-    lastMessage = tarRes.stderr || '解压失败'
-    lastCode = 'E_KB_BOOTSTRAP_FAILED'
-    throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
-  }
-  let pyExe = null
-  const winExe = join(extracted, 'python', 'python.exe')
-  const posixExe = join(extracted, 'python', 'bin', 'python3')
-  const altPosix = join(extracted, 'python', 'bin', 'python3.12')
-  if (existsSync(winExe)) pyExe = winExe
-  else if (existsSync(posixExe)) pyExe = posixExe
-  else if (existsSync(altPosix)) pyExe = altPosix
-  else {
-    // fallback: search one level
-    try {
-      for (const e of readdirSync(extracted)) {
-        const c = join(extracted, e, 'python.exe')
-        const d = join(extracted, e, 'bin', 'python3')
-        if (existsSync(c)) { pyExe = c; break }
-        if (existsSync(d)) { pyExe = d; break }
-      }
-    } catch {}
-  }
-  if (!pyExe || !existsSync(pyExe)) {
-    lastMessage = '未找到解压后的 Python'
-    lastCode = 'E_KB_BOOTSTRAP_FAILED'
-    throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
-  }
-  lastMessage = '创建虚拟环境…'
-  const venvDir = join(sidecarDataRoot, 'knowledge', 'runtime', 'venv')
-  const venvCreate = await kbRunFile(pyExe, ['-m', 'venv', venvDir])
-  if (venvCreate.code !== 0) {
-    lastMessage = venvCreate.stderr || '创建 Python 虚拟环境失败'
-    lastCode = 'E_KB_BOOTSTRAP_FAILED'
-    throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
-  }
-  lastMessage = '校验依赖…'
-  const venvPython = kbVenvPythonPath()
-  let wheelDir
+function kbLog(msg) {
   try {
-    wheelDir = await kbVerifyPinnedWheels(venvPython)
-  } catch (e) {
-    lastMessage = (e && e.message) || '知识库依赖校验失败'
-    lastCode = (e && e.fatiaoCode) || 'E_KB_BOOTSTRAP_FAILED'
-    throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
-  }
-  lastMessage = '安装依赖…'
-  const logDir = join(sidecarDataRoot, 'logs')
-  mkdirSync(logDir, { recursive: true })
-  const pipLogFd = openSync(join(logDir, 'kb-pip.log'), 'a')
-  const pip = spawn(venvPython, ['-m', 'pip', 'install', '-r', join(kbServiceDir(), 'requirements.txt'), ...kbPipIndexArgs(), '--find-links', wheelDir], {
-    stdio: ['ignore', pipLogFd, pipLogFd],
-    windowsHide: true,
-  })
-  const pipCode = await new Promise((resolve) => {
-    pip.once('exit', (c) => resolve(c ?? 0))
-    pip.once('error', () => resolve(1))
-  })
-  closeSync(pipLogFd)
-  if (pipCode === 0) {
-    kbWriteDepsMarker(venvDir)
-    pythonError = null
-  }
-  if (pipCode !== 0) {
-    lastMessage = '安装知识库依赖失败'
-    lastCode = 'E_KB_BOOTSTRAP_FAILED'
-    throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
-  }
-  return { ok: true }
-}
-
-async function kbSidecarInit(opts) {
-  sidecarDataRoot = opts.dataRoot
-  setDataRoot(opts.dataRoot)
-  const app = await getApp()
-  if (!sidecarQuitHooked) {
-    sidecarQuitHooked = true
-    app.on('will-quit', () => kbSidecarStop())
-  }
-}
-function kbSidecarGetState() {
-  return sidecarState
-}
-function kbSidecarGetPythonError() {
-  // Probe leftovers (no system Python) must not survive a successful bundled boot.
-  return sidecarState === 'failed' ? pythonError : null
-}
-function kbSidecarGetModelsReady() {
-  return modelsReady
-}
-function kbSidecarGetPort() {
-  return currentPort
-}
-function kbSidecarGetToken() {
-  return currentToken
-}
-function kbServiceDir() {
-  return join(here, 'kb-service')
-}
-function kbBundledVenvPython() {
-  const rel = process.platform === 'win32'
-    ? ['runtime', 'venv', 'Scripts', 'python.exe']
-    : ['runtime', 'venv', 'bin', 'python']
-  return join(here, ...rel)
-}
-function kbBundledPythonHome() {
-  return join(here, 'runtime', 'python')
-}
-function kbBundledModelDir() {
-  return join(here, 'models', 'embeddinggemma-300m')
-}
-function kbBundledOnnxDir() {
-  const d = join(here, 'models', 'embeddinggemma-300m-onnx')
-  return existsSync(join(d, 'model_quantized.onnx')) ? d : null
-}
-function kbBundledTesseractDir() {
-  return join(here, 'runtime', 'tesseract')
-}
-function kbRelocateBundledVenv() {
-  const cfg = join(here, 'runtime', 'venv', 'pyvenv.cfg')
-  if (!existsSync(cfg)) return
-  const home = kbBundledPythonHome()
-  if (!existsSync(home)) return
-  let text = readFileSync(cfg, 'utf8')
-  const next = text.replace(/^home\s*=\s*.*$/m, 'home = ' + home)
-  if (next !== text) writeFileSync(cfg, next, 'utf8')
-}
-function kbVenvPythonPath() {
-  if (existsSync(kbBundledVenvPython())) return kbBundledVenvPython()
-  const rel =
-    process.platform === 'win32'
-      ? ['knowledge', 'runtime', 'venv', 'Scripts', 'python.exe']
-      : ['knowledge', 'runtime', 'venv', 'bin', 'python']
-  return join(sidecarDataRoot, ...rel)
-}
-function kbResolveKbPython() {
-  return kbVenvPythonPath()
-}
-function kbRunFile(cmd, args) {
-  return new Promise((resolve) => {
-    execFile(cmd, args, { windowsHide: true }, (err, stdout, stderr) => {
-      if (err) {
-        const code = typeof err.code === 'number' ? err.code : 1
-        // Node wraps spawn failures as "Command failed: …". Never surface that
-        // as the user-facing pythonError — the probe is only a capability check.
-        resolve({ code, stdout, stderr: (stderr || '').trim() })
-        return
-      }
-      resolve({ code: 0, stdout, stderr })
-    })
-  })
-}
-// Pre-flight integrity gate for the pinned llama-cpp-python wheel. Downloads
-// the exact pinned wheel, verifies the ZIP (zipfile.testzip) BEFORE pip install,
-// and fails closed with a message naming the file and the expected pin. This is
-// what stops a future CPU-index change from silently reintroducing the corrupt
-// 0.3.35 arm64 wheel. Returns the wheel dir so pip can install from it.
-async function kbVerifyPinnedWheels(venvPython) {
-  const wheelDir = join(sidecarDataRoot, 'knowledge', 'runtime', 'wheels')
-  rmSync(wheelDir, { recursive: true, force: true })
-  mkdirSync(wheelDir, { recursive: true })
-  const bundledWheels = kbBundledWheelDir()
-  if (bundledWheels) {
-    cpSync(bundledWheels, wheelDir, { recursive: true })
-    kbBundledWheelsUsed = true
-    kbLog('installing from bundled wheels ' + bundledWheels)
-    return wheelDir
-  }
-  const dl = await kbRunFile(venvPython, [
-    '-m', 'pip', 'download', '--disable-pip-version-check', '--no-input',
-    '--no-deps', '--only-binary', 'llama-cpp-python',
-    LLAMA_CPP_PIN, '--extra-index-url', EXTRA_INDEX_URL, '-d', wheelDir,
-  ])
-  if (dl.code !== 0) {
-    const msg = `下载知识库依赖 ${LLAMA_CPP_PIN} 失败：${(dl.stderr || '').trim() || '未知错误'}`
-    throw Object.assign(new Error(msg), { fatiaoCode: 'E_KB_BOOTSTRAP_FAILED' })
-  }
-  const wheels = readdirSync(wheelDir).filter((f) => f.toLowerCase().endsWith('.whl'))
-  if (wheels.length === 0) {
-    const msg = `未下载到 ${LLAMA_CPP_PIN} 的 wheel，无法校验完整性`
-    throw Object.assign(new Error(msg), { fatiaoCode: 'E_KB_BOOTSTRAP_FAILED' })
-  }
-  for (const w of wheels) {
-    const fp = join(wheelDir, w)
-    const check = await kbRunFile(venvPython, [
-      '-c', 'import zipfile,sys; print(zipfile.ZipFile(sys.argv[1]).testzip() or "")', fp,
-    ])
-    const bad = (check.stdout || '').trim()
-    if (check.code !== 0 || bad !== '') {
-      const detail = bad ? `（损坏的 ZIP 成员：${bad}）` : `（ZIP 无法打开：${(check.stderr || '').trim()}）`
-      const msg =
-        `知识库依赖 wheel 完整性校验失败：${w}${detail}。` +
-        `期望版本 ${LLAMA_CPP_PIN}（CPU 索引可能已提供损坏的 wheel）。` +
-        '请稍后重试，或改用其它已知可用的版本。'
-      throw Object.assign(new Error(msg), { fatiaoCode: 'E_KB_BOOTSTRAP_FAILED' })
-    }
-  }
-  return wheelDir
-}
-async function kbDiscoverPython() {
-  if (discovered) return discovered
-  const envPy = process.env['FATIAO_KB_PYTHON']
-  if (envPy && existsSync(envPy)) {
-    discovered = { exe: envPy, launcherArgs: [] }
-    pythonError = null
-    return discovered
-  }
-  if (process.platform !== 'win32') {
-    try {
-      const probe = await kbRunFile('python3', [
-        '-c', 'import sys; raise SystemExit(0 if sys.version_info[:2] >= (3, 12) else 1)',
-      ])
-      if (probe.code === 0) {
-        discovered = { exe: 'python3', launcherArgs: [] }
-        pythonError = null
-        return discovered
-      }
-      pythonError = kbPythonRequirementHint()
-    } catch {
-      pythonError = kbPythonRequirementHint()
-    }
-    return null
-  }
-  try {
-    const probe = await kbRunFile('py', ['-3.12-64', '-c', 'import sys'])
-    if (probe.code === 0) {
-      discovered = { exe: 'py', launcherArgs: ['-3.12-64'] }
-      pythonError = null
-      return discovered
-    }
-    pythonError = probe.stderr || 'py -3.12-64 probe failed'
+    console.log('[knowledge] ' + msg)
   } catch {
-    pythonError = 'py launcher unavailable'
+    /* logging must never break the pack */
   }
-  const local = process.env['LOCALAPPDATA'] || ''
-  const x64 = join(local, 'Programs', 'Python', 'Python312', 'python.exe')
-  if (existsSync(x64)) {
-    discovered = { exe: x64, launcherArgs: [] }
-    pythonError = null
-    return discovered
+}
+
+// ── inlined error codes (subset of @fatiao/shared FatiaoErrorCode) ───────────
+const E = {
+  KB_SIDECAR_UNREACHABLE: 'E_KB_SIDECAR_UNREACHABLE',
+  KB_BOOTSTRAP_FAILED: 'E_KB_BOOTSTRAP_FAILED',
+  KB_PARSE_FAILED: 'E_KB_PARSE_FAILED',
+  KB_UNSUPPORTED_FORMAT: 'E_KB_UNSUPPORTED_FORMAT',
+  KB_NOT_FOUND: 'E_KB_NOT_FOUND',
+  KB_DUPLICATE_NAME: 'E_KB_DUPLICATE_NAME',
+  KB_NEEDS_REIMPORT: 'E_KB_NEEDS_REIMPORT',
+  PLUGIN_DISABLED: 'E_PLUGIN_DISABLED',
+}
+const PLUGIN_DISABLED_ZH = '该能力所属出厂插件已关闭。'
+
+function kbErr(message, code) {
+  const e = new Error(message)
+  e.fatiaoCode = code
+  e.code = code
+  return e
+}
+function asKbErrorish(err) {
+  if (err && typeof err === 'object' && typeof err.code === 'string') return err
+  const message = err instanceof Error ? err.message : String(err)
+  return { message: message || '入库失败', code: E.KB_PARSE_FAILED }
+}
+
+// ── KB names render verbatim into the model-facing prompt: collapse whitespace
+//    and cap the length so a name cannot smuggle prompt instructions. ────────
+export function kbSanitizeName(raw) {
+  return String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+}
+
+// ── data root + runtime factory ─────────────────────────────────────────────
+let _dataRoot = ''
+/** @type {Map<string, {runtime: any, promise?: Promise<any>}>} */
+const _runtimes = new Map()
+
+/** Default production runtime: the kb-node store + embedder + ingest queue. */
+function defaultRuntimeFactory(root) {
+  const embedCfg = kbReadEmbedConfig()
+  // The retired sidecar received the concurrency through this env var; the
+  // in-process embedder takes it as opts.concurrency (createEmbedder reads the
+  // same env name as a fallback). pluginPacks.selfcheck.mjs locks this mapping.
+  const runtimeEnv = { FATIAO_KB_EMBED_CONCURRENCY: String(embedCfg.concurrency) }
+  kbLog('runtime init root=' + root + ' concurrency=' + runtimeEnv.FATIAO_KB_EMBED_CONCURRENCY)
+  return import('./kb-node/service/knowledge.mjs').then((mod) =>
+    mod.createKnowledge({ packDir: here, dataRoot: root, config: embedCfg, onProgress: push, onLog: kbLog }),
+  )
+}
+
+let _factory = defaultRuntimeFactory
+
+/** Test seam: swap the runtime factory (pass null to restore). */
+export function __setKnowledgeFactoryForTest(fn) {
+  _factory = fn || defaultRuntimeFactory
+  _runtimes.clear()
+}
+
+function activateRuntime(root) {
+  const key = root || _dataRoot
+  if (!key) return null
+  let entry = _runtimes.get(key)
+  if (!entry) {
+    let out
+    try {
+      out = _factory(key)
+    } catch (err) {
+      out = Promise.reject(err)
+    }
+    entry = { runtime: null }
+    if (out && typeof out.then === 'function') {
+      entry.promise = out
+      out
+        .then((rt) => {
+          entry.runtime = rt
+        })
+        .catch((err) => {
+          kbLog('runtime init failed: ' + (err && err.message ? err.message : err))
+          _runtimes.delete(key)
+        })
+    } else {
+      entry.runtime = out
+    }
+    _runtimes.set(key, entry)
   }
-  const arm64 = join(local, 'Programs', 'Python', 'Python312-arm64', 'python.exe')
-  if (existsSync(arm64)) {
-    discovered = { exe: arm64, launcherArgs: [] }
-    pythonError = null
-    return discovered
+  return entry.runtime || entry.promise
+}
+
+/** The already-created runtime for the active data root, or null. */
+function runtime() {
+  const entry = _dataRoot ? _runtimes.get(_dataRoot) : null
+  return entry ? entry.runtime : null
+}
+
+async function ensureRuntime() {
+  if (!_dataRoot) return null
+  let entry = _runtimes.get(_dataRoot)
+  if (!entry) {
+    activateRuntime(_dataRoot)
+    entry = _runtimes.get(_dataRoot)
   }
-  pythonError = kbPythonRequirementHint()
+  if (!entry) return null
+  if (entry.runtime) return entry.runtime
+  if (entry.promise) {
+    try {
+      return await entry.promise
+    } catch {
+      return null
+    }
+  }
   return null
 }
-// Platform-aware "no usable Python" copy. The x64 requirement is a Windows
-// constraint (chromadb ships no win-arm64 wheel); it must never be shown as a
-// global/macOS requirement.
-function kbPythonRequirementHint() {
-  if (process.platform === 'darwin') {
-    return '未找到 Python 3.12+（开发模式需安装，例如 brew install python@3.12；也可由首次使用时的内置运行时自动下载）'
-  }
-  if (process.platform === 'win32') {
-    const arch = process.arch === 'arm64' ? '（本机为 arm64，仍需 64 位 x64 Python）' : ''
-    return `未找到 Python 3.12 x64${arch} (chromadb 无 win-arm64 wheel，请安装 64 位 Python 3.12)`
-  }
-  return '未找到 Python 3.12+'
-}
-/** Records that a venv finished provisioning — the readiness check keys off it. */
-function kbWriteDepsMarker(venvDir) {
-  try { writeFileSync(join(venvDir, '.fatiao-deps-ok'), new Date().toISOString() + '\n') } catch { /* ignore */ }
+
+function kbEnsureRuntime() {
+  const rt = runtime()
+  if (!rt) throw new Error('Knowledge base dataRoot not initialized')
+  return rt
 }
 
-async function kbEnsureVenv() {
-  pythonError = null
-  if (existsSync(kbBundledVenvPython())) {
-    kbRelocateBundledVenv()
-    // A shipped venv is complete by construction.
-    kbWriteDepsMarker(join(sidecarDataRoot, 'knowledge', 'runtime', 'venv'))
-    return { ok: true }
-  }
-  const venvDir = join(sidecarDataRoot, 'knowledge', 'runtime', 'venv')
-  const venvPython = kbVenvPythonPath()
-  const depsMarker = join(venvDir, '.fatiao-deps-ok')
-  // Ready only when the install COMPLETED (marker). A half-provisioned venv still
-  // has bin/python — an interrupted pip run (e.g. a wheel that failed its CRC
-  // check) used to count as ready, so the sidecar crash-looped on
-  // ModuleNotFoundError forever with a Chinese "abnormal exit" in the UI.
-  if (existsSync(venvPython) && existsSync(depsMarker)) {
-    pythonError = null
-    return { ok: true }
-  }
-  if (existsSync(venvDir)) {
-    console.log('[knowledge] venv incomplete (no deps marker) → reprovisioning')
-    try { rmSync(venvDir, { recursive: true, force: true }) } catch { /* ignore */ }
-  }
-  // Pack PBS first. macOS /usr/bin/python3 is often <3.12; probing it first used to
-  // paint "Command failed: python3 -c …" while the pack runtime would have worked.
-  try {
-    const boot = await kbBootstrapPbs()
-    if (boot.ok) {
-      pythonError = null
-      return { ok: true }
-    }
-  } catch (e) {
-    sidecarState = 'failed'
-    lastMessage = (e && e.message) || lastMessage || pythonError || 'Python not found'
-    lastCode = (e && e.fatiaoCode) || lastCode || 'E_KB_BOOTSTRAP_FAILED'
-    pythonError = lastMessage
-    return { ok: false, message: lastMessage, fatiaoCode: lastCode }
-  }
-  const py = await kbDiscoverPython()
-  if (!py) {
-    sidecarState = 'failed'
-    lastMessage = pythonError || kbPythonRequirementHint()
-    lastCode = 'E_KB_PYTHON_NOT_FOUND'
-    pythonError = lastMessage
-    return { ok: false, message: lastMessage, fatiaoCode: lastCode }
-  }
-  const create = await kbRunFile(py.exe, [...py.launcherArgs, '-m', 'venv', venvDir])
-  if (create.code !== 0) {
-    sidecarState = 'failed'
-    lastMessage = create.stderr || '创建 Python 虚拟环境失败'
-    lastCode = 'E_KB_BOOTSTRAP_FAILED'
-    return { ok: false, message: lastMessage, fatiaoCode: lastCode }
-  }
-  let wheelDir
-  try {
-    wheelDir = await kbVerifyPinnedWheels(venvPython)
-  } catch (e) {
-    sidecarState = 'failed'
-    lastMessage = (e && e.message) || '知识库依赖校验失败'
-    lastCode = (e && e.fatiaoCode) || 'E_KB_BOOTSTRAP_FAILED'
-    return { ok: false, message: lastMessage, fatiaoCode: lastCode }
-  }
-  const logDir = join(sidecarDataRoot, 'logs')
-  mkdirSync(logDir, { recursive: true })
-  const pipLogFd = openSync(join(logDir, 'kb-pip.log'), 'a')
-  const pip = spawn(venvPython, ['-m', 'pip', 'install', '-r', join(kbServiceDir(), 'requirements.txt'), ...kbPipIndexArgs(), '--find-links', wheelDir], {
-    stdio: ['ignore', pipLogFd, pipLogFd],
-    windowsHide: true,
-  })
-  const pipCode = await new Promise((resolve) => {
-    pip.once('exit', (c) => resolve(c ?? 0))
-    pip.once('error', () => resolve(1))
-  })
-  closeSync(pipLogFd)
-  if (pipCode !== 0) {
-    // A truncated/corrupt cached wheel fails its CRC on every retry — drop the
-    // cache so the next attempt re-downloads instead of failing identically.
-    try {
-      const tail = readFileSync(join(logDir, 'kb-pip.log'), 'utf8').slice(-4000)
-      if (/Bad CRC|BadZipFile/i.test(tail)) {
-        console.log('[knowledge] corrupt wheel detected in pip log → clearing wheel cache')
-        rmSync(join(sidecarDataRoot, 'knowledge', 'runtime', 'wheels'), { recursive: true, force: true })
-      }
-    } catch { /* ignore */ }
-    sidecarState = 'failed'
-    lastMessage = '安装知识库依赖失败'
-    lastCode = 'E_KB_BOOTSTRAP_FAILED'
-    return { ok: false, message: lastMessage, fatiaoCode: lastCode }
-  }
-  // Marker written only after a successful install — see the readiness check.
-  kbWriteDepsMarker(venvDir)
-  return { ok: true }
-}
-function kbFreePort() {
-  return new Promise((resolve, reject) => {
-    const srv = createServer()
-    srv.once('error', reject)
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address()
-      const port = typeof addr === 'object' && addr ? addr.port : 0
-      srv.close(() => resolve(port))
-    })
-  })
-}
-function kbSleep(ms) {
-  return new Promise((r) => setTimeout(r, ms))
-}
-async function kbWaitHealthy(port, timeoutMs) {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(`http://127.0.0.1:${port}/health`)
-      if (res.ok) {
-        const body = await res.json().catch(() => undefined)
-        modelsReady = body && body.models_ready === true
-        return true
-      }
-    } catch {
-      // not up yet
-    }
-    await kbSleep(1000)
-  }
-  return false
-}
-function kbOnceExit(child) {
-  return new Promise((resolve) => child.once('exit', (code) => resolve(code)))
-}
-async function kbSidecarStart() {
-  const embedCfg = kbApplyEmbedConfig()
-  modelsReady = false
-  const venvPython = kbResolveKbPython()
-  if (existsSync(kbBundledVenvPython())) kbRelocateBundledVenv()
-  let modelDir = null
-  if (embedCfg.mode !== 'cloud') {
-    try {
-      modelDir = await kbEnsureModel()
-    } catch (e) {
-      sidecarState = 'failed'
-      lastMessage = (e && e.message) || lastMessage || '模型哈希校验失败'
-      lastCode = (e && e.fatiaoCode) || lastCode || 'E_KB_BOOTSTRAP_FAILED'
-      return { ok: false, message: lastMessage, fatiaoCode: lastCode }
-    }
-  }
-  const timeoutMs = hasBeenReady ? 10_000 : 120_000
-  const backoff = [2000, 4000, 8000]
-  for (let attempt = 0; attempt <= 3; attempt++) {
-    const port = await kbFreePort()
-    const token = randomUUID()
-    currentPort = port
-    currentToken = token
-    const logDir = join(sidecarDataRoot, 'logs')
-    mkdirSync(logDir, { recursive: true })
-    const sidecarLogFd = openSync(join(logDir, 'kb-sidecar.log'), 'a')
-    const child = spawn(
-      venvPython,
-      ['-m', 'uvicorn', 'main:app', '--host', '127.0.0.1', '--port', String(port)],
-      {
-        cwd: kbServiceDir(),
-        env: {
-          ...process.env,
-          FATIAO_KB_DATA_ROOT: sidecarDataRoot,
-          FATIAO_KB_TOKEN: token,
-          FATIAO_KB_PORT: String(port),
-          ...(modelDir ? { FATIAO_KB_MODEL_DIR: modelDir } : {}),
-          ...(kbBundledOnnxDir() ? { FATIAO_KB_ONNX_DIR: kbBundledOnnxDir() } : {}),
-          ...(existsSync(kbBundledTesseractDir()) ? { FATIAO_KB_TESSERACT_DIR: kbBundledTesseractDir() } : {}),
-          ...(embedCfg.concurrency !== null ? { FATIAO_KB_EMBED_CONCURRENCY: String(embedCfg.concurrency) } : {}),
-          ...(embedCfg.mode === 'cloud'
-            ? {
-                FATIAO_KB_EMBED_MODE: 'cloud',
-                FATIAO_KB_EMBED_BASE_URL: embedCfg.baseUrl,
-                ...(embedCfg.apiKey ? { FATIAO_KB_EMBED_API_KEY: embedCfg.apiKey } : {}),
-                FATIAO_KB_EMBED_MODEL: embedCfg.model,
-              }
-            : {}),
-        },
-        stdio: ['ignore', sidecarLogFd, sidecarLogFd],
-        windowsHide: true,
-      },
-    )
-    currentChild = child
-    child.once('exit', () => closeSync(sidecarLogFd))
-    const exited = kbOnceExit(child)
-    const errored = new Promise((resolve) => child.once('error', () => resolve(null)))
-    const healthy = kbWaitHealthy(port, timeoutMs)
-    const winner = await Promise.race([
-      healthy.then((h) => ({ kind: 'healthy', healthy: h })),
-      exited.then(() => ({ kind: 'exit' })),
-      errored.then(() => ({ kind: 'error' })),
-    ])
-    if (winner.kind === 'healthy' && winner.healthy) {
-      sidecarState = 'ready'
-      hasBeenReady = true
-      return { ok: true }
-    }
-    if (winner.kind === 'healthy') {
+function disposeRuntimes() {
+  for (const entry of _runtimes.values()) {
+    const finish = (rt) => {
       try {
-        child.kill()
+        rt && rt.dispose && rt.dispose()
       } catch {
-        // already dead
+        /* best effort */
       }
-      lastMessage = '知识库服务启动超时'
-    } else if (winner.kind === 'error') {
-      lastMessage = '知识库服务启动失败'
-    } else {
-      lastMessage = '知识库服务进程异常退出'
     }
-    currentChild = null
-    if (attempt === 3) {
-      sidecarState = 'failed'
-      lastCode = 'E_KB_SIDECAR_UNREACHABLE'
-      return { ok: false, message: lastMessage, fatiaoCode: lastCode }
-    }
-    await kbSleep(backoff[attempt])
+    if (entry.runtime) finish(entry.runtime)
+    else if (entry.promise) entry.promise.then(finish).catch(() => {})
   }
-  sidecarState = 'failed'
-  lastCode = 'E_KB_SIDECAR_UNREACHABLE'
-  return { ok: false, message: lastMessage, fatiaoCode: lastCode }
+  _runtimes.clear()
 }
-// ── Test seam (kbTools.selfcheck.mjs) ──
-// The chat-tool selfcheck drives the import path (index registration, status,
-// per-file outcome) without booting the python venv — a cold bootstrap is
-// minutes of network work. Setting an override replaces ONLY the readiness
-// gate; production code never calls it. Pass null to restore.
-let kbEnsureReadyOverride = null
+
+// ── store operations (delegate to the kb-node runtime) ─────────────────────
+function kbList() {
+  return kbEnsureRuntime().list()
+}
+function kbCreate(name) {
+  const trimmed = kbSanitizeName(name)
+  if (!trimmed) throw new Error('知识库名称不能为空')
+  const rt = kbEnsureRuntime()
+  if (rt.list().some((kb) => kb.name === trimmed)) throw kbErr('知识库名称已存在', E.KB_DUPLICATE_NAME)
+  return rt.create(trimmed)
+}
+function kbRename(id, name) {
+  const trimmed = kbSanitizeName(name)
+  if (!trimmed) throw new Error('知识库名称不能为空')
+  const rt = kbEnsureRuntime()
+  const kb = rt.get(id)
+  if (!kb) throw kbErr('知识库不存在', E.KB_NOT_FOUND)
+  if (rt.list().some((k) => k.id !== id && k.name === trimmed)) throw kbErr('知识库名称已存在', E.KB_DUPLICATE_NAME)
+  return rt.rename(id, trimmed)
+}
+function kbRemove(id) {
+  const rt = kbEnsureRuntime()
+  rt.cancelKb(id)
+  return rt.remove(id)
+}
+function kbRemoveFile(kbId, fileId) {
+  const rt = kbEnsureRuntime()
+  return !!rt.removeFile(kbId, fileId)
+}
+function kbIsIngested(kbId) {
+  return kbEnsureRuntime().isIngested(kbId)
+}
+function kbAddFile(kbId, meta) {
+  return kbEnsureRuntime().addFile(kbId, meta)
+}
+function kbUpdateFile(kbId, fileId, patch) {
+  return kbEnsureRuntime().updateFile(kbId, fileId, patch)
+}
+function kbGetNames(ids) {
+  return kbEnsureRuntime().nameMap(ids)
+}
+function kbClearKnowledgeData(dataRoot) {
+  rmSync(join(dataRoot, 'knowledge'), { recursive: true, force: true })
+  rmSync(join(dataRoot, 'chroma'), { recursive: true, force: true })
+}
+function kbSetDataRoot(root) {
+  if (root) _dataRoot = root
+}
+function kbActivate(root) {
+  if (root) _dataRoot = root
+  activateRuntime(_dataRoot)
+}
+
+// ── readiness gate (test-overridable) ──────────────────────────────────────
+let _ensureOverride = null
+/** Test seam: force the readiness gate to a stub (pass null to restore). */
 export function __setSidecarEnsureForTest(fn) {
-  kbEnsureReadyOverride = typeof fn === 'function' ? fn : null
+  _ensureOverride = fn
 }
-
-function kbSidecarEnsureReady() {
-  if (kbEnsureReadyOverride) return Promise.resolve(kbEnsureReadyOverride())
-  if (sidecarState === 'ready') return Promise.resolve({ ok: true })
-  if (sidecarState === 'failed') {
-    if (bootPromise) return bootPromise
-    sidecarState = 'idle'
-  }
-  if (bootPromise) return bootPromise
-  bootPromise = (async () => {
-    sidecarState = 'booting'
-    const venv = await kbEnsureVenv()
-    if (!venv.ok) return venv
-    return kbSidecarStart()
-  })().finally(() => {
-    bootPromise = null
-  })
-  return bootPromise
-}
-async function kbSidecarFetch(path, init, opts) {
-  if (sidecarState !== 'ready') {
-    return { ok: false, fatiaoCode: 'E_KB_SIDECAR_UNREACHABLE', message: '知识库服务不可用' }
-  }
-  const headers = init && init.headers ? new Headers(init.headers) : new Headers()
-  headers.set('X-Fatiao-Token', currentToken)
-  const timeoutMs = (opts && opts.timeoutMs) ?? 30_000
-  const signal = (init && init.signal) ?? AbortSignal.timeout(timeoutMs)
-  try {
-    const res = await fetch(`http://127.0.0.1:${currentPort}${path}`, { ...init, headers, signal })
-    const body = await res.json().catch(() => undefined)
-    return { ok: res.ok, status: res.status, data: body }
-  } catch (err) {
-    const name = err && err.name
-    if (name === 'TimeoutError' || (err instanceof DOMException && err.name === 'TimeoutError')) {
-      return { ok: false, fatiaoCode: 'E_KB_TIMEOUT', message: '知识库服务响应超时' }
-    }
-    if (sidecarState === 'ready') {
-      kbSidecarStop()
-    }
-    return { ok: false, fatiaoCode: 'E_KB_SIDECAR_UNREACHABLE', message: '知识库服务不可用' }
-  }
-}
-function kbSidecarStop() {
-  modelsReady = false
-  const child = currentChild
-  currentChild = null
-  if (child && child.pid) {
-    if (process.platform === 'win32') {
-      execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'])
-    } else {
-      child.kill()
+async function kbEnsureReady() {
+  if (_ensureOverride) {
+    try {
+      return await _ensureOverride()
+    } catch (err) {
+      return { ok: false, message: (err && err.message) || '知识库服务不可用', fatiaoCode: E.KB_BOOTSTRAP_FAILED }
     }
   }
-  sidecarState = 'idle'
+  const rt = await ensureRuntime()
+  if (!rt) return { ok: false, message: '知识库服务不可用', fatiaoCode: E.KB_SIDECAR_UNREACHABLE }
+  const res = await rt.ensureReady()
+  if (res && res.ok) return { ok: true }
+  return { ok: false, message: (res && res.message) || '嵌入模型未就绪', fatiaoCode: (res && res.fatiaoCode) || 'E_KB_EMBED_NOT_READY' }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// capability gate (port of capabilityRegistry.knowledgeWanted)
-// ─────────────────────────────────────────────────────────────────────────────
-
+// ── capability gate (port of capabilityRegistry.knowledgeWanted) ────────────
 const SAFE_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 function readDisabledSet(dataRoot) {
   const p = join(dataRoot, 'agent', 'plugins', 'disabled.json')
@@ -1160,12 +286,6 @@ function readDisabledSet(dataRoot) {
     return new Set()
   }
 }
-// Mirrors capabilityEnabled(dataRoot,'knowledge') || capabilityEnabled(...,'retrieval').
-// Scans the plugins root for enabled manifests declaring either capability
-// truthy. Only the knowledge pack declares these caps, so this equals the host
-// gate; inlined because the pack cannot import capabilityRegistry.
-// ponytail: host reads a richer capability set; this pack only needs the two
-// caps the KB retrieval path gates on. Expand if more caps are gated here.
 function knowledgeWanted(dataRoot) {
   if (!dataRoot) return false
   const root = join(dataRoot, 'agent', 'plugins')
@@ -1195,23 +315,13 @@ function knowledgeWanted(dataRoot) {
   return false
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// retrieval (port of knowledgeTools.ts) — stateless
-// ─────────────────────────────────────────────────────────────────────────────
-//
-// There is NO per-session state to manage: the model decides which knowledge
-// base to search from the conversation history plus plugin.knowledge.kb
-// action=list. The one requirement `plugin.knowledge.ask` enforces is that the
-// requested knowledge bases EXIST.
+// ── retrieval (plugin.knowledge.ask) — stateless: the only gate is existence ─
 
 function parseSearchArgs(args) {
   if (!args || typeof args !== 'object') return null
   const query = args.query
   const limit = args.limit
   if (typeof query !== 'string' || query.length < 1) return null
-  // kbIds is OPTIONAL. Absent (or an empty list) means "search every existing
-  // knowledge base"; present, every entry must be a non-empty string and is
-  // later checked for existence against the KB index. Nothing else is gated.
   let kbIds
   if (args.kbIds !== undefined && args.kbIds !== null) {
     if (!Array.isArray(args.kbIds) || args.kbIds.length > 8) return null
@@ -1224,16 +334,11 @@ function parseSearchArgs(args) {
   return { kbIds, query, limit }
 }
 
-/** Every KB name, sanitized — it is rendered into the model-facing message. */
 function kbNameList(kbs) {
   return kbs.map((kb) => kbSanitizeName(kb.name) || kb.id).join('、')
 }
 
-/**
- * The whole ask gate: each requested knowledge base must EXIST.
- * Omitted (or empty) kbIds ⇒ search every knowledge base. A KB may be named by
- * its id or its exact name — both come from plugin.knowledge.kb action=list.
- */
+/** Each requested KB must EXIST; omitted/empty ⇒ every KB. id or exact name. */
 function resolveAskKbIds(requested, kbs) {
   const asked = Array.isArray(requested) ? requested : []
   if (asked.length === 0) return { ok: true, kbIds: kbs.map((kb) => kb.id) }
@@ -1252,18 +357,9 @@ function resolveAskKbIds(requested, kbs) {
   return { ok: true, kbIds: ids }
 }
 
-/**
- * Test seam for askScope.selfcheck.mjs — the argument parsing and the
- * existence gate are pure and must be provable without booting the python
- * sidecar.
- */
+/** Test seam for askScope.selfcheck.mjs (pure functions, no runtime boot). */
 export const __askScope = { parseSearchArgs, resolveAskKbIds }
 
-/**
- * `_sessionId` is accepted (the host retrieval seat always passes one) but NOT
- * used: the host's retrieval gate owns the session requirement, this handler
- * owns nothing but the KB existence check.
- */
 async function searchKnowledge(_sessionId, args) {
   if (!knowledgeWanted(_dataRoot || process.env['FATIAO_DATA_ROOT'])) {
     return { ok: false, message: PLUGIN_DISABLED_ZH, fatiaoCode: E.PLUGIN_DISABLED }
@@ -1277,30 +373,17 @@ async function searchKnowledge(_sessionId, args) {
   }
   const resolved = resolveAskKbIds(args.kbIds, kbs)
   if (!resolved.ok) return resolved
-  const ensure = await kbSidecarEnsureReady()
+  const ensure = await kbEnsureReady()
   if (!ensure.ok) {
     return { ok: false, message: ensure.message ?? '知识库服务不可用', fatiaoCode: ensure.fatiaoCode }
   }
-  const res = await kbSidecarFetch('/search', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ kb_ids: resolved.kbIds, query: args.query, limit: args.limit ?? 5 }),
-  })
-  const body = (res.data ?? {}) || {}
-  if (!res.ok || body.ok === false) {
-    return {
-      ok: false,
-      message: body.error ?? res.message ?? '知识库检索失败',
-      fatiaoCode: body.code ?? res.fatiaoCode,
-    }
+  const rt = runtime()
+  if (!rt) return { ok: false, message: '知识库服务不可用', fatiaoCode: E.KB_SIDECAR_UNREACHABLE }
+  const res = await rt.ask({ query: args.query, kbIds: resolved.kbIds, limit: args.limit ?? 5 })
+  if (!res || !res.ok) {
+    return { ok: false, message: (res && res.message) || '知识库检索失败', fatiaoCode: (res && res.code) || E.KB_NOT_FOUND }
   }
-  const items = (body.chunks ?? []).map((c) => ({
-    source: c.source,
-    tag: c.tag,
-    chunk: c.chunk,
-    score: c.score,
-  }))
-  return { ok: true, value: { items } }
+  return { ok: true, value: { items: res.items } }
 }
 
 async function runPluginRetrieval(sessionId, args) {
@@ -1314,20 +397,16 @@ async function runPluginRetrieval(sessionId, args) {
   return searchKnowledge(sessionId, parsed)
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Chat-driven KB management — plugin.knowledge.kb
-// ─────────────────────────────────────────────────────────────────────────────
-//
-// Host-seat native tool: the handler runs in the MAIN-process pack instance,
-// because that instance owns the KB index and the python sidecar (the sandbox
-// worker's instance owns neither). It lets the model create/import/inspect a KB
-// from the chat, and it never throws — every failure is an actionable
-// { ok:false, message } the model can self-correct from.
-
+// ── chat-driven KB management — plugin.knowledge.kb (host seat) ─────────────
 const KB_MAX_BATCH = 200
 const KB_IMPORT_BUDGET_MS = 3000
+const ALLOW_EXT = [
+  'txt', 'md', 'pdf', 'docx', 'pptx', 'xlsx', 'xlsm', 'csv', 'html', 'htm',
+  'json', 'yaml', 'yml', 'epub', 'rtf', 'msg', 'ipynb', 'png', 'jpg', 'jpeg',
+  'bmp', 'tiff', 'webp', 'mp3', 'wav', 'm4a', 'flac', 'ogg',
+]
+const MAX_FILE_BYTES = 5 * 1024 * 1024
 
-/** kbList, but a broken store reads as null instead of throwing. */
 function kbTryList() {
   try {
     return kbList()
@@ -1335,8 +414,6 @@ function kbTryList() {
     return null
   }
 }
-/** First non-empty string among `keys` (declared kebab-case key first, then
- * the camelCase spelling some callers emit). */
 function kbFirstString(args, keys) {
   for (const key of keys) {
     const v = args[key]
@@ -1348,23 +425,15 @@ function kbFlag(args, keys) {
   for (const key of keys) if (typeof args[key] === 'boolean') return args[key]
   return false
 }
-/** Split a model-supplied multi-value string (newlines and/or commas). */
 function kbSplitRefs(raw) {
   const text = Array.isArray(raw) ? raw.join('\n') : String(raw ?? '')
   return [...new Set(text.split(/[\n,]/).map((s) => s.trim()).filter(Boolean))]
 }
-/** Names of every KB, for a self-correcting not-found message. */
 function kbNameHint() {
   const kbs = kbTryList() ?? []
   if (kbs.length === 0) return '还没有任何知识库（用 plugin.knowledge.kb action=create name=… 创建）'
   return '可用：' + kbNameList(kbs)
 }
-
-/**
- * Resolve one KB reference (id, exact name, or unique case-insensitive
- * substring) to a KB record. Not-found AND ambiguous fail with the available
- * names listed, so the model can retry in the same turn instead of guessing.
- */
 function kbResolveRef(ref) {
   const raw = String(ref ?? '').trim()
   if (!raw) return { ok: false, message: '缺少知识库名称或 id。' + kbNameHint() }
@@ -1387,22 +456,18 @@ function kbResolveRef(ref) {
   }
   return { ok: false, message: `未找到知识库 "${quoted}"。${kbNameHint()}` }
 }
-
-/** Resolve the KB a single-KB action applies to. */
 function kbRequireTarget(args) {
   const ref = kbFirstString(args, ['kb', 'kb-id', 'kbId'])
-  if (!ref) {
-    return { ok: false, message: '需要 kb（知识库名称或 id；先用 action=list 查看）' }
-  }
+  if (!ref) return { ok: false, message: '需要 kb（知识库名称或 id；先用 action=list 查看）' }
   return kbResolveRef(ref)
 }
-
 function kbFileView(f) {
   const out = { id: f.id, name: f.name, status: f.status }
   if (typeof f.ext === 'string') out.ext = f.ext
   if (typeof f.size === 'number') out.size = f.size
   if (typeof f.chunks === 'number') out.chunks = f.chunks
   if (f.error) out.error = f.error
+  if (f.errorCode) out.errorCode = f.errorCode
   return out
 }
 function kbView(kb, includeFiles) {
@@ -1414,6 +479,10 @@ function kbView(kb, includeFiles) {
     doneFiles: files.filter((f) => f.status === 'done').length,
     ingested: kbIsIngested(kb.id),
   }
+  if (kb.needsReimport) {
+    view.needsReimport = true
+    if (kb.needsReimportReason) view.needsReimportReason = kb.needsReimportReason
+  }
   if (includeFiles) view.fileList = files.map(kbFileView)
   return view
 }
@@ -1421,16 +490,12 @@ function kbFileIds(kbId) {
   const kb = (kbTryList() ?? []).find((k) => k.id === kbId)
   return kb ? (kb.files || []).map((f) => f.id) : []
 }
-/** The id of the file ingestPickedFile just registered (its kbAddFile runs
- * synchronously before its first await, so the diff is already visible here). */
 function kbNewFileId(kbId, before) {
   const kb = (kbTryList() ?? []).find((k) => k.id === kbId)
   if (!kb) return null
   const added = (kb.files || []).filter((f) => !before.has(f.id))
   return added.length > 0 ? added[added.length - 1].id : null
 }
-
-// ── kb action=… ──
 
 function kbActionList(args) {
   const includeFiles = kbFlag(args, ['include-files', 'includeFiles'])
@@ -1479,11 +544,9 @@ function kbActionDelete(args) {
   if (!target.ok) return target
   const kbId = target.kb.id
   const name = target.kb.name
-  dropJobs((_, t) => t.kbId === kbId)
   dropPicks((p) => p.kbId === kbId)
   const removed = kbRemove(kbId)
   if (!removed) return { ok: false, message: `知识库 "${name}" 已不存在` }
-  kbSidecarForgetKb(kbId)
   return { ok: true, removed: true, kb: { id: kbId, name } }
 }
 
@@ -1495,9 +558,7 @@ function kbActionRemoveFile(args) {
   if (!fileId) return { ok: false, message: '需要 file-id（用 action=files 查看每个文件的 id）' }
   const file = (kb.files || []).find((f) => f.id === fileId)
   if (!file) return { ok: false, message: `知识库 "${kb.name}" 中没有文件 ${fileId}（用 action=files 查看）` }
-  dropJobs((_, t) => t.kbId === kb.id && t.fileId === fileId)
   const removed = kbRemoveFile(kb.id, fileId)
-  kbSidecarForgetFile(kb.id, file.name)
   return { ok: true, removed, kb: { id: kb.id, name: kb.name }, file: { id: fileId, name: file.name } }
 }
 
@@ -1506,12 +567,12 @@ function kbActionFiles(args) {
   if (!target.ok) return target
   const kb = target.kb
   const files = Array.isArray(kb.files) ? kb.files : []
-  return {
-    ok: true,
-    kb: { id: kb.id, name: kb.name },
-    ingested: kbIsIngested(kb.id),
-    files: files.map(kbFileView),
+  const out = { ok: true, kb: { id: kb.id, name: kb.name }, ingested: kbIsIngested(kb.id), files: files.map(kbFileView) }
+  if (kb.needsReimport) {
+    out.needsReimport = true
+    if (kb.needsReimportReason) out.needsReimportReason = kb.needsReimportReason
   }
+  return out
 }
 
 async function kbActionAddFiles(args, ctx) {
@@ -1523,7 +584,6 @@ async function kbActionAddFiles(args, ctx) {
   if (refs.length > KB_MAX_BATCH) {
     return { ok: false, message: `一次最多导入 ${KB_MAX_BATCH} 个文件（收到 ${refs.length} 个），请分批导入` }
   }
-  // Same gate the file dialog applies: supported extension, real file, ≤5MB.
   const cwd = ctx && typeof ctx.cwd === 'string' && ctx.cwd ? ctx.cwd : process.cwd()
   const accepted = []
   const warnings = []
@@ -1539,8 +599,6 @@ async function kbActionAddFiles(args, ctx) {
     try {
       info = await stat(absPath)
     } catch {
-      // Name the resolved path: a RELATIVE path resolves against the session cwd
-      // (ctx.cwd) — the model can retry with the absolute path in the same turn.
       warnings.push({ path: ref, reason: `文件不存在或无法读取（按 ${absPath} 找）` })
       continue
     }
@@ -1549,10 +607,7 @@ async function kbActionAddFiles(args, ctx) {
       continue
     }
     if (info.size > MAX_FILE_BYTES) {
-      warnings.push({
-        path: ref,
-        reason: `超过 5MB 上限（${(info.size / 1024 / 1024).toFixed(1)}MB）`,
-      })
+      warnings.push({ path: ref, reason: `超过 5MB 上限（${(info.size / 1024 / 1024).toFixed(1)}MB）` })
       continue
     }
     accepted.push({ path: ref, absPath, name, ext, size: info.size })
@@ -1571,23 +626,9 @@ async function kbActionAddFiles(args, ctx) {
     const before = new Set(kbFileIds(kb.id))
     let promise
     try {
-      // ingestPickedFile's sync prefix already does kbAddFile + progress push,
-      // so calling it non-awaited registers the file here — adding it again
-      // would double-list it in the index.
-      promise = ingestPickedFile(kb.id, {
-        absPath: item.absPath,
-        name: item.name,
-        ext: item.ext,
-        size: item.size,
-      })
+      promise = ingestPickedFile(kb.id, { absPath: item.absPath, name: item.name, ext: item.ext, size: item.size })
     } catch (err) {
-      entries.push({
-        path: item.path,
-        name: item.name,
-        fileId: null,
-        status: 'error',
-        error: err instanceof Error ? err.message : String(err),
-      })
+      entries.push({ path: item.path, name: item.name, fileId: null, status: 'error', error: err instanceof Error ? err.message : String(err) })
       continue
     }
     const entry = { path: item.path, name: item.name, fileId: kbNewFileId(kb.id, before), status: 'pending' }
@@ -1610,14 +651,10 @@ async function kbActionAddFiles(args, ctx) {
     )
   }
 
-  // Bounded wait. The FIRST import bootstraps the python venv (minutes on a
-  // cold machine), so report what is known after ~3s and let the rest finish in
-  // the background — the job poller keeps writing status into the KB index.
   await Promise.race([
     Promise.allSettled(inflight),
     new Promise((resolveDone) => {
       const t = setTimeout(resolveDone, KB_IMPORT_BUDGET_MS)
-      // Never hold the event loop open for the reporting deadline alone.
       if (typeof t.unref === 'function') t.unref()
     }),
   ])
@@ -1625,12 +662,8 @@ async function kbActionAddFiles(args, ctx) {
   const pending = entries.filter((e) => e.status === 'pending')
   const failed = entries.filter((e) => e.status === 'error')
   const note = []
-  if (failed.length > 0) {
-    note.push(failed.map((e) => `${e.name}（${e.error || '入库失败'}）`).join('；'))
-  }
-  if (pending.length > 0) {
-    note.push(`${pending.length} 个文件仍在后台入库，用 action=files 查看进度`)
-  }
+  if (failed.length > 0) note.push(failed.map((e) => `${e.name}（${e.error || '入库失败'}）`).join('；'))
+  if (pending.length > 0) note.push(`${pending.length} 个文件仍在后台入库，用 action=files 查看进度`)
   return {
     ok: true,
     kb: { id: kb.id, name: kb.name },
@@ -1660,9 +693,7 @@ async function executeKbTool(args, ctx) {
       default:
         return {
           ok: false,
-          message: action
-            ? `未知 action "${kbSanitizeName(action)}"，可用：${KB_ACTIONS}`
-            : `缺少 action，可用：${KB_ACTIONS}`,
+          message: action ? `未知 action "${kbSanitizeName(action)}"，可用：${KB_ACTIONS}` : `缺少 action，可用：${KB_ACTIONS}`,
         }
     }
   } catch (err) {
@@ -1670,45 +701,96 @@ async function executeKbTool(args, ctx) {
   }
 }
 
-// ── best-effort sidecar cleanup (never blocks the tool) ──
-
-function kbSidecarForgetKb(kbId) {
-  if (kbSidecarGetState() !== 'ready') return
-  try {
-    void kbSidecarFetch(
-      '/delete_kb',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kb_id: kbId }),
-      },
-      { timeoutMs: 5000 },
-    ).catch(() => {})
-  } catch {
-    /* best effort */
-  }
+// ── progress push (knowledge:progress to every renderer) ───────────────────
+function push(payload) {
+  void (async () => {
+    try {
+      const mod = await electronMod()
+      const wins = mod.BrowserWindow.getAllWindows()
+      for (const w of wins) {
+        try {
+          w.webContents.send('knowledge:progress', payload)
+        } catch {
+          /* window gone */
+        }
+      }
+    } catch {
+      /* not in Electron (tests) — no-op */
+    }
+  })()
 }
-function kbSidecarForgetFile(kbId, fileName) {
-  if (kbSidecarGetState() !== 'ready') return
-  try {
-    void kbSidecarFetch(
-      '/delete_file',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kb_id: kbId, file_name: fileName }),
-      },
-      { timeoutMs: 5000 },
-    ).catch(() => {})
-  } catch {
-    /* best effort */
+let _electronMod = null
+async function electronMod() {
+  if (!_electronMod) {
+    if (!hostRequire) throw new Error('host require not available')
+    _electronMod = await hostRequire('electron')
   }
+  return _electronMod
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// IPC channels (port of kbIpc.ts — 9 channels) + job poller + progress push
-// ─────────────────────────────────────────────────────────────────────────────
+// ── ingest / delete ────────────────────────────────────────────────────────
+function userFacingKbError(body, fallback) {
+  const code = body && body.code
+  const raw = (body && (body.error || body.message)) || ''
+  if (code === 'E_KB_TESSERACT_FAILED' || /tesseract|OCR|E_KB_TESSERACT/i.test(String(raw))) return '这张图片暂时无法识别'
+  if (code === 'E_KB_AUDIO_UNAVAILABLE' || /whisper|transcrib|E_KB_AUDIO/i.test(String(raw))) return '这段音频暂时无法识别'
+  if (code === 'E_KB_EMBED_CLOUD' || /E_KB_EMBED_CLOUD|云端|embeddings/i.test(String(raw))) return '云端入库失败，请检查接口地址和密钥'
+  if (code === E.KB_NEEDS_REIMPORT) return '该知识库需要重新导入'
+  return raw || code || fallback
+}
 
+async function ingestPickedFile(kbId, pick) {
+  const { absPath, name, ext, size } = pick
+  const rt = runtime()
+  if (!rt) return { fileId: null, error: '知识库服务不可用' }
+  const fileId = randomUUID()
+  rt.addFile(kbId, { id: fileId, name, ext, size })
+  push({ kbId, fileId, name, phase: 'uploading' })
+  const ensure = await kbEnsureReady()
+  if (!ensure.ok) {
+    const msg = userFacingKbError({ code: ensure.fatiaoCode, error: ensure.message }, '知识库服务启动失败')
+    rt.updateFile(kbId, fileId, { status: 'error', error: msg, errorCode: ensure.fatiaoCode || E.KB_BOOTSTRAP_FAILED })
+    push({ kbId, fileId, name, phase: 'error', error: msg, code: ensure.fatiaoCode })
+    return { fileId, error: msg }
+  }
+  try {
+    const job = await rt.ingest({ kbId, fileId, name, absPath })
+    rt.updateFile(kbId, fileId, { jobId: job.jobId, chunks: job.chunks })
+    return { fileId, jobId: job.jobId }
+  } catch (err) {
+    const e = asKbErrorish(err)
+    const msg = userFacingKbError({ code: e.code, error: e.message }, '解析失败')
+    rt.updateFile(kbId, fileId, { status: 'error', error: msg, errorCode: e.code || 'E_KB_INGEST_FAILED' })
+    push({ kbId, fileId, name, phase: 'error', error: msg, code: e.code })
+    return { fileId, error: msg }
+  }
+}
+
+function deleteCommittedFile(kbId, fileId) {
+  const rt = runtime()
+  if (!rt) return failure('知识库服务不可用', E.KB_SIDECAR_UNREACHABLE)
+  const kb = rt.list().find((k) => k.id === kbId)
+  if (!kb) return failure('知识库不存在', E.KB_NOT_FOUND)
+  const file = (kb.files || []).find((f) => f.id === fileId)
+  if (!file) return null
+  const removed = rt.removeFile(kbId, fileId)
+  if (!removed) return failure('删除失败')
+  return null
+}
+
+// ── host helpers ───────────────────────────────────────────────────────────
+let hostRequire = null
+
+// ── pick/commit state ──────────────────────────────────────────────────────
+const pendingPicks = new Map()
+const commitLocks = new Set()
+function dropPicks(pred) {
+  for (const [id, p] of pendingPicks) {
+    if (pred(p)) pendingPicks.delete(id)
+  }
+}
+
+// ── IPC result envelopes ───────────────────────────────────────────────────
 function success(value) {
   return { ok: true, value }
 }
@@ -1718,381 +800,8 @@ function failure(message, fatiaoCode) {
 function denyKb() {
   return failure(PLUGIN_DISABLED_ZH, E.PLUGIN_DISABLED)
 }
-function userFacingKbError(body, fallback) {
-  const code = body && body.code
-  const raw = (body && (body.error || body.message)) || ''
-  if (code === 'E_KB_TESSERACT_FAILED' || /tesseract|OCR|E_KB_TESSERACT|github\.com\/UB-Mannheim/i.test(String(raw)))
-    return '这张图片暂时无法识别'
-  if (code === 'E_KB_AUDIO_UNAVAILABLE' || /faster[-_]?whisper|ctranslate2|E_KB_AUDIO/i.test(String(raw)))
-    return '这段音频暂时无法识别'
-  if (code === 'E_KB_EMBED_CLOUD' || /E_KB_EMBED_CLOUD|云端|embeddings/i.test(String(raw)))
-    return '云端入库失败，请检查接口地址和密钥'
-  return raw || code || fallback
-}
-async function kbEnsureAudioDeps(kbId, fileId, name) {
-  if (audioDepsReady) return { ok: true }
-  if (audioDepsInFlight) return audioDepsInFlight
-  audioDepsInFlight = (async () => {
-    const probe = await kbRunFile(kbVenvPythonPath(), ['-c', 'import faster_whisper'])
-    if (probe.code === 0) {
-      audioDepsReady = true
-      return { ok: true }
-    }
-    kbUpdateFile(kbId, fileId, { status: 'pending', preparingAudio: true })
-    push({ kbId, fileId, name, phase: 'preparing-audio' })
-    let pipLogFd = null
-    try {
-      const logDir = join(sidecarDataRoot, 'logs')
-      mkdirSync(logDir, { recursive: true })
-      pipLogFd = openSync(join(logDir, 'kb-pip.log'), 'a')
-      // Bundled-first: the same wheel set the core deps install from. The audio
-      // stack used to be a mandatory PyPI install, so the first audio file needed
-      // the network even on a fresh offline install (macOS fresh-install audit,
-      // 2026-09-24: faster-whisper/ctranslate2/av were missing from the wheels).
-      // Network remains the fallback for a platform whose wheel set is incomplete.
-      const venvPython = kbVenvPythonPath()
-      let wheelDir = join(sidecarDataRoot, 'knowledge', 'runtime', 'wheels')
-      if (!existsSync(wheelDir)) {
-        try {
-          wheelDir = await kbVerifyPinnedWheels(venvPython)
-        } catch {
-          wheelDir = null
-        }
-      }
-      kbLog('audio deps: ' + (wheelDir ? 'bundled wheels ' + wheelDir : 'network only'))
-      const runPip = (extra) =>
-        new Promise((resolve) => {
-          const child = spawn(
-            venvPython,
-            ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '-r', join(kbServiceDir(), 'requirements-audio.txt'), ...extra],
-            { stdio: ['ignore', pipLogFd, pipLogFd], windowsHide: true },
-          )
-          child.once('exit', (c) => resolve(c ?? 0))
-          child.once('error', () => resolve(1))
-        })
-      let pipCode = wheelDir ? await runPip(['--no-index', '--find-links', wheelDir]) : 1
-      if (pipCode !== 0) {
-        pipCode = await runPip([
-          '--extra-index-url',
-          EXTRA_INDEX_URL,
-          ...(wheelDir ? ['--find-links', wheelDir] : []),
-        ])
-      }
-      if (pipCode !== 0) return { ok: false, error: '这段音频暂时无法识别' }
-      kbSidecarStop()
-      const ensure = await kbSidecarEnsureReady()
-      if (!ensure.ok) return { ok: false, error: '这段音频暂时无法识别', fatiaoCode: ensure.fatiaoCode }
-      audioDepsReady = true
-      return { ok: true }
-    } catch (e) {
-      return { ok: false, error: '这段音频暂时无法识别' }
-    } finally {
-      if (pipLogFd !== null) { try { closeSync(pipLogFd) } catch {} }
-      kbUpdateFile(kbId, fileId, { preparingAudio: false })
-    }
-  })().finally(() => { audioDepsInFlight = null })
-  return audioDepsInFlight
-}
 
-// knowledge:progress push — the host used getMainWindow().webContents.send.
-// The pack cannot reach the host's main window directly (host service allowlist
-// excludes it), so it scans BrowserWindow.getAllWindows() via the allowlisted
-// electron require and sends to every renderer. The single-window case is
-// byte-identical to the host push; multi-window fan-out is harmless because the
-// preload onKbProgress listener only lives in the KB renderer.
-function push(payload) {
-  void (async () => {
-    try {
-      const e = await getElectron()
-      const wins = e.BrowserWindow.getAllWindows()
-      for (const w of wins) {
-        try {
-          w.webContents.send('knowledge:progress', payload)
-        } catch {
-          // skip a window whose webContents is gone
-        }
-      }
-    } catch {
-      // electron not available (non-Electron harness) — no-op
-    }
-  })()
-}
-
-const ALLOW_EXT = [
-  'txt', 'md', 'pdf', 'docx', 'pptx', 'xlsx', 'xlsm', 'csv', 'html', 'htm',
-  'json', 'yaml', 'yml', 'epub', 'rtf', 'msg', 'ipynb', 'png', 'jpg', 'jpeg',
-  'bmp', 'tiff', 'webp', 'mp3', 'wav', 'm4a', 'flac', 'ogg',
-]
-const MAX_FILE_BYTES = 5 * 1024 * 1024
-function mimeFor(ext) {
-  switch (ext) {
-    case 'docx': return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-    case 'pptx': return 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
-    case 'xlsx':
-    case 'xlsm': return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-    case 'pdf': return 'application/pdf'
-    case 'html':
-    case 'htm': return 'text/html'
-    case 'json': return 'application/json'
-    case 'csv': return 'text/csv'
-    case 'png': return 'image/png'
-    case 'jpg':
-    case 'jpeg': return 'image/jpeg'
-    case 'bmp': return 'image/bmp'
-    case 'tiff': return 'image/tiff'
-    case 'webp': return 'image/webp'
-    case 'mp3': return 'audio/mpeg'
-    case 'wav': return 'audio/wav'
-    case 'm4a': return 'audio/mp4'
-    case 'flac': return 'audio/flac'
-    case 'ogg': return 'audio/ogg'
-    default: return 'application/octet-stream'
-  }
-}
-
-// Stream a file to the sidecar as multipart/form-data via Node's http module
-// (mirrors kbIpc.sidecarUploadFile — never use Electron's undici fetch/bare
-// curl for 127.0.0.1 large bodies).
-function sidecarUploadFile(port, token, filePath, fileName, mime, kbId) {
-  return new Promise((resolve) => {
-    const fail = (error, code = 'E_KB_SIDECAR_UNREACHABLE') => {
-      resolve({ data: { ok: false, code, error } })
-    }
-    const boundary = `----FatiaoKb${randomUUID().replace(/-/g, '')}`
-    const safeName = fileName.replace(/["\r\n]/g, '_')
-    const preamble = Buffer.from(
-      `--${boundary}\r\n` +
-        `Content-Disposition: form-data; name="kb_id"\r\n\r\n` +
-        `${kbId}\r\n` +
-        `--${boundary}\r\n` +
-        `Content-Disposition: form-data; name="file"; filename="${safeName}"\r\n` +
-        `Content-Type: ${mime}\r\n\r\n`,
-      'utf8',
-    )
-    const closing = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8')
-    const fileStream = createReadStream(filePath)
-    const req = httpRequest(
-      {
-        host: '127.0.0.1',
-        port,
-        path: '/ingest',
-        method: 'POST',
-        headers: {
-          'X-Fatiao-Token': token,
-          'Content-Type': `multipart/form-data; boundary=${boundary}`,
-          Connection: 'close',
-        },
-        timeout: 0,
-      },
-      (res) => {
-        const chunks = []
-        res.on('data', (c) => chunks.push(c))
-        res.on('end', () => {
-          const raw = Buffer.concat(chunks).toString('utf8')
-          try {
-            resolve({ data: JSON.parse(raw) })
-          } catch {
-            resolve({ data: raw })
-          }
-        })
-      },
-    )
-    req.on('error', (err) => fail(err.message || 'upload failed'))
-    req.on('timeout', () => {
-      req.destroy()
-      fail('知识库服务响应超时', 'E_KB_TIMEOUT')
-    })
-    req.write(preamble)
-    fileStream.on('error', (err) => {
-      req.destroy()
-      fail(err.message || '无法读取文件', E.KB_PARSE_FAILED)
-    })
-    fileStream.on('end', () => {
-      req.end(closing)
-    })
-    fileStream.pipe(req, { end: false })
-  })
-}
-
-const pendingPicks = new Map()
-const commitLocks = new Set()
-const inflightJobs = new Map()
-let pollTimer = null
-function dropPicks(pred) {
-  for (const [id, p] of pendingPicks) {
-    if (pred(p)) pendingPicks.delete(id)
-  }
-}
-function dropJobs(pred) {
-  for (const [jobId, t] of inflightJobs) {
-    if (pred(jobId, t)) inflightJobs.delete(jobId)
-  }
-  if (inflightJobs.size === 0 && pollTimer) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
-}
-function registerJob(jobId, track) {
-  inflightJobs.set(jobId, track)
-  if (pollTimer) return
-  pollTimer = setInterval(() => {
-    const jobIds = [...inflightJobs.keys()]
-    for (const id of jobIds) {
-      const t = inflightJobs.get(id)
-      if (!t) continue
-      void (async () => {
-        if (!inflightJobs.has(id)) return
-        try {
-          const res = await kbSidecarFetch('/job/' + id)
-          if (!inflightJobs.has(id)) return
-          const data = (res.data ?? {}) || {}
-          if (res.ok && data.status === 'done') {
-            kbUpdateFile(t.kbId, t.fileId, {
-              status: 'done',
-              chunks: data.chunks,
-              ingestedAt: new Date().toISOString(),
-            })
-            push({ kbId: t.kbId, fileId: t.fileId, name: t.name, phase: 'done', chunks: data.chunks })
-            inflightJobs.delete(id)
-          } else if (res.ok && data.status === 'failed') {
-            kbUpdateFile(t.kbId, t.fileId, {
-              status: 'error',
-              error: data.error ?? '入库失败',
-              errorCode: data.code || 'E_KB_INGEST_FAILED',
-            })
-            push({
-              kbId: t.kbId,
-              fileId: t.fileId,
-              name: t.name,
-              phase: 'error',
-              error: data.error ?? '入库失败',
-              code: data.code,
-            })
-            inflightJobs.delete(id)
-          } else if (res.ok && (data.status === 'running' || data.status === 'queued')) {
-            if (typeof data.done_chunks === 'number' && typeof data.chunks === 'number' && data.chunks > 0) {
-              kbUpdateFile(t.kbId, t.fileId, { embeddingDone: data.done_chunks, embeddingTotal: data.chunks })
-              push({ kbId: t.kbId, fileId: t.fileId, name: t.name, phase: 'embedding', current: data.done_chunks, total: data.chunks })
-            }
-          }
-        } catch {
-          // sidecarFetch itself does not throw; keep the job pending if it does.
-        }
-        if (inflightJobs.size === 0 && pollTimer) {
-          clearInterval(pollTimer)
-          pollTimer = null
-        }
-      })()
-    }
-  }, 1500)
-}
-
-async function ingestPickedFile(kbId, pick) {
-  const { absPath: path, name, ext, size } = pick
-  const fileId = randomUUID()
-  kbAddFile(kbId, { id: fileId, name, ext, size })
-  push({ kbId, fileId, name, phase: 'uploading' })
-  const ensure = await kbSidecarEnsureReady()
-  if (!ensure.ok) {
-    const msg = userFacingKbError({ code: ensure.fatiaoCode, error: ensure.message }, '知识库服务启动失败')
-    kbUpdateFile(kbId, fileId, { status: 'error', error: msg, errorCode: ensure.fatiaoCode || 'E_KB_BOOTSTRAP_FAILED' })
-    push({ kbId, fileId, name, phase: 'error', error: msg, code: ensure.fatiaoCode })
-    return { fileId, error: msg }
-  }
-  if (AUDIO_EXT.has(ext)) {
-    const audio = await kbEnsureAudioDeps(kbId, fileId, name)
-    if (!audio.ok) {
-      const msg = audio.error || '这段音频暂时无法识别'
-      kbUpdateFile(kbId, fileId, { status: 'error', error: msg, preparingAudio: false, errorCode: 'E_KB_AUDIO_UNAVAILABLE' })
-      push({ kbId, fileId, name, phase: 'error', error: msg, code: 'E_KB_AUDIO_UNAVAILABLE' })
-      return { fileId, error: msg }
-    }
-  }
-  const upload = await sidecarUploadFile(
-    kbSidecarGetPort(),
-    kbSidecarGetToken(),
-    path,
-    name,
-    mimeFor(ext),
-    kbId,
-  )
-  const body = (upload.data ?? {}) || {}
-  const kbNow = kbList().find((k) => k.id === kbId)
-  if (!kbNow) {
-    if (body.job_id) {
-      try {
-        await kbSidecarFetch('/delete_kb', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ kb_id: kbId }),
-        })
-      } catch (err) {
-        console.error('[kb] sidecar delete_kb (post-upload) failed', err)
-      }
-    }
-    return { fileId }
-  }
-  if (!kbNow.files.find((f) => f.id === fileId)) {
-    if (body.job_id) {
-      try {
-        await kbSidecarFetch('/delete_file', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ kb_id: kbId, file_name: name }),
-        })
-      } catch (err) {
-        console.error('[kb] sidecar delete_file (post-upload) failed', err)
-      }
-    }
-    return { fileId }
-  }
-  if (body.ok && body.status === 'queued' && body.job_id) {
-    kbUpdateFile(kbId, fileId, { jobId: body.job_id })
-    registerJob(body.job_id, { kbId, fileId, name })
-    return { fileId }
-  }
-  if (body.ok && (body.status === 'done' || !body.status)) {
-    kbUpdateFile(kbId, fileId, {
-      status: 'done',
-      chunks: body.chunks,
-      ingestedAt: new Date().toISOString(),
-    })
-    push({ kbId, fileId, name, phase: 'done', chunks: body.chunks })
-    return { fileId }
-  }
-  const error = body.error ?? body.code ?? '解析失败'
-  kbUpdateFile(kbId, fileId, { status: 'error', error, errorCode: body.code || 'E_KB_INGEST_FAILED' })
-  push({ kbId, fileId, name, phase: 'error', error, code: body.code })
-  return { fileId, error }
-}
-
-async function deleteCommittedFile(kbId, fileId) {
-  const kb = kbList().find((k) => k.id === kbId)
-  if (!kb) return failure('知识库不存在', E.KB_NOT_FOUND)
-  const file = kb.files.find((f) => f.id === fileId)
-  if (!file) return null
-  dropJobs((_, t) => t.kbId === kbId && t.fileId === fileId)
-  const ensure = await kbSidecarEnsureReady()
-  if (!ensure.ok) {
-    return failure(
-      ensure.message || '知识库服务不可用',
-      ensure.fatiaoCode ?? E.KB_SIDECAR_UNREACHABLE,
-    )
-  }
-  const res = await kbSidecarFetch('/delete_file', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ kb_id: kbId, file_name: file.name }),
-  })
-  if (!res.ok) {
-    const body = (res.data ?? {}) || {}
-    return failure(body.error ?? res.message ?? '删除失败', body.code ?? res.fatiaoCode)
-  }
-  kbRemoveFile(kbId, fileId)
-  return null
-}
-
-// ── Channel validators (port of kbIpc zod schemas) ──
+// ── channel validators (port of kbIpc zod schemas) ─────────────────────────
 function vCreate(params) {
   if (!params || typeof params !== 'object') return 'name: Required'
   if (typeof params.name !== 'string') return 'name: Required'
@@ -2151,7 +860,7 @@ function vDropPicks(params) {
 }
 
 function registerKnowledgeIpc(bridge) {
-  const P = 'knowledge' // channel namespace (slug prefix enforced by hostBridge)
+  const P = 'knowledge'
 
   bridge.registerIpcChannel(`${P}:list`, async () => {
     try {
@@ -2190,20 +899,8 @@ function registerKnowledgeIpc(bridge) {
       const v = vKbId(params)
       if (v) return failure(v)
       const kbId = params.kbId
-      dropJobs((_, t) => t.kbId === kbId)
       dropPicks((p) => p.kbId === kbId)
       const removed = kbRemove(kbId)
-      if (kbSidecarGetState() === 'ready') {
-        try {
-          await kbSidecarFetch('/delete_kb', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ kb_id: kbId }),
-          })
-        } catch (err) {
-          console.error('[kb] sidecar delete_kb failed', err)
-        }
-      }
       return success({ removed })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err), err && err.fatiaoCode)
@@ -2215,7 +912,7 @@ function registerKnowledgeIpc(bridge) {
       if (!knowledgeWanted(_dataRoot || process.env['FATIAO_DATA_ROOT'])) return denyKb()
       const v = vRemoveFile(params)
       if (v) return failure(v)
-      const del = await deleteCommittedFile(params.kbId, params.fileId)
+      const del = deleteCommittedFile(params.kbId, params.fileId)
       if (del) return del
       return success({ removed: true })
     } catch (err) {
@@ -2229,27 +926,20 @@ function registerKnowledgeIpc(bridge) {
       const v = vPickFiles(params)
       if (v) return failure(v)
       const kbId = params.kbId
-      const kb = kbList().find((k) => k.id === kbId)
+      const kb = (kbTryList() ?? []).find((k) => k.id === kbId)
       if (!kb) return failure('知识库不存在', E.KB_NOT_FOUND)
       const testPaths = params.__testPaths
       let filePaths
       if (Array.isArray(testPaths) && testPaths.length > 0) {
         filePaths = testPaths
       } else {
-        const e = await getElectron()
-        const win = e.BrowserWindow.getAllWindows()[0] || null
-        const opts = {
-          properties: ['openFile', 'multiSelections'],
-          filters: [{ name: 'Documents', extensions: ALLOW_EXT }],
-        }
-        const picked = win
-          ? await e.dialog.showOpenDialog(win, opts)
-          : await e.dialog.showOpenDialog(opts)
+        const mod = await electronMod()
+        const win = mod.BrowserWindow.getAllWindows()[0] || null
+        const opts = { properties: ['openFile', 'multiSelections'], filters: [{ name: 'Documents', extensions: ALLOW_EXT }] }
+        const picked = win ? await mod.dialog.showOpenDialog(win, opts) : await mod.dialog.showOpenDialog(opts)
         if (picked.canceled) return success({ files: [] })
         filePaths = picked.filePaths
       }
-      const { basename } = await import('node:path')
-      const { extname } = await import('node:path')
       const files = []
       const skipped = []
       for (const path of filePaths) {
@@ -2294,7 +984,7 @@ function registerKnowledgeIpc(bridge) {
       const kbId = params.kbId
       const addPickIds = params.addPickIds ?? []
       const removeFileIds = params.removeFileIds ?? []
-      const kb = kbList().find((k) => k.id === kbId)
+      const kb = (kbTryList() ?? []).find((k) => k.id === kbId)
       if (!kb) return failure('知识库不存在', E.KB_NOT_FOUND)
       if (commitLocks.has(kbId)) return failure('正在保存')
       commitLocks.add(kbId)
@@ -2306,13 +996,11 @@ function registerKnowledgeIpc(bridge) {
           picks.push(pick)
         }
         const pickNames = new Set(picks.map((p) => p.name))
-        const replaceIds = kb.files
-          .filter((f) => removeFileIds.includes(f.id) && pickNames.has(f.name))
-          .map((f) => f.id)
+        const replaceIds = kb.files.filter((f) => removeFileIds.includes(f.id) && pickNames.has(f.name)).map((f) => f.id)
         const leftoverRemove = removeFileIds.filter((id) => !replaceIds.includes(id))
         const removed = []
         for (const fileId of replaceIds) {
-          const del = await deleteCommittedFile(kbId, fileId)
+          const del = deleteCommittedFile(kbId, fileId)
           if (del) return del
           removed.push(fileId)
         }
@@ -2343,7 +1031,7 @@ function registerKnowledgeIpc(bridge) {
           }
         }
         for (const fileId of leftoverRemove) {
-          const del = await deleteCommittedFile(kbId, fileId)
+          const del = deleteCommittedFile(kbId, fileId)
           if (del) {
             if (!firstError) firstError = del.message
             continue
@@ -2353,9 +1041,7 @@ function registerKnowledgeIpc(bridge) {
         if (fileIds.length === 0 && removed.length === 0 && (attempted > 0 || removeFileIds.length > 0)) {
           return failure(firstError || '保存失败')
         }
-        if (firstError && fileIds.length === 0 && removed.length === 0) {
-          return failure(firstError)
-        }
+        if (firstError && fileIds.length === 0 && removed.length === 0) return failure(firstError)
         return success({ fileIds, removed, consumedPickIds, error: firstError || undefined })
       } finally {
         commitLocks.delete(kbId)
@@ -2386,11 +1072,10 @@ function registerKnowledgeIpc(bridge) {
   })
 
   bridge.registerIpcChannel(`${P}:status`, async () => {
-    return success({
-      state: kbSidecarGetState(),
-      modelsReady: kbSidecarGetModelsReady(),
-      error: kbSidecarGetPythonError(),
-    })
+    const rt = await ensureRuntime()
+    if (!rt) return success({ state: 'failed', modelsReady: false, error: '知识库服务不可用' })
+    const s = rt.status()
+    return success({ state: s.state, modelsReady: s.modelsReady, error: s.error })
   })
 }
 
@@ -2401,9 +1086,10 @@ function registerKnowledgeIpc(bridge) {
 export function register(bridge) {
   hostRequire = bridge.require
 
-  // ── Store services ──
-  bridge.registerService('initStore', (args) => {
-    kbInit(args.dataRoot)
+  // ── store services (names unchanged from the sidecar era) ──
+  bridge.registerService('initStore', async (args) => {
+    kbActivate(args.dataRoot)
+    await ensureRuntime()
   })
   bridge.registerService('kbList', () => kbList())
   bridge.registerService('kbCreate', (args) => kbCreate(args.name))
@@ -2425,63 +1111,73 @@ export function register(bridge) {
     kbClearKnowledgeData(args.dataRoot)
   })
 
-  // ── Sidecar services ──
-  bridge.registerService('initSidecarManager', (args) => kbSidecarInit(args))
-  bridge.registerService('ensureReady', () => kbSidecarEnsureReady())
-  bridge.registerService('sidecarFetch', (args) => {
-    const init =
-      args.init ??
-      (args.body !== undefined
-        ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(args.body) }
-        : undefined)
-    return kbSidecarFetch(args.path, init, args.opts)
+  // ── runtime services (sidecar names kept; now in-process) ──
+  bridge.registerService('initSidecarManager', async (args) => {
+    kbActivate(args.dataRoot)
+    await ensureRuntime()
   })
+  bridge.registerService('ensureReady', () => kbEnsureReady())
+  bridge.registerService('sidecarFetch', () => ({ ok: false, fatiaoCode: E.KB_SIDECAR_UNREACHABLE, message: '知识库服务不可用' }))
   bridge.registerService('stopSidecar', () => {
-    kbSidecarStop()
+    disposeRuntimes()
   })
-  bridge.registerService('getSidecarState', () => kbSidecarGetState())
-  bridge.registerService('getPort', () => kbSidecarGetPort())
-  bridge.registerService('getToken', () => kbSidecarGetToken())
-  bridge.registerService('getModelsReady', () => kbSidecarGetModelsReady())
-  bridge.registerService('getPythonError', () => kbSidecarGetPythonError())
+  bridge.registerService('getSidecarState', () => {
+    const rt = runtime()
+    return rt ? rt.status().state : 'idle'
+  })
+  bridge.registerService('getPort', () => 0)
+  bridge.registerService('getToken', () => '')
+  bridge.registerService('getModelsReady', () => {
+    const rt = runtime()
+    return rt ? rt.status().modelsReady : false
+  })
+  bridge.registerService('getPythonError', () => {
+    const rt = runtime()
+    return rt ? rt.status().error : null
+  })
 
   // ── retrieval ──
   bridge.registerRetrieval((sessionId, args) => runPluginRetrieval(sessionId, args))
 
-  // ── Chat-driven tools (host seat: this instance owns index + sidecar) ──
+  // ── chat-driven tool (host seat: owns the KB index + runtime) ──
   bridge.registerTool('kb', (args, ctx) => executeKbTool(args, ctx))
 
-  // ── Data root (host calls at S11 boot) ──
-  bridge.registerService('setDataRoot', (args) => {
-    setDataRoot(args.root)
+  // ── data root (host calls at boot) ──
+  bridge.registerService('setDataRoot', async (args) => {
+    kbSetDataRoot(args.root)
+    activateRuntime(_dataRoot)
+    await ensureRuntime()
   })
 
   // ── IPC channels (9) ──
   registerKnowledgeIpc(bridge)
 
-  // ── Lifecycle (mirrors index.ts:244-261 boot wiring) ──
+  // ── lifecycle ──
   bridge.onLifecycle(async (event) => {
     if (event.type === 'app-ready') {
       if (knowledgeWanted(_dataRoot || process.env['FATIAO_DATA_ROOT'])) {
-        kbInit(_dataRoot)
-        await kbSidecarInit({ dataRoot: _dataRoot })
-        // Prewarm the sidecar in the background so KB calls never wait on a cold
-        // start (first-ever boot may download models — async, non-blocking).
+        kbActivate(_dataRoot)
+        // Prewarm the model off the request path, then run the (idempotent)
+        // migration pass so old Chroma-era KBs are rebuilt or flagged.
         setTimeout(() => {
-          void kbSidecarEnsureReady().catch(() => {})
+          void (async () => {
+            const ready = await kbEnsureReady()
+            if (!ready.ok) return
+            const rt = await ensureRuntime()
+            if (rt && typeof rt.migrate === 'function') await rt.migrate()
+          })().catch((err) => kbLog('prewarm/migrate failed: ' + (err && err.message ? err.message : err)))
         }, 3000)
       }
     } else if (event.type === 'before-quit') {
-      kbSidecarStop()
+      disposeRuntimes()
     }
   })
 
-  // Disposer: stop the sidecar on unload/disable.
   return () => {
-    kbSidecarStop()
+    disposeRuntimes()
   }
 }
 
 export function dispose() {
-  kbSidecarStop()
+  disposeRuntimes()
 }

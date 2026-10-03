@@ -1,0 +1,16 @@
+{
+  "id": "embeddinggemma-300m",
+  "dtype": "int8",
+  "dim": 768,
+  "maxTokens": 2048,
+  "inputs": ["input_ids", "attention_mask"],
+  "output": "sentence_embedding",
+  "pooling": "sentence_embedding",
+  "padSide": "right",
+  "queryPrefix": null,
+  "docSuffix": null,
+  "files": {
+    "model": "model_quantized.onnx",
+    "tokenizer": "tokenizer.json"
+  }
+}

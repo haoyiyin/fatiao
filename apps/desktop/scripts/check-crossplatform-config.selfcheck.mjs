@@ -207,11 +207,13 @@ check(
 //                        auto-subscribe (src/main/workshop/autoSubscribe.ts + catalog.json)
 //     (fatiao-ai moved from bundled to subscribe-only 2026-10-02: its provider.json ships
 //     as a workshop item, so a fresh install still gets it via first-run auto-subscribe.)
-//     (crawl4ai / knowledge / cf-publish / ddgs moved from bundled to workshop-only 2026-10-02, user
+//     (crawl4ai / cf-publish / ddgs moved from bundled to workshop-only 2026-10-02, user
 //     decision: bundle shrink. Their catalog itemIds stay only as the manual-install registry;
 //     the bundled `crawl4ai` / `web-search` skills — not the 1.04 GB/135 MB plugins — carry
 //     page-scraping and multi-engine search now.)
-const WORKSHOP_ONLY = ['windows', 'desktop-pet', 'tavern', 'crawl4ai', 'knowledge', 'cf-publish', 'ddgs', 'web']
+//     (knowledge moved BACK to bundled 2026-10-03: pure-Node rewrite ships its payload
+//      (onnxruntime-node + tokenizers + embedding model) in-pack, so it must ride the installer.)
+const WORKSHOP_ONLY = ['windows', 'desktop-pet', 'tavern', 'crawl4ai', 'cf-publish', 'ddgs', 'web']
 const SUBSCRIBE_ONLY = ['fatiao-ai']
 const NOT_BUNDLED = [...WORKSHOP_ONLY, ...SUBSCRIBE_ONLY]
 const EXPECTED_BUNDLED = [
@@ -226,6 +228,7 @@ const EXPECTED_BUNDLED = [
   'evolution',
   'file',
   'freeai',
+  'knowledge',
   'locale-ar',
   'locale-es',
   'locale-ja',

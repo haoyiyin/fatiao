@@ -171,11 +171,12 @@ export const AUTO_SUBSCRIBE_SKIP_PLUGINS = new Set<string>([
   'windows',
   'desktop-pet',
   'tavern',
-  // 2026-10-02: 用户定版 —— crawl4ai / knowledge / cf-publish / ddgs / web 既不随包、也不自动订阅，
+  // 2026-10-02: 用户定版 —— crawl4ai / cf-publish / ddgs / web 既不随包、也不自动订阅，
   // 只在工坊面板手动安装。crawl4ai / ddgs / web 的「抓网页 / 搜索」能力改由随包技能承担
   // （skills/crawl4ai、skills/web-search，随包技能照常自动订阅）。
+  // 2026-10-03: knowledge 移出本集合 —— 用户定版改回随包（纯 Node 化后载荷随包、开箱即用），
+  // 随包 pack 不需要自动订阅，但也不能留在本集合里（selfcheck e1b 要求 skip == workshop-only）。
   'crawl4ai',
-  'knowledge',
   'cf-publish',
   'ddgs',
   'web',

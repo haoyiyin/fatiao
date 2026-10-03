@@ -48,7 +48,7 @@
     "common.delete": "删除",
     "kb.embedding.concurrency.label": "并行检索数",
     "kb.embedding.concurrency.auto": "自动",
-    "kb.embedding.concurrency.hint": "1 = 不合并（单次检索最快）；调大 = 把多会话同时发起的检索合并成一批编码，并发吞吐更高。改动后下一次调用会自动重启知识库服务。",
+    "kb.embedding.concurrency.hint": "1 = 不合并（单次检索最快）；调大 = 把多会话同时发起的检索合并成一批编码，并发吞吐更高。改动后下一次调用自动生效。",
     "kb.embedding.mode.label": "入库方式",
     "kb.embedding.mode.local": "本地（离线）",
     "kb.embedding.mode.cloud": "云端",
@@ -61,7 +61,10 @@
     "kb.err.E_KB_BOOTSTRAP_FAILED": "知识库运行环境准备失败（依赖下载可能损坏），请重试",
     "kb.err.E_KB_PYTHON_NOT_FOUND": "未找到可用的 Python 运行环境",
     "kb.err.E_KB_INGEST_FAILED": "文件入库失败",
-    "kb.err.E_KB_AUDIO_UNAVAILABLE": "这段音频暂时无法识别"
+    "kb.err.E_KB_AUDIO_UNAVAILABLE": "这段音频暂时无法识别",
+    "kb.err.E_KB_NEEDS_REIMPORT": "该知识库需要重新导入",
+    "kb.needsReimport": "嵌入方式已更新，该知识库需要重新导入",
+    "kb.needsReimportShort": "需重新导入"
   },
   "en": {
     "nav.label": "Knowledge Base",
@@ -112,7 +115,7 @@
     "common.delete": "Delete",
     "kb.embedding.concurrency.label": "Parallel embeddings",
     "kb.embedding.concurrency.auto": "Auto",
-    "kb.embedding.concurrency.hint": "1 = no merging (fastest single query); higher merges the queries from concurrent sessions into one encoding batch for more throughput. The knowledge service restarts automatically on its next call after a change.",
+    "kb.embedding.concurrency.hint": "1 = no merging (fastest single query); higher merges the queries from concurrent sessions into one encoding batch for more throughput. The change takes effect on the next call.",
     "kb.embedding.mode.label": "Embedding",
     "kb.embedding.mode.local": "Local (offline)",
     "kb.embedding.mode.cloud": "Cloud",
@@ -125,6 +128,9 @@
     "kb.err.E_KB_BOOTSTRAP_FAILED": "Could not prepare the knowledge runtime (a dependency download may be corrupt). Please retry",
     "kb.err.E_KB_PYTHON_NOT_FOUND": "No usable Python runtime found",
     "kb.err.E_KB_INGEST_FAILED": "Failed to ingest the file",
-    "kb.err.E_KB_AUDIO_UNAVAILABLE": "This audio file could not be transcribed"
+    "kb.err.E_KB_AUDIO_UNAVAILABLE": "This audio file could not be transcribed",
+    "kb.err.E_KB_NEEDS_REIMPORT": "This knowledge base needs to be re-imported",
+    "kb.needsReimport": "The embedding space changed — re-import this knowledge base",
+    "kb.needsReimportShort": "Re-import needed"
   }
 }

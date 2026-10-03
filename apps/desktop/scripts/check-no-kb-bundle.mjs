@@ -11,7 +11,8 @@ const offenders = ['kb-runtime', 'resources/kb-runtime', 'kb-models-bundle', 're
 if (offenders.length) {
   console.error('打包失败：检测到 KB 侧车残留目录，禁止随安装包发布。请先删除以下目录后再打包：')
   for (const p of offenders) console.error('  - ' + p)
-  console.error('如需手动构建侧车 ZIP，请单独运行 scripts/build-kb-runtime.mjs 与 scripts/sync-kb-models.mjs。')
+  console.error('knowledge 现为纯 Node（无 Python/venv）：运行时载荷是 resources/plugins/knowledge/vendor/，')
+  console.error('由 node apps/desktop/scripts/stage-kb-node.mjs 生成。以上目录均属已退休的 Python 侧车，删除即可。')
   process.exit(1)
 }
 console.log('[check-no-kb-bundle] OK — 未发现 KB 侧车目录。')

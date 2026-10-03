@@ -123,7 +123,11 @@ apps/desktop/tmp_stubs/
 apps/desktop/resources/plugins/knowledge/runtime/
 apps/desktop/resources/plugins/knowledge/models/
 apps/desktop/resources/plugins/knowledge/wheels/
-apps/desktop/resources/plugins/knowledge/runtime/
+# knowledge (Node rewrite, 2026-10-03): the pure-Node payload — onnxruntime-node +
+# tokenizers prebuilds, the embedding model(s) and the OCR/whisper models — is staged
+# into vendor/ by scripts/stage-kb-node.mjs and never committed; a committed manifest
+# (vendor/manifest.json: bytes + sha256 per file) is what the packaging gate checks.
+apps/desktop/resources/plugins/knowledge/vendor/
 # computer-use ships its driver archives with the app (see verify-bundled-payloads.mjs)
 apps/desktop/resources/plugins/computer-use/vendor/
 # crawl4ai ships Playwright Chromium zips with the app (see verify-bundled-payloads.mjs)
