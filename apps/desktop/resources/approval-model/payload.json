@@ -1,8 +1,8 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "script": "stage-approval-model.mjs",
-  "scriptVersion": "1.0.0",
-  "stagedAt": "2026-10-02T07:36:46.579Z",
+  "scriptVersion": "2.0.0",
+  "stagedAt": "2026-10-03T07:27:40.262Z",
   "model": {
     "dir": "models/embeddinggemma-300m-q8",
     "files": [
@@ -10,164 +10,50 @@
       "model_quantized.onnx_data",
       "tokenizer.json"
     ],
-    "embedding": "EmbeddingGemma-300M q8 ONNX, mean pooling + L2 normalization (max 2048 tokens)"
+    "embedding": "EmbeddingGemma-300M q8 ONNX, sentence_embedding output + L2 normalization (max 2048 tokens)"
+  },
+  "engine": {
+    "runtime": "onnxruntime-node + tokenizers (in-process, no CPython/venv)",
+    "version": {
+      "ort": "1.23.2",
+      "tokenizers": "0.23.2"
+    },
+    "stager": "stage-approval-engine.mjs",
+    "nodeModules": "node_modules/"
   },
   "platforms": {
     "darwin-arm64": {
-      "python": "3.12.14",
-      "pbsTarget": "aarch64-apple-darwin",
-      "runtime": "runtime/cpython-3.12.14+20260825-aarch64-apple-darwin-install_only.tar.gz",
-      "wheels": [
-        "anyio-4.15.1-py3-none-any.whl",
-        "certifi-2026.7.22-py3-none-any.whl",
-        "click-8.5.0-py3-none-any.whl",
-        "coloredlogs-15.0.1-py2.py3-none-any.whl",
-        "filelock-4.0.9-py3-none-any.whl",
-        "flatbuffers-25.12.19-py2.py3-none-any.whl",
-        "fsspec-2026.9.0-py3-none-any.whl",
-        "h11-0.16.0-py3-none-any.whl",
-        "hf_xet-1.6.0-cp38-abi3-macosx_11_0_arm64.whl",
-        "httpcore-1.0.9-py3-none-any.whl",
-        "httpx-0.28.1-py3-none-any.whl",
-        "huggingface_hub-1.33.0-py3-none-any.whl",
-        "humanfriendly-10.0-py2.py3-none-any.whl",
-        "idna-3.20-py3-none-any.whl",
-        "mpmath-1.3.0-py3-none-any.whl",
-        "numpy-2.5.3-cp312-cp312-macosx_11_0_arm64.whl",
-        "onnxruntime-1.23.2-cp312-cp312-macosx_13_0_arm64.whl",
-        "onnxruntime-1.30.0-cp312-cp312-macosx_14_0_arm64.whl",
-        "packaging-26.3-py3-none-any.whl",
-        "protobuf-7.36.2-cp310-abi3-macosx_10_9_universal2.whl",
-        "pyyaml-6.0.3-cp312-cp312-macosx_11_0_arm64.whl",
-        "setuptools-84.0.0-py3-none-any.whl",
-        "sympy-1.14.0-py3-none-any.whl",
-        "tokenizers-0.23.2-cp310-abi3-macosx_11_0_arm64.whl",
-        "tqdm-4.70.1-py3-none-any.whl",
-        "typing_extensions-4.16.0-py3-none-any.whl",
-        "wheel-0.48.0-py3-none-any.whl"
-      ],
-      "wheelRoots": [
-        "numpy",
-        "onnxruntime",
-        "tokenizers",
-        "setuptools",
-        "wheel"
-      ],
-      "wheelClosure": {
-        "roots": [
-          "numpy",
-          "onnxruntime",
-          "tokenizers",
-          "setuptools",
-          "wheel"
-        ],
-        "python": "3.12.14",
-        "wheels": 27,
-        "complete": true
-      }
+      "onnxruntimeBinding": "node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node",
+      "tokenizersNative": "node_modules/tokenizers/tokenizers.darwin-arm64.node"
+    },
+    "darwin-x64": {
+      "onnxruntimeBinding": "node_modules/onnxruntime-node/bin/napi-v6/darwin/x64/onnxruntime_binding.node",
+      "tokenizersNative": "node_modules/tokenizers/tokenizers.darwin-x64.node"
     },
     "win32-x64": {
-      "python": "3.12.14",
-      "pbsTarget": "x86_64-pc-windows-msvc",
-      "runtime": "runtime/cpython-3.12.14+20260825-x86_64-pc-windows-msvc-install_only.tar.gz",
-      "wheels": [
-        "anyio-4.15.1-py3-none-any.whl",
-        "certifi-2026.7.22-py3-none-any.whl",
-        "click-8.5.0-py3-none-any.whl",
-        "colorama-0.4.6-py2.py3-none-any.whl",
-        "filelock-4.0.9-py3-none-any.whl",
-        "flatbuffers-25.12.19-py2.py3-none-any.whl",
-        "fsspec-2026.9.0-py3-none-any.whl",
-        "h11-0.16.0-py3-none-any.whl",
-        "hf_xet-1.6.0-cp38-abi3-win_amd64.whl",
-        "httpcore-1.0.9-py3-none-any.whl",
-        "httpx-0.28.1-py3-none-any.whl",
-        "huggingface_hub-1.33.0-py3-none-any.whl",
-        "idna-3.20-py3-none-any.whl",
-        "numpy-2.5.3-cp312-cp312-win_amd64.whl",
-        "onnxruntime-1.30.0-cp312-cp312-win_amd64.whl",
-        "packaging-26.3-py3-none-any.whl",
-        "protobuf-7.36.2-cp310-abi3-win_amd64.whl",
-        "pyyaml-6.0.3-cp312-cp312-win_amd64.whl",
-        "setuptools-84.0.0-py3-none-any.whl",
-        "tokenizers-0.23.2-cp310-abi3-win_amd64.whl",
-        "tqdm-4.70.1-py3-none-any.whl",
-        "typing_extensions-4.16.0-py3-none-any.whl",
-        "wheel-0.48.0-py3-none-any.whl"
-      ],
-      "wheelRoots": [
-        "numpy",
-        "onnxruntime",
-        "tokenizers",
-        "setuptools",
-        "wheel"
-      ],
-      "wheelClosure": {
-        "roots": [
-          "numpy",
-          "onnxruntime",
-          "tokenizers",
-          "setuptools",
-          "wheel"
-        ],
-        "python": "3.12.14",
-        "wheels": 23,
-        "complete": true
-      }
+      "onnxruntimeBinding": "node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime_binding.node",
+      "tokenizersNative": "node_modules/tokenizers/tokenizers.win32-x64-msvc.node"
     },
     "win32-arm64": {
-      "python": "3.12.14",
-      "pbsTarget": "aarch64-pc-windows-msvc",
-      "runtime": "runtime/cpython-3.12.14+20260825-aarch64-pc-windows-msvc-install_only.tar.gz",
-      "wheels": [
-        "anyio-4.15.1-py3-none-any.whl",
-        "certifi-2026.7.22-py3-none-any.whl",
-        "click-8.5.0-py3-none-any.whl",
-        "colorama-0.4.6-py2.py3-none-any.whl",
-        "filelock-4.0.9-py3-none-any.whl",
-        "flatbuffers-25.12.19-py2.py3-none-any.whl",
-        "fsspec-2026.9.0-py3-none-any.whl",
-        "h11-0.16.0-py3-none-any.whl",
-        "hf_xet-1.6.0-cp38-abi3-win_arm64.whl",
-        "httpcore-1.0.9-py3-none-any.whl",
-        "httpx-0.28.1-py3-none-any.whl",
-        "huggingface_hub-1.33.0-py3-none-any.whl",
-        "idna-3.20-py3-none-any.whl",
-        "numpy-2.5.3-cp312-cp312-win_arm64.whl",
-        "onnxruntime-1.30.0-cp312-cp312-win_arm64.whl",
-        "packaging-26.3-py3-none-any.whl",
-        "protobuf-7.36.2-py3-none-any.whl",
-        "pyyaml-6.0.3-cp312-cp312-win_arm64.whl",
-        "setuptools-84.0.0-py3-none-any.whl",
-        "tokenizers-0.23.2-cp310-abi3-win_arm64.whl",
-        "tqdm-4.70.1-py3-none-any.whl",
-        "typing_extensions-4.16.0-py3-none-any.whl",
-        "wheel-0.48.0-py3-none-any.whl"
-      ],
-      "wheelRoots": [
-        "numpy",
-        "onnxruntime",
-        "tokenizers",
-        "setuptools",
-        "wheel"
-      ],
-      "wheelClosure": {
-        "roots": [
-          "numpy",
-          "onnxruntime",
-          "tokenizers",
-          "setuptools",
-          "wheel"
-        ],
-        "python": "3.12.14",
-        "wheels": 23,
-        "complete": true
-      }
+      "onnxruntimeBinding": "node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/onnxruntime_binding.node",
+      "tokenizersNative": "node_modules/tokenizers/tokenizers.win32-arm64-msvc.node"
+    },
+    "linux-x64": {
+      "onnxruntimeBinding": "node_modules/onnxruntime-node/bin/napi-v6/linux/x64/onnxruntime_binding.node",
+      "tokenizersNative": "node_modules/tokenizers/tokenizers.linux-x64-gnu.node"
     }
   },
-  "fileCount": 79,
-  "totalBytes": 584217283,
+  "fileCount": 209,
+  "totalBytes": 512993048,
   "files": {
+    "embed-golden.json": {
+      "bytes": 62709,
+      "sha256": "0f99be820c0f30394779e2650a2b44b7e2d46ed894c2948dbd12c8eae8ece1c2"
+    },
+    "head.json": {
+      "bytes": 94904,
+      "sha256": "db01a36d0e52da3470051e4796d49e79a33c03e9dcdd2b2178995ddcecdf1e2e"
+    },
     "models/embeddinggemma-300m-q8/model_quantized.onnx": {
       "bytes": 567874,
       "sha256": "172efde319fe1542dc41f31be6154910b05b78f7a861c265c4600eec906bd6d8"
@@ -180,309 +66,821 @@
       "bytes": 20323312,
       "sha256": "4dda02faaf32bc91031dc8c88457ac272b00c1016cc679757d1c441b248b9c47"
     },
-    "runtime/cpython-3.12.14+20260825-aarch64-apple-darwin-install_only.tar.gz": {
-      "bytes": 25128196,
-      "sha256": "62eef3fcf48fa4f792d0d6d267c140b81aaea0edca4ae0641d8021854314f966"
-    },
-    "runtime/cpython-3.12.14+20260825-aarch64-pc-windows-msvc-install_only.tar.gz": {
-      "bytes": 42921225,
-      "sha256": "57dd692b459609127d1b2d448e2033606da7089b9c5d3f9868a54899a87fad26"
-    },
-    "runtime/cpython-3.12.14+20260825-x86_64-pc-windows-msvc-install_only.tar.gz": {
-      "bytes": 46154932,
-      "sha256": "15d25c455ea25d6b24d7e58eabdf744fd0db3cfb977934ae08fd2237acd8ccc1"
-    },
-    "wheels/darwin-arm64/anyio-4.15.1-py3-none-any.whl": {
-      "bytes": 132079,
-      "sha256": "6152fdbbf9a77fdec97731721bebf7c4c44f7c29b424b0065826173efc7ed101"
-    },
-    "wheels/darwin-arm64/certifi-2026.7.22-py3-none-any.whl": {
-      "bytes": 136983,
-      "sha256": "62f22742b58a1a33014a2b6b706588a8d7e2a88ae7bd1a6ebe8c992928483775"
-    },
-    "wheels/darwin-arm64/click-8.5.0-py3-none-any.whl": {
-      "bytes": 125251,
-      "sha256": "255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360"
-    },
-    "wheels/darwin-arm64/coloredlogs-15.0.1-py2.py3-none-any.whl": {
-      "bytes": 46018,
-      "sha256": "612ee75c546f53e92e70049c9dbfcc18c935a2b9a53b66085ce9ef6a6e5c0934"
-    },
-    "wheels/darwin-arm64/filelock-4.0.9-py3-none-any.whl": {
-      "bytes": 110368,
-      "sha256": "9287fd61b99a806e5202be29a83034c0808a1b9830e820537c2f5773981f7eeb"
-    },
-    "wheels/darwin-arm64/flatbuffers-25.12.19-py2.py3-none-any.whl": {
-      "bytes": 26661,
-      "sha256": "7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4"
-    },
-    "wheels/darwin-arm64/fsspec-2026.9.0-py3-none-any.whl": {
-      "bytes": 221738,
-      "sha256": "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f"
-    },
-    "wheels/darwin-arm64/h11-0.16.0-py3-none-any.whl": {
-      "bytes": 37515,
-      "sha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86"
-    },
-    "wheels/darwin-arm64/hf_xet-1.6.0-cp38-abi3-macosx_11_0_arm64.whl": {
-      "bytes": 3876287,
-      "sha256": "f0906082d9932ae0c0057fa194041c22b4e2cdb46b2592ef3b91f020d62a081a"
-    },
-    "wheels/darwin-arm64/httpcore-1.0.9-py3-none-any.whl": {
-      "bytes": 78784,
-      "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55"
-    },
-    "wheels/darwin-arm64/httpx-0.28.1-py3-none-any.whl": {
-      "bytes": 73517,
-      "sha256": "d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad"
-    },
-    "wheels/darwin-arm64/huggingface_hub-1.33.0-py3-none-any.whl": {
-      "bytes": 846435,
-      "sha256": "04e434b06e100eddbce9a6e817d72693a7884b10a79bd67ab48080d5c07eb899"
-    },
-    "wheels/darwin-arm64/humanfriendly-10.0-py2.py3-none-any.whl": {
-      "bytes": 86794,
-      "sha256": "1697e1a8a8f550fd43c2865cd84542fc175a61dcb779b6fee18cf6b6ccba1477"
-    },
-    "wheels/darwin-arm64/idna-3.20-py3-none-any.whl": {
-      "bytes": 69583,
-      "sha256": "ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c"
-    },
-    "wheels/darwin-arm64/mpmath-1.3.0-py3-none-any.whl": {
-      "bytes": 536198,
-      "sha256": "a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c"
-    },
-    "wheels/darwin-arm64/numpy-2.5.3-cp312-cp312-macosx_11_0_arm64.whl": {
-      "bytes": 12009327,
-      "sha256": "f59a878c33d6b88122d80d239bb3b845d58708750b0cb06a09aebb9b18ec696c"
-    },
-    "wheels/darwin-arm64/onnxruntime-1.23.2-cp312-cp312-macosx_13_0_arm64.whl": {
-      "bytes": 17195929,
-      "sha256": "b8f029a6b98d3cf5be564d52802bb50a8489ab73409fa9db0bf583eabb7c2321"
-    },
-    "wheels/darwin-arm64/onnxruntime-1.30.0-cp312-cp312-macosx_14_0_arm64.whl": {
-      "bytes": 21544867,
-      "sha256": "001ed726c9bd5e2bc92faade7d37d889e9606a350b7d5529f0227df2e3bb57fd"
-    },
-    "wheels/darwin-arm64/packaging-26.3-py3-none-any.whl": {
-      "bytes": 129956,
-      "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c"
-    },
-    "wheels/darwin-arm64/protobuf-7.36.2-cp310-abi3-macosx_10_9_universal2.whl": {
-      "bytes": 456039,
-      "sha256": "cbc70b17ee27e28894c7fee8bb04be1abead49e936bc70eb60052531eee2079e"
-    },
-    "wheels/darwin-arm64/pyyaml-6.0.3-cp312-cp312-macosx_11_0_arm64.whl": {
-      "bytes": 173973,
-      "sha256": "fc09d0aa354569bc501d4e787133afc08552722d3ab34836a80547331bb5d4a0"
-    },
-    "wheels/darwin-arm64/setuptools-84.0.0-py3-none-any.whl": {
-      "bytes": 818216,
-      "sha256": "51a52592b3b99e102b609654876bd65f19f999935166d1352678931132b0c670"
-    },
-    "wheels/darwin-arm64/sympy-1.14.0-py3-none-any.whl": {
-      "bytes": 6299353,
-      "sha256": "e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5"
-    },
-    "wheels/darwin-arm64/tokenizers-0.23.2-cp310-abi3-macosx_11_0_arm64.whl": {
-      "bytes": 3101593,
-      "sha256": "986670e43691469dcee610ea0f846f91a8f84e91fc6f7a48d4c064414c0ec2bf"
-    },
-    "wheels/darwin-arm64/tqdm-4.70.1-py3-none-any.whl": {
-      "bytes": 80199,
-      "sha256": "c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73"
-    },
-    "wheels/darwin-arm64/typing_extensions-4.16.0-py3-none-any.whl": {
-      "bytes": 45571,
-      "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
-    },
-    "wheels/darwin-arm64/wheel-0.48.0-py3-none-any.whl": {
-      "bytes": 33320,
-      "sha256": "3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab"
-    },
-    "wheels/win32-arm64/anyio-4.15.1-py3-none-any.whl": {
-      "bytes": 132079,
-      "sha256": "6152fdbbf9a77fdec97731721bebf7c4c44f7c29b424b0065826173efc7ed101"
-    },
-    "wheels/win32-arm64/certifi-2026.7.22-py3-none-any.whl": {
-      "bytes": 136983,
-      "sha256": "62f22742b58a1a33014a2b6b706588a8d7e2a88ae7bd1a6ebe8c992928483775"
-    },
-    "wheels/win32-arm64/click-8.5.0-py3-none-any.whl": {
-      "bytes": 125251,
-      "sha256": "255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360"
-    },
-    "wheels/win32-arm64/colorama-0.4.6-py2.py3-none-any.whl": {
-      "bytes": 25335,
-      "sha256": "4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6"
-    },
-    "wheels/win32-arm64/filelock-4.0.9-py3-none-any.whl": {
-      "bytes": 110368,
-      "sha256": "9287fd61b99a806e5202be29a83034c0808a1b9830e820537c2f5773981f7eeb"
-    },
-    "wheels/win32-arm64/flatbuffers-25.12.19-py2.py3-none-any.whl": {
-      "bytes": 26661,
-      "sha256": "7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4"
-    },
-    "wheels/win32-arm64/fsspec-2026.9.0-py3-none-any.whl": {
-      "bytes": 221738,
-      "sha256": "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f"
-    },
-    "wheels/win32-arm64/h11-0.16.0-py3-none-any.whl": {
-      "bytes": 37515,
-      "sha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86"
-    },
-    "wheels/win32-arm64/hf_xet-1.6.0-cp38-abi3-win_arm64.whl": {
-      "bytes": 3859359,
-      "sha256": "3dc3e35441ba395006af5aaacc40ef2e603c51ef46c3530b9156185f00935ea3"
-    },
-    "wheels/win32-arm64/httpcore-1.0.9-py3-none-any.whl": {
-      "bytes": 78784,
-      "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55"
-    },
-    "wheels/win32-arm64/httpx-0.28.1-py3-none-any.whl": {
-      "bytes": 73517,
-      "sha256": "d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad"
-    },
-    "wheels/win32-arm64/huggingface_hub-1.33.0-py3-none-any.whl": {
-      "bytes": 846435,
-      "sha256": "04e434b06e100eddbce9a6e817d72693a7884b10a79bd67ab48080d5c07eb899"
-    },
-    "wheels/win32-arm64/idna-3.20-py3-none-any.whl": {
-      "bytes": 69583,
-      "sha256": "ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c"
-    },
-    "wheels/win32-arm64/numpy-2.5.3-cp312-cp312-win_arm64.whl": {
-      "bytes": 10485432,
-      "sha256": "ccb32e0525d29e8b0572eb84c9a57af0e7a4e615726927506f55063c62414034"
-    },
-    "wheels/win32-arm64/onnxruntime-1.30.0-cp312-cp312-win_arm64.whl": {
-      "bytes": 14175072,
-      "sha256": "dc4c706f1935ebb62356e6a095b047859badd854482c40560888e95c328ed262"
-    },
-    "wheels/win32-arm64/packaging-26.3-py3-none-any.whl": {
-      "bytes": 129956,
-      "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c"
-    },
-    "wheels/win32-arm64/protobuf-7.36.2-py3-none-any.whl": {
-      "bytes": 179806,
-      "sha256": "bdb3a345d48db958e6ce1f18e508beb0cc981d64f24088427549c866cd039f1e"
-    },
-    "wheels/win32-arm64/pyyaml-6.0.3-cp312-cp312-win_arm64.whl": {
-      "bytes": 140344,
-      "sha256": "64386e5e707d03a7e172c0701abfb7e10f0fb753ee1d773128192742712a98fd"
-    },
-    "wheels/win32-arm64/setuptools-84.0.0-py3-none-any.whl": {
-      "bytes": 818216,
-      "sha256": "51a52592b3b99e102b609654876bd65f19f999935166d1352678931132b0c670"
-    },
-    "wheels/win32-arm64/tokenizers-0.23.2-cp310-abi3-win_arm64.whl": {
-      "bytes": 2729352,
-      "sha256": "e49c394456dd9985787fec76132438ba3fb8911f857b1bf3d40119f9292d41aa"
-    },
-    "wheels/win32-arm64/tqdm-4.70.1-py3-none-any.whl": {
-      "bytes": 80199,
-      "sha256": "c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73"
-    },
-    "wheels/win32-arm64/typing_extensions-4.16.0-py3-none-any.whl": {
-      "bytes": 45571,
-      "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
-    },
-    "wheels/win32-arm64/wheel-0.48.0-py3-none-any.whl": {
-      "bytes": 33320,
-      "sha256": "3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab"
-    },
-    "wheels/win32-x64/anyio-4.15.1-py3-none-any.whl": {
-      "bytes": 132079,
-      "sha256": "6152fdbbf9a77fdec97731721bebf7c4c44f7c29b424b0065826173efc7ed101"
-    },
-    "wheels/win32-x64/certifi-2026.7.22-py3-none-any.whl": {
-      "bytes": 136983,
-      "sha256": "62f22742b58a1a33014a2b6b706588a8d7e2a88ae7bd1a6ebe8c992928483775"
-    },
-    "wheels/win32-x64/click-8.5.0-py3-none-any.whl": {
-      "bytes": 125251,
-      "sha256": "255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360"
-    },
-    "wheels/win32-x64/colorama-0.4.6-py2.py3-none-any.whl": {
-      "bytes": 25335,
-      "sha256": "4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6"
-    },
-    "wheels/win32-x64/filelock-4.0.9-py3-none-any.whl": {
-      "bytes": 110368,
-      "sha256": "9287fd61b99a806e5202be29a83034c0808a1b9830e820537c2f5773981f7eeb"
-    },
-    "wheels/win32-x64/flatbuffers-25.12.19-py2.py3-none-any.whl": {
-      "bytes": 26661,
-      "sha256": "7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4"
-    },
-    "wheels/win32-x64/fsspec-2026.9.0-py3-none-any.whl": {
-      "bytes": 221738,
-      "sha256": "8dd6e646e99ea382bd85f97a45e6b526a442d79423a7dc673f1e2756d05fcb5f"
-    },
-    "wheels/win32-x64/h11-0.16.0-py3-none-any.whl": {
-      "bytes": 37515,
-      "sha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86"
-    },
-    "wheels/win32-x64/hf_xet-1.6.0-cp38-abi3-win_amd64.whl": {
-      "bytes": 4033128,
-      "sha256": "fb4fadde1b2b70bf4c0c14a6dccbe7194b1c28947fefd5bbe3fed9d940676c3b"
-    },
-    "wheels/win32-x64/httpcore-1.0.9-py3-none-any.whl": {
-      "bytes": 78784,
-      "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55"
-    },
-    "wheels/win32-x64/httpx-0.28.1-py3-none-any.whl": {
-      "bytes": 73517,
-      "sha256": "d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad"
-    },
-    "wheels/win32-x64/huggingface_hub-1.33.0-py3-none-any.whl": {
-      "bytes": 846435,
-      "sha256": "04e434b06e100eddbce9a6e817d72693a7884b10a79bd67ab48080d5c07eb899"
-    },
-    "wheels/win32-x64/idna-3.20-py3-none-any.whl": {
-      "bytes": 69583,
-      "sha256": "ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c"
-    },
-    "wheels/win32-x64/numpy-2.5.3-cp312-cp312-win_amd64.whl": {
-      "bytes": 12567828,
-      "sha256": "0a59a421a32580a009e8a1751345bf829631b990dc1794b80514ab722b435def"
-    },
-    "wheels/win32-x64/onnxruntime-1.30.0-cp312-cp312-win_amd64.whl": {
-      "bytes": 14311470,
-      "sha256": "f3501472571f1b1eee50e017851e7929f5ea37312d2d8c2494a19e8fc58b4a38"
-    },
-    "wheels/win32-x64/packaging-26.3-py3-none-any.whl": {
-      "bytes": 129956,
-      "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c"
-    },
-    "wheels/win32-x64/protobuf-7.36.2-cp310-abi3-win_amd64.whl": {
-      "bytes": 456514,
-      "sha256": "a300819d441e078a5608c0d3c709796bb548136058fda017ae51d425b44fd353"
-    },
-    "wheels/win32-x64/pyyaml-6.0.3-cp312-cp312-win_amd64.whl": {
-      "bytes": 154003,
-      "sha256": "5fcd34e47f6e0b794d17de1b4ff496c00986e1c83f7ab2fb8fcfe9616ff7477b"
-    },
-    "wheels/win32-x64/setuptools-84.0.0-py3-none-any.whl": {
-      "bytes": 818216,
-      "sha256": "51a52592b3b99e102b609654876bd65f19f999935166d1352678931132b0c670"
-    },
-    "wheels/win32-x64/tokenizers-0.23.2-cp310-abi3-win_amd64.whl": {
-      "bytes": 2863236,
-      "sha256": "2e96f5699d5249c9c64aa8412e044f727aae3a4098cf830f9901ec1afc361cde"
-    },
-    "wheels/win32-x64/tqdm-4.70.1-py3-none-any.whl": {
-      "bytes": 80199,
-      "sha256": "c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73"
-    },
-    "wheels/win32-x64/typing_extensions-4.16.0-py3-none-any.whl": {
-      "bytes": 45571,
-      "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
-    },
-    "wheels/win32-x64/wheel-0.48.0-py3-none-any.whl": {
-      "bytes": 33320,
-      "sha256": "3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab"
+    "node_modules/onnxruntime-common/dist/cjs/backend-impl.d.ts": {
+      "bytes": 1075,
+      "sha256": "bd0d40e4018db385fbe93aac3df8ea3b1d02c815f64b30cddd35a68d94efea45"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/backend-impl.d.ts.map": {
+      "bytes": 362,
+      "sha256": "f9b857d34c444b69138655b11130463c2a074f36655cf771149cfa01ba1255a5"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/backend-impl.js": {
+      "bytes": 5608,
+      "sha256": "3d25321895995f7e9480570b9a88f121049adf152e1829d0ecb11218da02d487"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/backend-impl.js.map": {
+      "bytes": 3909,
+      "sha256": "be93a6d1c55db3a55e7ece8273ad1b5d40af4ea40a284bdf6286ac2e525dd98f"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/backend.d.ts": {
+      "bytes": 1584,
+      "sha256": "5653631cdce23a8be640e48ecdae8a6eb46ef10d2040428395842e64915a8908"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/backend.d.ts.map": {
+      "bytes": 1273,
+      "sha256": "e6bf817557c0b73c34dc16da4dad5a9c8862a0a9438eecf5ebd407e91a9fd612"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/backend.js": {
+      "bytes": 433,
+      "sha256": "325aaee7a2649ea27629666f3ca01c0d80b9751e704ce502e43a8352390749b4"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/backend.js.map": {
+      "bytes": 172,
+      "sha256": "e6e712c40ee0addc48a1375abe8acf04369b3c0052df7b5b6f2110d2ee711f21"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/env-impl.d.ts": {
+      "bytes": 101,
+      "sha256": "727057116fb089d326c340d96948f1ad4583a14a88ec414ef58a51ed38ee698e"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/env-impl.d.ts.map": {
+      "bytes": 190,
+      "sha256": "1bd023add62d88790addd59711b71840d4f018cbffada119bda3fc9fb477bfcf"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/env-impl.js": {
+      "bytes": 969,
+      "sha256": "35cd8cac33973538eab471b68622c86c35a6896f4307d1a74c9ca0eda7abbac6"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/env-impl.js.map": {
+      "bytes": 765,
+      "sha256": "cdaf38cc313a2889f1b73a8c056ab5ca7b8ffec63510f953fb875ddc720c4549"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/env.d.ts": {
+      "bytes": 10603,
+      "sha256": "6a13601ceafd965634f3b0f8782e990f04f85c41895d696ec01beb3df26d5456"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/env.d.ts.map": {
+      "bytes": 2770,
+      "sha256": "384ee438d6a9c8fda3dadace8224bd59c0e2e2ca0e50b160a113de8716e34c23"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/env.js": {
+      "bytes": 366,
+      "sha256": "22c7647f8ca1c1b83b437a92b95fee1457fcb72866fa029616b8f146dc609be8"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/env.js.map": {
+      "bytes": 185,
+      "sha256": "c6b998ec8bf7b4582483fc478e17efe6229563421130e08d20c1ce41537ab7dc"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/index.d.ts": {
+      "bytes": 942,
+      "sha256": "497c4cbc0466d090b730e71a473e6834259ffa31600b091619927b79bbf56f9f"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/index.d.ts.map": {
+      "bytes": 327,
+      "sha256": "63bc976e2c8c30fa0fe4762e938c591fef33808a4c3f823e6926dea68490dc19"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/index.js": {
+      "bytes": 1955,
+      "sha256": "d7dd6cc9790e87299099fcd1b0ccb4969c01591d7eec0383a1c64dbea133dd1a"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/index.js.map": {
+      "bytes": 285,
+      "sha256": "4aa5a8e5561917f49f09638eb0958bd02d1141baed32b0e3a000eee959b97967"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/inference-session-impl.d.ts": {
+      "bytes": 1499,
+      "sha256": "0c8ca97861939d697b44168e2e1de42206ac509d66aa8e4b5ed8fae8d90c8078"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/inference-session-impl.d.ts.map": {
+      "bytes": 1356,
+      "sha256": "2983e1efe8b6d2fe381793d822545a31d8aeac61021ff48a910b5f344c21c751"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/inference-session-impl.js": {
+      "bytes": 8996,
+      "sha256": "88d90723a169297855ad3b564b134c6b685b2661316c81f71fc80da1e203bae0"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/inference-session-impl.js.map": {
+      "bytes": 6134,
+      "sha256": "87178f455ca5d297e81666f31e9c9674d581d9c3c31b7446936e5a6e64a0f2e7"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/inference-session.d.ts": {
+      "bytes": 19695,
+      "sha256": "cd0923965de98db97c60f91215557e703c8411d4e41876c24a94895897aef871"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/inference-session.d.ts.map": {
+      "bytes": 6570,
+      "sha256": "bde5f47775cb68e32677ea9cee92fe4b3c9fba29477237af12719f59c7299ae3"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/inference-session.js": {
+      "bytes": 467,
+      "sha256": "458be26f316c5068d32a56ddbc30ca0aa687c636e079b3d161a69f0f14a683f1"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/inference-session.js.map": {
+      "bytes": 220,
+      "sha256": "1d5e9c516e37a267ccca8351654e0f124b9733316876799260b041358e958fc8"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/onnx-model.d.ts": {
+      "bytes": 1375,
+      "sha256": "82fae3b4bd4fd41ddec85d4a8e3351bc3c9fa0e418d2eecffeb65b0677070c08"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/onnx-model.d.ts.map": {
+      "bytes": 605,
+      "sha256": "93ce1490667c68e384748ca91880dfa899fdb97d3949db8db024e525cbe71211"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/onnx-model.js": {
+      "bytes": 211,
+      "sha256": "667f5fdac4b6df25e17f8a864d4dc619507f541f9fa0aafb6d3572fcca1e25e5"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/onnx-model.js.map": {
+      "bytes": 140,
+      "sha256": "119cbe6aefc7677efaec2b00b7b76d4697ecaea05288c2bdb41e78ef39a9a6fe"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/onnx-value.d.ts": {
+      "bytes": 454,
+      "sha256": "2d1be07df40c1da6220c9717644a93630855ea8c068f8a4bc9bab32e72af704b"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/onnx-value.d.ts.map": {
+      "bytes": 310,
+      "sha256": "a7c4b0a89729cfc4a659d85e03bf69e0aeab79c67b0470817174cadd849ddbdc"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/onnx-value.js": {
+      "bytes": 211,
+      "sha256": "8446854766f4955ce438a7338216f49223767ecc508bb502b73a3dc1a1f1998e"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/onnx-value.js.map": {
+      "bytes": 140,
+      "sha256": "b3fbef148e38bb8b5a04ba2feeac12cfe9e005551bee69a04bb20237c517b612"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/package.json": {
+      "bytes": 20,
+      "sha256": "091a04fa67c7907b98e106fcff8b964e13129754fce72d24f3025b97c4887fa3"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-conversion-impl.d.ts": {
+      "bytes": 486,
+      "sha256": "4efbe2fc7c074e2040e2b6808883707ff1167c870efd8dc2bfe55d26d2c9d5a5"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-conversion-impl.d.ts.map": {
+      "bytes": 380,
+      "sha256": "75225b22fe2c0cb33bbb5a1a002b22c5b8a36965fd73b17158a86b9a2d92e39d"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-conversion-impl.js": {
+      "bytes": 8153,
+      "sha256": "c99276518d66de5826798a3c488166ed827fcd0db2372ca3ace06338cef27e5a"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-conversion-impl.js.map": {
+      "bytes": 8235,
+      "sha256": "5747b536798f785b977e878dca9c79a6603ce61c9b3fbea23a869807639e7f2c"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-conversion.d.ts": {
+      "bytes": 1338,
+      "sha256": "b5c7ddba6ed8e41b6ab71ff62ba6189d615f08f617843ef570edb09fb7ced882"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-conversion.d.ts.map": {
+      "bytes": 489,
+      "sha256": "6f4fa51a5b6501c1a8214a85c9b9d389b04bfbe0d3e59cfd122fffb309788a67"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-conversion.js": {
+      "bytes": 218,
+      "sha256": "28cc462d4a9ea556ecc86c0e6d16a51d61b58d5bc5b4b7b48976b14bc8035bdc"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-conversion.js.map": {
+      "bytes": 154,
+      "sha256": "d85995b69057d7383514a3261f1a0ec2826370e423ccf062b852cb2f23b13c45"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-factory-impl.d.ts": {
+      "bytes": 2263,
+      "sha256": "54ec6211afebd3aa1d3bd98c2c3b020a3d218e4597b9ae495e09186bc48c91aa"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-factory-impl.d.ts.map": {
+      "bytes": 1016,
+      "sha256": "881cbac906a2cc0aeca8e06bce46d0db8711dd53dabcece1b6d524845bced3d6"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-factory-impl.js": {
+      "bytes": 11656,
+      "sha256": "a3204838a2c14416e4e61c968dc17c663ab3c9b8b2c4a8b7f2a1c5b06e3e5173"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-factory-impl.js.map": {
+      "bytes": 9864,
+      "sha256": "bba0e44b5d3f9b7097f060ddfdebaa8a2b3ec7f43b3b3f5cf2488f574e98250d"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-factory.d.ts": {
+      "bytes": 13293,
+      "sha256": "4bbf58af95c745c404c7aad88e36b1e9490b3236a9819175acad099508d519d4"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-factory.d.ts.map": {
+      "bytes": 4699,
+      "sha256": "98fdd499933414fd57252738d25f429079e98aca9c7e1cae4a6b686002c074e5"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-factory.js": {
+      "bytes": 215,
+      "sha256": "13b8d735350b828a49bda8aeec50b1dac888cf42268006efc4312f50a88b6906"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-factory.js.map": {
+      "bytes": 148,
+      "sha256": "9511238610786ebc1e2cf40fa9977b5b33d4f8cf276feb247ef8da4c224af2bf"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-impl-type-mapping.d.ts": {
+      "bytes": 774,
+      "sha256": "5ca748ccfcb1d430c355aa5c19909569fbe9e3b475a3e5263288d2e20d720f31"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-impl-type-mapping.d.ts.map": {
+      "bytes": 511,
+      "sha256": "1865e78cd55a546634777d96cebf3d7665fa7a6ff5a314bc867218c2dc59c84e"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-impl-type-mapping.js": {
+      "bytes": 2995,
+      "sha256": "333110edbbffdb7575ea340cb341bcaf691862d6594a649db28097f7d8cb19b7"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-impl-type-mapping.js.map": {
+      "bytes": 1835,
+      "sha256": "3d857488ac17a42a81734f48f4ef47ba94cf78336f97e50658082d16af008dc6"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-impl.d.ts": {
+      "bytes": 5078,
+      "sha256": "1b4d2a5e8531db01cb9c2a4d2d09e0805f56696bbfca6b164bee9ed1d1e02831"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-impl.d.ts.map": {
+      "bytes": 2688,
+      "sha256": "548efb8f62410a7c015bb3c71fc59ae9ecfe4afc8e3ae9514e66bf52cdd71f6d"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-impl.js": {
+      "bytes": 16458,
+      "sha256": "11645352ba5d08971344717d3339f86aac560f84f29229b2ebe07f1ec8aa8905"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-impl.js.map": {
+      "bytes": 9294,
+      "sha256": "e5ff400465aea08bea181e0d587ee496f71e5d551f6c56e57b1e5af366b6198d"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-utils-impl.d.ts": {
+      "bytes": 395,
+      "sha256": "69cd3333d205f279d0db5e2ad6166d1f9dd520cc21a8d995d5d6fe3c35a09738"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-utils-impl.d.ts.map": {
+      "bytes": 320,
+      "sha256": "cee58a5b991b75112430d55d4235c4d62f9d8b56c8a5fdade9f226367cae4ac8"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-utils-impl.js": {
+      "bytes": 2213,
+      "sha256": "e7b1db989d33d54bdd1807b080a0989ff0b10d5f7dd8c93b92bbf293103aa4d5"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-utils-impl.js.map": {
+      "bytes": 1637,
+      "sha256": "34a478aa7db460b4298aee3064b23d53b2bb68de7aedc9b385e91ee17b18e32c"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-utils.d.ts": {
+      "bytes": 969,
+      "sha256": "208abeb6168785830877b91f7224c112ac56c3973d51cc50ece014e61efe98df"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-utils.d.ts.map": {
+      "bytes": 587,
+      "sha256": "9784ff3fe1102ec2ad45fb9592c6f5082a08386f5cf24585afdf57c4ca1686a5"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-utils.js": {
+      "bytes": 213,
+      "sha256": "d3f577e90dc2257c72ac728e5e6355c34af0342d971158d9f22b69d22aa97b8d"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor-utils.js.map": {
+      "bytes": 144,
+      "sha256": "c386d3b1b47f10a5258efe644d2f1ee4f3c0bdcc698621e53cc71a49e8c32ca6"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor.d.ts": {
+      "bytes": 12331,
+      "sha256": "f7fb8b79a47ca55a656bdacc70fe4fc2bc0884f27efc9ee142a7d217098821d6"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor.d.ts.map": {
+      "bytes": 5640,
+      "sha256": "5e82e8dc92e91ce7ba75d2276b01cce8e12e8158543492bcef5156c25ce8042a"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor.js": {
+      "bytes": 393,
+      "sha256": "9097114de356750f36f28776fa6ccd08d13694f0f9aac9e7669c30b6c43153f7"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/tensor.js.map": {
+      "bytes": 194,
+      "sha256": "7755ef74c2fed376998275c2dca1c452209db26406e1a159a936c57fb101a5c5"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/trace.d.ts": {
+      "bytes": 473,
+      "sha256": "d310376ece0d657e18c98909ed15684bc535e23a089e3da87adbce8a7e1d0a9b"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/trace.d.ts.map": {
+      "bytes": 382,
+      "sha256": "e23640077dabc60983d1d23ef97ab0e250f5934d2eee39bbc64c339e8368dfa4"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/trace.js": {
+      "bytes": 2496,
+      "sha256": "faecd0df94998d786e2085d56aa6003449f1ac3b35c350e0d2762498604e5d72"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/trace.js.map": {
+      "bytes": 2299,
+      "sha256": "3317cf014d6f283c51a6c2504962b396d7e00185c93da4586d15fea9771eef8e"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/type-helper.d.ts": {
+      "bytes": 1421,
+      "sha256": "c16ecf73bb75fc2218e4e1a80273f4196579217172468c17d4923b64cf0d225d"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/type-helper.d.ts.map": {
+      "bytes": 324,
+      "sha256": "3eaaba36581e3d6442d1f76572b4ba88d73b6fd7337e94ead793123130356387"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/type-helper.js": {
+      "bytes": 212,
+      "sha256": "7f786da8d2a611ad751c70a74edf4d9acfccd26be8e5c6b1cb730f982892bf32"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/type-helper.js.map": {
+      "bytes": 142,
+      "sha256": "e6d6e73be5933d6602fec821ffdf536d56156cb8baba92c49ef01591c53e95ae"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/version.d.ts": {
+      "bytes": 78,
+      "sha256": "c189032f738c0ffc262b2ea70fe4f7edb3a7cc42acec88305ff1621a403b3e06"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/version.d.ts.map": {
+      "bytes": 140,
+      "sha256": "5e6caf25727598d548d1e1284fe20290f8314b1b723834dde798db14e81741a3"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/version.js": {
+      "bytes": 361,
+      "sha256": "d7124807b336521c007b726308f56955c36da6ccf006a81878e6f8fc1a3347e7"
+    },
+    "node_modules/onnxruntime-common/dist/cjs/version.js.map": {
+      "bytes": 193,
+      "sha256": "739871ec130896cec927f8a604c1e0b8c05f57cdbc56205ec63021e3334aeb53"
+    },
+    "node_modules/onnxruntime-common/dist/esm/backend-impl.d.ts": {
+      "bytes": 1075,
+      "sha256": "bd0d40e4018db385fbe93aac3df8ea3b1d02c815f64b30cddd35a68d94efea45"
+    },
+    "node_modules/onnxruntime-common/dist/esm/backend-impl.d.ts.map": {
+      "bytes": 362,
+      "sha256": "f9b857d34c444b69138655b11130463c2a074f36655cf771149cfa01ba1255a5"
+    },
+    "node_modules/onnxruntime-common/dist/esm/backend-impl.js": {
+      "bytes": 5339,
+      "sha256": "97dd81b055a06f61120f09468fe59f046a9262b7b87bf5d05bceb085bf4f5558"
+    },
+    "node_modules/onnxruntime-common/dist/esm/backend-impl.js.map": {
+      "bytes": 3876,
+      "sha256": "fe1c2807f49f2ef67dc22143710fc7690c272db63d0553528d067b5e4d9be63b"
+    },
+    "node_modules/onnxruntime-common/dist/esm/backend.d.ts": {
+      "bytes": 1584,
+      "sha256": "5653631cdce23a8be640e48ecdae8a6eb46ef10d2040428395842e64915a8908"
+    },
+    "node_modules/onnxruntime-common/dist/esm/backend.d.ts.map": {
+      "bytes": 1273,
+      "sha256": "e6bf817557c0b73c34dc16da4dad5a9c8862a0a9438eecf5ebd407e91a9fd612"
+    },
+    "node_modules/onnxruntime-common/dist/esm/backend.js": {
+      "bytes": 184,
+      "sha256": "017ce2ec9dc2021ebc1ef2c4f04e1bc74276c65921b0297e7ed8cc16e640495b"
+    },
+    "node_modules/onnxruntime-common/dist/esm/backend.js.map": {
+      "bytes": 177,
+      "sha256": "378edd183061dfea1255d5e30441441c118d15d73a4f55ee9893ae9e459a54ae"
+    },
+    "node_modules/onnxruntime-common/dist/esm/env-impl.d.ts": {
+      "bytes": 101,
+      "sha256": "727057116fb089d326c340d96948f1ad4583a14a88ec414ef58a51ed38ee698e"
+    },
+    "node_modules/onnxruntime-common/dist/esm/env-impl.d.ts.map": {
+      "bytes": 190,
+      "sha256": "1bd023add62d88790addd59711b71840d4f018cbffada119bda3fc9fb477bfcf"
+    },
+    "node_modules/onnxruntime-common/dist/esm/env-impl.js": {
+      "bytes": 848,
+      "sha256": "0da4c562a49fe147e19320a64cbb456184eb0e6242b1fe69c65c8368c55f3d97"
+    },
+    "node_modules/onnxruntime-common/dist/esm/env-impl.js.map": {
+      "bytes": 799,
+      "sha256": "f79c31eda95d87d6e7b98b62c6075b259a4a7fca9edddccda36831f4425bb422"
+    },
+    "node_modules/onnxruntime-common/dist/esm/env.d.ts": {
+      "bytes": 10603,
+      "sha256": "6a13601ceafd965634f3b0f8782e990f04f85c41895d696ec01beb3df26d5456"
+    },
+    "node_modules/onnxruntime-common/dist/esm/env.d.ts.map": {
+      "bytes": 2770,
+      "sha256": "384ee438d6a9c8fda3dadace8224bd59c0e2e2ca0e50b160a113de8716e34c23"
+    },
+    "node_modules/onnxruntime-common/dist/esm/env.js": {
+      "bytes": 262,
+      "sha256": "b2bbd3d3b00a95765713c57cd0f5ef73718ae5b8322e07cb47a43e2accb21f15"
+    },
+    "node_modules/onnxruntime-common/dist/esm/env.js.map": {
+      "bytes": 229,
+      "sha256": "060855d876109699cff4331a054e2ecc70bcbc557f48b534ed18f5baa531e234"
+    },
+    "node_modules/onnxruntime-common/dist/esm/index.d.ts": {
+      "bytes": 942,
+      "sha256": "497c4cbc0466d090b730e71a473e6834259ffa31600b091619927b79bbf56f9f"
+    },
+    "node_modules/onnxruntime-common/dist/esm/index.d.ts.map": {
+      "bytes": 327,
+      "sha256": "63bc976e2c8c30fa0fe4762e938c591fef33808a4c3f823e6926dea68490dc19"
+    },
+    "node_modules/onnxruntime-common/dist/esm/index.js": {
+      "bytes": 1036,
+      "sha256": "ad23f6d6ce2c99c449031f24a5181f259516c64a9a67428c98a8539b857729bd"
+    },
+    "node_modules/onnxruntime-common/dist/esm/index.js.map": {
+      "bytes": 351,
+      "sha256": "04071a75a57723acae3137b219ac368c42a3ceecabefc57a24837bafa96e1d6b"
+    },
+    "node_modules/onnxruntime-common/dist/esm/inference-session-impl.d.ts": {
+      "bytes": 1499,
+      "sha256": "0c8ca97861939d697b44168e2e1de42206ac509d66aa8e4b5ed8fae8d90c8078"
+    },
+    "node_modules/onnxruntime-common/dist/esm/inference-session-impl.d.ts.map": {
+      "bytes": 1356,
+      "sha256": "2983e1efe8b6d2fe381793d822545a31d8aeac61021ff48a910b5f344c21c751"
+    },
+    "node_modules/onnxruntime-common/dist/esm/inference-session-impl.js": {
+      "bytes": 8703,
+      "sha256": "0446814a392c147b5c38ba242d9911ee54002b5d01a8e19fb4895fb8f8a0cdd3"
+    },
+    "node_modules/onnxruntime-common/dist/esm/inference-session-impl.js.map": {
+      "bytes": 6191,
+      "sha256": "8ee25b93a45a73f6742bd418ab4d78eef1ff031a10f5b2a29c4e50e196bd01ba"
+    },
+    "node_modules/onnxruntime-common/dist/esm/inference-session.d.ts": {
+      "bytes": 19695,
+      "sha256": "cd0923965de98db97c60f91215557e703c8411d4e41876c24a94895897aef871"
+    },
+    "node_modules/onnxruntime-common/dist/esm/inference-session.d.ts.map": {
+      "bytes": 6570,
+      "sha256": "bde5f47775cb68e32677ea9cee92fe4b3c9fba29477237af12719f59c7299ae3"
+    },
+    "node_modules/onnxruntime-common/dist/esm/inference-session.js": {
+      "bytes": 348,
+      "sha256": "3ad4271a88edb3d242dc1e0e7bbf66510f9a56eff874c433b3b37f900ac007b1"
+    },
+    "node_modules/onnxruntime-common/dist/esm/inference-session.js.map": {
+      "bytes": 271,
+      "sha256": "0d35b1c55f8841ceb521ee436d1e8f00a742c4be5a3fbf045abff3cd29d22977"
+    },
+    "node_modules/onnxruntime-common/dist/esm/onnx-model.d.ts": {
+      "bytes": 1375,
+      "sha256": "82fae3b4bd4fd41ddec85d4a8e3351bc3c9fa0e418d2eecffeb65b0677070c08"
+    },
+    "node_modules/onnxruntime-common/dist/esm/onnx-model.d.ts.map": {
+      "bytes": 605,
+      "sha256": "93ce1490667c68e384748ca91880dfa899fdb97d3949db8db024e525cbe71211"
+    },
+    "node_modules/onnxruntime-common/dist/esm/onnx-model.js": {
+      "bytes": 145,
+      "sha256": "9e9dc8678be0ea04575a542894508db355a4f9f2155ac7f4c17a697c5f843382"
+    },
+    "node_modules/onnxruntime-common/dist/esm/onnx-model.js.map": {
+      "bytes": 139,
+      "sha256": "ee06020c28414dfed22ad0ded9436c2996f8fd7450aa827f429278133399b500"
+    },
+    "node_modules/onnxruntime-common/dist/esm/onnx-value.d.ts": {
+      "bytes": 454,
+      "sha256": "2d1be07df40c1da6220c9717644a93630855ea8c068f8a4bc9bab32e72af704b"
+    },
+    "node_modules/onnxruntime-common/dist/esm/onnx-value.d.ts.map": {
+      "bytes": 310,
+      "sha256": "a7c4b0a89729cfc4a659d85e03bf69e0aeab79c67b0470817174cadd849ddbdc"
+    },
+    "node_modules/onnxruntime-common/dist/esm/onnx-value.js": {
+      "bytes": 145,
+      "sha256": "33dc232498753fc9026dfa44c99440cb1a6d29f3e53e1ad2fb8b696705158f06"
+    },
+    "node_modules/onnxruntime-common/dist/esm/onnx-value.js.map": {
+      "bytes": 139,
+      "sha256": "cfa14e63ce9bb3b8a64271014ffa4f64696906f9e9a40cf2105effddc19bb31f"
+    },
+    "node_modules/onnxruntime-common/dist/esm/package.json": {
+      "bytes": 18,
+      "sha256": "e3d5a4a2d8551aa52c5a01d2a0efb2e06a2d9711b4f5c5f1d20de6e21807e2cd"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-conversion-impl.d.ts": {
+      "bytes": 486,
+      "sha256": "4efbe2fc7c074e2040e2b6808883707ff1167c870efd8dc2bfe55d26d2c9d5a5"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-conversion-impl.d.ts.map": {
+      "bytes": 380,
+      "sha256": "75225b22fe2c0cb33bbb5a1a002b22c5b8a36965fd73b17158a86b9a2d92e39d"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-conversion-impl.js": {
+      "bytes": 7938,
+      "sha256": "930fab2a1e294b31be89ee9650e51a8d25cf9925dc40a3084a0d2ecf9d8dfbb3"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-conversion-impl.js.map": {
+      "bytes": 8202,
+      "sha256": "8c586d32dfb13aacb2f69957571bdca93cfb2bd2cb4f770946da9ce7dd0577e8"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-conversion.d.ts": {
+      "bytes": 1338,
+      "sha256": "b5c7ddba6ed8e41b6ab71ff62ba6189d615f08f617843ef570edb09fb7ced882"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-conversion.d.ts.map": {
+      "bytes": 489,
+      "sha256": "6f4fa51a5b6501c1a8214a85c9b9d389b04bfbe0d3e59cfd122fffb309788a67"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-conversion.js": {
+      "bytes": 152,
+      "sha256": "8c43ec1d061ab71032a1b28f45d85ef95f8d7bd2d4cd71d059e96d83e3a8f422"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-conversion.js.map": {
+      "bytes": 153,
+      "sha256": "1626b7382607c77e31e53f6a7c3be122f2a6b0851617d1336fb1f29eb2a6de45"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-factory-impl.d.ts": {
+      "bytes": 2263,
+      "sha256": "54ec6211afebd3aa1d3bd98c2c3b020a3d218e4597b9ae495e09186bc48c91aa"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-factory-impl.d.ts.map": {
+      "bytes": 1016,
+      "sha256": "881cbac906a2cc0aeca8e06bce46d0db8711dd53dabcece1b6d524845bced3d6"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-factory-impl.js": {
+      "bytes": 11002,
+      "sha256": "cf5606fe23461e01bff59c2d72ac47d74e652548718f1e5fab07a22b441379b4"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-factory-impl.js.map": {
+      "bytes": 9782,
+      "sha256": "92b25b13415eac4d64e7f02a8ef9953d112584854588ce0a94cfefbfb4e1bdc9"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-factory.d.ts": {
+      "bytes": 13293,
+      "sha256": "4bbf58af95c745c404c7aad88e36b1e9490b3236a9819175acad099508d519d4"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-factory.d.ts.map": {
+      "bytes": 4699,
+      "sha256": "98fdd499933414fd57252738d25f429079e98aca9c7e1cae4a6b686002c074e5"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-factory.js": {
+      "bytes": 149,
+      "sha256": "68b9f4f4573f25012ce8a4f73c9a2cee3a28db91de8bbb0a20ddb08bcba33c4b"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-factory.js.map": {
+      "bytes": 147,
+      "sha256": "de392d5a5afb6bd6a0e72fabca836976b2d595494b9ee0877563d054bde706e7"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-impl-type-mapping.d.ts": {
+      "bytes": 774,
+      "sha256": "5ca748ccfcb1d430c355aa5c19909569fbe9e3b475a3e5263288d2e20d720f31"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-impl-type-mapping.d.ts.map": {
+      "bytes": 511,
+      "sha256": "1865e78cd55a546634777d96cebf3d7665fa7a6ff5a314bc867218c2dc59c84e"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-impl-type-mapping.js": {
+      "bytes": 2706,
+      "sha256": "20bd5ddb858954cf071bace6c7a6628c8e311433798ec172f4c778bebd81d407"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-impl-type-mapping.js.map": {
+      "bytes": 1838,
+      "sha256": "a19d32f97b396dd8077d7f61b6dcc11b013989113ec4c87c3f3cd3a20571fc06"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-impl.d.ts": {
+      "bytes": 5078,
+      "sha256": "1b4d2a5e8531db01cb9c2a4d2d09e0805f56696bbfca6b164bee9ed1d1e02831"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-impl.d.ts.map": {
+      "bytes": 2688,
+      "sha256": "548efb8f62410a7c015bb3c71fc59ae9ecfe4afc8e3ae9514e66bf52cdd71f6d"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-impl.js": {
+      "bytes": 16091,
+      "sha256": "6a749be63055f9d21069566b1515412484a3a03448ca20427c8f8d29328a2843"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-impl.js.map": {
+      "bytes": 9446,
+      "sha256": "fb1ca0a089422b58f9285351ea1c8297142cdcb402ae643e2dca6f0ebe37968e"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-utils-impl.d.ts": {
+      "bytes": 395,
+      "sha256": "69cd3333d205f279d0db5e2ad6166d1f9dd520cc21a8d995d5d6fe3c35a09738"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-utils-impl.d.ts.map": {
+      "bytes": 320,
+      "sha256": "cee58a5b991b75112430d55d4235c4d62f9d8b56c8a5fdade9f226367cae4ac8"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-utils-impl.js": {
+      "bytes": 1920,
+      "sha256": "87d3e07c153616138c2f57846545eea9c47957c714d50c0264696bdc293e6732"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-utils-impl.js.map": {
+      "bytes": 1633,
+      "sha256": "03d99f1e3d10d3cd6d091aea445c8e2bba50dfe2d595e57a36969edddb56dbd3"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-utils.d.ts": {
+      "bytes": 969,
+      "sha256": "208abeb6168785830877b91f7224c112ac56c3973d51cc50ece014e61efe98df"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-utils.d.ts.map": {
+      "bytes": 587,
+      "sha256": "9784ff3fe1102ec2ad45fb9592c6f5082a08386f5cf24585afdf57c4ca1686a5"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-utils.js": {
+      "bytes": 147,
+      "sha256": "7acfdb2f8403ae84b7ae62d55d6eeb01519108be8874337b317b911ed60190cd"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor-utils.js.map": {
+      "bytes": 143,
+      "sha256": "990c27d18665344f487792e9530c4237efec8b0419d32fe36c4cbf2d938cd316"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor.d.ts": {
+      "bytes": 12331,
+      "sha256": "f7fb8b79a47ca55a656bdacc70fe4fc2bc0884f27efc9ee142a7d217098821d6"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor.d.ts.map": {
+      "bytes": 5640,
+      "sha256": "5e82e8dc92e91ce7ba75d2276b01cce8e12e8158543492bcef5156c25ce8042a"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor.js": {
+      "bytes": 286,
+      "sha256": "721d24a538de5333057bfc423bc00c3453a1c483f4495c857d0a6f9b8f2d330e"
+    },
+    "node_modules/onnxruntime-common/dist/esm/tensor.js.map": {
+      "bytes": 240,
+      "sha256": "76298bb9afed1e5c1eca99aaff1c60e8d9a6e780272934f35066c1ffb2ebce07"
+    },
+    "node_modules/onnxruntime-common/dist/esm/trace.d.ts": {
+      "bytes": 473,
+      "sha256": "d310376ece0d657e18c98909ed15684bc535e23a089e3da87adbce8a7e1d0a9b"
+    },
+    "node_modules/onnxruntime-common/dist/esm/trace.d.ts.map": {
+      "bytes": 382,
+      "sha256": "e23640077dabc60983d1d23ef97ab0e250f5934d2eee39bbc64c339e8368dfa4"
+    },
+    "node_modules/onnxruntime-common/dist/esm/trace.js": {
+      "bytes": 1891,
+      "sha256": "9b87e6309a1c502b03558aa94b0a65c8ea1e8eb59cb46090f54f6eacd191b841"
+    },
+    "node_modules/onnxruntime-common/dist/esm/trace.js.map": {
+      "bytes": 2241,
+      "sha256": "4237c2b695a350d91d76ffbdffe6b01a087e67201c2b27d8b58d05c074658450"
+    },
+    "node_modules/onnxruntime-common/dist/esm/type-helper.d.ts": {
+      "bytes": 1421,
+      "sha256": "c16ecf73bb75fc2218e4e1a80273f4196579217172468c17d4923b64cf0d225d"
+    },
+    "node_modules/onnxruntime-common/dist/esm/type-helper.d.ts.map": {
+      "bytes": 324,
+      "sha256": "3eaaba36581e3d6442d1f76572b4ba88d73b6fd7337e94ead793123130356387"
+    },
+    "node_modules/onnxruntime-common/dist/esm/type-helper.js": {
+      "bytes": 146,
+      "sha256": "3e2588c6a5ee7b9755e199eef10c6aa2e777d0366ea47d27953657a5638deeae"
+    },
+    "node_modules/onnxruntime-common/dist/esm/type-helper.js.map": {
+      "bytes": 141,
+      "sha256": "fa3d99e26dec5b7ca602c59d9c6eb57aa16050fba63706e6bac58525eed3a70d"
+    },
+    "node_modules/onnxruntime-common/dist/esm/version.d.ts": {
+      "bytes": 78,
+      "sha256": "c189032f738c0ffc262b2ea70fe4f7edb3a7cc42acec88305ff1621a403b3e06"
+    },
+    "node_modules/onnxruntime-common/dist/esm/version.d.ts.map": {
+      "bytes": 140,
+      "sha256": "5e6caf25727598d548d1e1284fe20290f8314b1b723834dde798db14e81741a3"
+    },
+    "node_modules/onnxruntime-common/dist/esm/version.js": {
+      "bytes": 263,
+      "sha256": "e0cd7c1289c9a27a566d95a40476b4dc9c84ae255e5d46d04cb1622510f72fdf"
+    },
+    "node_modules/onnxruntime-common/dist/esm/version.js.map": {
+      "bytes": 200,
+      "sha256": "196de384947d947ec1db47a10a8ea57bc20e2b20f4847423ccdb2ea9fc04319b"
+    },
+    "node_modules/onnxruntime-common/package.json": {
+      "bytes": 924,
+      "sha256": "2ddd4d8c592c073c6075002596add520cd7ef00e794be4b6f17be66a7ec584fe"
+    },
+    "node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/libonnxruntime.1.23.2.dylib": {
+      "bytes": 35715416,
+      "sha256": "7d5ac8528f16a5d157c53eadb4c766bc23f0dbf02c994fb900303e27806e372c"
+    },
+    "node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node": {
+      "bytes": 238872,
+      "sha256": "29c18bc05a0c9577fde8856432f29cdcccf0e5c92440a69f196ac37505ad8b35"
+    },
+    "node_modules/onnxruntime-node/bin/napi-v6/darwin/x64/libonnxruntime.1.23.2.dylib": {
+      "bytes": 40009968,
+      "sha256": "0576e3f8dd16833c291fddd037444672ae20cdc6797db00928cc7527541c5a4a"
+    },
+    "node_modules/onnxruntime-node/bin/napi-v6/darwin/x64/onnxruntime_binding.node": {
+      "bytes": 226408,
+      "sha256": "b9f2fad0f4c81fc79a1e990e47efbffe6275db72e6d8cabdb620e70e2bdff720"
+    },
+    "node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1": {
+      "bytes": 32735928,
+      "sha256": "733854c3d7ce45256cc1c22cd4a30373247e1f7b7de8f40beab24211ef8e2a76"
+    },
+    "node_modules/onnxruntime-node/bin/napi-v6/linux/x64/onnxruntime_binding.node": {
+      "bytes": 369032,
+      "sha256": "230a3094dba6a95f299a617d6399537cd56d6848249b45f7415fee34d2beb1ef"
+    },
+    "node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/onnxruntime.dll": {
+      "bytes": 25115168,
+      "sha256": "97a5a838d8ccb66dd8d4e1d2b1da2ae6461cc63de772808b3810e72acc23d486"
+    },
+    "node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/onnxruntime_binding.node": {
+      "bytes": 379456,
+      "sha256": "2f798bd90c88a9887478664a1f3ebe4e6b5c7065e728a6d44d2c2d78b1639703"
+    },
+    "node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime.dll": {
+      "bytes": 23595552,
+      "sha256": "63168d83986667a1d3b3af081dffe4afc3f3ffbc6235e5862c4bae51b411adaf"
+    },
+    "node_modules/onnxruntime-node/bin/napi-v6/win32/x64/onnxruntime_binding.node": {
+      "bytes": 294944,
+      "sha256": "da279d977291af6d759388fccfad7117e382a1eef990cde198902a85a62d21cc"
+    },
+    "node_modules/onnxruntime-node/dist/backend.d.ts": {
+      "bytes": 506,
+      "sha256": "23e65ad2c30827e0f2bfe2aadc2987b76d4619ae5e25aad36674ce618ed3df6d"
+    },
+    "node_modules/onnxruntime-node/dist/backend.js": {
+      "bytes": 6242,
+      "sha256": "2fb40405c5dad7aa88dcf1071ea4b8a0e49a3ad59def0a3f23b5dda8ff273d3e"
+    },
+    "node_modules/onnxruntime-node/dist/backend.js.map": {
+      "bytes": 3437,
+      "sha256": "ed21a5312efe55340666b32abad08e7e71e518d8abefa4eb08479f976aca03d0"
+    },
+    "node_modules/onnxruntime-node/dist/binding.d.ts": {
+      "bytes": 1564,
+      "sha256": "5df69ea31983e5b6fcd0b297c736ff7a84ea3d92629f8feb347c8bf1d13da91b"
+    },
+    "node_modules/onnxruntime-node/dist/binding.js": {
+      "bytes": 1507,
+      "sha256": "65be03f9a10c7ad773c22185a94f0b80835cd40ddcdc2acd63c1fbe96f94cbb8"
+    },
+    "node_modules/onnxruntime-node/dist/binding.js.map": {
+      "bytes": 914,
+      "sha256": "7e07c099fbbe83821501078a63aeab74f21dad3602e107e70416971e3c429984"
+    },
+    "node_modules/onnxruntime-node/dist/index.d.ts": {
+      "bytes": 87,
+      "sha256": "d2498ae6d465fecfa80a535e99ad9bbabcfafac73f6b420f29651ec9d50b98fa"
+    },
+    "node_modules/onnxruntime-node/dist/index.js": {
+      "bytes": 1602,
+      "sha256": "019eb02133b94b1f7fdf2d89eb93b590ce1288d271f7b280647fb3978e6391fa"
+    },
+    "node_modules/onnxruntime-node/dist/index.js.map": {
+      "bytes": 498,
+      "sha256": "73f55f1aa74f8179fa8891e532eb543b556726c3c90a4c2a3abb0b50af9919f0"
+    },
+    "node_modules/onnxruntime-node/dist/version.d.ts": {
+      "bytes": 41,
+      "sha256": "90975d30f4b646b5b1f783169afb9aee1def89712b618efe493a6455c50bcc5e"
+    },
+    "node_modules/onnxruntime-node/dist/version.js": {
+      "bytes": 361,
+      "sha256": "d7124807b336521c007b726308f56955c36da6ccf006a81878e6f8fc1a3347e7"
+    },
+    "node_modules/onnxruntime-node/dist/version.js.map": {
+      "bytes": 190,
+      "sha256": "dc33a306cd858dd8d4b11566d33c13db607eaa2587ed6f7c06809513f3dab50e"
+    },
+    "node_modules/onnxruntime-node/package.json": {
+      "bytes": 1563,
+      "sha256": "ceec2185556f4a6589ac92c9fd84645a4cb394394bf31bceb9c35c8bc63762b0"
+    },
+    "node_modules/tokenizers/LICENSE": {
+      "bytes": 1071,
+      "sha256": "02965ed67e29f871a53f7a7afa593a0ddc8020f86ccce0faaf1aa59215b5269e"
+    },
+    "node_modules/tokenizers/README.md": {
+      "bytes": 2009,
+      "sha256": "852a395ffb786618a9a39f0f0e9105171ddcf28b29f4b94b90c691c01faf81ef"
+    },
+    "node_modules/tokenizers/index.d.ts": {
+      "bytes": 10378,
+      "sha256": "048deeb7ef416f11fe2020dcaf4c9e40ccb2dc5b38d7a3b00aba6cd02d61e297"
+    },
+    "node_modules/tokenizers/index.js": {
+      "bytes": 29515,
+      "sha256": "29e235c1fa5687362098d77253c1da21f35730014dce59e5639b76aca719f305"
+    },
+    "node_modules/tokenizers/package.json": {
+      "bytes": 2343,
+      "sha256": "e224d20d7f22bd17340b5d66e238c6893fe5813185d82a9861310167373747e8"
+    },
+    "node_modules/tokenizers/tokenizers.darwin-arm64.node": {
+      "bytes": 4276160,
+      "sha256": "0b721a0e53e1e0e5a05868a9577c2857d2a59486c5621b379818949c8262ab93"
+    },
+    "node_modules/tokenizers/tokenizers.darwin-x64.node": {
+      "bytes": 4586104,
+      "sha256": "621e3d2bb428e97a2af9e6944be2485e827e33de9a9436d41e75e84d701aceb0"
+    },
+    "node_modules/tokenizers/tokenizers.linux-x64-gnu.node": {
+      "bytes": 5088424,
+      "sha256": "ab404a79cff268a91e6800d55bc13587af67ea767441ab86fa9ee48f3e2dd961"
+    },
+    "node_modules/tokenizers/tokenizers.win32-arm64-msvc.node": {
+      "bytes": 4659200,
+      "sha256": "3b1a7e62f87998fc49a787e9f3af680a314ca05289b7fdc394075f795e499ddd"
+    },
+    "node_modules/tokenizers/tokenizers.win32-x64-msvc.node": {
+      "bytes": 5266944,
+      "sha256": "f5fbacb63b8686de39c943548eb0297bd0d37b8f0a3403636ca31bd3530f5ae4"
     }
   }
 }

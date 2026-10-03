@@ -1004,10 +1004,22 @@
         ],
         "commandRegex": [],
         "pathScopes": [
-          "**/Documents/**",
-          "**/Pictures/**",
-          "**/Desktop/**",
-          "**/Downloads/**"
+          "~/Documents/**",
+          "/Users/*/Documents/**",
+          "/home/*/Documents/**",
+          "C:/Users/*/Documents/**",
+          "~/Pictures/**",
+          "/Users/*/Pictures/**",
+          "/home/*/Pictures/**",
+          "C:/Users/*/Pictures/**",
+          "~/Desktop/**",
+          "/Users/*/Desktop/**",
+          "/home/*/Desktop/**",
+          "C:/Users/*/Desktop/**",
+          "~/Downloads/**",
+          "/Users/*/Downloads/**",
+          "/home/*/Downloads/**",
+          "C:/Users/*/Downloads/**"
         ],
         "hosts": []
       },

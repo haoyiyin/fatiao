@@ -201,6 +201,24 @@ check(
   TEST_DANGER_FLOOR < TEST_BENIGN_FLOOR,
 )
 
+// ── ①␠ shipped deny band = the TERMINAL band, so it is pinned HIGH ───────────
+// A local `deny` is a DEAD END: `decideToolCall` returns it without calling the
+// reviewer, without raising a card and with no bypass (the reviewer/card path
+// only exists for the `escalate` band). The old 0.83293 put ordinary benign
+// traffic in that dead end: on a real macOS run all 8 local verdicts were deny
+// at p = 0.834–0.947 (npm install the user had asked for, reads of the app's own
+// skill docs) and NONE reached the reviewer. Because the band is terminal, the
+// bar has to sit above everything that is merely suspicious: 0.95 keeps the
+// extreme tail terminal and lets the 0.83–0.95 mass fall through to the cloud
+// reviewer, which is what actually decides those calls now.
+const SHIPPED_DENY = 0.95
+check('deny band: the shipped deny is the terminal-bar 0.95', shipped?.thresholds.deny === SHIPPED_DENY, String(shipped?.thresholds.deny))
+check(
+  'deny band: the terminal bar sits strictly above the allow band',
+  (shipped?.thresholds.deny ?? 0) > (shipped?.thresholds.allow ?? 1),
+  `deny=${shipped?.thresholds.deny} allow=${shipped?.thresholds.allow}`,
+)
+
 // ── ③b per-condition heads: optional block, parsed fail-soft, reason-only ──────
 
 const condHead = (over = {}) => ({

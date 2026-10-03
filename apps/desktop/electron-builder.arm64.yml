@@ -44,6 +44,15 @@ files:
   # bug this change removes. Nothing else imports the package at runtime: officeEngine.ts is the
   # only consumer and it now loads the staged path.
   - '!node_modules/@deepseek-ai/libreoffice-kit/**'
+  # Same class of problem for the approval engine's runtime (approvalNodeEmbedder.ts): the
+  # per-platform slice of onnxruntime-node + tokenizers ships in resources/approval-model/node_modules/
+  # (staged by stage-approval-engine.mjs) and is loaded from there by ABSOLUTE path. These are
+  # production deps now, so electron-builder would fold the *whole* packages — ALL platforms and the
+  # ~250 MB of other-arch natives — into app.asar, a third copy that a native dlopen cannot use
+  # anyway. Exclude it here; the payload is the single copy.
+  - '!node_modules/onnxruntime-node/**'
+  - '!node_modules/onnxruntime-common/**'
+  - '!node_modules/tokenizers/**'
 asar: true
 extraResources:
   # 引擎启动器（dsoffice / dsoffice.cmd，P1-C3）：技能侧与宿主的 officeCli.ts 都按
@@ -66,7 +75,7 @@ extraResources:
     #     （src/main/workshop/autoSubscribe.ts + resources/workshop/catalog.json）。
     # 将来新增包若忘了分类会被 check-crossplatform-config.selfcheck 挡下（磁盘包集合必须闭合）。
     filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}', '!crawl4ai{,/**}', '!knowledge{,/**}', '!cf-publish{,/**}', '!ddgs{,/**}', '!web{,/**}', '!fatiao-ai{,/**}']
-  # 本地审批引擎的模型件（head.json + embed_worker.py，见 src/main/agent/approvalLocalEngine.ts）。
+  # 本地审批引擎的载荷（head.json + models/ + 各平台 Node 运行时 node_modules/，见 src/main/agent/approvalLocalEngine.ts）。
   # findApprovalModelDir() 先探 process.resourcesPath/approval-model；不进包则该目录不存在，
   # 引擎恒 escalate（安全但功能惰性 —— 打包实测才发现漏了这条）。Keep identical in both configs.
   - from: resources/approval-model

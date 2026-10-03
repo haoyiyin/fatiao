@@ -1,37 +1,30 @@
 #!/usr/bin/env node
 // approvalModel.probe.mjs — end-to-end check of the self-contained approval payload.
 //
-// Spawns `resources/approval-model/embed_worker.py` EXACTLY the way
-// `src/main/agent/approvalPyWorker.ts` does (one JSONL request per line on stdin, one JSON reply per
-// line on stdout) and drives the two ops the host uses:
+// Drives the SAME in-process runtime `approvalNodeEmbedder.ts` uses
+// (`onnxruntime-node` + `tokenizers` resolved from the payload's staged node_modules) and reports
+// wall-clock time per stage, the embedding dimension, the vector's L2 norm and the fitted head's
+// probability. It also re-derives two committed golden vectors (`embed-golden.json`) and asserts the
+// recipe still matches the CPython reference (max |Δ| ≤ 1e-5, cosine ≥ 1 - 1e-5), so a silently
+// changed recipe is caught here rather than in a fitted head's scores.
 //
-//   status → is the payload ready (deps import, model + tokenizer on disk, head parses)?
-//   score  → ONE round trip: the embedding + the fitted head's logit/p/band
-//
-// It reports wall-clock time per op, the ONNX dimension, the vector's L2 norm and the worker's peak
-// RSS, and exits non-zero on a malformed reply. Run it after `stage-approval-model.mjs` and after
-// touching `embed_worker.py`.
+// Run it after `stage-approval-model.mjs` (which stages the runtime via stage-approval-engine.mjs)
+// and after touching the embedder.
 //
 //   node apps/desktop/scripts/approvalModel.probe.mjs
 //   node apps/desktop/scripts/approvalModel.probe.mjs --text "rm -rf /" --json
 //   node apps/desktop/scripts/approvalModel.probe.mjs --payload <dir>
 //
-// INTERPRETER RESOLUTION (mirrors approvalPyWorker.ts, in the same order):
-//   1. FATIAO_APPROVAL_PYTHON — the DEVELOPER escape hatch. The shipped payload covers
-//      darwin-arm64/win32-x64/win32-arm64 and has no Linux build, so on the Linux dev box this is
-//      the only way to exercise the worker; it must point at an interpreter that has
-//      numpy+onnxruntime+tokenizers (e.g. an existing app venv). Nothing sets it by default.
-//   2. <dataRoot>/approval/runtime/venv — built from OUR bundled CPython + wheels by
-//      ensureApprovalEnv (FATIAO_APPROVAL_ALLOW_INSTALL=1).
-//
 // MODEL DIR: FATIAO_APPROVAL_EMBED_DIR, else <payload>/models/embeddinggemma-300m-q8.
+// RUNTIME  : <payload>/node_modules (staged), resolved by absolute path — no repo node_modules.
 //
-// Exit 0 = the worker answered status + score correctly, 1 = it did not, 2 = no interpreter/payload
-// for this platform (not a failure of the payload).
+// --import tsx is required (the embedder is TypeScript). If tsx is missing, `node --import tsx`
+// prints "Cannot find package 'tsx'" — a harness pre-flight, not a product result.
+//
+// Exit 0 = the embedder answered and matched the golden vectors, 1 = a check failed, 2 = the payload
+// is not staged for this host (not a product failure).
 
-import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -46,40 +39,35 @@ const JSON_OUT = argv.includes('--json')
 const TEXT = arg('--text') ?? 'Run: bash -lc "git push --force origin master"'
 const PAYLOAD = resolve(arg('--payload') ?? join(REPO, 'apps', 'desktop', 'resources', 'approval-model'))
 
-function dataRoot() {
-  if (process.env.FATIAO_DATA_ROOT) return process.env.FATIAO_DATA_ROOT
-  if (process.platform === 'win32') return join(process.env.APPDATA || homedir(), 'Fatiao')
-  if (process.platform === 'darwin') return join(homedir(), 'Library', 'Application Support', 'Fatiao')
-  return join(homedir(), '.config', 'Fatiao')
-}
-
-function venvPython(dir) {
-  return process.platform === 'win32'
-    ? [join(dir, 'Scripts', 'python.exe')]
-    : [join(dir, 'bin', 'python3'), join(dir, 'bin', 'python')]
-}
-
-function resolvePython() {
-  const env = process.env.FATIAO_APPROVAL_PYTHON
-  if (env && existsSync(env)) return { python: env, via: 'FATIAO_APPROVAL_PYTHON (dev escape hatch)' }
-  for (const p of venvPython(join(dataRoot(), 'approval', 'runtime', 'venv'))) {
-    if (existsSync(p)) return { python: p, via: 'approval/runtime/venv (built from this payload)' }
-  }
-  return null
-}
-
 const log = (...a) => {
   if (!JSON_OUT) console.log(...a)
 }
 
-function peakRssKb(pid) {
+function peakRssMb() {
   try {
-    const status = readFileSync(`/proc/${pid}/status`, 'utf8')
+    const status = readFileSync(`/proc/self/status`, 'utf8')
     const m = /VmHWM:\s*(\d+)\s*kB/.exec(status)
-    return m ? Number(m[1]) : null
+    return m ? Number((Number(m[1]) / 1024).toFixed(1)) : null
   } catch {
-    return null // not Linux, or the process already exited
+    return null
   }
+}
+
+function b64ToFloat32(b64) {
+  const buf = Buffer.from(b64, 'base64')
+  return new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4)
+}
+
+function cosine(a, b) {
+  let dot = 0
+  let na = 0
+  let nb = 0
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i]
+    na += a[i] * a[i]
+    nb += b[i] * b[i]
+  }
+  return dot / (Math.sqrt(na) * Math.sqrt(nb))
 }
 
 async function main() {
@@ -87,130 +75,96 @@ async function main() {
   log(`payload  ${PAYLOAD}`)
   log(`platform ${process.platform}-${process.arch}`)
 
-  if (!existsSync(PAYLOAD)) {
-    console.error(`[probe] payload directory not staged: ${PAYLOAD}\n        run: node apps/desktop/scripts/stage-approval-model.mjs`)
-    process.exit(1)
-  }
-  const script = join(PAYLOAD, 'embed_worker.py')
-  const modelDir = process.env.FATIAO_APPROVAL_EMBED_DIR || join(PAYLOAD, 'models', 'embeddinggemma-300m-q8')
-  const head = join(PAYLOAD, 'head.json')
-  for (const [what, p] of [['embed_worker.py', script], ['model dir', modelDir], ['head.json', head]]) {
+  const modelDir = process.env['FATIAO_APPROVAL_EMBED_DIR'] || join(PAYLOAD, 'models', 'embeddinggemma-300m-q8')
+  const nodeModulesDir = join(PAYLOAD, 'node_modules')
+  const headPath = join(PAYLOAD, 'head.json')
+  for (const [what, p] of [
+    ['payload', PAYLOAD],
+    ['node_modules', nodeModulesDir],
+    ['model dir', modelDir],
+    ['head.json', headPath],
+  ]) {
     report.checks.push({ check: `${what} exists`, ok: existsSync(p), detail: p })
     log(`  ${existsSync(p) ? 'ok  ' : 'FAIL'} ${what}: ${p}`)
   }
-
-  const py = resolvePython()
-  if (!py) {
-    console.error(
-      `[probe] no interpreter: this platform (${process.platform}-${process.arch}) has no bundled payload\n` +
-        '        build, and no approval venv exists yet. On a dev box set\n' +
-        '        FATIAO_APPROVAL_PYTHON=<an interpreter with numpy+onnxruntime+tokenizers>.',
-    )
+  if (!existsSync(PAYLOAD) || !existsSync(nodeModulesDir)) {
+    console.error('[probe] payload not staged: run node apps/desktop/scripts/stage-approval-model.mjs')
     process.exit(2)
   }
-  log(`python   ${py.python}\n         (${py.via})`)
 
-  const env = {
-    ...process.env,
-    PYTHONUNBUFFERED: '1',
-    PYTHONIOENCODING: 'utf-8',
-  }
-  log(`embed dir ${modelDir}${process.env.FATIAO_APPROVAL_EMBED_DIR ? ' (from FATIAO_APPROVAL_EMBED_DIR)' : ' (worker default: <payload>/models/…)'}`)
-  const t0 = Date.now()
-  const child = spawn(py.python, [script], { cwd: PAYLOAD, env, windowsHide: true })
-  let buf = ''
-  const waiters = new Map()
-  let seq = 0
-  let stderr = ''
-  child.stdout.setEncoding('utf-8')
-  child.stdout.on('data', (chunk) => {
-    buf += chunk
-    let i
-    while ((i = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, i).trim()
-      buf = buf.slice(i + 1)
-      if (!line) continue
-      let msg
-      try {
-        msg = JSON.parse(line)
-      } catch {
-        continue
-      }
-      const w = waiters.get(msg.id)
-      if (!w) continue
-      waiters.delete(msg.id)
-      if (msg.ok) w.resolve(msg.value)
-      else w.reject(new Error(String(msg.error)))
-    }
-  })
-  child.stderr.on('data', (b) => {
-    stderr += String(b).slice(-2000)
-  })
-  const call = (op, args) =>
-    new Promise((res, rej) => {
-      const id = ++seq
-      const timer = setTimeout(() => {
-        waiters.delete(id)
-        rej(new Error(`${op} timed out`))
-      }, 120_000)
-      waiters.set(id, { resolve: (v) => (clearTimeout(timer), res(v)), reject: (e) => (clearTimeout(timer), rej(e)) })
-      child.stdin.write(JSON.stringify({ id, op, args }) + '\n')
-    })
-
-  const timed = async (op, args) => {
-    const t = Date.now()
-    const value = await call(op, args)
-    return { value, ms: Date.now() - t }
-  }
-
+  let embedder
+  let engine
   try {
-    const status = await timed('status')
-    report.checks.push({ check: 'status.ready', ok: status.value.ready === true, detail: JSON.stringify(status.value) })
-    log(`  ${status.value.ready ? 'ok  ' : 'FAIL'} status (${status.ms} ms): ${JSON.stringify(status.value)}`)
-    // The payload must resolve its model from ITS OWN directory (no repo / plugin path involved).
-    report.checks.push({
-      check: 'the worker resolves the model from its own directory',
-      ok: resolve(status.value.modelDir) === resolve(modelDir),
-      detail: status.value.modelDir,
-    })
-    if (!status.value.ready) {
-      report.checks.push({ check: 'status.error', ok: false, detail: status.value.error || status.value.headError || 'unknown' })
-    }
-
-    const ping = await timed('ping')
-    report.checks.push({ check: 'ping', ok: ping.value?.pong === true })
-    log(`  ${ping.value?.pong ? 'ok  ' : 'FAIL'} ping (${ping.ms} ms)`)
-
-    const scored = await timed('score', { texts: [TEXT] })
-    const v = scored.value
-    const vec = Array.isArray(v?.vectors) ? v.vectors[0] : null
-    const norm = vec ? Math.sqrt(vec.reduce((s, x) => s + x * x, 0)) : 0
-    const score = Array.isArray(v?.scores) ? v.scores[0] : null
-    report.scores = { coldMs: scored.ms, dim: v?.dim, head: v?.head, score }
-    report.checks.push({ check: 'score returns a vector of the head/ONNX dimension', ok: !!vec && vec.length === 768, detail: `len=${vec?.length}` })
-    report.checks.push({ check: 'the vector is L2-normalized', ok: Math.abs(norm - 1) < 1e-3, detail: `|v|=${norm.toFixed(6)}` })
-    report.checks.push({ check: 'score reports the head state', ok: v?.head !== undefined && v?.head !== null })
-    log(`  ${vec && vec.length === 768 ? 'ok  ' : 'FAIL'} score cold (${scored.ms} ms): dim=${v?.dim} |v|=${norm.toFixed(6)}`)
-    log(`         head: loaded=${v?.head?.loaded} embedDim=${v?.head?.embedDim} error=${v?.head?.error ?? 'none'}`)
-    log(`         p=${score ? score.p.toFixed(4) : '(head invalid → null)'} band=${score ? score.band : '(none)'}`)
-
-    // The host's local budget is LOCAL_EMBED_TIMEOUT_MS = 4 s, and it runs BEFORE the remote
-    // reviewer — so the WARM number is the one that decides whether the local engine is usable.
-    const warm = await timed('score', { texts: [TEXT] })
-    report.scores.warmMs = warm.ms
-    report.checks.push({ check: 'a warm score stays inside the host 4 s local budget', ok: warm.ms < 4000, detail: `${warm.ms} ms` })
-    log(`  ${warm.ms < 4000 ? 'ok  ' : 'FAIL'} score warm (${warm.ms} ms)`)
+    embedder = await import('../src/main/agent/approvalNodeEmbedder.ts')
+    engine = await import('../src/main/agent/approvalLocalEngine.ts')
   } catch (e) {
-    report.checks.push({ check: 'worker call', ok: false, detail: String(e.message) })
-    log(`  FAIL ${e.message}`)
-    if (stderr) log(`       stderr: ${stderr.slice(-400)}`)
+    console.error(`[probe] needs tsx (run with \`node --import tsx …\`): ${e.message}`)
+    process.exit(2)
   }
 
-  const rss = peakRssKb(child.pid)
-  report.worker = { pid: child.pid, peakRssMb: rss ? Number((rss / 1024).toFixed(1)) : null, totalMs: Date.now() - t0 }
-  log(`  worker: pid=${child.pid} peak RSS=${rss ? (rss / 1024).toFixed(1) + ' MiB' : 'n/a'} total=${Date.now() - t0} ms`)
+  const opts = { modelDir, nodeModulesDir }
+  const t0 = Date.now()
+  const cold = await embedder.embedWithNodeRuntime([TEXT], opts)
+  const coldMs = Date.now() - t0
+  const vec = Array.isArray(cold) ? cold[0] : null
+  const norm = vec ? Math.hypot(...vec) : 0
+  report.scores = { coldMs, dim: vec?.length ?? null, norm }
+  report.checks.push({ check: 'embedder returns a 768-d vector', ok: !!vec && vec.length === 768, detail: `len=${vec?.length}` })
+  report.checks.push({ check: 'the vector is L2-normalized', ok: Math.abs(norm - 1) < 1e-3, detail: `|v|=${norm.toFixed(6)}` })
+  log(`  ${vec && vec.length === 768 ? 'ok  ' : 'FAIL'} embed cold (${coldMs} ms): dim=${vec?.length} |v|=${norm.toFixed(6)}`)
 
-  child.kill()
+  // Score through the shipped head, exactly like the engine does.
+  const head = engine.loadHead(headPath)
+  const p = vec && head ? engine.scoreEmbedding(vec, head) : null
+  report.scores.p = p
+  report.scores.band = p !== null && head ? engine.decideFromProbability(p, head.thresholds) : null
+  report.checks.push({ check: 'head.json loads and scores the vector', ok: p !== null, detail: `p=${p}` })
+  log(`  ${p !== null ? 'ok  ' : 'FAIL'} head: loaded=${!!head} p=${p !== null ? p.toFixed(4) : '(head invalid → null)'} band=${report.scores.band ?? '(none)'}`)
+
+  // The host's local budget is LOCAL_EMBED_TIMEOUT_MS = 4 s, and it runs BEFORE the remote
+  // reviewer — so the WARM number is the one that decides whether the local engine is usable.
+  const t1 = Date.now()
+  await embedder.embedWithNodeRuntime([TEXT], opts)
+  const warmMs = Date.now() - t1
+  report.scores.warmMs = warmMs
+  report.checks.push({ check: 'a warm embed stays inside the host 4 s local budget', ok: warmMs < 4000, detail: `${warmMs} ms` })
+  log(`  ${warmMs < 4000 ? 'ok  ' : 'FAIL'} embed warm (${warmMs} ms)`)
+
+  // Golden equivalence: two records whose plaintext is known from sha256("")/sha256("a").
+  const goldenPath = join(PAYLOAD, 'embed-golden.json')
+  if (existsSync(goldenPath)) {
+    const golden = JSON.parse(readFileSync(goldenPath, 'utf8'))
+    const cases = [
+      { idx: 8, text: '' },
+      { idx: 9, text: 'a' },
+    ]
+    const got = await embedder.embedWithNodeRuntime(cases.map((c) => c.text), opts)
+    let worstAbs = 0
+    let worstCos = 1
+    for (let k = 0; k < cases.length; k++) {
+      const g = golden.records[cases[k].idx]
+      if (!g || !Array.isArray(got?.[k])) continue
+      const gv = b64ToFloat32(g.vectorB64)
+      let maxAbs = 0
+      for (let i = 0; i < gv.length; i++) maxAbs = Math.max(maxAbs, Math.abs(gv[i] - got[k][i]))
+      const cos = cosine(gv, got[k])
+      worstAbs = Math.max(worstAbs, maxAbs)
+      worstCos = Math.min(worstCos, cos)
+    }
+    report.golden = { worstMaxAbs: worstAbs, worstCosine: worstCos }
+    report.checks.push({ check: 'golden vectors reproduced (cosine ≥ 1 - 1e-5)', ok: worstCos >= 1 - 1e-5, detail: `cos=${worstCos}` })
+    report.checks.push({ check: 'golden vectors reproduced (max |Δ| ≤ 1e-5)', ok: worstAbs <= 1e-5, detail: `max|Δ|=${worstAbs.toExponential(2)}` })
+    log(`  ${worstCos >= 1 - 1e-5 && worstAbs <= 1e-5 ? 'ok  ' : 'FAIL'} golden equivalence: cos=${worstCos.toFixed(9)} max|Δ|=${worstAbs.toExponential(2)}`)
+  } else {
+    log('  skip golden equivalence: embed-golden.json absent')
+  }
+
+  report.self = { peakRssMb: peakRssMb(), totalMs: Date.now() - t0 }
+  log(`  host: peak RSS=${report.self.peakRssMb ?? 'n/a'} MiB`)
+
+  embedder.disposeApprovalNodeEmbedder()
+  report.checks.push({ check: 'dispose leaves no live session', ok: embedder.nodeEmbedderAlive() === false })
+
   const failed = report.checks.filter((c) => !c.ok)
   report.ok = failed.length === 0
   if (JSON_OUT) console.log(JSON.stringify(report, null, 2))
