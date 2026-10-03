@@ -49,7 +49,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const [submitting, setSubmitting] = useState(false)
   const [projectPath, setProjectPath] = useState<string | null>(null)
   const [permissionMode, setPermissionMode] = useState<SessionPermissionMode>(
-    lastPermissionMode ?? { approvals: 'auto' },
+    lastPermissionMode ?? { approvals: 'skip' },
   )
   const [modelVal, setModelVal] = useState<string | undefined>(() =>
     modelValueFromOverride(lastChatModel ?? null),

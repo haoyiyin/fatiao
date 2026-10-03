@@ -106,7 +106,7 @@ const makeSession = (id?: string, modelOverride?: ModelOverride | null): Session
   createdAt: Date.now(),
   updatedAt: Date.now(),
   modelOverride: modelOverride ?? null,
-  permissionMode: { approvals: 'auto' },
+  permissionMode: { approvals: 'skip' }, // default mode: 跳过 (user decision 2026-10-03)
   mounts: {},
   draftAttachments: [],
   draftText: '',

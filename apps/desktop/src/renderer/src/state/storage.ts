@@ -12,9 +12,11 @@ const MAX_ARTIFACTS = 100
  * Run permission migration: the pre-2026-09-28 sessions persisted the deleted
  * ask/never model as { approval: 'ask' | 'never' } or a legacy 'default' | 'full'
  * string. Both collapse onto the new two-option model (skip = 跳过).
+ * 2026-10-03 (user decision): an UNSET mode now defaults to skip; legacy ask/never
+ * rows still migrate to auto (they meant "ask first") — only "never recorded" is skip.
  */
 export function migratePermissionMode(pm: SessionPermissionMode | undefined | null): PermissionConfig {
-  if (pm == null) return { approvals: 'auto' }
+  if (pm == null) return { approvals: 'skip' }
   if (typeof pm === 'string') return pm === 'full' ? { approvals: 'skip' } : { approvals: 'auto' }
   const raw = pm as { approvals?: unknown; approval?: unknown }
   if (raw.approvals === 'skip' || raw.approval === 'never') return { approvals: 'skip' }

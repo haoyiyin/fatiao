@@ -42,15 +42,16 @@ type ComposerStash = { text: string; attachments: Attachment[] }
 const composerStash = new Map<string, ComposerStash>()
 
 function toPermissionConfig(pm: SessionPermissionMode | undefined | null): PermissionConfig {
-  if (pm == null) return { approvals: 'auto' }
+  if (pm == null) return { approvals: 'skip' }
   if (typeof pm === 'string') return pm === 'full' ? { approvals: 'skip' } : { approvals: 'auto' }
   return pm.approvals === 'skip' ? { approvals: 'skip' } : { approvals: 'auto' }
 }
 
 /**
  * Run permission picker (left rail, next to the project picker).
- *   auto (default) — the auto-approval reviewer gates tool calls;
- *   跳过            — the reviewer is bypassed entirely (confirmed first).
+ *   自动            — the auto-approval reviewer gates tool calls;
+ *   跳过 (default) — the reviewer is bypassed entirely (confirmed when switched to).
+ * The mode an unset session starts in is skip (user decision 2026-10-03).
  */
 export function PermissionControls({
   value,

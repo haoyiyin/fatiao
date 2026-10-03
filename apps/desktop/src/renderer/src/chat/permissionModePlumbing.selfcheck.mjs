@@ -5,7 +5,13 @@ const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
 const bridge = read('../hooks/useAgentBridge.ts')
 const composer = read('./ChatComposer.tsx')
 const context = read('../state/SessionContext.tsx')
+const newTask = read('./NewTaskPage.tsx')
 const checks = [
+  ['default mode is skip (跳过) in every renderer fallback (user decision 2026-10-03)', () => {
+    assert.match(composer, /function toPermissionConfig[\s\S]{0,120}?if \(pm == null\) return \{ approvals: 'skip' \}/, 'composer toPermissionConfig must default to skip')
+    assert.match(newTask, /lastPermissionMode \?\? \{ approvals: 'skip' \}/, 'NewTaskPage must default to skip')
+    assert.match(context, /permissionMode: \{ approvals: 'skip' \}/, 'makeSession must default to skip')
+  }],
   ['bridge applies mode after session-create branch', () => {
     const branch = bridge.indexOf('if (!sid) {', bridge.indexOf('const onSend = useCallback'))
     const dispatch = bridge.indexOf("type: 'session/setPermissionMode'", branch)

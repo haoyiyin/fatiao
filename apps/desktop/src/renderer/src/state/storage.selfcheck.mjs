@@ -32,6 +32,11 @@ check('legacy approval ask migrates to auto reviewer mode', () => {
   assert.deepEqual(mod.migratePermissionMode({ approval: 'ask' }), { approvals: 'auto' })
 })
 
+check('unset mode defaults to skip (跳过, user decision 2026-10-03)', () => {
+  assert.deepEqual(mod.migratePermissionMode(null), { approvals: 'skip' })
+  assert.deepEqual(mod.migratePermissionMode(undefined), { approvals: 'skip' })
+})
+
 const KEY = 'fatiao.sessions.v1'
 const mkMsg = (id, content = 'hello world') => ({ id, role: 'user', content, createdAt: Date.now() })
 const mkArt = (id) => ({ id, sessionId: 's1', createdAt: Date.now(), kind: 'tool-result', title: 't', summary: '', format: 'file' })

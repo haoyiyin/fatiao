@@ -2381,7 +2381,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       const cur3 = storeRef.current
       const session = cur3.sessions.find((s) => s.id === sid)
       const mo = opts?.modelOverride ?? session?.modelOverride ?? undefined
-      const permissionMode = opts?.permissionMode ?? session?.permissionMode ?? { approvals: 'auto' }
+      const permissionMode = opts?.permissionMode ?? session?.permissionMode ?? { approvals: 'skip' }
       const mounts = opts?.mounts
       if (mo?.providerId && mo?.modelId) {
         setLastChatModelRef.current({
@@ -2667,7 +2667,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       const cur3 = storeRef.current
       const session = cur3.sessions.find((s) => s.id === sessionId)
       const mo = session?.modelOverride ?? undefined
-      const permissionMode = session?.permissionMode ?? { approvals: 'auto' }
+      const permissionMode = session?.permissionMode ?? { approvals: 'skip' }
       const kbIds = editKbIds ?? getKbIds(session)
       // Carry session mounts (kb + any plugin mounts) and re-pin kb.
       const mounts: Record<string, unknown> = { ...(session?.mounts ?? {}), kb: kbIds }
