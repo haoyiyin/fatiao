@@ -13,10 +13,9 @@
 //   node apps/desktop/scripts/verify-bundled-payloads.mjs --dir <packaged resources dir>
 //   node apps/desktop/scripts/verify-bundled-payloads.mjs --platform win32-x64
 //
-// Two payloads are NOT plugin packs and are checked as their own entries: the Office engine tree
-// (`resources/office/<platform>/`, staged by stage-office-engine.mjs) and the approval payload
-// (`resources/approval-model/`, staged by stage-approval-model.mjs). Both are extraResources
-// entries and both would otherwise ship hollow.
+// One payload is NOT a plugin pack and is checked as its own entry: the Office engine tree
+// (`resources/office/<platform>/`, staged by stage-office-engine.mjs). It is an extraResources
+// entry and would otherwise ship hollow.
 //
 // Exit 0 = every declared payload is present, 1 = something is missing.
 
@@ -50,13 +49,6 @@ const OFFICE_PLATFORMS = {
 }
 const ENGINE_PREFIX = '@deepseek-ai/libreoffice-kit'
 const officeRoot = argDir >= 0 ? join(root, 'office') : join(REPO, 'apps', 'desktop', 'resources', 'office')
-// The approval payload is not a plugin either: `resources/approval-model/` is its own extraResources
-// entry (→ <resources>/approval-model), holding the self-contained EmbeddingGemma-300M q8 ONNX
-// model, the fitted head, the golden vectors, and the per-platform Node runtime (`node_modules/`,
-// staged by stage-approval-engine.mjs). Same contract as the office engine: a build that forgot
-// `stage-approval-model.mjs` must fail HERE, not ship a directory whose only failure mode is a
-// silent escalation on the user's machine.
-const approvalRoot = argDir >= 0 ? join(dirname(root), 'approval-model') : join(REPO, 'apps', 'desktop', 'resources', 'approval-model')
 /** Hand-written engine launchers live here (not a payload platform) — see officePlatforms(). */
 const ENGINE_BIN_DIR = 'bin'
 const readFileText = (p) => readFileSync(p, 'utf8')
@@ -304,158 +296,6 @@ if (office.error) {
   for (const platform of office.list) officeRows.push({ platform, ...(await checkOffice(platform)) })
 }
 
-/**
- * The approval payload's own requirement, stated INDEPENDENTLY of payload.json / the stager: the
- * manifest is verified, but a manifest that simply forgot a file must not pass. So the shipped
- * targets and the per-target native pair are re-derived here, and only then is the manifest used to
- * prove the bytes. Kept in sync with stage-approval-engine.mjs by hand (the gate must not import the
- * stager's table — a stager that dropped a platform would otherwise shrink the gate).
- *
- * The runtime is `onnxruntime-node` + `tokenizers` (no CPython, no wheels). Each shipped platform
- * must contribute exactly one `bin/napi-v6/<os>/<arch>/onnxruntime_binding.node` and one
- * `tokenizers.<plat>.node` under the payload's `node_modules/`; the payload is a single
- * non-platform-scoped extraResources entry, so all five live together.
- */
-const APPROVAL = {
-  shipped: ['darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64', 'linux-x64'],
-  // platform → the npm bin tree `onnxruntime-node/dist/binding.js` requires by os+arch
-  // (`../bin/napi-v6/${process.platform}/${process.arch}/onnxruntime_binding.node`).
-  ortBin: {
-    'darwin-arm64': 'darwin/arm64',
-    'darwin-x64': 'darwin/x64',
-    'win32-x64': 'win32/x64',
-    'win32-arm64': 'win32/arm64',
-    'linux-x64': 'linux/x64',
-  },
-  // platform → the one prebuilt `tokenizers/index.js` picks for it.
-  tokenizersNative: {
-    'darwin-arm64': 'tokenizers.darwin-arm64.node',
-    'darwin-x64': 'tokenizers.darwin-x64.node',
-    'win32-x64': 'tokenizers.win32-x64-msvc.node',
-    'win32-arm64': 'tokenizers.win32-arm64-msvc.node',
-    'linux-x64': 'tokenizers.linux-x64-gnu.node',
-  },
-  modelDir: 'models/embeddinggemma-300m-q8',
-  modelFiles: ['model_quantized.onnx', 'model_quantized.onnx_data', 'tokenizer.json'],
-  // Committed, git-side files the runtime cannot work without (never staged, never hashed into
-  // payload.json — they are their own tracked artifacts).
-  committed: ['head.json', 'embed-golden.json'],
-  // The GPU/DirectML execution-provider files that must NEVER ride along: the engine asks for the
-  // CPU EP only, and these are the bulk of a >400 MB payload. Stated as a regex list so the check
-  // is on the bytes, not on a manifest that could omit them.
-  forbidden: [
-    /libonnxruntime_providers_cuda\.(so|dll|dylib)$/i,
-    /libonnxruntime_providers_tensorrt\.(so|dll|dylib)$/i,
-    /DirectML\.dll$/i,
-    /dxcompiler\.dll$/i,
-    /dxil\.dll$/i,
-  ],
-}
-
-async function checkApprovalModel() {
-  const problems = []
-  const facts = []
-  if (!existsSync(approvalRoot)) {
-    return { problems: [`not staged — run: node apps/desktop/scripts/stage-approval-model.mjs`], facts }
-  }
-  // The git-side files the payload cannot work without (the fitted head and the golden corpus).
-  for (const rel of APPROVAL.committed) {
-    if (!existsSync(join(approvalRoot, rel))) problems.push(`missing ${rel} (it is committed, not staged)`)
-  }
-  for (const f of APPROVAL.modelFiles) {
-    if (!existsSync(join(approvalRoot, APPROVAL.modelDir, f))) problems.push(`missing ${APPROVAL.modelDir}/${f}`)
-  }
-
-  // The Node runtime tree: `onnxruntime-node` + `onnxruntime-common` + `tokenizers`, resolved at
-  // runtime by ABSOLUTE path from this directory.
-  const nm = join(approvalRoot, 'node_modules')
-  if (!existsSync(join(nm, 'onnxruntime-node', 'package.json'))) problems.push('node_modules/onnxruntime-node/package.json missing')
-  if (!existsSync(join(nm, 'onnxruntime-common', 'package.json'))) problems.push('node_modules/onnxruntime-common/package.json missing')
-  if (!existsSync(join(nm, 'tokenizers', 'index.js'))) problems.push('node_modules/tokenizers/index.js missing')
-
-  // Per platform: the exact native pair. A build that staged only the machine it built on fails here
-  // for every other shipped target — the whole point of the 5-platform set.
-  const present = []
-  for (const platform of APPROVAL.shipped) {
-    const binding = join(nm, 'onnxruntime-node', 'bin', 'napi-v6', ...APPROVAL.ortBin[platform].split('/'), 'onnxruntime_binding.node')
-    if (!existsSync(binding)) problems.push(`node_modules/onnxruntime-node/bin/napi-v6/${APPROVAL.ortBin[platform]}/onnxruntime_binding.node missing (${platform})`)
-    const native = join(nm, 'tokenizers', APPROVAL.tokenizersNative[platform])
-    if (!existsSync(native)) problems.push(`node_modules/tokenizers/${APPROVAL.tokenizersNative[platform]} missing (${platform})`)
-    if (existsSync(binding) && existsSync(native)) present.push(platform)
-  }
-
-  // No GPU/DirectML provider file may have survived, and no native for a platform that is not
-  // shipped (a stray darwin-universal.node / the CUDA .so are both "the payload got fat").
-  if (existsSync(nm)) {
-    const tree = walkFiles(nm)
-    for (const rel of tree) {
-      for (const re of APPROVAL.forbidden) {
-        if (re.test(rel)) problems.push(`forbidden GPU/DirectML file in payload: node_modules/${rel}`)
-      }
-      if (rel.startsWith('tokenizers/') && rel.endsWith('.node')) {
-        const file = rel.slice('tokenizers/'.length)
-        if (!Object.values(APPROVAL.tokenizersNative).includes(file)) problems.push(`tokenizers native not shipped by any platform: node_modules/${rel}`)
-      }
-      const m = /^onnxruntime-node\/bin\/napi-v6\/([^/]+)\/([^/]+)\//.exec(rel)
-      if (m) {
-        const triple = `${m[1]}/${m[2]}`
-        if (!Object.values(APPROVAL.ortBin).includes(triple)) problems.push(`onnxruntime-node native not shipped by any platform: node_modules/${rel}`)
-      }
-    }
-  }
-
-  // payload.json — bytes + sha256 per file, written by stage-approval-model.mjs.
-  const manifestPath = join(approvalRoot, 'payload.json')
-  let manifest
-  if (!existsSync(manifestPath)) {
-    problems.push('payload.json missing (the staged payload was not produced by stage-approval-model.mjs)')
-  } else {
-    try {
-      manifest = JSON.parse(readFileText(manifestPath))
-    } catch (e) {
-      problems.push(`payload.json is not valid JSON (${e.message})`)
-    }
-  }
-  if (manifest) {
-    if (manifest.schemaVersion !== 2) problems.push(`payload.json schemaVersion ${manifest.schemaVersion} != 2`)
-    if (!manifest.engine?.version?.ort || !manifest.engine?.version?.tokenizers) problems.push('payload.json engine.version (ort + tokenizers) missing')
-    if (!manifest.platforms || typeof manifest.platforms !== 'object') problems.push('payload.json platforms missing')
-    else {
-      const declared = Object.keys(manifest.platforms).sort()
-      const want = [...APPROVAL.shipped].sort()
-      if (declared.join(',') !== want.join(',')) problems.push(`payload.json platforms are [${declared.join(', ')}], expected [${want.join(', ')}]`)
-    }
-    const entries = Object.entries(manifest.files ?? {})
-    if (!entries.length) problems.push('payload.json files is empty')
-    let bytes = 0
-    let missing = 0
-    let bad = 0
-    let firstBad = ''
-    for (const [rel, meta] of entries) {
-      const p = join(approvalRoot, rel)
-      if (!existsSync(p)) {
-        missing++
-        if (!firstBad) firstBad = `missing ${rel}`
-        continue
-      }
-      bytes += statSync(p).size
-      if (statSync(p).size !== meta.bytes || (await sha256File(p)) !== meta.sha256) {
-        bad++
-        if (!firstBad) firstBad = `sha256/size mismatch ${rel}`
-      }
-    }
-    if (missing) problems.push(`${missing} file(s) named in payload.json are absent (${firstBad})`)
-    if (bad) problems.push(`${bad} file(s) do not match payload.json sha256/size (${firstBad})`)
-    if (!problems.length) {
-      facts.push(`${entries.length} files, ${(bytes / 1048576).toFixed(1)} MiB, sha256 verified`)
-      facts.push(`platforms: ${present.join(', ')}`)
-      facts.push(`runtime: onnxruntime-node@${manifest.engine.version.ort} + tokenizers@${manifest.engine.version.tokenizers}`)
-    }
-  }
-  return { problems, facts }
-}
-
-const approval = await checkApprovalModel()
 
 /**
  * Each entry lists what a pack needs before it can work with no network at all.
@@ -540,11 +380,7 @@ for (const { platform, problems, facts } of officeRows) {
   console.log(`  ${problems.length ? 'FAIL' : 'ok  '} ${`office/${platform}`.padEnd(officeWidth + 7)}  ${problems.join('; ') || facts.join('; ')}`)
 }
 
-// approval-model (its own extraResources entry, not a plugin pack).
-failed += approval.problems.length ? 1 : 0
-console.log(`  ${approval.problems.length ? 'FAIL' : 'ok  '} ${'approval-model'.padEnd(width)}  ${approval.problems.join('; ') || approval.facts.join('; ')}`)
-
-console.log(`\nverify-bundled-payloads: ${rows.length - (failed - officeFailed - (approval.problems.length ? 1 : 0))}/${rows.length} plugin packs, ${officeRows.length - officeFailed}/${officeRows.length} office engine platform(s), approval-model ${approval.problems.length ? 'FAIL' : 'ok'} (root: ${root})`)
+console.log(`\nverify-bundled-payloads: ${rows.length - (failed - officeFailed)}/${rows.length} plugin packs, ${officeRows.length - officeFailed}/${officeRows.length} office engine platform(s) (root: ${root})`)
 if (failed) {
   console.log('Packaging aborted: run the payload staging step (see AGENTS.md, "真随包") before building.')
 }

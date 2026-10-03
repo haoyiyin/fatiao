@@ -229,7 +229,7 @@ function stableArgsHash(args: unknown): string {
  * The shape key for one call, by scope.
  *
  * SESSION — an `approve` answer whitelists THIS call for the rest of the run
- * ("批准 = allow this one call", see approvalAsk.ts), so the key folds in a
+ * ("批准 = allow this one call"), so the key folds in a
  * stable hash of the FULL args. Wave 5 高-2: without it, `bash "cat notes.md"`
  * and `bash "cat secrets.md"` both keyed `bash::none#cmd=cat` (the old coarse
  * first-word fingerprint) and the second rode the first's approval.

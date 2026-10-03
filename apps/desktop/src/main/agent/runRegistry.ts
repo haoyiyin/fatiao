@@ -53,6 +53,8 @@ export interface QueuedGoal {
   skillPaths?: string[]
   /** Pack that started this run; the approval gate exempts that pack's own tools. */
   callerSlug?: string
+  /** Composer-started run; drives the approval terminal (ask-pending vs ask-unanswered). */
+  attended?: boolean
   enqueuedAt: number
   resolve: (value: { ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }) => void
   reject: (err: Error) => void
