@@ -29,10 +29,15 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createMemoryFactory } from './kb-node/service/testDouble.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const mod = await import(pathToFileURL(join(HERE, 'backend.js')).href)
 const SRC = readFileSync(join(HERE, 'backend.js'), 'utf8')
+
+// The real kb-node runtime is a separate lane; inject an in-memory one so this
+// gate drives the production tool/IPC code without loading a model.
+mod.__setKnowledgeFactoryForTest(createMemoryFactory())
 
 let passed = 0
 let failed = 0
@@ -302,6 +307,7 @@ try {
   dispose()
 } finally {
   mod.__setSidecarEnsureForTest(null)
+  mod.__setKnowledgeFactoryForTest(null)
   rmSync(root, { recursive: true, force: true })
   rmSync(rootEmpty, { recursive: true, force: true })
 }

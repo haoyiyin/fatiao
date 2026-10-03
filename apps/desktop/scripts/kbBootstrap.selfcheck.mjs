@@ -1,12 +1,22 @@
 #!/usr/bin/env node
-// kbBootstrap.selfcheck — verifies the knowledge backend on-demand bootstrap constants stay in sync.
+// kbBootstrap.selfcheck — knowledge pack invariants after the pure-Node rewrite.
+//
+// The pack used to bootstrap a Python venv + spawn a FastAPI sidecar; it is now
+// an in-process JS runtime (kb-node/) over a vendored onnxruntime-node +
+// tokenizers. This gate pins the things a careless edit would break:
+//   * no Python/venv/sidecar leftovers in the shipped entry points
+//   * the frozen kb-node facade still exports the same factories
+//   * the vendor payload contract (profiles + model files) when vendor/ is staged
+//   * the two regression findings from Phase 0 (gemma padSide right, qwen past type)
+//   * the byte-compatible external surface (tools, plugin capabilities)
+//
 // Run from repo root: node apps/desktop/scripts/kbBootstrap.selfcheck.mjs
 
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 const repoRoot = join(import.meta.dirname, '..', '..', '..')
-const backendPath = join(repoRoot, 'apps/desktop/resources/plugins/knowledge/backend.js')
+const PACK = join(repoRoot, 'apps/desktop/resources/plugins/knowledge')
 
 let passes = 0
 let fails = 0
@@ -14,110 +24,130 @@ function assert(label, ok) {
   if (ok) { console.log(`  pass: ${label}`); passes++ }
   else { console.error(`  FAIL: ${label}`); fails++ }
 }
+function read(p) {
+  try { return readFileSync(p, 'utf8') } catch { return '' }
+}
+// Strip // and /* */ comments so a doc comment mentioning the retired runtime
+// does not trip the symbol scan (types.mjs is frozen and says "Python-era").
+function stripComments(src) {
+  return src.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:])\/\/[^\n]*/g, '$1 ')
+}
+function walkMjs(dir, out) {
+  let entries = []
+  try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return }
+  for (const e of entries) {
+    const p = join(dir, e.name)
+    if (e.isDirectory()) walkMjs(p, out)
+    else if (e.isFile() && /\.(mjs|cjs)$/.test(e.name)) out.push(p)
+  }
+}
 
-let backend = ''
-try { backend = readFileSync(backendPath, 'utf8') }
-catch { console.error(`FAIL: backend.js not found at ${backendPath}`); fails++; backend = '' }
-
+// ── 1. no Python / venv / sidecar leftovers in shipped code ─────────────────
+const backendPath = join(PACK, 'backend.js')
+const backend = read(backendPath)
 assert('backend.js readable', backend.length > 0)
-
-for (const [label, hash] of [
-  ['win aarch64 PBS sha256', '57dd692b459609127d1b2d448e2033606da7089b9c5d3f9868a54899a87fad26'],
-  ['win x86_64 PBS sha256', '15d25c455ea25d6b24d7e58eabdf744fd0db3cfb977934ae08fd2237acd8ccc1'],
-  ['mac aarch64 PBS sha256', '62eef3fcf48fa4f792d0d6d267c140b81aaea0edca4ae0641d8021854314f966'],
-  ['mac x86_64 PBS sha256', '65da7bc373ea36cb7e413f2a20bcced9eeb7e5a83fa554ce9f6ec79abb8d7e31'],
-  ['MODEL_SHA256', 'b5ce9d77a3fc4b3b39ccb5643c36777911cc4eb46a66962eadfa3f5f60490d63'],
-]) assert(hash, backend.includes(hash))
-
-// PBS URL is templated as `.../releases/download/${PBS_RELEASE}` with PBS_RELEASE='20260825' — accept either literal or template+var.
-const hasPbsUrl =
-  backend.includes('python-build-standalone/releases/download/20260825') ||
-  (backend.includes('python-build-standalone/releases/download/${PBS_RELEASE}') && backend.includes("PBS_RELEASE = '20260825'")) ||
-  (backend.includes('python-build-standalone/releases/download/') && backend.includes('20260825'))
-assert('URL fragment: python-build-standalone/releases/download/20260825', hasPbsUrl)
-for (const frag of [
-  'cpython-3.12.14',
-  'ggml-org/embeddinggemma-300M-GGUF',
-  'abetlen.github.io/llama-cpp-python/whl/cpu',
-]) assert(`URL fragment: ${frag}`, backend.includes(frag))
-
-assert('FATIAO_KB_PYTHON_SRC in backend', backend.includes('FATIAO_KB_PYTHON_SRC'))
-assert('FATIAO_KB_MODEL_SRC in backend', backend.includes('FATIAO_KB_MODEL_SRC'))
-
-// ── llama-cpp-python wheel integrity (Phase 6.1 / Phase 0.8) ────────────────
-// The pin + the pre-install zip-integrity gate must land together: an unpinned
-// resolve picks 0.3.35, whose macosx_11_0_arm64 wheel is corrupt.
-const LLAMA_PIN = 'llama-cpp-python==0.3.29'
-assert('backend.js pins llama-cpp-python==0.3.29', backend.includes(LLAMA_PIN))
 {
-  const reqPath = join(repoRoot, 'apps/desktop/resources/plugins/knowledge/kb-service/requirements.txt')
-  const req = existsSync(reqPath) ? readFileSync(reqPath, 'utf8') : ''
-  assert('requirements.txt pins llama-cpp-python==0.3.29', req.includes(LLAMA_PIN))
-  // No bare/unpinned llama-cpp-python line may survive in either file.
-  const bareLine = /^llama-cpp-python\s*$/m
-  assert('requirements.txt has no unpinned llama-cpp-python line', !bareLine.test(req))
-}
-assert('integrity gate kbVerifyPinnedWheels defined', backend.includes('function kbVerifyPinnedWheels('))
-assert('integrity gate uses zipfile.testzip', backend.includes('zipfile.ZipFile(sys.argv[1]).testzip()'))
-// Source-order assertion: the gate must run BEFORE the pip install on the
-// requirements.txt path (only a single such install exists in backend.js).
-{
-  const reqInstall = backend.indexOf("'-r', join(kbServiceDir(), 'requirements.txt')")
-  const gateCall = backend.indexOf('await kbVerifyPinnedWheels(')
-  assert('integrity gate is called before pip install -r requirements.txt',
-    gateCall !== -1 && reqInstall !== -1 && gateCall < reqInstall)
-}
-// macOS tesseract: no Windows .exe download on darwin, clear fallback exists.
-{
-  const tessPath = join(repoRoot, 'apps/desktop/resources/plugins/knowledge/kb-service/ensure_tesseract.py')
-  const tess = existsSync(tessPath) ? readFileSync(tessPath, 'utf8') : ''
-  assert('ensure_tesseract.py has a darwin install hint', tess.includes('brew install tesseract tesseract-lang'))
-  assert('ensure_tesseract.py probes darwin Homebrew paths', tess.includes('/opt/homebrew/bin'))
-  assert('ensure_tesseract.py skips silent install on darwin', tess.includes('sys.platform != "darwin"'))
-}
-
-// Build/runtime helper scripts must stay in sync with backend constants.
-// build-kb-runtime owns PBS_RELEASE/PY_VER; sync-kb-models owns the GGUF filename.
-const scriptExpect = {
-  'scripts/build-kb-runtime.mjs': ['20260825', '3.12.14'],
-  'scripts/sync-kb-models.mjs': ['embeddinggemma-300M-Q8_0.gguf'],
-}
-for (const [rel, needles] of Object.entries(scriptExpect)) {
-  const p = join(repoRoot, rel)
-  if (!existsSync(p)) { assert(`${rel} exists`, false); continue }
-  const t = readFileSync(p, 'utf8')
-  for (const n of needles) assert(`${rel} contains ${n}`, t.includes(n))
-}
-// Cross-check: sync helper should still reference its HF prefix / build helper its PBS prefix
-{
-  const b = join(repoRoot, 'scripts/build-kb-runtime.mjs')
-  if (existsSync(b)) {
-    const t = readFileSync(b, 'utf8')
-    assert('scripts/build-kb-runtime.mjs PBS base', t.includes('python-build-standalone'))
-  }
-  const s = join(repoRoot, 'scripts/sync-kb-models.mjs')
-  if (existsSync(s)) {
-    const t = readFileSync(s, 'utf8')
-    assert('scripts/sync-kb-models.mjs HF model', t.includes('embeddinggemma'))
+  const code = stripComments(backend)
+  for (const [label, re] of [
+    ['python', /\bpython\b/i],
+    ['uvicorn', /uvicorn/i],
+    ['venv', /\bvenv\b/i],
+    ['pip', /\bpip\b/i],
+    ['python-build-standalone', /python-build-standalone/i],
+    ['kb-service reference', /kb-service/i],
+    ['child_process spawn', /spawn(Sync)?\s*\(/],
+  ]) assert(`backend.js has no ${label}`, !re.test(code))
+  for (const ch of ['list', 'create', 'rename', 'remove', 'removeFile', 'pickFiles', 'commitFiles', 'dropPicks', 'status']) {
+    assert(`backend.js registers knowledge:${ch}`, backend.includes(`\`\${P}:${ch}\``) || backend.includes(`'${ch}'`) || backend.includes(`"${ch}"`))
   }
 }
-
-assert('pythonError only surfaces when sidecar failed', /sidecarState === 'failed' \? pythonError/.test(backend))
-assert('kbEnsureVenv tries pack PBS before system python3', backend.indexOf('Pack PBS first') !== -1 && backend.indexOf('Pack PBS first') < backend.indexOf('const py = await kbDiscoverPython()'))
-assert('kbRunFile does not surface Command failed as stderr', backend.includes("stderr: (stderr || '').trim()"))
-assert('darwin probe failure uses hint not execFile message', /pythonError = kbPythonRequirementHint\(\)/.test(backend))
-assert('FATIAO_KB_ONNX_DIR forwarded to sidecar', backend.includes('FATIAO_KB_ONNX_DIR'))
-assert('kbBundledOnnxDir defined', backend.includes('function kbBundledOnnxDir('))
 {
-  const embed = readFileSync(join(repoRoot, 'apps/desktop/resources/plugins/knowledge/kb-service/embed.py'), 'utf8')
-  assert('embed.py default runtime is onnx', embed.includes('_embed_runtime = env if env in ("onnx", "gguf") else "onnx"'))
-  assert('embed.py no longer defaults gguf off Windows', !embed.includes('"onnx" if sys.platform == "win32" else "gguf"'))
-  const ensure = readFileSync(join(repoRoot, 'apps/desktop/resources/plugins/knowledge/kb-service/ensure_models.py'), 'utf8')
-  assert('ensure_embedding_models prefers onnx unless gguf override', ensure.includes('if runtime != "gguf"'))
-  const client = readFileSync(join(repoRoot, 'apps/desktop/resources/plugins/knowledge/ui/client.js'), 'utf8')
-  assert('UI paints pythonError only on failed sidecar', client.includes("s.state === 'failed' && (s.error || s.fatiaoCode)"))
-  const manifest = JSON.parse(readFileSync(join(repoRoot, 'apps/desktop/resources/plugins/knowledge/plugin.json'), 'utf8'))
-  assert('knowledge plugin.json bumped past 1.1.2-bundled', manifest.version !== '1.1.1-bundled' && manifest.version !== '1.1.2-bundled')
+  const files = []
+  walkMjs(join(PACK, 'kb-node'), files)
+  assert('kb-node has modules', files.length > 0)
+  let bad = []
+  for (const f of files) {
+    // The invariant covers SHIPPED RUNTIME modules: they must never spawn a subprocess or reach for
+    // the retired Python runtime. `*.selfcheck.mjs` is harness-only (backend.js never imports it) and
+    // may shell out to build fixtures — the audio-container test uses ffmpeg and skips itself when
+    // ffmpeg is missing. Everything under kb-node/ that the runtime loads is still checked.
+    if (/\.selfcheck\.mjs$/.test(f)) continue
+    const code = stripComments(read(f))
+    if (/python-build-standalone/i.test(code)) bad.push(`${f}: python-build-standalone`)
+    if (/['"`]kb-service/.test(code)) bad.push(`${f}: kb-service path`)
+    if (/child_process/.test(code)) bad.push(`${f}: child_process`)
+  }
+  assert('kb-node runtime modules use no child_process / kb-service / PBS', bad.length === 0)
+  if (bad.length) for (const b of bad) console.error('    ' + b)
+}
+
+// ── 2. removed payload dirs stay removed ────────────────────────────────────
+for (const dir of ['kb-service', 'runtime', 'wheels', 'models']) {
+  assert(`pack has no ${dir}/`, !existsSync(join(PACK, dir)))
+}
+
+// ── 3. frozen facade exports ────────────────────────────────────────────────
+{
+  const idx = read(join(PACK, 'kb-node/index.mjs'))
+  for (const name of ['createEmbedder', 'createCloudEmbedder', 'parseFile', 'openStore', 'createIngestService', 'createKnowledge']) {
+    assert(`kb-node/index.mjs exports ${name}`, new RegExp(`export (async )?function ${name}\\b`).test(idx) || idx.includes(`${name},`))
+  }
+  const types = read(join(PACK, 'kb-node/types.mjs'))
+  const m = types.match(/SUPPORTED_EXTENSIONS\s*=\s*Object\.freeze\(\[([\s\S]*?)\]\)/)
+  const count = m ? (m[1].match(/'[^']+'/g) || []).length : 0
+  assert('types.mjs SUPPORTED_EXTENSIONS has 28 entries', count === 28)
+}
+
+// ── 4. pack layout + profile contract (vendor optional on a clean tree) ─────
+for (const rel of ['kb-node/embed/index.mjs', 'kb-node/parse/index.mjs', 'kb-node/store/index.mjs', 'kb-node/service/index.mjs']) {
+  assert(`lane module ${rel} exists`, existsSync(join(PACK, rel)))
+}
+{
+  const profDir = join(PACK, 'kb-node/embed/profiles')
+  const gemma = JSON.parse(read(join(profDir, 'embeddinggemma-300m.json')) || '{}')
+  const qwen = JSON.parse(read(join(profDir, 'qwen3-embedding-0.6b.json')) || '{}')
+  assert('gemma profile id', gemma.id === 'embeddinggemma-300m')
+  assert('gemma profile dim 768', gemma.dim === 768)
+  assert('gemma profile padSide=right (Phase 0 segfault lock)', gemma.padSide === 'right')
+  assert('qwen profile id', qwen.id === 'qwen3-embedding-0.6b')
+  assert('qwen profile dim 1024', qwen.dim === 1024)
+  assert('qwen profile kvPast float32 (q4 graph)', qwen.kvPast && qwen.kvPast.tensorType === 'float32')
+  assert('qwen profile pooling last_token', qwen.pooling === 'last_token')
+}
+{
+  // Only when the payload is staged: profile files must point at real files.
+  const vendor = join(PACK, 'vendor')
+  if (existsSync(vendor)) {
+    for (const [dir, prof] of [['embeddinggemma-300m', 'embeddinggemma-300m'], ['qwen3-embedding-0.6b', 'qwen3-embedding-0.6b']]) {
+      const p = JSON.parse(read(join(PACK, 'kb-node/embed/profiles', `${prof}.json`)) || '{}')
+      if (p.files && p.files.model) {
+        assert(`vendor/${dir}/${p.files.model} present`, existsSync(join(vendor, dir, p.files.model)))
+      }
+    }
+    for (const rel of ['onnxruntime-node', 'tokenizers', 'onnxruntime-common', 'ocr', 'whisper']) {
+      assert(`vendor/${rel} staged`, existsSync(join(vendor, rel)))
+    }
+  } else {
+    console.log('  note: vendor/ not staged — payload checks skipped')
+  }
+}
+
+// ── 5. byte-compatible external surface ─────────────────────────────────────
+{
+  const tools = JSON.parse(read(join(PACK, 'tools.json')) || '{}')
+  const names = (tools.tools || []).map((t) => t.name)
+  assert('tools.json keeps the ask retrieval tool', names.includes('ask'))
+  assert('tools.json keeps the kb native tool', names.includes('kb'))
+  const plugin = JSON.parse(read(join(PACK, 'plugin.json')) || '{}')
+  assert('plugin.json id is knowledge', plugin.id === 'knowledge')
+  assert('plugin.json still bumps version', /^1\.[5-9]\.|^[2-9]\./.test(String(plugin.version)))
+  assert('plugin.json keeps capabilities.knowledge', !!plugin.capabilities?.knowledge)
+  assert('plugin.json keeps capabilities.retrieval', !!plugin.capabilities?.retrieval)
+  assert('plugin.json keeps purge knowledge', Array.isArray(plugin.purge) && plugin.purge.includes('knowledge'))
+  const locales = JSON.parse(read(join(PACK, 'locales.json')) || '{}')
+  const zhKeys = Object.keys(locales.zh || {})
+  assert('locales.json surfaces needsReimport', zhKeys.includes('kb.needsReimport') && zhKeys.includes('kb.err.E_KB_NEEDS_REIMPORT'))
+  assert('locales.json keeps frozen KB error keys', zhKeys.includes('kb.err.E_KB_INGEST_FAILED') && zhKeys.includes('kb.err.E_KB_AUDIO_UNAVAILABLE'))
 }
 
 console.log(`kbBootstrap.selfcheck: ${passes} pass / ${fails} fail`)

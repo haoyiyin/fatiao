@@ -23,10 +23,15 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createMemoryFactory } from './kb-node/service/testDouble.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const mod = await import(join(HERE, 'backend.js'))
 const SRC = readFileSync(join(HERE, 'backend.js'), 'utf8')
+
+// The real runtime (kb-node store + embedder) is a separate lane; inject an
+// in-memory runtime so this gate exercises the backend logic without it.
+mod.__setKnowledgeFactoryForTest(createMemoryFactory())
 
 let failed = 0
 function check(label, cond, detail) {
@@ -142,6 +147,7 @@ try {
   dispose()
 } finally {
   mod.__setSidecarEnsureForTest(null)
+  mod.__setKnowledgeFactoryForTest(null)
   rmSync(root, { recursive: true, force: true })
   rmSync(emptyRoot, { recursive: true, force: true })
 }

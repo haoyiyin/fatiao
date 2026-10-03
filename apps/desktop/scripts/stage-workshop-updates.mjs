@@ -21,7 +21,7 @@
 //   node apps/desktop/scripts/stage-workshop-updates.mjs --apply --only browser,ddgs
 
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync, readFileSync } from 'node:fs'
-import { dirname, extname, join, relative } from 'node:path'
+import { basename, dirname, extname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
@@ -38,7 +38,9 @@ const STEAM_CANDIDATES = [
 ]
 const STEAM = STEAM_CANDIDATES.find((p) => existsSync(p)) || STEAM_CANDIDATES[0]
 const STAGE = join(homedir(), 'fatiao-ws-stage')
-const SKIP_DIRS = new Set(['.probe-cache', 'pylibs', '__pycache__', 'node_modules', 'screenshots'])
+// node_modules is handled separately in walk(): skipped outside vendor/ (Python-era pip junk),
+// kept under vendor/ (the knowledge pack's wasm audio codecs).
+const SKIP_DIRS = new Set(['.probe-cache', 'pylibs', '__pycache__', 'screenshots'])
 const SKIP_FILES = new Set(['config.json', 'status.json', 'control.json', 'STAGED.json'])
 // 2026-10-02 用户定版：KB 只随 ONNX int8，gguf 永不进插件。仓库 working tree 里可能残留一份
 // 本地产物 gguf（gitignored，供 FATIAO_KB_EMBED_RUNTIME=gguf 兜底），overlay 会把它重新带回
@@ -148,6 +150,10 @@ function listFiles(root) {
   const walk = (d, depth = 0) => {
     for (const e of readdirSync(d, { withFileTypes: true })) {
       if (SKIP_DIRS.has(e.name)) continue
+      // Python-era packs parked pip junk in node_modules/pylibs. The knowledge pack's own payload
+      // IS vendor/node_modules (the wasm audio codecs), so only skip node_modules outside vendor/ —
+      // otherwise a republished item silently ships without mp3/flac/ogg decoding.
+      if (e.name === 'node_modules' && basename(d) !== 'vendor') continue
       const p = join(d, e.name)
       if (e.isDirectory()) walk(p, depth + 1)
       // pack-root settings only: a nested config.json belongs to a model, not to the pack

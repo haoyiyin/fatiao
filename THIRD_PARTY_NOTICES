@@ -110,3 +110,87 @@ License texts: the staging step copies each package's own license file into the 
   that ship no standalone license file — fontkit, saxes, brotli, dfa — the package's own
   README.md is copied as the licence-bearing document). Nothing there is authored by Fatiao.
 
+Knowledge pack (knowledge) — pure-Node local inference payload
+--------------------------------------------------------------
+Everything under apps/desktop/resources/plugins/knowledge/vendor/ ships inside the installer
+(extraResources -> <resources>/plugins/knowledge/) and runs in the Electron main process. The
+staging step is apps/desktop/scripts/stage-kb-node.mjs, which pins every source URL + sha256 and
+writes vendor/manifest.json. No Python, no virtualenv and no sidecar runtime ship any more.
+
+A. Vendored npm packages (vendor/node_modules/, 4 packages / 39 files / ~651 KB)
+
+  package            version  license      upstream code + licence
+  @audio/decode-wav  2.0.0    MIT          none — pure JS/ESM WAV parser, no wasm/C
+  libflacjs          5.6.0    MIT          reference libFLAC (BSD-3-Clause) + libogg 1.3.6 (BSD-3-Clause)
+  minimp3-wasm       0.1.0    Apache-2.0   minimp3 (CC0-1.0 / public-domain dedication)
+  stb-vorbis         0.0.6    Apache-2.0   stb_vorbis v1.22 (dual MIT OR public-domain / Unlicense)
+
+Deliberately NOT shipped, for licence reasons — do not re-add without a permissive replacement:
+  @audio/decode-aac   GPL-2.0            (the only decoder for .m4a; .m4a now raises
+                                          E_KB_AUDIO_UNAVAILABLE instead of shipping GPL code)
+  codec-parser        LGPL-3.0-or-later  (pulled in by the flac / vorbis / opus decoders)
+  mpg123-decoder      MIT field, but statically links mpg123, which is LGPL-2.1 upstream
+Licence evidence and the full audit trail: docs/plans/lane-reports/audio-containers-licence.md.
+
+MIT License (covers @audio/decode-wav; the copyright line of each package is shipped verbatim
+in that package's own LICENSE file — for libflacjs: "Copyright (c) 2014-2024 Michael R. May,
+compiled from the reference implementation of FLAC (BSD)")
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+BSD 3-Clause License (libFLAC + libogg, compiled into libflacjs — upstream texts at
+xiph/flac COPYING.Xiph and xiph/ogg COPYING; the vendored libflacjs LICENSE only carries the
+copyright line, so the terms are reproduced here)
+
+Redistribution and use in source and binary forms, with or without modification, are permitted
+provided that the following conditions are met: (1) redistributions of source code must retain
+the above copyright notice, this list of conditions and the following disclaimer; (2)
+redistributions in binary form must reproduce the above copyright notice, this list of
+conditions and the following disclaimer in the documentation and/or other materials provided
+with the distribution; (3) neither the name of the copyright holder nor the names of its
+contributors may be used to endorse or promote products derived from this software without
+specific prior written permission. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND
+CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES ARE DISCLAIMED.
+
+CC0-1.0 / public domain (minimp3, compiled into minimp3-wasm): the upstream header dedicates the
+work to the public domain under CC0 1.0 Universal. No attribution is required; the dedication is
+kept here for the record. Full text: https://creativecommons.org/publicdomain/zero/1.0/legalcode
+
+Apache-2.0 (minimp3-wasm, stb-vorbis, tokenizers): the licence text ships verbatim in each
+package — vendor/node_modules/minimp3-wasm/LICENSE, vendor/node_modules/stb-vorbis/LICENSE and
+vendor/tokenizers/LICENSE. Section 4 obligations (NOTICE retention) are met by those files.
+
+B. Model + native payloads (no model directory ships a standalone licence file, so this is the
+record; every file is pinned by sha256 in vendor/manifest.json)
+
+  onnxruntime-node 1.23.2 / onnxruntime-common 1.23.2 — MIT. Inference runtime; text ships at
+    vendor/onnxruntime-node/LICENSE and vendor/onnxruntime-common/LICENSE.
+  tokenizers 0.23.2 — Apache-2.0 (Rust binding; text at vendor/tokenizers/LICENSE).
+  PP-OCRv4 (ch_PP-OCRv4_det_infer.onnx, ch_PP-OCRv4_rec_infer.onnx,
+    ch_ppocr_mobile_v2.0_cls_infer.onnx, ppocr_keys_v1.txt) — Apache-2.0, from
+    PaddlePaddle/PaddleOCR.
+  OpenAI Whisper tiny (encoder_model_q4.onnx, decoder_model_merged_q4.onnx + tokenizer) — MIT,
+    from openai/whisper (ONNX conversion: onnx-community).
+  Qwen3-Embedding-0.6B (model_q4.onnx + tokenizer) — Apache-2.0, from Qwen/Qwen3-Embedding-0.6B.
+  EmbeddingGemma-300M (model_quantized.onnx + _data + tokenizer) — Google "Gemma Terms of Use",
+    which is NOT an OSI licence. It is redistributed under those terms, which pass through to end
+    users: https://ai.google.dev/gemma/terms . Selected only by the opt-in embedding profile in
+    kb-node/embed/profiles/ (the default profile is optimised for size and load time).
+
+

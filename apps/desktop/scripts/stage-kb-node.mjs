@@ -1,0 +1,489 @@
+#!/usr/bin/env node
+// stage-kb-node.mjs — materialise the pure-Node knowledge pack's runtime payload into
+// apps/desktop/resources/plugins/knowledge/vendor/ so the installer can ship it
+// (electron-builder extraResources → <resources>/plugins/knowledge) and so
+// verify-bundled-payloads.mjs can gate a build that forgot this step.
+//
+// WHY THIS EXISTS
+// The knowledge pack was rewritten from the retired Python/venv sidecar to a pure-ESM
+// runtime (`kb-node/**`) that runs onnxruntime-node + tokenizers inside the Electron
+// main process. That runtime plus the embedding models, OCR and ASR models and the
+// wasm audio codecs are a gitignored payload under `<pack>/vendor/`. Before this
+// script they were placed by hand: a clean clone had an EMPTY payload, and a build
+// that skipped the hand step shipped a knowledge pack that failed only on a user's
+// machine. `vendor/` is gitignored, so this script is the only committed record of
+// what ships; `verify-bundled-payloads.mjs` now refuses a build whose payload is
+// missing (knowledge was moved back into the installer on 2026-10-03).
+//
+// WHY THE PAYLOAD IS SHAPED THIS WAY
+// - `vendor/` is NOT a node_modules directory, so a bare `require('onnxruntime-node')`
+//   could not find it. `kb-node/vendor.cjs` installs one scoped `Module._resolveFilename`
+//   rewrite for onnxruntime-node / onnxruntime-common / tokenizers (only for requiring
+//   files that live under `<pack>/vendor`), so those three live as plain directories
+//   (`vendor/<name>/`). The wasm audio codecs are ordinary npm packages, so they get a
+//   REAL nested `node_modules/` (vendor/node_modules/@audio/...) and resolve normally.
+// - The payload ships ONE platform's native binaries. onnxruntime-node's npm tarball
+//   carries `bin/napi-v6/<os>/<arch>/**` for six targets (~247 MB unpacked); the app
+//   ships four (win32-x64, win32-arm64, darwin-arm64, linux-x64, from the
+//   `package:*` scripts + electron-builder*.yml), so `--platform` keeps only the
+//   requested `<os>/<arch>`. tokenizers is NOT pure JS — it ships one
+//   `tokenizers.<platform>.node` per target (13 of them, ~65 MB unpacked); the same
+//   `--platform` keeps exactly one.
+// - Models are pinned to immutable HuggingFace revisions (the `resolve/<rev>` URL), and
+//   every single file is hash-verified after download. The OCR/whisper hashes are the
+//   ones recorded in the S2/S3 spike docs; the embedding-model hashes were computed
+//   here (they were previously only known by hand).
+//
+//   node apps/desktop/scripts/stage-kb-node.mjs --list
+//   node apps/desktop/scripts/stage-kb-node.mjs --platform linux-x64
+//   node apps/desktop/scripts/stage-kb-node.mjs --platform win32-x64 --fresh --out /tmp/kb
+//   node apps/desktop/scripts/stage-kb-node.mjs --verify            # re-verify vendor/ vs its manifest
+//   node apps/desktop/scripts/stage-kb-node.mjs --verify --against <dir>   # tree diff
+//
+// Exit 0 = staged + every staged byte hash-verified (or --verify clean). The build
+// directory is a sibling of the destination and is only renamed into place at the very
+// end — a failed run never leaves a half-staged payload, and the previous tree is kept
+// until the swap succeeds.
+//
+// Runtime must never fetch: this script is the ONLY place a download is legitimate, and
+// `kb-node/**` contains no code that reaches the network.
+
+import { createHash } from 'node:crypto'
+import { createReadStream, createWriteStream, existsSync, readdirSync } from 'node:fs'
+import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { spawnSync } from 'node:child_process'
+import { Readable, Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const SCRIPT_VERSION = '1.0.0'
+const HERE = dirname(fileURLToPath(import.meta.url))
+const APP = resolve(HERE, '..')
+const REPO = resolve(APP, '..', '..')
+const PACK = join(APP, 'resources', 'plugins', 'knowledge')
+const DEFAULT_OUT = join(PACK, 'vendor')
+
+// The app ships exactly these targets (apps/desktop/package.json `package*` scripts +
+// electron-builder.yml win/mac/linux sections). mac-x64 is not built.
+const PLATFORMS = ['win32-x64', 'win32-arm64', 'darwin-arm64', 'linux-x64']
+/** tokenizers' per-platform `.node` suffix (`tokenizers.<suffix>.node`). */
+const TOKENIZERS_NODE = {
+  'win32-x64': 'win32-x64-msvc',
+  'win32-arm64': 'win32-arm64-msvc',
+  'darwin-arm64': 'darwin-arm64',
+  'linux-x64': 'linux-x64-gnu',
+}
+
+// ── pinned npm packages ──────────────────────────────────────────────────────────────────────
+// `dest` is relative to <out>. Non-audio runtimes resolve through kb-node/vendor.cjs, so they
+// are plain directories; the audio codecs live under node_modules/ so Node resolves them.
+// Tarball sha256 is verified before extraction; every staged file is hashed into the manifest.
+const NPM_PACKAGES = [
+  {
+    name: 'onnxruntime-node', version: '1.23.2', dest: 'onnxruntime-node', prune: 'ort',
+    sha256: 'fe70e8de46560c57c2dfb7170770da32dbb21684504a5c904346c44a56e154f2',
+    tarball: 'https://registry.npmjs.org/onnxruntime-node/-/onnxruntime-node-1.23.2.tgz',
+  },
+  {
+    name: 'onnxruntime-common', version: '1.23.2', dest: 'onnxruntime-common', prune: 'none',
+    sha256: '5e8c5c969c1695e33d1810cfa5f593de8343de3eb1b6f561b42dd3dcf048d9be',
+    tarball: 'https://registry.npmjs.org/onnxruntime-common/-/onnxruntime-common-1.23.2.tgz',
+  },
+  {
+    name: 'tokenizers', version: '0.23.2', dest: 'tokenizers', prune: 'tokenizers',
+    sha256: 'd5196036d6e7ef5934659618ef8f911080bf95f6ba6a2e42c243196a0ea50bc4',
+    tarball: 'https://registry.npmjs.org/tokenizers/-/tokenizers-0.23.2.tgz',
+  },
+  // brief #6 — permissive-only wasm audio codecs (zero copyleft, incl. upstream C licences).
+  // Removed as copyleft: @audio/decode-aac (GPL-2.0), codec-parser (LGPL-3.0, pulled by
+  // flac/vorbis/opus) and the mpg123 path (LGPL-2.1 upstream). Evidence + full licence table:
+  // docs/plans/lane-reports/audio-containers-licence.md. `.m4a`/Ogg-Opus are now explicit
+  // E_KB_AUDIO_UNAVAILABLE; do not re-add a decoder without a permissive licence.
+  { name: '@audio/decode-wav', version: '2.0.0', dest: 'node_modules/@audio/decode-wav', prune: 'none', sha256: 'dcd5d86921f3e114d86440ec14f959f3aeb962cf4b44765721a893280a76b94d', tarball: 'https://registry.npmjs.org/@audio/decode-wav/-/decode-wav-2.0.0.tgz' },
+  { name: 'libflacjs', version: '5.6.0', dest: 'node_modules/libflacjs', prune: 'flacjs', sha256: '0657428606da333c5f48a6a3e95ef56cbcaba2e75ef09b2b963d27500befc8d8', tarball: 'https://registry.npmjs.org/libflacjs/-/libflacjs-5.6.0.tgz' },
+  { name: 'minimp3-wasm', version: '0.1.0', dest: 'node_modules/minimp3-wasm', prune: 'none', sha256: 'c6143c39fa1d66fbf5f26147ba16800fffd0aad93631d3349329ee2cc18f50ba', tarball: 'https://registry.npmjs.org/minimp3-wasm/-/minimp3-wasm-0.1.0.tgz' },
+  { name: 'stb-vorbis', version: '0.0.6', dest: 'node_modules/stb-vorbis', prune: 'none', sha256: 'c9b539e71303f17bfb2fbcfd546fa905d1e25b045a3bd15454e6caf072f52659', tarball: 'https://registry.npmjs.org/stb-vorbis/-/stb-vorbis-0.0.6.tgz' },
+]
+
+// ── pinned HuggingFace / GitHub payload files ────────────────────────────────────────────────
+// Models resolve at an immutable revision (`resolve/<rev>`), never `main`. The three
+// revisions were read from the HF API on 2026-10-03.
+// A China-network box commonly cannot reach huggingface.co / raw.githubusercontent.com (measured
+// on the x64-win lane: curl -> 000 for both, while registry.npmjs.org answers 200). Both bases are
+// env-overridable so a mirror can stage the same bytes — every file below is pinned by sha256, so a
+// mirror serving different content fails loudly instead of shipping silently:
+//   HF_ENDPOINT=https://hf-mirror.com node scripts/stage-kb-node.mjs --platform win32-x64
+const HF_BASE = (process.env.HF_ENDPOINT || 'https://huggingface.co').replace(/\/+$/, '')
+const GH_RAW_BASE = (process.env.GH_RAW_BASE || 'https://raw.githubusercontent.com').replace(/\/+$/, '')
+const HF = {
+  gemma: `${HF_BASE}/onnx-community/embeddinggemma-300m-ONNX/resolve/5090578d9565bb06545b4552f76e6bc2c93e4a66`,
+  qwen3: `${HF_BASE}/onnx-community/Qwen3-Embedding-0.6B-ONNX/resolve/c25a394dd583836952667c12f008335071b3f43d`,
+  whisper: `${HF_BASE}/onnx-community/whisper-tiny/resolve/ff4177021cc41f7db950912b73ea4fdf7d01d8e7`,
+}
+const FILE_PINS = [
+  // Stage 1 embedding model (int8; model_quantized.onnx + its external-data sidecar).
+  { dest: 'embeddinggemma-300m/model_quantized.onnx', url: `${HF.gemma}/onnx/model_quantized.onnx`, bytes: 567874, sha256: '172efde319fe1542dc41f31be6154910b05b78f7a861c265c4600eec906bd6d8' },
+  { dest: 'embeddinggemma-300m/model_quantized.onnx_data', url: `${HF.gemma}/onnx/model_quantized.onnx_data`, bytes: 308890624, sha256: '705626e28e4c23c82ade34566b4197d97f534c12275fa406dfb71e9937d388c0' },
+  { dest: 'embeddinggemma-300m/config.json', url: `${HF.gemma}/config.json`, bytes: 1765, sha256: '6e1f06404b7163e0325ed2ea3e6781cde50f4a50b31780a95ad0d30e8404d77b' },
+  { dest: 'embeddinggemma-300m/special_tokens_map.json', url: `${HF.gemma}/special_tokens_map.json`, bytes: 662, sha256: '2f7b0adf4fb469770bb1490e3e35df87b1dc578246c5e7e6fc76ecf33213a397' },
+  { dest: 'embeddinggemma-300m/tokenizer.json', url: `${HF.gemma}/tokenizer.json`, bytes: 20323312, sha256: '4dda02faaf32bc91031dc8c88457ac272b00c1016cc679757d1c441b248b9c47' },
+  { dest: 'embeddinggemma-300m/tokenizer_config.json', url: `${HF.gemma}/tokenizer_config.json`, bytes: 1156830, sha256: '3ca953eea6c3c9fcda9cf3df22949ff18b216f7c74bd6459230f3f1013953f3a' },
+  // Stage 2 embedding model (q4, single-file graph).
+  { dest: 'qwen3-embedding-0.6b/model_q4.onnx', url: `${HF.qwen3}/onnx/model_q4.onnx`, bytes: 914121462, sha256: '8be554b37368134c3f38613c6f6ad0b7bb5f3a6465ab87574dbc0dcf24daa428' },
+  { dest: 'qwen3-embedding-0.6b/config.json', url: `${HF.qwen3}/config.json`, bytes: 1576, sha256: '66a10929782f3c9a3cd5dec90e2a95c60e05736134a63cd54479eeae80bed175' },
+  { dest: 'qwen3-embedding-0.6b/special_tokens_map.json', url: `${HF.qwen3}/special_tokens_map.json`, bytes: 613, sha256: '76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd' },
+  { dest: 'qwen3-embedding-0.6b/tokenizer.json', url: `${HF.qwen3}/tokenizer.json`, bytes: 11423705, sha256: 'def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a' },
+  { dest: 'qwen3-embedding-0.6b/tokenizer_config.json', url: `${HF.qwen3}/tokenizer_config.json`, bytes: 9731, sha256: '977648852447cb6587327ff3205b0a84cf2fc9f05621d6c8e88a497caafab2e1' },
+  // Whisper-tiny q4 (hashes from docs/plans/kb-audio-spike.md §3.1).
+  { dest: 'whisper/encoder_model_q4.onnx', url: `${HF.whisper}/onnx/encoder_model_q4.onnx`, bytes: 9020667, sha256: '45a55cedf1ff46606520f5938ed40c94bd4f6b38beb2a646eed8636225342488' },
+  { dest: 'whisper/decoder_model_merged_q4.onnx', url: `${HF.whisper}/onnx/decoder_model_merged_q4.onnx`, bytes: 86713702, sha256: 'a7573efde84f7d018d59e50e7f860c03e26623d68e23eb6037b76135367e72eb' },
+  { dest: 'whisper/config.json', url: `${HF.whisper}/config.json`, bytes: 2243, sha256: '46aeea0a406afbeb563fc8e59ca10609203df4299af6a83f73752fef369efd2d' },
+  { dest: 'whisper/generation_config.json', url: `${HF.whisper}/generation_config.json`, bytes: 3772, sha256: 'f5c67e5a4f7102f8cb4d058bc95da276bbc19eeec997267c3bb0f25ef68facd1' },
+  { dest: 'whisper/preprocessor_config.json', url: `${HF.whisper}/preprocessor_config.json`, bytes: 339, sha256: 'a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d' },
+  { dest: 'whisper/special_tokens_map.json', url: `${HF.whisper}/special_tokens_map.json`, bytes: 2194, sha256: 'e67ae3a0aaa99abcd9f187138e12db1f65c16a14761c50ef10eef2c174a7a691' },
+  { dest: 'whisper/tokenizer.json', url: `${HF.whisper}/tokenizer.json`, bytes: 2480466, sha256: '27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566' },
+  { dest: 'whisper/tokenizer_config.json', url: `${HF.whisper}/tokenizer_config.json`, bytes: 282683, sha256: '2a4c4281cf9f51ac6ccc406fdc711a087afe6530f671fa7b80953edc498275ce' },
+  // PP-OCRv4 det/cls/rec + dict (URLs + hashes from docs/plans/kb-ocr-spike.md §2).
+  { dest: 'ocr/ch_PP-OCRv4_det_infer.onnx', url: `${HF_BASE}/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx`, bytes: 4745517, sha256: 'd2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9' },
+  { dest: 'ocr/ch_PP-OCRv4_rec_infer.onnx', url: `${HF_BASE}/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx`, bytes: 10857958, sha256: '48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b' },
+  { dest: 'ocr/ch_ppocr_mobile_v2.0_cls_infer.onnx', url: `${HF_BASE}/SWHL/RapidOCR/resolve/main/PP-OCRv1/ch_ppocr_mobile_v2.0_cls_infer.onnx`, bytes: 585532, sha256: 'e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c' },
+  { dest: 'ocr/ppocr_keys_v1.txt', url: `${GH_RAW_BASE}/PaddlePaddle/PaddleOCR/main/ppocr/utils/ppocr_keys_v1.txt`, bytes: 26250, sha256: 'a1c84d9bdb9ab29043c58896224d32941783eb821629618416dcb08f12886492' },
+]
+
+// ── cli ──────────────────────────────────────────────────────────────────────────────────────
+const argv = process.argv.slice(2)
+const arg = (name) => {
+  const i = argv.indexOf(name)
+  return i >= 0 ? argv[i + 1] : undefined
+}
+const flag = (name) => argv.includes(name)
+function die(msg) {
+  console.error(`stage-kb-node: ${msg}`)
+  process.exit(1)
+}
+const fmtBytes = (n) => `${(n / 1048576).toFixed(1)} MiB`
+
+// ── hashing / downloading ────────────────────────────────────────────────────────────────────
+async function sha256File(file) {
+  const h = createHash('sha256')
+  await pipeline(createReadStream(file), h)
+  return h.digest('hex')
+}
+
+// A mirror that accepts the request and then stalls mid-body hangs a bare fetch() forever:
+// measured on x64-win against hf-mirror.com, node's fetch sat at 0 bytes for 25+ minutes on the
+// 914 MB q4 model while `curl -L` on the same URL pulled it at 4.2 MB/s. Abort a transfer that
+// produces no byte for STALL_MS, retry, and only then give up — a hang is the one failure mode a
+// caller cannot distinguish from slowness.
+const STALL_MS = 90_000
+const FETCH_ATTEMPTS = 3
+
+async function fetchOnce(url, tmp) {
+  const ac = new AbortController()
+  let lastByte = Date.now()
+  const watchdog = setInterval(() => {
+    if (Date.now() - lastByte > STALL_MS) ac.abort()
+  }, 10_000)
+  try {
+    const res = await fetch(url, { redirect: 'follow', signal: ac.signal })
+    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status} for ${url}`)
+    const meter = new Transform({
+      transform(chunk, _enc, cb) {
+        lastByte = Date.now()
+        cb(null, chunk)
+      },
+    })
+    await pipeline(Readable.fromWeb(res.body), meter, createWriteStream(tmp))
+  } finally {
+    clearInterval(watchdog)
+  }
+}
+
+async function fetchTo(url, dest, expectedSha256) {
+  if (existsSync(dest) && (await sha256File(dest)) === expectedSha256) return { dest, cached: true }
+  await mkdir(dirname(dest), { recursive: true })
+  const tmp = `${dest}.part`
+  let lastErr
+  for (let attempt = 1; attempt <= FETCH_ATTEMPTS; attempt++) {
+    try {
+      await fetchOnce(url, tmp)
+      lastErr = undefined
+      break
+    } catch (err) {
+      lastErr = err
+      await rm(tmp, { force: true })
+      if (attempt < FETCH_ATTEMPTS) console.warn(`  retry ${attempt}/${FETCH_ATTEMPTS - 1} after ${err.message}`)
+    }
+  }
+  if (lastErr) throw lastErr
+  const got = await sha256File(tmp)
+  if (got !== expectedSha256) {
+    await rm(tmp, { force: true })
+    throw new Error(`sha256 mismatch for ${url}\n  expected ${expectedSha256}\n  got      ${got}`)
+  }
+  await rename(tmp, dest)
+  return { dest, cached: false }
+}
+
+function tarExtract(tgz, dir) {
+  const r = spawnSync('tar', ['-xzf', tgz, '-C', dir, '--strip-components=1'], { encoding: 'utf8' })
+  if (r.error) throw new Error(`tar failed to run (${r.error.message}); a system tar is required to unpack an npm tarball`)
+  if (r.status !== 0) throw new Error(`tar exited ${r.status}: ${(r.stderr || '').trim()}`)
+}
+
+async function walkFiles(root, rel = '', out = []) {
+  for (const e of await readdir(join(root, rel), { withFileTypes: true })) {
+    const r = rel ? `${rel}/${e.name}` : e.name
+    if (e.isDirectory()) await walkFiles(root, r, out)
+    else if (e.isFile()) out.push(r)
+  }
+  return out
+}
+
+// ── package pruning ──────────────────────────────────────────────────────────────────────────
+function ortDirs(platform) {
+  const [os, arch] = platform.split('-')
+  return { os, arch, rel: join('bin', 'napi-v6', os, arch).split('\\').join('/') }
+}
+function keepFn(pkg, platform) {
+  if (pkg.prune === 'ort') {
+    const { rel } = ortDirs(platform)
+    return (r) => !r.startsWith('bin/napi-v6/') || r.startsWith(`${rel}/`)
+  }
+  if (pkg.prune === 'tokenizers') {
+    const node = `tokenizers.${TOKENIZERS_NODE[platform]}.node`
+    return (r) => !/^tokenizers\..+\.node$/.test(r) || r === node
+  }
+  if (pkg.prune === 'flacjs') {
+    // The libflacjs tarball carries doc/ (2.6 MB), tools/, example/, types-compat/, src/ and the dev
+    // + wasm dist variants (8.5 MB unpacked). Only the asm.js build and its .mem are loaded.
+    return (r) =>
+      r === 'LICENSE' || r === 'package.json' ||
+      r === 'dist/libflac.min.js' || r === 'dist/libflac.min.js.mem' ||
+      r.startsWith('lib/')
+  }
+  return () => true
+}
+async function assertPlatformPayload(pkg, dir, platform) {
+  if (pkg.prune === 'ort') {
+    const { rel } = ortDirs(platform)
+    const p = join(dir, rel)
+    const n = existsSync(p) ? readdirSync(p).length : 0
+    if (!n) throw new Error(`${pkg.name} has no prebuild for --platform ${platform} (expected ${rel}/ with >=1 file)`)
+  }
+  if (pkg.prune === 'tokenizers') {
+    const node = `tokenizers.${TOKENIZERS_NODE[platform]}.node`
+    if (!existsSync(join(dir, node))) throw new Error(`${pkg.name} has no ${node} for --platform ${platform}`)
+  }
+}
+
+async function copyKept(srcDir, destDir, keep) {
+  for (const rel of await walkFiles(srcDir)) {
+    if (!keep(rel)) continue
+    const dst = join(destDir, rel)
+    await mkdir(dirname(dst), { recursive: true })
+    await cp(join(srcDir, rel), dst)
+  }
+}
+
+// ── staging ──────────────────────────────────────────────────────────────────────────────────
+const TARBALL_CACHE = join(tmpdir(), 'fatiao-kb-node-tarballs')
+
+async function materialiseFile(dest, pin, reuseDirs) {
+  for (const dir of reuseDirs) {
+    const cand = join(dir, pin.dest)
+    if (existsSync(cand) && (await sha256File(cand)) === pin.sha256) {
+      await mkdir(dirname(dest), { recursive: true })
+      await cp(cand, dest)
+      return 'reused'
+    }
+  }
+  await fetchTo(pin.url, dest, pin.sha256)
+  return 'downloaded'
+}
+
+async function stageNpm(buildDir, pkg, platform, work) {
+  const tgz = join(TARBALL_CACHE, `${pkg.name.replace(/[/@]/g, '_')}-${pkg.version}.tgz`)
+  await mkdir(TARBALL_CACHE, { recursive: true })
+  await fetchTo(pkg.tarball, tgz, pkg.sha256)
+  const extract = join(work, `pkg-${pkg.name.replace(/[/@]/g, '_')}`)
+  await rm(extract, { recursive: true, force: true })
+  await mkdir(extract, { recursive: true })
+  tarExtract(tgz, extract)
+  const destDir = join(buildDir, pkg.dest)
+  await mkdir(destDir, { recursive: true })
+  await copyKept(extract, destDir, keepFn(pkg, platform))
+  await assertPlatformPayload(pkg, destDir, platform)
+}
+
+async function writeManifest(buildDir, platform) {
+  const files = {}
+  let total = 0
+  for (const rel of (await walkFiles(buildDir)).sort()) {
+    if (rel === 'manifest.json') continue
+    const p = join(buildDir, rel)
+    const bytes = (await stat(p)).size
+    files[rel] = { bytes, sha256: await sha256File(p) }
+    total += bytes
+  }
+  const manifest = {
+    schemaVersion: 1,
+    script: 'stage-kb-node.mjs',
+    scriptVersion: SCRIPT_VERSION,
+    platform,
+    generatedAt: new Date().toISOString(),
+    // Pinned source coordinates: what a reproduction re-downloads from.
+    pins: {
+      npm: NPM_PACKAGES.map((p) => ({ name: p.name, version: p.version, dest: p.dest, sha256: p.sha256, tarball: p.tarball })),
+      files: FILE_PINS.map((p) => ({ dest: p.dest, url: p.url, bytes: p.bytes, sha256: p.sha256 })),
+    },
+    fileCount: Object.keys(files).length,
+    totalBytes: total,
+    files,
+  }
+  await writeFile(join(buildDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+  return manifest
+}
+
+async function publish(buildDir, out) {
+  const backup = `${out}.old-${process.pid}`
+  const hadOut = existsSync(out)
+  if (hadOut) await rename(out, backup)
+  try {
+    await rename(buildDir, out)
+  } catch (err) {
+    if (hadOut) await rename(backup, out)
+    throw err
+  }
+  if (hadOut) await rm(backup, { recursive: true, force: true })
+}
+
+async function stage({ platform, out, fresh, fromDirs }) {
+  if (!PLATFORMS.includes(platform)) die(`unknown --platform "${platform}" (accepted: ${PLATFORMS.join(', ')})`)
+  const reuseDirs = fresh ? [] : [out, ...fromDirs].filter(Boolean)
+  const work = await mkdtemp(join(tmpdir(), 'kb-node-stage-'))
+  await mkdir(dirname(out), { recursive: true })
+  const buildDir = await mkdtemp(join(dirname(out), '.kb-node-stage-'))
+  let published = false
+  try {
+    let reused = 0
+    let downloaded = 0
+    for (const pin of FILE_PINS) {
+      const how = await materialiseFile(join(buildDir, pin.dest), pin, reuseDirs)
+      if (how === 'reused') reused++
+      else downloaded++
+    }
+    for (const pkg of NPM_PACKAGES) await stageNpm(buildDir, pkg, platform, work)
+    const manifest = await writeManifest(buildDir, platform)
+    await publish(buildDir, out)
+    published = true
+    console.log(`stage-kb-node: ${platform} → ${relative(REPO, out) || out}`)
+    console.log(`  files         ${manifest.fileCount} (${fmtBytes(manifest.totalBytes)})`)
+    console.log(`  npm           ${NPM_PACKAGES.length} package(s) from pinned tarballs (cached in ${TARBALL_CACHE})`)
+    console.log(`  model files   ${FILE_PINS.length} pinned (${reused} reused, ${downloaded} downloaded)`)
+    console.log(`  manifest      ${join(relative(REPO, out) || out, 'manifest.json')}`)
+  } finally {
+    if (!published) await rm(buildDir, { recursive: true, force: true })
+    await rm(work, { recursive: true, force: true })
+  }
+}
+
+// ── verify / compare ─────────────────────────────────────────────────────────────────────────
+async function verify(out, against) {
+  const manifestPath = join(out, 'manifest.json')
+  if (!existsSync(manifestPath)) die(`no manifest at ${manifestPath} — stage first`)
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+  const problems = []
+  const present = new Set(await walkFiles(out))
+  present.delete('manifest.json')
+  let ok = 0
+  for (const [rel, meta] of Object.entries(manifest.files)) {
+    if (!present.has(rel)) {
+      problems.push(`missing ${rel}`)
+      continue
+    }
+    const p = join(out, rel)
+    const bytes = (await stat(p)).size
+    if (bytes !== meta.bytes) problems.push(`${rel}: ${bytes} bytes, manifest says ${meta.bytes}`)
+    const got = await sha256File(p)
+    if (got !== meta.sha256) problems.push(`${rel}: sha256 ${got}, manifest says ${meta.sha256}`)
+    else ok++
+  }
+  for (const rel of present) if (!manifest.files[rel]) problems.push(`unexpected file not in manifest: ${rel}`)
+
+  console.log(`stage-kb-node --verify: ${out}`)
+  console.log(`  platform      ${manifest.platform}`)
+  console.log(`  files         ${ok}/${manifest.fileCount} match the manifest, ${problems.length} problem(s)`)
+  for (const p of problems) console.log(`  - ${p}`)
+
+  if (against) await compareTrees(out, against)
+  if (problems.length) process.exit(1)
+}
+
+async function compareTrees(a, b) {
+  const fa = new Set((await walkFiles(a)).filter((r) => r !== 'manifest.json'))
+  const fb = new Set((await walkFiles(b)).filter((r) => r !== 'manifest.json'))
+  const onlyA = []
+  const onlyB = []
+  const differing = []
+  let identical = 0
+  for (const rel of fa) {
+    if (!fb.has(rel)) {
+      onlyA.push(rel)
+      continue
+    }
+    const ha = await sha256File(join(a, rel))
+    const hb = await sha256File(join(b, rel))
+    if (ha === hb) identical++
+    else differing.push(rel)
+  }
+  for (const rel of fb) if (!fa.has(rel)) onlyB.push(rel)
+  console.log(`\nstage-kb-node --compare`)
+  console.log(`  A = ${a}`)
+  console.log(`  B = ${b}`)
+  console.log(`  identical     ${identical}`)
+  console.log(`  differing     ${differing.length}${differing.length ? `: ${differing.slice(0, 10).join(', ')}` : ''}`)
+  console.log(`  only in A     ${onlyA.length}${onlyA.length ? `: ${onlyA.slice(0, 20).join(', ')}` : ''}`)
+  console.log(`  only in B     ${onlyB.length}${onlyB.length ? `: ${onlyB.slice(0, 20).join(', ')}` : ''}`)
+}
+
+// ── list ─────────────────────────────────────────────────────────────────────────────────────
+function list() {
+  console.log('accepted --platform targets (from apps/desktop/package.json `package*` + electron-builder*.yml):\n')
+  for (const p of PLATFORMS) {
+    const { rel } = ortDirs(p)
+    console.log(`  ${p.padEnd(13)} onnxruntime-node ${rel}/   tokenizers tokenizers.${TOKENIZERS_NODE[p]}.node`)
+  }
+  console.log('\npinned npm payload:')
+  for (const p of NPM_PACKAGES) {
+    console.log(`  ${`${p.name}@${p.version}`.padEnd(38)} → ${p.dest.padEnd(38)} prune=${p.prune}`)
+    console.log(`      ${p.sha256}  ${p.tarball}`)
+  }
+  console.log('\npinned model / OCR / ASR files:')
+  for (const f of FILE_PINS) {
+    console.log(`  ${f.dest.padEnd(46)} ${String(f.bytes).padStart(10)} B`)
+    console.log(`      ${f.sha256}  ${f.url}`)
+  }
+}
+
+// ── main ─────────────────────────────────────────────────────────────────────────────────────
+if (flag('--list')) {
+  list()
+} else if (flag('--verify')) {
+  const out = resolve(arg('--out') ?? DEFAULT_OUT)
+  const against = arg('--against')
+  await verify(out, against ? resolve(against) : undefined)
+} else {
+  const platform = arg('--platform')
+  if (!platform) die('missing --platform (use --list to see accepted targets)')
+  const out = resolve(arg('--out') ?? DEFAULT_OUT)
+  const fromDirs = (arg('--from') ?? '').split(',').map((s) => s.trim()).filter(Boolean).map((p) => resolve(p))
+  try {
+    await stage({ platform, out, fresh: flag('--fresh'), fromDirs })
+  } catch (err) {
+    console.error(`stage-kb-node: FAILED\n  ${err.message}`)
+    process.exit(1)
+  }
+}

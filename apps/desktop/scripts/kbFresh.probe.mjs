@@ -1,242 +1,182 @@
 #!/usr/bin/env node
-// kbFresh.probe.mjs — new-device offline probe for the knowledge pack.
+// kbFresh.probe.mjs — new-device offline probe for the knowledge pack (pure Node).
 //
-// Temp dataRoot + the repo pack as the only payload → real kbEnsureVenv /
-// sidecar / ingest / search. Exit 0 only when:
-//   1. venv+sidecar come up with zero non-loopback node network
-//   2. /health is 200 and models_ready
-//   3. a Chinese doc ingests
-//   4. search hits that doc
+// Temp dataRoot, the repo pack as the only payload, in-process kb-node runtime:
+//   1. zero Python, zero non-loopback network
+//   2. create a KB, ingest 中文 txt + docx + pdf + png(OCR)
+//   3. plugin.knowledge.ask hits the unique sentence
 //
 //   node apps/desktop/scripts/kbFresh.probe.mjs
 //
 // FATIAO_KB_FRESH_KEEP=1 leaves the temp root for inspection.
 
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { spawnSync } from 'node:child_process'
-import https from 'node:https'
 import http from 'node:http'
+import https from 'node:https'
 import { tmpdir } from 'node:os'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const SOURCE = join(HERE, '..', 'resources', 'plugins', 'knowledge')
-const UNIQUE = '发条知识库离线探针独有句-梧桐雨巷'
+const UNIQUE = '发条知识库纯 Node 探针独有句-梧桐雨巷'
 const KEEP = process.env.FATIAO_KB_FRESH_KEEP === '1'
 
+// ── network guard: any non-loopback connection is a failure ──────────────────
 const netHits = []
 function describeTarget(input) {
   if (typeof input === 'string') return input
   if (input instanceof URL) return input.href
-  if (input && typeof input === 'object') {
-    if (typeof input.href === 'string') return input.href
-    const host = input.host || input.hostname
-    if (host) return `${input.protocol || 'https:'}//${host}${input.path || input.pathname || ''}`
-  }
+  if (input && typeof input === 'object') return input.href || input.host || input.hostname || String(input)
   return String(input ?? '')
 }
-function isLoopback(raw) {
-  const s = describeTarget(raw)
-  return /127\.0\.0\.1|localhost|\[::1\]|^::1$/i.test(s)
-}
+const isLoopback = (raw) => /127\.0\.0\.1|localhost|\[::1\]|^::1$/i.test(describeTarget(raw))
 function noteNet(kind, input) {
-  const target = describeTarget(input)
-  if (isLoopback(target)) return
-  netHits.push(`${kind} ${target}`)
+  if (!isLoopback(input)) netHits.push(`${kind} ${describeTarget(input)}`)
 }
-const origHttpsGet = https.get
-https.get = function patchedHttpsGet(url, ...rest) {
-  noteNet('https.get', url)
-  return origHttpsGet.call(this, url, ...rest)
+for (const [mod, methods] of [[https, ['get', 'request']], [http, ['get', 'request']]]) {
+  for (const m of methods) {
+    const orig = mod[m]
+    mod[m] = function (input, ...rest) { noteNet(`${m}`, input); return orig.call(this, input, ...rest) }
+  }
 }
-const origHttpsRequest = https.request
-https.request = function patchedHttpsRequest(url, ...rest) {
-  noteNet('https.request', url)
-  return origHttpsRequest.call(this, url, ...rest)
+if (typeof globalThis.fetch === 'function') {
+  const origFetch = globalThis.fetch
+  globalThis.fetch = function (url, ...rest) { noteNet('fetch', url); return origFetch.call(this, url, ...rest) }
 }
-const origHttpRequest = http.request
-http.request = function patchedHttpRequest(url, ...rest) {
-  noteNet('http.request', url)
-  return origHttpRequest.call(this, url, ...rest)
+
+function fail(msg) {
+  console.log(`error: ${msg}`)
+  console.log(`network: ${netHits.length ? netHits.join(' | ') : '(none)'}`)
+  console.log('RESULT: failed')
 }
-const origFetch = globalThis.fetch
-globalThis.fetch = function patchedFetch(url, ...rest) {
-  noteNet('fetch', url)
-  return origFetch.call(this, url, ...rest)
+
+/** Minimal multi-line text PDF (uncompressed content stream, Helvetica).
+ *  Needs > PDF_SPARSE_PAGE_CHARS of real text or the parser treats it as a scan. */
+function makePdf(text) {
+  const lines = []
+  for (let i = 0; i < 8; i++) lines.push(`${text} line ${i} with enough filler text to clear the sparse-page scan heuristic.`)
+  let content = 'BT /F1 12 Tf 72 720 Td '
+  for (const l of lines) content += `(${l.replace(/[\\()]/g, '\\$&')}) Tj 0 -16 Td `
+  content += 'ET'
+  const objs = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ]
+  let out = '%PDF-1.4\n'
+  const offsets = []
+  objs.forEach((body, i) => {
+    offsets.push(out.length)
+    out += `${i + 1} 0 obj\n${body}\nendobj\n`
+  })
+  const xref = out.length
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`
+  for (const off of offsets) out += `${String(off).padStart(10, '0')} 00000 n \n`
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  return Buffer.from(out, 'latin1')
+}
+
+/** Minimal docx (zip + word/document.xml) via jszip. */
+async function makeDocx(text, path) {
+  const JSZip = (await import('jszip')).default
+  const zip = new JSZip()
+  zip.file('[Content_Types].xml',
+    '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+    '<Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+  zip.file('_rels/.rels',
+    '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+  zip.file('word/document.xml',
+    '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+    `<w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`)
+  writeFileSync(path, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }))
+}
+
+/** Chinese PNG for OCR via @napi-rs/canvas (host node_modules; probe only). */
+async function makePng(text, path) {
+  const { createCanvas, GlobalFonts } = await import('@napi-rs/canvas')
+  const families = GlobalFonts.families.map((f) => f.family)
+  const family = families.find((f) => /Noto Sans CJK|Noto Sans SC|WenQuanYi|Droid Sans Fallback/i.test(f)) || families[0]
+  const canvas = createCanvas(900, 160)
+  const ctx = canvas.getContext('2d')
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, 900, 160)
+  ctx.fillStyle = '#000000'; ctx.font = `48px "${family}"`
+  ctx.fillText(text, 20, 100)
+  writeFileSync(path, canvas.toBuffer('image/png'))
+  return family
 }
 
 const root = mkdtempSync(join(tmpdir(), 'kb-fresh-'))
-const pack = join(root, 'agent', 'plugins', 'knowledge')
-mkdirSync(dirname(pack), { recursive: true })
-try {
-  cpSync(SOURCE, pack, { recursive: true, clone: true })
-} catch {
-  cpSync(SOURCE, pack, { recursive: true })
-}
 process.env.FATIAO_DATA_ROOT = root
 process.env.HF_HUB_OFFLINE = '1'
 process.env.TRANSFORMERS_OFFLINE = '1'
 process.env.HF_HUB_DISABLE_TELEMETRY = '1'
-delete process.env.FATIAO_KB_PYTHON
-delete process.env.FATIAO_KB_PYTHON_SRC
-delete process.env.FATIAO_KB_MODEL_SRC
-delete process.env.FATIAO_KB_EMBED_RUNTIME
 
-const t0 = Date.now()
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 let exitCode = 1
-let dispose = null
-const services = new Map()
-const ipc = new Map()
-const electronStub = {
-  app: { on() {} },
-  BrowserWindow: { getAllWindows: () => [] },
-  dialog: {},
-}
-
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms))
-}
-function elapsed() {
-  return ((Date.now() - t0) / 1000).toFixed(1) + 's'
-}
-function fail(msg) {
-  console.log(`error: ${msg}`)
-  console.log(`network: ${netHits.length ? netHits.join(' | ') : '(none)'}`)
-  console.log(`elapsed: ${elapsed()}`)
-  console.log('RESULT: failed')
-}
+let kb = null
 
 try {
+  if (!existsSync(join(SOURCE, 'kb-node', 'index.mjs'))) throw new Error('kb-node runtime missing in pack')
+  if (existsSync(join(SOURCE, 'kb-service'))) throw new Error('kb-service/ still present — Python must be gone')
   console.log(`pack : ${SOURCE}`)
   console.log(`root : ${root}`)
-  console.log('bundled:', JSON.stringify({
-    runtime: existsSync(join(pack, 'runtime')) ? readdirSync(join(pack, 'runtime')).filter((n) => n !== 'tesseract') : [],
-    wheels: existsSync(join(pack, 'wheels')) ? readdirSync(join(pack, 'wheels')) : [],
-    onnx: existsSync(join(pack, 'models', 'embeddinggemma-300m-onnx', 'model_quantized.onnx')),
-    gguf: existsSync(join(pack, 'models', 'embeddinggemma-300m')),
-  }))
-  if (!existsSync(join(pack, 'models', 'embeddinggemma-300m-onnx', 'model_quantized.onnx'))) {
-    throw new Error('bundled ONNX model missing')
-  }
 
-  const backend = await import(pathToFileURL(join(pack, 'backend.js')).href)
-  dispose = await backend.register({
-    registerTool: () => {},
-    registerIpcChannel: (name, fn) => ipc.set(name, fn),
-    registerService: (name, fn) => services.set(name, fn),
-    registerRetrieval: () => {},
-    require: async (id) => {
-      if (id === 'electron') return electronStub
-      throw new Error('no host modules: ' + id)
-    },
-    host: { call: async () => ({}) },
-    onLifecycle: () => {},
-  })
-  const callIpc = (name, params) => {
-    const fn = ipc.get(name)
-    if (!fn) throw new Error('missing ipc ' + name)
-    return fn({}, params)
-  }
+  const mod = await import(pathToFileURL(join(SOURCE, 'kb-node', 'index.mjs')).href)
+  if (typeof mod.createKnowledge !== 'function') throw new Error('kb-node does not export createKnowledge')
+  kb = await mod.createKnowledge({ packDir: SOURCE, dataRoot: root, stage: 1 })
 
-  services.get('initStore')({ dataRoot: root })
-  await services.get('initSidecarManager')({ dataRoot: root })
-  const ready = await services.get('ensureReady')()
-  if (!ready || !ready.ok) throw new Error('ensureReady failed: ' + (ready?.message || JSON.stringify(ready)))
-  if (netHits.length) throw new Error('network during venv/sidecar: ' + netHits.join(' | '))
+  const created = await kb.createKb({ name: 'probe' })
+  const kbId = created?.id ?? created?.kbId
+  if (!kbId) throw new Error('createKb returned no id: ' + JSON.stringify(created))
 
-  const status = await callIpc('knowledge:status')
-  if (!status?.ok || status.value?.state !== 'ready') {
-    throw new Error('status not ready: ' + JSON.stringify(status))
-  }
-  if (status.value?.error) throw new Error('stale pythonError on ready: ' + status.value.error)
+  const txt = join(root, 'zh.txt')
+  writeFileSync(txt, `${UNIQUE}\n发条是一个桌面 AI agent，可以在任务对话里直接操作电脑。\n`, 'utf8')
+  const docx = join(root, 'zh.docx')
+  await makeDocx('发条文档探针 docx 正文内容。', docx)
+  const pdf = join(root, 'en.pdf')
+  writeFileSync(pdf, makePdf('Fatiao knowledge node probe pdf body'))
+  const png = join(root, 'zh.png')
+  const fontFamily = await makePng('发条图片探针OCR', png)
+  console.log(`fixtures: txt + docx + pdf + png (font ${fontFamily})`)
 
-  let health = null
-  for (let i = 0; i < 240; i++) {
-    const h = await services.get('sidecarFetch')({ path: '/health' })
-    if (h?.ok && h.data?.ok && h.data.models_ready) { health = h.data; break }
-    if (h?.ok && h.status && h.status !== 200 && i === 0) throw new Error('health not 200: ' + JSON.stringify(h))
+  await kb.addFiles({ kbId, paths: [txt, docx, pdf, png] })
+
+  let files = []
+  for (let i = 0; i < 360; i++) {
+    files = ((await kb.listFiles({ kbId })) || {}).files || []
+    if (files.length >= 4 && files.every((f) => f.status === 'done' || f.status === 'error')) break
     await sleep(500)
   }
-  if (!health) throw new Error('models_ready never became true')
-  console.log('health: 200 models_ready=true')
+  const errored = files.filter((f) => f.status === 'error')
+  if (errored.length) throw new Error('ingest errors: ' + JSON.stringify(errored))
+  const done = files.filter((f) => f.status === 'done')
+  if (done.length !== 4) throw new Error(`expected 4 done files, got ${done.length}: ${JSON.stringify(files)}`)
+  console.log('ingest: 4/4 done')
 
-  // Audio deps (faster-whisper / ctranslate2 / av) must install from the bundled
-  // wheel set too: the first audio ingest used to run a PyPI `pip install`, so
-  // an offline machine could not transcribe anything (macOS fresh-install audit,
-  // 2026-09-24). Mirrors kbEnsureAudioDeps' bundled-first command.
-  const venvPython = join(
-    root,
-    'knowledge',
-    'runtime',
-    'venv',
-    process.platform === 'win32' ? 'Scripts' : 'bin',
-    process.platform === 'win32' ? 'python.exe' : 'python',
-  )
-  const runtimeWheels = join(root, 'knowledge', 'runtime', 'wheels')
-  if (!existsSync(venvPython)) throw new Error('venv python missing after bootstrap')
-  if (!existsSync(runtimeWheels)) throw new Error('bundled wheel dir missing after bootstrap')
-  const audio = spawnSync(
-    venvPython,
-    ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--no-index', '--find-links', runtimeWheels, '-r', join(pack, 'kb-service', 'requirements-audio.txt')],
-    { encoding: 'utf8' },
-  )
-  if (audio.status !== 0) {
-    throw new Error(
-      'offline audio deps install failed: ' + String(audio.stdout || '').slice(-300) + String(audio.stderr || '').slice(-300),
-    )
-  }
-  const audioImport = spawnSync(venvPython, ['-c', 'import faster_whisper'], { encoding: 'utf8' })
-  if (audioImport.status !== 0) {
-    throw new Error('faster_whisper import failed offline: ' + String(audioImport.stderr || '').slice(-300))
-  }
-  console.log('audio deps: faster-whisper imports offline from bundled wheels')
+  const res = await kb.ask({ query: '梧桐雨巷', kbIds: [kbId], limit: 8 })
+  const items = (res && res.items) || []
+  const hit = items.find((it) => String(it.chunk || '').includes('梧桐雨巷'))
+  if (!hit) throw new Error('ask miss: ' + JSON.stringify(res).slice(0, 300))
+  const score = hit.score
+  // score is 1 - cos (Chroma-style cosine distance), so the ceiling is 2, not the retired 2-2cos 4.
+  if (!(typeof score === 'number' && score >= 0 && score <= 2)) throw new Error('score out of [0,2]: ' + score)
+  console.log(`ask: hit zh.txt (score=${score}, ${items.length} chunks)`)
+  console.log('runtime stats: ' + JSON.stringify(kb.stats ? kb.stats() : {}))
 
-  const created = await callIpc('knowledge:create', { name: 'probe' })
-  if (!created?.ok) throw new Error('create failed: ' + JSON.stringify(created))
-  const kbId = created.value.id
-  const doc = join(root, 'probe.md')
-  writeFileSync(doc, `# 探针\n\n${UNIQUE}\n知识库必须离线命中这一句。\n`)
-  const picked = await callIpc('knowledge:pickFiles', { kbId, __testPaths: [doc] })
-  const pickId = picked?.value?.files?.[0]?.pickId
-  if (!pickId) throw new Error('pickFiles failed: ' + JSON.stringify(picked))
-  const committed = await callIpc('knowledge:commitFiles', { kbId, addPickIds: [pickId] })
-  if (!committed?.ok) throw new Error('commitFiles failed: ' + JSON.stringify(committed))
-
-  let file = null
-  for (let i = 0; i < 240; i++) {
-    const list = await callIpc('knowledge:list')
-    file = list?.value?.[0]?.files?.[0] || null
-    if (file?.status === 'done') break
-    if (file?.status === 'error') throw new Error('ingest error: ' + (file.error || file.errorCode))
-    await sleep(500)
-  }
-  if (file?.status !== 'done') throw new Error('ingest did not finish: ' + JSON.stringify(file))
-
-  const search = await services.get('sidecarFetch')({
-    path: '/search',
-    body: { kb_ids: [kbId], query: UNIQUE, limit: 3 },
-  })
-  const chunks = search?.data?.chunks || []
-  const hit = chunks.some((c) => String(c.chunk || '').includes(UNIQUE))
-  if (!search?.ok || search.data?.ok === false || !hit) {
-    throw new Error('search miss: ' + JSON.stringify(search))
-  }
-
-  if (netHits.length) throw new Error('network after ingest: ' + netHits.join(' | '))
-  console.log(`ingest: done chunks=${file.chunks ?? '?'}`)
-  console.log(`search: hit ${chunks.length} chunk(s)`)
-  console.log(`network: 0 non-loopback`)
-  console.log(`elapsed: ${elapsed()}`)
-  console.log('RESULT: ready — offline venv, health, ingest, search')
+  if (netHits.length) throw new Error('non-loopback network used: ' + netHits.join(' | '))
+  console.log('network: 0 non-loopback')
+  console.log('RESULT: ready — pure Node, offline, txt+docx+pdf+png ingest, ask hit')
   exitCode = 0
 } catch (error) {
-  fail(error?.stack || error)
+  fail(error?.stack || String(error))
 } finally {
-  try { await dispose?.() } catch { /* probe cleanup */ }
-  try { services.get('stopSidecar')?.() } catch { /* probe cleanup */ }
-  // sidecar may hold files briefly on win32
-  await sleep(400)
+  try { await kb?.dispose?.() } catch { /* probe cleanup */ }
+  await sleep(200)
   if (!KEEP) {
     try { rmSync(root, { recursive: true, force: true }) } catch { /* probe cleanup */ }
   } else {

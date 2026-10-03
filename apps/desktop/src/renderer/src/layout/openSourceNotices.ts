@@ -70,4 +70,23 @@ export const OPEN_SOURCE_NOTICES: readonly OssNotice[] = [
     note:
       'fflate, brotli, clone, dfa, fast-deep-equal, restructure, tiny-inflate, unicode-properties, unicode-trie, xmlchars, base64-js, pako — licence texts ride in the payload licenses/ directory',
   },
+  // KB pack (knowledge): pure-Node local inference. Payload = resources/plugins/knowledge/vendor/.
+  {
+    name: 'onnxruntime-node',
+    license: 'MIT',
+    note: 'local ONNX inference for the knowledge pack; onnxruntime-common (MIT) ships with it',
+  },
+  { name: 'tokenizers', license: 'Apache-2.0', note: 'tokenizer binding used by the knowledge pack embedder' },
+  {
+    name: 'Knowledge pack audio codecs (vendored)',
+    license: 'MIT',
+    note:
+      'libflacjs (MIT; reference libFLAC + libogg, BSD-3-Clause), minimp3-wasm (Apache-2.0; minimp3, CC0/public domain), stb-vorbis (Apache-2.0; stb_vorbis, MIT/public domain), @audio/decode-wav (MIT)',
+  },
+  {
+    name: 'Knowledge pack model files',
+    license: 'Apache-2.0',
+    note:
+      'Qwen3-Embedding-0.6B (Apache-2.0), PP-OCRv4 (Apache-2.0), OpenAI Whisper tiny (MIT), EmbeddingGemma-300M (Gemma Terms of Use — not OSI, opt-in profile); terms in THIRD_PARTY_NOTICES',
+  },
 ]
