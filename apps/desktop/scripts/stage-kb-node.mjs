@@ -37,8 +37,13 @@
 //   node apps/desktop/scripts/stage-kb-node.mjs --list
 //   node apps/desktop/scripts/stage-kb-node.mjs --platform linux-x64
 //   node apps/desktop/scripts/stage-kb-node.mjs --platform win32-x64 --fresh --out /tmp/kb
+//   node apps/desktop/scripts/stage-kb-node.mjs --platform all      # union of all four, for the workshop item
 //   node apps/desktop/scripts/stage-kb-node.mjs --verify            # re-verify vendor/ vs its manifest
 //   node apps/desktop/scripts/stage-kb-node.mjs --verify --against <dir>   # tree diff
+//
+// `--platform` takes one target (the installer ships one), a comma list, or `all` —
+// the workshop item is a single item subscribed from every platform, so its payload has
+// to be the union, while the packaging chain keeps asking for exactly one.
 //
 // Exit 0 = staged + every staged byte hash-verified (or --verify clean). The build
 // directory is a sibling of the destination and is only renamed into place at the very
@@ -119,7 +124,6 @@ const HF_BASE = (process.env.HF_ENDPOINT || 'https://huggingface.co').replace(/\
 const GH_RAW_BASE = (process.env.GH_RAW_BASE || 'https://raw.githubusercontent.com').replace(/\/+$/, '')
 const HF = {
   gemma: `${HF_BASE}/onnx-community/embeddinggemma-300m-ONNX/resolve/5090578d9565bb06545b4552f76e6bc2c93e4a66`,
-  qwen3: `${HF_BASE}/onnx-community/Qwen3-Embedding-0.6B-ONNX/resolve/c25a394dd583836952667c12f008335071b3f43d`,
   whisper: `${HF_BASE}/onnx-community/whisper-tiny/resolve/ff4177021cc41f7db950912b73ea4fdf7d01d8e7`,
 }
 const FILE_PINS = [
@@ -130,12 +134,6 @@ const FILE_PINS = [
   { dest: 'embeddinggemma-300m/special_tokens_map.json', url: `${HF.gemma}/special_tokens_map.json`, bytes: 662, sha256: '2f7b0adf4fb469770bb1490e3e35df87b1dc578246c5e7e6fc76ecf33213a397' },
   { dest: 'embeddinggemma-300m/tokenizer.json', url: `${HF.gemma}/tokenizer.json`, bytes: 20323312, sha256: '4dda02faaf32bc91031dc8c88457ac272b00c1016cc679757d1c441b248b9c47' },
   { dest: 'embeddinggemma-300m/tokenizer_config.json', url: `${HF.gemma}/tokenizer_config.json`, bytes: 1156830, sha256: '3ca953eea6c3c9fcda9cf3df22949ff18b216f7c74bd6459230f3f1013953f3a' },
-  // Stage 2 embedding model (q4, single-file graph).
-  { dest: 'qwen3-embedding-0.6b/model_q4.onnx', url: `${HF.qwen3}/onnx/model_q4.onnx`, bytes: 914121462, sha256: '8be554b37368134c3f38613c6f6ad0b7bb5f3a6465ab87574dbc0dcf24daa428' },
-  { dest: 'qwen3-embedding-0.6b/config.json', url: `${HF.qwen3}/config.json`, bytes: 1576, sha256: '66a10929782f3c9a3cd5dec90e2a95c60e05736134a63cd54479eeae80bed175' },
-  { dest: 'qwen3-embedding-0.6b/special_tokens_map.json', url: `${HF.qwen3}/special_tokens_map.json`, bytes: 613, sha256: '76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd' },
-  { dest: 'qwen3-embedding-0.6b/tokenizer.json', url: `${HF.qwen3}/tokenizer.json`, bytes: 11423705, sha256: 'def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a' },
-  { dest: 'qwen3-embedding-0.6b/tokenizer_config.json', url: `${HF.qwen3}/tokenizer_config.json`, bytes: 9731, sha256: '977648852447cb6587327ff3205b0a84cf2fc9f05621d6c8e88a497caafab2e1' },
   // Whisper-tiny q4 (hashes from docs/plans/kb-audio-spike.md §3.1).
   { dest: 'whisper/encoder_model_q4.onnx', url: `${HF.whisper}/onnx/encoder_model_q4.onnx`, bytes: 9020667, sha256: '45a55cedf1ff46606520f5938ed40c94bd4f6b38beb2a646eed8636225342488' },
   { dest: 'whisper/decoder_model_merged_q4.onnx', url: `${HF.whisper}/onnx/decoder_model_merged_q4.onnx`, bytes: 86713702, sha256: 'a7573efde84f7d018d59e50e7f860c03e26623d68e23eb6037b76135367e72eb' },
@@ -318,7 +316,7 @@ async function stageNpm(buildDir, pkg, platform, work) {
   await assertPlatformPayload(pkg, destDir, platform)
 }
 
-async function writeManifest(buildDir, platform) {
+async function writeManifest(buildDir, platforms) {
   const files = {}
   let total = 0
   for (const rel of (await walkFiles(buildDir)).sort()) {
@@ -332,7 +330,8 @@ async function writeManifest(buildDir, platform) {
     schemaVersion: 1,
     script: 'stage-kb-node.mjs',
     scriptVersion: SCRIPT_VERSION,
-    platform,
+    platform: platforms.join('+'),
+    platforms,
     generatedAt: new Date().toISOString(),
     // Pinned source coordinates: what a reproduction re-downloads from.
     pins: {
@@ -360,8 +359,10 @@ async function publish(buildDir, out) {
   if (hadOut) await rm(backup, { recursive: true, force: true })
 }
 
-async function stage({ platform, out, fresh, fromDirs }) {
-  if (!PLATFORMS.includes(platform)) die(`unknown --platform "${platform}" (accepted: ${PLATFORMS.join(', ')})`)
+async function stage({ platforms, out, fresh, fromDirs }) {
+  for (const platform of platforms) {
+    if (!PLATFORMS.includes(platform)) die(`unknown --platform "${platform}" (accepted: ${PLATFORMS.join(', ')})`)
+  }
   const reuseDirs = fresh ? [] : [out, ...fromDirs].filter(Boolean)
   const work = await mkdtemp(join(tmpdir(), 'kb-node-stage-'))
   await mkdir(dirname(out), { recursive: true })
@@ -375,11 +376,18 @@ async function stage({ platform, out, fresh, fromDirs }) {
       if (how === 'reused') reused++
       else downloaded++
     }
-    for (const pkg of NPM_PACKAGES) await stageNpm(buildDir, pkg, platform, work)
-    const manifest = await writeManifest(buildDir, platform)
+    // One keepFn pass per platform, into the SAME build dir: the per-platform natives (ORT
+    // bin/napi-v6/<os>/<arch>/, tokenizers.<triple>.node) accumulate, the platform-agnostic ones
+    // (wasm codecs, model files) are re-copied identically. That union is what the workshop item
+    // needs, because a single item is subscribed from every platform — the installer only ever
+    // needs one platform, so the packaging chain keeps passing a single target here.
+    for (const pkg of NPM_PACKAGES) {
+      for (const platform of platforms) await stageNpm(buildDir, pkg, platform, work)
+    }
+    const manifest = await writeManifest(buildDir, platforms)
     await publish(buildDir, out)
     published = true
-    console.log(`stage-kb-node: ${platform} → ${relative(REPO, out) || out}`)
+    console.log(`stage-kb-node: ${platforms.join('+')} → ${relative(REPO, out) || out}`)
     console.log(`  files         ${manifest.fileCount} (${fmtBytes(manifest.totalBytes)})`)
     console.log(`  npm           ${NPM_PACKAGES.length} package(s) from pinned tarballs (cached in ${TARBALL_CACHE})`)
     console.log(`  model files   ${FILE_PINS.length} pinned (${reused} reused, ${downloaded} downloaded)`)
@@ -476,12 +484,15 @@ if (flag('--list')) {
   const against = arg('--against')
   await verify(out, against ? resolve(against) : undefined)
 } else {
-  const platform = arg('--platform')
-  if (!platform) die('missing --platform (use --list to see accepted targets)')
+  const rawPlatform = arg('--platform')
+  if (!rawPlatform) die('missing --platform (use --list for accepted targets; "all" = every platform, for the workshop item)')
+  const platforms = rawPlatform === 'all'
+    ? [...PLATFORMS]
+    : rawPlatform.split(',').map((s) => s.trim()).filter(Boolean)
   const out = resolve(arg('--out') ?? DEFAULT_OUT)
   const fromDirs = (arg('--from') ?? '').split(',').map((s) => s.trim()).filter(Boolean).map((p) => resolve(p))
   try {
-    await stage({ platform, out, fresh: flag('--fresh'), fromDirs })
+    await stage({ platforms, out, fresh: flag('--fresh'), fromDirs })
   } catch (err) {
     console.error(`stage-kb-node: FAILED\n  ${err.message}`)
     process.exit(1)

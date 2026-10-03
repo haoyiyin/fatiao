@@ -4,12 +4,12 @@
 //   node apps/desktop/resources/plugins/knowledge/kb-node/embed/embed.selfcheck.mjs
 //
 // Plain node, no framework, paths from import.meta.url. Needs the staged
-// vendor/ payload (both models) on this linux-x64 box. Exercises:
-//   · gemma dim 768 / qwen3 dim 1024, unit norm, exact determinism
+// vendor/ payload on this linux-x64 box. Exercises:
+//   · gemma dim 768, unit norm, exact determinism
 //   · gemma right-pad is batch-shape invariant; profile padSide is right
 //     (Phase 0: left padding is unusable — NaN rows, and a left Run after any
 //      earlier Run on the same session segfaults the process)
-//   · qwen queryPrefix changes the query vector; docSuffix is null
+//   · gemma queryPrefix changes the query vector; docSuffix is null
 //   · merge ceiling (opts + env, 1 disables merging), queries-first, no mixed batch
 //   · >=25 sequential gemma Runs with varying shapes (crash regression)
 //   · exactly one Run in flight at a time, even with the merge disabled
@@ -25,7 +25,6 @@ import { createEmbedder, _internals } from './index.mjs'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PACK = dirname(dirname(HERE))
 const GEMMA_DIR = join(PACK, 'vendor', 'embeddinggemma-300m')
-const QWEN_DIR = join(PACK, 'vendor', 'qwen3-embedding-0.6b')
 
 const require = createRequire(import.meta.url)
 const vendor = require('../vendor.cjs')
@@ -199,25 +198,6 @@ async function main() {
   const ua = unmerged.stats()
   check('merge-disabled runs one row per Run', ua.batches - ub.batches === 12 && ua.maxBatch === 1, `${ua.batches - ub.batches}/${ua.maxBatch}`)
   await unmerged.dispose()
-
-  // ── qwen3 ─────────────────────────────────────────────────────────────────
-  const qwen = await createEmbedder({ modelDir: QWEN_DIR, threads: 2 })
-  check('qwen profile id', qwen.profile.id === 'qwen3-embedding-0.6b')
-  check('qwen dim is 1024', qwen.dim === 1024, qwen.dim)
-  check('qwen padSide is left', qwen.profile.padSide === 'left')
-  check('qwen kvPast is declared', !!qwen.profile.kvPast && qwen.profile.kvPast.tensorType === 'float32')
-
-  const qDoc = (await qwen.embedDocs([T]))[0]
-  check('qwen row dim 1024', qDoc.length === 1024, qDoc.length)
-  check('qwen unit norm', Math.abs(norm(qDoc) - 1) < 1e-4, norm(qDoc))
-  const qQuery = (await qwen.embedQuery([T]))[0]
-  check('qwen queryPrefix changes the vector', !sameBytes(qQuery, qDoc) && dot(qQuery, qDoc) < 0.999, dot(qQuery, qDoc))
-  check('qwen docSuffix is null (docs unmodified)', qwen.profile.docSuffix === null)
-  const qDoc2 = (await qwen.embedDocs([T]))[0]
-  check('qwen determinism (identical bytes)', sameBytes(qDoc, qDoc2))
-  const qBatch = await qwen.embedQuery([T, '北京的天气怎么样', EN])
-  check('qwen batch shape + unit norms', qBatch.length === 3 && qBatch.every((r) => r.length === 1024 && Math.abs(norm(r) - 1) < 1e-4))
-  await qwen.dispose()
 
   // ── exactly one Run at a time, everywhere above ───────────────────────────
   check('exactly one Run in flight across all tests', maxInFlight === 1, `maxInFlight=${maxInFlight} totalRuns=${totalRuns}`)

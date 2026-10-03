@@ -494,7 +494,7 @@ const REQUIRED = {
       'vendor/node_modules/minimp3-wasm',
       'vendor/node_modules/stb-vorbis',
     ],
-    anyOf: ['vendor/embeddinggemma-300m', 'vendor/qwen3-embedding-0.6b'],
+    anyOf: ['vendor/embeddinggemma-300m'],
     minFiles: { vendor: 1 },
   },
 }

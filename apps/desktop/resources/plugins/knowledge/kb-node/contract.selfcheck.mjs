@@ -41,8 +41,7 @@ check('extension table matches the pack gate (txt…ogg)', types.SUPPORTED_EXTEN
   types.SUPPORTED_EXTENSIONS.includes('ogg') && types.SUPPORTED_EXTENSIONS.includes('tiff'))
 eq('score semantics: cos=1 -> 0', types.chromaCosineScore(1), 0)
 eq('score semantics: cos=0 -> 1 (Chroma cosine space)', types.chromaCosineScore(0), 1)
-eq('profile ids frozen', [types.PROFILE_GEMMA, types.PROFILE_QWEN3],
-  ['embeddinggemma-300m', 'qwen3-embedding-0.6b'])
+eq('profile ids frozen', [types.PROFILE_GEMMA], ['embeddinggemma-300m'])
 eq('concurrency ceiling default', types.DEFAULT_CONCURRENCY, 16)
 eq('audio + image extension sets', [types.AUDIO_EXTENSIONS.length, types.IMAGE_EXTENSIONS.length], [5, 6])
 

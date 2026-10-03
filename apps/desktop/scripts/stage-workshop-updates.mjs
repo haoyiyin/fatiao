@@ -57,7 +57,10 @@ const TARGETS = [
   // 2026-10-02: the crawl4ai *skill* (a lone SKILL.md, workshop item 3796615340) — bundled in
   // resources/skills/crawl4ai and auto-subscribed. Distinct slug-space from the plugin above.
   { slug: 'crawl4ai', itemId: '3796615340', kind: 'skill', fromRepo: true },
-  { slug: 'knowledge', itemId: '3790848051', fromRepo: false, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/knowledge/preview.png' },
+  // 2026-10-03: repo-only now. The pure-Node rewrite replaced the Python payload, and the online item
+  // still carries the retired runtime (wheels/ 341M, runtime/ 363M, models/ 391M, kb-service/), so an
+  // overlay would preserve precisely what has to disappear.
+  { slug: 'knowledge', itemId: '3790848051', fromRepo: true, descFromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/knowledge/preview.png' },
   { slug: 'voice-input', itemId: '3790849087', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/voice-input/preview.png' },
   { slug: 'ask', itemId: '3790847722', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/ask/preview.png' },
   { slug: 'subagent', itemId: '3790848413', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/subagent/preview.png' },

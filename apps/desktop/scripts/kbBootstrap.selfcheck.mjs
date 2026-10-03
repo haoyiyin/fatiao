@@ -7,7 +7,7 @@
 //   * no Python/venv/sidecar leftovers in the shipped entry points
 //   * the frozen kb-node facade still exports the same factories
 //   * the vendor payload contract (profiles + model files) when vendor/ is staged
-//   * the two regression findings from Phase 0 (gemma padSide right, qwen past type)
+//   * the Phase 0 segfault lock (gemma padSide right)
 //   * the byte-compatible external surface (tools, plugin capabilities)
 //
 // Run from repo root: node apps/desktop/scripts/kbBootstrap.selfcheck.mjs
@@ -105,20 +105,17 @@ for (const rel of ['kb-node/embed/index.mjs', 'kb-node/parse/index.mjs', 'kb-nod
 {
   const profDir = join(PACK, 'kb-node/embed/profiles')
   const gemma = JSON.parse(read(join(profDir, 'embeddinggemma-300m.json')) || '{}')
-  const qwen = JSON.parse(read(join(profDir, 'qwen3-embedding-0.6b.json')) || '{}')
   assert('gemma profile id', gemma.id === 'embeddinggemma-300m')
   assert('gemma profile dim 768', gemma.dim === 768)
   assert('gemma profile padSide=right (Phase 0 segfault lock)', gemma.padSide === 'right')
-  assert('qwen profile id', qwen.id === 'qwen3-embedding-0.6b')
-  assert('qwen profile dim 1024', qwen.dim === 1024)
-  assert('qwen profile kvPast float32 (q4 graph)', qwen.kvPast && qwen.kvPast.tensorType === 'float32')
-  assert('qwen profile pooling last_token', qwen.pooling === 'last_token')
+  // The Qwen3 profile was dropped (never validated on a real machine, and it doubled the payload).
+  assert('no qwen3 profile ships', !existsSync(join(profDir, 'qwen3-embedding-0.6b.json')))
 }
 {
   // Only when the payload is staged: profile files must point at real files.
   const vendor = join(PACK, 'vendor')
   if (existsSync(vendor)) {
-    for (const [dir, prof] of [['embeddinggemma-300m', 'embeddinggemma-300m'], ['qwen3-embedding-0.6b', 'qwen3-embedding-0.6b']]) {
+    for (const [dir, prof] of [['embeddinggemma-300m', 'embeddinggemma-300m']]) {
       const p = JSON.parse(read(join(PACK, 'kb-node/embed/profiles', `${prof}.json`)) || '{}')
       if (p.files && p.files.model) {
         assert(`vendor/${dir}/${p.files.model} present`, existsSync(join(vendor, dir, p.files.model)))

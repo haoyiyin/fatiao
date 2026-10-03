@@ -16,10 +16,8 @@ export const KB_INDEX_VERSION = 1
 export const EMBED_SPACE = 'node-onnx-v1'
 
 // ── Model profiles ──────────────────────────────────────────────────────────
-/** Stage 1 profile id (behaviour-identical to the retired Python sidecar). */
+/** The only shipped profile id (behaviour-identical to the retired Python sidecar). */
 export const PROFILE_GEMMA = 'embeddinggemma-300m'
-/** Stage 2 profile id. */
-export const PROFILE_QWEN3 = 'qwen3-embedding-0.6b'
 /** profile.json is looked up inside each model directory. */
 export const PROFILE_FILE = 'profile.json'
 

@@ -159,3 +159,6 @@ IngestService = {
 2. EmbeddingGemma must be right-padded; left padding crashes the process.
 3. Qwen3-q4 needs `position_ids` + 56 empty `past_key_values.*` float32 tensors;
    model-card error ≈ 0.0936 (dim 1024).
+   **RETIRED 2026-10-03:** the Qwen3 profile was never validated on a real machine and it
+   doubled the payload (883 MB), so the model, its 5 pins and the stage switch are gone.
+   This finding is kept as the record of what made it reachable on linux-x64 only.

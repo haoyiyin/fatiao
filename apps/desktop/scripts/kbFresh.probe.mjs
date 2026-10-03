@@ -128,7 +128,7 @@ try {
 
   const mod = await import(pathToFileURL(join(SOURCE, 'kb-node', 'index.mjs')).href)
   if (typeof mod.createKnowledge !== 'function') throw new Error('kb-node does not export createKnowledge')
-  kb = await mod.createKnowledge({ packDir: SOURCE, dataRoot: root, stage: 1 })
+  kb = await mod.createKnowledge({ packDir: SOURCE, dataRoot: root })
 
   const created = await kb.createKb({ name: 'probe' })
   const kbId = created?.id ?? created?.kbId

@@ -5,7 +5,7 @@
  * 在临时 dataRoot 上，用仓库里的插件包 + vendor 载荷跑一次**零 Python、零联网**的端到端：
  * 静态纯度断言 → 建库 → 导入中文文本 → 用只出现在该文本里的短语检索命中。
  *
- *   node apps/desktop/scripts/kbNodeFresh.probe.mjs [--stage 1|2] [--keep] [--pack <dir>]
+ *   node apps/desktop/scripts/kbNodeFresh.probe.mjs [--keep] [--pack <dir>]
  *
  * 退出码 0 = 通过。该探针不依赖 pi 维护的任何文件。
  */
@@ -19,8 +19,6 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const packArg = process.argv.indexOf('--pack')
 const PACK = packArg >= 0 ? process.argv[packArg + 1] : join(HERE, '..', 'resources', 'plugins', 'knowledge')
 const KEEP = process.argv.includes('--keep')
-const stageArg = process.argv.indexOf('--stage')
-const STAGE = stageArg >= 0 ? process.argv[stageArg + 1] : '1'
 
 const UNIQUE = '发条知识库纯 Node 探针独有句-梧桐雨巷'
 const fails = []
@@ -58,7 +56,7 @@ function staticChecks() {
   for (const rel of ['onnxruntime-node', 'onnxruntime-common', 'tokenizers']) {
     if (existsSync(join(PACK, 'vendor', rel))) ok(`vendor/${rel} present`); else bad(`vendor/${rel} present`)
   }
-  const modelDir = STAGE === '2' ? 'qwen3-embedding-0.6b' : 'embeddinggemma-300m'
+  const modelDir = 'embeddinggemma-300m'
   if (existsSync(join(PACK, 'vendor', modelDir))) ok(`vendor/${modelDir} present`); else bad(`vendor/${modelDir} present`)
 
   const backend = readFileSync(join(PACK, 'backend.js'), 'utf8')
@@ -122,7 +120,7 @@ async function e2e() {
   if (typeof mod.createKnowledge !== 'function') { bad('kb-node exports createKnowledge'); return }
   ok('kb-node exports createKnowledge')
 
-  const kb = await mod.createKnowledge({ packDir: packCopy, dataRoot, stage: Number(STAGE) })
+  const kb = await mod.createKnowledge({ packDir: packCopy, dataRoot })
   const created = await kb.createKb({ name: 'probe-kb' })
   const kbId = created?.id ?? created?.kbId
   if (!kbId) { bad('createKb returned an id', JSON.stringify(created).slice(0, 120)); return }

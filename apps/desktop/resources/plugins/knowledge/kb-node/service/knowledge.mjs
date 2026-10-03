@@ -52,18 +52,18 @@ function installVendorShim(packDir) {
   }
 }
 
-/** Pick the vendored model directory for the requested stage. */
-function pickModelDir(packDir, stage) {
+/**
+ * Pick the vendored model directory. EmbeddingGemma int8 is the only shipped model — the Qwen3
+ * option was dropped (never validated on a real machine, and it doubled the payload). The second
+ * entry only keeps an old data root working, where an earlier staging had left qwen3 behind.
+ */
+function pickModelDir(packDir) {
   const vendor = join(packDir, 'vendor')
-  const preferQwen = Number(stage) === 2 || process.env['FATIAO_KB_EMBED_STAGE'] === '2'
-  const order = preferQwen
-    ? ['qwen3-embedding-0.6b', 'embeddinggemma-300m']
-    : ['embeddinggemma-300m', 'qwen3-embedding-0.6b']
-  for (const dir of order) {
+  for (const dir of ['embeddinggemma-300m', 'qwen3-embedding-0.6b']) {
     const abs = join(vendor, dir)
     if (existsSync(abs)) return abs
   }
-  return join(vendor, order[0])
+  return join(vendor, 'embeddinggemma-300m')
 }
 
 function resolveMode(config) {
@@ -105,17 +105,16 @@ function safeSize(absPath) {
  * @param {{
  *   packDir?: string,
  *   dataRoot: string,
- *   stage?: 1|2,
  *   config?: { mode?: string, baseUrl?: string, apiKey?: string, model?: string, concurrency?: number|null },
  *   onProgress?: (e: import('../types.mjs').KbProgress) => void,
  *   onLog?: (m: string) => void,
  * }} opts
  */
-export async function createKnowledge({ packDir = DEFAULT_PACK_DIR, dataRoot, stage = 1, config = {}, onProgress, onLog } = {}) {
+export async function createKnowledge({ packDir = DEFAULT_PACK_DIR, dataRoot, config = {}, onProgress, onLog } = {}) {
   if (!dataRoot) throw new KbError(KB_ERROR.KB_INGEST_FAILED, 'createKnowledge: dataRoot is required')
   const log = typeof onLog === 'function' ? onLog : () => {}
   const mode = resolveMode(config)
-  const modelDir = pickModelDir(packDir, stage)
+  const modelDir = pickModelDir(packDir)
   const profileId = basename(modelDir)
 
   // Install the vendored-runtime resolution hook BEFORE any lane module loads.
