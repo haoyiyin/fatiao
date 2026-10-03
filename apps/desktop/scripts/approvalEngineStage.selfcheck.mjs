@@ -52,7 +52,12 @@ const TOKENIZERS_FILE = {
 const FORBIDDEN = [/libonnxruntime_providers_cuda\./i, /libonnxruntime_providers_tensorrt\./i, /DirectML\.dll$/i, /dxcompiler\.dll$/i, /dxil\.dll$/i]
 
 let failures = 0
+let skipped = 0
 const ok = (msg) => console.log(`  ok   ${msg}`)
+const skip = (msg) => {
+  skipped++
+  console.log(`  skip ${msg}`)
+}
 const fail = (msg) => {
   failures++
   console.log(`  FAIL ${msg}`)
@@ -104,9 +109,17 @@ try {
   }
 
   // ── 2. a real single-platform run ──────────────────────────────────────────
+  // Stage the HOST platform when we ship it: onnxruntime-node resolves its binding
+  // from process.platform/arch, so `createRequire` on a linux tree can only ever
+  // fail on darwin (and vice versa). A gate that fails on a dev's own machine
+  // teaches people to ignore it. A host outside the shipped five SKIPs the load
+  // check explicitly (printed, counted) rather than passing or failing it.
+  const HOST = `${process.platform}-${process.arch}`
+  const HOST_SUPPORTED = PLATFORMS.includes(HOST)
+  const TARGET = HOST_SUPPORTED ? HOST : 'linux-x64'
   const single = join(scratch, 'single')
-  const r = runStage(['--platform', 'linux-x64', '--out', single])
-  assert(r.status === 0, `linux-x64 stages cleanly (${(r.stderr || '').trim().slice(0, 120)})`)
+  const r = runStage(['--platform', TARGET, '--out', single])
+  assert(r.status === 0, `${TARGET} stages cleanly (${(r.stderr || '').trim().slice(0, 120)})`)
   const receiptPath = join(single, 'receipt.json')
   assert(existsSync(receiptPath), 'receipt.json is written')
   let receipt
@@ -119,7 +132,7 @@ try {
     assert(receipt.schemaVersion === 1, `receipt.schemaVersion is 1 (got ${receipt.schemaVersion})`)
     assert(typeof receipt.scriptVersion === 'string' && receipt.scriptVersion, 'receipt.scriptVersion is set')
     assert(typeof receipt.stagedAt === 'string' && !Number.isNaN(Date.parse(receipt.stagedAt)), 'receipt.stagedAt is a date')
-    assert(receipt.platform === 'linux-x64', `receipt.platform is linux-x64 (got ${receipt.platform})`)
+    assert(receipt.platform === TARGET, `receipt.platform is ${TARGET} (got ${receipt.platform})`)
     assert(/^\d+\.\d+\.\d+/.test(receipt.ortVersion), `receipt.ortVersion looks like a version (got ${receipt.ortVersion})`)
     assert(/^\d+\.\d+\.\d+/.test(receipt.tokenizersVersion), `receipt.tokenizersVersion looks like a version (got ${receipt.tokenizersVersion})`)
     assert(Array.isArray(receipt.files) && receipt.files.length > 0, 'receipt.files is a non-empty array')
@@ -128,20 +141,30 @@ try {
     assert(receipt.files.every((f) => f.path.startsWith('node_modules/')), 'every receipt.files path is under node_modules/')
   }
   const nm = join(single, 'node_modules')
-  assert(existsSync(join(nm, 'onnxruntime-node', 'bin', 'napi-v6', 'linux', 'x64', 'onnxruntime_binding.node')), 'the linux/x64 binding is staged')
-  assert(existsSync(join(nm, 'onnxruntime-node', 'bin', 'napi-v6', 'linux', 'x64', 'libonnxruntime.so.1')), 'the linux/x64 core library is staged')
-  assert(existsSync(join(nm, 'tokenizers', 'tokenizers.linux-x64-gnu.node')), 'the linux tokenizers native is staged')
+  const ortDir = join(nm, 'onnxruntime-node', 'bin', 'napi-v6', ...ORT_BIN[TARGET].split('/'))
+  assert(existsSync(join(ortDir, 'onnxruntime_binding.node')), `the ${TARGET} binding is staged`)
+  // The core library name is platform-specific: libonnxruntime.so.1 (linux),
+  // libonnxruntime.1.23.2.dylib (darwin), onnxruntime.dll (win32).
+  assert(
+    existsSync(ortDir) && readdirSync(ortDir).some((f) => /^(libonnxruntime.*\.(so[\d.]*|dylib)|onnxruntime\.dll)$/.test(f)),
+    `the ${TARGET} core runtime library is staged next to the binding`,
+  )
+  assert(existsSync(join(nm, 'tokenizers', TOKENIZERS_FILE[TARGET])), `the ${TARGET} tokenizers native is staged`)
   assert(existsSync(join(nm, 'onnxruntime-common', 'dist', 'cjs', 'index.js')), 'onnxruntime-common is staged')
 
   // ── 4/5. runtime loads + hashes match + nothing forbidden ──────────────────
-  try {
-    const req = createRequire(join(nm, 'package.json'))
-    const ort = req('onnxruntime-node')
-    const tok = req('tokenizers')
-    assert(typeof ort.InferenceSession?.create === 'function', 'the staged onnxruntime-node loads and exposes InferenceSession')
-    assert(typeof tok.Tokenizer?.fromFile === 'function', 'the staged tokenizers loads and exposes Tokenizer')
-  } catch (e) {
-    fail(`the staged tree does not resolve/load (${e.message})`)
+  if (!HOST_SUPPORTED) {
+    skip(`the staged runtime load check — host ${HOST} is not one of the shipped platforms, so the ${TARGET} natives staged above cannot be dlopen'd here`)
+  } else {
+    try {
+      const req = createRequire(join(nm, 'package.json'))
+      const ort = req('onnxruntime-node')
+      const tok = req('tokenizers')
+      assert(typeof ort.InferenceSession?.create === 'function', 'the staged onnxruntime-node loads and exposes InferenceSession')
+      assert(typeof tok.Tokenizer?.fromFile === 'function', 'the staged tokenizers loads and exposes Tokenizer')
+    } catch (e) {
+      fail(`the staged tree does not resolve/load (${e.message})`)
+    }
   }
   const staged = walk(nm)
   for (const rel of staged) {
@@ -193,10 +216,10 @@ try {
   // The stager resolves its source packages from the REPO's own node_modules, so this is driven by
   // temporarily shadowing the tokenizers native the platform needs. Restored in the finally above
   // (the shadow lives in a scratch copy, never the repo).
-  const savedNative = join(REPO, 'node_modules', 'tokenizers', 'tokenizers.linux-x64-gnu.node')
+  const savedNative = join(REPO, 'node_modules', 'tokenizers', TOKENIZERS_FILE[TARGET])
   if (existsSync(savedNative)) {
     // The stager also creates nested --out dirs (mkdir -p semantics); assert that separately.
-    const nested = runStage(['--platform', 'linux-x64', '--out', join(scratch, 'nested', 'a', 'b')])
+    const nested = runStage(['--platform', TARGET, '--out', join(scratch, 'nested', 'a', 'b')])
     assert(nested.status === 0, 'a nested --out that does not exist yet is created (mkdir -p semantics)')
   }
   // The stager dies with a non-zero status when it is asked for an unknown platform (covered above);
@@ -215,8 +238,13 @@ try {
   await rm(scratch, { recursive: true, force: true })
 }
 
+// `process.exitCode`, never `process.exit()`: the load check above dlopens the
+// ONNX native in-process, and on darwin an explicit exit while libc++ mutexes are
+// still held aborts the process (SIGABRT / exit 134) — every assertion passes and
+// the gate still reports red. Setting the code and letting node wind down is clean.
 if (failures > 0) {
   console.log(`\napprovalEngineStage.selfcheck: ${failures} FAILURE(S)`)
-  process.exit(1)
+  process.exitCode = 1
+} else {
+  console.log(`\napprovalEngineStage.selfcheck: all passed${skipped ? ` (${skipped} skipped)` : ''}`)
 }
-console.log('\napprovalEngineStage.selfcheck: all passed')

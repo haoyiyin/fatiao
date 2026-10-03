@@ -249,4 +249,7 @@ try {
 }
 
 console.log(`\n${passed} passed, ${failed} failed${skipped ? `, ${skipped} skipped` : ''}`)
-process.exit(failed ? 1 : 0)
+// `process.exitCode`, never `process.exit()`: this suite dlopens the ONNX native in-process, and on
+// darwin an explicit exit while libc++ mutexes are still held aborts (SIGABRT / exit 134) — every
+// assertion passes and the gate still reports red. Setting the code and letting node wind down is clean.
+process.exitCode = failed ? 1 : 0
