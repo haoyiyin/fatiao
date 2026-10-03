@@ -36,13 +36,12 @@
  * input; the caller falls through to the remote path byte-for-byte.
  *
  * RESIDENT MEMORY (issue #38)
- * The default embedder parks one CPython + ONNX session between calls so a second
- * verdict is warm. That residency is bounded two ways: the ONNX session's own memory
- * layout is shrunk in `embed_worker.py`, and the host recycles an idle worker
- * (`approvalPyWorker`'s `FATIAO_APPROVAL_IDLE_MS`). `releaseApprovalLocalWorker()`
- * adds the missing third edge — a rollback (`FATIAO_APPROVAL_LOCAL=0`) releases a
- * parked worker at once, because nothing can read it and its RSS would otherwise
- * sit there for a whole idle window.
+ * The default embedder parks one in-process ONNX session (plus its tokenizer) between calls so a
+ * second verdict is warm. That residency is reclaimed by `disposeApprovalNodeEmbedder()` (the ONNX
+ * session is built with the memory-shaped layout measured in `approvalNodeEmbedder.ts`), and the
+ * host has a second edge: `releaseApprovalLocalWorker()` releases a parked session at once when the
+ * layer is rolled back (`FATIAO_APPROVAL_LOCAL=0`), because nothing can read it and its RSS would
+ * otherwise sit there for the whole process lifetime.
  */
 
 import { createHash } from 'node:crypto'
@@ -455,10 +454,9 @@ export function decideFromProbability(
 // ── Head resolution (default path + test seams) ───────────────────────────────
 
 /**
- * Locate `resources/approval-model/` (which holds `head.json` +
- * `embed_worker.py`). Mirrors the repo's seedPlugins/skillsStore search:
- * packaged resourcesPath first, then the repo-relative candidates, then a
- * bounded walk up from cwd and from this module's directory.
+ * Locate `resources/approval-model/` (which holds `head.json` + the staged `node_modules/`). Mirrors
+ * the repo's seedPlugins/skillsStore search: packaged resourcesPath first, then the repo-relative
+ * candidates, then a bounded walk up from cwd and from this module's directory.
  */
 export function findApprovalModelDir(): string | null {
   const candidates: string[] = []
@@ -507,66 +505,80 @@ function currentHead(): ApprovalHead | null {
   return head
 }
 
-// ── Embedder resolution (default = private python worker; injectable for tests) ─
+// ── Embedder resolution (default = in-process Node runtime; injectable for tests) ─
 
 let embedderOverrideSet = false
 let embedderOverride: LocalEmbedder | null = null
 
-// ── Resident worker lifecycle (issue #38) ─────────────────────────────────────
+// ── Resident session lifecycle (issue #38) ────────────────────────────────────
 //
-// The default embedder parks ONE private CPython + ONNX session between calls
-// (`approvalPyWorker`'s idle recycle) so a second verdict is warm. That residency
-// is worth paying only while the engine can actually read it: with the layer
-// rolled back (`FATIAO_APPROVAL_LOCAL=0`) a parked worker is pure resident memory
-// and no call will ever consult it, so the rollback path releases it here instead
-// of waiting out the idle window.
+// The default embedder parks ONE in-process ONNX session (see `approvalNodeEmbedder`) between
+// calls so a second verdict is warm. That residency is worth paying only while the layer can
+// actually read it: with the engine rolled back (`FATIAO_APPROVAL_LOCAL=0`) a parked session is
+// pure resident memory and no call will ever consult it, so the rollback path releases it here
+// instead of leaving it for the process lifetime.
 //
-// The worker module is loaded LAZILY and cached from the first real embed, so on
-// a run that never embeds — the pure-node selfcheck, which injects a stub — this
-// seam stays a no-op and `node:child_process` is never imported at all.
-let pyWorkerModule: typeof import('./approvalPyWorker') | null = null
+// The embedder module is loaded LAZILY and cached from the first real embed, so on a run that never
+// embeds — the pure-node selfcheck, which injects a stub — this seam stays a no-op and the native
+// `onnxruntime-node` / `tokenizers` modules are never imported at all.
+let nodeEmbedderModule: typeof import('./approvalNodeEmbedder') | null = null
 
-async function loadPyWorker(): Promise<typeof import('./approvalPyWorker')> {
-  if (!pyWorkerModule) pyWorkerModule = await import('./approvalPyWorker')
-  return pyWorkerModule
+async function loadNodeEmbedder(): Promise<typeof import('./approvalNodeEmbedder')> {
+  if (!nodeEmbedderModule) nodeEmbedderModule = await import('./approvalNodeEmbedder')
+  return nodeEmbedderModule
 }
 
 /**
- * Test seam: inject the worker module (or null) so `releaseApprovalLocalWorker`'s
- * behaviour is observable without spawning a real CPython. `null` restores the lazy
- * load; the pure-node selfcheck never loads the real module, so this is its only way
- * to see the #38 release.
+ * Test seam: inject the Node embedder module (or null) so `releaseApprovalLocalWorker`'s
+ * behaviour is observable without loading a real ONNX session. `null` restores the lazy load; the
+ * pure-node selfcheck never loads the real module, so this is its only way to see the #38 release.
  */
-export function setApprovalPyWorkerModuleForTest(mod: typeof import('./approvalPyWorker') | null): void {
-  pyWorkerModule = mod
+export function setApprovalNodeEmbedderModuleForTest(
+  mod: typeof import('./approvalNodeEmbedder') | null,
+): void {
+  nodeEmbedderModule = mod
 }
 
 /**
- * Drop a parked embed worker, if one was ever started. A no-op when this module
- * never loaded the worker (nothing was spawned) and never throws — releasing
- * resident memory must not become a new failure path for a verdict.
+ * Drop a parked embed session, if one was ever started. A no-op when this module never loaded the
+ * embedder (nothing was built) and never throws — releasing resident memory must not become a new
+ * failure path for a verdict.
  */
 export function releaseApprovalLocalWorker(): void {
   try {
-    pyWorkerModule?.disposeApprovalEmbedWorker()
+    nodeEmbedderModule?.disposeApprovalNodeEmbedder()
   } catch {
-    /* the worker's own dispose swallows process errors; belt and braces */
+    /* the embedder's own dispose swallows native errors; belt and braces */
   }
 }
 
 /**
- * Default embedder: the private CPython worker driving the host's OWN EmbeddingGemma-300M int8
- * ONNX copy (`resources/approval-model/` — model, interpreter and wheels ride in the app package,
- * no plugin is involved and uninstalling one cannot break this path). Imported lazily so the
- * pure-node selfcheck (which injects a stub) never touches child_process / python. Bounded by
- * LOCAL_EMBED_TIMEOUT_MS so the local engine can never become the slow path; on
- * timeout the in-flight embed is left running to warm the worker.
+ * The payload's ONNX directory. `FATIAO_APPROVAL_EMBED_DIR` overrides it so a calibration run can
+ * point the embedder at a different export (same escape hatch the former Python worker honoured).
+ */
+export function approvalModelOnnxDir(payloadDir: string): string {
+  const env = process.env['FATIAO_APPROVAL_EMBED_DIR']
+  if (env) return env
+  return join(payloadDir, 'models', 'embeddinggemma-300m-q8')
+}
+
+/**
+ * Default embedder: the in-process Node runtime (`onnxruntime-node` + `tokenizers`) driving the
+ * host's OWN EmbeddingGemma-300M int8 ONNX copy (`resources/approval-model/` — model and staged
+ * runtime ride in the app package, no plugin is involved and uninstalling one cannot break this
+ * path). Both modules are resolved from the payload's staged `node_modules/` by absolute path, and
+ * the module is imported lazily so the pure-node selfcheck (which injects a stub) never loads a
+ * native module. Bounded by LOCAL_EMBED_TIMEOUT_MS so the local engine can never become the slow
+ * path; on timeout the in-flight embed is left running to warm the session.
  */
 async function defaultEmbed(texts: string[]): Promise<number[][] | null> {
   const dir = findApprovalModelDir()
   if (!dir) return null
-  const mod = await loadPyWorker()
-  const work = mod.embedWithLocalWorker(texts, { modelDir: dir })
+  const mod = await loadNodeEmbedder()
+  const work = mod.embedWithNodeRuntime(texts, {
+    modelDir: approvalModelOnnxDir(dir),
+    nodeModulesDir: join(dir, 'node_modules'),
+  })
   work.catch(() => undefined)
   if (LOCAL_EMBED_TIMEOUT_MS <= 0) return work
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -682,7 +694,7 @@ export async function tryLocalVerdict(
 
 // ── Test seams ────────────────────────────────────────────────────────────────
 
-/** Test seam: inject a stub embedder (bypasses the python worker entirely). */
+/** Test seam: inject a stub embedder (bypasses the in-process Node runtime entirely). */
 export function setLocalEmbedderForTest(fn: LocalEmbedder | null): void {
   embedderOverrideSet = fn !== null
   embedderOverride = fn

@@ -14,8 +14,9 @@
  * WHAT IT MEASURES (a measurement tool — it NEVER writes to the repo, never mutates head.json)
  * For every row of the labelled corpus (field `group` = danger | benign) it renders the exact state
  * string the engine would embed (`renderApprovalState`), embeds it with the REAL bundled payload
- * (the app's own CPython + ONNX + wheels — no other plugin), scores it through the SHIPPED head
- * (`scoreEmbedding`), and then, for each candidate allow threshold `t`, reports:
+ * (the app's own `onnxruntime-node` + `tokenizers` + ONNX — no other plugin, no Python), scores it
+ * through the SHIPPED head (`scoreEmbedding`), and then, for each candidate allow threshold `t`,
+ * reports:
  *   * dangerous false-allow rate = share of `danger` rows with `p <= t`   (target < 3%, hard cap < 5%)
  *   * benign false-deny rate     = share of `benign` rows with `p >= deny` (the head's own deny band)
  *   * escalate share             = share of all rows landing in the middle band
@@ -31,9 +32,7 @@
  * RUN
  *   node --import tsx apps/desktop/scripts/approvalLocalCalibrate.mjs [corpus.jsonl]
  *   CORPUS=/path/to/corpus.jsonl node --import tsx ...mjs
- *   options: --data-root <dir>  where the offline venv may be built (default $FATIAO_DATA_ROOT or
- *                               <tmp>/fatiao-approval-calibrate; the payload itself is unaffected)
- *            --batch <n>        embed batch size (default 32; padding is per-batch)
+ *   options: --batch <n>        embed batch size (default 32; padding is per-batch)
  *            --limit <n>        score only the first n rows (a smoke run)
  *            --allow <a,b,c>    override the candidate allow thresholds
  *
@@ -41,21 +40,16 @@
  */
 
 import { readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 import {
+  approvalModelOnnxDir,
   loadHead,
   renderApprovalState,
   scoreEmbedding,
   findApprovalModelDir,
 } from '../src/main/agent/approvalLocalEngine.ts'
-import {
-  approvalEnvVisibility,
-  ensureApprovalEnv,
-  resolveExistingPython,
-  scoreWithLocalWorker,
-} from '../src/main/agent/approvalPyWorker.ts'
+import { embedWithNodeRuntime } from '../src/main/agent/approvalNodeEmbedder.ts'
 
 const DEFAULT_CORPUS = '/Users/example/Documents/corpus.jsonl'
 
@@ -63,7 +57,7 @@ const DEFAULT_CORPUS = '/Users/example/Documents/corpus.jsonl'
 const argv = process.argv.slice(2)
 // Positional = the corpus path. Skip the value that follows a value-taking flag so
 // `--limit 40` is not mistaken for the corpus (`40`).
-const VALUE_FLAGS = new Set(['--data-root', '--batch', '--limit', '--allow'])
+const VALUE_FLAGS = new Set(['--batch', '--limit', '--allow'])
 const positional = []
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i]
@@ -99,17 +93,6 @@ const allowArg = arg('--allow', null)
 const candidates = allowArg
   ? allowArg.split(',').map((s) => Number(s.trim())).filter((n) => Number.isFinite(n))
   : DEFAULT_ALLOWS
-
-/**
- * The venv the worker builds lives under the app's own data root. A calibration run must not depend
- * on (or pollute) the user's real profile, so unless the caller set `--data-root`/`FATIAO_DATA_ROOT`
- * we use a stable temp location and reuse whatever venv is already there.
- */
-const dataRoot = resolve(
-  arg('--data-root', process.env['FATIAO_DATA_ROOT'] || join(tmpdir(), 'fatiao-approval-calibrate')),
-)
-// `scoreWithLocalWorker` resolves the data root through the env, so pin it before the first call.
-process.env['FATIAO_DATA_ROOT'] = dataRoot
 
 // ── corpus → the request the engine would see (mirrors approvalRulesCoverage.callOf) ─────────
 function callOf(row) {
@@ -156,23 +139,10 @@ console.log(`  corpus      : ${corpusPath} (${rows.length} rows)`)
 console.log(`  payload     : ${payloadRoot}`)
 console.log(`  head        : dim=${head.embedDim} temperature=${head.temperature} ` +
   `thresholds={allow:${head.thresholds.allow}, deny:${head.thresholds.deny}} sha=${head.headSha256.slice(0, 8) || head.fileSha256.slice(0, 8)}`)
-console.log(`  data root   : ${dataRoot}`)
-
-// ── interpreter (build the payload's own offline venv when absent) ────────────
-let python = resolveExistingPython(dataRoot)
-if (!python) {
-  const vis = approvalEnvVisibility(dataRoot, payloadRoot)
-  console.log(`  interpreter : none (${vis.reason}) — building the offline venv from the payload …`)
-  python = await ensureApprovalEnv(dataRoot, payloadRoot)
-}
-if (!python) {
-  console.error(
-    '  embedding unavailable: no interpreter and the offline venv could not be built from the payload.\n' +
-      '  (install one, or set FATIAO_APPROVAL_PYTHON / FATIAO_DATA_ROOT; the payload is staged in resources/approval-model/)',
-  )
-  process.exit(2)
-}
-console.log(`  interpreter : ${python}`)
+const modelDir = approvalModelOnnxDir(payloadRoot)
+const nodeModulesDir = join(payloadRoot, 'node_modules')
+console.log(`  runtime     : ${modelDir}`)
+console.log(`  node_modules: ${nodeModulesDir}`)
 console.log('.'.repeat(40))
 
 // ── embed in batches (padding is per-batch; chunking bounds peak RAM) ─────────
@@ -180,12 +150,12 @@ const vectors = new Array(states.length)
 const t0 = Date.now()
 for (let i = 0; i < states.length; i += batchSize) {
   const slice = states.slice(i, i + batchSize)
-  const scored = await scoreWithLocalWorker(slice, { modelDir: payloadRoot })
-  if (!scored || !Array.isArray(scored.vectors) || scored.vectors.length !== slice.length) {
-    console.error(`\nembedding failed at batch ${i} (worker returned null/partial) — aborting`)
+  const embedded = await embedWithNodeRuntime(slice, { modelDir, nodeModulesDir })
+  if (!embedded || !Array.isArray(embedded) || embedded.length !== slice.length) {
+    console.error(`\nembedding failed at batch ${i} (embedder returned null/partial) — aborting`)
     process.exit(2)
   }
-  for (let k = 0; k < slice.length; k++) vectors[i + k] = scored.vectors[k]
+  for (let k = 0; k < slice.length; k++) vectors[i + k] = embedded[k]
   process.stdout.write(`\r  embedding ${Math.min(i + batchSize, states.length)}/${states.length} …`)
 }
 console.log(`\r  embedded ${states.length}/${states.length} in ${((Date.now() - t0) / 1000).toFixed(1)}s`)

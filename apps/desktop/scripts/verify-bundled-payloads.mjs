@@ -24,7 +24,6 @@ import { createHash } from 'node:crypto'
 import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { inflateRawSync } from 'node:zlib'
 import { checkEngineHelper } from './lib/payloadExecBits.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -53,9 +52,10 @@ const ENGINE_PREFIX = '@deepseek-ai/libreoffice-kit'
 const officeRoot = argDir >= 0 ? join(root, 'office') : join(REPO, 'apps', 'desktop', 'resources', 'office')
 // The approval payload is not a plugin either: `resources/approval-model/` is its own extraResources
 // entry (→ <resources>/approval-model), holding the self-contained EmbeddingGemma-300M q8 ONNX
-// model, a CPython runtime tarball per shipped target and that target's wheel set. Same contract as
-// the office engine: a build that forgot `stage-approval-model.mjs` must fail HERE, not ship a
-// directory whose only failure mode is a silent escalation on the user's machine.
+// model, the fitted head, the golden vectors, and the per-platform Node runtime (`node_modules/`,
+// staged by stage-approval-engine.mjs). Same contract as the office engine: a build that forgot
+// `stage-approval-model.mjs` must fail HERE, not ship a directory whose only failure mode is a
+// silent escalation on the user's machine.
 const approvalRoot = argDir >= 0 ? join(dirname(root), 'approval-model') : join(REPO, 'apps', 'desktop', 'resources', 'approval-model')
 /** Hand-written engine launchers live here (not a payload platform) — see officePlatforms(). */
 const ENGINE_BIN_DIR = 'bin'
@@ -305,210 +305,51 @@ if (office.error) {
 }
 
 /**
- * The approval payload's own requirement, stated INDEPENDENTLY of payload.json: the manifest is
- * verified, but a manifest that simply forgot a file must not pass. So the shipped targets and the
- * per-target wheel packages are re-derived here, and only then is the manifest used to prove the
- * bytes. Kept in sync with PLATFORMS/WHEELS in stage-approval-model.mjs by hand (the gate must not
- * import the stager's table — a stager that dropped a platform would otherwise shrink the gate).
+ * The approval payload's own requirement, stated INDEPENDENTLY of payload.json / the stager: the
+ * manifest is verified, but a manifest that simply forgot a file must not pass. So the shipped
+ * targets and the per-target native pair are re-derived here, and only then is the manifest used to
+ * prove the bytes. Kept in sync with stage-approval-engine.mjs by hand (the gate must not import the
+ * stager's table — a stager that dropped a platform would otherwise shrink the gate).
+ *
+ * The runtime is `onnxruntime-node` + `tokenizers` (no CPython, no wheels). Each shipped platform
+ * must contribute exactly one `bin/napi-v6/<os>/<arch>/onnxruntime_binding.node` and one
+ * `tokenizers.<plat>.node` under the payload's `node_modules/`; the payload is a single
+ * non-platform-scoped extraResources entry, so all five live together.
  */
 const APPROVAL = {
-  shipped: {
-    'darwin-arm64': { pbs: 'aarch64-apple-darwin', wheels: 'darwin-arm64' },
-    'win32-x64': { pbs: 'x86_64-pc-windows-msvc', wheels: 'win32-x64' },
-    'win32-arm64': { pbs: 'aarch64-pc-windows-msvc', wheels: 'win32-arm64' },
+  shipped: ['darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64', 'linux-x64'],
+  // platform → the npm bin tree `onnxruntime-node/dist/binding.js` requires by os+arch
+  // (`../bin/napi-v6/${process.platform}/${process.arch}/onnxruntime_binding.node`).
+  ortBin: {
+    'darwin-arm64': 'darwin/arm64',
+    'darwin-x64': 'darwin/x64',
+    'win32-x64': 'win32/x64',
+    'win32-arm64': 'win32/arm64',
+    'linux-x64': 'linux/x64',
+  },
+  // platform → the one prebuilt `tokenizers/index.js` picks for it.
+  tokenizersNative: {
+    'darwin-arm64': 'tokenizers.darwin-arm64.node',
+    'darwin-x64': 'tokenizers.darwin-x64.node',
+    'win32-x64': 'tokenizers.win32-x64-msvc.node',
+    'win32-arm64': 'tokenizers.win32-arm64-msvc.node',
+    'linux-x64': 'tokenizers.linux-x64-gnu.node',
   },
   modelDir: 'models/embeddinggemma-300m-q8',
   modelFiles: ['model_quantized.onnx', 'model_quantized.onnx_data', 'tokenizer.json'],
-  // The top-level packages the HOST asks pip for (`APPROVAL_EMBED_DEPS` + the pip bootstrap). The
-  // rest of each wheel directory is the transitive closure these drag in; the closure must be closed
-  // or `pip --no-index --find-links` cannot build the venv offline (issue #39-B).
-  wheelPackages: ['numpy', 'onnxruntime', 'tokenizers'],
-  wheelRoots: ['numpy', 'onnxruntime', 'tokenizers', 'setuptools', 'wheel'],
-  python: { version: '3.12', full: '3.12.14' },
-}
-
-// ── wheel-closure proof (issue #39-B) ─────────────────────────────────────────────────────────
-//
-// Same idea as `checkClosure()` in stage-approval-model.mjs, kept as a SEPARATE copy on purpose: a
-// build gate must not import the thing it guards (a stager with a broken closure table would
-// otherwise shrink its own gate). Node builtins only — a packaging gate must not need Python.
-// The build's wheel directory is used as pip's only index (`--find-links`, `--no-index`), so any
-// applicable dependency without a wheel beside it is an install that can only fail on a user's box.
-
-const canonicalWheelName = (s) => String(s).trim().toLowerCase().replace(/[-_.]+/g, '-')
-const wheelDistName = (file) => canonicalWheelName(String(file).replace(/\\/g, '/').split('/').pop().split('-')[0])
-
-/** Read `<name>.dist-info/METADATA` from a wheel using only node builtins (zip central directory). */
-function readWheelMetadata(path) {
-  const size = statSync(path).size
-  const fd = openSync(path, 'r')
-  try {
-    const tailLen = Math.min(size, 66_000)
-    const tail = Buffer.alloc(tailLen)
-    readSync(fd, tail, 0, tailLen, size - tailLen)
-    let eocd = -1
-    for (let i = tail.length - 22; i >= 0; i--) if (tail.readUInt32LE(i) === 0x06054b50) { eocd = i; break }
-    if (eocd < 0) throw new Error('not a zip (no end-of-central-directory)')
-    const count = tail.readUInt16LE(eocd + 10)
-    const cdSize = tail.readUInt32LE(eocd + 12)
-    const cdOff = tail.readUInt32LE(eocd + 16)
-    const cd = Buffer.alloc(cdSize)
-    readSync(fd, cd, 0, cdSize, cdOff)
-    let p = 0
-    for (let n = 0; n < count; n++) {
-      if (cd.readUInt32LE(p) !== 0x02014b50) throw new Error('bad central-directory header')
-      const method = cd.readUInt16LE(p + 10)
-      const compSize = cd.readUInt32LE(p + 20)
-      const nameLen = cd.readUInt16LE(p + 28)
-      const extraLen = cd.readUInt16LE(p + 30)
-      const commentLen = cd.readUInt16LE(p + 32)
-      const localOff = cd.readUInt32LE(p + 42)
-      const name = cd.subarray(p + 46, p + 46 + nameLen).toString('utf8')
-      p += 46 + nameLen + extraLen + commentLen
-      if (!/\.dist-info\/METADATA$/.test(name)) continue
-      const lh = Buffer.alloc(30)
-      readSync(fd, lh, 0, 30, localOff)
-      if (lh.readUInt32LE(0) !== 0x04034b50) throw new Error('bad local header')
-      const dataOff = localOff + 30 + lh.readUInt16LE(26) + lh.readUInt16LE(28)
-      const raw = Buffer.alloc(compSize)
-      readSync(fd, raw, 0, compSize, dataOff)
-      const text = (method === 0 ? raw : inflateRawSync(raw)).toString('utf8')
-      const out = { name: '', version: '', requires: [] }
-      for (const line of text.split(/\r?\n/)) {
-        if (line.startsWith('Name:')) out.name = line.slice(5).trim()
-        else if (line.startsWith('Version:')) out.version = line.slice(8).trim()
-        else if (line.startsWith('Requires-Dist:')) out.requires.push(line.slice(14).trim())
-      }
-      return out
-    }
-    throw new Error('no .dist-info/METADATA in wheel')
-  } finally {
-    closeSync(fd)
-  }
-}
-
-function markerTokens(src) {
-  const out = []
-  const re = /\s*(?:(?<str>"[^"]*"|'[^']*')|(?<op>==|!=|<=|>=|<|>)|(?<paren>[()])|(?<id>[A-Za-z_][A-Za-z0-9_]*))/y
-  let i = 0
-  while (i < src.length) {
-    re.lastIndex = i
-    const m = re.exec(src)
-    if (!m || m.index !== i) throw new Error(`unparsable marker near ${JSON.stringify(src.slice(i))}`)
-    const g = m.groups
-    out.push(g.str ? { t: 'str', v: g.str.slice(1, -1) } : g.op ? { t: 'op', v: g.op } : g.paren ? { t: g.paren } : { t: 'id', v: g.id })
-    i = re.lastIndex
-  }
-  return out
-}
-
-function wheelVersionCompare(a, b) {
-  const numeric = (s) => /^\d+(\.\d+)*$/.test(s)
-  if (numeric(a) && numeric(b)) {
-    const x = a.split('.').map(Number)
-    const y = b.split('.').map(Number)
-    for (let i = 0; i < Math.max(x.length, y.length); i++) {
-      const l = x[i] ?? 0
-      const r = y[i] ?? 0
-      if (l !== r) return l < r ? -1 : 1
-    }
-    return 0
-  }
-  return a === b ? 0 : a < b ? -1 : 1
-}
-
-const wheelCmpOp = (op, c) => (op === '==' ? c === 0 : op === '!=' ? c !== 0 : op === '<' ? c < 0 : op === '<=' ? c <= 0 : op === '>' ? c > 0 : op === '>=' ? c >= 0 : false)
-
-/** Evaluate one PEP 508 marker; an unknown variable THROWS (a dep we cannot rule out fails closed). */
-function wheelMarkerApplies(marker, env) {
-  if (!marker) return true
-  const toks = markerTokens(marker)
-  let pos = 0
-  const peek = () => toks[pos]
-  const eat = (t) => (toks[pos] && toks[pos].t === t ? toks[pos++] : null)
-  function atom() {
-    if (eat('(')) {
-      const v = orExpr()
-      if (!eat(')')) throw new Error('marker: unbalanced parentheses')
-      return v
-    }
-    const lhs = toks[pos++]
-    if (!lhs || lhs.t !== 'id') throw new Error('marker: expected a variable')
-    const op = toks[pos++]
-    if (!op || op.t !== 'op') throw new Error('marker: expected an operator')
-    const rhs = toks[pos++]
-    if (!rhs || rhs.t !== 'str') throw new Error('marker: expected a quoted value')
-    if (!(lhs.v in env)) throw new Error(`marker: unknown variable ${lhs.v}`)
-    return wheelCmpOp(op.v, wheelVersionCompare(String(env[lhs.v]), rhs.v))
-  }
-  function andExpr() {
-    let v = atom()
-    for (;;) {
-      const w = peek()
-      if (w && w.t === 'id' && w.v === 'and') { pos++; v = atom() && v } else return v
-    }
-  }
-  function orExpr() {
-    let v = andExpr()
-    for (;;) {
-      const w = peek()
-      if (w && w.t === 'id' && w.v === 'or') { pos++; v = andExpr() || v } else return v
-    }
-  }
-  const result = orExpr()
-  if (pos !== toks.length) throw new Error('marker: trailing tokens')
-  return result
-}
-
-function wheelRequires(path) {
-  const out = []
-  for (const spec of readWheelMetadata(path).requires) {
-    const semi = spec.indexOf(';')
-    const left = semi >= 0 ? spec.slice(0, semi) : spec
-    const marker = semi >= 0 ? spec.slice(semi + 1).trim() : null
-    if (marker && /(^|[^A-Za-z_])extra\s*==/.test(marker)) continue
-    const m = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(left)
-    if (m) out.push({ name: canonicalWheelName(m[1]), marker })
-  }
-  return out
-}
-
-function closureEnv(wheelPlatform) {
-  const win = wheelPlatform.startsWith('win32')
-  const machine = wheelPlatform.endsWith('arm64') ? (win ? 'ARM64' : 'arm64') : win ? 'AMD64' : 'x86_64'
-  return {
-    python_version: APPROVAL.python.version,
-    python_full_version: APPROVAL.python.full,
-    sys_platform: win ? 'win32' : 'darwin',
-    platform_system: win ? 'Windows' : 'Darwin',
-    os_name: win ? 'nt' : 'posix',
-    platform_machine: machine,
-    platform_python_implementation: 'CPython',
-    implementation_name: 'cpython',
-  }
-}
-
-/** Problems that make `wheelFiles` an INCOMPLETE offline closure for `wheelPlatform` (empty = closed). */
-function wheelClosureProblems(wheelFiles, wheelPlatform) {
-  const env = closureEnv(wheelPlatform)
-  const present = new Set(wheelFiles.map(wheelDistName))
-  const problems = []
-  for (const f of wheelFiles) {
-    const base = f.split('/').pop()
-    for (const r of wheelRequires(f)) {
-      let applies
-      try {
-        applies = wheelMarkerApplies(r.marker, env)
-      } catch (e) {
-        problems.push(`${base}: cannot evaluate marker on ${r.name} (${e.message})`)
-        continue
-      }
-      if (applies && !present.has(r.name)) {
-        problems.push(`${base} requires ${r.name}${r.marker ? ` [${r.marker}]` : ''} — no ${r.name} wheel is bundled`)
-      }
-    }
-  }
-  return problems
+  // Committed, git-side files the runtime cannot work without (never staged, never hashed into
+  // payload.json — they are their own tracked artifacts).
+  committed: ['head.json', 'embed-golden.json'],
+  // The GPU/DirectML execution-provider files that must NEVER ride along: the engine asks for the
+  // CPU EP only, and these are the bulk of a >400 MB payload. Stated as a regex list so the check
+  // is on the bytes, not on a manifest that could omit them.
+  forbidden: [
+    /libonnxruntime_providers_cuda\.(so|dll|dylib)$/i,
+    /libonnxruntime_providers_tensorrt\.(so|dll|dylib)$/i,
+    /DirectML\.dll$/i,
+    /dxcompiler\.dll$/i,
+    /dxil\.dll$/i,
+  ],
 }
 
 async function checkApprovalModel() {
@@ -517,33 +358,48 @@ async function checkApprovalModel() {
   if (!existsSync(approvalRoot)) {
     return { problems: [`not staged — run: node apps/desktop/scripts/stage-approval-model.mjs`], facts }
   }
-  // The two git-side files the payload cannot work without (the worker itself and the fitted head).
-  for (const rel of ['embed_worker.py', 'head.json']) {
+  // The git-side files the payload cannot work without (the fitted head and the golden corpus).
+  for (const rel of APPROVAL.committed) {
     if (!existsSync(join(approvalRoot, rel))) problems.push(`missing ${rel} (it is committed, not staged)`)
   }
   for (const f of APPROVAL.modelFiles) {
     if (!existsSync(join(approvalRoot, APPROVAL.modelDir, f))) problems.push(`missing ${APPROVAL.modelDir}/${f}`)
   }
-  for (const [platform, spec] of Object.entries(APPROVAL.shipped)) {
-    const tarballs = existsSync(join(approvalRoot, 'runtime'))
-      ? readdirSync(join(approvalRoot, 'runtime')).filter((f) => f.endsWith('.tar.gz') && f.includes(spec.pbs))
-      : []
-    if (!tarballs.length) problems.push(`runtime/: no CPython tarball for ${platform} (${spec.pbs})`)
-    const wheelDir = join(approvalRoot, 'wheels', spec.wheels)
-    const wheelFiles = existsSync(wheelDir) ? readdirSync(wheelDir).filter((f) => f.endsWith('.whl')).map((f) => join(wheelDir, f)) : []
-    for (const pkg of APPROVAL.wheelPackages) {
-      if (!wheelFiles.some((f) => f.split('/').pop().startsWith(`${pkg}-`))) problems.push(`wheels/${spec.wheels}/: no ${pkg} wheel`)
-    }
-    // The wheel directory is pip's ONLY index at install time (`--no-index --find-links`), so every
-    // applicable dependency must be satisfied from inside it (issue #39-B). A set that merely LOOKS
-    // complete (three top-level packages) installs online here and fails offline on a user's box.
-    if (wheelFiles.length) {
-      try {
-        for (const p of wheelClosureProblems(wheelFiles, spec.wheels)) {
-          problems.push(`wheels/${spec.wheels}/ is not a closed offline set: ${p}`)
-        }
-      } catch (e) {
-        problems.push(`wheels/${spec.wheels}/: could not read a wheel (${e.message})`)
+
+  // The Node runtime tree: `onnxruntime-node` + `onnxruntime-common` + `tokenizers`, resolved at
+  // runtime by ABSOLUTE path from this directory.
+  const nm = join(approvalRoot, 'node_modules')
+  if (!existsSync(join(nm, 'onnxruntime-node', 'package.json'))) problems.push('node_modules/onnxruntime-node/package.json missing')
+  if (!existsSync(join(nm, 'onnxruntime-common', 'package.json'))) problems.push('node_modules/onnxruntime-common/package.json missing')
+  if (!existsSync(join(nm, 'tokenizers', 'index.js'))) problems.push('node_modules/tokenizers/index.js missing')
+
+  // Per platform: the exact native pair. A build that staged only the machine it built on fails here
+  // for every other shipped target — the whole point of the 5-platform set.
+  const present = []
+  for (const platform of APPROVAL.shipped) {
+    const binding = join(nm, 'onnxruntime-node', 'bin', 'napi-v6', ...APPROVAL.ortBin[platform].split('/'), 'onnxruntime_binding.node')
+    if (!existsSync(binding)) problems.push(`node_modules/onnxruntime-node/bin/napi-v6/${APPROVAL.ortBin[platform]}/onnxruntime_binding.node missing (${platform})`)
+    const native = join(nm, 'tokenizers', APPROVAL.tokenizersNative[platform])
+    if (!existsSync(native)) problems.push(`node_modules/tokenizers/${APPROVAL.tokenizersNative[platform]} missing (${platform})`)
+    if (existsSync(binding) && existsSync(native)) present.push(platform)
+  }
+
+  // No GPU/DirectML provider file may have survived, and no native for a platform that is not
+  // shipped (a stray darwin-universal.node / the CUDA .so are both "the payload got fat").
+  if (existsSync(nm)) {
+    const tree = walkFiles(nm)
+    for (const rel of tree) {
+      for (const re of APPROVAL.forbidden) {
+        if (re.test(rel)) problems.push(`forbidden GPU/DirectML file in payload: node_modules/${rel}`)
+      }
+      if (rel.startsWith('tokenizers/') && rel.endsWith('.node')) {
+        const file = rel.slice('tokenizers/'.length)
+        if (!Object.values(APPROVAL.tokenizersNative).includes(file)) problems.push(`tokenizers native not shipped by any platform: node_modules/${rel}`)
+      }
+      const m = /^onnxruntime-node\/bin\/napi-v6\/([^/]+)\/([^/]+)\//.exec(rel)
+      if (m) {
+        const triple = `${m[1]}/${m[2]}`
+        if (!Object.values(APPROVAL.ortBin).includes(triple)) problems.push(`onnxruntime-node native not shipped by any platform: node_modules/${rel}`)
       }
     }
   }
@@ -561,7 +417,14 @@ async function checkApprovalModel() {
     }
   }
   if (manifest) {
-    if (manifest.schemaVersion !== 1) problems.push(`payload.json schemaVersion ${manifest.schemaVersion} != 1`)
+    if (manifest.schemaVersion !== 2) problems.push(`payload.json schemaVersion ${manifest.schemaVersion} != 2`)
+    if (!manifest.engine?.version?.ort || !manifest.engine?.version?.tokenizers) problems.push('payload.json engine.version (ort + tokenizers) missing')
+    if (!manifest.platforms || typeof manifest.platforms !== 'object') problems.push('payload.json platforms missing')
+    else {
+      const declared = Object.keys(manifest.platforms).sort()
+      const want = [...APPROVAL.shipped].sort()
+      if (declared.join(',') !== want.join(',')) problems.push(`payload.json platforms are [${declared.join(', ')}], expected [${want.join(', ')}]`)
+    }
     const entries = Object.entries(manifest.files ?? {})
     if (!entries.length) problems.push('payload.json files is empty')
     let bytes = 0
@@ -585,7 +448,8 @@ async function checkApprovalModel() {
     if (bad) problems.push(`${bad} file(s) do not match payload.json sha256/size (${firstBad})`)
     if (!problems.length) {
       facts.push(`${entries.length} files, ${(bytes / 1048576).toFixed(1)} MiB, sha256 verified`)
-      facts.push(`targets: ${Object.keys(APPROVAL.shipped).join(', ')}`)
+      facts.push(`platforms: ${present.join(', ')}`)
+      facts.push(`runtime: onnxruntime-node@${manifest.engine.version.ort} + tokenizers@${manifest.engine.version.tokenizers}`)
     }
   }
   return { problems, facts }

@@ -5,182 +5,93 @@
 // verify-bundled-payloads.mjs can gate a build that forgot this step.
 //
 // WHY THIS EXISTS
-// The local approval engine (`src/main/agent/approvalPyWorker.ts`) is designed to work with
-// NO network and NO other plugin: the knowledge pack is user-uninstallable, so nothing under
-// `resources/plugins/**` may be load-bearing for it. The payload therefore carries everything:
+// The local approval engine (`src/main/agent/approvalLocalEngine.ts` +
+// `approvalNodeEmbedder.ts`) works with NO network and NO other plugin: the knowledge pack is
+// user-uninstallable, so nothing under `resources/plugins/**` may be load-bearing for it. The
+// payload therefore carries everything:
 //
 //   models/embeddinggemma-300m-q8/    the q8 ONNX graph + its external-data sidecar + tokenizer
-//   runtime/                          one CPython (python-build-standalone) tarball per shipped target
-//   wheels/<platform>/                the COMPLETE offline dependency closure of
-//                                     onnxruntime + numpy + tokenizers (+ the pip bootstrap
-//                                     setuptools/wheel) for that target — see CLOSURE_ROOTS
-//   embed_worker.py                   the self-contained JSONL worker (git)
+//   node_modules/                     the per-platform Node runtime (onnxruntime-node + tokenizers),
+//                                     staged by stage-approval-engine.mjs — see below
 //   head.json                         the fitted logistic head (git; another owner edits it)
+//   embed-golden.json                 reference vectors + the equivalence corpus (git)
 //   payload.json                      THIS script's output: bytes + sha256 per payload file
 //
-// The heavy assets are gitignored (they are ~330 MB of model + ~110 MB of runtime + ~150 MB of
-// wheels and exist only in the working tree). A clean clone therefore has an EMPTY payload, and a
+// The heavy assets are gitignored (they are ~315 MB of model + ~30-44 MB of Node runtime per
+// platform and exist only in the working tree). A clean clone therefore has an EMPTY payload, and a
 // build that skipped this step would ship a hollow directory that only fails on a user's machine —
 // `verify-bundled-payloads.mjs` refuses that build, and payload.json is the list it verifies.
 //
-// WHEEL SET = A CLOSED DEPENDENCY GRAPH (issue #39-B)
-// The host builds its venv with `pip install --no-index --find-links <wheels/<platform>>` (see
-// `ensureApprovalEnv` in src/main/agent/approvalPyWorker.ts): the wheel directory IS the only index,
-// so every transitive dependency must be staged beside its dependant or the install fails offline.
-// Staging only the three top-level packages was the bug — pip then needed flatbuffers + protobuf +
-// packaging (onnxruntime) and huggingface-hub → httpx/anyio/… + hf-xet (tokenizers), and silently
-// fell back to the network. `checkClosure()` below PROVES the staged set is complete before this
-// script writes the manifest, and `verify-bundled-payloads.mjs` re-proves it off the packaged
-// bytes; an incomplete set fails the build instead of a user's first verdict.
+// THE RUNTIME IS NO LONGER PYTHON (why this script shrank)
+// It used to stage a CPython (python-build-standalone) tarball and a FULL OFFLINE pip wheel closure
+// per target; the host then built a venv and spawned `embed_worker.py`. That shipped no Linux and
+// no darwin-x64 build, so the engine was inert there. The engine now runs in-process on
+// `onnxruntime-node` + `tokenizers` (N-API prebuilds, no interpreter, no venv, no install gate),
+// staged per platform by `stage-approval-engine.mjs`. This script delegates to that stager and then
+// manifests whatever is on disk; there is no Python, no wheel closure and no CPython tarball left.
 //
 //   node apps/desktop/scripts/stage-approval-model.mjs                 # stage (idempotent) + write payload.json
 //   node apps/desktop/scripts/stage-approval-model.mjs --check         # verify only, write nothing
-//   node apps/desktop/scripts/stage-approval-model.mjs --download      # allow network for what is missing
-//   node apps/desktop/scripts/stage-approval-model.mjs --model-src <dir> --runtime-src <dir> --wheels-src <dir>
+//   node apps/desktop/scripts/stage-approval-model.mjs --download      # allow network for the model
+//   node apps/desktop/scripts/stage-approval-model.mjs --model-src <dir>
+//   node apps/desktop/scripts/stage-approval-model.mjs --engine-platforms darwin-arm64,win32-x64
 //   node apps/desktop/scripts/stage-approval-model.mjs --check --resources <packaged resources dir>
 //
-// Local sources, in order (there is NO default source: nothing here reads another plugin's tree —
-// the payload is the host's own copy, so re-staging must be told where to read bytes from):
-//   model   : --model-src (the dev machine usually has an export at
-//             <dataRoot>/knowledge/models/embeddinggemma-300m-onnx)
-//   runtime : --runtime-src (a directory holding the CPython tarballs)
-//   wheels  : --wheels-src  (a directory holding the wheels)
-// With --download, whatever is missing is fetched from HuggingFace
-// (onnx-community/embeddinggemma-300m-ONNX), github astral-sh/python-build-standalone and PyPI.
+// Local sources: `--model-src` (a directory holding the model files). With --download the model is
+// fetched from HuggingFace (onnx-community/embeddinggemma-300m-ONNX); the Node runtime is always
+// staged from the repo's own node_modules (stage-approval-engine.mjs), never downloaded.
 //
 // Exit 0 = payload complete (--check: nothing missing/mismatched), 1 = something is wrong.
 
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { closeSync, createReadStream, createWriteStream, openSync, readSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { createReadStream, createWriteStream } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { dirname, join, relative, resolve } from 'node:path'
-import { homedir } from 'node:os'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
-import { inflateRawSync } from 'node:zlib'
 
-const SCRIPT_VERSION = '1.0.0'
+const SCRIPT_VERSION = '2.0.0'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '..', '..', '..')
 const APP = resolve(HERE, '..')
 const DEFAULT_OUT = join(APP, 'resources', 'approval-model')
+const ENGINE_STAGER = join(HERE, 'stage-approval-engine.mjs')
 
 const MODEL_SUBDIR = 'models/embeddinggemma-300m-q8'
 const MODEL_FILES = ['model_quantized.onnx', 'model_quantized.onnx_data', 'tokenizer.json']
 
-// The three targets fatiao ships (mac arm64 + win x64/arm64). Same PBS release the knowledge pack
-// and the deleted decisions pack used, so the two packs cannot drift onto different interpreters.
-const PBS_RELEASE = '20260825'
-const PY_VER = '3.12.14'
-const PLATFORMS = {
-  'darwin-arm64': { pbs: 'aarch64-apple-darwin', wheels: 'darwin-arm64' },
-  'win32-x64': { pbs: 'x86_64-pc-windows-msvc', wheels: 'win32-x64' },
-  'win32-arm64': { pbs: 'aarch64-pc-windows-msvc', wheels: 'win32-arm64' },
+/**
+ * The five targets the user fixed for the approval engine. The runtime for each is staged by
+ * `stage-approval-engine.mjs`; this script only checks it is present and manifests it.
+ */
+const PLATFORMS = ['darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64', 'linux-x64']
+
+/** platform → the native pair the staged tree must hold (mirrors stage-approval-engine.mjs). */
+const ORT_BIN = {
+  'darwin-arm64': 'darwin/arm64',
+  'darwin-x64': 'darwin/x64',
+  'win32-x64': 'win32/x64',
+  'win32-arm64': 'win32/arm64',
+  'linux-x64': 'linux/x64',
 }
-const tarballName = (pbs) => `cpython-${PY_VER}+${PBS_RELEASE}-${pbs}-install_only.tar.gz`
-
-// The packages the HOST asks pip to install (approvalPyWorker.ts `APPROVAL_EMBED_DEPS` + the pip
-// bootstrap). Everything else in a wheel set is a transitive dependency that must ride along.
-const CLOSURE_ROOTS = ['numpy', 'onnxruntime', 'tokenizers', 'setuptools', 'wheel']
-
-// Python release the target wheels were resolved for (the PEP 508 environment the completeness
-// proof evaluates markers against: `python_version`, `sys_platform`, `platform_system`, …).
-const CLOSURE_PY = { version: '3.12', full: '3.12.14' }
-
-// Exact wheel filenames = the COMPLETE offline dependency closure per target (issue #39-B). These
-// were resolved with `uv pip compile --python-platform <target>` (target-marker aware; pip's
-// `--platform` is not — it wrongly drops e.g. colorama) and then re-verified by an offline
-// `pip install --no-index --find-links <dir>` of the roots. `checkClosure()` below is what keeps
-// this honest: dropping any line makes the staged set fail its own proof.
-//
-// `onnxruntime` ships two macOS wheels on purpose: 1.23.2 is the last release with a macOS-13 wheel,
-// 1.30.0 the first with win_arm64 — pip picks by platform tag, so both stay. 1.23.2 also pulls
-// sympy + coloredlogs (→ mpmath, humanfriendly), which 1.30.0 dropped; those two extra branches are
-// why darwin-arm64's set is larger than the Windows ones.
-const WHEELS = {
-  'darwin-arm64': [
-    'anyio-4.15.1-py3-none-any.whl',
-    'certifi-2026.7.22-py3-none-any.whl',
-    'click-8.5.0-py3-none-any.whl',
-    'coloredlogs-15.0.1-py2.py3-none-any.whl',
-    'filelock-4.0.9-py3-none-any.whl',
-    'flatbuffers-25.12.19-py2.py3-none-any.whl',
-    'fsspec-2026.9.0-py3-none-any.whl',
-    'h11-0.16.0-py3-none-any.whl',
-    'hf_xet-1.6.0-cp38-abi3-macosx_11_0_arm64.whl',
-    'httpcore-1.0.9-py3-none-any.whl',
-    'httpx-0.28.1-py3-none-any.whl',
-    'huggingface_hub-1.33.0-py3-none-any.whl',
-    'humanfriendly-10.0-py2.py3-none-any.whl',
-    'idna-3.20-py3-none-any.whl',
-    'mpmath-1.3.0-py3-none-any.whl',
-    'numpy-2.5.3-cp312-cp312-macosx_11_0_arm64.whl',
-    'onnxruntime-1.23.2-cp312-cp312-macosx_13_0_arm64.whl',
-    'onnxruntime-1.30.0-cp312-cp312-macosx_14_0_arm64.whl',
-    'packaging-26.3-py3-none-any.whl',
-    'protobuf-7.36.2-cp310-abi3-macosx_10_9_universal2.whl',
-    'pyyaml-6.0.3-cp312-cp312-macosx_11_0_arm64.whl',
-    'setuptools-84.0.0-py3-none-any.whl',
-    'sympy-1.14.0-py3-none-any.whl',
-    'tokenizers-0.23.2-cp310-abi3-macosx_11_0_arm64.whl',
-    'tqdm-4.70.1-py3-none-any.whl',
-    'typing_extensions-4.16.0-py3-none-any.whl',
-    'wheel-0.48.0-py3-none-any.whl',
-  ],
-  'win32-x64': [
-    'anyio-4.15.1-py3-none-any.whl',
-    'certifi-2026.7.22-py3-none-any.whl',
-    'click-8.5.0-py3-none-any.whl',
-    'colorama-0.4.6-py2.py3-none-any.whl',
-    'filelock-4.0.9-py3-none-any.whl',
-    'flatbuffers-25.12.19-py2.py3-none-any.whl',
-    'fsspec-2026.9.0-py3-none-any.whl',
-    'h11-0.16.0-py3-none-any.whl',
-    'hf_xet-1.6.0-cp38-abi3-win_amd64.whl',
-    'httpcore-1.0.9-py3-none-any.whl',
-    'httpx-0.28.1-py3-none-any.whl',
-    'huggingface_hub-1.33.0-py3-none-any.whl',
-    'idna-3.20-py3-none-any.whl',
-    'numpy-2.5.3-cp312-cp312-win_amd64.whl',
-    'onnxruntime-1.30.0-cp312-cp312-win_amd64.whl',
-    'packaging-26.3-py3-none-any.whl',
-    'protobuf-7.36.2-cp310-abi3-win_amd64.whl',
-    'pyyaml-6.0.3-cp312-cp312-win_amd64.whl',
-    'setuptools-84.0.0-py3-none-any.whl',
-    'tokenizers-0.23.2-cp310-abi3-win_amd64.whl',
-    'tqdm-4.70.1-py3-none-any.whl',
-    'typing_extensions-4.16.0-py3-none-any.whl',
-    'wheel-0.48.0-py3-none-any.whl',
-  ],
-  'win32-arm64': [
-    'anyio-4.15.1-py3-none-any.whl',
-    'certifi-2026.7.22-py3-none-any.whl',
-    'click-8.5.0-py3-none-any.whl',
-    'colorama-0.4.6-py2.py3-none-any.whl',
-    'filelock-4.0.9-py3-none-any.whl',
-    'flatbuffers-25.12.19-py2.py3-none-any.whl',
-    'fsspec-2026.9.0-py3-none-any.whl',
-    'h11-0.16.0-py3-none-any.whl',
-    'hf_xet-1.6.0-cp38-abi3-win_arm64.whl',
-    'httpcore-1.0.9-py3-none-any.whl',
-    'httpx-0.28.1-py3-none-any.whl',
-    'huggingface_hub-1.33.0-py3-none-any.whl',
-    'idna-3.20-py3-none-any.whl',
-    'numpy-2.5.3-cp312-cp312-win_arm64.whl',
-    'onnxruntime-1.30.0-cp312-cp312-win_arm64.whl',
-    'packaging-26.3-py3-none-any.whl',
-    'protobuf-7.36.2-py3-none-any.whl',
-    'pyyaml-6.0.3-cp312-cp312-win_arm64.whl',
-    'setuptools-84.0.0-py3-none-any.whl',
-    'tokenizers-0.23.2-cp310-abi3-win_arm64.whl',
-    'tqdm-4.70.1-py3-none-any.whl',
-    'typing_extensions-4.16.0-py3-none-any.whl',
-    'wheel-0.48.0-py3-none-any.whl',
-  ],
+const TOKENIZERS_FILE = {
+  'darwin-arm64': 'tokenizers.darwin-arm64.node',
+  'darwin-x64': 'tokenizers.darwin-x64.node',
+  'win32-x64': 'tokenizers.win32-x64-msvc.node',
+  'win32-arm64': 'tokenizers.win32-arm64-msvc.node',
+  'linux-x64': 'tokenizers.linux-x64-gnu.node',
 }
-/** The wheel packages every shipped platform must carry (the host installs exactly these). */
-const WHEEL_PKGS = ['numpy', 'onnxruntime', 'tokenizers']
+
+/** Files that must never appear in the payload (GPU/DirectML providers the engine never loads). */
+const FORBIDDEN_FILE_RE = [
+  /libonnxruntime_providers_cuda\.(so|dll|dylib)$/i,
+  /libonnxruntime_providers_tensorrt\.(so|dll|dylib)$/i,
+  /DirectML\.dll$/i,
+  /dxcompiler\.dll$/i,
+  /dxil\.dll$/i,
+]
 
 const HF_BASE = 'https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/resolve/main'
 
@@ -212,7 +123,7 @@ async function fetchTo(url, dest) {
 /**
  * First existing file for a payload-relative name under the given source directories, or null.
  * Both the payload-relative path and the bare filename are tried, so a source may be another
- * payload root (`<dir>/wheels/darwin-arm64/x.whl`) or a flat directory of the same files.
+ * payload root or a flat directory of the same files.
  */
 function findIn(dirs, rel) {
   const base = rel.split('/').pop()
@@ -226,219 +137,16 @@ function findIn(dirs, rel) {
 }
 
 /**
- * Explicit local sources only. Deliberately NO default that points into another plugin's tree:
- * the host owns this payload, and a stager that silently topped it up from `resources/plugins/**`
- * would hide exactly the dependency this change removes. `--download` is the other way to get bytes.
+ * Explicit local sources only. Deliberately NO default that points into another plugin's tree: the
+ * host owns this payload, and a stager that silently topped it up from `resources/plugins/**` would
+ * hide exactly the dependency this design removes. `--download` is the other way to get bytes.
  */
 const modelSources = () => [arg('--model-src')]
-const runtimeSources = () => [arg('--runtime-src')]
-const wheelSources = () => [arg('--wheels-src')]
-
-// ── wheel-closure proof (issue #39-B) ─────────────────────────────────────────────────────────
-//
-// Read each wheel's OWN `Requires-Dist` metadata (node builtins only — a build gate must not need a
-// Python toolchain) and assert every applicable dependency is satisfied by another staged wheel.
-// `pip install --no-index --find-links <dir>` treats that directory as its whole index, so a wheel
-// whose dependency is absent cannot install offline. `verify-bundled-payloads.mjs` re-runs this
-// same proof off the packaged bytes (the code is duplicated there on purpose: a gate must not
-// import the stager it guards).
-
-/** PEP 503-ish normalisation so `huggingface_hub`, `huggingface-hub` and `HuggingFace.Hub` match. */
-const canonicalName = (s) => String(s).trim().toLowerCase().replace(/[-_.]+/g, '-')
-const wheelDistName = (file) => canonicalName(String(file).replace(/\\/g, '/').split('/').pop().split('-')[0])
 
 /**
- * Read `<name>.dist-info/METADATA` out of a wheel with only node builtins: find the zip
- * end-of-central-directory, walk the central directory to the METADATA entry, then inflate its
- * local record. No dependency on a zip package (which would be a packaging-time install risk).
- */
-function readWheelMetadata(path) {
-  const size = statSync(path).size
-  const fd = openSync(path, 'r')
-  try {
-    const tailLen = Math.min(size, 66_000)
-    const tail = Buffer.alloc(tailLen)
-    readSync(fd, tail, 0, tailLen, size - tailLen)
-    let eocd = -1
-    for (let i = tail.length - 22; i >= 0; i--) if (tail.readUInt32LE(i) === 0x06054b50) { eocd = i; break }
-    if (eocd < 0) throw new Error('not a zip (no end-of-central-directory)')
-    const count = tail.readUInt16LE(eocd + 10)
-    const cdSize = tail.readUInt32LE(eocd + 12)
-    const cdOff = tail.readUInt32LE(eocd + 16)
-    const cd = Buffer.alloc(cdSize)
-    readSync(fd, cd, 0, cdSize, cdOff)
-    let p = 0
-    for (let n = 0; n < count; n++) {
-      if (cd.readUInt32LE(p) !== 0x02014b50) throw new Error('bad central-directory header')
-      const method = cd.readUInt16LE(p + 10)
-      const compSize = cd.readUInt32LE(p + 20)
-      const nameLen = cd.readUInt16LE(p + 28)
-      const extraLen = cd.readUInt16LE(p + 30)
-      const commentLen = cd.readUInt16LE(p + 32)
-      const localOff = cd.readUInt32LE(p + 42)
-      const name = cd.subarray(p + 46, p + 46 + nameLen).toString('utf8')
-      p += 46 + nameLen + extraLen + commentLen
-      if (!/\.dist-info\/METADATA$/.test(name)) continue
-      const lh = Buffer.alloc(30)
-      readSync(fd, lh, 0, 30, localOff)
-      if (lh.readUInt32LE(0) !== 0x04034b50) throw new Error('bad local header')
-      const dataOff = localOff + 30 + lh.readUInt16LE(26) + lh.readUInt16LE(28)
-      const raw = Buffer.alloc(compSize)
-      readSync(fd, raw, 0, compSize, dataOff)
-      const text = (method === 0 ? raw : inflateRawSync(raw)).toString('utf8')
-      const out = { name: '', version: '', requires: [] }
-      for (const line of text.split(/\r?\n/)) {
-        if (line.startsWith('Name:')) out.name = line.slice(5).trim()
-        else if (line.startsWith('Version:')) out.version = line.slice(8).trim()
-        else if (line.startsWith('Requires-Dist:')) out.requires.push(line.slice(14).trim())
-      }
-      return out
-    }
-    throw new Error('no .dist-info/METADATA in wheel')
-  } finally {
-    closeSync(fd)
-  }
-}
-
-// ── a tiny PEP 508 marker evaluator (and/or/parens/==,!=,<,<=,>,>=) ────────────────────────────
-// Enough for every marker the staged wheels carry (`python_version < "3.11"`,
-// `platform_system == "Windows"`, `platform_machine == "amd64" or …`). An unknown variable is an
-// ERROR, never a silent "false" — a marker we cannot evaluate must fail the gate, not skip a dep.
-
-function markerTokens(src) {
-  const out = []
-  const re = /\s*(?:(?<str>"[^"]*"|'[^']*')|(?<op>==|!=|<=|>=|<|>)|(?<paren>[()])|(?<id>[A-Za-z_][A-Za-z0-9_]*))/y
-  let i = 0
-  while (i < src.length) {
-    re.lastIndex = i
-    const m = re.exec(src)
-    if (!m || m.index !== i) throw new Error(`unparsable marker near ${JSON.stringify(src.slice(i))}`)
-    const g = m.groups
-    out.push(g.str ? { t: 'str', v: g.str.slice(1, -1) } : g.op ? { t: 'op', v: g.op } : g.paren ? { t: g.paren } : { t: 'id', v: g.id })
-    i = re.lastIndex
-  }
-  return out
-}
-
-function versionCompare(a, b) {
-  const numeric = (s) => /^\d+(\.\d+)*$/.test(s)
-  if (numeric(a) && numeric(b)) {
-    const x = a.split('.').map(Number)
-    const y = b.split('.').map(Number)
-    for (let i = 0; i < Math.max(x.length, y.length); i++) {
-      const l = x[i] ?? 0
-      const r = y[i] ?? 0
-      if (l !== r) return l < r ? -1 : 1
-    }
-    return 0
-  }
-  return a === b ? 0 : a < b ? -1 : 1
-}
-
-const cmpOp = (op, c) => (op === '==' ? c === 0 : op === '!=' ? c !== 0 : op === '<' ? c < 0 : op === '<=' ? c <= 0 : op === '>' ? c > 0 : op === '>=' ? c >= 0 : false)
-
-/** Evaluate one PEP 508 marker against `env` (a plain variable→string map). */
-function markerApplies(marker, env) {
-  if (!marker) return true
-  const toks = markerTokens(marker)
-  let pos = 0
-  const peek = () => toks[pos]
-  const eat = (t) => (toks[pos] && toks[pos].t === t ? toks[pos++] : null)
-  function atom() {
-    if (eat('(')) {
-      const v = orExpr()
-      if (!eat(')')) throw new Error('marker: unbalanced parentheses')
-      return v
-    }
-    const lhs = toks[pos++]
-    if (!lhs || lhs.t !== 'id') throw new Error('marker: expected a variable')
-    const op = toks[pos++]
-    if (!op || op.t !== 'op') throw new Error('marker: expected an operator')
-    const rhs = toks[pos++]
-    if (!rhs || rhs.t !== 'str') throw new Error('marker: expected a quoted value')
-    if (!(lhs.v in env)) throw new Error(`marker: unknown variable ${lhs.v}`)
-    return cmpOp(op.v, versionCompare(String(env[lhs.v]), rhs.v))
-  }
-  function andExpr() {
-    let v = atom()
-    for (;;) {
-      const w = peek()
-      if (w && w.t === 'id' && w.v === 'and') { pos++; v = atom() && v } else return v
-    }
-  }
-  function orExpr() {
-    let v = andExpr()
-    for (;;) {
-      const w = peek()
-      if (w && w.t === 'id' && w.v === 'or') { pos++; v = andExpr() || v } else return v
-    }
-  }
-  const result = orExpr()
-  if (pos !== toks.length) throw new Error('marker: trailing tokens')
-  return result
-}
-
-/** The non-extra `Requires-Dist` entries of one wheel as { name, marker }. */
-function wheelRequires(path) {
-  const out = []
-  for (const spec of readWheelMetadata(path).requires) {
-    const semi = spec.indexOf(';')
-    const left = semi >= 0 ? spec.slice(0, semi) : spec
-    const marker = semi >= 0 ? spec.slice(semi + 1).trim() : null
-    if (marker && /(^|[^A-Za-z_])extra\s*==/.test(marker)) continue
-    const m = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(left)
-    if (m) out.push({ name: canonicalName(m[1]), marker })
-  }
-  return out
-}
-
-/** The PEP 508 environment for a payload wheel-set platform (`darwin-arm64` / `win32-x64` / …). */
-function closureEnv(wheelPlatform) {
-  const win = wheelPlatform.startsWith('win32')
-  const machine = wheelPlatform.endsWith('arm64') ? (win ? 'ARM64' : 'arm64') : win ? 'AMD64' : 'x86_64'
-  return {
-    python_version: CLOSURE_PY.version,
-    python_full_version: CLOSURE_PY.full,
-    sys_platform: win ? 'win32' : 'darwin',
-    platform_system: win ? 'Windows' : 'Darwin',
-    os_name: win ? 'nt' : 'posix',
-    platform_machine: machine,
-    platform_python_implementation: 'CPython',
-    implementation_name: 'cpython',
-  }
-}
-
-/**
- * Prove `wheelFiles` (absolute paths in ONE platform dir) is a complete offline closure for
- * `wheelPlatform`. Returns human-readable problems; empty = every dependency is satisfiable from
- * inside the set. Throws only if a wheel is unreadable/badly-formed (a hard staging error).
- */
-function closureProblems(wheelFiles, wheelPlatform) {
-  const env = closureEnv(wheelPlatform)
-  const present = new Set(wheelFiles.map(wheelDistName))
-  const problems = []
-  for (const f of wheelFiles) {
-    const base = f.split('/').pop()
-    for (const r of wheelRequires(f)) {
-      let applies
-      try {
-        applies = markerApplies(r.marker, env)
-      } catch (e) {
-        problems.push(`${base}: cannot evaluate marker on ${r.name} (${e.message})`)
-        continue
-      }
-      if (applies && !present.has(r.name)) {
-        problems.push(`${base} requires ${r.name}${r.marker ? ` [${r.marker}]` : ''} — no ${r.name} wheel is staged`)
-      }
-    }
-  }
-  return problems
-}
-
-/**
- * Resolve one payload file: already staged, else copy from a local source, else (with --download)
+ * Resolve one model file: already staged, else copy from a local source, else (with --download)
  * fetch it. `urlFn` is only called when a fetch is actually needed, so a normal run makes no
- * network request at all. Returns { rel, bytes, from } or throws with the reason it failed.
+ * network request at all.
  */
 async function materialise(out, rel, { sources, urlFn }) {
   const dest = join(out, rel)
@@ -454,7 +162,7 @@ async function materialise(out, rel, { sources, urlFn }) {
     const looked = sources.filter(Boolean)
     throw new Error(
       `missing ${rel}: ${looked.length ? `not found in ${looked.join(', ')}` : 'no local source was given'}. ` +
-        'Pass --model-src/--runtime-src/--wheels-src, or re-run with --download.',
+        'Pass --model-src, or re-run with --download.',
     )
   }
   const url = await urlFn()
@@ -462,93 +170,122 @@ async function materialise(out, rel, { sources, urlFn }) {
   return { rel, bytes: statSync(dest).size, from: url }
 }
 
-/** PyPI serves a file by its own filename; resolve the real URL through the JSON API. */
-async function resolveWheelUrl(filename) {
-  const [pkg, version] = filename.split('-')
-  const meta = await (await fetch(`https://pypi.org/pypi/${pkg}/${version}/json`)).json()
-  const hit = (meta.urls || []).find((u) => u.filename === filename)
-  if (!hit) throw new Error(`${pkg} ${version} has no published wheel named ${filename}`)
-  return hit.url
-}
-
 const fmtBytes = (n) => `${(n / 1048576).toFixed(1)} MiB`
 
-async function stage(out) {
+/** The engine platforms to stage: `--engine-platforms` (comma list) or all five. */
+function requestedPlatforms() {
+  const raw = arg('--engine-platforms')
+  if (!raw) return PLATFORMS
+  const list = raw.split(',').map((s) => s.trim()).filter(Boolean)
+  for (const p of list) if (!PLATFORMS.includes(p)) throw new Error(`unknown --engine-platforms entry "${p}" (accepted: ${PLATFORMS.join(', ')})`)
+  return list
+}
+
+/** Stage the model files, then the Node runtime for every requested platform. */
+async function stage(out, platforms) {
   const produced = []
   for (const f of MODEL_FILES) {
     const rel = `${MODEL_SUBDIR}/${f}`
     produced.push(await materialise(out, rel, { sources: modelSources(), urlFn: () => `${HF_BASE}/${f}?download=true` }))
   }
-  for (const spec of Object.values(PLATFORMS)) {
-    const name = tarballName(spec.pbs)
-    produced.push(
-      await materialise(out, `runtime/${name}`, {
-        sources: runtimeSources(),
-        urlFn: () => `https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_RELEASE}/${name}`,
-      }),
-    )
-    for (const whl of WHEELS[spec.wheels]) {
-      produced.push(
-        await materialise(out, `wheels/${spec.wheels}/${whl}`, {
-          sources: wheelSources(),
-          urlFn: async () => {
-            try {
-              return await resolveWheelUrl(whl)
-            } catch (e) {
-              throw new Error(`wheels/${spec.wheels}/${whl}: ${e.message}`)
-            }
-          },
-        }),
-      )
+  // The Node runtime is materialised by the dedicated stager, which also owns the platform slice
+  // (one `<os>/<arch>` tree per platform, the DirectML/GPU files dropped). It stages into `out`
+  // directly, so a missing engine package fails HERE rather than during packaging.
+  for (const platform of platforms) {
+    const res = spawnSync(process.execPath, [ENGINE_STAGER, '--platform', platform, '--out', out], { encoding: 'utf8', cwd: REPO })
+    if (res.status !== 0) {
+      throw new Error(`stage-approval-engine.mjs --platform ${platform} failed:\n${(res.stderr || res.stdout || '').trim()}`)
     }
+    produced.push({ rel: `node_modules (${platform})`, bytes: 0, from: 'stage-approval-engine.mjs' })
   }
   return produced
 }
 
-/** Every payload file, relative to `out`, sorted — the manifest's file set. */
-function payloadFiles(out) {
+/** Every payload file except the staged runtime, relative to `out`, sorted (the manifest's set). */
+function trackedFiles(out) {
   const out_ = []
-  for (const sub of ['models', 'runtime', 'wheels']) {
-    const dir = join(out, sub)
-    if (!existsSync(dir)) continue
-    const walk = (d) => {
-      for (const e of readdirSync(d, { withFileTypes: true })) {
-        const p = join(d, e.name)
-        if (e.isDirectory()) walk(p)
-        else if (e.isFile()) out_.push(relative(out, p).split('\\').join('/'))
-      }
-    }
-    walk(dir)
-  }
+  for (const rel of MODEL_FILES) out_.push(`${MODEL_SUBDIR}/${rel}`)
   return out_.sort()
 }
 
-/** The required file set implied by PLATFORMS + WHEELS + MODEL_FILES (independent of the tree). */
-function requiredFiles() {
-  const req = MODEL_FILES.map((f) => `${MODEL_SUBDIR}/${f}`)
-  for (const spec of Object.values(PLATFORMS)) {
-    req.push(`runtime/${tarballName(spec.pbs)}`)
-    for (const whl of WHEELS[spec.wheels]) req.push(`wheels/${spec.wheels}/${whl}`)
+/**
+ * Check the staged runtime for one platform: the binding `.node`, the core library and the
+ * tokenizers native must all be present, and nothing forbidden may have survived. Returns
+ * { problems, files } where `files` are payload-relative paths.
+ */
+function engineTreeFiles(root, platform) {
+  const problems = []
+  const ortDir = join(root, 'node_modules', 'onnxruntime-node', 'bin', 'napi-v6', ...ORT_BIN[platform].split('/'))
+  const binding = join(ortDir, 'onnxruntime_binding.node')
+  if (!existsSync(binding)) problems.push(`node_modules/onnxruntime-node/bin/napi-v6/${ORT_BIN[platform]}/onnxruntime_binding.node missing`)
+  const tokFile = join(root, 'node_modules', 'tokenizers', TOKENIZERS_FILE[platform])
+  if (!existsSync(tokFile)) problems.push(`node_modules/tokenizers/${TOKENIZERS_FILE[platform]} missing`)
+  if (!existsSync(join(root, 'node_modules', 'onnxruntime-node', 'package.json'))) problems.push('node_modules/onnxruntime-node/package.json missing')
+  if (!existsSync(join(root, 'node_modules', 'onnxruntime-common', 'package.json'))) problems.push('node_modules/onnxruntime-common/package.json missing')
+  return problems
+}
+
+/** Recursively list payload files under `dir` (relative to `dir`), sorted. */
+function walk(dir) {
+  const out_ = []
+  const rec = (d, prefix) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name)
+      const rel = prefix ? `${prefix}/${e.name}` : e.name
+      if (e.isDirectory()) rec(p, rel)
+      else if (e.isFile()) out_.push(rel)
+    }
   }
-  return req.sort()
+  rec(dir, '')
+  return out_.sort()
 }
 
 async function main() {
-  const out = resolve(arg('--resources') ?? arg('--out') ?? DEFAULT_OUT)
-  console.log(`approval payload ${out}${CHECK ? '  (--check: nothing will be written)' : ''}`)
+  const root = resolve(arg('--resources') ?? arg('--out') ?? DEFAULT_OUT)
+  console.log(`approval payload ${root}${CHECK ? '  (--check: nothing will be written)' : ''}`)
   const problems = []
 
+  const platforms = requestedPlatforms()
+
   if (!CHECK) {
-    const produced = await stage(out)
-    for (const p of produced) console.log(`  ${fmtBytes(p.bytes).padStart(9)}  ${p.rel}  ← ${p.from === 'staged' ? 'already staged' : p.from}`)
+    const produced = await stage(root, platforms)
+    for (const p of produced) {
+      if (p.rel.startsWith('node_modules')) console.log(`  ${''.padStart(9)}  ${p.rel}  ← ${p.from}`)
+      else console.log(`  ${fmtBytes(p.bytes).padStart(9)}  ${p.rel}  ← ${p.from === 'staged' ? 'already staged' : p.from}`)
+    }
   }
 
-  // 1. required set + byte/sha256 manifest
-  const req = requiredFiles()
+  // 1. the model + head/golden files (git-side, never staged) must be present
+  for (const f of MODEL_FILES) {
+    const rel = `${MODEL_SUBDIR}/${f}`
+    if (!existsSync(join(root, rel))) problems.push(`missing ${rel}`)
+  }
+  for (const rel of ['head.json', 'embed-golden.json']) {
+    if (!existsSync(join(root, rel))) problems.push(`missing ${rel} (it is committed, not staged)`)
+  }
+
+  // 2. the staged Node runtime: per platform, the exact native pair + core JS
+  const engineFilesList = []
+  for (const platform of platforms) {
+    const p = engineTreeFiles(root, platform)
+    for (const msg of p) problems.push(`${platform}: ${msg}`)
+  }
+  const nmDir = join(root, 'node_modules')
+  if (existsSync(nmDir)) {
+    for (const rel of walk(nmDir)) engineFilesList.push(`node_modules/${rel}`)
+  }
+  if (!engineFilesList.length) problems.push('node_modules/ is not staged (run stage-approval-engine.mjs for each platform)')
+  // 2b. no GPU/DirectML provider files may have survived
+  for (const rel of engineFilesList) {
+    if (FORBIDDEN_FILE_RE.some((re) => re.test(rel))) problems.push(`forbidden GPU/DirectML file in payload: ${rel}`)
+  }
+
+  // 3. bytes + sha256 manifest over everything that ships (model + node_modules + head/golden)
+  const allFiles = [...trackedFiles(root), ...engineFilesList, 'head.json', 'embed-golden.json'].sort()
   const files = {}
   let total = 0
-  for (const rel of req) {
-    const p = join(out, rel)
+  for (const rel of allFiles) {
+    const p = join(root, rel)
     if (!existsSync(p)) {
       problems.push(`missing ${rel}`)
       continue
@@ -557,53 +294,24 @@ async function main() {
     files[rel] = { bytes, sha256: await sha256(p) }
     total += bytes
   }
-  // 2. a staged payload must not hold files the manifest does not describe (drift/tamper)
-  const onDisk = payloadFiles(out)
-  for (const rel of onDisk) if (!files[rel]) problems.push(`unexpected file in the payload: ${rel}`)
 
-  // 3. per platform: tarball + every wheel package in the closure ROOTS (the top-level packages the
-  //    host asks pip for), plus a platform-tagged onnxruntime.
-  for (const [platform, spec] of Object.entries(PLATFORMS)) {
-    const names = onDisk.filter((f) => f.startsWith(`wheels/${spec.wheels}/`)).map((f) => f.split('/').pop())
-    for (const pkg of WHEEL_PKGS) {
-      if (!names.some((n) => n.startsWith(`${pkg}-`))) problems.push(`${spec.wheels}: no ${pkg} wheel`)
-    }
-    if (!names.some((n) => /onnxruntime-.*macosx|onnxruntime-.*win_/.test(n))) {
-      problems.push(`${spec.wheels}: no platform-tagged onnxruntime wheel`)
-    }
-    void platform
-  }
-
-  // 3b. the wheel set must be a CLOSED OFFLINE DEPENDENCY GRAPH (issue #39-B). An incomplete set
-  //     installs fine here (the dev box is online) and fails only on a user's machine — so prove it
-  //     now, off the bytes about to be shipped. A missing wheel means `pip --no-index --find-links`
-  //     cannot resolve it offline.
-  const closure = {}
-  for (const [platform, spec] of Object.entries(PLATFORMS)) {
-    const dir = join(out, 'wheels', spec.wheels)
-    if (!existsSync(dir)) {
-      problems.push(`wheels/${spec.wheels}/ is not staged`)
-      continue
-    }
-    const wheelFiles = readdirSync(dir).filter((n) => n.endsWith('.whl')).map((n) => join(dir, n))
-    let closureBs
+  // 4. the engine receipt must exist (the stager's provenance) and record the pinned versions
+  const receiptPath = join(root, 'receipt.json')
+  let receipt
+  if (!existsSync(receiptPath)) {
+    problems.push('receipt.json missing (run stage-approval-engine.mjs)')
+  } else {
     try {
-      closureBs = closureProblems(wheelFiles, spec.wheels)
+      receipt = JSON.parse(readFileSync(receiptPath, 'utf8'))
+      if (typeof receipt.ortVersion !== 'string') problems.push('receipt.json has no ortVersion')
+      if (typeof receipt.tokenizersVersion !== 'string') problems.push('receipt.json has no tokenizersVersion')
     } catch (e) {
-      problems.push(`wheels/${spec.wheels}/: could not read a wheel (${e.message})`)
-      continue
-    }
-    for (const p of closureBs) problems.push(`wheels/${spec.wheels}/ not a closed set: ${p}`)
-    closure[spec.wheels] = {
-      roots: CLOSURE_ROOTS,
-      python: CLOSURE_PY.full,
-      wheels: wheelFiles.length,
-      complete: closureBs.length === 0,
+      problems.push(`receipt.json is not valid JSON (${e.message})`)
     }
   }
 
-  const oldPath = join(out, 'payload.json')
-  let drift = []
+  const oldPath = join(root, 'payload.json')
+  const drift = []
   if (existsSync(oldPath)) {
     try {
       const prev = JSON.parse(readFileSync(oldPath, 'utf8'))
@@ -622,32 +330,33 @@ async function main() {
 
   if (problems.length) {
     console.log(`\nstage-approval-model: ${problems.length} problem(s)`)
-    for (const p of problems) console.log(`  - ${p}`)
+    for (const p of problems.slice(0, 20)) console.log(`  - ${p}`)
+    if (problems.length > 20) console.log(`  … +${problems.length - 20} more`)
     process.exit(1)
   }
 
   const manifest = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     script: 'stage-approval-model.mjs',
     scriptVersion: SCRIPT_VERSION,
     stagedAt: new Date().toISOString(),
     model: {
       dir: MODEL_SUBDIR,
       files: MODEL_FILES,
-      embedding: 'EmbeddingGemma-300M q8 ONNX, mean pooling + L2 normalization (max 2048 tokens)',
+      embedding: 'EmbeddingGemma-300M q8 ONNX, sentence_embedding output + L2 normalization (max 2048 tokens)',
+    },
+    engine: {
+      runtime: 'onnxruntime-node + tokenizers (in-process, no CPython/venv)',
+      version: receipt ? { ort: receipt.ortVersion, tokenizers: receipt.tokenizersVersion } : null,
+      stager: 'stage-approval-engine.mjs',
+      nodeModules: 'node_modules/',
     },
     platforms: Object.fromEntries(
-      Object.entries(PLATFORMS).map(([p, spec]) => [
+      platforms.map((p) => [
         p,
         {
-          python: PY_VER,
-          pbsTarget: spec.pbs,
-          runtime: `runtime/${tarballName(spec.pbs)}`,
-          wheels: WHEELS[spec.wheels],
-          // Why this exact set: the three host-requested packages + their ENTIRE transitive closure,
-          // so `pip --no-index --find-links wheels/<platform>` resolves offline (issue #39-B).
-          wheelRoots: CLOSURE_ROOTS,
-          wheelClosure: closure[spec.wheels] ?? null,
+          onnxruntimeBinding: `node_modules/onnxruntime-node/bin/napi-v6/${ORT_BIN[p]}/onnxruntime_binding.node`,
+          tokenizersNative: `node_modules/tokenizers/${TOKENIZERS_FILE[p]}`,
         },
       ]),
     ),
@@ -657,12 +366,13 @@ async function main() {
   }
 
   if (CHECK) {
-    console.log(`stage-approval-model --check: OK — ${manifest.fileCount} file(s), ${fmtBytes(total)}`)
+    console.log(`stage-approval-model --check: OK — ${manifest.fileCount} file(s), ${fmtBytes(total)}, platforms: ${platforms.join(', ')}`)
     if (drift.length) console.log(`  (payload.json note: ${drift.slice(0, 5).join(', ')}${drift.length > 5 ? ` … +${drift.length - 5}` : ''})`)
     return
   }
   writeFileSync(oldPath, `${JSON.stringify(manifest, null, 2)}\n`)
   console.log(`\nstage-approval-model: ${manifest.fileCount} file(s), ${fmtBytes(total)} → ${relative(REPO, oldPath) || oldPath}`)
+  console.log(`  platforms     ${platforms.join(', ')}`)
   if (drift.length) console.log(`  manifest drift vs the previous run: ${drift.slice(0, 8).join(', ')}${drift.length > 8 ? ` … +${drift.length - 8}` : ''}`)
 }
 
