@@ -31,29 +31,37 @@ function safeParse(html: string): Document | null {
   return null
 }
 
-// ── Exports ──
+// ── Parse cache ──
+//
+// Opening a deck used to parse the WHOLE document several times per render and then TWICE per
+// filmstrip thumbnail (thumbSrcDocFromPage re-parsed the page, and a second parse was thrown away).
+// A 40-slide deck = ~85 full parses before the first paint; the stage stayed blank long enough that
+// it read as "the deck was never generated". Every read-only helper now shares one memoized parse.
 
-/** True if HTML has ≥1 `section.slide`. */
-export function isHtmlDeck(html: string): boolean {
+const DOC_CACHE_MAX = 3
+const docCache = new Map<string, Document | null>()
+
+/** Memoized `safeParse`. Read-only callers share the document; NEVER mutate the result. */
+export function getDeckDoc(html: string): Document | null {
+  if (docCache.has(html)) {
+    const hit = docCache.get(html) ?? null
+    docCache.delete(html)
+    docCache.set(html, hit) // refresh LRU position
+    return hit
+  }
   const doc = safeParse(html)
-  if (!doc) return false
-  return doc.querySelectorAll('section.slide').length > 0
+  docCache.set(html, doc)
+  if (docCache.size > DOC_CACHE_MAX) {
+    const oldest = docCache.keys().next().value
+    if (oldest !== undefined) docCache.delete(oldest)
+  }
+  return doc
 }
 
-/** Number of `section.slide` elements. */
-export function countSlides(html: string): number {
-  const doc = safeParse(html)
-  if (!doc) return 0
-  return doc.querySelectorAll('section.slide').length
-}
-
-/** InnerHTML of &lt;head&gt; with &lt;script&gt; tags and &lt;meta http-equiv=refresh&gt; removed (styles/link kept). */
-export function extractHeadInnerHtml(html: string): string {
-  const doc = safeParse(html)
-  if (!doc) return ''
+function headInnerHtmlOf(doc: Document): string {
   const head = doc.head
   if (!head) return ''
-  // Clone so we don't mutate the original parse
+  // Clone so we don't mutate the shared parse
   const clone = head.cloneNode(true) as HTMLHeadElement
   stripScripts(clone)
   // Drop client-side redirects — meta refresh can navigate the preview iframe.
@@ -61,6 +69,101 @@ export function extractHeadInnerHtml(html: string): string {
     if ((m.getAttribute('http-equiv') ?? '').toLowerCase() === 'refresh') m.remove()
   })
   return clone.innerHTML
+}
+
+// ── Prepared deck (parsed sections + head html + canvas), memoized on the html string ──
+
+export interface DeckCanvas {
+  w: number
+  h: number
+}
+
+export interface PreparedDeck {
+  doc: Document | null
+  headHtml: string
+  slides: Element[]
+  canvas: DeckCanvas
+}
+
+const PREPARED_CACHE_MAX = 3
+const preparedCache = new Map<string, PreparedDeck>()
+
+/**
+ * Parse `html` at most once and derive everything the editor needs (head, slides, canvas).
+ * Per-slide srcdocs are then O(1) — no re-parse per thumbnail.
+ */
+export function prepareDeck(html: string): PreparedDeck {
+  const hit = preparedCache.get(html)
+  if (hit) {
+    preparedCache.delete(html)
+    preparedCache.set(html, hit) // refresh LRU position
+    return hit
+  }
+  const doc = getDeckDoc(html)
+  const prepared: PreparedDeck = {
+    doc,
+    headHtml: doc ? headInnerHtmlOf(doc) : '',
+    slides: doc ? Array.from(doc.querySelectorAll('section.slide')) : [],
+    canvas: detectCanvasIn(doc, html),
+  }
+  preparedCache.set(html, prepared)
+  if (preparedCache.size > PREPARED_CACHE_MAX) {
+    const oldest = preparedCache.keys().next().value
+    if (oldest !== undefined) preparedCache.delete(oldest)
+  }
+  return prepared
+}
+
+/**
+ * Design surface assumed by html-ppt / agent decks. Read from the DOM, not a text scan: the inlined
+ * runtime.js documents `<div class="deck" data-w="1080" data-h="1440">` in a comment, and a text
+ * scan once reported a 3:4 canvas for a 16:9 deck. Imported Office slides may still be 1280×720.
+ */
+function detectCanvasIn(doc: Document | null, html: string): DeckCanvas {
+  try {
+    if (doc) {
+      const deck = doc.querySelector('.deck')
+      if (deck) {
+        const w = Number(deck.getAttribute('data-w'))
+        const h = Number(deck.getAttribute('data-h'))
+        if (w > 0 && h > 0) return { w, h }
+        const style = deck.getAttribute('style') ?? ''
+        const mw = /(?:^|;)\s*width\s*:\s*(\d+)px/.exec(style)
+        const mh = /(?:^|;)\s*height\s*:\s*(\d+)px/.exec(style)
+        if (mw && mh) return { w: Number(mw[1]), h: Number(mh[1]) }
+      }
+      // .deck stylesheet rule with literal px only (the default var(--deck-w,1920px) must not match).
+      const css = Array.from(doc.querySelectorAll('style')).map((s) => s.textContent ?? '').join('\n')
+      const rule = /(?:^|\})\s*\.deck\s*\{([^}]*)\}/.exec(css)
+      if (rule) {
+        const w = /width\s*:\s*(\d+)px/.exec(rule[1])
+        const h = /height\s*:\s*(\d+)px/.exec(rule[1])
+        if (w && h) return { w: Number(w[1]), h: Number(h[1]) }
+      }
+    }
+    // Imported Office slides are authored inline at 1280x720 with no .deck wrapper.
+    if (/width:\s*1280px/i.test(html) && /height:\s*720px/i.test(html) && !/width:\s*1920px/i.test(html)) {
+      return { w: 1280, h: 720 }
+    }
+  } catch { /* fall through to the 16:9 default */ }
+  return { w: DECK_DESIGN_W, h: DECK_DESIGN_H }
+}
+
+// ── Exports ──
+
+/** True if HTML has ≥1 `section.slide`. */
+export function isHtmlDeck(html: string): boolean {
+  return prepareDeck(html).slides.length > 0
+}
+
+/** Number of `section.slide` elements. */
+export function countSlides(html: string): number {
+  return prepareDeck(html).slides.length
+}
+
+/** InnerHTML of &lt;head&gt; with &lt;script&gt; tags and &lt;meta http-equiv=refresh&gt; removed (styles/link kept). */
+export function extractHeadInnerHtml(html: string): string {
+  return prepareDeck(html).headHtml
 }
 
 /** Design surface assumed by html-ppt / agent decks. Imported Office slides may still be 1280×720 via inline styles. */
@@ -78,17 +181,13 @@ export const DECK_DESIGN_H = 1080
  * Returns '' if index OOB or parse fails.
  */
 export function buildSlideThumbSrcDoc(html: string, index: number): string {
-  const doc = safeParse(html)
-  if (!doc) return ''
-
-  const slides = doc.querySelectorAll('section.slide')
-  if (index < 0 || index >= slides.length) return ''
-
-  const section = slides[index].cloneNode(true) as HTMLElement
+  const prepared = prepareDeck(html)
+  const section = prepared.slides[index]
+  if (!section) return ''
   // Defense-in-depth: strip scripts, on* attrs, javascript: hrefs, iframe/object, meta refresh.
   // Callers sandbox the iframe; this is an extra layer in the srcDoc itself.
-  stripUnsafeOfficeHtml(section)
-  const headHtml = extractHeadInnerHtml(html)
+  const clone = section.cloneNode(true) as HTMLElement
+  stripUnsafeOfficeHtml(clone)
 
   const designW = DECK_DESIGN_W
   const designH = DECK_DESIGN_H
@@ -107,9 +206,78 @@ section.slide{
 
   return `<!DOCTYPE html>
 <html>
-<head>${headHtml}${thumbChrome}</head>
-<body>${section.outerHTML}</body>
+<head>${prepared.headHtml}${thumbChrome}</head>
+<body>${clone.outerHTML}</body>
 </html>`
+}
+
+// ── WebDeckEditor srcDoc builders (moved here so they can be probed without React) ──
+
+function deckThumbChrome(canvasW: number, canvasH: number, thumbW: number): string {
+  const scale = thumbW / canvasW
+  return `<style id="ft-webdeck-thumb-style">
+html,body{margin:0!important;padding:0!important;overflow:hidden!important;width:${canvasW}px!important;height:${canvasH}px!important}
+body{transform:scale(${scale});transform-origin:top left;width:${canvasW}px!important;height:${canvasH}px!important}
+section,.slide,.deck{box-sizing:border-box!important;width:${canvasW}px!important;height:${canvasH}px!important;min-height:${canvasH}px!important;margin:0!important;overflow:hidden!important;opacity:1!important;transform:none!important;position:relative!important;inset:auto!important}
+</style>`
+}
+
+function deckThumbShell(bodyHtml: string, headHtml: string, canvasW: number, canvasH: number, thumbW: number): string {
+  return `<!DOCTYPE html>\n<html><head>${headHtml}${deckThumbChrome(canvasW, canvasH, thumbW)}</head><body>${bodyHtml}</body></html>`
+}
+
+/**
+ * Thumbnail srcDoc from an already-parsed page section. O(1) — the section is cloned and sanitized,
+ * never re-parsed. `headHtml` is the precomputed prepared-deck head.
+ */
+export function thumbSrcDocFromSection(
+  section: Element,
+  headHtml: string,
+  canvasW: number,
+  canvasH: number,
+  thumbW: number,
+): string {
+  const clone = section.cloneNode(true) as HTMLElement
+  stripUnsafeOfficeHtml(clone)
+  return deckThumbShell(clone.outerHTML, headHtml, canvasW, canvasH, thumbW)
+}
+
+/** Fallback for the single "whole body is the page" shape, where there is no section element. */
+export function thumbSrcDocFromPage(
+  pageHtml: string,
+  headHtml: string,
+  canvasW: number,
+  canvasH: number,
+  thumbW: number,
+): string {
+  const d = new DOMParser().parseFromString(`<html><head></head><body>${pageHtml}</body></html>`, 'text/html')
+  // strip scripts/unsafe from body content
+  stripUnsafeOfficeHtml(d.body)
+  stripScripts(d)
+  return deckThumbShell(d.body.innerHTML, headHtml, canvasW, canvasH, thumbW)
+}
+
+/** Full stage srcDoc for one static page (sanitized, forced visible + canvas-sized). */
+export function buildStageSrcDocForPage(pageOuterHtml: string, headHtml: string, canvasW: number, canvasH: number): string {
+  const d = new DOMParser().parseFromString(`<!DOCTYPE html><html><head>${headHtml}</head><body>${pageOuterHtml}</body></html>`, 'text/html')
+  stripUnsafeOfficeHtml(d)
+  stripScripts(d)
+  // inject stage editor style (hide non-active not needed since single page)
+  if (!d.getElementById('ft-webdeck-stage-style')) {
+    const st = d.createElement('style')
+    st.id = 'ft-webdeck-stage-style'
+    // A deck stylesheet hides .slide (opacity:0, only .is-active visible) and positions it
+    // absolutely. For a one-page canvas that leaves the stage blank, so force the single
+    // page visible, sized to the canvas and in flow.
+    // NO background here: an injected `html,body{background:var(--bg,#fff)!important}` overrode the
+    // deck's own `body{background:...}` whenever the deck names its tokens something else (measured:
+    // a deck with --ink/--ink2 kept its dark page in the PDF and lost it in the stage). The host
+    // canvas behind this iframe is white, which is the fallback for fragments that paint nothing.
+    st.textContent = 'html,body{margin:0!important;padding:0!important;overflow:hidden!important}'
+      + `section,.slide{box-sizing:border-box!important;width:${canvasW}px!important;height:${canvasH}px!important;min-height:${canvasH}px!important;margin:0!important;overflow:hidden!important;opacity:1!important;transform:none!important;position:relative!important;inset:auto!important;top:auto!important;left:auto!important;pointer-events:auto!important}`
+    d.head.appendChild(st)
+  }
+  return serializeIframeDocument(d)
 }
 
 /** Persist HTML from a live iframe without mutating it (keeps contenteditable). */

@@ -44,9 +44,9 @@ const STUBS = {
   './pluginManifest': stubExports(['readPluginManifestFile']),
   './pluginLocales': stubExports(['collectEnabledPluginLocales']),
   './pluginHost/registry': stubExports([
-    'getAnyPlugin',
     'getAnyPluginDetail',
     'listAllPlugins',
+    'removablePluginSlug',
     'removeAnyPlugin',
     'setAnyPluginEnabled',
   ]),

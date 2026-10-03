@@ -18,18 +18,36 @@ import {
   type HtmlPage,
 } from './htmlPages'
 import {
+  prepareDeck,
   serializeIframeDocument,
   stripEditorChrome,
   stripScripts,
   stripUnsafeOfficeHtml,
-  extractHeadInnerHtml,
+  thumbSrcDocFromSection,
+  thumbSrcDocFromPage,
+  buildStageSrcDocForPage,
 } from './deckHtml'
 
-const DESIGN_W = 1920
-const DESIGN_H = 1080
 const THUMB_W = 160
 const THUMB_W_NARROW = 96
+/** Thumbnails built synchronously on open; the rest hydrate on idle (see readyThumbs). */
+const THUMB_SYNC = 6
+const THUMB_IDLE_BATCH = 8
 const LIVE_SANDBOX = 'allow-scripts allow-modals allow-downloads'
+
+/** requestIdleCallback when the host has it, setTimeout otherwise. Returns a cancel fn. */
+function scheduleIdle(cb: () => void): () => void {
+  const g = globalThis as unknown as {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
+    cancelIdleCallback?: (handle: number) => void
+  }
+  if (typeof g.requestIdleCallback === 'function') {
+    const handle = g.requestIdleCallback(cb, { timeout: 200 })
+    return () => { try { g.cancelIdleCallback?.(handle) } catch { /* frame gone */ } }
+  }
+  const t = setTimeout(cb, 16)
+  return () => clearTimeout(t)
+}
 
 function isLiveDeckHtml(html: string): boolean {
   // LIVE means the html-ppt runtime is really present: it owns .slide.is-active and reacts to
@@ -39,41 +57,6 @@ function isLiveDeckHtml(html: string): boolean {
   if (!/<script/i.test(html)) return false
   return /initCanvasFit|__hpxReinit|html-ppt :: runtime/.test(html)
 }
-
-function detectCanvas(html: string): { w: number; h: number } {
-  // DOM, not a regex over the text: html-ppt's runtime.js is inlined into the deck and its
-  // documentation comment contains a literal `<div class="deck" data-w="1080" data-h="1440">`
-  // example. A text scan therefore reported a 3:4 canvas for a 16:9 deck, which rendered every
-  // page as a tall rectangle (measured live: thumbs 160x213, stage box 1080x1440).
-  try {
-    const doc = new DOMParser().parseFromString(html, 'text/html')
-    const deck = doc.querySelector('.deck')
-    if (deck) {
-      const w = Number(deck.getAttribute('data-w'))
-      const h = Number(deck.getAttribute('data-h'))
-      if (w > 0 && h > 0) return { w, h }
-      const style = deck.getAttribute('style') ?? ''
-      const mw = /(?:^|;)\s*width\s*:\s*(\d+)px/.exec(style)
-      const mh = /(?:^|;)\s*height\s*:\s*(\d+)px/.exec(style)
-      if (mw && mh) return { w: Number(mw[1]), h: Number(mh[1]) }
-    }
-    // .deck stylesheet rule with literal px only (the default var(--deck-w,1920px) must not match,
-    // it falls through to the 16:9 default below).
-    const css = Array.from(doc.querySelectorAll('style')).map((s) => s.textContent ?? '').join('\n')
-    const rule = /(?:^|\})\s*\.deck\s*\{([^}]*)\}/.exec(css)
-    if (rule) {
-      const w = /width\s*:\s*(\d+)px/.exec(rule[1])
-      const h = /height\s*:\s*(\d+)px/.exec(rule[1])
-      if (w && h) return { w: Number(w[1]), h: Number(h[1]) }
-    }
-    // Imported Office slides are authored inline at 1280x720 with no .deck wrapper.
-    if (/width:\s*1280px/i.test(html) && /height:\s*720px/i.test(html) && !/width:\s*1920px/i.test(html)) {
-      return { w: 1280, h: 720 }
-    }
-  } catch { /* fall through to the 16:9 default */ }
-  return { w: DESIGN_W, h: DESIGN_H }
-}
-
 
 /**
  * Bridge prepended into the live deck blob.
@@ -216,47 +199,6 @@ function isHtmlContent(c: ArtifactContent | null): c is HtmlContent {
   return c != null && c.type === 'html' && typeof (c as HtmlContent).html === 'string'
 }
 
-function thumbSrcDocFromPage(pageHtml: string, headHtml: string, canvasW: number, canvasH: number, thumbW: number): string {
-  const scale = thumbW / canvasW
-  const thumbChrome = `<style id="ft-webdeck-thumb-style">
-html,body{margin:0!important;padding:0!important;overflow:hidden!important;width:${canvasW}px!important;height:${canvasH}px!important}
-body{transform:scale(${scale});transform-origin:top left;width:${canvasW}px!important;height:${canvasH}px!important}
-section,.slide,.deck{box-sizing:border-box!important;width:${canvasW}px!important;height:${canvasH}px!important;min-height:${canvasH}px!important;margin:0!important;overflow:hidden!important;opacity:1!important;transform:none!important;position:relative!important;inset:auto!important}
-</style>`
-  // sanitize page html alone
-  const tmp = new DOMParser().parseFromString(pageHtml, 'text/html')
-  // pageHtml may be fragment; wrap via body.innerHTML
-  // Safer: parse pageHtml as doc then use its body inner
-  const d = new DOMParser().parseFromString(`<html><head></head><body>${pageHtml}</body></html>`, 'text/html')
-  // strip scripts/unsafe from body content
-  stripUnsafeOfficeHtml(d.body)
-  stripScripts(d)
-  // d.body.innerHTML now cleaned
-  return `<!DOCTYPE html>\n<html><head>${headHtml}${thumbChrome}</head><body>${d.body.innerHTML}</body></html>`
-}
-
-function buildStageSrcDocForPage(pageOuterHtml: string, headHtml: string, canvasW: number, canvasH: number): string {
-  const d = new DOMParser().parseFromString(`<!DOCTYPE html><html><head>${headHtml}</head><body>${pageOuterHtml}</body></html>`, 'text/html')
-  stripUnsafeOfficeHtml(d)
-  stripScripts(d)
-  // inject stage editor style (hide non-active not needed since single page)
-  if (!d.getElementById('ft-webdeck-stage-style')) {
-    const st = d.createElement('style')
-    st.id = 'ft-webdeck-stage-style'
-    // A deck stylesheet hides .slide (opacity:0, only .is-active visible) and positions it
-    // absolutely. For a one-page canvas that leaves the stage blank, so force the single
-    // page visible, sized to the canvas and in flow.
-    // NO background here: an injected `html,body{background:var(--bg,#fff)!important}` overrode the
-    // deck's own `body{background:...}` whenever the deck names its tokens something else (measured:
-    // a deck with --ink/--ink2 kept its dark page in the PDF and lost it in the stage). The host
-    // canvas behind this iframe is white, which is the fallback for fragments that paint nothing.
-    st.textContent = 'html,body{margin:0!important;padding:0!important;overflow:hidden!important}'
-      + `section,.slide{box-sizing:border-box!important;width:${canvasW}px!important;height:${canvasH}px!important;min-height:${canvasH}px!important;margin:0!important;overflow:hidden!important;opacity:1!important;transform:none!important;position:relative!important;inset:auto!important;top:auto!important;left:auto!important;pointer-events:auto!important}`
-    d.head.appendChild(st)
-  }
-  return serializeIframeDocument(d)
-}
-
 function persistEditedPageFromDoc(doc: Document): string {
   // persisted outerHTML of the edited section (first element in body)
   // clone + strip chrome
@@ -276,12 +218,19 @@ function persistEditedPageFromDoc(doc: Document): string {
 export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: WebDeckEditorProps): JSX.Element {
   const liveHtml = isHtmlContent(draft) ? draft.html : ''
   const isLive = isLiveDeckHtml(liveHtml)
-  const canvas = useMemo(() => detectCanvas(liveHtml), [liveHtml])
+  // ONE parse for the whole open path: head, canvas and the page list all come off this document.
+  const prepared = useMemo(() => prepareDeck(liveHtml), [liveHtml])
+  const canvas = prepared.canvas
   const [narrow, setNarrow] = useState(false)
   const thumbW = narrow ? THUMB_W_NARROW : THUMB_W
   const thumbH = Math.round((thumbW * canvas.h) / canvas.w)
-  const pages: HtmlPage[] = splitHtmlPages(liveHtml)
+  const pages: HtmlPage[] = useMemo(() => splitHtmlPages(liveHtml), [liveHtml])
   const n = pages.length
+  // First paint must not wait for N thumbnail srcdocs + N document loads: build THUMB_SYNC up
+  // front, hydrate the rest on idle. (The old path built all N synchronously, twice-parsing the
+  // whole document per thumbnail — the blank stage the user reported.)
+  const [readyThumbs, setReadyThumbs] = useState(THUMB_SYNC)
+  const [stageReady, setStageReady] = useState(false)
   const [selectedIndex, setSelectedIndex] = useState(0)
   const safeIdx = Math.min(selectedIndex, Math.max(0, n - 1))
   const [stageScale, setStageScale] = useState(1)
@@ -303,6 +252,20 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
   const commitRef = useRef<(kind: DraftKind) => void>(() => {})
   const dragFromRef = useRef<number | null>(null)
   const isLiveRef = useRef(isLive)
+
+  useEffect(() => {
+    setReadyThumbs(THUMB_SYNC)
+    setStageReady(false)
+  }, [liveHtml, isLive])
+
+  useEffect(() => {
+    if (readyThumbs >= n) return
+    let cancelled = false
+    const cancel = scheduleIdle(() => {
+      if (!cancelled) setReadyThumbs((c) => Math.min(n, c + THUMB_IDLE_BATCH))
+    })
+    return () => { cancelled = true; cancel() }
+  }, [readyThumbs, n])
 
   useEffect(() => { selectedIndexRef.current = selectedIndex }, [selectedIndex])
   useEffect(() => { setDraftRef.current = setDraft }, [setDraft])
@@ -430,10 +393,13 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
     }
   }, [flushPendingEdit])
 
-  // stage srcDoc: from current page
-  const headHtml = isHtmlContent(draft) ? extractHeadInnerHtml(draft.html) : ''
+  // stage srcDoc: from current page (memoized — it used to be rebuilt from a fresh parse on every render)
+  const headHtml = prepared.headHtml
   const curPageHtml = pages[safeIdx]?.outerHtml ?? ''
-  const liveStageSrcDoc = buildStageSrcDocForPage(curPageHtml, headHtml, canvas.w, canvas.h)
+  const liveStageSrcDoc = useMemo(
+    () => (isHtmlContent(draft) ? buildStageSrcDocForPage(curPageHtml, headHtml, canvas.w, canvas.h) : ''),
+    [draft, curPageHtml, headHtml, canvas.w, canvas.h],
+  )
   if (editingRef.current && frozenSrcDocRef.current === null) {
     frozenSrcDocRef.current = renderedSrcDocRef.current || liveStageSrcDoc
   }
@@ -443,6 +409,7 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
 
   const handleStageLoad = useCallback(() => {
     const iframe = stageRef.current
+    setStageReady(true)
     if (!iframe) return
     // LIVE decks run cross-origin (opaque sandbox) on purpose: there is nothing to strip and no
     // contentDocument to reach; sync travels over the bridge injected into the blob. After a
@@ -593,14 +560,26 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
               )}
             </div>
             <div style={{ width: thumbW, height: thumbH, overflow: 'hidden', borderRadius: 4, background: '#fff' }}>
-              <iframe
-                sandbox=""
-                srcDoc={thumbSrcDocFromPage(p.outerHtml, headHtml, canvas.w, canvas.h, thumbW)}
-                title={`Page ${i + 1}`}
-                width={thumbW}
-                height={thumbH}
-                style={{ width: thumbW, height: thumbH, border: 0, pointerEvents: 'none', display: 'block' }}
-              />
+              {i < readyThumbs ? (
+                <iframe
+                  sandbox=""
+                  srcDoc={p.element
+                    ? thumbSrcDocFromSection(p.element, headHtml, canvas.w, canvas.h, thumbW)
+                    : thumbSrcDocFromPage(p.outerHtml, headHtml, canvas.w, canvas.h, thumbW)}
+                  title={`Page ${i + 1}`}
+                  width={thumbW}
+                  height={thumbH}
+                  style={{ width: thumbW, height: thumbH, border: 0, pointerEvents: 'none', display: 'block' }}
+                />
+              ) : (
+                <div
+                  className="ft-webdeck-thumb-skeleton"
+                  aria-hidden
+                  style={{ width: thumbW, height: thumbH, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'linear-gradient(90deg,#f4f4f4,#e9e9e9,#f4f4f4)', color: '#bbb', fontSize: 11 }}
+                >
+                  {i + 1}
+                </div>
+              )}
             </div>
           </div>
         ))}
@@ -746,6 +725,15 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
                 onLoad={handleStageLoad}
                 style={{ width: canvas.w, height: canvas.h, transform: `scale(${stageScale})`, transformOrigin: 'top left', border: 0, position: 'absolute', top: 0, left: 0, background: '#fff' }}
               />
+            )}
+            {!stageReady && (
+              <div
+                className="ft-webdeck-stage-skeleton"
+                aria-hidden
+                style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#fff', color: '#999', fontSize: 13, pointerEvents: 'none' }}
+              >
+                {locale === 'zh' ? '正在打开…' : 'Opening…'}
+              </div>
             )}
           </div>
         </div>

@@ -11,9 +11,11 @@ import { emitPluginLifecycle } from './events'
 import { capabilityEnabled } from './capabilityRegistry'
 import {
   getPlugin,
-  getPluginDetail,
+  getPluginDetailAny,
   listPlugins,
+  parsePluginId,
   removePlugin,
+  resolvePluginDir,
   setPluginEnabled,
   type PluginDetail,
   type PluginRow,
@@ -49,7 +51,22 @@ export function getAnyPluginDetail(
   dataRoot: string,
   pluginIdOrSlug: string,
 ): PluginDetail | null {
-  return getPluginDetail(dataRoot, pluginIdOrSlug)
+  return getPluginDetailAny(dataRoot, pluginIdOrSlug)
+}
+
+/**
+ * Slug for an IPC removal target that is a real directory on disk, or null.
+ * `plugins:remove` uses this instead of `getAnyPlugin` so a leftover dir
+ * (missing/invalid plugin.json — invisible to the row reader) is still
+ * removable. Safe-slug parsing + `resolvePluginDir` keep the path jail.
+ */
+export function removablePluginSlug(
+  dataRoot: string,
+  pluginIdOrSlug: string,
+): string | null {
+  const slug = parsePluginId(pluginIdOrSlug)
+  if (!slug) return null
+  return resolvePluginDir(dataRoot, slug) ? slug : null
 }
 
 export function setAnyPluginEnabled(

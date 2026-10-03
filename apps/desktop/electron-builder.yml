@@ -58,6 +58,11 @@ extraResources:
     to: office/bin
   - from: resources/skills
     to: skills
+    # __pycache__/*.pyc 是 Python 导入兄弟模块时在源码旁生成的字节码缓存（fatiao-slides 的
+    # deck.py→runner、deckjson.py→slotfit/assemble_deck 都会触发）。它躺在工作树里 → 不排除
+    # 就会被随包发布（2026-10-03：两处 pyc 曾上过 demo depot 25695494），且 pyc 里带编译时的
+    # 源码绝对路径（构建机路径泄露，privacy-scan 不管 .pyc）。用户机上它会自己再生成，无害。
+    filter: ['**/*', '!**/__pycache__{,/**}', '!**/*.pyc']
   - from: resources/plugins
     to: plugins
     # 随包白名单 + 排除（2026-10-03）：随包「7 个 locale-* + 3 个需要离线载荷/开箱即用的
@@ -77,6 +82,8 @@ extraResources:
   # 引擎恒 escalate（安全但功能惰性 —— 打包实测才发现漏了这条）。Keep identical in both configs.
   - from: resources/approval-model
     to: approval-model
+    # 同 skills：排除 Python 字节码缓存（该载荷已不走 Python，见 stage-approval-model.mjs）。
+    filter: ['**/*', '!**/__pycache__{,/**}', '!**/*.pyc']
   # Sound alerts (system.beep / system.playSound, owned by the notify pack).
   # Never packaged before this change, so process.resourcesPath/sounds/done.wav
   # could not resolve and playSound always fell back to the plain alert tone.
