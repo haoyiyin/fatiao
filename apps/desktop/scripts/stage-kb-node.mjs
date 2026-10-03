@@ -52,7 +52,7 @@ import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream, existsSync, readdirSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
-import { Readable } from 'node:stream'
+import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -110,10 +110,17 @@ const NPM_PACKAGES = [
 // ── pinned HuggingFace / GitHub payload files ────────────────────────────────────────────────
 // Models resolve at an immutable revision (`resolve/<rev>`), never `main`. The three
 // revisions were read from the HF API on 2026-10-03.
+// A China-network box commonly cannot reach huggingface.co / raw.githubusercontent.com (measured
+// on the x64-win lane: curl -> 000 for both, while registry.npmjs.org answers 200). Both bases are
+// env-overridable so a mirror can stage the same bytes — every file below is pinned by sha256, so a
+// mirror serving different content fails loudly instead of shipping silently:
+//   HF_ENDPOINT=https://hf-mirror.com node scripts/stage-kb-node.mjs --platform win32-x64
+const HF_BASE = (process.env.HF_ENDPOINT || 'https://huggingface.co').replace(/\/+$/, '')
+const GH_RAW_BASE = (process.env.GH_RAW_BASE || 'https://raw.githubusercontent.com').replace(/\/+$/, '')
 const HF = {
-  gemma: 'https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX/resolve/5090578d9565bb06545b4552f76e6bc2c93e4a66',
-  qwen3: 'https://huggingface.co/onnx-community/Qwen3-Embedding-0.6B-ONNX/resolve/c25a394dd583836952667c12f008335071b3f43d',
-  whisper: 'https://huggingface.co/onnx-community/whisper-tiny/resolve/ff4177021cc41f7db950912b73ea4fdf7d01d8e7',
+  gemma: `${HF_BASE}/onnx-community/embeddinggemma-300m-ONNX/resolve/5090578d9565bb06545b4552f76e6bc2c93e4a66`,
+  qwen3: `${HF_BASE}/onnx-community/Qwen3-Embedding-0.6B-ONNX/resolve/c25a394dd583836952667c12f008335071b3f43d`,
+  whisper: `${HF_BASE}/onnx-community/whisper-tiny/resolve/ff4177021cc41f7db950912b73ea4fdf7d01d8e7`,
 }
 const FILE_PINS = [
   // Stage 1 embedding model (int8; model_quantized.onnx + its external-data sidecar).
@@ -139,10 +146,10 @@ const FILE_PINS = [
   { dest: 'whisper/tokenizer.json', url: `${HF.whisper}/tokenizer.json`, bytes: 2480466, sha256: '27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566' },
   { dest: 'whisper/tokenizer_config.json', url: `${HF.whisper}/tokenizer_config.json`, bytes: 282683, sha256: '2a4c4281cf9f51ac6ccc406fdc711a087afe6530f671fa7b80953edc498275ce' },
   // PP-OCRv4 det/cls/rec + dict (URLs + hashes from docs/plans/kb-ocr-spike.md §2).
-  { dest: 'ocr/ch_PP-OCRv4_det_infer.onnx', url: 'https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx', bytes: 4745517, sha256: 'd2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9' },
-  { dest: 'ocr/ch_PP-OCRv4_rec_infer.onnx', url: 'https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx', bytes: 10857958, sha256: '48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b' },
-  { dest: 'ocr/ch_ppocr_mobile_v2.0_cls_infer.onnx', url: 'https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv1/ch_ppocr_mobile_v2.0_cls_infer.onnx', bytes: 585532, sha256: 'e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c' },
-  { dest: 'ocr/ppocr_keys_v1.txt', url: 'https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/ppocr_keys_v1.txt', bytes: 26250, sha256: 'a1c84d9bdb9ab29043c58896224d32941783eb821629618416dcb08f12886492' },
+  { dest: 'ocr/ch_PP-OCRv4_det_infer.onnx', url: `${HF_BASE}/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx`, bytes: 4745517, sha256: 'd2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9' },
+  { dest: 'ocr/ch_PP-OCRv4_rec_infer.onnx', url: `${HF_BASE}/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx`, bytes: 10857958, sha256: '48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b' },
+  { dest: 'ocr/ch_ppocr_mobile_v2.0_cls_infer.onnx', url: `${HF_BASE}/SWHL/RapidOCR/resolve/main/PP-OCRv1/ch_ppocr_mobile_v2.0_cls_infer.onnx`, bytes: 585532, sha256: 'e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c' },
+  { dest: 'ocr/ppocr_keys_v1.txt', url: `${GH_RAW_BASE}/PaddlePaddle/PaddleOCR/main/ppocr/utils/ppocr_keys_v1.txt`, bytes: 26250, sha256: 'a1c84d9bdb9ab29043c58896224d32941783eb821629618416dcb08f12886492' },
 ]
 
 // ── cli ──────────────────────────────────────────────────────────────────────────────────────
@@ -165,13 +172,52 @@ async function sha256File(file) {
   return h.digest('hex')
 }
 
+// A mirror that accepts the request and then stalls mid-body hangs a bare fetch() forever:
+// measured on x64-win against hf-mirror.com, node's fetch sat at 0 bytes for 25+ minutes on the
+// 914 MB q4 model while `curl -L` on the same URL pulled it at 4.2 MB/s. Abort a transfer that
+// produces no byte for STALL_MS, retry, and only then give up — a hang is the one failure mode a
+// caller cannot distinguish from slowness.
+const STALL_MS = 90_000
+const FETCH_ATTEMPTS = 3
+
+async function fetchOnce(url, tmp) {
+  const ac = new AbortController()
+  let lastByte = Date.now()
+  const watchdog = setInterval(() => {
+    if (Date.now() - lastByte > STALL_MS) ac.abort()
+  }, 10_000)
+  try {
+    const res = await fetch(url, { redirect: 'follow', signal: ac.signal })
+    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status} for ${url}`)
+    const meter = new Transform({
+      transform(chunk, _enc, cb) {
+        lastByte = Date.now()
+        cb(null, chunk)
+      },
+    })
+    await pipeline(Readable.fromWeb(res.body), meter, createWriteStream(tmp))
+  } finally {
+    clearInterval(watchdog)
+  }
+}
+
 async function fetchTo(url, dest, expectedSha256) {
   if (existsSync(dest) && (await sha256File(dest)) === expectedSha256) return { dest, cached: true }
-  const res = await fetch(url, { redirect: 'follow' })
-  if (!res.ok || !res.body) throw new Error(`HTTP ${res.status} for ${url}`)
   await mkdir(dirname(dest), { recursive: true })
   const tmp = `${dest}.part`
-  await pipeline(Readable.fromWeb(res.body), createWriteStream(tmp))
+  let lastErr
+  for (let attempt = 1; attempt <= FETCH_ATTEMPTS; attempt++) {
+    try {
+      await fetchOnce(url, tmp)
+      lastErr = undefined
+      break
+    } catch (err) {
+      lastErr = err
+      await rm(tmp, { force: true })
+      if (attempt < FETCH_ATTEMPTS) console.warn(`  retry ${attempt}/${FETCH_ATTEMPTS - 1} after ${err.message}`)
+    }
+  }
+  if (lastErr) throw lastErr
   const got = await sha256File(tmp)
   if (got !== expectedSha256) {
     await rm(tmp, { force: true })
