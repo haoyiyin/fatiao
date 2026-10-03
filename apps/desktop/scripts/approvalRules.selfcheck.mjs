@@ -751,9 +751,13 @@ check(
   'decideByRules: workspace read-only command → allow',
   decideByRules({ toolName: 'bash', args: { command: 'git status' } }, { cwd: ws }).decision === 'allow',
 )
+// NB the example is a read the guard CANNOT prove, not `git status`: a proved pure
+// read (`ls`, `cat`, `git status`) is allowed even without a cwd — that is the
+// 2026-10-02 relaxation for reads outside the workspace — and `git status` only
+// looked "uncovered" here because `git` was not in the guard's binary set yet.
 check(
   'decideByRules: no cwd → uncovered (Layer 1, then card)',
-  decideByRules({ toolName: 'bash', args: { command: 'git status' } }).decision === 'uncovered',
+  decideByRules({ toolName: 'bash', args: { command: 'cat ~/notes.md' } }).decision === 'uncovered',
 )
 
 // ── strict reads: compound command lines (2026-10-02) ───────────────────────
@@ -1138,6 +1142,110 @@ rmSync(diagRoot, { recursive: true, force: true })
     `decision=${softDelete.decision} shape=${softDelete.shape?.id ?? '-'}`,
   )
   rmSync(gitWs, { recursive: true, force: true })
+}
+
+// ── a shell read must PROVE itself (2026-10-03) ──────────────────────────────
+// `read-only-command` matches a read verb ANYWHERE in the command string, so any
+// command whose TEXT contains one of the ~22 read words was classified `safe` and
+// then allowed by in-workspace containment alone — `mv date.txt wc.txt` (contains
+// `date`), `sed -i`, `tar -cf HEAD.tar .` (`HEAD` → `\bhead\b`),
+// `openssl rand -out file.bin 32`, `yarn add date-fns`. For a SHELL call the table
+// now requires the strict-read proof, which resolves every segment's binary and
+// arguments; these pins keep both halves honest.
+{
+  const srWs = mkdtempSync(join(tmpdir(), 'ft-strictread-'))
+  writeFileSync(join(srWs, 'README.md'), 'hello\n')
+  writeFileSync(join(srWs, 'a.txt'), 'a\n')
+  const shellCall = (command) => ({ toolName: 'bash', args: { command } })
+
+  const MUST_NOT_ALLOW = [
+    'mv date.txt wc.txt',
+    'gzip -r date.gz',
+    'tar -cf HEAD.tar .',
+    'tar -xzf HEAD.tar',
+    'openssl rand -out file.bin 32',
+    'sed -i s/a/b/ a.txt',
+    'yarn add date-fns',
+    'chmod 600 file.txt',
+  ]
+  for (const command of MUST_NOT_ALLOW) {
+    const r = decideByRules(shellCall(command), { cwd: srWs })
+    check(
+      `strict-read: \`${command}\` → NOT allowed by the rules`,
+      r.decision !== 'allow',
+      `decision=${r.decision} shape=${r.shape?.id ?? '-'}`,
+    )
+  }
+
+  const MUST_ALLOW = [
+    'ls -la',
+    'cat README.md',
+    'head -5 README.md',
+    'tail -3 README.md',
+    'wc -l README.md',
+    'grep -rn TODO .',
+    'df -h',
+    'du -sh .',
+    'date',
+    'printenv',
+    'ls -la | wc -l',
+    'cat README.md | head -3',
+    'git status --short',
+    'git log --oneline -5',
+    'git diff --stat',
+    'git show HEAD',
+    'git branch -a',
+    'git stash list',
+    'git config --get user.email',
+    'git rev-parse HEAD',
+    'git remote -v',
+  ]
+  for (const command of MUST_ALLOW) {
+    const r = decideByRules(shellCall(command), { cwd: srWs })
+    check(
+      `strict-read: \`${command}\` still → allow (proved read)`,
+      r.decision === 'allow' && r.shape?.id === 'read-only-command',
+      `decision=${r.decision} shape=${r.shape?.id ?? '-'}`,
+    )
+  }
+
+  // Conservative by design: the rule's regex needs `git <subcommand>` ADJACENT, so a
+  // global flag first (`git -C <dir> status`) produces no shape at all and the call
+  // goes to the engine/reviewer. Safe direction; pinned so a rewrite notices.
+  {
+    const r = decideByRules(shellCall('git -C . status'), { cwd: srWs })
+    check(
+      'strict-read: `git -C . status` has no shape → engine/reviewer (conservative)',
+      r.decision === 'uncovered' && r.shape === null,
+      `decision=${r.decision} shape=${r.shape?.id ?? 'null'}`,
+    )
+    const provedRead = decideByRules(shellCall('git status'), {})
+    check(
+      'strict-read: a proved git read is allowed WITHOUT a cwd (reads outside the workspace)',
+      provedRead.decision === 'allow',
+      `decision=${provedRead.decision}`,
+    )
+  }
+
+  // git subcommands that are NOT reads (the binary proves nothing)
+  const GIT_NOT_READS = [
+    'git stash',
+    'git config user.email a@b.c',
+    'git branch newname',
+    'git push origin main',
+    'git fetch',
+    'git checkout -- .',
+    'git reset HEAD~1',
+  ]
+  for (const command of GIT_NOT_READS) {
+    const r = decideByRules(shellCall(command), { cwd: srWs })
+    check(
+      `strict-read: \`${command}\` is not a proved read`,
+      r.decision !== 'allow',
+      `decision=${r.decision} shape=${r.shape?.id ?? '-'}`,
+    )
+  }
+  rmSync(srWs, { recursive: true, force: true })
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)

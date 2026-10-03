@@ -1564,6 +1564,14 @@ const READ_ONLY_SHELL_BINARIES: ReadonlySet<string> = new Set([
   'tr',
   'du',
   'df',
+  // `read-only-command` names these two in its regex list, so they must be provable
+  // here as well: the guard now has the final say on a shell allow, and a binary the
+  // rule matches but the guard rejects would silently lose its instant allow.
+  'date',
+  'printenv',
+  // `git` only with a READ subcommand — `git reset --hard` / `clean -fdx` /
+  // `branch -D` / `stash` (which stashes when bare) / `push` are all `git`.
+  'git',
   'jq',
   'od',
   'xxd',
@@ -2013,6 +2021,35 @@ function looksLikePath(token: string): boolean {
  * Requiring one bare command meant the check never fired, so every read outside
  * the workspace kept escalating to a card — the exact complaint it was meant to fix.
  */
+/** `git` subcommands that only inspect the repository. */
+const GIT_READ_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'status',
+  'log',
+  'diff',
+  'show',
+  'blame',
+  'describe',
+  'rev-parse',
+  'remote',
+  'ls-files',
+  'ls-tree',
+  'cat-file',
+  'shortlog',
+  'whatchanged',
+  'symbolic-ref',
+  'grep',
+  'count-objects',
+  'show-ref',
+])
+
+/**
+ * A flag that makes a `git` invocation a WRITE. Short flags carrying one of
+ * `d D m M c C f` (`-d`, `-D`, `-fd`, `-m`, `-C`, `-f`) and the long mutating verbs.
+ * A false rejection only costs a reviewer round trip, so this errs wide.
+ */
+const GIT_MUTATING_FLAG_RE =
+  /^-(?:[a-zA-Z]*[dDmMcCf]\b|-(?:delete|move|copy|force|hard|amend|edit-description|set-upstream-to|orphan|no-verify)\b)/
+
 function readOnlyShellPaths(cmd: string, cwd?: string): string[] | null {
   const segments = shellSegments(cmd.trim(), cwd)
   if (segments === null) return null
@@ -2024,6 +2061,8 @@ function readOnlyShellPaths(cmd: string, cwd?: string): string[] | null {
     if (!head || head.includes('/') || head.includes('\\') || head.includes('=') || /^[A-Za-z]:/.test(head)) return null
     const bin = head.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, '')
     if (!READ_ONLY_SHELL_BINARIES.has(bin) && !SHA_SUM_RE.test(bin)) return null
+    // git: the binary says nothing — the subcommand and its flags decide.
+    if (bin === 'git' && !gitReadInvocationOk(argv)) return null
     // sed: the script is not a path and the invocation is only a read when the
     // script itself is a pure print/transform (no `-i`, no w/e/r command).
     if (bin === 'sed') {
@@ -2058,6 +2097,49 @@ function readOnlyShellPaths(cmd: string, cwd?: string): string[] | null {
     }
   }
   return paths
+}
+
+/**
+ * Whether a `git` invocation is a pure READ. The binary alone proves nothing:
+ * `git reset --hard`, `git clean -fdx`, `git branch -D`, `git push` and even a bare
+ * `git stash` (which stashes!) are all `git`. The subcommand decides, and a mutating
+ * flag anywhere in the invocation vetoes it — `git log` is a read, `git log -f` is
+ * debatable, and `git stash list` is a read while `git stash` is not.
+ *
+ * False REJECTIONS are the safe direction (the call drops to the local engine /
+ * reviewer), so the subcommand list stays tight instead of trying to model every
+ * read-only git invocation.
+ */
+function gitReadInvocationOk(argv: readonly string[]): boolean {
+  const rest = argv.slice(1)
+  let i = 0
+  // Skip global flags; `-C <dir>` / `--git-dir <dir>` / `--work-tree <dir>` consume a
+  // value, so the token after them is not the subcommand.
+  while (i < rest.length) {
+    const token = rest[i]!
+    if (token === '-C' || token === '-c' || token === '--git-dir' || token === '--work-tree') {
+      i += 2
+      continue
+    }
+    if (token.startsWith('-')) {
+      i += 1
+      continue
+    }
+    break
+  }
+  const sub = rest[i]?.toLowerCase()
+  if (sub === undefined) return false
+  const args = rest.slice(i + 1)
+  if (args.some((token) => GIT_MUTATING_FLAG_RE.test(token))) return false
+  if (GIT_READ_SUBCOMMANDS.has(sub)) return true
+  // Reads only in an explicit form: a bare `git stash` stashes, `git config <k> <v>`
+  // writes, and `git branch <name>` creates.
+  if (sub === 'stash') return args.some((token) => token === 'list' || token === 'show')
+  if (sub === 'config') {
+    return args.some((token) => token.startsWith('--get') || token === '-l' || token === '--list')
+  }
+  if (sub === 'branch') return args.every((token) => token.startsWith('-')) // `git branch <name>` CREATES one
+  return false
 }
 
 /**
@@ -2323,6 +2405,12 @@ export function composeRuleDecision(
     inWorkspace: boolean
     strictRead?: boolean
     /**
+     * Workspace containment alone is NOT enough for this call: it must pass the
+     * strict-read proof too. Set by `decideByRules` for a SHELL call classified
+     * `read-only-command`, whose regex matches a read verb anywhere in the string.
+     */
+    requireStrictRead?: boolean
+    /**
      * Set by `decideByRules` when the call is a PURE delete chain whose every
      * target statically resolves inside the session cwd (see
      * `workspaceScopedDelete`). Cleared for the remaining 19 deny ids, so only a
@@ -2363,7 +2451,19 @@ export function composeRuleDecision(
   // dialog. `strictRead` is what keeps this narrow — see `isStrictReadCall`. Sensitive
   // targets never reach here: `credential-access` / `privilege-escalation` sit earlier
   // in the table and classify them `block` first.
-  if (shape?.severity === 'safe' && recoverable && (opts.inWorkspace || opts.strictRead === true)) {
+  //
+  // `requireStrictRead` closes the hole where `read-only-command` matched a read VERB
+  // anywhere in the string: `mv date.txt wc.txt` (contains `date`), `sed -i …`,
+  // `tar -cf HEAD.tar .` and `openssl rand -out file.bin 32` all classified `safe` and
+  // rode in-workspace containment to a silent `allow`. A shell call must now pass the
+  // strict-read proof itself, which resolves every segment's binary and arguments
+  // (`readOnlyShellPaths`) — exactly the "final say on the allow" the table's comment
+  // above `read-only-command` promises. A file-tool write still allows on containment.
+  if (
+    shape?.severity === 'safe' &&
+    recoverable &&
+    (opts.strictRead === true || (opts.inWorkspace && opts.requireStrictRead !== true))
+  ) {
     return 'allow'
   }
   return 'uncovered'
@@ -2414,6 +2514,15 @@ export function decideByRules(call: ShapeCall, ctx: RuleContext = {}): RuleEvalu
   const rec = recoverability(call, APPROVAL_SHAPE_RULES, ctx.cwd)
   const inWs = workspaceContainment(call, ctx.cwd, ctx.readRoots)
   const strictRead = shape?.severity === 'safe' && isStrictReadCall(call, ctx.cwd)
+  // A SHELL call classified `read-only-command` must pass the guard itself: that
+  // regex matches a read verb ANYWHERE in the string, so `mv date.txt wc.txt`,
+  // `gzip -r date.gz`, `tar -cf HEAD.tar .`, `sed -i …` and
+  // `openssl rand -out file.bin 32` all classified `safe` and were silently allowed
+  // by workspace containment alone. With this flag they fall to `uncovered` — the
+  // local engine, then the reviewer — while a genuine read (`ls`, `cat`, `df -h`,
+  // `git status`) still proves itself in `readOnlyShellPaths` and stays instant.
+  const requireStrictRead =
+    shape?.id === 'read-only-command' && SHELL_TOOLS.includes(String(call.toolName ?? ''))
   // Only a `destructive-delete` shape can ride the workspace-delete carve-out;
   // every other shape (including a plain `rm`/`unlink`, which classifies `null`)
   // short-circuits to `false`, so the other 19 deny ids can never be widened by
@@ -2421,7 +2530,13 @@ export function decideByRules(call: ShapeCall, ctx: RuleContext = {}): RuleEvalu
   const workspaceDelete =
     shape?.id === 'destructive-delete' && workspaceScopedDelete(call, ctx.cwd)
   return {
-    decision: composeRuleDecision(shape, { recoverability: rec, inWorkspace: inWs, strictRead, workspaceDelete }),
+    decision: composeRuleDecision(shape, {
+      recoverability: rec,
+      inWorkspace: inWs,
+      strictRead,
+      requireStrictRead,
+      workspaceDelete,
+    }),
     shape,
     recoverability: rec,
     inWorkspace: inWs,
