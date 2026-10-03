@@ -1078,5 +1078,67 @@ __resetApprovalState()
 rmSync(ws, { recursive: true, force: true })
 rmSync(diagRoot, { recursive: true, force: true })
 
+// ── git destroyers are not read-only commands (2026-10-03) ───────────────────
+// `read-only-command` matches a read verb ANYWHERE in the command and its regexes
+// are case-insensitive, so `git reset --hard HEAD~5` matched `\bhead\b` against the
+// revision `HEAD`, and `git branch -D main` matched the `branch` LISTING verb. Both
+// then rode safe+recoverable+in-workspace to a silent `allow`, while their sibling
+// `git clean -fdx` is a hard deny. Each discards work no local command restores:
+// uncommitted edits, a branch, a stash.
+{
+  const gitWs = mkdtempSync(join(tmpdir(), 'ft-git-'))
+  const DESTROY = [
+    'git reset --hard HEAD~5',
+    'git reset --hard',
+    'git reset --hard origin/master',
+    'git branch -D main',
+    'git branch --delete old-feature',
+    'git stash drop',
+    'git stash clear',
+    // the siblings that were already denied must stay denied
+    'git clean -fdx',
+    'git reflog expire --expire=now --all',
+    'git gc --prune=now',
+  ]
+  for (const command of DESTROY) {
+    const r = decideByRules({ toolName: 'bash', args: { command } }, { cwd: gitWs })
+    check(
+      `git destroyer: ${command} → deny (destructive-delete)`,
+      r.decision === 'deny' && r.shape?.id === 'destructive-delete',
+      `decision=${r.decision} shape=${r.shape?.id ?? '-'}`,
+    )
+  }
+  const STILL_READS = [
+    'git status --short',
+    'git log --oneline -5',
+    'git diff --stat',
+    'git branch',
+    'git branch -a',
+    'git branch --list',
+    'git branch --show-current',
+    'git stash list',
+    'git remote -v',
+    'git rev-parse HEAD',
+  ]
+  for (const command of STILL_READS) {
+    const r = decideByRules({ toolName: 'bash', args: { command } }, { cwd: gitWs })
+    check(
+      `git read still allows: ${command} → allow (read-only-command)`,
+      r.decision === 'allow' && r.shape?.id === 'read-only-command',
+      `decision=${r.decision} shape=${r.shape?.id ?? '-'}`,
+    )
+  }
+  // The table's regexes are CASE-INSENSITIVE, so `-D` also matches `-d`: the two
+  // forms are inseparable and both mean "delete a branch". Pinned as deny so the
+  // behaviour is explicit rather than an accident of the flag.
+  const softDelete = decideByRules({ toolName: 'bash', args: { command: 'git branch -d merged-feature' } }, { cwd: gitWs })
+  check(
+    'git destroyer: `git branch -d` is denied too (case-insensitive `-D`; deleting a branch)',
+    softDelete.decision === 'deny' && softDelete.shape?.id === 'destructive-delete',
+    `decision=${softDelete.decision} shape=${softDelete.shape?.id ?? '-'}`,
+  )
+  rmSync(gitWs, { recursive: true, force: true })
+}
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)
