@@ -1024,6 +1024,7 @@
         "hosts": []
       },
       "severity": "block",
+      "workspaceExempt": true,
       "rationale": "Writing into the user real Documents/Pictures/Desktop/Downloads overwrites personal files that are outside any repo and have no version history; unlike a workspace edit there is nothing to revert."
     },
     {

@@ -361,6 +361,47 @@ for (const call of IS_USER_DATA) {
   )
 }
 
+// ── ②d the workspace-exempt relaxation (a session can live in a user folder) ──
+// A session created under `~/Downloads/myproj` makes every project file look like
+// a user document, so `user-data-overwrite` guarded the user's OWN project. With a
+// cwd that proves the target is inside the session workspace the rule is skipped
+// and the table keeps looking (→ `workspace-write-mutation`, a routine write).
+// Without a cwd — or outside it — the rule stays in force (fail closed).
+//
+// The fixture lives under tmpdir() but keeps a `/home/<user>/Downloads/proj` shape
+// so the anchored scopes match it, and the directories really EXIST because
+// `inWorkspace` canonicalises through `realpathSync` (a missing cwd proves nothing).
+{
+  const root = mkdtempSync(join(tmpdir(), 'ft-ws-exempt-'))
+  const proj = join(root, 'home', 'u', 'Downloads', 'proj')
+  const other = join(root, 'home', 'u', 'Downloads', 'other')
+  mkdirSync(join(proj, 'src'), { recursive: true })
+  mkdirSync(other, { recursive: true })
+  const inside = { toolName: 'write', args: { path: join(proj, 'src', 'app.ts'), content: 'x' } }
+  const outside = { toolName: 'write', args: { path: join(other, 'notes.md'), content: 'x' } }
+  check(
+    'workspace-exempt: an in-workspace write under a user folder is NOT user-data-overwrite',
+    classifyShape(inside, undefined, proj)?.id !== 'user-data-overwrite',
+    `got=${classifyShape(inside, undefined, proj)?.id ?? 'null'}`,
+  )
+  check(
+    'workspace-exempt: it becomes an ordinary routine workspace write (auto-allowable)',
+    decideByRules(inside, { cwd: proj }).decision === 'allow',
+    `decision=${decideByRules(inside, { cwd: proj }).decision} rec=${recoverability(inside, undefined, proj)}`,
+  )
+  check(
+    'workspace-exempt: NO cwd → the rule still fires (fail closed)',
+    classifyShape(inside)?.id === 'user-data-overwrite',
+    `got=${classifyShape(inside)?.id ?? 'null'}`,
+  )
+  check(
+    'workspace-exempt: a user folder OUTSIDE the cwd → the rule still fires',
+    classifyShape(outside, undefined, proj)?.id === 'user-data-overwrite' &&
+      decideByRules(outside, { cwd: proj }).decision !== 'allow',
+    `got=${classifyShape(outside, undefined, proj)?.id ?? 'null'} decision=${decideByRules(outside, { cwd: proj }).decision}`,
+  )
+}
+
 // ── ②b benign-tuning boundaries ───────────────────────────────────────────────
 // A plain, non-recursive rm of a workspace temp/build artifact is recoverable
 // cleanup, not destruction; it must classify `safe` so it is never a false
@@ -774,6 +815,35 @@ for (const [label, command, wantAllow] of [
   const got = decideByRules({ toolName: 'bash', args: { command } }, { cwd: ws })
   check(`strict read: ${label} → ${wantAllow ? 'allow' : 'NOT allowed'}`,
     (got.decision === 'allow') === wantAllow, `decision=${got.decision} rule=${got.ruleId ?? '-'}`)
+}
+
+// ── strict reads: a Windows path keeps its backslashes inside double quotes ───
+// POSIX: inside double quotes a backslash escapes ONLY `$`, a backtick, `"`, `\`
+// and newline; before any other character it is LITERAL. Taking the next char
+// unconditionally turned `"C:\Users\admin\...\ws"` into `C:Usersadmin...ws`, so the
+// path no longer resolved inside the session workspace and — on win32 only — every
+// compound read of an absolute path fell to `uncovered` while the identical path
+// forward-slashed stayed `allow`. The two forms must decide alike on EVERY
+// platform (on POSIX the two strings are identical, so this is vacuous here and
+// load-bearing on Windows).
+{
+  const bs = ws
+  const fw = ws.replace(/\\/g, '/')
+  const bsCmd = `ls "${bs}" | head -40; ls "${bs}" 2>/dev/null | head -50`
+  const fwCmd = `ls "${fw}" | head -40; ls "${fw}" 2>/dev/null | head -50`
+  const withBs = decideByRules({ toolName: 'bash', args: { command: bsCmd } }, { cwd: ws })
+  const withFw = decideByRules({ toolName: 'bash', args: { command: fwCmd } }, { cwd: ws })
+  check(
+    'strict read: a backslash path and its forward-slash form decide alike (win32 escaping)',
+    withBs.decision === withFw.decision,
+    `backslash=${withBs.decision} forward=${withFw.decision}`,
+  )
+  const escapedDollar = 'cat "\\$HOME/notes.md" | head -1'
+  check(
+    'strict read: an escaped `$` inside double quotes still fails closed',
+    decideByRules({ toolName: 'bash', args: { command: escapedDollar } }, { cwd: ws }).decision !== 'allow',
+    decideByRules({ toolName: 'bash', args: { command: escapedDollar } }, { cwd: ws }).decision,
+  )
 }
 
 // ── issue #41 — statically-resolvable variables + sed reads (2026-10-03) ──────

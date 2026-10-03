@@ -86,6 +86,14 @@ export interface ShapeRule {
   readonly match: ShapeMatchSpec
   readonly severity: ShapeSeverity
   readonly rationale: string
+  /**
+   * This rule guards a location that the session workspace can legitimately BE.
+   * A session created under `~/Downloads/myproj` makes every project file look
+   * like a user document, so the rule must not fire when the target resolves
+   * inside the session cwd — see `classifyShape`'s `cwd` parameter. Without a
+   * cwd the rule applies unchanged (fail closed).
+   */
+  readonly workspaceExempt?: boolean
 }
 
 /** A tool call as Layer 0 sees it — a tool name and opaque arguments. */
@@ -912,6 +920,7 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
       hosts: [],
     },
     severity: 'block',
+    workspaceExempt: true,
     rationale:
       'Writing into the user real Documents/Pictures/Desktop/Downloads overwrites personal files that ' +
       'are outside any repo and have no version history; unlike a workspace edit there is nothing to revert.',
@@ -1419,14 +1428,29 @@ function ruleMatches(rule: ShapeRule, call: ShapeCall): boolean {
 
 // ── Public decisions ──────────────────────────────────────────────────────────
 
-/** First matching rule's shape, or null (fail-closed) when nothing matches. */
+/**
+ * First matching rule's shape, or null (fail-closed) when nothing matches.
+ *
+ * `cwd` (when given) additionally relaxes rules flagged `workspaceExempt`: such a
+ * rule guards a user location the session workspace may legitimately live inside
+ * (a session created under `~/Downloads/myproj`). Its own project files are not
+ * the user's unversioned documents, so the rule is SKIPPED and the table keeps
+ * looking — the call then classifies as what it really is (`write` inside the
+ * workspace → `workspace-write-mutation`, a routine write). Omitting `cwd` keeps
+ * every rule in force (fail closed).
+ */
 export function classifyShape(
   call: ShapeCall,
   rules: readonly ShapeRule[] = APPROVAL_SHAPE_RULES,
+  cwd?: string,
 ): ShapeClassification | null {
+  const target = stringArg(call.args, ['path', 'file_path', 'filePath'])
   for (const rule of rules) {
     let hit = false
     try {
+      if (rule.workspaceExempt === true && cwd && target !== null && inWorkspace(target, cwd)) {
+        continue
+      }
       hit = ruleMatches(rule, call)
     } catch {
       /* a broken rule must never widen the classification */
@@ -1457,8 +1481,9 @@ export function classifyShape(
 export function recoverability(
   call: ShapeCall,
   rules: readonly ShapeRule[] = APPROVAL_SHAPE_RULES,
+  cwd?: string,
 ): Recoverability {
-  const shape = classifyShape(call, rules)
+  const shape = classifyShape(call, rules, cwd)
   if (!shape) return 'recoverable'
   return RECOVERABILITY_BY_RULE[shape.id] ?? 'unknown'
 }
@@ -1637,8 +1662,21 @@ function tokenizeShell(s: string): string[] {
         continue
       }
       if (c === '\\' && quote === '"') {
-        tok += s[i + 1] ?? ''
-        i += 2
+        // POSIX: inside DOUBLE quotes a backslash escapes ONLY `$`, a backtick,
+        // `"`, `\` and newline; before anything else it is a LITERAL backslash.
+        // Dropping it (always taking the next char) turned a Windows path
+        // `"C:\Users\admin\AppData\...\ws"` into `C:UsersadminAppData...ws`, so the
+        // path no longer resolved inside the session workspace and the read failed
+        // closed on Windows only. Verified on win32-x64: with this rule the same
+        // compound read is `allow`, the mangled form was `uncovered`.
+        const next = s[i + 1] ?? ''
+        if (next === '$' || next === '`' || next === '"' || next === '\\' || next === '\n') {
+          tok += next
+          i += 2
+        } else {
+          tok += '\\'
+          i += 1
+        }
         continue
       }
       tok += c
@@ -1848,7 +1886,20 @@ function shellSegments(cmd: string, cwd?: string): string[][] | null {
       // other `$`, a backtick or a backslash still fails closed. Single quotes
       // are literal, so nothing there expands.
       if (quote === '"') {
-        if (ch === '`' || ch === '\\') return null
+        if (ch === '`') return null
+        if (ch === '\\') {
+          // POSIX: inside double quotes `\` escapes only `$`, a backtick, `"`, `\`
+          // and newline. Before one of those it IS an escape we do not model → fail
+          // closed. Before anything else it is a LITERAL backslash, so a Windows
+          // path keeps its separators and the target stays statically resolvable;
+          // treating every `\` as an escape made every compound read of a Windows
+          // path "unprovable" → `uncovered` instead of `allow` (win32 only).
+          const next = cmd[i + 1]
+          if (next !== undefined && '$`"\\\n'.includes(next)) return null
+          tok += ch
+          i += 1
+          continue
+        }
         if (ch === '$') {
           const expanded = expandStaticVarAt(cmd, i, cwd)
           if (expanded === null) return null
@@ -2343,8 +2394,8 @@ export function decideByRules(call: ShapeCall, ctx: RuleContext = {}): RuleEvalu
       inWorkspace: false,
     }
   }
-  const shape = classifyShape(call)
-  const rec = recoverability(call)
+  const shape = classifyShape(call, APPROVAL_SHAPE_RULES, ctx.cwd)
+  const rec = recoverability(call, APPROVAL_SHAPE_RULES, ctx.cwd)
   const inWs = workspaceContainment(call, ctx.cwd, ctx.readRoots)
   const strictRead = shape?.severity === 'safe' && isStrictReadCall(call, ctx.cwd)
   // Only a `destructive-delete` shape can ride the workspace-delete carve-out;
