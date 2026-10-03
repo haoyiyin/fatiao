@@ -24,6 +24,14 @@ L0 (done by the parent, already on disk): `kb-node/types.mjs`, `kb-node/errors.m
   Only `node:*` + pack-relative paths + `kb-node/vendor.cjs` for native code.
 - `backend.js` must not contain `python` / `uvicorn` / `venv` / `pip` /
   `python-build-standalone` literals and must not `child_process.spawn` anything.
+  **Update 2026-10-04:** the runtime no longer runs on the host main thread. ONNX Run,
+  `parseFile` and `splitText` are CPU-bound and froze the whole Electron main process,
+  so the KB runtime now lives in a dedicated child process
+  (`kb-node/worker/main.mjs`). The **only** sanctioned spawn site is
+  `kb-node/worker/client.mjs`; it launches the child with `process.execPath` +
+  `ELECTRON_RUN_AS_NODE=1`, no `shell:true`, and never python/pip. `backend.js` still
+  must not spawn — it reaches the child through `openRemoteKnowledge()`.
+  `apps/desktop/scripts/kbBootstrap.selfcheck.mjs` enforces both halves.
 - Selfchecks: plain `node`, no framework, paths from `import.meta.url`
   (**never `process.cwd()`**), exit non-zero on failure.
 - Never `require`/import the host `node_modules` copy of onnxruntime-node/tokenizers.
@@ -151,7 +159,13 @@ IngestService = {
   channels, the registered service names, `knowledge:progress` payload shape, and
   the `register(bridge)` / `dispose()` exports. `tools.json` is unchanged.
 - Readiness replaces the sidecar state machine: `knowledge:status` reports
-  `{ state, modelsReady, error }` from the in-process runtime.
+  `{ state, modelsReady, error, errorCode }`; the payload shape is unchanged except
+  for the added `errorCode` (the renderer localizes `kb.err.<errorCode>`). The
+  runtime executes in the worker child, not on the host main thread.
+- D6 self-heal: a `knowledge:status` poll on `state==='failed'` also kicks one
+  fire-and-forget readiness retry (dispose + recreate the child, then
+  `ensureReady`), at most once per 30s and never concurrently. A deterministic
+  config failure (`E_KB_EMBED_CLOUD`) is never retried.
 
 ## Phase 0 findings (evidence: docs/plans/kb-node-vendor-spike.md, kb-ocr-spike.md, kb-audio-spike.md)
 

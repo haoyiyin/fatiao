@@ -1,0 +1,194 @@
+// ui/kbProgress.selfcheck.mjs — plain-node checks for the pure knowledge UI
+// formatting (progress rows + status line + locale keys).
+//
+// Run: node apps/desktop/resources/plugins/knowledge/ui/kbProgress.selfcheck.mjs
+// Paths come from import.meta.url (never process.cwd()).
+
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+import { KB_PROGRESS_KEYS, kbStatusLine, progressTagFor } from './kbProgress.mjs'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const KB_NS = 'plugin.knowledge.'
+
+let fails = 0
+function check(name, fn) {
+  try {
+    fn()
+    console.log('PASS ' + name)
+  } catch (e) {
+    fails++
+    console.log('FAIL ' + name + ': ' + (e && e.message ? e.message : String(e)))
+  }
+}
+
+// Minimal locale table: returns the real (placeholder-bearing) value where the
+// assertion cares, the key otherwise. Keys not present here fall back to the key
+// itself, which is what a missing translation does at runtime.
+const VALUES = {
+  'plugin.knowledge.kb.progress.uploading': 'ingesting',
+  'plugin.knowledge.kb.progress.embedding': 'ingesting {current}/{total}',
+  'plugin.knowledge.kb.progress.done': 'ingest done',
+  'plugin.knowledge.kb.error': 'error',
+  'plugin.knowledge.kb.status.errorLabel': 'Error: ',
+  'plugin.knowledge.kb.state.failed': 'failed',
+  'plugin.knowledge.kb.state.loading': 'loading',
+  'plugin.knowledge.kb.state.ready': 'ready',
+  'plugin.knowledge.kb.models.notReady': 'not ready',
+}
+const t = (k) => (Object.hasOwn(VALUES, k) ? VALUES[k] : k)
+
+check('progress: uploading -> ingesting label', () => {
+  const tag = progressTagFor({ phase: 'uploading', fileId: 'f1', name: 'a.pdf' }, t)
+  assert.equal(tag.phase, 'uploading')
+  assert.equal(tag.color, 'processing')
+  assert.equal(tag.label, 'ingesting')
+})
+
+check('progress: embedding renders current/total', () => {
+  const tag = progressTagFor({ phase: 'embedding', fileId: 'f1', current: 3, total: 9 }, t)
+  assert.equal(tag.phase, 'embedding')
+  assert.equal(tag.color, 'processing')
+  assert.equal(tag.label, 'ingesting 3/9')
+  assert.ok(!tag.label.includes('{current}') && !tag.label.includes('{total}'), 'placeholders must be replaced')
+})
+
+check('progress: done -> success', () => {
+  const tag = progressTagFor({ phase: 'done', fileId: 'f1' }, t)
+  assert.equal(tag.color, 'success')
+  assert.equal(tag.label, 'ingest done')
+})
+
+check('progress: error -> real error text', () => {
+  const tag = progressTagFor({ phase: 'error', fileId: 'f1', error: 'boom', code: 'E_KB_PARSE_FAILED' }, t)
+  assert.equal(tag.color, 'error')
+  assert.equal(tag.label, 'boom')
+})
+
+check('progress: error with no message -> generic error key', () => {
+  const tag = progressTagFor({ phase: 'error', fileId: 'f1' }, t)
+  assert.equal(tag.label, 'error')
+})
+
+check('status: failed renders the real error, never the not-ready suffix', () => {
+  const line = kbStatusLine({ state: 'failed', modelsReady: false, error: 'boom', errorCode: 'E_KB_EMBED_NOT_READY' }, t)
+  assert.ok(line.includes('boom'), 'failed line must include the error text')
+  assert.ok(line.startsWith('Error: '), 'failed line must keep the error label prefix')
+  assert.ok(!line.includes('not ready'), 'failed line must NOT append the not-ready suffix')
+})
+
+check('status: failed with no error message -> kb.state.failed fallback', () => {
+  const line = kbStatusLine({ state: 'failed', modelsReady: false }, t)
+  assert.equal(line, 'Error: failed')
+  assert.ok(!line.includes('not ready'), 'failed line must NOT append the not-ready suffix')
+})
+
+check('status: non-failed non-ready keeps the not-ready suffix', () => {
+  const expected = 'loading \u00b7 not ready'
+  assert.equal(kbStatusLine({ state: 'initializing', modelsReady: false }, t), expected)
+  assert.equal(kbStatusLine({ state: 'idle', modelsReady: false }, t), expected)
+})
+
+check('status: ready has no not-ready suffix', () => {
+  const line = kbStatusLine({ state: 'ready', modelsReady: true }, t)
+  assert.equal(line, 'ready')
+  assert.ok(!line.includes('not ready'))
+})
+
+check('status: null -> null (caller falls back to ready)', () => {
+  assert.equal(kbStatusLine(null, t), null)
+  assert.equal(kbStatusLine(undefined, t), null)
+})
+
+// ── locale cross-check (both directions) ─────────────────────────────────────
+const locales = JSON.parse(readFileSync(join(HERE, '..', 'locales.json'), 'utf8'))
+const zh = locales.zh || {}
+const en = locales.en || {}
+const bare = (k) => k.replace(/^plugin\.knowledge\./, '')
+
+check('locale: zh and en key sets are identical', () => {
+  const zk = Object.keys(zh).sort()
+  const ek = Object.keys(en).sort()
+  assert.deepEqual(ek, zk, 'zh/en key mismatch')
+})
+
+check('locale: every key the progress/status code renders exists in both languages', () => {
+  for (const key of KB_PROGRESS_KEYS) {
+    assert.ok(zh[bare(key)] !== undefined, 'zh missing ' + bare(key))
+    assert.ok(en[bare(key)] !== undefined, 'en missing ' + bare(key))
+  }
+})
+
+check('locale: kb.progress namespace has no unreferenced strays (reverse direction)', () => {
+  const codeProgress = new Set(KB_PROGRESS_KEYS.map(bare).filter((k) => k.startsWith('kb.progress.')))
+  const localeProgress = Object.keys(zh).filter((k) => k.startsWith('kb.progress.'))
+  for (const k of localeProgress) assert.ok(codeProgress.has(k), 'locale key not referenced by code: ' + k)
+  for (const k of codeProgress) assert.ok(localeProgress.includes(k), 'code key missing from locale: ' + k)
+})
+
+// Pre-existing keys that must survive the L4 edit (the plan requires keeping
+// every existing key; this is a one-time snapshot, not a moving target).
+const PRE_EXISTING_KEYS = [
+  'nav.label', 'nav.knowledge', 'kb.title', 'kb.create', 'kb.delete', 'kb.empty', 'kb.loadError',
+  'kb.nameRequired', 'kb.createPlaceholder', 'kb.rename', 'kb.renamePlaceholder', 'kb.deleteConfirmTitle',
+  'kb.deleteConfirmBody', 'kb.addFiles', 'kb.save', 'kb.discard', 'kb.back', 'kb.files', 'kb.pending',
+  'kb.ready', 'kb.state.ready', 'kb.state.initializing', 'kb.state.degraded', 'kb.state.error',
+  'kb.state.unknown', 'kb.models.notReady', 'kb.status.errorLabel', 'kb.noFiles', 'kb.uploadFailed',
+  'kb.upload', 'kb.uploading', 'kb.preparingAudio', 'kb.embedding', 'kb.done', 'kb.error', 'kb.deleteFile',
+  'kb.deleteFileConfirmTitle', 'kb.deleteFileConfirmBody', 'kb.commitFailed', 'kb.saveSuccess',
+  'kb.unsavedTitle', 'kb.unsavedBody', 'kb.draftAdded', 'common.confirm', 'common.cancel', 'common.delete',
+  'kb.embedding.concurrency.label', 'kb.embedding.concurrency.auto', 'kb.embedding.concurrency.hint',
+  'kb.embedding.mode.label', 'kb.embedding.mode.local', 'kb.embedding.mode.cloud',
+  'kb.embedding.cloud.baseUrl', 'kb.embedding.cloud.apiKey', 'kb.embedding.cloud.model',
+  'kb.embedding.cloud.hint', 'kb.embedding.error.cloud', 'kb.err.E_KB_SIDECAR_UNREACHABLE',
+  'kb.err.E_KB_BOOTSTRAP_FAILED', 'kb.err.E_KB_PYTHON_NOT_FOUND', 'kb.err.E_KB_INGEST_FAILED',
+  'kb.err.E_KB_AUDIO_UNAVAILABLE', 'kb.err.E_KB_NEEDS_REIMPORT', 'kb.needsReimport', 'kb.needsReimportShort',
+]
+
+check('locale: every pre-existing key is retained in zh and en', () => {
+  for (const k of PRE_EXISTING_KEYS) {
+    assert.ok(zh[k] !== undefined, 'zh lost existing key ' + k)
+    assert.ok(en[k] !== undefined, 'en lost existing key ' + k)
+  }
+})
+
+// ── mutation: removing the failed branch must go red ─────────────────────────
+async function mutationCheck() {
+  const src = readFileSync(join(HERE, 'kbProgress.mjs'), 'utf8')
+  const marker = "s.state === 'failed'"
+  assert.ok(src.includes(marker), 'mutation target not found in kbProgress.mjs')
+  const mutated = src.split(marker).join('false')
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-kbprogress-'))
+  try {
+    const file = join(dir, 'kbProgress.mutated.mjs')
+    writeFileSync(file, mutated)
+    const mod = await import(pathToFileURL(file).href)
+    const failedStatus = { state: 'failed', modelsReady: false, error: 'boom' }
+    const real = kbStatusLine(failedStatus, t)
+    const broken = mod.kbStatusLine(failedStatus, t)
+    // The real module passes the "renders the error" assertion...
+    assert.ok(real.includes('boom'), 'real module must render the error text')
+    assert.ok(!real.includes('not ready'), 'real module must not append notReady on failed')
+    // ...the mutated one fails it, i.e. this selfcheck is mutation-sensitive.
+    assert.ok(!broken.includes('boom'), 'mutated module unexpectedly still rendered the error')
+    assert.ok(broken.includes('not ready'), 'mutated module must fall through to notReady')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+  console.log('PASS mutation: removing the failed branch changes the result (selfcheck goes red)')
+}
+
+await mutationCheck().catch((e) => {
+  fails++
+  console.log('FAIL mutation: ' + (e && e.message ? e.message : String(e)))
+})
+
+if (fails) {
+  console.error(fails + ' failed')
+  process.exit(1)
+}
+console.log('all PASS')

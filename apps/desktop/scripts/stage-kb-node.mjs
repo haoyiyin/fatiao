@@ -39,6 +39,7 @@
 //   node apps/desktop/scripts/stage-kb-node.mjs --platform all      # union of all four, for the workshop item
 //   node apps/desktop/scripts/stage-kb-node.mjs --verify            # re-verify vendor/ vs its manifest
 //   node apps/desktop/scripts/stage-kb-node.mjs --verify --against <dir>   # tree diff
+//   node apps/desktop/scripts/stage-kb-node.mjs --platform win32-x64 --msvc-only   # VC++ runtime only, no models
 //
 // `--platform` takes one target, a comma list, or `all` — the workshop item is a single
 // item subscribed from every platform, so its payload has to be the union (`all` is the
@@ -53,9 +54,10 @@
 // `kb-node/**` contains no code that reaches the network.
 
 import { createHash } from 'node:crypto'
-import { createReadStream, createWriteStream, existsSync, readdirSync } from 'node:fs'
+import { chmodSync, createReadStream, createWriteStream, existsSync, readdirSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { tmpdir } from 'node:os'
@@ -79,6 +81,44 @@ const TOKENIZERS_NODE = {
   'darwin-arm64': 'darwin-arm64',
   'linux-x64': 'linux-x64-gnu',
 }
+
+// ── pinned Windows native runtime (VC++ 2015-2022) ────────────────────────────────────────────
+// onnxruntime-node / tokenizers are MSVC-built and import msvcp140(.1)/vcruntime140(.1). A fresh
+// Windows machine without the redistributable cannot load them, so the 4 DLLs ship inside the pack
+// and `kb-node/vendor.cjs` prepends `vendor/msvc/<platform>/` to PATH before requiring anything.
+// The DLLs come out of the official burn-bundle redistributable (content-addressed URL, so the
+// exe sha256 is fixed by the URL); 7za is used ONLY here at staging time, never at runtime.
+// Extraction recipe (version-agnostic — never hardcode cab names like `a12`):
+//   1. `7za x VC_redist.<arch>.exe` → the UX container (sanity check that 7za can read the bundle)
+//   2. the burn payload is appended after the first embedded cabinet → slice from `MSCF_off+cbCabinet`
+//   3. `7za x tail.bin` → a0..aN; the cab that lists `msvcp140.dll_<suffix>` carries the runtime
+const NATIVE_RUNTIME = {
+  'win32-x64': {
+    exe: 'vc_redist.x64.exe',
+    url: 'https://download.visualstudio.microsoft.com/download/pr/bd1c8d9d-ba95-4eee-bc6e-df1fcc876373/CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B/VC_redist.x64.exe',
+    sha256: 'cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b',
+    suffix: 'amd64',
+    files: {
+      'msvcp140.dll': { bytes: 557728, sha256: '0f885b509a685d2bbfa652fed26b5fb31d88fbdab0a978c641d1c7b8aa460aa9' },
+      'msvcp140_1.dll': { bytes: 35952, sha256: 'bfad5aef4c63a669e3c140655cdfdf395b6c979b400a447bd5dcb65ed8826c3d' },
+      'vcruntime140.dll': { bytes: 124544, sha256: 'd5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066' },
+      'vcruntime140_1.dll': { bytes: 49792, sha256: '1f2d41c4aa5db0bc33ebf7b66d72943a817d7ce6cbe880502a9403823633093f' },
+    },
+  },
+  'win32-arm64': {
+    exe: 'vc_redist.arm64.exe',
+    url: 'https://download.visualstudio.microsoft.com/download/pr/d7450eb5-03e1-436d-9e7e-deb5fe4759b3/5139E1440C3A20B92153A4DB561C069A0175AAF76C276C3E5B6F56099EDCF4B0/VC_redist.arm64.exe',
+    sha256: '5139e1440c3a20b92153a4db561c069a0175aaf76c276c3e5b6f56099edcf4b0',
+    suffix: 'arm64',
+    files: {
+      'msvcp140.dll': { bytes: 1372216, sha256: '045faeab0b5710816ae160ea20dae8495ffc11bb51feca15d22aaf7ff3752cb3' },
+      'msvcp140_1.dll': { bytes: 50744, sha256: 'af9dd287c5e5d47186fec391099e140bf9e758245d39c78e94f8cb4ffaada1e5' },
+      'vcruntime140.dll': { bytes: 199200, sha256: 'd8a8513921544569837e400d37cc71302819967ae6defa932266a7ecb41dbaf9' },
+      'vcruntime140_1.dll': { bytes: 53320, sha256: '42b5f76f1f0ae03c93fc4c107adf83c5f14e86032474860032cfe672d0836546' },
+    },
+  },
+}
+const MSVC_FILES = ['msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_1.dll']
 
 // ── pinned npm packages ──────────────────────────────────────────────────────────────────────
 // `dest` is relative to <out>. Non-audio runtimes resolve through kb-node/vendor.cjs, so they
@@ -285,6 +325,106 @@ async function copyKept(srcDir, destDir, keep) {
   }
 }
 
+// ── Windows native runtime (VC++ redistributable) ──────────────────────────────────────────────
+let _p7za
+function path7za() {
+  if (_p7za) return _p7za
+  const require = createRequire(import.meta.url)
+  let p
+  try {
+    p = require('7zip-bin').path7za
+  } catch (err) {
+    throw new Error(`缺 7za — 7zip-bin is not installed (${err.message}). Run: pnpm install`)
+  }
+  if (!p || !existsSync(p)) throw new Error(`缺 7za — 7zip-bin does not expose a usable path7za (${p || 'undefined'})`)
+  // pnpm/electron-builder may drop the exec bit on 7zip-bin's data file; restore it rather than
+  // failing the whole staging run with an opaque EACCES from spawnSync.
+  if (process.platform !== 'win32') {
+    try { chmodSync(p, 0o755) } catch { /* best effort; spawn will surface the real error */ }
+  }
+  _p7za = p
+  return p
+}
+
+function run7za(args) {
+  const r = spawnSync(path7za(), args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  if (r.error) throw new Error(`7za failed to run (${r.error.message}) — 缺 7za or it is not executable`)
+  if (r.status !== 0) throw new Error(`7za ${args[0]} ${args[1]} exited ${r.status}: ${(r.stderr || '').trim()}`)
+  return r.stdout || ''
+}
+
+/** Offset of the burn payload: right after the first embedded cabinet (its `cbCabinet` is at +8). */
+function appendedPayloadOffset(exe) {
+  const off = exe.indexOf(Buffer.from('MSCF'))
+  if (off < 0) throw new Error('no MSCF cabinet header in the redistributable (unexpected vc_redist layout)')
+  const cb = exe.readUInt32LE(off + 8)
+  if (!cb) throw new Error('MSCF header has cbCabinet=0 (unexpected vc_redist layout)')
+  return off + cb
+}
+
+async function extractNativeRuntime(platform, exePath, destDir) {
+  const rt = NATIVE_RUNTIME[platform]
+  const work = await mkdtemp(join(tmpdir(), 'kb-node-msvc-'))
+  try {
+    // 1 — UX container (also a clear failure if 7za cannot read the bundle at all).
+    run7za(['x', exePath, '-y', `-o${join(work, 'ux')}`])
+    // 2 — slice the appended payload.
+    const exe = await readFile(exePath)
+    const tail = join(work, 'tail.bin')
+    await writeFile(tail, exe.subarray(appendedPayloadOffset(exe)))
+    const payload = join(work, 'payload')
+    run7za(['x', tail, '-y', `-o${payload}`])
+    // 3 — the cab that actually carries this architecture's runtime, found by content (not index).
+    const marker = `msvcp140.dll_${rt.suffix}`
+    let cab
+    for (const e of await readdir(payload, { withFileTypes: true })) {
+      if (!e.isFile() || !/^a\d+$/.test(e.name)) continue
+      const p = join(payload, e.name)
+      let listing
+      // Not every `aN` is itself a cabinet; `7za l` exits non-zero on the plain payload files.
+      try { listing = run7za(['l', p]) } catch { continue }
+      if (listing.includes(marker)) { cab = p; break }
+    }
+    if (!cab) throw new Error(`no cabinet inside ${rt.exe} lists ${marker}`)
+    const pick = join(work, 'pick')
+    run7za(['e', cab, '-y', `-o${pick}`, ...MSVC_FILES.map((n) => `${n}_${rt.suffix}`)])
+    await mkdir(destDir, { recursive: true })
+    for (const name of MSVC_FILES) {
+      const src = join(pick, `${name}_${rt.suffix}`)
+      if (!existsSync(src)) throw new Error(`cabinet for ${marker} is missing ${name}_${rt.suffix}`)
+      await cp(src, join(destDir, name))
+    }
+  } finally {
+    await rm(work, { recursive: true, force: true })
+  }
+}
+
+async function stageMsvc(buildDir, platforms) {
+  const targets = platforms.filter((p) => NATIVE_RUNTIME[p])
+  let cached = 0
+  let downloaded = 0
+  for (const platform of targets) {
+    const rt = NATIVE_RUNTIME[platform]
+    await mkdir(TARBALL_CACHE, { recursive: true })
+    const exePath = join(TARBALL_CACHE, rt.exe)
+    const got = await fetchTo(rt.url, exePath, rt.sha256)
+    if (got.cached) cached++
+    else downloaded++
+    const destDir = join(buildDir, 'msvc', platform)
+    await extractNativeRuntime(platform, exePath, destDir)
+    for (const name of MSVC_FILES) {
+      const meta = rt.files[name]
+      const p = join(destDir, name)
+      const bytes = (await stat(p)).size
+      const sha256 = await sha256File(p)
+      if (bytes !== meta.bytes || sha256 !== meta.sha256) {
+        throw new Error(`msvc/${platform}/${name}: staged ${bytes}B ${sha256} but the pinned table expects ${meta.bytes}B ${meta.sha256}`)
+      }
+    }
+  }
+  return { targets: targets.length, cached, downloaded }
+}
+
 // ── staging ──────────────────────────────────────────────────────────────────────────────────
 const TARBALL_CACHE = join(tmpdir(), 'fatiao-kb-node-tarballs')
 
@@ -336,6 +476,14 @@ async function writeManifest(buildDir, platforms) {
     pins: {
       npm: NPM_PACKAGES.map((p) => ({ name: p.name, version: p.version, dest: p.dest, sha256: p.sha256, tarball: p.tarball })),
       files: FILE_PINS.map((p) => ({ dest: p.dest, url: p.url, bytes: p.bytes, sha256: p.sha256 })),
+      msvc: platforms.filter((p) => NATIVE_RUNTIME[p]).map((p) => ({
+        platform: p,
+        exe: NATIVE_RUNTIME[p].exe,
+        url: NATIVE_RUNTIME[p].url,
+        sha256: NATIVE_RUNTIME[p].sha256,
+        suffix: NATIVE_RUNTIME[p].suffix,
+        files: NATIVE_RUNTIME[p].files,
+      })),
     },
     fileCount: Object.keys(files).length,
     totalBytes: total,
@@ -358,7 +506,7 @@ async function publish(buildDir, out) {
   if (hadOut) await rm(backup, { recursive: true, force: true })
 }
 
-async function stage({ platforms, out, fresh, fromDirs }) {
+async function stage({ platforms, out, fresh, fromDirs, msvcOnly }) {
   for (const platform of platforms) {
     if (!PLATFORMS.includes(platform)) die(`unknown --platform "${platform}" (accepted: ${PLATFORMS.join(', ')})`)
   }
@@ -370,26 +518,33 @@ async function stage({ platforms, out, fresh, fromDirs }) {
   try {
     let reused = 0
     let downloaded = 0
-    for (const pin of FILE_PINS) {
-      const how = await materialiseFile(join(buildDir, pin.dest), pin, reuseDirs)
-      if (how === 'reused') reused++
-      else downloaded++
+    if (!msvcOnly) {
+      for (const pin of FILE_PINS) {
+        const how = await materialiseFile(join(buildDir, pin.dest), pin, reuseDirs)
+        if (how === 'reused') reused++
+        else downloaded++
+      }
+      // One keepFn pass per platform, into the SAME build dir: the per-platform natives (ORT
+      // bin/napi-v6/<os>/<arch>/, tokenizers.<triple>.node) accumulate, the platform-agnostic ones
+      // (wasm codecs, model files) are re-copied identically. That union is what the workshop item
+      // needs, because a single item is subscribed from every platform — the installer only ever
+      // needs one platform, so the packaging chain keeps passing a single target here.
+      for (const pkg of NPM_PACKAGES) {
+        for (const platform of platforms) await stageNpm(buildDir, pkg, platform, work)
+      }
     }
-    // One keepFn pass per platform, into the SAME build dir: the per-platform natives (ORT
-    // bin/napi-v6/<os>/<arch>/, tokenizers.<triple>.node) accumulate, the platform-agnostic ones
-    // (wasm codecs, model files) are re-copied identically. That union is what the workshop item
-    // needs, because a single item is subscribed from every platform — the installer only ever
-    // needs one platform, so the packaging chain keeps passing a single target here.
-    for (const pkg of NPM_PACKAGES) {
-      for (const platform of platforms) await stageNpm(buildDir, pkg, platform, work)
-    }
+    const msvc = await stageMsvc(buildDir, platforms)
     const manifest = await writeManifest(buildDir, platforms)
     await publish(buildDir, out)
     published = true
     console.log(`stage-kb-node: ${platforms.join('+')} → ${relative(REPO, out) || out}`)
     console.log(`  files         ${manifest.fileCount} (${fmtBytes(manifest.totalBytes)})`)
-    console.log(`  npm           ${NPM_PACKAGES.length} package(s) from pinned tarballs (cached in ${TARBALL_CACHE})`)
-    console.log(`  model files   ${FILE_PINS.length} pinned (${reused} reused, ${downloaded} downloaded)`)
+    if (!msvcOnly) {
+      console.log(`  npm           ${NPM_PACKAGES.length} package(s) from pinned tarballs (cached in ${TARBALL_CACHE})`)
+      console.log(`  model files   ${FILE_PINS.length} pinned (${reused} reused, ${downloaded} downloaded)`)
+    }
+    if (msvc.targets) console.log(`  msvc runtime  ${msvc.targets} platform(s) from ${TARBALL_CACHE} (${msvc.cached} cached, ${msvc.downloaded} downloaded)`)
+    else console.log(`  msvc runtime  none for ${platforms.join('+')}`)
     console.log(`  manifest      ${join(relative(REPO, out) || out, 'manifest.json')}`)
   } finally {
     if (!published) await rm(buildDir, { recursive: true, force: true })
@@ -473,6 +628,14 @@ function list() {
     console.log(`  ${f.dest.padEnd(46)} ${String(f.bytes).padStart(10)} B`)
     console.log(`      ${f.sha256}  ${f.url}`)
   }
+  console.log('\nWindows VC++ native runtime (vendor/msvc/<platform>/):')
+  for (const [platform, rt] of Object.entries(NATIVE_RUNTIME)) {
+    console.log(`  ${platform.padEnd(13)} ${rt.exe} (suffix _${rt.suffix})`)
+    console.log(`      ${rt.sha256}  ${rt.url}`)
+    for (const [name, meta] of Object.entries(rt.files)) {
+      console.log(`      ${name.padEnd(22)} ${String(meta.bytes).padStart(9)} B  ${meta.sha256}`)
+    }
+  }
 }
 
 // ── main ─────────────────────────────────────────────────────────────────────────────────────
@@ -491,7 +654,7 @@ if (flag('--list')) {
   const out = resolve(arg('--out') ?? DEFAULT_OUT)
   const fromDirs = (arg('--from') ?? '').split(',').map((s) => s.trim()).filter(Boolean).map((p) => resolve(p))
   try {
-    await stage({ platforms, out, fresh: flag('--fresh'), fromDirs })
+    await stage({ platforms, out, fresh: flag('--fresh'), fromDirs, msvcOnly: flag('--msvc-only') })
   } catch (err) {
     console.error(`stage-kb-node: FAILED\n  ${err.message}`)
     process.exit(1)

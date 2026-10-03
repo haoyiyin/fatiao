@@ -56,6 +56,14 @@ function eq(label, actual, expected) {
   check(label, a === e, { expected: e, actual: a })
 }
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
+async function until(fn, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await fn()) return true
+    await delay(10)
+  }
+  return fn()
+}
 
 const root = mkdtempSync(join(tmpdir(), 'fatiao-kb-tools-'))
 const rootEmpty = mkdtempSync(join(tmpdir(), 'fatiao-kb-empty-'))
@@ -104,12 +112,12 @@ const bridge = {
   createChildSession: () => {},
 }
 
-const kbList = () => services.get('kbList')({})
-const kbOf = (name) => kbList().find((kb) => kb.name === name)
+const kbList = async () => services.get('kbList')({})
+const kbOf = async (name) => (await kbList()).find((kb) => kb.name === name)
 /** Put an already-ingested file into a KB through the store helpers. */
-function seedDoneFile(kbId, name) {
-  const [file] = services.get('kbAddFiles')({ kbId, files: [{ id: `f_${name}`, name, ext: 'md', size: 10 }] })
-  services.get('kbUpdateFile')({ kbId, fileId: file.id, patch: { status: 'done', chunks: 3 } })
+async function seedDoneFile(kbId, name) {
+  const [file] = await services.get('kbAddFiles')({ kbId, files: [{ id: `f_${name}`, name, ext: 'md', size: 10 }] })
+  await services.get('kbUpdateFile')({ kbId, fileId: file.id, patch: { status: 'done', chunks: 3 } })
   return file.id
 }
 async function tool(name, args, ctx) {
@@ -143,8 +151,8 @@ try {
   check('promptAppendix no longer mentions @', !appendix.includes('@'))
   check('promptAppendix says kbIds is optional', appendix.includes('kbIds is optional'))
 
-  services.get('initStore')({ dataRoot: root })
-  services.get('setDataRoot')({ root })
+  await services.get('initStore')({ dataRoot: root })
+  await services.get('setDataRoot')({ root })
 
   const ctx = { sessionId: 's1', runId: 'r1', seat: 'main', cwd: root }
 
@@ -199,7 +207,7 @@ try {
   check('oversize reported (5MB cap)', String(rejected.message).includes('5MB'))
   check('non-file reported', String(rejected.message).includes('不是一个文件'))
   eq('rejections are also structured', rejected.rejected.length, 4)
-  check('rejected batch registered nothing', kbOf('Notes').files.length === 0)
+  check('rejected batch registered nothing', (await kbOf('Notes')).files.length === 0)
 
   // ── kb: add-files happy path → index + status, non-blocking ──────────────
   // Seam: the readiness gate answers "sidecar unavailable" after 200ms, so the
@@ -215,7 +223,7 @@ try {
     { ...ctx, cwd: root },
   )
   await delay(60)
-  const midFiles = kbOf('Notes').files
+  const midFiles = (await kbOf('Notes')).files
   eq('import registers the file in the KB index exactly once', midFiles.map((f) => f.name), ['sample.md'])
   eq('the file is pending while the import runs', midFiles[0].status, 'pending')
 
@@ -223,11 +231,15 @@ try {
   check('add-files → ok with a per-file outcome', imported.ok === true && Array.isArray(imported.files), imported)
   eq('one accepted file reported', imported.files.length, 1)
   eq('accepted file carries its path + fileId', [imported.files[0].path, !!imported.files[0].fileId], ['sample.md', true])
-  eq('accepted file reports the ingest failure', imported.files[0].status, 'error')
-  check('the failure reason reaches the model', String(imported.files[0].error).includes('知识库服务启动失败'), imported.files[0])
+  // D4: the import returns as soon as the file is registered — parsing, readiness
+  // and embedding all run off the request path, so the row is still pending here.
+  eq('the import returns before ingest finishes (non-blocking)', imported.files[0].status, 'pending')
+  check('add-files tells the model the file is still ingesting', String(imported.note ?? '').includes('后台'), imported.note)
   eq('rejected path comes back as a warning', imported.warnings.length, 1)
-  eq('the KB index holds the final status', kbOf('Notes').files[0].status, 'error')
-  const sampleFileId = kbOf('Notes').files[0].id
+  const settled = await until(async () => (await kbOf('Notes')).files[0]?.status === 'error')
+  check('the background ingest settles the file row', settled)
+  check('the failure reason reaches the KB index', String((await kbOf('Notes')).files[0].error).includes('知识库服务启动失败'), (await kbOf('Notes')).files[0])
+  const sampleFileId = (await kbOf('Notes')).files[0].id
   eq('fileId reported to the model is the index id', imported.files[0].fileId, sampleFileId)
 
   // ── kb: files / remove-file / rename ────────────────────────────────────
@@ -244,11 +256,11 @@ try {
   check('remove-file with an unknown file id → failure', badFileId.ok === false && String(badFileId.message).includes('files'))
   const removedFile = await tool('kb', { action: 'remove-file', kb: 'Notes', 'file-id': sampleFileId }, ctx)
   check('remove-file → ok + removed', removedFile.ok === true && removedFile.removed === true, removedFile)
-  eq('remove-file emptied the KB', kbOf('Notes').files.length, 0)
+  eq('remove-file emptied the KB', (await kbOf('Notes')).files.length, 0)
 
   const renamed = await tool('kb', { action: 'rename', kb: 'Not', name: 'Notes 2' }, ctx)
   check('rename → ok', renamed.ok === true && renamed.kb.name === 'Notes 2', renamed)
-  eq('rename is visible in the store', kbOf('Notes 2')?.id, notesId)
+  eq('rename is visible in the store', (await kbOf('Notes 2'))?.id, notesId)
   const badRename = await tool('kb', { action: 'rename', kb: 'Notes 2', name: '' }, ctx)
   check('rename without a new name → failure', badRename.ok === false)
 
@@ -261,8 +273,8 @@ try {
   check('ask works with NO session at all (scope is gone)', noKbIdsAtAll.ok === false && String(noKbIdsAtAll.message).includes('知识库服务启动失败'), noKbIdsAtAll)
 
   // ── ask: existence is the ONLY requirement ──────────────────────────────
-  seedDoneFile(notesId, 'seeded.md')
-  check('store helper marks the KB ingested', services.get('kbIsIngested')({ kbId: notesId }) === true)
+  await seedDoneFile(notesId, 'seeded.md')
+  check('store helper marks the KB ingested', (await services.get('kbIsIngested')({ kbId: notesId })) === true)
 
   const byId = await retrieval('s1', { query: 'hello', kbIds: [notesId] })
   check('an existing kbId passes the gate (reaches the sidecar)', byId.ok === false && String(byId.message).includes('知识库服务启动失败'), byId)
@@ -296,8 +308,8 @@ try {
   check('deleting an unknown KB → failure', deleteAgain.ok === false)
 
   // A store with no knowledge base at all.
-  services.get('initStore')({ dataRoot: rootEmpty })
-  services.get('setDataRoot')({ root: rootEmpty })
+  await services.get('initStore')({ dataRoot: rootEmpty })
+  await services.get('setDataRoot')({ root: rootEmpty })
   const noneOmitted = await retrieval('s1', { query: 'hello' })
   check('no knowledge base at all → KB_NOT_FOUND', noneOmitted.ok === false && noneOmitted.fatiaoCode === 'E_KB_NOT_FOUND', noneOmitted)
   check('…with the plain "还没有任何知识库" wording', String(noneOmitted.message).includes('还没有任何知识库'), noneOmitted.message)

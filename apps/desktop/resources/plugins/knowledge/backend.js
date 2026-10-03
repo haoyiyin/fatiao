@@ -1,7 +1,8 @@
 // knowledge/backend.js — KB execution layer, pure Node.
 //
-// The retired sidecar (an out-of-process FastAPI app) is replaced by in-process
-// calls into the pack-local `kb-node` runtime (see docs/plans/kb-node-embedding.md).
+// The retired sidecar (an out-of-process FastAPI app) is replaced by the pack-local
+// `kb-node` runtime (see docs/plans/kb-node-embedding.md), which now runs in an
+// off-thread child process.
 // This file keeps the SAME external surface the host and the model depend on:
 //   - 9 `knowledge:*` IPC channels (registered via bridge.registerIpcChannel);
 //   - the retrieval seat (`bridge.registerRetrieval`) for plugin.knowledge.ask;
@@ -10,12 +11,17 @@
 //   - the `knowledge:progress` payload shape;
 //   - the `register(bridge)` / `dispose()` exports.
 //
-// The knowledge store + embedder + parser live under kb-node/ and are pulled in
-// lazily through a factory, so this module loads even before they are needed and
-// the tests can inject an in-memory runtime.
+// The knowledge store + embedder + parser live under kb-node/. Since 2026-10-04
+// the runtime runs in a dedicated child process (kb-node/worker/**): ONNX Run,
+// parseFile and splitText are CPU-bound and must never block the host's main
+// thread. This module talks to that child through the same-shaped client returned
+// by kb-node/worker/client.mjs; a factory seam lets the tests inject an in-memory
+// runtime (no child, no model).
 //
-// Hard boundary: no host imports, no child processes, `node:*` + pack-relative
-// paths only.
+// Hard boundary: no host imports; only `node:*` + pack-relative paths + the
+// kb-node worker entry. The child is spawned by kb-node/worker/client.mjs (never
+// here); native code (onnxruntime-node / tokenizers) is only reachable through
+// kb-node/vendor.cjs inside that child.
 
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
@@ -102,16 +108,16 @@ let _dataRoot = ''
 /** @type {Map<string, {runtime: any, promise?: Promise<any>}>} */
 const _runtimes = new Map()
 
-/** Default production runtime: the kb-node store + embedder + ingest queue. */
+/** Default production runtime: the kb-node runtime, in a child process. */
 function defaultRuntimeFactory(root) {
   const embedCfg = kbReadEmbedConfig()
   // The retired sidecar received the concurrency through this env var; the
-  // in-process embedder takes it as opts.concurrency (createEmbedder reads the
+  // child reads it from the env client.mjs builds (createEmbedder also reads the
   // same env name as a fallback). pluginPacks.selfcheck.mjs locks this mapping.
   const runtimeEnv = { FATIAO_KB_EMBED_CONCURRENCY: String(embedCfg.concurrency) }
   kbLog('runtime init root=' + root + ' concurrency=' + runtimeEnv.FATIAO_KB_EMBED_CONCURRENCY)
-  return import('./kb-node/service/knowledge.mjs').then((mod) =>
-    mod.createKnowledge({ packDir: here, dataRoot: root, config: embedCfg, onProgress: push, onLog: kbLog }),
+  return import('./kb-node/worker/client.mjs').then((mod) =>
+    mod.openRemoteKnowledge({ packDir: here, dataRoot: root, config: embedCfg, onProgress: push, onLog: kbLog }),
   )
 }
 
@@ -200,45 +206,48 @@ function disposeRuntimes() {
 }
 
 // ── store operations (delegate to the kb-node runtime) ─────────────────────
-function kbList() {
-  return kbEnsureRuntime().list()
+// Every helper is async: the runtime lives in a child process, so its methods
+// return Promises. Awaiting a plain value (the in-memory test factory) is a no-op,
+// so both the child client and the test double go through the same code path.
+async function kbList() {
+  return (await kbEnsureRuntime()).list()
 }
-function kbCreate(name) {
+async function kbCreate(name) {
   const trimmed = kbSanitizeName(name)
   if (!trimmed) throw new Error('知识库名称不能为空')
   const rt = kbEnsureRuntime()
-  if (rt.list().some((kb) => kb.name === trimmed)) throw kbErr('知识库名称已存在', E.KB_DUPLICATE_NAME)
+  if ((await rt.list()).some((kb) => kb.name === trimmed)) throw kbErr('知识库名称已存在', E.KB_DUPLICATE_NAME)
   return rt.create(trimmed)
 }
-function kbRename(id, name) {
+async function kbRename(id, name) {
   const trimmed = kbSanitizeName(name)
   if (!trimmed) throw new Error('知识库名称不能为空')
   const rt = kbEnsureRuntime()
-  const kb = rt.get(id)
+  const kb = await rt.get(id)
   if (!kb) throw kbErr('知识库不存在', E.KB_NOT_FOUND)
-  if (rt.list().some((k) => k.id !== id && k.name === trimmed)) throw kbErr('知识库名称已存在', E.KB_DUPLICATE_NAME)
+  if ((await rt.list()).some((k) => k.id !== id && k.name === trimmed)) throw kbErr('知识库名称已存在', E.KB_DUPLICATE_NAME)
   return rt.rename(id, trimmed)
 }
-function kbRemove(id) {
+async function kbRemove(id) {
   const rt = kbEnsureRuntime()
-  rt.cancelKb(id)
+  await rt.cancelKb(id)
   return rt.remove(id)
 }
-function kbRemoveFile(kbId, fileId) {
+async function kbRemoveFile(kbId, fileId) {
   const rt = kbEnsureRuntime()
-  return !!rt.removeFile(kbId, fileId)
+  return !!await rt.removeFile(kbId, fileId)
 }
-function kbIsIngested(kbId) {
-  return kbEnsureRuntime().isIngested(kbId)
+async function kbIsIngested(kbId) {
+  return (await kbEnsureRuntime()).isIngested(kbId)
 }
-function kbAddFile(kbId, meta) {
-  return kbEnsureRuntime().addFile(kbId, meta)
+async function kbAddFile(kbId, meta) {
+  return (await kbEnsureRuntime()).addFile(kbId, meta)
 }
-function kbUpdateFile(kbId, fileId, patch) {
-  return kbEnsureRuntime().updateFile(kbId, fileId, patch)
+async function kbUpdateFile(kbId, fileId, patch) {
+  return (await kbEnsureRuntime()).updateFile(kbId, fileId, patch)
 }
-function kbGetNames(ids) {
-  return kbEnsureRuntime().nameMap(ids)
+async function kbGetNames(ids) {
+  return (await kbEnsureRuntime()).nameMap(ids)
 }
 function kbClearKnowledgeData(dataRoot) {
   rmSync(join(dataRoot, 'knowledge'), { recursive: true, force: true })
@@ -271,6 +280,66 @@ async function kbEnsureReady() {
   const res = await rt.ensureReady()
   if (res && res.ok) return { ok: true }
   return { ok: false, message: (res && res.message) || '嵌入模型未就绪', fatiaoCode: (res && res.fatiaoCode) || 'E_KB_EMBED_NOT_READY' }
+}
+
+// ── D6 status self-heal ────────────────────────────────────────────────────
+// The panel polls knowledge:status every 2s while non-ready (there is no separate
+// retry channel), so the poll itself must be the retry: a failed runtime is torn
+// down and rebuilt once per cooldown. Fire-and-forget — the poll below answers with
+// the state it already has and never waits for the rebuild.
+const KB_STATUS_RETRY_COOLDOWN_MS = 30_000
+// A deterministic config failure cannot succeed until the user edits the config, so
+// retrying it just burns a child process per poll. Retry everything else (native
+// runtime missing, a transient model-load failure, a dead child).
+const KB_PERMANENT_FAILURE_CODES = new Set(['E_KB_EMBED_CLOUD'])
+let _kbRetryLastAt = 0
+let _kbRetryInFlight = false
+
+/** Test seam: clear the D6 cooldown + in-flight guards. */
+export function __resetKbStatusRetryForTest() {
+  _kbRetryLastAt = 0
+  _kbRetryInFlight = false
+}
+
+/** Test seam: snapshot the D6 retry guards. */
+export function __kbStatusRetrySnapshot() {
+  return { inFlight: _kbRetryInFlight, lastAt: _kbRetryLastAt }
+}
+
+/**
+ * Dispose + recreate the runtime for the active data root, then retry readiness.
+ * Never blocks a caller: the whole body runs as a detached promise. Guarded by a
+ * 30s cooldown and a single in-flight flag so overlapping polls cause one rebuild.
+ */
+function kickReadinessRetry(root, errorCode) {
+  if (!root) return
+  if (_kbRetryInFlight) return
+  if (errorCode && KB_PERMANENT_FAILURE_CODES.has(errorCode)) return
+  const now = Date.now()
+  if (now - _kbRetryLastAt < KB_STATUS_RETRY_COOLDOWN_MS) return
+  _kbRetryLastAt = now
+  _kbRetryInFlight = true
+  void (async () => {
+    try {
+      const entry = _runtimes.get(root)
+      if (entry) {
+        _runtimes.delete(root)
+        if (entry.runtime) {
+          try { await entry.runtime.dispose?.() } catch { /* best effort */ }
+        } else if (entry.promise) {
+          entry.promise
+            .then((rt) => { try { rt.dispose?.() } catch { /* best effort */ } })
+            .catch(() => { /* init already failed; nothing to dispose */ })
+        }
+      }
+      const rt = await ensureRuntime()
+      if (rt && typeof rt.ensureReady === 'function') await rt.ensureReady()
+    } catch (err) {
+      kbLog('kb status retry failed: ' + (err && err.message ? err.message : err))
+    } finally {
+      _kbRetryInFlight = false
+    }
+  })()
 }
 
 // ── capability gate (port of capabilityRegistry.knowledgeWanted) ────────────
@@ -364,7 +433,7 @@ async function searchKnowledge(_sessionId, args) {
   if (!knowledgeWanted(_dataRoot || process.env['FATIAO_DATA_ROOT'])) {
     return { ok: false, message: PLUGIN_DISABLED_ZH, fatiaoCode: E.PLUGIN_DISABLED }
   }
-  const kbs = kbTryList()
+  const kbs = await kbTryList()
   if (!kbs) {
     return { ok: false, message: '知识库索引不可用（数据目录未初始化）', fatiaoCode: E.KB_NOT_FOUND }
   }
@@ -407,9 +476,9 @@ const ALLOW_EXT = [
 ]
 const MAX_FILE_BYTES = 5 * 1024 * 1024
 
-function kbTryList() {
+async function kbTryList() {
   try {
-    return kbList()
+    return await kbList()
   } catch {
     return null
   }
@@ -429,17 +498,17 @@ function kbSplitRefs(raw) {
   const text = Array.isArray(raw) ? raw.join('\n') : String(raw ?? '')
   return [...new Set(text.split(/[\n,]/).map((s) => s.trim()).filter(Boolean))]
 }
-function kbNameHint() {
-  const kbs = kbTryList() ?? []
+async function kbNameHint() {
+  const kbs = (await kbTryList()) ?? []
   if (kbs.length === 0) return '还没有任何知识库（用 plugin.knowledge.kb action=create name=… 创建）'
   return '可用：' + kbNameList(kbs)
 }
-function kbResolveRef(ref) {
+async function kbResolveRef(ref) {
   const raw = String(ref ?? '').trim()
-  if (!raw) return { ok: false, message: '缺少知识库名称或 id。' + kbNameHint() }
-  const kbs = kbTryList()
+  if (!raw) return { ok: false, message: '缺少知识库名称或 id。' + (await kbNameHint()) }
+  const kbs = await kbTryList()
   if (!kbs) return { ok: false, message: '知识库索引不可用（数据目录未初始化）' }
-  if (kbs.length === 0) return { ok: false, message: kbNameHint() }
+  if (kbs.length === 0) return { ok: false, message: await kbNameHint() }
   const byId = kbs.find((kb) => kb.id === raw)
   if (byId) return { ok: true, kb: byId }
   const byName = kbs.find((kb) => kb.name === raw)
@@ -451,12 +520,12 @@ function kbResolveRef(ref) {
   if (hits.length > 1) {
     return {
       ok: false,
-      message: `"${quoted}" 匹配到多个知识库（${hits.map((kb) => kb.name).join('、')}），请用完整的名称或 id。${kbNameHint()}`,
+      message: `"${quoted}" 匹配到多个知识库（${hits.map((kb) => kb.name).join('、')}），请用完整的名称或 id。${await kbNameHint()}`,
     }
   }
-  return { ok: false, message: `未找到知识库 "${quoted}"。${kbNameHint()}` }
+  return { ok: false, message: `未找到知识库 "${quoted}"。${await kbNameHint()}` }
 }
-function kbRequireTarget(args) {
+async function kbRequireTarget(args) {
   const ref = kbFirstString(args, ['kb', 'kb-id', 'kbId'])
   if (!ref) return { ok: false, message: '需要 kb（知识库名称或 id；先用 action=list 查看）' }
   return kbResolveRef(ref)
@@ -470,14 +539,14 @@ function kbFileView(f) {
   if (f.errorCode) out.errorCode = f.errorCode
   return out
 }
-function kbView(kb, includeFiles) {
+async function kbView(kb, includeFiles) {
   const files = Array.isArray(kb.files) ? kb.files : []
   const view = {
     id: kb.id,
     name: kb.name,
     files: files.length,
     doneFiles: files.filter((f) => f.status === 'done').length,
-    ingested: kbIsIngested(kb.id),
+    ingested: await kbIsIngested(kb.id),
   }
   if (kb.needsReimport) {
     view.needsReimport = true
@@ -486,41 +555,43 @@ function kbView(kb, includeFiles) {
   if (includeFiles) view.fileList = files.map(kbFileView)
   return view
 }
-function kbFileIds(kbId) {
-  const kb = (kbTryList() ?? []).find((k) => k.id === kbId)
+async function kbFileIds(kbId) {
+  const kb = ((await kbTryList()) ?? []).find((k) => k.id === kbId)
   return kb ? (kb.files || []).map((f) => f.id) : []
 }
-function kbNewFileId(kbId, before) {
-  const kb = (kbTryList() ?? []).find((k) => k.id === kbId)
+async function kbNewFileId(kbId, before) {
+  const kb = ((await kbTryList()) ?? []).find((k) => k.id === kbId)
   if (!kb) return null
   const added = (kb.files || []).filter((f) => !before.has(f.id))
   return added.length > 0 ? added[added.length - 1].id : null
 }
 
-function kbActionList(args) {
+async function kbActionList(args) {
   const includeFiles = kbFlag(args, ['include-files', 'includeFiles'])
   const refs = kbSplitRefs(kbFirstString(args, ['kb', 'kb-id', 'kbId']))
-  let kbs = kbTryList()
+  let kbs = await kbTryList()
   if (!kbs) return { ok: false, message: '知识库索引不可用（数据目录未初始化）' }
   if (refs.length > 0) {
     const picked = []
     for (const ref of refs) {
-      const r = kbResolveRef(ref)
+      const r = await kbResolveRef(ref)
       if (!r.ok) return r
       picked.push(r.kb)
     }
     kbs = picked
   }
-  if (kbs.length === 0) return { ok: true, kbs: [], note: kbNameHint() }
-  return { ok: true, kbs: kbs.map((kb) => kbView(kb, includeFiles)) }
+  if (kbs.length === 0) return { ok: true, kbs: [], note: await kbNameHint() }
+  const views = []
+  for (const kb of kbs) views.push(await kbView(kb, includeFiles))
+  return { ok: true, kbs: views }
 }
 
-function kbActionCreate(args) {
+async function kbActionCreate(args) {
   const name = kbSanitizeName(kbFirstString(args, ['name', 'kb']))
   if (!name) return { ok: false, message: '需要 name（新知识库的名称）' }
-  const existing = (kbTryList() ?? []).find((kb) => kb.name === name)
+  const existing = ((await kbTryList()) ?? []).find((kb) => kb.name === name)
   if (existing) return { ok: false, message: `知识库 "${name}" 已存在（id ${existing.id}）` }
-  const kb = kbCreate(name)
+  const kb = await kbCreate(name)
   return {
     ok: true,
     kb: { id: kb.id, name: kb.name },
@@ -528,46 +599,46 @@ function kbActionCreate(args) {
   }
 }
 
-function kbActionRename(args) {
-  const target = kbRequireTarget(args)
+async function kbActionRename(args) {
+  const target = await kbRequireTarget(args)
   if (!target.ok) return target
   const name = kbSanitizeName(kbFirstString(args, ['name']))
   if (!name) return { ok: false, message: '需要 name（新名称）' }
-  const clash = (kbTryList() ?? []).find((kb) => kb.id !== target.kb.id && kb.name === name)
+  const clash = ((await kbTryList()) ?? []).find((kb) => kb.id !== target.kb.id && kb.name === name)
   if (clash) return { ok: false, message: `已存在同名知识库 "${name}"（id ${clash.id}）` }
-  const renamed = kbRename(target.kb.id, name)
+  const renamed = await kbRename(target.kb.id, name)
   return { ok: true, kb: { id: renamed.id, name: renamed.name }, renamedFrom: target.kb.name }
 }
 
-function kbActionDelete(args) {
-  const target = kbRequireTarget(args)
+async function kbActionDelete(args) {
+  const target = await kbRequireTarget(args)
   if (!target.ok) return target
   const kbId = target.kb.id
   const name = target.kb.name
   dropPicks((p) => p.kbId === kbId)
-  const removed = kbRemove(kbId)
+  const removed = await kbRemove(kbId)
   if (!removed) return { ok: false, message: `知识库 "${name}" 已不存在` }
   return { ok: true, removed: true, kb: { id: kbId, name } }
 }
 
-function kbActionRemoveFile(args) {
-  const target = kbRequireTarget(args)
+async function kbActionRemoveFile(args) {
+  const target = await kbRequireTarget(args)
   if (!target.ok) return target
   const kb = target.kb
   const fileId = kbFirstString(args, ['file-id', 'fileId'])
   if (!fileId) return { ok: false, message: '需要 file-id（用 action=files 查看每个文件的 id）' }
   const file = (kb.files || []).find((f) => f.id === fileId)
   if (!file) return { ok: false, message: `知识库 "${kb.name}" 中没有文件 ${fileId}（用 action=files 查看）` }
-  const removed = kbRemoveFile(kb.id, fileId)
+  const removed = await kbRemoveFile(kb.id, fileId)
   return { ok: true, removed, kb: { id: kb.id, name: kb.name }, file: { id: fileId, name: file.name } }
 }
 
-function kbActionFiles(args) {
-  const target = kbRequireTarget(args)
+async function kbActionFiles(args) {
+  const target = await kbRequireTarget(args)
   if (!target.ok) return target
   const kb = target.kb
   const files = Array.isArray(kb.files) ? kb.files : []
-  const out = { ok: true, kb: { id: kb.id, name: kb.name }, ingested: kbIsIngested(kb.id), files: files.map(kbFileView) }
+  const out = { ok: true, kb: { id: kb.id, name: kb.name }, ingested: await kbIsIngested(kb.id), files: files.map(kbFileView) }
   if (kb.needsReimport) {
     out.needsReimport = true
     if (kb.needsReimportReason) out.needsReimportReason = kb.needsReimportReason
@@ -576,7 +647,7 @@ function kbActionFiles(args) {
 }
 
 async function kbActionAddFiles(args, ctx) {
-  const target = kbRequireTarget(args)
+  const target = await kbRequireTarget(args)
   if (!target.ok) return target
   const kb = target.kb
   const refs = kbSplitRefs(kbFirstString(args, ['paths', 'path', 'files']))
@@ -623,7 +694,7 @@ async function kbActionAddFiles(args, ctx) {
   const entries = []
   const inflight = []
   for (const item of accepted) {
-    const before = new Set(kbFileIds(kb.id))
+    const before = new Set(await kbFileIds(kb.id))
     let promise
     try {
       promise = ingestPickedFile(kb.id, { absPath: item.absPath, name: item.name, ext: item.ext, size: item.size })
@@ -631,7 +702,7 @@ async function kbActionAddFiles(args, ctx) {
       entries.push({ path: item.path, name: item.name, fileId: null, status: 'error', error: err instanceof Error ? err.message : String(err) })
       continue
     }
-    const entry = { path: item.path, name: item.name, fileId: kbNewFileId(kb.id, before), status: 'pending' }
+    const entry = { path: item.path, name: item.name, fileId: await kbNewFileId(kb.id, before), status: 'pending' }
     entries.push(entry)
     inflight.push(
       Promise.resolve(promise)
@@ -640,6 +711,9 @@ async function kbActionAddFiles(args, ctx) {
           if (r && r.error) {
             entry.status = 'error'
             entry.error = r.error
+          } else if (r && (r.status === 'pending' || r.jobId === null)) {
+            // D4: ingest continues in the child; the row stays pending.
+            entry.status = 'pending'
           } else {
             entry.status = 'done'
           }
@@ -683,13 +757,13 @@ async function executeKbTool(args, ctx) {
     const a = args && typeof args === 'object' ? args : {}
     const action = String(a.action ?? '').trim()
     switch (action) {
-      case 'list': return kbActionList(a)
-      case 'create': return kbActionCreate(a)
-      case 'rename': return kbActionRename(a)
-      case 'delete': return kbActionDelete(a)
+      case 'list': return await kbActionList(a)
+      case 'create': return await kbActionCreate(a)
+      case 'rename': return await kbActionRename(a)
+      case 'delete': return await kbActionDelete(a)
       case 'add-files': return await kbActionAddFiles(a, ctx)
-      case 'remove-file': return kbActionRemoveFile(a)
-      case 'files': return kbActionFiles(a)
+      case 'remove-file': return await kbActionRemoveFile(a)
+      case 'files': return await kbActionFiles(a)
       default:
         return {
           ok: false,
@@ -739,41 +813,47 @@ function userFacingKbError(body, fallback) {
   return raw || code || fallback
 }
 
+// Ingest is fire-and-forget (D4): the save/IPC call only registers the file and
+// hands it to the child runtime, which parses + embeds on its own thread. The
+// caller gets the fileId back immediately; the file row and progress events carry
+// the outcome. kbEnsureReady() runs inside that background block — never on the
+// save path — so a cold model load cannot hold up the UI.
 async function ingestPickedFile(kbId, pick) {
   const { absPath, name, ext, size } = pick
   const rt = runtime()
   if (!rt) return { fileId: null, error: '知识库服务不可用' }
   const fileId = randomUUID()
-  rt.addFile(kbId, { id: fileId, name, ext, size })
+  await rt.addFile(kbId, { id: fileId, name, ext, size })
   push({ kbId, fileId, name, phase: 'uploading' })
-  const ensure = await kbEnsureReady()
-  if (!ensure.ok) {
-    const msg = userFacingKbError({ code: ensure.fatiaoCode, error: ensure.message }, '知识库服务启动失败')
-    rt.updateFile(kbId, fileId, { status: 'error', error: msg, errorCode: ensure.fatiaoCode || E.KB_BOOTSTRAP_FAILED })
-    push({ kbId, fileId, name, phase: 'error', error: msg, code: ensure.fatiaoCode })
-    return { fileId, error: msg }
-  }
-  try {
-    const job = await rt.ingest({ kbId, fileId, name, absPath })
-    rt.updateFile(kbId, fileId, { jobId: job.jobId, chunks: job.chunks })
-    return { fileId, jobId: job.jobId }
-  } catch (err) {
-    const e = asKbErrorish(err)
-    const msg = userFacingKbError({ code: e.code, error: e.message }, '解析失败')
-    rt.updateFile(kbId, fileId, { status: 'error', error: msg, errorCode: e.code || 'E_KB_INGEST_FAILED' })
-    push({ kbId, fileId, name, phase: 'error', error: msg, code: e.code })
-    return { fileId, error: msg }
-  }
+  void (async () => {
+    try {
+      const ensure = await kbEnsureReady()
+      if (!ensure.ok) {
+        const msg = userFacingKbError({ code: ensure.fatiaoCode, error: ensure.message }, '知识库服务启动失败')
+        await rt.updateFile(kbId, fileId, { status: 'error', error: msg, errorCode: ensure.fatiaoCode || E.KB_BOOTSTRAP_FAILED })
+        push({ kbId, fileId, name, phase: 'error', error: msg, code: ensure.fatiaoCode })
+        return
+      }
+      const job = await rt.ingest({ kbId, fileId, name, absPath })
+      await rt.updateFile(kbId, fileId, { jobId: job.jobId, chunks: job.chunks })
+    } catch (err) {
+      const e = asKbErrorish(err)
+      const msg = userFacingKbError({ code: e.code, error: e.message }, '解析失败')
+      await rt.updateFile(kbId, fileId, { status: 'error', error: msg, errorCode: e.code || 'E_KB_INGEST_FAILED' })
+      push({ kbId, fileId, name, phase: 'error', error: msg, code: e.code })
+    }
+  })()
+  return { fileId, jobId: null, status: 'pending' }
 }
 
-function deleteCommittedFile(kbId, fileId) {
+async function deleteCommittedFile(kbId, fileId) {
   const rt = runtime()
   if (!rt) return failure('知识库服务不可用', E.KB_SIDECAR_UNREACHABLE)
-  const kb = rt.list().find((k) => k.id === kbId)
+  const kb = (await rt.list()).find((k) => k.id === kbId)
   if (!kb) return failure('知识库不存在', E.KB_NOT_FOUND)
   const file = (kb.files || []).find((f) => f.id === fileId)
   if (!file) return null
-  const removed = rt.removeFile(kbId, fileId)
+  const removed = await rt.removeFile(kbId, fileId)
   if (!removed) return failure('删除失败')
   return null
 }
@@ -865,7 +945,7 @@ function registerKnowledgeIpc(bridge) {
   bridge.registerIpcChannel(`${P}:list`, async () => {
     try {
       if (!knowledgeWanted(_dataRoot || process.env['FATIAO_DATA_ROOT'])) return denyKb()
-      return success(kbList())
+      return success(await kbList())
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err), err && err.fatiaoCode)
     }
@@ -876,7 +956,7 @@ function registerKnowledgeIpc(bridge) {
       if (!knowledgeWanted(_dataRoot || process.env['FATIAO_DATA_ROOT'])) return denyKb()
       const v = vCreate(params)
       if (v) return failure(v)
-      return success(kbCreate(params.name))
+      return success(await kbCreate(params.name))
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err), err && err.fatiaoCode)
     }
@@ -887,7 +967,7 @@ function registerKnowledgeIpc(bridge) {
       if (!knowledgeWanted(_dataRoot || process.env['FATIAO_DATA_ROOT'])) return denyKb()
       const v = vRename(params)
       if (v) return failure(v)
-      return success(kbRename(params.kbId, params.name))
+      return success(await kbRename(params.kbId, params.name))
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err), err && err.fatiaoCode)
     }
@@ -898,9 +978,9 @@ function registerKnowledgeIpc(bridge) {
       if (!knowledgeWanted(_dataRoot || process.env['FATIAO_DATA_ROOT'])) return denyKb()
       const v = vKbId(params)
       if (v) return failure(v)
-      const kbId = params.kbId
-      dropPicks((p) => p.kbId === kbId)
-      const removed = kbRemove(kbId)
+      const removeKbId = params.kbId
+      dropPicks((p) => p.kbId === removeKbId)
+      const removed = await kbRemove(removeKbId)
       return success({ removed })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err), err && err.fatiaoCode)
@@ -912,7 +992,7 @@ function registerKnowledgeIpc(bridge) {
       if (!knowledgeWanted(_dataRoot || process.env['FATIAO_DATA_ROOT'])) return denyKb()
       const v = vRemoveFile(params)
       if (v) return failure(v)
-      const del = deleteCommittedFile(params.kbId, params.fileId)
+      const del = await deleteCommittedFile(params.kbId, params.fileId)
       if (del) return del
       return success({ removed: true })
     } catch (err) {
@@ -926,7 +1006,7 @@ function registerKnowledgeIpc(bridge) {
       const v = vPickFiles(params)
       if (v) return failure(v)
       const kbId = params.kbId
-      const kb = (kbTryList() ?? []).find((k) => k.id === kbId)
+      const kb = ((await kbTryList()) ?? []).find((k) => k.id === kbId)
       if (!kb) return failure('知识库不存在', E.KB_NOT_FOUND)
       const testPaths = params.__testPaths
       let filePaths
@@ -984,7 +1064,7 @@ function registerKnowledgeIpc(bridge) {
       const kbId = params.kbId
       const addPickIds = params.addPickIds ?? []
       const removeFileIds = params.removeFileIds ?? []
-      const kb = (kbTryList() ?? []).find((k) => k.id === kbId)
+      const kb = ((await kbTryList()) ?? []).find((k) => k.id === kbId)
       if (!kb) return failure('知识库不存在', E.KB_NOT_FOUND)
       if (commitLocks.has(kbId)) return failure('正在保存')
       commitLocks.add(kbId)
@@ -1000,7 +1080,7 @@ function registerKnowledgeIpc(bridge) {
         const leftoverRemove = removeFileIds.filter((id) => !replaceIds.includes(id))
         const removed = []
         for (const fileId of replaceIds) {
-          const del = deleteCommittedFile(kbId, fileId)
+          const del = await deleteCommittedFile(kbId, fileId)
           if (del) return del
           removed.push(fileId)
         }
@@ -1031,7 +1111,7 @@ function registerKnowledgeIpc(bridge) {
           }
         }
         for (const fileId of leftoverRemove) {
-          const del = deleteCommittedFile(kbId, fileId)
+          const del = await deleteCommittedFile(kbId, fileId)
           if (del) {
             if (!firstError) firstError = del.message
             continue
@@ -1073,9 +1153,11 @@ function registerKnowledgeIpc(bridge) {
 
   bridge.registerIpcChannel(`${P}:status`, async () => {
     const rt = await ensureRuntime()
-    if (!rt) return success({ state: 'failed', modelsReady: false, error: '知识库服务不可用' })
-    const s = rt.status()
-    return success({ state: s.state, modelsReady: s.modelsReady, error: s.error })
+    if (!rt) return success({ state: 'failed', modelsReady: false, error: '知识库服务不可用', errorCode: E.KB_SIDECAR_UNREACHABLE })
+    const s = await rt.status()
+    // D6: a failed poll also kicks a fresh readiness attempt (fire-and-forget).
+    if (s.state === 'failed') kickReadinessRetry(_dataRoot, s.errorCode)
+    return success({ state: s.state, modelsReady: s.modelsReady, error: s.error, errorCode: s.errorCode ?? null })
   })
 }
 
@@ -1091,22 +1173,22 @@ export function register(bridge) {
     kbActivate(args.dataRoot)
     await ensureRuntime()
   })
-  bridge.registerService('kbList', () => kbList())
-  bridge.registerService('kbCreate', (args) => kbCreate(args.name))
-  bridge.registerService('kbRename', (args) => kbRename(args.id, args.name))
-  bridge.registerService('kbRemove', (args) => kbRemove(args.id))
-  bridge.registerService('kbRemoveFile', (args) => kbRemoveFile(args.kbId, args.fileId))
-  bridge.registerService('kbAddFiles', (args) => {
+  bridge.registerService('kbList', async () => kbList())
+  bridge.registerService('kbCreate', async (args) => kbCreate(args.name))
+  bridge.registerService('kbRename', async (args) => kbRename(args.id, args.name))
+  bridge.registerService('kbRemove', async (args) => kbRemove(args.id))
+  bridge.registerService('kbRemoveFile', async (args) => kbRemoveFile(args.kbId, args.fileId))
+  bridge.registerService('kbAddFiles', async (args) => {
     const out = []
     for (const meta of args.files || []) {
-      const f = kbAddFile(args.kbId, meta)
+      const f = await kbAddFile(args.kbId, meta)
       if (f) out.push(f)
     }
     return out
   })
-  bridge.registerService('kbUpdateFile', (args) => kbUpdateFile(args.kbId, args.fileId, args.patch))
-  bridge.registerService('kbGetNames', (args) => kbGetNames(args.ids || []))
-  bridge.registerService('kbIsIngested', (args) => kbIsIngested(args.kbId))
+  bridge.registerService('kbUpdateFile', async (args) => kbUpdateFile(args.kbId, args.fileId, args.patch))
+  bridge.registerService('kbGetNames', async (args) => kbGetNames(args.ids || []))
+  bridge.registerService('kbIsIngested', async (args) => kbIsIngested(args.kbId))
   bridge.registerService('kbClearData', (args) => {
     kbClearKnowledgeData(args.dataRoot)
   })
@@ -1121,19 +1203,22 @@ export function register(bridge) {
   bridge.registerService('stopSidecar', () => {
     disposeRuntimes()
   })
-  bridge.registerService('getSidecarState', () => {
+  bridge.registerService('getSidecarState', async () => {
     const rt = runtime()
-    return rt ? rt.status().state : 'idle'
+    if (!rt) return 'idle'
+    return (await rt.status()).state
   })
   bridge.registerService('getPort', () => 0)
   bridge.registerService('getToken', () => '')
-  bridge.registerService('getModelsReady', () => {
+  bridge.registerService('getModelsReady', async () => {
     const rt = runtime()
-    return rt ? rt.status().modelsReady : false
+    if (!rt) return false
+    return (await rt.status()).modelsReady
   })
-  bridge.registerService('getPythonError', () => {
+  bridge.registerService('getPythonError', async () => {
     const rt = runtime()
-    return rt ? rt.status().error : null
+    if (!rt) return null
+    return (await rt.status()).error
   })
 
   // ── retrieval ──

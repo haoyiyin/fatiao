@@ -6,6 +6,36 @@ function kbfErrText(o, t) {
   if (c) { var k = 'plugin.knowledge.kb.err.' + c; var s = t(k); if (s && s !== k) return s }
   return o && o.error ? String(o.error) : ''
 }
+// keep in sync with kbProgress.mjs (this half is string-evaluated, cannot import)
+function kbFillProgress(str, vars) {
+  var out = str == null ? '' : String(str)
+  var keys = Object.keys(vars || {})
+  for (var i = 0; i < keys.length; i++) out = out.split('{' + keys[i] + '}').join(String(vars[keys[i]]))
+  return out
+}
+function kbProgressTag(payload, t) {
+  var p = payload || {}
+  var phase = p.phase || 'uploading'
+  if (phase === 'embedding') {
+    return { phase: phase, color: 'processing', label: kbFillProgress(t('plugin.knowledge.kb.progress.embedding'), { current: Number(p.current) || 0, total: Number(p.total) || 0 }) }
+  }
+  if (phase === 'done') return { phase: phase, color: 'success', label: t('plugin.knowledge.kb.progress.done') }
+  if (phase === 'error') return { phase: phase, color: 'error', label: kbfErrText({ errorCode: p.code, error: p.error }, t) || t('plugin.knowledge.kb.error') }
+  return { phase: 'uploading', color: 'processing', label: t('plugin.knowledge.kb.progress.uploading') }
+}
+function kbStatusLine(statusInfo, t) {
+  if (!statusInfo) return null
+  var s = statusInfo
+  if (s.state === 'failed') {
+    var real = kbfErrText(s, t)
+    return (t('plugin.knowledge.kb.status.errorLabel') || 'Error:') + (real || t('plugin.knowledge.kb.state.failed') || String(s.state))
+  }
+  var labels = { ready: 'plugin.knowledge.kb.state.ready', initializing: 'plugin.knowledge.kb.state.loading', idle: 'plugin.knowledge.kb.state.loading', degraded: 'plugin.knowledge.kb.state.degraded', error: 'plugin.knowledge.kb.state.error' }
+  var key = s.state && labels[s.state] ? labels[s.state] : 'plugin.knowledge.kb.state.unknown'
+  var label = t(key) || s.state || 'unknown'
+  if (s.modelsReady === false) label += ' \u00b7 ' + (t('plugin.knowledge.kb.models.notReady') || 'embedding model not ready')
+  return label
+}
 // Pure-consumer knowledge UI for the knowledge pack.
 // No import/require — runs as a dynamic client half. React + antd arrive as
 // closure symbols; everything else comes through ctx. Ports the host factory
@@ -226,6 +256,7 @@ return (ctx) => {
     draftAddsRef.current = draftAdds
     const savingRef = React.useRef(false)
     const [statusInfo, setStatusInfo] = React.useState(null)
+    const [progress, setProgress] = React.useState({})
 
     const dirty = draftAdds.length > 0 || draftRemoveIds.length > 0
 
@@ -246,6 +277,26 @@ return (ctx) => {
     }, [])
 
     React.useEffect(() => { loadStatus() }, [loadStatus, kb.id, draftAdds.length, draftRemoveIds.length])
+
+    // D6: while not ready, a status poll IS the retry. Stop once ready; clear on unmount.
+    React.useEffect(() => {
+      var st = statusInfo && statusInfo.state
+      if (st === 'ready') return undefined
+      var timer = setInterval(function(){ loadStatus() }, 2000)
+      return function(){ clearInterval(timer) }
+    }, [statusInfo, loadStatus])
+
+    // Live per-row progress from the worker; every event also refreshes the
+    // status line (progress arrival == activity).
+    React.useEffect(() => {
+      if (!apiKb.onKbProgress) return undefined
+      var off = apiKb.onKbProgress(function(p){
+        if (!p || typeof p !== 'object') return
+        if (p.fileId) setProgress(function(prev){ var next = Object.assign({}, prev); next[p.fileId] = p; return next })
+        loadStatus()
+      })
+      return function(){ if (typeof off === 'function') off() }
+    }, [loadStatus])
 
     const discardDraft = React.useCallback(() => {
       if (savingRef.current) return
@@ -334,14 +385,8 @@ return (ctx) => {
       ? t('plugin.knowledge.kb.needsReimportShort')
       : pendingCount > 0
       ? (t('plugin.knowledge.kb.pending') || 'pending') + ' ' + pendingCount
-      : statusInfo ? (function(s){
-          if (s.state === 'failed' && (s.error || s.fatiaoCode)) return (t('plugin.knowledge.kb.status.errorLabel') || 'Error:') + String(kbfErrText(s, t) || s.error)
-          var m = { ready: 'plugin.knowledge.kb.state.ready', initializing: 'plugin.knowledge.kb.state.initializing', degraded: 'plugin.knowledge.kb.state.degraded', error: 'plugin.knowledge.kb.state.error' }
-          var k = s.state && m[s.state] ? m[s.state] : 'plugin.knowledge.kb.state.unknown'
-          var label = t(k) || s.state || 'unknown'
-          if (s.modelsReady === false) label += ' \u00b7 ' + (t('plugin.knowledge.kb.models.notReady') || 'embedding model not ready')
-          return label
-        })(statusInfo) : (t('plugin.knowledge.kb.ready') || 'ready')
+      : kbStatusLine(statusInfo, t) || (t('plugin.knowledge.kb.ready') || 'ready')
+    const statusFailed = !!(statusInfo && statusInfo.state === 'failed')
 
     // keep in sync with mergeDraftAndFiles.mjs
     function mergeDraftAndFiles(draftAdds, files) {
@@ -388,7 +433,10 @@ return (ctx) => {
               )
             }
             const f = item.file
-            const tag = f.status === 'error'
+            const ptag = progress[f.id] ? kbProgressTag(progress[f.id], t) : null
+            const tag = ptag
+              ? React.createElement(antd.Tag, { color: ptag.color }, ptag.label)
+              : f.status === 'error'
               ? React.createElement(antd.Tag, { color: 'error' }, kbfErrText(f, t) || f.error || t('plugin.knowledge.kb.error'))
               : f.preparingAudio
                 ? React.createElement(antd.Tag, { color: 'processing' }, t('plugin.knowledge.kb.preparingAudio'))
@@ -416,7 +464,7 @@ return (ctx) => {
       React.createElement('div', { className: 'ft-skills-header', style: { display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', borderBottom: '1px solid var(--ft-border, #eee)' } },
         React.createElement(antd.Button, { type: 'text', size: 'small', icon: iconBack(), onClick: requestBack, disabled: saving, title: t('plugin.knowledge.kb.back'), 'aria-label': t('plugin.knowledge.kb.back') }),
         React.createElement(antd.Typography.Text || 'span', { strong: true, ellipsis: true, style: { fontSize: 14, flex: 1, minWidth: 0 } }, kb.name),
-        React.createElement(antd.Typography.Text || 'span', { type: 'secondary', style: { fontSize: 12 } }, statusText),
+        React.createElement(antd.Typography.Text || 'span', { type: 'secondary', style: { fontSize: 12 }, title: statusFailed ? t('plugin.knowledge.kb.retry') : undefined }, statusText),
         React.createElement(antd.Button, { size: 'small', icon: iconUpload(), onClick: handlePick, disabled: saving, title: t('plugin.knowledge.kb.addFiles'), 'aria-label': t('plugin.knowledge.kb.addFiles') }, t('plugin.knowledge.kb.addFiles')),
         React.createElement(antd.Button, { size: 'small', onClick: function(){ if(savingRef.current) return; const ids=draftAdds.map(function(p){return p.pickId}); if(ids.length>0&&apiKb.kbDropPicks)try{void apiKb.kbDropPicks(kb.id,ids)}catch(e){}; setDraftAdds([]); setDraftRemoveIds([]) }, disabled: !dirty || saving }, t('plugin.knowledge.kb.discard')),
         React.createElement(antd.Button, { size: 'small', type: 'primary', disabled: !dirty, loading: saving, onClick: handleSave }, t('plugin.knowledge.kb.save'))
@@ -450,7 +498,11 @@ return (ctx) => {
     React.useEffect(() => { void refresh() }, [refresh])
     React.useEffect(() => {
       if (!apiKb.onKbProgress) return
-      const off = apiKb.onKbProgress(function(){ void refresh() })
+      // D4: save returns before ingest finishes; refresh the list when a file
+      // reaches a terminal phase (live per-row text comes from KnowledgeDetail).
+      const off = apiKb.onKbProgress(function(p){
+        if (p && (p.phase === 'done' || p.phase === 'error')) void refresh()
+      })
       return function(){ if (typeof off === 'function') off() }
     }, [refresh])
 

@@ -1,0 +1,179 @@
+#!/usr/bin/env node
+// kbStatus.selfcheck.mjs — errorCode forwarding + D6 status self-heal.
+//
+//   node apps/desktop/resources/plugins/knowledge/kbStatus.selfcheck.mjs
+//
+// The panel depends on two properties of `knowledge:status`:
+//
+//   1. errorCode reaches the renderer. The UI localizes with
+//      `kb.err.<errorCode>`; without it a failed load is just「未就绪」.
+//      This is proven END-TO-END through the real worker bridge: the child runs
+//      the real kb-node/service/knowledge.mjs in cloud mode with no key, fails
+//      readiness, and the failure travels child → protocol → client → backend
+//      IPC handler carrying `errorCode`.
+//
+//   2. a failed status poll also self-heals (D6): it kicks one fire-and-forget
+//      readiness retry (dispose + recreate + ensureReady), cooldown-guarded, and
+//      never retries a deterministic config failure (E_KB_EMBED_CLOUD).
+//
+// Plain node, no framework, no model (cloud mode never loads the ONNX payload).
+// Paths come from import.meta.url, never process.cwd().
+
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const PACK = HERE
+const mod = await import(pathToFileURL(join(PACK, 'backend.js')).href)
+
+let passed = 0
+let failed = 0
+function check(label, cond, detail) {
+  if (cond) {
+    passed++
+    console.log('PASS:', label)
+  } else {
+    failed++
+    console.error('FAIL:', label, detail !== undefined ? `| ${JSON.stringify(detail)}` : '')
+  }
+}
+const delay = (ms) => new Promise((r) => setTimeout(r, ms))
+async function until(fn, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await fn()) return true
+    await delay(10)
+  }
+  return fn()
+}
+
+// ── stub bridge: capture the IPC handlers backend.js registers ──────────────
+const tools = new Map()
+const services = new Map()
+const channels = new Map()
+const bridge = {
+  slug: 'knowledge',
+  require: () => undefined,
+  host: { call: async () => null },
+  registerTool: (name, fn) => tools.set(name, fn),
+  registerService: (name, fn) => services.set(name, fn),
+  registerIpcChannel: (name, fn) => channels.set(name, fn),
+  registerRetrieval: () => {},
+  onLifecycle: () => {},
+  emitAgentEvent: () => {},
+  askRaise: () => {},
+  createChildSession: () => {},
+}
+
+const root = mkdtempSync(join(tmpdir(), 'fatiao-kb-status-'))
+const status = () => channels.get('knowledge:status')()
+
+try {
+  const dispose = mod.register(bridge)
+  check('register() registers the status channel', typeof channels.get('knowledge:status') === 'function')
+
+  // ── 1. errorCode end-to-end through the real worker child ─────────────────
+  // Cloud mode with no key: createKnowledge boots, ensureReady fails with
+  // E_KB_EMBED_CLOUD (deterministic), and status() must carry the code back.
+  delete process.env.FATIAO_KB_EMBED_API_KEY
+  const { openRemoteKnowledge } = await import(pathToFileURL(join(PACK, 'kb-node/worker/client.mjs')).href)
+  mod.__setKnowledgeFactoryForTest((r) =>
+    openRemoteKnowledge({
+      packDir: PACK,
+      dataRoot: r,
+      config: { mode: 'cloud', baseUrl: 'http://127.0.0.1:1', model: 'stub-cloud' },
+      onLog: () => {},
+    }),
+  )
+  await services.get('setDataRoot')({ root })
+  const ensure = await services.get('ensureReady')({})
+  check('cloud readiness fails with the stable E_KB_EMBED_CLOUD code', ensure.ok === false && ensure.fatiaoCode === 'E_KB_EMBED_CLOUD', ensure)
+
+  const payload = await status()
+  check('status() is a success envelope', payload && payload.ok === true, payload)
+  check('status() forwards errorCode end-to-end', payload?.value?.errorCode === 'E_KB_EMBED_CLOUD', payload?.value)
+  check(
+    'status() keeps state/modelsReady/error fields',
+    payload.value.state === 'failed' && payload.value.modelsReady === false && typeof payload.value.error === 'string',
+    payload.value,
+  )
+  // E_KB_EMBED_CLOUD is deterministic: this poll must not have kicked a retry.
+  check('a deterministic config failure is not retried', mod.__kbStatusRetrySnapshot().inFlight === false && mod.__kbStatusRetrySnapshot().lastAt === 0, mod.__kbStatusRetrySnapshot())
+
+  dispose() // tear the child down before swapping in the fake factory
+  mod.__setKnowledgeFactoryForTest(null)
+
+  // ── 2. D6 self-heal: fire-and-forget + cooldown ───────────────────────────
+  let disposeCount = 0
+  let ensureCount = 0
+  /** A failing runtime whose dispose is slow, so "returned immediately" is measurable. */
+  const failedRuntime = () => ({
+    status: () => ({ state: 'failed', modelsReady: false, error: 'boom', errorCode: 'E_KB_EMBED_NOT_READY' }),
+    dispose: async () => {
+      disposeCount++
+      await delay(300)
+    },
+    ensureReady: async () => {
+      ensureCount++
+      return { ok: false, message: 'boom', fatiaoCode: 'E_KB_EMBED_NOT_READY' }
+    },
+  })
+
+  mod.__setKnowledgeFactoryForTest(() => failedRuntime())
+  mod.__resetKbStatusRetryForTest()
+  services.get('setDataRoot')({ root })
+
+  const t0 = Date.now()
+  const first = await status()
+  const elapsed = Date.now() - t0
+  check('first failed poll returns the failed state', first.ok === true && first.value.state === 'failed', first?.value)
+  check('the poll returns immediately while the retry runs (fire-and-forget)', elapsed < 150, { elapsed })
+  check('the first failed poll kicks exactly one retry (dispose)', disposeCount === 1, { disposeCount })
+  check('the retry has not finished when the poll returns', ensureCount === 0, { ensureCount })
+
+  // A second poll inside the cooldown must not kick a second attempt.
+  await status()
+  check('a second poll inside the cooldown does not kick again', disposeCount === 1, { disposeCount })
+
+  await until(() => ensureCount >= 1)
+  check('the retry completes exactly once', ensureCount === 1 && disposeCount === 1, { ensureCount, disposeCount })
+
+  // Once the retry settled the in-flight guard is down again; the cooldown alone
+  // must still block a new attempt (this is what the 30s guard exists for).
+  await status()
+  check('a poll after the retry settled but inside the cooldown does not kick again', disposeCount === 1, { disposeCount })
+
+  // After the cooldown is cleared, the next failed poll kicks a new retry.
+  mod.__resetKbStatusRetryForTest()
+  await status()
+  check('after the cooldown a new failed poll kicks a new retry', disposeCount === 2, { disposeCount })
+  await until(() => ensureCount >= 2)
+  check('the second retry completes', ensureCount === 2, { ensureCount })
+
+  // Deterministic config failure: no kick even with a cold cooldown.
+  disposeCount = 0
+  ensureCount = 0
+  mod.__setKnowledgeFactoryForTest(() => ({
+    status: () => ({ state: 'failed', modelsReady: false, error: 'cloud', errorCode: 'E_KB_EMBED_CLOUD' }),
+    dispose: async () => { disposeCount++ },
+    ensureReady: async () => { ensureCount++; return { ok: false } },
+  }))
+  mod.__resetKbStatusRetryForTest()
+  services.get('setDataRoot')({ root })
+  await status()
+  await delay(60)
+  check('a deterministic config failure is never retried', disposeCount === 0 && ensureCount === 0, { disposeCount, ensureCount })
+
+  mod.dispose()
+} finally {
+  try { mod.dispose() } catch { /* best effort */ }
+  mod.__setKnowledgeFactoryForTest(null)
+  mod.__setSidecarEnsureForTest(null)
+  mod.__resetKbStatusRetryForTest()
+  rmSync(root, { recursive: true, force: true })
+}
+
+console.log(failed === 0 ? `kbStatus: all passed (${passed})` : `kbStatus: ${failed} failed, ${passed} passed`)
+process.exit(failed === 0 ? 0 : 1)

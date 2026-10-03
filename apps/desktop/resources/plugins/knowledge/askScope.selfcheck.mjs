@@ -107,9 +107,9 @@ try {
     check(`scope service '${svc}' is gone`, services.get(svc) === undefined)
   }
 
-  services.get('initStore')({ dataRoot: root })
-  services.get('setDataRoot')({ root })
-  const created = services.get('kbCreate')({ name: 'Notes' })
+  await services.get('initStore')({ dataRoot: root })
+  await services.get('setDataRoot')({ root })
+  const created = await services.get('kbCreate')({ name: 'Notes' })
   const notesId = created.id
 
   // existing KB (by id and by name) clears the gate and reaches the sidecar.
@@ -135,8 +135,8 @@ try {
   check('bad args ⇒ invalid params', badArgs?.ok === false && String(badArgs.message).includes('参数无效'), JSON.stringify(badArgs))
 
   // a store with no knowledge base at all.
-  services.get('initStore')({ dataRoot: emptyRoot })
-  services.get('setDataRoot')({ root: emptyRoot })
+  await services.get('initStore')({ dataRoot: emptyRoot })
+  await services.get('setDataRoot')({ root: emptyRoot })
   const noneOmitted = await retrieval('sess-b', { query: 'hello' })
   check('no KB at all ⇒ fail closed', noneOmitted?.ok === false && noneOmitted?.fatiaoCode === 'E_KB_NOT_FOUND', JSON.stringify(noneOmitted))
   check('no KB at all ⇒ 还没有任何知识库', String(noneOmitted?.message ?? '').includes('还没有任何知识库'), String(noneOmitted?.message ?? ''))

@@ -360,6 +360,8 @@ export async function createKnowledge({ packDir = DEFAULT_PACK_DIR, dataRoot, co
       state,
       modelsReady: state === 'ready',
       error: loadError ? String(loadError.message || loadError) : null,
+      // The renderer localizes `kb.err.<errorCode>`; the message is only the fallback.
+      errorCode: loadError ? loadError.fatiaoCode || loadError.code || null : null,
     }),
     stats: () => lazyEmbedder.stats(),
     store,
