@@ -832,6 +832,60 @@ check('跳过 writes one audit row per run', skipLogged)
   rmSync(ws39, { recursive: true, force: true })
 }
 
+// ── Layer 1 UNAVAILABLE vs ESCALATE (2026-10-03 user rule) ───────────────────
+// Rule: when the local engine is ON but yields NO verdict at all (incomplete
+// payload on this host, ONNX runtime / tokenizer failed to load, head threw), the
+// call is NOT failed closed locally — it still goes to the cloud reviewer, exactly
+// like `escalate`. The user explicitly chose the reviewer over a silent deny here,
+// so both halves are asserted: neither an unavailable engine nor an unsure one may
+// silently turn into a code-level deny or a card.
+{
+  const askUiU = await import('./askUserUi.ts')
+  const wsU = mkdtempSync(join(tmpdir(), 'fatiao-local-unavail-'))
+  const SIDU = 's-unavail'
+  const RUNU = 'r-unavail'
+  let eventsU = []
+  let reviewCallsU = 0
+
+  process.env['FATIAO_APPROVAL_RULES'] = '1'
+  process.env['FATIAO_APPROVAL_LOCAL'] = '1'
+  process.env['FATIAO_APPROVAL_MEMORY'] = '0'
+  delete process.env['FATIAO_APPROVAL_REVIEW']
+
+  const runU = async () => {
+    __resetApprovalState()
+    eventsU = []
+    askUiU.beginAskUserRunContext(SIDU, RUNU, (e) => eventsU.push(e))
+    rememberRunContext(SIDU, RUNU, { cwd: wsU, approvals: 'auto', goal: 'x' })
+    const d = await decideToolCall({ sessionId: SIDU, runId: RUNU, toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+    askUiU.endAskUserRunContext(SIDU)
+    return d
+  }
+  const cardSeenU = () => eventsU.some((e) => e.kind === 'ask_user' && e.askKind === 'approval')
+
+  ta.setReviewCompleterForTest(async () => { reviewCallsU++; return '{"allow": true, "reason": "x"}' })
+
+  // (a) the engine could not run at all → null: the reviewer still decides.
+  reviewCallsU = 0
+  ta.setLocalVerdictForTest(async () => null)
+  const unavail = await runU()
+  check('local UNAVAILABLE: still reaches the reviewer (source=model), NO card',
+    unavail.source === 'model' && reviewCallsU === 1 && !cardSeenU(),
+    JSON.stringify({ unavail, reviewCallsU }))
+
+  // (b) twin: an engine that ran and named its uncertainty behaves the same way.
+  reviewCallsU = 0
+  ta.setLocalVerdictForTest(async () => ({ band: 'escalate', p: 0.5, headSha: 'deadbeefdeadbeef', decision: null }))
+  const escU = await runU()
+  check('local ESCALATE: also reaches the reviewer (source=model), NO card',
+    escU.source === 'model' && reviewCallsU === 1 && !cardSeenU(),
+    JSON.stringify({ escU, reviewCallsU }))
+
+  ta.setLocalVerdictForTest(null)
+  ta.setReviewCompleterForTest(null)
+  rmSync(wsU, { recursive: true, force: true })
+}
+
 // ── teardown ────────────────────────────────────────────────────────────────
 delete process.env['FATIAO_APPROVAL_RULES']
 delete process.env['FATIAO_APPROVAL_LOCAL']
