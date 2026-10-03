@@ -6,11 +6,15 @@
  * No regex OOXML; jszip parse is in main; here only DOM.
  */
 
+import { getDeckDoc } from './deckHtml'
+
 export interface HtmlPage {
   id: string
   index: number
   outerHtml: string
   title: string
+  /** Parsed section backing `outerHtml` (absent for the whole-body single-page shape). O(1) thumbnails. */
+  element?: Element | null
 }
 
 function safeParse(html: string): Document | null {
@@ -19,6 +23,14 @@ function safeParse(html: string): Document | null {
   } catch {
     return null
   }
+}
+
+/** Read-only parse: shares deckHtml's one memoized document for the whole open. */
+function readDoc(html: string): Document | null {
+  const doc = getDeckDoc(html)
+  // deckHtml.safeParse can fall back to an XML document (no body); page splitting needs a body.
+  if (doc && doc.body) return doc
+  return safeParse(html)
 }
 
 function isPageSection(el: Element): boolean {
@@ -63,20 +75,21 @@ export function splitHtmlPages(html: string): HtmlPage[] {
   if (!html || !html.trim()) {
     return [{ id: 'page-0', index: 0, outerHtml: '', title: '' }]
   }
-  const doc = safeParse(html)
+  const doc = readDoc(html)
   if (!doc) return [{ id: 'page-0', index: 0, outerHtml: html, title: extractPageTitle(html) }]
   const sections = Array.from(doc.body.querySelectorAll('section')).filter(isPageSection)
   if (sections.length === 0) {
     const bodyInner = doc.body.innerHTML
     // whole document = 1 page; preserve whatever is in body (or full html if body empty)
     const outer = bodyInner.trim() ? bodyInner : html
-    return [{ id: 'page-0', index: 0, outerHtml: outer, title: extractPageTitle(outer) }]
+    return [{ id: 'page-0', index: 0, outerHtml: outer, title: extractPageTitle(outer), element: null }]
   }
   return sections.map((el, i) => ({
     id: pageIdOf(el, i),
     index: i,
     outerHtml: el.outerHTML,
     title: extractTitleFromSection(el),
+    element: el,
   }))
 }
 
