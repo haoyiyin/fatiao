@@ -267,7 +267,15 @@ export function applyHalf(
     slots,
     fatiao,
     chrome: buildChrome(),
-    settings: { locale: getCurrentLocale() },
+    // LIVE on purpose: a plugin half computes its copy at render time and is
+    // mounted once, so a snapshot taken here freezes every plugin's language to
+    // the one in force when it was mounted (the host re-renders on a locale
+    // switch, a frozen string never changes).
+    settings: {
+      get locale(): string {
+        return getCurrentLocale()
+      },
+    },
     // Injected plugin config (values already masked for password-typed options
     // in the main process before IPC). Typed loosely because the renderer
     // receives it over an untyped bridge.

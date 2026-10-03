@@ -1011,6 +1011,101 @@ const driver = `
     DB.wxPairHold = false;
     DB.connectedBot = '';
 
+    // ══ LIVE LOCALE FLIP — ONE mount, ONE ctx, no remount ═════════════════════
+    // The host used to hand the plugin a snapshot object { locale: <at-mount> }; the
+    // half is mounted once, so every render re-read the same frozen string and a
+    // language switch left the copy in the old language until a plugin reload.
+    // Here the ctx exposes a live getter over window.__locale and the SAME root /
+    // SAME component / SAME ctx are re-rendered after flipping the locale: the
+    // copy must follow with no re-registration (the thing that was broken).
+    window.__locale = 'zh';
+    var flipRegistered = [];
+    var ctxFlip = {
+      slots: { register: function (meta, comp) { flipRegistered.push({ meta: meta, comp: comp }); return function () {}; } },
+      t: function (k) { return k; },
+      chrome: { get: function () { return true; } },
+      config: {},
+      assets: {},
+      fatiao: { on: function () { return function () {}; }, off: function () {} },
+      settings: { get locale() { return window.__locale; } },
+      net: {},
+      host: { call: hostCall },
+    };
+    var flipApply = await factory(window.React, window.antd);
+    flipApply(ctxFlip);
+    var flipComp = function (name) {
+      for (var i = 0; i < flipRegistered.length; i++) if (flipRegistered[i].meta.name === name) return flipRegistered[i].comp;
+      throw new Error('flip ctx missing seat ' + name);
+    };
+    var flipRootEl = document.createElement('div');
+    document.body.appendChild(flipRootEl);
+    var flipRoot = window.ReactDOM.createRoot(flipRootEl);
+    var renderFlip = function () {
+      return flipRoot.render(window.React.createElement('div', { 'data-flip-root': '1' },
+        window.React.createElement(flipComp('shell.nav.item'), { mainView: 'chat', onMainViewChange: function () {}, collapsed: false }),
+        window.React.createElement(flipComp('shell.main.plugin'))));
+    };
+    var flipRegs0 = flipRegistered.length;
+    renderFlip();
+    await waitFor(function () { return flipRootEl.innerText.indexOf('养龙虾') >= 0 && flipRootEl.innerText.indexOf('智能体') >= 0; }, 8000, 'zh flip mount');
+    ok('live-locale: one mount renders 养龙虾 + 智能体 (zh) under a getter ctx',
+      flipRootEl.innerText.indexOf('养龙虾') >= 0 && flipRootEl.innerText.indexOf('智能体') >= 0,
+      flipRootEl.innerText.slice(0, 220));
+    // Flip to en: SAME root, SAME ctx, SAME component, no new Function / no remount.
+    window.__locale = 'en';
+    renderFlip();
+    await waitFor(function () { return flipRootEl.innerText.indexOf('Agents') >= 0 && flipRootEl.innerText.indexOf('Create agent') >= 0; }, 8000, 'en flip re-render');
+    ok('live-locale: the SAME root re-renders as Agents + Create agent (en) after the flip',
+      flipRootEl.innerText.indexOf('Agents') >= 0 && flipRootEl.innerText.indexOf('Create agent') >= 0 && flipRootEl.innerText.indexOf('养龙虾') < 0,
+      flipRootEl.innerText.slice(0, 220));
+    ok('live-locale: the flip does not re-register any seat (no remount)',
+      flipRegistered.length === flipRegs0 && flipRegs0 === 3, 'regs ' + flipRegs0 + ' -> ' + flipRegistered.length);
+    // Flip back: proves it is not a one-way cache.
+    window.__locale = 'zh';
+    renderFlip();
+    await waitFor(function () { return flipRootEl.innerText.indexOf('养龙虾') >= 0 && flipRootEl.innerText.indexOf('Agents') < 0; }, 8000, 'zh flip back');
+    ok('live-locale: flipping back to zh restores 养龙虾 (not a one-way cache)',
+      flipRootEl.innerText.indexOf('养龙虾') >= 0 && flipRootEl.innerText.indexOf('Agents') < 0,
+      flipRootEl.innerText.slice(0, 220));
+    // ── Negative control: the PRE-FIX host shape — a frozen settings.locale
+    //    string. The global __locale flips, the same root re-renders, and the
+    //    copy must NOT follow: 养龙虾 stays. This is the host bug, not a pack bug.
+    var frozenRegistered = [];
+    var ctxFrozen = {
+      slots: { register: function (meta, comp) { frozenRegistered.push({ meta: meta, comp: comp }); return function () {}; } },
+      t: function (k) { return k; },
+      chrome: { get: function () { return true; } },
+      config: {},
+      assets: {},
+      fatiao: { on: function () { return function () {}; }, off: function () {} },
+      settings: { locale: 'zh' },
+      net: {},
+      host: { call: hostCall },
+    };
+    var frozenApply = await factory(window.React, window.antd);
+    frozenApply(ctxFrozen);
+    var frozenComp = function (name) {
+      for (var i = 0; i < frozenRegistered.length; i++) if (frozenRegistered[i].meta.name === name) return frozenRegistered[i].comp;
+      throw new Error('frozen ctx missing seat ' + name);
+    };
+    var frozenRootEl = document.createElement('div');
+    document.body.appendChild(frozenRootEl);
+    var frozenRoot = window.ReactDOM.createRoot(frozenRootEl);
+    var renderFrozen = function () {
+      return frozenRoot.render(window.React.createElement('div', { 'data-frozen-root': '1' },
+        window.React.createElement(frozenComp('shell.nav.item'), { mainView: 'chat', onMainViewChange: function () {}, collapsed: false }),
+        window.React.createElement(frozenComp('shell.main.plugin'))));
+    };
+    window.__locale = 'zh';
+    renderFrozen();
+    await waitFor(function () { return frozenRootEl.innerText.indexOf('养龙虾') >= 0; }, 6000, 'frozen zh mount');
+    window.__locale = 'en';
+    renderFrozen();
+    await sleep(500);
+    ok('negative control: a frozen settings.locale keeps 养龙虾 after the flip (the pre-fix host shape)',
+      frozenRootEl.innerText.indexOf('养龙虾') >= 0 && frozenRootEl.innerText.indexOf('Agents') < 0,
+      frozenRootEl.innerText.slice(0, 220));
+
     out.done = true;
   } catch (e) {
     out.error = String((e && (e.stack || e.message)) || e);

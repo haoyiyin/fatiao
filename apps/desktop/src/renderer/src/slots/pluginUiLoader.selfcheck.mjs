@@ -33,8 +33,16 @@ registerHooks({
   },
 })
 
-const { pinSnapshotDiff } = await import(
+const { pinSnapshotDiff, applyHalf } = await import(
   pathToFileURL(joinPath(process.cwd(), 'apps/desktop/src/renderer/src/slots/pluginUiLoader.ts')).href
+)
+
+// Import the REAL i18n module by absolute file URL. This resolves to the same
+// module instance the loader imported as '../i18n/i18n.ts', so
+// setCurrentLocale() here mutates the very state the loader's getter reads.
+// Without this shared instance the liveness assertion would be vacuous.
+const { setCurrentLocale } = await import(
+  pathToFileURL(joinPath(process.cwd(), 'apps/desktop/src/renderer/src/i18n/i18n.ts')).href
 )
 
 let passed = 0
@@ -111,6 +119,45 @@ check('pinSnapshotDiff called by reconcilePluginUi',
 // resolve undefined forever. Nothing in this module may advertise it again.
 check('no dead pluginTodo API surface', !/pluginTodo/.test(src))
 check('fatiao namespace has no todo section', !/\btodo:\s*\{/.test(src))
+
+// ── ctx.settings.locale must be a LIVE getter (not a mount-time snapshot) ──
+// Capture a real ctx from applyHalf with a stub core; no re-mount happens
+// between the assertions below.
+let capturedCtx = null
+applyHalf({ register: () => () => {} }, (ctx) => {
+  capturedCtx = ctx
+})
+
+setCurrentLocale('zh')
+check('ctx.settings.locale reads zh at mount', capturedCtx?.settings?.locale === 'zh')
+
+setCurrentLocale('en')
+check(
+  'SAME ctx.settings.locale flips to en (no remount)',
+  capturedCtx?.settings?.locale === 'en',
+)
+
+setCurrentLocale('zh')
+check('SAME ctx.settings.locale flips back to zh', capturedCtx?.settings?.locale === 'zh')
+
+// locale is an accessor, not a data property
+check(
+  'ctx.settings.locale is defined by a getter',
+  typeof Object.getOwnPropertyDescriptor(capturedCtx?.settings, 'locale')?.get === 'function',
+)
+
+// ctx.t stays live (it reads getCurrentLocale() at call time)
+setCurrentLocale('en')
+const tEn = capturedCtx?.t?.('nav.skills')
+setCurrentLocale('zh')
+const tZh = capturedCtx?.t?.('nav.skills')
+check('ctx.t returns a string for a host key', typeof tEn === 'string' && typeof tZh === 'string')
+
+// Source guard: the pre-fix snapshot literal must never come back.
+check(
+  'no frozen settings.locale snapshot in source',
+  !/settings:\s*\{\s*locale\s*:/.test(src),
+)
 
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed > 0) process.exit(1)

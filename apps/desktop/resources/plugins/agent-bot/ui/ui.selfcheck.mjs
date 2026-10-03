@@ -37,6 +37,9 @@
 //     collapsed and carries the 快去 … 联系 Fatiao 吧 post-pair line;
 //   * a stale QR never survives: it clears the moment ITS account connects;
 //   * v7 copy: 复用全局技能 / 随时随地联系Fatiao and none of the deleted strings.
+//   * the copy follows a LIVE host locale: the pack reads `settings.locale` while
+//     rendering (no snapshot, no memo), so a getter-shaped ctx flips the labels
+//     with no remount — see the PACK-LOCK checks at the bottom.
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -278,7 +281,10 @@ function makeCtx(registered, locale) {
       config: {},
       assets: { readCache: async () => ({ ok: false }), writeCache: () => {}, read: async () => ({}) },
       fatiao: { on: () => () => {}, off: () => {} },
-      settings: { locale: locale || 'zh' },
+      // `locale` is a string in the historical call shape, or a whole settings
+      // object — the object form lets a test hand in a LIVE `locale` getter, which
+      // is what the fixed host exposes for this field.
+      settings: locale && typeof locale === 'object' ? locale : { locale: locale || 'zh' },
       net: { fetch: async () => ({ ok: false }) },
       host: {
         call: async (method, args) => {
@@ -1963,6 +1969,180 @@ await check('create: a dismissal while the create is IN FLIGHT still clears the 
   )
   assert.equal(channelCalls('wechat', 'botsRemove').length, 0, 'nothing was removed on the success path')
   state.createHold = null
+})
+
+// ── PACK-LOCK: the copy follows a LIVE host locale ──────────────────────────
+//
+// The host mounts a plugin half ONCE and hands it a ctx. It used to pass
+// `settings: { locale: getCurrentLocale() }` — a frozen string — so every
+// render-time read of `settings.locale` kept the language in force at mount.
+// The host now exposes a getter; a pack that reads the field WHILE RENDERING
+// therefore follows a zh ⇄ en switch with no remount and no re-registration.
+// These checks pin the pack side of that contract: one mount, one ctx, only the
+// underlying locale changes.
+
+/** A LIVE settings object shaped like the fixed host's: reading `.locale` at
+ * render time returns the current value, not a snapshot. */
+function liveLocale(initial) {
+  let value = initial
+  return { settings: { get locale() { return value } }, set: (v) => { value = v } }
+}
+
+/** Comments and string *contents* blanked (quotes and newlines kept), so brace
+ * counting and token matching cannot be fooled by copy strings that carry
+ * `{placeholders}` or by the `// ── channel: x ──` section markers. */
+function blankCommentsAndStrings(src) {
+  let out = ''
+  let i = 0
+  while (i < src.length) {
+    const c = src[i]
+    const n = src[i + 1]
+    if (c === '/' && n === '*') {
+      const e = src.indexOf('*/', i + 2)
+      const end = e === -1 ? src.length : e + 2
+      out += src.slice(i, end).replace(/[^\n]/g, ' ')
+      i = end
+      continue
+    }
+    if (c === '/' && n === '/') {
+      const e = src.indexOf('\n', i)
+      const end = e === -1 ? src.length : e
+      out += ' '.repeat(end - i)
+      i = end
+      continue
+    }
+    if (c === '"' || c === "'" || c === '`') {
+      let j = i + 1
+      while (j < src.length && src[j] !== c) {
+        if (src[j] === '\\') j++
+        j++
+      }
+      const end = Math.min(j + 1, src.length)
+      out += c + src.slice(i + 1, end).replace(/[^\n]/g, ' ')
+      i = end
+      continue
+    }
+    out += c
+    i++
+  }
+  return out
+}
+
+/** Every `const/let/var` initialiser sitting DIRECTLY in the once-per-mount
+ * wrapper body (brace depth 1, i.e. not inside a component) whose value derives
+ * from the copy table / locale. Such a capture freezes that copy's language for
+ * the life of the mount — exactly the bug a getter-shaped ctx cannot fix. */
+function mountBodyLocaleCaptures(src) {
+  const start = src.indexOf('return (ctx) => {')
+  assert.ok(start !== -1, 'wrapper `return (ctx) => {` not found')
+  const body = src.slice(start)
+  const cleanLines = blankCommentsAndStrings(body).split('\n')
+  const rawLines = body.split('\n')
+  const hits = []
+  let depth = 0
+  for (let li = 0; li < cleanLines.length; li++) {
+    const line = cleanLines[li]
+    const isDecl = /^\s{2}(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=/.test(line)
+    const derives = /(?:tk|uiLang|reasonText|labelSep|listSep)\s*\(|COPY\s*\.|settings\s*\.\s*locale/.test(line)
+    const isFn = line.includes('=>')
+    if (depth === 1 && isDecl && derives && !isFn) hits.push((rawLines[li] || '').trim())
+    for (const ch of line) {
+      if (ch === '{') depth++
+      else if (ch === '}') depth--
+    }
+  }
+  return hits
+}
+
+await check('nav item + page title follow a LIVE locale on the SAME mount, SAME ctx (no re-registration)', async () => {
+  const live = liveLocale('zh')
+  const { nav, page } = mountFresh(live.settings)
+  const navProps = { mainView: 'chat', onMainViewChange: () => {}, collapsed: false }
+
+  let navTree = await render(nav, navProps)
+  assert.ok(hasText(navTree, '养龙虾'), `zh nav label missing: ${textOf(navTree)}`)
+  let pageTree = await render(page)
+  assert.ok(hasText(pageTree, '养龙虾'), 'zh page title missing')
+
+  // Flip the SOURCE of the getter — the ctx object and the registered component
+  // are the very same ones (no new Function, no second register call).
+  live.set('en')
+  navTree = await render(nav, navProps)
+  assert.ok(hasText(navTree, 'Agents'), `en nav label missing after the flip: ${textOf(navTree)}`)
+  assert.equal(hasText(navTree, '养龙虾'), false, 'the zh nav label must be gone')
+  pageTree = await render(page)
+  assert.ok(hasText(pageTree, 'Agents'), 'en page title missing after the flip')
+  assert.equal(hasText(pageTree, '养龙虾'), false, 'the zh page title must be gone')
+
+  // …and back: the getter is not a one-way read either.
+  live.set('zh')
+  navTree = await render(nav, navProps)
+  assert.ok(hasText(navTree, '养龙虾'), 'zh must come back')
+  pageTree = await render(page)
+  assert.ok(hasText(pageTree, '养龙虾'), 'zh page title must come back')
+})
+
+await check('HOST-BUG SHAPE: a frozen settings.locale still reads 养龙虾 on the second render', async () => {
+  // This ctx is the PRE-FIX host (`settings: { locale: getCurrentLocale() }`): a
+  // string captured at mount. The pack is not at fault — it reads the field at
+  // render time — but a frozen string can never change, so a language switch
+  // cannot reach it. The fix lives in the host (a getter), never here.
+  const { nav, page } = mountFresh('zh')
+  const navProps = { mainView: 'chat', onMainViewChange: () => {}, collapsed: false }
+  let tree = await render(nav, navProps)
+  assert.ok(hasText(tree, '养龙虾'), 'first render')
+  tree = await render(nav, navProps) // nothing can have changed: no mutable source
+  assert.equal(hasText(tree, 'Agents'), false, 'a frozen locale cannot follow a switch')
+  assert.ok(hasText(tree, '养龙虾'), 'the frozen label stays')
+  const pageTree = await render(page)
+  assert.ok(hasText(pageTree, '养龙虾'), 'the frozen page title stays')
+  assert.equal(hasText(pageTree, 'Agents'), false, 'the frozen page title cannot follow')
+})
+
+await check('the pack computes copy at render time: no memo, no state seed, no mount-body capture', () => {
+  // No memoisation (a useMemo with a non-locale dep array would freeze the copy).
+  assert.equal(/React\.useMemo\s*\(/.test(code), false, 'useMemo would freeze locale-derived copy')
+
+  // No state seeded from the copy table / locale: a state initializer runs once.
+  const stateCalls = code.match(/React\.useState\s*\((?:[^()]|\([^()]*\))*\)/g) || []
+  assert.ok(stateCalls.length > 10, `the useState scan found only ${stateCalls.length} calls`)
+  for (const call of stateCalls) {
+    assert.equal(
+      /(?:tk|uiLang|reasonText|labelSep|listSep)\s*\(|COPY\s*\.|settings\s*\.\s*locale/.test(call),
+      false,
+      `a useState initializer derives locale copy: ${call}`,
+    )
+  }
+
+  // No locale-derived value hoisted into the once-per-mount wrapper body.
+  assert.deepEqual(mountBodyLocaleCaptures(source), [], 'locale-derived copy captured at mount time')
+
+  // Non-vacuous: the scanner must catch a planted capture…
+  assert.deepEqual(
+    mountBodyLocaleCaptures("return (ctx) => {\n  const frozen = tk('nav.title')\n  return frozen\n}"),
+    ["const frozen = tk('nav.title')"],
+    'the scanner must catch a planted mount-time capture',
+  )
+  // …and must NOT flag the helper definitions that recompute on every call.
+  assert.deepEqual(
+    mountBodyLocaleCaptures('return (ctx) => {\n  const uiLang = () => (settings.locale)\n  return uiLang\n}'),
+    [],
+    'the scanner must not flag a function definition',
+  )
+
+  // Nothing locale-derived cached at module scope either (the source before the
+  // wrapper). Only declarations that derive from the copy table / locale are
+  // flagged — a future module-scope constant of some other kind (an icon, a
+  // channel list) is not a freeze and must not red this.
+  const prefix = blankCommentsAndStrings(source.slice(0, source.indexOf('return (ctx) => {')))
+  const prefixCaptures = prefix
+    .split('\n')
+    .filter(
+      (line) =>
+        /^\s*(?:const|let|var)\s/.test(line) &&
+        /(?:tk|uiLang|reasonText|labelSep|listSep)\s*\(|COPY\s*\.|settings\s*\.\s*locale/.test(line),
+    )
+  assert.deepEqual(prefixCaptures, [], 'a module-scope declaration holds locale copy')
 })
 
 console.log(`\nui.selfcheck: ${pass} passed, ${fail} failed`)
