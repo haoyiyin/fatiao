@@ -107,6 +107,142 @@ const ONNX_FILENAME = 'model_quantized.onnx'
 const TOKENIZER_FILENAME = 'tokenizer.json'
 const MAX_TOKENS = 2048
 
+// ── Loadability report (the honest-failure contract) ─────────────────────────
+//
+// The engine is fail-soft: any failure returns null and the caller escalates. That safety does not
+// excuse silence — a user on a fresh mac/arm machine must be able to read WHY the local triage
+// layer is unavailable, naming the host triple and the path it tried. `describeApprovalEmbedder()`
+// answers that synchronously from the filesystem; `buildState`'s failure path records the
+// underlying loader error verbatim (e.g. Windows' "The specified module could not be found", or
+// macOS' "code signature invalid"). Neither path ever emits a bare "unavailable".
+
+/** The native pair the host triple needs inside the staged `node_modules/` (mirrors the stagers). */
+const TOKENIZERS_NATIVE_BY_TARGET: Record<string, string> = {
+  'darwin-arm64': 'tokenizers.darwin-arm64.node',
+  'darwin-x64': 'tokenizers.darwin-x64.node',
+  'win32-x64': 'tokenizers.win32-x64-msvc.node',
+  'win32-arm64': 'tokenizers.win32-arm64-msvc.node',
+  'linux-x64': 'tokenizers.linux-x64-gnu.node',
+  'linux-arm64': 'tokenizers.linux-arm64-gnu.node',
+}
+
+/** The host triple this process actually needs, e.g. `win32-arm64`. */
+export function approvalEmbedderTarget(): string {
+  return `${process.platform}-${process.arch}`
+}
+
+/** `tokenizers/<file>` the host triple needs; napi-rs' own naming for an odd target. */
+export function tokenizersNativeName(target: string = approvalEmbedderTarget()): string {
+  return TOKENIZERS_NATIVE_BY_TARGET[target] ?? `tokenizers.${target}.node`
+}
+
+/** The exact `onnxruntime-node` binding `dist/binding.js` will `require()` for this target. */
+export function onnxRuntimeBindingPath(nodeModulesDir: string, target: string = approvalEmbedderTarget()): string {
+  const [os, arch] = target.split('-')
+  return join(nodeModulesDir, 'onnxruntime-node', 'bin', 'napi-v6', os, arch, 'onnxruntime_binding.node')
+}
+
+/** Where `tokenizers/index.js` will look for this target's prebuilt native. */
+export function tokenizersNativePath(nodeModulesDir: string, target: string = approvalEmbedderTarget()): string {
+  return join(nodeModulesDir, 'tokenizers', tokenizersNativeName(target))
+}
+
+/** A read-only answer to "can the local approval model load on THIS machine, and if not why". */
+export interface ApprovalEmbedderStatus {
+  available: boolean
+  /** Human-readable reason; always names the target triple and/or the path it tried. */
+  reason: string
+  /** `process.platform-process.arch`, e.g. `darwin-arm64`. */
+  target: string
+  platform: string
+  arch: string
+  modelDir: string
+  nodeModulesDir: string
+  /** The exact binding path the loader requires (present or not). */
+  bindingPath: string
+  /** The exact tokenizers native path the loader requires (present or not). */
+  tokenizerPath: string
+}
+
+/**
+ * Synchronous pre-flight: is the host triple fully staged? Every failure names the exact
+ * `{platform}-{arch}` triple AND the path it tried, so a machine that never staged (or lost) one
+ * slice is diagnosable from the message alone.
+ */
+export function describeApprovalEmbedder(opts: ApprovalNodeEmbedderOpts): ApprovalEmbedderStatus {
+  const platform = process.platform
+  const arch = process.arch
+  const target = `${platform}-${arch}`
+  const modelDir = opts.modelDir
+  const nodeModulesDir = opts.nodeModulesDir ?? modelDir
+  const bindingPath = onnxRuntimeBindingPath(nodeModulesDir, target)
+  const tokenizerPath = tokenizersNativePath(nodeModulesDir, target)
+  const base = { target, platform, arch, modelDir, nodeModulesDir, bindingPath, tokenizerPath }
+  if (!existsSync(join(modelDir, TOKENIZER_FILENAME))) {
+    return { ...base, available: false, reason: `${TOKENIZER_FILENAME} missing for ${target} under ${modelDir}` }
+  }
+  if (!existsSync(join(modelDir, ONNX_FILENAME))) {
+    return { ...base, available: false, reason: `${ONNX_FILENAME} missing for ${target} under ${modelDir}` }
+  }
+  if (
+    !existsSync(join(nodeModulesDir, 'onnxruntime-node', 'package.json')) ||
+    !existsSync(join(nodeModulesDir, 'tokenizers', 'package.json'))
+  ) {
+    return {
+      ...base,
+      available: false,
+      reason: `staged Node runtime missing for ${target} under ${nodeModulesDir} (run stage-approval-model.mjs)`,
+    }
+  }
+  if (!existsSync(bindingPath)) {
+    return { ...base, available: false, reason: `no onnxruntime-node prebuild for ${target} at ${bindingPath}` }
+  }
+  if (!existsSync(tokenizerPath)) {
+    return { ...base, available: false, reason: `no tokenizers prebuild for ${target} at ${tokenizerPath}` }
+  }
+  return { ...base, available: true, reason: `onnxruntime-node + tokenizers staged for ${target} under ${nodeModulesDir}` }
+}
+
+/** A load-time failure: the pre-flight said "present" but the native refused to load / run. */
+export interface ApprovalEmbedderFailure {
+  target: string
+  modelDir: string
+  nodeModulesDir: string
+  bindingPath: string
+  tokenizerPath: string
+  /** The loader/runtime error text verbatim (never a generic "unavailable"). */
+  detail: string
+}
+
+let lastFailure: ApprovalEmbedderFailure | null = null
+
+/** The most recent load failure (null after a success, or before any attempt). */
+export function approvalEmbedderLastFailure(): ApprovalEmbedderFailure | null {
+  return lastFailure
+}
+
+/** Test seam: forget the recorded failure. */
+export function clearApprovalEmbedderLastFailure(): void {
+  lastFailure = null
+}
+
+function errorText(err: unknown): string {
+  if (err instanceof Error) return err.message || String(err)
+  return String(err ?? 'unknown error')
+}
+
+function recordFailure(opts: ApprovalNodeEmbedderOpts, err: unknown): void {
+  const status = describeApprovalEmbedder(opts)
+  lastFailure = {
+    target: status.target,
+    modelDir: status.modelDir,
+    nodeModulesDir: status.nodeModulesDir,
+    bindingPath: status.bindingPath,
+    tokenizerPath: status.tokenizerPath,
+    detail: errorText(err),
+  }
+}
+
 // ── Session options (port of embed_worker.py `_session_options`, issue #38) ─────
 //
 // The two layout knobs name the Python worker's documented rollback values (`=1` restores ORT's
@@ -211,8 +347,10 @@ async function ensureState(opts: ApprovalNodeEmbedderOpts): Promise<EmbedderStat
         return null
       }
       singleton = next
+      lastFailure = null
       return next
-    } catch {
+    } catch (err) {
+      recordFailure(opts, err)
       return null
     } finally {
       pending = null
@@ -339,9 +477,10 @@ export async function embedWithNodeRuntime(
     }
     const outputs = await session.run(feed)
     return poolAndNormalize(outputs, session.outputNames, mask, shape)
-  } catch {
-    // Fail-soft: a broken runtime must never throw into a verdict. Drop the (possibly half-built)
-    // singleton so the next call rebuilds from scratch.
+  } catch (err) {
+    // Fail-soft: a broken runtime must never throw into a verdict, but it MUST be reportable.
+    // Drop the (possibly half-built) singleton so the next call rebuilds from scratch.
+    recordFailure(opts, err)
     disposeApprovalNodeEmbedder()
     return null
   }

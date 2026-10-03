@@ -31,8 +31,13 @@ import {
   disposeApprovalNodeEmbedder,
   nodeEmbedderAlive,
   poolAndNormalize,
+  describeApprovalEmbedder,
+  approvalEmbedderTarget,
+  onnxRuntimeBindingPath,
+  approvalEmbedderLastFailure,
+  clearApprovalEmbedderLastFailure,
 } from './approvalNodeEmbedder'
-import { findApprovalModelDir, approvalModelOnnxDir } from './approvalLocalEngine'
+import { findApprovalModelDir, approvalModelOnnxDir, loadHead } from './approvalLocalEngine'
 
 let passed = 0
 let failed = 0
@@ -105,6 +110,70 @@ try {
   )
   check('the decoy load leaves no live session', nodeEmbedderAlive() === false)
 
+  // A failed load must be REPORTABLE (the whole point of this lane): naming the host triple, the
+  // exact binding path tried, and the loader's own error text — never a bare "unavailable".
+  const decoyFailure = approvalEmbedderLastFailure()
+  check('a failed load records a failure (not silence)', decoyFailure !== null, JSON.stringify(decoyFailure))
+  check(
+    'the recorded failure names the host triple',
+    decoyFailure?.target === `${process.platform}-${process.arch}`,
+    JSON.stringify(decoyFailure),
+  )
+  check(
+    'the recorded failure carries the loader error text',
+    typeof decoyFailure?.detail === 'string' && decoyFailure.detail.includes('onnxruntime-node'),
+    JSON.stringify(decoyFailure),
+  )
+  check(
+    'the recorded failure names the exact binding path it tried',
+    typeof decoyFailure?.bindingPath === 'string' &&
+      decoyFailure.bindingPath.endsWith(
+        join('onnxruntime-node', 'bin', 'napi-v6', process.platform, process.arch, 'onnxruntime_binding.node'),
+      ),
+    JSON.stringify(decoyFailure),
+  )
+  clearApprovalEmbedderLastFailure()
+  check('clearApprovalEmbedderLastFailure drops the record', approvalEmbedderLastFailure() === null)
+
+  // ── 3b. the synchronous loadability report ─────────────────────────────────
+  const hostTarget = approvalEmbedderTarget()
+  check('approvalEmbedderTarget is the host triple', hostTarget === `${process.platform}-${process.arch}`, hostTarget)
+  const missingStatus = describeApprovalEmbedder({
+    modelDir: join(scratch, 'no-model'),
+    nodeModulesDir: join(scratch, 'no-modules'),
+  })
+  check('a missing payload reports available:false', missingStatus.available === false, JSON.stringify(missingStatus))
+  check('… and names the host triple', missingStatus.reason.includes(hostTarget), missingStatus.reason)
+  check(
+    '… and names a path it looked in',
+    missingStatus.reason.includes(join(scratch, 'no-model')) || missingStatus.reason.includes(join(scratch, 'no-modules')),
+    missingStatus.reason,
+  )
+  check(
+    'the reported binding path is the exact one onnxruntime-node will require',
+    missingStatus.bindingPath ===
+      join(scratch, 'no-modules', 'onnxruntime-node', 'bin', 'napi-v6', process.platform, process.arch, 'onnxruntime_binding.node'),
+    missingStatus.bindingPath,
+  )
+  check(
+    'onnxRuntimeBindingPath agrees with describeApprovalEmbedder',
+    onnxRuntimeBindingPath(join(scratch, 'no-modules')) === missingStatus.bindingPath,
+  )
+  // A runtime whose packages exist but whose HOST slice was never staged (the arm/mac failure mode).
+  const noHostSlice = join(scratch, 'no-host-slice')
+  for (const pkg of ['onnxruntime-node', 'tokenizers']) {
+    mkdirSync(join(noHostSlice, pkg), { recursive: true })
+    writeFileSync(join(noHostSlice, pkg, 'package.json'), '{}')
+  }
+  const noSlice = describeApprovalEmbedder({ modelDir: decoyModel, nodeModulesDir: noHostSlice })
+  check('a present runtime with no host slice reports available:false', noSlice.available === false, JSON.stringify(noSlice))
+  check('… and names the exact binding path', noSlice.reason.includes(noSlice.bindingPath), noSlice.reason)
+  check(
+    '… and the binding path is under the host triple dir',
+    noSlice.bindingPath.includes(join('napi-v6', process.platform, process.arch)),
+    noSlice.bindingPath,
+  )
+
   // An EMPTY nodeModulesDir → the module cannot resolve at all → null.
   const emptyModules = join(scratch, 'empty-modules')
   mkdirSync(emptyModules, { recursive: true })
@@ -140,6 +209,32 @@ try {
 
     const norm = vectors && vectors[0] ? Math.hypot(...vectors[0]) : 0
     check('the vector is L2-normalized', Math.abs(norm - 1) < 1e-3, `|v|=${norm.toFixed(6)}`)
+
+    // The loadability report the lane's acceptance asks for: available / reason / dim / headLoaded /
+    // cold+warm ms. Printed unconditionally so a real run's numbers land in the raw output.
+    {
+      disposeApprovalNodeEmbedder()
+      const tCold = Date.now()
+      const coldVectors = await embedWithNodeRuntime(['hello world'], opts)
+      const coldMs = Date.now() - tCold
+      const tWarm = Date.now()
+      await embedWithNodeRuntime(['hello world'], opts)
+      const warmMs = Date.now() - tWarm
+      const status = describeApprovalEmbedder(opts)
+      const headLoaded = loadHead(join(payload, 'head.json')) !== null
+      console.log(
+        `  report ${JSON.stringify({
+          available: status.available,
+          reason: status.reason,
+          target: status.target,
+          dim: coldVectors?.[0]?.length ?? null,
+          headLoaded,
+          coldMs,
+          warmMs,
+        })}`,
+      )
+      check('loadability report: the host slice is available', status.available === true, status.reason)
+    }
 
     // Golden records 8/9 are the only ones whose plaintext is recoverable (sha256("") / sha256("a")).
     const goldenPath = payload ? join(payload, 'embed-golden.json') : null
@@ -180,6 +275,7 @@ try {
       }
       check('golden vectors reproduced: cosine ≥ 1 - 1e-5', ok && worstCos >= 1 - 1e-5, `cos=${worstCos}`)
       check('golden vectors reproduced: max |Δ| ≤ 1e-5', ok && worstAbs <= 1e-5, `max|Δ|=${worstAbs.toExponential(2)}`)
+      console.log(`  golden: cos=${worstCos} max|Δ|=${worstAbs.toExponential(2)} (cases=${cases.length})`)
     } else {
       skip('golden equivalence', 'embed-golden.json is absent')
     }
