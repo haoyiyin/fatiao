@@ -562,43 +562,6 @@ export function approvalModelOnnxDir(payloadDir: string): string {
   return join(payloadDir, 'models', 'embeddinggemma-300m-q8')
 }
 
-// ── Honest failure reporting ──────────────────────────────────────────────────
-//
-// A null verdict is safe but silent. On a fresh mac/arm machine the user (and support) must be able
-// to read WHY the local layer is unavailable — naming the host triple and the paths tried — instead
-// of a generic "unavailable". One `approval.localEngine` diag line is emitted per distinct reason
-// (deduped) so a hot loop cannot spam the audit log.
-
-let lastEngineDiag: Record<string, unknown> | null = null
-let lastEngineDiagKey = ''
-
-/** Test seam: the most recent `approval.localEngine` diagnostic (available / reason / target). */
-export function approvalLocalEngineDiagForTest(): Record<string, unknown> | null {
-  return lastEngineDiag
-}
-
-/** Test seam: drop the recorded diagnostic + the dedupe key. */
-export function __resetApprovalLocalEngineDiag(): void {
-  lastEngineDiag = null
-  lastEngineDiagKey = ''
-}
-
-function diagLocalEngine(entry: Record<string, unknown>): void {
-  lastEngineDiag = entry
-  const key = `${String(entry['available'])}|${String(entry['reason'])}`
-  if (key === lastEngineDiagKey) return
-  lastEngineDiagKey = key
-  void (async () => {
-    try {
-      const { appendDiag } = await import('./agentDiag')
-      const { resolveLlmDataRoot } = await import('./llmConfig')
-      appendDiag(resolveLlmDataRoot(), { phase: 'approval.localEngine', ...entry })
-    } catch {
-      /* diagnostics must never break a verdict */
-    }
-  })()
-}
-
 /**
  * Default embedder: the in-process Node runtime (`onnxruntime-node` + `tokenizers`) driving the
  * host's OWN EmbeddingGemma-300M int8 ONNX copy (`resources/approval-model/` — model and staged
@@ -609,86 +572,27 @@ function diagLocalEngine(entry: Record<string, unknown>): void {
  * path; on timeout the in-flight embed is left running to warm the session.
  */
 async function defaultEmbed(texts: string[]): Promise<number[][] | null> {
-  const target = `${process.platform}-${process.arch}`
   const dir = findApprovalModelDir()
-  if (!dir) {
-    diagLocalEngine({
-      available: false,
-      target,
-      modelDir: null,
-      nodeModulesDir: null,
-      reason: `approval-model payload not found for ${target} (expected <resources>/approval-model with head.json; run apps/desktop/scripts/stage-approval-model.mjs)`,
-    })
-    return null
-  }
-  const mod = await loadNodeEmbedder().catch((err: unknown) => {
-    diagLocalEngine({
-      available: false,
-      target,
-      modelDir: null,
-      nodeModulesDir: null,
-      reason: `local approval embedder module failed to import on ${target}: ${err instanceof Error ? err.message : String(err)}`,
-    })
-    return null
+  if (!dir) return null
+  const mod = await loadNodeEmbedder()
+  const work = mod.embedWithNodeRuntime(texts, {
+    modelDir: approvalModelOnnxDir(dir),
+    nodeModulesDir: join(dir, 'node_modules'),
   })
-  if (!mod) return null
-  const modelDir = approvalModelOnnxDir(dir)
-  const nodeModulesDir = join(dir, 'node_modules')
-  const work = mod.embedWithNodeRuntime(texts, { modelDir, nodeModulesDir })
   work.catch(() => undefined)
-
-  let vectors: number[][] | null
-  if (LOCAL_EMBED_TIMEOUT_MS <= 0) {
-    vectors = await work
-  } else {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    try {
-      vectors = await Promise.race<number[][] | null>([
-        work,
-        new Promise<null>((resolveNull) => {
-          timer = setTimeout(() => resolveNull(null), LOCAL_EMBED_TIMEOUT_MS)
-          timer.unref?.()
-        }),
-      ])
-    } finally {
-      if (timer) clearTimeout(timer)
-    }
+  if (LOCAL_EMBED_TIMEOUT_MS <= 0) return work
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race<number[][] | null>([
+      work,
+      new Promise<null>((resolveNull) => {
+        timer = setTimeout(() => resolveNull(null), LOCAL_EMBED_TIMEOUT_MS)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
   }
-
-  if (Array.isArray(vectors) && vectors.length > 0) {
-    diagLocalEngine({
-      available: true,
-      target,
-      modelDir,
-      nodeModulesDir,
-      reason: `local approval model operational on ${target} (${modelDir})`,
-    })
-    return vectors
-  }
-
-  // Null: either the runtime refused to load (record the exact loader error + binding path), or the
-  // first call is still cold. Both reasons name the host triple; neither says just "unavailable".
-  const failure = mod.approvalEmbedderLastFailure()
-  if (failure) {
-    diagLocalEngine({
-      available: false,
-      target: failure.target,
-      modelDir: failure.modelDir,
-      nodeModulesDir: failure.nodeModulesDir,
-      bindingPath: failure.bindingPath,
-      tokenizerPath: failure.tokenizerPath,
-      reason: `local approval model failed to load on ${failure.target}: ${failure.detail} (expected onnxruntime binding ${failure.bindingPath})`,
-    })
-    return null
-  }
-  diagLocalEngine({
-    available: false,
-    target,
-    modelDir,
-    nodeModulesDir,
-    reason: `local approval embed did not return within ${LOCAL_EMBED_TIMEOUT_MS} ms on ${target} (cold start; the next call reuses the session)`,
-  })
-  return null
 }
 
 async function currentEmbedder(): Promise<LocalEmbedder> {
