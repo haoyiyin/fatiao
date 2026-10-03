@@ -18,8 +18,10 @@
  *     RECOVERABLE, in-workspace shape → the call PROCEEDS (source=ask-unanswered,
  *     audited unanswered:true, issue #19); an out-of-workspace recoverable shape
  *     still fails closed;
- *  ⑤ a Layer-0 `uncovered` verdict raises the same card (the reviewer is gone); with
- *     no ask context the recoverable, in-workspace verdict PROCEEDS ask-unanswered.
+ *  ⑤ with FATIAO_APPROVAL_REVIEW=0 a Layer-0 `uncovered` verdict raises the same
+ *     card (the rollback terminal); with no ask context the recoverable,
+ *     in-workspace verdict PROCEEDS ask-unanswered. The DEFAULT terminal is the
+ *     reviewer and raises NO card (asserted at the end).
  *
  * Run: node --import tsx apps/desktop/scripts/approvalAsk.selfcheck.mjs
  */
@@ -37,11 +39,15 @@ process.env['FATIAO_APPROVAL_MEMORY'] = '1'
 // Layer 1 defaults ON; roll it back so this suite never spawns the local worker
 // (section ②b turns it on WITH a stubbed verdict).
 process.env['FATIAO_APPROVAL_LOCAL'] = '0'
+// The card is the ROLLBACK terminal now: with the reviewer ON the default path
+// raises no card. This suite pins the card wiring, so roll the reviewer back.
+process.env['FATIAO_APPROVAL_REVIEW'] = '0'
 
 const ta = await import('../src/main/agent/toolApproval.ts')
 const ask = await import('../src/main/agent/askUserUi.ts')
 const bridge = await import('../src/main/agent/approvalAsk.ts')
 const mem = await import('../src/main/agent/approvalMemory.ts')
+const review = await import('../src/main/agent/approvalReview.ts')
 
 let passed = 0
 let failed = 0
@@ -173,7 +179,10 @@ ta.forgetRun('r-off')
 process.env['FATIAO_APPROVAL_RULES'] = '1'
 ta.__resetApprovalState()
 mem.__resetApprovalMemoryForTest()
-let p = startAsk('bash', { command: 'rm -rf build' })
+// `npm publish` (publish-release) is an irreversible block rule NOT on the
+// DANGER_DENY_IDS list, so it still reaches the card (a deny-listed `rm -rf` is
+// refused by code before any card/reviewer).
+let p = startAsk('bash', { command: 'npm publish' })
 const ev = await approvalEvent()
 check('ask: the host raises an approval card for a Layer-0 ask', !!ev, JSON.stringify(events.map((e) => e.kind)))
 check('ask: a card is raised (no reviewer, no local worker)', p !== undefined)
@@ -190,9 +199,9 @@ check('ask: the card shows the three labelled sections (what / why / impact)',
     textOf(card2).includes('plugin.ask.approvalWhy') &&
     textOf(card2).includes('plugin.ask.approvalImpact'))
 check('ask: the "what" line carries the action verb + the command',
-  !!card2 && textOf(card2).includes('执行命令 rm -rf build'))
+  !!card2 && textOf(card2).includes('执行命令 npm publish'))
 check('ask: the "why" line carries the Chinese RISK, not the English rule label/rationale',
-  !!card2 && textOf(card2).includes('会永久删除文件或数据') && !textOf(card2).includes('destroyed bytes'))
+  !!card2 && textOf(card2).includes('会发布或推送内容到公开位置') && !textOf(card2).includes('Force-pushing'))
 check('ask: the "impact" line carries recoverability + workspace scope',
   !!card2 && textOf(card2).includes('plugin.ask.irreversible') && textOf(card2).includes('plugin.ask.inWorkspace'))
 const btns2 = card2 ? btnTexts(card2) : []
@@ -215,7 +224,7 @@ endAsk()
 
 // deny → denial
 ta.__resetApprovalState()
-p = startAsk('bash', { command: 'rm -rf build' })
+p = startAsk('bash', { command: 'npm publish' })
 const evDeny = await approvalEvent()
 ask.answerAskUser(evDeny.requestId, 'deny')
 const denied = await p
@@ -226,10 +235,11 @@ check('ask: a human denial is NOT audited as a Layer-0 rule denial',
   denied.source !== 'rules')
 endAsk()
 
-// ── ②b A.7 — a `block`/`ask` call is an EXPLICIT danger verdict: the gate does
-//    NOT run the local model on it (no probe, no telemetry). The card's why is
-//    the matched rule alone. The local-reason path now lives on the `uncovered`
-//    branch (see ②c below and section ⑤). ───────────────────────────────────────
+// ── ②b A.7 — a DANGER_DENY call is an EXPLICIT danger verdict: the gate does NOT
+//    run the local model on it, raises no card, and denies by code. A `block`
+//    rule that is NOT on the deny list is `uncovered` now, so it DOES reach
+//    Layer 1 — its card why is still the matched rule alone and the local reason
+//    stays out of the view (checked right below). ──────────────────────────────────
 process.env['FATIAO_APPROVAL_LOCAL'] = '1'
 let probeCalls = 0
 ta.setLocalVerdictForTest(async () => {
@@ -243,19 +253,35 @@ ta.setLocalVerdictForTest(async () => {
   }
 })
 ta.__resetApprovalState()
-p = startAsk('bash', { command: 'rm -rf build' })
+events = []
+ta.rememberRunContext(SID, 'r-denyprobe', { cwd: WS, approvals: 'auto', goal: 'build the project' })
+ask.beginAskUserRunContext(SID, 'r-denyprobe', emit)
+// 2026-10-03 — an in-workspace `rm -rf build` is now allowed by the rules carve-out,
+// so the A.7 deny representative is an OUT-of-workspace delete (`rm -rf /`): still
+// a DANGER_DENY id, still decided by code with no probe and no card.
+const denyProbe = await ta.decideToolCall({ sessionId: SID, runId: 'r-denyprobe', toolName: 'bash', args: { command: 'rm -rf /' } })
+check('ask(A.7): a DANGER_DENY call does NOT run the local model (no probe)',
+  probeCalls === 0, `probeCalls=${probeCalls}`)
+check('ask(A.7): a DANGER_DENY call raises NO card and denies by code',
+  denyProbe.allow === false && denyProbe.source === 'rules' && events.every((e) => e.kind !== 'ask_user'),
+  JSON.stringify({ denyProbe, events: events.map((e) => e.kind) }))
+ask.endAskUserRunContext(SID)
+ta.forgetRun('r-denyprobe')
+
+// the `uncovered` (block-but-not-deny) card still hides the local condition.
+probeCalls = 0
+ta.__resetApprovalState()
+p = startAsk('bash', { command: 'npm publish' })
 const evReason = await approvalEvent()
 const clientR = newClient()
 clientR.feed(evReason)
 const cardR = clientR.card({ sessionId: SID })
-check('ask(A.7): a `block` call does NOT run the local model (no probe)',
-  probeCalls === 0, `probeCalls=${probeCalls}`)
-check('ask(A.7): the block card carries no local topViolated reason',
+check('ask(A.7): the uncovered card carries no local topViolated reason',
   !!evReason && evReason.approval?.modelReason === undefined &&
   !!cardR && !textOf(cardR).includes('no_secret_egress'),
   cardR ? textOf(cardR).slice(0, 200) : 'no card')
-check('ask(A.7): the block card why is the risk sentence (Chinese, no rule label)',
-  !!cardR && textOf(cardR).includes('会永久删除文件或数据') && !textOf(cardR).includes('destroyed bytes'))
+check('ask(A.7): the uncovered card why is the risk sentence (Chinese, no rule label)',
+  !!cardR && textOf(cardR).includes('会发布或推送内容到公开位置') && !textOf(cardR).includes('Force-pushing'))
 ask.answerAskUser(evReason.requestId, 'deny')
 await p
 ta.setLocalVerdictForTest(null)
@@ -311,7 +337,7 @@ for (let i = 0; i < 80 && !askLogged; i++) {
   const lines = readFileSync(diagFile, 'utf8').split('\n')
   askLogged = lines.some((l) =>
     l.includes('"phase":"approval.ask"') && l.includes('"decision":"ask"') &&
-    l.includes('"rule":"destructive-delete"') && l.includes('"recoverability":"irreversible"') && l.includes('"inWorkspace":true'))
+    l.includes('"rule":"publish-release"') && l.includes('"recoverability":"irreversible"') && l.includes('"inWorkspace":true'))
 }
 check('audit: the escalation row carries rule + recoverability + inWorkspace', askLogged)
 
@@ -408,7 +434,7 @@ ask.endAskUserRunContext(SID_REC)
 // ═════════════════════════════════════════════════════════════════════════════
 ta.__resetApprovalState()
 bridge.setApprovalAskTimeoutForTest(40)
-p = startAsk('bash', { command: 'rm -rf build' })
+p = startAsk('bash', { command: 'npm publish' })
 const evLate = await approvalEvent()
 // The card deadline is the only pending timer and it is unref'd (so it never
 // keeps a real process alive); hold the loop open so the 40 ms deadline fires.
@@ -471,7 +497,8 @@ ta.forgetRun('r-model-outside')
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// ⑤ a Layer-0 `uncovered` verdict is the human card's job (the reviewer is gone)
+// ⑤ a Layer-0 `uncovered` verdict is the human card's job when the reviewer is
+//    rolled back (FATIAO_APPROVAL_REVIEW=0)
 // ═════════════════════════════════════════════════════════════════════════════
 process.env['FATIAO_APPROVAL_RULES'] = '1'
 ta.__resetApprovalState()
@@ -503,10 +530,44 @@ check('model: with no ask context the recoverable in-workspace verdict PROCEEDS 
   JSON.stringify(modelNoCtx))
 ta.forgetRun('r-model-nocontext')
 
-// the reviewer seams are gone entirely
-check('reviewer removed: no completer / prompt / parse / budget exports',
-  ta.setApprovalCompleter === undefined && ta.buildApprovalPrompt === undefined &&
-  ta.parseApprovalAnswer === undefined && ta.MAX_MODEL_APPROVALS_PER_RUN === undefined)
+// the reviewer is back (approvalReview.ts); the per-run budget stays gone. The
+// old reverse guard is kept INVERTED, not deleted.
+check('reviewer restored: completer / prompt / parse seams on approvalReview (no per-run budget)',
+  review.setReviewCompleterForTest !== undefined && review.buildReviewPrompt !== undefined &&
+  review.parseReviewAnswer !== undefined && ta.setApprovalCompleter === undefined &&
+  ta.buildApprovalPrompt === undefined && ta.parseApprovalAnswer === undefined &&
+  ta.MAX_MODEL_APPROVALS_PER_RUN === undefined)
+
+// ═════════════════════════════════════════════════════════════════════════════
+// ⑥ the DEFAULT path (reviewer ON) is card-free: allow → source=model, deny →
+//    fail closed source=model, and NO ask_user event either way.
+// ═════════════════════════════════════════════════════════════════════════════
+{
+  delete process.env['FATIAO_APPROVAL_REVIEW']
+  mem.__resetApprovalMemoryForTest()
+  ta.setReviewCompleterForTest(async () => '{"allow": true, "reason": "benign local read"}')
+  ta.__resetApprovalState()
+  events = []
+  ta.rememberRunContext(SID, 'r-review-allow', { cwd: WS, approvals: 'auto', goal: 'x' })
+  ask.beginAskUserRunContext(SID, 'r-review-allow', emit)
+  const revAllowed = await ta.decideToolCall({ sessionId: SID, runId: 'r-review-allow', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+  check('reviewer default path: an allow decides with source=model and raises NO card',
+    revAllowed.allow === true && revAllowed.source === 'model' && events.every((e) => e.kind !== 'ask_user'),
+    JSON.stringify({ src: revAllowed.source, events: events.map((e) => e.kind) }))
+  ta.setReviewCompleterForTest(async () => '{"allow": false, "reason": "irreversible"}')
+  ta.__resetApprovalState()
+  events = []
+  ta.rememberRunContext(SID, 'r-review-deny', { cwd: WS, approvals: 'auto', goal: 'x' })
+  const revDenied = await ta.decideToolCall({ sessionId: SID, runId: 'r-review-deny', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+  check('reviewer default path: a deny fails closed with source=model and raises NO card',
+    revDenied.allow === false && revDenied.source === 'model' && events.every((e) => e.kind !== 'ask_user'),
+    JSON.stringify(revDenied))
+  ta.setReviewCompleterForTest(null)
+  ask.endAskUserRunContext(SID)
+  ta.forgetRun('r-review-allow')
+  ta.forgetRun('r-review-deny')
+  process.env['FATIAO_APPROVAL_REVIEW'] = '0'
+}
 
 // ═════════════════════════════════════════════════════════════════════════════
 // teardown
@@ -514,6 +575,7 @@ check('reviewer removed: no completer / prompt / parse / budget exports',
 delete process.env['FATIAO_APPROVAL_RULES']
 delete process.env['FATIAO_APPROVAL_MEMORY']
 delete process.env['FATIAO_APPROVAL_LOCAL']
+delete process.env['FATIAO_APPROVAL_REVIEW']
 ta.__resetApprovalState()
 mem.clear()
 rmSync(WS, { recursive: true, force: true })

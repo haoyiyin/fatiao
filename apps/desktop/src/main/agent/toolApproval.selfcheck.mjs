@@ -6,8 +6,10 @@
  * circuit breaker, the pack-self exemption and the Layer-2 unanswered-card policy
  * (issue #19): with no human card, a recoverable, in-workspace call PROCEEDS
  * (source=ask-unanswered, audited unanswered:true) while an irreversible /
- * out-of-workspace call still fails CLOSED. The remote/main-model reviewer was
- * REMOVED, so this suite also asserts the reviewer symbols are gone.
+ * out-of-workspace call still fails CLOSED. The model reviewer is BACK
+ * (approvalReview.ts, 2026-10-03) as the default terminal, so this suite also
+ * asserts the reviewer seams exist again and that the DEFAULT path never raises
+ * a card; the card is reachable only with FATIAO_APPROVAL_REVIEW=0.
  *
  * The local engine (Layer 1) defaults ON; this suite rolls it back
  * (`FATIAO_APPROVAL_LOCAL=0`) so its own embedder/python worker never runs — it is
@@ -52,6 +54,7 @@ import {
   matchRoutineAllowlist,
   routineAllowlistDisabled,
 } from './routineAllowlist.ts'
+import * as review from './approvalReview.ts'
 
 let passed = 0
 let failed = 0
@@ -69,13 +72,25 @@ function check(name, cond, detail) {
 
 const req = (over = {}) => ({ sessionId: 's1', runId: 'r1', toolName: 'bash', args: { command: 'ls' }, ...over })
 
-// ── the reviewer is gone ─────────────────────────────────────────────────────
-check('reviewer removed: no model-completer seam', ta.setApprovalCompleter === undefined)
-check('reviewer removed: no prompt builder / answer parser',
+// ── the reviewer is back (approvalReview.ts, 2026-10-03) ─────────────────────
+// The old reverse guards are kept INVERTED, not deleted: the seams exist again —
+// on the dedicated reviewer module — while the removed per-run budget stays gone.
+check('reviewer restored: the model-completer seam lives on approvalReview',
+  review.setReviewCompleterForTest !== undefined && ta.setApprovalCompleter === undefined)
+check('reviewer restored: prompt builder / answer parser exist on approvalReview',
+  review.buildReviewPrompt !== undefined && review.parseReviewAnswer !== undefined &&
   ta.buildApprovalPrompt === undefined && ta.parseApprovalAnswer === undefined)
-check('reviewer removed: no model budget / deadline / timeout seam',
+check('reviewer restored: a deadline / timeout seam exists (no per-run budget)',
+  review.approvalReviewTimeoutMs !== undefined && review.setReviewTimeoutForTest !== undefined &&
   ta.MAX_MODEL_APPROVALS_PER_RUN === undefined && ta.APPROVAL_TIMEOUT_MS === undefined &&
   ta.approvalDeadlineMs === undefined && ta.setApprovalTimeoutForTest === undefined)
+// The rollback switch is the single value '0'; anything else (unset included) keeps the
+// reviewer terminal. Assert BOTH halves so a flip to `=== '1'` fails as an assertion
+// instead of draining the suite on the stubbed card waiter (mutation M2, 2026-10-03).
+check('reviewer restored: reviewEnabled() defaults ON', review.reviewEnabled() === true)
+process.env['FATIAO_APPROVAL_REVIEW'] = '0'
+check('reviewer restored: FATIAO_APPROVAL_REVIEW=0 is the documented rollback', review.reviewEnabled() === false)
+delete process.env['FATIAO_APPROVAL_REVIEW']
 
 // ── safe-read fast path ──────────────────────────────────────────────────────
 __resetApprovalState()
@@ -312,7 +327,10 @@ check('跳过 writes one audit row per run', skipLogged)
   const corners = [
     ['pipe chain', { command: 'ls | grep x' }],
     ['output redirect', { command: 'echo hi > f.txt' }],
-    ['delete', { command: 'rm -rf build' }],
+    // 2026-10-03 — an in-workspace `rm -rf` is NO LONGER a corner that fails
+    // closed: the rules carve-out allows it (asserted just below). The previous
+    // `['delete', { command: 'rm -rf build' }]` entry was inverted, not deleted.
+    ['delete outside the workspace', { command: 'rm -rf /tmp/outside-corners' }],
     ['windows delete', { command: 'del /f out.txt' }],
     ['network', { command: 'curl https://example.com/x' }],
     ['reads outside cwd', { command: 'cat /etc/passwd' }],
@@ -327,6 +345,16 @@ check('跳过 writes one audit row per run', skipLogged)
     const d = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt-corners', toolName: 'bash', args })
     check(`allowlist(c): ${name} never auto-allows (fails closed)`, d.allow === false && d.source === 'rules', `source=${d.source}`)
   }
+  // INVERTED (2026-10-03): the old corner asserted that `rm -rf build` fails
+  // closed. The user decided an in-workspace delete is allowed BY THE RULES, so
+  // the same call is now pinned to allow + source=rules (no reviewer, no card).
+  // Layer 0 must be ON for the carve-out to speak; this block rolls it back for
+  // the fail-closed corners, so flip it on for this one assertion and restore.
+  process.env['FATIAO_APPROVAL_RULES'] = '1'
+  const wsDelete = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt-corners', toolName: 'bash', args: { command: 'rm -rf build' } })
+  check('allowlist(c): an in-workspace `rm -rf build` IS auto-allowed by the rules carve-out',
+    wsDelete.allow === true && wsDelete.source === 'rules', `source=${wsDelete.source}`)
+  process.env['FATIAO_APPROVAL_RULES'] = '0'
   const aiOut = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt-corners', toolName: 'artifact_import', args: { path: '../outside.pptx' } })
   check('allowlist(c): artifact.import outside cwd fails closed', aiOut.allow === false && aiOut.source === 'rules')
 
@@ -377,10 +405,12 @@ check('跳过 writes one audit row per run', skipLogged)
   check('default on (no env): a read-only command is allowed by the rules layer',
     l0read.allow === true && l0read.source === 'rules', `source=${l0read.source}`)
 
-  // A Layer-0 `model` verdict (recoverable + in-workspace, no safe shape) goes to
-  // the human card; with NO ask context the card cannot be raised, i.e. nobody
-  // answered it. New policy (issue #19): recoverable ∧ in-workspace ⇒ PROCEED,
+  // A Layer-0 `uncovered` verdict (recoverable + in-workspace, no safe shape) goes
+  // to the terminal. With the reviewer ROLLED BACK (FATIAO_APPROVAL_REVIEW=0) that
+  // terminal is the human card; with NO ask context the card cannot be raised, i.e.
+  // nobody answered it. Policy (issue #19): recoverable ∧ in-workspace ⇒ PROCEED,
   // tagged ask-unanswered so the audit cannot mistake it for a human approval.
+  process.env['FATIAO_APPROVAL_REVIEW'] = '0'
   const l0model = await decideToolCall({ sessionId: 's-l0', runId: 'r-l0', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
   check('default on: an unanswered card on a recoverable in-workspace model verdict PROCEEDS (ask-unanswered)',
     l0model.allow === true && l0model.source === 'ask-unanswered' &&
@@ -389,7 +419,11 @@ check('跳过 writes one audit row per run', skipLogged)
 
   // BOUNDARY — the widening must NOT leak. An irreversible ask that nobody
   // answered still fails CLOSED (in-workspace is irrelevant here).
-  const l0irreversible = await decideToolCall({ sessionId: 's-l0b', runId: 'r-l0b', toolName: 'bash', args: { command: 'rm -rf build' } })
+  // `npm publish` (publish-release) is an irreversible block rule that is NOT on
+  // the deny list, so it still reaches the terminal. The deny list itself is
+  // unchanged: an out-of-workspace `rm -rf` is still refused outright by code
+  // before any reviewer/card (only an IN-workspace delete chain is carved out).
+  const l0irreversible = await decideToolCall({ sessionId: 's-l0b', runId: 'r-l0b', toolName: 'bash', args: { command: 'npm publish' } })
   check('default on: an unanswered IRREVERSIBLE ask still fails closed',
     l0irreversible.allow === false && l0irreversible.source === 'rules' &&
     /requires explicit approval/.test(l0irreversible.reason),
@@ -414,6 +448,7 @@ check('跳过 writes one audit row per run', skipLogged)
   }
   check('ask-unanswered: the allow is audited with source=ask-unanswered + unanswered:true', unansweredLogged)
 
+  delete process.env['FATIAO_APPROVAL_REVIEW']
   process.env['FATIAO_APPROVAL_RULES'] = '0'
   rmSync(l0ws, { recursive: true, force: true })
 }
@@ -521,6 +556,9 @@ check('跳过 writes one audit row per run', skipLogged)
   mem.__resetApprovalMemoryForTest()
 
   // 修复 5 — the card hides "这类以后别问" when there is no concrete shape id.
+  // The flag lives on the CARD view, so pin the rollback switch here: with the
+  // reviewer ON the default path never raises a card (asserted in its own block).
+  process.env['FATIAO_APPROVAL_REVIEW'] = '0'
   const cardEvent = async (toolName, args) => {
     __resetApprovalState()
     let events = []
@@ -544,16 +582,116 @@ check('跳过 writes one audit row per run', skipLogged)
   check('W5-5: a call with a concrete shape id reports canRemember=true',
     !!withShape && withShape.approval?.canRemember === true && withShape.approval?.ruleId === 'workspace-write-mutation',
     JSON.stringify(withShape?.approval ?? null))
-  const irreversible5 = await cardEvent('bash', { command: 'rm -rf build' })
+  const irreversible5 = await cardEvent('bash', { command: 'npm publish' })
   check('W5-5: an irreversible shape reports canRemember=false',
     !!irreversible5 && irreversible5.approval?.canRemember === false, JSON.stringify(irreversible5?.approval ?? null))
 
+  delete process.env['FATIAO_APPROVAL_REVIEW']
   process.env['FATIAO_APPROVAL_RULES'] = '0'
   delete process.env['FATIAO_APPROVAL_MEMORY']
   ta.__resetApprovalState?.()
   mem.clear()
   rmSync(roots, { recursive: true, force: true })
   rmSync(cwd5, { recursive: true, force: true })
+}
+
+// ── Reviewer terminal (2026-10-03): an `uncovered` verdict is decided by the
+//    model reviewer — allow / deny / timeout / error — and NEVER raises a card.
+//    A DANGER_DENY_IDS call is decided by code before the reviewer is even
+//    consulted. `FATIAO_APPROVAL_REVIEW=0` restores the card (asserted below). ─
+{
+  const askUiR = await import('./askUserUi.ts')
+  const memR = await import('./approvalMemory.ts')
+  const reviewR = await import('./approvalReview.ts')
+  const wsR = mkdtempSync(join(tmpdir(), 'fatiao-review-'))
+  const SIDR = 's-review'
+  const RUNR = 'r-review'
+  let eventsR = []
+
+  process.env['FATIAO_APPROVAL_RULES'] = '1'
+  process.env['FATIAO_APPROVAL_LOCAL'] = '0'
+  process.env['FATIAO_APPROVAL_MEMORY'] = '0'
+  delete process.env['FATIAO_APPROVAL_REVIEW']
+
+  // The seam is re-exported through toolApproval.ts on purpose: importing
+  // `./approvalReview.ts` from this .mjs is a SECOND module instance under tsx,
+  // so a seam set on `reviewR` would never reach the reviewer toolApproval calls.
+  const reviewReq = async (completer, command = 'quiet-tool --flag') => {
+    __resetApprovalState()
+    ta.setReviewCompleterForTest(completer)
+    eventsR = []
+    askUiR.beginAskUserRunContext(SIDR, RUNR, (e) => eventsR.push(e))
+    rememberRunContext(SIDR, RUNR, { cwd: wsR, approvals: 'auto', goal: 'x' })
+    const d = await decideToolCall({ sessionId: SIDR, runId: RUNR, toolName: 'bash', args: { command } })
+    askUiR.endAskUserRunContext(SIDR)
+    return d
+  }
+  const cardSeen = () => eventsR.some((e) => e.kind === 'ask_user' && e.askKind === 'approval')
+
+  const revAllow = await reviewReq(async () => '{"allow": true, "reason": "benign local read"}')
+  check('reviewer: allow → source=model and NO card',
+    revAllow.allow === true && revAllow.source === 'model' && !cardSeen(), JSON.stringify(revAllow))
+
+  const revDeny = await reviewReq(async () => '{"allow": false, "reason": "irreversible"}')
+  check('reviewer: deny → fail closed source=model and NO card',
+    revDeny.allow === false && revDeny.source === 'model' && !cardSeen(), JSON.stringify(revDeny))
+
+  ta.setReviewTimeoutForTest(60)
+  const revTimeout = await reviewReq(() => new Promise((r) => setTimeout(() => r('{"allow": true, "reason": "late"}'), 400)))
+  ta.setReviewTimeoutForTest(null)
+  check('reviewer: timeout → fail closed source=timeout and NO card',
+    revTimeout.allow === false && revTimeout.source === 'timeout' && !cardSeen(), JSON.stringify(revTimeout))
+
+  const revErr = await reviewReq(async () => { throw new Error('no model configured') })
+  check('reviewer: error → fail closed source=error and NO card',
+    revErr.allow === false && revErr.source === 'error' && !cardSeen(), JSON.stringify(revErr))
+
+  // a reviewer allow writes the call-tier cache: an identical repeat is settled by code.
+  memR.setApprovalMemoryDirForTest(join(wsR, 'mem'))
+  process.env['FATIAO_APPROVAL_MEMORY'] = '1'
+  memR.__resetApprovalMemoryForTest()
+  __resetApprovalState()
+  ta.setReviewCompleterForTest(async () => '{"allow": true, "reason": "benign local read"}')
+  rememberRunContext(SIDR, RUNR, { cwd: wsR, approvals: 'auto', goal: 'x' })
+  const firstR = await decideToolCall({ sessionId: SIDR, runId: RUNR, toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+  const secondR = await decideToolCall({ sessionId: SIDR, runId: RUNR, toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+  check('reviewer: an allow writes the call-tier cache (identical repeat → source=memory)',
+    firstR.source === 'model' && secondR.source === 'memory', JSON.stringify({ firstR, secondR }))
+  memR.setApprovalMemoryDirForTest(null)
+  memR.__resetApprovalMemoryForTest()
+  process.env['FATIAO_APPROVAL_MEMORY'] = '0'
+
+  // The DANGER_DENY list is decided by code: no reviewer call, no card.
+  let denyProbeCalls = 0
+  ta.setReviewCompleterForTest(async () => { denyProbeCalls++; return '{"allow": true, "reason": "x"}' })
+  __resetApprovalState()
+  eventsR = []
+  askUiR.beginAskUserRunContext(SIDR, RUNR, (e) => eventsR.push(e))
+  rememberRunContext(SIDR, RUNR, { cwd: wsR, approvals: 'auto', goal: 'x' })
+  const dangerDeny = await decideToolCall({ sessionId: SIDR, runId: RUNR, toolName: 'bash', args: { command: 'rm -rf /' } })
+  askUiR.endAskUserRunContext(SIDR)
+  ta.setReviewCompleterForTest(null)
+  check('danger list: rm -rf / → deny (source=rules) with NO reviewer call and NO card',
+    dangerDeny.allow === false && dangerDeny.source === 'rules' && denyProbeCalls === 0 && !cardSeen(),
+    JSON.stringify(dangerDeny))
+  // INVERTED (2026-10-03): the SAME deny-list machinery is unchanged for an
+  // out-of-workspace delete, while an IN-workspace delete chain is now allowed by
+  // the rules (zero review calls, no card) — the two halves are pinned together so
+  // the carve-out can never be mistaken for a hole in the deny list.
+  denyProbeCalls = 0
+  eventsR = []
+  ta.setReviewCompleterForTest(async () => { denyProbeCalls++; return '{"allow": true, "reason": "x"}' })
+  askUiR.beginAskUserRunContext(SIDR, RUNR, (e) => eventsR.push(e))
+  const wsDeleteR = await decideToolCall({ sessionId: SIDR, runId: RUNR, toolName: 'bash', args: { command: 'rm -rf build dist node_modules' } })
+  askUiR.endAskUserRunContext(SIDR)
+  ta.setReviewCompleterForTest(null)
+  check('danger list: an IN-workspace delete chain → allow (source=rules), NO reviewer call and NO card',
+    wsDeleteR.allow === true && wsDeleteR.source === 'rules' && denyProbeCalls === 0 && !cardSeen(),
+    JSON.stringify(wsDeleteR))
+
+  delete process.env['FATIAO_APPROVAL_MEMORY']
+  delete process.env['FATIAO_APPROVAL_REVIEW']
+  rmSync(wsR, { recursive: true, force: true })
 }
 
 // ── #39-A / #39-C: a HUMAN answer is its OWN audit source (ask-allow /
@@ -575,6 +713,8 @@ check('跳过 writes one audit row per run', skipLogged)
   process.env['FATIAO_APPROVAL_RULES'] = '1'
   process.env['FATIAO_APPROVAL_LOCAL'] = '0'
   process.env['FATIAO_APPROVAL_MEMORY'] = '0'
+  // The card is the ROLLBACK terminal now: pin it explicitly.
+  process.env['FATIAO_APPROVAL_REVIEW'] = '0'
   bridge.setApprovalAskTimeoutForTest(3000)
 
   const cardOf = async () => {
@@ -604,7 +744,10 @@ check('跳过 writes one audit row per run', skipLogged)
   askUi.endAskUserRunContext(SID)
 
   // 拒绝 → a human denial is audited as its OWN source, not a rule denial.
-  const pD = start39('rm -rf build')
+  // `npm publish` is an irreversible block rule NOT on the deny list, so it still
+  // reaches the card terminal (a deny-listed `rm -rf` is refused before the card;
+  // only an IN-workspace delete chain is carved out to allow).
+  const pD = start39('npm publish')
   const evD = await cardOf()
   if (evD) askUi.answerAskUser(evD.requestId, 'deny')
   const denied39 = await pD
@@ -685,12 +828,14 @@ check('跳过 writes one audit row per run', skipLogged)
   process.env['FATIAO_APPROVAL_RULES'] = '0'
   delete process.env['FATIAO_APPROVAL_MEMORY']
   delete process.env['FATIAO_APPROVAL_LOCAL']
+  delete process.env['FATIAO_APPROVAL_REVIEW']
   rmSync(ws39, { recursive: true, force: true })
 }
 
 // ── teardown ────────────────────────────────────────────────────────────────
 delete process.env['FATIAO_APPROVAL_RULES']
 delete process.env['FATIAO_APPROVAL_LOCAL']
+delete process.env['FATIAO_APPROVAL_REVIEW']
 rmSync(diagRoot, { recursive: true, force: true })
 console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${passed} passed, ${failed} failed)`)
 if (failed > 0) process.exit(1)

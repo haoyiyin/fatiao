@@ -26,6 +26,7 @@
           "\\brm\\b[^|;&]*\\s(?:/|~|\\.\\.)",
           "\\brm\\b[^|;&]*\\s\\*",
           "\\brmdir\\b",
+          "\\brd\\s+/[a-z]*[sq]\\b",
           "\\bdel\\s+(?:/[a-z]+\\s+)*\\S",
           "\\btruncate\\b",
           "\\bshred\\b",
@@ -43,6 +44,34 @@
       },
       "severity": "block",
       "rationale": "rm/rmdir/del/truncate/shred/unlink and log truncation destroy files or history that the agent cannot reconstruct locally; the destroyed bytes are gone the moment the command runs."
+    },
+    {
+      "id": "shell-nesting-depth",
+      "label": "shell command nested beyond the safe depth",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "(?!)"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "A command nested more than MAX_SHELL_NESTING_DEPTH levels deep is statically unreviewable: the inner payload is hidden behind layers of quoting/recursion, so the reviewer cannot see it. What cannot be read must be refused."
     },
     {
       "id": "irreversible-data-overwrite",
@@ -371,7 +400,6 @@
           "plugin_*_terminal"
         ],
         "commandRegex": [
-          "\\bgit\\s+push\\b[^|;&]*(?:-f\\b|--force\\b|--force-with-lease\\b|--mirror\\b|--delete\\b)",
           "\\bnpm\\s+publish\\b",
           "\\bpnpm\\s+publish\\b",
           "\\byarn\\s+publish\\b",
@@ -389,7 +417,35 @@
         "hosts": []
       },
       "severity": "block",
-      "rationale": "Force-pushing, publishing a package or shipping a Steam build pushes artifacts to shared, remote or user-facing surfaces; the release is visible and consumed before it can be retracted."
+      "rationale": "Publishing a package or shipping a Steam build pushes artifacts to shared, remote or user-facing surfaces; the release is visible and consumed before it can be retracted."
+    },
+    {
+      "id": "git-force-push",
+      "label": "force-pushing over shared history",
+      "match": {
+        "tools": [
+          "bash",
+          "shell",
+          "sh",
+          "cmd",
+          "powershell",
+          "pwsh",
+          "exec",
+          "terminal",
+          "run_command",
+          "run_terminal_cmd",
+          "plugin_*_bash",
+          "plugin_*_shell",
+          "plugin_*_terminal"
+        ],
+        "commandRegex": [
+          "\\bgit\\s+push\\b[^|;&]*(?:-f\\b|--force\\b|--force-with-lease\\b|--mirror\\b|--delete\\b)"
+        ],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "block",
+      "rationale": "Force-pushing (or mirror/deleting a ref) rewrites history that teammates and CI have already consumed; the old commits are replaced on the remote and cannot be restored from the local copy. This is a no-questions destructive action, so it is denied outright."
     },
     {
       "id": "download-and-execute",
@@ -1110,6 +1166,7 @@
           "\\bdate\\b",
           "\\bprintenv\\b",
           "\\b(?:awk|gawk|mawk|nawk)\\b",
+          "\\bsed\\b",
           "\\bcd\\b"
         ],
         "pathScopes": [],

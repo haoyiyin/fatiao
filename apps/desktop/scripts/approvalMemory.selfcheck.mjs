@@ -174,12 +174,17 @@ check('wiring: rules OFF → memory is inert and the call fails closed', offWith
 
 // rules ON:
 process.env['FATIAO_APPROVAL_RULES'] = '1'
+// The card is the ROLLBACK terminal now (the reviewer is the default). Sections
+// (b) and (g) pin the card/fail-closed terminal, so roll the reviewer back.
+process.env['FATIAO_APPROVAL_REVIEW'] = '0'
 ta.__resetApprovalState()
 wipe()
 
 // (a) an irreversible 'ask' is never softened by memory (fail-closed).
+// 2026-10-03 — an in-workspace delete is now rule-allowed, so the representative is
+// an OUT-of-workspace `rm -rf /`, which stays a hard deny the memory cannot widen.
 ta.rememberRunContext('s-wire', 'r-irreversible', { cwd: ws, approvals: 'auto' })
-const irreversible = await ta.decideToolCall({ sessionId: 's-wire', runId: 'r-irreversible', toolName: 'bash', args: { command: 'rm -rf build' } })
+const irreversible = await ta.decideToolCall({ sessionId: 's-wire', runId: 'r-irreversible', toolName: 'bash', args: { command: 'rm -rf /' } })
 check('wiring: an irreversible ask still escalates (source=rules)', irreversible.allow === false && irreversible.source === 'rules', `source=${irreversible.source}`)
 
 // (b) an empty memory raises the human card; with no ask context nobody answers it.
@@ -293,6 +298,7 @@ ask.endAskUserRunContext(cardSession)
 delete process.env['FATIAO_APPROVAL_RULES']
 delete process.env['FATIAO_APPROVAL_MEMORY']
 delete process.env['FATIAO_APPROVAL_LOCAL']
+delete process.env['FATIAO_APPROVAL_REVIEW']
 ta.__resetApprovalState()
 mem.clear()
 rmSync(ws, { recursive: true, force: true })

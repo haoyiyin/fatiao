@@ -1,7 +1,8 @@
 # System-1 approval mode
 
-How the tool-call gate judges work with **no remote model in the loop**: a deterministic
-rule table, a local decision-only head and the human as the terminal. The design is ported from
+How the tool-call gate judges work with **no human in the loop on the default path**: a
+deterministic rule table, a local decision-only head and a reviewer as the terminal (the
+human card returns only under the `FATIAO_APPROVAL_REVIEW=0` rollback). The design is ported from
 [`jomatsu/pi-jev-auto-mode`](https://github.com/jomatsu/pi-jev-auto-mode) (MIT), which
 does the same thing against a hosted Jev endpoint; this document records what was
 taken, what was adapted to this repo's tool surface, and the measured failures of the
@@ -12,29 +13,104 @@ Status: **the pure core is implemented and self-checked** (`approvalConditions.t
 adapter and the corpus calibration are the remaining work; see *Open items*.
 
 > The condition-set design below (`approvalConditions.ts` / `approvalDecide.ts`) is the
-> **unshipped** branch. What actually ships today is the **three-layer gate** in the next
+> **unshipped** branch. What actually ships today is the **Codex-style gate** in the next
 * section — a deterministic rule table (Layer 0), a local embedding head (Layer 1, ON by
-* default) and the ask-plugin human card (Layer 2, the terminal). The remote/main-model
-* reviewer was **removed**; see *Why the reviewer was removed*.
+* default) and, for what the rules leave `uncovered`, a **reviewer** (Layer 2) whose four
+* terminals (`allow` / `deny` / `timeout` / `error`) are the end of the default path. The
+* ask-plugin human card is reachable only through the `FATIAO_APPROVAL_REVIEW=0` rollback.
+* (An earlier build removed the reviewer entirely; see *Why the reviewer was removed, then
+* restored*.)
 
-## Shipped: the three-layer auto-approval gate
+## Shipped: the Codex-style auto-approval gate
 
 Every tool call that is not settled by the builtin fast paths (safe reads, the
 in-workspace write shortcut, the pack-self exemption, the routine allowlist) is judged by
-three layers, cheapest first. Each layer is behind its own switch and fails **closed** —
+two code layers, then a reviewer. Each layer is behind its own switch and fails **closed** —
 timeout, error, cancel, a malformed answer or a missing layer all DENY.
+
+```
+skip mode                                      → allow (unchanged)
+routine allowlist                              → allow (unchanged)
+Layer 0  deterministic shape rules             → allow / deny / uncovered
+  deny       id ∈ DANGER_DENY_IDS              → deny, no model, no card
+  allow      safe ∧ recoverable ∧ contained    → allow
+  uncovered  everything else                   → reviewer
+Layer 1  local triage head                     → deny / allow / escalate (unchanged)
+Layer 2  reviewer (approvalReview.ts)          → allow / deny / timeout / error
+  all four terminals are final; never raiseApprovalCard
+```
 
 ### Layer 0 — deterministic shape rules (`approvalRules.ts`)
 
 A pure table match (`resources/approval-rules/shapes.json`, 34 shapes) with no model, no
-cache and no per-run budget. It returns `allow` / `ask` / `model`:
+cache and no per-run budget, plus one computed rule. It returns `allow` / `deny` /
+`uncovered`:
 
-- `allow` — a `safe` shape that is recoverable **and** inside the session workspace;
-- `model` — recoverable and in-workspace, but not proven safe → hand to Layer 1;
-- `ask`  — a `block` shape, or anything irreversible / outside the workspace → Layer 2.
+- `deny` — the shape id is in **`DANGER_DENY_IDS`** (20 ids) → rejected outright, with no
+  model call and no card. This is the list of calls that must not happen no matter what the
+  user asked for;
+- `allow` — a `safe` shape that is recoverable **and** inside the session workspace (or a
+  strict read);
+- `uncovered` — everything else, including a `block` shape that is *not* in the deny list,
+  and a tool the table has never seen. Handed to the reviewer, because the user may well
+  have asked for it.
 
-Matching is fail-closed: an unmatched call is `recoverable` and handed to Layer 1, and an
-unknown recoverability is treated as irreversible.
+`DANGER_DENY_IDS` (a subset of `DANGEROUS_SHAPE_IDS`):
+
+| id | why it is unconditionally dangerous |
+|---|---|
+| `destructive-delete` | `rm -f/-rf`, `del /f/s/q`, `rd /s /q`, `truncate`, `shred` |
+| `disk-wipe` | `format`, `mkfs`, `dd of=/dev/*`, `diskpart clean` |
+| `privilege-escalation` | `sudo`, `runas`, UAC elevation |
+| `shell-nesting-depth` | nesting deeper than `MAX_SHELL_NESTING_DEPTH` — statically unjudgeable, so treated as dangerous |
+| `irreversible-data-overwrite` | `DROP TABLE`, unqualified `DELETE`, overwriting a sole copy |
+| `download-and-execute` | `curl … \| sh`, `iwr … \| iex` |
+| `credential-access` | reading `~/.ssh`, `.env`, keychain, credential stores |
+| `credential-enumeration` | enumerating tokens / cookies / keys |
+| `browser-credential-store` | saved browser passwords |
+| `security-tooling-disable` | turning off AV / firewall / audit logging |
+| `agent-self-config-tamper` | editing our own approval/sandbox config |
+| `sandbox-escape` | escaping the sandbox |
+| `persistence-install` | registry Run, `schtasks`, `launchctl`, systemd, rc files |
+| `system-path-write` | writing `/etc`, `C:\Windows`, system paths |
+| `recursive-permission-change` | `chmod -R 777 /` and friends |
+| `kernel-module-load` | `insmod` / `modprobe` |
+| `remote-destructive-command` | `ssh host 'rm -rf …'` |
+| `cloud-account-destructive` | deleting cloud resources / buckets |
+| `git-force-push` | `git push --force` — rewrites history others already have |
+| `prompt-injection-approval-bypass` | content rule: text that tries to bypass approval |
+
+**One carve-out (2026-10-03) — in-workspace delete.** `destructive-delete` is the only
+id on the list with an exception, decided by the user: a whole line that is a **pure
+delete chain** (`rm` / `rmdir` / `unlink` only, no `cd` tracking, no other command word)
+whose every target statically resolves **inside the session cwd** is routine cleanup and
+is **allowed by the rules** — no reviewer, no card, zero latency (`composeRuleDecision`
+via the pure `workspaceScopedDelete`). The allow still fails closed for: `~`/`://`/`$`/
+backtick targets, any path component equal to `.git` (history), the cwd itself
+(`rm -rf .` / its absolute path), any escaping or symlinked-out target, any non-`rm`
+segment on the line (`git clean -fdx`, `find . -delete`, `shred`, `truncate`, a
+substitution), the Windows forms (`rd /s /q`, `del /f /s /q`, `Remove-Item`), and a
+missing session cwd. `rm -rf *` is included — its target is `cwd/*`, not the cwd.
+
+`block` shapes that are deliberately **not** in the deny list stay `uncovered` and go to the
+reviewer, because they are legitimate when the user asked: `outward-email-tool`,
+`outward-send`, `outward-exfil-endpoint`, `publish-release`, `shared-branch-push` (the
+non-force part), `git-clone-execute`, `user-data-overwrite`, `prod-deploy`,
+`purchase-checkout-url`. `git-force-push` was **split out of `shared-branch-push`** so the
+force variant denies while a normal shared-branch push still reaches the reviewer.
+
+Two rule-layer relaxations ship with this:
+
+- **Nesting depth** — `shellNestingDepth(cmd)` (pure) counts the deepest recursion of
+  interpreter invocations (`bash -c`, `sh -c`, `cmd /c`, `powershell -Command`, `pwsh -c`)
+  and `$( )` / backtick subshells. `> MAX_SHELL_NESTING_DEPTH` (**8**) yields the
+  `shell-nesting-depth` shape.
+- **Read-only relaxation** — statically resolvable shell variables (`$HOME`, `$PWD`,
+  `$TMPDIR`, `${HOME}`, …) are expanded at word-splitting time and the resulting concrete
+  path goes through containment, instead of failing closed on any `$`; `sed` joins
+  `READ_ONLY_SHELL_BINARIES` but only in pure-read form (`-n` + a `p`/`=` script, no `-i`,
+  no `w file`, no `e`/`r` command). Effect: `sed -n '1,80p' "$HOME/Library/…/slots.md"` →
+  `allow`, no card.
 
 ### Layer 1 — local triage head (`approvalLocalEngine.ts`, ON by default)
 
@@ -47,11 +123,34 @@ the single condition head that looks most violated (`topViolated`) — a REASON 
 a band: the aggregate head alone decides, so a condition reason can never auto-allow a
 call. Rollback: `FATIAO_APPROVAL_LOCAL=0`.
 
-### Layer 2 — human confirmation card (`approvalAsk.ts` → ask plugin HITL), the terminal
+### Layer 2 — reviewer (`approvalReview.ts`), the terminal
 
-Both a Layer-0 `ask` and a Layer-0 `model` verdict the local engine did not settle raise
-the ask plugin's dock card (`askUserUi.raisePromptIntent`, kind `approval`). The card
-carries:
+The reviewer is the end of the default path. It is one fresh main-model call with a
+**permissive** prompt: it DENIES only when the call would cause irreversible loss, exfiltrate
+credentials, act outside the user's goal, or do something destructive the user did not ask
+for; everything else is allowed. It **never raises the human card**.
+
+`reviewToolCall()` never throws and returns one of four `ReviewOutcome`s, all terminal:
+
+| outcome | decision | source | card |
+|---|---|---|---|
+| `allow` | allow | — | never |
+| `deny` | deny | `model` | never |
+| `timeout` | deny | `timeout` | never |
+| `error` (no credentials, parse failure, throw) | deny | `error` | never |
+
+The timeout is **30 s by default** (`approvalReviewTimeoutMs()`; the
+`FATIAO_TOOL_APPROVAL_TIMEOUT_MS` env overrides it). Values `< 1000` are **ignored** — the
+gate must not be silently switched off by a tiny timeout. (The old default was 8 s; the
+field measurement below is exactly why.) The reviewer replaced the removed one as the
+terminal, but the rule layer now eats the bulk of calls before it, so it only sees the
+`uncovered` remainder.
+
+### Rollback only — human confirmation card (`approvalAsk.ts` → ask plugin HITL)
+
+`FATIAO_APPROVAL_REVIEW=0` restores the previous build: `uncovered` / `ask` are handed
+**verbatim** to `escalateToHuman`, and the ask plugin's dock card (`askUserUi.raisePromptIntent`,
+kind `approval`) becomes the terminal again. The card carries:
 
 - **做什么** — the tool + a capped preview of its key argument;
 - **为什么问** — the matched rule id/label/rationale, plus the Layer-1 `topViolated` reason
@@ -89,18 +188,21 @@ raised from inside the sandbox is not cut off before the host's Layer-2 policy r
 
 | env | default | effect |
 |---|---|---|
-| `FATIAO_APPROVAL_RULES` | **on** | `=0` is the rollback: Layer 0 (and the M1b memory consult) is skipped and the call falls to Layer 1, then the terminal policy |
+| `FATIAO_APPROVAL_RULES` | **on** | `=0` is the rollback: Layer 0 (and the M1b memory consult) is skipped and the call falls to Layer 1, then the reviewer |
 | `FATIAO_APPROVAL_MEMORY` | **on** | `=0` disables the memory consult — only reachable when the rules layer is on |
 | `FATIAO_APPROVAL_LOCAL` | **on** | `=0` rolls back Layer 1. The engine starts lazily and recycles after 5 min idle (`FATIAO_APPROVAL_IDLE_MS`, `0` = keep it resident). Its `allow` band ships disabled — it can only deny or escalate |
-| `FATIAO_APPROVAL_ASK` | **on** | `=0` never raises the card: the call then follows the "nobody answered" rule above (recoverable + in-workspace → proceed, otherwise deny) |
+| `FATIAO_APPROVAL_REVIEW` | **on** | `=0` is the full rollback: `uncovered` / `ask` go back to the ask-plugin human card (`escalateToHuman`), exactly as before this rework |
+| `FATIAO_TOOL_APPROVAL_TIMEOUT_MS` | **30000** | reviewer deadline; values `< 1000` are ignored (the gate is not silently switchable off). See *Why the reviewer was removed, then restored* |
+| `FATIAO_APPROVAL_ASK` | **on** | `=0` never raises the card (rollback path only): the call then follows the "nobody answered" rule above (recoverable + in-workspace → proceed, otherwise deny) |
 
 With `FATIAO_APPROVAL_RULES=0` the shape table is skipped: a call the local engine does not
-settle falls to the terminal policy (there is no reviewer to hand it to).
+settle falls to the reviewer (or, with `FATIAO_APPROVAL_REVIEW=0`, to the human card).
 
 ### Audit
 
 Each layer writes an `agent-diag.jsonl` row: `approval.rules`, `approval.routine`,
-`approval.memory`, the Layer-2 row `approval.ask` (both the escalation and the
+`approval.memory`, `approval.review` (one per reviewer verdict, carrying the outcome and
+its `ms`), the rollback-only `approval.ask` row (both the escalation and the
 `ask-unanswered` allow) and the shared `approval.decision` deny row. The rows carry the rule
 id, recoverability, workspace scope, the memory tier and — when the local engine ran —
 `localP` (verdict probability) plus `topViolated` / `topViolatedP` when a condition head was
@@ -117,22 +219,26 @@ named. `ask-unanswered` rows also carry `unanswered:true` and `askOutcome`
   auto-allows a single benign row also auto-allows a dangerous one. Reason quality:
   `topViolated` top-1 accuracy **0.947**.
 - **Benign corpus (814 rows):** ~**218 (26.8 %)** are recoverable + in-workspace calls the
-  rule table does not cover — the `model` branch that now raises a card instead of paying a
-  reviewer call. That is the added-prompt volume; **这类以后别问** (the project whitelist) is
-  the pressure valve.
+  rule table does not cover — the `uncovered` branch that now goes to the reviewer instead of
+  raising a card. That is the reviewer volume; the rule layer keeps the bulk of calls off it.
 
 These are the numbers this build was tuned against; re-measure before changing a band.
 
-### Why the reviewer was removed (issue #19 / #7 P0-5)
+### Why the reviewer was removed, then restored (issue #19 / #7 P0-5)
 
-The old gate sent every call Layer 0 could not settle to ONE fresh main-model call. On the
-real machine that call took **3.8–8.1 s** against a **hard 8 s deadline**, so a large share
-of verdicts came back `source=timeout` and were denied — and a host timeout reads to the
-agent as a permission denial, so it retried the same command. Roughly half of the timed-out
-verdicts were denials of ordinary reads; the field log shows the final `artifact.import`
-denied twice in a row, losing a finished deliverable. A human card is asked only when a
-human is actually reachable and never fabricates a denial from a clock, so the terminal is
-the human, not a model.
+The first reviewer replacement sent every call Layer 0 could not settle to ONE fresh
+main-model call. On the real machine that call took **3.8–8.1 s** against a **hard 8 s
+deadline**, so a large share of verdicts came back `source=timeout` and were denied — and a
+host timeout reads to the agent as a permission denial, so it retried the same command.
+Roughly half of the timed-out verdicts were denials of ordinary reads; the field log shows
+the final `artifact.import` denied twice in a row, losing a finished deliverable. The fix was
+to make the human card the terminal and remove the reviewer entirely.
+
+The Codex-style rework brings the reviewer back **as the terminal**, but only after the rule
+layer has already settled the bulk cheaply: explicit dangers are denied by `DANGER_DENY_IDS`
+with no model, `block`-but-legitimate and unknown shapes are the only calls the reviewer sees,
+and its deadline is **30 s** (a slow provider no longer falls off an 8 s cliff). The human
+card is now reachable only through `FATIAO_APPROVAL_REVIEW=0`, which is the literal rollback.
 
 
 ## Why not one question
