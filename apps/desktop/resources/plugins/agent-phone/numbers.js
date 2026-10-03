@@ -115,6 +115,18 @@ function persist(dataRoot, rows, nextNum) {
   writeJsonAtomic(numbersFile(dataRoot), { numbers: rows, nextNum })
 }
 
+/**
+ * 清空号码池并把编号复位到起点（下一个号 = n1），返回被清掉的行。
+ * 无条件写盘：即使池已被「移除」清空，陈旧的 nextNum 也必须回落 —— 否则「清除配置」之后
+ * 新加的号会得到 n3 这种编号，而不是回到刚装好的 n1。
+ */
+export function clearNumbers(dataRoot) {
+  if (!dataRoot) return []
+  const { numbers } = readNumbers(dataRoot)
+  persist(dataRoot, [], 1)
+  return numbers
+}
+
 export function addNumber(dataRoot, input, locale = 'zh') {
   const phone = normalizePhone(input?.phone)
   if (!phone) {

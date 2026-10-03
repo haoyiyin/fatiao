@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import {
   MAX_NUMBERS,
   addNumber,
+  clearNumbers,
   findNumber,
   listNumbers,
   mergeProviderNumbers,
@@ -28,14 +29,20 @@ import {
 import {
   TERMINAL_CALL,
   TERMINAL_SMS,
+  backfillFile,
+  clearBackfill,
+  clearLog,
+  clearRecordings,
   findRecordBySid,
   getLastPollAt,
   listRecords,
   markRead,
   pendingRecords,
   pruneRecords,
+  readBackfillState,
   recordingsDir,
   removeRecordingFile,
+  setBackfillState,
   setLastPollAt,
   unreadInboundCount,
   upsertRecord,
@@ -223,6 +230,87 @@ try {
   eq('retention: deleting it twice is false, not a throw', removeRecordingFile(root, 'RE1'), false)
   ok('retention: the surviving rows are kept', !!findRecordBySid(root, 'sms', 'SMOUT1'))
   ok('retention: the dropped row is gone', !findRecordBySid(root, 'call', old.record.sid))
+
+  // ── 清除配置：连本机数据一起清 ──
+  // "清除配置" 不只清凭证与设置，还要把本机落地的号码池、记录本、录音与回填游标一并清干净。
+
+  // A. clearNumbers —— 号码池清空并把编号复位回 n1。
+  clearNumbers(root)
+  const cn1 = addNumber(root, { phone: '+15550110001' })
+  const cn2 = addNumber(root, { phone: '+15550110002' })
+  ok('清除配置/号码池：两个号都加进来了', cn1.ok && cn2.ok, JSON.stringify({ cn1, cn2 }))
+  eq('清除配置/号码池：加完两个号，下一个编号是 3', readNumbers(root).nextNum, 3)
+
+  const clearedPool = clearNumbers(root)
+  eq('清除配置/号码池：clearNumbers 返回被清掉的 2 行', clearedPool.length, 2)
+  const clearedPhones = clearedPool.map((r) => r.phone)
+  ok('清除配置/号码池：返回的行里含刚才那两个号',
+    clearedPhones.includes('+15550110001') && clearedPhones.includes('+15550110002'), JSON.stringify(clearedPhones))
+
+  const emptyPool = readNumbers(root)
+  ok('清除配置/号码池：池子真空（{ numbers: [], nextNum: 1 }）',
+    emptyPool.numbers.length === 0 && emptyPool.nextNum === 1, JSON.stringify(emptyPool))
+  eq('清除配置/号码池：listNumbers 也为空', listNumbers(root).length, 0)
+
+  const poolRaw = JSON.parse(readFileSync(numbersFile(root), 'utf-8'))
+  ok('清除配置/号码池：直接读 numbers.json 是空的且编号回到 1',
+    poolRaw.numbers.length === 0 && poolRaw.nextNum === 1, JSON.stringify(poolRaw))
+
+  eq('清除配置/号码池：清空后再加号，编号重新从 n1 开始', addNumber(root, { phone: '+15550110003' }).row.id, 'n1')
+
+  clearNumbers(root) // 把这个刚验证过的号也清掉，回到真空池
+  eq('清除配置/号码池：空池再清一次返回空数组（幂等）', clearNumbers(root).length, 0)
+  ok('清除配置/号码池：二次清空后池子仍是空的', listNumbers(root).length === 0)
+
+  // 边界：用户先用 UI「移除」把号删光（removeNumber 保留 nextNum），池已空但计数陈旧。
+  writeFileSync(numbersFile(root), JSON.stringify({ numbers: [], nextNum: 3 }), 'utf-8')
+  eq('清除配置/号码池：手写陈旧文件后池空但 nextNum 是 3', readNumbers(root).nextNum, 3)
+  eq('清除配置/号码池：池已空时 clearNumbers 仍无条件写盘（返回空数组）', clearNumbers(root).length, 0)
+  eq('清除配置/号码池：陈旧的 nextNum 回落为 1', readNumbers(root).nextNum, 1)
+  eq('清除配置/号码池：回落之后再 addNumber 拿到 n1', addNumber(root, { phone: '+15550110004' }).row.id, 'n1')
+  clearNumbers(root) // 收尾：回到真空池
+
+  // B. clearLog —— 记录本、录音文件与轮询游标一起清。
+  clearLog(root)
+  upsertRecord(root, {
+    kind: 'sms', numberId: 'n1', ourNumber: '+15550001111', peer: '+8613800138000',
+    direction: 'out', text: 'hi', sid: 'CL_SMS', status: 'queued',
+  })
+  upsertRecord(root, {
+    kind: 'call', numberId: 'n1', ourNumber: '+15550001111', peer: '+8613800138000',
+    direction: 'out', sid: 'CL_CALL', status: 'completed',
+  })
+  setLastPollAt(root, 999)
+  mkdirSync(recordingsDir(root), { recursive: true })
+  writeFileSync(join(recordingsDir(root), 'RE_A.mp3'), 'fake-a')
+  writeFileSync(join(recordingsDir(root), 'RE_B.mp3'), 'fake-b')
+
+  const clearedLog = clearLog(root)
+  eq('清除配置/记录本：clearLog 报出丢了 2 条记录', clearedLog.dropped, 2)
+  eq('清除配置/记录本：clearLog 报出删了 2 个录音', clearedLog.recordings, 2)
+
+  eq('清除配置/记录本：记录本已空', listRecords(root, { limit: 100 }).length, 0)
+  eq('清除配置/记录本：轮询游标复位为 0', getLastPollAt(root), 0)
+  eq('清除配置/记录本：录音目录已空', readdirSync(recordingsDir(root)).length, 0)
+
+  const clearedLogAgain = clearLog(root)
+  ok('清除配置/记录本：二次 clearLog 是 0/0（幂等）',
+    clearedLogAgain.dropped === 0 && clearedLogAgain.recordings === 0, JSON.stringify(clearedLogAgain))
+
+  // C. clearBackfill —— 回填游标文件被删除，再清一次就是 false。
+  const TK = 'tk-backfill-1'
+  setBackfillState(root, 'n1', { token: TK, floorDays: 7, exhausted: false })
+  ok('清除配置/回填游标：写入后读得到 n1 键', Object.prototype.hasOwnProperty.call(readBackfillState(root), 'n1'),
+    JSON.stringify(readBackfillState(root)))
+
+  eq('清除配置/回填游标：clearBackfill 返回 true（删掉了文件）', clearBackfill(root), true)
+  ok('清除配置/回填游标：读回是空对象 {}', JSON.stringify(readBackfillState(root)) === '{}', JSON.stringify(readBackfillState(root)))
+  eq('清除配置/回填游标：backfill.json 文件确实没了', existsSync(backfillFile(root)), false)
+  eq('清除配置/回填游标：再清一次是 false（文件已不在）', clearBackfill(root), false)
+
+  // D. 变异守卫：源码里必须还有 clearNumbers，别让功能被删而自检静默通过。
+  const numbersSrc = readFileSync(join(import.meta.dirname, 'numbers.js'), 'utf-8')
+  ok('清除配置/变异守卫：numbers.js 仍导出 clearNumbers', /export function clearNumbers\s*\(/.test(numbersSrc))
 
   // ── the call script ──
   eq('xml: & is escaped', escapeXml('a&b'), 'a&amp;b')

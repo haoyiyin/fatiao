@@ -10,7 +10,7 @@
 // inbound message and get the account rate-limited, so "worker arms no timer" is asserted
 // through a second module instance (query-string cache bust) rather than assumed.
 
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -332,6 +332,32 @@ try {
     // ── 清除配置: the ONE way to take the account back out ──
     // The token box can only replace a value (empty = keep), so without this the
     // stored credentials could never be removed from the card.
+    //
+    // "Clear" now also wipes this machine's own data — the number pool, the record book,
+    // the recording files and the backfill cursor — so the fixture has to be laid down
+    // deterministically first (a half-built book would let a broken clear pass by accident).
+    const { clearNumbers } = await import('./numbers.js')
+    clearNumbers(root)
+    await call('numbers', { action: 'add', number: '+15550001111' })
+    await call('numbers', { action: 'add', number: '+15550002222' })
+    store.clearLog(root)
+    store.clearBackfill(root)
+    store.upsertRecord(root, { kind: 'sms', numberId: 'n1', ourNumber: '+15550001111', peer: '+8613800138000', direction: 'out', text: '夹具短信', sid: 'SM_CLEAR_A', status: 'delivered' })
+    store.upsertRecord(root, { kind: 'call', numberId: 'n2', ourNumber: '+15550002222', peer: '+8613800138000', direction: 'out', text: '', sid: 'CA_CLEAR_B', status: 'completed' })
+    store.setLastPollAt(root, 123456)
+    const numbersFile = join(root, 'agent', 'plugins', 'agent-phone', 'data', 'numbers.json')
+    const logFile = join(root, 'agent', 'plugins', 'agent-phone', 'data', 'log.json')
+    const backfillFile = store.backfillFile(root)
+    const recordingsDir = store.recordingsDir(root)
+    mkdirSync(recordingsDir, { recursive: true })
+    writeFileSync(join(recordingsDir, 'CLEAR_A.mp3'), 'a')
+    writeFileSync(join(recordingsDir, 'CLEAR_B.mp3'), 'b')
+    store.setBackfillState(root, 'n1', { token: 'TK', floorDays: 7, exhausted: false })
+    eq('clear fixture: 号码池里恰好 2 行', JSON.parse(readFileSync(numbersFile, 'utf-8')).numbers.length, 2)
+    eq('clear fixture: 本机账本里恰好 2 条记录', store.readLog(root).records.length, 2)
+    eq('clear fixture: 录音目录里恰好 2 个文件', readdirSync(recordingsDir).length, 2)
+    ok('clear fixture: backfill.json 已生成', existsSync(backfillFile), backfillFile)
+
     const before = bridge.__hostCalls.length
     const cleared = await svc('phoneClearConfig')
     ok('clear: the clear service answers ok and hands back the fresh status', cleared.ok && cleared.status && cleared.status.configured === false, JSON.stringify(cleared))
@@ -346,6 +372,23 @@ try {
     eq('clear: the editable SID box is empty again', st.accountSid, '')
     eq('clear: no token is reported any more', st.hasToken, false)
     ok('clear: status exposes no cleared secret', !JSON.stringify(st).includes('fedcba'), JSON.stringify(st).slice(0, 120))
+    // The clear now reaches this machine's own data too — the counts it reports must match
+    // what was really on disk, and every local store must come back empty.
+    ok('clear: 服务带回本地清除计数 wiped', cleared.ok && !!cleared.wiped, JSON.stringify(cleared))
+    eq('clear: wiped.numbers 记下清掉的 2 个号', cleared.wiped.numbers, 2)
+    eq('clear: wiped.records 记下清掉的 2 条记录', cleared.wiped.records, 2)
+    eq('clear: wiped.recordings 记下清掉的 2 个录音', cleared.wiped.recordings, 2)
+    eq('clear: numbers.json 的号码池已清空', JSON.parse(readFileSync(numbersFile, 'utf-8')).numbers.length, 0)
+    eq('clear: numbers.json 的 nextNum 复位为 1', JSON.parse(readFileSync(numbersFile, 'utf-8')).nextNum, 1)
+    eq('clear: log.json 的记录已清空', JSON.parse(readFileSync(logFile, 'utf-8')).records.length, 0)
+    eq('clear: log.json 的 lastPollAt 复位为 0', JSON.parse(readFileSync(logFile, 'utf-8')).lastPollAt, 0)
+    ok('clear: 录音目录已清空或不存在', !existsSync(recordingsDir) || readdirSync(recordingsDir).length === 0, existsSync(recordingsDir) ? JSON.stringify(readdirSync(recordingsDir)) : 'missing')
+    eq('clear: backfill.json 已删除', existsSync(backfillFile), false)
+    // Idempotent: clearing an already-empty machine reports zeroes, never negative or stale counts.
+    const clearedAgain = await svc('phoneClearConfig')
+    eq('clear: 幂等——本机已空时 wiped.numbers 为 0', clearedAgain.wiped.numbers, 0)
+    eq('clear: 幂等——本机已空时 wiped.records 为 0', clearedAgain.wiped.records, 0)
+    eq('clear: 幂等——本机已空时 wiped.recordings 为 0', clearedAgain.wiped.recordings, 0)
     // Put a working account back for the rest of the suite.
     await svc('phoneSaveCredentials', { 'account-sid': 'AC0123456789abcdef0123456789abcdef', 'auth-token': 'fedcba9876543210fedcba9876543210' })
     eq('clear: the account can be connected again afterwards', (await svc('phoneStatus')).configured, true)
@@ -391,6 +434,10 @@ try {
     writeFileSync(optionsFile, shippedOptions, 'utf-8')
     const afterRestore = await svc('phoneStatus')
     eq('clear (negative control): the fixture is restored and the account is still connected', afterRestore.configured, true)
+    // Both clears above emptied the pool; the panel block that follows assumes n1/n2 are back.
+    // Re-seed n1 first (so it becomes the default again) and n2 second, exactly as before.
+    await call('numbers', { action: 'add', number: '+15550001111' })
+    await call('numbers', { action: 'add', number: '+15550002222' })
   }
   {
     const res = await svc('phoneNumbers', { action: 'set-default', 'number-id': 'n2' })

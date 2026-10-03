@@ -8,7 +8,7 @@
 // Bounded on purpose: MAX_RECORDS newest rows survive, plus a keep-days prune on boot,
 // so a long-lived install cannot grow this file without bound.
 
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeJsonAtomic } from './numbers.js'
 
@@ -252,4 +252,59 @@ export function removeRecordingFile(dataRoot, recordingSid) {
     }
   }
   return false
+}
+
+/**
+ * Delete every file under the recordings directory, returning how many files were removed.
+ * A missing directory (or one we cannot list) is not an error: there is simply nothing to wipe,
+ * so the count is 0. Each removal is guarded on its own — one locked file must not abort the rest.
+ */
+export function clearRecordings(dataRoot) {
+  const dir = recordingsDir(dataRoot)
+  if (!dir) return 0
+  let names
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return 0
+  }
+  let removed = 0
+  for (const name of names) {
+    try {
+      rmSync(join(dir, name))
+      removed += 1
+    } catch {
+      /* a locked file is not worth failing the wipe over */
+    }
+  }
+  return removed
+}
+
+/**
+ * Wipe the whole local record book: every record plus every recording on disk, and reset the
+ * poll cursor (`lastPollAt`) to 0 so the next tick re-checks upstream from scratch.
+ * Returns the number of records dropped and the number of recording files removed.
+ */
+export function clearLog(dataRoot) {
+  if (!dataRoot) return { dropped: 0, recordings: 0 }
+  const dropped = readLog(dataRoot).records.length
+  const recordings = clearRecordings(dataRoot)
+  persist(dataRoot, emptyLog())
+  return { dropped, recordings }
+}
+
+/**
+ * Forget the history backfill cursor file. Returns true when a file was deleted, false when
+ * there was nothing to delete (no dataRoot, or no file). Never throws.
+ */
+export function clearBackfill(dataRoot) {
+  const file = backfillFile(dataRoot)
+  if (!file) return false
+  try {
+    if (!existsSync(file)) return false
+    rmSync(file)
+    return true
+  } catch {
+    return false
+  }
 }

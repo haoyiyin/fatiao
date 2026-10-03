@@ -38,6 +38,7 @@ import {
   setDefault,
   mergeProviderNumbers,
   normalizePhone,
+  clearNumbers,
 } from './numbers.js'
 import * as store from './store.js'
 import { createTwilioProvider, TWILIO_LINKS, composeErrorReason } from './providers/twilio.js'
@@ -1071,13 +1072,19 @@ async function serviceSaveCredentials(args) {
 }
 
 /**
- * Clear the whole config: credentials → the host, everything else → defaults.
+ * Clear the whole config AND the machine's own data: credentials/settings → the host,
+ * then the number pool, the record book (+ lastPollAt), the recordings and the backfill
+ * cursor.
  *
  * The card's credential boxes can only ever *replace* a value (an empty token box
  * means "keep the stored one", by design), so there was no way to take the account
  * back out — the 「清除配置」 button is that way. The patch is one full replacement
  * through the same slug-bound host port the wizard uses, so it is a single write
  * (credentials can never be left half-cleared) and an unknown key can never sneak in.
+ *
+ * ORDER MATTERS: the host write goes first, and the local wipe only runs once it has
+ * succeeded. A failed host write must leave this machine's data untouched (the caller
+ * gets err.clearFailed and nothing else changes).
  */
 async function serviceClearConfig() {
   const bridge = BRIDGE
@@ -1088,9 +1095,19 @@ async function serviceClearConfig() {
     return fail(msg('err.clearFailed', { message: errorMessage(err) }))
   }
   providerCache = { key: '', provider: null }
+  lastFetch = { at: 0, error: '' }
+  const root = resolveDataRoot()
+  const wiped = { numbers: 0, records: 0, recordings: 0 }
+  if (root) {
+    wiped.numbers = clearNumbers(root).length
+    const log = store.clearLog(root)
+    wiped.records = log.dropped
+    wiped.recordings = log.recordings
+    store.clearBackfill(root)
+  }
   // The status call carries the fresh, empty options back to the card and re-reads
   // the now-default config, so the page and the card both move on immediately.
-  return ok({ cleared: true, status: serviceStatus() })
+  return ok({ cleared: true, wiped, status: serviceStatus() })
 }
 
 function serviceNumbers(args) {
