@@ -1,13 +1,16 @@
 # Block model — a slide is data, not just markup
 
+> **Oracle-only tonight.** The block-JSON `emit` / `render` commands are dev/CI Python tools;
+the product path is the five `deck.*` host tools. This file is the reference shape they map onto.
+
 The fatiao-slides skill does not ask you to hand-write arbitrary HTML/CSS. Each
 slide is **one family plus a list of positioned blocks** on a **fixed
 1920×1080 canvas**. The HTML you author is one rendering of that data — the
 engine also renders block JSON directly, and the block model is a **first-class
 output**, not an alternative:
 
-```bash
-# HTML -> block JSON (geometry measured by review.py when a render state is given)
+```sh
+# HTML -> block JSON (geometry measured by a render state when given)
 deck.py emit json deck.html --measured .review/render.json --out deck.json
 
 # block JSON -> HTML (a page with `source` is patched in place; a source-less family page is built from its template)
@@ -195,22 +198,17 @@ function nextFamily(prev, usedInWindow) {
 
 ### A. Block JSON (first-class, generated and consumed by the skill itself)
 
-`scripts/deckjson.py` emits the JSON document described above and renders it back
-(through the launcher, the same two commands are `deck.py emit json …` and
-`deck.py render --from-json …`):
+**Oracle-only tonight** — the product path uses the five `deck.*` tools; the JSON emit/render
+commands below live in the dev/CI Python tree. `scripts/deckjson.py` emits the JSON document
+described above and renders it back (`deck.py emit json …` and `deck.py render --from-json …`):
 
-```bash
-# set once per shell: this skill's own folder
-SKILL="$APPDATA/Fatiao/agent/skills/fatiao-slides"   # PowerShell: $env:SKILL = "$env:APPDATA\Fatiao\agent\skills\fatiao-slides"
-
-# emit (HTML -> JSON); pass --measured for real DOM geometry from review.py
-bash "$SKILL/deck.sh" emit json deck.html --measured .review/render.json --out deck.json
-bash "$SKILL/deck.sh" emit json deck.html --out deck.json   # inline/decimal geometry only
+```sh
+# emit (HTML -> JSON); pass --measured for real DOM geometry from a render state
+deck.py emit json deck.html --measured .review/render.json --out deck.json
+deck.py emit json deck.html --out deck.json   # inline/decimal geometry only
 
 # render (JSON -> HTML)
-bash "$SKILL/deck.sh" render --from-json deck.json --out deck.html
-
-# Windows (PowerShell): & $env:SKILL\deck.ps1 emit json deck.html --out deck.json
+deck.py render --from-json deck.json --out deck.html
 ```
 
 **What geometry means.** A block's `x/y/w/h` is a percent of the canvas, from the
@@ -302,8 +300,8 @@ Emit a single self-contained HTML file satisfying the **editor contract** (`SKIL
 
 Then run:
 
-```bash
-bash "$SKILL/deck.sh" lint deck.html     # or check deck.html for the delivery gate
+```text
+deck.check({ path: "slides.html" })   # the product gate; the oracle equivalent is `deck.py check`
 ```
 
 and fix any H-rule hit. A correctly shaped deck **passes H1–H8 cleanly** and uses only tokens — no raw hex in slide markup. The `templates/single-page/<slug>.html` files are canonical examples of this form.

@@ -5,9 +5,15 @@ functional standalone page (1920×1080). Open any file directly in Chrome to
 see it working. To compose slides: open the file, copy the
 `<section class="slide">…</section>` block into your slides HTML, and replace
 the demo copy. Shared CSS is already wired by `deck.html` (`assets/base.css` +
-theme + animations).
+theme + fonts).
 
 Demo copy is intentionally generic — no fake-precise numbers claimed as facts.
+
+`deck.scaffold` plans one family per page from **all 37**, with no repeats, no adjacent
+repeats, cover/closing fixed and ≥6 distinct families in the starter. `deck.check`'s **Q3**
+gate enforces that diversity on the written deck (no repeated family, no adjacent twins, ≤1
+equal-card `.grid` and not on page 2, ≤2 kicker pages, adjacent pages not equally dense).
+Keep the plan's families; re-pick when you hand-edit pages.
 
 ## The 37
 
@@ -91,7 +97,7 @@ rules as the rest (1920×1080, token colours only, no animation, no `<link>`/scr
 
 ## Roles
 
-A role is what a page does in the argument, not what it looks like — the planner (`deck.py plan`)
+A role is what a page does in the argument, not what it looks like — the planner (`deck.scaffold`)
 picks a family per role. `assemble_deck.ROLE_CANDIDATES` is the machine-readable table; this is the
 human one. Every role names **at least two** different families (a role with one family is not a
 role, it is a family), so a planner can never fall back to the same page twice.
@@ -116,10 +122,10 @@ copy is a chapter remit, so a deck that opens or closes on it has no thesis and 
 ## Slot contracts (constrained copy)
 
 Eighteen families ship a **slot contract** under `templates/slots/<family>.json`: the text
-elements carry `data-slot` ids, each has a copy ceiling, and `scripts/slotfit.py` (through
-`deck.py fit list|report|validate|counts`) answers whether the copy still fits the box it is
-typed into. Prefer that path for every family that has a contract — it is the only one that
-can prove the page still fits before a render.
+elements carry `data-slot` ids, each has a copy ceiling, and the dev/CI oracle
+(`deck.py fit list|report|validate|counts`) answers whether the copy still fits the box it is
+typed into. **Slot capacity (H8) is oracle-only tonight** — `deck.check` does not enforce it, so
+keep the copy inside the template's boxes by hand and use the oracle in dev/CI to prove it.
 Each contract may also declare `counts` (how many cards/stages/nodes the page carries, with a
 min/max/default) and `fixed` (slots that may not be dropped); `deck.py fit counts <family>
 counts.json` fails when a length is outside its range.
@@ -141,8 +147,8 @@ The `image-*` heritage layouts in this folder use `.img-frame` from `assets/base
 | `.img-tag` | small pill in the frame's top-left corner |
 
 The 16 primary layouts use token fills and empty-frame placeholders so they render
-offline. Replace the placeholder with `<img src="…">` and run
-`deck.py inline slides.html` (4 MB / 24 MB) before export.
+offline. Replace the placeholder with an inline `<img src="data:…">` (4 MB / 24 MB)
+before export — the static gate fails a local reference.
 
 ## Deprecated (keep, do not use as default)
 
