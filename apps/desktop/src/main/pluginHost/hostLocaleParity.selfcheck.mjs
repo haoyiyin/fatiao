@@ -167,6 +167,9 @@ for (const code of PACKS) {
   check(`(b) every ${code} key has zh AND en value (${b}/${packKeys.length})`, b === packKeys.length)
   check(`(b) placeholder tokens match zh verbatim (no drift)`, phBad === 0)
   check(`(b) every ${code} value is non-empty (${packKeys.length - nonEmptyBad}/${packKeys.length})`, nonEmptyBad === 0)
+  // brand capitalization: user-facing copy says "Fatiao", never lowercase "fatiao"
+  const brandBad = packKeys.filter((k) => /fatiao/.test(packObj[k]))
+  check(`(b) no lowercase "fatiao" in ${code} copy (brand is Fatiao)`, brandBad.length === 0)
 
   // ── (c) W3 path: MESSAGE_KEYS whitelist + unprefixed registerLocaleStrings ──
   resetLocaleOverlays()

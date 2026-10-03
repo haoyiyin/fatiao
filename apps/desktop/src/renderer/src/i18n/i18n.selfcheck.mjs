@@ -193,6 +193,20 @@ check(
 )
 resetLocaleOverlays()
 
+// ── approval-mode confirm copy: names the CONSEQUENCE (dangerous / unknown
+// commands), not "tool calls", and never lowers the Fatiao brand. ──
+const skipCopyZh = t('zh', 'chat.permissionSkipConfirmTitle') + t('zh', 'chat.permissionSkipConfirmDesc')
+const skipCopyEn = t('en', 'chat.permissionSkipConfirmTitle') + t('en', 'chat.permissionSkipConfirmDesc')
+check(
+  'skip-confirm copy names commands (zh 命令 / en command)',
+  /命令/.test(skipCopyZh) && /command/i.test(skipCopyEn),
+)
+check(
+  'skip-confirm copy no longer blames "tool calls"',
+  !/调用工具/.test(skipCopyZh) && !/tool calls?/i.test(skipCopyEn),
+)
+check('i18n.ts carries no lowercase "fatiao" (brand is Fatiao)', !/fatiao/.test(i18nSrc))
+
 check("isRtlLocale('ar') true", isRtlLocale('ar') === true)
 check("isRtlLocale('ar-SA') true", isRtlLocale('ar-SA') === true)
 check("isRtlLocale('zh') false", isRtlLocale('zh') === false)
