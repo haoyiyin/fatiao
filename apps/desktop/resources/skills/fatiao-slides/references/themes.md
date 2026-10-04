@@ -18,14 +18,14 @@ Switch themes by re-scaffolding (the tool inlines the chosen theme into the deck
 single `<style>` block) or by replacing that inlined block. A slides can only carry
 one theme at a time.
 
-There are **52 themes**; **38 of the 52 themes carry their own display face**
+There are **54 themes**; **40 of the 54 themes carry their own display face**
 (a `--font-display` that is not `var(--font-sans)`), and the other 14 inherit
-the body face. The tool catalog prints both numbers (`themes=52 display_face=38`),
+the body face. The tool catalog prints both numbers (`themes=54 display_face=40`),
 so the catalog below and the code cannot drift apart.
 
 ## A theme is a language, not only a palette
 
-Colour was the visible axis and the least important one: 52 palettes that change
+Colour was the visible axis and the least important one: 54 palettes that change
 nothing else are 52 ways to say "different hex, same page". Since P3 every theme
 also declares **four or more non-colour axes**, each one a `--vp-*` token plus a
 rule that consumes it, so the axis moves real pixels rather than merely existing:
@@ -155,6 +155,7 @@ deck.scaffold({ path: "a.html", brief: "…", audience: "exec", theme: "swiss-gr
 | `minimal-white` | 极简白 | 强层级，不抢内容 | Inter | exec | decorative borders, colour accents, heavy shadows |
 | `engineering-whiteprint` | 工程白图 | 坐标纸 + 等宽，架构白皮书 | JetBrains Mono | exec | decorative serif type, colour accents, rounded corners |
 | `y2k-chrome` | 千禧铬 | 银面 + 彩虹，时尚复古 | Space Grotesk | exec | matte flat surfaces, muted palettes, zero gloss |
+| `cobalt-paper` | 钴蓝纸 | 奶油纸 + 电光钴蓝，咨询级克制 | Space Grotesk | exec | a second accent hue, cobalt headlines, opaque cobalt borders, drop shadows on content |
 
 ### pitch
 
@@ -181,6 +182,7 @@ deck.scaffold({ path: "a.html", brief: "…", audience: "exec", theme: "swiss-gr
 | `retro-print` | 复古印刷 | 赭石 / 墨绿 / 油墨红 | Playfair Display | editorial | modern geometric sans mixed in, fluorescent saturation, rounded corners or soft shadows |
 | `ink-wash` | 水墨 | 墨黑宣纸 + 朱砂点题 | Noto Serif SC | editorial | full-bleed heavy ink blocks, colour gradients, western display faces stealing the show |
 | `news-broadcast` | 新闻播报 | 红条 + 大写标题 | Oswald | editorial | calm colours, sentence-case headlines, rounded cards |
+| `ink-vellum` | 墨纸鹅绒 | 深蓝底 + 暖黄衬线，安静学术 | Cormorant Garamond | editorial | neon saturation, pure-black backgrounds, rounded pill cards, gradients used as decoration |
 
 ### social
 
@@ -213,7 +215,7 @@ deck.scaffold({ path: "a.html", brief: "…", audience: "exec", theme: "swiss-gr
 ## Two axes, not one
 
 Colour is the obvious axis and the least important one. What makes a set of
-slide sets look like each other is the **type**: 38 of the 52 themes carry their
+slide sets look like each other is the **type**: 40 of the 54 themes carry their
 own display face (Archivo Black / Playfair Display / JetBrains Mono / Space
 Grotesk / IBM Plex Mono / Noto Serif SC), while the 14 quiet themes reuse the
 body face and differ only through scale, tracking and palette. When the brief
@@ -233,7 +235,7 @@ deck.scaffold({ path: "slides.html", theme: "dracula", emphasis: "data" })  # us
 ```
 
 A theme is a **combination**, not a frozen deck: the picker locks the **skin**
-(one of the 52 themes) and the **narrative emphasis**, while `deck.scaffold`'s
+(one of the 54 themes) and the **narrative emphasis**, while `deck.scaffold`'s
 `planPages` composes the page sequence live from all 37 families — so the same
 skin yields thousands of different layouts. That is why the picker previews are
 covers (the look) and never whole decks (a layout that is not yours). The

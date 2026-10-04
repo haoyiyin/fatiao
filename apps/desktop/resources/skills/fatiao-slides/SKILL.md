@@ -7,9 +7,9 @@ license: MIT (html-ppt design system by lewis) + Fatiao editor contract
 # Presentations are HTML (html-ppt inside Fatiao — 1920×1080 + runtime)
 
 Design system from [html-ppt](https://github.com/lewislulu/html-ppt-skill)
-(MIT, lewis): **52 themes** (38 of them carry their own display face), **37 families**,
-**61 single-page layouts**, **19 full decks**, token CSS. Every count here is measured —
-the tool catalog prints them (`themes=52 display_face=38 families=37 single_page=61 full_decks=19`).
+(MIT, lewis): **54 themes** (40 of them carry their own display face), **37 families**,
+**61 single-page layouts**, **21 full decks**, token CSS. Every count here is measured —
+the tool catalog prints them (`themes=54 display_face=40 families=37 single_page=61 full_decks=21`).
 Fatiao's WebDeckEditor runs it natively at **1920×1080 with runtime**.
 
 | html-ppt (browser) | Fatiao WebDeckEditor |
@@ -137,7 +137,7 @@ Kinds: launch / pitch / tech-share / exec-update / course / 小红书.
 ### Style — pick with the user (类型 → 主题 → 封面 → 叙事倾向 → 生成)
 
 A theme is a **combination**, not a frozen template: the picker locks only the **skin**
-(one of the **52 themes**) and the **narrative emphasis**, while `deck.scaffold`'s `planPages`
+(one of the **54 themes**) and the **narrative emphasis**, while `deck.scaffold`'s `planPages`
 **composes the page sequence live** from **all 37 families**. That is why one skin can produce
 thousands of different layouts — it is stronger than writing a whole deck per look. So show the
 user real choices, in this order, **one tool call per step**:
@@ -148,7 +148,7 @@ user real choices, in this order, **one tool call per step**:
    in the user's language and ask which category they want. Pass `audience` when you already have
    one — it only hints an affinity, it never hides a category.
 2. **主题 — the theme.** Call `deck.themes { category: '<id>' }` to list that category's themes
-   (`slug` + one-line note). Ask the user to pick one. The catalog lists all **52** ids across the
+   (`slug` + one-line note). Ask the user to pick one. The catalog lists all **54** ids across the
    categories, so a user who names a theme directly can be honoured — skip to step 3 with that slug.
 3. **看封面 — show the covers.** Render one 1920×1080 cover per candidate with
    `deck.preview { themes: ['<slug>', …] }`. Narrate each PNG with the user's **real title**, not the

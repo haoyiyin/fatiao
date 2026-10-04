@@ -79,6 +79,9 @@ LEGACY_DIGEST = {
     "civic-service": "a24f67a2bd7de896",
     "cjk-editorial": "2ee0798017cd2054",
     "clinical-calm": "6b8384fbf2f9e6b7",
+    # P4/bht decomposed template (blue-professional): a NEW theme registered at its
+    # own baseline, not a retune — no pre-P3 value moved. Same registry, same guard.
+    "cobalt-paper": "72ff17988baf15b2",
     "corporate-clean": "a61001ef21956a6b",
     "craft-market": "05efa28a3bf8dbf7",
     "cyberpunk-neon": "49912550a9dde80f",
@@ -91,6 +94,7 @@ LEGACY_DIGEST = {
     "grotesk-bone": "24a6176dc5a190ac",
     "gruvbox-dark": "ed8d5af2910abd84",
     "ink-wash": "f8f8e3222f262591",
+    "ink-vellum": "404cd9862e0276bb",
     "japanese-minimal": "6e3e4288164570ec",
     "lecture-notes": "278a800eb547999a",
     "magazine-bold": "6f706882039c3d46",
