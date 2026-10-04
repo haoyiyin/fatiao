@@ -18,9 +18,9 @@ Switch themes by re-scaffolding (the tool inlines the chosen theme into the deck
 single `<style>` block) or by replacing that inlined block. A slides can only carry
 one theme at a time.
 
-There are **54 themes**; **40 of the 54 themes carry their own display face**
+There are **86 themes**; **72 of the 86 themes carry their own display face**
 (a `--font-display` that is not `var(--font-sans)`), and the other 14 inherit
-the body face. The tool catalog prints both numbers (`themes=54 display_face=40`),
+the body face. The tool catalog prints both numbers (`themes=86 display_face=72`),
 so the catalog below and the code cannot drift apart.
 
 ## A theme is a language, not only a palette
@@ -211,11 +211,43 @@ deck.scaffold({ path: "a.html", brief: "…", audience: "exec", theme: "swiss-gr
 | `grotesk-bone` | 骨白 | Space Grotesk + 朱红 | Space Grotesk | cyber | filled accent cards, gradients, cream-on-cream text |
 | `sunset-warm` | 暖阳 | 橘 / 珊瑚 / 琥珀 | (body face) | cyber | cool blues, muted greys, harsh contrast |
 | `sharp-mono` | 锐利黑白 | 高对比 + 硬阴影 | Archivo Black | cyber | colour accents, rounded corners, gradients, thin type |
+| `biennale-sun` | 双年展暖黄 | 暖羊皮纸 + 一抹日光黄，荷兰编辑式 | Instrument Serif | editorial | a second saturated hue, rounded corners, drop shadows, gradient text, bordered cards |
+| `candy-block` | 糖果积木 | 糖果荧光 + 黑框硬影，创意工作室 | Archivo Black | cyber | rounded corners, blurred shadows, coloured borders, a sixth pastel |
+| `cassette-cream` | 磁带奶油 | 奶油纸 + 六色缎带，复古日式目录 | Archivo Black | pitch | cold blue-grey surfaces, pure black ink, rounded pill cards, gradients as decoration |
+| `chalk-pastel` | 粉笔糖霜 | 奶油底粉彩 + 墨线圆角，轻松友好 | Space Grotesk | social | sharp corners, hard flat shadows, neon saturation, a cold grey canvas |
+| `civic-riso` | 民声胶印 | 奶油纸 + 钴蓝/信号红，民声海报 | Archivo Black | cyber | muted corporate blues, rounded pill cards, thin grey hairlines, drop shadows |
+| `cobalt-trace` | 描图钴蓝 | 奶油描图纸 + 电光钴蓝，研究型杂志 | Playfair Display | editorial | a second ink hue, filled/rounded cards, drop shadows, colour used for emphasis instead of size or opacity |
+| `coral-poster` | 珊瑚海报 | 奶油纸底 + 珊瑚红大字，杂志海报式品牌宣言 | Archivo Black | pitch | a second accent hue, tinted greys, drop shadows, timid type sizes |
+| `corkboard-pastel` | 便签板 | 米白纸 + 六色便签，白板工作坊 | Playfair Display | social | dark grounds, neon saturation, dense data tables, hard geometric grids |
+| `cream-riot` | 奶油海报 | 奶油底 + 四色硬边框，新粗野编辑 | Archivo Black | pitch | gradients, rounded cards, drop shadows, soft pastel restraint |
+| `evergreen-press` | 常青印社 | 森林墨绿底 + 骨白衬线 + 单点锈红，双语报告 | Playfair Display | editorial | neon energy, pure-black canvases, rounded pill cards, gradients used as decoration |
+| `gilt-briefing` | 金线情报 | 深海军蓝 + 暖奶油 + 古董金，克制的机构感 | Source Serif 4 | exec | pure white text on navy, gold body text, rounded chrome, a second accent hue |
+| `ivory-ledger` | 象牙账本 | 象牙纸全墨字，无彩学术 | Jost | academic | colour accents, rounded pills, shadows, decorative gradients |
+| `lemon-grid` | 柠檬网格 | 纸白 + 荧光柠檬，编辑式新粗野 | Space Grotesk | editorial | rounded corners, soft shadows, a second accent hue, sentence-case display |
+| `longtable-rust` | 长桌铁锈 | 奶油纸 + 一抹铁锈红，温暖款待 | Archivo Black | social | a second accent hue, cold greys, sharp sans body type, glossy or elevated cards |
+| `orbit-neon` | 像素轨道 | 深空蓝底 + 青/粉/黄霓虹，像素街机产品发布 | Archivo Black | cyber | flat pastel fills, soft shadows, two competing accents, rounded pill cards |
+| `peach-indie` | 蜜桃独立 | 暖桃底 + 墨黑结构，独立创作者发布 | Archivo Black | pitch | cold institutional blues, hairline grey-on-grey, drop shadows, sterile white backgrounds |
+| `pine-blush` | 松绿绯粉 | 奶油纸 + 森林绿 / 绯粉，克制社论 | Cormorant Garamond | editorial | neon saturation, blue accents, urgent sales energy, heavy drop shadows |
+| `pinned-paper` | 别针纸页 | 黄纸 + 钴蓝墨 + 安全别针，田野笔记 | Caveat | editorial | flat cartoon yellow, blurred shadows, red outside the stamp and negative pill, radius above 4px |
+| `pixel-desktop` | 像素桌面 | 银灰窗口 + 深蓝标题栏 + 青绿，90 年代桌面季度汇报 | Archivo Black | tech-share | soft shadows, rounded pill cards, gradients as decoration, a second accent hue |
+| `press-fire` | 油墨橙报 | 近黑油墨 + 一发橙，抗议海报大字 | (body face) | editorial | a second accent hue, cream headlines on orange, rounded cards, drop shadows on content |
+| `rawgrid-offset` | 生格子 | 白底墨黑粗框 + 粉/鼠尾草色块，直给 | Space Grotesk | pitch | soft shadows, rounded corners, muted pastel-only palettes, thin hairlines where a hard rule belongs |
+| `riso-khaki` | 孔版卡其 | 卡其纸 + 森林绿，孔版印刷 | Bebas Neue | pitch | digital gloss, neon saturation, translucent glass, rounded cards |
+| `sage-grain` | 鼠尾草纹 | 深鼠尾草绿底 + 骨白纸 + 焦橙，材质感中世现代 | Space Grotesk | editorial | cool greys, neon saturation, pure black, glossy gradients, hard shadows |
+| `stencil-earth` | 刻版土色 | 骨纸 + 六色大地块面，档案级刻版 | Archivo Black | editorial | digital-native gloss, neon saturation, soft rounded pastels, thin delicate hairlines |
+| `stone-monograph` | 石印档案 | 暖砂岩纸 + 石墨五阶，古典衬线档案 | Playfair Display | exec | a populist accent hue, bold Playfair, rounded rectangles, drop shadows, more than two compass rings per page |
+| `studio-volt` | 伏特工作室 | 近黑底 + 电光黄，时装大片式 | Archivo Black | pitch | mid greys, a second bright hue, rounded cards, quiet low-contrast body text |
+| `tritone-blush` | 三色深酒 | 勃艮第底 + 腮红粉/奶油黄三色，文学刊物 | Instrument Serif | editorial | a fourth colour, neutrals or greys, sans display headlines, rounded content blocks |
+| `vermilion-poster` | 朱红海报 | 白纸 + 单一火红，海报级大字宣言 | Archivo Black | cyber | a second display weight, blue accents, rounded cards, drop shadows on content |
+| `emerald-masthead` | 祖母绿刊头 | 纸底 + 海军蓝 + 祖母绿，杂志封面级 | Playfair Display | editorial | a second saturated hue, emerald headlines, rounded cards, soft pastel tints, decorative gradients |
+| `midnight-rose` | 午夜玫瑰 | 近黑底 + 热粉 + 珍珠纸，深夜奢华 | Playfair Display | editorial | a second accent hue, light backgrounds, pure-white text, rounded pill cards, gradient decoration |
+| `pastel-capsule` | 软糖胶囊 | 暖骨白 + 全谱马卡龙，模块化胶囊形 | Playfair Display | pitch | a second metallic accent, hard black borders, drop shadows on content, more than three pastel pops on one page |
+| `sage-paper` | 鼠尾草纸 | 暖纸底 + 鼠尾草/腮红/柠檬，周日别刊 | Playfair Display | editorial | high-saturation accents, pure black ink, sharp industrial corners, a second warm hue competing with the sage |
 
 ## Two axes, not one
 
 Colour is the obvious axis and the least important one. What makes a set of
-slide sets look like each other is the **type**: 40 of the 54 themes carry their
+slide sets look like each other is the **type**: 72 of the 86 themes carry their
 own display face (Archivo Black / Playfair Display / JetBrains Mono / Space
 Grotesk / IBM Plex Mono / Noto Serif SC), while the 14 quiet themes reuse the
 body face and differ only through scale, tracking and palette. When the brief
@@ -235,7 +267,7 @@ deck.scaffold({ path: "slides.html", theme: "dracula", emphasis: "data" })  # us
 ```
 
 A theme is a **combination**, not a frozen deck: the picker locks the **skin**
-(one of the 54 themes) and the **narrative emphasis**, while `deck.scaffold`'s
+(one of the 86 themes) and the **narrative emphasis**, while `deck.scaffold`'s
 `planPages` composes the page sequence live from all 37 families — so the same
 skin yields thousands of different layouts. That is why the picker previews are
 covers (the look) and never whole decks (a layout that is not yours). The

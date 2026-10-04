@@ -44,12 +44,12 @@ deck.scaffold({ path: "slides.html", brief: "…", audience: "tech-share", pageC
 
 The **escape hatch** is a user who says "你决定 / 随便 / you pick": skip the picker and call
 `deck.scaffold({ path, brief, audience })` with **no `theme` and no `emphasis`**. **The engine
-then selects from all 54 themes** and from all 37 families, content-first, and returns the theme
+then selects from all 86 themes** and from all 37 families, content-first, and returns the theme
 plus the reason — read `themeReason` and put the theme name in the Design Read comment. When the
 user names a look or a theme, honour it (pin `theme` in the picker, or pass it straight to
 `deck.scaffold`); never hand-edit the inline `<style>` block. `references/themes.md` is the
 catalog; the tool catalog prints all
-54 theme ids and 37 families, so the docs and the code cannot drift.
+86 theme ids and 37 families, so the docs and the code cannot drift.
 
 The starter is a single self-contained file: the tool inlines the base CSS + the theme +
 the webfont imports into one `<style>`. Do **not** hand-write `<link rel="stylesheet">`:

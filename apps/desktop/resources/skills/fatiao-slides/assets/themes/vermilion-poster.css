@@ -1,0 +1,105 @@
+/* theme: vermilion-poster — 朱红海报 | Strictly avoid: a second display weight, blue accents, rounded cards, drop shadows on content. */
+:root{
+  --bg:#ffffff;--bg-soft:#f5f2ef;--surface:#f5f2ef;--surface-2:#eae3dd;
+  --border:rgba(28,20,16,.16);--border-strong:rgba(28,20,16,.40);
+  --text-1:#1c1410;--text-2:#4a423c;--text-3:#6b625b;
+  --accent:#d8000f;--accent-2:#a8000b;--accent-3:#6b625b;
+  --good:#0f7a3d;--warn:#b45309;--bad:#b91c1c;
+  --grad:linear-gradient(135deg,#d8000f,#7a0008);
+  --grad-soft:linear-gradient(135deg,#fdecec,#ffffff);
+  --radius:0px;--radius-sm:0px;--radius-lg:2px;
+  --shadow:0 1px 2px rgba(28,20,16,.06);--shadow-lg:0 8px 24px rgba(28,20,16,.10);
+  --font-sans:'Space Grotesk','Noto Sans SC',sans-serif;
+  --font-display:'Archivo Black','Noto Sans SC',sans-serif;
+}
+.card{  border:1px solid var(--border)}
+.divider-accent{background:var(--accent);height:4px;width:72px}
+.kicker{color:var(--accent)}
+h1.title,h2.title,.h1,.h2{font-weight:400;color:var(--text-1)}
+
+/* L2 design-system card: explicit body face + scale / tracking / chart tokens. */
+:root{
+  --font-body:'Space Grotesk','Noto Sans SC',sans-serif;
+  --fs-h1:84px;
+  --tracking-display:-0.017em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+}
+/* ── P3 · variant layer (P3-bis: six design languages) ────────────────
+   A theme is a layout language, not a palette. `data-variant` on the .deck
+   switches SIX non-colour axes so the six variants read as six design
+   languages rather than six spacings:
+     density     --vp-pad-y / --vp-pad-x (the safe area)
+     rhythm      --vp-gap / --vp-measure (vertical rhythm + line measure)
+     type scale  --vp-h1 / --vp-body (display + body size, >= the Q2 floor)
+     card form   --vp-radius / --vp-card-rule / --vp-card-ink / --vp-card-pad
+     decoration  --vp-rule-w / --vp-rule-ink + the .slide::before/::after bands
+     image       --vp-scrim (image treatment)
+   With no data-variant the --vp-* defaults below resolve to exactly what this
+   theme already shipped, so an existing deck renders unchanged; all six values
+   degrade to the default.  A variant rule never declares `color` and never sets
+   a colour-valued property to a literal: the decoration fills read
+   var(--vp-rule-ink) / var(--vp-card-ink), so the Q1 contrast gate cannot move
+   because of a variant.  Every spacing value sits on the 8pt grid (lint Q14). */
+:root{
+  --vp-pad-y:72px;--vp-pad-x:96px;--vp-gap:24px;--vp-measure:1152px;
+  --vp-radius:var(--radius);
+  --vp-card-rule:1px;--vp-card-ink:var(--border);--vp-card-pad:26px 28px;
+  --vp-rule-w:72px;--vp-rule-ink:var(--accent);
+  --vp-scrim:.72;
+  --vp-justify:center;--vp-h1:var(--fs-h1);--vp-body:22px;
+}
+[data-variant] .slide{padding:var(--vp-pad-y) var(--vp-pad-x);justify-content:var(--vp-justify)}
+[data-variant] .stack>*+*{margin-top:var(--vp-gap)}
+[data-variant] .lede{max-width:var(--vp-measure);font-size:var(--vp-body)}
+[data-variant] .card{border-radius:var(--vp-radius)}
+[data-variant] .img-frame{border-radius:var(--vp-radius)}
+[data-variant] .img-scrim{opacity:var(--vp-scrim)}
+[data-variant] :is(h1.title,.h1,h2.title,.h2){font-size:var(--vp-h1);line-height:1.2}
+
+[data-variant="editorial"]{--vp-pad-y:56px;--vp-pad-x:176px;--vp-gap:32px;--vp-measure:1152px;
+  --vp-radius:0px;--vp-card-ink:var(--text-3);--vp-card-pad:32px 40px;
+  --vp-rule-w:132px;--vp-rule-ink:var(--text-1);
+  --vp-justify:space-between;--vp-h1:92px;--vp-body:20px;--vp-scrim:.74}
+[data-variant="editorial"] .card{border-width:0;border-bottom:1px solid var(--vp-card-ink);padding:var(--vp-card-pad)}
+[data-variant="editorial"] .divider-accent{width:var(--vp-rule-w);height:1px;background:var(--vp-rule-ink)}
+[data-variant="editorial"] .slide::before{content:"";position:absolute;left:var(--vp-pad-x);right:var(--vp-pad-x);top:var(--vp-pad-y);height:1px;background:var(--vp-rule-ink)}
+[data-variant="editorial"] .slide::after{content:"";position:absolute;left:var(--vp-pad-x);right:var(--vp-pad-x);bottom:var(--vp-pad-y);height:1px;background:var(--vp-card-ink)}
+
+[data-variant="brutalist"]{--vp-pad-y:48px;--vp-pad-x:72px;--vp-gap:16px;--vp-measure:1504px;
+  --vp-radius:0px;--vp-card-rule:4px;--vp-card-ink:var(--text-1);--vp-card-pad:24px;
+  --vp-rule-w:100%;--vp-rule-ink:var(--accent);
+  --vp-justify:flex-start;--vp-h1:108px;--vp-body:24px;--vp-scrim:.9}
+[data-variant="brutalist"] .card{border-width:var(--vp-card-rule);border-color:var(--vp-card-ink);padding:var(--vp-card-pad)}
+[data-variant="brutalist"] .divider-accent{width:var(--vp-rule-w);height:12px;background:var(--vp-rule-ink)}
+[data-variant="brutalist"] .slide::before{content:"";position:absolute;left:0;right:0;top:0;height:16px;background:var(--vp-rule-ink)}
+
+[data-variant="soft"]{--vp-pad-y:96px;--vp-pad-x:128px;--vp-gap:32px;--vp-measure:960px;
+  --vp-radius:28px;--vp-card-ink:var(--border);--vp-card-pad:40px 48px;
+  --vp-rule-w:48px;--vp-rule-ink:color-mix(in oklab,var(--accent) 72%,var(--bg));
+  --vp-justify:center;--vp-h1:70px;--vp-body:26px;--vp-scrim:.76}
+[data-variant="soft"] .card{border-width:0;padding:var(--vp-card-pad)}
+[data-variant="soft"] .divider-accent{width:var(--vp-rule-w);height:4px;background:var(--vp-rule-ink)}
+
+[data-variant="paper"]{--vp-pad-y:80px;--vp-pad-x:128px;--vp-gap:24px;--vp-measure:1120px;
+  --vp-radius:4px;--vp-card-rule:1px;--vp-card-ink:var(--text-3);--vp-card-pad:32px 40px;
+  --vp-rule-w:64px;--vp-rule-ink:var(--accent);
+  --vp-justify:center;--vp-h1:82px;--vp-body:22px;--vp-scrim:.78}
+[data-variant="paper"] .card{border-width:var(--vp-card-rule);border-color:var(--vp-card-ink);padding:var(--vp-card-pad)}
+[data-variant="paper"] .divider-accent{width:var(--vp-rule-w);height:1px;background:var(--vp-rule-ink)}
+[data-variant="paper"] .slide::before{content:"";position:absolute;left:var(--vp-pad-x);right:var(--vp-pad-x);top:var(--vp-pad-y);height:5px;border-top:1px solid var(--vp-card-ink);border-bottom:1px solid var(--vp-card-ink)}
+
+[data-variant="boardroom"]{--vp-pad-y:64px;--vp-pad-x:96px;--vp-gap:16px;--vp-measure:1280px;
+  --vp-radius:8px;--vp-card-rule:1px;--vp-card-ink:var(--border-strong);--vp-card-pad:20px 32px;
+  --vp-rule-w:100%;--vp-rule-ink:var(--border-strong);
+  --vp-justify:flex-start;--vp-h1:62px;--vp-body:18px;--vp-scrim:.82}
+[data-variant="boardroom"] .card{border-width:var(--vp-card-rule);border-color:var(--vp-card-ink);padding:var(--vp-card-pad)}
+[data-variant="boardroom"] .divider-accent{width:var(--vp-rule-w);height:1px;background:var(--vp-rule-ink)}
+
+[data-variant="signal"]{--vp-pad-y:48px;--vp-pad-x:80px;--vp-gap:16px;--vp-measure:1400px;
+  --vp-radius:0px;--vp-card-rule:3px;--vp-card-ink:var(--accent);--vp-card-pad:24px;
+  --vp-rule-w:16px;--vp-rule-ink:var(--accent);
+  --vp-justify:space-between;--vp-h1:100px;--vp-body:20px;--vp-scrim:.86}
+[data-variant="signal"] .card{border-width:var(--vp-card-rule);border-color:var(--vp-card-ink);padding:var(--vp-card-pad)}
+[data-variant="signal"] .divider-accent{width:var(--vp-rule-w);height:16px;background:var(--vp-rule-ink)}
+[data-variant="signal"] .slide::before{content:"";position:absolute;left:0;top:0;bottom:0;width:16px;background:var(--vp-rule-ink)}
+[data-variant="signal"] .slide::after{content:"";position:absolute;left:0;right:0;top:0;height:16px;background:var(--vp-rule-ink)}

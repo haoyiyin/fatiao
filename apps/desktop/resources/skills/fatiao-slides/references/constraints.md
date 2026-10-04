@@ -211,7 +211,9 @@ system face, PPTX re-measures every line box with it, and the title wraps. Every
 
 Shipped (imported by `assets/fonts.css`): **Inter**, **Noto Sans SC**, **Noto Serif SC**, **JetBrains Mono**,
 **Playfair Display**, **Space Grotesk**, **IBM Plex Mono**, **Archivo Black**. Also accepted: the display faces the
-shipped theme stacks name — **Latin Modern Roman**, **Oswald**, **Cormorant Garamond**, **DM Sans**, **Courier Prime** —
+shipped theme stacks name — **Latin Modern Roman**, **Oswald**, **Cormorant Garamond**, **DM Sans**, **Courier Prime**,
+**Instrument Serif**, **Source Serif 4**, **Jost**, **Bricolage Grotesque**, **Barlow**, **Bebas Neue**, **Caveat**,
+**Bradley Hand**, **Segoe Script**, **Comic Sans MS** —
 and the platform/system fallbacks the design
 system itself uses: `-apple-system`, `BlinkMacSystemFont`, `Segoe UI`, `Helvetica`, `Helvetica Neue`, `Arial`,
 `Georgia`, `Times New Roman`, `Tahoma`, `Verdana`, `Trebuchet MS`, `Courier New`, `Menlo`, `SFMono-Regular`,

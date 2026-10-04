@@ -266,11 +266,11 @@ pristine = cons.stat_claim_problems(skill_text, cat_stats, "SKILL.md")
 check("stats gate is clean on the pristine SKILL.md", pristine == [], str(pristine[:2]))
 for label, old, new in (
     ("stats line families=37", "families=37", "families=36"),
-    ("bold **39 themes**", "**54 themes**", "**36 themes**"),
+    ("bold **39 themes**", "**86 themes**", "**36 themes**"),
     ("heading ### The 27 families", "### The 37 families", "### The 38 families"),
-    ("phrase 25 of them carry their own display face", "40 of them carry their own display face", "24 of them carry their own display face"),
+    ("phrase 25 of them carry their own display face", "72 of them carry their own display face", "24 of them carry their own display face"),
     ("bold **61 single-page layouts**", "**61 single-page layouts**", "**60 single-page layouts**"),
-    ("bold id list all **39** ids", "lists all **54** ids", "lists all **36** ids"),
+    ("bold id list all **39** ids", "lists all **86** ids", "lists all **36** ids"),
     ("family-pages total", "The 37 are the 23 family pages", "The 38 are the 24 family pages"),
     ("family-pages split", "the 23 family pages", "the 24 family pages"),
     ("family-pages phrase replaced", "The 37 are the 23 family pages", "38 are the 24"),

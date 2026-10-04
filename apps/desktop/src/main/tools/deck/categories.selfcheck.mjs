@@ -54,12 +54,14 @@ const diskSlugs = readdirSync(THEMES_DIR)
   .sort()
 const diskSet = new Set(diskSlugs)
 console.log(`themes on disk: ${diskSlugs.length} (${THEMES_DIR})`)
-check('on-disk theme count = 52', diskSlugs.length === 52)
+// The catalogue grows as themes are added; what must hold is coverage below
+// (no unknown, no missing, no duplicate), not a frozen number.
+check('on-disk theme count >= 50', diskSlugs.length >= 50)
 
 // ---- 1. coverage: every disk slug placed exactly once -------------------
 const listed = categories.THEME_CATEGORIES.flatMap((c) => c.themes)
 const listedSet = new Set(listed)
-check('membership count == 52', listed.length === 52)
+check('membership count == on-disk count', listed.length === diskSlugs.length)
 check(
   'no duplicate slug across categories',
   listed.length === listedSet.size,
@@ -139,7 +141,7 @@ for (const f of readdirSync(THEMES_DIR).filter((f) => f.endsWith('.css'))) {
   const m = raw.match(/--bg:\s*(#[0-9a-fA-F]{6})/)
   if (m) bgByTheme.set(f.slice(0, -4), m[1])
 }
-check('every theme exposes a 6-digit --bg', bgByTheme.size === 52)
+check('every theme exposes a 6-digit --bg', bgByTheme.size === diskSlugs.length)
 check(
   'dark-tech themes all have dark --bg',
   categories.themesInCategory('dark-tech').every((t) => relLuminance(bgByTheme.get(t)) < 0.2),
