@@ -63,6 +63,12 @@ import { runRegistry } from './runRegistry'
 import { buildAttachmentContext } from './attachmentContext'
 import { abortKeepingQueue, type QueueSnapshot } from './queueOps'
 import {
+  MODEL_IDLE_TIMEOUT_DIAG_PHASE,
+  installModelStreamIdleTimeout,
+  isTimeoutSuspected,
+  modelRequestSettings,
+} from './modelRequestPolicy'
+import {
   attachResidentForwarder,
   computePromptInputsFingerprint,
   getResident,
@@ -440,6 +446,22 @@ export async function runPiGoal(
     '@earendil-works/pi-coding-agent'
   )
 
+  // Slow/ARM machines: pi's 5-minute HTTP *idle* budget (undici bodyTimeout /
+  // headersTimeout) trips mid-stream and surfaces as「模型调用失败」. Raise it
+  // process-globally ONCE, before any session is created, and record the result
+  // as a single diag line. Never throws (best-effort; see modelRequestPolicy.ts).
+  const idleTimeout = await installModelStreamIdleTimeout()
+  appendDiag(dataRoot, {
+    phase: MODEL_IDLE_TIMEOUT_DIAG_PHASE,
+    sessionId,
+    runId,
+    ts: Date.now(),
+    ok: idleTimeout.ok,
+    budgetMs: idleTimeout.budgetMs,
+    source: idleTimeout.source,
+    message: idleTimeout.message,
+  })
+
   // File tools must be constructed AFTER the dynamic import so the ESM
   // preload (sandboxToolGuards side-effect) has settled. Creating them
   // before the await import races the `void import(...).then(m=>impl=m)`
@@ -454,11 +476,19 @@ export async function runPiGoal(
   })
 
   // Auto-compact when context near window; silent — no AgentEvent kind for UI.
-  const settingsManager = SettingsManager.inMemory({
-    compaction: { enabled: true },
-    retry: { enabled: true, maxRetries: 2 },
-    ...(shellRuntime.shellPath ? { shellPath: shellRuntime.shellPath } : {}),
-  })
+  // Slow/ARM machines: pi's 5-minute HTTP *idle* budget (undici bodyTimeout /
+  // headersTimeout) trips mid-stream and surfaces as「模型调用失败」. Retry stays
+  // as configured; `modelRequestSettings` only ADDS `retry.provider.timeoutMs`
+  // (the per-request TOTAL timeout pi hands the openai client) and passes every
+  // other settings key (compaction / shellPath) through untouched.
+  // See modelRequestPolicy.ts.
+  const settingsManager = SettingsManager.inMemory(
+    modelRequestSettings({
+      compaction: { enabled: true },
+      retry: { enabled: true, maxRetries: 2 },
+      ...(shellRuntime.shellPath ? { shellPath: shellRuntime.shellPath } : {}),
+    }),
+  )
 
   const resourceLoader = new DefaultResourceLoader({
     cwd: sessionCwd,
@@ -720,6 +750,15 @@ export async function runPiGoal(
   const eventTypeCounts: Record<string, number> = {}
   let lastStopReason: string | undefined
   let lastErrorMessage: string | undefined
+  // The two fields below go into EVERY `phase:'end'` diag record (§2.3): the
+  // raw (unclassified) failure string for排障, and whether it looks like a
+  // client/transport idle timeout. NEVER emitted to the renderer.
+  // `raw` defaults to the run's last captured error; the throw path passes the
+  // exception message explicitly so a throw before any `message_end` is not lost.
+  const endTimeoutFields = (raw: string | null | undefined = lastErrorMessage) => ({
+    lastErrorMessageRaw: raw ?? null,
+    timeoutSuspected: isTimeoutSuspected(raw),
+  })
 
   const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
     eventTypeCounts[event.type] = (eventTypeCounts[event.type] || 0) + 1
@@ -1013,6 +1052,7 @@ export async function runPiGoal(
         assistantTextChars,
         lastStopReason: lastStopReason ?? null,
         lastErrorMessage: lastErrorMessage ?? null,
+        ...endTimeoutFields(),
         eventTypeCounts,
       })
       return { ok: false, message: 'cancelled' }
@@ -1033,6 +1073,7 @@ export async function runPiGoal(
         assistantTextChars,
         lastStopReason: lastStopReason ?? null,
         lastErrorMessage: lastErrorMessage ?? null,
+        ...endTimeoutFields(),
         fatiaoCode: c.code,
         eventTypeCounts,
       })
@@ -1053,6 +1094,7 @@ export async function runPiGoal(
         assistantTextChars,
         lastStopReason: lastStopReason ?? null,
         lastErrorMessage: lastErrorMessage ?? null,
+        ...endTimeoutFields(),
         fatiaoCode: c.code,
         eventTypeCounts,
       })
@@ -1100,6 +1142,7 @@ export async function runPiGoal(
       assistantTextChars,
       lastStopReason: lastStopReason ?? null,
       lastErrorMessage: lastErrorMessage ?? null,
+      ...endTimeoutFields(),
       eventTypeCounts,
     })
     return { ok: true, message: 'done' }
@@ -1119,6 +1162,7 @@ export async function runPiGoal(
         assistantTextChars,
         lastStopReason: lastStopReason ?? null,
         lastErrorMessage: lastErrorMessage ?? null,
+        ...endTimeoutFields(),
         eventTypeCounts,
       })
       return { ok: false, message: 'cancelled' }
@@ -1140,6 +1184,7 @@ export async function runPiGoal(
       assistantTextChars,
       lastStopReason: lastStopReason ?? null,
       lastErrorMessage: lastErrorMessage ?? null,
+      ...endTimeoutFields(lastErrorMessage ?? raw),
       eventTypeCounts,
     })
     return { ok: false, message: c.message, fatiaoCode: c.code }

@@ -120,7 +120,7 @@
     "chat.err.E_MODEL_AUTH": "Xác thực mô hình thất bại. Kiểm tra API key hoặc đăng nhập lại.",
     "chat.err.E_MODEL_RATE": "Bị giới hạn tốc độ từ nhà cung cấp mô hình. Vui lòng thử lại sau.",
     "chat.err.E_MODEL_NETWORK": "Không thể kết nối dịch vụ mô hình. Kiểm tra mạng rồi thử lại.",
-    "chat.err.E_MODEL_ERROR": "Gọi mô hình thất bại. Thử lại sau ít phút; nếu vẫn lỗi, kiểm tra mô hình và thông tin đăng nhập trong Cài đặt.",
+    "chat.err.E_MODEL_ERROR": "Phản hồi mô hình quá hạn hoặc gọi mô hình thất bại. Thử lại sau ít phút; nếu vẫn lỗi, hãy thử một mô hình khác trong Cài đặt → Mô hình.",
     "chat.err.E_CONTEXT_OVERFLOW": "Lượt này có nhiều nội dung: đã tự động rút gọn và thử lại nhưng vẫn chưa thành công.",
     "chat.notice.modelSwitched": "Lượt này có nhiều nội dung nên đã tự động hoàn thành bằng một model khác.",
     "chat.err.E_SESSION_RUNNING": "Phiên vẫn đang chạy. Hãy dừng tác vụ hiện tại trước khi sửa tin nhắn cuối.",

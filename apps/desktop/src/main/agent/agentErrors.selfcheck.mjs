@@ -127,6 +127,20 @@ check(
 )
 check(/Custom Models plugin page/.test(noCredCopies[1]), 'en UI copy names the Custom Models plugin page')
 
+// ── E-copy: E_MODEL_ERROR must not blame credentials; zh UI copy == FRIENDLY_ZH ──
+// The catch-all copy reaches users when the model stream fails for any
+// unclassified reason (notably a client/transport idle timeout on a slow
+// machine). Blaming 「模型与密钥」 sent those users down the wrong path, so the
+// copy must be neutral AND must stay identical between the main-process
+// FRIENDLY_ZH map and the renderer's zh UI string (no silent drift).
+const eErrCopies = [...i18nSrc.matchAll(/'chat\.err\.E_MODEL_ERROR':\s*\n?\s*'([^']*)'/g)].map((m) => m[1])
+check(eErrCopies.length === 2, 'i18n has zh + en copies of chat.err.E_MODEL_ERROR')
+const friendlyZhErr = (src.match(/E_MODEL_ERROR:\s*\n?\s*'([^']*)'/) || [])[1] ?? ''
+check(friendlyZhErr.includes('超时'), 'FRIENDLY_ZH.E_MODEL_ERROR mentions 超时 (timeout-aware)')
+check(!/密钥/.test(friendlyZhErr), 'FRIENDLY_ZH.E_MODEL_ERROR no longer blames 密钥')
+check(eErrCopies[0] === friendlyZhErr, 'zh UI copy === FRIENDLY_ZH.E_MODEL_ERROR (no drift)')
+check(!/credentials/i.test(eErrCopies[1] ?? ''), 'en UI copy no longer blames credentials')
+
 // ── Issue #13 ②: context-overflow wording → E_CONTEXT_OVERFLOW ──
 // `compaction_end.errorMessage` (and the raw provider overflow error that
 // follows it) must classify as the dedicated, actionable code, not the generic
@@ -157,6 +171,55 @@ check(
 )
 check(overflowHit('模型调用失败') === 'E_MODEL_ERROR', 'unrelated failure stays E_MODEL_ERROR')
 check(overflowHit('401: {"message":"[429]: usage limit reached"}') === 'E_MODEL_ERROR', 'rate text without overflow wording is not overflow')
+
+// ── Model stream idle timeout: transport-timeout wording → E_MODEL_ERROR ──
+// undici stalls a stream as `terminated`/`BodyTimeoutError` and a handshake as
+// `fetch failed` + a `timeout` cause; pi-ai folds the first into the bare string
+// `terminated`. These are slow/starved-machine symptoms, not bad keys and not
+// DNS/connect failures — the deterministic timeout branch fires BEFORE the
+// E_MODEL_NETWORK rule and returns the EXISTING E_MODEL_ERROR code (no new code:
+// a new code would force every locale-* workshop pack to re-upload).
+check(
+  fnBody.indexOf("code: 'E_MODEL_ERROR'") > -1 &&
+    fnBody.indexOf('terminated') > -1 &&
+    fnBody.indexOf('terminated') < fnBody.indexOf('ENOTFOUND'),
+  'transport-timeout rule (terminated) precedes the E_MODEL_NETWORK rule',
+)
+check(
+  /terminated|body timeout|headers timeout|request was aborted|socket hang up|other side closed|stream ended without finish_reason/.test(
+    fnBody,
+  ),
+  'transport-timeout rule covers undici stalled-stream/handshake wording',
+)
+// Replica mirrors the branch order: no-credentials → overflow → transport-timeout
+// → network (bare connect misses) → catch-all.
+const transportTimeoutHit = (msg) =>
+  /No credentials/i.test(msg)
+    ? 'E_NO_CREDENTIALS'
+    : overflowRe.test(msg)
+      ? 'E_CONTEXT_OVERFLOW'
+      : authRe.test(msg)
+        ? 'E_MODEL_AUTH'
+        : /terminated|body timeout|headers timeout|request was aborted|socket hang up|other side closed|stream ended without finish_reason/i.test(
+            msg,
+          ) || /timeout|timed out/i.test(msg)
+        ? 'E_MODEL_ERROR'
+        : /ENOTFOUND|ECONNREFUSED|ECONNRESET|EAI_AGAIN|ETIMEDOUT|fetch failed|timed out|无法连接/i.test(msg)
+          ? 'E_MODEL_NETWORK'
+          : 'E_MODEL_ERROR'
+// Positive: all must become E_MODEL_ERROR.
+check(transportTimeoutHit('terminated') === 'E_MODEL_ERROR', 'bare `terminated` → E_MODEL_ERROR (was E_MODEL_ERROR catch-all, never 密钥 copy)')
+check(transportTimeoutHit('Body Timeout Error') === 'E_MODEL_ERROR', '`Body Timeout Error` → E_MODEL_ERROR')
+check(transportTimeoutHit('Headers Timeout Error') === 'E_MODEL_ERROR', '`Headers Timeout Error` → E_MODEL_ERROR')
+check(
+  transportTimeoutHit('TypeError: fetch failed (cause: HeadersTimeoutError: timeout)') === 'E_MODEL_ERROR',
+  '`fetch failed` carrying a timeout cause → E_MODEL_ERROR',
+)
+check(transportTimeoutHit('Request was aborted') === 'E_MODEL_ERROR', '`Request was aborted` → E_MODEL_ERROR')
+// Negative: genuine connect/DNS misses and true auth must NOT become E_MODEL_ERROR.
+check(transportTimeoutHit('ENOTFOUND example.com') === 'E_MODEL_NETWORK', 'ENOTFOUND example.com stays E_MODEL_NETWORK')
+check(transportTimeoutHit('ECONNREFUSED 127.0.0.1') === 'E_MODEL_NETWORK', 'ECONNREFUSED 127.0.0.1 stays E_MODEL_NETWORK')
+check(transportTimeoutHit('401 Unauthorized') === 'E_MODEL_AUTH', '401 Unauthorized stays E_MODEL_AUTH')
 
 console.log(
   failures === 0

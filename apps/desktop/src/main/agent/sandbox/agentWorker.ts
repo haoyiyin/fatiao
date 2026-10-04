@@ -36,6 +36,14 @@ import {
   pickLargerWindowModel,
 } from '../modelFallback'
 import { createToolApprovalExtension } from '../toolApproval'
+// Sandbox seat mirror of piSession.ts (§2.4): shared model-request timeout budget
+// (idle budget install + SettingsManager retry.provider merge + end diag fields).
+import {
+  MODEL_IDLE_TIMEOUT_DIAG_PHASE,
+  installModelStreamIdleTimeout,
+  isTimeoutSuspected,
+  modelRequestSettings,
+} from '../modelRequestPolicy'
 import type { HostToWorker, WorkerToHost } from './protocol'
 import { encode, parseLine } from './protocol'
 import { createBashWithHardTimeout } from '../bashGuard'
@@ -368,6 +376,25 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   const { createAgentSession, DefaultResourceLoader, SettingsManager, ModelRuntime, defineTool } =
     await (runtimeImportPromise ?? startRuntimeImport())
 
+  // Slow/ARM machines: pi's 5-minute HTTP *idle* budget (undici bodyTimeout /
+  // headersTimeout) trips mid-stream and surfaces as「模型调用失败」. Raise it
+  // process-globally ONCE per run, before any session is created, and record the
+  // result as a single diag line (exact mirror of piSession.ts). Never throws
+  // (best-effort; see modelRequestPolicy.ts). In the single-file worker bundle
+  // undici may be unreachable → install returns {ok:false}; the settings merge and
+  // the diag line below are unaffected.
+  const idleTimeout = await installModelStreamIdleTimeout()
+  workerAppendDiag({
+    phase: MODEL_IDLE_TIMEOUT_DIAG_PHASE,
+    sessionId,
+    runId,
+    ts: Date.now(),
+    ok: idleTimeout.ok,
+    budgetMs: idleTimeout.budgetMs,
+    source: idleTimeout.source,
+    message: idleTimeout.message,
+  })
+
   const sessionCwd = start.sessionCwd || (() => {
     // legacy: sandbox worker started without sessionCwd (shouldn't happen after protocol update)
     const legacy = join(dataRoot, 'workspace')
@@ -471,13 +498,20 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   }
 
   const shellRuntime = detectShellRuntime()
-  const settingsManager = SettingsManager.inMemory({
-    compaction: { enabled: true },
-    retry: { enabled: true, maxRetries: 2 },
-    ...(shellRuntime.shellPath && !/(?:^|[\\/])cmd\.exe$/i.test(shellRuntime.shellPath)
-      ? { shellPath: shellRuntime.shellPath }
-      : {}),
-  })
+  // Slow/ARM machines: pi's 5-minute HTTP *idle* budget trips mid-stream and
+  // surfaces as「模型调用失败」. Retry stays as configured; `modelRequestSettings`
+  // only ADDS `retry.provider.timeoutMs` (the per-request TOTAL timeout pi hands
+  // the openai client) and passes every other settings key (compaction /
+  // shellPath) through untouched. Mirror of piSession.ts. See modelRequestPolicy.ts.
+  const settingsManager = SettingsManager.inMemory(
+    modelRequestSettings({
+      compaction: { enabled: true },
+      retry: { enabled: true, maxRetries: 2 },
+      ...(shellRuntime.shellPath && !/(?:^|[\\/])cmd\.exe$/i.test(shellRuntime.shellPath)
+        ? { shellPath: shellRuntime.shellPath }
+        : {}),
+    }),
+  )
 
   // Reuse singleton bridge — only refresh sender / turn resolver each run.
   // Clear any leftover pending from a prior run that ended via rejectAll race
@@ -943,6 +977,15 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   let deltaSeq = 0
   let lastStopReason: string | undefined
   let lastErrorMessage: string | undefined
+  // §2.3 (worker seat): the two fields that go into EVERY `phase:'end'` diag row —
+  // the RAW (unclassified) failure string for 排障, and whether it looks like a
+  // client/transport idle timeout. NEVER emitted to the renderer. `raw` defaults to
+  // the run's last captured error; the throw path passes the exception message
+  // explicitly so a throw before any `message_end` is not lost (mirror of runPiGoal).
+  const workerEndTimeoutFields = (raw: string | null | undefined = lastErrorMessage) => ({
+    lastErrorMessageRaw: raw ?? null,
+    timeoutSuspected: isTimeoutSuspected(raw),
+  })
   // Issue #13 ③ (mirrors runPiGoal): did THIS run actually compact? Stays false
   // when the cut point finds nothing to drop (one huge message).
   let compactedThisRun = false
@@ -1171,13 +1214,16 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     // Defer terminal emit until after busy=false so a back-to-back start
     // cannot race into 'worker busy'. Host finalizes on the event.
     if (aborted || lastStopReason === 'aborted') {
+      workerAppendDiag({ phase: 'end', sessionId, runId, ts: Date.now(), kind: 'cancelled', ...workerEndTimeoutFields() })
       return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'cancelled', ts: Date.now() })
     }
     if (lastStopReason === 'error') {
+      workerAppendDiag({ phase: 'end', sessionId, runId, ts: Date.now(), kind: 'error', ...workerEndTimeoutFields() })
       const c = classifyAgentError(lastErrorMessage || '模型调用失败')
       return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
     }
     if (toolStartCount === 0 && assistantTextChars === 0) {
+      workerAppendDiag({ phase: 'end', sessionId, runId, ts: Date.now(), kind: 'error', ...workerEndTimeoutFields() })
       const c = classifyAgentError('模型无响应，请检查网络与模型配置')
       return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
     }
@@ -1207,12 +1253,16 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
 
     // Context gauge: final snapshot before the terminal emit.
     emitContextUsage(emit, sessionId, runId, session)
+    workerAppendDiag({ phase: 'end', sessionId, runId, ts: Date.now(), kind: 'done', ...workerEndTimeoutFields() })
     return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'done', ts: Date.now(), ok: true })
   } catch (err) {
     if (aborted) {
+      workerAppendDiag({ phase: 'end', sessionId, runId, ts: Date.now(), kind: 'cancelled', ...workerEndTimeoutFields() })
       return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'cancelled', ts: Date.now() })
     }
-    const c = classifyAgentError(err instanceof Error ? err.message : String(err))
+    const raw = err instanceof Error ? err.message : String(err)
+    const c = classifyAgentError(raw)
+    workerAppendDiag({ phase: 'end', sessionId, runId, ts: Date.now(), kind: 'error', ...workerEndTimeoutFields(lastErrorMessage ?? raw) })
     return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
   } finally {
     unsubscribe()

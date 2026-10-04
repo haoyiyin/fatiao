@@ -120,7 +120,7 @@
     "chat.err.E_MODEL_AUTH": "Error de autenticación del modelo. Comprueba tu API key o vuelve a iniciar sesión.",
     "chat.err.E_MODEL_RATE": "Límite de frecuencia del proveedor del modelo. Inténtalo más tarde.",
     "chat.err.E_MODEL_NETWORK": "No se puede conectar con el servicio del modelo. Comprueba tu red y vuelve a intentarlo.",
-    "chat.err.E_MODEL_ERROR": "Error al llamar al modelo. Reintenta en breve; si persiste, revisa el modelo y las credenciales en Ajustes.",
+    "chat.err.E_MODEL_ERROR": "La respuesta del modelo agotó el tiempo de espera o la llamada falló. Reintenta en breve; si persiste, prueba otro modelo en Ajustes → Modelo.",
     "chat.err.E_CONTEXT_OVERFLOW": "Hubo mucho contenido en este turno: se recortó y se reintentó automáticamente, pero aún no se pudo completar.",
     "chat.notice.modelSwitched": "Hubo mucho contenido en este turno: se completó automáticamente con otro modelo.",
     "chat.err.E_SESSION_RUNNING": "La sesión sigue en ejecución. Detén la tarea actual antes de editar el último mensaje.",

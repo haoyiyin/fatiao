@@ -19,7 +19,7 @@ const FRIENDLY_ZH: Record<AgentErrorCode, string> = {
   E_MODEL_AUTH: '模型鉴权失败。请检查 API Key 是否有效，或重新登录提供商。',
   E_MODEL_RATE: '模型请求过于频繁。请稍后再试。',
   E_MODEL_NETWORK: '无法连接模型服务。请检查网络后重试。',
-  E_MODEL_ERROR: '模型调用失败。请稍后重试；若持续失败再检查设置中的模型与密钥。',
+  E_MODEL_ERROR: '模型响应超时或调用失败。请稍后重试；若持续失败，可在「设置 → 模型」更换模型。',
   // pi 的 overflow 恢复耗尽（compaction_end.errorMessage）以前指向「减少输入 / 换更
   // 大窗口的模型」——对小白是纯技术术语。定版：超窗已被「发送前静默瘦身 + 一次更激进
   // 的自动重试」接管（见 contextSlim.ts），所以终态文案必须是**中性的、不含任何术语**
@@ -86,6 +86,17 @@ export function classifyAgentError(raw: string | undefined | null): {
     )
   ) {
     return { code: 'E_MODEL_AUTH', message: FRIENDLY_ZH.E_MODEL_AUTH }
+  }
+  // Client/transport idle timeout — a slow or starved machine, NOT a bad key and
+  // NOT a DNS/connect failure. undici surfaces a stalled stream as
+  // `terminated`/`BodyTimeoutError` and a stalled handshake as `fetch failed`
+  // with a `timeout` cause; pi-ai folds the first into the bare string
+  // `terminated`. None of these may fall through to the catch-all copy.
+  if (
+    /terminated|body timeout|headers timeout|request was aborted|socket hang up|other side closed|stream ended without finish_reason/i.test(msg) ||
+    (/timeout|timed out/i.test(msg))
+  ) {
+    return { code: 'E_MODEL_ERROR', message: FRIENDLY_ZH.E_MODEL_ERROR }
   }
   if (
     /ENOTFOUND|ECONNREFUSED|ECONNRESET|ECONN|EAI_AGAIN|ETIMEDOUT|fetch failed|getaddr|Connection error|connection (failed|refused|reset|timed|closed)|timed out|DNS|无法连接/i.test(

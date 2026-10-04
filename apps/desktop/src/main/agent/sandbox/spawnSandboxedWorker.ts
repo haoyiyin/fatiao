@@ -6,6 +6,7 @@ import { app } from 'electron'
 import { createKillOnCloseJob, assignPidToJob, closeJob, type JobHandle } from './winJob'
 import { spawnRestrictedWorker, rewriteTempEnv, type RestrictedChild } from './winToken'
 import { sandboxSupported, seatbeltAvailable, spawnSeatbeltWorker } from './darwin'
+import { MODEL_IDLE_TIMEOUT_ENV, MODEL_REQUEST_TIMEOUT_ENV } from '../modelRequestPolicy'
 
 // ── SandboxChild: normalized child process interface ─────────────────────
 
@@ -217,6 +218,12 @@ export function buildWorkerEnv(extra: Record<string, string>): NodeJS.ProcessEnv
     // only addition needed for the skills' Python to resolve the engine — no other
     // host state crosses into the worker for it.
     'FATIAO_OFFICE_CLI',
+    // Model-request timeout budgets (modelRequestPolicy.ts): the worker seat must
+    // see the SAME override the host used, or the documented env escape hatch
+    // (`FATIAO_MODEL_IDLE_TIMEOUT_MS=0` etc.) would silently apply to the inproc
+    // seat only and never to the default sandboxed-worker seat.
+    MODEL_IDLE_TIMEOUT_ENV,
+    MODEL_REQUEST_TIMEOUT_ENV,
   ]
   const env: NodeJS.ProcessEnv = {}
   for (const k of pass) {
