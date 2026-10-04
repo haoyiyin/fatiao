@@ -1,29 +1,34 @@
 /**
  * deck/plan — the diversity-v2 selector (minimal, content-driven).
  *
- * Frozen contract (L1 imports these shapes; do not rename/re-shape):
- *   planPages, pickTheme, deckCatalog.
+ * Frozen contract (L1/L3 import these shapes; do not rename/re-shape):
+ *   planPages, rankThemes, pickTheme, deckCatalog, AUDIENCES, DECK_STYLE_FILE.
  *
  * There is deliberately NO `STARTER_FAMILIES` constant and no fixed page list:
  * the sequence is planned from the 37-family catalog, the page semantics and the
- * per-cwd memory (`.deck-style.json`). Two runs in one folder differ; different
- * audiences differ; the starter always has >= 6 distinct families.
+ * per-cwd plan memory (`.deck-style.json`). Two runs in one folder differ;
+ * different audiences differ; the starter always has >= 6 distinct families.
+ *
+ * Theme choice is CONTENT-DRIVEN (`scoreCategoriesForBrief`) and remembers what
+ * it used across sessions in a USER-LEVEL file, not the session cwd. There is no
+ * constant weight table and no hash tail any more.
  */
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import {
   AUDIENCE_FAMILY_ORDER,
   AUDIENCES,
-  DEFAULT_ROTATION,
   DECK_STYLE_FILE,
   FAMILIES,
   THEME_AUDIENCES,
   THEME_RECENCY,
   asStringArray,
-  hash32,
   listThemes,
   readDeckStyle,
   resolveSkillRoot,
   writeDeckStyle,
 } from './catalog'
+import { THEME_CATEGORIES, categoryForTheme, scoreCategoriesForBrief, themesInCategory } from './categories'
 
 export type DeckRole = 'cover' | 'body' | 'closing'
 
@@ -39,7 +44,13 @@ export interface Brief {
   audience?: string
   pageCount?: number
   content?: { title: string; points: string[] }[]
+  /** Narrative preference: biases which semantic families lead each body page. Never narrows. */
+  emphasis?: Emphasis
 }
+
+/** The four narrative emphases a user may pick; ordering bias only, never a hard filter. */
+export const EMPHASES = ['data', 'story', 'process', 'compare'] as const
+export type Emphasis = (typeof EMPHASES)[number]
 
 const DEFAULT_PAGES = 8
 const MIN_PAGES = 6 // the starter floor: >= 6 distinct families needs >= 6 pages
@@ -69,6 +80,16 @@ const SEMANTICS: Record<string, string[]> = {
   generic: [],
 }
 
+// Emphasis -> semantic buckets to lead each body page, most relevant first. These
+// only reorder: every bucket still expands through SEMANTICS into ALL_BODY, which
+// stays the tail, so no family is ever removed.
+export const EMPHASIS_SEMANTIC_BOOST: Record<Emphasis, string[]> = {
+  data: ['data', 'number', 'table', 'matrix'],
+  story: ['quote', 'gallery', 'diagram'],
+  process: ['process', 'timeline', 'checklist'],
+  compare: ['comparison', 'matrix', 'table'],
+}
+
 /** Infer the page's kind from its headline + points (order matters: specific before generic). */
 export function inferKind(text: string): string {
   const t = text || ''
@@ -91,11 +112,23 @@ function unique(list: string[]): string[] {
   return [...new Set(list)]
 }
 
-/** Body families in preference order for one page: semantics, then audience, then the full catalog. */
-function bodyCandidates(kind: string, audience: string | undefined): string[] {
+/**
+ * Body families in preference order for one page: emphasis buckets, then the
+ * page semantics, then audience, then the full catalog. `emphasis` is a pure
+ * reordering weight — when it is undefined this is byte-for-byte the old order.
+ */
+function bodyCandidates(kind: string, audience: string | undefined, emphasis?: Emphasis): string[] {
   const sem = SEMANTICS[kind] ?? []
   const aud = (audience && AUDIENCE_FAMILY_ORDER[audience]) || []
-  return unique([...sem.filter((f) => ALL_BODY.includes(f)), ...aud.filter((f) => ALL_BODY.includes(f)), ...ALL_BODY])
+  const boost = emphasis
+    ? (EMPHASIS_SEMANTIC_BOOST[emphasis] ?? []).flatMap((bucket) => SEMANTICS[bucket] ?? [])
+    : []
+  return unique([
+    ...boost.filter((f) => ALL_BODY.includes(f)),
+    ...sem.filter((f) => ALL_BODY.includes(f)),
+    ...aud.filter((f) => ALL_BODY.includes(f)),
+    ...ALL_BODY,
+  ])
 }
 
 /** Prefer unseen; among those prefer a density step on both sides; relax only as a last resort. */
@@ -188,7 +221,7 @@ export function planPages(input: Brief, opts: { cwd: string }): PagePlanEntry[] 
     else {
       const block = input.content?.[bodyIndex]
       const kind = inferKind(block ? `${block.title} ${block.points.join(' ')}` : '')
-      ordered = bodyCandidates(kind, audience)
+      ordered = bodyCandidates(kind, audience, input.emphasis)
       bodyIndex++
     }
     // Re-roll the same preference but put families this cwd already used last,
@@ -226,63 +259,252 @@ function firstLine(text: string): string {
 }
 
 /**
- * Rank all 52 themes: audience line first (weighted), then the default spread,
- * then a deterministic per-audience tail. Recently used themes are demoted.
+ * Rank the full catalog for a brief. Content leads: categories carrying the
+ * brief's style signal come first, then the ones an audience nudges, then every
+ * remaining category in canonical order (so all 52 themes stay reachable even
+ * when the brief carries no signal at all). Within a category the audience's
+ * theme line leads, then catalog order. Themes in `recent` are demoted to the
+ * tail; recency order is preserved so callers can rotate on the oldest.
+ *
+ * Deterministic, dependency-free (apart from reading the theme directory when
+ * `skillRoot` is omitted): same (brief, audience, recent) -> same order.
  */
-export function rankThemes(audience: string | undefined, recent: string[], skillRoot?: string): string[] {
+export function rankThemes(brief: string, audience: string | undefined, recent: string[], skillRoot?: string): string[] {
   const themes = listThemes(skillRoot || resolveSkillRoot())
-  const line = (audience && THEME_AUDIENCES[audience]) || DEFAULT_ROTATION
-  const lineIndex = new Map(line.map((t, i) => [t, i]))
-  const defaultIndex = new Map(DEFAULT_ROTATION.map((t, i) => [t, i]))
-  const used = new Set(recent)
-  const weight = (t: string): number => {
-    if (lineIndex.has(t)) return 1_000_000 - lineIndex.get(t)! * 100
-    if (defaultIndex.has(t)) return 100_000 - defaultIndex.get(t)! * 10
-    return hash32(`${audience || ''}:${t}`) % 1000
+  const themeSet = new Set(themes)
+  const recentSet = new Set(recent)
+
+  const scored = scoreCategoriesForBrief(brief, audience)
+  const categoryOrder: string[] = []
+  const seen = new Set<string>()
+  for (const { id } of scored) {
+    if (!seen.has(id)) {
+      seen.add(id)
+      categoryOrder.push(id)
+    }
   }
-  return themes.slice().sort((a, b) => {
-    const ra = used.has(a) ? 1 : 0
-    const rb = used.has(b) ? 1 : 0
-    if (ra !== rb) return ra - rb
-    const d = weight(b) - weight(a)
-    if (d) return d
-    return a < b ? -1 : a > b ? 1 : 0
-  })
+  for (const category of THEME_CATEGORIES) {
+    if (!seen.has(category.id)) {
+      seen.add(category.id)
+      categoryOrder.push(category.id)
+    }
+  }
+
+  const lineIndex = new Map(((audience && THEME_AUDIENCES[audience]) || []).map((t, i) => [t, i] as const))
+
+  // Sort categories by max theme score desc, so `content` categories are tried
+  // first and the best pick sits at the head of the ranking.
+  const categoryScore = new Map(scored.map((c) => [c.id, c.score] as const))
+  const orderedCategories = categoryOrder
+    .map((id, i) => ({ id, score: categoryScore.get(id) ?? 0, canonical: i }))
+    .sort((a, b) => b.score - a.score || a.canonical - b.canonical)
+
+  const fresh: string[] = []
+  const stale: string[] = []
+  for (const { id } of orderedCategories) {
+    const members = themesInCategory(id)
+      .filter((t) => themeSet.has(t))
+      .sort((a, b) => {
+        const ia = lineIndex.has(a) ? lineIndex.get(a)! : 10_000
+        const ib = lineIndex.has(b) ? lineIndex.get(b)! : 10_000
+        return ia - ib || (a < b ? -1 : a > b ? 1 : 0)
+      })
+    for (const t of members) (recentSet.has(t) ? stale : fresh).push(t)
+  }
+
+  const out = [...fresh, ...stale]
+  // Any theme the taxonomy does not know about (should be none) lands last.
+  const leftovers = themes.filter((t) => !out.includes(t) && !recentSet.has(t))
+  const leftoverRecent = themes.filter((t) => !out.includes(t) && recentSet.has(t))
+  return [...out, ...leftovers, ...leftoverRecent]
 }
 
 /**
- * Pick one theme from the full 52, audience-weighted, walking a per-cwd cycle so
- * every theme is reachable. Returns a reason the model can echo (never the user).
+ * The user-level memory file: shared across every session ("new chat" does not
+ * reset the theme memory). Reads/writes never throw; a read-only disk must not
+ * block a scaffold, so both swallow.
+ */
+function memoryPath(dataRoot: string): string {
+  return join(dataRoot, 'agent', 'deck-style-memory.json')
+}
+
+interface ThemeMemory {
+  /** Most-recently-used themes, newest first, at most THEME_RECENCY deep. */
+  recent: string[]
+  /** Full least-recently-used history, newest first. Drives rotation so every
+   *  theme in a category is reachable even when the category is wider than the
+   *  `recent` window (e.g. minimal-light has 12 members, recency is 6). */
+  used: string[]
+}
+
+/**
+ * Read the user-level theme memory, falling back to the old per-cwd
+ * `.deck-style.json` so pre-upgrade state keeps working. Never throws.
+ */
+function readThemeMemory(cwd: string, dataRoot: string | undefined): ThemeMemory {
+  const parse = (raw: string): ThemeMemory | null => {
+    try {
+      const data: unknown = JSON.parse(raw)
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return null
+      const recent = asStringArray((data as { recent?: unknown }).recent).slice(0, THEME_RECENCY)
+      const usedRaw = asStringArray((data as { used?: unknown }).used)
+      // Legacy states only carried `recent`; treat it as the whole history.
+      const used = usedRaw.length ? usedRaw : recent
+      return { recent, used }
+    } catch {
+      return null
+    }
+  }
+
+  if (dataRoot) {
+    try {
+      const parsed = parse(readFileSync(memoryPath(dataRoot), 'utf8'))
+      if (parsed) return parsed
+    } catch {
+      /* fall through to the legacy per-cwd file */
+    }
+  }
+  try {
+    const legacy = parse(JSON.stringify(readDeckStyle(cwd)))
+    return legacy ?? { recent: [], used: [] }
+  } catch {
+    return { recent: [], used: [] }
+  }
+}
+
+/** Merge-write the user-level theme memory; every failure is swallowed. */
+function writeThemeMemory(cwd: string, dataRoot: string | undefined, memory: ThemeMemory): void {
+  const payload = {
+    recent: memory.recent.slice(0, THEME_RECENCY),
+    used: memory.used.slice(0, 64),
+  }
+  try {
+    if (dataRoot) {
+      const p = memoryPath(dataRoot)
+      mkdirSync(dirname(p), { recursive: true })
+      writeFileSync(p, JSON.stringify(payload), 'utf8')
+      return
+    }
+    // No dataRoot: keep the legacy per-cwd file so memory is not silently lost.
+    writeDeckStyle(cwd, { ...readDeckStyle(cwd), ...payload })
+  } catch {
+    /* never block a scaffold on memory */
+  }
+}
+
+/**
+ * Pick one theme for a brief. Decision order (frozen in the plan):
+ *   1. score categories by the brief's content (`scoreCategoriesForBrief`);
+ *   2. take the best-scoring category's highest-ranked member the memory has not
+ *      used recently (cross-session); if that category is exhausted, walk the
+ *      remaining content categories, then the audience line, then the default;
+ *   3. if everything is used -> rotate (oldest of the winning category, else the
+ *      globally oldest);
+ *   4. no brief signal -> audience line, then the default spread.
+ * The returned `reason` states the truth (hit category/audience/avoided recents).
  */
 export function pickTheme(
   input: Pick<Brief, 'brief' | 'audience'>,
-  opts: { cwd: string },
-): { theme: string; reason: string; rotationIndex: number; rotationTotal: number } {
+  opts: { cwd: string; dataRoot?: string },
+): { theme: string; reason: string; category: string; source: 'content' | 'memory-rotation' | 'audience' } {
+  const brief = input.brief ?? ''
   const audience = input.audience && THEME_AUDIENCES[input.audience] ? input.audience : undefined
-  const state = readDeckStyle(opts.cwd)
-  const recent = asStringArray(state['recent']).slice(0, THEME_RECENCY)
+  const memory = readThemeMemory(opts.cwd, opts.dataRoot)
+  const recent = memory.recent.slice(0, THEME_RECENCY)
+  // Avoidance set: the whole LRU history, so a *new session* never repeats the
+  // previous session's theme. `recent` (depth THEME_RECENCY) is what we report.
+  const usedSet = new Set(memory.used)
+  const usedIndex = (t: string): number => memory.used.indexOf(t)
   const all = listThemes(resolveSkillRoot())
-  let cycle = asStringArray(state['cycle']).filter((t) => all.includes(t))
-  const ranked = rankThemes(audience, recent)
+  if (!all.length) return { theme: '', reason: 'no themes found', category: '', source: 'audience' }
 
-  let theme = ranked.find((t) => !cycle.includes(t)) ?? ''
-  if (!theme) {
-    cycle = []
-    theme = ranked[0] ?? ''
+  const scored = scoreCategoriesForBrief(brief, audience)
+  const scoredIds = scored.map((c) => c.id)
+  // Categories the BRIEF itself names (no audience nudge) — used to tell a real
+  // content match apart from an audience-only nudge in `reason`/`source`.
+  const keywordIds = new Set(scoreCategoriesForBrief(brief, undefined).map((c) => c.id))
+  const ranked = rankThemes(brief, audience, recent)
+
+  // `ranked` order already encodes "content category -> audience line -> canonical
+  // rest", so a fresh lookup in that order is exactly the frozen decision order.
+  const freshIn = (id: string): string | null => ranked.find((t) => !usedSet.has(t) && categoryForTheme(t) === id) ?? null
+  const contentIds = scoredIds.filter((id) => freshIn(id) !== null)
+  // Category order as the ranked list sees it (content first, audience line, then
+  // canonical rest) — the rotation tie-break order.
+  const orderedCategoryIds: string[] = []
+  for (const t of ranked) {
+    const id = categoryForTheme(t)
+    if (id && !orderedCategoryIds.includes(id)) orderedCategoryIds.push(id)
   }
-  if (!theme) return { theme: '', reason: 'no themes found', rotationIndex: 0, rotationTotal: 0 }
 
+  let chosen: { theme: string; category: string } | null = null
+  let source: 'content' | 'memory-rotation' | 'audience' = 'audience'
+
+  const takeFrom = (ids: string[]): { theme: string; category: string } | null => {
+    for (const id of ids) {
+      const t = freshIn(id)
+      if (t) return { theme: t, category: id }
+    }
+    return null
+  }
+
+  // Least-recently-used member of the first non-empty category in `ids`.
+  // `usedIndex` is newest-first, so the largest index is the oldest.
+  const rotateIn = (ids: string[]): { theme: string; category: string } | null => {
+    for (const id of ids) {
+      const members = themesInCategory(id).filter((t) => all.includes(t))
+      if (!members.length) continue
+      return { theme: members.slice().sort((a, b) => usedIndex(b) - usedIndex(a))[0], category: id }
+    }
+    return null
+  }
+
+  const contentPick = takeFrom(contentIds)
+  if (contentPick) {
+    chosen = contentPick
+    source = keywordIds.has(contentPick.category) ? 'content' : 'audience'
+  } else {
+    // Either the brief named no style, or every content category is used up:
+    // walk the audience line, then the full ranked spread flat (content first),
+    // so the engine can never get stuck and every theme stays reachable.
+    const seq = [...(audience ? THEME_AUDIENCES[audience] ?? [] : []), ...ranked]
+    const fresh = seq.find((t) => all.includes(t) && !usedSet.has(t)) ?? null
+    if (fresh) {
+      chosen = { theme: fresh, category: categoryForTheme(fresh) ?? '' }
+      source = 'audience'
+    } else {
+      // Everything is used -> rotate in ranked-category order (the winning
+      // content category first), else the top of the ranking as a last resort.
+      chosen = rotateIn(orderedCategoryIds)
+      source = 'memory-rotation'
+    }
+  }
+
+  if (!chosen) {
+    chosen = { theme: ranked[0] ?? all[0], category: categoryForTheme(ranked[0] ?? all[0]) ?? '' }
+  }
+
+  const theme = chosen.theme
+  const category = chosen.category || categoryForTheme(theme) || ''
   const nextRecent = [theme, ...recent.filter((t) => t !== theme)].slice(0, THEME_RECENCY)
-  writeDeckStyle(opts.cwd, { ...state, recent: nextRecent, cycle: [...cycle, theme] })
+  const nextUsed = [theme, ...memory.used.filter((t) => t !== theme)].slice(0, all.length)
+  writeThemeMemory(opts.cwd, opts.dataRoot, { recent: nextRecent, used: nextUsed })
 
-  const rotationIndex = ranked.indexOf(theme) + 1
-  const where = audience ? `audience=${audience}` : 'default'
-  return {
-    theme,
-    reason: `auto-picked from ${ranked.length} themes, ${where}, weighted rank ${rotationIndex}/${ranked.length}; ${nextRecent.length} recent demoted`,
-    rotationIndex,
-    rotationTotal: ranked.length,
-  }
+  const avoided = recent.filter((t) => t !== theme)
+  const top = scored[0]
+  const reasons: string[] = []
+  if (source === 'content') reasons.push(`brief matched category "${category}"`)
+  else if (source === 'audience') {
+    reasons.push(
+      audience ? `audience "${audience}" affinity -> category "${category}"` : `default spread (no brief signal) -> category "${category}"`,
+    )
+  } else reasons.push(`memory rotation in "${category}" (recent themes exhausted)`)
+  if (top && top.id !== category) reasons.push(`brief also hit "${top.id}"`)
+  if (audience && source !== 'audience') reasons.push(`audience=${audience}`)
+  reasons.push(`avoided ${avoided.length}/${THEME_RECENCY} recently used theme(s)`)
+  const reason = `auto-picked ${theme} (${category}) from ${all.length} themes; ${reasons.join('; ')}`
+
+  return { theme, reason, category, source }
 }
 
 /** The catalogs the model may quote: all 52 themes + all 37 families with their `when`. */
