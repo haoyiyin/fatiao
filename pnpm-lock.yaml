@@ -57,8 +57,8 @@ importers:
         specifier: ^0.18.9
         version: 0.18.13
       onnxruntime-node:
-        specifier: 1.23.2
-        version: 1.23.2
+        specifier: 1.24.1
+        version: 1.24.1
       pdfjs-dist:
         specifier: ^4.10.38
         version: 4.10.38
@@ -3247,11 +3247,11 @@ packages:
     resolution: {integrity: sha512-kbpaSSGJTWdAY5KPVeMOKXSrPtr8C8C7wodJbcsd51jRnmD+GZu8Y0VoU6Dm5Z4vWr0Ig/1NKuWRKf7j5aaYSg==}
     engines: {node: '>=6'}
 
-  onnxruntime-common@1.23.2:
-    resolution: {integrity: sha512-5LFsC9Dukzp2WV6kNHYLNzp8sT6V02IubLCbzw2Xd6X5GOlr65gAX6xiJwyi2URJol/s71gaQLC5F2C25AAR2w==}
+  onnxruntime-common@1.24.1:
+    resolution: {integrity: sha512-UnV15u4p4XxoIV+jFP4hXPsW93s3QrwLSpi20HUDYHoTfI4z4sjzex3L4XDOxGGZJ/M/catrwAG2go958UQq0w==}
 
-  onnxruntime-node@1.23.2:
-    resolution: {integrity: sha512-OBTsG0W8ddBVOeVVVychpVBS87A9YV5sa2hJ6lc025T97Le+J4v++PwSC4XFs1C62SWyNdof0Mh4KvnZgtt4aw==}
+  onnxruntime-node@1.24.1:
+    resolution: {integrity: sha512-Ex/oUXKdhDoxvlNxBT3oYtW0MH88yYpPlXQeVQUXpcJQmN24usd/8RCoPLN5kCHwDsiZ+nqsnjciyFRl423dQw==}
     os: [win32, darwin, linux]
 
   openai@6.26.0:
@@ -7913,13 +7913,13 @@ snapshots:
     dependencies:
       mimic-fn: 2.1.0
 
-  onnxruntime-common@1.23.2: {}
+  onnxruntime-common@1.24.1: {}
 
-  onnxruntime-node@1.23.2:
+  onnxruntime-node@1.24.1:
     dependencies:
       adm-zip: 0.5.18
       global-agent: 3.0.0
-      onnxruntime-common: 1.23.2
+      onnxruntime-common: 1.24.1
 
   openai@6.26.0(ws@8.21.3)(zod@4.4.3):
     optionalDependencies:

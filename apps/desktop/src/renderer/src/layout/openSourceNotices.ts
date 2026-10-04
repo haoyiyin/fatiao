@@ -74,7 +74,7 @@ export const OPEN_SOURCE_NOTICES: readonly OssNotice[] = [
   {
     name: 'onnxruntime-node',
     license: 'MIT',
-    note: 'local ONNX inference for the knowledge pack; onnxruntime-common (MIT) ships with it',
+    note: 'local ONNX inference for the knowledge pack; onnxruntime-node 1.24.1 ships with onnxruntime-common 1.24.1 (MIT)',
   },
   { name: 'tokenizers', license: 'Apache-2.0', note: 'tokenizer binding used by the knowledge pack embedder' },
   {

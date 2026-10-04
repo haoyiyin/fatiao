@@ -82,7 +82,7 @@ try {
 }
 if (ort) {
   check('onnxruntime-node loads from vendor/', typeof ort.InferenceSession?.create === 'function')
-  eq('onnxruntime-node version', ort.env.versions.node, '1.23.2')
+  eq('onnxruntime-node version', ort.env.versions.node, '1.24.1')
   const resolved = require.resolve(vendor.vendorPathFor('onnxruntime-node') + '/dist/index.js')
   check('ORT resolves inside the pack, not the host',
     resolved.startsWith(vendor.vendorDir), resolved)

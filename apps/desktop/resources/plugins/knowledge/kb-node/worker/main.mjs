@@ -86,7 +86,19 @@ async function shutdown(code) {
   } catch {
     /* best effort */
   }
-  process.exit(code)
+  // Exit NATURALLY — never process.exit().
+  //
+  // process.exit() runs C++ static destructors via __cxa_finalize_ranges BEFORE
+  // Node tears the environment down, so onnxruntime-node's static `Ort::Env` is
+  // destroyed after the static mutex it depends on → std::terminate → abort() →
+  // SIGABRT on macOS quit. (microsoft/onnxruntime#24579, fixed in ORT 1.24.1.)
+  // Setting exitCode and closing stdin lets the event loop drain on its own, so
+  // the env finalizer registered by the binding runs first and the teardown is
+  // clean. Do NOT reintroduce process.exit() here to "avoid a hang": a stuck
+  // handle is a bug to log, not to SIGKILL from inside the process — the parent
+  // client.mjs already owns the timeout SIGKILL escape hatch.
+  process.exitCode = code
+  process.stdin.destroy()
 }
 
 async function handle(msg) {

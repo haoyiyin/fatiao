@@ -179,7 +179,7 @@ vendor/tokenizers/LICENSE. Section 4 obligations (NOTICE retention) are met by t
 B. Model + native payloads (no model directory ships a standalone licence file, so this is the
 record; every file is pinned by sha256 in vendor/manifest.json)
 
-  onnxruntime-node 1.23.2 / onnxruntime-common 1.23.2 — MIT. Inference runtime; text ships at
+  onnxruntime-node 1.24.1 / onnxruntime-common 1.24.1 — MIT. Inference runtime; text ships at
     vendor/onnxruntime-node/LICENSE and vendor/onnxruntime-common/LICENSE.
   tokenizers 0.23.2 — Apache-2.0 (Rust binding; text at vendor/tokenizers/LICENSE).
   PP-OCRv4 (ch_PP-OCRv4_det_infer.onnx, ch_PP-OCRv4_rec_infer.onnx,

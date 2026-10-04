@@ -127,14 +127,14 @@ const MSVC_FILES = ['msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcrun
 // Tarball sha256 is verified before extraction; every staged file is hashed into the manifest.
 const NPM_PACKAGES = [
   {
-    name: 'onnxruntime-node', version: '1.23.2', dest: 'onnxruntime-node', prune: 'ort',
-    sha256: 'fe70e8de46560c57c2dfb7170770da32dbb21684504a5c904346c44a56e154f2',
-    tarball: 'https://registry.npmjs.org/onnxruntime-node/-/onnxruntime-node-1.23.2.tgz',
+    name: 'onnxruntime-node', version: '1.24.1', dest: 'onnxruntime-node', prune: 'ort',
+    sha256: '57181cf6e6e711b155c5b942d591fd63ded0b5de5c4922d51fd994e7f6ac2772',
+    tarball: 'https://registry.npmjs.org/onnxruntime-node/-/onnxruntime-node-1.24.1.tgz',
   },
   {
-    name: 'onnxruntime-common', version: '1.23.2', dest: 'onnxruntime-common', prune: 'none',
-    sha256: '5e8c5c969c1695e33d1810cfa5f593de8343de3eb1b6f561b42dd3dcf048d9be',
-    tarball: 'https://registry.npmjs.org/onnxruntime-common/-/onnxruntime-common-1.23.2.tgz',
+    name: 'onnxruntime-common', version: '1.24.1', dest: 'onnxruntime-common', prune: 'none',
+    sha256: '57bda861c35bc2359277befbe6ba50a5169d6c122c877ea36a67a03041880f2f',
+    tarball: 'https://registry.npmjs.org/onnxruntime-common/-/onnxruntime-common-1.24.1.tgz',
   },
   {
     name: 'tokenizers', version: '0.23.2', dest: 'tokenizers', prune: 'tokenizers',

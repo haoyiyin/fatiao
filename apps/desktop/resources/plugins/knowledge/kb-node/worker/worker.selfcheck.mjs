@@ -12,19 +12,34 @@
 //   3. killing the child rejects in-flight work with E_KB_WORKER_EXIT and the next
 //      call restarts it exactly once; dispose() kills and clears the handle;
 //   4. source guard: backend.js reaches the child (no createKnowledge in the
-//      factory) and client.mjs owns spawn + ELECTRON_RUN_AS_NODE.
+//      factory) and client.mjs owns spawn + ELECTRON_RUN_AS_NODE;
+//   5. every exit path (dispose / stdin EOF / SIGTERM / SIGINT / fatal boot) exits
+//      NATURALLY — the event loop drains (a beforeExit hook fires) instead of
+//      process.exit(), which is the macOS SIGABRT teardown bug. A negative control
+//      proves the discriminator can see the difference.
 
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { spawn } from 'node:child_process'
 import { openRemoteKnowledge, openClientCount } from './client.mjs'
 import { WORKER_EXIT } from './protocol.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 /** worker/ → kb-node/ → <pack> */
 const PACK_DIR = dirname(dirname(HERE))
+/** The worker entry the exit-path probes drive directly. */
+const MAIN = join(HERE, 'main.mjs')
+/** Scratch dir holding the `--import` hook for the exit-path probes. */
+const EXIT_PROBE_DIR = mkdtempSync(join(tmpdir(), 'fatiao-kb-worker-exit-'))
+
+// The hook is the discriminator: `beforeExit` fires only when the event loop
+// drains on its own. process.exit() tears the loop down and never emits it, so
+// "beforeExit fired" proves the worker exited NATURALLY (the whole point of the
+// macOS SIGABRT fix) instead of via the crash-triggering process.exit().
+const BEFORE_EXIT_HOOK = join(EXIT_PROBE_DIR, 'beforeExit.hook.mjs')
+writeFileSync(BEFORE_EXIT_HOOK, "process.on('beforeExit', () => { try { process.stderr.write('BEFOREEXIT') } catch {} })\n")
 
 let passed = 0
 let failed = 0
@@ -45,6 +60,61 @@ async function until(fn, timeoutMs = 30000) {
     await delay(10)
   }
   return fn()
+}
+
+/**
+ * Spawn `process.execPath` with a full argv, wait for its first line, fire
+ * `trigger`, and report how the process ended. The `--import` hook records
+ * whether the event loop drained naturally.
+ * @returns {Promise<{code:(number|null), signal:(string|null), beforeExit:boolean, timeout:boolean, out:string}>}
+ */
+async function probeRaw(fullArgv, trigger, { waitReady = true, readyTimeoutMs = 8000, exitTimeoutMs = 8000 } = {}) {
+  const child = spawn(process.execPath, fullArgv, {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+  })
+  let out = ''
+  let err = ''
+  child.stdout.setEncoding('utf8')
+  child.stderr.setEncoding('utf8')
+  child.stdout.on('data', (c) => { out += String(c) })
+  child.stderr.on('data', (c) => { err += String(c) })
+
+  // Attach the exit listener BEFORE awaiting readiness: a fast path (e.g. the
+  // fatal-boot exit) can exit while we are still waiting for the first line, and
+  // a listener attached afterwards would miss the event entirely.
+  const settled = new Promise((resolve) => {
+    let done = false
+    const killTimer = setTimeout(() => {
+      if (done) return
+      done = true
+      // Our own hard stop for the PROBE only (not the worker): a natural exit that
+      // never drains is exactly what this gate must catch, so fail it as a timeout.
+      try { child.kill('SIGKILL') } catch { /* already gone */ }
+      resolve({ code: child.exitCode, signal: child.signalCode, beforeExit: err.includes('BEFOREEXIT'), timeout: true, out })
+    }, exitTimeoutMs)
+    child.on('exit', (code, signal) => {
+      if (done) return
+      done = true
+      clearTimeout(killTimer)
+      resolve({ code, signal, beforeExit: err.includes('BEFOREEXIT'), timeout: false, out })
+    })
+  })
+
+  // Wait for the worker's first protocol line before firing the trigger, so the
+  // signal tests never race the boot.
+  const ready = waitReady ? await until(() => out.includes('"ready"') || out.includes('"fatal"'), readyTimeoutMs) : true
+
+  if (ready) await trigger(child)
+  return settled
+}
+
+/**
+ * Drive the worker entry (`main.mjs`) as `client.mjs` does.
+ * @returns {Promise<{code:(number|null), signal:(string|null), beforeExit:boolean, timeout:boolean, out:string}>}
+ */
+async function probeExit(argv, trigger, opts) {
+  return probeRaw(['--import', BEFORE_EXIT_HOOK, MAIN, ...argv], trigger, opts)
 }
 
 /** A markdown file of ~`bytes` bytes with stable, searchable tokens. */
@@ -76,6 +146,15 @@ try {
   const clientSrc = readFileSync(join(HERE, 'client.mjs'), 'utf8')
   check('client.mjs spawns the child', clientSrc.includes('spawn('))
   check('client.mjs sets ELECTRON_RUN_AS_NODE', clientSrc.includes('ELECTRON_RUN_AS_NODE'))
+  check('client.mjs keeps the timeout SIGKILL escape hatch', clientSrc.includes("child.kill('SIGKILL')"))
+
+  const mainSrc = readFileSync(MAIN, 'utf8')
+  // Strip comments so the prose in shutdown() explaining WHY process.exit is
+  // banned does not trip the guard.
+  const mainCode = mainSrc.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:])\/\/[^\n]*/g, '$1 ')
+  check('main.mjs shutdown never calls process.exit(', !/process\.exit\s*\(/.test(mainCode))
+  check('main.mjs shutdown sets process.exitCode + closes stdin',
+    mainCode.includes('process.exitCode = code') && mainCode.includes('process.stdin.destroy()'))
 
   const progress = []
   rt = await openRemoteKnowledge({
@@ -171,6 +250,41 @@ try {
   }
   check('calls after dispose fail closed', disposedErr === WORKER_EXIT, { disposedErr })
   rt = null
+
+  // ── 4. exit paths exit NATURALLY (never via process.exit) ─────────────────
+  // Regression lock for the macOS SIGABRT: shutdown() must let the event loop
+  // drain (→ ORT's env finalizer runs first) instead of process.exit(), which
+  // runs C++ static destructors too early. `beforeExit` is the discriminator —
+  // it fires ONLY on a natural drain, so a future process.exit() reintroduction
+  // turns these red. NEGATIVE CONTROL below proves the probe can actually see it.
+  const exitRoot = mkdtempSync(join(tmpdir(), 'fatiao-kb-worker-exitdata-'))
+  const dirArg = ['--pack-dir', PACK_DIR, '--data-root', exitRoot]
+  const exitPaths = [
+    ['dispose request', dirArg, (child) => child.stdin.write(JSON.stringify({ id: 1, method: 'dispose' }) + '\n')],
+    ['stdin EOF', dirArg, (child) => child.stdin.end()],
+    ['SIGTERM', dirArg, (child) => child.kill('SIGTERM')],
+    ['SIGINT', dirArg, (child) => child.kill('SIGINT')],
+    ['fatal boot error', ['--pack-dir', PACK_DIR], () => {}],
+  ]
+  for (const [label, argv, trigger] of exitPaths) {
+    const expectedCode = label === 'fatal boot error' ? 1 : 0
+    const res = await probeExit(argv, trigger)
+    check(`exit path "${label}": exits naturally (event loop drained, not process.exit)`, res.beforeExit === true, res)
+    check(`exit path "${label}": exit code ${expectedCode}`, res.timeout === false && res.code === expectedCode && res.signal === null, {
+      code: res.code,
+      signal: res.signal,
+      timeout: res.timeout,
+    })
+  }
+  rmSync(exitRoot, { recursive: true, force: true })
+
+  // NEGATIVE CONTROL: with process.exit the hook must stay silent. If THIS ever
+  // reports beforeExit=true, the discriminator is broken (not the worker) and the
+  // natural-exit checks above would be worthless.
+  {
+    const control = await probeRaw(['--import', BEFORE_EXIT_HOOK, '-e', 'process.exit(0)'], () => {}, { waitReady: false })
+    check('negative control: process.exit() does NOT emit beforeExit', control.beforeExit === false, control)
+  }
 } finally {
   if (rt) {
     try { await rt.dispose() } catch { /* best effort */ }
@@ -178,6 +292,7 @@ try {
   delete process.env.FATIAO_KB_EMBED_STUB
   rmSync(root, { recursive: true, force: true })
   rmSync(files, { recursive: true, force: true })
+  rmSync(EXIT_PROBE_DIR, { recursive: true, force: true })
 }
 
 console.log(failed === 0 ? `worker: all passed (${passed})` : `worker: ${failed} failed, ${passed} passed`)
