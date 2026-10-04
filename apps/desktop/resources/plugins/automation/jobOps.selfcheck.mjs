@@ -128,6 +128,45 @@ try {
   ensureSessionResult = undefined
   agentRunResult = undefined
 
+  // ── Race: a heal must not finalize an in-flight claim (macos-arm64-F7-1) ──
+  // fireAgentJob claims a 'running' row then awaits agentRun; the 15s tick (and
+  // the app-ready heal) run healStalePluginRuns mid-flight. Before the fix, heal
+  // flipped the still-running claim to fail, so the finalizer found no running
+  // row and APPENDED a second terminal row — one run → fail + ok, same at/sess.
+  {
+    let resolveRun
+    const slowRun = new Promise((r) => { resolveRun = r })
+    agentRunResult = slowRun
+    const raceJob = await call('upsertJob', {
+      kind: 'agent', goal: 'race run', schedule: { kind: 'interval', intervalMs: 120000 },
+    })
+    const firing = fireAgentJob(raceJob.id, { force: true })
+    // Wait for the 'running' claim to land, then heal while agentRun is parked.
+    for (let i = 0; i < 200; i += 1) {
+      const row = await call('getPluginJob', { id: raceJob.id })
+      if (row.runs.some((r) => r.status === 'running')) break
+      await new Promise((r) => setTimeout(r, 5))
+    }
+    await call('healStalePluginRuns', {})
+    resolveRun({ ok: true })
+    await firing
+    const rows = (await call('getPluginJob', { id: raceJob.id })).runs
+    const terminal = rows.filter((r) => r.status !== 'running')
+    const terminalByRun = new Map()
+    for (const r of rows) {
+      if (r.status === 'running') continue
+      const key = `${r.at}|${r.sessionId ?? ''}`
+      terminalByRun.set(key, (terminalByRun.get(key) ?? 0) + 1)
+    }
+    check(
+      'slow run healed mid-flight yields exactly one terminal row',
+      terminal.length === 1 && terminal[0].status === 'ok' && rows.length === 1 &&
+        [...terminalByRun.values()].every((n) => n <= 1),
+    )
+    agentRunResult = undefined
+    await call('removeJob', { id: raceJob.id })
+  }
+
   // Manual trigger: force-run a DISABLED job now (bypasses enabled + schedule).
   {
     const offJob = await call('upsertJob', {

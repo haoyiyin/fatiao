@@ -392,6 +392,13 @@ function recordPluginRun(jobId, run) {
 /** Crash/restart leaves claim rows status=running forever — flip to fail. */
 function healStalePluginRuns() {
   for (const job of listPluginJobs()) {
+    // A job whose run is still in flight has a legitimately 'running' claim:
+    // fireAgentJob added the id to inFlightPlugin and is awaiting agentRun,
+    // which can outlive a tick (or the app-ready heal). Flipping that claim to
+    // 'fail' here makes the finalizer miss its match and append a SECOND
+    // terminal row for one run (fail + ok, same at/session). Crash recovery
+    // still works because a fresh process has an empty inFlightPlugin.
+    if (inFlightPlugin.has(job.id)) continue
     if (!job.runs?.some((r) => r.status === 'running')) continue
     const runs = job.runs.map((r) => (r.status === 'running' ? { ...r, status: 'fail' } : r))
     patchPluginJob(job.id, { runs: capPluginRuns(runs), lastStatus: 'fail' })
