@@ -126,9 +126,11 @@ Notes that save a debugging session:
   serialise their own LLM calls.
 - `agentRun({sessionId, goal, modelOverride?, permissionMode?, attachments?, skillPaths?, callerSlug?})` runs a full agent turn for a session
   (streaming, tools, queue). Use it when you want the app's own chat surface to do the work.
-  `permissionMode` = `{approvals: 'auto' | 'skip'}` — that ONE run's tool-approval policy (omit it and the
-  user's global setting applies). An unattended run must pass `{approvals:'auto'}`: a channel peer or a
-  scheduled job can never answer an approval card, so the pack pre-authorises the turn it starts.
+  `permissionMode` = `{approvals: 'auto' | 'skip'}` — that ONE run's tool-approval policy. **Omit it and the
+  run gets `'auto'`** (a pack-started run does not inherit the composer's setting), which is what an
+  unattended run wants: the gate stays on, a safe in-workspace call is auto-allowed because nobody could
+  answer anyway, and an irreversible or outside-the-workspace call is denied fail-closed. `'skip'`
+  (composer 跳过 / yolo) turns the gate OFF entirely — pass it only when the pack means it.
   `attachments` = `{name, relPath, size?}[]`, staged **by your pack**: write the bytes to
   `<ensureSessionDir(...).absolutePath>/uploads/<name>` and pass `relPath` **relative to the session dir**
   (`uploads/<name>`). The host inlines small text files into the goal, appends its own
