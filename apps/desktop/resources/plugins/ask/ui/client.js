@@ -56,24 +56,6 @@ return (ctx) => {
   const yesText = () => (t('plugin.ask.btnYes') || 'Yes')
   const noText = () => (t('plugin.ask.btnNo') || 'No')
   const typeSomethingText = () => (t('plugin.ask.typeSomething') || 'Type something…')
-  // M1b confirmation card (tool approval): three info lines + three buttons.
-  const approveText = () => (t('plugin.ask.approve') || 'Approve')
-  const denyText = () => (t('plugin.ask.deny') || 'Deny')
-  const alwaysText = () => (t('plugin.ask.always') || "Don't ask again for this kind")
-  const whatText = () => (t('plugin.ask.approvalWhat') || 'What it does')
-  const whyText = () => (t('plugin.ask.approvalWhy') || "Why you're asked")
-  const impactText = () => (t('plugin.ask.approvalImpact') || 'Impact')
-  const revText = (rec) =>
-    rec === 'recoverable'
-      ? (t('plugin.ask.recoverable') || 'Reversible')
-      : rec === 'irreversible'
-        ? (t('plugin.ask.irreversible') || 'Not reversible')
-        : (t('plugin.ask.unknownReversibility') || 'Reversibility unknown')
-  const scopeText = (inWorkspace) =>
-    inWorkspace === true
-      ? (t('plugin.ask.inWorkspace') || 'inside the workspace')
-      : (t('plugin.ask.outsideWorkspace') || 'outside the workspace')
-
   const answer = (ask, value) => {
     if (typeof api.agentAnswer === 'function') {
       api.agentAnswer({ requestId: ask.requestId, value: value == null ? null : value })
@@ -97,10 +79,6 @@ return (ctx) => {
           ? payload.options.filter((o) => typeof o === 'string')
           : [],
         placeholder: typeof payload.placeholder === 'string' ? payload.placeholder : '',
-        // M1b: the tool-approval confirmation view (what / why / impact), sent
-        // whole by the host. approvalCopy.ts owns the wording — deterministic,
-        // no model call, paths already abbreviated.
-        approval: payload.approval && typeof payload.approval === 'object' ? payload.approval : null,
         sessionId: payload.sessionId != null ? String(payload.sessionId) : null,
       }
       pending.push(item)
@@ -138,59 +116,7 @@ return (ctx) => {
       )
     }
 
-    if (ask.approval) {
-      // M1b — the tool-approval confirmation card: "what" / "why" / "impact",
-      // then 批准 / 拒绝 (and 这类以后别问 when the choice can persist). The
-      // third button is shown only when the SERVER says the project-scope write
-      // is possible (`canRemember`): a shape-less `uncovered` call has no
-      // concrete rule id, `rememberApproval` refuses it, and clicking would be a
-      // silent no-op (Wave 5). An event without the flag (older/raw) falls back
-      // to the recoverability check.
-      const ap = ask.approval
-      const showRemember = ap.canRemember === true || (ap.canRemember === undefined && ap.recoverability === 'recoverable')
-      const infoRow = (key, label, value) =>
-        React.createElement(
-          'div',
-          { key, style: { marginBottom: 4, whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-word' } },
-          React.createElement('span', { style: { color: 'var(--ft-text-muted, #888)' } }, label + '：'),
-          React.createElement('span', null, value),
-        )
-      // 「要做什么」— the host sends a deterministic verb + ABBREVIATED target
-      // (approvalCopy.ts): no model round-trip, so there is nothing to wait for
-      // and no placeholder state to clear.
-      const whatValue = ap.action || ''
-      // 「为什么问你」— the RISK of the action, sent by the host (also Chinese).
-      // The English rule label/id stay out of the card: internal vocabulary.
-      const whyParts = []
-      if (ap.rationale) whyParts.push(ap.rationale)
-      const whyValue = whyParts.length ? whyParts.join(' — ') : null
-      const impactParts = []
-      if (Array.isArray(ap.paths) && ap.paths.length) impactParts.push(ap.paths.join(', '))
-      if (Array.isArray(ap.hosts) && ap.hosts.length) impactParts.push(ap.hosts.join(', '))
-      impactParts.push(revText(ap.recoverability))
-      impactParts.push(scopeText(ap.inWorkspace))
-      children.push(
-        React.createElement(
-          'div',
-          { key: 'apinfo', style: { marginBottom: 8 } },
-          infoRow('what', whatText(), whatValue),
-          whyValue ? infoRow('why', whyText(), whyValue) : null,
-          infoRow('impact', impactText(), impactParts.join(' · ')),
-        ),
-      )
-      const apBtns = [
-        React.createElement(antd.Button, { key: 'approve', type: 'primary', style: dockBtnStyle, onClick: () => answer(ask, 'approve') }, approveText()),
-        React.createElement(antd.Button, { key: 'deny', style: dockBtnStyle, onClick: () => answer(ask, 'deny') }, denyText()),
-      ]
-      if (showRemember) {
-        apBtns.push(
-          React.createElement(antd.Button, { key: 'always', style: dockBtnStyle, onClick: () => answer(ask, 'always') }, alwaysText()),
-        )
-      }
-      children.push(
-        React.createElement('div', { key: 'apbtns', style: { display: 'flex', flexWrap: 'wrap', gap: 8 } }, ...apBtns),
-      )
-    } else if (ask.askKind === 'confirm') {
+    if (ask.askKind === 'confirm') {
       children.push(
         React.createElement(
           'div',
