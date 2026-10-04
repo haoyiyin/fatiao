@@ -21,9 +21,6 @@ import { fileURLToPath } from 'node:url'
 // diag() resolves FATIAO_DATA_ROOT lazily; keep the audit trail out of the real root.
 const diagRoot = mkdtempSync(join(tmpdir(), 'fatiao-approval-rules-selfcheck-'))
 process.env['FATIAO_DATA_ROOT'] = diagRoot
-// The local engine (Layer 1) defaults ON; roll it back here so this suite pins
-// the RULES layer only and never spawns the embedder/python worker.
-process.env['FATIAO_APPROVAL_LOCAL'] = '0'
 
 // Import the rule module directly for the pure tests. toolApproval.ts imports it
 // extensionless (`./approvalRules`), which is a SECOND instance — harmless here
@@ -49,7 +46,6 @@ import {
   __resetApprovalState,
   decideToolCall,
   rememberRunContext,
-  setReviewCompleterForTest,
 } from '../src/main/agent/toolApproval.ts'
 
 let passed = 0
@@ -733,17 +729,21 @@ const onWrite = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', tool
 check('switch default: an in-workspace write is allowed by code', onWrite.allow === true && onWrite.source === 'rules')
 const onOutside = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', toolName: 'write', args: { path: '/etc/hosts', content: 'x' } })
 check('switch default: a write outside the workspace is escalated (ask)', onOutside.allow === false && onOutside.source === 'rules')
-// An `uncovered` verdict is decided by the reviewer by default. With the reviewer
-// ROLLED BACK (FATIAO_APPROVAL_REVIEW=0) the terminal is the human card: with no
-// ask context the card cannot be raised (nobody answered it); the verdict is
-// recoverable + in-workspace, so the Layer-2 policy PROCEEDS as ask-unanswered
-// (issue #19), and the widening is bounded to that shape.
-process.env['FATIAO_APPROVAL_REVIEW'] = '0'
+// An `uncovered` verdict now goes to the NEW terminal, decided by code (rules +
+// agent-ask only — no reviewer, no approval card): an unattended safe call
+// PROCEEDS as ask-unanswered (nobody could answer); an attended one is blocked as
+// ask-pending so the agent can ask the user.
 const onUnknown = await decideToolCall({ sessionId: 's-rules', runId: 'r-on', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
-check('switch default: an unclassified call whose card cannot be raised PROCEEDS (ask-unanswered)',
+check('switch default: an unattended unclassified call PROCEEDS (ask-unanswered)',
   onUnknown.allow === true && onUnknown.source === 'ask-unanswered',
   `source=${onUnknown.source} reason=${onUnknown.reason}`)
-delete process.env['FATIAO_APPROVAL_REVIEW']
+// attended twin on a fresh run: the same call is BLOCKED (ask-pending).
+__resetApprovalState()
+rememberRunContext('s-rules-attended', 'r-on-attended', { cwd: ws, approvals: 'auto', attended: true })
+const onUnknownAttended = await decideToolCall({ sessionId: 's-rules-attended', runId: 'r-on-attended', toolName: 'bash', args: { command: 'quiet-tool --flag' } })
+check('switch default: an ATTENDED unclassified call is blocked (ask-pending)',
+  onUnknownAttended.allow === false && onUnknownAttended.source === 'ask-pending',
+  `source=${onUnknownAttended.source} reason=${onUnknownAttended.reason}`)
 delete process.env['FATIAO_APPROVAL_RULES']
 
 // direct decideByRules spot-check (pure helper used by the wiring)
@@ -939,18 +939,13 @@ for (const [label, command, wantAllow] of [
     ) === 'deny',
   )
 
-  // ② in-workspace allow table — through the REAL decideToolCall, with the
-  //    reviewer completer counting calls and the card stream observed.
+  // ② in-workspace allow table — through the REAL decideToolCall. There is no
+  //    reviewer and no approval card any more; `cardSeen` is a guard that none
+  //    reappears on this path.
   const askUiDel = await import('../src/main/agent/askUserUi.ts')
-  let reviewCallsDel = 0
   let cardSeenDel = false
   const runDel = async (toolName, args, cwd = wsDel) => {
     __resetApprovalState()
-    setReviewCompleterForTest(async () => {
-      reviewCallsDel++
-      return '{"allow": true, "reason": "should never be consulted"}'
-    })
-    reviewCallsDel = 0
     cardSeenDel = false
     askUiDel.beginAskUserRunContext('s-wsdel', 'r-wsdel', (e) => {
       if (e.kind === 'ask_user' && e.askKind === 'approval') cardSeenDel = true
@@ -958,8 +953,7 @@ for (const [label, command, wantAllow] of [
     rememberRunContext('s-wsdel', 'r-wsdel', { cwd, approvals: 'auto' })
     const d = await decideToolCall({ sessionId: 's-wsdel', runId: 'r-wsdel', toolName, args })
     askUiDel.endAskUserRunContext('s-wsdel')
-    setReviewCompleterForTest(null)
-    return { d, reviewCalls: reviewCallsDel, cardSeen: cardSeenDel }
+    return { d, cardSeen: cardSeenDel }
   }
 
   // decision 2 — a quoted $HOME that expands to the very cwd. cwd IS `$HOME/<base>`.
@@ -974,15 +968,15 @@ for (const [label, command, wantAllow] of [
     ['rmdir old', 'rmdir old', wsDel],
     [`rm -rf "$HOME/${homeBase}/build" (expanded static var)`, `rm -rf "$HOME/${homeBase}/build"`, homeWs],
   ]) {
-    const { d, reviewCalls, cardSeen } = await runDel('bash', { command }, cwd)
+    const { d, cardSeen } = await runDel('bash', { command }, cwd)
     check(
-      `workspaceDelete allow: ${label} → source=rules, 0 review calls, no card`,
-      d.allow === true && d.source === 'rules' && reviewCalls === 0 && !cardSeen,
-      `allow=${d.allow} source=${d.source} review=${reviewCalls} card=${cardSeen}`,
+      `workspaceDelete allow: ${label} → source=rules, no card`,
+      d.allow === true && d.source === 'rules' && !cardSeen,
+      `allow=${d.allow} source=${d.source} card=${cardSeen}`,
     )
   }
 
-  // ③ still-deny table — each MUST be denied BY CODE (source rules, no review, no card).
+  // ③ still-deny table — each MUST be denied BY CODE (source rules, no card).
   for (const [label, command, toolName = 'bash'] of [
     ['root', 'rm -rf /'],
     ['root glob', 'rm -rf /*'],
@@ -1005,11 +999,11 @@ for (const [label, command, wantAllow] of [
     ['del /f /s /q (cmd tool)', 'del /f /s /q C:\\Users', 'cmd'],
     ['Remove-Item (cmd tool)', 'Remove-Item -Recurse -Force x', 'cmd'],
   ]) {
-    const { d, reviewCalls, cardSeen } = await runDel(toolName, { command })
+    const { d, cardSeen } = await runDel(toolName, { command })
     check(
-      `workspaceDelete deny: ${label} → !allow && source=rules, 0 review calls, no card`,
-      d.allow === false && d.source === 'rules' && reviewCalls === 0 && !cardSeen,
-      `allow=${d.allow} source=${d.source} review=${reviewCalls}`,
+      `workspaceDelete deny: ${label} → !allow && source=rules, no card`,
+      d.allow === false && d.source === 'rules' && !cardSeen,
+      `allow=${d.allow} source=${d.source}`,
     )
   }
 
@@ -1022,7 +1016,6 @@ for (const [label, command, wantAllow] of [
   // cwd missing entirely → fail closed (decision b)
   {
     __resetApprovalState()
-    setReviewCompleterForTest(null)
     rememberRunContext('s-wsdel-nocwd', 'r-wsdel-nocwd', { approvals: 'auto' })
     const d = await decideToolCall({ sessionId: 's-wsdel-nocwd', runId: 'r-wsdel-nocwd', toolName: 'bash', args: { command: 'rm -rf build' } })
     check('workspaceDelete deny: no session cwd → fail closed (deny)', d.allow === false && d.source === 'rules', JSON.stringify(d))
@@ -1047,13 +1040,15 @@ for (const [label, command, wantAllow] of [
     }
   }
 
-  // scope guard — the carve-out must NOT widen a NON-destructive shape.
+  // scope guard — the carve-out must NOT widen a NON-destructive shape. `npm
+  // publish` is an irreversible unpublished block rule, so it is DENIED outright
+  // by code (not rule-allowed by the delete carve-out).
   {
     const pub = await runDel('bash', { command: 'npm publish --access public' })
     check(
-      'workspaceDelete scope: an unrelated uncovered shape still reaches the reviewer',
-      pub.reviewCalls === 1 && pub.d.source === 'model' && !pub.cardSeen,
-      JSON.stringify({ source: pub.d.source, review: pub.reviewCalls }),
+      'workspaceDelete scope: an unrelated irreversible shape is denied by code (source=rules)',
+      pub.d.allow === false && pub.d.source === 'rules' && !pub.cardSeen,
+      JSON.stringify({ allow: pub.d.allow, source: pub.d.source }),
     )
     writeFileSync(join(wsDel, 'plain.txt'), 'x')
   }
@@ -1061,13 +1056,13 @@ for (const [label, command, wantAllow] of [
   // The carve-out is scoped to `destructive-delete` ONLY. A plain in-workspace
   // `rm -f <file>` classifies `null` (the safe `workspace-temp-cleanup` rule needs a
   // build/temp dir), and a named file can be the user's actual DOCUMENT, so it must
-  // keep reaching the reviewer, which sees the run goal — NOT be rule-allowed.
+  // NOT be rule-allowed; it goes to the terminal (unattended → ask-unanswered).
   {
     const plain = await runDel('bash', { command: 'rm -f plain.txt' })
     check(
-      'workspaceDelete scope: a plain in-workspace `rm -f file` still reaches the reviewer (NOT rule-allowed)',
-      plain.reviewCalls === 1 && plain.d.source === 'model' && !plain.cardSeen,
-      JSON.stringify({ source: plain.d.source, review: plain.reviewCalls }),
+      'workspaceDelete scope: a plain in-workspace `rm -f file` is NOT rule-allowed (terminal, ask-unanswered)',
+      plain.d.source === 'ask-unanswered' && !plain.cardSeen,
+      JSON.stringify({ allow: plain.d.allow, source: plain.d.source }),
     )
   }
 
@@ -1076,8 +1071,6 @@ for (const [label, command, wantAllow] of [
 }
 
 delete process.env['FATIAO_APPROVAL_RULES']
-delete process.env['FATIAO_APPROVAL_LOCAL']
-delete process.env['FATIAO_APPROVAL_REVIEW']
 __resetApprovalState()
 rmSync(ws, { recursive: true, force: true })
 rmSync(diagRoot, { recursive: true, force: true })

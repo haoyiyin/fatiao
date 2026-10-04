@@ -1,0 +1,282 @@
+/**
+ * `deck.*` host tool surface (L1) — the product path for the fatiao-slides skill.
+ *
+ * Five actions: status / scaffold / check / render / finalize. They run in the Electron main process
+ * (unsandboxed), which is the whole point: the old path shelled out to Python and a system browser,
+ * neither of which the deck runtime may rely on. `status` is meant to be called first and, when it
+ * reports `degraded:true`, the skill reports once and stops (G2) rather than re-trying via shell.
+ *
+ * Registered like the other static Stage-1 host tools; the names are mirrored in
+ * `agent/bridgePolicy.ts` STAGE1_FREE_TOOLS so the sandbox worker seat can see them too.
+ */
+import { z } from 'zod'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import type { Observation, ToolDef } from './types'
+import { register, isRegistered } from './registry'
+import { getCurrentAgentSessionId } from '../agent/runContext'
+import { resolveSessionCwd } from '../session/store'
+import { runGates } from './deck/gates'
+import { renderDeck } from './deck/render'
+import { finalizeCheck } from './deck/finalize'
+import { deckStatus } from './deck/status'
+import { planPages, pickTheme } from './deck/plan'
+import { scaffoldHtml } from './deck/scaffold'
+import { resolveSkillRoot } from './deck/catalog'
+
+const DEFAULT_CANVAS = { w: 1920, h: 1080 }
+const MAX_DECK_BYTES = 8 * 1024 * 1024
+
+interface SessionCtx {
+  sessionId: string
+  dataRoot: string
+  cwd: string
+}
+
+function sessionCtx(): { ok: true; ctx: SessionCtx } | { ok: false; observation: Observation } {
+  const sid = getCurrentAgentSessionId()
+  const dataRoot = process.env['FATIAO_DATA_ROOT'] ?? ''
+  if (!sid || !dataRoot) {
+    return { ok: false, observation: { ok: false, message: 'deck tool needs a session context (E_SESSION_CONTEXT)' } }
+  }
+  try {
+    return { ok: true, ctx: { sessionId: sid, dataRoot, cwd: resolveSessionCwd(sid, dataRoot) } }
+  } catch (e) {
+    return { ok: false, observation: { ok: false, message: `session cwd unavailable: ${e instanceof Error ? e.message : String(e)}` } }
+  }
+}
+
+/** Resolve a user-supplied relative path inside the session cwd (fail-closed on escape). */
+function resolveInsideCwd(cwd: string, rel: string): { ok: true; abs: string; rel: string } | { ok: false; message: string } {
+  const abs = resolve(cwd, rel)
+  const r = relative(cwd, abs)
+  // '' (the cwd itself, e.g. outDir '.'), '..' and absolute are all decided here; the deck-file
+  // caller passes a file path so '' would fail later at readFileSync (EISDIR), never escape.
+  if (r.startsWith('..') || isAbsolute(r)) {
+    return { ok: false, message: `path must stay inside the session workspace (cwd=${cwd} path=${rel})` }
+  }
+  return { ok: true, abs, rel: r ? r.replace(/\\/g, '/') : '.' }
+}
+
+function readDeck(abs: string): { ok: true; html: string } | { ok: false; message: string } {
+  try {
+    if (!existsSync(abs) || !statSync(abs).isFile()) return { ok: false, message: `deck file not found: ${abs}` }
+    const size = statSync(abs).size
+    if (size === 0) return { ok: false, message: `deck file is empty: ${abs}` }
+    if (size > MAX_DECK_BYTES) return { ok: false, message: `deck file is too large (${size} bytes)` }
+    return { ok: true, html: readFileSync(abs, 'utf-8') }
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+function countFindings(findings: { severity: string }[]): { blocker: number; major: number; minor: number; note: number } {
+  const out = { blocker: 0, major: 0, minor: 0, note: 0 }
+  for (const f of findings) {
+    if (f.severity === 'blocker') out.blocker++
+    else if (f.severity === 'major') out.major++
+    else if (f.severity === 'minor') out.minor++
+    else out.note++
+  }
+  return out
+}
+
+// ── deck.status ──
+
+const StatusSchema = z.object({})
+
+const statusTool: ToolDef = {
+  name: 'deck.status',
+  timeoutMs: 30_000,
+  description:
+    'Check the slide engine before building a deck. Reports whether the in-app renderer is available, where the slide skill lives, and how many themes/families exist. Never throws. / 构建幻灯片前先调用：报告内置渲染引擎是否可用、技能目录与主题/版式数量。失败也返回结果（degraded:true）。',
+  schema: StatusSchema,
+  fn: async (): Promise<Observation> => {
+    try {
+      return { ok: true, value: await deckStatus() }
+    } catch (e) {
+      // The contract is "report, never throw": a thrown tool call is what makes the model try
+      // another route. SKILL.md's hard rule covers ok:false the same way as degraded:true.
+      return { ok: false, message: `deck.status: ${e instanceof Error ? e.message : String(e)}` }
+    }
+  },
+}
+
+// ── deck.scaffold ──
+
+const ScaffoldSchema = z.object({
+  path: z.string().min(1).max(512).describe('output HTML path relative to the session workspace, e.g. slides.html'),
+  brief: z.string().min(1).max(4000).describe("the user's slide request, verbatim"),
+  audience: z.enum(['tech-share', 'exec', 'pitch', 'editorial', 'social', 'academic', 'cyber']).optional(),
+  pageCount: z.number().int().min(6).max(24).optional(),
+})
+
+const scaffoldTool: ToolDef = {
+  name: 'deck.scaffold',
+  timeoutMs: 60_000,
+  description:
+    'Create a starter deck HTML (single file, 1920x1080, self-contained) from a brief, choosing layout families and a theme from the full catalog. Writes the file into the session workspace. / 依据需求生成起步幻灯片 HTML（单文件、1920x1080、内容驱动选版式与主题），写入会话工作目录。',
+  schema: ScaffoldSchema,
+  fn: async (args): Promise<Observation> => {
+    const { path, brief, audience, pageCount } = args as z.infer<typeof ScaffoldSchema>
+    const ctxRes = sessionCtx()
+    if (!ctxRes.ok) return ctxRes.observation
+    const { cwd } = ctxRes.ctx
+    const target = resolveInsideCwd(cwd, path)
+    if (!target.ok) return { ok: false, message: `deck.scaffold: ${target.message}` }
+    const skillRoot = resolveSkillRoot()
+    if (!skillRoot || !existsSync(join(skillRoot, 'assets', 'base.css'))) {
+      return { ok: false, message: 'deck.scaffold: slide skill assets not found (is fatiao-slides installed?)' }
+    }
+    const plan = planPages({ brief, audience, pageCount }, { cwd })
+    const theme = pickTheme({ brief, audience }, { cwd })
+    const { html, inlined } = scaffoldHtml(plan, theme.theme, { skillRoot })
+    mkdirSync(dirname(target.abs), { recursive: true })
+    writeFileSync(target.abs, html, 'utf-8')
+    return {
+      ok: true,
+      value: {
+        path: target.rel,
+        theme: theme.theme,
+        themeReason: theme.reason,
+        rotation: { index: theme.rotationIndex, total: theme.rotationTotal },
+        pages: plan.map((p) => ({ role: p.role, family: p.family, headline: p.headline })),
+        inlined,
+        bytes: Buffer.byteLength(html, 'utf-8'),
+      },
+    }
+  },
+}
+
+// ── deck.check ──
+
+const CheckSchema = z.object({
+  path: z.string().min(1).max(512).describe('deck HTML path relative to the session workspace'),
+})
+
+const checkTool: ToolDef = {
+  name: 'deck.check',
+  timeoutMs: 180_000,
+  description:
+    'Lint a deck HTML: structure/structure rules + computed contrast, type scale, Chinese typography, overflow and diversity. Returns findings; fix them before rendering. / 检查幻灯片：结构规则 + 对比度/字号/中文排版/溢出/多样性。返回问题清单，渲染前先修。',
+  schema: CheckSchema,
+  fn: async (args): Promise<Observation> => {
+    const { path } = args as z.infer<typeof CheckSchema>
+    const ctxRes = sessionCtx()
+    if (!ctxRes.ok) return ctxRes.observation
+    const { cwd } = ctxRes.ctx
+    const target = resolveInsideCwd(cwd, path)
+    if (!target.ok) return { ok: false, message: `deck.check: ${target.message}` }
+    const read = readDeck(target.abs)
+    if (!read.ok) return { ok: false, message: `deck.check: ${read.message}` }
+    const result = await runGates(read.html, { canvas: DEFAULT_CANVAS })
+    const counts = countFindings(result.findings)
+    if (result.degraded) {
+      return {
+        ok: false,
+        message: `deck.check: render engine unavailable (${result.reason ?? 'unknown'}). Report this once and stop — do not fall back to shell/python. Static findings: ${JSON.stringify(result.findings)}`,
+      }
+    }
+    return {
+      ok: true,
+      value: {
+        path: target.rel,
+        pages: result.pages.length,
+        findings: result.findings,
+        counts,
+        ok: counts.blocker === 0 && counts.major === 0,
+      },
+    }
+  },
+}
+
+// ── deck.render ──
+
+const RenderSchema = z.object({
+  path: z.string().min(1).max(512).describe('deck HTML path relative to the session workspace'),
+  outDir: z.string().min(1).max(512).optional().describe('workspace-relative output root (default: the deck file folder)'),
+})
+
+const renderTool: ToolDef = {
+  name: 'deck.render',
+  timeoutMs: 300_000,
+  description:
+    'Render every page to PNG with the in-app Chromium and write .review/render.json evidence. Offscreen, no external browser. / 用内置 Chromium 逐页渲染 PNG 并写入 .review/render.json 证据，不启动外部浏览器。',
+  schema: RenderSchema,
+  fn: async (args): Promise<Observation> => {
+    const { path, outDir } = args as z.infer<typeof RenderSchema>
+    const ctxRes = sessionCtx()
+    if (!ctxRes.ok) return ctxRes.observation
+    const { cwd } = ctxRes.ctx
+    const target = resolveInsideCwd(cwd, path)
+    if (!target.ok) return { ok: false, message: `deck.render: ${target.message}` }
+    const rootRel = outDir ?? dirname(target.rel)
+    const root = resolveInsideCwd(cwd, rootRel || '.')
+    if (!root.ok) return { ok: false, message: `deck.render: ${root.message}` }
+    const read = readDeck(target.abs)
+    if (!read.ok) return { ok: false, message: `deck.render: ${read.message}` }
+    const result = await renderDeck(read.html, { outDir: root.abs, canvas: DEFAULT_CANVAS })
+    if (result.degraded) {
+      return {
+        ok: false,
+        message: `deck.render: render engine unavailable (${result.reason ?? 'unknown'}). Report this once and stop — do not fall back to shell/python.`,
+      }
+    }
+    const findings = result.pages.flatMap((p) => p.findings)
+    return {
+      ok: true,
+      value: {
+        path: target.rel,
+        outDir: root.rel || '.',
+        reviewDir: join(root.rel || '.', '.review').replace(/\\/g, '/'),
+        pages: result.pages.map((p) => ({ page: p.page, png: p.png, pngSha1: p.pngSha1, pngBytes: p.pngBytes, findings: p.findings.length })),
+        deckSha: result.deckSha,
+        seconds: result.seconds,
+        findings,
+        counts: countFindings(findings),
+      },
+    }
+  },
+}
+
+// ── deck.finalize ──
+
+const FinalizeSchema = z.object({
+  path: z.string().min(1).max(512).describe('deck HTML path relative to the session workspace'),
+  outDir: z.string().min(1).max(512).optional().describe('workspace-relative output root (default: the deck file folder)'),
+})
+
+const finalizeTool: ToolDef = {
+  name: 'deck.finalize',
+  timeoutMs: 60_000,
+  description:
+    'Verify the render evidence (PNG sha1/size match, deck unchanged, no blocker/major findings). Pass this before importing the deck into chat. / 校验渲染证据（PNG 哈希/大小一致、文件未变、无阻断问题），通过后再发卡。',
+  schema: FinalizeSchema,
+  fn: async (args): Promise<Observation> => {
+    const { path, outDir } = args as z.infer<typeof FinalizeSchema>
+    const ctxRes = sessionCtx()
+    if (!ctxRes.ok) return ctxRes.observation
+    const { cwd } = ctxRes.ctx
+    const target = resolveInsideCwd(cwd, path)
+    if (!target.ok) return { ok: false, message: `deck.finalize: ${target.message}` }
+    const rootRel = outDir ?? dirname(target.rel)
+    const root = resolveInsideCwd(cwd, rootRel || '.')
+    if (!root.ok) return { ok: false, message: `deck.finalize: ${root.message}` }
+    const result = await finalizeCheck(root.abs, target.abs)
+    if (!result.ok) {
+      return { ok: false, message: `deck.finalize: not deliverable — ${result.problems.join('; ')} (${result.note})` }
+    }
+    return { ok: true, value: { path: target.rel, reviewDir: `${rootRel || '.'}/.review`, ok: true, note: result.note } }
+  },
+}
+
+export const DECK_TOOLS: ToolDef[] = [statusTool, scaffoldTool, checkTool, renderTool, finalizeTool]
+export const DECK_TOOL_NAMES = DECK_TOOLS.map((t) => t.name)
+
+export function registerDeckTools(): void {
+  for (const def of DECK_TOOLS) {
+    if (!isRegistered(def.name)) register(def)
+  }
+}
+
+registerDeckTools()

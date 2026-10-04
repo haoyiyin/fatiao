@@ -14,13 +14,13 @@ CSS file in `assets/themes/` that declares, as a whole:
 * one `Strictly avoid:` line in the header comment naming what makes *this*
   theme ugly—the trap to walk around when filling slides with content.
 
-Switch themes by re-scaffolding with `--theme` (the scaffolder inlines the theme
-into the deck's single `<style>` block) or by replacing that inlined block. A
-slides can only carry one theme at a time.
+Switch themes by re-scaffolding (the tool inlines the chosen theme into the deck's
+single `<style>` block) or by replacing that inlined block. A slides can only carry
+one theme at a time.
 
 There are **52 themes**; **38 of the 52 themes carry their own display face**
 (a `--font-display` that is not `var(--font-sans)`), and the other 14 inherit
-the body face. `deck.py stats` prints both numbers (`themes=52 display_face=38`),
+the body face. The tool catalog prints both numbers (`themes=52 display_face=38`),
 so the catalog below and the code cannot drift apart.
 
 ## A theme is a language, not only a palette
@@ -105,9 +105,9 @@ How the contract behaves:
   spacings, that render assertion goes red even though "each overrides ≥1 axis"
   still passes.
 
-```bash
+```text
 # one theme, two species — the deck-level attribute is the only difference
-bash "$SKILL/deck.sh" scaffold --audience exec --theme grotesk-bone --out a.html
+deck.scaffold({ path: "a.html", brief: "…", audience: "exec" })   # the tool picks the theme
 # then set data-variant on the deck root and re-render
 #   <div class="deck" data-variant="brutalist">
 ```
@@ -222,15 +222,11 @@ is distinct; the quiet ones are the safe options.
 
 ## How to apply
 
-The scaffolder inlines the theme's tokens into the deck's single `<style>`
+The tool inlines the theme's tokens into the deck's single `<style>`
 block, so a finished file carries no stylesheet link:
 
-```bash
-# set once per shell: this skill's own folder
-SKILL="$APPDATA/Fatiao/agent/skills/fatiao-slides"   # PowerShell: $env:SKILL = "$env:APPDATA\Fatiao\agent\skills\fatiao-slides"
-
-bash "$SKILL/deck.sh" scaffold --theme aurora --out slides.html
-bash "$SKILL/deck.sh" themes          # every theme id, sorted
+```text
+deck.scaffold({ path: "slides.html", brief: "…" })     # picks a theme from all 52, returns theme + themeReason
 ```
 
 Themes only override the `:root` tokens in `assets/base.css`. Never edit a theme
@@ -243,7 +239,7 @@ A new theme is a copy of an existing file plus its own decisions, in this order:
 
 1. **Copy a neighbour, rename it.** `cp assets/themes/grotesk-bone.css
    assets/themes/my-theme.css`. The file name (minus `.css`) is the id used by
-   `--theme`, `deck.py themes` and the column this catalog checks, so no other
+   `--theme`, the tool's theme catalog and the column this catalog checks, so no other
    registry needs touching. `tests/test_themes.py` picks it up by globbing.
 2. **Set the palette.** Every token: backgrounds/surfaces/ink, accents, semantic
    colours, `--grad`/`--grad-soft` (two stops and an angle only — a 3-stop
@@ -266,9 +262,8 @@ A new theme is a copy of an existing file plus its own decisions, in this order:
    vocabulary is frozen and linted.
 5. **Write the `Strictly avoid:` line.** One line in the header comment naming
    the trap this theme must not fall into.
-6. **Run the gates.** `"$SKILL/deck.sh" lint assets/themes/my-theme.css` for the
-   H/Q rules, and the skill's own suite via its selfcheck (which resolves the
-   interpreter, unlike a bare `python`). `tests/test_themes.py` proves the axes,
+6. **Run the gates.** The theme file must pass the dev/CI oracle's lint plus
+   `tests/test_themes.py`. `tests/test_themes.py` proves the axes,
    the six variants, the unchanged palette digest, the safe-area/scale/radius/
    decoration spans and the rendered density spread.
    Two different variants of the new theme must render to measurably different

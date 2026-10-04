@@ -6,8 +6,12 @@ by hand. Nothing checked that the new copy still fit the box it was typed into, 
 page could overflow — or read as an empty shell — while `lint-deck.py` printed PASS.
 
 A **slot contract** closes that gap. It names the text elements a family exposes, the
-maximum copy each one takes, and the fill band the whole page must land in. The engine
-(`scripts/slotfit.py`) then answers the questions mechanically:
+maximum copy each one takes, and the fill band the whole page must land in.
+
+**Oracle-only tonight.** Slot capacity is rule **H8**, and H8 is one of the gates that did
+not move to the host tools; `deck.check` does not enforce it. The engine below
+(`scripts/slotfit.py`) is the dev/CI oracle used to prove the contract — keep the copy inside
+the template's boxes by hand for the product path. It then answers the questions mechanically:
 
 | call | question |
 |---|---|
@@ -168,22 +172,19 @@ Every contract is checked against its template by `tests/test_slotfit.py`:
    element the contract will name. Nothing else in the file may change.
 2. Write `templates/slots/<family>.json` with the same ids **in document order**, the
    required set, and honest ceilings measured against the template's own boxes.
-3. Check the shipped copy fits: `"$PY" scripts/slotfit.py validate <family> copy.json`
-   (or just run `tests/test_slotfit.py`, which does exactly that for every family).
+3. Check the shipped copy fits with the dev/CI oracle (`scripts/slotfit.py validate
+   <family> copy.json`), or just run `tests/test_slotfit.py`, which does exactly that for
+   every family.
 4. Add one test expectation for the family in `tests/test_slotfit.py`.
 
-`"$PY"` is the interpreter `deck.py doctor` prints (`deck.ps1` / `deck.sh` resolve it —
-the target machine has no `python` on PATH):
+Oracle commands (dev/CI):
 
-```bash
-# set once per shell: this skill's own folder
-SKILL="$APPDATA/Fatiao/agent/skills/fatiao-slides"   # PowerShell: $env:SKILL = "$env:APPDATA\Fatiao\agent\skills\fatiao-slides"
-
-"$PY" "$SKILL/scripts/slotfit.py" list                        # the contracts, human-readable
-"$PY" "$SKILL/scripts/slotfit.py" list --json                 # machine-readable
-"$PY" "$SKILL/scripts/slotfit.py" report slides.html          # one page: flat {slot: …}; several: per-page list
-"$PY" "$SKILL/scripts/slotfit.py" validate hero-number copy.json
-"$PY" "$SKILL/scripts/slotfit.py" counts agenda counts.json   # {"items": 3} -> exit 0; {"items": 9} -> exit 1
+```sh
+deck.py fit list                        # the contracts, human-readable
+deck.py fit list --json                 # machine-readable
+deck.py fit report slides.html          # one page: flat {slot: …}; several: per-page list
+deck.py fit validate hero-number copy.json
+deck.py fit counts agenda counts.json   # {"items": 3} -> exit 0; {"items": 9} -> exit 1
 ```
 
 Scripts use the same functions instead of re-parsing HTML:

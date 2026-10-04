@@ -51,6 +51,13 @@ export const STAGE1_FREE_TOOLS = [
   'plugin.setEnabled',
   'plugin.remove',
   'artifact.import',
+  // Host deck engine (L1): status / scaffold / check / render / finalize. Registered by
+  // tools/deckTools.ts; risk 'none'. Bridged so the sandbox worker seat can call them too.
+  'deck.status',
+  'deck.scaffold',
+  'deck.check',
+  'deck.render',
+  'deck.finalize',
 ] as const
 
 /** Stage-2: empty — hook point, no tool currently gated. */

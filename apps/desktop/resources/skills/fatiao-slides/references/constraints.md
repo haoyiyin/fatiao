@@ -7,6 +7,34 @@ families print under different ids so a quality regression never changes the H t
 fail the lint. H5 is the canvas rule: pages loose in `<body>` are measured against the whole document, so the
 exported PPTX prints text on top of itself.
 
+## Ported tonight vs the oracle
+
+Night one moves the delivery gates to host tools (`deck.check` runs the left column; `deck.render`
+adds the render-derived findings). The right column stays in the Python tree under `scripts/` as the
+dev/CI oracle — it is **not** part of the product path. Anything in the middle column is therefore a
+rule the product tools do not yet enforce: do not claim otherwise to the user.
+
+| Rule | Tonight | Oracle only |
+|---|---|---|
+| H1 gradient-text | — | ✓ |
+| H2 `box-shadow` / `backdrop-filter` / `mix-blend-mode` / `<canvas>` / external image URLs | — | ✓ |
+| H3 export-safe type | — | ✓ |
+| H4 token colours | — | ✓ |
+| H5 `.deck` canvas | ✓ | (also) |
+| self-contained refs (no `<link rel=stylesheet>` / `<script src>` / local file) | ✓ | (also) |
+| images inlined (≤4 MB / ≤24 MB) | ✓ | (also) |
+| no `data-anim` / `anim-*` / CSS animation | ✓ | (also) |
+| H6 font whitelist | — | ✓ |
+| H7 native inline-SVG charts | — | ✓ |
+| H8 slot-contract capacity | — | ✓ |
+| Q1 contrast | ✓ | (also) |
+| Q2 type scale | ✓ | (also) |
+| Q3 diversity / density | ✓ | (also) |
+| Q4 content lint | filler word / unsourced growth figure / topic-label title | the rest of the list |
+| Q5–Q8 Chinese/Latin typography | ✓ | (also) |
+| render findings (clipping / overflow / blank band / hollow card) | ✓ (`deck.render`) | (also) |
+| Q9–Q15 aesthetic thresholds | — | ✓ |
+
 Two of them are anti-evasion rules, because a rule that only reads inline `style="…"` is a rule the model
 can bypass by moving declarations into the document's own `<style>` block: H3 (type) and H4 (colours) are
 also evaluated on the CSS rules a slide element actually matches. Selector inference covers **element-only**
@@ -146,7 +174,7 @@ Allowed inside slides: `var(--bg)` / `var(--bg-soft)` / `var(--surface)` / `var(
 
 WHY: Themes swap by overriding `:root` only. A raw `#RRGGBB` in slide markup **cannot be themed** and breaks the "one theme swap, whole slides re-coloured" contract. Tokens also keep the palette intentional — you won't accidentally add a fourth blue.
 
-### H5 — The pages live in a `.deck` canvas (fixed 1920×1080)
+### H5 — The pages live in a `.deck` canvas (fixed 1920×1080) · **ported to `deck.check`**
 
 Reject: a document whose `<section class="slide">` pages sit directly in `<body>` with no `<div class="deck">`
 container.
@@ -161,7 +189,7 @@ print and the PPTX because each renderer lays out at a different width.
 
 So: one `.deck` wrapper, px type, fixed 1920×1080. `assemble_deck.py` and every template already do this.
 
-### H6 — Only shipped fonts (font whitelist)
+### H6 — Only shipped fonts (font whitelist) · **oracle only**
 
 Reject: any `font-family` (or `@import` `family=`, a stylesheet `<link href="…">`, or the family inside a
 `font:` shorthand — whatever its size token, `font:700 var(--fz, 48px)/1.0 Lobster` is read) naming a family
@@ -209,7 +237,7 @@ either bundled, imported, or a system face whose metrics the design system alrea
 Failed export symptom if violated: the used glyphs silently switch to a fallback, line boxes change width,
 and long CJK titles wrap or overrun the measured box.
 
-### H7 — Charts are native: inline SVG with real values
+### H7 — Charts are native: inline SVG with real values · **oracle only**
 
 Reject: a hand-drawn chart — **≥3 adjacent sibling `<div>`/`<span>` under one parent whose styles differ
 only in the size axis (`height`/`min-height`/`width`/`min-width`, each counted whether it is inline or declared
@@ -259,7 +287,7 @@ verifiable. This rule only exists from issue #7 R10 on — the legacy chart temp
 Failed export symptom if violated: the chart survives as a picture with no data, or as loose rectangles that
 re-flow after font substitution.
 
-### H8 — Copy fits the slot contract
+### H8 — Copy fits the slot contract · **oracle only**
 
 Reject: a page that uses a `templates/slots/<family>.json` contract and breaks it — a required slot
 left as the placeholder, copy over `max_chars` / `max_lines`, a value whose `kind` does not match the
@@ -289,7 +317,7 @@ element-local `var()` chains) and report a `measured` object in `--json`. A role
 test — captions, chrome and chart labels (`.dim`, `.dim2`, `.mono`, `.eyebrow`, `.kicker`, `.pill`,
 `.img-cap`, deck header/footer, table/figure/svg content) — is exempt from both Q1 and Q2.
 
-### Q1 — Contrast
+### Q1 — Contrast · **ported to `deck.check`**
 
 Reject: body copy and headings whose resolved text colour vs their resolved background is below
 **4.5:1** (below **3.0:1** for text at **≥32px**). Backgrounds resolve through the real ancestor
@@ -299,14 +327,14 @@ composited over the layer below. When a colour or background cannot be resolved 
 never used to fail a page. Fix: pick a token pair with enough luminance difference, or step the type
 up to ≥32px where 3:1 applies.
 
-### Q2 — Type scale
+### Q2 — Type scale · **ported to `deck.check`**
 
 Reject: body copy below **16px** and any text (caption included) below **12px**, measured on the
 fixed 1920×1080 canvas. The theme's `--fs-body` raises the body floor when it is larger; the caption
 floor stays 12px because the shipped scaffold uses 12px captions. Fix: use the theme's type scale
 (`var(--fs-body)` / `var(--fs-caption)`).
 
-### Q3 — Diversity / density
+### Q3 — Diversity / density · **ported to `deck.check`**
 
 Reject, on a deck of three or more pages: the same layout family on two pages (including adjacent
 twins — family is the `data-family` attribute when present, else the page's class signature); an
@@ -316,7 +344,7 @@ cut kickers, vary the rhythm. Declared ceiling: a file under the skill's own `te
 skips Q3 — those are the design system's reference decks and `check_consistency.py` owns their
 accounting through the `[H1-VIOLATION]` marker; Q1/Q2/Q4 still run on them.
 
-### Q4 — Content lint (narrow: misses rather than misfires)
+### Q4 — Content lint (narrow: misses rather than misfires) · **partial (three classes ported)**
 
 Reject: an empty filler word from the shipped list (赋能 / 抓手 / 闭环 / 全方位 / 颗粒度 / 拉通 /
 势能 / 组合拳 / 底层逻辑 / 顶层设计 / 降本增效 / 提质增效 / 形成合力 / 多点开花); a decimal

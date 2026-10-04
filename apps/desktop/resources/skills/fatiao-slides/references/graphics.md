@@ -9,6 +9,7 @@ Anchors to copy: `templates/single-page/chart-bars.html` · `chart-trend.html` �
 When a figure legitimately paints more than three accent elements (a chart's own marks), mark its
 wrapper with `data-chart` (or `data-graphic`) so the Q12 gate counts it as **one** accent unit instead
 of one per element — the gate is an explicit opt-in and no longer exempts a bare `<figure>`.
+(Q12 is oracle-only tonight; `deck.check` does not run it.)
 
 ## The export contract (why inline SVG, and what it costs)
 
@@ -16,7 +17,7 @@ of one per element — the gate is an explicit opt-in and no longer exempts a ba
 |---|---|---|
 | `section.slide` text | raster screenshot (slides PDF is pages of images) | **editable text** |
 | inline `<svg>` | pixel-identical, it is part of the screenshot | **embedded as one picture** |
-| `<canvas>` | would be fine | **banned** — a bitmap the Office XML cannot carry; `lint-deck.py` H2 rejects it |
+| `<canvas>` | would be fine | **banned** — a bitmap the Office XML cannot carry; the oracle's `lint-deck.py` H2 rejects it (H2 is oracle-only tonight) |
 
 So: draw with **inline SVG**. It is the only vector form that reaches both exports.
 

@@ -6,16 +6,20 @@ you name: the theme, one page, or the page set. Everything else is copied throug
 byte-for-byte.
 
 ```
-write pages → deck.py check → deck.py restyle / swap / pages → deck.py check
-            → deck.py review render → record → finalize → artifact.import
+write pages → deck.check → edit (write/edit) → deck.check
+            → deck.render → deck.finalize → artifact.import
 ```
 
-Re-run `deck.py check` after every edit — it is the same image/lint gate the fresh deck
-had to pass, so an edit cannot ship something the original build would have rejected.
+**The `restyle` / `swap` / `pages` actions are not part of tonight's tool surface.** They exist
+in the dev/CI Python oracle described below so the behaviour is documented; the product path has
+no tool for them yet. When the user asks for one, say the edit action is not available and
+hand-build the change with `write`/`edit` (then re-run the gate chain), instead of calling a shell
+or the oracle. Re-run `deck.check` after every edit — it is the same static gate the fresh deck had
+to pass, so an edit cannot ship something the original build would have rejected.
 
 ---
 
-## 1. Commands
+## 1. Commands (dev/CI oracle)
 
 ```sh
 # whole-deck theme change (content is not touched)
@@ -37,9 +41,6 @@ overwritten by accident; pass `--in-place` when you really want to replace it. E
 write is atomic (a sibling temp file, then rename) and prints
 `wrote <path> (<bytes>)`.
 
-Launcher commands are the runnable form on the target machine (`deck.sh` / `deck.ps1`
-instead of `deck.py`); both take the same arguments.
-
 ## 2. When to use which
 
 | You want to… | Use | What is protected |
@@ -60,7 +61,7 @@ unchanged, so every page, page number and `data-slot` value is byte-identical. I
 had custom CSS *after* the theme block it is also preserved. A deck whose style block
 carries no theme marker is refused (see §5) rather than rewritten blindly.
 
-Use `deck.py restyle --list` (or `deck.py themes`) to see the ids; an unknown id is a
+Use `deck.py restyle --list` (or the theme catalog) to see the ids; an unknown id is a
 coded error listing the valid ones.
 
 ## 4. swap
@@ -115,5 +116,5 @@ Failures print one line: `deck.py <cmd>: <CODE>: <sentence>`.
 | `E_LAST_PAGE` | `--delete` would remove the only page |
 | `E_DECK_LAYOUT` | markup the rewrite cannot address (sections inside a section, content between pages) |
 
-After any edit, run `deck.py check <out>` and then the render gate
+After any edit, run `deck.check <out>` and then the render gate
 (`references/review.md`) exactly as for a freshly built deck.

@@ -31,7 +31,7 @@ stack falls through to the system face named after them. What those fall back to
 |---|---|---|
 | Windows 10/11 | Microsoft YaHei (微软雅黑), DengXian (等线), SimHei (黑体) | SimSun (宋体), FangSong (仿宋) |
 | macOS | PingFang SC, Heiti SC, Hiragino Sans GB | Songti SC, STSong |
-| Linux (this worktree) | whatever Noto Sans CJK is installed, else DejaVu | Noto Serif CJK |
+| Linux | whatever Noto Sans CJK is installed, else DejaVu | Noto Serif CJK |
 
 Because the fallback differs by platform, a body stack that names **no** Chinese family ships a
 different face on every OS — that is rule Q7. Always keep `'Noto Sans SC'` in `--font-body`
@@ -39,7 +39,7 @@ different face on every OS — that is rule Q7. Always keep `'Noto Sans SC'` in 
 
 ## The rules
 
-All four run inside the existing `deck.py lint` / `deck.py check` call — no separate subcommand.
+All four run inside the `deck.check` call (the dev/CI oracle runs the same rules under `deck.py check`) — no separate subcommand.
 A page with no hanzi is never touched. Text colour is not re-checked here (Q1 owns contrast).
 
 | Rule | Fires when | Reads | Suggested fix |

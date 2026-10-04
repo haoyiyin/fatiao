@@ -1,4 +1,11 @@
 #!/usr/bin/env sh
+# ── DEV/CI ORACLE ONLY ─────────────────────────────────────────────────────────
+# The fatiao-slides product path does NOT call this launcher. The agent uses the
+# host tools deck.status / deck.scaffold / deck.check / deck.render / deck.finalize,
+# which run in the app process with no shell, no Python and no system browser.
+# This script and the scripts tree are kept so the Python implementation can be run
+# as the reference and gate oracle in dev/CI.
+# ───────────────────────────────────────────────────────────────────────────────
 # fatiao-slides launcher. The target machine has NO python / python3 / bash on PATH
 # (measured), so the interpreter is resolved the same way scripts/runner.py does:
 # the app's own runtimes first, PATH only as a last resort. Every subcommand is one

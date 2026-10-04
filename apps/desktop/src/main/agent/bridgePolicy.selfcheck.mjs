@@ -37,6 +37,7 @@ const {
   setBridgeDataRoot,
 } = await import('./bridgePolicy.ts')
 const { familyToolNames } = await import('../tools/familyTools.ts')
+const { DECK_TOOL_NAMES } = await import('../tools/deckTools.ts')
 const { setPluginDisabledKey } = await import('../pluginsStore.ts')
 
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -92,7 +93,7 @@ const stage1 = STAGE1_FREE_TOOLS[0]
 
 // ── Stage matrix ──
 check(evaluateTool(stage1) === 'allow', 'stage1 → allow')
-check(STAGE1_FREE_TOOLS.length === 7, 'STAGE1_FREE_TOOLS has 7 free tools (families moved to capability gates)')
+check(STAGE1_FREE_TOOLS.length === 7 + DECK_TOOL_NAMES.length, `STAGE1_FREE_TOOLS has 7 + ${DECK_TOOL_NAMES.length} free tools (families moved to capability gates; 7 = skill/plugin/artifact, ${DECK_TOOL_NAMES.length} = deck.*)`)
 check(STAGE2_GATED_TOOLS.length === 0, 'STAGE2_GATED_TOOLS is empty (families moved to capability gates)')
 check(STAGE3_GATED_TOOLS.length === 0, 'STAGE3_GATED_TOOLS is empty (families moved to capability gates)')
 
