@@ -8,9 +8,10 @@
  *   - planPages: >= 6 distinct families, no repeats, no adjacent repeat,
  *     adjacent density differs, cover first / closing last
  *   - same cwd twice differs; different audiences differ
- *   - pickTheme: rotationTotal 52, same-audience walk differs, audiences differ,
- *     all 52 themes reachable over a cycle
- *   - `.deck-style.json` old format (`{"recent":[...]}`) is tolerated
+ *   - pickTheme: content-driven + user-level memory (`dataRoot`), returns
+ *     `{theme, reason, category, source}`, same-audience walk differs across
+ *     sessions, audiences differ, all 52 themes reachable over a cycle
+ *   - old `.deck-style.json` format (`{"recent":[...]}`) is still read
  *
  * Plain node ESM; TS is loaded through a resolve hook that appends `.ts`
  * (same trick as tools/registry.selfcheck.mjs). No Electron, no network.
@@ -122,24 +123,30 @@ try {
   check('content blocks -> cover + blocks + closing', planContent.length === 6)
   check('content plan has >= 6 distinct families', new Set(planContent.map((p) => p.family)).size >= 6)
 
-  // ---- pickTheme ------------------------------------------------------
-  const themeCwd = tmpCwd()
-  const pick1 = plan.pickTheme({ brief: 'x', audience: 'exec' }, { cwd: themeCwd })
-  const pick2 = plan.pickTheme({ brief: 'x', audience: 'exec' }, { cwd: themeCwd })
-  check('rotationTotal = 52', pick1.rotationTotal === 52)
+  // ---- pickTheme (content-driven, user-level memory) ------------------
+  const themeRootA = tmpCwd()
+  const pick1 = plan.pickTheme({ brief: 'x', audience: 'exec' }, { cwd: tmpCwd(), dataRoot: themeRootA })
+  const pick2 = plan.pickTheme({ brief: 'x', audience: 'exec' }, { cwd: tmpCwd(), dataRoot: themeRootA })
   check('returned theme is a real theme', cat.themes.includes(pick1.theme))
-  check('same audience in one cwd advances the theme', pick1.theme !== pick2.theme)
-  check('rotationIndex within 1..52', pick1.rotationIndex >= 1 && pick1.rotationIndex <= 52)
-  check('reason mentions the theme count', /52/.test(pick1.reason))
+  check('pickTheme returns a real category', typeof pick1.category === 'string' && pick1.category.length > 0)
+  check(
+    'pickTheme source is one of the frozen values',
+    ['content', 'memory-rotation', 'audience'].includes(pick1.source),
+  )
+  check('same audience advances the theme (shared dataRoot)', pick1.theme !== pick2.theme)
+  check('reason names the 52-theme catalog', /52 themes/.test(pick1.reason))
+  check('reason never claims a "weighted rank"', !/weighted rank/.test(pick1.reason))
 
-  const themeTech = plan.pickTheme({ brief: 'x', audience: 'tech-share' }, { cwd: tmpCwd() })
-  const themeExec = plan.pickTheme({ brief: 'x', audience: 'exec' }, { cwd: tmpCwd() })
+  const themeTech = plan.pickTheme({ brief: 'x', audience: 'tech-share' }, { cwd: tmpCwd(), dataRoot: tmpCwd() })
+  const themeExec = plan.pickTheme({ brief: 'x', audience: 'exec' }, { cwd: tmpCwd(), dataRoot: tmpCwd() })
   check('different audiences pick different themes', themeTech.theme !== themeExec.theme)
 
-  // ---- all 52 themes reachable over a cycle ---------------------------
-  const reachCwd = tmpCwd()
+  // ---- all 52 themes reachable over a cycle (one shared dataRoot) -----
+  const reachRoot = tmpCwd()
   const reachable = new Set()
-  for (let i = 0; i < 52; i++) reachable.add(plan.pickTheme({ brief: 'walk', audience: 'academic' }, { cwd: reachCwd }).theme)
+  for (let i = 0; i < 52; i++) {
+    reachable.add(plan.pickTheme({ brief: 'walk', audience: 'academic' }, { cwd: tmpCwd(), dataRoot: reachRoot }).theme)
+  }
   check('all 52 themes reachable over a cycle', reachable.size === 52)
 
   // ---- old-format `.deck-style.json` tolerated ------------------------
@@ -160,7 +167,6 @@ try {
   }
   check('v1 `recent`-only state does not break planPages', legacyPlanOk)
   check('v1 `recent`-only state does not break pickTheme', legacyThemeOk)
-
   const corruptCwd = tmpCwd()
   writeFileSync(joinPath(corruptCwd, '.deck-style.json'), '{ not json', 'utf8')
   let corruptOk = false

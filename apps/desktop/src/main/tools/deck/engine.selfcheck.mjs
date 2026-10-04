@@ -31,7 +31,7 @@ const status = await jiti.import('./status.ts')
 const measure = await jiti.import('./measureInject.ts')
 
 // ── no-spawn contract: the engine must not shell out to python or a browser ──
-const L1_FILES = ['gates.ts', 'render.ts', 'finalize.ts', 'status.ts', 'measureInject.ts', 'deckTools.ts']
+const L1_FILES = ['gates.ts', 'render.ts', 'finalize.ts', 'status.ts', 'measureInject.ts', 'deckTools.ts', 'preview.ts', 'themes.ts']
 for (const file of L1_FILES) {
   const p = file === 'deckTools.ts' ? join(here, '..', file) : join(here, file)
   const src = readFileSync(p, 'utf-8')
@@ -70,10 +70,10 @@ ok(render.readRenderJson('/tmp/definitely-missing-ws') === null, 'readRenderJson
 {
   const deckTools = await jiti.import('../deckTools.ts')
   const registry = await jiti.import('../registry.ts')
-  ok(deckTools.DECK_TOOL_NAMES.length === 5, 'DECK_TOOL_NAMES has the five deck actions')
+  ok(deckTools.DECK_TOOL_NAMES.length === 7, 'DECK_TOOL_NAMES has the seven deck actions')
   ok(
-    ['deck.status', 'deck.scaffold', 'deck.check', 'deck.render', 'deck.finalize'].every((n) => deckTools.DECK_TOOL_NAMES.includes(n)),
-    'DECK_TOOL_NAMES is exactly status/scaffold/check/render/finalize',
+    ['deck.status', 'deck.scaffold', 'deck.check', 'deck.render', 'deck.finalize', 'deck.themes', 'deck.preview'].every((n) => deckTools.DECK_TOOL_NAMES.includes(n)),
+    'DECK_TOOL_NAMES is exactly status/scaffold/check/render/finalize/themes/preview',
   )
   ok(deckTools.DECK_TOOL_NAMES.every((n) => !!registry.getTool(n)), 'every deck tool is registered on import')
   deckTools.registerDeckTools()

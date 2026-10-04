@@ -22,20 +22,23 @@ Fatiao's WebDeckEditor runs it natively at **1920×1080 with runtime**.
 
 ## Tools — the whole product path, no shell
 
-Five host tools run inside the app's own Node + Chromium process. They are the entire
+Seven host tools run inside the app's own Node + Chromium process. They are the entire
 authoring path: **no shell, no Python interpreter, no system browser is spawned**. Call
-`deck.status` first, then follow the flow in §Delivery.
+`deck.status` first, then follow the picker in §Style and the flow in §Delivery.
 
 | Tool | What it does | What it returns |
 |---|---|---|
 | `deck.status` | engine + catalog availability (cheap, idempotent, **never throws**) | `{ ok, degraded, reason?, skillRoot, themes, families, engine }` |
-| `deck.scaffold` | plan the pages, **pick the theme from the full catalog**, write the starter HTML into the session cwd | `{ path, theme, themeReason, pages: [{ role, family, headline }], bytes }` |
+| `deck.themes` | list the visual-style **categories**, or the themes in one category (read-only, writes nothing) | `{ mode, total, categories?: [{ id, label, labelEn, note, count, sample }], themes?: [{ slug, note }] }` |
+| `deck.preview` | render a 1920×1080 cover PNG per candidate theme so the user can see the look before committing | `{ outDir, previewDir, themes: [{ theme, path, bytes }] }` (PNG paths workspace-relative) |
+| `deck.scaffold` | plan the pages and write the starter HTML into the session cwd; **uses the `theme` you pin, or picks one from the brief** | `{ path, theme, themeReason, themeSource, themeCategory, emphasis, pages: [{ role, family, headline }], bytes }` |
 | `deck.check` | static + computed gates on the written HTML (no screenshot) | `{ path, pages: <count>, findings, counts, ok }` (`ok:false` = blocker/major finding) |
 | `deck.render` | render every page in the app's Chromium, screenshot + measure each | `{ reviewDir, pages: [{ page, png, pngSha1 }], findings, counts }` |
 | `deck.finalize` | verify the render evidence is consistent and contains no blocker/major finding | `{ ok, note }`; on failure the call itself returns `ok:false` with the problems |
 
-The tool takes the brief, picks the theme and the page families, and returns **why**.
-There is nothing for you to configure and nothing for the user to pick (§Style).
+The user picks the **skin** (`deck.themes` + `deck.preview`) and the **narrative
+emphasis**; `deck.scaffold` composes the page families live and — when no theme is
+pinned — picks one from the brief and returns **why** (§Style).
 
 ## Scope — slides only
 
@@ -60,7 +63,7 @@ outside this skill.
 
 | The user wants | You do |
 |---|---|
-| Slides / 演示 / PPT | Design Read (§Design Read) → `deck.status` → `deck.scaffold` (tool picks theme + page→family plan, returned with the reason) → replace copy page by page with `write`/`edit` → `deck.check` → `deck.render` → `deck.finalize` → `artifact.import { path }` |
+| Slides / 演示 / PPT | Design Read (§Design Read) → `deck.status` → **picker (§Style): `deck.themes` → `deck.preview` → confirm** → `deck.scaffold { theme, emphasis }` (page→family plan composed live) → replace copy page by page with `write`/`edit` → `deck.check` → `deck.render` → `deck.finalize` → `artifact.import { path }` |
 | 改稿 — "换个风格" / "这一页换个版式" / 增删页 | The edit actions (`restyle` / `swap` / `pages`) are **not part of tonight's tool surface** — see §Editing. Do not rebuild the deck to change one page |
 | "A .pptx file" | Same HTML, then tell them: **导出 → PDF first, PPTX second** — do **not** write `.pptx` |
 | To read an existing `.pptx` | Read tools are **not part of tonight's tool surface** — report that instead of faking it |
@@ -94,7 +97,7 @@ not a formality:
 
 ## Tool-call discipline (the tools, not a shell)
 
-The five tools above are the only interface to the engine. There is no bash step in the product
+The seven tools above are the only interface to the engine. There is no bash step in the product
 path, and a burst of parallel tool calls is rejected as a batch under the default approval mode:
 
 1. **One tool call per step.** Never send several authoring calls in one turn. `deck.check` already
@@ -102,17 +105,20 @@ path, and a burst of parallel tool calls is rejected as a batch under the defaul
 2. **A denied/timed-out call is not a permission problem.** Do not retry, rephrase or work around
    it — report what is blocked. Two denials/failures in a row: write the state to disk (the deck,
    the check output) and report.
-3. **Whole authoring flow in ≤6 calls:** `deck.status` → `deck.scaffold` → author pages with the
-   file tools (`write`/`edit`) → `deck.check` → `deck.render` → `deck.finalize`. One call per
-   step, never a burst.
+3. **Whole authoring flow in ≤6 calls after the picker:** the picker (§Style) adds up to four
+   interactive calls (`deck.themes` → `deck.themes {category}` → `deck.preview` → user confirm),
+   then the build is `deck.scaffold` → author pages with the file tools (`write`/`edit`) →
+   `deck.check` → `deck.render` → `deck.finalize`. One call per step, never a burst.
 4. **Every tool writes before it prints.** `deck.scaffold` writes the file, `deck.render` writes
    `pages/page-N.png` + `render.json` under the session cwd: the disk is always the recovery point.
 
 ## Before writing slides — Design Read
 
-**Do not guess the look, and do not ask the user to pick one.** `deck.scaffold` makes the choice;
-your job is to give it an honest read of the request, then record what it decided. One-line Design
-Read, written as a comment above `.deck` after scaffolding:
+**Do not guess the look.** Run the picker (§Style) and let the user choose the skin and the
+narrative emphasis, or take an explicit "你决定 / 随便"; when they hand it back, `deck.scaffold`
+picks content-first and returns the reason. Either way, give the tool an honest read of the request,
+then record what was decided. One-line Design Read, written as a comment above `.deck` after
+scaffolding:
 
 > Reading this as: **<kind>** for **<audience>**, **<vibe>** language, theme **<name>**, dials V/M/D = **n/n/n**.
 
@@ -128,20 +134,44 @@ Kinds: launch / pitch / tech-share / exec-update / course / 小红书.
 
 **MOTION stays low.** PDF is a static raster (each page is one image: the app renders one Chromium screenshot per page). Live stage may use one CSS entry per page; the **resting frame must already be complete**. Never put the real number, title or list only in an animation `from` state. PPTX keeps **editable text** — the HTML text you author is the text the reader edits.
 
-### Style — the tool picks, the user does not
+### Style — pick with the user (类型 → 主题 → 封面 → 叙事倾向 → 生成)
 
-There is **no style picker**: do not generate cover previews, do not create a `preview/` folder, and
-do not ask the user to choose a style. Pass the brief and the audience line to `deck.scaffold`; the
-tool selects from **all 52 themes** — the catalog lists all **52** ids, no short audience list — and returns
+A theme is a **combination**, not a frozen template: the picker locks only the **skin**
+(one of the **52 themes**) and the **narrative emphasis**, while `deck.scaffold`'s `planPages`
+**composes the page sequence live** from **all 37 families**. That is why one skin can produce
+thousands of different layouts — it is stronger than writing a whole deck per look. So show the
+user real choices, in this order, **one tool call per step**:
 
-- `theme` — the chosen id, and
-- `themeReason` — why it fits the brief (voice, audience, display face, recency of use).
+1. **类型 — the visual-style category.** Call `deck.themes` with **no arguments**; it returns the
+   **9 visual-style categories** (`id` / `label` / `note` / theme count / sample themes — 极简白 /
+   暗色科技 / 赛博霓虹 / 杂志编辑 / 复古 / 手绘自然 / 暖色调 / 社交图文 / 商务专业). Present them
+   in the user's language and ask which category they want. Pass `audience` when you already have
+   one — it only hints an affinity, it never hides a category.
+2. **主题 — the theme.** Call `deck.themes { category: '<id>' }` to list that category's themes
+   (`slug` + one-line note). Ask the user to pick one. The catalog lists all **52** ids across the
+   categories, so a user who names a theme directly can be honoured — skip to step 3 with that slug.
+3. **看封面 — show the covers.** Render one 1920×1080 cover per candidate with
+   `deck.preview { themes: ['<slug>', …] }`. Narrate each PNG with the user's **real title**, not the
+   preview file's neutral demo headline — the point of the step is the look. For **every** PNG the
+   call returns, call `artifact.import { path: '<png>', preferFile: true }` so the image itself
+   reaches the user (a path in your reply is not the picture); then ask which one they want. An
+   `ok:false` because the offscreen renderer is unavailable is the §Hard rule stop-and-report, not a
+   reason to shell out.
+4. **选叙事倾向 — the narrative emphasis.** Ask one question: **数据 / 故事 / 流程 / 对比** — that is
+   `emphasis: 'data' | 'story' | 'process' | 'compare'`. It biases which semantic families lead each
+   body page and never narrows the catalog, so it is safe to skip when the user has no preference.
+5. **生成 — build it.** Call `deck.scaffold { path, brief, audience, theme: '<slug>', emphasis: 'data' }`;
+   the pinned theme is used verbatim (`themeSource: 'user'`) and `planPages` still composes the
+   families live. The rest of the flow is §Delivery.
 
-Read the returned `themeReason`, mention the theme name in the Design Read comment, and move on. The
-tool also rotates recent choices so two decks made in one session do not come out identical; the
-rotation is internal — never explain it and never show theme names to the user as options. When the
-user **names** a theme or a look, tell the tool (it still owns the mapping) instead of hand-editing
-the `<style>` block.
+**Escape hatch — "你决定 / 随便 / you pick".** The user may hand the choice back at any step: skip
+1–4 and call `deck.scaffold { path, brief, audience }` with **no `theme` and no `emphasis`**. The
+engine then picks content-first (brief keywords + audience + cross-session memory rotation) and
+returns `theme` / `themeReason` — read the reason, mention the theme name in the Design Read
+comment, and move on.
+
+Whether the theme came from the user or the engine, never hand-edit the inlined `<style>` block to
+change a look — go back through this picker instead.
 
 ### Composition — the tool plans the families, you fill them
 
@@ -257,7 +287,8 @@ Every failure carries `suggested_fix` and a `fix_class`; the render adds per-pag
 ## Delivery — check, render, finalize, then import
 
 ```
-deck.status → deck.scaffold → write pages → deck.check → deck.render → deck.finalize → artifact.import
+deck.status → (picker §Style: deck.themes → deck.preview → confirm) → deck.scaffold → write pages
+deck.check → deck.render → deck.finalize → artifact.import
 ```
 
 The static leg is exactly the dev/CI oracle's `deck.py check` — same rule ids, same findings shape.
@@ -286,7 +317,7 @@ verdict-based; do not look for a `record` step. See `references/review.md`.
 ### Block model — JSON is a first-class output (oracle reference)
 
 The same slides can be read and written as block JSON (shape in `references/blocks.md`). The
-emit/render commands are **dev/CI oracle only tonight** — the product path uses the five tools above:
+emit/render commands are **dev/CI oracle only tonight** — the product path uses the seven tools above:
 
 ```text
 scripts/deck.py emit json deck.html --out deck.json          # oracle, not the product path

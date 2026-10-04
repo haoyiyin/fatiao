@@ -1,7 +1,7 @@
 /**
  * `deck.*` host tool surface (L1) — the product path for the fatiao-slides skill.
  *
- * Five actions: status / scaffold / check / render / finalize. They run in the Electron main process
+ * Seven actions: status / scaffold / themes / preview / check / render / finalize. They run in the Electron main process
  * (unsandboxed), which is the whole point: the old path shelled out to Python and a system browser,
  * neither of which the deck runtime may rely on. `status` is meant to be called first and, when it
  * reports `degraded:true`, the skill reports once and stops (G2) rather than re-trying via shell.
@@ -22,7 +22,9 @@ import { finalizeCheck } from './deck/finalize'
 import { deckStatus } from './deck/status'
 import { planPages, pickTheme } from './deck/plan'
 import { scaffoldHtml } from './deck/scaffold'
-import { resolveSkillRoot } from './deck/catalog'
+import { deckPreview, deckThemes } from './deck/themes'
+import { categoryForTheme } from './deck/categories'
+import { listThemes, resolveSkillRoot } from './deck/catalog'
 
 const DEFAULT_CANVAS = { w: 1920, h: 1080 }
 const MAX_DECK_BYTES = 8 * 1024 * 1024
@@ -108,7 +110,9 @@ const ScaffoldSchema = z.object({
   path: z.string().min(1).max(512).describe('output HTML path relative to the session workspace, e.g. slides.html'),
   brief: z.string().min(1).max(4000).describe("the user's slide request, verbatim"),
   audience: z.enum(['tech-share', 'exec', 'pitch', 'editorial', 'social', 'academic', 'cyber']).optional(),
+  emphasis: z.enum(['data', 'story', 'process', 'compare']).optional().describe('narrative emphasis; biases the layout-family order, never narrows it'),
   pageCount: z.number().int().min(6).max(24).optional(),
+  theme: z.string().min(1).max(64).optional().describe('theme slug to use verbatim (from deck.themes / deck.preview); omit to let the engine pick'),
 })
 
 const scaffoldTool: ToolDef = {
@@ -118,7 +122,7 @@ const scaffoldTool: ToolDef = {
     'Create a starter deck HTML (single file, 1920x1080, self-contained) from a brief, choosing layout families and a theme from the full catalog. Writes the file into the session workspace. / 依据需求生成起步幻灯片 HTML（单文件、1920x1080、内容驱动选版式与主题），写入会话工作目录。',
   schema: ScaffoldSchema,
   fn: async (args): Promise<Observation> => {
-    const { path, brief, audience, pageCount } = args as z.infer<typeof ScaffoldSchema>
+    const { path, brief, audience, pageCount, emphasis, theme: chosenTheme } = args as z.infer<typeof ScaffoldSchema>
     const ctxRes = sessionCtx()
     if (!ctxRes.ok) return ctxRes.observation
     const { cwd } = ctxRes.ctx
@@ -128,18 +132,44 @@ const scaffoldTool: ToolDef = {
     if (!skillRoot || !existsSync(join(skillRoot, 'assets', 'base.css'))) {
       return { ok: false, message: 'deck.scaffold: slide skill assets not found (is fatiao-slides installed?)' }
     }
-    const plan = planPages({ brief, audience, pageCount }, { cwd })
-    const theme = pickTheme({ brief, audience }, { cwd })
-    const { html, inlined } = scaffoldHtml(plan, theme.theme, { skillRoot })
+    const plan = planPages({ brief, audience, pageCount, emphasis }, { cwd })
+    // The picker flow (deck.themes -> deck.preview -> user confirms) hands us a slug. Use it
+    // verbatim and skip pickTheme entirely — otherwise a pick the user just made would be
+    // overwritten by the engine's own rotation. Only the no-theme escape hatch defers to
+    // pickTheme, and it MUST carry dataRoot: that is the user-level memory that makes the
+    // rotation survive a new conversation (without it every new session resets to rank 1).
+    let themeName: string
+    let themeReason: string
+    let themeSource: string
+    let themeCategory: string | null
+    if (chosenTheme) {
+      const known = listThemes(skillRoot)
+      if (!known.includes(chosenTheme)) {
+        return { ok: false, message: `deck.scaffold: unknown theme '${chosenTheme}'` }
+      }
+      themeName = chosenTheme
+      themeReason = `theme '${chosenTheme}' chosen by the user via deck.preview (not auto-picked)`
+      themeSource = 'user'
+      themeCategory = categoryForTheme(chosenTheme)
+    } else {
+      const picked = pickTheme({ brief, audience }, { cwd, dataRoot: ctxRes.ctx.dataRoot })
+      themeName = picked.theme
+      themeReason = picked.reason
+      themeSource = picked.source
+      themeCategory = picked.category
+    }
+    const { html, inlined } = scaffoldHtml(plan, themeName, { skillRoot })
     mkdirSync(dirname(target.abs), { recursive: true })
     writeFileSync(target.abs, html, 'utf-8')
     return {
       ok: true,
       value: {
         path: target.rel,
-        theme: theme.theme,
-        themeReason: theme.reason,
-        rotation: { index: theme.rotationIndex, total: theme.rotationTotal },
+        theme: themeName,
+        themeReason,
+        themeSource,
+        themeCategory,
+        emphasis: emphasis ?? null,
         pages: plan.map((p) => ({ role: p.role, family: p.family, headline: p.headline })),
         inlined,
         bytes: Buffer.byteLength(html, 'utf-8'),
@@ -270,7 +300,61 @@ const finalizeTool: ToolDef = {
   },
 }
 
-export const DECK_TOOLS: ToolDef[] = [statusTool, scaffoldTool, checkTool, renderTool, finalizeTool]
+// ── deck.themes ──
+
+const ThemesSchema = z.object({
+  category: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .describe('category id from the no-category call; omit to list the categories themselves'),
+  audience: z.enum(['tech-share', 'exec', 'pitch', 'editorial', 'social', 'academic', 'cyber']).optional(),
+})
+
+const themesTool: ToolDef = {
+  name: 'deck.themes',
+  timeoutMs: 30_000,
+  description:
+    'Pick a theme with the user: no category lists the visual-style categories (id/label/note/count/sample); with a category lists that category\'s themes (slug/note). Read-only, nothing is written. / 和用户一起选主题：不给 category 返回视觉风格类别清单，给了则返回该类别的主题列表；只读不落盘。',
+  schema: ThemesSchema,
+  fn: async (args): Promise<Observation> => {
+    try {
+      const { category, audience } = args as z.infer<typeof ThemesSchema>
+      const result = deckThemes({ ...(category ? { category } : {}), ...(audience ? { audience } : {}) })
+      return result.ok ? { ok: true, value: result.value } : { ok: false, message: result.message }
+    } catch (e) {
+      return { ok: false, message: `deck.themes: ${e instanceof Error ? e.message : String(e)}` }
+    }
+  },
+}
+
+// ── deck.preview ──
+
+const PreviewSchema = z.object({
+  themes: z.array(z.string().min(1).max(64)).min(1).max(12).describe('theme slugs to render covers for'),
+  outDir: z.string().min(1).max(512).optional().describe('workspace-relative output root (default: the session workspace root)'),
+})
+
+const previewTool: ToolDef = {
+  name: 'deck.preview',
+  timeoutMs: 180_000,
+  description:
+    'Render a 1920x1080 cover PNG per theme so the user can see the look before committing. Offscreen Chromium, no external browser; returns workspace-relative PNG paths to send with artifact.import. / 为每个候选主题渲染一张封面 PNG 给用户看，确认后再生成；返回工作区相对路径，用 artifact.import 发图。',
+  schema: PreviewSchema,
+  fn: async (args): Promise<Observation> => {
+    const { themes, outDir } = args as z.infer<typeof PreviewSchema>
+    const ctxRes = sessionCtx()
+    if (!ctxRes.ok) return ctxRes.observation
+    const { cwd } = ctxRes.ctx
+    const root = resolveInsideCwd(cwd, outDir ?? '.')
+    if (!root.ok) return { ok: false, message: `deck.preview: ${root.message}` }
+    const result = await deckPreview({ themes, outDir: root.abs }, { cwd })
+    return result.ok ? { ok: true, value: result.value } : { ok: false, message: result.message }
+  },
+}
+
+export const DECK_TOOLS: ToolDef[] = [statusTool, scaffoldTool, themesTool, previewTool, checkTool, renderTool, finalizeTool]
 export const DECK_TOOL_NAMES = DECK_TOOLS.map((t) => t.name)
 
 export function registerDeckTools(): void {
