@@ -166,6 +166,56 @@ try {
   await delay(60)
   check('a deterministic config failure is never retried', disposeCount === 0 && ensureCount === 0, { disposeCount, ensureCount })
 
+  // ── 3. signal crash → precise E_KB_WORKER_CRASHED (L3) ────────────────────
+  // A child killed by a signal (macOS Electron BFCArena SIGTRAP) reaches the
+  // backend as code E_KB_WORKER_EXIT with the「子进程已退出 … signal=…」message.
+  // status() must surface the precise crash code, NOT E_KB_INGEST_FAILED /''.
+  mod.__setKnowledgeFactoryForTest(() => ({
+    status: () => ({
+      state: 'failed',
+      modelsReady: false,
+      error: '知识库子进程已退出 (code=null, signal=SIGTRAP)',
+      errorCode: 'E_KB_WORKER_EXIT',
+    }),
+    dispose: async () => {},
+    ensureReady: async () => ({ ok: false }),
+  }))
+  mod.__resetKbStatusRetryForTest()
+  services.get('setDataRoot')({ root })
+  const crashed = await status()
+  check(
+    'a signal crash maps to the precise E_KB_WORKER_CRASHED code',
+    crashed?.value?.errorCode === 'E_KB_WORKER_CRASHED',
+    crashed?.value,
+  )
+  check(
+    'a signal crash is not collapsed to E_KB_INGEST_FAILED or empty',
+    crashed?.value?.errorCode !== 'E_KB_INGEST_FAILED' && crashed?.value?.errorCode !== null && crashed?.value?.errorCode !== '',
+    crashed?.value,
+  )
+  check(
+    'the crash payload keeps the exact field set {state,modelsReady,error,errorCode}',
+    JSON.stringify(Object.keys(crashed.value).sort()) === JSON.stringify(['error', 'errorCode', 'modelsReady', 'state']),
+    crashed?.value,
+  )
+  mod.__resetKbStatusRetryForTest()
+
+  // ── 4. selftest failure passes through verbatim (L3) ─────────────────────
+  mod.__setKnowledgeFactoryForTest(() => ({
+    status: () => ({ state: 'failed', modelsReady: false, error: '嵌入模型自检未通过', errorCode: 'E_KB_EMBED_SELFTEST' }),
+    dispose: async () => {},
+    ensureReady: async () => ({ ok: false }),
+  }))
+  mod.__resetKbStatusRetryForTest()
+  services.get('setDataRoot')({ root })
+  const selftest = await status()
+  check(
+    'E_KB_EMBED_SELFTEST is forwarded verbatim (not rewritten)',
+    selftest?.value?.errorCode === 'E_KB_EMBED_SELFTEST',
+    selftest?.value,
+  )
+  mod.__resetKbStatusRetryForTest()
+
   mod.dispose()
 } finally {
   try { mod.dispose() } catch { /* best effort */ }
