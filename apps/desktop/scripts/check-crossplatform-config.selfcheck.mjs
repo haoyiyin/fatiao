@@ -211,10 +211,9 @@ check(
 //     decision: bundle shrink. Their catalog itemIds stay only as the manual-install registry;
 //     the bundled `crawl4ai` / `web-search` skills — not the 1.04 GB/135 MB plugins — carry
 //     page-scraping and multi-engine search now.)
-//     (knowledge moved to workshop-only 2026-10-03, user decision: the pure-Node runtime
-//      works, but its ~1.1 GB payload (onnxruntime-node + tokenizers + embedding model +
-//      OCR/ASR assets) must not ride the installer — it is installed from the workshop panel.)
-const WORKSHOP_ONLY = ['windows', 'desktop-pet', 'tavern', 'crawl4ai', 'cf-publish', 'ddgs', 'web', 'knowledge']
+//     (knowledge moved BACK to bundled 2026-10-04: pure-Node rewrite ships its payload
+//      (onnxruntime-node + tokenizers + embedding model) in-pack, so it must ride the installer.)
+const WORKSHOP_ONLY = ['windows', 'desktop-pet', 'tavern', 'crawl4ai', 'cf-publish', 'ddgs', 'web']
 const SUBSCRIBE_ONLY = ['fatiao-ai']
 const NOT_BUNDLED = [...WORKSHOP_ONLY, ...SUBSCRIBE_ONLY]
 const EXPECTED_BUNDLED = [
@@ -229,6 +228,7 @@ const EXPECTED_BUNDLED = [
   'evolution',
   'file',
   'freeai',
+  'knowledge',
   'locale-ar',
   'locale-es',
   'locale-ja',

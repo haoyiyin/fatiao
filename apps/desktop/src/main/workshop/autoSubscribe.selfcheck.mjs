@@ -127,9 +127,10 @@ try {
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has tavern (pure workshop plugin: no bundle, no auto-subscribe)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('tavern'))
   // 2026-10-02 (user decision): the heavy payload packs left the bundle AND the auto-subscribe
   // plan — workshop panel manual install only. They must NOT sit in the real catalog plan either.
-  // 2026-10-03: knowledge joined them (KB no longer bundled, not auto-subscribed).
+  // 2026-10-04: knowledge moved back to bundled (pure-Node rewrite ships its payload in-pack), so
+  // it joins freeai/deepseek-web: bundled AND auto-subscribed — hence asserted absent below.
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has crawl4ai (workshop-only: payload pack, bundle shrink)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('crawl4ai'))
-  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has knowledge (workshop-only since 2026-10-03: KB payload out of the installer, no auto-subscribe)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('knowledge'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits knowledge (bundled again 2026-10-04: in-pack payload, auto-subscribes like freeai)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('knowledge'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has cf-publish (workshop-only: payload pack, bundle shrink)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('cf-publish'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has ddgs (workshop-only: search payload pack, bundle shrink)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('ddgs'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has web (workshop-only: replaced by the web-search skill)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('web'))
@@ -158,7 +159,7 @@ try {
       check('plan from real catalog must NOT include tavern', realPlan.every((p) => p.slug !== 'tavern'))
       check('plan from real catalog must NOT include desktop-pet', realPlan.every((p) => p.slug !== 'desktop-pet'))
       check('plan from real catalog must NOT include crawl4ai plugin (workshop-only now)', realPlan.every((p) => !(p.kind === 'plugin' && p.slug === 'crawl4ai')))
-      check('plan from real catalog must NOT include knowledge plugin (workshop-only since 2026-10-03)', realPlan.every((p) => !(p.kind === 'plugin' && p.slug === 'knowledge')))
+      check('plan from real catalog must include knowledge plugin (bundled + auto-subscribed since 2026-10-04)', realPlan.some((p) => p.kind === 'plugin' && p.slug === 'knowledge'))
       check('plan from real catalog must NOT include cf-publish plugin (workshop-only now)', realPlan.every((p) => !(p.kind === 'plugin' && p.slug === 'cf-publish')))
       check('plan from real catalog must NOT include ddgs plugin (workshop-only now)', realPlan.every((p) => !(p.kind === 'plugin' && p.slug === 'ddgs')))
       check('catalog keeps plugins.ddgs 3805005620 (publication registry only)', realCat !== null && realCat.plugins.ddgs === '3805005620')
