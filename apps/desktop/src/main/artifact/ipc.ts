@@ -68,6 +68,124 @@ function formatZodError(err: z.ZodError): string {
     .join('; ')
 }
 
+// ── Export save dialog (lifecycle-bound, one-per-window) ──
+// `dialog.showSaveDialog` has no timeout by design (a human decides), but if the owning
+// window dies while it is open the awaiting `artifact:export` handler stayed pending
+// forever (real-machine: md 503.6s / pdf 436.1s — no file, no error, no timeout log).
+// Bind the dialog to the window lifecycle and allow at most one dialog per window.
+// ponytail: no auto-timeout on the user-facing dialog — that is a product decision kept human.
+export type ExportDialogWindow = {
+  isDestroyed?: () => boolean
+  // Electron's BrowserWindow.once/removeListener are heavily overloaded; a single loose
+  // signature keeps BrowserWindow structurally assignable (the helper only ever emits 'closed').
+  once?: (...args: any[]) => unknown
+  removeListener?: (...args: any[]) => unknown
+}
+export type ExportDialogOptions = {
+  title: string
+  defaultPath: string
+  filters: { name: string; extensions: string[] }[]
+}
+export type ExportDialogDeps = {
+  showSaveDialog: (win: ExportDialogWindow, options: ExportDialogOptions) => Promise<{ canceled: boolean; filePath?: string }>
+  appendDiag: (dataRoot: string, entry: Record<string, unknown>) => void
+  dataRoot: string
+}
+export type ExportDialogOutcome =
+  | { kind: 'ok'; canceled: boolean; filePath?: string }
+  | { kind: 'error'; code: string; message: string; reason: 'window-closed' | 'superseded' | 'dialog-error' }
+
+const pendingExportDialogs = new WeakMap<object, (outcome: ExportDialogOutcome) => void>()
+
+const CLOSED_MESSAGE = '导出已取消：窗口已关闭。'
+const SUPERSEDED_MESSAGE = '导出已取消：该窗口已有导出对话框。'
+
+export async function runExportSaveDialog(
+  win: ExportDialogWindow,
+  options: ExportDialogOptions,
+  deps: ExportDialogDeps,
+): Promise<ExportDialogOutcome> {
+  const startedAt = Date.now()
+  const diag = (entry: Record<string, unknown>): void => {
+    if (!deps.dataRoot) return
+    try { deps.appendDiag(deps.dataRoot, entry) } catch {}
+  }
+  const endDiag = (o: ExportDialogOutcome): void => {
+    diag({
+      phase: 'artifact.export_dialog_end',
+      elapsedMs: Date.now() - startedAt,
+      canceled: o.kind === 'ok' ? o.canceled : true,
+      outcome: o.kind,
+      ...(o.kind === 'error' ? { reason: o.reason } : {}),
+    })
+  }
+  const windowClosed = (): ExportDialogOutcome => ({
+    kind: 'error',
+    code: FatiaoErrorCode.ARTIFACT_EXPORT_FAILED,
+    message: CLOSED_MESSAGE,
+    reason: 'window-closed',
+  })
+
+  diag({ phase: 'artifact.export_dialog_begin', defaultPath: options.defaultPath })
+
+  // Rule 2: at most one dialog per window — settle the previous invocation as a coded failure first.
+  const previous = pendingExportDialogs.get(win)
+  if (previous) {
+    diag({ phase: 'artifact.export_dialog_rule2_superseded' })
+    previous({
+      kind: 'error',
+      code: FatiaoErrorCode.ARTIFACT_EXPORT_FAILED,
+      message: SUPERSEDED_MESSAGE,
+      reason: 'superseded',
+    })
+  }
+
+  // Rule 1 (pre-check): window already gone before we even ask for a dialog.
+  if (typeof win.isDestroyed === 'function' && win.isDestroyed()) {
+    diag({ phase: 'artifact.export_dialog_rule1_window_closed' })
+    const o = windowClosed()
+    endDiag(o)
+    return o
+  }
+
+  return await new Promise<ExportDialogOutcome>((resolve) => {
+    let settled = false
+    const finish = (o: ExportDialogOutcome): void => {
+      if (settled) return
+      settled = true
+      if (pendingExportDialogs.get(win) === finish) pendingExportDialogs.delete(win)
+      if (typeof win.removeListener === 'function') win.removeListener('closed', onClosed)
+      endDiag(o)
+      resolve(o)
+    }
+    const onClosed = (): void => {
+      diag({ phase: 'artifact.export_dialog_rule1_window_closed' })
+      finish(windowClosed())
+    }
+    if (typeof win.once === 'function') win.once('closed', onClosed)
+    pendingExportDialogs.set(win, finish)
+    Promise.resolve()
+      .then(() => deps.showSaveDialog(win, options))
+      .then((r) => finish({ kind: 'ok', canceled: r.canceled === true, ...(r.filePath ? { filePath: r.filePath } : {}) }))
+      .catch((err) => finish({
+        kind: 'error',
+        code: FatiaoErrorCode.ARTIFACT_EXPORT_FAILED,
+        message: err instanceof Error ? err.message : String(err),
+        reason: 'dialog-error',
+      }))
+  })
+}
+
+// Rule 5: surface a format downgrade (requested xlsx but resolved to md) on the success payload.
+// Present ONLY for an actual downgrade — empty object otherwise, so existing callers are unaffected.
+export function exportDegradeMarker(
+  requestedExt: string | undefined,
+  resolvedExt: string,
+): { requestedExt?: string; degraded?: true } {
+  if (!requestedExt || requestedExt === resolvedExt) return {}
+  return { requestedExt, degraded: true }
+}
+
 
 // ── Notify / broadcast ──
 
@@ -736,16 +854,22 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         if (!win) {
           return failure('No main window available for save dialog', FatiaoErrorCode.ARTIFACT_EXPORT_FAILED)
         }
-        const { canceled, filePath } = await dialog.showSaveDialog(win, {
+        const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
+        const outcome = await runExportSaveDialog(win, {
           title: '导出产物',
           defaultPath: exportFileName(doc.title, sub),
           filters: [{ name: sub.toUpperCase(), extensions: [sub] }],
+        }, {
+          showSaveDialog: (w, o) => dialog.showSaveDialog(w as BrowserWindow, o),
+          appendDiag,
+          dataRoot: dr,
         })
-        if (canceled || !filePath) {
+        if (outcome.kind === 'error') return failure(outcome.message, outcome.code)
+        if (outcome.canceled || !outcome.filePath) {
           return success({ canceled: true })
         }
-        writeFileAtomicSync(filePath, readFileSync(abs))
-        return success({ path: filePath, ext: sub })
+        writeFileAtomicSync(outcome.filePath, readFileSync(abs))
+        return success({ path: outcome.filePath, ext: sub })
       }
 
       const format = resolveExportFormat(doc, binary, ext)
@@ -755,15 +879,21 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         return failure('No main window available for save dialog', FatiaoErrorCode.ARTIFACT_EXPORT_FAILED)
       }
 
-      const { canceled, filePath } = await dialog.showSaveDialog(win, {
+      const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
+      const outcome = await runExportSaveDialog(win, {
         title: '导出产物',
         defaultPath: exportFileName(doc.title, format.ext),
         filters: [{ name: filterExt, extensions: [format.ext] }],
+      }, {
+        showSaveDialog: (w, o) => dialog.showSaveDialog(w as BrowserWindow, o),
+        appendDiag,
+        dataRoot: dr,
       })
-
-      if (canceled || !filePath) {
+      if (outcome.kind === 'error') return failure(outcome.message, outcome.code)
+      if (outcome.canceled || !outcome.filePath) {
         return success({ canceled: true })
       }
+      const filePath = outcome.filePath
 
       // 总墙上限只适用于走渲染队列的 PDF（队列内部同时施加 run-deadline 与总上限）；
       // 其它格式没有队列，必须继续用「单项 deadline」，否则单个卡死的导出会从 300s 放宽到总上限。
@@ -774,6 +904,8 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       return success({
         path: filePath,
         ext: format.ext,
+        // Only present when resolveExportFormat actually downgraded the requested ext.
+        ...exportDegradeMarker(ext, format.ext),
         // P0-B4: fail-open degradations (fonts/media/raster/engine), counted per kind. Empty = clean
         // export. The renderer only LABELS these — never fails the export for them.
         degradations: result.degradations ?? [],
@@ -855,16 +987,21 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         const win = getMainWindow?.()
         if (!win) return failure('No main window available for save dialog')
         const defaultName = exportFileName(doc.title, fmt.ext)
-        const { canceled, filePath } = await dialog.showSaveDialog(win, {
+        const outcome = await runExportSaveDialog(win, {
           title: '另存文件',
           defaultPath: defaultName,
           filters: [{ name: fmt.ext.toUpperCase(), extensions: [fmt.ext] }],
+        }, {
+          showSaveDialog: (w, o) => dialog.showSaveDialog(w as BrowserWindow, o),
+          appendDiag,
+          dataRoot: process.env['FATIAO_DATA_ROOT'] ?? '',
         })
-        if (canceled || !filePath) return success({ canceled: true })
+        if (outcome.kind === 'error') return failure(outcome.message, outcome.code)
+        if (outcome.canceled || !outcome.filePath) return success({ canceled: true })
         // 同上：非 PDF 保持单项 deadline；PDF 走队列，由队列施加 run-deadline + 总上限。
         const boundMs = fmt.ext === 'pdf' ? resolveExportTotalTimeoutMs() : resolveExportTimeoutMs()
         const result = await withExportTimeout(exportArtifactFile(doc, { binary }), boundMs)
-        writeFileAtomicSync(filePath, result.buffer)
+        writeFileAtomicSync(outcome.filePath, result.buffer)
         return success({ saved: true })
       }
 
@@ -880,12 +1017,18 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
 
       const win = getMainWindow?.()
       if (!win) return failure('No main window available for save dialog')
-      const { canceled, filePath } = await dialog.showSaveDialog(win, {
+      const outcome = await runExportSaveDialog(win, {
         title: '另存文件',
         defaultPath: defaultName,
+        filters: [],
+      }, {
+        showSaveDialog: (w, o) => dialog.showSaveDialog(w as BrowserWindow, o),
+        appendDiag,
+        dataRoot: process.env['FATIAO_DATA_ROOT'] ?? '',
       })
-      if (canceled || !filePath) return success({ canceled: true })
-      copyFileAtomicSync(abs, filePath)
+      if (outcome.kind === 'error') return failure(outcome.message, outcome.code)
+      if (outcome.canceled || !outcome.filePath) return success({ canceled: true })
+      copyFileAtomicSync(abs, outcome.filePath)
       return success({ saved: true })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
