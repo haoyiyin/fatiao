@@ -51,7 +51,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent                      # the fatiao-slides skill directory
 BASE_CSS = ROOT / "assets" / "base.css"
 RUNTIME_JS = ROOT / "assets" / "runtime.js"
-TEMPLATE = ROOT / "templates" / "full-decks" / "pitch-deck" / "index.html"
+TEMPLATE = ROOT / "templates" / "full-decks" / "investor-pitch" / "index.html"
 REVIEW = ROOT / "scripts" / "review.py"
 
 # 1920x1080 CSS px per the print sheet -> 1440x810 pt (1px = 0.75pt).

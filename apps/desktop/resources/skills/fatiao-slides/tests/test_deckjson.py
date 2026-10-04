@@ -1085,7 +1085,7 @@ for path in sorted(FULL_DIR.glob("*/index.html")):
         stamp_bad.append(f"{path.parent.name} (geometry drift)")
 check("full-deck templates round trip modulo the page stamp (geometry exact)",
       not stamp_bad, ", ".join(stamp_bad[:3]))
-fd_doc = deckjson.emit_json((FULL_DIR / "mono-poster-minimal" / "index.html").read_text(encoding="utf-8"))
+fd_doc = deckjson.emit_json((FULL_DIR / "keynote-minimal" / "index.html").read_text(encoding="utf-8"))
 fd_html = deckjson.render_from_json(fd_doc)
 fd_edit = copy.deepcopy(fd_doc)
 fd_edit["slides"][2]["blocks"][0]["lines"] = ["改写后的标题"]

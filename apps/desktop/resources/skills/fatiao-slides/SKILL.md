@@ -8,8 +8,8 @@ license: MIT (html-ppt design system by lewis) + Fatiao editor contract
 
 Design system from [html-ppt](https://github.com/lewislulu/html-ppt-skill)
 (MIT, lewis): **52 themes** (38 of them carry their own display face), **37 families**,
-**61 single-page layouts**, **14 full decks**, token CSS. Every count here is measured —
-the tool catalog prints them (`themes=52 display_face=38 families=37 single_page=61 full_decks=14`).
+**61 single-page layouts**, **13 full decks**, token CSS. Every count here is measured —
+the tool catalog prints them (`themes=52 display_face=38 families=37 single_page=61 full_decks=13`).
 Fatiao's WebDeckEditor runs it natively at **1920×1080 with runtime**.
 
 | html-ppt (browser) | Fatiao WebDeckEditor |
