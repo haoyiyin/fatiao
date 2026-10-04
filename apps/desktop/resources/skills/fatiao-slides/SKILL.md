@@ -145,8 +145,9 @@ user real choices, in this order, **one tool call per step**:
 1. **类型 — the visual-style category.** Call `deck.themes` with **no arguments**; it returns the
    **9 visual-style categories** (`id` / `label` / `note` / theme count / sample themes — 极简白 /
    暗色科技 / 赛博霓虹 / 杂志编辑 / 复古 / 手绘自然 / 暖色调 / 社交图文 / 商务专业). Present them
-   in the user's language and ask which category they want. Pass `audience` when you already have
-   one — it only hints an affinity, it never hides a category.
+   in the user's language, **in the order the catalogue returned them**, with their neutral notes —
+   do **not** promote a favourite first or call one "the best fit". Pass `audience` when you already
+   have one — it only hints an affinity, it never hides a category.
 2. **主题 — the theme.** Call `deck.themes { category: '<id>' }` to list that category's themes
    (`slug` + one-line note). Ask the user to pick one. The catalog lists all **52** ids across the
    categories, so a user who names a theme directly can be honoured — skip to step 3 with that slug.
@@ -161,8 +162,14 @@ user real choices, in this order, **one tool call per step**:
    `emphasis: 'data' | 'story' | 'process' | 'compare'`. It biases which semantic families lead each
    body page and never narrows the catalog, so it is safe to skip when the user has no preference.
 5. **生成 — build it.** Call `deck.scaffold { path, brief, audience, theme: '<slug>', emphasis: 'data' }`;
-   the pinned theme is used verbatim (`themeSource: 'user'`) and `planPages` still composes the
+   the pinned theme is used verbatim (`themeSource: 'explicit'`) and `planPages` still composes the
    families live. The rest of the flow is §Delivery.
+
+**If you cannot ask (unattended run).** A scheduled / background run has nobody to answer, so the ask
+step fails closed with an unattended-run error (or any other ask failure). When that happens: do **not**
+invent a theme, and never call one "chosen by the user". Skip the picker and call
+`deck.scaffold { path, brief, audience }` with **no `theme` and no `emphasis`** so the engine auto-picks
+from the brief + cross-session rotation, then say one line: 「这套自动挑了 <theme>，要换风格说一声」.
 
 **Escape hatch — "你决定 / 随便 / you pick".** The user may hand the choice back at any step: skip
 1–4 and call `deck.scaffold { path, brief, audience }` with **no `theme` and no `emphasis`**. The
@@ -171,7 +178,8 @@ returns `theme` / `themeReason` — read the reason, mention the theme name in t
 comment, and move on.
 
 Whether the theme came from the user or the engine, never hand-edit the inlined `<style>` block to
-change a look — go back through this picker instead.
+change a look — go back through this picker instead. (`themeSource: 'explicit'` means the slug was
+handed to `deck.scaffold`; it does not by itself prove a human picked it.)
 
 ### Composition — the tool plans the families, you fill them
 

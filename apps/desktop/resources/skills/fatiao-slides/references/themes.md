@@ -239,7 +239,12 @@ skin yields thousands of different layouts. That is why the picker previews are
 covers (the look) and never whole decks (a layout that is not yours). The
 `deck.themes` → `deck.preview` → user-confirm flow is in SKILL.md §Style;
 omitting `theme` is the escape hatch where the engine picks content-first and
-returns `theme` + `themeReason`.
+returns `theme` + `themeReason`. List the categories in the catalogue's own order
+with their neutral notes — never rank a favourite first. When asking is impossible
+(unattended / any ask failure) do not invent a theme and never claim the user chose
+one: omit `theme` and let the engine auto-pick, then state 「这套自动挑了 <theme>，要换风格说一声」.
+Passing `theme` reports `themeSource: 'explicit'` — the slug was supplied to the tool,
+which is not the same as a human having seen a cover.
 
 Themes only override the `:root` tokens in `assets/base.css`. Never edit a theme
 to adjust one page—change the page's markup instead (or set `data-variant`, which

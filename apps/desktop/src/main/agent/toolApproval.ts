@@ -303,6 +303,20 @@ export function approvalModeForRun(runId: string | undefined): 'auto' | 'skip' {
   return runCtx.get(runId)?.approvals ?? 'auto'
 }
 
+/**
+ * Attendance for a run — whether a human is present to answer a question. This is
+ * deliberately INDEPENDENT of `approvals`: 跳过/yolo is still an attended run (a
+ * human is right there and merely opted out of per-call approval), so gating the
+ * ask-user affordance on the approval mode wrongly disabled asking exactly when
+ * it matters. True only when the composer's `agent:run` handler set the marker;
+ * every other entry point (automation / plugin / scheduler) leaves it unset, and
+ * an unknown run fails closed as unattended.
+ */
+export function isRunAttended(runId: string | undefined): boolean {
+  if (!runId) return false
+  return runCtx.get(runId)?.attended === true
+}
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function cap(s: string, max: number): string {

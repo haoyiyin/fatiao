@@ -393,6 +393,23 @@ function writeThemeMemory(cwd: string, dataRoot: string | undefined, memory: The
 }
 
 /**
+ * Record a theme chosen OUTSIDE `pickTheme` — the picker flow (the caller confirmed a
+ * `deck.preview` cover) or any other explicit caller — into the same cross-session rotation
+ * memory `pickTheme` reads, so the next auto-pick does not immediately re-offer what was just
+ * used. Never throws (a read-only disk must not block a scaffold); unknown slugs are ignored
+ * so the memory cannot be poisoned with a name the engine does not know.
+ */
+export function rememberTheme(cwd: string, dataRoot: string | undefined, theme: string): void {
+  if (!theme) return
+  const all = listThemes(resolveSkillRoot())
+  if (!all.includes(theme)) return
+  const memory = readThemeMemory(cwd, dataRoot)
+  const recent = [theme, ...memory.recent.filter((t) => t !== theme)].slice(0, THEME_RECENCY)
+  const used = [theme, ...memory.used.filter((t) => t !== theme)].slice(0, all.length)
+  writeThemeMemory(cwd, dataRoot, { recent, used })
+}
+
+/**
  * Pick one theme for a brief. Decision order (frozen in the plan):
  *   1. score categories by the brief's content (`scoreCategoriesForBrief`);
  *   2. take the best-scoring category's highest-ranked member the memory has not

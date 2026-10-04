@@ -38,7 +38,7 @@ deck.preview({ themes: ["dracula", "tokyo-night"] })   # one 1920×1080 cover PN
 # ask which theme they want
 deck.scaffold({ path: "slides.html", brief: "…", audience: "tech-share", pageCount: 8,
                 theme: "dracula", emphasis: "data" })
-→ { path: "slides.html", theme: "dracula", themeReason: "…", themeSource: "user",
+→ { path: "slides.html", theme: "dracula", themeReason: "…", themeSource: "explicit",
     pages: [ { role: "cover", family: "cover-split", headline: "…" }, … ] }
 ```
 

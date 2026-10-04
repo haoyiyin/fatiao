@@ -11,16 +11,18 @@ import { randomUUID } from 'crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { BrowserWindow } from 'electron'
 import type { AgentEvent } from './types'
-import { approvalModeForRun } from './toolApproval'
+import { isRunAttended } from './toolApproval'
 
 /**
- * Returned by `raisePromptIntent` for unattended runs (issue #7 N4): the composer's
- * 「跳过」/yolo mode and every scheduled automation job (`approvals:'skip'`) have
- * nobody to answer a card, so the run must not park on one — the model gets an
- * instruction it can act on instead. Exported so the selfcheck can pin the text.
+ * Returned by `raisePromptIntent` for genuinely unattended runs (issue #7 N4): a
+ * scheduled automation / plugin / scheduler run has nobody to answer a card, so
+ * the run must not park on one — the model gets an instruction it can act on
+ * instead. Keyed on attendance, NOT the approval mode: a composer 跳过/yolo run
+ * still has a human present and is allowed to ask. Exported so the selfcheck can
+ * pin the text.
  */
 export const UNATTENDED_ASK =
-  'unattended run (approvals=skip): no human can answer this question. Decide yourself, state the assumption you made, or stop and report what you need from the user.'
+  'unattended run (no human attached): nobody can answer this question. Decide yourself, state the assumption you made, or stop and report what you need from the user.'
 
 export type AskUserPromptKind = 'select' | 'input' | 'confirm'
 
@@ -191,13 +193,14 @@ export function raisePromptIntent(
   const ctx = contexts.get(sessionId)
   if (!ctx) return { ok: false, error: 'no active ask-user run context for this session' }
 
-  // Unattended runs have nobody to answer a card. The composer's 「跳过」/yolo mode
-  // says so explicitly, and every scheduled automation job runs that way
-  // (automation.fireAgentJob sends approvals:'skip' — "无人值守没有人类可审", see
-  // AGENTS.md). Raising the prompt there parked the run until it was killed, and
-  // the transcript just stopped growing (issue #7 N4). Fail closed *immediately*
-  // with an instruction the model can act on instead of hanging.
-  if (approvalModeForRun(ctx.runId) === 'skip') {
+  // A genuinely unattended run (scheduled automation / plugin / scheduler — no
+  // human at all) has nobody to answer a card, so fail closed *immediately* with
+  // an instruction the model can act on instead of parking the run (issue #7 N4).
+  // Attendance is its own marker, NOT the approval mode: a composer run in
+  // 跳过/yolo still has a human present, so it MUST be allowed to ask. Keying
+  // this on `approvals` was the bug: it disabled asking in exactly the
+  // interactive case where the user wanted to answer.
+  if (!isRunAttended(ctx.runId)) {
     return { ok: false, error: UNATTENDED_ASK }
   }
 

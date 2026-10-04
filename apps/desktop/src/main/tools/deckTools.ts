@@ -20,7 +20,7 @@ import { runGates } from './deck/gates'
 import { renderDeck } from './deck/render'
 import { finalizeCheck } from './deck/finalize'
 import { deckStatus } from './deck/status'
-import { planPages, pickTheme } from './deck/plan'
+import { planPages, pickTheme, rememberTheme } from './deck/plan'
 import { scaffoldHtml } from './deck/scaffold'
 import { deckPreview, deckThemes } from './deck/themes'
 import { categoryForTheme } from './deck/categories'
@@ -133,11 +133,14 @@ const scaffoldTool: ToolDef = {
       return { ok: false, message: 'deck.scaffold: slide skill assets not found (is fatiao-slides installed?)' }
     }
     const plan = planPages({ brief, audience, pageCount, emphasis }, { cwd })
-    // The picker flow (deck.themes -> deck.preview -> user confirms) hands us a slug. Use it
-    // verbatim and skip pickTheme entirely — otherwise a pick the user just made would be
-    // overwritten by the engine's own rotation. Only the no-theme escape hatch defers to
-    // pickTheme, and it MUST carry dataRoot: that is the user-level memory that makes the
-    // rotation survive a new conversation (without it every new session resets to rank 1).
+    // A caller-supplied slug (usually the picker flow deck.themes -> deck.preview -> confirm,
+    // but also a bare "just use X") is used verbatim and skips pickTheme entirely — otherwise
+    // a choice already made would be overwritten by the engine's own rotation. We cannot know
+    // a human saw it, so the source is reported honestly as 'explicit', never 'user'. The
+    // explicit slug is still recorded into the rotation memory so a later auto-pick does not
+    // immediately re-offer it. Only the no-theme escape hatch defers to pickTheme, and it MUST
+    // carry dataRoot: that is the user-level memory that makes the rotation survive a new
+    // conversation (without it every new session resets to rank 1).
     let themeName: string
     let themeReason: string
     let themeSource: string
@@ -148,9 +151,10 @@ const scaffoldTool: ToolDef = {
         return { ok: false, message: `deck.scaffold: unknown theme '${chosenTheme}'` }
       }
       themeName = chosenTheme
-      themeReason = `theme '${chosenTheme}' chosen by the user via deck.preview (not auto-picked)`
-      themeSource = 'user'
+      themeReason = `theme '${chosenTheme}' supplied explicitly by the caller (picker flow); not auto-picked`
+      themeSource = 'explicit'
       themeCategory = categoryForTheme(chosenTheme)
+      rememberTheme(cwd, ctxRes.ctx.dataRoot, chosenTheme)
     } else {
       const picked = pickTheme({ brief, audience }, { cwd, dataRoot: ctxRes.ctx.dataRoot })
       themeName = picked.theme

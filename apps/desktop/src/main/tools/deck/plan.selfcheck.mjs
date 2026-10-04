@@ -149,6 +149,35 @@ try {
   }
   check('all 52 themes reachable over a cycle', reachable.size === 52)
 
+  // ---- rememberTheme: an explicit (caller-supplied) theme enters rotation ----
+  // The bug: a caller-pinned slug was reported as "chosen by the user" and never
+  // recorded, so the next auto-pick re-offered it. rememberTheme records it into
+  // the same user-level memory pickTheme reads.
+  {
+    const brief = 'Q3 产品复盘'
+    const audience = 'exec'
+    const freshPick = plan.pickTheme({ brief, audience }, { cwd: tmpCwd(), dataRoot: tmpCwd() }).theme
+    const rememberedRoot = tmpCwd()
+    plan.rememberTheme(tmpCwd(), rememberedRoot, freshPick)
+    const afterRemember = plan.pickTheme({ brief, audience }, { cwd: tmpCwd(), dataRoot: rememberedRoot }).theme
+    check('rememberTheme moves a pinned theme into rotation (next pick differs)', afterRemember !== freshPick)
+
+    const noopRoot = tmpCwd()
+    plan.rememberTheme(tmpCwd(), noopRoot, 'definitely-not-a-theme')
+    const afterNoop = plan.pickTheme({ brief, audience }, { cwd: tmpCwd(), dataRoot: noopRoot }).theme
+    const cleanRoot = tmpCwd()
+    const clean = plan.pickTheme({ brief, audience }, { cwd: tmpCwd(), dataRoot: cleanRoot }).theme
+    check('rememberTheme ignores unknown slugs (no memory poisoning)', afterNoop === clean)
+    // An empty slug must be a no-op even without a dataRoot (legacy per-cwd path).
+    let rememberEmptyThrew = false
+    try {
+      plan.rememberTheme(tmpCwd(), undefined, '')
+    } catch {
+      rememberEmptyThrew = true
+    }
+    check('rememberTheme("") never throws', !rememberEmptyThrew)
+  }
+
   // ---- old-format `.deck-style.json` tolerated ------------------------
   const legacyCwd = tmpCwd()
   writeFileSync(joinPath(legacyCwd, '.deck-style.json'), JSON.stringify({ recent: ['tokyo-night'] }), 'utf8')
