@@ -1,5 +1,5 @@
 /** Bump with apps/desktop/package.json version on release. */
-export const APP_VERSION = '3.0.3'
+export const APP_VERSION = '3.0.5'
 export const APP_COPYRIGHT_YEAR = 2026
 export const APP_PRODUCT_NAME = 'Fatiao'
 
