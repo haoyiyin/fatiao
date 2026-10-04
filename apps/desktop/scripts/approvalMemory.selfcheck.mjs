@@ -11,8 +11,8 @@
  *   ⑥ the persisted file lives under the USER DATA DIR, never in the repo;
  *   ⑦ the toolApproval wiring: rules ON + a remembered approval ⇒ source
  *      'memory' with no escalation; rules OFF fails closed, and an empty memory
- *      raises the human card (an unanswered card on a recoverable, in-workspace
- *      call then proceeds as ask-unanswered, never as a memory hit).
+ *      leaves an unclassified recoverable in-workspace call to the code-decided
+ *      terminal (unattended ⇒ ask-unanswered, never a memory hit).
  *
  * Run: node --import tsx apps/desktop/scripts/approvalMemory.selfcheck.mjs
  */
@@ -26,12 +26,9 @@ import { join, resolve } from 'node:path'
 const root = mkdtempSync(join(tmpdir(), 'fatiao-approval-memory-'))
 process.env['FATIAO_DATA_ROOT'] = root
 process.env['FATIAO_APPROVAL_MEMORY'] = '1'
-// Layer 1 defaults ON; roll it back so this suite never spawns the local worker.
-process.env['FATIAO_APPROVAL_LOCAL'] = '0'
 
 const mem = await import('../src/main/agent/approvalMemory.ts')
 const ta = await import('../src/main/agent/toolApproval.ts')
-const ask = await import('../src/main/agent/askUserUi.ts')
 const rules = await import('../src/main/agent/approvalRules.ts')
 
 let passed = 0
@@ -174,9 +171,9 @@ check('wiring: rules OFF → memory is inert and the call fails closed', offWith
 
 // rules ON:
 process.env['FATIAO_APPROVAL_RULES'] = '1'
-// The card is the ROLLBACK terminal now (the reviewer is the default). Sections
-// (b) and (g) pin the card/fail-closed terminal, so roll the reviewer back.
-process.env['FATIAO_APPROVAL_REVIEW'] = '0'
+// There is no reviewer and no human approval card any more: an unclassified
+// unattended call is decided by code (ask-unanswered), which sections (b) and (g)
+// pin below.
 ta.__resetApprovalState()
 wipe()
 
@@ -261,47 +258,9 @@ const docAsk = await ta.decideToolCall({ sessionId: 's-doc', runId: 'r-doc', too
 check('wiring(g): the block branch escalates (never source=memory)',
   docAsk.allow === false && docAsk.source === 'rules', `source=${docAsk.source}`)
 
-// ── ⑧ answering an approval card records the approval (M1b) ──────────────────
-wipe()
-const cardSession = 's-card'
-ask.beginAskUserRunContext(cardSession, 'r-card', () => {})
-const raiseApproval = (shapeId) =>
-  ask.raisePromptIntent(cardSession, {
-    kind: 'approval',
-    title: '需要批准',
-    approval: { action: 'bash npm run build', ruleId: shapeId, ruleLabel: 'build / test / lint / format command', recoverability: 'recoverable', inWorkspace: true },
-    memory: { toolName: 'bash', args: { command: 'npm run build' }, shapeId, recoverability: 'recoverable', inWorkspace: true, projectPath: ws },
-  })
-
-const raised = raiseApproval('build-test-lint')
-check('card: raises an approval prompt', raised.ok === true, JSON.stringify(raised))
-check('card: emits the display view (what / why / impact)',
-  raised.ok && raised.event.approval?.action === 'bash npm run build' && raised.event.approval?.ruleLabel === 'build / test / lint / format command' && raised.event.approval?.recoverability === 'recoverable')
-check('card: the memory descriptor is NOT emitted', raised.ok && raised.event.memory === undefined)
-const lookup = (over) => mem.shouldAutoAllow({ toolName: 'bash', args: { command: 'npm run build' }, shapeId: 'build-test-lint', recoverability: 'recoverable', inWorkspace: true, projectPath: ws, ...over })
-if (raised.ok) ask.answerAskUser(raised.event.requestId, 'always')
-check('card: 这类以后别问 persists a PROJECT-scope approval', lookup({})?.scope === 'project')
-check('card: 批准 records a SESSION-scope approval',
-  (() => {
-    const r2 = raiseApproval('build-test-lint')
-    if (r2.ok) ask.answerAskUser(r2.event.requestId, 'approve')
-    return lookup({ sessionId: cardSession })?.scope === 'session'
-  })())
-check('card: 拒绝 records nothing',
-  (() => {
-    wipe()
-    const r3 = raiseApproval('build-test-lint')
-    if (r3.ok) ask.answerAskUser(r3.event.requestId, 'deny')
-    return lookup({}) === null
-  })())
-check('card: an approve answer is not persisted to disk', !existsSync(filePath))
-ask.endAskUserRunContext(cardSession)
-
 // ── teardown ─────────────────────────────────────────────────────────────────
 delete process.env['FATIAO_APPROVAL_RULES']
 delete process.env['FATIAO_APPROVAL_MEMORY']
-delete process.env['FATIAO_APPROVAL_LOCAL']
-delete process.env['FATIAO_APPROVAL_REVIEW']
 ta.__resetApprovalState()
 mem.clear()
 rmSync(ws, { recursive: true, force: true })

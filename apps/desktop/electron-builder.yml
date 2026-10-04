@@ -40,12 +40,10 @@ files:
   # bug this change removes. Nothing else imports the package at runtime: officeEngine.ts is the
   # only consumer and it now loads the staged path.
   - '!node_modules/@deepseek-ai/libreoffice-kit/**'
-  # Same class of problem for the approval engine's runtime (approvalNodeEmbedder.ts): the
-  # per-platform slice of onnxruntime-node + tokenizers ships in resources/approval-model/node_modules/
-  # (staged by stage-approval-engine.mjs) and is loaded from there by ABSOLUTE path. These are
-  # production deps now, so electron-builder would fold the *whole* packages — ALL platforms and the
-  # ~250 MB of other-arch natives — into app.asar, a third copy that a native dlopen cannot use
-  # anyway. Exclude it here; the payload is the single copy.
+  # onnxruntime-node / onnxruntime-common / tokenizers are native runner packages no host code
+  # imports; electron-builder would otherwise fold the *whole* packages — ALL platforms and the
+  # ~250 MB of other-arch natives — into app.asar, a copy a native dlopen cannot use anyway.
+  # Exclude them here; any consumer ships its own copy (plugin payloads / vendor trees).
   - '!node_modules/onnxruntime-node/**'
   - '!node_modules/onnxruntime-common/**'
   - '!node_modules/tokenizers/**'
@@ -77,13 +75,6 @@ extraResources:
     #     （src/main/workshop/autoSubscribe.ts + resources/workshop/catalog.json）。
     # 将来新增包若忘了分类会被 check-crossplatform-config.selfcheck 挡下（磁盘包集合必须闭合）。
     filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}', '!crawl4ai{,/**}', '!cf-publish{,/**}', '!ddgs{,/**}', '!web{,/**}', '!fatiao-ai{,/**}', '!knowledge{,/**}']
-  # 本地审批引擎的载荷（head.json + models/ + 各平台 Node 运行时 node_modules/，见 src/main/agent/approvalLocalEngine.ts）。
-  # findApprovalModelDir() 先探 process.resourcesPath/approval-model；不进包则该目录不存在，
-  # 引擎恒 escalate（安全但功能惰性 —— 打包实测才发现漏了这条）。Keep identical in both configs.
-  - from: resources/approval-model
-    to: approval-model
-    # 同 skills：排除 Python 字节码缓存（该载荷已不走 Python，见 stage-approval-model.mjs）。
-    filter: ['**/*', '!**/__pycache__{,/**}', '!**/*.pyc']
   # Sound alerts (system.beep / system.playSound, owned by the notify pack).
   # Never packaged before this change, so process.resourcesPath/sounds/done.wav
   # could not resolve and playSound always fell back to the plain alert tone.

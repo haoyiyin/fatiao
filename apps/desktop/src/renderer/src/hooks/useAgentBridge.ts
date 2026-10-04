@@ -45,13 +45,11 @@ type AskUserPrompt = {
   requestId: string
   sessionId: string
   runId: string
-  askKind: 'select' | 'input' | 'confirm' | 'approval'
+  askKind: 'select' | 'input' | 'confirm'
   title: string
   options?: string[]
   placeholder?: string
   message?: string
-  /** M1b: confirmation-card view when askKind === 'approval' (web/plugin card reads it off the raw event). */
-  approval?: unknown
 }
 
 const ERR_KEYS = new Set([
@@ -1488,7 +1486,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           options: event.options,
           placeholder: event.placeholder,
           message: event.message,
-          approval: event.approval,
         })
         setAskUserTick((t) => t + 1)
         return
@@ -1928,7 +1925,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             options: lastAskUser.options,
             placeholder: lastAskUser.placeholder,
             message: lastAskUser.message,
-            approval: lastAskUser.approval,
           })
           setAskUserTick((t) => t + 1)
         }

@@ -161,8 +161,6 @@ export function isFreshInstall(dataRoot: string, existsAt: (p: string) => boolea
 // the moment Steam finishes installing, the subscription carries updates. The two must
 // therefore describe the same content - whenever the bundled payload changes, re-upload
 // the item, otherwise the startup sync replaces the bundled copy with the older one.
-// (The approval payload is NOT in this list: `resources/approval-model/` is not a plugin,
-// so it has no catalog entry and no workshop item — it ships with the app only.)
 // Workshop-only packs: never bundled and never auto-subscribed — the user
 // installs them from the workshop panel when wanted (windows = Win32 koffi
 // family, desktop-pet = cosmetic, tavern = roleplay web page). They keep their

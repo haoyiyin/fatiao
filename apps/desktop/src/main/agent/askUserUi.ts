@@ -10,9 +10,8 @@
 import { randomUUID } from 'crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { BrowserWindow } from 'electron'
-import type { AgentEvent, ApprovalAskRecoverability, ApprovalAskView } from './types'
+import type { AgentEvent } from './types'
 import { approvalModeForRun } from './toolApproval'
-import { rememberApproval, type ApprovalMemoryRequest } from './approvalMemory'
 
 /**
  * Returned by `raisePromptIntent` for unattended runs (issue #7 N4): the composer's
@@ -23,7 +22,7 @@ import { rememberApproval, type ApprovalMemoryRequest } from './approvalMemory'
 export const UNATTENDED_ASK =
   'unattended run (approvals=skip): no human can answer this question. Decide yourself, state the assumption you made, or stop and report what you need from the user.'
 
-export type AskUserPromptKind = 'select' | 'input' | 'confirm' | 'approval'
+export type AskUserPromptKind = 'select' | 'input' | 'confirm'
 
 export type PendingAsk = {
   requestId: string
@@ -34,14 +33,6 @@ export type PendingAsk = {
   options?: string[]
   placeholder?: string
   message?: string
-  /**
-   * M1b — the tool call this card is asking about. Kept SERVER-SIDE (never
-   * emitted): an `approve` / `always` answer writes it into the approval memory
-   * so the same shape is not asked again.
-   */
-  memory?: ApprovalMemoryRequest
-  /** M1b — the display view for an approval card (re-emitted on the event). */
-  approval?: ApprovalAskView
   resolve: (value: string | boolean | undefined) => void
   /** Request-scoped emitter, captured at prompt time so the answer/cancel trace survives context deletion. */
   emit?: (e: AgentEvent) => void
@@ -127,16 +118,6 @@ export function answerAskUser(
   } else {
     p.resolve(value)
   }
-  // M1b — an approval card answer feeds the approval memory: approve once is
-  // remembered for the session, "这类以后别问" persists for the project. A deny
-  // (or a cancel) remembers nothing. rememberApproval itself refuses anything
-  // that is not recoverable + in-workspace, so this can never persist a
-  // dangerous shape.
-  if (!cancelled && p.memory) {
-    const choice = String(value)
-    if (choice === 'always') rememberApproval(p.memory, 'project')
-    else if (choice === 'approve') rememberApproval(p.memory, 'session')
-  }
   // Stream-trace row via the request-scoped emitter (captured on the pending
   // prompt) so it survives even if the run context was already torn down.
   p.emit?.({ sessionId, runId: p.runId, kind: 'ask_user_answered', ts: Date.now(), requestId, title: p.title, ok: !cancelled, text: cancelled ? '已取消' : String(value) })
@@ -156,7 +137,6 @@ function emitPrompt(p: PendingAsk): void {
     options: p.options,
     placeholder: p.placeholder,
     message: p.message,
-    ...(p.approval ? { approval: p.approval } : {}),
   }
   if (ctx) {
     // Capture the emitter on the prompt so answer/cancel traces survive even if
@@ -192,59 +172,6 @@ export type AskUserResult =
   | { ok: true; event: AgentEvent; promise: Promise<string | boolean | undefined> }
   | { ok: false; error: string }
 
-const APPROVAL_RECOVERABILITY: readonly string[] = ['recoverable', 'irreversible', 'unknown']
-
-/** Coerce a client-supplied approval view into the emitted (display) shape. */
-function coerceApprovalView(raw: unknown): ApprovalAskView | null {
-  if (!raw || typeof raw !== 'object') return null
-  const o = raw as Record<string, unknown>
-  const rec =
-    typeof o['recoverability'] === 'string' && APPROVAL_RECOVERABILITY.includes(o['recoverability'])
-      ? (o['recoverability'] as ApprovalAskRecoverability)
-      : 'unknown'
-  const view: ApprovalAskView = {
-    action: typeof o['action'] === 'string' ? o['action'] : '',
-    recoverability: rec,
-    inWorkspace: o['inWorkspace'] === true,
-  }
-  // Wave 5 — carry the "这type以后别问" persistability flag through the re-emit
-  // (approvalAsk builds it; this function re-coerces the same view for the
-  // event). Absent stays absent so an older/raw event keeps the recoverability
-  // fallback in the card.
-  if (typeof o['canRemember'] === 'boolean') view.canRemember = o['canRemember']
-  if (typeof o['ruleId'] === 'string') view.ruleId = o['ruleId']
-  if (typeof o['ruleLabel'] === 'string') view.ruleLabel = o['ruleLabel']
-  if (typeof o['rationale'] === 'string') view.rationale = o['rationale']
-  if (typeof o['modelReason'] === 'string') view.modelReason = o['modelReason']
-  if (Array.isArray(o['paths'])) view.paths = (o['paths'] as unknown[]).filter((p): p is string => typeof p === 'string')
-  if (Array.isArray(o['hosts'])) view.hosts = (o['hosts'] as unknown[]).filter((h): h is string => typeof h === 'string')
-  return view
-}
-
-/**
- * Coerce the SERVER-SIDE memory descriptor. It is never emitted; it exists so an
- * approve / always answer can write the approval into the memory tiers.
- */
-function coerceMemoryRequest(raw: unknown, sessionId: string): ApprovalMemoryRequest | null {
-  if (!raw || typeof raw !== 'object') return null
-  const o = raw as Record<string, unknown>
-  if (typeof o['toolName'] !== 'string' || !o['toolName']) return null
-  const rec =
-    typeof o['recoverability'] === 'string' && APPROVAL_RECOVERABILITY.includes(o['recoverability'])
-      ? (o['recoverability'] as ApprovalMemoryRequest['recoverability'])
-      : 'unknown'
-  return {
-    toolName: o['toolName'],
-    ...(o['args'] !== undefined ? { args: o['args'] } : {}),
-    ...(typeof o['shapeId'] === 'string' ? { shapeId: o['shapeId'] } : {}),
-    ...(typeof o['label'] === 'string' ? { label: o['label'] } : {}),
-    recoverability: rec,
-    inWorkspace: o['inWorkspace'] === true,
-    sessionId,
-    ...(typeof o['projectPath'] === 'string' ? { projectPath: o['projectPath'] } : {}),
-  }
-}
-
 /**
  * Raise a HITL prompt in the session's active run context. Shared entry point for
  * ask_user_question (which drives it through the fake ExtensionUIContext below)
@@ -278,7 +205,7 @@ export function raisePromptIntent(
     payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
   const rawKind = rec.kind ?? rec.askKind
   const kind: AskUserPromptKind =
-    rawKind === 'input' || rawKind === 'confirm' || rawKind === 'select' || rawKind === 'approval'
+    rawKind === 'input' || rawKind === 'confirm' || rawKind === 'select'
       ? rawKind
       : 'select'
   const title = typeof rec.title === 'string' ? rec.title : ''
@@ -293,16 +220,6 @@ export function raisePromptIntent(
     return { ok: false, error: 'select requires at least 2 options' }
   }
 
-  // M1b — an approval card carries the display view (label/impact) and, kept
-  // server-side, the memory descriptor an approve/always answer writes.
-  let approvalView: ApprovalAskView | undefined
-  let memory: ApprovalMemoryRequest | null = null
-  if (kind === 'approval') {
-    approvalView = coerceApprovalView(rec.approval) ?? undefined
-    if (!approvalView) return { ok: false, error: 'approval prompt requires an approval view' }
-    memory = coerceMemoryRequest(rec.memory, ctx.sessionId)
-  }
-
   const requestId = randomUUID()
   const event: AgentEvent = {
     sessionId: ctx.sessionId,
@@ -315,7 +232,6 @@ export function raisePromptIntent(
     options,
     placeholder: typeof rec.placeholder === 'string' ? rec.placeholder : undefined,
     message: typeof rec.message === 'string' ? rec.message : undefined,
-    ...(approvalView ? { approval: approvalView } : {}),
   }
 
   const p: PendingAsk = {
@@ -327,8 +243,6 @@ export function raisePromptIntent(
     options,
     placeholder: event.placeholder,
     message: event.message,
-    ...(approvalView ? { approval: approvalView } : {}),
-    ...(memory ? { memory } : {}),
     resolve: () => {},
   }
   // Bind the resolver after constructing p so the pending record shape stays a

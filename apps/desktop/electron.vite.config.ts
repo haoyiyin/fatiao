@@ -54,6 +54,7 @@ export default defineConfig(({ mode }) => ({
           pluginStressE2e: resolve('src/main/pluginStressE2e.ts'),
           agentFaceE2e: resolve('src/main/agentFaceE2e.ts'),
           runAgentE2e: resolve('src/main/runAgentE2e.ts'),
+          approvalAskGateE2e: resolve('src/main/approvalAskGateE2e.ts'),
           bashEscapeE2e: resolve('src/main/agent/sandbox/bashEscapeE2e.ts'),
           sandboxQuickE2e: resolve('src/main/sandboxQuickE2e.ts'),
           browserFetchE2e: resolve('src/main/browserFetchE2e.ts'),

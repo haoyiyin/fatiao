@@ -49,6 +49,7 @@ const ENTRIES = [
   { name: 'rendererClicksE2e', win32Only: false, needsModel: false, needsDisplay: true, why: '', note: 'real renderer DOM clicks (md/csv/webdeck/pdf)' },
   { name: 'reproEconnE2e', win32Only: false, needsModel: false, needsDisplay: false, why: '', note: 'ECONNRESET/uncaughtException repro' },
   { name: 'runAgentE2e', win32Only: true, needsModel: true, needsDisplay: false, why: 'the Win32 sandboxed-worker run path', note: 'real LLM run (in-process + sandboxed)' },
+  { name: 'approvalAskGateE2e', win32Only: false, needsModel: true, needsDisplay: false, why: '', note: 'attended unclassified call: ask-pending → agent asks the user → exact re-issue allowed' },
   { name: 'sandboxQuickE2e', win32Only: true, needsModel: true, needsDisplay: false, why: 'the Win32 restricted-token worker', note: 'sandboxed-worker end-to-end probe' },
   { name: 'stopQueueE2e', win32Only: true, needsModel: true, needsDisplay: false, why: 'the Win32 sandboxed-worker stop/queue path', note: 'stop must keep the queue' },
   { name: 'toolsE2e', win32Only: true, needsModel: false, needsDisplay: false, why: 'the Win32 koffi tool families', note: 'invoke every registered tool once' },

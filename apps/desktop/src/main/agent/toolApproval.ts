@@ -1,71 +1,62 @@
 /**
  * toolApproval — the auto-approval gate for tool calls.
  *
- * THREE LAYERS, cheapest first, with the MODEL REVIEWER as the terminal
- * (Codex-style auto-approval, 2026-10-03). Auto mode must not disturb the user:
- * the rules settle what they can, and the rule-stripped remainder is reviewed by
- * the model. A model "no" is a silent, fail-closed denial.
+ * TWO LAYERS: deterministic rules (Layer 0) + unclassified -> agent asks the user.
  *
  *   Layer 0  deterministic shape rules (`approvalRules.ts`, ON by default).
- *            `deny`  — a DANGER_DENY_IDS call (plan 3.1) is denied outright: no
- *                     local probe, no reviewer, no card.
- *            `allow` — a safe, recoverable, in-workspace (or strict-read) call
- *                     is allowed by code.
+ *            `allow`  — a safe, recoverable, in-workspace (or strict-read) call
+ *                       is allowed by code.
+ *            `deny`   — a DANGER_DENY_IDS call is denied outright.
  *            `uncovered` — everything else (including a `block` rule that is not
- *                     on the deny list) is carried to the later layers.
- *   Layer 1  local embedding head (`approvalLocalEngine.ts`, ON by default).
- *            allow / deny by code; `escalate` (or an unavailable engine) falls
- *            through. It is reached ONLY for an `uncovered` verdict.
- *   Layer 2  model reviewer (`approvalReview.ts`) — the TERMINAL for an
- *            `uncovered` verdict the local engine did not settle. Four outcomes,
- *            none of which raises a card: allow → run (+ a 5-minute call-tier
- *            cache); deny → fail closed (`source=model`); timeout → fail closed
- *            (`source=timeout`); error/no model → fail closed (`source=error`).
- *            `FATIAO_APPROVAL_REVIEW=0` rolls the terminal back to the human
- *            confirmation card (`approvalAsk.ts` → ask plugin HITL),
- *            byte-for-byte the pre-2026-10-03 behaviour (including the
- *            `ask-unanswered` widening for a recoverable, in-workspace call).
+ *                       on the deny list) is carried to the terminal below.
+ *   Layer 1  (none) — there is no local model and no model reviewer any more.
+ *            The terminal for an `uncovered` call is decided by CODE from two
+ *            facts: is the call safe (recoverable ∧ inside the workspace), and
+ *            is a user attending this run (`attended`)?
  *
  * Before Layer 0 sit the builtin fast paths, decided by code with no model call:
  * Tier 1 safe reads (`SAFE_READ_TOOLS`), Tier 2 in-workspace writes and the
  * calling pack's own tools (`routineAllowlist.ts`). `approvals: 'skip'`
  * (composer 跳过 / yolo) bypasses the whole gate.
  *
- * Fail-closed throughout: an aborted run, a reviewer deny/timeout/error, a local
- * deny and a danger-list deny all DENY, and the reason is handed back to the model
- * as the blocked tool result (with the anti-circumvention instruction) so it can
- * adapt. The only widenings are the bounded card-rollback behaviour above and the
- * rules' strict-read allow.
+ * THE TERMINAL (uncovered, after the routine allowlist):
+ *   * a permit is pending for this exact call (session + call key) within 5
+ *     minutes → allow, and remember the call for the session (source
+ *     `ask-allow`); the same shape will then be allowed by memory (source
+ *     `memory`) for the rest of the session.
+ *   * `!safe` (irreversible or outside the workspace) → DENY, fail-closed
+ *     (source `rules`). Feeds the circuit breaker: this is a real denial.
+ *   * `safe && attended` → BLOCK with an instruction to ask the user, and record
+ *     a 5-minute permit so an EXACT re-issue is allowed (source `ask-pending`).
+ *     This is not a denial: it does NOT feed the breaker and never terminates.
+ *   * `safe && !attended` → allow (source `ask-unanswered`, audited
+ *     `unanswered:true`): an unattended run has nobody to answer, so the gate
+ *     would otherwise park a long task forever.
+ *
+ * SOFT BOUNDARY (user decision, verbatim): the allow path relies on the agent
+ * being told to ASK the user and then re-issuing the same call. The host cannot
+ * verify the agent actually asked — the user explicitly allowed a plain
+ * conversational question, which the host never sees. The hard gates remain the
+ * danger-rule deny list and the `!safe` fail-closed denial.
+ *
+ * Fail-closed throughout: an aborted run and a danger-list deny both DENY, and
+ * the reason is handed back to the model as the blocked tool result (with the
+ * anti-circumvention instruction) so it can adapt.
  */
 
 import { lstatSync, realpathSync } from 'node:fs'
 import { resolve as resolvePath, relative as relativePath, isAbsolute, sep, dirname } from 'node:path'
 import { matchRoutineAllowlist } from './routineAllowlist'
-import { localApprovalEnabled, tryLocalVerdict, type LocalVerdict } from './approvalLocalEngine'
 import {
   decideByRules,
   rulesEnabled,
   type Recoverability,
   type RuleEvaluation,
-  type ShapeClassification,
 } from './approvalRules'
-import { raiseApprovalCard } from './approvalAsk'
-import {
-  reviewEnabled,
-  reviewToolCall,
-  setReviewCompleterForTest,
-  setReviewTimeoutForTest,
-  type ReviewInput,
-} from './approvalReview'
-
-// Test seams re-exported through THIS module for the same reason
-// `setLocalVerdictForTest` lives here: a plain-node selfcheck importing
-// `./approvalReview.ts` directly gets a SECOND module instance under tsx, so a
-// seam set there would never reach the reviewer this module actually calls.
-export { setReviewCompleterForTest, setReviewTimeoutForTest }
 import {
   approvalMemoryEnabled,
   callKeyFor,
+  rememberApproval,
   setCallTierStore,
   shouldAutoAllow,
 } from './approvalMemory'
@@ -80,32 +71,13 @@ export type ApprovalSource =
   | 'routine'
   | 'rules'
   | 'memory'
-  | 'local'
-  /**
-   * Layer 2 reviewer verdicts (Codex-style auto-approval, 2026-10-03). `'model'`
-   * is both the reviewer allow and its explicit deny; `'timeout'` / `'error'`
-   * are the fail-closed terminals when the reviewer cannot decide. All four are
-   * card-free: the human card is reachable only with `FATIAO_APPROVAL_REVIEW=0`.
-   */
-  | 'model'
-  | 'timeout'
-  | 'error'
   | 'aborted'
-  /**
-   * Layer-2 human answers (issue #39-A): a human pressed 批准 ('ask-allow') or
-   * 拒绝 ('ask-deny') on the confirmation card. These are kept DISTINCT from
-   * 'rules' so an audit reader can never mistake a human denial for a Layer-0
-   * rule denial (or a human approval for a code allow).
-   */
-  | 'ask-allow'
-  | 'ask-deny'
-  /**
-   * Layer 2 widened (issue #19): no human answered the confirmation card — it
-   * could not be raised (no run / ask context, or disabled), it timed out, or the
-   * run was cancelled — and the call is RECOVERABLE ∧ inside the workspace, so
-   * code proceeded. Always audited with `unanswered:true`.
-   */
+  /** An unattended (no human) unclassified call allowed by code. */
   | 'ask-unanswered'
+  /** A previously blocked unclassified call, re-issued within its 5-minute permit. */
+  | 'ask-allow'
+  /** An unclassified, safe, attended call: blocked so the agent can ask the user. */
+  | 'ask-pending'
 
 export interface ApprovalDecision {
   allow: boolean
@@ -131,7 +103,7 @@ export interface ApprovalRunContext {
    * data root + the factory resources dir). A read-only tool/shell command is
    * auto-allowed by Layer 0 only when its explicit path lands inside one of
    * these roots; every other read falls through to the routine allowlist or the
-   * human card. Filled by `agentIpc.ts` beside `cwd`; absent for non-Electron
+   * terminal. Filled by `agentIpc.ts` beside `cwd`; absent for non-Electron
    * callers, which keeps the fail-closed default.
    */
   readRoots?: string[]
@@ -141,11 +113,16 @@ export interface ApprovalRunContext {
    * Slug of the pack that started this run (host service `agentRun`). A run a
    * pack started may call THAT pack's own tools without a verdict: the pack is
    * the trusted caller (it runs arbitrary code in main), and its tools are the
-   * agent's own configuration surface — the reviewer repeatedly denied
-   * plugin_agent-bot_agent-update as "a vague request has no authorization",
-   * which broke channel onboarding outright.
+   * agent's own configuration surface.
    */
   callerSlug?: string
+  /**
+   * True only for a run the composer started (the renderer's `agent:run`). Every
+   * other entry point (automation / plugin / scheduler) leaves it unset. Drives
+   * the terminal: an attended, unclassified call is blocked so the agent can ask
+   * the user; an unattended one is allowed by code.
+   */
+  attended?: boolean
 }
 
 export interface ApprovalRequest {
@@ -159,13 +136,15 @@ export interface ApprovalRequest {
 
 // ── Tunables ──────────────────────────────────────────────────────────────────
 
-/** How long an approval-memory call-tier entry (the verdict cache) stays warm. */
+/** How long a call-tier / pending-permit entry stays warm. */
 export const APPROVAL_CACHE_TTL_MS = 5 * 60 * 1000
 /** Circuit breaker (Codex auto-review): consecutive denials, and denials in the last N reviews. */
 export const BREAKER_CONSECUTIVE_DENIALS = 3
 export const BREAKER_WINDOW = 50
 export const BREAKER_WINDOW_DENIALS = 10
 const CACHE_MAX_ENTRIES = 500
+/** Bound on the pending `ask-pending` permits (evict oldest past this). */
+const PERMIT_MAX_ENTRIES = 500
 
 /**
  * Tier 1 — tools with no side effect on the outside world: pure reads, the todo
@@ -195,9 +174,8 @@ export const SAFE_READ_TOOLS: ReadonlySet<string> = new Set([
 
 /**
  * Tier 2 — builtin file writers. A write whose target resolves inside the
- * session working directory is routine, reviewable work (Claude auto mode Tier 2),
- * so it does not pay a model round-trip. Writes outside the workspace still go
- * to the escalation layers.
+ * session working directory is routine, reviewable work, so it does not pay a
+ * model round-trip. Writes outside the workspace go to the terminal.
  */
 export const WORKSPACE_WRITE_TOOLS: ReadonlySet<string> = new Set(['write', 'edit'])
 
@@ -205,7 +183,7 @@ export const WORKSPACE_WRITE_TOOLS: ReadonlySet<string> = new Set(['write', 'edi
  * Tier 2 — a pack's own tools inside a run that pack started. pi names an
  * agent-seat tool `plugin_<slug>_<tool>`; the registry id is
  * `plugin.<slug>.<tool>`. Only the caller's OWN slug is exempt (another pack's
- * tools still go through the escalation layers).
+ * tools still go to the terminal).
  */
 export function isCallerPackTool(toolName: string, callerSlug: string | undefined): boolean {
   const slug = String(callerSlug || '').trim()
@@ -242,6 +220,29 @@ function stateFor(runId: string | undefined): RunState | undefined {
 }
 const cache = new Map<string, { allow: boolean; reason: string; expiresAt: number }>()
 
+/** Injectable clock so selfchecks can drive both TTLs deterministically. */
+let approvalNowOverride: number | null = null
+function nowMs(): number {
+  return approvalNowOverride ?? Date.now()
+}
+
+/** Test seam: freeze/advance the clock used for the call-tier cache and permits. */
+export function __setApprovalNowForTest(ms: number | null): void {
+  approvalNowOverride = ms
+}
+
+/**
+ * The pending `ask-pending` permits: key `${sessionId}|${callKey}`, value the
+ * expiry timestamp. A blocked, safe, attended call records one; an EXACT
+ * re-issue within the TTL is then allowed (and remembered for the session).
+ */
+const pendingPermits = new Map<string, number>()
+
+/** Test seam: how many permits are currently registered. */
+export function __pendingPermitCount(): number {
+  return pendingPermits.size
+}
+
 // M1b — approval memory tier (a). The per-call tier is THIS cache (the same
 // 5-minute TTL map), so approvalMemory delegates its call-scope lookup/remember
 // here instead of keeping a second store. Wired once at module load; the map
@@ -249,21 +250,21 @@ const cache = new Map<string, { allow: boolean; reason: string; expiresAt: numbe
 setCallTierStore({
   lookup: (key) => {
     const hit = cache.get(key)
-    return !!hit && hit.allow && hit.expiresAt > Date.now()
+    return !!hit && hit.allow && hit.expiresAt > nowMs()
   },
   remember: (key) => {
     cache.set(key, {
       allow: true,
       reason: 'remembered approval (same call)',
-      expiresAt: Date.now() + APPROVAL_CACHE_TTL_MS,
+      expiresAt: nowMs() + APPROVAL_CACHE_TTL_MS,
     })
-    pruneCache(Date.now())
+    pruneCache(nowMs())
   },
 })
 
 // ── Run context ───────────────────────────────────────────────────────────────
 
-/** Remember the objective/model/mode of a run so the escalation layers can carry them. */
+/** Remember the objective/model/mode of a run so the terminal can carry them. */
 export function rememberRunContext(
   sessionId: string,
   runId: string,
@@ -273,7 +274,7 @@ export function rememberRunContext(
   stateFor(runId)
   // 跳过 bypasses every verdict, so the run itself is the only audit trail:
   // one line per run (not per tool call) lets support tell an unattended or
-  // user-chosen skip run apart from a reviewed one.
+  // user-chosen skip run apart from a decided one.
   if (ctx.approvals === 'skip') {
     diag({
       phase: 'approval.mode',
@@ -361,27 +362,13 @@ export function isWorkspaceWrite(req: ApprovalRequest, cwd: string | undefined):
   return target ? isPathInside(cwd, target) : false
 }
 
-/**
- * Test seam: stand in for the local engine's probe. `null` restores the real
- * `tryLocalVerdict`. It lives on THIS module (not the engine) so a plain-node
- * selfcheck observes it no matter how the engine module specifier resolves.
- */
-export type LocalVerdictProbe = (
-  req: ApprovalRequest,
-  ctx: ApprovalRunContext | undefined,
-) => Promise<LocalVerdict | null>
-
-let localVerdictOverride: LocalVerdictProbe | null = null
-
-export function setLocalVerdictForTest(fn: LocalVerdictProbe | null): void {
-  localVerdictOverride = fn
-}
-
-/** Test seam: drop cache/run/context state. */
+/** Test seam: drop cache/run/context/permit state. */
 export function __resetApprovalState(): void {
   cache.clear()
   runCtx.clear()
   runStates.clear()
+  pendingPermits.clear()
+  approvalNowOverride = null
 }
 
 // ── Decision ──────────────────────────────────────────────────────────────────
@@ -394,6 +381,18 @@ function pruneCache(now: number): void {
     const oldest = cache.keys().next().value
     if (oldest === undefined) break
     cache.delete(oldest)
+  }
+}
+
+/** Drop expired permits and evict the oldest past the cap. */
+function prunePermits(now: number): void {
+  for (const [k, expiresAt] of pendingPermits) {
+    if (expiresAt <= now) pendingPermits.delete(k)
+  }
+  while (pendingPermits.size > PERMIT_MAX_ENTRIES) {
+    const oldest = pendingPermits.keys().next().value
+    if (oldest === undefined) break
+    pendingPermits.delete(oldest)
   }
 }
 
@@ -435,9 +434,12 @@ function deny(
   // Count this denial BEFORE checking the breaker so the threshold includes it.
   record(state, true)
   const tripped = breakerTripped(state)
+  // A reason may already carry the footer (the unclassified fail-closed text
+  // embeds it mid-sentence); do not repeat it.
+  const withAnti = reason.includes(ANTI_CIRCUMVENTION) ? reason : `${reason} ${ANTI_CIRCUMVENTION}`
   const text = tripped
-    ? `${reason} ${ANTI_CIRCUMVENTION} Auto-approval has denied ${state?.denialsInARow ?? 0} actions in a row; restate the goal more precisely, or ask the user to switch the approval mode (审批模式) to 跳过.`
-    : `${reason} ${ANTI_CIRCUMVENTION}`
+    ? `${withAnti} Auto-approval has denied ${state?.denialsInARow ?? 0} actions in a row; restate the goal more precisely, or ask the user to switch the approval mode (审批模式) to 跳过.`
+    : withAnti
   diag({
     phase: 'approval.decision',
     sessionId: req.sessionId,
@@ -451,46 +453,6 @@ function deny(
     ...extra,
   })
   return { allow: false, reason: text, source, ...(tripped ? { terminate: true } : {}) }
-}
-
-/** Audit fields contributed by the local approval engine (issue #7 P0-5). */
-function localAuditFields(v: LocalVerdict | null | undefined): Record<string, unknown> {
-  if (!v) return {}
-  const top = v.topViolated
-  return {
-    localP: v.p,
-    localBands: v.band,
-    headSha: v.headSha,
-    // M2c — forward the local reason (the condition head that looks most
-    // violated) so the audit line carries "why", next to the band it saw.
-    ...(top ? { topViolated: top.id, topViolatedP: top.p } : {}),
-  }
-}
-
-/**
- * Layer-1 audit payload carried into the Layer-2 escalation rows (issue #19): the
- * head's probability on this call (always, even when it named no single violated
- * condition) plus — when the head named one — the most-violated condition. This is
- * TELEMETRY for the audit line, never a decision.
- */
-export interface EscalationLocal {
-  /** Verdict-level P the head scores for this call. */
-  p: number
-  /** Which head produced `p` (best-effort). */
-  headSha?: string
-  /** The single most-violated condition, or null when the head named none. */
-  top: { id: string; p: number; named: boolean } | null
-}
-
-/** `LocalVerdict` → the escalation audit payload. Null in, null out. */
-function escalationLocalOf(v: LocalVerdict | null | undefined): EscalationLocal | null {
-  if (!v) return null
-  const top = v.topViolated
-  return {
-    p: v.p,
-    ...(v.headSha ? { headSha: v.headSha } : {}),
-    top: top ? { id: top.id, p: top.p, named: top.named } : null,
-  }
 }
 
 /**
@@ -553,335 +515,139 @@ function memoryAllow(
   }
 }
 
-/**
- * Layer 2 — raise the human confirmation card and map the answer to a decision.
- *
- * @param esc.local Layer-1 telemetry (probability + named condition) for the audit
- *
- * The SINGLE terminal every escalation goes through: a Layer-0 `ask` verdict and
- * a Layer-0 `uncovered` verdict the local engine could not settle both land here.
- * The card carries 做什么 / 为什么问 / 影响面 and the three answers (批准 / 拒绝 /
- * 这类以后别问, the last only for a recoverable, in-workspace shape). Any outcome
- * that is not a real human answer — no ask context, a disabled card, a timeout or
- * a cancel — is then answered by CODE: a recoverable, in-workspace call PROCEEDS
- * (source=ask-unanswered, audited unanswered:true) so an unattended long task is
- * not blocked by an unanswerable card (issue #19); an irreversible or
- * out-of-workspace call, and any raise ERROR, fails CLOSED with the pre-Layer-2
- * denial wording. There is NO reviewer fallback.
- */
-async function escalateToHuman(
-  req: ApprovalRequest,
-  state: RunState | undefined,
-  ctx: ApprovalRunContext | undefined,
-  esc: {
-    shape: ShapeClassification | null
-    recoverability: Recoverability
-    inWorkspace: boolean
-    local: EscalationLocal | null
-  },
-): Promise<ApprovalDecision> {
-  const detail = esc.shape
-    ? `rule ${esc.shape.id} (${esc.shape.label})`
-    : 'no matching safe shape'
-  const why = esc.shape?.rationale ? ` — ${esc.shape.rationale}` : ''
-  const askExtra: Record<string, unknown> = {
-    rule: esc.shape?.id,
-    severity: esc.shape?.severity,
-    recoverability: esc.recoverability,
-    inWorkspace: esc.inWorkspace,
-    // Layer-1 telemetry (issue #19): the head's probability on THIS call goes into
-    // every escalation audit row — even when it named no single violated condition
-    // (issue: a `model` verdict with no `topViolated` used to drop the score).
-    ...(esc.local
-      ? { localP: esc.local.p, ...(esc.local.headSha ? { headSha: esc.local.headSha } : {}) }
-      : {}),
-    ...(esc.local?.top ? { topViolated: esc.local.top.id, topViolatedP: esc.local.top.p } : {}),
-  }
-  const outcome = await raiseApprovalCard({
-    ...(req.sessionId ? { sessionId: req.sessionId } : {}),
-    ...(req.runId ? { runId: req.runId } : {}),
-    toolName: req.toolName,
-    ...(req.args !== undefined ? { args: req.args } : {}),
-    rule: esc.shape,
-    recoverability: esc.recoverability,
-    inWorkspace: esc.inWorkspace,
-    // 为什么问你 (issue #39-C): every escalation must produce a reason, because
-    // the card renders its "why" row only when one exists. Three sources, in
-    // order: the matched rule (label/rationale, the normal path), the local
-    // model's reason (a named condition, or a generic line carrying its
-    // probability), and — when BOTH are absent (an unflagged shape AND layer 1
-    // inert: no interpreter / no head) — a neutral fallback so the row is never
-    // blank on a machine where the local model cannot run.
-    ...(esc.local
-      ? {
-          modelReason: esc.local.top?.named
-            ? `${esc.local.top.id} likely violated (p=${esc.local.top.p.toFixed(3)})`
-            : `local model flagged this call (p=${esc.local.p.toFixed(3)})`,
-        }
-      : esc.shape
-        ? {}
-        : { modelReason: 'this call did not match a pre-approved safe shape' }),
-    ...(ctx?.cwd ? { projectPath: ctx.cwd } : {}),
-    // Phase B: the run's original goal is handed to the EXPLAINER (it writes the
-    // card's 做什么/为什么问你 in Chinese); it never influences the decision.
-    ...(ctx?.goal ? { goal: ctx.goal } : {}),
-    ...(req.signal ? { signal: req.signal } : {}),
-  })
-  // A card actually reached a human (answered, or raised then timed out /
-  // cancelled). Record the escalation itself — the "升级" audit row, carrying
-  // the rule, recoverability, workspace scope and the local reason.
-  const cardRaised = outcome.ok || outcome.reason === 'timeout' || outcome.reason === 'cancelled'
-  // Memory is only ever written for a recoverable shape (rememberApproval
-  // refuses anything else), so report the tier that was ACTUALLY recorded —
-  // 'none' when an irreversible call was approved one-off, or when the card was
-  // denied / timed out. `inWorkspace` is no longer part of this gate (C.1).
-  // Wave 5 — an 'always' (这类以后别问) answer only persists at PROJECT scope when
-  // the call carries a CONCRETE shape id (rememberApproval refuses a shape-less
-  // project entry); report 'none' in that case instead of a tier that was not
-  // written, mirroring the card's canRemember flag.
-  const canPersistSession = esc.recoverability === 'recoverable'
-  const canPersistProject = canPersistSession && !!esc.shape?.id && esc.shape.id !== 'none'
-  const approvedTier: 'project' | 'session' | 'none' =
-    outcome.ok && outcome.choice !== 'deny'
-      ? !canPersistSession
-        ? 'none'
-        : outcome.choice === 'always'
-          ? canPersistProject
-            ? 'project'
-            : 'none'
-          : 'session'
-      : 'none'
-  if (cardRaised) {
-    diag({
-      phase: 'approval.ask',
-      sessionId: req.sessionId,
-      runId: req.runId,
-      toolName: req.toolName,
-      allow: false,
-      action: 'ask',
-      decision: 'ask',
-      ...(outcome.ok ? { outcome: outcome.choice } : { askOutcome: outcome.reason }),
-      ...(outcome.requestId ? { requestId: outcome.requestId } : {}),
-      memoryTier: approvedTier,
-      ms: 0,
-      ...askExtra,
-    })
-  }
-  if (outcome.ok && outcome.choice !== 'deny') {
-    // The user approved this one call ('approve') or whitelisted the shape for
-    // this project ('always' — the button is hidden for an irreversible or
-    // out-of-workspace shape, and rememberApproval refuses those anyway). The
-    // memory write itself happens in answerAskUser, off the pending descriptor.
-    // A human allow does NOT need the anti-circumvention footer.
-    record(state, false)
-    diag({
-      phase: 'approval.ask',
-      sessionId: req.sessionId,
-      runId: req.runId,
-      toolName: req.toolName,
-      allow: true,
-      action: 'allow',
-      decision: 'allow',
-      source: 'ask-allow',
-      outcome: outcome.choice,
-      requestId: outcome.requestId,
-      memoryTier: approvedTier,
-      ms: 0,
-      ...askExtra,
-    })
-    return {
-      allow: true,
-      reason: `Layer-0 escalation: ${detail} approved by the user (${
-        approvedTier === 'project' ? 'this project will not ask again' : approvedTier === 'session' ? 'this session only' : 'this call only'
-      })`,
-      source: 'ask-allow',
-    }
-  }
-  if (outcome.ok) {
-    // Explicit user denial.
-    return deny(req, state, `Layer-0 escalation: ${detail} denied by the user${why}`, 'ask-deny', {
-      decision: 'deny',
-      requestId: outcome.requestId,
-      memoryTier: 'none',
-      ...askExtra,
-    })
-  }
-  // Nobody answered the card. That covers the three ways a card goes unanswered
-  // (issue #19): it could not be raised at all (no run / ask context, or the card
-  // is disabled), it timed out, or the run was cancelled. A RECOVERABLE call that
-  // stays INSIDE the workspace PROCEEDS — otherwise an unattended long task would
-  // be interrupted by a card deadline. The audit carries source=ask-unanswered and
-  // unanswered:true so it is distinguishable from a human approval and from a
-  // fail-closed irreversible ask. An irreversible / out-of-workspace call, and any
-  // raise ERROR (outcome.reason==='error'), still fails CLOSED below: the widening
-  // is bounded to the recoverable, in-workspace shape.
-  if (outcome.reason !== 'error' && esc.recoverability === 'recoverable' && esc.inWorkspace) {
-    record(state, false)
-    diag({
-      phase: 'approval.ask',
-      sessionId: req.sessionId,
-      runId: req.runId,
-      toolName: req.toolName,
-      allow: true,
-      action: 'allow',
-      decision: 'allow',
-      source: 'ask-unanswered',
-      unanswered: true,
-      askOutcome: outcome.reason,
-      ...(outcome.requestId ? { requestId: outcome.requestId } : {}),
-      memoryTier: 'none',
-      ms: 0,
-      ...askExtra,
-    })
-    return {
-      allow: true,
-      reason:
-        `Layer-0 escalation: ${detail} had no human answer (${outcome.reason}); ` +
-        'allowed because the call is recoverable and stays inside the workspace ' +
-        '(ask-unanswered — no confirmation card reached a human).',
-      source: 'ask-unanswered',
-    }
-  }
-  // Fail-closed: the card errored, or no card could be raised for a shape we may
-  // NOT widen (irreversible, or outside the workspace), or the card timed out /
-  // was cancelled on such a shape. There is no reviewer fallback.
-  return deny(req, state, `Layer-0 escalation: ${detail} requires explicit approval${why}`, 'rules', {
-    decision: 'deny',
-    askOutcome: outcome.reason,
-    ...(outcome.requestId ? { requestId: outcome.requestId } : {}),
-    memoryTier: 'none',
-    ...askExtra,
-  })
-}
-
 /** The same key the approval-memory call tier uses (single definition there). */
 function cacheKey(req: ApprovalRequest): string {
   return callKeyFor({ sessionId: req.sessionId, toolName: req.toolName, args: req.args })
 }
 
-/**
- * Layer 2 (Codex-style, 2026-10-03) — the MODEL REVIEWER is the terminal for a
- * Layer-0 `uncovered` verdict the local engine could not settle.
- *
- * Four outcomes, NONE of which raises a card:
- *   allow   → run, and remember the exact call for 5 minutes (the same call-tier
- *             map approval memory delegates to via `setCallTierStore`);
- *   deny    → fail closed with source `'model'`;
- *   timeout → fail closed with source `'timeout'` (the reviewer is aborted);
- *   error   → fail closed with source `'error'` (no model, bad answer, abort).
- *
- * `reviewToolCall` never throws, so a reviewer failure can only ever deny — it
- * can never become an allow and it can never reach the human card. The card is
- * still reachable, byte-for-byte, when `FATIAO_APPROVAL_REVIEW=0` rolls back.
- */
-/**
- * The single terminal for an `uncovered` verdict the local engine did not settle:
- * the model reviewer by default, or the human card when `FATIAO_APPROVAL_REVIEW=0`
- * rolls back. Both raise NO card unless the reviewer is rolled back.
- */
-function terminal(
-  req: ApprovalRequest,
-  state: RunState | undefined,
-  ctx: ApprovalRunContext | undefined,
-  ruled: RuleEvaluation,
-  local: LocalVerdict | null,
-): Promise<ApprovalDecision> {
-  if (!reviewEnabled()) {
-    return escalateToHuman(req, state, ctx, {
-      shape: ruled.shape,
-      recoverability: ruled.recoverability,
-      inWorkspace: ruled.inWorkspace,
-      local: escalationLocalOf(local),
-    })
-  }
-  return reviewEscalation(req, state, ctx, ruled, local)
+/** Pending-permit key: session + the exact call, so sessions never cross-wire. */
+function permitKey(req: ApprovalRequest): string {
+  return `${req.sessionId ?? '-'}|${cacheKey(req)}`
 }
 
-async function reviewEscalation(
+/**
+ * The single terminal for an `uncovered` call that reached the end of the gate
+ * (routine allowlist did not exempt it). See the file header for the four
+ * branches. `safe` is decided from the rule evaluation: recoverable AND inside
+ * the workspace.
+ */
+function unclassifiedTerminal(
   req: ApprovalRequest,
   state: RunState | undefined,
   ctx: ApprovalRunContext | undefined,
   ruled: RuleEvaluation,
-  local: LocalVerdict | null,
-): Promise<ApprovalDecision> {
-  const input: ReviewInput = {
-    toolName: req.toolName,
-    ...(req.args !== undefined ? { args: req.args } : {}),
-    ...(req.risk ? { risk: req.risk } : {}),
-    ...(ctx?.cwd ? { cwd: ctx.cwd } : {}),
-    ...(ctx?.goal ? { goal: ctx.goal } : {}),
-    ...(ruled.shape
-      ? {
-          rule: {
-            id: ruled.shape.id,
-            label: ruled.shape.label,
-            rationale: ruled.shape.rationale,
-            severity: ruled.shape.severity,
-          },
-        }
-      : {}),
+): ApprovalDecision {
+  const now = nowMs()
+  const safe = ruled.recoverability === 'recoverable' && ruled.inWorkspace
+  const shape = ruled.shape
+  const auditBase = {
+    rule: shape?.id,
     recoverability: ruled.recoverability,
     inWorkspace: ruled.inWorkspace,
-    ...(local ? { localP: local.p } : {}),
-  }
-  const verdict = await reviewToolCall(input, {
-    ...(req.signal ? { signal: req.signal } : {}),
-    ...(ctx?.model ? { model: ctx.model } : {}),
-  })
-  const localFields = localAuditFields(local)
-  const detail = ruled.shape
-    ? `rule ${ruled.shape.id} (${ruled.shape.label})`
-    : 'no matching safe shape'
-  if (verdict.outcome === 'allow') {
-    // Reviewer allow = a fresh verdict; remember the exact call for 5 minutes so a
-    // repeated identical call is settled by code (source 'memory', no new review).
-    cache.set(cacheKey(req), {
-      allow: true,
-      reason: verdict.reason,
-      expiresAt: Date.now() + APPROVAL_CACHE_TTL_MS,
-    })
-    pruneCache(Date.now())
+    memoryTier: 'none',
+    ms: 0,
+  } as const
+
+  // (1) A permit is pending for this exact call: allow it and remember the call
+  //     for the session, so the same call no longer blocks.
+  const key = permitKey(req)
+  const expiresAt = pendingPermits.get(key)
+  if (expiresAt !== undefined && expiresAt > now) {
+    pendingPermits.delete(key)
+    rememberApproval(
+      {
+        toolName: req.toolName,
+        ...(req.args !== undefined ? { args: req.args } : {}),
+        ...(shape ? { shapeId: shape.id, label: shape.label } : {}),
+        recoverability: ruled.recoverability,
+        inWorkspace: ruled.inWorkspace,
+        ...(req.sessionId ? { sessionId: req.sessionId } : {}),
+      },
+      'session',
+    )
     record(state, false)
     diag({
-      phase: 'approval.review',
+      phase: 'approval.permits',
       sessionId: req.sessionId,
       runId: req.runId,
       toolName: req.toolName,
       allow: true,
       action: 'allow',
-      decision: 'allow',
-      source: 'model',
-      rule: ruled.shape?.id,
-      recoverability: ruled.recoverability,
-      inWorkspace: ruled.inWorkspace,
-      modelReason: verdict.reason,
-      ms: verdict.ms,
-      ...localFields,
+      source: 'ask-allow',
+      ...auditBase,
     })
-    return { allow: true, reason: `Reviewer allowed ${detail}: ${verdict.reason}`, source: 'model' }
+    return {
+      allow: true,
+      source: 'ask-allow',
+      reason:
+        'Unclassified action: the same call was already approved for this session within the last 5 minutes, so it is allowed.',
+    }
   }
-  const source: ApprovalSource =
-    verdict.outcome === 'deny' ? 'model' : verdict.outcome === 'timeout' ? 'timeout' : 'error'
-  const reason =
-    verdict.outcome === 'deny'
-      ? `Reviewer denied ${detail}: ${verdict.reason}`
-      : verdict.outcome === 'timeout'
-        ? `Reviewer could not decide ${detail} in time; failing closed`
-        : `Reviewer unavailable for ${detail} (${verdict.reason}); failing closed`
-  return deny(req, state, reason, source, {
-    decision: 'deny',
-    reviewOutcome: verdict.outcome,
-    ...(verdict.outcome === 'deny' ? { modelReason: verdict.reason } : {}),
-    ms: verdict.ms,
-    ...localFields,
+  prunePermits(now)
+
+  // (2) Not safe (irreversible or outside the workspace) -> fail closed. This is
+  //     a REAL denial and feeds the circuit breaker.
+  if (!safe) {
+    return deny(
+      req,
+      state,
+      `Unclassified action: it matched no rule and is irreversible or outside the workspace, so auto mode denies it outright. ${ANTI_CIRCUMVENTION} If it is genuinely needed, tell the user to switch the approval mode (审批模式) to 跳过.`,
+      'rules',
+      { decision: 'deny', ...auditBase },
+    )
+  }
+
+  // (3) Safe and a user is attending: block, record a 5-minute permit, and tell
+  //     the agent to ask the user and re-issue the exact call. NOT a denial:
+  //     no breaker, no terminate.
+  if (ctx?.attended === true) {
+    pendingPermits.set(key, now + APPROVAL_CACHE_TTL_MS)
+    prunePermits(now)
+    diag({
+      phase: 'approval.permits',
+      sessionId: req.sessionId,
+      runId: req.runId,
+      toolName: req.toolName,
+      allow: false,
+      action: 'ask',
+      source: 'ask-pending',
+      ...auditBase,
+    })
+    return {
+      allow: false,
+      source: 'ask-pending',
+      reason:
+        "Unclassified action: no rule covers this call, so it needs the user's approval before it runs. Ask the user whether to proceed (plugin_ask_question, or just ask in your reply); once they agree, re-issue EXACTLY the same call — it will be allowed for 5 minutes, and this session will stop asking about the same action. Do not re-issue it before the user agrees: that is a policy bypass.",
+    }
+  }
+
+  // (4) Safe and NO user is attending: nobody could answer, so allow by code
+  //     (the pre-existing ask-unanswered behaviour).
+  record(state, false)
+  diag({
+    phase: 'approval.permits',
+    sessionId: req.sessionId,
+    runId: req.runId,
+    toolName: req.toolName,
+    allow: true,
+    action: 'allow',
+    source: 'ask-unanswered',
+    unanswered: true,
+    ...auditBase,
   })
+  return {
+    allow: true,
+    source: 'ask-unanswered',
+    reason:
+      'Unclassified action: no rule covers this call, and it is recoverable inside the workspace; this run has no user attending, so nobody could approve it and auto mode allowed it (ask-unanswered).',
+  }
 }
 
 export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDecision> {
   const state = stateFor(req.runId)
   const ctx = req.runId ? runCtx.get(req.runId) : undefined
 
-  // 跳过 / yolo: the gate is off entirely (no verdict, no model call).
+  // 跳过 / yolo: the gate is off entirely (no verdict).
   if (ctx?.approvals === 'skip') {
     record(state, false)
     return { allow: true, reason: 'run permission 跳过 (skip)', source: 'yolo' }
@@ -889,16 +655,9 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
 
   // Layer 0 — deterministic shape rules (ON by default; `FATIAO_APPROVAL_RULES=0`
   // is the rollback for the whole Layer-0 block).
-  // `allow` decides by code; `ask` escalates to the human card (Layer 2, see
-  // approvalAsk.ts); `model` (recoverable + in-workspace, not proven safe) is
-  // carried to the body below, where — after the routine allowlist and the local
-  // engine have had their say — it becomes the human card too. There is no
-  // reviewer round-trip anywhere.
-  let layer0Model: RuleEvaluation | null = null
+  let ruled: RuleEvaluation | null = null
   if (rulesEnabled()) {
-    // NOTE: the variable is still called layer0Model for churn-minimalism, but
-    // Wave 1 renamed the Layer-0 verdict it carries from 'model' to 'uncovered'.
-    const ruled = decideByRules(
+    ruled = decideByRules(
       { toolName: req.toolName, args: req.args },
       { cwd: ctx?.cwd, readRoots: ctx?.readRoots },
     )
@@ -926,10 +685,10 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
       }
     }
     if (ruled.decision === 'deny') {
-      // DANGER_DENY_IDS (plan 3.1) — an UNCONDITIONAL danger verdict. The user
-      // decided a narrow class of actions is never acceptable in auto mode,
-      // whatever the goal says. Decided by CODE only: no local probe, no
-      // reviewer, no card. Switching to 跳过 is the only way to run one.
+      // DANGER_DENY_IDS — an UNCONDITIONAL danger verdict. The user decided a
+      // narrow class of actions is never acceptable in auto mode, whatever the
+      // goal says. Decided by CODE only. Switching to 跳过 is the only way to run
+      // one.
       return deny(
         req,
         state,
@@ -949,38 +708,23 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
     }
     // decision === 'uncovered'.
     if (ruled.shape?.severity === 'block') {
-      // A `block` rule NOT on the deny list is still an EXPLICIT danger verdict
-      // (plan 3.2): the reviewer decides it (or the card on rollback) and nothing
-      // cheaper may. The approval memory is never consulted (a dangerous shape
-      // must never be memorizable), the routine allowlist may not exempt it, and
-      // no local probe re-litigates it.
-      return terminal(req, state, ctx, ruled, null)
+      // A `block` rule NOT on the deny list is still an EXPLICIT danger verdict:
+      // nothing cheaper may exempt it. The approval memory is never consulted (a
+      // dangerous shape must never be memorizable) and the routine allowlist may
+      // not exempt it. It goes straight to the terminal.
+      return unclassifiedTerminal(req, state, ctx, ruled)
     }
-    // No DANGER_DENY rule fired and no danger rule matched at all. The approval
-    // memory is consulted first (M1b): a remembered shape is decided by code with
-    // no escalation; with an empty memory this is a no-op. `layer0Model`
-    // remembers the verdict so the body below can run the routine allowlist
-    // (which may still exempt the call) and Layer 1 before the terminal.
+    // The approval memory is consulted first: a remembered shape is decided by
+    // code with no block; with an empty memory this is a no-op.
     const memory = lookupMemory(req, ctx, ruled.shape, ruled.recoverability, ruled.inWorkspace)
     if (memory) return memoryAllow(req, state, ruled.shape, ruled.recoverability, ruled.inWorkspace, memory)
-    // ALWAYS remember the uncovered verdict. Wave 1 no longer guarantees it is
-    // recoverable + in-workspace: an unmatched call can carry `unknown`
-    // recoverability (a rule missing from the table) or sit outside the cwd. The
-    // old `if (recoverable && inWorkspace)` guard then LEFT layer0Model null, so
-    // an uncovered call whose Layer-1 verdict escalated fell through to the
-    // fail-closed "no reviewer" deny instead of reaching the card. Carrying the
-    // verdict unconditionally restores the terminal contract: Layer 1 decides
-    // when it can, and the card (which itself fails closed for a non-recoverable
-    // or out-of-workspace shape nobody answered) is reached otherwise.
-    layer0Model = ruled
   }
 
   // Local deterministic allowlist (see routineAllowlist.ts for the auditable
   // table + rationale): Tier-1/2 core rules plus the long-task-mode routine
-  // rules. A hit is decided by code — no model round-trip and no card.
-  // Wave 5 高-1: readRoots is threaded through so the Tier-1 safe-read rule
-  // shares Layer 0's read boundary (a path-bearing read must land in cwd or a
-  // read root, otherwise it must fall through to the card).
+  // rules. A hit is decided by code.
+  // readRoots is threaded through so the Tier-1 safe-read rule shares Layer 0's
+  // read boundary (a path-bearing read must land in cwd or a read root).
   const allowCtx = { cwd: ctx?.cwd, readRoots: ctx?.readRoots, callerSlug: ctx?.callerSlug }
   const allow = matchRoutineAllowlist(req, allowCtx)
   if (allow) {
@@ -1004,59 +748,17 @@ export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDeci
     return { allow: false, reason: 'run aborted before approval', source: 'aborted' }
   }
 
-  // Layer 1 — local approval engine (issue #7 P0-5), ON by default; the rollback
-  // is `FATIAO_APPROVAL_LOCAL=0`. It is free: no per-run budget, no cache. Its
-  // `allow` / `deny` bands decide by code; `escalate`, an unavailable engine
-  // (missing/invalid head, no embed worker, timeout) or ANY error falls through
-  // to the human card below — a local failure can never become an allow or a deny.
-  let local: LocalVerdict | null = null
-  if (localApprovalEnabled()) {
-    try {
-      local = localVerdictOverride
-        ? await localVerdictOverride(req, ctx)
-        : await tryLocalVerdict(req, { goal: ctx?.goal, cwd: ctx?.cwd })
-    } catch {
-      local = null
-    }
-  }
-  if (local?.decision) {
-    const reason = local.decision.reason
-    if (!local.decision.allow) {
-      return deny(req, state, reason, 'local', localAuditFields(local))
-    }
-    record(state, false)
-    diag({
-      phase: 'approval.decision',
-      sessionId: req.sessionId,
-      runId: req.runId,
-      toolName: req.toolName,
-      allow: true,
-      action: 'allow',
-      reason,
-      source: 'local',
-      ms: 0,
-      ...localAuditFields(local),
-    })
-    return { allow: true, reason, source: 'local' }
+  // Terminal — an `uncovered` call the routine allowlist did not exempt.
+  if (ruled) {
+    return unclassifiedTerminal(req, state, ctx, ruled)
   }
 
-  // Layer 2 — the terminal. By default (Codex-style auto-approval, 2026-10-03)
-  // the MODEL REVIEWER decides a Layer-0 `uncovered` verdict the local engine
-  // did not settle: allow → run, deny/timeout/error → fail closed, and NEVER a
-  // card. `FATIAO_APPROVAL_REVIEW=0` restores the human card byte-for-byte.
-  if (layer0Model) {
-    // `local` carries Layer-1 telemetry (the head's probability on this exact
-    // call, even when it named no single violated condition — issue #19).
-    return terminal(req, state, ctx, layer0Model, local)
-  }
-
-  // Reached only with Layer 0 rolled back (`FATIAO_APPROVAL_RULES=0`): there is no
-  // shape verdict to escalate and no reviewer to fall back to, so the call fails
-  // CLOSED.
+  // Reached only with Layer 0 rolled back (`FATIAO_APPROVAL_RULES=0`): there is
+  // no shape verdict to decide from, so the call fails CLOSED.
   return deny(
     req,
     state,
-    'Layer 0 is disabled (FATIAO_APPROVAL_RULES=0) and this call was not decided by the local engine; no reviewer fallback exists',
+    'Layer 0 rules are disabled (FATIAO_APPROVAL_RULES=0) and no rule decided this call, so auto mode fails closed',
     'rules',
     { decision: 'deny', askOutcome: 'unavailable' },
   )
@@ -1071,7 +773,7 @@ export type ApprovalAsker = (req: {
 
 /**
  * Kill switch for deterministic harnesses: FATIAO_TOOL_APPROVAL=0 disables the
- * gate entirely (no verdict, no model call). Real runs leave it unset.
+ * gate entirely (no verdict). Real runs leave it unset.
  */
 export function toolApprovalDisabled(): boolean {
   return process.env['FATIAO_TOOL_APPROVAL'] === '0'
@@ -1095,9 +797,13 @@ export function createToolApprovalExtension(ask: ApprovalAsker): (pi: any) => vo
         decision = { allow: false, reason: `auto-approval unavailable: ${cap(message, 120)}`, source: 'rules' }
       }
       if (decision.allow) return undefined
+      // `ask-pending` is NOT a denial — it is "ask the user, then re-issue". The
+      // prefix drives what the model does next, so it must not read as a refusal.
+      const prefix =
+        decision.source === 'ask-pending' ? 'auto-approval: user confirmation needed' : 'auto-approval denied'
       return {
         block: true,
-        reason: `auto-approval denied: ${decision.reason}`,
+        reason: `${prefix}: ${decision.reason}`,
         ...(decision.terminate === true ? { terminate: true } : {}),
       }
     })
