@@ -10,7 +10,12 @@ theme + fonts).
 Demo copy is intentionally generic — no fake-precise numbers claimed as facts.
 
 `deck.scaffold` plans one family per page from **all 37**, with no repeats, no adjacent
-repeats, cover/closing fixed and ≥6 distinct families in the starter. `deck.check`'s **Q3**
+repeats, cover/closing fixed and ≥6 distinct families in the starter. The **theme is picked
+separately** — the user chooses a visual-style category and a theme via `deck.themes` /
+`deck.preview` (SKILL.md §Style), and the optional **narrative emphasis**
+(`data` / `story` / `process` / `compare`) only biases which semantic families lead a body
+page. Neither locks the skeleton: the family sequence is composed live by `planPages`, so the
+same skin + emphasis still produces a different arrangement per brief. `deck.check`'s **Q3**
 gate enforces that diversity on the written deck (no repeated family, no adjacent twins, ≤1
 equal-card `.grid` and not on page 2, ≤2 kicker pages, adjacent pages not equally dense).
 Keep the plan's families; re-pick when you hand-edit pages.
@@ -98,7 +103,8 @@ rules as the rest (1920×1080, token colours only, no animation, no `<link>`/scr
 ## Roles
 
 A role is what a page does in the argument, not what it looks like — the planner (`deck.scaffold`)
-picks a family per role. `assemble_deck.ROLE_CANDIDATES` is the machine-readable table; this is the
+picks a family per role (the `emphasis` bias reorders the body-page candidates). `assemble_deck.ROLE_CANDIDATES` is the
+machine-readable table; this is the
 human one. Every role names **at least two** different families (a role with one family is not a
 role, it is a family), so a planner can never fall back to the same page twice.
 

@@ -217,6 +217,23 @@ export async function measureRaw(html: string, canvas: { w: number; h: number })
   return raw
 }
 
+/**
+ * Capture a single 1920x1080 (or `canvas`-sized) PNG of an inlined HTML document. A thin,
+ * reusable wrapper over the same Electron offscreen path `renderDeck` uses (window -> freeze
+ * -> capturePage -> toPNG); it returns the first captured frame, so a one-slide page (a
+ * theme cover) needs no `.deck` page dequeue. Returns `null` when the engine cannot run —
+ * never throws, same degradation contract as `measureRaw`.
+ *
+ * Lane L3 (`preview.ts`) calls this with a self-contained cover page. `runWindow` measures
+ * the page first regardless of capture, which the cover satisfies because it keeps its
+ * `section.slide` (so `raw.pages.length === 1`).
+ */
+export async function capturePagePng(html: string, canvas: { w: number; h: number }): Promise<Buffer | null> {
+  if (!engineAvailable().available) return null
+  const { pngs } = await runWindow(html, canvas, true)
+  return pngs && pngs.length > 0 ? pngs[0] : null
+}
+
 export function reviewDir(outDir: string): string {
   return join(outDir, '.review')
 }

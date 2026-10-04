@@ -6,7 +6,8 @@ app's own Chromium, the geometry is measured, and **`deck.finalize` is the only 
 allowed to say "safe to import"**.
 
 ```
-deck.status → deck.scaffold → write pages → deck.check (the static gate, `deck.py check` in the dev oracle)
+deck.status → (picker §Style: deck.themes → deck.preview → confirm) → deck.scaffold → write pages
+        → deck.check (the static gate, `deck.py check` in the dev oracle)
         → deck.render → deck.finalize → artifact.import
 ```
 

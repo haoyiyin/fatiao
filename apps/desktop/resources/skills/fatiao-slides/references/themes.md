@@ -107,7 +107,7 @@ How the contract behaves:
 
 ```text
 # one theme, two species — the deck-level attribute is the only difference
-deck.scaffold({ path: "a.html", brief: "…", audience: "exec" })   # the tool picks the theme
+deck.scaffold({ path: "a.html", brief: "…", audience: "exec", theme: "swiss-grid" })   # the user's picked theme
 # then set data-variant on the deck root and re-render
 #   <div class="deck" data-variant="brutalist">
 ```
@@ -226,8 +226,20 @@ The tool inlines the theme's tokens into the deck's single `<style>`
 block, so a finished file carries no stylesheet link:
 
 ```text
-deck.scaffold({ path: "slides.html", brief: "…" })     # picks a theme from all 52, returns theme + themeReason
+deck.themes()                          # no argument -> the visual-style categories (id/label/note/count/sample)
+deck.themes({ category: "dark-tech" }) # -> that category's themes (slug/note)
+deck.preview({ themes: ["dracula", "tokyo-night"] })   # one cover PNG per theme to show the user
+deck.scaffold({ path: "slides.html", theme: "dracula", emphasis: "data" })  # uses the picked slug verbatim
 ```
+
+A theme is a **combination**, not a frozen deck: the picker locks the **skin**
+(one of the 52 themes) and the **narrative emphasis**, while `deck.scaffold`'s
+`planPages` composes the page sequence live from all 37 families — so the same
+skin yields thousands of different layouts. That is why the picker previews are
+covers (the look) and never whole decks (a layout that is not yours). The
+`deck.themes` → `deck.preview` → user-confirm flow is in SKILL.md §Style;
+omitting `theme` is the escape hatch where the engine picks content-first and
+returns `theme` + `themeReason`.
 
 Themes only override the `:root` tokens in `assets/base.css`. Never edit a theme
 to adjust one page—change the page's markup instead (or set `data-variant`, which

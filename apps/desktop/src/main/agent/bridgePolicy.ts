@@ -58,6 +58,9 @@ export const STAGE1_FREE_TOOLS = [
   'deck.check',
   'deck.render',
   'deck.finalize',
+  // Picker (theme categories + cover previews), added with the theme-picker change.
+  'deck.themes',
+  'deck.preview',
 ] as const
 
 /** Stage-2: empty — hook point, no tool currently gated. */

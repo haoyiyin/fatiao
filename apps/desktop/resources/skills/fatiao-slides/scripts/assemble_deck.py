@@ -143,11 +143,13 @@ DEFAULT_ROTATION = ("poster-acid", "grotesk-bone", "noir-brass", "editorial-seri
                     "magazine-bold", "arctic-cool", "dracula", "tokyo-night")
 
 
-# The style is decided by the tool, never by the user: there is no preview/pick step any more.
-# What must survive is the old rotation intent - two decks made back to back in the same folder
-# should not come out with the same theme. The memory lives in the session cwd (`.deck-style.json`,
-# the model's only writable place), and every read/write failure is ignored: an unwritable folder
-# must never block a build.
+# ORACLE NOTE: this Python engine is a dev-only oracle (the product path now runs in the host TS
+# engine at apps/desktop/src/main/tools/deck/). The product HAS a user-facing picker
+# (deck.themes -> deck.preview -> deck.scaffold{theme,emphasis}); this oracle only keeps the
+# historical auto-rotation so `deck.py scaffold` stays runnable for tests. What must survive is
+# the old rotation intent - two decks made back to back in the same folder should not come out
+# with the same theme. The memory lives in the session cwd (`.deck-style.json`), and every
+# read/write failure is ignored: an unwritable folder must never block a build.
 
 STYLE_STATE_FILE = ".deck-style.json"
 

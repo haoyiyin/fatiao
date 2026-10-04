@@ -14,11 +14,11 @@ Before touching files, clarify:
 4. **Format** — on-screen live, PDF export, or a projected talk?
 5. **Tone** — clinical / playful / editorial / cyber?
 
-The audience + tone are what you hand the tool; it maps them to a theme. The length maps
-to the page count. The deliverable is always the same: one fixed-canvas `.html` that
-exports to PDF (one page per screenshot) and PPTX (editable text).
+The audience + tone are what you hand the tool; with no user pick it maps them to a theme.
+The length maps to the page count. The deliverable is always the same: one fixed-canvas `.html`
+that exports to PDF (one page per screenshot) and PPTX (editable text).
 
-## 2. Check the engine, then scaffold (the tool picks the theme)
+## 2. Check the engine, then pick the look, then scaffold
 
 `deck.status` first — a degraded engine stops the task (SKILL.md §Hard rule):
 
@@ -26,19 +26,29 @@ exports to PDF (one page per screenshot) and PPTX (editable text).
 deck.status()
 ```
 
-Then hand the brief + audience to `deck.scaffold`. **The tool selects from all 52 themes**
-and from all 37 families, and returns the theme plus the reason:
+Then run the picker (SKILL.md §Style) so the user owns the skin and the narrative emphasis,
+while `deck.scaffold` composes the page sequence live from **all 37 families**:
 
 ```text
-deck.scaffold({ path: "slides.html", brief: "…", audience: "tech-share", pageCount: 8 })
-→ { path: "slides.html", theme: "…", themeReason: "…",
+deck.themes()                              # no argument -> the 9 visual-style categories
+# ask the user which category they want
+deck.themes({ category: "dark-tech" })     # -> that category's themes
+deck.preview({ themes: ["dracula", "tokyo-night"] })   # one 1920×1080 cover PNG per candidate
+# call artifact.import({ path: <each png>, preferFile: true }) so the user SEES the covers
+# ask which theme they want
+deck.scaffold({ path: "slides.html", brief: "…", audience: "tech-share", pageCount: 8,
+                theme: "dracula", emphasis: "data" })
+→ { path: "slides.html", theme: "dracula", themeReason: "…", themeSource: "user",
     pages: [ { role: "cover", family: "cover-split", headline: "…" }, … ] }
 ```
 
-There is no preview-and-pick step: do not generate cover previews and do not ask the user
-to choose a style. Read the returned `themeReason` and put the theme name in the Design Read
-comment. When the user has already named a look, tell the tool rather than hand-editing the
-inline `<style>` block. `references/themes.md` is the catalog; the tool catalog prints all
+The **escape hatch** is a user who says "你决定 / 随便 / you pick": skip the picker and call
+`deck.scaffold({ path, brief, audience })` with **no `theme` and no `emphasis`**. **The engine
+then selects from all 52 themes** and from all 37 families, content-first, and returns the theme
+plus the reason — read `themeReason` and put the theme name in the Design Read comment. When the
+user names a look or a theme, honour it (pin `theme` in the picker, or pass it straight to
+`deck.scaffold`); never hand-edit the inline `<style>` block. `references/themes.md` is the
+catalog; the tool catalog prints all
 52 theme ids and 37 families, so the docs and the code cannot drift.
 
 The starter is a single self-contained file: the tool inlines the base CSS + the theme +
@@ -48,8 +58,8 @@ the deliverable must stay a single self-contained file (SKILL.md §Editor contra
 ## 3. Read the plan
 
 `deck.scaffold` already returns the outline as `role → family`, chosen from all 37 families
-by page semantics, with no repeats, no adjacent repeats, fixed cover/closing duties and ≥6
-distinct families. Keep those families; replace the copy. A solid 20-minute talk is usually:
+by page semantics (and the `emphasis` bias when one was picked), with no repeats, no adjacent
+repeats, fixed cover/closing duties and ≥6 distinct families. Keep those families; replace the copy. A solid 20-minute talk is usually:
 
 ```
 cover → [2-4 body pages] → section-break → [2-4 body pages] → cta-closing

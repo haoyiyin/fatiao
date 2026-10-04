@@ -82,10 +82,8 @@ These are not extracted from a single source — they are generic scaffolds for 
 | 12 | `weekly-report`    | 7  | Corporate clarity, 8-cell KPI grid, shipped list, 8-week bar chart, next-week table | 周报, team status update, business review |
 | 13 | `course-module`    | 7  | Warm paper + Playfair serif, persistent left sidebar of learning objectives, MCQ self-check | 教学模块, online course, workshop module |
 
-This catalog is **slides only** (16:9, `1920×1080`). `templates/full-decks/xhs-post/` is a
-portrait **3:4 @ 810×1080** 小红书 图文 template that ships with the design system; it is **not**
-part of this catalog and the fatiao-slides skill must not use it — a portrait page is not a slide
-(SKILL.md §Scope).
+This catalog is **slides only** (16:9, `1920×1080`); a portrait page (3:4, e.g. an 小红书 图文 card) is
+**not** a slide and must not be used here (SKILL.md §Scope).
 
 Each folder: `index.html`, scoped `style.css` (prefixed `.tpl-<name>`), `README.md`.
 
