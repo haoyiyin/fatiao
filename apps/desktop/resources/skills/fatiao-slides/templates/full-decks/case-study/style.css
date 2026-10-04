@@ -1,0 +1,152 @@
+/* case-study — 客户案例 · 编辑感（大引言 / 结果数字 / 时间线）
+   所有规则 scope 在 .tpl-case-study 之下，多模板共存不冲突。 */
+
+.tpl-case-study{
+  --bg:#fcfaf7;
+  --bg-soft:#f4f0ea;
+  --surface:#ffffff;
+  --surface-2:#f4f0ea;
+  --border:rgba(38,32,26,.12);
+  --border-strong:rgba(38,32,26,.24);
+  --text-1:#1d1b19;
+  --text-2:#5a544d;
+  --text-3:#8b8378;
+  --accent:#b4472a;          /* 赤陶色：编辑感的唯一强调 */
+  --accent-soft:#f0e2dc;
+  --good:#2f7d5c;
+  --radius:4px;              /* 印刷感：直角优先 */
+  --radius-lg:12px;
+  --font-display:var(--font-serif);
+  font-family:'Inter','Noto Sans SC',sans-serif;
+}
+
+/* ---------- 画布 ---------- */
+.tpl-case-study .slide{padding:72px 96px;background:var(--bg);color:var(--text-1)}
+.tpl-case-study .center{justify-content:center}
+
+/* ---------- 标题层级 ---------- */
+.tpl-case-study .cs-display{
+  font-family:var(--font-display);
+  font-size:88px;line-height:1.16;font-weight:700;
+  letter-spacing:0;margin:8px 0 0;max-width:1200px;
+}
+.tpl-case-study .cs-display em{font-style:normal;color:var(--accent)}
+.tpl-case-study .cs-h2{
+  font-family:var(--font-display);
+  font-size:44px;line-height:1.24;font-weight:700;
+  letter-spacing:0;margin:0;max-width:1400px;
+}
+.tpl-case-study h4{font-size:20px;line-height:1.4;font-weight:600;letter-spacing:0;margin:0 0 8px}
+.tpl-case-study .lede{font-size:22px;line-height:1.55;color:var(--text-2);font-weight:400;max-width:74ch}
+.tpl-case-study .cs-body{font-size:17px;line-height:1.75;color:var(--text-2);margin:0 0 24px;max-width:64ch}
+.tpl-case-study .cs-lede-line{font-size:20px;line-height:1.6;color:var(--text-2);margin:16px 0 0;max-width:80ch}
+
+/* ---------- 封面 ---------- */
+.tpl-case-study .cs-cover{justify-content:space-between}
+.tpl-case-study .cs-masthead{
+  display:flex;align-items:baseline;justify-content:space-between;
+  border-bottom:2px solid var(--text-1);padding-bottom:16px;
+}
+.tpl-case-study .cs-brand{font-size:16px;font-weight:700;letter-spacing:.04em}
+.tpl-case-study .cs-stamp{font-size:13px;color:var(--text-3);letter-spacing:.12em;text-transform:uppercase}
+.tpl-case-study .cs-facts{display:flex;gap:64px;margin:40px 0 0;border-top:1px solid var(--border);padding-top:24px}
+.tpl-case-study .cs-facts div{flex:none}
+.tpl-case-study .cs-facts dt{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--text-3);margin:0 0 8px}
+.tpl-case-study .cs-facts dd{font-size:18px;font-weight:600;margin:0}
+
+/* ---------- 速览页 ---------- */
+.tpl-case-study .cs-index{display:grid;grid-template-columns:1fr 420px;gap:64px;align-items:start}
+.tpl-case-study .cs-index-row{
+  display:grid;grid-template-columns:56px 120px 1fr;gap:16px;align-items:baseline;
+  padding:16px 0;border-bottom:1px solid var(--border);
+}
+.tpl-case-study .cs-index-row b{font-size:18px;font-weight:600}
+.tpl-case-study .cs-index-row span:last-child{font-size:15px;color:var(--text-2)}
+.tpl-case-study .cs-num{font-family:'JetBrains Mono',monospace;font-size:14px;color:var(--text-3)}
+.tpl-case-study .cs-brief{background:var(--surface);border:1px solid var(--border);border-top:4px solid var(--accent);padding:32px}
+.tpl-case-study .cs-brief-title{font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3);margin:0 0 24px}
+.tpl-case-study .cs-brief-kpi{padding:16px 0;border-bottom:1px dashed var(--border)}
+.tpl-case-study .cs-brief-kpi:last-child{border-bottom:0;padding-bottom:0}
+.tpl-case-study .cs-brief-kpi span{display:block;font-family:var(--font-display);font-size:34px;font-weight:700;line-height:1.2}
+.tpl-case-study .cs-brief-kpi small{display:block;font-size:13px;color:var(--text-3);margin-top:8px}
+
+/* ---------- 两栏（文字 + 图） ---------- */
+.tpl-case-study .cs-two{display:grid;grid-template-columns:1fr 620px;gap:64px;align-items:start}
+.tpl-case-study .cs-stats{display:flex;gap:40px;margin:32px 0 0;border-top:1px solid var(--border);padding-top:24px}
+.tpl-case-study .cs-stats dt{font-family:var(--font-display);font-size:36px;font-weight:700;line-height:1.1;color:var(--text-1)}
+.tpl-case-study .cs-stats dd{font-size:13px;color:var(--text-3);margin:8px 0 0}
+
+/* ---------- 图表 ---------- */
+.tpl-case-study .cs-figure{margin:0;background:var(--surface);border:1px solid var(--border);padding:24px}
+.tpl-case-study .cs-figure figcaption{font-size:13px;line-height:1.6;color:var(--text-3);margin-top:16px}
+.tpl-case-study .cs-figure-row{margin-top:24px;display:grid;grid-template-columns:1fr;justify-items:center}
+
+/* ---------- 挑战 / 问题列表 ---------- */
+.tpl-case-study .cs-issues{display:grid;gap:0}
+.tpl-case-study .cs-issue{padding:20px 0;border-top:1px solid var(--border)}
+.tpl-case-study .cs-issue:last-child{border-bottom:1px solid var(--border)}
+.tpl-case-study .cs-issue p{font-size:16px;line-height:1.7;color:var(--text-2);margin:0;max-width:62ch}
+.tpl-case-study .cs-quote{
+  margin:0;background:var(--surface);border:1px solid var(--border);border-left:4px solid var(--accent);
+  padding:48px 40px;
+}
+.tpl-case-study .cs-quote p{font-family:var(--font-display);font-size:28px;line-height:1.5;margin:0;color:var(--text-1)}
+.tpl-case-study .cs-quote cite{display:block;font-style:normal;font-size:14px;color:var(--text-3);margin-top:24px}
+
+/* ---------- 时间线 ---------- */
+.tpl-case-study .cs-timeline{
+  list-style:none;display:grid;grid-template-columns:repeat(3,1fr);gap:0;margin:24px 0 0;padding:0;
+  border-top:2px solid var(--text-1);
+}
+.tpl-case-study .cs-timeline li{padding:32px 32px 32px 0;position:relative}
+.tpl-case-study .cs-timeline li+li{border-left:1px solid var(--border);padding-left:32px}
+.tpl-case-study .cs-timeline li::before{
+  content:"";position:absolute;top:-8px;left:0;width:12px;height:12px;
+  background:var(--bg);border:2px solid var(--accent);border-radius:999px;
+}
+.tpl-case-study .cs-timeline li+li::before{left:32px}
+.tpl-case-study .cs-phase{
+  display:inline-block;font-family:'JetBrains Mono',monospace;font-size:12px;letter-spacing:.08em;
+  color:var(--accent);background:var(--accent-soft);padding:4px 12px;margin-bottom:16px;
+}
+.tpl-case-study .cs-timeline p{font-size:15px;line-height:1.7;color:var(--text-2);margin:0 0 16px}
+.tpl-case-study .cs-out{display:block;font-size:13px;font-weight:600;color:var(--good)}
+
+/* ---------- 结果 KPI ---------- */
+.tpl-case-study .cs-results{display:grid;grid-template-columns:repeat(4,1fr);gap:24px}
+.tpl-case-study .cs-kpi{background:var(--surface);border:1px solid var(--border);padding:32px 28px}
+.tpl-case-study .cs-kpi-hero{border-top:4px solid var(--accent)}
+.tpl-case-study .cs-kpi-label{display:block;font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--text-3)}
+.tpl-case-study .cs-kpi-value{display:block;font-family:var(--font-display);font-size:62px;line-height:1.1;font-weight:700;margin:16px 0 8px}
+.tpl-case-study .cs-kpi-from{display:block;font-size:13px;color:var(--text-3)}
+
+/* ---------- 引言页 ---------- */
+.tpl-case-study .cs-voiceslide{justify-content:center}
+.tpl-case-study .cs-bigquote{margin:0;max-width:1420px}
+.tpl-case-study .cs-bigquote p{
+  font-family:var(--font-display);font-size:52px;line-height:1.4;margin:0;color:var(--text-1);
+}
+.tpl-case-study .cs-bigquote p::before{content:"“";color:var(--accent);font-size:96px;line-height:0;vertical-align:-24px;margin-right:8px}
+.tpl-case-study .cs-bigquote cite{display:block;font-style:normal;font-size:16px;color:var(--text-2);margin-top:32px}
+.tpl-case-study .cs-voice-meta{display:flex;gap:64px;margin-top:64px;border-top:1px solid var(--border);padding-top:32px}
+.tpl-case-study .cs-voice-meta dt{font-family:var(--font-display);font-size:40px;font-weight:700;line-height:1.1}
+.tpl-case-study .cs-voice-meta dd{font-size:13px;color:var(--text-3);margin:8px 0 0}
+
+/* ---------- 前提 / 条件 ---------- */
+.tpl-case-study .cs-conditions{display:grid;grid-template-columns:repeat(3,1fr);gap:24px}
+.tpl-case-study .cs-condition{background:var(--surface);border:1px solid var(--border);padding:32px}
+.tpl-case-study .cs-condition .cs-num{display:block;margin-bottom:16px;color:var(--accent)}
+.tpl-case-study .cs-condition p{font-size:15px;line-height:1.7;color:var(--text-2);margin:0}
+.tpl-case-study .cs-caution{
+  margin:32px 0 0;font-size:16px;line-height:1.7;color:var(--text-2);
+  background:var(--bg-soft);border-left:3px solid var(--text-3);padding:20px 24px;
+}
+.tpl-case-study .cs-caution b{color:var(--text-1)}
+
+/* ---------- 收尾 ---------- */
+.tpl-case-study .cs-chips{display:flex;justify-content:center;gap:16px;flex-wrap:wrap}
+.tpl-case-study .cs-chip{
+  display:inline-block;font-size:14px;color:var(--text-2);
+  background:var(--surface);border:1px solid var(--border);padding:12px 20px;border-radius:999px;
+}
+.tpl-case-study .cs-sign{margin-top:40px;font-size:13px;color:var(--text-3);letter-spacing:.06em}

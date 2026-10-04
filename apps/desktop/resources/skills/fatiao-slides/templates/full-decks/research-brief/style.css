@@ -1,0 +1,90 @@
+/* research-brief — 研究报告 / 白皮书摘要：纸质感、衬线标题、克制网格、引用框、图表
+ * 所有规则 scope 在 .tpl-research-brief 下。图表颜色只用 token。 */
+.tpl-research-brief{
+  --bg:#fbf9f5;--bg-soft:#f4f0e8;--surface:#fffdf9;--surface-2:#eae4d8;
+  --border:rgba(48,38,26,.14);--border-strong:rgba(48,38,26,.34);
+  --text-1:#211a12;--text-2:#5c5140;--text-3:#8d8272;
+  --accent:#8a3324;--accent-2:#2f5d50;--accent-3:#b98b2f;
+  --good:#2f6b4f;--warn:#b98b2f;--bad:#8a3324;
+  --radius:6px;--radius-lg:8px;
+  font-family:'Inter','Noto Sans SC',sans-serif;
+}
+
+/* ---------- 版面 ---------- */
+.tpl-research-brief .slide{padding:88px 128px;background:var(--bg)}
+.tpl-research-brief .h1{font-family:'Playfair Display','Noto Serif SC',serif;
+  font-size:84px;line-height:1.18;font-weight:700;color:var(--text-1)}
+.tpl-research-brief .h2{font-family:'Playfair Display','Noto Serif SC',serif;
+  font-size:52px;line-height:1.24;font-weight:700;color:var(--text-1)}
+.tpl-research-brief .kicker{font-family:'JetBrains Mono','IBM Plex Mono',monospace;
+  color:var(--accent);font-size:13px;font-weight:500;letter-spacing:.2em;text-transform:uppercase}
+.tpl-research-brief .lede{font-size:23px;line-height:1.7;color:var(--text-2);max-width:1120px}
+.tpl-research-brief .mt-m{margin-top:24px}
+.tpl-research-brief .h2 + .mt-s{margin-top:10px}
+.tpl-research-brief .h1 + .lede{margin-top:24px}
+
+/* ---------- 报头 / 页脚 ---------- */
+.tpl-research-brief .rb-masthead{display:flex;justify-content:space-between;align-items:baseline;
+  font-family:'JetBrains Mono','IBM Plex Mono',monospace;font-size:14px;letter-spacing:.08em;
+  color:var(--text-3);text-transform:uppercase}
+.tpl-research-brief .rb-org{color:var(--text-1);font-weight:700}
+.tpl-research-brief .rb-rule-strong{height:3px;background:var(--text-1);margin:18px 0 56px}
+.tpl-research-brief .rb-foot{margin-top:auto;padding-top:24px;border-top:1px solid var(--border)}
+.tpl-research-brief .rb-num{font-family:'Playfair Display',serif;font-style:italic;color:var(--accent)}
+
+/* ---------- 摘要：三栏发现 ---------- */
+.tpl-research-brief .rb-findings{display:grid;grid-template-columns:repeat(3,1fr);gap:0;margin-top:40px;
+  border-top:1px solid var(--border-strong)}
+.tpl-research-brief .rb-find{padding:32px 36px 32px 0;border-right:1px solid var(--border)}
+.tpl-research-brief .rb-find:last-child{border-right:none;padding-right:0}
+.tpl-research-brief .rb-find:not(:first-child){padding-left:36px}
+.tpl-research-brief .rb-find h4{font-size:23px;line-height:1.35;font-weight:700;color:var(--text-1);margin:14px 0 12px}
+.tpl-research-brief .rb-find p{font-size:17px;line-height:1.7;color:var(--text-2);margin:0}
+.tpl-research-brief .rb-idx{font-family:'Playfair Display',serif;font-style:italic;
+  font-size:32px;color:var(--accent);display:block}
+.tpl-research-brief .rb-note{font-size:14px;line-height:1.65;color:var(--text-3);
+  border-top:1px solid var(--border);padding-top:14px;margin-top:28px}
+
+/* ---------- 目录 ---------- */
+.tpl-research-brief .rb-contents{margin-top:36px;border-top:1px solid var(--border-strong)}
+.tpl-research-brief .rb-row{display:grid;grid-template-columns:80px 1fr 90px;gap:20px;align-items:baseline;
+  padding:24px 0;border-bottom:1px solid var(--border)}
+.tpl-research-brief .rb-row b{font-size:22px;font-weight:600;color:var(--text-1)}
+.tpl-research-brief .rb-page{text-align:right;font-family:'JetBrains Mono',monospace;font-size:15px;color:var(--text-3)}
+
+/* ---------- 方法 ---------- */
+.tpl-research-brief .rb-method{display:grid;grid-template-columns:1.1fr 1fr;gap:56px;margin-top:36px;align-items:start}
+.tpl-research-brief .rb-method h4{font-size:21px;font-weight:700;color:var(--text-1);margin:0 0 18px}
+.tpl-research-brief .rb-method p{font-size:18px;line-height:1.75;color:var(--text-2);margin:0 0 12px}
+.tpl-research-brief .rb-method-box{background:var(--surface);border:1px solid var(--border);
+  border-radius:var(--radius);padding:28px}
+.tpl-research-brief .rb-table{width:100%;border-collapse:collapse;font-family:'Inter','Noto Sans SC',sans-serif;font-size:17px}
+.tpl-research-brief .rb-table th{text-align:left;font-family:'JetBrains Mono',monospace;font-size:12px;
+  letter-spacing:.08em;text-transform:uppercase;color:var(--text-3);font-weight:500;
+  padding:8px 10px;border-bottom:1.5px solid var(--border-strong)}
+.tpl-research-brief .rb-table td{padding:11px 10px;border-bottom:1px solid var(--border);color:var(--text-1)}
+.tpl-research-brief .rb-table td:not(:first-child){font-variant-numeric:tabular-nums;color:var(--text-2)}
+
+/* ---------- 图表 ---------- */
+.tpl-research-brief .rb-figure{background:var(--surface);border:1px solid var(--border);
+  border-radius:var(--radius);padding:28px;overflow:hidden}
+.tpl-research-brief .rb-figure svg{width:100%;height:auto}
+.tpl-research-brief .rb-split{display:grid;grid-template-columns:1.18fr 1fr;gap:44px;margin-top:36px;align-items:start}
+
+/* ---------- 侧栏 / 引用 ---------- */
+.tpl-research-brief .rb-aside h4{font-size:21px;font-weight:700;color:var(--text-1);margin:0 0 14px}
+.tpl-research-brief .rb-aside p{font-size:17px;line-height:1.75;color:var(--text-2);margin:0 0 16px}
+.tpl-research-brief .rb-quote{margin:0 0 20px;padding:24px 28px;background:var(--bg-soft);
+  border-left:4px solid var(--accent);border-radius:0 var(--radius) var(--radius) 0;
+  font-family:'Playfair Display','Noto Serif SC',serif;font-size:20px;line-height:1.7;color:var(--text-1)}
+.tpl-research-brief .rb-quote cite{display:block;margin-top:14px;font-family:'Inter','Noto Sans SC',sans-serif;
+  font-size:14px;font-style:normal;line-height:1.6;color:var(--text-3)}
+
+/* ---------- 建议 ---------- */
+.tpl-research-brief .rb-recs{margin:32px 0 0;padding-left:28px}
+.tpl-research-brief .rb-recs li{font-size:19px;line-height:1.75;color:var(--text-2);margin-bottom:18px}
+.tpl-research-brief .rb-recs li b{color:var(--text-1);font-weight:700}
+.tpl-research-brief .rb-refs{margin-top:40px;padding-top:24px;border-top:1px solid var(--border-strong)}
+.tpl-research-brief .rb-refs h4{font-family:'JetBrains Mono',monospace;font-size:12px;letter-spacing:.14em;
+  text-transform:uppercase;color:var(--text-3);font-weight:500;margin:0 0 12px}
+.tpl-research-brief .rb-refs p{font-size:15px;line-height:1.8;color:var(--text-2);margin:0}

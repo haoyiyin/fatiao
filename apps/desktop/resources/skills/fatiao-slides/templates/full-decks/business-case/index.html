@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>工单智能分派 · 商业提案</title>
+<link rel="stylesheet" href="../../../assets/fonts.css">
+<link rel="stylesheet" href="../../../assets/base.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="tpl-business-case">
+<div class="deck">
+
+  <!-- 1. 封面 -->
+  <section class="slide bc-cover" data-title="封面">
+    <div class="bc-cover-top">
+      <span class="bc-brand">Northwind 客户体验</span>
+      <span class="bc-chip">立项评审 · 2026-07-14</span>
+    </div>
+    <h1 class="h1">工单智能分派：<br>用 120 万换回每年 180 万</h1>
+    <p class="lede mt-m">把一线支持从「找谁处理」里解放出来。方案、收益、风险与请求，一页一页说清楚。</p>
+    <div class="bc-cover-strip">
+      <div><span class="bc-kv">¥180 万</span><span class="bc-kl">年化净收益</span></div>
+      <div><span class="bc-kv">8 个月</span><span class="bc-kl">投资回收期</span></div>
+      <div><span class="bc-kv">2.5×</span><span class="bc-kl">三年 ROI</span></div>
+      <div><span class="bc-kv">6 个月</span><span class="bc-kl">交付周期</span></div>
+    </div>
+    <div class="deck-footer"><span>提案人 @wang · 支持中心 · 决策人 @liu</span><span class="slide-number" data-current="1" data-total="8"></span></div>
+  </section>
+
+  <!-- 2. 摘要 -->
+  <section class="slide" data-title="摘要">
+    <h2 class="h2">一页摘要</h2>
+    <div class="bc-summary">
+      <div class="bc-sum">
+        <span class="bc-step">问题</span>
+        <p>每月 12,400 张工单里，有 18% 被派错了人，一次误派的平均返工成本是 42 分钟。一线支持的第一反应不是解决问题，而是找对负责人。</p>
+      </div>
+      <div class="bc-sum">
+        <span class="bc-step">方案</span>
+        <p>用历史工单训练一个分派模型，接在现有工单系统前面：自动识别意图、指派负责人，并把解决方案一起推给一线。</p>
+      </div>
+      <div class="bc-sum">
+        <span class="bc-step">收益</span>
+        <p>误派率 18% → 6%，首次响应 4.2 小时 → 0.8 小时，等效释放 4.5 个全职人力，年化净收益 ¥180 万。</p>
+      </div>
+      <div class="bc-sum bc-sum-ask">
+        <span class="bc-step">请求</span>
+        <p>批准 ¥120 万一次性投入与 ¥36 万/年运维预算，6 个月内分两期交付，第 3 个月给出中期评估。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. 问题 -->
+  <section class="slide" data-title="问题">
+    <h2 class="h2">问题：增长的是工单量，没有增长的是人手</h2>
+    <div class="bc-split">
+      <div class="bc-figure" data-chart>
+        <svg viewBox="0 0 940 420" width="940" height="420" role="img"
+             aria-label="双折线图：工单量 18 个月从 8,200 张涨到 12,400 张，人力维持在 8 人">
+          <title>工单量：8,200 → 12,400 张/月；一线人力：8 → 8 人</title>
+          <line x1="70" y1="340" x2="900" y2="340" stroke="var(--border-strong)" stroke-width="2"/>
+          <path d="M70,266 L180,252 L290,232 L400,214 L510,192 L620,168 L730,146 L840,126 L840,340 L70,340 Z"
+                fill="var(--accent)" opacity=".12"/>
+          <polyline points="70,266 180,252 290,232 400,214 510,192 620,168 730,146 840,126"
+                    fill="none" stroke="var(--accent)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+          <polyline points="70,300 180,300 290,300 400,300 510,300 620,300 730,300 840,300"
+                    fill="none" stroke="var(--text-3)" stroke-width="4" stroke-dasharray="10 8"/>
+          <circle cx="840" cy="126" r="11" fill="var(--accent)"/>
+          <text x="840" y="100" text-anchor="middle" font-size="32" font-weight="800" fill="var(--accent)">12,400</text>
+          <text x="832" y="288" text-anchor="end" font-size="24" font-weight="700" fill="var(--text-3)">8 人</text>
+          <text x="70" y="384" font-size="20" fill="var(--text-3)">2025-01</text>
+          <text x="840" y="384" text-anchor="end" font-size="20" fill="var(--text-3)">2026-06</text>
+        </svg>
+      </div>
+      <div class="bc-aside">
+        <div class="bc-stat"><span class="bc-kv">+51%</span><span class="bc-kl">18 个月工单量增幅</span></div>
+        <div class="bc-stat"><span class="bc-kv">18%</span><span class="bc-kl">当前误派率</span></div>
+        <div class="bc-stat"><span class="bc-kv">42 分钟</span><span class="bc-kl">单次误派返工成本</span></div>
+        <p class="bc-note">口径：工单量取工单系统月结；误派指工单被转派 2 次及以上。来源：支持中心月报 2026-06。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. 方案 -->
+  <section class="slide" data-title="方案">
+    <h2 class="h2">方案：在工单进入队列之前，先替一线做一次判断</h2>
+    <div class="bc-flow">
+      <div class="bc-node"><span class="bc-step">01</span><b>意图识别</b><p>从标题与正文提取意图、产品线与严重度，覆盖 34 类常见工单。</p></div>
+      <div class="bc-node bc-node-hot"><span class="bc-step">02</span><b>智能分派</b><p>按技能矩阵与当前负载指派负责人，同时给出建议解决方案。</p></div>
+      <div class="bc-node"><span class="bc-step">03</span><b>人工兜底</b><p>置信度低于阈值时保持现有流程，转由值班组长分派。</p></div>
+    </div>
+    <div class="bc-phases">
+      <div class="bc-phase"><span class="bc-chip">第 1–3 月</span><b>数据治理与试点</b><p>清洗 24 个月历史工单，在 2 个产品线试点，验收误派率。</p></div>
+      <div class="bc-phase"><span class="bc-chip">第 4–6 月</span><b>全量上线与培训</b><p>接入全部工单类型，完成一线培训与值班规则调整。</p></div>
+    </div>
+  </section>
+
+  <!-- 5. 收益 -->
+  <section class="slide" data-title="收益">
+    <h2 class="h2">收益：第 8 个月收回全部投入</h2>
+    <div class="bc-kpis">
+      <div class="bc-kpi"><span class="bc-kv">¥180 万</span><span class="bc-kl">年化净收益</span></div>
+      <div class="bc-kpi"><span class="bc-kv">8 个月</span><span class="bc-kl">投资回收期</span></div>
+      <div class="bc-kpi"><span class="bc-kv">¥342 万</span><span class="bc-kl">三年 NPV（折现 8%）</span></div>
+      <div class="bc-kpi"><span class="bc-kv">2.5×</span><span class="bc-kl">三年投资回报倍数</span></div>
+    </div>
+    <div class="bc-figure" data-chart>
+      <svg viewBox="0 0 1640 400" width="1640" height="400" role="img"
+           aria-label="累计净收益折线：从第 0 月的负 120 万，到第 8 个月回到 0，第 12 个月达到正 60 万">
+        <title>累计净收益（万元）：-120, -105, -90, -75, -60, -45, -30, -15, 0, 15, 30, 45, 60</title>
+        <line x1="90" y1="250" x2="1580" y2="250" stroke="var(--border-strong)" stroke-width="2"/>
+        <text x="58" y="258" text-anchor="end" font-size="20" fill="var(--text-3)">0</text>
+        <path d="M90,370 L213,355 L335,340 L458,325 L580,310 L703,295 L825,280 L948,265 L1070,250 L1193,235 L1315,220 L1438,205 L1560,190 L1560,250 L90,250 Z"
+              fill="var(--accent)" opacity=".10"/>
+        <polyline points="90,370 213,355 335,340 458,325 580,310 703,295 825,280 948,265 1070,250 1193,235 1315,220 1438,205 1560,190"
+                  fill="none" stroke="var(--accent)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+        <line x1="1070" y1="250" x2="1070" y2="392" stroke="var(--accent-3)" stroke-width="2" stroke-dasharray="7 6"/>
+        <circle cx="1070" cy="250" r="14" fill="var(--accent-3)"/>
+        <text x="1050" y="292" text-anchor="end" font-size="32" font-weight="800" fill="var(--accent-3)">第 8 月 · 回本</text>
+        <text x="90" y="344" font-size="28" font-weight="800" fill="var(--text-2)">-120 万</text>
+        <text x="1560" y="166" text-anchor="end" font-size="32" font-weight="800" fill="var(--accent)">+60 万</text>
+        <text x="90" y="392" font-size="20" fill="var(--text-3)">第 0 月</text>
+        <text x="1560" y="392" text-anchor="end" font-size="20" fill="var(--text-3)">第 12 月</text>
+      </svg>
+    </div>
+    <p class="bc-note">口径：净收益 = 人力释放 ¥216 万 − 年均运维 ¥36 万；一次性投入 ¥120 万含集成、数据治理与培训。来源：财务与支持中心联合测算 2026-07。</p>
+  </section>
+
+  <!-- 6. 对比 -->
+  <section class="slide" data-title="对比">
+    <h2 class="h2">三档方案，我们推荐中间这一档</h2>
+    <table class="bc-table">
+      <tr>
+        <th>对比项</th>
+        <th>方案 A · 维持现状</th>
+        <th class="bc-col-hot">方案 B · 智能分派（推荐）</th>
+        <th>方案 C · 增聘 5 人</th>
+      </tr>
+      <tr><td>一次性投入</td><td>¥0</td><td class="bc-col-hot">¥120 万</td><td>¥34 万</td></tr>
+      <tr><td>年均成本</td><td>¥0</td><td class="bc-col-hot">¥36 万</td><td>¥240 万</td></tr>
+      <tr><td>18 个月后的效率</td><td>持平</td><td class="bc-col-hot">+51%</td><td>+62%</td></tr>
+      <tr><td>误派率</td><td>18%</td><td class="bc-col-hot">6%</td><td>14%</td></tr>
+      <tr><td>可逆性</td><td>—</td><td class="bc-col-hot">高（可回退原流程）</td><td>低（裁员成本高）</td></tr>
+      <tr><td>三年净收益</td><td>−¥432 万（隐性成本）</td><td class="bc-col-hot">+¥342 万</td><td>−¥412 万</td></tr>
+    </table>
+    <div class="bc-why">
+      <h4>为什么不做方案 C</h4>
+      <p>增聘能更快补上人力缺口，但 18 个月后工单量再涨一倍时，成本会再次失控；且新增人力的边际效率低于自动化。</p>
+    </div>
+  </section>
+
+  <!-- 7. 风险 -->
+  <section class="slide" data-title="风险">
+    <h2 class="h2">三个主要风险，都有对应的缓解动作</h2>
+    <div class="bc-risks">
+      <div class="bc-risk">
+        <div class="bc-risk-head"><b>一线不愿用，采纳率不足</b><span class="bc-lv bc-lv-high">高</span></div>
+        <p>缓解：试点期把采纳率写进班组目标；保留一键回退到人工分派。</p>
+        <span class="bc-note">若采纳率低于 60%，收益按比例折半，回本期延至 14 个月。</span>
+      </div>
+      <div class="bc-risk">
+        <div class="bc-risk-head"><b>模型对新产品线识别不准</b><span class="bc-lv bc-lv-mid">中</span></div>
+        <p>缓解：置信度低于 0.7 一律转人工；每季度用新工单回训一次。</p>
+        <span class="bc-note">监控指标：误派率周报，超过 10% 自动告警。</span>
+      </div>
+      <div class="bc-risk">
+        <div class="bc-risk-head"><b>历史工单数据质量不足</b><span class="bc-lv bc-lv-mid">中</span></div>
+        <p>缓解：第 1 个月先做数据治理，验收不通过则暂缓第 2 期。</p>
+        <span class="bc-note">这是第 3 个月中期评估的主要检查项。</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 8. 请求 -->
+  <section class="slide bc-ask" data-title="请求">
+    <h2 class="h2">请求</h2>
+    <p class="bc-lede">批准方案 B，按下面的里程碑推进。第 3 个月设一个中止点，数据不达标就停。</p>
+    <div class="bc-asks">
+      <div class="bc-ask-box"><span class="bc-step">预算</span><b>¥120 万一次性 + ¥36 万/年</b><p>落在 2026 下半年支持中心 IT 预算。</p></div>
+      <div class="bc-ask-box"><span class="bc-step">人员</span><b>0.5 FTE 产品 + 1 FTE 数据</b><p>从现有团队抽调，不新增编制。</p></div>
+      <div class="bc-ask-box"><span class="bc-step">决策点</span><b>第 3 月中期评估</b><p>误派率未降到 12% 以下则暂停第 2 期。</p></div>
+    </div>
+    <div class="bc-cta">
+      <span>需要你在 2026-07-21 前确认</span>
+      <span class="bc-cta-strong">批准 / 调整 / 驳回</span>
+    </div>
+    <div class="deck-footer"><span>Northwind 客户体验 · 提案 v1.2</span><span class="slide-number" data-current="8" data-total="8"></span></div>
+  </section>
+
+</div>
+<script src="../../../assets/runtime.js"></script>
+</body></html>

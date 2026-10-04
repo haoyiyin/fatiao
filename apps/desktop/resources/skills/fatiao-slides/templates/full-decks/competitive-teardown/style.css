@@ -1,0 +1,116 @@
+/* competitive-teardown — 竞品拆解 · 高对比（表格 / 矩阵 / 红绿 / 结论）
+   所有规则 scope 在 .tpl-competitive-teardown 之下。 */
+
+.tpl-competitive-teardown{
+  --bg:#ffffff;
+  --bg-soft:#f3f4f7;
+  --surface:#ffffff;
+  --surface-2:#eceef3;
+  --border:rgba(18,22,33,.12);
+  --border-strong:rgba(18,22,33,.3);
+  --text-1:#0f1219;
+  --text-2:#4c5464;
+  --text-3:#878ea1;
+  --accent:#0f1219;
+  --ct-accent:#c02626;        /* 结论红：我们的位置 */
+  --ct-good:#0f7a4d;          /* 绿：我们赢 */
+  --ct-bad:#c02626;           /* 红：我们输 */
+  --interactive:#5b6472;      /* 中性高亮：对手 / 对照柱 */
+  --ct-grid:#f5f6f9;
+  --ct-grid-line:#e2e5ec;
+  --radius:6px;
+  font-family:'Inter','Noto Sans SC',sans-serif;
+}
+
+/* ---------- 基础 ---------- */.tpl-competitive-teardown .slide{padding:72px 96px;background:var(--bg);color:var(--text-1)}
+
+/* ---------- 封面（深色，高对比开场） ---------- */
+.tpl-competitive-teardown .ct-cover{background:#0f1219;color:#fff;justify-content:center}
+.tpl-competitive-teardown .ct-cover .deck-footer{color:rgba(255,255,255,.5)}
+.tpl-competitive-teardown .ct-flag{
+  display:inline-block;font-size:12px;font-weight:700;letter-spacing:.18em;text-transform:uppercase;
+  background:var(--ct-accent);color:#fff;padding:8px 16px;margin:0 0 32px;
+}
+.tpl-competitive-teardown .ct-flag-dark{background:var(--text-1)}
+.tpl-competitive-teardown .ct-display{
+  font-size:88px;line-height:1.12;font-weight:800;letter-spacing:-.02em;margin:0;max-width:1300px;
+}
+.tpl-competitive-teardown .ct-sub{font-size:24px;line-height:1.6;color:rgba(255,255,255,.78);margin:32px 0 0;max-width:960px}
+.tpl-competitive-teardown .ct-cover-foot{
+  display:flex;justify-content:space-between;gap:32px;margin-top:64px;padding-top:24px;
+  border-top:1px solid rgba(255,255,255,.2);font-size:13px;color:rgba(255,255,255,.6);
+}
+
+/* ---------- 标题 ---------- */
+.tpl-competitive-teardown .ct-h2{font-size:44px;line-height:1.24;font-weight:800;letter-spacing:-.02em;margin:0;max-width:1500px}
+.tpl-competitive-teardown .ct-h2-warn{color:var(--ct-bad)}
+.tpl-competitive-teardown h4{font-size:19px;line-height:1.4;font-weight:700;letter-spacing:0;margin:0 0 8px}
+.tpl-competitive-teardown .ct-source{font-size:13px;line-height:1.6;color:var(--text-3);margin:20px 0 0}
+
+/* ---------- 两栏 ---------- */
+.tpl-competitive-teardown .ct-two{display:grid;grid-template-columns:660px 1fr;gap:56px;align-items:start}
+.tpl-competitive-teardown .ct-two > .ct-figure{grid-column:1}
+.tpl-competitive-teardown .ct-figure{margin:0;background:var(--bg-soft);border:1px solid var(--border);padding:24px}
+.tpl-competitive-teardown .ct-figure figcaption{font-size:13px;line-height:1.6;color:var(--text-2);margin-top:16px}
+.tpl-competitive-teardown .ct-notes{display:grid;gap:20px;align-content:start}
+.tpl-competitive-teardown .ct-note{border-left:4px solid var(--border-strong);padding:4px 0 4px 20px}
+.tpl-competitive-teardown .ct-note p{font-size:16px;line-height:1.7;color:var(--text-2);margin:0}
+
+/* ---------- 对比表 ---------- */
+.tpl-competitive-teardown .ct-table{width:100%;border-collapse:collapse;font-size:16px}
+.tpl-competitive-teardown .ct-table th,
+.tpl-competitive-teardown .ct-table td{
+  text-align:left;padding:16px 20px;border-bottom:1px solid var(--border);
+}
+.tpl-competitive-teardown .ct-table thead th{
+  background:var(--text-1);color:#fff;font-weight:700;font-size:14px;
+  letter-spacing:.04em;border-bottom:0;
+}
+.tpl-competitive-teardown .ct-table tbody th{font-weight:600;color:var(--text-2);width:26%}
+.tpl-competitive-teardown .ct-table td{font-weight:600;color:var(--text-1)}
+.tpl-competitive-teardown .ct-table .ct-win{color:var(--ct-good);background:color-mix(in srgb,var(--ct-good) 8%,transparent)}
+.tpl-competitive-teardown .ct-table .ct-good{color:var(--ct-good)}
+.tpl-competitive-teardown .ct-table .ct-bad{color:var(--ct-bad)}
+.tpl-competitive-teardown .ct-table .ct-yes{color:var(--ct-good)}
+.tpl-competitive-teardown .ct-table .ct-no{color:var(--text-3)}
+.tpl-competitive-teardown .ct-table-price{font-size:15px}
+
+/* ---------- 优劣势 ---------- */
+.tpl-competitive-teardown .ct-split{display:grid;grid-template-columns:1fr 1fr;gap:48px}
+.tpl-competitive-teardown .ct-col{padding:32px;border:1px solid var(--border);border-top:4px solid var(--border-strong)}
+.tpl-competitive-teardown .ct-col-bad{border-top-color:var(--ct-bad);background:color-mix(in srgb,var(--ct-bad) 4%,transparent)}
+.tpl-competitive-teardown .ct-col-good{border-top-color:var(--ct-good);background:color-mix(in srgb,var(--ct-good) 4%,transparent)}
+.tpl-competitive-teardown .ct-col-title{font-size:13px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;margin:0 0 24px}
+.tpl-competitive-teardown .ct-col-bad .ct-col-title{color:var(--ct-bad)}
+.tpl-competitive-teardown .ct-col-good .ct-col-title{color:var(--ct-good)}
+.tpl-competitive-teardown .ct-item{padding:16px 0;border-top:1px solid var(--border)}
+.tpl-competitive-teardown .ct-item p{font-size:15px;line-height:1.7;color:var(--text-2);margin:0}
+
+/* ---------- 定位楔子 ---------- */
+.tpl-competitive-teardown .ct-wedge{border:2px solid var(--text-1);padding:48px}
+.tpl-competitive-teardown .ct-wedge-line{font-size:34px;line-height:1.45;font-weight:600;margin:0;max-width:1400px}
+.tpl-competitive-teardown .ct-wedge-line em{font-style:normal;color:var(--ct-accent);border-bottom:4px solid var(--ct-accent)}
+.tpl-competitive-teardown .ct-wedge-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin:40px 0 0}
+.tpl-competitive-teardown .ct-wedge-cell{background:var(--bg-soft);padding:24px;border-radius:var(--radius)}
+.tpl-competitive-teardown .ct-wedge-num{display:block;font-size:44px;font-weight:800;letter-spacing:-.03em;line-height:1.1}
+.tpl-competitive-teardown .ct-wedge-cell p{font-size:14px;line-height:1.6;color:var(--text-2);margin:12px 0 0}
+.tpl-competitive-teardown .ct-wedge-not{margin:32px 0 0;font-size:15px;line-height:1.7;color:var(--text-2)}
+.tpl-competitive-teardown .ct-wedge-not b{color:var(--ct-bad)}
+
+/* ---------- 结论页 ---------- */
+.tpl-competitive-teardown .ct-verdict{background:var(--bg-soft);justify-content:center}
+.tpl-competitive-teardown .ct-verdict-line{
+  font-size:58px;line-height:1.28;font-weight:800;letter-spacing:-.025em;margin:24px 0 0;max-width:1600px;
+}
+.tpl-competitive-teardown .ct-verdict-line em{font-style:normal;color:var(--ct-accent)}
+.tpl-competitive-teardown .ct-verdict-facts{display:grid;grid-template-columns:repeat(3,1fr);gap:32px;margin-top:56px;border-top:2px solid var(--text-1);padding-top:32px}
+.tpl-competitive-teardown .ct-verdict-facts span{display:block;font-size:48px;font-weight:800;letter-spacing:-.03em;line-height:1.1}
+.tpl-competitive-teardown .ct-verdict-facts p{font-size:15px;line-height:1.6;color:var(--text-2);margin:12px 0 0;max-width:34ch}
+
+/* ---------- 收尾 ---------- */
+.tpl-competitive-teardown .ct-chips{display:flex;justify-content:center;gap:16px;flex-wrap:wrap;max-width:1500px;margin:0 auto}
+.tpl-competitive-teardown .ct-chip{
+  display:inline-block;font-size:15px;font-weight:600;color:var(--text-1);
+  background:var(--bg-soft);border:1px solid var(--border);padding:16px 24px;border-radius:var(--radius);
+}
+.tpl-competitive-teardown .ct-sign{margin-top:40px;font-size:13px;color:var(--text-3);letter-spacing:.04em}

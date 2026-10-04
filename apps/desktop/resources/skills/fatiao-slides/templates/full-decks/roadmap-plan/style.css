@@ -1,0 +1,117 @@
+/* roadmap-plan — 产品路线图 · 时间轴 + 季度泳道 + 里程碑高亮 + 清爽网格
+   所有规则 scope 在 .tpl-roadmap-plan 之下。 */
+
+.tpl-roadmap-plan{
+  --bg:#fbfcfe;
+  --bg-soft:#f1f4f9;
+  --surface:#ffffff;
+  --surface-2:#f1f4f9;
+  --border:rgba(24,34,54,.1);
+  --border-strong:rgba(24,34,54,.24);
+  --text-1:#141d30;
+  --text-2:#4e586e;
+  --text-3:#8b95a9;
+  --accent:#2f5fd6;
+  --accent-soft:#e6edfb;
+  --rm-ink:#141d30;
+  --rm-muted:#7b8699;
+  --rm-line:#c9d3e6;
+  --rm-panel:#f4f7fc;
+  --rm-accent:#2f5fd6;
+  --rm-accent-soft:#e6edfb;
+  --rm-flag:#b06a12;        /* 对外交付 / 高亮里程碑 */
+  --rm-flag-soft:#fbf0dd;
+  --good:#1f8a5f;
+  --warn:#b06a12;
+  --bad:#c0392b;
+  --radius:10px;
+  font-family:'Inter','Noto Sans SC',sans-serif;
+}
+
+.tpl-roadmap-plan .slide{padding:72px 96px;background:var(--bg);color:var(--text-1)}
+.tpl-roadmap-plan .center{justify-content:center}
+.tpl-roadmap-plan h4{font-size:20px;line-height:1.4;font-weight:700;letter-spacing:0;margin:0 0 8px}
+
+/* ---------- 封面 ---------- */
+.tpl-roadmap-plan .rm-cover{justify-content:space-between;background:linear-gradient(160deg,#fbfcfe 0%,#eef3fb 100%)}
+.tpl-roadmap-plan .rm-cover-top{display:flex;align-items:baseline;justify-content:space-between;border-bottom:1px solid var(--border-strong);padding-bottom:20px}
+.tpl-roadmap-plan .rm-logo{font-size:16px;font-weight:800;letter-spacing:.02em}
+.tpl-roadmap-plan .rm-year{font-family:'JetBrains Mono',monospace;font-size:15px;color:var(--text-3);letter-spacing:.2em}
+.tpl-roadmap-plan .rm-display{
+  font-size:104px;line-height:1.1;font-weight:800;letter-spacing:-.03em;margin:0;color:var(--rm-ink);
+}
+.tpl-roadmap-plan .rm-sub{font-size:23px;line-height:1.6;color:var(--text-2);margin:32px 0 0;max-width:1000px}
+.tpl-roadmap-plan .rm-cover-metrics{display:flex;gap:80px;border-top:1px solid var(--border);padding-top:32px}
+.tpl-roadmap-plan .rm-cover-metrics span{display:block;font-size:46px;font-weight:800;letter-spacing:-.03em;line-height:1.1;color:var(--rm-accent)}
+.tpl-roadmap-plan .rm-cover-metrics p{font-size:14px;color:var(--text-3);margin:8px 0 0}
+
+/* ---------- 标题 ---------- */
+.tpl-roadmap-plan .rm-h2{font-size:44px;line-height:1.24;font-weight:800;letter-spacing:-.025em;margin:0;max-width:1500px}
+.tpl-roadmap-plan .rm-lede{font-size:20px;line-height:1.65;color:var(--text-2);margin:20px 0 0;max-width:1200px}
+.tpl-roadmap-plan .rm-note{font-size:14px;line-height:1.65;color:var(--text-2);margin:24px 0 0;background:var(--bg-soft);border-left:3px solid var(--rm-line);padding:16px 20px}
+.tpl-roadmap-plan .rm-figure{margin:0;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:28px}
+.tpl-roadmap-plan .rm-figure figcaption{font-size:13px;line-height:1.6;color:var(--text-3);margin-top:16px}
+
+/* ---------- 押注 ---------- */
+.tpl-roadmap-plan .rm-bets{display:grid;grid-template-columns:repeat(3,1fr);gap:24px}
+.tpl-roadmap-plan .rm-bet{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:32px;display:flex;flex-direction:column}
+.tpl-roadmap-plan .rm-bet-1{border-color:var(--rm-accent);border-width:2px;background:var(--rm-accent-soft)}
+.tpl-roadmap-plan .rm-bet-rank{font-size:12px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--rm-accent);margin-bottom:16px}
+.tpl-roadmap-plan .rm-bet p{font-size:15px;line-height:1.7;color:var(--text-2);margin:0 0 20px}
+.tpl-roadmap-plan .rm-bet-target{margin-top:auto;font-size:13px;font-weight:700;color:var(--text-1);background:var(--surface-2);border-radius:6px;padding:10px 14px}
+
+/* ---------- 泳道表 ---------- */
+.tpl-roadmap-plan .rm-lanes{width:100%;border-collapse:separate;border-spacing:0;font-size:16px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+.tpl-roadmap-plan .rm-lanes th,
+.tpl-roadmap-plan .rm-lanes td{text-align:left;padding:20px 24px;border-bottom:1px solid var(--border);vertical-align:top}
+.tpl-roadmap-plan .rm-lanes thead th{background:var(--rm-ink);color:#fff;font-size:15px;font-weight:700;border-bottom:0}
+.tpl-roadmap-plan .rm-lanes tbody th{font-size:15px;font-weight:700;color:var(--text-1);width:16%;background:var(--bg-soft)}
+.tpl-roadmap-plan .rm-lanes td{color:var(--text-2);line-height:1.6;width:42%}
+.tpl-roadmap-plan .rm-lanes tbody tr:last-child th,
+.tpl-roadmap-plan .rm-lanes tbody tr:last-child td{border-bottom:0}
+.tpl-roadmap-plan .rm-lanes .rm-hl{background:var(--rm-flag-soft)}
+.tpl-roadmap-plan .rm-tag{display:inline-block;font-size:13px;font-weight:700;padding:3px 10px;border-radius:5px;margin-right:8px;color:var(--text-1);background:var(--surface-2)}
+.tpl-roadmap-plan .rm-tag-core{background:#e2e9fb}
+.tpl-roadmap-plan .rm-tag-dx{background:#e3f1ea}
+.tpl-roadmap-plan .rm-tag-gov{background:#efe6f7}
+.tpl-roadmap-plan .rm-tag-biz{background:#fbeedc}
+
+/* ---------- 里程碑 ---------- */
+.tpl-roadmap-plan .rm-ms{display:grid;grid-template-columns:repeat(4,1fr);gap:20px}
+.tpl-roadmap-plan .rm-ms-q{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:24px}
+.tpl-roadmap-plan .rm-ms-qname{font-size:13px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:var(--rm-accent);margin:0 0 20px;padding-bottom:12px;border-bottom:2px solid var(--rm-accent)}
+.tpl-roadmap-plan .rm-ms-item{display:grid;grid-template-columns:36px 1fr;gap:8px;padding:12px 0;border-bottom:1px dashed var(--border)}
+.tpl-roadmap-plan .rm-ms-item:last-child{border-bottom:0;padding-bottom:0}
+.tpl-roadmap-plan .rm-ms-item span{font-family:'JetBrains Mono',monospace;font-size:13px;font-weight:700;color:var(--text-3)}
+.tpl-roadmap-plan .rm-ms-item p{font-size:15px;line-height:1.5;margin:0;color:var(--text-1);font-weight:600}
+.tpl-roadmap-plan .rm-ms-item time{grid-column:2;font-size:12px;color:var(--text-3)}
+.tpl-roadmap-plan .rm-ms-item-hero{background:var(--rm-flag-soft);border-radius:6px;padding:12px 10px;border-bottom:0}
+.tpl-roadmap-plan .rm-ms-item-hero span{color:var(--rm-flag)}
+
+/* ---------- 依赖 ---------- */
+.tpl-roadmap-plan .rm-deps{display:grid;grid-template-columns:700px 1fr;gap:48px;align-items:start}
+.tpl-roadmap-plan .rm-figure-dep{padding:20px}
+.tpl-roadmap-plan .rm-dep-list{display:grid;gap:20px;align-content:start}
+.tpl-roadmap-plan .rm-dep{border-left:3px solid var(--rm-accent);padding:4px 0 4px 20px}
+.tpl-roadmap-plan .rm-dep p{font-size:15px;line-height:1.7;color:var(--text-2);margin:0}
+
+/* ---------- 风险表 ---------- */
+.tpl-roadmap-plan .rm-risks{width:100%;border-collapse:separate;border-spacing:0;font-size:15px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+.tpl-roadmap-plan .rm-risks th,
+.tpl-roadmap-plan .rm-risks td{text-align:left;padding:20px 24px;border-bottom:1px solid var(--border);vertical-align:top;line-height:1.6}
+.tpl-roadmap-plan .rm-risks thead th{background:var(--rm-ink);color:#fff;font-size:15px;border-bottom:0}
+.tpl-roadmap-plan .rm-risks tbody th{font-weight:700;color:var(--text-1);width:24%}
+.tpl-roadmap-plan .rm-risks td{color:var(--text-2)}
+.tpl-roadmap-plan .rm-risks tbody tr:last-child th,
+.tpl-roadmap-plan .rm-risks tbody tr:last-child td{border-bottom:0}
+.tpl-roadmap-plan .rm-risk-hi th{background:var(--rm-flag-soft)}
+.tpl-roadmap-plan .rm-lvl{display:inline-block;font-size:13px;font-weight:800;padding:4px 12px;border-radius:999px}
+.tpl-roadmap-plan .rm-lvl-hi{background:#f7e3df;color:var(--bad)}
+.tpl-roadmap-plan .rm-lvl-mid{background:var(--rm-flag-soft);color:var(--rm-flag)}
+
+/* ---------- 收尾 ---------- */
+.tpl-roadmap-plan .rm-asks{display:grid;grid-template-columns:repeat(2,1fr);gap:24px;max-width:1300px;margin:0 auto}
+.tpl-roadmap-plan .rm-ask{background:var(--surface);border:1px solid var(--border);border-top:4px solid var(--rm-accent);border-radius:var(--radius);padding:32px;text-align:left}
+.tpl-roadmap-plan .rm-ask-num{display:block;font-family:'JetBrains Mono',monospace;font-size:14px;font-weight:700;color:var(--rm-accent);margin-bottom:16px}
+.tpl-roadmap-plan .rm-ask p{font-size:19px;line-height:1.6;margin:0;color:var(--text-1);font-weight:600}
+.tpl-roadmap-plan .rm-sign{margin-top:40px;font-size:13px;color:var(--text-3);letter-spacing:.04em}

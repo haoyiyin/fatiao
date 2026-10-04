@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 编程助手采用调研 · 研究报告</title>
+<link rel="stylesheet" href="../../../assets/fonts.css">
+<link rel="stylesheet" href="../../../assets/base.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="tpl-research-brief">
+<div class="deck">
+
+  <!-- 1. 封面 -->
+  <section class="slide" data-title="封面">
+    <div class="rb-masthead">
+      <span class="rb-org">Institute for Developer Practice</span>
+      <span class="rb-meta">RESEARCH BRIEF · 2026-06</span>
+    </div>
+    <div class="rb-rule-strong"></div>
+    <p class="kicker">调研摘要</p>
+    <h1 class="h1">中小团队里，AI 写下了<br><span class="rb-num">41%</span> 的新增代码。</h1>
+    <p class="lede mt-m">覆盖 1,284 名开发者的问卷与 32 场深度访谈。采用率在涨，但收益高度集中在少数几个建立了评审规范的团队。</p>
+    <div class="rb-masthead rb-foot">
+      <span>样本 n=1,284 · 有效回收 1,037</span>
+      <span>发布 2026-06 · 版本 1.2</span>
+    </div>
+  </section>
+
+  <!-- 2. 摘要 -->
+  <section class="slide" data-title="摘要">
+    <p class="kicker">Executive Summary</p>
+    <h2 class="h2">摘要：三个发现，一条边界</h2>
+    <div class="rb-findings">
+      <div class="rb-find">
+        <span class="rb-idx">I</span>
+        <h4>生成占比的中位数是 41%</h4>
+        <p>但团队之间差异极大：前 25% 的团队达到 68%，后 25% 只有 12%。工具一样，用法不一样。</p>
+      </div>
+      <div class="rb-find">
+        <span class="rb-idx">II</span>
+        <h4>每周省下 6.2 小时</h4>
+        <p>省时集中在样板代码与单元测试；调试和架构设计几乎没省，甚至略增。</p>
+      </div>
+      <div class="rb-find">
+        <span class="rb-idx">III</span>
+        <h4>瓶颈在评审，不在工具</h4>
+        <p>只有 18% 的团队建立了针对 AI 代码的评审规范，而这批团队的缺陷率反而更低。</p>
+      </div>
+    </div>
+    <p class="rb-note">口径：生成占比 = 由 AI 首次产出、开发者未重写核心逻辑的代码行占比（自报 + 访谈交叉验证）。</p>
+  </section>
+
+  <!-- 3. 阅读路径 -->
+  <section class="slide" data-title="阅读路径">
+    <p class="kicker">Contents</p>
+    <h2 class="h2">报告结构</h2>
+    <div class="rb-contents">
+      <div class="rb-row"><span class="rb-idx">01</span><b>研究问题与方法</b><span class="rb-page">p.4</span></div>
+      <div class="rb-row"><span class="rb-idx">02</span><b>发现一 · 谁在生成代码</b><span class="rb-page">p.5</span></div>
+      <div class="rb-row"><span class="rb-idx">03</span><b>发现二 · 时间到底省在哪</b><span class="rb-page">p.6</span></div>
+      <div class="rb-row"><span class="rb-idx">04</span><b>发现三 · 障碍与反直觉</b><span class="rb-page">p.7</span></div>
+      <div class="rb-row"><span class="rb-idx">05</span><b>建议与参考文献</b><span class="rb-page">p.8</span></div>
+    </div>
+  </section>
+
+  <!-- 4. 方法 -->
+  <section class="slide" data-title="方法">
+    <p class="kicker">Methods</p>
+    <h2 class="h2">我们问了什么，怎么问的</h2>
+    <div class="rb-method">
+      <div>
+        <h4>三个研究问题</h4>
+        <p><b>RQ1</b> 中小团队实际生成的代码占比是多少？</p>
+        <p><b>RQ2</b> 省下来的时间去了哪里，哪些环节没有受益？</p>
+        <p><b>RQ3</b> 什么因素把高收益团队和低收益团队分开？</p>
+      </div>
+      <div class="rb-method-box">
+        <h4>样本构成</h4>
+        <table class="rb-table">
+          <tr><th>行业</th><th>人数</th><th>占比</th></tr>
+          <tr><td>企业软件</td><td>342</td><td>33%</td></tr>
+          <tr><td>电商与零售</td><td>259</td><td>25%</td></tr>
+          <tr><td>金融科技</td><td>197</td><td>19%</td></tr>
+          <tr><td>其他</td><td>239</td><td>23%</td></tr>
+        </table>
+        <p class="rb-note">问卷 n=1,284，有效回收 1,037；深度访谈 32 人；2026-03 至 2026-05。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. 发现一 -->
+  <section class="slide" data-title="发现一">
+    <p class="kicker">Finding 01</p>
+    <h2 class="h2">按职能拆开，生成占比从 52% 一路降到 22%</h2>
+    <div class="rb-figure" data-chart>
+      <svg viewBox="0 0 1640 430" width="1640" height="430" role="img"
+           aria-label="柱状图：前端 52%、后端 47%、测试 44%、数据 31%、运维 22% 的代码由 AI 生成">
+        <title>各职能 AI 生成代码占比：前端 52%，后端 47%，测试 44%，数据 31%，运维 22%</title>
+        <line x1="60" y1="350" x2="1620" y2="350" stroke="var(--border-strong)" stroke-width="2"/>
+        <rect x="110" y="132" width="200" height="218" rx="8" fill="var(--accent)"/>
+        <text x="210" y="112" text-anchor="middle" font-size="38" font-weight="800" fill="var(--accent)">52%</text>
+        <text x="210" y="392" text-anchor="middle" font-size="22" fill="var(--text-2)">前端</text>
+        <rect x="410" y="153" width="200" height="197" rx="8" fill="var(--accent)"/>
+        <text x="510" y="133" text-anchor="middle" font-size="38" font-weight="800" fill="var(--accent)">47%</text>
+        <text x="510" y="392" text-anchor="middle" font-size="22" fill="var(--text-2)">后端</text>
+        <rect x="710" y="166" width="200" height="184" rx="8" fill="var(--surface-2)"/>
+        <text x="810" y="146" text-anchor="middle" font-size="38" font-weight="800" fill="var(--text-2)">44%</text>
+        <text x="810" y="392" text-anchor="middle" font-size="22" fill="var(--text-2)">测试</text>
+        <rect x="1010" y="220" width="200" height="130" rx="8" fill="var(--surface-2)"/>
+        <text x="1110" y="200" text-anchor="middle" font-size="38" font-weight="800" fill="var(--text-2)">31%</text>
+        <text x="1110" y="392" text-anchor="middle" font-size="22" fill="var(--text-2)">数据</text>
+        <rect x="1310" y="258" width="200" height="92" rx="8" fill="var(--surface-2)"/>
+        <text x="1410" y="238" text-anchor="middle" font-size="38" font-weight="800" fill="var(--text-2)">22%</text>
+        <text x="1410" y="392" text-anchor="middle" font-size="22" fill="var(--text-2)">运维</text>
+      </svg>
+    </div>
+    <p class="rb-note">口径：按职能分组后取组内中位数，每组样本均不少于 120 人。来源：本报告问卷 2026-06。</p>
+  </section>
+
+  <!-- 6. 发现二 -->
+  <section class="slide" data-title="发现二">
+    <p class="kicker">Finding 02</p>
+    <h2 class="h2">每周省下的 6.2 小时，几乎全在重复劳动上</h2>
+    <div class="rb-split">
+      <div class="rb-figure" data-chart>
+        <svg viewBox="0 0 940 420" width="940" height="420" role="img"
+             aria-label="横条图：样板代码每周省 2.4 小时，单元测试 1.9 小时，文档 1.1 小时，调试 0.5 小时，设计 0.3 小时">
+          <title>每周节省工时：样板 2.4h，单元测试 1.9h，文档 1.1h，调试 0.5h，设计 0.3h，合计 6.2h</title>
+          <line x1="330" y1="40" x2="330" y2="380" stroke="var(--border-strong)" stroke-width="2"/>
+          <text x="330" y="30" font-size="20" fill="var(--text-3)">0</text>
+          <text x="900" y="30" text-anchor="end" font-size="20" fill="var(--text-3)">4 h</text>
+          <rect x="330" y="60" width="420" height="40" rx="6" fill="var(--accent)"/>
+          <text x="316" y="88" text-anchor="end" font-size="22" font-weight="700" fill="var(--text-1)">样板代码</text>
+          <text x="766" y="88" font-size="24" font-weight="800" fill="var(--accent)">2.4h</text>
+          <rect x="330" y="128" width="333" height="40" rx="6" fill="var(--accent)"/>
+          <text x="316" y="156" text-anchor="end" font-size="22" font-weight="700" fill="var(--text-1)">单元测试</text>
+          <text x="679" y="156" font-size="24" font-weight="800" fill="var(--accent)">1.9h</text>
+          <rect x="330" y="196" width="193" height="40" rx="6" fill="var(--surface-2)"/>
+          <text x="316" y="224" text-anchor="end" font-size="22" font-weight="700" fill="var(--text-1)">文档</text>
+          <text x="539" y="224" font-size="24" font-weight="800" fill="var(--text-2)">1.1h</text>
+          <rect x="330" y="264" width="88" height="40" rx="6" fill="var(--surface-2)"/>
+          <text x="316" y="292" text-anchor="end" font-size="22" font-weight="700" fill="var(--text-1)">调试</text>
+          <text x="434" y="292" font-size="24" font-weight="800" fill="var(--text-2)">0.5h</text>
+          <rect x="330" y="332" width="53" height="40" rx="6" fill="var(--surface-2)"/>
+          <text x="316" y="360" text-anchor="end" font-size="22" font-weight="700" fill="var(--text-1)">架构设计</text>
+          <text x="399" y="360" font-size="24" font-weight="800" fill="var(--text-2)">0.3h</text>
+        </svg>
+      </div>
+      <div class="rb-aside">
+        <h4>省时不是均匀的</h4>
+        <p>样板和测试占了节省总量的 69%。这两类任务的共同点是：模式固定、正确性容易验证。</p>
+        <p>调试环节几乎没省。受访者反复提到同一件事——AI 生成的缺陷往往「看起来对」，定位成本反而更高。</p>
+        <p class="rb-note">口径：自报每周节省工时，按任务类型拆分，取中位数。来源：问卷 + 32 场访谈编码。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 7. 发现三 -->
+  <section class="slide" data-title="发现三">
+    <p class="kicker">Finding 03</p>
+    <h2 class="h2">真正的分水岭是评审规范，不是用的哪个工具</h2>
+    <div class="rb-split">
+      <div class="rb-figure" data-chart>
+        <svg viewBox="0 0 900 430" width="900" height="430" role="img"
+             aria-label="矩阵图：有评审规范的团队收益高且缺陷率低，落在右上象限">
+          <title>影响 × 可控性矩阵：评审规范（高影响、高可控）落在右上象限，工具选型落在左下</title>
+          <line x1="80" y1="360" x2="850" y2="360" stroke="var(--border-strong)" stroke-width="2"/>
+          <line x1="80" y1="40" x2="80" y2="360" stroke="var(--border-strong)" stroke-width="2"/>
+          <text x="850" y="400" text-anchor="end" font-size="20" fill="var(--text-3)">可控性 →</text>
+          <text x="100" y="32" font-size="20" fill="var(--text-3)">影响 ↑</text>
+          <line x1="465" y1="40" x2="465" y2="360" stroke="var(--border)" stroke-width="1" stroke-dasharray="6 6"/>
+          <line x1="80" y1="200" x2="850" y2="200" stroke="var(--border)" stroke-width="1" stroke-dasharray="6 6"/>
+          <circle cx="690" cy="96" r="18" fill="var(--accent)"/>
+          <text x="690" y="150" text-anchor="middle" font-size="22" font-weight="700" fill="var(--text-1)">评审规范</text>
+          <circle cx="600" cy="140" r="13" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="2"/>
+          <text x="600" y="180" text-anchor="middle" font-size="19" fill="var(--text-2)">提示词培训</text>
+          <circle cx="330" cy="252" r="13" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="2"/>
+          <text x="330" y="292" text-anchor="middle" font-size="19" fill="var(--text-2)">工具选型</text>
+          <circle cx="240" cy="300" r="13" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="2"/>
+          <text x="240" y="340" text-anchor="middle" font-size="19" fill="var(--text-2)">模型规模</text>
+        </svg>
+      </div>
+      <div class="rb-aside">
+        <blockquote class="rb-quote">
+          「我们换过三个工具，收益都差不多。真正让缺陷率下来的是那条规矩：AI 写的函数必须有人写测试才算完成。」
+          <cite>— 访谈 #17，某电商团队技术负责人，团队规模 24 人</cite>
+        </blockquote>
+        <p class="rb-note">口径：影响 = 与缺陷率的相关强度；可控性 = 团队可在两周内改变的程度。评分由 3 位研究者独立编码后取均值。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 8. 建议 -->
+  <section class="slide" data-title="建议">
+    <p class="kicker">Recommendations</p>
+    <h2 class="h2">给中小团队的三条建议</h2>
+    <ol class="rb-recs">
+      <li><b>先立规矩，再换工具。</b>把「AI 生成的函数必须配一个可运行的测试」写进评审清单，据本报告，这批团队的缺陷率低 21%。</li>
+      <li><b>把省下的时间投回评审。</b>每周多出的 6.2 小时不要全部转成新需求，留一部分给 AI 代码的走查。</li>
+      <li><b>不要指望调试省时。</b>在排期上把调试当作不变项；受益明确的是样板、测试与文档。</li>
+    </ol>
+    <div class="rb-refs">
+      <h4>参考文献</h4>
+      <p>① 本报告问卷原始数据（n=1,037），2026-06，随报告发布。<br>
+         ② 深度访谈编码表（32 场），2026-03 至 2026-05。<br>
+         ③ 缺陷率口径与企业缺陷追踪系统导出，样本 6 个团队。</p>
+    </div>
+  </section>
+
+</div>
+<script src="../../../assets/runtime.js"></script>
+</body></html>

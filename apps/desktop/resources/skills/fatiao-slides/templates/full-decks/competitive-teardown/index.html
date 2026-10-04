@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>竞品拆解 · 团队知识库赛道</title>
+<link rel="stylesheet" href="../../../assets/fonts.css">
+<link rel="stylesheet" href="../../../assets/base.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="tpl-competitive-teardown">
+<div class="deck">
+
+  <!-- 1. Cover -->
+  <section class="slide ct-cover" data-title="Cover">
+    <p class="ct-flag">竞品拆解 · 2025 Q4</p>
+    <h1 class="ct-display">团队知识库赛道<br>四家玩家，一张表</h1>
+    <p class="ct-sub">逐项对比 Atlas / Northgate / Pulse / Switchboard。<br>结论在第 8 页，先看格局。</p>
+    <div class="ct-cover-foot">
+      <span>数据窗口：2025-08 至 2025-11</span>
+      <span>来源：公开定价页 + 40 场试用竞调 + 12 家客户访谈</span>
+    </div>
+    <div class="deck-footer"><span>战略与产品团队 · 内部材料，请勿外传</span><span class="slide-number" data-current="1" data-total="9"></span></div>
+  </section>
+
+  <!-- 2. Market landscape -->
+  <section class="slide" data-title="市场格局">
+    <h2 class="ct-h2">市场格局：两条轴，四家各占一角</h2>
+    <div class="ct-two mt-l">
+      <figure class="ct-figure" data-chart>
+        <svg viewBox="0 0 640 420" width="640" height="420" role="img" aria-label="定位矩阵：横轴检索能力、纵轴协作深度；Atlas 检索最高，Northgate 协作最深，Pulse 居中偏检索，Switchboard 两者皆低">
+          <rect x="80" y="30" width="480" height="330" fill="var(--ct-grid)"/>
+          <line x1="80" y1="360" x2="560" y2="360" stroke="var(--border-strong)" stroke-width="2"/>
+          <line x1="80" y1="30" x2="80" y2="360" stroke="var(--border-strong)" stroke-width="2"/>
+          <line x1="320" y1="30" x2="320" y2="360" stroke="var(--ct-grid-line)" stroke-width="1"/>
+          <line x1="80" y1="195" x2="560" y2="195" stroke="var(--ct-grid-line)" stroke-width="1"/>
+          <!-- Northgate: collaboration high, retrieval low -->
+          <circle cx="176" cy="110" r="16" fill="var(--text-3)"/>
+          <text x="176" y="84" text-anchor="middle" font-family="Inter, sans-serif" font-size="15" font-weight="700" fill="var(--text-1)">Northgate</text>
+          <!-- Switchboard: low both -->
+          <circle cx="168" cy="300" r="16" fill="var(--text-3)"/>
+          <text x="168" y="332" text-anchor="middle" font-family="Inter, sans-serif" font-size="15" font-weight="700" fill="var(--text-1)">Switchboard</text>
+          <!-- Pulse: high retrieval, mid collaboration -->
+          <circle cx="464" cy="232" r="16" fill="var(--text-3)"/>
+          <text x="464" y="264" text-anchor="middle" font-family="Inter, sans-serif" font-size="15" font-weight="700" fill="var(--text-1)">Pulse</text>
+          <!-- Atlas: retrieval highest, collaboration mid-high -->
+          <circle cx="482" cy="122" r="22" fill="var(--ct-accent)"/>
+          <text x="482" y="94" text-anchor="middle" font-family="Inter, sans-serif" font-size="16" font-weight="800" fill="var(--ct-accent)">Atlas（我们）</text>
+          <text x="320" y="392" text-anchor="middle" font-family="Noto Sans SC, Inter, sans-serif" font-size="14" fill="var(--text-2)">检索能力（Top-3 命中率）→</text>
+          <text x="34" y="195" text-anchor="middle" font-family="Noto Sans SC, Inter, sans-serif" font-size="14" fill="var(--text-2)" transform="rotate(-90 34 195)">协作深度（多人编辑与评论）→</text>
+        </svg>
+        <figcaption>象限位置取自第 3 页的实测数字，非主观打分。点越大表示 2025 年已公开的付费席位越多。</figcaption>
+      </figure>
+      <div class="ct-notes">
+        <div class="ct-note">
+          <h4>Northgate</h4>
+          <p>协作体验最好，评论、审批、版本串成一条线。检索长期靠关键词，Top-3 命中率 61%。适合内容团队，不适合把文档当数据库用的团队。</p>
+        </div>
+        <div class="ct-note">
+          <h4>Pulse</h4>
+          <p>AI 原生，检索 84%，近两年增长最快。短板在治理：权限只做到空间级，导出会丢引用关系，企业客户卡在这一步。</p>
+        </div>
+        <div class="ct-note">
+          <h4>Switchboard</h4>
+          <p>价格最低，单席位 ¥19。检索 58%、协作浅，靠低价抢个人与小团队。我们的名单里它出现频率高，但很少赢我们的单。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. Feature comparison -->
+  <section class="slide" data-title="逐项对比">
+    <h2 class="ct-h2">逐项对比：七个能力项</h2>
+    <table class="ct-table mt-l">
+      <thead>
+        <tr><th scope="col">能力项</th><th scope="col">Atlas</th><th scope="col">Northgate</th><th scope="col">Pulse</th><th scope="col">Switchboard</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">检索 Top-3 命中率</th><td class="ct-win">86%</td><td>61%</td><td>84%</td><td>58%</td></tr>
+        <tr><th scope="row">权限粒度</th><td class="ct-win">段落级</td><td>文档级</td><td>空间级</td><td>空间级</td></tr>
+        <tr><th scope="row">接入 SSO / SCIM</th><td class="ct-win">✓ 含目录同步</td><td class="ct-yes">✓</td><td class="ct-no">✗</td><td class="ct-no">✗</td></tr>
+        <tr><th scope="row">导出保留引用关系</th><td class="ct-win">✓</td><td class="ct-yes">✓</td><td class="ct-no">✗</td><td class="ct-no">✗</td></tr>
+        <tr><th scope="row">离线可用</th><td class="ct-no">✗</td><td class="ct-no">✗</td><td class="ct-no">✗</td><td class="ct-no">✗</td></tr>
+        <tr><th scope="row">操作审计日志</th><td class="ct-win">✓ 90 天</td><td class="ct-yes">✓ 30 天</td><td class="ct-no">✗</td><td class="ct-no">✗</td></tr>
+        <tr><th scope="row">中文分词质量</th><td class="ct-win">自建词典</td><td>第三方</td><td class="ct-yes">自建词典</td><td>第三方</td></tr>
+      </tbody>
+    </table>
+    <p class="ct-source">来源：2025-09 自建评测集，1,200 条真实中文提问，Top-3 命中率取 4 家默认配置的实测值；权限/审计项取自各家公开文档与试用账号实测。</p>
+  </section>
+
+  <!-- 4. Pricing -->
+  <section class="slide" data-title="定价对比">
+    <h2 class="ct-h2">定价：我们最贵，也最容易被砍</h2>
+    <div class="ct-two mt-l">
+      <table class="ct-table ct-table-price">
+        <thead><tr><th scope="col">席位类型</th><th scope="col">Atlas</th><th scope="col">Northgate</th><th scope="col">Pulse</th><th scope="col">Switchboard</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">标准席位 / 月</th><td class="ct-bad">¥68</td><td>¥45</td><td>¥52</td><td class="ct-good">¥19</td></tr>
+          <tr><th scope="row">只读席位 / 月</th><td class="ct-bad">¥12</td><td>¥12</td><td class="ct-good">免费</td><td class="ct-good">免费</td></tr>
+          <tr><th scope="row">年付折扣</th><td>8 折</td><td>8.5 折</td><td class="ct-good">7.5 折</td><td>无</td></tr>
+          <tr><th scope="row">审计日志加购</th><td class="ct-good">含在席位内</td><td>¥8 / 席</td><td>不提供</td><td>不提供</td></tr>
+        </tbody>
+      </table>
+      <figure class="ct-figure" data-chart>
+        <svg viewBox="0 0 480 300" width="480" height="300" role="img" aria-label="柱状图：100 席年度总成本 Atlas 6.5 万、Northgate 4.6 万、Pulse 4.7 万、Switchboard 2.3 万">
+          <line x1="40" y1="240" x2="460" y2="240" stroke="var(--border-strong)" stroke-width="2"/>
+          <g fill="var(--surface-2)">
+            <rect x="166" y="85" width="60" height="155" rx="3"/>
+            <rect x="266" y="81" width="60" height="159" rx="3"/>
+            <rect x="366" y="162" width="60" height="78" rx="3"/>
+          </g>
+          <rect x="66" y="20" width="60" height="220" rx="3" fill="var(--interactive)"/>
+          <g fill="var(--text-3)">
+            <rect x="166" y="85" width="60" height="155" rx="3"/>
+            <rect x="266" y="81" width="60" height="159" rx="3"/>
+            <rect x="366" y="162" width="60" height="78" rx="3"/>
+          </g>
+          <g font-family="Noto Sans SC, Inter, sans-serif" font-size="13" fill="var(--text-3)" text-anchor="middle">
+            <text x="96" y="262">Atlas</text><text x="196" y="262">Northgate</text>
+            <text x="296" y="262">Pulse</text><text x="396" y="262">Switchboard</text>
+          </g>
+          <g font-family="Inter, sans-serif" font-size="14" font-weight="700" fill="var(--text-1)" text-anchor="middle">
+            <text x="96" y="12">6.5 万</text><text x="196" y="77">4.6 万</text>
+            <text x="296" y="73">4.7 万</text><text x="396" y="154">2.3 万</text>
+          </g>
+          <text x="40" y="288" font-family="Noto Sans SC, Inter, sans-serif" font-size="12" fill="var(--text-3)">100 席 / 年付口径的市场价，单位：元。Switchboard 未计审计日志（不提供）</text>
+        </svg>
+        <figcaption>同一份名单在四家的年成本。我们的价格是最高的一档，报价时最容易被拿来砍。</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <!-- 5. Weaknesses -->
+  <section class="slide" data-title="我们的劣势">
+    <h2 class="ct-h2 ct-h2-warn">先认账：三项我们真的落后</h2>
+    <div class="ct-split mt-l">
+      <div class="ct-col ct-col-bad">
+        <p class="ct-col-title">✗ 劣势</p>
+        <div class="ct-item"><h4>价格高出 42%</h4><p>标准席位 ¥68 对 Northgate 的 ¥45。我们没有只读席位的免费档，采购在第一轮比价就会把我们标红。</p></div>
+        <div class="ct-item"><h4>协作链路短</h4><p>评论与审批只能做到文档级，Northgate 已经做到段落级任务分派。内容团队试用后普遍反馈「顺手程度差一档」。</p></div>
+        <div class="ct-item"><h4>离线不可用</h4><p>四家都做不到，但客户把这条列进了 RFP。我们没有把「做不到」写进对标文档，是一个失误。</p></div>
+      </div>
+      <div class="ct-col ct-col-good">
+        <p class="ct-col-title">✓ 优势</p>
+        <div class="ct-item"><h4>检索命中率第一</h4><p>86%，比 Northgate 高 25 个百分点。在 1,200 条中文长句提问上，我们的差距主要来自自建中文词典与段落级切分。</p></div>
+        <div class="ct-item"><h4>权限做到段落级</h4><p>四家里只有我们。法务与财务团队可以用同一套库，不用担心一段报价单被整个空间的人看到。</p></div>
+        <div class="ct-item"><h4>审计日志含在席位内</h4><p>Northgate 要加购 ¥8 / 席，Pulse 与 Switchboard 不提供。合规驱动的客户几乎不会在这条上犹豫。</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. Where we lose the deal -->
+  <section class="slide" data-title="丢单归因">
+    <h2 class="ct-h2">丢掉的 23 单，输在哪里</h2>
+    <div class="ct-two mt-l">
+      <figure class="ct-figure" data-chart>
+        <svg viewBox="0 0 560 320" width="560" height="320" role="img" aria-label="条形图：丢单原因中价格 9 单、协作体验 6 单、集成缺失 4 单、其他 4 单">
+          <g font-family="Noto Sans SC, Inter, sans-serif" font-size="15" fill="var(--text-2)" text-anchor="end">
+            <text x="150" y="46">价格</text><text x="150" y="116">协作体验</text>
+            <text x="150" y="186">集成缺失</text><text x="150" y="256">其他</text>
+          </g>
+          <g fill="var(--surface-2)">
+            <rect x="170" y="24" width="320" height="32" rx="4"/>
+            <rect x="170" y="94" width="320" height="32" rx="4"/>
+            <rect x="170" y="164" width="320" height="32" rx="4"/>
+            <rect x="170" y="234" width="320" height="32" rx="4"/>
+          </g>
+          <g fill="var(--ct-bad)">
+            <rect x="170" y="24" width="256" height="32" rx="4"/>
+          </g>
+          <g fill="var(--text-3)">
+            <rect x="170" y="94" width="171" height="32" rx="4"/>
+            <rect x="170" y="164" width="114" height="32" rx="4"/>
+            <rect x="170" y="234" width="114" height="32" rx="4"/>
+          </g>
+          <g font-family="Inter, sans-serif" font-size="15" font-weight="700" fill="var(--text-1)">
+            <text x="442" y="46">9 单</text><text x="357" y="116">6 单</text>
+            <text x="300" y="186">4 单</text><text x="300" y="256">4 单</text>
+          </g>
+          <text x="170" y="298" font-family="Noto Sans SC, Inter, sans-serif" font-size="12" fill="var(--text-3)">合计 23 单；按 CRM 记录的「客户自述主因」归类，每单只计一条</text>
+        </svg>
+        <figcaption>价格是第一大丢单原因，占 39%。其中 6 单明确提到「没有只读席位免费档」。</figcaption>
+      </figure>
+      <div class="ct-notes">
+        <div class="ct-note">
+          <h4>价格不是真问题，价值没有被说清才是</h4>
+          <p>9 单里，有 5 单我们在功能评测中领先，却在采购的第一次比价被淘汰。我们的报价单没有把「审计日志含在席位内」折算成金额，客户只看到 ¥68 对 ¥45。</p>
+        </div>
+        <div class="ct-note">
+          <h4>协作体验的差距是可量化的</h4>
+          <p>6 单的客户都在试用第 2 周流失，卡点集中在「无法在段落上直接派任务」。这是一个功能排期问题，不是定位问题。</p>
+        </div>
+        <div class="ct-note">
+          <h4>集成缺失只在特定行业出现</h4>
+          <p>4 单全部来自制造业与医疗，都要求内网部署下的 SSO 代理。不要为这 4 单改产品方向，可以在实施层做。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 7. Positioning -->
+  <section class="slide" data-title="我们的定位">
+    <h2 class="ct-h2">我们的定位：只做一件事，做到第一</h2>
+    <div class="ct-wedge mt-l">
+      <p class="ct-wedge-line">在<em>可审计的中文知识检索</em>这件事上，做四家里唯一一个能进法务评审的选项。</p>
+      <div class="ct-wedge-grid">
+        <div class="ct-wedge-cell">
+          <span class="ct-wedge-num">86%</span>
+          <p>检索 Top-3 命中率，四家第一</p>
+        </div>
+        <div class="ct-wedge-cell">
+          <span class="ct-wedge-num">段落级</span>
+          <p>权限粒度，四家里唯一</p>
+        </div>
+        <div class="ct-wedge-cell">
+          <span class="ct-wedge-num">90 天</span>
+          <p>审计日志，含在席位价内，不另收费</p>
+        </div>
+      </div>
+      <p class="ct-wedge-not"><b>主动放弃：</b>个人版、纯内容协作团队、以及要求内网私有化部署的项目。这三类客户的决策标准不在我们的强项上，跟进成本高、赢率低。</p>
+    </div>
+  </section>
+
+  <!-- 8. Verdict -->
+  <section class="slide ct-verdict" data-title="结论">
+    <p class="ct-flag ct-flag-dark">结论</p>
+    <h2 class="ct-verdict-line">我们贵，是因为我们卖的是<br>Northgate 和 Pulse 都不提供的<em>合规确定性</em>。</h2>
+    <div class="ct-verdict-facts">
+      <div><span>9 单</span><p>因价格流失，其中 5 单我们功能领先</p></div>
+      <div><span>2 项</span><p>必须补齐：段落级协作、只读席位免费档</p></div>
+      <div><span>1 条</span><p>不追：离线可用，四家都做不到</p></div>
+    </div>
+  </section>
+
+  <!-- 9. Closing -->
+  <section class="slide center tc" data-title="收尾">
+    <div>
+      <p class="kicker">Action items</p>
+      <h2 class="ct-h2">接下来两周</h2>
+      <div class="ct-chips mt-l">
+        <span class="ct-chip">销售：重写报价单，把审计日志折算成金额</span>
+        <span class="ct-chip">产品：段落级协作进 Q1 排期</span>
+        <span class="ct-chip">定价：只读席位免费档，先做 3 家客户试点</span>
+      </div>
+      <p class="ct-sign">数据与访谈原始记录在内部知识库 · 竞品拆解 2025-Q4</p>
+    </div>
+  </section>
+
+</div>
+<script src="../../../assets/runtime.js"></script>
+</body></html>

@@ -81,6 +81,12 @@ These are not extracted from a single source — they are generic scaffolds for 
 | 11 | `tech-talk`     | 8  | GitHub-dark, JetBrains Mono, terminal code blocks, agenda + Q&A | 技术分享, internal tech talk, conference talk |
 | 12 | `weekly-status`    | 7  | Corporate clarity, 8-cell KPI grid, shipped list, 8-week bar chart, next-week table | 周报, team status update, business review |
 | 13 | `course-lesson`    | 7  | Warm paper + Playfair serif, persistent left sidebar of learning objectives, MCQ self-check | 教学模块, online course, workshop module |
+| 14 | `data-story`            | 8  | White + a single blue accent (#2f5bff), oversized figures, 5 inline SVG figures | 数据分析汇报, 增长复盘, metrics readout |
+| 15 | `research-brief`        | 8  | Warm paper + dark-oxide serif (Playfair / Noto Serif SC), restrained 1px-grid figures | 白皮书摘要, 调研报告, 用户研究 |
+| 16 | `business-case`         | 8  | Corporate white + blue (#1d4ed8), KPI cells, comparison table, breakeven line | 立项评审, 预算申请, 商业提案 |
+| 17 | `case-study`            | 9  | Editorial warm paper + terracotta serif, hero KPI results, a full-bleed pull quote | 客户案例, 成功故事, battlecard 长版 |
+| 18 | `competitive-teardown`  | 9  | Black/white research-page, verdict red + win green, 7-row feature table | 竞品分析, 市场对标, 定价评审 |
+| 19 | `roadmap-plan`          | 9  | Near-white grid, cool-blue timeline, one amber flag for public commitments | 年度/季度路线图, 产品规划, 跨团队排期 |
 
 This catalog is **slides only** (16:9, `1920×1080`); a portrait page (3:4, e.g. an 小红书 图文 card) is
 **not** a slide and must not be used here (SKILL.md §Scope).
