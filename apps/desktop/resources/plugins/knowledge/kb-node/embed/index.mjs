@@ -166,10 +166,23 @@ export async function createEmbedder(opts = {}) {
   let session
   let tokenizer
   try {
+    // macOS/Electron crash guard — DO NOT remove the enableCpuMemArena line.
+    //
+    // Under Electron only, ORT's CPU memory arena dies with SIGTRAP inside
+    // BFCArena::Extend (posix_memalign) on the first run(), taking the whole
+    // app down with it. It is a native abort, so JS cannot catch it. Verified on
+    // the real Mac: onnxruntime-node 1.21.1 / 1.23.2 / 1.24.3 / 1.26.0 / 1.27.0
+    // / 1.30.0 all SIGTRAP; plain Node is clean; enableMemPattern:false,
+    // graphOptimizationLevel:'disabled', and executionMode:'sequential' with
+    // intraOpNumThreads:1 all still SIGTRAP; only enableCpuMemArena:false turns
+    // every version green. Upstream: microsoft/onnxruntime#29763, #15087; same
+    // crash in AnythingLLM #5936. Evidence & end-to-end repro:
+    // docs/analysis/kb-macos-ort-arena.md
     session = await ort.InferenceSession.create(join(modelDir, profile.files.model), {
       graphOptimizationLevel: 'all',
       executionProviders: ['cpu'],
       intraOpNumThreads: threads,
+      enableCpuMemArena: false, // DO NOT remove this line.
     })
     tokenizer = Tokenizer.fromFile(join(modelDir, profile.files.tokenizer))
     tokenizer.setTruncation(Number.isFinite(opts.maxTokens) ? opts.maxTokens : profile.maxTokens)

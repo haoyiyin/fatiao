@@ -69,6 +69,8 @@
     "kb.err.E_KB_INGEST_FAILED": "文件入库失败",
     "kb.err.E_KB_AUDIO_UNAVAILABLE": "这段音频暂时无法识别",
     "kb.err.E_KB_NEEDS_REIMPORT": "该知识库需要重新导入",
+    "kb.err.E_KB_WORKER_CRASHED": "知识库嵌入运行时在本机崩溃，请重试；仍失败请更新应用或在设置中反馈",
+    "kb.err.E_KB_EMBED_SELFTEST": "嵌入模型自检未通过，请重试；仍失败请更新应用或在设置中反馈",
     "kb.needsReimport": "嵌入方式已更新，该知识库需要重新导入",
     "kb.needsReimportShort": "需重新导入"
   },
@@ -142,6 +144,8 @@
     "kb.err.E_KB_INGEST_FAILED": "Failed to ingest the file",
     "kb.err.E_KB_AUDIO_UNAVAILABLE": "This audio file could not be transcribed",
     "kb.err.E_KB_NEEDS_REIMPORT": "This knowledge base needs to be re-imported",
+    "kb.err.E_KB_WORKER_CRASHED": "The knowledge embedding runtime crashed on this machine. Please retry; if it keeps failing, update the app or report it in Settings",
+    "kb.err.E_KB_EMBED_SELFTEST": "The embedding model self-test did not pass. Please retry; if it keeps failing, update the app or report it in Settings",
     "kb.needsReimport": "The embedding space changed — re-import this knowledge base",
     "kb.needsReimportShort": "Re-import needed"
   }

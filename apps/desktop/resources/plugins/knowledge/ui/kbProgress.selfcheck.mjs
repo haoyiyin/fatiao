@@ -110,6 +110,48 @@ const zh = locales.zh || {}
 const en = locales.en || {}
 const bare = (k) => k.replace(/^plugin\.knowledge\./, '')
 
+// ── L3: signal-crash / selftest codes localize through kbStatusLine ──────────
+// `tZh` is built from the REAL zh table, so a missing locale key fails here (it
+// would fall back to the key). `tMissing` simulates a missing translation.
+const tZh = (k) => (zh[bare(k)] !== undefined ? zh[bare(k)] : k)
+const tMissing = (k) => k
+
+check('status: E_KB_WORKER_CRASHED localizes through kbStatusLine', () => {
+  const code = 'E_KB_WORKER_CRASHED'
+  const line = kbStatusLine({ state: 'failed', modelsReady: false, error: 'raw', errorCode: code }, tZh)
+  assert.ok(line && line.length > 0, 'localized line must be non-empty')
+  assert.notEqual(line, 'plugin.knowledge.kb.err.' + code, 'must not be the bare key')
+  assert.ok(!line.includes(code), 'must render the translation, not the code')
+  assert.ok(line.includes(zh['kb.err.' + code]), 'must include the zh translation')
+})
+
+check('status: missing E_KB_WORKER_CRASHED translation falls back to the raw error', () => {
+  const code = 'E_KB_WORKER_CRASHED'
+  const key = 'plugin.knowledge.kb.err.' + code
+  const line = kbStatusLine({ state: 'failed', modelsReady: false, error: 'raw', errorCode: code }, tMissing)
+  assert.ok(line && line.length > 0, 'fallback line must be non-empty')
+  assert.notEqual(line, key, 'must not be the bare key')
+  assert.ok(line.includes('raw'), 'must fall back to the raw error text')
+})
+
+check('status: E_KB_EMBED_SELFTEST localizes through kbStatusLine', () => {
+  const code = 'E_KB_EMBED_SELFTEST'
+  const line = kbStatusLine({ state: 'failed', modelsReady: false, error: 'raw', errorCode: code }, tZh)
+  assert.ok(line && line.length > 0, 'localized line must be non-empty')
+  assert.notEqual(line, 'plugin.knowledge.kb.err.' + code, 'must not be the bare key')
+  assert.ok(!line.includes(code), 'must render the translation, not the code')
+  assert.ok(line.includes(zh['kb.err.' + code]), 'must include the zh translation')
+})
+
+check('status: missing E_KB_EMBED_SELFTEST translation falls back to the raw error', () => {
+  const code = 'E_KB_EMBED_SELFTEST'
+  const key = 'plugin.knowledge.kb.err.' + code
+  const line = kbStatusLine({ state: 'failed', modelsReady: false, error: 'raw', errorCode: code }, tMissing)
+  assert.ok(line && line.length > 0, 'fallback line must be non-empty')
+  assert.notEqual(line, key, 'must not be the bare key')
+  assert.ok(line.includes('raw'), 'must fall back to the raw error text')
+})
+
 check('locale: zh and en key sets are identical', () => {
   const zk = Object.keys(zh).sort()
   const ek = Object.keys(en).sort()

@@ -82,8 +82,34 @@ const E = {
   KB_DUPLICATE_NAME: 'E_KB_DUPLICATE_NAME',
   KB_NEEDS_REIMPORT: 'E_KB_NEEDS_REIMPORT',
   PLUGIN_DISABLED: 'E_PLUGIN_DISABLED',
+  KB_WORKER_CRASHED: 'E_KB_WORKER_CRASHED',
+  KB_EMBED_SELFTEST: 'E_KB_EMBED_SELFTEST',
 }
 const PLUGIN_DISABLED_ZH = '该能力所属出厂插件已关闭。'
+
+// ── worker-crash error code (L3 observability) ─────────────────────────────
+// The kb-node worker runs in a child process; when it dies from a signal
+// (e.g. macOS Electron ONNX BFCArena SIGTRAP) the client rejects with
+// code WORKER_EXIT and a message shaped「知识库子进程已退出 (code=…, signal=SIG…)」
+// (see kb-node/worker/client.mjs _onExit). Before this helper that failure was
+// surfaced as a generic E_KB_INGEST_FAILED /「嵌入模型未就绪」, so the user could
+// not tell a crash apart from a not-yet-loaded model.
+//
+// Rule (pure):
+//   - s.errorCode === 'E_KB_WORKER_EXIT', OR the string `s.error` matches
+//     /子进程已退出/ or /signal=SIG[A-Z]+/  => 'E_KB_WORKER_CRASHED' (new code).
+//   - otherwise => s.errorCode ?? null (transparent passthrough, e.g.
+//     E_KB_EMBED_SELFTEST / E_KB_EMBED_CLOUD keep their own code).
+// The worker crash stays RETRYABLE: E_KB_WORKER_CRASHED is deliberately NOT in
+// KB_PERMANENT_FAILURE_CODES, so the D6 poll still self-heals.
+function kbErrorCodeFor(s) {
+  const code = s && s.errorCode
+  const raw = s && typeof s.error === 'string' ? s.error : ''
+  if (code === 'E_KB_WORKER_EXIT' || /子进程已退出/.test(raw) || /signal=SIG[A-Z]+/.test(raw)) {
+    return E.KB_WORKER_CRASHED
+  }
+  return code ?? null
+}
 
 function kbErr(message, code) {
   const e = new Error(message)
@@ -806,6 +832,8 @@ async function electronMod() {
 function userFacingKbError(body, fallback) {
   const code = body && body.code
   const raw = (body && (body.error || body.message)) || ''
+  if (code === E.KB_WORKER_CRASHED) return '知识库嵌入运行时在本机崩溃，请重试；仍失败请更新应用或在设置中反馈'
+  if (code === E.KB_EMBED_SELFTEST) return '嵌入模型自检未通过，请重试；仍失败请更新应用或在设置中反馈'
   if (code === 'E_KB_TESSERACT_FAILED' || /tesseract|OCR|E_KB_TESSERACT/i.test(String(raw))) return '这张图片暂时无法识别'
   if (code === 'E_KB_AUDIO_UNAVAILABLE' || /whisper|transcrib|E_KB_AUDIO/i.test(String(raw))) return '这段音频暂时无法识别'
   if (code === 'E_KB_EMBED_CLOUD' || /E_KB_EMBED_CLOUD|云端|embeddings/i.test(String(raw))) return '云端入库失败，请检查接口地址和密钥'
@@ -829,18 +857,20 @@ async function ingestPickedFile(kbId, pick) {
     try {
       const ensure = await kbEnsureReady()
       if (!ensure.ok) {
-        const msg = userFacingKbError({ code: ensure.fatiaoCode, error: ensure.message }, '知识库服务启动失败')
-        await rt.updateFile(kbId, fileId, { status: 'error', error: msg, errorCode: ensure.fatiaoCode || E.KB_BOOTSTRAP_FAILED })
-        push({ kbId, fileId, name, phase: 'error', error: msg, code: ensure.fatiaoCode })
+        const code = kbErrorCodeFor({ errorCode: ensure.fatiaoCode, error: ensure.message }) || E.KB_BOOTSTRAP_FAILED
+        const msg = userFacingKbError({ code, error: ensure.message }, '知识库服务启动失败')
+        await rt.updateFile(kbId, fileId, { status: 'error', error: msg, errorCode: code })
+        push({ kbId, fileId, name, phase: 'error', error: msg, code })
         return
       }
       const job = await rt.ingest({ kbId, fileId, name, absPath })
       await rt.updateFile(kbId, fileId, { jobId: job.jobId, chunks: job.chunks })
     } catch (err) {
       const e = asKbErrorish(err)
-      const msg = userFacingKbError({ code: e.code, error: e.message }, '解析失败')
-      await rt.updateFile(kbId, fileId, { status: 'error', error: msg, errorCode: e.code || 'E_KB_INGEST_FAILED' })
-      push({ kbId, fileId, name, phase: 'error', error: msg, code: e.code })
+      const code = kbErrorCodeFor({ errorCode: e.code, error: e.message }) || 'E_KB_INGEST_FAILED'
+      const msg = userFacingKbError({ code, error: e.message }, '解析失败')
+      await rt.updateFile(kbId, fileId, { status: 'error', error: msg, errorCode: code })
+      push({ kbId, fileId, name, phase: 'error', error: msg, code })
     }
   })()
   return { fileId, jobId: null, status: 'pending' }
@@ -1155,9 +1185,10 @@ function registerKnowledgeIpc(bridge) {
     const rt = await ensureRuntime()
     if (!rt) return success({ state: 'failed', modelsReady: false, error: '知识库服务不可用', errorCode: E.KB_SIDECAR_UNREACHABLE })
     const s = await rt.status()
+    const errorCode = kbErrorCodeFor(s)
     // D6: a failed poll also kicks a fresh readiness attempt (fire-and-forget).
-    if (s.state === 'failed') kickReadinessRetry(_dataRoot, s.errorCode)
-    return success({ state: s.state, modelsReady: s.modelsReady, error: s.error, errorCode: s.errorCode ?? null })
+    if (s.state === 'failed') kickReadinessRetry(_dataRoot, errorCode)
+    return success({ state: s.state, modelsReady: s.modelsReady, error: s.error, errorCode })
   })
 }
 
