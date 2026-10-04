@@ -13,8 +13,19 @@
 //   · dispose retires queued jobs.
 // Chunk text is split with a whitespace chunker so a small fixture yields
 // several batches (the worker embeds BATCH=8 at a time).
+//
+// It also gates the L2 embedder readiness seam: runEmbedderSelftest's own
+// result contract, and createKnowledge's embedderFactory seam proving that a
+// constructed-but-crashing embedder fails readiness with E_KB_EMBED_SELFTEST
+// instead of reporting state='ready'.
+
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { createIngestService } from './index.mjs'
+import { createKnowledge } from './knowledge.mjs'
+import { runEmbedderSelftest } from '../embed/selftest.mjs'
 import { splitText, MIN_CHUNK_SIZE, MAX_CHUNK_SIZE, TARGET_CHUNKS } from './chunk.mjs'
 
 let passed = 0
@@ -253,6 +264,104 @@ const wordChunk = (text) => String(text).split(/\s+/).filter(Boolean)
   await svc.waitJob(a.jobId)
   check('dispose is idempotent', (svc.dispose(), true))
   check('no crash after dispose', true)
+}
+
+// ── runEmbedderSelftest: the result contract (pure, no native) ──────────────
+{
+  const unit = (dim = 8) => {
+    const v = new Float32Array(dim)
+    v[0] = 1
+    return v
+  }
+  const embedderOf = (embedQuery) => ({ dim: 8, profile: { id: 'x' }, embedQuery })
+
+  const ok = await runEmbedderSelftest(embedderOf(async () => [unit(8)]))
+  check('selftest: one unit row → ok:true', ok.ok === true, ok)
+
+  const fatiao = Object.assign(new Error('native boom'), { fatiaoCode: 'E_KB_EMBED_NOT_READY' })
+  const r1 = await runEmbedderSelftest(embedderOf(async () => { throw fatiao }))
+  check('selftest: throw → ok:false, code from fatiaoCode', r1.ok === false && r1.errorCode === 'E_KB_EMBED_NOT_READY', r1)
+  check('selftest: the original error is returned, never thrown', r1.error === fatiao, r1 && r1.error)
+
+  const coded = Object.assign(new Error('coded boom'), { code: 'E_KB_EMBED_CLOUD' })
+  const r2 = await runEmbedderSelftest(embedderOf(async () => { throw coded }))
+  check('selftest: throw → code from .code when fatiaoCode is absent', r2.ok === false && r2.errorCode === 'E_KB_EMBED_CLOUD', r2)
+
+  const r3 = await runEmbedderSelftest(embedderOf(async () => { throw new Error('plain boom') }))
+  check('selftest: bare Error → default E_KB_EMBED_NOT_READY', r3.ok === false && r3.errorCode === 'E_KB_EMBED_NOT_READY' && r3.error instanceof Error, r3)
+
+  const r4 = await runEmbedderSelftest(embedderOf(async () => [unit(8), unit(8)]))
+  check('selftest: two rows → ok:false', r4.ok === false, r4)
+
+  const r5 = await runEmbedderSelftest(embedderOf(async () => [unit(4)]))
+  check('selftest: row length !== dim → ok:false', r5.ok === false, r5)
+
+  const r6 = await runEmbedderSelftest({ dim: 0, profile: { id: 'x' }, embedQuery: async () => [unit(8)] })
+  check('selftest: dim 0 accepts the actual row length', r6.ok === true, r6)
+
+  const r7 = await runEmbedderSelftest(embedderOf(async () => [new Float32Array(8)]))
+  check('selftest: zero vector → ok:false (not unit)', r7.ok === false, r7)
+}
+
+// ── createKnowledge embedder seam: constructed ≠ ready ─────────────────────
+{
+  const STATUS_KEYS = ['error', 'errorCode', 'modelsReady', 'state']
+  const unitRow = (dim) => {
+    const v = new Float32Array(dim)
+    v[0] = 1
+    return v
+  }
+  const fakeEmbedder = ({ dim = 8, query } = {}) => ({
+    dim,
+    profile: { id: 'fake', dtype: 'fake', dim },
+    async embedQuery(texts) {
+      return query ? query(texts) : texts.map(() => unitRow(dim))
+    },
+    async embedDocs(texts) {
+      return texts.map(() => unitRow(dim))
+    },
+    stats() {
+      return { runtime: 'node', model: 'fake', dtype: 'fake', batchLimit: 1, batches: 0, maxBatch: 0, encodes: 0, loadMs: 0 }
+    },
+    async dispose() {},
+  })
+
+  // (a) constructs fine but the first real inference blows up → not ready.
+  const rootBad = mkdtempSync(join(tmpdir(), 'fatiao-kb-svc-bad-'))
+  try {
+    const kb = await createKnowledge({ dataRoot: rootBad, embedderFactory: () => fakeEmbedder({ query: () => { throw new Error('boom') } }) })
+    const ready = await kb.ensureReady()
+    check('seam: crashing embedder → ensureReady not ok', ready.ok === false, ready)
+    check('seam: crashing embedder → fatiaoCode E_KB_EMBED_SELFTEST', ready.fatiaoCode === 'E_KB_EMBED_SELFTEST', ready)
+    const st = kb.status()
+    check('seam: status().state is failed', st.state === 'failed', st)
+    check('seam: status().errorCode is E_KB_EMBED_SELFTEST', st.errorCode === 'E_KB_EMBED_SELFTEST', st)
+    check('seam: status().modelsReady is false', st.modelsReady === false, st)
+    check('seam: status() keeps exactly the frozen field set', JSON.stringify(Object.keys(st).sort()) === JSON.stringify(STATUS_KEYS), Object.keys(st))
+    await kb.dispose()
+  } finally {
+    rmSync(rootBad, { recursive: true, force: true })
+  }
+
+  // (b) a healthy embedder → ready, and only after a real inference.
+  const rootGood = mkdtempSync(join(tmpdir(), 'fatiao-kb-svc-good-'))
+  try {
+    let inferred = 0
+    const kb = await createKnowledge({
+      dataRoot: rootGood,
+      embedderFactory: () => fakeEmbedder({ dim: 8, query: () => { inferred++; return [unitRow(8)] } }),
+    })
+    check('seam: createKnowledge does not run inference eagerly', inferred === 0, inferred)
+    const ready = await kb.ensureReady()
+    check('seam: healthy embedder → ensureReady ok', ready.ok === true, ready)
+    check('seam: readiness required a real inference', inferred >= 1, inferred)
+    const st = kb.status()
+    check('seam: healthy embedder → state ready', st.state === 'ready' && st.modelsReady === true, st)
+    check('seam: healthy status has no error/code', st.error === null && st.errorCode === null, st)
+    await kb.dispose()
+  } finally {
+    rmSync(rootGood, { recursive: true, force: true })
+  }
 }
 
 console.log(`\nservice.selfcheck: ${passed} pass / ${failed} fail`)

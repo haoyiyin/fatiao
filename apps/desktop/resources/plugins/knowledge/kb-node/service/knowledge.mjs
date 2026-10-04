@@ -15,6 +15,7 @@ import { basename, dirname, extname, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { asKbError, KbError, KB_ERROR } from '../errors.mjs'
 import { EMBED_SPACE } from '../types.mjs'
+import { runEmbedderSelftest } from '../embed/selftest.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 /** service/ → kb-node/ → <pack> */
@@ -108,9 +109,10 @@ function safeSize(absPath) {
  *   config?: { mode?: string, baseUrl?: string, apiKey?: string, model?: string, concurrency?: number|null },
  *   onProgress?: (e: import('../types.mjs').KbProgress) => void,
  *   onLog?: (m: string) => void,
+ *   embedderFactory?: () => (import('../types.mjs').Embedder | Promise<import('../types.mjs').Embedder>),
  * }} opts
  */
-export async function createKnowledge({ packDir = DEFAULT_PACK_DIR, dataRoot, config = {}, onProgress, onLog } = {}) {
+export async function createKnowledge({ packDir = DEFAULT_PACK_DIR, dataRoot, config = {}, onProgress, onLog, embedderFactory } = {}) {
   if (!dataRoot) throw new KbError(KB_ERROR.KB_INGEST_FAILED, 'createKnowledge: dataRoot is required')
   const log = typeof onLog === 'function' ? onLog : () => {}
   const mode = resolveMode(config)
@@ -141,14 +143,34 @@ export async function createKnowledge({ packDir = DEFAULT_PACK_DIR, dataRoot, co
     state = 'initializing'
     pending = (async () => {
       try {
-        const created =
-          mode === 'cloud'
+        // Test seam: a caller-supplied factory stands in for BOTH the local and
+        // cloud embedders (used by service.selfcheck). Production (backend.js via
+        // the worker) never passes it, so the create* path below is unchanged.
+        const created = embedderFactory
+          ? await embedderFactory()
+          : mode === 'cloud'
             ? await createCloudEmbedder(cloudOptions(config, log))
             : await createEmbedder({
                 modelDir,
                 concurrency: Number.isInteger(config?.concurrency) ? config.concurrency : undefined,
                 onLog: log,
               })
+        // Construction is not readiness: run ONE real inference before declaring
+        // the embedder usable. On the macOS Electron BFCArena crash class the
+        // session creates fine and dies on the first Run — caught here as a
+        // KbError(E_KB_EMBED_SELFTEST) so status()/ensureReady() expose it.
+        const selftest = await runEmbedderSelftest(created)
+        if (!selftest.ok) {
+          // The session constructed but cannot run: release it before surfacing the
+          // failure so the D6 self-heal retry does not stack a leaked session (the
+          // lazyEmbedder proxy never saw this `created`, so its dispose cannot).
+          try {
+            await created?.dispose?.()
+          } catch {
+            /* best effort */
+          }
+          throw new KbError(KB_ERROR.KB_EMBED_SELFTEST, selftest.error?.message, { cause: selftest.error })
+        }
         embedder = created
         state = 'ready'
         loadError = null

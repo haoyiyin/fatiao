@@ -22,6 +22,7 @@ export const KB_ERROR = Object.freeze({
   // embedding
   KB_EMBED_NOT_READY: 'E_KB_EMBED_NOT_READY',
   KB_EMBED_CLOUD: 'E_KB_EMBED_CLOUD',
+  KB_EMBED_SELFTEST: 'E_KB_EMBED_SELFTEST',
   // migration (D4: old vectors cannot be rebuilt without the original file)
   KB_NEEDS_REIMPORT: 'E_KB_NEEDS_REIMPORT',
   // lifecycle
@@ -47,6 +48,7 @@ export const KB_ERROR_MESSAGE = Object.freeze({
   E_KB_AUDIO_UNAVAILABLE: '这段音频暂时无法识别',
   E_KB_EMBED_NOT_READY: '嵌入模型未就绪',
   E_KB_EMBED_CLOUD: '云端入库失败，请检查接口地址和密钥',
+  E_KB_EMBED_SELFTEST: '知识库嵌入模型在本机无法运行',
   E_KB_NEEDS_REIMPORT: '该知识库需要重新导入',
   E_KB_TIMEOUT: '知识库服务响应超时',
   E_PLUGIN_DISABLED: '该能力所属出厂插件已关闭。',
