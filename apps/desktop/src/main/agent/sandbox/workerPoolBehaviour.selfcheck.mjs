@@ -76,7 +76,15 @@ rl.on('line', (line) => {
   }
 })
 if (fs.existsSync(path.join(__dirname, 'die-before-ready'))) { process.exit(3) }
-send({ type: 'ready' })
+// Warmup-budget controls (test-only): a delayed boot, or a worker that never
+// boots. Absent files → immediate ready, identical to before.
+const neverReady = path.join(__dirname, 'never-ready')
+const delayFile = path.join(__dirname, 'ready-delay-ms')
+const readyDelay = fs.existsSync(delayFile) ? Number(fs.readFileSync(delayFile, 'utf8')) : 0
+if (!fs.existsSync(neverReady)) {
+  if (Number.isFinite(readyDelay) && readyDelay > 0) setTimeout(() => send({ type: 'ready' }), readyDelay)
+  else send({ type: 'ready' })
+}
 `,
 )
 writeFileSync(
@@ -438,6 +446,109 @@ try {
       assert.equal(r.ok, false)
       assert.ok(typeof r.message === 'string' && r.message.length > 0, 'no error message for the caller')
     })
+  }
+
+  // ── 9. warmup ready budget: adaptive (pure fn) + late is not a failure ─────
+  //      Real-machine evidence: a 1-vCPU box booted the worker at 18.3s, past
+  //      the old hardcoded 15s, so every warmup logged "ready timed out" even
+  //      though the worker was healthy and reused. The soft budget is now
+  //      adaptive, exceeding it logs a distinct `late` line, and only the hard
+  //      ceiling fails (E_AGENT_WORKER_NOT_READY). ─────────────────────────────
+  {
+    check('budget (pure): default floor is 15s soft / 120s hard', () => {
+      assert.deepEqual(host.computeWarmupBudget(0, undefined), { softMs: 15000, hardMs: 120000 })
+      assert.deepEqual(host.computeWarmupBudget(null, undefined), { softMs: 15000, hardMs: 120000 })
+    })
+    check('budget (pure): a 18.3s boot derives 54900 soft (the real-machine case)', () => {
+      assert.deepEqual(host.computeWarmupBudget(18300, undefined), { softMs: 54900, hardMs: 120000 })
+    })
+    check('budget (pure): a 100s boot derives 300000 soft and hard >= soft', () => {
+      const b = host.computeWarmupBudget(100000, undefined)
+      assert.equal(b.softMs, 300000)
+      assert.equal(b.hardMs, 300000)
+      assert.ok(b.hardMs >= b.softMs)
+    })
+    check('budget (pure): env override N pins soft == hard == N', () => {
+      assert.deepEqual(host.computeWarmupBudget(0, '100'), { softMs: 100, hardMs: 100 })
+      assert.deepEqual(host.computeWarmupBudget(999999, 5000), { softMs: 5000, hardMs: 5000 })
+      // non-integer / non-positive / empty values are ignored, not crash-prone
+      assert.deepEqual(host.computeWarmupBudget(0, '0'), { softMs: 15000, hardMs: 120000 })
+      assert.deepEqual(host.computeWarmupBudget(0, ''), { softMs: 15000, hardMs: 120000 })
+      assert.deepEqual(host.computeWarmupBudget(0, 'abc'), { softMs: 15000, hardMs: 120000 })
+    })
+
+    // (b) late-but-alive must succeed and log real elapsed ms, no "timed out".
+    {
+      const d0 = diag().length
+      writeFileSync(join(FIXTURE, 'ready-delay-ms'), '300')
+      // soft=100 (env) + hard=60000 (env override) so the 300ms delay past the
+      // soft budget lands in the late window, not on the hard ceiling. Both are
+      // read at warmup time.
+      process.env['FATIAO_WARMUP_READY_MS'] = '100'
+      process.env['FATIAO_WARMUP_HARD_MS'] = '60000'
+      let warm = null
+      let threw = null
+      try {
+        warm = await host.warmupPool({ sessionId: 'pool_w1', dataRoot: DATA_ROOT, kbs: [{ id: 'kb-w1', name: 'W1' }] })
+      } catch (e) {
+        threw = e
+      } finally {
+        delete process.env['FATIAO_WARMUP_READY_MS']
+        delete process.env['FATIAO_WARMUP_HARD_MS']
+      }
+      const slice = diag().slice(d0)
+      check('late ready: a boot past the soft budget still succeeds (not a failure)', () => {
+        assert.equal(threw, null, `warmup threw: ${threw && threw.message}`)
+        assert.ok(warm && typeof warm.child.pid === 'number')
+      })
+      check('late ready: sandbox.ready.late records the real elapsed ms', () => {
+        const late = slice.find((r) => r.phase === 'sandbox.ready.late')
+        assert.ok(late, 'sandbox.ready.late missing')
+        // > 0 (not a sentinel): setTimeout can fire ~1ms under nominal.
+        assert.ok(typeof late.ms === 'number' && late.ms > 0, `late ms not real: ${late.ms}`)
+        assert.equal(late.softMs, 100)
+      })
+      check('late ready: the old misleading "ready timed out" wording is gone', () => {
+        assert.equal(
+          /agentWorker ready timed out/.test(JSON.stringify(slice)),
+          false,
+          'warmup diag still claims the worker timed out on a late-but-alive boot',
+        )
+      })
+      delete process.env['FATIAO_WARMUP_HARD_MS']
+      rmSync(join(FIXTURE, 'ready-delay-ms'), { force: true })
+    }
+
+    // (c) never-ready must fail with the code and emit the hard-ceiling line.
+    {
+      const d0 = diag().length
+      writeFileSync(join(FIXTURE, 'never-ready'), '1')
+      delete process.env['FATIAO_WARMUP_HARD_MS']
+      process.env['FATIAO_WARMUP_READY_MS'] = '100'
+      let threw = null
+      try {
+        await host.warmupPool({ sessionId: 'pool_w2', dataRoot: DATA_ROOT, kbs: [{ id: 'kb-w2', name: 'W2' }] })
+      } catch (e) {
+        threw = e
+      } finally {
+        delete process.env['FATIAO_WARMUP_READY_MS']
+        rmSync(join(FIXTURE, 'never-ready'), { force: true })
+      }
+      const slice = diag().slice(d0)
+      check('never ready: the hard ceiling fails with E_AGENT_WORKER_NOT_READY', () => {
+        assert.ok(threw, 'warmup did not throw on a never-ready worker')
+        assert.equal(threw.fatiaoCode, host.E_AGENT_WORKER_NOT_READY)
+      })
+      check('never ready: sandbox.ready.timeout records the hard-ceiling hit', () => {
+        const hard = slice.find((r) => r.phase === 'sandbox.ready.timeout')
+        assert.ok(hard, 'sandbox.ready.timeout missing')
+        assert.ok(typeof hard.ms === 'number' && hard.ms > 0, `hard ms not real: ${hard.ms}`)
+        assert.equal(hard.hardMs, 100)
+      })
+      check('never ready: no misleading late line was emitted', () => {
+        assert.equal(slice.some((r) => r.phase === 'sandbox.ready.late'), false)
+      })
+    }
   }
 } finally {
   try {
