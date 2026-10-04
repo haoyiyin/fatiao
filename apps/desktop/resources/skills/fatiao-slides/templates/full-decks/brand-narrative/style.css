@@ -1,0 +1,88 @@
+/* brand-narrative — evergreen-press brand-strategy deck.
+ * Scoped under .tpl-brand-narrative so several full-decks can coexist. The deck
+ * carries two modes: the dark forest canvas (default) and cream "paper" pages
+ * (`.slide.light`), both driven by var() tokens. */
+
+.tpl-brand-narrative{
+  --bg:#192B1B;--bg-soft:#1E3221;--surface:#1E3221;--surface-2:#132316;
+  --border:rgba(228,223,208,.22);--border-strong:rgba(228,223,208,.42);
+  --text-1:#E4DFD0;--text-2:#CFC9BA;--text-3:#B9B2A2;
+  --accent:#C8524A;--accent-2:#E08A72;--accent-3:#8FA98F;
+  --radius:3px;--radius-sm:2px;--radius-lg:4px;
+  --shadow:none;--shadow-lg:none;
+  --font-display:'Playfair Display','Noto Serif SC',serif;
+  --font-body:'Space Grotesk','Noto Sans SC',sans-serif;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--text-2);--chart-4:var(--accent-3);
+  --paper:#E8E4D6;--paper-2:#DCD6C4;
+  font-family:var(--font-body);
+}
+.tpl-brand-narrative .slide{padding:72px 96px;justify-content:center;gap:0;background:var(--bg)}
+.tpl-brand-narrative .slide > *{position:relative;z-index:1}
+.tpl-brand-narrative .slide.light{
+  background:var(--paper);
+  --bg:var(--paper);--bg-soft:var(--paper-2);--surface:var(--paper-2);--surface-2:var(--paper-2);
+  --border:rgba(25,43,27,.22);--border-strong:rgba(25,43,27,.42);
+  --text-1:#192B1B;--text-2:#3E4A3A;--text-3:#5A6654;
+  --accent:#A83A32;--accent-2:#A83A32;--accent-3:#4F6B4A;
+}
+
+/* ── typography ─────────────────────────────────────────────────────── */
+.tpl-brand-narrative .h1{font-family:var(--font-display);font-size:72px;line-height:1.16;font-weight:400;letter-spacing:-.005em;color:var(--text-1);max-width:22ch}
+.tpl-brand-narrative .h2{font-family:var(--font-display);font-size:52px;line-height:1.18;font-weight:400;color:var(--text-1);max-width:26ch}
+.tpl-brand-narrative .h3{font-family:var(--font-display);font-size:30px;line-height:1.24;font-weight:400;color:var(--text-1);margin:0 0 12px}
+.tpl-brand-narrative .lede{color:var(--text-2);font-size:21px;line-height:1.7;max-width:46ch;font-weight:400}
+.tpl-brand-narrative .kicker{font-family:var(--font-mono);font-size:13px;font-weight:500;letter-spacing:.16em;text-transform:uppercase;color:var(--accent-2)}
+.tpl-brand-narrative .label{font-family:var(--font-mono);font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--text-3)}
+.tpl-brand-narrative .label.muted{color:var(--text-3)}
+.tpl-brand-narrative .caption{font-family:var(--font-mono);font-size:13px;line-height:1.6;color:var(--text-3);letter-spacing:.06em}
+.tpl-brand-narrative .mt-m{margin-top:24px}
+.tpl-brand-narrative .mt-l{margin-top:40px}
+.tpl-brand-narrative .rule-sm{width:64px;height:2px;background:var(--accent-2);margin:20px 0 0}
+.tpl-brand-narrative .chrome{display:flex;justify-content:space-between;align-items:center;position:absolute;left:96px;right:96px;top:40px}
+.tpl-brand-narrative .deck-footer{color:var(--text-3);font-family:var(--font-mono);font-size:12px;letter-spacing:.1em}
+
+/* ── watermark + sidebar ────────────────────────────────────────────── */
+.tpl-brand-narrative .grove-num{position:absolute;right:64px;bottom:-64px;font-family:var(--font-display);font-size:340px;line-height:.8;font-weight:400;color:var(--bg-soft);opacity:.55;z-index:0;pointer-events:none}
+.tpl-brand-narrative .slide.light .grove-num{color:var(--paper-2);opacity:.8}
+.tpl-brand-narrative .grove-sidebar{position:absolute;left:32px;top:50%;transform:translateY(-50%);writing-mode:vertical-rl;font-family:var(--font-mono);font-size:12px;letter-spacing:.22em;text-transform:uppercase;color:var(--text-3);z-index:0}
+
+/* ── cover ──────────────────────────────────────────────────────────── */
+.tpl-brand-narrative .cover-main h1{margin:24px 0 0}
+.tpl-brand-narrative .cover-main .lede{margin-top:24px}
+.tpl-brand-narrative .meta-bar{position:absolute;left:96px;right:96px;bottom:40px;display:flex;justify-content:space-between;border-top:1px solid var(--border);padding-top:20px}
+.tpl-brand-narrative .chapter-num{font-family:var(--font-mono);font-size:14px;letter-spacing:.2em;text-transform:uppercase;color:var(--accent-2);margin:0 0 8px}
+.tpl-brand-narrative .chapter-num + .h1{margin-top:24px}
+
+/* ── split ──────────────────────────────────────────────────────────── */
+.tpl-brand-narrative .split{display:grid;grid-template-columns:1.15fr .85fr;gap:64px;align-items:start}
+.tpl-brand-narrative .split-media{display:flex;flex-direction:column;gap:12px}
+.tpl-brand-narrative .img-placeholder{display:flex;align-items:center;justify-content:center;min-height:420px;border:1px solid var(--border);background:var(--bg-soft);font-family:var(--font-mono);font-size:14px;letter-spacing:.14em;color:var(--text-3)}
+.tpl-brand-narrative .bullet-list{list-style:none;margin:0;padding:0}
+.tpl-brand-narrative .bullet-list li{position:relative;padding:10px 0 10px 28px;font-size:18px;line-height:1.55;color:var(--text-1)}
+.tpl-brand-narrative .bullet-list li::before{content:"—";position:absolute;left:0;color:var(--accent-2)}
+.tpl-brand-narrative .bullet-lg li{font-size:21px;padding:14px 0 14px 32px}
+
+/* ── stats ──────────────────────────────────────────────────────────── */
+.tpl-brand-narrative .stats-row{display:grid;grid-template-columns:repeat(3,1fr);gap:32px;border-top:1px solid var(--border);padding-top:32px}
+.tpl-brand-narrative .grove-stat-val{font-family:var(--font-display);font-size:72px;line-height:1;font-weight:400;color:var(--accent-2);margin-bottom:16px}
+.tpl-brand-narrative .grove-stat-label{color:var(--text-2);font-size:16px;line-height:1.5}
+.tpl-brand-narrative .stats-row + .caption{margin-top:32px}
+
+/* ── quote ──────────────────────────────────────────────────────────── */
+.tpl-brand-narrative .quote-mark{font-family:var(--font-display);font-size:140px;line-height:.6;color:var(--accent-2);opacity:.5}
+.tpl-brand-narrative .quote-text{font-family:var(--font-display);font-size:56px;line-height:1.3;font-weight:400;color:var(--text-1);max-width:24ch;margin:32px 0}
+.tpl-brand-narrative .quote-attr{display:flex;flex-direction:column;gap:8px}
+
+/* ── compare ────────────────────────────────────────────────────────── */
+.tpl-brand-narrative .compare{display:grid;grid-template-columns:1fr 1fr;gap:64px;align-items:start}
+.tpl-brand-narrative .compare-panel .compare-label{font-family:var(--font-mono);font-size:12px;letter-spacing:.18em;text-transform:uppercase;color:var(--text-3);margin-bottom:14px}
+.tpl-brand-narrative .compare-panel.after .compare-label{color:var(--accent-2)}
+.tpl-brand-narrative .compare-panel.after{border-left:1px solid var(--border);padding-left:48px}
+.tpl-brand-narrative .compare-panel .lede{max-width:40ch}
+.tpl-brand-narrative .compare-panel .bullet-list{margin-top:24px}
+.tpl-brand-narrative .bullet-sm li{font-size:16px;padding:8px 0 8px 24px}
+
+/* ── chart ──────────────────────────────────────────────────────────── */
+.tpl-brand-narrative .chart-header{display:flex;align-items:baseline;justify-content:space-between;gap:32px}
+.tpl-brand-narrative .chart-fig{margin:0}
+.tpl-brand-narrative .chart-fig svg{width:100%;height:auto;display:block}

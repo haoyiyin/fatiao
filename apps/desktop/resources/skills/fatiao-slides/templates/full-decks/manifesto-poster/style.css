@@ -1,0 +1,110 @@
+/* manifesto-poster — 品牌宣言海报 (bold-poster).
+ * Scoped under .tpl-manifesto-poster; every colour is a var() token so the
+ * vermilion-poster theme skin recolours the whole deck with no markup change. */
+.tpl-manifesto-poster{
+  --bg:#ffffff;--bg-soft:#f5f2ef;--surface:#f5f2ef;--surface-2:#eae3dd;
+  --border:rgba(28,20,16,.16);--border-strong:rgba(28,20,16,.40);
+  --text-1:#1c1410;--text-2:#4a423c;--text-3:#6b625b;
+  --accent:#d8000f;--accent-2:#a8000b;--accent-3:#6b625b;
+  --good:#0f7a3d;--warn:#b45309;--bad:#b91c1c;
+  --radius:0px;--radius-sm:0px;--radius-lg:2px;
+  --shadow:none;--shadow-lg:none;
+  --font-sans:'Space Grotesk','Noto Sans SC',sans-serif;
+  --font-display:'Archivo Black','Noto Sans SC',sans-serif;
+  --font-body:'Space Grotesk','Noto Sans SC',sans-serif;
+  --fs-h1:84px;--fs-h2:52px;
+  --tracking-display:-0.017em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--accent-3);--chart-4:var(--text-3);
+  font-family:var(--font-body);
+  background:var(--bg);color:var(--text-1);
+}
+.tpl-manifesto-poster .slide{padding:64px 88px;justify-content:flex-start;gap:0}
+.tpl-manifesto-poster .kicker{color:var(--accent);font-weight:700;letter-spacing:.14em}
+.tpl-manifesto-poster .h1,.tpl-manifesto-poster h1.title{font-family:var(--font-display);font-size:var(--fs-h1);line-height:1.18;font-weight:400;letter-spacing:var(--tracking-display);color:var(--text-1)}
+.tpl-manifesto-poster .h2,.tpl-manifesto-poster h2.title{font-family:var(--font-display);font-size:var(--fs-h2);line-height:1.16;font-weight:400;letter-spacing:var(--tracking-display);color:var(--text-1);margin:10px 0 28px;max-width:1500px}
+.tpl-manifesto-poster .lede{color:var(--text-2);font-size:22px;line-height:1.6}
+.tpl-manifesto-poster .dim{color:var(--text-2)}
+.tpl-manifesto-poster .card{background:var(--surface);border:1px solid var(--border);border-radius:0;box-shadow:none}
+.tpl-manifesto-poster .deck-footer{color:var(--text-3);letter-spacing:.04em;text-transform:uppercase;font-size:12px}
+.tpl-manifesto-poster h4{font-family:var(--font-display);font-weight:400;color:var(--text-1);font-size:22px;letter-spacing:-.01em}
+
+/* cover */
+.tpl-manifesto-poster .mp-cover{position:relative;justify-content:center}
+.tpl-manifesto-poster .mp-cover-panel{position:absolute;inset:0 0 0 auto;width:36%;background:var(--accent);z-index:0}
+.tpl-manifesto-poster .mp-cover-body{position:relative;z-index:1;max-width:1180px}
+.tpl-manifesto-poster .mp-hero{font-size:148px;line-height:1.12;margin:18px 0 30px}
+.tpl-manifesto-poster .mp-red{color:var(--accent)}
+.tpl-manifesto-poster .mp-tagline{max-width:760px;border-top:4px solid var(--text-1);padding-top:18px}
+.tpl-manifesto-poster .mp-tag-label{font-family:var(--font-display);font-size:14px;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3);margin:0 0 8px}
+.tpl-manifesto-poster .mp-cover .deck-footer{position:absolute;left:88px;right:88px;bottom:36px;z-index:1}
+
+/* quote */
+.tpl-manifesto-poster .mp-quote{justify-content:center;background:var(--accent);color:var(--bg)}
+.tpl-manifesto-poster .mp-quote-mark{font-family:var(--font-display);font-size:200px;line-height:1.15;color:color-mix(in srgb,var(--bg) 26%,var(--accent));height:120px}
+.tpl-manifesto-poster .mp-big-q{font-family:var(--font-display);font-size:68px;line-height:1.28;font-weight:400;letter-spacing:-.01em;color:var(--bg);margin:0;max-width:1500px}
+.tpl-manifesto-poster .mp-cite{margin-top:32px;font-size:20px;color:color-mix(in srgb,var(--bg) 78%,var(--accent));letter-spacing:.04em}
+
+/* exec summary */
+.tpl-manifesto-poster .mp-split{display:grid;grid-template-columns:1.35fr 1fr;gap:48px;margin-top:4px}
+.tpl-manifesto-poster .mp-prose p{font-size:20px;line-height:1.7;color:var(--text-2);margin:0 0 18px}
+.tpl-manifesto-poster .mp-prose strong{color:var(--text-1)}
+.tpl-manifesto-poster .mp-highlights{display:flex;flex-direction:column;gap:18px}
+.tpl-manifesto-poster .mp-hl{padding:22px 26px;border-left:6px solid var(--accent)}
+.tpl-manifesto-poster .mp-hl-num{font-family:var(--font-display);font-size:52px;line-height:1.15;color:var(--accent)}
+.tpl-manifesto-poster .mp-hl-label{font-family:var(--font-display);font-size:16px;letter-spacing:.02em;text-transform:uppercase;color:var(--text-1);margin:6px 0 8px}
+.tpl-manifesto-poster .mp-hl p{font-size:15px;line-height:1.55;margin:0}
+
+/* financial kpi row */
+.tpl-manifesto-poster .mp-kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:22px;margin-top:4px}
+.tpl-manifesto-poster .mp-kpi{padding:24px 26px;display:flex;flex-direction:column;border-top:5px solid var(--text-1)}
+.tpl-manifesto-poster .mp-kpi-hero{border-top-color:var(--accent)}
+.tpl-manifesto-poster .mp-kpi-num{font-family:var(--font-display);font-size:54px;line-height:1.15;color:var(--text-1)}
+.tpl-manifesto-poster .mp-kpi-hero .mp-kpi-num{color:var(--accent)}
+.tpl-manifesto-poster .mp-kpi-label{font-family:var(--font-display);font-size:15px;text-transform:uppercase;letter-spacing:.04em;color:var(--text-1);margin:8px 0 10px}
+.tpl-manifesto-poster .mp-kpi p{font-size:15px;line-height:1.55;margin:0}
+.tpl-manifesto-poster .mp-micro{font-size:12px;color:var(--text-3);margin-top:12px;padding-top:10px;border-top:1px solid var(--border)}
+
+/* hero stat */
+.tpl-manifesto-poster .mp-hero-stat{font-family:var(--font-display);font-size:240px;line-height:1.15;color:var(--accent);letter-spacing:-.03em;margin:16px 0 0}
+.tpl-manifesto-poster .mp-hero-note{max-width:1080px;margin-top:6px}
+.tpl-manifesto-poster .mp-stat-row{display:flex;gap:64px;margin-top:44px;padding-top:28px;border-top:3px solid var(--text-1)}
+.tpl-manifesto-poster .mp-stat-num{font-family:var(--font-display);font-size:42px;line-height:1.2;color:var(--text-1)}
+.tpl-manifesto-poster .mp-stat-label{font-size:14px;text-transform:uppercase;letter-spacing:.06em;color:var(--text-3);margin-top:4px}
+
+/* service lines */
+.tpl-manifesto-poster .mp-services{display:grid;grid-template-columns:repeat(4,1fr);gap:20px;margin-top:4px}
+.tpl-manifesto-poster .mp-svc{padding:22px 22px 18px;border-top:6px solid var(--accent)}
+.tpl-manifesto-poster .mp-svc p{font-size:15px;line-height:1.55;margin:0 0 12px}
+.tpl-manifesto-poster .mp-bullets{list-style:none;margin:0;padding:14px 0 0;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:8px}
+.tpl-manifesto-poster .mp-bullets li{position:relative;padding-left:16px;font-size:13px;line-height:1.45;color:var(--text-2)}
+.tpl-manifesto-poster .mp-bullets li::before{content:"—";position:absolute;left:0;color:var(--accent)}
+.tpl-manifesto-poster .mp-bullets-2{display:grid;grid-template-columns:1fr 1fr;gap:8px 20px}
+
+/* roadmap lanes */
+.tpl-manifesto-poster .mp-roadmap{display:grid;grid-template-columns:repeat(4,1fr);gap:20px;margin-top:4px}
+.tpl-manifesto-poster .mp-lane{padding:20px 20px 16px;border-top:6px solid var(--text-1)}
+.tpl-manifesto-poster .mp-lane-tag{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--accent);margin:0 0 8px}
+.tpl-manifesto-poster .mp-lane p{font-size:14px;line-height:1.5;margin:0 0 12px}
+.tpl-manifesto-poster .mp-lane .mp-bullets li{font-size:12.5px}
+
+/* pillars */
+.tpl-manifesto-poster .mp-pillars{display:flex;flex-direction:column;gap:20px;margin-top:4px}
+.tpl-manifesto-poster .mp-pillar{display:grid;grid-template-columns:110px 1fr;gap:28px;align-items:start;padding-bottom:18px;border-bottom:1px solid var(--border)}
+.tpl-manifesto-poster .mp-pillar:last-child{border-bottom:0}
+.tpl-manifesto-poster .mp-p-num{font-family:var(--font-display);font-size:64px;line-height:1.15;color:var(--accent)}
+.tpl-manifesto-poster .mp-p-body p{font-size:18px;line-height:1.6;margin:0 0 12px}
+
+/* global table */
+.tpl-manifesto-poster .mp-table{border-top:3px solid var(--text-1);margin-top:4px}
+.tpl-manifesto-poster .mp-thead,.tpl-manifesto-poster .mp-trow{display:grid;grid-template-columns:300px 1.6fr 240px 220px;gap:28px;align-items:center;padding:20px 8px;border-bottom:1px solid var(--border)}
+.tpl-manifesto-poster .mp-thead{font-family:var(--font-display);font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--text-3);padding-top:10px;padding-bottom:10px}
+.tpl-manifesto-poster .mp-tcity{font-family:var(--font-display);font-size:26px;color:var(--text-1)}
+.tpl-manifesto-poster .mp-trow span:nth-child(2){font-size:15px;line-height:1.5;color:var(--text-2)}
+.tpl-manifesto-poster .mp-trow span:nth-child(3),.tpl-manifesto-poster .mp-trow span:nth-child(4){font-family:var(--font-display);font-size:16px;color:var(--accent)}
+
+/* closing */
+.tpl-manifesto-poster .mp-close{justify-content:center}
+.tpl-manifesto-poster .mp-close-bar{width:120px;height:10px;background:var(--accent);margin-bottom:28px}
+.tpl-manifesto-poster .mp-close-title{font-size:150px;line-height:1.15;margin:10px 0 24px}
+.tpl-manifesto-poster .mp-links{display:flex;gap:14px;margin-top:36px}
+.tpl-manifesto-poster .mp-close .deck-footer{position:absolute;left:88px;right:88px;bottom:36px}

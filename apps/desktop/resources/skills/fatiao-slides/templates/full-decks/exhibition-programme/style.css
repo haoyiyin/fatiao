@@ -1,0 +1,176 @@
+/* exhibition-programme — 双年展项目册 (biennale-sun skin).
+ * Warm parchment ground, one solar-yellow signature, deep indigo serif ink.
+ * Scoped under .tpl-exhibition-programme so several full-decks can coexist;
+ * every colour is a var() token so the biennale-sun theme recolours the deck. */
+.tpl-exhibition-programme{
+  --bg:#E9E5DB;--bg-soft:#DCD6C4;--surface:#F2EEE2;--surface-2:#DCD6C4;
+  --border:rgba(27,37,102,.20);--border-strong:rgba(27,37,102,.42);
+  --text-1:#1B2566;--text-2:#3D4680;--text-3:#565B82;
+  --accent:#F1EE2E;--accent-2:#E26B4A;--accent-3:#F0DA7C;
+  --good:#1F8A4C;--warn:#C77800;--bad:#C0392B;
+  --grad:linear-gradient(135deg,#F1EE2E,#F0DA7C);
+  --grad-soft:linear-gradient(135deg,#F8F39B,#E9E5DB);
+  --radius:0px;--radius-sm:0px;--radius-lg:0px;
+  --shadow:none;--shadow-lg:none;
+  --font-sans:'Archivo','Noto Sans SC',sans-serif;
+  --font-display:'Instrument Serif',Georgia,serif;
+  --font-body:'Archivo','Noto Sans SC',sans-serif;
+  --font-mono:'JetBrains Mono','IBM Plex Mono',monospace;
+  --fs-h1:112px;--fs-h2:64px;
+  --tracking-display:-0.018em;
+  --chart-1:var(--accent);--chart-2:var(--accent-2);--chart-3:var(--text-2);--chart-4:var(--text-3);
+  font-family:var(--font-body);
+  background:var(--bg);
+  color:var(--text-1);
+}
+.tpl-exhibition-programme .slide{
+  padding:76px 96px;display:flex;flex-direction:column;justify-content:center;
+  background:var(--bg);color:var(--text-1)}
+.tpl-exhibition-programme .h1{
+  font-family:var(--font-display);font-size:var(--fs-h1);line-height:1.16;
+  font-weight:400;letter-spacing:var(--tracking-display);color:var(--text-1);margin:16px 0 24px;max-width:16ch}
+.tpl-exhibition-programme .h2{
+  font-family:var(--font-display);font-size:var(--fs-h2);line-height:1.2;
+  font-weight:400;letter-spacing:var(--tracking-display);color:var(--text-1);margin:0;max-width:22ch}
+.tpl-exhibition-programme .kicker{
+  font-family:var(--font-mono);font-size:14px;font-weight:500;letter-spacing:.18em;
+  text-transform:uppercase;color:var(--accent-2)}
+.tpl-exhibition-programme .lede{font-size:23px;line-height:1.6;color:var(--text-2);max-width:64ch;margin:0}
+.tpl-exhibition-programme .divider-accent{background:var(--accent-2);height:3px;width:72px}
+.tpl-exhibition-programme .deck-footer{color:var(--text-3);font-family:var(--font-mono);font-size:13px;letter-spacing:.06em}
+.tpl-exhibition-programme .ep-head{
+  font-family:var(--font-mono);font-size:13px;font-weight:500;letter-spacing:.18em;
+  text-transform:uppercase;color:var(--text-3);margin:0}
+
+/* ── cover ─────────────────────────────────────────────── */
+.tpl-exhibition-programme .ep-cover{justify-content:flex-start;padding-bottom:140px}
+.tpl-exhibition-programme .ep-cover-panel{
+  position:absolute;top:0;right:0;bottom:0;width:30%;
+  background:color-mix(in srgb,var(--accent) 34%,var(--bg));
+  clip-path:polygon(34% 0,100% 0,100% 100%,0 100%)}
+.tpl-exhibition-programme .ep-cover-sun{
+  position:absolute;left:-160px;bottom:-220px;width:720px;height:720px;border-radius:50%;
+  background:radial-gradient(circle,color-mix(in srgb,var(--accent) 62%,var(--bg)) 0%,transparent 66%)}
+.tpl-exhibition-programme .ep-rail{
+  position:absolute;left:40px;top:50%;transform:translateY(-50%) rotate(-90deg);transform-origin:0 50%;
+  font-family:var(--font-mono);font-size:13px;letter-spacing:.30em;text-transform:uppercase;color:var(--text-1);white-space:nowrap}
+.tpl-exhibition-programme .ep-cover-body{position:relative;margin-top:auto;margin-bottom:auto;max-width:62%}
+.tpl-exhibition-programme .ep-cover-foot{
+  position:relative;display:grid;grid-template-columns:1fr 1fr 1fr 1.4fr;gap:32px;
+  border-top:1px solid var(--border-strong);padding-top:24px}
+.tpl-exhibition-programme .ep-foot-col{border-left:1px solid var(--border);padding-left:16px}
+.tpl-exhibition-programme .ep-foot-col:first-child{border-left:0;padding-left:0}
+.tpl-exhibition-programme .ep-ftag{font-family:var(--font-mono);font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3);margin:0 0 8px}
+.tpl-exhibition-programme .ep-ftxt{font-size:15px;line-height:1.5;color:var(--text-1);margin:0;font-weight:500}
+
+/* ── manifesto ─────────────────────────────────────────── */
+.tpl-exhibition-programme .ep-manifesto{justify-content:center}
+.tpl-exhibition-programme .ep-haze{
+  position:absolute;inset:0;
+  background:radial-gradient(ellipse 46% 60% at 88% 12%,color-mix(in srgb,var(--accent) 52%,var(--bg)) 0%,transparent 70%)}
+.tpl-exhibition-programme .ep-manifesto-quote{
+  position:relative;font-family:var(--font-display);font-size:74px;line-height:1.16;font-weight:400;
+  color:var(--text-1);max-width:24ch;margin:0;letter-spacing:var(--tracking-display)}
+.tpl-exhibition-programme .ep-attr{position:relative;font-family:var(--font-mono);font-size:14px;letter-spacing:.14em;text-transform:uppercase;color:var(--text-3);margin:40px 0 0}
+
+/* ── programme strands ─────────────────────────────────── */
+.tpl-exhibition-programme .ep-programme{display:grid;grid-template-columns:0.8fr 1.4fr;gap:72px;align-items:stretch}
+.tpl-exhibition-programme .ep-prog-left{display:flex;flex-direction:column;justify-content:center;gap:24px}
+.tpl-exhibition-programme .ep-prog-word{
+  font-family:var(--font-display);font-size:112px;line-height:1.02;font-weight:400;
+  color:var(--text-1);margin:0;letter-spacing:var(--tracking-display)}
+.tpl-exhibition-programme .ep-prog-meta{font-size:17px;line-height:1.6;color:var(--text-2);margin:0}
+.tpl-exhibition-programme .ep-prog-right{
+  display:flex;flex-direction:column;gap:20px;background:var(--surface);padding:40px 44px;border:1px solid var(--border)}
+.tpl-exhibition-programme .ep-strands{display:flex;flex-direction:column;gap:14px}
+.tpl-exhibition-programme .ep-strand{display:grid;grid-template-columns:56px 1fr;gap:20px;border-bottom:1px solid var(--border);padding-bottom:14px}
+.tpl-exhibition-programme .ep-strand:last-child{border-bottom:0;padding-bottom:0}
+.tpl-exhibition-programme .ep-strand-num{font-family:var(--font-display);font-size:34px;line-height:1.16;color:var(--accent-2)}
+.tpl-exhibition-programme .ep-strand h4{font-family:var(--font-display);font-size:26px;line-height:1.2;font-weight:400;color:var(--text-1);margin:0 0 6px}
+.tpl-exhibition-programme .ep-strand p{font-size:15px;line-height:1.5;color:var(--text-2);margin:0;max-width:52ch}
+
+/* ── chapter divider ───────────────────────────────────── */
+.tpl-exhibition-programme .ep-chapter{justify-content:center}
+.tpl-exhibition-programme .ep-chapter-glow{
+  position:absolute;inset:0;
+  background:radial-gradient(circle 700px at -8% -8%,color-mix(in srgb,var(--accent) 60%,var(--bg)) 0%,transparent 64%)}
+.tpl-exhibition-programme .ep-vrail{
+  position:absolute;left:40px;top:50%;transform:translateY(-50%) rotate(-90deg);transform-origin:0 50%;
+  font-family:var(--font-mono);font-size:13px;letter-spacing:.30em;text-transform:uppercase;color:var(--text-1);white-space:nowrap}
+.tpl-exhibition-programme .ep-chapter-stack{position:relative;margin-left:120px;max-width:76%}
+.tpl-exhibition-programme .ep-chapter-num{
+  font-family:var(--font-display);font-size:260px;line-height:1.02;letter-spacing:-0.038em;color:var(--text-1)}
+.tpl-exhibition-programme .ep-chapter-title{
+  font-family:var(--font-display);font-size:76px;line-height:1.16;font-weight:400;color:var(--text-1);
+  margin:16px 0 24px;max-width:20ch;letter-spacing:var(--tracking-display)}
+
+/* ── data ──────────────────────────────────────────────── */
+.tpl-exhibition-programme .ep-data{justify-content:flex-start}
+.tpl-exhibition-programme .ep-data-glow{
+  position:absolute;inset:0;
+  background:radial-gradient(ellipse 44% 42% at 94% 6%,color-mix(in srgb,var(--accent) 56%,var(--bg)) 0%,transparent 70%)}
+.tpl-exhibition-programme .ep-data-head{
+  position:relative;display:flex;align-items:flex-end;justify-content:space-between;gap:32px;
+  border-bottom:1px solid var(--border-strong);padding-bottom:20px}
+.tpl-exhibition-programme .ep-data-grid{position:relative;display:grid;grid-template-columns:1fr 1.5fr;gap:56px;margin-top:44px}
+.tpl-exhibition-programme .ep-data-col{display:flex;flex-direction:column;justify-content:center;gap:36px}
+.tpl-exhibition-programme .ep-stat{display:flex;flex-direction:column;gap:6px}
+.tpl-exhibition-programme .ep-stat-v{font-family:var(--font-display);font-size:90px;line-height:1.16;letter-spacing:-0.02em;color:var(--text-1)}
+.tpl-exhibition-programme .ep-stat-v sup{font-size:.42em;vertical-align:super}
+.tpl-exhibition-programme .ep-stat-l{font-family:var(--font-mono);font-size:13px;letter-spacing:.16em;text-transform:uppercase;color:var(--text-2);margin:0}
+.tpl-exhibition-programme .ep-stat-d{font-size:15px;line-height:1.5;color:var(--text-2);margin:4px 0 0;max-width:34ch}
+.tpl-exhibition-programme .ep-bars{display:flex;flex-direction:column;gap:16px;justify-content:center}
+.tpl-exhibition-programme .ep-bar-row{display:grid;grid-template-columns:72px 1fr 96px;align-items:center;gap:20px}
+.tpl-exhibition-programme .ep-bar-yr{font-family:var(--font-mono);font-size:14px;color:var(--text-2)}
+.tpl-exhibition-programme .ep-bar-track{height:22px;background:color-mix(in srgb,var(--text-1) 8%,var(--bg));display:block}
+.tpl-exhibition-programme .ep-bar-fill{display:block;height:100%;background:var(--text-1)}
+.tpl-exhibition-programme .ep-bar-fill.ep-lit{background:var(--accent);border:1px solid var(--text-1)}
+.tpl-exhibition-programme .ep-bar-val{font-family:var(--font-mono);font-size:14px;text-align:right;color:var(--text-2)}
+
+/* ── curator quote ─────────────────────────────────────── */
+.tpl-exhibition-programme .ep-quote{justify-content:center}
+.tpl-exhibition-programme .ep-quote-block{position:absolute;top:0;right:0;bottom:0;width:30%;background:var(--accent)}
+.tpl-exhibition-programme .ep-quote-glow{
+  position:absolute;inset:0;
+  background:radial-gradient(circle 560px at 6% 94%,color-mix(in srgb,var(--accent) 40%,var(--bg)) 0%,transparent 70%)}
+.tpl-exhibition-programme .ep-quote-wrap{position:relative;max-width:62%}
+.tpl-exhibition-programme .ep-quote-body{
+  font-family:var(--font-display);font-size:66px;line-height:1.16;font-weight:400;color:var(--text-1);
+  margin:20px 0 0;max-width:22ch;letter-spacing:var(--tracking-display)}
+.tpl-exhibition-programme .ep-quote-attr{display:grid;grid-template-columns:auto 1fr;gap:24px;align-items:end;border-top:1px solid var(--border-strong);margin-top:36px;padding-top:16px}
+.tpl-exhibition-programme .ep-quote-who{font-family:var(--font-mono);font-size:14px;letter-spacing:.14em;text-transform:uppercase;color:var(--text-1);margin:0}
+.tpl-exhibition-programme .ep-quote-role{font-size:13px;line-height:1.5;color:var(--text-3);margin:0}
+
+/* ── calendar ──────────────────────────────────────────── */
+.tpl-exhibition-programme .ep-cal{justify-content:flex-start}
+.tpl-exhibition-programme .ep-cal-glow{
+  position:absolute;inset:0;
+  background:radial-gradient(circle 680px at 104% 0%,color-mix(in srgb,var(--accent) 46%,var(--bg)) 0%,transparent 66%)}
+.tpl-exhibition-programme .ep-cal-top{position:relative;display:flex;align-items:flex-end;justify-content:space-between;gap:32px;border-bottom:1px solid var(--border-strong);padding-bottom:18px}
+.tpl-exhibition-programme .ep-ledger{position:relative;width:100%;border-collapse:collapse;margin-top:8px}
+.tpl-exhibition-programme .ep-ledger th{
+  font-family:var(--font-mono);font-size:12px;font-weight:500;letter-spacing:.18em;text-transform:uppercase;
+  color:var(--text-3);text-align:left;padding:12px 16px 12px 0;border-bottom:1px solid var(--border-strong)}
+.tpl-exhibition-programme .ep-ledger td{padding:15px 16px 15px 0;border-bottom:1px solid var(--border);font-size:16px;color:var(--text-2);vertical-align:middle}
+.tpl-exhibition-programme .ep-ledger .ep-date{font-family:var(--font-mono);font-size:15px;color:var(--text-2);width:110px}
+.tpl-exhibition-programme .ep-ledger .ep-title{font-family:var(--font-display);font-size:24px;line-height:1.2;color:var(--text-1)}
+.tpl-exhibition-programme .ep-ledger .ep-dur{font-family:var(--font-mono);font-size:14px;color:var(--text-3);width:110px}
+.tpl-exhibition-programme .ep-right{text-align:right}
+
+/* ── colophon ──────────────────────────────────────────── */
+.tpl-exhibition-programme .ep-colophon{justify-content:flex-start}
+.tpl-exhibition-programme .ep-b1,.tpl-exhibition-programme .ep-b2{position:absolute;background:color-mix(in srgb,var(--accent) 46%,var(--bg))}
+.tpl-exhibition-programme .ep-b1{top:0;left:0;width:26%;height:22%}
+.tpl-exhibition-programme .ep-b2{top:44%;right:0;width:16%;height:40%}
+.tpl-exhibition-programme .ep-colophon-glow{
+  position:absolute;inset:0;
+  background:radial-gradient(ellipse 56% 52% at 50% 112%,color-mix(in srgb,var(--accent) 78%,var(--bg)) 0%,transparent 80%)}
+.tpl-exhibition-programme .ep-colophon-head{position:relative;margin-top:80px}
+.tpl-exhibition-programme .ep-colophon-title{
+  font-family:var(--font-display);font-size:104px;line-height:1.16;font-weight:400;color:var(--text-1);
+  margin:16px 0 0;letter-spacing:var(--tracking-display)}
+.tpl-exhibition-programme .ep-colophon-grid{
+  position:relative;margin-top:auto;display:grid;grid-template-columns:1.2fr 1.1fr 1fr 1.4fr;gap:36px;
+  border-top:1px solid var(--border-strong);padding-top:20px}
+.tpl-exhibition-programme .ep-colofo{border-left:1px solid var(--border);padding-left:16px}
+.tpl-exhibition-programme .ep-colofo:first-child{border-left:0;padding-left:0}

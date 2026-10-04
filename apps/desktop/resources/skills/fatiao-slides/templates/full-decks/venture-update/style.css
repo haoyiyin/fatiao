@@ -1,0 +1,147 @@
+/* venture-update — bold magazine-poster quarterly strategy deck (cream + coral).
+ * Scoped under .tpl-venture-update; every colour is a var() token so re-declaring
+ * --accent re-skins the deck. Pairs with the `coral-poster` theme
+ * (assets/themes/coral-poster.css). */
+.tpl-venture-update{
+  --bg:#f5f0e8;--bg-soft:#e8e0d4;--surface:#fffdf7;--surface-2:#e8e0d4;
+  --border:rgba(26,26,26,.20);--border-strong:rgba(26,26,26,.46);
+  --text-1:#1a1a1a;--text-2:#4a4a4a;--text-3:#666666;
+  --accent:#e85d5d;--accent-2:#d44a4a;--accent-3:#1a1a1a;
+  --good:#2f7d5b;--warn:#b26a00;--bad:#c0392b;
+  --grad:linear-gradient(135deg,#e85d5d,#d44a4a);
+  --grad-soft:linear-gradient(135deg,#f5f0e8,#e8e0d4);
+  --radius:6px;--radius-sm:2px;--radius-lg:10px;
+  --shadow:none;--shadow-lg:none;
+  --font-sans:'Inter','Noto Sans SC',sans-serif;
+  --font-display:'Archivo Black','Inter','Noto Sans SC',sans-serif;
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --font-mono:'IBM Plex Mono','JetBrains Mono','Noto Sans SC',monospace;
+  font-family:var(--font-body);
+  background:var(--bg);
+  color:var(--text-1);
+}
+
+/* ── page shell ─────────────────────────────────────────────── */
+.tpl-venture-update .slide{
+  padding:76px 104px;display:flex;flex-direction:column;justify-content:flex-start;
+  background:var(--bg);color:var(--text-1)}
+.tpl-venture-update .slide.center{justify-content:center;text-align:center}
+.tpl-venture-update .h1{
+  font-family:var(--font-display);font-size:124px;line-height:1.02;font-weight:400;
+  letter-spacing:.022em;color:var(--text-1);margin:14px 0 0}
+.tpl-venture-update .h2{
+  font-family:var(--font-display);font-size:54px;line-height:1.12;font-weight:400;
+  letter-spacing:.02em;color:var(--text-1);max-width:1500px;margin:0;text-transform:none}
+.tpl-venture-update .kicker,.tpl-venture-update .num-tag{
+  font-family:var(--font-mono);font-size:14px;font-weight:600;letter-spacing:.18em;
+  text-transform:uppercase;color:var(--accent);margin:0}
+.tpl-venture-update .num-tag + .h2{margin-top:12px}
+.tpl-venture-update .lede{color:var(--text-2);font-size:22px;line-height:1.6;max-width:1150px;margin:0}
+.tpl-venture-update .dim{color:var(--text-3);font-size:16px;line-height:1.6;margin:0}
+.tpl-venture-update .mt-s{margin-top:14px}
+.tpl-venture-update .mt-l{margin-top:40px}
+.tpl-venture-update .section-num{
+  position:absolute;right:72px;bottom:24px;font-family:var(--font-display);
+  font-size:200px;line-height:.9;color:color-mix(in srgb,var(--accent) 14%,var(--bg));
+  letter-spacing:-.02em;z-index:0}
+.tpl-venture-update .slide > *{position:relative;z-index:1}
+.tpl-venture-update .deck-footer{
+  margin-top:auto;display:flex;justify-content:space-between;color:var(--text-3);
+  font-family:var(--font-mono);font-size:13px;letter-spacing:.08em;padding-top:24px}
+.tpl-venture-update .mt-l + .deck-footer{margin-top:40px}
+
+/* ── grids + cards ──────────────────────────────────────────── */
+.tpl-venture-update .grid{display:grid;gap:24px}
+.tpl-venture-update .g2{grid-template-columns:1fr 1fr}
+.tpl-venture-update .g3{grid-template-columns:repeat(3,1fr)}
+.tpl-venture-update .g4{grid-template-columns:repeat(4,1fr)}
+.tpl-venture-update .stack-l{display:flex;flex-direction:column;gap:20px}
+.tpl-venture-update .card{
+  background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
+  box-shadow:none;padding:26px 30px}
+.tpl-venture-update .divider-accent{background:var(--accent);height:4px;width:104px}
+
+/* ── cover ──────────────────────────────────────────────────── */
+.tpl-venture-update .vu-cover{justify-content:space-between}
+.tpl-venture-update .vu-cover-plane{
+  position:absolute;top:0;right:0;bottom:0;width:30%;z-index:0;background:var(--accent);
+  clip-path:polygon(28% 0,100% 0,100% 100%,0 100%)}
+.tpl-venture-update .vu-cover-body{margin:auto 0}
+.tpl-venture-update .vu-cover .lede{max-width:720px}
+.tpl-venture-update .vu-cover-meta{display:flex;gap:48px;position:relative;z-index:1}
+.tpl-venture-update .vu-meta-cell{display:flex;flex-direction:column;gap:6px}
+.tpl-venture-update .vu-meta-k{
+  font-family:var(--font-mono);font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3)}
+.tpl-venture-update .vu-meta-v{font-family:var(--font-display);font-size:20px;color:var(--text-1);letter-spacing:.02em}
+
+/* ── overview / pillars ─────────────────────────────────────── */
+.tpl-venture-update .vu-overview{grid-template-columns:1.1fr .9fr}
+.tpl-venture-update .vu-lead-card{border-left:6px solid var(--accent);background:var(--surface)}
+.tpl-venture-update .vu-lead-card p{font-size:26px;line-height:1.4;color:var(--text-1);margin:0;font-weight:500}
+.tpl-venture-update .vu-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+.tpl-venture-update .vu-list li{position:relative;padding-left:22px;color:var(--text-2);font-size:16px;line-height:1.5}
+.tpl-venture-update .vu-list li::before{content:"—";position:absolute;left:0;color:var(--accent)}
+.tpl-venture-update .vu-pillar-mark{
+  font-family:var(--font-display);font-size:44px;line-height:1;color:var(--accent);margin-bottom:16px}
+.tpl-venture-update .vu-pillar h4{
+  font-family:var(--font-display);font-size:24px;font-weight:400;letter-spacing:.02em;color:var(--text-1);margin:0 0 12px}
+
+/* ── metrics / impact ───────────────────────────────────────── */
+.tpl-venture-update .vu-metric-val{
+  font-family:var(--font-display);font-size:56px;line-height:1;color:var(--accent);margin-bottom:12px}
+.tpl-venture-update .vu-metric-name{color:var(--text-2);font-size:16px;line-height:1.35}
+.tpl-venture-update .vu-impact{display:grid;grid-template-columns:1.15fr .85fr;gap:32px;align-items:stretch}
+.tpl-venture-update .vu-impact-hero{
+  display:flex;flex-direction:column;justify-content:center;border-left:6px solid var(--accent);padding-left:36px}
+.tpl-venture-update .vu-hero-num{font-family:var(--font-display);font-size:220px;line-height:.86;color:var(--accent)}
+.tpl-venture-update .vu-hero-sub{color:var(--text-2);font-size:20px;margin:12px 0 0}
+.tpl-venture-update .vu-impact-side{display:flex;flex-direction:column;gap:16px}
+.tpl-venture-update .vu-impact-cell{display:flex;align-items:baseline;gap:18px;padding:20px 24px}
+.tpl-venture-update .vu-impact-val{font-family:var(--font-display);font-size:34px;color:var(--text-1);letter-spacing:.02em}
+.tpl-venture-update .vu-impact-k{color:var(--text-3);font-size:15px}
+
+/* ── objectives ─────────────────────────────────────────────── */
+.tpl-venture-update .vu-objective-head{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:18px}
+.tpl-venture-update .vu-objective-letter{
+  font-family:var(--font-display);font-size:40px;color:var(--accent)}
+.tpl-venture-update .vu-objective-num{font-family:var(--font-mono);font-size:20px;color:var(--text-3)}
+.tpl-venture-update .vu-objective h4{
+  font-family:var(--font-display);font-size:22px;font-weight:400;letter-spacing:.02em;color:var(--text-1);margin:0 0 12px}
+
+/* ── quote ──────────────────────────────────────────────────── */
+.tpl-venture-update .vu-quote-wrap{max-width:1200px;margin:0 auto}
+.tpl-venture-update .vu-quote-mark{font-family:var(--font-display);font-size:130px;line-height:.6;color:var(--accent);opacity:.22}
+.tpl-venture-update .vu-big-q{
+  font-family:var(--font-display);font-size:48px;font-weight:400;line-height:1.22;
+  color:var(--text-1);margin:26px 0;letter-spacing:.015em}
+.tpl-venture-update .vu-quote-src{color:var(--text-2);font-size:16px;font-family:var(--font-mono);letter-spacing:.06em}
+.tpl-venture-update .vu-quote-src strong{color:var(--accent)}
+
+/* ── timeline ───────────────────────────────────────────────── */
+.tpl-venture-update .vu-timeline{grid-template-columns:repeat(5,1fr)}
+.tpl-venture-update .vu-phase-tag{
+  font-family:var(--font-display);font-size:26px;color:var(--accent);margin-bottom:12px}
+.tpl-venture-update .vu-phase h4{font-family:var(--font-display);font-size:19px;color:var(--text-1);margin:0 0 10px}
+.tpl-venture-update .vu-phase-scale{background:var(--accent);border-color:var(--accent)}
+.tpl-venture-update .vu-phase-scale .vu-phase-tag,
+.tpl-venture-update .vu-phase-scale h4,
+.tpl-venture-update .vu-phase-scale .dim{color:var(--bg)}
+
+/* ── leadership ─────────────────────────────────────────────── */
+.tpl-venture-update .vu-leader{text-align:center}
+.tpl-venture-update .vu-avatar{
+  width:78px;height:78px;border-radius:50%;background:var(--accent);color:var(--bg);
+  display:flex;align-items:center;justify-content:center;margin:0 auto 16px;
+  font-family:var(--font-display);font-size:26px;letter-spacing:.04em}
+.tpl-venture-update .vu-leader h4{font-family:var(--font-display);font-size:19px;color:var(--text-1);margin:0 0 6px}
+
+/* ── closing ────────────────────────────────────────────────── */
+.tpl-venture-update .vu-closing{justify-content:space-between}
+.tpl-venture-update .vu-closing-body{margin:auto 0}
+.tpl-venture-update .vu-closing .h2{font-size:96px}
+.tpl-venture-update .vu-closing .lede{max-width:820px;margin-top:20px}
+.tpl-venture-update .vu-contact{display:flex;gap:64px;border-top:1px solid var(--border);padding-top:28px}
+.tpl-venture-update .vu-contact-cell{display:flex;flex-direction:column;gap:6px}
+.tpl-venture-update .vu-contact-k{
+  font-family:var(--font-mono);font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3)}
+.tpl-venture-update .vu-contact-v{font-family:var(--font-display);font-size:20px;color:var(--text-1);letter-spacing:.02em}

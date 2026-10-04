@@ -1,0 +1,148 @@
+/* studio-brief — mid-century product brief / studio credentials (dark sage + bone + burnt orange).
+ * Scoped under .tpl-studio-brief; every colour is a var() token. Pairs with the
+ * `sage-grain` theme (assets/themes/sage-grain.css). */
+.tpl-studio-brief{
+  --bg:#232e26;--bg-soft:#2e3d30;--surface:#2e3d30;--surface-2:#1e2820;
+  --border:rgba(240,232,210,.14);--border-strong:rgba(240,232,210,.32);
+  --text-1:#f0e8d2;--text-2:#c3bba2;--text-3:#aeaa96;
+  --accent:#c07030;--accent-2:#d98a45;--accent-3:#7a4e24;
+  --good:#6faf7e;--warn:#d9a03a;--bad:#c0603a;
+  --grad:linear-gradient(135deg,#c07030,#7a4e24);
+  --grad-soft:linear-gradient(135deg,#2e3d30,#232e26);
+  --radius:14px;--radius-sm:8px;--radius-lg:20px;
+  --shadow:none;--shadow-lg:none;
+  --font-sans:'Inter','Noto Sans SC',sans-serif;
+  --font-display:'Space Grotesk','Noto Sans SC',sans-serif;
+  --font-body:'Inter','Noto Sans SC',sans-serif;
+  --font-mono:'IBM Plex Mono','JetBrains Mono','Noto Sans SC',monospace;
+  font-family:var(--font-body);
+  background:var(--bg);
+  color:var(--text-1);
+}
+
+/* ── page shell ─────────────────────────────────────────────── */
+.tpl-studio-brief .slide{
+  padding:88px 120px;display:flex;flex-direction:column;justify-content:flex-start;
+  background:var(--bg);color:var(--text-1)}
+.tpl-studio-brief .slide.center{justify-content:center;text-align:center}
+.tpl-studio-brief .h1{
+  font-family:var(--font-display);font-size:96px;line-height:1.06;font-weight:600;
+  letter-spacing:-.021em;color:var(--text-1);margin:16px 0 0}
+.tpl-studio-brief .h2{
+  font-family:var(--font-display);font-size:52px;line-height:1.16;font-weight:600;
+  letter-spacing:-.021em;color:var(--text-1);max-width:1450px;margin:0}
+.tpl-studio-brief .kicker,.tpl-studio-brief .num-tag{
+  font-family:var(--font-mono);font-size:14px;font-weight:500;letter-spacing:.16em;
+  text-transform:uppercase;color:var(--accent);margin:0}
+.tpl-studio-brief .num-tag + .h2{margin-top:14px}
+.tpl-studio-brief .lede{color:var(--text-2);font-size:23px;line-height:1.6;max-width:1150px;margin:0;font-weight:400}
+.tpl-studio-brief .dim{color:var(--text-3);font-size:16px;line-height:1.62;margin:0}
+.tpl-studio-brief .mt-s{margin-top:14px}
+.tpl-studio-brief .mt-m{margin-top:24px}
+.tpl-studio-brief .mt-l{margin-top:40px}
+.tpl-studio-brief .section-num{
+  position:absolute;right:72px;bottom:24px;font-family:var(--font-display);
+  font-size:200px;font-weight:600;line-height:.9;color:var(--surface-2);
+  letter-spacing:-.03em;z-index:0}
+.tpl-studio-brief .slide > *{position:relative;z-index:1}
+.tpl-studio-brief .deck-footer{
+  margin-top:auto;display:flex;justify-content:space-between;color:var(--text-3);
+  font-family:var(--font-mono);font-size:13px;letter-spacing:.08em;padding-top:24px}
+.tpl-studio-brief .mt-l + .deck-footer{margin-top:40px}
+
+/* ── grids + cards ──────────────────────────────────────────── */
+.tpl-studio-brief .grid{display:grid;gap:28px}
+.tpl-studio-brief .g3{grid-template-columns:repeat(3,1fr)}
+.tpl-studio-brief .g4{grid-template-columns:repeat(4,1fr)}
+.tpl-studio-brief .stack-l{display:flex;flex-direction:column;gap:20px}
+.tpl-studio-brief .card{
+  background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
+  box-shadow:none;padding:28px 32px}
+.tpl-studio-brief .divider-accent{background:var(--accent);height:3px;width:72px}
+
+/* ── cover ──────────────────────────────────────────────────── */
+.tpl-studio-brief .sb-cover{justify-content:space-between}
+.tpl-studio-brief .sb-cover-glow{
+  position:absolute;right:0;bottom:0;width:52%;height:60%;z-index:0;
+  background:radial-gradient(circle at 100% 100%,color-mix(in srgb,var(--accent-3) 45%,transparent),transparent 68%)}
+.tpl-studio-brief .sb-cover-body{margin:auto 0;max-width:1100px}
+.tpl-studio-brief .sb-cover-meta{
+  display:flex;justify-content:space-between;color:var(--text-3);font-family:var(--font-mono);
+  font-size:14px;letter-spacing:.06em;position:relative;z-index:1}
+
+/* ── thesis ─────────────────────────────────────────────────── */
+.tpl-studio-brief .sb-thesis{justify-content:center}
+.tpl-studio-brief .sb-thesis .h2{font-size:76px;max-width:22ch}
+
+/* ── principle ──────────────────────────────────────────────── */
+.tpl-studio-brief .sb-principle{grid-template-columns:1fr 1fr}
+.tpl-studio-brief .sb-lead-card{border-left:4px solid var(--accent);background:var(--surface-2)}
+.tpl-studio-brief .sb-lead-card p{font-size:26px;line-height:1.4;color:var(--text-1);margin:0;font-weight:500}
+.tpl-studio-brief .sb-specs{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:18px}
+.tpl-studio-brief .sb-specs li{display:flex;flex-direction:column;gap:6px;border-bottom:1px solid var(--border);padding-bottom:16px}
+.tpl-studio-brief .sb-spec-k{
+  font-family:var(--font-mono);font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--accent)}
+.tpl-studio-brief .sb-spec-v{color:var(--text-2);font-size:17px;line-height:1.5}
+
+/* ── material ───────────────────────────────────────────────── */
+.tpl-studio-brief .sb-material{grid-template-columns:1.05fr .95fr;align-items:stretch}
+.tpl-studio-brief .sb-image-frame{
+  border:1px solid var(--border-strong);border-radius:var(--radius);
+  background:var(--surface-2);min-height:420px;display:flex;align-items:center;justify-content:center}
+.tpl-studio-brief .sb-image-label{
+  font-family:var(--font-mono);font-size:14px;letter-spacing:.16em;text-transform:uppercase;color:var(--text-3)}
+
+/* ── stats ──────────────────────────────────────────────────── */
+.tpl-studio-brief .sb-stat-val{
+  font-family:var(--font-display);font-size:72px;line-height:1;font-weight:600;color:var(--accent);margin-bottom:16px}
+.tpl-studio-brief .sb-stat p{font-size:17px;line-height:1.6}
+
+/* ── quote ──────────────────────────────────────────────────── */
+.tpl-studio-brief .sb-quote-wrap{max-width:1100px;margin:0 auto}
+.tpl-studio-brief .sb-quote-mark{font-family:var(--font-display);font-size:120px;line-height:.6;color:var(--accent);opacity:.3}
+.tpl-studio-brief .sb-big-q{
+  font-family:var(--font-display);font-size:56px;font-weight:500;line-height:1.24;
+  color:var(--text-1);margin:24px 0;letter-spacing:-.015em}
+.tpl-studio-brief .sb-quote-src{color:var(--text-2);font-size:16px;font-family:var(--font-mono);letter-spacing:.06em}
+.tpl-studio-brief .sb-quote-src strong{color:var(--accent)}
+
+/* ── case ───────────────────────────────────────────────────── */
+.tpl-studio-brief .sb-case-n{
+  font-family:var(--font-mono);font-size:14px;letter-spacing:.12em;color:var(--accent);margin-bottom:16px}
+.tpl-studio-brief .sb-case-item p{color:var(--text-2);font-size:17px;line-height:1.55;margin:0}
+
+/* ── compare ────────────────────────────────────────────────── */
+.tpl-studio-brief .sb-compare{grid-template-columns:1fr 1.18fr;align-items:stretch}
+.tpl-studio-brief .sb-panel-tag{
+  font-family:var(--font-mono);font-size:13px;letter-spacing:.14em;text-transform:uppercase;
+  color:var(--text-3);margin:0 0 16px}
+.tpl-studio-brief .sb-panel h4{
+  font-family:var(--font-display);font-size:26px;font-weight:600;color:var(--text-1);margin:0 0 16px}
+.tpl-studio-brief .sb-panel-new{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,var(--bg))}
+.tpl-studio-brief .sb-panel-new .sb-panel-tag{color:var(--accent)}
+.tpl-studio-brief .sb-list{list-style:none;margin:20px 0 0;padding:0}
+.tpl-studio-brief .sb-list li{
+  position:relative;padding:9px 0 9px 22px;color:var(--text-2);font-size:16px;line-height:1.5}
+.tpl-studio-brief .sb-list li::before{content:"—";position:absolute;left:0;color:var(--text-3)}
+
+/* ── chart ──────────────────────────────────────────────────── */
+.tpl-studio-brief .sb-chart{display:flex;flex-direction:column;gap:16px}
+.tpl-studio-brief .sb-bar-row{display:grid;grid-template-columns:220px 1fr 64px;align-items:center;gap:20px}
+.tpl-studio-brief .sb-bar-label{color:var(--text-1);font-size:17px}
+.tpl-studio-brief .sb-bar-track{
+  display:block;height:22px;background:color-mix(in srgb,var(--accent) 14%,var(--bg));
+  border-radius:999px;overflow:hidden}
+.tpl-studio-brief .sb-bar-fill{display:block;height:100%;background:var(--text-3);border-radius:999px}
+.tpl-studio-brief .sb-bar-row-feature .sb-bar-fill{background:var(--accent)}
+.tpl-studio-brief .sb-bar-val{font-family:var(--font-display);font-size:18px;color:var(--accent);text-align:right}
+
+/* ── closing ────────────────────────────────────────────────── */
+.tpl-studio-brief .sb-closing{justify-content:space-between}
+.tpl-studio-brief .sb-closing-body{margin:auto 0;max-width:1200px}
+.tpl-studio-brief .sb-closing .h2{font-size:64px}
+.tpl-studio-brief .sb-closing .lede{margin-top:22px}
+.tpl-studio-brief .sb-contact{display:flex;gap:64px;border-top:1px solid var(--border);padding-top:28px}
+.tpl-studio-brief .sb-contact-cell{display:flex;flex-direction:column;gap:6px}
+.tpl-studio-brief .sb-contact-k{
+  font-family:var(--font-mono);font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--text-3)}
+.tpl-studio-brief .sb-contact-v{font-family:var(--font-display);font-size:19px;color:var(--text-1)}

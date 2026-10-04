@@ -1,0 +1,101 @@
+/* supper-table — longtable-rust theme (buttery cream paper + one rust-red ink).
+ * Scoped under .tpl-supper-table so several full-decks can coexist; every colour
+ * is a var() token so the longtable-rust theme skin recolours the whole deck. */
+.tpl-supper-table{
+  --bg:#faf1e2;--bg-soft:#f3e6d2;--surface:#fff9ef;--surface-2:#f3e6d2;
+  --border:rgba(142,45,31,.22);--border-strong:rgba(142,45,31,.46);
+  --text-1:#8e2d1f;--text-2:#a33a28;--text-3:#b8563f;
+  --accent:#b53d2a;--accent-2:#8e2d1f;--accent-3:#c56a4f;
+  --good:#4f7a3a;--warn:#a1620f;--bad:#b3261e;
+  --grad:linear-gradient(135deg,#b53d2a,#8e2d1f);
+  --radius:10px;--radius-sm:6px;--radius-lg:16px;
+  --shadow:none;--shadow-lg:none;
+  --font-sans:'Inter','Noto Sans SC',sans-serif;
+  --font-display:'Archivo Black','Inter',sans-serif;
+  --font-body:'Playfair Display','Noto Serif SC',serif;
+  --font-mono:'IBM Plex Mono','JetBrains Mono',monospace;
+  font-family:var(--font-body);
+  background:var(--bg);
+  color:var(--text-2);
+}
+.tpl-supper-table .slide{padding:76px 96px;justify-content:flex-start;background:var(--bg);color:var(--text-2)}
+.tpl-supper-table .h1{font-family:var(--font-display);font-size:150px;line-height:1;font-weight:400;letter-spacing:-.02em;text-transform:uppercase;color:var(--text-1);margin:18px 0 24px}
+.tpl-supper-table .h2{font-family:var(--font-display);font-size:58px;line-height:1.08;font-weight:400;letter-spacing:-.01em;text-transform:uppercase;color:var(--text-1);margin:0;max-width:24ch}
+.tpl-supper-table .lede{font-size:22px;line-height:1.6;color:var(--text-2);max-width:900px;margin:20px 0 0}
+.tpl-supper-table .kicker{font-family:var(--font-mono);font-size:13px;font-weight:400;letter-spacing:.16em;text-transform:uppercase;color:var(--accent);margin:0}
+.tpl-supper-table .dim{color:var(--text-2);font-size:15px;line-height:1.55;margin:0}
+.tpl-supper-table .st-caption{font-family:var(--font-mono);font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--text-3);margin:0}
+.tpl-supper-table .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);box-shadow:none}
+
+/* cover */
+.tpl-supper-table .st-cover{justify-content:center}
+.tpl-supper-table .st-cover-grid{display:grid;grid-template-columns:1.4fr 1fr;gap:64px;align-items:end}
+.tpl-supper-table .st-edrow{display:flex;align-items:center;gap:12px;margin:0}
+.tpl-supper-table .st-badge{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border:2px solid var(--accent);border-radius:50%;font-family:var(--font-display);font-size:20px;color:var(--accent)}
+.tpl-supper-table .st-pills{display:flex;align-items:center;gap:14px;margin:0 0 22px}
+.tpl-supper-table .st-pill{display:inline-block;padding:8px 18px;border:2px solid var(--accent);border-radius:999px;font-family:var(--font-mono);font-size:13px;letter-spacing:.06em;color:var(--accent)}
+.tpl-supper-table .st-pill-sep{color:var(--text-3)}
+.tpl-supper-table .st-num-line{font-size:20px;line-height:1.6;font-weight:600;color:var(--text-1);margin:0 0 36px}
+.tpl-supper-table .st-bottom{border-top:2px solid var(--accent);padding-top:18px;max-width:720px}
+.tpl-supper-table .st-tagline{font-size:19px;line-height:1.6;color:var(--text-2);margin:10px 0 0}
+.tpl-supper-table .st-cover-right{text-align:right;border-left:2px solid var(--accent);padding-left:40px}
+.tpl-supper-table .st-biged{font-family:var(--font-display);font-size:120px;line-height:1;color:var(--accent);margin:0;letter-spacing:-.03em}
+.tpl-supper-table .st-edmeta{font-size:17px;line-height:1.6;color:var(--text-2);margin:14px 0 0}
+
+/* letter */
+.tpl-supper-table .st-letter{justify-content:center}
+.tpl-supper-table .st-letter .h2{max-width:16ch;margin:14px 0 30px}
+.tpl-supper-table .st-body{margin:0;max-width:1180px}
+.tpl-supper-table .st-body p{font-size:23px;line-height:1.6;color:var(--text-2);margin:0 0 18px}
+.tpl-supper-table .st-body em{color:var(--accent);font-style:italic}
+.tpl-supper-table .st-sig{font-size:16px;color:var(--text-3);margin:24px 0 0;padding-top:16px;border-top:1px solid var(--border)}
+.tpl-supper-table .st-sig strong{color:var(--text-1)}
+
+/* topbar */
+.tpl-supper-table .st-topbar{display:flex;align-items:baseline;justify-content:space-between;gap:32px;padding-bottom:18px;border-bottom:2px solid var(--accent)}
+.tpl-supper-table .st-lab{font-family:var(--font-mono);font-size:13px;letter-spacing:.08em;color:var(--text-3);white-space:nowrap}
+
+/* editions */
+.tpl-supper-table .st-cards{display:grid;grid-template-columns:repeat(3,1fr);gap:28px;margin-top:44px}
+.tpl-supper-table .st-card{padding:32px 32px 28px}
+.tpl-supper-table .st-card-top{display:flex;justify-content:space-between;margin:0 0 22px}
+.tpl-supper-table .st-num,.tpl-supper-table .st-city{font-family:var(--font-mono);font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--accent)}
+.tpl-supper-table .st-cardname{font-family:var(--font-display);font-size:38px;line-height:1.04;font-weight:400;text-transform:uppercase;color:var(--text-1);margin:0 0 18px}
+.tpl-supper-table .st-carddesc{font-size:16px;line-height:1.55;color:var(--text-2);margin:0 0 22px}
+.tpl-supper-table .st-cardmeta{display:flex;justify-content:space-between;margin:0;padding-top:14px;border-top:1px solid var(--border);font-family:var(--font-mono);font-size:12px;letter-spacing:.08em;color:var(--text-3);text-transform:uppercase}
+
+/* featured */
+.tpl-supper-table .st-featured{justify-content:center}
+.tpl-supper-table .st-feat-grid{display:grid;grid-template-columns:1.5fr 1fr;gap:64px;align-items:center}
+.tpl-supper-table .st-feat-left .h2{margin:14px 0 24px}
+.tpl-supper-table .st-info{margin:0;display:flex;flex-direction:column;gap:18px;border-left:2px solid var(--accent);padding-left:34px}
+.tpl-supper-table .st-info dt{margin:0 0 4px}
+.tpl-supper-table .st-info dd{margin:0;font-size:20px;line-height:1.45;color:var(--text-1);font-style:italic}
+.tpl-supper-table .st-price{font-family:var(--font-display);font-size:34px;font-style:normal !important}
+
+/* menu */
+.tpl-supper-table .st-courses{margin-top:26px;display:flex;flex-direction:column}
+.tpl-supper-table .st-course{display:grid;grid-template-columns:56px 1fr 200px;gap:28px;align-items:baseline;padding:20px 0;border-bottom:1px solid var(--border)}
+.tpl-supper-table .st-roman{font-family:var(--font-mono);font-size:15px;color:var(--accent)}
+.tpl-supper-table .st-dish{font-family:var(--font-display);font-size:30px;line-height:1.1;font-weight:400;text-transform:uppercase;color:var(--text-1);margin:0 0 6px}
+.tpl-supper-table .st-course p{margin:0;font-size:17px;line-height:1.5;color:var(--text-2)}
+.tpl-supper-table .st-pair{font-family:var(--font-mono);font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--text-3);text-align:right}
+
+/* quote */
+.tpl-supper-table .st-quote{justify-content:center}
+.tpl-supper-table .st-bigq{font-family:var(--font-display);font-size:76px;line-height:1.14;font-weight:400;text-transform:uppercase;color:var(--text-1);margin:24px 0 0;max-width:20ch}
+
+/* schedule table */
+.tpl-supper-table .st-table{width:100%;border-collapse:collapse;margin-top:26px;font-size:17px}
+.tpl-supper-table .st-table th{font-family:var(--font-mono);font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--text-3);text-align:left;padding:12px 18px;border-bottom:2px solid var(--accent)}
+.tpl-supper-table .st-table td{padding:14px 18px;border-bottom:1px solid var(--border);color:var(--text-2);line-height:1.45;vertical-align:top}
+.tpl-supper-table .st-table td:nth-child(2){font-family:var(--font-display);font-size:22px;text-transform:uppercase;color:var(--text-1);white-space:nowrap}
+.tpl-supper-table .st-table td:last-child{font-family:var(--font-mono);font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--accent);white-space:nowrap}
+
+/* closing */
+.tpl-supper-table .st-closing{justify-content:center}
+.tpl-supper-table .st-closing .h2{margin:14px 0 24px}
+.tpl-supper-table .st-closing .st-pills{margin:26px 0 0}
+.tpl-supper-table .st-credits{display:grid;grid-template-columns:repeat(3,1fr);gap:40px;margin-top:44px;padding-top:24px;border-top:2px solid var(--accent)}
+.tpl-supper-table .st-credits p{margin:0 0 10px}
+.tpl-supper-table .deck-footer{font-family:var(--font-mono);font-size:13px;letter-spacing:.06em;color:var(--text-3)}

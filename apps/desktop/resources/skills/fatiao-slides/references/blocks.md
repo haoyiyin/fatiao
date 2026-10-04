@@ -30,7 +30,7 @@ the source of truth and HTML the derived artifact, or the other way round.
 {
   "version": 2,
   "width": 1920, "height": 1080,
-  "theme": "tokyo-night",           // 52 themes — store the id, not the file (deck.py themes)
+  "theme": "tokyo-night",           // 86 themes — store the id, not the file (deck.py themes)
   "shell": { "head": "<!doctype html>…", "tail": "…</html>\n" },  // the document around the pages
   "slides": [
     {

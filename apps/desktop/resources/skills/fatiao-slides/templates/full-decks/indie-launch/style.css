@@ -1,0 +1,96 @@
+/* indie-launch — peach-indie creator-studio deck.
+ * Scoped under .tpl-indie-launch so several full-decks can coexist; every colour
+ * is a var() token so the peach-indie skin recolours the whole deck. */
+
+.tpl-indie-launch{
+  --bg:#F0C8A0;--bg-soft:#E8B88E;--surface:#F7DEC6;--surface-2:#E8B88E;
+  --border:rgba(26,26,26,.22);--border-strong:rgba(26,26,26,.48);
+  --text-1:#1A1A1A;--text-2:#3F3020;--text-3:#5C4632;
+  --accent:#9E3410;--accent-2:#D4682F;--accent-3:#8A5A3A;
+  --radius:18px;--radius-sm:12px;--radius-lg:26px;
+  --shadow:none;--shadow-lg:none;
+  --font-display:'Archivo Black','Noto Sans SC',sans-serif;
+  --font-body:'Space Grotesk','Noto Sans SC',sans-serif;
+  --chart-1:var(--text-1);--chart-2:var(--accent);--chart-3:var(--accent-2);--chart-4:var(--accent-3);
+  font-family:var(--font-body);
+}
+.tpl-indie-launch .slide{padding:80px 96px;justify-content:center;gap:0;background:var(--bg)}
+.tpl-indie-launch .slide > *{position:relative;z-index:1}
+
+/* ── typography ─────────────────────────────────────────────────────── */
+.tpl-indie-launch .h1{font-family:var(--font-display);font-size:72px;line-height:1.16;font-weight:400;letter-spacing:-.018em;color:var(--text-1);max-width:18ch}
+.tpl-indie-launch .h2{font-family:var(--font-display);font-size:54px;line-height:1.16;font-weight:400;letter-spacing:-.015em;color:var(--text-1);max-width:24ch}
+.tpl-indie-launch .title-main{font-family:var(--font-display);font-size:88px;line-height:1.12;font-weight:400;letter-spacing:-.02em;color:var(--text-1);max-width:15ch}
+.tpl-indie-launch .closing-big{font-family:var(--font-display);font-size:88px;line-height:1.12;font-weight:400;letter-spacing:-.02em;color:var(--text-1);margin:0}
+.tpl-indie-launch .subtitle{font-size:22px;line-height:1.6;color:var(--text-2);max-width:46ch;margin:24px 0 0}
+.tpl-indie-launch .body-text{font-size:19px;line-height:1.7;color:var(--text-2);max-width:44ch;margin:0}
+.tpl-indie-launch .section-label{font-family:var(--font-display);font-size:14px;letter-spacing:.18em;text-transform:uppercase;color:var(--accent);margin:0 0 16px}
+.tpl-indie-launch .date-large{font-family:var(--font-display);font-size:22px;letter-spacing:.08em;color:var(--accent);margin:0 0 32px}
+.tpl-indie-launch .mt-s{margin-top:12px}
+.tpl-indie-launch .mt-m{margin-top:24px}
+.tpl-indie-launch .mt-l{margin-top:40px}
+
+/* ── big statement + doodles ────────────────────────────────────────── */
+.tpl-indie-launch .big-statement{font-family:var(--font-display);font-size:48px;line-height:1.2;font-weight:400;letter-spacing:-.012em;color:var(--text-1);max-width:28ch;margin:0}
+.tpl-indie-launch .body-columns{display:grid;grid-template-columns:1fr 1fr;gap:48px;max-width:1400px}
+.tpl-indie-launch .doodle-blob{position:absolute;right:-6%;top:-10%;width:34vw;height:34vw;background:color-mix(in srgb,var(--surface) 70%,var(--bg));border-radius:46% 54% 58% 42%;z-index:0}
+.tpl-indie-launch .doodle-blob-big{position:absolute;left:-8%;bottom:-20%;width:40vw;height:32vw;background:color-mix(in srgb,var(--surface) 55%,var(--bg));border-radius:60% 40% 55% 45%;z-index:0}
+.tpl-indie-launch .doodle-circle{position:absolute;left:6%;top:12%;width:120px;height:120px;border:4px solid var(--accent);border-radius:50%;opacity:.5;z-index:0}
+.tpl-indie-launch .doodle-frame{position:absolute;right:8%;bottom:12%;width:140px;height:100px;border:4px solid var(--border-strong);border-radius:18px;transform:rotate(-6deg);opacity:.5;z-index:0}
+.tpl-indie-launch .doodle-scribble{position:absolute;left:96px;bottom:96px;width:120px;height:60px;z-index:0}
+
+/* ── table of contents ──────────────────────────────────────────────── */
+.tpl-indie-launch .toc-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:24px}
+.tpl-indie-launch .toc-item{display:flex;align-items:center;gap:24px;background:var(--surface);border:2px solid var(--text-1);border-radius:var(--radius);padding:24px 28px}
+.tpl-indie-launch .toc-item .num{font-family:var(--font-display);font-size:26px;color:var(--text-2);line-height:1}
+.tpl-indie-launch .toc-item .label{font-size:19px;line-height:1.35;color:var(--text-1);font-weight:600}
+
+/* ── team ───────────────────────────────────────────────────────────── */
+.tpl-indie-launch .team-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:24px}
+.tpl-indie-launch .team-card{background:var(--surface);border-radius:var(--radius);padding:24px;text-align:center}
+.tpl-indie-launch .avatar{width:96px;height:96px;border-radius:50%;background:color-mix(in srgb,var(--accent) 20%,var(--surface));margin:0 auto 20px}
+.tpl-indie-launch .name{font-size:19px;font-weight:600;color:var(--text-1);margin-bottom:6px}
+.tpl-indie-launch .role{font-size:15px;color:var(--text-2)}
+
+/* ── services ───────────────────────────────────────────────────────── */
+.tpl-indie-launch .services{display:grid;grid-template-columns:repeat(2,1fr);gap:16px}
+.tpl-indie-launch .service-block{display:flex;gap:20px;background:var(--surface);border:2px solid var(--text-1);border-radius:var(--radius);padding:20px 24px}
+.tpl-indie-launch .service-block.filled{background:var(--text-1)}
+.tpl-indie-launch .service-block.filled .block-num,
+.tpl-indie-launch .service-block.filled .block-title,
+.tpl-indie-launch .service-block.filled .block-desc{color:var(--bg)}
+.tpl-indie-launch .block-num{font-family:var(--font-display);font-size:20px;color:var(--text-2);line-height:1.2}
+.tpl-indie-launch .block-title{font-size:19px;font-weight:700;color:var(--text-1);margin-bottom:6px}
+.tpl-indie-launch .block-desc{font-size:15px;line-height:1.5;color:var(--text-2)}
+
+/* ── process ────────────────────────────────────────────────────────── */
+.tpl-indie-launch .timeline-track{display:grid;grid-template-columns:repeat(5,1fr);gap:24px;border-top:3px solid var(--text-1);padding-top:32px}
+.tpl-indie-launch .step-node{width:52px;height:52px;border-radius:50%;border:3px solid var(--text-1);display:flex;align-items:center;justify-content:center;font-family:var(--font-display);font-size:22px;color:var(--text-1);margin-bottom:20px}
+.tpl-indie-launch .step-node.filled{background:var(--accent);border-color:var(--accent);color:var(--bg)}
+.tpl-indie-launch .step-title{font-size:19px;font-weight:700;color:var(--text-1);margin-bottom:8px}
+.tpl-indie-launch .step-desc{font-size:15px;line-height:1.5;color:var(--text-2)}
+
+/* ── big numbers ────────────────────────────────────────────────────── */
+.tpl-indie-launch .stats-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:32px}
+.tpl-indie-launch .stat-num{font-family:var(--font-display);font-size:96px;line-height:1.05;font-weight:400;color:var(--accent);margin-bottom:16px}
+.tpl-indie-launch .stat-label{font-size:17px;line-height:1.55;color:var(--text-2);max-width:34ch}
+
+/* ── gallery ────────────────────────────────────────────────────────── */
+.tpl-indie-launch .gallery{display:grid;grid-template-columns:repeat(4,1fr);gap:24px}
+.tpl-indie-launch .gallery-item{display:flex;flex-direction:column;gap:12px}
+.tpl-indie-launch .gallery-placeholder{display:flex;align-items:center;justify-content:center;height:260px;background:var(--surface);border:2px solid var(--text-1);border-radius:var(--radius);font-family:var(--font-display);font-size:20px;color:var(--text-3)}
+.tpl-indie-launch .gallery-tag{font-size:15px;font-weight:600;color:var(--text-2)}
+
+/* ── chart ──────────────────────────────────────────────────────────── */
+.tpl-indie-launch .chart-header{display:flex;align-items:flex-start;justify-content:space-between;gap:32px}
+.tpl-indie-launch .chart-legend{display:flex;gap:24px;font-size:16px;color:var(--text-2)}
+.tpl-indie-launch .chart-legend .dot{display:inline-block;width:14px;height:14px;vertical-align:middle;margin-right:8px;border-radius:4px}
+.tpl-indie-launch .chart-legend .dot.solid{background:var(--text-1)}
+.tpl-indie-launch .chart-legend .dot.outline{border:3px solid var(--text-1)}
+.tpl-indie-launch .chart-fig{margin:0}
+.tpl-indie-launch .chart-fig svg{width:100%;height:auto;display:block}
+.tpl-indie-launch .chart-note{font-size:14px;color:var(--text-3);margin-top:16px}
+
+/* ── closing ────────────────────────────────────────────────────────── */
+.tpl-indie-launch .contact-block{display:flex;flex-direction:column;gap:10px}
+.tpl-indie-launch .contact-line{font-size:20px;color:var(--text-2)}

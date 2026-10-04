@@ -1,0 +1,102 @@
+/* editorial-essay — 长文社论 / 论文式随笔：深蓝底 + 暖黄衬线，安静、克制、无装饰
+ * 所有规则 scope 在 .tpl-editorial-essay 下。图表颜色只用 token。 */
+
+/* ---------- 设计令牌（对齐主题 ink-vellum） ---------- */
+.tpl-editorial-essay{
+  --bg:#2a3870;--bg-soft:#343f80;--surface:#343f80;--surface-2:#1f2858;
+  --border:rgba(232,216,92,.20);--border-strong:rgba(232,216,92,.38);
+  --text-1:#E8D85C;--text-2:rgba(232,216,92,.62);--text-3:rgba(232,216,92,.32);
+  --accent:#3a7878;--accent-2:#F5E168;--accent-3:#7fa8a8;
+  --good:#5fd0a0;--warn:#F5E168;--bad:#e2725b;
+  --radius:2px;--radius-lg:4px;
+  --shadow:none;--shadow-lg:none;
+  --font-sans:'DM Sans','Noto Sans SC',system-ui,sans-serif;
+  --font-display:'Cormorant Garamond','Noto Serif SC',Georgia,serif;
+  --font-body:'DM Sans','Noto Sans SC',system-ui,sans-serif;
+  --font-mono:'Courier Prime','Courier New',monospace;
+  --fs-h1:84px;
+  --tracking-display:-0.004em;
+  --chart-1:var(--accent-2);--chart-2:var(--accent);--chart-3:var(--text-2);--chart-4:var(--text-3);
+  font-family:var(--font-body);
+  background:var(--bg);
+  color:var(--text-1);
+}
+
+/* ---------- 版面 ---------- */
+.tpl-editorial-essay .slide{
+  padding:80px 128px;display:flex;flex-direction:column;justify-content:center;
+  background:var(--bg);color:var(--text-1)}
+.tpl-editorial-essay .h1{
+  font-family:var(--font-display);font-size:var(--fs-h1);line-height:1.16;
+  font-weight:600;letter-spacing:var(--tracking-display);color:var(--text-1);margin:20px 0 28px;max-width:20ch}
+.tpl-editorial-essay .h2{
+  font-family:var(--font-display);font-size:56px;line-height:1.2;font-weight:600;
+  letter-spacing:var(--tracking-display);color:var(--text-1);margin:18px 0 32px;max-width:26ch}
+.tpl-editorial-essay .kicker{
+  font-family:var(--font-mono);font-size:13px;font-weight:400;letter-spacing:.16em;
+  text-transform:uppercase;color:var(--accent-2)}
+.tpl-editorial-essay .num-tag{
+  font-family:var(--font-mono);font-size:13px;font-weight:400;letter-spacing:.16em;
+  text-transform:uppercase;color:var(--accent-2)}
+.tpl-editorial-essay .lede{
+  font-size:23px;line-height:1.7;color:var(--text-2);max-width:1120px;font-weight:300;margin:0}
+.tpl-editorial-essay .dim{color:var(--text-2)}
+.tpl-editorial-essay .ee-note{
+  font-size:15px;line-height:1.7;color:var(--text-3);border-top:1px solid var(--border);
+  padding-top:16px;margin-top:32px;max-width:1120px}
+
+/* ---------- 封面 / 结束 ---------- */
+.tpl-editorial-essay .ee-cover{justify-content:center;text-align:left}
+.tpl-editorial-essay .deck-footer{
+  color:var(--text-3);font-family:var(--font-mono);font-size:13px;letter-spacing:.08em}
+
+/* ---------- 三个发现 ---------- */
+.tpl-editorial-essay .ee-stats{
+  display:grid;grid-template-columns:repeat(3,1fr);gap:32px;margin-top:8px;max-width:1200px}
+.tpl-editorial-essay .ee-stat{padding:32px 32px 28px}
+.tpl-editorial-essay .ee-stat-val{
+  font-family:var(--font-display);font-size:72px;line-height:1.16;font-weight:600;
+  color:var(--text-1);margin-bottom:16px}
+.tpl-editorial-essay .ee-stat p{font-size:17px;line-height:1.7;margin:0}
+
+/* ---------- 四条规则 ---------- */
+.tpl-editorial-essay .ee-rules{
+  list-style:none;counter-reset:ee-rule;padding:0;margin:8px 0 0;max-width:1000px}
+.tpl-editorial-essay .ee-rules li{
+  counter-increment:ee-rule;position:relative;padding:24px 0 24px 72px;
+  border-bottom:1px solid var(--border);font-size:22px;line-height:1.6;color:var(--text-1)}
+.tpl-editorial-essay .ee-rules li::before{
+  content:counter(ee-rule,decimal-leading-zero);position:absolute;left:0;top:24px;
+  font-family:var(--font-mono);font-size:15px;letter-spacing:.08em;color:var(--accent-2)}
+
+/* ---------- 拉引 ---------- */
+.tpl-editorial-essay .ee-quote-slide{justify-content:center}
+.tpl-editorial-essay .ee-quote{
+  font-family:var(--font-display);font-size:52px;line-height:1.28;font-weight:500;
+  color:var(--text-1);max-width:24ch;margin:24px 0 28px;position:relative}
+.tpl-editorial-essay .ee-quote::before{
+  content:"\201C";font-family:var(--font-display);font-size:120px;line-height:1;
+  color:var(--accent);position:absolute;left:-72px;top:-24px}
+
+/* ---------- 前后对比 ---------- */
+.tpl-editorial-essay .ee-compare{
+  display:grid;grid-template-columns:1fr 1fr;gap:32px;margin-top:8px;max-width:1400px}
+.tpl-editorial-essay .ee-panel{padding:32px 36px}
+.tpl-editorial-essay .ee-panel-tag{
+  font-family:var(--font-mono);font-size:13px;letter-spacing:.14em;text-transform:uppercase;
+  color:var(--accent-3);margin:0 0 16px}
+.tpl-editorial-essay .ee-panel h4{
+  font-family:var(--font-display);font-size:32px;line-height:1.2;font-weight:600;
+  color:var(--text-1);margin:0 0 16px}
+.tpl-editorial-essay .ee-panel p{font-size:17px;line-height:1.7;margin:0}
+.tpl-editorial-essay .ee-mini{list-style:none;padding:0;margin:20px 0 0}
+.tpl-editorial-essay .ee-mini li{
+  font-size:16px;line-height:1.6;color:var(--text-2);padding:8px 0 8px 20px;position:relative}
+.tpl-editorial-essay .ee-mini li::before{
+  content:"—";position:absolute;left:0;color:var(--text-3)}
+
+/* ---------- 图表 ---------- */
+.tpl-editorial-essay .ee-figure{
+  border-top:1px solid var(--border);border-bottom:1px solid var(--border);
+  padding:32px 0;margin-top:8px}
+.tpl-editorial-essay .ee-figure svg{width:100%;height:auto;display:block}

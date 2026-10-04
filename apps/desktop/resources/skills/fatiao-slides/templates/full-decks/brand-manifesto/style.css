@@ -1,0 +1,103 @@
+/* brand-manifesto — press-fire deck (ink black + one fire orange, Barlow 900).
+ * Scoped under .tpl-brand-manifesto; every colour is a var() token so the
+ * press-fire theme skin recolours the whole deck with no markup change. */
+.tpl-brand-manifesto{
+  --bg:#111111;--bg-soft:#1a1a18;--surface:#1a1a18;--surface-2:#232320;
+  --border:rgba(240,236,229,.18);--border-strong:rgba(240,236,229,.34);
+  --text-1:#f0ece5;--text-2:#b4aea3;--text-3:#8c867c;
+  --accent:#e85d26;--accent-2:#f07a45;--accent-3:#8c867c;
+  --good:#4ade80;--warn:#f5c542;--bad:#f87171;
+  --radius:0px;--radius-sm:0px;--radius-lg:4px;
+  --shadow:none;--shadow-lg:none;
+  --font-sans:'Barlow','Inter','Noto Sans SC',sans-serif;
+  --font-display:'Archivo Black','Barlow','Noto Sans SC',sans-serif;
+  --font-body:'Barlow','Inter','Noto Sans SC',sans-serif;
+  font-family:var(--font-body);
+}
+.tpl-brand-manifesto .slide{padding:72px 88px;justify-content:center;background:var(--bg);color:var(--text-1)}
+.tpl-brand-manifesto .h1{font-family:var(--font-display);font-size:104px;line-height:1.12;font-weight:900;letter-spacing:-.03em;color:var(--text-1);margin:0}
+.tpl-brand-manifesto .h2{font-family:var(--font-display);font-size:64px;line-height:1.16;font-weight:900;letter-spacing:-.02em;color:var(--text-1);margin:0}
+.tpl-brand-manifesto .lede{font-size:24px;line-height:1.5;font-weight:400;max-width:44ch}
+.tpl-brand-manifesto .kicker{font-family:var(--font-mono);font-size:15px;font-weight:500;letter-spacing:.16em;text-transform:uppercase;color:var(--accent);margin:0 0 18px}
+.tpl-brand-manifesto .dim{color:var(--text-2)}
+.tpl-brand-manifesto .deck-footer{color:var(--text-3);font-family:var(--font-mono);font-size:14px;letter-spacing:.08em}
+.tpl-brand-manifesto b{font-weight:700}
+/* orange register: the whole slide is the accent */
+.tpl-brand-manifesto .bm-orange{background:var(--accent);color:#111}
+.tpl-brand-manifesto .bm-orange .h1,.tpl-brand-manifesto .bm-orange .h2,.tpl-brand-manifesto .bm-orange h3,.tpl-brand-manifesto .bm-orange h4{color:#111}
+.tpl-brand-manifesto .bm-orange .lede,.tpl-brand-manifesto .bm-orange .dim,.tpl-brand-manifesto .bm-orange p{color:rgba(17,17,17,.78)}
+.tpl-brand-manifesto .bm-orange .kicker,.tpl-brand-manifesto .bm-orange .bm-label{color:#111}
+.tpl-brand-manifesto .bm-orange .bm-num{color:rgba(17,17,17,.28)}
+/* cover */
+.tpl-brand-manifesto .bm-cover{flex-direction:row;align-items:stretch;padding:0}
+.tpl-brand-manifesto .bm-cover-left{flex:1;display:flex;flex-direction:column;justify-content:center;padding:72px 88px}
+.tpl-brand-manifesto .bm-cover-left .h1{font-size:132px}
+.tpl-brand-manifesto .bm-cover-panel{width:30%;background:var(--accent);color:#111;display:flex;flex-direction:column;justify-content:flex-end;padding:56px 40px;gap:10px}
+.tpl-brand-manifesto .bm-meta{font-family:var(--font-mono);font-size:15px;letter-spacing:.14em;text-transform:uppercase;color:rgba(17,17,17,.82);margin:0}
+/* chapter + statement */
+.tpl-brand-manifesto .bm-num{position:absolute;top:48px;left:88px;font-family:var(--font-mono);font-size:22px;letter-spacing:.12em;color:var(--text-3)}
+.tpl-brand-manifesto .bm-label{font-family:var(--font-mono);font-size:15px;letter-spacing:.16em;text-transform:uppercase;color:var(--accent);margin:0 0 20px}
+.tpl-brand-manifesto .bm-chapter{justify-content:center}
+.tpl-brand-manifesto .bm-credit{font-family:var(--font-mono);font-size:15px;letter-spacing:.1em;text-transform:uppercase;color:var(--text-3);margin-top:28px}
+.tpl-brand-manifesto .bm-statement{justify-content:center}
+.tpl-brand-manifesto .bm-statement .h2{font-size:88px}
+/* split + lists */
+.tpl-brand-manifesto .bm-split{display:grid;grid-template-columns:1.4fr 1fr;gap:56px;align-items:center}
+.tpl-brand-manifesto .bm-list{list-style:none;margin:24px 0 0;padding:0;display:flex;flex-direction:column;gap:12px}
+.tpl-brand-manifesto .bm-list li{position:relative;padding-left:26px;font-size:20px;line-height:1.45;color:var(--text-2)}
+.tpl-brand-manifesto .bm-list li::before{content:"/";position:absolute;left:0;font-family:var(--font-mono);font-weight:700;color:var(--accent)}
+.tpl-brand-manifesto .bm-frame{height:520px;border:1px dashed var(--border-strong);background:rgba(255,255,255,.03);display:flex;flex-direction:column;justify-content:space-between;padding:28px}
+.tpl-brand-manifesto .bm-frame-label{font-family:var(--font-mono);font-size:16px;letter-spacing:.14em;text-transform:uppercase;color:var(--text-3)}
+.tpl-brand-manifesto .bm-frame-cap{font-size:16px;color:var(--text-3)}
+/* stats */
+.tpl-brand-manifesto .bm-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:48px;margin-top:32px}
+.tpl-brand-manifesto .bm-stat{border-top:2px solid #111;padding-top:20px}
+.tpl-brand-manifesto .bm-stat .v{font-family:var(--font-display);font-size:76px;font-weight:900;letter-spacing:-.02em;line-height:1;color:#111}
+.tpl-brand-manifesto .bm-stat .k{font-size:22px;line-height:1.3;font-weight:500;margin-top:12px;color:#111}
+.tpl-brand-manifesto .bm-stat .n{font-family:var(--font-mono);font-size:13px;letter-spacing:.1em;text-transform:uppercase;color:rgba(17,17,17,.6);margin-top:12px}
+/* fadelist */
+.tpl-brand-manifesto .bm-fade{display:flex;flex-direction:column;line-height:.94;font-family:var(--font-display);font-size:150px;font-weight:900;letter-spacing:-.03em;color:#111}
+.tpl-brand-manifesto .bm-fade span:nth-child(1){opacity:1}
+.tpl-brand-manifesto .bm-fade span:nth-child(2){opacity:.5}
+.tpl-brand-manifesto .bm-fade span:nth-child(3){opacity:.24}
+.tpl-brand-manifesto .bm-fade-side{position:absolute;right:88px;bottom:96px;text-align:right}
+/* rules */
+.tpl-brand-manifesto .bm-rules{list-style:none;counter-reset:r;margin:40px 0 0;padding:0;display:flex;flex-direction:column;gap:24px;max-width:1300px}
+.tpl-brand-manifesto .bm-rules li{position:relative;padding-left:72px;font-size:30px;line-height:1.35;color:var(--text-1);counter-increment:r}
+.tpl-brand-manifesto .bm-rules li::before{content:counter(r,decimal-leading-zero);position:absolute;left:0;top:2px;font-family:var(--font-mono);font-size:22px;color:var(--accent)}
+.tpl-brand-manifesto .bm-center{align-items:center;text-align:center}
+.tpl-brand-manifesto .bm-quote{font-family:var(--font-display);font-size:62px;font-weight:900;line-height:1.2;letter-spacing:-.02em;color:var(--text-1);max-width:1300px;margin:0}
+/* compare */
+.tpl-brand-manifesto .bm-compare{display:grid;grid-template-columns:.9fr 1.1fr;gap:0;margin-top:32px;border:1px solid var(--border)}
+.tpl-brand-manifesto .bm-cmp-left{padding:48px 56px;border-right:1px solid var(--border)}
+.tpl-brand-manifesto .bm-cmp-right{padding:48px 56px;background:var(--accent);color:#111}
+.tpl-brand-manifesto .bm-cmp-right h3,.tpl-brand-manifesto .bm-cmp-right .bm-cmp-lead{color:#111}
+.tpl-brand-manifesto .bm-cmp-right p,.tpl-brand-manifesto .bm-cmp-right .bm-list li{color:rgba(17,17,17,.8)}
+.tpl-brand-manifesto .bm-cmp-right .bm-list li::before{color:#111}
+.tpl-brand-manifesto .bm-cmp-lead{font-family:var(--font-display);font-size:30px;font-weight:900;margin:0 0 16px;color:var(--text-1)}
+.tpl-brand-manifesto h3{font-size:20px;letter-spacing:.08em;text-transform:uppercase;color:var(--text-3);font-weight:500;margin:0}
+/* charts */
+.tpl-brand-manifesto .bm-chart{margin-top:24px}
+.tpl-brand-manifesto .bm-chart svg{width:100%;height:auto;max-height:420px}
+.tpl-brand-manifesto .bm-note{font-size:15px;color:var(--text-3);margin-top:16px}
+/* flow + loop */
+.tpl-brand-manifesto .bm-flow,.tpl-brand-manifesto .bm-loop{display:grid;grid-template-columns:repeat(4,1fr);gap:24px;margin-top:40px}
+.tpl-brand-manifesto .bm-step{border-top:2px solid currentColor;padding-top:18px}
+.tpl-brand-manifesto .bm-step .s{font-family:var(--font-mono);font-size:20px;color:var(--accent)}
+.tpl-brand-manifesto .bm-step h4{font-family:var(--font-display);font-size:28px;font-weight:900;margin:10px 0 10px;color:var(--text-1)}
+.tpl-brand-manifesto .bm-step p{font-size:18px;line-height:1.4;color:var(--text-2);margin:0}
+.tpl-brand-manifesto .bm-orange .bm-step .s{color:#111}
+/* pyramid */
+.tpl-brand-manifesto .bm-pyramid{display:flex;flex-direction:column;align-items:center;gap:10px;margin-top:32px}
+.tpl-brand-manifesto .bm-pyramid>div{display:flex;align-items:baseline;gap:16px;justify-content:center;border:1px solid var(--border);border-left:3px solid var(--accent);padding:16px 24px}
+.tpl-brand-manifesto .bm-pyramid b{font-family:var(--font-display);font-size:26px;font-weight:900;color:var(--text-1)}
+.tpl-brand-manifesto .bm-pyramid span{font-size:18px;color:var(--text-2)}
+.tpl-brand-manifesto .bm-pyramid .t1{width:38%}.tpl-brand-manifesto .bm-pyramid .t2{width:52%}.tpl-brand-manifesto .bm-pyramid .t3{width:66%}.tpl-brand-manifesto .bm-pyramid .t4{width:82%}.tpl-brand-manifesto .bm-pyramid .t5{width:100%}
+/* timeline */
+.tpl-brand-manifesto .bm-timeline{margin-top:28px;border-left:1px solid var(--border);padding-left:40px;display:flex;flex-direction:column;gap:22px}
+.tpl-brand-manifesto .bm-tl{position:relative}
+.tpl-brand-manifesto .bm-tl::before{content:"";position:absolute;left:-46px;top:8px;width:10px;height:10px;border-radius:50%;background:var(--text-3)}
+.tpl-brand-manifesto .bm-tl.now::before{background:var(--accent)}
+.tpl-brand-manifesto .bm-tl .y{font-family:var(--font-mono);font-size:15px;letter-spacing:.12em;color:var(--accent)}
+.tpl-brand-manifesto .bm-tl h4{font-family:var(--font-display);font-size:26px;font-weight:900;margin:6px 0 6px;color:var(--text-1)}
+.tpl-brand-manifesto .bm-tl p{font-size:18px;line-height:1.4;color:var(--text-2);margin:0}
