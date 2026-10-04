@@ -225,6 +225,35 @@ check(
   'client-js.md documents the assets / net envelopes',
   clientJsDoc.includes('{ok:true, value:Uint8Array}') && /value:\{status, headers, body:Uint8Array\}/.test(clientJsDoc),
 )
+
+// Gaps that shipped silently once already: the per-run permission port
+// (main 2026-09-28) and the live-locale ctx (main 2026-10-04). Both are
+// pack-facing, so both must stay written down.
+{
+  const runtimeSrc = src('main/pluginRuntime.ts')
+  check(
+    'backend-ports.md documents the permissionMode value shape on agentRun / ensureSessionDir',
+    /permissionMode/.test(portsDoc) && /approvals/.test(portsDoc) && /unattended/i.test(portsDoc) &&
+      portsDoc.includes('ensureSessionDir({sessionId, firstMessage?, permissionMode?})'),
+  )
+  check(
+    'pluginRuntime really accepts permissionMode on ensureSessionDir',
+    /provideHostService\('ensureSessionDir'[\s\S]{0,600}permissionMode/.test(runtimeSrc),
+  )
+  check(
+    'backend-ports.md documents the session-dir staging contract for attachments',
+    /absolutePath/.test(portsDoc) && /uploads\//.test(portsDoc) && /relative to the session dir/i.test(portsDoc),
+  )
+  check(
+    'client-js.md documents ctx.settings.locale as a live accessor (never frozen)',
+    /live accessor/i.test(clientJsDoc) && /never re-mounts|never freeze/i.test(clientJsDoc) &&
+      /get locale\(\)/.test(loaderSrc),
+  )
+  check(
+    'backend-ports.md documents the retrieval handler signature',
+    /fn\(sessionId, args\)/.test(portsDoc),
+  )
+}
 check(
   'backend-ports.md documents capability owner resolution',
   portsDoc.includes('Capability owner resolution') && portsDoc.includes('selfImprove') && portsDoc.includes('slug order'),

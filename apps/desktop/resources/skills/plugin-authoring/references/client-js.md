@@ -40,7 +40,7 @@ changes, and a pack reload must not leak listeners).
 | `host.call(method, args)` | **PORT A**: calls a service your `backend.js` registered with `registerService`. Resolves to the raw value; **throws** when the backend answers `{ok:false}`. |
 | `assets.read(relPath)` / `readCache(name)` / `writeCache(name, bytes)` / `deleteCache(name)` | read files inside your own pack dir (jailed, ≤64 MB) and a per-slug 1 GB cache under `plugins-cache/<slug>/`. Resolve the host **envelope**: `{ok:true, value:Uint8Array}` / `{ok:false, message}` — check `res.ok` yourself. For an `<img>`, wrap the bytes: `URL.createObjectURL(new Blob([bytes]))` (copy first if the array came from a pooled IPC buffer, i.e. `byteOffset > 0`). |
 | `net.fetch(url, init)` | HTTP **to loopback only** (`127.0.0.1` / `localhost` / `[::1]`); 15 s, 16 MiB, redirects re-checked per hop. Envelope: `{ok:true, value:{status, headers, body:Uint8Array}}` — or `{ok:false, message}`. The intended bridge to a local daemon your backend spawns. |
-| `settings.locale` | current locale code |
+| `settings.locale` | a **live accessor** (getter) reading the current locale — read it while rendering; see the note under the table. |
 | `fatiao.composer.getDraft()` / `.setDraft(text)` / `.pushAttachment(a)` | drive the composer of the live session (works on both the chat page and the new-task page). |
 | `fatiao.ask.raise({header, question, options, multiSelect?})` / `.result(askId)` | raise the host ask-user UI yourself (same registry as the `ask` pack; owner-passed UIs still prefer `plugin_ask_question`). |
 | `fatiao.system.beep()` / `.playSound({name:'done'|'error'|'notify', volume?})` / `.notify({title, body?, silent?})` | sound/notification helpers. |
@@ -49,6 +49,13 @@ changes, and a pack reload must not leak listeners).
 **Two failure styles — do not mix them up.** `ctx.host.call` (PORT A) **throws** when your backend answers
 `{ok:false}`. `ctx.assets.*` and `ctx.net.fetch` **resolve** the envelope instead, so callers must test
 `res.ok` before touching `res.value` (see `resources/plugins/ddgs/ui/client.js` for a working example).
+
+**`ctx.settings.locale` is a live getter, and the host never re-mounts your half on a language switch**
+(2026-10-04). Compute copy **while rendering** — `t(...)` and a plain `ctx.settings.locale` read inside
+the component body — and never freeze it: no `useState(settings.locale)` seed, no `useMemo` on an empty
+dependency list, no const captured at register time. A frozen string keeps whatever language the pack
+mounted with while the rest of the app switches, which reads to the user as a bug in your plugin (the
+original report: the sidebar entry stayed "Agents" while everything else went Chinese).
 
 Anything the ctx does not cover is still reachable through `window.api.*` (the preload allowlist), e.g.
 `window.api.agentRun({…})` for the host's own "re-run this turn" path (`editLastUser: true`).

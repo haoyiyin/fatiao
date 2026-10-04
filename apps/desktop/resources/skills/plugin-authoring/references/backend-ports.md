@@ -57,7 +57,7 @@ injected globals there.
 | `registerTool(name, fn)` | a tool declared in `tools.json` (`kind:'native'`); duplicates throw. `fn(args, ctx?)` — see `tools-json.md` for the ctx shape. |
 | `registerService(name, fn)` | **PORT A** for your own UI. The name must match `/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/` — a dotted name (`bots.list`) throws **during register()**, which kills the whole pack's tools and services, so keep it camelCase. Duplicates throw. |
 | `registerIpcChannel(channel, handler)` | a dedicated IPC channel; the name **must** start with `<slug>:`. |
-| `registerRetrieval(fn)` | the retrieval brick — `kind:'retrieval'` tools route here. One per pack. |
+| `registerRetrieval(fn)` | **PORT C-adjacent**: the retrieval brick — `kind:'retrieval'` tools route here. `fn(sessionId, args)`; may return an `Observation` (`{ok,value|message}`) or a raw value (the host normalizes). One per pack, main seat only, needs `capabilities.retrieval`. |
 | `onLifecycle(fn)` | `app-ready` / `plugin-enabled` / `plugin-disabled` / `before-quit` / `plugin-uninstalled`. Lifecycle events are **addressed per slug**: disabling one pack never stops another pack's timers. |
 | `onBeforeAgentStart(fn)` / `onAgentSettled(fn)` | per-run hooks in the main seat (the small alternative to PORT B). `before_agent_start` may return `{systemPrompt}` (chained across packs in slug order); `agent_settled` is fire-and-forget after the run. |
 | `emitAgentEvent(event)` | push an agent event into the renderer (no active run → no-op). |
@@ -126,10 +126,15 @@ Notes that save a debugging session:
   serialise their own LLM calls.
 - `agentRun({sessionId, goal, modelOverride?, permissionMode?, attachments?, skillPaths?, callerSlug?})` runs a full agent turn for a session
   (streaming, tools, queue). Use it when you want the app's own chat surface to do the work.
-  `attachments` = `{name, relPath, size?}[]` already staged in the session (`uploads/<name>` layout);
-  the host inlines small text files into the goal, notes the rest by path, and emits them back as
-  `user_message.attachments` (one preview artifact each) — the chat row then renders the same file CARD
-  a composer upload gets, which is why a channel pack passes its inbound files here.
+  `permissionMode` = `{approvals: 'auto' | 'skip'}` — that ONE run's tool-approval policy (omit it and the
+  user's global setting applies). An unattended run must pass `{approvals:'auto'}`: a channel peer or a
+  scheduled job can never answer an approval card, so the pack pre-authorises the turn it starts.
+  `attachments` = `{name, relPath, size?}[]`, staged **by your pack**: write the bytes to
+  `<ensureSessionDir(...).absolutePath>/uploads/<name>` and pass `relPath` **relative to the session dir**
+  (`uploads/<name>`). The host inlines small text files into the goal, appends its own
+  `[附件] name (uploads/…)` note for the rest, and emits the entries back as `user_message.attachments`
+  (one best-effort preview artifact each) — the chat row then renders the same file CARD a composer
+  upload gets, which is why a channel pack passes its inbound files here instead of only naming them.
   `skillPaths` = **the skills this one run may load**, as absolute directory paths. Every entry must
   realpath inside `dataRoot` and be an existing directory; a violation fails the run closed. Semantics:
   `undefined` = the global enabled set (default); `[]` = **this run has no skills at all** (do not fall
@@ -153,11 +158,18 @@ Notes that save a debugging session:
 - `agentCancel({sessionId})` stops that session's active run — same mechanism as the Stop button: the
   native runtime queue is kept, and an unknown/idle session answers `{ok:true, value:{alreadyIdle:true}}`
   instead of throwing.
-- `ensureSessionDir({sessionId, firstMessage?})` creates + broadcasts a session row (this is how a
-  plugin's background work becomes visible in the left task list). `firstMessage` becomes the row title
+- `ensureSessionDir({sessionId, firstMessage?, permissionMode?})` creates + broadcasts a session row (this
+  is how a plugin's background work becomes visible in the left task list) and **returns the row**:
+  `{sessionId, relativeDir, createdDate, folderName, absolutePath, recreated}` — `absolutePath` is the
+  session dir you stage `uploads/<name>` under, and `recreated:true` means the id you asked for was
+  tombstoned and a fresh one was allocated (use the returned id from then on).
+  `firstMessage` becomes the row title
   and is **write-once**: pass it only on the first turn of a conversation, and when that turn has no text
   (a file- or voice-only message) pass a local `YYYYMMDDHHmmss` stamp — an empty string leaves the row
   untitled, which is what the app reserves for "never sent".
+  `permissionMode` (`{approvals:'auto'|'skip'}`) is the run-permission hint that rides the broadcast, so
+  the row a pack creates announces up front the mode the runs it will fire use (it is a hint on the
+  broadcast, not a stored policy — pass the same value to `agentRun`).
 - `setSessionTitle({sessionId, title})` renames an **existing** session row after the fact. The title is
   written only into the session index, and the host rejects an unknown or deleted id with `{ok:false}` —
   this service never creates a session, so it makes an EXISTING row's title follow whatever the pack wants
