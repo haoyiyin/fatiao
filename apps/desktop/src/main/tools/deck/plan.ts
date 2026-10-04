@@ -261,8 +261,9 @@ function firstLine(text: string): string {
 /**
  * Rank the full catalog for a brief. Content leads: categories carrying the
  * brief's style signal come first, then the ones an audience nudges, then every
- * remaining category in canonical order (so all 52 themes stay reachable even
- * when the brief carries no signal at all). Within a category the audience's
+ * remaining category in canonical order (so every theme stays reachable even
+ * when the brief carries no signal at all — the ranking is the full catalog).
+ * Within a category the audience's
  * theme line leads, then catalog order. Themes in `recent` are demoted to the
  * tail; recency order is preserved so callers can rotate on the oldest.
  *
@@ -372,11 +373,19 @@ function readThemeMemory(cwd: string, dataRoot: string | undefined): ThemeMemory
   }
 }
 
-/** Merge-write the user-level theme memory; every failure is swallowed. */
+/**
+ * Merge-write the user-level theme memory; every failure is swallowed.
+ *
+ * `used` is the full LRU history, NOT a fixed window: both callers already bound
+ * it to the catalog size. Truncating it below the catalog size would keep the
+ * `fresh` lookups non-empty forever, so `rotateIn` never runs and the greedy
+ * highest-rank-fresh pick can only reach the top of the ranking (when the
+ * catalog grew past the old 64 cap, 17 themes became permanently unreachable).
+ */
 function writeThemeMemory(cwd: string, dataRoot: string | undefined, memory: ThemeMemory): void {
   const payload = {
     recent: memory.recent.slice(0, THEME_RECENCY),
-    used: memory.used.slice(0, 64),
+    used: memory.used,
   }
   try {
     if (dataRoot) {
@@ -524,7 +533,7 @@ export function pickTheme(
   return { theme, reason, category, source }
 }
 
-/** The catalogs the model may quote: all 52 themes + all 37 families with their `when`. */
+/** The catalogs the model may quote: every theme + all 37 families with their `when`. */
 export function deckCatalog(): { themes: string[]; families: { slug: string; when: string }[] } {
   return {
     themes: listThemes(resolveSkillRoot()),

@@ -14,7 +14,7 @@
  * Plain node ESM; TS loaded through a resolve hook (same as plan.selfcheck).
  */
 import { registerHooks } from 'node:module'
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join as joinPath } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -55,6 +55,16 @@ function tmpCwd() {
 
 const skillRoot = catalog.resolveSkillRoot()
 const themes = catalog.listThemes(skillRoot)
+// Independent source of truth for the catalog size: count the real
+// `assets/themes/*.css` files off disk, never a pinned literal.
+function countThemeFiles(root) {
+  try {
+    return readdirSync(joinPath(root, 'assets', 'themes')).filter((f) => f.endsWith('.css')).length
+  } catch {
+    return 0
+  }
+}
+const realThemeCount = countThemeFiles(skillRoot)
 
 try {
   // ---- build one deck --------------------------------------------------
@@ -132,7 +142,21 @@ try {
     }
   }
   check('all 37 family templates scaffold', allFamiliesOk)
-  check('at least 52 themes are available to scaffold', themes.length === 52)
+  check(
+    `scaffold sees every theme in the real theme directory (${themes.length} == ${realThemeCount})`,
+    themes.length === realThemeCount && realThemeCount > 0,
+  )
+  // Negative control: the gate must track the directory, so a root with fewer
+  // theme files fails the same comparison — a future catalog drift goes red.
+  {
+    const fakeRoot = tmpCwd()
+    mkdirSync(joinPath(fakeRoot, 'assets', 'themes'), { recursive: true })
+    writeFileSync(joinPath(fakeRoot, 'assets', 'themes', 'only-one.css'), '', 'utf8')
+    check(
+      'negative control: theme-count gate follows the real directory (temp dir fails)',
+      !(countThemeFiles(fakeRoot) === realThemeCount) && countThemeFiles(fakeRoot) === 1,
+    )
+  }
 
   // The starter must pass the deck's own gates: Q3 caps kickers at 2 per deck, and the
   // eyebrow-bearing families are the reason a 3+ page plan over-spends. Regression guard

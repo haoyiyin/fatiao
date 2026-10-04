@@ -4,13 +4,14 @@
  *   node apps/desktop/src/main/tools/deck/plan.selfcheck.mjs
  *
  * Locks the L3 diversity-v2 contract (plan.ts + catalog.ts):
- *   - catalog: 52 themes / 37 families, every family has a `when`
+ *   - catalog: every theme in the real theme directory / 37 families, every
+ *     family has a `when`
  *   - planPages: >= 6 distinct families, no repeats, no adjacent repeat,
  *     adjacent density differs, cover first / closing last
  *   - same cwd twice differs; different audiences differ
  *   - pickTheme: content-driven + user-level memory (`dataRoot`), returns
  *     `{theme, reason, category, source}`, same-audience walk differs across
- *     sessions, audiences differ, all 52 themes reachable over a cycle
+ *     sessions, audiences differ, every catalog theme reachable over a cycle
  *   - old `.deck-style.json` format (`{"recent":[...]}`) is still read
  *
  * Plain node ESM; TS is loaded through a resolve hook that appends `.ts`
@@ -18,7 +19,7 @@
  */
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join as joinPath } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -56,6 +57,21 @@ function tmpCwd() {
 const DENSITY = new Map(catalog.FAMILIES.map((f) => [f.slug, f.density]))
 const SLUGS = new Set(catalog.FAMILIES.map((f) => f.slug))
 
+// Independent source of truth for the catalog size: count the real
+// `assets/themes/*.css` files off disk, never a pinned literal.
+const skillRoot = catalog.resolveSkillRoot()
+function countThemeFiles(root) {
+  try {
+    return readdirSync(joinPath(root, 'assets', 'themes')).filter((f) => f.endsWith('.css')).length
+  } catch {
+    return 0
+  }
+}
+const realThemeCount = countThemeFiles(skillRoot)
+function themeCountGate(root, reported) {
+  return reported === countThemeFiles(root)
+}
+
 function adjacentDensityDiffer(entries) {
   for (let i = 1; i < entries.length; i++) {
     if (DENSITY.get(entries[i - 1].family) === DENSITY.get(entries[i].family)) return false
@@ -71,8 +87,25 @@ function hasAdjacentRepeat(entries) {
 
 try {
   // ---- catalog ---------------------------------------------------------
+  // Theme counts are DERIVED from the real theme directory (the catalog grew
+  // 52 -> 86 once and the old hand-pinned numbers rotted).
   const cat = plan.deckCatalog()
-  check('catalog themes = 52', cat.themes.length === 52)
+  check(
+    `catalog themes match the theme directory (${cat.themes.length} == ${realThemeCount})`,
+    themeCountGate(skillRoot, cat.themes.length),
+  )
+  check(`listThemes() reads exactly the real theme files (${catalog.listThemes(skillRoot).length})`, catalog.listThemes(skillRoot).length === realThemeCount)
+  // Negative control: the gate must track the directory, so a root with fewer
+  // theme files fails the same comparison — a future catalog drift goes red.
+  {
+    const fakeRoot = tmpCwd()
+    mkdirSync(joinPath(fakeRoot, 'assets', 'themes'), { recursive: true })
+    writeFileSync(joinPath(fakeRoot, 'assets', 'themes', 'only-one.css'), '', 'utf8')
+    check(
+      'negative control: theme-count gate follows the real directory (temp dir fails)',
+      !themeCountGate(fakeRoot, cat.themes.length) && countThemeFiles(fakeRoot) === 1,
+    )
+  }
   check('catalog families = 37', cat.families.length === 37)
   check('every family has a `when`', cat.families.every((f) => typeof f.when === 'string' && f.when.length > 4))
   check('family slugs unique', new Set(cat.families.map((f) => f.slug)).size === 37)
@@ -134,20 +167,20 @@ try {
     ['content', 'memory-rotation', 'audience'].includes(pick1.source),
   )
   check('same audience advances the theme (shared dataRoot)', pick1.theme !== pick2.theme)
-  check('reason names the 52-theme catalog', /52 themes/.test(pick1.reason))
+  check(`reason names the ${cat.themes.length}-theme catalog`, pick1.reason.includes(`from ${cat.themes.length} themes`))
   check('reason never claims a "weighted rank"', !/weighted rank/.test(pick1.reason))
 
   const themeTech = plan.pickTheme({ brief: 'x', audience: 'tech-share' }, { cwd: tmpCwd(), dataRoot: tmpCwd() })
   const themeExec = plan.pickTheme({ brief: 'x', audience: 'exec' }, { cwd: tmpCwd(), dataRoot: tmpCwd() })
   check('different audiences pick different themes', themeTech.theme !== themeExec.theme)
 
-  // ---- all 52 themes reachable over a cycle (one shared dataRoot) -----
+  // ---- every catalog theme reachable over a cycle (one shared dataRoot) -----
   const reachRoot = tmpCwd()
   const reachable = new Set()
-  for (let i = 0; i < 52; i++) {
+  for (let i = 0; i < cat.themes.length; i++) {
     reachable.add(plan.pickTheme({ brief: 'walk', audience: 'academic' }, { cwd: tmpCwd(), dataRoot: reachRoot }).theme)
   }
-  check('all 52 themes reachable over a cycle', reachable.size === 52)
+  check(`all ${cat.themes.length} themes reachable over a cycle`, reachable.size === cat.themes.length)
 
   // ---- rememberTheme: an explicit (caller-supplied) theme enters rotation ----
   // The bug: a caller-pinned slug was reported as "chosen by the user" and never

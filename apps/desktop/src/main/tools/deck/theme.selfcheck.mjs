@@ -11,16 +11,16 @@
  *   2. two different briefs (dark-tech vs 小红书) -> different CATEGORIES
  *   3. same dataRoot + fresh empty cwd, 5 calls -> NOT all the same theme
  *      (cross-session memory works) and the memory file lives under dataRoot
- *   4. all 52 themes are reachable across diverse briefs (no unreachable theme)
+ *   4. every catalog theme is reachable across diverse briefs (no unreachable theme)
  *   5. `reason` never says "weighted rank" (the old misleading copy is gone)
  *   6. a neutral brief does NOT default to the fixed `poster-acid`
  *
- * Runs against the REAL skill assets (`assets/themes/*.css`, 52 files).
- * Plain node ESM; TS loaded through a resolve hook that appends `.ts`.
+ * Runs against the REAL skill assets and derives the catalog size from
+ * `assets/themes/*.css` (never a pinned literal). Plain node ESM; TS loaded through a resolve hook that appends `.ts`.
  * No Electron, no network.
  */
 import { registerHooks } from 'node:module'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join as joinPath } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -88,9 +88,34 @@ const DIVERSE_BRIEFS = [
 ]
 
 const allThemes = catalog.listThemes(catalog.resolveSkillRoot())
+// Independent source of truth for the catalog size: count the real
+// `assets/themes/*.css` files off disk, never a pinned literal.
+const themeSkillRoot = catalog.resolveSkillRoot()
+function countThemeFiles(root) {
+  try {
+    return readdirSync(joinPath(root, 'assets', 'themes')).filter((f) => f.endsWith('.css')).length
+  } catch {
+    return 0
+  }
+}
+const realThemeCount = countThemeFiles(themeSkillRoot)
 
 try {
-  check('theme catalog reads all 52 real theme files', allThemes.length === 52)
+  check(
+    `theme catalog reads all real theme files (${allThemes.length} == ${realThemeCount})`,
+    allThemes.length === realThemeCount && allThemes.length > 0,
+  )
+  // Negative control: the count gate must track the directory, so a root with
+  // fewer theme files fails the same comparison — a future catalog drift goes red.
+  {
+    const fakeRoot = tmpDir('fatiao-deck-theme-fake-')
+    mkdirSync(joinPath(fakeRoot, 'assets', 'themes'), { recursive: true })
+    writeFileSync(joinPath(fakeRoot, 'assets', 'themes', 'only-one.css'), '', 'utf8')
+    check(
+      'negative control: theme-count gate follows the real directory (temp dir fails)',
+      !(countThemeFiles(fakeRoot) === allThemes.length) && countThemeFiles(fakeRoot) === 1,
+    )
+  }
 
   // ---- 1. deterministic for the same (brief, audience, empty memory) ---
   {
@@ -168,7 +193,7 @@ try {
     check('theme memory is NOT written into the session cwd', !existsSync(joinPath(bareCwd, '.deck-style.json')))
   }
 
-  // ---- 4. all 52 themes reachable across diverse briefs ---------------
+  // ---- 4. every catalog theme reachable across diverse briefs ---------
   {
     const root = tmpDataRoot()
     const reachable = new Set()
@@ -179,7 +204,7 @@ try {
     }
     const unreachable = allThemes.filter((t) => !reachable.has(t))
     check(
-      `all 52 themes reachable under diverse briefs (${reachable.size}/52)`,
+      `all ${allThemes.length} themes reachable under diverse briefs (${reachable.size}/${allThemes.length})`,
       reachable.size === allThemes.length,
     )
     if (unreachable.length) console.log(`      unreachable: ${unreachable.join(', ')}`)
