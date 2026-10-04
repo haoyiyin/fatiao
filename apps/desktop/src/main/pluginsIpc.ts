@@ -6,11 +6,8 @@ import {
   listEnabledPluginUi,
   listEnabledPluginMetas,
   pluginsRoot,
-  PluginRow,
-  PluginDetail,
-  PluginConfig,
-  EnabledPluginUi,
 } from './pluginsStore'
+import type { PluginRow, PluginDetail, PluginConfig, EnabledPluginUi } from './pluginsStore'
 import { readPluginManifestFile } from './pluginManifest'
 import { collectEnabledPluginLocales } from './pluginLocales'
 import {

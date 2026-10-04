@@ -95,17 +95,28 @@ try {
   failed++
 }
 {
-  // The host must never satisfy these specifiers: with no `vendor/node_modules`
-  // the bare lookup has to fail even though the host repo has other packages.
-  const packRequire = createRequire(join(PACK, 'kb-node', '_probe.cjs'))
-  let leaked = false
+  // The hook in vendor.cjs rewrites a bare specifier ONLY for requiring files that live
+  // under <pack>/vendor, which is what makes onnxruntime-node's own internal
+  // require('onnxruntime-common') land on the pack copy. Assert THAT mechanism, not the
+  // host tree's contents: the app itself depends on these packages during development
+  // (they are excluded from the packaged build), so a bare require from <pack>/kb-node/
+  // legitimately walks up into the repo's node_modules and is not a pack leak.
+  const inVendor = createRequire(join(vendor.vendorDir, '_probe.cjs'))
+  const resolvedFromVendor = inVendor.resolve('onnxruntime-node')
+  check('bare require() from vendor/ resolves to the PACK copy (scoped rewrite)',
+    resolvedFromVendor.startsWith(vendor.vendorDir), resolvedFromVendor)
+
+  // ...and prove the rewrite is SCOPED: from a pack module outside vendor/ the hook must
+  // not redirect into the pack (it either throws or lands outside vendor/, never inside).
+  const inPackModule = createRequire(join(PACK, 'kb-node', '_probe.cjs'))
+  let packResolved
   try {
-    packRequire('onnxruntime-node')
-    leaked = true
+    packResolved = inPackModule.resolve('onnxruntime-node')
   } catch {
-    leaked = false
+    packResolved = 'THROWS'
   }
-  check('bare require("onnxruntime-node") does NOT resolve from the pack', !leaked)
+  check('the vendor rewrite is scoped to vendor/ (no effect outside it)',
+    packResolved === 'THROWS' || !String(packResolved).startsWith(vendor.vendorDir), packResolved)
 }
 
 // ── index.mjs facade ────────────────────────────────────────────────────────
