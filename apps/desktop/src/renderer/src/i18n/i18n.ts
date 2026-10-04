@@ -1192,14 +1192,16 @@ export function t(
   vars?: Record<string, string | number>,
 ): string {
   let str: string | undefined = overlay.get(locale)?.get(key)
-  if (str === undefined) str = overlay.get('zh')?.get(key)
-  // Locale-matched overlay lookup: consult the requested locale's BASE dict
-  // before any cross-locale (en-only plugin) overlay, so an en-only overlay can
-  // never beat the built-in zh base dict for zh users.
+  // Locale-matched base-dict lookup: consult the requested locale's BASE dict
+  // (zh for zh users, en for everyone else) BEFORE any cross-locale overlay, so
+  // (a) an en-only overlay can never beat the built-in zh base dict for zh users
+  // and (b) non-zh locales pick the pack's English string instead of falling into
+  // the zh overlay. There is deliberately NO overlay('zh') fallback step: such a
+  // zh bridge makes ja/ko/ru/vi/ar/es show Chinese plugin labels when a pack only
+  // ships zh+en (automation / knowledge nav labels).
   const base = (locale === 'zh' ? zh : en) as Record<string, string>
   if (str === undefined && key in base) str = base[key]
   if (str === undefined) str = overlay.get('en')?.get(key)
-  if (str === undefined) str = base[key]
   if (str === undefined) return key
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {

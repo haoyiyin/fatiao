@@ -144,14 +144,39 @@ unsub()
 registerLocaleStrings('de', { c: 'c' })
 check('unsubscribe stops firing', fired === 1)
 
-// ── plugin-namespace fallback: locale without plugin zh/en overlay falls back zh overlay ──
+// ── plugin-namespace fallback: a pack that only ships zh+en must resolve to its
+// EN string for every non-zh locale, never to the zh overlay. The old chain had
+// an overlay('zh') bridge, so ja/ko/ru/vi/ar/es rendered Chinese nav labels. ──
 resetLocaleOverlays()
 registerLocaleStrings('zh', { 'plugin.knowledge.nav.label': '知识库' })
 registerLocaleStrings('en', { 'plugin.knowledge.nav.label': 'Knowledge Base' })
-check("t('ja', plugin key) falls back to zh overlay", t('ja', 'plugin.knowledge.nav.label') === '知识库')
+check(
+  "t('ja', plugin key) uses en overlay, NOT zh overlay (fix: no zh bridge)",
+  t('ja', 'plugin.knowledge.nav.label') === 'Knowledge Base',
+)
 check("t('en', plugin key) uses en overlay", t('en', 'plugin.knowledge.nav.label') === 'Knowledge Base')
 // host key missing in ja overlay still falls back to en dict (existing behavior)
 check("t('ja', 'nav.settings') falls back en dict (legacy behavior kept)", t('ja', 'nav.settings') === t('en', 'nav.settings'))
+
+// ── non-zh locale + zh/en pack overlay: English wins for both plugin and host
+// keys; the zh overlay must never leak into a non-zh locale. ──
+resetLocaleOverlays()
+registerLocaleStrings('zh', { 'plugin.automation.nav.label': '自动化', 'nav.settings': 'ZH_OVERLAY' })
+registerLocaleStrings('en', { 'plugin.automation.nav.label': 'Automation' })
+check(
+  "t('ja', automation nav label) = pack EN string, not zh '自动化'",
+  t('ja', 'plugin.automation.nav.label') === 'Automation',
+)
+check(
+  "t('zh', automation nav label) still = zh '自动化'",
+  t('zh', 'plugin.automation.nav.label') === '自动化',
+)
+// ja-side counterpart of the zh base invariant: with a zh overlay present, a
+// non-zh locale must resolve the host key via the en base dict, not the zh overlay.
+check(
+  "t('ja','nav.settings') ignores the zh overlay (uses en base dict)",
+  t('ja', 'nav.settings') === t('en', 'nav.settings') && t('ja', 'nav.settings') !== 'ZH_OVERLAY',
+)
 
 // ── locale-matched overlay lookup: an en-only overlay must NOT beat the zh base ──
 // ── dict for zh users (mixed-language UI fix).                                 ──
