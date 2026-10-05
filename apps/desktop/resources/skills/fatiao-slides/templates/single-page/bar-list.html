@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="arctic-cool">
+<head>
+<meta charset="utf-8"><title>Bar List — html-ppt</title>
+<link rel="stylesheet" href="../../assets/fonts.css">
+<link rel="stylesheet" href="../../assets/base.css">
+<link rel="stylesheet" id="theme-link" href="../../assets/themes/arctic-cool.css">
+</head>
+<body class="single">
+<div class="deck">
+  <section class="slide is-active" data-family="bar-list" data-title="Bar List">
+  <p class="kicker" data-slot="kicker">Ranking · 本季数据</p>
+  <div class="row" style="align-items:flex-end;gap:64px;margin-top:16px">
+    <div style="flex:1;min-width:0">
+      <h2 class="h2" data-slot="heading">四条口径，一条比一条低</h2>
+      <p class="lede" data-slot="lede" style="max-width:44ch">同一批样本按不同口径排名；长度只表示相对量级，绝对值写在右侧。</p>
+    </div>
+    <div style="flex:0 0 320px;text-align:right">
+      <div class="mono" data-slot="hero" style="font-size:120px;line-height:1.15;padding-bottom:0.06em;padding-right:0.12em;font-weight:800;letter-spacing:-0.03em;color:var(--accent);white-space:nowrap">82.4</div>
+      <p class="dim2" data-slot="hero-label" style="margin:0;font-size:14px;letter-spacing:.1em">最高分 · 主口径</p>
+    </div>
+  </div>
+  <div class="stack" data-chart style="gap:24px;margin-top:40px;flex:1;min-height:0">
+    <div class="row" style="gap:24px;align-items:center">
+      <span class="dim" data-slot="row-1-label" style="flex:0 0 220px;font-size:16px">主口径 · 全样本</span>
+      <div style="flex:1;min-width:0;height:12px;border-radius:999px;background:var(--surface-2);overflow:hidden"><i style="display:block;height:100%;width:100%;border-radius:999px;background:var(--accent)"></i></div>
+      <span class="mono" data-slot="row-1-value" style="flex:0 0 96px;text-align:right;font-size:20px;font-weight:700">82.4</span>
+    </div>
+    <div class="row" style="gap:24px;align-items:center">
+      <span class="dim" data-slot="row-2-label" style="flex:0 0 220px;font-size:16px">去重后 · 老用户</span>
+      <div style="flex:1;min-width:0;height:12px;border-radius:999px;background:var(--surface-2);overflow:hidden"><i style="display:block;height:100%;width:78%;border-radius:999px;background:var(--accent-2)"></i></div>
+      <span class="mono" data-slot="row-2-value" style="flex:0 0 96px;text-align:right;font-size:20px;font-weight:700">63.9</span>
+    </div>
+    <div class="row" style="gap:24px;align-items:center">
+      <span class="dim" data-slot="row-3-label" style="flex:0 0 220px;font-size:16px">移动端</span>
+      <div style="flex:1;min-width:0;height:12px;border-radius:999px;background:var(--surface-2);overflow:hidden"><i style="display:block;height:100%;width:58%;border-radius:999px;background:var(--accent-2)"></i></div>
+      <span class="mono" data-slot="row-3-value" style="flex:0 0 96px;text-align:right;font-size:20px;font-weight:700">48.1</span>
+    </div>
+    <div class="row" style="gap:24px;align-items:center">
+      <span class="dim" data-slot="row-4-label" style="flex:0 0 220px;font-size:16px">新注册</span>
+      <div style="flex:1;min-width:0;height:12px;border-radius:999px;background:var(--surface-2);overflow:hidden"><i style="display:block;height:100%;width:38%;border-radius:999px;background:var(--accent-2)"></i></div>
+      <span class="mono" data-slot="row-4-value" style="flex:0 0 96px;text-align:right;font-size:20px;font-weight:700">31.0</span>
+    </div>
+  </div>
+  <p class="dim2" data-slot="source" style="margin:24px 0 0;font-size:14px">口径：同一自然月内去重，n=842。来源：产品埋点 2026-08。</p>
+</section>
+</div>
+<script src="../../assets/runtime.js"></script>
+</body></html>

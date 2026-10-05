@@ -1,0 +1,179 @@
+{
+  "family": "principles-grid",
+  "template": "templates/single-page/principles-grid.html",
+  "slots": [
+    {
+      "id": "kicker",
+      "required": false,
+      "kind": "text",
+      "max_chars": 25,
+      "max_lines": 1,
+      "role": "eyebrow",
+      "token": "--text-3"
+    },
+    {
+      "id": "heading",
+      "required": true,
+      "kind": "text",
+      "max_chars": 20,
+      "max_lines": 1,
+      "role": "headline",
+      "token": "--text-1"
+    },
+    {
+      "id": "principle-1-title",
+      "required": true,
+      "kind": "text",
+      "max_chars": 22,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "principle-1-body",
+      "required": false,
+      "kind": "text",
+      "max_chars": 44,
+      "max_lines": 1,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "principle-2-title",
+      "required": true,
+      "kind": "text",
+      "max_chars": 22,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "principle-2-body",
+      "required": false,
+      "kind": "text",
+      "max_chars": 44,
+      "max_lines": 1,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "principle-3-title",
+      "required": true,
+      "kind": "text",
+      "max_chars": 22,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "principle-3-body",
+      "required": false,
+      "kind": "text",
+      "max_chars": 44,
+      "max_lines": 1,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "principle-4-title",
+      "required": true,
+      "kind": "text",
+      "max_chars": 22,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "principle-4-body",
+      "required": false,
+      "kind": "text",
+      "max_chars": 44,
+      "max_lines": 1,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "principle-5-title",
+      "required": true,
+      "kind": "text",
+      "max_chars": 22,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "principle-5-body",
+      "required": false,
+      "kind": "text",
+      "max_chars": 44,
+      "max_lines": 1,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "principle-6-title",
+      "required": true,
+      "kind": "text",
+      "max_chars": 22,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "principle-6-body",
+      "required": false,
+      "kind": "text",
+      "max_chars": 44,
+      "max_lines": 1,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "principle-7-title",
+      "required": true,
+      "kind": "text",
+      "max_chars": 22,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "principle-7-body",
+      "required": false,
+      "kind": "text",
+      "max_chars": 44,
+      "max_lines": 1,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "principle-8-title",
+      "required": true,
+      "kind": "text",
+      "max_chars": 22,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "principle-8-body",
+      "required": false,
+      "kind": "text",
+      "max_chars": 44,
+      "max_lines": 1,
+      "role": "support",
+      "token": "--text-2"
+    }
+  ],
+  "counts": {
+    "principles": {
+      "min": 4,
+      "max": 8,
+      "default": 8
+    }
+  },
+  "capacity": {
+    "fill_ratio_min": 0.2,
+    "fill_ratio_max": 0.9
+  }
+}

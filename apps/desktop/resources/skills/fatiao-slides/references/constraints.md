@@ -255,7 +255,7 @@ first — that is how `.w > .bar` and the empty-span bar are read): a 3-card row
 plus a label `<span>`, an `<img>` plus an overlay `<div>`). A sibling that is not a candidate (an axis label `<span>`, a
 caption `<p>`/`<h3>`, a
 `<div class="legend">`) is ignored instead of hiding the bars; the bars themselves must be **adjacent**
-siblings, so a meter list that interleaves every bar with its label row (the shipped `chart-pie.html`) reads as
+siblings, so a meter list that interleaves every bar with its label row reads as
 a meter and is left alone. **Only the offsets separate groups**: `top`/`left`/`right`/`bottom` (a composition
 of differently-placed decoration blocks is not a bar chart); the `inset` shorthand expands to those four
 longhands, so an `inset`-spelled composition separates groups exactly like its longhand spelling; every other declaration — padding, `order`,
@@ -274,7 +274,7 @@ Charts must be **inline SVG** built from the data, per `references/graphics.md` 
 HTML beside it, `role="img"` + `aria-label` carrying the sentence. A layout that intentionally looks like
 bars but is not data (decoration, a meter, a logo) can be marked with `data-chart` on the figure or any
 ancestor. A slide that already ships the values in a real `<table>` is not flagged — the numbers are in the
-export, and the divs are illustration (the shipped `chart-line.html` is exactly that shape). The exemption
+export, and the divs are illustration (a legacy div-bar page that also ships a real table is exactly that shape). The exemption
 needs a table that actually holds cell text and that Chromium actually renders: comments, `<script>`/`<style>`
 bodies and inert `<template>` content are stripped before the table is looked for, so an empty
 `<table></table>`, a

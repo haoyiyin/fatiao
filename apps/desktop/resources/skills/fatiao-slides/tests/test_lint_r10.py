@@ -102,7 +102,7 @@ check("--fix-plan path is exercised by the plain run too", fix_plan.returncode =
 
 # ── 2. the shipped single-page templates all still pass ──────────────────
 templates = sorted((ROOT / "templates" / "single-page").glob("*.html"))
-check("the single-page corpus is still 54 templates", len(templates) >= 54, str(len(templates)))
+check("the single-page corpus is still 80 templates", len(templates) >= 80, str(len(templates)))
 templates_run = run(*templates)
 failing = [line for line in templates_run.stdout.split("\n") if line.startswith("FAIL")]
 check("all single-page templates pass lint", templates_run.returncode == 0 and not failing,
@@ -204,8 +204,9 @@ chart_table.write_text(
 )
 check("bars beside a data table are illustration, not a violation", run(chart_table).returncode == 0,
       run(chart_table).stdout[-200:])
-check("the legacy chart-line template still passes (table + illustration bars)",
-      run(ROOT / "templates" / "single-page" / "chart-line.html").returncode == 0)
+# The shipped `chart-line.html` (table + illustration bars) was retired in the D6 heritage
+# triage (its `<style>` block cannot survive composition); the synthetic `chart_table` case
+# above is the same shape and carries the rule.
 
 # ── 5. inline-style behaviour is unchanged ───────────────────────────────
 inline = tmp / "inline.html"
@@ -1365,7 +1366,7 @@ q3_grid_ok.write_text('<!doctype html><html><head></head><body><div class="deck"
                       '</div></body></html>', encoding="utf-8")
 check("Q3 allows a single equal-card grid (not on page 2)",
       run(q3_grid_ok).returncode == 0, run(q3_grid_ok).stdout)
-tenv = tmp / "templates" / "full-decks" / "dup" / "index.html"
+tenv = tmp / "templates" / "single-page" / "dup.html"
 tenv.parent.mkdir(parents=True, exist_ok=True)
 tenv.write_text(Q3_VIOLATION, encoding="utf-8")
 check("Q3 is exempt for the skill's own templates/ catalog (check_consistency owns it)",

@@ -1,17 +1,23 @@
 /**
- * deck/preview — theme cover rendering (Lane L3).
+ * deck/preview — theme cover rendering (Lane L3 / D1).
  *
- * The picker flow needs a picture per theme BEFORE the user commits: read the
- * shipped `templates/single-page/cover-split.html`, inline `fonts.css` +
+ * The picker flow needs a cover per theme BEFORE the user commits. `buildCoverHtml`
+ * reads the shipped `templates/single-page/cover-split.html`, inlines `fonts.css` +
  * `base.css` + the theme's own css so the page is a single self-contained file
- * (no `<link>`, no external request — the renderer must not fetch anything),
- * stamp `data-theme` + `data-family="cover-split"`, and capture one 1920x1080
- * PNG per theme with the same offscreen Electron path the deck renderer uses
- * (`render.ts`'s `capturePagePng`).
+ * (no `<link>`, no external request), and stamps `data-theme` +
+ * `data-family="cover-split"`.
+ *
+ * Two output formats, selected by `format`:
+ *   - `'html'` (DEFAULT, user decision 2026-10-05): write `<outDir>/preview/<slug>.html`.
+ *     No renderer, no Electron, ~instant — the caller sends each file as an HTML card
+ *     and the slides editor previews it. This is the product path.
+ *   - `'png'`: the original lane-L3 behaviour — capture one 1920x1080 PNG per theme with
+ *     the offscreen Electron path (`render.ts`'s `capturePagePng`). Kept for unattended /
+ *     image-only uses (`preferFile` cards); needs Electron.
  *
  * Plain data + node:fs + the render helper. No Electron import at module top
  * level, so this file is importable (and `buildCoverHtml` unit-testable) under
- * plain node.
+ * plain node — the HTML half runs everywhere.
  */
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -25,11 +31,17 @@ export interface CoverCanvas {
 
 export const COVER_CANVAS: CoverCanvas = { w: 1920, h: 1080 }
 
+/** The two preview outputs. `'html'` is the default product path. */
+export type PreviewFormat = 'html' | 'png'
+
+export const DEFAULT_PREVIEW_FORMAT: PreviewFormat = 'html'
+
 export interface ThemeCover {
   theme: string
-  /** Absolute path of the written PNG. */
-  png: string
+  /** Absolute path of the written preview file (`<slug>.html` or `<slug>.png`). */
+  path: string
   bytes: number
+  format: PreviewFormat
 }
 
 /** The cover family every preview is built from. */
@@ -91,18 +103,20 @@ export class PreviewEngineUnavailable extends Error {
 }
 
 /**
- * Render one 1920x1080 cover PNG per theme into `<outDir>/preview/<theme>.png`.
+ * Write one cover per theme into `<outDir>/preview/<theme>.html|.png`.
  *
  * Fail-closed: every theme is validated (known slug + readable css) BEFORE any
- * file is written, so a typo cannot leave half a preview set behind. Returns the
- * written PNG path (absolute) and its byte count per theme.
+ * file is written, so a typo cannot leave half a preview set behind. The PNG
+ * format additionally requires Electron; the HTML format never touches it.
+ * Returns the absolute path, byte count and format per theme.
  */
 export async function renderThemeCovers(
   themes: string[],
-  opts: { skillRoot: string; outDir: string; canvas?: CoverCanvas },
+  opts: { skillRoot: string; outDir: string; canvas?: CoverCanvas; format?: PreviewFormat },
 ): Promise<ThemeCover[]> {
   const { skillRoot, outDir } = opts
   const canvas = opts.canvas ?? COVER_CANVAS
+  const format = opts.format ?? DEFAULT_PREVIEW_FORMAT
   if (!themes.length) throw new Error('renderThemeCovers: no themes given')
   for (const theme of themes) {
     if (!SLUG_RE.test(theme)) throw new Error(`renderThemeCovers: invalid theme slug: ${theme}`)
@@ -110,24 +124,33 @@ export async function renderThemeCovers(
       throw new Error(`renderThemeCovers: unknown theme: ${theme}`)
     }
   }
-  const availability = engineAvailable()
-  if (!availability.available) throw new PreviewEngineUnavailable(availability.reason)
+  if (format === 'png') {
+    const availability = engineAvailable()
+    if (!availability.available) throw new PreviewEngineUnavailable(availability.reason)
+  }
 
   const previewDir = join(outDir, 'preview')
   mkdirSync(previewDir, { recursive: true })
   const out: ThemeCover[] = []
   for (const theme of themes) {
     const html = buildCoverHtml(theme, skillRoot)
-    const png = await capturePagePng(html, canvas)
-    if (!png || png.length === 0) throw new PreviewEngineUnavailable('capture produced no PNG')
-    const file = join(previewDir, `${theme}.png`)
-    writeFileSync(file, png)
-    out.push({ theme, png: file, bytes: png.length })
+    if (format === 'png') {
+      const png = await capturePagePng(html, canvas)
+      if (!png || png.length === 0) throw new PreviewEngineUnavailable('capture produced no PNG')
+      const file = join(previewDir, `${theme}.png`)
+      writeFileSync(file, png)
+      out.push({ theme, path: file, bytes: png.length, format })
+      continue
+    }
+    const buf = Buffer.from(html, 'utf8')
+    const file = join(previewDir, `${theme}.html`)
+    writeFileSync(file, buf)
+    out.push({ theme, path: file, bytes: buf.length, format })
   }
   return out
 }
 
-/** True when `renderThemeCovers` can run at all (Electron present). Never throws. */
+/** True when the PNG path of `renderThemeCovers` can run at all (Electron present). Never throws. */
 export function coverRendererAvailable(): { available: boolean; reason?: string } {
   return engineAvailable()
 }

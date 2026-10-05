@@ -1,0 +1,211 @@
+{
+  "family": "card-grid",
+  "template": "templates/single-page/card-grid.html",
+  "slots": [
+    {
+      "id": "kicker",
+      "required": false,
+      "kind": "text",
+      "max_chars": 25,
+      "max_lines": 1,
+      "role": "eyebrow",
+      "token": "--text-3"
+    },
+    {
+      "id": "heading",
+      "required": true,
+      "kind": "text",
+      "max_chars": 22,
+      "max_lines": 2,
+      "role": "headline",
+      "token": "--text-1"
+    },
+    {
+      "id": "lede",
+      "required": false,
+      "kind": "text",
+      "max_chars": 56,
+      "max_lines": 2,
+      "role": "lede",
+      "token": "--text-2"
+    },
+    {
+      "id": "card-1-lead",
+      "required": false,
+      "kind": "text",
+      "max_chars": 6,
+      "max_lines": 1,
+      "role": "value",
+      "token": "--accent"
+    },
+    {
+      "id": "card-1-title",
+      "required": true,
+      "kind": "text",
+      "max_chars": 24,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "card-1-body",
+      "required": true,
+      "kind": "text",
+      "max_chars": 64,
+      "max_lines": 2,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "card-2-lead",
+      "required": false,
+      "kind": "text",
+      "max_chars": 6,
+      "max_lines": 1,
+      "role": "value",
+      "token": "--accent"
+    },
+    {
+      "id": "card-2-title",
+      "required": true,
+      "kind": "text",
+      "max_chars": 24,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "card-2-body",
+      "required": true,
+      "kind": "text",
+      "max_chars": 64,
+      "max_lines": 2,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "card-3-lead",
+      "required": false,
+      "kind": "text",
+      "max_chars": 6,
+      "max_lines": 1,
+      "role": "value",
+      "token": "--accent"
+    },
+    {
+      "id": "card-3-title",
+      "required": true,
+      "kind": "text",
+      "max_chars": 24,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "card-3-body",
+      "required": true,
+      "kind": "text",
+      "max_chars": 64,
+      "max_lines": 2,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "card-4-lead",
+      "required": false,
+      "kind": "text",
+      "max_chars": 6,
+      "max_lines": 1,
+      "role": "value",
+      "token": "--accent"
+    },
+    {
+      "id": "card-4-title",
+      "required": true,
+      "kind": "text",
+      "max_chars": 24,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "card-4-body",
+      "required": true,
+      "kind": "text",
+      "max_chars": 64,
+      "max_lines": 2,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "card-5-lead",
+      "required": false,
+      "kind": "text",
+      "max_chars": 6,
+      "max_lines": 1,
+      "role": "value",
+      "token": "--accent"
+    },
+    {
+      "id": "card-5-title",
+      "required": true,
+      "kind": "text",
+      "max_chars": 24,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "card-5-body",
+      "required": true,
+      "kind": "text",
+      "max_chars": 64,
+      "max_lines": 2,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "card-6-lead",
+      "required": false,
+      "kind": "text",
+      "max_chars": 6,
+      "max_lines": 1,
+      "role": "value",
+      "token": "--accent"
+    },
+    {
+      "id": "card-6-title",
+      "required": true,
+      "kind": "text",
+      "max_chars": 24,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "card-6-body",
+      "required": true,
+      "kind": "text",
+      "max_chars": 64,
+      "max_lines": 2,
+      "role": "support",
+      "token": "--text-2"
+    }
+  ],
+  "counts": {
+    "cards": {
+      "min": 3,
+      "max": 6,
+      "default": 6
+    }
+  },
+  "fixed": [
+    "heading",
+    "card-1-title",
+    "card-1-body"
+  ],
+  "capacity": {
+    "fill_ratio_min": 0.2,
+    "fill_ratio_max": 0.85
+  }
+}

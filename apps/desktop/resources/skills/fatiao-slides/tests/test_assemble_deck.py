@@ -211,7 +211,7 @@ check("NOT transform:none on .slide", not has_transform_none_slide, "found trans
 has_40px_margin_slide = bool(re.search(r"(?:\.slide|section\[data-page\])\s*\{[^}]*margin[^;]*40px", html_core))
 check("NOT 40px bottom margin on .slide", not has_40px_margin_slide, "found 40px margin override on .slide/section[data-page]")
 
-# --layout / --list-layouts (16 families)
+# --layout / --list-layouts (37 families)
 import tempfile
 with tempfile.TemporaryDirectory() as _tmpdir:
     _out = Path(_tmpdir) / "one.html"

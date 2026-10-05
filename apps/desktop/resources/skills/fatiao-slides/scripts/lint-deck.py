@@ -1575,7 +1575,8 @@ def _has_content(node: dict[str, object]) -> bool:
     return _has_text(node) or bool(node["children"])
 
 # A real `<table>` with shipped values, not merely the tag: the H7 exemption exists because the
-# numbers reach the export in an editable table (the shipped chart-line.html), so an empty,
+# numbers reach the export in an editable table (a div-bar page that also ships a real table is
+# exactly that shape), so an empty,
 # commented-out or value-less table must not buy it (issue #7 R10 third re-audit), and neither may a
 # table Chromium never paints (`hidden`, `display:none`, `visibility:hidden`, on the table or an
 # ancestor) nor a cell holding only `&nbsp;` (issue #7 R10 fourth re-audit).
@@ -1669,8 +1670,9 @@ def hand_drawn_chart_issues(slides: list[tuple[str, int]],
     for slide_no, (slide_html, slide_start) in enumerate(slides, 1):
         slide_html = re.sub(r"<!--[\s\S]*?-->", " ", slide_html)
         # A slide that already ships the values in a real <table> is not the failure R10 targets:
-        # the numbers reach the export as an editable table, and the div bars are illustration (the
-        # shipped chart-line.html is exactly this shape: table + div bars, unmarked). The rule is
+        # the numbers reach the export as an editable table, and the div bars are illustration (a
+        # legacy div-bar page that also ships a real table is exactly this shape: table + div bars,
+        # unmarked). The rule is
         # about figures whose numbers exist nowhere in an exportable form, so the exemption needs a
         # table that actually holds cell text — a raw substring test let a commented-out
         # `<!-- <table></table> -->` (or an empty `<table></table>`) buy it (issue #7 R10 third
@@ -1685,7 +1687,7 @@ def hand_drawn_chart_issues(slides: list[tuple[str, int]],
             # A bar chart's bars are ADJACENT siblings; other siblings (a caption <h3>, an axis
             # label, a legend) are ignored instead of vetoing the rule (issue #7 R10 second
             # re-audit: one such sibling suppressed everything). The run requirement is what keeps
-            # a meter list out: chart-pie.html interleaves each percentage meter with its legend
+            # a meter list out: a meter list interleaves each percentage meter with its legend
             # row, so no three candidates are adjacent. Ceiling: bars deliberately interleaved
             # with sibling labels read as a meter list and are left alone.
             run: list[tuple[dict[str, object], dict[str, tuple[str, str]]]] = []

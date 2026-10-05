@@ -65,7 +65,7 @@ const PACKS = [
   {
     slug: 'fatiao-slides',
     root: SKILL_ROOT,
-    expected: ['deck.status', 'deck.scaffold', 'deck.check', 'deck.render', 'deck.finalize', 'deck.themes', 'deck.preview'],
+    expected: ['deck.status', 'deck.scaffold', 'deck.blocks', 'deck.addPage', 'deck.check', 'deck.render', 'deck.finalize', 'deck.themes', 'deck.preview'],
   },
 ]
 
@@ -188,8 +188,8 @@ check('web: both risk network',
   ['web.fetch', 'web.search'].every((n) => riskOf('web', n) === 'network'))
 
 // deck (declared by the bundled fatiao-slides skill, not a pack)
-check('fatiao-slides skill: all seven deck actions risk none',
-  ['deck.status', 'deck.scaffold', 'deck.check', 'deck.render', 'deck.finalize', 'deck.themes', 'deck.preview']
+check('fatiao-slides skill: all nine deck actions risk none',
+  ['deck.status', 'deck.scaffold', 'deck.blocks', 'deck.addPage', 'deck.check', 'deck.render', 'deck.finalize', 'deck.themes', 'deck.preview']
     .every((n) => riskOf('fatiao-slides', n) === 'none'))
 
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)

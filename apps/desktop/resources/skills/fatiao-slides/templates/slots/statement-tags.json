@@ -1,0 +1,89 @@
+{
+  "family": "statement-tags",
+  "template": "templates/single-page/statement-tags.html",
+  "slots": [
+    {
+      "id": "eyebrow",
+      "required": false,
+      "kind": "text",
+      "max_chars": 24,
+      "max_lines": 1,
+      "role": "eyebrow",
+      "token": "--text-3"
+    },
+    {
+      "id": "heading",
+      "required": true,
+      "kind": "text",
+      "max_chars": 62,
+      "max_lines": 2,
+      "role": "headline",
+      "token": "--text-1"
+    },
+    {
+      "id": "lede",
+      "required": true,
+      "kind": "text",
+      "max_chars": 228,
+      "max_lines": 3,
+      "role": "lede",
+      "token": "--text-2"
+    },
+    {
+      "id": "tag-1",
+      "required": true,
+      "kind": "text",
+      "max_chars": 13,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--accent"
+    },
+    {
+      "id": "tag-2",
+      "required": false,
+      "kind": "text",
+      "max_chars": 6,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--accent"
+    },
+    {
+      "id": "tag-3",
+      "required": false,
+      "kind": "text",
+      "max_chars": 17,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--accent"
+    },
+    {
+      "id": "tag-4",
+      "required": false,
+      "kind": "text",
+      "max_chars": 10,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--accent"
+    },
+    {
+      "id": "tag-5",
+      "required": false,
+      "kind": "text",
+      "max_chars": 13,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--accent"
+    }
+  ],
+  "counts": {
+    "tags": {
+      "min": 2,
+      "max": 6,
+      "default": 5
+    }
+  },
+  "capacity": {
+    "fill_ratio_min": 0.2,
+    "fill_ratio_max": 0.9
+  }
+}

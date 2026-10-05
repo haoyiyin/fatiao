@@ -30,7 +30,7 @@ the source of truth and HTML the derived artifact, or the other way round.
 {
   "version": 2,
   "width": 1920, "height": 1080,
-  "theme": "civic-riso",           // 86 themes — store the id, not the file (deck.py themes)
+  "theme": "civic-riso",           // 128 themes — store the id, not the file (deck.py themes)
   "shell": { "head": "<!doctype html>…", "tail": "…</html>\n" },  // the document around the pages
   "slides": [
     {
@@ -152,7 +152,7 @@ DeckBlock { x,y,w,h, lines, color?, size?, latin?, ea?, spc?, textFill?,
 
 Under the loosened policy these are **strong defaults for generators**; a human hand-editing a single page can deviate. Automated generators should follow them and only break them with an explicit note.
 
-1. **One family per slide.** Every slide declares exactly one `family` (one of the 16 in `references/layouts.md`). The family documents the intent; the blocks implement it.
+1. **One family per slide.** Every slide declares exactly one `family` (one of the 37 in `references/layouts.md`). The family documents the intent; the blocks implement it.
 2. **Family rotation.** The generator must rotate families when building a full slides:
    - consecutive slides **should not share a family** (for programmatic slides you may want to hard-fail on violation; `lint-deck.py` does not check this — it is a generator concern);
    - for 8+ pages, use **≥4 distinct families** across any sliding window of 8;
@@ -178,7 +178,7 @@ For automated pipelines: keep a `prev_family` and a window counter.
 ```js
 const FAMILIES = ["cover-split","hero-number","dual-compare","asym-2-1","bleed-image","quote-large",
   "steps-vertical","timeline-h","compare-weighted","terminal","table-sparse","mosaic",
-  "roadmap","cta-closing","flow-pipeline","section-break"];
+  "roadmap","cta-closing","flow-pipeline","section-break"]; // first 16 of the 37
 const WINDOW_MIN_FAMILIES = 4; // per 8 pages
 
 function nextFamily(prev, usedInWindow) {
@@ -232,8 +232,8 @@ numbers.
   contract does not name (an extra `<div class="brand">` on a slot page survives).
   Two deliberate exceptions, both additive and both pinned by
   `tests/test_deckjson.py`:
-  - a **multi-page source whose sections have no `data-page`** (the shipped
-    `templates/full-decks/*/index.html`) gets `data-page="N"` stamped on pages 2..N.
+  - a **multi-page source whose sections have no `data-page`** (e.g. a hand-assembled
+    multi-slide file) gets `data-page="N"` stamped on pages 2..N.
     Nothing else changes (text, markup and geometry stay byte-identical; editing one
     page still leaves the others untouched). The stamp exists because the editor's
     filmstrip and `review.py` page slicing address `section[data-page]`, so a render

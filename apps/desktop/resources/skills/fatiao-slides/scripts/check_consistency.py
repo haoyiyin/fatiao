@@ -214,7 +214,7 @@ def check_reference_docs(problems: list[str], skill_text: str) -> int:
 # a stats claim and is deliberately not matched. `**39** ids` and the
 # `the 20 are the 16 family pages` decomposition are matched because both are live
 # in SKILL.md and drifted green under the earlier shapes (issue #7 R03 acceptance).
-_STAT_KEYS_EQ_RE = re.compile(r"\b(themes|display_face|families|single_page|full_decks)\s*=\s*(\d+)\b")
+_STAT_KEYS_EQ_RE = re.compile(r"\b(themes|display_face|families|single_page)\s*=\s*(\d+)\b")
 _BOLD_CLAIM_RE = re.compile(r"\*\*\s*(\d+)\s+(themes?|families|single[- ]pages?|full[ -]decks?)\b", re.I)
 _BOLD_ID_CLAIM_RE = re.compile(r"\*\*\s*(\d+)\s*\*\*\s+ids?\b", re.I)  # `lists all **39** ids`
 # `the 20 are the 16 family pages plus a, b` (the FAMILIES decomposition). The
@@ -238,8 +238,6 @@ _STAT_WORD = {
     "families": "families",
     "single-page": "single_page", "single-pages": "single_page",
     "single page": "single_page", "single pages": "single_page",
-    "full-deck": "full_decks", "full-decks": "full_decks",
-    "full deck": "full_decks", "full decks": "full_decks",
 }
 
 def find_stat_claims(text: str) -> list[tuple[str, int, str]]:
@@ -332,37 +330,6 @@ def check_templates_lint(problems: list[str]) -> tuple[int, int]:
         problems.append("listed single-page templates must pass lint:\n    " + "\n    ".join(failing))
     return len(listed), len(templates)
 
-
-def check_full_decks_lint(problems: list[str]) -> tuple[int, int]:
-    """Marked-violation accounting for the full-deck catalog examples (issue #7 R03⑤).
-
-    A file may only fail lint when it carries the `[H1-VIOLATION]` marker, and a marker
-    must not rot: every marked file has to actually fail.
-    """
-    marked_ok = 0
-    unmarked_fail = 0
-    for index in sorted((ROOT / "templates" / "full-decks").glob("*/index.html")):
-        text = index.read_text(encoding="utf-8")
-        marked = VIOLATION_MARKER in text
-        proc = subprocess.run(
-            [sys.executable, str(HERE / "lint-deck.py"), str(index)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        failed = proc.returncode != 0
-        if marked and failed:
-            marked_ok += 1
-        elif marked and not failed:
-            problems.append(f"stale {VIOLATION_MARKER} marker: {index.relative_to(ROOT)} now passes lint")
-        elif failed:
-            unmarked_fail += 1
-            problems.append(
-                f"unmarked template fails lint: {index.relative_to(ROOT)} "
-                f"(mark it {VIOLATION_MARKER} or fix the violation)"
-            )
-    return marked_ok, unmarked_fail
 
 
 # The launcher must assign the pin itself (a comment or another codec is not a pin) and
@@ -658,9 +625,6 @@ def main() -> int:
     listed, templates = check_templates_lint(problems)
     details["templates_listed"] = listed
     details["templates_linted"] = templates
-    marked, unmarked = check_full_decks_lint(problems)
-    details["full_decks_marked_violating"] = marked
-    details["full_decks_unmarked_failing"] = unmarked
     if getattr(assemble, "VIOLATION_MARKER", None) != VIOLATION_MARKER:
         problems.append("assemble_deck.VIOLATION_MARKER and check_consistency.VIOLATION_MARKER diverged")
 

@@ -3,13 +3,15 @@
  * deck/scaffold selfcheck — run:
  *   node apps/desktop/src/main/tools/deck/scaffold.selfcheck.mjs
  *
- * Locks the L3 scaffold contract (scaffold.ts):
+ * Locks the Wave-B scaffold contract (scaffold.ts):
  *   - one <style> + one <script> block, no <link>, no external src/href
- *   - 1920x1080 single-file deck with `<div class="deck">`
- *   - every page skeleton pulled from templates/single-page/<family>.html
- *     (one stamped `data-family` + `data-page` per planned page)
+ *   - 1920x1080 single-file shell with `<div class="deck">`
+ *   - NO page sections: the shell carries a per-page plan comment (role/kind/hint)
  *   - base.css + theme css + fonts.css + runtime.js all inlined
- *   - two scaffolds in one cwd differ
+ *   - same input -> identical shell (deterministic; variety now comes from the agent)
+ *   - loadBlockSection lands a catalog block with its slug + page number; unknown /
+ *     invalid slugs throw (fail-closed)
+ *   - every catalog block template loads
  *
  * Plain node ESM; TS loaded through a resolve hook (same as plan.selfcheck).
  */
@@ -34,7 +36,7 @@ registerHooks({
 const here = dirname(fileURLToPath(import.meta.url)) // apps/desktop/src/main/tools/deck
 
 const plan = await import('./plan.ts')
-const { scaffoldHtml } = await import('./scaffold.ts')
+const { scaffoldHtml, loadBlockSection, restampSection } = await import('./scaffold.ts')
 const catalog = await import('./catalog.ts')
 
 let failed = 0
@@ -58,8 +60,6 @@ function tmpCwd() {
 
 const skillRoot = catalog.resolveSkillRoot()
 const themes = catalog.listThemes(skillRoot)
-// Independent source of truth for the catalog size: count the real
-// `assets/themes/*.css` files off disk, never a pinned literal.
 function countThemeFiles(root) {
   try {
     return readdirSync(joinPath(root, 'assets', 'themes')).filter((f) => f.endsWith('.css')).length
@@ -70,7 +70,7 @@ function countThemeFiles(root) {
 const realThemeCount = countThemeFiles(skillRoot)
 
 try {
-  // ---- build one deck --------------------------------------------------
+  // ---- build one shell ------------------------------------------------
   const cwd = tmpCwd()
   const pages = plan.planPages({ brief: 'Q3 产品复盘' }, { cwd })
   const theme = plan.pickTheme({ brief: 'Q3 产品复盘' }, { cwd }).theme
@@ -94,84 +94,65 @@ try {
   check('fonts.css content is inlined', html.includes('shared webfonts'))
   check('runtime.js content is inlined', html.includes('html-ppt :: runtime.js'))
 
-  // runtime.js mentions `<section ...>` in a comment, so count the stamped pages
-  // (`<section data-page="N"`), which only the scaffold emits.
-  const sectionCount = count(html, '<section data-page="')
-  check('one <section> per planned page', sectionCount === pages.length)
-  check(
-    'each page stamped with its planned family',
-    pages.every((p) => html.includes(`data-family="${p.family}"`)),
-  )
-  check(
-    'each page stamped with its page number',
-    pages.every((_, i) => html.includes(`data-page="${i + 1}"`)),
-  )
-  check('first page keeps is-active', /<section data-page="1"[^>]*class="[^"]*is-active/.test(html) || html.includes('is-active'))
-  // `<div class="deck">` must be the direct parent of the sections (they are emitted inside it).
+  // ---- the shell carries a plan, not pages ----------------------------
+  check('skeleton ships NO page sections', count(html, '<section data-page="') === 0)
+  check('plan comment names the pages', html.includes('page plan') && pages.every((p) => html.includes(p.role)))
+  check('plan comment names the hints', pages.every((p) => html.includes('hint=')))
   const openDeck = html.indexOf('<div class="deck"')
   const closeDeck = html.indexOf('</div>', openDeck)
-  check('sections live inside the deck canvas', openDeck >= 0 && html.slice(openDeck, closeDeck).includes('<section'))
+  check('the deck canvas is empty (sections land later via deck.addPage)', openDeck >= 0 && html.slice(openDeck, closeDeck).indexOf('<section') < 0)
 
-  // ---- same cwd, two scaffolds differ ---------------------------------
-  const pages2 = plan.planPages({ brief: 'Q3 产品复盘' }, { cwd })
-  const theme2 = plan.pickTheme({ brief: 'Q3 产品复盘' }, { cwd }).theme
-  const second = scaffoldHtml(pages2, theme2, { skillRoot })
-  check('two scaffolds in one cwd differ', second.html !== html)
-  check('second scaffold is still a valid deck', second.html.includes('<div class="deck"') && second.inlined.runtimeJs === true)
+  // ---- deterministic shell --------------------------------------------
+  const second = scaffoldHtml(pages, theme, { skillRoot })
+  check('same plan + theme -> identical shell', second.html === html)
 
-  // ---- fail-closed on an unknown family -------------------------------
-  let threw = false
+  // ---- loadBlockSection: the addPage primitive ------------------------
+  const sec1 = loadBlockSection(skillRoot, 'cover-split', { page: 1, active: true })
+  check('loadBlockSection stamps data-family', sec1.includes('data-family="cover-split"'))
+  check('loadBlockSection stamps data-page', sec1.includes('data-page="1"'))
+  check('loadBlockSection page 1 keeps is-active', /\bclass="[^"]*\bis-active\b/.test(sec1))
+  check('loadBlockSection returns only the <section>', sec1.trim().startsWith('<section') && sec1.trim().endsWith('</section>'))
+  check('loadBlockSection drops the template <style>/<link>', !/<style\b|<link\b/i.test(sec1))
+  const sec3 = loadBlockSection(skillRoot, 'hero-number', { page: 3, active: false })
+  check('loadBlockSection page >1 strips is-active', !/\bis-active\b/.test(sec3))
+  check('loadBlockSection page 3 stamps data-page="3"', sec3.includes('data-page="3"'))
+  let threwInvalid = false
   try {
-    scaffoldHtml([{ role: 'cover', family: 'not-a-family', headline: 'x' }], theme, { skillRoot })
+    loadBlockSection(skillRoot, 'Not A Slug', { page: 1 })
   } catch {
-    threw = true
+    threwInvalid = true
   }
-  check('unknown family throws (fail-closed)', threw)
+  check('loadBlockSection throws on an invalid slug (fail-closed)', threwInvalid)
+  let threwUnknown = false
+  try {
+    loadBlockSection(skillRoot, 'definitely-not-a-block', { page: 1 })
+  } catch {
+    threwUnknown = true
+  }
+  check('loadBlockSection throws on a missing template (fail-closed)', threwUnknown)
 
-  // ---- every catalog family has a template that loads -----------------
-  let allFamiliesOk = true
-  for (const fam of catalog.FAMILIES) {
+  // ---- restampSection: renumber without changing the body -------------
+  const restamped = restampSection(sec1, 4, 'cover-split', false)
+  check('restampSection renumbers the page', restamped.includes('data-page="4"') && !restamped.includes('data-page="1"'))
+  check('restampSection toggles is-active off', !/\bis-active\b/.test(restamped))
+  check('restampSection leaves the inner HTML intact', restamped.replace(/<section[^>]*>/, '').trim() === sec1.replace(/<section[^>]*>/, '').trim())
+
+  // ---- every catalog block loads --------------------------------------
+  const blocks = catalog.readBlocksIndex(skillRoot)
+  let allBlocksOk = !!blocks
+  for (const b of blocks ?? []) {
     try {
-      const h = scaffoldHtml([{ role: 'body', family: fam.slug, headline: 'x' }], theme, { skillRoot }).html
-      if (!h.includes(`data-family="${fam.slug}"`)) allFamiliesOk = false
+      const h = loadBlockSection(skillRoot, b.slug, { page: 2 })
+      if (!h.includes(`data-family="${b.slug}"`)) allBlocksOk = false
     } catch {
-      allFamiliesOk = false
+      allBlocksOk = false
     }
   }
-  check('all 37 family templates scaffold', allFamiliesOk)
-  check(
-    `scaffold sees every theme in the real theme directory (${themes.length} == ${realThemeCount})`,
-    themes.length === realThemeCount && realThemeCount > 0,
-  )
-  // Negative control: the gate must track the directory, so a root with fewer
-  // theme files fails the same comparison — a future catalog drift goes red.
-  {
-    const fakeRoot = tmpCwd()
-    mkdirSync(joinPath(fakeRoot, 'assets', 'themes'), { recursive: true })
-    writeFileSync(joinPath(fakeRoot, 'assets', 'themes', 'only-one.css'), '', 'utf8')
-    check(
-      'negative control: theme-count gate follows the real directory (temp dir fails)',
-      !(countThemeFiles(fakeRoot) === realThemeCount) && countThemeFiles(fakeRoot) === 1,
-    )
-  }
-
-  // The starter must pass the deck's own gates: Q3 caps kickers at 2 per deck, and the
-  // eyebrow-bearing families are the reason a 3+ page plan over-spends. Regression guard
-  // for clampEyebrows().
-  {
-    const eyebrowPlan = [
-      { role: 'cover', family: 'cover-split', headline: 'a' },
-      { role: 'body', family: 'terminal', headline: 'b' },
-      { role: 'body', family: 'quote-large', headline: 'c' },
-      { role: 'closing', family: 'cta-closing', headline: 'd' },
-    ]
-    const h = scaffoldHtml(eyebrowPlan, theme, { skillRoot }).html
-    const n = (h.match(/\bclass="[^"]*\beyebrow\b[^"]*"/g) ?? []).length
-    check(`starter keeps the deck's kicker budget (found ${n}, max 2)`, n <= 2)
-  }
+  check(`all ${blocks ? blocks.length : 0} catalog blocks load`, allBlocksOk)
+  check(`scaffold sees every theme in the real theme directory (${themes.length} == ${realThemeCount})`, themes.length === realThemeCount && realThemeCount > 0)
 
   // H2 assembly order: the explicit-theme gate must run BEFORE planPages, so a
-  // refusal cannot leave .deck-style.json behind (pickerGate proves behaviour; this pins order).
+  // refusal cannot leave memory behind (pickerGate proves behaviour; this pins order).
   {
     const src = readFileSync(joinPath(here, '..', 'deckTools.ts'), 'utf8')
     const themesSrc = readFileSync(joinPath(here, 'themes.ts'), 'utf8')

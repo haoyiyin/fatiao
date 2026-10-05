@@ -1,0 +1,143 @@
+{
+  "family": "bar-list",
+  "template": "templates/single-page/bar-list.html",
+  "slots": [
+    {
+      "id": "kicker",
+      "required": false,
+      "kind": "text",
+      "max_chars": 24,
+      "max_lines": 1,
+      "role": "eyebrow",
+      "token": "--text-3"
+    },
+    {
+      "id": "heading",
+      "required": true,
+      "kind": "text",
+      "max_chars": 20,
+      "max_lines": 1,
+      "role": "headline",
+      "token": "--text-1"
+    },
+    {
+      "id": "lede",
+      "required": true,
+      "kind": "text",
+      "max_chars": 40,
+      "max_lines": 1,
+      "role": "lede",
+      "token": "--text-2"
+    },
+    {
+      "id": "hero",
+      "required": true,
+      "kind": "text",
+      "max_chars": 22,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "hero-label",
+      "required": false,
+      "kind": "text",
+      "max_chars": 24,
+      "max_lines": 1,
+      "role": "eyebrow",
+      "token": "--text-3"
+    },
+    {
+      "id": "row-1-label",
+      "required": false,
+      "kind": "text",
+      "max_chars": 24,
+      "max_lines": 1,
+      "role": "eyebrow",
+      "token": "--text-3"
+    },
+    {
+      "id": "row-1-value",
+      "required": false,
+      "kind": "text",
+      "max_chars": 12,
+      "max_lines": 1,
+      "role": "value",
+      "token": "--accent"
+    },
+    {
+      "id": "row-2-label",
+      "required": false,
+      "kind": "text",
+      "max_chars": 24,
+      "max_lines": 1,
+      "role": "eyebrow",
+      "token": "--text-3"
+    },
+    {
+      "id": "row-2-value",
+      "required": false,
+      "kind": "text",
+      "max_chars": 12,
+      "max_lines": 1,
+      "role": "value",
+      "token": "--accent"
+    },
+    {
+      "id": "row-3-label",
+      "required": false,
+      "kind": "text",
+      "max_chars": 24,
+      "max_lines": 1,
+      "role": "eyebrow",
+      "token": "--text-3"
+    },
+    {
+      "id": "row-3-value",
+      "required": false,
+      "kind": "text",
+      "max_chars": 12,
+      "max_lines": 1,
+      "role": "value",
+      "token": "--accent"
+    },
+    {
+      "id": "row-4-label",
+      "required": false,
+      "kind": "text",
+      "max_chars": 24,
+      "max_lines": 1,
+      "role": "eyebrow",
+      "token": "--text-3"
+    },
+    {
+      "id": "row-4-value",
+      "required": false,
+      "kind": "text",
+      "max_chars": 12,
+      "max_lines": 1,
+      "role": "value",
+      "token": "--accent"
+    },
+    {
+      "id": "source",
+      "required": false,
+      "kind": "text",
+      "max_chars": 48,
+      "max_lines": 1,
+      "role": "source",
+      "token": "--text-3"
+    }
+  ],
+  "counts": {
+    "rows": {
+      "min": 3,
+      "max": 5,
+      "default": 4
+    }
+  },
+  "capacity": {
+    "fill_ratio_min": 0.2,
+    "fill_ratio_max": 0.9
+  }
+}

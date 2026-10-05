@@ -36,9 +36,11 @@ while `deck.scaffold` composes the page sequence live from **all 37 families**:
 ```text
 deck.themes()                              # no argument -> the 9 visual-style categories
 # ask the user which category they want
-deck.themes({ category: "dark-tech" })     # -> that category's themes
-deck.preview({ themes: ["aurora", "coral-poster"] })   # one 1920×1080 cover PNG per candidate
-# call artifact.import({ path: <each png>, preferFile: true }) so the user SEES the covers
+deck.themes({ category: "dark-tech" })     # -> that category's tiers
+# ask the user which tier they want
+deck.themes({ category: "dark-tech", tier: "editor" })  # -> that tier's themes
+deck.preview({ themes: ["aurora", "coral-poster"] })   # one self-contained HTML cover per theme (format 'html' is the default)
+# call artifact.import({ path: <each html> }) so the user SEES every cover as an HTML card
 # ask which theme they want
 deck.scaffold({ path: "slides.html", brief: "…", pageCount: 8,
                 theme: "aurora", emphasis: "data" })
@@ -47,16 +49,16 @@ deck.scaffold({ path: "slides.html", brief: "…", pageCount: 8,
 ```
 
 The **escape hatch** is a user who says "你决定 / 随便 / you pick": they hand the choice back, so pick
-**one** theme **uniformly at random out of all 86** (`deck.themes` with no argument lists every slug),
-render that one theme's cover with `deck.preview`, `artifact.import` the PNG, build with that slug,
+**one** theme **uniformly at random out of all 128** (`deck.themes` with no argument lists every slug),
+render that one theme's cover with `deck.preview` (HTML, the default), `artifact.import` the HTML card, build with that slug,
 and say which theme you picked and that they can swap it — it is your pick, not the user's, and you
 say so. Never omit `theme` while a human is present (the
 tool refuses with `E_THEME_NOT_CHOSEN`); only an unattended run may omit it and let the engine pick
-from all 86 themes and all 37 families, returning the reason. When the
+from all 128 themes and all 37 families, returning the reason. When the
 user names a look or a theme, honour it (pin `theme` in the picker, or pass it straight to
 `deck.scaffold`); never hand-edit the inline `<style>` block. `references/themes.md` is the
 catalog; the tool catalog prints all
-86 theme ids and 37 families, so the docs and the code cannot drift.
+128 theme ids and 37 families, so the docs and the code cannot drift.
 
 The starter is a single self-contained file: the tool inlines the base CSS + the theme +
 the webfont imports into one `<style>`. Do **not** hand-write `<link rel="stylesheet">`:

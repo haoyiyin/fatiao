@@ -140,7 +140,8 @@ Contract shape, engine semantics and the fix order: `references/slots.md`.
 
 ## Working with images
 
-The `image-*` heritage layouts in this folder use `.img-frame` from `assets/base.css`:
+Slides render offline with token fills / empty-frame placeholders. When you do add a
+picture, frame it with `.img-frame` from `assets/base.css`:
 
 | token | meaning |
 |---|---|
@@ -152,27 +153,30 @@ The `image-*` heritage layouts in this folder use `.img-frame` from `assets/base
 | `.img-cap` | caption line under the frame |
 | `.img-tag` | small pill in the frame's top-left corner |
 
-The 16 primary layouts use token fills and empty-frame placeholders so they render
+The layouts use token fills and empty-frame placeholders so they render
 offline. Replace the placeholder with an inline `<img src="data:…">` (4 MB / 24 MB)
 before export — the static gate fails a local reference.
 
-## Deprecated (keep, do not use as default)
+## Heritage (keep, use only when the replacement family does not fit)
 
-These layouts remain for compatibility but are **not** part of the 16 and should
-not be used as the first page or as a repeating pattern:
+Nine single-page layouts are kept as `tier: "heritage"` in `blocks.index.json`. Each passes the
+same contract as the families (1920×1080, tokens, no `<style>`, `data-family`), so they compose
+normally — but a **purpose-shaped family is usually better**, so reach for these only when the
+replacement family genuinely does not fit the content:
 
-| file | why deprecated as a default |
-|---|---|
-| `kpi-grid.html` | Four equal KPI cards — replaced by the **1 hero + 3 small** pattern; now asymmetric |
-| `three-column.html` | Equal `g3` pillars with icons — replaced by the **1.6 : 1** asymmetric split |
-| `bullets.html` | Generic card-wrapped list — prefer a purpose-shaped layout (`asym-2-1`, `steps-vertical`) |
-| `stat-highlight.html` | Single stat pasted over a gradient panel — prefer `hero-number` (the family with a slot contract and the measured type scale) |
-| `image-grid.html` | Uniform bento — prefer `mosaic` (asymmetric) or `bleed-image` |
-| `chart-bar.html` / `chart-line.html` / `chart-pie.html` / `chart-radar.html` | Hand-drawn `div` bars/lines — PPTX cannot carry values from them. Prefer the inline SVG charts (`chart-bars`, `chart-trend`) from `references/graphics.md` |
-| `code.html` | Generic `pre` — prefer `terminal` for demo copy |
-| `thanks.html` | Gradient headline — prefer the editorial `cta-closing` / `cta` closers |
+| file | why it is heritage | prefer instead |
+|---|---|---|
+| `bullets.html` | generic card-wrapped list | `asym-2-1`, `steps-vertical` |
+| `code.html` | generic `pre`, no terminal chrome | `terminal` |
+| `kpi-grid.html` | four KPI cells (already the 1-hero + 3-small shape) | `kpi-row` |
+| `section-divider.html` | chapter divider | `section-break` |
+| `stat-highlight.html` | single stat over a panel | `hero-number` |
+| `thanks.html` | thank-you closing | `cta-closing`, `cta` |
+| `three-column.html` | three columns (already the 1.6 : 1 split) | an asymmetric split, e.g. `asym-2-1` |
+| `toc.html` | contents list | `agenda` |
+| `two-column.html` | equal two-column split | `asym-2-1` |
 
-If you must use a deprecated file for a legacy slides, correct the hard violations first:
+If you must use a heritage layout, still correct the hard violations first:
 replace `gradient-text` with `color:var(--accent)`, remove `box-shadow` / `backdrop-filter` duplicates, remove raw hex in slide markup, and fix type with `line-height≥1.15` for `≥48px`.
 
 ## Naming / structure conventions

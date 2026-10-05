@@ -7,9 +7,11 @@ license: MIT (html-ppt design system by lewis) + Fatiao editor contract
 # Presentations are HTML (html-ppt inside Fatiao — 1920×1080 + runtime)
 
 Design system from [html-ppt](https://github.com/lewislulu/html-ppt-skill)
-(MIT, lewis): **86 themes** (72 of them carry their own display face), **37 families**,
-**61 single-page layouts**, **53 full decks**, token CSS. Every count here is measured —
-the tool catalog prints them (`themes=86 display_face=72 families=37 single_page=61 full_decks=53`).
+(MIT, lewis): **128 themes** (114 of them carry their own display face), **37 families**,
+**80 single-page layouts**, token CSS. Every count here is measured —
+the tool catalog prints them (`themes=128 display_face=114 families=37 single_page=80`).
+The old 53-deck `templates/full-decks/` library was retired in D13 — see `references/full-decks.md`
+for where its skins and pages went.
 Fatiao's WebDeckEditor runs it natively at **1920×1080 with runtime**.
 
 | html-ppt (browser) | Fatiao WebDeckEditor |
@@ -22,7 +24,7 @@ Fatiao's WebDeckEditor runs it natively at **1920×1080 with runtime**.
 
 ## Tools — the whole product path, no shell
 
-Seven host tools run inside the app's own Node + Chromium process. They are the entire
+Nine host tools run inside the app's own Node + Chromium process. They are the entire
 authoring path: **no shell, no Python interpreter, no system browser is spawned**. Call
 `deck.status` first, then follow the picker in §Style and the flow in §Delivery.
 
@@ -30,14 +32,17 @@ authoring path: **no shell, no Python interpreter, no system browser is spawned*
 |---|---|---|
 | `deck.status` | engine + catalog availability (cheap, idempotent, **never throws**) | `{ ok, degraded, reason?, skillRoot, themes, families, engine }` |
 | `deck.themes` | list the visual-style **categories**, or the themes in one category (read-only, writes nothing) | `{ mode, total, categories?: [{ id, label, labelEn, note, count, sample }], themes?: [{ slug, note }] }` |
-| `deck.preview` | render a 1920×1080 cover PNG per candidate theme so the user can see the look before committing | `{ outDir, previewDir, themes: [{ theme, path, bytes }] }` (PNG paths workspace-relative) |
-| `deck.scaffold` | plan the pages and write the starter HTML into the session cwd; **uses the `theme` you pin from a cover rendered this session; omitting `theme` is honoured only in an unattended run** | `{ path, theme, themeReason, themeSource, themeCategory, emphasis, pages: [{ role, family, headline }], bytes }` |
+| `deck.preview` | write a self-contained cover per theme so the user can see the look before committing (**HTML** is the default — one `.html` per theme, no renderer; `format:"png"` renders a 1920×1080 image instead) | `{ outDir, previewDir, format, themes: [{ theme, path, bytes, format }] }` (paths workspace-relative) |
+| `deck.scaffold` | write the deck **shell** into the session cwd — theme + runtime + a per-page plan (role/kind/hint), **no pages yet**; **uses the `theme` you pin from a cover rendered this session; omitting `theme` is honoured only in an unattended run** | `{ path, theme, themeReason, themeSource, themeCategory, emphasis, pages: [{ role, family: '', headline, kind, hint }], catalog, nextStep, bytes }` |
+| `deck.blocks` | search the **block catalog** to pick each page's layout; filter by `role` / `tier` / `tag` / keyword | `{ catalog, matched, returned, truncated, groups: [{ role, count, blocks: [{ slug, role, when, tier, tags, sourceDeck }] }] }` |
+| `deck.addPage` | land one catalog block as a page: copy its `<section>`, stamp `data-page`/`data-family`, insert (optional `index`), renumber every page; an unknown slug is refused | `{ path, added, page, pages, count, bytes }` |
 | `deck.check` | static + computed gates on the written HTML (no screenshot) | `{ path, pages: <count>, findings, counts, ok }` (`ok:false` = blocker/major finding) |
 | `deck.render` | render every page in the app's Chromium, screenshot + measure each | `{ reviewDir, pages: [{ page, png, pngSha1 }], findings, counts }` |
 | `deck.finalize` | verify the render evidence is consistent and contains no blocker/major finding | `{ ok, note }`; on failure the call itself returns `ok:false` with the problems |
 
 The user picks the **skin** (`deck.themes` + `deck.preview`) and the **narrative
-emphasis**; `deck.scaffold` composes the page families live. Omit `theme` only in an
+emphasis**; `deck.scaffold` writes the shell, then you pick one **block per page**
+from the catalog (`deck.blocks`) and land it (`deck.addPage`). Omit `theme` only in an
 unattended run, where the engine picks one from the brief and returns **why** (§Style).
 
 ## Scope — slides only
@@ -63,7 +68,7 @@ outside this skill.
 
 | The user wants | You do |
 |---|---|
-| Slides / 演示 / PPT | Design Read (§Design Read) → `deck.status` → **picker (§Style): `deck.themes` → `deck.preview` → confirm** → `deck.scaffold { theme, emphasis }` (page→family plan composed live) → replace copy page by page with `write`/`edit` → `deck.check` → `deck.render` → `deck.finalize` → `artifact.import { path }` |
+| Slides / 演示 / PPT | Design Read (§Design Read) → `deck.status` → **picker (§Style): `deck.themes` → `deck.preview` → confirm** → `deck.scaffold { theme, emphasis }` (shell + page plan) → **`deck.blocks` → `deck.addPage` one block per page** → replace copy page by page with `write`/`edit` → `deck.check` → `deck.render` → `deck.finalize` → `artifact.import { path }` |
 | 改稿 — "换个风格" / "这一页换个版式" / 增删页 | The edit actions (`restyle` / `swap` / `pages`) are **not part of tonight's tool surface** — see §Editing. Do not rebuild the deck to change one page |
 | "A .pptx file" | Same HTML, then tell them: **导出 → PDF first, PPTX second** — do **not** write `.pptx` |
 | To read an existing `.pptx` | Read tools are **not part of tonight's tool surface** — report that instead of faking it |
@@ -90,14 +95,14 @@ not a formality:
 1. **One self-contained file.** All CSS in **one `<style>`** (base + theme + the `fonts.css` `@import` lines). Runtime in **one `<script>`** at end of body. No `<link rel=stylesheet>`.
 2. **Pages = `<section class="slide" data-page="1">`…** in order. `data-page` drives Fatiao's filmstrip; `class="slide"` + `is-active` drives the runtime. Keep both — do not strip `class=slide`.
 3. **1920×1080, overflow hidden — always.** These are slides: 16:9 on the native html-ppt canvas. Do not force 1280×720, and do **not** set `data-w`/`data-h` on `.deck` to change the aspect ratio. A portrait or poster-sized page is not a slide — if the user wants one (海报 / 竖版图 / 小红书图文 / 信息图), this skill is the wrong tool (see §Scope). **The canvas is what carries `<div class="deck">`** — the engine measures every block as a percentage of that box, so pages loose in `<body>` (a `100vh` scroll deck) are measured against the whole document: the H5 gate (`deck.check`) fails them, and the caught case shipped a 7-page deck whose PPTX boxes were 1/7 height with text printed on top of itself.
-4. **Start from the tool's starter, never a blank white page.** `deck.scaffold` writes a single self-contained file into the **session cwd** with the theme and the families already inlined. Never write into the skill folder: it is outside the session working directory, your `write` tool is denied there and `artifact.import` cannot read it. Deliverables — the deck, exports, scratch files — all belong in your session cwd; import them by their path relative to it. To vary the inner markup, copy a family's structure from `templates/single-page/<slug>.html` — all 37 families are catalogued in `references/layouts.md`.
+4. **Start from the tool's shell, never a blank white page.** `deck.scaffold` writes a single self-contained file into the **session cwd** with the theme inlined and a **per-page plan** (role/kind/hint) — but no pages. Land one catalog block per page with `deck.addPage`, then fill the copy. Never write into the skill folder: it is outside the session working directory, your `write` tool is denied there and `artifact.import` cannot read it. Deliverables — the deck, exports, scratch files — all belong in your session cwd; import them by their path relative to it. Every page is a catalog block: list them with `deck.blocks`, never invent a layout.
 5. **Tokens, not raw hex** for colours: `var(--bg)`, `var(--text-1)`, `var(--accent)`, `var(--grad)`, `var(--surface)`. Themes only override `:root`.
 6. **Images:** draft `<img src="data:image/png;base64,…" alt="…">` — the deck must already be self-contained when you hand it to `deck.check`; ≤4 MB each, ≤24 MB total. Do not reference local files: `deck.check` fails on an un-inlined or alt-less `<img>` (a `srcset`-only one counts). The same gate and the same `inline` pass also cover, quoted or not: a relative `data-logo`, a `srcset` candidate on `<img>` or `<source>` (comma-separated forms included), an SVG `<image href>`, a CSS `url(...)`, a `<video poster>`, an `<input type=image src>` and a legacy `background=`; a local `<link rel=stylesheet href>` / `<script src>` / other file type is refused by `deck.check` like the render gate refuses it. Never `read` the file after inlining.
 7. **Motion: none.** Animations are not shipped — they cannot be exported (the PDF is one screenshot per page, the PPTX is a static picture per figure), so do not author `data-anim`, `anim-*` classes, animation CSS or canvas FX. The resting frame must already be the finished design.
 
 ## Tool-call discipline (the tools, not a shell)
 
-The seven tools above are the only interface to the engine. There is no bash step in the product
+The nine tools above are the only interface to the engine. There is no bash step in the product
 path, and a burst of parallel tool calls is rejected as a batch under the default approval mode:
 
 1. **One tool call per step.** Never send several authoring calls in one turn. `deck.check` already
@@ -134,11 +139,11 @@ Kinds: launch / pitch / tech-share / exec-update / course / 小红书.
 
 **MOTION stays low.** PDF is a static raster (each page is one image: the app renders one Chromium screenshot per page). Live stage may use one CSS entry per page; the **resting frame must already be complete**. Never put the real number, title or list only in an animation `from` state. PPTX keeps **editable text** — the HTML text you author is the text the reader edits.
 
-### Style — pick with the user (类型 → 主题 → 封面 → 叙事倾向 → 生成)
+### Style — pick with the user (类型 → 档 → 封面 → 生成)
 
 A theme is a **combination**, not a frozen template: the picker locks only the **skin**
-(one of the **86 themes**) and the **narrative emphasis**, while `deck.scaffold`'s `planPages`
-**composes the page sequence live** from **all 37 families**. That is why one skin can produce
+(one of the **128 themes**) and the **narrative emphasis**, while `deck.scaffold` writes the
+**shell** and you pick the page sequence from the **block catalog**. That is why one skin can produce
 thousands of different layouts — it is stronger than writing a whole deck per look. So show the
 user real choices, in this order, **one tool call per step**:
 
@@ -147,29 +152,32 @@ user real choices, in this order, **one tool call per step**:
    暗色科技 / 赛博霓虹 / 杂志编辑 / 复古 / 手绘自然 / 暖色调 / 社交图文 / 商务专业). Present them
    in the user's language, **in the order the catalogue returned them**, with their neutral notes —
    do **not** promote a favourite first or call one "the best fit".
-2. **主题 — the theme.** Call `deck.themes { category: '<id>' }` to list that category's themes
-   (`slug` + one-line note). **This choice is your judgement, made here from the catalogue's own
-   notes**: when the user has described what they want — in their own words, any language — read
-   the one-line notes and judge the single best fit yourself. There is **no hard-coded word list and
-   no scoring to consult**; prefer the theme whose note actually matches what the user asked for,
-   say which theme that is and why, then ask the user to confirm. When the user has no
-   preference, present the themes with their neutral notes and let them pick. The catalog lists all **86** ids
-   across the categories, so a user who names a theme directly can be honoured — skip to step 3 with that slug.
-3. **看封面 — show the covers.** Render one 1920×1080 cover per candidate with
-   `deck.preview { themes: ['<slug>', …] }`. Narrate each PNG with the user's **real title**, not the
-   preview file's neutral demo headline — the point of the step is the look. For **every** PNG the
-   call returns, call `artifact.import { path: '<png>', preferFile: true }` so the image itself
-   reaches the user (a path in your reply is not the picture); then ask which one they want. An
-   `ok:false` because the offscreen renderer is unavailable is the §Hard rule stop-and-report, not a
-   reason to shell out.
-4. **选叙事倾向 — the narrative emphasis.** Ask one question: **数据 / 故事 / 流程 / 对比** — that is
+2. **档 — the tier inside that category.** Call `deck.themes { category: '<id>' }`; it now returns
+   that category's **3–5 tiers** (`id` / `label` / `note` / theme count / sample themes — e.g.
+   editorial → 杂志刊物 / 报纸时评 / 学术档案 / 长文社论 / 艺术海报). Present every tier with its
+   neutral note, **in the catalogue's order**, and let the user choose one — no favourite. When the
+   user names a theme directly, skip to step 3 with that slug — the catalog lists all **128** ids
+   across the categories, so a named theme can be honoured.
+3. **看封面 — show every theme as an HTML card.** Call
+   `deck.themes { category: '<id>', tier: '<tier-id>' }` to list **all** of that tier's themes
+   (`slug` + one-line note), then `deck.preview { themes: [<every slug from that tier>] }`; it writes
+   one self-contained cover per theme (`format: 'html'` is the default — no renderer, fast). Do **not**
+   shortlist or pre-pick — the step previews every one of them, because the choice is the user's.
+   For **every** HTML the call returns, call `artifact.import { path: '<html>' }` so every cover reaches
+   the user as an HTML card the slides editor opens. Caption each with the user's **real title**, not
+   the preview's neutral demo headline — the point of the step is the look. There is no hard-coded word list and
+   no scoring to consult; if the user described what they want, say which cover you would suggest and
+   why, but the choice is the user's. An `ok:false` because the renderer is
+   unavailable is the §Hard rule stop-and-report, not a reason to shell out. (`format: 'png'` still
+   exists for unattended / image-only uses.)
+4. **选一个并生成 — ask which cover, then build it.** Ask which cover the user wants, plus one
+   narrative-emphasis question: **数据 / 故事 / 流程 / 对比** — that is
    `emphasis: 'data' | 'story' | 'process' | 'compare'`. It biases which semantic families lead each
    body page and never narrows the catalog, so it is safe to skip when the user has no preference.
-5. **生成 — build it.** Call `deck.scaffold { path, brief, theme: '<slug>', emphasis: 'data' }`
-   with the slug whose cover step 3 rendered and the user then confirmed; the tool honours it
-   (`themeSource: 'picker'`) and `planPages` still composes the families live. A `theme` with no
-   cover from this session is refused with `E_THEME_NOT_CHOSEN` (hard rules below). The rest of
-   the flow is §Delivery.
+   Then call `deck.scaffold { path, brief, theme: '<slug>', emphasis: 'data' }` with the slug whose
+   cover step 3 rendered and the user then confirmed; the tool honours it (`themeSource: 'picker'`)
+   and the shell still comes back with a per-page plan. A `theme` with no cover from this session is
+   refused with `E_THEME_NOT_CHOSEN` (hard rules below). The rest of the flow is §Delivery.
 
 **If you cannot ask (unattended run).** A scheduled / background run has nobody to answer, so the ask
 step is unavailable. This is the **only** path that may omit `theme`: do **not** invent a theme, and
@@ -178,10 +186,10 @@ never call one "chosen by the user". Skip the picker and call
 auto-picks from the brief, then say one line: 「这套自动挑了 <theme>，要换风格说一声」.
 
 **Escape hatch — "你决定 / 随便 / you pick".** The user hands the choice back at any step, and that is
-a real choice — but it is **yours**, not theirs: choose **one** theme **uniformly at random out of all 86**
+a real choice — but it is **yours**, not theirs: choose **one** theme **uniformly at random out of all 128**
 (`deck.themes` with no arguments lists every slug; no shortlist, no favourite, no default skin).
 Make it genuinely random — not a favourite, not the first slug in the list, and never carried over
-from an earlier deck or from anything you remember about the user. Then render that one theme's cover with `deck.preview`, call `artifact.import` for the PNG so the picture
+from an earlier deck or from anything you remember about the user. Then render that one theme's cover with `deck.preview` (HTML, the default), call `artifact.import` for the HTML so the cover
 reaches the user, and build with that slug. Say in the conversation which theme you picked and that
 they can swap it, and do **not** present the random pick as the user's choice — it is yours, and you
 say so. Never reuse the same skin by default. The random pick is a `theme` like any other: pass it to
@@ -203,27 +211,38 @@ reports its own source and the deck is still chosen fresh in this conversation.
 
 **This skill is self-contained.** It names no plugin and depends on none; the rules above hold whatever is installed.
 
-**A live conversation never falls back to the engine pick.** In an attended run `deck.scaffold` without a `theme` is refused with `E_THEME_NOT_CHOSEN`: run §Style. If the user hands the choice back (「你决定 / 随便 / you pick」), choose **one** theme **uniformly at random out of all 86**, render its cover with `deck.preview`, call `artifact.import` for the PNG, build with that slug, and say which theme you picked and that they can swap it — the random pick is yours, not the user's. Only a background/scheduled run with nobody present may omit `theme` and let the engine pick.
+**A live conversation never falls back to the engine pick.** In an attended run `deck.scaffold` without a `theme` is refused with `E_THEME_NOT_CHOSEN`: run §Style. If the user hands the choice back (「你决定 / 随便 / you pick」), choose **one** theme **uniformly at random out of all 128**, render its cover with `deck.preview`, call `artifact.import` for the HTML, build with that slug, and say which theme you picked and that they can swap it — the random pick is yours, not the user's. Only a background/scheduled run with nobody present may omit `theme` and let the engine pick.
 
-### Composition — the tool plans the families, you fill them
+### Composition — the tool gives you the skeleton, you pick the blocks
 
-`deck.scaffold` returns a `pages: [{ role, family, headline }]` plan chosen from **all 37
-families** by page semantics (one number → `hero-number`, a process → `steps-vertical`, two options
-→ `dual-compare`, …). It guarantees one family per page, no repeats, no adjacent repeats, fixed
-cover/closing duties, and ≥6 distinct families in the starter; `deck.check`'s Q3 gate enforces the
-same diversity at the gate. Keep the plan; replace the copy.
+`deck.scaffold` returns a `pages: [{ role, kind, hint, headline }]` **skeleton**: page 1 is a
+`cover`, the last is `closing`, the middle are `body`, and each body page carries the `kind`
+inferred from the brief/content plus a one-line `hint`. It does **not** choose layouts. The
+catalog — `templates/single-page/blocks.index.json`, read by **`deck.blocks`** — is the only
+source of truth for which layouts exist.
 
-Leave the plan as a comment above `.deck`:
+The build loop, one call per step:
+
+1. read the plan comment `deck.scaffold` left above `.deck` (page N: role / kind / hint);
+2. `deck.blocks { role, query }` — e.g. `{ role: 'body', query: 'timeline' }` — and pick a slug;
+3. `deck.addPage { path, slug, index }` to land it (it stamps `data-page`/`data-family` and renumbers every page);
+4. repeat for every page, then fill the copy with `write`/`edit`.
+
+Choosing a block:
+
+1. **Content semantics win.** Match the page's `kind`/`hint` to the block's `when`, not to habit — the hint names the shapes that usually fit.
+2. **One block per page, no repeats** — never twice in the deck, never twice in a row (Q3 fails it).
+3. **Do not invent a layout, and do not guess a slug.** Every page must be a catalog block landed by `deck.addPage`; a hand-written `data-family` that is not in the catalog, a missing `data-family`, or a body block used as page 1 all fail `deck.check`'s Q3 gate.
+4. **Vary the density.** Put a low-density page (one number, one quote, one image) next to a dense one; `deck.render` reports blank bands on a page that ended up too empty.
+5. **A `<div class="grid gN">` of equal `.card`s is the generated look.** At most one per deck; never on page 2 (Q3 fails it).
+6. **Kicker/eyebrow sparingly** — at most two pages of the whole deck (Q3 fails more than 2).
+7. **Prefer reusing a catalog block over authoring a new page.** If nothing fits, pick the closest block and edit its copy/structure — a new family is a maintenance cost, not a feature.
+
+The plan comment stays above `.deck` as the running index of what each page is for:
 
 ```html
-<!-- 1 cover-split · 2 hero-number · 3 asym-2-1 · 4 steps-vertical · 5 cta-closing -->
+<!-- 1 cover · kind=cover → cover-split · 2 body · kind=number → hero-number · 3 body · kind=process → steps-vertical · 4 closing · kind=closing → cta-closing -->
 ```
-
-1. **One family per page, no repeats** — never twice in the slides, never twice in a row (Q3 fails it).
-2. **A `<div class="grid gN">` of equal `.card`s is the generated look.** Use it at most once per slides, and never on page 2 (Q3 fails it).
-3. **Copy the family's markup, do not invent a layout.** Keep the structure the starter wrote, replace the copy — it is already spaced and typed for this canvas.
-4. **Vary the density.** Put a low-density page (one number, one quote, one image) next to a dense one. `deck.render` reports blank bands on a page that ended up too empty.
-5. **Kicker/eyebrow sparingly** — one or two per slides, not on every page (Q3 fails more than 2 pages).
 
 ### The 37 families
 
@@ -310,7 +329,7 @@ product path; do not call it, and do not claim a rule is covered that is not.
 |---|---|---|
 | **Q1** contrast | text on its own background is under 4.5:1 (3:1 at ≥32px) | move the text or the surface onto the theme's `--text-*` / `--surface` pair |
 | **Q2** type scale | body under 16px or a caption under 12px | use the theme's `--fs-body` / `--fs-caption` |
-| **Q3** diversity / density | a family repeats (or repeats adjacently), a second equal-card `.grid` appears (or one on page 2), more than 2 kickers, or two adjacent pages with identical density | re-pick the family from the plan |
+| **Q3** diversity / density | a family repeats (or repeats adjacently), a second equal-card `.grid` appears (or one on page 2), more than 2 kickers, or two adjacent pages with identical density | re-pick the block from `deck.blocks` |
 | **Q4** content lint | filler phrases, an unsourced growth figure, a topic-label title (the three classes ported; the rest is oracle) | write the claim instead of the label |
 | **Q5–Q8** CJK typography | Chinese body under `line-height: 1.5`, a Chinese title under 48px with negative tracking, a body stack with no Chinese family, or a >28px run joining hanzi and Latin with no gap | see `references/typography.md` |
 
@@ -319,8 +338,9 @@ Every failure carries `suggested_fix` and a `fix_class`; the render adds per-pag
 ## Delivery — check, render, finalize, then import
 
 ```
-deck.status → (picker §Style: deck.themes → deck.preview → confirm) → deck.scaffold → write pages
-deck.check → deck.render → deck.finalize → artifact.import
+deck.status → (picker §Style: deck.themes → deck.preview → confirm) → deck.scaffold
+  → per page: deck.blocks → deck.addPage → fill copy
+  → deck.check → deck.render → deck.finalize → artifact.import
 ```
 
 The static leg is exactly the dev/CI oracle's `deck.py check` — same rule ids, same findings shape.
@@ -349,7 +369,7 @@ verdict-based; do not look for a `record` step. See `references/review.md`.
 ### Block model — JSON is a first-class output (oracle reference)
 
 The same slides can be read and written as block JSON (shape in `references/blocks.md`). The
-emit/render commands are **dev/CI oracle only tonight** — the product path uses the seven tools above:
+emit/render commands are **dev/CI oracle only tonight** — the product path uses the nine tools above:
 
 ```text
 scripts/deck.py emit json deck.html --out deck.json          # oracle, not the product path

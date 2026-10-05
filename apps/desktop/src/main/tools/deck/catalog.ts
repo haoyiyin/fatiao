@@ -73,6 +73,90 @@ export const FAMILIES: FamilyMeta[] = FAMILY_TABLE.map(([slug, role, density, wh
   when,
 }))
 
+export const BLOCKS_INDEX_FILE = join('templates', 'single-page', 'blocks.index.json')
+
+export type BlockTier = 'primary' | 'heritage'
+
+/** One entry of `templates/single-page/blocks.index.json` (lane D3). */
+export interface BlockMeta {
+  slug: string
+  role: DeckRole
+  when: string
+  tags: string[]
+  tier: BlockTier
+  sourceDeck: string | null
+  sourcePageIndex: number | null
+  notes: string
+}
+
+export interface BlockFilter {
+  role?: DeckRole
+  tier?: BlockTier
+  tag?: string
+  query?: string
+}
+
+const ROLES: readonly DeckRole[] = ['cover', 'body', 'closing']
+const TIERS: readonly BlockTier[] = ['primary', 'heritage']
+
+function asBlock(raw: unknown): BlockMeta | null {
+  if (!raw || typeof raw !== 'object') return null
+  const b = raw as Record<string, unknown>
+  if (typeof b['slug'] !== 'string' || !b['slug']) return null
+  if (!ROLES.includes(b['role'] as DeckRole)) return null
+  if (!TIERS.includes(b['tier'] as BlockTier)) return null
+  return {
+    slug: b['slug'],
+    role: b['role'] as DeckRole,
+    when: typeof b['when'] === 'string' ? b['when'] : '',
+    tags: asStringArray(b['tags']),
+    tier: b['tier'] as BlockTier,
+    sourceDeck: typeof b['sourceDeck'] === 'string' ? b['sourceDeck'] : null,
+    sourcePageIndex: typeof b['sourcePageIndex'] === 'number' ? b['sourcePageIndex'] : null,
+    notes: typeof b['notes'] === 'string' ? b['notes'] : '',
+  }
+}
+
+/**
+ * Read the block catalog (`templates/single-page/blocks.index.json`). Returns
+ * `null` when the file is missing/unparseable/empty — the tools then fail
+ * closed instead of silently falling back to a hard-coded family list.
+ */
+export function readBlocksIndex(skillRoot: string): BlockMeta[] | null {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(skillRoot, BLOCKS_INDEX_FILE), 'utf8'))
+    const raws = parsed && typeof parsed === 'object' ? (parsed as { blocks?: unknown }).blocks : null
+    if (!Array.isArray(raws)) return null
+    const blocks = raws.map(asBlock).filter((b): b is BlockMeta => b != null)
+    return blocks.length ? blocks : null
+  } catch {
+    return null
+  }
+}
+
+/** `{slug: role}` for the catalog-aware Q3 gate; unknown slugs are simply absent. */
+export function blockRoleMap(blocks: BlockMeta[]): Record<string, DeckRole> {
+  const out: Record<string, DeckRole> = {}
+  for (const b of blocks) out[b.slug] = b.role
+  return out
+}
+
+/** Filter the catalog by role/tier/tag/keyword. Pure; input order preserved. */
+export function filterBlocks(blocks: BlockMeta[], filter: BlockFilter = {}): BlockMeta[] {
+  const q = filter.query?.trim().toLowerCase()
+  const tag = filter.tag?.trim().toLowerCase()
+  return blocks.filter((b) => {
+    if (filter.role && b.role !== filter.role) return false
+    if (filter.tier && b.tier !== filter.tier) return false
+    if (tag && !b.tags.some((t) => t.toLowerCase() === tag)) return false
+    if (q) {
+      const hay = `${b.slug} ${b.when} ${b.tags.join(' ')}`.toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
+}
+
 export const DECK_STYLE_FILE = '.deck-style.json'
 
 export interface DeckStyleState {
@@ -135,7 +219,7 @@ export function resolveSkillRoot(): string {
   return dc ?? candidates[0] ?? ''
 }
 
-/** All 52 theme slugs, read from `assets/themes/*.css` (sorted). */
+/** All 128 theme slugs, read from `assets/themes/*.css` (sorted). */
 export function listThemes(skillRoot: string): string[] {
   try {
     return readdirSync(join(skillRoot, 'assets', 'themes'))

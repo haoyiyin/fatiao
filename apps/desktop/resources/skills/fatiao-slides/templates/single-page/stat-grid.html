@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="tokyo-night">
+<head>
+<meta charset="utf-8"><title>Stat Grid</title>
+<link rel="stylesheet" href="../../assets/fonts.css">
+<link rel="stylesheet" href="../../assets/base.css">
+<link rel="stylesheet" id="theme-link" href="../../assets/themes/tokyo-night.css">
+</head>
+<body class="single">
+<div class="deck">
+  <section class="slide is-active" data-family="stat-grid" data-title="Stat Grid">
+  <p class="kicker" data-slot="kicker">Indicators · 指标</p>
+  <h2 class="h2" data-slot="heading">一屏看完的指标格</h2>
+  <p class="lede" data-slot="lede" style="max-width:52ch">同一口径、同一周期；每格一个指标，注释写明样本与来源。</p>
+  <div class="grid" style="grid-template-columns:repeat(4,1fr);gap:24px;margin-top:32px">
+    <div class="card" style="padding:24px">
+      <div class="mono" data-slot="stat-1-value" style="font-size:56px;line-height:1.15;padding-bottom:0.06em;padding-right:0.12em;font-weight:800;letter-spacing:-0.03em;color:var(--accent);white-space:nowrap">2,418</div>
+      <p data-slot="stat-1-label" style="margin:8px 0 0;font-weight:600">活跃账户</p>
+      <p class="dim" data-slot="stat-1-note" style="margin:8px 0 0;font-size:16px;line-height:1.5">三个区域净新增。</p>
+    </div>
+    <div class="card" style="padding:24px">
+      <div class="mono" data-slot="stat-2-value" style="font-size:56px;line-height:1.15;padding-bottom:0.06em;padding-right:0.12em;font-weight:800;letter-spacing:-0.03em;color:var(--accent);white-space:nowrap">94%</div>
+      <p data-slot="stat-2-label" style="margin:8px 0 0;font-weight:600">留存率</p>
+      <p class="dim" data-slot="stat-2-note" style="margin:8px 0 0;font-size:16px;line-height:1.5">滚动十二个月口径。</p>
+    </div>
+    <div class="card" style="padding:24px">
+      <div class="mono" data-slot="stat-3-value" style="font-size:56px;line-height:1.15;padding-bottom:0.06em;padding-right:0.12em;font-weight:800;letter-spacing:-0.03em;color:var(--accent);white-space:nowrap">11d</div>
+      <p data-slot="stat-3-label" style="margin:8px 0 0;font-weight:600">交付周期</p>
+      <p class="dim" data-slot="stat-3-note" style="margin:8px 0 0;font-size:16px;line-height:1.5">立项到首次交付中位数。</p>
+    </div>
+    <div class="card" style="padding:24px">
+      <div class="mono" data-slot="stat-4-value" style="font-size:56px;line-height:1.15;padding-bottom:0.06em;padding-right:0.12em;font-weight:800;letter-spacing:-0.03em;color:var(--accent);white-space:nowrap">37%</div>
+      <p data-slot="stat-4-label" style="margin:8px 0 0;font-weight:600">营收利润率</p>
+      <p class="dim" data-slot="stat-4-note" style="margin:8px 0 0;font-size:16px;line-height:1.5">扣除直接成本，未分摊。</p>
+    </div>
+    <div class="card" style="padding:24px">
+      <div class="mono" data-slot="stat-5-value" style="font-size:56px;line-height:1.15;padding-bottom:0.06em;padding-right:0.12em;font-weight:800;letter-spacing:-0.03em;color:var(--accent);white-space:nowrap">4.2×</div>
+      <p data-slot="stat-5-label" style="margin:8px 0 0;font-weight:600">LTV / CAC</p>
+      <p class="dim" data-slot="stat-5-note" style="margin:8px 0 0;font-size:16px;line-height:1.5">全渠道混合口径。</p>
+    </div>
+    <div class="card" style="padding:24px">
+      <div class="mono" data-slot="stat-6-value" style="font-size:56px;line-height:1.15;padding-bottom:0.06em;padding-right:0.12em;font-weight:800;letter-spacing:-0.03em;color:var(--accent);white-space:nowrap">8mo</div>
+      <p data-slot="stat-6-label" style="margin:8px 0 0;font-weight:600">现金跑道</p>
+      <p class="dim" data-slot="stat-6-note" style="margin:8px 0 0;font-size:16px;line-height:1.5">按当前月度开支估算。</p>
+    </div>
+    <div class="card" style="padding:24px">
+      <div class="mono" data-slot="stat-7-value" style="font-size:56px;line-height:1.15;padding-bottom:0.06em;padding-right:0.12em;font-weight:800;letter-spacing:-0.03em;color:var(--accent);white-space:nowrap">64</div>
+      <p data-slot="stat-7-label" style="margin:8px 0 0;font-weight:600">NPS 净推荐值</p>
+      <p class="dim" data-slot="stat-7-note" style="margin:8px 0 0;font-size:16px;line-height:1.5">季度末回收样本 n=1,204。</p>
+    </div>
+    <div class="card" style="padding:24px">
+      <div class="mono" data-slot="stat-8-value" style="font-size:56px;line-height:1.15;padding-bottom:0.06em;padding-right:0.12em;font-weight:800;letter-spacing:-0.03em;color:var(--accent);white-space:nowrap">412ms</div>
+      <p data-slot="stat-8-label" style="margin:8px 0 0;font-weight:600">p95 延迟</p>
+      <p class="dim" data-slot="stat-8-note" style="margin:8px 0 0;font-size:16px;line-height:1.5">三十天滚动窗口。</p>
+    </div>
+  </div>
+  <p class="dim2" data-slot="source" style="margin:24px 0 0;font-size:14px">口径：季度末快照，n=2,418。来源：运营看板 2026-08。</p>
+</section>
+</div>
+<script src="../../assets/runtime.js"></script>
+</body></html>

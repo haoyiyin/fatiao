@@ -4,11 +4,16 @@
  *   cd apps/desktop && node src/main/tools/deck/categories.selfcheck.mjs
  *
  * Locks the Lane L1 contract in categories.ts against the REAL skill assets
- * (`resources/skills/fatiao-slides/assets/themes/*.css`, 52 files):
- *   1. THEME_CATEGORIES covers all 52 slugs — no duplicate, no unknown slug
+ * (`resources/skills/fatiao-slides/assets/themes/*.css`, 128 files):
+ *   1. THEME_CATEGORIES covers all 128 slugs — no duplicate, no unknown slug
  *   2. every category is non-empty
- *   plus: categoryForTheme/themesInCategory round-trip, and a luminance sanity
- *   check that the dark/light split agrees with each theme's real `--bg`.
+ *   3. every theme belongs to exactly ONE tier; every tier is non-empty; the tier
+ *      counts sum to the theme total; every category has 3–5 tiers; tier ids are
+ *      unique across the whole table (Lane D7)
+ *   4. the 11 deleted twin slugs (Lane D7) are absent from every taxonomy list
+ *   plus: categoryForTheme/themesInCategory round-trip, a luminance sanity
+ *   check that the dark/light split agrees with each theme's real `--bg`, and an
+ *   in-run negative control for the tier partition.
  *
  * Plain node ESM; TS is loaded through a resolve hook that appends `.ts`
  * (same trick as plan.selfcheck.mjs). No Electron, no network.
@@ -94,7 +99,7 @@ check(
 
 // ---- categoryForTheme / themesInCategory round-trip ---------------------
 check(
-  'categoryForTheme round-trips for all 52',
+  'categoryForTheme round-trips for all themes',
   diskSlugs.every((s) => {
     const id = categories.categoryForTheme(s)
     return typeof id === 'string' && categories.themesInCategory(id).includes(s)
@@ -106,6 +111,124 @@ check(
   'themesInCategory matches THEME_CATEGORIES',
   categories.THEME_CATEGORIES.every((c) => categories.themesInCategory(c.id).join('|') === c.themes.join('|')),
 )
+
+// ---- 3. tiers: exhaustive partition, 3-5 per category, unique ids --------
+// Deleted twins from Lane D7 — the newly-promoted D2 side of each identical
+// (palette + display face) pair, whose deck now points at the kept theme.
+const DELETED_TWINS = [
+  'agency-pitch',
+  'exhibition-programme',
+  'classroom-planner',
+  'venture-update',
+  'studio-credential',
+  'research-synthesis',
+  'product-pitch',
+  'product-retro',
+  'pixel-review',
+  'zine-profile',
+  'studio-brief',
+]
+
+/**
+ * Pure partition check over a `{tiers}` taxonomy — also used for the negative
+ * control below. Returns one message per violation ('' = clean).
+ */
+function partitionProblems(cats) {
+  const problems = []
+  const allTierThemes = []
+  const tierIds = []
+  for (const c of cats) {
+    if (c.tiers.length < 3 || c.tiers.length > 5) {
+      problems.push(`category '${c.id}' has ${c.tiers.length} tiers (need 3..5)`)
+    }
+    for (const t of c.tiers) {
+      tierIds.push(t.id)
+      if (!Array.isArray(t.themes) || t.themes.length === 0) problems.push(`tier '${t.id}' is empty`)
+      if (!t.label || !t.labelEn || !t.note) problems.push(`tier '${t.id}' is missing label/labelEn/note`)
+      allTierThemes.push(...t.themes)
+    }
+  }
+  const uniq = new Set(allTierThemes)
+  if (allTierThemes.length !== uniq.size) problems.push('a theme appears in more than one tier')
+  if (new Set(tierIds).size !== tierIds.length) problems.push('tier id duplicated across categories')
+  const union = [...uniq].sort().join('|')
+  const expected = cats.flatMap((c) => c.themes).sort().join('|')
+  if (union !== expected) problems.push('tier themes do not cover the category theme list exactly')
+  return problems
+}
+
+const partition = partitionProblems(categories.THEME_CATEGORIES)
+check(`tier partition is clean (${partition.join('; ') || 'no problems'})`, partition.length === 0)
+check(
+  'every category declares 3..5 tiers',
+  categories.THEME_CATEGORIES.every((c) => c.tiers.length >= 3 && c.tiers.length <= 5),
+)
+check(
+  'every theme belongs to exactly one tier',
+  (() => {
+    const flat = categories.THEME_CATEGORIES.flatMap((c) => c.tiers.flatMap((t) => t.themes))
+    return flat.length === listed.length && new Set(flat).size === listed.length
+  })(),
+)
+check(
+  'every tier is non-empty',
+  categories.THEME_CATEGORIES.every((c) => c.tiers.every((t) => t.themes.length > 0)),
+)
+check(
+  'tier counts sum to the theme total',
+  categories.THEME_CATEGORIES.reduce((n, c) => n + c.tiers.reduce((m, t) => m + t.themes.length, 0), 0) === diskSlugs.length,
+)
+check(
+  'tier ids are unique across all categories',
+  (() => {
+    const ids = categories.THEME_CATEGORIES.flatMap((c) => c.tiers.map((t) => t.id))
+    return new Set(ids).size === ids.length
+  })(),
+)
+check(
+  'tierForTheme round-trips to a tier that contains the theme',
+  diskSlugs.every((s) => {
+    const t = categories.tierForTheme(s)
+    return t !== null && t.themes.includes(s) && categories.themesInTier(t.id).includes(s)
+  }),
+)
+check('tierForTheme(unknown) === null', categories.tierForTheme('not-a-theme') === null)
+check('themesInTier(unknown) === []', categories.themesInTier('nope').length === 0)
+check(
+  'themesInTier matches the tier table',
+  categories.THEME_CATEGORIES.every((c) =>
+    c.tiers.every((t) => categories.themesInTier(t.id).join('|') === t.themes.join('|')),
+  ),
+)
+
+// ---- 4. the deleted twins are gone from every taxonomy list -------------- 
+check(
+  `deleted twin slugs are absent from the taxonomy (${DELETED_TWINS.length})`,
+  DELETED_TWINS.every((s) => !listedSet.has(s)),
+)
+check(
+  'deleted twin slugs have no theme file on disk',
+  DELETED_TWINS.every((s) => !diskSet.has(s)),
+)
+check(
+  'every remaining slug is a real id (no deleted twin referenced)',
+  listed.every((s) => !DELETED_TWINS.includes(s)),
+)
+
+// Negative control: drop one theme from the tier data (only) -> the partition must break.
+{
+  const victim = categories.THEME_CATEGORIES[0].tiers[0].themes[0]
+  const mutated = categories.THEME_CATEGORIES.map((c) => ({
+    id: c.id,
+    themes: c.themes,
+    tiers: c.tiers.map((t) => ({ ...t, themes: t.themes.filter((s) => s !== victim) })),
+  }))
+  const broken = partitionProblems(mutated)
+  check(
+    'negative control: removing a theme from the tier data turns the partition check red',
+    broken.some((p) => p.includes('do not cover')),
+  )
+}
 
 // ---- luminance sanity: dark categories really are dark ------------------
 function relLuminance(hex) {

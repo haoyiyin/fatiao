@@ -9,10 +9,14 @@
  *   optional chrome fallback (proves the page renders, NOT the product path):
  *     cd apps/desktop && node src/main/tools/deck/preview.selfcheck.mjs --chrome
  *
- * Locks the Lane L3 picker contract against the REAL skill assets:
+ * Locks the Lane L3/D1/D7 picker contract against the REAL skill assets:
  *   1. deckThemes: no category -> >= 8 categories (covers every on-disk theme);
- *                  a category -> exactly that category's themes (== themesInCategory)
- *   2. deckPreview: two themes -> one existing PNG each, > 5KB, PNG magic
+ *                  a category -> that category's tiers (3..5, counts sum to the
+ *                  category total); category+tier -> exactly that tier's themes
+ *                  (== themesInTier); tier alone resolves the same list
+ *   2. deckPreview: HTML is the default -> one self-contained .html per theme, no
+ *      renderer needed, provenance recorded; PNG on request -> one existing PNG each,
+ *      > 5KB, PNG magic (this half needs Electron)
  *   3. preview HTML: no `<link`, carries data-family="cover-split", carries the theme
  *   4. deckPreview refuses an outDir outside the workspace
  *
@@ -87,21 +91,48 @@ async function main() {
   )
 
   const sampleCategory = (all.categories ?? [])[0]
-  const oneRes = themes.deckThemes({ category: sampleCategory.id })
-  check(`deck.themes({category:'${sampleCategory.id}'}) returns ok`, oneRes.ok === true)
-  const one = oneRes.ok ? oneRes.value : { mode: 'themes', themes: [] }
-  check(`deck.themes with a category mode is 'themes'`, one.mode === 'themes')
-  const expected = categories.themesInCategory(sampleCategory.id)
+  const tierRes = themes.deckThemes({ category: sampleCategory.id })
+  check(`deck.themes({category:'${sampleCategory.id}'}) returns ok`, tierRes.ok === true)
+  const tierList = tierRes.ok ? tierRes.value : { mode: 'tiers', total: 0, tiers: [] }
+  check(`deck.themes with a category mode is 'tiers'`, tierList.mode === 'tiers')
+  check(`category '${sampleCategory.id}' declares 3..5 tiers`, (tierList.tiers ?? []).length >= 3 && (tierList.tiers ?? []).length <= 5)
   check(
-    `category '${sampleCategory.id}' returns exactly its ${expected.length} themes`,
+    'every tier carries id/label/labelEn/note/count/sample',
+    (tierList.tiers ?? []).every(
+      (t) => t.id && t.label && t.labelEn && t.note && t.count > 0 && Array.isArray(t.sample),
+    ),
+  )
+  const categoryTotal = categories.themesInCategory(sampleCategory.id).length
+  check(
+    `'${sampleCategory.id}' tier counts sum to its ${categoryTotal} themes`,
+    (tierList.tiers ?? []).reduce((n, t) => n + t.count, 0) === categoryTotal,
+  )
+  const sampleTier = (tierList.tiers ?? [])[0]
+  const oneRes = themes.deckThemes({ category: sampleCategory.id, tier: sampleTier.id })
+  check(`deck.themes({category:'${sampleCategory.id}', tier:'${sampleTier.id}'}) returns ok`, oneRes.ok === true)
+  const one = oneRes.ok ? oneRes.value : { mode: 'themes', themes: [] }
+  check(`deck.themes with a tier mode is 'themes'`, one.mode === 'themes')
+  check(`tier result echoes the tier summary`, !!one.tier && one.tier.id === sampleTier.id)
+  const expected = categories.themesInTier(sampleTier.id)
+  check(
+    `tier '${sampleTier.id}' returns exactly its ${expected.length} themes`,
     (one.themes ?? []).length === expected.length && (one.themes ?? []).every((t) => expected.includes(t.slug)),
   )
   check(
     'each listed theme carries a slug + note',
     (one.themes ?? []).every((t) => typeof t.slug === 'string' && t.slug.length > 0 && typeof t.note === 'string' && t.note.length > 0),
   )
+  const tierOnly = themes.deckThemes({ tier: sampleTier.id })
+  check(
+    'a tier id alone resolves the same theme list',
+    tierOnly.ok === true && tierOnly.value.mode === 'themes' && (tierOnly.value.themes ?? []).length === expected.length,
+  )
   const badCat = themes.deckThemes({ category: 'not-a-category' })
   check('unknown category is rejected (ok:false)', badCat.ok === false)
+  const badTier = themes.deckThemes({ tier: 'not-a-tier' })
+  check('unknown tier is rejected (ok:false)', badTier.ok === false)
+  const mismatched = themes.deckThemes({ category: 'dark-tech', tier: sampleTier.id })
+  check('a tier from another category is rejected (ok:false)', mismatched.ok === false)
 
   // ── 3. preview HTML contract (buildCoverHtml is pure — always runs) ──────
   const t1 = 'tokyo-night'
@@ -137,10 +168,39 @@ async function main() {
   mkdirSync(outside, { recursive: true })
   const outAbs = joinPath(cwd, 'covers')
 
+  // ── 2a. deck.preview HTML (the default) — pure, runs without Electron ────
+  {
+    const htmlOut = joinPath(cwd, 'covers-html')
+    const res = await themes.deckPreview({ themes: [t1, t2], outDir: htmlOut }, { cwd })
+    check('deck.preview (HTML) returns ok without a renderer', res.ok === true)
+    check("deck.preview default format is 'html'", res.ok === true && res.value.format === 'html')
+    const entries = res.ok ? res.value.themes : []
+    check(`deck.preview (HTML) wrote 2 covers (got ${entries.length})`, entries.length === 2)
+    for (const entry of entries) {
+      const abs = joinPath(cwd, entry.path)
+      const okFile = existsSync(abs)
+      const text = okFile ? readFileSync(abs, 'utf8') : ''
+      check(`[${entry.theme}] HTML entry reports format html`, entry.format === 'html')
+      check(`[${entry.theme}] HTML cover exists at ${entry.path}`, okFile && entry.path.endsWith('.html'))
+      check(`[${entry.theme}] HTML cover is non-empty (${entry.bytes} bytes)`, entry.bytes > 0 && text.length > 0)
+      check(`[${entry.theme}] HTML cover is self-contained (no <link)`, !/<link\b/i.test(text))
+      check(`[${entry.theme}] HTML cover stamps data-theme`, text.includes(`data-theme="${entry.theme}"`))
+      check(`[${entry.theme}] HTML cover stamps data-family="cover-split"`, text.includes('data-family="cover-split"'))
+      check(`[${entry.theme}] HTML path is workspace-relative`, !/^([a-zA-Z]:)?[\\/]/.test(entry.path))
+    }
+    const evidencePath = joinPath(cwd, themes.PICKER_EVIDENCE_FILE)
+    check(
+      'HTML previews record provenance for the scaffold gate',
+      existsSync(evidencePath) && JSON.parse(readFileSync(evidencePath, 'utf8')).themes.includes(t1),
+    )
+    check('HTML preview does not also write a .png', !existsSync(joinPath(htmlOut, 'preview', `${t1}.png`)))
+  }
+
   const engine = preview.coverRendererAvailable()
   if (engine.available) {
-    const result = await themes.deckPreview({ themes: [t1, t2], outDir: outAbs }, { cwd })
+    const result = await themes.deckPreview({ themes: [t1, t2], outDir: outAbs, format: 'png' }, { cwd })
     check('deck.preview returns ok under Electron', result.ok === true)
+    check("deck.preview request format 'png' is echoed", result.ok === true && result.value.format === 'png')
     const entries = result.ok ? result.value.themes : []
     check(`deck.preview rendered 2 covers (got ${entries.length})`, entries.length === 2)
     for (const entry of entries) {
@@ -148,6 +208,7 @@ async function main() {
       const okFile = existsSync(abs)
       const size = okFile ? statSync(abs).size : 0
       const magic = okFile ? readFileSync(abs).subarray(0, 8).toString('hex') : ''
+      check(`[${entry.theme}] PNG entry reports format png`, entry.format === 'png')
       check(`[${entry.theme}] PNG exists at ${entry.path}`, okFile)
       check(`[${entry.theme}] PNG > 5KB (got ${size})`, size > 5120)
       check(`[${entry.theme}] PNG magic 89504e470d0a1a0a (got ${magic})`, magic === '89504e470d0a1a0a')

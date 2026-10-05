@@ -1,0 +1,1088 @@
+{
+  "version": 1,
+  "generatedBy": "lane D3 (extract-full-deck-blocks.mjs rules)",
+  "description": "Machine-readable catalog of every single-page block (80): role + when let the agent pick a page; tier separates the 71 primary families from the 9 heritage layouts; sourceDeck/sourcePageIndex record which full-deck page a block was extracted from (the full-deck library itself was retired in D13 — see references/full-decks.md).",
+  "blocks": [
+    {
+      "slug": "agenda",
+      "role": "body",
+      "when": "A 2–4 topic contents page, the first one owned.",
+      "tags": [
+        "agenda"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "asym-2-1",
+      "role": "body",
+      "when": "Thesis on the left, evidence on the right.",
+      "tags": [
+        "split",
+        "asym"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "bar-list",
+      "role": "body",
+      "when": "Ranked or measured quantities: label + horizontal bar + value rows, optional hero metric.",
+      "tags": [
+        "chart",
+        "bar",
+        "list"
+      ],
+      "tier": "primary",
+      "sourceDeck": "agency-pitch",
+      "sourcePageIndex": 4,
+      "notes": "New in D3. Source rows survived as label + meter + value; the row list is marked data-chart. Slot contract: counts.rows 3–5."
+    },
+    {
+      "slug": "big-quote",
+      "role": "body",
+      "when": "One pull-quote plus its attribution.",
+      "tags": [
+        "quote",
+        "big"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "bleed-image",
+      "role": "body",
+      "when": "One photo sets the mood — use once per deck.",
+      "tags": [
+        "media",
+        "bleed",
+        "image"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "bullets",
+      "role": "body",
+      "when": "A generic bulleted list card (heritage; prefer asym-2-1 or steps-vertical).",
+      "tags": [
+        "bullets"
+      ],
+      "tier": "heritage",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": "D6 triage: revived — data-family stamped; section is composition-self-contained (no <style>, token colours). Superseded as a default by asym-2-1 / steps-vertical."
+    },
+    {
+      "slug": "card-grid",
+      "role": "body",
+      "when": "A set of 3-6 parallel cards, each a heading plus one supporting line (a service line, a pillar, a finding, a product). Use for collections of ideas that are not a sequence and not people.",
+      "tags": [
+        "cards",
+        "grid",
+        "features",
+        "list"
+      ],
+      "tier": "primary",
+      "sourceDeck": "manifesto-poster",
+      "sourcePageIndex": 6,
+      "notes": "Four service cards (h4 + dim + 4-item list) from manifesto-poster; three-column is the asymmetric 3-card split, principles-grid is numbered one-liners, road-map is dated lanes — the generic parallel card grid was the gap. Placeholder cards ship 6 (counts 3-6) with an optional mono lead (number/tag) + title + body; card bodies are single slot lines, so a source list is carried as short body copy or the card is hand-extended. Also carries manifesto-poster:8 (3 pillars), market-outlook:9 (6 detail cards), pixel-review page 9 relatives, product-catalogue:3 (4 product cards with spec rows), product-pitch:9 (3 findings), product-retro:3 (4 engine cards) and product-retro:9 (3 tier cards with price + list), lifestyle-notes:3 and lifestyle-notes:7 (2x2 / 3-up numbered cards)."
+    },
+    {
+      "slug": "chart-aside",
+      "role": "body",
+      "when": "One chart with a takeaway panel beside it — the chart is the evidence, the aside names the conclusion and adds one or two supporting figures.",
+      "tags": [
+        "chart",
+        "data",
+        "aside",
+        "narrative"
+      ],
+      "tier": "primary",
+      "sourceDeck": "leadership-review",
+      "sourcePageIndex": 5,
+      "notes": "Grouped column chart plus a takeaway card (heading + note + two stats) from leadership-review; chart-bars and chart-trend carry the chart alone, so the chart-with-aside page was uncovered. The chart ships as inline SVG with real values (H7); the aside is a card-soft column. No slot contract (no enumerable array) — marked 未约束 like code-walkthrough / loop-diagram. Also carries product-catalogue:5 (big stat block beside a year-by-year column chart)."
+    },
+    {
+      "slug": "chart-bars",
+      "role": "body",
+      "when": "A handful of quantities against each other; one is the point.",
+      "tags": [
+        "chart",
+        "bars"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "chart-donut",
+      "role": "body",
+      "when": "A ring chart of 3–6 shares with a centre total and a labelled legend.",
+      "tags": [
+        "chart",
+        "donut",
+        "ring",
+        "share"
+      ],
+      "tier": "primary",
+      "sourceDeck": "classroom-planner",
+      "sourcePageIndex": 10,
+      "notes": "New in DB2. Ring drawn with stroke-dasharray arcs on tokens + a five-row legend (values live in the legend and the aria-label, never as bare arcs); supersedes the README's chart-pie fallback (heritage chart-pie is a meter list, not a ring). Slot contract: counts.segments 3–6."
+    },
+    {
+      "slug": "chart-scatter",
+      "role": "body",
+      "when": "A correlation scatter with a fit line beside its finding and an evidence table.",
+      "tags": [
+        "chart",
+        "scatter",
+        "correlation"
+      ],
+      "tier": "primary",
+      "sourceDeck": "data-story",
+      "sourcePageIndex": 7,
+      "notes": "New in DB2. Scatter SVG (tokens; values in <text> and a data table) plus a finding column; 未约束 — the series is geometric, so no slot contract (same status as chart-bars / chart-trend / code-walkthrough)."
+    },
+    {
+      "slug": "chart-trend",
+      "role": "body",
+      "when": "Change over 6–8 periods, with a bend worth naming.",
+      "tags": [
+        "chart",
+        "trend"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "code",
+      "role": "body",
+      "when": "Generic code block (heritage; prefer terminal).",
+      "tags": [
+        "code"
+      ],
+      "tier": "heritage",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": "D6 triage: revived — data-family stamped; section is composition-self-contained. Head shell still loads highlight.js from a CDN (dropped when the <section> is composed). Superseded as a default by terminal."
+    },
+    {
+      "slug": "code-diff",
+      "role": "body",
+      "when": "One before/after pair of short code or config lines.",
+      "tags": [
+        "code",
+        "diff"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "code-walkthrough",
+      "role": "body",
+      "when": "One code block explained beside its prose — the code is the evidence.",
+      "tags": [
+        "code",
+        "walkthrough"
+      ],
+      "tier": "primary",
+      "sourceDeck": "tech-talk",
+      "sourcePageIndex": 4,
+      "notes": "New in D3. Prose column plus a terminal block; the code body is demo copy (no slot contract — no enumerable array; H8 oracle-only)."
+    },
+    {
+      "slug": "colophon",
+      "role": "body",
+      "when": "Credits / contact / imprint page — several labelled columns of small print.",
+      "tags": [
+        "closing",
+        "colophon"
+      ],
+      "tier": "primary",
+      "sourceDeck": "magazine-issue",
+      "sourcePageIndex": 8,
+      "notes": "New in D3. Four labelled credit/contact columns; supersedes the README's table-sparse mapping. Slot contract: counts.columns 2–4."
+    },
+    {
+      "slug": "compare-weighted",
+      "role": "body",
+      "when": "A/B where the new option gets ~62% visual weight.",
+      "tags": [
+        "compare",
+        "weighted"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "comparison",
+      "role": "body",
+      "when": "Before → after, two leaning columns.",
+      "tags": [
+        "compare",
+        "comparison"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "contact-card",
+      "role": "closing",
+      "when": "A contact or RSVP card — title + subtitle + labelled writing-line fields + a stamp.",
+      "tags": [
+        "contact",
+        "form",
+        "closing"
+      ],
+      "tier": "primary",
+      "sourceDeck": "zine-profile",
+      "sourcePageIndex": 9,
+      "notes": "New in DB6. No family carried a form/RSVP surface (colophon is labelled columns of small print, not writable fields). Slot contract: counts.fields 2–6."
+    },
+    {
+      "slug": "cover",
+      "role": "cover",
+      "when": "Alternate title page — editorial left column, title alone.",
+      "tags": [
+        "cover"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "cover-callout",
+      "role": "cover",
+      "when": "An opener that states the thesis beside a high-contrast key callout (no pipeline strip).",
+      "tags": [
+        "cover",
+        "callout"
+      ],
+      "tier": "primary",
+      "sourceDeck": "safety-review",
+      "sourcePageIndex": 1,
+      "notes": "New in Wave B / DB5. Opener (kicker + h1 + lede) + an accent-bordered callout card on the right; also maps social-note-white:1 (which carries a hero quote box where safety-review carries an alert box). No enumerable array — no slot contract (未约束; H8 oracle-only)."
+    },
+    {
+      "slug": "cover-index",
+      "role": "cover",
+      "when": "An opener with the title on the left and an enumerated index list on the right (cities, sections, clients).",
+      "tags": [
+        "cover",
+        "index",
+        "list"
+      ],
+      "tier": "primary",
+      "sourceDeck": "founder-demo-day",
+      "sourcePageIndex": 1,
+      "notes": "Left brand/title/lede/CTA column, right bordered index list. New family: cover-split's right column is a single meta line, not a list. 3–8 index rows."
+    },
+    {
+      "slug": "cover-metrics",
+      "role": "cover",
+      "when": "An opener that lands the thesis and backs it with a band of 3–5 headline metrics (value + label) on the same page.",
+      "tags": [
+        "cover",
+        "metric",
+        "kpi",
+        "opener"
+      ],
+      "tier": "primary",
+      "sourceDeck": "business-case",
+      "sourcePageIndex": 1,
+      "notes": "New in Wave B (DB1). Reused by case-study:1. cover-split's right column is a single meta line, cover-index is an enumerated list and cover-callout is one callout box; a metric band is uncovered. Slot contract counts.metrics 3–5."
+    },
+    {
+      "slug": "cover-pipeline",
+      "role": "cover",
+      "when": "An opener that states the thesis and previews an end-to-end pipeline in one strip.",
+      "tags": [
+        "cover",
+        "pipeline"
+      ],
+      "tier": "primary",
+      "sourceDeck": "system-blueprint",
+      "sourcePageIndex": 1,
+      "notes": "New in D3. Opener thesis + insight callout + 4-step pipeline; the source's lifted core step is flattened to an accent border. Slot contract: counts.steps 3–5."
+    },
+    {
+      "slug": "cover-split",
+      "role": "cover",
+      "when": "Opening page only — the deck's thesis.",
+      "tags": [
+        "cover",
+        "split"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "cta",
+      "role": "closing",
+      "when": "Alternate closer — one verb, one link, no confetti.",
+      "tags": [
+        "closing",
+        "cta"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "cta-closing",
+      "role": "closing",
+      "when": "Last page: verb + price/promise + QR/contact placeholder.",
+      "tags": [
+        "closing",
+        "cta"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "cta-pipeline",
+      "role": "closing",
+      "when": "A closer whose call to action is a short dated plan.",
+      "tags": [
+        "closing",
+        "cta",
+        "pipeline"
+      ],
+      "tier": "primary",
+      "sourceDeck": "system-blueprint",
+      "sourcePageIndex": 7,
+      "notes": "New in D3. Closing action plus its dated plan; the source's lifted step is flattened. Slot contract: counts.steps 3–5."
+    },
+    {
+      "slug": "dependency-graph",
+      "role": "body",
+      "when": "A prerequisite DAG: nodes joined by arrowed edges, plus named dependency explainers.",
+      "tags": [
+        "diagram",
+        "dependency",
+        "dag"
+      ],
+      "tier": "primary",
+      "sourceDeck": "roadmap-plan",
+      "sourcePageIndex": 7,
+      "notes": "New in Wave B / DB5. Prerequisite tree redrawn as one inline SVG with <marker> arrowheads; the source's two red chains kept as --bad strokes, the rest use --border-strong. No slot contract — a diagram, not a fillable array (未约束; H8 oracle-only)."
+    },
+    {
+      "slug": "detail-columns",
+      "role": "body",
+      "when": "Three headed prose columns (what / why / what to do) with the bullet lists folded into the body copy.",
+      "tags": [
+        "columns",
+        "prose",
+        "analysis"
+      ],
+      "tier": "primary",
+      "sourceDeck": "field-report",
+      "sourcePageIndex": 5,
+      "notes": "Declared asym-2-1 in the source, but the page is three equal headed columns; heritage-brief:5 is the same skeleton. Lists became inline '·' separators so the body stays a single text slot. 2–4 columns."
+    },
+    {
+      "slug": "dual-compare",
+      "role": "body",
+      "when": "Two numbers that only make sense together (before/after, A/B).",
+      "tags": [
+        "compare",
+        "dual"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "flow-pipeline",
+      "role": "body",
+      "when": "5-stage pipeline, current node enlarged.",
+      "tags": [
+        "process",
+        "flow",
+        "pipeline"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "funnel",
+      "role": "body",
+      "when": "Conversion stages that narrow, each with its own count.",
+      "tags": [
+        "process",
+        "funnel"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "gantt",
+      "role": "body",
+      "when": "1–6 parallel tracks over 12 weeks.",
+      "tags": [
+        "timeline",
+        "gantt"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "hero-number",
+      "role": "body",
+      "when": "One number that is the claim.",
+      "tags": [
+        "stat",
+        "hero",
+        "number"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "image-stats",
+      "role": "body",
+      "when": "A media plate beside a heading, lede and a small 2–3 stat cluster — a case-study or overview page with evidence.",
+      "tags": [
+        "image",
+        "stats",
+        "split",
+        "evidence"
+      ],
+      "tier": "primary",
+      "sourceDeck": "advisory-review",
+      "sourcePageIndex": 5,
+      "notes": "New in Wave B (DB1). image-text-split was retired; asym-2-1 caps metrics at 2 and its left column is text, not a media plate. Empty .img-frame placeholder (inline a data: image before export). Slot contract counts.stats 2–3."
+    },
+    {
+      "slug": "kpi-grid",
+      "role": "body",
+      "when": "Four equal KPI cards (heritage; prefer kpi-row).",
+      "tags": [
+        "kpi",
+        "grid"
+      ],
+      "tier": "heritage",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": "D6 triage: revived — data-family stamped; already the 1-hero + 3-small asymmetric pattern. Superseded as a default by kpi-row."
+    },
+    {
+      "slug": "kpi-row",
+      "role": "body",
+      "when": "Several metrics of unequal importance on one baseline.",
+      "tags": [
+        "stat",
+        "kpi",
+        "row"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "lane-compare",
+      "role": "body",
+      "when": "Two comparison lanes (with / without, before / after) plus two or three supporting metric cards.",
+      "tags": [
+        "compare",
+        "lanes",
+        "infographic"
+      ],
+      "tier": "primary",
+      "sourceDeck": "graph-explainer",
+      "sourcePageIndex": 5,
+      "notes": "Each lane is a labelled track with a travelling marker; the source's emoji become token-coloured glyphs. dual-compare has no lanes. Two lanes, 2–3 metrics."
+    },
+    {
+      "slug": "lesson-rail",
+      "role": "body",
+      "when": "A teaching page: a persistent objectives/progress rail beside the lesson content.",
+      "tags": [
+        "course",
+        "lesson",
+        "rail",
+        "objectives"
+      ],
+      "tier": "primary",
+      "sourceDeck": "course-lesson",
+      "sourcePageIndex": 2,
+      "notes": "New in DB2. Left rail (course label + objectives with done/current states + a note) beside a heading, lede, 2–4 point boxes and an optional callout; the deck's signature layout, shared by pages 2 and 3. Slot contract: counts.points 2–4."
+    },
+    {
+      "slug": "letter",
+      "role": "body",
+      "when": "A founder's or editor's letter — kicker + heading + multi-paragraph prose + a countersignature.",
+      "tags": [
+        "letter",
+        "editorial",
+        "prose"
+      ],
+      "tier": "primary",
+      "sourceDeck": "supper-table",
+      "sourcePageIndex": 2,
+      "notes": "New in DB6. Long-form single-column prose (no family carried a multi-paragraph letter); signature sits in a small aside. Slot contract: counts.paragraphs 1–3."
+    },
+    {
+      "slug": "loop-diagram",
+      "role": "body",
+      "when": "A systems page: one full-width diagram of a loop/feedback path with a legend.",
+      "tags": [
+        "diagram",
+        "loop"
+      ],
+      "tier": "primary",
+      "sourceDeck": "system-blueprint",
+      "sourcePageIndex": 5,
+      "notes": "New in D3. Feedback-loop SVG redrawn with tokens; the source's arrowhead markers folded into dashed strokes (no slot contract — H8 oracle-only)."
+    },
+    {
+      "slug": "matrix-2x2",
+      "role": "body",
+      "when": "A trade-off on two axes; where each option lands.",
+      "tags": [
+        "diagram",
+        "matrix",
+        "2x2"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "menu-list",
+      "role": "body",
+      "when": "A numbered menu or programme — numeral + item + description + a right-aligned pairing/price tag per row.",
+      "tags": [
+        "menu",
+        "list",
+        "courses"
+      ],
+      "tier": "primary",
+      "sourceDeck": "supper-table",
+      "sourcePageIndex": 5,
+      "notes": "New in DB6. The missing 'numbered list with a right-aligned tag' shape (bar-list carries meters, timeline-vertical carries dates). Slot contract: counts.rows 3–6."
+    },
+    {
+      "slug": "mindmap",
+      "role": "body",
+      "when": "A centre concept with 3–8 branches.",
+      "tags": [
+        "diagram",
+        "mindmap"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "mosaic",
+      "role": "body",
+      "when": "3–6 images where one drives the rhythm, others support.",
+      "tags": [
+        "gallery",
+        "mosaic"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "price-tiers",
+      "role": "body",
+      "when": "Two to four plan cards: name, headline price, one-line note and a feature line; one card is highlighted.",
+      "tags": [
+        "pricing",
+        "tiers",
+        "plans"
+      ],
+      "tier": "primary",
+      "sourceDeck": "investor-pitch",
+      "sourcePageIndex": 6,
+      "notes": "card + card-accent highlight, price + note + features line. Shared slug with DB4 (product-retro:9) — this file is the canonical authored version. 2–4 tiers."
+    },
+    {
+      "slug": "principles-grid",
+      "role": "body",
+      "when": "A set of numbered principles, rules or lessons as a title + one-line grid.",
+      "tags": [
+        "list",
+        "principles",
+        "grid"
+      ],
+      "tier": "primary",
+      "sourceDeck": "magazine-issue",
+      "sourcePageIndex": 3,
+      "notes": "New in D3. Eight numbered principles laid out 4×2; supersedes the README's todo-checklist mapping. Slot contract: counts.principles 4–8."
+    },
+    {
+      "slug": "process-steps",
+      "role": "body",
+      "when": "2–4 numbered steps in a horizontal row.",
+      "tags": [
+        "process",
+        "steps"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "pros-cons",
+      "role": "body",
+      "when": "An honest two-column trade-off.",
+      "tags": [
+        "compare",
+        "pros",
+        "cons"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "prose-columns",
+      "role": "body",
+      "when": "A long-form argument in 2–3 side-by-side prose columns, each with its own subhead.",
+      "tags": [
+        "prose",
+        "columns",
+        "longform"
+      ],
+      "tier": "primary",
+      "sourceDeck": "research-synthesis",
+      "sourcePageIndex": 9,
+      "notes": "New in Wave B / DB5. The README mapped this page to `comparison`, but that family leans two before/after panels with bullet lists; this is two dense prose columns with subheads. Slot contract: counts.columns 2–3."
+    },
+    {
+      "slug": "pyramid",
+      "role": "body",
+      "when": "A hierarchy read bottom-up (tool → process → strategy → goal).",
+      "tags": [
+        "diagram",
+        "pyramid"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "quiz",
+      "role": "body",
+      "when": "A self-check: one question with 2–5 lettered options, one marked correct.",
+      "tags": [
+        "quiz",
+        "choice",
+        "check",
+        "question"
+      ],
+      "tier": "primary",
+      "sourceDeck": "course-lesson",
+      "sourcePageIndex": 6,
+      "notes": "New in DB2. MCQ rows (letter tile + answer line + rationale); the correct option is marked by a --good border and letter, not by colour alone. Slot contract: counts.options 2–5."
+    },
+    {
+      "slug": "quote-large",
+      "role": "body",
+      "when": "A sentence in a human voice that carries the chapter.",
+      "tags": [
+        "quote",
+        "large"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "quote-portrait",
+      "role": "body",
+      "when": "A sentence in a named person's voice, next to their portrait frame.",
+      "tags": [
+        "quote",
+        "portrait"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "quote-stats",
+      "role": "body",
+      "when": "One pull-quote over a row of two to four proof numbers.",
+      "tags": [
+        "quote",
+        "stats",
+        "proof"
+      ],
+      "tier": "primary",
+      "sourceDeck": "founder-demo-day",
+      "sourcePageIndex": 8,
+      "notes": "big-quote carries no proof row; hero-number carries no quote. Serif quote + accent rule + four value/label stats. Shared slug with DB1 (case-study:7) — this file is the canonical authored version."
+    },
+    {
+      "slug": "release-log",
+      "role": "body",
+      "when": "A changelog or shipped list — a state pill + title + one-line description + owner per row.",
+      "tags": [
+        "changelog",
+        "status",
+        "list"
+      ],
+      "tier": "primary",
+      "sourceDeck": "weekly-status",
+      "sourcePageIndex": 3,
+      "notes": "New in DB6. Distinct from table-sparse (no header row, wrapping prose, pill states) and from todo-checklist (state + text only, no description/owner). Slot contract: counts.rows 1–8."
+    },
+    {
+      "slug": "roadmap",
+      "role": "body",
+      "when": "4 lanes NOW/NEXT/LATER/VISION, 2–3 items each.",
+      "tags": [
+        "plan",
+        "roadmap"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "score-matrix",
+      "role": "body",
+      "when": "Criteria rows × option columns, each cell a coloured status pill (yes / partial / no).",
+      "tags": [
+        "matrix",
+        "comparison",
+        "status"
+      ],
+      "tier": "primary",
+      "sourceDeck": "heritage-brief",
+      "sourcePageIndex": 8,
+      "notes": "未约束 (no slot contract): the cell colours carry the score, and a text-only splice cannot change a cell's class, so the block is hand-authored rather than slot-filled. table has no status cells."
+    },
+    {
+      "slug": "section-break",
+      "role": "body",
+      "when": "Chapter marker — large folio number + one-line remit.",
+      "tags": [
+        "divider",
+        "section",
+        "break"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "section-divider",
+      "role": "body",
+      "when": "A chapter divider (heritage; prefer section-break).",
+      "tags": [
+        "section",
+        "divider"
+      ],
+      "tier": "heritage",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": "D6 triage: revived — data-family stamped; section is composition-self-contained (no <style>, token colours)."
+    },
+    {
+      "slug": "split-list",
+      "role": "body",
+      "when": "A claim on the left (heading + lede) beside a longer enumerated list on the right — services, principles, capabilities.",
+      "tags": [
+        "list",
+        "split",
+        "services",
+        "principles"
+      ],
+      "tier": "primary",
+      "sourceDeck": "agency-showreel",
+      "sourcePageIndex": 6,
+      "notes": "New in Wave B (DB1). Reused by brand-narrative:6. Skeleton is the source's heading+lead / list split; asym-2-1 caps its points at 3 and bullets is a single card-wrapped column, so a claim + 4–6 item list split was uncovered. Slot contract counts.items 3–6, item rows are single-line text."
+    },
+    {
+      "slug": "stack-layers",
+      "role": "body",
+      "when": "Layered architecture and its dependency direction.",
+      "tags": [
+        "diagram",
+        "stack",
+        "layers"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "stacked-bars",
+      "role": "body",
+      "when": "Composition over time: 2–6 grouped columns, each stacked by category, with a legend and the group total on top.",
+      "tags": [
+        "chart",
+        "bars",
+        "stacked"
+      ],
+      "tier": "primary",
+      "sourceDeck": "safety-review",
+      "sourcePageIndex": 5,
+      "notes": "New in Wave B / DB5. Source's div stacks and raw hex redrawn as one inline SVG using --good/--warn/--bad; real counts kept in <text> (L1 5 / L2 4 / L3 3, Jan 5 / Feb 3 / Mar 4). No slot contract — the bars are geometry, not a fillable array (未约束; H8 oracle-only)."
+    },
+    {
+      "slug": "stat-grid",
+      "role": "body",
+      "when": "Several metrics of equal weight in one grid — each cell is a value plus label plus a one-line note; use when the numbers matter as a set, not one hero.",
+      "tags": [
+        "metric",
+        "kpi",
+        "grid",
+        "dashboard"
+      ],
+      "tier": "primary",
+      "sourceDeck": "manifesto-poster",
+      "sourcePageIndex": 4,
+      "notes": "Six-cell financial grid (num + label + dim + micro) from manifesto-poster; kpi-row caps at 3 metrics and kpi-grid is the 1-hero + 3-small asymmetric shape, so a plain N-up stat grid was uncovered. Placeholder cells ship 6 (counts 3-6); per-cell value/label/note are slot text, the surrounding boxes keep their geometry. Also carries market-outlook:4 (6 macro cells), pixel-review:7 (4 KPI cards), product-retro:5 (5 meter cards), product-retro:7 (4 vitals)."
+    },
+    {
+      "slug": "stat-highlight",
+      "role": "body",
+      "when": "A single stat over a panel (heritage; prefer hero-number).",
+      "tags": [
+        "stat",
+        "highlight"
+      ],
+      "tier": "heritage",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": "D6 triage: revived — data-family stamped; single number on the accent token, no gradient panel. Superseded as a default by hero-number."
+    },
+    {
+      "slug": "statement-tags",
+      "role": "body",
+      "when": "A section statement with a supporting lede and a row of capability tags.",
+      "tags": [
+        "statement",
+        "tags",
+        "pills"
+      ],
+      "tier": "primary",
+      "sourceDeck": "investor-pitch",
+      "sourcePageIndex": 3,
+      "notes": "Section number + statement + lede + accent pill row. Structurally close to cta-closing, but the role is body, not closing; a separate family keeps the role honest. 2–6 tags."
+    },
+    {
+      "slug": "steps-vertical",
+      "role": "body",
+      "when": "3–5 linear steps, each with a title + one line.",
+      "tags": [
+        "process",
+        "steps",
+        "vertical"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "table",
+      "role": "body",
+      "when": "A dense 5–6×6 table — numbers you need to compare.",
+      "tags": [
+        "table"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "table-sparse",
+      "role": "body",
+      "when": "3–6×4 comparison using spacing, not per-cell borders.",
+      "tags": [
+        "table",
+        "sparse"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "team-grid",
+      "role": "body",
+      "when": "The people behind the work — initials tile + name + role + one line each.",
+      "tags": [
+        "team",
+        "grid"
+      ],
+      "tier": "primary",
+      "sourceDeck": "agency-pitch",
+      "sourcePageIndex": 9,
+      "notes": "New in D3. The six-person grid that block-frame flagged as a family gap; portraits are initials tiles (no inline image). Slot contract: counts.people 2–8."
+    },
+    {
+      "slug": "terminal",
+      "role": "body",
+      "when": "12 lines of code or shell output — never a full file.",
+      "tags": [
+        "code",
+        "terminal"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "thanks",
+      "role": "closing",
+      "when": "A thank-you closing (heritage; prefer cta / cta-closing).",
+      "tags": [
+        "thanks"
+      ],
+      "tier": "heritage",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": "D6 triage: revived — data-family stamped; accent-coloured heading, no gradient. Superseded as a default by cta-closing / cta."
+    },
+    {
+      "slug": "three-column",
+      "role": "body",
+      "when": "Equal three-pillar cards (heritage; prefer an asymmetric split).",
+      "tags": [
+        "three",
+        "column"
+      ],
+      "tier": "heritage",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": "D6 triage: revived — data-family stamped; already the 1.6 : 1 asymmetric split, not equal thirds. Superseded as a default by an asymmetric split."
+    },
+    {
+      "slug": "timeline-h",
+      "role": "body",
+      "when": "4–6 past events; the future goes to roadmap.",
+      "tags": [
+        "timeline",
+        "h"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "timeline-vertical",
+      "role": "body",
+      "when": "3–5 past events read top to bottom, present emphasised.",
+      "tags": [
+        "timeline",
+        "vertical"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "toc",
+      "role": "body",
+      "when": "A table of contents list (heritage; prefer agenda).",
+      "tags": [
+        "toc"
+      ],
+      "tier": "heritage",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": "D6 triage: revived — data-family stamped; section is composition-self-contained (no <style>, token colours)."
+    },
+    {
+      "slug": "todo-checklist",
+      "role": "body",
+      "when": "A 1–8 item launch checklist with states.",
+      "tags": [
+        "list",
+        "todo",
+        "checklist"
+      ],
+      "tier": "primary",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": ""
+    },
+    {
+      "slug": "two-column",
+      "role": "body",
+      "when": "An equal two-column split (heritage; prefer asym-2-1).",
+      "tags": [
+        "two",
+        "column"
+      ],
+      "tier": "heritage",
+      "sourceDeck": null,
+      "sourcePageIndex": null,
+      "notes": "D6 triage: revived — data-family stamped; section is composition-self-contained (no <style>, token colours)."
+    },
+    {
+      "slug": "week-grid",
+      "role": "body",
+      "when": "A weekly board: 3–7 day columns, each a titled short list.",
+      "tags": [
+        "schedule",
+        "grid",
+        "list",
+        "week"
+      ],
+      "tier": "primary",
+      "sourceDeck": "classroom-planner",
+      "sourcePageIndex": 3,
+      "notes": "New in DB2. Five day columns from the source (coloured day-heads tokenised to an accent top rule); supersedes the README's no-family note for the weekly planner. Slot contract: counts.days 3–7."
+    }
+  ]
+}

@@ -1082,31 +1082,63 @@ for template_path in sorted(PAGE_DIR.glob("*.html")):
 check("every attribute of every single-page template reads entity-encoded",
       not entity_bad, "; ".join(entity_bad[:3]))
 
-# ── the full-deck corpus grows only by the documented page stamp ─────────
+# ── a multi-page source gains only the documented page stamp ─────────────
 
-FULL_DIR = ROOT / "templates" / "full-decks"
+SINGLE_DIR = ROOT / "templates" / "single-page"
+
+
+def compose_multipage(slugs: list[str]) -> str:
+    """A multi-slide source with no `data-page`, built from single-page blocks.
+
+    The old `templates/full-decks/` corpus is retired (D13); composing the same shape
+    from shipped blocks keeps the page-stamp round-trip contract covered.
+    """
+    css = ((ROOT / "assets" / "base.css").read_text(encoding="utf-8") + "\n"
+           + (ROOT / "assets" / "themes" / "minimal-white.css").read_text(encoding="utf-8"))
+    secs: list[str] = []
+    for slug in slugs:
+        text = (SINGLE_DIR / f"{slug}.html").read_text(encoding="utf-8")
+        m = re.search(r'<section\b[^>]*\bclass="[^"]*\bslide\b[^"]*"[^>]*>.*?</section>', text, re.S)
+        assert m, f"no <section class=\"slide\"> in {slug}.html"
+        secs.append(re.sub(r'\s*data-page="[^"]*"', "", m.group(0), count=1))
+    # A multi-page source keeps `is-active` on page 1 only (the renderer treats it as
+    # state); the single-page blocks all carry it, so strip it from pages 2..N.
+    for i in range(1, len(secs)):
+        secs[i] = re.sub(r'class="([^"]*\bslide\b[^"]*)"',
+                         lambda m: 'class="' + " ".join(c for c in m.group(1).split() if c != "is-active") + '"',
+                         secs[i], count=1)
+    return ('<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>mp</title>\n'
+            f'<style>{css}</style></head><body>\n<div class="deck">\n'
+            + "\n".join(secs) + '\n</div></body></html>\n')
+
+
+CORPUS = {
+    "fixture-a": compose_multipage(["cover-split", "agenda", "hero-number", "table", "comparison", "cta-closing"]),
+    "fixture-b": compose_multipage(["cover", "bullets", "kpi-grid", "process-steps", "pros-cons", "toc", "thanks"]),
+}
 stamp_bad: list[str] = []
-for path in sorted(FULL_DIR.glob("*/index.html")):
-    text = path.read_text(encoding="utf-8")
+for name, text in CORPUS.items():
     doc_fd = deckjson.emit_json(text)
     back_fd = deckjson.render_from_json(doc_fd)
     stamps = re.findall(r'<section data-page="\d+"', back_fd)
     if re.sub(r' data-page="\d+"', "", back_fd) != text:
-        stamp_bad.append(f"{path.parent.name} (more than the stamp changed)")
+        stamp_bad.append(f"{name} (more than the stamp changed)")
     elif len(stamps) != len(doc_fd["slides"]) - 1:
-        stamp_bad.append(f"{path.parent.name} (stamps {len(stamps)}, slides {len(doc_fd['slides'])})")
+        stamp_bad.append(f"{name} (stamps {len(stamps)}, slides {len(doc_fd['slides'])})")
     elif geometry(deckjson.emit_json(back_fd)) != geometry(doc_fd):
-        stamp_bad.append(f"{path.parent.name} (geometry drift)")
-check("full-deck templates round trip modulo the page stamp (geometry exact)",
+        stamp_bad.append(f"{name} (geometry drift)")
+check("multi-page sources round trip modulo the page stamp (geometry exact)",
       not stamp_bad, ", ".join(stamp_bad[:3]))
-fd_doc = deckjson.emit_json((FULL_DIR / "keynote-minimal" / "index.html").read_text(encoding="utf-8"))
+fd_doc = deckjson.emit_json(CORPUS["fixture-a"])
 fd_html = deckjson.render_from_json(fd_doc)
 fd_edit = copy.deepcopy(fd_doc)
-fd_edit["slides"][2]["blocks"][0]["lines"] = ["改写后的标题"]
+edit_index = next(i for i, s in enumerate(fd_doc["slides"]) if s.get("blocks"))
+fd_edit["slides"][edit_index]["blocks"][0]["lines"] = ["改写后的标题"]
 fd_out = deckjson.render_from_json(fd_edit)
-check("editing one page of a full-deck template leaves the others byte-identical",
-      all(sections(fd_out)[n] == sections(fd_html)[n] for n in (0, 1, 3, 4, 5, 6, 7)),
-      "page differences beyond page 3")
+check("editing one page of a multi-page source leaves the others byte-identical",
+      all(sections(fd_out)[n] == sections(fd_html)[n]
+          for n in range(len(fd_doc["slides"])) if n != edit_index),
+      "page differences beyond the edited page")
 
 # ── geometry mapping across a parser-inserted <tbody> (R08 verifier finding) ──
 

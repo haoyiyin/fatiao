@@ -1,0 +1,71 @@
+{
+  "family": "letter",
+  "template": "templates/single-page/letter.html",
+  "slots": [
+    {
+      "id": "kicker",
+      "required": false,
+      "kind": "text",
+      "max_chars": 12,
+      "max_lines": 1,
+      "role": "eyebrow",
+      "token": "--text-3"
+    },
+    {
+      "id": "heading",
+      "required": true,
+      "kind": "text",
+      "max_chars": 17,
+      "max_lines": 1,
+      "role": "headline",
+      "token": "--text-1"
+    },
+    {
+      "id": "para-1",
+      "required": true,
+      "kind": "text",
+      "max_chars": 62,
+      "max_lines": 3,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "para-2",
+      "required": false,
+      "kind": "text",
+      "max_chars": 65,
+      "max_lines": 3,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "para-3",
+      "required": false,
+      "kind": "text",
+      "max_chars": 51,
+      "max_lines": 2,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "signature",
+      "required": false,
+      "kind": "text",
+      "max_chars": 30,
+      "max_lines": 2,
+      "role": "point",
+      "token": "--text-1"
+    }
+  ],
+  "counts": {
+    "paragraphs": {
+      "min": 1,
+      "max": 3,
+      "default": 3
+    }
+  },
+  "capacity": {
+    "fill_ratio_min": 0.2,
+    "fill_ratio_max": 0.9
+  }
+}

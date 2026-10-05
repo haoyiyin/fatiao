@@ -3,7 +3,8 @@
  *
  *   `deckThemes`  read-only catalog: categories when no `category` is given,
  *                 that category's themes when one is.
- *   `deckPreview` render one cover PNG per theme and report a workspace-relative path.
+ *   `deckPreview` write one cover per theme (HTML by default, PNG optional) and
+ *                report a workspace-relative path.
  *
  * Both resolve the skill root themselves (env/installed/bundled — `catalog.ts`),
  * so `deckTools.ts` only wires the session context and the zod schemas around
@@ -12,8 +13,15 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { resolveSkillRoot, listThemes, readAsset } from './catalog'
-import { THEME_CATEGORIES, categoryForTheme, themesInCategory } from './categories'
-import { PreviewEngineUnavailable, renderThemeCovers, type ThemeCover } from './preview'
+import {
+  THEME_CATEGORIES,
+  categoryForTheme,
+  categoryForTier,
+  themesInCategory,
+  themesInTier,
+  type ThemeTier,
+} from './categories'
+import { PreviewEngineUnavailable, renderThemeCovers, DEFAULT_PREVIEW_FORMAT, type PreviewFormat, type ThemeCover } from './preview'
 
 /** Picker evidence: the slugs deck.preview actually rendered in one session cwd. */
 export const PICKER_EVIDENCE_FILE = '.deck-picker.json'
@@ -78,27 +86,76 @@ export function themeNote(skillRoot: string, theme: string): string {
 }
 
 export interface DeckThemesResult {
-  mode: 'categories' | 'themes'
+  mode: 'categories' | 'tiers' | 'themes'
   total: number
   categories?: { id: string; label: string; labelEn: string; note: string; count: number; sample: string[] }[]
   category?: { id: string; label: string; labelEn: string; note: string }
+  tiers?: { id: string; label: string; labelEn: string; note: string; count: number; sample: string[] }[]
+  tier?: { id: string; label: string; labelEn: string; note: string }
   themes?: { slug: string; note: string }[]
+}
+
+/** Look up a tier and the category it lives in, or `null` when the id is unknown. */
+function findTier(id: string): { categoryId: string; tier: ThemeTier } | null {
+  for (const category of THEME_CATEGORIES) {
+    const tier = category.tiers.find((t) => t.id === id)
+    if (tier) return { categoryId: category.id, tier }
+  }
+  return null
 }
 
 /**
  * `deck.themes` body. Read-only: it walks `assets/themes/*.css` and the frozen
- * category table, never writes. No `category` -> the category list (a cover
- * picker needs the type first). With `category` -> exactly that category's
- * themes. An unknown category is `ok:false`, not an empty list, so the model
- * cannot mistake a typo for an empty category.
+ * category/tier table, never writes.
+ *
+ *   no `category`, no `tier`  -> the category list (the picker needs the type first)
+ *   `category`                -> that category's tiers (id/label/note/count/sample)
+ *   `category` + `tier`       -> every theme in that tier (slug/note)
+ *   `tier` alone              -> the same; tier ids are unique across categories
+ *
+ * D7 contract change: a bare `{category}` used to return all of the category's
+ * themes; it now returns the category's tiers. Callers must send `tier` to get a
+ * theme list. An unknown category/tier is `ok:false`, not an empty list, so the
+ * model cannot mistake a typo for an empty group.
  */
-export function deckThemes(input: { category?: string } = {}): { ok: true; value: DeckThemesResult } | { ok: false; message: string } {
+export function deckThemes(input: { category?: string; tier?: string } = {}): { ok: true; value: DeckThemesResult } | { ok: false; message: string } {
   const skillRoot = resolveSkillRoot()
   const onDisk = listThemes(skillRoot)
   if (onDisk.length === 0) {
     return { ok: false, message: 'deck.themes: no themes found (is fatiao-slides installed?)' }
   }
   const known = new Set(onDisk)
+
+  if (input.tier) {
+    const found = findTier(input.tier)
+    if (!found) {
+      const tierIds = THEME_CATEGORIES.flatMap((c) => c.tiers.map((t) => t.id))
+      return {
+        ok: false,
+        message: `deck.themes: unknown tier '${input.tier}' (known: ${tierIds.join(', ')})`,
+      }
+    }
+    if (input.category && input.category !== found.categoryId) {
+      return {
+        ok: false,
+        message: `deck.themes: tier '${input.tier}' is not in category '${input.category}' (it is in '${found.categoryId}')`,
+      }
+    }
+    const category = THEME_CATEGORIES.find((c) => c.id === found.categoryId)!
+    const themes = themesInTier(found.tier.id)
+      .filter((t) => known.has(t))
+      .map((slug) => ({ slug, note: themeNote(skillRoot, slug) }))
+    return {
+      ok: true,
+      value: {
+        mode: 'themes',
+        total: themes.length,
+        category: { id: category.id, label: category.label, labelEn: category.labelEn, note: category.note },
+        tier: { id: found.tier.id, label: found.tier.label, labelEn: found.tier.labelEn, note: found.tier.note },
+        themes,
+      },
+    }
+  }
 
   if (input.category) {
     const category = THEME_CATEGORIES.find((c) => c.id === input.category)
@@ -108,16 +165,26 @@ export function deckThemes(input: { category?: string } = {}): { ok: true; value
         message: `deck.themes: unknown category '${input.category}' (known: ${THEME_CATEGORIES.map((c) => c.id).join(', ')})`,
       }
     }
-    const themes = themesInCategory(category.id)
-      .filter((t) => known.has(t))
-      .map((slug) => ({ slug, note: themeNote(skillRoot, slug) }))
+    const tiers = category.tiers
+      .map((t) => {
+        const present = t.themes.filter((x) => known.has(x))
+        return {
+          id: t.id,
+          label: t.label,
+          labelEn: t.labelEn,
+          note: t.note,
+          count: present.length,
+          sample: present.slice(0, 4),
+        }
+      })
+      .filter((t) => t.count > 0)
     return {
       ok: true,
       value: {
-        mode: 'themes',
-        total: themes.length,
+        mode: 'tiers',
+        total: tiers.reduce((n, t) => n + t.count, 0),
         category: { id: category.id, label: category.label, labelEn: category.labelEn, note: category.note },
-        themes,
+        tiers,
       },
     }
   }
@@ -134,33 +201,44 @@ export function deckThemes(input: { category?: string } = {}): { ok: true; value
 
 export interface DeckPreviewEntry {
   theme: string
-  /** Workspace-relative path of the PNG. */
+  /** Workspace-relative path of the written preview (`.html` by default, `.png` on request). */
   path: string
   bytes: number
+  format: PreviewFormat
 }
 
 export interface DeckPreviewResult {
   outDir: string
   previewDir: string
+  /** The format every entry was written in. */
+  format: PreviewFormat
   themes: DeckPreviewEntry[]
 }
 
 /**
  * `deck.preview` body. `outDir` is already resolved+contained by `deckTools.ts`
- * (fail-closed escape check); this renders the covers and reports each PNG as a
- * path relative to `cwd` so the model can hand it straight to `artifact.import`.
+ * (fail-closed escape check); this writes the covers and reports each as a path
+ * relative to `cwd` so the model can hand it straight to `artifact.import`.
+ *
+ * `format` defaults to `'html'` (one self-contained cover page per theme: the
+ * picker sends it as an HTML card the slides editor can open). `'png'` keeps the
+ * offscreen-Chromium image path for unattended / image-only uses.
+ *
+ * Every rendered slug is recorded in `<cwd>/.deck-picker.json` (whatever the
+ * format) so `deck.scaffold { theme }` can prove the cover came from this session.
  */
 export async function deckPreview(
-  input: { themes: string[]; outDir: string },
+  input: { themes: string[]; outDir: string; format?: PreviewFormat },
   ctx: { cwd: string; skillRoot?: string },
 ): Promise<{ ok: true; value: DeckPreviewResult } | { ok: false; message: string }> {
   const skillRoot = ctx.skillRoot ?? resolveSkillRoot()
   if (!existsSync(skillRoot)) {
     return { ok: false, message: `deck.preview: slide skill assets not found (${skillRoot || 'no skill root'})` }
   }
+  const format = input.format ?? DEFAULT_PREVIEW_FORMAT
   let covers: ThemeCover[]
   try {
-    covers = await renderThemeCovers(input.themes, { skillRoot, outDir: input.outDir })
+    covers = await renderThemeCovers(input.themes, { skillRoot, outDir: input.outDir, format })
   } catch (e) {
     if (e instanceof PreviewEngineUnavailable) {
       return { ok: false, message: `deck.preview: ${e.message}. Report this once and stop — do not fall back to shell/python.` }
@@ -174,9 +252,10 @@ export async function deckPreview(
     value: {
       outDir: toRel(input.outDir) || '.',
       previewDir: toRel(input.outDir) ? `${toRel(input.outDir)}/preview` : 'preview',
-      themes: covers.map((c) => ({ theme: c.theme, path: toRel(c.png), bytes: c.bytes })),
+      format,
+      themes: covers.map((c) => ({ theme: c.theme, path: toRel(c.path), bytes: c.bytes, format: c.format })),
     },
   }
 }
 
-export { categoryForTheme }
+export { categoryForTheme, categoryForTier }

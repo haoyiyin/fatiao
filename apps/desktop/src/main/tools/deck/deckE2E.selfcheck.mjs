@@ -1,23 +1,13 @@
 #!/usr/bin/env node
 /**
  * deck end-to-end selfcheck — the chain the skill actually walks:
- *   plan -> scaffold -> check -> render -> finalize
+ *   scaffold (shell) -> addPage a block per page -> check -> render -> finalize
  *
  *   plain node:        node apps/desktop/src/main/tools/deck/deckE2E.selfcheck.mjs
  *   with the renderer: xvfb-run -a node_modules/.bin/electron --no-sandbox <same file>
  *
- * Plain node has no Electron, so the renderer half SKIPs (same shape as the fatiao-slides
- * skill suite, which SKIPs without python). The real assertions only mean something under
- * Electron, where the offscreen measurement and the page capture run.
- *
- * Why this exists: the stage selfchecks cover each stage in isolation, and the 2026-10-04
- * port shipped two defects that only a whole-chain run exposes —
- *   1. `import.meta.url` is empty in the CJS main bundle: catalog.resolveSkillRoot threw
- *      before any candidate was built, so scaffold died only in packaged builds;
- *   2. a bare Electron process quits when the last hidden window is destroyed
- *      (window-all-closed), so the *second* hidden window failed to load with ERR_FAILED —
- *      check-then-render in one process is exactly that shape.
- * Both were invisible to stage-level tests and to a probe that ran render before check.
+ * Plain node has no Electron, so the renderer half SKIPs; the static gate still runs
+ * (runGates degrades and returns the static findings).
  *
  * Electron ESM pitfall, hence the shape of this file: awaiting app.whenReady() from the
  * module's top-level-await chain deadlocks, because 'ready' is emitted only after the main
@@ -74,32 +64,81 @@ function summary() {
 
 const catalog = await import('./catalog.ts')
 const { planPages, pickTheme } = await import('./plan.ts')
-const { scaffoldHtml } = await import('./scaffold.ts')
+const { scaffoldHtml, loadBlockSection } = await import('./scaffold.ts')
+const { runGates } = await import('./gates.ts')
 
 const skillRoot = catalog.resolveSkillRoot()
 check('resolveSkillRoot finds the skill assets', existsSync(joinPath(skillRoot, 'assets', 'base.css')))
 check('resolveSkillRoot is not the empty string', skillRoot !== '')
+const blocks = catalog.readBlocksIndex(skillRoot)
+check('the block catalog is readable', !!blocks && blocks.length > 0)
 
-const plan = planPages(
-  { brief: '发条幻灯片端到端自检：把一件事讲清楚', pageCount: 8 },
-  { cwd },
-)
+const brief = '发条幻灯片端到端自检：把一件事讲清楚'
+const plan = planPages({ brief, pageCount: 8 }, { cwd })
 check('plan produced 8 pages', plan.length === 8)
+check('plan pages carry no family (agent picks them)', plan.every((p) => p.family === ''))
+const planAgain = planPages({ brief, pageCount: 8 }, { cwd })
+check('same brief -> identical skeleton (deterministic)', plan.map((p) => p.kind).join('|') === planAgain.map((p) => p.kind).join('|'))
+// Catalog search offers alternatives for one role — the variety the agent has.
+const coverChoices = catalog.filterBlocks(blocks, { role: 'cover' })
+check(`the catalog offers multiple cover blocks (${coverChoices.length})`, coverChoices.length >= 2)
 
-const theme = pickTheme({ brief: '发条幻灯片端到端自检' }, { cwd })
-const { html } = scaffoldHtml(plan, theme.theme, { skillRoot })
+const theme = pickTheme({ brief }, { cwd })
+const { html: shell } = scaffoldHtml(plan, theme.theme, { skillRoot })
+check('shell is a single self-contained file', shell.includes('<div class="deck"') && !/<link\b/i.test(shell))
+check('shell ships no pages yet', !shell.includes('<section data-page="'))
+
+// Land one catalog block per page (what deck.addPage does, minus the tool wrapper).
+// Preference lists keep the E2E stable while the catalog is rewritten by sibling lanes;
+// every pick still has to be a loadable catalog member.
+const used = []
+const availByRole = (role) => catalog.filterBlocks(blocks ?? [], { role }).map((b) => b.slug)
+const loadable = (slug) => {
+  try {
+    loadBlockSection(skillRoot, slug, { page: 1, active: true })
+    return true
+  } catch {
+    return false
+  }
+}
+const pickRole = (role, preferred) => {
+  const avail = availByRole(role)
+  for (const s of [...preferred, ...avail]) {
+    if (!avail.includes(s) || used.includes(s) || !loadable(s)) continue
+    used.push(s)
+    return s
+  }
+  throw new Error(`no loadable ${role} block in the catalog`)
+}
+const chosen = plan.map((p) =>
+  p.role === 'cover'
+    ? pickRole('cover', ['cover-split', 'cover'])
+    : p.role === 'closing'
+      ? pickRole('closing', ['cta-closing', 'cta'])
+      : pickRole('body', ['hero-number', 'steps-vertical', 'table-sparse', 'kpi-row', 'agenda', 'timeline-h', 'asym-2-1', 'bar-list', 'colophon', 'team-grid']),
+)
+const sections = chosen.map((slug, i) => loadBlockSection(skillRoot, slug, { page: i + 1, active: i === 0 }))
+const marker = '<div class="deck" data-w="1920" data-h="1080">\n</div>'
+check('the shell exposes the empty deck canvas marker', shell.includes(marker))
+const html = shell.replace(marker, `<div class="deck" data-w="1920" data-h="1080">\n${sections.join('\n')}\n</div>`)
 writeFileSync(joinPath(cwd, 'slides.html'), html, 'utf-8')
-check('starter is a single self-contained file', html.includes('<div class="deck"') && !/<link\b/i.test(html))
+check('assembled deck has one section per page', (html.match(/<section data-page="/g) ?? []).length === plan.length)
+
+/** Static leg: runs in plain node too (runGates degrades, static findings remain). */
+async function staticChecks() {
+  const blocksMap = catalog.blockRoleMap(blocks ?? [])
+  const res = await runGates(html, { canvas: { w: 1920, h: 1080 }, blocks: blocksMap })
+  const major = res.findings.filter((f) => f.severity === 'blocker' || f.severity === 'major')
+  check(`assembled deck passes the static gates (${major.length} blocker/major)`, major.length === 0)
+  if (major.length) console.log(`      ${major.map((f) => `${f.rule} p${f.slide}: ${f.description}`).join('\n      ')}`)
+}
 
 /** Renderer half: needs a live Electron app. */
 async function rendererChecks() {
-  const { runGates } = await import('./gates.ts')
   const { renderDeck } = await import('./render.ts')
   const { finalizeCheck } = await import('./finalize.ts')
   const { deckStatus } = await import('./status.ts')
 
-  // deck.status is the first call the skill makes; a throw here is what sends the model
-  // down another route, so it must both work and never throw.
   const status = await deckStatus()
   check(`deck.status is not degraded (${status.degraded ? status.reason : 'ok'})`, status.ok && !status.degraded)
   check(`deck.status sees the live engine (${JSON.stringify(status.engine)})`, status.engine.available === true)
@@ -109,24 +148,16 @@ async function rendererChecks() {
     status.catalog.themes === expectedThemeCount && status.catalog.families === 37,
   )
 
-  // check -> render in ONE process: the order the skill uses, and the order that broke.
-  const checked = await runGates(html, { canvas: { w: 1920, h: 1080 } })
+  const checked = await runGates(html, { canvas: { w: 1920, h: 1080 }, blocks: catalog.blockRoleMap(blocks ?? []) })
   check(`check is not degraded (${checked.degraded ? checked.reason : 'ok'})`, !checked.degraded)
-  check(
-    `check measured every planned page (${checked.pages.length}/${plan.length})`,
-    checked.pages.length === plan.length,
-  )
-  check(`starter passes the deck's own gates (${checked.findings.length} findings)`, checked.findings.length === 0)
+  check(`check measured every planned page (${checked.pages.length}/${plan.length})`, checked.pages.length === plan.length)
+  check(`assembled deck passes the computed gates (${checked.findings.length} findings)`, checked.findings.length === 0)
 
   const rendered = await renderDeck(html, { outDir: cwd, canvas: { w: 1920, h: 1080 } })
   check(`render is not degraded (${rendered.degraded ? rendered.reason : 'ok'})`, !rendered.degraded)
-  check(
-    `render captured a PNG per page (${rendered.pages.length}/${plan.length})`,
-    rendered.pages.length === plan.length,
-  )
+  check(`render captured a PNG per page (${rendered.pages.length}/${plan.length})`, rendered.pages.length === plan.length)
   check(
     'every captured page has real bytes',
-    // `png` is relative to .review/ (render.ts writes it under reviewDir(outDir))
     rendered.pages.every((p) => {
       const abs = joinPath(cwd, '.review', p.png)
       return existsSync(abs) && statSync(abs).size > 4000
@@ -141,17 +172,13 @@ async function rendererChecks() {
   }
 
   const verdict = await finalizeCheck(cwd, 'slides.html')
-  check(
-    `finalize accepts the fresh starter (${verdict.ok ? 'ok' : JSON.stringify(verdict.problems)})`,
-    verdict.ok === true,
-  )
+  check(`finalize accepts the assembled deck (${verdict.ok ? 'ok' : JSON.stringify(verdict.problems)})`, verdict.ok === true)
 }
+
+await staticChecks()
 
 if (isElectron) {
   const { app } = await import('electron')
-  // Keep the process alive between the two hidden windows: otherwise the app quits as soon as
-  // the first one is destroyed (window-all-closed) and the next load fails with ERR_FAILED.
-  // The real app always has its own window, which is why this only bites a bare runner.
   app.on('window-all-closed', () => {})
   app.whenReady().then(async () => {
     try {
@@ -165,7 +192,7 @@ if (isElectron) {
     app.exit(summary())
   })
 } else {
-  console.log('SKIP  deck end-to-end: no Electron (run under `xvfb-run -a node_modules/.bin/electron --no-sandbox`)')
+  console.log('SKIP  deck render chain: no Electron (run under `xvfb-run -a node_modules/.bin/electron --no-sandbox`)')
   cleanup()
   process.exit(summary())
 }

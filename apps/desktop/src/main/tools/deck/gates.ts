@@ -277,9 +277,15 @@ export function extractSlides(html: string): SlideChunk[] {
   return top
 }
 
-function familyOf(slideHtml: string): string {
+/** The raw `data-family` value ('' when the attribute is absent). */
+function declaredFamily(slideHtml: string): string {
   const m = /data-family\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(slideHtml)
-  if (m) return 'family:' + (m[1] ?? m[2] ?? '').trim()
+  return (m?.[1] ?? m?.[2] ?? '').trim()
+}
+
+function familyOf(slideHtml: string): string {
+  const declared = declaredFamily(slideHtml)
+  if (declared) return 'family:' + declared
   const toks = new Set<string>()
   const re = /class\s*=\s*(?:"([^"]*)"|'([^']*)')/gi
   let cm: RegExpExecArray | null
@@ -336,7 +342,7 @@ const TOPIC_LABEL = /^(?:关于|有关).{1,24}$/
 
 // ── static gates ──
 
-export function evaluateStatic(html: string): Finding[] {
+export function evaluateStatic(html: string, blocks?: Record<string, string>): Finding[] {
   const out: Finding[] = []
   const masked = maskNonMarkup(html)
 
@@ -442,6 +448,38 @@ export function evaluateStatic(html: string): Finding[] {
     for (let i = 1; i < density.length; i++) {
       if (density[i][0] === density[i - 1][0] && density[i][1] === density[i - 1][1]) {
         out.push(finding('Q3', i + 1, 'density', `pages ${i} and ${i + 1} have identical density (blocks=${density[i][0]}, runs=${density[i][1]})`, 'vary the rhythm between neighbouring pages'))
+      }
+    }
+  }
+
+  // Q3 catalog conformance — only when the caller supplied the block catalog. The
+  // deck path passes `deck.blocks`' role map, so hand-written / unknown families
+  // and a body block printed as the cover fail here instead of shipping.
+  if (blocks && slides.length > 0) {
+    const declared = slides.map((s) => declaredFamily(s.html))
+    for (let i = 0; i < declared.length; i++) {
+      const fam = declared[i]
+      if (!fam) {
+        out.push(
+          finding('Q3', i + 1, 'family', `page ${i + 1} has no data-family (not a catalog block)`, 'pick a block from deck.blocks and land it with deck.addPage'),
+        )
+        continue
+      }
+      const role = blocks[fam]
+      if (!role) {
+        out.push(
+          finding('Q3', i + 1, 'family', `page ${i + 1} uses "${fam}", which is not in the block catalog`, 'pick a real slug from deck.blocks — never invent one from memory'),
+        )
+        continue
+      }
+      if (i === 0 && role !== 'cover') {
+        out.push(
+          finding('Q3', 1, 'family', `page 1 must be a cover block, but "${fam}" is a ${role} block`, 'open with a cover block (deck.blocks { role: "cover" })'),
+        )
+      } else if (i > 0 && role === 'cover') {
+        out.push(
+          finding('Q3', i + 1, 'family', `page ${i + 1} reuses a cover block ("${fam}") mid-deck`, 'use a body block for interior pages'),
+        )
       }
     }
   }
@@ -615,9 +653,9 @@ export function evaluateStaticOnly(html: string): Finding[] {
  */
 export async function runGates(
   html: string,
-  opts: { canvas: { w: number; h: number } },
+  opts: { canvas: { w: number; h: number }; blocks?: Record<string, string> },
 ): Promise<GatesResult> {
-  const staticFindings = evaluateStatic(html)
+  const staticFindings = evaluateStatic(html, opts.blocks)
   try {
     const engine = await import('./render')
     const availability = engine.engineAvailable()

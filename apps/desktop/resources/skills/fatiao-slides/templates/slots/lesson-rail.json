@@ -1,0 +1,35 @@
+{
+  "family": "lesson-rail",
+  "template": "templates/single-page/lesson-rail.html",
+  "slots": [
+    { "id": "rail-brand", "required": false, "kind": "text", "max_chars": 16, "max_lines": 1, "role": "eyebrow", "token": "--text-3" },
+    { "id": "rail-heading", "required": false, "kind": "text", "max_chars": 24, "max_lines": 1, "role": "point", "token": "--text-1" },
+    { "id": "rail-obj-1", "required": false, "kind": "text", "max_chars": 34, "max_lines": 1, "role": "support", "token": "--text-3" },
+    { "id": "rail-obj-2", "required": false, "kind": "text", "max_chars": 34, "max_lines": 1, "role": "support", "token": "--text-3" },
+    { "id": "rail-obj-3", "required": false, "kind": "text", "max_chars": 34, "max_lines": 1, "role": "support", "token": "--accent" },
+    { "id": "rail-obj-4", "required": false, "kind": "text", "max_chars": 34, "max_lines": 1, "role": "support", "token": "--text-2" },
+    { "id": "rail-obj-5", "required": false, "kind": "text", "max_chars": 34, "max_lines": 1, "role": "support", "token": "--text-2" },
+    { "id": "rail-note", "required": false, "kind": "text", "max_chars": 40, "max_lines": 2, "role": "source", "token": "--text-3" },
+    { "id": "heading", "required": true, "kind": "text", "max_chars": 24, "max_lines": 1, "role": "headline", "token": "--text-1" },
+    { "id": "lede", "required": false, "kind": "text", "max_chars": 160, "max_lines": 3, "role": "lede", "token": "--text-2" },
+    { "id": "point-1-title", "required": true, "kind": "text", "max_chars": 20, "max_lines": 1, "role": "point", "token": "--text-1" },
+    { "id": "point-1-body", "required": false, "kind": "text", "max_chars": 90, "max_lines": 3, "role": "support", "token": "--text-2" },
+    { "id": "point-2-title", "required": true, "kind": "text", "max_chars": 20, "max_lines": 1, "role": "point", "token": "--text-1" },
+    { "id": "point-2-body", "required": false, "kind": "text", "max_chars": 90, "max_lines": 3, "role": "support", "token": "--text-2" },
+    { "id": "point-3-title", "required": true, "kind": "text", "max_chars": 20, "max_lines": 1, "role": "point", "token": "--text-1" },
+    { "id": "point-3-body", "required": false, "kind": "text", "max_chars": 90, "max_lines": 3, "role": "support", "token": "--text-2" },
+    { "id": "point-4-title", "required": true, "kind": "text", "max_chars": 20, "max_lines": 1, "role": "point", "token": "--text-1" },
+    { "id": "point-4-body", "required": false, "kind": "text", "max_chars": 90, "max_lines": 3, "role": "support", "token": "--text-2" },
+    { "id": "callout", "required": false, "kind": "text", "max_chars": 96, "max_lines": 3, "role": "support", "token": "--accent" }
+  ],
+  "counts": {
+    "points": { "min": 2, "max": 4, "default": 4 }
+  },
+  "fixed": [
+    "heading"
+  ],
+  "capacity": {
+    "fill_ratio_min": 0.2,
+    "fill_ratio_max": 0.9
+  }
+}

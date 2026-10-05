@@ -66,17 +66,17 @@ ok(render.reviewDir('/tmp/ws') === join('/tmp/ws', '.review'), 'reviewDir append
 ok(render.renderJsonPath('/tmp/ws') === join('/tmp/ws', '.review', 'render.json'), 'renderJsonPath points at .review/render.json')
 ok(render.readRenderJson('/tmp/definitely-missing-ws') === null, 'readRenderJson returns null when absent')
 
-// ── registration contract: registerDeckTools() puts the seven names in the shared registry, and re-register is idempotent ──
+// ── registration contract: registerDeckTools() puts the nine names in the shared registry, and re-register is idempotent ──
 {
   const deckTools = await jiti.import('../deckTools.ts')
   const registry = await jiti.import('../registry.ts')
-  ok(deckTools.DECK_TOOL_NAMES.length === 7, 'DECK_TOOL_NAMES has the seven deck actions')
+  ok(deckTools.DECK_TOOL_NAMES.length === 9, 'DECK_TOOL_NAMES has the nine deck actions')
   ok(
-    ['deck.status', 'deck.scaffold', 'deck.check', 'deck.render', 'deck.finalize', 'deck.themes', 'deck.preview'].every((n) => deckTools.DECK_TOOL_NAMES.includes(n)),
-    'DECK_TOOL_NAMES is exactly status/scaffold/check/render/finalize/themes/preview',
+    ['deck.status', 'deck.scaffold', 'deck.blocks', 'deck.addPage', 'deck.check', 'deck.render', 'deck.finalize', 'deck.themes', 'deck.preview'].every((n) => deckTools.DECK_TOOL_NAMES.includes(n)),
+    'DECK_TOOL_NAMES is exactly status/scaffold/blocks/addPage/check/render/finalize/themes/preview',
   )
   deckTools.registerDeckTools()
-  ok(deckTools.DECK_TOOL_NAMES.every((n) => !!registry.getTool(n)), 'registerDeckTools registers all seven deck actions')
+  ok(deckTools.DECK_TOOL_NAMES.every((n) => !!registry.getTool(n)), 'registerDeckTools registers all nine deck actions')
   deckTools.registerDeckTools()
   ok(deckTools.DECK_TOOL_NAMES.every((n) => !!registry.getTool(n)), 'registerDeckTools is idempotent')
 }

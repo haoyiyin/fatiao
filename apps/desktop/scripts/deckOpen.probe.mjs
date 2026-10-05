@@ -13,7 +13,7 @@
 //        (i)  time from open to the FIRST painted stage frame, and
 //        (ii) the longest main-thread task (PerformanceObserver longtask),
 //   3. compares legacy vs prepared srcdoc output byte-for-byte for every page of every real
-//      full-deck fixture (the equivalence gate).
+//      multi-slide fixture (the equivalence gate).
 // Exit 0 = equivalence held and both numbers were produced; 1 = failed; 3 = SKIP (no Chrome).
 //
 // The "legacy" helpers below are verbatim transcriptions of the pre-change implementations
@@ -57,22 +57,38 @@ function skip(msg) {
 const chrome = chromePath()
 if (!chrome) skip('no Chrome/Chromium found')
 
-// ── fixtures ──
-const fullDecksDir = join(SLIDES, 'templates', 'full-decks')
-const fixtures = {}
-for (const name of readdirSync(fullDecksDir)) {
-  const index = join(fullDecksDir, name, 'index.html')
-  if (existsSync(index)) fixtures[`full-decks/${name}`] = readFileSync(index, 'utf8')
-}
-if (Object.keys(fixtures).length === 0) skip('no full-deck fixtures found')
-
-// Big deck: a real deck's slides repeated to >=30, the real base+theme CSS inlined as "substantial
-// inline <style>". A run-unique comment defeats the prepared-deck parse cache between trials.
+// ── fixtures (single-page blocks — the full-deck library was retired in D13) ──
+const SINGLE_DIR = join(SLIDES, 'templates', 'single-page')
 const baseCss = readFileSync(join(SLIDES, 'assets', 'base.css'), 'utf8')
-const themeCss = readFileSync(join(fullDecksDir, 'pitch-deck', 'style.css'), 'utf8')
-const pitch = fixtures['full-decks/pitch-deck']
-const slideMatches = pitch.match(/<section class="slide"[\s\S]*?<\/section>/g) ?? []
-if (slideMatches.length < 8) skip(`could not extract pitch-deck slides (${slideMatches.length})`)
+const themeCss = readFileSync(join(SLIDES, 'assets', 'themes', 'minimal-white.css'), 'utf8')
+const pageCss = `<style>${baseCss}\n${themeCss}</style>`
+
+function sectionOf(html) {
+  const m = html.match(/<section\b[^>]*\bclass="[^"]*\bslide\b[^"]*"[^>]*>[\s\S]*?<\/section>/i)
+  return m ? m[0] : null
+}
+function withPage(section, page) {
+  return section.replace(/<section\b[^>]*>/, (tag) =>
+    tag.replace(/\s*data-page="[^"]*"/, '').replace('<section', `<section data-page="${page}"`))
+}
+const slidePool = readdirSync(SINGLE_DIR).filter((f) => f.endsWith('.html')).sort()
+  .map((f) => sectionOf(readFileSync(join(SINGLE_DIR, f), 'utf8')))
+  .filter(Boolean)
+if (slidePool.length < 8) skip(`too few single-page blocks found (${slidePool.length})`)
+const composeDeck = (sections, tag) =>
+  '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>probe deck</title>'
+  + pageCss + '</head><body><div class="deck">' + sections.join('\n') + '</div>'
+  + `<!--run:${tag}-->` + '</body></html>'
+
+// Equivalence gate fixtures: real single-page blocks composed into multi-slide decks.
+const fixtures = {}
+for (const [label, count] of [['small', 3], ['medium', 6], ['large', 10]]) {
+  const secs = []
+  for (let i = 0; i < count; i++) secs.push(withPage(slidePool[(i * 7) % slidePool.length], i + 1))
+  fixtures[`single-page/${label}`] = composeDeck(secs, label)
+}
+if (Object.keys(fixtures).length === 0) skip('no fixtures found')
+const slideMatches = slidePool
 // Realistic per-slide payload: a KPI card grid + an inline SVG chart (html-slides decks carry
 // charts as inline SVG). Inflates the DOM so a whole-document re-parse per thumbnail is as
 // expensive as it is on a real multi-hundred-KB deck.
@@ -84,16 +100,10 @@ const chartSvg = '<svg viewBox="0 0 400 200" width="400" height="200">' + Array.
 function makeBigDeck(runTag) {
   const slides = []
   for (let i = 0; i < 60; i++) {
-    const s = slideMatches[i % slideMatches.length].replace(
-      /<section class="slide"/,
-      `<section class="slide" data-page="p${i + 1}"`,
-    )
+    const s = withPage(slideMatches[i % slideMatches.length], `p${i + 1}`)
     slides.push(s.replace(/<\/section>/, `${cardGrid}${chartSvg}</section>`))
   }
-  return '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>probe deck</title>'
-    + `<style>${baseCss}\n${themeCss}</style></head><body class="tpl-pitch-deck">`
-    + `<div class="deck">${slides.join('\n')}</div>`
-    + `<!--run:${runTag}--></body></html>`
+  return composeDeck(slides, runTag)
 }
 
 // ── legacy (pre-change) helpers, served to the page ──

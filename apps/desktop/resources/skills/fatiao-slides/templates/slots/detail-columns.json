@@ -1,0 +1,98 @@
+{
+  "family": "detail-columns",
+  "template": "templates/single-page/detail-columns.html",
+  "slots": [
+    {
+      "id": "kicker",
+      "required": false,
+      "kind": "text",
+      "max_chars": 31,
+      "max_lines": 1,
+      "role": "eyebrow",
+      "token": "--text-3"
+    },
+    {
+      "id": "heading",
+      "required": true,
+      "kind": "text",
+      "max_chars": 80,
+      "max_lines": 2,
+      "role": "headline",
+      "token": "--text-1"
+    },
+    {
+      "id": "col-1-title",
+      "required": true,
+      "kind": "text",
+      "max_chars": 24,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "col-1-body",
+      "required": false,
+      "kind": "text",
+      "max_chars": 244,
+      "max_lines": 3,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "col-2-title",
+      "required": true,
+      "kind": "text",
+      "max_chars": 26,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "col-2-body",
+      "required": false,
+      "kind": "text",
+      "max_chars": 275,
+      "max_lines": 3,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "col-3-title",
+      "required": true,
+      "kind": "text",
+      "max_chars": 19,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "col-3-body",
+      "required": false,
+      "kind": "text",
+      "max_chars": 244,
+      "max_lines": 3,
+      "role": "support",
+      "token": "--text-2"
+    },
+    {
+      "id": "source",
+      "required": false,
+      "kind": "text",
+      "max_chars": 90,
+      "max_lines": 1,
+      "role": "source",
+      "token": "--text-3"
+    }
+  ],
+  "counts": {
+    "columns": {
+      "min": 2,
+      "max": 4,
+      "default": 3
+    }
+  },
+  "capacity": {
+    "fill_ratio_min": 0.2,
+    "fill_ratio_max": 0.9
+  }
+}

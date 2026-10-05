@@ -20,15 +20,15 @@ import { register, isRegistered } from './registry'
 import { getCurrentAgentSessionId, getCurrentAgentRunId } from '../agent/runContext'
 import { isRunAttended } from '../agent/toolApproval'
 import { resolveSessionCwd } from '../session/store'
-import { runGates } from './deck/gates'
+import { extractSlides, runGates } from './deck/gates'
 import { renderDeck } from './deck/render'
 import { finalizeCheck } from './deck/finalize'
 import { deckStatus } from './deck/status'
 import { planPages, pickTheme } from './deck/plan'
-import { scaffoldHtml } from './deck/scaffold'
+import { loadBlockSection, restampSection, scaffoldHtml } from './deck/scaffold'
 import { deckPreview, deckThemes, readPickerEvidence } from './deck/themes'
 import { categoryForTheme } from './deck/categories'
-import { listThemes, resolveSkillRoot } from './deck/catalog'
+import { blockRoleMap, filterBlocks, listThemes, readBlocksIndex, resolveSkillRoot } from './deck/catalog'
 
 const DEFAULT_CANVAS = { w: 1920, h: 1080 }
 const MAX_DECK_BYTES = 8 * 1024 * 1024
@@ -74,6 +74,37 @@ function readDeck(abs: string): { ok: true; html: string } | { ok: false; messag
   } catch (e) {
     return { ok: false, message: e instanceof Error ? e.message : String(e) }
   }
+}
+
+/** Blank out non-markup interiors (keeping length) so CSS/JS/comments cannot fake a tag. */
+function maskNonMarkup(html: string): string {
+  return html
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, (m) => ' '.repeat(m.length))
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, (m) => ' '.repeat(m.length))
+    .replace(/<!--[\s\S]*?-->/g, (m) => ' '.repeat(m.length))
+}
+
+/** Locate the inner HTML of the first real `<div class="deck">` (balance scan; null = not a deck). */
+function deckInnerRange(html: string): { start: number; end: number } | null {
+  const masked = maskNonMarkup(html)
+  const open = /<div\b[^>]*\bclass="[^"]*\bdeck\b[^"]*"[^>]*>/i.exec(masked)
+  if (!open) return null
+  const from = open.index + open[0].length
+  const re = /<div\b|<\/div>/gi
+  re.lastIndex = from
+  let depth = 1
+  let m: RegExpExecArray | null
+  while ((m = re.exec(masked))) {
+    if (m[0].toLowerCase() === '</div>') depth--
+    else depth++
+    if (depth === 0) return { start: from, end: m.index }
+  }
+  return null
+}
+
+function sectionSlug(sec: string): string {
+  const m = /\bdata-family\s*=\s*"([^"]*)"/i.exec(sec)
+  return (m?.[1] ?? '').trim()
 }
 
 function countFindings(findings: { severity: string }[]): { blocker: number; major: number; minor: number; note: number } {
@@ -122,7 +153,7 @@ const scaffoldTool: ToolDef = {
   name: 'deck.scaffold',
   timeoutMs: 60_000,
   description:
-    'Create a starter deck HTML (single file, 1920x1080, self-contained) from a brief, choosing layout families and a theme from the full catalog. Writes the file into the session workspace. / 依据需求生成起步幻灯片 HTML（单文件、1920x1080、内容驱动选版式与主题），写入会话工作目录。',
+    'Create the deck shell — single file, 1920x1080, self-contained (theme + runtime + a per-page plan of role/kind/hint), with NO pages yet. Then pick one block per page with deck.blocks and land it with deck.addPage. Writes the file into the session workspace. / 生成幻灯片骨架（单文件、1920x1080、自包含：主题+运行时+逐页 role/kind/hint 计划，尚无页面）；随后用 deck.blocks 为每页选积木并用 deck.addPage 落页。',
   schema: ScaffoldSchema,
   fn: async (args): Promise<Observation> => {
     const { path, brief, pageCount, emphasis, theme: chosenTheme } = args as z.infer<typeof ScaffoldSchema>
@@ -174,8 +205,8 @@ const scaffoldTool: ToolDef = {
           ok: false,
           message:
             'deck.scaffold: E_THEME_NOT_CHOSEN \u2014 no theme given and this run has a human present. ' +
-            'Run the \u00a7Style picker (deck.themes \u2192 deck.preview \u2192 artifact.import \u2192 ask the user), then pass the slug the user confirmed; ' +
-            'if the user handed the choice back, render 2\u20134 covers with deck.preview and pass one of those slugs.',
+            'Run the \u00a7Style picker (deck.themes \u2192 deck.themes {category} \u2192 deck.preview \u2192 artifact.import \u2192 ask the user), then pass the slug the user confirmed; ' +
+            'if the user handed the choice back, draw one theme uniformly at random from the whole catalog, render its cover with deck.preview, and pass that slug.',
         }
       }
       const picked = pickTheme({ brief }, { cwd })
@@ -197,9 +228,131 @@ const scaffoldTool: ToolDef = {
         themeSource,
         themeCategory,
         emphasis: emphasis ?? null,
-        pages: plan.map((p) => ({ role: p.role, family: p.family, headline: p.headline })),
+        pages: plan.map((p) => ({ role: p.role, family: p.family, headline: p.headline, kind: p.kind ?? null, hint: p.hint ?? null })),
+        catalog: 'templates/single-page/blocks.index.json',
+        nextStep: 'call deck.blocks to pick a block per page, then deck.addPage { path, slug, index }',
         inlined,
         bytes: Buffer.byteLength(html, 'utf-8'),
+      },
+    }
+  },
+}
+
+// ── deck.blocks ──
+
+const BlocksSchema = z.object({
+  role: z.enum(['cover', 'body', 'closing']).optional().describe('only blocks with this role'),
+  tier: z.enum(['primary', 'heritage']).optional().describe('primary = the 37 families + D3 blocks; heritage = older layouts'),
+  tag: z.string().min(1).max(40).optional().describe('exact tag match, e.g. chart / quote / timeline'),
+  query: z.string().min(1).max(120).optional().describe('keyword over slug + when + tags'),
+  limit: z.number().int().min(1).max(200).optional().describe('max blocks to return (default 40 unfiltered / 100 filtered)'),
+})
+
+const blocksTool: ToolDef = {
+  name: 'deck.blocks',
+  timeoutMs: 15_000,
+  description:
+    'Search the block catalog to pick the page layout for each page: filter by role/tier/tag/keyword and get compact {slug, role, when, tier, tags} entries. The catalog is the only source of truth — never guess a slug. / 查积木目录：按 role/tier/tag/关键词筛选，返回紧凑条目。目录是唯一真相源，不许凭记忆猜 slug。',
+  schema: BlocksSchema,
+  fn: async (args): Promise<Observation> => {
+    try {
+      const { role, tier, tag, query, limit } = args as z.infer<typeof BlocksSchema>
+      const skillRoot = resolveSkillRoot()
+      const blocks = readBlocksIndex(skillRoot)
+      if (!blocks) {
+        return { ok: false, message: 'deck.blocks: block catalog unreadable (templates/single-page/blocks.index.json missing or invalid)' }
+      }
+      const filtered = filterBlocks(blocks, {
+        ...(role ? { role } : {}),
+        ...(tier ? { tier } : {}),
+        ...(tag ? { tag } : {}),
+        ...(query ? { query } : {}),
+      })
+      const anyFilter = !!(role || tier || tag || query)
+      const cap = limit ?? (anyFilter ? 100 : 40)
+      const list = filtered.slice(0, cap)
+      const groups = (['cover', 'body', 'closing'] as const)
+        .map((r) => ({
+          role: r,
+          count: list.filter((b) => b.role === r).length,
+          blocks: list
+            .filter((b) => b.role === r)
+            .map((b) => ({ slug: b.slug, role: b.role, when: b.when, tier: b.tier, tags: b.tags, sourceDeck: b.sourceDeck })),
+        }))
+        .filter((g) => g.count > 0)
+      return {
+        ok: true,
+        value: { catalog: blocks.length, matched: filtered.length, returned: list.length, truncated: filtered.length > list.length, groups },
+      }
+    } catch (e) {
+      return { ok: false, message: `deck.blocks: ${e instanceof Error ? e.message : String(e)}` }
+    }
+  },
+}
+
+// ── deck.addPage ──
+
+const AddPageSchema = z.object({
+  path: z.string().min(1).max(512).describe('deck HTML path relative to the session workspace'),
+  slug: z.string().min(1).max(64).describe('catalog block slug (from deck.blocks) — the block catalog is the only source of truth'),
+  index: z.number().int().min(1).max(500).optional().describe('1-based page position to insert at (default: append)'),
+})
+
+const addPageTool: ToolDef = {
+  name: 'deck.addPage',
+  timeoutMs: 30_000,
+  description:
+    'Land one catalog block as a page: copy the block\'s <section> out of the catalog template, stamp data-page/data-family, insert it into the deck file, and renumber every page. The slug must exist in the catalog (fail-closed). / 从目录模板取出该块的 <section>，盖上页码与家族标记后插入幻灯片文件并重排页码；slug 必须存在于目录中。',
+  schema: AddPageSchema,
+  fn: async (args): Promise<Observation> => {
+    const { path, slug, index } = args as z.infer<typeof AddPageSchema>
+    const ctxRes = sessionCtx()
+    if (!ctxRes.ok) return ctxRes.observation
+    const { cwd } = ctxRes.ctx
+    const target = resolveInsideCwd(cwd, path)
+    if (!target.ok) return { ok: false, message: `deck.addPage: ${target.message}` }
+    const skillRoot = resolveSkillRoot()
+    const blocks = readBlocksIndex(skillRoot)
+    if (!blocks) {
+      return { ok: false, message: 'deck.addPage: block catalog unreadable (templates/single-page/blocks.index.json missing or invalid)' }
+    }
+    if (!blocks.some((b) => b.slug === slug)) {
+      return { ok: false, message: `deck.addPage: unknown block '${slug}' — call deck.blocks for real slugs (never guess)` }
+    }
+    const read = readDeck(target.abs)
+    if (!read.ok) return { ok: false, message: `deck.addPage: ${read.message}` }
+    const range = deckInnerRange(read.html)
+    if (!range) return { ok: false, message: `deck.addPage: not a deck file (no <div class="deck">): ${target.rel}` }
+
+    const existing = extractSlides(read.html.slice(range.start, range.end)).map((s) => s.html)
+    let added: string
+    try {
+      added = loadBlockSection(skillRoot, slug, { page: 1, active: true })
+    } catch (e) {
+      return { ok: false, message: `deck.addPage: ${e instanceof Error ? e.message : String(e)}` }
+    }
+    const at = index == null ? existing.length : Math.max(0, Math.min(existing.length, index - 1))
+    const sections = [...existing.slice(0, at), added, ...existing.slice(at)]
+
+    const stamped = sections.map((sec, i) => {
+      const fam = i === at ? slug : sectionSlug(sec)
+      try {
+        return restampSection(sec, i + 1, fam, i === 0)
+      } catch {
+        return sec
+      }
+    })
+    const next = read.html.slice(0, range.start) + stamped.join('\n') + read.html.slice(range.end)
+    writeFileSync(target.abs, next, 'utf-8')
+    return {
+      ok: true,
+      value: {
+        path: target.rel,
+        added: slug,
+        page: at + 1,
+        pages: stamped.map((s) => sectionSlug(s)),
+        count: stamped.length,
+        bytes: Buffer.byteLength(next, 'utf-8'),
       },
     }
   },
@@ -226,7 +379,7 @@ const checkTool: ToolDef = {
     if (!target.ok) return { ok: false, message: `deck.check: ${target.message}` }
     const read = readDeck(target.abs)
     if (!read.ok) return { ok: false, message: `deck.check: ${read.message}` }
-    const result = await runGates(read.html, { canvas: DEFAULT_CANVAS })
+    const result = await runGates(read.html, { canvas: DEFAULT_CANVAS, blocks: blockRoleMap(readBlocksIndex(resolveSkillRoot()) ?? []) })
     const counts = countFindings(result.findings)
     if (result.degraded) {
       return {
@@ -336,18 +489,24 @@ const ThemesSchema = z.object({
     .max(64)
     .optional()
     .describe('category id from the no-category call; omit to list the categories themselves'),
+  tier: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .describe("tier id from the category call; with it the call lists that tier's themes (tier ids are unique across categories)"),
 })
 
 const themesTool: ToolDef = {
   name: 'deck.themes',
   timeoutMs: 30_000,
   description:
-    'Pick a theme with the user: no category lists the visual-style categories (id/label/note/count/sample); with a category lists that category\'s themes (slug/note). Read-only, nothing is written. / 和用户一起选主题：不给 category 返回视觉风格类别清单，给了则返回该类别的主题列表；只读不落盘。',
+    'Pick a theme with the user, in two narrowing steps. No argument: the visual-style categories (id/label/note/count/sample). With `category` only: that category\'s tiers (id/label/note/count/sample). With `category` + `tier` (or just `tier`): **all** of that tier\'s themes (slug/note) so every one can be previewed. Read-only, nothing is written. / 和用户一起选主题，两级收窄：不给参数返回视觉风格类别；给 category 返回该类别下的档位；给 category + tier（或只给 tier）返回该档**全部**主题；只读不落盘。',
   schema: ThemesSchema,
   fn: async (args): Promise<Observation> => {
     try {
-      const { category } = args as z.infer<typeof ThemesSchema>
-      const result = deckThemes({ ...(category ? { category } : {}) })
+      const { category, tier } = args as z.infer<typeof ThemesSchema>
+      const result = deckThemes({ ...(category ? { category } : {}), ...(tier ? { tier } : {}) })
       return result.ok ? { ok: true, value: result.value } : { ok: false, message: result.message }
     } catch (e) {
       return { ok: false, message: `deck.themes: ${e instanceof Error ? e.message : String(e)}` }
@@ -358,29 +517,33 @@ const themesTool: ToolDef = {
 // ── deck.preview ──
 
 const PreviewSchema = z.object({
-  themes: z.array(z.string().min(1).max(64)).min(1).max(12).describe('theme slugs to render covers for'),
+  themes: z.array(z.string().min(1).max(64)).min(1).max(64).describe('theme slugs to render covers for'),
   outDir: z.string().min(1).max(512).optional().describe('workspace-relative output root (default: the session workspace root)'),
+  format: z
+    .enum(['html', 'png'])
+    .optional()
+    .describe("output format: 'html' (default) writes one self-contained cover page per theme to send as an HTML card; 'png' renders a 1920x1080 image with offscreen Chromium"),
 })
 
 const previewTool: ToolDef = {
   name: 'deck.preview',
   timeoutMs: 180_000,
   description:
-    'Render a 1920x1080 cover PNG per theme so the user can see the look before committing. Offscreen Chromium, no external browser; returns workspace-relative PNG paths to send with artifact.import. / 为每个候选主题渲染一张封面 PNG 给用户看，确认后再生成；返回工作区相对路径，用 artifact.import 发图。',
+    'Write one self-contained cover per theme so the user can see the look before committing. HTML is the default (no renderer, fast; send each file with artifact.import as an HTML card the slides editor opens); format:"png" renders a 1920x1080 image via offscreen Chromium instead. Returns workspace-relative paths. / 为每个主题写一张自包含封面给用户看（默认 HTML，无需渲染器、快；返回工作区相对路径，用 artifact.import 发 HTML 卡），format:"png" 时改用内置 Chromium 渲染图片。',
   schema: PreviewSchema,
   fn: async (args): Promise<Observation> => {
-    const { themes, outDir } = args as z.infer<typeof PreviewSchema>
+    const { themes, outDir, format } = args as z.infer<typeof PreviewSchema>
     const ctxRes = sessionCtx()
     if (!ctxRes.ok) return ctxRes.observation
     const { cwd } = ctxRes.ctx
     const root = resolveInsideCwd(cwd, outDir ?? '.')
     if (!root.ok) return { ok: false, message: `deck.preview: ${root.message}` }
-    const result = await deckPreview({ themes, outDir: root.abs }, { cwd })
+    const result = await deckPreview({ themes, outDir: root.abs, ...(format ? { format } : {}) }, { cwd })
     return result.ok ? { ok: true, value: result.value } : { ok: false, message: result.message }
   },
 }
 
-export const DECK_TOOLS: ToolDef[] = [statusTool, scaffoldTool, themesTool, previewTool, checkTool, renderTool, finalizeTool]
+export const DECK_TOOLS: ToolDef[] = [statusTool, scaffoldTool, blocksTool, addPageTool, themesTool, previewTool, checkTool, renderTool, finalizeTool]
 export const DECK_TOOL_NAMES = DECK_TOOLS.map((t) => t.name)
 
 export function registerDeckTools(): void {

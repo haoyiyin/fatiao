@@ -1,11 +1,12 @@
 # Third-party notices — fatiao-slides
 
 The theme skins, full-deck page orders and part of the layout vocabulary under
-`assets/themes/` and `templates/full-decks/` were decomposed from
+`assets/themes/` were decomposed from
 **[beautiful-html-templates](https://github.com/zarazhangrui/beautiful-html-templates)**
-by Zara Zhang, MIT licensed. The upstream deck copy is reproduced as-is inside the
-corresponding full-decks; the themes are re-authored to this skill's token contract
-(palette, type stack, the `--vp-*` axes and the six frozen variants).
+by Zara Zhang, MIT licensed. The upstream deck copy was reproduced as-is inside the
+then-shipped `templates/full-decks/` library (retired in D13); the themes are re-authored
+with this skill's token contract (palette, type stack, the `--vp-*` axes and the six frozen
+variants) and the pages survive as single-page blocks.
 
 Upstream decks are never shipped as frozen packs: each source template contributed a
 **skin** (a theme) and a **page order** (a full-deck), which recompose freely with the
@@ -47,6 +48,62 @@ rest of the catalogue. Full upstream licence text: `LICENSE.beautiful-html-templ
 | `stencil-tablet` | Stencil & Tablet | theme `stencil-earth` · deck `heritage-brief` | Bone paper with stencil-cut headlines and a six-color earth palette: archaeology meets bra |
 | `studio` | Studio | theme `studio-volt` · deck `agency-showreel` | Black canvas with electric-yellow type; high-voltage design studio aesthetic. |
 | `vellum` | Vellum | theme `ink-vellum` · deck `editorial-essay` | Deep navy canvas with warm-yellow Cormorant serifs and a single dusty teal accent. A quiet |
+
+## Full-deck skins promoted to themes (lane D2, 2026-10-05; twins dropped in D7)
+
+Of the 53 full-deck `style.css` skins, **42** ship as themes in `assets/themes/`; the other 11
+were exact palette + display-face twins of an older theme and were dropped in lane D7. Each
+skin is upstream-derived too (its page copy was the upstream deck reproduced as-is) and each
+was re-authored to this skill's token contract. The table maps each remaining theme to the
+deck it came from (deck names only — the `templates/full-decks/` source library was retired in
+D13); the 11 dropped twins keep the upstream deck but point at the kept theme (see the first
+table: e.g. `coral` → theme `coral-poster` · deck `venture-update`). Full upstream licence
+text: `LICENSE.beautiful-html-templates`.
+
+| theme | source deck (retired) | upstream |
+|---|---|---|
+| `advisory-review` | `advisory-review` | beautiful-html-templates (MIT) |
+| `after-hours-editorial` | `after-hours-editorial` | beautiful-html-templates (MIT) |
+| `agency-showreel` | `agency-showreel` | beautiful-html-templates (MIT) |
+| `brand-launch` | `brand-launch` | beautiful-html-templates (MIT) |
+| `brand-manifesto` | `brand-manifesto` | beautiful-html-templates (MIT) |
+| `brand-narrative` | `brand-narrative` | beautiful-html-templates (MIT) |
+| `business-case` | `business-case` | beautiful-html-templates (MIT) |
+| `case-study` | `case-study` | beautiful-html-templates (MIT) |
+| `civic-platform` | `civic-platform` | beautiful-html-templates (MIT) |
+| `competitive-teardown` | `competitive-teardown` | beautiful-html-templates (MIT) |
+| `course-lesson` | `course-lesson` | beautiful-html-templates (MIT) |
+| `data-story` | `data-story` | beautiful-html-templates (MIT) |
+| `developer-guide` | `developer-guide` | beautiful-html-templates (MIT) |
+| `editorial-essay` | `editorial-essay` | beautiful-html-templates (MIT) |
+| `field-report` | `field-report` | beautiful-html-templates (MIT) |
+| `founder-demo-day` | `founder-demo-day` | beautiful-html-templates (MIT) |
+| `graph-explainer` | `graph-explainer` | beautiful-html-templates (MIT) |
+| `heritage-brief` | `heritage-brief` | beautiful-html-templates (MIT) |
+| `indie-launch` | `indie-launch` | beautiful-html-templates (MIT) |
+| `intelligence-brief` | `intelligence-brief` | beautiful-html-templates (MIT) |
+| `investor-pitch` | `investor-pitch` | beautiful-html-templates (MIT) |
+| `keynote-minimal` | `keynote-minimal` | beautiful-html-templates (MIT) |
+| `launch-keynote` | `launch-keynote` | beautiful-html-templates (MIT) |
+| `leadership-review` | `leadership-review` | beautiful-html-templates (MIT) |
+| `lifestyle-notes` | `lifestyle-notes` | beautiful-html-templates (MIT) |
+| `magazine-issue` | `magazine-issue` | beautiful-html-templates (MIT) |
+| `manifesto-poster` | `manifesto-poster` | beautiful-html-templates (MIT) |
+| `market-outlook` | `market-outlook` | beautiful-html-templates (MIT) |
+| `product-catalogue` | `product-catalogue` | beautiful-html-templates (MIT) |
+| `research-brief` | `research-brief` | beautiful-html-templates (MIT) |
+| `research-debrief` | `research-debrief` | beautiful-html-templates (MIT) |
+| `roadmap-plan` | `roadmap-plan` | beautiful-html-templates (MIT) |
+| `safety-review` | `safety-review` | beautiful-html-templates (MIT) |
+| `social-note-white` | `social-note-white` | beautiful-html-templates (MIT) |
+| `studio-readout` | `studio-readout` | beautiful-html-templates (MIT) |
+| `supper-table` | `supper-table` | beautiful-html-templates (MIT) |
+| `system-blueprint` | `system-blueprint` | beautiful-html-templates (MIT) |
+| `tech-talk` | `tech-talk` | beautiful-html-templates (MIT) |
+| `terminal-review` | `terminal-review` | beautiful-html-templates (MIT) |
+| `trend-bulletin` | `trend-bulletin` | beautiful-html-templates (MIT) |
+| `weekly-status` | `weekly-status` | beautiful-html-templates (MIT) |
+| `workshop-board` | `workshop-board` | beautiful-html-templates (MIT) |
 
 ## Licence
 

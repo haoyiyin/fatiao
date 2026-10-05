@@ -39,6 +39,7 @@ passed without a real print would be worse than none.
 
 from __future__ import annotations
 
+import atexit
 import importlib.util
 import re
 import shutil
@@ -51,8 +52,39 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent                      # the fatiao-slides skill directory
 BASE_CSS = ROOT / "assets" / "base.css"
 RUNTIME_JS = ROOT / "assets" / "runtime.js"
-TEMPLATE = ROOT / "templates" / "full-decks" / "investor-pitch" / "index.html"
 REVIEW = ROOT / "scripts" / "review.py"
+
+# The print half needs a real multi-slide deck whose assets sit at `../../../assets/`
+# (the old `templates/full-decks/<deck>/` layout). That library was retired in D13, so
+# compose an equivalent fixture from the single-page blocks instead.
+_FIXTURE_DIR = Path(tempfile.mkdtemp(prefix="ft-print-fixture-"))
+atexit.register(shutil.rmtree, _FIXTURE_DIR, ignore_errors=True)
+_FIXTURE_SLUGS = ["cover-split", "agenda", "hero-number", "table",
+                  "comparison", "process-steps", "pros-cons", "cta-closing"]
+
+
+def _section_of(slug: str) -> str:
+    text = (ROOT / "templates" / "single-page" / f"{slug}.html").read_text(encoding="utf-8")
+    match = re.search(r'<section\b[^>]*\bclass="[^"]*\bslide\b[^"]*"[^>]*>.*?</section>', text, re.S)
+    assert match, f"no <section class=\"slide\"> in {slug}.html"
+    return re.sub(r'\s*data-page="[^"]*"', "", match.group(0), count=1)
+
+
+def _build_fixture() -> Path:
+    sections = "\n".join(_section_of(s) for s in _FIXTURE_SLUGS)
+    html = (
+        '<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>print fixture</title>\n'
+        '<link rel="stylesheet" href="../../../assets/fonts.css">\n'
+        '<link rel="stylesheet" href="../../../assets/base.css">\n'
+        '<link rel="stylesheet" href="style.css">\n</head><body>\n<div class="deck">\n'
+        + sections + '\n</div>\n<script src="../../../assets/runtime.js"></script>\n</body></html>\n'
+    )
+    (_FIXTURE_DIR / "index.html").write_text(html, encoding="utf-8")
+    (_FIXTURE_DIR / "style.css").write_text(":root{--bg:#ffffff}\n", encoding="utf-8")
+    return _FIXTURE_DIR / "index.html"
+
+
+TEMPLATE = _build_fixture()
 
 # 1920x1080 CSS px per the print sheet -> 1440x810 pt (1px = 0.75pt).
 DEFAULT_PT = (1440.0, 810.0)

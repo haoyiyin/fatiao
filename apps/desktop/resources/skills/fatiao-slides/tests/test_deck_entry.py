@@ -104,8 +104,8 @@ check("doctor still reports python/version/python-pptx with a stale sibling",
 
 stats = run("stats")
 pairs = dict(line.split("=", 1) for line in stats.stdout.strip().split("\n") if "=" in line)
-check("stats prints the five catalog counts",
-      {"themes", "display_face", "families", "single_page", "full_decks"} <= set(pairs),
+check("stats prints the four catalog counts",
+      {"themes", "display_face", "families", "single_page"} <= set(pairs),
       stats.stdout)
 for key in ("themes", "families"):
     if key in pairs:
@@ -266,11 +266,11 @@ pristine = cons.stat_claim_problems(skill_text, cat_stats, "SKILL.md")
 check("stats gate is clean on the pristine SKILL.md", pristine == [], str(pristine[:2]))
 for label, old, new in (
     ("stats line families=37", "families=37", "families=36"),
-    ("bold **39 themes**", "**86 themes**", "**36 themes**"),
-    ("heading ### The 27 families", "### The 37 families", "### The 38 families"),
-    ("phrase 25 of them carry their own display face", "72 of them carry their own display face", "24 of them carry their own display face"),
-    ("bold **61 single-page layouts**", "**61 single-page layouts**", "**60 single-page layouts**"),
-    ("bold id list all **39** ids", "lists all **86** ids", "lists all **36** ids"),
+    ("bold **128 themes**", "**128 themes**", "**125 themes**"),
+    ("heading ### The 37 families", "### The 37 families", "### The 38 families"),
+    ("phrase 114 of them carry their own display face", "114 of them carry their own display face", "113 of them carry their own display face"),
+    ("bold **80 single-page layouts**", "**80 single-page layouts**", "**79 single-page layouts**"),
+    ("bold id list all **128** ids", "lists all **128** ids", "lists all **125** ids"),
     ("family-pages total", "The 37 are the 23 family pages", "The 38 are the 24 family pages"),
     ("family-pages split", "the 23 family pages", "the 24 family pages"),
     ("family-pages phrase replaced", "The 37 are the 23 family pages", "38 are the 24"),

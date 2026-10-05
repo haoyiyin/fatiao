@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="editorial-serif">
+<head>
+<meta charset="utf-8"><title>Quiz — html-ppt</title>
+<link rel="stylesheet" href="../../assets/fonts.css">
+<link rel="stylesheet" href="../../assets/base.css">
+<link rel="stylesheet" id="theme-link" href="../../assets/themes/editorial-serif.css">
+</head>
+<body class="single">
+<div class="deck">
+  <section class="slide is-active" data-family="quiz" data-title="Quiz">
+  <p class="kicker" data-slot="kicker">Self-check · pick one</p>
+  <h2 class="h2" data-slot="heading">Which function recurses forever?</h2>
+  <div style="display:flex;flex-direction:column;gap:16px;margin-top:32px;flex:1;min-height:0">
+    <div class="row" style="gap:20px;align-items:flex-start;padding:20px 24px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface)">
+      <span class="mono" style="flex:none;width:40px;height:40px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:var(--surface-2);font-weight:800;color:var(--text-2)">A</span>
+      <div style="flex:1;min-width:0">
+        <p data-slot="option-1-text" style="margin:0;font-size:18px;line-height:1.4;color:var(--text-1)">def f(n): return 1 if n == 0 else n * f(n - 1)</p>
+        <p class="dim2" data-slot="option-1-note" style="margin:6px 0 0;font-size:14px;line-height:1.5">Base case n == 0, shrinks toward it. Terminates.</p>
+      </div>
+    </div>
+    <div class="row" style="gap:20px;align-items:flex-start;padding:20px 24px;border:1px solid var(--good);border-radius:var(--radius);background:var(--surface)">
+      <span class="mono" style="flex:none;width:40px;height:40px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:var(--surface-2);font-weight:800;color:var(--good)">B</span>
+      <div style="flex:1;min-width:0">
+        <p data-slot="option-2-text" style="margin:0;font-size:18px;line-height:1.4;color:var(--text-1)">def f(n): return n + f(n + 1)</p>
+        <p class="dim2" data-slot="option-2-note" style="margin:6px 0 0;font-size:14px;line-height:1.5">Correct. No base case, and n grows — this one never stops.</p>
+      </div>
+    </div>
+    <div class="row" style="gap:20px;align-items:flex-start;padding:20px 24px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface)">
+      <span class="mono" style="flex:none;width:40px;height:40px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:var(--surface-2);font-weight:800;color:var(--text-2)">C</span>
+      <div style="flex:1;min-width:0">
+        <p data-slot="option-3-text" style="margin:0;font-size:18px;line-height:1.4;color:var(--text-1)">def f(n): return n if n &lt; 2 else f(n - 1) + f(n - 2)</p>
+        <p class="dim2" data-slot="option-3-note" style="margin:6px 0 0;font-size:14px;line-height:1.5">Classic Fibonacci. Base case on n &lt; 2. Terminates.</p>
+      </div>
+    </div>
+  </div>
+</section>
+</div>
+<script src="../../assets/runtime.js"></script>
+</body></html>

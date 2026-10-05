@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="blueprint">
+<head>
+<meta charset="utf-8"><title>Chart — Scatter — html-ppt</title>
+<link rel="stylesheet" href="../../assets/fonts.css">
+<link rel="stylesheet" href="../../assets/base.css">
+<link rel="stylesheet" id="theme-link" href="../../assets/themes/blueprint.css">
+</head>
+<body class="single">
+<div class="deck">
+  <section class="slide is-active" data-family="chart-scatter" data-title="Chart — Scatter">
+  <p class="kicker" data-slot="kicker">Correlation · 12 weeks</p>
+  <h2 class="h2" data-slot="heading">Slower load, lower conversion</h2>
+  <div class="row" style="gap:64px;align-items:flex-start;margin-top:24px;flex:1;min-height:0">
+    <div style="flex:1.4;min-width:0">
+      <svg viewBox="0 0 820 420" width="820" height="420" role="img" aria-label="Scatter plot: load time on the horizontal axis, conversion on the vertical; the fit line falls from 62 percent at 1.4 seconds to 21 percent at 4.8 seconds, R squared 0.79">
+        <title>Scatter: 1.4s → 62%, 4.8s → 21%. Fit line R² = 0.79</title>
+        <line x1="70" y1="350" x2="790" y2="350" stroke="var(--border)" stroke-width="2"/>
+        <line x1="70" y1="40" x2="70" y2="350" stroke="var(--border)" stroke-width="2"/>
+        <line x1="90" y1="70" x2="760" y2="330" stroke="var(--accent-2)" stroke-width="3" stroke-dasharray="8 8"/>
+        <circle cx="150" cy="86" r="14" fill="var(--accent)"/>
+        <circle cx="250" cy="128" r="14" fill="var(--accent)"/>
+        <circle cx="360" cy="164" r="14" fill="var(--accent)"/>
+        <circle cx="460" cy="212" r="14" fill="var(--accent)"/>
+        <circle cx="575" cy="248" r="14" fill="var(--accent)"/>
+        <circle cx="690" cy="302" r="14" fill="var(--accent)"/>
+        <text x="150" y="58" text-anchor="middle" font-size="22" font-weight="700" fill="var(--text-1)">1.4s · 62%</text>
+        <text x="690" y="336" text-anchor="middle" font-size="22" font-weight="700" fill="var(--text-1)">4.8s · 21%</text>
+        <text x="780" y="388" text-anchor="end" font-size="20" fill="var(--text-3)">Load time (s) →</text>
+        <text x="86" y="30" font-size="20" fill="var(--text-3)">Conversion ↑</text>
+      </svg>
+    </div>
+    <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:16px">
+      <h4 data-slot="find-title" style="margin:0;font-size:22px;line-height:1.3">Put the two weeks on one axis and the direction is clear</h4>
+      <p class="dim" data-slot="find-body" style="margin:0;font-size:16px;line-height:1.55">Load time and conversion move together across all twelve weeks; the fit explains most of the fall, so the page is the lever, not the channel.</p>
+      <table style="width:100%;border-collapse:collapse;font-size:16px">
+        <tr style="border-bottom:1px solid var(--border-strong)"><th class="tl" style="padding:8px 0;color:var(--text-3);font-weight:600">Week</th><th class="tr" style="padding:8px 0;color:var(--text-3);font-weight:600">Load</th><th class="tr" style="padding:8px 0;color:var(--text-3);font-weight:600">Conv.</th></tr>
+        <tr style="border-bottom:1px solid var(--border)"><td style="padding:8px 0">W3</td><td class="tr mono" style="padding:8px 0">1.4 s</td><td class="tr mono" style="padding:8px 0">62%</td></tr>
+        <tr style="border-bottom:1px solid var(--border)"><td style="padding:8px 0">W6</td><td class="tr mono" style="padding:8px 0">2.9 s</td><td class="tr mono" style="padding:8px 0">41%</td></tr>
+        <tr style="border-bottom:1px solid var(--border)"><td style="padding:8px 0">W9</td><td class="tr mono" style="padding:8px 0">4.1 s</td><td class="tr mono" style="padding:8px 0">27%</td></tr>
+        <tr><td style="padding:8px 0">W11</td><td class="tr mono" style="padding:8px 0">4.8 s</td><td class="tr mono" style="padding:8px 0">21%</td></tr>
+      </table>
+      <p class="dim2" data-slot="source" style="margin:0;font-size:14px;line-height:1.5">Load time is P75; conversion is the same-week mean. Source: RUM + analytics, 2026-06.</p>
+    </div>
+  </div>
+</section>
+</div>
+<script src="../../assets/runtime.js"></script>
+</body></html>

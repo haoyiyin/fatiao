@@ -23,7 +23,7 @@ const RULES = {
   R2: '**Every deck asks the user for the theme.** Nothing carries a theme across conversations — the theme belongs to the deck being made now.',
   R3: '**An explicit `theme` needs a cover from this session.** Pass `theme` only after `deck.preview` rendered that slug here and the user confirmed it; otherwise the tool refuses with `E_THEME_NOT_CHOSEN` — run the picker instead of re-issuing the same call.',
   R4: '**This skill is self-contained.** It names no plugin and depends on none; the rules above hold whatever is installed.',
-  R5: '**A live conversation never falls back to the engine pick.** In an attended run `deck.scaffold` without a `theme` is refused with `E_THEME_NOT_CHOSEN`: run §Style. If the user hands the choice back (「你决定 / 随便 / you pick」), choose **one** theme **uniformly at random out of all 86**, render its cover with `deck.preview`, call `artifact.import` for the PNG, build with that slug, and say which theme you picked and that they can swap it — the random pick is yours, not the user\'s. Only a background/scheduled run with nobody present may omit `theme` and let the engine pick.',
+  R5: '**A live conversation never falls back to the engine pick.** In an attended run `deck.scaffold` without a `theme` is refused with `E_THEME_NOT_CHOSEN`: run §Style. If the user hands the choice back (「你决定 / 随便 / you pick」), choose **one** theme **uniformly at random out of all 128**, render its cover with `deck.preview`, call `artifact.import` for the HTML, build with that slug, and say which theme you picked and that they can swap it — the random pick is yours, not the user\'s. Only a background/scheduled run with nobody present may omit `theme` and let the engine pick.',
 }
 
 // R5 consistency (plan F5 addendum): when the user hands the choice back, the escape hatch must
@@ -36,14 +36,14 @@ const ESCAPE_HATCH_PINS = [
 ]
 
 // R6 (user decision, 2026-10-05, supersedes the earlier three-cover wording): when the user hands the
-// choice back (「你决定 / 随便 / you pick」) the agent picks ONE theme uniformly at random out of all 86
+// choice back (「你决定 / 随便 / you pick」) the agent picks ONE theme uniformly at random out of all 128
 // (no shortlist, no favourite), renders that theme's cover, sends the PNG, builds with that slug, and
 // says which it picked and that they can swap it. Pinned as normalized substrings so a re-wrap does
 // not break the check.
 const R6_PINS = [
-  'choose **one** theme **uniformly at random out of all 86**',
+  'choose **one** theme **uniformly at random out of all 128**',
   "render that one theme's cover with `deck.preview`",
-  'call `artifact.import` for the PNG',
+  'call `artifact.import` for the HTML',
   'Say in the conversation which theme you picked',
   "do **not** present the random pick as the user's choice",
   'Never reuse the same skin by default',
@@ -190,10 +190,14 @@ function pluginCouplingProblems(docs) {
 // F6 (user decision, 2026-10-05): the host does no matching. When the user describes what they want
 // in their own words, the model reads the catalogue's one-line notes and judges the best fit itself;
 // there is no lookup list and no scoring to consult. Pinned as normalized substrings.
+// F6 (user decision 2026-10-05, supersedes the earlier "model pre-picks the best fit" wording):
+// the category step lists EVERY theme and the cover step previews every one of them as an HTML
+// card; the user picks. The model may still say which cover it would suggest, but the choice is
+// the user's. Pinned as normalized substrings.
 const FIT_PINS = [
-  "This choice is your judgement, made here from the catalogue's own",
+  'show every theme as an HTML card',
   'no hard-coded word list and no scoring to consult',
-  'prefer the theme whose note actually matches what the user asked for',
+  "the choice is the user's",
 ]
 
 // F6 random: when the user hands the choice back, the model draws a genuinely random theme itself —
@@ -219,7 +223,11 @@ function pinnedProblems(text, pins, label) {
 function machineryProblems(docs) {
   const problems = []
   for (const { rel, text } of docs) {
-    const lower = text.toLowerCase()
+    // SKILL.md is checked only inside §Style: the removed machinery belongs to the
+    // theme picker, and the block catalog legitimately advertises a free-text
+    // 'keyword' filter in its tools-table row (D4). References are checked whole.
+    const scope = rel === 'SKILL.md' ? styleSection(text) ?? '' : text
+    const lower = scope.toLowerCase()
     for (const phrase of MACHINERY_FORBIDDEN) {
       if (lower.includes(phrase.toLowerCase())) {
         problems.push(`${rel} still teaches removed machinery '${phrase}'`)
@@ -257,11 +265,11 @@ ok(escapeProblemsReal.length === 0, 'R5-consistent escape hatch: covers rendered
 }
 
 const r6ProblemsReal = escapeHatchR6Problems(skillText)
-ok(r6ProblemsReal.length === 0, 'R6: 「你决定」 picks one theme uniformly at random out of all 86, shows its cover, offers a swap', r6ProblemsReal.join('; '))
+ok(r6ProblemsReal.length === 0, 'R6: 「你决定」 picks one theme uniformly at random out of all 128, shows its cover, offers a swap', r6ProblemsReal.join('; '))
 // R6 negative controls: drop the single-random-pick clause or the cover render -> red by name.
 {
-  const mutated = escapeHatchR6Problems(skillText.replaceAll('choose **one** theme **uniformly at random out of all 86**', 'render three covers and pick one of them'))
-  ok(mutated.some((p) => p.includes('R6')), 'negative control: removing R6 (single random pick from all 86) turns the R6 check red by name')
+  const mutated = escapeHatchR6Problems(skillText.replaceAll('choose **one** theme **uniformly at random out of all 128**', 'render three covers and pick one of them'))
+  ok(mutated.some((p) => p.includes('R6')), 'negative control: removing R6 (single random pick from all 128) turns the R6 check red by name')
 }
 {
   const mutated = escapeHatchR6Problems(skillText.replace("render that one theme's cover with `deck.preview`", 'then build it'))
@@ -288,7 +296,7 @@ ok(refR6Problems.length === 0, 'R6: references match the single-random-cover esc
 const fitProblemsReal = pinnedProblems(skillText, FIT_PINS, 'FIT')
 ok(fitProblemsReal.length === 0, 'F6: §Style tells the model to judge the best-fit theme from the catalogue notes (no word list, no scoring)', fitProblemsReal.join('; '))
 {
-  const mutated = pinnedProblems(skillText.replace("This choice is your judgement, made here from the catalogue's own", 'X'), FIT_PINS, 'FIT')
+  const mutated = pinnedProblems(skillText.replace('show every theme as an HTML card', 'X'), FIT_PINS, 'FIT')
   ok(mutated.length > 0, 'negative control: removing the fit-judgement clause turns the FIT check red by name')
 }
 {
@@ -313,11 +321,13 @@ const machineryProblemsReal = machineryProblems(docs)
 ok(machineryProblemsReal.length === 0, 'F6: no doc teaches the removed host matching machinery (audience/keyword/affinity/content-first)', machineryProblemsReal.join('; '))
 for (const phrase of ['Audience affinity', 'keyword matching', 'content-first pick', '关键词命中']) {
   const fake = docs.map((d) => ({ ...d }))
-  fake.find((d) => d.rel === 'SKILL.md').text += `\n${phrase}\n`
+  fake.find((d) => d.rel === 'SKILL.md').text = fake
+    .find((d) => d.rel === 'SKILL.md')
+    .text.replace('### Style', `### Style\n${phrase}\n`)
   const token = MACHINERY_FORBIDDEN.find((w) => phrase.toLowerCase().includes(w.toLowerCase()))
   ok(
     machineryProblems(fake).some((p) => p.toLowerCase().includes(token.toLowerCase())),
-    `negative control: teaching '${phrase}' turns the machinery check red`,
+    `negative control: teaching '${phrase}' in §Style turns the machinery check red`,
   )
 }
 {

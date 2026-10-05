@@ -107,6 +107,55 @@ const distinct = [
   ok(not(clean, 'Q3'), 'Q3 positive: distinct families/kickers -> no Q3')
 }
 
+// ── Q3 catalog conformance (only when a block catalog is supplied) ──
+{
+  const catalog = { 'cover-split': 'cover', 'hero-number': 'body', 'steps-vertical': 'body', 'dual-compare': 'body', 'cta-closing': 'closing', 'quote-large': 'body' }
+  const good = gates.evaluateStatic(deck(distinct), catalog)
+  ok(not(good, 'Q3'), 'Q3 catalog positive: catalog blocks in role order -> no Q3')
+  // Without a catalog the legacy signature gate still applies, unchanged.
+  ok(not(gates.evaluateStatic(deck(distinct)), 'Q3'), 'Q3 without a catalog: legacy behaviour unchanged')
+
+  const bodyCover = gates.evaluateStatic(
+    deck([
+      slide(1, 'hero-number', '<div>1</div><p>body family on the cover</p>'),
+      slide(2, 'steps-vertical', '<ul><li>x</li></ul>'),
+      slide(3, 'dual-compare', '<p>three three three</p>'),
+    ]),
+    catalog,
+  )
+  ok(has(bodyCover, 'Q3', 1), 'Q3 catalog negative: cover page uses a body block -> Q3')
+
+  const unknown = gates.evaluateStatic(
+    deck([
+      slide(1, 'cover-split', '<h1>a</h1>'),
+      slide(2, 'hand-written-layout', '<p>two two two</p>'),
+      slide(3, 'steps-vertical', '<ul><li>x</li></ul>'),
+    ]),
+    catalog,
+  )
+  ok(has(unknown, 'Q3', 2), 'Q3 catalog negative: a family not in the catalog -> Q3')
+
+  const missing = gates.evaluateStatic(
+    deck([
+      slide(1, 'cover-split', '<h1>a</h1>'),
+      `<section class="slide" data-page="2"><p>no data-family here</p></section>`,
+      slide(3, 'steps-vertical', '<ul><li>x</li></ul>'),
+    ]),
+    catalog,
+  )
+  ok(has(missing, 'Q3', 2), 'Q3 catalog negative: a page with no data-family -> Q3')
+
+  const coverMid = gates.evaluateStatic(
+    deck([
+      slide(1, 'cover-split', '<h1>a</h1>'),
+      slide(2, 'quote-large', '<p>a quote body page</p>'),
+      slide(3, 'cover-split', '<h1>second cover mid-deck</h1>'),
+    ]),
+    catalog,
+  )
+  ok(has(coverMid, 'Q3', 3), 'Q3 catalog negative: a cover block mid-deck -> Q3')
+}
+
 // ── Q4: content lint ──
 {
   const filler = gates.evaluateStatic(deck([slide(1, 'a', '<p>我们要赋能业务</p>')]))

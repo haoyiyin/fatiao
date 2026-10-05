@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="blueprint">
+<head>
+<meta charset="utf-8"><title>Dependency Graph — html-ppt</title>
+<link rel="stylesheet" href="../../assets/fonts.css">
+<link rel="stylesheet" href="../../assets/base.css">
+<link rel="stylesheet" id="theme-link" href="../../assets/themes/blueprint.css">
+</head>
+<body class="single">
+<div class="deck">
+  <section class="slide is-active" data-family="dependency-graph" data-title="Dependency Graph">
+  <p class="kicker" data-slot="kicker">Dependencies · 前置关系</p>
+  <h2 class="h2" data-slot="heading">谁卡住谁：一张依赖图</h2>
+  <div class="row" style="gap:56px;align-items:flex-start;margin-top:32px;flex:1;min-height:0">
+    <div style="flex:1.4;min-width:0" data-graphic>
+      <svg viewBox="0 0 720 460" width="720" height="460" role="img" aria-label="依赖图：箭头从前置项指向后置项。核心平台能力解除稳定性仪表盘、多可用区部署与成本归因；多可用区部署再解除数据驻留双区域；数据驻留与成本归因共同解除合规报告；插件运行时隔离解除插件市场公测" style="width:100%;height:auto">
+        <title>前置依赖图：两个对外交付卡在红色链路末端</title>
+        <defs>
+          <marker id="dep-check" markerWidth="10" markerHeight="10" refX="9" refY="4" orient="auto">
+            <path d="M0,0 L9,4 L0,8 z" fill="var(--border-strong)"/>
+          </marker>
+          <marker id="dep-risk" markerWidth="10" markerHeight="10" refX="9" refY="4" orient="auto">
+            <path d="M0,0 L9,4 L0,8 z" fill="var(--bad)"/>
+          </marker>
+        </defs>
+        <g font-family="Inter, sans-serif" font-size="15" fill="var(--text-1)">
+          <rect x="225" y="16" width="270" height="52" rx="8" fill="var(--surface-2)" stroke="var(--accent)" stroke-width="2"/>
+          <text x="360" y="48" text-anchor="middle" font-weight="700">核心平台能力</text>
+
+          <rect x="30" y="130" width="180" height="52" rx="8" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="2"/>
+          <text x="120" y="162" text-anchor="middle" font-size="14" font-weight="700">稳定性仪表盘</text>
+          <rect x="225" y="130" width="270" height="52" rx="8" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="2"/>
+          <text x="360" y="162" text-anchor="middle" font-weight="700">多可用区部署</text>
+          <rect x="510" y="130" width="180" height="52" rx="8" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="2"/>
+          <text x="600" y="162" text-anchor="middle" font-size="14" font-weight="700">插件运行时隔离</text>
+
+          <rect x="30" y="244" width="180" height="52" rx="8" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="2"/>
+          <text x="120" y="276" text-anchor="middle" font-size="14" font-weight="700">成本归因到团队</text>
+          <rect x="225" y="244" width="270" height="52" rx="8" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="2"/>
+          <text x="360" y="276" text-anchor="middle" font-weight="700">数据驻留双区域</text>
+          <rect x="510" y="244" width="180" height="52" rx="8" fill="var(--surface-2)" stroke="var(--bad)" stroke-width="2"/>
+          <text x="600" y="276" text-anchor="middle" font-size="14" font-weight="700" fill="var(--bad)">插件市场公测</text>
+
+          <rect x="225" y="358" width="270" height="52" rx="8" fill="var(--surface-2)" stroke="var(--bad)" stroke-width="2"/>
+          <text x="360" y="390" text-anchor="middle" font-weight="700" fill="var(--bad)">合规报告自动生成</text>
+
+          <line x1="330" y1="68" x2="200" y2="126" stroke="var(--border-strong)" stroke-width="2" marker-end="url(#dep-check)"/>
+          <line x1="360" y1="68" x2="360" y2="126" stroke="var(--border-strong)" stroke-width="2" marker-end="url(#dep-check)"/>
+          <line x1="300" y1="70" x2="130" y2="240" stroke="var(--border-strong)" stroke-width="2" marker-end="url(#dep-check)"/>
+          <line x1="360" y1="182" x2="360" y2="240" stroke="var(--border-strong)" stroke-width="2" marker-end="url(#dep-check)"/>
+          <line x1="360" y1="296" x2="360" y2="354" stroke="var(--bad)" stroke-width="2" marker-end="url(#dep-risk)"/>
+          <line x1="150" y1="296" x2="250" y2="354" stroke="var(--bad)" stroke-width="2" marker-end="url(#dep-risk)"/>
+          <line x1="600" y1="182" x2="600" y2="240" stroke="var(--bad)" stroke-width="2" marker-end="url(#dep-risk)"/>
+
+          <line x1="30" y1="438" x2="62" y2="438" stroke="var(--border-strong)" stroke-width="2" marker-end="url(#dep-check)"/>
+          <text x="74" y="443" font-size="13" fill="var(--text-3)">箭头 = 前置指向后置</text>
+          <line x1="300" y1="438" x2="332" y2="438" stroke="var(--bad)" stroke-width="2" marker-end="url(#dep-risk)"/>
+          <text x="344" y="443" font-size="13" fill="var(--bad)">红色 = 卡住对外交付的链路</text>
+        </g>
+      </svg>
+    </div>
+    <div style="flex:1;min-width:0">
+      <div class="stack" style="gap:24px">
+        <div>
+          <h4 data-slot="dep-1-title">多可用区部署 → 数据驻留双区域</h4>
+          <p class="dim" data-slot="dep-1-body" style="margin-top:8px;font-size:16px;line-height:1.55">双区域存放要求同一套扩缩容策略在两个区域同时生效；这是唯一跨泳道的强依赖。</p>
+        </div>
+        <div>
+          <h4 data-slot="dep-2-title">数据驻留 → 合规报告</h4>
+          <p class="dim" data-slot="dep-2-body" style="margin-top:8px;font-size:16px;line-height:1.55">证据链要先能按区域导出，合规报告才不是一页空模板。</p>
+        </div>
+        <div>
+          <h4 data-slot="dep-3-title">运行时隔离 → 插件市场公测</h4>
+          <p class="dim" data-slot="dep-3-body" style="margin-top:8px;font-size:16px;line-height:1.55">伙伴插件是第三方代码；隔离没做完就上线，一次插件崩溃等于平台故障。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+</div>
+<script src="../../assets/runtime.js"></script>
+</body></html>

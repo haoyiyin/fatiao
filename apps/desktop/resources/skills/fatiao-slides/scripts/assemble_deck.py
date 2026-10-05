@@ -830,21 +830,20 @@ def stats() -> dict[str, int]:
     """Counts the docs quote. Measured, never hand-maintained (three different
     theme totals were in circulation: 36 / 39 / 24-of-39)."""
     single = list((ROOT / "templates" / "single-page").glob("*.html"))
-    full_dirs = [p for p in (ROOT / "templates" / "full-decks").glob("*/index.html")]
     return {
         "themes": len(theme_names()),
         "display_face": len(strong_display_themes()),
         "families": len(FAMILIES),
         "single_page": len(single),
-        "full_decks": len(full_dirs),
     }
 
 def template_violation(path: Path) -> bool:
     """True when a template is explicitly marked as violating H1/H4.
 
-    Two shipped full-deck templates paint gradient text / raw hex inside slides - they
-    are catalog examples, not layouts to copy. Marking them lets `--list-layouts`
-    filter them and `--layout <marked>` refuse with a pointer.
+    A layout may carry `[H1-VIOLATION]` to mark itself as a catalog example that is not a
+    layout to copy. Marking it lets `--list-layouts` filter it and `--layout <marked>`
+    refuse with a pointer. No shipped single-page template carries the marker today; the
+    hook is kept so the filter path stays covered.
     """
     try:
         head = path.read_text(encoding="utf-8", errors="replace")[:4000]

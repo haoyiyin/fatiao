@@ -1,0 +1,125 @@
+{
+  "family": "cover-index",
+  "template": "templates/single-page/cover-index.html",
+  "slots": [
+    {
+      "id": "brand",
+      "required": false,
+      "kind": "text",
+      "max_chars": 31,
+      "max_lines": 1,
+      "role": "eyebrow",
+      "token": "--text-3"
+    },
+    {
+      "id": "title",
+      "required": true,
+      "kind": "text",
+      "max_chars": 35,
+      "max_lines": 2,
+      "role": "headline",
+      "token": "--text-1"
+    },
+    {
+      "id": "subtitle",
+      "required": true,
+      "kind": "text",
+      "max_chars": 120,
+      "max_lines": 3,
+      "role": "lede",
+      "token": "--text-2"
+    },
+    {
+      "id": "cta",
+      "required": false,
+      "kind": "text",
+      "max_chars": 39,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--accent"
+    },
+    {
+      "id": "index-label",
+      "required": false,
+      "kind": "text",
+      "max_chars": 26,
+      "max_lines": 1,
+      "role": "eyebrow",
+      "token": "--text-3"
+    },
+    {
+      "id": "index-1",
+      "required": true,
+      "kind": "text",
+      "max_chars": 24,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "index-2",
+      "required": false,
+      "kind": "text",
+      "max_chars": 15,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "index-3",
+      "required": false,
+      "kind": "text",
+      "max_chars": 17,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "index-4",
+      "required": false,
+      "kind": "text",
+      "max_chars": 19,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "index-5",
+      "required": false,
+      "kind": "text",
+      "max_chars": 20,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "index-6",
+      "required": false,
+      "kind": "text",
+      "max_chars": 24,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    },
+    {
+      "id": "index-7",
+      "required": false,
+      "kind": "text",
+      "max_chars": 17,
+      "max_lines": 1,
+      "role": "point",
+      "token": "--text-1"
+    }
+  ],
+  "counts": {
+    "items": {
+      "min": 3,
+      "max": 8,
+      "default": 7
+    }
+  },
+  "capacity": {
+    "fill_ratio_min": 0.2,
+    "fill_ratio_max": 0.9
+  }
+}

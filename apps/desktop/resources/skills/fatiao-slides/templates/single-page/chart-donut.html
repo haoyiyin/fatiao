@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="arctic-cool">
+<head>
+<meta charset="utf-8"><title>Chart — Donut — html-ppt</title>
+<link rel="stylesheet" href="../../assets/fonts.css">
+<link rel="stylesheet" href="../../assets/base.css">
+<link rel="stylesheet" id="theme-link" href="../../assets/themes/arctic-cool.css">
+</head>
+<body class="single">
+<div class="deck">
+  <section class="slide is-active" data-family="chart-donut" data-title="Chart — Donut">
+  <p class="kicker" data-slot="kicker">Composition · Share of total</p>
+  <h2 class="h2" data-slot="heading">Five parts, one total</h2>
+  <div class="row" style="gap:72px;align-items:center;justify-content:center;margin-top:24px;flex:1;min-height:0">
+    <div style="flex:0 0 440px;display:flex;justify-content:center">
+      <svg viewBox="0 0 200 200" width="420" height="420" role="img" aria-label="Ring chart: five segments at 33, 27, 20, 13 and 7 percent, totalling 100 percent">
+        <title>Share of total: 33% / 27% / 20% / 13% / 7% (total 100%)</title>
+        <circle cx="100" cy="100" r="80" fill="none" stroke="var(--surface-2)" stroke-width="30"/>
+        <circle cx="100" cy="100" r="80" fill="none" stroke="var(--accent)" stroke-width="30" stroke-dasharray="165.9 502.7" stroke-dashoffset="0" transform="rotate(-90 100 100)"/>
+        <circle cx="100" cy="100" r="80" fill="none" stroke="var(--accent-2)" stroke-width="30" stroke-dasharray="135.7 502.7" stroke-dashoffset="-165.9" transform="rotate(-90 100 100)"/>
+        <circle cx="100" cy="100" r="80" fill="none" stroke="var(--accent-3)" stroke-width="30" stroke-dasharray="100.5 502.7" stroke-dashoffset="-301.6" transform="rotate(-90 100 100)"/>
+        <circle cx="100" cy="100" r="80" fill="none" stroke="var(--text-3)" stroke-width="30" stroke-dasharray="65.3 502.7" stroke-dashoffset="-402.1" transform="rotate(-90 100 100)"/>
+        <circle cx="100" cy="100" r="80" fill="none" stroke="var(--border-strong)" stroke-width="30" stroke-dasharray="35.2 502.7" stroke-dashoffset="-467.4" transform="rotate(-90 100 100)"/>
+        <circle cx="100" cy="100" r="55" fill="var(--surface)" stroke="var(--text-1)" stroke-width="3"/>
+        <text x="100" y="93" text-anchor="middle" font-size="15" fill="var(--text-3)">Total</text>
+        <text x="100" y="124" text-anchor="middle" font-size="26" font-weight="800" fill="var(--text-1)">100%</text>
+      </svg>
+    </div>
+    <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:20px">
+      <div class="row" style="gap:16px;align-items:center">
+        <span style="width:16px;height:16px;flex:none;border-radius:4px;background:var(--accent)"></span>
+        <span data-slot="legend-1-label" style="flex:1;min-width:0;font-size:20px;color:var(--text-1)">Literacy</span>
+        <span class="mono" data-slot="legend-1-value" style="font-size:20px;font-weight:700;color:var(--accent)">33%</span>
+      </div>
+      <div class="row" style="gap:16px;align-items:center">
+        <span style="width:16px;height:16px;flex:none;border-radius:4px;background:var(--accent-2)"></span>
+        <span data-slot="legend-2-label" style="flex:1;min-width:0;font-size:20px;color:var(--text-1)">Numeracy</span>
+        <span class="mono" data-slot="legend-2-value" style="font-size:20px;font-weight:700;color:var(--accent-2)">27%</span>
+      </div>
+      <div class="row" style="gap:16px;align-items:center">
+        <span style="width:16px;height:16px;flex:none;border-radius:4px;background:var(--accent-3)"></span>
+        <span data-slot="legend-3-label" style="flex:1;min-width:0;font-size:20px;color:var(--text-1)">Science</span>
+        <span class="mono" data-slot="legend-3-value" style="font-size:20px;font-weight:700;color:var(--accent-3)">20%</span>
+      </div>
+      <div class="row" style="gap:16px;align-items:center">
+        <span style="width:16px;height:16px;flex:none;border-radius:4px;background:var(--text-3)"></span>
+        <span data-slot="legend-4-label" style="flex:1;min-width:0;font-size:20px;color:var(--text-1)">Arts</span>
+        <span class="mono" data-slot="legend-4-value" style="font-size:20px;font-weight:700;color:var(--text-3)">13%</span>
+      </div>
+      <div class="row" style="gap:16px;align-items:center">
+        <span style="width:16px;height:16px;flex:none;border-radius:4px;background:var(--border-strong)"></span>
+        <span data-slot="legend-5-label" style="flex:1;min-width:0;font-size:20px;color:var(--text-1)">Movement</span>
+        <span class="mono" data-slot="legend-5-value" style="font-size:20px;font-weight:700;color:var(--text-2)">7%</span>
+      </div>
+    </div>
+  </div>
+  <p class="dim2" data-slot="source" style="margin:24px 0 0;font-size:14px">Source: weekly plan, 2026. Values are share of total, one decimal.</p>
+</section>
+</div>
+<script src="../../assets/runtime.js"></script>
+</body></html>

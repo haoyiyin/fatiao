@@ -53,7 +53,7 @@ A page with no hanzi is never touched. Text colour is not re-checked here (Q1 ow
 
 - **Q6 exempts display titles at ≥48px.** Those already fall under **H3b**, which rejects tracking
   tighter than `-0.04em`; a mild `-0.03em` on a large display face is legal. The shipped catalog
-  uses exactly that on `image-full-bleed` and `dual-compare`, so the rule starts below 48px.
+  uses exactly that on display faces such as `dual-compare`, so the rule starts below 48px.
 - **Q5/Q7 are fail-open when the cascade is not resolvable.** A bare `templates/single-page/*.html`
   links `base.css` instead of inlining it, so `line-height`/`font-family` read as undeclared and the
   gate stays quiet. A generated/assembled deck always resolves them.

@@ -1,0 +1,116 @@
+{
+  "family": "cover-metrics",
+  "template": "templates/single-page/cover-metrics.html",
+  "slots": [
+    {
+      "id": "kicker",
+      "required": false,
+      "kind": "text",
+      "max_chars": 24,
+      "max_lines": 1,
+      "role": "eyebrow",
+      "token": "--text-3"
+    },
+    {
+      "id": "heading",
+      "required": true,
+      "kind": "text",
+      "max_chars": 28,
+      "max_lines": 1,
+      "role": "headline",
+      "token": "--text-1"
+    },
+    {
+      "id": "lede",
+      "required": true,
+      "kind": "text",
+      "max_chars": 60,
+      "max_lines": 2,
+      "role": "lede",
+      "token": "--text-2"
+    },
+    {
+      "id": "metric-1-value",
+      "required": true,
+      "kind": "text",
+      "max_chars": 10,
+      "max_lines": 1,
+      "role": "value",
+      "token": "--accent"
+    },
+    {
+      "id": "metric-1-label",
+      "required": false,
+      "kind": "text",
+      "max_chars": 16,
+      "max_lines": 1,
+      "role": "label",
+      "token": "--text-3"
+    },
+    {
+      "id": "metric-2-value",
+      "required": false,
+      "kind": "text",
+      "max_chars": 10,
+      "max_lines": 1,
+      "role": "value",
+      "token": "--text-1"
+    },
+    {
+      "id": "metric-2-label",
+      "required": false,
+      "kind": "text",
+      "max_chars": 16,
+      "max_lines": 1,
+      "role": "label",
+      "token": "--text-3"
+    },
+    {
+      "id": "metric-3-value",
+      "required": false,
+      "kind": "text",
+      "max_chars": 10,
+      "max_lines": 1,
+      "role": "value",
+      "token": "--text-1"
+    },
+    {
+      "id": "metric-3-label",
+      "required": false,
+      "kind": "text",
+      "max_chars": 16,
+      "max_lines": 1,
+      "role": "label",
+      "token": "--text-3"
+    },
+    {
+      "id": "metric-4-value",
+      "required": false,
+      "kind": "text",
+      "max_chars": 10,
+      "max_lines": 1,
+      "role": "value",
+      "token": "--text-1"
+    },
+    {
+      "id": "metric-4-label",
+      "required": false,
+      "kind": "text",
+      "max_chars": 16,
+      "max_lines": 1,
+      "role": "label",
+      "token": "--text-3"
+    }
+  ],
+  "counts": {
+    "metrics": {
+      "min": 3,
+      "max": 5,
+      "default": 4
+    }
+  },
+  "capacity": {
+    "fill_ratio_min": 0.2,
+    "fill_ratio_max": 0.9
+  }
+}

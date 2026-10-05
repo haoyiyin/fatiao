@@ -35,8 +35,8 @@ document is a single no-`data-page` page; every attribute this module reads (`da
 `class`, `style`, `data-theme`, geometry marks) is matched in every HTML spelling **and
 entity-decoded** like the browser reads it, so an unquoted `data-page = 3` or an
 entity-encoded `data-page="&#51;"` is neither lost by emit nor duplicated by the page
-stamp. A multi-page source with no `data-page` (the
-shipped `templates/full-decks/*` corpus) gets `data-page="N"` stamped on pages 2..N,
+stamp. A multi-page source with no `data-page` (e.g. a hand-assembled multi-slide file)
+gets `data-page="N"` stamped on pages 2..N,
 the only delta, because the filmstrip and `review.py` address `section[data-page]`.
 An edited page leaves every other page byte-identical (all verified in tests). Only
 **text** slots are fillable: an edit to a non-text slot element (image `mediaRef`,
@@ -1128,8 +1128,8 @@ def _validate(doc: dict) -> None:
     # renderer builds, so a slug that names no shipped layout (a typo like `hero-numbr`)
     # must fail instead of silently emitting a generic section. `unknown` is the emitted
     # sentinel for a section with no family signal and stays legal; a slide that carries
-    # its `source` is patched in place, so its family is informational (the full-decks
-    # corpus uses per-page slugs like `kpis` that are no layout).
+    # its `source` is patched in place, so its family is informational (a multi-page
+    # source may use per-page slugs like `kpis` that are no layout).
     layouts = set(listed_layouts()) | {UNKNOWN_FAMILY}
     for index, slide in enumerate(doc["slides"], 1):
         if not isinstance(slide, dict) or not slide.get("family"):

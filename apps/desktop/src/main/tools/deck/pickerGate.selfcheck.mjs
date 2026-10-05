@@ -80,8 +80,9 @@ const EXPECTED_REFUSAL =
 // present to answer the picker question); unattended runs keep the engine pick.
 const EXPECTED_F5_REFUSAL =
   'deck.scaffold: E_THEME_NOT_CHOSEN \u2014 no theme given and this run has a human present. ' +
-  'Run the \u00a7Style picker (deck.themes \u2192 deck.preview \u2192 artifact.import \u2192 ask the user), ' +
-  'then pass the slug the user confirmed; if the user handed the choice back, render 2\u20134 covers with deck.preview and pass one of those slugs.'
+  'Run the \u00a7Style picker (deck.themes \u2192 deck.themes {category} \u2192 deck.preview \u2192 artifact.import \u2192 ask the user), then pass the slug the user confirmed; ' +
+  'if the user handed the choice back, draw one theme uniformly at random from the whole catalog, ' +
+  'render its cover with deck.preview, and pass that slug.'
 
 /** Recursively collect files under `root`; `name` filters by basename when given. */
 function walk(root, name) {
@@ -128,6 +129,26 @@ try {
     let threw = false
     try { themes.recordPickerEvidence(cwd, ['delta']) } catch { threw = true }
     check('recording over corrupt evidence still succeeds', !threw && themes.readPickerEvidence(cwd).themes.has('delta'))
+  }
+
+  // ── H1b: an HTML preview is this session's provenance for an explicit theme ──
+  // The gate is format-agnostic: whatever deck.preview renders is recorded, and the
+  // HTML (default) cover must unlock deck.scaffold just like a PNG one. Delete the
+  // recordPickerEvidence() call from deckPreview and this goes red by name.
+  {
+    const s = newSession()
+    const outDir = joinPath(s.cwd, 'covers')
+    check('html-preview session starts with no picker evidence', themes.readPickerEvidence(s.cwd).themes.size === 0)
+    const p = await themes.deckPreview({ themes: ['nord'], outDir, format: 'html' }, { cwd: s.cwd })
+    check('deckPreview writes an HTML preview (ok:true)', p.ok === true)
+    check("deckPreview default/format is 'html'", p.ok === true && p.value.format === 'html')
+    const entry = p.ok ? p.value.themes[0] : null
+    check('HTML preview entry reports format html and a .html path', !!entry && entry.format === 'html' && entry.path.endsWith('.html'))
+    check('HTML preview file exists on disk', !!entry && existsSync(joinPath(s.cwd, entry.path)))
+    check("HTML preview is recorded as this session's provenance", themes.readPickerEvidence(s.cwd).themes.has('nord'))
+    runContext.setCurrentAgentSessionId(s.sid)
+    const sc = await scaffold.fn({ path: 'slides.html', brief: 'x', theme: 'nord' })
+    check('a theme previewed as HTML is accepted by deck.scaffold', sc.ok === true && sc.value.themeSource === 'picker')
   }
 
   // ── (a): un-previewed explicit theme is refused, writes nothing ────────
@@ -247,6 +268,10 @@ try {
     check('deckTools gates the no-theme scaffold on attendance (F5)', /isRunAttended\(/.test(deckToolsSrc) && /getCurrentAgentRunId\(/.test(deckToolsSrc))
     check('themes.ts exports the evidence store', /export function readPickerEvidence/.test(themesSrc) && /export function recordPickerEvidence/.test(themesSrc))
     check('deckPreview records the covers it rendered', /recordPickerEvidence\(/.test(themesSrc))
+    check(
+      'deckPreview records the cover regardless of preview format (not behind a png-only branch)',
+      /recordPickerEvidence\(ctx\.cwd, covers\.map/.test(themesSrc),
+    )
     check('plan.ts no longer carries the picker-evidence store', !/readPickerEvidence|recordPickerEvidence|PICKER_EVIDENCE_FILE/.test(planSrc))
   }
 } finally {
