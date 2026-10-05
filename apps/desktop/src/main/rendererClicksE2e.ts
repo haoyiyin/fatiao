@@ -241,6 +241,94 @@ async function webdeckScenario(win: BrowserWindow): Promise<void> {
   record('webdeck.thumbsEqPages', equal, `thumbs=${counts.thumbs} pages=${counts.pages} (left filmstrip count must equal page count)`)
 }
 
+/**
+ * HTML artifact card (see ArtifactChatCard): the whole card must BE a 16:9 thumbnail of
+ * the artifact's first screen — no title / snippet / arrow — and clicking it must open
+ * the artifact. The harness serves a two-page deck, so "first screen only" is provable.
+ *
+ * Waits on the harness's `__htmlCardReady`, published after the thumbnail iframe has
+ * loaded and painted two frames, so this never races the (large) srcdoc paint.
+ */
+async function htmlCardScenario(win: BrowserWindow): Promise<void> {
+  // The card sits below the other panes; its IntersectionObserver keeps it a skeleton
+  // until it is genuinely on screen, so scroll it into view first — that IS the real
+  // behaviour, and helping it another way would hide a broken lazy path.
+  await js(win, `(function(){
+    const p = document.getElementById('html-card-pane');
+    if (p) p.scrollIntoView({ block: 'center' });
+    return true;
+  })()`)
+  const ready = await waitFor(win, `window.__htmlCardReady === true`, 20000)
+  record('htmlCard.ready', ready, 'thumbnail iframe loaded and painted')
+  if (!ready) return
+
+  const info = await js<Record<string, unknown>>(win, `(function(){
+    try {
+      const pane = document.getElementById('html-card-pane');
+      const card = pane && pane.querySelector('.ft-artifact-card');
+      if (!card) return { err: 'no .ft-artifact-card in #html-card-pane' };
+      const f = card.querySelector('iframe');
+      const rb = card.getBoundingClientRect();
+      const cs = f ? getComputedStyle(f) : null;
+      const srcdoc = f ? (f.getAttribute('srcdoc') || '') : '';
+      return {
+        rootTag: card.tagName,
+        role: card.getAttribute('role'),
+        ratio: +(rb.width / rb.height).toFixed(3),
+        hasTitle: !!card.querySelector('.ft-artifact-card-title'),
+        hasSnippet: !!card.querySelector('.ft-artifact-card-preview'),
+        hasArrow: !!card.querySelector('.ft-artifact-card-arrow'),
+        hasBody: !!card.querySelector('.ft-artifact-card-body'),
+        iframe: !!f,
+        sandbox: f ? f.getAttribute('sandbox') : null,
+        pointerEvents: cs ? cs.pointerEvents : null,
+        offsetW: f ? f.offsetWidth : null,
+        offsetH: f ? f.offsetHeight : null,
+        srcdocBytes: srcdoc.length,
+        hasFirstPage: srcdoc.indexOf('COVER PAGE') >= 0,
+        hasSecondPage: srcdoc.indexOf('SECOND PAGE') >= 0,
+      };
+    } catch (e) { return { err: String(e) }; }
+  })()`)
+  if (info.err) {
+    record('htmlCard.dom', false, `probe err=${String(info.err)}`)
+    return
+  }
+  record('htmlCard.isDiv', info.rootTag === 'DIV' && info.role === 'button', `tag=${String(info.rootTag)} role=${String(info.role)}`)
+  record(
+    'htmlCard.is16by9',
+    Math.abs(Number(info.ratio) - 16 / 9) < 0.02,
+    `ratio=${String(info.ratio)} (card must be 16:9)`,
+  )
+  record(
+    'htmlCard.noTitleSnippetArrow',
+    !info.hasTitle && !info.hasSnippet && !info.hasArrow && !info.hasBody,
+    `title=${String(info.hasTitle)} snippet=${String(info.hasSnippet)} arrow=${String(info.hasArrow)}`,
+  )
+  record(
+    'htmlCard.iframeSandboxed',
+    info.iframe === true && info.sandbox === '' && info.pointerEvents === 'none',
+    `iframe=${String(info.iframe)} sandbox=${JSON.stringify(info.sandbox)} pe=${String(info.pointerEvents)}`,
+  )
+  record(
+    'htmlCard.layoutSurface1920x1080',
+    info.offsetW === 1920 && info.offsetH === 1080,
+    `${String(info.offsetW)}x${String(info.offsetH)} (fixed design surface, scaled by CSS)`,
+  )
+  record(
+    'htmlCard.showsFirstPageOnly',
+    info.hasFirstPage === true && info.hasSecondPage === false,
+    `firstPage=${String(info.hasFirstPage)} secondPage=${String(info.hasSecondPage)} srcdocBytes=${String(info.srcdocBytes)}`,
+  )
+
+  const opened = await js<boolean>(win, `(function(){
+    const c = document.getElementById('html-card-pane').querySelector('.ft-artifact-card');
+    c.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    return window.__htmlCardOpened === true;
+  })()`)
+  record('htmlCard.clickOpens', opened, 'clicking the thumbnail opens the artifact')
+}
+
 async function composerScenario(win: BrowserWindow, empty: boolean): Promise<void> {
   const tag = empty ? 'emptyList' : 'modelPresent'
   const mounted = await waitFor(win, `!!document.querySelector('#composer-pane .ft-composer-model')`)
@@ -391,6 +479,7 @@ async function main(): Promise<number> {
         await webdeckScenario(win)
         await pdfScenario(win)
         await messagesScenario(win)
+        await htmlCardScenario(win)
         await composerScenario(win, false)
 
         // `useChatModelOptions` caches its option list at module scope, so the
