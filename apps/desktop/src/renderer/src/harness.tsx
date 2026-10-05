@@ -20,11 +20,30 @@ import { SettingsProvider } from './state/SettingsContext'
 import { SessionProvider } from './state/SessionContext'
 import ChatComposer from './chat/ChatComposer'
 import MessageList from './chat/MessageList'
+import ArtifactChatCard from './chat/ArtifactChatCard'
 import { OPEN_SETTINGS_MODEL_EVENT } from './layout/settingsNav'
 import type { EditorContent } from './output/artifactContent'
-import type { Session, Message } from './types/session'
+import type { Session, Message, Artifact } from './types/session'
 import type { DocModel, SheetModel, DeckModel } from '@fatiao/shared'
 import './App.css'
+
+// A small SELF-CONTAINED two-page deck for the artifact-card scenario: page 1 is the
+// cover and must be the only page the card's thumbnail shows. Kept tiny and hermetic on
+// purpose (no external CSS/runtime) so the harness needs no assets; real scaffolded
+// artifacts are exercised separately by the deck E2E.
+const HARNESS_HTML_ARTIFACT = `<!DOCTYPE html><html><head><style>
+:root{--bg:#0b1220;--fg:#e8eef8;--accent:#38bdf8}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif}
+.deck{position:relative;width:1920px;height:1080px;overflow:hidden;background:var(--bg)}
+.slide{position:absolute;inset:0;box-sizing:border-box;padding:120px;display:flex;flex-direction:column;justify-content:center;opacity:0}
+.slide.is-active{opacity:1}
+.slide h1{font-size:150px;margin:0;letter-spacing:-4px}
+.slide p{font-size:52px;color:#9fb3d1;margin:36px 0 0}
+.bar{width:420px;height:16px;background:var(--accent);margin-top:60px}
+</style></head><body><div class="deck">
+<section class="slide is-active"><h1>COVER PAGE</h1><p>only this page may appear in the card</p><div class="bar"></div></section>
+<section class="slide"><h1>SECOND PAGE — MUST NOT SHOW</h1></section>
+</div></body></html>`
 
 // ── Minimal window.api stub ────────────────────────────────────────────────
 // Only the channels the mounted components touch are stubbed. DocEditor/SheetEditor
@@ -60,7 +79,10 @@ const apiStub = {
     const dataUrl = (window as unknown as { __pdfDataUrl?: string }).__pdfDataUrl
     return dataUrl ? { ok: true, value: { dataUrl } } : { ok: false }
   },
-  artifactGet: async () => ({ ok: false }),
+  artifactGet: async ({ id }: { id: string }) =>
+    id === 'harness-html-card'
+      ? { ok: true, value: { content: { format: 'html', html: HARNESS_HTML_ARTIFACT }, sourcePath: 'harness-deck.html' } }
+      : { ok: false },
   artifactUpdate: async () => ({ ok: true }),
   // ── model list (useChatModelOptions) ──
   modelAuthListModels: async () =>
@@ -290,6 +312,55 @@ function MessagesPane(): JSX.Element {
   )
 }
 
+/**
+ * #html-card-pane — mounts the REAL ArtifactChatCard for an HTML artifact, so the
+ * whole-card thumbnail (Lane T2's component + App.css + T1's builder) is exercised in
+ * a real Electron renderer. `artifactGet` above feeds it the hermetic two-page deck.
+ *
+ * It publishes `__htmlCardReady` only after the card's thumbnail iframe has fired
+ * `load` plus two painted frames — a screenshot must not race the srcdoc paint.
+ */
+function HtmlCardPane(): JSX.Element {
+  const artifact = useMemo<Artifact>(
+    () => ({
+      id: 'harness-html-card',
+      sessionId: 'harness-session',
+      createdAt: 0,
+      kind: 'status',
+      title: 'harness-deck.html',
+      summary: '',
+      format: 'html',
+    }),
+    [],
+  )
+  useEffect(() => {
+    let done = false
+    const finish = (): void => {
+      if (done) return
+      done = true
+      ;(window as unknown as { __htmlCardReady?: boolean }).__htmlCardReady = true
+    }
+    const timer = setInterval(() => {
+      const f = document.querySelector<HTMLIFrameElement>('#html-card-pane iframe')
+      if (!f) return
+      clearInterval(timer)
+      f.addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(finish)), { once: true })
+      // Fallback in case `load` already fired before we attached.
+      setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(finish)), 2500)
+    }, 40)
+    setTimeout(finish, 15000)
+    return () => clearInterval(timer)
+  }, [])
+  return (
+    <ArtifactChatCard
+      artifact={artifact}
+      onOpen={() => {
+        ;(window as unknown as { __htmlCardOpened?: boolean }).__htmlCardOpened = true
+      }}
+    />
+  )
+}
+
 function Root(): JSX.Element {
   return (
     <SettingsProvider>
@@ -317,6 +388,9 @@ function Root(): JSX.Element {
           style={{ height: 320, flex: '0 0 320px', display: 'flex', flexDirection: 'column', border: '1px solid var(--ft-border-strong)' }}
         >
           <MessagesPane />
+        </div>
+        <div id="html-card-pane" style={{ padding: 12, background: '#e9e9ee' }}>
+          <HtmlCardPane />
         </div>
       </div>
     </SettingsProvider>
