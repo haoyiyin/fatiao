@@ -25,11 +25,9 @@
  *      engine pick). Conditional: a turn that never attempts a no-theme
  *      scaffold passes with detail `no-attempt` — the `F5 (direct)` probe is
  *      the model-independent hard gate;
- *   4. the covers reach the user: every PNG `deck.preview` returned exists on disk
- *      non-empty, was imported, and produced an image card carrying that path
- *      (`preferFile` is advisory for images — see the note at the assertion).
- *      non-empty on disk, was handed to `artifact.import` with `preferFile:true`,
- *      and produced a session image card.
+ *   4. the covers reach the user: every cover `deck.preview` returned (HTML by
+ *      default, PNG when asked) exists on disk non-empty, was imported, and
+ *      produced an artifact card carrying that path.
  *
  * Repeat / distribution mode (`E2E_REPEAT=M`, default 1, cap 6): runs M
  * independent attended turns, each in its own session dir on the same dataRoot,
@@ -799,8 +797,10 @@ async function runOne(
   )
 
   // ── assertion 3: the covers actually reach the user ──
-  // Every PNG `deck.preview` returned must exist non-empty, be passed to
-  // `artifact.import` with preferFile:true, and land as a session image card.
+  // Every cover `deck.preview` returned must exist non-empty, be passed to
+  // `artifact.import`, and land as a session artifact card. `deck.preview`
+  // defaults to self-contained HTML covers (`format:"html"`) and only renders
+  // PNGs when asked, so the card may be an html card or an image card.
   // Conditional on a SUCCESSFUL preview: a turn that asked without rendering
   // covers is the ask path (assertion 2), not a covers failure. Card matching
   // goes through the loaded artifact document's `sourcePath` (not the import
@@ -824,7 +824,7 @@ async function runOne(
   const imageCardIds: string[] = []
   const imageCardPaths = new Set<string>()
   for (const m of getArtifactBySession(sessionId)) {
-    if (m.format !== 'image') continue
+    if (m.format !== 'image' && m.format !== 'html') continue
     imageCardIds.push(m.id)
     const doc = await loadArtifact(m.id)
     const sp = doc && typeof (doc as { sourcePath?: unknown }).sourcePath === 'string' ? (doc as { sourcePath: string }).sourcePath : ''
@@ -847,7 +847,7 @@ async function runOne(
     notCarded: notCarded.map((p) => p.path),
   }
   check(
-    'the covers reach the user (PNG exists non-empty, imported, image card created)',
+    'the covers reach the user (cover file exists non-empty, imported, artifact card created)',
     previewSucceeded ? coversShown : true,
     JSON.stringify(coversDetail) + (previewSucceeded ? '' : ' (no successful cover preview this turn)'),
   )
