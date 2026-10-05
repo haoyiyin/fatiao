@@ -486,3 +486,84 @@ export function _selfCheck(): boolean {
 
   return true
 }
+
+// ── Chat-card thumbnail (Lane T1) ──
+
+/** Escape a stylesheet so it cannot break out of the `<style>` we wrap it in. */
+function escapeStyleText(css: string): string {
+  return css.replace(/<\/style/gi, '<\\/style')
+}
+
+/**
+ * Fixed design surface for a card thumbnail. Chromium crops the iframe to its element
+ * box, which the card CSS sets to 16:9 — so a taller page shows only its top, and a
+ * page that is exactly 16:9 shows whole. Deliberately NOT `DECK_DESIGN_W`: a 3:4 portrait
+ * canvas must still be cropped to 16:9 rather than letterboxed.
+ *
+ * The card declares `container-type: inline-size` and scales this iframe with
+ * `transform: scale(calc(100cqw / 1920px))`; nothing here may scale on its own.
+ */
+const CARD_THUMB_W = 1920
+const CARD_THUMB_H = 1080
+
+/**
+ * Build the `srcDoc` for a chat artifact card's thumbnail: one fixed 1920x1080 design
+ * surface showing a page's first screen.
+ *
+ * No "is this a presentation?" check — every HTML artifact takes this one path:
+ *   - a page (`.slide` / `[data-page]`) → only the FIRST one, so a multi-page deck shows
+ *     its cover and nothing else;
+ *   - no page → the whole `<body>`, so a plain document still gets a thumbnail.
+ *
+ * The document is made self-contained-ish by inlining the deck's own `<style>` blocks and
+ * adding `<base href="file:///">` so relative URLs still resolve; scripts never run
+ * (`stripUnsafeOfficeHtml`) and the iframe is `sandbox=""` on top of that.
+ *
+ * Returns '' when there is nothing to show or the environment has no `DOMParser`; the
+ * caller renders its skeleton in that case.
+ */
+export function buildHtmlCardThumbSrcDoc(html: string): string {
+  if (!html || !html.trim()) return ''
+  if (typeof DOMParser === 'undefined') return ''
+  let doc: Document
+  try {
+    doc = new DOMParser().parseFromString(html, 'text/html')
+  } catch {
+    return ''
+  }
+  try {
+    stripUnsafeOfficeHtml(doc) // drops script/iframe/on*/javascript: and stylesheet <link>s
+    stripScripts(doc)
+
+    // First page, in document order; `is-active` wins when the runtime left one marked.
+    const pages = Array.from(doc.querySelectorAll('section.slide, section[data-page]'))
+    const active = pages.find((p) => p.classList.contains('is-active'))
+    const page = active ?? pages[0] ?? null
+
+    const headCss = Array.from(doc.querySelectorAll('head style'))
+      .map((s) => s.textContent ?? '')
+      .join('\n')
+
+    const surfaceRule =
+      `html,body{margin:0!important;padding:0!important;overflow:hidden!important;` +
+      `width:${CARD_THUMB_W}px!important;height:${CARD_THUMB_H}px!important}` +
+      'img,video,svg,canvas{max-width:100%!important}'
+
+    const bodyHtml = page ? (page as HTMLElement).outerHTML : doc.body.innerHTML
+    if (!bodyHtml.trim()) return ''
+
+    return (
+      '<!DOCTYPE html>\n<html>\n<head>' +
+      '<meta charset="utf-8">' +
+      '<base href="file:///">' +
+      `<style>${escapeStyleText(headCss)}</style>` +
+      `<style id="ft-card-thumb-surface">${escapeStyleText(surfaceRule)}</style>` +
+      '</head>\n<body>' +
+      bodyHtml +
+      '</body>\n</html>'
+    )
+  } catch {
+    return ''
+  }
+}
+

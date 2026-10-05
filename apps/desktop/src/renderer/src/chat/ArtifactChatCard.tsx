@@ -1,103 +1,67 @@
-import { ArrowRightOutlined } from '@ant-design/icons'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { KeyboardEvent } from 'react'
 import type { Artifact } from '../types/session'
-import FormatGlyph from '../output/FormatGlyph'
 import { displayArtifactTitle } from '../output/formats'
-import type { DocBlock, DocRun } from '@fatiao/shared'
 import { toEditorContent } from '../output/artifactContent'
 import { PdfThumb } from '../output/pdf/PdfViewer'
+import { buildHtmlCardThumbSrcDoc } from '../output/editors/deckHtml'
 
 interface ArtifactChatCardProps {
   artifact: Artifact
   onOpen: () => void
 }
 
-function previewSnippet(content: unknown): string | null {
+/** HTML text backing the card thumbnail + the path the display title derives from. */
+interface HtmlThumbSource {
+  html: string
+  sourcePath?: string
+}
+
+/**
+ * Build a card's srcDoc slightly before it scrolls into view, so it is ready by the
+ * time the user sees it — but cards far down a long session stay skeletons (and cost
+ * nothing) until they get close. Same spirit as WebDeckEditor's `readyThumbs`: never
+ * build every card in one go.
+ */
+const THUMB_ROOT_MARGIN = '200px'
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+/**
+ * HTML text for the thumbnail, or '' when this artifact carries no HTML.
+ *
+ * `html` records hand it over directly. `file`/`office` records can also carry a
+ * preview document (docx/pptx → html) on the same `artifactGet` payload — that is
+ * the fallback here, and '' means "render the skeleton" (never a file icon).
+ */
+function htmlThumbText(content: unknown): string {
   const c = toEditorContent(content)
-  switch (c.type) {
-    case 'document': {
-      const text = c.markdown
-        .replace(/```[\s\S]*?```/g, ' ')
-        .replace(/[#>*`\-_[\]()!~|]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-      return text.length > 110 ? text.slice(0, 110) + '…' : text
-    }
-    case 'word': {
-      const text = c.markdown
-        .replace(/```[\s\S]*?```/g, ' ')
-        .replace(/[#>*`\-_[\]()!~|]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-      return text.length > 110 ? text.slice(0, 110) + '…' : text
-    }
-    case 'spreadsheet': {
-      const first = (c.rows[0] ?? []).join(' / ')
-      const count = `${c.rows.length} × ${c.columns.length}`
-      return first ? `${count} · ${first}` : count
-    }
-    case 'app': {
-      const s = typeof c.payload === 'string' ? c.payload : JSON.stringify(c.payload)
-      return s ? (s.length > 110 ? s.slice(0, 110) + '…' : s) : null
-    }
-    case 'image':
-      return null
-    case 'html': {
-      const text = c.html
-        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-      return text.length > 110 ? text.slice(0, 110) + '…' : text
-    }
-    case 'pdf': {
-      const text = c.markdown
-        .replace(/```[\s\S]*?```/g, ' ')
-        .replace(/[#>*`\-_[\]()!~|]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-      return text.length > 110 ? text.slice(0, 110) + '…' : text
-    }
-    case 'doc': {
-      const text = c.doc.blocks.flatMap((b: DocBlock) => (b.kind === 'table' ? b.rows.flat(2).map((r: DocRun) => r.text) : b.runs.map((r: DocRun) => r.text))).join(' ')
-        .replace(/\s+/g, ' ').trim()
-      return text.length > 110 ? text.slice(0, 110) + '…' : text || null
-    }
-    case 'sheet': {
-      const count = `${c.sheet.sheets.length} sheet(s)`
-      return count
-    }
-    case 'deck': {
-      return `${c.deck.slides.length} slide(s)`
-    }
-    case 'file':
-    case 'office': {
-      const name = c.name || c.path.split(/[/\\]/).pop() || ''
-      const bits = [name]
-      if (c.mime) bits.push(c.mime)
-      if (typeof c.size === 'number') {
-        const n = c.size
-        const pretty = n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`
-        bits.push(pretty)
-      }
-      // previewable hint: inline or spill preview present
-      const hasPreview = typeof (c as { previewHtml?: string }).previewHtml === 'string' || typeof (c as { previewRef?: string }).previewRef === 'string'
-      if (hasPreview) bits.push('可预览')
-      return bits.filter(Boolean).join(' · ') || null
-    }
+  if (c.type === 'html' && c.html) return c.html
+  if (isRecord(content)) {
+    const html = content['html']
+    if (typeof html === 'string' && html.trim()) return html
+    const previewHtml = content['previewHtml']
+    if (typeof previewHtml === 'string' && previewHtml.trim()) return previewHtml
   }
+  if (c.type === 'file' && typeof c.previewHtml === 'string') return c.previewHtml
+  return ''
 }
 
 export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardProps): JSX.Element {
-  const [preview, setPreview] = useState<string | null>(null)
+  const [htmlSource, setHtmlSource] = useState<HtmlThumbSource | null>(null)
+  const [srcDoc, setSrcDoc] = useState<string | null>(null)
+  const [inView, setInView] = useState(false)
   const [imageSrc, setImageSrc] = useState<string | null>(null)
   const [pdfSrc, setPdfSrc] = useState<string | null>(null)
-  const [sourcePath, setSourcePath] = useState<string | undefined>(undefined)
+  const rootRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     let cancelled = false
-    setPreview(null)
+    setHtmlSource(null)
+    setSrcDoc(null)
+    setInView(false)
     setImageSrc(null)
     setPdfSrc(null)
     if (artifact.format === 'image') {
@@ -130,39 +94,72 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
         ok?: boolean
         value?: { content?: unknown; sourcePath?: string }
       }
-      if (!cancelled && res?.ok && res.value) {
-        const v = res.value
-        if (typeof v.sourcePath === 'string') {
-          setSourcePath(v.sourcePath)
-        } else {
-          const c = v.content as { format?: string; path?: string } | undefined
-          if (
-            c &&
-            (c.format === 'file' || c.format === 'office') &&
-            typeof c.path === 'string'
-          ) {
-            setSourcePath(c.path)
-          }
-        }
-        if (v.content) {
-          setPreview(previewSnippet(v.content))
+      if (cancelled || !res?.ok || !res.value) return
+      const v = res.value
+      let sourcePath: string | undefined
+      if (typeof v.sourcePath === 'string') {
+        sourcePath = v.sourcePath
+      } else {
+        const c = v.content as { format?: string; path?: string } | undefined
+        if (c && (c.format === 'file' || c.format === 'office') && typeof c.path === 'string') {
+          sourcePath = c.path
         }
       }
+      setHtmlSource({ html: htmlThumbText(v.content), sourcePath })
     })()
     return () => {
       cancelled = true
     }
   }, [artifact.id, artifact.format])
 
-  const displayTitle = displayArtifactTitle(artifact.title, sourcePath)
+  // Lazy build: only once the card is (nearly) on screen. A session with many HTML
+  // cards must not build every srcDoc up front — off-screen cards keep the skeleton.
+  useEffect(() => {
+    const el = rootRef.current
+    if (!el || !htmlSource?.html) return
+    if (typeof IntersectionObserver === 'undefined') {
+      setInView(true)
+      return
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setInView(true)
+          io.disconnect()
+        }
+      },
+      { rootMargin: THUMB_ROOT_MARGIN },
+    )
+    io.observe(el)
+    return () => io.disconnect()
+  }, [htmlSource])
+
+  // The actual (expensive) srcDoc build happens here, once, when the card got close.
+  useEffect(() => {
+    if (!inView || !htmlSource?.html) return
+    setSrcDoc(buildHtmlCardThumbSrcDoc(htmlSource.html))
+  }, [inView, htmlSource])
+
+  const displayTitle = displayArtifactTitle(artifact.title, htmlSource?.sourcePath)
+
+  const onCardKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      onOpen()
+    }
+  }
 
   return (
-    <button
+    <div
+      ref={rootRef}
       className="ft-artifact-card"
-      onClick={onOpen}
-      disabled={!artifact.format}
+      role="button"
+      tabIndex={0}
       aria-label={displayTitle}
       title={displayTitle}
+      style={{ maxWidth: 440, boxSizing: 'border-box' }}
+      onClick={onOpen}
+      onKeyDown={onCardKeyDown}
     >
       {pdfSrc ? (
         <span className="ft-artifact-card-thumb ft-artifact-card-thumb-img">
@@ -172,18 +169,19 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
         <span className="ft-artifact-card-thumb ft-artifact-card-thumb-img">
           <img src={imageSrc} alt={displayTitle} />
         </span>
+      ) : srcDoc ? (
+        // Size/scale come ENTIRELY from App.css (`.ft-artifact-card > iframe`): the iframe is
+        // laid out at a fixed 1920x1080 design surface and scaled to the card. Inline
+        // width/height here would win over that rule and break the scaling — don't add any.
+        <iframe
+          sandbox=""
+          srcDoc={srcDoc}
+          title={displayTitle}
+          style={{ pointerEvents: 'none', display: 'block' }}
+        />
       ) : (
-        <span className="ft-artifact-card-thumb">
-          <FormatGlyph format={artifact.format} size="lg" />
-        </span>
+        <span className="ft-artifact-card-thumb ft-artifact-card-thumb--skeleton" aria-hidden="true" />
       )}
-      <span className="ft-artifact-card-body">
-        <span className="ft-artifact-card-title">{displayTitle}</span>
-        {preview && <span className="ft-artifact-card-preview">{preview}</span>}
-      </span>
-      <span className="ft-artifact-card-arrow">
-        <ArrowRightOutlined />
-      </span>
-    </button>
+    </div>
   )
 }
