@@ -297,8 +297,8 @@ export const CORE_TOOLS: ToolDef[] = [
     fn: () => throwUnavailable(),
   },
 
-  // ── System (sound moved out: system.beep / system.playSound now belong to the
-  //    systemNotify family — see clipboardNotifyTools.ts and the notify pack) ──
+  // ── System (the sound tools retired with the notify pack, 2026-09-24; this
+  //    executor module no longer provides them) ──
   {
     name: 'process.kill',
     description: '终止指定进程（PID）',

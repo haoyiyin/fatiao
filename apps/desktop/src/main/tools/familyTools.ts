@@ -1,5 +1,5 @@
-// familyTools.ts — capability-driven registration layer for the seven desktop
-// tool families (windowsOps / file / clipboard / systemNotify / browser / web / deck).
+// familyTools.ts — capability-driven registration layer for the five desktop
+// tool families (windowsOps / file / browser / web / deck).
 //
 // Declarations come from the OWNER pack's tools.json (kind 'desktop',
 // target === name), or — for the families listed in SKILL_FAMILY_DIRS — from a
@@ -22,9 +22,9 @@ import type { ToolRisk } from '../agent/types'
 import { activePackBackends } from '../plugins/hostBridge'
 import { listSkills } from '../skillsStore'
 
-// The seven families this layer owns. FamilyCap ⊂ CapabilityKey; scoped so the
+// The five families this layer owns. FamilyCap ⊂ CapabilityKey; scoped so the
 // owner table is total without listing every (unrelated) manifest capability.
-type FamilyCap = 'windowsOps' | 'file' | 'clipboard' | 'systemNotify' | 'browser' | 'web' | 'deck'
+type FamilyCap = 'windowsOps' | 'file' | 'browser' | 'web' | 'deck'
 
 // Seed-layout pack dir names (resources/plugins/<slug>) for the PACK-owned
 // families. Skill-owned families (SKILL_FAMILY_DIRS) live under resources/skills
@@ -32,8 +32,6 @@ type FamilyCap = 'windowsOps' | 'file' | 'clipboard' | 'systemNotify' | 'browser
 const SEED_FAMILY_DIRS: Record<Exclude<FamilyCap, 'deck'>, string> = {
   windowsOps: 'windows',
   file: 'file',
-  clipboard: 'clipboard',
-  systemNotify: 'notify',
   browser: 'browser',
   web: 'web',
 }
@@ -107,7 +105,7 @@ function seedFamilyOwners(): Record<FamilyCap, string | null> {
   return out
 }
 
-const FAMILY_ORDER: FamilyCap[] = ['windowsOps', 'file', 'clipboard', 'systemNotify', 'browser', 'web', 'deck']
+const FAMILY_ORDER: FamilyCap[] = ['windowsOps', 'file', 'browser', 'web', 'deck']
 
 export type FamilyDecl = {
   name: string
@@ -148,24 +146,19 @@ function readFamilySpecs(dataRoot: string, owner: string): PluginToolSpec[] {
   return readFamilySpecsAt(pluginsRoot(dataRoot), owner)
 }
 
-/**
- * systemNotify family tool names, owned by the notify pack: the desktop
- * notification plus the two sound tools that moved here from the windows pack
- * (macOS port, Phase 6.3 — see the FAMILY_NAMESPACE comment below).
- */
-const SYSTEM_NOTIFY_FAMILY = /^system\.(?:notify|beep|playSound)$/
-
+// Retired families (do NOT re-add without re-owning the capability): `clipboard`
+// (clipboard pack retired 2026-09-29) and `systemNotify` (notify pack removed
+// 2026-09-24 — it had taken over system.notify/beep/playSound from the windows
+// pack in the macOS port). Their host executors are gone too; the manifest no
+// longer accepts those capability keys, so a stale pack declaring them fails
+// manifest validation loudly instead of silently binding nothing.
+//
 // Family namespace each cap must stay inside. A declaration whose name does
 // not match its cap's namespace is rejected (fail-closed) so a malformed or
 // hostile owner pack cannot smuggle a foreign tool onto a privileged family.
 const FAMILY_NAMESPACE: Record<FamilyCap, RegExp> = {
-  // Sound moved to the systemNotify family (macOS port, Phase 6.3): the windows
-  // pack is excluded from every shipped build, so owning the sound tools there
-  // meant macOS had no sound at all.
   windowsOps: /^(?:mouse|key|vision|window)\./,
   file: /^file\./,
-  clipboard: /^clipboard\./,
-  systemNotify: SYSTEM_NOTIFY_FAMILY,
   browser: /^browser\./,
   web: /^web\./,
   deck: /^deck\./,
@@ -199,7 +192,7 @@ function toFamilyDecls(specs: PluginToolSpec[], cap: FamilyCap): FamilyDecl[] {
 /**
  * Locate the bundled seed pack root (resources/plugins) without a dataRoot.
  * Mirrors seedPlugins.findPluginSeedRoot's candidate walk so the @test-only
- * registerFamilyToolsForTest can read the seven owner packs directly. Returns
+ * registerFamilyToolsForTest can read the five owner packs directly. Returns
  * null when no root with a known owner pack is found — fail-closed.
  */
 function findBundledPackRoot(): string | null {
@@ -363,8 +356,8 @@ async function loadFamilyExecutors(
     // familyTools cycle). Fail-closed: an import/register failure throws and
     // fails the whole sync. The host ToolDef's schema/description/risk are
     // preserved; only fn is replaced by the pack handler, so arg validation
-    // stays identical. (system.beep / system.playSound used to be covered by
-    // this loop; they moved to the systemNotify family — see FAMILY_NAMESPACE.)
+    // stays identical. (The sound tools retired with the notify pack — see
+    // FAMILY_NAMESPACE.)
     const { loadPackBackend } = await import('../pluginRuntime')
     const root = findBundledPackRoot()
     const owner = owners.windowsOps
@@ -380,44 +373,6 @@ async function loadFamilyExecutors(
           const pack = be.tools.get(def.name)
           const host = map.get(def.name)
           if (pack && host) map.set(def.name, { ...host, fn: pack.fn })
-        }
-      }
-    }
-  }
-  if (needs((n) => n.startsWith('clipboard.') || SYSTEM_NOTIFY_FAMILY.test(n))) {
-    const m = await import('./clipboardNotifyTools')
-    addAll(m.CLIPBOARD_NOTIFY_TOOLS)
-    // S4 prefer-pack: overlay the clipboard + notify pack backends'
-    // handlers over the host executors when the packs ship a backend.js.
-    // loadPackBackend is pulled via dynamic import (breaks the pluginRuntime →
-    // bridgePolicy → familyTools cycle). Fail-closed: an import/register failure
-    // throws and fails the whole sync. The host ToolDef's schema/description/risk
-    // are preserved; only fn is replaced by the pack handler.
-    const { loadPackBackend } = await import('../pluginRuntime')
-    const root = findBundledPackRoot()
-    const cbOwner = owners.clipboard
-    if (root && cbOwner) {
-      await loadPackBackend(join(root, cbOwner), cbOwner)
-      const cb = activePackBackends.get(cbOwner)
-      if (cb) {
-        for (const name of ['clipboard.get', 'clipboard.set']) {
-          const pack = cb.tools.get(name)
-          const host = map.get(name)
-          if (pack && host) map.set(name, { ...host, fn: pack.fn })
-        }
-      }
-    }
-    const nfOwner = owners.systemNotify
-    if (root && nfOwner) {
-      await loadPackBackend(join(root, nfOwner), nfOwner)
-      const nf = activePackBackends.get(nfOwner)
-      if (nf) {
-        // Covers system.notify plus the two sound tools the notify pack took
-        // over from the windows pack (macOS port, Phase 6.3).
-        for (const name of ['system.notify', 'system.beep', 'system.playSound']) {
-          const pack = nf.tools.get(name)
-          const host = map.get(name)
-          if (pack && host) map.set(name, { ...host, fn: pack.fn })
         }
       }
     }
@@ -539,9 +494,9 @@ async function doSyncFamilyRegistrations(dataRoot: string): Promise<void> {
 }
 
 /**
- * @test-only — full-surface escape hatch for E2E harnesses that need all seven
+ * @test-only — full-surface escape hatch for E2E harnesses that need all five
  * families' tools without seeding a dataRoot. Reads the declared tools
- * straight from the bundled seed root's seven owner packs, bypassing the
+ * straight from the bundled seed root's five owner packs, bypassing the
  * capability and owner-enable gates (fail-open by design, test only).
  * Idempotent: already-registered names are skipped, so it can be layered on
  * top of another registration call.

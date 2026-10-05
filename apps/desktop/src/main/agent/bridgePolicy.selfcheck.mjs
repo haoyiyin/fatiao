@@ -118,7 +118,7 @@ check(evaluateTool('process.kill') === 'deny', 'process.kill deny with no dataRo
 check(isDeniedTool('process.kill') === true, 'denyList process.kill handled by isDeniedTool')
 
 // ── Declared family gate (dataRoot-aware disk packs) ──
-// Root A: all seven families enabled → familyToolNames carries the names; risk and
+// Root A: all families enabled → familyToolNames carries the names; risk and
 // evaluateTool gate them Stage-1 free.
 const rootA = mkdtempSync(join(tmpdir(), 'fatiao-family-a-'))
 try {
@@ -126,16 +126,6 @@ try {
     { name: 'mouse.moveTo', risk: 'input' },
     { name: 'key.sendText', risk: 'input' },
     { name: 'window.setTitle', risk: 'mutate' },
-  ])
-  seedFamily(rootA, 'clipboard', 'clipboard', [
-    { name: 'clipboard.get', risk: 'none' },
-    { name: 'clipboard.set', risk: 'none' },
-  ])
-  seedFamily(rootA, 'notify', 'systemNotify', [
-    { name: 'system.notify', risk: 'none' },
-    // Sound moved here from the windows pack (macOS port, Phase 6.3).
-    { name: 'system.beep', risk: 'none' },
-    { name: 'system.playSound', risk: 'none' },
   ])
   seedFamily(rootA, 'web', 'web', [
     { name: 'web.fetch', risk: 'network' },
@@ -154,8 +144,8 @@ try {
   seedSkill(rootA, 'fatiao-slides', true)
 
   const names = familyToolNames(rootA)
-  for (const t of ['mouse.moveTo', 'browser.open', 'web.fetch', 'file.search', 'clipboard.get', 'system.notify']) {
-    check(names.has(t), `familyToolNames includes ${t} when all six enabled`)
+  for (const t of ['mouse.moveTo', 'browser.open', 'web.fetch', 'file.search']) {
+    check(names.has(t), `familyToolNames includes ${t} when all enabled`)
   }
   check(names.has('key.sendText'), 'familyToolNames includes key.sendText (windowsOps)')
   check(names.has('browser.click'), 'familyToolNames includes browser.click')
@@ -168,22 +158,14 @@ try {
   check(riskForTool('mouse.moveTo') === 'input', 'riskForTool(mouse.moveTo) → input')
   check(riskForTool('browser.open') === 'network', 'riskForTool(browser.open) → network')
   check(riskForTool('web.fetch') === 'network', 'riskForTool(web.fetch) → network')
-  check(riskForTool('clipboard.get') === 'none', 'riskForTool(clipboard.get) → none')
   check(riskForTool('file.search') === 'none', 'riskForTool(file.search) → none')
 
   // Enabled family → allow.
-  // (system.beep / system.playSound now ride the systemNotify family, not windowsOps.)
   check(evaluateTool('mouse.moveTo', rootA) === 'allow', 'windows enabled → family tool allow')
   check(evaluateTool('key.sendText', rootA) === 'allow', 'windows enabled → key tool allow')
   check(evaluateTool('window.setTitle', rootA) === 'allow', 'windows enabled → window tool allow')
-  check(
-  evaluateTool('system.beep', rootA) === 'allow',
-  'ask × system.beep (notify enabled, moved off windowsOps) → allow',
-)
   check(evaluateTool('browser.open', rootA) === 'allow', 'ask × browser.open (browser enabled) → allow')
   check(evaluateTool('web.fetch', rootA) === 'allow', 'ask × web.fetch (web enabled) → allow')
-  check(evaluateTool('clipboard.get', rootA) === 'allow', 'ask × clipboard.get (clipboard enabled) → allow')
-  check(evaluateTool('system.notify', rootA) === 'allow', 'ask × system.notify (notify enabled) → allow')
   check(evaluateTool('file.search', rootA) === 'allow', 'ask × file.search (file enabled) → allow')
   check(evaluateTool('deck.status', rootA) === 'allow', 'deck enabled → deck.status allow')
 
@@ -191,7 +173,6 @@ try {
   check(bridged.includes('mouse.moveTo'), 'allBridgedRegistryNames includes mouse.moveTo')
   check(bridged.includes('browser.open'), 'allBridgedRegistryNames includes browser.open')
   check(bridged.includes('web.fetch'), 'allBridgedRegistryNames includes web.fetch')
-  check(bridged.includes('clipboard.get'), 'allBridgedRegistryNames includes clipboard.get')
   check(bridged.includes('file.search'), 'allBridgedRegistryNames includes file.search')
   check(bridged.includes('deck.status'), 'allBridgedRegistryNames includes deck.status')
   check(bridged.includes('plugin.list'), 'allBridgedRegistryNames includes plugin.list (static)')
@@ -201,7 +182,7 @@ try {
   rmSync(rootA, { recursive: true, force: true })
 }
 
-// Root B: same seven packs seeded, then windows disabled BEFORE the first
+// Root B: same packs seeded, then windows disabled BEFORE the first
 // familyToolNames call (familyTools caches per dataRoot, so disable on a fresh
 // root to force a cache miss). mouse.* must vanish; the other families remain.
 const rootB = mkdtempSync(join(tmpdir(), 'fatiao-family-b-'))
@@ -210,15 +191,6 @@ try {
     { name: 'mouse.moveTo', risk: 'input' },
     { name: 'key.sendText', risk: 'input' },
     { name: 'window.setTitle', risk: 'mutate' },
-  ])
-  seedFamily(rootB, 'clipboard', 'clipboard', [
-    { name: 'clipboard.get', risk: 'none' },
-    { name: 'clipboard.set', risk: 'none' },
-  ])
-  seedFamily(rootB, 'notify', 'systemNotify', [
-    { name: 'system.notify', risk: 'none' },
-    { name: 'system.beep', risk: 'none' },
-    { name: 'system.playSound', risk: 'none' },
   ])
   seedFamily(rootB, 'web', 'web', [
     { name: 'web.fetch', risk: 'network' },
@@ -237,10 +209,9 @@ try {
   setPluginDisabledKey(rootB, 'windows', true)
 
   check(!familyToolNames(rootB).has('mouse.moveTo'), 'familyToolNames omits mouse.moveTo when windows pack disabled')
-  check(familyToolNames(rootB).has('clipboard.get'), 'familyToolNames still includes clipboard.get when windows pack disabled')
-  check(familyToolNames(rootB).has('file.search'), 'familyToolNames still includes file.search when the slide skill is disabled')
+  check(familyToolNames(rootB).has('file.search'), 'familyToolNames still includes file.search when windows pack disabled')
   check(evaluateTool('mouse.moveTo', rootB) === 'deny', 'disabled windows pack → mouse.moveTo deny')
-  check(evaluateTool('clipboard.get', rootB) === 'allow', 'clipboard.get still allow when windows pack disabled')
+  check(evaluateTool('file.search', rootB) === 'allow', 'file.search still allow when windows pack disabled')
   check(!familyToolNames(rootB).has('deck.status'), 'familyToolNames omits deck.status when fatiao-slides skill disabled')
   check(evaluateTool('deck.status', rootB) === 'deny', 'disabled fatiao-slides skill → deck.status deny')
   check(!allBridgedRegistryNames(rootB).includes('mouse.moveTo'), 'allBridgedRegistryNames omits mouse.moveTo when windows pack disabled')

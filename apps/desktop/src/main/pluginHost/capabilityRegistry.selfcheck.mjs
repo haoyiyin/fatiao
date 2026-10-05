@@ -220,8 +220,8 @@ try {
 
   // ── 消费键镜像 (5a): every real consumed capability key is schema-valid ──
   // Hardcoded mirror of every capability key consumed across src: the
-  // `capabilityEnabled(…,'<key>')` literals, the familyTools CAP_TO_OWNER family
-  // gates (windowsOps/file/clipboard/systemNotify/browser/web — surface through
+  // `capabilityEnabled(…,'<key>')` literals, the familyTools family gates
+  // (windowsOps/file/browser/web — surface through
   // bridgePolicy.toolCapability → capabilityEnabled), and the `capabilities.<key>`
   // reads (composer/desktopBridge/…). Each is safeParsed against the
   // strict PluginCapabilitiesSchema; unknown keys still throw. Direction used:
@@ -229,7 +229,6 @@ try {
   const CONSUMED_CAPABILITY_KEYS = {
     askUser: true,
     browser: true,
-    clipboard: true,
     composer: { draft: 'rw' },
     defaultModel: { providerId: 'plugin_x', modelId: 'm' },
     desktopBridge: ['foo.bar'],
@@ -247,7 +246,6 @@ try {
     sessionAttachments: ['a'],
     sessionContext: true,
     subagent: true,
-    systemNotify: true,
     todo: true,
     web: true,
     windowsOps: true,
@@ -327,12 +325,13 @@ check(
   pluginRuntimeSrc.includes("import { toolCapability } from './agent/bridgePolicy'"),
 )
 
-// familyTools owns the six family capability gates via CAP_TO_OWNER; bridgePolicy
-// toolCapability reverse-maps a family tool name to its gate. Guard that the
-// familyTools source maps each of the six family caps to an owner pack so the
-// consumed-key mirror stays honest.
-const familyToolsSrc = readSrc('apps/desktop/src/main/tools/familyTools.ts')
-const FAMILY_CAPS = ['windowsOps', 'file', 'clipboard', 'systemNotify', 'browser', 'web']
+// Retired families: `clipboard` (clipboard pack retired 2026-09-29) and
+// `systemNotify` (notify pack removed 2026-09-24 — it had taken over the sound
+// tools from the windows pack in the macOS port) are
+// gone; both capability keys were removed from PluginCapabilitiesSchema, so a
+// stale pack declaring them fails manifest validation loudly. familyTools now
+// owns the four live family gates (windowsOps/file/browser/web);
+// bridgePolicy.toolCapability reverse-maps a family tool name to its gate.
 
 // ── capability-resolved owners + data paths (2026-09-29) ────────────────────
 // The host used to hardcode the `evolution` / `knowledge` pack DIRECTORY NAMES
@@ -354,7 +353,7 @@ check('capabilityOwnerSlugs(undefined) is empty (fail-closed)', capabilityOwnerS
 check(
   'firstCapabilityOwner takes the earliest cap, then the fallback name',
   firstCapabilityOwner(dataRoot, ['retrieval'], 'fallback') === capabilityOwnerSlugs(dataRoot, 'retrieval')[0] &&
-    firstCapabilityOwner(dataRoot, ['systemNotify'], 'fallback') === 'fallback' &&
+    firstCapabilityOwner(dataRoot, ['prompt'], 'fallback') === 'fallback' &&
     firstCapabilityOwner(undefined, ['retrieval'], 'fallback') === 'fallback',
 )
 

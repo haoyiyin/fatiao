@@ -13,7 +13,7 @@ Rules that follow:
   `capabilities.knowledge` has no declarer → KB navigation, `@` picker and the sidecar all disappear).
 - Unknown keys are rejected by the strict schema — do not invent one.
 
-## The keys (28, exactly these)
+## The keys (26, exactly these)
 
 | Key | Shape | Unlocks |
 |---|---|---|
@@ -38,20 +38,22 @@ Rules that follow:
 | `promptAppendix` | `{template: string}` | your template is appended to the system prompt (`{{kbs}}`, `{{mounts.<type>}}` placeholders; **nothing in the product feeds them today**, see below) |
 | `selfImprove` | bool | the self-improvement harness tools |
 | `windowsOps` | bool | the Win32 koffi tool family (mouse/key/vision/window) is registered |
-| `clipboard` | bool | `clipboard.*` tools (**no bundled pack declares it today** — the pack was retired 2026-09-30; declaring it re-registers the family) |
-| `systemNotify` | bool | system notification/beep family (no pack ships it today = the family is dark) |
 | `web` | bool | `web.*` tools |
 | `browser` | bool | `browser.*` tools |
 | `file` | bool | `file.*` tools (search/grep index) |
 | `deck` | bool | the slides/deck host tool family (`deck.*`) — declared by the bundled `fatiao-slides` **skill** (read-only seed), gated by that skill's enabled state; see the note below |
 | `defaultModel` | `{providerId, modelId}` | the model a fresh install starts on (first declarer in slug order wins) |
 
-Family keys (`web`/`file`/`browser`/`clipboard`/`windowsOps`) work as a pair: declaring one registers
+Family keys (`web`/`file`/`browser`/`windowsOps`) work as a pair: declaring one registers
 that tool family in Stage-1 (no approval) and removing the declaration makes the family unregistered
 (fail-closed deny — the model cannot even see it). `deck` is the exception: its declaration ships
 inside the bundled `fatiao-slides` skill (`resources/skills/fatiao-slides/tools.json`), which is a
 read-only seed — the host reads the manifest ONLY from there (never from the agent-writable
 data-root skill copy) and gates it on that skill's enabled state, not on a pack declaration.
+
+The `clipboard` family is retired — no bundled pack declares it and its host executor is deleted —
+as is `systemNotify` (the notify pack went away). Both keys were removed from the schema, so
+declaring either is now a manifest validation error.
 
 ## Single-occupant keys
 

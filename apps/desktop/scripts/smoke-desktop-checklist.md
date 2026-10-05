@@ -84,9 +84,9 @@ The items below are the ones no selfcheck can prove.
 
 ### Assets
 - [ ] Menu-bar icon renders (monochrome template, inverts correctly in light/dark).
-- [ ] (retired 2026-09-24) The `system.playSound`/`system.beep` smoke item was removed
-      with the `notify` pack — no sound tool is registered while no enabled pack declares
-      `capabilities.systemNotify`.
+- [ ] (retired 2026-09-24, executor + `capabilities.systemNotify` key deleted 2026-10-05) The
+      `system.playSound`/`system.beep` smoke item is gone with the `notify` pack — the sound tools
+      no longer exist in the host at all.
 - [ ] Knowledge base: first use downloads the runtime and ingests; OCR reports the
       documented degraded state when Tesseract is absent (do not ship a silent failure).
 - [ ] Office exports (`docx`/`xlsx`/`pptx`/`pdf`) open in Word/Excel/PowerPoint or

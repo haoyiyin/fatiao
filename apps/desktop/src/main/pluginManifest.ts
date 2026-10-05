@@ -71,8 +71,6 @@ export const PluginCapabilitiesSchema = z
       .optional(),
     selfImprove: z.boolean().optional(),
     windowsOps: z.boolean().optional(),
-    clipboard: z.boolean().optional(),
-    systemNotify: z.boolean().optional(),
     web: z.boolean().optional(),
     browser: z.boolean().optional(),
     file: z.boolean().optional(),
