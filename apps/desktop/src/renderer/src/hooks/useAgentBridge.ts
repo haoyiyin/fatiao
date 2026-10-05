@@ -710,7 +710,7 @@ function applyAssistantDelta(
   })
 }
 
-function applyAgentEvent(
+export function applyAgentEvent(
   event: AgentEvent,
   dispatch: (a: SessionAction) => void,
   streamMsg: StreamMap,
@@ -930,41 +930,6 @@ function applyAgentEvent(
         return
       }
     }
-
-
-    // No tool-result chat bubble — right panel only.
-    // Prefer message on failure so artifact summary is human-readable.
-    const valStr = (
-      event.ok === false && event.message
-        ? event.message
-        : event.result != null
-          ? typeof event.result === 'string'
-            ? event.result
-            : JSON.stringify(event.result)
-          : (event.message ?? '')
-    )
-    const summary = valStr.length > 80 ? valStr.slice(0, 80) + '…' : valStr
-    const looksLikePath =
-      typeof event.result === 'string' &&
-      (/\.(bmp|png|jpg|txt)$/i.test(event.result) ||
-        event.result.includes('素材库') ||
-        event.call.name.includes('Generate'))
-    dispatch({
-      type: 'artifact/append',
-      silent,
-      artifact: {
-        id: uuid(),
-        sessionId: sid,
-        createdAt: event.ts || Date.now(),
-        kind: looksLikePath ? 'path' : 'tool-result',
-        title: event.call.name,
-        ok: event.ok ?? false,
-        summary,
-        detail: event.result,
-        ...(looksLikePath && typeof event.result === 'string' ? { path: event.result } : {})
-      }
-    })
-    return
   }
 
   if (event.kind === 'done') {
