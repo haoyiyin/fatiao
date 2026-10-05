@@ -215,7 +215,7 @@ check(
 )
 check(
   'client-js.md documents the chrome / fatiao members',
-  ['chrome.pins', 'chrome.defaults', 'fatiao.composer', 'fatiao.ask', 'fatiao.system'].every((k) => clientJsDoc.includes(k)),
+  ['chrome.pins', 'chrome.defaults', 'fatiao.composer', 'fatiao.ask'].every((k) => clientJsDoc.includes(k)),
 )
 check(
   'client-js.md documents the two failure styles (host.call throws, assets/net resolve)',

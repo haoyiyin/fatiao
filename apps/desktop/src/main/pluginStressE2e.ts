@@ -362,20 +362,20 @@ async function main(): Promise<number> {
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // 4) clipboard family — retired with the clipboard pack (2026-09-29)
+  // 4) clipboard family — retired (2026-09-29): pack + host executor deleted
   // ═══════════════════════════════════════════════════════════════
   {
-    // The clipboard pack was removed: no enabled pack declares
-    // capabilities.clipboard, so clipboard.get/clipboard.set stay unregistered.
-    // The host executor in clipboardNotifyTools.ts remains a fail-closed seam.
+    // No enabled pack declares capabilities.clipboard (the key was removed from
+    // the manifest schema) and the shared host executor is deleted, so
+    // clipboard.get/clipboard.set never exist to probe.
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // 5) system.notify
+  // 5) system.notify — retired (2026-09-24): pack + host executor deleted
   // ═══════════════════════════════════════════════════════════════
   {
-    // system.notify retired with the notify pack (removed 2026-09-24): the whole
-    // systemNotify family is unregistered while no enabled pack declares it.
+    // The notify pack and its host executors are gone and the systemNotify key
+    // was removed from the manifest schema, so the family does not exist.
   }
 
   // ═══════════════════════════════════════════════════════════════

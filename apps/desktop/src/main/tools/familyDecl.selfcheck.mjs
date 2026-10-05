@@ -3,13 +3,13 @@
  * familyDecl selfcheck — run:
  *   node apps/desktop/src/main/tools/familyDecl.selfcheck.mjs
  *
- * Locks the six factory packs' tools.json declarations so later slices that
+ * Locks the four factory packs' tools.json declarations so later slices that
  * replace the static host tool lists with these declarations cannot silently
  * drift. Fail-closed: prints PASS/FAIL per check and exits 1 if any FAIL.
  *
  * Plain node ESM — fs + path only, no TS imports.
  */
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
@@ -151,13 +151,19 @@ check('windows: sound tools no longer declared by the windows pack',
 // file
 check('file: all risk none', ['file.search', 'file.grep'].every((n) => riskOf('file', n) === 'none'))
 // clipboard retired with the clipboard pack (removed 2026-09-29): nothing may
-// re-declare the family without also re-owning the clipboard capability.
+// re-declare the family without also re-owning the clipboard capability. The
+// host executors are gone too (familyTools no longer loads them).
 check('no pack declares clipboard.* tools (clipboard pack removed)',
   Object.values(loaded).every((m) => ![...m.keys()].some((n) => n.startsWith('clipboard.'))))
 // system.* retired with the notify pack (removed 2026-09-24): nothing may
-// re-declare the family without also re-owning the systemNotify capability.
+// re-declare the family without also re-owning the systemNotify capability. The
+// host executors are gone too (familyTools no longer loads them).
 check('no pack declares system.* tools (notify pack removed)',
   Object.values(loaded).every((m) => ![...m.keys()].some((n) => n.startsWith('system.'))))
+// This lane deleted the shared host executor file outright; the two guards above
+// plus this existence check are the falsifiable form of the retirement decision.
+check('host executor clipboardNotifyTools.ts is deleted',
+  !existsSync(join(here, 'clipboardNotifyTools.ts')))
 
 // browser
 check('browser: open/read/screenshot/getState/listSiteTools risk network',

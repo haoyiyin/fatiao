@@ -43,8 +43,7 @@ changes, and a pack reload must not leak listeners).
 | `settings.locale` | a **live accessor** (getter) reading the current locale — read it while rendering; see the note under the table. |
 | `fatiao.composer.getDraft()` / `.setDraft(text)` / `.pushAttachment(a)` | drive the composer of the live session (works on both the chat page and the new-task page). |
 | `fatiao.ask.raise({header, question, options, multiSelect?})` / `.result(askId)` | raise the host ask-user UI yourself (same registry as the `ask` pack; owner-passed UIs still prefer `plugin_ask_question`). |
-| `fatiao.system.beep()` / `.playSound({name:'done'|'error'|'notify', volume?})` / `.notify({title, body?, silent?})` | sound/notification helpers. |
-| `fatiao.on(event, opts|cb, cb?)` / `.off` / `.system` | the host event bus (allowlist: `agent:done`, `agent:error`, `todo:updated`, `session:switched`, `artifact:created`, `tool:call`, `tool:result`, `plugin:enabled`, `plugin:disabled`, `pane:replaced`). Pass `{sessionId}` — the ambient session id is not set for you. |
+| `fatiao.on(event, opts|cb, cb?)` / `.off` | the host event bus (allowlist: `agent:done`, `agent:error`, `todo:updated`, `session:switched`, `artifact:created`, `tool:call`, `tool:result`, `plugin:enabled`, `plugin:disabled`, `pane:replaced`). Pass `{sessionId}` — the ambient session id is not set for you. |
 
 **Two failure styles — do not mix them up.** `ctx.host.call` (PORT A) **throws** when your backend answers
 `{ok:false}`. `ctx.assets.*` and `ctx.net.fetch` **resolve** the envelope instead, so callers must test

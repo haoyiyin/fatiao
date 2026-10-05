@@ -94,12 +94,6 @@ const api = {
   toolsInvoke: (name: string, args?: unknown): Promise<unknown> =>
     ipcRenderer.invoke('tools:invoke', { name, args: args ?? {} }),
 
-  // ── System feedback (typed allowlist → tools:invoke, no generic invoke) ──
-  systemPlaySound: (args: { name?: 'done' | 'error' | 'notify'; volume?: number }): Promise<unknown> =>
-    ipcRenderer.invoke('tools:invoke', { name: 'system.playSound', args: args ?? {} }),
-  systemNotify: (args: { title: string; body?: string; silent?: boolean }): Promise<unknown> =>
-    ipcRenderer.invoke('tools:invoke', { name: 'system.notify', args: args ?? {} }),
-
   // ── Agent ──
   agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: { approvals: 'auto' | 'skip' }; editLastUser?: boolean; attachments?: { name: string; relPath: string; size?: number }[] }): Promise<unknown> =>
     ipcRenderer.invoke('agent:run', params),

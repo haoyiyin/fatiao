@@ -113,11 +113,6 @@ type FatiaoApi = {
   pluginAskAnswer?: (params: { askId: string; indices: number[] }) => Promise<unknown>
   pluginAskResult?: (askId: string) => Promise<unknown>
   toolsInvoke?: (name: string, args?: unknown) => Promise<unknown>
-  systemPlaySound?: (args: {
-    name?: 'done' | 'error' | 'notify'
-    volume?: number
-  }) => Promise<unknown>
-  systemNotify?: (args: { title: string; body?: string; silent?: boolean }) => Promise<unknown>
 }
 
 export type FatiaoNamespace = {
@@ -127,11 +122,6 @@ export type FatiaoNamespace = {
     handler?: (payload: unknown) => void,
   ) => FatiaoHandle
   off: (handle: FatiaoHandle) => void
-  system: {
-    beep: (o?: unknown) => Promise<unknown>
-    playSound: (o: { name?: 'done' | 'error' | 'notify'; volume?: number }) => Promise<unknown>
-    notify: (o: { title: string; body?: string; silent?: boolean }) => Promise<unknown>
-  }
   composer: {
     getDraft: () => Promise<unknown>
     setDraft: (text: string) => Promise<unknown>
@@ -202,11 +192,6 @@ export function createFatiao(slug: string): FatiaoWithDispose {
   return {
     on,
     off: (handle) => handle.off(),
-    system: {
-      beep: (o) => api.toolsInvoke?.('system.beep', o) ?? Promise.resolve(undefined),
-      playSound: (o) => api.systemPlaySound?.(o) ?? Promise.resolve(undefined),
-      notify: (o) => api.systemNotify?.(o) ?? Promise.resolve(undefined),
-    },
     composer: {
       getDraft: () => api.pluginComposerGetDraft?.() ?? Promise.resolve(undefined),
       setDraft: (text: string) => api.pluginComposerSetDraft?.(text) ?? Promise.resolve(undefined),
