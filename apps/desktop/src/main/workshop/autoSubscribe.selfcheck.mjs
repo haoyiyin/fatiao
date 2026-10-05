@@ -131,6 +131,7 @@ try {
   // it joins freeai/deepseek-web: bundled AND auto-subscribed — hence asserted absent below.
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has crawl4ai (workshop-only: payload pack, bundle shrink)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('crawl4ai'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits knowledge (bundled again 2026-10-04: in-pack payload, auto-subscribes like freeai)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('knowledge'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits fatiao-ai (bundled again 2026-10-05: ships credentials + default model, auto-subscribes like freeai)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('fatiao-ai'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has cf-publish (workshop-only: payload pack, bundle shrink)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('cf-publish'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has ddgs (workshop-only: search payload pack, bundle shrink)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('ddgs'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has web (workshop-only: replaced by the web-search skill)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('web'))

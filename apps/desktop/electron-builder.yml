@@ -70,12 +70,12 @@ extraResources:
     #                   —— 不随包、不自动订阅（用户从工坊面板手动装）。其中 crawl4ai / ddgs / web 的
     #                   能力改由随包技能承担（skills/crawl4ai、skills/web-search）；
     #                   cf-publish 的工坊条目仅保留可装。
-    #   subscribe-only  fatiao-ai —— 不随包，新用户首启自动订阅工坊条目
-    #     （src/main/workshop/autoSubscribe.ts + resources/workshop/catalog.json）。
     #                   （knowledge 于 2026-10-04 由 workshop-only 改回随包：用户定版 —— 纯 Node 化后
     #                   载荷（onnxruntime-node + tokenizers + 嵌入模型）随包，开箱即用、离线可用。）
+    #                   （fatiao-ai 于 2026-10-05 由 subscribe-only 改为随包：用户定版 —— 共享凭证 +
+    #                   默认模型开箱即用，随包 seed 为离线兜底，工坊条目继续自动订阅保持同步。）
     # 将来新增包若忘了分类会被 check-crossplatform-config.selfcheck 挡下（磁盘包集合必须闭合）。
-    filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}', '!crawl4ai{,/**}', '!cf-publish{,/**}', '!ddgs{,/**}', '!web{,/**}', '!fatiao-ai{,/**}']
+    filter: ['**/*', '!windows{,/**}', '!desktop-pet{,/**}', '!tavern{,/**}', '!crawl4ai{,/**}', '!cf-publish{,/**}', '!ddgs{,/**}', '!web{,/**}']
   # Sound alerts (system.beep / system.playSound, owned by the notify pack).
   # Never packaged before this change, so process.resourcesPath/sounds/done.wav
   # could not resolve and playSound always fell back to the plain alert tone.

@@ -203,10 +203,10 @@ check(
 //     ride along in the installer, so the two blocks below make the classification
 //     closed — every pack on disk is either bundled or explicitly excluded.
 //       WORKSHOP_ONLY  — never bundled, never auto-subscribed (user installs from the panel)
-//       SUBSCRIBE_ONLY — not bundled; a fresh install gets them from the first-run
-//                        auto-subscribe (src/main/workshop/autoSubscribe.ts + catalog.json)
-//     (fatiao-ai moved from bundled to subscribe-only 2026-10-02: its provider.json ships
-//     as a workshop item, so a fresh install still gets it via first-run auto-subscribe.)
+//     (fatiao-ai moved from subscribe-only to bundled 2026-10-05: user decision — the provider
+//     pack ships its shared credentials + default model in the installer, so a fresh install is
+//     usable offline; its workshop item stays as the auto-subscribed update channel, exactly like
+//     knowledge / freeai / deepseek-web — so the item must stay byte-identical to the repo copy.)
 //     (crawl4ai / cf-publish / ddgs moved from bundled to workshop-only 2026-10-02, user
 //     decision: bundle shrink. Their catalog itemIds stay only as the manual-install registry;
 //     the bundled `crawl4ai` / `web-search` skills — not the 1.04 GB/135 MB plugins — carry
@@ -214,8 +214,7 @@ check(
 //     (knowledge moved BACK to bundled 2026-10-04: pure-Node rewrite ships its payload
 //      (onnxruntime-node + tokenizers + embedding model) in-pack, so it must ride the installer.)
 const WORKSHOP_ONLY = ['windows', 'desktop-pet', 'tavern', 'crawl4ai', 'cf-publish', 'ddgs', 'web']
-const SUBSCRIBE_ONLY = ['fatiao-ai']
-const NOT_BUNDLED = [...WORKSHOP_ONLY, ...SUBSCRIBE_ONLY]
+const NOT_BUNDLED = [...WORKSHOP_ONLY]
 const EXPECTED_BUNDLED = [
   'agent-bot',
   'agent-phone',
@@ -226,6 +225,7 @@ const EXPECTED_BUNDLED = [
   'deepseek-web',
   'doubao-web',
   'evolution',
+  'fatiao-ai',
   'file',
   'freeai',
   'knowledge',
@@ -297,10 +297,12 @@ for (const [label, text] of [
   const stale = NOT_BUNDLED.filter((s) => !onDisk.includes(s))
   check(stale.length === 0, `every excluded slug still exists in resources/plugins (stale: ${stale.join(', ') || 'none'})`)
 
-  // (e1b) every excluded pack is reachable for a new user: the subscribe-only ones need
-  //       their catalog itemId (that IS their delivery channel — without it a fresh
-  //       install has no way to ever get the pack), and none of them may sit in
-  //       AUTO_SUBSCRIBE_SKIP_PLUGINS, which would strand it exactly the same way.
+  // (e1b) every excluded pack is reachable for a new user: it needs its catalog itemId
+  //       (that IS its delivery channel — without it a fresh install has no way to ever
+  //       get the pack), and it may not sit in AUTO_SUBSCRIBE_SKIP_PLUGINS, which would
+  //       strand it exactly the same way. The bundled set, conversely, pays for itself:
+  //       every bundled pack must be in the auto-subscribe plan too (asserted in
+  //       autoSubscribe.selfcheck.mjs), so Steam still carries its updates.
   const cat = JSON.parse(readFileSync(join(here, '..', 'resources', 'workshop', 'catalog.json'), 'utf-8'))
   const noItem = NOT_BUNDLED.filter((s) => typeof cat.plugins?.[s] !== 'string' || !/^\d+$/.test(cat.plugins[s]))
   check(
@@ -312,7 +314,7 @@ for (const [label, text] of [
   const skip = skipMatch ? [...skipMatch[1].matchAll(/'([\w-]+)'/g)].map((m) => m[1]) : []
   check(
     sortedEq(skip, WORKSHOP_ONLY),
-    `AUTO_SUBSCRIBE_SKIP_PLUGINS is exactly the workshop-only set (subscribe-only packs must auto-subscribe) — got ${JSON.stringify(skip)}`,
+    `AUTO_SUBSCRIBE_SKIP_PLUGINS is exactly the workshop-only set (bundled packs must auto-subscribe) — got ${JSON.stringify(skip)}`,
   )
 }
 
@@ -340,7 +342,7 @@ for (const [label, text] of [
   }
   check(
     typeof catalog.plugins?.['fatiao-ai'] === 'string',
-    'catalog.json plugins carries the fatiao-ai provider pack (its workshop itemId is the delivery channel now that it is subscribe-only)',
+    'catalog.json plugins carries the fatiao-ai provider pack (bundled again 2026-10-05, so its workshop itemId is the update channel — and the item must stay byte-identical to the repo copy)',
   )
 }
 
