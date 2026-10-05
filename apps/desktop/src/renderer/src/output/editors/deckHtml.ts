@@ -540,9 +540,11 @@ export function buildHtmlCardThumbSrcDoc(html: string): string {
     const active = pages.find((p) => p.classList.contains('is-active'))
     const page = active ?? pages[0] ?? null
 
-    const headCss = Array.from(doc.querySelectorAll('head style'))
-      .map((s) => s.textContent ?? '')
-      .join('\n')
+    // Inherit the head of the sanitized doc, like the deck editor's headHtml: for an
+    // assembled artifact the base/theme CSS lives in `<style>` blocks (scaffold.ts
+    // inlines it), so this is what makes the card look like the slide. Stylesheet
+    // `<link>`s were already dropped above — no network, and no broken relative refs.
+    const headHtml = headInnerHtmlOf(doc)
 
     const surfaceRule =
       `html,body{margin:0!important;padding:0!important;overflow:hidden!important;` +
@@ -556,7 +558,7 @@ export function buildHtmlCardThumbSrcDoc(html: string): string {
       '<!DOCTYPE html>\n<html>\n<head>' +
       '<meta charset="utf-8">' +
       '<base href="file:///">' +
-      `<style>${escapeStyleText(headCss)}</style>` +
+      headHtml +
       `<style id="ft-card-thumb-surface">${escapeStyleText(surfaceRule)}</style>` +
       '</head>\n<body>' +
       bodyHtml +
