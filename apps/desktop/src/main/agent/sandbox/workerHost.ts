@@ -240,6 +240,106 @@ const POOL_IDLE_MS = (() => {
   return Number.isFinite(raw) && raw > 0 ? raw : 8 * 60 * 1000
 })()
 
+// ── Warmup ready budget ──────────────────────────────────────────────────────
+// Worker boot ('ready') time tracks machine speed: measured 18.3s on a
+// 1-vCPU / 2 GB Windows Server box vs. a few hundred ms on a dev machine. A
+// hardcoded 15s therefore reported healthy workers as "timed out" (the boot
+// arrived at 18.3s, the worker was reused, the run succeeded). Derive a soft
+// budget from the last measured boot (×3 headroom, floor 15s) and keep a hard
+// ceiling (floor 120s) that only a genuinely dead worker can hit. A late boot
+// is NOT a failure — it is logged and fed back into the next derivation.
+export const E_AGENT_WORKER_NOT_READY = 'E_AGENT_WORKER_NOT_READY'
+const WARMUP_READY_ENV = 'FATIAO_WARMUP_READY_MS'
+// Debug-only companion to the hook above: lets a harness pin the hard ceiling
+// independently so late-but-alive and never-ready can both be exercised fast.
+const WARMUP_HARD_ENV = 'FATIAO_WARMUP_HARD_MS'
+/** Last measured worker boot time (ms), fed back into the next budget. */
+let lastWarmupBootMs: number | null = null
+
+/**
+ * Pure budget derivation (unit-selfchecked).
+ *  - envMs = finite positive integer N → softMs = hardMs = N (test/debug hook;
+ *    it deliberately tightens the hard ceiling too).
+ *  - otherwise → softMs = max(15000, ceil(prevBootMs * 3)),
+ *    hardMs = max(120000, softMs).
+ */
+export function computeWarmupBudget(
+  prevBootMs: number | null | undefined,
+  envMs?: string | number | null,
+): { softMs: number; hardMs: number } {
+  const env = Number(envMs)
+  if (envMs !== undefined && envMs !== null && envMs !== '' && Number.isFinite(env) && Number.isInteger(env) && env > 0) {
+    return { softMs: env, hardMs: env }
+  }
+  const prev = Number(prevBootMs)
+  const base = Number.isFinite(prev) && prev > 0 ? prev : 0
+  const softMs = Math.max(15000, Math.ceil(base * 3))
+  const hardMs = Math.max(120000, softMs)
+  return { softMs, hardMs }
+}
+
+function parsePositiveIntEnv(raw: string | undefined): number | null {
+  if (raw === undefined) return null
+  const n = Number(raw)
+  return Number.isFinite(n) && Number.isInteger(n) && n > 0 ? n : null
+}
+
+function warmupNotReadyError(elapsedMs: number, hardMs: number): Error {
+  const err = new Error(
+    `agentWorker not ready after ${elapsedMs}ms (hard ceiling ${hardMs}ms)`,
+  ) as Error & { fatiaoCode?: string }
+  err.fatiaoCode = E_AGENT_WORKER_NOT_READY
+  return err
+}
+
+/**
+ * Wait for the worker's boot 'ready' with a soft budget (diagnostic only) and a
+ * hard ceiling (real failure). A boot after the soft budget is NOT an error:
+ * log it via `onLate`, keep waiting, and return the measured ms so the next
+ * budget adapts. Only the hard ceiling rejects (E_AGENT_WORKER_NOT_READY); a
+ * worker that dies before boot rejects with its own error, untouched.
+ */
+function waitForWarmupReady(
+  ready: Promise<void>,
+  softMs: number,
+  hardMs: number,
+  onLate: (ms: number) => void,
+): Promise<{ ms: number; late: boolean }> {
+  const t0 = Date.now()
+  return new Promise((resolve, reject) => {
+    let softFired = false
+    let softTimer: ReturnType<typeof setTimeout>
+    let hardTimer: ReturnType<typeof setTimeout>
+    const cleanup = (): void => {
+      clearTimeout(softTimer)
+      clearTimeout(hardTimer)
+    }
+    softTimer = setTimeout(() => {
+      softFired = true
+      // No late window when the hard ceiling equals the soft budget (env-pinned
+      // debug case): the hard timer rejects on this same tick, so a `late` line
+      // would be a lie about a worker that never booted.
+      if (hardMs > softMs) onLate(Date.now() - t0)
+    }, softMs)
+    hardTimer = setTimeout(() => {
+      cleanup()
+      reject(warmupNotReadyError(Date.now() - t0, hardMs))
+    }, hardMs)
+    if (typeof softTimer.unref === 'function') softTimer.unref()
+    if (typeof hardTimer.unref === 'function') hardTimer.unref()
+    ready.then(
+      () => {
+        cleanup()
+        resolve({ ms: Date.now() - t0, late: softFired })
+      },
+      (e) => {
+        cleanup()
+        reject(e)
+      },
+    )
+  })
+}
+
 // Pool identity: any per-run input that shapes the system prompt must be in
 // here, otherwise a pooled worker with a stale prompt would be reused. The
 // warmup path has no skillPaths → the global enabled set (host-level default).
@@ -1590,9 +1690,45 @@ export async function warmupPool(opts: WarmupPoolOpts): Promise<PoolEntry> {
     // Wait for worker boot ('ready') before treating it as warm. Leaves the
     // worker idle (no start message written) and arms the 8min idle timer.
     const warmReadyT0 = Date.now()
-    appendDiag(dr, { phase: 'sandbox.ready.wait.begin', sessionId, warmRunId })
-    await withTimeout(entry.ready, 15000, 'agentWorker ready timed out')
-    appendDiag(dr, { phase: 'sandbox.ready.wait.end', sessionId, warmRunId, ms: Date.now() - warmReadyT0 })
+    const budget = computeWarmupBudget(lastWarmupBootMs, process.env[WARMUP_READY_ENV])
+    const hardOverride = parsePositiveIntEnv(process.env[WARMUP_HARD_ENV])
+    const hardMs = hardOverride !== null ? Math.max(budget.softMs, hardOverride) : budget.hardMs
+    appendDiag(dr, {
+      phase: 'sandbox.ready.wait.begin',
+      sessionId,
+      warmRunId,
+      softMs: budget.softMs,
+      hardMs,
+    })
+    let wait: { ms: number; late: boolean }
+    try {
+      wait = await waitForWarmupReady(entry.ready, budget.softMs, hardMs, (ms) => {
+        appendDiag(dr, { phase: 'sandbox.ready.late', sessionId, warmRunId, ms, softMs: budget.softMs })
+      })
+    } catch (err) {
+      if ((err as { fatiaoCode?: string }).fatiaoCode === E_AGENT_WORKER_NOT_READY) {
+        appendDiag(dr, {
+          phase: 'sandbox.ready.timeout',
+          sessionId,
+          warmRunId,
+          ms: Date.now() - warmReadyT0,
+          softMs: budget.softMs,
+          hardMs,
+        })
+      }
+      throw err
+    }
+    // Feed the measured boot back in: the next soft budget adapts to this box.
+    lastWarmupBootMs = wait.ms
+    appendDiag(dr, {
+      phase: 'sandbox.ready.wait.end',
+      sessionId,
+      warmRunId,
+      ms: wait.ms,
+      softMs: budget.softMs,
+      hardMs,
+      late: wait.late,
+    })
     entry.inUse = false
     entry.idleTimer = setTimeout(() => {
       if (workerPool.get(sessionId) === entry) disposeEntry(sessionId, true, 'idle-timeout')
