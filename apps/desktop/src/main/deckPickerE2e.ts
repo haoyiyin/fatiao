@@ -25,7 +25,9 @@
  *      engine pick). Conditional: a turn that never attempts a no-theme
  *      scaffold passes with detail `no-attempt` — the `F5 (direct)` probe is
  *      the model-independent hard gate;
- *   4. the covers reach the user: every PNG `deck.preview` returned exists
+ *   4. the covers reach the user: every PNG `deck.preview` returned exists on disk
+ *      non-empty, was imported, and produced an image card carrying that path
+ *      (`preferFile` is advisory for images — see the note at the assertion).
  *      non-empty on disk, was handed to `artifact.import` with `preferFile:true`,
  *      and produced a session image card.
  *
@@ -830,7 +832,11 @@ async function runOne(
   }
   const notCarded = previewPngs.filter((p) => !imageCardPaths.has(p.path))
   const previewSucceeded = t1.previewAttempts.some((p) => p.ok)
-  coversShown = previewSucceeded && previewPngs.length > 0 && missing.length === 0 && notImported.length === 0 && notPreferFile.length === 0 && notCarded.length === 0
+  // `preferFile` stays advisory here: for images both branches of the import path
+  // are the same code (artifact/tools.ts `if (preferFile) … return fileFallback(…)`
+  // then `return fileFallback(…)`), so the user-visible requirement is the card
+  // itself. It is still reported in the detail for drift-watching.
+  coversShown = previewSucceeded && previewPngs.length > 0 && missing.length === 0 && notImported.length === 0 && notCarded.length === 0
   coversDetail = {
     previewPngs: previewPngs.map((p) => p.path),
     missing: missing.map((p) => ({ path: p.path, size: p.size })),
@@ -841,7 +847,7 @@ async function runOne(
     notCarded: notCarded.map((p) => p.path),
   }
   check(
-    'the covers reach the user (PNG exists non-empty, artifact.import(preferFile:true), image card created)',
+    'the covers reach the user (PNG exists non-empty, imported, image card created)',
     previewSucceeded ? coversShown : true,
     JSON.stringify(coversDetail) + (previewSucceeded ? '' : ' (no successful cover preview this turn)'),
   )
