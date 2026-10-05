@@ -6,6 +6,7 @@ import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
 import { shuffleSuggestionKeys } from './suggestionChips'
 import MessageBubble from './MessageBubble'
+import { isNearBottom } from './stickToBottom'
 import { ToolCallRow } from './StreamRows'
 import ArtifactChatCard from './ArtifactChatCard'
 import logo from '../assets/logo.png'
@@ -38,6 +39,8 @@ export default function MessageList({
     session ?? store.sessions.find((s) => s.id === store.activeSessionId) ?? null
   const isPreview = session != null
   const listRef = useRef<HTMLDivElement>(null)
+  // Follow-the-bottom flag: updated on every scroll, read by the bottom-pin effect.
+  const stickRef = useRef(true)
   // open-webui: shuffle suggestion order each empty-state mount
   const chipKeys = useMemo(() => shuffleSuggestionKeys(), [])
 
@@ -175,8 +178,12 @@ export default function MessageList({
   const [atTopReached, setAtTopReached] = useState(false)
   useEffect(() => {
     const el = listRef.current
-    if (!el || isPreview) return
+    if (!el) return
     const onScroll = async (): Promise<void> => {
+      // Stick tracking runs in BOTH preview and live mode; only the load-older
+      // branch below stays preview-gated (unchanged behaviour).
+      stickRef.current = isNearBottom(el)
+      if (isPreview) return
       if (el.scrollTop > 40) return
       if (loadingOlderRef.current) return
       const sid = active?.id
@@ -202,9 +209,13 @@ export default function MessageList({
     }
     el.addEventListener('scroll', onScroll, { passive: true })
     return () => el.removeEventListener('scroll', onScroll)
-  }, [active?.id, isPreview])
+  }, [active?.id, isPreview, active?.messages.length])
   // reset hint on session switch
   useEffect(() => { atTopHintRef.current = false; setAtTopReached(false) }, [active?.id])
+
+  // Newest visible row is the user's own → their send forces the view back to the bottom.
+  const newestVisible = visible[visible.length - 1]
+  const newestVisibleIsUser = newestVisible?.role === 'user'
 
   // Pin bottom after send / status / stream. rAF once per dep change — avoid double-rAF+80ms thrash on every token.
   useEffect(() => {
@@ -213,6 +224,9 @@ export default function MessageList({
     let cancelled = false
     const pin = (): void => {
       if (cancelled || !listRef.current) return
+      // Follow only when the user is at the bottom, or they just sent a message.
+      // Assistant/tool growth and older-page prepends must not yank the view back.
+      if (!stickRef.current && !newestVisibleIsUser) return
       listRef.current.scrollTop = listRef.current.scrollHeight
     }
     pin()

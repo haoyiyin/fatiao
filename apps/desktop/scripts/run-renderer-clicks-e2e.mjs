@@ -32,16 +32,22 @@ function run(cmd, args, opts = {}) {
 }
 
 async function main() {
-  if (process.platform !== 'win32') {
+  // FATIAO_E2E_ALLOW_POSIX=1 runs the same scenarios off Windows. The scenarios
+  // (md/csv/html editors, pdf viewer, composer dropdown, message-list scroll) are
+  // DOM-level and cross-platform; only the default is Windows-only.
+  const forcePosix = process.env.FATIAO_E2E_ALLOW_POSIX === '1'
+  if (process.platform !== 'win32' && !forcePosix) {
     // Explicit SKIP with a reason — never a silent pass, never a failure.
-    // Drives Win32-only renderer interactions.
     // Exit code 2 means SKIPPED: CI must not treat it as red, and must not treat
-    // it as green either. FATIAO_E2E_ALLOW_POSIX=1 opts in anyway.
+    // it as green either.
     console.error(
-      `[run-renderer-clicks-e2e] SKIP on ${process.platform} — nothing asserted. Drives Win32-only renderer interactions. `
+      `[run-renderer-clicks-e2e] SKIP on ${process.platform} — nothing asserted. Windows is the default target. `
         + 'Exit 2 = skipped (not a failure, not a pass). Set FATIAO_E2E_ALLOW_POSIX=1 to run anyway.',
     )
     process.exit(2)
+  }
+  if (process.platform !== 'win32') {
+    console.log(`[run-renderer-clicks-e2e] FATIAO_E2E_ALLOW_POSIX=1 — running the scenarios on ${process.platform}.`)
   }
 
   const ev = join(repoRoot, 'node_modules/electron-vite/bin/electron-vite.js')

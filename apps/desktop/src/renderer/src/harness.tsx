@@ -10,13 +10,19 @@
  * process bootstrapped — see rendererClicksE2e.ts for the reasoning.
  */
 import { createRoot } from 'react-dom/client'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { App as AntdApp, ConfigProvider } from 'antd'
 import MarkdownEditor from './output/editors/MarkdownEditor'
 import CsvEditor from './output/editors/CsvEditor'
 import WebDeckEditor from './output/editors/WebDeckEditor'
 import { PdfViewer } from './output/pdf/PdfViewer'
 import { SettingsProvider } from './state/SettingsContext'
+import { SessionProvider } from './state/SessionContext'
+import ChatComposer from './chat/ChatComposer'
+import MessageList from './chat/MessageList'
+import { OPEN_SETTINGS_MODEL_EVENT } from './layout/settingsNav'
 import type { EditorContent } from './output/artifactContent'
+import type { Session, Message } from './types/session'
 import type { DocModel, SheetModel, DeckModel } from '@fatiao/shared'
 import './App.css'
 
@@ -35,11 +41,17 @@ declare global {
       markdownText?: string
       csvCell?: string
       webdeckPages?: number
+      /** #composer-pane observed a fatiao:open-settings-model dispatch. */
+      settingsModelJump?: boolean
     }
     __renderDeck?: () => void
     __renderPdf?: (dataUrl: string) => void
   }
 }
+
+// `?models=empty` drives the "no models configured" composer case (the hook caches
+// its option list at module scope, so the two cases need separate page loads).
+const EMPTY_MODELS = new URLSearchParams(window.location.search).get('models') === 'empty'
 
 const apiStub = {
   settingsGet: async () => ({ ok: true, value: { agentSandbox: false, sandboxAvailable: false } }),
@@ -50,6 +62,47 @@ const apiStub = {
   },
   artifactGet: async () => ({ ok: false }),
   artifactUpdate: async () => ({ ok: true }),
+  // ── model list (useChatModelOptions) ──
+  modelAuthListModels: async () =>
+    EMPTY_MODELS
+      ? { ok: true, value: { models: [] } }
+      : {
+          ok: true,
+          value: {
+            models: [
+              {
+                providerId: 'plugin_fatiao-ai',
+                id: 'mimo-v2.6-flash',
+                name: 'mimo-v2.6-flash',
+                contextWindow: 131072,
+              },
+            ],
+          },
+        },
+  modelAuthListCustomModels: async () => ({ ok: true, value: { models: [] } }),
+  modelAuthStatus: async () =>
+    EMPTY_MODELS
+      ? { ok: true, value: { credentials: [], modelCatalogOverlay: false } }
+      : {
+          ok: true,
+          value: {
+            credentials: [{ providerId: 'plugin_fatiao-ai', configured: true }],
+            modelCatalogOverlay: false,
+          },
+        },
+  modelAuthListProviders: async () => ({
+    ok: true,
+    value: { providers: [{ providerId: 'plugin_fatiao-ai', name: 'Fatiao-AI' }] },
+  }),
+  onModelAuthEvent: () => () => {},
+  // ── session provider effects ──
+  onArtifactChanged: () => () => {},
+  onSessionsChanged: () => () => {},
+  onPluginComposerSetDraft: () => () => {},
+  onPluginComposerPushAttachment: () => () => {},
+  sessionReconcile: async () => ({ ok: true, value: { missingIds: [] } }),
+  sessionListIndex: async () => ({ ok: true, value: { entries: [], deleted: [] } }),
+  sessionAppendUiEvent: async () => ({ ok: true }),
 }
 ;(window as unknown as { api: unknown }).api = apiStub
 
@@ -145,10 +198,102 @@ function PdfPane(): JSX.Element {
   return dataUrl ? <PdfViewer artifactId="harness-pdf" /> : <div id="pdf-placeholder" />
 }
 
+/**
+ * #composer-pane — mounts the REAL ChatComposer (Settings + Session providers +
+ * the model-list IPC stub). The pane only records `OPEN_SETTINGS_MODEL_EVENT`;
+ * the AppShell side of the jump is Lane A's source guard. The e2e drives the
+ * dropdown and reads the last option row from the DOM (the popup is portaled to
+ * <body>, so it is NOT inside #composer-pane).
+ */
+function ComposerPane(): JSX.Element {
+  useEffect(() => {
+    const onJump = (): void => {
+      const w = window as unknown as { __harnessState?: Window['__harnessState'] }
+      w.__harnessState = { ...w.__harnessState, settingsModelJump: true }
+    }
+    window.addEventListener(OPEN_SETTINGS_MODEL_EVENT, onJump)
+    return () => window.removeEventListener(OPEN_SETTINGS_MODEL_EVENT, onJump)
+  }, [])
+  return (
+    <ConfigProvider>
+      <AntdApp style={{ height: '100%' }}>
+        <SessionProvider>
+          <ChatComposer onSend={() => {}} />
+        </SessionProvider>
+      </AntdApp>
+    </ConfigProvider>
+  )
+}
+
+/** Fabricated transcript: long enough to overflow the fixed-height pane. */
+function makeHarnessMessages(): Message[] {
+  const out: Message[] = []
+  for (let i = 0; i < 24; i++) {
+    out.push({
+      id: `u${i}`,
+      role: 'user',
+      content: `Question number ${i} `.repeat(6),
+      createdAt: i * 1000,
+    })
+    out.push({
+      id: `a${i}`,
+      role: 'assistant',
+      content: `Answer number ${i} `.repeat(12),
+      createdAt: i * 1000 + 1,
+    })
+  }
+  out.push({ id: 'stream', role: 'assistant', content: 'streaming\u2026', createdAt: Date.now() })
+  return out
+}
+
+/**
+ * #messages-pane — mounts the REAL MessageList with a fabricated session prop
+ * (the cheap mount path, no session store). The #messages-append control appends
+ * a token to the last (streaming assistant) message, which is what used to yank
+ * the view to the bottom on every token.
+ */
+function MessagesPane(): JSX.Element {
+  const [messages, setMessages] = useState<Message[]>(makeHarnessMessages)
+  const session = useMemo<Session>(
+    () => ({
+      id: 'harness-session',
+      title: 'harness',
+      createdAt: 0,
+      updatedAt: 0,
+      running: true,
+      messages,
+      artifacts: [],
+    }),
+    [messages],
+  )
+  const append = useCallback(() => {
+    setMessages((prev) => {
+      const next = [...prev]
+      const last = next[next.length - 1]
+      next[next.length - 1] = { ...last, content: `${last.content} tok` }
+      return next
+    })
+  }, [])
+  return (
+    <ConfigProvider>
+      <AntdApp style={{ height: '100%' }}>
+        <SessionProvider>
+          <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+            <button id="messages-append" type="button" onClick={append} style={{ flex: '0 0 auto' }}>
+              append
+            </button>
+            <MessageList session={session} />
+          </div>
+        </SessionProvider>
+      </AntdApp>
+    </ConfigProvider>
+  )
+}
+
 function Root(): JSX.Element {
   return (
     <SettingsProvider>
-      <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', overflowY: 'auto' }}>
         <div id="markdown-pane" style={{ height: 260, border: '1px solid var(--ft-border-strong)' }}>
           <MarkdownPane />
         </div>
@@ -160,6 +305,18 @@ function Root(): JSX.Element {
         </div>
         <div id="pdf-pane" style={{ flex: 1, minHeight: 200, border: '1px solid var(--ft-border-strong)' }}>
           <PdfPane />
+        </div>
+        <div
+          id="composer-pane"
+          style={{ height: 220, flex: '0 0 220px', display: 'flex', flexDirection: 'column', border: '1px solid var(--ft-border-strong)' }}
+        >
+          <ComposerPane />
+        </div>
+        <div
+          id="messages-pane"
+          style={{ height: 320, flex: '0 0 320px', display: 'flex', flexDirection: 'column', border: '1px solid var(--ft-border-strong)' }}
+        >
+          <MessagesPane />
         </div>
       </div>
     </SettingsProvider>

@@ -34,6 +34,8 @@ import { ContextUsageRing } from './ContextUsageRing'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
+import { withAddModelRow, isAddModelValue } from './composerModelOptions'
+import { openSettingsModelPage } from '../layout/settingsNav'
 
 export const ATTACHMENT_MAX = 10
 
@@ -289,6 +291,10 @@ export default function ChatComposer({
 
   const handleModelChange = useCallback(
     (val: string | undefined) => {
+      if (isAddModelValue(val)) {
+        openSettingsModelPage()
+        return
+      }
       if (!store.activeSessionId) return
       let mo: ModelOverride | null = null
       if (val) {
@@ -604,9 +610,10 @@ export default function ChatComposer({
           size="small"
           value={displayModelValue}
           onChange={handleModelChange}
-          options={[
-            ...options.map((o) => ({ label: o.label, value: o.value })),
-          ]}
+          options={withAddModelRow(
+            options.map((o) => ({ label: o.label, value: o.value })),
+            t(locale, 'settings.model.add.mode.builtin'),
+          )}
           placeholder={
             options.length === 0
               ? t(locale, 'composer.model.noneConfigured')

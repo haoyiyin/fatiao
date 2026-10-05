@@ -241,6 +241,120 @@ async function webdeckScenario(win: BrowserWindow): Promise<void> {
   record('webdeck.thumbsEqPages', equal, `thumbs=${counts.thumbs} pages=${counts.pages} (left filmstrip count must equal page count)`)
 }
 
+async function composerScenario(win: BrowserWindow, empty: boolean): Promise<void> {
+  const tag = empty ? 'emptyList' : 'modelPresent'
+  const mounted = await waitFor(win, `!!document.querySelector('#composer-pane .ft-composer-model')`)
+  record(`composer.mount.${tag}`, mounted, `real ChatComposer Select (${tag})`)
+  if (!mounted) return
+
+  // Popup is portaled to <body>; open it through the antd selector's own mousedown path.
+  await js(win, `(function(){
+    const root = document.querySelector('#composer-pane .ft-composer-model');
+    const sel = root && (root.querySelector('.ant-select-selector') || root);
+    if (!sel) return;
+    sel.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+    sel.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+    sel.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+  })()`)
+  const opened = await waitFor(
+    win,
+    `document.querySelectorAll('.ft-composer-model-dropdown .ant-select-item-option').length > 0`,
+    5000,
+  )
+  record(
+    `composer.dropdown.${tag}`,
+    opened,
+    opened ? 'model dropdown rendered' : 'no .ft-composer-model-dropdown options after mousedown',
+  )
+  if (!opened) return
+
+  const info = await js<{ count: number; text: string | null }>(win, `(function(){
+    const rows = Array.from(document.querySelectorAll('.ft-composer-model-dropdown .ant-select-item-option'));
+    const last = rows[rows.length - 1];
+    const content = last && last.querySelector('.ant-select-item-option-content');
+    return { count: rows.length, text: last ? (content ? content.textContent : last.textContent) : null };
+  })()`)
+  const labelOk = info.text === '添加大模型' || info.text === 'Add model'
+  record(
+    `composer.lastRowLabel.${tag}`,
+    labelOk,
+    `rows=${info.count} last=${JSON.stringify(info.text)} (expect 添加大模型 / Add model)`,
+  )
+
+  // Clicking the last row must route to Settings→Model. The composer only fires
+  // OPEN_SETTINGS_MODEL_EVENT for the sentinel value, so the observed event is the
+  // proof that the last row carries it.
+  await js(win, `(function(){
+    const rows = Array.from(document.querySelectorAll('.ft-composer-model-dropdown .ant-select-item-option'));
+    const last = rows[rows.length - 1];
+    if (!last) return;
+    last.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+    last.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+    last.click();
+  })()`)
+  const jumped = await waitFor(
+    win,
+    `window.__harnessState && window.__harnessState.settingsModelJump === true`,
+    5000,
+  )
+  record(
+    `composer.lastRowSentinel.${tag}`,
+    jumped,
+    `click last row -> OPEN_SETTINGS_MODEL_EVENT observed=${jumped} (expect true)`,
+  )
+}
+
+async function messagesScenario(win: BrowserWindow): Promise<void> {
+  const mounted = await waitFor(win, `!!document.querySelector('#messages-pane .ft-chat-messages')`)
+  record('messages.mount', mounted, 'real MessageList mounted with fabricated session')
+  if (!mounted) return
+
+  // ── scrolled up: appending tokens must NOT yank the view back to the bottom ──
+  const scrolledUp = await js<boolean>(win, `(function(){
+    const el = document.querySelector('#messages-pane .ft-chat-messages');
+    if (!el || el.scrollHeight <= el.clientHeight) return false;
+    el.scrollTop = 0;
+    el.dispatchEvent(new Event('scroll', { bubbles: true }));
+    return true;
+  })()`)
+  if (!scrolledUp) {
+    record('messages.stickWhenScrolledUp', false, 'transcript did not overflow the pane (scrollHeight <= clientHeight)')
+  } else {
+    for (let i = 0; i < 3; i++) {
+      await js(win, `document.getElementById('messages-append').click()`)
+      await sleep(120)
+    }
+    const top = await js<number>(win, `document.querySelector('#messages-pane .ft-chat-messages').scrollTop`)
+    record(
+      'messages.stickWhenScrolledUp',
+      top === 0,
+      `after 3 token appends with scrollTop=0 -> scrollTop=${top} (expect 0; a jump means the unconditional pin is back)`,
+    )
+  }
+
+  // ── at the bottom: appending tokens must keep following ──
+  const atBottom = await js<{ top: number; gap: number }>(win, `(function(){
+    const el = document.querySelector('#messages-pane .ft-chat-messages');
+    if (!el) return { top: -1, gap: -1 };
+    el.scrollTop = el.scrollHeight;
+    el.dispatchEvent(new Event('scroll', { bubbles: true }));
+    return { top: el.scrollTop, gap: el.scrollHeight - el.scrollTop - el.clientHeight };
+  })()`)
+  await js(win, `document.getElementById('messages-append').click()`)
+  await sleep(200)
+  const follow = await js<{ top: number; gap: number }>(win, `(function(){
+    const el = document.querySelector('#messages-pane .ft-chat-messages');
+    if (!el) return { top: -1, gap: -1 };
+    return { top: el.scrollTop, gap: el.scrollHeight - el.scrollTop - el.clientHeight };
+  })()`)
+  const followed = atBottom.gap <= 2 && follow.gap <= 2 && follow.top > 0
+  record(
+    'messages.followAtBottom',
+    followed,
+    `seeded gap=${atBottom.gap}, after append scrollTop=${follow.top} gap=${follow.gap} (expect gap<=2, scrollTop>0)`,
+  )
+}
+
 async function main(): Promise<number> {
   const win = new BrowserWindow({
     show: true,
@@ -269,14 +383,23 @@ async function main(): Promise<number> {
         // Dump console errors to help diagnose a renderer boot failure.
         const body = await js<string>(win, `document.body && document.body.innerText`)
         record('harness.bootBody', false, body ? body.slice(0, 300) : 'no body text')
-      }
+      } else {
+        // Old-editor scenarios (doc/sheet/deck) retired with their editors; the
+        // surviving scenarios cover the md/csv/html editors plus the PDF viewer.
+        await markdownScenario(win)
+        await csvScenario(win)
+        await webdeckScenario(win)
+        await pdfScenario(win)
+        await messagesScenario(win)
+        await composerScenario(win, false)
 
-      // Old-editor scenarios (doc/sheet/deck) retired with their editors; the
-      // surviving scenarios cover the md/csv/html editors plus the PDF viewer.
-      await markdownScenario(win)
-      await csvScenario(win)
-      await webdeckScenario(win)
-      await pdfScenario(win)
+        // `useChatModelOptions` caches its option list at module scope, so the
+        // zero-model case needs a fresh page: reload with the stub returning [].
+        await win.loadFile(harnessPath, { query: { models: 'empty' } })
+        const readyEmpty = await waitFor(win, `window.__harnessReady === true`, 15000)
+        record('harness.boot.emptyModels', readyEmpty, 'renderer harness re-mounted with ?models=empty')
+        if (readyEmpty) await composerScenario(win, true)
+      }
     }
   } catch (e) {
     record('harness.crash', false, e instanceof Error ? `${e.message}\n${e.stack ?? ''}` : String(e))

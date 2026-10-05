@@ -20,6 +20,8 @@ import { PermissionControls, ProjectSelect, ATTACHMENT_MAX } from './ChatCompose
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
+import { withAddModelRow, isAddModelValue } from './composerModelOptions'
+import { openSettingsModelPage } from '../layout/settingsNav'
 
 /**
  * Session id reserved for the unsent draft the hero page is working on. Lives at
@@ -374,11 +376,16 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             size="small"
             value={resolved}
             onChange={(val) => {
+              if (isAddModelValue(val)) {
+                openSettingsModelPage()
+                return
+              }
               setModelVal(val)
             }}
-            options={[
-              ...options.map((o) => ({ label: o.label, value: o.value })),
-            ]}
+            options={withAddModelRow(
+              options.map((o) => ({ label: o.label, value: o.value })),
+              t(locale, 'settings.model.add.mode.builtin'),
+            )}
             placeholder={
               options.length === 0
                 ? t(locale, 'composer.model.noneConfigured')

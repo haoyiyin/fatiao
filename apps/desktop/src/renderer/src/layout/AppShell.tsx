@@ -6,7 +6,7 @@ import SkillsPanel from '../skills/SkillsPanel'
 import PluginsPanel from '../plugins/PluginsPanel'
 import SettingsPanel from './SettingsPanel'
 import TitleBar from './TitleBar'
-import { OPEN_PLUGIN_CONFIG_EVENT, OPEN_PLUGIN_PAGE_EVENT, type SettingsTabKey } from './settingsNav'
+import { OPEN_PLUGIN_CONFIG_EVENT, OPEN_PLUGIN_PAGE_EVENT, OPEN_SETTINGS_MODEL_EVENT, type SettingsTabKey } from './settingsNav'
 import OutputPanel from '../output/OutputPanel'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -208,6 +208,18 @@ export default function AppShell(): JSX.Element {
     }
     window.addEventListener(OPEN_PLUGIN_CONFIG_EVENT, onOpenPluginConfig)
     return () => window.removeEventListener(OPEN_PLUGIN_CONFIG_EVENT, onOpenPluginConfig)
+  }, [])
+
+  // Composer "add model" row → Settings ▸ Model tab. Does NOT go through
+  // handleMainViewChange (that resets the tab to 'general' on the way in).
+  useEffect(() => {
+    const onOpenSettingsModel = () => {
+      setSettingsTab('model')
+      setMainView('settings')
+      setRightExpanded(false)
+    }
+    window.addEventListener(OPEN_SETTINGS_MODEL_EVENT, onOpenSettingsModel)
+    return () => window.removeEventListener(OPEN_SETTINGS_MODEL_EVENT, onOpenSettingsModel)
   }, [])
 
   // Any plugin's own UI can jump to the generic plugin page (shell.main.plugin)
