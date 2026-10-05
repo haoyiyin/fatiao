@@ -1,0 +1,60 @@
+{
+  "tools": [
+    {
+      "name": "deck.status",
+      "description": "Check the deck engine availability and runtime facts before building. / 构建前检查幻灯片引擎可用性与运行环境事实。",
+      "parameters": { "type": "object", "properties": {} },
+      "kind": "desktop",
+      "target": "deck.status",
+      "risk": "none"
+    },
+    {
+      "name": "deck.scaffold",
+      "description": "Scaffold a 1280x720 HTML slide file from the page plan and a chosen theme. / 按页面计划与已选主题生成 1280x720 的 HTML 幻灯片文件。",
+      "parameters": { "type": "object", "properties": {} },
+      "kind": "desktop",
+      "target": "deck.scaffold",
+      "risk": "none"
+    },
+    {
+      "name": "deck.check",
+      "description": "Lint a deck HTML against the slides hard rules (H1-H8) and return findings. / 按幻灯片硬规则（H1-H8）检查 HTML 并返回问题清单。",
+      "parameters": { "type": "object", "properties": {} },
+      "kind": "desktop",
+      "target": "deck.check",
+      "risk": "none"
+    },
+    {
+      "name": "deck.render",
+      "description": "Render every page to PNG with the in-app Chromium and write .review/render.json evidence. / 用内置 Chromium 逐页渲染 PNG 并写入 .review/render.json 证据。",
+      "parameters": { "type": "object", "properties": {} },
+      "kind": "desktop",
+      "target": "deck.render",
+      "risk": "none"
+    },
+    {
+      "name": "deck.finalize",
+      "description": "Verify the render evidence before the deck may be delivered. / 交付前校验渲染证据。",
+      "parameters": { "type": "object", "properties": {} },
+      "kind": "desktop",
+      "target": "deck.finalize",
+      "risk": "none"
+    },
+    {
+      "name": "deck.themes",
+      "description": "List visual-style categories, or the themes inside one category, for the picker. / 列出视觉风格类别，或某类别下的主题，用于选主题。",
+      "parameters": { "type": "object", "properties": {} },
+      "kind": "desktop",
+      "target": "deck.themes",
+      "risk": "none"
+    },
+    {
+      "name": "deck.preview",
+      "description": "Render a cover PNG per candidate theme so the user can choose. / 为每个候选主题渲染封面 PNG 供用户选择。",
+      "parameters": { "type": "object", "properties": {} },
+      "kind": "desktop",
+      "target": "deck.preview",
+      "risk": "none"
+    }
+  ]
+}

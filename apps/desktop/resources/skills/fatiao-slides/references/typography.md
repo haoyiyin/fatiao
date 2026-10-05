@@ -1,6 +1,6 @@
 # Chinese / Latin typography (L4)
 
-The audience is Chinese-first, but the market research (workstream B, the China-product note behind
+The readers are Chinese-first, but the market research (workstream B, the China-product note behind
 this plan) found the same gap in almost every domestic AI slide tool: they change one font and call
 it localisation. That note lists per-script font pairing as an iSlide-only feature and records
 Chinese/Latin spacing and punctuation squeezing as solved by **no** product in the local market —

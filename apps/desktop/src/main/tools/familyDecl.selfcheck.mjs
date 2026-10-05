@@ -3,7 +3,8 @@
  * familyDecl selfcheck — run:
  *   node apps/desktop/src/main/tools/familyDecl.selfcheck.mjs
  *
- * Locks the six factory packs' tools.json declarations so later slices that
+ * Locks the factory packs' tools.json declarations — plus the SKILL-declared
+ * deck family (resources/skills/fatiao-slides/tools.json) — so later slices that
  * replace the static host tool lists with these declarations cannot silently
  * drift. Fail-closed: prints PASS/FAIL per check and exits 1 if any FAIL.
  *
@@ -17,6 +18,9 @@ const here = dirname(fileURLToPath(import.meta.url))
 // .../apps/desktop/src/main/tools -> 3 up = .../apps/desktop ; packs live at
 // .../apps/desktop/resources/plugins/<slug>/tools.json
 const PACKS_ROOT = join(here, '../../../resources/plugins')
+// The deck family is declared by a bundled SKILL, not a pack; its manifest lives
+// one level over (see familyTools.SKILL_FAMILY_DIRS).
+const SKILL_ROOT = join(PACKS_ROOT, '..', 'skills')
 
 let failed = 0
 function check(label, cond) {
@@ -58,21 +62,27 @@ const PACKS = [
     ],
   },
   { slug: 'web', expected: ['web.fetch', 'web.search'] },
+  {
+    slug: 'fatiao-slides',
+    root: SKILL_ROOT,
+    expected: ['deck.status', 'deck.scaffold', 'deck.check', 'deck.render', 'deck.finalize', 'deck.themes', 'deck.preview'],
+  },
 ]
 
-// Family namespace each pack's tool names must belong to (mirrors
-// familyTools.toFamilyDecls' FAMILY_NAMESPACE gate).
+// Family namespace each declaration's tool names must belong to (mirrors
+// familyTools.toFamilyDecls' FAMILY_NAMESPACE gate), keyed by the declaring dir.
 const FAMILY_NS_RE = {
   windows: /^(?:mouse|key|vision|window)\./,
   file: /^file\./,
   browser: /^browser\./,
   web: /^web\./,
+  'fatiao-slides': /^deck\./,
 }
 
 // Load each pack -> { tools: [...], byName: Map(name -> entry) }.
 const loaded = {}
 for (const pack of PACKS) {
-  const file = join(PACKS_ROOT, pack.slug, 'tools.json')
+  const file = join(pack.root ?? PACKS_ROOT, pack.slug, 'tools.json')
   let data = null
   try {
     data = JSON.parse(readFileSync(file, 'utf8'))
@@ -170,6 +180,11 @@ check('browser: back/forward/reload/click/type/callSiteTool risk input',
 // web
 check('web: both risk network',
   ['web.fetch', 'web.search'].every((n) => riskOf('web', n) === 'network'))
+
+// deck (declared by the bundled fatiao-slides skill, not a pack)
+check('fatiao-slides skill: all seven deck actions risk none',
+  ['deck.status', 'deck.scaffold', 'deck.check', 'deck.render', 'deck.finalize', 'deck.themes', 'deck.preview']
+    .every((n) => riskOf('fatiao-slides', n) === 'none'))
 
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 if (failed) process.exit(1)

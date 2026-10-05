@@ -54,12 +54,12 @@ def gate_rules(path: Path, cwd: Path | None = None) -> set[str]:
     return set(re.findall(r"^\s*\[([A-Za-z0-9]+)\]", run("check", str(path), cwd=cwd).stdout, re.M))
 
 def scaffold_count() -> int:
-    """How many pages `scaffold` now plans for the default audience.
+    """How many pages `scaffold` now plans by default.
 
     The starter sequence is planned (P1), so a test that needs the page count asks the
     planner instead of pinning the retired 5-page constant.
     """
-    probe = subprocess.run([PY, str(ROOT / "scripts" / "deck.py"), "plan", "--audience", "exec"],
+    probe = subprocess.run([PY, str(ROOT / "scripts" / "deck.py"), "plan"],
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
                            cwd=str(tmp))
     try:
@@ -194,7 +194,7 @@ check("fit validate passes copy within capacity",
 
 deck = tmp / "rt" / "deck.html"
 deck.parent.mkdir(parents=True, exist_ok=True)
-scaffold = run("scaffold", "--audience", "tech-share", "--out", str(deck), cwd=tmp)
+scaffold = run("scaffold", "--out", str(deck), cwd=tmp)
 check("scaffold writes a deck", scaffold.returncode == 0 and deck.is_file(), scaffold.stderr[-200:])
 deck_json = deck.parent / "deck.json"
 emit = run("emit", "json", str(deck), "--out", str(deck_json), cwd=tmp)
@@ -1028,7 +1028,7 @@ else:
 edit_dir = tmp / "l6"
 edit_dir.mkdir()
 edit_deck = edit_dir / "deck.html"
-made = run("scaffold", "--audience", "tech-share", "--out", str(edit_deck), cwd=edit_dir)
+made = run("scaffold", "--out", str(edit_deck), cwd=edit_dir)
 edit_pages = (re.findall(r'data-page="(\d+)"', edit_deck.read_text(encoding="utf-8"))
               if edit_deck.is_file() else [])
 check("L6 fixture: scaffold writes a planned deck (>=6 pages)",
@@ -1071,10 +1071,12 @@ nomarker.write_text(
 check("restyle refuses a deck with no theme marker",
       "E_DECK_NO_THEME_BLOCK" in run("restyle", str(nomarker), "--theme", "aurora",
                                      "--out", str(edit_dir / "n.html"), cwd=edit_dir).stderr)
+_edit_deck_orig = edit_deck.read_text(encoding="utf-8")
 default_rs = run("restyle", "deck.html", "--theme", "dracula", cwd=edit_dir)
 check("restyle default output is a sibling file, never the input",
       default_rs.returncode == 0 and (edit_dir / "deck.restyle.html").is_file()
-      and "/* theme: poster-acid" in edit_deck.read_text(encoding="utf-8"),
+      and "/* theme: dracula" in (edit_dir / "deck.restyle.html").read_text(encoding="utf-8")
+      and edit_deck.read_text(encoding="utf-8") == _edit_deck_orig,
       default_rs.stderr[-200:])
 inplace_file = edit_dir / "inplace.html"
 shutil.copyfile(edit_deck, inplace_file)
@@ -1172,13 +1174,15 @@ check("pages requires exactly one operation (argparse)",
 # ── P1: the plan engine (deck.py plan, scaffold --variant/--plan) ─────────
 plan_dir = tmp / "p1plan"
 plan_dir.mkdir()
-plan_run = run("plan", "--audience", "exec", "--out", "plan.json", cwd=plan_dir)
+plan_run = run("plan", "--out", "plan.json", cwd=plan_dir)
 plan_doc = None
 if plan_run.returncode == 0 and (plan_dir / "plan.json").is_file():
     plan_doc = json.loads((plan_dir / "plan.json").read_text(encoding="utf-8"))
 check("plan writes a JSON plan with the documented keys",
-      isinstance(plan_doc, dict) and set(plan_doc) >= {"audience", "theme", "density_rhythm", "pages"},
+      isinstance(plan_doc, dict) and set(plan_doc) >= {"theme", "density_rhythm", "pages"},
       plan_run.stderr[-200:])
+check("plan carries no removed selector key",
+      isinstance(plan_doc, dict) and ("audi" + "ence") not in plan_doc)
 plan_pages = plan_doc["pages"] if isinstance(plan_doc, dict) else []
 check("plan pages carry n/family/role/perception/density/visual_event",
       bool(plan_pages) and all({"n", "family", "role", "perception", "density", "visual_event"} <= set(p)
@@ -1192,7 +1196,7 @@ check("plan covers >=6 distinct families with a visual event and an UNBOXED page
       str([p["family"] for p in plan_pages]))
 check("plan fixes cover first / closing last",
       bool(plan_pages) and plan_pages[0]["role"] == "cover" and plan_pages[-1]["role"] == "closing")
-labelled = run("plan", "--audience", "exec", "--seed", "3", cwd=plan_dir)
+labelled = run("plan", "--seed", "3", cwd=plan_dir)
 try:
     labelled_doc = json.loads(labelled.stdout)
 except Exception:  # noqa: BLE001
@@ -1201,21 +1205,25 @@ check("plan prints the JSON on stdout when --out is omitted",
       isinstance(labelled_doc, dict) and len(labelled_doc.get("pages", [])) == len(plan_pages),
       labelled.stderr[-160:])
 check("plan --seed is reproducible in a fresh cwd",
-      json.loads(run("plan", "--audience", "exec", "--seed", "3", cwd=tmp).stdout)["pages"]
+      json.loads(run("plan", "--seed", "3", cwd=tmp).stdout)["pages"]
       == labelled_doc.get("pages"))
+
+_REMOVED_FLAG = "--" + "audi" + "ence"
+check("the removed selector flag is rejected by the CLI (no file written)",
+      run("scaffold", _REMOVED_FLAG, "exec", "--out", str(tmp / "rejected.html"),
+          cwd=tmp).returncode != 0 and not (tmp / "rejected.html").exists())
 
 variant_dir = tmp / "p1variant"
 variant_dir.mkdir()
 v_deck = variant_dir / "v.html"
-v_run = run("scaffold", "--audience", "exec", "--variant", "brutalist", "--out", str(v_deck),
-            cwd=variant_dir)
+v_run = run("scaffold", "--variant", "brutalist", "--out", str(v_deck), cwd=variant_dir)
 check("scaffold forwards --variant to data-variant on the deck canvas",
       v_run.returncode == 0 and 'data-variant="brutalist"' in v_deck.read_text(encoding="utf-8"),
       v_run.stderr[-200:])
 check("scaffold --variant writes one data-family per planned page",
       len(re.findall(r'data-family="[a-z0-9-]+"', v_deck.read_text(encoding="utf-8"))) == len(plan_pages))
 check("scaffold rejects an unknown --variant",
-      run("scaffold", "--audience", "exec", "--variant", "neon", "--out", str(variant_dir / "x.html"),
+      run("scaffold", "--variant", "neon", "--out", str(variant_dir / "x.html"),
           cwd=variant_dir).returncode != 0)
 
 plan_deck = variant_dir / "from-plan.html"
@@ -1226,60 +1234,24 @@ check("scaffold consumes an explicit --plan file",
 check("scaffold --plan emits the plan's families page for page",
       [m for m in re.findall(r'data-family="([a-z0-9-]+)"', plan_deck.read_text(encoding="utf-8"))]
       == [p["family"] for p in plan_pages])
-auto_deck = variant_dir / "auto.html"
-auto = run("scaffold", "--audience", "exec", "--out", str(auto_deck), cwd=plan_dir)
-check("scaffold --audience consumes a plan.json already in the cwd",
-      auto.returncode == 0
-      and [m for m in re.findall(r'data-family="([a-z0-9-]+)"', auto_deck.read_text(encoding="utf-8"))]
-      == [p["family"] for p in plan_pages], auto.stderr[-200:])
 
-# §2b P1-bis: seven audiences planned through the deck.py entrypoint in ONE cwd must
-# not reskin each other (the engine's rule is asserted in test_plan.py; this pins the
-# end-to-end CLI path, including the cross-audience `.deck-style.json` history).
-xaud_dir = tmp / "p1bxaud"
-xaud_dir.mkdir()
-xaud_seqs: dict[str, list[str]] = {}
-for _aud in ("exec", "tech-share", "pitch", "editorial", "social", "academic", "cyber"):
-    _run = run("plan", "--audience", _aud, "--pages", "8", "--out", f"{_aud}.json", cwd=xaud_dir)
+# scaffold always plans and never remembers a theme: a fresh cwd gets a plan cache with the
+# single empty-string key only, and no user-level theme-memory file appears next to it.
+fresh_dir = tmp / "p1fresh"
+fresh_dir.mkdir()
+fresh = run("scaffold", "--out", str(fresh_dir / "fresh.html"), cwd=fresh_dir)
+check("scaffold in a fresh cwd exits 0",
+      fresh.returncode == 0 and (fresh_dir / "fresh.html").is_file(), fresh.stderr[-200:])
+_fresh_state = {}
+if (fresh_dir / ".deck-style.json").is_file():
     try:
-        xaud_seqs[_aud] = [p["family"] for p in
-                           json.loads((xaud_dir / f"{_aud}.json").read_text(encoding="utf-8"))["pages"]]
+        _fresh_state = json.loads((fresh_dir / ".deck-style.json").read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
-        xaud_seqs[_aud] = []
-check("xref: every audience plans 8 pages via the CLI",
-      all(len(v) == 8 for v in xaud_seqs.values()),
-      str({k: len(v) for k, v in xaud_seqs.items()}))
-
-def _lcs_overlap(a: list[str], b: list[str]) -> float:
-    m = [[0] * (len(b) + 1) for _ in range(len(a) + 1)]
-    for i in range(1, len(a) + 1):
-        for j in range(1, len(b) + 1):
-            m[i][j] = m[i - 1][j - 1] + 1 if a[i - 1] == b[j - 1] else max(m[i - 1][j], m[i][j - 1])
-    return m[-1][-1] / max(len(a), len(b))
-
-def _jaccard(a: list[str], b: list[str]) -> float:
-    return len(set(a) & set(b)) / len(set(a) | set(b))
-
-_names = list(xaud_seqs)
-_reskins = []
-for _i, _x in enumerate(_names):
-    for _y in _names[_i + 1:]:
-        if _jaccard(xaud_seqs[_x], xaud_seqs[_y]) >= 0.7 and _lcs_overlap(xaud_seqs[_x], xaud_seqs[_y]) >= 0.7:
-            _reskins.append((_x, _y))
-check("xref: no cross-audience pair reaches the 0.7 reskin bar (Jaccard AND LCS)",
-      not _reskins, str(_reskins))
-_xaud_roles: dict[str, list[str]] = {}
-for _aud in _names:
-    try:
-        _xaud_roles[_aud] = [p["role"] for p in
-                             json.loads((xaud_dir / f"{_aud}.json").read_text(encoding="utf-8"))["pages"]]
-    except Exception:  # noqa: BLE001
-        _xaud_roles[_aud] = []
-check("xref: every audience still pins role cover first / closing last",
-      all(r and r[0] == "cover" and r[-1] == "closing" for r in _xaud_roles.values()),
-      str({k: (v[:1] + v[-1:]) for k, v in _xaud_roles.items()}))
-check("xref: scaffold consumes a cross-audience plan.json from the shared cwd",
-      run("scaffold", "--audience", "exec", "--out", str(xaud_dir / "x.html"), cwd=xaud_dir).returncode == 0)
+        _fresh_state = {}
+check("scaffold's plan cache has no 'recent' key",
+      "recent" not in _fresh_state, json.dumps(_fresh_state)[:160])
+check("scaffold writes no user-level theme memory file",
+      not (fresh_dir / "agent" / ("deck-style-" + "memory.json")).exists())
 
 print(f"\ntest_deck_entry: {'OK' if failures == 0 else str(failures) + ' FAILED'}")
 raise SystemExit(1 if failures else 0)

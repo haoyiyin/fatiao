@@ -1,10 +1,12 @@
-// familyTools.ts — capability-driven registration layer for the six desktop
-// tool families (windowsOps / file / clipboard / systemNotify / browser / web).
+// familyTools.ts — capability-driven registration layer for the seven desktop
+// tool families (windowsOps / file / clipboard / systemNotify / browser / web / deck).
 //
 // Declarations come from the OWNER pack's tools.json (kind 'desktop',
-// target === name); the host executor module for each family is dynamically
-// imported and its ToolDefs bound to the declared names. syncFamilyRegistrations
-// is an idempotent diff against the shared registry.
+// target === name), or — for the families listed in SKILL_FAMILY_DIRS — from a
+// BUNDLED, READ-ONLY skill directory (resources/skills/<slug>/tools.json) gated
+// by that skill's enabled state. The host executor module for each family is
+// dynamically imported and its ToolDefs bound to the declared names.
+// syncFamilyRegistrations is an idempotent diff against the shared registry.
 
 import { existsSync, readFileSync } from 'fs'
 import { dirname, join, resolve } from 'path'
@@ -18,22 +20,35 @@ import type { ToolRisk } from '../agent/types'
 // activePackBackends is cycle-free here (hostBridge → pluginManifest only); used
 // to read the windows pack backend's registered tool handlers for overlay.
 import { activePackBackends } from '../plugins/hostBridge'
+import { listSkills } from '../skillsStore'
 
-// The six families this layer owns. FamilyCap ⊂ CapabilityKey; scoped so the
+// The seven families this layer owns. FamilyCap ⊂ CapabilityKey; scoped so the
 // owner table is total without listing every (unrelated) manifest capability.
-type FamilyCap = 'windowsOps' | 'file' | 'clipboard' | 'systemNotify' | 'browser' | 'web'
+type FamilyCap = 'windowsOps' | 'file' | 'clipboard' | 'systemNotify' | 'browser' | 'web' | 'deck'
 
-// Seed-layout pack dir names (resources/plugins/<slug>). Used ONLY as the
-// pre-dataRoot fallback for enumerating the bundled seed layout (readFamilyDeclsFromRoot,
-// registerFamilyToolsForTest) — NOT a runtime owner map. At runtime the owner is
-// derived from pack manifests via resolveFamilyOwners.
-const SEED_FAMILY_DIRS: Record<FamilyCap, string> = {
+// Seed-layout pack dir names (resources/plugins/<slug>) for the PACK-owned
+// families. Skill-owned families (SKILL_FAMILY_DIRS) live under resources/skills
+// instead and are resolved from there — no pack dir for them.
+const SEED_FAMILY_DIRS: Record<Exclude<FamilyCap, 'deck'>, string> = {
   windowsOps: 'windows',
   file: 'file',
   clipboard: 'clipboard',
   systemNotify: 'notify',
   browser: 'browser',
   web: 'web',
+}
+
+// Families whose declaration lives in a bundled SKILL instead of a pack:
+// resources/skills/<slug>/tools.json. The gate is that skill's ENABLED state in
+// the data root (skillsStore.listSkills — the same reader skill.setEnabled
+// writes), so disabling/removing the skill unregisters the family.
+//
+// TRUST BOUNDARY (critical): the manifest is read ONLY from the read-only
+// bundled seed root (findBundledSkillRoot). It must NEVER be read from
+// <dataRoot>/agent/skills — the agent can write there, and a writable manifest
+// could grant the agent host tools.
+const SKILL_FAMILY_DIRS: Partial<Record<FamilyCap, string>> = {
+  deck: 'fatiao-slides',
 }
 
 // A family's owner is the ENABLED plugin whose manifest declares the
@@ -49,6 +64,9 @@ function resolveFamilyOwners(dataRoot: string): Record<FamilyCap, string | null>
     .sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))
   for (const { slug, capabilities } of rows) {
     for (const cap of FAMILY_ORDER) {
+      // Skill-declared families have exactly one owner, the bundled skill; a
+      // pack must never own them (see SKILL_FAMILY_DIRS / readFamilyDecls).
+      if (SKILL_FAMILY_DIRS[cap]) continue
       if (out[cap]) continue
       const v = (capabilities as Record<string, unknown>)[cap]
       if (v === undefined || v === null) continue
@@ -62,14 +80,34 @@ function resolveFamilyOwners(dataRoot: string): Record<FamilyCap, string | null>
   return out
 }
 
-// Pre-dataRoot owner map for the test-only escape hatch (no manifest scan).
-function seedFamilyOwners(): Record<FamilyCap, string | null> {
-  const out = {} as Record<FamilyCap, string | null>
-  for (const cap of FAMILY_ORDER) out[cap] = SEED_FAMILY_DIRS[cap]
+// Skill-declared families are owned by the bundled skill dir listed in
+// SKILL_FAMILY_DIRS, gated on that skill being ENABLED in the data root. No
+// second enablement source: listSkills is what skill.setEnabled mutates. An
+// absent / disabled / removed skill yields no owner → the family is closed
+// (fail-closed). Pack declarations cannot reopen a SKILL_FAMILY_DIRS cap.
+function resolveSkillFamilyOwners(dataRoot: string): Partial<Record<FamilyCap, string>> {
+  const out: Partial<Record<FamilyCap, string>> = {}
+  const caps = Object.keys(SKILL_FAMILY_DIRS) as FamilyCap[]
+  if (caps.length === 0) return out
+  const enabled = new Set(listSkills(dataRoot).filter((r) => r.enabled).map((r) => r.slug))
+  for (const cap of caps) {
+    const dir = SKILL_FAMILY_DIRS[cap]
+    if (dir && enabled.has(dir)) out[cap] = dir
+  }
   return out
 }
 
-const FAMILY_ORDER: FamilyCap[] = ['windowsOps', 'file', 'clipboard', 'systemNotify', 'browser', 'web']
+// Pre-dataRoot owner map for the test-only escape hatch (no manifest scan).
+function seedFamilyOwners(): Record<FamilyCap, string | null> {
+  const out = {} as Record<FamilyCap, string | null>
+  for (const cap of FAMILY_ORDER) {
+    out[cap] =
+      SKILL_FAMILY_DIRS[cap] ?? SEED_FAMILY_DIRS[cap as Exclude<FamilyCap, 'deck'>] ?? null
+  }
+  return out
+}
+
+const FAMILY_ORDER: FamilyCap[] = ['windowsOps', 'file', 'clipboard', 'systemNotify', 'browser', 'web', 'deck']
 
 export type FamilyDecl = {
   name: string
@@ -130,6 +168,7 @@ const FAMILY_NAMESPACE: Record<FamilyCap, RegExp> = {
   systemNotify: SYSTEM_NOTIFY_FAMILY,
   browser: /^browser\./,
   web: /^web\./,
+  deck: /^deck\./,
 }
 
 // Decls shared by the data-root reader (readFamilyDecls) and the test-only
@@ -160,7 +199,7 @@ function toFamilyDecls(specs: PluginToolSpec[], cap: FamilyCap): FamilyDecl[] {
 /**
  * Locate the bundled seed pack root (resources/plugins) without a dataRoot.
  * Mirrors seedPlugins.findPluginSeedRoot's candidate walk so the @test-only
- * registerFamilyToolsForTest can read the six owner packs directly. Returns
+ * registerFamilyToolsForTest can read the seven owner packs directly. Returns
  * null when no root with a known owner pack is found — fail-closed.
  */
 function findBundledPackRoot(): string | null {
@@ -202,10 +241,75 @@ function findBundledPackRoot(): string | null {
   return null
 }
 
+// Cached so the candidate walk runs once per process. undefined = not probed
+// yet; null = probed and not found (fail-closed).
+let bundledSkillRootCache: string | null | undefined
+
+/**
+ * Locate the bundled seed SKILL root (resources/skills) without a dataRoot.
+ * Anchored on every skill family owner's SKILL.md so a random directory named
+ * "skills" cannot pass. This is the ONLY root a skill-family declaration may be
+ * read from (see SKILL_FAMILY_DIRS). Returns null — fail-closed — when no such
+ * root is found.
+ */
+function findBundledSkillRoot(): string | null {
+  if (bundledSkillRootCache !== undefined) return bundledSkillRootCache
+  const anchors = Object.values(SKILL_FAMILY_DIRS).filter((s): s is string => !!s)
+  if (anchors.length === 0) {
+    bundledSkillRootCache = null
+    return null
+  }
+  const candidates: string[] = []
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { app } = require('electron') as typeof import('electron')
+    if (app?.isPackaged && typeof process.resourcesPath === 'string') {
+      candidates.push(join(process.resourcesPath, 'skills'))
+    }
+    if (typeof app?.getAppPath === 'function') {
+      candidates.push(join(app.getAppPath(), 'resources', 'skills'))
+    }
+  } catch {
+    // electron not available (or ESM context where require is undefined)
+  }
+  let selfDir: string | null = null
+  try {
+    selfDir = dirname(fileURLToPath(import.meta.url))
+  } catch {
+    selfDir = null
+  }
+  for (const base of [process.cwd(), selfDir ?? null].filter((x): x is string => !!x)) {
+    let cur = resolve(base)
+    for (let i = 0; i < 12; i++) {
+      candidates.push(join(cur, 'resources', 'skills'))
+      candidates.push(join(cur, '..', 'resources', 'skills'))
+      const parent = resolve(cur, '..')
+      if (parent === cur) break
+      cur = parent
+    }
+  }
+  for (const raw of candidates) {
+    const p = resolve(raw)
+    if (anchors.every((a) => existsSync(join(p, a, 'SKILL.md')))) {
+      bundledSkillRootCache = p
+      return p
+    }
+  }
+  bundledSkillRootCache = null
+  return null
+}
+
 function readFamilyDeclsFromRoot(packRoot: string): FamilyDecl[] {
   const out: FamilyDecl[] = []
+  // Skill-declared families live one level over: resources/skills/<slug>/tools.json.
+  const skillRoot = resolve(join(packRoot, '..', 'skills'))
   for (const cap of FAMILY_ORDER) {
-    out.push(...toFamilyDecls(readFamilySpecsAt(packRoot, SEED_FAMILY_DIRS[cap]), cap))
+    const skillOwner = SKILL_FAMILY_DIRS[cap]
+    if (skillOwner) {
+      out.push(...toFamilyDecls(readFamilySpecsAt(skillRoot, skillOwner), cap))
+      continue
+    }
+    out.push(...toFamilyDecls(readFamilySpecsAt(packRoot, SEED_FAMILY_DIRS[cap as Exclude<FamilyCap, 'deck'>]), cap))
   }
   return out
 }
@@ -213,7 +317,21 @@ function readFamilyDeclsFromRoot(packRoot: string): FamilyDecl[] {
 export function readFamilyDecls(dataRoot: string): FamilyDecl[] {
   const out: FamilyDecl[] = []
   const owners = resolveFamilyOwners(dataRoot)
+  const skillOwners = resolveSkillFamilyOwners(dataRoot)
+  const skillRoot = Object.keys(skillOwners).length > 0 ? findBundledSkillRoot() : null
   for (const cap of FAMILY_ORDER) {
+    // Skill-declared caps are owned ONLY by the bundled skill. A pack declaring
+    // the same capability must NOT reopen the family when the skill is
+    // disabled/absent — so this branch never falls through to the pack owner.
+    if (SKILL_FAMILY_DIRS[cap]) {
+      const skillOwner = skillOwners[cap]
+      // TRUST BOUNDARY: bundled read-only seed only — never the agent-writable
+      // data-root skill copy. A missing seed root closes the family.
+      if (skillOwner && skillRoot) {
+        out.push(...toFamilyDecls(readFamilySpecsAt(skillRoot, skillOwner), cap))
+      }
+      continue
+    }
     const owner = owners[cap]
     // Owner present ⇒ an enabled pack declares the family capability; both the
     // capability gate and the owner-present+enabled gate collapse into this.
@@ -357,6 +475,11 @@ async function loadFamilyExecutors(
       }
     }
   }
+  if (needs((n) => n.startsWith('deck.'))) {
+    // Host-only executor (no pack backend overlay): the deck engine lives in main.
+    const m = await import('./deckTools')
+    addAll(m.DECK_TOOLS)
+  }
   return map
 }
 
@@ -416,9 +539,9 @@ async function doSyncFamilyRegistrations(dataRoot: string): Promise<void> {
 }
 
 /**
- * @test-only — full-surface escape hatch for E2E harnesses that need all six
+ * @test-only — full-surface escape hatch for E2E harnesses that need all seven
  * families' tools without seeding a dataRoot. Reads the declared tools
- * straight from the bundled seed root's six owner packs, bypassing the
+ * straight from the bundled seed root's seven owner packs, bypassing the
  * capability and owner-enable gates (fail-open by design, test only).
  * Idempotent: already-registered names are skipped, so it can be layered on
  * top of another registration call.

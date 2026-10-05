@@ -13,7 +13,7 @@ Subcommands
     stats                      catalog counts the docs quote
     themes                     theme names, sorted
     layouts                    composition families first, then the other layouts
-    scaffold --audience K      starter deck  (--theme / --layout / --out)
+    scaffold                   starter deck  (--theme / --layout / --out)
     fit ...                    slot contracts: list / report / validate (slotfit.py)
     lint FILE... [--json]      H1-H7 gate (--fix-plan for a repair list)
     inline FILE                inline local image refs as data URLs
@@ -843,8 +843,6 @@ def cmd_scaffold(args: argparse.Namespace) -> int:
     rest: list[str] = []
     if args.theme:
         rest += ["--theme", args.theme]
-    if args.audience:
-        rest += ["--audience", args.audience]
     if args.layout:
         rest += ["--layout", args.layout]
     if getattr(args, "plan", None):
@@ -1248,7 +1246,6 @@ def main() -> None:
     sub.add_parser("layouts")
     p_sc = sub.add_parser("scaffold")
     p_sc.add_argument("--theme")
-    p_sc.add_argument("--audience")
     p_sc.add_argument("--layout")
     p_sc.add_argument("--plan", type=Path, help="consume a plan.json written by `plan`")
     p_sc.add_argument("--variant", help="deck variant: editorial / brutalist / soft / paper / boardroom / signal")
@@ -1281,7 +1278,7 @@ def main() -> None:
     p_pg.add_argument("--out", type=Path, help="output path (default: <stem>.pages.html)")
     p_pg.add_argument("--in-place", action="store_true", help="overwrite the input file")
     for name, help_text in (
-        ("plan", "plan the page sequence: --audience X [--pages N] [--out plan.json] [--seed N] (assemble_deck.py)"),
+        ("plan", "plan the page sequence: [--pages N] [--out plan.json] [--seed N] (assemble_deck.py)"),
         ("fit", "slot contracts: list / report / validate (slotfit.py)"),
         ("review", "render / record / finalize delivery gate (review.py)"),
         ("emit", "HTML -> block JSON: emit [json] FILE [--measured R] [--out J] (deckjson.py)"),

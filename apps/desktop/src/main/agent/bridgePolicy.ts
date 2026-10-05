@@ -51,16 +51,6 @@ export const STAGE1_FREE_TOOLS = [
   'plugin.setEnabled',
   'plugin.remove',
   'artifact.import',
-  // Host deck engine (L1): status / scaffold / check / render / finalize. Registered by
-  // tools/deckTools.ts; risk 'none'. Bridged so the sandbox worker seat can call them too.
-  'deck.status',
-  'deck.scaffold',
-  'deck.check',
-  'deck.render',
-  'deck.finalize',
-  // Picker (theme categories + cover previews), added with the theme-picker change.
-  'deck.themes',
-  'deck.preview',
 ] as const
 
 /** Stage-2: empty — hook point, no tool currently gated. */
@@ -71,12 +61,13 @@ export const STAGE3_GATED_TOOLS = [] as const
 
 // ── Capability-gated desktop families (declared via familyTools) ──
 //
-// The six desktop tool families are no longer statically staged. Their names
-// come from familyTools.readFamilyDecls(dataRoot) — each owner pack's
-// tools.json (kind 'desktop', target === name) plus its capability gate. A
-// name exists in the family set only when the owning capability is ON and the
-// owner pack is enabled on disk, so gating is fail-closed: OFF → name absent
-// → deny.
+// The seven desktop tool families are no longer statically staged. Their names
+// come from familyTools.readFamilyDecls(dataRoot) — each owner's tools.json
+// (kind 'desktop', target === name) plus its gate. Six families are owned by an
+// enabled pack; the slides family (deck) is owned by the bundled fatiao-slides
+// skill (read-only seed), gated by that skill being enabled. A name exists in
+// the family set only when the owner is enabled, so gating is fail-closed:
+// disabled → name absent → deny.
 
 let currentDataRoot: string | undefined = process.env.FATIAO_DATA_ROOT ?? undefined
 

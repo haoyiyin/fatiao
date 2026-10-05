@@ -4,7 +4,7 @@
  *   node apps/desktop/src/main/tools/bridgedRegistry.selfcheck.mjs
  *
  * Locks the bridge↔registry contract: every name bridgePolicy bridges
- * (allBridgedRegistryNames → the static STAGE1_FREE_TOOLS six) must resolve via
+ * (allBridgedRegistryNames → the static STAGE1_FREE_TOOLS seven) must resolve via
  * the shared tool registry getTool(). Catches the f91c405 regression where the
  * static host tools left the production boot path entirely.
  *
@@ -52,14 +52,11 @@ registerHooks({
 const { registerSkillTools, SKILL_TOOL_NAMES } = await import('./skillTools.ts')
 const { registerPluginTools, PLUGIN_TOOL_NAMES } = await import('./pluginTools.ts')
 const { registerArtifactImportTools, ARTIFACT_IMPORT_TOOL_NAMES } = await import('./artifactImportTools.ts')
-// Importing deckTools.ts registers the deck.* ToolDefs (side effect), so the
-// registry-completeness assertions below can see them.
-const { DECK_TOOL_NAMES } = await import('./deckTools.ts')
 const { getTool, unregister } = await import('./registry.ts')
 const { STAGE1_FREE_TOOLS, assertBridgedRegistryComplete } = await import('../agent/bridgePolicy.ts')
 
 // Empty temp dataRoot → no enabled owner packs → family set empty → the bridged
-// set collapses to the static six. Passed explicitly so the module-level
+// set collapses to the static seven. Passed explicitly so the module-level
 // FATIAO_DATA_ROOT never leaks in.
 const tmp = mkdtempSync(join(tmpdir(), 'fatiao-bridged-registry-'))
 
@@ -74,12 +71,12 @@ function check(name, cond) {
 
 // a. STAGE1_FREE_TOOLS ≡ union(SKILL_TOOL_NAMES, PLUGIN_TOOL_NAMES, ARTIFACT_IMPORT_TOOL_NAMES), both ways.
 const staticSet = new Set(STAGE1_FREE_TOOLS)
-const regSet = new Set([...SKILL_TOOL_NAMES, ...PLUGIN_TOOL_NAMES, ...ARTIFACT_IMPORT_TOOL_NAMES, ...DECK_TOOL_NAMES])
+const regSet = new Set([...SKILL_TOOL_NAMES, ...PLUGIN_TOOL_NAMES, ...ARTIFACT_IMPORT_TOOL_NAMES])
 const onlyStatic = STAGE1_FREE_TOOLS.filter((n) => !regSet.has(n))
 const onlyReg = [...regSet].filter((n) => !staticSet.has(n))
 check(
-  `STAGE1_FREE_TOOLS has ${7 + DECK_TOOL_NAMES.length} static host tools (7 skill/plugin/artifact + ${DECK_TOOL_NAMES.length} deck.*)`,
-  STAGE1_FREE_TOOLS.length === 7 + DECK_TOOL_NAMES.length,
+  'STAGE1_FREE_TOOLS has 7 static host tools (skill/plugin/artifact)',
+  STAGE1_FREE_TOOLS.length === 7,
 )
 check(
   'every STAGE1_FREE_TOOLS name is a registered skill/plugin tool (missing: ' + onlyStatic.join(', ') + ')',

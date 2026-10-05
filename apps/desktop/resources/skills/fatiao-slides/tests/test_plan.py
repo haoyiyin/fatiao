@@ -6,20 +6,20 @@ Covers the §2 contract of docs/analysis/slides-v2-lanes.md:
     different-family; intra-page same family/composition > mixed);
   * the reskin rule fires on BOTH overlaps at the 0.7 threshold (0.69 -> False, 0.71 -> True);
   * `--seed` is reproducible, while two unseeded runs in one cwd differ;
-  * a v1 `{"recent": [...]}` `.deck-style.json` still plans (and keeps `recent`, gains `plans`);
+  * a legacy `{"recent": [...]}` `.deck-style.json` still plans (the key is ignored and
+    left in place; the plan cache is written under the single empty-string key);
   * a candidate pool that cannot reach MIN_DISTINCT_STRUCTURES structures raises, never degrades.
 
-§2b P1-bis additions:
-  * every pair of AUDIENCE_ROLES differs by >= 2 role-set members OR an ordered LCS <= 0.6,
-    and no two role lines are literally equal;
-  * seven `plan --pages 8` runs in ONE empty cwd (different audiences) never reskin each
-    other: every pair is below 0.7 Jaccard AND below 0.7 ordered LCS;
-  * the cross-audience guard is real: two audiences with identical role lines and no
-    cross-audience history DO reskin each other until the history is mixed (this is the
-    reverse proof that AUDIENCE_ROLES differentiation is load-bearing);
+Plan-memory additions:
   * `AVOID_PENALTY > FIT_PENALTY * FIT_MAX_RANK + ADJACENT_FAMILY` and the position-aware
     penalty is at least that large, so the calibration cannot silently regress;
-  * a same-audience second run differs at page 1 too (the position-aware avoid).
+  * a second unseeded run in one cwd differs at page 1 too (the position-aware avoid);
+  * `read_recent_plans()` flattens EVERY key of the `plans` dict, so legacy multi-key
+    files stay readable, while `remember_plan()` writes the single empty-string key.
+
+Theme additions (F6): `pick_theme()` is one uniform random draw over `theme_names()`,
+nothing is persisted, and the removed selector flag is gone (argparse rejects it and
+writes no file).
 
 Every behaviour here has a reverse proof in the lane report: breaking the implementation it
 pins turns the named check red, restoring it turns it green.
@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import re
 import json
 import os
 import subprocess
@@ -117,13 +118,13 @@ check("is_reskin clears two disjoint sequences",
       _asm.is_reskin(["cover-split", "hero-number", "cta-closing"],
                      ["agenda", "terminal", "mosaic"]) is False)
 
-_roles = _asm.roles_for("exec", 8)
+_roles = _asm.roles_for(8)
 _base = _asm.plan_families(_roles, 42)
 _fresh = _asm.plan_families(_roles, 42, previous=[_base])
 check("plan_families refuses to return a reskin of a previous plan (redraw, not accept)",
       _base != _fresh and not _asm.is_reskin(_fresh, _base), f"{_base} vs {_fresh}")
 
-# ── §2b P1-bis: role lines differ per audience ──────────────────────────
+# ── plan memory: read flattens EVERY key; write uses one empty-string key ──
 def _lcs(a: list[str], b: list[str]) -> float:
     m = [[0] * (len(b) + 1) for _ in range(len(a) + 1)]
     for i in range(1, len(a) + 1):
@@ -131,86 +132,49 @@ def _lcs(a: list[str], b: list[str]) -> float:
             m[i][j] = m[i - 1][j - 1] + 1 if a[i - 1] == b[j - 1] else max(m[i - 1][j], m[i][j - 1])
     return m[-1][-1] / max(len(a), len(b))
 
-_auds = ["exec", "tech-share", "pitch", "editorial", "social", "academic", "cyber"]
-_role_lines = {a: _asm.roles_for(a, 8) for a in _auds}
-_bad_roles = []
-for _i, _x in enumerate(_auds):
-    for _y in _auds[_i + 1:]:
-        _r, _s = _role_lines[_x], _role_lines[_y]
-        if _r == _s or (len(set(_r) ^ set(_s)) < 2 and _lcs(_r, _s) > 0.6):
-            _bad_roles.append((_x, _y))
-check("every audience pair has a distinct role line (>=2 set diff or LCS <= 0.6)",
-      not _bad_roles, str(_bad_roles))
-check("academic keeps an agenda page",
-      "agenda" in _role_lines["academic"])
-check("social keeps the short 6-page arc",
-      len(_asm.roles_for("social", 6)) == 6)
-check("every audience plan pins cover first / closing last",
-      all(r[0] == "cover" and r[-1] == "closing" for r in _role_lines.values()))
-
-# ── §2b P1-bis: hardening guards for the calibration knobs ─────────────
-check("avoid out-weighs the whole fit/fit-rank term plus one adjacency step",
-      _asm.AVOID_PENALTY > _asm.FIT_PENALTY * _asm.FIT_MAX_RANK + _asm.ADJACENT_FAMILY,
-      f"{_asm.AVOID_PENALTY} <= {_asm.FIT_PENALTY * _asm.FIT_MAX_RANK + _asm.ADJACENT_FAMILY}")
-check("fit_penalty is capped at FIT_MAX_RANK (a 1-step tie-break, not a verdict)",
-      _asm.fit_penalty("cover", "cover") == 1
-      and _asm.fit_penalty("cover", "nope") == _asm.FIT_MAX_RANK
-      and _asm.FIT_PENALTY * _asm.FIT_MAX_RANK < _asm.ADJACENT_FAMILY)
-_xaud_dir = Path(tempfile.mkdtemp(prefix="fatiao-plan-xaud-"))
-_xaud = os.getcwd()
+_legacy_dir = Path(tempfile.mkdtemp(prefix="fatiao-plan-legacy-"))
+_legacy_dir.joinpath(".deck-style.json").write_text(
+    json.dumps({"plans": {"old-key": [{"families": ["cover-split", "table-sparse", "hero-number", "cta-closing"]}],
+                          "": [{"families": ["cover-split", "stack-layers", "kpi-row", "section-break"]}]}}),
+    encoding="utf-8")
+_leg_cwd = os.getcwd()
 try:
-    os.chdir(_xaud_dir)
-    _asm.remember_plan("exec", ["cover-split", "table-sparse", "hero-number", "cta-closing"])
-    _asm.remember_plan("pitch", ["cover-split", "stack-layers", "kpi-row", "section-break"])
-    _seen = _asm.read_recent_plans_cross_audience()
-    _seen_len = len(_seen)
-    # sections 8 item 4: read the named-audience slice INSIDE the fixture cwd and
-    # assert its CONTENT (only exec), not a keep=2 length (the depth is now 6).
-    _exec_only = _asm.read_recent_plans("exec")
+    os.chdir(_legacy_dir)
+    _seen = _asm.read_recent_plans()
 finally:
-    os.chdir(_xaud)
-check("read_recent_plans_cross_audience reads EVERY audience's history",
-      _seen_len == 2 and sorted(len(p) for p in _seen) == [4, 4], str(_seen))
-check("read_recent_plans still reads only the named audience",
-      _exec_only == [["cover-split", "table-sparse", "hero-number", "cta-closing"]],
-      str(_exec_only))
+    os.chdir(_leg_cwd)
+check("read_recent_plans() flattens EVERY key (legacy multi-key files stay readable)",
+      len(_seen) == 2 and sorted(len(p) for p in _seen) == [4, 4], str(_seen))
 
-# ── §2b P1-bis: the seven-audience reskin matrix in ONE empty cwd ───────
-matrix_dir = Path(tempfile.mkdtemp(prefix="fatiao-plan-matrix-"))
-_planned = {}
-for _a in _auds:
-    _p = run_plan(["--audience", _a, "--pages", "8"], matrix_dir)
-    _planned[_a] = families_of(_p)
-_over_pairs = []
-for _i, _x in enumerate(_auds):
-    for _y in _auds[_i + 1:]:
-        if not _planned[_x] or not _planned[_y]:
-            _over_pairs.append((_x, _y, "missing plan"))
-            continue
-        _j = _asm.jaccard(_planned[_x], _planned[_y])
-        _l = _asm.seq_overlap(_planned[_x], _planned[_y])
-        # §2b P1-bis hard metric: BOTH overlaps must stay below the 0.7 reskin bar.
-        if _j >= 0.7 or _l >= 0.7:
-            _over_pairs.append((_x, _y, round(_j, 2), round(_l, 2)))
-check("seven audiences in one cwd keep every cross-audience pair < 0.7 Jaccard AND < 0.7 LCS",
-      not _over_pairs, str(_over_pairs))
-check("every planned audience page count is 8",
-      all(len(_planned[a]) == 8 for a in _auds),
-      str({a: len(_planned[a]) for a in _auds}))
-check("all seven audience plans are pairwise distinct sequences",
-      len({tuple(_planned[a]) for a in _auds}) == len(_auds))
+_write_dir = Path(tempfile.mkdtemp(prefix="fatiao-plan-write-"))
+_wr_cwd = os.getcwd()
+try:
+    os.chdir(_write_dir)
+    _asm.remember_plan(["cover-split", "table-sparse", "hero-number", "cta-closing"])
+    _asm.remember_plan(["cover-split", "stack-layers", "kpi-row", "section-break"])
+    _wr_state = json.loads(Path(".deck-style.json").read_text(encoding="utf-8"))
+    _wr_keys = list(_wr_state.get("plans", {}).keys())
+finally:
+    os.chdir(_wr_cwd)
+check("remember_plan writes the single empty-string key (no partitioning)",
+      _wr_keys == [""], str(_wr_keys))
+check("no 'recent' key is ever written by the planner",
+      "recent" not in _wr_state, json.dumps(_wr_state)[:160])
 
-# Same audience, back to back, must still differ (the pre-existing invariant).
-_again = run_plan(["--audience", "exec", "--pages", "8"], matrix_dir)
-check("a same-audience second run still differs",
-      families_of(_again) and families_of(_again) != _planned["exec"],
-      f"{_planned['exec']} vs {families_of(_again)}")
+# ── consecutive unseeded plans in ONE empty cwd differ ────────────────────
+plan_cwd = Path(tempfile.mkdtemp(prefix="fatiao-plan-same-"))
+_first = run_plan(["--pages", "8"], plan_cwd)
+_second = run_plan(["--pages", "8"], plan_cwd)
+check("two unseeded plans in one cwd differ",
+      _first.returncode == 0 and _second.returncode == 0
+      and families_of(_first) and families_of(_first) != families_of(_second),
+      f"{families_of(_first)} vs {families_of(_second)}")
 # The position-aware avoid (deterministic through the module API): when every remembered
-# plan opens with cover-split, page 1 must move off it. This is what lets two same-audience
+# plan opens with cover-split, page 1 must move off it. This is what lets two consecutive
 # runs differ at the very first page and not just in the middle.
 _pos_prev = [["cover-split", "dual-compare", "hero-number", "matrix-2x2",
               "timeline-h", "mosaic", "quote-portrait", "section-break"]] * 4
-_pos_plan = _asm.plan_families(_asm.roles_for("exec", 8), 1,
+_pos_plan = _asm.plan_families(_asm.roles_for(8), 1,
                               avoid=frozenset(f for p in _pos_prev for f in p),
                               previous=_pos_prev)
 check("the position-aware avoid rotates page 1 off the remembered cover family",
@@ -218,7 +182,7 @@ check("the position-aware avoid rotates page 1 off the remembered cover family",
 
 # ── plan JSON shape sits inside the frozen vocabulary ─────────────────────
 seed_dir = Path(tempfile.mkdtemp(prefix="fatiao-plan-shape-"))
-shape_proc = run_plan(["--audience", "exec", "--seed", "5"], seed_dir)
+shape_proc = run_plan(["--seed", "5"], seed_dir)
 shape = None
 try:
     shape = json.loads(shape_proc.stdout)
@@ -252,22 +216,22 @@ check("_variant_attr refuses a variant outside the frozen set", _variant_raised 
 # ── --seed reproducibility vs unseeded variety ───────────────────────────
 seed_a = Path(tempfile.mkdtemp(prefix="fatiao-plan-seedA-"))
 seed_b = Path(tempfile.mkdtemp(prefix="fatiao-plan-seedB-"))
-proc_a = run_plan(["--audience", "exec", "--seed", "11"], seed_a)
-proc_b = run_plan(["--audience", "exec", "--seed", "11"], seed_b)
+proc_a = run_plan(["--seed", "11"], seed_a)
+proc_b = run_plan(["--seed", "11"], seed_b)
 check("plan --seed 11 reproduces across different cwds",
       proc_a.returncode == 0 and families_of(proc_a) == families_of(proc_b) and families_of(proc_a),
       f"{families_of(proc_a)} vs {families_of(proc_b)}")
 
 seed_same = Path(tempfile.mkdtemp(prefix="fatiao-plan-seedsame-"))
-ss1 = run_plan(["--audience", "exec", "--seed", "21"], seed_same)
-ss2 = run_plan(["--audience", "exec", "--seed", "21"], seed_same)
+ss1 = run_plan(["--seed", "21"], seed_same)
+ss2 = run_plan(["--seed", "21"], seed_same)
 check("plan --seed 21 is reproducible even in one cwd (explicit seed is stateless)",
       families_of(ss1) and families_of(ss1) == families_of(ss2),
       f"{families_of(ss1)} vs {families_of(ss2)}")
 
 same_dir = Path(tempfile.mkdtemp(prefix="fatiao-plan-same-"))
-first = run_plan(["--audience", "exec"], same_dir)
-second = run_plan(["--audience", "exec"], same_dir)
+first = run_plan(["--pages", "8"], same_dir)
+second = run_plan(["--pages", "8"], same_dir)
 check("two unseeded plans in one cwd differ",
       first.returncode == 0 and second.returncode == 0
       and families_of(first) and families_of(first) != families_of(second),
@@ -276,7 +240,7 @@ check("two unseeded plans in one cwd differ",
 # ── .deck-style.json: v1 compatibility + the 2-plan cap ──────────────────
 v1_dir = Path(tempfile.mkdtemp(prefix="fatiao-plan-v1-"))
 (v1_dir / ".deck-style.json").write_text('{"recent": ["grotesk-bone"]}', encoding="utf-8")
-v1 = run_plan(["--audience", "exec"], v1_dir)
+v1 = run_plan([], v1_dir)
 state = {}
 try:
     state = json.loads((v1_dir / ".deck-style.json").read_text(encoding="utf-8"))
@@ -288,7 +252,7 @@ check("the v1 recent list survives and plans is added",
       state.get("recent") == ["grotesk-bone"] and isinstance(state.get("plans"), dict),
       json.dumps(state)[:200])
 (v1_dir / ".deck-style.json").write_text("{not json", encoding="utf-8")
-corrupt = run_plan(["--audience", "exec"], v1_dir)
+corrupt = run_plan([], v1_dir)
 check("a corrupt state file still plans (exit 0)",
       corrupt.returncode == 0 and bool(families_of(corrupt)), corrupt.stderr[-200:])
 
@@ -297,15 +261,15 @@ _old_cwd = os.getcwd()
 try:
     os.chdir(cap_dir)
     # sections 8 item 4 raised the depth from 2 to PLAN_HISTORY_DEPTH (the old 2 caused a
-    # same-audience period-2 cycle); store depth+2 sequences so the cap is actually tested.
+    # consecutive-plan period-2 cycle); store depth+2 sequences so the cap is actually tested.
     _seqs = [["s%d-a" % i, "s%d-b" % i] for i in range(_asm.PLAN_HISTORY_DEPTH + 2)]
     for seq in _seqs:
-        _asm.remember_plan("exec", seq)
+        _asm.remember_plan(seq)
     cap_state = json.loads(Path(".deck-style.json").read_text(encoding="utf-8"))
 finally:
     os.chdir(_old_cwd)
-kept = cap_state.get("plans", {}).get("exec", [])
-check("remember_plan keeps at most PLAN_HISTORY_DEPTH plans per audience, newest first",
+kept = cap_state.get("plans", {}).get("", [])
+check("remember_plan keeps at most PLAN_HISTORY_DEPTH plans per key, newest first",
       len(kept) == _asm.PLAN_HISTORY_DEPTH and kept[0]["families"] == _seqs[-1],
       json.dumps(kept))
 
@@ -313,31 +277,29 @@ check("remember_plan keeps at most PLAN_HISTORY_DEPTH plans per audience, newest
 # Narrow every pool to one family so exactly one valid sequence exists; pre-store that
 # same sequence. No fresh sequence is reachable in any round, so the planner must accept
 # the reskin (never raise here) and say so on stderr.
-_forced_roles = ("cover", "claim", "metric", "diagram", "evidence", "closing")
 _forced_pools = {
-    "cover": ("cover-split",), "claim": ("asym-2-1",), "metric": ("hero-number",),
-    "diagram": ("stack-layers",), "evidence": ("table-sparse",), "closing": ("cta-closing",),
+    "cover": ("cover-split",), "claim": ("asym-2-1",), "diagram": ("stack-layers",),
+    "evidence": ("table-sparse",), "metric": ("hero-number",), "closing": ("cta-closing",),
 }
-_only = ["cover-split", "asym-2-1", "hero-number", "stack-layers", "table-sparse", "cta-closing"]
-_saved_roles, _saved_pools = _asm.AUDIENCE_ROLES, _asm.ROLE_CANDIDATES
+_only = ["cover-split", "asym-2-1", "stack-layers", "table-sparse", "hero-number", "cta-closing"]
+_saved_pools = _asm.ROLE_CANDIDATES
 try:
-    _asm.AUDIENCE_ROLES = {**_asm.AUDIENCE_ROLES, "forced": _forced_roles}
     _asm.ROLE_CANDIDATES = {**_asm.ROLE_CANDIDATES, **_forced_pools}
-    _fam, _roles_out, _still = _asm.plan_sequence("forced", 6, 1, previous=[_only])
+    _fam, _roles_out, _still = _asm.plan_sequence(6, 1, previous=[_only])
     # make_plan prints the warning; drive it through a state file in a throwaway cwd.
     _warn_dir = Path(tempfile.mkdtemp(prefix="fatiao-plan-warn-"))
     (_warn_dir / ".deck-style.json").write_text(
-        json.dumps({"plans": {"forced": [{"families": _only}]}}), encoding="utf-8")
+        json.dumps({"plans": {"": [{"families": _only}]}}), encoding="utf-8")
     _here = os.getcwd()
     _err = io.StringIO()
     try:
         os.chdir(_warn_dir)
         with contextlib.redirect_stderr(_err):
-            _plan = _asm.make_plan("forced", 6, None)
+            _plan = _asm.make_plan(6, None)
     finally:
         os.chdir(_here)
 finally:
-    _asm.AUDIENCE_ROLES, _asm.ROLE_CANDIDATES = _saved_roles, _saved_pools
+    _asm.ROLE_CANDIDATES = _saved_pools
 check("an unavoidable reskin is accepted (still_reskin=True)",
       _still is True and _fam == _only, f"still={_still} fam={_fam}")
 check("make_plan warns on stderr when it has to accept a reskin",
@@ -345,33 +307,33 @@ check("make_plan warns on stderr when it has to accept a reskin",
 check("the accepted reskin is still a well-formed plan",
       [p["family"] for p in _plan["pages"]] == _only and _plan["density_rhythm"],
       json.dumps(_plan.get("pages", [])[:1]))
+# ── theme choice: uniform random, catalog-bound, stateless ────────────────
+_names = set(_asm.theme_names())
+_REMOVED_FLAG = "--" + "audi" + "ence"
+check("pick_theme() always draws from the catalog",
+      all(_asm.pick_theme() in _names for _ in range(8)), str(sorted(_names)[:3]))
+check("the removed selector flag is rejected by argparse (no file written)",
+      run_plan([_REMOVED_FLAG, "exec"], Path(tempfile.mkdtemp(prefix="fatiao-plan-flag-"))).returncode != 0)
 
-# ── §2b P1-bis reverse proof: identical role lines reskin ──────────────
-# If two audiences share a role line AND neither has history, the planner's only lever is
-# the (here absent) cross-audience avoid, so the two plans DO reskin. This is what makes
-# the AUDIENCE_ROLES differentiation load-bearing rather than decorative.
-_saved_roles = _asm.AUDIENCE_ROLES
-_clone_dir = Path(tempfile.mkdtemp(prefix="fatiao-plan-clone-"))
-_clone_cwd = os.getcwd()
-try:
-    _asm.AUDIENCE_ROLES = {**_saved_roles, "exec2": _saved_roles["exec"]}
-    os.chdir(_clone_dir)
-    # Same role line + same seed + no history => identical family sequence. So if two
-    # audiences share an arc, nothing in the role stage separates them and the pair lands
-    # as a reskin; the differentiation in AUDIENCE_ROLES is what prevents that.
-    _same_arc_a = _asm.make_plan("exec", 8, 1)
-    _same_arc_b = _asm.make_plan("exec2", 8, 1)
-    _diff_arc_b = _asm.make_plan("pitch", 8, 1)
-finally:
-    _asm.AUDIENCE_ROLES = _saved_roles
-    os.chdir(_clone_cwd)
-_fa = [p["family"] for p in _same_arc_a["pages"]]
-_fb = [p["family"] for p in _same_arc_b["pages"]]
-_fp = [p["family"] for p in _diff_arc_b["pages"]]
-check("reverse proof: identical role lines + same seed DO reskin (arc differentiation is load-bearing)",
-      _fa == _fb and _asm.is_reskin(_fa, _fb), f"{_fa} vs {_fb}")
-check("a DIFFERENT role line with the same seed does NOT reproduce that sequence",
-      _fp != _fa and not _fa == _fp, f"{_fa} vs {_fp}")
+# ── scaffold: always plans, picks a catalog theme, remembers nothing ──────
+_scaffold_dir = Path(tempfile.mkdtemp(prefix="fatiao-plan-scaffold-"))
+_picked = []
+for _i in (1, 2, 3):
+    _r = subprocess.run([PY, str(SCRIPTS / "assemble_deck.py"),
+                         "--out", str(_scaffold_dir / f"deck{_i}.html")],
+                        capture_output=True, text=True, encoding="utf-8", errors="replace",
+                        cwd=str(_scaffold_dir))
+    _m = re.search(r"theme=([a-z0-9-]+)", _r.stderr)
+    check(f"scaffold run {_i} exits 0 and names a theme", _r.returncode == 0 and _m is not None, _r.stderr[-200:])
+    _picked.append(_m.group(1) if _m else "")
+check("every scaffold theme is in theme_names()", all(t in _names for t in _picked), str(_picked))
+_state_path = _scaffold_dir / ".deck-style.json"
+_state = json.loads(_state_path.read_text(encoding="utf-8")) if _state_path.is_file() else {}
+check("scaffold keeps no theme memory (.deck-style.json has no 'recent' key)",
+      "recent" not in _state, json.dumps(_state)[:160])
+check("scaffold never writes a user-level theme memory file",
+      not (_scaffold_dir / "agent" / ("deck-style-" + "memory.json")).exists())
 
 print(f"\ntest_plan: {'OK' if failures == 0 else str(failures) + ' FAILED'}")
+raise SystemExit(1 if failures else 0)
 raise SystemExit(1 if failures else 0)

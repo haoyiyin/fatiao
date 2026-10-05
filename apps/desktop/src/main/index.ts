@@ -37,6 +37,7 @@ import { setSessionsDataRoot } from './session/store'
 import { registerSessionIpc, broadcastReconciledDeletions, broadcastSessionChanged } from './sessionIpc'
 import { startResidentSessionReaper } from './agent/residentSessions'
 import { registerSkillsIpc } from './skillsIpc'
+import { seedDefaultSkills } from './skillsStore'
 import { registerPluginsIpc } from './pluginsIpc'
 import { registerComposerIpc } from './pluginHost/composerIpc'
 import { registerMessageIpc } from './pluginHost/messageIpc'
@@ -676,6 +677,14 @@ function bootstrap(): void {
     // Seed bundled factory plugins to disk FIRST so knowledgeWanted() can read
     // the knowledge pack off disk before the knowledge gate below.
     seedBundledPlugins(dataRoot)
+    // Seed bundled skills too: the skill-declared deck family's gate reads the
+    // skill's enabled state off disk, so it must exist before the family sync
+    // below (registerSkillsIpc seeds again later; idempotent).
+    try {
+      seedDefaultSkills(dataRoot)
+    } catch (err) {
+      console.error('[skills] seedDefaultSkills failed', err)
+    }
     if (knowledgeWanted(dataRoot)) {
       registerKnowledgeTools()
       registerKnowledgeIpc(dataRoot)

@@ -42,20 +42,6 @@ def doc_files() -> list[Path]:
     return [ROOT / "SKILL.md", *sorted((ROOT / "references").glob("*.md"))]
 
 
-def check_audiences(assemble, problems: list[str]) -> int:
-    valid = set(assemble.AUDIENCES)
-    seen: set[str] = set()
-    for doc in doc_files():
-        text = doc.read_text(encoding="utf-8")
-        for m in re.finditer(r"--audience\s+([A-Za-z0-9_.-]+)", text):
-            seen.add(m.group(1))
-    bad = sorted(t for t in seen if t not in valid and not t.startswith("<") and not t.isupper())
-    if bad:
-        problems.append(
-            f"unknown --audience name(s) in docs: {', '.join(bad)} (valid: {', '.join(sorted(valid))})"
-        )
-    return len(seen)
-
 
 def check_script_refs(problems: list[str]) -> int:
     refs: set[str] = set()
@@ -656,7 +642,6 @@ def main() -> int:
     skill_text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
     problems: list[str] = []
     details = {
-        "audience_names": check_audiences(assemble, problems),
         "script_refs": check_script_refs(problems),
         "deck_subcommands": check_deck_subcommands(problems, deck),
         "reference_docs": check_reference_docs(problems, skill_text),

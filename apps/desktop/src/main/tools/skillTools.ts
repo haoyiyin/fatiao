@@ -69,6 +69,12 @@ export const SKILL_TOOLS: ToolDef[] = [
         if (!res.ok) {
           return { ok: false, message: res.message || 'failed' }
         }
+        // Skill enablement gates skill-declared families (e.g. the slides deck
+        // family): re-sync so the family's tools register/unregister at once.
+        void import('./familyTools').then((m) => {
+          m.invalidateFamilyCaches(root)
+          return m.syncFamilyRegistrations(root)
+        }).catch(() => {})
         return { ok: true, value: res.row }
       } catch (err) {
         return {

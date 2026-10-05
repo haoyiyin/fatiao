@@ -102,11 +102,6 @@ async function main() {
   )
   const badCat = themes.deckThemes({ category: 'not-a-category' })
   check('unknown category is rejected (ok:false)', badCat.ok === false)
-  const audRes = themes.deckThemes({ audience: 'cyber' })
-  check(
-    "deck.themes({audience:'cyber'}) surfaces a cyber-neon affinity without hiding categories",
-    audRes.ok === true && (audRes.value.audienceAffinity ?? [])[0] === 'cyber-neon' && (audRes.value.categories ?? []).length >= 8,
-  )
 
   // ── 3. preview HTML contract (buildCoverHtml is pure — always runs) ──────
   const t1 = 'tokyo-night'
@@ -157,6 +152,13 @@ async function main() {
       check(`[${entry.theme}] PNG > 5KB (got ${size})`, size > 5120)
       check(`[${entry.theme}] PNG magic 89504e470d0a1a0a (got ${magic})`, magic === '89504e470d0a1a0a')
       check(`[${entry.theme}] path is workspace-relative`, !/^([a-zA-Z]:)?[\\/]/.test(entry.path))
+    }
+    const evidencePath = joinPath(cwd, themes.PICKER_EVIDENCE_FILE)
+    check('deck.preview records the covers it rendered (H1)', existsSync(evidencePath))
+    if (existsSync(evidencePath)) {
+      const ev = JSON.parse(readFileSync(evidencePath, 'utf8'))
+      check('evidence is {v:1,themes:[...],at:number}', ev.v === 1 && Array.isArray(ev.themes) && typeof ev.at === 'number')
+      check('both previewed slugs are recorded', [t1, t2].every((x) => ev.themes.includes(x)))
     }
   } else {
     skip(

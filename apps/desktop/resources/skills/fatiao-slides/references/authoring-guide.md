@@ -8,13 +8,15 @@ no shell step in the product path, and no Python interpreter or system browser i
 
 Before touching files, clarify:
 
-1. **Audience** — engineers? designers? executives? consumers?
+1. **Who it is for** — engineers? designers? executives? consumers?
 2. **Length** — 5 min lightning? 20 min share? 45 min talk?
 3. **Language** — Chinese, English, bilingual? (Noto Sans SC is preloaded.)
 4. **Format** — on-screen live, PDF export, or a projected talk?
 5. **Tone** — clinical / playful / editorial / cyber?
 
-The audience + tone are what you hand the tool; with no user pick it maps them to a theme.
+The tone is what you read from the request; with a human present you judge the best-fitting theme
+from the catalogue's one-line notes and render its cover so the user can confirm (SKILL.md §Style),
+and only an unattended run lets the engine pick.
 The length maps to the page count. The deliverable is always the same: one fixed-canvas `.html`
 that exports to PDF (one page per screenshot) and PPTX (editable text).
 
@@ -29,23 +31,28 @@ deck.status()
 Then run the picker (SKILL.md §Style) so the user owns the skin and the narrative emphasis,
 while `deck.scaffold` composes the page sequence live from **all 37 families**:
 
+**The fit is your judgement** — read the catalogue's one-line notes and pick the single theme whose note best matches the user's own words; there is no hard-coded word list and no scoring, and you confirm the pick with the user before scaffolding.
+
 ```text
 deck.themes()                              # no argument -> the 9 visual-style categories
 # ask the user which category they want
 deck.themes({ category: "dark-tech" })     # -> that category's themes
-deck.preview({ themes: ["dracula", "tokyo-night"] })   # one 1920×1080 cover PNG per candidate
+deck.preview({ themes: ["aurora", "coral-poster"] })   # one 1920×1080 cover PNG per candidate
 # call artifact.import({ path: <each png>, preferFile: true }) so the user SEES the covers
 # ask which theme they want
-deck.scaffold({ path: "slides.html", brief: "…", audience: "tech-share", pageCount: 8,
-                theme: "dracula", emphasis: "data" })
-→ { path: "slides.html", theme: "dracula", themeReason: "…", themeSource: "explicit",
+deck.scaffold({ path: "slides.html", brief: "…", pageCount: 8,
+                theme: "aurora", emphasis: "data" })
+→ { path: "slides.html", theme: "aurora", themeReason: "…", themeSource: "picker",
     pages: [ { role: "cover", family: "cover-split", headline: "…" }, … ] }
 ```
 
-The **escape hatch** is a user who says "你决定 / 随便 / you pick": skip the picker and call
-`deck.scaffold({ path, brief, audience })` with **no `theme` and no `emphasis`**. **The engine
-then selects from all 86 themes** and from all 37 families, content-first, and returns the theme
-plus the reason — read `themeReason` and put the theme name in the Design Read comment. When the
+The **escape hatch** is a user who says "你决定 / 随便 / you pick": they hand the choice back, so pick
+**one** theme **uniformly at random out of all 86** (`deck.themes` with no argument lists every slug),
+render that one theme's cover with `deck.preview`, `artifact.import` the PNG, build with that slug,
+and say which theme you picked and that they can swap it — it is your pick, not the user's, and you
+say so. Never omit `theme` while a human is present (the
+tool refuses with `E_THEME_NOT_CHOSEN`); only an unattended run may omit it and let the engine pick
+from all 86 themes and all 37 families, returning the reason. When the
 user names a look or a theme, honour it (pin `theme` in the picker, or pass it straight to
 `deck.scaffold`); never hand-edit the inline `<style>` block. `references/themes.md` is the
 catalog; the tool catalog prints all
@@ -144,7 +151,7 @@ than implying the export was checked.
 - Don't ship three equal cards, four equal KPIs, or emoji icons as the page.
 - Don't put the real content only in an animation start state.
 - Don't add more than one new template file unless a genuinely new layout is needed.
-- **Slides carry audience-facing content only.** Never leave briefing text on a page:
+- **Slides carry reader-facing content only.** Never leave briefing text on a page:
   narration cues meant for whoever presents belong in your own notes.
 
 ## Troubleshooting

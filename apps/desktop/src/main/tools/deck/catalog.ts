@@ -1,6 +1,6 @@
 /**
  * deck/catalog — the static catalog L3 reads: the 37 composition families, the
- * theme/audience lines, and the `.deck-style.json` memory (read/write, old-format
+ * theme list and the `.deck-style.json` memory (read/write, old-format
  * tolerant). Pure data + node:fs — no Electron, no Python, no network.
  *
  * The theme list is NOT a constant: it is read from `assets/themes/*.css` so the
@@ -73,45 +73,7 @@ export const FAMILIES: FamilyMeta[] = FAMILY_TABLE.map(([slug, role, density, wh
   when,
 }))
 
-export const AUDIENCES = ['tech-share', 'exec', 'pitch', 'editorial', 'social', 'academic', 'cyber'] as const
-export type Audience = (typeof AUDIENCES)[number]
-
-// Audience -> theme line, same mapping as docs/SKILL.md and assemble_deck.py.
-// Used only to WEIGHT the full 52-theme ranking; every theme stays reachable.
-export const THEME_AUDIENCES: Record<string, string[]> = {
-  'tech-share': ['poster-acid', 'noir-brass', 'dracula', 'gruvbox-dark', 'tokyo-night'],
-  exec: ['grotesk-bone', 'corporate-clean', 'swiss-grid', 'arctic-cool'],
-  pitch: ['pitch-deck-vc', 'japanese-minimal', 'aurora'],
-  editorial: ['editorial-serif', 'magazine-bold', 'japanese-minimal'],
-  social: ['xiaohongshu-white', 'soft-pastel'],
-  academic: ['academic-paper'],
-  cyber: ['terminal-green', 'poster-acid', 'blueprint'],
-}
-
-// No audience: a spread that is deliberately not tokyo-night first (the old
-// fixed default made ~90% of decks tokyo-night).
-export const DEFAULT_ROTATION = [
-  'poster-acid', 'grotesk-bone', 'noir-brass', 'editorial-serif', 'bauhaus',
-  'memphis-pop', 'terminal-green', 'aurora', 'corporate-clean', 'swiss-grid',
-  'magazine-bold', 'arctic-cool', 'dracula', 'tokyo-night',
-]
-
-// Audience -> body-family preference, best first. The planner uses this only as
-// an ordering weight for pages with no stronger content signal; it never removes
-// a family (FAMILIES is appended after these lines, so all 37 stay reachable).
-export const AUDIENCE_FAMILY_ORDER: Record<string, string[]> = {
-  'tech-share': ['code-diff', 'terminal', 'flow-pipeline', 'chart-trend', 'steps-vertical', 'matrix-2x2', 'table-sparse', 'hero-number', 'quote-large', 'section-break', 'timeline-h', 'mosaic', 'kpi-row', 'agenda', 'todo-checklist', 'big-quote', 'comparison', 'process-steps', 'gantt', 'roadmap', 'funnel', 'pyramid', 'mindmap', 'stack-layers', 'dual-compare', 'pros-cons', 'compare-weighted', 'timeline-vertical', 'quote-portrait', 'asym-2-1', 'table', 'bleed-image'],
-  exec: ['matrix-2x2', 'kpi-row', 'table-sparse', 'comparison', 'timeline-h', 'section-break', 'hero-number', 'quote-large', 'agenda', 'table', 'roadmap', 'chart-bars', 'gantt', 'pros-cons', 'stack-layers'],
-  pitch: ['funnel', 'hero-number', 'kpi-row', 'chart-trend', 'dual-compare', 'comparison', 'timeline-h', 'section-break', 'quote-large', 'pyramid', 'matrix-2x2'],
-  editorial: ['asym-2-1', 'quote-large', 'big-quote', 'mosaic', 'bleed-image', 'section-break', 'hero-number', 'quote-portrait', 'chart-trend', 'table-sparse'],
-  social: ['mosaic', 'hero-number', 'big-quote', 'bleed-image', 'quote-large', 'kpi-row', 'section-break'],
-  academic: ['table-sparse', 'chart-trend', 'table', 'matrix-2x2', 'timeline-h', 'comparison', 'kpi-row', 'section-break', 'hero-number'],
-  cyber: ['terminal', 'code-diff', 'flow-pipeline', 'matrix-2x2', 'chart-bars', 'hero-number', 'section-break', 'stack-layers'],
-}
-
 export const DECK_STYLE_FILE = '.deck-style.json'
-/** Recent-theme memory depth (recency demotion). Reachability is tracked separately. */
-export const THEME_RECENCY = 6
 
 export interface DeckStyleState {
   [key: string]: unknown
@@ -192,11 +154,4 @@ export function readAsset(skillRoot: string, ...parts: string[]): string | null 
   } catch {
     return null
   }
-}
-
-/** Deterministic non-negative hash (djb2) used to vary the unweighted tail per audience. */
-export function hash32(input: string): number {
-  let h = 5381
-  for (let i = 0; i < input.length; i++) h = ((h << 5) + h + input.charCodeAt(i)) >>> 0
-  return h >>> 0
 }

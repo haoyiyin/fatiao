@@ -21,6 +21,17 @@ function failure(message: string, fatiaoCode?: string): Err {
   return fatiaoCode ? { ok: false, message, fatiaoCode } : { ok: false, message }
 }
 
+// Skill enable/remove gates skill-declared tool families (the slides deck family
+// is owned by the fatiao-slides skill) — re-sync so registration follows at once.
+function resyncFamilies(dataRoot: string): void {
+  void import('./tools/familyTools')
+    .then((m) => {
+      m.invalidateFamilyCaches(dataRoot)
+      return m.syncFamilyRegistrations(dataRoot)
+    })
+    .catch(() => {})
+}
+
 function formatZodError(err: z.ZodError): string {
   return (err.issues as { path: PropertyKey[]; message: string }[])
     .map((e) => `${e.path.join('.')}: ${e.message}`)
@@ -88,6 +99,7 @@ export function registerSkillsIpc(dataRoot: string): void {
           return failure(formatZodError(parsed.error))
         }
         const result = removeSkill(dataRoot, parsed.data.skillId)
+        if (result.removed) resyncFamilies(dataRoot)
         return success(result)
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err))
@@ -111,6 +123,7 @@ export function registerSkillsIpc(dataRoot: string): void {
           parsed.data.skillId,
           parsed.data.enabled,
         )
+        if (result.ok) resyncFamilies(dataRoot)
         return success(result)
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err))

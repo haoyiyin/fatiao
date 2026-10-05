@@ -1,6 +1,6 @@
 # magazine-issue
 
-An 8-page literary magazine issue: cover with a keyword tag cloud, a manifesto split, eight loosely-held principles, a headline figure with a four-segment breakdown, a five-stop trajectory, a composition chart, a pull quote with three short reads, and a colophon.
+An 8-page literary magazine issue: cover with a tag cloud, a manifesto split, eight loosely-held principles, a headline figure with a four-segment breakdown, a five-stop trajectory, a composition chart, a pull quote with three short reads, and a colophon.
 
 Decomposed from the `editorial-tri-tone` template (beautiful-html-templates): three hex values only — blush pink, golden butter and deep burgundy — with Playfair/Instrument-serif display over Inter body and JetBrains Mono chrome, pills as the universal tag, and a season/issue structure. The source pages that carried placeholder copy were given real editorial copy on the same structure; the real copy (the principle titles, the trajectory milestones) is kept.
 

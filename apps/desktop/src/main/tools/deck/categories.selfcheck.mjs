@@ -7,9 +7,6 @@
  * (`resources/skills/fatiao-slides/assets/themes/*.css`, 52 files):
  *   1. THEME_CATEGORIES covers all 52 slugs — no duplicate, no unknown slug
  *   2. every category is non-empty
- *   3. scoreCategoriesForBrief('做一个黑底科技风的分享') heads with dark-tech
- *      scoreCategoriesForBrief('帮我做小红书的图文') heads with social
- *   4. pure function: same input -> same output (structural equality)
  *   plus: categoryForTheme/themesInCategory round-trip, and a luminance sanity
  *   check that the dark/light split agrees with each theme's real `--bg`.
  *
@@ -109,22 +106,6 @@ check(
   'themesInCategory matches THEME_CATEGORIES',
   categories.THEME_CATEGORIES.every((c) => categories.themesInCategory(c.id).join('|') === c.themes.join('|')),
 )
-
-// ---- 3. brief scoring heads ---------------------------------------------
-const darkPick = categories.scoreCategoriesForBrief('做一个黑底科技风的分享')
-check(`'黑底科技风' head is dark-tech (got ${darkPick[0] && darkPick[0].id})`, darkPick[0]?.id === 'dark-tech')
-const socialPick = categories.scoreCategoriesForBrief('帮我做小红书的图文')
-check(`'小红书图文' head is social (got ${socialPick[0] && socialPick[0].id})`, socialPick[0]?.id === 'social')
-
-// ---- 4. purity: same input -> same output -------------------------------
-const a = categories.scoreCategoriesForBrief('做一个黑底科技风的分享', 'tech-share')
-const b = categories.scoreCategoriesForBrief('做一个黑底科技风的分享', 'tech-share')
-check('pure: identical JSON for identical input', JSON.stringify(a) === JSON.stringify(b))
-check('descending order', a.every((e, i) => i === 0 || a[i - 1].score >= e.score))
-const c = categories.scoreCategoriesForBrief('帮我做小红书的图文')
-check('different brief -> different ranking', JSON.stringify(a) !== JSON.stringify(c))
-check('empty brief with audience still ranks', categories.scoreCategoriesForBrief('', 'cyber')[0]?.id === 'cyber-neon')
-check('no signal -> empty ranking', categories.scoreCategoriesForBrief('').length === 0)
 
 // ---- luminance sanity: dark categories really are dark ------------------
 function relLuminance(hex) {

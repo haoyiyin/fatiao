@@ -64,7 +64,7 @@ Keep the plan's families; re-pick when you hand-edit pages.
 
 **File map** (slug → theme used for the demo render):
 
-`cover-split`→`tokyo-night`, `hero-number`→`corporate-clean`, `dual-compare`→`editorial-serif`,
+`cover-split`→`candy-block`, `hero-number`→`corporate-clean`, `dual-compare`→`editorial-serif`,
 `asym-2-1`→`aurora`, `bleed-image`→`minimal-white`, `quote-large`→`swiss-grid`,
 `steps-vertical`→`catppuccin-mocha`, `timeline-h`→`blueprint`, `compare-weighted`→`dracula`,
 `terminal`→`terminal-green`, `table-sparse`→`arctic-cool`, `mosaic`→`japanese-minimal`,
@@ -123,7 +123,7 @@ role, it is a family), so a planner can never fall back to the same page twice.
 
 A chapter divider (`section-break`) is deliberately **not** a `cover` or `closing` candidate: its
 copy is a chapter remit, so a deck that opens or closes on it has no thesis and no call to action.
-`tests/test_slotfit.py` asserts page 1 and the last page of every audience plan are never it.
+`tests/test_slotfit.py` asserts page 1 and the last page of every generated plan are never it.
 
 ## Slot contracts (constrained copy)
 

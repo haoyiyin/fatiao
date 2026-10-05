@@ -107,7 +107,7 @@ How the contract behaves:
 
 ```text
 # one theme, two species — the deck-level attribute is the only difference
-deck.scaffold({ path: "a.html", brief: "…", audience: "exec", theme: "swiss-grid" })   # the user's picked theme
+deck.scaffold({ path: "a.html", brief: "…", theme: "swiss-grid" })   # the user's picked theme
 # then set data-variant on the deck root and re-render
 #   <div class="deck" data-variant="brutalist">
 ```
@@ -120,129 +120,128 @@ deck.scaffold({ path: "a.html", brief: "…", audience: "exec", theme: "swiss-gr
 | 中文名 | short Chinese name |
 | 语气 | the voice / register to pick it for |
 | display face | the headline typeface (`(body face)` = quiet themes that reuse the body face) |
-| audience | which `--audience` rotation picks it by default; all themes are always selectable with `--theme` |
 | Strictly avoid | the theme's own anti-pattern, copied from its header comment |
 
 ### tech-share
 
-| theme | 中文名 | 语气 | display face | audience | Strictly avoid |
-|---|---|---|---|---|---|
-| `tokyo-night` | 东京夜 | 冷蓝夜色，偏冷技术分享 | (body face) | tech-share | warm whites, heavy saturation, serif display |
-| `dracula` | 德古拉 | 高饱和暗紫，代码密集 | (body face) | tech-share | light backgrounds, low-saturation greys, serif display |
-| `gruvbox-dark` | 温暖复古 | 暖褐暗色，terminal 怀旧 | (body face) | tech-share | cool blues, pure white text, tiny type |
-| `catppuccin-mocha` | 摩卡 | 柔和暗色，长时间观看 | (body face) | tech-share | pure black background, neon overload, light body text on light surfaces |
-| `nord` | 北欧夜 | 清冷蓝灰，云与基础设施 | (body face) | tech-share | warm oranges, pure black, high-saturation accents |
-| `rose-pine` | 玫瑰松 | 柔粉暗色，设计+开发交界 | (body face) | tech-share | neon saturation, pure black, generic corporate blue |
-| `terminal-green` | 绿屏终端 | 磷光绿 CRT，黑客复古 | JetBrains Mono | tech-share | non-mono body type, warm hues, anything that is not phosphor-toned |
-| `blueprint` | 蓝图 | 工程网格，系统架构 | JetBrains Mono | tech-share | warm colour, serif type, soft rounded corners |
-| `deep-tech` | 深空科技 | 冷蓝紫光，克制的未来感 | Space Grotesk | tech-share | pure black + pure white body text, stacked neon glows, decorative grid lines |
-| `night-editorial` | 夜刊 | 暖黑底 + 衬线，深夜阅读 | Playfair Display | tech-share | bright white backgrounds, fluorescent clashes, sans-serif headlines |
-| `retro-tv` | 复古显像管 | 暖奶油 + 扫描线，怀旧叙事 | Playfair Display | tech-share | cool modern blues, flat white, sharp sans headlines |
+| theme | 中文名 | 语气 | display face | Strictly avoid |
+|---|---|---|---|---|
+| `tokyo-night` | 东京夜 | 冷蓝夜色，偏冷技术分享 | (body face) | warm whites, heavy saturation, serif display |
+| `dracula` | 德古拉 | 高饱和暗紫，代码密集 | (body face) | light backgrounds, low-saturation greys, serif display |
+| `gruvbox-dark` | 温暖复古 | 暖褐暗色，terminal 怀旧 | (body face) | cool blues, pure white text, tiny type |
+| `catppuccin-mocha` | 摩卡 | 柔和暗色，长时间观看 | (body face) | pure black background, neon overload, light body text on light surfaces |
+| `nord` | 北欧夜 | 清冷蓝灰，云与基础设施 | (body face) | warm oranges, pure black, high-saturation accents |
+| `rose-pine` | 玫瑰松 | 柔粉暗色，设计+开发交界 | (body face) | neon saturation, pure black, generic corporate blue |
+| `terminal-green` | 绿屏终端 | 磷光绿 CRT，黑客复古 | JetBrains Mono | non-mono body type, warm hues, anything that is not phosphor-toned |
+| `blueprint` | 蓝图 | 工程网格，系统架构 | JetBrains Mono | warm colour, serif type, soft rounded corners |
+| `deep-tech` | 深空科技 | 冷蓝紫光，克制的未来感 | Space Grotesk | pure black + pure white body text, stacked neon glows, decorative grid lines |
+| `night-editorial` | 夜刊 | 暖黑底 + 衬线，深夜阅读 | Playfair Display | bright white backgrounds, fluorescent clashes, sans-serif headlines |
+| `retro-tv` | 复古显像管 | 暖奶油 + 扫描线，怀旧叙事 | Playfair Display | cool modern blues, flat white, sharp sans headlines |
 
 ### exec
 
-| theme | 中文名 | 语气 | display face | audience | Strictly avoid |
-|---|---|---|---|---|---|
-| `corporate-clean` | 企业净色 | 海军蓝，董事会级保守 | Inter | exec | playful display faces, saturated gradients, oversized radii |
-| `swiss-grid` | 瑞士网格 | 12 栏理性排版 | Inter | exec | decorative colour, rounded cards, centred symmetric layouts |
-| `arctic-cool` | 极地冷 | 蓝青石板灰，冷静分析 | (body face) | exec | warm hues, heavy saturation, dark backgrounds |
-| `catppuccin-latte` | 拿铁 | 柔和浅色，轻松技术 | (body face) | exec | neon accents, pure black text, heavy shadows |
-| `solarized-light` | 日光 | 低眩光，长时间工作坊 | (body face) | exec | pure white, pure black, neon accents |
-| `civic-service` | 公共服务 | 稳重清晰，政务民生 | Noto Sans SC | exec | decorative illustration, playful display faces, low-contrast grey-on-grey |
-| `clinical-calm` | 医疗薄荷 | 清新温和，健康医疗 | Inter | exec | red-cross motifs, fear-marketing colours, icon clutter |
-| `paper-ink` | 纸墨 | 暖白 + 衬线，克制的极简白 | Playfair Display | exec | grey text on grey fill, more than three weights, decorative shadows |
-| `data-report` | 数据报告 | 等宽标签 + 冷静表格色 | IBM Plex Mono | exec | source-less fake precision, rainbow chart series, decorative full-bleed imagery |
-| `minimal-white` | 极简白 | 强层级，不抢内容 | Inter | exec | decorative borders, colour accents, heavy shadows |
-| `engineering-whiteprint` | 工程白图 | 坐标纸 + 等宽，架构白皮书 | JetBrains Mono | exec | decorative serif type, colour accents, rounded corners |
-| `y2k-chrome` | 千禧铬 | 银面 + 彩虹，时尚复古 | Space Grotesk | exec | matte flat surfaces, muted palettes, zero gloss |
-| `cobalt-paper` | 钴蓝纸 | 奶油纸 + 电光钴蓝，咨询级克制 | Space Grotesk | exec | a second accent hue, cobalt headlines, opaque cobalt borders, drop shadows on content |
+| theme | 中文名 | 语气 | display face | Strictly avoid |
+|---|---|---|---|---|
+| `corporate-clean` | 企业净色 | 海军蓝，董事会级保守 | Inter | playful display faces, saturated gradients, oversized radii |
+| `swiss-grid` | 瑞士网格 | 12 栏理性排版 | Inter | decorative colour, rounded cards, centred symmetric layouts |
+| `arctic-cool` | 极地冷 | 蓝青石板灰，冷静分析 | (body face) | warm hues, heavy saturation, dark backgrounds |
+| `catppuccin-latte` | 拿铁 | 柔和浅色，轻松技术 | (body face) | neon accents, pure black text, heavy shadows |
+| `solarized-light` | 日光 | 低眩光，长时间工作坊 | (body face) | pure white, pure black, neon accents |
+| `civic-service` | 公共服务 | 稳重清晰，政务民生 | Noto Sans SC | decorative illustration, playful display faces, low-contrast grey-on-grey |
+| `clinical-calm` | 医疗薄荷 | 清新温和，健康医疗 | Inter | red-cross motifs, fear-marketing colours, icon clutter |
+| `paper-ink` | 纸墨 | 暖白 + 衬线，克制的极简白 | Playfair Display | grey text on grey fill, more than three weights, decorative shadows |
+| `data-report` | 数据报告 | 等宽标签 + 冷静表格色 | IBM Plex Mono | source-less fake precision, rainbow chart series, decorative full-bleed imagery |
+| `minimal-white` | 极简白 | 强层级，不抢内容 | Inter | decorative borders, colour accents, heavy shadows |
+| `engineering-whiteprint` | 工程白图 | 坐标纸 + 等宽，架构白皮书 | JetBrains Mono | decorative serif type, colour accents, rounded corners |
+| `y2k-chrome` | 千禧铬 | 银面 + 彩虹，时尚复古 | Space Grotesk | matte flat surfaces, muted palettes, zero gloss |
+| `cobalt-paper` | 钴蓝纸 | 奶油纸 + 电光钴蓝，咨询级克制 | Space Grotesk | a second accent hue, cobalt headlines, opaque cobalt borders, drop shadows on content |
 
 ### pitch
 
-| theme | 中文名 | 语气 | display face | audience | Strictly avoid |
-|---|---|---|---|---|---|
-| `pitch-deck-vc` | 融资路演 | 白底蓝紫，YC 风 | Inter | pitch | busy decoration, dark backgrounds, more than one gradient accent |
-| `aurora` | 极光 | 深空光晕，封面级 | (body face) | pitch | flat single-colour backgrounds, hard opaque borders, more than three accent hues |
-| `glassmorphism` | 毛玻璃 | 多色光斑，Apple 式 | (body face) | pitch | opaque flat cards, hard borders, more than three glow hues |
-| `vaporwave` | 蒸汽波 | 紫粉青，A E S T H E T I C | Space Grotesk | pitch | muted neutrals, sharp corners, corporate blues |
-| `craft-market` | 手作市集 | 牛皮纸 + 大地色 | Space Grotesk | pitch | industrial cold grey, hard right angles, electronic blue |
-| `menu-food` | 餐饮菜单 | 暖木 + 深底，食欲感 | Playfair Display | pitch | cold fluorescent colour, dense small type, cheap gold foil |
-| `midcentury` | 世纪中期 | 芥末青橙，锐利几何 | Playfair Display | pitch | neon colour, glassmorphism, futuristic mono type |
-| `soft-pastel` | 马卡龙 | 柔和三色，轻松发布 | (body face) | pitch | hard black outlines, saturated neon, heavy shadows |
+| theme | 中文名 | 语气 | display face | Strictly avoid |
+|---|---|---|---|---|
+| `pitch-deck-vc` | 融资路演 | 白底蓝紫，YC 风 | Inter | busy decoration, dark backgrounds, more than one gradient accent |
+| `aurora` | 极光 | 深空光晕，封面级 | (body face) | flat single-colour backgrounds, hard opaque borders, more than three accent hues |
+| `glassmorphism` | 毛玻璃 | 多色光斑，Apple 式 | (body face) | opaque flat cards, hard borders, more than three glow hues |
+| `vaporwave` | 蒸汽波 | 紫粉青，A E S T H E T I C | Space Grotesk | muted neutrals, sharp corners, corporate blues |
+| `craft-market` | 手作市集 | 牛皮纸 + 大地色 | Space Grotesk | industrial cold grey, hard right angles, electronic blue |
+| `menu-food` | 餐饮菜单 | 暖木 + 深底，食欲感 | Playfair Display | cold fluorescent colour, dense small type, cheap gold foil |
+| `midcentury` | 世纪中期 | 芥末青橙，锐利几何 | Playfair Display | neon colour, glassmorphism, futuristic mono type |
+| `soft-pastel` | 马卡龙 | 柔和三色，轻松发布 | (body face) | hard black outlines, saturated neon, heavy shadows |
 
 ### editorial
 
-| theme | 中文名 | 语气 | display face | audience | Strictly avoid |
-|---|---|---|---|---|---|
-| `editorial-serif` | 杂志衬线 | 奶油底 Playfair | Playfair Display | editorial | sans-serif headlines, neon accents, rounded cards |
-| `magazine-bold` | 杂志大标题 | 超大衬线 + 橙色 spot | Playfair Display | editorial | small headlines, muted palette, symmetric safe layouts |
-| `japanese-minimal` | 和风极简 | 象牙白 + 朱红 | Noto Serif SC | editorial | saturated colour blocks, heavy shadows, western display faces |
-| `noir-brass` | 深夜古典 | 高对比衬线 + 黄铜 | Playfair Display | editorial | bright white surfaces, neon colour, sans-serif display |
-| `cjk-editorial` | 中文杂志体 | 宋体标题 + 黑体正文 | Noto Serif SC | editorial | sans-serif CJK headlines, gold-on-gold fuss, rounded cards |
-| `retro-print` | 复古印刷 | 赭石 / 墨绿 / 油墨红 | Playfair Display | editorial | modern geometric sans mixed in, fluorescent saturation, rounded corners or soft shadows |
-| `ink-wash` | 水墨 | 墨黑宣纸 + 朱砂点题 | Noto Serif SC | editorial | full-bleed heavy ink blocks, colour gradients, western display faces stealing the show |
-| `news-broadcast` | 新闻播报 | 红条 + 大写标题 | Oswald | editorial | calm colours, sentence-case headlines, rounded cards |
-| `ink-vellum` | 墨纸鹅绒 | 深蓝底 + 暖黄衬线，安静学术 | Cormorant Garamond | editorial | neon saturation, pure-black backgrounds, rounded pill cards, gradients used as decoration |
+| theme | 中文名 | 语气 | display face | Strictly avoid |
+|---|---|---|---|---|
+| `editorial-serif` | 杂志衬线 | 奶油底 Playfair | Playfair Display | sans-serif headlines, neon accents, rounded cards |
+| `magazine-bold` | 杂志大标题 | 超大衬线 + 橙色 spot | Playfair Display | small headlines, muted palette, symmetric safe layouts |
+| `japanese-minimal` | 和风极简 | 象牙白 + 朱红 | Noto Serif SC | saturated colour blocks, heavy shadows, western display faces |
+| `noir-brass` | 深夜古典 | 高对比衬线 + 黄铜 | Playfair Display | bright white surfaces, neon colour, sans-serif display |
+| `cjk-editorial` | 中文杂志体 | 宋体标题 + 黑体正文 | Noto Serif SC | sans-serif CJK headlines, gold-on-gold fuss, rounded cards |
+| `retro-print` | 复古印刷 | 赭石 / 墨绿 / 油墨红 | Playfair Display | modern geometric sans mixed in, fluorescent saturation, rounded corners or soft shadows |
+| `ink-wash` | 水墨 | 墨黑宣纸 + 朱砂点题 | Noto Serif SC | full-bleed heavy ink blocks, colour gradients, western display faces stealing the show |
+| `news-broadcast` | 新闻播报 | 红条 + 大写标题 | Oswald | calm colours, sentence-case headlines, rounded cards |
+| `ink-vellum` | 墨纸鹅绒 | 深蓝底 + 暖黄衬线，安静学术 | Cormorant Garamond | neon saturation, pure-black backgrounds, rounded pill cards, gradients used as decoration |
 
 ### social
 
-| theme | 中文名 | 语气 | display face | audience | Strictly avoid |
-|---|---|---|---|---|---|
-| `xiaohongshu-white` | 小红书白 | 暖红 + 衬线标题 | Noto Serif SC | social | cold greys, heavy shadows, dark backgrounds |
-| `rainbow-gradient` | 彩虹渐变 | 白底流动彩虹 | (body face) | social | monochrome restraint, dark backgrounds, heavy shadows |
-| `sticky-notes` | 手写便签 | 便签黄 + 手写体标题 | Comic Sans MS | social | formal corporate navy, sharp right angles, dense small type |
+| theme | 中文名 | 语气 | display face | Strictly avoid |
+|---|---|---|---|---|
+| `xiaohongshu-white` | 小红书白 | 暖红 + 衬线标题 | Noto Serif SC | cold greys, heavy shadows, dark backgrounds |
+| `rainbow-gradient` | 彩虹渐变 | 白底流动彩虹 | (body face) | monochrome restraint, dark backgrounds, heavy shadows |
+| `sticky-notes` | 手写便签 | 便签黄 + 手写体标题 | Comic Sans MS | formal corporate navy, sharp right angles, dense small type |
 
 ### academic
 
-| theme | 中文名 | 语气 | display face | audience | Strictly avoid |
-|---|---|---|---|---|---|
-| `academic-paper` | 学术论文 | 衬线正文 + 黑墨 | Latin Modern Roman | academic | sans-serif display type, colour beyond ink blue/red, drop shadows |
-| `lecture-notes` | 教育讲义 | 清晰层级 + 板书感重点 | Space Grotesk | academic | wall-to-wall formulas with no margin, low-contrast yellow-on-white, more than two highlight colours |
+| theme | 中文名 | 语气 | display face | Strictly avoid |
+|---|---|---|---|---|
+| `academic-paper` | 学术论文 | 衬线正文 + 黑墨 | Latin Modern Roman | sans-serif display type, colour beyond ink blue/red, drop shadows |
+| `lecture-notes` | 教育讲义 | 清晰层级 + 板书感重点 | Space Grotesk | wall-to-wall formulas with no margin, low-contrast yellow-on-white, more than two highlight colours |
 
 ### cyber
 
-| theme | 中文名 | 语气 | display face | audience | Strictly avoid |
-|---|---|---|---|---|---|
-| `cyberpunk-neon` | 赛博霓虹 | 霓虹粉青 + 发光 | JetBrains Mono | cyber | pale pastels, soft serif type, anything that does not glow |
-| `poster-acid` | 海报酸 | Archivo Black + 荧光黄 | Archivo Black | cyber | pastel tints, rounded corners, soft drop shadows, sentence-case headlines |
-| `memphis-pop` | 孟菲斯 | 点阵背景 + 大字标题 | Archivo Black | cyber | muted greys, rounded glass, thin type |
-| `neo-brutalism` | 新粗野 | 厚描边 + 硬阴影 | Archivo Black | cyber | soft shadows, pastel tints, thin hairlines |
-| `bauhaus` | 包豪斯 | 几何 + 红黄蓝原色 | Archivo Black | cyber | gradients, rounded corners, low-contrast pastel palettes |
-| `grotesk-bone` | 骨白 | Space Grotesk + 朱红 | Space Grotesk | cyber | filled accent cards, gradients, cream-on-cream text |
-| `sunset-warm` | 暖阳 | 橘 / 珊瑚 / 琥珀 | (body face) | cyber | cool blues, muted greys, harsh contrast |
-| `sharp-mono` | 锐利黑白 | 高对比 + 硬阴影 | Archivo Black | cyber | colour accents, rounded corners, gradients, thin type |
-| `biennale-sun` | 双年展暖黄 | 暖羊皮纸 + 一抹日光黄，荷兰编辑式 | Instrument Serif | editorial | a second saturated hue, rounded corners, drop shadows, gradient text, bordered cards |
-| `candy-block` | 糖果积木 | 糖果荧光 + 黑框硬影，创意工作室 | Archivo Black | cyber | rounded corners, blurred shadows, coloured borders, a sixth pastel |
-| `cassette-cream` | 磁带奶油 | 奶油纸 + 六色缎带，复古日式目录 | Archivo Black | pitch | cold blue-grey surfaces, pure black ink, rounded pill cards, gradients as decoration |
-| `chalk-pastel` | 粉笔糖霜 | 奶油底粉彩 + 墨线圆角，轻松友好 | Space Grotesk | social | sharp corners, hard flat shadows, neon saturation, a cold grey canvas |
-| `civic-riso` | 民声胶印 | 奶油纸 + 钴蓝/信号红，民声海报 | Archivo Black | cyber | muted corporate blues, rounded pill cards, thin grey hairlines, drop shadows |
-| `cobalt-trace` | 描图钴蓝 | 奶油描图纸 + 电光钴蓝，研究型杂志 | Playfair Display | editorial | a second ink hue, filled/rounded cards, drop shadows, colour used for emphasis instead of size or opacity |
-| `coral-poster` | 珊瑚海报 | 奶油纸底 + 珊瑚红大字，杂志海报式品牌宣言 | Archivo Black | pitch | a second accent hue, tinted greys, drop shadows, timid type sizes |
-| `corkboard-pastel` | 便签板 | 米白纸 + 六色便签，白板工作坊 | Playfair Display | social | dark grounds, neon saturation, dense data tables, hard geometric grids |
-| `cream-riot` | 奶油海报 | 奶油底 + 四色硬边框，新粗野编辑 | Archivo Black | pitch | gradients, rounded cards, drop shadows, soft pastel restraint |
-| `evergreen-press` | 常青印社 | 森林墨绿底 + 骨白衬线 + 单点锈红，双语报告 | Playfair Display | editorial | neon energy, pure-black canvases, rounded pill cards, gradients used as decoration |
-| `gilt-briefing` | 金线情报 | 深海军蓝 + 暖奶油 + 古董金，克制的机构感 | Source Serif 4 | exec | pure white text on navy, gold body text, rounded chrome, a second accent hue |
-| `ivory-ledger` | 象牙账本 | 象牙纸全墨字，无彩学术 | Jost | academic | colour accents, rounded pills, shadows, decorative gradients |
-| `lemon-grid` | 柠檬网格 | 纸白 + 荧光柠檬，编辑式新粗野 | Space Grotesk | editorial | rounded corners, soft shadows, a second accent hue, sentence-case display |
-| `longtable-rust` | 长桌铁锈 | 奶油纸 + 一抹铁锈红，温暖款待 | Archivo Black | social | a second accent hue, cold greys, sharp sans body type, glossy or elevated cards |
-| `orbit-neon` | 像素轨道 | 深空蓝底 + 青/粉/黄霓虹，像素街机产品发布 | Archivo Black | cyber | flat pastel fills, soft shadows, two competing accents, rounded pill cards |
-| `peach-indie` | 蜜桃独立 | 暖桃底 + 墨黑结构，独立创作者发布 | Archivo Black | pitch | cold institutional blues, hairline grey-on-grey, drop shadows, sterile white backgrounds |
-| `pine-blush` | 松绿绯粉 | 奶油纸 + 森林绿 / 绯粉，克制社论 | Cormorant Garamond | editorial | neon saturation, blue accents, urgent sales energy, heavy drop shadows |
-| `pinned-paper` | 别针纸页 | 黄纸 + 钴蓝墨 + 安全别针，田野笔记 | Caveat | editorial | flat cartoon yellow, blurred shadows, red outside the stamp and negative pill, radius above 4px |
-| `pixel-desktop` | 像素桌面 | 银灰窗口 + 深蓝标题栏 + 青绿，90 年代桌面季度汇报 | Archivo Black | tech-share | soft shadows, rounded pill cards, gradients as decoration, a second accent hue |
-| `press-fire` | 油墨橙报 | 近黑油墨 + 一发橙，抗议海报大字 | (body face) | editorial | a second accent hue, cream headlines on orange, rounded cards, drop shadows on content |
-| `rawgrid-offset` | 生格子 | 白底墨黑粗框 + 粉/鼠尾草色块，直给 | Space Grotesk | pitch | soft shadows, rounded corners, muted pastel-only palettes, thin hairlines where a hard rule belongs |
-| `riso-khaki` | 孔版卡其 | 卡其纸 + 森林绿，孔版印刷 | Bebas Neue | pitch | digital gloss, neon saturation, translucent glass, rounded cards |
-| `sage-grain` | 鼠尾草纹 | 深鼠尾草绿底 + 骨白纸 + 焦橙，材质感中世现代 | Space Grotesk | editorial | cool greys, neon saturation, pure black, glossy gradients, hard shadows |
-| `stencil-earth` | 刻版土色 | 骨纸 + 六色大地块面，档案级刻版 | Archivo Black | editorial | digital-native gloss, neon saturation, soft rounded pastels, thin delicate hairlines |
-| `stone-monograph` | 石印档案 | 暖砂岩纸 + 石墨五阶，古典衬线档案 | Playfair Display | exec | a populist accent hue, bold Playfair, rounded rectangles, drop shadows, more than two compass rings per page |
-| `studio-volt` | 伏特工作室 | 近黑底 + 电光黄，时装大片式 | Archivo Black | pitch | mid greys, a second bright hue, rounded cards, quiet low-contrast body text |
-| `tritone-blush` | 三色深酒 | 勃艮第底 + 腮红粉/奶油黄三色，文学刊物 | Instrument Serif | editorial | a fourth colour, neutrals or greys, sans display headlines, rounded content blocks |
-| `vermilion-poster` | 朱红海报 | 白纸 + 单一火红，海报级大字宣言 | Archivo Black | cyber | a second display weight, blue accents, rounded cards, drop shadows on content |
-| `emerald-masthead` | 祖母绿刊头 | 纸底 + 海军蓝 + 祖母绿，杂志封面级 | Playfair Display | editorial | a second saturated hue, emerald headlines, rounded cards, soft pastel tints, decorative gradients |
-| `midnight-rose` | 午夜玫瑰 | 近黑底 + 热粉 + 珍珠纸，深夜奢华 | Playfair Display | editorial | a second accent hue, light backgrounds, pure-white text, rounded pill cards, gradient decoration |
-| `pastel-capsule` | 软糖胶囊 | 暖骨白 + 全谱马卡龙，模块化胶囊形 | Playfair Display | pitch | a second metallic accent, hard black borders, drop shadows on content, more than three pastel pops on one page |
-| `sage-paper` | 鼠尾草纸 | 暖纸底 + 鼠尾草/腮红/柠檬，周日别刊 | Playfair Display | editorial | high-saturation accents, pure black ink, sharp industrial corners, a second warm hue competing with the sage |
+| theme | 中文名 | 语气 | display face | Strictly avoid |
+|---|---|---|---|---|
+| `cyberpunk-neon` | 赛博霓虹 | 霓虹粉青 + 发光 | JetBrains Mono | pale pastels, soft serif type, anything that does not glow |
+| `poster-acid` | 海报酸 | Archivo Black + 荧光黄 | Archivo Black | pastel tints, rounded corners, soft drop shadows, sentence-case headlines |
+| `memphis-pop` | 孟菲斯 | 点阵背景 + 大字标题 | Archivo Black | muted greys, rounded glass, thin type |
+| `neo-brutalism` | 新粗野 | 厚描边 + 硬阴影 | Archivo Black | soft shadows, pastel tints, thin hairlines |
+| `bauhaus` | 包豪斯 | 几何 + 红黄蓝原色 | Archivo Black | gradients, rounded corners, low-contrast pastel palettes |
+| `grotesk-bone` | 骨白 | Space Grotesk + 朱红 | Space Grotesk | filled accent cards, gradients, cream-on-cream text |
+| `sunset-warm` | 暖阳 | 橘 / 珊瑚 / 琥珀 | (body face) | cool blues, muted greys, harsh contrast |
+| `sharp-mono` | 锐利黑白 | 高对比 + 硬阴影 | Archivo Black | colour accents, rounded corners, gradients, thin type |
+| `biennale-sun` | 双年展暖黄 | 暖羊皮纸 + 一抹日光黄，荷兰编辑式 | Instrument Serif | a second saturated hue, rounded corners, drop shadows, gradient text, bordered cards |
+| `candy-block` | 糖果积木 | 糖果荧光 + 黑框硬影，创意工作室 | Archivo Black | rounded corners, blurred shadows, coloured borders, a sixth pastel |
+| `cassette-cream` | 磁带奶油 | 奶油纸 + 六色缎带，复古日式目录 | Archivo Black | cold blue-grey surfaces, pure black ink, rounded pill cards, gradients as decoration |
+| `chalk-pastel` | 粉笔糖霜 | 奶油底粉彩 + 墨线圆角，轻松友好 | Space Grotesk | sharp corners, hard flat shadows, neon saturation, a cold grey canvas |
+| `civic-riso` | 民声胶印 | 奶油纸 + 钴蓝/信号红，民声海报 | Archivo Black | muted corporate blues, rounded pill cards, thin grey hairlines, drop shadows |
+| `cobalt-trace` | 描图钴蓝 | 奶油描图纸 + 电光钴蓝，研究型杂志 | Playfair Display | a second ink hue, filled/rounded cards, drop shadows, colour used for emphasis instead of size or opacity |
+| `coral-poster` | 珊瑚海报 | 奶油纸底 + 珊瑚红大字，杂志海报式品牌宣言 | Archivo Black | a second accent hue, tinted greys, drop shadows, timid type sizes |
+| `corkboard-pastel` | 便签板 | 米白纸 + 六色便签，白板工作坊 | Playfair Display | dark grounds, neon saturation, dense data tables, hard geometric grids |
+| `cream-riot` | 奶油海报 | 奶油底 + 四色硬边框，新粗野编辑 | Archivo Black | gradients, rounded cards, drop shadows, soft pastel restraint |
+| `evergreen-press` | 常青印社 | 森林墨绿底 + 骨白衬线 + 单点锈红，双语报告 | Playfair Display | neon energy, pure-black canvases, rounded pill cards, gradients used as decoration |
+| `gilt-briefing` | 金线情报 | 深海军蓝 + 暖奶油 + 古董金，克制的机构感 | Source Serif 4 | pure white text on navy, gold body text, rounded chrome, a second accent hue |
+| `ivory-ledger` | 象牙账本 | 象牙纸全墨字，无彩学术 | Jost | colour accents, rounded pills, shadows, decorative gradients |
+| `lemon-grid` | 柠檬网格 | 纸白 + 荧光柠檬，编辑式新粗野 | Space Grotesk | rounded corners, soft shadows, a second accent hue, sentence-case display |
+| `longtable-rust` | 长桌铁锈 | 奶油纸 + 一抹铁锈红，温暖款待 | Archivo Black | a second accent hue, cold greys, sharp sans body type, glossy or elevated cards |
+| `orbit-neon` | 像素轨道 | 深空蓝底 + 青/粉/黄霓虹，像素街机产品发布 | Archivo Black | flat pastel fills, soft shadows, two competing accents, rounded pill cards |
+| `peach-indie` | 蜜桃独立 | 暖桃底 + 墨黑结构，独立创作者发布 | Archivo Black | cold institutional blues, hairline grey-on-grey, drop shadows, sterile white backgrounds |
+| `pine-blush` | 松绿绯粉 | 奶油纸 + 森林绿 / 绯粉，克制社论 | Cormorant Garamond | neon saturation, blue accents, urgent sales energy, heavy drop shadows |
+| `pinned-paper` | 别针纸页 | 黄纸 + 钴蓝墨 + 安全别针，田野笔记 | Caveat | flat cartoon yellow, blurred shadows, red outside the stamp and negative pill, radius above 4px |
+| `pixel-desktop` | 像素桌面 | 银灰窗口 + 深蓝标题栏 + 青绿，90 年代桌面季度汇报 | Archivo Black | soft shadows, rounded pill cards, gradients as decoration, a second accent hue |
+| `press-fire` | 油墨橙报 | 近黑油墨 + 一发橙，抗议海报大字 | (body face) | a second accent hue, cream headlines on orange, rounded cards, drop shadows on content |
+| `rawgrid-offset` | 生格子 | 白底墨黑粗框 + 粉/鼠尾草色块，直给 | Space Grotesk | soft shadows, rounded corners, muted pastel-only palettes, thin hairlines where a hard rule belongs |
+| `riso-khaki` | 孔版卡其 | 卡其纸 + 森林绿，孔版印刷 | Bebas Neue | digital gloss, neon saturation, translucent glass, rounded cards |
+| `sage-grain` | 鼠尾草纹 | 深鼠尾草绿底 + 骨白纸 + 焦橙，材质感中世现代 | Space Grotesk | cool greys, neon saturation, pure black, glossy gradients, hard shadows |
+| `stencil-earth` | 刻版土色 | 骨纸 + 六色大地块面，档案级刻版 | Archivo Black | digital-native gloss, neon saturation, soft rounded pastels, thin delicate hairlines |
+| `stone-monograph` | 石印档案 | 暖砂岩纸 + 石墨五阶，古典衬线档案 | Playfair Display | a populist accent hue, bold Playfair, rounded rectangles, drop shadows, more than two compass rings per page |
+| `studio-volt` | 伏特工作室 | 近黑底 + 电光黄，时装大片式 | Archivo Black | mid greys, a second bright hue, rounded cards, quiet low-contrast body text |
+| `tritone-blush` | 三色深酒 | 勃艮第底 + 腮红粉/奶油黄三色，文学刊物 | Instrument Serif | a fourth colour, neutrals or greys, sans display headlines, rounded content blocks |
+| `vermilion-poster` | 朱红海报 | 白纸 + 单一火红，海报级大字宣言 | Archivo Black | a second display weight, blue accents, rounded cards, drop shadows on content |
+| `emerald-masthead` | 祖母绿刊头 | 纸底 + 海军蓝 + 祖母绿，杂志封面级 | Playfair Display | a second saturated hue, emerald headlines, rounded cards, soft pastel tints, decorative gradients |
+| `midnight-rose` | 午夜玫瑰 | 近黑底 + 热粉 + 珍珠纸，深夜奢华 | Playfair Display | a second accent hue, light backgrounds, pure-white text, rounded pill cards, gradient decoration |
+| `pastel-capsule` | 软糖胶囊 | 暖骨白 + 全谱马卡龙，模块化胶囊形 | Playfair Display | a second metallic accent, hard black borders, drop shadows on content, more than three pastel pops on one page |
+| `sage-paper` | 鼠尾草纸 | 暖纸底 + 鼠尾草/腮红/柠檬，周日别刊 | Playfair Display | high-saturation accents, pure black ink, sharp industrial corners, a second warm hue competing with the sage |
 
 ## Two axes, not one
 
@@ -262,9 +261,15 @@ block, so a finished file carries no stylesheet link:
 ```text
 deck.themes()                          # no argument -> the visual-style categories (id/label/note/count/sample)
 deck.themes({ category: "dark-tech" }) # -> that category's themes (slug/note)
-deck.preview({ themes: ["dracula", "tokyo-night"] })   # one cover PNG per theme to show the user
-deck.scaffold({ path: "slides.html", theme: "dracula", emphasis: "data" })  # uses the picked slug verbatim
+deck.preview({ themes: ["japanese-minimal", "editorial-serif"] })   # one cover PNG per theme to show the user
+deck.scaffold({ path: "slides.html", theme: "japanese-minimal", emphasis: "data" })  # uses the picked slug verbatim
 ```
+
+**Judging the fit is the model's job.** When the user describes what they want in their own words, read
+the one-line notes above and pick the single theme whose note matches best — there is **no hard-coded
+word list and no scoring to consult**. Say which one and why, then ask the user to confirm. When the user hands
+the choice back (「你决定 / 随便」) draw one theme **uniformly at random** out of all 86, render that one
+cover, and build with it — it is your pick, not the user's, and you say so.
 
 A theme is a **combination**, not a frozen deck: the picker locks the **skin**
 (one of the 86 themes) and the **narrative emphasis**, while `deck.scaffold`'s
@@ -272,13 +277,18 @@ A theme is a **combination**, not a frozen deck: the picker locks the **skin**
 skin yields thousands of different layouts. That is why the picker previews are
 covers (the look) and never whole decks (a layout that is not yours). The
 `deck.themes` → `deck.preview` → user-confirm flow is in SKILL.md §Style;
-omitting `theme` is the escape hatch where the engine picks content-first and
-returns `theme` + `themeReason`. List the categories in the catalogue's own order
-with their neutral notes — never rank a favourite first. When asking is impossible
-(unattended / any ask failure) do not invent a theme and never claim the user chose
+handing the choice back still goes through `deck.preview` — choose **one** theme
+**uniformly at random out of all 86**, render that one theme's cover,
+`artifact.import` the PNG, build with that slug, and say which you picked (it is
+your pick, not the user's — say so). Only an
+unattended run may omit `theme` and let the engine pick. List the
+categories in the catalogue's own order
+with their neutral notes — never rank a favourite first. When nobody is present
+(a scheduled / background run) do not invent a theme and never claim the user chose
 one: omit `theme` and let the engine auto-pick, then state 「这套自动挑了 <theme>，要换风格说一声」.
-Passing `theme` reports `themeSource: 'explicit'` — the slug was supplied to the tool,
-which is not the same as a human having seen a cover.
+Passing `theme` reports `themeSource: 'picker'` only after `deck.preview` rendered that slug in
+this session and the user confirmed it; an un-previewed slug is refused with `E_THEME_NOT_CHOSEN`
+(SKILL.md §Style hard rules). A theme remembered from an earlier deck is not such a cover.
 
 Themes only override the `:root` tokens in `assets/base.css`. Never edit a theme
 to adjust one page—change the page's markup instead (or set `data-variant`, which

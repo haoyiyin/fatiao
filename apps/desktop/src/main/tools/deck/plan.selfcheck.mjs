@@ -8,18 +8,20 @@
  *     family has a `when`
  *   - planPages: >= 6 distinct families, no repeats, no adjacent repeat,
  *     adjacent density differs, cover first / closing last
- *   - same cwd twice differs; different audiences differ
- *   - pickTheme: content-driven + user-level memory (`dataRoot`), returns
- *     `{theme, reason, category, source}`, same-audience walk differs across
- *     sessions, audiences differ, every catalog theme reachable over a cycle
- *   - old `.deck-style.json` format (`{"recent":[...]}`) is still read
+ *   - same cwd twice differ
+ *   - pickTheme (F6): UNIFORM RANDOM over the whole catalog — every theme
+ *     equally likely regardless of the brief, `source` is always
+ *     `random`, `category === categoryForTheme(theme)`, and it writes nothing
+ *     and remembers nothing across calls
+ *   - `.deck-style.json` is ONLY the planPages page-plan cache: corrupt and
+ *     `{"plans":…}` state is tolerated, and a `{"recent":[…]}` theme field must
+ *     NOT steer pickTheme.
  *
  * Plain node ESM; TS is loaded through a resolve hook that appends `.ts`
  * (same trick as tools/registry.selfcheck.mjs). No Electron, no network.
  */
 import { registerHooks } from 'node:module'
-import { pathToFileURL } from 'node:url'
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join as joinPath } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -37,6 +39,7 @@ registerHooks({
 
 const plan = await import('./plan.ts')
 const catalog = await import('./catalog.ts')
+const categories = await import('./categories.ts')
 
 let failed = 0
 function check(name, cond) {
@@ -113,7 +116,7 @@ try {
 
   // ---- planPages basic shape ------------------------------------------
   const cwd1 = tmpCwd()
-  const planA = plan.planPages({ brief: 'Q3 产品复盘', audience: 'tech-share' }, { cwd: cwd1 })
+  const planA = plan.planPages({ brief: 'Q3 产品复盘' }, { cwd: cwd1 })
   check('default starter has 8 pages', planA.length === 8)
   check('page 1 role is cover', planA[0].role === 'cover')
   check('last page role is closing', planA[planA.length - 1].role === 'closing')
@@ -127,24 +130,17 @@ try {
   check('adjacent density differs', adjacentDensityDiffer(planA))
 
   // ---- same cwd, two calls differ -------------------------------------
-  const planA2 = plan.planPages({ brief: 'Q3 产品复盘', audience: 'tech-share' }, { cwd: cwd1 })
+  const planA2 = plan.planPages({ brief: 'Q3 产品复盘' }, { cwd: cwd1 })
   check(
     'two plans in one cwd differ',
     planA.map((p) => p.family).join('|') !== planA2.map((p) => p.family).join('|'),
   )
   check('second plan still satisfies the floor', new Set(planA2.map((p) => p.family)).size >= 6 && !hasAdjacentRepeat(planA2))
 
-  // ---- different audiences differ -------------------------------------
-  const planExec = plan.planPages({ brief: 'Q3 产品复盘', audience: 'exec' }, { cwd: tmpCwd() })
-  const planCyber = plan.planPages({ brief: 'Q3 产品复盘', audience: 'cyber' }, { cwd: tmpCwd() })
-  check('exec vs tech-share sequences differ', planExec.map((p) => p.family).join('|') !== planA.map((p) => p.family).join('|'))
-  check('exec vs cyber sequences differ', planExec.map((p) => p.family).join('|') !== planCyber.map((p) => p.family).join('|'))
-
   // ---- content-driven page count + semantics --------------------------
   const planContent = plan.planPages(
     {
       brief: '上线复盘',
-      audience: 'pitch',
       content: [
         { title: '留存 42%', points: ['7 日留存'] },
         { title: '步骤', points: ['注册', '激活'] },
@@ -156,79 +152,143 @@ try {
   check('content blocks -> cover + blocks + closing', planContent.length === 6)
   check('content plan has >= 6 distinct families', new Set(planContent.map((p) => p.family)).size >= 6)
 
-  // ---- pickTheme (content-driven, user-level memory) ------------------
-  const themeRootA = tmpCwd()
-  const pick1 = plan.pickTheme({ brief: 'x', audience: 'exec' }, { cwd: tmpCwd(), dataRoot: themeRootA })
-  const pick2 = plan.pickTheme({ brief: 'x', audience: 'exec' }, { cwd: tmpCwd(), dataRoot: themeRootA })
+  // ---- pickTheme: uniform random over the whole catalog, stateless (F6) ----
+  // pickTheme ignores the cwd, so one session dir serves the whole sample.
+  const pickCwd = tmpCwd()
+  const pick1 = plan.pickTheme({ brief: 'x' }, { cwd: pickCwd })
   check('returned theme is a real theme', cat.themes.includes(pick1.theme))
-  check('pickTheme returns a real category', typeof pick1.category === 'string' && pick1.category.length > 0)
   check(
-    'pickTheme source is one of the frozen values',
-    ['content', 'memory-rotation', 'audience'].includes(pick1.source),
+    'pickTheme category matches categoryForTheme(theme)',
+    pick1.category === (categories.categoryForTheme(pick1.theme) ?? ''),
   )
-  check('same audience advances the theme (shared dataRoot)', pick1.theme !== pick2.theme)
-  check(`reason names the ${cat.themes.length}-theme catalog`, pick1.reason.includes(`from ${cat.themes.length} themes`))
+  check('pickTheme source is the frozen random value', pick1.source === 'random')
+  check(
+    'reason is honest and greppable (auto-picked / uniform random over all / nothing was remembered)',
+    pick1.reason.includes('auto-picked') &&
+      pick1.reason.includes('uniform random over all') &&
+      pick1.reason.includes('nothing was remembered'),
+  )
+  check(`reason names the whole ${cat.themes.length}-theme catalog`, pick1.reason.includes(`uniform random over all ${cat.themes.length} themes`))
   check('reason never claims a "weighted rank"', !/weighted rank/.test(pick1.reason))
+  check(
+    'reason drops the now-false content clauses',
+    !/brief matched category|affinity|default spread|random pick among|candidates? \[/.test(pick1.reason),
+  )
 
-  const themeTech = plan.pickTheme({ brief: 'x', audience: 'tech-share' }, { cwd: tmpCwd(), dataRoot: tmpCwd() })
-  const themeExec = plan.pickTheme({ brief: 'x', audience: 'exec' }, { cwd: tmpCwd(), dataRoot: tmpCwd() })
-  check('different audiences pick different themes', themeTech.theme !== themeExec.theme)
-
-  // ---- every catalog theme reachable over a cycle (one shared dataRoot) -----
-  const reachRoot = tmpCwd()
-  const reachable = new Set()
-  for (let i = 0; i < cat.themes.length; i++) {
-    reachable.add(plan.pickTheme({ brief: 'walk', audience: 'academic' }, { cwd: tmpCwd(), dataRoot: reachRoot }).theme)
-  }
-  check(`all ${cat.themes.length} themes reachable over a cycle`, reachable.size === cat.themes.length)
-
-  // ---- rememberTheme: an explicit (caller-supplied) theme enters rotation ----
-  // The bug: a caller-pinned slug was reported as "chosen by the user" and never
-  // recorded, so the next auto-pick re-offered it. rememberTheme records it into
-  // the same user-level memory pickTheme reads.
-  {
-    const brief = 'Q3 产品复盘'
-    const audience = 'exec'
-    const freshPick = plan.pickTheme({ brief, audience }, { cwd: tmpCwd(), dataRoot: tmpCwd() }).theme
-    const rememberedRoot = tmpCwd()
-    plan.rememberTheme(tmpCwd(), rememberedRoot, freshPick)
-    const afterRemember = plan.pickTheme({ brief, audience }, { cwd: tmpCwd(), dataRoot: rememberedRoot }).theme
-    check('rememberTheme moves a pinned theme into rotation (next pick differs)', afterRemember !== freshPick)
-
-    const noopRoot = tmpCwd()
-    plan.rememberTheme(tmpCwd(), noopRoot, 'definitely-not-a-theme')
-    const afterNoop = plan.pickTheme({ brief, audience }, { cwd: tmpCwd(), dataRoot: noopRoot }).theme
-    const cleanRoot = tmpCwd()
-    const clean = plan.pickTheme({ brief, audience }, { cwd: tmpCwd(), dataRoot: cleanRoot }).theme
-    check('rememberTheme ignores unknown slugs (no memory poisoning)', afterNoop === clean)
-    // An empty slug must be a no-op even without a dataRoot (legacy per-cwd path).
-    let rememberEmptyThrew = false
-    try {
-      plan.rememberTheme(tmpCwd(), undefined, '')
-    } catch {
-      rememberEmptyThrew = true
+  // ---- F6: catalog-wide distribution, four brief shapes, 200 calls each ----
+  // F6 makes the pick independent of the brief, so all four distributions are
+  // iid uniform samples over the real catalog (N from listThemes, never pinned).
+  const DIST_N = 200
+  const MIN_DISTINCT = 60
+  const MAX_SHARE = 0.1
+  const distributionOk = (d) => d.distinct >= MIN_DISTINCT && d.maxShare <= MAX_SHARE
+  const distCases = [
+    ['fixed signal brief', { brief: '做一个黑底科技风的代码分享' }],
+    ['做一个幻灯片', { brief: '做一个幻灯片' }],
+    ['empty brief', { brief: '' }],
+  ]
+  const dists = distCases.map(([label, input]) => {
+    const counts = new Map()
+    for (let i = 0; i < DIST_N; i++) {
+      const p = plan.pickTheme(input, { cwd: pickCwd })
+      counts.set(p.theme, (counts.get(p.theme) ?? 0) + 1)
     }
-    check('rememberTheme("") never throws', !rememberEmptyThrew)
+    const dist = new Map([...counts.entries()].sort())
+    const maxShare = Math.max(...counts.values()) / DIST_N
+    const top = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]
+    console.log(
+      `      ${label}: ${DIST_N} picks -> ${counts.size} distinct of ${cat.themes.length}; top ${top[0]}=${top[1]} (${(maxShare * 100).toFixed(1)}%)`,
+    )
+    check(
+      `catalog distribution (${label}): >=${MIN_DISTINCT} distinct of ${cat.themes.length}, none >${MAX_SHARE * 100}%`,
+      distributionOk({ distinct: counts.size, maxShare }),
+    )
+    return { label, dist }
+  })
+  const distSig = (dist) => [...dist.entries()].map(([t, n]) => `${t}=${n}`).join(',')
+  for (let i = 0; i < dists.length; i++) {
+    for (let j = i + 1; j < dists.length; j++) {
+      check(
+        `distributions differ (${dists[i].label} vs ${dists[j].label})`,
+        distSig(dists[i].dist) !== distSig(dists[j].dist),
+      )
+    }
+  }
+  // Negative control: a pinned-slug distribution must fail the same gate.
+  check(
+    'negative control: a pinned-slug distribution is rejected',
+    !distributionOk({ distinct: 1, maxShare: 1 }),
+  )
+
+  // ---- whole-catalog reachability across 2000 draws ----
+  // Every theme is equally likely, so a single theme is missed with probability
+  // (1-1/N)^M; over M=2000 that is ~7e-11 per theme and <= ~6e-9 for any miss
+  // (union bound), i.e. this assertion passes with probability >= 1 - 6e-9.
+  const REACH_N = 2000
+  {
+    const seen = new Set()
+    for (let i = 0; i < REACH_N; i++) seen.add(plan.pickTheme({ brief: '抽查' }, { cwd: pickCwd }).theme)
+    const misses = cat.themes.filter((t) => !seen.has(t))
+    const missProb = cat.themes.length * Math.pow(1 - 1 / cat.themes.length, REACH_N)
+    console.log(
+      `      reachability: ${seen.size}/${cat.themes.length} themes seen in ${REACH_N} draws; P(any miss) <= ${missProb.toExponential(2)}`,
+    )
+    check(`every one of the ${cat.themes.length} themes appears in ${REACH_N} draws`, misses.length === 0)
+  }
+  // Deterministic proof the picker can reach every catalog entry: sweep Math.random
+  // across the unit interval; the draw must be the catalog entry at that index.
+  {
+    const ordered = catalog.listThemes(catalog.resolveSkillRoot())
+    const orig = Math.random
+    let sweepErr = ''
+    try {
+      for (let i = 0; i < ordered.length; i++) {
+        Math.random = () => (i + 0.5) / ordered.length
+        const got = plan.pickTheme({ brief: '' }, { cwd: pickCwd }).theme
+        if (got !== ordered[i]) sweepErr = `index ${i}: got ${got}, expected ${ordered[i]}`
+      }
+    } finally {
+      Math.random = orig
+    }
+    check(`Math.random sweep reaches all ${ordered.length} catalog entries`, sweepErr === '')
+    if (sweepErr) console.log(`      sweep mismatch: ${sweepErr}`)
   }
 
-  // ---- old-format `.deck-style.json` tolerated ------------------------
+  // ---- `.deck-style.json` is ONLY the page-plan cache -----------------
   const legacyCwd = tmpCwd()
   writeFileSync(joinPath(legacyCwd, '.deck-style.json'), JSON.stringify({ recent: ['tokyo-night'] }), 'utf8')
   let legacyPlanOk = false
-  let legacyThemeOk = false
   try {
-    const lp = plan.planPages({ brief: '旧格式', audience: 'exec' }, { cwd: legacyCwd })
-    legacyPlanOk = lp.length >= 6
+    legacyPlanOk = plan.planPages({ brief: '旧格式' }, { cwd: legacyCwd }).length >= 6
   } catch {
     legacyPlanOk = false
   }
-  try {
-    legacyThemeOk = cat.themes.includes(plan.pickTheme({ brief: '旧格式', audience: 'exec' }, { cwd: legacyCwd }).theme)
-  } catch {
-    legacyThemeOk = false
-  }
   check('v1 `recent`-only state does not break planPages', legacyPlanOk)
-  check('v1 `recent`-only state does not break pickTheme', legacyThemeOk)
+  // ...but a `recent` theme list must NOT steer the pick (the memory is gone):
+  // pickTheme ignores the cwd entirely, so legacy state neither throws nor is read.
+  {
+    const legacyPick = plan.pickTheme({ brief: '旧格式' }, { cwd: legacyCwd })
+    check('v1 `recent` state does not break pickTheme', cat.themes.includes(legacyPick.theme) && legacyPick.source === 'random')
+    const noWriteCwd = tmpCwd()
+    plan.pickTheme({ brief: '无状态' }, { cwd: noWriteCwd })
+    check('pickTheme writes nothing into the cwd', !existsSync(joinPath(noWriteCwd, '.deck-style.json')))
+  }
+  // The page-plan cache (`{"plans":…}`) is the only thing planPages reads/writes.
+  {
+    const plansCwd = tmpCwd()
+    writeFileSync(
+      joinPath(plansCwd, '.deck-style.json'),
+      JSON.stringify({ plans: { '': [{ families: ['terminal', 'table', 'mosaic'] }] } }),
+      'utf8',
+    )
+    let plansOk = false
+    try {
+      plansOk = plan.planPages({ brief: '缓存' }, { cwd: plansCwd }).length >= 6
+    } catch {
+      plansOk = false
+    }
+    check('{"plans":…} page-plan cache does not break planPages', plansOk)
+  }
   const corruptCwd = tmpCwd()
   writeFileSync(joinPath(corruptCwd, '.deck-style.json'), '{ not json', 'utf8')
   let corruptOk = false

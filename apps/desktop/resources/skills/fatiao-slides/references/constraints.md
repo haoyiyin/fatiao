@@ -217,7 +217,7 @@ shipped theme stacks name — **Latin Modern Roman**, **Oswald**, **Cormorant Ga
 and the platform/system fallbacks the design
 system itself uses: `-apple-system`, `BlinkMacSystemFont`, `Segoe UI`, `Helvetica`, `Helvetica Neue`, `Arial`,
 `Georgia`, `Times New Roman`, `Tahoma`, `Verdana`, `Trebuchet MS`, `Courier New`, `Menlo`, `SFMono-Regular`,
-`SF Mono`, `PingFang SC`, `Hiragino Sans GB`, `Microsoft YaHei`, `SimSun`, plus the generic keywords
+`SF Mono`, `PingFang SC`, `Hiragino Sans GB`, `Microsoft YaHei`, `SimSun`, plus the generic family names
 (`serif`, `sans-serif`, `monospace`, `cursive`, `fantasy`, `system-ui`, `ui-*`, `math`, `emoji`, `fangsong`).
 `var(--…)` is resolved against the document's own custom properties when possible; an unresolvable variable is
 skipped (cannot be proven wrong).

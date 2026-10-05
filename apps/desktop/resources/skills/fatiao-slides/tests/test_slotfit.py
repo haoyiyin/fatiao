@@ -648,16 +648,16 @@ _plan_cwd = Path(tempfile.mkdtemp(prefix="fatiao-slotfit-plan-"))
 _saved_cwd = _os.getcwd()
 try:
     _os.chdir(_plan_cwd)
-    for _aud in assemble.AUDIENCES:
+    for _seed in (3, 5, 7):
         with _contextlib.redirect_stderr(_io.StringIO()):
-            _plan = assemble.make_plan(_aud, 8, seed=3)
+            _plan = assemble.make_plan(8, seed=_seed)
         _first = _plan["pages"][0]["family"]
         _last = _plan["pages"][-1]["family"]
-        check(f"{_aud}: page 1 is never section-break", _first != "section-break", _first)
-        check(f"{_aud}: last page is never section-break", _last != "section-break", _last)
-        check(f"{_aud}: page 1 is a cover-role family",
+        check(f"seed {_seed}: page 1 is never section-break", _first != "section-break", _first)
+        check(f"seed {_seed}: last page is never section-break", _last != "section-break", _last)
+        check(f"seed {_seed}: page 1 is a cover-role family",
               _first in assemble.ROLE_CANDIDATES["cover"], _first)
-        check(f"{_aud}: last page is a closing-role family",
+        check(f"seed {_seed}: last page is a closing-role family",
               _last in assemble.ROLE_CANDIDATES["closing"], _last)
 finally:
     _os.chdir(_saved_cwd)

@@ -31,14 +31,14 @@ authoring path: **no shell, no Python interpreter, no system browser is spawned*
 | `deck.status` | engine + catalog availability (cheap, idempotent, **never throws**) | `{ ok, degraded, reason?, skillRoot, themes, families, engine }` |
 | `deck.themes` | list the visual-style **categories**, or the themes in one category (read-only, writes nothing) | `{ mode, total, categories?: [{ id, label, labelEn, note, count, sample }], themes?: [{ slug, note }] }` |
 | `deck.preview` | render a 1920×1080 cover PNG per candidate theme so the user can see the look before committing | `{ outDir, previewDir, themes: [{ theme, path, bytes }] }` (PNG paths workspace-relative) |
-| `deck.scaffold` | plan the pages and write the starter HTML into the session cwd; **uses the `theme` you pin, or picks one from the brief** | `{ path, theme, themeReason, themeSource, themeCategory, emphasis, pages: [{ role, family, headline }], bytes }` |
+| `deck.scaffold` | plan the pages and write the starter HTML into the session cwd; **uses the `theme` you pin from a cover rendered this session; omitting `theme` is honoured only in an unattended run** | `{ path, theme, themeReason, themeSource, themeCategory, emphasis, pages: [{ role, family, headline }], bytes }` |
 | `deck.check` | static + computed gates on the written HTML (no screenshot) | `{ path, pages: <count>, findings, counts, ok }` (`ok:false` = blocker/major finding) |
 | `deck.render` | render every page in the app's Chromium, screenshot + measure each | `{ reviewDir, pages: [{ page, png, pngSha1 }], findings, counts }` |
 | `deck.finalize` | verify the render evidence is consistent and contains no blocker/major finding | `{ ok, note }`; on failure the call itself returns `ok:false` with the problems |
 
 The user picks the **skin** (`deck.themes` + `deck.preview`) and the **narrative
-emphasis**; `deck.scaffold` composes the page families live and — when no theme is
-pinned — picks one from the brief and returns **why** (§Style).
+emphasis**; `deck.scaffold` composes the page families live. Omit `theme` only in an
+unattended run, where the engine picks one from the brief and returns **why** (§Style).
 
 ## Scope — slides only
 
@@ -115,12 +115,12 @@ path, and a burst of parallel tool calls is rejected as a batch under the defaul
 ## Before writing slides — Design Read
 
 **Do not guess the look.** Run the picker (§Style) and let the user choose the skin and the
-narrative emphasis, or take an explicit "你决定 / 随便"; when they hand it back, `deck.scaffold`
-picks content-first and returns the reason. Either way, give the tool an honest read of the request,
+narrative emphasis, or take an explicit "你决定 / 随便" and make the random draw §Style describes.
+Either way, give the tool an honest read of the request,
 then record what was decided. One-line Design Read, written as a comment above `.deck` after
 scaffolding:
 
-> Reading this as: **<kind>** for **<audience>**, **<vibe>** language, theme **<name>**, dials V/M/D = **n/n/n**.
+> Reading this as: **<kind>** for **<who it is for>**, **<vibe>** language, theme **<name>**, dials V/M/D = **n/n/n**.
 
 Kinds: launch / pitch / tech-share / exec-update / course / 小红书.
 
@@ -146,11 +146,15 @@ user real choices, in this order, **one tool call per step**:
    **9 visual-style categories** (`id` / `label` / `note` / theme count / sample themes — 极简白 /
    暗色科技 / 赛博霓虹 / 杂志编辑 / 复古 / 手绘自然 / 暖色调 / 社交图文 / 商务专业). Present them
    in the user's language, **in the order the catalogue returned them**, with their neutral notes —
-   do **not** promote a favourite first or call one "the best fit". Pass `audience` when you already
-   have one — it only hints an affinity, it never hides a category.
+   do **not** promote a favourite first or call one "the best fit".
 2. **主题 — the theme.** Call `deck.themes { category: '<id>' }` to list that category's themes
-   (`slug` + one-line note). Ask the user to pick one. The catalog lists all **86** ids across the
-   categories, so a user who names a theme directly can be honoured — skip to step 3 with that slug.
+   (`slug` + one-line note). **This choice is your judgement, made here from the catalogue's own
+   notes**: when the user has described what they want — in their own words, any language — read
+   the one-line notes and judge the single best fit yourself. There is **no hard-coded word list and
+   no scoring to consult**; prefer the theme whose note actually matches what the user asked for,
+   say which theme that is and why, then ask the user to confirm. When the user has no
+   preference, present the themes with their neutral notes and let them pick. The catalog lists all **86** ids
+   across the categories, so a user who names a theme directly can be honoured — skip to step 3 with that slug.
 3. **看封面 — show the covers.** Render one 1920×1080 cover per candidate with
    `deck.preview { themes: ['<slug>', …] }`. Narrate each PNG with the user's **real title**, not the
    preview file's neutral demo headline — the point of the step is the look. For **every** PNG the
@@ -161,25 +165,45 @@ user real choices, in this order, **one tool call per step**:
 4. **选叙事倾向 — the narrative emphasis.** Ask one question: **数据 / 故事 / 流程 / 对比** — that is
    `emphasis: 'data' | 'story' | 'process' | 'compare'`. It biases which semantic families lead each
    body page and never narrows the catalog, so it is safe to skip when the user has no preference.
-5. **生成 — build it.** Call `deck.scaffold { path, brief, audience, theme: '<slug>', emphasis: 'data' }`;
-   the pinned theme is used verbatim (`themeSource: 'explicit'`) and `planPages` still composes the
-   families live. The rest of the flow is §Delivery.
+5. **生成 — build it.** Call `deck.scaffold { path, brief, theme: '<slug>', emphasis: 'data' }`
+   with the slug whose cover step 3 rendered and the user then confirmed; the tool honours it
+   (`themeSource: 'picker'`) and `planPages` still composes the families live. A `theme` with no
+   cover from this session is refused with `E_THEME_NOT_CHOSEN` (hard rules below). The rest of
+   the flow is §Delivery.
 
 **If you cannot ask (unattended run).** A scheduled / background run has nobody to answer, so the ask
-step fails closed with an unattended-run error (or any other ask failure). When that happens: do **not**
-invent a theme, and never call one "chosen by the user". Skip the picker and call
-`deck.scaffold { path, brief, audience }` with **no `theme` and no `emphasis`** so the engine auto-picks
-from the brief + cross-session rotation, then say one line: 「这套自动挑了 <theme>，要换风格说一声」.
+step is unavailable. This is the **only** path that may omit `theme`: do **not** invent a theme, and
+never call one "chosen by the user". Skip the picker and call
+`deck.scaffold { path, brief }` with **no `theme` and no `emphasis`** so the engine
+auto-picks from the brief, then say one line: 「这套自动挑了 <theme>，要换风格说一声」.
 
-**Escape hatch — "你决定 / 随便 / you pick".** The user may hand the choice back at any step: skip
-1–4 and call `deck.scaffold { path, brief, audience }` with **no `theme` and no `emphasis`**. The
-engine then picks content-first (brief keywords + audience + cross-session memory rotation) and
-returns `theme` / `themeReason` — read the reason, mention the theme name in the Design Read
-comment, and move on.
+**Escape hatch — "你决定 / 随便 / you pick".** The user hands the choice back at any step, and that is
+a real choice — but it is **yours**, not theirs: choose **one** theme **uniformly at random out of all 86**
+(`deck.themes` with no arguments lists every slug; no shortlist, no favourite, no default skin).
+Make it genuinely random — not a favourite, not the first slug in the list, and never carried over
+from an earlier deck or from anything you remember about the user. Then render that one theme's cover with `deck.preview`, call `artifact.import` for the PNG so the picture
+reaches the user, and build with that slug. Say in the conversation which theme you picked and that
+they can swap it, and do **not** present the random pick as the user's choice — it is yours, and you
+say so. Never reuse the same skin by default. The random pick is a `theme` like any other: pass it to
+`deck.scaffold`. Never call `deck.scaffold`
+without a `theme` while a human is present — only the unattended path below may omit it.
 
 Whether the theme came from the user or the engine, never hand-edit the inlined `<style>` block to
-change a look — go back through this picker instead. (`themeSource: 'explicit'` means the slug was
-handed to `deck.scaffold`; it does not by itself prove a human picked it.)
+change a look — go back through this picker instead. `themeSource: 'picker'` means the slug was
+rendered as a cover by `deck.preview` in this session; with no `theme` (unattended only) the engine
+reports its own source and the deck is still chosen fresh in this conversation.
+
+**The theme is chosen in this conversation — five hard rules.**
+
+**A theme is never carried over.** A theme from an earlier conversation or from an earlier deck is not a choice: run §Style and let the user pick. Never narrate 「主题已锁」/「theme locked」.
+
+**Every deck asks the user for the theme.** Nothing carries a theme across conversations — the theme belongs to the deck being made now.
+
+**An explicit `theme` needs a cover from this session.** Pass `theme` only after `deck.preview` rendered that slug here and the user confirmed it; otherwise the tool refuses with `E_THEME_NOT_CHOSEN` — run the picker instead of re-issuing the same call.
+
+**This skill is self-contained.** It names no plugin and depends on none; the rules above hold whatever is installed.
+
+**A live conversation never falls back to the engine pick.** In an attended run `deck.scaffold` without a `theme` is refused with `E_THEME_NOT_CHOSEN`: run §Style. If the user hands the choice back (「你决定 / 随便 / you pick」), choose **one** theme **uniformly at random out of all 86**, render its cover with `deck.preview`, call `artifact.import` for the PNG, build with that slug, and say which theme you picked and that they can swap it — the random pick is yours, not the user's. Only a background/scheduled run with nobody present may omit `theme` and let the engine pick.
 
 ### Composition — the tool plans the families, you fill them
 

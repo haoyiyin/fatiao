@@ -9,14 +9,15 @@
  *   - every page skeleton pulled from templates/single-page/<family>.html
  *     (one stamped `data-family` + `data-page` per planned page)
  *   - base.css + theme css + fonts.css + runtime.js all inlined
- *   - two scaffolds in one cwd differ; different audiences differ
+ *   - two scaffolds in one cwd differ
  *
  * Plain node ESM; TS loaded through a resolve hook (same as plan.selfcheck).
  */
 import { registerHooks } from 'node:module'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join as joinPath } from 'node:path'
+import { dirname, join as joinPath } from 'node:path'
 import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -29,6 +30,8 @@ registerHooks({
     return nextResolve(specifier, context)
   },
 })
+
+const here = dirname(fileURLToPath(import.meta.url)) // apps/desktop/src/main/tools/deck
 
 const plan = await import('./plan.ts')
 const { scaffoldHtml } = await import('./scaffold.ts')
@@ -69,8 +72,8 @@ const realThemeCount = countThemeFiles(skillRoot)
 try {
   // ---- build one deck --------------------------------------------------
   const cwd = tmpCwd()
-  const pages = plan.planPages({ brief: 'Q3 产品复盘', audience: 'tech-share' }, { cwd })
-  const theme = plan.pickTheme({ brief: 'Q3 产品复盘', audience: 'tech-share' }, { cwd }).theme
+  const pages = plan.planPages({ brief: 'Q3 产品复盘' }, { cwd })
+  const theme = plan.pickTheme({ brief: 'Q3 产品复盘' }, { cwd }).theme
   const { html, inlined } = scaffoldHtml(pages, theme, { skillRoot })
 
   check('single <style> block', count(html, '<style>') === 1 && count(html, '</style>') === 1)
@@ -110,17 +113,11 @@ try {
   check('sections live inside the deck canvas', openDeck >= 0 && html.slice(openDeck, closeDeck).includes('<section'))
 
   // ---- same cwd, two scaffolds differ ---------------------------------
-  const pages2 = plan.planPages({ brief: 'Q3 产品复盘', audience: 'tech-share' }, { cwd })
-  const theme2 = plan.pickTheme({ brief: 'Q3 产品复盘', audience: 'tech-share' }, { cwd }).theme
+  const pages2 = plan.planPages({ brief: 'Q3 产品复盘' }, { cwd })
+  const theme2 = plan.pickTheme({ brief: 'Q3 产品复盘' }, { cwd }).theme
   const second = scaffoldHtml(pages2, theme2, { skillRoot })
   check('two scaffolds in one cwd differ', second.html !== html)
   check('second scaffold is still a valid deck', second.html.includes('<div class="deck"') && second.inlined.runtimeJs === true)
-
-  // ---- different audiences differ -------------------------------------
-  const execPages = plan.planPages({ brief: 'Q3 产品复盘', audience: 'exec' }, { cwd: tmpCwd() })
-  const execTheme = plan.pickTheme({ brief: 'Q3 产品复盘', audience: 'exec' }, { cwd: tmpCwd() }).theme
-  const execHtml = scaffoldHtml(execPages, execTheme, { skillRoot }).html
-  check('different audiences produce different decks', execHtml !== html)
 
   // ---- fail-closed on an unknown family -------------------------------
   let threw = false
@@ -171,6 +168,28 @@ try {
     const h = scaffoldHtml(eyebrowPlan, theme, { skillRoot }).html
     const n = (h.match(/\bclass="[^"]*\beyebrow\b[^"]*"/g) ?? []).length
     check(`starter keeps the deck's kicker budget (found ${n}, max 2)`, n <= 2)
+  }
+
+  // H2 assembly order: the explicit-theme gate must run BEFORE planPages, so a
+  // refusal cannot leave .deck-style.json behind (pickerGate proves behaviour; this pins order).
+  {
+    const src = readFileSync(joinPath(here, '..', 'deckTools.ts'), 'utf8')
+    const themesSrc = readFileSync(joinPath(here, 'themes.ts'), 'utf8')
+    const planSrc = readFileSync(joinPath(here, 'plan.ts'), 'utf8')
+    const gateAt = src.indexOf('readPickerEvidence(cwd)')
+    const planAt = src.indexOf('planPages({ brief, pageCount, emphasis }')
+    check('deckTools resolves the theme before planning pages (refusal writes nothing)', gateAt >= 0 && planAt >= 0 && gateAt < planAt)
+    check('deckTools refuses with E_THEME_NOT_CHOSEN', /E_THEME_NOT_CHOSEN/.test(src))
+    check(
+      'deckTools imports readPickerEvidence from ./deck/themes',
+      /import\s*\{[^}]*\breadPickerEvidence\b[^}]*\}\s*from\s*'\.\/deck\/themes'/.test(src),
+    )
+    check(
+      'themes.ts owns the picker-evidence store (read + record + frozen file name)',
+      /export function readPickerEvidence/.test(themesSrc) && /export function recordPickerEvidence/.test(themesSrc) && /PICKER_EVIDENCE_FILE/.test(themesSrc),
+    )
+    check('plan.ts no longer carries the picker-evidence store', !/readPickerEvidence|recordPickerEvidence|PICKER_EVIDENCE_FILE/.test(planSrc))
+    check('scaffoldHtml itself writes nothing (evidence lives in deckTools)', !/writeFileSync/.test(readFileSync(joinPath(here, 'scaffold.ts'), 'utf8')))
   }
 } finally {
   for (const d of dirs) {

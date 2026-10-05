@@ -9,11 +9,58 @@
  * so `deckTools.ts` only wires the session context and the zod schemas around
  * them. `deckThemes` never touches the disk.
  */
-import { existsSync } from 'node:fs'
-import { relative } from 'node:path'
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join, relative } from 'node:path'
 import { resolveSkillRoot, listThemes, readAsset } from './catalog'
-import { THEME_CATEGORIES, categoryForTheme, scoreCategoriesForBrief, themesInCategory } from './categories'
+import { THEME_CATEGORIES, categoryForTheme, themesInCategory } from './categories'
 import { PreviewEngineUnavailable, renderThemeCovers, type ThemeCover } from './preview'
+
+/** Picker evidence: the slugs deck.preview actually rendered in one session cwd. */
+export const PICKER_EVIDENCE_FILE = '.deck-picker.json'
+
+interface PickerEvidenceFile {
+  v: 1
+  themes: string[]
+  at: number
+}
+
+/**
+ * Read `<cwd>/.deck-picker.json`. Missing / corrupt / wrong-shape / non-array
+ * themes all resolve to `{ themes: new Set(), at: 0 }`. Never throws — the
+ * scaffold gate must not crash on bad evidence. Only non-empty strings count.
+ */
+export function readPickerEvidence(cwd: string): { themes: Set<string>; at: number } {
+  try {
+    const data: unknown = JSON.parse(readFileSync(join(cwd, PICKER_EVIDENCE_FILE), 'utf8'))
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return { themes: new Set(), at: 0 }
+    const raw = (data as { themes?: unknown }).themes
+    const themes = Array.isArray(raw) ? raw.filter((t): t is string => typeof t === 'string' && t.length > 0) : []
+    const at = typeof (data as { at?: unknown }).at === 'number' ? (data as { at: number }).at : 0
+    return { themes: new Set(themes), at }
+  } catch {
+    return { themes: new Set(), at: 0 }
+  }
+}
+
+/**
+ * Merge `themes` into `<cwd>/.deck-picker.json` (atomic tmp+rename). Dedupes the
+ * input and the merge; every failure is swallowed — a read-only cwd must not fail
+ * a preview that already rendered. Writes only inside `cwd`. Never throws.
+ */
+export function recordPickerEvidence(cwd: string, themes: string[]): void {
+  const slugs = [...new Set(themes.filter((t): t is string => typeof t === 'string' && t.length > 0))]
+  if (!slugs.length) return
+  try {
+    const merged = [...new Set([...readPickerEvidence(cwd).themes, ...slugs])]
+    const payload: PickerEvidenceFile = { v: 1, themes: merged, at: Date.now() }
+    const target = join(cwd, PICKER_EVIDENCE_FILE)
+    const tmp = `${target}.${process.pid}.tmp`
+    writeFileSync(tmp, JSON.stringify(payload), 'utf8')
+    renameSync(tmp, target)
+  } catch {
+    /* never block a preview/scaffold on evidence */
+  }
+}
 
 /** The one-line character note from a theme's css header comment, e.g. `theme: x — 学术论文 | Strictly avoid: …`. */
 export function themeNote(skillRoot: string, theme: string): string {
@@ -36,20 +83,16 @@ export interface DeckThemesResult {
   categories?: { id: string; label: string; labelEn: string; note: string; count: number; sample: string[] }[]
   category?: { id: string; label: string; labelEn: string; note: string }
   themes?: { slug: string; note: string }[]
-  /** Categories the given audience nudges, most-affine first. Absent without an audience. */
-  audienceAffinity?: string[]
 }
 
 /**
  * `deck.themes` body. Read-only: it walks `assets/themes/*.css` and the frozen
  * category table, never writes. No `category` -> the category list (a cover
- * picker needs the type first; `audience`, when given, is echoed as an affinity
- * hint). With `category` -> exactly that category's themes. An unknown category
- * is `ok:false`, not an empty list, so the model cannot mistake a typo for an
- * empty category. `audience` only re-orders the category list — it never hides a
- * theme, so the user can always reach every style.
+ * picker needs the type first). With `category` -> exactly that category's
+ * themes. An unknown category is `ok:false`, not an empty list, so the model
+ * cannot mistake a typo for an empty category.
  */
-export function deckThemes(input: { category?: string; audience?: string } = {}): { ok: true; value: DeckThemesResult } | { ok: false; message: string } {
+export function deckThemes(input: { category?: string } = {}): { ok: true; value: DeckThemesResult } | { ok: false; message: string } {
   const skillRoot = resolveSkillRoot()
   const onDisk = listThemes(skillRoot)
   if (onDisk.length === 0) {
@@ -83,10 +126,9 @@ export function deckThemes(input: { category?: string; audience?: string } = {})
     const present = c.themes.filter((t) => known.has(t))
     return { id: c.id, label: c.label, labelEn: c.labelEn, note: c.note, count: present.length, sample: present.slice(0, 4) }
   }).filter((c) => c.count > 0)
-  const audienceAffinity = input.audience ? scoreCategoriesForBrief('', input.audience).map((c) => c.id) : undefined
   return {
     ok: true,
-    value: { mode: 'categories', total: onDisk.length, categories, ...(audienceAffinity ? { audienceAffinity } : {}) },
+    value: { mode: 'categories', total: onDisk.length, categories },
   }
 }
 
@@ -125,6 +167,7 @@ export async function deckPreview(
     }
     return { ok: false, message: `deck.preview: ${e instanceof Error ? e.message : String(e)}` }
   }
+  recordPickerEvidence(ctx.cwd, covers.map((c) => c.theme))
   const toRel = (abs: string): string => relative(ctx.cwd, abs).replace(/\\/g, '/')
   return {
     ok: true,

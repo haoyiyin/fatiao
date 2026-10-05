@@ -6,23 +6,27 @@
  * neither of which the deck runtime may rely on. `status` is meant to be called first and, when it
  * reports `degraded:true`, the skill reports once and stops (G2) rather than re-trying via shell.
  *
- * Registered like the other static Stage-1 host tools; the names are mirrored in
- * `agent/bridgePolicy.ts` STAGE1_FREE_TOOLS so the sandbox worker seat can see them too.
+ * Registration: the names are declared by the bundled `fatiao-slides` skill's
+ * tools.json (read-only seed; kind 'desktop') and wired by `tools/familyTools.ts`
+ * — the same declaration mechanism as the other desktop families, gated by the
+ * skill's enabled state. This module keeps `registerDeckTools()` exported so
+ * tests/harnesses can register explicitly; module load no longer self-registers.
  */
 import { z } from 'zod'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { Observation, ToolDef } from './types'
 import { register, isRegistered } from './registry'
-import { getCurrentAgentSessionId } from '../agent/runContext'
+import { getCurrentAgentSessionId, getCurrentAgentRunId } from '../agent/runContext'
+import { isRunAttended } from '../agent/toolApproval'
 import { resolveSessionCwd } from '../session/store'
 import { runGates } from './deck/gates'
 import { renderDeck } from './deck/render'
 import { finalizeCheck } from './deck/finalize'
 import { deckStatus } from './deck/status'
-import { planPages, pickTheme, rememberTheme } from './deck/plan'
+import { planPages, pickTheme } from './deck/plan'
 import { scaffoldHtml } from './deck/scaffold'
-import { deckPreview, deckThemes } from './deck/themes'
+import { deckPreview, deckThemes, readPickerEvidence } from './deck/themes'
 import { categoryForTheme } from './deck/categories'
 import { listThemes, resolveSkillRoot } from './deck/catalog'
 
@@ -109,7 +113,6 @@ const statusTool: ToolDef = {
 const ScaffoldSchema = z.object({
   path: z.string().min(1).max(512).describe('output HTML path relative to the session workspace, e.g. slides.html'),
   brief: z.string().min(1).max(4000).describe("the user's slide request, verbatim"),
-  audience: z.enum(['tech-share', 'exec', 'pitch', 'editorial', 'social', 'academic', 'cyber']).optional(),
   emphasis: z.enum(['data', 'story', 'process', 'compare']).optional().describe('narrative emphasis; biases the layout-family order, never narrows it'),
   pageCount: z.number().int().min(6).max(24).optional(),
   theme: z.string().min(1).max(64).optional().describe('theme slug to use verbatim (from deck.themes / deck.preview); omit to let the engine pick'),
@@ -122,7 +125,7 @@ const scaffoldTool: ToolDef = {
     'Create a starter deck HTML (single file, 1920x1080, self-contained) from a brief, choosing layout families and a theme from the full catalog. Writes the file into the session workspace. / 依据需求生成起步幻灯片 HTML（单文件、1920x1080、内容驱动选版式与主题），写入会话工作目录。',
   schema: ScaffoldSchema,
   fn: async (args): Promise<Observation> => {
-    const { path, brief, audience, pageCount, emphasis, theme: chosenTheme } = args as z.infer<typeof ScaffoldSchema>
+    const { path, brief, pageCount, emphasis, theme: chosenTheme } = args as z.infer<typeof ScaffoldSchema>
     const ctxRes = sessionCtx()
     if (!ctxRes.ok) return ctxRes.observation
     const { cwd } = ctxRes.ctx
@@ -132,15 +135,13 @@ const scaffoldTool: ToolDef = {
     if (!skillRoot || !existsSync(join(skillRoot, 'assets', 'base.css'))) {
       return { ok: false, message: 'deck.scaffold: slide skill assets not found (is fatiao-slides installed?)' }
     }
-    const plan = planPages({ brief, audience, pageCount, emphasis }, { cwd })
-    // A caller-supplied slug (usually the picker flow deck.themes -> deck.preview -> confirm,
-    // but also a bare "just use X") is used verbatim and skips pickTheme entirely — otherwise
-    // a choice already made would be overwritten by the engine's own rotation. We cannot know
-    // a human saw it, so the source is reported honestly as 'explicit', never 'user'. The
-    // explicit slug is still recorded into the rotation memory so a later auto-pick does not
-    // immediately re-offer it. Only the no-theme escape hatch defers to pickTheme, and it MUST
-    // carry dataRoot: that is the user-level memory that makes the rotation survive a new
-    // conversation (without it every new session resets to rank 1).
+    // Theme resolution runs BEFORE planPages: a refusal must write no file, and planPages
+    // persists `.deck-style.json`. A caller-supplied slug is used verbatim and skips pickTheme
+    // entirely — otherwise a choice already made would be overwritten by the engine's own pick.
+    // The slug must have been rendered as a cover by deck.preview in this session (the picker
+    // flow), proven by `<cwd>/.deck-picker.json`; a slug with no cover there is a theme nothing
+    // chose and is refused. Only the no-theme escape hatch defers to pickTheme, which draws one
+    // theme uniformly at random over the whole catalog and carries no memory across sessions.
     let themeName: string
     let themeReason: string
     let themeSource: string
@@ -150,18 +151,40 @@ const scaffoldTool: ToolDef = {
       if (!known.includes(chosenTheme)) {
         return { ok: false, message: `deck.scaffold: unknown theme '${chosenTheme}'` }
       }
+      // The theme must be chosen IN THIS CONVERSATION: deck.preview records every slug it
+      // rendered into <session cwd>/.deck-picker.json. An explicit slug with no cover in that
+      // set is a theme nothing chose (typically recalled from memory) and is refused; the
+      // no-theme path below is the engine's own auto-pick and stays open.
+      if (!readPickerEvidence(cwd).themes.has(chosenTheme)) {
+        return {
+          ok: false,
+          message:
+            `deck.scaffold: E_THEME_NOT_CHOSEN \u2014 no deck.preview cover for "${chosenTheme}" in this session, ` +
+            'so the user has not chosen it. Run the picker (deck.themes \u2192 deck.themes {category} \u2192 deck.preview \u2192 confirm) ' +
+            'or omit `theme` to let the engine pick.',
+        }
+      }
       themeName = chosenTheme
-      themeReason = `theme '${chosenTheme}' supplied explicitly by the caller (picker flow); not auto-picked`
-      themeSource = 'explicit'
+      themeReason = `theme '${chosenTheme}' rendered as a cover by deck.preview in this session`
+      themeSource = 'picker'
       themeCategory = categoryForTheme(chosenTheme)
-      rememberTheme(cwd, ctxRes.ctx.dataRoot, chosenTheme)
     } else {
-      const picked = pickTheme({ brief, audience }, { cwd, dataRoot: ctxRes.ctx.dataRoot })
+      if (isRunAttended(getCurrentAgentRunId() ?? undefined)) {
+        return {
+          ok: false,
+          message:
+            'deck.scaffold: E_THEME_NOT_CHOSEN \u2014 no theme given and this run has a human present. ' +
+            'Run the \u00a7Style picker (deck.themes \u2192 deck.preview \u2192 artifact.import \u2192 ask the user), then pass the slug the user confirmed; ' +
+            'if the user handed the choice back, render 2\u20134 covers with deck.preview and pass one of those slugs.',
+        }
+      }
+      const picked = pickTheme({ brief }, { cwd })
       themeName = picked.theme
       themeReason = picked.reason
       themeSource = picked.source
       themeCategory = picked.category
     }
+    const plan = planPages({ brief, pageCount, emphasis }, { cwd })
     const { html, inlined } = scaffoldHtml(plan, themeName, { skillRoot })
     mkdirSync(dirname(target.abs), { recursive: true })
     writeFileSync(target.abs, html, 'utf-8')
@@ -313,7 +336,6 @@ const ThemesSchema = z.object({
     .max(64)
     .optional()
     .describe('category id from the no-category call; omit to list the categories themselves'),
-  audience: z.enum(['tech-share', 'exec', 'pitch', 'editorial', 'social', 'academic', 'cyber']).optional(),
 })
 
 const themesTool: ToolDef = {
@@ -324,8 +346,8 @@ const themesTool: ToolDef = {
   schema: ThemesSchema,
   fn: async (args): Promise<Observation> => {
     try {
-      const { category, audience } = args as z.infer<typeof ThemesSchema>
-      const result = deckThemes({ ...(category ? { category } : {}), ...(audience ? { audience } : {}) })
+      const { category } = args as z.infer<typeof ThemesSchema>
+      const result = deckThemes({ ...(category ? { category } : {}) })
       return result.ok ? { ok: true, value: result.value } : { ok: false, message: result.message }
     } catch (e) {
       return { ok: false, message: `deck.themes: ${e instanceof Error ? e.message : String(e)}` }
@@ -366,5 +388,3 @@ export function registerDeckTools(): void {
     if (!isRegistered(def.name)) register(def)
   }
 }
-
-registerDeckTools()

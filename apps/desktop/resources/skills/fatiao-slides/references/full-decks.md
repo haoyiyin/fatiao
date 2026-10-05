@@ -16,7 +16,7 @@ Use these when you want a coherent, opinionated look for an entire slides — no
 
 - **Source inspiration:** `20260409 升级版知识库/小红书图文/v2-白底版/slide_01_cover.html` + `20260412-AI测试与安全/html/xhs-ai-testing-safety-v2.html`
 - **Key visual traits:** pure-white background, top 10-color rainbow bar, 80-110px display headlines, purple→blue→green→orange→pink gradient text, macaron soft-card set (soft-purple/pink/blue/green/orange), black-on-white `.focus` pills, hero quote box.
-- **When to use:** dual-purpose XHS image + horizontal slides; dense text with strong emphasis; Chinese-first audience.
+- **When to use:** dual-purpose XHS image + horizontal slides; dense text with strong emphasis; Chinese-first readers.
 - **Path:** `templates/full-decks/social-note-white/index.html`
 
 ## 2. graph-explainer — 暗底知识图谱
@@ -50,8 +50,8 @@ Use these when you want a coherent, opinionated look for an entire slides — no
 ## 6. safety-review — 红琥珀警示
 
 - **Source inspiration:** `20260412-AI测试与安全/html/xhs-ai-testing-safety-v2.html`
-- **Key visual traits:** top and bottom 45° red-black hazard stripes, red strike-through negation headlines, L1/L2/L3 green/amber/red tier cards, alert-box with circular status dot, policy-yaml code block with red left border and `bad` keyword highlighting, red/green checklist, Q1 incident stacked bar chart.
-- **When to use:** safety / risk / incident post-mortem / red-team / pre-launch AI review / policy-as-code; when the audience needs to feel "this is serious, don't skim".
+- **Key visual traits:** top and bottom 45° red-black hazard stripes, red strike-through negation headlines, L1/L2/L3 green/amber/red tier cards, alert-box with circular status dot, policy-yaml code block with red left border and `bad` token highlighting, red/green checklist, Q1 incident stacked bar chart.
+- **When to use:** safety / risk / incident post-mortem / red-team / pre-launch AI review / policy-as-code; when the reader needs to feel "this is serious, don't skim".
 - **Path:** `templates/full-decks/safety-review/index.html`
 
 ## 7. lifestyle-notes — 柔和马卡龙慢生活

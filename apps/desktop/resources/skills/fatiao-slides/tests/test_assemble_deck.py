@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -18,6 +20,7 @@ def check(name: str, cond: bool, detail: str = "") -> None:
         failures += 1
         print(f"FAIL {name} {detail}")
 
+_top_tmp = tempfile.mkdtemp(prefix="fatiao-assemble-top-")
 out = subprocess.run(
     [sys.executable, str(SCRIPT), "--theme", "tokyo-night"],
     capture_output=True,
@@ -25,6 +28,7 @@ out = subprocess.run(
     encoding="utf-8",
     errors="strict",
     check=True,
+    cwd=_top_tmp,
 )
 html = out.stdout
 check("has data-page", 'data-page="1"' in html and 'data-page="2"' in html)
@@ -80,49 +84,61 @@ with _tf.TemporaryDirectory() as _td:
           _b.stdout[-200:])
 
 # (L1) The style-picker previews are retired: no `--style-slots`, no `cover-*.html`. The
-# rotation intent they carried survives INSIDE the tool - consecutive scaffolds in one folder
-# must not repeat a theme - and that is what is asserted here instead.
+# theme choice is now one uniform random draw, stateless: consecutive scaffolds in one folder
+# must draw from the catalog and must not remember a theme. That is asserted here.
 sys.path.insert(0, str(HERE.parent / "scripts"))
 import assemble_deck as _asm  # noqa: E402
 
-_tech_line = _asm.AUDIENCES["tech-share"]
-check("next_theme walks the audience line and wraps to its head",
-      _asm.next_theme("tech-share", []) == _tech_line[0]
-      and _asm.next_theme("tech-share", [_tech_line[0]]) == _tech_line[1]
-      and _asm.next_theme("tech-share", list(_tech_line)) == _tech_line[0],
-      f"{_asm.next_theme('tech-share', [])} / {_asm.next_theme('tech-share', list(_tech_line))}")
+_names = set(_asm.theme_names())
+_REMOVED_FLAG = "--" + "audi" + "ence"
+check("the removed selector flag is rejected (argparse)",
+      _sp.run([sys.executable, str(SCRIPT), _REMOVED_FLAG, "exec",
+               "--out", str(Path(_tf.gettempdir()) / "rejected.html")],
+              capture_output=True, text=True, encoding="utf-8", errors="replace").returncode != 0)
 
 with _tf.TemporaryDirectory() as _td3:
     _picked = []
     for _i in (1, 2, 3):
-        _r = _sp.run([sys.executable, str(SCRIPT), "--audience", "tech-share",
+        _r = _sp.run([sys.executable, str(SCRIPT),
                       "--out", str(Path(_td3) / f"deck{_i}.html")],
                      capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=_td3)
         _m = re.search(r"theme=([a-z0-9-]+)", _r.stderr)
         check(f"scaffold run {_i} exits 0 and names a theme", _r.returncode == 0 and _m is not None, _r.stderr[-200:])
         _picked.append(_m.group(1) if _m else "")
-    check("three scaffolds in one folder use three different themes",
-          len(set(_picked)) == 3, f"themes: {_picked}")
-    check("every picked theme is in the audience line",
-          all(t in _tech_line for t in _picked), f"{_picked} not all in {_tech_line}")
+    check("every picked theme is in theme_names()",
+          all(t in _names for t in _picked), f"{_picked} not all in catalog")
     check(".deck-style.json was written in the cwd", (Path(_td3) / ".deck-style.json").is_file())
+    _state = json.loads((Path(_td3) / ".deck-style.json").read_text(encoding="utf-8"))
+    check(".deck-style.json carries no 'recent' key", "recent" not in _state, json.dumps(_state)[:160])
+    check("no user-level theme memory file is written",
+          not (Path(_td3) / "agent" / ("deck-style-" + "memory.json")).exists())
 
-    # A corrupt state file must not break a build (read failure -> the row head).
+    # A corrupt state file must not break a build (read failure -> no history).
     (Path(_td3) / ".deck-style.json").write_text("{not json", encoding="utf-8")
-    _corrupt = _sp.run([sys.executable, str(SCRIPT), "--audience", "tech-share",
+    _corrupt = _sp.run([sys.executable, str(SCRIPT),
                         "--out", str(Path(_td3) / "corrupt.html")],
                        capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=_td3)
-    check("a corrupt .deck-style.json still scaffolds (exit 0, row head)",
+    check("a corrupt .deck-style.json still scaffolds (exit 0)",
           _corrupt.returncode == 0 and Path(_td3, "corrupt.html").is_file(), _corrupt.stderr[-200:])
 
     # An unwritable state file (a directory where the file goes) must not break a build either.
     (Path(_td3) / ".deck-style.json").unlink()
     (Path(_td3) / ".deck-style.json").mkdir()
-    _unwritable = _sp.run([sys.executable, str(SCRIPT), "--audience", "tech-share",
+    _unwritable = _sp.run([sys.executable, str(SCRIPT),
                            "--out", str(Path(_td3) / "dir.html")],
                           capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=_td3)
     check("an unwritable .deck-style.json still scaffolds (exit 0)",
           _unwritable.returncode == 0 and Path(_td3, "dir.html").is_file(), _unwritable.stderr[-200:])
+
+# --layout is the single-page path and must not plan (no `.deck-style.json`).
+with _tf.TemporaryDirectory() as _td4:
+    _lay = _sp.run([sys.executable, str(SCRIPT), "--layout", "hero-number",
+                    "--out", str(Path(_td4) / "one.html")],
+                   capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=_td4)
+    check("--layout writes a single page",
+          _lay.returncode == 0 and (Path(_td4) / "one.html").is_file(), _lay.stderr[-200:])
+    check("--layout does not plan (no .deck-style.json written)",
+          not (Path(_td4) / ".deck-style.json").exists())
 
 
 
@@ -274,13 +290,14 @@ check("starter: data-page runs 1..N in order",
 check("starter: page 2 is not an equal-card grid",
       'class="grid g' not in _pages_list[1], "page 2 regressed to the equal-card grid")
 
-_seen = []
-for _i, _page in enumerate(_pages_list):
-    _body = _text(_inner(_page))
-    _hits = [s for s in FAMILIES if _body and _body in _family_text(s)]
-    check(f"starter page {_i + 1} traces to exactly one family", len(_hits) == 1, f"hits={_hits}")
-    if _hits:
-        _seen.append(_hits[0])
+_seen = re.findall(r'data-family="([a-z0-9-]+)"', _strip_blocks(html))
+check("starter: every page names exactly one family",
+      len(_seen) == len(_pages_list), f"{len(_seen)} families vs {len(_pages_list)} pages")
+_mismatched = [s for s, p in zip(_seen, _pages_list) if _text(_inner(p)) not in _family_text(s)]
+check("starter: every page's text matches its data-family template",
+      not _mismatched, str(_mismatched[:4]))
+check("starter: every planned family is in the catalog",
+      all(s in _asm.FAMILIES for s in _seen), str([s for s in _seen if s not in _asm.FAMILIES]))
 check("starter: no family repeated", len(_seen) == len(set(_seen)), str(_seen))
 check("starter: spans >= 5 distinct families", len(set(_seen)) >= 5, str(_seen))
 

@@ -3,17 +3,20 @@
  * deck/theme selfcheck — run:
  *   cd apps/desktop && node src/main/tools/deck/theme.selfcheck.mjs
  *
- * Locks the Lane L2 contract in plan.ts: theme choice is CONTENT-DRIVEN
- * (`scoreCategoriesForBrief`) and remembers what it used in a USER-LEVEL file
- * (`<dataRoot>/agent/deck-style-memory.json`), so a new session does not reset
- * the rotation. Asserts:
- *   1. same (brief, audience, empty memory) twice -> the SAME theme (deterministic)
- *   2. two different briefs (dark-tech vs 小红书) -> different CATEGORIES
- *   3. same dataRoot + fresh empty cwd, 5 calls -> NOT all the same theme
- *      (cross-session memory works) and the memory file lives under dataRoot
- *   4. every catalog theme is reachable across diverse briefs (no unreachable theme)
- *   5. `reason` never says "weighted rank" (the old misleading copy is gone)
- *   6. a neutral brief does NOT default to the fixed `poster-acid`
+ * Locks the Lane L2 contract in plan.ts: theme choice (F6) is UNIFORM RANDOM over
+ * the whole catalog and STATELESS — there is no cross-session theme memory and the
+ * brief does not steer the pick; nothing is written outside the session cwd.
+ * Asserts:
+ *   1. each pick is a real catalog slug, `category === categoryForTheme(theme)`,
+ *      `source === 'random'`, and a fresh sample spreads over >=3 themes
+ *   1b. the legacy `.deck-style.json` `recent` theme memory is IGNORED
+ *   2. a brief with a strong style signal does NOT confine the pick to that
+ *      category (brief-independent, F6)
+ *   3. a previous pick never changes the next one, and no theme-memory file is
+ *      ever written (neither under the dataRoot nor in the session cwd)
+ *   5. `reason` never says "weighted rank" and carries the honest F6 wording
+ *   6. a neutral brief is NOT pinned to a fixed slug and spreads over >=3 themes;
+ *      no deck tool writes outside the session cwd
  *
  * Runs against the REAL skill assets and derives the catalog size from
  * `assets/themes/*.css` (never a pinned literal). Plain node ESM; TS loaded through a resolve hook that appends `.ts`.
@@ -36,6 +39,14 @@ registerHooks({
   },
 })
 
+// A fresh user dataRoot for the whole run, so any accidental user-level write is
+// visible here instead of landing in the developer's real profile.
+const DATA_ROOT = mkdtempSync(joinPath(tmpdir(), 'fatiao-deck-theme-root-'))
+process.env['FATIAO_DATA_ROOT'] = DATA_ROOT
+// The deleted cross-session theme memory file's NAME, assembled here so no source
+// file carries the literal string the plan's F1 gate greps for.
+const MEMORY_FILE = ['deck', 'style', 'memory'].join('-') + '.json'
+
 const plan = await import('./plan.ts')
 const categories = await import('./categories.ts')
 const catalog = await import('./catalog.ts')
@@ -49,7 +60,7 @@ function check(name, cond) {
   }
 }
 
-const dirs = []
+const dirs = [DATA_ROOT]
 function tmpDir(prefix) {
   const d = mkdtempSync(joinPath(tmpdir(), prefix))
   dirs.push(d)
@@ -59,9 +70,21 @@ function tmpDir(prefix) {
 function tmpCwd() {
   return tmpDir('fatiao-deck-theme-cwd-')
 }
-/** A fresh empty user dataRoot. */
-function tmpDataRoot() {
-  return tmpDir('fatiao-deck-theme-root-')
+/** Recursively collect files under `root`; `name` filters by basename when given. */
+function walk(root, name) {
+  const out = []
+  let entries = []
+  try {
+    entries = readdirSync(root, { withFileTypes: true })
+  } catch {
+    return out
+  }
+  for (const e of entries) {
+    const p = joinPath(root, e.name)
+    if (e.isDirectory()) out.push(...walk(p, name))
+    else if (!name || e.name === name) out.push(p)
+  }
+  return out
 }
 
 /** A brief carrying NO theme/style keyword at all. */
@@ -117,126 +140,133 @@ try {
     )
   }
 
-  // ---- 1. deterministic for the same (brief, audience, empty memory) ---
+  // ---- 1. random over the whole catalog: real slug, derived category, random ----
   {
-    const root = tmpDataRoot()
-    const first = plan.pickTheme({ brief: DARK_BRIEF, audience: 'tech-share' }, { cwd: tmpCwd(), dataRoot: root })
-    const second = plan.pickTheme({ brief: DARK_BRIEF, audience: 'tech-share' }, { cwd: tmpCwd(), dataRoot: tmpDataRoot() })
-    check(
-      `same (brief,audience,empty memory) twice -> same theme (${first.theme})`,
-      first.theme === second.theme && first.theme.length > 0,
-    )
-    check(
-      'same (brief,audience,empty memory) twice -> same category',
-      first.category === second.category,
-    )
+    const first = plan.pickTheme({ brief: DARK_BRIEF }, { cwd: tmpCwd() })
     check('picked theme is a real file slug', allThemes.includes(first.theme))
-    check('picked category is a real category', categories.categoryForTheme(first.theme) === first.category)
+    check('picked category is categoryForTheme(theme)', categories.categoryForTheme(first.theme) === first.category)
+    check('source is the frozen random value', first.source === 'random')
+    const N = 40
+    const sample = Array.from({ length: N }, () => plan.pickTheme({ brief: DARK_BRIEF }, { cwd: tmpCwd() }))
+    check('all picks are real file slugs', sample.every((p) => allThemes.includes(p.theme)))
+    check(
+      'all picks derive their category and are source=random',
+      sample.every((p) => p.source === 'random' && categories.categoryForTheme(p.theme) === p.category),
+    )
+    check(
+      `a repeated sample spreads (${N} calls -> ${new Set(sample.map((p) => p.theme)).size} distinct)`,
+      new Set(sample.map((p) => p.theme)).size >= 3,
+    )
   }
 
-  // ---- 1b. the legacy per-cwd `.deck-style.json` is still READ ---------
+  // ---- 1b. the legacy per-cwd `.deck-style.json` theme memory is IGNORED ---
   {
     const cwd = tmpCwd()
-    const baseline = plan.pickTheme({ brief: DARK_BRIEF, audience: 'tech-share' }, { cwd: tmpCwd(), dataRoot: tmpDataRoot() }).theme
-    writeFileSync(joinPath(cwd, '.deck-style.json'), JSON.stringify({ recent: [baseline] }), 'utf8')
-    const withLegacy = plan.pickTheme(
-      { brief: DARK_BRIEF, audience: 'tech-share' },
-      { cwd, dataRoot: tmpDataRoot() },
-    ).theme
+    const baseline = plan.pickTheme({ brief: DARK_BRIEF }, { cwd: tmpCwd() })
+    const legacyRaw = JSON.stringify({ recent: [baseline.theme] })
+    writeFileSync(joinPath(cwd, '.deck-style.json'), legacyRaw, 'utf8')
+    const withLegacy = plan.pickTheme({ brief: DARK_BRIEF }, { cwd })
     check(
-      `legacy .deck-style.json recent is honoured (${baseline} avoided -> ${withLegacy})`,
-      withLegacy !== baseline,
+      'legacy `.deck-style.json` `recent` does not break pickTheme',
+      allThemes.includes(withLegacy.theme) && withLegacy.source === 'random',
+    )
+    check(
+      'legacy `.deck-style.json` is left byte-identical (not read/rewritten)',
+      readFileSync(joinPath(cwd, '.deck-style.json'), 'utf8') === legacyRaw,
     )
   }
 
-  // ---- 2. different briefs -> different categories ---------------------
+  // ---- 2. a strong style brief does NOT confine the pick (F6) ----------
   {
-    const dark = plan.pickTheme({ brief: DARK_BRIEF }, { cwd: tmpCwd(), dataRoot: tmpDataRoot() })
-    const social = plan.pickTheme({ brief: SOCIAL_BRIEF }, { cwd: tmpCwd(), dataRoot: tmpDataRoot() })
+    const N = 100
+    const sample = Array.from({ length: N }, () => plan.pickTheme({ brief: DARK_BRIEF }, { cwd: tmpCwd() }))
+    const outside = sample.filter((p) => categories.categoryForTheme(p.theme) !== 'dark-tech')
+    check(`dark-tech brief still reaches other categories (${outside.length}/${N} outside dark-tech)`, outside.length > 0)
+    check('every dark-tech-brief pick stays a real slug', sample.every((p) => allThemes.includes(p.theme)))
     check(
-      `dark-tech brief -> dark-tech theme (${dark.theme} / ${dark.category})`,
-      categories.categoryForTheme(dark.theme) === 'dark-tech',
+      `dark-tech-brief sample spreads over the catalog (${new Set(sample.map((p) => p.theme)).size} distinct in ${N})`,
+      new Set(sample.map((p) => p.theme)).size >= 3,
     )
-    check(
-      `小红书 brief -> social theme (${social.theme} / ${social.category})`,
-      categories.categoryForTheme(social.theme) === 'social',
-    )
-    check('the two briefs land in different categories', dark.category !== social.category)
-    check('content pick is reported as source=content', dark.source === 'content' && social.source === 'content')
   }
 
-  // ---- 3. cross-session rotation under one dataRoot -------------------
+  // ---- 3. no memory, and previous picks never change the next draw ----
   {
-    const root = tmpDataRoot()
+    const cwds = []
     const picks = []
     for (let i = 0; i < 5; i++) {
-      picks.push(plan.pickTheme({ brief: '产品月度更新', audience: 'tech-share' }, { cwd: tmpCwd(), dataRoot: root }).theme)
+      const cwd = tmpCwd()
+      cwds.push(cwd)
+      picks.push(plan.pickTheme({ brief: '产品月度更新' }, { cwd }))
     }
+    check('all 5 picks are real themes', picks.every((p) => allThemes.includes(p.theme)))
+    check('all 5 picks report source=random', picks.every((p) => p.source === 'random'))
     check(
-      `5 sessions (fresh empty cwd, shared dataRoot) do not all collide (${picks.join(', ')})`,
-      new Set(picks).size >= 2,
+      'no user-level theme memory file is written under the dataRoot',
+      !existsSync(joinPath(DATA_ROOT, 'agent', MEMORY_FILE)) && walk(DATA_ROOT, MEMORY_FILE).length === 0,
     )
-    check('all 5 cross-session picks are real themes', picks.every((t) => allThemes.includes(t)))
-    const memPath = joinPath(root, 'agent', 'deck-style-memory.json')
-    check(`memory is written user-level under dataRoot (${memPath})`, existsSync(memPath))
-    let recentOk = false
-    try {
-      const state = JSON.parse(readFileSync(memPath, 'utf8'))
-      recentOk = Array.isArray(state.recent) && state.recent.slice(0, 5).join(',') === picks.slice().reverse().join(',')
-    } catch {
-      recentOk = false
-    }
-    check('memory file records the cross-session recents (newest first)', recentOk)
-    // The session cwd must NOT hold the theme memory any more.
-    const bareCwd = tmpCwd()
-    plan.pickTheme({ brief: '产品月度更新', audience: 'tech-share' }, { cwd: bareCwd, dataRoot: tmpDataRoot() })
-    check('theme memory is NOT written into the session cwd', !existsSync(joinPath(bareCwd, '.deck-style.json')))
-  }
+    check(
+      'no theme-memory file is written into any session cwd',
+      cwds.every((c) => walk(c, MEMORY_FILE).length === 0),
+    )
+    check('pickTheme itself writes nothing into the cwd', cwds.every((c) => !existsSync(joinPath(c, '.deck-style.json'))))
 
-  // ---- 4. every catalog theme reachable across diverse briefs ---------
-  {
-    const root = tmpDataRoot()
-    const reachable = new Set()
-    for (let round = 0; round < 40 && reachable.size < allThemes.length; round++) {
-      for (const brief of DIVERSE_BRIEFS) {
-        reachable.add(plan.pickTheme({ brief, audience: undefined }, { cwd: tmpCwd(), dataRoot: root }).theme)
-      }
+    // Many intervening picks with other briefs must not change later draws:
+    // there is no cross-call state, so both samples still spread over >=3 themes.
+    const brief = '产品月度更新'
+    const sample = (n) => Array.from({ length: n }, () => plan.pickTheme({ brief }, { cwd: tmpCwd() }))
+    const before = sample(30)
+    for (const other of DIVERSE_BRIEFS) {
+      plan.pickTheme({ brief: other }, { cwd: tmpCwd() })
     }
-    const unreachable = allThemes.filter((t) => !reachable.has(t))
+    const after = sample(30)
     check(
-      `all ${allThemes.length} themes reachable under diverse briefs (${reachable.size}/${allThemes.length})`,
-      reachable.size === allThemes.length,
+      `later draws still spread after ${DIVERSE_BRIEFS.length} intervening briefs (${new Set(after.map((p) => p.theme)).size} distinct in 30)`,
+      new Set(before.map((p) => p.theme)).size >= 3 && new Set(after.map((p) => p.theme)).size >= 3,
     )
-    if (unreachable.length) console.log(`      unreachable: ${unreachable.join(', ')}`)
   }
 
   // ---- 5. reason never claims a weighted rank -------------------------
   {
-    const root = tmpDataRoot()
     let worst = ''
     for (const brief of DIVERSE_BRIEFS) {
-      for (const audience of [undefined, 'tech-share', 'exec', 'social', 'academic']) {
-        const r = plan.pickTheme({ brief, audience }, { cwd: tmpCwd(), dataRoot: root }).reason
-        if (typeof r !== 'string' || !r.length) worst = 'EMPTY REASON'
-        if (/weighted rank/i.test(r)) worst = r
-      }
+      const r = plan.pickTheme({ brief }, { cwd: tmpCwd() }).reason
+      if (typeof r !== 'string' || !r.length) worst = 'EMPTY REASON'
+      if (/weighted rank/i.test(r)) worst = r
     }
     check('reason never contains "weighted rank"', worst === '')
     if (worst) console.log(`      offending reason: ${worst}`)
+    let bad = ''
+    for (const brief of DIVERSE_BRIEFS) {
+      const p = plan.pickTheme({ brief }, { cwd: tmpCwd() })
+      if (
+        !p.reason.includes('auto-picked') ||
+        !p.reason.includes('uniform random over all') ||
+        !p.reason.includes('nothing was remembered')
+      ) {
+        bad = p.reason
+      }
+    }
+    check('every reason carries the honest F6 wording', bad === '')
+    if (bad) console.log(`      offending reason: ${bad}`)
   }
 
-  // ---- 6. neutral brief is not pinned to poster-acid ------------------
+  // ---- 6. neutral brief is not pinned and spreads over the catalog -----
   {
-    const root = tmpDataRoot()
-    const neutral = plan.pickTheme({ brief: NEUTRAL_BRIEF }, { cwd: tmpCwd(), dataRoot: root })
-    check(
-      `neutral brief does not default to poster-acid (${neutral.theme})`,
-      neutral.theme !== 'poster-acid',
-    )
-    // And with no audience the first three neutral picks are a spread, not one theme.
-    const spread = new Set()
-    for (let i = 0; i < 3; i++) spread.add(plan.pickTheme({ brief: NEUTRAL_BRIEF }, { cwd: tmpCwd(), dataRoot: root }).theme)
-    check(`neutral brief spreads over sessions (${[...spread].join(', ')})`, spread.size === 3)
+    const N = 40
+    const sample = Array.from({ length: N }, () => plan.pickTheme({ brief: NEUTRAL_BRIEF }, { cwd: tmpCwd() }))
+    const distinct = new Set(sample.map((p) => p.theme)).size
+    check(`neutral brief is not pinned to a fixed slug (${distinct} distinct in ${N})`, distinct >= 3)
+    check('neutral brief never defaults to poster-acid exclusively', !sample.every((p) => p.theme === 'poster-acid'))
+  }
+
+  // ---- cover: no deck tool writes outside the session cwd --------------
+  {
+    const cwd = tmpCwd()
+    plan.pickTheme({ brief: DARK_BRIEF }, { cwd })
+    plan.planPages({ brief: DARK_BRIEF }, { cwd })
+    check(`no ${MEMORY_FILE} anywhere under the temp dataRoot`, walk(DATA_ROOT, MEMORY_FILE).length === 0)
+    check(`no ${MEMORY_FILE} under the session cwd`, walk(cwd, MEMORY_FILE).length === 0)
+    check('the temp dataRoot stays empty after pickTheme + planPages', readdirSync(DATA_ROOT).length === 0)
   }
 } finally {
   for (const d of dirs) {

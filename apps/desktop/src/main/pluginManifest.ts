@@ -76,6 +76,7 @@ export const PluginCapabilitiesSchema = z
     web: z.boolean().optional(),
     browser: z.boolean().optional(),
     file: z.boolean().optional(),
+    deck: z.boolean().optional(),
   })
   .strict()
 

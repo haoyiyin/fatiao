@@ -80,7 +80,21 @@ def run(*args: str, cwd: Path) -> subprocess.CompletedProcess:
 
 tmp = Path(tempfile.mkdtemp(prefix="fatiao-slides-deckjson-test-"))
 deck = tmp / "deck.html"
-assembled = run(str(SCRIPTS / "assemble_deck.py"), "--theme", "corporate-clean",
+# Deterministic fixture: the scaffold now always plans (random families), so feed it a fixed
+# plan to keep the 5-page starter shape the rest of this suite asserts.
+_plan = tmp / "plan.json"
+_plan.write_text(json.dumps({
+    "theme": "corporate-clean",
+    "density_rhythm": ["loose", "loose", "medium", "medium", "loose"],
+    "pages": [
+        {"n": 1, "family": "cover-split"},
+        {"n": 2, "family": "hero-number"},
+        {"n": 3, "family": "asym-2-1"},
+        {"n": 4, "family": "steps-vertical"},
+        {"n": 5, "family": "cta-closing"},
+    ],
+}, ensure_ascii=False), encoding="utf-8")
+assembled = run(str(SCRIPTS / "assemble_deck.py"), "--plan", str(_plan), "--theme", "corporate-clean",
                 "--out", str(deck), cwd=tmp)
 check("the starter assembles", assembled.returncode == 0 and deck.is_file(),
       assembled.stderr[-300:])

@@ -81,12 +81,12 @@ check('resolveSkillRoot finds the skill assets', existsSync(joinPath(skillRoot, 
 check('resolveSkillRoot is not the empty string', skillRoot !== '')
 
 const plan = planPages(
-  { brief: '发条幻灯片端到端自检：把一件事讲清楚', audience: 'tech-share', pageCount: 8 },
+  { brief: '发条幻灯片端到端自检：把一件事讲清楚', pageCount: 8 },
   { cwd },
 )
 check('plan produced 8 pages', plan.length === 8)
 
-const theme = pickTheme({ brief: '发条幻灯片端到端自检', audience: 'tech-share' }, { cwd })
+const theme = pickTheme({ brief: '发条幻灯片端到端自检' }, { cwd })
 const { html } = scaffoldHtml(plan, theme.theme, { skillRoot })
 writeFileSync(joinPath(cwd, 'slides.html'), html, 'utf-8')
 check('starter is a single self-contained file', html.includes('<div class="deck"') && !/<link\b/i.test(html))
@@ -103,9 +103,10 @@ async function rendererChecks() {
   const status = await deckStatus()
   check(`deck.status is not degraded (${status.degraded ? status.reason : 'ok'})`, status.ok && !status.degraded)
   check(`deck.status sees the live engine (${JSON.stringify(status.engine)})`, status.engine.available === true)
+  const expectedThemeCount = catalog.listThemes(catalog.resolveSkillRoot()).length
   check(
     `deck.status sees the full catalog (${status.catalog.themes} themes / ${status.catalog.families} families)`,
-    status.catalog.themes === 52 && status.catalog.families === 37,
+    status.catalog.themes === expectedThemeCount && status.catalog.families === 37,
   )
 
   // check -> render in ONE process: the order the skill uses, and the order that broke.
