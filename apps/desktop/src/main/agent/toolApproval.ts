@@ -602,13 +602,16 @@ function unclassifiedTerminal(
   // (2) Not safe (irreversible or outside the workspace) -> fail closed. This is
   //     a REAL denial and feeds the circuit breaker.
   if (!safe) {
-    return deny(
-      req,
-      state,
-      `Unclassified action: it matched no rule and is irreversible or outside the workspace, so auto mode denies it outright. ${ANTI_CIRCUMVENTION} If it is genuinely needed, tell the user to switch the approval mode (审批模式) to 跳过.`,
-      'rules',
-      { decision: 'deny', ...auditBase },
-    )
+    // FIX-1 — a safe shape that reaches here DID match a rule (the read-only
+    // family); `rule` in the audit row records it, so the reason must not claim
+    // "matched no rule". The path guard is what rejected the call (its target
+    // sits outside the session workspace); reason and rule name that same rule.
+    const shape = ruled.shape
+    const reason =
+      shape && shape.severity === 'safe' && ruled.recoverability === 'recoverable'
+        ? `Auto mode denied the read-only ${shape.label} (${shape.id}): it is a read-only command whose path is outside the session workspace, so it is not a trusted workspace read. ${ANTI_CIRCUMVENTION} If it is genuinely needed, tell the user to switch the approval mode (审批模式) to 跳过.`
+        : `Unclassified action: it matched no rule and is irreversible or outside the workspace, so auto mode denies it outright. ${ANTI_CIRCUMVENTION} If it is genuinely needed, tell the user to switch the approval mode (审批模式) to 跳过.`
+    return deny(req, state, reason, 'rules', { decision: 'deny', ...auditBase })
   }
 
   // (3) Safe and a user is attending: block, record a 5-minute permit, and tell

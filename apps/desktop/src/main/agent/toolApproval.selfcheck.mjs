@@ -556,6 +556,51 @@ check('跳过 writes one audit row per run', skipLogged)
   rmSync(cwd, { recursive: true, force: true })
 }
 
+// ── FIX-1: PowerShell read-only cmdlets + a reason that matches the rule ────
+{
+  const ws = mkdtempSync(join(tmpdir(), 'fatiao-pwsh-'))
+  writeFileSync(join(ws, 'notes.txt'), 'hello\n')
+  process.env['FATIAO_APPROVAL_RULES'] = '1'
+  const decide = (command) => {
+    __resetApprovalState()
+    mem.__resetApprovalMemoryForTest()
+    rememberRunContext('s-pwsh', 'r-pwsh', { cwd: ws, readRoots: [], approvals: 'auto', goal: 'read a file' })
+    return decideToolCall({ sessionId: 's-pwsh', runId: 'r-pwsh', toolName: 'bash', args: { command } })
+  }
+
+  const gci = await decide('Get-ChildItem')
+  check('pwsh: Get-ChildItem is classified read-only and allowed BY THE RULES (not left unclassified)',
+    gci.allow === true && gci.source === 'rules', JSON.stringify(gci))
+  const gcRel = await decide('Get-Content notes.txt')
+  check('pwsh: Get-Content of an in-workspace relative path is allowed BY THE RULES',
+    gcRel.allow === true && gcRel.source === 'rules', JSON.stringify(gcRel))
+
+  const outside = await decide('Get-Content ~/secret.txt')
+  check('pwsh: Get-Content outside the workspace is denied by the rules',
+    outside.allow === false && outside.source === 'rules', JSON.stringify(outside))
+  check('pwsh: the denial reason names a read-only command rejected because its path is outside the session workspace (not "matched no rule")',
+    /read-only/i.test(outside.reason) && /outside the session workspace/i.test(outside.reason) && !/matched no rule/i.test(outside.reason),
+    outside.reason)
+
+  // The audit row must record the SAME rule the reason names.
+  let row = null
+  for (let i = 0; i < 100 && row === null; i++) {
+    await new Promise((r) => setTimeout(r, 20))
+    if (!existsSync(diagFile)) continue
+    for (const line of readFileSync(diagFile, 'utf8').split('\n')) {
+      if (!line) continue
+      let e
+      try { e = JSON.parse(line) } catch { continue }
+      if (e?.phase === 'approval.decision' && e.toolName === 'bash' && e.runId === 'r-pwsh' && e.source === 'rules' &&
+          typeof e.reason === 'string' && /outside the session workspace/i.test(e.reason)) row = e
+    }
+  }
+  check('pwsh: the audit row records rule=read-only-command, matching the reason',
+    row !== null && row.rule === 'read-only-command', JSON.stringify(row && { rule: row.rule }))
+
+  rmSync(ws, { recursive: true, force: true })
+}
+
 // ── teardown ────────────────────────────────────────────────────────────────
 delete process.env['FATIAO_APPROVAL_RULES']
 mem.__resetApprovalMemoryForTest()

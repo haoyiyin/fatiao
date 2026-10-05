@@ -1183,7 +1183,8 @@
           "\\bprintenv\\b",
           "\\b(?:awk|gawk|mawk|nawk)\\b",
           "\\bsed\\b",
-          "\\bcd\\b"
+          "\\bcd\\b",
+          "\\b(?:Get-ChildItem|Get-Content|Get-ItemProperty|Get-Item|Get-Location|Get-FileHash|Get-Process|Get-Service|Get-Command|Get-Help|Get-Member|Select-String|Measure-Object|Test-Path|Resolve-Path|Compare-Object|Sort-Object|Where-Object|ForEach-Object|Format-List|Format-Table|gci|gc|gi|gl|sls)\\b"
         ],
         "pathScopes": [],
         "hosts": []
