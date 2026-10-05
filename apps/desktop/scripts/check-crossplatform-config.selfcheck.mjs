@@ -344,6 +344,36 @@ for (const [label, text] of [
     typeof catalog.plugins?.['fatiao-ai'] === 'string',
     'catalog.json plugins carries the fatiao-ai provider pack (bundled again 2026-10-05, so its workshop itemId is the update channel — and the item must stay byte-identical to the repo copy)',
   )
+  // (e3) the out-of-the-box chat model. capabilityRegistry.declaredDefaultModel takes the
+  // first declarer in slug order and the composer hoists it, so a second declaration or a
+  // rename here silently changes what a fresh install starts on. User decision 2026-10-05:
+  // fatiao-ai / mimo-v2.6-flash is THE default — pin both the exclusivity and the values.
+  const declarers = [...packDirs('plugins')].filter((slug) => {
+    try {
+      const manifest = JSON.parse(
+        readFileSync(join(repoRoot, 'apps', 'desktop', 'resources', 'plugins', slug, 'plugin.json'), 'utf-8'),
+      )
+      return Boolean(manifest.capabilities?.defaultModel)
+    } catch {
+      return false
+    }
+  })
+  const declaration =
+    declarers.length === 1
+      ? JSON.parse(
+          readFileSync(
+            join(repoRoot, 'apps', 'desktop', 'resources', 'plugins', declarers[0], 'plugin.json'),
+            'utf-8',
+          ),
+        ).capabilities.defaultModel
+      : {}
+  check(
+    declarers.length === 1 &&
+      declarers[0] === 'fatiao-ai' &&
+      declaration.providerId === 'plugin_fatiao-ai' &&
+      declaration.modelId === 'mimo-v2.6-flash',
+    `fatiao-ai is the only bundled pack declaring capabilities.defaultModel, and it asks for plugin_fatiao-ai / mimo-v2.6-flash — got ${JSON.stringify(declarers)} ${JSON.stringify(declaration)}`,
+  )
 }
 
 // (f) win32 nsis block untouched
