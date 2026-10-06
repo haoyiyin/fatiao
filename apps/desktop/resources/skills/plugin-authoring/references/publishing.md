@@ -8,7 +8,9 @@ Two distribution channels, both fed from the repo:
 2. **Workshop** — the same directory is uploaded as a Steam workshop item; `catalog.json` maps
    `slug → itemId` and a fresh install auto-subscribes to everything in it (which also becomes the
    update channel). `AUTO_SUBSCRIBE_SKIP_PLUGINS` = workshop-only packs that must **not** be pulled
-   back in (`windows`, `desktop-pet`), and `extraResources` filters them out of the installer.
+   back in — `windows`, `desktop-pet`, `tavern`, `crawl4ai`, `cf-publish`, `ddgs`, `web` (read the set
+   from `src/main/workshop/autoSubscribe.ts`, it grows and shrinks) — and `extraResources` filters the
+   same set out of the installer.
 
 ## Checklist before calling it done
 
@@ -71,4 +73,24 @@ update channel.
 - `slug`: `^[a-z0-9]+(-[a-z0-9]+)*$`, and the manifest `id` must equal it.
 - Never ship `config.json`, `status.json`, `control.json` or a `data/` directory: they are user assets,
   excluded from the workshop hash, and restored across updates.
-- Renaming a pack = new slug = new workshop item + tombstone for the old one; treat it as a migration.
+- **Renaming a pack's slug is a migration, not a rename** — the workshop item keeps its id, everything
+  else moves. Do all of it in one commit:
+  1. Rename the directory and the manifest (`id`, `name`/`nameEn`, locales, slug literals in
+     `ui/client.js`, log prefixes) and bump `version`.
+  2. Add the pair to `LEGACY_SLUG_RENAMES` (`src/main/plugins/seedPlugins.ts`).
+     `migrateRenamedPluginSlugs` runs first inside `seedBundledPlugins` and remaps `disabled.json`, the
+     uninstall tombstone and `workshop-subscriptions.json`, renames the installed dir (the user's
+     `config.json` is kept byte-for-byte, the shipped body refreshed over it) and, when the new dir was
+     already delivered, merges the legacy `data/**` + `config.json` into it and parks the residue as
+     `<slug>.pre-migration`. Idempotent, fail-soft, never deletes user data. **Without the entry the old
+     dir keeps loading next to the seeded new one**, keeps its own tool namespace and keeps writing its
+     own `data/` — the user sees one pack twice.
+  3. Move the staging TARGETS row and the cover NAMES row to the new slug: the stage root nests the pack
+     dir, so a stale row uploads the OLD slug as content (same item id, new content root — the id in
+     `catalog.json` does not change).
+  4. Tool ids become `plugin_<new-slug>_*`, so saved approval rules naming the old namespace stop
+     matching; there is no alias (a hard cut is a decision, not an oversight) — say it in the release note.
+  5. Single-occupant capability keys (`prompt`, `defaultModel`) resolve by **slug order**, so a leftover
+     old dir can beat the new one; migrating the dir is what keeps the winner correct.
+  6. Guard it: `scripts/agentSlugRename.selfcheck.mjs` fails when shipped content still names the old slug
+     functionally (prose is allow-listed) — copy its shape for the next rename.
