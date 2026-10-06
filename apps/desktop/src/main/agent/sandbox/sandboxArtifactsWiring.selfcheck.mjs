@@ -32,9 +32,12 @@ function check(label, cond) {
 
 const helperCalls = workerHost.split('await ensureWorkerWritableTranscriptDir(dr, sessionId, sessionCwd)').length - 1
 check('both spawn entry points (run + warmup) route through the relocating helper', helperCalls === 2)
+const guardedCalls = workerHost.split("if (process.platform === 'win32' && getSessionArtifactBase()) {").length - 1
+check('both calls are guarded (no await, no relocation, on a normal machine)', guardedCalls === 2)
+const classicCalls = workerHost.split('= ensureTranscriptDir(resolveSessionAbsolutePath(sessionId) ?? sessionCwd)').length - 1
 check(
-  'no call site computes the transcript dir straight from the session folder any more',
-  !workerHost.includes('ensureTranscriptDir(resolveSessionAbsolutePath('),
+  'the classic synchronous resolve is still the default in both entry points',
+  classicCalls === 2,
 )
 check(
   'the helper exists and only relocates on windows with a configured base',

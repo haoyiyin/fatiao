@@ -1291,7 +1291,12 @@ export async function runSandboxedWorker(
   const sessionCwd = resolveSessionCwd(sessionId, dr)
   // Transcripts go to the dataRoot session folder, never the picked project —
   // unless the sandbox cannot be given write access there (see the helper).
-  const transcriptDir = await ensureWorkerWritableTranscriptDir(dr, sessionId, sessionCwd)
+  // Deliberately NOT an unconditional await: on the normal path this stays the
+  // same synchronous call it always was (the spawn path is timing-sensitive).
+  let transcriptDir = ensureTranscriptDir(resolveSessionAbsolutePath(sessionId) ?? sessionCwd)
+  if (process.platform === 'win32' && getSessionArtifactBase()) {
+    transcriptDir = await ensureWorkerWritableTranscriptDir(dr, sessionId, sessionCwd)
+  }
   mkdirSync(sessionCwd, { recursive: true })
 
   // 1c. Warmup pool (P0): the first Send should reuse a pooled worker, not
@@ -1765,7 +1770,12 @@ export async function warmupPool(opts: WarmupPoolOpts): Promise<PoolEntry> {
     }
     const warmRunId = randomUUID()
     const sessionCwd = resolveSessionCwd(sessionId, dr)
-    const transcriptDir = await ensureWorkerWritableTranscriptDir(dr, sessionId, sessionCwd)
+    // Same shape as the run path: synchronous on every normal machine, relocated
+    // only when the sandbox cannot be given write access to the session folder.
+    let transcriptDir = ensureTranscriptDir(resolveSessionAbsolutePath(sessionId) ?? sessionCwd)
+    if (process.platform === 'win32' && getSessionArtifactBase()) {
+      transcriptDir = await ensureWorkerWritableTranscriptDir(dr, sessionId, sessionCwd)
+    }
     mkdirSync(sessionCwd, { recursive: true })
 
     const entry = await spawnFreshWorker({
