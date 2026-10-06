@@ -15,7 +15,10 @@
  *   - "no page / no slide" ⇒ `null` AND `exportWorkspacePptx` REJECTS (never a blank pptx);
  *   - `collectDataUrlMedia` rewrites image refs to the writer's `<sha1>.<ext>` shape.
  *
- * NOT covered here (needs Electron): `measureDeck` / `deckToPptx` / the PDF path. See report §3.
+ * NOT covered here (needs Electron): `measureDeck` / `deckToPptx` / the PDF path. Those run in
+ * `apps/desktop/scripts/workspaceDeckExport.probe.ts` against a real open-slide HTML fixture
+ * (`__fixtures__/open-slide-export/`), which asserts the capture returns 1920x1080, the measure
+ * yields N>1 pages with text, and the pptx is editable (not image-only).
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -81,20 +84,26 @@ function fakeWcJson(over) {
   return fakeWc(JSON.stringify({ html: DECK_HTML, css: LIVE_CSS, w: 1920, h: 1080, ...over }))
 }
 
-// ── 1) capture script asks the page for its stylesheets ─────────────────────
+// ── 1) capture script recognises every page shape ──────────────────────────
 {
   check('capture script reads document.styleSheets', WORKSPACE_CAPTURE_JS.includes('document.styleSheets'))
   check('capture script reads cssRules', WORKSPACE_CAPTURE_JS.includes('cssRules'))
-  check('capture script returns root.outerHTML', WORKSPACE_CAPTURE_JS.includes('root.outerHTML'))
+  check('capture script reads the legacy .deck root', WORKSPACE_CAPTURE_JS.includes("document.querySelector('.deck')"))
+  check('capture script reads legacy section.slide pages', WORKSPACE_CAPTURE_JS.includes('section.slide'))
+  check('capture script reads open-slide .os-stage', WORKSPACE_CAPTURE_JS.includes("document.querySelector('.os-stage')"))
+  check('capture script reads open-slide .os-page[data-idx]', WORKSPACE_CAPTURE_JS.includes('.os-page[data-idx]'))
+  check('capture script reads live [data-osd-canvas]', WORKSPACE_CAPTURE_JS.includes('[data-osd-canvas]'))
+  check('capture script uses unscaled offset sizes', WORKSPACE_CAPTURE_JS.includes('offsetWidth'))
   check('capture script reports the canvas box', /w=Math\.round\(r\.width/.test(WORKSPACE_CAPTURE_JS))
   check(
     'capture script does NOT blindly dump document.documentElement.outerHTML',
     !WORKSPACE_CAPTURE_JS.includes('documentElement.outerHTML'),
   )
   const s2 = buildWorkspaceCaptureScript(2)
-  check('slideIndex=2 script selects section.slide[2]', s2.includes('all[2]') && s2.includes("querySelectorAll('section.slide')"))
-  check('whole-deck script has no index slice', !WORKSPACE_CAPTURE_JS.includes('querySelectorAll'))
-  check('negative: index -1 falls back to whole deck', !buildWorkspaceCaptureScript(-1).includes('all[-1]'))
+  check('slideIndex=2 script binds IDX=2', s2.includes('var IDX=2'))
+  check('slideIndex script indexes section.slide by IDX', s2.includes('sections[IDX]'))
+  check('whole-deck script has no index slice (IDX=null)', WORKSPACE_CAPTURE_JS.includes('var IDX=null'))
+  check('negative: index -1 falls back to whole deck (IDX=null)', buildWorkspaceCaptureScript(-1).includes('var IDX=null'))
 }
 
 // ── 2) capture: CSS from the live page IS inlined ───────────────────────────
@@ -249,11 +258,30 @@ function fakeWcJson(over) {
   check('negative: neither side uses a second spelling', !preloadSrc.includes('"workspace:export"'))
 }
 
+// ── 6) the real open-slide export fixture is what the selectors expect ──────
+// Fixture provenance: `__fixtures__/open-slide-export/SOURCE.md` (a real standalone HTML export of
+// the 3-page deck the packaged-app E2E produced). The plain-node half can only assert its shape;
+// the real capture→measure→pptx run needs Electron (see the probe note below).
+{
+  const fixture = readFileSync(new URL('./__fixtures__/open-slide-export/fatiao-desktop-ai.html', import.meta.url), 'utf8')
+  check('fixture is a real open-slide standalone export (.os-stage)', fixture.includes('class="os-stage"'))
+  check('fixture has an .os-frame canvas', fixture.includes('class="os-frame"') && fixture.includes('data-osd-canvas'))
+  const pages = fixture.match(/class="os-page" data-idx="\d+"/g) || []
+  check('fixture carries >1 open-slide pages', pages.length > 1)
+  check(
+    'fixture pages are ordered by data-idx',
+    pages.slice(0, 3).join('|') ===
+      'class="os-page" data-idx="0"|class="os-page" data-idx="1"|class="os-page" data-idx="2"',
+  )
+  check('fixture has NO legacy .deck/section.slide markup', !fixture.includes('class="deck"') && !fixture.includes('class="slide"'))
+  check('fixture CSS declares the 1920x1080 frame', /\.os-frame\s*\{[^}]*width:\s*1920px/.test(fixture) && /\.os-frame\s*\{[^}]*height:\s*1080px/.test(fixture))
+}
+
 if (process.versions.electron) {
   // Only reachable when this file is run by Electron; the default run is plain node.
-  console.log('NOTE: running under Electron — the end-to-end measure path is still not asserted here.')
+  console.log('NOTE: running under Electron — the browser end-to-end is asserted by workspaceDeckExport.probe.ts.')
 } else {
-  console.log('SKIP: measureDeck/deckToPptx/PDF end-to-end needs Electron (see report §3)')
+  console.log('SKIP: capture/measure/pptx end-to-end on the fixture needs Electron (see scripts/workspaceDeckExport.probe.ts)')
 }
 
 console.log(`\nworkspaceExport.selfcheck: ${checks - failed}/${checks} passed`)

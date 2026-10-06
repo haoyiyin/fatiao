@@ -32,7 +32,7 @@ registerHooks({
   },
 })
 
-const { decideOpen } = await import('./openRouting.ts')
+const { decideOpen, slideRouteUrl } = await import('./openRouting.ts')
 const { PROJECT_ANCHOR_MAX_DEPTH, PROJECT_CONFIG_FILE, PROJECT_SLIDES_DIR, WorkspaceErrorCode } =
   await import('./protocol.ts')
 
@@ -199,6 +199,32 @@ const SLIDES = PROJECT_SLIDES_DIR
   const d = decideOpen('/nope/a.md', undefined, fs.exists, { isDir: fs.isDir })
   check("7 unmatched path → 'file'", d.kind === 'file')
   check('7 code constants exist for the other variants', WorkspaceErrorCode.NOT_A_PROJECT === 'E_WORKSPACE_NOT_A_PROJECT')
+}
+
+// ── 8. slideRouteUrl: a slide artifact opens its deck route, not the gallery ──
+{
+  const base = 'http://localhost:5173/'
+  check(
+    '8 slide file → /s/<id> route',
+    slideRouteUrl(base, '/sess/proj/slides/fatiao-desktop-ai/index.tsx') === 'http://localhost:5173/s/fatiao-desktop-ai',
+  )
+  check(
+    '8 slide dir (no trailing file) → /s/<id> route',
+    slideRouteUrl(base, '/sess/proj/slides/fatiao-desktop-ai') === 'http://localhost:5173/s/fatiao-desktop-ai',
+  )
+  check(
+    '8 windows separators tolerated',
+    slideRouteUrl(base, 'C:\\work\\proj\\slides\\deck-a\\index.tsx') === 'http://localhost:5173/s/deck-a',
+  )
+  check('8 project root stays the gallery', slideRouteUrl(base, '/sess/proj/open-slide.config.ts') === base)
+  check('8 slides/.folders.json is not a deck id', slideRouteUrl(base, '/sess/proj/slides/.folders.json') === base)
+  check('8 the slides/ dir itself stays the gallery', slideRouteUrl(base, '/sess/proj/slides') === base)
+  check(
+    '8 base without a trailing slash still joins',
+    slideRouteUrl('http://h:1', '/p/slides/deck-a/x.tsx') === 'http://h:1/s/deck-a',
+  )
+  check('8 negative: a non-slide path is returned unchanged', slideRouteUrl(base, '/sess/proj/assets/a.png') === base)
+  check('8 negative: the gallery url is not returned for a slide', slideRouteUrl(base, '/p/slides/deck-a/i.tsx') !== base)
 }
 
 console.log(`\nopenRouting.selfcheck: ${checks - failed}/${checks} passed`)

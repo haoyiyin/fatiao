@@ -46,44 +46,76 @@ export const NO_SLIDES_MESSAGE = 'No slides found on the workspace page — noth
 // ── In-page capture ─────────────────────────────────────────────────────────
 
 /**
+ * In-page body of the capture script. `__IDX__` is replaced by the numeric slide index or
+ * `null`. Kept as one template so the page-side source stays readable and the index is the
+ * only interpolated value.
+ */
+const CAPTURE_JS_TEMPLATE = `(function(){try{
+// Unscaled layout size of an element. offsetWidth/offsetHeight ignore CSS transforms, so an
+// open-slide page fitted on screen with transform:scale(s) still reports 1920x1080.
+function size(el){try{var w=el.offsetWidth||0,h=el.offsetHeight||0;if(w>0&&h>0)return {w:w,h:h};var st=(el.getAttribute&&el.getAttribute('style'))||'';var mw=/width\\s*:\\s*([\\d.]+)px/i.exec(st);var mh=/height\\s*:\\s*([\\d.]+)px/i.exec(st);if(mw&&mh)return {w:Math.round(parseFloat(mw[1])),h:Math.round(parseFloat(mh[1]))};var rr=el.getBoundingClientRect();return {w:Math.round(rr.width),h:Math.round(rr.height)}}catch(e){return {w:0,h:0}}}
+var IDX=__IDX__;
+var deck=document.querySelector('.deck');
+var osStage=document.querySelector('.os-stage');
+var osPages=[].slice.call(document.querySelectorAll('.os-page[data-idx]'));
+var canvases=[].slice.call(document.querySelectorAll('[data-osd-canvas]'));
+var sections=[].slice.call(document.querySelectorAll('section.slide'));
+var html='';
+if(deck){
+  var target=(IDX===null)?deck:(sections[IDX]||deck);
+  html=target.outerHTML;
+}else if(osStage&&osPages.length){
+  // open-slide standalone export: one .os-page[data-idx] per page inside .os-frame.
+  html=osStage.outerHTML;
+}else if(canvases.length){
+  // live open-slide editor/gallery: every [data-osd-canvas] is one page canvas. Screens can
+  // mount the same page more than once (rail thumbnail, transition clone, hidden pre-load),
+  // so dedupe by a normalised text signature and wrap each survivor as one page.
+  var sized=[];
+  for(var ci=0;ci<canvases.length;ci++){var sc=size(canvases[ci]);if(sc.w>0&&sc.h>0)sized.push({el:canvases[ci],w:sc.w,h:sc.h})}
+  var seen={};var uniq=[];
+  for(var si=0;si<sized.length;si++){var txt=(sized[si].el.textContent||'').replace(/\\s+/g,'');var key=txt||('#'+(sized[si].el.innerHTML||''));if(seen[key])continue;seen[key]=1;uniq.push(sized[si])}
+  if(uniq.length){var w0=uniq[0].w,h0=uniq[0].h;var parts=['<div class="fatiao-os-deck">'];for(var ui=0;ui<uniq.length;ui++){parts.push('<div class="fatiao-os-page" data-idx="'+ui+'" style="width:'+w0+'px;height:'+h0+'px">'+uniq[ui].el.outerHTML+'</div>')}parts.push('</div>');html=parts.join('')}
+}else if(sections.length){
+  var t2=(IDX===null)?document.body:(sections[IDX]||document.body);
+  html=t2.outerHTML;
+}
+if(!html)return null;
+var canvasEl=deck||document.querySelector('.os-frame')||(canvases.length?canvases[0]:null)||sections[0]||document.body;
+var r=canvasEl.getBoundingClientRect();
+var w=Math.round(r.width||0),h=Math.round(r.height||0);
+if(!deck){var os=size(canvasEl);if(os.w>0&&os.h>0){w=os.w;h=os.h}}
+if(!(w>0&&h>0))return null;
+var css='';
+var sheets=document.styleSheets;
+for(var i=0;i<sheets.length;i++){
+var rules=null;
+try{rules=sheets[i].cssRules}catch(e){rules=null}
+if(!rules)continue;
+for(var j=0;j<rules.length;j++){
+try{css+=rules[j].cssText+"\\n"}catch(e){}
+}}
+return JSON.stringify({html:html,css:css,w:w,h:h});
+}catch(e){return null}})()`
+
+/**
  * The script that runs INSIDE the workspace page. Returns a JSON string:
- * `{ html, css, w, h }` — `html` = the deck root's `outerHTML`, `css` = every readable
- * stylesheet rule concatenated (see the Vite-dev note in the file header), `w`/`h` = the root
- * element's rendered box (the canvas the export must lay out at).
+ * `{ html, css, w, h }` — `html` = the deck markup (legacy `.deck` root, an open-slide
+ * `.os-stage`, or a synthesised open-slide page list), `css` = every readable stylesheet rule
+ * concatenated (see the Vite-dev note in the file header), `w`/`h` = the **unscaled** canvas
+ * size the export must lay out at.
  *
- * Returns `null` (never throws) when there is no deck/slide in the page.
+ * Supports, in order: legacy `.deck`/`section.slide`; the open-slide standalone HTML export
+ * (`.os-stage` + `.os-page[data-idx]`); the live open-slide editor/gallery
+ * (`[data-osd-canvas]`, one canvas per page, deduped). Returns `null` (never throws) when the
+ * page has none of those.
  */
 export function buildWorkspaceCaptureScript(slideIndex?: number): string {
   const idx =
     typeof slideIndex === 'number' && Number.isFinite(slideIndex) && slideIndex >= 0
       ? Math.floor(slideIndex)
       : null
-  const pick =
-    idx === null
-      ? "var root = document.querySelector('.deck') || document.querySelector('section.slide') || document.body"
-      : 'var all = document.querySelectorAll(\'section.slide\'); var root = all[' +
-        idx +
-        "] || document.querySelector('.deck') || document.body"
-  return (
-    '(function(){try{' +
-    pick +
-    ';' +
-    'if(!root)return null;' +
-    'var r=root.getBoundingClientRect();' +
-    'var w=Math.round(r.width||0),h=Math.round(r.height||0);' +
-    'if(!(w>0&&h>0))return null;' +
-    "var css='';" +
-    'var sheets=document.styleSheets;' +
-    'for(var i=0;i<sheets.length;i++){' +
-    'var rules=null;' +
-    'try{rules=sheets[i].cssRules}catch(e){rules=null}' +
-    'if(!rules)continue;' +
-    'for(var j=0;j<rules.length;j++){' +
-    'try{css+=rules[j].cssText+"\\n"}catch(e){}' +
-    '}}' +
-    'return JSON.stringify({html:root.outerHTML,css:css,w:w,h:h});' +
-    '}catch(e){return null}})()'
-  )
+  return CAPTURE_JS_TEMPLATE.replace('__IDX__', idx === null ? 'null' : String(idx))
 }
 
 /** Back-compat alias: the whole-deck capture script. */

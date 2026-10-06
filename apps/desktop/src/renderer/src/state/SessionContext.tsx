@@ -5,6 +5,7 @@ import { isBackgroundSessionId } from './sessionCap'
 import { projectSessionView } from '@fatiao/shared'
 import { attachArtifactsHeuristic, uniqueArtifactIds } from './sessionHistory'
 import { dedupeSessionRows } from './sessionAdopt'
+import { mergeWorkspaceMirror } from './workspaceMirror'
 import { t } from '../i18n/i18n'
 
 const uuid = (): string => {
@@ -735,12 +736,12 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           const prior = prev[action.root]
           const next = {
             ...prev,
-            [action.root]: {
-              tabId: action.tabId ?? prior?.tabId,
-              status: action.status ?? prior?.status ?? 'starting',
-              ...(action.port !== undefined ? { port: action.port } : prior?.port !== undefined ? { port: prior.port } : {}),
-              ...(action.url !== undefined ? { url: action.url } : prior?.url !== undefined ? { url: prior.url } : {}),
-            },
+            [action.root]: mergeWorkspaceMirror(prior, {
+              status: action.status,
+              port: action.port,
+              url: action.url,
+              tabId: action.tabId,
+            }),
           }
           return {
             ...s,
@@ -812,13 +813,12 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           if (!prior && action.status === undefined) return s
           const next = {
             ...prev,
-            [action.root]: {
-              ...prior,
-              ...(action.tabId !== undefined ? { tabId: action.tabId } : {}),
-              ...(action.status !== undefined ? { status: action.status } : {}),
-              ...(action.port !== undefined ? { port: action.port } : {}),
-              ...(action.url !== undefined ? { url: action.url } : {}),
-            },
+            [action.root]: mergeWorkspaceMirror(prior, {
+              tabId: action.tabId,
+              status: action.status,
+              port: action.port,
+              url: action.url,
+            }),
           }
           return { ...s, workspaces: next }
         }),

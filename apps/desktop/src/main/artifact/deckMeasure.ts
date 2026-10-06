@@ -21,15 +21,30 @@ import type { DeckBlock, DeckFill, DeckModel, DeckRun } from '@fatiao/shared'
 export const MEASURE_JS = `(function(){
   var BLOCK_TAGS = ['div','section','ul','ol','table','p','h1','h2','h3','h4','h5','h6','li','main','article','header','footer','aside','figure']
   var CHROME = ['progress-bar','overview','notes-overlay','hint-bar','deck-pager','presenter']
-  var slides = [].slice.call(document.querySelectorAll('.deck > section.slide, .deck > section, body > section.slide, section.slide'))
+  // Pages, in priority order:
+  //   1. legacy '.deck > section.slide' (unchanged - a '.deck' wrapper wins outright),
+  //   2. open-slide pages ('.os-page[data-idx]', standalone export; '.fatiao-os-page', the
+  //      capture script's synthetic wrapper around live '[data-osd-canvas]' elements),
+  //   3. raw '[data-osd-canvas]' canvases themselves (live editor with no wrapper).
+  var legacy = [].slice.call(document.querySelectorAll('.deck > section.slide, .deck > section, body > section.slide, section.slide'))
+  var osPages = [].slice.call(document.querySelectorAll('.fatiao-os-page, .os-page[data-idx]'))
+  if (osPages.length > 1) osPages.sort(function(a, b){ return (parseInt(a.getAttribute('data-idx'), 10) || 0) - (parseInt(b.getAttribute('data-idx'), 10) || 0) })
+  var canvases = [].slice.call(document.querySelectorAll('[data-osd-canvas]'))
+  var slides = legacy.length ? legacy : (osPages.length ? osPages : canvases)
   if (!slides.length) return null
+  // open-slide marks inactive pages with the 'hidden' attribute; its stylesheet pins
+  // '.os-page[hidden]{display:none!important}' INSIDE a Tailwind @layer, and a layered
+  // !important beats an unlayered !important (CSS cascade layers). A stylesheet override
+  // therefore loses; removing the attribute is what actually reveals every page.
+  slides.forEach(function(sec){ try { sec.removeAttribute('hidden') } catch (e) {} })
   var deckEl = document.querySelector('.deck')
-  var canvas = deckEl || document.body
+  var osFrame = document.querySelector('.os-frame')
+  var canvas = deckEl || osFrame || canvases[0] || document.body
   // The measuring box: the deck container, else the first slide itself. For a wrapper-less deck
   // (no .deck container) the body box is the WINDOW width, not the slide's own canvas, so the
   // 1280/width font scale was wrong: a 960px deck measured against a 1920 body scaled every size
   // by 1280/1920 instead of 1280/960 - half-size text in the exported pptx.
-  var cr = (deckEl || document.querySelector('section.slide') || document.body).getBoundingClientRect()
+  var cr = (deckEl || osFrame || canvases[0] || slides[0] || document.body).getBoundingClientRect()
   if (!(cr.width > 0 && cr.height > 0)) return null
   var pct = function(v, total){ return Math.round((v / total) * 10000) / 100 }
   var rgb = function(c){
@@ -552,7 +567,7 @@ async function measureDeckIn(dir: string, html: string, canvas: { w: number; h: 
     // Freeze motion to the END state before measuring: .slide starts opacity:0 / translateX(30px),
     // stagger-list children start opacity:0. MEASURE_JS skips opacity:0, so a mid-animation snapshot
     // drops titles and cards from the pptx. Print CSS already freezes; this window is not print.
-    writeFileSync(tmp, page.replace('</head>', `<style data-fatiao-measure>.deck{transform:none!important;width:${canvas.w}px!important;height:${canvas.h}px!important}.slide{opacity:1!important;transform:none!important;visibility:visible!important}[class*="anim-"]{animation:none!important;transition:none!important;opacity:1!important;transform:none!important;filter:none!important;clip-path:none!important}.anim-stagger-list>*{opacity:1!important;transform:none!important;filter:none!important}.anim-typewriter{width:auto!important;overflow:visible!important;border-right:none!important}</style></head>`), 'utf-8')
+    writeFileSync(tmp, page.replace('</head>', `<style data-fatiao-measure>.deck{transform:none!important;width:${canvas.w}px!important;height:${canvas.h}px!important}.os-frame,[data-osd-canvas]{transform:none!important;width:${canvas.w}px!important;height:${canvas.h}px!important}.fatiao-os-page,.os-page{opacity:1!important;transform:none!important;visibility:visible!important}.os-page[hidden]{display:block!important}.slide{opacity:1!important;transform:none!important;visibility:visible!important}[class*="anim-"]{animation:none!important;transition:none!important;opacity:1!important;transform:none!important;filter:none!important;clip-path:none!important}.anim-stagger-list>*{opacity:1!important;transform:none!important;filter:none!important}.anim-typewriter{width:auto!important;overflow:visible!important;border-right:none!important}</style></head>`), 'utf-8')
     await win.loadFile(tmp)
     // fonts.ready, not a fixed sleep: inlined data: fonts still have to decode before metrics settle
     await win.webContents.executeJavaScript('document.fonts.ready.then(function(){ return true })', true).catch(() => null)

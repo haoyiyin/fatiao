@@ -73,7 +73,7 @@ function looksLikeSlidesProjectPath(sourcePath: string | undefined): boolean {
  * install guidance from its own `workspace:probe` (so a no-Node machine gets the readable steps).
  */
 function ProjectWorkspacePanel({ sourcePath }: { sourcePath: string }): JSX.Element {
-  const { store } = useSession()
+  const { store, dispatch } = useSession()
   const sessionId = store.activeSessionId
   const [root, setRoot] = useState<string>(sourcePath)
   useEffect(() => {
@@ -81,12 +81,28 @@ function ProjectWorkspacePanel({ sourcePath }: { sourcePath: string }): JSX.Elem
     let cancelled = false
     void window.api.workspace.open({ sessionId, path: sourcePath, focus: true }).then((res) => {
       if (cancelled) return
-      if (res.ok && res.value?.root) setRoot(res.value.root)
+      if (res.ok && res.value?.root) {
+        setRoot(res.value.root)
+        // Mirror the resolved state immediately. `workspace:state` pushes are keyed by the
+        // PROJECT root, which is not known until `open` resolves, so the `ready` push carrying
+        // the REPORTED port + url can arrive while this panel is still subscribed under
+        // `sourcePath` and be filtered out. Without this the panel keeps the requested port and
+        // no url (real-machine E2E, 2026-10-07).
+        dispatch({
+          type: 'ui/updateWorkspaceState',
+          sessionId,
+          root: res.value.root,
+          ...(res.value.status ? { status: res.value.status } : {}),
+          ...(res.value.port !== undefined ? { port: res.value.port } : {}),
+          ...(res.value.url !== undefined ? { url: res.value.url } : {}),
+          ...(res.value.tabId !== undefined ? { tabId: res.value.tabId } : {}),
+        })
+      }
     })
     return () => {
       cancelled = true
     }
-  }, [sessionId, sourcePath])
+  }, [sessionId, sourcePath, dispatch])
   return <WorkspacePanel root={root} />
 }
 
