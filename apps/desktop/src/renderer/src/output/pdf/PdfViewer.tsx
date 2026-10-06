@@ -19,6 +19,7 @@ if (typeof pdfjsLib.GlobalWorkerOptions.workerSrc === 'undefined' || !pdfjsLib.G
 // ── CSS for text layer ──
 import 'pdfjs-dist/web/pdf_viewer.css'
 import './PdfViewer.css'
+import { containSize } from './pdfThumbFit'
 
 // ── Module-level caches ──
 const pdfDocCache = new Map<string, Promise<pdfjsLib.PDFDocumentProxy>>()
@@ -339,10 +340,15 @@ interface PdfThumbProps {
 
 export function PdfThumb({ dataUrl, title }: PdfThumbProps): JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const thumbRef = useRef<HTMLSpanElement>(null)
   const [loaded, setLoaded] = useState(false)
+  const [pageSize, setPageSize] = useState<{ w: number; h: number } | null>(null)
+  const [boxSize, setBoxSize] = useState<{ w: number; h: number } | null>(null)
 
   useEffect(() => {
     let cancelled = false
+    setLoaded(false)
+    setPageSize(null)
     void (async () => {
       try {
         const doc = await getPdfDoc(dataUrl)
@@ -351,15 +357,18 @@ export function PdfThumb({ dataUrl, title }: PdfThumbProps): JSX.Element {
         if (cancelled) return
         const canvas = canvasRef.current
         if (!canvas) return
-        const viewport = page.getViewport({ scale: 0.3 })
+        // 1:1 page scale (1 CSS px = 1 PDF pt). The contain fit below only resizes the
+        // canvas' CSS box, so a card resize never needs a re-render — and the aspect
+        // ratio we fit to is the real page's, not a chosen render scale.
+        const viewport = page.getViewport({ scale: 1 })
         canvas.width = viewport.width
         canvas.height = viewport.height
-        canvas.style.width = '100%'
-        canvas.style.height = 'auto'
         const ctx = canvas.getContext('2d')
         if (!ctx) return
         await page.render({ canvasContext: ctx, viewport }).promise
-        if (!cancelled) setLoaded(true)
+        if (cancelled) return
+        setPageSize({ w: viewport.width, h: viewport.height })
+        setLoaded(true)
       } catch {
         // Silently fail
       }
@@ -369,8 +378,36 @@ export function PdfThumb({ dataUrl, title }: PdfThumbProps): JSX.Element {
     }
   }, [dataUrl])
 
+  // Measure the space the card actually hands us (this span is 100%x100% of the card's
+  // thumbnail area, i.e. already net of the pill band). Re-measured on every layout
+  // change, so the fit always comes from real geometry — never from a constant.
+  useEffect(() => {
+    const el = thumbRef.current
+    if (!el) return
+    const measure = (): void => {
+      const r = el.getBoundingClientRect()
+      setBoxSize({ w: r.width, h: r.height })
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  // Contain: biggest page-aspect box that fits the measured thumb box. The flex rules
+  // in PdfViewer.css centre it, so the letterbox margin is split evenly on both sides.
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas || !pageSize || !boxSize) return
+    const fit = containSize(boxSize, pageSize)
+    if (!fit) return
+    canvas.style.width = `${fit.w}px`
+    canvas.style.height = `${fit.h}px`
+  }, [pageSize, boxSize])
+
   return (
-    <span className="ft-pdf-thumb">
+    <span className="ft-pdf-thumb" ref={thumbRef}>
       <canvas
         ref={canvasRef}
         className="ft-pdf-thumb-canvas"

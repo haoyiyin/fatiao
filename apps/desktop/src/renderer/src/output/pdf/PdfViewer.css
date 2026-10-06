@@ -109,5 +109,6 @@
 
 .ft-pdf-thumb-canvas {
   display: block;
+  flex: 0 0 auto; /* never let the centred flex parent shrink the contain-fitted box */
   background: #ffffff; /* PDF page background — paper is inherently white */
 }

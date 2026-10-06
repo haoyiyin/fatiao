@@ -158,6 +158,12 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
 
   const displayTitle = displayArtifactTitle(artifact.title, htmlSource?.sourcePath)
 
+  // `--ft-card-thumb-w` is the iframe face's design-surface width (the divisor of its CSS
+  // scale). PDF/image thumbs render real pixels and consume nothing from it, so it is set
+  // only when the iframe is the face actually in use — no dead value on media cards.
+  const thumbSurfaceW =
+    !pdfSrc && !imageSrc && htmlSource ? (htmlSource.kind === 'doc' ? '640px' : '1920px') : undefined
+
   const onCardKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
@@ -177,7 +183,7 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
         maxWidth: 440,
         boxSizing: 'border-box',
         ...({
-          '--ft-card-thumb-w': htmlSource?.kind === 'doc' ? '640px' : '1920px',
+          '--ft-card-thumb-w': thumbSurfaceW,
         } as CSSProperties),
       }}
       onClick={onOpen}
