@@ -495,6 +495,20 @@ function escapeStyleText(css: string): string {
 }
 
 /**
+ * A page's own declared px size, read from its inline `style` (fallback: `width`/`height`
+ * attributes). `null` when the page does not commit to a pixel box — the caller then
+ * leaves the layout untouched. Only `width`/`height` proper match, not `max-width` etc.
+ */
+function declaredPagePx(el: Element, prop: 'width' | 'height'): number | null {
+  const style = el.getAttribute('style') ?? ''
+  const m = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([0-9]*\\.?[0-9]+)px`, 'i').exec(style)
+  const raw = m ? m[1] : el.getAttribute(prop)
+  if (raw == null) return null
+  const v = Number.parseFloat(raw)
+  return Number.isFinite(v) && v > 0 ? v : null
+}
+
+/**
  * Fixed design surface for a card thumbnail. Chromium crops the iframe to its element
  * box, which the card CSS sets to 16:9 — so a taller page shows only its top, and a
  * page that is exactly 16:9 shows whole. Deliberately NOT `DECK_DESIGN_W`: a 3:4 portrait
@@ -518,6 +532,13 @@ const CARD_THUMB_H = 1080
  * The document is made self-contained-ish by inlining the deck's own `<style>` blocks and
  * adding `<base href="file:///">` so relative URLs still resolve; scripts never run
  * (`stripUnsafeOfficeHtml`) and the iframe is `sandbox=""` on top of that.
+ *
+ * A page that declares its own px box (a DeckModel from a `.pptx` import is 1280x720,
+ * not 1920x1080) is contained on the surface: scale is `min(surface/page)` per axis,
+ * derived from the page's OWN declared size — never a hardcoded ratio — so a 4:3 canvas
+ * letterboxes and a 16:9 canvas fills. Pages with no declared px size (the HTML deck's
+ * `inset:0` .slide) and pages that already measure 1920x1080 are emitted byte-for-byte
+ * as before.
  *
  * Returns '' when there is nothing to show or the environment has no `DOMParser`; the
  * caller renders its skeleton in that case.
@@ -554,6 +575,26 @@ export function buildHtmlCardThumbSrcDoc(html: string): string {
     const bodyHtml = page ? (page as HTMLElement).outerHTML : doc.body.innerHTML
     if (!bodyHtml.trim()) return ''
 
+    // Contain a self-sized page (a DeckModel's 1280x720 section) on the 1920x1080 surface.
+    // The factor is measured from the page, so a 16:9 page fills and a 4:3 page letterboxes.
+    // A 1920x1080 page — and every page with no declared px size — skips this and is
+    // emitted exactly as before.
+    const pageW = page ? declaredPagePx(page, 'width') : null
+    const pageH = page ? declaredPagePx(page, 'height') : null
+    let content = bodyHtml
+    if (pageW != null && pageH != null && (pageW !== CARD_THUMB_W || pageH !== CARD_THUMB_H)) {
+      const scale = Math.min(CARD_THUMB_W / pageW, CARD_THUMB_H / pageH)
+      const left = (CARD_THUMB_W - pageW * scale) / 2
+      const top = (CARD_THUMB_H - pageH * scale) / 2
+      content =
+        `<div id="ft-card-thumb-stage" style="position:absolute;left:0;top:0;` +
+        `width:${CARD_THUMB_W}px;height:${CARD_THUMB_H}px;overflow:hidden">` +
+        `<div id="ft-card-thumb-page" style="position:absolute;left:${left}px;top:${top}px;` +
+        `width:${pageW}px;height:${pageH}px;transform:scale(${scale});transform-origin:0 0">` +
+        bodyHtml +
+        '</div></div>'
+    }
+
     return (
       '<!DOCTYPE html>\n<html>\n<head>' +
       '<meta charset="utf-8">' +
@@ -561,7 +602,7 @@ export function buildHtmlCardThumbSrcDoc(html: string): string {
       headHtml +
       `<style id="ft-card-thumb-surface">${escapeStyleText(surfaceRule)}</style>` +
       '</head>\n<body>' +
-      bodyHtml +
+      content +
       '</body>\n</html>'
     )
   } catch {

@@ -21,6 +21,7 @@
 import { toEditorContent } from '../output/artifactContent.ts'
 import { markdownToHtml } from '../output/editors/mdModel.ts'
 import { tabToGrid } from '../output/editors/sheetModelView.ts'
+import { renderDoc, renderDeck } from '@fatiao/shared'
 
 /** Fixed design surface for the document/table card thumbnail. */
 export const DOC_THUMB_W = 640
@@ -31,6 +32,44 @@ export const DOC_THUMB_MAX_BLOCKS = 14
 export const DOC_THUMB_MAX_ROWS = 12
 /** Table columns. */
 export const DOC_THUMB_MAX_COLS = 8
+
+/** Body padding of the 640x360 surface (must equal the `padding:` literal in DOC_THUMB_CSS). */
+export const DOC_THUMB_PAD_TOP = 44
+export const DOC_THUMB_PAD_X = 20
+export const DOC_THUMB_PAD_BOTTOM = 18
+
+/**
+ * Body type scale of the 640x360 surface. Single source: the `body{font:...}` literal in
+ * DOC_THUMB_CSS and the first-screen line budget of every face below both read these, so
+ * the rendered line-height can never drift from the budget again.
+ */
+export const DOC_THUMB_FONT_PX = 20
+export const DOC_THUMB_LINE_RATIO = 1.5
+
+/**
+ * Text/code face: the doc body's type scale in a monospace stack, first screen only.
+ * The name list uses SINGLE quotes on purpose — this stack is interpolated into a
+ * double-quoted `style="..."` attribute, and an ASCII `"` would close the attribute
+ * early (the whole font declaration then silently drops, the `<pre>` inherits 20px
+ * instead of the declared size, and the last rendered line gets clipped).
+ */
+export const TEXT_THUMB_FONT_PX = DOC_THUMB_FONT_PX
+export const TEXT_THUMB_LINE_RATIO = DOC_THUMB_LINE_RATIO
+export const TEXT_THUMB_CHAR_W_RATIO = 0.6
+export const TEXT_THUMB_FONT_STACK = "ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace"
+export const TEXT_THUMB_LINE_PX = TEXT_THUMB_FONT_PX * TEXT_THUMB_LINE_RATIO
+export const TEXT_THUMB_MAX_LINES = Math.max(
+  1,
+  Math.floor((DOC_THUMB_H - DOC_THUMB_PAD_TOP - DOC_THUMB_PAD_BOTTOM) / TEXT_THUMB_LINE_PX),
+)
+export const TEXT_THUMB_MAX_COLS = Math.max(
+  1,
+  Math.floor((DOC_THUMB_W - 2 * DOC_THUMB_PAD_X) / (TEXT_THUMB_FONT_PX * TEXT_THUMB_CHAR_W_RATIO)),
+)
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
 
 function esc(v: unknown): string {
   return String(v ?? '')
@@ -74,6 +113,35 @@ function rowsFromGrid(grid: unknown): string[][] | null {
   return hasContent ? rows : null
 }
 
+/** Pure: text/code `previewText` payload → first-screen `<pre>`, or '' when absent. */
+export function textCardThumbHtml(content: unknown): string {
+  const raw = isRecord(content) ? content['previewText'] : undefined
+  if (typeof raw !== 'string' || raw.trim() === '') return ''
+  const lines = raw.split(/\r\n|\r|\n/).slice(0, TEXT_THUMB_MAX_LINES)
+  const body = lines.map((l) => esc(l.slice(0, TEXT_THUMB_MAX_COLS))).join('\n')
+  if (body.trim() === '') return ''
+  const style =
+    'margin:0;white-space:pre;overflow:hidden;' +
+    `font-family:${TEXT_THUMB_FONT_STACK};font-size:${TEXT_THUMB_FONT_PX}px;line-height:${TEXT_THUMB_LINE_RATIO}`
+  return `<pre style="${style}">${body}</pre>`
+}
+
+/**
+ * Deck-class HTML for the 1920x1080 card surface: a DeckModel through the shared
+ * renderer, HTML as-is. Kept separate from `docCardThumbHtml` because the two target
+ * different design surfaces (the CSS var picks the scale divisor).
+ */
+export function deckCardThumbHtml(content: unknown): string {
+  try {
+    const c = toEditorContent(content)
+    if (c.type === 'html') return c.html
+    if (c.type === 'deck') return renderDeck(c.deck)
+    return ''
+  } catch {
+    return ''
+  }
+}
+
 /** Pure: card payload → "document/table HTML", or '' when unsupported. */
 export function docCardThumbHtml(content: unknown): string {
   try {
@@ -82,6 +150,10 @@ export function docCardThumbHtml(content: unknown): string {
       case 'document':
       case 'word':
         return markdownThumb(c.markdown)
+      case 'file':
+        return textCardThumbHtml(content)
+      case 'doc':
+        return renderDoc(c.doc)
       case 'spreadsheet': {
         const columns = Array.isArray(c.columns) ? c.columns.map((x) => String(x ?? '')) : []
         const rows = Array.isArray(c.rows)
@@ -114,7 +186,7 @@ const DOC_THUMB_CSS = [
   // Type scale is chosen so the FIRST SCREEN stays legible once the 640x360 surface
   // is scaled down to a chat card (440px => x0.6875): 20px body reads as ~13.8px and
   // 17px table cells as ~11.7px on screen. A 14px body would land at ~9.6px — too small.
-  'font:20px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif}',
+  `font:${DOC_THUMB_FONT_PX}px/${DOC_THUMB_LINE_RATIO} -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif}`,
   'img{max-width:100%}',
   'h1,h2,h3,h4{line-height:1.25;margin:0 0 6px}',
   'p{margin:0 0 8px}',
@@ -152,6 +224,8 @@ export function _selfCheck(): boolean {
     if (!sheet || !sheet.includes('<table>') || !sheet.includes('CELL')) return false
     if (docCardThumbHtml({ format: 'deck', deck: {} }) !== '') return false
     if (docCardThumbHtml(null) !== '' || docCardThumbHtml(42) !== '' || docCardThumbHtml({}) !== '') return false
+    const txt = docCardThumbHtml({ format: 'file', path: 'a.js', previewText: 'const x = 1' })
+    if (!txt || !txt.includes("'Liberation Mono'")) return false
     const doc = buildDocCardThumbSrcDoc(md)
     if (!doc || !doc.includes('base href="file:///"') || !doc.includes('640px') || !doc.includes('360px')) {
       return false

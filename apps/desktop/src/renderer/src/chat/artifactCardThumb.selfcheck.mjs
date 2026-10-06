@@ -9,8 +9,10 @@ import { fileURLToPath } from 'node:url'
 const here = dirname(fileURLToPath(import.meta.url))
 const cardFile = join(here, 'ArtifactChatCard.tsx')
 const cssFile = join(here, '..', 'App.css')
+const deckFile = join(here, '..', 'output', 'editors', 'deckHtml.ts')
 const src = readFileSync(cardFile, 'utf8')
 const css = readFileSync(cssFile, 'utf8')
+const deckSrc = readFileSync(deckFile, 'utf8')
 
 /** The frozen card-name overlay contract (lane L2). */
 const NAME_SPAN = '<span className="ft-artifact-card-name">{displayTitle}</span>'
@@ -121,6 +123,16 @@ function checkSource(s) {
     fails.push('card root does not set the inline --ft-card-thumb-w (doc/table would scale at 1920)')
   }
 
+  // 10. face selection is driven by the payload shape (lane L2): deck/HTML take the
+  //     1920 surface through deckCardThumbHtml; everything document-like takes the 640
+  //     surface through docCardThumbHtml. No "first builder that returns wins".
+  if (!/const deckClass\s*=\s*c\.type === 'html' \|\| c\.type === 'deck'/.test(s)) {
+    fails.push('card does not decide the thumb kind from the payload type (html/deck → 1920, rest → 640)')
+  }
+  if (!s.includes('deckCardThumbHtml')) {
+    fails.push('card never references deckCardThumbHtml (a DeckModel artifact stays a skeleton)')
+  }
+
   return fails
 }
 
@@ -170,12 +182,33 @@ function checkCss(c) {
   return fails
 }
 
-// ---- assertion 1-5: source guards on the real file ----
+/**
+ * F1 guards, on `deckHtml.ts`, runnable on a mutated string so the negative control below
+ * can prove them. The scale must be measured from the page, and a 1920x1080 page must skip
+ * the wrapper entirely (byte-identical srcdoc).
+ */
+function checkDeckScale(s) {
+  const fails = []
+  if (!s.includes('function declaredPagePx(')) fails.push('F1: no declaredPagePx helper (page size must be measured, not assumed)')
+  if (!s.includes('Math.min(CARD_THUMB_W / pageW, CARD_THUMB_H / pageH)')) {
+    fails.push('F1: scale is not derived from the measured page size (contain formula missing)')
+  }
+  if (!s.includes('pageW !== CARD_THUMB_W || pageH !== CARD_THUMB_H')) {
+    fails.push('F1: 1920x1080 pages are not skipped — the byte-identical guarantee is gone')
+  }
+  if (!s.includes('ft-card-thumb-page')) fails.push('F1: no scaled page wrapper in the srcdoc')
+  if (/scale\(1\.5\)/.test(s)) fails.push('F1: hardcoded scale(1.5) — must be computed from the page')
+  return fails
+}
 const origFails = checkSource(src)
 assert(origFails.length === 0, `ArtifactChatCard.tsx source guards: ${origFails.join('; ')}`)
 assert(rootTagOf(src).startsWith('<div'), 'card root element is a <div>')
 assert(!/previewSnippet/.test(src), 'previewSnippet (whole call chain) is gone')
 assert(!/<FormatGlyph/.test(src), 'FormatGlyph is gone')
+
+// ---- F1 source guards on the real deckHtml.ts ----
+const deckFails = checkDeckScale(deckSrc)
+assert(deckFails.length === 0, `deckHtml.ts F1 guards: ${deckFails.join('; ')}`)
 
 // ---- assertions: CSS overlay guards on the real App.css ----
 const cssFails = checkCss(css)
@@ -230,6 +263,84 @@ async function runThumbBuilder() {
 
 await runThumbBuilder()
 
+// ---- F1: a self-sized page (DeckModel 1280x720) is contained on the 1920x1080 surface ----
+async function runDeckScale() {
+  if (typeof globalThis.DOMParser === 'undefined') {
+    try {
+      const { parseHTML } = await import('linkedom')
+      const park = parseHTML('<!DOCTYPE html><html><body></body></html>')
+      globalThis.DOMParser = park.DOMParser
+    } catch (e) {
+      skip(`no global DOMParser and linkedom unavailable (${e.message}) — F1 scale assertion NOT run`)
+      return
+    }
+  }
+  let fn
+  try {
+    const mod = await import('../output/editors/deckHtml.ts')
+    fn = mod.buildHtmlCardThumbSrcDoc
+  } catch (e) {
+    skip(`cannot import deckHtml.ts (${e.message}) — F1 scale assertion NOT run`)
+    return
+  }
+  if (typeof fn !== 'function') {
+    skip('buildHtmlCardThumbSrcDoc missing — F1 scale assertion NOT run')
+    return
+  }
+
+  const pageHtml = (w, h, marker) =>
+    '<!DOCTYPE html><html><head><style>.slide{}</style></head><body>' +
+    `<section class="slide is-active" style="position:relative;width:${w}px;height:${h}px;background:#fff"><h1>${marker}</h1></section>` +
+    '<section class="slide"><h1>PAGE-TWO</h1></section></body></html>'
+
+  const readScale = (srcdoc) => {
+    const doc = new globalThis.DOMParser().parseFromString(srcdoc, 'text/html')
+    const el = doc.querySelector('#ft-card-thumb-page')
+    if (!el) return null
+    const st = el.getAttribute('style') ?? ''
+    const w = Number(/(?:^|;)\s*width:\s*([0-9.]+)px/.exec(st)?.[1])
+    const h = Number(/(?:^|;)\s*height:\s*([0-9.]+)px/.exec(st)?.[1])
+    const s = Number(/transform:scale\(([0-9.]+)\)/.exec(st)?.[1])
+    return { w, h, s, scaledW: w * s, scaledH: h * s }
+  }
+
+  // 16:9 1280x720 (the .pptx case) must fill the surface.
+  const out1280 = fn(pageHtml(1280, 720, 'COVER-1280'))
+  assert(out1280.includes('COVER-1280'), 'F1: the 1280x720 cover is missing from the srcdoc')
+  assert(!out1280.includes('PAGE-TWO'), 'F1: only the cover page must be kept')
+  const m1280 = readScale(out1280)
+  assert(m1280 !== null, 'F1: a 1280x720 page must be wrapped for contain scaling')
+  assert(Math.abs(m1280.s - 1.5) < 1e-9, `F1: 1280x720 scale must be measured as 1.5 (got ${m1280.s})`)
+  assert(
+    Math.abs(m1280.scaledW - 1920) < 0.5 && Math.abs(m1280.scaledH - 1080) < 0.5,
+    `F1: scaled page ${m1280.scaledW}x${m1280.scaledH} must fill 1920x1080 (contain)`,
+  )
+
+  // The exact 1920x1080 page must NOT be wrapped (srcdoc stays as it was).
+  const out1920 = fn(pageHtml(1920, 1080, 'COVER-1920'))
+  assert(!out1920.includes('ft-card-thumb-stage') && !out1920.includes('ft-card-thumb-page'), 'F1: a 1920x1080 page must not be wrapped')
+
+  // A page that never commits to a px box (the HTML deck's inset:0 .slide) must not be wrapped.
+  const outCss = fn('<!DOCTYPE html><html><head><style>section.slide{width:1920px;height:1080px}</style></head><body><section class="slide is-active"><h1>COVER-CSS</h1></section></body></html>')
+  assert(!outCss.includes('ft-card-thumb-page'), 'F1: a page with no declared px size must not be wrapped')
+
+  // 3:4 portrait must contain (letterbox), never stretch.
+  const mPortrait = readScale(fn(pageHtml(960, 1280, 'COVER-PORTRAIT')))
+  assert(mPortrait !== null, 'F1: a 960x1280 page must still be wrapped')
+  assert(
+    mPortrait.scaledW <= 1920.5 && mPortrait.scaledH <= 1080.5 &&
+      (Math.abs(mPortrait.scaledH - 1080) < 0.5 || Math.abs(mPortrait.scaledW - 1920) < 0.5),
+    `F1: portrait ${mPortrait.scaledW}x${mPortrait.scaledH} must contain inside 1920x1080`,
+  )
+  assert(
+    Math.abs(mPortrait.scaledW / mPortrait.scaledH - 960 / 1280) < 1e-3,
+    'F1: portrait must keep its aspect ratio (等比)',
+  )
+
+  console.log(`F1 scale: 1280x720 -> ${m1280.scaledW}x${m1280.scaledH} @${m1280.s}; portrait -> ${mPortrait.scaledW}x${mPortrait.scaledH} @${mPortrait.s}`)
+}
+await runDeckScale()
+
 // ---- assertion 7: really run L1's doc/table builder on real payloads ----
 async function runDocThumbBuilder() {
   let mod
@@ -252,6 +363,42 @@ async function runDocThumbBuilder() {
   assert(mdSrcDoc.includes('640px') && mdSrcDoc.includes('360px'), 'L1 doc srcDoc contains the 640x360 surface marker')
   const tableHtml = toHtml({ format: 'spreadsheet', columns: ['A', 'B'], rows: [['1', '2']] })
   assert(typeof tableHtml === 'string' && tableHtml.includes('<table>'), 'L1 docCardThumbHtml returns a non-empty <table> for a spreadsheet payload')
+
+  // word family (batch 2 wrote it; batch 3 adds the missing coverage)
+  const wordHtml = toHtml({ format: 'word', markdown: '# Word Title\n\nWORD-BODY-MARKER' })
+  assert(typeof wordHtml === 'string' && wordHtml.includes('Word Title') && wordHtml.includes('WORD-BODY-MARKER'), 'docCardThumbHtml renders the word family')
+
+  // sheet family (SheetModel) — batch 2 wrote it; batch 3 adds the missing coverage
+  const SHEET_FIXTURE = {
+    version: 1,
+    sheets: [{ name: 'S', maxRow: 0, maxCol: 0, cells: [{ ref: 'A1', row: 0, col: 0, value: { t: 's', v: 'SHEET-MODEL-MARKER' } }] }],
+  }
+  const sheetHtml = toHtml({ format: 'sheet', sheet: SHEET_FIXTURE })
+  assert(typeof sheetHtml === 'string' && sheetHtml.includes('<table>') && sheetHtml.includes('SHEET-MODEL-MARKER'), 'docCardThumbHtml renders the sheet family (SheetModel → table)')
+
+  // doc family (DocModel, lane L2) — must land on the 640 surface
+  const DOC_FIXTURE = { version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'DOC-MODEL-MARKER' }] }] }
+  const docHtml = toHtml({ format: 'doc', doc: DOC_FIXTURE })
+  assert(typeof docHtml === 'string' && docHtml.includes('DOC-MODEL-MARKER'), 'docCardThumbHtml renders the doc family (DocModel)')
+  assert(build(docHtml).includes('640px'), 'DocModel srcDoc rides the 640px surface')
+  assert(toHtml({ format: 'deck', deck: {} }) === '', 'docCardThumbHtml must NOT render a deck (deck belongs to the 1920 surface)')
+
+  // deck family (DeckModel, lane L2) — deckCardThumbHtml → 1920 surface
+  const deckFn = mod.deckCardThumbHtml
+  if (typeof deckFn !== 'function') {
+    skip('deckCardThumbHtml not exported — deck-model assertion NOT run')
+  } else {
+    const DECK_FIXTURE = {
+      version: 1,
+      width: 1280,
+      height: 720,
+      slides: [{ bg: '#fff', fg: '#111', blocks: [{ x: 5, y: 5, w: 50, h: 30, lines: ['DECK-MODEL-MARKER'], kind: 'text' }] }],
+    }
+    const deckHtml = deckFn({ format: 'deck', deck: DECK_FIXTURE })
+    assert(typeof deckHtml === 'string' && deckHtml.includes('DECK-MODEL-MARKER'), 'deckCardThumbHtml renders a DeckModel')
+    assert(deckFn({ format: 'html', html: '<div>HTML-MARKER</div>' }).includes('HTML-MARKER'), 'deckCardThumbHtml passes html content through')
+    assert(deckFn({ format: 'document', markdown: '# x' }) === '', 'deckCardThumbHtml must not render a document family')
+  }
 }
 await runDocThumbBuilder()
 
@@ -272,6 +419,26 @@ assert(noName !== src, 'negative control #3 actually mutated the source')
 assert(
   checkSource(noName).some((f) => f.includes('ft-artifact-card-name')),
   'negative control #3: removed card-name span must fail the overlay guard',
+)
+
+// ---- F1 negative control: dropping the 1920x1080 skip must red by name ----
+const noSkip = deckSrc.replace('pageW !== CARD_THUMB_W || pageH !== CARD_THUMB_H', 'true')
+assert(noSkip !== deckSrc, 'F1 negative control actually mutated the source')
+const ncDeck = checkDeckScale(noSkip)
+assert(
+  ncDeck.some((f) => f.includes('byte-identical')),
+  `F1 negative control: dropped 1920x1080 skip must fail by name (got: ${ncDeck.join('; ')})`,
+)
+
+// ---- F1 negative control #2: hardcoding the scale must red by name ----
+const hardScale = deckSrc.replace(
+  'Math.min(CARD_THUMB_W / pageW, CARD_THUMB_H / pageH)',
+  '1.5',
+).replace('pageW !== CARD_THUMB_W || pageH !== CARD_THUMB_H', 'true')
+const ncDeck2 = checkDeckScale(hardScale)
+assert(
+  ncDeck2.some((f) => f.includes('derived from the measured page size')) || ncDeck2.some((f) => f.includes('hardcoded scale')),
+  `F1 negative control #2: a hardcoded scale must fail by name (got: ${ncDeck2.join('; ')})`,
 )
 
 // ---- fourth negative control: dropping the .ft-artifact-card-name CSS rule must fail the CSS guard ----
@@ -303,5 +470,15 @@ assert(
   `negative control #6: dropped --ft-card-thumb-w must fail the CSS guard by name (got: ${noThumbFails.join('; ')})`,
 )
 console.log(`NEGCTL #6 --ft-card-thumb-w var dropped -> ${noThumbFails.join('; ')}`)
+
+// ---- seventh negative control: dropping the kind-by-format guard must fail by name ----
+const noKindGate = src.replace("const deckClass = c.type === 'html' || c.type === 'deck'", 'const deckClass = true')
+assert(noKindGate !== src, 'negative control #7 actually mutated the source')
+const noKindFails = checkSource(noKindGate)
+assert(
+  noKindFails.some((f) => f.includes('payload type')),
+  `negative control #7: dropped kind-by-format guard must fail by name (got: ${noKindFails.join('; ')})`,
+)
+console.log(`NEGCTL #7 kind-by-format guard dropped -> ${noKindFails.filter((f) => f.includes('payload type')).join('; ')}`)
 
 console.log(`PASSED ${n} assertions` + (skips > 0 ? ` (${skips} skipped — SKIPS ARE NOT PASSES)` : ''))

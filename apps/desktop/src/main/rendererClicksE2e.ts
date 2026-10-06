@@ -373,9 +373,9 @@ async function htmlCardScenario(win: BrowserWindow): Promise<void> {
  */
 async function cardThumbScenario(
   win: BrowserWindow,
-  opts: { paneId: string; readyFlag: string; prefix: string },
+  opts: { paneId: string; readyFlag: string; prefix: string; expectThumbVar: string },
 ): Promise<void> {
-  const { paneId, readyFlag, prefix } = opts
+  const { paneId, readyFlag, prefix, expectThumbVar } = opts
   await js(win, `(function(){
     const p = document.getElementById(${JSON.stringify(paneId)});
     if (p) p.scrollIntoView({ block: 'center' });
@@ -425,10 +425,11 @@ async function cardThumbScenario(
     info.styleWidth === '' && info.styleHeight === '' && info.hasWidthAttr === false && info.hasHeightAttr === false,
     `styleW=${JSON.stringify(info.styleWidth)} styleH=${JSON.stringify(info.styleHeight)} attrs=${String(info.hasWidthAttr)}/${String(info.hasHeightAttr)}`,
   )
+  const thumbVarName = `${prefix}.thumbVar${expectThumbVar.replace(/px$/, '')}`
   record(
-    `${prefix}.thumbVar640`,
-    String(info.thumbVar) === '640px',
-    `--ft-card-thumb-w=${JSON.stringify(info.thumbVar)} (doc/table surface is 640 wide)`,
+    thumbVarName,
+    String(info.thumbVar) === expectThumbVar,
+    `--ft-card-thumb-w=${JSON.stringify(info.thumbVar)} (surface is ${expectThumbVar} wide)`,
   )
   record(`${prefix}.notSkeleton`, info.skeleton === false, `skeleton=${String(info.skeleton)}`)
   record(`${prefix}.srcdocNonEmpty`, Number(info.srcdocLen) > 0, `srcdocLen=${String(info.srcdocLen)}`)
@@ -585,8 +586,11 @@ async function main(): Promise<number> {
         await pdfScenario(win)
         await messagesScenario(win)
         await htmlCardScenario(win)
-        await cardThumbScenario(win, { paneId: 'doc-card-pane', readyFlag: '__docCardReady', prefix: 'docCard' })
-        await cardThumbScenario(win, { paneId: 'sheet-card-pane', readyFlag: '__sheetCardReady', prefix: 'sheetCard' })
+        await cardThumbScenario(win, { paneId: 'doc-card-pane', readyFlag: '__docCardReady', prefix: 'docCard', expectThumbVar: '640px' })
+        await cardThumbScenario(win, { paneId: 'sheet-card-pane', readyFlag: '__sheetCardReady', prefix: 'sheetCard', expectThumbVar: '640px' })
+        await cardThumbScenario(win, { paneId: 'file-text-pane', readyFlag: '__fileTextReady', prefix: 'fileText', expectThumbVar: '640px' })
+        await cardThumbScenario(win, { paneId: 'doc-model-pane', readyFlag: '__docModelReady', prefix: 'docModel', expectThumbVar: '640px' })
+        await cardThumbScenario(win, { paneId: 'deck-model-pane', readyFlag: '__deckModelReady', prefix: 'deckModel', expectThumbVar: '1920px' })
         await composerScenario(win, false)
 
         // `useChatModelOptions` caches its option list at module scope, so the

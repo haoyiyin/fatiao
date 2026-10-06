@@ -5,7 +5,7 @@ import { displayArtifactTitle } from '../output/formats'
 import { toEditorContent } from '../output/artifactContent'
 import { PdfThumb } from '../output/pdf/PdfViewer'
 import { buildHtmlCardThumbSrcDoc } from '../output/editors/deckHtml'
-import { docCardThumbHtml, buildDocCardThumbSrcDoc } from './docCardThumb'
+import { docCardThumbHtml, deckCardThumbHtml, buildDocCardThumbSrcDoc } from './docCardThumb'
 
 interface ArtifactChatCardProps {
   artifact: Artifact
@@ -108,13 +108,16 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
           sourcePath = c.path
         }
       }
-      const deckHtml = htmlThumbText(v.content)
-      if (deckHtml) {
-        setHtmlSource({ html: deckHtml, kind: 'deck', sourcePath })
-        return
-      }
-      const docHtml = docCardThumbHtml(v.content)
-      setHtmlSource({ html: docHtml, kind: 'doc', sourcePath })
+      const c = toEditorContent(v.content)
+      // Face selection is driven by the payload's real shape, not "whichever builder
+      // returns first": deck/HTML keep the 1920x1080 slide surface, every document-like
+      // family (markdown, word, sheet, spreadsheet, DocModel, text/code) takes the
+      // 640x360 readable surface via docCardThumbHtml.
+      const deckClass = c.type === 'html' || c.type === 'deck'
+      const html = deckClass
+        ? htmlThumbText(v.content) || deckCardThumbHtml(v.content)
+        : docCardThumbHtml(v.content)
+      setHtmlSource({ html, kind: deckClass ? 'deck' : 'doc', sourcePath })
     })()
     return () => {
       cancelled = true

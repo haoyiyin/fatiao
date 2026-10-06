@@ -65,9 +65,12 @@ declare global {
     }
     __renderDeck?: () => void
     __renderPdf?: (dataUrl: string) => void
-    /** #doc-card-pane / #sheet-card-pane published their readiness flag. */
+    /** #doc-card-pane / #sheet-card-pane / #file-text-pane / #doc-model-pane / #deck-model-pane published their readiness flag. */
     __docCardReady?: boolean
     __sheetCardReady?: boolean
+    __fileTextReady?: boolean
+    __docModelReady?: boolean
+    __deckModelReady?: boolean
   }
 }
 
@@ -97,6 +100,27 @@ const apiStub = {
     }
     if (id === 'harness-sheet-card') {
       return { ok: true, value: { content: { format: 'sheet', sheet: initialSheet }, sourcePath: 'harness-sheet.xlsx' } }
+    }
+    // Lane L3 text/code + native-model panes. `previewText` is exactly what the host
+    // attaches in artifact:get for a whitelisted text file (lane L1).
+    if (id === 'harness-file-text') {
+      return {
+        ok: true,
+        value: {
+          content: {
+            format: 'file',
+            path: 'harness-notes.txt',
+            previewText: '# harness notes\nconst ok = 1 < 2 && "quoted";\nfor (const x of [1, 2, 3]) {\n  // loop body\n}\n',
+          },
+          sourcePath: 'harness-notes.txt',
+        },
+      }
+    }
+    if (id === 'harness-doc-model') {
+      return { ok: true, value: { content: { format: 'doc', doc: initialDoc }, sourcePath: 'harness-doc.docx' } }
+    }
+    if (id === 'harness-deck-model') {
+      return { ok: true, value: { content: { format: 'deck', deck: initialDeck }, sourcePath: 'harness-deck.pptx' } }
     }
     return { ok: false }
   },
@@ -392,17 +416,17 @@ function HtmlCardPane(): JSX.Element {
  * renderer. Readiness mirrors HtmlCardPane: wait for the iframe `load` plus two
  * painted frames, with the 2500ms fallback and 15000ms safety timer.
  *
- * PREMISE NOTE: the plan says "reuse the existing initialDoc/initialSheet fixture".
- * `initialSheet` (SheetModel) works, but `initialDoc` is a DocModel — the retired
- * "doc" family this batch explicitly excludes and NOT a markdown artifact. The doc
- * pane therefore uses a `{format:'document', markdown}` payload, never a DocModel.
+ * PREMISE NOTE: the plan said "reuse the existing initialDoc/initialSheet fixture".
+ * `initialSheet` (SheetModel) works; `initialDoc` is a DocModel — the retired "doc"
+ * family, which lane L2 now renders on the 640 surface. The plain-document pane stays
+ * on `{format:'document', markdown}`; the DocModel fixture drives #doc-model-pane.
  */
 function DocSheetCardPane(props: {
   paneId: string
   artifactId: string
   title: string
   format: Artifact['format']
-  readyKey: '__docCardReady' | '__sheetCardReady'
+  readyKey: '__docCardReady' | '__sheetCardReady' | '__fileTextReady' | '__docModelReady' | '__deckModelReady'
 }): JSX.Element {
   const { paneId, artifactId, title, format, readyKey } = props
   const artifact = useMemo<Artifact>(
@@ -485,6 +509,33 @@ function Root(): JSX.Element {
             title="harness-sheet.xlsx"
             format="sheet"
             readyKey="__sheetCardReady"
+          />
+        </div>
+        <div id="file-text-pane" style={{ padding: 12, background: '#e9e9ee' }}>
+          <DocSheetCardPane
+            paneId="file-text-pane"
+            artifactId="harness-file-text"
+            title="harness-notes.txt"
+            format="file"
+            readyKey="__fileTextReady"
+          />
+        </div>
+        <div id="doc-model-pane" style={{ padding: 12, background: '#e9e9ee' }}>
+          <DocSheetCardPane
+            paneId="doc-model-pane"
+            artifactId="harness-doc-model"
+            title="harness-doc.docx"
+            format="doc"
+            readyKey="__docModelReady"
+          />
+        </div>
+        <div id="deck-model-pane" style={{ padding: 12, background: '#e9e9ee' }}>
+          <DocSheetCardPane
+            paneId="deck-model-pane"
+            artifactId="harness-deck-model"
+            title="harness-deck.pptx"
+            format="deck"
+            readyKey="__deckModelReady"
           />
         </div>
       </div>
