@@ -65,6 +65,9 @@ declare global {
     }
     __renderDeck?: () => void
     __renderPdf?: (dataUrl: string) => void
+    /** #doc-card-pane / #sheet-card-pane published their readiness flag. */
+    __docCardReady?: boolean
+    __sheetCardReady?: boolean
   }
 }
 
@@ -79,10 +82,24 @@ const apiStub = {
     const dataUrl = (window as unknown as { __pdfDataUrl?: string }).__pdfDataUrl
     return dataUrl ? { ok: true, value: { dataUrl } } : { ok: false }
   },
-  artifactGet: async ({ id }: { id: string }) =>
-    id === 'harness-html-card'
-      ? { ok: true, value: { content: { format: 'html', html: HARNESS_HTML_ARTIFACT }, sourcePath: 'harness-deck.html' } }
-      : { ok: false },
+  artifactGet: async ({ id }: { id: string }) => {
+    if (id === 'harness-html-card') {
+      return { ok: true, value: { content: { format: 'html', html: HARNESS_HTML_ARTIFACT }, sourcePath: 'harness-deck.html' } }
+    }
+    // Lane L3 doc/table card panes. NOTE: `format:'document'` with a markdown body — NOT
+    // `initialDoc` (a DocModel), which is the retired "doc" family the thumbnail batch
+    // explicitly excludes. A DocModel payload would fall through to the skeleton.
+    if (id === 'harness-doc-card') {
+      return {
+        ok: true,
+        value: { content: { format: 'document', markdown: '# Harness Doc\n\nHello *world*' }, sourcePath: 'harness-doc.md' },
+      }
+    }
+    if (id === 'harness-sheet-card') {
+      return { ok: true, value: { content: { format: 'sheet', sheet: initialSheet }, sourcePath: 'harness-sheet.xlsx' } }
+    }
+    return { ok: false }
+  },
   artifactUpdate: async () => ({ ok: true }),
   // ── model list (useChatModelOptions) ──
   modelAuthListModels: async () =>
@@ -367,6 +384,60 @@ function HtmlCardPane(): JSX.Element {
   )
 }
 
+/**
+ * #doc-card-pane / #sheet-card-pane — mount the REAL ArtifactChatCard for a
+ * markdown document and a spreadsheet workbook. The card falls through
+ * `htmlThumbText` → `docCardThumbHtml` for these families, so this exercises the
+ * 640x360 doc/table thumbnail path (L1 builder + L2 card + App.css var) in a real
+ * renderer. Readiness mirrors HtmlCardPane: wait for the iframe `load` plus two
+ * painted frames, with the 2500ms fallback and 15000ms safety timer.
+ *
+ * PREMISE NOTE: the plan says "reuse the existing initialDoc/initialSheet fixture".
+ * `initialSheet` (SheetModel) works, but `initialDoc` is a DocModel — the retired
+ * "doc" family this batch explicitly excludes and NOT a markdown artifact. The doc
+ * pane therefore uses a `{format:'document', markdown}` payload, never a DocModel.
+ */
+function DocSheetCardPane(props: {
+  paneId: string
+  artifactId: string
+  title: string
+  format: Artifact['format']
+  readyKey: '__docCardReady' | '__sheetCardReady'
+}): JSX.Element {
+  const { paneId, artifactId, title, format, readyKey } = props
+  const artifact = useMemo<Artifact>(
+    () => ({
+      id: artifactId,
+      sessionId: 'harness-session',
+      createdAt: 0,
+      kind: 'status',
+      title,
+      summary: '',
+      format,
+    }),
+    [artifactId, title, format],
+  )
+  useEffect(() => {
+    let done = false
+    const finish = (): void => {
+      if (done) return
+      done = true
+      ;(window as unknown as Record<string, unknown>)[readyKey] = true
+    }
+    const timer = setInterval(() => {
+      const f = document.querySelector<HTMLIFrameElement>(`#${paneId} iframe`)
+      if (!f) return
+      clearInterval(timer)
+      f.addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(finish)), { once: true })
+      // Fallback in case `load` already fired before we attached.
+      setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(finish)), 2500)
+    }, 40)
+    setTimeout(finish, 15000)
+    return () => clearInterval(timer)
+  }, [paneId, readyKey])
+  return <ArtifactChatCard artifact={artifact} onOpen={() => {}} />
+}
+
 function Root(): JSX.Element {
   return (
     <SettingsProvider>
@@ -397,6 +468,24 @@ function Root(): JSX.Element {
         </div>
         <div id="html-card-pane" style={{ padding: 12, background: '#e9e9ee' }}>
           <HtmlCardPane />
+        </div>
+        <div id="doc-card-pane" style={{ padding: 12, background: '#e9e9ee' }}>
+          <DocSheetCardPane
+            paneId="doc-card-pane"
+            artifactId="harness-doc-card"
+            title="harness-doc.md"
+            format="document"
+            readyKey="__docCardReady"
+          />
+        </div>
+        <div id="sheet-card-pane" style={{ padding: 12, background: '#e9e9ee' }}>
+          <DocSheetCardPane
+            paneId="sheet-card-pane"
+            artifactId="harness-sheet-card"
+            title="harness-sheet.xlsx"
+            format="sheet"
+            readyKey="__sheetCardReady"
+          />
         </div>
       </div>
     </SettingsProvider>

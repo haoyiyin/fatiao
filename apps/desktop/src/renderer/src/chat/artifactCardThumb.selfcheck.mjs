@@ -107,6 +107,20 @@ function checkSource(s) {
     }
   }
 
+  // 8. doc/table fallback (lane L3). When htmlThumbText finds no HTML, the card must
+  //    fall through to L1's doc/table builder instead of leaving the skeleton empty.
+  if (!s.includes('docCardThumbHtml')) {
+    fails.push('card never references docCardThumbHtml (markdown/table artifacts stay skeletons)')
+  }
+  if (!s.includes('buildDocCardThumbSrcDoc')) {
+    fails.push('card never references buildDocCardThumbSrcDoc (the doc/table srcdoc is never built)')
+  }
+  // 9. the card root publishes the per-kind design-surface width, so App.css can scale
+  //    the 640-wide doc/table surface and the 1920-wide deck surface with one rule.
+  if (root && !root.includes('--ft-card-thumb-w')) {
+    fails.push('card root does not set the inline --ft-card-thumb-w (doc/table would scale at 1920)')
+  }
+
   return fails
 }
 
@@ -137,6 +151,21 @@ function checkCss(c) {
   if (!/z-index\s*:/.test(nr)) fails.push('.ft-artifact-card-name must set a z-index')
   if (!/\btop\s*:/.test(nr)) fails.push('.ft-artifact-card-name must set top')
   if (!/\bleft\s*:/.test(nr)) fails.push('.ft-artifact-card-name must set left')
+
+  // iframe scaling divisor must be the per-card CSS variable (deck default 1920px), so
+  // markdown/table cards can opt into a 640px design surface. Lane L3.
+  const iframeRule = c.match(/\.ft-artifact-card\s*>\s*iframe[\s\S]*?\{[\s\S]*?\}/)
+  if (!iframeRule) {
+    fails.push('no .ft-artifact-card > iframe rule in App.css')
+  } else {
+    const ir = iframeRule[0]
+    if (!/var\(--ft-card-thumb-w\s*,\s*1920px\)/.test(ir)) {
+      fails.push('iframe scale divisor must use var(--ft-card-thumb-w, 1920px)')
+    }
+    if (/calc\(\s*100cqw\s*\/\s*1920px\s*\)/.test(ir)) {
+      fails.push('iframe scale divisor still hardcodes calc(100cqw / 1920px)')
+    }
+  }
 
   return fails
 }
@@ -201,6 +230,31 @@ async function runThumbBuilder() {
 
 await runThumbBuilder()
 
+// ---- assertion 7: really run L1's doc/table builder on real payloads ----
+async function runDocThumbBuilder() {
+  let mod
+  try {
+    mod = await import('./docCardThumb.ts')
+  } catch (e) {
+    skip(`cannot import docCardThumb.ts (${e.message}) — doc/table build assertion NOT run`)
+    return
+  }
+  const build = mod.buildDocCardThumbSrcDoc
+  const toHtml = mod.docCardThumbHtml
+  if (typeof build !== 'function' || typeof toHtml !== 'function') {
+    skip('L1 docCardThumb exports missing — doc/table build assertion NOT run')
+    return
+  }
+  const mdHtml = toHtml({ format: 'document', markdown: '# Title\n\nHello *world*' })
+  assert(typeof mdHtml === 'string' && mdHtml.length > 0, 'L1 docCardThumbHtml returns non-empty HTML for a markdown document')
+  const mdSrcDoc = build(mdHtml)
+  assert(typeof mdSrcDoc === 'string' && mdSrcDoc.length > 0, 'L1 buildDocCardThumbSrcDoc returns a non-empty srcDoc')
+  assert(mdSrcDoc.includes('640px') && mdSrcDoc.includes('360px'), 'L1 doc srcDoc contains the 640x360 surface marker')
+  const tableHtml = toHtml({ format: 'spreadsheet', columns: ['A', 'B'], rows: [['1', '2']] })
+  assert(typeof tableHtml === 'string' && tableHtml.includes('<table>'), 'L1 docCardThumbHtml returns a non-empty <table> for a spreadsheet payload')
+}
+await runDocThumbBuilder()
+
 // ---- negative control: removing sandbox="" must turn assertion 3 red ----
 const unsandboxed = src.replace('sandbox=""', 'sandbox="allow-scripts allow-same-origin"')
 assert(unsandboxed !== src, 'negative control actually mutated the source')
@@ -227,5 +281,27 @@ assert(
   checkCss(noNameCss).some((f) => f.includes('ft-artifact-card-name')),
   'negative control #4: removed .ft-artifact-card-name rule must fail the CSS guard',
 )
+
+// ---- fifth negative control: removing the doc fallback must fail by name ----
+const noDocFallback = src.replace(/docCardThumbHtml/g, '')
+assert(noDocFallback !== src, 'negative control #5 actually mutated the source')
+const noDocFails = checkSource(noDocFallback)
+assert(
+  noDocFails.some((f) => f.includes('docCardThumbHtml')),
+  `negative control #5: dropped docCardThumbHtml must fail the guard by name (got: ${noDocFails.join('; ')})`,
+)
+console.log(
+  `NEGCTL #5 docCardThumbHtml removed -> ${noDocFails.filter((f) => /docCardThumbHtml|buildDocCardThumbSrcDoc|--ft-card-thumb-w/.test(f)).join('; ')}`,
+)
+
+// ---- sixth negative control: removing the thumb-width CSS var must fail by name ----
+const noThumbVar = css.replace('var(--ft-card-thumb-w, 1920px)', '1920px')
+assert(noThumbVar !== css, 'negative control #6 actually mutated the CSS')
+const noThumbFails = checkCss(noThumbVar)
+assert(
+  noThumbFails.some((f) => f.includes('--ft-card-thumb-w')),
+  `negative control #6: dropped --ft-card-thumb-w must fail the CSS guard by name (got: ${noThumbFails.join('; ')})`,
+)
+console.log(`NEGCTL #6 --ft-card-thumb-w var dropped -> ${noThumbFails.join('; ')}`)
 
 console.log(`PASSED ${n} assertions` + (skips > 0 ? ` (${skips} skipped — SKIPS ARE NOT PASSES)` : ''))

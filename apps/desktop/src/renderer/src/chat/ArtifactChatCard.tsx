@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import type { KeyboardEvent } from 'react'
+import type { CSSProperties, KeyboardEvent } from 'react'
 import type { Artifact } from '../types/session'
 import { displayArtifactTitle } from '../output/formats'
 import { toEditorContent } from '../output/artifactContent'
 import { PdfThumb } from '../output/pdf/PdfViewer'
 import { buildHtmlCardThumbSrcDoc } from '../output/editors/deckHtml'
+import { docCardThumbHtml, buildDocCardThumbSrcDoc } from './docCardThumb'
 
 interface ArtifactChatCardProps {
   artifact: Artifact
@@ -14,6 +15,8 @@ interface ArtifactChatCardProps {
 /** HTML text backing the card thumbnail + the path the display title derives from. */
 interface HtmlThumbSource {
   html: string
+  /** Which surface `html` targets: a 1920x1080 deck or a 640x360 document/table. */
+  kind: 'deck' | 'doc'
   sourcePath?: string
 }
 
@@ -105,7 +108,13 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
           sourcePath = c.path
         }
       }
-      setHtmlSource({ html: htmlThumbText(v.content), sourcePath })
+      const deckHtml = htmlThumbText(v.content)
+      if (deckHtml) {
+        setHtmlSource({ html: deckHtml, kind: 'deck', sourcePath })
+        return
+      }
+      const docHtml = docCardThumbHtml(v.content)
+      setHtmlSource({ html: docHtml, kind: 'doc', sourcePath })
     })()
     return () => {
       cancelled = true
@@ -137,7 +146,11 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
   // The actual (expensive) srcDoc build happens here, once, when the card got close.
   useEffect(() => {
     if (!inView || !htmlSource?.html) return
-    setSrcDoc(buildHtmlCardThumbSrcDoc(htmlSource.html))
+    setSrcDoc(
+      htmlSource.kind === 'doc'
+        ? buildDocCardThumbSrcDoc(htmlSource.html)
+        : buildHtmlCardThumbSrcDoc(htmlSource.html),
+    )
   }, [inView, htmlSource])
 
   const displayTitle = displayArtifactTitle(artifact.title, htmlSource?.sourcePath)
@@ -157,7 +170,13 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
       tabIndex={0}
       aria-label={displayTitle}
       title={displayTitle}
-      style={{ maxWidth: 440, boxSizing: 'border-box' }}
+      style={{
+        maxWidth: 440,
+        boxSizing: 'border-box',
+        ...({
+          '--ft-card-thumb-w': htmlSource?.kind === 'doc' ? '640px' : '1920px',
+        } as CSSProperties),
+      }}
       onClick={onOpen}
       onKeyDown={onCardKeyDown}
     >

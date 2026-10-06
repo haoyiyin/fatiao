@@ -363,6 +363,77 @@ async function htmlCardScenario(win: BrowserWindow): Promise<void> {
   record('htmlCard.clickOpens', opened, 'clicking the thumbnail opens the artifact')
 }
 
+/**
+ * Markdown-document and spreadsheet-workbook cards (lane L3). Both go through the SAME
+ * ArtifactChatCard + iframe path as the HTML card, but their srcdoc is built by L1's
+ * `buildDocCardThumbSrcDoc` on a 640x360 surface, and the card gains an inline
+ * `--ft-card-thumb-w: 640px` so App.css scales that surface. Mirrors htmlCardScenario:
+ * scroll the pane into view first (the IntersectionObserver lazy gate is real), wait on
+ * the pane's readiness flag, then probe the DOM.
+ */
+async function cardThumbScenario(
+  win: BrowserWindow,
+  opts: { paneId: string; readyFlag: string; prefix: string },
+): Promise<void> {
+  const { paneId, readyFlag, prefix } = opts
+  await js(win, `(function(){
+    const p = document.getElementById(${JSON.stringify(paneId)});
+    if (p) p.scrollIntoView({ block: 'center' });
+    return true;
+  })()`)
+  const ready = await waitFor(win, `window[${JSON.stringify(readyFlag)}] === true`, 20000)
+  record(`${prefix}.ready`, ready, 'thumbnail iframe loaded and painted')
+  if (!ready) return
+
+  const info = await js<Record<string, unknown>>(win, `(function(){
+    try {
+      const pane = document.getElementById(${JSON.stringify(paneId)});
+      if (!pane) return { err: 'no pane ' + ${JSON.stringify(paneId)} };
+      const card = pane.querySelector('.ft-artifact-card');
+      if (!card) return { err: 'no .ft-artifact-card in ' + ${JSON.stringify(paneId)} };
+      const f = card.querySelector('iframe');
+      const rb = card.getBoundingClientRect();
+      const cs = f ? getComputedStyle(f) : null;
+      const srcdoc = f ? (f.getAttribute('srcdoc') || '') : '';
+      return {
+        ratio: rb.height > 0 ? +(rb.width / rb.height).toFixed(3) : 0,
+        iframe: !!f,
+        sandbox: f ? f.getAttribute('sandbox') : null,
+        pointerEvents: cs ? cs.pointerEvents : null,
+        hasWidthAttr: f ? f.hasAttribute('width') : true,
+        hasHeightAttr: f ? f.hasAttribute('height') : true,
+        styleWidth: f ? f.style.width : null,
+        styleHeight: f ? f.style.height : null,
+        thumbVar: getComputedStyle(card).getPropertyValue('--ft-card-thumb-w').trim(),
+        skeleton: !!card.querySelector('.ft-artifact-card-thumb--skeleton'),
+        srcdocLen: srcdoc.length,
+      };
+    } catch (e) { return { err: String(e) }; }
+  })()`)
+  if (info.err) {
+    record(`${prefix}.dom`, false, `probe err=${String(info.err)}`)
+    return
+  }
+  record(
+    `${prefix}.iframePresent`,
+    info.iframe === true && info.sandbox === '' && info.pointerEvents === 'none',
+    `iframe=${String(info.iframe)} sandbox=${JSON.stringify(info.sandbox)} pe=${String(info.pointerEvents)}`,
+  )
+  record(`${prefix}.ratio16by9`, Math.abs(Number(info.ratio) - 16 / 9) < 0.02, `ratio=${String(info.ratio)} (card must be 16:9)`)
+  record(
+    `${prefix}.noInlineSize`,
+    info.styleWidth === '' && info.styleHeight === '' && info.hasWidthAttr === false && info.hasHeightAttr === false,
+    `styleW=${JSON.stringify(info.styleWidth)} styleH=${JSON.stringify(info.styleHeight)} attrs=${String(info.hasWidthAttr)}/${String(info.hasHeightAttr)}`,
+  )
+  record(
+    `${prefix}.thumbVar640`,
+    String(info.thumbVar) === '640px',
+    `--ft-card-thumb-w=${JSON.stringify(info.thumbVar)} (doc/table surface is 640 wide)`,
+  )
+  record(`${prefix}.notSkeleton`, info.skeleton === false, `skeleton=${String(info.skeleton)}`)
+  record(`${prefix}.srcdocNonEmpty`, Number(info.srcdocLen) > 0, `srcdocLen=${String(info.srcdocLen)}`)
+}
+
 async function composerScenario(win: BrowserWindow, empty: boolean): Promise<void> {
   const tag = empty ? 'emptyList' : 'modelPresent'
   const mounted = await waitFor(win, `!!document.querySelector('#composer-pane .ft-composer-model')`)
@@ -514,6 +585,8 @@ async function main(): Promise<number> {
         await pdfScenario(win)
         await messagesScenario(win)
         await htmlCardScenario(win)
+        await cardThumbScenario(win, { paneId: 'doc-card-pane', readyFlag: '__docCardReady', prefix: 'docCard' })
+        await cardThumbScenario(win, { paneId: 'sheet-card-pane', readyFlag: '__sheetCardReady', prefix: 'sheetCard' })
         await composerScenario(win, false)
 
         // `useChatModelOptions` caches its option list at module scope, so the
