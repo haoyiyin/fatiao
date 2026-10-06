@@ -46,7 +46,9 @@ const WORKSHOP_STAGE = join(homedir(), 'fatiao-ws-stage')
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', '__pycache__', 'dist', 'dist-electron', 'out', '.probe-cache', 'pylibs', '.stage-tmp'])
 /** 二进制/大文件直接跳过：命中率极低，而且读 2 MB 图片只是浪费。 */
-const SKIP_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.icns', '.pdf', '.zip', '.gz', '.tgz', '.whl', '.so', '.dll', '.exe', '.node', '.dylib', '.bin', '.db', '.sqlite', '.woff', '.woff2', '.ttf', '.otf', '.mp3', '.mp4', '.wav', '.pyc', '.asar', '.7z'])
+const SKIP_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.icns', '.pdf', '.zip', '.gz', '.tgz', '.whl', '.so', '.dll', '.exe', '.node', '.dylib', '.bin', '.db', '.sqlite', '.woff', '.woff2', '.ttf', '.otf', '.mp3', '.mp4', '.wav', '.pyc', '.asar', '.7z', '.vdf'])
+// .vdf = 工坊暂存目录里的 steamcmd 清单（`~/fatiao-ws-stage/<itemId>.vdf`）：它**不在**上传内容里
+// （上传的是清单指向的 contentfolder），而且天生带构建机的绝对路径 —— 扫它只会把闸门吵红。
 const MAX_BYTES = 2 * 1024 * 1024
 
 /**
