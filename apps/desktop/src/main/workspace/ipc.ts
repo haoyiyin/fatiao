@@ -44,7 +44,7 @@ import {
   type Result,
   type WorkspaceState,
 } from './protocol'
-import { decideOpen } from './openRouting'
+import { decideOpen, slideRouteUrl } from './openRouting'
 import { defaultProbeDeps, probeToolchain } from './toolchain'
 import { registerWorkspaceQuitCleanup, workspaceRegistry, registryKey } from './registry'
 import { defaultDevServerDeps, type WorkspaceDevServer } from './devServer'
@@ -234,10 +234,13 @@ export async function openWorkspace(
     return failure(ensured.message, ensured.fatiaoCode)
   }
 
-  const url = ensured.value.url
-  if (!url) {
+  const reportedUrl = ensured.value.url
+  if (!reportedUrl) {
     return failure('dev server reported no URL', WorkspaceErrorCode.SPAWN_FAILED)
   }
+  // The gallery at `/` only shows first-page previews; a slide artifact has to open its deck route
+  // so the export captures the real deck (see `slideRouteUrl`).
+  const url = slideRouteUrl(reportedUrl, jailAbs)
 
   // (5) ONE tab per project: navigate the existing tab, else create.
   const existingTabId = tabByKey.get(key)
@@ -266,10 +269,13 @@ export async function openWorkspace(
   if (!unsubByKey.has(key)) {
     const unsub = server.onState((state) => {
       const boundTab = tabByKey.get(key)
-      if (boundTab && state.status === 'ready' && state.url && urlByKey.get(key) !== state.url) {
+      // Re-derive the route on every ready push so a restart with a new port keeps the deck open
+      // instead of dropping back to the gallery.
+      const nextUrl = state.status === 'ready' && state.url ? slideRouteUrl(state.url, jailAbs) : undefined
+      if (boundTab && nextUrl && urlByKey.get(key) !== nextUrl) {
         // Restart with a new port: navigate, never recreate the tab.
-        browserViewHost.navigateTab(boundTab, state.url)
-        urlByKey.set(key, state.url)
+        browserViewHost.navigateTab(boundTab, nextUrl)
+        urlByKey.set(key, nextUrl)
       }
       sendState({ ...state, ...(boundTab ? { tabId: boundTab } : {}) })
     })

@@ -87,3 +87,19 @@ export function decideOpen(
   //    orchestrator can `shell.openPath` it.
   return { kind: 'file', abs: jailAbs }
 }
+
+/**
+ * The dev-server URL to actually open for a jailed path.
+ *
+ * The server root renders the gallery, whose cards are page-1 previews of each slide; capturing it
+ * would export the wrong pages (one preview per slide, never the deck). When the path lies inside a
+ * slide folder (`<root>/slides/<id>/…`) open the editor route `/s/<id>`, which renders that deck's
+ * pages. Falls back to `baseUrl` for anything else (project root, `open-slide.config.ts`, …).
+ */
+export function slideRouteUrl(baseUrl: string, jailAbs: string): string {
+  const norm = String(jailAbs ?? '').replace(/\\/g, '/')
+  const m = /\/slides\/([^/]+)(?:\/|$)/.exec(norm.endsWith('/') ? norm : norm + '/')
+  const id = m ? m[1] : ''
+  if (!id || id.startsWith('.')) return baseUrl
+  return `${baseUrl.replace(/\/+$/, '')}/s/${encodeURIComponent(id)}`
+}

@@ -154,7 +154,7 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
   // Show the address the dev server actually printed: vite binds `localhost`, which on modern
   // Node/OS resolves to ::1, so a hardcoded `127.0.0.1:<port>` here tells the user to open a
   // dead address (real-machine E2E, 2026-10-07). Fall back only while the URL is unknown.
-  const urlLabel = mirror?.url ? mirror.url.replace(/^https?:\/\//, '').replace(/\/$/, '') : `127.0.0.1:${port}`
+  const urlLabel = mirror?.url ? mirror.url.replace(/^https?:\/\//, '').replace(/\/$/, '') : `localhost:${port}`
 
   // ── Mirror `workspace:state` pushes into session.workspaces[root] ──
   useEffect(() => {
@@ -176,6 +176,32 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
     return () => {
       active = false
       unsub()
+    }
+  }, [sessionId, root, dispatch])
+
+  // ── Hydrate once from the authoritative main-process state ──
+  // `open`'s ready push is keyed by the PROJECT root, which this panel may only learn after the
+  // IPC resolves; a push can therefore be emitted before we are subscribed under that root. The
+  // `getState` snapshot always carries the REPORTED port + url, so it repairs a mirror stuck on
+  // the requested port (real-machine E2E, 2026-10-07).
+  useEffect(() => {
+    if (!sessionId) return
+    let active = true
+    void window.api.workspace.getState({ sessionId }).then((res) => {
+      if (!active || !res.ok || !res.value) return
+      if (res.value.root !== root) return
+      dispatch({
+        type: 'ui/updateWorkspaceState',
+        sessionId,
+        root: res.value.root,
+        ...(res.value.status ? { status: res.value.status } : {}),
+        ...(res.value.port !== undefined ? { port: res.value.port } : {}),
+        ...(res.value.url !== undefined ? { url: res.value.url } : {}),
+        ...(res.value.tabId !== undefined ? { tabId: res.value.tabId } : {}),
+      })
+    })
+    return () => {
+      active = false
     }
   }, [sessionId, root, dispatch])
 
