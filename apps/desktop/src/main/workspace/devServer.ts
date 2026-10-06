@@ -207,7 +207,12 @@ export function extractLocalUrl(text: string): { url: string; port: number } | n
   if (!last) return null
   const port = Number(last[1])
   if (!Number.isInteger(port) || port <= 0) return null
-  return { url: `http://127.0.0.1:${port}/`, port }
+  // The URL the CLI printed is the one that actually works: vite binds `localhost` and on
+  // modern Node/OS that resolves to ::1 first, so synthesising 127.0.0.1 here hands the
+  // built-in browser view an address nothing is listening on (ERR_CONNECTION_REFUSED,
+  // blank panel). Keep the printed host verbatim, only normalise the trailing slash.
+  const printed = last[0]
+  return { url: printed.endsWith('/') ? printed : `${printed}/`, port }
 }
 
 /** The forbidden flags that must never reach the child (loopback-only policy). */
