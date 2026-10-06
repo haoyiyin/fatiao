@@ -27,8 +27,12 @@ export function migratePermissionMode(pm: SessionPermissionMode | undefined | nu
  * (session:loadTranscript). Only metadata + artifact heads are cached.
  * `messages` is always [] on the wire; callers must rehydrate from disk. */
 const S1_SHRINK_VERSION = 1
-/** F4 projection cache version — bump when projection semantics change; mismatch drops _lastPages */
-export const CACHE_VERSION = 1
+/** F4 projection cache version — bump when projection semantics change; mismatch drops _lastPages.
+ * 2: edit-and-rerun used to leave the abandoned branch in _lastPages and rehydrate kept
+ *    the shrinking cache, so the edited-away turn survived every reload (issue #88).
+ *    The bump fail-soft drops the already-poisoned page once; `dropCachedPage` keeps it
+ *    clean from then on. */
+export const CACHE_VERSION = 2
 const LAST_PAGE_CAP = 50
 // Transient once-per-load UI signal drain: loud failure toast is throttled.
 let _saveFailNotified = false
@@ -319,6 +323,27 @@ export function saveSessions(store: SessionsStore): void {
     }
     console.error('[storage] saveSessions failed (quota?) — sessions still on disk, list not persisted', err)
     notifySaveFailureOnce(err)
+  }
+}
+
+/** Edit-rerun invalidation: drop one session's persisted page cache immediately.
+ * The live store truncates on `message/truncateAfter`, but the 400ms debounce can
+ * lose that race against a reload, which would restore the abandoned branch
+ * (issue #88). Clearing the page forces the next hydrate to rebuild it from the
+ * transcript leaf path. No-op when the key/entry is absent. */
+export function dropCachedPage(sessionId: string): void {
+  if (!sessionId) return
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_SESSIONS)
+    if (!raw) return
+    const parsed = JSON.parse(raw) as PersistedStore
+    const pages = parsed?._lastPages
+    if (!pages || !Object.prototype.hasOwnProperty.call(pages, sessionId)) return
+    delete pages[sessionId]
+    if (Object.keys(pages).length === 0) delete (parsed as unknown as Record<string, unknown>)._lastPages
+    localStorage.setItem(STORAGE_KEY_SESSIONS, JSON.stringify(parsed))
+  } catch (err) {
+    console.warn('[storage] dropCachedPage failed', err)
   }
 }
 

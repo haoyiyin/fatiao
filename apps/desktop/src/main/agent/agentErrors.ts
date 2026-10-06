@@ -9,6 +9,7 @@ export type AgentErrorCode =
   | 'E_MODEL_NETWORK'
   | 'E_MODEL_ERROR'
   | 'E_CONTEXT_OVERFLOW'
+  | 'E_SANDBOX_UNAVAILABLE'
   | 'E_CANCELLED'
 
 const FRIENDLY_ZH: Record<AgentErrorCode, string> = {
@@ -20,6 +21,11 @@ const FRIENDLY_ZH: Record<AgentErrorCode, string> = {
   E_MODEL_RATE: '模型请求过于频繁。请稍后再试。',
   E_MODEL_NETWORK: '无法连接模型服务。请检查网络后重试。',
   E_MODEL_ERROR: '模型响应超时或调用失败。请稍后重试；若持续失败，可在「设置 → 模型」更换模型。',
+  // Sandboxed worker died before it produced a single frame for this run (see
+  // the `sandbox.exit` diag line for the exit code / stderr tail). This is NOT
+  // a model failure, so it must never borrow the E_MODEL_ERROR copy.
+  E_SANDBOX_UNAVAILABLE:
+    '沙箱启动失败，本轮已停止。可在「设置 → 通用 → 沙箱模式」关闭后重试。',
   // pi 的 overflow 恢复耗尽（compaction_end.errorMessage）以前指向「减少输入 / 换更
   // 大窗口的模型」——对小白是纯技术术语。定版：超窗已被「发送前静默瘦身 + 一次更激进
   // 的自动重试」接管（见 contextSlim.ts），所以终态文案必须是**中性的、不含任何术语**
@@ -29,11 +35,81 @@ const FRIENDLY_ZH: Record<AgentErrorCode, string> = {
   E_CANCELLED: '已取消',
 }
 
-export function classifyAgentError(raw: string | undefined | null): {
+// ─────────────────────────────────────────────────────────────────────────────
+// Sandbox early-death evidence (issue #89)
+// ─────────────────────────────────────────────────────────────────────────────
+// The sandboxed worker host records a `sandbox.exit` diag line on process exit
+// and on stdout close. When the worker dies BEFORE producing its first frame
+// for the current run, that evidence — never the message text — decides the
+// classification: E_SANDBOX_UNAVAILABLE, not the generic E_MODEL_ERROR.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Diag phase for a sandboxed-worker death (agent-diag.jsonl). */
+export const SANDBOX_EXIT_DIAG_PHASE = 'sandbox.exit'
+/** Last N stderr lines kept in the exit diag record. */
+export const SANDBOX_STDERR_TAIL_LINES = 20
+/** Hard per-line cap for the stderr tail (ring buffer already caps bytes). */
+export const SANDBOX_STDERR_TAIL_LINE_CAP = 500
+
+/** Raw evidence of a sandboxed-worker death. */
+export interface SandboxExitEvidence {
+  pid?: number
+  code: number | null
+  signal: string | null
+  stderrTail?: string[]
+  /** Which host event produced the record. */
+  source?: 'exit' | 'stdout-close'
+}
+
+/**
+ * Pure builder for the `sandbox.exit` diag record (unit-tested in
+ * workerExit.selfcheck.mjs). Keeps the shape stable across the exit and
+ * stdout-close paths.
+ */
+export function buildSandboxExitDiag(
+  evidence: SandboxExitEvidence,
+  extra?: Record<string, unknown>,
+): Record<string, unknown> {
+  const stderrTail = (evidence.stderrTail ?? [])
+    .slice(-SANDBOX_STDERR_TAIL_LINES)
+    .map((line) => line.slice(0, SANDBOX_STDERR_TAIL_LINE_CAP))
+  return {
+    phase: SANDBOX_EXIT_DIAG_PHASE,
+    pid: evidence.pid,
+    code: evidence.code,
+    signal: evidence.signal,
+    source: evidence.source ?? 'exit',
+    stderrTail,
+    ...extra,
+  }
+}
+
+/**
+ * Structured evidence that the *last* run failed. Callers pass it explicitly;
+ * classification never infers it from raw text.
+ */
+export interface AgentErrorEvidence {
+  /**
+   * The sandboxed-worker host observed the worker die before its first frame
+   * for this run (see workerHost.ts `gotFirstFrame`).
+   */
+  sandboxDiedBeforeFirstFrame?: boolean
+  sandboxExit?: SandboxExitEvidence
+}
+
+export function classifyAgentError(
+  raw: string | undefined | null,
+  evidence?: AgentErrorEvidence,
+): {
   code: AgentErrorCode
   message: string
 } {
   const msg = (raw ?? '').trim()
+  // Evidence FIRST: a sandboxed worker that died before its first run frame is
+  // a sandbox failure no matter what wording the transport error carried.
+  if (evidence?.sandboxDiedBeforeFirstFrame) {
+    return { code: 'E_SANDBOX_UNAVAILABLE', message: FRIENDLY_ZH.E_SANDBOX_UNAVAILABLE }
+  }
   if (!msg || msg === 'cancelled') {
     return { code: 'E_CANCELLED', message: FRIENDLY_ZH.E_CANCELLED }
   }

@@ -1337,7 +1337,8 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
           }
           return
         }
-        const projected = projectSessionView({ transcript: arr, uiEvents: evs })
+        const tSuperseded = (tRes as { ok?: boolean; value?: { superseded?: unknown } })?.value?.superseded
+        const projected = projectSessionView({ transcript: arr, uiEvents: evs, superseded: tSuperseded })
         let msgs = projected.messages as unknown as Message[]
         // artifact heuristic still needed (transcript has no artifactIds shape)
         const latest = storeRef.current.sessions.find((x) => x.id === sid)
@@ -1350,7 +1351,9 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         // 仅当投影与当前不同、且不会让已加载窗口缩水时覆盖（避免抖动与丢内容）
         const curMsgs = storeRef.current.sessions.find((x) => x.id === sid)?.messages ?? []
         const { rehydrateAction } = await import('./sessionAdopt')
-        const action = rehydrateAction(curMsgs.map((m) => String(m.id)), msgs.map((m) => String((m as Message).id)))
+        const action = rehydrateAction(curMsgs.map((m) => String(m.id)), msgs.map((m) => String((m as Message).id)), {
+          superseded: Array.isArray(tSuperseded) && tSuperseded.length > 0,
+        })
         if (action === 'replace') rawDispatch({ type: 'session/open', sessionId: sid, messages: msgs as Message[] })
       } catch {}
     })()
@@ -1375,7 +1378,8 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         if (!arr.length) return false
         // project only the page slice vs full ui-events — old pages need same ui patch
         const evs = Array.isArray(uiEvents) ? uiEvents : []
-        const projected = projectSessionView({ transcript: arr, uiEvents: evs })
+        const oSuperseded = (tRes as { ok?: boolean; value?: { superseded?: unknown } })?.value?.superseded
+        const projected = projectSessionView({ transcript: arr, uiEvents: evs, superseded: oSuperseded })
         const older = projected.messages as unknown as Message[]
         if (!older.length) return false
         rawDispatch({ type: 'message/prependOlder', sessionId: sid, messages: older })

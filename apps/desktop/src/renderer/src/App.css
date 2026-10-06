@@ -212,6 +212,11 @@ body,
   height: 100%;
   min-width: 0;
   overflow: hidden;
+  padding-right: var(--ft-overlay-w, 0px);
+}
+[dir='rtl'] .ft-chat-host {
+  padding-right: 0;
+  padding-left: var(--ft-overlay-w, 0px);
 }
 .ft-output-overlay {
   position: absolute;

@@ -17,7 +17,7 @@ import type { RunHandle } from '../runRegistry'
 import type { QueueSnapshot } from '../queueOps'
 import { appendDiag } from '../agentDiag'
 import type { AgentEvent } from '../types'
-import { classifyAgentError } from '../agentErrors'
+import { classifyAgentError, buildSandboxExitDiag } from '../agentErrors'
 import type { HostToWorker } from './protocol'
 import { encode, parseLine } from './protocol'
 import { mapSandboxError } from './sandboxErrors'
@@ -103,6 +103,14 @@ interface RunContext {
   settled: boolean
   /** Start message written (immediately on reuse; on 'ready' for fresh spawns). */
   started: boolean
+  /**
+   * A frame scoped to THIS run has been received (any worker frame other than
+   * the boot `ready` and the resident `userMessage`/`queueUpdate` forwarders).
+   * Stays false when the worker dies before producing anything for the run —
+   * the evidence `classifyAgentError` uses to report E_SANDBOX_UNAVAILABLE
+   * instead of the generic model-error copy (issue #89).
+   */
+  gotFirstFrame: boolean
   sendStart: () => void
   finalize: (ok: boolean, message: string, fatiaoCode?: string) => void
   abortTimer: ReturnType<typeof setTimeout> | null
@@ -520,6 +528,16 @@ function makeEntry(
     rejectReadyOnce(err instanceof Error ? err : new Error(String(err)))
   })
   entry.rl.on('close', () => {
+    // Stream-death evidence: on Windows ARM64 the restricted child can close
+    // stdout without the process-exit event arriving, so the exit diag alone
+    // used to leave a live run with no record at all (issue #89). Record the
+    // close on the same agent-diag chain while a run is still in flight.
+    if (entry.run && !entry.run.settled) {
+      appendDiag(dr, buildSandboxExitDiag(
+        { pid: child.pid, code: null, signal: null, source: 'stdout-close', stderrTail: entry.lastStderr.slice() },
+        { settled: false, aborted: entry.run.signal.aborted, gotFirstFrame: entry.run.gotFirstFrame },
+      ))
+    }
     rejectReadyOnce(new Error('agentWorker stdout closed before ready'))
   })
   child.stdout.on('error', () => {
@@ -564,31 +582,49 @@ function makeEntry(
   })
 
   child.onExit((code, sig) => {
-    appendDiag(dr, {
-      phase: 'sandbox.exit',
-      code,
-      signal: sig ?? null,
-      settled: entry.run?.settled ?? false,
-      aborted: entry.run?.signal.aborted ?? false,
-      stderrTail: entry.lastStderr.slice(),
-    })
     const c = entry.run
+    const stderrTail = entry.lastStderr.slice()
+    appendDiag(dr, buildSandboxExitDiag(
+      { pid: entry.child.pid, code, signal: sig ?? null, source: 'exit', stderrTail },
+      {
+        settled: c?.settled ?? false,
+        aborted: c?.signal.aborted ?? false,
+        gotFirstFrame: c?.gotFirstFrame ?? false,
+      },
+    ))
     if (c && !c.settled) {
       if (c.signal.aborted) {
         c.onEvent({ sessionId: c.sessionId, runId: c.runId, kind: 'cancelled', ts: Date.now() })
         c.finalize(false, 'cancelled')
-      } else if (code !== 0) {
-        const stderrTail = entry.lastStderr.length ? '\n' + entry.lastStderr.slice(-3).join('\n') : ''
-        const raw = `agentWorker exited with code ${code}${sig ? ` (${sig})` : ''}${stderrTail}`
-        const zh = mapSandboxError(raw)
-        c.onEvent({ sessionId: c.sessionId, runId: c.runId, kind: 'error', ts: Date.now(), message: zh })
-        c.finalize(false, zh)
       } else {
-        const stderrTail = entry.lastStderr.length ? '\n' + entry.lastStderr.slice(-3).join('\n') : ''
-        const raw = `agentWorker exited without done event${stderrTail}`
-        const zh = mapSandboxError(raw)
-        c.onEvent({ sessionId: c.sessionId, runId: c.runId, kind: 'error', ts: Date.now(), message: zh })
-        c.finalize(false, zh)
+        const tail = stderrTail.length ? '\n' + stderrTail.slice(-3).join('\n') : ''
+        const raw =
+          code !== 0
+            ? `agentWorker exited with code ${code}${sig ? ` (${sig})` : ''}${tail}`
+            : `agentWorker exited without done event${tail}`
+        // Evidence-based classification (issue #89): a worker that dies before
+        // its first frame for this run is a sandbox failure, never a model
+        // error — decided by exit evidence, not by the message text.
+        const earlyDeath = !c.gotFirstFrame
+        const cc = classifyAgentError(
+          raw,
+          earlyDeath
+            ? {
+                sandboxDiedBeforeFirstFrame: true,
+                sandboxExit: { pid: entry.child.pid, code, signal: sig ?? null, stderrTail },
+              }
+            : undefined,
+        )
+        const zh = earlyDeath ? cc.message : mapSandboxError(raw)
+        c.onEvent({
+          sessionId: c.sessionId,
+          runId: c.runId,
+          kind: 'error',
+          ts: Date.now(),
+          message: zh,
+          ...(earlyDeath ? { fatiaoCode: cc.code } : {}),
+        })
+        c.finalize(false, zh, earlyDeath ? cc.code : undefined)
       }
     }
     rejectReadyOnce(new Error(`agentWorker exited before ready (code ${code ?? 'unknown'}${sig ? `, signal ${sig}` : ''})`))
@@ -599,6 +635,13 @@ function makeEntry(
     const c = entry.run
     const msg = parseLine(line)
     if (!msg) return
+
+    // First run-scoped frame: anything but the boot `ready` and the resident
+    // queue forwarders (which fire from pre-existing session state, not from
+    // this run's progress). See RunContext.gotFirstFrame.
+    if (c && !c.settled && msg.type !== 'ready' && msg.type !== 'userMessage' && msg.type !== 'queueUpdate') {
+      c.gotFirstFrame = true
+    }
 
     if (msg.type === 'ready') {
       // warmup waiters unblock the moment the worker is booted (no run yet).
@@ -1044,6 +1087,7 @@ function runOnEntry(
       onEvent,
       settled: false,
       started: false,
+      gotFirstFrame: false,
       sendStart: () => {},
       finalize: () => {},
       abortTimer: null,

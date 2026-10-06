@@ -66,13 +66,19 @@ export function isHistoryRow(s: { sessionDir?: string | null; folderName?: strin
  * `keep` when disk has nothing to say (empty projection) or when it would
  * SHRINK the loaded window — a transcript that lags behind the cache (send that
  * died before pi wrote one) must never wipe what the user can see.
+ *
+ * `superseded` lifts the shrink guard for exactly one reason: the loader saw
+ * turns pi logged on a branch the leaf pointer moved past (edit-and-rerun), so a
+ * shorter projection is the CORRECT answer — the cached rows it drops are the
+ * abandoned branch (#88: the edited-away turn came back after a reload).
  */
 export function rehydrateAction(
   cachedIds: readonly string[],
   projectedIds: readonly string[],
+  opts?: { superseded?: boolean },
 ): 'replace' | 'keep' {
   if (projectedIds.length === 0) return 'keep'
-  if (projectedIds.length < cachedIds.length) return 'keep'
+  if (projectedIds.length < cachedIds.length) return opts?.superseded ? 'replace' : 'keep'
   const same = cachedIds.length === projectedIds.length && cachedIds.every((id, i) => id === projectedIds[i])
   return same ? 'keep' : 'replace'
 }

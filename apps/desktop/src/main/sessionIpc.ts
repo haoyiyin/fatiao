@@ -19,6 +19,7 @@ import {
   scheduleSessionDirCleanup,
 } from './session/store'
 import { resolveUploadsTarget } from './session/uploadTarget'
+import { collectSupersededTexts } from './session/supersededTexts'
 import { clearSession as clearPackSession } from './pluginHost/packHooks'
 import { runRegistry } from './agent/runRegistry'
 import { endAskUserRunContext } from './agent/askUserUi'
@@ -634,14 +635,23 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const abs = resolveSessionAbsolutePath(sessionId)
       if (!abs) return success({ messages: [], hasMore: false, nextBeforeOffset: null })
       const transcriptDir = resolveTranscriptDir(abs)
-      const { SessionManager, buildSessionContext } = await import('@earendil-works/pi-coding-agent')
+      const { SessionManager } = await import('@earendil-works/pi-coding-agent')
       const infos = await SessionManager.list(abs, transcriptDir)
       if (!infos.length) return success({ messages: [], hasMore: false, nextBeforeOffset: null })
       infos.sort((a, b) => b.modified.getTime() - a.modified.getTime())
       const sm = SessionManager.open(infos[0].path, transcriptDir, abs)
-      const ctx = buildSessionContext(sm.getEntries())
+      // Leaf-path context: the instance method follows the current leaf pointer, so
+      // the live branch is the single source of truth here (same rule as
+      // piSessionStore.rederiveAgentContext on the live path).
+      const ctx = sm.buildSessionContext()
       const all = mapAgentMessages(ctx.messages)
       const { messages, hasMore, nextBeforeOffset } = paginate(all, limit, beforeOffset)
+      // Abandoned-branch texts (#88): the projection needs these to tell a
+      // synthesis-worthy send (pi never logged it) from an edited-away turn that
+      // pi did log on a branch the leaf moved past. See collectSupersededTexts.
+      const superseded = collectSupersededTexts(
+        sm as unknown as { getEntries: () => unknown[]; getLeafId: () => string | null },
+      )
       // Context gauge backfill: the tail page also carries how much context window
       // the session had consumed. `ctx.messages` is the post-compaction context,
       // so the same chars/4 estimator pi uses reproduces pi's number when the last
@@ -659,7 +669,13 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
               }
             })()
           : undefined
-      return success({ messages, hasMore, nextBeforeOffset, ...(contextUsage ? { contextUsage } : {}) })
+      return success({
+        messages,
+        hasMore,
+        nextBeforeOffset,
+        ...(contextUsage ? { contextUsage } : {}),
+        ...(superseded.length ? { superseded } : {}),
+      })
     } catch (err) {
       console.warn('[session:loadTranscript] failed:', err)
       return success({ messages: [], hasMore: false, nextBeforeOffset: null })

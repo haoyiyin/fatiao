@@ -136,6 +136,25 @@ function check(name, cond) { if (cond) console.log(`PASS  ${name}`); else { fail
   check('different same-length page replaces the cache', rehydrateAction(['a', 'b'], ['a', 'x']) === 'replace')
   // the user-visible bug: failed send (no transcript) + cached messages → must not empty the chat
   check('failed send keeps the visible messages', rehydrateAction(['msg-1', 'sys-err'], []) === 'keep')
+  // #88 edit-and-rerun: the loader reported turns pi logged on an abandoned branch,
+  // so the shorter projection IS the truth — the guard must lift, or the cached
+  // abandoned turn stays on screen forever.
+  check(
+    'abandoned branch MAY shrink the window when the loader reports it',
+    rehydrateAction(['u1', 'a1', 'u2', 'a2'], ['u2', 'a2'], { superseded: true }) === 'replace',
+  )
+  check(
+    'without the abandoned-branch report the shrink guard still holds',
+    rehydrateAction(['u1', 'a1', 'u2', 'a2'], ['u2', 'a2'], { superseded: false }) === 'keep',
+  )
+  check(
+    'an empty projection still never wipes the cache, even with abandoned turns',
+    rehydrateAction(['u1', 'a1'], [], { superseded: true }) === 'keep',
+  )
+  check(
+    'a longer projection still replaces when abandoned turns exist',
+    rehydrateAction(['u2'], ['u2', 'a2'], { superseded: true }) === 'replace',
+  )
 }
 
 // dedupeSessionRows — issue #6: same-id creates (broadcast self-heal racing the

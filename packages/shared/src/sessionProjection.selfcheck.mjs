@@ -295,4 +295,52 @@ function ok(v, msg) { assert.ok(v, msg) }
   console.log('PASS __loc ambiguity rules')
 }
 
+// 12. edit-and-rerun (#88): a stale ui-event for an ABANDONED turn must not be
+// re-synthesized. pi keeps the abandoned branch on disk (leaf moved past it) and
+// the renderer's ui-events keep the aborted send, so without the supersede signal
+// the projection resurrects the edited-away message after a reload.
+{
+  const transcript = [
+    { id: 'u2', role: 'user', content: 'EDITED', createdAt: 2000 },
+    { id: 'a2', role: 'assistant', content: 'ok', createdAt: 2100 },
+  ]
+  const uiEvents = [
+    { v: 1, seq: 1, ts: 1000, k: 'msg', id: 'uuid-base', d: { role: 'user', content: 'BASE', createdAt: 1000, __loc: { role: 'user', prefix: 'BASE', createdAt: 1000 } } },
+    { v: 1, seq: 2, ts: 2000, k: 'msg', id: 'uuid-edit', d: { role: 'user', content: 'EDITED', createdAt: 2000, __loc: { role: 'user', prefix: 'EDITED', createdAt: 2000 } } },
+  ]
+
+  // Control: with no supersede signal the abandoned send comes back (the bug).
+  const before = projectSessionView({ transcript, uiEvents })
+  eq(before.diagnostics.synthesized, 1, 'control: stale event is synthesized without the signal')
+  ok(JSON.stringify(before.messages).includes('BASE'), 'control: the edited-away text is rendered')
+
+  // Fixed: the loader reports the abandoned text, so the stale event is dropped.
+  const after = projectSessionView({ transcript, uiEvents, superseded: [{ role: 'user', prefix: 'BASE' }] })
+  eq(after.diagnostics.supersededSuppressed, 1, 'stale event counted as superseded')
+  eq(after.diagnostics.synthesized, 0, 'nothing synthesized')
+  eq(after.messages.filter((m) => m.role === 'user').length, 1, 'only the edited turn survives')
+  ok(!JSON.stringify(after.messages).includes('BASE'), 'the edited-away text is gone')
+  ok(JSON.stringify(after.messages).includes('EDITED'), 'the edited turn is kept')
+
+  // A failed send pi never logged must STILL be recovered (the feature synthesis
+  // exists for) — the signal only suppresses turns pi actually logged.
+  const stillRecovered = projectSessionView({
+    transcript: [{ id: 'a1', role: 'assistant', content: 'ok', createdAt: 100 }],
+    uiEvents: [{ v: 1, seq: 1, ts: 200, k: 'msg', id: 'uuid-lost', d: { role: 'user', content: 'NEVER-LOGGED', createdAt: 200 } }],
+    superseded: [{ role: 'user', prefix: 'BASE' }],
+  })
+  eq(stillRecovered.diagnostics.synthesized, 1, 'an unrelated failed send is still recovered')
+  eq(stillRecovered.diagnostics.supersededSuppressed, 0, 'unrelated send is not suppressed')
+
+  // Malformed signal entries are ignored, never crash the fold.
+  const junk = projectSessionView({ transcript, uiEvents, superseded: [null, 7, {}, { role: 'user' }, { prefix: 'x' }] })
+  eq(junk.diagnostics.supersededSuppressed, 0, 'malformed signal entries are ignored')
+  eq(junk.messages.length, 3, 'projection still completes')
+
+  // Empty prefix must not act as a wildcard for the whole role.
+  const wildcardGuard = projectSessionView({ transcript, uiEvents, superseded: [{ role: 'user', prefix: '' }] })
+  eq(wildcardGuard.diagnostics.synthesized, 1, 'empty prefix suppresses nothing')
+  console.log('PASS superseded (edit-and-rerun) suppression')
+}
+
 console.log('sessionProjection.selfcheck: all passed')

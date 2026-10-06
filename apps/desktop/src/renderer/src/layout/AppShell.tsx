@@ -338,7 +338,11 @@ export default function AppShell(): JSX.Element {
         ) : mainView === 'settings' ? (
           <SettingsPanel tab={settingsTab} onTabChange={setSettingsTab} />
         ) : (
-          <div className="ft-chat-host" ref={overlayHostRef}>
+          <div
+            className="ft-chat-host"
+            ref={overlayHostRef}
+            style={{ ['--ft-overlay-w' as string]: showOverlay && !isExpanded ? `${overlayPct}%` : '0px' }}
+          >
             {chatPanel}
             {showOverlay ? (
               <div

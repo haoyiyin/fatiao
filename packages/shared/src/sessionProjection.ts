@@ -52,6 +52,13 @@ export interface UiEvent {
 export interface ProjectInput {
   transcript: unknown
   uiEvents: unknown
+  /**
+   * Texts of turns that were logged but then ABANDONED (edit-and-rerun moved the
+   * leaf pointer past them). A `msg` ui-event matching one of these is a stale
+   * send the user already replaced, NOT a send pi failed to log — synthesizing it
+   * would re-render the edited-away turn (#88).
+   */
+  superseded?: unknown
 }
 
 export interface ProjectDiagnostics {
@@ -60,6 +67,8 @@ export interface ProjectDiagnostics {
   ignoredUnsupportedVersion: number
   /** Messages recovered from ui-events only (a send pi never logged). */
   synthesized: number
+  /** Synthesis candidates dropped because the turn was abandoned by an edit. */
+  supersededSuppressed: number
 }
 
 export interface ProjectResult {
@@ -86,7 +95,7 @@ function cloneMessage(m: Record<string, unknown>): ProjectionMessage {
 }
 
 export function projectSessionView(input: ProjectInput): ProjectResult {
-  const diagnostics: ProjectDiagnostics = { ignoredMissingId: 0, ignoredBadShape: 0, ignoredUnsupportedVersion: 0, synthesized: 0 }
+  const diagnostics: ProjectDiagnostics = { ignoredMissingId: 0, ignoredBadShape: 0, ignoredUnsupportedVersion: 0, synthesized: 0, supersededSuppressed: 0 }
 
   // ── normalize transcript ───────────────────────────────────────────────
   let transcript: Record<string, unknown>[] = []
@@ -245,6 +254,22 @@ export function projectSessionView(input: ProjectInput): ProjectResult {
   // loop (model preflight failure). Recovering it here keeps the conversation
   // readable after a restart without touching pi's own log format.
   const synthesized: ProjectionMessage[] = []
+  // Turns pi logged on an abandoned branch (edit-and-rerun). Their ui-events are
+  // stale — the user already replaced that send, so it must not be resurrected.
+  const supersededKeys: { role: string; prefix: string }[] = []
+  if (Array.isArray(input.superseded)) {
+    for (const s of input.superseded) {
+      if (!isRecord(s)) continue
+      const role = typeof s.role === 'string' ? s.role : ''
+      const prefix = typeof s.prefix === 'string' ? s.prefix.trim() : ''
+      if (!role || !prefix) continue
+      supersededKeys.push({ role, prefix })
+    }
+  }
+  const isSuperseded = (role: string, content: string): boolean => {
+    const t = content.trim()
+    return supersededKeys.some((s) => s.role === role && (t === s.prefix || t.startsWith(s.prefix)))
+  }
   // Never re-synthesize a message the transcript already carries: after a retry
   // pi logs the same text under its own id, and a second bubble would be a
   // duplicate of the same send (user-visible bug).
@@ -264,6 +289,10 @@ export function projectSessionView(input: ProjectInput): ProjectResult {
     const content = typeof patch.content === 'string' ? patch.content : ''
     if (!content) continue
     if (transcriptKeys.has(`${role}\u0000${content.trim()}`)) continue
+    if (isSuperseded(role, content)) {
+      diagnostics.supersededSuppressed++
+      continue
+    }
     synthesized.push({
       ...(patch as Record<string, unknown>),
       id,

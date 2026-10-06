@@ -15,6 +15,18 @@ export function getCurrentLocale(): string {
 
 const RTL_PREFIX = new Set(['ar', 'he', 'fa', 'ur'])
 
+/** locale code → BCP-47 tag for `<html lang>` (unknown codes pass through as-is). */
+const LANG_TAG: Record<string, string> = {
+  zh: 'zh-CN',
+  'zh-hans': 'zh-Hans',
+  'zh-hant': 'zh-Hant',
+  'pt-br': 'pt-BR',
+}
+export function localeToLangTag(code: string): string {
+  const c = String(code || '').trim().toLowerCase()
+  return LANG_TAG[c] ?? c
+}
+
 export function isRtlLocale(code: string): boolean {
   const sub = String(code || '').split('-')[0].toLowerCase()
   return RTL_PREFIX.has(sub)
@@ -23,6 +35,10 @@ export function isRtlLocale(code: string): boolean {
 export function applyDocumentDir(code: string): void {
   if (typeof document === 'undefined') return
   document.documentElement.dir = isRtlLocale(code) ? 'rtl' : 'ltr'
+  // `lang` drives screen-reader pronunciation and CJK font fallback/line-breaking,
+  // so it must follow the UI locale, not the static zh-CN in index.html.
+  const tag = localeToLangTag(code)
+  if (tag) document.documentElement.lang = tag
 }
 
 export type MessageKey =
@@ -150,6 +166,7 @@ export type MessageKey =
   | 'chat.err.E_MODEL_NETWORK'
   | 'chat.err.E_MODEL_ERROR'
   | 'chat.err.E_CONTEXT_OVERFLOW'
+  | 'chat.err.E_SANDBOX_UNAVAILABLE'
   | 'chat.err.E_SESSION_RUNNING'
   | 'chat.err.E_SANDBOX_DENIED_RO'
   | 'chat.err.E_SANDBOX_DENIED'
@@ -526,6 +543,8 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_MODEL_RATE': '模型请求过于频繁。请稍后再试。',
   'chat.err.E_MODEL_NETWORK': '无法连接模型服务。请检查网络后重试。',
   'chat.err.E_MODEL_ERROR': '模型响应超时或调用失败。请稍后重试；若持续失败，可在「设置 → 模型」更换模型。',
+  'chat.err.E_SANDBOX_UNAVAILABLE':
+    '沙箱启动失败，本轮已停止。可在「设置 → 通用 → 沙箱模式」关闭后重试。',
   'chat.err.E_CONTEXT_OVERFLOW':
     '本轮内容较多，已自动精简后重试，仍未成功。',
   'chat.err.E_SESSION_RUNNING': '会话仍在运行。请先停止当前任务，再编辑上一条消息。',
@@ -897,6 +916,8 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_MODEL_RATE': 'Rate limited by the model provider. Try again later.',
   'chat.err.E_MODEL_NETWORK': 'Cannot reach the model service. Check your network and retry.',
   'chat.err.E_MODEL_ERROR': 'Model response timed out or the call failed. Retry shortly; if it keeps failing, try a different model in Settings → Model.',
+  'chat.err.E_SANDBOX_UNAVAILABLE':
+    'Sandbox failed to start, this run was stopped. Turn off Sandbox mode in Settings → General and retry.',
   'chat.err.E_CONTEXT_OVERFLOW':
     'This turn had a lot of content. It was automatically trimmed and retried, but still did not succeed.',
   'chat.err.E_SESSION_RUNNING': 'The session is still running. Stop the current task before editing the last message.',

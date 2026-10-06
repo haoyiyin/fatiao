@@ -170,5 +170,112 @@ check('never-sent placeholder is not persisted', () => {
   assert.equal(p.activeSessionId, null, 'active pointing at a dropped placeholder falls back to null')
 })
 
+// 9. Issue #88: the persisted page cache must not resurrect the abandoned branch
+// of an edit-and-rerun. Old/pre-fix pages heal via the CACHE_VERSION gate; a page
+// produced by the current version is preserved; the edit point drops its own page.
+check('poisoned page cache (pre-fix _cacheVersion) is dropped on load', () => {
+  localStorage.clear()
+  assert.equal(mod.CACHE_VERSION, 2, 'CACHE_VERSION must be bumped to heal already-poisoned caches')
+  const poisoned = {
+    version: 1,
+    activeSessionId: 's1',
+    _shrink: 1,
+    _cacheVersion: 1, // written by the pre-fix build
+    sessions: [mkSession('s1', [])],
+    _lastPages: {
+      s1: {
+        messages: [mkMsg('old-1', '用 bash 运行: echo FF_E2E_OK'), mkMsg('old-2', '用 bash 运行: echo FF_E2E_EDITED')],
+        hasMore: true,
+        nextBeforeOffset: 10,
+      },
+    },
+  }
+  localStorage.setItem(KEY, JSON.stringify(poisoned))
+  const loaded = mod.loadSessions()
+  assert.ok(loaded, 'sessions still load')
+  assert.deepEqual(loaded.sessions[0].messages, [], 'abandoned turn must not be rendered after reload')
+})
+
+check('healthy page cache at the current version is preserved in order', () => {
+  localStorage.clear()
+  const good = {
+    version: 1,
+    activeSessionId: 's1',
+    _shrink: 1,
+    _cacheVersion: mod.CACHE_VERSION,
+    sessions: [mkSession('s1', [])],
+    _lastPages: { s1: { messages: [mkMsg('m1', 'first'), mkMsg('m2', 'second')], hasMore: false, nextBeforeOffset: null } },
+  }
+  localStorage.setItem(KEY, JSON.stringify(good))
+  const loaded = mod.loadSessions()
+  assert.deepEqual(
+    loaded.sessions[0].messages.map((m) => m.id),
+    ['m1', 'm2'],
+    'a healthy page must not be cleared (reverse of the poisoned case)',
+  )
+})
+
+check('dropCachedPage drops only the edited session, keeps siblings + cursor', () => {
+  localStorage.clear()
+  const seed = {
+    version: 1,
+    activeSessionId: 's1',
+    _shrink: 1,
+    _cacheVersion: mod.CACHE_VERSION,
+    sessions: [mkSession('s1', []), mkSession('s2', [])],
+    _lastPages: {
+      s1: { messages: [mkMsg('p1'), mkMsg('p2')], hasMore: true, nextBeforeOffset: 7 },
+      s2: { messages: [mkMsg('k1'), mkMsg('k2')], hasMore: true, nextBeforeOffset: 3 },
+    },
+  }
+  localStorage.setItem(KEY, JSON.stringify(seed))
+  mod.dropCachedPage('s1')
+  const raw = JSON.parse(localStorage.getItem(KEY))
+  assert.equal(raw._lastPages.s1, undefined, 'edited session page removed immediately')
+  assert.deepEqual(raw._lastPages.s2.messages.map((m) => m.id), ['k1', 'k2'], 'sibling rows keep order')
+  assert.equal(raw._lastPages.s2.hasMore, true, 'sibling hasMore unchanged')
+  assert.equal(raw._lastPages.s2.nextBeforeOffset, 3, 'sibling cursor unchanged')
+  // loadSessions then serves only the untouched page
+  const loaded = mod.loadSessions()
+  assert.equal(loaded.sessions.find((s) => s.id === 's1').messages.length, 0)
+  assert.deepEqual(
+    loaded.sessions.find((s) => s.id === 's2').messages.map((m) => m.id),
+    ['k1', 'k2'],
+  )
+})
+
+check('dropCachedPage removes the whole _lastPages key when it was the last page', () => {
+  localStorage.clear()
+  localStorage.setItem(
+    KEY,
+    JSON.stringify({ version: 1, activeSessionId: 's1', _shrink: 1, _cacheVersion: mod.CACHE_VERSION, sessions: [mkSession('s1', [])], _lastPages: { s1: { messages: [mkMsg('p1')] } } }),
+  )
+  mod.dropCachedPage('s1')
+  const raw = JSON.parse(localStorage.getItem(KEY))
+  assert.equal(raw._lastPages, undefined)
+  // absent session / absent key are no-ops, never throws
+  mod.dropCachedPage('nope')
+})
+
+check('page cache pagination meta still reflects the 50-cap tail', () => {
+  localStorage.clear()
+  const msgs = Array.from({ length: 60 }, (_, i) => mkMsg(`m${i}`))
+  mod.saveSessions(mkStore([mkSession('s1', msgs)]))
+  const p = JSON.parse(localStorage.getItem(KEY))
+  assert.equal(p._lastPages.s1.messages.length, 50, 'tail capped at LAST_PAGE_CAP')
+  assert.equal(p._lastPages.s1.hasMore, true, 'hasMore stays true above the cap')
+  assert.equal(p._lastPages.s1.nextBeforeOffset, 10, 'beforeOffset math unchanged')
+})
+
+// Shape guard: the invalidation must actually be wired at the edit point (a
+// function without its call would leave the bug in place).
+check('editAndRerun invalidates the page cache (shape guard)', () => {
+  const hook = readFileSync(new URL('../hooks/useAgentBridge.ts', import.meta.url), 'utf8')
+  assert.ok(hook.includes("import { dropCachedPage } from '../state/storage'"), 'storage import present in useAgentBridge')
+  const cut = hook.indexOf("dispatch({ type: 'message/truncateAfter'")
+  assert.ok(cut !== -1, 'truncateAfter dispatch present')
+  assert.ok(hook.slice(cut, cut + 400).includes('dropCachedPage(sessionId)'), 'dropCachedPage called at the edit truncation point')
+})
+
 if (failures) { console.error(`\n${failures} failed`); process.exit(1) }
 console.log('\nAll storage selfchecks passed')

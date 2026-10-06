@@ -39,6 +39,7 @@ const {
   MESSAGE_KEYS,
   localeDisplayName,
   isRtlLocale,
+  localeToLangTag,
   applyDocumentDir,
 } = await import('./i18n.ts')
 
@@ -238,6 +239,26 @@ check("isRtlLocale('zh') false", isRtlLocale('zh') === false)
 check("isRtlLocale('en') false", isRtlLocale('en') === false)
 check("isRtlLocale('ja') false", isRtlLocale('ja') === false)
 try { applyDocumentDir('ar') } catch {}
+
+// ── <html lang> must follow the locale (index.html hardcodes zh-CN) ──
+check("localeToLangTag('zh') = zh-CN", localeToLangTag('zh') === 'zh-CN')
+check("localeToLangTag('zh-hant') = zh-Hant", localeToLangTag('zh-hant') === 'zh-Hant')
+check("localeToLangTag('ja') = ja", localeToLangTag('ja') === 'ja')
+check("localeToLangTag('unknown-xx') passes through", localeToLangTag('unknown-xx') === 'unknown-xx')
+{
+  const el = { dir: '', lang: '' }
+  globalThis.document = { documentElement: el }
+  applyDocumentDir('ja')
+  check("applyDocumentDir('ja') sets documentElement.lang = 'ja'", el.lang === 'ja')
+  check("applyDocumentDir('ja') keeps dir = 'ltr'", el.dir === 'ltr')
+  applyDocumentDir('ar')
+  check("applyDocumentDir('ar') sets lang = 'ar' and dir = 'rtl'", el.lang === 'ar' && el.dir === 'rtl')
+  applyDocumentDir('zh-hant')
+  check("applyDocumentDir('zh-hant') sets lang = 'zh-Hant'", el.lang === 'zh-Hant')
+  applyDocumentDir('zh')
+  check("applyDocumentDir('zh') restores lang = 'zh-CN'", el.lang === 'zh-CN')
+  delete globalThis.document
+}
 
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)
 if (failed) process.exit(1)

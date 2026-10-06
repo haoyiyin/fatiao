@@ -3,6 +3,7 @@ import { mergeMessageAnnotation, pickAnnotationTarget, sanitizeAnnotationList, t
 import { kbAnnotationFrom } from '../chat/messageAnnotations'
 import { useSession } from '../state/SessionContext'
 import { shouldBindProjectPath } from '../state/sessionAdopt'
+import { dropCachedPage } from '../state/storage'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { AppLocale, MessageKey } from '../i18n/i18n'
@@ -60,6 +61,7 @@ const ERR_KEYS = new Set([
   'E_MODEL_RATE',
   'E_MODEL_NETWORK',
   'E_MODEL_ERROR',
+  'E_SANDBOX_UNAVAILABLE',
   'E_CONTEXT_OVERFLOW',
   'E_SESSION_RUNNING',
   'E_SANDBOX_DENIED_RO',
@@ -2623,6 +2625,10 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       annotations: editAnnotations.length > 0 ? editAnnotations : null,
     })
     dispatch({ type: 'message/truncateAfter', sessionId, id: messageId })
+    // Invalidate the persisted page cache at the same instant the live store is
+    // truncated: the 400ms debounced save can lose the race against a reload,
+    // which would restore the abandoned branch (issue #88).
+    dropCachedPage(sessionId)
 
     try {
       const cur3 = storeRef.current
