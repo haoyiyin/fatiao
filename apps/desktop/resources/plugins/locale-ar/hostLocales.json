@@ -356,6 +356,23 @@
     "chat.project": "Project folder",
     "chat.projectNone": "None",
     "chat.projectPick": "Choose folder…",
-    "chat.projectLocked": "Project folder cannot be changed now"
+    "chat.projectLocked": "Project folder cannot be changed now",
+    "output.workspace.missingToolchain": "مساحة العمل غير متاحة",
+    "output.workspace.missingToolchainBody": "Node.js غير مثبّت على هذا الجهاز — تحتاج مساحة عمل الشرائح إليه. ثلاث خطوات:\n1) ثبّت Node.js ≥ 20.19 (أو ≥ 22.12): https://nodejs.org/  (أو: winget install OpenJS.NodeJS)\n2) أنشئ مشروع open-slide داخل مجلد الجلسة: npx @open-slide/cli init <مجلد المشروع>\n3) ثبّت التبعيات: cd <مجلد المشروع> && npm install\nثم عُد إلى هنا وانقر على بطاقة المشروع مرة أخرى. مهارة \"open-slide\" تضم إرشادات كاملة؛ الوثائق: {docs}",
+    "output.workspace.docsLink": "عرض الوثائق",
+    "output.workspace.copyInstallCmd": "نسخ أمر التثبيت",
+    "output.workspace.title": "مساحة عمل الشرائح",
+    "output.workspace.statusProbing": "جارٍ فحص البيئة…",
+    "output.workspace.statusStarting": "جارٍ البدء…",
+    "output.workspace.statusReady": "جاهز",
+    "output.workspace.statusCrashed": "فشل البدء",
+    "output.workspace.statusStopped": "متوقف",
+    "output.workspace.statusUnavailable": "غير متاح",
+    "output.workspace.restart": "إعادة التشغيل",
+    "output.workspace.notAProject": "هذا المسار ليس مشروع open-slide",
+    "output.workspace.unsupportedArtifact": "لم تعد المنتجات القديمة للشرائح (ملف HTML/deck واحد) مدعومة في المحرر الجديد. أعد الإنشاء باستخدام مساحة العمل",
+    "output.workspace.openInBrowser": "فتح في متصفح النظام",
+    "output.workspace.exportPdf": "تصدير PDF",
+    "output.workspace.exportPptx": "تصدير PPTX"
   }
 }

@@ -27,7 +27,11 @@ eq(getImportRoute('.csv', true).deleteSource,false,'csv never delete')
 for (const e of ['.docx','.doc','.xlsx','.xls','.pptx','.ppt','.csv','.md','.html']) {
   eq(getImportRoute(e, true).deleteSource, false, `no delete-on-import for ${e}`)
 }
-eq(getImportRoute('.pptx', true).target,'html','pptx→html')
+eq(getImportRoute('.pptx', true).target,'workspace','pptx→workspace (editable open-slide page, RULING R1-A)')
+eq(getImportRoute('.pptx', true).via,'convertPptxToWorkspace','pptx via convertPptxToWorkspace')
+eq(getImportRoute('.ppt', true).target,'workspace','ppt→workspace')
+eq(getImportRoute('.ppt', true).via,'convertPptxToWorkspace','ppt via convertPptxToWorkspace')
+eq(getImportRoute('.ppt', true).legacyTo,'.pptx','ppt is engine-normalized to pptx first')
 eq(getImportRoute('.ppt', true).office,true,'ppt office')
 eq(getImportRoute('.html', true).target,'html','html passthrough not office')
 eq(getImportRoute('.htm', true).target,'html','htm→html')

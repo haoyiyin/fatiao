@@ -160,7 +160,7 @@ const src = readFileSync(file, 'utf8')
   ok(/<ArtifactView/.test(src), 'read-only ArtifactView fallback intact')
   ok(/case 'document':/.test(src) && /case 'word':/.test(src) && /MarkdownEditor/.test(src), 'markdown routing (document/word) intact')
   ok(/case 'spreadsheet':/.test(src) && /case 'sheet':/.test(src) && /CsvEditor/.test(src), 'csv routing (spreadsheet/sheet) intact')
-  ok(/case 'html':/.test(src) && /case 'deck':/.test(src) && /WebDeckEditor/.test(src), 'webdeck routing (html/deck) intact')
+  ok(/case 'html':/.test(src) && /case 'deck':/.test(src) && /HtmlPageEditor/.test(src), 'webpage routing (html via HtmlPageEditor; deck = unsupported panel) intact')
   ok(!/from '\.\/(DocEditor|SheetEditor|DeckEditor|SpreadsheetEditor|WordEditor|HtmlEditor|PresentationEditor)'/.test(src), 'legacy editors not imported')
 }
 

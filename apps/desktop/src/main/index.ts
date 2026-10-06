@@ -55,6 +55,7 @@ import { loadEnabledPackBackends, setHostRuntimeHooks } from './pluginRuntime'
 import { registerKnowledgeIpc } from './pluginHost/knowledgeShell'
 import { knowledgeWanted } from './pluginHost/knowledgePort'
 import { registerBrowserIpc } from './browser/ipc'
+import { registerWorkspaceIpc } from './workspace/ipc'
 import { registerWindowIpc } from './windowIpc'
 import { setupTray, setTrayLocale, destroyTray } from './tray'
 import { browserViewHost } from './browser/browserViewHost'
@@ -773,6 +774,9 @@ function bootstrap(): void {
     registerWorkshopIpc(dataRoot)
     registerSteamProfileIpc(() => mainWindow)
     registerBrowserIpc(() => mainWindow)
+    // Slides workbench (PLAN §6): probe/open/close/getState + workspace:state
+    // push. The dev-server registry's before-quit cleanup is registered inside.
+    registerWorkspaceIpc(() => mainWindow)
     // S8: host scheduler removed — the automation pack owns its own 15s
     // tick, started by emitHostLifecycle({ type: 'app-ready' }) above.
     // Workshop: fresh installs auto-subscribe the bundled catalog (strictly

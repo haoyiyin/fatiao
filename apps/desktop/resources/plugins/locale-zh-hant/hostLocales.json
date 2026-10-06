@@ -356,6 +356,23 @@
     "chat.project": "Project folder",
     "chat.projectNone": "None",
     "chat.projectPick": "Choose folder…",
-    "chat.projectLocked": "Project folder cannot be changed now"
+    "chat.projectLocked": "Project folder cannot be changed now",
+    "output.workspace.missingToolchain": "工作台無法使用",
+    "output.workspace.missingToolchainBody": "本機未安裝 Node.js，簡報工作台需要它。三步搞定：\n1) 安裝 Node.js ≥ 20.19（或 ≥ 22.12）：https://nodejs.org/ （或 winget install OpenJS.NodeJS）\n2) 在工作階段目錄中建立 open-slide 專案：npx @open-slide/cli init <專案目錄>\n3) 安裝相依套件：cd <專案目錄> && npm install\n完成後回到這裡再點一次專案卡片。技能「open-slide」有詳細指引；文件：{docs}",
+    "output.workspace.docsLink": "查看文件",
+    "output.workspace.copyInstallCmd": "複製安裝指令",
+    "output.workspace.title": "投影片工作台",
+    "output.workspace.statusProbing": "偵測環境中…",
+    "output.workspace.statusStarting": "正在啟動…",
+    "output.workspace.statusReady": "就緒",
+    "output.workspace.statusCrashed": "啟動失敗",
+    "output.workspace.statusStopped": "已停止",
+    "output.workspace.statusUnavailable": "無法使用",
+    "output.workspace.restart": "重新啟動",
+    "output.workspace.notAProject": "此路徑不是 open-slide 專案",
+    "output.workspace.unsupportedArtifact": "舊的投影片產物（單一檔案 HTML/deck）在新的編輯器中不再支援，請用工作台重新產生",
+    "output.workspace.openInBrowser": "在系統瀏覽器中開啟",
+    "output.workspace.exportPdf": "匯出 PDF",
+    "output.workspace.exportPptx": "匯出 PPTX"
   }
 }

@@ -356,6 +356,23 @@
     "chat.project": "Project folder",
     "chat.projectNone": "None",
     "chat.projectPick": "Choose folder…",
-    "chat.projectLocked": "Project folder cannot be changed now"
+    "chat.projectLocked": "Project folder cannot be changed now",
+    "output.workspace.missingToolchain": "Рабочая область недоступна",
+    "output.workspace.missingToolchainBody": "На этом компьютере не установлен Node.js — он нужен рабочей области слайдов. Три шага:\n1) Установите Node.js ≥ 20.19 (или ≥ 22.12): https://nodejs.org/  (или: winget install OpenJS.NodeJS)\n2) Создайте проект open-slide в папке сессии: npx @open-slide/cli init <папка-проекта>\n3) Установите зависимости: cd <папка-проекта> && npm install\nЗатем вернитесь сюда и снова нажмите на карточку проекта. Навык \"open-slide\" содержит полное руководство; документация: {docs}",
+    "output.workspace.docsLink": "Открыть документацию",
+    "output.workspace.copyInstallCmd": "Скопировать команду установки",
+    "output.workspace.title": "Рабочая область слайдов",
+    "output.workspace.statusProbing": "Проверка окружения…",
+    "output.workspace.statusStarting": "Запуск…",
+    "output.workspace.statusReady": "Готово",
+    "output.workspace.statusCrashed": "Не удалось запустить",
+    "output.workspace.statusStopped": "Остановлено",
+    "output.workspace.statusUnavailable": "Недоступно",
+    "output.workspace.restart": "Перезапустить",
+    "output.workspace.notAProject": "Этот путь не является проектом open-slide",
+    "output.workspace.unsupportedArtifact": "Старые слайд-артефакты (однофайловый HTML/deck) больше не поддерживаются в новом редакторе. Создайте заново с помощью рабочей области",
+    "output.workspace.openInBrowser": "Открыть в системном браузере",
+    "output.workspace.exportPdf": "Экспорт PDF",
+    "output.workspace.exportPptx": "Экспорт PPTX"
   }
 }

@@ -30,7 +30,7 @@ const DURABLE_MESSAGE_FIELDS = [
 
 // --- workspaceTabOrder helpers (display + activation order only) ---
 
-type TabEntry = { kind: 'artifact' | 'browser'; id: string }
+type TabEntry = { kind: 'artifact' | 'browser' | 'workspace'; id: string }
 
 function appendTab(order: TabEntry[] | undefined, entry: TabEntry): TabEntry[] {
   const list = order ?? []
@@ -39,7 +39,7 @@ function appendTab(order: TabEntry[] | undefined, entry: TabEntry): TabEntry[] {
   return [...list, entry]
 }
 
-function removeTab(order: TabEntry[] | undefined, kind: 'artifact' | 'browser', id: string): TabEntry[] {
+function removeTab(order: TabEntry[] | undefined, kind: 'artifact' | 'browser' | 'workspace', id: string): TabEntry[] {
   const list = order ?? []
   return list.filter((e) => !(e.kind === kind && e.id === id))
 }
@@ -47,7 +47,7 @@ function removeTab(order: TabEntry[] | undefined, kind: 'artifact' | 'browser', 
 /** Previous entry, else the one that slides into this index after removal. */
 function neighborAfterRemove(
   before: TabEntry[],
-  kind: 'artifact' | 'browser',
+  kind: 'artifact' | 'browser' | 'workspace',
   id: string,
 ): TabEntry | null {
   const idx = before.findIndex((e) => e.kind === kind && e.id === id)
@@ -89,14 +89,16 @@ function drainPendingToExistingAssistants(s: Session): Session {
   return { ...s, messages, pendingArtifactBinds: remaining.length ? remaining : undefined }
 }
 
-// Reconstruct artifacts-then-browsers from membership/metadata SoR (legacy mid-run state).
+// Reconstruct artifacts-then-browsers-then-workspaces from membership/metadata SoR (legacy mid-run state).
 function ensureOrder(s: Session): TabEntry[] {
   if (s.workspaceTabOrder && s.workspaceTabOrder.length > 0) return s.workspaceTabOrder
   const artifactIds = s.openedArtifactIds ?? []
   const browserIds = (s.openedBrowserTabs ?? []).map((t) => t.id)
+  const workspaceRoots = Object.keys(s.workspaces ?? {})
   return [
     ...artifactIds.map((id) => ({ kind: 'artifact' as const, id })),
     ...browserIds.map((id) => ({ kind: 'browser' as const, id })),
+    ...workspaceRoots.map((id) => ({ kind: 'workspace' as const, id })),
   ]
 }
 
@@ -609,6 +611,7 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
             ...s,
             activeArtifactId: action.artifactId,
             activeBrowserTabId: null,
+            activeWorkspaceRoot: null,
             openedArtifactIds: ids.includes(action.artifactId) ? ids : [...ids, action.artifactId],
             workspaceTabOrder: appendTab(ensureOrder(s), { kind: 'artifact', id: action.artifactId }),
           }
@@ -651,6 +654,7 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
             openedBrowserTabs: nextTabs,
             activeBrowserTabId: action.tab.id,
             activeArtifactId: null,
+            activeWorkspaceRoot: null,
             workspaceTabOrder: appendTab(ensureOrder(s), { kind: 'browser', id: action.tab.id }),
           }
         }),
@@ -662,7 +666,7 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           if (s.id !== action.sessionId) return s
           const tabs = s.openedBrowserTabs ?? []
           if (!tabs.some((t) => t.id === action.tabId)) return s
-          return { ...s, activeBrowserTabId: action.tabId, activeArtifactId: null }
+          return { ...s, activeBrowserTabId: action.tabId, activeArtifactId: null, activeWorkspaceRoot: null }
         }),
       }
     case 'ui/closeBrowserTab':
@@ -681,18 +685,22 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           const order = removeTab(before, 'browser', action.tabId)
           let activeBrowserTabId = s.activeBrowserTabId
           let activeArtifactId = s.activeArtifactId
+          let activeWorkspaceRoot = s.activeWorkspaceRoot
           if (s.activeBrowserTabId === action.tabId) {
             if (neighbor && neighbor.kind === 'browser') {
               activeBrowserTabId = neighbor.id
             } else if (neighbor && neighbor.kind === 'artifact') {
               activeBrowserTabId = null
               activeArtifactId = neighbor.id
+            } else if (neighbor && neighbor.kind === 'workspace') {
+              activeBrowserTabId = null
+              activeWorkspaceRoot = neighbor.id
             } else {
               activeBrowserTabId = null
               activeArtifactId = null
             }
           }
-          return { ...s, openedBrowserTabs: remaining, activeBrowserTabId, activeArtifactId, workspaceTabOrder: order }
+          return { ...s, openedBrowserTabs: remaining, activeBrowserTabId, activeArtifactId, activeWorkspaceRoot, workspaceTabOrder: order }
         }),
       }
     case 'ui/updateBrowserTab':
@@ -716,6 +724,105 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           }
         }),
       }
+    case 'ui/openWorkspaceTab': {
+      // Open (or re-select) a slides-workspace tab keyed by its project root.
+      // L4 dispatches this after `workspace:open` resolves with { root, tabId }.
+      return {
+        ...state,
+        sessions: state.sessions.map((s) => {
+          if (s.id !== action.sessionId) return s
+          const prev = s.workspaces ?? {}
+          const prior = prev[action.root]
+          const next = {
+            ...prev,
+            [action.root]: {
+              tabId: action.tabId ?? prior?.tabId,
+              status: action.status ?? prior?.status ?? 'starting',
+              ...(action.port !== undefined ? { port: action.port } : prior?.port !== undefined ? { port: prior.port } : {}),
+              ...(action.url !== undefined ? { url: action.url } : prior?.url !== undefined ? { url: prior.url } : {}),
+            },
+          }
+          return {
+            ...s,
+            workspaces: next,
+            activeWorkspaceRoot: action.root,
+            activeArtifactId: null,
+            activeBrowserTabId: null,
+            workspaceTabOrder: appendTab(ensureOrder(s), { kind: 'workspace', id: action.root }),
+          }
+        }),
+      }
+    }
+    case 'ui/selectWorkspaceTab':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) => {
+          if (s.id !== action.sessionId) return s
+          if (!(s.workspaces ?? {})[action.root]) return s
+          return { ...s, activeWorkspaceRoot: action.root, activeArtifactId: null, activeBrowserTabId: null }
+        }),
+      }
+    case 'ui/closeWorkspaceTab':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) => {
+          if (s.id !== action.sessionId) return s
+          const prev = s.workspaces ?? {}
+          if (!prev[action.root]) return s
+          const remaining = { ...prev }
+          delete remaining[action.root]
+          const before = ensureOrder(s)
+          const neighbor = s.activeWorkspaceRoot === action.root
+            ? neighborAfterRemove(before, 'workspace', action.root)
+            : null
+          const order = removeTab(before, 'workspace', action.root)
+          let activeWorkspaceRoot = s.activeWorkspaceRoot
+          let activeArtifactId = s.activeArtifactId
+          let activeBrowserTabId = s.activeBrowserTabId
+          if (s.activeWorkspaceRoot === action.root) {
+            if (neighbor && neighbor.kind === 'workspace') {
+              activeWorkspaceRoot = neighbor.id
+            } else if (neighbor && neighbor.kind === 'browser') {
+              activeWorkspaceRoot = null
+              activeBrowserTabId = neighbor.id
+            } else if (neighbor && neighbor.kind === 'artifact') {
+              activeWorkspaceRoot = null
+              activeArtifactId = neighbor.id
+            } else {
+              activeWorkspaceRoot = null
+            }
+          }
+          return {
+            ...s,
+            workspaces: Object.keys(remaining).length ? remaining : undefined,
+            activeWorkspaceRoot,
+            activeArtifactId,
+            activeBrowserTabId,
+            workspaceTabOrder: order,
+          }
+        }),
+      }
+    case 'ui/updateWorkspaceState':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) => {
+          if (s.id !== action.sessionId) return s
+          const prev = s.workspaces ?? {}
+          const prior = prev[action.root]
+          if (!prior && action.status === undefined) return s
+          const next = {
+            ...prev,
+            [action.root]: {
+              ...prior,
+              ...(action.tabId !== undefined ? { tabId: action.tabId } : {}),
+              ...(action.status !== undefined ? { status: action.status } : {}),
+              ...(action.port !== undefined ? { port: action.port } : {}),
+              ...(action.url !== undefined ? { url: action.url } : {}),
+            },
+          }
+          return { ...s, workspaces: next }
+        }),
+      }
     case 'ui/closeArtifact': {
       // 关闭 tab：从 openedArtifactIds 移除；若是当前激活项则按 workspaceTabOrder 切到相邻项
       return {
@@ -736,6 +843,7 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           const order = removeTab(before, 'artifact', action.artifactId)
           let activeArtifactId = s.activeArtifactId
           let activeBrowserTabId = s.activeBrowserTabId
+          let activeWorkspaceRoot = s.activeWorkspaceRoot
           if (wasActive) {
             if (neighbor && neighbor.kind === 'artifact') {
               activeArtifactId = neighbor.id
@@ -743,12 +851,15 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
             } else if (neighbor && neighbor.kind === 'browser') {
               activeArtifactId = null
               activeBrowserTabId = neighbor.id
+            } else if (neighbor && neighbor.kind === 'workspace') {
+              activeArtifactId = null
+              activeWorkspaceRoot = neighbor.id
             } else {
               activeArtifactId = null
               activeBrowserTabId = null
             }
           }
-          return { ...s, openedArtifactIds: next, activeArtifactId, activeBrowserTabId, workspaceTabOrder: order }
+          return { ...s, openedArtifactIds: next, activeArtifactId, activeBrowserTabId, activeWorkspaceRoot, workspaceTabOrder: order }
         }),
       }
     }

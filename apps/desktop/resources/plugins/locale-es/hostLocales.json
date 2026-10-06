@@ -356,6 +356,23 @@
     "chat.project": "Project folder",
     "chat.projectNone": "None",
     "chat.projectPick": "Choose folder…",
-    "chat.projectLocked": "Project folder cannot be changed now"
+    "chat.projectLocked": "Project folder cannot be changed now",
+    "output.workspace.missingToolchain": "Espacio de trabajo no disponible",
+    "output.workspace.missingToolchainBody": "Node.js no está instalado en esta máquina — el espacio de trabajo de diapositivas lo necesita. Tres pasos:\n1) Instala Node.js ≥ 20.19 (o ≥ 22.12): https://nodejs.org/  (o: winget install OpenJS.NodeJS)\n2) Crea un proyecto open-slide en la carpeta de la sesión: npx @open-slide/cli init <carpeta-del-proyecto>\n3) Instala las dependencias: cd <carpeta-del-proyecto> && npm install\nLuego vuelve aquí y haz clic de nuevo en la tarjeta del proyecto. La habilidad \"open-slide\" tiene la guía completa; documentación: {docs}",
+    "output.workspace.docsLink": "Ver documentación",
+    "output.workspace.copyInstallCmd": "Copiar comando de instalación",
+    "output.workspace.title": "Espacio de trabajo de diapositivas",
+    "output.workspace.statusProbing": "Comprobando el entorno…",
+    "output.workspace.statusStarting": "Iniciando…",
+    "output.workspace.statusReady": "Listo",
+    "output.workspace.statusCrashed": "Error al iniciar",
+    "output.workspace.statusStopped": "Detenido",
+    "output.workspace.statusUnavailable": "No disponible",
+    "output.workspace.restart": "Reiniciar",
+    "output.workspace.notAProject": "Esta ruta no es un proyecto de open-slide",
+    "output.workspace.unsupportedArtifact": "Los artefactos de diapositivas antiguos (HTML/deck de un solo archivo) ya no son compatibles con el nuevo editor. Vuelve a generarlos con el espacio de trabajo",
+    "output.workspace.openInBrowser": "Abrir en el navegador del sistema",
+    "output.workspace.exportPdf": "Exportar PDF",
+    "output.workspace.exportPptx": "Exportar PPTX"
   }
 }

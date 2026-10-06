@@ -479,6 +479,23 @@ const api = {
       return () => { ipcRenderer.removeListener('browser:reveal', handler) }
     },
   },
+
+  // ── Workspace (slides workbench) ──
+  workspace: {
+    probe: (p: { sessionId: string }): Promise<unknown> => ipcRenderer.invoke('workspace:probe', p),
+    open: (p: { sessionId: string; path: string; focus?: boolean }): Promise<unknown> => ipcRenderer.invoke('workspace:open', p),
+    close: (p: { sessionId: string; path: string }): Promise<unknown> => ipcRenderer.invoke('workspace:close', p),
+    getState: (p: { sessionId: string }): Promise<unknown> => ipcRenderer.invoke('workspace:getState', p),
+    // L6b: export the live workspace page. Channel name spelled out because the frozen
+    // `protocol.WORKSPACE_CHANNELS` table (not editable by this lane) has no export key.
+    export: (p: { sessionId: string; root: string; format: 'pptx' | 'pdf' }): Promise<unknown> =>
+      ipcRenderer.invoke('workspace:export', p),
+    onState: (cb: (s: unknown) => void): (() => void) => {
+      const h = (_e: unknown, s: unknown) => cb(s)
+      ipcRenderer.on('workspace:state', h)
+      return () => { ipcRenderer.removeListener('workspace:state', h) }
+    },
+  },
 }
 
 if (process.contextIsolated) {

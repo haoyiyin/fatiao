@@ -21,8 +21,8 @@ function failure(message: string, fatiaoCode?: string): Err {
   return fatiaoCode ? { ok: false, message, fatiaoCode } : { ok: false, message }
 }
 
-// Skill enable/remove gates skill-declared tool families (the slides deck family
-// is owned by the fatiao-slides skill) — re-sync so registration follows at once.
+// Skill enable/remove can change the set of enabled skill-declared tool
+// families — re-sync so registration follows at once.
 function resyncFamilies(dataRoot: string): void {
   void import('./tools/familyTools')
     .then((m) => {

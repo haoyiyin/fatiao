@@ -356,6 +356,23 @@
     "chat.project": "Project folder",
     "chat.projectNone": "None",
     "chat.projectPick": "Choose folder…",
-    "chat.projectLocked": "Project folder cannot be changed now"
+    "chat.projectLocked": "Project folder cannot be changed now",
+    "output.workspace.missingToolchain": "워크스페이스를 사용할 수 없습니다",
+    "output.workspace.missingToolchainBody": "이 컴퓨터에 Node.js가 설치되어 있지 않습니다. 슬라이드 워크스페이스에 필요합니다. 세 단계:\n1) Node.js ≥ 20.19(또는 ≥ 22.12) 설치: https://nodejs.org/ (또는: winget install OpenJS.NodeJS)\n2) 세션 폴더에 open-slide 프로젝트 생성: npx @open-slide/cli init <프로젝트-디렉터리>\n3) 의존성 설치: cd <프로젝트-디렉터리> && npm install\n그런 다음 여기로 돌아와 프로젝트 카드를 다시 클릭하세요. \"open-slide\" 스킬에 자세한 안내가 있습니다. 문서: {docs}",
+    "output.workspace.docsLink": "문서 보기",
+    "output.workspace.copyInstallCmd": "설치 명령 복사",
+    "output.workspace.title": "슬라이드 워크스페이스",
+    "output.workspace.statusProbing": "환경 확인 중…",
+    "output.workspace.statusStarting": "시작 중…",
+    "output.workspace.statusReady": "준비됨",
+    "output.workspace.statusCrashed": "시작 실패",
+    "output.workspace.statusStopped": "중지됨",
+    "output.workspace.statusUnavailable": "사용 불가",
+    "output.workspace.restart": "다시 시작",
+    "output.workspace.notAProject": "이 경로는 open-slide 프로젝트가 아닙니다",
+    "output.workspace.unsupportedArtifact": "이전 슬라이드 산출물(단일 파일 HTML/deck)은 새 편집기에서 더 이상 지원되지 않습니다. 워크스페이스로 다시 생성하세요",
+    "output.workspace.openInBrowser": "시스템 브라우저에서 열기",
+    "output.workspace.exportPdf": "PDF 내보내기",
+    "output.workspace.exportPptx": "PPTX 내보내기"
   }
 }

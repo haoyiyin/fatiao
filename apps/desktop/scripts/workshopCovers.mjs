@@ -252,11 +252,6 @@ const NAMES = {
     "zh": "发条表格",
     "kind": "skills"
   },
-  "fatiao-slides": {
-    "en": "Fatiao Slides",
-    "zh": "发条幻灯片",
-    "kind": "skills"
-  },
   "frontend-design": {
     "en": "Frontend Design",
     "zh": "前端设计",
@@ -411,7 +406,6 @@ const SKILLS = {
   'excalidraw':    ['Excalidraw', '手绘白板', '✏️', ['🖼️', '📐', '🧩', '🖐️'], '#8f7dff'],
   'fatiao-docs':   ['Fatiao Docs', '发条文档', '📄', ['✍️', '📊', '🖨️', '🗂️'], '#4f8cff'],
   'fatiao-sheets': ['Fatiao Sheets', '发条表格', '📊', ['🔢', '🧮', '📈', '🗂️'], '#3fb98a'],
-  'fatiao-slides': ['Fatiao Slides', '发条幻灯片', '📽️', ['🖼️', '📊', '✨', '🗂️'], '#ff7043'],
   'frontend-design': ['Frontend Design', '前端设计', '🖥️', ['🎨', '🧱', '📱', '✨'], '#5ec8f2'],
   'grounded-citations': ['Grounded Citations', '溯源引用', '🔗', ['📚', '🔍', '✅', '📝'], '#6fa8dc'],
   'himalaya':      ['Himalaya', '邮件终端', '⌨️', ['📧', '📤', '📥', '🔐'], '#9aa7b8'],

@@ -15,11 +15,9 @@
  *   2. single source of truth — the static list must not intersect the names
  *      declared by bundled packs' tools.json. Two mechanisms for one tool means
  *      a broken declarative path lights up no red light.
- *   3. deck self-tightening — the deck family is declared by the bundled
- *      fatiao-slides skill (resources/skills/fatiao-slides/tools.json), gated by
- *      that skill's enabled state. No deck.* name may be static, and no
- *      temporary 'deck.' allowance may exist. Declaration path overridable via
- *      FATIAO_DECK_DECL_JSON so this invariant can be falsified/tested.
+ *   3. (retired) deck self-tightening — removed in lane L5 together with the
+ *      slides skill. The deck family no longer exists, so there is nothing to
+ *      tighten.
  */
 import { registerHooks } from 'node:module'
 import { readdirSync, existsSync, readFileSync } from 'node:fs'
@@ -68,11 +66,9 @@ const staticNames = [...STAGE1_FREE_TOOLS, ...STAGE2_GATED_TOOLS, ...STAGE3_GATE
 // them here both bypasses that and hides a missing/disabled pack behind a
 // green gate.
 const ALLOWED_STATIC_PREFIXES = ['skill.', 'plugin.', 'artifact.']
-// No temporary domain allowance: the deck engine migrated to a declaration
-// (bundled skill + capabilities.deck — see invariant 3). Never re-add a domain
-// namespace here; declare it instead.
-const TEMP_ALLOWED_PREFIXES = []
-const prefixWhitelist = [...ALLOWED_STATIC_PREFIXES, ...TEMP_ALLOWED_PREFIXES]
+// No temporary domain allowance: domain families are all pack-declared. Never
+// re-add a domain namespace here; declare it instead.
+const prefixWhitelist = [...ALLOWED_STATIC_PREFIXES]
 
 const badNamespace = staticNames.filter(
   (name) => !prefixWhitelist.some((p) => name.startsWith(p)),
@@ -133,49 +129,6 @@ if (duplicated.length > 0) {
   console.error(
     `  fix: keep only the pack declaration; remove ${duplicated.join(', ')} from apps/desktop/src/main/agent/bridgePolicy.ts.`,
   )
-}
-
-// ── 3. deck self-tightening ──
-// deck.* is declared by the bundled fatiao-slides skill (read-only seed), gated
-// by that skill's enabled state. So while that declaration exists, no deck.*
-// name may be static and no temporary allowance may exist. Path overridable via
-// FATIAO_DECK_DECL_JSON so a test can falsify the trigger.
-const deckDeclJson =
-  process.env.FATIAO_DECK_DECL_JSON ??
-  join(repoRoot, 'apps', 'desktop', 'resources', 'skills', 'fatiao-slides', 'tools.json')
-const deckDeclExists = existsSync(deckDeclJson)
-
-if (!deckDeclExists) {
-  check(true, `no bundled deck declaration at ${deckDeclJson} — nothing to tighten`)
-} else {
-  const tempStillPresent = TEMP_ALLOWED_PREFIXES.some((p) => p.startsWith('deck.'))
-  check(
-    !tempStillPresent,
-    tempStillPresent
-      ? `deck declaration exists (${deckDeclJson}) but a temporary 'deck.' whitelist entry is present in staticBridgeNames.selfcheck.mjs`
-      : `deck declaration exists (${deckDeclJson}) and no temporary 'deck.' whitelist entry exists`,
-  )
-  if (tempStillPresent) {
-    console.error(
-      `  fix: delete the 'deck.' entry from TEMP_ALLOWED_PREFIXES in apps/desktop/src/main/agent/staticBridgeNames.selfcheck.mjs — deck is declarative.`,
-    )
-  }
-
-  const deckStatic = STAGE1_FREE_TOOLS.filter((n) => n.startsWith('deck.'))
-  check(
-    deckStatic.length === 0,
-    deckStatic.length === 0
-      ? `deck declaration exists and no deck.* name remains in STAGE1_FREE_TOOLS`
-      : `deck declaration exists (${deckDeclJson}) but deck.* is still statically bridged: ${deckStatic.join(', ')}`,
-  )
-  if (deckStatic.length > 0) {
-    console.error(
-      `  why: the bundled skill declares these tools; static duplicates make the declarative path untrustworthy.`,
-    )
-    console.error(
-      `  fix: remove ${deckStatic.join(', ')} from STAGE1_FREE_TOOLS in apps/desktop/src/main/agent/bridgePolicy.ts and declare them in resources/skills/fatiao-slides/tools.json.`,
-    )
-  }
 }
 
 // ── summary ──

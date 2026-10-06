@@ -1,6 +1,7 @@
 import { Typography, Button, Dropdown } from 'antd'
 import { DownloadOutlined, ArrowLeftOutlined, ArrowRightOutlined } from '@ant-design/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useSession } from '../../state/SessionContext'
 import { useSettings } from '../../state/SettingsContext'
 import { t } from '../../i18n/i18n'
 import { formatOf, displayArtifactTitle } from '../formats'
@@ -9,7 +10,8 @@ import { getFormatIcon } from '../FormatGlyph'
 import { useArtifactDraft } from './useArtifactDraft'
 import MarkdownEditor from './MarkdownEditor'
 import CsvEditor from './CsvEditor'
-import WebDeckEditor from './WebDeckEditor'
+import HtmlPageEditor from './HtmlPageEditor'
+import WorkspacePanel from '../WorkspacePanel'
 // Full-workbook (`type:'sheet'`) tab addressing is shared with CsvEditor so the
 // header's per-sheet CSV export names the worksheet the editor currently shows.
 import { tabNames, clampTabIndex } from './sheetModelView'
@@ -21,6 +23,71 @@ const { Text } = Typography
 
 function isPlainTextSource(sourcePath: string | undefined): boolean {
   return /\.(txt|json|js)$/i.test(sourcePath ?? '')
+}
+
+/**
+ * L4: legacy single-file slide artifacts (`format:'deck'`, i.e. the old HTML deck engine) are
+ * deliberately retired under the workspace editor. Copy lives in i18n
+ * (`output.workspace.unsupportedArtifact`) — owned by lane L3; while that key is absent, `t()`
+ * echoes the key back verbatim, so we fall back to a local constant instead of showing a raw key.
+ */
+function unsupportedArtifactText(locale: string): string {
+  const key = 'output.workspace.unsupportedArtifact'
+  const translated = t(locale, key)
+  if (translated && translated !== key) return translated
+  return locale === 'zh'
+    ? '旧的幻灯片产物（单文件 HTML/deck）在新编辑器下不再支持，请用工作台重新生成。'
+    : 'Legacy single-file slide artifacts (HTML/deck) are no longer supported in the new editor — please regenerate through the workspace.'
+}
+
+function UnsupportedArtifactPanel({ locale }: { locale: string }): JSX.Element {
+  return (
+    <div className="ft-artifact-view">
+      <Text type="secondary" style={{ display: 'block', marginTop: 32 }}>
+        {unsupportedArtifactText(locale)}
+      </Text>
+    </div>
+  )
+}
+
+/**
+ * L4 (temporary wiring): does this artifact path look like it belongs to a slides project?
+ *
+ * The AUTHORITATIVE project criterion (`protocol.findProjectRoot` over the real filesystem) runs
+ * in the MAIN process inside `artifact:openFile` — the renderer has no filesystem access, so it
+ * cannot run the same probe. This is a deliberately fs-free UI hint only. TODO(L4/L3): replace
+ * with a real workspace artifact kind once L3's OutputPanel / session type work lands.
+ */
+function looksLikeSlidesProjectPath(sourcePath: string | undefined): boolean {
+  if (!sourcePath) return false
+  const p = sourcePath.replace(/\\/g, '/')
+  return /(?:^|\/)open-slide\.config\.ts$/.test(p) || p.includes('/slides/')
+}
+
+/**
+ * The workbench shell for an artifact whose path lies inside an open-slide project.
+ *
+ * The AUTHORITATIVE project criterion (`protocol.findProjectRoot` over the real filesystem) runs in
+ * the MAIN process inside `workspace:open`; this component just asks once and renders the shell with
+ * the resolved root. A toolchain miss still renders `WorkspacePanel` — that component shows the L1
+ * install guidance from its own `workspace:probe` (so a no-Node machine gets the readable steps).
+ */
+function ProjectWorkspacePanel({ sourcePath }: { sourcePath: string }): JSX.Element {
+  const { store } = useSession()
+  const sessionId = store.activeSessionId
+  const [root, setRoot] = useState<string>(sourcePath)
+  useEffect(() => {
+    if (!sessionId) return
+    let cancelled = false
+    void window.api.workspace.open({ sessionId, path: sourcePath, focus: true }).then((res) => {
+      if (cancelled) return
+      if (res.ok && res.value?.root) setRoot(res.value.root)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId, sourcePath])
+  return <WorkspacePanel root={root} />
 }
 
 /**
@@ -485,6 +552,11 @@ function EditorBody({
   void lastSaved
   void applyEpoch
   void onEngineHistory
+  // L4: an artifact whose source path lies inside a slides project shows the workbench shell
+  // instead of a single-file editor (see `looksLikeSlidesProjectPath` for the fs-free caveat).
+  if (looksLikeSlidesProjectPath(sourcePath)) {
+    return <ProjectWorkspacePanel sourcePath={sourcePath as string} />
+  }
   switch (format) {
     case 'document':
     case 'word':
@@ -510,8 +582,12 @@ function EditorBody({
         />
       )
     case 'html':
+      // L6c: a `.html` artifact is a web page (RULING R2) — plain editable page + preview.
+      return <HtmlPageEditor draft={draft} setDraft={setDraft} locale={locale} toolbarHost={toolbarHost} />
     case 'deck':
-      return <WebDeckEditor draft={draft} setDraft={setDraft} locale={locale} toolbarHost={toolbarHost} />
+      // Legacy single-file deck artifact — no longer supported by the workspace editor
+      // (RULING R1/R4). Render an explicit "unsupported" surface instead of an editor.
+      return <UnsupportedArtifactPanel locale={locale} />
     case 'file': {
       const extPath = sourcePath || (draft && (draft as unknown as { path?: string }).path) || ''
       if (/\.(docx|doc)$/i.test(extPath)) {
@@ -536,8 +612,15 @@ function EditorBody({
           />
         )
       }
-      if (/\.pptx?$/i.test(extPath) || /\.html?$/i.test(extPath)) {
-        return <WebDeckEditor draft={draft} setDraft={setDraft} locale={locale} toolbarHost={toolbarHost} />
+      if (/\.pptx?$/i.test(extPath)) {
+        // L4: the legacy editable pptx→deck path is retired (RULING R1). pptx→TSX conversion is
+        // lane L6a (wave 3). Until it lands, keep the artifact READ-ONLY via ArtifactView.
+        // TODO(L6a): route to the pptx→TSX pipeline once available.
+        return <ArtifactView artifactId={artifactId} sessionId="" />
+      }
+      if (/\.html?$/i.test(extPath)) {
+        // L6c: same web-page editor as `case 'html'` above.
+        return <HtmlPageEditor draft={draft} setDraft={setDraft} locale={locale} toolbarHost={toolbarHost} />
       }
       // legacy model hydrate early: draft.type doc/sheet/deck/html still routed above via format; for file fallback keep read-only
       return <ArtifactView artifactId={artifactId} sessionId="" />

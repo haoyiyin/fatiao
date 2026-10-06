@@ -64,7 +64,6 @@ const TARGETS = [
   { slug: 'voice-input', itemId: '3790849087', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/voice-input/preview.png' },
   { slug: 'ask', itemId: '3790847722', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/ask/preview.png' },
   { slug: 'subagent', itemId: '3790848413', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/subagent/preview.png' },
-  { slug: 'fatiao-slides', itemId: '3802117901', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/fatiao-slides/preview.png' },
   { slug: 'automation', itemId: '3790847767', preview: 'apps/desktop/scripts/workshop-previews/automation/preview.png' },
   { slug: 'evolution', itemId: '3790847926', preview: 'apps/desktop/scripts/workshop-previews/evolution/preview.png' },
   { slug: 'file', itemId: '3790847977', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/file/preview.png' },

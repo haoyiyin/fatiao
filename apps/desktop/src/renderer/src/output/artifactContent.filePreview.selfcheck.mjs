@@ -126,13 +126,13 @@ function ok(cond, label) {
   ok(back.format === 'html' && back.html === '<p>plain</p>', 'fix: plain html roundtrips as html (not file)')
 }
 
-// 9. EditorBody file branch dispatches retired→new mapping (A3: CsvEditor/MarkdownEditor/WebDeckEditor)
+// 9. EditorBody file branch dispatches retired→new mapping (A3: CsvEditor/MarkdownEditor/HtmlPageEditor)
 {
   const shell = readFileSync(join(here, 'editors', 'ArtifactEditorShell.tsx'), 'utf8')
   const fileBlock = shell.slice(shell.indexOf("case 'file'"), shell.indexOf("case 'file'") + 4000)
   // A3 routes by extension/sourcePath, not legacy draft.type doc/sheet/deck
   ok(fileBlock.includes('CsvEditor') || fileBlock.includes('MarkdownEditor'), "file branch routes to CsvEditor/MarkdownEditor (retired doc/sheet replaced)")
-  ok(fileBlock.includes('WebDeckEditor'), "file branch routes to WebDeckEditor for html/pptx")
+  ok(fileBlock.includes('HtmlPageEditor'), "file branch routes to HtmlPageEditor for html")
   // retired editors still exist on disk for harness but shell does not import them
   ok(!/from '\.\/(DocEditor|SheetEditor|DeckEditor)'/.test(shell), "shell does not import retired DocEditor/SheetEditor/DeckEditor")
 }

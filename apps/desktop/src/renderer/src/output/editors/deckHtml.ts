@@ -211,7 +211,7 @@ section.slide{
 </html>`
 }
 
-// ── WebDeckEditor srcDoc builders (moved here so they can be probed without React) ──
+// ── Deck thumbnail srcDoc builders (moved here so they can be probed without React) ──
 
 function deckThumbChrome(canvasW: number, canvasH: number, thumbW: number): string {
   const scale = thumbW / canvasW

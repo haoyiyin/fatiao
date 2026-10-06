@@ -301,14 +301,19 @@ try {
       `the .xls preserved copy is stored (${xlsArt.originalRef})`,
     )
 
-    // .ppt → engine → .pptx → convertPptxToHtml → deck html
+    // .ppt → engine → .pptx → convertPptxToWorkspace → editable open-slide page (RULING R1-A)
     const pptImport = await importFixture('src.ppt', '演示.ppt')
-    ok(pptImport.meta && pptImport.meta.format === 'html', `a .ppt imports as a deck/html card (${pptImport.meta?.format})`)
+    ok(pptImport.meta && pptImport.meta.format === 'file', `a .ppt imports as a workspace file card (${pptImport.meta?.format})`)
     const pptArt = await loadArtifact(pptImport.meta.id)
-    ok(pptArt.content.format === 'html', 'the card content is html')
-    const html = pptArt.content.html
-    ok(html.includes('发条演示标题'), 'slide 1 text is in the html')
-    ok(html.includes('第二页要点'), 'slide 2 text is in the html (every slide kept)')
+    ok(pptArt.content.format === 'file' && typeof pptArt.content.path === 'string', 'the card content is a file payload')
+    const pptPageAbs = join(dataRoot, pptArt.content.path)
+    ok(
+      existsSync(pptPageAbs) && pptPageAbs.split(/[\\/]/).includes('slides'),
+      `the generated open-slide page is on disk (${pptArt.content.path})`,
+    )
+    const pptPage = existsSync(pptPageAbs) ? readFileSync(pptPageAbs, 'utf8') : ''
+    ok(pptPage.includes('发条演示标题'), 'slide 1 text is in the generated page')
+    ok(pptPage.includes('第二页要点'), 'slide 2 text is in the generated page (every slide kept)')
     ok(existsSync(pptImport.target), 'the original .ppt is KEPT after import')
     ok(
       typeof pptArt.originalRef === 'string' && existsSync(join(dataRoot, pptArt.originalRef)),

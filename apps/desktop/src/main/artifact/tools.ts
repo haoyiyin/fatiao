@@ -16,6 +16,7 @@ import { existsSync, readFileSync, statSync, copyFileSync, mkdirSync, writeFileS
 import { extname, basename, dirname, resolve, relative, isAbsolute, sep, join } from 'path'
 
 import { resolveSessionCwd } from '../session/store'
+import { findProjectRoot, PROJECT_CONFIG_FILE, PROJECT_SLIDES_DIR } from '../workspace/protocol'
 import {
   LEGACY_SUBAGENTS_DIR,
   LEGACY_TRANSCRIPTS_DIR,
@@ -131,6 +132,13 @@ const PREVIEW_INLINE_LIMIT = 512 * 1024
 // ponytail: 进程内去重；跨重启同路径再写看指纹。新卡不删旧卡资源；复用时才清理孤儿 preview。需持久时把 sourcePath 索引落盘。
 const importIndex = new Map<string, { id: string; hash: string }>()
 
+// `${sessionId}|${sourceRelPath}` → generated slide id. Re-importing the SAME source regenerates
+// its own page instead of spawning a `-2` sibling — the content-dedup invariant in
+// `importSessionCwdFile` compares the built card (which embeds the generated path), so an unstable
+// path would silently defeat it. A DIFFERENT source with the same basename still misses this map
+// and falls to `uniqueSlideId`'s `-2/-3` suffix (never overwriting another slide).
+const workspaceSlideIds = new Map<string, string>()
+
 function stableStringify(v: unknown): string {
   if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null'
   if (Array.isArray(v)) return '[' + v.map((e) => stableStringify(e)).join(',') + ']'
@@ -236,12 +244,91 @@ function buildFileCardWithPreview(
   return { content: base as ArtifactContent, format: 'file' }
 }
 
+// ── open-slide workspace project (pptx import → editable slides) ────────────
+// Minimal project skeleton so `npm install` (run by the toolchain skill / the user) yields a
+// runnable `open-slide dev`. No port is pinned (RULING R4.3: the CLI owns the port).
+const MINIMAL_OPEN_SLIDE_CONFIG = `import type { OpenSlideConfig } from '@open-slide/core';
+
+const openSlideConfig: OpenSlideConfig = {};
+
+export default openSlideConfig;
+`
+
+function minimalOpenSlidePackageJson(name: string): string {
+  return JSON.stringify(
+    {
+      name,
+      private: true,
+      type: 'module',
+      scripts: {
+        dev: 'open-slide dev',
+        build: 'open-slide build',
+        preview: 'open-slide preview',
+        'sync:skills': 'open-slide sync:skills',
+      },
+      dependencies: {
+        '@open-slide/core': '^2.0.0',
+        react: '^19.2.8',
+        'react-dom': '^19.2.8',
+      },
+    },
+    null,
+    2,
+  ) + '\n'
+}
+
+function safeProjectName(dir: string): string {
+  const base = basename(dir)
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  return base || 'slides'
+}
+
+function dirExists(p: string): boolean {
+  try {
+    return statSync(p).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Resolve the open-slide project root for `sessionCwd`, creating a minimal project when none exists.
+ * Writes never leave `sessionCwd`: a project found on an ANCESTOR is ignored (its
+ * `slides/<id>/index.tsx` would fall outside the session jail and be un-openable), and a fresh
+ * minimal project is created under the cwd instead.
+ */
+export function ensureSlidesProject(sessionCwd: string): string {
+  const found = findProjectRoot(sessionCwd, (p) => existsSync(p), { isDir: dirExists })
+  if (found && (found === sessionCwd || found.startsWith(sessionCwd + sep))) return found
+  mkdirSync(sessionCwd, { recursive: true })
+  const cfg = join(sessionCwd, PROJECT_CONFIG_FILE)
+  if (!existsSync(cfg)) writeFileSync(cfg, MINIMAL_OPEN_SLIDE_CONFIG, 'utf8')
+  const pkg = join(sessionCwd, 'package.json')
+  if (!existsSync(pkg)) writeFileSync(pkg, minimalOpenSlidePackageJson(safeProjectName(sessionCwd)), 'utf8')
+  mkdirSync(join(sessionCwd, PROJECT_SLIDES_DIR), { recursive: true })
+  return sessionCwd
+}
+
+/** A slide id that cannot clobber an existing `slides/<id>/` (appends -2, -3, …). */
+export function uniqueSlideId(projectRoot: string, base: string): string {
+  const slidesDir = join(projectRoot, PROJECT_SLIDES_DIR)
+  if (!existsSync(join(slidesDir, base))) return base
+  for (let n = 2; n <= 1000; n++) {
+    const candidate = `${base}-${n}`
+    if (!existsSync(join(slidesDir, candidate))) return candidate
+  }
+  return `${base}-${Date.now()}`
+}
+
 /** Build artifact content for an imported session-cwd file. Null = skip. */
 async function buildImportedContent(
   abs: string,
   ext: string,
   relFromCwd: string,
   sessionId: string,
+  sessionCwd: string,
   artifactId: string,
   signal?: AbortSignal,
   preferFile?: boolean,
@@ -309,7 +396,8 @@ async function buildImportedContent(
       format: 'spreadsheet',
     }
   }
-  // Office → native SoR via importRouting: .docx/.doc→md, .xlsx/.xls→sheet (all worksheets), .pptx/.ppt→html
+  // Office → native SoR via importRouting: .docx/.doc→md, .xlsx/.xls→sheet (all worksheets),
+  // .pptx/.ppt→an editable open-slide project page.
   {
     const route = getImportRoute(ext, true)
     // P1-D2 ①: Office-family formats the bundled engine cannot read (`.wps`). Say so WITH a code —
@@ -368,10 +456,39 @@ async function buildImportedContent(
             }
             if (art) warns = r.warnings
           }
-        } else if (route.target === 'html') {
-          const { convertPptxToHtml } = await import('./convertDeck')
-          const r = await convertPptxToHtml(sourceAbs)
-          if (r.ok && r.content) art = { content: { format: 'html', html: r.content }, format: 'html' }
+        } else if (route.target === 'workspace') {
+          // `.ppt` reaches here already normalized to `.pptx` by the legacy wrapper around this
+          // call (`route.legacyTo` + `withNormalizedOoxml`); `sourceAbs` is the OOXML package.
+          try {
+            const { convertPptxToWorkspace, isSafeSlideId, slideIdFromFilename } = await import(
+              '../workspace/pptxToDeck'
+            )
+            const root = ensureSlidesProject(sessionCwd)
+            let base = slideIdFromFilename(sourceAbs).slice(0, 60).replace(/-+$/g, '')
+            if (!isSafeSlideId(base)) base = 'slide'
+            const wsKey = `${sessionId}|${relFromCwd.replace(/\\/g, '/')}`
+            const prior = workspaceSlideIds.get(wsKey)
+            const slideId = prior && isSafeSlideId(prior) ? prior : uniqueSlideId(root, base)
+            const res = await convertPptxToWorkspace(sourceAbs, root, { slideId, signal })
+            const relIndex = relative(sessionCwd, join(root, PROJECT_SLIDES_DIR, slideId, 'index.tsx'))
+            if (!relIndex || relIndex.startsWith('..') || isAbsolute(relIndex)) {
+              throw new Error('workspace import escaped the session cwd')
+            }
+            const card = stampedFileCardOrNull(relIndex, sessionId, artifactId, null, signal)
+            if (!card) throw new Error('workspace import produced no readable card')
+            workspaceSlideIds.set(wsKey, slideId)
+            art = { content: card.content, format: card.format }
+            warns = res.warnings
+          } catch (e) {
+            if ((e as DOMException)?.name === 'AbortError' || signal?.aborted) throw e
+            // fail-closed: never a silent null (the file must not vanish). Degrade to a file card of
+            // the ORIGINAL and put a readable reason on the warning channel.
+            const fallback = stampedFileCardOrNull(relFromCwd, sessionId, artifactId, null, signal)
+            if (fallback) {
+              art = { content: fallback.content, format: fallback.format }
+              warns = [`[E_WORKSPACE_PPTX_IMPORT] ${e instanceof Error ? e.message : String(e)}`]
+            }
+          }
         }
         return art ? { ...art, warnings: warns } : null
       }
@@ -529,7 +646,7 @@ export async function importSessionCwdFile(opts: {
     opts.signal?.throwIfAborted?.()
     const isOffice = isOfficeExt(extLocal)
     if (isOffice) tOfficeStart = performance.now()
-    const built = await buildImportedContent(abs, extLocal, relKey, opts.sessionId, probeId, opts.signal, !!opts.preferFile)
+    const built = await buildImportedContent(abs, extLocal, relKey, opts.sessionId, cwd, probeId, opts.signal, !!opts.preferFile)
     tParseDone = performance.now()
     if (!built) { emit({ reason: 'build_null' }); return null }
     format = built.format

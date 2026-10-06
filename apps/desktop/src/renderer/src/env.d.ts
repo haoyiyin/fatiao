@@ -37,6 +37,25 @@ interface BrowserState {
   canGoForward: boolean
 }
 
+interface WorkspaceState {
+  sessionId: string
+  root: string
+  status: 'probing' | 'starting' | 'ready' | 'crashed' | 'stopped' | 'unavailable'
+  port?: number
+  url?: string
+  tabId?: string
+  lastError?: { message: string; fatiaoCode?: string }
+  restarts: number
+}
+
+interface WorkspaceProbeResult {
+  ok: boolean
+  node: { found: boolean; path?: string; version?: string; tooOld?: boolean; min?: string }
+  npm: { found: boolean; path?: string; version?: string }
+  reason?: 'node-missing' | 'npm-missing' | 'node-too-old'
+  installHint: { steps: string[]; docsUrl: string; skillSlug: string }
+}
+
 interface Window {
   api: {
 automationPing: () => Promise<unknown>
@@ -276,6 +295,15 @@ automationPing: () => Promise<unknown>
       getState: (params: { tabId: string }) => Promise<{ ok: boolean; value?: BrowserState; message?: string; fatiaoCode?: string }>
       onState: (cb: (state: BrowserState) => void) => (() => void)
       onReveal: (cb: (payload: { tabId: string }) => void) => (() => void)
+    }
+    // Workspace (slides workbench)
+    workspace: {
+      probe: (p: { sessionId: string }) => Promise<{ ok: boolean; value?: WorkspaceProbeResult; message?: string; fatiaoCode?: string }>
+      open: (p: { sessionId: string; path: string; focus?: boolean }) => Promise<{ ok: boolean; value?: WorkspaceState; message?: string; fatiaoCode?: string }>
+      close: (p: { sessionId: string; path: string }) => Promise<{ ok: boolean; value?: undefined; message?: string; fatiaoCode?: string }>
+      getState: (p: { sessionId: string }) => Promise<{ ok: boolean; value?: WorkspaceState | null; message?: string; fatiaoCode?: string }>
+      export: (p: { sessionId: string; root: string; format: 'pptx' | 'pdf' }) => Promise<{ ok: boolean; value?: { savedPath: string }; message?: string; fatiaoCode?: string }>
+      onState: (cb: (s: WorkspaceState) => void) => (() => void)
     }
   }
 }

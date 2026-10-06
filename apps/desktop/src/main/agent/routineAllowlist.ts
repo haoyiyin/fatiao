@@ -186,11 +186,6 @@ function isSafeReadTool(req: ApprovalRequest, ctx: AllowlistCtx): boolean {
 //   * every non-flag argument is a path that resolves INSIDE the session cwd
 //     (`isPathInside`), so `cat ~/.ssh/id_rsa`, `cat /etc/passwd` and
 //     `type C:\Users\…\.env` fail closed.
-//
-// The one extra: the first-party bundled fatiao-slides `deck.py` may be run by a
-// bare python/node with a read-only subcommand, and only when its path is pinned
-// to the bundled `…/fatiao-slides/…` skill directory (an app-shipped script, not
-// agent-authored code).
 
 /** Single-command only: reject every operator/redirect/substitution/quote char. */
 const SHELL_OPERATORS = /[;&|<>`$(){}"'\r\n\0]/
@@ -232,30 +227,6 @@ const READ_ONLY_BINARIES: ReadonlySet<string> = new Set([
 const DESTRUCTIVE_FLAG =
   /^--?(?:o|out|output|output-file|in-?place|delete|exec|execdir|ok|okdir|fprint|fprint0|fls|file)$/i
 
-/** Bare interpreters allowed to run the pinned bundled script below. */
-const SCRIPT_RUNNERS: ReadonlySet<string> = new Set(['python', 'python3', 'py', 'node'])
-
-/** Bundled, app-shipped scripts whose read-only subcommands may run unreviewed. */
-const READ_ONLY_SCRIPT_BASENAMES: ReadonlySet<string> = new Set(['deck.py'])
-
-/** Subcommands verified read-only for the scripts above. */
-const READ_ONLY_SCRIPT_SUBCOMMANDS: ReadonlySet<string> = new Set([
-  'lint',
-  'doctor',
-  'check',
-  'stats',
-  'validate',
-  'list',
-  'info',
-  'show',
-  '--help',
-  '-h',
-  '--version',
-])
-
-/** Pin the script to the bundled fatiao-slides skill dir (never agent-authored). */
-const BUNDLED_SCRIPT_PATH = /\/fatiao-slides\//
-
 function bareBinaryName(token: string): string {
   return token.toLowerCase().replace(/\.(exe|cmd|bat|com|ps1)$/, '')
 }
@@ -281,8 +252,8 @@ function argsStayInCwd(tokens: string[], cwd: string): boolean {
 
 /**
  * Match a single read-only shell command. Returns a short form descriptor for
- * the audit log (`"ls"`, `"grep"`, `"deck.py lint"`), or null = not whitelisted
- * → the caller falls through to the escalation layers.
+ * the audit log (`"ls"`, `"grep"`), or null = not whitelisted → the caller
+ * falls through to the escalation layers.
  */
 export function matchReadOnlyBash(req: ApprovalRequest, cwd: string | undefined): string | null {
   if (!cwd) return null
@@ -298,19 +269,6 @@ export function matchReadOnlyBash(req: ApprovalRequest, cwd: string | undefined)
 
   if (READ_ONLY_BINARIES.has(bin)) {
     return argsStayInCwd(argv.slice(1), cwd) ? bin : null
-  }
-
-  if (SCRIPT_RUNNERS.has(bin)) {
-    const script = argv[1]
-    const sub = argv[2]
-    if (!script || !sub) return null
-    const norm = script.replace(/\\/g, '/')
-    const base = norm.slice(norm.lastIndexOf('/') + 1).toLowerCase()
-    if (!READ_ONLY_SCRIPT_BASENAMES.has(base)) return null
-    if (!BUNDLED_SCRIPT_PATH.test(norm)) return null
-    const subLc = sub.toLowerCase()
-    if (!READ_ONLY_SCRIPT_SUBCOMMANDS.has(subLc)) return null
-    return argsStayInCwd(argv.slice(3), cwd) ? `${base} ${subLc}` : null
   }
 
   return null

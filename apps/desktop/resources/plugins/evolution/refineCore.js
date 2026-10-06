@@ -18,7 +18,6 @@ const FACTORY_SLUGS = new Set([
   // work
   'fatiao-docs',
   'fatiao-sheets',
-  'fatiao-slides',
   'pdf',
   'ocr-and-documents',
   'document-to-action-items',
@@ -41,6 +40,7 @@ const FACTORY_SLUGS = new Set([
   'web-search',
   // creative
   'frontend-design',
+  'html-promo-assets',
   'easy-subtitle',
   'youtube-content',
   'architecture-diagram',
@@ -57,8 +57,8 @@ const FACTORY_SLUGS = new Set([
 
 /**
  * Factory protection must survive id variants: the evolution mirror dir is
- * derived with `skillDirName` ("Fatiao-Slides" / "FATIAO-SLIDES" / "fatiao_slides"
- * all materialize as `fatiao-slides`), so normalize before comparing.
+ * derived with `skillDirName` ("Fatiao-Docs" / "FATIAO-DOCS" / "fatiao_docs"
+ * all materialize as `fatiao-docs`), so normalize before comparing.
  */
 function isFactorySlug(id) {
   if (typeof id !== 'string' || !id.trim()) return false

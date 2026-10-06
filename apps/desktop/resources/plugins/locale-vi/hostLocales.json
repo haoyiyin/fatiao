@@ -356,6 +356,23 @@
     "chat.project": "Project folder",
     "chat.projectNone": "None",
     "chat.projectPick": "Choose folder…",
-    "chat.projectLocked": "Project folder cannot be changed now"
+    "chat.projectLocked": "Project folder cannot be changed now",
+    "output.workspace.missingToolchain": "Không gian làm việc không khả dụng",
+    "output.workspace.missingToolchainBody": "Máy này chưa cài Node.js — không gian làm việc cho slide cần có nó. Ba bước:\n1) Cài Node.js ≥ 20.19 (hoặc ≥ 22.12): https://nodejs.org/  (hoặc: winget install OpenJS.NodeJS)\n2) Tạo dự án open-slide trong thư mục phiên: npx @open-slide/cli init <thư-mục-dự-án>\n3) Cài đặt các phụ thuộc: cd <thư-mục-dự-án> && npm install\nSau đó quay lại đây và nhấp vào thẻ dự án một lần nữa. Kỹ năng \"open-slide\" có hướng dẫn đầy đủ; tài liệu: {docs}",
+    "output.workspace.docsLink": "Xem tài liệu",
+    "output.workspace.copyInstallCmd": "Sao chép lệnh cài đặt",
+    "output.workspace.title": "Không gian làm việc trang chiếu",
+    "output.workspace.statusProbing": "Đang kiểm tra môi trường…",
+    "output.workspace.statusStarting": "Đang khởi động…",
+    "output.workspace.statusReady": "Sẵn sàng",
+    "output.workspace.statusCrashed": "Khởi động thất bại",
+    "output.workspace.statusStopped": "Đã dừng",
+    "output.workspace.statusUnavailable": "Không khả dụng",
+    "output.workspace.restart": "Khởi động lại",
+    "output.workspace.notAProject": "Đường dẫn này không phải là dự án open-slide",
+    "output.workspace.unsupportedArtifact": "Sản phẩm trang chiếu cũ (HTML/deck một tệp) không còn được hỗ trợ trong trình biên tập mới. Hãy tạo lại bằng không gian làm việc",
+    "output.workspace.openInBrowser": "Mở trong trình duyệt hệ thống",
+    "output.workspace.exportPdf": "Xuất PDF",
+    "output.workspace.exportPptx": "Xuất PPTX"
   }
 }

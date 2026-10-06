@@ -862,7 +862,7 @@ for (const [label, command, wantAllow] of [
   const home = homedir()
   const readRoots = [home]
   const quotedHomeRead =
-    'sed -n "1,80p" "$HOME/Library/Application Support/Fatiao/agent/skills/fatiao-slides/slots.md"'
+    'sed -n "1,80p" "$HOME/Library/Application Support/Fatiao/agent/skills/fatiao-docs/guide.md"'
   check(
     'issues#41: quoted $HOME read is statically resolved → allow',
     decideByRules({ toolName: 'bash', args: { command: quotedHomeRead } }, { cwd: ws, readRoots }).decision === 'allow',

@@ -175,7 +175,12 @@ export interface Session {
   openedBrowserTabs?: { id: string; title: string; url: string }[]
   activeBrowserTabId?: string | null
   // ephemeral, never persisted: display + activation order of workspace tabs
-  workspaceTabOrder?: { kind: 'artifact' | 'browser'; id: string }[]
+  workspaceTabOrder?: { kind: 'artifact' | 'browser' | 'workspace'; id: string }[]
+  /** PERSISTED mirror of the slides-workspace tab per project root. Rebuilt from
+   *  `workspace:state` pushes; `root` is the open-slide project abs path. */
+  workspaces?: Record<string, { tabId?: string; status: 'probing' | 'starting' | 'ready' | 'crashed' | 'stopped' | 'unavailable'; port?: number; url?: string }>
+  /** ephemeral, never persisted: which workspace tab is showing. */
+  activeWorkspaceRoot?: string | null
 }
 
 /** KB ids live at Session.mounts.kb; legacy top-level kb ids removed in S1.3b. */
@@ -272,6 +277,10 @@ export type SessionAction =
   | { type: 'ui/selectBrowserTab'; sessionId: string; tabId: string }
   | { type: 'ui/closeBrowserTab'; sessionId: string; tabId: string }
   | { type: 'ui/updateBrowserTab'; sessionId: string; tabId: string; title?: string; url?: string }
+  | { type: 'ui/openWorkspaceTab'; sessionId: string; root: string; tabId?: string; status?: 'probing' | 'starting' | 'ready' | 'crashed' | 'stopped' | 'unavailable'; port?: number; url?: string }
+  | { type: 'ui/selectWorkspaceTab'; sessionId: string; root: string }
+  | { type: 'ui/closeWorkspaceTab'; sessionId: string; root: string }
+  | { type: 'ui/updateWorkspaceState'; sessionId: string; root: string; status?: 'probing' | 'starting' | 'ready' | 'crashed' | 'stopped' | 'unavailable'; port?: number; url?: string; tabId?: string }
   | { type: 'session/clearActive' }
   | { type: 'message/prependOlder'; sessionId: string; messages: Message[] }
   | { type: 'hydrate'; store: SessionsStore }

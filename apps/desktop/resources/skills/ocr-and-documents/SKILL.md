@@ -8,13 +8,13 @@ platforms: [linux, macos, windows]
 metadata:
   hermes:
     tags: [PDF, Documents, Images, Screenshots, Research, Arxiv, Text-Extraction, OCR]
-    related_skills: [pdf, fatiao-docs, fatiao-sheets, fatiao-slides]
+    related_skills: [pdf, fatiao-docs, fatiao-sheets, open-slide]
 ---
 
 # PDF & Document Extraction
 
 For DOCX: see the `fatiao-docs` skill (documents are Markdown now; it also owns in-place .docx edits) or use `python-docx` for structured reads.
-For PPTX: see the `fatiao-slides` skill (decks are paged HTML now; it owns .pptx read and in-place edit).
+For PPTX: see the `open-slide` skill (slides live in the open-slide workspace now).
 For PDF manipulation (merge, split, forms, watermarks, creation): see the `pdf` skill.
 This skill covers **text extraction from PDFs, scanned documents, and images** (OCR).
 
@@ -243,5 +243,5 @@ No extra dependencies needed — pymupdf covers split, merge, search, and text e
 - Both helper scripts accept `--help` for full usage
 - marker-pdf downloads ~2.5GB of models to `~/.cache/huggingface/` on first use
 - For Word docs: `pip install python-docx` (better than OCR — parses actual structure)
-- For PowerPoint: see the `fatiao-slides` skill (uses python-pptx for reading)
+- For PowerPoint: see the `open-slide` skill.
 - PaddleOCR section adapted from claude-office-skills `smart-ocr` (MIT); see `THIRD_PARTY_LICENSES.md`

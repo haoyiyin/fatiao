@@ -64,7 +64,7 @@ skill. Therefore:
 - The body is prose for the model. It must not contain host-internal trivia (paths to `src/**`, build
   commands, ticket numbers) — those belong in repo docs.
 - **Deliverables are Markdown / CSV / HTML** (`.md`, `.csv`, `.html`), not `.docx`/`.xlsx`/`.pptx`; the
-  editors export those when the user asks. See `fatiao-docs` / `fatiao-sheets` / `fatiao-slides`.
+  editors export those when the user asks. See `fatiao-docs` / `fatiao-sheets` / `open-slide`.
 - Anything the user should see is surfaced with `artifact.import { path }` — writing a file alone
   produces no card.
 - Scripts run through the shell tool: `python3` and `node` are on PATH; scripts must take explicit

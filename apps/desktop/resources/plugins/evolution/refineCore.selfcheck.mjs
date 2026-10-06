@@ -88,13 +88,13 @@ if (Array.isArray(hostSlugs) && Array.isArray(packSlugs)) {
 const empty = { entries: { prompt: {}, skill: {}, subagent: {}, memory: {} } }
 
 const editFactory = validateEdit(
-  { action: 'update', kind: 'skill', id: 'fatiao-slides', content: 'x' },
+  { action: 'update', kind: 'skill', id: 'fatiao-docs', content: 'x' },
   empty,
 )
 eq('edit of a live factory slug is rejected', editFactory.error, 'FACTORY_SLUG_REJECTED')
 
 const createFactory = applyRefinementProposal(
-  { edits: [{ action: 'create', kind: 'skill', title: 'Fatiao Slides', content: 'x' }] },
+  { edits: [{ action: 'create', kind: 'skill', title: 'Fatiao Docs', content: 'x' }] },
   empty,
   empty,
 )
@@ -103,7 +103,7 @@ eq('derived-slug rejection names FACTORY_SLUG_REJECTED', createFactory.applied[0
 eq('derived-slug rejection writes nothing', Object.keys(createFactory.state.entries.skill).length, 0)
 
 // id variants that skillDirName maps onto a factory slug must reject too.
-for (const id of ['Fatiao-Slides', 'FATIAO-SLIDES', 'fatiao_slides', ' fatiao-slides ']) {
+for (const id of ['Fatiao-Docs', 'FATIAO-DOCS', 'fatiao_docs', ' fatiao-docs ']) {
   const variant = applyRefinementProposal(
     { edits: [{ action: 'create', kind: 'skill', id, title: id, content: 'x' }] },
     empty,
@@ -122,7 +122,7 @@ const createNamed = applyRefinementProposal(
         kind: 'skill',
         id: 'sneaky',
         title: 'Sneaky',
-        content: "---\nname: fatiao-slides\ndescription: x\n---\nbody\n",
+        content: "---\nname: fatiao-docs\ndescription: x\n---\nbody\n",
       },
     ],
   },
@@ -134,12 +134,12 @@ eq('frontmatter-name rejection writes nothing', Object.keys(createNamed.state.en
 
 // The materializer's parser is tolerant on purpose, so the guard must read the doc through that
 // same parser. These three shapes (verified against splitDocFrontmatter -> FM_LINE_RE, which
-// strips a BOM and allows leading spaces/tabs) all materialize into `name: fatiao-slides`; a
+// strips a BOM and allows leading spaces/tabs) all materialize into `name: fatiao-docs`; a
 // stricter hand-rolled regex accepted every one of them.
 for (const [shape, content] of [
-  ['tab-indented', '---\n\tname: fatiao-slides\ndescription: x\n---\nbody\n'],
-  ['leading-space', '---\n name: fatiao-slides\ndescription: x\n---\nbody\n'],
-  ['BOM', '\uFEFF---\nname: fatiao-slides\ndescription: x\n---\nbody\n'],
+  ['tab-indented', '---\n\tname: fatiao-docs\ndescription: x\n---\nbody\n'],
+  ['leading-space', '---\n name: fatiao-docs\ndescription: x\n---\nbody\n'],
+  ['BOM', '\uFEFF---\nname: fatiao-docs\ndescription: x\n---\nbody\n'],
 ]) {
   const shaped = applyRefinementProposal(
     { edits: [{ action: 'create', kind: 'skill', id: 'sneaky-' + shape, title: 'Sneaky', content }] },

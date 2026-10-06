@@ -91,7 +91,11 @@ function toPersistedSession(s: Session): PersistedSession {
     draftAttachments: s.draftAttachments ?? [],
     artifacts,
     messages: [],
-    // ephemeral/browser/workspace/pending never persisted
+    // PERSISTED: the slides-workspace mirror (root → tab/status/port/url). Unlike
+    // the browser-tab fields it survives a restart so the workspace tab can be
+    // restored; the dev server itself is re-created by the main process.
+    workspaces: s.workspaces ?? {},
+    // ephemeral/browser/workspace-order/pending never persisted
   }
 }
 
@@ -159,7 +163,7 @@ function applyShrinkMigrationInPlace(parsed: SessionsStore & { _shrink?: number 
     // also clear ephemeral keys if some old dump had them
     const c = s as unknown as Record<string, unknown>
     let drop = false
-    for (const k of ['activeArtifactId', 'openedArtifactIds', 'openedBrowserTabs', 'activeBrowserTabId', 'workspaceTabOrder', 'pendingArtifactBinds'] as const) {
+    for (const k of ['activeArtifactId', 'openedArtifactIds', 'openedBrowserTabs', 'activeBrowserTabId', 'workspaceTabOrder', 'activeWorkspaceRoot', 'pendingArtifactBinds'] as const) {
       if (k in c) { delete c[k]; drop = true }
     }
     if (drop) mutated = true
@@ -173,8 +177,8 @@ function stripRunning(store: SessionsStore): SessionsStore {
     ...store,
     sessions: store.sessions.map((s) => {
       const cast = s as typeof s & { agentStatus?: unknown; activeBrowserTab?: boolean }
-      const { agentStatus: _drop, running: _r, activeArtifactId: _aa, openedArtifactIds: _oi, activeBrowserTab: _ab, openedBrowserTabs: _ob, activeBrowserTabId: _abi, workspaceTabOrder: _wto, ...rest } = cast
-      return cast.running || 'agentStatus' in cast || cast.activeArtifactId != null || cast.openedArtifactIds != null || cast.activeBrowserTab != null || cast.openedBrowserTabs != null || cast.activeBrowserTabId != null || cast.workspaceTabOrder != null
+      const { agentStatus: _drop, running: _r, activeArtifactId: _aa, openedArtifactIds: _oi, activeBrowserTab: _ab, openedBrowserTabs: _ob, activeBrowserTabId: _abi, workspaceTabOrder: _wto, activeWorkspaceRoot: _awr, ...rest } = cast
+      return cast.running || 'agentStatus' in cast || cast.activeArtifactId != null || cast.openedArtifactIds != null || cast.activeBrowserTab != null || cast.openedBrowserTabs != null || cast.activeBrowserTabId != null || cast.workspaceTabOrder != null || cast.activeWorkspaceRoot != null
         ? { ...rest, running: false }
         : rest
     })

@@ -1,11 +1,11 @@
 ---
 name: html-promo-assets
-description: Render a promo image (poster / banner / cover) or an animated promo video from HTML you write, using a headless Chromium-family browser over CDP and ffmpeg for the video — no image or video model, deterministic and re-renderable. Use when the user asks for 宣发图 / 宣传图 / 海报 / 封面 / banner / 宣传视频 / 动效短片 / promo image / promo video / launch asset, or wants an existing promo asset re-rendered after a copy edit. Not for slides (fatiao-slides), documents (fatiao-docs) or diagrams (architecture-diagram); not for photo-realistic imagery — that needs an image model.
+description: Render a promo image (poster / banner / cover) or an animated promo video from HTML you write, using a headless Chromium-family browser over CDP and ffmpeg for the video — no image or video model, deterministic and re-renderable. Use when the user asks for 宣发图 / 宣传图 / 海报 / 封面 / banner / 宣传视频 / 动效短片 / promo image / promo video / launch asset, or wants an existing promo asset re-rendered after a copy edit. Not for slides (open-slide), documents (fatiao-docs) or diagrams (architecture-diagram); not for photo-realistic imagery — that needs an image model.
 platforms: [linux, macos, windows]
 metadata:
   hermes:
     tags: [creative, promo, poster, banner, video, html, cdp]
-    related_skills: [fatiao-slides, architecture-diagram, p5js, frontend-design]
+    related_skills: [open-slide, architecture-diagram, p5js, frontend-design]
 ---
 
 # HTML → promo image / promo video

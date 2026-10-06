@@ -41,15 +41,14 @@ Rules that follow:
 | `web` | bool | `web.*` tools |
 | `browser` | bool | `browser.*` tools |
 | `file` | bool | `file.*` tools (search/grep index) |
-| `deck` | bool | the slides/deck host tool family (`deck.*`) — declared by the bundled `fatiao-slides` **skill** (read-only seed), gated by that skill's enabled state; see the note below |
+| `deck` | bool | reserved: the legacy slides/deck host tool family (`deck.*`) was retired with the `fatiao-slides` skill (slides now run in the open-slide workspace); **no bundled declarer today** |
 | `defaultModel` | `{providerId, modelId}` | the model a fresh install starts on (first declarer in slug order wins) |
 
 Family keys (`web`/`file`/`browser`/`windowsOps`) work as a pair: declaring one registers
 that tool family in Stage-1 (no approval) and removing the declaration makes the family unregistered
-(fail-closed deny — the model cannot even see it). `deck` is the exception: its declaration ships
-inside the bundled `fatiao-slides` skill (`resources/skills/fatiao-slides/tools.json`), which is a
-read-only seed — the host reads the manifest ONLY from there (never from the agent-writable
-data-root skill copy) and gates it on that skill's enabled state, not on a pack declaration.
+(fail-closed deny — the model cannot even see it). `deck` is the exception, and it is now a dead
+key: it used to be declared by the bundled `fatiao-slides` skill, which retired (slides moved to the
+open-slide workspace), so nothing declares it and the family is unregistered.
 
 The `clipboard` family is retired — no bundled pack declares it and its host executor is deleted —
 as is `systemNotify` (the notify pack went away). Both keys were removed from the schema, so

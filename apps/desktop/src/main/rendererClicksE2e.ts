@@ -214,33 +214,32 @@ async function csvScenario(win: BrowserWindow): Promise<void> {
 }
 
 async function webdeckScenario(win: BrowserWindow): Promise<void> {
-  const mounted = await waitFor(win, `!!document.querySelector('#webdeck-pane .ft-webdeck-editor')`)
-  record('webdeck.render', mounted, 'webdeck editor mounted')
+  const mounted = await waitFor(win, `!!document.querySelector('#webdeck-pane .ft-htmlpage-editor')`)
+  record('htmlpage.render', mounted, 'html page editor mounted')
   if (!mounted) return
-  await sleep(500)
-  // Avoid template-literal escaping issues by doing the DOM probe via executeJavaScript string eval
-  const counts = await js<{ pages: number; thumbs: number; err?: string }>(win, `(function(){
-    try {
-      const film = document.querySelector('#webdeck-pane .ft-webdeck-filmstrip');
-      const thumbs = film ? film.querySelectorAll('[role="option"],[role="listitem"]').length : 0;
-      let pages = thumbs;
-      const s = window.__harnessState && window.__harnessState.webdeckPages;
-      if (typeof s === 'number' && s > 0) pages = s;
-      else {
-        const header = document.querySelector('#webdeck-pane');
-        const text = header ? (header.textContent || '') : '';
-        const m = text.match(/Page\\s+\\d+\\s+of\\s+(\\d+)/) || text.match(/Page (\\d+) of (\\d+)/);
-        if (m) pages = Number(m[m.length - 1]);
-      }
-      return { pages, thumbs };
-    } catch (e) { return { pages: -1, thumbs: -1, err: String(e) }; }
+  await sleep(300)
+  // Type into the source textarea and prove the preview iframe re-renders from it
+  // (the shell/window are controlled, so the draft round-trips).
+  await js(win, `(function(){
+    const ta = document.querySelector('#webdeck-pane .ft-htmlpage-source');
+    if (!ta) return;
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(ta, '<!DOCTYPE html><html><body><h2>EDITED-PAGE</h2></body></html>');
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
   })()`)
-  if ((counts as unknown as { err?: string }).err) {
-    record('webdeck.thumbsEqPages', false, `probe err=${(counts as unknown as { err?: string }).err}`)
-    return
-  }
-  const equal = counts.thumbs > 0 && counts.thumbs === counts.pages
-  record('webdeck.thumbsEqPages', equal, `thumbs=${counts.thumbs} pages=${counts.pages} (left filmstrip count must equal page count)`)
+  await sleep(300)
+  // NOTE: the preview iframe runs `sandbox=""` (unique origin), so the parent
+  // cannot read its contentDocument — check the `srcdoc` attribute instead.
+  const frameHtml = await js<string>(win, `(function(){
+    const f = document.querySelector('#webdeck-pane .ft-htmlpage-preview');
+    return f ? (f.getAttribute('srcdoc') || '') : '';
+  })()`)
+  const harnessHtml = await js<string | null>(win, `(window.__harnessState && window.__harnessState.webdeckHtml) || null`)
+  record(
+    'htmlpage.previewSync',
+    frameHtml.includes('EDITED-PAGE') && (harnessHtml === null || harnessHtml.includes('EDITED-PAGE')),
+    `srcdoc=${JSON.stringify(frameHtml)} harness=${JSON.stringify(harnessHtml)}`,
+  )
 }
 
 /**

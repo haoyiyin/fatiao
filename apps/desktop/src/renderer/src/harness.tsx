@@ -14,7 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { App as AntdApp, ConfigProvider } from 'antd'
 import MarkdownEditor from './output/editors/MarkdownEditor'
 import CsvEditor from './output/editors/CsvEditor'
-import WebDeckEditor from './output/editors/WebDeckEditor'
+import HtmlPageEditor from './output/editors/HtmlPageEditor'
 import { PdfViewer } from './output/pdf/PdfViewer'
 import { SettingsProvider } from './state/SettingsContext'
 import { SessionProvider } from './state/SessionContext'
@@ -59,7 +59,7 @@ declare global {
       deckStageEpoch?: number
       markdownText?: string
       csvCell?: string
-      webdeckPages?: number
+      webdeckHtml?: string
       /** #composer-pane observed a fatiao:open-settings-model dispatch. */
       settingsModelJump?: boolean
     }
@@ -299,23 +299,18 @@ function CsvPane(): JSX.Element {
 }
 
 function WebDeckPane(): JSX.Element {
-  const initialHtml = '<!DOCTYPE html><html><head></head><body><section data-page="p1"><h2>Page One</h2><p>one</p></section><section data-page="p2"><h2>Page Two</h2><p>two</p></section><section class="page"><h2>Page Three</h2></section></body></html>'
+  const initialHtml = '<!DOCTYPE html><html><head></head><body><h2>Page One</h2><p>one</p></body></html>'
   const [draft, setDraft] = useState<EditorContent>({ type: 'html', html: initialHtml })
   const onDraft = useCallback((next: EditorContent) => {
     setDraft(next)
     if (next.type === 'html') {
-      try {
-        const doc = new DOMParser().parseFromString(next.html, 'text/html')
-        const secs = Array.from(doc.body.querySelectorAll('section')).filter((el) => el.hasAttribute('data-page') || el.classList.contains('page') || el.classList.contains('slide'))
-        const n = secs.length || 1
-        ;(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState = {
-          ...(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState,
-          webdeckPages: n,
-        }
-      } catch { /* ignore */ }
+      ;(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState = {
+        ...(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState,
+        webdeckHtml: next.html,
+      }
     }
   }, [])
-  return <WebDeckEditor draft={draft} setDraft={onDraft} locale="en" />
+  return <HtmlPageEditor draft={draft} setDraft={onDraft} locale="en" />
 }
 
 function PdfPane(): JSX.Element {

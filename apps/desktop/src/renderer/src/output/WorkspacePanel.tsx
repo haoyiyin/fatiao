@@ -1,0 +1,333 @@
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { App, Button, Space, Tooltip } from 'antd'
+import { ReloadOutlined, FolderOpenOutlined } from '@ant-design/icons'
+import { useSession } from '../state/SessionContext'
+import { useSettings } from '../state/SettingsContext'
+import { t } from '../i18n/i18n'
+
+/**
+ * WorkspacePanel — the SHELL around a slides-workbench `WebContentsView` tab.
+ *
+ * It is NOT the page itself: the actual `http://127.0.0.1:<port>/` page lives in
+ * the shared `browserViewHost` tab (`browserTabPool`), and this component only
+ * (1) reports the DOM rect of its container so the main process can `setBounds`
+ * the native view, and (2) draws the thin status chrome on top.
+ *
+ * Responsibilities (PLAN §5 / lane L3 brief §E), and nothing else:
+ *   1. thin status bar — project basename / `127.0.0.1:<port>` / status pill /
+ *      "restart" button. (The "open in system browser" affordance is dropped:
+ *      there is no `shell.openExternal`-for-localhost IPC bridge — see report §3.)
+ *   2. tri-state copy surface — `starting` / `crashed` / `unavailable`; the
+ *      `unavailable` state MUST render L1's 3-step install guidance.
+ *   3. subscribe to `window.api.workspace.onState` and mirror the state into
+ *      `session.workspaces[root]`.
+ *   4. the tab title (project dir name) is owned by OutputPanel; this component
+ *      exposes `workspaceRootBasename` for reuse.
+ *
+ * Copy rule: EVERY user-visible string goes through i18n (`t(locale, …)`).
+ * No Chinese literals are hardcoded here — the selfcheck greps for them.
+ */
+
+// ── Pure helpers (extracted so the plain-node selfcheck can prove them) ──────
+
+type WorkspaceStatus = WorkspaceState['status']
+
+/** Basename of a project root (Windows or POSIX separator tolerant). */
+export function workspaceRootBasename(root: string): string {
+  const trimmed = root.replace(/[\\/]+$/, '')
+  const idx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  return idx >= 0 ? trimmed.slice(idx + 1) : trimmed
+}
+
+/** The statuses whose body MUST render the install guidance.
+ *  `toolchainMissing` (probe said no usable node/npm) forces it too: an `open` that fails the
+ *  toolchain probe never produces a `ready` mirror, and the user still needs the 3 steps. */
+export function showsInstallGuidance(status: WorkspaceStatus, toolchainMissing = false): boolean {
+  return status === 'unavailable' || toolchainMissing
+}
+
+/** The statuses that render a blocking message surface (vs. the live view). */
+export function showsStatusSurface(status: WorkspaceStatus): boolean {
+  return status === 'starting' || status === 'crashed' || status === 'unavailable'
+}
+
+/** Extract the numbered install steps from the localized guidance body.
+ *  Used so the "3 steps" requirement is explicit AND localized. */
+export function splitInstallSteps(body: string): string[] {
+  return body
+    .split('\n')
+    .filter((line) => /^\s*\d+\)/.test(line))
+    .map((line) => line.trim())
+}
+
+/** i18n key for a status pill label. */
+export function workspaceStatusKey(status: WorkspaceStatus): string {
+  switch (status) {
+    case 'probing':
+      return 'output.workspace.statusProbing'
+    case 'starting':
+      return 'output.workspace.statusStarting'
+    case 'ready':
+      return 'output.workspace.statusReady'
+    case 'crashed':
+      return 'output.workspace.statusCrashed'
+    case 'stopped':
+      return 'output.workspace.statusStopped'
+    case 'unavailable':
+    default:
+      return 'output.workspace.statusUnavailable'
+  }
+}
+
+// ── Styles ───────────────────────────────────────────────────────────────────
+
+const rootStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  height: '100%',
+  overflow: 'hidden',
+}
+
+const toolbarStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 8,
+  padding: '4px 8px',
+  flexShrink: 0,
+  minWidth: 0,
+  fontSize: 12,
+}
+
+const pillStyle: CSSProperties = {
+  borderRadius: 10,
+  padding: '0 8px',
+  lineHeight: '18px',
+  fontSize: 11,
+  border: '1px solid var(--ft-border, #d9d9d9)',
+  flexShrink: 0,
+}
+
+const containerStyle: CSSProperties = {
+  flex: 1,
+  position: 'relative',
+  minWidth: 0,
+  minHeight: 0,
+  overflow: 'hidden',
+  background: '#fff',
+  // The native WebContentsView sits in this rect; clicks must fall through.
+  pointerEvents: 'none',
+}
+
+const surfaceStyle: CSSProperties = {
+  position: 'absolute',
+  inset: 0,
+  padding: 20,
+  overflow: 'auto',
+  background: 'var(--ft-bg, #fff)',
+  color: 'inherit',
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 12,
+  pointerEvents: 'auto',
+}
+
+export default function WorkspacePanel({ root }: { root: string }): JSX.Element {
+  const { store, dispatch } = useSession()
+  const { settings } = useSettings()
+  const { locale } = settings
+  const { message: msg } = App.useApp()
+
+  const sessionId = store.activeSessionId
+  const containerRef = useRef<HTMLDivElement | null>(null)
+
+  const session = store.sessions.find((s) => s.id === sessionId)
+  const mirror = session?.workspaces?.[root]
+  const [probe, setProbe] = useState<WorkspaceProbeResult | null>(null)
+  const [exporting, setExporting] = useState<'pdf' | 'pptx' | null>(null)
+
+  const status: WorkspaceStatus = mirror?.status ?? 'starting'
+  const port = mirror?.port
+  const toolchainMissing = probe?.ok === false
+  const showSurface = showsStatusSurface(status) || showsInstallGuidance(status, toolchainMissing)
+  const tabId = mirror?.tabId
+
+  // ── Mirror `workspace:state` pushes into session.workspaces[root] ──
+  useEffect(() => {
+    if (!sessionId) return
+    let active = true
+    const unsub = window.api.workspace.onState((next) => {
+      if (!active) return
+      if (!next || next.root !== root) return
+      dispatch({
+        type: 'ui/updateWorkspaceState',
+        sessionId,
+        root,
+        status: next.status,
+        ...(next.port !== undefined ? { port: next.port } : {}),
+        ...(next.url !== undefined ? { url: next.url } : {}),
+        ...(next.tabId !== undefined ? { tabId: next.tabId } : {}),
+      })
+    })
+    return () => {
+      active = false
+      unsub()
+    }
+  }, [sessionId, root, dispatch])
+
+  // ── One-shot probe so `unavailable` can show L1's install guidance ──
+  useEffect(() => {
+    if (!sessionId) return
+    let active = true
+    void window.api.workspace.probe({ sessionId }).then((res) => {
+      if (!active) return
+      if (res.ok && res.value) setProbe(res.value)
+    })
+    return () => {
+      active = false
+    }
+  }, [sessionId])
+
+  // ── Native view bounds (window coordinates; hidden while a surface shows) ──
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el || !sessionId || !tabId) return
+    const report = () => {
+      const r = el.getBoundingClientRect()
+      void window.api.browser.setBounds({
+        tabId,
+        x: Math.round(r.x),
+        y: Math.round(r.y),
+        width: showSurface ? 0 : Math.round(r.width),
+        height: showSurface ? 0 : Math.round(r.height),
+      })
+    }
+    const ro = new ResizeObserver(report)
+    ro.observe(el)
+    report()
+    return () => {
+      ro.disconnect()
+      void window.api.browser.setBounds({ tabId, x: 0, y: 0, width: 0, height: 0 })
+    }
+  }, [sessionId, tabId, showSurface])
+
+  const onRestart = async () => {
+    if (!sessionId) return
+    const res = await window.api.workspace.open({ sessionId, path: root, focus: true })
+    if (!res.ok) msg.warning(res.message || t(locale, 'chat.unknownError'))
+  }
+
+  /** L6b: the workspace page is exported by MAIN (measure → pptx / print → pdf); this only asks. */
+  const onExport = async (format: 'pdf' | 'pptx') => {
+    if (!sessionId) return
+    setExporting(format)
+    try {
+      const res = await window.api.workspace.export({ sessionId, root, format })
+      if (res.ok) msg.success(res.value?.savedPath ?? '')
+      else msg.error(res.message || t(locale, 'chat.unknownError'))
+    } catch (err) {
+      msg.error(err instanceof Error ? err.message : t(locale, 'chat.unknownError'))
+    } finally {
+      setExporting(null)
+    }
+  }
+
+  const installBody = useMemo(
+    () => t(locale, 'output.workspace.missingToolchainBody', { docs: probe?.installHint?.docsUrl ?? '' }),
+    [locale, probe],
+  )
+
+  const copyInstallCmd = async () => {
+    try {
+      await navigator.clipboard.writeText(installBody)
+      msg.success(t(locale, 'output.workspace.copyInstallCmd'))
+    } catch {
+      msg.warning(t(locale, 'chat.unknownError'))
+    }
+  }
+
+  return (
+    <div style={rootStyle}>
+      <div style={toolbarStyle}>
+        <FolderOpenOutlined />
+        <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {workspaceRootBasename(root)}
+        </span>
+        {port ? (
+          <span style={{ opacity: 0.7 }}>127.0.0.1:{port}</span>
+        ) : (
+          <span style={{ opacity: 0.7 }}>{t(locale, 'output.workspace.title')}</span>
+        )}
+        <span style={pillStyle}>{t(locale, workspaceStatusKey(status))}</span>
+        <span style={{ flex: 1 }} />
+        <Space size={4}>
+          <Button
+            size="small"
+            loading={exporting === 'pdf'}
+            disabled={!sessionId || showSurface || exporting !== null}
+            onClick={() => void onExport('pdf')}
+            title={t(locale, 'output.workspace.exportPdf')}
+          >
+            {t(locale, 'output.workspace.exportPdf')}
+          </Button>
+          <Button
+            size="small"
+            loading={exporting === 'pptx'}
+            disabled={!sessionId || showSurface || exporting !== null}
+            onClick={() => void onExport('pptx')}
+            title={t(locale, 'output.workspace.exportPptx')}
+          >
+            {t(locale, 'output.workspace.exportPptx')}
+          </Button>
+          <Button
+            size="small"
+            type="text"
+            icon={<ReloadOutlined />}
+            onClick={() => void onRestart()}
+            title={t(locale, 'output.workspace.restart')}
+            aria-label={t(locale, 'output.workspace.restart')}
+          />
+        </Space>
+      </div>
+
+      <div ref={containerRef} style={containerStyle}>
+        {showSurface && (
+          <div style={surfaceStyle}>
+            {showsInstallGuidance(status, toolchainMissing) ? (
+              <>
+                <div style={{ fontSize: 15, fontWeight: 600 }}>
+                  {t(locale, 'output.workspace.missingToolchain')}
+                </div>
+                <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>
+                  {t(locale, 'output.workspace.missingToolchainBody', { docs: probe?.installHint?.docsUrl ?? '' })}
+                </div>
+                <Space>
+                  <Button size="small" onClick={() => void copyInstallCmd()}>
+                    {t(locale, 'output.workspace.copyInstallCmd')}
+                  </Button>
+                  <Tooltip title={probe?.installHint?.docsUrl ?? ''}>
+                    <Button
+                      size="small"
+                      type="link"
+                      href={probe?.installHint?.docsUrl ?? 'https://open-slide.dev/docs'}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {t(locale, 'output.workspace.docsLink')}
+                    </Button>
+                  </Tooltip>
+                </Space>
+              </>
+            ) : status === 'crashed' ? (
+              <>
+                <div style={{ fontSize: 15, fontWeight: 600 }}>{t(locale, 'output.workspace.statusCrashed')}</div>
+                <div>{mirror?.url ?? ''}</div>
+              </>
+            ) : (
+              <div style={{ fontSize: 15, fontWeight: 600 }}>{t(locale, 'output.workspace.statusStarting')}</div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

@@ -1,18 +1,19 @@
 // importRouting.ts — pure decision table for Office → native SoR
 // No fs / no electron import. Keep table exhaustive + mutation-testable.
 //
-// `.xlsx/.xls` target 'sheet' (keep every worksheet). `.docx`→markdown / `.pptx`→html unchanged.
+// `.xlsx/.xls` target 'sheet' (keep every worksheet). `.docx`→markdown unchanged; `.pptx/.ppt` now
+// target 'workspace' (an editable open-slide project page, `via: convertPptxToWorkspace`).
 // NOTE for callers: target 'sheet' is fulfilled by convertXlsxToSheets (full SheetModel);
 // convertXlsxToCsv (first worksheet only) is kept for callers that only take CSV text.
 //
 // P1-D2: the legacy OLE rows (`.doc/.xls/.ppt`) carry `legacyTo` — the OOXML sibling the engine must
 // normalize them to BEFORE any parser runs. They are NOT parsed directly: the OLE container is not a
-// zip, so `convertToMd` / `convertXlsxToSheets` / `convertPptxToHtml` cannot read them, and the
+// zip, so `convertToMd` / `convertXlsxToSheets` / `convertPptxToWorkspace` cannot read them, and the
 // engine's own `→txt`/`→csv` is deliberately not used (see `legacyConvert.ts` header). Keeping the
 // mapping in this fs-free table means the decision is exhaustively mutation-testable without loading
 // the engine module.
 
-export type ImportTarget = 'markdown' | 'csv' | 'sheet' | 'html' | 'passthrough'
+export type ImportTarget = 'markdown' | 'csv' | 'sheet' | 'html' | 'workspace' | 'passthrough'
 
 export type ImportRoute = {
   ext: string          // normalized lower ext with dot, e.g. ".docx"
@@ -51,8 +52,11 @@ const TABLE: Record<string, TableRow> = {
   '.xlsx': { target: 'sheet', office: true, via: 'convertSpreadsheet' },
   '.xls':  { target: 'sheet', office: true, via: 'convertSpreadsheet', legacyTo: '.xlsx' },
   '.csv':  { target: 'csv', office: false, via: null },
-  '.pptx': { target: 'html', office: true, via: 'convertDeck' },
-  '.ppt':  { target: 'html', office: true, via: 'convertDeck', legacyTo: '.pptx' },
+  // `.pptx/.ppt` → an editable open-slide project page (`slides/<id>/index.tsx`), NOT the retired
+  // single-file deck html. `.ppt` is engine-normalized to `.pptx` first (`legacyTo`), then converted.
+  // `office: true` keeps the original bytes (the engine PDF road + the user's own file).
+  '.pptx': { target: 'workspace', office: true, via: 'convertPptxToWorkspace' },
+  '.ppt':  { target: 'workspace', office: true, via: 'convertPptxToWorkspace', legacyTo: '.pptx' },
   // .wps (WPS Office's default format) is Office-ish but NOT readable by the bundled engine. It is
   // deliberately `office: false` so nothing ever deletes the user's original — the conversion can
   // only ever fail, and a failed conversion must keep the file.
@@ -118,7 +122,7 @@ export type ImportResultInfo = {
 
 export function importResultMessage(info: ImportResultInfo): string {
   if (!info.converted) return info.reason ?? ''
-  const map: Record<string, string> = { markdown: 'Markdown', csv: 'CSV', sheet: '表格', html: 'HTML' }
+  const map: Record<string, string> = { markdown: 'Markdown', csv: 'CSV', sheet: '表格', html: 'HTML', workspace: '幻灯片工程' }
   const to = info.convertedTo ? (map[info.convertedTo] ?? info.convertedTo) : ''
   // 2026-10-01: never "原件已删除" — imports keep the original. An Office import additionally keeps a
   // copy under artifacts/ so exporting a PDF can re-render the ORIGINAL layout with the engine.

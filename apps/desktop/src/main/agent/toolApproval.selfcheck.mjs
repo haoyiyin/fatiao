@@ -298,9 +298,6 @@ check('跳过 writes one audit row per run', skipLogged)
 
   const ai = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt', toolName: 'artifact_import', args: { path: 'deliverable.pptx' } })
   check('allowlist(a): artifact.import of a session-cwd file is allowed', ai.allow && ai.source === 'routine')
-  const deck = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt', toolName: 'bash',
-    args: { command: 'python /opt/Fatiao/agent/skills/fatiao-slides/scripts/deck.py lint' } })
-  check('allowlist(a): bundled deck.py lint is allowed', deck.allow && deck.source === 'routine')
 
   // (b) a non-match fails closed with the anti-circumvention text.
   __resetApprovalState()
@@ -326,8 +323,8 @@ check('跳过 writes one audit row per run', skipLogged)
     ['path-prefixed binary', { command: './ls -la' }],
     ['vcs command', { command: 'git status' }],
     ['&& chain', { command: 'ls && rm -rf x' }],
-    ['write subcommand', { command: 'python /opt/Fatiao/agent/skills/fatiao-slides/scripts/deck.py scaffold --out x' }],
-    ['unpinned deck.py', { command: 'python ./deck.py lint' }],
+    ['write subcommand', { command: 'python ./script.py scaffold --out x' }],
+    ['bare interpreter', { command: 'python ./script.py lint' }],
   ]
   for (const [name, args] of corners) {
     const d = await decideToolCall({ sessionId: 's-lt', runId: 'r-lt-corners', toolName: 'bash', args })

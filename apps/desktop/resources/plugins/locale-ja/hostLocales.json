@@ -356,6 +356,23 @@
     "chat.project": "Project folder",
     "chat.projectNone": "None",
     "chat.projectPick": "Choose folder…",
-    "chat.projectLocked": "Project folder cannot be changed now"
+    "chat.projectLocked": "Project folder cannot be changed now",
+    "output.workspace.missingToolchain": "ワークスペースを利用できません",
+    "output.workspace.missingToolchainBody": "このマシンに Node.js がインストールされていません。スライドのワークスペースには必要です。3ステップ:\n1) Node.js ≥ 20.19（または ≥ 22.12）をインストール: https://nodejs.org/ （または winget install OpenJS.NodeJS）\n2) セッションフォルダに open-slide プロジェクトを作成: npx @open-slide/cli init <プロジェクトディレクトリ>\n3) 依存関係をインストール: cd <プロジェクトディレクトリ> && npm install\n完了したらここに戻り、プロジェクトカードをもう一度クリックしてください。「open-slide」スキルに詳しい手順があります。ドキュメント: {docs}",
+    "output.workspace.docsLink": "ドキュメントを見る",
+    "output.workspace.copyInstallCmd": "インストールコマンドをコピー",
+    "output.workspace.title": "スライドワークスペース",
+    "output.workspace.statusProbing": "環境を確認中…",
+    "output.workspace.statusStarting": "起動中…",
+    "output.workspace.statusReady": "準備完了",
+    "output.workspace.statusCrashed": "起動に失敗しました",
+    "output.workspace.statusStopped": "停止しました",
+    "output.workspace.statusUnavailable": "利用不可",
+    "output.workspace.restart": "再起動",
+    "output.workspace.notAProject": "このパスは open-slide プロジェクトではありません",
+    "output.workspace.unsupportedArtifact": "旧形式のスライド成果物（単一ファイルの HTML/deck）は新しいエディタではサポートされません。ワークスペースで再生成してください",
+    "output.workspace.openInBrowser": "システムのブラウザで開く",
+    "output.workspace.exportPdf": "PDF を書き出す",
+    "output.workspace.exportPptx": "PPTX を書き出す"
   }
 }

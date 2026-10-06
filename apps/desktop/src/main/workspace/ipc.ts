@@ -1,0 +1,442 @@
+/**
+ * workspace/ipc.ts — Lane L3: the `workspace:*` IPC orchestration.
+ *
+ * This module wires the renderer-facing channels to the pieces built by the
+ * other lanes: L1's toolchain probe, L2's dev-server/registry, the existing
+ * `browserViewHost` tab pool, and L3's pure `decideOpen` routing table.
+ *
+ * ⚠️ This file imports `electron`, so it CANNOT be imported by a plain-node
+ * selfcheck. All pure logic that a selfcheck must cover lives in
+ * `./openRouting.ts` (+ the frozen `./protocol.ts`), which
+ * `openRouting.selfcheck.mjs` exercises directly.
+ *
+ * It is deliberately NOT wired into `apps/desktop/src/main/index.ts` (out of
+ * this lane's ownership): the integration owner calls
+ *   `registerWorkspaceIpc(() => mainWindow)`
+ * exactly like `registerBrowserIpc`. See the lane report §3.
+ *
+ * Channel shapes (frozen by `protocol.WORKSPACE_CHANNELS`):
+ *   workspace:probe    ({ sessionId })              → Result<ProbeResult>
+ *   workspace:open     ({ sessionId, path, focus? })→ Result<WorkspaceState>
+ *   workspace:close    ({ sessionId, path })        → Result<undefined>
+ *   workspace:getState ({ sessionId })              → Result<WorkspaceState | null>
+ *   workspace:state    (push, main → renderer)      → WorkspaceState (same shape as browser:state)
+ *
+ * `openWorkspace(sessionId, path, opts)` is exported for L4's agent/deck tool
+ * path; it performs the SAME ordered orchestration as the `workspace:open`
+ * handler (jail → decideOpen → probe → registry → tab).
+ */
+
+import { app, ipcMain, BrowserWindow } from 'electron'
+import { existsSync, statSync } from 'fs'
+import { basename, resolve, sep } from 'path'
+import { z } from 'zod'
+import { isTrustedSender } from '../agentIpc'
+import { browserViewHost } from '../browser/browserViewHost'
+import { getWebContents } from '../browser/browserTabPool'
+import { writeFileAtomicSync } from '../artifact/writeAtomic'
+import { exportWorkspacePdf, exportWorkspacePptx } from '../artifact/workspaceExport'
+import { resolveSessionCwd } from '../session/store'
+import {
+  WORKSPACE_CHANNELS,
+  WorkspaceErrorCode,
+  type ProbeResult,
+  type Result,
+  type WorkspaceState,
+} from './protocol'
+import { decideOpen } from './openRouting'
+import { defaultProbeDeps, probeToolchain } from './toolchain'
+import { registerWorkspaceQuitCleanup, workspaceRegistry, registryKey } from './registry'
+import { defaultDevServerDeps, type WorkspaceDevServer } from './devServer'
+
+// ── Result envelope (mirrors browser/ipc.ts) ─────────────────────────────────
+type Ok<T> = { ok: true; value: T }
+type Err = { ok: false; message: string; fatiaoCode?: string }
+
+function success<T>(value: T): Ok<T> {
+  return { ok: true, value }
+}
+function failure(message: string, fatiaoCode?: string): Err {
+  return fatiaoCode ? { ok: false, message, fatiaoCode } : { ok: false, message }
+}
+
+function formatZodError(err: z.ZodError): string {
+  return (err.issues as { path: PropertyKey[]; message: string }[])
+    .map((e) => `${e.path.join('.')}: ${e.message}`)
+    .join('; ')
+}
+
+// ── Module state ─────────────────────────────────────────────────────────────
+let getMainWindow: (() => BrowserWindow | null) | null = null
+
+/**
+ * `workspace:export` (Lane L6b). Spelled out instead of read from the frozen
+ * `protocol.WORKSPACE_CHANNELS`, which this lane may not edit (see report §3): the table has no
+ * export key yet. Same string in `preload/index.ts`.
+ */
+const WORKSPACE_EXPORT_CHANNEL = 'workspace:export'
+
+/** registryKey → the `browserViewHost` tab currently showing that project. */
+const tabByKey = new Map<string, string>()
+/** registryKey → last URL we navigated the tab to (avoid needless reloads). */
+const urlByKey = new Map<string, string>()
+/** registryKey → `devServer.onState` unsubscribe. */
+const unsubByKey = new Map<string, () => void>()
+
+function keyOf(sessionId: string, root: string): string {
+  return registryKey(sessionId, root)
+}
+
+function sendState(state: WorkspaceState): void {
+  const wnd = getMainWindow?.()
+  if (wnd && !wnd.isDestroyed()) {
+    wnd.webContents.send(WORKSPACE_CHANNELS.state, state)
+  }
+}
+
+/** Build the renderer-facing state for a root, decorating the dev-server state
+ *  with the tab id this module owns (the dev server itself knows no tab). */
+function stateFor(
+  sessionId: string,
+  root: string,
+  server: WorkspaceDevServer | undefined,
+): WorkspaceState | null {
+  const base = server?.getState()
+  if (!base) return null
+  const tabId = tabByKey.get(keyOf(sessionId, root))
+  return { ...base, ...(tabId ? { tabId } : {}) }
+}
+
+// ── Jail (session cwd) ───────────────────────────────────────────────────────
+/** dataRoot source: same as `artifact/ipc.ts`
+ *  (`process.env['FATIAO_DATA_ROOT']`, set once in `main/index.ts`). */
+function currentDataRoot(): string {
+  return process.env['FATIAO_DATA_ROOT'] ?? ''
+}
+
+function sessionCwdOf(sessionId: string): string {
+  const dr = currentDataRoot()
+  if (!dr) throw new Error('FATIAO_DATA_ROOT is not set')
+  return resolveSessionCwd(sessionId, dr)
+}
+
+/**
+ * Confine a renderer-supplied path to the session cwd. Reuses the exact policy
+ * of `main/tools/browserTools.ts:jailPath` (reject `..`-style segments, then
+ * require the resolved abs to be cwd or below it). Throws on escape.
+ */
+function jailPath(cwd: string, userPath: string): string {
+  if (userPath.split(/[\\/]/).some((seg) => /^\.{1,2}[ .]*$/.test(seg))) {
+    throw new Error(`Path escapes session cwd: ${userPath}`)
+  }
+  const abs = resolve(cwd, userPath)
+  const normCwd = resolve(cwd)
+  if (abs !== normCwd && !abs.startsWith(normCwd + sep)) {
+    throw new Error(`Path escapes session cwd: ${userPath}`)
+  }
+  return abs
+}
+
+function isDirSync(p: string): boolean {
+  try {
+    return statSync(p).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+// ── Orchestration (shared by the IPC handler and L4's openWorkspace) ─────────
+export type OpenWorkspaceOpts = {
+  /** Focus the tab after opening (default true — opening implies showing). */
+  focus?: boolean
+  /**
+   * Source artifact format, when the caller knows it. Additive optional field
+   * (the frozen signature only promises `focus`); it lets `decideOpen` flag a
+   * legacy single-file `deck`/`html` artifact as unsupported.
+   */
+  format?: string
+}
+
+/**
+ * The full open pipeline, in the frozen order:
+ *  1. jail `path` inside the session cwd (escape → reject),
+ *  2. `decideOpen` (update the routing table),
+ *  3. probe the toolchain FIRST — a miss returns `E_WORKSPACE_TOOLCHAIN_MISSING`
+ *     with NO spawn and NO tab,
+ *  4. get-or-create the dev server and `ensure()` it,
+ *  5. create-or-navigate ONE tab in the shared `browserViewHost` pool,
+ *  6. subscribe to `devServer.onState` so a restart (possibly a new port)
+ *     re-points the SAME tab at the new URL.
+ */
+export async function openWorkspace(
+  sessionId: string,
+  path: string,
+  opts: OpenWorkspaceOpts = {},
+): Promise<Result<WorkspaceState>> {
+  // (1) jail — the caller for L4 passes an already-jailed path, but the IPC
+  //     entry must jail too (renderer-supplied paths are untrusted).
+  let jailAbs: string
+  try {
+    jailAbs = jailPath(sessionCwdOf(sessionId), path)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    return failure(message, WorkspaceErrorCode.NOT_A_PROJECT)
+  }
+
+  // (2) routing decision.
+  const decision = decideOpen(jailAbs, opts.format, (p) => existsSync(p), { isDir: isDirSync })
+  if (decision.kind === 'unsupported') {
+    return failure(decision.message, decision.fatiaoCode)
+  }
+  if (decision.kind === 'reject' || decision.kind === 'jail') {
+    return failure(decision.message, WorkspaceErrorCode.NOT_A_PROJECT)
+  }
+  if (decision.kind === 'file') {
+    // openWorkspace is only meaningfully called once a project is confirmed
+    // (L4 pre-checks with `decideOpen`). A plain FILE has no workspace to open:
+    // report NOT_A_PROJECT rather than silently inventing a tab. L4 keeps its
+    // own `shell.openPath` path for genuine files.
+    return failure(`Not an open-slide project: ${decision.abs}`, WorkspaceErrorCode.NOT_A_PROJECT)
+  }
+
+  const root = decision.root
+  const key = keyOf(sessionId, root)
+
+  // (3) probe FIRST — never spawn on a missing toolchain.
+  const probe = probeToolchain(defaultProbeDeps())
+  if (!probe.ok) {
+    const message = probe.reason ? `toolchain missing (${probe.reason})` : 'toolchain missing'
+    const unavailable: WorkspaceState = {
+      sessionId,
+      root,
+      status: 'unavailable',
+      lastError: { message, fatiaoCode: WorkspaceErrorCode.TOOLCHAIN_MISSING },
+      ...(tabByKey.get(key) ? { tabId: tabByKey.get(key) as string } : {}),
+      restarts: 0,
+    }
+    sendState(unavailable)
+    return failure(message, WorkspaceErrorCode.TOOLCHAIN_MISSING)
+  }
+
+  // (4) get-or-create + ensure the dev server. Pass deps explicitly so
+  // `openWorkspace` also works when called by L4 before `registerWorkspaceIpc`
+  // (the registry returns an existing server early, so this is cheap).
+  const server = workspaceRegistry.getOrCreate(sessionId, root, defaultDevServerDeps())
+  sendState({ sessionId, root, status: 'starting', restarts: 0, ...(tabByKey.get(key) ? { tabId: tabByKey.get(key) as string } : {}) })
+
+  const ensured = await server.ensure(root)
+  if (!ensured.ok) {
+    const failed: WorkspaceState = {
+      ...server.getState(),
+      ...(tabByKey.get(key) ? { tabId: tabByKey.get(key) as string } : {}),
+    }
+    sendState(failed)
+    return failure(ensured.message, ensured.fatiaoCode)
+  }
+
+  const url = ensured.value.url
+  if (!url) {
+    return failure('dev server reported no URL', WorkspaceErrorCode.SPAWN_FAILED)
+  }
+
+  // (5) ONE tab per project: navigate the existing tab, else create.
+  const existingTabId = tabByKey.get(key)
+  let tabId: string
+  if (existingTabId) {
+    const nav = browserViewHost.navigateTab(existingTabId, url)
+    if (!nav.ok) {
+      // Tab vanished under us (window closed / agent destroyed it) → recreate.
+      tabByKey.delete(key)
+      const created = browserViewHost.createTab(url)
+      if (!created.ok) return failure(created.message, created.fatiaoCode)
+      tabId = created.tabId
+      tabByKey.set(key, tabId)
+    } else {
+      tabId = existingTabId
+    }
+  } else {
+    const created = browserViewHost.createTab(url)
+    if (!created.ok) return failure(created.message, created.fatiaoCode)
+    tabId = created.tabId
+    tabByKey.set(key, tabId)
+  }
+  urlByKey.set(key, url)
+
+  // (6) dev-server state → re-point the SAME tab on restart/new port.
+  if (!unsubByKey.has(key)) {
+    const unsub = server.onState((state) => {
+      const boundTab = tabByKey.get(key)
+      if (boundTab && state.status === 'ready' && state.url && urlByKey.get(key) !== state.url) {
+        // Restart with a new port: navigate, never recreate the tab.
+        browserViewHost.navigateTab(boundTab, state.url)
+        urlByKey.set(key, state.url)
+      }
+      sendState({ ...state, ...(boundTab ? { tabId: boundTab } : {}) })
+    })
+    unsubByKey.set(key, unsub)
+  }
+
+  if (opts.focus !== false) {
+    browserViewHost.focusTab(tabId)
+  }
+
+  const state: WorkspaceState = { ...ensured.value, tabId }
+  sendState(state)
+  return success(state)
+}
+
+/** Stop the dev server + drop the tab for one project. */
+async function closeWorkspace(sessionId: string, path: string): Promise<Result<undefined>> {
+  let jailAbs: string
+  try {
+    jailAbs = jailPath(sessionCwdOf(sessionId), path)
+  } catch (err) {
+    return failure(err instanceof Error ? err.message : String(err), WorkspaceErrorCode.NOT_A_PROJECT)
+  }
+  const decision = decideOpen(jailAbs, undefined, (p) => existsSync(p), { isDir: isDirSync })
+  // Closing is best-effort on a path that may no longer resolve to a project:
+  // fall back to the jailed path's own project walk result.
+  const root = decision.kind === 'workspace' ? decision.root : jailAbs
+  const key = keyOf(sessionId, root)
+
+  const tabId = tabByKey.get(key)
+  if (tabId) {
+    browserViewHost.destroyTab(tabId)
+    tabByKey.delete(key)
+  }
+  urlByKey.delete(key)
+  const unsub = unsubByKey.get(key)
+  if (unsub) {
+    unsub()
+    unsubByKey.delete(key)
+  }
+  await workspaceRegistry.stop(sessionId, root)
+  const stopped: WorkspaceState = {
+    sessionId,
+    root,
+    status: 'stopped',
+    restarts: 0,
+  }
+  sendState(stopped)
+  return success(undefined)
+}
+
+// ── IPC registration ─────────────────────────────────────────────────────────
+export function registerWorkspaceIpc(getWin: () => BrowserWindow | null): void {
+  getMainWindow = getWin
+
+  // The registry's singleton has no deps factory by default (L2 ships it unset
+  // on purpose); wire the real dev-server deps here, the single wiring point.
+  workspaceRegistry.setDepsFactory(() => defaultDevServerDeps())
+
+  // Quit cleanup lives in L2's registry; this is its single wiring point.
+  registerWorkspaceQuitCleanup(app)
+
+  const ProbeParams = z.object({ sessionId: z.string().min(1) })
+  const OpenParams = z.object({
+    sessionId: z.string().min(1),
+    path: z.string().min(1),
+    focus: z.boolean().optional(),
+  })
+  const CloseParams = z.object({
+    sessionId: z.string().min(1),
+    path: z.string().min(1),
+  })
+
+  function trusted(e: Electron.IpcMainInvokeEvent): boolean {
+    return isTrustedSender(e.senderFrame ?? e.sender, getMainWindow?.()?.webContents)
+  }
+
+  ipcMain.handle(WORKSPACE_CHANNELS.probe, async (e, params: unknown): Promise<Result<ProbeResult>> => {
+    if (!trusted(e)) return failure('Untrusted sender')
+    try {
+      const parsed = ProbeParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      return success(probeToolchain(defaultProbeDeps()))
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  ipcMain.handle(WORKSPACE_CHANNELS.open, async (e, params: unknown): Promise<Result<WorkspaceState>> => {
+    if (!trusted(e)) return failure('Untrusted sender')
+    try {
+      const parsed = OpenParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      return await openWorkspace(parsed.data.sessionId, parsed.data.path, { focus: parsed.data.focus })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  ipcMain.handle(WORKSPACE_CHANNELS.close, async (e, params: unknown): Promise<Result<undefined>> => {
+    if (!trusted(e)) return failure('Untrusted sender')
+    try {
+      const parsed = CloseParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      return await closeWorkspace(parsed.data.sessionId, parsed.data.path)
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  ipcMain.handle(WORKSPACE_CHANNELS.getState, async (e, params: unknown): Promise<Result<WorkspaceState | null>> => {
+    if (!trusted(e)) return failure('Untrusted sender')
+    try {
+      const parsed = ProbeParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      const roots = workspaceRegistry
+        .getAll()
+        .filter((s) => s.sessionId === parsed.data.sessionId)
+      if (roots.length === 0) return success(null)
+      // Prefer the ready/running entry for this session.
+      const chosen = roots.find((s) => s.status === 'ready') ?? roots[0]
+      const server = workspaceRegistry.get(chosen.sessionId, chosen.root)
+      return success(stateFor(chosen.sessionId, chosen.root, server))
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── workspace:export (Lane L6b) — the LIVE workspace page → pptx/pdf on disk ──
+  // Path policy mirrors the open/close handlers: jail the renderer-supplied root inside the
+  // session cwd, then take the tab THIS module bound to that (sessionId, root). No new artifact
+  // channel, no `shell.openPath` (L4's job) — we only write the file and report its abs path.
+  const ExportParams = z.object({
+    sessionId: z.string().min(1),
+    root: z.string().min(1),
+    format: z.enum(['pptx', 'pdf']),
+  })
+
+  ipcMain.handle(WORKSPACE_EXPORT_CHANNEL, async (e, params: unknown): Promise<Result<{ savedPath: string }>> => {
+    if (!trusted(e)) return failure('Untrusted sender')
+    try {
+      const parsed = ExportParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      const { sessionId, format } = parsed.data
+
+      let cwd: string
+      let jailRoot: string
+      try {
+        cwd = sessionCwdOf(sessionId)
+        jailRoot = jailPath(cwd, parsed.data.root)
+      } catch (err) {
+        return failure(err instanceof Error ? err.message : String(err))
+      }
+
+      const tabId = tabByKey.get(keyOf(sessionId, jailRoot))
+      if (!tabId) return failure('This project has no open workspace tab to export.')
+      const wc = getWebContents(tabId)
+      if (!wc) return failure('The workspace tab is gone — reopen the project and try again.')
+
+      const buffer = format === 'pptx' ? await exportWorkspacePptx(wc) : await exportWorkspacePdf(wc)
+      if (!buffer || buffer.length === 0) return failure(`The ${format.toUpperCase()} export produced an empty file.`)
+
+      const savedPath = resolve(cwd, `${basename(jailRoot)}.${format}`)
+      writeFileAtomicSync(savedPath, buffer)
+      return success({ savedPath })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+}

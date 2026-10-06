@@ -1,12 +1,13 @@
 import { useMemo, useRef } from 'react'
 import { App, Button, Empty } from 'antd'
-import { ExpandOutlined, CompressOutlined, MenuFoldOutlined, GlobalOutlined } from '@ant-design/icons'
+import { ExpandOutlined, CompressOutlined, MenuFoldOutlined, GlobalOutlined, FolderOpenOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { Artifact } from '../types/session'
 import ArtifactEditorShell from './editors/ArtifactEditorShell'
 import BrowserPanel from './BrowserPanel'
+import WorkspacePanel, { workspaceRootBasename } from './WorkspacePanel'
 import { getFormatIcon } from './FormatGlyph'
 import { displayArtifactTitle } from './formats'
 
@@ -28,7 +29,9 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
 
   const activeArtifactId: string | null = session?.activeArtifactId ?? null
   const activeBrowserTabId: string | null = session?.activeBrowserTabId ?? null
+  const activeWorkspaceRoot: string | null = session?.activeWorkspaceRoot ?? null
   const browserTabs = session?.openedBrowserTabs ?? []
+  const workspaces = session?.workspaces ?? {}
   const setActiveArtifactId = (id: string | null) => {
     if (!store.activeSessionId) return
     if (id) {
@@ -45,13 +48,14 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
   }, [session])
 
   // Single ordered tab list (left-to-right by open order). Reconstruct artifacts-then-
-  // browsers if workspaceTabOrder is missing (legacy mid-run state). Stale ids skipped at render.
-  const tabOrder: { kind: 'artifact' | 'browser'; id: string }[] =
+  // browsers-then-workspaces if workspaceTabOrder is missing (legacy mid-run state). Stale ids skipped at render.
+  const tabOrder: { kind: 'artifact' | 'browser' | 'workspace'; id: string }[] =
     session?.workspaceTabOrder && session.workspaceTabOrder.length > 0
       ? session.workspaceTabOrder
       : [
           ...(session?.openedArtifactIds ?? []).map((id) => ({ kind: 'artifact' as const, id })),
           ...(session?.openedBrowserTabs ?? []).map((t) => ({ kind: 'browser' as const, id: t.id })),
+          ...Object.keys(workspaces).map((id) => ({ kind: 'workspace' as const, id })),
         ]
   const artifactById = useMemo(() => {
     const m = new Map<string, Artifact>()
@@ -164,6 +168,33 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
               </button>
             )
           }
+          if (entry.kind === 'workspace') {
+            const ws = workspaces[entry.id]
+            if (!ws) return null
+            return (
+              <button
+                key={entry.id}
+                className={`ft-output-tab${activeWorkspaceRoot === entry.id ? ' ft-output-tab-active' : ''}`}
+                onClick={() => {
+                  onEnsureOpen()
+                  dispatch({ type: 'ui/selectWorkspaceTab', sessionId: store.activeSessionId as string, root: entry.id })
+                  void window.api.workspace.open({ sessionId: store.activeSessionId as string, path: entry.id, focus: true })
+                }}
+              >
+                <span className="ft-output-tab-icon"><FolderOpenOutlined /></span>
+                <span className="ft-output-tab-label">{workspaceRootBasename(entry.id) || t(locale, 'output.workspace.title')}</span>
+                <span className="ft-output-tab-close" role="button"
+                  title={t(locale, 'output.browserClose')}
+                  aria-label={t(locale, 'output.browserClose')}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void window.api.workspace.close({ sessionId: store.activeSessionId as string, path: entry.id })
+                    dispatch({ type: 'ui/closeWorkspaceTab', sessionId: store.activeSessionId as string, root: entry.id })
+                  }}
+                >×</span>
+              </button>
+            )
+          }
           const tab = browserById.get(entry.id)
           if (!tab) return null
           return (
@@ -193,7 +224,9 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
       </div>
       )}
       <div className="ft-output-body">
-        {activeBrowserTabId ? (
+        {activeWorkspaceRoot ? (
+          <WorkspacePanel key={activeWorkspaceRoot} root={activeWorkspaceRoot} />
+        ) : activeBrowserTabId ? (
           <BrowserPanel key={activeBrowserTabId} tabId={activeBrowserTabId} />
         ) : activeArtifactId ? (
           <ArtifactEditorShell

@@ -88,24 +88,11 @@ function seedFamily(root, slug, cap, tools) {
   )
 }
 
-// Seed the ENABLED state of a skill-declared family's owner (the deck family is
-// owned by the bundled fatiao-slides skill). The declaration itself is read from
-// the read-only bundled seed dir; only the enable/disable bit lives in the data
-// root, so seeding the skill dir + disabled.json is enough to flip the gate.
-function seedSkill(root, slug, enabled) {
-  const dir = join(root, 'agent', 'skills', slug)
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${slug}\ndescription: seed ${slug}\n---\n\nbody\n`)
-  if (!enabled) {
-    writeFileSync(join(root, 'agent', 'skills', 'disabled.json'), JSON.stringify([slug], null, 2))
-  }
-}
-
 const stage1 = STAGE1_FREE_TOOLS[0]
 
 // ── Stage matrix ──
 check(evaluateTool(stage1) === 'allow', 'stage1 → allow')
-check(STAGE1_FREE_TOOLS.length === 7, 'STAGE1_FREE_TOOLS has 7 static free tools (skill/plugin/artifact; desktop families incl. deck come from declarations)')
+check(STAGE1_FREE_TOOLS.length === 7, 'STAGE1_FREE_TOOLS has 7 static free tools (skill/plugin/artifact; desktop families come from declarations)')
 check(STAGE2_GATED_TOOLS.length === 0, 'STAGE2_GATED_TOOLS is empty (families moved to capability gates)')
 check(STAGE3_GATED_TOOLS.length === 0, 'STAGE3_GATED_TOOLS is empty (families moved to capability gates)')
 
@@ -139,9 +126,6 @@ try {
     { name: 'file.search', risk: 'none' },
     { name: 'file.grep', risk: 'none' },
   ])
-  // deck is skill-declared now: seed the bundled skill's enabled state (the
-  // declaration comes from resources/skills/fatiao-slides/tools.json).
-  seedSkill(rootA, 'fatiao-slides', true)
 
   const names = familyToolNames(rootA)
   for (const t of ['mouse.moveTo', 'browser.open', 'web.fetch', 'file.search']) {
@@ -151,7 +135,6 @@ try {
   check(names.has('browser.click'), 'familyToolNames includes browser.click')
   check(names.has('web.search'), 'familyToolNames includes web.search')
   check(names.has('file.grep'), 'familyToolNames includes file.grep')
-  check(names.has('deck.status'), 'familyToolNames includes deck.status when deck enabled')
 
   // Risk map from owner tools.json (via setBridgeDataRoot → familyRiskMap).
   setBridgeDataRoot(rootA)
@@ -167,14 +150,12 @@ try {
   check(evaluateTool('browser.open', rootA) === 'allow', 'ask × browser.open (browser enabled) → allow')
   check(evaluateTool('web.fetch', rootA) === 'allow', 'ask × web.fetch (web enabled) → allow')
   check(evaluateTool('file.search', rootA) === 'allow', 'ask × file.search (file enabled) → allow')
-  check(evaluateTool('deck.status', rootA) === 'allow', 'deck enabled → deck.status allow')
 
   const bridged = allBridgedRegistryNames(rootA)
   check(bridged.includes('mouse.moveTo'), 'allBridgedRegistryNames includes mouse.moveTo')
   check(bridged.includes('browser.open'), 'allBridgedRegistryNames includes browser.open')
   check(bridged.includes('web.fetch'), 'allBridgedRegistryNames includes web.fetch')
   check(bridged.includes('file.search'), 'allBridgedRegistryNames includes file.search')
-  check(bridged.includes('deck.status'), 'allBridgedRegistryNames includes deck.status')
   check(bridged.includes('plugin.list'), 'allBridgedRegistryNames includes plugin.list (static)')
 
   setBridgeDataRoot(undefined)
@@ -204,7 +185,6 @@ try {
     { name: 'file.search', risk: 'none' },
     { name: 'file.grep', risk: 'none' },
   ])
-  seedSkill(rootB, 'fatiao-slides', false)
 
   setPluginDisabledKey(rootB, 'windows', true)
 
@@ -212,10 +192,7 @@ try {
   check(familyToolNames(rootB).has('file.search'), 'familyToolNames still includes file.search when windows pack disabled')
   check(evaluateTool('mouse.moveTo', rootB) === 'deny', 'disabled windows pack → mouse.moveTo deny')
   check(evaluateTool('file.search', rootB) === 'allow', 'file.search still allow when windows pack disabled')
-  check(!familyToolNames(rootB).has('deck.status'), 'familyToolNames omits deck.status when fatiao-slides skill disabled')
-  check(evaluateTool('deck.status', rootB) === 'deny', 'disabled fatiao-slides skill → deck.status deny')
   check(!allBridgedRegistryNames(rootB).includes('mouse.moveTo'), 'allBridgedRegistryNames omits mouse.moveTo when windows pack disabled')
-  check(!allBridgedRegistryNames(rootB).includes('deck.status'), 'allBridgedRegistryNames omits deck.status when fatiao-slides skill disabled')
 } finally {
   rmSync(rootB, { recursive: true, force: true })
 }

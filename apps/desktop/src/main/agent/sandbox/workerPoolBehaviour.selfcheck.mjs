@@ -154,15 +154,12 @@ sessionStore.setSessionsDataRoot(DATA_ROOT)
 settingsStore.setSettingsDataRoot(DATA_ROOT)
 // The run's start payload resolves every bridged tool's schema from the host
 // registry; a bare process has none registered. Register the same set the app
-// does (core + skill + plugin + artifact.import + the host deck engine) before
-// driving the pool: bridgePolicy's stage-1 list includes deck.status/scaffold/
-// check/render/finalize, and a missing schema aborts the start payload.
+// does (core + skill + plugin + artifact.import) before driving the pool: a
+// missing schema aborts the start payload.
 const { registerCoreTools } = await import('../../tools/adapters.ts')
 const { registerArtifactImportTools } = await import('../../tools/artifactImportTools.ts')
-const { registerDeckTools } = await import('../../tools/deckTools.ts')
 registerCoreTools(() => null)
 registerArtifactImportTools()
-registerDeckTools()
 
 const SKILL_A = join(DATA_ROOT, 'skill-a')
 const SKILL_B = join(DATA_ROOT, 'skill-b')

@@ -48,7 +48,7 @@ const OFFICE_PLATFORMS = {
   wasm: 'wasm',
 }
 const ENGINE_PREFIX = '@deepseek-ai/libreoffice-kit'
-const officeRoot = argDir >= 0 ? join(root, 'office') : join(REPO, 'apps', 'desktop', 'resources', 'office')
+const officeRoot = argDir >= 0 ? join(dirname(root), 'office') : join(REPO, 'apps', 'desktop', 'resources', 'office')
 /** Hand-written engine launchers live here (not a payload platform) — see officePlatforms(). */
 const ENGINE_BIN_DIR = 'bin'
 const readFileText = (p) => readFileSync(p, 'utf8')

@@ -29,6 +29,7 @@ import { readTextPreview } from './textPreview'
 import { isTrustedSender } from '../agentIpc'
 import { readMediaFile } from './pptxMedia'
 import { CURRENT_PIPELINE_VERSION } from './officeModel'
+import { findProjectRoot } from '../workspace/protocol'
 
 // ponytail: hydrate cache avoids re-parsing same bytes on re-hydrate/fail-open retries
 // ceiling: unbounded Map; upgrade to LRU+disk when process churn or large files dominate
@@ -932,7 +933,13 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
 
   const FileIdParams = z.object({ id: z.string().min(1) })
 
-  function resolveFileArtifactAbs(doc: ArtifactDocumentType): string {
+  /**
+   * Jail a `file` artifact's `content.path` under the session cwd WITHOUT requiring it to be a
+   * regular file. Directory artifacts (the agent imported a project folder) must survive this so
+   * the workspace branch below can open them; the single-file callers keep `resolveFileArtifactAbs`,
+   * which still rejects a directory with `File not found`.
+   */
+  function jailedFileArtifactPath(doc: ArtifactDocumentType): string {
     if (doc.content.format !== 'file') {
       throw new Error('Not a file artifact')
     }
@@ -940,7 +947,11 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
     if (raw.includes('\0') || raw.startsWith('\\\\') || raw.startsWith('//')) {
       throw new Error('Invalid file path')
     }
-    const jailed = resolveArtifactPathForSession(raw, doc.sessionId)
+    return resolveArtifactPathForSession(raw, doc.sessionId)
+  }
+
+  function resolveFileArtifactAbs(doc: ArtifactDocumentType): string {
+    const jailed = jailedFileArtifactPath(doc)
     if (!existsSync(jailed) || !statSync(jailed).isFile()) {
       throw new Error('File not found')
     }
@@ -956,30 +967,104 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
     return jailed
   }
 
-  ipcMain.handle('artifact:openFile', async (_e, params: unknown): Promise<Result<{ opened: true }>> => {
+  /**
+   * L4 project-entry branch (RULING R4). A path whose own-or-ancestor chain (≤ 32 levels,
+   * already jailed to the session cwd by `jailedFileArtifactPath`) holds BOTH
+   * `open-slide.config.ts` and `slides/` is a slides PROJECT: opening it must hand off to the
+   * workbench (L3 `openWorkspace`), NEVER `shell.openPath` (which would pop Explorer for a
+   * directory).
+   *
+   * Returns `null` when the path is not a project (caller keeps the legacy single-file path).
+   * Fail-soft: the L3 module is imported DYNAMICALLY (no top-level static import of a
+   * possibly-missing sibling) and any missing module/export surfaces as a `failure()`, never a
+   * module-load crash.
+   */
+  async function tryOpenWorkspaceBranch(
+    sessionId: string,
+    abs: string,
+  ): Promise<Result<{ opened: true } | { opened: 'workspace'; tabId?: string }> | null> {
+    let root: string | null = null
     try {
-      const parsed = FileIdParams.safeParse(params)
-      if (!parsed.success) return failure(formatZodError(parsed.error))
-      const id = assertSafeArtifactId(parsed.data.id)
-      const doc = await loadArtifact(id)
-      if (!doc) return failure('产物不存在或已被删除。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
-      let abs: string
-      if (doc.content.format === 'office') {
-        abs = resolveArtifactPath(doc.content.path)
-      } else if (doc.content.format === 'file') {
-        abs = resolveFileArtifactAbs(doc)
-      } else if (typeof doc.sourcePath === 'string' && doc.sourcePath) {
-        abs = resolveOriginalBytesAbs(doc)
-      } else {
-        throw new Error('Not a file artifact')
+      root = findProjectRoot(abs, (p) => existsSync(p), {
+        isDir: (p) => {
+          try {
+            return statSync(p).isDirectory()
+          } catch {
+            return false
+          }
+        },
+      })
+    } catch {
+      root = null
+    }
+    if (!root) return null
+
+    type WorkspaceIpcModule = {
+      openWorkspace?: (
+        sid: string,
+        path: string,
+        opts?: { focus?: boolean },
+      ) => Promise<{ ok: true; value?: { tabId?: string } } | { ok: false; message?: string; fatiaoCode?: string }>
+    }
+    try {
+      // L3 owns this module; it may land after this lane. Import it lazily so a missing file
+      // can never break module load here. (ts-ignore: the sibling may not exist at typecheck time.)
+      // @ts-ignore — dynamic import of the L3 workspace IPC (fail-soft when absent)
+      const mod = (await import('../workspace/ipc')) as unknown as WorkspaceIpcModule
+      if (typeof mod.openWorkspace !== 'function') {
+        return failure(
+          '工程工作台尚未接线（workspace/ipc.ts 未导出 openWorkspace）',
+          FatiaoErrorCode.ARTIFACT_UNAVAILABLE,
+        )
       }
-      const errStr = await shell.openPath(abs)
-      if (errStr) return failure(errStr)
-      return success({ opened: true })
+      const res = await mod.openWorkspace(sessionId, root, { focus: true })
+      if (!res || res.ok !== true) {
+        const message = res && 'message' in res && res.message ? String(res.message) : '工作台打开失败'
+        const fatiaoCode = res && 'fatiaoCode' in res ? res.fatiaoCode : undefined
+        return failure(message, fatiaoCode)
+      }
+      return success({ opened: 'workspace' as const, tabId: res.value?.tabId })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
-  })
+  }
+
+  ipcMain.handle(
+    'artifact:openFile',
+    async (
+      _e,
+      params: unknown,
+    ): Promise<Result<{ opened: true } | { opened: 'workspace'; tabId?: string }>> => {
+      try {
+        const parsed = FileIdParams.safeParse(params)
+        if (!parsed.success) return failure(formatZodError(parsed.error))
+        const id = assertSafeArtifactId(parsed.data.id)
+        const doc = await loadArtifact(id)
+        if (!doc) return failure('产物不存在或已被删除。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+        let abs: string
+        if (doc.content.format === 'office') {
+          abs = resolveArtifactPath(doc.content.path)
+        } else if (doc.content.format === 'file') {
+          // L4: a `file` artifact may point at a DIRECTORY (or at a file INSIDE a slides project).
+          // Jail it without the isFile() rejection, then route a project hit to the workbench
+          // instead of `shell.openPath` (which must never be called with a directory).
+          abs = jailedFileArtifactPath(doc)
+          const workspaceResult = await tryOpenWorkspaceBranch(doc.sessionId, abs)
+          if (workspaceResult) return workspaceResult
+          if (!existsSync(abs) || !statSync(abs).isFile()) throw new Error('File not found')
+        } else if (typeof doc.sourcePath === 'string' && doc.sourcePath) {
+          abs = resolveOriginalBytesAbs(doc)
+        } else {
+          throw new Error('Not a file artifact')
+        }
+        const errStr = await shell.openPath(abs)
+        if (errStr) return failure(errStr)
+        return success({ opened: true })
+      } catch (err) {
+        return failure(err instanceof Error ? err.message : String(err))
+      }
+    },
+  )
 
   ipcMain.handle('artifact:saveFile', async (_e, params: unknown): Promise<Result<{ canceled: true } | { saved: true } | { path: string; ext: string }>> => {
     try {

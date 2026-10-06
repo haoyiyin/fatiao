@@ -34,7 +34,6 @@ export const FACTORY_SKILLS: ReadonlyArray<string> = [
   // work
   'fatiao-docs',
   'fatiao-sheets',
-  'fatiao-slides',
   'pdf',
   'ocr-and-documents',
   'document-to-action-items',
@@ -475,6 +474,22 @@ export function removeSkill(
   return { removed: true }
 }
 
+// Factory skills deleted from the catalog but possibly still on disk from an
+// older install. `removeSkill` deletes the copy AND writes the uninstalled
+// tombstone, so neither seed nor the workshop sync can revive it. Idempotent:
+// a second run finds no directory and does nothing.
+// ponytail: one hardcoded slug; grow into a list only when a second skill retires.
+const RETIRED_FACTORY_SKILLS = ['fatiao-slides'] as const
+
+export function retireRemovedFactorySkills(dataRoot: string): void {
+  const root = skillsRoot(dataRoot)
+  for (const slug of RETIRED_FACTORY_SKILLS) {
+    if (!existsSync(join(root, slug, 'SKILL.md'))) continue
+    const r = removeSkill(dataRoot, slug)
+    if (!r.removed) console.warn(`[skills] retire ${slug}:`, r.message ?? 'failed')
+  }
+}
+
 // ── Seed ──
 
 function isSkillsBundleDir(p: string): boolean {
@@ -665,6 +680,7 @@ export function seedDefaultSkills(dataRoot: string): void {
   const root = skillsRoot(dataRoot)
   mkdirSync(root, { recursive: true })
   migrateLegacyCategoriesToFlat(dataRoot)
+  retireRemovedFactorySkills(dataRoot)
 
   const source = findSeedSource()
   if (!source) {

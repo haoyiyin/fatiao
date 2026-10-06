@@ -1,0 +1,655 @@
+/**
+ * devServer.selfcheck.mjs — Lane L2 gate.
+ *
+ * Run: node apps/desktop/src/main/workspace/devServer.selfcheck.mjs
+ *
+ * Plain `node` (Node >=22 typeless ESM + type stripping). Sibling `.ts` modules
+ * are imported by their real `.ts` specifier; their extensionless relative
+ * imports (`./protocol`) are resolved by the `registerHooks` shim below (the
+ * same trick as agent/modelRequestPolicy.selfcheck.mjs — MUST exclude
+ * node_modules so packages' internal relative requires keep resolving).
+ *
+ * Everything is DI-driven with a virtual clock + fake child processes, so the
+ * 60s ready timeout / 5s stop grace / 0.5-1-2s backoff are exercised in
+ * microseconds and no real npm/open-slide is launched.
+ *
+ * Negative controls: run `FATIAO_L2_NEGCTL=r<N> node ...devServer.selfcheck.mjs`
+ * to make rule N's expectation deliberately wrong; the real assertion fires and
+ * the process exits 1 (raw failing output for the report). The default run
+ * (no env) is all-green.
+ *
+ * 11 rules:
+ *   1  port probe (prefers 5173) + argv + no forbidden flags (+ win32 wrap)
+ *   2  URL parsed from ANSI + `┃`/`|` stdout; stdout port wins
+ *   3  no duplicate spawn (concurrent ensure/start dedupe)
+ *   4  crash-restart backoff timers 500/1000/2000ms
+ *   5  RESTART_EXHAUSTED after 3 restarts (4th crash) → status 'crashed'
+ *   6  stop(): SIGTERM → 5s grace → SIGKILL
+ *   7  stopAll() over the registry
+ *   8  four terminal exit paths each kill at most once
+ *   9  probe-fail → 'unavailable' + TOOLCHAIN_MISSING + ZERO spawns
+ *   10 start timeout → SPAWN_FAILED + child killed
+ *   11 explicit-stop exit does NOT restart
+ */
+import { registerHooks } from 'node:module'
+import { EventEmitter } from 'node:events'
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const fromNodeModules = (context.parentURL ?? '').includes('/node_modules/')
+    if (
+      !fromNodeModules &&
+      (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
+    ) {
+      return nextResolve(specifier + '.ts', context)
+    }
+    return nextResolve(specifier, context)
+  },
+})
+
+const {
+  WorkspaceDevServer,
+  defaultDevServerDeps,
+  extractLocalUrl,
+  stripAnsi,
+  argvViolatesPolicy,
+  planLaunchWithExists,
+  DEFAULT_START_TIMEOUT_MS,
+  DEFAULT_RESTART_BACKOFF_MS,
+  STOP_GRACE_MS,
+} = await import('./devServer.ts')
+const { WorkspaceErrorCode, DEFAULT_DEV_PORT } = await import('./protocol.ts')
+const { WorkspaceRegistry, registryKey, registerWorkspaceQuitCleanup } = await import('./registry.ts')
+
+const NEG = process.env.FATIAO_L2_NEGCTL || ''
+
+function assert(cond, label) {
+  if (!cond) {
+    console.error('FAIL:', label)
+    process.exit(1)
+  }
+  console.log('PASS:', label)
+}
+
+/** Primitive equality. */
+function eq(rule, actual, expected) {
+  const ok = actual === expected
+  assert(ok, `${rule}: ${JSON.stringify(actual)} === ${JSON.stringify(expected)}`)
+}
+
+function deepEq(rule, actual, expected) {
+  const ok = sameStrings(actual, expected)
+  assert(ok, `${rule}: ${JSON.stringify(actual)} deep === ${JSON.stringify(expected)}`)
+}
+
+function sameStrings(a, b) {
+  return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => x === b[i])
+}
+
+const tick = () => new Promise((r) => setImmediate(r))
+async function flush(n = 4) {
+  for (let i = 0; i < n; i++) await tick()
+}
+
+// ── Virtual clock + fake child + dep harness ────────────────────────────────
+class Clock {
+  constructor() {
+    this.now = 0
+    this.timers = []
+    this.nextId = 1
+    this.setTimer = (fn, ms) => {
+      const t = { id: this.nextId++, fn, ms, at: this.now + ms, cleared: false }
+      this.timers.push(t)
+      return t
+    }
+    this.clearTimer = (t) => {
+      if (t && typeof t === 'object') t.cleared = true
+    }
+  }
+  pending() {
+    return this.timers.filter((t) => !t.cleared).sort((a, b) => a.at - b.at)
+  }
+  advance(ms) {
+    this.now += ms
+    for (;;) {
+      const due = this.pending().find((t) => t.at <= this.now)
+      if (!due) break
+      due.cleared = true
+      due.fn()
+    }
+  }
+}
+
+class FakeChild extends EventEmitter {
+  constructor(pid) {
+    super()
+    this.pid = pid
+    this.stdout = new EventEmitter()
+    this.stderr = new EventEmitter()
+    this.stdout.setEncoding = () => {}
+    this.stderr.setEncoding = () => {}
+  }
+  kill() {}
+}
+
+function buildHarness(over = {}) {
+  const clock = new Clock()
+  const spawns = []
+  const kills = []
+  const portsWanted = []
+  const warns = []
+  let nextPid = 1000
+  const deps = {
+    spawn: (cmd, args, opts) => {
+      const child = new FakeChild(nextPid++)
+      spawns.push({ cmd, args: [...args], opts, child })
+      return child
+    },
+    kill: (pid, signal) => kills.push({ pid, signal }),
+    now: () => clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    existsSync: () => false,
+    probe: async () => ({
+      ok: true,
+      node: { found: true },
+      npm: { found: true },
+      installHint: { steps: [], docsUrl: 'x', skillSlug: 'y' },
+    }),
+    findFreePort: async (pref) => {
+      portsWanted.push(pref)
+      return pref
+    },
+    platform: 'linux',
+    env: {},
+    warn: (m) => warns.push(m),
+    taskkill: (pid) => kills.push({ pid, signal: 'taskkill' }),
+    ...over,
+  }
+  return { deps, clock, spawns, kills, portsWanted, warns }
+}
+
+// `rule('rN')` before a `harness()` opts that rule into its negative control.
+let CURRENT_RULE = ''
+function rule(name) {
+  CURRENT_RULE = name
+}
+function harness(over = {}) {
+  const h = buildHarness(over)
+  if (NEG === CURRENT_RULE) falsify(NEG, h)
+  return h
+}
+
+/**
+ * Negative control: when `FATIAO_L2_NEGCTL === rule`, mutate the INJECTED deps
+ * (or the recorded observations) of that rule's harness so the system under
+ * test provably violates the property — the real assertion must then fail.
+ * This is a genuine mutation of the code path's inputs, not an assertion flip.
+ */
+function falsify(rule, h) {
+  if (NEG !== rule) return
+  switch (rule) {
+    case 'r1': {
+      // Inject a forbidden flag into the launch argv.
+      const s = h.deps.spawn
+      h.deps.spawn = (c, a, o) => s(c, [...a, '--host', '0.0.0.0'], o)
+      break
+    }
+    case 'r2': {
+      // Make the child report the REQUESTED port → stdout no longer wins.
+      const s = h.deps.spawn
+      h.deps.spawn = (c, a, o) => {
+        const ch = s(c, a, o)
+        const e = ch.stdout.emit.bind(ch.stdout)
+        ch.stdout.emit = (ev, d) => (ev === 'data' ? e(ev, String(d).replace(/5174/g, '5173')) : e(ev, d))
+        return ch
+      }
+      break
+    }
+    case 'r3': {
+      // Simulate a duplicate spawn by recording a phantom second child.
+      const s = h.deps.spawn
+      let n = 0
+      h.deps.spawn = (c, a, o) => {
+        const ch = s(c, a, o)
+        if (n++ === 0) h.spawns.push({ cmd: c, args: [...a], opts: o, child: new FakeChild(999999) })
+        return ch
+      }
+      break
+    }
+    case 'r4': {
+      const t = h.deps.setTimer
+      h.deps.setTimer = (fn, ms) => t(fn, ms * 2) // 500/1000/2000 → 1000/2000/4000
+      break
+    }
+    case 'r5': {
+      h.deps.maxRestarts = 999 // never exhaust → status stays 'starting'
+      break
+    }
+    case 'r6': {
+      const k = h.deps.kill
+      h.deps.kill = (pid, sig) => k(pid, sig === 'SIGTERM' ? 'SIGKILL' : sig) // no TERM stage
+      break
+    }
+    case 'r7':
+    case 'r8a':
+    case 'r10': {
+      h.deps.kill = () => {} // kills are not recorded → "kill once" assertions fail
+      break
+    }
+    case 'r8': {
+      h.deps.kill = () => {}
+      break
+    }
+    case 'r9': {
+      // probe now says OK, but port allocation throws → PORT_UNAVAILABLE, not TOOLCHAIN_MISSING.
+      h.deps.probe = async () => ({
+        ok: true,
+        node: { found: true },
+        npm: { found: true },
+        installHint: { steps: [], docsUrl: 'x', skillSlug: 'y' },
+      })
+      h.deps.findFreePort = async () => {
+        throw new Error('no port')
+      }
+      break
+    }
+    case 'r11': {
+      // Simulate a spurious restart spawn after the explicit stop.
+      const s = h.deps.spawn
+      let n = 0
+      h.deps.spawn = (c, a, o) => {
+        const ch = s(c, a, o)
+        if (n++ === 0) h.spawns.push({ cmd: c, args: [...a], opts: o, child: new FakeChild(888888) })
+        return ch
+      }
+      break
+    }
+    case 'rr': {
+      // Make the retry()'s probe fail (5th probe call), leaving the crash loop intact.
+      const base = h.deps.probe
+      let n = 0
+      h.deps.probe = async () => {
+        if (n++ < 4) return base()
+        return { ok: false, node: { found: false }, npm: { found: false }, reason: 'node-missing', installHint: { steps: [], docsUrl: 'x', skillSlug: 'y' } }
+      }
+      break
+    }
+    default:
+      break
+  }
+}
+
+/** Emit the R3 printUrls Local row (ANSI + ┃) and return the awaited start. */
+function emitLocal(child, port) {
+  const s = stripAnsi('  \x1b[2m┃\x1b[22m  \x1b[1mLocal   \x1b[22m \x1b[36mhttp://localhost:' + port + '/\x1b[39m\n')
+  child.stdout.emit('data', s)
+}
+
+// ── Rule 1: port probe + argv + forbidden flags + win32 wrap ────────────────
+  rule('r1')
+{
+  const h = harness()
+  const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 's1' })
+  const p = srv.start('/proj')
+  await flush()
+  eq('r1', h.portsWanted[0], DEFAULT_DEV_PORT)
+  deepEq('r1', h.spawns[0].args, ['run', 'dev', '--', '--port', String(DEFAULT_DEV_PORT)])
+  assert(!argvViolatesPolicy(h.spawns[0].args), 'r1: spawn argv has no --host/--open/--no-skills-check/0.0.0.0')
+  assert(!h.spawns[0].args.includes('--host') && !h.spawns[0].args.includes('--open'), 'r1: no --host/--open')
+  const win = planLaunchWithExists('/proj', 5173, 'win32', () => false)
+  eq('r1', win.command, 'cmd.exe')
+  assert(win.args.join(' ').includes('cd /d /proj'), 'r1: win32 argv wraps `cd /d <root>`')
+  assert(win.args.includes('/d') && win.args.includes('/s') && win.args.includes('/c'), 'r1: win32 uses /d /s /c')
+  assert(!argvViolatesPolicy(win.args), 'r1: win32 argv has no forbidden flags')
+  emitLocal(h.spawns[0].child, DEFAULT_DEV_PORT)
+  await p
+}
+
+// ── Rule 2: URL parse from ANSI/┃ stdout; stdout port wins ──────────────────
+  rule('r2')
+{
+  const h = harness()
+  const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 's2' })
+  const p = srv.start('/proj')
+  await flush()
+  // plain-text parser unit checks (┃ and | glyphs, ANSI)
+  eq('r2', extractLocalUrl('  ┃  Local    http://localhost:5173/').port, 5173)
+  eq('r2', extractLocalUrl('  |  Network  http://localhost:5199/').port, 5199)
+  // requested 5173, server reports 5174 → stdout wins
+  emitLocal(h.spawns[0].child, 5174)
+  const res = await p
+  eq('r2', res.ok && res.value.port, 5174)
+  eq('r2', res.value.url, 'http://127.0.0.1:5174/')
+  assert(h.warns.length >= 1, 'r2: port mismatch produced a warning')
+}
+
+// ── Rule 3: no duplicate spawn ──────────────────────────────────────────────
+  rule('r3')
+{
+  const h = harness()
+  const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 's3' })
+  const a = srv.ensure('/proj')
+  const b = srv.ensure('/proj')
+  await flush()
+  eq('r3', h.spawns.length, 1)
+  emitLocal(h.spawns[0].child, 5173)
+  await a
+  await b
+  // a ready server's ensure() neither spawns nor restarts
+  await srv.ensure('/proj')
+  eq('r3', h.spawns.length, 1)
+}
+
+// ── Rule 4: backoff 500/1000/2000 ───────────────────────────────────────────
+  rule('r4')
+{
+  const h = harness()
+  const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 's4' })
+  const p = srv.start('/proj')
+  await flush()
+  emitLocal(h.spawns[0].child, 5173)
+  await p
+  const delays = []
+  for (let i = 0; i < 3; i++) {
+    h.spawns[i].child.emit('exit', 1)
+    const t = h.clock.pending()[0]
+    delays.push(t.ms)
+    h.clock.advance(t.ms)
+    await flush()
+  }
+  deepEq('r4', delays, [500, 1000, 2000])
+  eq('r4', DEFAULT_RESTART_BACKOFF_MS, 500)
+}
+
+// ── Rule 5: exhausted after 3 restarts ──────────────────────────────────────
+  rule('r5')
+{
+  const h = harness()
+  const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 's5' })
+  const p = srv.start('/proj')
+  await flush()
+  emitLocal(h.spawns[0].child, 5173)
+  await p
+  // 4 crashes: 3 restart, the 4th exhausts
+  for (let i = 0; i < 3; i++) {
+    h.spawns[i].child.emit('exit', 1)
+    h.clock.advance(h.clock.pending()[0].ms)
+    await flush()
+  }
+  h.spawns[3].child.emit('exit', 1)
+  await flush()
+  const st = srv.getState()
+  eq('r5', st.status, 'crashed')
+  eq('r5', st.lastError.fatiaoCode, WorkspaceErrorCode.RESTART_EXHAUSTED)
+  eq('r5', h.spawns.length, 4)
+  eq('r5', h.clock.pending().length, 0)
+}
+
+// ── Rule 6: stop TERM → 5s → KILL ───────────────────────────────────────────
+  rule('r6')
+{
+  const h = harness()
+  const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 's6' })
+  const p = srv.start('/proj')
+  await flush()
+  emitLocal(h.spawns[0].child, 5173)
+  await p
+  const stopP = srv.stop()
+  await flush()
+  eq('r6', h.kills[0].signal, 'SIGTERM')
+  eq('r6', h.kills[0].pid, -h.spawns[0].child.pid) // process GROUP (posix detached)
+  eq('r6', h.clock.pending()[0].ms, STOP_GRACE_MS)
+  h.clock.advance(STOP_GRACE_MS)
+  await stopP
+  eq('r6', h.kills[1].signal, 'SIGKILL')
+  eq('r6', srv.getState().status, 'stopped')
+}
+
+// ── Rule 7: stopAll over registry ───────────────────────────────────────────
+  rule('r7')
+{
+  const h = harness()
+  const reg = new WorkspaceRegistry(() => h.deps)
+  const s1 = reg.getOrCreate('sessA', '/a')
+  const s2 = reg.getOrCreate('sessA', '/b')
+  const s3 = reg.getOrCreate('sessB', '/a')
+  eq('r7', reg.size, 3)
+  eq('r7', reg.get('sessA', '/a') === s1, true)
+  eq('r7', new WorkspaceRegistry(() => h.deps).get('sessA', '/a'), undefined)
+  const p1 = s1.start('/a')
+  const p2 = s2.start('/b')
+  const p3 = s3.start('/a')
+  await flush()
+  emitLocal(h.spawns[0].child, 5173)
+  emitLocal(h.spawns[1].child, 5174)
+  emitLocal(h.spawns[2].child, 5175)
+  await Promise.all([p1, p2, p3])
+  const stopAllP = reg.stopAll()
+  await flush()
+  h.clock.advance(STOP_GRACE_MS) // each server escalates to SIGKILL → its stop() resolves
+  await stopAllP
+  eq('r7', reg.size, 0)
+  eq('r7', reg.getAll().length, 0)
+  eq('r7', h.kills.filter((k) => k.signal === 'SIGTERM').length, 3)
+  // key format
+  eq('r7', registryKey('sessA', '/a'), 'sessA\u0000/a')
+}
+
+// ── Rule 8: four terminal exit paths each kill at most once ─────────────────
+  rule('r8')
+{
+  // (a) explicit stop: exactly one SIGTERM, no SIGKILL if the child exits
+  {
+    const h = harness()
+    const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 's8a' })
+    const p = srv.start('/proj')
+    await flush()
+    emitLocal(h.spawns[0].child, 5173)
+    await p
+    const stopP = srv.stop()
+    await flush()
+    h.spawns[0].child.emit('exit', null) // child died on TERM
+    await stopP
+    eq('r8', h.kills.length, 1)
+    eq('r8', h.kills[0].signal, 'SIGTERM')
+  }
+  // (b) stop escalation: exactly one SIGTERM then one SIGKILL
+  {
+    const h = harness()
+    const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 's8b' })
+    const p = srv.start('/proj')
+    await flush()
+    emitLocal(h.spawns[0].child, 5173)
+    await p
+    const stopP = srv.stop()
+    await flush()
+    h.clock.advance(STOP_GRACE_MS)
+    await stopP
+    deepEq('r8', h.kills.map((k) => k.signal), ['SIGTERM', 'SIGKILL'])
+  }
+  // (c) start timeout: exactly one SIGKILL
+  {
+    const h = harness()
+    const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 's8c' })
+    const p = srv.start('/proj')
+    await flush()
+    h.clock.advance(DEFAULT_START_TIMEOUT_MS)
+    await p
+    eq('r8', h.kills.length, 1)
+    eq('r8', h.kills[0].signal, 'SIGKILL')
+  }
+  // (d) restart-exhausted: child already dead → no extra kill, no new spawn
+  {
+    const h = harness()
+    const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 's8d' })
+    const p = srv.start('/proj')
+    await flush()
+    emitLocal(h.spawns[0].child, 5173)
+    await p
+    for (let i = 0; i < 3; i++) {
+      h.spawns[i].child.emit('exit', 1)
+      h.clock.advance(h.clock.pending()[0].ms)
+      await flush()
+    }
+    h.spawns[3].child.emit('exit', 1)
+    await flush()
+    eq('r8', h.kills.length, 0)
+    eq('r8', h.spawns.length, 4)
+  }
+}
+
+// ── Rule 9: probe-fail → unavailable + 0 spawns ─────────────────────────────
+  rule('r9')
+{
+  const h = harness({
+    probe: async () => ({
+      ok: false,
+      node: { found: true, version: 'v18.0.0', tooOld: true },
+      npm: { found: true },
+      reason: 'node-too-old',
+      installHint: { steps: ['install node'], docsUrl: 'x', skillSlug: 'y' },
+    }),
+  })
+  const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 's9' })
+  const res = await srv.start('/proj')
+  eq('r9', res.ok, false)
+  eq('r9', res.fatiaoCode, WorkspaceErrorCode.TOOLCHAIN_MISSING)
+  eq('r9', srv.getState().status, 'unavailable')
+  eq('r9', h.spawns.length, 0)
+  eq('r9', h.portsWanted.length, 0)
+}
+
+// ── Rule 10: start timeout → SPAWN_FAILED + kill ────────────────────────────
+  rule('r10')
+{
+  const h = harness()
+  const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 's10' })
+  const p = srv.start('/proj')
+  await flush()
+  h.spawns[0].child.stderr.emit('data', 'boom: vite exploded\n')
+  h.clock.advance(DEFAULT_START_TIMEOUT_MS)
+  const res = await p
+  eq('r10', res.ok, false)
+  eq('r10', res.fatiaoCode, WorkspaceErrorCode.SPAWN_FAILED)
+  assert(/boom: vite exploded/.test(res.message), 'r10: SPAWN_FAILED message carries the stderr tail')
+  eq('r10', h.kills.length, 1)
+  eq('r10', h.kills[0].signal, 'SIGKILL')
+  eq('r10', srv.getState().status, 'crashed')
+}
+
+// ── Rule 11: explicit-stop exit does NOT restart ────────────────────────────
+  rule('r11')
+{
+  const h = harness()
+  const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 's11' })
+  const p = srv.start('/proj')
+  await flush()
+  emitLocal(h.spawns[0].child, 5173)
+  await p
+  const stopP = srv.stop()
+  await flush()
+  h.spawns[0].child.emit('exit', 143, 'SIGTERM') // exit caused by our own stop
+  await stopP
+  eq('r11', h.spawns.length, 1) // no restart spawn
+  eq('r11', h.clock.pending().length, 0) // no restart timer
+  eq('r11', srv.getState().status, 'stopped')
+  eq('r11', srv.getState().lastError, undefined)
+}
+
+// ── Bonus: retry() resets the backoff budget + quit hook wiring ─────────────
+  rule('rr')
+{
+  const h = harness()
+  const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 'sr' })
+  const p = srv.start('/proj')
+  await flush()
+  emitLocal(h.spawns[0].child, 5173)
+  await p
+  for (let i = 0; i < 3; i++) {
+    h.spawns[i].child.emit('exit', 1)
+    h.clock.advance(h.clock.pending()[0].ms)
+    await flush()
+  }
+  h.spawns[3].child.emit('exit', 1)
+  await flush()
+  const rp = srv.retry()
+  await flush()
+  eq('rr', srv.getState().restarts, 0)
+  emitLocal(h.spawns[h.spawns.length - 1].child, 5173)
+  const rr = await rp
+  eq('rr', rr.ok, true)
+
+  // before-quit → stopAll()
+  const listeners = {}
+  const fakeApp = {
+    on: (evt, cb) => {
+      listeners[evt] = cb
+    },
+    removeListener: () => {},
+  }
+  const reg2 = new WorkspaceRegistry(() => h.deps)
+  reg2.getOrCreate('q', '/q')
+  registerWorkspaceQuitCleanup(fakeApp, reg2)
+  assert(typeof listeners['before-quit'] === 'function', 'rr: before-quit listener installed')
+  listeners['before-quit']()
+  eq('rr', reg2.size, 0)
+}
+
+// ── defaultDevServerDeps shape ──────────────────────────────────────────────
+{
+  const d = defaultDevServerDeps()
+  assert(typeof d.spawn === 'function', 'defaults: spawn')
+  assert(typeof d.kill === 'function', 'defaults: kill')
+  assert(typeof d.now === 'function', 'defaults: now')
+  assert(typeof d.setTimer === 'function', 'defaults: setTimer')
+  assert(typeof d.clearTimer === 'function', 'defaults: clearTimer')
+  assert(typeof d.existsSync === 'function', 'defaults: existsSync')
+  assert(typeof d.probe === 'function', 'defaults: probe')
+  const probe = await d.probe()
+  assert(probe && typeof probe.ok === 'boolean', 'defaults: probe() resolves a real ProbeResult (L1 probeToolchain)')
+  assert(probe.installHint && probe.installHint.docsUrl, 'defaults: probe() has installHint.docsUrl')
+  assert(probe.node && probe.npm && 'found' in probe.node && 'found' in probe.npm, 'defaults: probe() has node/npm entries')
+}
+
+// ── env overrides: start timeout + restart backoff base ─────────────────────
+{
+  // FATIAO_WORKSPACE_START_TIMEOUT_MS retimes the ready deadline.
+  const h = harness({ env: { FATIAO_WORKSPACE_START_TIMEOUT_MS: '1234' } })
+  const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 'env1' })
+  const p = srv.start('/proj')
+  await flush()
+  eq('env', h.clock.pending()[0].ms, 1234)
+  h.clock.advance(1234)
+  const res = await p
+  eq('env', res.fatiaoCode, WorkspaceErrorCode.SPAWN_FAILED)
+
+  // FATIAO_WORKSPACE_RESTART_BACKOFF_MS rescales the exponential base.
+  const h2 = harness({ env: { FATIAO_WORKSPACE_RESTART_BACKOFF_MS: '100' } })
+  const srv2 = new WorkspaceDevServer({ deps: h2.deps, sessionId: 'env2' })
+  const p2 = srv2.start('/proj')
+  await flush()
+  emitLocal(h2.spawns[0].child, 5173)
+  await p2
+  const d2 = []
+  for (let i = 0; i < 2; i++) {
+    h2.spawns[i].child.emit('exit', 1)
+    const t = h2.clock.pending()[0]
+    d2.push(t.ms)
+    h2.clock.advance(t.ms)
+    await flush()
+  }
+  deepEq('env', d2, [100, 200])
+
+  // Invalid values fall back to the defaults.
+  const h3 = harness({ env: { FATIAO_WORKSPACE_START_TIMEOUT_MS: 'nope' } })
+  const srv3 = new WorkspaceDevServer({ deps: h3.deps, sessionId: 'env3' })
+  const p3 = srv3.start('/proj')
+  await flush()
+  eq('env', h3.clock.pending()[0].ms, DEFAULT_START_TIMEOUT_MS)
+  h3.clock.advance(DEFAULT_START_TIMEOUT_MS)
+  await p3
+}
+
+console.log('\ndevServer.selfcheck: all passed')
