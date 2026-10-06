@@ -39,12 +39,18 @@ registerHooks({
 })
 
 const {
+  ARTIFACT_ROOT_FILE,
   TRANSCRIPTS_DIR,
   SUBAGENTS_DIR,
   SUBAGENT_STATE_FILE,
   LEGACY_TRANSCRIPTS_DIR,
   LEGACY_SUBAGENTS_DIR,
   LEGACY_SUBAGENT_STATE_FILE,
+  getSessionArtifactBase,
+  readSessionArtifactRoot,
+  relocateSessionArtifacts,
+  removeRelocatedArtifacts,
+  setSessionArtifactBase,
   resolveTranscriptDir,
   ensureTranscriptDir,
   resolveSubagentStateFile,
@@ -289,6 +295,95 @@ try {
       )
     })(),
   )
+  // ── 7. RELOCATED ARTIFACTS (Windows sandbox fallback, #89) ──────────────
+  // The sandboxed worker can only write inside Low-labelled folders, and the
+  // non-elevated host can only label folders it owns. When a session folder
+  // cannot be labelled, that session's worker-writable artifacts move under an
+  // app-owned base recorded in a marker file — every reader follows the marker.
+  // With no base configured nothing may change.
+
+  const reloc = mk('reloc')
+  mkdirSync(join(reloc, TRANSCRIPTS_DIR), { recursive: true })
+  writeFileSync(join(reloc, TRANSCRIPTS_DIR, 'old.jsonl'), 'OLD\n')
+  writeFileSync(join(reloc, SUBAGENT_STATE_FILE), '{"dock":1}\n')
+
+  // (a) no base configured → the marker is inert
+  writeFileSync(join(reloc, ARTIFACT_ROOT_FILE), join(root, 'not-configured') + '\n')
+  check(
+    'without a configured base the marker is ignored',
+    readSessionArtifactRoot(reloc) === undefined &&
+      resolveTranscriptDir(reloc) === join(reloc, TRANSCRIPTS_DIR),
+  )
+  rmSync(join(reloc, ARTIFACT_ROOT_FILE), { force: true })
+
+  setSessionArtifactBase(join(root, 'app-owned'))
+  check('a configured base is reported back', getSessionArtifactBase() === join(root, 'app-owned'))
+  // (b) nothing relocated yet → classic layout is still the answer
+  check(
+    'before relocation the classic in-session path is resolved',
+    resolveTranscriptDir(reloc) === join(reloc, TRANSCRIPTS_DIR) &&
+      readSessionArtifactRoot(reloc) === undefined,
+  )
+
+  const relocatedRoot = relocateSessionArtifacts(reloc)
+  check(
+    'relocation returns a root inside the base',
+    typeof relocatedRoot === 'string' && relocatedRoot.startsWith(join(root, 'app-owned')),
+    relocatedRoot,
+  )
+  check(
+    'existing transcripts were carried over',
+    read(join(relocatedRoot, TRANSCRIPTS_DIR, 'old.jsonl')) === 'OLD\n',
+  )
+  check(
+    'the existing subagent snapshot was carried over',
+    read(join(relocatedRoot, SUBAGENT_STATE_FILE)) === '{"dock":1}\n',
+  )
+  check('the marker records the root', readSessionArtifactRoot(reloc) === relocatedRoot)
+  check(
+    'every resolver follows the marker',
+    resolveTranscriptDir(reloc) === join(relocatedRoot, TRANSCRIPTS_DIR) &&
+      ensureTranscriptDir(reloc) === join(relocatedRoot, TRANSCRIPTS_DIR) &&
+      resolveSubagentStateFile(reloc) === join(relocatedRoot, SUBAGENT_STATE_FILE) &&
+      ensureSubagentsDir(reloc) === join(relocatedRoot, SUBAGENTS_DIR),
+  )
+  check(
+    'the classic location stays readable as a fallback',
+    read(join(reloc, TRANSCRIPTS_DIR, 'old.jsonl')) === 'OLD\n',
+  )
+
+  writeFileSync(join(relocatedRoot, TRANSCRIPTS_DIR, 'new.jsonl'), 'NEW\n')
+  check('relocation is idempotent (same root)', relocateSessionArtifacts(reloc) === relocatedRoot)
+  check(
+    'relocation never overwrites what the worker already wrote there',
+    read(join(relocatedRoot, TRANSCRIPTS_DIR, 'new.jsonl')) === 'NEW\n',
+  )
+
+  // (c) a marker pointing outside the base is refused — no path escape
+  const outsideBase = mk('outside-base')
+  writeFileSync(join(reloc, ARTIFACT_ROOT_FILE), outsideBase + '\n')
+  check(
+    'a marker pointing outside the base is refused',
+    readSessionArtifactRoot(reloc) === undefined &&
+      resolveTranscriptDir(reloc) === join(reloc, TRANSCRIPTS_DIR),
+  )
+
+  // (d) a stale marker (root deleted) falls back instead of stranding the session
+  writeFileSync(join(reloc, ARTIFACT_ROOT_FILE), relocatedRoot + '\n')
+  rmSync(relocatedRoot, { recursive: true, force: true })
+  check(
+    'a stale marker (relocated root gone) falls back to the session folder',
+    readSessionArtifactRoot(reloc) === undefined &&
+      resolveTranscriptDir(reloc) === join(reloc, TRANSCRIPTS_DIR),
+  )
+
+  // (e) deleting a session must take the relocated bytes with it
+  const goneRoot = relocateSessionArtifacts(reloc)
+  writeFileSync(join(goneRoot, TRANSCRIPTS_DIR, 'x.jsonl'), 'X\n')
+  removeRelocatedArtifacts(reloc)
+  check('deleting a session removes its relocated artifacts', !existsSync(goneRoot))
+  setSessionArtifactBase(undefined)
+  check('the base can be cleared again', getSessionArtifactBase() === undefined)
 } finally {
   rmSync(root, { recursive: true, force: true })
 }

@@ -29,6 +29,11 @@ import { getMainSettings } from '../../settings/store'
 import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
 import { listEnabledPluginMetas, pluginsRoot } from '../../pluginsStore'
 import { ensureTranscriptDir } from '../piSessionStore'
+import {
+  getSessionArtifactBase,
+  readSessionArtifactRoot,
+  relocateSessionArtifacts,
+} from '../../session/sessionLayout'
 import { resolveRunSkillPaths } from '../skillPaths'
 import { getPluginToolDef, getPluginToolSchema, readPluginToolSpecs } from '../../pluginRuntime'
 import { callHostService } from '../../plugins/hostBridge'
@@ -1041,6 +1046,9 @@ function runOnEntry(
     // dataRoot session folder, and pack stores (todo/subagent snapshots) write
     // there too. Both the project cwd and the session folder are sandbox roots.
     const sessionStoreDir = resolveSessionAbsolutePath(sessionId) ?? sessionCwd
+    // Relocated artifacts (Windows sandbox fallback, #89): the worker writes its
+    // transcripts AND its subagent work dirs there, so the jail needs the root.
+    const relocatedRoot = readSessionArtifactRoot(sessionStoreDir)
     return {
       type: 'start',
       goal,
@@ -1061,6 +1069,7 @@ function runOnEntry(
         sessionCwd,
         sessionStoreDir,
         transcriptDir,
+        ...(relocatedRoot ? [relocatedRoot] : []),
         privateTmp,
         ...(capabilityEnabled(dr, 'memory') ? [join(dr, 'agent')] : []),
         join(dr, 'agent', 'skills'),
@@ -1280,8 +1289,9 @@ export async function runSandboxedWorker(
   }
 
   const sessionCwd = resolveSessionCwd(sessionId, dr)
-  // Transcripts go to the dataRoot session folder, never the picked project.
-  const transcriptDir = ensureTranscriptDir(resolveSessionAbsolutePath(sessionId) ?? sessionCwd)
+  // Transcripts go to the dataRoot session folder, never the picked project —
+  // unless the sandbox cannot be given write access there (see the helper).
+  const transcriptDir = await ensureWorkerWritableTranscriptDir(dr, sessionId, sessionCwd)
   mkdirSync(sessionCwd, { recursive: true })
 
   // 1c. Warmup pool (P0): the first Send should reuse a pooled worker, not
@@ -1520,6 +1530,43 @@ export async function cancelSubagentsInAllWorkers(reason = 'plugin_disabled'): P
 }
 
 /**
+ * The transcript dir the sandboxed worker will write into.
+ *
+ * The worker's Low-integrity token can only write where the Low mandatory label
+ * is applied, and the non-elevated host can only apply that label to folders it
+ * owns. When a session folder sits on a data root owned by another account the
+ * label silently fails (icacls prints "Access is denied" and still exits 0) and
+ * the worker died flushing its first transcript — reported to the user as a
+ * model failure (#89). Detect it here, before spawning: move this session's
+ * worker-writable artifacts under the app-owned base, label that instead, and
+ * hand the worker the relocated path. Every reader resolves it through
+ * sessionLayout, so nothing else has to know.
+ */
+async function ensureWorkerWritableTranscriptDir(
+  dr: string,
+  sessionId: string,
+  sessionCwd: string,
+): Promise<string> {
+  const sessionDir = resolveSessionAbsolutePath(sessionId) ?? sessionCwd
+  const classic = ensureTranscriptDir(sessionDir)
+  if (process.platform !== 'win32' || !getSessionArtifactBase()) return classic
+  // Already recorded (marker written by an earlier spawn): nothing to probe.
+  if (readSessionArtifactRoot(sessionDir)) return classic
+  if (await applyLowIntegrityLabel(dr, classic)) return classic
+  const root = relocateSessionArtifacts(sessionDir)
+  if (!root) return classic
+  const relocated = ensureTranscriptDir(sessionDir)
+  await applyLowIntegrityLabel(dr, relocated)
+  appendDiag(dr, {
+    phase: 'sandbox.artifacts.relocated',
+    sessionId,
+    reason: 'low-il-label-denied',
+    root,
+  })
+  return relocated
+}
+
+/**
  * Fresh cold spawn shared by runSandboxedWorker and the warmup pool. Does NOT
  * start a run or arm the idle timer — the caller decides inUse/idle. Throws on
  * spawn failure so callers can surface/swallow.
@@ -1718,7 +1765,7 @@ export async function warmupPool(opts: WarmupPoolOpts): Promise<PoolEntry> {
     }
     const warmRunId = randomUUID()
     const sessionCwd = resolveSessionCwd(sessionId, dr)
-    const transcriptDir = ensureTranscriptDir(resolveSessionAbsolutePath(sessionId) ?? sessionCwd)
+    const transcriptDir = await ensureWorkerWritableTranscriptDir(dr, sessionId, sessionCwd)
     mkdirSync(sessionCwd, { recursive: true })
 
     const entry = await spawnFreshWorker({

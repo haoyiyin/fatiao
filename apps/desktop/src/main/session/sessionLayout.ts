@@ -1,5 +1,17 @@
-import { existsSync, mkdirSync, readdirSync, renameSync, rmdirSync, statSync } from 'fs'
-import { join } from 'path'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  rmdirSync,
+  statSync,
+  writeFileSync,
+} from 'fs'
+import { createHash } from 'crypto'
+import { basename, join } from 'path'
 
 /**
  * Single source of truth for the on-disk artifacts a session folder holds.
@@ -12,6 +24,10 @@ import { join } from 'path'
  *   <sessionDir>/transcripts/*.jsonl      model transcripts
  *   <sessionDir>/subagents/<agentId>/     per-subagent work dirs
  *   <sessionDir>/subagents-state.json     subagent dock snapshot
+ *
+ * Relocated layout (Windows sandbox fallback only, see ARTIFACT_ROOT_FILE): the
+ * same three artifacts under an app-owned base, recorded in a marker file so
+ * every reader resolves them without knowing why they moved.
  *
  * Legacy layout (read-only fallback, migrated on first write):
  *   <sessionDir>/pi-sessions/
@@ -27,6 +43,113 @@ export const LEGACY_SUBAGENTS_DIR = 'pi-subagents'
 export const LEGACY_SUBAGENT_STATE_FILE = 'pi-subagents-state.json'
 
 const LABEL = 'sessionLayout'
+
+// ── relocated artifacts (sandbox fallback) ─────────────────────────
+//
+// The sandboxed worker runs with a Low-integrity token, so it may only write
+// inside directories carrying the Low mandatory label. The host applies that
+// label itself — but `icacls /setintegritylevel` needs WRITE_OWNER on the target,
+// which the non-elevated host only has inside folders it owns. On a data root
+// created by another account (installer, admin shell) the label silently fails
+// and the worker dies flushing its transcript (EPERM, reported as a model error).
+//
+// For exactly that case the session's worker-writable artifacts move under an
+// app-owned base — which the host always owns, so the label always applies — and
+// ARTIFACT_ROOT_FILE records where. The classic in-session layout stays the
+// default: no base configured, no marker written ⇒ nothing changes.
+
+export const ARTIFACT_ROOT_FILE = '.artifact-root'
+
+let artifactBase: string | undefined
+
+/** Configure the app-owned relocation base (main process boot). */
+export function setSessionArtifactBase(dir: string | undefined): void {
+  artifactBase = dir ? dir.replace(/[\\/]+$/, '') : undefined
+}
+
+export function getSessionArtifactBase(): string | undefined {
+  return artifactBase
+}
+
+/** Keep a marker from pointing the app at anywhere but the configured base. */
+function isInsideBase(base: string, candidate: string): boolean {
+  const b = base.toLowerCase().replace(/[\\/]+$/, '')
+  const c = candidate.toLowerCase().replace(/[\\/]+$/, '')
+  return c === b || c.startsWith(`${b}\\`) || c.startsWith(`${b}/`)
+}
+
+/** Stable, human-browsable folder name for a session's relocated artifacts. */
+function relocationName(sessionDir: string): string {
+  const key = createHash('sha1').update(sessionDir.toLowerCase()).digest('hex').slice(0, 8)
+  const leaf = basename(sessionDir).replace(/[^A-Za-z0-9._-]+/g, '_') || 'session'
+  return `${leaf}-${key}`
+}
+
+/**
+ * READ: the relocation root recorded for this session, when it is configured,
+ * inside the base, and still on disk. A stale marker (folder deleted) or a
+ * marker pointing outside the base resolves to undefined ⇒ classic layout.
+ */
+export function readSessionArtifactRoot(sessionDir: string): string | undefined {
+  if (!artifactBase) return undefined
+  try {
+    const recorded = readFileSync(join(sessionDir, ARTIFACT_ROOT_FILE), 'utf8').trim()
+    if (!recorded || !isInsideBase(artifactBase, recorded)) return undefined
+    return isDir(recorded) ? recorded : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * WRITE: move one session's existing artifacts under the app-owned base and
+ * record it in the session folder. Copies (never moves) so the classic location
+ * keeps working as a read fallback, and never overwrites what is already there.
+ * Returns the root, or undefined when relocation is not configured / failed —
+ * in which case callers keep the classic layout.
+ */
+export function relocateSessionArtifacts(sessionDir: string): string | undefined {
+  if (!artifactBase) return undefined
+  try {
+    const existing = readSessionArtifactRoot(sessionDir)
+    const root = existing ?? join(artifactBase, relocationName(sessionDir))
+    mkdirSync(root, { recursive: true })
+    for (const name of [TRANSCRIPTS_DIR, LEGACY_TRANSCRIPTS_DIR, SUBAGENTS_DIR]) {
+      const from = join(sessionDir, name)
+      if (existsSync(from)) {
+        cpSync(from, join(root, name), { recursive: true, force: false, errorOnExist: false })
+      }
+    }
+    for (const name of [SUBAGENT_STATE_FILE, LEGACY_SUBAGENT_STATE_FILE]) {
+      const from = join(sessionDir, name)
+      const to = join(root, name)
+      if (existsSync(from) && !existsSync(to)) {
+        cpSync(from, to, { force: false, errorOnExist: false })
+      }
+    }
+    writeFileSync(join(sessionDir, ARTIFACT_ROOT_FILE), `${root}\n`)
+    return root
+  } catch (err) {
+    console.warn(`[${LABEL}] relocate failed`, (err as Error).message)
+    return undefined
+  }
+}
+
+/** The most recently recorded root for a session, when there is one. */
+export function removeRelocatedArtifacts(sessionDir: string, recorded?: string): void {
+  const root = recorded ?? readSessionArtifactRoot(sessionDir)
+  if (!root) return
+  try {
+    rmSync(root, { recursive: true, force: true })
+  } catch (err) {
+    console.warn(`[${LABEL}] remove relocated artifacts failed`, (err as Error).message)
+  }
+}
+
+/** Where a session's artifacts live: the relocation root, else the session dir. */
+function artifactBaseDir(sessionDir: string): string {
+  return readSessionArtifactRoot(sessionDir) ?? sessionDir
+}
 
 // ── helpers ────────────────────────────────────────────────────────
 
@@ -118,15 +241,16 @@ function migrateFileIfNeeded(legacyFile: string, nextFile: string, label: string
  */
 export function migrateSessionLayoutIfNeeded(sessionDir: string): void {
   try {
+    const base = artifactBaseDir(sessionDir)
     migrateDirIfNeeded(
-      join(sessionDir, LEGACY_TRANSCRIPTS_DIR),
-      join(sessionDir, TRANSCRIPTS_DIR),
+      join(base, LEGACY_TRANSCRIPTS_DIR),
+      join(base, TRANSCRIPTS_DIR),
       TRANSCRIPTS_DIR,
     )
-    migrateDirIfNeeded(join(sessionDir, LEGACY_SUBAGENTS_DIR), join(sessionDir, SUBAGENTS_DIR), SUBAGENTS_DIR)
+    migrateDirIfNeeded(join(base, LEGACY_SUBAGENTS_DIR), join(base, SUBAGENTS_DIR), SUBAGENTS_DIR)
     migrateFileIfNeeded(
-      join(sessionDir, LEGACY_SUBAGENT_STATE_FILE),
-      join(sessionDir, SUBAGENT_STATE_FILE),
+      join(base, LEGACY_SUBAGENT_STATE_FILE),
+      join(base, SUBAGENT_STATE_FILE),
       SUBAGENT_STATE_FILE,
     )
   } catch (err) {
@@ -155,34 +279,38 @@ function isFile(path: string): boolean {
 
 /** READ: the new transcripts dir when it exists, else the legacy one, else new. */
 export function resolveTranscriptDir(sessionDir: string): string {
-  const next = join(sessionDir, TRANSCRIPTS_DIR)
+  const base = artifactBaseDir(sessionDir)
+  const next = join(base, TRANSCRIPTS_DIR)
   if (isDir(next)) return next
-  const legacy = join(sessionDir, LEGACY_TRANSCRIPTS_DIR)
+  const legacy = join(base, LEGACY_TRANSCRIPTS_DIR)
   if (isDir(legacy)) return legacy
   return next
 }
 
 /** WRITE: migrate, then create + return the new transcripts dir. */
 export function ensureTranscriptDir(sessionDir: string): string {
+  const base = artifactBaseDir(sessionDir)
   migrateSessionLayoutIfNeeded(sessionDir)
-  const dir = join(sessionDir, TRANSCRIPTS_DIR)
+  const dir = join(base, TRANSCRIPTS_DIR)
   mkdirSync(dir, { recursive: true })
   return dir
 }
 
 /** READ: the new subagent state file when it exists, else the legacy one, else new. */
 export function resolveSubagentStateFile(sessionDir: string): string {
-  const next = join(sessionDir, SUBAGENT_STATE_FILE)
+  const base = artifactBaseDir(sessionDir)
+  const next = join(base, SUBAGENT_STATE_FILE)
   if (isFile(next)) return next
-  const legacy = join(sessionDir, LEGACY_SUBAGENT_STATE_FILE)
+  const legacy = join(base, LEGACY_SUBAGENT_STATE_FILE)
   if (isFile(legacy)) return legacy
   return next
 }
 
 /** WRITE: migrate, then create + return the new subagents work dir. */
 export function ensureSubagentsDir(sessionDir: string): string {
+  const base = artifactBaseDir(sessionDir)
   migrateSessionLayoutIfNeeded(sessionDir)
-  const dir = join(sessionDir, SUBAGENTS_DIR)
+  const dir = join(base, SUBAGENTS_DIR)
   mkdirSync(dir, { recursive: true })
   return dir
 }

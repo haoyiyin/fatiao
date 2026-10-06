@@ -34,6 +34,7 @@ import { registerSettingsIpc, registerThemeIpc } from './settingsIpc'
 import { askForMicrophoneAccess } from './permissions'
 import { registerArtifactIpc } from './artifact/ipc'
 import { setSessionsDataRoot } from './session/store'
+import { setSessionArtifactBase } from './session/sessionLayout'
 import { registerSessionIpc, broadcastReconciledDeletions, broadcastSessionChanged } from './sessionIpc'
 import { startResidentSessionReaper } from './agent/residentSessions'
 import { registerSkillsIpc } from './skillsIpc'
@@ -666,6 +667,15 @@ function bootstrap(): void {
     setSettingsDataRoot(dataRoot)
     setArtifactDataRoot(dataRoot)
     const droppedGhostIds = setSessionsDataRoot(dataRoot)
+    // Sandbox fallback base: an app-owned folder (userData is created by Electron
+    // on first run, so the host always owns it and the Low mandatory label always
+    // applies). Only used when a session's own folder cannot be labelled — see
+    // sessionLayout.relocateSessionArtifacts.
+    try {
+      setSessionArtifactBase(join(app.getPath('userData'), 'session-artifacts'))
+    } catch {
+      setSessionArtifactBase(undefined)
+    }
     setModelAuthDataRoot(dataRoot)
     setAutomationsDataRoot(dataRoot)
     // Pack-owned stores (agent/plugins/<slug>/data) — runs before seed/load so the

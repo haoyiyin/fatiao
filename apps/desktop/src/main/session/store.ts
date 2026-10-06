@@ -12,6 +12,8 @@ import {
   LEGACY_TRANSCRIPTS_DIR,
   SUBAGENT_STATE_FILE,
   TRANSCRIPTS_DIR,
+  readSessionArtifactRoot,
+  removeRelocatedArtifacts,
   resolveTranscriptDir,
 } from './sessionLayout'
 
@@ -937,21 +939,30 @@ export interface DeleteSessionResult {
  */
 function removeSessionFolder(absPath: string): { gone: boolean; error?: string } {
   const opts = { recursive: true, force: true, maxRetries: 8, retryDelay: 120 } as const
-  if (!existsSync(absPath)) return { gone: true }
+  // A sandbox-relocated session keeps its transcripts/subagents under the
+  // app-owned base. Read the recorded root BEFORE deleting: the marker lives
+  // inside the folder that is about to go away, and the base copy would
+  // otherwise stay behind as orphaned bytes.
+  const relocated = readSessionArtifactRoot(absPath)
+  const finish = (gone: boolean, error?: string): { gone: boolean; error?: string } => {
+    if (gone && relocated) removeRelocatedArtifacts(absPath, relocated)
+    return error ? { gone, error } : { gone }
+  }
+  if (!existsSync(absPath)) return finish(true)
   let lastError: string | undefined
   try {
     rmSync(absPath, opts)
   } catch (err) {
     lastError = (err as { code?: string })?.code ?? 'unknown'
   }
-  if (!existsSync(absPath)) return { gone: true }
+  if (!existsSync(absPath)) return finish(true)
   // One more pass: a just-disposed session releases its handles a beat later.
   try {
     rmSync(absPath, opts)
   } catch (err) {
     lastError = (err as { code?: string })?.code ?? 'unknown'
   }
-  return existsSync(absPath) ? { gone: false, ...(lastError ? { error: lastError } : {}) } : { gone: true }
+  return existsSync(absPath) ? finish(false, lastError) : finish(true)
 }
 
 /**
