@@ -62,7 +62,7 @@ function fixtureRoot() {
   write(join(data('telegram-channel'), 'outbox.json'), [])
   write(join(data('telegram-channel'), 'delivered.json'), { ids: ['1'] })
 
-  write(join(pack('wechat-channel'), 'config.json'), { enabled: true, replyProgress: 'off', persona: '微信人设', botToken: 'tok-secret' })
+  write(join(pack('wechat-channel'), 'config.json'), { enabled: true, replyProgress: 'off', persona: '微信身份', botToken: 'tok-secret' })
   write(join(data('wechat-channel'), 'session-ids.json'), {
     'peer@im.wechat': 'plugin_sess_wx_1111111111111111',
     // Real-world shape: ensureSessionDir can hand back a rebound id that is NOT
@@ -72,13 +72,13 @@ function fixtureRoot() {
   write(join(data('wechat-channel'), 'account.json'), { accountId: 'peer@im.bot', userId: 'u1', savedAt: 1 })
 
   write(join(pack('qq-channel'), 'config.json'), { enabled: true, replyProgress: 'verbose' })
-  write(join(data('qq-channel'), 'bots.json'), { version: 1, bots: [{ id: 'q1', label: 'Q1', persona: 'QQ人设' }] })
+  write(join(data('qq-channel'), 'bots.json'), { version: 1, bots: [{ id: 'q1', label: 'Q1', persona: 'QQ身份' }] })
   write(join(data('qq-channel'), 'session-ids.json'), { 'q1|peer1#2': 'plugin_sess_qq_2222222222222222' })
 
   write(join(pack('feishu-channel'), 'config.json'), { enabled: true })
-  write(join(data('feishu-channel'), 'bots.json'), { version: 1, bots: [{ id: 'f1', label: 'F1', persona: '飞书人设', brand: 'lark' }] })
+  write(join(data('feishu-channel'), 'bots.json'), { version: 1, bots: [{ id: 'f1', label: 'F1', persona: '飞书身份', brand: 'lark' }] })
 
-  write(join(pack('signal-channel'), 'config.json'), { enabled: true, persona: 'Signal人设' })
+  write(join(pack('signal-channel'), 'config.json'), { enabled: true, persona: 'Signal身份' })
   write(join(data('signal-channel'), 'session-ids.json'), { '+8613800000000': 'plugin_sess_signal_3333333333333333' })
 
   write(join(root, 'agent', 'plugins', 'uninstalled.json'), ['desktop-pet'])
@@ -121,16 +121,16 @@ check('one agent per old BOT, with the old persona and progress level', () => {
   const agents = read(join(agentBotData(root), 'agents.json')).agents
   assert.equal(agents.length, 6, 'one agent per migrated bot (telegram ran two bots)')
   const byName = Object.fromEntries(agents.map((a) => [a.name, a]))
-  assert.equal(byName['微信助手'].persona, '微信人设')
+  assert.equal(byName['微信助手'].persona, '微信身份')
   assert.equal(byName['微信助手'].replyProgress, 'off')
   assert.equal(byName['Telegram 助手'].persona, '你是 TT')
   assert.equal(byName['Telegram 助手'].replyProgress, 'chat')
   assert.equal(byName['Telegram 助手 2'].persona, '你是 TT', 'the second bot folds in the pack persona')
   assert.equal(byName['Telegram 助手 2'].replyProgress, 'chat', 'and the pack progress level')
-  assert.equal(byName['QQ 助手'].persona, 'QQ人设')
+  assert.equal(byName['QQ 助手'].persona, 'QQ身份')
   assert.equal(byName['QQ 助手'].replyProgress, 'verbose')
-  assert.equal(byName['飞书助手'].persona, '飞书人设')
-  assert.equal(byName['Signal 助手'].persona, 'Signal人设')
+  assert.equal(byName['飞书助手'].persona, '飞书身份')
+  assert.equal(byName['Signal 助手'].persona, 'Signal身份')
   for (const a of agents) assert.equal(a.reuseFatiaoSkills, false)
 })
 
@@ -250,7 +250,7 @@ check('a partially migrated state heals without duplicating agents or data', () 
   // Simulate: the wechat channel was already imported (agent exists, data
   // copied) and its old folder already deleted; the progress file survived.
   // Telegram was NOT imported yet and already has newer agent-bot data on disk.
-  const agents = [{ id: 'a1', name: '微信助手', emoji: '', persona: '老微信人设', reuseFatiaoSkills: false, replyProgress: 'off', createdAt: 1 }]
+  const agents = [{ id: 'a1', name: '微信助手', emoji: '', persona: '老微信身份', reuseFatiaoSkills: false, replyProgress: 'off', createdAt: 1 }]
   write(join(data2, 'agents.json'), { version: 1, nextNum: 2, agents })
   write(join(data2, 'channels', 'wechat', 'bots.json'), { version: 1, bots: [{ id: 'account', label: '已存在' }] })
   write(join(data2, 'channels', 'telegram', 'bots.json'), { version: 1, bots: [{ id: 'b1', label: '不覆盖' }] })

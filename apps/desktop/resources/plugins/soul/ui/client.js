@@ -1,4 +1,4 @@
-// prompt pack — system-prompt template editor (plugin.config seat).
+// soul pack — system-prompt template editor (plugin.config seat).
 // No import/require — runs as a dynamic client half. React + antd arrive as
 // closure symbols; everything else comes through ctx.
 return (ctx) => {
@@ -15,7 +15,7 @@ return (ctx) => {
     const [status, setStatus] = React.useState('')
 
     React.useEffect(() => {
-      Promise.resolve(api.pluginsGet({ pluginId: 'prompt' }))
+      Promise.resolve(api.pluginsGet({ pluginId: 'soul' }))
         .then((res) => {
           // plugins:get returns Result<PluginDetail> = { ok, value }.
           const d = res && res.ok && res.value ? res.value : null
@@ -34,12 +34,12 @@ return (ctx) => {
     const onSave = () => {
       setSaving(true)
       setStatus('')
-      Promise.resolve(api.pluginsSetConfig({ pluginId: 'prompt', config: { prompt: value } }))
+      Promise.resolve(api.pluginsSetConfig({ pluginId: 'soul', config: { prompt: value } }))
         .then((res) => {
           setSaving(false)
           if (res && res.ok) {
-            if (message) message.success(t('plugin.prompt.saved') || 'Saved')
-            else setStatus(t('plugin.prompt.saved') || 'Saved')
+            if (message) message.success(t('plugin.soul.saved') || 'Saved')
+            else setStatus(t('plugin.soul.saved') || 'Saved')
           } else {
             setStatus((res && res.message) || 'Save failed')
           }
@@ -55,7 +55,7 @@ return (ctx) => {
       React.createElement(
         antd.Typography.Title,
         { level: 5, key: 'title' },
-        t('plugin.prompt.title') || 'System Prompt',
+        t('plugin.soul.title') || 'Soul',
       ),
     )
     children.push(
@@ -75,7 +75,7 @@ return (ctx) => {
       React.createElement(
         antd.Button,
         { key: 'save', type: 'primary', loading: saving, onClick: onSave, style: { marginTop: 12 } },
-        t('plugin.prompt.save') || 'Save',
+        t('plugin.soul.save') || 'Save',
       ),
     )
     if (status) {
@@ -88,7 +88,7 @@ return (ctx) => {
           key: 'hint',
           style: { marginTop: 8, color: 'var(--ft-text-muted, #888)', fontSize: 12 },
         },
-        t('plugin.prompt.hintEmpty') || 'When empty, runs use only the host kernel prompt',
+        t('plugin.soul.hintEmpty') || 'When empty, runs use only the host kernel prompt',
       ),
     )
     return React.createElement(React.Fragment, null, children)
@@ -100,9 +100,9 @@ return (ctx) => {
     slots.register(
       {
         name: 'plugin.config',
-        id: 'prompt',
+        id: 'soul',
         order: 10,
-        registrant: 'prompt',
+        registrant: 'soul',
         priority: 50,
       },
       ConfigPage,

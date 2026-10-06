@@ -34,7 +34,7 @@ const PACK_PROMPT_DEFAULT: string = (() => {
   try {
     const opts = JSON.parse(
       fs.readFileSync(
-        path.resolve(__dirname, '../../../resources/plugins/prompt/options.json'),
+        path.resolve(__dirname, '../../../resources/plugins/soul/options.json'),
         'utf8',
       ),
     ).options
@@ -114,7 +114,7 @@ try {
   }
 
   // ── Stitch semantics ──
-  const pluginDir = path.join(tmpDataRoot, 'agent', 'plugins', 'prompt')
+  const pluginDir = path.join(tmpDataRoot, 'agent', 'plugins', 'soul')
 
   // 3a. never-edited → default template present, no stale sentinels
   const neverEdited = buildSystemPrompt(undefined, [], tmpDataRoot)
@@ -156,7 +156,7 @@ try {
   // 3e. disabled via real helper → template-free
   fs.rmSync(pluginDir, { recursive: true, force: true })
   seedBundledPlugins(tmpDataRoot) // re-create pack (no config.json → default)
-  setPluginDisabledKey(tmpDataRoot, 'prompt', true)
+  setPluginDisabledKey(tmpDataRoot, 'soul', true)
   const disabled = buildSystemPrompt(undefined, [], tmpDataRoot)
   assert(!disabled.includes(DEFAULT_MARKER), 'stitch: disabled → no template')
 
@@ -187,8 +187,8 @@ try {
     )
     fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ prompt: token }), 'utf8')
   }
-  fs.rmSync(path.join(tmpDataRoot, 'agent', 'plugins', 'prompt'), { recursive: true, force: true })
-  setPluginDisabledKey(tmpDataRoot, 'prompt', false)
+  fs.rmSync(path.join(tmpDataRoot, 'agent', 'plugins', 'soul'), { recursive: true, force: true })
+  setPluginDisabledKey(tmpDataRoot, 'soul', false)
   seedBundledPlugins(tmpDataRoot) // clean slate (prompt pack; re-enable + fresh seed after disabled test)
   seedPromptPack('a-prompt', 'A-PROMPT-WINNER')
   seedPromptPack('z-prompt', 'Z-PROMPT-LOSER')
@@ -204,7 +204,7 @@ try {
   try {
     seedBundledPlugins(emptyCfgRoot)
     fs.writeFileSync(
-      path.join(emptyCfgRoot, 'agent', 'plugins', 'prompt', 'config.json'),
+      path.join(emptyCfgRoot, 'agent', 'plugins', 'soul', 'config.json'),
       JSON.stringify({ prompt: '' }),
       'utf8',
     )

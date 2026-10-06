@@ -64,8 +64,8 @@ const writeChannelConfig = (patch) =>
   writeFileSync(channelConfigFile, JSON.stringify({ enabled: true, baseUrl: BASE, ...patch }, null, 2))
 writeChannelConfig({})
 
-const agentA = addAgent(packData, { name: 'A', persona: 'A 的人设', replyProgress: 'off' })
-const agentB = addAgent(packData, { name: 'B', persona: 'B 的人设', replyProgress: 'off' })
+const agentA = addAgent(packData, { name: 'A', persona: 'A 的身份', replyProgress: 'off' })
+const agentB = addAgent(packData, { name: 'B', persona: 'B 的身份', replyProgress: 'off' })
 addBot(channelDir, { label: 'A', secret: { token: TOKEN_A }, allowedUserIds: ['1'] })
 addBot(channelDir, { label: 'B', secret: { token: TOKEN_B }, allowedUserIds: ['2'] })
 bind(packData, { agentId: agentA.id, channel: 'telegram', botId: 'b1' })
@@ -218,18 +218,18 @@ await check('persona, progress rules and the channel appendix are appended', asy
   reset()
   const hooks = hooksFor(sidA)
   const out = await hooks.get('before_agent_start')({ systemPrompt: 'BASE' })
-  assert.ok(out.systemPrompt.startsWith('BASE\n\nA 的人设'), 'the agent persona is appended')
+  assert.ok(out.systemPrompt.startsWith('BASE\n\nA 的身份'), 'the agent persona is appended')
   assert.ok(out.systemPrompt.includes(PROGRESS_RULES.off), 'the agent 过程消息 level is spelled out')
   assert.ok(out.systemPrompt.endsWith(CHANNEL_APPENDIX), 'the channel appendix goes last')
-  assert.ok(!out.systemPrompt.includes('B 的人设'))
+  assert.ok(!out.systemPrompt.includes('B 的身份'))
 })
 
 await check('a second agent gets its own persona (no cross-talk)', async () => {
   reset()
   const hooks = hooksFor(sidB)
   const out = await hooks.get('before_agent_start')({ systemPrompt: 'BASE' })
-  assert.ok(out.systemPrompt.includes('B 的人设'))
-  assert.ok(!out.systemPrompt.includes('A 的人设'))
+  assert.ok(out.systemPrompt.includes('B 的身份'))
+  assert.ok(!out.systemPrompt.includes('A 的身份'))
 })
 
 await check('a session that is not ours is left untouched', async () => {

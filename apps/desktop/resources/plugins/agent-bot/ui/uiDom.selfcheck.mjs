@@ -503,7 +503,7 @@ const driver = `
     await waitFor(function () { return bodyText().indexOf('工作助理') >= 0; }, 8000, 'agent list');
     ok('LIST is the default view: no editor, no split layout',
       bodyText().indexOf('工作助理') >= 0 &&
-      bodyText().indexOf('身份（加到系统提示词末尾，只对这个智能体生效）') < 0 &&
+      bodyText().indexOf('身份（加到灵魂末尾，只对这个智能体生效）') < 0 &&
       textareas().length === 0 &&
       qsa('[style*="280px"]').length === 0 &&
       qsa('div').some(function (e) { return e.style && e.style.width === '100%' && e.textContent.indexOf('工作助理') >= 0; }),
@@ -548,9 +548,9 @@ const driver = `
 
     // ── row click → EDIT view ──
     clickRow('工作助理');
-    await waitFor(function () { return bodyText().indexOf('身份（加到系统提示词末尾，只对这个智能体生效）') >= 0; }, 5000, 'the edit view');
+    await waitFor(function () { return bodyText().indexOf('身份（加到灵魂末尾，只对这个智能体生效）') >= 0; }, 5000, 'the edit view');
     ok('clicking a row opens EDIT with the ← 返回 control',
-      bodyText().indexOf('身份（加到系统提示词末尾，只对这个智能体生效）') >= 0 && withText(document.body, '← 返回').length > 0);
+      bodyText().indexOf('身份（加到灵魂末尾，只对这个智能体生效）') >= 0 && withText(document.body, '← 返回').length > 0);
     ok('no status tab, no master switch, no 新增机器人 / per-bot switch / 新建技能',
       !/运行状态|新增机器人|新建技能|渠道总开关/.test(bodyText()) &&
       qsa('.ant-tabs').length === 0 &&
@@ -640,7 +640,7 @@ const driver = `
     // ── ← 返回 goes back to the list ──
     clickText('← 返回');
     await waitFor(function () { return textareas().length === 0 && bodyText().indexOf('工作助理') >= 0; }, 5000, 'back on the list');
-    ok('← 返回 goes back to the list (editor gone)', textareas().length === 0 && bodyText().indexOf('身份（加到系统提示词末尾，只对这个智能体生效）') < 0);
+    ok('← 返回 goes back to the list (editor gone)', textareas().length === 0 && bodyText().indexOf('身份（加到灵魂末尾，只对这个智能体生效）') < 0);
 
     // ── create (v7): the channel list first, the agent only after the channel is ready ──
     clickText('创建智能体');
@@ -771,7 +771,7 @@ const driver = `
     // ── diagnostics on a1's feishu panel: not-allowed is a hint, not an error ──
     DB.connectedBot = '';
     clickRow('工作助理');
-    await waitFor(function () { return bodyText().indexOf('身份（加到系统提示词末尾，只对这个智能体生效）') >= 0; }, 5000, 'the edit view for a1');
+    await waitFor(function () { return bodyText().indexOf('身份（加到灵魂末尾，只对这个智能体生效）') >= 0; }, 5000, 'the edit view for a1');
     DB.events = [{ channel: 'feishu', kind: 'dropped', reason: 'not-allowed', detail: '驱动原文', at: Date.now() }];
     await waitFor(function () { return bodyText().indexOf('有陌生人来消息，已拦下') >= 0; }, 8000, 'the denied hint line');
     ok('a not-allowed drop renders as the denied hint line, never under 最近错误',
@@ -851,7 +851,7 @@ const driver = `
     DB.accountConnected.wechat = false;
     await waitFor(function () { return norm(bodyText()).indexOf('微信助手') >= 0; }, 9000, 'the wechat-bound agent row');
     clickRow('微信助手');
-    await waitFor(function () { return bodyText().indexOf('身份（加到系统提示词末尾，只对这个智能体生效）') >= 0; }, 6000, 'the wechat edit view');
+    await waitFor(function () { return bodyText().indexOf('身份（加到灵魂末尾，只对这个智能体生效）') >= 0; }, 6000, 'the wechat edit view');
     await waitFor(function () { return wxSw().length === 1; }, 12000, 'the agent’s single wechat bot');
     ok('the wechat panel renders exactly ONE enable switch (its own bot — never a row list)',
       wxSw().length === 1, 'switches=' + wxSw().length + ' :: ' + norm(bodyText()).slice(-240));
@@ -920,7 +920,7 @@ const driver = `
     DB.accountConnected.signal = false;
     await waitFor(function () { return norm(bodyText()).indexOf('信号助手') >= 0; }, 9000, 'the signal-bound agent row');
     clickRow('信号助手');
-    await waitFor(function () { return bodyText().indexOf('身份（加到系统提示词末尾，只对这个智能体生效）') >= 0; }, 6000, 'the signal edit view');
+    await waitFor(function () { return bodyText().indexOf('身份（加到灵魂末尾，只对这个智能体生效）') >= 0; }, 6000, 'the signal edit view');
     await waitFor(function () { return wxSw().length === 1; }, 12000, 'the agent’s single signal bot');
     ok('the signal panel renders exactly ONE enable switch (its own bot — never a row list)',
       wxSw().length === 1, 'switches=' + wxSw().length + ' :: ' + norm(bodyText()).slice(-240));

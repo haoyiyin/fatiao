@@ -4,7 +4,7 @@
   "nameEn": "Agents",
   "description": "养龙虾：选一个渠道、完成配对，就有一个本地智能体（名字默认是「渠道名 agent」，身份留空、复用全局技能）。每个渠道都是多账号 = 多 bot（微信 / Telegram / QQ / 飞书 / Lark / Signal，不限个数）：多个智能体可各挂一个自己的 bot，一个 bot 只属于一个智能体。你在渠道里给它发消息后，它会一次问你一件事：名字、身份、是否复用全局技能，回答即时生效。每个会话都会按「智能体名 · 渠道名」命名，改名或重启后自动同步。每个智能体还能有自己的定时任务：在聊天里说「每天早上九点提醒我…」，它就会到点自动跑一次并把结果发回这个对话（任务各自独立，只有它自己看得到）。回复原路发回；每个会话都会出现在发条任务列表里。",
   "descriptionEn": "Agents: pick a channel, pair it, and get a local agent named after it. Multi-account (WeChat, Telegram, QQ, Feishu, Lark, Signal): each agent owns one bot. Message it and it asks a few things, one at a time. Every conversation is named after its agent (\"name · channel\"), resynced on rename or restart. Each agent keeps its own schedule: say \"remind me every morning at nine\" and it runs unattended.",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "api": 2,
   "bricks": ["ui"],
   "pins": {

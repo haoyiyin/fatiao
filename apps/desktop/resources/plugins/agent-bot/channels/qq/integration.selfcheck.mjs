@@ -90,8 +90,8 @@ mkdirSync(sessionCwd, { recursive: true })
 writeFileSync(join(packDir, 'config.json'), JSON.stringify({ enabled: true }, null, 2))
 writeFileSync(join(dataDir, 'config.json'), JSON.stringify(CONFIG, null, 2))
 // Persona / 过程消息 live on the AGENT record now.
-const agentA = addAgent(packData, { name: '甲助手', persona: '人设 A', replyProgress: 'chat', reuseFatiaoSkills: false })
-const agentB = addAgent(packData, { name: '乙助手', persona: '人设 B', replyProgress: 'verbose', reuseFatiaoSkills: false })
+const agentA = addAgent(packData, { name: '甲助手', persona: '身份 A', replyProgress: 'chat', reuseFatiaoSkills: false })
+const agentB = addAgent(packData, { name: '乙助手', persona: '身份 B', replyProgress: 'verbose', reuseFatiaoSkills: false })
 
 // ── the fake QQ server ──
 
@@ -703,8 +703,8 @@ await check('two bots, one peer: separate sessions, per-agent persona and per-bo
 
   const promptA = await runExtension(sessionA, { text: 'A 的回复' })
   const promptB = await runExtension(sessionB, { text: 'B 的回复' })
-  assert.ok(promptA.includes('人设 A') && !promptA.includes('人设 B'), 'each session gets its own AGENT persona')
-  assert.ok(promptB.includes('人设 B') && !promptB.includes('人设 A'))
+  assert.ok(promptA.includes('身份 A') && !promptA.includes('身份 B'), 'each session gets its own AGENT persona')
+  assert.ok(promptB.includes('身份 B') && !promptB.includes('身份 A'))
   assert.ok(promptA.includes(PROGRESS_RULES.chat) && !promptA.includes(PROGRESS_RULES.verbose), '过程消息 comes from agent A’s record')
   assert.ok(promptB.includes(PROGRESS_RULES.verbose), '过程消息 comes from agent B’s record')
 

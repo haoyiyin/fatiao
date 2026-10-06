@@ -102,7 +102,7 @@ check('evolution pack still ships the skill-saving prompt appendix', /promptAppe
 check('plugin-authoring skill exists (the doc points at it as the plugin route)',
   existsSync(join(desktop, 'resources', 'skills', 'plugin-authoring', 'SKILL.md')))
 check('artifact.import is still the way to surface a deliverable',
-  /artifact\.import/.test(rel('resources/plugins/prompt/options.json')))
+  /artifact\.import/.test(rel('resources/plugins/soul/options.json')))
 
 // ── shipping ────────────────────────────────────────────────────────────────
 

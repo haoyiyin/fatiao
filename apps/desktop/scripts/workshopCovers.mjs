@@ -152,9 +152,9 @@ const NAMES = {
     "zh": "自定义模型",
     "kind": "plugins"
   },
-  "prompt": {
-    "en": "System Prompt",
-    "zh": "系统提示词",
+  "soul": {
+    "en": "Soul",
+    "zh": "灵魂",
     "kind": "plugins"
   },
   "subagent": {
@@ -373,7 +373,7 @@ export const ITEMS = {
   'knowledge':      { kicker: 'Knowledge Base', big: '知识库', hero: '📚', orbs: ['🔍', '🧠', '🗃️', '💡'], accent: '#2fb1d6', accent2: '#9fe0f2', brand: 'Fatiao plugin' },
   'memory':         { kicker: 'Memory', big: '记忆', hero: '🧠', orbs: ['💾', '🔁', '💡', '🕰️'], accent: '#ff6fa5', accent2: '#ffb3cd', brand: 'Fatiao plugin' },
   'models':         { kicker: 'Custom Models', big: '自定义模型', hero: '🎛️', orbs: ['🔑', '🧩', '📶', '⚙️'], accent: '#67c9ff', accent2: '#b6e6ff', brand: 'Fatiao plugin' },
-  'prompt':         { kicker: 'System Prompt', big: '系统提示词', hero: '📜', orbs: ['✍️', '🎚️', '🧭', '🔧'], accent: '#c0a26b', accent2: '#e6d5b0', brand: 'Fatiao plugin' },
+  'soul':           { kicker: 'Soul', big: '灵魂', hero: '📜', orbs: ['✍️', '🎚️', '🧭', '🔧'], accent: '#c0a26b', accent2: '#e6d5b0', brand: 'Fatiao plugin' },
   'subagent':       { kicker: 'Subagents', big: '小助理', hero: '👥', orbs: ['🗂️', '⚡', '🧑💼', '🔀'], accent: '#7bd1ff', accent2: '#bfeaff', brand: 'Fatiao plugin' },
   'todo':           { kicker: 'Todo', big: '任务清单', hero: '✅', orbs: ['📝', '🔔', '📌', '🏁'], accent: '#4ad6a0', accent2: '#a8eccf', brand: 'Fatiao plugin' },
   'voice-input':    { kicker: 'Voice Input', big: '语音输入', hero: '🎙️', orbs: ['🗣️', '📝', '🌍', '⚡'], accent: '#ff5f8f', accent2: '#ffb0c8', brand: 'Fatiao plugin' },

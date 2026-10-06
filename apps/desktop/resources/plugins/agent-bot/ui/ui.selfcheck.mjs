@@ -617,7 +617,7 @@ await check('LIST view first: full-width rows, row click opens EDIT, ← 返回 
   row.props.onClick()
   tree = await render(page)
   assert.ok(editViewOpen(tree), 'the edit view needs the ← 返回 control')
-  assert.ok(hasText(tree, '身份（加到系统提示词末尾，只对这个智能体生效）'), 'the editor must open')
+  assert.ok(hasText(tree, '身份（加到灵魂末尾，只对这个智能体生效）'), 'the editor must open')
   findByText(tree, '← 返回').props.onClick()
   tree = await render(page)
   assert.equal(editViewOpen(tree), false, 'back must return to the list')

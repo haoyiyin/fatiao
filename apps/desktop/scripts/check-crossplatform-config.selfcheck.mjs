@@ -238,7 +238,7 @@ const EXPECTED_BUNDLED = [
   'locale-zh-hant',
   'memory',
   'models',
-  'prompt',
+  'soul',
   'subagent',
   'three-tone-chime',
   'todo',

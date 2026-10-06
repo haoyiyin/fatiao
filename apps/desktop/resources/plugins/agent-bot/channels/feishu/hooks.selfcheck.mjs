@@ -470,11 +470,11 @@ await check('before_agent_start = base + AGENT persona + AGENT progress + skill 
   assert.ok(!out.systemPrompt.includes('你是A'), 'the bot record carries no persona to leak')
 
   // Editing the AGENT changes the prompt on the next run.
-  updateAgent(packData, agent.id, { persona: '换成新的人设。', replyProgress: 'off' })
+  updateAgent(packData, agent.id, { persona: '换成新的身份。', replyProgress: 'off' })
   const sid2 = newSessionId(roomKeyFor(agent.id, 'feishu', boundBot.id, 'chat:oc_ext2'))
   rememberRoom(agent.id, sid2, { peerKey: 'chat:oc_ext2', chatId: 'oc_ext2' })
   const out2 = await packHooksFor(sid2).get('before_agent_start')({ systemPrompt: 'BASE' })
-  assert.ok(out2.systemPrompt.includes('换成新的人设。'), 'the new persona is used')
+  assert.ok(out2.systemPrompt.includes('换成新的身份。'), 'the new persona is used')
   assert.ok(out2.systemPrompt.includes(PROGRESS_RULES.off), 'the new 过程消息 level is used')
   assert.ok(!out2.systemPrompt.includes(PROGRESS_RULES.chat), 'the old level is gone')
   updateAgent(packData, agent.id, { persona: '你是小飞，说话简短。', replyProgress: 'chat' })

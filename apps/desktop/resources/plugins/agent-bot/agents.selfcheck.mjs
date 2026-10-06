@@ -41,13 +41,13 @@ check('a legacy record with an emoji still loads and drops the key on rewrite', 
       JSON.stringify({
         version: 1,
         nextNum: 2,
-        agents: [{ id: 'a1', name: '老助手', emoji: '🦞', persona: '旧人设', reuseFatiaoSkills: true, replyProgress: 'chat', createdAt: 7 }],
+        agents: [{ id: 'a1', name: '老助手', emoji: '🦞', persona: '旧身份', reuseFatiaoSkills: true, replyProgress: 'chat', createdAt: 7 }],
       }),
     )
     const loaded = listAgents(legacy)
     assert.equal(loaded.length, 1, 'a v1 record must still load')
     assert.equal(loaded[0].name, '老助手')
-    assert.equal(loaded[0].persona, '旧人设')
+    assert.equal(loaded[0].persona, '旧身份')
     assert.equal(Object.hasOwn(loaded[0], 'emoji'), false, 'the legacy emoji is ignored')
     assert.equal(loaded[0].locale, 'zh', 'a legacy record without locale reads as zh')
     updateAgent(legacy, 'a1', { replyProgress: 'off' })

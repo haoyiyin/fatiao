@@ -124,7 +124,7 @@ const botB = addBot(dataDir, { label: 'B', appId: 'APP-B', appSecret: 'SEC-B', d
 {
   const file = join(dataDir, 'bots.json')
   const doc = JSON.parse(readFileSync(file, 'utf8'))
-  for (const b of doc.bots) b.persona = '旧机器人人设，不该出现'
+  for (const b of doc.bots) b.persona = '旧机器人身份，不该出现'
   writeFileSync(file, JSON.stringify(doc, null, 2))
 }
 bind(packData, { agentId: agentA.id, channel: 'qq', botId: botA.id })
@@ -251,7 +251,7 @@ await check('agent persona + the agent’s 过程消息 reach before_agent_start
   const res = await hook({ systemPrompt: 'BASE' })
   assert.ok(res && typeof res.systemPrompt === 'string')
   assert.ok(res.systemPrompt.includes('你是甲，回答要引用甲的知识。'), 'the AGENT persona is appended')
-  assert.ok(!res.systemPrompt.includes('旧机器人人设，不该出现'), 'a legacy per-bot persona contributes nothing')
+  assert.ok(!res.systemPrompt.includes('旧机器人身份，不该出现'), 'a legacy per-bot persona contributes nothing')
   assert.ok(res.systemPrompt.includes(PROGRESS_RULES.chat), '过程消息 = chat comes from the agent record')
   assert.ok(!res.systemPrompt.includes(PROGRESS_RULES.verbose), 'the stale channel-level replyProgress is ignored')
   assert.ok(res.systemPrompt.includes(promptAppendix), 'the channel appendix goes last')

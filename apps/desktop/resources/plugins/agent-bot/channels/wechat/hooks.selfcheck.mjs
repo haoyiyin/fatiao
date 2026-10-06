@@ -352,7 +352,7 @@ rememberSessionContext(extPackData, {
   chatType: 'direct',
 })
 // A legacy-looking per-channel persona/replyProgress must be inert now.
-writeChannelConfig({ enabled: true, persona: '渠道人设不许出现', replyProgress: 'verbose' })
+writeChannelConfig({ enabled: true, persona: '渠道身份不许出现', replyProgress: 'verbose' })
 // The credential lives on the account record; a channel-level token must be ignored.
 writeChannelConfig({ botToken: 'tok-CHANNEL-MUST-BE-IGNORED' })
 writeJson(join(extChannelDir, 'bots.json'), {
@@ -436,7 +436,7 @@ await check('before_agent_start: agent persona + agent 过程消息 + channel ap
   assert.ok(sp.includes('BASE-PRODUCT-PROMPT'), 'product prompt kept (append mode)')
   assert.ok(sp.includes('你是小红。'), 'agent persona appended')
   assert.ok(sp.includes(CHANNEL_APPENDIX), 'channel appendix appended')
-  assert.ok(!sp.includes('渠道人设不许出现'), 'per-channel persona is dead (agent record wins)')
+  assert.ok(!sp.includes('渠道身份不许出现'), 'per-channel persona is dead (agent record wins)')
   assert.ok(sp.includes(PROGRESS_RULES.chat), `process level comes from the agent record (got: ${sp.slice(0, 200)})`)
   assert.ok(!sp.includes(PROGRESS_RULES.verbose), 'legacy channel replyProgress is inert')
   assert.ok(sp.indexOf('你是小红。') > sp.indexOf('BASE-PRODUCT-PROMPT'), 'persona after the product prompt')

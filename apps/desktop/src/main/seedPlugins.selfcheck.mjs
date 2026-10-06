@@ -44,9 +44,14 @@ registerHooks({
 })
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const { migratePackDataForSlug, migratePackDataDirs, copyTreeFiltered } = await import(
-  pathToFileURL(join(HERE, 'seedPlugins.ts')).href
-)
+const {
+  migratePackDataForSlug,
+  migratePackDataDirs,
+  copyTreeFiltered,
+  migrateRenamedPluginSlugs,
+  seedBundledPlugins,
+  LEGACY_SLUG_RENAMES,
+} = await import(pathToFileURL(join(HERE, 'seedPlugins.ts')).href)
 
 let failed = 0
 function check(name, cond, detail) {
@@ -101,6 +106,28 @@ function snapshot(root) {
   }
   walk(root, '')
   return out
+}
+
+/**
+ * findPluginSeedRoot() probes process.cwd(), so a fake bundled seed tree is
+ * installed by chdir-ing into a temp dir that has resources/plugins/<slug>/.
+ * Restores cwd and removes the temp tree afterwards.
+ */
+function withSeedRoot(seedSlugs, fn) {
+  const root = mkdtempSync(join(tmpdir(), 'fatiao-seedsrc-'))
+  for (const [slug, files] of Object.entries(seedSlugs)) {
+    for (const [rel, content] of Object.entries(files)) {
+      write(join(root, 'resources', 'plugins', slug, rel), content)
+    }
+  }
+  const prev = process.cwd()
+  process.chdir(root)
+  try {
+    return fn()
+  } finally {
+    process.chdir(prev)
+    rmSync(root, { recursive: true, force: true })
+  }
 }
 
 async function main() {
@@ -277,6 +304,158 @@ async function main() {
     } finally {
       rmSync(dr, { recursive: true, force: true })
       rmSync(src, { recursive: true, force: true })
+    }
+  }
+
+  // ── Lane C: pack slug rename migration (prompt → soul) ──────────────────
+  // The migration must move an old-install pack dir to its new slug, refresh
+  // the pack body from the shipped copy, keep the user's edited config.json
+  // byte-identical, and follow the slug through every key map.
+  check('C LEGACY_SLUG_RENAMES maps prompt → soul', LEGACY_SLUG_RENAMES.prompt === 'soul')
+
+  // ── (a) rename takeover: dir moved, user config kept, body refreshed ─────
+  {
+    const dr = makeRoot()
+    try {
+      const promptDir = join(dr, 'agent', 'plugins', 'prompt')
+      write(join(promptDir, 'plugin.json'), JSON.stringify({ id: 'prompt', name: 'prompt', api: 2 }, null, 2))
+      write(join(promptDir, 'config.json'), '{"prompt":"MY PROMPT"}\n')
+      write(join(promptDir, 'stale.js'), 'old body\n')
+      withSeedRoot(
+        {
+          soul: {
+            'plugin.json': JSON.stringify({ id: 'soul', name: 'soul', api: 2 }, null, 2),
+            'backend.js': 'new backend\n',
+            'config.json': '{"prompt":"DEFAULT"}\n',
+            'stale.js': 'bundled body\n',
+          },
+        },
+        () => seedBundledPlugins(dr),
+      )
+      const soulDir = join(dr, 'agent', 'plugins', 'soul')
+      check('C(a) renamed dir exists', existsSync(join(soulDir, 'plugin.json')))
+      check('C(a) legacy dir is gone', !existsSync(promptDir))
+      check('C(a) user config.json survives byte-identical', read(join(soulDir, 'config.json')) === '{"prompt":"MY PROMPT"}\n')
+      check('C(a) manifest id follows the dir', JSON.parse(read(join(soulDir, 'plugin.json'))).id === 'soul')
+      check('C(a) bundled body refreshed', read(join(soulDir, 'stale.js')) === 'bundled body\n')
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── (b) both dirs present: legacy parked, destination untouched ──────────
+  {
+    const dr = makeRoot()
+    try {
+      const promptDir = join(dr, 'agent', 'plugins', 'prompt')
+      const soulDir = join(dr, 'agent', 'plugins', 'soul')
+      write(join(promptDir, 'plugin.json'), JSON.stringify({ id: 'prompt', api: 2 }, null, 2))
+      write(join(promptDir, 'config.json'), '{"prompt":"LEGACY"}\n')
+      write(join(soulDir, 'plugin.json'), JSON.stringify({ id: 'soul', api: 2 }, null, 2))
+      write(join(soulDir, 'config.json'), '{"prompt":"NEW"}\n')
+      migrateRenamedPluginSlugs(dr)
+      check('C(b) legacy parked as <slug>.pre-migration', existsSync(join(dr, 'agent', 'plugins', 'prompt.pre-migration', 'config.json')))
+      check('C(b) parked legacy keeps its config', read(join(dr, 'agent', 'plugins', 'prompt.pre-migration', 'config.json')) === '{"prompt":"LEGACY"}\n')
+      check('C(b) destination untouched', read(join(soulDir, 'config.json')) === '{"prompt":"NEW"}\n')
+      check('C(b) original legacy dir moved (never copied)', !existsSync(promptDir))
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── (c) key maps follow the rename ───────────────────────────────────────
+  {
+    const dr = makeRoot()
+    try {
+      const plugins = join(dr, 'agent', 'plugins')
+      mkdirSync(plugins, { recursive: true })
+      write(join(plugins, 'disabled.json'), JSON.stringify(['prompt', 'other'], null, 2))
+      write(join(plugins, 'uninstalled.json'), JSON.stringify(['prompt'], null, 2))
+      write(
+        join(dr, 'agent', 'workshop-subscriptions.json'),
+        JSON.stringify(
+          {
+            '3790848323': { kind: 'plugin', slug: 'prompt', sig: 'sig-1' },
+            '888': { kind: 'skill', slug: 'prompt' },
+          },
+          null,
+          2,
+        ),
+      )
+      migrateRenamedPluginSlugs(dr)
+      const disabled = JSON.parse(read(join(plugins, 'disabled.json')))
+      check(
+        'C(c) disabled.json slug mapped, other rows kept',
+        disabled.includes('soul') && !disabled.includes('prompt') && disabled.includes('other'),
+      )
+      const uninstalled = JSON.parse(read(join(plugins, 'uninstalled.json')))
+      check('C(c) uninstalled.json slug mapped', uninstalled.includes('soul') && !uninstalled.includes('prompt'))
+      const subs = JSON.parse(read(join(dr, 'agent', 'workshop-subscriptions.json')))
+      check('C(c) plugin subscription slug mapped + sig kept', subs['3790848323'].slug === 'soul' && subs['3790848323'].sig === 'sig-1')
+      check('C(c) skill subscription left alone', subs['888'].slug === 'prompt')
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── (c2) duplicate subscription row is collapsed, not duplicated ──────────
+  {
+    const dr = makeRoot()
+    try {
+      write(
+        join(dr, 'agent', 'workshop-subscriptions.json'),
+        JSON.stringify(
+          {
+            '1': { kind: 'plugin', slug: 'prompt', sig: 'old' },
+            '2': { kind: 'plugin', slug: 'soul', sig: 'new' },
+          },
+          null,
+          2,
+        ),
+      )
+      migrateRenamedPluginSlugs(dr)
+      const subs = JSON.parse(read(join(dr, 'agent', 'workshop-subscriptions.json')))
+      check('C(c2) stale old-slug row deleted when target row exists', subs['1'] === undefined)
+      check('C(c2) existing target row kept', subs['2'].slug === 'soul' && subs['2'].sig === 'new')
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── (c3) a tombstoned old slug is NOT re-seeded under the new slug ────────
+  {
+    const dr = makeRoot()
+    try {
+      mkdirSync(join(dr, 'agent', 'plugins'), { recursive: true })
+      write(join(dr, 'agent', 'plugins', 'uninstalled.json'), JSON.stringify(['prompt'], null, 2))
+      withSeedRoot(
+        { soul: { 'plugin.json': JSON.stringify({ id: 'soul', api: 2 }, null, 2) } },
+        () => seedBundledPlugins(dr),
+      )
+      check('C(c3) tombstoned old slug not revived as soul', !existsSync(join(dr, 'agent', 'plugins', 'soul')))
+      const uninstalled = JSON.parse(read(join(dr, 'agent', 'plugins', 'uninstalled.json')))
+      check('C(c3) tombstone follows the rename', uninstalled.includes('soul') && !uninstalled.includes('prompt'))
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── (d) idempotent: second pass is a no-op, no aside proliferation ────────
+  {
+    const dr = makeRoot()
+    try {
+      const promptDir = join(dr, 'agent', 'plugins', 'prompt')
+      write(join(promptDir, 'plugin.json'), JSON.stringify({ id: 'prompt', api: 2 }, null, 2))
+      write(join(promptDir, 'config.json'), '{"prompt":"IDEM"}\n')
+      const seed = { soul: { 'plugin.json': JSON.stringify({ id: 'soul', api: 2 }, null, 2), 'body.js': 'x\n' } }
+      withSeedRoot(seed, () => seedBundledPlugins(dr))
+      const first = snapshot(join(dr, 'agent', 'plugins'))
+      withSeedRoot(seed, () => seedBundledPlugins(dr))
+      const second = snapshot(join(dr, 'agent', 'plugins'))
+      check('C(d) repeated runs are a no-op', JSON.stringify(first) === JSON.stringify(second), JSON.stringify(second))
+      check('C(d) no prompt.pre-migration-2 proliferation', !existsSync(join(dr, 'agent', 'plugins', 'prompt.pre-migration-2')))
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
     }
   }
 

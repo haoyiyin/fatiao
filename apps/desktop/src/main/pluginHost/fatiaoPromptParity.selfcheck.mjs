@@ -6,13 +6,13 @@
  * Proves the shipped prompt pack is wired for the system-prompt stitch:
  *   - options.json declares key `prompt` (type string, non-empty default)
  *   - plugin.json parses via the REAL manifest parser (bricks include `ui`)
- *   - locales.json has zh + en keys under `plugin.prompt.`
+ *   - locales.json has zh + en keys under `plugin.soul.`
  *     (assert title + save exist in both languages)
- *   - ui/client.js contains TextArea + plugin.config + registrant: 'prompt'
+ *   - ui/client.js contains TextArea + plugin.config + registrant: 'soul'
  *
  * Reads the REAL pluginManifest.ts (parsePluginManifest) via the same resolve
  * hook as pluginManifest.selfcheck.mjs. The pack files are parsed straight off
- * disk under resources/plugins/prompt.
+ * disk under resources/plugins/soul.
  */
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -40,7 +40,7 @@ registerHooks({
 const { parsePluginManifest } = await import('../pluginManifest.ts')
 
 const HERE = new URL('.', import.meta.url)
-const packDir = new URL('../../../resources/plugins/prompt/', HERE)
+const packDir = new URL('../../../resources/plugins/soul/', HERE)
 
 let failed = 0
 function check(name, cond) {
@@ -93,8 +93,8 @@ const client = readFileSync(new URL('ui/client.js', packDir), 'utf8')
 check('ui/client.js contains TextArea', client.includes('TextArea'))
 check('ui/client.js contains plugin.config', client.includes('plugin.config'))
 check(
-  "ui/client.js contains registrant: 'prompt'",
-  client.includes("registrant: 'prompt'"),
+  "ui/client.js contains registrant: 'soul'",
+  client.includes("registrant: 'soul'"),
 )
 
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)

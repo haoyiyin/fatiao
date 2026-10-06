@@ -653,7 +653,7 @@ const driver = `
 
     // ── 3. row click → edit view; 移除渠道 only now that the channel is configured ──
     clickRow('飞书 agent');
-    await waitFor(function () { return bodyText().indexOf('身份（加到系统提示词末尾，只对这个智能体生效）') >= 0; }, 6000, 'the edit view');
+    await waitFor(function () { return bodyText().indexOf('身份（加到灵魂末尾，只对这个智能体生效）') >= 0; }, 6000, 'the edit view');
     // The channel status arrives asynchronously (its own poll); 移除渠道 appears
     // once the scan's credentials are visible to the panel.
     await waitFor(function () { return document.querySelector('button[aria-label="移除渠道"]'); }, 9000, 'the clear action for the configured channel');
@@ -768,7 +768,7 @@ const driver = `
     // What the real UI must prove here: nothing of a pool, no other record's
     // identity, exactly one clear control, and no channel-wide switch.
     clickRow('微信甲');
-    await waitFor(function () { return bodyText().indexOf('身份（加到系统提示词末尾，只对这个智能体生效）') >= 0; }, 6000, 'the wechat edit view');
+    await waitFor(function () { return bodyText().indexOf('身份（加到灵魂末尾，只对这个智能体生效）') >= 0; }, 6000, 'the wechat edit view');
     await waitFor(function () { return norm(bodyText()).indexOf('已连接') >= 0; }, 15000, 'the wechat channel to read connected');
     ok('the wechat channel reads 已连接 for its own bot (and only this agent’s channel row is rendered)',
       norm(bodyText()).indexOf('已连接') >= 0 && bodyText().indexOf('添加账号') < 0,

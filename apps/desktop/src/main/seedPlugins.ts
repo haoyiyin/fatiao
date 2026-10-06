@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, copyFileSync, readFileSync, readdirSync, lstatSync, renameSync, rmdirSync } from 'fs'
+import { existsSync, mkdirSync, copyFileSync, readFileSync, readdirSync, lstatSync, renameSync, rmdirSync, writeFileSync } from 'fs'
 import { join, resolve, dirname } from 'path'
 import { fileURLToPath } from 'node:url'
 import { pluginsRoot } from './pluginsStore'
@@ -280,7 +280,145 @@ export function migratePackDataDirs(dataRoot: string): void {
   for (const slug of Object.keys(LEGACY_PACK_STORES)) migratePackDataForSlug(dataRoot, slug)
 }
 
+/**
+ * One-time package slug renames (old-install migration). Adding an entry means
+ * "this pack used to live at <key> and now lives at <value>". This is NOT a
+ * capability declaration — capabilities stay keyed by capability name.
+ */
+export const LEGACY_SLUG_RENAMES: Readonly<Record<string, string>> = { prompt: 'soul' }
+
+/** tmp + rename; best-effort caller. */
+function writeAtomic(absPath: string, content: string): void {
+  const tmp = `${absPath}.tmp-${process.pid}`
+  writeFileSync(tmp, content, 'utf-8')
+  renameSync(tmp, absPath)
+}
+
+/** Map `from` → `to` in a JSON string[] file. Missing/unreadable/unparseable
+ * file, or `from` absent, is a silent no-op. Duplicates are collapsed. */
+function renameSlugInArrayFile(absPath: string, from: string, to: string): void {
+  try {
+    if (!existsSync(absPath)) return
+    const raw = JSON.parse(readFileSync(absPath, 'utf-8')) as unknown
+    if (!Array.isArray(raw)) return
+    const arr = raw.filter((x): x is string => typeof x === 'string')
+    if (!arr.includes(from)) return
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const s of arr) {
+      const mapped = s === from ? to : s
+      if (seen.has(mapped)) continue
+      seen.add(mapped)
+      out.push(mapped)
+    }
+    writeAtomic(absPath, JSON.stringify(out, null, 2))
+  } catch {
+    /* best-effort: a locked/corrupt key file must never abort the seed */
+  }
+}
+
+/**
+ * Rewrite `agent/workshop-subscriptions.json` (`itemId -> {kind, slug, sig?}`):
+ * a `kind:'plugin'` entry whose slug is `from` becomes `to` (sig preserved).
+ * If an entry with slug `to` already exists, the old one is deleted so the map
+ * never holds two rows for the same pack (which would make sync fight itself).
+ */
+function renameSlugInSubscriptions(absPath: string, from: string, to: string): void {
+  try {
+    if (!existsSync(absPath)) return
+    const raw = JSON.parse(readFileSync(absPath, 'utf-8')) as unknown
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return
+    const map = raw as Record<string, unknown>
+    const isPluginEntry = (v: unknown): v is { kind: unknown; slug: unknown; sig?: unknown } =>
+      v !== null && typeof v === 'object' && !Array.isArray(v)
+    let targetId: string | null = null
+    for (const [id, v] of Object.entries(map)) {
+      if (isPluginEntry(v) && v.kind === 'plugin' && v.slug === to) {
+        targetId = id
+        break
+      }
+    }
+    let changed = false
+    for (const [id, v] of Object.entries(map)) {
+      if (!isPluginEntry(v) || v.kind !== 'plugin' || v.slug !== from) continue
+      if (targetId !== null && targetId !== id) delete map[id]
+      else v.slug = to
+      changed = true
+    }
+    if (!changed) return
+    writeAtomic(absPath, JSON.stringify(map, null, 2))
+  } catch {
+    /* best-effort */
+  }
+}
+
+/** Rewrite a manifest's `id` from → to, but only when it is still `from`. */
+function rewriteManifestId(manifestPath: string, from: string, to: string): void {
+  try {
+    const raw = JSON.parse(readFileSync(manifestPath, 'utf-8')) as unknown
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return
+    const obj = raw as Record<string, unknown>
+    if (obj.id !== from) return
+    obj.id = to
+    writeAtomic(manifestPath, JSON.stringify(obj, null, 2) + '\n')
+  } catch {
+    /* best-effort */
+  }
+}
+
+/**
+ * Old-install migration for renamed pack slugs (see LEGACY_SLUG_RENAMES).
+ *
+ * Runs at the very top of seedBundledPlugins, BEFORE tombstones are read, so a
+ * key written under the old slug still gates the new slug in the same pass.
+ *
+ * Returns the set of NEW slugs whose directory this call took over (renamed),
+ * so the seed loop refreshes their body from the bundled copy instead of
+ * early-returning on the now-existing `plugin.json`.
+ *
+ * Never throws and never deletes user data: each step is independently
+ * wrapped, so a locked file (Windows EBUSY) leaves the rest of the migration
+ * intact and is retried next boot. Idempotent.
+ */
+export function migrateRenamedPluginSlugs(dataRoot: string): Set<string> {
+  const migrated = new Set<string>()
+  const root = pluginsRoot(dataRoot)
+  for (const [from, to] of Object.entries(LEGACY_SLUG_RENAMES)) {
+    // 1) Key maps first (dir move second): the seed loop below must see the
+    //    tombstone/disable rows under the NEW slug in this same run.
+    renameSlugInArrayFile(join(root, 'disabled.json'), from, to)
+    renameSlugInArrayFile(join(root, 'uninstalled.json'), from, to)
+    renameSlugInSubscriptions(join(dataRoot, 'agent', 'workshop-subscriptions.json'), from, to)
+
+    // 2) Move the pack directory across.
+    const legacy = join(root, from)
+    const dest = join(root, to)
+    try {
+      if (!existsSync(legacy)) continue
+      if (existsSync(join(dest, 'plugin.json'))) {
+        // Both live: keep the destination (never deleted), park the legacy dir
+        // aside for the user to inspect.
+        const aside = uniqueAsidePath(legacy)
+        console.warn(`[seedPlugins] kept legacy plugin dir ${legacy} as ${aside}`)
+        renameSync(legacy, aside)
+        continue
+      }
+      renameSync(legacy, dest)
+      migrated.add(to)
+      // Keep dir and manifest id consistent even if the seed root is
+      // unavailable; a dir named `soul` with id `prompt` is rejected fail-closed.
+      rewriteManifestId(join(dest, 'plugin.json'), from, to)
+    } catch {
+      // Locked (Windows EBUSY): leave it for the next boot. Never throw.
+    }
+  }
+  return migrated
+}
+
 export function seedBundledPlugins(dataRoot: string): void {
+  // Old-install slug renames run FIRST, before tombstones are read, so the
+  // still-under-the-old-slug rows are mapped and gate the new slug this pass.
+  const migrated = migrateRenamedPluginSlugs(dataRoot)
   const seedRoot = findPluginSeedRoot()
   if (!seedRoot) return
   const slugs = listBundledSlugsAt(seedRoot)
@@ -305,7 +443,10 @@ export function seedBundledPlugins(dataRoot: string): void {
     if (tombstoneSet.has(slug)) continue
     const src = join(seedRoot, slug)
     const dest = join(pluginsRoot(dataRoot), slug)
-    if (existsSync(join(dest, 'plugin.json'))) continue
+    // A dir taken over from a renamed legacy slug still needs its body
+    // refreshed from the bundled copy (copyTreeFiltered keeps the user's
+    // root config.json). Everything else keeps the first-install-only rule.
+    if (existsSync(join(dest, 'plugin.json')) && !migrated.has(slug)) continue
     mkdirSync(dest, { recursive: true })
     copyTreeFiltered(src, dest)
   }
