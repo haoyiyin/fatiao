@@ -133,7 +133,7 @@ async function open(args: unknown): Promise<Observation> {
   const { tabId } = ensureBrowser()
   const guarded = await guardUrl(url)
   if (!guarded.ok) return guarded
-  const res = browserViewHost.navigateTab(tabId, guarded.url.href)
+  const res = await browserViewHost.navigateTab(tabId, guarded.url.href)
   if (!res.ok) throw new Error(res.message)
   browserViewHost.reveal(tabId)
   return { ok: true, value: browserViewHost.getState(tabId) }

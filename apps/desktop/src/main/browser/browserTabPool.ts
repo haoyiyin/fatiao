@@ -4,10 +4,10 @@ import { isAbsolute } from 'path'
 import { WebContentsView, session, type WebContents, type BrowserWindow } from 'electron'
 import { completeNavigateUrl } from './completeNavigateUrl'
 import { setLastUrl, upsert } from './browserHistory'
-import { canCreateTab, pickNextActiveTabId } from './browserTabPoolHelpers'
+import { canCreateTab, classifyNavigationOutcome, pickNextActiveTabId } from './browserTabPoolHelpers'
 
 export const DEFAULT_HOME_URL = 'https://www.bing.com/?mkt=en-US'
-export { canCreateTab, pickNextActiveTabId, GLOBAL_TAB_CAP } from './browserTabPoolHelpers'
+export { canCreateTab, classifyNavigationOutcome, pickNextActiveTabId, GLOBAL_TAB_CAP } from './browserTabPoolHelpers'
 
 export interface BrowserBounds {
   x: number
@@ -221,11 +221,14 @@ export function createTab(url?: string): { ok: true; tabId: string; state: Brows
   activeTabId = tabId
   // Do NOT addChildView here — the renderer attaches via setBounds.
 
-  const res = navigateTab(tabId, url ?? DEFAULT_HOME_URL)
+  const res = sanitizeNavigateUrl(url ?? DEFAULT_HOME_URL)
   if (!res.ok) {
     destroyTab(tabId)
     return { ok: false, message: res.message }
   }
+  // Navigation itself is async (see `navigateTab`); `createTab` stays synchronous,
+  // so fire it and settle the tab state through the normal event wiring.
+  void navigateTab(tabId, res.url)
 
   return { ok: true, tabId, state: getState(tabId) }
 }
@@ -328,7 +331,17 @@ export function setBoundsTab(tabId: string, rect: BrowserBounds): BrowserState {
 
 // ── Per-tab navigation ──
 
-export function navigateTab(tabId: string, rawUrl: string): { ok: true } | { ok: false; message: string } {
+/**
+ * Navigate one tab. Resolves once `loadURL` settles so callers get a real verdict.
+ *
+ * `ERR_ABORTED` is NOT a failure when the webContents actually landed on a real URL
+ * (SPA replace / superseding navigation); only "aborted and landed nowhere" fails.
+ * See `classifyNavigationOutcome`.
+ */
+export async function navigateTab(
+  tabId: string,
+  rawUrl: string,
+): Promise<{ ok: true } | { ok: false; message: string }> {
   const entry = tabs.get(tabId)
   if (!entry) return { ok: false, message: 'Browser not attached' }
   const s = sanitizeNavigateUrl(rawUrl)
@@ -339,13 +352,19 @@ export function navigateTab(tabId: string, rawUrl: string): { ok: true } | { ok:
     if (first !== undefined) entry.approvedUrls.delete(first)
   }
   entry.currentUrl = s.url
+  const wc = entry.view.webContents
   try {
-    void entry.view.webContents.loadURL(s.url).catch((err) => {
-      console.warn('[browser] loadURL failed:', err)
-    })
+    await wc.loadURL(s.url)
     return { ok: true }
   } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err) }
+    const failure = classifyNavigationOutcome(err, wc.getURL())
+    if (!failure) {
+      // ERR_ABORTED after the page actually loaded/replaced — not a failure.
+      console.info('[browser] loadURL superseded (ERR_ABORTED); landed on', wc.getURL())
+      return { ok: true }
+    }
+    console.warn('[browser] loadURL failed:', err)
+    return { ok: false, message: failure }
   }
 }
 
@@ -395,7 +414,7 @@ export function setBounds(rect: BrowserBounds): BrowserState {
   return EMPTY_STATE
 }
 
-export function navigate(url: string): { ok: true } | { ok: false; message: string } {
+export async function navigate(url: string): Promise<{ ok: true } | { ok: false; message: string }> {
   if (!activeTabId) return { ok: false, message: 'Browser not attached' }
   return navigateTab(activeTabId, url)
 }

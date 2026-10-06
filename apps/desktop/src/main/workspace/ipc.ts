@@ -45,6 +45,7 @@ import {
   type WorkspaceState,
 } from './protocol'
 import { decideOpen, slideRouteUrl } from './openRouting'
+import { openProjectTab, sameUrl } from './openTab'
 import { defaultProbeDeps, probeToolchain } from './toolchain'
 import { registerWorkspaceQuitCleanup, workspaceRegistry, registryKey } from './registry'
 import { defaultDevServerDeps, type WorkspaceDevServer } from './devServer'
@@ -242,28 +243,32 @@ export async function openWorkspace(
   // so the export captures the real deck (see `slideRouteUrl`).
   const url = slideRouteUrl(reportedUrl, jailAbs)
 
-  // (5) ONE tab per project: navigate the existing tab, else create.
+  // (5) ONE tab per project: navigate the existing tab, else create exactly one.
+  // `openProjectTab` owns the no-recreate contract — a failed navigation is
+  // reported, never turned into "delete + recreate the same URL" (that loop spun
+  // the main process at ~50% CPU and blocked the editor).
   const existingTabId = tabByKey.get(key)
-  let tabId: string
-  if (existingTabId) {
-    const nav = browserViewHost.navigateTab(existingTabId, url)
-    if (!nav.ok) {
-      // Tab vanished under us (window closed / agent destroyed it) → recreate.
+  const plan = await openProjectTab(
+    {
+      isLive: (id) => browserViewHost.getState(id).tabId === id,
+      navigate: (id, u) => browserViewHost.navigateTab(id, u),
+      create: (u) => browserViewHost.createTab(u),
+    },
+    existingTabId,
+    url,
+  )
+  if (!plan.ok) {
+    // A dead tab id must not stay bound forever, or the user can never reopen.
+    if (existingTabId && browserViewHost.getState(existingTabId).tabId !== existingTabId) {
       tabByKey.delete(key)
-      const created = browserViewHost.createTab(url)
-      if (!created.ok) return failure(created.message, created.fatiaoCode)
-      tabId = created.tabId
-      tabByKey.set(key, tabId)
-    } else {
-      tabId = existingTabId
     }
-  } else {
-    const created = browserViewHost.createTab(url)
-    if (!created.ok) return failure(created.message, created.fatiaoCode)
-    tabId = created.tabId
-    tabByKey.set(key, tabId)
+    return failure(plan.message, WorkspaceErrorCode.SPAWN_FAILED)
   }
-  urlByKey.set(key, url)
+  const tabId = plan.tabId
+  if (tabId !== existingTabId) tabByKey.set(key, tabId)
+  // Record what the tab ACTUALLY landed on (Electron/the dev server may append a
+  // trailing slash) so the `ready` push below is not seen as a change.
+  urlByKey.set(key, getWebContents(tabId)?.getURL() || url)
 
   // (6) dev-server state → re-point the SAME tab on restart/new port.
   if (!unsubByKey.has(key)) {
@@ -272,9 +277,9 @@ export async function openWorkspace(
       // Re-derive the route on every ready push so a restart with a new port keeps the deck open
       // instead of dropping back to the gallery.
       const nextUrl = state.status === 'ready' && state.url ? slideRouteUrl(state.url, jailAbs) : undefined
-      if (boundTab && nextUrl && urlByKey.get(key) !== nextUrl) {
+      if (boundTab && nextUrl && !sameUrl(urlByKey.get(key), nextUrl)) {
         // Restart with a new port: navigate, never recreate the tab.
-        browserViewHost.navigateTab(boundTab, nextUrl)
+        void browserViewHost.navigateTab(boundTab, nextUrl)
         urlByKey.set(key, nextUrl)
       }
       sendState({ ...state, ...(boundTab ? { tabId: boundTab } : {}) })
