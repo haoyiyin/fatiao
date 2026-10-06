@@ -260,5 +260,22 @@ check("localeToLangTag('unknown-xx') passes through", localeToLangTag('unknown-x
   delete globalThis.document
 }
 
+// ── Issue #89: sandbox write-denied copy (zh + en), never model/network ──
+const swdZh = t('zh', 'chat.err.E_SANDBOX_WRITE_DENIED')
+const swdEn = t('en', 'chat.err.E_SANDBOX_WRITE_DENIED')
+check("MESSAGE_KEYS carries 'chat.err.E_SANDBOX_WRITE_DENIED'", MESSAGE_KEYS.has('chat.err.E_SANDBOX_WRITE_DENIED'))
+check(
+  'zh sandbox-write-denied copy names 沙箱 and never 模型/网络',
+  /沙箱/.test(swdZh) && !/模型|网络/.test(swdZh),
+)
+check(
+  'en sandbox-write-denied copy names sandbox and never model/network',
+  /sandbox/i.test(swdEn) && !/model|network/i.test(swdEn),
+)
+check(
+  'i18n.ts source carries chat.err.E_SANDBOX_WRITE_DENIED twice (zh + en)',
+  (i18nSrc.match(/'chat\.err\.E_SANDBOX_WRITE_DENIED':/g) || []).length === 2,
+)
+
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)
 if (failed) process.exit(1)

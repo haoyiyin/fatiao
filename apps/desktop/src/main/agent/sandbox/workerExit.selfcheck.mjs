@@ -26,12 +26,14 @@ import {
   SANDBOX_EXIT_DIAG_PHASE,
   SANDBOX_STDERR_TAIL_LINES,
 } from '../agentErrors.ts'
+import { mirrorDiagLine, shouldMirrorDiagToStderr } from './workerDiag.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = join(HERE, '..', '..', '..', '..', '..', '..')
 const I18N = join(REPO, 'apps/desktop/src/renderer/src/i18n/i18n.ts')
 const BRIDGE = join(REPO, 'apps/desktop/src/renderer/src/hooks/useAgentBridge.ts')
 const WORKER_HOST = join(HERE, 'workerHost.ts')
+const WORKER = join(HERE, 'agentWorker.ts')
 const ERRORS_SRC = join(HERE, '..', 'agentErrors.ts')
 
 let failures = 0
@@ -133,6 +135,30 @@ check('workerHost classifies the early death from evidence, not message text', (
   assert.match(src, /sandboxDiedBeforeFirstFrame/)
   assert.match(src, /gotFirstFrame/)
   assert.match(src, /classifyAgentError\(\s*raw,\s*earlyDeath/s)
+})
+
+// ── 6. worker diag: a DENIED append must not vanish (issue #89) ─────────────
+// Under the Low-integrity sandbox token the worker's `<dataRoot>/logs/agent-diag.jsonl`
+// append is denied (EPERM on `open`); the old `catch {}` swallowed it, so the diag
+// held only host rows. It now falls back to stderr (host relays worker stderr into
+// dev.log) and degrades only ONCE per process.
+check('denied diag append mirrors to stderr exactly once (transition only)', () => {
+  assert.equal(shouldMirrorDiagToStderr(true, false), true) // first failure → arm + mirror
+  assert.equal(shouldMirrorDiagToStderr(true, true), false) // already armed → no repeat
+  assert.equal(shouldMirrorDiagToStderr(false, false), false) // success → silent
+})
+
+check('mirrorDiagLine uses the [agentWorker] [diag] prefix with the same JSON', () => {
+  const line = mirrorDiagLine({ phase: 'end', kind: 'done' })
+  assert.ok(line.startsWith('[agentWorker] [diag] '), `bad prefix: ${line}`)
+  assert.ok(line.includes('"phase":"end"') && line.includes('"kind":"done"'))
+})
+
+check('agentWorker.ts wires the stderr fallback (no silent swallow)', () => {
+  const src = readFileSync(WORKER, 'utf8')
+  assert.match(src, /shouldMirrorDiagToStderr/)
+  assert.match(src, /mirrorDiagLine/)
+  assert.match(src, /diagStderrMirrorActive/)
 })
 
 console.log(failures === 0 ? '\nPASSED' : `\n${failures} failed`)

@@ -146,22 +146,57 @@ function isToolCancelEnabled(): boolean {
   return isHostToolCancelEnabled()
 }
 
+/**
+ * How many entries `icacls /T /C` reported as failed. Locale-tolerant (en + zh
+ * Windows wording); a clean run reports 0 and exits 0, which is exactly the case
+ * that used to be mistaken for success.
+ */
+export function icaclsFailedCount(output: string): number {
+  const m =
+    /Failed processing\s+([0-9]+)/i.exec(output) ?? /处理\s*([0-9]+)\s*个文件时失败/.exec(output)
+  return m ? Number(m[1]) : 0
+}
+
+/**
+ * Apply the Low mandatory label to a directory tree.
+ *
+ * Success is NOT the icacls exit code: `icacls /C` keeps going after an access
+ * error and still exits 0 — on a data root the host token has no WRITE_OWNER /
+ * SeRelabelPrivilege for, it prints `Access is denied` and reports
+ * `Successfully processed 0 files; Failed processing 2 files`, exit code 0.
+ * Trusting that wrote `.lowil.stamp` for unlabelled dirs, so every later spawn
+ * skipped the relabel and the Low-integrity worker died on EPERM while pi
+ * flushed the transcript (#89). Treat a non-empty stderr or `Failed processing N`
+ * (N > 0) as failure so the stamp is never poisoned by a lied-about success.
+ */
 export function applyLowIntegrityLabel(dr: string, dir: string): Promise<boolean> {
   return new Promise((resolve) => {
     try {
-      execFile('icacls', [dir, '/T', '/C', '/setintegritylevel', '(OI)(CI)L'], { windowsHide: true }, (err) => {
-        if (err) {
-          appendDiag(dr, {
-            phase: 'sandbox.lowIl',
-            ok: false,
-            path: dir,
-            message: err.message,
-          })
-          resolve(false)
-          return
-        }
-        resolve(true)
-      })
+      execFile(
+        'icacls',
+        [dir, '/T', '/C', '/setintegritylevel', '(OI)(CI)L'],
+        { windowsHide: true },
+        (err, stdout, stderr) => {
+          const out = String(stdout ?? '')
+          const errOut = String(stderr ?? '')
+          const failedCount = icaclsFailedCount(out + errOut)
+          const dirty = errOut.trim().length > 0 || failedCount > 0
+          if (err || dirty) {
+            appendDiag(dr, {
+              phase: 'sandbox.lowIl',
+              ok: false,
+              path: dir,
+              ...(err ? { message: err.message, code: (err as NodeJS.ErrnoException).code } : {}),
+              ...(dirty
+                ? { failedCount, stderr: errOut.trim().slice(0, 400), stdoutTail: out.trim().slice(-200) }
+                : {}),
+            })
+            resolve(false)
+            return
+          }
+          resolve(true)
+        },
+      )
     } catch (err) {
       appendDiag(dr, {
         phase: 'sandbox.lowIl',

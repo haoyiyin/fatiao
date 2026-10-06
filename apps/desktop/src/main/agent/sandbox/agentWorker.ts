@@ -69,6 +69,7 @@ import {
 } from '../piToolNames'
 import { installFsJail } from './fsJail'
 import { verifyTokenHardening } from './winToken'
+import { mirrorDiagLine, shouldMirrorDiagToStderr } from './workerDiag'
 import { loadPackPiExtensions, listLoadedPackPiModules, resolvePiFactories } from '../../pluginHost/packPiExtensions'
 import {
   HOST_CALL_ASK_TIMEOUT_MS,
@@ -99,17 +100,31 @@ if (sandboxDebugPath) {
   process.stdout.on('error', () => {})
   process.stderr.on('error', () => {})
 }
+// Issue #89: once a diag file append is denied (Low-integrity sandbox token),
+// stop retrying it and route every later diag line to stderr.
+let diagStderrMirrorActive = false
 function workerAppendDiag(entry: Record<string, unknown>): void {
+  const line = mirrorDiagLine(entry)
   const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
-  if (!dr) {
-    try { process.stderr.write(`[diag ${entry.phase}] ${JSON.stringify(entry)}\n`) } catch {}
+  // No dataRoot, or a previous append already failed under the Low-integrity
+  // sandbox token (issue #89): every diag line goes straight to stderr — the
+  // host relays worker stderr into dev.log, so the run is still diagnosable.
+  if (!dr || diagStderrMirrorActive) {
+    try { process.stderr.write(line + '\n') } catch {}
     return
   }
+  let failed = false
   try {
     const dir = join(dr, 'logs')
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
     appendFileSync(join(dir, 'agent-diag.jsonl'), JSON.stringify(entry) + '\n', 'utf8')
-  } catch {}
+  } catch {
+    failed = true
+  }
+  if (shouldMirrorDiagToStderr(failed, diagStderrMirrorActive)) {
+    diagStderrMirrorActive = true
+    try { process.stderr.write(line + '\n') } catch {}
+  }
 }
 
 function sandboxDebug(step: string): void {

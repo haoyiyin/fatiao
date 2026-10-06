@@ -122,6 +122,7 @@
     "chat.err.E_MODEL_NETWORK": "Không thể kết nối dịch vụ mô hình. Kiểm tra mạng rồi thử lại.",
     "chat.err.E_MODEL_ERROR": "Phản hồi mô hình quá hạn hoặc gọi mô hình thất bại. Thử lại sau ít phút; nếu vẫn lỗi, hãy thử một mô hình khác trong Cài đặt → Mô hình.",
     "chat.err.E_SANDBOX_UNAVAILABLE": "Khởi động hộp cát thất bại, lượt chạy này đã dừng. Hãy tắt chế độ hộp cát trong 「Cài đặt → Chung」 rồi thử lại.",
+    "chat.err.E_SANDBOX_WRITE_DENIED": "Hộp cát không thể ghi vào thư mục phiên nên lượt chạy này đã dừng. Hãy tắt chế độ hộp cát trong 「Cài đặt → Chung」 rồi thử lại.",
     "chat.err.E_CONTEXT_OVERFLOW": "Lượt này có nhiều nội dung: đã tự động rút gọn và thử lại nhưng vẫn chưa thành công.",
     "chat.notice.modelSwitched": "Lượt này có nhiều nội dung nên đã tự động hoàn thành bằng một model khác.",
     "chat.err.E_SESSION_RUNNING": "Phiên vẫn đang chạy. Hãy dừng tác vụ hiện tại trước khi sửa tin nhắn cuối.",

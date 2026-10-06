@@ -10,6 +10,7 @@ export type AgentErrorCode =
   | 'E_MODEL_ERROR'
   | 'E_CONTEXT_OVERFLOW'
   | 'E_SANDBOX_UNAVAILABLE'
+  | 'E_SANDBOX_WRITE_DENIED'
   | 'E_CANCELLED'
 
 const FRIENDLY_ZH: Record<AgentErrorCode, string> = {
@@ -26,6 +27,14 @@ const FRIENDLY_ZH: Record<AgentErrorCode, string> = {
   // a model failure, so it must never borrow the E_MODEL_ERROR copy.
   E_SANDBOX_UNAVAILABLE:
     '沙箱启动失败，本轮已停止。可在「设置 → 通用 → 沙箱模式」关闭后重试。',
+  // Windows: the sandboxed worker runs under a Low-integrity token. When the
+  // session/transcript directory carries no Low mandatory label, pi's FIRST
+  // transcript flush inside `session.prompt()` is denied by the OS
+  // (EPERM/EACCES on `open '…\transcripts\<ts>.jsonl'`, errno -4048) — BEFORE any
+  // HTTP request. This is a sandbox write denial, so it must never borrow the
+  // E_MODEL_ERROR copy (which sent users chasing the model/network).
+  E_SANDBOX_WRITE_DENIED:
+    '沙箱无法写入会话目录，本轮已停止。可在「设置 → 通用 → 沙箱模式」关闭后重试。',
   // pi 的 overflow 恢复耗尽（compaction_end.errorMessage）以前指向「减少输入 / 换更
   // 大窗口的模型」——对小白是纯技术术语。定版：超窗已被「发送前静默瘦身 + 一次更激进
   // 的自动重试」接管（见 contextSlim.ts），所以终态文案必须是**中性的、不含任何术语**
@@ -97,18 +106,78 @@ export interface AgentErrorEvidence {
   sandboxExit?: SandboxExitEvidence
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Sandbox write-denied (issue #89)
+// ─────────────────────────────────────────────────────────────────────────────
+// The sandboxed worker runs under a Low-integrity Windows token. When the
+// session/transcript directory carries no Low mandatory label, the very first
+// transcript flush inside `session.prompt()` is denied by the OS and Node throws
+//   EPERM / EACCES : operation not permitted, open '…\transcripts\<ts>.jsonl'
+// with `syscall:'open'` (errno -4048). It fires BEFORE any HTTP request, so the
+// generic E_MODEL_ERROR copy ("模型响应超时或调用失败") is pure misdirection.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Node fs errno codes that mean "the sandbox blocked the write". */
+export const SANDBOX_WRITE_DENIED_CODES = new Set(['EPERM', 'EACCES', 'EROFS'])
+/** Node fs syscalls a session/transcript write goes through (chmod etc. excluded). */
+export const SANDBOX_WRITE_DENIED_SYSCALLS = new Set([
+  'open',
+  'write',
+  'writeFileSync',
+  'appendFileSync',
+  'mkdir',
+  'rename',
+  'unlink',
+])
+
+/** A Node fs error (or the Error carrying it) as classifyAgentError receives it. */
+export interface NodeFsPermissionErrorLike {
+  code?: unknown
+  syscall?: unknown
+  message?: unknown
+}
+
+/**
+ * True when a failure is the sandbox denying a session-dir write. Accepts either
+ * the Node error OBJECT (structured `code` + `syscall`) or the raw message string
+ * (Node prints «EPERM: operation not permitted, open '…\transcripts\x.jsonl'»).
+ * The message form needs BOTH a permission token and a write/path token, so an
+ * error that merely contains "openai" cannot be mistaken for it.
+ */
+export function isSandboxWriteDenied(
+  raw: string | NodeFsPermissionErrorLike | undefined | null,
+): boolean {
+  if (raw && typeof raw === 'object') {
+    const code = String(raw.code ?? '')
+    const syscall = String(raw.syscall ?? '')
+    if (SANDBOX_WRITE_DENIED_CODES.has(code) && SANDBOX_WRITE_DENIED_SYSCALLS.has(syscall)) {
+      return true
+    }
+  }
+  const msg = typeof raw === 'string' ? raw : String(raw?.message ?? '')
+  return (
+    /EPERM|EACCES|operation not permitted|permission denied/i.test(msg) &&
+    /open|write|transcripts|\.jsonl/i.test(msg)
+  )
+}
+
 export function classifyAgentError(
-  raw: string | undefined | null,
+  raw: string | NodeFsPermissionErrorLike | undefined | null,
   evidence?: AgentErrorEvidence,
 ): {
   code: AgentErrorCode
   message: string
 } {
-  const msg = (raw ?? '').trim()
+  const msg = (typeof raw === 'string' ? raw : String(raw?.message ?? '')).trim()
   // Evidence FIRST: a sandboxed worker that died before its first run frame is
   // a sandbox failure no matter what wording the transport error carried.
   if (evidence?.sandboxDiedBeforeFirstFrame) {
     return { code: 'E_SANDBOX_UNAVAILABLE', message: FRIENDLY_ZH.E_SANDBOX_UNAVAILABLE }
+  }
+  // Sandbox write denial (issue #89): a Node fs permission error on a session
+  // write is the sandbox blocking the transcript, not a model/network failure.
+  if (isSandboxWriteDenied(raw)) {
+    return { code: 'E_SANDBOX_WRITE_DENIED', message: FRIENDLY_ZH.E_SANDBOX_WRITE_DENIED }
   }
   if (!msg || msg === 'cancelled') {
     return { code: 'E_CANCELLED', message: FRIENDLY_ZH.E_CANCELLED }

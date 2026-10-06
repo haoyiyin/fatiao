@@ -167,6 +167,7 @@ export type MessageKey =
   | 'chat.err.E_MODEL_ERROR'
   | 'chat.err.E_CONTEXT_OVERFLOW'
   | 'chat.err.E_SANDBOX_UNAVAILABLE'
+  | 'chat.err.E_SANDBOX_WRITE_DENIED'
   | 'chat.err.E_SESSION_RUNNING'
   | 'chat.err.E_SANDBOX_DENIED_RO'
   | 'chat.err.E_SANDBOX_DENIED'
@@ -545,6 +546,8 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_MODEL_ERROR': '模型响应超时或调用失败。请稍后重试；若持续失败，可在「设置 → 模型」更换模型。',
   'chat.err.E_SANDBOX_UNAVAILABLE':
     '沙箱启动失败，本轮已停止。可在「设置 → 通用 → 沙箱模式」关闭后重试。',
+  'chat.err.E_SANDBOX_WRITE_DENIED':
+    '沙箱无法写入会话目录，本轮已停止。可在「设置 → 通用 → 沙箱模式」关闭后重试。',
   'chat.err.E_CONTEXT_OVERFLOW':
     '本轮内容较多，已自动精简后重试，仍未成功。',
   'chat.err.E_SESSION_RUNNING': '会话仍在运行。请先停止当前任务，再编辑上一条消息。',
@@ -918,6 +921,8 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_MODEL_ERROR': 'Model response timed out or the call failed. Retry shortly; if it keeps failing, try a different model in Settings → Model.',
   'chat.err.E_SANDBOX_UNAVAILABLE':
     'Sandbox failed to start, this run was stopped. Turn off Sandbox mode in Settings → General and retry.',
+  'chat.err.E_SANDBOX_WRITE_DENIED':
+    'The sandbox could not write to the session folder, so this run was stopped. Turn off Sandbox mode in Settings → General and retry.',
   'chat.err.E_CONTEXT_OVERFLOW':
     'This turn had a lot of content. It was automatically trimmed and retried, but still did not succeed.',
   'chat.err.E_SESSION_RUNNING': 'The session is still running. Stop the current task before editing the last message.',

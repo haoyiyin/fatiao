@@ -16,6 +16,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+import { classifyAgentError, isSandboxWriteDenied } from './agentErrors.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const src = readFileSync(join(here, 'agentErrors.ts'), 'utf8')
@@ -220,6 +221,72 @@ check(transportTimeoutHit('Request was aborted') === 'E_MODEL_ERROR', '`Request 
 check(transportTimeoutHit('ENOTFOUND example.com') === 'E_MODEL_NETWORK', 'ENOTFOUND example.com stays E_MODEL_NETWORK')
 check(transportTimeoutHit('ECONNREFUSED 127.0.0.1') === 'E_MODEL_NETWORK', 'ECONNREFUSED 127.0.0.1 stays E_MODEL_NETWORK')
 check(transportTimeoutHit('401 Unauthorized') === 'E_MODEL_AUTH', '401 Unauthorized stays E_MODEL_AUTH')
+
+// ── Issue #89: sandbox write-denied must NOT be reported as a model failure ──
+// Windows: under the sandboxed worker's Low-integrity token, pi's first
+// transcript flush is denied by the OS — `EPERM … open '…\transcripts\<ts>.jsonl'`
+// — BEFORE any HTTP request. It used to fall through every rule into the
+// E_MODEL_ERROR catch-all ("模型响应超时或调用失败"), sending users after the model.
+check(/\|\s*'E_SANDBOX_WRITE_DENIED'/.test(src), 'AgentErrorCode union declares E_SANDBOX_WRITE_DENIED')
+check(
+  fnBody.includes("code: 'E_SANDBOX_WRITE_DENIED'"),
+  'classifyAgentError returns E_SANDBOX_WRITE_DENIED',
+)
+check(
+  fnBody.indexOf('E_SANDBOX_WRITE_DENIED') < fnBody.indexOf('E_MODEL_RATE'),
+  'write-denied rule precedes the rate/auth rules',
+)
+
+// (a) structured Node fs error: EPERM on `open` at a transcript path.
+check(
+  classifyAgentError({
+    code: 'EPERM',
+    syscall: 'open',
+    message: "EPERM: operation not permitted, open 'C:\\Users\\u\\Fatiao\\sessions\\abc\\transcripts\\1.jsonl'",
+  }).code === 'E_SANDBOX_WRITE_DENIED',
+  '(a) EPERM + syscall:open → E_SANDBOX_WRITE_DENIED',
+)
+// message-only form (Node folds the syscall into the message).
+check(
+  classifyAgentError("EPERM: operation not permitted, open 'C:\\x\\sessions\\s\\transcripts\\9.jsonl'").code ===
+    'E_SANDBOX_WRITE_DENIED',
+  '(a) raw EPERM transcript message → E_SANDBOX_WRITE_DENIED',
+)
+check(
+  isSandboxWriteDenied({ code: 'EPERM', syscall: 'open' }) === true,
+  '(a) isSandboxWriteDenied: structured EPERM/open',
+)
+// (b) EACCES on writeFileSync.
+check(
+  classifyAgentError({ code: 'EACCES', syscall: 'writeFileSync', message: 'EACCES: permission denied, open /x' }).code ===
+    'E_SANDBOX_WRITE_DENIED',
+  '(b) EACCES + syscall:writeFileSync → E_SANDBOX_WRITE_DENIED',
+)
+check(
+  isSandboxWriteDenied({ code: 'EROFS', syscall: 'appendFileSync' }) === true,
+  '(b) isSandboxWriteDenied: structured EROFS/appendFileSync',
+)
+// (c) regression: existing model/credential/rate samples keep their codes.
+check(classifyAgentError('request timed out').code === 'E_MODEL_ERROR', '(c) model timeout unchanged → E_MODEL_ERROR')
+check(classifyAgentError('terminated').code === 'E_MODEL_ERROR', '(c) transport timeout unchanged → E_MODEL_ERROR')
+check(
+  classifyAgentError('401: {"message":"[429]: usage limit reached"}').code === 'E_MODEL_RATE',
+  '(c) wrapped 429 unchanged → E_MODEL_RATE',
+)
+check(
+  classifyAgentError('No credentials for openai. Configure in Settings → Model.').code === 'E_NO_CREDENTIALS',
+  '(c) credentials unchanged (contains "openai", no permission token) → E_NO_CREDENTIALS',
+)
+// (d) TRADEOFF: an fs permission error on an UNRELATED syscall (chmod, not a
+// session write) is deliberately NOT the sandbox-denied case — it keeps the
+// original catch-all so this rule cannot swallow non-transcript permission bugs.
+check(
+  classifyAgentError({ code: 'EPERM', syscall: 'chmod', message: "EPERM: operation not permitted, chmod '/x'" }).code ===
+    'E_MODEL_ERROR',
+  '(d) EPERM on unrelated syscall (chmod) → keeps E_MODEL_ERROR fallback',
+)
+check(isSandboxWriteDenied({ code: 'EPERM', syscall: 'chmod' }) === false, '(d) isSandboxWriteDenied: chmod excluded')
+check(classifyAgentError('模型调用失败').code === 'E_MODEL_ERROR', '(d) catch-all fallback E_MODEL_ERROR preserved')
 
 console.log(
   failures === 0
