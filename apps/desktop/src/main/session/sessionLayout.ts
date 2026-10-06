@@ -72,10 +72,35 @@ export function getSessionArtifactBase(): string | undefined {
 }
 
 /** Keep a marker from pointing the app at anywhere but the configured base. */
-function isInsideBase(base: string, candidate: string): boolean {
-  const b = base.toLowerCase().replace(/[\\/]+$/, '')
+export function pathIsInside(parent: string, candidate: string): boolean {
+  const p = parent.toLowerCase().replace(/[\\/]+$/, '')
   const c = candidate.toLowerCase().replace(/[\\/]+$/, '')
-  return c === b || c.startsWith(`${b}\\`) || c.startsWith(`${b}/`)
+  return c === p || c.startsWith(`${p}\\`) || c.startsWith(`${p}/`)
+}
+
+function isInsideBase(base: string, candidate: string): boolean {
+  return pathIsInside(base, candidate)
+}
+
+/**
+ * Pick the sandbox fallback base out of `candidates` (first that exists as a
+ * string wins), skipping any that lives INSIDE the data root: a base there
+ * inherits exactly the ownership problem it is supposed to dodge — the host
+ * could not label the data root, so it cannot label a subfolder of it either.
+ * Returns undefined when every candidate is unusable ⇒ no relocation.
+ */
+export function pickSessionArtifactBase(
+  dataRoot: string,
+  candidates: (string | undefined)[],
+): string | undefined {
+  for (const candidate of candidates) {
+    const trimmed = candidate?.trim()
+    if (!trimmed) continue
+    const clean = trimmed.replace(/[\\/]+$/, '')
+    if (dataRoot.trim() && pathIsInside(dataRoot, clean)) continue
+    return clean
+  }
+  return undefined
 }
 
 /** Stable, human-browsable folder name for a session's relocated artifacts. */

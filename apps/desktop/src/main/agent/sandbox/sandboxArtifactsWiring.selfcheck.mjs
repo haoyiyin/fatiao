@@ -30,8 +30,12 @@ function check(label, cond) {
   }
 }
 
-const helperCalls = workerHost.split('await ensureWorkerWritableTranscriptDir(dr, sessionId, sessionCwd)').length - 1
+const helperCalls = workerHost.split('ensureWorkerWritableTranscriptDir(dr, sessionId, sessionCwd').length - 1
 check('both spawn entry points (run + warmup) route through the relocating helper', helperCalls === 2)
+check(
+  'the warmup path is the one that never relocates',
+  /ensureWorkerWritableTranscriptDir\(dr, sessionId, sessionCwd, \{\s*relocate: false,?\s*\}\)/.test(workerHost),
+)
 const guardedCalls = workerHost.split("if (process.platform === 'win32' && getSessionArtifactBase()) {").length - 1
 check('both calls are guarded (no await, no relocation, on a normal machine)', guardedCalls === 2)
 const classicCalls = workerHost.split('= ensureTranscriptDir(resolveSessionAbsolutePath(sessionId) ?? sessionCwd)').length - 1
@@ -88,6 +92,28 @@ check(
 check(
   'a marker whose root is gone falls back instead of stranding the session',
   sessionLayout.includes('return isDir(recorded) ? recorded : undefined'),
+)
+
+// The base must not live inside the data root: that is exactly the ownership
+// problem it exists to dodge (measured on the QA box — an isolated
+// FATIAO_DATA_ROOT profile pins userData to the data root, so a base derived
+// from userData landed on the unlabelable root again).
+const mainIndex = readFileSync(join(here, '../../index.ts'), 'utf8')
+check(
+  'the boot picks the relocation base outside the data root',
+  mainIndex.includes('pickSessionArtifactBase(dataRoot, [') &&
+    mainIndex.includes("'session-artifacts'") &&
+    !mainIndex.includes("join(app.getPath('userData'), 'session-artifacts')"),
+)
+
+// Deleting a session must drop the relocated copy even when the session folder
+// itself survives the pass (measured on the QA box: the folder was left behind,
+// the retry found no marker any more, and the copy stayed as an orphan).
+const storeSrc = readFileSync(join(here, '../../session/store.ts'), 'utf8')
+check(
+  'relocated artifacts are deleted before (and regardless of) the folder removal',
+  storeSrc.indexOf('removeRelocatedArtifacts(absPath)') > -1 &&
+    storeSrc.indexOf('removeRelocatedArtifacts(absPath)') < storeSrc.indexOf('rmSync(absPath, opts)'),
 )
 
 console.log(`\nsandboxArtifactsWiring.selfcheck: ${failed === 0 ? 'OK' : `${failed} FAILED`}`)

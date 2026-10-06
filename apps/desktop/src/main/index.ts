@@ -34,7 +34,7 @@ import { registerSettingsIpc, registerThemeIpc } from './settingsIpc'
 import { askForMicrophoneAccess } from './permissions'
 import { registerArtifactIpc } from './artifact/ipc'
 import { setSessionsDataRoot } from './session/store'
-import { setSessionArtifactBase } from './session/sessionLayout'
+import { setSessionArtifactBase, pickSessionArtifactBase } from './session/sessionLayout'
 import { registerSessionIpc, broadcastReconciledDeletions, broadcastSessionChanged } from './sessionIpc'
 import { startResidentSessionReaper } from './agent/residentSessions'
 import { registerSkillsIpc } from './skillsIpc'
@@ -667,12 +667,20 @@ function bootstrap(): void {
     setSettingsDataRoot(dataRoot)
     setArtifactDataRoot(dataRoot)
     const droppedGhostIds = setSessionsDataRoot(dataRoot)
-    // Sandbox fallback base: an app-owned folder (userData is created by Electron
-    // on first run, so the host always owns it and the Low mandatory label always
-    // applies). Only used when a session's own folder cannot be labelled — see
-    // sessionLayout.relocateSessionArtifacts.
+    // Sandbox fallback base: the folder a session's artifacts move to when the
+    // sandbox cannot be given write access to the session folder. It MUST be
+    // outside the data root (a subfolder inherits the same ownership problem)
+    // and must survive reboots and disk cleanup, so: per-user local app data,
+    // never %TEMP%, never userData (an isolated FATIAO_DATA_ROOT profile pins
+    // userData to the data root itself — verified on the QA box).
     try {
-      setSessionArtifactBase(join(app.getPath('userData'), 'session-artifacts'))
+      const localAppData = process.env['LOCALAPPDATA']?.trim()
+      setSessionArtifactBase(
+        pickSessionArtifactBase(dataRoot, [
+          localAppData ? join(localAppData, 'Fatiao', 'session-artifacts') : undefined,
+          join(homedir(), '.fatiao-session-artifacts'),
+        ]),
+      )
     } catch {
       setSessionArtifactBase(undefined)
     }

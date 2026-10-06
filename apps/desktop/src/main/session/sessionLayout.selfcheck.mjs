@@ -47,6 +47,8 @@ const {
   LEGACY_SUBAGENTS_DIR,
   LEGACY_SUBAGENT_STATE_FILE,
   getSessionArtifactBase,
+  pathIsInside,
+  pickSessionArtifactBase,
   readSessionArtifactRoot,
   relocateSessionArtifacts,
   removeRelocatedArtifacts,
@@ -382,6 +384,35 @@ try {
   writeFileSync(join(goneRoot, TRANSCRIPTS_DIR, 'x.jsonl'), 'X\n')
   removeRelocatedArtifacts(reloc)
   check('deleting a session removes its relocated artifacts', !existsSync(goneRoot))
+
+  // ── 8. WHERE the base may live ──────────────────────────────────────────
+  check(
+    'pathIsInside is prefix-safe (a sibling with the same prefix is NOT inside)',
+    pathIsInside('C:\\data\\root', 'C:\\data\\root\\sessions') &&
+      pathIsInside('C:\\data\\root\\', 'C:\\DATA\\ROOT\\sessions') &&
+      !pathIsInside('C:\\data\\root', 'C:\\data\\root2') &&
+      !pathIsInside('C:\\data\\root', 'C:\\data\\roo'),
+  )
+  check(
+    'a base inside the data root is refused — it would inherit the same ownership problem',
+    pickSessionArtifactBase('C:\\ff-e2e-v2', [
+      'C:\\ff-e2e-v2\\session-artifacts',
+      'C:\\Users\\example\\AppData\\Local\\Fatiao\\session-artifacts',
+    ]) === 'C:\\Users\\example\\AppData\\Local\\Fatiao\\session-artifacts',
+  )
+  check(
+    'the data root itself is never a base',
+    pickSessionArtifactBase('C:\\ff-e2e-v2', ['C:\\ff-e2e-v2', 'C:\\other\\base']) === 'C:\\other\\base',
+  )
+  check(
+    'empty / missing candidates are skipped, and no usable base means no relocation',
+    pickSessionArtifactBase('C:\\root', [undefined, '   ', 'C:\\root\\x', 'C:\\root']) === undefined,
+  )
+  check(
+    'without a data root the first candidate wins (trailing separator trimmed)',
+    pickSessionArtifactBase('', ['C:\\base\\', undefined]) === 'C:\\base',
+  )
+
   setSessionArtifactBase(undefined)
   check('the base can be cleared again', getSessionArtifactBase() === undefined)
 } finally {

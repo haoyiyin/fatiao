@@ -1546,15 +1546,19 @@ export async function cancelSubagentsInAllWorkers(reason = 'plugin_disabled'): P
  * worker-writable artifacts under the app-owned base, label that instead, and
  * hand the worker the relocated path. Every reader resolves it through
  * sessionLayout, so nothing else has to know.
+ *
+ * `relocate: false` (the warmup pool) resolves the classic path only: a warmup
+ * writes nothing, and merely opening a session must not move the user's data.
  */
 async function ensureWorkerWritableTranscriptDir(
   dr: string,
   sessionId: string,
   sessionCwd: string,
+  opts: { relocate: boolean } = { relocate: true },
 ): Promise<string> {
   const sessionDir = resolveSessionAbsolutePath(sessionId) ?? sessionCwd
   const classic = ensureTranscriptDir(sessionDir)
-  if (process.platform !== 'win32' || !getSessionArtifactBase()) return classic
+  if (!opts.relocate || process.platform !== 'win32' || !getSessionArtifactBase()) return classic
   // Already recorded (marker written by an earlier spawn): nothing to probe.
   if (readSessionArtifactRoot(sessionDir)) return classic
   if (await applyLowIntegrityLabel(dr, classic)) return classic
@@ -1772,9 +1776,13 @@ export async function warmupPool(opts: WarmupPoolOpts): Promise<PoolEntry> {
     const sessionCwd = resolveSessionCwd(sessionId, dr)
     // Same shape as the run path: synchronous on every normal machine, relocated
     // only when the sandbox cannot be given write access to the session folder.
+    // A warmup never relocates — it writes nothing, and starting the app must not
+    // move the artifacts of a session the user has not sent anything in.
     let transcriptDir = ensureTranscriptDir(resolveSessionAbsolutePath(sessionId) ?? sessionCwd)
     if (process.platform === 'win32' && getSessionArtifactBase()) {
-      transcriptDir = await ensureWorkerWritableTranscriptDir(dr, sessionId, sessionCwd)
+      transcriptDir = await ensureWorkerWritableTranscriptDir(dr, sessionId, sessionCwd, {
+        relocate: false,
+      })
     }
     mkdirSync(sessionCwd, { recursive: true })
 
