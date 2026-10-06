@@ -321,7 +321,14 @@ function emitLocal(child, port) {
   emitLocal(h.spawns[0].child, 5174)
   const res = await p
   eq('r2', res.ok && res.value.port, 5174)
-  eq('r2', res.value.url, 'http://127.0.0.1:5174/')
+  // The host stays exactly as printed: rewriting it to 127.0.0.1 points the browser view at
+  // an address vite is not listening on when `localhost` resolved to ::1 (real-machine E2E,
+  // 2026-10-07: blank panel / chrome-error in the dev-server view).
+  eq('r2', res.value.url, 'http://localhost:5174/')
+  assert(
+    extractLocalUrl('  ┃  Local    http://127.0.0.1:6000/').url === 'http://127.0.0.1:6000/',
+    'r2: an IPv4-printed URL is preserved verbatim too',
+  )
   assert(h.warns.length >= 1, 'r2: port mismatch produced a warning')
 }
 
