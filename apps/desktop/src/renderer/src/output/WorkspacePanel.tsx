@@ -8,13 +8,14 @@ import { t } from '../i18n/i18n'
 /**
  * WorkspacePanel — the SHELL around a slides-workbench `WebContentsView` tab.
  *
- * It is NOT the page itself: the actual `http://127.0.0.1:<port>/` page lives in
+ * It is NOT the page itself: the actual dev-server page (host as the CLI printed it,
+ * typically `http://localhost:<port>/`) lives in
  * the shared `browserViewHost` tab (`browserTabPool`), and this component only
  * (1) reports the DOM rect of its container so the main process can `setBounds`
  * the native view, and (2) draws the thin status chrome on top.
  *
  * Responsibilities (PLAN §5 / lane L3 brief §E), and nothing else:
- *   1. thin status bar — project basename / `127.0.0.1:<port>` / status pill /
+ *   1. thin status bar — project basename / dev-server host:port / status pill /
  *      "restart" button. (The "open in system browser" affordance is dropped:
  *      there is no `shell.openExternal`-for-localhost IPC bridge — see report §3.)
  *   2. tri-state copy surface — `starting` / `crashed` / `unavailable`; the
@@ -150,6 +151,10 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
   const toolchainMissing = probe?.ok === false
   const showSurface = showsStatusSurface(status) || showsInstallGuidance(status, toolchainMissing)
   const tabId = mirror?.tabId
+  // Show the address the dev server actually printed: vite binds `localhost`, which on modern
+  // Node/OS resolves to ::1, so a hardcoded `127.0.0.1:<port>` here tells the user to open a
+  // dead address (real-machine E2E, 2026-10-07). Fall back only while the URL is unknown.
+  const urlLabel = mirror?.url ? mirror.url.replace(/^https?:\/\//, '').replace(/\/$/, '') : `127.0.0.1:${port}`
 
   // ── Mirror `workspace:state` pushes into session.workspaces[root] ──
   useEffect(() => {
@@ -253,7 +258,7 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
           {workspaceRootBasename(root)}
         </span>
         {port ? (
-          <span style={{ opacity: 0.7 }}>127.0.0.1:{port}</span>
+          <span style={{ opacity: 0.7 }}>{urlLabel}</span>
         ) : (
           <span style={{ opacity: 0.7 }}>{t(locale, 'output.workspace.title')}</span>
         )}
