@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Promo video 1920×1080 · 90 frames @30fps = 3s</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #05070c; }
+  .canvas {
+    position: relative;
+    width: 1920px; height: 1080px;
+    overflow: hidden;
+    background: #05070c; color: #f2f5fc;
+    font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans SC", sans-serif;
+  }
+  /* Layers are positioned absolutely; seek() only changes opacity/transform.
+     NO @keyframes, NO transition — the renderer seeks, it never plays. */
+  .layer { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; padding: 0 140px; box-sizing: border-box; }
+  h1 { font-size: 148px; line-height: 1.03; letter-spacing: -.02em; margin: 0; font-weight: 800; }
+  .sub { font-size: 40px; line-height: 1.5; color: #c2cbe0; margin: 30px 0 0; }
+  .outro { align-items: center; text-align: center; }
+  .mark { font-size: 40px; letter-spacing: .12em; color: #ffb454; }
+</style>
+</head>
+<body>
+  <div class="canvas">
+    <div class="layer" id="a">
+      <h1>发条在打字。</h1>
+      <p class="sub">一句话钩子，出现在第 0 秒。</p>
+    </div>
+    <div class="layer outro" id="b" style="opacity:0">
+      <div class="mark">FATIAO</div>
+      <h1 style="font-size:104px;margin-top:24px">你的桌面 agent</h1>
+    </div>
+  </div>
+
+<script>
+  const a = document.getElementById('a');
+  const b = document.getElementById('b');
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+
+  /* MUST be a pure function of t (seconds). render.mjs calls it once per frame
+     and screenshots; anything time-based (requestAnimationFrame, CSS animation)
+     is invisible to the renderer. */
+  window.seek = function seek(t) {
+    const inA = clamp01(t / 0.6);                 // 0.0–0.6s: title fades and rises
+    const outA = clamp01((t - 1.8) / 0.6);        // 1.8–2.4s: title leaves
+    const inB = clamp01((t - 2.3) / 0.7);         // 2.3–3.0s: closer arrives
+    a.style.opacity = String(inA * (1 - outA));
+    a.style.transform = `translateY(${28 * (1 - inA)}px)`;
+    b.style.opacity = String(inB);
+    b.style.transform = `translateY(${20 * (1 - inB)}px)`;
+    return t;
+  };
+  window.seek(0);                                 // resting frame = t=0, never a blank canvas
+</script>
+</body>
+</html>

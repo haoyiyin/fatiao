@@ -59,6 +59,7 @@ export const FACTORY_SKILLS: ReadonlyArray<string> = [
   'web-search',
   // creative
   'frontend-design',
+  'html-promo-assets',
   'easy-subtitle',
   'youtube-content',
   'architecture-diagram',

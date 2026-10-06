@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Poster 1920×1080</title>
+<style>
+  /* The canvas is a FIXED pixel box; --width/--height on render.mjs must match.
+     Everything is inline: no <link>, no @import, no external url(). */
+  html, body { margin: 0; padding: 0; background: #0b0d12; }
+  .canvas {
+    position: relative;
+    width: 1920px; height: 1080px;
+    overflow: hidden;                       /* never scroll — a fixed canvas has no second page */
+    background: radial-gradient(120% 90% at 78% 12%, #2a3350 0%, #0b0d12 62%);
+    color: #f4f6fb;
+    font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans SC", sans-serif;
+    display: flex; flex-direction: column; justify-content: flex-end;
+    padding: 120px 140px; box-sizing: border-box;
+  }
+  .eyebrow { font-size: 26px; letter-spacing: .18em; text-transform: uppercase; color: #8ea0c9; }
+  h1 { font-size: 132px; line-height: 1.04; letter-spacing: -.02em; margin: 28px 0 0; font-weight: 800; }
+  .sub { font-size: 38px; line-height: 1.5; color: #c3cbe0; margin: 32px 0 0; max-width: 1180px; }
+  .mark { position: absolute; top: 110px; right: 140px; display: flex; align-items: center; gap: 18px; font-size: 30px; color: #e8ecf7; }
+  .dot { width: 44px; height: 44px; border-radius: 14px; background: #ffb454; }
+</style>
+</head>
+<body>
+  <!-- Replace the copy with the real subject. Keep one dominant subject and almost no text. -->
+  <div class="canvas">
+    <div class="mark"><span class="dot"></span><span>Fatiao</span></div>
+    <div class="eyebrow">Now shipping</div>
+    <h1>把一件事<br>讲清楚。</h1>
+    <p class="sub">一句话说明这张图要说什么；超过两行就该做成幻灯片的某一页，而不是一张海报。</p>
+  </div>
+</body>
+</html>

@@ -77,6 +77,10 @@ const TARGETS = [
   { slug: 'tavern', itemId: '3809499307', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/tavern/preview.png' },
   { slug: 'plugin-authoring', itemId: '3809492124', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/plugin-authoring/preview.png' },
   { slug: 'write-a-skill', itemId: '3809497027', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/write-a-skill/preview.png' },
+  // 2026-10-06: HTML 宣发图 / 宣传视频 (bundled + auto-subscribed, same shape as the other skill
+  // items). itemId '0' makes steamcmd CREATE the item; the real id is written back here and into
+  // resources/workshop/catalog.json after the first upload. Cover lives under workshop-previews/.
+  { slug: 'html-promo-assets', itemId: '3814682052', kind: 'skill', fromRepo: true, title: 'HTML Promo Assets / HTML 宣发图', preview: 'apps/desktop/scripts/workshop-previews/html-promo-assets/preview.png' },
   // 2026-09-30: the Cloudflare pair — a bundled plugin and its skill. itemId '0' means
   // "create a new item" for steamcmd; the real ids are written back here after the first
   // upload (and into resources/workshop/catalog.json).
