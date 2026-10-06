@@ -22,10 +22,10 @@ function ok(cond, label) { assert.ok(cond, label); n++; console.log('PASS', labe
 hidden({ format: 'app' }, 'app → hidden')
 single({ format: 'image' }, 'image → single')
 
-// document/word/doc → menu [md, docx] (md first, docx second, not single)
-menuEq({ format: 'document' }, ['md', 'docx'], 'document → [md, docx]')
-menuEq({ format: 'word' }, ['md', 'docx'], 'word → [md, docx]')
-menuEq({ format: 'doc' }, ['md', 'docx'], 'doc → [md, docx]')
+// document/word/doc → menu [md, docx, pdf] (md first, docx second, pdf appended, not single)
+menuEq({ format: 'document' }, ['md', 'docx', 'pdf'], 'document → [md, docx, pdf]')
+menuEq({ format: 'word' }, ['md', 'docx', 'pdf'], 'word → [md, docx, pdf]')
+menuEq({ format: 'doc' }, ['md', 'docx', 'pdf'], 'doc → [md, docx, pdf]')
 
 // spreadsheet/sheet → menu [csv, xlsx]
 menuEq({ format: 'spreadsheet' }, ['csv', 'xlsx'], 'spreadsheet → [csv, xlsx]')
@@ -47,7 +47,7 @@ menuEq({ format: 'document', sourcePath: 'a.doc' }, ['pdf', 'md', 'docx'], 'docu
 menuEq({ format: 'sheet', sourcePath: 'a.xls' }, ['pdf', 'csv', 'xlsx'], 'sheet(.xls-lineage) → [pdf, csv, xlsx]')
 menuEq({ format: 'document', sourcePath: 'a.docx' }, ['pdf', 'md', 'docx'], 'document(.docx-lineage) → [pdf, md, docx]')
 menuEq({ format: 'sheet', sourcePath: 'a.xlsx' }, ['pdf', 'csv', 'xlsx'], 'sheet(.xlsx-lineage) → [pdf, csv, xlsx]')
-menuEq({ format: 'document', sourcePath: 'a.md' }, ['md', 'docx'], 'document(.md) → [md, docx] (no engine PDF)')
+menuEq({ format: 'document', sourcePath: 'a.md' }, ['md', 'docx', 'pdf'], 'document(.md) → [md, docx, pdf] (no engine PDF)')
 
 // file fallback same as main
 menuEq({ format: 'file', sourcePath: 'a.pptx' }, ['pdf', 'pptx'], 'file(pptx) → [pdf, pptx]')

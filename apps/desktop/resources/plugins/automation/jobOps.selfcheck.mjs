@@ -167,6 +167,29 @@ try {
     await call('removeJob', { id: raceJob.id })
   }
 
+  // ── Finalizer matches the claim by `at` regardless of its status (FIX-3) ──
+  // A terminal row for the same `at` may already exist (heal/retry flipped the
+  // claim). The finalizer must update it in place; appending would leave TWO
+  // terminal rows (fail + ok) for a single run and the UI would show Failed.
+  {
+    const fixJob = await call('upsertJob', {
+      kind: 'agent', goal: 'fix3 run', schedule: { kind: 'interval', intervalMs: 120000 },
+    })
+    const at = 1791227407302
+    const sessionId = 'plugin_sess_fix3_1'
+    await call('recordPluginRun', { jobId: fixJob.id, run: { at, status: 'running', sessionId } })
+    await call('recordPluginRun', { jobId: fixJob.id, run: { at, status: 'fail', sessionId, message: 'flipped by heal' } })
+    await call('recordPluginRun', { jobId: fixJob.id, run: { at, status: 'ok', sessionId } })
+    const rows = (await call('getPluginJob', { id: fixJob.id })).runs
+    const forAt = rows.filter((r) => r.at === at)
+    check(
+      'running→fail→ok for one at leaves exactly one terminal row',
+      forAt.length === 1 && forAt[0].status === 'ok' && forAt[0].sessionId === sessionId,
+    )
+    check('lastStatus reflects the final terminal status', (await call('getPluginJob', { id: fixJob.id })).lastStatus === 'ok')
+    await call('removeJob', { id: fixJob.id })
+  }
+
   // Manual trigger: force-run a DISABLED job now (bypasses enabled + schedule).
   {
     const offJob = await call('upsertJob', {

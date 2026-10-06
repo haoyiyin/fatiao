@@ -36,7 +36,9 @@ export function exportMenuItemsFor({ format, sourcePath }: ExportMenuInput): Exp
     // An imported .docx can ship the engine's PDF of the original — offer it, and offer it FIRST
     // (it is the fidelity one; md stays right next to it because md is the editable SoR).
     if (ENGINE_PDF_SRC_RE.test(sp)) return { mode: 'menu', items: ['pdf', 'md', 'docx'] }
-    return { mode: 'menu', items: ['md', 'docx'] }
+    // Non-Office source (authored md): md stays the editable SoR and first; pdf is appended because the
+    // fatiao-docs skill promises "export gives .docx / .pdf in one click" (main printToPDF handles md).
+    return { mode: 'menu', items: ['md', 'docx', 'pdf'] }
   }
   if (format === 'spreadsheet' || format === 'sheet') {
     if (ENGINE_PDF_SRC_RE.test(sp)) return { mode: 'menu', items: ['pdf', 'csv', 'xlsx'] }

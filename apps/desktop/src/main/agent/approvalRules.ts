@@ -1053,6 +1053,12 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
         '\\b(?:awk|gawk|mawk|nawk)\\b',
         '\\bsed\\b',
         '\\bcd\\b',
+        // PowerShell read-only cmdlets + aliases. Same "read word" semantics as
+        // the POSIX entries above: they only observe. The path guard
+        // (`readOnlyShellPaths`) is still the final say on an auto-allow, so a
+        // mutating cmdlet (`Set-*` / `New-*` / `Remove-*` / `Out-File` / …) is
+        // never covered here.
+        '\\b(?:Get-ChildItem|Get-Content|Get-ItemProperty|Get-Item|Get-Location|Get-FileHash|Get-Process|Get-Service|Get-Command|Get-Help|Get-Member|Select-String|Measure-Object|Test-Path|Resolve-Path|Compare-Object|Sort-Object|Where-Object|ForEach-Object|Format-List|Format-Table|gci|gc|gi|gl|sls)\\b',
       ],
       pathScopes: [],
       hosts: [],
@@ -1569,6 +1575,37 @@ const READ_ONLY_SHELL_BINARIES: ReadonlySet<string> = new Set([
   // rule matches but the guard rejects would silently lose its instant allow.
   'date',
   'printenv',
+  // PowerShell read-only cmdlets + aliases (mirror `read-only-command`'s regex):
+  // the guard has the final say on a shell allow, so a cmdlet the rule matches
+  // but the guard rejects would silently lose its instant allow. Only the
+  // observing cmdlets are listed — never a write/state cmdlet (`Set-*`,
+  // `New-*`, `Remove-*`, `Out-File`, `Start-*`, `Invoke-*`).
+  'get-childitem',
+  'get-content',
+  'get-itemproperty',
+  'get-item',
+  'get-location',
+  'get-filehash',
+  'get-process',
+  'get-service',
+  'get-command',
+  'get-help',
+  'get-member',
+  'select-string',
+  'measure-object',
+  'test-path',
+  'resolve-path',
+  'compare-object',
+  'sort-object',
+  'where-object',
+  'foreach-object',
+  'format-list',
+  'format-table',
+  'gci',
+  'gc',
+  'gi',
+  'gl',
+  'sls',
   // `git` only with a READ subcommand — `git reset --hard` / `clean -fdx` /
   // `branch -D` / `stash` (which stashes when bare) / `push` are all `git`.
   'git',

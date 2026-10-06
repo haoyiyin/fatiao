@@ -375,7 +375,11 @@ function recordPluginRun(jobId, run) {
   if (run.status === 'running') {
     runs = [...runs, run]
   } else {
-    const i = runs.findIndex((r) => r.at === run.at && r.status === 'running')
+    // Match the claim for THIS run by `at` regardless of its current status:
+    // a heal (or any other path) may already have flipped the 'running' claim
+    // to a terminal status, and appending then would leave TWO terminal rows
+    // (fail + ok) for one run.
+    const i = runs.findIndex((r) => r.at === run.at && (!run.sessionId || r.sessionId === run.sessionId))
     if (i >= 0) {
       runs = runs.map((r, idx) => (idx === i ? { ...r, status: run.status, message: run.message } : r))
     } else {

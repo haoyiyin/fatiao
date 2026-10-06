@@ -220,7 +220,7 @@ async function webdeckScenario(win: BrowserWindow): Promise<void> {
   const counts = await js<{ pages: number; thumbs: number; err?: string }>(win, `(function(){
     try {
       const film = document.querySelector('#webdeck-pane .ft-webdeck-filmstrip');
-      const thumbs = film ? film.querySelectorAll('[role="option"]').length : 0;
+      const thumbs = film ? film.querySelectorAll('[role="option"],[role="listitem"]').length : 0;
       let pages = thumbs;
       const s = window.__harnessState && window.__harnessState.webdeckPages;
       if (typeof s === 'number' && s > 0) pages = s;
