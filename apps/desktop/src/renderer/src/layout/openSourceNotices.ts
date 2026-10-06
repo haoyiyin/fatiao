@@ -89,4 +89,11 @@ export const OPEN_SOURCE_NOTICES: readonly OssNotice[] = [
     note:
       'Qwen3-Embedding-0.6B (Apache-2.0), PP-OCRv4 (Apache-2.0), OpenAI Whisper tiny (MIT), EmbeddingGemma-300M (Gemma Terms of Use — not OSI, opt-in profile); terms in THIRD_PARTY_NOTICES',
   },
+  // open-slide skill pack: only adapted documentation text is bundled, never @open-slide/* code.
+  {
+    name: 'open-slide skill pack',
+    license: 'MIT',
+    note:
+      'authoring references under resources/skills/open-slide/ are adapted (translated/rewritten) from open-slide skill docs; Copyright (c) 2026 Yiwei Ho; no @open-slide/* package or node_modules is bundled — the CLI installs them on the user machine',
+  },
 ]

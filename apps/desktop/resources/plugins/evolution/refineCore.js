@@ -18,6 +18,7 @@ const FACTORY_SLUGS = new Set([
   // work
   'fatiao-docs',
   'fatiao-sheets',
+  'open-slide',
   'pdf',
   'ocr-and-documents',
   'document-to-action-items',
