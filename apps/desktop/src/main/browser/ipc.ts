@@ -128,7 +128,7 @@ export function registerBrowserIpc(getWin: () => BrowserWindow | null): void {
     try {
       const parsed = NavigateParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
-      const res = browserViewHost.navigateTab(parsed.data.tabId, parsed.data.url)
+      const res = await browserViewHost.navigateTab(parsed.data.tabId, parsed.data.url)
       if (!res.ok) return failure(res.message || 'Browser not attached')
       return success(undefined)
     } catch (err) {
