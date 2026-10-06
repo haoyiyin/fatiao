@@ -27,7 +27,7 @@ if (!CHROME) { console.error('no Chrome/Chromium found'); process.exit(1) }
 // apps/desktop/resources/workshop/catalog.json (fetched 2026-10-01). Refresh by hand when a
 // workshop title changes; the cover must never invent copy.
 const NAMES = {
-  "agent-bot": {
+  "agents": {
     "en": "Agents",
     "zh": "养龙虾",
     "kind": "plugins"

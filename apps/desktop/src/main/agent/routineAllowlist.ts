@@ -371,7 +371,7 @@ export const ROUTINE_ALLOWLIST: readonly AllowlistRule[] = [
     why:
       'A run a pack started may call THAT pack\'s own tools: the pack is the trusted caller and ' +
       'its tools are its own config surface (the old reviewer repeatedly denied ' +
-      'plugin_agent-bot_agent-update and broke channel onboarding). Another pack\'s tools still ' +
+      'plugin_agents_agent-update and broke channel onboarding). Another pack\'s tools still ' +
       'go to the escalation layers.',
     match: (req, ctx) => isCallerPackTool(req.toolName, ctx.callerSlug),
     reason: (_req, ctx) => `self-config tool of the calling pack (${ctx.callerSlug})`,

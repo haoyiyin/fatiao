@@ -231,17 +231,17 @@ check('跳过 writes one audit row per run', skipLogged)
     rememberRunContext('s-pack', runId, { goal: 'set my own name', cwd: process.cwd(), approvals: 'auto', callerSlug })
     return decideToolCall({ sessionId: 's-pack', runId, toolName: name, args: { name: '秀才' } })
   }
-  const own = await run('plugin_agent-bot_agent-update', 'agent-bot')
+  const own = await run('plugin_agents_agent-update', 'agents')
   check('a pack run may use its OWN agent-seat tool without a verdict',
     own.allow === true && own.source === 'pack-self')
-  const ownDotted = await run('plugin.agent-bot.agent-update', 'agent-bot')
+  const ownDotted = await run('plugin.agents.agent-update', 'agents')
   check('the dotted registry id is the same pack self-config surface',
     ownDotted.allow === true && ownDotted.source === 'pack-self')
-  const other = await run('plugin_computer-use_use', 'agent-bot')
+  const other = await run('plugin_computer-use_use', 'agents')
   check('another pack tool is NOT exempt → fails closed (rules=0)', other.allow === false && other.source === 'rules', `source=${other.source}`)
-  const lookalike = await run('plugin_agent-bot2_agent-update', 'agent-bot')
+  const lookalike = await run('plugin_agents2_agent-update', 'agents')
   check('a slug that merely starts the same way is not exempt', lookalike.allow === false)
-  const noCaller = await run('plugin_agent-bot_agent-update', undefined)
+  const noCaller = await run('plugin_agents_agent-update', undefined)
   check('without a caller slug the call fails closed (fail-closed path intact)', noCaller.allow === false && noCaller.source === 'rules')
 }
 

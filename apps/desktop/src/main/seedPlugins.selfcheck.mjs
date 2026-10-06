@@ -459,6 +459,104 @@ async function main() {
     }
   }
 
+  // ── Lane B: agent-bot → agents keeps the user's in-pack data ─────────────
+  // The pack keeps its runtime store INSIDE its own dir (data/agents.json,
+  // data/channels/<id>/bots.json secrets, config.json). A slug rename must
+  // carry that data across — including when the workshop already delivered the
+  // new-slug dir and the user's data only exists under the old slug.
+  check('B LEGACY_SLUG_RENAMES maps agent-bot → agents', LEGACY_SLUG_RENAMES['agent-bot'] === 'agents')
+
+  // (i) only the legacy dir → whole-dir rename carries the user data along.
+  {
+    const dr = makeRoot()
+    try {
+      const legacy = join(dr, 'agent', 'plugins', 'agent-bot')
+      write(join(legacy, 'plugin.json'), JSON.stringify({ id: 'agent-bot', api: 2 }, null, 2))
+      write(join(legacy, 'config.json'), '{"agentName":"MY AGENT"}\n')
+      write(join(legacy, 'data', 'agents.json'), '{"agents":[{"id":"a1"}]}\n')
+      write(join(legacy, 'data', 'channels', 'feishu', 'bots.json'), '{"secret":"tok"}\n')
+      migrateRenamedPluginSlugs(dr)
+      const dest = join(dr, 'agent', 'plugins', 'agents')
+      check('B(i) legacy dir renamed to agents', existsSync(join(dest, 'plugin.json')) && !existsSync(legacy))
+      check('B(i) agents.json survives byte-identical', read(join(dest, 'data', 'agents.json')) === '{"agents":[{"id":"a1"}]}\n')
+      check('B(i) channel bot secret survives', read(join(dest, 'data', 'channels', 'feishu', 'bots.json')) === '{"secret":"tok"}\n')
+      check('B(i) user config survives', read(join(dest, 'config.json')) === '{"agentName":"MY AGENT"}\n')
+      check('B(i) manifest id follows the dir', JSON.parse(read(join(dest, 'plugin.json'))).id === 'agents')
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // (ii) BOTH dirs: new dir delivered, user data only in the old dir → merge.
+  {
+    const dr = makeRoot()
+    try {
+      const legacy = join(dr, 'agent', 'plugins', 'agent-bot')
+      const dest = join(dr, 'agent', 'plugins', 'agents')
+      write(join(legacy, 'plugin.json'), JSON.stringify({ id: 'agent-bot', api: 2 }, null, 2))
+      write(join(legacy, 'config.json'), '{"agentName":"LEGACY"}\n')
+      write(join(legacy, 'data', 'agents.json'), '{"agents":[{"id":"mine"}]}\n')
+      write(join(legacy, 'data', 'channels', 'feishu', 'bots.json'), '{"secret":"tok"}\n')
+      write(join(dest, 'plugin.json'), JSON.stringify({ id: 'agents', api: 2 }, null, 2))
+      write(join(dest, 'backend.js'), 'new body\n')
+      migrateRenamedPluginSlugs(dr)
+      check('B(ii) user agents.json moved into the new dir', read(join(dest, 'data', 'agents.json')) === '{"agents":[{"id":"mine"}]}\n')
+      check('B(ii) channel bot secret moved into the new dir', read(join(dest, 'data', 'channels', 'feishu', 'bots.json')) === '{"secret":"tok"}\n')
+      check('B(ii) user config.json moved into the new dir', read(join(dest, 'config.json')) === '{"agentName":"LEGACY"}\n')
+      check('B(ii) delivered body untouched', read(join(dest, 'backend.js')) === 'new body\n')
+      check('B(ii) old dir parked (never silently dropped)', !existsSync(legacy) && existsSync(join(dr, 'agent', 'plugins', 'agent-bot.pre-migration')))
+      check('B(ii) parked residue keeps the old manifest', existsSync(join(dr, 'agent', 'plugins', 'agent-bot.pre-migration', 'plugin.json')))
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // (iii) destination already holds newer files → neither side overwritten.
+  {
+    const dr = makeRoot()
+    try {
+      const legacy = join(dr, 'agent', 'plugins', 'agent-bot')
+      const dest = join(dr, 'agent', 'plugins', 'agents')
+      write(join(legacy, 'plugin.json'), JSON.stringify({ id: 'agent-bot', api: 2 }, null, 2))
+      write(join(legacy, 'config.json'), '{"agentName":"LEGACY"}\n')
+      write(join(legacy, 'data', 'agents.json'), '{"agents":[{"id":"legacy"}]}\n')
+      write(join(legacy, 'data', 'only-legacy.json'), '{"x":1}\n')
+      write(join(dest, 'plugin.json'), JSON.stringify({ id: 'agents', api: 2 }, null, 2))
+      write(join(dest, 'config.json'), '{"agentName":"NEWER"}\n')
+      write(join(dest, 'data', 'agents.json'), '{"agents":[{"id":"newer"}]}\n')
+      migrateRenamedPluginSlugs(dr)
+      check('B(iii) newer agents.json wins', read(join(dest, 'data', 'agents.json')) === '{"agents":[{"id":"newer"}]}\n')
+      check('B(iii) colliding legacy agents.json kept aside', read(join(dest, 'data', 'agents.json.pre-migration')) === '{"agents":[{"id":"legacy"}]}\n')
+      check('B(iii) non-colliding legacy data moves in', read(join(dest, 'data', 'only-legacy.json')) === '{"x":1}\n')
+      check('B(iii) newer config.json wins', read(join(dest, 'config.json')) === '{"agentName":"NEWER"}\n')
+      check('B(iii) colliding legacy config kept as config.json.pre-migration', read(join(dest, 'config.json.pre-migration')) === '{"agentName":"LEGACY"}\n')
+      check('B(iii) legacy dir parked', !existsSync(legacy) && existsSync(join(dr, 'agent', 'plugins', 'agent-bot.pre-migration')))
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // (iv) idempotent: a second pass changes nothing, no aside proliferation.
+  {
+    const dr = makeRoot()
+    try {
+      const legacy = join(dr, 'agent', 'plugins', 'agent-bot')
+      const dest = join(dr, 'agent', 'plugins', 'agents')
+      write(join(legacy, 'plugin.json'), JSON.stringify({ id: 'agent-bot', api: 2 }, null, 2))
+      write(join(legacy, 'data', 'agents.json'), '{"agents":[]}\n')
+      write(join(dest, 'plugin.json'), JSON.stringify({ id: 'agents', api: 2 }, null, 2))
+      migrateRenamedPluginSlugs(dr)
+      const first = snapshot(join(dr, 'agent', 'plugins'))
+      migrateRenamedPluginSlugs(dr)
+      const second = snapshot(join(dr, 'agent', 'plugins'))
+      check('B(iv) second pass is a no-op', JSON.stringify(first) === JSON.stringify(second), JSON.stringify(second))
+      check('B(iv) no aside proliferation', !existsSync(join(dr, 'agent', 'plugins', 'agent-bot.pre-migration-2')))
+      check('B(iv) user data landed', read(join(dest, 'data', 'agents.json')) === '{"agents":[]}\n')
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
   console.log(`\n${failed === 0 ? 'OK' : 'FAILED'}: ${failed} failure(s)`)
   process.exit(failed === 0 ? 0 : 1)
 }

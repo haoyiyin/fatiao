@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // channelPacksCoexistence.selfcheck -- all five channel adapters in ONE process.
 //
-// The five standalone packs are gone; agent-bot ships `channels/<id>/index.js`
+// The five standalone packs are gone; agents ships `channels/<id>/index.js`
 // and the pack backend loads ALL of them into the main process. Each adapter's
 // own selfcheck proves its transport alone; this file is the cross-channel gate:
 //
@@ -28,12 +28,12 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { createStickyStore, newSessionId, roomKeyFor } from '../resources/plugins/agent-bot/sessionmap-core.js'
-import { discoverChannels } from '../resources/plugins/agent-bot/channels/registry.js'
+import { createStickyStore, newSessionId, roomKeyFor } from '../resources/plugins/agents/sessionmap-core.js'
+import { discoverChannels } from '../resources/plugins/agents/channels/registry.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(HERE, '..', '..', '..')
-const PACK = join(REPO_ROOT, 'apps', 'desktop', 'resources', 'plugins', 'agent-bot')
+const PACK = join(REPO_ROOT, 'apps', 'desktop', 'resources', 'plugins', 'agents')
 
 export const EXPECTED = ['feishu', 'qq', 'signal', 'telegram', 'wechat']
 const SERVICE_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/
@@ -83,7 +83,7 @@ const timing = { on: false, intervals: new Set(), longTimeouts: new Set() }
   }
 }
 
-const TMP = mkdtempSync(join(tmpdir(), 'fatiao-agent-bot-coexist-'))
+const TMP = mkdtempSync(join(tmpdir(), 'fatiao-agents-coexist-'))
 
 /** The deps object CONTRACT.md freezes, stubbed for offline loading. */
 function createDeps(tag) {

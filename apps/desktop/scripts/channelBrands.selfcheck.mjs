@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// channelBrands.selfcheck — the agent-bot pack's Feishu / Lark brand lock.
+// channelBrands.selfcheck — the agents pack's Feishu / Lark brand lock.
 //
-// The five standalone channel packs are gone: `agent-bot` serves every channel
+// The five standalone channel packs are gone: `agents` serves every channel
 // from `channels/<id>/`, and the Feishu/Lark twins are ONE channel that carries
 // a per-BOT brand (`feishu` | `lark`). `channels/feishu/brands.js` is the only
 // place the two services are named; every request host is derived per bot. This
@@ -27,7 +27,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = join(HERE, '..', '..', '..')
 const PACKS_DIR = join(REPO, 'apps', 'desktop', 'resources', 'plugins')
-const PACK = join(PACKS_DIR, 'agent-bot')
+const PACK = join(PACKS_DIR, 'agents')
 const FEISHU = join(PACK, 'channels', 'feishu')
 const SELF = fileURLToPath(import.meta.url)
 

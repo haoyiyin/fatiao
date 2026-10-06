@@ -285,7 +285,22 @@ export function migratePackDataDirs(dataRoot: string): void {
  * "this pack used to live at <key> and now lives at <value>". This is NOT a
  * capability declaration — capabilities stay keyed by capability name.
  */
-export const LEGACY_SLUG_RENAMES: Readonly<Record<string, string>> = { prompt: 'soul' }
+export const LEGACY_SLUG_RENAMES: Readonly<Record<string, string>> = {
+  prompt: 'soul',
+  'agent-bot': 'agents',
+}
+
+/**
+ * Renames whose legacy dir keeps live user data INSIDE the pack dir: the
+ * runtime store `data/**` (agents.json, per-agent skill jails, and the channel
+ * bot secrets at `data/channels/<id>/bots.json`) plus the user's `config.json`.
+ * When BOTH the legacy and the new dir exist — the workshop delivered the new
+ * slug while the user's data still sits under the old slug — parking the legacy
+ * dir whole would strand that data in a leftover the new pack never reads.
+ * These merge instead (destination wins per name; a colliding legacy entry is
+ * kept as `<name>.pre-migration`) before the residue is parked.
+ */
+const RENAME_MERGES_PACK_DATA: ReadonlySet<string> = new Set(['agent-bot'])
 
 /** tmp + rename; best-effort caller. */
 function writeAtomic(absPath: string, content: string): void {
@@ -396,8 +411,31 @@ export function migrateRenamedPluginSlugs(dataRoot: string): Set<string> {
     try {
       if (!existsSync(legacy)) continue
       if (existsSync(join(dest, 'plugin.json'))) {
-        // Both live: keep the destination (never deleted), park the legacy dir
-        // aside for the user to inspect.
+        // Both live. A pack that keeps its user data INSIDE its own dir must
+        // hand that data over before the old tree is parked: the workshop
+        // delivery replaced the whole pack dir, so the user's agents.json and
+        // channel bot secrets live in the legacy dir only. Merge them into the
+        // new dir — destination wins per name (a newer file is never
+        // overwritten; a colliding legacy entry goes aside as
+        // `<name>.pre-migration`).
+        if (RENAME_MERGES_PACK_DATA.has(from)) {
+          mergeMoveInto(join(legacy, 'data'), join(dest, 'data'), renameSync)
+          const legacyCfg = join(legacy, 'config.json')
+          if (existsSync(legacyCfg)) {
+            try {
+              const destCfg = join(dest, 'config.json')
+              renameSync(legacyCfg, existsSync(destCfg) ? uniqueAsidePath(destCfg) : destCfg)
+            } catch {
+              // Locked (Windows EBUSY): leave it; the next load retries.
+            }
+          }
+          // Park only once the data handover fully completed. A locked child
+          // leaves `legacy/data` in place; leave the whole legacy dir for the
+          // next load (crash-safe, resumable) instead of stranding it parked.
+          if (existsSync(join(legacy, 'data'))) continue
+        }
+        // Keep the destination (never deleted); park the legacy dir aside for
+        // the user to inspect.
         const aside = uniqueAsidePath(legacy)
         console.warn(`[seedPlugins] kept legacy plugin dir ${legacy} as ${aside}`)
         renameSync(legacy, aside)

@@ -137,7 +137,7 @@ try {
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has web (workshop-only: replaced by the web-search skill)', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('web'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits deepseek-web (ships + auto-subscribes like freeai)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('deepseek-web'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits doubao-web (ships + auto-subscribes like freeai)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('doubao-web'))
-  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits agent-bot (ships + auto-subscribes)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('agent-bot'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS omits agents (ships + auto-subscribes)', !AUTO_SUBSCRIBE_SKIP_PLUGINS.has('agents'))
   const winCatalog = { version: 1, skills: {}, plugins: { windows: '3790848624', freeai: '3794954617' } }
   const winPlan = computeAutoSubPlan(winCatalog, new Set(), new Set(), {})
   check('plan: windows skipped (随包不带，工坊可装)', winPlan.every((p) => p.slug !== 'windows') && winPlan.some((p) => p.slug === 'freeai'))
@@ -150,7 +150,7 @@ try {
     const realRaw = readFileSync(joinPath(process.cwd(), 'apps/desktop/resources/workshop/catalog.json'), 'utf-8')
     const realCat = parseCatalog(realRaw)
     check('catalog still has plugins.windows 3790848624', realCat !== null && realCat.plugins.windows === '3790848624')
-    check('catalog has plugins.agent-bot 3810891864', realCat !== null && realCat.plugins['agent-bot'] === '3810891864')
+    check('catalog has plugins.agents 3810891864', realCat !== null && realCat.plugins['agents'] === '3810891864')
     if (realCat) {
       const realPlan = computeAutoSubPlan(realCat, new Set(), new Set(), {})
       check('plan from real catalog must NOT include windows', realPlan.every((p) => p.slug !== 'windows'))
@@ -174,7 +174,7 @@ try {
       // web-search (hec-ovi/websearch-skill) replaced the ddgs plugin as the bundled search capability.
       check('catalog has skills.web-search 3811817455 (bundled skill)', realCat !== null && realCat.skills['web-search'] === '3811817455')
       check('plan from real catalog includes web-search skill (bundled + auto-subscribed)', realPlan.some((p) => p.kind === 'skill' && p.slug === 'web-search' && p.itemId === '3811817455'))
-      check('plan from real catalog includes agent-bot (bundled + auto-subscribed)', realPlan.some((p) => p.slug === 'agent-bot' && p.itemId === '3810891864'))
+      check('plan from real catalog includes agents (bundled + auto-subscribed)', realPlan.some((p) => p.slug === 'agents' && p.itemId === '3810891864'))
       // 手机号 (agent-phone): bundled with the app AND auto-subscribed, like agent-bot — the
       // subscription is what carries updates to an installed user, so the workshop item must stay
       // byte-identical to resources/plugins/agent-phone (re-upload whenever the bundled pack changes).

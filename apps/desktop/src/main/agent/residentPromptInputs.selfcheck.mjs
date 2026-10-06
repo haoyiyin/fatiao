@@ -74,8 +74,8 @@ check(
 check(fp(['skill-a'], undefined) !== fp(['skill-b'], undefined), 'skill-only lists stay distinct')
 
 // ── agent-bot: per-agent skill sets must never reuse each other's prompt ────
-const OWN_A = ['/dr/agent/plugins/agent-bot/data/agents/a1/skills/notes']
-const OWN_B = ['/dr/agent/plugins/agent-bot/data/agents/a2/skills/notes']
+const OWN_A = ['/dr/agent/plugins/agents/data/agents/a1/skills/notes']
+const OWN_B = ['/dr/agent/plugins/agents/data/agents/a2/skills/notes']
 const GLOBAL = ['/dr/agent/skills/global-a', '/dr/agent/skills/global-b']
 check(
   fp(OWN_A, undefined) !== fp(OWN_B, undefined),

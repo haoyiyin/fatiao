@@ -104,7 +104,7 @@ Keep worker-reachable code free of renderer/IPC assumptions.
   group, title and times, and it is a live cache the host rewrites on every run. A pack only ever
   *asks*: `ensureSessionDir` mints/broadcasts the row (with the write-once `firstMessage` title) and
   `setSessionTitle` overwrites that title later (idempotent, existing rows only). Keep the pack's own
-  routing registry in `dataDir` and drive titles from it — that is exactly what agent-bot does to keep
+  routing registry in `dataDir` and drive titles from it — that is exactly what the `agents` pack does to keep
   every channel conversation labelled `<agent name> · <channel label>` (aligned on first message, on
   rename, after every settled run, and once on boot), without ever touching the host's index file.
 | `bridge.registerTool(name, fn)` | a tool declared in `tools.json` (`kind:'native'`). The checker greps for the literal `registerTool('<name>'`. |
@@ -175,7 +175,7 @@ Notes that save a debugging session:
 - `setSessionTitle({sessionId, title})` renames an **existing** session row after the fact. The title is
   written only into the session index, and the host rejects an unknown or deleted id with `{ok:false}` —
   this service never creates a session, so it makes an EXISTING row's title follow whatever the pack wants
-  (agent-bot uses it so every channel conversation reads `<agent name> · <channel label>`). It is
+  (the `agents` pack uses it so every channel conversation reads `<agent name> · <channel label>`). It is
   idempotent (an unchanged title writes nothing) and broadcasts `session:changed`, so the sidebar updates
   live without a reload.
 - `annotateMessage` attaches durable chips to a chat message.
@@ -231,13 +231,13 @@ and when both files exist the legacy one is ignored with a deprecation log.
 `better-sqlite3`, `node:fs`, `node:path`, `node:child_process`. Anything else throws at load — a pack
 cannot reach arbitrary host modules through this port (that is the containment boundary).
 
-## Multi-channel packs (the agent-bot shape)
+## Multi-channel packs (the agents shape)
 
-One pack may serve several transports. `agent-bot` is the reference: an agent-first pack with five
+One pack may serve several transports. the `agents` pack is the reference: an agent-first pack with five
 channel adapters and ONE UI file.
 
 ```
-agent-bot/
+agents/
   backend.js                 the only long-connection owner (main seat)
   extension.js               PORT B: persona + channel appendix by sessionId
   agents.js / bindings.js    agent records + which agent owns which bot
@@ -273,7 +273,7 @@ Rules that keep N channels in one process sane:
   producer for ids. If you migrate old sessions, rewrite the keys instead of the ids so history keeps
   resolving.
 - **Discovery is by directory**: adding a channel adds a directory — registry, UI sections and
-  selfchecks pick it up (see `agent-bot/ui/client.js` for the sectioned single-file UI pattern).
+  selfchecks pick it up (see `agents/ui/client.js` for the sectioned single-file UI pattern).
 
 ## Data
 

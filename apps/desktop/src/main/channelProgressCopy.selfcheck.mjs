@@ -32,7 +32,7 @@ import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PACKS_DIR = resolve(HERE, '..', '..', 'resources', 'plugins')
-const PACK = process.env.FATIAO_AGENT_BOT_DIR || join(PACKS_DIR, 'agent-bot')
+const PACK = process.env.FATIAO_AGENT_BOT_DIR || join(PACKS_DIR, 'agents')
 
 const CANON = {
   zh: { label: '过程消息', off: '只发最终回复', chat: '只发进度', verbose: '详细（每步）' },

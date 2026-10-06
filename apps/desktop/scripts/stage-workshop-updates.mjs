@@ -83,9 +83,9 @@ const TARGETS = [
   { slug: 'cf-publish', itemId: '3810305810', fromRepo: false, title: 'Cloudflare Publish / Cloudflare 发布', preview: 'apps/desktop/scripts/workshop-previews/cf-publish/preview.png' },
   { slug: 'cloudflare-deploy', itemId: '3810306333', kind: 'skill', fromRepo: true, title: 'Cloudflare Deploy / Cloudflare 部署', preview: 'apps/desktop/scripts/workshop-previews/cloudflare-deploy/preview.png' },
   // 2026-10-01: Agents (养龙虾). Bundled AND auto-subscribed, so the workshop copy has to stay
-  // byte-identical to resources/plugins/agent-bot — otherwise the startup sync overwrites the
+  // byte-identical to resources/plugins/agents — otherwise the startup sync overwrites the
   // bundled pack on every launch. No descFromRepo: the workshop page owns its marketing copy.
-  { slug: 'agent-bot', itemId: '3810891864', fromRepo: true },
+  { slug: 'agents', itemId: '3810891864', fromRepo: true },
   // 2026-10-01: 手机号 (agent-phone) — created as itemId '0' (steamcmd wrote 3811317838 back into
   // the VDF); the real id is pinned here so every later republish hits the same item. fromRepo: no online content to overlay yet. descFromRepo: the
   // description is plugin.json's descriptionEn + \n\n + description, i.e. the same shape every

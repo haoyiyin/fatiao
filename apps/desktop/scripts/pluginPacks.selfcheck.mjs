@@ -213,8 +213,8 @@ check('pythonenv.mjs copies are byte-identical', () => {
   assert(unique.size <= 1, `drifted copies: ${[...pythonenvHashes.entries()].map(([s, h]) => `${s}=${h.slice(0, 8)}`).join(', ')}`)
 })
 
-check('filekey.js and qr.js exist exactly once, at the agent-bot pack root', () => {
-  // The five channel packs each carried their own copy; agent-bot keeps ONE of
+check('filekey.js and qr.js exist exactly once, at the agents pack root', () => {
+  // The five channel packs each carried their own copy; agents keeps ONE of
   // each at the root and the channel adapters import `../../filekey.js` /
   // `../../qr.js`. A second copy is what re-introduced the double-send / drifted
   // QR encoder in the pack era.
@@ -228,16 +228,16 @@ check('filekey.js and qr.js exist exactly once, at the agent-bot pack root', () 
       else if (entry.name === 'filekey.js' || entry.name === 'qr.js') found.push(relPath)
     }
   }
-  walkPack(join(PACKS_DIR, 'agent-bot'), '')
+  walkPack(join(PACKS_DIR, 'agents'), '')
   assert(
     JSON.stringify(found.sort()) === JSON.stringify(['filekey.js', 'qr.js']),
-    `agent-bot must ship exactly one filekey.js + one qr.js at its root (found: ${found.join(', ') || 'none'})`,
+    `agents must ship exactly one filekey.js + one qr.js at its root (found: ${found.join(', ') || 'none'})`,
   )
-  assert(filekeyHashes.has('agent-bot'), 'agent-bot ships filekey.js')
+  assert(filekeyHashes.has('agents'), 'agents ships filekey.js')
   const seen = new Set(filekeyHashes.values())
   assert(seen.size === 1 && filekeyHashes.size === 1, `unexpected extra filekey.js copies: ${[...filekeyHashes.keys()].join(', ')}`)
   for (const channel of ['wechat', 'telegram', 'qq', 'feishu', 'signal']) {
-    const dir = join(PACKS_DIR, 'agent-bot', 'channels', channel)
+    const dir = join(PACKS_DIR, 'agents', 'channels', channel)
     const consumers = readdirSync(dir).filter((n) => n.endsWith('.js'))
     const usesFilekey = consumers.some((n) => /from '(\.\.\/)+filekey\.js'/.test(readFileSync(join(dir, n), 'utf8')))
     assert(usesFilekey, `${channel}: no adapter imports the shared filekey.js`)
@@ -247,7 +247,7 @@ check('filekey.js and qr.js exist exactly once, at the agent-bot pack root', () 
 // The helper itself: the dedupe key must fold `./` segments and symlinks so a
 // relative `artifact.import` and an absolute `MEDIA:` line collide. One copy is
 // exercised here; the single-copy guard above keeps it that way.
-const { absoluteFilePath, canonicalFilePath } = await import(pathToFileURL(join(PACKS_DIR, 'agent-bot', 'filekey.js')).href)
+const { absoluteFilePath, canonicalFilePath } = await import(pathToFileURL(join(PACKS_DIR, 'agents', 'filekey.js')).href)
 // The SEND path must be absolute (a relative one only resolves when the process
 // cwd is the session cwd — true in the sandbox seat, not in the inproc seat), but
 // it must NOT be realpath-folded: logs, jail checks and outbox entries should show

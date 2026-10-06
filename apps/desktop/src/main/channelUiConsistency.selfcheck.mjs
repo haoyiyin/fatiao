@@ -32,8 +32,8 @@ import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PACKS_DIR = resolve(HERE, '..', '..', 'resources', 'plugins')
-const PACK = join(PACKS_DIR, 'agent-bot')
-const SLUG = 'agent-bot'
+const PACK = join(PACKS_DIR, 'agents')
+const SLUG = 'agents'
 const SEATS = ['plugin.config', 'shell.main.plugin', 'shell.nav.item']
 // Mirror of the host's PORT A regex (hostBridge.registerService).
 const SERVICE_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/
@@ -94,7 +94,7 @@ function evaluateSeats() {
   return registered
 }
 
-check('ui/client.js evaluates through new Function and registers its three seats with id = agent-bot', () => {
+check('ui/client.js evaluates through new Function and registers its three seats with id = agents', () => {
   const registered = evaluateSeats()
   const bySeat = new Map(registered.map((e) => [String(e && e.name), e]))
   for (const seat of SEATS) {

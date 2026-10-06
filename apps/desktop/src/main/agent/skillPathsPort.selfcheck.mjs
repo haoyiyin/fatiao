@@ -53,8 +53,8 @@ const root = mkdtempSync(join(tmpdir(), 'fatiao-skillpaths-'))
 const outside = mkdtempSync(join(tmpdir(), 'fatiao-skillpaths-out-'))
 try {
   const globalSkill = join(root, 'agent', 'skills', 'global-a')
-  const ownSkill = join(root, 'agent', 'plugins', 'agent-bot', 'data', 'agents', 'a1', 'skills', 'own')
-  const ownSkill2 = join(root, 'agent', 'plugins', 'agent-bot', 'data', 'agents', 'a1', 'skills', 'own2')
+  const ownSkill = join(root, 'agent', 'plugins', 'agents', 'data', 'agents', 'a1', 'skills', 'own')
+  const ownSkill2 = join(root, 'agent', 'plugins', 'agents', 'data', 'agents', 'a1', 'skills', 'own2')
   for (const d of [globalSkill, ownSkill, ownSkill2, outside]) mkdirSync(d, { recursive: true })
   writeFileSync(join(globalSkill, 'SKILL.md'), '# global\n')
   writeFileSync(join(ownSkill, 'SKILL.md'), '# own\n')
@@ -127,8 +127,8 @@ try {
   // agent-bot skill isolation, end to end through the SAME loader call piSession
   // makes (noSkills + additionalSkillPaths). Two agents ship a SAME-NAMED skill
   // with different bodies plus a global same-name copy.
-  const a1Same = join(root, 'agent', 'plugins', 'agent-bot', 'data', 'agents', 'a1', 'skills', 'same')
-  const a2Same = join(root, 'agent', 'plugins', 'agent-bot', 'data', 'agents', 'a2', 'skills', 'same')
+  const a1Same = join(root, 'agent', 'plugins', 'agents', 'data', 'agents', 'a1', 'skills', 'same')
+  const a2Same = join(root, 'agent', 'plugins', 'agents', 'data', 'agents', 'a2', 'skills', 'same')
   const globalSame = join(root, 'agent', 'skills', 'same')
   const globalOther = join(root, 'agent', 'skills', 'other-g')
   const skillDoc = (slug, body) => `---\nname: '${slug}'\ndescription: 'd ${body}'\n---\n\n${body}\n`
