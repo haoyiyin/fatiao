@@ -25,6 +25,7 @@ import { ensurePdfGenerated } from './pdf/generate'
 import { readFileSync, statSync, existsSync } from 'fs'
 import { extname, basename } from 'path'
 import { writeFileAtomicSync, copyFileAtomicSync } from './writeAtomic'
+import { readTextPreview } from './textPreview'
 import { isTrustedSender } from '../agentIpc'
 import { readMediaFile } from './pptxMedia'
 import { CURRENT_PIPELINE_VERSION } from './officeModel'
@@ -501,6 +502,15 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
             // fail-open: return original file card
           }
         }
+      }
+      // Text/code cards (lane L1): attach the first bytes of a whitelisted text file so the
+      // card can render a preview. Read-path augmentation only — never persisted.
+      if (doc.format === 'file' && doc.content.format === 'file') {
+        try {
+          const abs = resolveFileArtifactAbs(doc)
+          const previewText = readTextPreview(abs, extname(doc.content.path).toLowerCase())
+          if (previewText) return success({ ...doc, content: { ...doc.content, previewText } })
+        } catch { /* missing/unreadable file → skeleton */ }
       }
       return success(doc)
     } catch (err) {

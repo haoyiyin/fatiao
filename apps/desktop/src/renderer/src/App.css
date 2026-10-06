@@ -2076,7 +2076,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   border: 0;
   display: block;
   pointer-events: none;
-  transform: scale(calc(100cqw / 1920px));
+  transform: scale(calc(100cqw / var(--ft-card-thumb-w, 1920px)));
   transform-origin: top left;
 }
 .ft-artifact-card-thumb {
