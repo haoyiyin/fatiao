@@ -19,6 +19,7 @@ import {
   categoryForTier,
   themesInCategory,
   themesInTier,
+  tierForTheme,
   type ThemeTier,
 } from './categories'
 import { PreviewEngineUnavailable, renderThemeCovers, DEFAULT_PREVIEW_FORMAT, type PreviewFormat, type ThemeCover } from './preview'
@@ -29,44 +30,106 @@ export const PICKER_EVIDENCE_FILE = '.deck-picker.json'
 interface PickerEvidenceFile {
   v: 1
   themes: string[]
+  /** L5: tier id -> the slugs a whole-tier preview recorded for that tier this session. */
+  tiers?: Record<string, string[]>
+  at: number
+}
+
+/** The picker evidence store. `themes` = every slug a cover was rendered for;
+ * `tiers` = the slugs of each whole-tier preview, keyed by tier id. */
+export interface PickerEvidence {
+  themes: Set<string>
+  tiers: Map<string, Set<string>>
   at: number
 }
 
 /**
  * Read `<cwd>/.deck-picker.json`. Missing / corrupt / wrong-shape / non-array
- * themes all resolve to `{ themes: new Set(), at: 0 }`. Never throws — the
- * scaffold gate must not crash on bad evidence. Only non-empty strings count.
+ * themes all resolve to an empty set. The OLD shape (no `tiers` field) is
+ * tolerated: `tiers` is simply empty, and `themes` is returned unchanged. Never
+ * throws — the scaffold gate must not crash on bad evidence. Only non-empty
+ * strings count.
  */
-export function readPickerEvidence(cwd: string): { themes: Set<string>; at: number } {
+export function readPickerEvidence(cwd: string): PickerEvidence {
+  const empty = (): PickerEvidence => ({ themes: new Set(), tiers: new Map(), at: 0 })
   try {
     const data: unknown = JSON.parse(readFileSync(join(cwd, PICKER_EVIDENCE_FILE), 'utf8'))
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return { themes: new Set(), at: 0 }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return empty()
     const raw = (data as { themes?: unknown }).themes
     const themes = Array.isArray(raw) ? raw.filter((t): t is string => typeof t === 'string' && t.length > 0) : []
+    const tiers = new Map<string, Set<string>>()
+    const rawTiers = (data as { tiers?: unknown }).tiers
+    if (rawTiers && typeof rawTiers === 'object' && !Array.isArray(rawTiers)) {
+      for (const [id, list] of Object.entries(rawTiers as Record<string, unknown>)) {
+        if (!id || !Array.isArray(list)) continue
+        const slugs = list.filter((t): t is string => typeof t === 'string' && t.length > 0)
+        if (slugs.length) tiers.set(id, new Set(slugs))
+      }
+    }
     const at = typeof (data as { at?: unknown }).at === 'number' ? (data as { at: number }).at : 0
-    return { themes: new Set(themes), at }
+    return { themes: new Set(themes), tiers, at }
   } catch {
-    return { themes: new Set(), at: 0 }
+    return empty()
   }
 }
 
 /**
- * Merge `themes` into `<cwd>/.deck-picker.json` (atomic tmp+rename). Dedupes the
- * input and the merge; every failure is swallowed — a read-only cwd must not fail
- * a preview that already rendered. Writes only inside `cwd`. Never throws.
+ * Merge `themes` (and, when given, whole-tier `tiers`) into
+ * `<cwd>/.deck-picker.json` (atomic tmp+rename). Dedupes the input and the merge;
+ * every failure is swallowed — a read-only cwd must not fail a preview that
+ * already rendered. Writes only inside `cwd`. Never throws.
  */
-export function recordPickerEvidence(cwd: string, themes: string[]): void {
+export function recordPickerEvidence(
+  cwd: string,
+  themes: string[],
+  tiers?: Record<string, readonly string[]>,
+): void {
   const slugs = [...new Set(themes.filter((t): t is string => typeof t === 'string' && t.length > 0))]
-  if (!slugs.length) return
+  const incoming = new Map<string, Set<string>>()
+  for (const [id, list] of Object.entries(tiers ?? {})) {
+    if (!id || !Array.isArray(list)) continue
+    const set = new Set(list.filter((t): t is string => typeof t === 'string' && t.length > 0))
+    if (set.size) incoming.set(id, set)
+  }
+  if (!slugs.length && !incoming.size) return
   try {
-    const merged = [...new Set([...readPickerEvidence(cwd).themes, ...slugs])]
+    const prev = readPickerEvidence(cwd)
+    const merged = [...new Set([...prev.themes, ...slugs])]
+    const mergedTiers: Record<string, string[]> = {}
+    for (const [id, set] of prev.tiers) mergedTiers[id] = [...set]
+    for (const [id, set] of incoming) mergedTiers[id] = [...new Set([...(mergedTiers[id] ?? []), ...set])]
     const payload: PickerEvidenceFile = { v: 1, themes: merged, at: Date.now() }
+    if (Object.keys(mergedTiers).length) payload.tiers = mergedTiers
     const target = join(cwd, PICKER_EVIDENCE_FILE)
     const tmp = `${target}.${process.pid}.tmp`
     writeFileSync(tmp, JSON.stringify(payload), 'utf8')
     renameSync(tmp, target)
   } catch {
     /* never block a preview/scaffold on evidence */
+  }
+}
+
+/**
+ * Whole-tier gate (plan §2B / D3): a chosen theme whose tier has a recorded
+ * whole-tier preview must have seen the tier's FULL membership. A tier with no
+ * record is the legacy per-theme path and stays allowed (back-compat). Pure.
+ */
+export function checkTierFullyPreviewed(
+  theme: string,
+  evidence: { tiers: Map<string, Set<string>> },
+): { ok: true } | { ok: false; message: string } {
+  const tier = tierForTheme(theme)
+  if (!tier) return { ok: true }
+  const recorded = evidence.tiers.get(tier.id)
+  if (!recorded) return { ok: true }
+  const missing = tier.themes.filter((t) => !recorded.has(t))
+  if (missing.length === 0) return { ok: true }
+  return {
+    ok: false,
+    message:
+      `deck.scaffold: E_TIER_NOT_FULLY_PREVIEWED \u2014 the whole-tier preview for "${tier.id}" is missing ` +
+      `${missing.length} theme(s): ${missing.join(', ')}. ` +
+      `Re-run deck.preview { category, tier } so EVERY theme in the tier gets a cover, then retry.`,
   }
 }
 
@@ -212,6 +275,9 @@ export interface DeckPreviewResult {
   previewDir: string
   /** The format every entry was written in. */
   format: PreviewFormat
+  /** Present only for a whole-tier preview: the family + tier that expanded the slug list. */
+  category?: { id: string; label: string; labelEn: string }
+  tier?: { id: string; label: string; labelEn: string }
   themes: DeckPreviewEntry[]
 }
 
@@ -228,7 +294,7 @@ export interface DeckPreviewResult {
  * format) so `deck.scaffold { theme }` can prove the cover came from this session.
  */
 export async function deckPreview(
-  input: { themes: string[]; outDir: string; format?: PreviewFormat },
+  input: { themes?: string[]; category?: string; tier?: string; outDir: string; format?: PreviewFormat },
   ctx: { cwd: string; skillRoot?: string },
 ): Promise<{ ok: true; value: DeckPreviewResult } | { ok: false; message: string }> {
   const skillRoot = ctx.skillRoot ?? resolveSkillRoot()
@@ -236,16 +302,49 @@ export async function deckPreview(
     return { ok: false, message: `deck.preview: slide skill assets not found (${skillRoot || 'no skill root'})` }
   }
   const format = input.format ?? DEFAULT_PREVIEW_FORMAT
+  const listGiven = Array.isArray(input.themes) && input.themes.length > 0
+  const tierGiven = !!(input.category || input.tier)
+  if (listGiven && tierGiven) {
+    return { ok: false, message: 'deck.preview: pass either `themes` or `category`+`tier`, not both' }
+  }
+  let themeList: string[]
+  let tierId: string | null = null
+  let tierMeta: { id: string; label: string; labelEn: string } | undefined
+  let categoryMeta: { id: string; label: string; labelEn: string } | undefined
+  if (listGiven) {
+    themeList = input.themes!
+  } else if (input.tier) {
+    const found = findTier(input.tier)
+    if (!found) {
+      return { ok: false, message: `deck.preview: unknown tier '${input.tier}' (call deck.themes for real ids)` }
+    }
+    if (input.category && input.category !== found.categoryId) {
+      return {
+        ok: false,
+        message: `deck.preview: tier '${input.tier}' is not in category '${input.category}' (it is in '${found.categoryId}')`,
+      }
+    }
+    themeList = themesInTier(found.tier.id)
+    if (!themeList.length) return { ok: false, message: `deck.preview: tier '${input.tier}' has no themes` }
+    tierId = found.tier.id
+    tierMeta = { id: found.tier.id, label: found.tier.label, labelEn: found.tier.labelEn }
+    const category = THEME_CATEGORIES.find((c) => c.id === found.categoryId)
+    if (category) categoryMeta = { id: category.id, label: category.label, labelEn: category.labelEn }
+  } else {
+    return { ok: false, message: 'deck.preview: pass `themes`, or `category`+`tier` for a whole-tier preview' }
+  }
   let covers: ThemeCover[]
   try {
-    covers = await renderThemeCovers(input.themes, { skillRoot, outDir: input.outDir, format })
+    covers = await renderThemeCovers(themeList, { skillRoot, outDir: input.outDir, format })
   } catch (e) {
     if (e instanceof PreviewEngineUnavailable) {
       return { ok: false, message: `deck.preview: ${e.message}. Report this once and stop — do not fall back to shell/python.` }
     }
     return { ok: false, message: `deck.preview: ${e instanceof Error ? e.message : String(e)}` }
   }
-  recordPickerEvidence(ctx.cwd, covers.map((c) => c.theme))
+  // Source guard in pickerGate.selfcheck pins this literal shape (records every
+  // rendered cover, not behind a png-only branch) — keep `covers.map` inline.
+  recordPickerEvidence(ctx.cwd, covers.map((c) => c.theme), tierId ? { [tierId]: covers.map((c) => c.theme) } : undefined)
   const toRel = (abs: string): string => relative(ctx.cwd, abs).replace(/\\/g, '/')
   return {
     ok: true,
@@ -253,6 +352,8 @@ export async function deckPreview(
       outDir: toRel(input.outDir) || '.',
       previewDir: toRel(input.outDir) ? `${toRel(input.outDir)}/preview` : 'preview',
       format,
+      ...(categoryMeta ? { category: categoryMeta } : {}),
+      ...(tierMeta ? { tier: tierMeta } : {}),
       themes: covers.map((c) => ({ theme: c.theme, path: toRel(c.path), bytes: c.bytes, format: c.format })),
     },
   }

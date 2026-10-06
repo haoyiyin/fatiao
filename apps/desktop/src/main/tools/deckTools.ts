@@ -26,7 +26,7 @@ import { finalizeCheck } from './deck/finalize'
 import { deckStatus } from './deck/status'
 import { planPages, pickTheme } from './deck/plan'
 import { loadBlockSection, restampSection, scaffoldHtml } from './deck/scaffold'
-import { deckPreview, deckThemes, readPickerEvidence } from './deck/themes'
+import { deckPreview, deckThemes, readPickerEvidence, checkTierFullyPreviewed } from './deck/themes'
 import { categoryForTheme } from './deck/categories'
 import { blockRoleMap, filterBlocks, listThemes, readBlocksIndex, resolveSkillRoot } from './deck/catalog'
 
@@ -169,10 +169,14 @@ const scaffoldTool: ToolDef = {
     // Theme resolution runs BEFORE planPages: a refusal must write no file, and planPages
     // persists `.deck-style.json`. A caller-supplied slug is used verbatim and skips pickTheme
     // entirely — otherwise a choice already made would be overwritten by the engine's own pick.
-    // The slug must have been rendered as a cover by deck.preview in this session (the picker
-    // flow), proven by `<cwd>/.deck-picker.json`; a slug with no cover there is a theme nothing
-    // chose and is refused. Only the no-theme escape hatch defers to pickTheme, which draws one
-    // theme uniformly at random over the whole catalog and carries no memory across sessions.
+    //
+    // Two gates on the explicit slug, both read from `<cwd>/.deck-picker.json` (the covers
+    // deck.preview rendered this session):
+    //   (1) whole-tier gate (D3) — if the theme's tier has a whole-tier preview record whose
+    //       slug set is not that tier's full membership, refuse with E_TIER_NOT_FULLY_PREVIEWED.
+    //   (2) E_THEME_NOT_CHOSEN — a slug with no cover at all in this session is a theme nothing
+    //       chose (typically recalled from memory) and is refused. The no-theme path below is the
+    //       engine's own auto-pick and stays open.
     let themeName: string
     let themeReason: string
     let themeSource: string
@@ -182,11 +186,10 @@ const scaffoldTool: ToolDef = {
       if (!known.includes(chosenTheme)) {
         return { ok: false, message: `deck.scaffold: unknown theme '${chosenTheme}'` }
       }
-      // The theme must be chosen IN THIS CONVERSATION: deck.preview records every slug it
-      // rendered into <session cwd>/.deck-picker.json. An explicit slug with no cover in that
-      // set is a theme nothing chose (typically recalled from memory) and is refused; the
-      // no-theme path below is the engine's own auto-pick and stays open.
-      if (!readPickerEvidence(cwd).themes.has(chosenTheme)) {
+      const evidence = readPickerEvidence(cwd)
+      const tierGate = checkTierFullyPreviewed(chosenTheme, evidence)
+      if (!tierGate.ok) return { ok: false, message: tierGate.message }
+      if (!evidence.themes.has(chosenTheme)) {
         return {
           ok: false,
           message:
@@ -517,7 +520,24 @@ const themesTool: ToolDef = {
 // ── deck.preview ──
 
 const PreviewSchema = z.object({
-  themes: z.array(z.string().min(1).max(64)).min(1).max(64).describe('theme slugs to render covers for'),
+  themes: z
+    .array(z.string().min(1).max(64))
+    .min(1)
+    .max(64)
+    .optional()
+    .describe('explicit theme slugs to render covers for (mutually exclusive with `category`/`tier`)'),
+  category: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .describe('category/family id from the no-arg deck.themes call; with `tier` it renders a cover for EVERY theme in that tier'),
+  tier: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .describe('tier/use id from the category call; with `category` (or alone) it renders the whole tier — the required forms are `{themes}` OR `{category,tier}`'),
   outDir: z.string().min(1).max(512).optional().describe('workspace-relative output root (default: the session workspace root)'),
   format: z
     .enum(['html', 'png'])
@@ -529,16 +549,25 @@ const previewTool: ToolDef = {
   name: 'deck.preview',
   timeoutMs: 180_000,
   description:
-    'Write one self-contained cover per theme so the user can see the look before committing. HTML is the default (no renderer, fast; send each file with artifact.import as an HTML card the slides editor opens); format:"png" renders a 1920x1080 image via offscreen Chromium instead. Returns workspace-relative paths. / 为每个主题写一张自包含封面给用户看（默认 HTML，无需渲染器、快；返回工作区相对路径，用 artifact.import 发 HTML 卡），format:"png" 时改用内置 Chromium 渲染图片。',
+    'Write one self-contained cover per theme so the user can see the look before committing. Pass `themes` for an explicit list, OR `category`+`tier` to render EVERY theme of that tier at once (the required picker form — previewing the whole tier). HTML is the default (no renderer, fast; send each file with artifact.import as an HTML card the slides editor opens); format:"png" renders a 1920x1080 image via offscreen Chromium instead. Returns workspace-relative paths. / 为每个主题写一张自包含封面给用户看：可用 `themes` 指定列表，或用 `category`+`tier` 一次为整档**全部**主题出封面（选择器要求的整档形式）；默认 HTML（无需渲染器、快；返回工作区相对路径，用 artifact.import 发 HTML 卡），format:"png" 时改用内置 Chromium 渲染图片。',
   schema: PreviewSchema,
   fn: async (args): Promise<Observation> => {
-    const { themes, outDir, format } = args as z.infer<typeof PreviewSchema>
+    const { themes, category, tier, outDir, format } = args as z.infer<typeof PreviewSchema>
     const ctxRes = sessionCtx()
     if (!ctxRes.ok) return ctxRes.observation
     const { cwd } = ctxRes.ctx
     const root = resolveInsideCwd(cwd, outDir ?? '.')
     if (!root.ok) return { ok: false, message: `deck.preview: ${root.message}` }
-    const result = await deckPreview({ themes, outDir: root.abs, ...(format ? { format } : {}) }, { cwd })
+    const result = await deckPreview(
+      {
+        ...(themes ? { themes } : {}),
+        ...(category ? { category } : {}),
+        ...(tier ? { tier } : {}),
+        outDir: root.abs,
+        ...(format ? { format } : {}),
+      },
+      { cwd },
+    )
     return result.ok ? { ok: true, value: result.value } : { ok: false, message: result.message }
   },
 }

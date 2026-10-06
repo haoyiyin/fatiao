@@ -338,6 +338,12 @@ function HtmlCardPane(): JSX.Element {
     const finish = (): void => {
       if (done) return
       done = true
+      // Publish the overlay name text for the e2e (lane L2). The name span renders
+      // synchronously with the card, so it is present by the time the iframe painted.
+      const nameEl = document.querySelector('#html-card-pane .ft-artifact-card-name')
+      ;(window as unknown as { __htmlCardNameText?: string | null }).__htmlCardNameText = nameEl
+        ? nameEl.textContent || ''
+        : null
       ;(window as unknown as { __htmlCardReady?: boolean }).__htmlCardReady = true
     }
     const timer = setInterval(() => {

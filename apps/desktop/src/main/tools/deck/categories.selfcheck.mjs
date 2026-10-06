@@ -8,12 +8,15 @@
  *   1. THEME_CATEGORIES covers all 128 slugs — no duplicate, no unknown slug
  *   2. every category is non-empty
  *   3. every theme belongs to exactly ONE tier; every tier is non-empty; the tier
- *      counts sum to the theme total; every category has 3–5 tiers; tier ids are
- *      unique across the whole table (Lane D7)
+ *      counts sum to the theme total; every category has exactly 2 tiers; every
+ *      tier holds 6–12 themes; tier ids are unique across the whole table
  *   4. the 11 deleted twin slugs (Lane D7) are absent from every taxonomy list
+ *   5. every per-theme category annotation in `references/themes.md` names the
+ *      category the table assigns to that slug (`FATIAO_THEMES_MD_PATH` overrides
+ *      the path, so the negative control can point at a corrupted copy)
  *   plus: categoryForTheme/themesInCategory round-trip, a luminance sanity
- *   check that the dark/light split agrees with each theme's real `--bg`, and an
- *   in-run negative control for the tier partition.
+ *   check that the dark/light split agrees with each theme's real `--bg`, and
+ *   in-run negative controls for the tier partition and the 6–12 balance.
  *
  * Plain node ESM; TS is loaded through a resolve hook that appends `.ts`
  * (same trick as plan.selfcheck.mjs). No Electron, no network.
@@ -81,7 +84,7 @@ check(
 )
 
 // ---- 2. every category non-empty ----------------------------------------
-check('category count is 8..9', categories.THEME_CATEGORIES.length >= 8 && categories.THEME_CATEGORIES.length <= 9)
+check('category count is exactly 8', categories.THEME_CATEGORIES.length === 8)
 check(
   'every category non-empty',
   categories.THEME_CATEGORIES.every((c) => Array.isArray(c.themes) && c.themes.length > 0),
@@ -138,12 +141,15 @@ function partitionProblems(cats) {
   const allTierThemes = []
   const tierIds = []
   for (const c of cats) {
-    if (c.tiers.length < 3 || c.tiers.length > 5) {
-      problems.push(`category '${c.id}' has ${c.tiers.length} tiers (need 3..5)`)
+    if (c.tiers.length !== 2) {
+      problems.push(`category '${c.id}' has ${c.tiers.length} tiers (need exactly 2)`)
     }
     for (const t of c.tiers) {
       tierIds.push(t.id)
       if (!Array.isArray(t.themes) || t.themes.length === 0) problems.push(`tier '${t.id}' is empty`)
+      else if (t.themes.length < 6 || t.themes.length > 12) {
+        problems.push(`tier '${t.id}' has ${t.themes.length} themes (need 6..12)`)
+      }
       if (!t.label || !t.labelEn || !t.note) problems.push(`tier '${t.id}' is missing label/labelEn/note`)
       allTierThemes.push(...t.themes)
     }
@@ -160,8 +166,12 @@ function partitionProblems(cats) {
 const partition = partitionProblems(categories.THEME_CATEGORIES)
 check(`tier partition is clean (${partition.join('; ') || 'no problems'})`, partition.length === 0)
 check(
-  'every category declares 3..5 tiers',
-  categories.THEME_CATEGORIES.every((c) => c.tiers.length >= 3 && c.tiers.length <= 5),
+  'every category declares exactly 2 tiers',
+  categories.THEME_CATEGORIES.every((c) => c.tiers.length === 2),
+)
+check(
+  'every tier holds 6..12 themes',
+  categories.THEME_CATEGORIES.every((c) => c.tiers.every((t) => t.themes.length >= 6 && t.themes.length <= 12)),
 )
 check(
   'every theme belongs to exactly one tier',
@@ -230,6 +240,35 @@ check(
   )
 }
 
+// Negative control: move a theme between tiers of one category (membership union
+// unchanged) so the 6–12 balance gate is the only thing that can trip.
+{
+  const victimCat = categories.THEME_CATEGORIES.find((c) => c.tiers.some((t) => t.themes.length === 6))
+  const donorIdx = victimCat.tiers.findIndex((t) => t.themes.length === 6)
+  const sinkIdx = donorIdx === 0 ? 1 : 0
+  const moved = victimCat.tiers[donorIdx].themes[0]
+  const mutated = categories.THEME_CATEGORIES.map((c) =>
+    c.id !== victimCat.id
+      ? c
+      : {
+          id: c.id,
+          themes: c.themes,
+          tiers: c.tiers.map((t, i) =>
+            i === donorIdx
+              ? { ...t, themes: t.themes.filter((s) => s !== moved) }
+              : i === sinkIdx
+                ? { ...t, themes: [...t.themes, moved] }
+                : t,
+          ),
+        },
+  )
+  const broken = partitionProblems(mutated)
+  check(
+    'negative control: unbalancing one tier (6 -> 5 themes) turns the 6..12 gate red',
+    broken.some((p) => p.includes('need 6..12')),
+  )
+}
+
 // ---- luminance sanity: dark categories really are dark ------------------
 function relLuminance(hex) {
   const n = parseInt(hex.slice(1), 16)
@@ -253,6 +292,35 @@ check(
 check(
   'minimal-light themes are not dark',
   categories.themesInCategory('minimal-light').every((t) => relLuminance(bgByTheme.get(t)) > 0.5),
+)
+
+// ---- 5. themes.md per-theme category annotations agree with the table -----
+const THEMES_MD_PATH =
+  process.env.FATIAO_THEMES_MD_PATH ||
+  join(here, '../../../../resources/skills/fatiao-slides/references/themes.md')
+const labelById = new Map(categories.THEME_CATEGORIES.map((c) => [c.id, c.label]))
+const md = readFileSync(THEMES_MD_PATH, 'utf8')
+const annotated = []
+for (const line of md.split(/\r?\n/)) {
+  if (!line.startsWith('|')) continue
+  const cells = line.replace(/^\||\|$/g, '').split('|').map((c) => c.trim())
+  if (cells.length < 3) continue
+  const slug = /^`([a-z0-9-]+)`$/.exec(cells[0])
+  const ann = /^(.+?) · /.exec(cells[2])
+  if (!slug || !ann) continue
+  annotated.push({ slug: slug[1], label: ann[1] })
+}
+console.log(`themes.md: ${THEMES_MD_PATH}`)
+check(`themes.md annotated rows parsed (${annotated.length})`, annotated.length > 0)
+check(`themes.md annotated rows == 42 (${annotated.length})`, annotated.length === 42)
+const mismatched = annotated.filter((a) => labelById.get(categories.categoryForTheme(a.slug)) !== a.label)
+check(
+  `themes.md category annotations match the table (${
+    mismatched.length === 0
+      ? `all ${annotated.length} agree`
+      : mismatched.map((m) => `${m.slug}="${m.label}"`).join(', ')
+  })`,
+  mismatched.length === 0,
 )
 
 console.log('')

@@ -2025,6 +2025,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   /* keep the previous rule's UA-chrome reset: harmless on T2's <div>, and keeps a
      stray <button> clean if the two lanes are ever seen side by side */
   all: unset;
+  position: relative; /* anchor for .ft-artifact-card-name (must come after all: unset) */
   display: block;
   padding: 0;
   overflow: hidden;
@@ -2046,6 +2047,21 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .ft-artifact-card:focus-visible {
   outline: 2px solid var(--ft-focus);
   outline-offset: 2px;
+}
+/* Floating filename pill: top-left of every card, all formats (incl. skeleton).
+   pointer-events: none keeps the whole card clickable through the pill. */
+.ft-artifact-card-name {
+  position: absolute; top: 8px; left: 8px; z-index: 2;
+  box-sizing: border-box;
+  max-width: calc(100% - 16px);
+  padding: 3px 8px; border-radius: var(--ft-radius-sm);
+  background: color-mix(in srgb, var(--ft-bg-elevated) 92%, transparent);
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  border: var(--ft-border-strong); color: var(--ft-text);
+  font-size: 12px; line-height: 1.25;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  pointer-events: none;
+  box-shadow: 0 1px 3px rgba(0,0,0,.18);
 }
 /* The iframe is a fixed 1920x1080 design surface; only the first 1080px tall slice
    of it ever shows, so the card is naturally "top-left aligned, overflow cropped".

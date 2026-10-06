@@ -31,8 +31,8 @@ authoring path: **no shell, no Python interpreter, no system browser is spawned*
 | Tool | What it does | What it returns |
 |---|---|---|
 | `deck.status` | engine + catalog availability (cheap, idempotent, **never throws**) | `{ ok, degraded, reason?, skillRoot, themes, families, engine }` |
-| `deck.themes` | list the visual-style **categories**, or the themes in one category (read-only, writes nothing) | `{ mode, total, categories?: [{ id, label, labelEn, note, count, sample }], themes?: [{ slug, note }] }` |
-| `deck.preview` | write a self-contained cover per theme so the user can see the look before committing (**HTML** is the default — one `.html` per theme, no renderer; `format:"png"` renders a 1920×1080 image instead) | `{ outDir, previewDir, format, themes: [{ theme, path, bytes, format }] }` (paths workspace-relative) |
+| `deck.themes` | list the visual-style **categories** (L1 风格), a category's **tiers** (L2 用途), or the themes in one tier (L3 主题) — read-only, writes nothing | `{ mode, total, categories?: [{ id, label, labelEn, note, count, sample }], tiers?: [{ id, label, labelEn, note, count, sample }], themes?: [{ slug, note }], tier?: { id, label, labelEn, note } }` |
+| `deck.preview` | write a self-contained cover per theme so the user can see the look before committing; pass `themes: [<slug>]` or a whole tier as `{ category, tier }` (**HTML** is the default — one `.html` per theme, no renderer; `format:"png"` renders a 1920×1080 image instead) | `{ outDir, previewDir, format, themes: [{ theme, path, bytes, format }] }` (paths workspace-relative) |
 | `deck.scaffold` | write the deck **shell** into the session cwd — theme + runtime + a per-page plan (role/kind/hint), **no pages yet**; **uses the `theme` you pin from a cover rendered this session; omitting `theme` is honoured only in an unattended run** | `{ path, theme, themeReason, themeSource, themeCategory, emphasis, pages: [{ role, family: '', headline, kind, hint }], catalog, nextStep, bytes }` |
 | `deck.blocks` | search the **block catalog** to pick each page's layout; filter by `role` / `tier` / `tag` / keyword | `{ catalog, matched, returned, truncated, groups: [{ role, count, blocks: [{ slug, role, when, tier, tags, sourceDeck }] }] }` |
 | `deck.addPage` | land one catalog block as a page: copy its `<section>`, stamp `data-page`/`data-family`, insert (optional `index`), renumber every page; an unknown slug is refused | `{ path, added, page, pages, count, bytes }` |
@@ -139,37 +139,33 @@ Kinds: launch / pitch / tech-share / exec-update / course / 小红书.
 
 **MOTION stays low.** PDF is a static raster (each page is one image: the app renders one Chromium screenshot per page). Live stage may use one CSS entry per page; the **resting frame must already be complete**. Never put the real number, title or list only in an animation `from` state. PPTX keeps **editable text** — the HTML text you author is the text the reader edits.
 
-### Style — pick with the user (类型 → 档 → 封面 → 生成)
+### Style — pick with the user (风格 → 用途 → 主题)
 
 A theme is a **combination**, not a frozen template: the picker locks only the **skin**
 (one of the **128 themes**) and the **narrative emphasis**, while `deck.scaffold` writes the
 **shell** and you pick the page sequence from the **block catalog**. That is why one skin can produce
 thousands of different layouts — it is stronger than writing a whole deck per look. So show the
-user real choices, in this order, **one tool call per step**:
+user real choices, in this order, **one tool call per step**. **Each step ends with a question to the
+user — present, then ask, never a bare list — unless the choice was already handed back (§Escape hatch).**
 
-1. **类型 — the visual-style category.** Call `deck.themes` with **no arguments**; it returns the
-   **9 visual-style categories** (`id` / `label` / `note` / theme count / sample themes — 极简白 /
-   暗色科技 / 赛博霓虹 / 杂志编辑 / 复古 / 手绘自然 / 暖色调 / 社交图文 / 商务专业). Present them
-   in the user's language, **in the order the catalogue returned them**, with their neutral notes —
-   do **not** promote a favourite first or call one "the best fit".
-2. **档 — the tier inside that category.** Call `deck.themes { category: '<id>' }`; it now returns
-   that category's **3–5 tiers** (`id` / `label` / `note` / theme count / sample themes — e.g.
-   editorial → 杂志刊物 / 报纸时评 / 学术档案 / 长文社论 / 艺术海报). Present every tier with its
-   neutral note, **in the catalogue's order**, and let the user choose one — no favourite. When the
-   user names a theme directly, skip to step 3 with that slug — the catalog lists all **128** ids
-   across the categories, so a named theme can be honoured.
-3. **看封面 — show every theme as an HTML card.** Call
-   `deck.themes { category: '<id>', tier: '<tier-id>' }` to list **all** of that tier's themes
-   (`slug` + one-line note), then `deck.preview { themes: [<every slug from that tier>] }`; it writes
-   one self-contained cover per theme (`format: 'html'` is the default — no renderer, fast). Do **not**
-   shortlist or pre-pick — the step previews every one of them, because the choice is the user's.
-   For **every** HTML the call returns, call `artifact.import { path: '<html>' }` so every cover reaches
-   the user as an HTML card the slides editor opens. Caption each with the user's **real title**, not
-   the preview's neutral demo headline — the point of the step is the look. There is no hard-coded word list and
-   no scoring to consult; if the user described what they want, say which cover you would suggest and
-   why, but the choice is the user's. An `ok:false` because the renderer is
-   unavailable is the §Hard rule stop-and-report, not a reason to shell out. (`format: 'png'` still
-   exists for unattended / image-only uses.)
+1. **风格 — the visual-style category (L1).** Call `deck.themes` with **no arguments**; it returns
+   the categories (`id` / `label` / `labelEn` / `note` / `count` / `sample`). Present **all** of them in
+   the user's language — never hide the others; you **may** rank and recommend one.
+2. **用途 — the tier inside that category (L2; the tool field is still `tier`).** Call
+   `deck.themes { category: '<id>' }`; it returns that category's tiers (same fields). Present **every**
+   tier with its note, then **ask the user to choose one**; you **may** rank and recommend. A theme the
+   user names directly skips to step 3 — the catalog lists all **128** ids.
+3. **主题 — show every theme as an HTML card.** Call
+   `deck.preview { category: '<id>', tier: '<tier-id>' }`; it expands the **whole tier** and writes one
+   self-contained cover per theme (`format: 'html'` is the default — no renderer, fast). **Every** theme
+   of the tier, no shortlist and no pre-pick: the choice is the user's, so previewing only part of a
+   tier is refused `deck.scaffold` later with `E_TIER_NOT_FULLY_PREVIEWED`. For **every** HTML the call
+   returns, call `artifact.import { path: '<html>' }` so each cover reaches the user as an HTML card the
+   slides editor opens. Caption each with the user's **real title**, not the preview's neutral demo
+   headline. There is no hard-coded word list and no scoring to consult; if the user described what
+   they want, say which cover you would suggest and why — the choice is still theirs. An `ok:false`
+   because the renderer is unavailable is the §Hard rule stop-and-report, not a reason to shell out.
+   (`format: 'png'` still exists for unattended / image-only uses.)
 4. **选一个并生成 — ask which cover, then build it.** Ask which cover the user wants, plus one
    narrative-emphasis question: **数据 / 故事 / 流程 / 对比** — that is
    `emphasis: 'data' | 'story' | 'process' | 'compare'`. It biases which semantic families lead each
@@ -177,7 +173,8 @@ user real choices, in this order, **one tool call per step**:
    Then call `deck.scaffold { path, brief, theme: '<slug>', emphasis: 'data' }` with the slug whose
    cover step 3 rendered and the user then confirmed; the tool honours it (`themeSource: 'picker'`)
    and the shell still comes back with a per-page plan. A `theme` with no cover from this session is
-   refused with `E_THEME_NOT_CHOSEN` (hard rules below). The rest of the flow is §Delivery.
+   refused with `E_THEME_NOT_CHOSEN`, and a `theme` whose tier step 3 did not preview in full with
+   `E_TIER_NOT_FULLY_PREVIEWED` (hard rules below). The rest of the flow is §Delivery.
 
 **If you cannot ask (unattended run).** A scheduled / background run has nobody to answer, so the ask
 step is unavailable. This is the **only** path that may omit `theme`: do **not** invent a theme, and
@@ -187,13 +184,13 @@ auto-picks from the brief, then say one line: 「这套自动挑了 <theme>，�
 
 **Escape hatch — "你决定 / 随便 / you pick".** The user hands the choice back at any step, and that is
 a real choice — but it is **yours**, not theirs: choose **one** theme **uniformly at random out of all 128**
-(`deck.themes` with no arguments lists every slug; no shortlist, no favourite, no default skin).
+(no shortlist, no favourite, no default skin).
 Make it genuinely random — not a favourite, not the first slug in the list, and never carried over
 from an earlier deck or from anything you remember about the user. Then render that one theme's cover with `deck.preview` (HTML, the default), call `artifact.import` for the HTML so the cover
-reaches the user, and build with that slug. Say in the conversation which theme you picked and that
-they can swap it, and do **not** present the random pick as the user's choice — it is yours, and you
-say so. Never reuse the same skin by default. The random pick is a `theme` like any other: pass it to
-`deck.scaffold`. Never call `deck.scaffold`
+reaches the user, and build with that slug. When the choice was handed back, do **not** stop after the
+covers and wait: draw, preview, import and `deck.scaffold` in the same turn. Say in the conversation
+which theme you picked and that they can swap it, and do **not** present the random pick as the user's
+choice — it is yours, not theirs. Never reuse the same skin by default. Never call `deck.scaffold`
 without a `theme` while a human is present — only the unattended path below may omit it.
 
 Whether the theme came from the user or the engine, never hand-edit the inlined `<style>` block to

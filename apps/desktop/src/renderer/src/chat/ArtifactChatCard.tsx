@@ -182,6 +182,7 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
       ) : (
         <span className="ft-artifact-card-thumb ft-artifact-card-thumb--skeleton" aria-hidden="true" />
       )}
+      <span className="ft-artifact-card-name">{displayTitle}</span>
     </div>
   )
 }

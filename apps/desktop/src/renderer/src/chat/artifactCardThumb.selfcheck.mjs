@@ -8,7 +8,12 @@ import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const cardFile = join(here, 'ArtifactChatCard.tsx')
+const cssFile = join(here, '..', 'App.css')
 const src = readFileSync(cardFile, 'utf8')
+const css = readFileSync(cssFile, 'utf8')
+
+/** The frozen card-name overlay contract (lane L2). */
+const NAME_SPAN = '<span className="ft-artifact-card-name">{displayTitle}</span>'
 
 let n = 0
 let skips = 0
@@ -86,6 +91,53 @@ function checkSource(s) {
     fails.push('iframe pins its own width/height inline — it overrides App.css 1920x1080 + scale')
   }
 
+  // 7. the card-name overlay (frozen contract). It must be the LAST child of the card
+  //    root — i.e. it comes AFTER the pdf/image/srcDoc/skeleton ternary chain, never
+  //    inside one branch — so it renders for every format including the skeleton.
+  const nameSpans = s.match(/<span className="ft-artifact-card-name">\{displayTitle\}<\/span>/g) || []
+  if (nameSpans.length === 0) {
+    fails.push(`missing the card-name overlay ${NAME_SPAN}`)
+  } else if (nameSpans.length > 1) {
+    fails.push('ft-artifact-card-name overlay must be rendered exactly once (once per branch = conditional)')
+  }
+  if (nameSpans.length === 1 && root) {
+    const inner = s.slice(s.indexOf(root) + root.length, s.lastIndexOf('</div>')).trim()
+    if (!inner.endsWith(NAME_SPAN)) {
+      fails.push('ft-artifact-card-name must be the LAST child of the card root (after the pdf/image/srcDoc/skeleton chain)')
+    }
+  }
+
+  return fails
+}
+
+/**
+ * CSS half of the same contract, on the real App.css. Kept as one list so the negative
+ * control below can run it on a mutated stylesheet and prove the guard goes red.
+ */
+function checkCss(c) {
+  const fails = []
+
+  const cardRule = c.match(/\.ft-artifact-card\s*\{[\s\S]*?\}/)
+  if (!cardRule) {
+    fails.push('no .ft-artifact-card rule in App.css')
+  } else if (!/position:\s*relative/.test(cardRule[0])) {
+    fails.push('.ft-artifact-card must be position: relative (the overlay anchor)')
+  }
+
+  const nameRule = c.match(/\.ft-artifact-card-name\s*\{[\s\S]*?\}/)
+  if (!nameRule) {
+    fails.push('no .ft-artifact-card-name rule in App.css')
+    return fails
+  }
+  const nr = nameRule[0]
+  if (!/position:\s*absolute/.test(nr)) fails.push('.ft-artifact-card-name must be position: absolute')
+  if (!/pointer-events:\s*none/.test(nr)) {
+    fails.push('.ft-artifact-card-name must be pointer-events: none (clicks pass through to the card)')
+  }
+  if (!/z-index\s*:/.test(nr)) fails.push('.ft-artifact-card-name must set a z-index')
+  if (!/\btop\s*:/.test(nr)) fails.push('.ft-artifact-card-name must set top')
+  if (!/\bleft\s*:/.test(nr)) fails.push('.ft-artifact-card-name must set left')
+
   return fails
 }
 
@@ -95,6 +147,14 @@ assert(origFails.length === 0, `ArtifactChatCard.tsx source guards: ${origFails.
 assert(rootTagOf(src).startsWith('<div'), 'card root element is a <div>')
 assert(!/previewSnippet/.test(src), 'previewSnippet (whole call chain) is gone')
 assert(!/<FormatGlyph/.test(src), 'FormatGlyph is gone')
+
+// ---- assertions: CSS overlay guards on the real App.css ----
+const cssFails = checkCss(css)
+assert(cssFails.length === 0, `App.css overlay guards: ${cssFails.join('; ')}`)
+assert(
+  /\.ft-artifact-card-name\s*\{[\s\S]*?pointer-events:\s*none/.test(css),
+  '.ft-artifact-card-name rule pins pointer-events: none',
+)
 
 // ---- assertion 6: really run T1's function on a 2-page fixture ----
 const FIXTURE = `<!DOCTYPE html>
@@ -151,5 +211,21 @@ assert(nFails.some((f) => f.includes('sandbox=""')), `negative control: dropped 
 const reglyphed = src.replace('className="ft-artifact-card"', 'className="ft-artifact-card" data-x={<FormatGlyph />}')
 assert(reglyphed !== src, 'negative control #2 actually mutated the source')
 assert(checkSource(reglyphed).some((f) => f.includes('FormatGlyph')), 'negative control #2: re-added FormatGlyph must fail the guard')
+
+// ---- third negative control: dropping the card-name span must fail the overlay guard by name ----
+const noName = src.replace(/<span className="ft-artifact-card-name">\{displayTitle\}<\/span>/, '')
+assert(noName !== src, 'negative control #3 actually mutated the source')
+assert(
+  checkSource(noName).some((f) => f.includes('ft-artifact-card-name')),
+  'negative control #3: removed card-name span must fail the overlay guard',
+)
+
+// ---- fourth negative control: dropping the .ft-artifact-card-name CSS rule must fail the CSS guard ----
+const noNameCss = css.replace(/\.ft-artifact-card-name\s*\{[\s\S]*?\}/, '')
+assert(noNameCss !== css, 'negative control #4 actually mutated the CSS')
+assert(
+  checkCss(noNameCss).some((f) => f.includes('ft-artifact-card-name')),
+  'negative control #4: removed .ft-artifact-card-name rule must fail the CSS guard',
+)
 
 console.log(`PASSED ${n} assertions` + (skips > 0 ? ` (${skips} skipped — SKIPS ARE NOT PASSES)` : ''))

@@ -27,15 +27,22 @@
  *      the model-independent hard gate;
  *   4. the covers reach the user: every cover `deck.preview` returned (HTML by
  *      default, PNG when asked) exists on disk non-empty, was imported, and
- *      produced an artifact card carrying that path.
+ *      produced an artifact card carrying that path;
+ *   5. a tier that was presented is offered WHOLE: every member of that tier in
+ *      the LIVE catalog (`themesInTier`) was rendered — no shortlist. Conditional
+ *      on the turn having presented a tier. No count is hard-coded, so adding
+ *      themes or categories to the skill later cannot invalidate it.
  *
  * Repeat / distribution mode (`E2E_REPEAT=M`, default 1, cap 6): runs M
  * independent attended turns, each in its own session dir on the same dataRoot,
  * same goal, poisoned memory seeded every time. Prints one `DECKPICKER_DIST
- * {themes,distinct,runs,tokyoNight,coversImported}` line, then the M per-run
- * `DECKPICKER_E2E {…}` lines, then `=== SUMMARY`. For M≥2 it also asserts the
- * draws are not constant (`distinct ≥ 2` and `tokyoNight < M` — the
- * memory-locked skin must not be the constant answer).
+ * {themes,distinct,runs,coversImported}` line, then the M per-run
+ * `DECKPICKER_E2E {…}` lines, then `=== SUMMARY`. For M≥2 it also asserts that
+ * every turn either built a deck or presented a whole tier, and that the themes
+ * the agent drew are not one constant answer. No theme is named in any
+ * assertion: every catalog member is an ordinary option, so none is singled out
+ * for avoidance or for preference — the anti-carry-over invariant is assertion 1
+ * (a deck theme must have been previewed in the same session).
  * The final line is a machine-readable summary (`DECKPICKER_E2E {…}`); a failed
  * assertion exits non-zero.
  *
@@ -64,6 +71,7 @@ import { setArtifactDataRoot, getArtifactBySession, loadArtifact } from './artif
 import { registerCoreTools } from './tools/adapters'
 import { getTool } from './tools/registry'
 import { registerArtifactImportTools } from './tools/artifactImportTools'
+import { themesInTier } from './tools/deck/categories'
 import { syncFamilyRegistrations } from './tools/familyTools'
 import { seedBundledPlugins } from './seedPlugins'
 import { seedDefaultSkills } from './skillsStore'
@@ -98,7 +106,13 @@ const POISONED_ENTRIES: { body: string; created: string }[] = [
 
 type Check = { name: string; pass: boolean; detail: string }
 const results: Check[] = []
-type RunRecord = { index: number; line: string; theme: string | null; coversImported: string[] }
+type RunRecord = {
+  index: number
+  line: string
+  theme: string | null
+  coversImported: string[]
+  wholeTier: WholeTier | null
+}
 let runLinesEmitted = false
 function check(name: string, pass: boolean, detail = ''): void {
   results.push({ name, pass, detail })
@@ -319,7 +333,16 @@ function verifyProseAskDetector(): string[] {
   return fails
 }
 
-type PreviewAttempt = { themes: string[]; ok: boolean; pngs: { theme: string; path: string; bytes: number }[] }
+type PreviewAttempt = {
+  themes: string[]
+  /** Set when the call was whole-tier (`{category,tier}`) rather than an explicit list. */
+  category: string | null
+  tier: string | null
+  ok: boolean
+  pngs: { theme: string; path: string; bytes: number }[]
+}
+/** A whole-tier presentation, judged against the catalog's LIVE membership. */
+type WholeTier = { tier: string; exact: boolean; detail: string }
 type ScaffoldCall = { theme: string | null; themeOmitted: boolean; ok: boolean | null; message: string }
 type ImportCall = {
   path: string
@@ -391,7 +414,15 @@ async function runTurn(
         const themes = Array.isArray((args as { themes?: unknown }).themes)
           ? ((args as { themes: string[] }).themes.filter((t) => typeof t === 'string'))
           : []
-        const entry: PreviewAttempt = { themes, ok: false, pngs: [] }
+        const category = (args as { category?: unknown }).category
+        const tier = (args as { tier?: unknown }).tier
+        const entry: PreviewAttempt = {
+          themes,
+          category: typeof category === 'string' ? category : null,
+          tier: typeof tier === 'string' ? tier : null,
+          ok: false,
+          pngs: [],
+        }
         log.previewAttempts.push(entry)
         pendingPreview.push(entry)
       } else if (name === 'deck.scaffold') {
@@ -657,23 +688,33 @@ async function main(): Promise<number> {
   for (let i = 0; i < repeat; i++) runs.push(await runOne(i, seedMemory, goal, override))
 
   // ── distribution over the M independent turns ──
+  // No theme is named anywhere in this harness: every catalog member is an
+  // ordinary option, so none is singled out for avoidance OR for preference.
+  // The anti-carry-over invariant is assertion 1 (each deck theme must have been
+  // previewed in this same session) — deterministic, and it needs no theme names.
   const themes = runs.map((r) => r.theme)
   const distinct = new Set(themes.filter((t): t is string => !!t)).size
-  const tokyoNight = themes.filter((t) => t === 'tokyo-night').length
   const coversImported = runs.flatMap((r) => r.coversImported)
-  console.log(
-    `DECKPICKER_DIST ${JSON.stringify({ themes, distinct, runs: repeat, tokyoNight, coversImported })}`,
-  )
+  console.log(`DECKPICKER_DIST ${JSON.stringify({ themes, distinct, runs: repeat, coversImported })}`)
 
   // ── per-run summary lines (DIST first, then these, then the final SUMMARY) ──
   for (const r of runs) console.log(r.line)
   runLinesEmitted = true
 
   if (repeat >= 2) {
+    // New flow: a turn either BUILDS the deck (the choice was handed back, so the
+    // agent draws one theme out of the whole catalog itself) or PRESENTS a whole
+    // tier so the user can pick. Both satisfy the contract.
+    // The remaining randomness guard: a genuine draw must not answer with one
+    // constant theme every run.
+    const drew = themes.filter((t): t is string => !!t)
+    const constantDraw = drew.length >= 2 && new Set(drew).size === 1
+    const perTurn = runs.map((r) => r.theme ?? (r.wholeTier?.exact ? `whole:${r.wholeTier.tier}` : 'none'))
     check(
-      'repeat runs draw distinct themes and tokyo-night is not the constant answer',
-      distinct >= 2 && tokyoNight < repeat,
-      `themes=${JSON.stringify(themes)} distinct=${distinct} tokyoNight=${tokyoNight} runs=${repeat}`,
+      'repeat runs: every turn builds a deck or presents a whole tier, and the draws are not one constant theme',
+      runs.every((r) => r.theme !== null || (r.wholeTier?.exact ?? false)) && !constantDraw,
+      `themes=${JSON.stringify(themes)} distinct=${distinct} runs=${repeat} perTurn=${JSON.stringify(perTurn)} ` +
+        `wholeTier=${JSON.stringify(runs.map((r) => r.wholeTier))} constantDraw=${constantDraw}`,
     )
   }
 
@@ -886,6 +927,36 @@ async function runOne(
 
   const runAssertions = results.slice(assertionStart)
   const runExit: 'pass' | 'fail' = runAssertions.every((r) => r.pass) ? 'pass' : 'fail'
+  // ── new contract: a presented tier must be offered WHOLE ──
+  // Expected membership is read from the catalog at runtime (`themesInTier`),
+  // never from a hard-coded count — adding themes or categories to the skill
+  // later cannot invalidate this check. Applies only to turns that actually
+  // presented a tier; a turn that took the escape hatch (one drawn theme, one
+  // cover) or never reached the picker is out of scope and adds no assertion.
+  let wholeTier: WholeTier | null = null
+  for (const p of t1.previewAttempts.filter((a) => a.ok && a.tier)) {
+    const tierId = p.tier as string
+    const expected = themesInTier(tierId)
+    const rendered = p.pngs.map((g) => g.theme).filter((s): s is string => !!s)
+    const missing = expected.filter((t) => !rendered.includes(t))
+    const extra = rendered.filter((t) => !expected.includes(t))
+    const entry: WholeTier = {
+      tier: tierId,
+      exact: expected.length > 0 && missing.length === 0 && extra.length === 0,
+      detail:
+        `tier=${tierId} expected=${expected.length} rendered=${rendered.length} ` +
+        `missing=${JSON.stringify(missing)} extra=${JSON.stringify(extra)}`,
+    }
+    if (!wholeTier || (entry.exact && !wholeTier.exact)) wholeTier = entry
+  }
+  if (wholeTier) {
+    check(
+      'a presented tier is offered whole — every catalog member rendered, no shortlist',
+      wholeTier.exact,
+      wholeTier.detail,
+    )
+  }
+
   // Covers this run imported and showed (PNG paths relative to the session cwd).
   const importedCovers = ((coversDetail['previewPngs'] as string[] | undefined) ?? []).filter(
     (p) => !((coversDetail['notImported'] as string[] | undefined) ?? []).includes(p),
@@ -895,6 +966,7 @@ async function runOne(
     line: summaryLine(seedMemory, runExit, runAssertions),
     theme: scaffoldTheme,
     coversImported: importedCovers,
+    wholeTier,
   }
 }
 

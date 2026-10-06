@@ -321,6 +321,40 @@ async function htmlCardScenario(win: BrowserWindow): Promise<void> {
     `firstPage=${String(info.hasFirstPage)} secondPage=${String(info.hasSecondPage)} srcdocBytes=${String(info.srcdocBytes)}`,
   )
 
+  // Overlay filename pill (lane L2): exists, shows the title without its extension,
+  // sits in the card's top-left corner, and does not eat clicks.
+  const nameInfo = await js<Record<string, unknown>>(win, `(function(){
+    try {
+      const pane = document.getElementById('html-card-pane');
+      const card = pane && pane.querySelector('.ft-artifact-card');
+      if (!card) return { err: 'no .ft-artifact-card in #html-card-pane' };
+      const name = card.querySelector('.ft-artifact-card-name');
+      if (!name) return { err: 'no .ft-artifact-card-name overlay' };
+      const rb = card.getBoundingClientRect();
+      const nr = name.getBoundingClientRect();
+      return {
+        text: name.textContent || '',
+        dt: +(nr.top - rb.top).toFixed(1),
+        dl: +(nr.left - rb.left).toFixed(1),
+        pe: getComputedStyle(name).pointerEvents,
+      };
+    } catch (e) { return { err: String(e) }; }
+  })()`)
+  if (nameInfo.err) {
+    record('htmlCard.nameOverlay', false, `probe err=${String(nameInfo.err)}`)
+  } else {
+    const ok =
+      String(nameInfo.text).indexOf('harness-deck') >= 0 &&
+      Math.abs(Number(nameInfo.dt)) <= 24 &&
+      Math.abs(Number(nameInfo.dl)) <= 24 &&
+      nameInfo.pe === 'none'
+    record(
+      'htmlCard.nameOverlay',
+      ok,
+      `text=${JSON.stringify(nameInfo.text)} offset=${String(nameInfo.dl)},${String(nameInfo.dt)} pe=${String(nameInfo.pe)} (top-left pill, click-through)`,
+    )
+  }
+
   const opened = await js<boolean>(win, `(function(){
     const c = document.getElementById('html-card-pane').querySelector('.ft-artifact-card');
     c.dispatchEvent(new MouseEvent('click', { bubbles: true }));

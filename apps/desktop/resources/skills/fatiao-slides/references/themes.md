@@ -258,14 +258,16 @@ decks now point at the kept theme (`deck → theme`): `agency-pitch` → `candy-
 `orbit-neon`, `pixel-review` → `pixel-desktop`, `zine-profile` → `riso-khaki`,
 `studio-brief` → `sage-grain` (see `THIRD-PARTY.md` for the upstream source of each).
 
-**minimal-light**
+**极简白**
 
 | theme | 中文名 | 语气 | display face | Strictly avoid |
 |---|---|---|---|---|
 | `course-lesson` | 课程讲义 | 极简白 · 纸白底 + 墨绿/琥珀，友好学术讲义 | Playfair Display | cold greys, heavy saturation, dark backgrounds, more than two accents |
 | `roadmap-plan` | 路线图 | 极简白 · 白底清爽网格 + 高亮，产品路线图 | Inter | decorative colour, rounded cards, centred symmetric layouts, heavy shadows |
+| `advisory-review` | 咨询评审 | 极简白 · 暖砂岩纸 + 石墨灰，古典衬线咨询报告 | Playfair Display | cold greys, loud accents, rounded corners, drop shadows |
+| `research-debrief` | 研究复盘 | 极简白 · 暖纸底 + 鼠尾草/腮红/柠檬，编辑式复盘 | Playfair Display | high-saturation accents, pure black ink, sharp industrial corners, a second warm hue |
 
-**dark-tech**
+**暗色科技**
 
 | theme | 中文名 | 语气 | display face | Strictly avoid |
 |---|---|---|---|---|
@@ -275,75 +277,68 @@ decks now point at the kept theme (`deck → theme`): `agency-pitch` → `candy-
 | `tech-talk` | 技术分享 | 暗色科技 · 深色底代码前倾，技术分享 | Inter | light backgrounds, low-saturation greys, warm hues, serif display |
 | `terminal-review` | 终端复盘 | 暗色科技 · 暗终端 + 霓虹绿青 + 扫描线 | JetBrains Mono | non-mono body type, warm hues, anything that is not phosphor-toned |
 
-**cyber-neon**
+**霓虹张扬**
 
 | theme | 中文名 | 语气 | display face | Strictly avoid |
 |---|---|---|---|---|
+| `manifesto-poster` | 宣言海报 | 霓虹张扬 · 白纸 + 单一火红，宣言大字 | Archivo Black | a second display weight, blue accents, rounded cards, drop shadows on content |
 
-**editorial**
+**杂志编辑**
 
 | theme | 中文名 | 语气 | display face | Strictly avoid |
 |---|---|---|---|---|
-| `advisory-review` | 咨询评审 | 杂志编辑 · 暖砂岩纸 + 石墨灰，古典衬线咨询报告 | Playfair Display | cold greys, loud accents, rounded corners, drop shadows |
-| `after-hours-editorial` | 夜班社论 | 杂志编辑 · 近黑底 + 热粉，深夜编辑刊物 | Playfair Display | light grounds, muted pinks, pure-white text, rounded pill cards |
-| `agency-showreel` | 工作室片单 | 杂志编辑 · 近黑底 + 电光黄，作品集放映 | Archivo Black | mid greys, a second bright hue, rounded cards, quiet body text |
-| `brand-manifesto` | 品牌宣言 | 杂志编辑 · 墨黑底 + 一发橙，宣言海报大字 | Archivo Black | a second accent hue, cream headlines on orange, rounded cards, drop shadows |
 | `brand-narrative` | 品牌叙事 | 杂志编辑 · 森林墨绿底 + 骨白衬线，品牌叙事 | Playfair Display | neon saturation, pure-black canvases, rounded pill cards, decorative gradients |
 | `case-study` | 客户案例 | 杂志编辑 · 暖白纸 + 锈红点缀，编辑感案例 | Inter | cold greys, loud saturated accents, rounded cards, flat hierarchy |
-| `civic-platform` | 民声平台 | 杂志编辑 · 奶油纸 + 钴蓝/信号红，民声宣言 | Archivo Black | muted corporate blues, rounded pill cards, thin grey hairlines, drop shadows |
 | `editorial-essay` | 长文社论 | 杂志编辑 · 深蓝底 + 暖黄衬线，论文式随笔 | Cormorant Garamond | neon saturation, pure-black backgrounds, rounded pill cards, decorative gradients |
-| `field-report` | 田野记录 | 杂志编辑 · 黄纸 + 钴蓝墨 + 别针，田野笔记 | Space Grotesk | flat cartoon yellow, blurred shadows, red outside the stamp, radius above 4px |
 | `founder-demo-day` | 创始路演 | 杂志编辑 · 白底墨黑结构 + 粉/鼠尾草块，Demo Day | Space Grotesk | soft shadows, rounded corners, muted pastel-only palettes, thin hairlines |
-| `heritage-brief` | 遗产档案 | 杂志编辑 · 骨纸 + 大地色块，档案刻版 | Archivo Black | digital-native gloss, neon saturation, soft rounded pastels, delicate hairlines |
 | `leadership-review` | 领导评审 | 杂志编辑 · 纸底 + 海军蓝 + 祖母绿，管理层复盘 | Playfair Display | a second saturated hue, emerald headlines, rounded cards, soft pastel tints |
 | `magazine-issue` | 杂志专号 | 杂志编辑 · 酒红底 + 腮红/奶油黄，文学专号 | Playfair Display | a fourth colour, neutrals or greys, sans display headlines, rounded blocks |
-| `manifesto-poster` | 宣言海报 | 杂志编辑 · 白纸 + 单一火红，宣言大字 | Archivo Black | a second display weight, blue accents, rounded cards, drop shadows on content |
 | `product-catalogue` | 产品目录 | 杂志编辑 · 暖奶油纸 + 深棕墨缎带，复古目录 | Archivo Black | cold blue-grey surfaces, pure black ink, rounded pill cards, decorative gradients |
-| `research-brief` | 研究简报 | 杂志编辑 · 纸质底衬线，白皮书摘要 | Playfair Display | sans-serif headlines, neon accents, rounded cards, decorative shadows |
-| `research-debrief` | 研究复盘 | 杂志编辑 · 暖纸底 + 鼠尾草/腮红/柠檬，编辑式复盘 | Playfair Display | high-saturation accents, pure black ink, sharp industrial corners, a second warm hue |
 | `studio-readout` | 季度复盘 | 杂志编辑 · 暖纸底 + 森林绿/绯粉，编辑式复盘 | Cormorant Garamond | neon saturation, blue accents, urgent sales energy, heavy drop shadows |
-| `trend-bulletin` | 趋势简报 | 杂志编辑 · 奶油描图纸 + 电光钴蓝，研究型杂志 | Playfair Display | a second ink hue, filled/rounded cards, drop shadows, colour used for emphasis |
 
-**retro**
-
-| theme | 中文名 | 语气 | display face | Strictly avoid |
-|---|---|---|---|---|
-
-**handdrawn**
+**报刊机构**
 
 | theme | 中文名 | 语气 | display face | Strictly avoid |
 |---|---|---|---|---|
-| `workshop-board` | 工作坊白板 | 手绘自然 · 米白纸 + 六色便签，白板工作坊 | Playfair Display | dark grounds, neon saturation, dense data tables, hard geometric grids |
+| `after-hours-editorial` | 夜班社论 | 报刊机构 · 近黑底 + 热粉，深夜编辑刊物 | Playfair Display | light grounds, muted pinks, pure-white text, rounded pill cards |
+| `civic-platform` | 民声平台 | 报刊机构 · 奶油纸 + 钴蓝/信号红，民声宣言 | Archivo Black | muted corporate blues, rounded pill cards, thin grey hairlines, drop shadows |
+| `field-report` | 田野记录 | 报刊机构 · 黄纸 + 钴蓝墨 + 别针，田野笔记 | Space Grotesk | flat cartoon yellow, blurred shadows, red outside the stamp, radius above 4px |
+| `heritage-brief` | 遗产档案 | 报刊机构 · 骨纸 + 大地色块，档案刻版 | Archivo Black | digital-native gloss, neon saturation, soft rounded pastels, delicate hairlines |
+| `research-brief` | 研究简报 | 报刊机构 · 纸质底衬线，白皮书摘要 | Playfair Display | sans-serif headlines, neon accents, rounded cards, decorative shadows |
+| `trend-bulletin` | 趋势简报 | 报刊机构 · 奶油描图纸 + 电光钴蓝，研究型杂志 | Playfair Display | a second ink hue, filled/rounded cards, drop shadows, colour used for emphasis |
+| `competitive-teardown` | 竞品拆解 | 报刊机构 · 白底高对比红绿，竞品分析 | Inter | decorative colour, rounded cards, centred symmetric layouts, soft shadows |
+| `intelligence-brief` | 情报简报 | 报刊机构 · 深海军蓝 + 暖奶油 + 古董金，机构简报 | Playfair Display | pure white text on navy, gold body text, rounded chrome, a second accent hue |
 
-**warm**
-
-| theme | 中文名 | 语气 | display face | Strictly avoid |
-|---|---|---|---|---|
-| `brand-launch` | 品牌发布 | 暖色调 · 暖骨白 + 马卡龙色块，轻松品牌发布 | Playfair Display | hard black outlines, saturated neon, heavy shadows, two competing accents |
-| `indie-launch` | 独立发布 | 暖色调 · 暖桃底 + 墨黑，独立创作者发布 | Archivo Black | cold institutional blues, hairline grey-on-grey, drop shadows, sterile white |
-| `safety-review` | 安全警示 | 暖色调 · 白底红/琥珀，警示高对比 | Inter | cold institutional blues, decoration that buries the warning, low-contrast grey |
-| `supper-table` | 长桌晚宴 | 暖色调 · 奶油纸 + 铁锈红，温暖款待 | Archivo Black | a second accent hue, cold greys, sharp sans body type, glossy or elevated cards |
-
-**social**
+**复古手作**
 
 | theme | 中文名 | 语气 | display face | Strictly avoid |
 |---|---|---|---|---|
-| `lifestyle-notes` | 生活方式图文 | 社交图文 · 暖桃粉彩大色块，社媒图文 | Playfair Display | cold greys, heavy shadows, dark backgrounds, high-saturation clashes |
-| `social-note-white` | 白底图文 | 社交图文 · 白底杂志风，社媒图文 | Inter | cold greys, heavy shadows, dark backgrounds, dense small type |
+| `workshop-board` | 工作坊白板 | 复古手作 · 米白纸 + 六色便签，白板工作坊 | Playfair Display | dark grounds, neon saturation, dense data tables, hard geometric grids |
 
-**business**
+**暖色生活**
 
 | theme | 中文名 | 语气 | display face | Strictly avoid |
 |---|---|---|---|---|
-| `business-case` | 商业提案 | 商务专业 · 白底 + 蓝绿商务，立项提案清晰层级 | Inter | playful display faces, saturated gradients, oversized radii, low-contrast grey |
-| `competitive-teardown` | 竞品拆解 | 商务专业 · 白底高对比红绿，竞品分析 | Inter | decorative colour, rounded cards, centred symmetric layouts, soft shadows |
-| `data-story` | 数据叙事 | 商务专业 · 白底 + 强强调色，数据故事 | Inter | source-less fake precision, rainbow chart series, decorative full-bleed imagery |
-| `intelligence-brief` | 情报简报 | 商务专业 · 深海军蓝 + 暖奶油 + 古董金，机构简报 | Playfair Display | pure white text on navy, gold body text, rounded chrome, a second accent hue |
-| `investor-pitch` | 融资路演 | 商务专业 · 白底蓝紫，YC 风路演 | Inter | busy decoration, dark backgrounds, more than one gradient accent, small type |
-| `launch-keynote` | 产品发布 | 商务专业 · 白底 + 橙渐层，产品发布会 | Inter | busy decoration, dark backgrounds, more than one gradient accent, timid type |
-| `market-outlook` | 市场展望 | 商务专业 · 奶油纸 + 电光钴蓝，咨询展望 | Space Grotesk | a second accent hue, cobalt headlines, opaque cobalt borders, drop shadows |
-| `system-blueprint` | 系统蓝图 | 商务专业 · 奶油纸 + 建筑蓝图网格，架构白皮书 | Inter | decorative serif type, colour accents, rounded corners, faint low-contrast rules |
-| `weekly-status` | 周报 | 商务专业 · 白底商务清晰，周报汇报 | Inter | playful display faces, saturated gradients, oversized radii, low-contrast grey |
+| `brand-launch` | 品牌发布 | 暖色生活 · 暖骨白 + 马卡龙色块，轻松品牌发布 | Playfair Display | hard black outlines, saturated neon, heavy shadows, two competing accents |
+| `indie-launch` | 独立发布 | 暖色生活 · 暖桃底 + 墨黑，独立创作者发布 | Archivo Black | cold institutional blues, hairline grey-on-grey, drop shadows, sterile white |
+| `safety-review` | 安全警示 | 暖色生活 · 白底红/琥珀，警示高对比 | Inter | cold institutional blues, decoration that buries the warning, low-contrast grey |
+| `supper-table` | 长桌晚宴 | 暖色生活 · 奶油纸 + 铁锈红，温暖款待 | Archivo Black | a second accent hue, cold greys, sharp sans body type, glossy or elevated cards |
+| `lifestyle-notes` | 生活方式图文 | 暖色生活 · 暖桃粉彩大色块，社媒图文 | Playfair Display | cold greys, heavy shadows, dark backgrounds, high-saturation clashes |
+| `social-note-white` | 白底图文 | 暖色生活 · 白底杂志风，社媒图文 | Inter | cold greys, heavy shadows, dark backgrounds, dense small type |
+
+**商务数据**
+
+| theme | 中文名 | 语气 | display face | Strictly avoid |
+|---|---|---|---|---|
+| `agency-showreel` | 工作室片单 | 商务数据 · 近黑底 + 电光黄，作品集放映 | Archivo Black | mid greys, a second bright hue, rounded cards, quiet body text |
+| `brand-manifesto` | 品牌宣言 | 商务数据 · 墨黑底 + 一发橙，宣言海报大字 | Archivo Black | a second accent hue, cream headlines on orange, rounded cards, drop shadows |
+| `business-case` | 商业提案 | 商务数据 · 白底 + 蓝绿商务，立项提案清晰层级 | Inter | playful display faces, saturated gradients, oversized radii, low-contrast grey |
+| `data-story` | 数据叙事 | 商务数据 · 白底 + 强强调色，数据故事 | Inter | source-less fake precision, rainbow chart series, decorative full-bleed imagery |
+| `investor-pitch` | 融资路演 | 商务数据 · 白底蓝紫，YC 风路演 | Inter | busy decoration, dark backgrounds, more than one gradient accent, small type |
+| `launch-keynote` | 产品发布 | 商务数据 · 白底 + 橙渐层，产品发布会 | Inter | busy decoration, dark backgrounds, more than one gradient accent, timid type |
+| `market-outlook` | 市场展望 | 商务数据 · 奶油纸 + 电光钴蓝，咨询展望 | Space Grotesk | a second accent hue, cobalt headlines, opaque cobalt borders, drop shadows |
+| `system-blueprint` | 系统蓝图 | 商务数据 · 奶油纸 + 建筑蓝图网格，架构白皮书 | Inter | decorative serif type, colour accents, rounded corners, faint low-contrast rules |
+| `weekly-status` | 周报 | 商务数据 · 白底商务清晰，周报汇报 | Inter | playful display faces, saturated gradients, oversized radii, low-contrast grey |
 
 ## Two axes, not one
 
