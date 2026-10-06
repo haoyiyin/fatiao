@@ -71,6 +71,14 @@ declare global {
     __fileTextReady?: boolean
     __docModelReady?: boolean
     __deckModelReady?: boolean
+    /** Lane L4 (batch 4): pdf/image media card panes published their readiness flag. */
+    __pdfCardLetterReady?: boolean
+    __pdfCardWideReady?: boolean
+    __imageCardTallReady?: boolean
+    __imageCardWideReady?: boolean
+    __imageCardLandReady?: boolean
+    /** Main-process-supplied pdf fixtures for the media card panes (id -> dataUrl). */
+    __pdfCardDataUrls?: Record<string, string>
   }
 }
 
@@ -78,12 +86,72 @@ declare global {
 // its option list at module scope, so the two cases need separate page loads).
 const EMPTY_MODELS = new URLSearchParams(window.location.search).get('models') === 'empty'
 
+/**
+ * Media-card fixtures (lane L3, batch 4).
+ *
+ * Images are generated here (canvas → PNG data URL) at non-16:9 aspect ratios so a crop
+ * would be unmistakable: three colour bands top/mid/bottom. No binary fixture file, no
+ * dependency, and the real `<img>`/object-fit path is exercised.
+ * PDFs are written by the main process (writePdfFixture) and handed over through
+ * `window.__pdfCardDataUrls` after boot — hence the wait below, so a card that mounts
+ * before main has set them still gets its page instead of sticking to the skeleton.
+ */
+const IMAGE_FIXTURES: Record<string, { w: number; h: number }> = {
+  'harness-image-tall': { w: 400, h: 900 },
+  'harness-image-wide': { w: 1600, h: 900 },
+  'harness-image-land': { w: 900, h: 400 },
+}
+function makeImageDataUrl(w: number, h: number): string {
+  const c = document.createElement('canvas')
+  c.width = w
+  c.height = h
+  const ctx = c.getContext('2d')!
+  ctx.fillStyle = '#c0392b'
+  ctx.fillRect(0, 0, w, h / 3)
+  ctx.fillStyle = '#27ae60'
+  ctx.fillRect(0, h / 3, w, h / 3)
+  ctx.fillStyle = '#2980b9'
+  ctx.fillRect(0, (2 * h) / 3, w, h / 3)
+  ctx.fillStyle = '#ffffff'
+  ctx.font = `${Math.round(Math.min(w, h) / 8)}px sans-serif`
+  ctx.fillText('TOP BAND', 12, Math.round(h / 8))
+  return c.toDataURL('image/png')
+}
+const IMAGE_DATA_URLS: Record<string, string> = {}
+for (const [id, dim] of Object.entries(IMAGE_FIXTURES)) IMAGE_DATA_URLS[id] = makeImageDataUrl(dim.w, dim.h)
+
+async function waitForDataUrl(get: () => string | undefined, timeoutMs = 10000): Promise<string | undefined> {
+  const t0 = Date.now()
+  for (;;) {
+    const url = get()
+    if (url) return url
+    if (Date.now() - t0 > timeoutMs) return undefined
+    await new Promise((r) => setTimeout(r, 100))
+  }
+}
+
 const apiStub = {
   settingsGet: async () => ({ ok: true, value: { agentSandbox: false, sandboxAvailable: false } }),
   themeSet: () => {},
   artifactGetPdf: async ({ id }: { id: string }) => {
-    const dataUrl = (window as unknown as { __pdfDataUrl?: string }).__pdfDataUrl
-    return dataUrl ? { ok: true, value: { dataUrl } } : { ok: false }
+    // Two producers share this channel: the full PdfViewer pane (`harness-pdf`, handed
+    // its bytes through `window.__pdfDataUrl` by `__renderPdf`) and the media cards
+    // (`harness-pdf-*`, handed their fixtures through `window.__pdfCardDataUrls`).
+    // Read the map FRESH on every poll — the media cards mount at boot, before main has
+    // set it — and never cross the two sources: falling back to the viewer's URL for a
+    // media card would silently give both pdf panes the same page.
+    const url = await waitForDataUrl(() => {
+      const byId = (window as unknown as { __pdfCardDataUrls?: Record<string, string> }).__pdfCardDataUrls?.[id]
+      if (byId) return byId
+      return id === 'harness-pdf' ? (window as unknown as { __pdfDataUrl?: string }).__pdfDataUrl : undefined
+    })
+    return url ? { ok: true, value: { dataUrl: url } } : { ok: false }
+  },
+  // Lane L3 media cards. Unlike the pdf viewer pane, a real ArtifactChatCard fetches its
+  // bytes once on mount; the fixture map is built at module load so it is always ready.
+  artifactGetImage: async ({ id }: { id: string }) => {
+    const url = IMAGE_DATA_URLS[id]
+    return url ? { ok: true, value: { dataUrl: url } } : { ok: false }
   },
   artifactGet: async ({ id }: { id: string }) => {
     if (id === 'harness-html-card') {
@@ -462,6 +530,54 @@ function DocSheetCardPane(props: {
   return <ArtifactChatCard artifact={artifact} onOpen={() => {}} />
 }
 
+/**
+ * Lane L3 (batch 4): pdf / image chat cards. Unlike the doc/table panes these faces are
+ * REAL pixels (a pdf.js canvas / an `<img>`), so readiness is "the painter finished":
+ * canvas backing store non-zero and its CSS box laid out, or `img.complete` with a
+ * decoded natural size.
+ */
+const pdfCardReady = (root: HTMLElement): boolean => {
+  const c = root.querySelector<HTMLCanvasElement>('.ft-pdf-thumb-canvas')
+  return !!c && c.width > 0 && c.height > 0 && c.getBoundingClientRect().width > 1
+}
+const imageCardReady = (root: HTMLElement): boolean => {
+  const img = root.querySelector<HTMLImageElement>('.ft-artifact-card-thumb-img img')
+  return !!img && img.complete && img.naturalWidth > 0
+}
+
+function MediaCardPane(props: {
+  paneId: string
+  artifactId: string
+  title: string
+  format: Artifact['format']
+  readyKey: string
+  probe: (root: HTMLElement) => boolean
+}): JSX.Element {
+  const { paneId, artifactId, title, format, readyKey, probe } = props
+  const artifact = useMemo<Artifact>(
+    () => ({ id: artifactId, sessionId: 'harness-session', createdAt: 0, kind: 'status', title, summary: '', format }),
+    [artifactId, title, format],
+  )
+  useEffect(() => {
+    let done = false
+    const finish = (): void => {
+      if (done) return
+      done = true
+      ;(window as unknown as Record<string, unknown>)[readyKey] = true
+    }
+    const timer = setInterval(() => {
+      const root = document.getElementById(paneId)
+      if (!root) return
+      if (!probe(root)) return
+      clearInterval(timer)
+      requestAnimationFrame(() => requestAnimationFrame(finish))
+    }, 40)
+    setTimeout(finish, 15000)
+    return () => clearInterval(timer)
+  }, [paneId, readyKey, probe])
+  return <ArtifactChatCard artifact={artifact} onOpen={() => {}} />
+}
+
 function Root(): JSX.Element {
   return (
     <SettingsProvider>
@@ -536,6 +652,56 @@ function Root(): JSX.Element {
             title="harness-deck.pptx"
             format="deck"
             readyKey="__deckModelReady"
+          />
+        </div>
+        <div id="pdf-card-letter" style={{ padding: 12, background: '#e9e9ee' }}>
+          <MediaCardPane
+            paneId="pdf-card-letter"
+            artifactId="harness-pdf-letter"
+            title="harness-letter.pdf"
+            format="pdf"
+            readyKey="__pdfCardLetterReady"
+            probe={pdfCardReady}
+          />
+        </div>
+        <div id="pdf-card-wide" style={{ padding: 12, background: '#e9e9ee' }}>
+          <MediaCardPane
+            paneId="pdf-card-wide"
+            artifactId="harness-pdf-wide"
+            title="harness-landscape.pdf"
+            format="pdf"
+            readyKey="__pdfCardWideReady"
+            probe={pdfCardReady}
+          />
+        </div>
+        <div id="image-card-tall" style={{ padding: 12, background: '#e9e9ee' }}>
+          <MediaCardPane
+            paneId="image-card-tall"
+            artifactId="harness-image-tall"
+            title="harness-tall.png"
+            format="image"
+            readyKey="__imageCardTallReady"
+            probe={imageCardReady}
+          />
+        </div>
+        <div id="image-card-wide" style={{ padding: 12, background: '#e9e9ee' }}>
+          <MediaCardPane
+            paneId="image-card-wide"
+            artifactId="harness-image-wide"
+            title="harness-wide.png"
+            format="image"
+            readyKey="__imageCardWideReady"
+            probe={imageCardReady}
+          />
+        </div>
+        <div id="image-card-land" style={{ padding: 12, background: '#e9e9ee' }}>
+          <MediaCardPane
+            paneId="image-card-land"
+            artifactId="harness-image-land"
+            title="harness-landscape.png"
+            format="image"
+            readyKey="__imageCardLandReady"
+            probe={imageCardReady}
           />
         </div>
       </div>

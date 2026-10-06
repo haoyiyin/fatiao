@@ -24,6 +24,8 @@ import { tmpdir } from 'node:os'
 
 type Result = { name: string; pass: boolean; detail: string }
 const results: Result[] = []
+/** Raw "source aspect -> visible area" rows for lane L3's measurement table (batch 4). */
+const mediaRows: Record<string, string>[] = []
 
 function record(name: string, pass: boolean, detail: string): void {
   results.push({ name, pass, detail })
@@ -71,14 +73,14 @@ function resolveHarnessPath(): string | null {
  * payloads. pdf.js only needs a parseable file - the page is blank apart from one
  * line of Helvetica text.
  */
-function writePdfFixture(): string {
+function writePdfFixture(pageW = 612, pageH = 792): string {
   const dir = mkdtempSync(join(tmpdir(), 'fatiao-pdf-fixture-'))
   const file = join(dir, 'fixture.pdf')
   const stream = 'BT /F1 24 Tf 72 700 Td (Fatiao PDF fixture) Tj ET'
   const objs = [
     '<</Type/Catalog/Pages 2 0 R>>',
     '<</Type/Pages/Kids[3 0 R]/Count 1>>',
-    '<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>',
+    `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${pageW} ${pageH}]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>`,
     `<</Length ${stream.length}>>\nstream\n${stream}\nendstream`,
     '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>',
   ]
@@ -414,6 +416,10 @@ async function cardThumbScenario(
     record(`${prefix}.dom`, false, `probe err=${String(info.err)}`)
     return
   }
+  if (info.iframe !== true) {
+    const dump = await js<string>(win, `document.getElementById(${JSON.stringify(paneId)}).innerHTML.slice(0, 240)`)
+    record(`${prefix}.domDump`, false, `no iframe; pane html=${JSON.stringify(dump)}`)
+  }
   record(
     `${prefix}.iframePresent`,
     info.iframe === true && info.sandbox === '' && info.pointerEvents === 'none',
@@ -433,6 +439,220 @@ async function cardThumbScenario(
   )
   record(`${prefix}.notSkeleton`, info.skeleton === false, `skeleton=${String(info.skeleton)}`)
   record(`${prefix}.srcdocNonEmpty`, Number(info.srcdocLen) > 0, `srcdocLen=${String(info.srcdocLen)}`)
+}
+
+/**
+ * Lane L3 (batch 4): pdf / image chat cards.
+ *
+ * Unlike the iframe panes these faces are REAL pixels: a pdf.js canvas whose CSS box is
+ * the page's aspect ratio (lane L1), and an `<img>` letterboxed inside the thumb box
+ * (lane L2). So we can measure the content rect directly and assert the batch invariants:
+ *   contained        — the drawn content lies inside the thumb content box (no crop)
+ *   aspect/objectFit — pdf keeps the page ratio; image is `object-fit: contain`
+ *   pillClear/band   — the filename pill's bottom edge is above the content, and the
+ *                      reserved band is at least as tall as that offset
+ *   scope            — media cards carry no `--ft-card-thumb-w` (iframe-only var)
+ * The measured rows are also printed as the "source aspect -> visible area" table.
+ */
+async function probeMediaCard(win: BrowserWindow, paneId: string): Promise<Record<string, unknown>> {
+  return js<Record<string, unknown>>(win, `(function(){
+    try {
+      const pane = document.getElementById(${JSON.stringify(paneId)});
+      if (!pane) return { err: 'no pane ' + ${JSON.stringify(paneId)} };
+      const card = pane.querySelector('.ft-artifact-card');
+      const thumb = pane.querySelector('.ft-artifact-card-thumb-img');
+      const name = pane.querySelector('.ft-artifact-card-name');
+      const el = pane.querySelector('.ft-pdf-thumb-canvas') || (thumb && thumb.querySelector('img'));
+      if (!card || !thumb || !name || !el) return { err: 'missing nodes in ' + ${JSON.stringify(paneId)} + ' :: ' + pane.innerHTML.slice(0, 200) };
+      const r = (n) => {
+        const b = n.getBoundingClientRect();
+        return { x: b.x, y: b.y, w: b.width, h: b.height, top: b.top, bottom: b.bottom, left: b.left, right: b.right };
+      };
+      const tcs = getComputedStyle(thumb);
+      const ecs = getComputedStyle(el);
+      const px = (v) => parseFloat(v) || 0;
+      return {
+        tag: el.tagName,
+        card: r(card), thumb: r(thumb), name: r(name), el: r(el),
+        padTop: px(tcs.paddingTop), padLeft: px(tcs.paddingLeft), padRight: px(tcs.paddingRight), padBottom: px(tcs.paddingBottom),
+        objectFit: ecs.objectFit,
+        intrinsicW: el.tagName === 'CANVAS' ? el.width : el.naturalWidth,
+        intrinsicH: el.tagName === 'CANVAS' ? el.height : el.naturalHeight,
+        thumbVar: getComputedStyle(card).getPropertyValue('--ft-card-thumb-w').trim(),
+      };
+    } catch (e) { return { err: String(e) }; }
+  })()`)
+}
+
+async function mediaCardScenario(
+  win: BrowserWindow,
+  opts: { paneId: string; readyFlag: string; prefix: string; kind: 'pdf' | 'image'; expectSrc: { w: number; h: number } },
+): Promise<void> {
+  const { paneId, readyFlag, prefix, kind, expectSrc } = opts
+  await js(win, `(function(){
+    const p = document.getElementById(${JSON.stringify(paneId)});
+    if (p) p.scrollIntoView({ block: 'center' });
+    return true;
+  })()`)
+  const ready = await waitFor(win, `window[${JSON.stringify(readyFlag)}] === true`, 20000)
+  record(`${prefix}.ready`, ready, `media card painted (${kind})`)
+  if (!ready) return
+
+  const info = await probeMediaCard(win, paneId)
+  if (info.err) {
+    record(`${prefix}.dom`, false, `probe err=${String(info.err)}`)
+    return
+  }
+  const box = (v: unknown): { x: number; y: number; w: number; h: number; top: number; bottom: number; left: number; right: number } =>
+    v as { x: number; y: number; w: number; h: number; top: number; bottom: number; left: number; right: number }
+  const thumb = box(info.thumb)
+  const el = box(info.el)
+  const name = box(info.name)
+  const card = box(info.card)
+  const padTop = Number(info.padTop)
+  const padLeft = Number(info.padLeft)
+  const padRight = Number(info.padRight)
+  const padBottom = Number(info.padBottom)
+  const boxW = thumb.w - padLeft - padRight
+  const boxH = thumb.h - padTop - padBottom
+  const boxL = thumb.left + padLeft
+  const boxT = thumb.top + padTop
+  const boxR = thumb.right - padRight
+  const boxB = thumb.bottom - padBottom
+  const srcW = Number(info.intrinsicW)
+  const srcH = Number(info.intrinsicH)
+  const srcAspect = srcW / srcH
+
+  // Which page/image actually landed on the card. Without this, both pdf panes could
+  // silently render the same fixture and every per-pane ratio assertion would still pass.
+  record(
+    `${prefix}.sourceIsFixture`,
+    Math.abs(srcW - expectSrc.w) <= 1 && Math.abs(srcH - expectSrc.h) <= 1,
+    `source ${srcW}x${srcH} (expected fixture ${expectSrc.w}x${expectSrc.h})`,
+  )
+
+  const contained = el.left >= boxL - 0.5 && el.right <= boxR + 0.5 && el.top >= boxT - 0.5 && el.bottom <= boxB + 0.5
+  record(
+    `${prefix}.contained`,
+    contained,
+    `content ${el.w.toFixed(1)}x${el.h.toFixed(1)} inside box ${boxW.toFixed(1)}x${boxH.toFixed(1)} (nothing outside = no crop)`,
+  )
+
+  // Predicted painted rect under contain, from the same measured numbers the CSS sees.
+  const fitScale = Math.min(boxW / srcW, boxH / srcH)
+  const fitW = srcW * fitScale
+  const fitH = srcH * fitScale
+  if (kind === 'pdf') {
+    // The canvas' CSS box IS the painted page, so the predicted contain is directly checkable.
+    const ratio = el.w / el.h
+    record(`${prefix}.aspectPreserved`, Math.abs(ratio - srcAspect) < 0.02, `canvas ${ratio.toFixed(4)} vs page ${srcAspect.toFixed(4)}`)
+    record(
+      `${prefix}.paintedMatchesContain`,
+      Math.abs(el.w - fitW) <= 1.5 && Math.abs(el.h - fitH) <= 1.5,
+      `measured ${el.w.toFixed(1)}x${el.h.toFixed(1)} vs contain ${fitW.toFixed(1)}x${fitH.toFixed(1)}`,
+    )
+    const slack = Math.min(boxW - el.w, boxH - el.h)
+    record(`${prefix}.fillsExactlyOneAxis`, slack <= 1.5 && slack >= -0.5, `slack=${slack.toFixed(2)}px (one axis touches the box edge)`)
+  } else {
+    record(`${prefix}.objectFitContain`, String(info.objectFit) === 'contain', `computed object-fit=${String(info.objectFit)}`)
+    record(
+      `${prefix}.imgBoxIsContentBox`,
+      Math.abs(el.w - boxW) <= 1.5 && Math.abs(el.h - boxH) <= 1.5,
+      `img box ${el.w.toFixed(1)}x${el.h.toFixed(1)} == thumb content box ${boxW.toFixed(1)}x${boxH.toFixed(1)}`,
+    )
+  }
+
+  const pillBottom = name.bottom - card.top
+  record(`${prefix}.pillClearsContent`, name.bottom <= el.top + 0.5, `pill bottom - content top = ${(name.bottom - el.top).toFixed(2)}px (>=0 means no overlap)`)
+  record(`${prefix}.bandCoversPill`, padTop >= pillBottom - 0.5, `reserved band ${padTop.toFixed(1)}px >= pill bottom ${pillBottom.toFixed(1)}px`)
+  record(`${prefix}.thumbVarUnset`, String(info.thumbVar) === '', `--ft-card-thumb-w=${JSON.stringify(info.thumbVar)} (media cards consume nothing from it)`)
+
+  mediaRows.push({
+    pane: paneId,
+    kind,
+    source: `${srcW}x${srcH}`,
+    srcAspect: srcAspect.toFixed(3),
+    box: `${boxW.toFixed(1)}x${boxH.toFixed(1)}`,
+    painted: `${fitW.toFixed(1)}x${fitH.toFixed(1)}`,
+    measured: kind === 'pdf' ? `${el.w.toFixed(1)}x${el.h.toFixed(1)}` : '(img box)',
+    visibleFraction: ((fitW * fitH) / (boxW * boxH)).toFixed(3),
+    pillClear: name.bottom <= el.top + 0.5 ? 'yes' : 'NO',
+  })
+}
+
+/**
+ * Write the two pdf card fixtures (Letter portrait + a wide landscape page) and hand them
+ * to the renderer BEFORE any scenario runs. The media cards fetch their bytes once, on
+ * mount, so the fixture map has to exist by then — setting it later would leave them on
+ * the skeleton (or, worse, make both panes fall back to the PdfViewer pane's page).
+ */
+async function preparePdfCardFixtures(win: BrowserWindow): Promise<void> {
+  const letter = writePdfFixture(612, 792)
+  const wide = writePdfFixture(1600, 600)
+  const dataUrl = (p: string): string => `data:application/pdf;base64,${readFileSync(p).toString('base64')}`
+  await js(
+    win,
+    `window.__pdfCardDataUrls = ${JSON.stringify({
+      'harness-pdf-letter': dataUrl(letter),
+      'harness-pdf-wide': dataUrl(wide),
+    })}; true`,
+  )
+}
+
+/** Run the two pdf media cards (fixtures already handed over by preparePdfCardFixtures). */
+async function pdfCardScenario(win: BrowserWindow): Promise<void> {
+  await mediaCardScenario(win, {
+    paneId: 'pdf-card-letter',
+    readyFlag: '__pdfCardLetterReady',
+    prefix: 'pdfCardLetter',
+    kind: 'pdf',
+    expectSrc: { w: 612, h: 792 },
+  })
+  await mediaCardScenario(win, {
+    paneId: 'pdf-card-wide',
+    readyFlag: '__pdfCardWideReady',
+    prefix: 'pdfCardWide',
+    kind: 'pdf',
+    expectSrc: { w: 1600, h: 600 },
+  })
+}
+
+/** Run the three image cards (tall 400x900, 16:9 1600x900, landscape 900x400). */
+async function imageCardScenario(win: BrowserWindow): Promise<void> {
+  await mediaCardScenario(win, {
+    paneId: 'image-card-tall',
+    readyFlag: '__imageCardTallReady',
+    prefix: 'imageCardTall',
+    kind: 'image',
+    expectSrc: { w: 400, h: 900 },
+  })
+  await mediaCardScenario(win, {
+    paneId: 'image-card-wide',
+    readyFlag: '__imageCardWideReady',
+    prefix: 'imageCardWide',
+    kind: 'image',
+    expectSrc: { w: 1600, h: 900 },
+  })
+  await mediaCardScenario(win, {
+    paneId: 'image-card-land',
+    readyFlag: '__imageCardLandReady',
+    prefix: 'imageCardLand',
+    kind: 'image',
+    expectSrc: { w: 900, h: 400 },
+  })
+}
+
+/** Raw measurement table for the lane report (printed before the summary). */
+function printMediaTable(): void {
+  if (mediaRows.length === 0) return
+  console.log('\n=== media thumb measurement table: source aspect -> visible area')
+  console.log('pane                kind   source      aspect  thumb box      painted(contain)  measured       visibleFrac  pillClear')
+  for (const r of mediaRows) {
+    console.log(
+      `${String(r.pane).padEnd(19)} ${String(r.kind).padEnd(6)} ${String(r.source).padEnd(11)} ${String(r.srcAspect).padEnd(7)} ` +
+        `${String(r.box).padEnd(14)} ${String(r.painted).padEnd(17)} ${String(r.measured).padEnd(14)} ${String(r.visibleFraction).padEnd(12)} ${String(r.pillClear)}`,
+    )
+  }
 }
 
 async function composerScenario(win: BrowserWindow, empty: boolean): Promise<void> {
@@ -561,6 +781,19 @@ async function main(): Promise<number> {
       nodeIntegration: false,
     },
   })
+  // Renderer diagnostics: a failed/blocked async effect shows up here long before any
+  // DOM assertion does. Electron >= 30 passes a single event object; older builds pass
+  // (event, level, message). Handle both.
+  const logConsole = (event: unknown, legacyLevel?: unknown, legacyMessage?: unknown): void => {
+    const e = event as { level?: string | number; message?: string }
+    const level = e?.level ?? legacyLevel
+    const message = String(e?.message ?? legacyMessage ?? '')
+    const isError = level === 2 || level === 3 || level === 'error' || level === 'warning'
+    if (isError) console.log(`[renderer:${String(level)}] ${message.slice(0, 500)}`)
+  }
+  ;(win.webContents as unknown as { on: (n: string, f: (...a: unknown[]) => void) => void }).on('console-message', logConsole)
+  win.webContents.on('render-process-gone', (_e, details) => console.log(`[renderer:gone] ${JSON.stringify(details)}`))
+  win.webContents.on('unresponsive', () => console.log('[renderer:unresponsive]'))
   try {
     const harnessPath = resolveHarnessPath()
     if (!harnessPath) {
@@ -578,6 +811,9 @@ async function main(): Promise<number> {
         const body = await js<string>(win, `document.body && document.body.innerText`)
         record('harness.bootBody', false, body ? body.slice(0, 300) : 'no body text')
       } else {
+        // Hand the media-card pdf fixtures over before any lazy gate can give up: the
+        // cards fetch once, on mount.
+        await preparePdfCardFixtures(win)
         // Old-editor scenarios (doc/sheet/deck) retired with their editors; the
         // surviving scenarios cover the md/csv/html editors plus the PDF viewer.
         await markdownScenario(win)
@@ -591,6 +827,8 @@ async function main(): Promise<number> {
         await cardThumbScenario(win, { paneId: 'file-text-pane', readyFlag: '__fileTextReady', prefix: 'fileText', expectThumbVar: '640px' })
         await cardThumbScenario(win, { paneId: 'doc-model-pane', readyFlag: '__docModelReady', prefix: 'docModel', expectThumbVar: '640px' })
         await cardThumbScenario(win, { paneId: 'deck-model-pane', readyFlag: '__deckModelReady', prefix: 'deckModel', expectThumbVar: '1920px' })
+        await pdfCardScenario(win)
+        await imageCardScenario(win)
         await composerScenario(win, false)
 
         // `useChatModelOptions` caches its option list at module scope, so the
@@ -612,6 +850,7 @@ async function main(): Promise<number> {
   }
 
   const failed = results.filter((r) => !r.pass)
+  printMediaTable()
   const report = {
     total: results.length,
     pass: results.length - failed.length,

@@ -2026,6 +2026,20 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
      stray <button> clean if the two lanes are ever seen side by side */
   all: unset;
   position: relative; /* anchor for .ft-artifact-card-name (must come after all: unset) */
+  /* Pill geometry — single source. The floating filename pill and the media-thumb
+     "band" that has to clear it both read these, so the band can never drift from
+     the pill. Card-space CSS px: the pill is unscaled chrome, not part of the
+     640/1920 design surfaces. (`all: unset` does not reset custom properties.) */
+  --ft-card-pill-top: 8px;
+  --ft-card-pill-pad-y: 3px;
+  --ft-card-pill-font-size: 12px;
+  --ft-card-pill-line-ratio: 1.25;
+  --ft-card-pill-h: calc(
+    2 * var(--ft-card-pill-pad-y) + var(--ft-card-pill-font-size) * var(--ft-card-pill-line-ratio)
+  );
+  /* Height the top of the thumbnail must leave free for the pill = pill top inset +
+     pill height + the same inset again as breathing room. Derived, never a magic box. */
+  --ft-card-pill-band: calc(2 * var(--ft-card-pill-top) + var(--ft-card-pill-h));
   display: block;
   padding: 0;
   overflow: hidden;
@@ -2051,14 +2065,14 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 /* Floating filename pill: top-left of every card, all formats (incl. skeleton).
    pointer-events: none keeps the whole card clickable through the pill. */
 .ft-artifact-card-name {
-  position: absolute; top: 8px; left: 8px; z-index: 2;
+  position: absolute; top: var(--ft-card-pill-top); left: 8px; z-index: 2;
   box-sizing: border-box;
   max-width: calc(100% - 16px);
-  padding: 3px 8px; border-radius: var(--ft-radius-sm);
+  padding: var(--ft-card-pill-pad-y) 8px; border-radius: var(--ft-radius-sm);
   background: color-mix(in srgb, var(--ft-bg-elevated) 92%, transparent);
   -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
   border: var(--ft-border-strong); color: var(--ft-text);
-  font-size: 12px; line-height: 1.25;
+  font-size: var(--ft-card-pill-font-size); line-height: var(--ft-card-pill-line-ratio);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   pointer-events: none;
   box-shadow: 0 1px 3px rgba(0,0,0,.18);
@@ -2116,15 +2130,20 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
     background: none;
   }
 }
-/* Image/PDF thumbnails (non-HTML artifacts) still fill the 16:9 box. */
+/* Image/PDF thumbnails (non-HTML artifacts) are REAL pixels: unlike the srcdoc faces
+   they have no internal top padding to hide behind, so the box itself reserves the
+   pill band (--ft-card-pill-band) — the pill then lands on the card surface, not on
+   the page/image content. */
 .ft-artifact-card-thumb-img {
   width: 100%;
   height: 100%;
+  box-sizing: border-box;
+  padding-top: var(--ft-card-pill-band);
 }
 .ft-artifact-card-thumb-img img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain; /* letterbox: the whole image stays visible, never cropped */
   border-radius: var(--ft-radius-sm);
 }
 
