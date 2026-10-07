@@ -346,9 +346,9 @@ for (const [label, text] of [
   )
   // (e3) the out-of-the-box chat model. capabilityRegistry.declaredDefaultModel takes the
   // first declarer in slug order and the composer hoists it, so a second declaration or a
-  // rename here silently changes what a fresh install starts on. User decision 2026-10-06:
-  // fatiao-ai / muse-spark-1.3-contributor is THE default (was mimo-v2.6-flash through
-  // 2026-10-05) — pin both the exclusivity and the values.
+  // rename here silently changes what a fresh install starts on. User decision 2026-10-07:
+  // fatiao-ai / auto is THE default (was muse-spark-1.3-contributor through 2026-10-06,
+  // mimo-v2.6-flash through 2026-10-05) — pin both the exclusivity and the values.
   const declarers = [...packDirs('plugins')].filter((slug) => {
     try {
       const manifest = JSON.parse(
@@ -372,8 +372,8 @@ for (const [label, text] of [
     declarers.length === 1 &&
       declarers[0] === 'fatiao-ai' &&
       declaration.providerId === 'plugin_fatiao-ai' &&
-      declaration.modelId === 'muse-spark-1.3-contributor',
-    `fatiao-ai is the only bundled pack declaring capabilities.defaultModel, and it asks for plugin_fatiao-ai / muse-spark-1.3-contributor — got ${JSON.stringify(declarers)} ${JSON.stringify(declaration)}`,
+      declaration.modelId === 'auto',
+    `fatiao-ai is the only bundled pack declaring capabilities.defaultModel, and it asks for plugin_fatiao-ai / auto — got ${JSON.stringify(declarers)} ${JSON.stringify(declaration)}`,
   )
 }
 
