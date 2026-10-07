@@ -41,6 +41,12 @@ type TabEntry = {
 const tabs = new Map<string, TabEntry>()
 let activeTabId: string | null = null
 let visibleTabId: string | null = null
+// HTML fullscreen state: at most one tab is fullscreen at a time.
+let fullscreenTabId: string | null = null
+let preFullscreenBounds: BrowserBounds | null = null
+// Windows whose async fullscreen transition we already follow (wired once each;
+// the callbacks no-op unless fullscreenTabId still points at a live tab).
+const fullscreenFollowWired = new WeakSet<object>()
 let win: BrowserWindow | null = null
 let getWindowFn: (() => BrowserWindow | null) | null = null
 let broadcastFn: ((state: BrowserState) => void) | null = null
@@ -60,12 +66,24 @@ const EMPTY_STATE: BrowserState = {
 
 const BROWSER_SESSION_PARTITION = 'persist:fatiao-browser' // persisted session: renaming orphans user cookies — DO NOT change value
 
+/**
+ * Which permission requests this partition grants. Everything stays denied except `fullscreen`:
+ * an embedded `WebContentsView` (browser tab / workspace deck) gets no default fullscreen
+ * handling, so a denied `requestFullscreen()` leaves the page's promise hanging forever
+ * (PENDING, never resolves/rejects). Granting the permission here only lets the request reach
+ * the `enter-html-full-screen` wiring below, which owns the actual expand/restore.
+ * Pure so a plain-node selfcheck can pin the allow-list.
+ */
+export function browserPermissionAllows(permission: string): boolean {
+  return permission === 'fullscreen'
+}
+
 function wireSessionHandlers(): void {
   if (sessionHandlersWired) return
   sessionHandlersWired = true
   const s = session.fromPartition(BROWSER_SESSION_PARTITION)
-  s.setPermissionRequestHandler((_wc, _permission, callback) => {
-    callback(false)
+  s.setPermissionRequestHandler((_wc, permission, callback) => {
+    callback(browserPermissionAllows(permission))
   })
   s.on('will-download', (e) => {
     e.preventDefault()
@@ -165,6 +183,14 @@ function wireEvents(entry: TabEntry): void {
     if (url && code !== -3) entry.currentUrl = url
     broadcast(entry.tabId)
   })
+
+  // HTML fullscreen: WebContentsView gets no default handling (unlike
+  // BrowserWindow), so an unhandled requestFullscreen() hangs forever
+  // (PENDING, never resolves/rejects). Expand this view + the window instead.
+  // Fullscreen is a webContents event, NOT a permission request — do NOT "fix"
+  // this by loosening setPermissionRequestHandler above.
+  wc.on('enter-html-full-screen', () => enterFullscreen(entry.tabId))
+  wc.on('leave-html-full-screen', () => exitFullscreen(entry.tabId))
 }
 
 // ── Navigation sanitizer ──
@@ -241,6 +267,7 @@ export function destroyTab(tabId: string): { ok: true } {
   const ids = [...tabs.keys()]
   const oldActive = activeTabId
   const w = getWindowFn?.() ?? win
+  if (fullscreenTabId === tabId) exitFullscreen(tabId)
   if (entry.attached && w && !w.isDestroyed()) {
     try {
       w.contentView.removeChildView(entry.view)
@@ -263,6 +290,9 @@ export function destroyTab(tabId: string): { ok: true } {
 
 export function focusTab(tabId: string): { ok: true } | { ok: false; message: string } {
   if (!tabs.has(tabId)) return { ok: false, message: 'Unknown tab' }
+  // Switching tabs while another tab is fullscreen exits fullscreen first so
+  // the newly focused tab is actually visible.
+  if (fullscreenTabId && fullscreenTabId !== tabId) exitFullscreen(fullscreenTabId)
   activeTabId = tabId
   return { ok: true }
 }
@@ -281,12 +311,137 @@ export function getTabIds(): string[] {
   return [...tabs.keys()]
 }
 
+// ── HTML fullscreen (enter/leave-html-full-screen) ──
+// WebContentsView has no default fullscreen handling: without this the page's
+// requestFullscreen() promise hangs forever. One fullscreen tab at a time;
+// the window itself goes fullscreen so Esc/chrome behave, and the view takes
+// the full content area so no sibling view can paint over it.
+
+export function isFullscreenTab(tabId: string): boolean {
+  return fullscreenTabId === tabId
+}
+
+function enterFullscreen(tabId: string): void {
+  const entry = tabs.get(tabId)
+  const w = getWindowFn?.() ?? win
+  if (!entry || !w || w.isDestroyed()) return
+  if (fullscreenTabId === tabId) return
+  // A second tab requesting fullscreen while one owns it: release the old one.
+  if (fullscreenTabId) exitFullscreen(fullscreenTabId)
+  const current = entry.view.getBounds()
+  preFullscreenBounds = { x: current.x, y: current.y, width: current.width, height: current.height }
+  fullscreenTabId = tabId
+  // Only one child view visible at a time — detach any sibling first so it
+  // cannot paint over the fullscreen page.
+  for (const [id, other] of tabs) {
+    if (id === tabId || !other.attached) continue
+    try {
+      w.contentView.removeChildView(other.view)
+    } catch {
+      // ignore — window may already be tearing down
+    }
+    other.attached = false
+  }
+  if (!entry.attached) {
+    try {
+      w.contentView.addChildView(entry.view)
+    } catch {
+      // ignore
+    }
+  }
+  entry.attached = true
+  visibleTabId = tabId
+  const fillViewBounds = (): void => {
+    // No-op unless this tab still owns fullscreen (wired once per window;
+    // stale callbacks die here instead of accumulating per enterFullscreen).
+    if (fullscreenTabId !== tabId) return
+    const live = tabs.get(tabId)
+    const liveW = getWindowFn?.() ?? win
+    if (!live || !liveW || liveW.isDestroyed()) return
+    try {
+      live.view.setBounds({
+        x: 0,
+        y: 0,
+        width: liveW.getContentBounds().width,
+        height: liveW.getContentBounds().height,
+      })
+    } catch {
+      // ignore — window may already be tearing down
+    }
+  }
+  fillViewBounds()
+  // setFullScreen is async on macOS (and possibly Windows): the call returns
+  // while getContentBounds() still reports the windowed size, and the content
+  // area only grows once the transition completes. Without the follow-up below
+  // the view keeps a small bounds with window background showing around it.
+  // `resize` covers the fullscreen transition + any size change; the explicit
+  // `enter-full-screen` is a supplement. Wired once per window object.
+  try {
+    const wAny = w as unknown as {
+      on?: (ev: string, cb: () => void) => unknown
+      removeListener?: (ev: string, cb: () => void) => unknown
+    }
+    if (typeof wAny.on === 'function' && !fullscreenFollowWired.has(w)) {
+      const follow = (): void => {
+        fillViewBounds()
+      }
+      wAny.on('resize', follow)
+      wAny.on('enter-full-screen', follow)
+      fullscreenFollowWired.add(w)
+    }
+  } catch {
+    // ignore
+  }
+  // NOTE: deliberately NO `w.setFullScreen(true)` here. On macOS the native window
+  // fullscreen transition is async and races the HTML `fullscreenElement` state: the
+  // element stays stuck `fullscreen` after `document.exitFullscreen()` (the exit promise
+  // never settles) and the view can't be restored. Real-machine A/B on macOS: with the
+  // native call the enter→exit cycle hangs; without it the cycle is clean
+  // (panel 899x494 -> fullscreen 1440x900 -> restored 899x494). Visually identical:
+  // the view already fills the whole window content area. Do NOT re-add without
+  // re-running that A/B.
+}
+
+function exitFullscreen(tabId: string): void {
+  if (fullscreenTabId !== tabId) return
+  fullscreenTabId = null
+  const entry = tabs.get(tabId)
+  const w = getWindowFn?.() ?? win
+  if (!entry) {
+    preFullscreenBounds = null
+    return
+  }
+  // Restore the pre-fullscreen bounds when we still know them; otherwise
+  // detach so the renderer re-reports bounds on its next layout pass.
+  if (preFullscreenBounds && w && !w.isDestroyed()) {
+    try {
+      entry.view.setBounds(preFullscreenBounds)
+    } catch {
+      // ignore
+    }
+  } else if (w && !w.isDestroyed() && entry.attached) {
+    try {
+      w.contentView.removeChildView(entry.view)
+    } catch {
+      // ignore
+    }
+    entry.attached = false
+    if (visibleTabId === tabId) visibleTabId = null
+  }
+  preFullscreenBounds = null
+}
+
 // ── Per-tab bounds ──
 
 export function setBoundsTab(tabId: string, rect: BrowserBounds): BrowserState {
   const entry = tabs.get(tabId)
   const w = getWindowFn?.() ?? win
   if (!entry || !w || w.isDestroyed()) return getState(tabId)
+
+  // While a tab owns HTML fullscreen, panel resizes must not drag it back
+  // to panel size. Renderer setBounds for the fullscreen tab is ignored;
+  // a sibling reporting bounds detaches itself as usual via the hide branch.
+  if (fullscreenTabId === tabId) return getState(tabId)
 
   if (rect.width <= 0 || rect.height <= 0) {
     // Hidden (collapse / tab close): keep the page alive. Just detach from
@@ -305,6 +460,34 @@ export function setBoundsTab(tabId: string, rect: BrowserBounds): BrowserState {
   }
 
   // Only one child view visible at a time: detach any other visible tab first.
+  // A tab owning HTML fullscreen keeps the window; siblings reporting bounds
+  // stay detached until it exits.
+  if (fullscreenTabId && fullscreenTabId !== tabId) {
+    if (rect.width <= 0 || rect.height <= 0) {
+      if (entry.attached) {
+        try {
+          w.contentView.removeChildView(entry.view)
+        } catch {
+          // ignore — window may already be tearing down
+        }
+      }
+      entry.attached = false
+      broadcast(tabId)
+      return getState(tabId)
+    }
+    // Sibling wants to show while another tab is fullscreen: keep it detached
+    // but record nothing — it re-reports after fullscreen exits.
+    if (entry.attached) {
+      try {
+        w.contentView.removeChildView(entry.view)
+      } catch {
+        // ignore
+      }
+      entry.attached = false
+    }
+    broadcast(tabId)
+    return getState(tabId)
+  }
   if (visibleTabId && visibleTabId !== tabId) {
     const other = tabs.get(visibleTabId)
     if (other && other.attached) {
@@ -436,6 +619,9 @@ export function stop(): void {
 }
 
 export function destroyAll(): { ok: true } {
+  if (fullscreenTabId) exitFullscreen(fullscreenTabId)
+  fullscreenTabId = null
+  preFullscreenBounds = null
   const ids = [...tabs.keys()]
   for (const id of ids) destroyTab(id)
   tabs.clear()
