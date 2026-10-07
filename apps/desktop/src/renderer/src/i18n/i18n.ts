@@ -425,6 +425,7 @@ export type MessageKey =
   | 'output.workspace.statusStopped'
   | 'output.workspace.statusUnavailable'
   | 'output.workspace.restart'
+  | 'output.workspace.retry'
   | 'output.workspace.openInBrowser'
   | 'output.workspace.notAProject'
   | 'output.workspace.unsupportedArtifact'
@@ -802,8 +803,8 @@ const zh: Record<MessageKey, string> = {
   'browser.history': '历史',
   'browser.history.empty': '暂无历史',
   'browser.history.clear': '清空',
-  'output.workspace.missingToolchain': '工作台不可用',
-  'output.workspace.missingToolchainBody': '本机未安装 Node.js，幻灯片工作台需要它。三步搞定：\n1) 安装 Node.js ≥ 20.19（或 ≥ 22.12）：https://nodejs.org/ （或 winget install OpenJS.NodeJS）\n2) 在会话目录里创建 open-slide 工程：npx @open-slide/cli init <工程目录>\n3) 安装依赖：cd <工程目录> && npm install\n完成后回到这里再点一次工程卡片。技能「open-slide」有详细指引；文档：{docs}',
+  'output.workspace.missingToolchain': '需要 Node.js',
+  'output.workspace.missingToolchainBody': '幻灯片工作台需要 Node.js（20.19 以上或 22.12 以上）。直接对 Agent 说一声，它会自己装好 —— 技能里有完整的安装指引。装好后点「重试」。',
   'output.workspace.docsLink': '查看文档',
   'output.workspace.copyInstallCmd': '复制安装命令',
   'output.workspace.title': '幻灯片工作台',
@@ -814,8 +815,9 @@ const zh: Record<MessageKey, string> = {
   'output.workspace.statusStopped': '已停止',
   'output.workspace.statusUnavailable': '不可用',
   'output.workspace.restart': '重启',
+  'output.workspace.retry': '重试',
   'output.workspace.openInBrowser': '在系统浏览器打开',
-  'output.workspace.notAProject': '该路径不是 open-slide 工程',
+  'output.workspace.notAProject': '该路径不是发条幻灯片工程',
   'output.workspace.unsupportedArtifact': '旧的幻灯片产物（单文件 HTML/deck）在新编辑器下不再支持，请用工作台重新生成',
   'output.workspace.exportPdf': '导出 PDF',
   'output.workspace.exportPptx': '导出 PPTX',
@@ -1196,8 +1198,8 @@ const en: Record<MessageKey, string> = {
   'browser.history': 'History',
   'browser.history.empty': 'No history',
   'browser.history.clear': 'Clear',
-  'output.workspace.missingToolchain': 'Workspace unavailable',
-  'output.workspace.missingToolchainBody': 'Node.js isn\'t installed on this machine — the slides workspace needs it. Three steps:\n1) Install Node.js >= 20.19 (or >= 22.12): https://nodejs.org/  (or: winget install OpenJS.NodeJS)\n2) Create an open-slide project in the session folder: npx @open-slide/cli init <project-dir>\n3) Install dependencies: cd <project-dir> && npm install\nThen come back and click the project card again. The "open-slide" skill has full guidance; docs: {docs}',
+  'output.workspace.missingToolchain': 'Node.js needed',
+  'output.workspace.missingToolchainBody': 'The slides workspace needs Node.js (20.19+ or 22.12+). Just ask the Agent to install it — the skill has full guidance. Click Retry when it\'s done.',
   'output.workspace.docsLink': 'Documentation',
   'output.workspace.copyInstallCmd': 'Copy install command',
   'output.workspace.title': 'Slides workspace',
@@ -1208,8 +1210,9 @@ const en: Record<MessageKey, string> = {
   'output.workspace.statusStopped': 'Stopped',
   'output.workspace.statusUnavailable': 'Unavailable',
   'output.workspace.restart': 'Restart',
+  'output.workspace.retry': 'Retry',
   'output.workspace.openInBrowser': 'Open in system browser',
-  'output.workspace.notAProject': 'This path is not an open-slide project',
+  'output.workspace.notAProject': 'This path is not a Fatiao slides project',
   'output.workspace.unsupportedArtifact': 'Legacy slide artifacts (single-file HTML/deck) are no longer supported by the new editor. Regenerate with the workspace.',
   'output.workspace.exportPdf': 'Export PDF',
   'output.workspace.exportPptx': 'Export PPTX',

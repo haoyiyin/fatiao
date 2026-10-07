@@ -40,12 +40,18 @@ function check(label, cond) {
 }
 
 // ── A) source-level: i18n only, no hardcoded Chinese ────────────────────────
-check('source references the L1 install body via i18n', src.includes("t(locale, 'output.workspace.missingToolchainBody'"))
-check('source references the L1 install heading via i18n', src.includes("t(locale, 'output.workspace.missingToolchain'"))
-check('source references the copy-command label via i18n', src.includes("t(locale, 'output.workspace.copyInstallCmd'"))
-check('source references the docs link label via i18n', src.includes("t(locale, 'output.workspace.docsLink'"))
+check('source references the toolchain notice body via i18n', src.includes("t(locale, 'output.workspace.missingToolchainBody'"))
+check('source references the toolchain notice heading via i18n', src.includes("t(locale, 'output.workspace.missingToolchain'"))
+check('source references the retry label via i18n', src.includes("t(locale, 'output.workspace.retry'"))
 check('source routes status pills through workspaceStatusKey()', /workspaceStatusKey\(status\)/.test(src))
 check('source references the restart label via i18n', src.includes("t(locale, 'output.workspace.restart'"))
+// R1: the panel must not surface the third-party brand or its docs URL, and must
+// not hand the user a copy-paste install command list (the Agent installs it).
+check('source carries no open-slide brand / docs URL', !/open-slide/i.test(src))
+check(
+  'source no longer renders a copy-command or docs link (retry only)',
+  !src.includes('output.workspace.copyInstallCmd') && !src.includes('output.workspace.docsLink'),
+)
 
 // No CJK ideographs anywhere in the component (copy must be i18n-only).
 const CJK = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/
@@ -92,7 +98,6 @@ function evalFn(name) {
 const showsInstallGuidance = evalFn('showsInstallGuidance')
 const showsStatusSurface = evalFn('showsStatusSurface')
 const workspaceRootBasename = evalFn('workspaceRootBasename')
-const splitInstallSteps = evalFn('splitInstallSteps')
 
 // ── B) pure behaviour: which statuses show the install guidance ─────────────
 {
@@ -117,17 +122,26 @@ const splitInstallSteps = evalFn('splitInstallSteps')
   check("trailing slash tolerated", workspaceRootBasename('/a/b/proj/') === 'proj')
 }
 
-// ── D) the localized install body carries EXACTLY 3 numbered steps ──────────
+// ── D) the localized toolchain notice: brand-free, no manual command list ────
 {
   const i18n = await import('../i18n/i18n.ts')
-  const body = i18n.t('zh', 'output.workspace.missingToolchainBody', { docs: 'https://open-slide.dev/docs' })
-  const steps = splitInstallSteps(body)
-  check('localized install body yields 3 numbered steps', steps.length === 3)
-  if (steps.length !== 3) console.error('      steps =', JSON.stringify(steps))
-  check('step 1 mentions installing Node.js', /1\)/.test(steps[0] ?? ''))
-  check('step 2 mentions the open-slide template/project', /2\)/.test(steps[1] ?? ''))
-  check('step 3 mentions installing dependencies', /3\)/.test(steps[2] ?? ''))
-  check('the {docs} placeholder is filled', body.includes('https://open-slide.dev/docs'))
+  const bodyZh = i18n.t('zh', 'output.workspace.missingToolchainBody')
+  const bodyEn = i18n.t('en', 'output.workspace.missingToolchainBody')
+  check('zh toolchain notice names Node.js', /Node\.js/.test(bodyZh))
+  check('en toolchain notice names Node.js', /Node\.js/.test(bodyEn))
+  check('zh toolchain notice teaches no numbered manual steps', !/^\s*\d+\)/m.test(bodyZh))
+  check('en toolchain notice teaches no numbered manual steps', !/^\s*\d+\)/m.test(bodyEn))
+  check('zh toolchain notice carries no open-slide brand', !/open-slide/i.test(bodyZh))
+  check('en toolchain notice carries no open-slide brand', !/open-slide/i.test(bodyEn))
+  check('zh toolchain notice points at the Agent', /Agent/.test(bodyZh))
+  check('en toolchain notice points at the Agent', /Agent/.test(bodyEn))
+  check('zh notAProject copy is the Fatiao wording', i18n.t('zh', 'output.workspace.notAProject').includes('发条'))
+  check('en notAProject copy is the Fatiao wording', /Fatiao/.test(i18n.t('en', 'output.workspace.notAProject')))
+  check(
+    'retry key resolves in zh + en (not the raw key)',
+    i18n.t('zh', 'output.workspace.retry') !== 'output.workspace.retry' &&
+      i18n.t('en', 'output.workspace.retry') !== 'output.workspace.retry',
+  )
 }
 
 // ── E) source-level: the IPC effects must not depend on `dispatch` identity ───

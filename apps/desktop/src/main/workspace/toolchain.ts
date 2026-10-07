@@ -63,13 +63,10 @@ export const PROBE_MODE_ENV = 'FATIAO_TOOLCHAIN_PROBE'
 export const NODE_PATH_ENV = 'FATIAO_NODE_PATH'
 export const NPM_PATH_ENV = 'FATIAO_NPM_PATH'
 
-/** Language-neutral install tokens; the renderer maps these to localized copy. */
-const INSTALL_STEPS: string[] = [
-  'install-node',
-  'node>=20.19',
-  'npx @open-slide/cli init <dir>',
-  'npm install',
-]
+/** Language-neutral install tokens; the renderer maps these to localized copy.
+ *  Brand-free: the Agent (guided by the slides skill) scaffolds the project itself,
+ *  so no third-party CLI name is embedded here. */
+const INSTALL_STEPS: string[] = ['install-node', 'node>=20.19', 'project-scaffold', 'npm install']
 
 function buildInstallHint(): InstallHint {
   return { steps: [...INSTALL_STEPS], docsUrl: WORKSPACE_DOCS_URL, skillSlug: SLIDES_SKILL_SLUG }

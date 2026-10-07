@@ -46,6 +46,7 @@ import {
 } from './protocol'
 import { decideOpen, slideRouteUrl } from './openRouting'
 import { openProjectTab, sameUrl } from './openTab'
+import { WORKSPACE_DOCUMENT_TITLE, buildWorkspaceTitleScript } from './workspaceTitle'
 import { defaultProbeDeps, probeToolchain } from './toolchain'
 import { registerWorkspaceQuitCleanup, workspaceRegistry, registryKey } from './registry'
 import { defaultDevServerDeps, type WorkspaceDevServer } from './devServer'
@@ -83,6 +84,8 @@ const tabByKey = new Map<string, string>()
 const urlByKey = new Map<string, string>()
 /** registryKey → `devServer.onState` unsubscribe. */
 const unsubByKey = new Map<string, () => void>()
+/** tabIds whose webContents already carry the document.title pin. */
+const titlePinnedTabs = new Set<string>()
 
 function keyOf(sessionId: string, root: string): string {
   return registryKey(sessionId, root)
@@ -146,6 +149,30 @@ function isDirSync(p: string): boolean {
   }
 }
 
+/**
+ * Pin the workspace page's in-document title. The third-party dev server ships
+ * its own `<title>` (see `workspaceTitle.ts`); the tab is a WebContentsView we
+ * own, so we rewrite `document.title` after every load / SPA route change.
+ * Attached once per tab; failures are cosmetic and swallowed.
+ */
+function pinWorkspaceTabTitle(tabId: string): void {
+  const wc = getWebContents(tabId)
+  if (!wc || titlePinnedTabs.has(tabId)) return
+  titlePinnedTabs.add(tabId)
+  const apply = (): void => {
+    void wc.executeJavaScript(buildWorkspaceTitleScript()).catch(() => undefined)
+  }
+  wc.on('did-finish-load', apply)
+  wc.on('did-navigate-in-page', (_e, _url, isMainFrame) => {
+    if (isMainFrame) apply()
+  })
+  // Re-assert when the page sets its own title (the third-party brand).
+  wc.on('page-title-updated', (_e, title) => {
+    if (title !== WORKSPACE_DOCUMENT_TITLE) apply()
+  })
+  if (!wc.isLoading()) apply()
+}
+
 // ── Orchestration (shared by the IPC handler and L4's openWorkspace) ─────────
 export type OpenWorkspaceOpts = {
   /** Focus the tab after opening (default true — opening implies showing). */
@@ -197,16 +224,17 @@ export async function openWorkspace(
     // (L4 pre-checks with `decideOpen`). A plain FILE has no workspace to open:
     // report NOT_A_PROJECT rather than silently inventing a tab. L4 keeps its
     // own `shell.openPath` path for genuine files.
-    return failure(`Not an open-slide project: ${decision.abs}`, WorkspaceErrorCode.NOT_A_PROJECT)
+    return failure(`Not a Fatiao slides project: ${decision.abs}`, WorkspaceErrorCode.NOT_A_PROJECT)
   }
 
   const root = decision.root
   const key = keyOf(sessionId, root)
 
-  // (3) probe FIRST — never spawn on a missing toolchain.
+  // (3) probe FIRST — never spawn on a missing toolchain. The panel shows a friendly
+  //     "ask the Agent to install it" notice; keep this fallback copy brand-free too.
   const probe = probeToolchain(defaultProbeDeps())
   if (!probe.ok) {
-    const message = probe.reason ? `toolchain missing (${probe.reason})` : 'toolchain missing'
+    const message = 'Node.js is required for the slides workspace; ask the Agent to install it'
     const unavailable: WorkspaceState = {
       sessionId,
       root,
@@ -266,6 +294,7 @@ export async function openWorkspace(
   }
   const tabId = plan.tabId
   if (tabId !== existingTabId) tabByKey.set(key, tabId)
+  pinWorkspaceTabTitle(tabId)
   // Record what the tab ACTUALLY landed on (Electron/the dev server may append a
   // trailing slash) so the `ready` push below is not seen as a change.
   urlByKey.set(key, getWebContents(tabId)?.getURL() || url)
@@ -321,6 +350,7 @@ async function closeWorkspace(sessionId: string, path: string): Promise<Result<u
   const tabId = tabByKey.get(key)
   if (tabId) {
     browserViewHost.destroyTab(tabId)
+    titlePinnedTabs.delete(tabId)
     tabByKey.delete(key)
   }
   urlByKey.delete(key)

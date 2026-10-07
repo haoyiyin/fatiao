@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { App, Button, Space, Tooltip } from 'antd'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { App, Button, Space } from 'antd'
 import { ReloadOutlined, FolderOpenOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -19,7 +19,7 @@ import { t } from '../i18n/i18n'
  *      "restart" button. (The "open in system browser" affordance is dropped:
  *      there is no `shell.openExternal`-for-localhost IPC bridge — see report §3.)
  *   2. tri-state copy surface — `starting` / `crashed` / `unavailable`; the
- *      `unavailable` state MUST render L1's 3-step install guidance.
+ *      `unavailable` state renders a "Node.js needed — ask the Agent" notice plus a retry button.
  *   3. subscribe to `window.api.workspace.onState` and mirror the state into
  *      `session.workspaces[root]`.
  *   4. the tab title (project dir name) is owned by OutputPanel; this component
@@ -42,7 +42,7 @@ export function workspaceRootBasename(root: string): string {
 
 /** The statuses whose body MUST render the install guidance.
  *  `toolchainMissing` (probe said no usable node/npm) forces it too: an `open` that fails the
- *  toolchain probe never produces a `ready` mirror, and the user still needs the 3 steps. */
+ *  toolchain probe never produces a `ready` mirror, and the user still needs the retry surface. */
 export function showsInstallGuidance(status: WorkspaceStatus, toolchainMissing = false): boolean {
   return status === 'unavailable' || toolchainMissing
 }
@@ -50,15 +50,6 @@ export function showsInstallGuidance(status: WorkspaceStatus, toolchainMissing =
 /** The statuses that render a blocking message surface (vs. the live view). */
 export function showsStatusSurface(status: WorkspaceStatus): boolean {
   return status === 'starting' || status === 'crashed' || status === 'unavailable'
-}
-
-/** Extract the numbered install steps from the localized guidance body.
- *  Used so the "3 steps" requirement is explicit AND localized. */
-export function splitInstallSteps(body: string): string[] {
-  return body
-    .split('\n')
-    .filter((line) => /^\s*\d+\)/.test(line))
-    .map((line) => line.trim())
 }
 
 /** i18n key for a status pill label. */
@@ -211,7 +202,7 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
     }
   }, [sessionId, root])
 
-  // ── One-shot probe so `unavailable` can show L1's install guidance ──
+  // ── One-shot probe so `unavailable` can decide whether to show the toolchain notice ──
   useEffect(() => {
     if (!sessionId) return
     let active = true
@@ -268,20 +259,6 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
     }
   }
 
-  const installBody = useMemo(
-    () => t(locale, 'output.workspace.missingToolchainBody', { docs: probe?.installHint?.docsUrl ?? '' }),
-    [locale, probe],
-  )
-
-  const copyInstallCmd = async () => {
-    try {
-      await navigator.clipboard.writeText(installBody)
-      msg.success(t(locale, 'output.workspace.copyInstallCmd'))
-    } catch {
-      msg.warning(t(locale, 'chat.unknownError'))
-    }
-  }
-
   return (
     <div style={rootStyle}>
       <div style={toolbarStyle}>
@@ -335,23 +312,12 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
                   {t(locale, 'output.workspace.missingToolchain')}
                 </div>
                 <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>
-                  {t(locale, 'output.workspace.missingToolchainBody', { docs: probe?.installHint?.docsUrl ?? '' })}
+                  {t(locale, 'output.workspace.missingToolchainBody')}
                 </div>
                 <Space>
-                  <Button size="small" onClick={() => void copyInstallCmd()}>
-                    {t(locale, 'output.workspace.copyInstallCmd')}
+                  <Button size="small" type="primary" onClick={() => void onRestart()}>
+                    {t(locale, 'output.workspace.retry')}
                   </Button>
-                  <Tooltip title={probe?.installHint?.docsUrl ?? ''}>
-                    <Button
-                      size="small"
-                      type="link"
-                      href={probe?.installHint?.docsUrl ?? 'https://open-slide.dev/docs'}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      {t(locale, 'output.workspace.docsLink')}
-                    </Button>
-                  </Tooltip>
                 </Space>
               </>
             ) : status === 'crashed' ? (
