@@ -21,7 +21,14 @@
  *    app's own export (the editor's HTML + raster-image items are hidden);
  *  - the agent-connection badge → hidden (both the "connected" and "disconnected"
  *    copy; text match);
- *  - the version badge        → hidden.
+ *  - the version badge        → hidden;
+ *  - the third-party logo `<img>` in the sidebar/header brand lockup → hidden
+ *    (R10b; identity by `src` containing the brand, or by decorative-image +
+ *    header/aside/nav position — never a blanket `img{display:none}`);
+ *  - the version-update tooltip (`open-slide {version} is available`) → the
+ *    leading brand token is replaced, but ONLY inside a known chrome overlay
+ *    (`[data-slot="tooltip-content"]`) and only when the text STARTS with the
+ *    brand — a stray "contains" occurrence elsewhere is never touched.
  *
  * The reduction/reroute is done in-page with one coalesced MutationObserver + one
  * capture-phase click listener:
@@ -157,6 +164,10 @@ export const EDITOR_BRAND_TEXT_EN = 'Fatiao Slides'
  * Structural chrome elements that may carry the brand as a title / section
  * heading. Deliberately narrow: a stray `<span>open-slide</span>` in the page
  * body is never a candidate — only titles, headers, footers and rails are.
+ * NOTE (R10b): the gallery card title is an `<h3>` inside a `<Link>` (`<a>`),
+ * so it also matches the bare-heading arm here — the `a` entry in
+ * `BRAND_CONTENT_EXCLUDE_SELECTOR` is what keeps a slide literally named
+ * `open-slide` (card title) from being renamed. Card titles are content side.
  */
 export const BRAND_CHROME_SELECTOR =
   'h1,h2,h3,h4,h5,h6,[role="heading"],header,footer,aside,nav,[role="banner"],[role="contentinfo"]'
@@ -165,10 +176,11 @@ export const BRAND_CHROME_SELECTOR =
  * Slide / deck content the brand rewriter must never touch: the editor canvas
  * and the gallery card thumbnails (`[data-osd-canvas]`), per-element slide tags
  * (`[data-slide-loc]`), the inspector canvas, the exported-HTML page/stage
- * wrappers, and code samples.
+ * wrappers, code samples, and any `<a>` (gallery cards are links — a card title
+ * that happens to equal the brand is a user slide title, not chrome).
  */
 export const BRAND_CONTENT_EXCLUDE_SELECTOR =
-  '[data-osd-canvas],[data-slide-loc],[data-inspector-root],.os-page,.os-stage,pre,code,iframe'
+  '[data-osd-canvas],[data-slide-loc],[data-inspector-root],.os-page,.os-stage,pre,code,iframe,a'
 
 /**
  * App UI locale → the editor's locale id.
@@ -190,6 +202,38 @@ export function workspaceLocaleFor(appLocale: string | undefined | null): Worksp
 export function workspaceThemeFor(appTheme: string | undefined | null): WorkspaceTheme {
   return String(appTheme ?? '') === 'light' ? 'light' : 'dark'
 }
+
+/**
+ * The brand as a leading-token regex fragment: `open-slide` → `open[\s\-_]*slide`,
+ * so `open-slide`, `Open Slide` and `open_slide` all lead-match (see
+ * `buildBrandPrefixRewriterSource`). Built from `EDITOR_BRAND_TEXT` so a rename
+ * here cannot drift from the equality rewriter.
+ */
+export const EDITOR_BRAND_LEADING_PATTERN = String(EDITOR_BRAND_TEXT)
+  .trim()
+  .split(/[\s\-_]+/)
+  .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  .join('[\\s\\-_]*')
+
+/**
+ * Chrome overlay containers that live OUTSIDE the layout tree (portals), so the
+ * structural `BRAND_CHROME_SELECTOR` cannot reach them. The version-update
+ * tooltip is the only chrome string that carries the brand as a *prefix*
+ * (`open-slide {version} is available`), so the prefix rewriter is scoped to
+ * this selector — a general chrome text that merely CONTAINS the brand stays
+ * untouched (R10 boundary: `open-slide is a tool` must not be rewritten).
+ * Pinned: `@open-slide/core` 2.0.1 `app/components/ui/tooltip.tsx` sets
+ * `data-slot="tooltip-content"` on the popup.
+ */
+export const BRAND_OVERLAY_CHROME_SELECTOR = '[data-slot="tooltip-content"]'
+
+/**
+ * Header/rail positions where a decorative image is the brand lockup logo.
+ * Used only as a FALLBACK when the image identity (`src`) is inconclusive
+ * (e.g. the logo inlined as a data URI). Content images never live here.
+ */
+export const BRAND_LOGO_POSITION_SELECTOR =
+  'aside,header,nav,[role="banner"],[role="contentinfo"]'
 
 /**
  * App UI locale → the brand text the chrome should read. Chinese app UI uses
@@ -226,6 +270,9 @@ function ariaSelector(labels: readonly string[]): string {
  */
 export function editorChromeHideCss(): string {
   return (
+    // R10b: the sidebar/header brand lockup logo. Identity by src only — never a
+    // blanket `img` rule (card thumbnails / user images must survive).
+    `img[src*="${EDITOR_BRAND_TEXT}" i],` +
     `${ariaSelector(LANGUAGE_TOGGLE_ARIA_LABELS)},` +
     `${ariaSelector(THEME_TOGGLE_ARIA_LABELS)},` +
     `${ariaSelector(COPY_LINK_ARIA_LABELS)},` +
@@ -276,6 +323,82 @@ export function buildBrandRewriterSource(): string {
 }
 
 /**
+ * The page-side logo hider, emitted as JS source so the injected script and its
+ * selfcheck share ONE definition. Identity is decisive:
+ *   - `src` contains the brand (`/src/app/assets/open-slide.png`, the built
+ *     `assets/open-slide-<hash>.png`), separators/case-insensitive; OR
+ *   - a decorative image (`aria-hidden` / empty `alt`) sitting in a header /
+ *     aside / nav rail — the fallback for a data-URI-inlined logo.
+ * A content image (card thumbnail, user upload) satisfies neither and is left
+ * alone; there is deliberately NO blanket `img` rule.
+ */
+export function buildLogoHiderSource(): string {
+  return `function normFatiaoImageSrc(raw){
+  return String(raw == null ? '' : raw).replace(/[\\s\\-_.]+/g, '').toLowerCase();
+}
+function isFatiaoEditorLogo(img){
+  if (!img || !img.getAttribute) return false;
+  var BRAND = ${JSON.stringify(normalizeBrandText(EDITOR_BRAND_TEXT))};
+  var src = normFatiaoImageSrc(img.getAttribute('src'));
+  if (src && src.indexOf(BRAND) !== -1) return true;
+  var aria = img.getAttribute('aria-hidden');
+  var alt = img.getAttribute('alt');
+  var title = img.getAttribute('title');
+  var decorative = aria === 'true' || aria === '' || ((alt === '' || alt === null) && (title === null || title === ''));
+  if (!decorative) return false;
+  return !!(img.closest && img.closest(${JSON.stringify(BRAND_LOGO_POSITION_SELECTOR)}));
+}
+function hideFatiaoEditorLogos(root, hide){
+  if (!root || !root.querySelectorAll || typeof hide !== 'function') return 0;
+  var imgs = root.querySelectorAll('img');
+  var n = 0;
+  for (var i = 0; i < imgs.length; i++) { if (isFatiaoEditorLogo(imgs[i])) { hide(imgs[i]); n++; } }
+  return n;
+}`
+}
+
+/**
+ * The page-side brand *prefix* rewriter (R10b), emitted as JS source. Scoped to
+ * `BRAND_OVERLAY_CHROME_SELECTOR` only: the version-update tooltip is the one
+ * chrome string that carries the brand as a prefix (`open-slide {version} is
+ * available`), and it lives in a portal the structural chrome selector cannot
+ * reach. The match is anchored (`^open[\s\-_]*slide`) and boundary-checked, so
+ * `openslides` is not a match; only the leading brand token is replaced (the
+ * `{version}` remainder is preserved). A general chrome text that merely
+ * CONTAINS the brand is never a candidate — that boundary is R10's.
+ */
+export function buildBrandPrefixRewriterSource(): string {
+  return `function rewriteFatiaoBrandPrefix(root, replacement){
+  if (!root || !root.querySelectorAll) return;
+  var CONTENT = ${JSON.stringify(BRAND_CONTENT_EXCLUDE_SELECTOR)};
+  var OVERLAY = ${JSON.stringify(BRAND_OVERLAY_CHROME_SELECTOR)};
+  var LEADING = new RegExp('^' + ${JSON.stringify(EDITOR_BRAND_LEADING_PATTERN)}, 'i');
+  var hosts = root.querySelectorAll(OVERLAY);
+  for (var i = 0; i < hosts.length; i++) {
+    var host = hosts[i];
+    if (!host || !host.querySelectorAll) continue;
+    var scope = [host];
+    var kids = host.querySelectorAll('*');
+    for (var k = 0; k < kids.length; k++) scope.push(kids[k]);
+    for (var j = 0; j < scope.length; j++) {
+      var el = scope[j];
+      if (!el || !el.children || el.children.length) continue;
+      if (el.closest && el.closest(CONTENT)) continue;
+      var txt = el.textContent == null ? '' : String(el.textContent);
+      var m = txt.match(LEADING);
+      if (!m) continue;
+      var after = txt.charAt(m[0].length);
+      if (after && /[\\w]/.test(after)) continue;
+      var next = replacement + txt.slice(m[0].length);
+      var first = el.firstChild;
+      if (first && first.nodeType === 3 && !first.nextSibling) first.nodeValue = next;
+      else el.textContent = next;
+    }
+  }
+}`
+}
+
+/**
  * The page-side item classifier, emitted as JS source so the injected script and
  * its selfcheck share ONE definition. Given collapsed element text it returns:
  *   `{hide:true}`               for labels the app hides (agent badge, Copy link,
@@ -320,9 +443,11 @@ export function buildWorkspaceExportStateScript(state: WorkspaceExportState): st
  *  2. injects the hide/readiness stylesheet;
  *  3. (once) installs the chrome mask: MutationObserver that renames the
  *     third-party brand shown as a chrome title (see `buildBrandRewriterSource`),
- *     classifies menu / command items and hides or tags them, plus a capture
- *     click listener that reroutes the tagged PDF/PPTX items to the host through
- *     a console marker.
+ *     replaces the leading brand token in the version tooltip
+ *     (`buildBrandPrefixRewriterSource`), hides the brand lockup logo
+ *     (`buildLogoHiderSource`), classifies menu / command items and hides or
+ *     tags them, plus a capture click listener that reroutes the tagged
+ *     PDF/PPTX items to the host through a console marker.
  * Idempotent: after the reload the stored values match; the mask is installed
  * at most once per document (guarded on `window.__fatiaoEditorChrome`).
  */
@@ -338,6 +463,8 @@ export function buildWorkspaceLocaleScript(
   const css = JSON.stringify(editorChromeHideCss())
   const classifier = buildMenuItemClassifierSource()
   const brandRewriter = buildBrandRewriterSource()
+  const brandPrefixRewriter = buildBrandPrefixRewriterSource()
+  const logoHider = buildLogoHiderSource()
   const brandReplacement = JSON.stringify(brandReplacementFor(target))
   const scanSelector = JSON.stringify(EDITOR_MENU_SCAN_SELECTOR)
   const hiddenAttr = JSON.stringify(FATIAO_HIDDEN_ATTR)
@@ -363,6 +490,8 @@ export function buildWorkspaceLocaleScript(
   }
   ${classifier}
   ${brandRewriter}
+  ${brandPrefixRewriter}
+  ${logoHider}
   var BRAND_REPLACEMENT = ${brandReplacement};
   try {
     if (typeof window !== 'undefined' && !window.__fatiaoEditorChrome && typeof MutationObserver !== 'undefined') {
@@ -377,6 +506,8 @@ export function buildWorkspaceLocaleScript(
       var scan = function (root) {
         if (!root || !root.querySelectorAll) return;
         try { rewriteFatiaoBrand(root, BRAND_REPLACEMENT); } catch (e) {}
+        try { rewriteFatiaoBrandPrefix(root, BRAND_REPLACEMENT); } catch (e) {}
+        try { hideFatiaoEditorLogos(root, hide); } catch (e) {}
         var nodes = root.querySelectorAll(${scanSelector});
         for (var i = 0; i < nodes.length; i++) {
           var el = nodes[i];
