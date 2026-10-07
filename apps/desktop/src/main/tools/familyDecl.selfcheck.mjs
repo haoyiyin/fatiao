@@ -183,5 +183,19 @@ check('web: both risk network',
 check('no pack declares deck.* tools (slides skill removed)',
   Object.values(loaded).every((m) => ![...m.keys()].some((n) => n.startsWith('deck.'))))
 
+// deck family deleted from the registration layer too (not just the packs):
+// familyTools.ts must have no skill-owned family dir, no deck branch and no
+// deck namespace, and routineAllowlist must carry no deck.py whitelist.
+{
+  const familyTools = readFileSync(join(here, 'familyTools.ts'), 'utf8')
+  check('familyTools.ts has no SKILL_FAMILY_DIRS (deck family path deleted)',
+    !familyTools.includes('SKILL_FAMILY_DIRS'))
+  check('familyTools.ts has no deck family cap', !/['"]deck['"]/.test(familyTools))
+  check('familyTools.ts does not import a deck executor', !familyTools.includes('deckTools'))
+
+  const routine = readFileSync(join(here, '..', 'agent', 'routineAllowlist.ts'), 'utf8')
+  check('routineAllowlist.ts carries no deck reference', !/deck/i.test(routine))
+}
+
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 if (failed) process.exit(1)

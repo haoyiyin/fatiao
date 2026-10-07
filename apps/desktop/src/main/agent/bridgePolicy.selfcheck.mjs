@@ -95,6 +95,10 @@ check(evaluateTool(stage1) === 'allow', 'stage1 → allow')
 check(STAGE1_FREE_TOOLS.length === 7, 'STAGE1_FREE_TOOLS has 7 static free tools (skill/plugin/artifact; desktop families come from declarations)')
 check(STAGE2_GATED_TOOLS.length === 0, 'STAGE2_GATED_TOOLS is empty (families moved to capability gates)')
 check(STAGE3_GATED_TOOLS.length === 0, 'STAGE3_GATED_TOOLS is empty (families moved to capability gates)')
+check(
+  ![...STAGE1_FREE_TOOLS, ...STAGE2_GATED_TOOLS, ...STAGE3_GATED_TOOLS].some((n) => n.startsWith('deck.')),
+  'no retired deck.* tool in the static stage lists',
+)
 
 // ── No dataRoot → family set closed → fail-closed deny ──
 // A missing dataRoot never opens a capability; family names only exist when the

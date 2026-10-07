@@ -303,6 +303,7 @@ automationPing: () => Promise<unknown>
       close: (p: { sessionId: string; path: string }) => Promise<{ ok: boolean; value?: undefined; message?: string; fatiaoCode?: string }>
       getState: (p: { sessionId: string }) => Promise<{ ok: boolean; value?: WorkspaceState | null; message?: string; fatiaoCode?: string }>
       export: (p: { sessionId: string; root: string; format: 'pptx' | 'pdf' }) => Promise<{ ok: boolean; value?: { savedPath: string }; message?: string; fatiaoCode?: string }>
+      setLocale: (p: { locale: string }) => Promise<{ ok: boolean; value?: { locale: 'zh-CN' | 'en' }; message?: string; fatiaoCode?: string }>
       onState: (cb: (s: WorkspaceState) => void) => (() => void)
     }
   }

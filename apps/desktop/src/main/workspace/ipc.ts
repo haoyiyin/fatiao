@@ -47,6 +47,7 @@ import {
 import { decideOpen, slideRouteUrl } from './openRouting'
 import { openProjectTab, sameUrl } from './openTab'
 import { WORKSPACE_DOCUMENT_TITLE, buildWorkspaceTitleScript } from './workspaceTitle'
+import { buildWorkspaceLocaleScript, workspaceLocaleFor, type WorkspaceLocale } from './locale'
 import { defaultProbeDeps, probeToolchain } from './toolchain'
 import { registerWorkspaceQuitCleanup, workspaceRegistry, registryKey } from './registry'
 import { defaultDevServerDeps, type WorkspaceDevServer } from './devServer'
@@ -77,6 +78,19 @@ let getMainWindow: (() => BrowserWindow | null) | null = null
  * export key yet. Same string in `preload/index.ts`.
  */
 const WORKSPACE_EXPORT_CHANNEL = 'workspace:export'
+
+/** `workspace:setLocale` — the renderer pushes the app UI locale so the embedded
+ *  editor follows it. Spelled out for the same frozen-table reason as above;
+ *  the string is mirrored in `preload/index.ts` + `env.d.ts`.
+ */
+const WORKSPACE_SET_LOCALE_CHANNEL = 'workspace:setLocale'
+
+/**
+ * The editor locale the host seeds into every workspace tab. Starts at 'en'
+ * (the editor's own default); the renderer corrects it on boot via
+ * `workspace:setLocale`.
+ */
+let workspaceLocaleTarget: WorkspaceLocale = 'en'
 
 /** registryKey → the `browserViewHost` tab currently showing that project. */
 const tabByKey = new Map<string, string>()
@@ -161,6 +175,9 @@ function pinWorkspaceTabTitle(tabId: string): void {
   titlePinnedTabs.add(tabId)
   const apply = (): void => {
     void wc.executeJavaScript(buildWorkspaceTitleScript()).catch(() => undefined)
+    // Seed the editor language from the app UI language (and hide its own
+    // language switcher). Idempotent + reloads at most once, see ./locale.ts.
+    void wc.executeJavaScript(buildWorkspaceLocaleScript(workspaceLocaleTarget)).catch(() => undefined)
   }
   wc.on('did-finish-load', apply)
   wc.on('did-navigate-in-page', (_e, _url, isMainFrame) => {
@@ -171,6 +188,21 @@ function pinWorkspaceTabTitle(tabId: string): void {
     if (title !== WORKSPACE_DOCUMENT_TITLE) apply()
   })
   if (!wc.isLoading()) apply()
+}
+
+/**
+ * Push the app UI locale to every open workspace tab and remember it for tabs
+ * opened later. The injected script only reloads a tab whose stored locale
+ * actually changed, so a no-op language toggle costs nothing.
+ */
+function applyWorkspaceLocale(appLocale: string): WorkspaceLocale {
+  workspaceLocaleTarget = workspaceLocaleFor(appLocale)
+  for (const tabId of tabByKey.values()) {
+    const wc = getWebContents(tabId)
+    if (!wc) continue
+    void wc.executeJavaScript(buildWorkspaceLocaleScript(workspaceLocaleTarget)).catch(() => undefined)
+  }
+  return workspaceLocaleTarget
 }
 
 // ── Orchestration (shared by the IPC handler and L4's openWorkspace) ─────────
@@ -391,6 +423,7 @@ export function registerWorkspaceIpc(getWin: () => BrowserWindow | null): void {
     sessionId: z.string().min(1),
     path: z.string().min(1),
   })
+  const SetLocaleParams = z.object({ locale: z.string().min(1).max(35) })
 
   function trusted(e: Electron.IpcMainInvokeEvent): boolean {
     return isTrustedSender(e.senderFrame ?? e.sender, getMainWindow?.()?.webContents)
@@ -428,6 +461,20 @@ export function registerWorkspaceIpc(getWin: () => BrowserWindow | null): void {
       return failure(err instanceof Error ? err.message : String(err))
     }
   })
+
+  ipcMain.handle(
+    WORKSPACE_SET_LOCALE_CHANNEL,
+    async (e, params: unknown): Promise<Result<{ locale: WorkspaceLocale }>> => {
+      if (!trusted(e)) return failure('Untrusted sender')
+      try {
+        const parsed = SetLocaleParams.safeParse(params)
+        if (!parsed.success) return failure(formatZodError(parsed.error))
+        return success({ locale: applyWorkspaceLocale(parsed.data.locale) })
+      } catch (err) {
+        return failure(err instanceof Error ? err.message : String(err))
+      }
+    },
+  )
 
   ipcMain.handle(WORKSPACE_CHANNELS.getState, async (e, params: unknown): Promise<Result<WorkspaceState | null>> => {
     if (!trusted(e)) return failure('Untrusted sender')
