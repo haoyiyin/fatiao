@@ -18,6 +18,8 @@ const FACTORY_SLUGS = new Set([
   // work
   'fatiao-docs',
   'fatiao-sheets',
+  // slides: the open-slide workspace skill (renamed from the retired `open-slide` slug)
+  'fatiao-slides',
   'pdf',
   'ocr-and-documents',
   'document-to-action-items',

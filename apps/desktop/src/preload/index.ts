@@ -490,8 +490,9 @@ const api = {
     // `protocol.WORKSPACE_CHANNELS` table (not editable by this lane) has no export key.
     export: (p: { sessionId: string; root: string; format: 'pptx' | 'pdf' }): Promise<unknown> =>
       ipcRenderer.invoke('workspace:export', p),
-    // Seed the embedded editor's UI language from the app UI language.
-    setLocale: (p: { locale: string }): Promise<unknown> =>
+    // Seed the embedded editor's UI language + theme from the app appearance;
+    // already-open workspace tabs are re-seeded when either changes.
+    setLocale: (p: { locale: string; theme?: 'light' | 'dark' }): Promise<unknown> =>
       ipcRenderer.invoke('workspace:setLocale', p),
     onState: (cb: (s: unknown) => void): (() => void) => {
       const h = (_e: unknown, s: unknown) => cb(s)

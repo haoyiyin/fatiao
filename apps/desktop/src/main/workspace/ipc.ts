@@ -47,7 +47,7 @@ import {
 import { decideOpen, slideRouteUrl } from './openRouting'
 import { openProjectTab, sameUrl } from './openTab'
 import { WORKSPACE_DOCUMENT_TITLE, buildWorkspaceTitleScript } from './workspaceTitle'
-import { buildWorkspaceLocaleScript, workspaceLocaleFor, type WorkspaceLocale } from './locale'
+import { buildWorkspaceLocaleScript, workspaceLocaleFor, workspaceThemeFor, type WorkspaceLocale, type WorkspaceTheme } from './locale'
 import { defaultProbeDeps, probeToolchain } from './toolchain'
 import { registerWorkspaceQuitCleanup, workspaceRegistry, registryKey } from './registry'
 import { defaultDevServerDeps, type WorkspaceDevServer } from './devServer'
@@ -86,11 +86,12 @@ const WORKSPACE_EXPORT_CHANNEL = 'workspace:export'
 const WORKSPACE_SET_LOCALE_CHANNEL = 'workspace:setLocale'
 
 /**
- * The editor locale the host seeds into every workspace tab. Starts at 'en'
- * (the editor's own default); the renderer corrects it on boot via
- * `workspace:setLocale`.
+ * The editor appearance the host seeds into every workspace tab. Locale starts
+ * at 'en' (the editor's own default), theme at 'dark' (the app's backdrop); the
+ * renderer corrects both on boot via `workspace:setLocale`.
  */
 let workspaceLocaleTarget: WorkspaceLocale = 'en'
+let workspaceThemeTarget: WorkspaceTheme = 'dark'
 
 /** registryKey → the `browserViewHost` tab currently showing that project. */
 const tabByKey = new Map<string, string>()
@@ -175,9 +176,11 @@ function pinWorkspaceTabTitle(tabId: string): void {
   titlePinnedTabs.add(tabId)
   const apply = (): void => {
     void wc.executeJavaScript(buildWorkspaceTitleScript()).catch(() => undefined)
-    // Seed the editor language from the app UI language (and hide its own
-    // language switcher). Idempotent + reloads at most once, see ./locale.ts.
-    void wc.executeJavaScript(buildWorkspaceLocaleScript(workspaceLocaleTarget)).catch(() => undefined)
+    // Seed the editor language + theme from the app appearance (and hide the
+    // editor chrome the app owns). Idempotent + reloads at most once, see ./locale.ts.
+    void wc
+      .executeJavaScript(buildWorkspaceLocaleScript(workspaceLocaleTarget, workspaceThemeTarget))
+      .catch(() => undefined)
   }
   wc.on('did-finish-load', apply)
   wc.on('did-navigate-in-page', (_e, _url, isMainFrame) => {
@@ -191,18 +194,24 @@ function pinWorkspaceTabTitle(tabId: string): void {
 }
 
 /**
- * Push the app UI locale to every open workspace tab and remember it for tabs
- * opened later. The injected script only reloads a tab whose stored locale
- * actually changed, so a no-op language toggle costs nothing.
+ * Push the app appearance (locale, optional theme) to every open workspace tab
+ * and remember it for tabs opened later. The injected script only reloads a tab
+ * whose stored values actually changed, so a no-op toggle costs nothing.
  */
-function applyWorkspaceLocale(appLocale: string): WorkspaceLocale {
+function applyWorkspaceLocale(
+  appLocale: string,
+  appTheme?: string,
+): { locale: WorkspaceLocale; theme: WorkspaceTheme } {
   workspaceLocaleTarget = workspaceLocaleFor(appLocale)
+  if (appTheme !== undefined) workspaceThemeTarget = workspaceThemeFor(appTheme)
   for (const tabId of tabByKey.values()) {
     const wc = getWebContents(tabId)
     if (!wc) continue
-    void wc.executeJavaScript(buildWorkspaceLocaleScript(workspaceLocaleTarget)).catch(() => undefined)
+    void wc
+      .executeJavaScript(buildWorkspaceLocaleScript(workspaceLocaleTarget, workspaceThemeTarget))
+      .catch(() => undefined)
   }
-  return workspaceLocaleTarget
+  return { locale: workspaceLocaleTarget, theme: workspaceThemeTarget }
 }
 
 // ── Orchestration (shared by the IPC handler and L4's openWorkspace) ─────────
@@ -423,7 +432,10 @@ export function registerWorkspaceIpc(getWin: () => BrowserWindow | null): void {
     sessionId: z.string().min(1),
     path: z.string().min(1),
   })
-  const SetLocaleParams = z.object({ locale: z.string().min(1).max(35) })
+  const SetLocaleParams = z.object({
+    locale: z.string().min(1).max(35),
+    theme: z.enum(['light', 'dark']).optional(),
+  })
 
   function trusted(e: Electron.IpcMainInvokeEvent): boolean {
     return isTrustedSender(e.senderFrame ?? e.sender, getMainWindow?.()?.webContents)
@@ -464,12 +476,12 @@ export function registerWorkspaceIpc(getWin: () => BrowserWindow | null): void {
 
   ipcMain.handle(
     WORKSPACE_SET_LOCALE_CHANNEL,
-    async (e, params: unknown): Promise<Result<{ locale: WorkspaceLocale }>> => {
+    async (e, params: unknown): Promise<Result<{ locale: WorkspaceLocale; theme: WorkspaceTheme }>> => {
       if (!trusted(e)) return failure('Untrusted sender')
       try {
         const parsed = SetLocaleParams.safeParse(params)
         if (!parsed.success) return failure(formatZodError(parsed.error))
-        return success({ locale: applyWorkspaceLocale(parsed.data.locale) })
+        return success(applyWorkspaceLocale(parsed.data.locale, parsed.data.theme))
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err))
       }

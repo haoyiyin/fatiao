@@ -80,15 +80,18 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     }
   }, [settings.theme])
 
-  // Push the app UI locale to the slides workspace so the embedded editor
-  // follows it (and any already-open workspace tab is re-seeded on change).
+  // Push the app UI locale + resolved theme to the slides workspace so the
+  // embedded editor follows them (and any already-open workspace tab is
+  // re-seeded on change).
   useEffect(() => {
     try {
-      void window.api.workspace.setLocale({ locale: settings.locale }).catch(() => undefined)
+      void window.api.workspace
+        .setLocale({ locale: settings.locale, theme: effectiveTheme })
+        .catch(() => undefined)
     } catch (err) {
       console.warn('[workspace] setLocale failed', err)
     }
-  }, [settings.locale])
+  }, [settings.locale, effectiveTheme])
 
   const setTheme = useCallback((theme: ThemeMode) => {
     setSettings((prev) => {

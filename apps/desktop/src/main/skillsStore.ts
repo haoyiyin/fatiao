@@ -1,4 +1,5 @@
 import { join, resolve, relative, isAbsolute, basename } from 'path'
+import { createHash } from 'crypto'
 import { capabilityEnabled, capabilityOwnerSlugs } from './pluginHost/capabilityRegistry'
 import {
   existsSync,
@@ -34,6 +35,8 @@ export const FACTORY_SKILLS: ReadonlyArray<string> = [
   // work
   'fatiao-docs',
   'fatiao-sheets',
+  // slides: the open-slide workspace skill (renamed from the retired `open-slide` slug)
+  'fatiao-slides',
   'pdf',
   'ocr-and-documents',
   'document-to-action-items',
@@ -94,6 +97,87 @@ function disabledPath(dataRoot: string): string {
 
 function uninstalledPath(dataRoot: string): string {
   return join(skillsRoot(dataRoot), 'uninstalled.json')
+}
+
+/**
+ * Digest record for bundled (factory) skills: slug → the source-tree digest we
+ * last seeded. Lives in the data dir (never in the bundle). `seedDefaultSkills`
+ * replaces a skill dir whose recorded digest no longer matches the bundle, so a
+ * renamed / re-cut factory skill actually refreshes on upgrade instead of
+ * staying stale forever (the old "SKILL.md exists → skip" behaviour).
+ */
+function factoryRecordPath(dataRoot: string): string {
+  return join(skillsRoot(dataRoot), '.factory.json')
+}
+
+function readFactoryRecord(dataRoot: string): Record<string, string> {
+  const p = factoryRecordPath(dataRoot)
+  if (!existsSync(p)) return {}
+  try {
+    const raw = JSON.parse(readFileSync(p, 'utf-8')) as unknown
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+    const out: Record<string, string> = {}
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (isSafeSlug(k) && typeof v === 'string' && v) out[k] = v
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function writeFactoryRecord(dataRoot: string, record: Record<string, string>): void {
+  const root = skillsRoot(dataRoot)
+  mkdirSync(root, { recursive: true })
+  writeFileSync(factoryRecordPath(dataRoot), JSON.stringify(record, null, 2), 'utf-8')
+}
+
+/**
+ * Content digest of a directory tree: sorted relative paths + file bytes.
+ * Deterministic across runs/machines; symlinks are skipped (the skill importer
+ * rejects them anyway). Read errors propagate — the caller only digests a tree
+ * that just came from the bundle.
+ */
+function digestTree(dir: string): string {
+  const hash = createHash('sha256')
+  const files: string[] = []
+  const stack: string[] = ['']
+  while (stack.length > 0) {
+    const rel = stack.pop()!
+    const abs = rel ? join(dir, rel) : dir
+    for (const name of readdirSync(abs)) {
+      const childRel = rel ? join(rel, name) : name
+      const childAbs = join(dir, childRel)
+      const st = lstatSync(childAbs)
+      if (st.isSymbolicLink()) continue
+      if (st.isDirectory()) stack.push(childRel)
+      else if (st.isFile()) files.push(childRel)
+    }
+  }
+  files.sort()
+  for (const f of files) {
+    hash.update(f)
+    hash.update('\0')
+    hash.update(readFileSync(join(dir, f)))
+    hash.update('\0')
+  }
+  return hash.digest('hex')
+}
+
+/** Locate a bundled skill dir: flat `<source>/<slug>` first, then legacy nested. */
+function findBundledSkillDir(source: string, slug: string): string | null {
+  const flat = join(source, slug)
+  if (existsSync(join(flat, 'SKILL.md'))) return flat
+  try {
+    for (const ent of readdirSync(source, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue
+      const cand = join(source, ent.name, slug)
+      if (existsSync(join(cand, 'SKILL.md'))) return cand
+    }
+  } catch {
+    // ignore
+  }
+  return null
 }
 
 function readUninstalled(dataRoot: string): Set<string> {
@@ -478,8 +562,11 @@ export function removeSkill(
 // older install. `removeSkill` deletes the copy AND writes the uninstalled
 // tombstone, so neither seed nor the workshop sync can revive it. Idempotent:
 // a second run finds no directory and does nothing.
+// The retired slug is the old brand name: installs that predate the rename keep
+// an `open-slide` dir, and it must be deleted + tombstoned so neither seed nor
+// the workshop sync brings it back.
 // ponytail: one hardcoded slug; grow into a list only when a second skill retires.
-const RETIRED_FACTORY_SKILLS = ['fatiao-slides'] as const
+const RETIRED_FACTORY_SKILLS = ['open-slide'] as const
 
 export function retireRemovedFactorySkills(dataRoot: string): void {
   const root = skillsRoot(dataRoot)
@@ -676,13 +763,18 @@ export function importSkillDir(
   }
 }
 
-export function seedDefaultSkills(dataRoot: string): void {
+export type SeedDefaultSkillsOpts = {
+  /** Test seam: use this bundle dir instead of walking for `resources/skills`. */
+  sourceDir?: string
+}
+
+export function seedDefaultSkills(dataRoot: string, opts: SeedDefaultSkillsOpts = {}): void {
   const root = skillsRoot(dataRoot)
   mkdirSync(root, { recursive: true })
   migrateLegacyCategoriesToFlat(dataRoot)
   retireRemovedFactorySkills(dataRoot)
 
-  const source = findSeedSource()
+  const source = opts.sourceDir ? resolve(opts.sourceDir) : findSeedSource()
   if (!source) {
     console.warn('[skills] seed: no bundled skills source found')
     return
@@ -690,42 +782,59 @@ export function seedDefaultSkills(dataRoot: string): void {
 
   // tombstone skip: removed skills must never be re-seeded
   const uninstalled = readUninstalled(dataRoot)
+  const record = readFactoryRecord(dataRoot)
+  let recordDirty = false
+
   for (const slug of FACTORY_SKILLS) {
     if (uninstalled.has(slug)) continue
-    const destDir = join(root, slug)
-    if (existsSync(join(destDir, 'SKILL.md'))) continue
 
-    // Try flat bundle first: source/<slug>/SKILL.md
-    let srcDir = join(source, slug)
-    let srcSkillMd = join(srcDir, 'SKILL.md')
-    if (!existsSync(srcSkillMd)) {
-      // Fallback: legacy nested categories — search one level deep
-      srcDir = ''
-      // Find slug under any legacy category subdir
-      try {
-        for (const ent of readdirSync(source, { withFileTypes: true })) {
-          if (!ent.isDirectory()) continue
-          const cand = join(source, ent.name, slug)
-          if (existsSync(join(cand, 'SKILL.md'))) {
-            srcDir = cand
-            srcSkillMd = join(cand, 'SKILL.md')
-            break
-          }
-        }
-      } catch {
-        // ignore
-      }
-      if (!srcDir) {
-        console.warn('[skills] seed: missing', slug)
-        continue
-      }
-    }
-
-    if (!existsSync(srcSkillMd)) {
-      console.warn('[skills] seed: missing', srcSkillMd)
+    const srcDir = findBundledSkillDir(source, slug)
+    if (!srcDir) {
+      console.warn('[skills] seed: missing', slug)
       continue
     }
 
-    copySkillTree(srcDir, destDir)
+    // Everything per-slug is best-effort: one bad bundle dir must not stop the rest.
+    try {
+      const digest = digestTree(srcDir)
+      const destDir = join(root, slug)
+      const hasDest = existsSync(join(destDir, 'SKILL.md'))
+
+      // Up to date: the recorded digest is the bundle's current content — leave the
+      // on-disk copy alone (also lets a user's local edits survive until the bundle
+      // itself changes).
+      if (hasDest && record[slug] === digest) continue
+
+      // Fresh install, or the bundle content changed since we last seeded (a rename
+      // re-cut, an edit, …) → replace the whole dir so upgrade users get the new one.
+      // Park the old copy first: a failed copy must not leave the user with nothing.
+      const parked = hasDest ? `${destDir}.bak-seed-${process.pid}` : null
+      if (parked && existsSync(parked)) rmSync(parked, { recursive: true, force: true })
+      if (parked) renameSync(destDir, parked)
+      try {
+        copySkillTree(srcDir, destDir)
+      } catch (err) {
+        rmSync(destDir, { recursive: true, force: true })
+        if (parked && existsSync(parked)) {
+          try {
+            renameSync(parked, destDir)
+          } catch {
+            // best-effort restore
+          }
+        }
+        throw err
+      }
+      if (parked && existsSync(parked)) rmSync(parked, { recursive: true, force: true })
+
+      if (record[slug] !== digest) {
+        record[slug] = digest
+        recordDirty = true
+      }
+    } catch (err) {
+      console.warn('[skills] seed: failed to refresh', slug, err instanceof Error ? err.message : err)
+    }
   }
+
+  if (recordDirty) writeFactoryRecord(dataRoot, record)
 }
+
