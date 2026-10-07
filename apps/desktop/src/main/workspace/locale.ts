@@ -143,6 +143,34 @@ export const VERSION_BADGE_SELECTOR =
   'div[class~="justify-between"][class~="tabular-nums"] > :first-child'
 
 /**
+ * The third-party product name the manager chrome prints as plain text
+ * (`t.home.appTitle` in all four editor locales → the sidebar `<h1>` and the
+ * mobile home-shell `<h1>`). The host renames it to the app brand in place.
+ */
+export const EDITOR_BRAND_TEXT = 'open-slide'
+
+/** App-brand replacement per workspace locale (see `brandReplacementFor`). */
+export const EDITOR_BRAND_TEXT_ZH = '发条幻灯片'
+export const EDITOR_BRAND_TEXT_EN = 'Fatiao Slides'
+
+/**
+ * Structural chrome elements that may carry the brand as a title / section
+ * heading. Deliberately narrow: a stray `<span>open-slide</span>` in the page
+ * body is never a candidate — only titles, headers, footers and rails are.
+ */
+export const BRAND_CHROME_SELECTOR =
+  'h1,h2,h3,h4,h5,h6,[role="heading"],header,footer,aside,nav,[role="banner"],[role="contentinfo"]'
+
+/**
+ * Slide / deck content the brand rewriter must never touch: the editor canvas
+ * and the gallery card thumbnails (`[data-osd-canvas]`), per-element slide tags
+ * (`[data-slide-loc]`), the inspector canvas, the exported-HTML page/stage
+ * wrappers, and code samples.
+ */
+export const BRAND_CONTENT_EXCLUDE_SELECTOR =
+  '[data-osd-canvas],[data-slide-loc],[data-inspector-root],.os-page,.os-stage,pre,code,iframe'
+
+/**
  * App UI locale → the editor's locale id.
  *   zh / zh-CN / zh-hant / zh-Hant / zh_*  → 'zh-CN'
  *   everything else (en/ja/ko/es/ru/vi/ar/…) → 'en'
@@ -163,6 +191,31 @@ export function workspaceThemeFor(appTheme: string | undefined | null): Workspac
   return String(appTheme ?? '') === 'light' ? 'light' : 'dark'
 }
 
+/**
+ * App UI locale → the brand text the chrome should read. Chinese app UI uses
+ * the Chinese product name; every other locale falls back to the English one.
+ */
+export function brandReplacementFor(locale: WorkspaceLocale): string {
+  return locale === 'zh-CN' ? EDITOR_BRAND_TEXT_ZH : EDITOR_BRAND_TEXT_EN
+}
+
+/**
+ * Normalize a candidate text for the brand comparison: drop every whitespace /
+ * hyphen / underscore run and lowercase, so `open-slide`, `open slide`,
+ * `Open_Slide` and `OPENSLIDE` all collapse to the same key. Used by both the
+ * injected script and the selfcheck (see `buildBrandRewriterSource`).
+ */
+export function normalizeBrandText(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/[\s\-_]+/g, '')
+    .toLowerCase()
+}
+
+/** True when `raw` (whitespace/hyphen/case-insensitively) EQUALS the brand. */
+export function isEditorBrandText(raw: unknown): boolean {
+  return normalizeBrandText(raw) === normalizeBrandText(EDITOR_BRAND_TEXT)
+}
+
 function ariaSelector(labels: readonly string[]): string {
   return labels.map((label) => `button[aria-label="${label}"]`).join(',')
 }
@@ -181,6 +234,45 @@ export function editorChromeHideCss(): string {
     `html:not([${FATIAO_EXPORT_STATE_ATTR}="ready"]) [${FATIAO_EXPORT_ITEM_ATTR}]` +
     `{opacity:.45;pointer-events:none;cursor:default;}`
   )
+}
+
+/**
+ * The page-side brand rewriter, emitted as JS source so the injected script and
+ * its selfcheck share ONE definition. Renames the third-party product name that
+ * the manager chrome prints as plain text (`t.home.appTitle` → the sidebar and
+ * home-shell `<h1>` titles) to the app's own brand. Deliberately narrow:
+ *   - only structural chrome (headings / header / footer / aside / nav) is a
+ *     candidate — a stray `<span>open-slide</span>` in the page body is not;
+ *   - only an element whose OWN text (whitespace/hyphen/case insensitive)
+ *     EQUALS the brand is rewritten — "open-slide is great" is not;
+ *   - an element with element children is skipped (its own text is not its full
+ *     text), so no nested structure is ever flattened;
+ *   - slide content (`[data-osd-canvas]`, `[data-slide-loc]`, `.os-page`,
+ *     `.os-stage`, `pre`, `code`, `iframe`) is excluded at every level.
+ * The text node is updated in place (no wrapper element), so a second run is a
+ * no-op: the text no longer equals the brand.
+ */
+export function buildBrandRewriterSource(): string {
+  return `function rewriteFatiaoBrand(root, replacement){
+  if (!root || !root.querySelectorAll) return;
+  var CONTENT = ${JSON.stringify(BRAND_CONTENT_EXCLUDE_SELECTOR)};
+  var CHROME = ${JSON.stringify(BRAND_CHROME_SELECTOR)};
+  var BRAND = ${JSON.stringify(normalizeBrandText(EDITOR_BRAND_TEXT))};
+  var norm = function (raw) {
+    return String(raw == null ? '' : raw).replace(/[\\s\\-_]+/g, '').toLowerCase();
+  };
+  var hosts = root.querySelectorAll(CHROME);
+  for (var i = 0; i < hosts.length; i++) {
+    var el = hosts[i];
+    if (!el) continue;
+    if (el.closest && el.closest(CONTENT)) continue;
+    if (el.children && el.children.length) continue;
+    if (norm(el.textContent) !== BRAND) continue;
+    var first = el.firstChild;
+    if (first && first.nodeType === 3 && !first.nextSibling) first.nodeValue = replacement;
+    else el.textContent = replacement;
+  }
+}`
 }
 
 /**
@@ -226,9 +318,11 @@ export function buildWorkspaceExportStateScript(state: WorkspaceExportState): st
  *  1. writes the app locale and — because the editor reads it at module init —
  *     also the app theme, reloading ONCE when either stored value had to change;
  *  2. injects the hide/readiness stylesheet;
- *  3. (once) installs the chrome mask: MutationObserver that classifies menu /
- *     command items and hides or tags them, plus a capture click listener that
- *     reroutes the tagged PDF/PPTX items to the host through a console marker.
+ *  3. (once) installs the chrome mask: MutationObserver that renames the
+ *     third-party brand shown as a chrome title (see `buildBrandRewriterSource`),
+ *     classifies menu / command items and hides or tags them, plus a capture
+ *     click listener that reroutes the tagged PDF/PPTX items to the host through
+ *     a console marker.
  * Idempotent: after the reload the stored values match; the mask is installed
  * at most once per document (guarded on `window.__fatiaoEditorChrome`).
  */
@@ -243,6 +337,8 @@ export function buildWorkspaceLocaleScript(
   const styleId = JSON.stringify(EDITOR_CHROME_HIDE_STYLE_ID)
   const css = JSON.stringify(editorChromeHideCss())
   const classifier = buildMenuItemClassifierSource()
+  const brandRewriter = buildBrandRewriterSource()
+  const brandReplacement = JSON.stringify(brandReplacementFor(target))
   const scanSelector = JSON.stringify(EDITOR_MENU_SCAN_SELECTOR)
   const hiddenAttr = JSON.stringify(FATIAO_HIDDEN_ATTR)
   const itemAttr = JSON.stringify(FATIAO_EXPORT_ITEM_ATTR)
@@ -266,6 +362,8 @@ export function buildWorkspaceLocaleScript(
     (document.head || document.documentElement).appendChild(s);
   }
   ${classifier}
+  ${brandRewriter}
+  var BRAND_REPLACEMENT = ${brandReplacement};
   try {
     if (typeof window !== 'undefined' && !window.__fatiaoEditorChrome && typeof MutationObserver !== 'undefined') {
       window.__fatiaoEditorChrome = true;
@@ -278,6 +376,7 @@ export function buildWorkspaceLocaleScript(
       };
       var scan = function (root) {
         if (!root || !root.querySelectorAll) return;
+        try { rewriteFatiaoBrand(root, BRAND_REPLACEMENT); } catch (e) {}
         var nodes = root.querySelectorAll(${scanSelector});
         for (var i = 0; i < nodes.length; i++) {
           var el = nodes[i];
@@ -304,7 +403,7 @@ export function buildWorkspaceLocaleScript(
         else setTimeout(run, 0);
       };
       var mo = new MutationObserver(schedule);
-      mo.observe(document.documentElement, { childList: true, subtree: true });
+      mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
       document.addEventListener('click', function (e) {
         var t = e.target;
         var el = t && t.closest ? t.closest('[' + ITEM + ']') : null;

@@ -30,7 +30,16 @@ const {
   buildWorkspaceLocaleScript,
   buildWorkspaceExportStateScript,
   buildMenuItemClassifierSource,
+  buildBrandRewriterSource,
+  brandReplacementFor,
+  normalizeBrandText,
+  isEditorBrandText,
   editorChromeHideCss,
+  EDITOR_BRAND_TEXT,
+  EDITOR_BRAND_TEXT_ZH,
+  EDITOR_BRAND_TEXT_EN,
+  BRAND_CHROME_SELECTOR,
+  BRAND_CONTENT_EXCLUDE_SELECTOR,
   EDITOR_LOCALE_STORAGE_KEY,
   EDITOR_THEME_STORAGE_KEY,
   EDITOR_MENU_SCAN_SELECTOR,
@@ -348,6 +357,118 @@ function runScript(script, seed = {}) {
 }
 
 assert.ok(editorChromeHideCss().length > 0)
+
+// ── D) brand rewrite: chrome renamed / content untouched / idempotent ────────
+{
+  // Pure predicates (shared with the injected script's source).
+  check('brand: exact match (en)', isEditorBrandText('open-slide'))
+  check('brand: case-insensitive', isEditorBrandText('Open-Slide'))
+  check('brand: space form', isEditorBrandText('open slide'))
+  check('brand: underscore form', isEditorBrandText('OPEN_SLIDE'))
+  check('brand: surrounding whitespace', isEditorBrandText('  open-slide  '))
+  check('brand: contains-only is NOT a match', !isEditorBrandText('open-slide is great'))
+  check('brand: prefix is NOT a match', !isEditorBrandText('openslides'))
+  check('brand: empty is NOT a match', !isEditorBrandText(''))
+  check('brand normalize strips separators', normalizeBrandText('Open_Slide') === 'openslide')
+  check(
+    'brand replacement follows the locale',
+    brandReplacementFor('zh-CN') === EDITOR_BRAND_TEXT_ZH &&
+      brandReplacementFor('en') === EDITOR_BRAND_TEXT_EN,
+  )
+  check('brand chrome selector targets headings/header/footer/aside/nav', /h1/.test(BRAND_CHROME_SELECTOR) && /aside/.test(BRAND_CHROME_SELECTOR))
+  check(
+    'brand content selector excludes canvas/slide-loc/os-page/os-stage/pre/code',
+    ['data-osd-canvas', 'data-slide-loc', '.os-page', '.os-stage', 'pre', 'code'].every((s) =>
+      BRAND_CONTENT_EXCLUDE_SELECTOR.includes(s),
+    ),
+  )
+
+  const makeEl = (tag, text, opts = {}) => {
+    const tn = { nodeType: 3, nodeValue: text, nextSibling: null }
+    const children = opts.children || []
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      style: {},
+      children,
+      childNodes: children.length ? children : [tn],
+      firstChild: children.length ? children[0] : tn,
+      _content: opts.content === true,
+      _parent: opts.parent || null,
+      closest() {
+        let n = el
+        while (n) {
+          if (n._content) return n
+          n = n._parent
+        }
+        return null
+      },
+      get textContent() {
+        return el.childNodes.map((c) => (c.nodeType === 3 ? c.nodeValue : c.textContent || '')).join('')
+      },
+      set textContent(v) {
+        const next = { nodeType: 3, nodeValue: v, nextSibling: null }
+        el.childNodes = [next]
+        el.children = []
+        el.firstChild = next
+      },
+    }
+    return el
+  }
+
+  /** Fresh graph per run, so the two-language cases do not share state. */
+  function buildChrome() {
+    const sidebarH1 = makeEl('h1', EDITOR_BRAND_TEXT)
+    const spacedH1 = makeEl('h1', '  Open Slide  ')
+    const containsHeader = makeEl('header', 'open-slide is a tool')
+    const bodySpan = makeEl('span', EDITOR_BRAND_TEXT)
+    const page = makeEl('div', '', { content: true })
+    const contentH1 = makeEl('h1', EDITOR_BRAND_TEXT, { parent: page })
+    const canvas = makeEl('div', '', { content: true })
+    const canvasH1 = makeEl('h1', EDITOR_BRAND_TEXT, { parent: canvas })
+    const chrome = [sidebarH1, spacedH1, containsHeader, contentH1, canvasH1]
+    let created = 0
+    const root = {
+      querySelectorAll: (sel) => (sel.includes('h1') ? chrome : []),
+      createElement: () => {
+        created++
+        return { nodeType: 1, id: '', set textContent(_v) {} }
+      },
+    }
+    return { root, chrome, sidebarH1, spacedH1, containsHeader, bodySpan, contentH1, canvasH1, createdCount: () => created }
+  }
+
+  const rewrite = new Function(`${buildBrandRewriterSource()}; return rewriteFatiaoBrand;`)()
+
+  const zh = buildChrome()
+  rewrite(zh.root, EDITOR_BRAND_TEXT_ZH)
+  check('brand(zh): sidebar h1 renamed', zh.sidebarH1.textContent === EDITOR_BRAND_TEXT_ZH)
+  check('brand(zh): whitespace/hyphen-insensitive h1 renamed', zh.spacedH1.textContent === EDITOR_BRAND_TEXT_ZH)
+  check('brand(zh): contains-only header untouched', zh.containsHeader.textContent === 'open-slide is a tool')
+  check('brand(zh): slide-canvas content untouched', zh.contentH1.textContent === EDITOR_BRAND_TEXT)
+  check('brand(zh): card-thumbnail content untouched', zh.canvasH1.textContent === EDITOR_BRAND_TEXT)
+  check('brand(zh): non-chrome span untouched', zh.bodySpan.textContent === EDITOR_BRAND_TEXT)
+  check('brand: never creates elements', zh.createdCount() === 0)
+
+  // Idempotence: a second pass changes nothing and keeps the SAME text node.
+  const keptNode = zh.sidebarH1.firstChild
+  rewrite(zh.root, EDITOR_BRAND_TEXT_ZH)
+  check('brand: second pass is a no-op', keptNode.nodeValue === EDITOR_BRAND_TEXT_ZH && zh.sidebarH1.firstChild === keptNode)
+  check('brand: second pass creates no elements', zh.createdCount() === 0)
+
+  const en = buildChrome()
+  rewrite(en.root, EDITOR_BRAND_TEXT_EN)
+  check('brand(en): sidebar h1 renamed to the English brand', en.sidebarH1.textContent === EDITOR_BRAND_TEXT_EN)
+  check('brand(en): content still untouched', en.contentH1.textContent === EDITOR_BRAND_TEXT)
+
+  // Wiring: the injected script carries the rewriter + the locale replacement.
+  const zhScript = buildWorkspaceLocaleScript('zh-CN', 'dark')
+  const enScript = buildWorkspaceLocaleScript('en', 'dark')
+  check('script wires the brand rewriter', zhScript.includes('rewriteFatiaoBrand(root, BRAND_REPLACEMENT)'))
+  check('script carries the zh brand replacement', zhScript.includes(JSON.stringify(EDITOR_BRAND_TEXT_ZH)))
+  check('script carries the en brand replacement', enScript.includes(JSON.stringify(EDITOR_BRAND_TEXT_EN)))
+  check('script observes characterData (re-assert after in-place text edits)', zhScript.includes('characterData: true'))
+}
 
 // ── C) source guard: ipc.ts + renderer ──────────────────────────────────────
 {
