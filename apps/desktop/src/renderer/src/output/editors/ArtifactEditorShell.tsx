@@ -69,8 +69,8 @@ function looksLikeSlidesProjectPath(sourcePath: string | undefined): boolean {
  *
  * The AUTHORITATIVE project criterion (`protocol.findProjectRoot` over the real filesystem) runs in
  * the MAIN process inside `workspace:open`; this component just asks once and renders the shell with
- * the resolved root. A toolchain miss still renders `WorkspacePanel` — that component shows the L1
- * install guidance from its own `workspace:probe` (so a no-Node machine gets the readable steps).
+ * the resolved root. A toolchain miss still renders `WorkspacePanel` — that component shows the
+ * "Node.js needed — ask the Agent to install it" notice from its own `workspace:probe`.
  */
 function ProjectWorkspacePanel({ sourcePath }: { sourcePath: string }): JSX.Element {
   const { store, dispatch } = useSession()
