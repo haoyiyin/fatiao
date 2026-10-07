@@ -5,7 +5,7 @@ import { isBackgroundSessionId } from './sessionCap'
 import { projectSessionView } from '@fatiao/shared'
 import { attachArtifactsHeuristic, uniqueArtifactIds } from './sessionHistory'
 import { dedupeSessionRows } from './sessionAdopt'
-import { mergeWorkspaceMirror } from './workspaceMirror'
+import { applyWorkspaceState, mergeWorkspaceMirror } from './workspaceMirror'
 import { t } from '../i18n/i18n'
 
 const uuid = (): string => {
@@ -803,26 +803,20 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           }
         }),
       }
-    case 'ui/updateWorkspaceState':
-      return {
-        ...state,
-        sessions: state.sessions.map((s) => {
-          if (s.id !== action.sessionId) return s
-          const prev = s.workspaces ?? {}
-          const prior = prev[action.root]
-          if (!prior && action.status === undefined) return s
-          const next = {
-            ...prev,
-            [action.root]: mergeWorkspaceMirror(prior, {
-              tabId: action.tabId,
-              status: action.status,
-              port: action.port,
-              url: action.url,
-            }),
-          }
-          return { ...s, workspaces: next }
-        }),
-      }
+    case 'ui/updateWorkspaceState': {
+      // Idempotence gate (see mergeWorkspaceMirror): when a push does not change any
+      // session's mirror, `applyWorkspaceState` hands back the SAME map and we hand
+      // back the SAME state object. React bails out, so a duplicate push costs zero
+      // renders and cannot re-fire the effect that issued the IPC.
+      const sessions = state.sessions.map((s) => {
+        if (s.id !== action.sessionId) return s
+        const next = applyWorkspaceState(s.workspaces, action)
+        if (next === s.workspaces) return s
+        return { ...s, workspaces: next }
+      })
+      const unchanged = sessions.every((s, i) => s === state.sessions[i])
+      return unchanged ? state : { ...state, sessions }
+    }
     case 'ui/closeArtifact': {
       // 关闭 tab：从 openedArtifactIds 移除；若是当前激活项则按 workspaceTabOrder 切到相邻项
       return {

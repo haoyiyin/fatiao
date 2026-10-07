@@ -76,6 +76,11 @@ function ProjectWorkspacePanel({ sourcePath }: { sourcePath: string }): JSX.Elem
   const { store, dispatch } = useSession()
   const sessionId = store.activeSessionId
   const [root, setRoot] = useState<string>(sourcePath)
+  // Same reason as WorkspacePanel: `dispatch` is a new identity each render and
+  // must not be an effect dep — here it would re-issue `workspace:open` (which
+  // pushes a fresh `starting` state) on every push, closing an IPC-tight loop.
+  const dispatchRef = useRef(dispatch)
+  dispatchRef.current = dispatch
   useEffect(() => {
     if (!sessionId) return
     let cancelled = false
@@ -88,7 +93,7 @@ function ProjectWorkspacePanel({ sourcePath }: { sourcePath: string }): JSX.Elem
         // the REPORTED port + url can arrive while this panel is still subscribed under
         // `sourcePath` and be filtered out. Without this the panel keeps the requested port and
         // no url (real-machine E2E, 2026-10-07).
-        dispatch({
+        dispatchRef.current({
           type: 'ui/updateWorkspaceState',
           sessionId,
           root: res.value.root,
@@ -102,7 +107,7 @@ function ProjectWorkspacePanel({ sourcePath }: { sourcePath: string }): JSX.Elem
     return () => {
       cancelled = true
     }
-  }, [sessionId, sourcePath, dispatch])
+  }, [sessionId, sourcePath])
   return <WorkspacePanel root={root} />
 }
 
