@@ -56,6 +56,8 @@ const {
   THEME_TOGGLE_ARIA_LABELS,
   COPY_LINK_ARIA_LABELS,
   DOWNLOAD_ARIA_LABELS,
+  DOWNLOAD_TRIGGER_DISPLAY,
+  buildDownloadTriggerShowerSource,
   AGENT_BADGE_LABELS,
   EXPORT_HTML_LABELS,
   EXPORT_IMAGE_LABELS,
@@ -178,6 +180,20 @@ function runScript(script, seed = {}) {
     const needle = ['aria-label=', String.fromCharCode(92), '"', label, String.fromCharCode(92), '"'].join('')
     check(`download trigger "${label}" is NOT hidden (⬇ trigger stays visible)`, !script.includes(needle))
   }
+  // R13: not being in the hide stylesheet is not enough — the third-party
+  // `hidden md:inline-flex` class hides the trigger whenever the workspace panel
+  // is narrower than `md` (768px), which is the normal case. The script therefore
+  // force-shows it by its exact labels; the shower is scoped to aria-label ONLY.
+  check('R13: script wires the ⬇ trigger shower', script.includes('showFatiaoDownloadTriggers(root,'))
+  check(
+    'R13: script carries the exact download label list',
+    script.includes(JSON.stringify(DOWNLOAD_ARIA_LABELS)),
+  )
+  const shower = buildDownloadTriggerShowerSource()
+  check(
+    'R13: shower matches by aria-label only (no container / class rule)',
+    shower.includes(`querySelectorAll('button[aria-label]')`) && !/\[class/.test(shower),
+  )
 
   // R7: readiness gate + hidden-item stylesheet.
   check('css hides tagged chrome elements', css.includes(`[${FATIAO_HIDDEN_ATTR}]{display:none !important;}`))
@@ -820,14 +836,17 @@ assert.ok(editorChromeHideCss().length > 0)
   check('R10b: script carries the logo position selector', wScript.includes(JSON.stringify(BRAND_LOGO_POSITION_SELECTOR)))
 }
 
-// ── F) R11b per-locale chrome visibility (real language-pack values) ──────────
+// ── F) R13 per-locale chrome visibility (real language-pack values) ───────────
 // Every value below is copied verbatim from the pinned @open-slide/core@2.0.1
 // locale pack (src/locale/{en,ja,zh-cn,zh-tw}.ts). For each locale we build a DOM
-// carrying that locale's real chrome (aria controls + menu-item texts), run the
-// REAL injected script, and assert: the ⬇ trigger stays VISIBLE; the opened menu
-// keeps exactly PDF + PPTX; HTML / image / Copy-link / agent badge / language /
-// theme / version are not visible — aria controls via the emitted stylesheet
-// selectors, menu items via the classifier's hide verdict.
+// carrying that locale's real chrome (aria controls + menu-item texts), start the
+// ⬇ trigger in the state the third-party `hidden md:inline-flex` class produces
+// on a narrow workspace panel (`display:none`), run the REAL injected script, and
+// assert: the trigger is force-shown (VISIBLE); the opened menu keeps exactly
+// PDF + PPTX; HTML / image / Copy-link / agent badge / language / theme / version
+// are not visible — aria controls via the emitted stylesheet selectors, menu items
+// via the classifier's hide verdict. An unrelated hidden control must stay hidden
+// (the manager page has its own toolbar; the shower must not un-hide it).
 {
   const LOCALES = [
     {
@@ -909,8 +928,14 @@ assert.ok(editorChromeHideCss().length > 0)
     const langBtn = makeEl('button', { aria: locale.langAria[0] })
     const langShortBtn = makeEl('button', { aria: locale.langAria[1] })
     const downloadBtn = makeEl('button', { aria: locale.download })
+    // Simulate the third-party `hidden md:inline-flex` class on a narrow panel.
+    downloadBtn.style.display = 'none'
     const copyBtn = makeEl('button', { aria: locale.copyLink })
-    const nodes = [agent[0], agent[1], htmlItem, imageItem, pdfItem, pptxItem, copyItem, themeBtn, themeShortBtn, langBtn, langShortBtn, downloadBtn, copyBtn]
+    // A non-editor control hidden by its own page (e.g. the manager toolbar) must
+    // survive the shower untouched.
+    const otherBtn = makeEl('button', { aria: 'More actions' })
+    otherBtn.style.display = 'none'
+    const nodes = [agent[0], agent[1], htmlItem, imageItem, pdfItem, pptxItem, copyItem, themeBtn, themeShortBtn, langBtn, langShortBtn, downloadBtn, copyBtn, otherBtn]
 
     let styleText = ''
     const htmlAttrs = new Map()
@@ -921,6 +946,8 @@ assert.ok(editorChromeHideCss().length > 0)
       },
       querySelectorAll: (sel) => {
         if (sel === EDITOR_MENU_SCAN_SELECTOR) return nodes
+        // R13: the trigger shower queries every labelled button.
+        if (sel === 'button[aria-label]') return [downloadBtn, otherBtn, copyBtn, themeBtn, themeShortBtn, langBtn, langShortBtn]
         return [] // separators, img, brand chrome/overlay: nothing to match here
       },
       getElementById: () => null,
@@ -962,8 +989,10 @@ assert.ok(editorChromeHideCss().length > 0)
     return {
       themeAria: locale.themeAria.every(ariaHidden),
       langAria: locale.langAria.every(ariaHidden),
-      // R11b: the trigger is visible iff its aria-label is NOT in the hide CSS.
-      downloadVisible: !ariaHidden(locale.download),
+      // R13: behavioral, not constant-level — the trigger STARTS hidden (the
+      // class state) and must be force-shown VISIBLE by the injected script.
+      downloadVisible: downloadBtn.style.display === DOWNLOAD_TRIGGER_DISPLAY,
+      managerUntouched: otherBtn.style.display === 'none',
       copyLinkAria: ariaHidden(locale.copyLink),
       copyLinkItem: hid(copyItem),
       agent: agent.every(hid),
@@ -980,7 +1009,8 @@ assert.ok(editorChromeHideCss().length > 0)
   for (const locale of LOCALES) {
     const r = probeLocale(locale, css)
     const tag = locale.id
-    check(`R11b ${tag}: download trigger exists and is visible`, r.downloadVisible)
+    check(`R13 ${tag}: download trigger starts hidden and is force-shown (visible)`, r.downloadVisible)
+    check(`R13 ${tag}: unrelated hidden control stays hidden (manager safe)`, r.managerUntouched)
     check(`R11b ${tag}: theme toggle (aria + short label) hidden`, r.themeAria)
     check(`R11b ${tag}: language toggle (aria + short label) hidden`, r.langAria)
     check(`R11b ${tag}: copy-link hidden (aria trigger + menu item)`, r.copyLinkAria && r.copyLinkItem)
@@ -1006,15 +1036,32 @@ assert.ok(editorChromeHideCss().length > 0)
 
   // Negative control (real mutation, restored): drop the zh-CN HTML item label and
   // require the probe to catch the leak — the classifier is built from the list,
-  // so the HTML item stops being hidden.
-  const zhHtmlIdx = EXPORT_HTML_LABELS.indexOf('导出为 HTML')
-  check('R11b: zh-CN HTML label is in the list before the negative control', zhHtmlIdx !== -1)
-  const [removedHtml] = EXPORT_HTML_LABELS.splice(zhHtmlIdx, 1)
-  const brokenHtml = probeLocale(LOCALES[1], editorChromeHideCss())
-  check('R11b negative: removing zh-CN “导出为 HTML” leaks the HTML item (probe catches it)', brokenHtml.html === false)
-  EXPORT_HTML_LABELS.splice(zhHtmlIdx, 0, removedHtml)
-  const restoredHtml = probeLocale(LOCALES[1], editorChromeHideCss())
-  check('R11b negative restored: zh-CN HTML back → item hidden again', restoredHtml.html === true)
+  // so the HTML item stops being hidden. Run for EVERY locale so a locale that
+  // silently loses its label fails its own assertion.
+  for (const locale of LOCALES) {
+    const idx = EXPORT_HTML_LABELS.indexOf(locale.html)
+    check(`R13 ${locale.id}: HTML label is in the list before the negative control`, idx !== -1)
+    const [removed] = EXPORT_HTML_LABELS.splice(idx, 1)
+    const brokenHtml = probeLocale(locale, editorChromeHideCss())
+    check(
+      `R13 negative ${locale.id}: removing “${locale.html}” leaks the HTML item (probe catches it)`,
+      brokenHtml.html === false,
+    )
+    EXPORT_HTML_LABELS.splice(idx, 0, removed)
+    const restoredHtml = probeLocale(locale, editorChromeHideCss())
+    check(`R13 negative restored ${locale.id}: HTML item hidden again`, restoredHtml.html === true)
+  }
+
+  // Negative control (real mutation, restored): drop the zh-CN download label —
+  // the shower is built from the same list, so the trigger would stay hidden.
+  const zhDlIdx = DOWNLOAD_ARIA_LABELS.indexOf('下载')
+  check('R13: zh-CN download label is in the list before the negative control', zhDlIdx !== -1)
+  const [removedDl] = DOWNLOAD_ARIA_LABELS.splice(zhDlIdx, 1)
+  const brokenDl = probeLocale(LOCALES[1], editorChromeHideCss())
+  check('R13 negative: removing zh-CN “下载” leaves the trigger hidden (probe catches it)', brokenDl.downloadVisible === false)
+  DOWNLOAD_ARIA_LABELS.splice(zhDlIdx, 0, removedDl)
+  const restoredDl = probeLocale(LOCALES[1], editorChromeHideCss())
+  check('R13 negative restored: zh-CN “下载” back → trigger force-shown again', restoredDl.downloadVisible === true)
 }
 
 console.log(`\nworkspace/locale.selfcheck: ${failed === 0 ? 'ALL PASSED' : failed + ' FAILED'}`)
