@@ -137,8 +137,8 @@ export type ProbeResult = {
 // (output.workspace.*); these are the non-localized anchors.
 export const WORKSPACE_DOCS_URL = 'https://open-slide.dev/docs'
 export const NODE_DOWNLOAD_URL = 'https://nodejs.org/'
-/** Must match the skill worktree (RULING R3: resources/skills/open-slide). */
-export const SLIDES_SKILL_SLUG = 'open-slide'
+/** Must match the skill worktree (RULING R3: resources/skills/fatiao-slides). */
+export const SLIDES_SKILL_SLUG = 'fatiao-slides'
 
 // ── WorkspaceState (frozen shape, PLAN §2) ──────────────────────────────────
 export type WorkspaceStatus =

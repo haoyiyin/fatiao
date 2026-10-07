@@ -131,6 +131,17 @@ if (duplicated.length > 0) {
   )
 }
 
+// ── 3. deck family retired — its static path must stay gone ──
+// The slides skill and the 9 deck.* tools were removed (lane L5). A deck.*
+// name reappearing in the static bridge list would resurrect a dead family.
+const deckNames = staticNames.filter((name) => name.startsWith('deck.'))
+check(
+  deckNames.length === 0,
+  deckNames.length === 0
+    ? 'no retired deck.* tool in the static bridge list'
+    : `retired deck.* tool re-added to the static bridge list: ${deckNames.join(', ')}`,
+)
+
 // ── summary ──
 if (failed > 0) {
   console.error(`\n${failed} FAILED`)

@@ -4,11 +4,11 @@
  *   node apps/desktop/src/main/skillsRetire.selfcheck.mjs
  *
  * Locks the one-shot retirement of factory skills that were removed from the
- * catalog (lane L5: `fatiao-slides`). A leftover copy from an older install
- * must be DELETED and TOMBSTONED by `retireRemovedFactorySkills` (which routes
- * through `removeSkill`), and the second call must be a no-op. Negative
- * control: the same fixture WITHOUT the retirement call keeps the directory and
- * writes no tombstone.
+ * catalog (lane L5: the old-brand `open-slide` slug). A leftover copy from an
+ * older install must be DELETED and TOMBSTONED by `retireRemovedFactorySkills`
+ * (which routes through `removeSkill`), and the second call must be a no-op.
+ * Negative control: the same fixture WITHOUT the retirement call keeps the
+ * directory and writes no tombstone.
  */
 import { mkdtempSync, mkdirSync, readFileSync, existsSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -42,12 +42,12 @@ function check(label, cond) {
   }
 }
 
-const SLUG = 'fatiao-slides'
+const SLUG = 'open-slide'
 const root = mkdtempSync(join(tmpdir(), 'skills-retire-'))
 try {
   const skillDir = join(skillsRoot(root), SLUG)
   mkdirSync(skillDir, { recursive: true })
-  writeFileSync(join(skillDir, 'SKILL.md'), '---\nname: fatiao-slides\ndescription: x\n---\nbody\n')
+  writeFileSync(join(skillDir, 'SKILL.md'), '---\nname: open-slide\ndescription: x\n---\nbody\n')
 
   check('fixture: skill dir exists before retirement', existsSync(join(skillDir, 'SKILL.md')))
   check('fixture: no tombstone before retirement', !readUninstalledSkillSlugs(root).has(SLUG))
@@ -70,7 +70,7 @@ try {
   try {
     const cDir = join(skillsRoot(control), SLUG)
     mkdirSync(cDir, { recursive: true })
-    writeFileSync(join(cDir, 'SKILL.md'), '---\nname: fatiao-slides\ndescription: x\n---\nbody\n')
+    writeFileSync(join(cDir, 'SKILL.md'), '---\nname: open-slide\ndescription: x\n---\nbody\n')
     check('negative control: no call → dir stays', existsSync(join(cDir, 'SKILL.md')))
     check(
       'negative control: no call → no tombstone',

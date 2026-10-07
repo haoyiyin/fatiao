@@ -44,6 +44,10 @@ check('source references the toolchain notice body via i18n', src.includes("t(lo
 check('source references the toolchain notice heading via i18n', src.includes("t(locale, 'output.workspace.missingToolchain'"))
 check('source references the retry label via i18n', src.includes("t(locale, 'output.workspace.retry'"))
 check('source routes status pills through workspaceStatusKey()', /workspaceStatusKey\(status\)/.test(src))
+check(
+  'source gates the status address + pill on showsWorkspaceStatusText (R7)',
+  /showStatusText &&/.test(src) && /showsWorkspaceStatusText\(status\)/.test(src),
+)
 check('source references the restart label via i18n', src.includes("t(locale, 'output.workspace.restart'"))
 // R1: the panel must not surface the third-party brand or its docs URL, and must
 // not hand the user a copy-paste install command list (the Agent installs it).
@@ -97,6 +101,7 @@ function evalFn(name) {
 
 const showsInstallGuidance = evalFn('showsInstallGuidance')
 const showsStatusSurface = evalFn('showsStatusSurface')
+const showsWorkspaceStatusText = evalFn('showsWorkspaceStatusText')
 const workspaceRootBasename = evalFn('workspaceRootBasename')
 
 // ── B) pure behaviour: which statuses show the install guidance ─────────────
@@ -113,6 +118,19 @@ const workspaceRootBasename = evalFn('workspaceRootBasename')
   check('crashed shows a blocking surface', showsStatusSurface('crashed') === true)
   check('unavailable shows a blocking surface', showsStatusSurface('unavailable') === true)
   check('ready does NOT show a blocking surface', showsStatusSurface('ready') === false)
+}
+
+// ── B2) R7: normal state must NOT render the address / status pill ───────────
+{
+  check('ready ⇒ NO status address / pill text', showsWorkspaceStatusText('ready') === false)
+  check('starting ⇒ status text kept', showsWorkspaceStatusText('starting') === true)
+  check('crashed ⇒ status text kept', showsWorkspaceStatusText('crashed') === true)
+  check('unavailable ⇒ status text kept', showsWorkspaceStatusText('unavailable') === true)
+  check('probing ⇒ status text kept', showsWorkspaceStatusText('probing') === true)
+  check('stopped ⇒ status text kept', showsWorkspaceStatusText('stopped') === true)
+  // The failure surfaces still render their message (self-rescue copy).
+  check('crashed surface still prints the URL', src.includes('{mirror?.url ?? \'\'}'))
+  check('unavailable surface still prints the toolchain notice', src.includes('missingToolchainBody'))
 }
 
 // ── C) pure behaviour: project-dir basename ─────────────────────────────────

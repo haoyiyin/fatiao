@@ -63,6 +63,17 @@ ok(notices.includes('licenses/'), 'THIRD_PARTY_NOTICES documents the bundled not
   ok(notices.includes('0BSD') && notices.includes('Apache-2.0'), 'THIRD_PARTY_NOTICES carries the 0BSD / Apache-2.0 texts')
 }
 
+// open-slide (MIT): the embedded Slides workspace engine. The About entry and
+// the root notice must agree, and the copyright line must survive.
+{
+  const os = OPEN_SOURCE_NOTICES.find((i) => i.name === 'open-slide')
+  ok(!!os, 'open-slide is listed on the About page')
+  ok(os.license === 'MIT', `open-slide carries the MIT licence (got ${os && os.license})`)
+  ok(/open-slide/.test(notices), 'THIRD_PARTY_NOTICES names open-slide')
+  ok(/Yiwei Ho/.test(notices), 'THIRD_PARTY_NOTICES carries the open-slide copyright line')
+  ok(/@open-slide\/cli/.test(os.note) && /@open-slide\/core/.test(os.note), 'the About note names the installed open-slide packages')
+}
+
 // 上限守卫：关于页是一屏清单，条目失控增长会挤掉其他设置项
 ok(OPEN_SOURCE_NOTICES.length <= 40, `notice list stays bounded (${OPEN_SOURCE_NOTICES.length} <= 40)`)
 
