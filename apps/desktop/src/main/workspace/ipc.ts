@@ -277,10 +277,18 @@ export async function openWorkspace(
       // Re-derive the route on every ready push so a restart with a new port keeps the deck open
       // instead of dropping back to the gallery.
       const nextUrl = state.status === 'ready' && state.url ? slideRouteUrl(state.url, jailAbs) : undefined
-      if (boundTab && nextUrl && !sameUrl(urlByKey.get(key), nextUrl)) {
-        // Restart with a new port: navigate, never recreate the tab.
-        void browserViewHost.navigateTab(boundTab, nextUrl)
-        urlByKey.set(key, nextUrl)
+      if (boundTab && nextUrl) {
+        if (sameUrl(urlByKey.get(key), nextUrl)) {
+          // Same server URL ready again — a slide-rescan restart (bug F5) or a crash recovery.
+          // The page still holds the OLD startup-built slide index, so reload it in place to
+          // re-fetch the regenerated `virtual:open-slide/slides` and actually render a slide that
+          // was imported while the server was running.
+          browserViewHost.reloadTab(boundTab)
+        } else {
+          // Restart with a new port: navigate, never recreate the tab.
+          void browserViewHost.navigateTab(boundTab, nextUrl)
+          urlByKey.set(key, nextUrl)
+        }
       }
       sendState({ ...state, ...(boundTab ? { tabId: boundTab } : {}) })
     })

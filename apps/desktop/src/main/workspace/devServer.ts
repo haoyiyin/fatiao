@@ -42,6 +42,7 @@ import {
   type WorkspaceStatus,
 } from './protocol'
 import { probeToolchain } from './toolchain'
+import { SlideIndexWatcher, defaultSlideWatchDeps, type SlideSetChange } from './slideWatch'
 
 // ── Timing constants (overridable) ──────────────────────────────────────────
 export const DEFAULT_START_TIMEOUT_MS = 60_000
@@ -108,6 +109,13 @@ export type DevServerDeps = {
   env?: NodeJS.ProcessEnv
   /** Windows-only whole-tree kill; defaults to `taskkill /pid <pid> /T /F`. */
   taskkill?: (pid: number) => void
+  /**
+   * Build a watcher for a project's `slides/` set. When the set of slide ids
+   * changes (a slide imported/deleted while the server runs) the manager
+   * restarts the server so open-slide re-scans its index (bug F5). Optional so
+   * the pure selfcheck runs without a real fs watcher.
+   */
+  createSlideWatcher?: (root: string) => SlideIndexWatcher
   warn?: (message: string) => void
   startTimeoutMs?: number
   restartBackoffMs?: number
@@ -180,6 +188,7 @@ export function defaultDevServerDeps(over: Partial<DevServerDeps> = {}): DevServ
         stdio: 'ignore',
       })
     },
+    createSlideWatcher: (root) => new SlideIndexWatcher(root, defaultSlideWatchDeps()),
     warn: (message) => console.warn(message),
   }
   return { ...base, ...over }
@@ -303,6 +312,11 @@ export class WorkspaceDevServer {
   private sentSignals: string[] = []
   private stderrTail = ''
 
+  private slideWatcher: SlideIndexWatcher | null = null
+  private refreshing: Promise<Result<WorkspaceState>> | null = null
+  private pendingRefresh = false
+  private disposed = false
+
   private readonly listeners = new Set<(s: WorkspaceState) => void>()
 
   constructor(opts: WorkspaceDevServerOptions) {
@@ -353,6 +367,10 @@ export class WorkspaceDevServer {
   private beginStart(root: string): Promise<Result<WorkspaceState>> {
     const run = this.doStart(root).finally(() => {
       if (this.pendingStart === run) this.pendingStart = null
+      if (this.pendingRefresh && !this.refreshing && !this.disposed) {
+        this.pendingRefresh = false
+        void this.refreshIndex()
+      }
     })
     this.pendingStart = run
     return run
@@ -365,6 +383,73 @@ export class WorkspaceDevServer {
     const root = this.root || this.lastRootHint
     if (!root) return this.fail(WorkspaceErrorCode.SPAWN_FAILED, 'no root to retry')
     return this.start(root)
+  }
+
+  /**
+   * Slide set changed on disk (a slide was imported/deleted while the server
+   * runs) — restart the child so open-slide rebuilds its startup-built index.
+   * Deliberate, so it never counts toward the crash-restart budget, and it is
+   * merged: a request while a refresh is in flight (or while the server is
+   * still starting) queues exactly one follow-up restart, never a storm.
+   */
+  refreshIndex(): Promise<Result<WorkspaceState>> {
+    if (this.disposed || !this.root) return Promise.resolve({ ok: true, value: this.getState() })
+    if (this.refreshing) {
+      this.pendingRefresh = true
+      return this.refreshing
+    }
+    const run = (async (): Promise<Result<WorkspaceState>> => {
+      const inFlight = this.pendingStart
+      if (inFlight) {
+        try {
+          await inFlight
+        } catch {
+          // The original start already reported its own failure; refresh may still recover it.
+        }
+      }
+      let last: Result<WorkspaceState> = { ok: true, value: this.getState() }
+      do {
+        this.pendingRefresh = false
+        if (this.disposed || !this.root || !this.child) break
+        await this.stop()
+        if (this.disposed || !this.root) break
+        last = await this.beginStart(this.root)
+      } while (this.pendingRefresh)
+      return last
+    })()
+    this.refreshing = run.finally(() => {
+      this.refreshing = null
+    })
+    return this.refreshing
+  }
+
+  /** Stop the server AND release the slide watcher (registry drop / quit). */
+  async dispose(): Promise<void> {
+    this.disposed = true
+    await this.stop()
+    this.slideWatcher?.close()
+    this.slideWatcher = null
+  }
+
+  private ensureSlideWatcher(): void {
+    if (this.slideWatcher || this.disposed || !this.root || !this.deps.createSlideWatcher) return
+    const watcher = this.deps.createSlideWatcher(this.root)
+    watcher.onChange((change) => this.onSlideSetChanged(change))
+    watcher.start()
+    this.slideWatcher = watcher
+  }
+
+  private onSlideSetChanged(_change: SlideSetChange): void {
+    if (this.disposed) return
+    if (this.status === 'ready') {
+      void this.refreshIndex()
+      return
+    }
+    if (this.status === 'starting' || this.status === 'probing') {
+      // Merge: no second start mid-flight; `beginStart` re-checks this flag once
+      // the in-flight start settles (and `refreshIndex` re-checks it per loop).
+      this.pendingRefresh = true
+    }
   }
 
   async stop(): Promise<Result<WorkspaceState>> {
@@ -412,6 +497,7 @@ export class WorkspaceDevServer {
     this.stderrTail = ''
     this.url = undefined
     this.lastError = undefined
+    this.ensureSlideWatcher()
 
     // (1) probe first — never spawn on a missing toolchain.
     this.setStatus('probing')

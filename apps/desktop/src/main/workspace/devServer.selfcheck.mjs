@@ -29,7 +29,10 @@
  *   8  four terminal exit paths each kill at most once
  *   9  probe-fail → 'unavailable' + TOOLCHAIN_MISSING + ZERO spawns
  *   10 start timeout → SPAWN_FAILED + child killed
- *   11 explicit-stop exit does NOT restart
+ * 11 explicit-stop exit does NOT restart
+ *   12 slide-scan (F5): slide SET change → exactly one deliberate restart, no crash budget
+ *   13 slide-scan merge: changes during start / mid-refresh collapse into ONE follow-up restart
+ *   14 dispose() closes the slide watcher (registry drop)
  */
 import { registerHooks } from 'node:module'
 import { EventEmitter } from 'node:events'
@@ -131,6 +134,28 @@ class FakeChild extends EventEmitter {
     this.stderr.setEncoding = () => {}
   }
   kill() {}
+}
+
+/** Fake slide watcher: records start/close, lets the test fire set changes. */
+function makeFakeWatcher() {
+  const listeners = []
+  return {
+    started: 0,
+    closed: 0,
+    start() {
+      this.started++
+    },
+    close() {
+      this.closed++
+    },
+    onChange(cb) {
+      listeners.push(cb)
+      return () => {}
+    },
+    emit(change) {
+      for (const cb of listeners) cb(change)
+    },
+  }
 }
 
 function buildHarness(over = {}) {
@@ -263,6 +288,16 @@ function falsify(rule, h) {
         const ch = s(c, a, o)
         if (n++ === 0) h.spawns.push({ cmd: c, args: [...a], opts: o, child: new FakeChild(888888) })
         return ch
+      }
+      break
+    }
+    case 'r12':
+    case 'r13': {
+      // The feature under test is "slide set change → restart the server". Mutating it away at
+      // runtime (a no-op refreshIndex) is the negative control: r12/r13's spawn-count
+      // assertions must then fail (see the `FATIAO_L2_NEGCTL=r12` red run in the report).
+      WorkspaceDevServer.prototype.refreshIndex = async function () {
+        return { ok: true, value: this.getState() }
       }
       break
     }
@@ -613,6 +648,7 @@ function emitLocal(child, port) {
   assert(typeof d.setTimer === 'function', 'defaults: setTimer')
   assert(typeof d.clearTimer === 'function', 'defaults: clearTimer')
   assert(typeof d.existsSync === 'function', 'defaults: existsSync')
+  assert(typeof d.createSlideWatcher === 'function', 'defaults: createSlideWatcher (bug F5 slide rescan)')
   assert(typeof d.probe === 'function', 'defaults: probe')
   const probe = await d.probe()
   assert(probe && typeof probe.ok === 'boolean', 'defaults: probe() resolves a real ProbeResult (L1 probeToolchain)')
@@ -657,6 +693,102 @@ function emitLocal(child, port) {
   eq('env', h3.clock.pending()[0].ms, DEFAULT_START_TIMEOUT_MS)
   h3.clock.advance(DEFAULT_START_TIMEOUT_MS)
   await p3
+}
+
+// ── Rule 12: slide SET change → ONE deliberate restart (bug F5) ─────────────
+  rule('r12')
+{
+  const watchers = []
+  const h = harness({
+    createSlideWatcher: () => {
+      const w = makeFakeWatcher()
+      watchers.push(w)
+      return w
+    },
+  })
+  const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 's12' })
+  const p = srv.start('/proj')
+  await flush()
+  emitLocal(h.spawns[0].child, 5173)
+  await p
+  eq('r12', watchers.length, 1)
+  eq('r12', watchers[0].started, 1)
+  // A slide appeared: the watcher fires once; the manager must restart the child.
+  watchers[0].emit({ added: ['x1-sample'], removed: [] })
+  await flush(8)
+  eq('r12', h.spawns.length, 1) // still stopping (grace not elapsed) — no premature spawn
+  h.clock.advance(STOP_GRACE_MS)
+  await flush(8)
+  eq('r12', h.spawns.length, 2) // exactly one deliberate restart
+  emitLocal(h.spawns[1].child, 5173)
+  await flush(8)
+  eq('r12', srv.getState().status, 'ready')
+  eq('r12', h.kills.filter((k) => k.signal === 'SIGTERM').length, 1) // SIGTERM, not a crash
+  // A deliberate refresh must NOT consume the crash-restart budget.
+  eq('r12', srv.getState().restarts, 0)
+}
+
+// ── Rule 13: mid-start / mid-refresh changes merge into ONE follow-up ───────
+  rule('r13')
+{
+  const watchers = []
+  const h = harness({
+    createSlideWatcher: () => {
+      const w = makeFakeWatcher()
+      watchers.push(w)
+      return w
+    },
+  })
+  const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 's13' })
+  const p = srv.start('/proj')
+  await flush()
+  emitLocal(h.spawns[0].child, 5173)
+  await p
+  watchers[0].emit({ added: ['a'], removed: [] })
+  await flush(8)
+  h.clock.advance(STOP_GRACE_MS)
+  await flush(8)
+  eq('r13', h.spawns.length, 2) // refresh #1 is now STARTING
+  watchers[0].emit({ added: ['b'], removed: [] }) // change DURING starting
+  await flush(8)
+  eq('r13', h.spawns.length, 2) // merged — no second concurrent spawn
+  emitLocal(h.spawns[1].child, 5173) // refresh #1 finishes
+  await flush(8)
+  h.clock.advance(STOP_GRACE_MS)
+  await flush(8)
+  eq('r13', h.spawns.length, 3) // exactly one merged follow-up, not two
+  emitLocal(h.spawns[2].child, 5173)
+  await flush(8)
+  eq('r13', srv.getState().status, 'ready')
+  eq('r13', watchers.length, 1) // watcher reused across restarts, never recreated
+}
+
+// ── Rule 14: dispose() closes the watcher ───────────────────────────────────
+  rule('r14')
+{
+  const watchers = []
+  const h = harness({
+    createSlideWatcher: () => {
+      const w = makeFakeWatcher()
+      watchers.push(w)
+      return w
+    },
+  })
+  const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 's14' })
+  const p = srv.start('/proj')
+  await flush()
+  emitLocal(h.spawns[0].child, 5173)
+  await p
+  const dp = srv.dispose()
+  await flush()
+  h.clock.advance(STOP_GRACE_MS)
+  await dp
+  eq('r14', watchers[0].closed, 1)
+  eq('r14', srv.getState().status, 'stopped')
+  // A change after dispose must not spawn anything.
+  watchers[0].emit({ added: ['late'], removed: [] })
+  await flush(8)
+  eq('r14', h.spawns.length, 1)
 }
 
 console.log('\ndevServer.selfcheck: all passed')
