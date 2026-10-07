@@ -17,10 +17,21 @@
  *    URL that only resolves on this machine), and its menu/command-palette twins
  *    are hidden by text match (they are `DropdownMenuItem` / `cmdk-item`, i.e.
  *    they carry NO aria-label — see the fragility note below);
- *  - the Download (⬇) trigger → KEPT VISIBLE in every locale (R11b reverts the
- *    R11 "hide the trigger" mistake). The app hides only the HTML + raster-image
- *    items INSIDE the menu it opens, and reroutes PDF/PPTX — so the reduced menu
- *    has exactly two entries (PDF, PPTX) while the trigger itself stays clickable;
+ *  - the Download (⬇) trigger → KEPT VISIBLE in every locale (R11b reverted the
+ *    R11 "hide the trigger" mistake; R13 made it actually visible at the panel
+ *    widths the app uses). The app hides only the HTML + raster-image items
+ *    INSIDE the menu it opens, and reroutes PDF/PPTX — so the reduced menu has
+ *    exactly two entries (PDF, PPTX) while the trigger itself stays clickable.
+ *    WHY IT WENT MISSING (R13 root cause): the third-party trigger carries
+ *    Tailwind `hidden md:inline-flex` (slide.tsx). The workspace is a
+ *    WebContentsView sized to the OutputPanel, so its viewport is usually
+ *    NARROWER than Tailwind's `md` breakpoint (768px) — `hidden` then wins and
+ *    the trigger is `display:none` before any of our rules run. Nothing in the
+ *    hide stylesheet touched it (proved on a real editor @1280px). The injected
+ *    script therefore force-shows the trigger by its exact aria-label (inline
+ *    `display:inline-flex`, which outranks the utility class). Scoped to those
+ *    four labels only, so nothing else on the editor OR the manager page is
+ *    un-hidden;
  *  - the version badge        → hidden;
  *  - the agent-connection badge → hidden (both the "connected" and "disconnected"
  *    copy; text match);
@@ -148,12 +159,18 @@ export const THEME_TOGGLE_ARIA_LABELS = [
   'テーマ',
 ] as const
 export const COPY_LINK_ARIA_LABELS = ['Copy link', '复制链接', '複製連結', 'リンクをコピー'] as const
-// slide.download — the wide toolbar (⬇) trigger. KEPT VISIBLE in every locale:
-// the app hides only the HTML / raster-image items inside the menu it opens and
-// reroutes PDF / PPTX (R11b reverts R11's "hide the trigger" regression). This
-// list exists solely so the selfcheck can prove the trigger is NOT in the hide
-// stylesheet — never feed it to `editorChromeHideCss`.
+// slide.download — the wide toolbar (⬇) trigger. KEPT VISIBLE in every locale.
+// The app hides only the HTML / raster-image items inside the menu it opens and
+// reroutes PDF / PPTX (R11b reverted R11's "hide the trigger" regression). R13:
+// the trigger is not merely absent from the hide stylesheet — the injected script
+// force-shows it, because the third-party `hidden md:inline-flex` class leaves it
+// `display:none` while the workspace panel is narrower than `md` (768px). This
+// list is the ONLY surface `showFatiaoDownloadTriggers` matches, so manager-page
+// controls are never touched; never feed it to `editorChromeHideCss`.
 export const DOWNLOAD_ARIA_LABELS = ['Download', '下载', '下載', 'ダウンロード'] as const
+// The display the trigger must end up with. `inline-flex` matches the class the
+// third-party applies at `md`+, so the desktop layout is byte-identical there.
+export const DOWNLOAD_TRIGGER_DISPLAY = 'inline-flex'
 
 /** Text labels hidden by the MutationObserver (menu items + command items). */
 export const AGENT_BADGE_LABELS = [
@@ -436,6 +453,30 @@ export function buildBrandPrefixRewriterSource(): string {
 }
 
 /**
+ * The page-side trigger shower, emitted as JS source so the injected script and
+ * its selfcheck share ONE definition. Sets an INLINE `display` on the ⬇ trigger
+ * so the third-party `hidden md:inline-flex` utility (and any other class-level
+ * `display:none`) loses to it — this is what makes the trigger visible when the
+ * workspace viewport is narrower than the `md` breakpoint (R13). Matching is by
+ * the exact `aria-label` list, nothing else: no container rule, no blanket
+ * `[class~="hidden"]`, so unrelated hidden controls stay hidden.
+ */
+export function buildDownloadTriggerShowerSource(): string {
+  return `function showFatiaoDownloadTriggers(root, labels){
+  if (!root || !root.querySelectorAll || !labels || !labels.length) return 0;
+  var nodes = root.querySelectorAll('button[aria-label]');
+  var n = 0;
+  for (var i = 0; i < nodes.length; i++) {
+    var el = nodes[i];
+    if (!el || !el.getAttribute) continue;
+    if (labels.indexOf(el.getAttribute('aria-label')) === -1) continue;
+    try { if (el.style) el.style.display = ${JSON.stringify(DOWNLOAD_TRIGGER_DISPLAY)}; n++; } catch (e) {}
+  }
+  return n;
+}`
+}
+
+/**
  * The page-side item classifier, emitted as JS source so the injected script and
  * its selfcheck share ONE definition. Given collapsed element text it returns:
  *   `{hide:true}`               for labels the app hides (agent badge, Copy link,
@@ -499,6 +540,8 @@ export function buildWorkspaceLocaleScript(
   const styleId = JSON.stringify(EDITOR_CHROME_HIDE_STYLE_ID)
   const css = JSON.stringify(editorChromeHideCss())
   const classifier = buildMenuItemClassifierSource()
+  const downloadShower = buildDownloadTriggerShowerSource()
+  const downloadLabels = JSON.stringify(DOWNLOAD_ARIA_LABELS)
   const brandRewriter = buildBrandRewriterSource()
   const brandPrefixRewriter = buildBrandPrefixRewriterSource()
   const logoHider = buildLogoHiderSource()
@@ -526,6 +569,7 @@ export function buildWorkspaceLocaleScript(
     (document.head || document.documentElement).appendChild(s);
   }
   ${classifier}
+  ${downloadShower}
   ${brandRewriter}
   ${brandPrefixRewriter}
   ${logoHider}
@@ -553,6 +597,9 @@ export function buildWorkspaceLocaleScript(
           if (verdict.hide) hide(el);
           else if (verdict.export) tag(el, verdict.export);
         }
+        // R13: the third-party ⬇ trigger is hidden md:inline-flex; the workspace
+        // panel is usually narrower than md, so force it back on by exact label.
+        try { showFatiaoDownloadTriggers(root, ${downloadLabels}); } catch (e) {}
         var seps = root.querySelectorAll('[role="separator"],[cmdk-separator]');
         for (var j = 0; j < seps.length; j++) {
           var sep = seps[j];
