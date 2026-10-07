@@ -55,6 +55,7 @@ const {
   LANGUAGE_TOGGLE_ARIA_LABELS,
   THEME_TOGGLE_ARIA_LABELS,
   COPY_LINK_ARIA_LABELS,
+  DOWNLOAD_ARIA_LABELS,
   AGENT_BADGE_LABELS,
   EXPORT_HTML_LABELS,
   EXPORT_IMAGE_LABELS,
@@ -93,9 +94,10 @@ check('system (never passed) → dark', workspaceThemeFor('system') === 'dark')
 
 // The hide loops below iterate the exported lists, so an accidentally emptied
 // list would silently skip its checks — pin the sizes.
-check('language labels cover en + zh-CN', LANGUAGE_TOGGLE_ARIA_LABELS.length === 2)
-check('theme labels cover all 4 editor locales', THEME_TOGGLE_ARIA_LABELS.length === 4)
+check('language labels cover aria + short title for all 4 editor locales', LANGUAGE_TOGGLE_ARIA_LABELS.length === 8)
+check('theme labels cover aria + short title for all 4 editor locales', THEME_TOGGLE_ARIA_LABELS.length === 8)
 check('copy-link labels cover all 4 editor locales', COPY_LINK_ARIA_LABELS.length === 4)
+check('download labels cover all 4 editor locales', DOWNLOAD_ARIA_LABELS.length === 4)
 check('agent badge labels cover en + zh-CN + zh-TW + ja', AGENT_BADGE_LABELS.length === 8)
 check('HTML export labels cover all 4 editor locales', EXPORT_HTML_LABELS.length === 4)
 check('image-PPTX labels cover all 4 editor locales', EXPORT_IMAGE_LABELS.length === 4)
@@ -168,8 +170,14 @@ function runScript(script, seed = {}) {
   // R10b: brand lockup logo hidden by src identity, never by a blanket img rule.
   check('R10b: css hides the logo by src identity', css.includes(`img[src*="${EDITOR_BRAND_TEXT}" i]`))
   check('R10b: css has no blanket img hide rule', !/(^|,)\s*img\s*\{/.test(css) && !css.includes('img{display:none'))
-  // R7: the Download button is KEPT (its menu is rerouted), so no aria hide for it.
-  check('R7: the Download trigger is no longer hidden by aria-label', !css.includes('aria-label="Download"'))
+  // R11b reverts R11: the Download (⬇) trigger stays VISIBLE in every locale. The
+  // app hides only the HTML / image items INSIDE the menu it opens (classifier
+  // section below) and reroutes PDF / PPTX. The trigger aria-labels must NOT be
+  // in the hide stylesheet.
+  for (const label of DOWNLOAD_ARIA_LABELS) {
+    const needle = ['aria-label=', String.fromCharCode(92), '"', label, String.fromCharCode(92), '"'].join('')
+    check(`download trigger "${label}" is NOT hidden (⬇ trigger stays visible)`, !script.includes(needle))
+  }
 
   // R7: readiness gate + hidden-item stylesheet.
   check('css hides tagged chrome elements', css.includes(`[${FATIAO_HIDDEN_ATTR}]{display:none !important;}`))
@@ -810,6 +818,203 @@ assert.ok(editorChromeHideCss().length > 0)
   check('R10b: script wires the logo hider', wScript.includes('hideFatiaoEditorLogos(root, hide)'))
   check('R10b: script carries the overlay chrome selector', wScript.includes(JSON.stringify(BRAND_OVERLAY_CHROME_SELECTOR)))
   check('R10b: script carries the logo position selector', wScript.includes(JSON.stringify(BRAND_LOGO_POSITION_SELECTOR)))
+}
+
+// ── F) R11b per-locale chrome visibility (real language-pack values) ──────────
+// Every value below is copied verbatim from the pinned @open-slide/core@2.0.1
+// locale pack (src/locale/{en,ja,zh-cn,zh-tw}.ts). For each locale we build a DOM
+// carrying that locale's real chrome (aria controls + menu-item texts), run the
+// REAL injected script, and assert: the ⬇ trigger stays VISIBLE; the opened menu
+// keeps exactly PDF + PPTX; HTML / image / Copy-link / agent badge / language /
+// theme / version are not visible — aria controls via the emitted stylesheet
+// selectors, menu items via the classifier's hide verdict.
+{
+  const LOCALES = [
+    {
+      id: 'en',
+      // themeToggle.toggleAria / .title
+      themeAria: ['Toggle theme', 'Theme'],
+      // languageToggle.toggleAria / .title
+      langAria: ['Change language', 'Language'],
+      download: 'Download',
+      copyLink: 'Copy link',
+      agent: ['Agent connected', 'Agent disconnected'],
+      html: 'Export as HTML',
+      image: 'Export as image PPTX',
+      pdf: 'Export as PDF',
+      pptx: 'Export as PPTX',
+    },
+    {
+      id: 'zh-CN',
+      themeAria: ['切换主题', '主题'],
+      langAria: ['切换语言', '语言'],
+      download: '下载',
+      copyLink: '复制链接',
+      agent: ['Agent 已连接', 'Agent 已断开'],
+      html: '导出为 HTML',
+      image: '导出图片 PPTX',
+      pdf: '导出为 PDF',
+      pptx: '导出 PPTX',
+    },
+    {
+      id: 'zh-TW',
+      themeAria: ['切換主題', '主題'],
+      langAria: ['切換語言', '語言'],
+      download: '下載',
+      copyLink: '複製連結',
+      agent: ['Agent 已連線', 'Agent 已斷線'],
+      html: '匯出為 HTML',
+      image: '匯出圖片 PPTX',
+      pdf: '匯出為 PDF',
+      pptx: '匯出 PPTX',
+    },
+    {
+      id: 'ja',
+      themeAria: ['テーマを切り替え', 'テーマ'],
+      langAria: ['言語を切り替え', '言語'],
+      download: 'ダウンロード',
+      copyLink: 'リンクをコピー',
+      agent: ['エージェント接続中', 'エージェント切断'],
+      html: 'HTML として書き出し',
+      image: '画像 PPTX として書き出し',
+      pdf: 'PDF として書き出し',
+      pptx: 'PPTX として書き出し',
+    },
+  ]
+
+  const makeEl = (tag, { text = '', aria = null } = {}) => {
+    const attrs = new Map()
+    if (aria !== null) attrs.set('aria-label', aria)
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      textContent: text,
+      style: {},
+      setAttribute: (k, v) => attrs.set(String(k), String(v)),
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      closest: () => null,
+    }
+    return el
+  }
+
+  /** Run the real injected script on a page carrying one locale's chrome. */
+  function probeLocale(locale, hideCss) {
+    const agent = locale.agent.map((t) => makeEl('button', { text: t }))
+    const htmlItem = makeEl('div', { text: locale.html })
+    const imageItem = makeEl('div', { text: locale.image })
+    const pdfItem = makeEl('div', { text: locale.pdf })
+    const pptxItem = makeEl('div', { text: locale.pptx })
+    const copyItem = makeEl('div', { text: locale.copyLink })
+    const themeBtn = makeEl('button', { aria: locale.themeAria[0] })
+    const themeShortBtn = makeEl('button', { aria: locale.themeAria[1] })
+    const langBtn = makeEl('button', { aria: locale.langAria[0] })
+    const langShortBtn = makeEl('button', { aria: locale.langAria[1] })
+    const downloadBtn = makeEl('button', { aria: locale.download })
+    const copyBtn = makeEl('button', { aria: locale.copyLink })
+    const nodes = [agent[0], agent[1], htmlItem, imageItem, pdfItem, pptxItem, copyItem, themeBtn, themeShortBtn, langBtn, langShortBtn, downloadBtn, copyBtn]
+
+    let styleText = ''
+    const htmlAttrs = new Map()
+    const documentStub = {
+      documentElement: {
+        getAttribute: (k) => (htmlAttrs.has(k) ? htmlAttrs.get(k) : null),
+        setAttribute: (k, v) => htmlAttrs.set(k, v),
+      },
+      querySelectorAll: (sel) => {
+        if (sel === EDITOR_MENU_SCAN_SELECTOR) return nodes
+        return [] // separators, img, brand chrome/overlay: nothing to match here
+      },
+      getElementById: () => null,
+      createElement: () => ({
+        id: '',
+        set textContent(v) {
+          styleText = v
+        },
+      }),
+      head: { appendChild() {} },
+      addEventListener() {},
+      dispatchEvent() {},
+    }
+    const windowStub = { __fatiaoEditorChrome: false, requestAnimationFrame: (fn) => fn() }
+    class MO {
+      observe() {}
+    }
+    const localStorage = {
+      getItem: (k) => (k === EDITOR_LOCALE_STORAGE_KEY ? locale.id : 'dark'),
+      setItem: () => {},
+    }
+    // eslint-disable-next-line no-new-func
+    new Function(
+      'localStorage',
+      'location',
+      'document',
+      'window',
+      'MutationObserver',
+      'requestAnimationFrame',
+      'console',
+      'KeyboardEvent',
+      buildWorkspaceLocaleScript(locale.id, 'dark'),
+    )(localStorage, { reload() {} }, documentStub, windowStub, MO, windowStub.requestAnimationFrame, { log() {} }, class {})
+
+    // `hideCss` is what the injected script actually wrote into the <style> tag.
+    const ariaHidden = (label) => hideCss.includes(`button[aria-label="${label}"]`)
+    const hid = (el) => el.style.display === 'none' && el.getAttribute(FATIAO_HIDDEN_ATTR) === '1'
+    const tagged = (el, format) => el.getAttribute(FATIAO_EXPORT_ITEM_ATTR) === format && !el.style.display
+    return {
+      themeAria: locale.themeAria.every(ariaHidden),
+      langAria: locale.langAria.every(ariaHidden),
+      // R11b: the trigger is visible iff its aria-label is NOT in the hide CSS.
+      downloadVisible: !ariaHidden(locale.download),
+      copyLinkAria: ariaHidden(locale.copyLink),
+      copyLinkItem: hid(copyItem),
+      agent: agent.every(hid),
+      html: hid(htmlItem),
+      image: hid(imageItem),
+      pdf: tagged(pdfItem, 'pdf'),
+      pptx: tagged(pptxItem, 'pptx'),
+      versionBadge: hideCss.includes(VERSION_BADGE_SELECTOR),
+      styleText,
+    }
+  }
+
+  const css = editorChromeHideCss()
+  for (const locale of LOCALES) {
+    const r = probeLocale(locale, css)
+    const tag = locale.id
+    check(`R11b ${tag}: download trigger exists and is visible`, r.downloadVisible)
+    check(`R11b ${tag}: theme toggle (aria + short label) hidden`, r.themeAria)
+    check(`R11b ${tag}: language toggle (aria + short label) hidden`, r.langAria)
+    check(`R11b ${tag}: copy-link hidden (aria trigger + menu item)`, r.copyLinkAria && r.copyLinkItem)
+    check(`R11b ${tag}: agent badge hidden`, r.agent)
+    check(`R11b ${tag}: export-as-HTML item hidden`, r.html)
+    check(`R11b ${tag}: export-as-image-PPTX item hidden`, r.image)
+    check(`R11b ${tag}: reduced menu keeps only PDF + PPTX`, r.pdf && r.pptx)
+    check(`R11b ${tag}: version badge hidden`, r.versionBadge)
+  }
+
+  // Negative control (real mutation, restored): drop the zh-CN short theme label —
+  // the very value the macOS scan leaked — rebuild the stylesheet, and require the
+  // locale probe to catch it. Restore afterwards so nothing downstream drifts.
+  const zhThemeIdx = THEME_TOGGLE_ARIA_LABELS.indexOf('主题')
+  check('R11b: zh-CN short theme label is in the list before the negative control', zhThemeIdx !== -1)
+  const [removedTheme] = THEME_TOGGLE_ARIA_LABELS.splice(zhThemeIdx, 1)
+  const brokenCss = editorChromeHideCss()
+  const broken = probeLocale(LOCALES[1], brokenCss)
+  check('R11b negative: removing zh-CN 主题 leaks the theme control (probe catches it)', broken.themeAria === false)
+  THEME_TOGGLE_ARIA_LABELS.splice(zhThemeIdx, 0, removedTheme)
+  const restored = probeLocale(LOCALES[1], editorChromeHideCss())
+  check('R11b negative restored: zh-CN 主题 back → theme control hidden again', restored.themeAria === true)
+
+  // Negative control (real mutation, restored): drop the zh-CN HTML item label and
+  // require the probe to catch the leak — the classifier is built from the list,
+  // so the HTML item stops being hidden.
+  const zhHtmlIdx = EXPORT_HTML_LABELS.indexOf('导出为 HTML')
+  check('R11b: zh-CN HTML label is in the list before the negative control', zhHtmlIdx !== -1)
+  const [removedHtml] = EXPORT_HTML_LABELS.splice(zhHtmlIdx, 1)
+  const brokenHtml = probeLocale(LOCALES[1], editorChromeHideCss())
+  check('R11b negative: removing zh-CN “导出为 HTML” leaks the HTML item (probe catches it)', brokenHtml.html === false)
+  EXPORT_HTML_LABELS.splice(zhHtmlIdx, 0, removedHtml)
+  const restoredHtml = probeLocale(LOCALES[1], editorChromeHideCss())
+  check('R11b negative restored: zh-CN HTML back → item hidden again', restoredHtml.html === true)
 }
 
 console.log(`\nworkspace/locale.selfcheck: ${failed === 0 ? 'ALL PASSED' : failed + ' FAILED'}`)
