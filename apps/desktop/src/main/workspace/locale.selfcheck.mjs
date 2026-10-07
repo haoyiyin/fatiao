@@ -30,7 +30,21 @@ const {
   buildWorkspaceLocaleScript,
   buildWorkspaceExportStateScript,
   buildMenuItemClassifierSource,
+  buildBrandRewriterSource,
+  buildBrandPrefixRewriterSource,
+  buildLogoHiderSource,
+  brandReplacementFor,
+  normalizeBrandText,
+  isEditorBrandText,
   editorChromeHideCss,
+  EDITOR_BRAND_TEXT,
+  EDITOR_BRAND_TEXT_ZH,
+  EDITOR_BRAND_TEXT_EN,
+  EDITOR_BRAND_LEADING_PATTERN,
+  BRAND_CHROME_SELECTOR,
+  BRAND_CONTENT_EXCLUDE_SELECTOR,
+  BRAND_OVERLAY_CHROME_SELECTOR,
+  BRAND_LOGO_POSITION_SELECTOR,
   EDITOR_LOCALE_STORAGE_KEY,
   EDITOR_THEME_STORAGE_KEY,
   EDITOR_MENU_SCAN_SELECTOR,
@@ -48,6 +62,7 @@ const {
   EXPORT_PPTX_LABELS,
   VERSION_BADGE_SELECTOR,
 } = await import('./locale.ts')
+const { buildWorkspaceTitleScript, WORKSPACE_DOCUMENT_TITLE } = await import('./workspaceTitle.ts')
 
 let failed = 0
 function check(label, cond) {
@@ -150,6 +165,9 @@ function runScript(script, seed = {}) {
     check(`hide rule matches copy-link aria-label "${label}"`, script.includes(`aria-label=\\"${label}\\"`))
   }
   check('hide rule matches the version badge', css.includes(VERSION_BADGE_SELECTOR))
+  // R10b: brand lockup logo hidden by src identity, never by a blanket img rule.
+  check('R10b: css hides the logo by src identity', css.includes(`img[src*="${EDITOR_BRAND_TEXT}" i]`))
+  check('R10b: css has no blanket img hide rule', !/(^|,)\s*img\s*\{/.test(css) && !css.includes('img{display:none'))
   // R7: the Download button is KEPT (its menu is rerouted), so no aria hide for it.
   check('R7: the Download trigger is no longer hidden by aria-label', !css.includes('aria-label="Download"'))
 
@@ -349,6 +367,132 @@ function runScript(script, seed = {}) {
 
 assert.ok(editorChromeHideCss().length > 0)
 
+// ── D) brand rewrite: chrome renamed / content untouched / idempotent ────────
+{
+  // Pure predicates (shared with the injected script's source).
+  check('brand: exact match (en)', isEditorBrandText('open-slide'))
+  check('brand: case-insensitive', isEditorBrandText('Open-Slide'))
+  check('brand: space form', isEditorBrandText('open slide'))
+  check('brand: underscore form', isEditorBrandText('OPEN_SLIDE'))
+  check('brand: surrounding whitespace', isEditorBrandText('  open-slide  '))
+  check('brand: contains-only is NOT a match', !isEditorBrandText('open-slide is great'))
+  check('brand: prefix is NOT a match', !isEditorBrandText('openslides'))
+  check('brand: empty is NOT a match', !isEditorBrandText(''))
+  check('brand normalize strips separators', normalizeBrandText('Open_Slide') === 'openslide')
+  check(
+    'brand replacement follows the locale',
+    brandReplacementFor('zh-CN') === EDITOR_BRAND_TEXT_ZH &&
+      brandReplacementFor('en') === EDITOR_BRAND_TEXT_EN,
+  )
+  check('brand chrome selector targets headings/header/footer/aside/nav', /h1/.test(BRAND_CHROME_SELECTOR) && /aside/.test(BRAND_CHROME_SELECTOR))
+  check(
+    'brand content selector excludes canvas/slide-loc/os-page/os-stage/pre/code',
+    ['data-osd-canvas', 'data-slide-loc', '.os-page', '.os-stage', 'pre', 'code'].every((s) =>
+      BRAND_CONTENT_EXCLUDE_SELECTOR.includes(s),
+    ),
+  )
+  check(
+    'R10b: brand content selector excludes <a> (gallery card titles are links)',
+    BRAND_CONTENT_EXCLUDE_SELECTOR.split(',').includes('a'),
+  )
+  check(
+    'R10b: leading pattern is anchored/separator-tolerant, not a bare contains',
+    EDITOR_BRAND_LEADING_PATTERN === 'open[\\s\\-_]*slide',
+  )
+  check('R10b: overlay chrome selector is the pinned tooltip slot', BRAND_OVERLAY_CHROME_SELECTOR === '[data-slot="tooltip-content"]')
+  check(
+    'R10b: logo position fallback covers aside/header/nav only',
+    ['aside', 'header', 'nav'].every((s) => BRAND_LOGO_POSITION_SELECTOR.includes(s)) &&
+      !BRAND_LOGO_POSITION_SELECTOR.includes('main'),
+  )
+
+  const makeEl = (tag, text, opts = {}) => {
+    const tn = { nodeType: 3, nodeValue: text, nextSibling: null }
+    const children = opts.children || []
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      style: {},
+      children,
+      childNodes: children.length ? children : [tn],
+      firstChild: children.length ? children[0] : tn,
+      _content: opts.content === true,
+      _parent: opts.parent || null,
+      closest() {
+        let n = el
+        while (n) {
+          if (n._content) return n
+          n = n._parent
+        }
+        return null
+      },
+      get textContent() {
+        return el.childNodes.map((c) => (c.nodeType === 3 ? c.nodeValue : c.textContent || '')).join('')
+      },
+      set textContent(v) {
+        const next = { nodeType: 3, nodeValue: v, nextSibling: null }
+        el.childNodes = [next]
+        el.children = []
+        el.firstChild = next
+      },
+    }
+    return el
+  }
+
+  /** Fresh graph per run, so the two-language cases do not share state. */
+  function buildChrome() {
+    const sidebarH1 = makeEl('h1', EDITOR_BRAND_TEXT)
+    const spacedH1 = makeEl('h1', '  Open Slide  ')
+    const containsHeader = makeEl('header', 'open-slide is a tool')
+    const bodySpan = makeEl('span', EDITOR_BRAND_TEXT)
+    const page = makeEl('div', '', { content: true })
+    const contentH1 = makeEl('h1', EDITOR_BRAND_TEXT, { parent: page })
+    const canvas = makeEl('div', '', { content: true })
+    const canvasH1 = makeEl('h1', EDITOR_BRAND_TEXT, { parent: canvas })
+    const chrome = [sidebarH1, spacedH1, containsHeader, contentH1, canvasH1]
+    let created = 0
+    const root = {
+      querySelectorAll: (sel) => (sel.includes('h1') ? chrome : []),
+      createElement: () => {
+        created++
+        return { nodeType: 1, id: '', set textContent(_v) {} }
+      },
+    }
+    return { root, chrome, sidebarH1, spacedH1, containsHeader, bodySpan, contentH1, canvasH1, createdCount: () => created }
+  }
+
+  const rewrite = new Function(`${buildBrandRewriterSource()}; return rewriteFatiaoBrand;`)()
+
+  const zh = buildChrome()
+  rewrite(zh.root, EDITOR_BRAND_TEXT_ZH)
+  check('brand(zh): sidebar h1 renamed', zh.sidebarH1.textContent === EDITOR_BRAND_TEXT_ZH)
+  check('brand(zh): whitespace/hyphen-insensitive h1 renamed', zh.spacedH1.textContent === EDITOR_BRAND_TEXT_ZH)
+  check('brand(zh): contains-only header untouched', zh.containsHeader.textContent === 'open-slide is a tool')
+  check('brand(zh): slide-canvas content untouched', zh.contentH1.textContent === EDITOR_BRAND_TEXT)
+  check('brand(zh): card-thumbnail content untouched', zh.canvasH1.textContent === EDITOR_BRAND_TEXT)
+  check('brand(zh): non-chrome span untouched', zh.bodySpan.textContent === EDITOR_BRAND_TEXT)
+  check('brand: never creates elements', zh.createdCount() === 0)
+
+  // Idempotence: a second pass changes nothing and keeps the SAME text node.
+  const keptNode = zh.sidebarH1.firstChild
+  rewrite(zh.root, EDITOR_BRAND_TEXT_ZH)
+  check('brand: second pass is a no-op', keptNode.nodeValue === EDITOR_BRAND_TEXT_ZH && zh.sidebarH1.firstChild === keptNode)
+  check('brand: second pass creates no elements', zh.createdCount() === 0)
+
+  const en = buildChrome()
+  rewrite(en.root, EDITOR_BRAND_TEXT_EN)
+  check('brand(en): sidebar h1 renamed to the English brand', en.sidebarH1.textContent === EDITOR_BRAND_TEXT_EN)
+  check('brand(en): content still untouched', en.contentH1.textContent === EDITOR_BRAND_TEXT)
+
+  // Wiring: the injected script carries the rewriter + the locale replacement.
+  const zhScript = buildWorkspaceLocaleScript('zh-CN', 'dark')
+  const enScript = buildWorkspaceLocaleScript('en', 'dark')
+  check('script wires the brand rewriter', zhScript.includes('rewriteFatiaoBrand(root, BRAND_REPLACEMENT)'))
+  check('script carries the zh brand replacement', zhScript.includes(JSON.stringify(EDITOR_BRAND_TEXT_ZH)))
+  check('script carries the en brand replacement', enScript.includes(JSON.stringify(EDITOR_BRAND_TEXT_EN)))
+  check('script observes characterData (re-assert after in-place text edits)', zhScript.includes('characterData: true'))
+}
+
 // ── C) source guard: ipc.ts + renderer ──────────────────────────────────────
 {
   const ipc = readFileSync(join(here, 'ipc.ts'), 'utf8')
@@ -395,6 +539,277 @@ assert.ok(editorChromeHideCss().length > 0)
     /workspace[\s\S]{0,120}setLocale\(\{[\s\S]{0,80}theme:\s*effectiveTheme/.test(settings),
   )
   assert.ok(ipc.length > 0 && settings.length > 0)
+}
+
+// ── E) R10b: logo <img> identity + brand-prefix tooltip ──────────────────────
+{
+  /** Tiny selector matcher: tag / .class / [attr] / [attr="value"] / *. */
+  function matchesSimple(el, sel) {
+    const p = sel.trim()
+    if (!p) return false
+    if (p === '*') return el.nodeType === 1
+    if (p.startsWith('[')) {
+      const m = p.match(/^\[([^\]=]+)(?:=(["']?)(.*?)\2)?\]$/)
+      if (!m) return false
+      return m[3] === undefined ? el.hasAttribute(m[1]) : el.getAttribute(m[1]) === m[3]
+    }
+    if (p.startsWith('.')) return el.classes.includes(p.slice(1))
+    return el.tagName === p.toUpperCase()
+  }
+  /** Minimal DOM: matches/closest/querySelectorAll over a tag/attr/class subset. */
+  function miniDom() {
+    const make = (tag, opts = {}) => {
+      const attrs = new Map()
+      for (const [k, v] of Object.entries(opts.attrs || {})) attrs.set(k, v === true ? '' : String(v))
+      const el = {
+        nodeType: 1,
+        tagName: String(tag).toUpperCase(),
+        classes: opts.classes || [],
+        style: {},
+        _children: [],
+        parentNode: null,
+        get children() {
+          return el._children.filter((c) => c.nodeType === 1)
+        },
+        get firstChild() {
+          return el._children[0] || null
+        },
+        get textContent() {
+          return el._children.map((c) => (c.nodeType === 3 ? c.nodeValue : c.textContent)).join('')
+        },
+        set textContent(v) {
+          el._children = [{ nodeType: 3, nodeValue: String(v), nextSibling: null }]
+        },
+        appendChild(c) {
+          c.parentNode = el
+          el._children.push(c)
+          return c
+        },
+        setAttribute(k, v) {
+          attrs.set(k, String(v))
+        },
+        getAttribute(k) {
+          return attrs.has(k) ? attrs.get(k) : null
+        },
+        hasAttribute(k) {
+          return attrs.has(k)
+        },
+        matches(sel) {
+          return String(sel)
+            .split(',')
+            .some((part) => matchesSimple(el, part))
+        },
+        closest(sel) {
+          let n = el
+          while (n) {
+            if (n.nodeType === 1 && n.matches(sel)) return n
+            n = n.parentNode
+          }
+          return null
+        },
+        querySelectorAll(sel) {
+          const out = []
+          const walk = (n) => {
+            for (const c of n._children) {
+              if (c.nodeType !== 1) continue
+              if (c.matches(sel)) out.push(c)
+              walk(c)
+            }
+          }
+          walk(el)
+          return out
+        },
+      }
+      if (opts.text != null) el._children.push({ nodeType: 3, nodeValue: String(opts.text), nextSibling: null })
+      for (const c of opts.children || []) el.appendChild(c)
+      return el
+    }
+
+    // A fresh chrome graph mirroring the real editor (sidebar+logo, mobile h1,
+    // card link+thumb, slide canvas, version tooltip, plus an R10 contains-only
+    // header that must stay untouched).
+    const build = () => {
+      const body = make('div')
+      const aside = make('aside')
+      const logo = make('img', { attrs: { src: '/src/app/assets/open-slide.png', alt: '', 'aria-hidden': true } })
+      const dataLogo = make('img', { attrs: { src: 'data:image/png;base64,iVBORw0KGgo=', alt: '', 'aria-hidden': true } })
+      const sidebarH1 = make('h1', { text: 'open-slide' })
+      aside.appendChild(logo)
+      aside.appendChild(dataLogo)
+      aside.appendChild(sidebarH1)
+
+      const mobileH1 = make('h1', { text: 'open-slide' })
+      const containsHeader = make('header', { text: 'open-slide is a tool' })
+
+      const cardLink = make('a')
+      const cardTitle = make('h3', { text: 'open-slide' })
+      cardLink.appendChild(cardTitle)
+      const cardThumb = make('img', { attrs: { src: '/uploads/user-photo.png', alt: '' } })
+      const card = make('article')
+      card.appendChild(cardThumb)
+      card.appendChild(cardLink)
+
+      const canvas = make('div', { attrs: { 'data-osd-canvas': true } })
+      const canvasText = make('h3', { text: 'open-slide' })
+      canvas.appendChild(canvasText)
+
+      const tooltip = make('div', { attrs: { 'data-slot': 'tooltip-content' } })
+      const tooltipSpan = make('span', { text: 'open-slide {version} is available' })
+      tooltip.appendChild(tooltipSpan)
+
+      const bodySpan = make('span', { text: 'open-slide' }) // non-chrome, never touched
+
+      for (const n of [aside, mobileH1, containsHeader, card, canvas, tooltip, bodySpan]) body.appendChild(n)
+      return { body, aside, logo, dataLogo, sidebarH1, mobileH1, containsHeader, cardTitle, cardThumb, canvasText, tooltipSpan, bodySpan }
+    }
+
+    return { make, build }
+  }
+
+  /** Build stubs for one document; `run` may be called repeatedly (idempotence). */
+  function makeInjectionEnv(dom) {
+    const listeners = {}
+    const htmlAttrs = new Map()
+    const appended = []
+    let styleEl = null
+    const documentStub = {
+      title: 'open-slide',
+      documentElement: {
+        getAttribute: (k) => (htmlAttrs.has(k) ? htmlAttrs.get(k) : null),
+        setAttribute: (k, v) => htmlAttrs.set(k, v),
+      },
+      querySelectorAll: (sel) => dom.body.querySelectorAll(sel),
+      getElementById: (id) => (styleEl && styleEl.id === id ? styleEl : null),
+      createElement: () => {
+        styleEl = { id: '', set textContent(_v) {} }
+        return styleEl
+      },
+      head: { appendChild: (el) => appended.push(el) },
+      addEventListener: (t, fn, capture) => {
+        listeners[t] = { fn, capture }
+      },
+      dispatchEvent: () => {},
+    }
+    const windowStub = { __fatiaoEditorChrome: false, requestAnimationFrame: (fn) => fn() }
+    class MO {
+      observe() {}
+    }
+    const logs = []
+    const run = (locale, theme) => {
+      // eslint-disable-next-line no-new-func
+      new Function(
+        'localStorage',
+        'location',
+        'document',
+        'window',
+        'MutationObserver',
+        'requestAnimationFrame',
+        'console',
+        'KeyboardEvent',
+        buildWorkspaceLocaleScript(locale, theme),
+      )(localStorageStub, { reload() {} }, documentStub, windowStub, MO, windowStub.requestAnimationFrame, { log: (...a) => logs.push(a.join(' ')) }, class {})
+    }
+    return { documentStub, listeners, htmlAttrs, appended, logs, countAppended: () => appended.length, run }
+  }
+  /** One-shot helper: fresh env, one run. */
+  function runInjected(locale, theme, dom) {
+    const env = makeInjectionEnv(dom)
+    env.run(locale, theme)
+    return env
+  }
+  const localStorageStub = { getItem: () => 'en', setItem: () => {} }
+
+  // ── positive: the walk-through the brief asks for ──
+  const d = miniDom()
+  const t = d.build()
+  runInjected('zh-CN', 'dark', t)
+  const zhBrand = EDITOR_BRAND_TEXT_ZH
+  check('R10b: sidebar <h1> renamed', t.sidebarH1.textContent === zhBrand)
+  check('R10b: mobile <h1> renamed', t.mobileH1.textContent === zhBrand)
+  check('R10b: chrome text no longer carries the brand', !t.sidebarH1.textContent.includes('open-slide') && !t.mobileH1.textContent.includes('open-slide'))
+  check(
+    'R10b: version tooltip rewritten, leading token only + {version} kept',
+    t.tooltipSpan.textContent === `${zhBrand} {version} is available`,
+  )
+  check('R10b: logo <img> (src identity) hidden', t.logo.getAttribute(FATIAO_HIDDEN_ATTR) === '1' && t.logo.style.display === 'none')
+  check('R10b: data-URI logo (structural fallback) hidden', t.dataLogo.getAttribute(FATIAO_HIDDEN_ATTR) === '1')
+  check('R10b: card thumbnail NOT hidden (no blanket img rule)', t.cardThumb.getAttribute(FATIAO_HIDDEN_ATTR) === null && !t.cardThumb.style.display)
+  check('R10b: card title exactly = brand is content side, untouched', t.cardTitle.textContent === 'open-slide')
+  check('R10b: slide-canvas text untouched', t.canvasText.textContent === 'open-slide')
+  check('R10b: contains-only chrome header still untouched (R10 boundary)', t.containsHeader.textContent === 'open-slide is a tool')
+  check('R10b: non-chrome span untouched', t.bodySpan.textContent === 'open-slide')
+
+  // Tab title is the sibling R9 path; prove it too (brief lists it as chrome).
+  const titleDoc = { title: 'open-slide' }
+  // eslint-disable-next-line no-new-func
+  new Function('document', buildWorkspaceTitleScript())(titleDoc)
+  check('R10b: document.title pinned by the title script', titleDoc.title === WORKSPACE_DOCUMENT_TITLE)
+
+  // ── idempotence: two injections create no wrapper / no second stylesheet ──
+  const d2 = miniDom()
+  const t2 = d2.build()
+  const before = t2.body.querySelectorAll('*').length
+  const env2 = makeInjectionEnv(t2)
+  env2.run('zh-CN', 'dark')
+  const after1 = t2.body.querySelectorAll('*').length
+  env2.run('zh-CN', 'dark')
+  const after2 = t2.body.querySelectorAll('*').length
+  check('R10b: injection creates no wrapper element', after1 === before && after2 === after1)
+  check('R10b: second injection in the same document does not append a second stylesheet', env2.countAppended() === 1)
+  check('R10b: rewrite is idempotent on text', t2.tooltipSpan.textContent === `${zhBrand} {version} is available`)
+
+  // ── negative (a): a blanket img rule WOULD hide the card thumbnail ──
+  const dA = miniDom()
+  const tA = dA.build()
+  runInjected('zh-CN', 'dark', tA) // real rule first
+  const realLeftThumb = tA.cardThumb.getAttribute(FATIAO_HIDDEN_ATTR) === null
+  // eslint-disable-next-line no-new-func
+  const hideAll = new Function(
+    `function hideAllFatiaoImages(root, hide){ var imgs = root.querySelectorAll('img'); for (var i = 0; i < imgs.length; i++) hide(imgs[i]); return imgs.length; } return hideAllFatiaoImages;`,
+  )()
+  const dB = miniDom()
+  const tB = dB.build()
+  const markHidden = (el) => el.setAttribute(FATIAO_HIDDEN_ATTR, '1')
+  hideAll(tB.body, markHidden)
+  check('R10b negative(a): real identity gate leaves the card thumbnail visible', realLeftThumb)
+  check(
+    'R10b negative(a): a blanket img rule WOULD hide the card thumbnail (identity gate required)',
+    tB.cardThumb.getAttribute(FATIAO_HIDDEN_ATTR) === '1',
+  )
+
+  // ── negative (b): a bare "contains → rewrite" WOULD touch content/card title ──
+  const dC = miniDom()
+  const tC = dC.build()
+  // eslint-disable-next-line no-new-func
+  const containsRewrite = new Function(
+    `function rewriteFatiaoBrandContains(root, replacement){
+  if (!root || !root.querySelectorAll) return;
+  var all = root.querySelectorAll('*');
+  for (var i = 0; i < all.length; i++) {
+    var el = all[i];
+    if (!el || !el.children || el.children.length) continue;
+    var txt = String(el.textContent == null ? '' : el.textContent).replace(/[\\s\\-_]+/g, '').toLowerCase();
+    if (txt.indexOf('openslide') === -1) continue;
+    var f = el.firstChild;
+    if (f && f.nodeType === 3 && !f.nextSibling) f.nodeValue = replacement; else el.textContent = replacement;
+  }
+} return rewriteFatiaoBrandContains;`,
+  )()
+  containsRewrite(tC.body, '发条幻灯片')
+  check('R10b negative(b): real gate keeps the card title', tA.cardTitle.textContent === 'open-slide')
+  check('R10b negative(b): real gate keeps the canvas text', tA.canvasText.textContent === 'open-slide')
+  check(
+    'R10b negative(b): a contains-anywhere rule WOULD rewrite the card title (narrow gate required)',
+    tC.cardTitle.textContent === '发条幻灯片',
+  )
+  check('R10b negative(b): the same broad rule WOULD rewrite slide-canvas text', tC.canvasText.textContent === '发条幻灯片')
+
+  // ── wiring guards ──
+  const wScript = buildWorkspaceLocaleScript('zh-CN', 'dark')
+  check('R10b: script wires the prefix rewriter', wScript.includes('rewriteFatiaoBrandPrefix(root, BRAND_REPLACEMENT)'))
+  check('R10b: script wires the logo hider', wScript.includes('hideFatiaoEditorLogos(root, hide)'))
+  check('R10b: script carries the overlay chrome selector', wScript.includes(JSON.stringify(BRAND_OVERLAY_CHROME_SELECTOR)))
+  check('R10b: script carries the logo position selector', wScript.includes(JSON.stringify(BRAND_LOGO_POSITION_SELECTOR)))
 }
 
 console.log(`\nworkspace/locale.selfcheck: ${failed === 0 ? 'ALL PASSED' : failed + ' FAILED'}`)
