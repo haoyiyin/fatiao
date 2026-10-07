@@ -22,13 +22,15 @@
  *   D empty page: capture null, exportWorkspacePptx throws NO_SLIDES_MESSAGE, no file written.
  */
 import { app, BrowserWindow } from 'electron'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
   NO_SLIDES_MESSAGE,
   buildCapturedDeckDocument,
   buildWorkspaceCaptureScript,
   exportWorkspacePptx,
+  waitForWorkspaceDeck,
   workspacePickFonts,
 } from '../src/main/artifact/workspaceExport'
 import { measureDeck } from '../src/main/artifact/deckMeasure'
@@ -111,7 +113,8 @@ async function main(): Promise<void> {
     check('legacy: page carries the title text', !!(model && model.slides[0].blocks.some((b) => (b.lines ?? []).some((l) => l.includes('Legacy title')))))
   }
 
-  // D) empty page: capture null + export throws + nothing written
+  // D) empty page: capture null + export rejects (never a blank pptx). The export now WAITS for
+  //    the mount first, so a page that never mounts fails with the bounded wait copy.
   {
     const win = new BrowserWindow({ show: false, webPreferences: { offscreen: true, sandbox: true, contextIsolation: true, javascript: true, partition: `wsprobe-empty:${Date.now()}` } })
     try {
@@ -124,12 +127,72 @@ async function main(): Promise<void> {
     let message = ''
     const wc = { executeJavaScript: async () => null }
     try {
-      await exportWorkspacePptx(wc)
+      await exportWorkspacePptx(wc, { waitMs: 120, pollMs: 20 })
     } catch (err) {
       message = err instanceof Error ? err.message : String(err)
     }
     check('empty: exportWorkspacePptx rejects', message !== '')
-    check('empty: rejection is NO_SLIDES_MESSAGE', message === NO_SLIDES_MESSAGE)
+    check('empty: rejection is the bounded WAIT copy (not an instant "nothing to export")', /等待 \d+ 秒/.test(message) && message.includes('幻灯片容器'))
+    check('empty: the old NO_SLIDES_MESSAGE is not used for a mounted-less page', message !== NO_SLIDES_MESSAGE)
+  }
+
+  // E) FIRST-EXPORT RACE (real Electron): a workspace page whose `.os-stage`/`.os-page` mount only
+  //    AFTER a 1200 ms delay. Navigate → click Export immediately: the fix must WAIT for the
+  //    container and still produce an editable 3-page pptx on the FIRST attempt (the packaged-app
+  //    bug was an immediate capture that found no page and reported "nothing to export").
+  {
+    const delayedHtml = `<!doctype html><html><head><meta charset="utf-8"><style>
+.os-stage{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+.os-frame{width:1920px;height:1080px;flex-shrink:0;background:#101418;color:#f5f3ec;position:relative;overflow:hidden}
+.os-page{position:absolute;inset:0;padding:80px}
+.os-page[hidden]{display:none!important}
+</style></head><body><div id="root"></div><script>
+setTimeout(function(){
+  document.getElementById('root').innerHTML =
+    "<div class='os-stage'><div class='os-frame' data-osd-canvas>" +
+    "<div class='os-page' data-idx='0'><h1 style='font-size:120px'>Race page one</h1></div>" +
+    "<div class='os-page' data-idx='1' hidden><h1 style='font-size:120px'>Race page two</h1></div>" +
+    "<div class='os-page' data-idx='2' hidden><h1 style='font-size:120px'>Race page three</h1></div>" +
+    "</div></div>";
+}, 1200);
+</script></body></html>`
+    const htmlPath = join(tmpdir(), `ws-race-${process.pid}.html`)
+    writeFileSync(htmlPath, delayedHtml, 'utf-8')
+    const loadDelayed = async (): Promise<BrowserWindow> => {
+      const w = new BrowserWindow({ show: false, offscreen: true, webPreferences: { sandbox: true, contextIsolation: true, javascript: true, backgroundThrottling: false, partition: `wsprobe-race:${Date.now()}:${Math.round(Math.random() * 1e6)}` } })
+      await w.loadFile(htmlPath)
+      return w
+    }
+
+    // E1) the EXPORT itself must wait (no pre-wait in the probe): it is called 0 ms after load.
+    const w1 = await loadDelayed()
+    try {
+      const early = await w1.webContents.executeJavaScript(buildWorkspaceCaptureScript(), true)
+      check('race: immediate capture is unavailable before the mount (the reported bug)', buildCapturedDeckDocument(early) === null)
+      const t0 = Date.now()
+      const pptx = await exportWorkspacePptx(w1.webContents, { waitMs: 8000, pollMs: 100 })
+      const exportElapsed = Date.now() - t0
+      const insp = await inspectPptxBuffer(pptx)
+      console.log(`[race] FIRST export: exportElapsed=${exportElapsed}ms bytes=${pptx.length} pages=${insp.pages} texts=${insp.texts} imageOnly=${insp.imageOnly}`)
+      check(`race: export itself waited at least the mount delay (got ${exportElapsed}ms)`, exportElapsed >= 900)
+      check('race: first export produced bytes', pptx.length > 0)
+      check(`race: first export has 3 pages (got ${insp.pages})`, insp.pages === 3)
+      check('race: first export is editable text (not image-only)', insp.texts > 0 && insp.imageOnly === false)
+    } finally {
+      w1.destroy()
+    }
+
+    // E2) the readiness wait, for the real numbers (waitedMs / first / final / samples).
+    const w2 = await loadDelayed()
+    try {
+      const stats = await waitForWorkspaceDeck(w2.webContents, { timeoutMs: 8000, pollMs: 100 })
+      console.log(`[race] wait: waitedMs=${stats.waitedMs} firstPages=${stats.firstPages} finalPages=${stats.pages} samples=${stats.samples}`)
+      check(`race: wait saw 0 pages first (got ${stats.firstPages})`, stats.firstPages === 0)
+      check(`race: wait resolved with 3 pages (got ${stats.pages})`, stats.pages === 3)
+      check(`race: waited at least the mount delay (got ${stats.waitedMs}ms)`, stats.waitedMs >= 900)
+    } finally {
+      w2.destroy()
+    }
   }
 
   console.log(`\nworkspaceDeckExport.probe: ${checks - failed}/${checks} passed`)
@@ -145,7 +208,8 @@ app.whenReady().then(async () => {
     await main()
   } catch (err) {
     console.error('PROBE THREW', err)
-    process.exitCode = 1
+    // Electron does not honour `process.exitCode` on quit; a thrown probe must be non-zero.
+    process.exit(1)
   }
   app.quit()
 })

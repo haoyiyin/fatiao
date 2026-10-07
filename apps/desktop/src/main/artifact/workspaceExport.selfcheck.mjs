@@ -41,14 +41,20 @@ registerHooks({
 const mod = await import('./workspaceExport.ts')
 const {
   NO_SLIDES_MESSAGE,
+  DECK_WAIT_MS,
   WORKSPACE_CAPTURE_JS,
+  WORKSPACE_READY_JS,
   buildCapturedDeckDocument,
   buildWorkspaceCaptureScript,
+  buildWorkspaceReadyScript,
   captureWorkspaceDeckHtml,
   collectDataUrlMedia,
   decodeDataUrlMedia,
+  deckWaitTimeoutMessage,
   exportWorkspacePdf,
   exportWorkspacePptx,
+  resolveDeckWaitMs,
+  waitForWorkspaceDeck,
   workspacePickFonts,
 } = mod
 
@@ -136,28 +142,42 @@ function fakeWcJson(over) {
   check('buildCapturedDeckDocument(null) ⇒ null', buildCapturedDeckDocument(null) === null)
   check('buildCapturedDeckDocument(42) ⇒ null', buildCapturedDeckDocument(42) === null)
 
+  // `null wc` has nothing to wait for → immediate NO_SLIDES_MESSAGE.
+  {
+    let message = ''
+    try {
+      await exportWorkspacePptx(null, { waitMs: 40, pollMs: 10 })
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err)
+    }
+    check('exportWorkspacePptx REJECTS on null wc', message === NO_SLIDES_MESSAGE)
+  }
+
+  // A page that stays empty/throwing is now a bounded WAIT, not an instant "nothing to export":
+  // the copy must say how long we waited (the first-export race fix).
   for (const [label, wc] of [
-    ['null wc', null],
     ['no-slide page', fakeWc(null)],
     ['throwing page', fakeWc(new Error('gone'))],
   ]) {
     let message = ''
+    const t0 = Date.now()
     try {
-      await exportWorkspacePptx(wc)
+      await exportWorkspacePptx(wc, { waitMs: 40, pollMs: 10 })
     } catch (err) {
       message = err instanceof Error ? err.message : String(err)
     }
     check(`exportWorkspacePptx REJECTS on ${label}`, message !== '')
-    check(`exportWorkspacePptx rejection names the reason (${label})`, /nothing to export/i.test(message))
+    check(`exportWorkspacePptx wait timeout names the reason (${label})`, /等待 \d+ 秒/.test(message) && message.includes('幻灯片容器'))
+    check(`exportWorkspacePptx actually waited before giving up (${label})`, Date.now() - t0 >= 30)
   }
   let pdfMessage = ''
   try {
-    await exportWorkspacePdf(fakeWc(null))
+    await exportWorkspacePdf(fakeWc(null), { waitMs: 40, pollMs: 10 })
   } catch (err) {
     pdfMessage = err instanceof Error ? err.message : String(err)
   }
   check('exportWorkspacePdf REJECTS on a no-slide page', pdfMessage !== '')
-  check('NO_SLIDES_MESSAGE is the thrown reason', pdfMessage === NO_SLIDES_MESSAGE)
+  check('exportWorkspacePdf wait timeout names the reason', /等待 \d+ 秒/.test(pdfMessage) && pdfMessage.includes('幻灯片容器'))
 }
 
 // ── 4) fonts + media rewrites (pure) ───────────────────────────────────────
@@ -229,6 +249,113 @@ function fakeWcJson(over) {
     ],
   })
   check('non-image mime falls back to .png ref (still rewritten, never dropped)', plain.size === 1 && /^[0-9a-f]{40}\.png$/.test([...plain.keys()][0]))
+}
+
+// ── 4b) bounded wait for the SPA mount (the first-export race) ───────────────
+// The workspace tab navigates to /s/<id>; open-slide compiles + mounts its React route AFTER
+// the navigation resolves, so a single immediate capture used to see no page container and
+// report "nothing to export". `waitForWorkspaceDeck` is the fix; these checks pin BOTH halves:
+// the wait works, and the export entry points actually use it.
+{
+  check('ready script counts .os-page[data-idx]', WORKSPACE_READY_JS.includes('.os-page[data-idx]'))
+  check('ready script counts live [data-osd-canvas]', WORKSPACE_READY_JS.includes('[data-osd-canvas]'))
+  check('ready script falls back to section.slide', WORKSPACE_READY_JS.includes('section.slide'))
+  check('ready script reads the legacy .deck root', WORKSPACE_READY_JS.includes("document.querySelector('.deck')"))
+  check('ready script never throws (0 pages on error)', WORKSPACE_READY_JS.includes('catch(e){return JSON.stringify({pages:0})}'))
+  check('buildWorkspaceReadyScript returns the probe', buildWorkspaceReadyScript() === WORKSPACE_READY_JS)
+
+  // Fake wc whose page mount is delayed `mountAfter` readiness polls. The capture call answers
+  // `null` until the mount — exactly what the real page does while React bootstraps.
+  const timedWc = ({
+    mountAfter = 0,
+    pages = 3,
+    raw = JSON.stringify({ html: DECK_HTML, css: LIVE_CSS, w: 1920, h: 1080 }),
+  } = {}) => {
+    let polls = 0
+    return {
+      polls: () => polls,
+      async executeJavaScript(code) {
+        if (code === WORKSPACE_READY_JS) {
+          polls++
+          return JSON.stringify({ pages: polls > mountAfter ? pages : 0 })
+        }
+        return polls > mountAfter ? raw : null
+      },
+    }
+  }
+
+  // POSITIVE: the container appears only after 2 polls; the wait must resolve and capture succeed.
+  // If the wait is removed/reverted, this fixture yields a `null` capture (the old race).
+  const delayed = timedWc({ mountAfter: 2, pages: 3 })
+  const stats = await waitForWorkspaceDeck(delayed, { timeoutMs: 1000, pollMs: 10 })
+  check(`wait: resolves once pages appear (got ${stats.pages})`, stats.pages === 3)
+  check(`wait: records a real waited time (got ${stats.waitedMs}ms)`, stats.waitedMs > 0)
+  check(`wait: first sample saw 0 pages (got ${stats.firstPages})`, stats.firstPages === 0)
+  check(`wait: polled at least 3 times (got ${stats.samples})`, stats.samples >= 3)
+  check('wait: capture succeeds after the delayed mount', (await captureWorkspaceDeckHtml(delayed)) !== null)
+
+  // POSITIVE (stability): a partial mount (1 page) must NOT satisfy the wait — open-slide paints
+  // its gallery incrementally. If the wait is reverted to "return on the first non-zero sample",
+  // this sees 1 page and goes red.
+  const ramping = (() => {
+    let polls = 0
+    return {
+      async executeJavaScript(code) {
+        if (code === WORKSPACE_READY_JS) {
+          polls++
+          const n = polls === 1 ? 0 : polls === 2 ? 1 : 3
+          return JSON.stringify({ pages: n })
+        }
+        return polls >= 3 ? JSON.stringify({ html: DECK_HTML, css: LIVE_CSS, w: 1920, h: 1080 }) : null
+      },
+    }
+  })()
+  const ramped = await waitForWorkspaceDeck(ramping, { timeoutMs: 1000, pollMs: 10 })
+  check(`wait: ignores a partial mount and waits for a stable count (got ${ramped.pages})`, ramped.pages === 3)
+
+  // NEGATIVE (the reverted behavior): sampling immediately on the same not-yet-mounted page is
+  // null — this is the first-export bug. `exportWorkspace*` must never take this path.
+  const notYet = timedWc({ mountAfter: 2, pages: 3 })
+  check('negative: immediate capture before the mount is null (the race)', (await captureWorkspaceDeckHtml(notYet)) === null)
+
+  // NEGATIVE: a page that never mounts times out with the "waited N seconds" copy, not a hang.
+  const never = timedWc({ mountAfter: Infinity })
+  let timeoutMessage = ''
+  const t0 = Date.now()
+  try {
+    await waitForWorkspaceDeck(never, { timeoutMs: 60, pollMs: 10 })
+  } catch (err) {
+    timeoutMessage = err instanceof Error ? err.message : String(err)
+  }
+  check('wait: times out when no container mounts', /等待 \d+ 秒/.test(timeoutMessage))
+  check('wait: timeout copy names the slide container', timeoutMessage.includes('幻灯片容器'))
+  check(`wait: timeout is bounded (~60ms, got ${Date.now() - t0}ms)`, Date.now() - t0 < 2000)
+  check('wait: deckWaitTimeoutMessage rounds up to at least 1s', deckWaitTimeoutMessage(10).includes('等待 1 秒'))
+
+  // `timeoutMs: 0` = one sample, no wait; an already-mounted page must still succeed.
+  const already = timedWc({ mountAfter: 0, pages: 2 })
+  const now = await waitForWorkspaceDeck(already, { timeoutMs: 0 })
+  check('wait: timeoutMs=0 accepts an already-mounted page', now.pages === 2 && now.samples === 1)
+  // And a not-mounted page with timeoutMs=0 fails fast (no spin).
+  let fastMessage = ''
+  try {
+    await waitForWorkspaceDeck(timedWc({ mountAfter: 1 }), { timeoutMs: 0 })
+  } catch (err) {
+    fastMessage = err instanceof Error ? err.message : String(err)
+  }
+  check('wait: timeoutMs=0 still times out on a bare page', /等待 \d+ 秒/.test(fastMessage))
+
+  // SOURCE-SHAPE guard: BOTH export entry points must wait before capturing. This is what turns
+  // red if the wait is dropped from the callers while `waitForWorkspaceDeck` stays in the module.
+  const source = readFileSync(new URL('./workspaceExport.ts', import.meta.url), 'utf8')
+  check('exportWorkspacePptx calls waitForWorkspaceDeck', /exportWorkspacePptx[\s\S]*?waitForWorkspaceDeck\(/.test(source))
+  check('exportWorkspacePdf calls waitForWorkspaceDeck', /exportWorkspacePdf[\s\S]*?waitForWorkspaceDeck\(/.test(source))
+
+  // env override validation.
+  check('resolveDeckWaitMs default = DECK_WAIT_MS', resolveDeckWaitMs({}) === DECK_WAIT_MS)
+  check('resolveDeckWaitMs honours the env override', resolveDeckWaitMs({ FATIAO_WS_EXPORT_WAIT_MS: '1500' }) === 1500)
+  check('resolveDeckWaitMs accepts 0 (sample once)', resolveDeckWaitMs({ FATIAO_WS_EXPORT_WAIT_MS: '0' }) === 0)
+  check('resolveDeckWaitMs rejects garbage', resolveDeckWaitMs({ FATIAO_WS_EXPORT_WAIT_MS: 'soon' }) === DECK_WAIT_MS)
 }
 
 // ── 5) the channel name is spelled out in TWO places (protocol.ts is frozen) ──
