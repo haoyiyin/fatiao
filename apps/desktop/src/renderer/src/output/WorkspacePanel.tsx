@@ -52,6 +52,16 @@ export function showsStatusSurface(status: WorkspaceStatus): boolean {
   return status === 'starting' || status === 'crashed' || status === 'unavailable'
 }
 
+/**
+ * Whether the toolbar shows the status address + pill. R7: the happy path
+ * (`ready`) must NOT show the `localhost:<port>` address or the readiness pill —
+ * the export buttons' enabled state already says "ready". Every other status
+ * keeps the text, which is the user's self-rescue signal.
+ */
+export function showsWorkspaceStatusText(status: WorkspaceStatus): boolean {
+  return status !== 'ready'
+}
+
 /** i18n key for a status pill label. */
 export function workspaceStatusKey(status: WorkspaceStatus): string {
   switch (status) {
@@ -147,6 +157,7 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
   const port = mirror?.port
   const toolchainMissing = probe?.ok === false
   const showSurface = showsStatusSurface(status) || showsInstallGuidance(status, toolchainMissing)
+  const showStatusText = showsWorkspaceStatusText(status)
   const tabId = mirror?.tabId
   // Show the address the dev server actually printed: vite binds `localhost`, which on modern
   // Node/OS resolves to ::1, so a hardcoded `127.0.0.1:<port>` here tells the user to open a
@@ -245,19 +256,44 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
   }
 
   /** L6b: the workspace page is exported by MAIN (measure → pptx / print → pdf); this only asks. */
+  const showExportResult = (res: { ok: boolean; value?: { savedPath?: string }; message?: string }) => {
+    if (res.ok) msg.success(res.value?.savedPath ?? '')
+    else msg.error(res.message || t(locale, 'chat.unknownError'))
+  }
+
   const onExport = async (format: 'pdf' | 'pptx') => {
     if (!sessionId) return
     setExporting(format)
     try {
       const res = await window.api.workspace.export({ sessionId, root, format })
-      if (res.ok) msg.success(res.value?.savedPath ?? '')
-      else msg.error(res.message || t(locale, 'chat.unknownError'))
+      showExportResult(res)
     } catch (err) {
       msg.error(err instanceof Error ? err.message : t(locale, 'chat.unknownError'))
     } finally {
       setExporting(null)
     }
   }
+
+  // An export can also be started from INSIDE the editor page (the rerouted ⬇
+  // PDF/PPTX items). Main runs the same export and pushes started/result here so
+  // the loading state and toast are identical to the toolbar buttons above.
+  useEffect(() => {
+    if (!sessionId) return
+    const mine = (p: { sessionId: string; root: string }) => p.sessionId === sessionId && p.root === root
+    const unsubStart = window.api.workspace.onExportStarted((p) => {
+      if (mine(p)) setExporting(p.format)
+    })
+    const unsubResult = window.api.workspace.onExportResult((p) => {
+      if (!mine(p)) return
+      setExporting(null)
+      showExportResult(p)
+    })
+    return () => {
+      unsubStart()
+      unsubResult()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId, root, locale])
 
   return (
     <div style={rootStyle}>
@@ -266,12 +302,13 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
         <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {workspaceRootBasename(root)}
         </span>
-        {port ? (
-          <span style={{ opacity: 0.7 }}>{urlLabel}</span>
-        ) : (
-          <span style={{ opacity: 0.7 }}>{t(locale, 'output.workspace.title')}</span>
-        )}
-        <span style={pillStyle}>{t(locale, workspaceStatusKey(status))}</span>
+        {showStatusText &&
+          (port ? (
+            <span style={{ opacity: 0.7 }}>{urlLabel}</span>
+          ) : (
+            <span style={{ opacity: 0.7 }}>{t(locale, 'output.workspace.title')}</span>
+          ))}
+        {showStatusText && <span style={pillStyle}>{t(locale, workspaceStatusKey(status))}</span>}
         <span style={{ flex: 1 }} />
         <Space size={4}>
           <Button

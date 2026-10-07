@@ -47,7 +47,16 @@ import {
 import { decideOpen, slideRouteUrl } from './openRouting'
 import { openProjectTab, sameUrl } from './openTab'
 import { WORKSPACE_DOCUMENT_TITLE, buildWorkspaceTitleScript } from './workspaceTitle'
-import { buildWorkspaceLocaleScript, workspaceLocaleFor, workspaceThemeFor, type WorkspaceLocale, type WorkspaceTheme } from './locale'
+import {
+  buildWorkspaceExportStateScript,
+  buildWorkspaceLocaleScript,
+  workspaceLocaleFor,
+  workspaceThemeFor,
+  FATIAO_EXPORT_CONSOLE_PREFIX,
+  type WorkspaceExportState,
+  type WorkspaceLocale,
+  type WorkspaceTheme,
+} from './locale'
 import { defaultProbeDeps, probeToolchain } from './toolchain'
 import { registerWorkspaceQuitCleanup, workspaceRegistry, registryKey } from './registry'
 import { defaultDevServerDeps, type WorkspaceDevServer } from './devServer'
@@ -79,6 +88,15 @@ let getMainWindow: (() => BrowserWindow | null) | null = null
  */
 const WORKSPACE_EXPORT_CHANNEL = 'workspace:export'
 
+/**
+ * Push channels for an export triggered INSIDE the editor page (the rerouted ⬇
+ * menu items). The renderer shows the same loading state + toast as it does for
+ * its own toolbar buttons; the export itself lives in main (`performWorkspaceExport`)
+ * so there is exactly one implementation for both triggers.
+ */
+const WORKSPACE_EXPORT_STARTED_CHANNEL = 'workspace:exportStarted'
+const WORKSPACE_EXPORT_RESULT_CHANNEL = 'workspace:exportResult'
+
 /** `workspace:setLocale` — the renderer pushes the app UI locale so the embedded
  *  editor follows it. Spelled out for the same frozen-table reason as above;
  *  the string is mirrored in `preload/index.ts` + `env.d.ts`.
@@ -101,6 +119,23 @@ const urlByKey = new Map<string, string>()
 const unsubByKey = new Map<string, () => void>()
 /** tabIds whose webContents already carry the document.title pin. */
 const titlePinnedTabs = new Set<string>()
+/**
+ * registryKey → export readiness mirrored into the editor page. The injected
+ * CSS disables the rerouted export items unless this is exactly `'ready'`, so a
+ * project that is still starting (or crashed) never shows a live-looking item
+ * that does nothing. Fail-closed: absent entry = `'off'`.
+ */
+const exportStateByKey = new Map<string, WorkspaceExportState>()
+
+/** Write the readiness attribute into the page bound to `key` (best-effort). */
+function pushExportState(key: string, state: WorkspaceExportState): void {
+  exportStateByKey.set(key, state)
+  const tabId = tabByKey.get(key)
+  if (!tabId) return
+  const wc = getWebContents(tabId)
+  if (!wc) return
+  void wc.executeJavaScript(buildWorkspaceExportStateScript(state)).catch(() => undefined)
+}
 
 function keyOf(sessionId: string, root: string): string {
   return registryKey(sessionId, root)
@@ -170,16 +205,21 @@ function isDirSync(p: string): boolean {
  * own, so we rewrite `document.title` after every load / SPA route change.
  * Attached once per tab; failures are cosmetic and swallowed.
  */
-function pinWorkspaceTabTitle(tabId: string): void {
+function pinWorkspaceTabTitle(tabId: string, sessionId: string, root: string): void {
   const wc = getWebContents(tabId)
   if (!wc || titlePinnedTabs.has(tabId)) return
   titlePinnedTabs.add(tabId)
+  const key = keyOf(sessionId, root)
   const apply = (): void => {
     void wc.executeJavaScript(buildWorkspaceTitleScript()).catch(() => undefined)
-    // Seed the editor language + theme from the app appearance (and hide the
-    // editor chrome the app owns). Idempotent + reloads at most once, see ./locale.ts.
+    // Seed the editor language + theme from the app appearance (and install the
+    // chrome mask). Idempotent + reloads at most once, see ./locale.ts.
     void wc
       .executeJavaScript(buildWorkspaceLocaleScript(workspaceLocaleTarget, workspaceThemeTarget))
+      .catch(() => undefined)
+    // Re-assert export readiness after every load: a reload drops the attribute.
+    void wc
+      .executeJavaScript(buildWorkspaceExportStateScript(exportStateByKey.get(key) ?? 'off'))
       .catch(() => undefined)
   }
   wc.on('did-finish-load', apply)
@@ -190,7 +230,47 @@ function pinWorkspaceTabTitle(tabId: string): void {
   wc.on('page-title-updated', (_e, title) => {
     if (title !== WORKSPACE_DOCUMENT_TITLE) apply()
   })
+  // The masked PDF/PPTX items signal the host through a console marker; route
+  // that to the SAME export path as the renderer's own buttons. Electron >= 30
+  // passes a single event object; older builds pass (event, level, message).
+  const onConsole = (event: unknown, legacyLevel?: unknown, legacyMessage?: unknown): void => {
+    const message = String((event as { message?: unknown })?.message ?? legacyMessage ?? '')
+    if (!message.startsWith(FATIAO_EXPORT_CONSOLE_PREFIX)) return
+    const format = message.slice(FATIAO_EXPORT_CONSOLE_PREFIX.length).trim()
+    if (format !== 'pdf' && format !== 'pptx') return
+    void handlePageExportRequest(sessionId, root, format)
+  }
+  ;(wc as unknown as { on: (n: string, f: (...a: unknown[]) => void) => void }).on('console-message', onConsole)
   if (!wc.isLoading()) apply()
+}
+
+/**
+ * Run the host export on behalf of the in-page menu, then report the outcome to
+ * the renderer so it shows the exact same success/failure toast as its own
+ * buttons. `exportStarted` flips the renderer's loading state first.
+ */
+async function handlePageExportRequest(
+  sessionId: string,
+  root: string,
+  format: 'pdf' | 'pptx',
+): Promise<void> {
+  const win = getMainWindow?.()
+  const key = keyOf(sessionId, root)
+  const wasReady = exportStateByKey.get(key) === 'ready'
+  if (win && !win.isDestroyed()) {
+    win.webContents.send(WORKSPACE_EXPORT_STARTED_CHANNEL, { sessionId, root, format })
+  }
+  pushExportState(key, 'busy')
+  let result: Result<{ savedPath: string }>
+  try {
+    result = await performWorkspaceExport(sessionId, root, format)
+  } catch (err) {
+    result = failure(err instanceof Error ? err.message : String(err))
+  }
+  pushExportState(key, wasReady ? 'ready' : 'off')
+  if (win && !win.isDestroyed()) {
+    win.webContents.send(WORKSPACE_EXPORT_RESULT_CHANNEL, { sessionId, root, format, ...result })
+  }
 }
 
 /**
@@ -311,6 +391,7 @@ export async function openWorkspace(
   // The gallery at `/` only shows first-page previews; a slide artifact has to open its deck route
   // so the export captures the real deck (see `slideRouteUrl`).
   const url = slideRouteUrl(reportedUrl, jailAbs)
+  pushExportState(key, 'ready')
 
   // (5) ONE tab per project: navigate the existing tab, else create exactly one.
   // `openProjectTab` owns the no-recreate contract — a failed navigation is
@@ -335,7 +416,7 @@ export async function openWorkspace(
   }
   const tabId = plan.tabId
   if (tabId !== existingTabId) tabByKey.set(key, tabId)
-  pinWorkspaceTabTitle(tabId)
+  pinWorkspaceTabTitle(tabId, sessionId, root)
   // Record what the tab ACTUALLY landed on (Electron/the dev server may append a
   // trailing slash) so the `ready` push below is not seen as a change.
   urlByKey.set(key, getWebContents(tabId)?.getURL() || url)
@@ -360,6 +441,8 @@ export async function openWorkspace(
           urlByKey.set(key, nextUrl)
         }
       }
+      // Readiness gates the in-page export items; keep it in sync with the dev server.
+      pushExportState(key, state.status === 'ready' ? 'ready' : 'off')
       sendState({ ...state, ...(boundTab ? { tabId: boundTab } : {}) })
     })
     unsubByKey.set(key, unsub)
@@ -400,6 +483,7 @@ async function closeWorkspace(sessionId: string, path: string): Promise<Result<u
     unsub()
     unsubByKey.delete(key)
   }
+  exportStateByKey.delete(key)
   await workspaceRegistry.stop(sessionId, root)
   const stopped: WorkspaceState = {
     sessionId,
@@ -521,30 +605,43 @@ export function registerWorkspaceIpc(getWin: () => BrowserWindow | null): void {
     try {
       const parsed = ExportParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
-      const { sessionId, format } = parsed.data
-
-      let cwd: string
-      let jailRoot: string
-      try {
-        cwd = sessionCwdOf(sessionId)
-        jailRoot = jailPath(cwd, parsed.data.root)
-      } catch (err) {
-        return failure(err instanceof Error ? err.message : String(err))
-      }
-
-      const tabId = tabByKey.get(keyOf(sessionId, jailRoot))
-      if (!tabId) return failure('This project has no open workspace tab to export.')
-      const wc = getWebContents(tabId)
-      if (!wc) return failure('The workspace tab is gone — reopen the project and try again.')
-
-      const buffer = format === 'pptx' ? await exportWorkspacePptx(wc) : await exportWorkspacePdf(wc)
-      if (!buffer || buffer.length === 0) return failure(`The ${format.toUpperCase()} export produced an empty file.`)
-
-      const savedPath = resolve(cwd, `${basename(jailRoot)}.${format}`)
-      writeFileAtomicSync(savedPath, buffer)
-      return success({ savedPath })
+      return await performWorkspaceExport(parsed.data.sessionId, parsed.data.root, parsed.data.format)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
   })
+}
+
+/**
+ * The single export implementation, shared by the `workspace:export` IPC (renderer
+ * toolbar) and the in-page menu bridge. Path policy mirrors the open/close
+ * handlers: jail the caller-supplied root inside the session cwd, then take the
+ * tab THIS module bound to that (sessionId, root). No new artifact channel, no
+ * `shell.openPath` — we only write the file and report its abs path.
+ */
+async function performWorkspaceExport(
+  sessionId: string,
+  root: string,
+  format: 'pptx' | 'pdf',
+): Promise<Result<{ savedPath: string }>> {
+  let cwd: string
+  let jailRoot: string
+  try {
+    cwd = sessionCwdOf(sessionId)
+    jailRoot = jailPath(cwd, root)
+  } catch (err) {
+    return failure(err instanceof Error ? err.message : String(err))
+  }
+
+  const tabId = tabByKey.get(keyOf(sessionId, jailRoot))
+  if (!tabId) return failure('This project has no open workspace tab to export.')
+  const wc = getWebContents(tabId)
+  if (!wc) return failure('The workspace tab is gone — reopen the project and try again.')
+
+  const buffer = format === 'pptx' ? await exportWorkspacePptx(wc) : await exportWorkspacePdf(wc)
+  if (!buffer || buffer.length === 0) return failure(`The ${format.toUpperCase()} export produced an empty file.`)
+
+  const savedPath = resolve(cwd, `${basename(jailRoot)}.${format}`)
+  writeFileAtomicSync(savedPath, buffer)
+  return success({ savedPath })
 }

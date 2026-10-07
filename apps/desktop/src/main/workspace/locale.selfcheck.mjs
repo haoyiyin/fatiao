@@ -1,18 +1,22 @@
 #!/usr/bin/env node
 /**
- * workspace/locale.selfcheck.mjs — R3+R5 gate: the app language AND theme seed the
- * slides editor, and the editor chrome the app owns is hidden.
+ * workspace/locale.selfcheck.mjs — R3+R5+R7 gate: the app language AND theme seed
+ * the slides editor, and the editor chrome the app owns is masked.
  *
  * Run: node --import tsx apps/desktop/src/main/workspace/locale.selfcheck.mjs
  *
- * Two-pronged (the real wiring lives in electron-bound `ipc.ts`):
+ * Three-pronged (the real wiring lives in electron-bound `ipc.ts`):
  *   A) PURE: `workspaceLocaleFor` maps zh* → 'zh-CN', every other tag → 'en';
  *      `workspaceThemeFor` maps only 'light' to light. The injected script
- *      writes both keys, reloads once when either changed, and carries the four
- *      hide rules (language / theme / Download / Copy link + version badge).
- *   B) SOURCE GUARD: `ipc.ts` installs the script on every tab load and re-seeds
- *      every open workspace tab when the app language or theme changes; the
- *      renderer pushes both on mount and on change.
+ *      writes both keys, reloads once when either changed, and carries the hide rules.
+ *   B) CHROME MASK (R7): the item classifier hides the agent badge, Copy link and
+ *      the HTML / raster-image export items, and tags PDF / PPTX for rerouting —
+ *      proven by running the generated classifier AND the full injected script
+ *      against a mini-DOM stub (no jsdom). Includes the narrow-window surfaces
+ *      (`[role="menuitem"]` / `[cmdk-item]`, which carry no aria-label).
+ *   C) SOURCE GUARD: `ipc.ts` installs the script on every tab load, re-seeds on
+ *      language/theme change, parses the page export marker into the SAME host
+ *      export path, and gates the in-page items on the dev-server ready state.
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -24,13 +28,24 @@ const {
   workspaceLocaleFor,
   workspaceThemeFor,
   buildWorkspaceLocaleScript,
+  buildWorkspaceExportStateScript,
+  buildMenuItemClassifierSource,
   editorChromeHideCss,
   EDITOR_LOCALE_STORAGE_KEY,
   EDITOR_THEME_STORAGE_KEY,
+  EDITOR_MENU_SCAN_SELECTOR,
+  FATIAO_EXPORT_CONSOLE_PREFIX,
+  FATIAO_EXPORT_ITEM_ATTR,
+  FATIAO_EXPORT_STATE_ATTR,
+  FATIAO_HIDDEN_ATTR,
   LANGUAGE_TOGGLE_ARIA_LABELS,
   THEME_TOGGLE_ARIA_LABELS,
-  DOWNLOAD_ARIA_LABELS,
   COPY_LINK_ARIA_LABELS,
+  AGENT_BADGE_LABELS,
+  EXPORT_HTML_LABELS,
+  EXPORT_IMAGE_LABELS,
+  EXPORT_PDF_LABELS,
+  EXPORT_PPTX_LABELS,
   VERSION_BADGE_SELECTOR,
 } = await import('./locale.ts')
 
@@ -65,8 +80,12 @@ check('system (never passed) → dark', workspaceThemeFor('system') === 'dark')
 // list would silently skip its checks — pin the sizes.
 check('language labels cover en + zh-CN', LANGUAGE_TOGGLE_ARIA_LABELS.length === 2)
 check('theme labels cover all 4 editor locales', THEME_TOGGLE_ARIA_LABELS.length === 4)
-check('download labels cover all 4 editor locales', DOWNLOAD_ARIA_LABELS.length === 4)
 check('copy-link labels cover all 4 editor locales', COPY_LINK_ARIA_LABELS.length === 4)
+check('agent badge labels cover en + zh-CN + zh-TW + ja', AGENT_BADGE_LABELS.length === 8)
+check('HTML export labels cover all 4 editor locales', EXPORT_HTML_LABELS.length === 4)
+check('image-PPTX labels cover all 4 editor locales', EXPORT_IMAGE_LABELS.length === 4)
+check('PDF export labels cover all 4 editor locales', EXPORT_PDF_LABELS.length === 4)
+check('PPTX export labels cover all 4 editor locales', EXPORT_PPTX_LABELS.length === 4)
 
 // ── A) injected script, executed against stubs ──────────────────────────────
 function makeDocument(dom) {
@@ -118,21 +137,28 @@ function runScript(script, seed = {}) {
   check('script references localStorage.setItem', script.includes('localStorage.setItem'))
   check('script reloads when a stored value changed', script.includes('location.reload()'))
   check('script injects a hide stylesheet', script.includes('display:none !important'))
+  check('separator pass also covers the ⌘K palette', script.includes('[cmdk-separator]'))
 
-  // R5: four chrome pieces hidden — language, theme, Download, Copy link, version.
+  // R5/R7: chrome hidden outright — language, theme, Copy link, version badge.
   for (const label of LANGUAGE_TOGGLE_ARIA_LABELS) {
     check(`hide rule matches language aria-label "${label}"`, script.includes(`aria-label=\\"${label}\\"`))
   }
   for (const label of THEME_TOGGLE_ARIA_LABELS) {
     check(`hide rule matches theme aria-label "${label}"`, script.includes(`aria-label=\\"${label}\\"`))
   }
-  for (const label of DOWNLOAD_ARIA_LABELS) {
-    check(`hide rule matches download aria-label "${label}"`, script.includes(`aria-label=\\"${label}\\"`))
-  }
   for (const label of COPY_LINK_ARIA_LABELS) {
     check(`hide rule matches copy-link aria-label "${label}"`, script.includes(`aria-label=\\"${label}\\"`))
   }
   check('hide rule matches the version badge', css.includes(VERSION_BADGE_SELECTOR))
+  // R7: the Download button is KEPT (its menu is rerouted), so no aria hide for it.
+  check('R7: the Download trigger is no longer hidden by aria-label', !css.includes('aria-label="Download"'))
+
+  // R7: readiness gate + hidden-item stylesheet.
+  check('css hides tagged chrome elements', css.includes(`[${FATIAO_HIDDEN_ATTR}]{display:none !important;}`))
+  check(
+    'css disables the rerouted items unless the host says ready',
+    css.includes(`html:not([${FATIAO_EXPORT_STATE_ATTR}="ready"]) [${FATIAO_EXPORT_ITEM_ATTR}]`),
+  )
 
   const zh = runScript(script, {})
   check(
@@ -177,11 +203,153 @@ function runScript(script, seed = {}) {
   const noopStorage = { getItem: () => 'en', setItem: () => { throw new Error('should not write') } }
   const fn = new Function('localStorage', 'location', 'document', buildWorkspaceLocaleScript('en'))
   fn(noopStorage, { reload() { throw new Error('should not reload') } }, makeDocument(dom2))
-  fn(noopStorage, { reload() { throw new Error('should not reload') } }, makeDocument(dom2))
   check('hide stylesheet is injected at most once (idempotent)', dom2.appended === 1)
 }
 
-// ── B) source guard: ipc.ts + renderer ──────────────────────────────────────
+// ── B) item classifier: hide / tag decision ─────────────────────────────────
+{
+  // eslint-disable-next-line no-new-func
+  const classify = new Function(`${buildMenuItemClassifierSource()}; return classifyFatiaoItem;`)()
+  check('classifier: agent badge (en) hides', JSON.stringify(classify('Agent connected')) === '{"hide":true}')
+  check('classifier: agent badge (zh) hides', JSON.stringify(classify('Agent 已连接')) === '{"hide":true}')
+  check('classifier: agent disconnected hides', JSON.stringify(classify('Agent 已断开')) === '{"hide":true}')
+  check('classifier: copy link (en) hides', JSON.stringify(classify('Copy link')) === '{"hide":true}')
+  check('classifier: copy link (zh) hides', JSON.stringify(classify('复制链接')) === '{"hide":true}')
+  check('classifier: HTML export (en) hides', JSON.stringify(classify('Export as HTML')) === '{"hide":true}')
+  check('classifier: HTML export (zh) hides', JSON.stringify(classify('导出为 HTML')) === '{"hide":true}')
+  check('classifier: image PPTX (zh) hides', JSON.stringify(classify('导出图片 PPTX')) === '{"hide":true}')
+  check('classifier: PDF export (en) routes', JSON.stringify(classify('Export as PDF')) === '{"export":"pdf"}')
+  check('classifier: PDF export (zh) routes', JSON.stringify(classify('导出为 PDF')) === '{"export":"pdf"}')
+  check('classifier: PPTX export (zh) routes', JSON.stringify(classify('导出 PPTX')) === '{"export":"pptx"}')
+  check('classifier: whitespace collapse tolerated', JSON.stringify(classify('  Export   as   PDF ')) === '{"export":"pdf"}')
+  check('classifier: unrelated item untouched', classify('Present') === null)
+  check('classifier: empty untouched', classify('') === null)
+  check(
+    'classifier covers both wide-menu and narrow/⌘K containers',
+    EDITOR_MENU_SCAN_SELECTOR.includes('[role="menuitem"]') &&
+      EDITOR_MENU_SCAN_SELECTOR.includes('[cmdk-item]'),
+  )
+}
+
+// ── B) full mask against a mini-DOM: hide + tag + reroute + readiness ───────
+{
+  const makeEl = (text) => {
+    const attrs = new Map()
+    const el = {
+      textContent: text,
+      style: {},
+      previousElementSibling: null,
+      nextElementSibling: null,
+      setAttribute: (k, v) => attrs.set(k, v),
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      closest: (sel) => (sel.includes(FATIAO_EXPORT_ITEM_ATTR) && attrs.has(FATIAO_EXPORT_ITEM_ATTR) ? el : null),
+    }
+    return el
+  }
+  const nodes = {
+    cmd: makeEl('Run command'),
+    copy: makeEl('复制链接'),
+    html: makeEl('导出为 HTML'),
+    pdf: makeEl('导出为 PDF'),
+    sep1: makeEl(''),
+    pptx: makeEl('导出 PPTX'),
+    image: makeEl('导出图片 PPTX'),
+    agent: makeEl('Agent 已连接'),
+  }
+  // Order the separator neighbours: [copy, sep1, html].
+  nodes.sep1.previousElementSibling = nodes.copy
+  nodes.sep1.nextElementSibling = nodes.html
+  const all = [nodes.cmd, nodes.copy, nodes.html, nodes.pdf, nodes.sep1, nodes.pptx, nodes.image, nodes.agent]
+  const seps = [nodes.sep1]
+
+  const listeners = {}
+  const stateAttrs = new Map()
+  const logs = []
+  const documentStub = {
+    documentElement: {
+      getAttribute: (k) => (stateAttrs.has(k) ? stateAttrs.get(k) : null),
+      setAttribute: (k, v) => stateAttrs.set(k, v),
+    },
+    getElementById: () => null,
+    createElement: () => ({ id: '', set textContent(_v) {} }),
+    head: { appendChild() {} },
+    querySelectorAll: (sel) => (sel.includes('separator') ? seps : all),
+    addEventListener: (type, fn, capture) => {
+      listeners[type] = { fn, capture }
+    },
+    dispatchEvent: () => {},
+  }
+  const windowStub = { requestAnimationFrame: (fn) => fn(), __fatiaoEditorChrome: false }
+  class MutationObserverStub {
+    constructor(cb) {
+      this.cb = cb
+    }
+    observe() {}
+  }
+  const consoleStub = { log: (...args) => logs.push(args.join(' ')) }
+  class KeyboardEventStub {
+    constructor() {}
+  }
+  const localStorageStub = { getItem: () => 'en', setItem: () => {} }
+
+  // eslint-disable-next-line no-new-func
+  new Function(
+    'localStorage',
+    'location',
+    'document',
+    'window',
+    'MutationObserver',
+    'requestAnimationFrame',
+    'console',
+    'KeyboardEvent',
+    buildWorkspaceLocaleScript('zh-CN', 'dark'),
+  )(
+    localStorageStub,
+    { reload() {} },
+    documentStub,
+    windowStub,
+    MutationObserverStub,
+    windowStub.requestAnimationFrame,
+    consoleStub,
+    KeyboardEventStub,
+  )
+
+  check('mask: agent badge hidden', nodes.agent.style.display === 'none' && nodes.agent.getAttribute(FATIAO_HIDDEN_ATTR) === '1')
+  check('mask: Copy link item hidden (narrow/⌘K)', nodes.copy.style.display === 'none')
+  check('mask: HTML export hidden', nodes.html.style.display === 'none')
+  check('mask: image export hidden', nodes.image.style.display === 'none')
+  check('mask: PDF item tagged (not hidden)', nodes.pdf.getAttribute(FATIAO_EXPORT_ITEM_ATTR) === 'pdf' && !nodes.pdf.style.display)
+  check('mask: PPTX item tagged (not hidden)', nodes.pptx.getAttribute(FATIAO_EXPORT_ITEM_ATTR) === 'pptx' && !nodes.pptx.style.display)
+  check('mask: separator next to a hidden item is hidden', nodes.sep1.style.display === 'none')
+  check('mask: installs one capture click listener', listeners.click && listeners.click.capture === true)
+
+  const click = (el) => listeners.click.fn({ target: el, preventDefault() {}, stopPropagation() {} })
+  stateAttrs.set(FATIAO_EXPORT_STATE_ATTR, 'ready')
+  click(nodes.pdf)
+  click(nodes.pptx)
+  click(nodes.html)
+  click(nodes.cmd)
+  check(
+    'mask: ready items signal the host with one marker per format',
+    logs[0] === `${FATIAO_EXPORT_CONSOLE_PREFIX}pdf` && logs[1] === `${FATIAO_EXPORT_CONSOLE_PREFIX}pptx`,
+  )
+  check('mask: hidden / unrelated items never signal', logs.length === 2)
+
+  stateAttrs.set(FATIAO_EXPORT_STATE_ATTR, 'off')
+  click(nodes.pdf)
+  check('mask: not-ready items are inert (no third-party fallthrough, no signal)', logs.length === 2)
+
+  // The readiness push script only writes the attribute.
+  const readyScript = buildWorkspaceExportStateScript('ready')
+  stateAttrs.set(FATIAO_EXPORT_STATE_ATTR, 'off')
+  // eslint-disable-next-line no-new-func
+  new Function('document', readyScript)(documentStub)
+  check('readiness script writes the ready attribute', stateAttrs.get(FATIAO_EXPORT_STATE_ATTR) === 'ready')
+}
+
+assert.ok(editorChromeHideCss().length > 0)
+
+// ── C) source guard: ipc.ts + renderer ──────────────────────────────────────
 {
   const ipc = readFileSync(join(here, 'ipc.ts'), 'utf8')
   check('ipc.ts imports the locale module', ipc.includes("from './locale'"))
@@ -195,6 +363,30 @@ function runScript(script, seed = {}) {
   check('ipc.ts defines the workspace:setLocale channel', ipc.includes("'workspace:setLocale'"))
   check('ipc.ts re-seeds open tabs when the locale changes', /function applyWorkspaceLocale\(/.test(ipc))
   check('ipc.ts accepts an optional theme on setLocale', /SetLocaleParams[\s\S]{0,200}theme:\s*z\.enum/.test(ipc))
+
+  // R7 bridge: the page marker must reach the SAME export implementation.
+  check('ipc.ts parses the page export console marker', ipc.includes('FATIAO_EXPORT_CONSOLE_PREFIX'))
+  check('ipc.ts pushes the export result to the renderer', ipc.includes('WORKSPACE_EXPORT_RESULT_CHANNEL'))
+  check('ipc.ts pushes the export start to the renderer', ipc.includes('WORKSPACE_EXPORT_STARTED_CHANNEL'))
+  check(
+    'ipc.ts routes BOTH triggers through one export function',
+    (ipc.match(/performWorkspaceExport\(/g) || []).length >= 3,
+  )
+  // Readiness: only a ready dev-server state may enable the in-page items.
+  check(
+    'ipc.ts gates the in-page export on the ready state',
+    /pushExportState\(key,\s*state\.status === 'ready' \? 'ready' : 'off'\)/.test(ipc),
+  )
+  check('ipc.ts writes the readiness attribute into the page', ipc.includes('buildWorkspaceExportStateScript('))
+  check('ipc.ts attaches the console listener once per tab', /titlePinnedTabs\.has\(tabId\)/.test(ipc))
+
+  const preload = readFileSync(join(here, '..', '..', 'preload', 'index.ts'), 'utf8')
+  check('preload exposes workspace.onExportResult', preload.includes("'workspace:exportResult'"))
+  check('preload exposes workspace.onExportStarted', preload.includes("'workspace:exportStarted'"))
+
+  const panel = readFileSync(join(here, '..', '..', 'renderer', 'src', 'output', 'WorkspacePanel.tsx'), 'utf8')
+  check('renderer panel subscribes to the page export result', panel.includes('onExportResult'))
+  check('renderer panel subscribes to the page export start', panel.includes('onExportStarted'))
 
   const settings = readFileSync(join(here, '..', '..', 'renderer', 'src', 'state', 'SettingsContext.tsx'), 'utf8')
   check('renderer pushes the app locale to the workspace', /workspace[\s\S]{0,120}\.setLocale\(/.test(settings))

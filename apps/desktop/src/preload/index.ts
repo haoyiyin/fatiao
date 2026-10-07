@@ -499,6 +499,19 @@ const api = {
       ipcRenderer.on('workspace:state', h)
       return () => { ipcRenderer.removeListener('workspace:state', h) }
     },
+    // An export triggered INSIDE the editor page (rerouted ⬇ PDF/PPTX items).
+    // `started` flips the toolbar loading state; `result` carries the same
+    // envelope as `workspace:export` so the panel shows one toast path.
+    onExportStarted: (cb: (p: unknown) => void): (() => void) => {
+      const h = (_e: unknown, p: unknown) => cb(p)
+      ipcRenderer.on('workspace:exportStarted', h)
+      return () => { ipcRenderer.removeListener('workspace:exportStarted', h) }
+    },
+    onExportResult: (cb: (p: unknown) => void): (() => void) => {
+      const h = (_e: unknown, p: unknown) => cb(p)
+      ipcRenderer.on('workspace:exportResult', h)
+      return () => { ipcRenderer.removeListener('workspace:exportResult', h) }
+    },
   },
 }
 

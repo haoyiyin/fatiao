@@ -305,6 +305,8 @@ automationPing: () => Promise<unknown>
       export: (p: { sessionId: string; root: string; format: 'pptx' | 'pdf' }) => Promise<{ ok: boolean; value?: { savedPath: string }; message?: string; fatiaoCode?: string }>
       setLocale: (p: { locale: string; theme?: 'light' | 'dark' }) => Promise<{ ok: boolean; value?: { locale: 'zh-CN' | 'en'; theme: 'light' | 'dark' }; message?: string; fatiaoCode?: string }>
       onState: (cb: (s: WorkspaceState) => void) => (() => void)
+      onExportStarted: (cb: (p: { sessionId: string; root: string; format: 'pptx' | 'pdf' }) => void) => (() => void)
+      onExportResult: (cb: (p: { sessionId: string; root: string; format: 'pptx' | 'pdf'; ok: boolean; value?: { savedPath: string }; message?: string }) => void) => (() => void)
     }
   }
 }
