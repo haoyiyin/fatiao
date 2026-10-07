@@ -345,10 +345,8 @@ for (const [label, text] of [
     'catalog.json plugins carries the fatiao-ai provider pack (bundled again 2026-10-05, so its workshop itemId is the update channel — and the item must stay byte-identical to the repo copy)',
   )
   // (e3) the out-of-the-box chat model. capabilityRegistry.declaredDefaultModel takes the
-  // first declarer in slug order and the composer hoists it, so a second declaration or a
-  // rename here silently changes what a fresh install starts on. User decision 2026-10-06:
-  // fatiao-ai / muse-spark-1.3-contributor is THE default (was mimo-v2.6-flash through
-  // 2026-10-05) — pin both the exclusivity and the values.
+  // first declarer in slug order and the composer hoists it. fatiao-ai still wins the
+  // APP default (slug 'fatiao-ai' < 'freeai'). freeai also declares its own pack default.
   const declarers = [...packDirs('plugins')].filter((slug) => {
     try {
       const manifest = JSON.parse(
@@ -358,22 +356,20 @@ for (const [label, text] of [
     } catch {
       return false
     }
-  })
-  const declaration =
-    declarers.length === 1
-      ? JSON.parse(
-          readFileSync(
-            join(repoRoot, 'apps', 'desktop', 'resources', 'plugins', declarers[0], 'plugin.json'),
-            'utf-8',
-          ),
-        ).capabilities.defaultModel
-      : {}
+  }).sort()
+  const declarationOf = (slug) =>
+    JSON.parse(
+      readFileSync(join(repoRoot, 'apps', 'desktop', 'resources', 'plugins', slug, 'plugin.json'), 'utf-8'),
+    ).capabilities.defaultModel
+  const fatiaoDecl = declarers.includes('fatiao-ai') ? declarationOf('fatiao-ai') : {}
+  const freeaiDecl = declarers.includes('freeai') ? declarationOf('freeai') : {}
   check(
-    declarers.length === 1 &&
-      declarers[0] === 'fatiao-ai' &&
-      declaration.providerId === 'plugin_fatiao-ai' &&
-      declaration.modelId === 'muse-spark-1.3-contributor',
-    `fatiao-ai is the only bundled pack declaring capabilities.defaultModel, and it asks for plugin_fatiao-ai / muse-spark-1.3-contributor — got ${JSON.stringify(declarers)} ${JSON.stringify(declaration)}`,
+    JSON.stringify(declarers) === JSON.stringify(['fatiao-ai', 'freeai']) &&
+      fatiaoDecl.providerId === 'plugin_fatiao-ai' &&
+      fatiaoDecl.modelId === 'muse-spark-1.3-contributor' &&
+      freeaiDecl.providerId === 'plugin_freeai' &&
+      freeaiDecl.modelId === 'oc/mimo-v2.6-flash-free',
+    `fatiao-ai (app default, slug-first) + freeai (pack default) — got ${JSON.stringify(declarers)} fatiao=${JSON.stringify(fatiaoDecl)} freeai=${JSON.stringify(freeaiDecl)}`,
   )
 }
 
