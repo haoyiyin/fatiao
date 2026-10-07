@@ -55,6 +55,7 @@ const {
   LANGUAGE_TOGGLE_ARIA_LABELS,
   THEME_TOGGLE_ARIA_LABELS,
   COPY_LINK_ARIA_LABELS,
+  LOGO_SEARCH_LABELS,
   DOWNLOAD_ARIA_LABELS,
   DOWNLOAD_TRIGGER_DISPLAY,
   buildDownloadTriggerShowerSource,
@@ -99,6 +100,7 @@ check('system (never passed) → dark', workspaceThemeFor('system') === 'dark')
 check('language labels cover aria + short title for all 4 editor locales', LANGUAGE_TOGGLE_ARIA_LABELS.length === 8)
 check('theme labels cover aria + short title for all 4 editor locales', THEME_TOGGLE_ARIA_LABELS.length === 8)
 check('copy-link labels cover all 4 editor locales', COPY_LINK_ARIA_LABELS.length === 4)
+check('logo-search labels cover all 4 editor locales', LOGO_SEARCH_LABELS.length === 4)
 check('download labels cover all 4 editor locales', DOWNLOAD_ARIA_LABELS.length === 4)
 check('agent badge labels cover en + zh-CN + zh-TW + ja', AGENT_BADGE_LABELS.length === 8)
 check('HTML export labels cover all 4 editor locales', EXPORT_HTML_LABELS.length === 4)
@@ -257,6 +259,9 @@ function runScript(script, seed = {}) {
   check('classifier: agent disconnected hides', JSON.stringify(classify('Agent 已断开')) === '{"hide":true}')
   check('classifier: copy link (en) hides', JSON.stringify(classify('Copy link')) === '{"hide":true}')
   check('classifier: copy link (zh) hides', JSON.stringify(classify('复制链接')) === '{"hide":true}')
+  for (const label of LOGO_SEARCH_LABELS) {
+    check(`classifier: logo-search entry "${label}" hides`, JSON.stringify(classify(label)) === '{"hide":true}')
+  }
   check('classifier: HTML export (en) hides', JSON.stringify(classify('Export as HTML')) === '{"hide":true}')
   check('classifier: HTML export (zh) hides', JSON.stringify(classify('导出为 HTML')) === '{"hide":true}')
   check('classifier: image PPTX (zh) hides', JSON.stringify(classify('导出图片 PPTX')) === '{"hide":true}')
@@ -857,6 +862,8 @@ assert.ok(editorChromeHideCss().length > 0)
       langAria: ['Change language', 'Language'],
       download: 'Download',
       copyLink: 'Copy link',
+      logoSearch: 'Search logos',
+      upload: 'Upload',
       agent: ['Agent connected', 'Agent disconnected'],
       html: 'Export as HTML',
       image: 'Export as image PPTX',
@@ -869,6 +876,8 @@ assert.ok(editorChromeHideCss().length > 0)
       langAria: ['切换语言', '语言'],
       download: '下载',
       copyLink: '复制链接',
+      logoSearch: '搜索 Logo',
+      upload: '上传',
       agent: ['Agent 已连接', 'Agent 已断开'],
       html: '导出为 HTML',
       image: '导出图片 PPTX',
@@ -881,6 +890,8 @@ assert.ok(editorChromeHideCss().length > 0)
       langAria: ['切換語言', '語言'],
       download: '下載',
       copyLink: '複製連結',
+      logoSearch: '搜尋 Logo',
+      upload: '上傳',
       agent: ['Agent 已連線', 'Agent 已斷線'],
       html: '匯出為 HTML',
       image: '匯出圖片 PPTX',
@@ -893,6 +904,8 @@ assert.ok(editorChromeHideCss().length > 0)
       langAria: ['言語を切り替え', '言語'],
       download: 'ダウンロード',
       copyLink: 'リンクをコピー',
+      logoSearch: 'ロゴを検索',
+      upload: 'アップロード',
       agent: ['エージェント接続中', 'エージェント切断'],
       html: 'HTML として書き出し',
       image: '画像 PPTX として書き出し',
@@ -931,11 +944,16 @@ assert.ok(editorChromeHideCss().length > 0)
     // Simulate the third-party `hidden md:inline-flex` class on a narrow panel.
     downloadBtn.style.display = 'none'
     const copyBtn = makeEl('button', { aria: locale.copyLink })
+    // R14: the asset-toolbar "Search logos" entry (opens the svgl dialog) and its
+    // visible neighbour (the Upload button) — the entry must be hidden, the
+    // neighbour must survive (no blanket toolbar rule).
+    const logoEntry = makeEl('button', { text: locale.logoSearch })
+    const uploadBtn = makeEl('button', { text: locale.upload })
     // A non-editor control hidden by its own page (e.g. the manager toolbar) must
     // survive the shower untouched.
     const otherBtn = makeEl('button', { aria: 'More actions' })
     otherBtn.style.display = 'none'
-    const nodes = [agent[0], agent[1], htmlItem, imageItem, pdfItem, pptxItem, copyItem, themeBtn, themeShortBtn, langBtn, langShortBtn, downloadBtn, copyBtn, otherBtn]
+    const nodes = [agent[0], agent[1], htmlItem, imageItem, pdfItem, pptxItem, copyItem, themeBtn, themeShortBtn, langBtn, langShortBtn, downloadBtn, copyBtn, otherBtn, logoEntry, uploadBtn]
 
     let styleText = ''
     const htmlAttrs = new Map()
@@ -995,6 +1013,8 @@ assert.ok(editorChromeHideCss().length > 0)
       managerUntouched: otherBtn.style.display === 'none',
       copyLinkAria: ariaHidden(locale.copyLink),
       copyLinkItem: hid(copyItem),
+      logoSearch: hid(logoEntry),
+      uploadVisible: uploadBtn.style.display !== 'none' && !uploadBtn.getAttribute(FATIAO_HIDDEN_ATTR),
       agent: agent.every(hid),
       html: hid(htmlItem),
       image: hid(imageItem),
@@ -1019,6 +1039,8 @@ assert.ok(editorChromeHideCss().length > 0)
     check(`R11b ${tag}: export-as-image-PPTX item hidden`, r.image)
     check(`R11b ${tag}: reduced menu keeps only PDF + PPTX`, r.pdf && r.pptx)
     check(`R11b ${tag}: version badge hidden`, r.versionBadge)
+    check(`R14 ${tag}: logo-search entry hidden (svgl dialog unreachable)`, r.logoSearch)
+    check(`R14 ${tag}: asset-toolbar sibling (Upload) stays visible (no blanket hide)`, r.uploadVisible)
   }
 
   // Negative control (real mutation, restored): drop the zh-CN short theme label —
@@ -1050,6 +1072,24 @@ assert.ok(editorChromeHideCss().length > 0)
     EXPORT_HTML_LABELS.splice(idx, 0, removed)
     const restoredHtml = probeLocale(locale, editorChromeHideCss())
     check(`R13 negative restored ${locale.id}: HTML item hidden again`, restoredHtml.html === true)
+  }
+
+  // Negative control (real mutation, restored): drop each locale's logo-search
+  // entry label — the classifier is built from the list, so the entry stops being
+  // hidden and the third-party svgl panel (and its "couldn't reach svgl" error)
+  // becomes reachable again. Run for EVERY locale.
+  for (const locale of LOCALES) {
+    const idx = LOGO_SEARCH_LABELS.indexOf(locale.logoSearch)
+    check(`R14 ${locale.id}: logo-search label is in the list before the negative control`, idx !== -1)
+    const [removed] = LOGO_SEARCH_LABELS.splice(idx, 1)
+    const brokenLogo = probeLocale(locale, editorChromeHideCss())
+    check(
+      `R14 negative ${locale.id}: removing “${locale.logoSearch}” leaks the logo-search entry (probe catches it)`,
+      brokenLogo.logoSearch === false,
+    )
+    LOGO_SEARCH_LABELS.splice(idx, 0, removed)
+    const restoredLogo = probeLocale(locale, editorChromeHideCss())
+    check(`R14 negative restored ${locale.id}: logo-search entry hidden again`, restoredLogo.logoSearch === true)
   }
 
   // Negative control (real mutation, restored): drop the zh-CN download label —

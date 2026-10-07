@@ -58,6 +58,9 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
   const [inView, setInView] = useState(false)
   const [imageSrc, setImageSrc] = useState<string | null>(null)
   const [pdfSrc, setPdfSrc] = useState<string | null>(null)
+  // Slides-project entries carry an inline stacked-slides PNG (see main/artifact/deckThumb*).
+  // When present it is the card face; it has no HTML/deck source of its own.
+  const [thumbImgSrc, setThumbImgSrc] = useState<string | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -67,6 +70,7 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
     setInView(false)
     setImageSrc(null)
     setPdfSrc(null)
+    setThumbImgSrc(null)
     if (artifact.format === 'image') {
       void (async () => {
         const res = (await window.api.artifactGetImage({ id: artifact.id })) as {
@@ -109,6 +113,16 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
         }
       }
       const c = toEditorContent(v.content)
+      // Slides-project thumbnail rides on a `file` content (the card still opens the workspace).
+      const rawContent = v.content as Record<string, unknown> | undefined
+      const inlineThumb =
+        rawContent && typeof rawContent['thumbDataUrl'] === 'string'
+          ? (rawContent['thumbDataUrl'] as string)
+          : null
+      if (inlineThumb) {
+        setThumbImgSrc(inlineThumb)
+        return
+      }
       // Face selection is driven by the payload's real shape, not "whichever builder
       // returns first": deck/HTML keep the 1920x1080 slide surface, every document-like
       // family (markdown, word, sheet, spreadsheet, DocModel, text/code) takes the
@@ -162,7 +176,7 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
   // scale). PDF/image thumbs render real pixels and consume nothing from it, so it is set
   // only when the iframe is the face actually in use — no dead value on media cards.
   const thumbSurfaceW =
-    !pdfSrc && !imageSrc && htmlSource ? (htmlSource.kind === 'doc' ? '640px' : '1920px') : undefined
+    !pdfSrc && !imageSrc && !thumbImgSrc && htmlSource ? (htmlSource.kind === 'doc' ? '640px' : '1920px') : undefined
 
   const onCardKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (e.key === 'Enter' || e.key === ' ') {
@@ -196,6 +210,10 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
       ) : imageSrc ? (
         <span className="ft-artifact-card-thumb ft-artifact-card-thumb-img">
           <img src={imageSrc} alt={displayTitle} />
+        </span>
+      ) : thumbImgSrc ? (
+        <span className="ft-artifact-card-thumb ft-artifact-card-thumb-img">
+          <img src={thumbImgSrc} alt={displayTitle} />
         </span>
       ) : srcDoc ? (
         // Size/scale come ENTIRELY from App.css (`.ft-artifact-card > iframe`): the iframe is

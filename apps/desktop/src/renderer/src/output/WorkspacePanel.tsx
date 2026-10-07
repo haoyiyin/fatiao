@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { App, Button, Space } from 'antd'
-import { ReloadOutlined, FolderOpenOutlined } from '@ant-design/icons'
+import { FolderOpenOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -256,9 +256,15 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
   }
 
   /** L6b: the workspace page is exported by MAIN (measure → pptx / print → pdf); this only asks. */
-  const showExportResult = (res: { ok: boolean; value?: { savedPath?: string }; message?: string }) => {
-    if (res.ok) msg.success(res.value?.savedPath ?? '')
-    else msg.error(res.message || t(locale, 'chat.unknownError'))
+  const showExportResult = (res: { ok: boolean; value?: { savedPath?: string; message?: string }; message?: string }) => {
+    if (!res.ok) {
+      msg.error(res.message || t(locale, 'chat.unknownError'))
+      return
+    }
+    // `message` carries the non-fatal outcomes (user canceled / dialog or write error): the export
+    // still produced the session copy + card, so it is a notice, not a failure.
+    if (res.value?.message) msg.info(res.value.message)
+    else msg.success(res.value?.savedPath ?? '')
   }
 
   const onExport = async (format: 'pdf' | 'pptx') => {
@@ -310,34 +316,9 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
           ))}
         {showStatusText && <span style={pillStyle}>{t(locale, workspaceStatusKey(status))}</span>}
         <span style={{ flex: 1 }} />
-        <Space size={4}>
-          <Button
-            size="small"
-            loading={exporting === 'pdf'}
-            disabled={!sessionId || showSurface || exporting !== null}
-            onClick={() => void onExport('pdf')}
-            title={t(locale, 'output.workspace.exportPdf')}
-          >
-            {t(locale, 'output.workspace.exportPdf')}
-          </Button>
-          <Button
-            size="small"
-            loading={exporting === 'pptx'}
-            disabled={!sessionId || showSurface || exporting !== null}
-            onClick={() => void onExport('pptx')}
-            title={t(locale, 'output.workspace.exportPptx')}
-          >
-            {t(locale, 'output.workspace.exportPptx')}
-          </Button>
-          <Button
-            size="small"
-            type="text"
-            icon={<ReloadOutlined />}
-            onClick={() => void onRestart()}
-            title={t(locale, 'output.workspace.restart')}
-            aria-label={t(locale, 'output.workspace.restart')}
-          />
-        </Space>
+        {/* No PDF/PPTX export or restart buttons here: export is reachable from the
+            editor's own download menu (Fatiao's engine), so the panel does not
+            duplicate the entry point. */}
       </div>
 
       <div ref={containerRef} style={containerStyle}>

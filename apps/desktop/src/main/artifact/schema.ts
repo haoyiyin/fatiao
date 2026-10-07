@@ -60,6 +60,14 @@ export const ArtifactContentSchema = z.discriminatedUnion('format', [
     previewRef: z.string().max(2048).optional(),
     /** sha1 of spilled previewHtml (pointer-free content identity); participates in dedup hash. */
     previewHash: z.string().length(40).optional(),
+    /**
+     * Inline stacked-slides thumbnail (`data:image/png;base64,…`) for a slides-project entry
+     * (`<proj>/slides/<id>/index.tsx`). Purely presentational: the card renders it instead of the
+     * text/code face. Absent whenever the thumbnail could not be rendered (degrade) and on every
+     * non-slides file card. Capped well under the image branch's 16MB. Must be declared or
+     * `ArtifactDocument.parse` would strip it on the next read.
+     */
+    thumbDataUrl: z.string().max(4 * 1024 * 1024).optional(),
   }),
   z.object({
     // legacy on-disk JSON until lazy convert; do not emit

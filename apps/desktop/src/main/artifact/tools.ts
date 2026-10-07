@@ -17,6 +17,7 @@ import { extname, basename, dirname, resolve, relative, isAbsolute, sep, join } 
 
 import { resolveSessionCwd } from '../session/store'
 import { findProjectRoot, PROJECT_CONFIG_FILE, PROJECT_SLIDES_DIR } from '../workspace/protocol'
+import { deckCardTitle, isSlidesProjectEntry } from './deckThumb'
 import {
   LEGACY_SUBAGENTS_DIR,
   LEGACY_TRANSCRIPTS_DIR,
@@ -149,9 +150,11 @@ function stableStringify(v: unknown): string {
 
 function titleFromAbs(absPath: string): string {
   // Keep the full basename (including extension) so imported file titles carry
-  // their original extension. Empty/dotfile/lock guards are enforced separately
-  // in importSessionCwdFile before this is reached.
-  return basename(absPath)
+  // their original extension. Exception: a slides-project entry (`<proj>/slides/<id>/index.tsx`
+  // whose project root holds open-slide.config.ts + slides/) is titled by PROJECT NAME so the
+  // chat card reads `wangba-deck`, not `index.tsx`. Empty/dotfile/lock guards are enforced
+  // separately in importSessionCwdFile before this is reached.
+  return deckCardTitle(absPath, existsSync, dirExists)
 }
 
 function relToDataRoot(absPath: string): string | null {
@@ -322,6 +325,49 @@ export function uniqueSlideId(projectRoot: string, base: string): string {
   return `${base}-${Date.now()}`
 }
 
+/**
+ * Slides-project entry → file card + optional stacked thumbnail.
+ *
+ * Returns null when the file cannot be jailed / is too big, so the caller falls back to the
+ * ordinary `fileFallback` path (byte-identical to before this feature). A thumbnail failure is
+ * non-fatal: the card is still built, just without `thumbDataUrl` (the renderer then shows the
+ * usual document/code face).
+ */
+async function buildSlidesEntryCard(
+  abs: string,
+  projectRoot: string,
+  relFromCwd: string,
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<{ content: ArtifactContent; format: 'file' } | null> {
+  let stamped
+  try {
+    stamped = validateFileContent({ path: relFromCwd }, sessionId)
+  } catch {
+    return null
+  }
+  if (!stamped.size || stamped.size > FILE_IMPORT_MAX) return null
+  if (signal?.aborted) return null
+  let thumbDataUrl: string | null = null
+  try {
+    const { renderSlidesProjectThumbnail } = await import('./deckThumbRender')
+    thumbDataUrl = await renderSlidesProjectThumbnail({
+      sessionId,
+      projectRoot,
+      entryAbs: abs,
+      ...(signal ? { signal } : {}),
+    })
+  } catch (e) {
+    console.warn(
+      `[importSessionCwdFile] slides thumbnail skipped: ${e instanceof Error ? e.message : String(e)}`,
+    )
+  }
+  return {
+    content: { format: 'file', ...stamped, ...(thumbDataUrl ? { thumbDataUrl } : {}) },
+    format: 'file',
+  }
+}
+
 /** Build artifact content for an imported session-cwd file. Null = skip. */
 async function buildImportedContent(
   abs: string,
@@ -333,6 +379,16 @@ async function buildImportedContent(
   signal?: AbortSignal,
   preferFile?: boolean,
 ): Promise<{ content: ArtifactContent; format: ArtifactFormatType; warnings?: string[] } | null> {
+  // Slides project entry: keep the file card (so clicking still routes to the workbench), but
+  // attach a stacked-slides thumbnail when one can be rendered. A null thumbnail leaves the
+  // exact pre-existing file-card behaviour untouched (see deckThumbRender for the degrade).
+  if (ext === '.tsx') {
+    const projectRoot = isSlidesProjectEntry(abs, existsSync, dirExists)
+    if (projectRoot) {
+      const entry = await buildSlidesEntryCard(abs, projectRoot, relFromCwd, sessionId, signal)
+      if (entry) return entry
+    }
+  }
   if (ext === '.md' || ext === '.mdx') {
     let markdown: string
     try {
@@ -559,6 +615,41 @@ async function buildImportedContent(
   return fileFallback(relFromCwd, sessionId)
 }
 
+/**
+ * Fire the `artifact:changed` push for a saved card. One short retry, diag on failure — fail-open
+ * (a node selfcheck has no electron ipc, so the first attempt is expected to reject there).
+ */
+function notifyArtifactCard(artifactId: string, sessionId: string, attempt = 1): void {
+  const diagFail = (reason: string): void => {
+    appendDiag(process.env['FATIAO_DATA_ROOT'] ?? '', {
+      phase: 'artifact.broadcast_failed',
+      artifactId,
+      sessionId,
+      attempt,
+      reason,
+    })
+  }
+  void import('./ipc')
+    .then((m) => {
+      const notifier = m.getArtifactChangeNotifier()
+      if (!notifier) {
+        diagFail('notifier_null')
+        if (attempt === 1) setTimeout(() => notifyArtifactCard(artifactId, sessionId, 2), 150)
+        return
+      }
+      try {
+        notifier({ artifactId, sessionId })
+      } catch (err) {
+        diagFail(err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200))
+        if (attempt === 1) setTimeout(() => notifyArtifactCard(artifactId, sessionId, 2), 150)
+      }
+    })
+    .catch((err) => {
+      diagFail(err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200))
+      if (attempt === 1) setTimeout(() => notifyArtifactCard(artifactId, sessionId, 2), 150)
+    })
+}
+
 /** Import a user-facing session-cwd file as a chat card. Null = skip / jail / bad ext. */
 export async function importSessionCwdFile(opts: {
   absPath: string
@@ -659,13 +750,13 @@ export async function importSessionCwdFile(opts: {
     opts.signal?.throwIfAborted?.()
     // previewRef 含 artifactId（指针），剔除以避免 probeId→新id 漂移导致爆卡；
     // previewHash 为纯内容摘要，保留以在 spill 场景下区分不同内容。
+    // thumbDataUrl 同理：它是渲染派生的缩略图，不是文件身份 —— 否则每次渲染的字节差异
+    // 都会让同一个工程入口重复发卡（重试/重建一次多一张）。重复导入时新缩略图仍会随
+    // contentForSave 落到同一张卡上。
     const hashOf = (c: ArtifactContent): string => {
       const o = c as Record<string, unknown>
-      if (typeof o['previewRef'] === 'string') {
-        const { previewRef: _drop, ...rest } = o
-        return createHash('sha1').update(stableStringify(rest)).digest('hex')
-      }
-      return createHash('sha1').update(stableStringify(c)).digest('hex')
+      const { previewRef: _drop, thumbDataUrl: _dropThumb, ...rest } = o
+      return createHash('sha1').update(stableStringify(rest)).digest('hex')
     }
     const newHash = hashOf(built.content)
     const reuse = !!existing && existing.hash === newHash
@@ -805,29 +896,7 @@ export async function importSessionCwdFile(opts: {
       try { await persistDeckMedia(artifactId, abs, opts.signal) } catch {}
     }
     importIndex.set(key, { id: artifactId, hash: newHash })
-    const broadcastWithRetry = (attempt: number): void => {
-      void import('./ipc')
-        .then((m) => {
-          const notifier = m.getArtifactChangeNotifier()
-          if (!notifier) {
-            appendDiag(process.env['FATIAO_DATA_ROOT'] ?? '', { phase: 'artifact.broadcast_failed', artifactId, sessionId: opts.sessionId, attempt, reason: 'notifier_null' })
-            if (attempt === 1) setTimeout(() => broadcastWithRetry(2), 150)
-            return
-          }
-          try {
-            notifier({ artifactId, sessionId: opts.sessionId })
-          } catch (err) {
-            appendDiag(process.env['FATIAO_DATA_ROOT'] ?? '', { phase: 'artifact.broadcast_failed', artifactId, sessionId: opts.sessionId, attempt, reason: err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200) })
-            if (attempt === 1) setTimeout(() => broadcastWithRetry(2), 150)
-          }
-        })
-        .catch((err) => {
-          // fail-open: node selfcheck has no electron ipc (first attempt)
-          appendDiag(process.env['FATIAO_DATA_ROOT'] ?? '', { phase: 'artifact.broadcast_failed', artifactId, sessionId: opts.sessionId, attempt, reason: err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200) })
-          if (attempt === 1) setTimeout(() => broadcastWithRetry(2), 150)
-        })
-    }
-    broadcastWithRetry(1)
+    notifyArtifactCard(artifactId, opts.sessionId, 1)
     tCardBuilt = performance.now()
     outcome = 'ok'
     emit({ artifactId: meta.id })
@@ -842,4 +911,46 @@ export async function importSessionCwdFile(opts: {
     emit({ reason: e instanceof Error ? e.message.slice(0, 200) : String(e).slice(0, 200), artifactId: artifactIdForDiag || undefined })
     return null
   }
+}
+
+/**
+ * Import a session-cwd file as a plain FILE card, skipping every Office → native conversion.
+ *
+ * The workspace ⬇ export is a HOST-initiated write of a file the app just produced (pdf/pptx). The
+ * normal import path would treat a `.pptx` as "somebody else's Office file" and convert it into a
+ * workspace page — heavy and beside the point, because the exported pptx IS the deliverable. This
+ * helper goes straight to the file-card payload, saves it, and fires the same `artifact:changed`
+ * notifier the normal import uses.
+ *
+ * Returns null (no card) for a jail miss / missing file / empty file — callers treat that as
+ * "card skipped", never as an export failure.
+ */
+export async function importSessionCwdFileAsFileCard(opts: {
+  absPath: string
+  sessionCwd: string
+  sessionId: string
+}): Promise<ArtifactMetaType | null> {
+  const abs = resolve(opts.absPath)
+  const cwd = resolve(opts.sessionCwd)
+  if (abs !== cwd && !abs.startsWith(cwd + sep)) return null
+  const relFromCwd = relative(cwd, abs)
+  if (!relFromCwd || relFromCwd.startsWith('..') || isAbsolute(relFromCwd)) return null
+  const artifactId = genArtifactId()
+  const card = stampedFileCardOrNull(relFromCwd, opts.sessionId, artifactId, null)
+  if (!card) return null
+  const now = Date.now()
+  const doc: ArtifactDocumentType = {
+    id: artifactId,
+    sessionId: opts.sessionId,
+    format: card.format,
+    title: titleFromAbs(abs),
+    status: 'draft',
+    createdAt: now,
+    updatedAt: now,
+    content: card.content,
+    sourcePath: relFromCwd.replace(/\\/g, '/'),
+  }
+  const meta = await saveArtifact(doc)
+  notifyArtifactCard(artifactId, opts.sessionId, 1)
+  return meta
 }

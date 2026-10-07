@@ -27,7 +27,7 @@
  * handler (jail → decideOpen → probe → registry → tab).
  */
 
-import { app, ipcMain, BrowserWindow } from 'electron'
+import { app, ipcMain, BrowserWindow, dialog } from 'electron'
 import { existsSync, statSync } from 'fs'
 import { basename, resolve, sep } from 'path'
 import { z } from 'zod'
@@ -36,6 +36,13 @@ import { browserViewHost } from '../browser/browserViewHost'
 import { getWebContents } from '../browser/browserTabPool'
 import { writeFileAtomicSync } from '../artifact/writeAtomic'
 import { exportWorkspacePdf, exportWorkspacePptx } from '../artifact/workspaceExport'
+import {
+  buildWorkspaceExportFileName,
+  deliverWorkspaceExport,
+  slideIdFromWorkspaceUrl,
+} from '../artifact/workspaceExportDeliver'
+import { runExportSaveDialog } from '../artifact/ipc'
+import { appendDiag } from '../agent/agentDiag'
 import { resolveSessionCwd } from '../session/store'
 import {
   WORKSPACE_CHANNELS,
@@ -71,6 +78,14 @@ function success<T>(value: T): Ok<T> {
 }
 function failure(message: string, fatiaoCode?: string): Err {
   return fatiaoCode ? { ok: false, message, fatiaoCode } : { ok: false, message }
+}
+
+/** Payload of a workspace export: where the file landed + non-fatal notices for the renderer toast. */
+type WorkspaceExportValue = {
+  savedPath: string
+  canceled?: boolean
+  message?: string
+  cardId?: string
 }
 
 function formatZodError(err: z.ZodError): string {
@@ -162,6 +177,21 @@ function stateFor(
   return { ...base, ...(tabId ? { tabId } : {}) }
 }
 
+/**
+ * The live `WebContents` showing `(sessionId, root)`, or null when that project has no tab.
+ * Narrow read-only accessor for other main-process features (the slides card thumbnail) that
+ * need to snapshot the SAME page the user sees — already routed to the deck route and already
+ * carrying the editor-chrome mask — instead of spawning a second render of their own.
+ */
+export function getWorkspaceWebContents(
+  sessionId: string,
+  root: string,
+): ReturnType<typeof getWebContents> {
+  const tabId = tabByKey.get(keyOf(sessionId, root))
+  if (!tabId) return null
+  return getWebContents(tabId)
+}
+
 // ── Jail (session cwd) ───────────────────────────────────────────────────────
 /** dataRoot source: same as `artifact/ipc.ts`
  *  (`process.env['FATIAO_DATA_ROOT']`, set once in `main/index.ts`). */
@@ -173,6 +203,19 @@ function sessionCwdOf(sessionId: string): string {
   const dr = currentDataRoot()
   if (!dr) throw new Error('FATIAO_DATA_ROOT is not set')
   return resolveSessionCwd(sessionId, dr)
+}
+
+/** Default directory for the workspace save dialog: OS Downloads, then home, then ''. */
+function defaultExportDir(): string {
+  for (const name of ['downloads', 'home'] as const) {
+    try {
+      const dir = app.getPath(name)
+      if (dir) return dir
+    } catch {
+      // try the next candidate
+    }
+  }
+  return ''
 }
 
 /**
@@ -262,7 +305,7 @@ async function handlePageExportRequest(
     win.webContents.send(WORKSPACE_EXPORT_STARTED_CHANNEL, { sessionId, root, format })
   }
   pushExportState(key, 'busy')
-  let result: Result<{ savedPath: string }>
+  let result: Result<WorkspaceExportValue>
   try {
     result = await performWorkspaceExport(sessionId, root, format)
   } catch (err) {
@@ -614,7 +657,7 @@ export function registerWorkspaceIpc(getWin: () => BrowserWindow | null): void {
     format: z.enum(['pptx', 'pdf']),
   })
 
-  ipcMain.handle(WORKSPACE_EXPORT_CHANNEL, async (e, params: unknown): Promise<Result<{ savedPath: string }>> => {
+  ipcMain.handle(WORKSPACE_EXPORT_CHANNEL, async (e, params: unknown): Promise<Result<WorkspaceExportValue>> => {
     if (!trusted(e)) return failure('Untrusted sender')
     try {
       const parsed = ExportParams.safeParse(params)
@@ -637,7 +680,7 @@ async function performWorkspaceExport(
   sessionId: string,
   root: string,
   format: 'pptx' | 'pdf',
-): Promise<Result<{ savedPath: string }>> {
+): Promise<Result<WorkspaceExportValue>> {
   let cwd: string
   let jailRoot: string
   try {
@@ -655,7 +698,55 @@ async function performWorkspaceExport(
   const buffer = format === 'pptx' ? await exportWorkspacePptx(wc) : await exportWorkspacePdf(wc)
   if (!buffer || buffer.length === 0) return failure(`The ${format.toUpperCase()} export produced an empty file.`)
 
-  const savedPath = resolve(cwd, `${basename(jailRoot)}.${format}`)
-  writeFileAtomicSync(savedPath, buffer)
-  return success({ savedPath })
+  // Generation is DONE — only now ask where to put it, so a slow render never sits behind a modal.
+  // The session-dir copy + its artifact card happen in EVERY outcome (see `deliverWorkspaceExport`);
+  // the user-chosen path is an additional copy. The dialog itself is the shared, lifecycle-bound
+  // `runExportSaveDialog` (artifact/ipc.ts) — not a second implementation.
+  const projectName = basename(jailRoot)
+  const sessionAbs = resolve(cwd, `${projectName}.${format}`)
+  const defaultName = buildWorkspaceExportFileName(projectName, slideIdFromWorkspaceUrl(wc.getURL()), format)
+  const win = getMainWindow?.()
+  const dataRoot = currentDataRoot()
+
+  const delivered = await deliverWorkspaceExport(
+    { buffer, sessionAbs, defaultDir: defaultExportDir(), defaultName, format },
+    {
+      showSaveDialog: (options) => {
+        if (!win || win.isDestroyed()) {
+          return Promise.resolve({
+            kind: 'error' as const,
+            message: 'No main window available for the save dialog',
+            reason: 'window-closed',
+          })
+        }
+        return runExportSaveDialog(win, options, {
+          showSaveDialog: (w, o) => dialog.showSaveDialog(w as BrowserWindow, o),
+          appendDiag,
+          dataRoot,
+        })
+      },
+      writeFile: writeFileAtomicSync,
+      postCard: async (abs) => {
+        const { importSessionCwdFileAsFileCard } = await import('../artifact/tools')
+        const meta = await importSessionCwdFileAsFileCard({ absPath: abs, sessionCwd: cwd, sessionId })
+        return meta?.id
+      },
+      log: (message) => console.warn('[workspace-export]', message),
+    },
+  )
+
+  const message = delivered.dialogError
+    ? `已保存到会话目录，但选择保存位置失败：${delivered.dialogError}`
+    : delivered.writeError
+      ? `已保存到会话目录，但写入所选位置失败：${delivered.writeError}`
+      : delivered.canceled
+        ? `已保存到会话目录：${delivered.savedPath}`
+        : undefined
+
+  return success({
+    savedPath: delivered.savedPath,
+    ...(delivered.canceled ? { canceled: true } : {}),
+    ...(message ? { message } : {}),
+    ...(delivered.cardId ? { cardId: delivered.cardId } : {}),
+  })
 }

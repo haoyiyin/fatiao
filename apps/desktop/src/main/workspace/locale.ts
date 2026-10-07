@@ -35,6 +35,13 @@
  *  - the version badge        → hidden;
  *  - the agent-connection badge → hidden (both the "connected" and "disconnected"
  *    copy; text match);
+ *  - the asset-toolbar "Search logos" (搜索 Logo / 搜尋 Logo / ロゴを検索) entry
+ *    → hidden (text match). It opens a dialog that calls the third-party svgl
+ *    service; the app ships no third-party-service features, so the entry — and
+ *    with it the panel and its "couldn't reach svgl" error — is removed. The
+ *    dialog is mounted ONLY from that button's onClick (the single
+ *    `setLogoSearchOpen(true)` in `asset-view.tsx`), so a hidden entry makes the
+ *    panel unreachable: no entry ⇒ no click ⇒ no dialog ⇒ no svgl fetch.
  *  - the version badge        → hidden;
  *  - the third-party logo `<img>` in the sidebar/header brand lockup → hidden
  *    (R10b; identity by `src` containing the brand, or by decorative-image +
@@ -43,6 +50,10 @@
  *    leading brand token is replaced, but ONLY inside a known chrome overlay
  *    (`[data-slot="tooltip-content"]`) and only when the text STARTS with the
  *    brand — a stray "contains" occurrence elsewhere is never touched.
+ *  - the inspector **Source** status chip (`Agent is watching` / `Agent 正在关注`
+ *    and its tooltip) → the "agent" role is renamed to the app brand by exact
+ *    text + structural identity (see `agentWording.ts`). This chip is KEPT
+ *    VISIBLE (unlike the toolbar `Agent connected` badge, which is hidden);
  *
  * The reduction/reroute is done in-page with one coalesced MutationObserver + one
  * capture-phase click listener:
@@ -85,6 +96,8 @@
  *  - version badge: first child of the manager footer
  *    (`<div class="… justify-between … tabular-nums">v2.0.1 …>`)
  */
+
+import { AGENT_WORDING_TABLE, HINT_WORDING_TABLE, buildAgentWordingRewriterSource } from './agentWording'
 
 /** The only two locale ids we ever write: zh-CN for a zh* app UI, en otherwise. */
 export type WorkspaceLocale = 'zh-CN' | 'en'
@@ -159,6 +172,13 @@ export const THEME_TOGGLE_ARIA_LABELS = [
   'テーマ',
 ] as const
 export const COPY_LINK_ARIA_LABELS = ['Copy link', '复制链接', '複製連結', 'リンクをコピー'] as const
+// asset.searchLogos — the asset-toolbar "Search logos" entry, which opens a
+// dialog that calls the third-party svgl service (`/__svgl/search`). Hidden
+// outright: the app ships no third-party-service features. The dialog is mounted
+// only by this button's onClick, so hiding the entry also removes the panel and
+// its "couldn't reach svgl" error (no other open path exists). Matched by
+// collapsed text: the button carries no aria-label.
+export const LOGO_SEARCH_LABELS = ['Search logos', '搜索 Logo', '搜尋 Logo', 'ロゴを検索'] as const
 // slide.download — the wide toolbar (⬇) trigger. KEPT VISIBLE in every locale.
 // The app hides only the HTML / raster-image items inside the menu it opens and
 // reroutes PDF / PPTX (R11b reverted R11's "hide the trigger" regression). R13:
@@ -480,7 +500,8 @@ export function buildDownloadTriggerShowerSource(): string {
  * The page-side item classifier, emitted as JS source so the injected script and
  * its selfcheck share ONE definition. Given collapsed element text it returns:
  *   `{hide:true}`               for labels the app hides (agent badge, Copy link,
- *                               HTML export, raster-image PPTX export);
+ *                               HTML export, raster-image PPTX export, the
+ *                               third-party-service "Search logos" entry);
  *   `{export:'pdf'|'pptx'}`     for the two export items that keep working;
  *   `null`                      for everything else (never touched).
  * Matching is by exact collapsed text, container-agnostic — so the same rules
@@ -493,6 +514,7 @@ export function buildMenuItemClassifierSource(): string {
   if (!text) return null;
   if (${JSON.stringify(AGENT_BADGE_LABELS)}.indexOf(text) !== -1) return { hide: true };
   if (${JSON.stringify(COPY_LINK_ARIA_LABELS)}.indexOf(text) !== -1) return { hide: true };
+  if (${JSON.stringify(LOGO_SEARCH_LABELS)}.indexOf(text) !== -1) return { hide: true };
   if (${JSON.stringify(EXPORT_HTML_LABELS)}.indexOf(text) !== -1) return { hide: true };
   if (${JSON.stringify(EXPORT_IMAGE_LABELS)}.indexOf(text) !== -1) return { hide: true };
   if (${JSON.stringify(EXPORT_PDF_LABELS)}.indexOf(text) !== -1) return { export: 'pdf' };
@@ -545,6 +567,9 @@ export function buildWorkspaceLocaleScript(
   const brandRewriter = buildBrandRewriterSource()
   const brandPrefixRewriter = buildBrandPrefixRewriterSource()
   const logoHider = buildLogoHiderSource()
+  const agentWordingRewriter = buildAgentWordingRewriterSource()
+  const agentWordingTable = JSON.stringify(AGENT_WORDING_TABLE)
+  const hintWordingTable = JSON.stringify(HINT_WORDING_TABLE)
   const brandReplacement = JSON.stringify(brandReplacementFor(target))
   const scanSelector = JSON.stringify(EDITOR_MENU_SCAN_SELECTOR)
   const hiddenAttr = JSON.stringify(FATIAO_HIDDEN_ATTR)
@@ -573,6 +598,9 @@ export function buildWorkspaceLocaleScript(
   ${brandRewriter}
   ${brandPrefixRewriter}
   ${logoHider}
+  ${agentWordingRewriter}
+  var AGENT_WORDING = ${agentWordingTable};
+  var HINT_WORDING = ${hintWordingTable};
   var BRAND_REPLACEMENT = ${brandReplacement};
   try {
     if (typeof window !== 'undefined' && !window.__fatiaoEditorChrome && typeof MutationObserver !== 'undefined') {
@@ -589,6 +617,7 @@ export function buildWorkspaceLocaleScript(
         try { rewriteFatiaoBrand(root, BRAND_REPLACEMENT); } catch (e) {}
         try { rewriteFatiaoBrandPrefix(root, BRAND_REPLACEMENT); } catch (e) {}
         try { hideFatiaoEditorLogos(root, hide); } catch (e) {}
+        try { rewriteFatiaoAgentWording(root, AGENT_WORDING, HINT_WORDING); } catch (e) {}
         var nodes = root.querySelectorAll(${scanSelector});
         for (var i = 0; i < nodes.length; i++) {
           var el = nodes[i];

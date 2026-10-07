@@ -135,8 +135,8 @@ assert(!/height:\s*auto/.test(imgBlock), 'the image box must not fall back to he
 function cardProblems(src) {
   const out = []
   if (!/--ft-card-thumb-w/.test(src)) out.push('ArtifactChatCard no longer sets --ft-card-thumb-w')
-  if (!/!pdfSrc && !imageSrc && htmlSource/.test(src)) {
-    out.push('--ft-card-thumb-w is not gated to the iframe face (pdf/image consume nothing from it)')
+  if (!/!pdfSrc && !imageSrc && !thumbImgSrc && htmlSource/.test(src)) {
+    out.push('--ft-card-thumb-w is not gated to the iframe face (pdf/image/thumb consume nothing from it)')
   }
   if (!/ft-artifact-card-thumb ft-artifact-card-thumb-img/.test(src)) {
     out.push('the media thumb wrapper class changed — App.css band target is stale')
@@ -166,7 +166,7 @@ ncCss('pill stops using its own top var', /top:\s*var\(--ft-card-pill-top\)/, 't
   !/top:\s*var\(--ft-card-pill-top\)/.test(rule(m, '.ft-artifact-card-name') || ''),
 )
 {
-  const mutatedSrc = cardSrc.replace(/!pdfSrc && !imageSrc && htmlSource/, 'htmlSource')
+  const mutatedSrc = cardSrc.replace(/!pdfSrc && !imageSrc && !thumbImgSrc && htmlSource/, 'htmlSource')
   assert(mutatedSrc !== cardSrc, 'NEGCTL setup: thumb-var gate mutation was a no-op')
   assert(cardProblems(mutatedSrc).length > 0, 'NEGCTL thumb var ungated on the iframe face -> guard must turn red')
 }

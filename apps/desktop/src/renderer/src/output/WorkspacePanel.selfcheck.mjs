@@ -48,7 +48,10 @@ check(
   'source gates the status address + pill on showsWorkspaceStatusText (R7)',
   /showStatusText &&/.test(src) && /showsWorkspaceStatusText\(status\)/.test(src),
 )
-check('source references the restart label via i18n', src.includes("t(locale, 'output.workspace.restart'"))
+check(
+  'source does NOT render export/restart buttons (user ask: export lives in the editor menu)',
+  !src.includes("'output.workspace.exportPdf'") && !src.includes("'output.workspace.exportPptx'") && !src.includes("'output.workspace.restart'"),
+)
 // R1: the panel must not surface the third-party brand or its docs URL, and must
 // not hand the user a copy-paste install command list (the Agent installs it).
 check('source carries no open-slide brand / docs URL', !/open-slide/i.test(src))

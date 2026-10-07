@@ -118,6 +118,33 @@ try {
   const tall = await card('tall.csv')
   assert(tall && tall.format === 'file', `2001-row csv → file (got ${tall && tall.format})`)
 
+  // ── Slides project entry: title = project folder name; thumbnail degrades without electron ──
+  {
+    mkdirSync(join(cwd, 'wangba-deck', 'slides', 'inv'), { recursive: true })
+    writeFileSync(join(cwd, 'wangba-deck', 'open-slide.config.ts'), 'export default {}\n')
+    writeFileSync(
+      join(cwd, 'wangba-deck', 'slides', 'inv', 'index.tsx'),
+      'export default function Slide() { return null }\n',
+    )
+    const proj = await card('wangba-deck/slides/inv/index.tsx')
+    assert(proj && proj.format === 'file', `slides entry → file card (got ${proj && proj.format})`)
+    assert(proj && proj.title === 'wangba-deck', `slides entry title = project name (got ${proj && proj.title})`)
+    const { loadArtifact: loadArtProj } = await jiti.import('./store.ts')
+    const projDoc = await loadArtProj(proj.id)
+    assert(
+      projDoc && projDoc.content.format === 'file' && projDoc.content.thumbDataUrl === undefined,
+      'slides thumbnail degrades (no electron) — card still built, no thumbDataUrl',
+    )
+    // A non-project .tsx keeps its basename.
+    write('Component.tsx', 'export const x = 1\n')
+    const plainTsx = await card('Component.tsx')
+    assert(plainTsx && plainTsx.title === 'Component.tsx', `non-project tsx keeps basename (got ${plainTsx && plainTsx.title})`)
+    assert(
+      plainTsx && plainTsx.format === 'file' && plainTsx.title !== 'wangba-deck',
+      'non-project tsx is not titled by any project',
+    )
+  }
+
   // ── Same-path dedup: fingerprint based (path + content hash) ──
   {
     const { mkdtempSync: mk2, readFileSync: rfs2, existsSync: ex2 } = await import('fs')
