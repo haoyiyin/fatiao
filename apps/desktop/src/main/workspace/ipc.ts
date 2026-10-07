@@ -58,6 +58,7 @@ import {
   type WorkspaceTheme,
 } from './locale'
 import { defaultProbeDeps, probeToolchain } from './toolchain'
+import { bundledOnboardingDir, upgradeOnboardingDeck } from './onboardingUpgrade'
 import { registerWorkspaceQuitCleanup, workspaceRegistry, registryKey } from './registry'
 import { defaultDevServerDeps, type WorkspaceDevServer } from './devServer'
 
@@ -350,6 +351,19 @@ export async function openWorkspace(
 
   const root = decision.root
   const key = keyOf(sessionId, root)
+
+  // (2b) upgrade a pre-rebrand project whose bundled getting-started deck is
+  //      still the vendor's. Best-effort and strictly gated (see
+  //      `onboardingUpgrade.ts`): a miss, a user rewrite, or a missing bundle
+  //      is a no-op, and nothing here may block opening the project.
+  try {
+    upgradeOnboardingDeck(root, bundledOnboardingDir(currentDataRoot()))
+  } catch (err) {
+    console.warn(
+      '[workspace] onboarding upgrade failed:',
+      err instanceof Error ? err.message : err,
+    )
+  }
 
   // (3) probe FIRST — never spawn on a missing toolchain. The panel shows a friendly
   //     "ask the Agent to install it" notice; keep this fallback copy brand-free too.
