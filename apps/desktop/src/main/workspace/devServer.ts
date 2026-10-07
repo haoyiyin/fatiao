@@ -13,7 +13,8 @@
  *     stdout URL WINS over the requested port (warn on mismatch) because
  *     open-slide is not `strictPort`.
  *  3. argv from `buildNpmDevArgs` / `buildOpenSlideDevArgs`; win32 wraps in
- *     `cmd.exe /d /s /c` (CVE-2024-27980 / EINVAL). NEVER --host / --open /
+ *     `cmd.exe /d /s /c` with `windowsVerbatimArguments: true` (CVE-2024-27980
+ *     / EINVAL). NEVER --host / --open /
  *     --no-skills-check / 0.0.0.0.
  *  4. status 'starting'; ready when stdout prints the Local URL (ANSI + `┃`/`|`
  *     tolerated per R3 §2 `printUrls`), else timeout → SPAWN_FAILED + kill.
@@ -88,6 +89,7 @@ export type SpawnOpts = {
   detached: boolean
   windowsHide: boolean
   shell?: boolean
+  windowsVerbatimArguments?: boolean
 }
 
 export type SpawnFn = (command: string, args: string[], opts: SpawnOpts) => ChildLike
@@ -283,12 +285,24 @@ export type LaunchPlan = {
   /** Human label for diagnostics. */
   via: 'open-slide-bin' | 'npm'
   windowsHide: boolean
+  /** win32 only: forward argv to cmd.exe byte-for-byte (see planLaunchWithExists). */
+  windowsVerbatimArguments?: boolean
 }
 
 /**
  * Prefer `<root>/node_modules/.bin/open-slide{,.cmd}`, else `npm run dev`.
- * Win32 wraps in `cmd.exe /d /s /c "cd /d <root> && …"` (CVE-2024-27980 /
- * EINVAL). `exists` is injected so the plan is assertable without fs.
+ *
+ * Win32 wraps the launch in `cmd.exe /d /s /c …` and MUST pass
+ * `windowsVerbatimArguments: true`. Without it Node re-quotes every argv
+ * element, so cmd.exe receives a quoted `.cmd` path as the literal command
+ * NAME and prints `'"D:\…\node_modules\.bin\open-slide.cmd"' is not
+ * recognized as an internal or external command` (measured on x64-win,
+ * 2026-10-08: spawn-exit `E_WORKSPACE_SPAWN_FAILED`, while the same command
+ * ran fine by hand). The verbatim flag is the documented CVE-2024-27980-safe
+ * form for a hand-built cmd line — args reach cmd.exe unchanged and the
+ * quoting stays ours, so a project root with spaces still works. Never
+ * unquote the bin path. `exists` is injected so the plan is assertable
+ * without fs.
  */
 export function planLaunchWithExists(
   root: string,
@@ -302,9 +316,10 @@ export function planLaunchWithExists(
     if (platform === 'win32') {
       return {
         command: 'cmd.exe',
-        args: ['/d', '/s', '/c', `cd /d ${root} && "${binPath}" dev --port ${port}`],
+        args: ['/d', '/s', '/c', `cd /d "${root}" && "${binPath}" dev --port ${port}`],
         via: 'open-slide-bin',
         windowsHide: true,
+        windowsVerbatimArguments: true,
       }
     }
     return { command: binPath, args: buildOpenSlideDevArgs(port), via: 'open-slide-bin', windowsHide: true }
@@ -312,9 +327,10 @@ export function planLaunchWithExists(
   if (platform === 'win32') {
     return {
       command: 'cmd.exe',
-      args: ['/d', '/s', '/c', `cd /d ${root} && npm run dev -- --port ${port}`],
+      args: ['/d', '/s', '/c', `cd /d "${root}" && npm run dev -- --port ${port}`],
       via: 'npm',
       windowsHide: true,
+      windowsVerbatimArguments: true,
     }
   }
   return { command: 'npm', args: buildNpmDevArgs(port), via: 'npm', windowsHide: true }
@@ -588,6 +604,7 @@ export class WorkspaceDevServer {
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: platform !== 'win32',
         windowsHide: plan.windowsHide,
+        windowsVerbatimArguments: plan.windowsVerbatimArguments,
       })
     } catch (err) {
       return this.fail(WorkspaceErrorCode.SPAWN_FAILED, `spawn threw: ${String(err)}`)

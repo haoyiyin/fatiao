@@ -337,7 +337,7 @@ function emitLocal(child, port) {
   assert(!h.spawns[0].args.includes('--host') && !h.spawns[0].args.includes('--open'), 'r1: no --host/--open')
   const win = planLaunchWithExists('/proj', 5173, 'win32', () => false)
   eq('r1', win.command, 'cmd.exe')
-  assert(win.args.join(' ').includes('cd /d /proj'), 'r1: win32 argv wraps `cd /d <root>`')
+  assert(win.args.join(' ').includes('cd /d "/proj"'), 'r1: win32 argv wraps `cd /d "<root>"`')
   assert(win.args.includes('/d') && win.args.includes('/s') && win.args.includes('/c'), 'r1: win32 uses /d /s /c')
   assert(!argvViolatesPolicy(win.args), 'r1: win32 argv has no forbidden flags')
   emitLocal(h.spawns[0].child, DEFAULT_DEV_PORT)
@@ -885,6 +885,48 @@ function fakeCreateServer(table) {
   eq('c3', c.ok && c.value.status, 'ready')
   eq('c3', a.value.url, b.value.url)
   assert(a.ok && a.value.status !== 'starting', 'c3: awaited start is not starting')
+}
+
+// ── E: win32 spawn uses windowsVerbatimArguments (quoted .cmd is not a command name) ──
+{
+  const bin = planLaunchWithExists('/proj', 5173, 'win32', () => true)
+  eq('e1', bin.windowsVerbatimArguments, true)
+  eq('e1', bin.command, 'cmd.exe')
+  assert(bin.args.includes('/d') && bin.args.includes('/s') && bin.args.includes('/c'), 'e1: win32 bin uses /d /s /c')
+  const binText = bin.args.join(' ')
+  assert(binText.includes('cd /d "/proj"'), 'e1: win32 bin cmd text includes cd /d "/proj"')
+  assert(
+    /"[^"]*open-slide\.cmd" dev --port 5173/.test(binText),
+    'e1: win32 bin cmd text includes quoted open-slide.cmd + port',
+  )
+
+  const posix = planLaunchWithExists('/proj', 5173, 'linux', () => true)
+  assert(posix.command.includes('open-slide') && posix.command !== 'cmd.exe', 'e2: posix command is the bin path')
+  assert(!posix.windowsVerbatimArguments, 'e2: posix windowsVerbatimArguments is falsy')
+
+  const npm = planLaunchWithExists('/proj', 5173, 'win32', () => false)
+  eq('e4', npm.windowsVerbatimArguments, true)
+  eq('e4', npm.command, 'cmd.exe')
+  assert(npm.args.join(' ').includes('cd /d "/proj"'), 'e4: npm fallback quotes the root')
+
+  {
+    const h = harness({ platform: 'win32', existsSync: () => true })
+    const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 'e3w' })
+    const p = srv.start('/proj')
+    await flush()
+    eq('e3', h.spawns[0].opts.windowsVerbatimArguments, true)
+    emitLocal(h.spawns[0].child, 5173)
+    await p
+  }
+  {
+    const h = harness({ platform: 'linux', existsSync: () => true })
+    const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 'e3p' })
+    const p = srv.start('/proj')
+    await flush()
+    assert(!h.spawns[0].opts.windowsVerbatimArguments, 'e3: posix spawn opts.windowsVerbatimArguments is falsy')
+    emitLocal(h.spawns[0].child, 5173)
+    await p
+  }
 }
 
 console.log('\ndevServer.selfcheck: all passed')
