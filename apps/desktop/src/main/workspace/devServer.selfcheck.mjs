@@ -58,6 +58,8 @@ const {
   stripAnsi,
   argvViolatesPolicy,
   planLaunchWithExists,
+  portIsFreeDualStack,
+  IPV6_ABSENT_CODES,
   DEFAULT_START_TIMEOUT_MS,
   DEFAULT_RESTART_BACKOFF_MS,
   STOP_GRACE_MS,
@@ -789,6 +791,100 @@ function emitLocal(child, port) {
   watchers[0].emit({ added: ['late'], removed: [] })
   await flush(8)
   eq('r14', h.spawns.length, 1)
+}
+
+// ── C1: dual-stack port probe (Mac smoking gun: ::1 occupied ≠ free) ─────────
+function fakeCreateServer(table) {
+  return () => {
+    let errListener
+    return {
+      once(event, listener) {
+        if (event === 'error') errListener = listener
+      },
+      listen(_port, host, cb) {
+        const r = table[host] ?? { ok: true }
+        if (r.ok) cb()
+        else errListener?.({ code: r.code })
+      },
+      close(cb) {
+        cb?.()
+      },
+    }
+  }
+}
+
+{
+  const takenV6 = await portIsFreeDualStack(
+    5173,
+    fakeCreateServer({
+      '127.0.0.1': { ok: true },
+      '::1': { ok: false, code: 'EADDRINUSE' },
+    }),
+  )
+  assert(!takenV6, 'c1: port taken on ::1 is NOT returned as free')
+
+  const absentV6 = await portIsFreeDualStack(
+    5173,
+    fakeCreateServer({
+      '127.0.0.1': { ok: true },
+      '::1': { ok: false, code: 'EADDRNOTAVAIL' },
+    }),
+  )
+  assert(absentV6, 'c1: IPv6-absent codes skip ::1 and still treat v4-free as free')
+  assert(IPV6_ABSENT_CODES.has('EADDRNOTAVAIL'), 'c1: EADDRNOTAVAIL is an IPv6-absent code')
+  assert(IPV6_ABSENT_CODES.has('EAFNOSUPPORT'), 'c1: EAFNOSUPPORT is an IPv6-absent code')
+
+  const bothFree = await portIsFreeDualStack(
+    5173,
+    fakeCreateServer({
+      '127.0.0.1': { ok: true },
+      '::1': { ok: true },
+    }),
+  )
+  assert(bothFree, 'c1: free on both stacks is free')
+
+  const takenV4 = await portIsFreeDualStack(
+    5173,
+    fakeCreateServer({
+      '127.0.0.1': { ok: false, code: 'EADDRINUSE' },
+      '::1': { ok: true },
+    }),
+  )
+  assert(!takenV4, 'c1: port taken on 127.0.0.1 is not free')
+
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'devServer.ts'), 'utf8')
+  assert(/if \(!v6\.ok\) return false/.test(src), 'c1: occupied-on-v6 branch is `if (!v6.ok) return false`')
+}
+
+// ── C2: extractLocalUrl keeps [::1] verbatim ────────────────────────────────
+{
+  const got = extractLocalUrl('  Local  http://[::1]:5175/')
+  eq('c2', got && got.port, 5175)
+  eq('c2', got && got.url, 'http://[::1]:5175/')
+  assert(got && got.url !== 'http://127.0.0.1:5175/', 'c2: [::1] is not rewritten to 127.0.0.1')
+}
+
+// ── C3: start()/ensure() with in-flight pendingStart awaits it ───────────────
+  rule('c3')
+{
+  const h = harness()
+  const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 'c3' })
+  const first = srv.start('/proj')
+  await flush()
+  eq('c3', srv.getState().status, 'starting')
+  const second = srv.start('/proj')
+  const third = srv.ensure('/proj')
+  eq('c3', h.spawns.length, 1)
+  emitLocal(h.spawns[0].child, 5173)
+  const [a, b, c] = await Promise.all([first, second, third])
+  eq('c3', a.ok && a.value.status, 'ready')
+  eq('c3', b.ok && b.value.status, 'ready')
+  eq('c3', c.ok && c.value.status, 'ready')
+  eq('c3', a.value.url, b.value.url)
+  assert(a.ok && a.value.status !== 'starting', 'c3: awaited start is not starting')
 }
 
 console.log('\ndevServer.selfcheck: all passed')

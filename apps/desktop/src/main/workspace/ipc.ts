@@ -33,7 +33,7 @@ import { basename, resolve, sep } from 'path'
 import { z } from 'zod'
 import { isTrustedSender } from '../agentIpc'
 import { browserViewHost } from '../browser/browserViewHost'
-import { getWebContents } from '../browser/browserTabPool'
+import { getWebContents, navigateTab } from '../browser/browserTabPool'
 import { writeFileAtomicSync } from '../artifact/writeAtomic'
 import { exportWorkspacePdf, exportWorkspacePptx } from '../artifact/workspaceExport'
 import {
@@ -53,6 +53,8 @@ import {
 } from './protocol'
 import { decideOpen, slideRouteUrl } from './openRouting'
 import { openProjectTab, sameUrl } from './openTab'
+import { completeNavigateUrl } from '../browser/completeNavigateUrl'
+import { isWorkspacePresenterUrl } from './presenterPopup'
 import { WORKSPACE_DOCUMENT_TITLE, buildWorkspaceTitleScript } from './workspaceTitle'
 import {
   buildWorkspaceExportStateScript,
@@ -244,15 +246,35 @@ function isDirSync(p: string): boolean {
 }
 
 /**
+ * C5: workspace tabs only. Vendor presenter is `window.open(…/s/:id/presenter)`.
+ * Allow that as a real popup (same persist:fatiao-browser partition as the opener).
+ * Everything else stays deny + same-tab navigate for http(s). Bing tabs keep the
+ * pool default (deny every popup) — do not touch browserTabPool.ts.
+ */
+function installWorkspacePresenterHandler(
+  tabId: string,
+  wc: NonNullable<ReturnType<typeof getWebContents>>,
+): void {
+  wc.setWindowOpenHandler(({ url }) => {
+    if (isWorkspacePresenterUrl(url)) return { action: 'allow' as const }
+    const s = completeNavigateUrl(url)
+    if (s.ok && /^https?:\/\//i.test(s.url)) void navigateTab(tabId, s.url)
+    return { action: 'deny' as const }
+  })
+}
+
+/**
  * Pin the workspace page's in-document title. The third-party dev server ships
  * its own `<title>` (see `workspaceTitle.ts`); the tab is a WebContentsView we
  * own, so we rewrite `document.title` after every load / SPA route change.
- * Attached once per tab; failures are cosmetic and swallowed.
+ * Attached once per tab; failures are cosmetic and swallowed. Also installs the
+ * C5 presenter popup handler (once, via titlePinnedTabs).
  */
 function pinWorkspaceTabTitle(tabId: string, sessionId: string, root: string): void {
   const wc = getWebContents(tabId)
   if (!wc || titlePinnedTabs.has(tabId)) return
   titlePinnedTabs.add(tabId)
+  installWorkspacePresenterHandler(tabId, wc)
   const key = keyOf(sessionId, root)
   const apply = (): void => {
     void wc.executeJavaScript(buildWorkspaceTitleScript()).catch(() => undefined)
@@ -443,6 +465,13 @@ export async function openWorkspace(
 
   const reportedUrl = ensured.value.url
   if (!reportedUrl) {
+    const failed: WorkspaceState = {
+      ...server.getState(),
+      status: 'crashed',
+      lastError: { message: 'dev server reported no URL', fatiaoCode: WorkspaceErrorCode.SPAWN_FAILED },
+      ...(tabByKey.get(key) ? { tabId: tabByKey.get(key) as string } : {}),
+    }
+    sendState(failed)
     return failure('dev server reported no URL', WorkspaceErrorCode.SPAWN_FAILED)
   }
   // The gallery at `/` only shows first-page previews; a slide artifact has to open its deck route

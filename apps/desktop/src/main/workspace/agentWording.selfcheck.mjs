@@ -48,7 +48,7 @@ function check(label, cond) {
 
 // ── A) pure mapping: every old string maps, everything else does not ─────────
 {
-  check('table has 16 entries (4 locales × {watch, watch-tip, not-watch, not-watch-tip})', AGENT_WORDING_TABLE.length === 16)
+  check('table has 20 entries (4 locales × {watch, watch-tip, not-watch, not-watch-tip, comment-placeholder})', AGENT_WORDING_TABLE.length === 20)
   const locales = new Set(AGENT_WORDING_TABLE.map((p) => p.old))
   check('table keys are unique', locales.size === AGENT_WORDING_TABLE.length)
 
@@ -297,6 +297,18 @@ function evalRewriter(source) {
   check('zh-CN tooltip renamed', tipZh.textContent === ZH_TIP_NEXT)
   check('zh-CN run renames chip + tooltip only', chZh === 2)
 
+  // Comment textarea placeholder (fourth pass) — not a chip, not a hint line.
+  const phBody = makeEl('div')
+  const ta = makeEl('textarea', { attrs: { placeholder: 'Describe a change for the agent…' } })
+  const taCode = makeEl('textarea', { attrs: { placeholder: 'Describe a change for the agent…' } })
+  const prePh = makeEl('pre', { children: [taCode] })
+  phBody.appendChild(ta)
+  phBody.appendChild(prePh)
+  const phHits = rewrite(phBody, AGENT_WORDING_TABLE)
+  check('comment placeholder rewritten', ta.getAttribute('placeholder') === 'Describe a change for Fatiao…')
+  check('comment placeholder inside pre untouched', taCode.getAttribute('placeholder') === 'Describe a change for the agent…')
+  check('comment placeholder pass hits once', phHits === 1)
+
   // Empty table ⇒ the rewriter must do nothing at all.
   const f0 = buildFixture()
   check('empty table is inert (rewrite cannot fire)', rewrite(f0.body, []) === 0 && f0.badge.textContent === EN_LABEL)
@@ -368,7 +380,7 @@ function evalRewriter(source) {
 
 // ── D) hint family: "run /cmd in your agent" → plain language ───────────────
 {
-  check('hint table has 8 entries (2 hint families × 4 locales)', HINT_WORDING_TABLE.length === 8)
+  check('hint table has 16 entries (4 hint families × 4 locales)', HINT_WORDING_TABLE.length === 16)
 
   // The rendered lines (prefix + code chip + suffix), verbatim from the pinned pack.
   const rendered = [
@@ -402,6 +414,29 @@ function evalRewriter(source) {
   })
   // The user's exact wording must survive verbatim.
   check('comments hint is the user’s exact sentence', HINT_WORDING_TABLE[1].next === COMMENT_NEXT)
+
+  // D3: themes empty-state family (noThemes / noDemo) — slash command, no "agent" in en.
+  const THEME_NEXT_EN = 'Ask Fatiao in the current session to create a theme.'
+  const THEME_NEXT_ZH = '在当前会话里说“新建主题”来创建一个。'
+  const DEMO_NEXT_EN = 'Ask Fatiao in the current session to generate a preview slide for this theme.'
+  const DEMO_NEXT_ZH = '在当前会话里说“生成预览”来给这个主题做一张预览幻灯片。'
+  const themeRendered = [
+    ['Run /create-theme to author one — a markdown file under themes/ plus a sibling demo slide.', THEME_NEXT_EN],
+    ['运行 /create-theme 来创建一个 — 一个位于 themes/ 的 markdown 文件，加上同名的 demo slide。', THEME_NEXT_ZH],
+    ['執行 /create-theme 來建立一個 — 一個位於 themes/ 的 markdown 檔案，加上同名的 demo slide。', THEME_NEXT_ZH],
+    ['/create-theme を実行して作成 — themes/ に markdown ファイルと同名の demo スライドを置きます。', THEME_NEXT_EN],
+    ['Re-run /create-theme for this theme to generate a preview slide.', DEMO_NEXT_EN],
+    ['对此主题重新运行 /create-theme 即可生成预览用的 slide。', DEMO_NEXT_ZH],
+    ['對此主題重新執行 /create-theme 即可產生預覽用的 slide。', DEMO_NEXT_ZH],
+    ['このテーマで /create-theme を再実行するとプレビュー用スライドが生成されます。', DEMO_NEXT_EN],
+  ]
+  for (const [line, next] of themeRendered) {
+    check(`D3 hint maps: ${line.slice(0, 28)}…`, hintWordingReplacementFor(line) === next)
+    check(`D3 replacement drops slash command: ${line.slice(0, 20)}…`, !String(next).includes('/'))
+    check(`D3 replacement has no agent role: ${line.slice(0, 16)}…`, !/agent|代理|エージェント/i.test(String(next)))
+  }
+  check('D3: en noThemes is the plan example', HINT_WORDING_TABLE[8].next === THEME_NEXT_EN)
+  check('D3: zh-CN noThemes is the plan example', HINT_WORDING_TABLE[9].next === THEME_NEXT_ZH)
 
   // "Don't touch" guard for this family too.
   const protectedHints = [

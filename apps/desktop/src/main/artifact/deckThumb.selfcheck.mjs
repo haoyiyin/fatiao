@@ -15,7 +15,8 @@
  * future edit that weakens either rule turns this file red.
  */
 import { registerHooks } from 'node:module'
-import { readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -37,6 +38,8 @@ const here = dirname(fileURLToPath(import.meta.url))
 const {
   isSlidesProjectEntry,
   deckCardTitle,
+  slideDisplayTitle,
+  parseSlideMetaTitle,
   deckThumbLayout,
   buildDeckThumbCompositeHtml,
   resolveDeckThumbTimeoutMs,
@@ -106,6 +109,55 @@ const mkFs = (files, dirs) => ({
   check('1 plain tsx outside project unchanged', deckCardTitle('/a/b/index.tsx', fs.exists, fs.isDir) === 'index.tsx')
 }
 
+// ── 1b. A2 meta.title (injected reader + real temp file) ─────────────────────
+{
+  check(
+    '1b parse typed meta.title 咖啡店',
+    parseSlideMetaTitle("export const meta: SlideMeta = {\n  title: '咖啡店',\n};\n") === '咖啡店',
+  )
+  check(
+    '1b parse double-quoted title',
+    parseSlideMetaTitle('export const meta = { title: "Coffee Shop" }') === 'Coffee Shop',
+  )
+  check('1b parse missing meta → null', parseSlideMetaTitle('export default []\n') === null)
+  check('1b parse empty title → null', parseSlideMetaTitle("export const meta = { title: '' }") === null)
+  check('1b parse does not eval', parseSlideMetaTitle('export const meta = { title: NAME }') === null)
+}
+{
+  const tmp = mkdtempSync(join(tmpdir(), 'ft-deck-title-'))
+  try {
+    const root = join(tmp, 'coffee-shop')
+    const slideDir = join(root, 'slides', 'coffee')
+    mkdirSync(slideDir, { recursive: true })
+    writeFileSync(join(root, 'open-slide.config.ts'), 'export default {}\n')
+    const entry = join(slideDir, 'index.tsx')
+    writeFileSync(
+      entry,
+      "export const meta: SlideMeta = {\n  title: '咖啡店',\n  createdAt: '2026-01-01T00:00:00.000Z',\n};\nexport default []\n",
+    )
+    const exists = (p) => existsSync(p)
+    const isDir = (p) => {
+      try {
+        return statSync(p).isDirectory()
+      } catch {
+        return false
+      }
+    }
+    check('1b temp file meta.title = 咖啡店', deckCardTitle(entry, exists, isDir) === '咖啡店')
+    check(
+      '1b slideDisplayTitle same',
+      slideDisplayTitle(entry, root) === '咖啡店',
+    )
+    writeFileSync(entry, 'export default []\n')
+    check('1b missing meta → project folder name', deckCardTitle(entry, exists, isDir) === 'coffee-shop')
+    const other = join(slideDir, 'other.tsx')
+    writeFileSync(other, "export const meta = { title: '咖啡店' }\n")
+    check('1b non-entry tsx → basename with extension', deckCardTitle(other, exists, isDir) === 'other.tsx')
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
 // ── 2. layout + composite (pure) ────────────────────────────────────────────
 {
   const l3 = deckThumbLayout(3)
@@ -151,6 +203,14 @@ function checkCriterion(s) {
   if (!s.includes('isDir(slides)')) fails.push('slides/ directory check missing')
   return fails
 }
+/** A2: slides-project titles must go through meta.title, not folder name only. */
+function checkMetaTitle(s) {
+  const fails = []
+  if (!s.includes('export function parseSlideMetaTitle')) fails.push('parseSlideMetaTitle missing')
+  if (!s.includes('export function slideDisplayTitle')) fails.push('slideDisplayTitle missing')
+  if (!s.includes('slideDisplayTitle(absPath, root, readFile)')) fails.push('deckCardTitle does not call slideDisplayTitle')
+  return fails
+}
 /** Render wrapper must degrade to null on every failure path and stay time-bounded. */
 function checkDegrade(s) {
   const fails = []
@@ -167,9 +227,25 @@ const critFails = checkCriterion(pureSrc)
 check('3 project criterion guards pass on real source', critFails.length === 0)
 if (critFails.length) console.error('   criterion fails:', critFails.join('; '))
 
+const metaFails = checkMetaTitle(pureSrc)
+check('3 meta.title path guards pass on real source', metaFails.length === 0)
+if (metaFails.length) console.error('   meta.title fails:', metaFails.join('; '))
+
 const degFails = checkDegrade(renderSrc)
 check('3 degrade guards pass on real source', degFails.length === 0)
 if (degFails.length) console.error('   degrade fails:', degFails.join('; '))
+
+// NEG A2: drop the meta.title call so titles fall back to folder name only — guard must red.
+const noMeta = pureSrc.replace(
+  'return root ? slideDisplayTitle(absPath, root, readFile) : basename(absPath)',
+  'return root ? basename(root) : basename(absPath)',
+)
+check('3 neg-A2 mutated the meta.title source', noMeta !== pureSrc)
+const metaFailsMut = checkMetaTitle(noMeta)
+check(
+  '3 neg-A2 folder-only title turns guard red',
+  metaFailsMut.some((f) => f.includes('deckCardTitle does not call slideDisplayTitle')),
+)
 
 // NEG A: "工程判定永真" — force the basename check true; the guard must red by name.
 const alwaysTrue = pureSrc.replace(

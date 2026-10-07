@@ -5,7 +5,7 @@ import {
   pdfPath,
   tryUnlinkPreviewFile,
 } from './store'
-import type { ArtifactContent, ArtifactFormatType, ArtifactDocumentType, ArtifactMetaType } from './schema'
+import { ArtifactDocument, type ArtifactContent, type ArtifactFormatType, type ArtifactDocumentType, type ArtifactMetaType } from './schema'
 import { ingestOfficeHtml, OFFICE_SOURCE_EXTS, persistDeckMedia, preserveOriginalFile, type OfficeExt } from './officeIngest'
 import { parseCsvSheet, SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
 import { getImportRoute, isOfficeExt } from './importRouting'
@@ -326,12 +326,12 @@ export function uniqueSlideId(projectRoot: string, base: string): string {
 }
 
 /**
- * Slides-project entry → file card + optional stacked thumbnail.
+ * Slides-project entry → file card, shipped immediately (no 20s thumb wait).
  *
  * Returns null when the file cannot be jailed / is too big, so the caller falls back to the
- * ordinary `fileFallback` path (byte-identical to before this feature). A thumbnail failure is
- * non-fatal: the card is still built, just without `thumbDataUrl` (the renderer then shows the
- * usual document/code face).
+ * ordinary `fileFallback` path (byte-identical to before this feature). Thumbnail is filled in
+ * AFTER save via {@link scheduleSlidesThumbFill} — import stays snappy; a missing thumb is a
+ * skeleton, never source-as-code (B1).
  */
 async function buildSlidesEntryCard(
   abs: string,
@@ -339,7 +339,7 @@ async function buildSlidesEntryCard(
   relFromCwd: string,
   sessionId: string,
   signal?: AbortSignal,
-): Promise<{ content: ArtifactContent; format: 'file' } | null> {
+): Promise<{ content: ArtifactContent; format: 'file'; _slidesThumb?: { abs: string; projectRoot: string } } | null> {
   let stamped
   try {
     stamped = validateFileContent({ path: relFromCwd }, sessionId)
@@ -348,24 +348,53 @@ async function buildSlidesEntryCard(
   }
   if (!stamped.size || stamped.size > FILE_IMPORT_MAX) return null
   if (signal?.aborted) return null
-  let thumbDataUrl: string | null = null
-  try {
-    const { renderSlidesProjectThumbnail } = await import('./deckThumbRender')
-    thumbDataUrl = await renderSlidesProjectThumbnail({
-      sessionId,
-      projectRoot,
-      entryAbs: abs,
-      ...(signal ? { signal } : {}),
-    })
-  } catch (e) {
-    console.warn(
-      `[importSessionCwdFile] slides thumbnail skipped: ${e instanceof Error ? e.message : String(e)}`,
-    )
-  }
   return {
-    content: { format: 'file', ...stamped, ...(thumbDataUrl ? { thumbDataUrl } : {}) },
+    content: { format: 'file', ...stamped },
     format: 'file',
+    _slidesThumb: { abs, projectRoot },
   }
+}
+
+/** After the card is saved, render the stacked PNG and patch `content.thumbDataUrl`. Never throws. */
+function scheduleSlidesThumbFill(opts: {
+  artifactId: string
+  sessionId: string
+  projectRoot: string
+  entryAbs: string
+  signal?: AbortSignal
+}): void {
+  // Node selfchecks have no BrowserWindow / workspace tab — skip the 20s fill so import
+  // assertions stay snappy and no vite child is spawned. Product path is Electron.
+  if (!process.versions.electron) return
+  void (async () => {
+    try {
+      if (opts.signal?.aborted) return
+      const { renderSlidesProjectThumbnail } = await import('./deckThumbRender')
+      const thumbDataUrl = await renderSlidesProjectThumbnail({
+        sessionId: opts.sessionId,
+        projectRoot: opts.projectRoot,
+        entryAbs: opts.entryAbs,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      })
+      if (!thumbDataUrl) return
+      const { loadArtifact } = await import('./store')
+      const doc = await loadArtifact(opts.artifactId)
+      if (!doc || doc.content.format !== 'file') return
+      const next = {
+        ...doc,
+        content: { ...doc.content, thumbDataUrl },
+        updatedAt: Date.now(),
+      }
+      const parsed = ArtifactDocument.safeParse(next)
+      if (!parsed.success) return
+      await saveArtifact(parsed.data)
+      notifyArtifactCard(opts.artifactId, opts.sessionId, 1)
+    } catch (e) {
+      console.warn(
+        `[importSessionCwdFile] slides thumbnail fill skipped: ${e instanceof Error ? e.message : String(e)}`,
+      )
+    }
+  })()
 }
 
 /** Build artifact content for an imported session-cwd file. Null = skip. */
@@ -378,10 +407,9 @@ async function buildImportedContent(
   artifactId: string,
   signal?: AbortSignal,
   preferFile?: boolean,
-): Promise<{ content: ArtifactContent; format: ArtifactFormatType; warnings?: string[] } | null> {
-  // Slides project entry: keep the file card (so clicking still routes to the workbench), but
-  // attach a stacked-slides thumbnail when one can be rendered. A null thumbnail leaves the
-  // exact pre-existing file-card behaviour untouched (see deckThumbRender for the degrade).
+): Promise<{ content: ArtifactContent; format: ArtifactFormatType; warnings?: string[]; _slidesThumb?: { abs: string; projectRoot: string } } | null> {
+  // Slides project entry: keep the file card (so clicking still routes to the workbench).
+  // Thumbnail is filled AFTER save (B3) so import stays snappy; missing thumb = skeleton, never code.
   if (ext === '.tsx') {
     const projectRoot = isSlidesProjectEntry(abs, existsSync, dirExists)
     if (projectRoot) {
@@ -900,6 +928,16 @@ export async function importSessionCwdFile(opts: {
     tCardBuilt = performance.now()
     outcome = 'ok'
     emit({ artifactId: meta.id })
+    // B3: import already returned a skeleton file card. Fill stacked PNG later in this process.
+    if (built._slidesThumb && !opts.signal?.aborted) {
+      scheduleSlidesThumbFill({
+        artifactId,
+        sessionId: opts.sessionId,
+        projectRoot: built._slidesThumb.projectRoot,
+        entryAbs: built._slidesThumb.abs,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      })
+    }
     return meta
   } catch (e) {
     if ((e as DOMException)?.name === 'AbortError' || (e as Error)?.message === 'Aborted' || opts.signal?.aborted) {

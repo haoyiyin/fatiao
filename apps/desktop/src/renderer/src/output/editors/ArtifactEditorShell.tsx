@@ -74,25 +74,34 @@ function looksLikeSlidesProjectPath(sourcePath: string | undefined): boolean {
  */
 function ProjectWorkspacePanel({ sourcePath }: { sourcePath: string }): JSX.Element {
   const { store, dispatch } = useSession()
+  const { settings } = useSettings()
+  const { locale } = settings
   const sessionId = store.activeSessionId
-  const [root, setRoot] = useState<string>(sourcePath)
+  // Do not mount WorkspacePanel under `sourcePath` (relative `…/slides/<id>/index.tsx`).
+  // `workspace:state` is keyed by the absolute project root; a subscribe that filters
+  // `next.root !== root` drops the ready push and the panel stays `starting` forever.
+  const [resolvedRoot, setResolvedRoot] = useState<string | null>(null)
+  const [openError, setOpenError] = useState<string | null>(null)
+  const [openCode, setOpenCode] = useState<string | undefined>(undefined)
   // Same reason as WorkspacePanel: `dispatch` is a new identity each render and
   // must not be an effect dep — here it would re-issue `workspace:open` (which
   // pushes a fresh `starting` state) on every push, closing an IPC-tight loop.
   const dispatchRef = useRef(dispatch)
   dispatchRef.current = dispatch
+  const localeRef = useRef(locale)
+  localeRef.current = locale
   useEffect(() => {
     if (!sessionId) return
     let cancelled = false
+    setResolvedRoot(null)
+    setOpenError(null)
+    setOpenCode(undefined)
     void window.api.workspace.open({ sessionId, path: sourcePath, focus: true }).then((res) => {
       if (cancelled) return
       if (res.ok && res.value?.root) {
-        setRoot(res.value.root)
+        setResolvedRoot(res.value.root)
         // Mirror the resolved state immediately. `workspace:state` pushes are keyed by the
-        // PROJECT root, which is not known until `open` resolves, so the `ready` push carrying
-        // the REPORTED port + url can arrive while this panel is still subscribed under
-        // `sourcePath` and be filtered out. Without this the panel keeps the requested port and
-        // no url (real-machine E2E, 2026-10-07).
+        // PROJECT root, which is not known until `open` resolves.
         dispatchRef.current({
           type: 'ui/updateWorkspaceState',
           sessionId,
@@ -102,13 +111,37 @@ function ProjectWorkspacePanel({ sourcePath }: { sourcePath: string }): JSX.Elem
           ...(res.value.url !== undefined ? { url: res.value.url } : {}),
           ...(res.value.tabId !== undefined ? { tabId: res.value.tabId } : {}),
         })
+      } else {
+        setOpenError(res.message || t(localeRef.current, 'chat.unknownError'))
+        setOpenCode(res.fatiaoCode)
       }
     })
     return () => {
       cancelled = true
     }
   }, [sessionId, sourcePath])
-  return <WorkspacePanel root={root} />
+  if (resolvedRoot) return <WorkspacePanel root={resolvedRoot} />
+  const toolchainMissing = openCode === 'E_WORKSPACE_TOOLCHAIN_MISSING'
+  return (
+    <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 12 }}>
+      {toolchainMissing ? (
+        <>
+          <div style={{ fontSize: 15, fontWeight: 600 }}>{t(locale, 'output.workspace.missingToolchain')}</div>
+          <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>
+            {t(locale, 'output.workspace.missingToolchainBody')}
+          </div>
+          {openError ? <div>{openError}</div> : null}
+        </>
+      ) : openError ? (
+        <>
+          <div style={{ fontSize: 15, fontWeight: 600 }}>{t(locale, 'output.workspace.statusCrashed')}</div>
+          <div>{openError}</div>
+        </>
+      ) : (
+        <div style={{ fontSize: 15, fontWeight: 600 }}>{t(locale, 'output.workspace.statusStarting')}</div>
+      )}
+    </div>
+  )
 }
 
 /**

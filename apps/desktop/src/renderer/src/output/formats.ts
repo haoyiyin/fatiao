@@ -35,15 +35,24 @@ export function formatOf(format?: ArtifactFormat): FormatMeta {
   return FORMAT_META.app
 }
 
+/** Placeholder stored titles: empty / untitled / index (any case). Only these fall back to sourcePath. */
+function isPlaceholderTitle(title: string): boolean {
+  const t = title.trim().toLowerCase()
+  return t === '' || t === 'untitled' || t === 'index'
+}
+
 /**
- * Display title for an artifact: if the stored title already ends with a file
- * extension, use it as-is. Otherwise fall back to the basename of `sourcePath`
- * (which keeps its extension) when one is available. Falls back to `title`.
+ * Display title for an artifact.
+ *
+ * A real stored title (not empty / `untitled` / `index`) always wins — even when it has
+ * no extension. Never replace `coffee-shop` or `咖啡店` with the sourcePath basename
+ * (`index.tsx` → `INDEX`). sourcePath is only consulted for placeholder titles.
  * Pure — performs no I/O.
  */
 export function displayArtifactTitle(title: string, sourcePath?: string): string {
-  const fromTitle = stripExtension(title)
-  if (fromTitle !== null) return fromTitle
+  if (!isPlaceholderTitle(title)) {
+    return stripExtension(title) ?? title
+  }
   if (sourcePath) {
     const base = sourcePath.split(/[\\/]/).pop()
     if (base) {

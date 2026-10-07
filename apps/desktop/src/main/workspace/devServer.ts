@@ -136,25 +136,69 @@ async function defaultProbe(): Promise<ProbeResult> {
   return probeToolchain()
 }
 
-function canBind(port: number): Promise<boolean> {
+/** Listen surface used by the dual-stack probe. Structurally a subset of `net.Server`. */
+export type ListenServer = {
+  once(event: 'error', listener: (err: NodeJS.ErrnoException) => void): unknown
+  listen(port: number, host: string, cb: () => void): unknown
+  close(cb?: () => void): unknown
+  address?: () => { port: number } | string | null
+}
+export type CreateServerFn = () => ListenServer
+
+/** Codes that mean this OS/process has no usable IPv6 loopback — skip `::1`, do not treat as occupied. */
+export const IPV6_ABSENT_CODES = new Set(['EADDRNOTAVAIL', 'EAFNOSUPPORT', 'EINVAL', 'ENETUNREACH'])
+
+export type BindAttempt = { ok: true } | { ok: false; code?: string }
+
+/** Try one host. Any listen error other than "no IPv6" is occupied. */
+export function tryListen(
+  port: number,
+  host: string,
+  createServer: CreateServerFn = nodeCreateServer as CreateServerFn,
+): Promise<BindAttempt> {
   return new Promise((resolve) => {
-    const srv = nodeCreateServer()
-    srv.once('error', () => resolve(false))
-    srv.listen(port, '127.0.0.1', () => srv.close(() => resolve(true)))
+    const srv = createServer()
+    srv.once('error', (err) => resolve({ ok: false, code: err?.code }))
+    srv.listen(port, host, () => {
+      srv.close(() => resolve({ ok: true }))
+    })
   })
 }
 
+/**
+ * Port is FREE only if bind succeeds on **both** `127.0.0.1` and `::1`.
+ * Vite binds `localhost` → `[::1]` on dual-stack hosts; a v4-only probe thought
+ * 5173 free while wangba-deck already owned `[::1]:5173` (Mac smoking gun).
+ * Skip `::1` when the OS has no IPv6 (EADDRNOTAVAIL / EAFNOSUPPORT / …).
+ */
+export async function portIsFreeDualStack(
+  port: number,
+  createServer: CreateServerFn = nodeCreateServer as CreateServerFn,
+): Promise<boolean> {
+  const v4 = await tryListen(port, '127.0.0.1', createServer)
+  if (!v4.ok) return false
+  const v6 = await tryListen(port, '::1', createServer)
+  if (v6.ok) return true
+  if (v6.code && IPV6_ABSENT_CODES.has(v6.code)) return true
+  // Occupied on ::1 (or any other v6 listen error) → not free. Mutation target for C1.
+  if (!v6.ok) return false
+  return true
+}
+
 /** Prefer 5173, then walk upward, then fall back to an ephemeral port. */
-async function defaultFindFreePort(preferred: number): Promise<number> {
-  if (await canBind(preferred)) return preferred
+export async function defaultFindFreePort(
+  preferred: number,
+  createServer: CreateServerFn = nodeCreateServer as CreateServerFn,
+): Promise<number> {
+  if (await portIsFreeDualStack(preferred, createServer)) return preferred
   for (let p = preferred + 1; p <= preferred + 50; p++) {
-    if (await canBind(p)) return p
+    if (await portIsFreeDualStack(p, createServer)) return p
   }
   return await new Promise<number>((resolve, reject) => {
-    const srv = nodeCreateServer()
-    srv.once('error', reject)
+    const srv = createServer()
+    srv.once('error', (err) => reject(err))
     srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address()
+      const addr = srv.address?.()
       const port = typeof addr === 'object' && addr ? addr.port : 0
       srv.close(() => (port ? resolve(port) : reject(new Error('no ephemeral port'))))
     })
@@ -196,7 +240,8 @@ export function defaultDevServerDeps(over: Partial<DevServerDeps> = {}): DevServ
 
 // ── stdout URL parsing (R3 §2 printUrls shape) ──────────────────────────────
 const ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g
-const URL_RE = /https?:\/\/(?:127\.0\.0\.1|localhost):(\d+)(?:\/[^\s]*)?/g
+// Local URL as printed by vite/open-slide: 127.0.0.1, localhost, or [::1]. Keep the printed host.
+const URL_RE = /https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)(?:\/[^\s]*)?/g
 
 export function stripAnsi(text: string): string {
   return text.replace(ANSI_RE, '')
@@ -346,6 +391,7 @@ export class WorkspaceDevServer {
 
   /** Start only if not already ready for this root; dedupes concurrent starts. */
   async ensure(root: string): Promise<Result<WorkspaceState>> {
+    if (this.pendingStart) return this.pendingStart
     if (this.child && this.root === root && this.status === 'ready') {
       return { ok: true, value: this.getState() }
     }
@@ -354,8 +400,12 @@ export class WorkspaceDevServer {
 
   async start(root: string): Promise<Result<WorkspaceState>> {
     // Dedupe: a second start for the same root must NOT spawn a second child.
+    // Never return starting/probing as a successful ensure — await the in-flight start,
+    // or fail. A child that exists but is not ready is not a success (Mac: stuck 正在启动中).
     if (this.pendingStart) return this.pendingStart
-    if (this.child && this.root === root) return { ok: true, value: this.getState() }
+    if (this.child && this.root === root && this.status === 'ready') {
+      return { ok: true, value: this.getState() }
+    }
     return this.beginStart(root)
   }
 

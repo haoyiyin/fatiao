@@ -12,11 +12,15 @@
  *   1. the LIVE workspace tab for this (sessionId, projectRoot) — already routed to the deck
  *      route and already carrying the editor-chrome mask,
  *   2. `<proj>/dist/index.html` when the project was built,
- *   3. the dev-server URL taken from the workspace registry state (never an assumed port).
+ *   3. the dev-server URL taken from the workspace registry state (never an assumed port),
+ *   4. `openWorkspace` (exported public API) to start a missing server, then capture its URL.
+ *      Import used to give up at ~23ms with no dist / no live tab / no ready URL; the chat
+ *      card then painted TSX as `previewText`. We wait (still bounded by DECK_THUMB_TIMEOUT_MS)
+ *      so a first import can still produce stacked covers.
  *
  * Degrade is total: any missing source, empty model, failed capture, oversized PNG or timeout
- * returns `null` and logs ONE line. The caller then keeps the ordinary file/text card — a
- * thumbnail can never fail the import.
+ * returns `null` and logs ONE line. The caller then keeps the file card as a skeleton — a
+ * thumbnail can never fail the import, and the renderer must never paint source as the face.
  */
 import { BrowserWindow } from 'electron'
 import { existsSync, writeFileSync } from 'node:fs'
@@ -121,7 +125,33 @@ async function resolveDeckSource(opts: RenderDeckThumbOpts): Promise<WorkspaceDe
     if (src) return src
   }
 
-  // 3) dev server — port comes from the registry state, never assumed
+  // 3) already-ready dev server — port comes from the registry state, never assumed
+  const fromReady = await captureFromReadyRegistry(opts)
+  if (fromReady) return fromReady
+
+  // 4) no live tab / dist / ready URL — start the project's own workspace (public
+  //    `openWorkspace` only; never C's private helpers) and capture once it is ready.
+  //    Electron-only: node selfchecks must not spawn a vite child.
+  if (process.versions.electron) {
+    try {
+      const { openWorkspace } = await import('../workspace/ipc')
+      const opened = await openWorkspace(opts.sessionId, opts.entryAbs, { focus: false })
+      if (opened.ok && opened.value.status === 'ready' && opened.value.url) {
+        const { slideRouteUrl } = await import('../workspace/openRouting')
+        const src = await captureFromPage({ url: slideRouteUrl(opened.value.url, opts.entryAbs) })
+        if (src) return src
+      }
+    } catch {
+      /* toolchain missing / spawn failed / not a project — fall through */
+    }
+  }
+
+  // `openWorkspace` may have left a ready server even when the first capture missed
+  // (tab not yet on the deck route). One last registry peek.
+  return await captureFromReadyRegistry(opts)
+}
+
+async function captureFromReadyRegistry(opts: RenderDeckThumbOpts): Promise<WorkspaceDeckSource | null> {
   try {
     const { workspaceRegistry } = await import('../workspace/registry')
     const state = workspaceRegistry.get(opts.sessionId, opts.projectRoot)?.getState()
@@ -131,9 +161,8 @@ async function resolveDeckSource(opts: RenderDeckThumbOpts): Promise<WorkspaceDe
       if (src) return src
     }
   } catch {
-    /* no dev server */
+    /* no registry / not ready */
   }
-
   return null
 }
 
