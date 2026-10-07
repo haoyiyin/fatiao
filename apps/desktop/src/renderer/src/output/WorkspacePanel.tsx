@@ -140,6 +140,12 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
 
   const sessionId = store.activeSessionId
   const containerRef = useRef<HTMLDivElement | null>(null)
+  // `dispatch` is a fresh function every render (it closes over `store`), so it
+  // must NOT appear in an effect's dep array: doing so re-runs the effect on every
+  // state change, re-issuing the IPC that caused the change (the ~37 pushes/s
+  // storm). The ref keeps the latest dispatch without changing effect identity.
+  const dispatchRef = useRef(dispatch)
+  dispatchRef.current = dispatch
 
   const session = store.sessions.find((s) => s.id === sessionId)
   const mirror = session?.workspaces?.[root]
@@ -163,7 +169,7 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
     const unsub = window.api.workspace.onState((next) => {
       if (!active) return
       if (!next || next.root !== root) return
-      dispatch({
+      dispatchRef.current({
         type: 'ui/updateWorkspaceState',
         sessionId,
         root,
@@ -177,7 +183,7 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
       active = false
       unsub()
     }
-  }, [sessionId, root, dispatch])
+  }, [sessionId, root])
 
   // ── Hydrate once from the authoritative main-process state ──
   // `open`'s ready push is keyed by the PROJECT root, which this panel may only learn after the
@@ -190,7 +196,7 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
     void window.api.workspace.getState({ sessionId }).then((res) => {
       if (!active || !res.ok || !res.value) return
       if (res.value.root !== root) return
-      dispatch({
+      dispatchRef.current({
         type: 'ui/updateWorkspaceState',
         sessionId,
         root: res.value.root,
@@ -203,7 +209,7 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
     return () => {
       active = false
     }
-  }, [sessionId, root, dispatch])
+  }, [sessionId, root])
 
   // ── One-shot probe so `unavailable` can show L1's install guidance ──
   useEffect(() => {

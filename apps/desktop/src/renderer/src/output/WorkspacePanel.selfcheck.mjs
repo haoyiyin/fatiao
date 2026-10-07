@@ -130,6 +130,18 @@ const splitInstallSteps = evalFn('splitInstallSteps')
   check('the {docs} placeholder is filled', body.includes('https://open-slide.dev/docs'))
 }
 
+// ── E) source-level: the IPC effects must not depend on `dispatch` identity ───
+// `dispatch` is re-created every render (it closes over `store`), so listing it
+// in an effect's deps re-runs the effect on every push → the ~37 pushes/s IPC
+// storm. Guard both components against a re-introduction.
+{
+  const shell = readFileSync(join(here, 'editors', 'ArtifactEditorShell.tsx'), 'utf8')
+  check('WorkspacePanel uses dispatchRef.current for the mirrored push', src.includes('dispatchRef.current({'))
+  check('WorkspacePanel does not list `dispatch` in an effect dep array', !/\], \[[^\]]*\bdispatch\b[^\]]*\]\)/.test(src) && !/\}, \[[^\]]*\bdispatch\b[^\]]*\]\)/.test(src))
+  check('ArtifactEditorShell uses dispatchRef.current for workspace:open', shell.includes('dispatchRef.current({'))
+  check('ArtifactEditorShell does not list `dispatch` in an effect dep array', !/\}, \[[^\]]*\bdispatch\b[^\]]*\]\)/.test(shell))
+}
+
 console.log(`\nWorkspacePanel.selfcheck: ${checks - failed}/${checks} passed`)
 if (failed > 0) {
   console.error(`WorkspacePanel.selfcheck: ${failed} FAILED`)
