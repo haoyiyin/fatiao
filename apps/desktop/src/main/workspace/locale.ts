@@ -17,8 +17,11 @@
  *    URL that only resolves on this machine), and its menu/command-palette twins
  *    are hidden by text match (they are `DropdownMenuItem` / `cmdk-item`, i.e.
  *    they carry NO aria-label — see the fragility note below);
- *  - the Download (⬇) menu    → KEPT, but reduced to PDF + PPTX and rerouted to the
- *    app's own export (the editor's HTML + raster-image items are hidden);
+ *  - the Download (⬇) trigger → KEPT VISIBLE in every locale (R11b reverts the
+ *    R11 "hide the trigger" mistake). The app hides only the HTML + raster-image
+ *    items INSIDE the menu it opens, and reroutes PDF/PPTX — so the reduced menu
+ *    has exactly two entries (PDF, PPTX) while the trigger itself stays clickable;
+ *  - the version badge        → hidden;
  *  - the agent-connection badge → hidden (both the "connected" and "disconnected"
  *    copy; text match);
  *  - the version badge        → hidden;
@@ -49,14 +52,25 @@
  * Pinned editor facts (verified against @open-slide/core 2.0.1):
  *  - locale storage key: `open-slide:locale`; ids: `en` | `zh-TW` | `zh-CN` | `ja`
  *  - theme storage key: `theme` (next-themes default); values: `light` | `dark` | `system`
- *  - language toggle aria-label: `Change language` (en) / `切换语言` (zh-CN)
- *  - theme toggle aria-label: `Toggle theme` / `切换主题` / `切換主題` / `テーマを切り替え`
- *  - download menu aria-label: `Download` / `下载` / `下載` / `ダウンロード`
+ *  - theme toggle: `aria-label = themeToggle.toggleAria`; the hover tooltip prints
+ *    `themeToggle.title` (the short label the zh-CN scanner saw as `主题`), so both
+ *    forms are in the hide list (R11 — sourced from the 2.0.1 locale pack below);
+ *  - language toggle: same two-key shape (`languageToggle.toggleAria` / `.title`)
+ *  - download trigger aria-label: `Download` / `下载` / `下載` / `ダウンロード`
+ *    (kept visible — NEVER added to the hide stylesheet, see `DOWNLOAD_ARIA_LABELS`)
  *  - copy-link aria-label: `Copy link` / `复制链接` / `複製連結` / `リンクをコピー`
  *  - export menu items (text): `Export as HTML` / `Export as PDF` / `Export as PPTX`
  *    / `Export as image PPTX` (+ zh-TW / zh-CN / ja twins)
  *  - agent badge (text): `Agent connected` / `Agent disconnected`
  *    (`Agent 已连接` / `Agent 已断开`, zh-TW, ja)
+ *
+ *  Value provenance (R11): every label below is copied verbatim from the pinned
+ *  `@open-slide/core@2.0.1` locale pack — `src/locale/{en,ja,zh-cn,zh-tw}.ts`
+ *  (bundled to `dist/zh-tw-DlZoAc2-.js`). The four `aria` labels come from
+ *  `themeToggle.toggleAria` / `languageToggle.toggleAria`; the four short labels
+ *  come from `.title`; `download` / `copyLink` / `agentConnected` /
+ *  `agentDisconnected` / `exportAs*` live under `slide.*`. Do not invent values:
+ *  a missing entry here is a silent no-op (leak), never a crash.
  *  - version badge: first child of the manager footer
  *    (`<div class="… justify-between … tabular-nums">v2.0.1 …>`)
  */
@@ -110,14 +124,36 @@ export const EDITOR_MENU_SCAN_SELECTOR = '[role="menuitem"],[cmdk-item],button'
  * selfcheck pins each table length so an emptied list fails loudly instead of
  * silently skipping its coverage.
  */
-export const LANGUAGE_TOGGLE_ARIA_LABELS = ['Change language', '切换语言'] as const
+// languageToggle.toggleAria (aria-label) + languageToggle.title (short tooltip label), per locale.
+export const LANGUAGE_TOGGLE_ARIA_LABELS = [
+  'Change language',
+  'Language',
+  '切换语言',
+  '语言',
+  '切換語言',
+  '語言',
+  '言語を切り替え',
+  '言語',
+] as const
+// themeToggle.toggleAria + themeToggle.title, per locale (the zh-CN scanner leaked
+// the short `主题` form that R7's aria-only list did not carry).
 export const THEME_TOGGLE_ARIA_LABELS = [
   'Toggle theme',
+  'Theme',
   '切换主题',
+  '主题',
   '切換主題',
+  '主題',
   'テーマを切り替え',
+  'テーマ',
 ] as const
 export const COPY_LINK_ARIA_LABELS = ['Copy link', '复制链接', '複製連結', 'リンクをコピー'] as const
+// slide.download — the wide toolbar (⬇) trigger. KEPT VISIBLE in every locale:
+// the app hides only the HTML / raster-image items inside the menu it opens and
+// reroutes PDF / PPTX (R11b reverts R11's "hide the trigger" regression). This
+// list exists solely so the selfcheck can prove the trigger is NOT in the hide
+// stylesheet — never feed it to `editorChromeHideCss`.
+export const DOWNLOAD_ARIA_LABELS = ['Download', '下载', '下載', 'ダウンロード'] as const
 
 /** Text labels hidden by the MutationObserver (menu items + command items). */
 export const AGENT_BADGE_LABELS = [
@@ -276,6 +312,7 @@ export function editorChromeHideCss(): string {
     `${ariaSelector(LANGUAGE_TOGGLE_ARIA_LABELS)},` +
     `${ariaSelector(THEME_TOGGLE_ARIA_LABELS)},` +
     `${ariaSelector(COPY_LINK_ARIA_LABELS)},` +
+    // NOTE: no DOWNLOAD_ARIA_LABELS rule — the ⬇ trigger stays visible (R11b).
     `${VERSION_BADGE_SELECTOR}{display:none !important;}` +
     `[${FATIAO_HIDDEN_ATTR}]{display:none !important;}` +
     `html:not([${FATIAO_EXPORT_STATE_ATTR}="ready"]) [${FATIAO_EXPORT_ITEM_ATTR}]` +

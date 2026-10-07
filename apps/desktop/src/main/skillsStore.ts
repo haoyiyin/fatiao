@@ -577,6 +577,32 @@ export function retireRemovedFactorySkills(dataRoot: string): void {
   }
 }
 
+/**
+ * Current version wins over a stale tombstone. A slug that is BOTH tombstoned
+ * and listed in `FACTORY_SKILLS` was retired by an older build by mistake (e.g.
+ * the `fatiao-slides` rename) — the tombstone would otherwise block the bundled
+ * skill forever. Drop only those tombstones; a slug the current version no
+ * longer ships (a deliberate user uninstall, or a retired slug like
+ * `open-slide`) is left blocked.
+ *
+ * Returns the reconciled set. Idempotent: no tombstone to clear → no write, no
+ * log. One write + one log per stale slug on the run that clears it.
+ */
+function reconcileFactoryTombstones(dataRoot: string): Set<string> {
+  const uninstalled = readUninstalled(dataRoot)
+  const stale = [...uninstalled].filter((slug) => FACTORY_SET.has(slug))
+  if (stale.length === 0) return uninstalled
+  for (const slug of stale) uninstalled.delete(slug)
+  writeUninstalled(dataRoot, uninstalled)
+  for (const slug of stale) {
+    console.info(
+      `[skills] seed: cleared stale tombstone '${slug}' — the current version ships it as a factory skill ` +
+        '(a previous version retired it by mistake)',
+    )
+  }
+  return uninstalled
+}
+
 // ── Seed ──
 
 function isSkillsBundleDir(p: string): boolean {
@@ -774,14 +800,17 @@ export function seedDefaultSkills(dataRoot: string, opts: SeedDefaultSkillsOpts 
   migrateLegacyCategoriesToFlat(dataRoot)
   retireRemovedFactorySkills(dataRoot)
 
+  // Current factory set wins over a stale tombstone (see
+  // `reconcileFactoryTombstones`): drop tombstones for slugs this version still
+  // bundles, keep every other tombstone so removed skills are never revived.
+  const uninstalled = reconcileFactoryTombstones(dataRoot)
+
   const source = opts.sourceDir ? resolve(opts.sourceDir) : findSeedSource()
   if (!source) {
     console.warn('[skills] seed: no bundled skills source found')
     return
   }
 
-  // tombstone skip: removed skills must never be re-seeded
-  const uninstalled = readUninstalled(dataRoot)
   const record = readFactoryRecord(dataRoot)
   let recordDirty = false
 

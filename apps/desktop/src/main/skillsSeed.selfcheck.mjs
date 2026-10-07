@@ -8,7 +8,9 @@
  *   a) a fresh dataRoot gets the bundled `fatiao-slides`;
  *   b) a stale on-disk copy (recorded digest no longer matches the bundle) is
  *      REPLACED on the next seed;
- *   c) a tombstoned slug is NEVER revived;
+ *   c) a tombstone for a CURRENT factory skill (stale: an older build retired it
+ *      by mistake) is cleared and the skill is re-seeded; a tombstone for a slug
+ *      this version no longer ships is kept;
  *   d) the retired old-brand `open-slide` dir is deleted + tombstoned by seed;
  *   e) the old content is PRESERVED while the bundle is unchanged (a user edit
  *      survives until the bundle itself changes);
@@ -94,11 +96,17 @@ try {
   seedDefaultSkills(root, { sourceDir: bundle })
   check('e) unchanged: user edit survives', readFileSync(destSkill(root), 'utf8').includes('USER_EDIT'))
 
-  // ── (c) tombstone wins ─────────────────────────────────────────────────────
+  // ── (c) stale factory tombstone cleared; non-factory tombstone kept ─────────
   rmSync(join(skillsRoot(root), 'fatiao-slides'), { recursive: true, force: true })
-  writeFileSync(join(skillsRoot(root), 'uninstalled.json'), JSON.stringify(['fatiao-slides']))
+  writeFileSync(
+    join(skillsRoot(root), 'uninstalled.json'),
+    JSON.stringify(['fatiao-slides', 'retired-old-skill']),
+  )
   seedDefaultSkills(root, { sourceDir: bundle })
-  check('c) tombstoned: NOT re-seeded', !existsSync(destSkill(root)))
+  check('c) stale factory tombstone cleared: re-seeded', existsSync(destSkill(root)))
+  const afterC = readUninstalledSkillSlugs(root)
+  check('c) cleared factory slug removed from tombstone', !afterC.has('fatiao-slides'))
+  check('c) non-factory tombstone kept', afterC.has('retired-old-skill'))
 
   // ── (d) retired old-brand dir removed + tombstoned ─────────────────────────
   const fresh = mkdtempSync(join(tmpdir(), 'skills-seed-retire-'))
