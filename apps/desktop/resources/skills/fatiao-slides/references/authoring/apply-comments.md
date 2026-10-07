@@ -2,7 +2,12 @@
 
 > 这是 `fatiao-slides` 技能的参考文件。
 
-适用场景：应用 工作台检查器（inspector）写入的待处理 `@slide-comment` marker——用户说 "apply comments"、"process slide comments"、"apply the inspector comments"，或提到留在 `slides/<id>/index.tsx` 里的 marker 时。
+适用场景：应用工作台检查器（inspector）写入的待处理 `@slide-comment` marker。
+
+**触发词（含编辑器引导用户说的那句）**：用户在聊天里说 **「应用这些评论」**——编辑器批注区给的提示就是这句
+（“在当前会话中发送“应用这些评论”让这些更改生效。”）——或说「应用批注」「按评论改」「把评论改掉」，
+或英文 `apply comments` / `apply these comments` / `apply the inspector comments` / `process slide comments`，
+或直接提到留在 `slides/<id>/index.tsx` 里的 marker。
 
 The 工作台编辑器 has an inspector tool that lets the user click on a rendered page element and attach a textual comment (e.g. *"make this red"*, *"change to 'Change This Title'"*). Each comment is persisted as an in-source JSX marker inside `slides/<slideId>/index.tsx`.
 

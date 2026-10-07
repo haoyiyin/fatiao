@@ -14,6 +14,9 @@ description: Use when the deliverable is a slide deck / presentation — 幻灯�
 **用**（触发）：交付物是一套**幻灯片 / 演示 / deck / keynote / pitch deck / 汇报 / 演讲稿**，
 需要在浏览器里放、可导航、可逐步揭示、有主题与演讲者备注。
 
+**也用**（改稿触发）：用户在**已有**工程上让你**应用编辑器里的批注 / 评论**（说「应用这些评论」「按评论改」等）——
+走 [`references/authoring/apply-comments.md`](references/authoring/apply-comments.md)，别重做一套。
+
 **不用**（边界）：
 
 - 长文档、报告、白皮书 → 用同类「长文档」技能；

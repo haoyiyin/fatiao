@@ -83,5 +83,20 @@ try {
   rmSync(root, { recursive: true, force: true })
 }
 
+// ── packaged tree invariant ─────────────────────────────────────────────────
+// Regression: after the rename, `resources/skills/open-slide/` kept shipping in
+// the repo for a whole milestone (the runtime retirement cleaned user disks, but
+// every fresh install got the dead branded skill first). The packaged tree must
+// not contain a retired slug at all — and must contain its replacement.
+{
+  const packagedSkillsRoot = join(here, '..', '..', '..', '..', 'apps', 'desktop', 'resources', 'skills')
+  check(`packaged skills tree does not ship the retired '${SLUG}' skill`, !existsSync(join(packagedSkillsRoot, SLUG)))
+  check('packaged skills tree ships the replacement fatiao-slides skill', existsSync(join(packagedSkillsRoot, 'fatiao-slides', 'SKILL.md')))
+  // Control: the same probe DOES report a present directory, so the assertion
+  // above is capable of failing (it would have caught the leftover).
+  check('control: probe reports a present skill dir as present', existsSync(join(packagedSkillsRoot, 'fatiao-slides')))
+  check('control: probe reports an absent skill dir as absent', !existsSync(join(packagedSkillsRoot, 'no-such-skill-slug-xyz')))
+}
+
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 if (failed) process.exit(1)
