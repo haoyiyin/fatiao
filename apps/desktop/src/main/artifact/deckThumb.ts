@@ -5,9 +5,10 @@
  * "a deck of slides", not as a code file. Two things are decided here, both without any
  * Electron/fs side effect at module scope:
  *
- *  1. `isSlidesProjectEntry` / `deckCardTitle` — the RULING R4 project criterion applied to
- *     the entry path shape (`…/slides/<id>/index.tsx` whose grandparent holds BOTH
- *     `open-slide.config.ts` and `slides/`). Anything else keeps the old basename title.
+ *  1. `isSlidesProjectEntry` / `deckCardTitle` / `slideDisplayTitle` — RULING R4 project
+ *     criterion on the entry path (`…/slides/<id>/index.tsx` whose grandparent holds BOTH
+ *     `open-slide.config.ts` and `slides/`). Title = `export const meta` `title` when present,
+ *     else the project folder name. Anything else keeps the old basename title.
  *  2. `deckThumbLayout` / `buildDeckThumbCompositeHtml` — the "stack of paper" composite:
  *     up to 3 page PNGs (front page full, the rest peeking out behind it) laid out on one
  *     canvas. Pure geometry + a string; the hidden-window screenshot lives in
@@ -16,6 +17,7 @@
  * Existence/dir checks are injected exactly like `workspace/protocol.findProjectRoot`, so a
  * plain-node selfcheck can drive every branch.
  */
+import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { PROJECT_CONFIG_FILE, PROJECT_SLIDES_DIR, type ExistsFn } from '../workspace/protocol'
 
@@ -63,18 +65,62 @@ export function isSlidesProjectEntry(
   return root
 }
 
+/** Injected reader so a plain-node selfcheck can drive every branch. Never throws. */
+export type ReadFileFn = (abs: string) => string | null
+
+function defaultReadFile(abs: string): string | null {
+  try {
+    return readFileSync(abs, 'utf8')
+  } catch {
+    return null
+  }
+}
+
 /**
- * Card title: the project folder name for a real slides-project entry, otherwise the full
- * basename (extension included) exactly as before. A non-project `.tsx`, a `.md`, a `.pptx`,
- * … all keep their original title.
+ * Pull `export const meta` `title: '…'` / `"…"` from a slide `index.tsx` without eval.
+ * Returns null when the export or title is missing / empty. Unescape only `\\` and `\'`/`\"`.
+ */
+export function parseSlideMetaTitle(source: string): string | null {
+  const m = /export\s+const\s+meta\b[\s\S]{0,400}?\btitle\s*:\s*(['"])((?:\\.|[^\\])*?)\1/.exec(
+    String(source ?? ''),
+  )
+  if (!m) return null
+  const raw = m[2].replace(/\\(['"\\])/g, '$1')
+  const title = raw.trim()
+  return title === '' ? null : title
+}
+
+/**
+ * Display name for a slides-project entry: `meta.title` when present, else the project folder
+ * name. `readFile` is injected (default `fs.readFileSync` utf8, never throws).
+ */
+export function slideDisplayTitle(
+  absPath: string,
+  projectRoot: string,
+  readFile: ReadFileFn = defaultReadFile,
+): string {
+  const src = readFile(absPath)
+  if (typeof src === 'string') {
+    const meta = parseSlideMetaTitle(src)
+    if (meta) return meta
+  }
+  return basename(projectRoot)
+}
+
+/**
+ * Card title: `meta.title` (else project folder name) for a real slides-project entry,
+ * otherwise the full basename (extension included) exactly as before. A non-project `.tsx`,
+ * a `.md`, a `.pptx`, … all keep their original title. `tools.ts` `titleFromAbs` already
+ * calls this — new imports therefore store the slide name, not `index.tsx`.
  */
 export function deckCardTitle(
   absPath: string,
   exists: ExistsFn,
   isDir: EntryDirTest = () => true,
+  readFile: ReadFileFn = defaultReadFile,
 ): string {
   const root = isSlidesProjectEntry(absPath, exists, isDir)
-  return root ? basename(root) : basename(absPath)
+  return root ? slideDisplayTitle(absPath, root, readFile) : basename(absPath)
 }
 
 export type DeckThumbItem = {

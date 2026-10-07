@@ -33,6 +33,16 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 }
 
 /**
+ * String-only slides-project entry shape (same as main `isSlidesProjectEntry` path,
+ * minus fs). Renderer must not import main modules. `/slides/` + trailing `/index.tsx`.
+ */
+export function isSlidesEntryPath(p: string | undefined): boolean {
+  if (!p) return false
+  const n = p.replace(/\\/g, '/')
+  return n.includes('/slides/') && n.endsWith('/index.tsx')
+}
+
+/**
  * HTML text for the thumbnail, or '' when this artifact carries no HTML.
  *
  * `html` records hand it over directly. `file`/`office` records can also carry a
@@ -123,6 +133,13 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
         setThumbImgSrc(inlineThumb)
         return
       }
+      // B1: slides-project entries must never paint source as the card face. No thumb
+      // yet → skeleton. `previewText` of index.tsx is TSX; feeding it to docCardThumbHtml
+      // is the code-on-card bug. Keep sourcePath for the title.
+      if (isSlidesEntryPath(sourcePath)) {
+        setHtmlSource({ html: '', kind: 'doc', sourcePath })
+        return
+      }
       // Face selection is driven by the payload's real shape, not "whichever builder
       // returns first": deck/HTML keep the 1920x1080 slide surface, every document-like
       // family (markdown, word, sheet, spreadsheet, DocModel, text/code) takes the
@@ -137,6 +154,34 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
       cancelled = true
     }
   }, [artifact.id, artifact.format])
+
+  // B3: import ships the card before the 20s stacked PNG. A later `saveArtifact` patch
+  // fires `artifact:changed` with the same id — re-read just the thumb, do not wipe the
+  // skeleton / title. Plan's "renderer already re-reads on id" is false (effect keys
+  // only id+format); this subscription is the smaller in-file fix.
+  useEffect(() => {
+    const api = window.api
+    if (!api?.onArtifactChanged) return
+    const unsub = api.onArtifactChanged((payload: unknown) => {
+      const p = payload as { artifactId?: string; id?: string }
+      const hit = p.artifactId === artifact.id || p.id === artifact.id
+      if (!hit) return
+      void (async () => {
+        const res = (await api.artifactGet({ id: artifact.id })) as {
+          ok?: boolean
+          value?: { content?: unknown }
+        }
+        if (!res?.ok || !res.value) return
+        const raw = res.value.content as Record<string, unknown> | undefined
+        const next =
+          raw && typeof raw['thumbDataUrl'] === 'string' ? (raw['thumbDataUrl'] as string) : null
+        if (next) setThumbImgSrc(next)
+      })()
+    })
+    return () => {
+      unsub()
+    }
+  }, [artifact.id])
 
   // Lazy build: only once the card is (nearly) on screen. A session with many HTML
   // cards must not build every srcDoc up front — off-screen cards keep the skeleton.

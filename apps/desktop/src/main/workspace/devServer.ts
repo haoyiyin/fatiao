@@ -13,7 +13,8 @@
  *     stdout URL WINS over the requested port (warn on mismatch) because
  *     open-slide is not `strictPort`.
  *  3. argv from `buildNpmDevArgs` / `buildOpenSlideDevArgs`; win32 wraps in
- *     `cmd.exe /d /s /c` (CVE-2024-27980 / EINVAL). NEVER --host / --open /
+ *     `cmd.exe /d /s /c` with `windowsVerbatimArguments: true` (CVE-2024-27980
+ *     / EINVAL). NEVER --host / --open /
  *     --no-skills-check / 0.0.0.0.
  *  4. status 'starting'; ready when stdout prints the Local URL (ANSI + `┃`/`|`
  *     tolerated per R3 §2 `printUrls`), else timeout → SPAWN_FAILED + kill.
@@ -88,6 +89,7 @@ export type SpawnOpts = {
   detached: boolean
   windowsHide: boolean
   shell?: boolean
+  windowsVerbatimArguments?: boolean
 }
 
 export type SpawnFn = (command: string, args: string[], opts: SpawnOpts) => ChildLike
@@ -136,25 +138,69 @@ async function defaultProbe(): Promise<ProbeResult> {
   return probeToolchain()
 }
 
-function canBind(port: number): Promise<boolean> {
+/** Listen surface used by the dual-stack probe. Structurally a subset of `net.Server`. */
+export type ListenServer = {
+  once(event: 'error', listener: (err: NodeJS.ErrnoException) => void): unknown
+  listen(port: number, host: string, cb: () => void): unknown
+  close(cb?: () => void): unknown
+  address?: () => { port: number } | string | null
+}
+export type CreateServerFn = () => ListenServer
+
+/** Codes that mean this OS/process has no usable IPv6 loopback — skip `::1`, do not treat as occupied. */
+export const IPV6_ABSENT_CODES = new Set(['EADDRNOTAVAIL', 'EAFNOSUPPORT', 'EINVAL', 'ENETUNREACH'])
+
+export type BindAttempt = { ok: true } | { ok: false; code?: string }
+
+/** Try one host. Any listen error other than "no IPv6" is occupied. */
+export function tryListen(
+  port: number,
+  host: string,
+  createServer: CreateServerFn = nodeCreateServer as CreateServerFn,
+): Promise<BindAttempt> {
   return new Promise((resolve) => {
-    const srv = nodeCreateServer()
-    srv.once('error', () => resolve(false))
-    srv.listen(port, '127.0.0.1', () => srv.close(() => resolve(true)))
+    const srv = createServer()
+    srv.once('error', (err) => resolve({ ok: false, code: err?.code }))
+    srv.listen(port, host, () => {
+      srv.close(() => resolve({ ok: true }))
+    })
   })
 }
 
+/**
+ * Port is FREE only if bind succeeds on **both** `127.0.0.1` and `::1`.
+ * Vite binds `localhost` → `[::1]` on dual-stack hosts; a v4-only probe thought
+ * 5173 free while wangba-deck already owned `[::1]:5173` (Mac smoking gun).
+ * Skip `::1` when the OS has no IPv6 (EADDRNOTAVAIL / EAFNOSUPPORT / …).
+ */
+export async function portIsFreeDualStack(
+  port: number,
+  createServer: CreateServerFn = nodeCreateServer as CreateServerFn,
+): Promise<boolean> {
+  const v4 = await tryListen(port, '127.0.0.1', createServer)
+  if (!v4.ok) return false
+  const v6 = await tryListen(port, '::1', createServer)
+  if (v6.ok) return true
+  if (v6.code && IPV6_ABSENT_CODES.has(v6.code)) return true
+  // Occupied on ::1 (or any other v6 listen error) → not free. Mutation target for C1.
+  if (!v6.ok) return false
+  return true
+}
+
 /** Prefer 5173, then walk upward, then fall back to an ephemeral port. */
-async function defaultFindFreePort(preferred: number): Promise<number> {
-  if (await canBind(preferred)) return preferred
+export async function defaultFindFreePort(
+  preferred: number,
+  createServer: CreateServerFn = nodeCreateServer as CreateServerFn,
+): Promise<number> {
+  if (await portIsFreeDualStack(preferred, createServer)) return preferred
   for (let p = preferred + 1; p <= preferred + 50; p++) {
-    if (await canBind(p)) return p
+    if (await portIsFreeDualStack(p, createServer)) return p
   }
   return await new Promise<number>((resolve, reject) => {
-    const srv = nodeCreateServer()
-    srv.once('error', reject)
+    const srv = createServer()
+    srv.once('error', (err) => reject(err))
     srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address()
+      const addr = srv.address?.()
       const port = typeof addr === 'object' && addr ? addr.port : 0
       srv.close(() => (port ? resolve(port) : reject(new Error('no ephemeral port'))))
     })
@@ -196,7 +242,8 @@ export function defaultDevServerDeps(over: Partial<DevServerDeps> = {}): DevServ
 
 // ── stdout URL parsing (R3 §2 printUrls shape) ──────────────────────────────
 const ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g
-const URL_RE = /https?:\/\/(?:127\.0\.0\.1|localhost):(\d+)(?:\/[^\s]*)?/g
+// Local URL as printed by vite/open-slide: 127.0.0.1, localhost, or [::1]. Keep the printed host.
+const URL_RE = /https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)(?:\/[^\s]*)?/g
 
 export function stripAnsi(text: string): string {
   return text.replace(ANSI_RE, '')
@@ -238,12 +285,24 @@ export type LaunchPlan = {
   /** Human label for diagnostics. */
   via: 'open-slide-bin' | 'npm'
   windowsHide: boolean
+  /** win32 only: forward argv to cmd.exe byte-for-byte (see planLaunchWithExists). */
+  windowsVerbatimArguments?: boolean
 }
 
 /**
  * Prefer `<root>/node_modules/.bin/open-slide{,.cmd}`, else `npm run dev`.
- * Win32 wraps in `cmd.exe /d /s /c "cd /d <root> && …"` (CVE-2024-27980 /
- * EINVAL). `exists` is injected so the plan is assertable without fs.
+ *
+ * Win32 wraps the launch in `cmd.exe /d /s /c …` and MUST pass
+ * `windowsVerbatimArguments: true`. Without it Node re-quotes every argv
+ * element, so cmd.exe receives a quoted `.cmd` path as the literal command
+ * NAME and prints `'"D:\…\node_modules\.bin\open-slide.cmd"' is not
+ * recognized as an internal or external command` (measured on x64-win,
+ * 2026-10-08: spawn-exit `E_WORKSPACE_SPAWN_FAILED`, while the same command
+ * ran fine by hand). The verbatim flag is the documented CVE-2024-27980-safe
+ * form for a hand-built cmd line — args reach cmd.exe unchanged and the
+ * quoting stays ours, so a project root with spaces still works. Never
+ * unquote the bin path. `exists` is injected so the plan is assertable
+ * without fs.
  */
 export function planLaunchWithExists(
   root: string,
@@ -257,9 +316,10 @@ export function planLaunchWithExists(
     if (platform === 'win32') {
       return {
         command: 'cmd.exe',
-        args: ['/d', '/s', '/c', `cd /d ${root} && "${binPath}" dev --port ${port}`],
+        args: ['/d', '/s', '/c', `cd /d "${root}" && "${binPath}" dev --port ${port}`],
         via: 'open-slide-bin',
         windowsHide: true,
+        windowsVerbatimArguments: true,
       }
     }
     return { command: binPath, args: buildOpenSlideDevArgs(port), via: 'open-slide-bin', windowsHide: true }
@@ -267,9 +327,10 @@ export function planLaunchWithExists(
   if (platform === 'win32') {
     return {
       command: 'cmd.exe',
-      args: ['/d', '/s', '/c', `cd /d ${root} && npm run dev -- --port ${port}`],
+      args: ['/d', '/s', '/c', `cd /d "${root}" && npm run dev -- --port ${port}`],
       via: 'npm',
       windowsHide: true,
+      windowsVerbatimArguments: true,
     }
   }
   return { command: 'npm', args: buildNpmDevArgs(port), via: 'npm', windowsHide: true }
@@ -346,6 +407,7 @@ export class WorkspaceDevServer {
 
   /** Start only if not already ready for this root; dedupes concurrent starts. */
   async ensure(root: string): Promise<Result<WorkspaceState>> {
+    if (this.pendingStart) return this.pendingStart
     if (this.child && this.root === root && this.status === 'ready') {
       return { ok: true, value: this.getState() }
     }
@@ -354,8 +416,12 @@ export class WorkspaceDevServer {
 
   async start(root: string): Promise<Result<WorkspaceState>> {
     // Dedupe: a second start for the same root must NOT spawn a second child.
+    // Never return starting/probing as a successful ensure — await the in-flight start,
+    // or fail. A child that exists but is not ready is not a success (Mac: stuck 正在启动中).
     if (this.pendingStart) return this.pendingStart
-    if (this.child && this.root === root) return { ok: true, value: this.getState() }
+    if (this.child && this.root === root && this.status === 'ready') {
+      return { ok: true, value: this.getState() }
+    }
     return this.beginStart(root)
   }
 
@@ -538,6 +604,7 @@ export class WorkspaceDevServer {
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: platform !== 'win32',
         windowsHide: plan.windowsHide,
+        windowsVerbatimArguments: plan.windowsVerbatimArguments,
       })
     } catch (err) {
       return this.fail(WorkspaceErrorCode.SPAWN_FAILED, `spawn threw: ${String(err)}`)

@@ -58,6 +58,8 @@ const {
   stripAnsi,
   argvViolatesPolicy,
   planLaunchWithExists,
+  portIsFreeDualStack,
+  IPV6_ABSENT_CODES,
   DEFAULT_START_TIMEOUT_MS,
   DEFAULT_RESTART_BACKOFF_MS,
   STOP_GRACE_MS,
@@ -335,7 +337,7 @@ function emitLocal(child, port) {
   assert(!h.spawns[0].args.includes('--host') && !h.spawns[0].args.includes('--open'), 'r1: no --host/--open')
   const win = planLaunchWithExists('/proj', 5173, 'win32', () => false)
   eq('r1', win.command, 'cmd.exe')
-  assert(win.args.join(' ').includes('cd /d /proj'), 'r1: win32 argv wraps `cd /d <root>`')
+  assert(win.args.join(' ').includes('cd /d "/proj"'), 'r1: win32 argv wraps `cd /d "<root>"`')
   assert(win.args.includes('/d') && win.args.includes('/s') && win.args.includes('/c'), 'r1: win32 uses /d /s /c')
   assert(!argvViolatesPolicy(win.args), 'r1: win32 argv has no forbidden flags')
   emitLocal(h.spawns[0].child, DEFAULT_DEV_PORT)
@@ -789,6 +791,142 @@ function emitLocal(child, port) {
   watchers[0].emit({ added: ['late'], removed: [] })
   await flush(8)
   eq('r14', h.spawns.length, 1)
+}
+
+// ── C1: dual-stack port probe (Mac smoking gun: ::1 occupied ≠ free) ─────────
+function fakeCreateServer(table) {
+  return () => {
+    let errListener
+    return {
+      once(event, listener) {
+        if (event === 'error') errListener = listener
+      },
+      listen(_port, host, cb) {
+        const r = table[host] ?? { ok: true }
+        if (r.ok) cb()
+        else errListener?.({ code: r.code })
+      },
+      close(cb) {
+        cb?.()
+      },
+    }
+  }
+}
+
+{
+  const takenV6 = await portIsFreeDualStack(
+    5173,
+    fakeCreateServer({
+      '127.0.0.1': { ok: true },
+      '::1': { ok: false, code: 'EADDRINUSE' },
+    }),
+  )
+  assert(!takenV6, 'c1: port taken on ::1 is NOT returned as free')
+
+  const absentV6 = await portIsFreeDualStack(
+    5173,
+    fakeCreateServer({
+      '127.0.0.1': { ok: true },
+      '::1': { ok: false, code: 'EADDRNOTAVAIL' },
+    }),
+  )
+  assert(absentV6, 'c1: IPv6-absent codes skip ::1 and still treat v4-free as free')
+  assert(IPV6_ABSENT_CODES.has('EADDRNOTAVAIL'), 'c1: EADDRNOTAVAIL is an IPv6-absent code')
+  assert(IPV6_ABSENT_CODES.has('EAFNOSUPPORT'), 'c1: EAFNOSUPPORT is an IPv6-absent code')
+
+  const bothFree = await portIsFreeDualStack(
+    5173,
+    fakeCreateServer({
+      '127.0.0.1': { ok: true },
+      '::1': { ok: true },
+    }),
+  )
+  assert(bothFree, 'c1: free on both stacks is free')
+
+  const takenV4 = await portIsFreeDualStack(
+    5173,
+    fakeCreateServer({
+      '127.0.0.1': { ok: false, code: 'EADDRINUSE' },
+      '::1': { ok: true },
+    }),
+  )
+  assert(!takenV4, 'c1: port taken on 127.0.0.1 is not free')
+
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const { dirname, join } = await import('node:path')
+  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'devServer.ts'), 'utf8')
+  assert(/if \(!v6\.ok\) return false/.test(src), 'c1: occupied-on-v6 branch is `if (!v6.ok) return false`')
+}
+
+// ── C2: extractLocalUrl keeps [::1] verbatim ────────────────────────────────
+{
+  const got = extractLocalUrl('  Local  http://[::1]:5175/')
+  eq('c2', got && got.port, 5175)
+  eq('c2', got && got.url, 'http://[::1]:5175/')
+  assert(got && got.url !== 'http://127.0.0.1:5175/', 'c2: [::1] is not rewritten to 127.0.0.1')
+}
+
+// ── C3: start()/ensure() with in-flight pendingStart awaits it ───────────────
+  rule('c3')
+{
+  const h = harness()
+  const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 'c3' })
+  const first = srv.start('/proj')
+  await flush()
+  eq('c3', srv.getState().status, 'starting')
+  const second = srv.start('/proj')
+  const third = srv.ensure('/proj')
+  eq('c3', h.spawns.length, 1)
+  emitLocal(h.spawns[0].child, 5173)
+  const [a, b, c] = await Promise.all([first, second, third])
+  eq('c3', a.ok && a.value.status, 'ready')
+  eq('c3', b.ok && b.value.status, 'ready')
+  eq('c3', c.ok && c.value.status, 'ready')
+  eq('c3', a.value.url, b.value.url)
+  assert(a.ok && a.value.status !== 'starting', 'c3: awaited start is not starting')
+}
+
+// ── E: win32 spawn uses windowsVerbatimArguments (quoted .cmd is not a command name) ──
+{
+  const bin = planLaunchWithExists('/proj', 5173, 'win32', () => true)
+  eq('e1', bin.windowsVerbatimArguments, true)
+  eq('e1', bin.command, 'cmd.exe')
+  assert(bin.args.includes('/d') && bin.args.includes('/s') && bin.args.includes('/c'), 'e1: win32 bin uses /d /s /c')
+  const binText = bin.args.join(' ')
+  assert(binText.includes('cd /d "/proj"'), 'e1: win32 bin cmd text includes cd /d "/proj"')
+  assert(
+    /"[^"]*open-slide\.cmd" dev --port 5173/.test(binText),
+    'e1: win32 bin cmd text includes quoted open-slide.cmd + port',
+  )
+
+  const posix = planLaunchWithExists('/proj', 5173, 'linux', () => true)
+  assert(posix.command.includes('open-slide') && posix.command !== 'cmd.exe', 'e2: posix command is the bin path')
+  assert(!posix.windowsVerbatimArguments, 'e2: posix windowsVerbatimArguments is falsy')
+
+  const npm = planLaunchWithExists('/proj', 5173, 'win32', () => false)
+  eq('e4', npm.windowsVerbatimArguments, true)
+  eq('e4', npm.command, 'cmd.exe')
+  assert(npm.args.join(' ').includes('cd /d "/proj"'), 'e4: npm fallback quotes the root')
+
+  {
+    const h = harness({ platform: 'win32', existsSync: () => true })
+    const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 'e3w' })
+    const p = srv.start('/proj')
+    await flush()
+    eq('e3', h.spawns[0].opts.windowsVerbatimArguments, true)
+    emitLocal(h.spawns[0].child, 5173)
+    await p
+  }
+  {
+    const h = harness({ platform: 'linux', existsSync: () => true })
+    const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 'e3p' })
+    const p = srv.start('/proj')
+    await flush()
+    assert(!h.spawns[0].opts.windowsVerbatimArguments, 'e3: posix spawn opts.windowsVerbatimArguments is falsy')
+    emitLocal(h.spawns[0].child, 5173)
+    await p
+  }
 }
 
 console.log('\ndevServer.selfcheck: all passed')

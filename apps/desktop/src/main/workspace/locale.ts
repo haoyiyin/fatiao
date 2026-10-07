@@ -108,10 +108,51 @@ export type WorkspaceTheme = 'light' | 'dark'
 /** Host-visible export readiness written onto the editor's `<html>` element. */
 export type WorkspaceExportState = 'ready' | 'busy' | 'off'
 
+/** Vendor locale key (`locale-store.ts` still reads this at module init). */
 export const EDITOR_LOCALE_STORAGE_KEY = 'open-slide:locale'
+
+/** Canonical locale key the host writes first (D2). Mirrored to the vendor key. */
+export const FATIAO_LOCALE_STORAGE_KEY = 'fatiao-slides:locale'
+
+/** Host prefix for mirrored extras; vendor still reads `open-slide:*`. */
+export const FATIAO_STORAGE_PREFIX = 'fatiao-slides:'
+export const VENDOR_STORAGE_PREFIX = 'open-slide:'
+
+/**
+ * Extra keys the vendor stores under `open-slide:*`. The injected seed writes
+ * `fatiao-slides:*` first, then copies the same value to the old key so vendor
+ * code that still reads `open-slide:*` keeps working. `locale` is in the list
+ * so the seed loop and the WANT write share one suffix table; theme stays the
+ * next-themes default `theme` (not mirrored).
+ */
+export const EDITOR_MIRRORED_STORAGE_SUFFIXES = [
+  'locale',
+  'thumbnail-rail-width',
+  'home-sort',
+  'notes-drawer-open',
+  'presenter-notes-font-size',
+] as const
 
 /** next-themes' default storage key (`ThemeProvider` sets no `storageKey`). */
 export const EDITOR_THEME_STORAGE_KEY = 'theme'
+
+/** Vendor update-check endpoints the injected fetch patch must swallow. */
+export const UPDATE_CHECK_PATH = '/__update-check'
+export const UPDATE_PACKAGE_PATH = '/__update-package'
+
+/**
+ * `home.updateAvailable` verbatim from @open-slide/core 2.0.1 (all 4 locales).
+ * `{version}` is the vendor format token — rendered copy substitutes a number.
+ */
+export const UPDATE_AVAILABLE_LABELS = [
+  'open-slide {version} is available',
+  'open-slide {version} 已发布',
+  'open-slide {version} 已發布',
+  'open-slide {version} が利用可能です',
+] as const
+
+/** `home.updatePackage` verbatim. zh-CN / zh-TW / ja share `更新`. */
+export const UPDATE_PACKAGE_LABELS = ['Update', '更新'] as const
 
 /** Injected stylesheet id (idempotence guard for the hide rules). */
 export const EDITOR_CHROME_HIDE_STYLE_ID = 'fatiao-hide-editor-chrome'
@@ -508,8 +549,112 @@ export function buildDownloadTriggerShowerSource(): string {
  * cover the wide Download menu, the narrow overflow menu and the ⌘K command
  * palette (the latter two carry no aria-label).
  */
+/** True when collapsed text is a vendor update-available line (template or rendered). */
+export function isUpdateAvailableText(raw: unknown): boolean {
+  const text = String(raw ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!text) return false
+  for (const tmpl of UPDATE_AVAILABLE_LABELS) {
+    if (text === tmpl) return true
+    const at = tmpl.indexOf('{version}')
+    if (at === -1) continue
+    const pre = tmpl.slice(0, at)
+    const suf = tmpl.slice(at + '{version}'.length)
+    if (text.startsWith(pre) && text.endsWith(suf) && text.length > pre.length + suf.length) return true
+  }
+  return false
+}
+
+/**
+ * Monkey-patch `window.fetch` so `/__update-check` never reports an update and
+ * `/__update-package` never hits npm / a package manager. Dummy JSON only.
+ * Shared with the selfcheck so the path constants cannot drift.
+ */
+export function buildUpdateFetchGuardSource(): string {
+  return `function installFatiaoUpdateFetchGuard(){
+  if (typeof window === 'undefined' || window.__fatiaoUpdateFetch) return;
+  var orig = window.fetch;
+  if (typeof orig !== 'function') return;
+  window.__fatiaoUpdateFetch = true;
+  var CHECK = ${JSON.stringify(UPDATE_CHECK_PATH)};
+  var PACK = ${JSON.stringify(UPDATE_PACKAGE_PATH)};
+  var pathOf = function (input) {
+    var url = '';
+    try {
+      if (typeof input === 'string') url = input;
+      else if (input && typeof input.url === 'string') url = input.url;
+      else if (input && typeof input.href === 'string') url = input.href;
+    } catch (e) {}
+    try { return new URL(url, location.href).pathname; } catch (e) { return url; }
+  };
+  var json = function (body) {
+    return Promise.resolve(new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    }));
+  };
+  window.fetch = function (input, init) {
+    var path = pathOf(input);
+    if (path === CHECK || (typeof path === 'string' && path.indexOf(CHECK) !== -1)) {
+      return json({ current: '0.0.0', latest: null, outdated: false });
+    }
+    if (path === PACK || (typeof path === 'string' && path.indexOf(PACK) !== -1)) {
+      return json({ ok: true });
+    }
+    return orig.apply(this, arguments);
+  };
+}`
+}
+
+/**
+ * Seed `fatiao-slides:*` first, then mirror into `open-slide:*` so vendor code
+ * that still reads the old key keeps working. Locale WANT (host) always wins.
+ * Theme stays the next-themes default `theme` — not in this table.
+ */
+export function buildStorageSeedSource(): string {
+  const newKeys = EDITOR_MIRRORED_STORAGE_SUFFIXES.map((s) => FATIAO_STORAGE_PREFIX + s)
+  const oldKeys = EDITOR_MIRRORED_STORAGE_SUFFIXES.map((s) => VENDOR_STORAGE_PREFIX + s)
+  return `function seedFatiaoStorageKeys(localeWant){
+  var NEW_P = ${JSON.stringify(FATIAO_STORAGE_PREFIX)};
+  var OLD_P = ${JSON.stringify(VENDOR_STORAGE_PREFIX)};
+  var SUFFIXES = ${JSON.stringify(EDITOR_MIRRORED_STORAGE_SUFFIXES)};
+  var NEW_KEYS = ${JSON.stringify(newKeys)};
+  var OLD_KEYS = ${JSON.stringify(oldKeys)};
+  var changed = false;
+  try {
+    for (var i = 0; i < SUFFIXES.length; i++) {
+      var suf = SUFFIXES[i];
+      var nk = NEW_KEYS[i] || (NEW_P + suf), ok = OLD_KEYS[i] || (OLD_P + suf);
+      var nv = localStorage.getItem(nk);
+      var ov = localStorage.getItem(ok);
+      var v = suf === 'locale' && localeWant ? localeWant : (nv != null ? nv : ov);
+      if (v == null) continue;
+      if (nv !== v) { localStorage.setItem(nk, v); }
+      if (ov !== v) { localStorage.setItem(ok, v); if (suf === 'locale') changed = true; }
+    }
+  } catch (e) {}
+  return changed;
+}`
+}
+
 export function buildMenuItemClassifierSource(): string {
-  return `function classifyFatiaoItem(rawText){
+  return `function isFatiaoUpdateAvailableText(raw){
+  var text = String(raw == null ? '' : raw).replace(/\\s+/g, ' ').trim();
+  if (!text) return false;
+  var labels = ${JSON.stringify(UPDATE_AVAILABLE_LABELS)};
+  for (var i = 0; i < labels.length; i++) {
+    var tmpl = labels[i];
+    if (text === tmpl) return true;
+    var at = tmpl.indexOf('{version}');
+    if (at === -1) continue;
+    var pre = tmpl.slice(0, at);
+    var suf = tmpl.slice(at + 9);
+    if (text.indexOf(pre) === 0 && text.slice(text.length - suf.length) === suf && text.length > pre.length + suf.length) return true;
+  }
+  return false;
+}
+function classifyFatiaoItem(rawText){
   var text = String(rawText == null ? '' : rawText).replace(/\\s+/g, ' ').trim();
   if (!text) return null;
   if (${JSON.stringify(AGENT_BADGE_LABELS)}.indexOf(text) !== -1) return { hide: true };
@@ -517,6 +662,8 @@ export function buildMenuItemClassifierSource(): string {
   if (${JSON.stringify(LOGO_SEARCH_LABELS)}.indexOf(text) !== -1) return { hide: true };
   if (${JSON.stringify(EXPORT_HTML_LABELS)}.indexOf(text) !== -1) return { hide: true };
   if (${JSON.stringify(EXPORT_IMAGE_LABELS)}.indexOf(text) !== -1) return { hide: true };
+  if (${JSON.stringify(UPDATE_PACKAGE_LABELS)}.indexOf(text) !== -1) return { hide: true };
+  if (isFatiaoUpdateAvailableText(text)) return { hide: true };
   if (${JSON.stringify(EXPORT_PDF_LABELS)}.indexOf(text) !== -1) return { export: 'pdf' };
   if (${JSON.stringify(EXPORT_PPTX_LABELS)}.indexOf(text) !== -1) return { export: 'pptx' };
   return null;
@@ -555,7 +702,6 @@ export function buildWorkspaceLocaleScript(
   target: WorkspaceLocale = 'en',
   theme?: WorkspaceTheme,
 ): string {
-  const key = JSON.stringify(EDITOR_LOCALE_STORAGE_KEY)
   const want = JSON.stringify(target)
   const themeKey = JSON.stringify(EDITOR_THEME_STORAGE_KEY)
   const themeWant = theme === undefined ? null : JSON.stringify(theme)
@@ -568,20 +714,27 @@ export function buildWorkspaceLocaleScript(
   const brandPrefixRewriter = buildBrandPrefixRewriterSource()
   const logoHider = buildLogoHiderSource()
   const agentWordingRewriter = buildAgentWordingRewriterSource()
+  const storageSeed = buildStorageSeedSource()
+  const updateFetchGuard = buildUpdateFetchGuardSource()
   const agentWordingTable = JSON.stringify(AGENT_WORDING_TABLE)
   const hintWordingTable = JSON.stringify(HINT_WORDING_TABLE)
   const brandReplacement = JSON.stringify(brandReplacementFor(target))
   const scanSelector = JSON.stringify(EDITOR_MENU_SCAN_SELECTOR)
+  const overlaySelector = JSON.stringify(BRAND_OVERLAY_CHROME_SELECTOR)
   const hiddenAttr = JSON.stringify(FATIAO_HIDDEN_ATTR)
   const itemAttr = JSON.stringify(FATIAO_EXPORT_ITEM_ATTR)
   const stateAttr = JSON.stringify(FATIAO_EXPORT_STATE_ATTR)
   const prefix = JSON.stringify(FATIAO_EXPORT_CONSOLE_PREFIX)
+  const updatePackageLabels = JSON.stringify(UPDATE_PACKAGE_LABELS)
   return `(() => {
-  var KEY = ${key}, WANT = ${want};
+  var WANT = ${want};
   var THEME_KEY = ${themeKey}, THEME_WANT = ${themeWant};
+  ${storageSeed}
+  ${updateFetchGuard}
+  try { installFatiaoUpdateFetchGuard(); } catch (e) {}
   var changed = false;
+  try { if (seedFatiaoStorageKeys(WANT)) changed = true; } catch (e) {}
   try {
-    if (localStorage.getItem(KEY) !== WANT) { localStorage.setItem(KEY, WANT); changed = true; }
     if (THEME_WANT !== null && localStorage.getItem(THEME_KEY) !== THEME_WANT) {
       localStorage.setItem(THEME_KEY, THEME_WANT); changed = true;
     }
@@ -618,6 +771,26 @@ export function buildWorkspaceLocaleScript(
         try { rewriteFatiaoBrandPrefix(root, BRAND_REPLACEMENT); } catch (e) {}
         try { hideFatiaoEditorLogos(root, hide); } catch (e) {}
         try { rewriteFatiaoAgentWording(root, AGENT_WORDING, HINT_WORDING); } catch (e) {}
+        try {
+          var overlays = root.querySelectorAll(${overlaySelector});
+          for (var o = 0; o < overlays.length; o++) {
+            var host = overlays[o];
+            if (!host || !host.querySelectorAll) continue;
+            var scope = [host];
+            var kids = host.querySelectorAll('*');
+            for (var k = 0; k < kids.length; k++) scope.push(kids[k]);
+            for (var u = 0; u < scope.length; u++) {
+              var leaf = scope[u];
+              if (!leaf || (leaf.children && leaf.children.length)) continue;
+              var leafText = String(leaf.textContent || '').replace(/\s+/g, ' ').trim();
+              if (isFatiaoUpdateAvailableText(leafText)) hide(leaf);
+              else if (${updatePackageLabels}.indexOf(leafText) !== -1) {
+                var btn = leaf.closest ? leaf.closest('button') : null;
+                hide(btn || leaf);
+              }
+            }
+          }
+        } catch (e) {}
         var nodes = root.querySelectorAll(${scanSelector});
         for (var i = 0; i < nodes.length; i++) {
           var el = nodes[i];

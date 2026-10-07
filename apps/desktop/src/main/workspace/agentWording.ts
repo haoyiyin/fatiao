@@ -94,6 +94,11 @@ export const AGENT_WORDING_TABLE: readonly AgentWordingPair[] = [
     old: 'dev server との接続が切れたため、選択中の要素がエージェントに見えなくなっています。dev server を再起動して接続を復旧してください。',
     next: 'dev server との接続が切れたため、選択中の要素が Fatiao に見えなくなっています。dev server を再起動して接続を復旧してください。',
   },
+  // inspector.commentPlaceholder (textarea; 2.0.1 locale pack, all 4)
+  { old: 'Describe a change for the agent…', next: 'Describe a change for Fatiao…' },
+  { old: '描述你希望代理执行的更改…', next: '描述你希望发条执行的更改…' },
+  { old: '描述你希望代理進行的修改…', next: '描述你希望发条進行的修改…' },
+  { old: 'エージェントに依頼する変更を記述…', next: 'Fatiao に依頼する変更を記述…' },
 ]
 
 /** The chip is a real `<button type="button">` (pinned editor markup). */
@@ -171,6 +176,49 @@ export const HINT_WORDING_TABLE: readonly HintWordingPair[] = [
     prefix: 'エージェントで ',
     suffix: ' を実行してスライドを作成しましょう。',
     next: 'Send “新建幻灯片” in the current session to create one.',
+  },
+  // themes.noThemesHint (slash-command empty state; en has no "agent" word)
+  {
+    prefix: 'Run ',
+    suffix: ' to author one — a markdown file under themes/ plus a sibling demo slide.',
+    next: 'Ask Fatiao in the current session to create a theme.',
+  },
+  {
+    prefix: '运行 ',
+    suffix: ' 来创建一个 — 一个位于 themes/ 的 markdown 文件，加上同名的 demo slide。',
+    next: '在当前会话里说“新建主题”来创建一个。',
+  },
+  {
+    prefix: '執行 ',
+    suffix: ' 來建立一個 — 一個位於 themes/ 的 markdown 檔案，加上同名的 demo slide。',
+    next: '在当前会话里说“新建主题”来创建一个。',
+  },
+  {
+    // ja prefix is empty in @open-slide/core 2.0.1; the command chip is the whole lead.
+    prefix: '',
+    suffix: ' を実行して作成 — themes/ に markdown ファイルと同名の demo スライドを置きます。',
+    next: 'Ask Fatiao in the current session to create a theme.',
+  },
+  // themes.noDemoHint
+  {
+    prefix: 'Re-run ',
+    suffix: ' for this theme to generate a preview slide.',
+    next: 'Ask Fatiao in the current session to generate a preview slide for this theme.',
+  },
+  {
+    prefix: '对此主题重新运行 ',
+    suffix: ' 即可生成预览用的 slide。',
+    next: '在当前会话里说“生成预览”来给这个主题做一张预览幻灯片。',
+  },
+  {
+    prefix: '對此主題重新執行 ',
+    suffix: ' 即可產生預覽用的 slide。',
+    next: '在当前会话里说“生成预览”来给这个主题做一张预览幻灯片。',
+  },
+  {
+    prefix: 'このテーマで ',
+    suffix: ' を再実行するとプレビュー用スライドが生成されます。',
+    next: 'Ask Fatiao in the current session to generate a preview slide for this theme.',
   },
 ]
 
@@ -347,6 +395,18 @@ export function buildAgentWordingRewriterSource(): string {
       el2.__fatiaoHintDone = true;
       n++;
     }
+  }
+  // Fourth pass: comment textarea placeholder (not a chip, not a hint line).
+  var fields = root.querySelectorAll('textarea,input');
+  for (var f = 0; f < fields.length; f++) {
+    var field = fields[f];
+    if (!field || !field.getAttribute) continue;
+    if (field.closest && field.closest(CONTENT)) continue;
+    var ph = field.getAttribute('placeholder');
+    var pair = find(ph);
+    if (!pair) continue;
+    field.setAttribute('placeholder', pair.next);
+    n++;
   }
   return n;
 }`

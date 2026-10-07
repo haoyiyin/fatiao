@@ -345,8 +345,12 @@ for (const [label, text] of [
     'catalog.json plugins carries the fatiao-ai provider pack (bundled again 2026-10-05, so its workshop itemId is the update channel — and the item must stay byte-identical to the repo copy)',
   )
   // (e3) the out-of-the-box chat model. capabilityRegistry.declaredDefaultModel takes the
-  // first declarer in slug order and the composer hoists it. fatiao-ai still wins the
-  // APP default (slug 'fatiao-ai' < 'freeai'). freeai also declares its own pack default.
+  // first declarer in slug order and the composer hoists it, so a second declaration or a
+  // rename here silently changes what a fresh install starts on. User decision 2026-10-07:
+  // fatiao-ai / auto is THE app default (was muse-spark-1.3-contributor through 2026-10-06,
+  // mimo-v2.6-flash through 2026-10-05). freeai also declares one — slug 'freeai' sorts
+  // AFTER 'fatiao-ai', so the app default is unaffected; its own declaration is the FreeAI
+  // pack default (mimo-v2.6-flash) and is pinned here too.
   const declarers = [...packDirs('plugins')].filter((slug) => {
     try {
       const manifest = JSON.parse(
@@ -366,7 +370,7 @@ for (const [label, text] of [
   check(
     JSON.stringify(declarers) === JSON.stringify(['fatiao-ai', 'freeai']) &&
       fatiaoDecl.providerId === 'plugin_fatiao-ai' &&
-      fatiaoDecl.modelId === 'muse-spark-1.3-contributor' &&
+      fatiaoDecl.modelId === 'auto' &&
       freeaiDecl.providerId === 'plugin_freeai' &&
       freeaiDecl.modelId === 'oc/mimo-v2.6-flash-free',
     `fatiao-ai (app default, slug-first) + freeai (pack default) — got ${JSON.stringify(declarers)} fatiao=${JSON.stringify(fatiaoDecl)} freeai=${JSON.stringify(freeaiDecl)}`,

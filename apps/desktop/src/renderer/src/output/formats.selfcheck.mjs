@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { displayArtifactTitle } from './formats.ts'
 
 function eq(got, want, msg) {
@@ -41,5 +43,34 @@ eq(displayArtifactTitle(''), '', 'empty title')
 
 // Path source with no ext
 eq(displayArtifactTitle('untitled', 'a/b/noext'), 'untitled', 'sourcePath no ext fallback to title')
+
+// A1: a real stored title is never clobbered by sourcePath basename (index.tsx → INDEX).
+const SLIDE_ENTRY = 'coffee-shop/slides/coffee/index.tsx'
+eq(
+  displayArtifactTitle('coffee-shop', SLIDE_ENTRY),
+  'coffee-shop',
+  'do not clobber a real title (coffee-shop)',
+)
+eq(displayArtifactTitle('咖啡店', SLIDE_ENTRY), '咖啡店', 'do not clobber a real unicode title')
+eq(
+  displayArtifactTitle('index', SLIDE_ENTRY),
+  'index',
+  'placeholder index still may strip source (index.tsx → index)',
+)
+eq(displayArtifactTitle('INDEX', 'a/b/report.html'), 'report', 'INDEX placeholder is case-insensitive')
+eq(displayArtifactTitle('Untitled', 'a/b/report.html'), 'report', 'Untitled placeholder is case-insensitive')
+
+// Mutation twin: source must keep the no-clobber guard; neutering it must red.
+const formatsSrc = readFileSync(fileURLToPath(new URL('./formats.ts', import.meta.url)), 'utf8')
+function noClobberGuard(s) {
+  return /function isPlaceholderTitle/.test(s) && /if \(!isPlaceholderTitle\(title\)\)/.test(s)
+}
+assert.equal(noClobberGuard(formatsSrc), true, 'no-clobber guard present in formats.ts')
+const formatsMut = formatsSrc.replace(
+  'if (!isPlaceholderTitle(title))',
+  'if (false)',
+)
+assert.notEqual(formatsMut, formatsSrc, 'mutation twin edited the no-clobber guard')
+assert.equal(noClobberGuard(formatsMut), false, 'reverting no-clobber guard must red')
 
 console.log('formats.selfcheck: ok')

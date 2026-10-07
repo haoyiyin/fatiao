@@ -506,11 +506,17 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       }
       // Text/code cards (lane L1): attach the first bytes of a whitelisted text file so the
       // card can render a preview. Read-path augmentation only — never persisted.
+      // B1: slides-project entries (`…/slides/<id>/index.tsx`) skip previewText — a stale
+      // renderer must still not paint TSX as the card face.
       if (doc.format === 'file' && doc.content.format === 'file') {
         try {
-          const abs = resolveFileArtifactAbs(doc)
-          const previewText = readTextPreview(abs, extname(doc.content.path).toLowerCase())
-          if (previewText) return success({ ...doc, content: { ...doc.content, previewText } })
+          const slidesPath = String(doc.sourcePath ?? doc.content.path ?? '').replace(/\\/g, '/')
+          const slidesEntry = slidesPath.includes('/slides/') && slidesPath.endsWith('/index.tsx')
+          if (!slidesEntry) {
+            const abs = resolveFileArtifactAbs(doc)
+            const previewText = readTextPreview(abs, extname(doc.content.path).toLowerCase())
+            if (previewText) return success({ ...doc, content: { ...doc.content, previewText } })
+          }
         } catch { /* missing/unreadable file → skeleton */ }
       }
       return success(doc)

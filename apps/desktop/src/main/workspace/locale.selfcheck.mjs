@@ -46,6 +46,17 @@ const {
   BRAND_OVERLAY_CHROME_SELECTOR,
   BRAND_LOGO_POSITION_SELECTOR,
   EDITOR_LOCALE_STORAGE_KEY,
+  FATIAO_LOCALE_STORAGE_KEY,
+  FATIAO_STORAGE_PREFIX,
+  VENDOR_STORAGE_PREFIX,
+  EDITOR_MIRRORED_STORAGE_SUFFIXES,
+  UPDATE_CHECK_PATH,
+  UPDATE_PACKAGE_PATH,
+  UPDATE_AVAILABLE_LABELS,
+  UPDATE_PACKAGE_LABELS,
+  isUpdateAvailableText,
+  buildUpdateFetchGuardSource,
+  buildStorageSeedSource,
   EDITOR_THEME_STORAGE_KEY,
   EDITOR_MENU_SCAN_SELECTOR,
   FATIAO_EXPORT_CONSOLE_PREFIX,
@@ -154,6 +165,7 @@ function runScript(script, seed = {}) {
   const css = editorChromeHideCss()
   const script = buildWorkspaceLocaleScript('zh-CN', 'dark')
   check('script targets open-slide:locale', script.includes(EDITOR_LOCALE_STORAGE_KEY))
+  check('script targets fatiao-slides:locale (canonical)', script.includes(FATIAO_LOCALE_STORAGE_KEY))
   check('script targets the next-themes key', script.includes(EDITOR_THEME_STORAGE_KEY))
   check('script references localStorage.setItem', script.includes('localStorage.setItem'))
   check('script reloads when a stored value changed', script.includes('location.reload()'))
@@ -206,9 +218,10 @@ function runScript(script, seed = {}) {
 
   const zh = runScript(script, {})
   check(
-    'zh-CN/dark: writes both keys',
+    'zh-CN/dark: writes canonical locale, vendor locale, then theme',
     JSON.stringify(zh.setCalls) ===
       JSON.stringify([
+        [FATIAO_LOCALE_STORAGE_KEY, 'zh-CN'],
         [EDITOR_LOCALE_STORAGE_KEY, 'zh-CN'],
         [EDITOR_THEME_STORAGE_KEY, 'dark'],
       ]),
@@ -220,12 +233,17 @@ function runScript(script, seed = {}) {
     [EDITOR_THEME_STORAGE_KEY]: 'dark',
   })
   check(
-    'locale unchanged / theme changed: writes only the theme',
-    JSON.stringify(en.setCalls) === JSON.stringify([[EDITOR_THEME_STORAGE_KEY, 'light']]),
+    'locale unchanged / theme changed: mirrors canonical locale then writes theme',
+    JSON.stringify(en.setCalls) ===
+      JSON.stringify([
+        [FATIAO_LOCALE_STORAGE_KEY, 'en'],
+        [EDITOR_THEME_STORAGE_KEY, 'light'],
+      ]),
   )
   check('locale unchanged / theme changed: reloads once', en.location.reloads === 1)
 
   const both = runScript(buildWorkspaceLocaleScript('en', 'dark'), {
+    [FATIAO_LOCALE_STORAGE_KEY]: 'en',
     [EDITOR_LOCALE_STORAGE_KEY]: 'en',
     [EDITOR_THEME_STORAGE_KEY]: 'dark',
   })
@@ -238,8 +256,12 @@ function runScript(script, seed = {}) {
 
   const noTheme = runScript(buildWorkspaceLocaleScript('zh-CN'), {})
   check(
-    'theme omitted: only the locale key is written',
-    JSON.stringify(noTheme.setCalls) === JSON.stringify([[EDITOR_LOCALE_STORAGE_KEY, 'zh-CN']]),
+    'theme omitted: only the locale keys are written (canonical + vendor)',
+    JSON.stringify(noTheme.setCalls) ===
+      JSON.stringify([
+        [FATIAO_LOCALE_STORAGE_KEY, 'zh-CN'],
+        [EDITOR_LOCALE_STORAGE_KEY, 'zh-CN'],
+      ]),
   )
 
   // Idempotence: a second run in the same document must not append again.
@@ -259,6 +281,11 @@ function runScript(script, seed = {}) {
   check('classifier: agent disconnected hides', JSON.stringify(classify('Agent 已断开')) === '{"hide":true}')
   check('classifier: copy link (en) hides', JSON.stringify(classify('Copy link')) === '{"hide":true}')
   check('classifier: copy link (zh) hides', JSON.stringify(classify('复制链接')) === '{"hide":true}')
+  check('classifier: updatePackage (en) hides', JSON.stringify(classify('Update')) === '{"hide":true}')
+  check('classifier: updatePackage (zh) hides', JSON.stringify(classify('更新')) === '{"hide":true}')
+  check('classifier: updateAvailable (en template) hides', JSON.stringify(classify('open-slide {version} is available')) === '{"hide":true}')
+  check('classifier: updateAvailable (en rendered) hides', JSON.stringify(classify('open-slide 2.0.1 is available')) === '{"hide":true}')
+  check('classifier: updateAvailable (zh-CN rendered) hides', JSON.stringify(classify('open-slide 2.0.1 已发布')) === '{"hide":true}')
   for (const label of LOGO_SEARCH_LABELS) {
     check(`classifier: logo-search entry "${label}" hides`, JSON.stringify(classify(label)) === '{"hide":true}')
   }
@@ -1102,6 +1129,99 @@ assert.ok(editorChromeHideCss().length > 0)
   DOWNLOAD_ARIA_LABELS.splice(zhDlIdx, 0, removedDl)
   const restoredDl = probeLocale(LOCALES[1], editorChromeHideCss())
   check('R13 negative restored: zh-CN “下载” back → trigger force-shown again', restoredDl.downloadVisible === true)
+}
+
+// ── D1) kill update check: fetch patch + hide labels ────────────────────────
+{
+  check('D1: update-check path is /__update-check', UPDATE_CHECK_PATH === '/__update-check')
+  check('D1: update-package path is /__update-package', UPDATE_PACKAGE_PATH === '/__update-package')
+  check('D1: updateAvailable covers all 4 locales', UPDATE_AVAILABLE_LABELS.length === 4)
+  check('D1: updatePackage covers Update + 更新', UPDATE_PACKAGE_LABELS.length === 2)
+  const script = buildWorkspaceLocaleScript('en', 'dark')
+  check('D1: injected source contains /__update-check', script.includes(UPDATE_CHECK_PATH))
+  check('D1: injected source contains /__update-package', script.includes(UPDATE_PACKAGE_PATH))
+  check('D1: injected source installs the fetch guard', script.includes('installFatiaoUpdateFetchGuard()'))
+  for (const label of UPDATE_AVAILABLE_LABELS) {
+    check(`D1: hide list includes updateAvailable "${label}"`, script.includes(JSON.stringify(label)))
+  }
+  check('D1: hide list includes Update', script.includes(JSON.stringify('Update')))
+  check('D1: hide list includes 更新', script.includes(JSON.stringify('更新')))
+  check('D1: template matches', isUpdateAvailableText('open-slide {version} is available'))
+  check('D1: rendered en matches', isUpdateAvailableText('open-slide 2.0.1 is available'))
+  check('D1: rendered zh-CN matches', isUpdateAvailableText('open-slide 2.0.1 已发布'))
+  check('D1: rendered zh-TW matches', isUpdateAvailableText('open-slide 2.0.1 已發布'))
+  check('D1: rendered ja matches', isUpdateAvailableText('open-slide 2.0.1 が利用可能です'))
+  check('D1: unrelated chrome is not an update line', !isUpdateAvailableText('open-slide is a tool'))
+
+  const origCalls = []
+  const windowStub = {
+    fetch(input) {
+      origCalls.push(String(input))
+      return Promise.resolve(new Response('{"outdated":true}', { status: 200 }))
+    },
+  }
+  const locationStub = { href: 'http://localhost:5173/' }
+  // eslint-disable-next-line no-new-func
+  const install = new Function(
+    'window',
+    'location',
+    'Response',
+    `${buildUpdateFetchGuardSource()}; installFatiaoUpdateFetchGuard(); return window.fetch;`,
+  )(windowStub, locationStub, Response)
+  const checkRes = await install('/__update-check')
+  const checkBody = await checkRes.json()
+  check('D1: /__update-check returns outdated:false', checkBody.outdated === false && checkBody.latest === null)
+  const packRes = await install('/__update-package', { method: 'POST' })
+  const packBody = await packRes.json()
+  check('D1: /__update-package never hits the original fetch', origCalls.length === 0 && packBody.ok === true)
+  await install('http://localhost:5173/s/coffee')
+  check('D1: other fetches still reach the original', origCalls.length === 1)
+}
+
+// ── D2) fatiao-slides:* canonical keys, mirrored to open-slide:* ────────────
+{
+  check('D2: canonical locale key', FATIAO_LOCALE_STORAGE_KEY === 'fatiao-slides:locale')
+  check('D2: prefixes', FATIAO_STORAGE_PREFIX === 'fatiao-slides:' && VENDOR_STORAGE_PREFIX === 'open-slide:')
+  check(
+    'D2: mirrored suffixes pin locale + extras',
+    JSON.stringify([...EDITOR_MIRRORED_STORAGE_SUFFIXES]) ===
+      JSON.stringify(['locale', 'thumbnail-rail-width', 'home-sort', 'notes-drawer-open', 'presenter-notes-font-size']),
+  )
+  const script = buildWorkspaceLocaleScript('zh-CN', 'dark')
+  for (const suf of EDITOR_MIRRORED_STORAGE_SUFFIXES) {
+    check(`D2: script pins fatiao-slides:${suf}`, script.includes(`fatiao-slides:${suf}`))
+    check(`D2: script pins open-slide:${suf}`, script.includes(`open-slide:${suf}`))
+  }
+  check('D2: theme stays the next-themes default (not a fatiao-slides:theme key)', !script.includes('fatiao-slides:theme'))
+  check('D2: script seeds via seedFatiaoStorageKeys', script.includes('seedFatiaoStorageKeys(WANT)'))
+
+  // Seed: new key first, then old. Empty store → locale WANT written to both.
+  const seeded = runScript(buildWorkspaceLocaleScript('en', 'dark'), {})
+  check('D2: empty store writes fatiao-slides:locale first', seeded.setCalls[0][0] === FATIAO_LOCALE_STORAGE_KEY && seeded.setCalls[0][1] === 'en')
+  check('D2: empty store mirrors open-slide:locale second', seeded.setCalls[1][0] === EDITOR_LOCALE_STORAGE_KEY && seeded.setCalls[1][1] === 'en')
+
+  // Fallback: old key only → copy into new, keep old, no reload (vendor already has WANT).
+  const fromOld = runScript(buildWorkspaceLocaleScript('en', 'dark'), {
+    [EDITOR_LOCALE_STORAGE_KEY]: 'en',
+    [EDITOR_THEME_STORAGE_KEY]: 'dark',
+  })
+  check(
+    'D2: old-only locale is copied into the new key (no vendor rewrite, no reload)',
+    JSON.stringify(fromOld.setCalls) === JSON.stringify([[FATIAO_LOCALE_STORAGE_KEY, 'en']]) &&
+      fromOld.location.reloads === 0,
+  )
+
+  // Extra key: new wins, mirrored to old.
+  const extras = runScript(buildWorkspaceLocaleScript('en', 'dark'), {
+    [FATIAO_LOCALE_STORAGE_KEY]: 'en',
+    [EDITOR_LOCALE_STORAGE_KEY]: 'en',
+    [EDITOR_THEME_STORAGE_KEY]: 'dark',
+    [`${FATIAO_STORAGE_PREFIX}home-sort`]: 'title-asc',
+  })
+  check(
+    'D2: extra new-key value is mirrored onto the vendor key',
+    extras.setCalls.some(([k, v]) => k === `${VENDOR_STORAGE_PREFIX}home-sort` && v === 'title-asc'),
+  )
 }
 
 console.log(`\nworkspace/locale.selfcheck: ${failed === 0 ? 'ALL PASSED' : failed + ' FAILED'}`)
