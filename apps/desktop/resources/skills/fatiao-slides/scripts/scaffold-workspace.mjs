@@ -15,17 +15,23 @@
  *        outer repo); only an explicit --git omits it.
  *      - on timeout / ETIMEDOUT / ECONNRESET / ENOTFOUND the same command is
  *        retried ONCE with npm_config_registry=https://registry.npmmirror.com.
- *   4. validate markers via doctor.mjs's checkWorkspace (config + slides + core dep).
- *   5. print next steps with the ACTUAL commands and any URL the CLI printed.
+ *   4. replace the init-provided brand onboarding deck (slides/getting-started
+ *      etc.) with the fatiao onboarding shipped under assets/onboarding/.
+ *   5. debrand the workspace: rewrite README.md / AGENTS.md (and its CLAUDE.md
+ *      mirror) from assets/workspace/ so no third-party brand prose is left;
+ *      real identifiers (@open-slide/core, open-slide.config.ts, the CLI
+ *      subcommands) stay untouched.
+ *   6. validate markers via doctor.mjs's checkWorkspace (config + slides + core dep).
+ *   7. print next steps with the ACTUAL commands and any URL the CLI printed.
  *
  * Never assumes a port. Never runs sudo. Never installs globally.
  *
  * Exit codes:
- *   0 ok / 3 no node / 4 node too old / 5 no npm-or-pnpm / 10 init failed / 11 marker check failed
+ *   0 ok / 3 no node / 4 node too old / 5 no npm-or-pnpm / 10 init failed / 11 marker check failed / 12 onboarding plant failed / 13 debrand failed
  */
 
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkWorkspace } from './doctor.mjs';
@@ -35,7 +41,22 @@ const NODE_GATE_LABEL = '^20.19 或 >=22.12';
 const NODE_GATE_EN = '^20.19 or >=22.12';
 const DEFAULT_DIR = 'fatiao-slides-deck';
 const MIRROR = 'https://registry.npmmirror.com';
-const EXIT = { OK: 0, NO_NODE: 3, OLD_NODE: 4, NO_PM: 5, INIT_FAILED: 10, MARKER_FAILED: 11 };
+const EXIT = { OK: 0, NO_NODE: 3, OLD_NODE: 4, NO_PM: 5, INIT_FAILED: 10, MARKER_FAILED: 11, ONBOARDING_FAILED: 12, DEBRAND_FAILED: 13 };
+
+// 发条自带入门页（替换 init 带出来的那张底层实现的品牌模板）。
+const ONBOARDING_SLIDE_ID = 'getting-started';
+const ONBOARDING_SRC = join(SCRIPT_DIR, '..', 'assets', 'onboarding', ONBOARDING_SLIDE_ID, 'index.tsx');
+// init 模板里的品牌文案：命中其一即整目录删除。
+// 注意：不能拿裸 `open-slide`（不区分大小写）当判据 —— 工程的合法依赖
+// `@open-slide/core`、`open-slide.config.ts` 都会命中。只认模板自己的标题/命令。
+const BRAND_MARKERS = [/OPEN-SLIDE/, /npx\s+@open-slide\/cli\s+init/i, /open-slide\s*·\s*getting\s+started/i];
+// init 默认自带的入门模板目录名：无论内容如何都整目录删掉。
+const INIT_TEMPLATE_SLIDE_IDS = ['getting-started'];
+// init 带出来的第三方品牌文案文件（工程根）：用 assets/workspace/ 里的发条文案整份重写。
+// 已核实：@open-slide/cli 只在 init 时写这两个文件，@open-slide/core 的 sync:skills
+// 只碰 .agents/skills/（含 drift 哈希），README.md / AGENTS.md 不被重写也不参与校验。
+const WORKSPACE_DEBRAND_FILES = ['README.md', 'AGENTS.md'];
+const WORKSPACE_ASSET_DIR = join(SCRIPT_DIR, '..', 'assets', 'workspace');
 const NETWORK_CODES = new Set(['ETIMEDOUT', 'ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN']);
 const NETWORK_RE = /ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN|registry\.npmjs\.org|network|socket hang up/i;
 
@@ -214,6 +235,85 @@ export function userVisibleGuidance(detect) {
   return lines;
 }
 
+/** 判定一张幻灯片的入口文件是否带底层实现的品牌入门文案。 */
+export function isBrandOnboarding(text) {
+  return BRAND_MARKERS.some((re) => re.test(String(text || '')));
+}
+
+/**
+ * 把 init 带出来的品牌模板换成发条入门页。
+ *  - 删除 `slides/` 下任何入口文件含品牌文案的目录（不认目录名，认内容）；
+ *  - 铺入技能自带的 `assets/onboarding/getting-started/`。
+ * 幂等：可重复调用。纯 fs，不联网。
+ */
+export function plantOnboarding(root) {
+  const slidesDir = join(root, 'slides');
+  const removed = [];
+  if (!existsSync(slidesDir)) {
+    return { ok: false, removed, wrote: null, error: `slides/ missing under ${root}` };
+  }
+  for (const entry of readdirSync(slidesDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const dir = join(slidesDir, entry.name);
+    const indexFile = join(dir, 'index.tsx');
+    if (!existsSync(indexFile)) continue;
+    let text = '';
+    try {
+      text = readFileSync(indexFile, 'utf8');
+    } catch {
+      continue;
+    }
+    if (isBrandOnboarding(text) || INIT_TEMPLATE_SLIDE_IDS.includes(entry.name)) {
+      rmSync(dir, { recursive: true, force: true });
+      removed.push(entry.name);
+    }
+  }
+
+  if (!existsSync(ONBOARDING_SRC)) {
+    return { ok: false, removed, wrote: null, error: `onboarding asset missing: ${ONBOARDING_SRC}` };
+  }
+  const destDir = join(slidesDir, ONBOARDING_SLIDE_ID);
+  rmSync(destDir, { recursive: true, force: true });
+  mkdirSync(destDir, { recursive: true });
+  const dest = join(destDir, 'index.tsx');
+  writeFileSync(dest, readFileSync(ONBOARDING_SRC, 'utf8'), 'utf8');
+  return { ok: true, removed, wrote: dest, error: null };
+}
+
+/**
+ * 用发条文案重写 init 带出来的品牌说明文件（工程根 README.md / AGENTS.md）。
+ *  - 内容全部来自 assets/workspace/（纯文本，零依赖）；
+ *  - CLAUDE.md 是 AGENTS.md 的镜像：软链时不动（自动跟随），普通文件时同步重写；
+ *  - 幂等：可重复调用，结果一致。
+ */
+export function debrandWorkspace(root) {
+  const wrote = [];
+  const skipped = [];
+  for (const name of WORKSPACE_DEBRAND_FILES) {
+    const src = join(WORKSPACE_ASSET_DIR, name);
+    if (!existsSync(src)) {
+      return { ok: false, wrote, skipped, error: `debrand asset missing: ${src}` };
+    }
+    writeFileSync(join(root, name), readFileSync(src, 'utf8'), 'utf8');
+    wrote.push(name);
+  }
+  const claude = join(root, 'CLAUDE.md');
+  if (existsSync(claude)) {
+    let isLink = false;
+    try {
+      isLink = lstatSync(claude).isSymbolicLink();
+    } catch {
+      isLink = false;
+    }
+    if (isLink) skipped.push('CLAUDE.md (symlink -> follows AGENTS.md)');
+    else {
+      writeFileSync(claude, readFileSync(join(root, 'AGENTS.md'), 'utf8'), 'utf8');
+      wrote.push('CLAUDE.md');
+    }
+  }
+  return { ok: true, wrote, skipped, error: null };
+}
+
 function noPmGuidance() {
   return [
     '⚠️ 有 Node.js，但没有找到 npm 或 pnpm，无法安装依赖。',
@@ -369,6 +469,8 @@ export function main(argv = process.argv.slice(2)) {
     detect: null,
     ranInit: false,
     init: null,
+    onboarding: null,
+    debrand: null,
     doctor: null,
     urls: { all: [], dev: [] },
     nextSteps: [],
@@ -445,6 +547,26 @@ export function main(argv = process.argv.slice(2)) {
     return EXIT.INIT_FAILED;
   }
 
+  // Step 3.5 — replace the init-provided brand onboarding with the fatiao deck.
+  const onboarding = plantOnboarding(dirPath);
+  result.onboarding = onboarding;
+  if (!onboarding.ok) {
+    result.exitCode = EXIT.ONBOARDING_FAILED;
+    result.notes.push(`入门页铺设失败：${onboarding.error}`);
+    emit(result, opts.json);
+    return EXIT.ONBOARDING_FAILED;
+  }
+
+  // Step 3.6 — debrand: rewrite the init-provided README.md / AGENTS.md.
+  const debrand = debrandWorkspace(dirPath);
+  result.debrand = debrand;
+  if (!debrand.ok) {
+    result.exitCode = EXIT.DEBRAND_FAILED;
+    result.notes.push(`去品牌重写失败：${debrand.error}`);
+    emit(result, opts.json);
+    return EXIT.DEBRAND_FAILED;
+  }
+
   // Step 4 — validate markers through doctor's core.
   const report = checkWorkspace(dirPath);
   result.doctor = report;
@@ -489,6 +611,18 @@ function emit(result, json, extra) {
     out.push(`· init exit=${result.init.status}${result.init.retried ? ' (retried via mirror)' : ''}`);
   } else {
     out.push('· init: not run');
+  }
+  if (result.onboarding && result.onboarding.ok) {
+    const rm = result.onboarding.removed.length ? `removed brand template: ${result.onboarding.removed.join(', ')}` : 'no brand template found';
+    out.push(`· onboarding: wrote slides/${ONBOARDING_SLIDE_ID}/index.tsx (${rm})`);
+  } else if (result.onboarding) {
+    out.push(`· onboarding: FAILED (${result.onboarding.error})`);
+  }
+  if (result.debrand && result.debrand.ok) {
+    const sk = result.debrand.skipped.length ? ` (kept ${result.debrand.skipped.join(', ')})` : '';
+    out.push(`· debrand: rewrote ${result.debrand.wrote.join(', ')}${sk}`);
+  } else if (result.debrand) {
+    out.push(`· debrand: FAILED (${result.debrand.error})`);
   }
   for (const n of result.notes) out.push(`· note: ${n}`);
   if (result.nextSteps.length) {

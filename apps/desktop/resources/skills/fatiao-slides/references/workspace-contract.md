@@ -18,7 +18,7 @@ my-deck/
 ├── tsconfig.json
 ├── slides/
 │   ├── .folders.json
-│   └── getting-started/index.tsx   # 模板自带的一页
+│   └── getting-started/index.tsx   # 发条自带入门页（脚手架已把底层模板换成它）
 ├── themes/                   # 主题（markdown），可为空
 ├── assets/                   # 跨页复用的全局资产，可为空
 ├── .agents/skills/           # `npm run sync:skills` 同步下来的上游技能
@@ -27,8 +27,8 @@ my-deck/
 │   ├── create-theme/
 │   ├── apply-comments/
 │   └── current-slide/
-├── AGENTS.md / CLAUDE.md      # 模板自带的上游 agent 说明（CLAUDE.md 是 AGENTS.md 的软链）
-├── README.md
+├── AGENTS.md / CLAUDE.md      # 脚手架重写为发条说明（无第三方品牌）；CLAUDE.md 是 AGENTS.md 的软链
+├── README.md                  # 脚手架重写为发条说明（无第三方品牌）
 ├── netlify.toml / vercel.json # 模板自带的部署样例，可忽略
 └── (node_modules/)            # 只有装过依赖才有
 ```
@@ -72,6 +72,7 @@ node scripts/doctor.mjs --dir <dir> --json ; echo "exit=$?"     # 0 全绿（警
 | `themes/<id>.md` | 主题定义，markdown 文件；`create-slide` 在写作前会先读它。 |
 | `assets/` | **跨页复用**的全局资产（logo/头像等），用 `@assets/...` 别名导入。 |
 | `.agents/skills/` | `npm run sync:skills` 从 `@open-slide/core` 同步下来的技能；**不要手改**，升级 `@open-slide/core` 后重新同步。 |
+| `README.md` / `AGENTS.md`（+ `CLAUDE.md` 镜像） | `init` 自带的是第三方品牌文案；`scaffold-workspace.mjs` 在 init 之后用 `assets/workspace/` 里的发条文案**整份重写**。**不要手改**（会被下一次 scaffold 覆盖）；要改文案改本技能树的资产。 |
 
 **硬规则**（写进 SKILL.md 的必备步骤）：
 

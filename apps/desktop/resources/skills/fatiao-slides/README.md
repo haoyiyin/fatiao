@@ -47,6 +47,8 @@ fatiao-slides/
 │   ├── host-adapters.md          # 可选宿主增强（有则更强，没有也完整）
 │   └── authoring/*.md            # 编写参考（工作流 + Primitive）
 ├── scripts/*.mjs                 # 检测 / 脚手架 / 医生 / 移植性守门器（零依赖）
+├── assets/onboarding/getting-started/index.tsx   # 发条自带入门页（init 后铺进工程，替换底层模板）
+├── assets/workspace/{README.md,AGENTS.md}         # init 后重写工程根说明（去第三方品牌）
 ├── tests/*.mjs                   # 自跑自断言单测（零依赖）
 └── fatiao-slides.selfcheck.mjs      # 自检入口（收集 tests/*.mjs）
 ```
