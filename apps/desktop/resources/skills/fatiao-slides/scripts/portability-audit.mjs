@@ -72,7 +72,10 @@ const FORBIDDEN_TOKENS = [
   { id: 'openslide-prose', re: () => new RegExp(`${OPENSLIDE}\\s*(?:技能|工程|目录|技能包|检查器|编辑器|工作台)`, 'g') },
   { id: 'host-deck-tool', re: () => /\bdeck\.[A-Za-z_]/g },
   { id: 'host-env', re: () => /FATIAO_[A-Z_]+/g },
-  { id: 'host-artifact', re: () => /artifact\.(?:import|create)/g },
+  // 注意：`artifact.import` **不在**禁用表里。它是宿主发卡工具，而「交付」是收尾必需步：
+  // 用户只有拿到卡才能打开编辑器预览/编辑/导出，只报路径等于没交付。技能必须点名它
+  // （并写明「没有该工具时降级成绝对路径 + 目录树 + 命令块」）。宿主内部的其它 artifact /
+  // plugin 内部 id 仍然禁用（见下一项），避免把宿主内部实现写进可移植技能。
   { id: 'host-plugin-id', re: () => /plugin_[A-Za-z_]+/g },
   { id: 'abs-path-posix', re: () => /(?:^|[^A-Za-z0-9_])\/home\//g },
   { id: 'abs-path-windows', re: () => /(?:^|[^A-Za-z0-9_])[A-Za-z]:\\/g },

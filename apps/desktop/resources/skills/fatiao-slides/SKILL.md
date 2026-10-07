@@ -43,9 +43,24 @@ node scripts/scaffold-workspace.mjs --dir <name>
 cd <name> && npm install
 npm run dev      # → 从它实际打印的输出里读回 URL，原样报告给用户
 npm run build    # → 产出 dist/（静态站，无宿主时的交付物）
+
+# 5) **交付**（这一步不能省）：把工程入口发进聊天区，用户点卡就能打开编辑器
+#    宿主有 artifact.import 工具时 —— 必做（路径必须在会话 cwd 内）：
+#      artifact.import({ path: '<name>/slides/<kebab-id>/index.tsx' })
+#    用户点名要某个文件（「发我 PDF / PPTX / 图片 / 发文件给我」）时，额外带 preferFile，
+#    让卡是文件卡而不是预览卡：
+#      artifact.import({ path: '<产物路径>', preferFile: true })
+#    **文件类型不限**：cwd 内任何文件都能发卡（pdf / pptx / 图片 / zip / md / tsx …），
+#    agent 不做类型判断、不因「不是 html/pdf」而拒绝发卡。
+#    聊天区显不显示预览、右侧能不能打开，由宿主自己决定，不是 agent 的职责。
+#    没有该工具（通用 agent 环境）→ 用 §5 的等价载体（绝对路径 + 目录树 + 命令块）。
 ```
 
 要点：**不要猜端口**。`npm run dev` 启动后会由 CLI 打印实际地址，技能**必须把该地址原样读回并报告**。
+
+要点：**交付不是可选项**。生成的幻灯片只有进了聊天区（文件卡），用户才能点开编辑、预览、导出；
+只报一句「工程在 `xxx/`」等于没交付。有宿主就发卡，没宿主才退回路径 + 命令块。
+
 
 ## 2. 工具链：缺什么就自己装好，再继续（**不要问用户**）
 
@@ -96,11 +111,30 @@ npm run build    # → 产出 dist/（静态站，无宿主时的交付物）
 - 工作流：`references/authoring/{create-slide,slide-authoring,create-theme,apply-comments,current-slide}.md`
 - Primitives：`references/authoring/{design-system,assets,webfonts,page-numbers,steps,transitions,morph}.md`
 
-## 5. 可选宿主增强（有则更强，没有也完整）
+## 5. 宿主增强与交付（交付在有宿主时是**必需步**）
 
-详见 `references/host-adapters.md`。**纪律（硬规则）**：宿主能力（选择卡、产物导入卡、内置浏览器…）
-**不得**出现在任何**必需步骤**里；没有宿主时用等价载体替代（编号选项代替选择卡、绝对路径 + 目录树代替交付卡、
-让用户自己开 URL 代替内置浏览器）。
+详见 `references/host-adapters.md`。
+
+**分两类，纪律不同**：
+
+- **可选增强**（选择卡、内置浏览器…）：**不得**出现在**必需步骤**里；没有宿主时用等价载体替代
+  （编号选项代替选择卡、让用户自己开 URL 代替内置浏览器）。
+- **交付**：**不是可选增强**。宿主暴露了 `artifact.import`（发卡工具）时，把工程入口发进聊天区是
+  **必需的最后一步** —— 用户就靠那张卡点开编辑器做编辑 / 预览 / 导出。只有**没有**该工具时才降级：
+  打印绝对路径 + 一层目录树 + 「下一步命令」块。
+
+发卡口径（详见 `references/host-adapters.md` §3）：
+
+1. **工程入口**：`artifact.import({ path: '<name>/slides/<id>/index.tsx' })` —— 卡点开即进工作台编辑器；
+2. **用户点名要文件**（「发我 PDF / PPTX / 图片 / 发文件给我」）：再 `artifact.import({ path: '<产物路径>', preferFile: true })`，
+   卡就是文件卡而不是预览卡。
+   **文件类型不限**：cwd 内任何文件都能发卡（pdf / pptx / 图片 / zip / md / tsx / 任意二进制），
+   agent **不做类型判断**、不因「这不是 html/pdf」而拒绝发卡；聊天区显不显示预览、右侧面板能不能打开，
+   由**宿主**自己决定（例如幻灯片工程入口会进工作台编辑器，PDF 走内置查看器），不是 agent 的职责。
+   PDF/PPTX 的导出在编辑器自带的 ⬇ 菜单里，由用户按需导出；
+3. 路径**必须落在会话 cwd 内**：写到别处（技能目录、`/tmp`）会报「路径不在会话工作目录内」，
+   先把文件拷进 cwd 再发卡；单文件 >10MB 会自动走异步发卡（先返回 `jobId`，卡稍后出现）。
+
 
 ## 6. 工具链与降级阶梯（一路自动装，装不上才兜底）
 
@@ -116,6 +150,9 @@ npm run build    # → 产出 dist/（静态站，无宿主时的交付物）
 ## 7. 硬规则
 
 - **只写 `slides/<id>/`**（及其 `assets/`）；**不动** `package.json`、`open-slide.config.ts`、别的 slide。
+- **必须交付**：有 `artifact.import` 工具时，把**工程入口**（`<name>/slides/<id>/index.tsx`）发卡进聊天区，
+  这是流程的最后一步；用户点名要文件时再补一张 `preferFile` 的文件卡。**不允许**只报路径就收工。
+  没有该工具才退回「绝对路径 + 目录树 + 命令块」。
 - **不加依赖**：不往工程里加 npm 包。
 - 画布固定 **1920×1080，不滚动**，用绝对像素设计。
 - **工具链自己装**：缺 node/npm/git 先按 §2 顺序自动安装并自验，不问用户、不给选项菜单、不「暂不装」。
