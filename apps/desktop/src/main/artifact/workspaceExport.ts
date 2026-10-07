@@ -38,10 +38,41 @@ export type WorkspaceExportOpts = {
   /** Export ONE slide instead of the whole deck (0-based, same order as `section.slide`). */
   slideIndex?: number
   artifactId?: string
+  /** Upper bound for the "wait until the page mounts a slide container" step (ms, 0 = sample once). */
+  waitMs?: number
+  /** Poll interval for that wait (ms). */
+  pollMs?: number
 }
 
 /** Error message used for every "there is nothing to export" path (thrown, never a blank file). */
 export const NO_SLIDES_MESSAGE = 'No slides found on the workspace page — nothing to export.'
+
+/**
+ * How long to wait for the workspace SPA to mount a page container before giving up.
+ *
+ * The first `Export` click can land while open-slide is still booting its route (dev server
+ * compile + React mount), so a single immediate capture sees no `.os-page` / `[data-osd-canvas]`
+ * and reported "nothing to export" (real-machine E2E, 2026-10-07). This is the bound for the wait;
+ * it is separate from the export render bound (`withExportTimeout`) and runs inside it.
+ */
+export const DECK_WAIT_MS = 20_000
+/** Poll interval for the mount wait (see {@link DECK_WAIT_MS}). */
+export const DECK_POLL_MS = 200
+
+/** `FATIAO_WS_EXPORT_WAIT_MS` overrides the wait bound (whole ms; `0` = one sample, no wait). */
+export function resolveDeckWaitMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = (env.FATIAO_WS_EXPORT_WAIT_MS ?? '').trim()
+  if (raw === '') return DECK_WAIT_MS
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < 0) return DECK_WAIT_MS
+  return Math.min(n, 600_000)
+}
+
+/** User-facing (main-process messages are zh) copy for a mount wait that timed out. */
+export function deckWaitTimeoutMessage(waitedMs: number): string {
+  const secs = Math.max(1, Math.round(Math.max(0, waitedMs) / 1000))
+  return `等待 ${secs} 秒后，工作台页面仍未出现幻灯片容器（.os-page / section.slide）—— 请确认右侧预览已加载完成后再试。`
+}
 
 // ── In-page capture ─────────────────────────────────────────────────────────
 
@@ -121,6 +152,29 @@ export function buildWorkspaceCaptureScript(slideIndex?: number): string {
 /** Back-compat alias: the whole-deck capture script. */
 export const WORKSPACE_CAPTURE_JS = buildWorkspaceCaptureScript()
 
+/**
+ * In-page readiness probe: how many measure-able page containers are mounted RIGHT NOW. Mirrors
+ * the capture script's selector ladder (`.deck` → `.os-stage .os-page[data-idx]` → live
+ * `[data-osd-canvas]` → legacy `section.slide`) so `pages > 0` guarantees the capture that follows
+ * finds something. Returns a JSON string `{pages}`; never throws.
+ */
+const READY_JS = `(function(){try{
+var deck=document.querySelector('.deck');
+if(deck){var sd=document.querySelectorAll('.deck section.slide').length;return JSON.stringify({pages:sd>0?sd:1})}
+var osPages=document.querySelectorAll('.os-stage .os-page[data-idx]');
+if(osPages.length)return JSON.stringify({pages:osPages.length});
+var canvases=document.querySelectorAll('[data-osd-canvas]');
+if(canvases.length)return JSON.stringify({pages:canvases.length});
+return JSON.stringify({pages:document.querySelectorAll('section.slide').length});
+}catch(e){return JSON.stringify({pages:0})}})()`
+
+export function buildWorkspaceReadyScript(): string {
+  return READY_JS
+}
+
+/** The whole-page readiness probe (see {@link buildWorkspaceReadyScript}). */
+export const WORKSPACE_READY_JS = READY_JS
+
 /** `</style>` inside captured CSS would end the injected tag early. */
 function escapeStyleClose(css: string): string {
   return css.replace(/<\/style/gi, '<\\/style')
@@ -173,6 +227,77 @@ export async function captureWorkspaceDeckHtml(
     return null
   }
   return buildCapturedDeckDocument(raw)
+}
+
+/** Read the mounted-page count once. Any failure (throwing `executeJavaScript`, bad shape) = 0. */
+async function readWorkspaceDeckPages(wc: WorkspaceExportWc): Promise<number> {
+  let raw: unknown = null
+  try {
+    raw = await wc.executeJavaScript(WORKSPACE_READY_JS)
+  } catch {
+    return 0
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(0, Math.floor(raw))
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    try {
+      const pages = Number((JSON.parse(raw) as { pages?: unknown })?.pages)
+      if (Number.isFinite(pages)) return Math.max(0, Math.floor(pages))
+    } catch {
+      /* fall through */
+    }
+  }
+  return 0
+}
+
+/** What {@link waitForWorkspaceDeck} observed (kept for logs/probes, not used by the writers). */
+export type WorkspaceWaitStats = {
+  /** Page containers counted on the stable sample that ended the wait. */
+  pages: number
+  /** Wall-clock ms spent waiting. */
+  waitedMs: number
+  /** Number of readiness polls executed. */
+  samples: number
+  /** Page count on the first poll (usually 0 right after navigation). */
+  firstPages: number
+}
+
+/**
+ * Bounded wait for the workspace SPA to mount its page containers.
+ *
+ * Polls {@link WORKSPACE_READY_JS} every `pollMs` and resolves only on **two consecutive identical
+ * non-zero page counts** — open-slide renders modules incrementally, so a single `pages > 0` sample
+ * can catch a partial deck. Throws {@link deckWaitTimeoutMessage} after `timeoutMs` (a `timeoutMs`
+ * of 0 accepts the very first non-zero sample: "no wait" must still succeed on an already-mounted
+ * page). `wc` without `executeJavaScript` throws {@link NO_SLIDES_MESSAGE} — nothing to wait for.
+ */
+export async function waitForWorkspaceDeck(
+  wc: WorkspaceExportWc | null | undefined,
+  opts: { timeoutMs?: number; pollMs?: number } = {},
+): Promise<WorkspaceWaitStats> {
+  if (!wc || typeof wc.executeJavaScript !== 'function') throw new Error(NO_SLIDES_MESSAGE)
+  const timeoutMs = Math.max(0, opts.timeoutMs ?? resolveDeckWaitMs())
+  const pollMs = Math.max(0, opts.pollMs ?? DECK_POLL_MS)
+  const start = Date.now()
+  const deadline = start + timeoutMs
+  let firstPages = -1
+  let prev = -1
+  let stable = 0
+  let samples = 0
+  for (;;) {
+    const pages = await readWorkspaceDeckPages(wc)
+    samples++
+    if (firstPages < 0) firstPages = pages
+    if (pages > 0 && pages === prev) stable++
+    else stable = 0
+    prev = pages
+    if (pages > 0 && (stable >= 1 || timeoutMs === 0)) {
+      return { pages, waitedMs: Date.now() - start, samples, firstPages }
+    }
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) break
+    await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, remaining)))
+  }
+  throw new Error(deckWaitTimeoutMessage(Date.now() - start))
 }
 
 // ── Fonts / media (deterministic, no font programs embedded) ────────────────
@@ -283,7 +408,12 @@ export async function exportWorkspacePptx(
   opts: WorkspaceExportOpts = {},
 ): Promise<Buffer> {
   if (!wc || typeof wc.executeJavaScript !== 'function') throw new Error(NO_SLIDES_MESSAGE)
-  return bounded(() => runWorkspacePptx(wc, opts))
+  // Wait for the mount INSIDE the render bound: a page that never mounts must surface as a
+  // bounded timeout, not as a hang (and its copy must say how long we waited).
+  return bounded(async () => {
+    await waitForWorkspaceDeck(wc, { timeoutMs: opts.waitMs, pollMs: opts.pollMs })
+    return runWorkspacePptx(wc, opts)
+  })
 }
 
 async function runWorkspacePdf(html: string): Promise<Buffer> {
@@ -303,7 +433,10 @@ export async function exportWorkspacePdf(
   opts: WorkspaceExportOpts = {},
 ): Promise<Buffer> {
   if (!wc || typeof wc.executeJavaScript !== 'function') throw new Error(NO_SLIDES_MESSAGE)
-  const src = await captureWorkspaceDeckHtml(wc, opts)
-  if (!src) throw new Error(NO_SLIDES_MESSAGE)
-  return bounded(() => runWorkspacePdf(src.html))
+  return bounded(async () => {
+    await waitForWorkspaceDeck(wc, { timeoutMs: opts.waitMs, pollMs: opts.pollMs })
+    const src = await captureWorkspaceDeckHtml(wc, opts)
+    if (!src) throw new Error(NO_SLIDES_MESSAGE)
+    return runWorkspacePdf(src.html)
+  })
 }
