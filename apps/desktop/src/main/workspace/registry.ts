@@ -80,7 +80,7 @@ export class WorkspaceRegistry {
       targets.push(server)
     }
     for (const server of targets) {
-      await server.stop()
+      await server.dispose()
       this.removeByInstance(server)
     }
   }
@@ -90,7 +90,7 @@ export class WorkspaceRegistry {
     const key = registryKey(sessionId, absRoot)
     const server = this.servers.get(key)
     if (!server) return
-    await server.stop()
+    await server.dispose()
     this.servers.delete(key)
   }
 
@@ -98,7 +98,7 @@ export class WorkspaceRegistry {
   async stopAll(): Promise<void> {
     const all = [...this.servers.values()]
     this.servers.clear()
-    await Promise.all(all.map((s) => s.stop()))
+    await Promise.all(all.map((s) => s.dispose()))
   }
 
   getAll(): WorkspaceState[] {
