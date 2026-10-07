@@ -34,6 +34,7 @@ node scripts/detect-toolchain.mjs
 node scripts/scaffold-workspace.mjs --dir <name>
 #    等价于：npx --yes @open-slide/cli@2 init <name> --no-install --no-git
 #    目标目录已在别的 git 仓库内时，默认 --no-git（别让 init 乱建仓库）。
+#    脚手架还会把 init 自带的那张品牌入门页换成发条自己的入门页（删旧铺新，幂等）。
 
 # 3) 写页面：slides/<kebab-id>/index.tsx（见 references/authoring/create-slide.md）
 

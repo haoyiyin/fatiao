@@ -15,10 +15,11 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const SKILL_ROOT = resolve(SCRIPT_DIR, '..');
@@ -57,6 +58,63 @@ function parseJson(text) {
   } catch {
     return null;
   }
+}
+
+/** 递归列出 root 下全部文件（绝对路径）。 */
+function walkFiles(root) {
+  const out = [];
+  const stack = [root];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      const abs = join(dir, e.name);
+      if (e.isDirectory()) stack.push(abs);
+      else if (e.isFile()) out.push(abs);
+    }
+  }
+  out.sort();
+  return out;
+}
+
+/** TSX 语法解析（软依赖：仓库里 esbuild / typescript 任一即够）。 */
+const req = createRequire(import.meta.url);
+function parseTsxTool() {
+  try {
+    req('esbuild');
+    return 'esbuild';
+  } catch {
+    try {
+      req('typescript');
+      return 'typescript';
+    } catch {
+      return null;
+    }
+  }
+}
+function parseTsxOk(text) {
+  const tool = parseTsxTool();
+  if (tool === 'esbuild') {
+    req('esbuild').transformSync(text, { loader: 'tsx', format: 'esm' });
+    return true;
+  }
+  if (tool === 'typescript') {
+    const ts = req('typescript');
+    const out = ts.transpileModule(text, {
+      compilerOptions: { jsx: ts.JsxEmit.ReactJSX },
+      fileName: 'index.tsx',
+      reportDiagnostics: true,
+    });
+    const syntax = (out.diagnostics || []).filter((d) => d.category === 1);
+    if (syntax.length) throw new Error(ts.flattenDiagnosticMessageText(syntax[0].messageText, '\n'));
+    return true;
+  }
+  return null;
 }
 
 const work = mkdtempSync(join(tmpdir(), 'fatiao-slides-scaffold-test-'));
@@ -104,6 +162,37 @@ try {
     JSON.stringify(markers),
   );
   record('happy: npx was actually run (ranInit true)', happyJson?.ranInit === true);
+
+  // ---------------------------------------------------------------------
+  // #1b onboarding: brand template replaced by the fatiao deck
+  // ---------------------------------------------------------------------
+  const gsPath = join(deckRoot, 'slides', 'getting-started', 'index.tsx');
+  const gs = existsSync(gsPath) ? readFileSync(gsPath, 'utf8') : '';
+  record('onboarding: slides/getting-started/index.tsx exists', gs.length > 0);
+  record('onboarding: --json reports onboarding.ok === true', happyJson?.onboarding?.ok === true, `onboarding=${JSON.stringify(happyJson?.onboarding)}`);
+  record('onboarding: entry carries the fatiao title', /发条幻灯片工作台/.test(gs));
+  record('onboarding: entry has no OPEN-SLIDE brand literal', !gs.includes('OPEN-SLIDE'));
+  record('onboarding: entry has no npx init brand literal', !/npx @open-slide\/cli\s+init/.test(gs));
+
+  const slideTsx = walkFiles(join(deckRoot, 'slides')).filter((p) => p.endsWith('.tsx'));
+  const brandLeft = slideTsx.filter((p) => {
+    const t = readFileSync(p, 'utf8');
+    return t.includes('OPEN-SLIDE') || /npx @open-slide\/cli\s+init/.test(t) || /open-slide\s*·\s*getting\s+started/i.test(t);
+  });
+  record('onboarding: no brand-marked .tsx remains under slides/', brandLeft.length === 0, `brand files=${JSON.stringify(brandLeft.map((p) => p.slice(deckRoot.length + 1)))}`);
+
+  const parser = parseTsxTool();
+  if (parser) {
+    let err = null;
+    try {
+      parseTsxOk(gs);
+    } catch (e) {
+      err = e.message;
+    }
+    record(`onboarding: generated entry parses as TSX (${parser})`, err === null, err || 'ok');
+  } else {
+    console.log('SKIP onboarding: no esbuild/typescript resolvable for the TSX parse check');
+  }
 
   // ---------------------------------------------------------------------
   // #2 missing-node early stop: exit 3, guidance, NO npx

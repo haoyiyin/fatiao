@@ -18,7 +18,7 @@ my-deck/
 ├── tsconfig.json
 ├── slides/
 │   ├── .folders.json
-│   └── getting-started/index.tsx   # 模板自带的一页
+│   └── getting-started/index.tsx   # 发条自带入门页（脚手架已把底层模板换成它）
 ├── themes/                   # 主题（markdown），可为空
 ├── assets/                   # 跨页复用的全局资产，可为空
 ├── .agents/skills/           # `npm run sync:skills` 同步下来的上游技能
