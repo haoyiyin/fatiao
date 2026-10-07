@@ -17,17 +17,21 @@
  *        retried ONCE with npm_config_registry=https://registry.npmmirror.com.
  *   4. replace the init-provided brand onboarding deck (slides/getting-started
  *      etc.) with the fatiao onboarding shipped under assets/onboarding/.
- *   5. validate markers via doctor.mjs's checkWorkspace (config + slides + core dep).
- *   6. print next steps with the ACTUAL commands and any URL the CLI printed.
+ *   5. debrand the workspace: rewrite README.md / AGENTS.md (and its CLAUDE.md
+ *      mirror) from assets/workspace/ so no third-party brand prose is left;
+ *      real identifiers (@open-slide/core, open-slide.config.ts, the CLI
+ *      subcommands) stay untouched.
+ *   6. validate markers via doctor.mjs's checkWorkspace (config + slides + core dep).
+ *   7. print next steps with the ACTUAL commands and any URL the CLI printed.
  *
  * Never assumes a port. Never runs sudo. Never installs globally.
  *
  * Exit codes:
- *   0 ok / 3 no node / 4 node too old / 5 no npm-or-pnpm / 10 init failed / 11 marker check failed / 12 onboarding plant failed
+ *   0 ok / 3 no node / 4 node too old / 5 no npm-or-pnpm / 10 init failed / 11 marker check failed / 12 onboarding plant failed / 13 debrand failed
  */
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkWorkspace } from './doctor.mjs';
@@ -37,7 +41,7 @@ const NODE_GATE_LABEL = '^20.19 或 >=22.12';
 const NODE_GATE_EN = '^20.19 or >=22.12';
 const DEFAULT_DIR = 'fatiao-slides-deck';
 const MIRROR = 'https://registry.npmmirror.com';
-const EXIT = { OK: 0, NO_NODE: 3, OLD_NODE: 4, NO_PM: 5, INIT_FAILED: 10, MARKER_FAILED: 11, ONBOARDING_FAILED: 12 };
+const EXIT = { OK: 0, NO_NODE: 3, OLD_NODE: 4, NO_PM: 5, INIT_FAILED: 10, MARKER_FAILED: 11, ONBOARDING_FAILED: 12, DEBRAND_FAILED: 13 };
 
 // 发条自带入门页（替换 init 带出来的那张底层实现的品牌模板）。
 const ONBOARDING_SLIDE_ID = 'getting-started';
@@ -48,6 +52,11 @@ const ONBOARDING_SRC = join(SCRIPT_DIR, '..', 'assets', 'onboarding', ONBOARDING
 const BRAND_MARKERS = [/OPEN-SLIDE/, /npx\s+@open-slide\/cli\s+init/i, /open-slide\s*·\s*getting\s+started/i];
 // init 默认自带的入门模板目录名：无论内容如何都整目录删掉。
 const INIT_TEMPLATE_SLIDE_IDS = ['getting-started'];
+// init 带出来的第三方品牌文案文件（工程根）：用 assets/workspace/ 里的发条文案整份重写。
+// 已核实：@open-slide/cli 只在 init 时写这两个文件，@open-slide/core 的 sync:skills
+// 只碰 .agents/skills/（含 drift 哈希），README.md / AGENTS.md 不被重写也不参与校验。
+const WORKSPACE_DEBRAND_FILES = ['README.md', 'AGENTS.md'];
+const WORKSPACE_ASSET_DIR = join(SCRIPT_DIR, '..', 'assets', 'workspace');
 const NETWORK_CODES = new Set(['ETIMEDOUT', 'ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN']);
 const NETWORK_RE = /ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN|registry\.npmjs\.org|network|socket hang up/i;
 
@@ -271,6 +280,40 @@ export function plantOnboarding(root) {
   return { ok: true, removed, wrote: dest, error: null };
 }
 
+/**
+ * 用发条文案重写 init 带出来的品牌说明文件（工程根 README.md / AGENTS.md）。
+ *  - 内容全部来自 assets/workspace/（纯文本，零依赖）；
+ *  - CLAUDE.md 是 AGENTS.md 的镜像：软链时不动（自动跟随），普通文件时同步重写；
+ *  - 幂等：可重复调用，结果一致。
+ */
+export function debrandWorkspace(root) {
+  const wrote = [];
+  const skipped = [];
+  for (const name of WORKSPACE_DEBRAND_FILES) {
+    const src = join(WORKSPACE_ASSET_DIR, name);
+    if (!existsSync(src)) {
+      return { ok: false, wrote, skipped, error: `debrand asset missing: ${src}` };
+    }
+    writeFileSync(join(root, name), readFileSync(src, 'utf8'), 'utf8');
+    wrote.push(name);
+  }
+  const claude = join(root, 'CLAUDE.md');
+  if (existsSync(claude)) {
+    let isLink = false;
+    try {
+      isLink = lstatSync(claude).isSymbolicLink();
+    } catch {
+      isLink = false;
+    }
+    if (isLink) skipped.push('CLAUDE.md (symlink -> follows AGENTS.md)');
+    else {
+      writeFileSync(claude, readFileSync(join(root, 'AGENTS.md'), 'utf8'), 'utf8');
+      wrote.push('CLAUDE.md');
+    }
+  }
+  return { ok: true, wrote, skipped, error: null };
+}
+
 function noPmGuidance() {
   return [
     '⚠️ 有 Node.js，但没有找到 npm 或 pnpm，无法安装依赖。',
@@ -427,6 +470,7 @@ export function main(argv = process.argv.slice(2)) {
     ranInit: false,
     init: null,
     onboarding: null,
+    debrand: null,
     doctor: null,
     urls: { all: [], dev: [] },
     nextSteps: [],
@@ -513,6 +557,16 @@ export function main(argv = process.argv.slice(2)) {
     return EXIT.ONBOARDING_FAILED;
   }
 
+  // Step 3.6 — debrand: rewrite the init-provided README.md / AGENTS.md.
+  const debrand = debrandWorkspace(dirPath);
+  result.debrand = debrand;
+  if (!debrand.ok) {
+    result.exitCode = EXIT.DEBRAND_FAILED;
+    result.notes.push(`去品牌重写失败：${debrand.error}`);
+    emit(result, opts.json);
+    return EXIT.DEBRAND_FAILED;
+  }
+
   // Step 4 — validate markers through doctor's core.
   const report = checkWorkspace(dirPath);
   result.doctor = report;
@@ -563,6 +617,12 @@ function emit(result, json, extra) {
     out.push(`· onboarding: wrote slides/${ONBOARDING_SLIDE_ID}/index.tsx (${rm})`);
   } else if (result.onboarding) {
     out.push(`· onboarding: FAILED (${result.onboarding.error})`);
+  }
+  if (result.debrand && result.debrand.ok) {
+    const sk = result.debrand.skipped.length ? ` (kept ${result.debrand.skipped.join(', ')})` : '';
+    out.push(`· debrand: rewrote ${result.debrand.wrote.join(', ')}${sk}`);
+  } else if (result.debrand) {
+    out.push(`· debrand: FAILED (${result.debrand.error})`);
   }
   for (const n of result.notes) out.push(`· note: ${n}`);
   if (result.nextSteps.length) {
