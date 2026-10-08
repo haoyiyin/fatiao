@@ -59,6 +59,16 @@ function logSkip(reason: string): void {
   console.warn(`[deckThumb] thumbnail skipped: ${reason}`)
 }
 
+/**
+ * Per-leg trace, opt-in via `FATIAO_DECK_THUMB_DEBUG=1`. The source chain is four fallbacks with
+ * several silent `catch`es; without this, a failure is indistinguishable from "no source at all"
+ * (exactly how a 60s dev-server timeout was mis-read as a missing project). Off by default so the
+ * product log stays quiet.
+ */
+function logDiag(msg: string): void {
+  if (process.env.FATIAO_DECK_THUMB_DEBUG === '1') console.warn(`[deckThumb:diag] ${msg}`)
+}
+
 /** Load `file://` dist or a dev-server URL in a throwaway window, then snapshot its deck HTML. */
 async function captureFromPage(page: { file?: string; url?: string }): Promise<WorkspaceDeckSource | null> {
   let win: BrowserWindow | null = null
@@ -109,6 +119,7 @@ async function resolveDeckSource(opts: RenderDeckThumbOpts): Promise<WorkspaceDe
       | null
       | undefined
     const liveUrl = wc?.getURL?.() ?? ''
+    logDiag(`leg1 live tab: wc=${!!wc} url=${liveUrl || '(none)'} want=${wantSuffix || '(any)'}`)
     if (wc && (!wantSuffix || liveUrl.includes(wantSuffix))) {
       try {
         await waitForWorkspaceDeck(wc, { timeoutMs: 5_000 })
@@ -124,6 +135,7 @@ async function resolveDeckSource(opts: RenderDeckThumbOpts): Promise<WorkspaceDe
 
   // 2) built project
   const dist = join(opts.projectRoot, 'dist', 'index.html')
+  logDiag(`leg2 dist: ${dist} exists=${existsSync(dist)}`)
   if (existsSync(dist)) {
     const src = await captureFromPage({ file: dist })
     if (src) return src
@@ -131,6 +143,7 @@ async function resolveDeckSource(opts: RenderDeckThumbOpts): Promise<WorkspaceDe
 
   // 3) already-ready dev server — port comes from the registry state, never assumed
   const fromReady = await captureFromReadyRegistry(opts)
+  logDiag(`leg3 ready registry: ${fromReady ? 'hit' : 'miss'}`)
   if (fromReady) return fromReady
 
   // 4) no live tab / dist / ready URL — start the project's own workspace (public
@@ -144,10 +157,17 @@ async function resolveDeckSource(opts: RenderDeckThumbOpts): Promise<WorkspaceDe
       // needs ~79s, so `openWorkspace` returned SPAWN_FAILED at 60.6s and the 120s source budget
       // never got a chance. Pass this segment's budget down so ONE number governs the wait.
       const sourceBudgetMs = resolveDeckThumbSourceTimeoutMs()
+      const t4 = Date.now()
       const opened = await openWorkspace(opts.sessionId, opts.entryAbs, {
         focus: false,
         ...(sourceBudgetMs > 0 ? { startTimeoutMs: sourceBudgetMs } : {}),
       })
+      logDiag(
+        `leg4 openWorkspace in ${Date.now() - t4}ms → ok=${opened.ok}` +
+          (opened.ok
+            ? ` status=${opened.value.status} url=${opened.value.url ?? '(none)'}`
+            : ` msg=${opened.message}`),
+      )
       if (opened.ok && opened.value.status === 'ready' && opened.value.url) {
         const { slideRouteUrl } = await import('../workspace/openRouting')
         const src = await captureFromPage({ url: slideRouteUrl(opened.value.url, opts.entryAbs) })

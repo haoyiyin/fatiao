@@ -366,6 +366,9 @@ function scheduleSlidesThumbFill(opts: {
   // Node selfchecks have no BrowserWindow / workspace tab — skip the 20s fill so import
   // assertions stay snappy and no vite child is spawned. Product path is Electron.
   if (!process.versions.electron) return
+  if (process.env.FATIAO_DECK_THUMB_DEBUG === '1') {
+    console.warn(`[deckThumb:diag] fill scheduled artifact=${opts.artifactId} root=${opts.projectRoot}`)
+  }
   void (async () => {
     try {
       if (opts.signal?.aborted) return
@@ -376,6 +379,11 @@ function scheduleSlidesThumbFill(opts: {
         entryAbs: opts.entryAbs,
         ...(opts.signal ? { signal: opts.signal } : {}),
       })
+      if (process.env.FATIAO_DECK_THUMB_DEBUG === '1') {
+        console.warn(
+          `[deckThumb:diag] fill done artifact=${opts.artifactId} thumb=${thumbDataUrl ? `${thumbDataUrl.length}b` : 'null'}`,
+        )
+      }
       if (!thumbDataUrl) return
       const { loadArtifact } = await import('./store')
       const doc = await loadArtifact(opts.artifactId)
@@ -386,7 +394,14 @@ function scheduleSlidesThumbFill(opts: {
         updatedAt: Date.now(),
       }
       const parsed = ArtifactDocument.safeParse(next)
-      if (!parsed.success) return
+      if (!parsed.success) {
+        if (process.env.FATIAO_DECK_THUMB_DEBUG === '1') {
+          console.warn(
+            `[deckThumb:diag] persist rejected: ${JSON.stringify(parsed.error.issues?.[0])}`,
+          )
+        }
+        return
+      }
       await saveArtifact(parsed.data)
       notifyArtifactCard(opts.artifactId, opts.sessionId, 1)
     } catch (e) {

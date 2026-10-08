@@ -455,5 +455,32 @@ check(
   plumbingFailsMut.some((f) => f.includes('does not pass startTimeoutMs into defaultDevServerDeps')),
 )
 
+// ── 3d. the thumbnail field must survive the schema (zod strips undeclared keys) ──
+/**
+ * `ArtifactContentSchema` is a zod discriminated union, and zod STRIPS unknown keys. When the
+ * `file` branch forgot to declare `thumbDataUrl`, the freshly rendered PNG parsed fine and was
+ * then silently dropped before `saveArtifact` — a skeleton card forever, with `parse=true` and
+ * "saved" in the log (measured on the real machine). Require the declaration, and require the
+ * `file` branch specifically (the field is meaningless on other formats).
+ */
+const schemaSrc = readFileSync(join(here, 'schema.ts'), 'utf8')
+function checkThumbFieldDeclared(s) {
+  if (!/thumbDataUrl:\s*z\.string\(\)/.test(s)) return ['schema.ts does not declare content.thumbDataUrl']
+  const fileBranch = s.slice(s.indexOf("z.literal('file')"), s.indexOf("z.literal('office')"))
+  if (!fileBranch.includes('thumbDataUrl')) return ['thumbDataUrl is not in the file content branch']
+  return []
+}
+const thumbDeclFails = checkThumbFieldDeclared(schemaSrc)
+check('3d thumbDataUrl is declared in the file content branch', thumbDeclFails.length === 0)
+if (thumbDeclFails.length) console.error('   schema fails:', thumbDeclFails.join('; '))
+
+// NEG J: drop the declaration — guard must red by name (this is the exact silent-strip bug).
+const noThumbField = schemaSrc.replace(/thumbDataUrl:\s*z\.string\(\)[^,]*,\n/, '')
+check('3 neg-J mutated the schema declaration', noThumbField !== schemaSrc)
+check(
+  '3 neg-J dropped schema declaration turns guard red',
+  checkThumbFieldDeclared(noThumbField).length > 0,
+)
+
 console.log(`\n${failed === 0 ? 'PASSED' : 'FAILED'} ${checks - failed}/${checks} assertions`)
 process.exit(failed === 0 ? 0 : 1)
