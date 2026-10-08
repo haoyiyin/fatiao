@@ -119,6 +119,12 @@ const TARGETS = [
   { slug: 'excalidraw', itemId: '3785741409', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/excalidraw/preview.png' },
   { slug: 'fatiao-docs', itemId: '3802117786', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/fatiao-docs/preview.png' },
   { slug: 'fatiao-sheets', itemId: '3802117857', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/fatiao-sheets/preview.png' },
+  // 2026-10-08: the slide skill is the open-slide workspace now; this row re-publishes the SAME
+  // item (3802117901) with the new tree. It was dropped from the catalog in 8823cf21 while the
+  // skill was mid-migration (the workshop copy was still the retired single-file deck skill, so a
+  // fresh install would have pulled it back over the bundled one); the item is updated to match the
+  // bundle in the same change that restores the catalog entry, so bundled == subscribed again.
+  { slug: 'fatiao-slides', itemId: '3802117901', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/fatiao-slides/preview.png' },
   { slug: 'frontend-design', itemId: '3785741625', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/frontend-design/preview.png' },
   { slug: 'grounded-citations', itemId: '3785741747', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/grounded-citations/preview.png' },
   { slug: 'himalaya', itemId: '3785741883', kind: 'skill', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/himalaya/preview.png' },
