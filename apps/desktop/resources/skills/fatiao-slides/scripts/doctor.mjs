@@ -31,6 +31,7 @@
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const CODES = {
   E_NOT_WORKSPACE: 'E_NOT_WORKSPACE',
@@ -97,7 +98,7 @@ export function checkWorkspace(root) {
   );
 
   // 2. dependencies installed
-  const corePkg = join(abs, 'node_modules', '@fatiao-slides', 'core', 'package.json');
+  const corePkg = join(abs, 'node_modules', '@open-slide', 'core', 'package.json');
   const depsOk = existsSync(corePkg);
   add(
     CODES.E_DEPS_MISSING,
@@ -195,7 +196,7 @@ export function main(argv = process.argv.slice(2)) {
 }
 
 const invokedDirectly =
-  process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname);
+  process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 if (invokedDirectly) {
   process.exitCode = main();
 }

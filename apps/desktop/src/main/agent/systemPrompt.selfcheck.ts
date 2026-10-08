@@ -65,8 +65,8 @@ assert(!/已生成卡片/.test(PACK_PROMPT_DEFAULT), 'pack template: no retired 
 assert(!/用户说\s*PPT/.test(PACK_PROMPT_DEFAULT), 'pack template: no PPT routing one-liner')
 assert(!/section class="slide"/.test(PACK_PROMPT_DEFAULT), 'pack template: no slide html recipe')
 assert(!/powerpoint/i.test(PACK_PROMPT_DEFAULT), 'pack template: does not name powerpoint skill/format')
-assert(!/幻灯片/.test(PACK_PROMPT_DEFAULT), 'pack template: no 幻灯片 routing')
-assert(!/演示/.test(PACK_PROMPT_DEFAULT), 'pack template: no 演示 routing')
+assert(/## Skills[\s\S]*READ that SKILL\.md/.test(PACK_PROMPT_DEFAULT), 'pack template: skill-first guidance present')
+assert(/Only fall back[\s\S]*no skill covers/.test(PACK_PROMPT_DEFAULT), 'pack template: skill fallback rule present')
 assert(!/禁止提及任何磁盘路径/.test(PACK_PROMPT_DEFAULT), 'pack template: no path-mention ban')
 assert(!/打开产物文件给用户看/.test(PACK_PROMPT_DEFAULT), 'pack template: no open-artifact-via-app ban')
 

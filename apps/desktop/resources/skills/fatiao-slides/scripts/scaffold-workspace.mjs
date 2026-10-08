@@ -636,7 +636,7 @@ function emit(result, json, extra) {
 }
 
 const invokedDirectly =
-  process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname);
+  process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 if (invokedDirectly) {
   process.exitCode = main();
 }
