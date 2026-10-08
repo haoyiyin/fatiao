@@ -202,3 +202,75 @@ export function resolveDeckThumbTimeoutMs(env: NodeJS.ProcessEnv = process.env):
   if (!Number.isInteger(n) || n < 0) return DECK_THUMB_TIMEOUT_MS
   return Math.min(n, 600_000)
 }
+
+/**
+ * Loose bound for the SOURCE wait (A segment: dev-server boot is not render), in ms
+ * (`FATIAO_DECK_THUMB_SOURCE_TIMEOUT_MS` overrides; 0 = unbounded, same as
+ * `withExportTimeout`, which passes work through when `!(ms > 0)`).
+ */
+export const DECK_THUMB_SOURCE_TIMEOUT_MS = 120_000
+
+/** Bounded thumbnail retries (`FATIAO_DECK_THUMB_RETRIES` overrides; 0 = single attempt). */
+export const DECK_THUMB_MAX_RETRIES = 3
+
+/** Backoff between thumbnail retries, per failed attempt (2s/5s/10s; last step repeats). */
+export const DECK_THUMB_RETRY_DELAYS_MS = [2_000, 5_000, 10_000]
+
+export function resolveDeckThumbSourceTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = (env.FATIAO_DECK_THUMB_SOURCE_TIMEOUT_MS ?? '').trim()
+  if (raw === '') return DECK_THUMB_SOURCE_TIMEOUT_MS
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < 0) return DECK_THUMB_SOURCE_TIMEOUT_MS
+  return Math.min(n, 600_000)
+}
+
+export function resolveDeckThumbRetries(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = (env.FATIAO_DECK_THUMB_RETRIES ?? '').trim()
+  if (raw === '') return DECK_THUMB_MAX_RETRIES
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < 0) return DECK_THUMB_MAX_RETRIES
+  return Math.min(n, 10)
+}
+
+/** Backoff before thumbnail retry `failedAttempt` (0-based); the last step repeats. Pure. */
+export function deckThumbRetryDelayMs(failedAttempt: number): number {
+  const i = Number.isInteger(failedAttempt) && failedAttempt > 0 ? failedAttempt : 0
+  return DECK_THUMB_RETRY_DELAYS_MS[Math.min(i, DECK_THUMB_RETRY_DELAYS_MS.length - 1)]
+}
+
+/**
+ * Outcome of ONE thumbnail render round, as the retry policy sees it (issue #107).
+ *  - `ok` — a data URL was produced.
+ *  - `no-source` — the SOURCE was never reachable (toolchain missing / no live tab / no dist /
+ *    no dev server). Waiting cannot conjure one, so this must NOT retry.
+ *  - `failed` — a source WAS acquired but measure/render/capture/composite failed or overran the
+ *    render budget. Transient by nature (cold dev server still compiling the deck), so retry.
+ */
+export type ThumbRound =
+  | { status: 'ok'; dataUrl: string }
+  | { status: 'no-source' }
+  | { status: 'failed' }
+
+/** What the retry loop does after one round. */
+export type ThumbAfterRound =
+  | { action: 'return'; dataUrl: string }
+  | { action: 'give-up' }
+  | { action: 'retry'; delayMs: number }
+
+/**
+ * The thumbnail retry policy, kept PURE and out of `deckThumbRender.ts` (that module imports
+ * Electron, so a plain-node selfcheck cannot import it — a decision parked there would be
+ * untestable, which is how a retry loop ends up asserting nothing).
+ */
+export function decideThumbAfterRound(
+  round: ThumbRound,
+  attempt: number,
+  maxRetries: number,
+): ThumbAfterRound {
+  if (round.status === 'ok') return { action: 'return', dataUrl: round.dataUrl }
+  // No source at all → give up at once; retrying a missing toolchain only burns the caller's time.
+  if (round.status === 'no-source') return { action: 'give-up' }
+  // This was the last allowed round → give up.
+  if (attempt >= maxRetries) return { action: 'give-up' }
+  return { action: 'retry', delayMs: deckThumbRetryDelayMs(attempt) }
+}

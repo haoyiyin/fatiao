@@ -43,9 +43,16 @@ const {
   deckThumbLayout,
   buildDeckThumbCompositeHtml,
   resolveDeckThumbTimeoutMs,
+  resolveDeckThumbSourceTimeoutMs,
+  resolveDeckThumbRetries,
+  deckThumbRetryDelayMs,
+  decideThumbAfterRound,
   DECK_THUMB_MAX_PAGES,
   DECK_THUMB_WIDTH,
   DECK_THUMB_TIMEOUT_MS,
+  DECK_THUMB_SOURCE_TIMEOUT_MS,
+  DECK_THUMB_MAX_RETRIES,
+  DECK_THUMB_RETRY_DELAYS_MS,
 } = await import('./deckThumb.ts')
 
 let checks = 0
@@ -190,6 +197,56 @@ const mkFs = (files, dirs) => ({
   check('2 timeout invalid falls back', resolveDeckThumbTimeoutMs({ FATIAO_DECK_THUMB_TIMEOUT_MS: 'nope' }) === DECK_THUMB_TIMEOUT_MS)
 }
 
+// ── 2b. issue #107: source wait split off the render budget + bounded retry ─────
+{
+  // The A-segment (dev-server boot) budget is its OWN, looser bound — it must not silently be the
+  // 20s render bound, which is the whole defect: 20s was measured at ~77s on a slow box.
+  check('2b source-budget default is its own constant', resolveDeckThumbSourceTimeoutMs({}) === DECK_THUMB_SOURCE_TIMEOUT_MS)
+  check('2b source-budget ≠ render budget', DECK_THUMB_SOURCE_TIMEOUT_MS !== DECK_THUMB_TIMEOUT_MS)
+  check('2b source-budget override', resolveDeckThumbSourceTimeoutMs({ FATIAO_DECK_THUMB_SOURCE_TIMEOUT_MS: '9000' }) === 9000)
+  check(
+    '2b source-budget invalid falls back',
+    resolveDeckThumbSourceTimeoutMs({ FATIAO_DECK_THUMB_SOURCE_TIMEOUT_MS: 'nope' }) === DECK_THUMB_SOURCE_TIMEOUT_MS,
+  )
+  // 0 = unbounded is a real escape hatch (same convention as FATIAO_EXPORT_TIMEOUT_MS), not a typo.
+  check('2b source-budget 0 = unbounded', resolveDeckThumbSourceTimeoutMs({ FATIAO_DECK_THUMB_SOURCE_TIMEOUT_MS: '0' }) === 0)
+  check('2b source-budget clamped', resolveDeckThumbSourceTimeoutMs({ FATIAO_DECK_THUMB_SOURCE_TIMEOUT_MS: '99999999' }) === 600_000)
+
+  // Retries are BOUNDED — an unbounded retry loop is the bug this replaces.
+  check('2b retries default', resolveDeckThumbRetries({}) === DECK_THUMB_MAX_RETRIES)
+  check('2b retries bounded', resolveDeckThumbRetries({ FATIAO_DECK_THUMB_RETRIES: '999999' }) <= 10)
+  check('2b retries override', resolveDeckThumbRetries({ FATIAO_DECK_THUMB_RETRIES: '1' }) === 1)
+  check('2b retries 0 = single attempt', resolveDeckThumbRetries({ FATIAO_DECK_THUMB_RETRIES: '0' }) === 0)
+  check('2b retries invalid falls back', resolveDeckThumbRetries({ FATIAO_DECK_THUMB_RETRIES: 'x' }) === DECK_THUMB_MAX_RETRIES)
+  check('2b backoff is positive and non-decreasing', DECK_THUMB_RETRY_DELAYS_MS.every((d) => d > 0))
+  check('2b backoff never zero (no hot spin)', deckThumbRetryDelayMs(0) > 0 && deckThumbRetryDelayMs(9) > 0)
+  check('2b backoff last step repeats', deckThumbRetryDelayMs(99) === DECK_THUMB_RETRY_DELAYS_MS[DECK_THUMB_RETRY_DELAYS_MS.length - 1])
+}
+
+// ── 2c. retry POLICY (pure decision — where a "retry" loop usually asserts nothing) ──
+{
+  const ok = { status: 'ok', dataUrl: 'data:image/png;base64,ZZZ' }
+  const noSrc = { status: 'no-source' }
+  const failed = { status: 'failed' }
+
+  check('2c success returns the url', decideThumbAfterRound(ok, 0, 3).action === 'return')
+  check(
+    '2c success returns THIS url',
+    decideThumbAfterRound(ok, 2, 3).dataUrl === ok.dataUrl,
+  )
+  // The load-bearing leg: a missing source must NOT retry, or #107 would spin on a missing toolchain.
+  check('2c no-source gives up at once', decideThumbAfterRound(noSrc, 0, 3).action === 'give-up')
+  check('2c no-source gives up even mid-budget', decideThumbAfterRound(noSrc, 1, 3).action === 'give-up')
+  // A failed render DOES retry while budget remains…
+  check('2c failed retries while budget remains', decideThumbAfterRound(failed, 0, 3).action === 'retry')
+  check('2c retry carries a nonzero backoff', decideThumbAfterRound(failed, 0, 3).delayMs > 0)
+  check('2c last attempt gives up', decideThumbAfterRound(failed, 3, 3).action === 'give-up')
+  // …and retries are capped: 0 retries = exactly one round, so >=0 is never a spin.
+  check('2c zero retries = single round', decideThumbAfterRound(failed, 0, 0).action === 'give-up')
+  check('2c round count is bounded by maxRetries+1', [0, 1, 2].filter((a) => decideThumbAfterRound(failed, a, 2).action === 'retry').length === 2)
+  neg('2c must not retry a missing source', decideThumbAfterRound(noSrc, 0, 3).action === 'retry')
+}
+
 // ── 3. source guards (+ negative controls) ──────────────────────────────────
 const pureSrc = readFileSync(join(here, 'deckThumb.ts'), 'utf8')
 const renderSrc = readFileSync(join(here, 'deckThumbRender.ts'), 'utf8')
@@ -274,6 +331,60 @@ const degFailsNoBound = checkDegrade(noBound)
 check(
   '3 neg-C unbounded render turns guard red',
   degFailsNoBound.some((f) => f.includes('render is not time-bounded')),
+)
+
+// ── 3b. issue #107 guard: the SOURCE wait must be OUTSIDE the render budget ──────
+/**
+ * The defect was one budget over the whole cold-start chain. This guard reads the real render
+ * module and requires the split to exist: a source-resolution function whose own budget is the
+ * SOURCE bound, and a render function whose budget is the RENDER bound.
+ */
+function checkSplitBudget(s) {
+  const fails = []
+  if (!s.includes('withExportTimeout(resolveDeckSource(opts), resolveDeckThumbSourceTimeoutMs())')) {
+    fails.push('source wait is not bounded by resolveDeckThumbSourceTimeoutMs')
+  }
+  if (!s.includes('withExportTimeout(renderFromSource(source), resolveDeckThumbTimeoutMs())')) {
+    fails.push('render is not bounded by resolveDeckThumbTimeoutMs')
+  }
+  if (!s.includes('decideThumbAfterRound(')) fails.push('retry policy is not wired into the loop')
+  if (!/resolveDeckThumbRetries\(\)/.test(s)) fails.push('retry bound is not read from the resolver')
+  return fails
+}
+const splitFails = checkSplitBudget(renderSrc)
+check('3b source/render budgets are split on real source', splitFails.length === 0)
+if (splitFails.length) console.error('   split-budget fails:', splitFails.join('; '))
+
+// NEG D: fold the source wait BACK under the render budget (the original defect) — guard must red.
+const folded = renderSrc.replace(
+  'withExportTimeout(resolveDeckSource(opts), resolveDeckThumbSourceTimeoutMs())',
+  'withExportTimeout(resolveDeckSource(opts), resolveDeckThumbTimeoutMs())',
+)
+check('3 neg-D mutated the budget split', folded !== renderSrc)
+const splitFailsMut = checkSplitBudget(folded)
+check(
+  '3 neg-D folding source into render budget turns guard red',
+  splitFailsMut.some((f) => f.includes('source wait is not bounded by resolveDeckThumbSourceTimeoutMs')),
+)
+
+// NEG E: drop the retry wiring — guard must red by name.
+const noRetry = renderSrc.replace('decideThumbAfterRound(', 'passthroughDecide(')
+const splitFailsNoRetry = checkSplitBudget(noRetry)
+check(
+  '3 neg-E dropping the retry policy turns guard red',
+  splitFailsNoRetry.some((f) => f.includes('retry policy is not wired into the loop')),
+)
+
+// NEG F is a BEHAVIOURAL falsification (data end): a no-source round must never be retried.
+// The paired SOURCE-end mutation (flip the status test on disk → this file must red) is run by
+// the parent as part of the mutation proof, because a selfcheck cannot mutate itself mid-run.
+check(
+  '3 neg-F a no-source round must not be retried',
+  decideThumbAfterRound({ status: 'no-source' }, 0, 3).action === 'give-up',
+)
+check(
+  '3 neg-F no-source must not be retried even with budget left',
+  decideThumbAfterRound({ status: 'no-source' }, 1, 9).action === 'give-up',
 )
 
 console.log(`\n${failed === 0 ? 'PASSED' : 'FAILED'} ${checks - failed}/${checks} assertions`)

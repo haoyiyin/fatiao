@@ -40,7 +40,11 @@ import {
   DECK_THUMB_MAX_PAGES,
   buildDeckThumbCompositeHtml,
   deckThumbLayout,
+  decideThumbAfterRound,
+  resolveDeckThumbRetries,
+  resolveDeckThumbSourceTimeoutMs,
   resolveDeckThumbTimeoutMs,
+  type ThumbRound,
 } from './deckThumb'
 
 export type RenderDeckThumbOpts = {
@@ -218,13 +222,42 @@ async function captureCompositePng(html: string, layout: { width: number; height
   })
 }
 
-async function renderUnbounded(opts: RenderDeckThumbOpts): Promise<string | null> {
+/**
+ * Marker so the render path can skip retries when the *source* was never reachable:
+ * toolchain missing / no live tab / no dist / no dev server. Only the render side
+ * (a source WAS acquired but measure/capture/composite failed or timed out) retries.
+ */
+const NO_SOURCE = Symbol('deckThumbNoSource')
+
+/**
+ * A segment: snapshot the deck HTML from the best available source. Deliberately
+ * outside the render budget (`withExportTimeout` below only wraps {@link renderFromSource}):
+ * waiting for a dev-server boot is not render. Optionally bounded by
+ * {@link resolveDeckThumbSourceTimeoutMs} (0 = unbounded, same as `withExportTimeout`).
+ */
+async function resolveDeckSourceBounded(
+  opts: RenderDeckThumbOpts,
+): Promise<WorkspaceDeckSource | null | typeof NO_SOURCE> {
   if (opts.signal?.aborted) return null
-  const source = await resolveDeckSource(opts)
-  if (!source) {
-    logSkip('no render source (no live workspace / dist / dev server)')
+  const { withExportTimeout } = await import('./export')
+  try {
+    const source = await withExportTimeout(resolveDeckSource(opts), resolveDeckThumbSourceTimeoutMs())
+    if (!source) {
+      logSkip('no render source (no live workspace / dist / dev server)')
+      return NO_SOURCE
+    }
+    return source
+  } catch (err) {
+    logSkip(err instanceof Error ? err.message : String(err))
     return null
   }
+}
+
+/**
+ * B segment: measure → render → capture → composite from an acquired source.
+ * Only this segment runs inside the render budget (`resolveDeckThumbTimeoutMs`, 20s default).
+ */
+async function renderFromSource(source: WorkspaceDeckSource): Promise<string | null> {
   const model = await measureDeck(source.html, source.canvas, workspacePickFonts, null)
   if (!model || model.slides.length === 0) {
     logSkip('deck measure produced no slides')
@@ -259,15 +292,75 @@ async function renderUnbounded(opts: RenderDeckThumbOpts): Promise<string | null
 }
 
 /**
- * Render the stacked-slides thumbnail for a slides-project entry as an inline `data:image/png`
- * URL, or `null` (any failure/timeout). Bounded by {@link resolveDeckThumbTimeoutMs}.
+ * One bounded render round: acquire the source, then render it inside the render budget.
+ *
+ * Failure taxonomy (load-bearing — it decides retry vs give-up):
+ *  - `{ status: 'no-source' }` — the SOURCE was never reachable (toolchain missing / no live tab /
+ *    no dist / no dev server). Nothing to retry: waiting cannot conjure a source, and the old
+ *    (pre-#107) behaviour was to downgrade at once. The caller gives up WITHOUT retrying.
+ *  - `{ status: 'failed' }` — a source WAS acquired but measure/render/capture/composite failed or
+ *    overran the render budget. Transient by nature (a cold dev server still compiling the deck,
+ *    a busy machine), so the caller retries with backoff.
  */
-export async function renderSlidesProjectThumbnail(opts: RenderDeckThumbOpts): Promise<string | null> {
+/**
+ * One bounded render round: acquire the source, then render it inside the render budget.
+ * Returns the {@link ThumbRound} the retry policy in `deckThumb.ts` decides on:
+ * `no-source` (never reachable → no retry) vs `failed` (source acquired, render failed → retry).
+ */
+async function renderThumbRound(opts: RenderDeckThumbOpts): Promise<ThumbRound> {
+  const source = await resolveDeckSourceBounded(opts)
+  if (source === NO_SOURCE || !source) return { status: 'no-source' }
   try {
     const { withExportTimeout } = await import('./export')
-    return await withExportTimeout(renderUnbounded(opts), resolveDeckThumbTimeoutMs())
+    const dataUrl = await withExportTimeout(renderFromSource(source), resolveDeckThumbTimeoutMs())
+    return dataUrl ? { status: 'ok', dataUrl } : { status: 'failed' }
   } catch (err) {
     logSkip(err instanceof Error ? err.message : String(err))
-    return null
+    return { status: 'failed' }
   }
+}
+
+/** Abortable backoff sleep; `'aborted'` when the signal fires (or was already aborted) first. */
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<'slept' | 'aborted'> {
+  if (signal?.aborted) return Promise.resolve('aborted')
+  if (ms <= 0) return Promise.resolve('slept')
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(t)
+      resolve('aborted')
+    }
+    const t = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve('slept')
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/**
+ * Render the stacked-slides thumbnail for a slides-project entry as an inline `data:image/png`
+ * URL, or `null` (any failure/timeout).
+ *
+ * Issue #107: the SOURCE wait (A segment — starting vite and waiting for it to answer) is NOT
+ * charged against the render budget; only the render itself (B segment) is, and that one keeps
+ * the 20s default. A render that fails or overruns retries with backoff up to
+ * {@link resolveDeckThumbRetries} — a cold dev server is exactly the case this exists for.
+ * A missing source never retries (see {@link renderThumbRound}).
+ *
+ * Degradation contract is unchanged: every path returns `null` rather than throwing, so a
+ * thumbnail can never fail an import.
+ */
+export async function renderSlidesProjectThumbnail(opts: RenderDeckThumbOpts): Promise<string | null> {
+  // `maxRetries` counts RETRIES, so the total number of rounds is `maxRetries + 1`.
+  const maxRetries = Math.max(0, resolveDeckThumbRetries())
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (opts.signal?.aborted) return null
+    const round = await renderThumbRound(opts)
+    const decision = decideThumbAfterRound(round, attempt, maxRetries)
+    if (decision.action === 'return') return decision.dataUrl
+    if (decision.action === 'give-up') return null
+    logSkip(`render attempt ${attempt + 1}/${maxRetries + 1} failed; retrying`)
+    if ((await sleepAbortable(decision.delayMs, opts.signal)) === 'aborted') return null
+  }
+  return null
 }
