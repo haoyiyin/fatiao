@@ -11,6 +11,7 @@ import { isTrustedSender } from './ipcSender'
 import { runRegistry, type RunMode, MAX_SESSION_QUEUE } from './agent/runRegistry'
 import { resolveLlmConfig, hasPiCredentials } from './agent/llmConfig'
 import { hasConfiguredPiAuth, listRunnableChatOptions, providerHasPiAuth } from './agent/modelAuth'
+import { pickRunModel, settingsPair, type RunModelPair } from './agent/runModelPick'
 import { buildAttachmentContext, stripDisplayAttachmentSuffix } from './agent/attachmentContext'
 import { getMainSettings, setMainSettings } from './settings/store'
 import { sandboxSupported } from './agent/sandbox/darwin'
@@ -261,18 +262,26 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       effectiveOverride = undefined
     }
     const envLocked = !!(process.env['FATIAO_LLM_PROVIDER']?.trim() && process.env['FATIAO_LLM_MODEL']?.trim())
+    // The catalog head is what a caller-less run falls back to. It is an
+    // INVENTION (nothing the user chose) — never a remembered choice.
+    let inventedHead: RunModelPair | undefined
+    let inventedByUs = false
     if (!effectiveOverride && !envLocked) {
-      // Auto-resolve: persisted last-run model first (validated still runnable),
-      // then the legacy single-option/first-option fallback.
+      // Auto-resolve, in order: the last model this seat really ran, then the
+      // user's explicit default (settings.llmModel — previously skipped, so a
+      // fresh install silently ran the catalog head named 'auto' and froze it),
+      // then the first runnable option. See agent/runModelPick.ts.
       const runnable = await listRunnableChatOptions()
-      const last = getMainSettings().lastModel
-      if (last && runnable.some((o) => o.providerId === last.providerId && o.modelId === last.modelId)) {
-        effectiveOverride = last
-      } else if (runnable.length > 0) {
-        effectiveOverride = runnable[0]
-      }
+      const s = getMainSettings()
+      inventedHead = runnable.length > 0 ? runnable[0] : undefined
+      effectiveOverride =
+        pickRunModel([s.lastModel, settingsPair(s)], runnable, { invented: inventedHead ?? null }) ??
+        inventedHead
+      inventedByUs = !!effectiveOverride && effectiveOverride === inventedHead
     }
-    if (effectiveOverride) {
+    // Only remember a choice the user actually holds. Persisting the invented
+    // catalog head is what pinned installs to `auto` (see runModelPick.ts).
+    if (effectiveOverride && !inventedByUs) {
       setMainSettings({ lastModel: effectiveOverride })
     }
     const mode = await pickMode(steps, effectiveOverride)
