@@ -370,6 +370,13 @@ export type OpenWorkspaceOpts = {
    * legacy single-file `deck`/`html` artifact as unsupported.
    */
   format?: string
+  /**
+   * How long to wait for THIS call's dev server to become ready, when the caller
+   * has its own budget (the slides-thumbnail source segment passes its source
+   * budget here so one number governs the wait instead of the dev server's
+   * 60s default). Omit to keep `devServer.ts`'s `DEFAULT_START_TIMEOUT_MS`.
+   */
+  startTimeoutMs?: number
 }
 
 /**
@@ -450,7 +457,11 @@ export async function openWorkspace(
   // (4) get-or-create + ensure the dev server. Pass deps explicitly so
   // `openWorkspace` also works when called by L4 before `registerWorkspaceIpc`
   // (the registry returns an existing server early, so this is cheap).
-  const server = workspaceRegistry.getOrCreate(sessionId, root, defaultDevServerDeps())
+  const server = workspaceRegistry.getOrCreate(
+    sessionId,
+    root,
+    defaultDevServerDeps(opts.startTimeoutMs ? { startTimeoutMs: opts.startTimeoutMs } : {}),
+  )
   sendState({ sessionId, root, status: 'starting', restarts: 0, ...(tabByKey.get(key) ? { tabId: tabByKey.get(key) as string } : {}) })
 
   const ensured = await server.ensure(root)

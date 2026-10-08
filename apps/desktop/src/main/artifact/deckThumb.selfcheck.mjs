@@ -317,7 +317,9 @@ check(
 )
 
 // NEG B: delete the degrade branch (drop the no-source check) — guard must red by name.
-const noDegrade = renderSrc.replace('if (!source) {', 'if (false) {')
+// Two `if (!source)` sites now exist (the definitive-NO_SOURCE degrade and the retryable one),
+// so strip BOTH to falsify the degrade guard.
+const noDegrade = renderSrc.replaceAll('if (!source)', 'if (false)')
 check('3 neg-B mutated the render source', noDegrade !== renderSrc)
 const degFailsMut = checkDegrade(noDegrade)
 check(
@@ -349,11 +351,45 @@ function checkSplitBudget(s) {
   }
   if (!s.includes('decideThumbAfterRound(')) fails.push('retry policy is not wired into the loop')
   if (!/resolveDeckThumbRetries\(\)/.test(s)) fails.push('retry bound is not read from the resolver')
+  // The A-segment budget must actually REACH the dev-server wait, or it is decorative: measured
+  // on a slow box, `openWorkspace`'s own 60s ready-timeout fired first and the 120s source budget
+  // never applied (dev server needed ~79s).
+  if (!s.includes('startTimeoutMs: sourceBudgetMs')) {
+    fails.push('source budget is not passed into openWorkspace (dev-server wait would use its 60s default)')
+  }
+  // A source TIMEOUT is transient, not "no source": folding it back into NO_SOURCE silently
+  // disables the retry for exactly the cold-start case the retry exists for.
+  if (!s.includes("if (source === NO_SOURCE) return { status: 'no-source' }")) {
+    fails.push('NO_SOURCE is not distinguished from a failed acquire')
+  }
+  if (!s.includes("if (!source) return { status: 'failed' }")) {
+    fails.push('a cut-short acquire is not classified retryable')
+  }
   return fails
 }
 const splitFails = checkSplitBudget(renderSrc)
 check('3b source/render budgets are split on real source', splitFails.length === 0)
 if (splitFails.length) console.error('   split-budget fails:', splitFails.join('; '))
+
+// NEG G: stop passing the source budget into the dev-server wait — guard must red by name.
+const noPassDown = renderSrc.replace('startTimeoutMs: sourceBudgetMs', 'startTimeoutMs: undefined')
+check('3 neg-G mutated the pass-down', noPassDown !== renderSrc)
+const splitFailsNoPass = checkSplitBudget(noPassDown)
+check(
+  '3 neg-G undecorated source budget turns guard red',
+  splitFailsNoPass.some((f) => f.includes('source budget is not passed into openWorkspace')),
+)
+
+// NEG H: fold a cut-short acquire back into no-source (the retry-disabling defect) — guard must red.
+const refolded = renderSrc
+  .replace("if (source === NO_SOURCE) return { status: 'no-source' }", "if (source === NO_SOURCE || !source) return { status: 'no-source' }")
+  .replace("if (!source) return { status: 'failed' }\n", '')
+check('3 neg-H mutated the acquire classification', refolded !== renderSrc)
+const splitFailsRefold = checkSplitBudget(refolded)
+check(
+  '3 neg-H refolding a timeout into no-source turns guard red',
+  splitFailsRefold.some((f) => f.includes('NO_SOURCE is not distinguished from a failed acquire')),
+)
 
 // NEG D: fold the source wait BACK under the render budget (the original defect) — guard must red.
 const folded = renderSrc.replace(
@@ -385,6 +421,38 @@ check(
 check(
   '3 neg-F no-source must not be retried even with budget left',
   decideThumbAfterRound({ status: 'no-source' }, 1, 9).action === 'give-up',
+)
+
+// ── 3c. the source budget must REACH the dev-server wait (ipc.ts side) ──────────
+/**
+ * Fixing only the artifact side leaves the budget decorative: `openWorkspace` builds the dev
+ * server with `defaultDevServerDeps()`, whose `startTimeoutMs` defaults to 60s. This reads the
+ * workspace module and requires the plumbing that actually carries the caller's budget through —
+ * without it, a cold project on a slow box dies at 60s before the source bound is reached.
+ */
+const ipcSrc = readFileSync(join(here, '..', 'workspace', 'ipc.ts'), 'utf8')
+function checkSourceBudgetPlumbing(s) {
+  const fails = []
+  if (!/startTimeoutMs\?: number/.test(s)) fails.push('OpenWorkspaceOpts has no startTimeoutMs')
+  if (!s.includes('opts.startTimeoutMs ? { startTimeoutMs: opts.startTimeoutMs } : {}')) {
+    fails.push('openWorkspace does not pass startTimeoutMs into defaultDevServerDeps')
+  }
+  return fails
+}
+const plumbingFails = checkSourceBudgetPlumbing(ipcSrc)
+check('3c source budget is plumbed into the dev-server deps', plumbingFails.length === 0)
+if (plumbingFails.length) console.error('   plumbing fails:', plumbingFails.join('; '))
+
+// NEG I: drop the plumbing — guard must red by name.
+const noPlumb = ipcSrc.replace(
+  'defaultDevServerDeps(opts.startTimeoutMs ? { startTimeoutMs: opts.startTimeoutMs } : {})',
+  'defaultDevServerDeps()',
+)
+check('3 neg-I mutated the ipc plumbing', noPlumb !== ipcSrc)
+const plumbingFailsMut = checkSourceBudgetPlumbing(noPlumb)
+check(
+  '3 neg-I dropped plumbing turns guard red',
+  plumbingFailsMut.some((f) => f.includes('does not pass startTimeoutMs into defaultDevServerDeps')),
 )
 
 console.log(`\n${failed === 0 ? 'PASSED' : 'FAILED'} ${checks - failed}/${checks} assertions`)

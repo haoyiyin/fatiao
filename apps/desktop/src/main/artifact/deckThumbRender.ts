@@ -139,7 +139,15 @@ async function resolveDeckSource(opts: RenderDeckThumbOpts): Promise<WorkspaceDe
   if (process.versions.electron) {
     try {
       const { openWorkspace } = await import('../workspace/ipc')
-      const opened = await openWorkspace(opts.sessionId, opts.entryAbs, { focus: false })
+      // The dev server has its OWN fixed ready-timeout (DEFAULT_START_TIMEOUT_MS, 60s) and it
+      // fires BEFORE this segment's budget ever applies — measured on a slow box: a cold project
+      // needs ~79s, so `openWorkspace` returned SPAWN_FAILED at 60.6s and the 120s source budget
+      // never got a chance. Pass this segment's budget down so ONE number governs the wait.
+      const sourceBudgetMs = resolveDeckThumbSourceTimeoutMs()
+      const opened = await openWorkspace(opts.sessionId, opts.entryAbs, {
+        focus: false,
+        ...(sourceBudgetMs > 0 ? { startTimeoutMs: sourceBudgetMs } : {}),
+      })
       if (opened.ok && opened.value.status === 'ready' && opened.value.url) {
         const { slideRouteUrl } = await import('../workspace/openRouting')
         const src = await captureFromPage({ url: slideRouteUrl(opened.value.url, opts.entryAbs) })
@@ -234,6 +242,13 @@ const NO_SOURCE = Symbol('deckThumbNoSource')
  * outside the render budget (`withExportTimeout` below only wraps {@link renderFromSource}):
  * waiting for a dev-server boot is not render. Optionally bounded by
  * {@link resolveDeckThumbSourceTimeoutMs} (0 = unbounded, same as `withExportTimeout`).
+ *
+ * Returns `failed` — NOT `no-source` — whenever the wait itself was cut short or the source
+ * threw. A cold dev server that is still compiling is transient by definition and MUST be
+ * retried (measured: ~79s to ready on a slow box); the old `no-source` classification made
+ * the retry useless for exactly that case and read in the log as "no source at all", which
+ * was false (the workspace was there, just not ready yet). `no-source` is reserved for the
+ * definitive "nothing to wait for" answer below.
  */
 async function resolveDeckSourceBounded(
   opts: RenderDeckThumbOpts,
@@ -248,7 +263,8 @@ async function resolveDeckSourceBounded(
     }
     return source
   } catch (err) {
-    logSkip(err instanceof Error ? err.message : String(err))
+    // Timed out / threw while acquiring: transient, let the caller retry with backoff.
+    logSkip(`source not acquired (${err instanceof Error ? err.message : String(err)})`)
     return null
   }
 }
@@ -309,7 +325,10 @@ async function renderFromSource(source: WorkspaceDeckSource): Promise<string | n
  */
 async function renderThumbRound(opts: RenderDeckThumbOpts): Promise<ThumbRound> {
   const source = await resolveDeckSourceBounded(opts)
-  if (source === NO_SOURCE || !source) return { status: 'no-source' }
+  // NO_SOURCE = definitive (nothing to wait for) → give up. null = the wait was cut short or
+  // the acquire threw → transient, so the retry policy below gets a chance.
+  if (source === NO_SOURCE) return { status: 'no-source' }
+  if (!source) return { status: 'failed' }
   try {
     const { withExportTimeout } = await import('./export')
     const dataUrl = await withExportTimeout(renderFromSource(source), resolveDeckThumbTimeoutMs())
