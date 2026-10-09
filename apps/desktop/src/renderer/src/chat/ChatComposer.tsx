@@ -16,7 +16,6 @@ import {
 } from '../hooks/useChatModelOptions'
 import type { PermissionConfig } from '@fatiao/shared'
 import { type ModelOverride, QueuedMessage, Attachment, type SessionPermissionMode } from '../types/session'
-import { useConfirmSkipPermission } from './permissionConfirm'
 import {
   FOCUS_COMPOSER_EVENT,
   scheduleComposerFocus,
@@ -52,8 +51,10 @@ function toPermissionConfig(pm: SessionPermissionMode | undefined | null): Permi
 /**
  * Run permission picker (left rail, next to the project picker).
  *   自动            — the auto-approval reviewer gates tool calls;
- *   跳过 (default) — the reviewer is bypassed entirely (confirmed when switched to).
+ *   跳过 (default) — the reviewer is bypassed entirely (explained inline + toast).
  * The mode an unset session starts in is skip (user decision 2026-10-03).
+ * No confirm dialog: each option carries its own one-line explanation, and
+ * switching to skip fires a message.warning toast (a toast is not a popup).
  */
 export function PermissionControls({
   value,
@@ -64,16 +65,18 @@ export function PermissionControls({
   locale: AppLocale
   onChange: (cfg: PermissionConfig) => void
 }): JSX.Element {
+  const { message } = App.useApp()
   const cfg = toPermissionConfig(value)
-  const confirmSkip = useConfirmSkipPermission()
 
   const handle = (approvals: PermissionConfig['approvals']): void => {
     if (approvals === 'skip' && cfg.approvals !== 'skip') {
-      confirmSkip(locale, () => onChange({ approvals }))
-      return
+      message.warning(t(locale, 'chat.permissionSkipDangerNote'))
     }
     onChange({ approvals })
   }
+
+  const descOf = (v: string): string =>
+    v === 'auto' ? t(locale, 'chat.permissionAutoDesc') : t(locale, 'chat.permissionSkipDesc')
 
   return (
     <Select
@@ -87,6 +90,14 @@ export function PermissionControls({
         { value: 'auto', label: t(locale, 'chat.permissionAuto') },
         { value: 'skip', label: t(locale, 'chat.permissionSkip') },
       ]}
+      optionRender={(option) => (
+        <span>
+          <span>{option.label}</span>
+          <div style={{ fontSize: 11, opacity: 0.65, whiteSpace: 'normal' }}>
+            {descOf(String(option.data.value))}
+          </div>
+        </span>
+      )}
       title={t(locale, 'chat.permissionMode')}
       aria-label={t(locale, 'chat.permissionMode')}
     />

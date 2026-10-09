@@ -247,7 +247,6 @@ return (ctx) => {
     const onBack = props.onBack
     const onRefresh = props.onRefresh
     const AppCtx = antd.App && antd.App.useApp ? antd.App.useApp() : null
-    const modal = AppCtx ? AppCtx.modal : antd.Modal
     const mmsg = AppCtx ? AppCtx.message : antd.message
     const [draftAdds, setDraftAdds] = React.useState([])
     const [draftRemoveIds, setDraftRemoveIds] = React.useState([])
@@ -310,15 +309,8 @@ return (ctx) => {
     const requestBack = React.useCallback(() => {
       if (savingRef.current) return
       if (!dirty) { onBack(); return }
-      modal.confirm({
-        title: t('plugin.knowledge.kb.unsavedTitle'),
-        content: t('plugin.knowledge.kb.unsavedBody'),
-        okText: t('plugin.knowledge.common.confirm'),
-        cancelText: t('plugin.knowledge.common.cancel'),
-        centered: true,
-        onOk: function(){ discardDraft() },
-      })
-    }, [dirty, modal, onBack, discardDraft])
+      discardDraft()
+    }, [dirty, onBack, discardDraft])
 
     const handlePick = () => {
       if (savingRef.current) return
@@ -342,15 +334,7 @@ return (ctx) => {
     }
 
     const markRemove = (f) => {
-      modal.confirm({
-        title: t('plugin.knowledge.kb.deleteFileConfirmTitle'),
-        content: (t('plugin.knowledge.kb.deleteFileConfirmBody') || '').replace('{name}', f.name),
-        okText: t('plugin.knowledge.common.delete'),
-        cancelText: t('plugin.knowledge.common.cancel'),
-        okButtonProps: { danger: true },
-        centered: true,
-        onOk: function(){ setDraftRemoveIds(function(prev){ return prev.includes(f.id) ? prev : prev.concat([f.id]) }) },
-      })
+      setDraftRemoveIds(function(prev){ return prev.includes(f.id) ? prev : prev.concat([f.id]) })
     }
 
     const handleSave = () => {
@@ -454,7 +438,8 @@ return (ctx) => {
                 React.createElement(antd.Typography.Text || 'span', { type: 'secondary', style: { fontSize: 12 } }, '.' + f.ext + ' \u00b7 ' + fmtSize(f.size)),
                 tag,
                 f.status === 'error' && (f.error || f.errorCode) ? React.createElement(antd.Typography.Text || 'span', { type: 'danger', style: { fontSize: 12 } }, kbfErrText(f, t) || f.error) : null,
-                React.createElement(antd.Button, { type: 'text', size: 'small', danger: true, icon: iconTrash(), onClick: function(){ markRemove(f) }, disabled: saving, style: { marginLeft: 'auto' }, title: t('plugin.knowledge.kb.deleteFile'), 'aria-label': t('plugin.knowledge.kb.deleteFile') })
+                React.createElement(antd.Popconfirm, { title: t('plugin.knowledge.kb.deleteFileConfirmTitle'), description: (t('plugin.knowledge.kb.deleteFileConfirmBody') || '').replace('{name}', f.name), okText: t('plugin.knowledge.common.delete'), cancelText: t('plugin.knowledge.common.cancel'), okButtonProps: { danger: true }, onConfirm: function(){ markRemove(f) } },
+                  React.createElement(antd.Button, { type: 'text', size: 'small', danger: true, icon: iconTrash(), disabled: saving, style: { marginLeft: 'auto' }, title: t('plugin.knowledge.kb.deleteFile'), 'aria-label': t('plugin.knowledge.kb.deleteFile') }))
               )
             )
           },
@@ -462,7 +447,10 @@ return (ctx) => {
 
     return React.createElement('div', { className: 'ft-auto-panel ft-skills-panel', style: { display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' } },
       React.createElement('div', { className: 'ft-skills-header', style: { display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', borderBottom: '1px solid var(--ft-border, #eee)' } },
-        React.createElement(antd.Button, { type: 'text', size: 'small', icon: iconBack(), onClick: requestBack, disabled: saving, title: t('plugin.knowledge.kb.back'), 'aria-label': t('plugin.knowledge.kb.back') }),
+        dirty
+          ? React.createElement(antd.Popconfirm, { title: t('plugin.knowledge.kb.unsavedTitle'), description: t('plugin.knowledge.kb.unsavedBody'), okText: t('plugin.knowledge.common.confirm'), cancelText: t('plugin.knowledge.common.cancel'), onConfirm: requestBack },
+              React.createElement(antd.Button, { type: 'text', size: 'small', icon: iconBack(), disabled: saving, title: t('plugin.knowledge.kb.back'), 'aria-label': t('plugin.knowledge.kb.back') }))
+          : React.createElement(antd.Button, { type: 'text', size: 'small', icon: iconBack(), onClick: requestBack, disabled: saving, title: t('plugin.knowledge.kb.back'), 'aria-label': t('plugin.knowledge.kb.back') }),
         React.createElement(antd.Typography.Text || 'span', { strong: true, ellipsis: true, style: { fontSize: 14, flex: 1, minWidth: 0 } }, kb.name),
         React.createElement(antd.Typography.Text || 'span', { type: 'secondary', style: { fontSize: 12 }, title: statusFailed ? t('plugin.knowledge.kb.retry') : undefined }, statusText),
         React.createElement(antd.Button, { size: 'small', icon: iconUpload(), onClick: handlePick, disabled: saving, title: t('plugin.knowledge.kb.addFiles'), 'aria-label': t('plugin.knowledge.kb.addFiles') }, t('plugin.knowledge.kb.addFiles')),
@@ -479,7 +467,6 @@ return (ctx) => {
   const KnowledgeMain = () => {
     const AppCtx2 = antd.App && antd.App.useApp ? antd.App.useApp() : null
     const mmsg2 = AppCtx2 ? AppCtx2.message : antd.message
-    const modal2 = AppCtx2 ? AppCtx2.modal : antd.Modal
     const [kbs, setKbs] = React.useState([])
     const [loading, setLoading] = React.useState(false)
     const [createName, setCreateName] = React.useState('')
@@ -536,20 +523,10 @@ return (ctx) => {
     }
 
     const handleDelete = (kb) => {
-      modal2.confirm({
-        title: t('plugin.knowledge.kb.deleteConfirmTitle'),
-        content: (t('plugin.knowledge.kb.deleteConfirmBody') || '').replace('{name}', kb.name),
-        okText: t('plugin.knowledge.common.delete'),
-        cancelText: t('plugin.knowledge.common.cancel'),
-        okButtonProps: { danger: true },
-        centered: true,
-        onOk: function(){
-          return Promise.resolve(apiKb.kbRemove(kb.id)).then(function(res){
-            if (res && res.ok) { if (selectedId === kb.id) setSelectedId(null); void refresh() }
-            else mmsg2.error((res && res.message) || t('plugin.knowledge.kb.loadError'))
-          }).catch(function(){ mmsg2.error(t('plugin.knowledge.kb.loadError')) })
-        },
-      })
+      return Promise.resolve(apiKb.kbRemove(kb.id)).then(function(res){
+        if (res && res.ok) { if (selectedId === kb.id) setSelectedId(null); void refresh() }
+        else mmsg2.error((res && res.message) || t('plugin.knowledge.kb.loadError'))
+      }).catch(function(){ mmsg2.error(t('plugin.knowledge.kb.loadError')) })
     }
 
     const selected = selectedId ? kbs.find(function(k){ return k.id === selectedId }) : null
@@ -591,7 +568,8 @@ return (ctx) => {
                 ),
                 React.createElement(antd.Space, { size: 4, onClick: function(e){ e.stopPropagation() } },
                   !isRenaming ? React.createElement(antd.Button, { type: 'text', size: 'small', icon: iconEdit(), title: t('plugin.knowledge.kb.rename'), 'aria-label': t('plugin.knowledge.kb.rename'), onClick: function(e){ e.stopPropagation(); setRenamingId(kb.id); setRenameValue(kb.name) } }) : null,
-                  React.createElement(antd.Button, { type: 'text', size: 'small', danger: true, icon: iconTrash(), title: t('plugin.knowledge.common.delete'), 'aria-label': t('plugin.knowledge.common.delete'), onClick: function(e){ e.stopPropagation(); handleDelete(kb) } })
+                  React.createElement(antd.Popconfirm, { title: t('plugin.knowledge.kb.deleteConfirmTitle'), description: (t('plugin.knowledge.kb.deleteConfirmBody') || '').replace('{name}', kb.name), okText: t('plugin.knowledge.common.delete'), cancelText: t('plugin.knowledge.common.cancel'), okButtonProps: { danger: true }, onConfirm: function(){ handleDelete(kb) } },
+                    React.createElement(antd.Button, { type: 'text', size: 'small', danger: true, icon: iconTrash(), title: t('plugin.knowledge.common.delete'), 'aria-label': t('plugin.knowledge.common.delete') }))
                 )
               )
             })

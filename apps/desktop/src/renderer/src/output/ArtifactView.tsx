@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Button, Empty, Spin, Typography } from 'antd'
+import { Button, Empty, Popconfirm, Spin, Typography } from 'antd'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import { Markdown } from '../chat/Markdown'
@@ -279,23 +279,29 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
           (c.name || c.path).toLowerCase().endsWith(ext)
         )
         const handleOpen = (): void => {
-          if (isDangerous) {
-            const ok = window.confirm(
-              locale === 'zh'
-                ? `即将打开可执行文件“${name}”，该文件可能会在您的电脑上运行程序。确定要继续吗？`
-                : `You are about to open the executable file "${name}", which may run a program on your computer. Continue?`
-            )
-            if (!ok) return
-          }
           void window.api.artifactOpenFile({ id: artifactId })
         }
+        const openBtn = (
+          <Button type="primary" onClick={isDangerous ? undefined : handleOpen}>
+            {locale === 'zh' ? '打开' : 'Open'}
+          </Button>
+        )
         return (
           <div className="ft-artifact-file">
             <Text>{meta}</Text>
             <div style={{ marginTop: 12, display: 'flex', gap: 8 }}>
-              <Button type="primary" onClick={handleOpen}>
-                {locale === 'zh' ? '打开' : 'Open'}
-              </Button>
+              {isDangerous ? (
+                <Popconfirm
+                  title={t(locale, 'chat.openDangerousFile')}
+                  okText={locale === 'zh' ? '打开' : 'Open'}
+                  cancelText={t(locale, 'common.cancel')}
+                  onConfirm={handleOpen}
+                >
+                  {openBtn}
+                </Popconfirm>
+              ) : (
+                openBtn
+              )}
               <Button
                 onClick={() => {
                   void window.api.artifactSaveFile({ id: artifactId })
@@ -317,22 +323,28 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
           (c.name || c.path).toLowerCase().endsWith(ext)
         )
         const handleOpen = (): void => {
-          if (isDangerous) {
-            const ok = window.confirm(
-              locale === 'zh'
-                ? `即将打开可执行文件“${name}”，该文件可能会在您的电脑上运行程序。确定要继续吗？`
-                : `You are about to open the executable file "${name}", which may run a program on your computer. Continue?`
-            )
-            if (!ok) return
-          }
           void window.api.artifactOpenFile({ id: artifactId })
         }
+        const fileOpenBtn = (
+          <Button size="small" type="primary" onClick={isDangerous ? undefined : handleOpen}>
+            {locale === 'zh' ? '打开' : 'Open'}
+          </Button>
+        )
         const toolbar = (
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '8px 0', borderBottom: filePreview.hasPreview ? '1px solid var(--ant-color-border-secondary, #f0f0f0)' : undefined }}>
             <Text type="secondary" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{meta}</Text>
-            <Button size="small" type="primary" onClick={handleOpen}>
-              {locale === 'zh' ? '打开' : 'Open'}
-            </Button>
+            {isDangerous ? (
+              <Popconfirm
+                title={t(locale, 'chat.openDangerousFile')}
+                okText={locale === 'zh' ? '打开' : 'Open'}
+                cancelText={t(locale, 'common.cancel')}
+                onConfirm={handleOpen}
+              >
+                {fileOpenBtn}
+              </Popconfirm>
+            ) : (
+              fileOpenBtn
+            )}
             <Button size="small" onClick={() => { void window.api.artifactSaveFile({ id: artifactId }) }}>
               {locale === 'zh' ? '另存为' : 'Save as'}
             </Button>

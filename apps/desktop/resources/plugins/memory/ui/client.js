@@ -94,20 +94,12 @@ return (ctx) => {
 
     const handleDelete = React.useCallback(
       (entry) => {
-        antd.Modal.confirm({
-          title: t('plugin.memory.deleteConfirm'),
-          content: entry.preview || entry.content,
-          okText: t('plugin.memory.delete'),
-          okType: 'danger',
-          cancelText: t('plugin.memory.cancel'),
-          onOk: () =>
-            call('remove', { target: entry.target, content: entry.content })
-              .then(() => {
-                message.success(t('plugin.memory.deleteSuccess'))
-                load()
-              })
-              .catch((err) => message.error((err && err.message) || t('plugin.memory.deleteError'))),
-        })
+        return call('remove', { target: entry.target, content: entry.content })
+          .then(() => {
+            message.success(t('plugin.memory.deleteSuccess'))
+            load()
+          })
+          .catch((err) => message.error((err && err.message) || t('plugin.memory.deleteError')))
       },
       [load],
     )
@@ -180,17 +172,27 @@ return (ctx) => {
                         t('plugin.memory.edit'),
                       ),
                       React.createElement(
-                        antd.Button,
+                        antd.Popconfirm,
                         {
                           key: 'delete',
-                          size: 'small',
-                          type: 'text',
-                          danger: true,
-                          onClick: () => handleDelete(entry),
-                          title: t('plugin.memory.delete'),
-                          'aria-label': t('plugin.memory.delete'),
+                          title: t('plugin.memory.deleteConfirm'),
+                          description: entry.preview || entry.content,
+                          okText: t('plugin.memory.delete'),
+                          okButtonProps: { danger: true },
+                          cancelText: t('plugin.memory.cancel'),
+                          onConfirm: () => handleDelete(entry),
                         },
-                        t('plugin.memory.delete'),
+                        React.createElement(
+                          antd.Button,
+                          {
+                            size: 'small',
+                            type: 'text',
+                            danger: true,
+                            title: t('plugin.memory.delete'),
+                            'aria-label': t('plugin.memory.delete'),
+                          },
+                          t('plugin.memory.delete'),
+                        ),
                       ),
                     ],
                   },

@@ -1,5 +1,5 @@
 import { type MouseEvent as ReactMouseEvent, useEffect, useState } from 'react'
-import { Button, App, Typography, Spin } from 'antd'
+import { Button, App, Popconfirm, Typography, Spin } from 'antd'
 import { isBackgroundSessionId, MAX_BACKGROUND_SESSIONS } from '../state/sessionCap'
 import {
   PlusOutlined,
@@ -33,7 +33,7 @@ interface LeftSidebarProps {
 }
 
 export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onToggleCollapse, pluginPageId }: LeftSidebarProps): JSX.Element {
-  const { modal, message } = App.useApp()
+  const { message } = App.useApp()
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
@@ -120,7 +120,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
     e.preventDefault()
   }
 
-  const handleDeleteSession = (sessionId: string) => {
+  const handleDeleteSession = async (sessionId: string) => {
     const target = store.sessions.find((s) => s.id === sessionId)
     if (target?.running) {
       message.error(t(locale, 'nav.err.running'))
@@ -130,43 +130,33 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
     const goesToHero =
       userSessions.length <= 1 ||
       (store.activeSessionId === sessionId && userSessions.length === 1)
-    modal.confirm({
-      title: t(locale, 'common.deleteConfirm'),
-      okText: t(locale, 'common.delete'),
-      cancelText: t(locale, 'common.cancel'),
-      okButtonProps: { danger: true },
-      // In-page modal keeps Electron window focus (unlike window.confirm OS dialog).
-      centered: true,
-      onOk: async () => {
-        let raw: unknown
-        try {
-          raw = await window.api.sessionDeleteDir({
-            sessionId,
-            ...(target?.sessionDir ? { relativeDir: target.sessionDir } : {}),
-          })
-        } catch {
-          message.error(t(locale, 'automation.deleteFail'))
-          return
-        }
-        if (raw && typeof raw === 'object' && 'ok' in raw && (raw as { ok: boolean }).ok === false) {
-          const m = (raw as { message?: string }).message ?? ''
-          const fc = (raw as { fatiaoCode?: string }).fatiaoCode
-          const code = fc ?? m
-          message.error(t(locale, code === 'E_SESSION_RUNNING' ? 'nav.err.running' : 'automation.deleteFail'))
-          return
-        }
-        dispatch({ type: 'session/delete', sessionId })
-        if (goesToHero) {
-          if (document.activeElement instanceof HTMLElement) {
-            document.activeElement.blur()
-          }
-          requestComposerFocus()
-          window.setTimeout(() => requestComposerFocus(), 0)
-          window.setTimeout(() => requestComposerFocus(), 50)
-          window.setTimeout(() => requestComposerFocus(), 150)
-        }
-      },
-    })
+    let raw: unknown
+    try {
+      raw = await window.api.sessionDeleteDir({
+        sessionId,
+        ...(target?.sessionDir ? { relativeDir: target.sessionDir } : {}),
+      })
+    } catch {
+      message.error(t(locale, 'automation.deleteFail'))
+      return
+    }
+    if (raw && typeof raw === 'object' && 'ok' in raw && (raw as { ok: boolean }).ok === false) {
+      const m = (raw as { message?: string }).message ?? ''
+      const fc = (raw as { fatiaoCode?: string }).fatiaoCode
+      const code = fc ?? m
+      message.error(t(locale, code === 'E_SESSION_RUNNING' ? 'nav.err.running' : 'automation.deleteFail'))
+      return
+    }
+    dispatch({ type: 'session/delete', sessionId })
+    if (goesToHero) {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur()
+      }
+      requestComposerFocus()
+      window.setTimeout(() => requestComposerFocus(), 0)
+      window.setTimeout(() => requestComposerFocus(), 50)
+      window.setTimeout(() => requestComposerFocus(), 150)
+    }
   }
 
   if (collapsed) {
@@ -341,23 +331,30 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
                       <Spin size="small" />
                     </span>
                   ) : (
-                    <Button
-                      type="text"
-                      size="small"
-                      className="ft-session-delete"
-                      icon={<DeleteOutlined />}
-                      aria-label={t(locale, 'common.delete')}
-                      title={t(locale, 'common.delete')}
-                      onMouseDown={(e) => {
-                        e.stopPropagation()
-                        preventSidebarFocus(e)
-                      }}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        handleDeleteSession(s.id)
-                      }}
-                      style={{ marginLeft: 4 }}
-                    />
+                    <Popconfirm
+                      title={t(locale, 'common.deleteConfirm')}
+                      okText={t(locale, 'common.delete')}
+                      cancelText={t(locale, 'common.cancel')}
+                      okButtonProps={{ danger: true }}
+                      onConfirm={() => void handleDeleteSession(s.id)}
+                    >
+                      <Button
+                        type="text"
+                        size="small"
+                        className="ft-session-delete"
+                        icon={<DeleteOutlined />}
+                        aria-label={t(locale, 'common.delete')}
+                        title={t(locale, 'common.delete')}
+                        onMouseDown={(e) => {
+                          e.stopPropagation()
+                          preventSidebarFocus(e)
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                        }}
+                        style={{ marginLeft: 4 }}
+                      />
+                    </Popconfirm>
                   )}
                 </div>
               )

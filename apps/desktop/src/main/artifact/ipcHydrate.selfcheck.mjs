@@ -159,7 +159,10 @@ assert(cf.format === 'file', 'corrupt → file (fail-open)')
   // expose or call it; the host channel above stays available for future use.
   assert(!av.includes('从源文件刷新'), 'ArtifactView has no refresh-from-source button')
   assert(!av.includes('artifactReingest'), 'ArtifactView does not call artifact:reingest')
-  assert(av.includes('window.confirm'), 'ArtifactView still confirms destructive actions')
+  // no-popup-ux: the destructive-open guard is an in-page Popconfirm bubble, never a
+  // blocking window.confirm OS dialog.
+  assert(!av.includes('window.confirm'), 'ArtifactView no longer uses blocking window.confirm')
+  assert(av.includes('Popconfirm') && av.includes('chat.openDangerousFile'), 'ArtifactView confirms dangerous opens via Popconfirm bubble')
 }
 // runtime re-ingest-ish: prove ingest + stamp preserves id/title and bumps version
 {

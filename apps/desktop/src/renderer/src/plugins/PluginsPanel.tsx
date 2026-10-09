@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useSyncExternalStore } from 'react'
 import { pickLocalizedText } from '../i18n/localizedText'
-import { Button, List, Empty, Typography, App, Switch, Segmented, Tooltip, Tag } from 'antd'
+import { Button, List, Empty, Typography, App, Popconfirm, Switch, Segmented, Tooltip, Tag } from 'antd'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -39,7 +39,7 @@ export default function PluginsPanel({
   onCreate: () => void
   initialSelectedId?: string
 }): JSX.Element {
-  const { modal, message: msg } = App.useApp()
+  const { message: msg } = App.useApp()
   const { settings } = useSettings()
   const { locale } = settings
   const crashSnapshot = useSyncExternalStore(subscribePluginCrashes, getPluginCrashSnapshot)
@@ -134,38 +134,29 @@ export default function PluginsPanel({
       }
       await run()
     },
-    [locale, msg, modal],
+    [locale, msg],
   )
 
   const handleRemove = useCallback(
-    (row: PluginRow) => {
-      modal.confirm({
-        title: t(locale, 'plugins.uninstallConfirm'),
-        content: row.name,
-        okText: t(locale, 'plugins.uninstall'),
-        okType: 'danger',
-        cancelText: t(locale, 'common.cancel'),
-        onOk: async () => {
-          try {
-            const res = (await api().pluginsRemove({ pluginId: row.pluginId })) as {
-              ok: boolean
-              value?: { removed: boolean; message?: string }
-              message?: string
-            }
-            if (res?.ok && res.value?.removed === true) {
-              msg.success(t(locale, 'plugins.uninstallSuccess'))
-              notifyPluginUiReload()
-              await refresh()
-              return
-            }
-            msg.error(res?.message || res?.value?.message || t(locale, 'plugins.uninstallError'))
-          } catch {
-            msg.error(t(locale, 'plugins.uninstallError'))
-          }
-        },
-      })
+    async (row: PluginRow) => {
+      try {
+        const res = (await api().pluginsRemove({ pluginId: row.pluginId })) as {
+          ok: boolean
+          value?: { removed: boolean; message?: string }
+          message?: string
+        }
+        if (res?.ok && res.value?.removed === true) {
+          msg.success(t(locale, 'plugins.uninstallSuccess'))
+          notifyPluginUiReload()
+          await refresh()
+          return
+        }
+        msg.error(res?.message || res?.value?.message || t(locale, 'plugins.uninstallError'))
+      } catch {
+        msg.error(t(locale, 'plugins.uninstallError'))
+      }
     },
-    [locale, refresh, modal, msg],
+    [locale, refresh, msg],
   )
 
   if (selectedId) {
@@ -264,19 +255,27 @@ export default function PluginsPanel({
                           </span>
                         ),
                         (
-                          <Button
+                          <Popconfirm
                             key="uninstall"
-                            type="text"
-                            size="small"
-                            danger
-                            icon={<DeleteOutlined />}
-                            aria-label={`${t(locale, 'plugins.uninstall')} ${row.name}`}
-                            title={t(locale, 'plugins.uninstall')}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              handleRemove(row)
-                            }}
-                          />
+                            title={t(locale, 'plugins.uninstallConfirm')}
+                            description={row.name}
+                            okText={t(locale, 'plugins.uninstall')}
+                            cancelText={t(locale, 'common.cancel')}
+                            okButtonProps={{ danger: true }}
+                            onConfirm={() => void handleRemove(row)}
+                          >
+                            <Button
+                              type="text"
+                              size="small"
+                              danger
+                              icon={<DeleteOutlined />}
+                              aria-label={`${t(locale, 'plugins.uninstall')} ${row.name}`}
+                              title={t(locale, 'plugins.uninstall')}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                              }}
+                            />
+                          </Popconfirm>
                         )
                       ]}
                     >

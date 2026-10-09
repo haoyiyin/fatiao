@@ -188,9 +188,10 @@ export type MessageKey =
   | 'chat.permissionMode'
   | 'chat.permissionAuto'
   | 'chat.permissionSkip'
-  | 'chat.permissionSkipConfirmTitle'
-  | 'chat.permissionSkipConfirmDesc'
-  | 'chat.permissionSkipConfirmOk'
+  | 'chat.permissionAutoDesc'
+  | 'chat.permissionSkipDesc'
+  | 'chat.permissionSkipDangerNote'
+  | 'chat.openDangerousFile'
   | 'chat.name.assistant'
   | 'chat.name.user'
   | 'chat.pending'
@@ -431,6 +432,8 @@ export type MessageKey =
   | 'output.workspace.unsupportedArtifact'
   | 'output.workspace.exportPdf'
   | 'output.workspace.exportPptx'
+  | 'editor.imageTooLarge'
+  | 'editor.imageTotalTooLarge'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
 
@@ -588,10 +591,10 @@ const zh: Record<MessageKey, string> = {
   'chat.permissionMode': '审批模式',
   'chat.permissionAuto': '自动',
   'chat.permissionSkip': '跳过',
-  'chat.permissionSkipConfirmTitle': '危险或未知的命令将直接执行？',
-  'chat.permissionSkipConfirmDesc':
-    '跳过审批后，有风险或无法判断的操作会直接执行，不再经过自动审批。建议只对可信的任务使用。',
-  'chat.permissionSkipConfirmOk': '我已了解风险，跳过',
+  'chat.permissionAutoDesc': '有风险或无法判断的操作会先询问你',
+  'chat.permissionSkipDesc': '有风险或未知的命令将直接执行',
+  'chat.permissionSkipDangerNote': '已切换到跳过：有风险或未知的命令将直接执行',
+  'chat.openDangerousFile': '该文件可能在你的电脑上运行程序，确定打开？',
   'chat.name.assistant': 'Fatiao',
   'chat.name.user': '你',
   'chat.pending': '正在回复…',
@@ -821,6 +824,8 @@ const zh: Record<MessageKey, string> = {
   'output.workspace.unsupportedArtifact': '旧的幻灯片产物（单文件 HTML/deck）在新编辑器下不再支持，请用工作台重新生成',
   'output.workspace.exportPdf': '导出 PDF',
   'output.workspace.exportPptx': '导出 PPTX',
+  'editor.imageTooLarge': '单张图片不能超过 {max}MB',
+  'editor.imageTotalTooLarge': '图片总量已超过 {max}MB',
 }
 
 // Complete union of chrome message keys, built from the zh dict (the source of
@@ -981,10 +986,10 @@ const en: Record<MessageKey, string> = {
   'chat.permissionMode': 'Approval mode',
   'chat.permissionAuto': 'Auto',
   'chat.permissionSkip': 'Skip',
-  'chat.permissionSkipConfirmTitle': 'Run dangerous or unknown commands directly?',
-  'chat.permissionSkipConfirmDesc':
-    'With Skip on, risky or unrecognized operations run without the automatic review. Use it only for tasks you trust.',
-  'chat.permissionSkipConfirmOk': 'I understand, skip',
+  'chat.permissionAutoDesc': 'Risky or unknown operations will ask you first',
+  'chat.permissionSkipDesc': 'Risky or unknown commands will run directly',
+  'chat.permissionSkipDangerNote': 'Switched to Skip: risky or unknown commands will run directly',
+  'chat.openDangerousFile': 'This file may run a program on your computer. Open anyway?',
   'chat.name.assistant': 'Fatiao',
   'chat.name.user': 'You',
   'chat.pending': 'Responding…',
@@ -1216,6 +1221,8 @@ const en: Record<MessageKey, string> = {
   'output.workspace.unsupportedArtifact': 'Legacy slide artifacts (single-file HTML/deck) are no longer supported by the new editor. Regenerate with the workspace.',
   'output.workspace.exportPdf': 'Export PDF',
   'output.workspace.exportPptx': 'Export PPTX',
+  'editor.imageTooLarge': 'Single image must be <= {max}MB',
+  'editor.imageTotalTooLarge': 'Total images exceed {max}MB',
 }
 
 const overlay = new Map<string, Map<string, string>>()
