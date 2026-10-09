@@ -10,7 +10,7 @@
 - **可选**：`git`（缺失不阻塞）。
 
 除 `node` 外**没有别的前置条件**——不需要某个桌面工作台、不需要编辑器插件、不需要任何宿主环境变量。
-本机缺 node / npm / git 时，技能**自己按平台顺序自动安装并自验**（`scripts/toolchain-guide.mjs --install`），
+本机缺 node / npm / git 时，技能**自己判断怎么装（按这台机器的系统 / 架构 / 网络环境），装完自验**，
 **不问用户、不给选项菜单**（见 `references/bootstrap.md`）。
 
 ## 怎么把技能拷走
@@ -30,7 +30,6 @@ mkdir -p .agents/skills && cp -r fatiao-slides .agents/skills/fatiao-slides
 ## 拷走之后怎么验证可用
 
 ```bash
-node fatiao-slides/scripts/detect-toolchain.mjs   # 探测 node / npm|pnpm / git
 node fatiao-slides/fatiao-slides.selfcheck.mjs     # 跑本技能全部自检（纯 Node，零依赖）
 ```
 

@@ -30,10 +30,10 @@ description: Use when the deliverable is a slide deck / presentation — 幻灯�
 ## 1. 五分钟上手（portable path，无宿主工作台也能跑）
 
 ```bash
-# 1) 探测工具链：node / npm|pnpm / git 各是什么版本，缺什么会直接告诉你
-node scripts/detect-toolchain.mjs
+# 1) 探测工具链：node 是否存在、版本是否过门（^20.19 / >=22.12）；缺就先装好（见 §2）
+node -v ; npm -v || pnpm -v ; git --version
 
-# 2) 生成工程骨架（内部即 npx @open-slide/cli init；工具链缺失时先自动装好，见 §2）
+# 2) 生成工程骨架（内部即 npx @open-slide/cli init；需要已有可用 node 才能跑）
 node scripts/scaffold-workspace.mjs --dir <name>
 #    等价于：npx --yes @open-slide/cli@2 init <name> --no-install --no-git
 #    目标目录已在别的 git 仓库内时，默认 --no-git（别让 init 乱建仓库）。
@@ -70,15 +70,15 @@ npm run build    # → 产出 dist/（静态站，无宿主时的交付物）
 详见 `references/bootstrap.md`。要点：
 
 - **版本门**（与底层 `@open-slide/core` 的 `engines` 一致）：`node` 满足 **`^20.19.0 || >=22.12.0`**；可用 `npm` 或 `pnpm`（二选一），必要时需要 `git`。
-- 流程 —— **按顺序自动安装，直到可用**：
-  1. 探测：`node scripts/detect-toolchain.mjs`；
-  2. 缺 node / pm / git → 直接跑 `node scripts/toolchain-guide.mjs --install`（按平台顺序自动安装，见 §6 表）；
+- 流程 —— **自己判断方式装好，自验过门再继续**（探测与安装都由你直接做，不套固定脚本）：
+  1. 探测：`node -v`（命令不存在＝缺）；`npm -v || pnpm -v`；`git --version`；
+  2. 缺 node / 版本不过门 → **你自己把 Node.js 装好**：按本机系统 / 架构（arm64 还是 x64）/ 网络环境挑最合适的方式（思路见 §6 表）；
   3. **装完自验**：`node -v` / `npm -v` / `git --version`；没到门限就换下一种方式继续装，**不允许静默跳过**；
-  4. 所有自动方式都失败后，**才**把「报错原文 + 最后可手动执行的命令」给用户（兜底，不是选项菜单）。
+  4. 所有方式都失败后，**才**把「报错原文 + 最后可手动执行的命令」给用户（兜底，不是选项菜单）。
 - **硬禁止**：不要问用户「要不要装」；不要给「winget / nvm / 暂不装」这类选项菜单；不要写「装好后回复我」；
   不要以「先跳过工具链」为由中断流程。用户不必参与，装完继续即可。
-- 平台顺序（用户级优先，尽量免提权）：
-  - **Windows**：`winget` → nvm-windows → 官方 zip 直接解压到用户目录并设 PATH（winget 在非交互场景可能 `Access is denied`，故保留 zip 兜底）。
+- 参考思路（用户级优先，尽量免提权；**不是**必须照抄的脚本）：
+  - **Windows**：`winget` → nvm-windows → 官方 zip 直接解压到用户目录并设 PATH（winget 在非交互场景可能 `Access is denied`，故保留 zip 兜底；zip 按 `%PROCESSOR_ARCHITECTURE%` 选 arm64/x64）。
   - **macOS**：`brew` → 官方 tar.gz 解压到用户目录并设 PATH → nvm → 官方 pkg（装到当前用户目录）。
   - **Linux**：nvm（用户级）→ 官方 tar.xz 解压到用户目录并设 PATH → 发行版包管理（apt / dnf / pacman）。
 - 系统包管理器（apt/dnf/pacman）**只在用户级方式都失败时**才用；是否提权由命令自己决定，技能不因权限失败而改用「问用户」分支。
@@ -144,7 +144,7 @@ npm run build    # → 产出 dist/（静态站，无宿主时的交付物）
 | 情形 | 技能行为 | 用户看到 |
 |---|---|---|
 | 有 node（≥门限）+ npm/pnpm | 正常：scaffold → install → dev/build | URL + 产物路径 |
-| 缺 node / node 太老 | **自动安装**：Windows winget → nvm-windows → 官方 zip；macOS brew → 官方 tar → nvm → 官方 pkg；Linux nvm → 官方 tar → 发行版包管理。每装一种立即 `node -v` 自验 | 安装进度 + 实测版本 |
+| 缺 node / node 太老 | **自己判断方式装好并自验**（思路：Windows winget → nvm-windows → 官方 zip；macOS brew → 官方 tar → nvm → 官方 pkg；Linux nvm → 官方 tar → 发行版包管理。每装一种立即 `node -v` 自验） | 安装进度 + 实测版本 |
 | 有 node 但**无** npm/pnpm | 自动 `corepack enable && corepack prepare pnpm@latest --activate`，失败再 `npm i -g pnpm` | 安装进度 + `npm -v` |
 | 缺 git | 自动装（winget / brew / 包管理）；**git 缺失不阻塞**工程搭建 | 提示（可选） |
 | 自动方式全失败 | 打印**报错原文 + 最后可手动执行的命令**（兜底，不是选项菜单） | 明确原因 + 可复制命令 |
@@ -158,5 +158,5 @@ npm run build    # → 产出 dist/（静态站，无宿主时的交付物）
   没有该工具才退回「绝对路径 + 目录树 + 命令块」。
 - **不加依赖**：不往工程里加 npm 包。
 - 画布固定 **1920×1080，不滚动**，用绝对像素设计。
-- **工具链自己装**：缺 node/npm/git 先按 §2 顺序自动安装并自验，不问用户、不给选项菜单、不「暂不装」。
+- **工具链自己装**：缺 node/npm/git 时自己判断方式装好并自验（按本机系统 / 架构 / 网络；见 §2），不问用户、不给选项菜单、不「暂不装」。
 - 只有工程依赖（`npm install`）装不上时才走 §6 兜底；工具链本身不停下来问用户。

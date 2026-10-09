@@ -28,7 +28,7 @@ const COLON = String.fromCharCode(58);
 const C = String.fromCharCode(67); // 'C'
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const SCRIPTS = ['scaffold-workspace.mjs', 'doctor.mjs', 'toolchain-guide.mjs'];
+const SCRIPTS = ['scaffold-workspace.mjs', 'doctor.mjs', 'portability-audit.mjs'];
 
 /** win32 语义的 file-URL → 路径（与 Node 在 win32 上的 fileURLToPath 同形）。 */
 function winPathFromUrl(url) {

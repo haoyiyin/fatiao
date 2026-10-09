@@ -300,7 +300,7 @@ try {
 
   record('missing-node: exit 3', miss.status === 3, `exit=${miss.status}`);
   record('missing-node: guidance contains platform order', /winget/.test(miss.stdout) && /brew/.test(miss.stdout) && /nvm/.test(miss.stdout));
-  record('missing-node: guidance says install automatically (no user menu)', /toolchain-guide\.mjs --install/.test(miss.stdout) && /不要询问用户/.test(miss.stdout) && !/回复「已安装」/.test(miss.stdout));
+  record('missing-node: guidance says install node yourself, no user menu', /不要询问用户/.test(miss.stdout) && /自己把\s*Node/i.test(miss.stdout) && !/toolchain-guide\.mjs/.test(miss.stdout) && !/回复「已安装」/.test(miss.stdout));
   record('missing-node: ranInit === false (no npx)', missJson?.ranInit === false, `ranInit=${missJson?.ranInit}; init=${JSON.stringify(missJson?.init)}`);
   record('missing-node: init section empty', !missJson?.init, `init=${JSON.stringify(missJson?.init)}`);
   record('missing-node: target dir NOT created (nothing scaffolded)', !existsSync(join(missRoot, 'my-deck')));

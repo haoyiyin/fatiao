@@ -39,7 +39,12 @@ export type HostToWorker =
       agentMemory: boolean
       agentSelfImprove: boolean
       transcriptDir: string
-      /** Workspace-write roots for the fs jail: [sessionCwd, transcriptDir, privateTmp]. */
+      /**
+       * Workspace-write roots for the fs jail. Default sessions share ONE root
+       * (dataRoot/sessions, via resolveSessionSandboxRoots); project sessions
+       * pass their project folder + store dir. transcriptDir / privateTmp /
+       * agent dirs are always added on top.
+       */
       roots?: string[]
       /** Enable fs write-path jail (default true). */
       sandboxHardening?: boolean

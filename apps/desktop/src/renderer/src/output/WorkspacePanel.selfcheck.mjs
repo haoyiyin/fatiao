@@ -53,7 +53,7 @@ check(
   !src.includes("'output.workspace.exportPdf'") && !src.includes("'output.workspace.exportPptx'") && !src.includes("'output.workspace.restart'"),
 )
 // R1: the panel must not surface the third-party brand or its docs URL, and must
-// not hand the user a copy-paste install command list (the Agent installs it).
+// not hand the user a copy-paste install command list (fatiao installs it).
 check('source carries no open-slide brand / docs URL', !/open-slide/i.test(src))
 check(
   'source no longer renders a copy-command or docs link (retry only)',
@@ -154,8 +154,8 @@ const workspaceRootBasename = evalFn('workspaceRootBasename')
   check('en toolchain notice teaches no numbered manual steps', !/^\s*\d+\)/m.test(bodyEn))
   check('zh toolchain notice carries no open-slide brand', !/open-slide/i.test(bodyZh))
   check('en toolchain notice carries no open-slide brand', !/open-slide/i.test(bodyEn))
-  check('zh toolchain notice points at the Agent', /Agent/.test(bodyZh))
-  check('en toolchain notice points at the Agent', /Agent/.test(bodyEn))
+  check('zh toolchain notice points at fatiao', /fatiao/.test(bodyZh))
+  check('en toolchain notice points at fatiao', /fatiao/.test(bodyEn))
   check('zh notAProject copy is the Fatiao wording', i18n.t('zh', 'output.workspace.notAProject').includes('发条'))
   check('en notAProject copy is the Fatiao wording', /Fatiao/.test(i18n.t('en', 'output.workspace.notAProject')))
   check(

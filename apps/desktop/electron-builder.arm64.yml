@@ -137,6 +137,12 @@ win:
   extraResources:
     - from: resources/office/win32-arm64
       to: office/win32-arm64
+    # Managed Node.js payload (scripts/stage-node.mjs --platform win32-arm64): an
+    # extracted node tree the host copies to <userData>/toolchain on first workspace
+    # open. Both the gate (verify-bundled-payloads.mjs) and the runtime
+    # (nodeProvision.resolveBundledToolchainDir) read it at resources/toolchain/<id>.
+    - from: resources/toolchain/win32-arm64
+      to: toolchain/win32-arm64
 nsis:
   oneClick: true
   perMachine: false
@@ -167,6 +173,9 @@ mac:
   extraResources:
     - from: resources/office/darwin-arm64
       to: office/darwin-arm64
+    # Managed Node.js payload (see the win section above for the rationale).
+    - from: resources/toolchain/darwin-arm64
+      to: toolchain/darwin-arm64
 linux:
   icon: build/icon.png
   category: Utility
@@ -179,3 +188,6 @@ linux:
   extraResources:
     - from: resources/office/linux-x64
       to: office/linux-x64
+    # Managed Node.js payload (see the win section above for the rationale).
+    - from: resources/toolchain/linux-x64
+      to: toolchain/linux-x64

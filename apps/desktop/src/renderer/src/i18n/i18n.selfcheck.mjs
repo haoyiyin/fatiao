@@ -231,7 +231,15 @@ check(
   'skip-confirm copy no longer blames "tool calls"',
   !/调用工具/.test(skipCopyZh) && !/tool calls?/i.test(skipCopyEn),
 )
-check('i18n.ts carries no lowercase "fatiao" (brand is Fatiao)', !/fatiao/.test(i18nSrc))
+// 2026-10-09 product directive: the toolchain-missing notice says "ask fatiao"
+// (lowercase) on purpose; that key is the ONLY sanctioned lowercase site.
+const lowercaseFatiao = i18nSrc
+  .split('\n')
+  .filter((l) => /fatiao/.test(l) && !l.includes("'output.workspace.missingToolchainBody'"))
+check(
+  'i18n.ts lowercase "fatiao" only in the toolchain-missing notice (brand is Fatiao)',
+  lowercaseFatiao.length === 0,
+)
 
 check("isRtlLocale('ar') true", isRtlLocale('ar') === true)
 check("isRtlLocale('ar-SA') true", isRtlLocale('ar-SA') === true)

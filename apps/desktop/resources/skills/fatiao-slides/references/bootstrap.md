@@ -6,10 +6,22 @@
 > **用户定版（R2）**：缺 node / npm|pnpm / git 时，**不要问用户、不要给选项菜单、不要「暂不装稍后继续」**；
 > 按下面的顺序**自己装好、自己验证，再继续**。只有全部自动方式都失败，才把「报错原文 + 最后可手动执行的命令」给用户。
 >
-> 配套脚本（相对技能根，路径不要写死机器绝对路径）：
-> - `scripts/detect-toolchain.mjs` —— 只读探测 + 版本门 + 退出码。
-> - `scripts/toolchain-guide.mjs` —— 按平台顺序**自动安装**并自验（`--install`）；`--dry-run` 只打印将执行什么。
-> - `scripts/scaffold-workspace.mjs` / `scripts/doctor.mjs` —— 脚手架与校验（见 `references/workspace-contract.md`）。
+> 工具链的探测与安装**不靠固定脚本**：探测就是直白命令（`node -v`；命令不存在＝缺，见 §1），
+> 缺 node 时由 **agent 自己判断怎么装**（见 §2）。脚手架与校验脚本
+> （`scripts/scaffold-workspace.mjs` / `scripts/doctor.mjs`）只在你手上已有可用 node 之后才用得上
+> （见 `references/workspace-contract.md`）。
+>
+> ## 0. fatiao 沙箱内的行为（先读这一节）
+>
+> 在 fatiao 沙箱里跑本技能时，以下三件事**必然失败，不要试**：
+> - `winget` 会被拒或静默失败；
+> - 写 `$HOME`（如 `~/.local`）会被拒（`Permission denied`）；
+> - 缺 node 时技能里任何 `.mjs` 脚本（scaffold / doctor 等）都跑不起来——先把 node 装好，再谈脚本。
+>
+> **正确动作：提示用户点「重试」——宿主会自动把 node 装到它自己的工具链目录
+> （`%APPDATA%\Fatiao\toolchain` / `~/.config/Fatiao/toolchain`），装好后重跑探测即可继续。**
+> 如用户执意手动装：官方 zip 必须按 `%PROCESSOR_ARCHITECTURE%` 选 `arm64`/`x64`，
+> 解压到会话目录后**只能本会话用**（宿主探针搜不到会话目录，下次打开仍要重装）。
 
 ---
 
@@ -22,94 +34,61 @@
 **第一步永远是探测**（只读、不安装、不联网）：
 
 ```bash
-node scripts/detect-toolchain.mjs --json ; echo "exit=$?"
+node -v          # 版本必须落在 ^20.19 或 >=22.12 门内
+npm -v || pnpm -v
+git --version    # 可选，缺失不阻塞
 ```
 
-按退出码分流：
+按结果分流：
 
-| 退出码 | 含义 | 下一步 |
-|---|---|---|
-| 0 | 全部满足 | 继续脚手架（`references/workspace-contract.md`） |
-| 3 | 缺 node | 走本文件 §2；**先自动装好 node，再继续**；**不要**硬跑 `npx` |
-| 4 | node 版本太低 | 走本文件 §2；先自动升级再继续 |
-| 5 | 有 node 但缺 npm+pnpm | 走本文件 §3（自动装） |
-| 6 | 其余必需项缺失 | 看 JSON 明细后按提示补（git 缺失不阻塞） |
+| 探测结果 | 下一步 |
+|---|---|
+| node 过门 + 有 npm/pnpm | 继续脚手架（`references/workspace-contract.md`） |
+| `node` 命令不存在，或版本不过门（如 18.x / 21.x） | 走 §2：**你自己把 Node.js 装好**；**不要**硬跑 `npx` |
+| 有 node 但 npm 和 pnpm 都没有 | 走 §3 |
+| git 缺失 | 不阻塞，可选自装 |
 
-三平台差异：探测命令相同；差异只在**安装顺序**（§2）与**权限模型**（§7）。
+三平台差异：探测命令完全相同；差异只在**安装思路**（§2）与**权限模型**（§7）。
 
 ---
 
-## 2. 自动安装 node（按顺序，用户级优先）
+## 2. 装 Node.js：**方式由你自己判断**（不套固定脚本）
 
-版本门（与工作台底层的 `engines` 完全一致）：**`^20.19.0 || >=22.12.0`**。
-推荐版本：**22 LTS**。注意 `21.x` 不在门内。
+目标只有一个：让这台机器上有**可用**的 Node.js（版本门 `^20.19.0 || >=22.12.0`，与工作台底层的 `engines` 一致；推荐 22 LTS；`21.x` 不在门内）。
 
-**一键自动装（推荐，脚本自己按平台顺序试）**：
+怎么装、用哪种方式，**按这台机器的实际情况自己决定**。动手前先想清三件事：
 
-```bash
-node scripts/toolchain-guide.mjs --install
-# 只想看会执行什么（不真正装）：node scripts/toolchain-guide.mjs --install --dry-run
-```
+1. 什么系统？（Windows / macOS / Linux）
+2. 什么架构？（`arm64` 还是 `x64` —— Windows 看 `%PROCESSOR_ARCHITECTURE%`，macOS/Linux 看 `uname -m`）
+3. 网络通不通官方源？（不通就走镜像，见 §4）
 
-`--install` 的规则：
-- 按下面「平台顺序」**逐种尝试**；每种装完**立即自验** `node -v`，没到门限就换下一种，直到可用；
-- **不问用户**、不打印「请选择」菜单、不要求用户回复；
-- 全部自动方式都失败才打印报错原文 + 手动兜底命令（这仍不是选项菜单，是兜底）；
-- 系统包管理（apt / dnf / pacman）**只在用户级方式都失败后**才作为最后一种尝试。
+参考思路（是提示，**不是**必须逐条执行的脚本）：
 
-**为什么「用户级优先」**：nvm / 官方 tar 把 node 与全局包装在用户目录 —— ① 免提权，② 不污染系统目录，
-③ 卸载/切版本干净，④ 避免「root 拥有的 `node_modules`」这类后续灾难（见 §7）。
+- **Windows**：`winget install --id OpenJS.NodeJS.LTS -e --silent` → 被拒时 nvm-windows → 再不行官方 zip
+  （`https://nodejs.org/dist/v<版本>/node-v<版本>-win-<arch>.zip`，按 ② 选 arch）解压到用户目录并把 bin 前置进 PATH；
+- **macOS**：`brew install node` → 官方 pkg / tar.gz（同样按 ② 选 arch）；
+- **Linux**：nvm → 官方 tar.xz → 发行版包管理（apt / dnf / pacman）。
 
-### 平台顺序
+**硬规则**：
 
-**Windows（win32）**
-```bash
-# 1) winget（用户级；非交互场景可能 Access is denied → 自动换下一种）
-winget install --id OpenJS.NodeJS.LTS -e --silent --accept-source-agreements --accept-package-agreements
-# 2) nvm-windows
-winget install --id CoreyButler.NVMforWindows -e --silent --accept-source-agreements --accept-package-agreements
-nvm install 22 && nvm use 22
-# 3) 官方 zip 直接解压到用户目录并设 PATH（winget 被拒时最可靠）
-#    脚本内实现：下载 https://nodejs.org/dist/v22.12.0/node-v22.12.0-win-x64.zip
-#    → tar -xf 解压到 %USERPROFILE%\.local\share\fatiao-slides\node\ → 把 bin 目录前置到 PATH
-```
+- **装完必须自验**：`node -v` 打出真实版本且过门才算装好；没过就换下一种方式，**不允许静默跳过**。
+- **不问用户**：不要「要不要装」的选项菜单、不要「装好后回复我」、不要以「先跳过工具链」为由中断。
+- 用户级优先（nvm / 官方 zip 解压到用户目录）：免提权、不污染系统目录、之后卸载/切版本干净
+  （也避免「root 拥有的 `node_modules`」这类后续灾难，见 §7）。
+- 系统包管理（apt / dnf / pacman）只在用户级方式都失败后才作为最后一种尝试。
 
-**macOS（darwin）**
-```bash
-# 1) brew（存在则优先）
-brew install node
-# 2) 官方 tar.gz 解压到用户目录并设 PATH
-#    下载 https://nodejs.org/dist/v22.12.0/node-v22.12.0-darwin-<arch>.tar.gz → 解压 → export PATH="<dir>/bin:$PATH"
-# 3) nvm（用户级）
-curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash && export NVM_DIR="$HOME/.nvm" && . "$NVM_DIR/nvm.sh" && nvm install 22
-# 4) 官方 pkg（装到当前用户目录，无需 sudo）
-curl -fL -o /tmp/node.pkg https://nodejs.org/dist/v22.12.0/node-v22.12.0.pkg && installer -pkg /tmp/node.pkg -target CurrentUserHomeDirectory
-```
-
-**Linux**
-```bash
-# 1) nvm（用户级，推荐）
-curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash && export NVM_DIR="$HOME/.nvm" && . "$NVM_DIR/nvm.sh" && nvm install 22
-# 2) 官方 tar.xz 解压到用户目录并设 PATH
-#    下载 https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-<arch>.tar.xz → 解压 → export PATH="<dir>/bin:$PATH"
-# 3) 发行版包管理（最后手段；用户级方式都失败时才用）
-apt-get install -y nodejs npm        # Debian/Ubuntu
-dnf install -y nodejs npm            # Fedora/RHEL
-pacman -S --noconfirm nodejs npm     # Arch
-```
-
-> 官方 tar/zip 装完后，把脚本打印的 `export PATH=...`（Windows 为 `set PATH=...`）用于**后续命令**；
-> 需要长期生效就写进用户的 shell 配置 / Windows 用户环境变量。脚本会把该路径前置到本次进程 PATH 以便自验。
+> **fatiao 桌面沙箱内**（§0）：winget 会被拒、写 `$HOME` 会被拒 —— 别硬试。
+> 正确动作：提示用户在工作台点「重试」，**宿主会把 node 装到持久位置**并转发给会话；
+> 装好后重跑探测即可继续。
 
 ### 装完自验（必须）
 
 ```bash
 node -v && npm -v && git --version   # 三条都要能跑出真实版本
-node scripts/detect-toolchain.mjs ; echo "exit=$?"   # 期望 0
 ```
 
 把「已验证：node=<实测版本>  npm=<实测版本>  git=ok」这一行写进进度，然后继续；
-**没到门限就换下一种方式继续装，不允许静默跳过。**
+**没到门限就换下一种方式继续装，不允许静默跳过。** 探测过了就回到 §1 分流，继续脚手架。
 
 ---
 
@@ -219,7 +198,7 @@ npm install --no-audit --no-fund --prefer-offline --loglevel=error
 | L2 | 仍超时 / 网络错误 | 换 registry：`--registry=https://registry.npmmirror.com` | 「正在用国内镜像重试」 |
 | L3 | 仍失败（权限/锁） | `npm install --package-lock-only` → `npm ci`；权限问题改用户级 node | 明确报错 + 原因 |
 | L4 | 装不上，但模板已落盘 | **交付工程源文件 + 可复制命令**；技能明确「已生成 `slides/`，请在你自己的终端跑 `cd <dir> && npm install && npm run dev`」 | 工程路径 + 命令块 |
-| T1 | 缺 node / node 太老 | **自动装**：Windows winget → nvm-windows → 官方 zip；macOS brew → 官方 tar → nvm → 官方 pkg；Linux nvm → 官方 tar → 发行版包管理；每种装完自验 | 安装进度 + 实测版本 |
+| T1 | 缺 node / node 太老 | **自己判断方式装好并自验**（思路：Windows winget/官方 zip；macOS brew/官方 pkg/tar；Linux nvm/官方 tar/包管理；见 §2） | 安装进度 + 实测版本 |
 | T2 | 有 node 但**无** npm/pnpm | **自动装**：`corepack enable && corepack prepare pnpm@latest --activate` → `npm i -g pnpm` | 安装进度 + `npm -v` |
 | T3 | 缺 git（可选） | 自动装；**git 缺失不阻塞**工程搭建 | 提示 |
 | T4 | 自动方式全失败 | 打印**报错原文 + 最后可手动执行的命令**（兜底，不是选项菜单） | 明确原因 + 可复制命令 |

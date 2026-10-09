@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent } from 'react'
 import type { Artifact } from '../types/session'
-import { displayArtifactTitle } from '../output/formats'
+import { FileTextOutlined, TableOutlined, FundProjectionScreenOutlined, AppstoreOutlined, PictureOutlined, FilePdfOutlined } from '@ant-design/icons'
+import { displayArtifactTitle, formatOf } from '../output/formats'
 import { toEditorContent } from '../output/artifactContent'
 import { PdfThumb } from '../output/pdf/PdfViewer'
 import { buildHtmlCardThumbSrcDoc } from '../output/editors/deckHtml'
@@ -68,6 +69,11 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
   const [inView, setInView] = useState(false)
   const [imageSrc, setImageSrc] = useState<string | null>(null)
   const [pdfSrc, setPdfSrc] = useState<string | null>(null)
+  // Static fallback face: payload known but no thumb HTML (bare office/file, app,
+  // empty content, failed fetch). Paints once known — never a permanent shimmer.
+  const [fallbackKnown, setFallbackKnown] = useState(false)
+  // Bounded fetch insurance: a hung artifactGet must not hold the shimmer forever.
+  const ARTIFACT_GET_FALLBACK_MS = 8000
   // Slides-project entries carry an inline stacked-slides PNG (see main/artifact/deckThumb*).
   // When present it is the card face; it has no HTML/deck source of its own.
   const [thumbImgSrc, setThumbImgSrc] = useState<string | null>(null)
@@ -80,7 +86,7 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
     setInView(false)
     setImageSrc(null)
     setPdfSrc(null)
-    setThumbImgSrc(null)
+    setFallbackKnown(false)
     if (artifact.format === 'image') {
       void (async () => {
         const res = (await window.api.artifactGetImage({ id: artifact.id })) as {
@@ -106,12 +112,26 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
         }
       })()
     }
+    // Bounded insurance: if artifactGet hangs or fails, fall back — never shimmer forever.
+    const fallbackTimer = window.setTimeout(() => {
+      if (!cancelled) setFallbackKnown(true)
+    }, ARTIFACT_GET_FALLBACK_MS)
     void (async () => {
-      const res = (await window.api.artifactGet({ id: artifact.id })) as {
-        ok?: boolean
-        value?: { content?: unknown; sourcePath?: string }
+      let res: { ok?: boolean; value?: { content?: unknown; sourcePath?: string } } | null = null
+      try {
+        res = (await window.api.artifactGet({ id: artifact.id })) as {
+          ok?: boolean
+          value?: { content?: unknown; sourcePath?: string }
+        }
+      } catch {
+        res = null
+      } finally {
+        window.clearTimeout(fallbackTimer)
       }
-      if (cancelled || !res?.ok || !res.value) return
+      if (cancelled || !res?.ok || !res.value) {
+        if (!cancelled) setFallbackKnown(true)
+        return
+      }
       const v = res.value
       let sourcePath: string | undefined
       if (typeof v.sourcePath === 'string') {
@@ -149,8 +169,11 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
         ? htmlThumbText(v.content) || deckCardThumbHtml(v.content)
         : docCardThumbHtml(v.content)
       setHtmlSource({ html, kind: deckClass ? 'deck' : 'doc', sourcePath })
+      // Payload known but no HTML for any surface → static fallback, not shimmer.
+      if (!html) setFallbackKnown(true)
     })()
     return () => {
+      window.clearTimeout(fallbackTimer)
       cancelled = true
     }
   }, [artifact.id, artifact.format])
@@ -270,6 +293,35 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
           title={displayTitle}
           style={{ pointerEvents: 'none', display: 'block' }}
         />
+      ) : fallbackKnown ? (
+        // Static fallback face: format icon + no shimmer. Reuses the existing
+        // thumb box (no new CSS); centering is inline. Shows only after the
+        // payload is known or the fetch failed/timed out — never over a late thumb.
+        <span
+          className="ft-artifact-card-thumb"
+          aria-hidden="true"
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 40 }}
+        >
+          {(() => {
+            // Static fallback icon only (outline icons, no new CSS).
+            const icon = formatOf(artifact.format).icon
+            switch (icon) {
+              case 'table':
+                return <TableOutlined />
+              case 'presentation':
+                return <FundProjectionScreenOutlined />
+              case 'appWindow':
+                return <AppstoreOutlined />
+              case 'image':
+                return <PictureOutlined />
+              case 'pdf':
+                return <FilePdfOutlined />
+              case 'fileText':
+              default:
+                return <FileTextOutlined />
+            }
+          })()}
+        </span>
       ) : (
         <span className="ft-artifact-card-thumb ft-artifact-card-thumb--skeleton" aria-hidden="true" />
       )}

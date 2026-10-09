@@ -358,7 +358,7 @@
     "chat.projectPick": "Choose folder…",
     "chat.projectLocked": "Project folder cannot be changed now",
     "output.workspace.missingToolchain": "工作台無法使用",
-    "output.workspace.missingToolchainBody": "簡報工作台需要 Node.js（20.19 以上或 22.12 以上）。直接請 Agent 安裝即可 —— 技能裡有完整的安裝指引。裝好後點「重試」。",
+    "output.workspace.missingToolchainBody": "簡報工作台需要 Node.js（20.19 以上或 22.12 以上）。直接請 fatiao 安裝即可 —— 技能裡有完整的安裝指引。裝好後點「重試」。",
     "output.workspace.docsLink": "查看文件",
     "output.workspace.copyInstallCmd": "複製安裝指令",
     "output.workspace.title": "投影片工作台",

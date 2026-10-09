@@ -67,6 +67,7 @@ import {
   type WorkspaceTheme,
 } from './locale'
 import { defaultProbeDeps, probeToolchain } from './toolchain'
+import { ensureProvisionedNode, provisionSupported } from './nodeProvision'
 import { bundledOnboardingDir, upgradeOnboardingDeck } from './onboardingUpgrade'
 import { registerWorkspaceQuitCleanup, workspaceRegistry, registryKey } from './registry'
 import { defaultDevServerDeps, type WorkspaceDevServer } from './devServer'
@@ -344,6 +345,15 @@ async function handlePageExportRequest(
  * and remember it for tabs opened later. The injected script only reloads a tab
  * whose stored values actually changed, so a no-op toggle costs nothing.
  */
+/**
+ * Current editor appearance seeded into every workspace tab. Lane D's thumbnail
+ * path (`deckThumbRender.captureFromPage`) imports this to seed the hidden
+ * screenshot window with the SAME locale/theme the user sees in the tab.
+ */
+export function getWorkspaceEditorAppearance(): { locale: WorkspaceLocale; theme: WorkspaceTheme } {
+  return { locale: workspaceLocaleTarget, theme: workspaceThemeTarget }
+}
+
 function applyWorkspaceLocale(
   appLocale: string,
   appTheme?: string,
@@ -437,11 +447,26 @@ export async function openWorkspace(
     )
   }
 
-  // (3) probe FIRST — never spawn on a missing toolchain. The panel shows a friendly
-  //     "ask the Agent to install it" notice; keep this fallback copy brand-free too.
-  const probe = probeToolchain(defaultProbeDeps())
+  // (3) probe FIRST — never spawn on a missing toolchain. On a provisionable
+  //     platform with node-missing/node-too-old, try the host-managed install once
+  //     (nodeProvision.ts) and re-probe before failing. The panel copy stays brand-free.
+  let probe = probeToolchain(defaultProbeDeps())
+  if (
+    !probe.ok &&
+    (probe.reason === 'node-missing' || probe.reason === 'node-too-old') &&
+    provisionSupported(process.platform)
+  ) {
+    sendState({ sessionId, root, status: 'starting', restarts: 0, ...(tabByKey.get(key) ? { tabId: tabByKey.get(key) as string } : {}) })
+    try {
+      const provisioned = await ensureProvisionedNode()
+      if (provisioned.ok) probe = probeToolchain(defaultProbeDeps())
+      else console.warn('[workspace] node provision failed:', provisioned.message)
+    } catch (err) {
+      console.warn('[workspace] node provision threw:', err instanceof Error ? err.message : err)
+    }
+  }
   if (!probe.ok) {
-    const message = 'Node.js is required for the slides workspace; ask the Agent to install it'
+    const message = 'Node.js is required for the slides workspace; ask fatiao to install it'
     const unavailable: WorkspaceState = {
       sessionId,
       root,

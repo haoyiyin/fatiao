@@ -358,7 +358,7 @@
     "chat.projectPick": "Choose folder…",
     "chat.projectLocked": "Project folder cannot be changed now",
     "output.workspace.missingToolchain": "Espacio de trabajo no disponible",
-    "output.workspace.missingToolchainBody": "El espacio de trabajo de diapositivas necesita Node.js (20.19+ o 22.12+). Solo pide al Agent que lo instale: la habilidad incluye la guía completa. Pulsa «Reintentar» cuando termine.",
+    "output.workspace.missingToolchainBody": "El espacio de trabajo de diapositivas necesita Node.js (20.19+ o 22.12+). Solo pide a fatiao que lo instale: la habilidad incluye la guía completa. Pulsa «Reintentar» cuando termine.",
     "output.workspace.docsLink": "Ver documentación",
     "output.workspace.copyInstallCmd": "Copiar comando de instalación",
     "output.workspace.title": "Espacio de trabajo de diapositivas",

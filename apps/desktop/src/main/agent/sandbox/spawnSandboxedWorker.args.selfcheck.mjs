@@ -125,6 +125,53 @@ check(
   'stdinSupportsDrain: half-populated handle (once without removeListener) is not supported',
 )
 
+// ── provisioned-node forwarding (workspace/nodeProvision.ts, Lane A) ──
+const prevNodePath = process.env.FATIAO_NODE_PATH
+const prevNpmPath = process.env.FATIAO_NPM_PATH
+const prevPath = process.env.PATH
+process.env.FATIAO_NODE_PATH = 'C:\\UD\\toolchain\\node\\node.exe'
+process.env.FATIAO_NPM_PATH = 'C:\\UD\\toolchain\\node\\npm.cmd'
+process.env.PATH = '/usr/bin:/bin'
+{
+  const e = buildWorkerEnv({})
+  check(e.FATIAO_NODE_PATH === 'C:\\UD\\toolchain\\node\\node.exe', 'buildWorkerEnv forwards FATIAO_NODE_PATH')
+  check(e.FATIAO_NPM_PATH === 'C:\\UD\\toolchain\\node\\npm.cmd', 'buildWorkerEnv forwards FATIAO_NPM_PATH')
+  const dir = 'C:\\UD\\toolchain\\node'
+  check(
+    typeof e.PATH === 'string' && e.PATH.split(';').includes(dir) && e.PATH.startsWith(dir),
+    'buildWorkerEnv prepends provisioned node dir to PATH once',
+  )
+  const count = e.PATH.split(';').filter((x) => x === dir).length
+  check(count === 1, 'buildWorkerEnv does not duplicate the node dir on PATH')
+}
+// already-leading dir is not duplicated
+process.env.PATH = 'C:\\UD\\toolchain\\node;/usr/bin'
+{
+  const e = buildWorkerEnv({})
+  const count = e.PATH.split(';').filter((x) => x === 'C:\\UD\\toolchain\\node').length
+  check(count === 1, 'buildWorkerEnv keeps an already-leading node dir single')
+}
+// unset → no invention, PATH untouched
+delete process.env.FATIAO_NODE_PATH
+delete process.env.FATIAO_NPM_PATH
+process.env.PATH = '/usr/bin:/bin'
+{
+  const e = buildWorkerEnv({})
+  check(e.FATIAO_NODE_PATH === undefined, 'buildWorkerEnv does not invent FATIAO_NODE_PATH when unset')
+  check(e.PATH === '/usr/bin:/bin', 'buildWorkerEnv leaves PATH alone without a provisioned node')
+}
+// envExtra override wins
+{
+  const e = buildWorkerEnv({ FATIAO_NODE_PATH: '/custom/node' })
+  check(e.FATIAO_NODE_PATH === '/custom/node', 'buildWorkerEnv lets envExtra override FATIAO_NODE_PATH')
+}
+if (prevNodePath === undefined) delete process.env.FATIAO_NODE_PATH
+else process.env.FATIAO_NODE_PATH = prevNodePath
+if (prevNpmPath === undefined) delete process.env.FATIAO_NPM_PATH
+else process.env.FATIAO_NPM_PATH = prevNpmPath
+if (prevPath === undefined) delete process.env.PATH
+else process.env.PATH = prevPath
+
 if (failed) {
   console.error(`spawnSandboxedWorker.args.selfcheck FAILED (${failed})`)
   process.exit(1)

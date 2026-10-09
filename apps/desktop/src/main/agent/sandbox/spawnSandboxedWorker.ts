@@ -224,12 +224,33 @@ export function buildWorkerEnv(extra: Record<string, string>): NodeJS.ProcessEnv
     // seat only and never to the default sandboxed-worker seat.
     MODEL_IDLE_TIMEOUT_ENV,
     MODEL_REQUEST_TIMEOUT_ENV,
+    // Host-provisioned node (workspace/nodeProvision.ts): the skill-side installer
+    // cannot run without node, so the host provisions it and forwards the paths.
+    'FATIAO_NODE_PATH',
+    'FATIAO_NPM_PATH',
   ]
   const env: NodeJS.ProcessEnv = {}
   for (const k of pass) {
     if (process.env[k] !== undefined) env[k] = process.env[k]
   }
   Object.assign(env, extra)
+  // When the host provisioned node, its dir leads PATH/Path (deduped) so the
+  // worker's shell resolves the same node/npm without absolute paths.
+  const provisionedNode = env['FATIAO_NODE_PATH']
+  if (typeof provisionedNode === 'string' && provisionedNode) {
+    const dir = provisionedNode.replace(/[/\\][^/\\]+$/, '')
+    if (dir && dir !== provisionedNode) {
+      for (const key of ['PATH', 'Path']) {
+        const cur = env[key]
+        if (typeof cur === 'string' && cur) {
+          // Delimiter follows the NODE path's own platform (a win32 provision on
+          // any host uses ';'; splitting a win32 PATH on ':' would shred `C:\`).
+          const delim = dir.includes('\\') || /^[A-Za-z]:/.test(dir) ? ';' : ':'
+          if (!cur.split(delim).includes(dir)) env[key] = `${dir}${delim}${cur}`
+        }
+      }
+    }
+  }
   return env
 }
 

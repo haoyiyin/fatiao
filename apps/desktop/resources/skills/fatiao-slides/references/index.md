@@ -39,19 +39,18 @@
 
 | 文件 | 什么时候跑 | 作用 |
 |---|---|---|
-| `../scripts/detect-toolchain.mjs` | 每次开工第一步 | 探测 node / npm\|pnpm / git 与版本门。 |
-| `../scripts/toolchain-guide.mjs` | 缺工具链、要自动装好时 | 三平台顺序安装 + 自验（`--install`）；`--dry-run` 只打印将执行什么。 |
-| `../scripts/scaffold-workspace.mjs` | 生成工程骨架时 | `npx @open-slide/cli init` 的封装 + 校验 + 把自带品牌入门模板换成发条入门页。 |
+| `../scripts/scaffold-workspace.mjs` | 生成工程骨架时（需要已有可用 node） | `npx @open-slide/cli init` 的封装 + 校验 + 把自带品牌入门模板换成发条入门页。 |
 | `../scripts/doctor.mjs` | 工程起不来 / 要体检时 | 检查工程 marker、依赖、运行时游标。 |
 | `../scripts/portability-audit.mjs` | 改动技能树后 | 可移植性守门器：扫宿主耦合 token。 |
+
+> 工具链（node / npm|pnpm / git）的探测与安装**不靠脚本**：探测就是 `node -v` 这类直白命令，
+> 缺 node 时由 agent 自己判断怎么装（见 `../references/bootstrap.md`）。
 
 ## 5. 测试（`../tests/*.mjs`，纯 Node 零依赖）
 
 | 文件 | 作用 |
 |---|---|
-| `../tests/detect.test.mjs` | `detect-toolchain.mjs` 的自跑自断言单测。 |
-| `../tests/toolchain.test.mjs` | `toolchain-guide.mjs` 的自动安装计划 / 自验语义单测。 |
-| `../tests/scaffold.test.mjs` | `scaffold-workspace.mjs` 的自跑自断言单测（含 init 后品牌模板被换掉）。 |
+| `../tests/scaffold.test.mjs` | `scaffold-workspace.mjs` 的自跑自断言单测（含缺 node 时的早停指引、init 后品牌模板被换掉）。 |
 | `../tests/onboarding.test.mjs` | 发条入门页资产：TSX 解析 + 页约定 + 铺设/删品牌模板的判据。 |
 | `../tests/portability.test.mjs` | 可移植性门（含负向对照）+ SKILL.md 元数据断言。 |
 | `../fatiao-slides.selfcheck.mjs` | 自检入口：收集并逐个跑 `tests/*.mjs`。 |

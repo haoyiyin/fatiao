@@ -233,6 +233,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
             key={activeArtifactId}
             artifactId={activeArtifactId}
             editable={artifactList.find((a) => a.id === activeArtifactId)?.editable !== false}
+            onEnsureOpen={onEnsureOpen}
           />
         ) : (
           <Empty

@@ -65,6 +65,25 @@ function looksLikeSlidesProjectPath(sourcePath: string | undefined): boolean {
 }
 
 /**
+ * Lane E (qa7-8): one project = one tab. Pure dedupe gate.
+ *
+ * After `workspace:open` resolves with a project root, the artifact tab that
+ * launched it must go away and the workspace tab must take its place —
+ * otherwise the same slides project shows two tabs (artifact `fatiao-intro` +
+ * workspace mirror) and closing one leaves a stale re-opener.
+ * Returns true only when there is a resolved root AND the artifact path looks
+ * like a slides project path (the fs-free UI hint; the authoritative check
+ * runs in main inside `workspace:open`).
+ */
+export function shouldDedupeArtifactTab(
+  sourcePath: string | undefined,
+  resolvedRoot: string | null | undefined,
+): boolean {
+  if (!resolvedRoot) return false
+  return looksLikeSlidesProjectPath(sourcePath)
+}
+
+/**
  * The workbench shell for an artifact whose path lies inside an open-slide project.
  *
  * The AUTHORITATIVE project criterion (`protocol.findProjectRoot` over the real filesystem) runs in
@@ -72,7 +91,16 @@ function looksLikeSlidesProjectPath(sourcePath: string | undefined): boolean {
  * the resolved root. A toolchain miss still renders `WorkspacePanel` — that component shows the
  * "Node.js needed — ask the Agent to install it" notice from its own `workspace:probe`.
  */
-function ProjectWorkspacePanel({ sourcePath }: { sourcePath: string }): JSX.Element {
+function ProjectWorkspacePanel({
+  sourcePath,
+  artifactId,
+  onEnsureOpen,
+}: {
+  sourcePath: string
+  artifactId: string
+  /** AppShell-owned "keep the output overlay open" hook (same shape as the browser-reveal path). */
+  onEnsureOpen?: () => void
+}): JSX.Element {
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
@@ -90,27 +118,59 @@ function ProjectWorkspacePanel({ sourcePath }: { sourcePath: string }): JSX.Elem
   dispatchRef.current = dispatch
   const localeRef = useRef(locale)
   localeRef.current = locale
+  // AppShell's reveal hook (`handleShowOutput`): stable-identity ref so the resolve
+  // effect never re-issues `workspace:open` when a new callback identity arrives.
+  const onEnsureOpenRef = useRef(onEnsureOpen)
+  onEnsureOpenRef.current = onEnsureOpen
+  // Lane E (qa7-8): one project = one tab. Guard the post-open twin dispatch so a
+  // re-render / re-push never re-issues it for the same root.
+  const dedupedRef = useRef<string | null>(null)
   useEffect(() => {
     if (!sessionId) return
     let cancelled = false
     setResolvedRoot(null)
     setOpenError(null)
     setOpenCode(undefined)
+    dedupedRef.current = null
     void window.api.workspace.open({ sessionId, path: sourcePath, focus: true }).then((res) => {
       if (cancelled) return
       if (res.ok && res.value?.root) {
-        setResolvedRoot(res.value.root)
+        const root = res.value.root as string
+        setResolvedRoot(root)
         // Mirror the resolved state immediately. `workspace:state` pushes are keyed by the
         // PROJECT root, which is not known until `open` resolves.
         dispatchRef.current({
           type: 'ui/updateWorkspaceState',
           sessionId,
-          root: res.value.root,
+          root,
           ...(res.value.status ? { status: res.value.status } : {}),
           ...(res.value.port !== undefined ? { port: res.value.port } : {}),
           ...(res.value.url !== undefined ? { url: res.value.url } : {}),
           ...(res.value.tabId !== undefined ? { tabId: res.value.tabId } : {}),
         })
+        // Lane E (qa7-8): one project = one tab. The artifact tab that launched this
+        // project must go away and the workspace tab must take its place — otherwise
+        // the same slides project shows two tabs and closing one leaves a stale
+        // re-opener. Order matters: open first (activates the workspace tab), then
+        // close self (wasActive is already false, so activation is untouched).
+        if (shouldDedupeArtifactTab(sourcePath, root) && dedupedRef.current !== root) {
+          dedupedRef.current = root
+          dispatchRef.current({
+            type: 'ui/openWorkspaceTab',
+            sessionId,
+            root,
+            ...(res.value.tabId !== undefined ? { tabId: res.value.tabId } : {}),
+            ...(res.value.status ? { status: res.value.status } : {}),
+            ...(res.value.port !== undefined ? { port: res.value.port } : {}),
+            ...(res.value.url !== undefined ? { url: res.value.url } : {}),
+          })
+          dispatchRef.current({ type: 'ui/closeArtifact', sessionId, artifactId })
+          // qa7-8 follow-up: `ui/closeArtifact` clears `activeArtifactId`, and AppShell's
+          // `isOpened` is `openedMap[session] || activeArtifactId` — without this the tab swap
+          // closes the very overlay the card click opened (flash). Same reveal hook the
+          // browser-tab path uses (`browser.onReveal` → handleShowOutput).
+          onEnsureOpenRef.current?.()
+        }
       } else {
         setOpenError(res.message || t(localeRef.current, 'chat.unknownError'))
         setOpenCode(res.fatiaoCode)
@@ -190,6 +250,8 @@ function degradationNote(list: Degradation[], locale: string): string {
 interface ArtifactEditorShellProps {
   artifactId: string
   editable: boolean
+  /** AppShell reveal hook, threaded to the slides-workspace shell (qa7-8 follow-up). */
+  onEnsureOpen?: () => void
 }
 
 /**
@@ -220,6 +282,7 @@ function historyKeyOf(e: KeyboardEvent): 'undo' | 'redo' | null {
 export default function ArtifactEditorShell({
   artifactId,
   editable,
+  onEnsureOpen,
 }: ArtifactEditorShellProps): JSX.Element {
   const { settings } = useSettings()
   const { locale } = settings
@@ -235,16 +298,18 @@ export default function ArtifactEditorShell({
   }
 
   return (
-    <EditableEditor artifactId={artifactId} locale={locale} />
+    <EditableEditor artifactId={artifactId} locale={locale} onEnsureOpen={onEnsureOpen} />
   )
 }
 
 function EditableEditor({
   artifactId,
   locale,
+  onEnsureOpen,
 }: {
   artifactId: string
   locale: string
+  onEnsureOpen?: () => void
 }): JSX.Element {
   const { draft, lastSaved, title, format, sourcePath, fidelityPdfRef, originalRef, dirty, saving, saveError, setDraft, canUndo, canRedo, undo, redo, applyEpoch } =
     useArtifactDraft(artifactId)
@@ -566,6 +631,7 @@ function EditableEditor({
           toolbarHost={toolbarHost}
           activeSheetIndex={sheetIndex}
           onSelectSheet={setActiveSheetIndex}
+          onEnsureOpen={onEnsureOpen}
         />
       </div>
     </div>
@@ -586,6 +652,7 @@ function EditorBody({
   toolbarHost,
   activeSheetIndex,
   onSelectSheet,
+  onEnsureOpen,
 }: {
   artifactId: string
   format: ArtifactFormat
@@ -600,6 +667,7 @@ function EditorBody({
   toolbarHost?: HTMLElement | null
   activeSheetIndex: number
   onSelectSheet: (index: number) => void
+  onEnsureOpen?: () => void
 }): JSX.Element {
   // Retired legacy types (doc/word/sheet/office) lazy-convert or read-only fallback
   // parse*/render*/*Ooxml/officeIngest retained; only UI retired.
@@ -609,7 +677,7 @@ function EditorBody({
   // L4: an artifact whose source path lies inside a slides project shows the workbench shell
   // instead of a single-file editor (see `looksLikeSlidesProjectPath` for the fs-free caveat).
   if (looksLikeSlidesProjectPath(sourcePath)) {
-    return <ProjectWorkspacePanel sourcePath={sourcePath as string} />
+    return <ProjectWorkspacePanel sourcePath={sourcePath as string} artifactId={artifactId} onEnsureOpen={onEnsureOpen} />
   }
   switch (format) {
     case 'document':

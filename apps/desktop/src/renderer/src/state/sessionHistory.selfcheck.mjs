@@ -101,7 +101,17 @@ check("both render sites render cards through messageCardIds (source guard)",()=
   assert.ok(list.includes("const cardIds = messageCardIds(m)"), "MessageList cards must go through messageCardIds")
   assert.ok(list.includes("cardIds.length > 0") && list.includes("cardIds.map("), "MessageList must render the deduped cardIds")
   assert.ok(!list.includes("m.artifactIds.map("), "MessageList must not map raw artifactIds (dup id = dup card)")
-  assert.equal((bubble.match(/messageCardIds\(message\)/g)||[]).length, 2, "both MessageBubble card blocks must go through messageCardIds")
+  // 2026-10-09 (qa-7): MessageBubble's user-attachment face now renders the
+  // ordered per-attachment plan (Lane C spec 4+5: original order, never null,
+  // count恒等) instead of the artifact-first card group — the artifact-first
+  // grouping is what dropped cards / lost order. Guard THAT contract: the
+  // dedupe-by-message alias still lives in MessageList, and the bubble must go
+  // through buildAttachmentPlan + AttachmentPlanGroup.
+  assert.ok(bubble.includes("buildAttachmentPlan(atts, sess?.artifacts)"), "MessageBubble must build the ordered attachment plan")
+  assert.ok(
+    (bubble.match(/<AttachmentPlanGroup plan=\{attachPlan\}/g)||[]).length === 3,
+    "all three MessageBubble sites (attachments-only + edit + normal) must render the plan group",
+  )
   assert.ok(!bubble.includes("atts.map((a) => a.artifactId)"), "MessageBubble must not map raw attachment artifactIds (dup id = dup card)")
   assert.ok(!bubble.includes("const linked = atts.filter((a) => !!a.artifactId)"), "MessageBubble must not keep the undeduped linked list")
 })

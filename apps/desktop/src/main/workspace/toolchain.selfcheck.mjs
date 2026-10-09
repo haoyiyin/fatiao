@@ -307,6 +307,60 @@ const run = (o) => probeToolchain(o.deps)
   neg('11 must NOT hardcode Chinese prose in steps', /[\u4e00-\u9fff]/.test(r.installHint.steps.join(' ')))
 }
 
+// ── 12) host-managed provision dir is searched (Lane A) ───────────────────
+{
+  // win32: managed node.exe found even when where + install dirs miss
+  const provRoot = 'C:\\Users\\u\\AppData\\Roaming\\Fatiao\\toolchain'
+  const provNode = provRoot + '\\node\\node.exe'
+  const provNpm = provRoot + '\\node\\npm.cmd'
+  const o = makeDeps({
+    platform: 'win32',
+    env: { APPDATA: 'C:\\Users\\u\\AppData\\Roaming' },
+    where: { node: null, npm: null },
+    files: [provNode, provNpm],
+    versions: { [provNode]: v('v22.23.3\r\n') },
+  })
+  const r = run(o)
+  check('12 managed win32 node found → ok=true', r.ok === true)
+  check('12 managed win32 path is the provisioned one', r.node.path === provNode)
+  neg('12 must NOT report node-missing when provisioned', r.reason === 'node-missing')
+
+  // override still wins over the managed dir
+  const o2 = makeDeps({
+    platform: 'win32',
+    env: { APPDATA: 'C:\\Users\\u\\AppData\\Roaming', FATIAO_NODE_PATH: NODE, FATIAO_NPM_PATH: NPM },
+    where: { node: null, npm: null },
+    files: [NODE, NPM, provNode, provNpm],
+    versions: { [NODE]: v('v22.22.0\r\n'), [provNode]: v('v22.23.3\r\n') },
+  })
+  const r2 = run(o2)
+  check('12 override beats managed dir', r2.node.path === NODE)
+  neg('12 managed dir must NOT shadow the override', r2.node.path === provNode)
+
+  // posix managed dir
+  const px = makeDeps({
+    platform: 'linux',
+    env: { HOME: '/home/u' },
+    where: { node: null, npm: null },
+    files: ['/home/u/.config/Fatiao/toolchain/node/bin/node', '/home/u/.config/Fatiao/toolchain/node/bin/npm'],
+    versions: { '/home/u/.config/Fatiao/toolchain/node/bin/node': v('v22.22.0\n') },
+  })
+  const rp = run(px)
+  check('12 managed posix node found → ok=true', rp.ok === true)
+  neg('12 posix must NOT miss a provisioned node', rp.reason === 'node-missing')
+
+  // absent managed dir → no false positive
+  const miss = makeDeps({
+    platform: 'win32',
+    env: { APPDATA: 'C:\\Users\\u\\AppData\\Roaming' },
+    where: { node: null, npm: null },
+    files: [],
+  })
+  const rm = run(miss)
+  check('12 absent managed dir → still node-missing', rm.ok === false && rm.reason === 'node-missing')
+  neg('12 absent managed dir must NOT invent a path', Boolean(rm.node.path))
+}
+
 console.log(`\ntoolchain.selfcheck: ${checks - failed}/${checks} passed`)
 if (failed) {
   console.error(`${failed} FAILED`)

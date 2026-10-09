@@ -358,7 +358,7 @@
     "chat.projectPick": "Choose folder…",
     "chat.projectLocked": "Project folder cannot be changed now",
     "output.workspace.missingToolchain": "مساحة العمل غير متاحة",
-    "output.workspace.missingToolchainBody": "تحتاج مساحة عمل الشرائح إلى Node.js (‏20.19+ أو 22.12+). اطلب من Agent تثبيته — الإرشادات الكاملة في المهارة. اضغط «إعادة المحاولة» عند الانتهاء.",
+    "output.workspace.missingToolchainBody": "تحتاج مساحة عمل الشرائح إلى Node.js (‏20.19+ أو 22.12+). اطلب من fatiao تثبيته — الإرشادات الكاملة في المهارة. اضغط «إعادة المحاولة» عند الانتهاء.",
     "output.workspace.docsLink": "عرض الوثائق",
     "output.workspace.copyInstallCmd": "نسخ أمر التثبيت",
     "output.workspace.title": "مساحة عمل الشرائح",

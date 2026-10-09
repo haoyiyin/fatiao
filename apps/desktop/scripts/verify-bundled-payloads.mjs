@@ -17,6 +17,11 @@
 // (`resources/office/<platform>/`, staged by stage-office-engine.mjs). It is an extraResources
 // entry and would otherwise ship hollow.
 //
+// Same for the managed-Node toolchain (`resources/toolchain/<platform>/`, staged by
+// stage-node.mjs): it rides as extraResources and the host copies it into <userData>/toolchain
+// at first workspace open. A build that forgot to stage it would silently regress ARM Windows
+// to the old "the sandbox installs node itself" dead end, so it is gated here too.
+//
 // Exit 0 = every declared payload is present, 1 = something is missing.
 
 import { createHash } from 'node:crypto'
@@ -49,6 +54,12 @@ const OFFICE_PLATFORMS = {
 }
 const ENGINE_PREFIX = '@deepseek-ai/libreoffice-kit'
 const officeRoot = argDir >= 0 ? join(dirname(root), 'office') : join(REPO, 'apps', 'desktop', 'resources', 'office')
+
+// The managed-Node toolchain (stage-node.mjs) — a per-platform extracted node tree the
+// installer ships and the host copies locally (no network, no tar, no privilege).
+const TOOLCHAIN_PLATFORMS = { 'win32-x64': 1, 'win32-arm64': 1, 'darwin-arm64': 1, 'linux-x64': 1 }
+const toolchainRoot =
+  argDir >= 0 ? join(dirname(root), 'toolchain') : join(REPO, 'apps', 'desktop', 'resources', 'toolchain')
 /** Hand-written engine launchers live here (not a payload platform) — see officePlatforms(). */
 const ENGINE_BIN_DIR = 'bin'
 const readFileText = (p) => readFileSync(p, 'utf8')
@@ -286,6 +297,81 @@ async function checkOffice(platform) {
   return { problems, facts }
 }
 
+/**
+ * Managed-Node toolchain gate: `<resources>/toolchain/<platform>/` must hold a staged,
+ * receipt-verified `node/` tree, or packaging stops. The runtime (nodeProvision.ts)
+ * copies this tree into `<userData>/toolchain` when the slides workspace opens on a
+ * machine without a usable node — the payload IS the fix for ARM Windows, so a
+ * build that forgot `stage-node.mjs` must fail here.
+ */
+async function checkToolchain(platform) {
+  const problems = []
+  const facts = []
+  const dir = join(toolchainRoot, platform)
+  if (!existsSync(dir)) {
+    problems.push(`not staged — run: node apps/desktop/scripts/stage-node.mjs --platform ${platform}`)
+    return { problems, facts }
+  }
+  const receiptPath = join(dir, 'receipt.json')
+  let receipt
+  if (!existsSync(receiptPath)) {
+    problems.push('receipt.json missing (the staged tree was not produced by stage-node.mjs)')
+  } else {
+    try {
+      receipt = JSON.parse(readFileText(receiptPath))
+    } catch (e) {
+      problems.push(`receipt.json is not valid JSON (${e.message})`)
+    }
+  }
+  const nodeDir = join(dir, 'node')
+  if (!existsSync(nodeDir)) problems.push('payload missing node/ (extracted tree)')
+  if (existsSync(nodeDir)) {
+    if (platform.startsWith('win32-')) {
+      if (!existsSync(join(nodeDir, 'node.exe'))) problems.push('payload missing node/node.exe')
+      if (!existsSync(join(nodeDir, 'npm.cmd'))) problems.push('payload missing node/npm.cmd')
+    } else {
+      if (!existsSync(join(nodeDir, 'bin', 'node'))) problems.push('payload missing node/bin/node')
+      if (!existsSync(join(nodeDir, 'bin', 'npm'))) problems.push('payload missing node/bin/npm')
+    }
+  }
+  if (receipt) {
+    if (receipt.schemaVersion !== 1) problems.push(`receipt.schemaVersion ${receipt.schemaVersion} != 1`)
+    if (receipt.platform !== platform) problems.push(`receipt.platform "${receipt.platform}" != "${platform}"`)
+    if (typeof receipt.version !== 'string' || !receipt.version) problems.push('receipt.version missing')
+    if (typeof receipt.distSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(receipt.distSha256)) problems.push('receipt.distSha256 missing/not a sha256')
+    if (typeof receipt.stagedAt !== 'string' || Number.isNaN(Date.parse(receipt.stagedAt))) problems.push('receipt.stagedAt missing/not a date')
+    if (typeof receipt.scriptVersion !== 'string') problems.push('receipt.scriptVersion missing')
+    const files = receipt.files
+    if (!files || typeof files !== 'object' || !Object.keys(files).length) {
+      problems.push('receipt.files is empty')
+    } else if (existsSync(nodeDir)) {
+      let bad = 0
+      let firstBad = ''
+      for (const [rel, meta] of Object.entries(files)) {
+        const p = join(nodeDir, rel)
+        if (!existsSync(p)) {
+          bad++
+          if (!firstBad) firstBad = `missing ${rel}`
+          continue
+        }
+        const got = await sha256File(p)
+        if (statSync(p).size !== meta.bytes || got !== meta.sha256) {
+          bad++
+          if (!firstBad) firstBad = `sha256 mismatch ${rel}`
+        }
+      }
+      if (bad) problems.push(`${bad} staged file(s) missing/mismatched (${firstBad})`)
+      const onDisk = new Set(walkFiles(nodeDir))
+      const extra = [...onDisk].filter((r) => !files[r])
+      if (extra.length) problems.push(`${extra.length} file(s) on disk not in receipt (${extra.slice(0, 3).join(', ')})`)
+      if (!problems.length) {
+        const bytes = Object.values(files).reduce((n, m) => n + m.bytes, 0)
+        facts.push(`node ${receipt.version}, ${Object.keys(files).length} files, ${(bytes / 1048576).toFixed(1)} MiB, receipt sha256 verified`)
+      }
+    }
+  }
+  return { problems, facts }
+}
 const office = officePlatforms()
 const officeRows = []
 if (office.error) {
@@ -294,6 +380,36 @@ if (office.error) {
   officeRows.push({ platform: '(any)', problems: [`no engine staged under ${officeRoot} — run: node apps/desktop/scripts/stage-office-engine.mjs --platform win32-x64`] })
 } else {
   for (const platform of office.list) officeRows.push({ platform, ...(await checkOffice(platform)) })
+}
+
+// Managed-Node toolchain rows (stage-node.mjs). `--platform` is authoritative when
+// given (the packaging scripts pass the target they are about to build); otherwise
+// every platform directory present on disk is verified so a manual run cannot pass
+// by finding an unrelated target staged.
+const toolchainRows = []
+{
+  let targets
+  if (argPlatform) {
+    if (!TOOLCHAIN_PLATFORMS[argPlatform]) {
+      toolchainRows.push({ platform: '--platform', problems: [`unknown --platform "${argPlatform}" (accepted: ${Object.keys(TOOLCHAIN_PLATFORMS).join(', ')})`] })
+    } else {
+      targets = [argPlatform]
+    }
+  } else if (existsSync(toolchainRoot)) {
+    targets = readdirSync(toolchainRoot, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
+      .map((d) => d.name)
+      .sort()
+  }
+  if (targets) {
+    for (const platform of targets) {
+      if (!TOOLCHAIN_PLATFORMS[platform]) {
+        toolchainRows.push({ platform, problems: [`unknown staged toolchain platform "${platform}" — did stage-node.mjs learn a new id?`] })
+        continue
+      }
+      toolchainRows.push({ platform, ...(await checkToolchain(platform)) })
+    }
+  }
 }
 
 
@@ -398,7 +514,15 @@ for (const { platform, problems, facts } of officeRows) {
   console.log(`  ${problems.length ? 'FAIL' : 'ok  '} ${`office/${platform}`.padEnd(officeWidth + 7)}  ${problems.join('; ') || facts.join('; ')}`)
 }
 
-console.log(`\nverify-bundled-payloads: ${rows.length - (failed - officeFailed)}/${rows.length} plugin packs, ${officeRows.length - officeFailed}/${officeRows.length} office engine platform(s) (root: ${root})`)
+// Managed-Node toolchain (per-platform payload tree, not a plugin pack).
+const toolchainFailed = toolchainRows.filter((r) => r.problems.length).length
+failed += toolchainFailed
+const toolchainWidth = Math.max(9, ...toolchainRows.map((r) => r.platform.length))
+for (const { platform, problems, facts } of toolchainRows) {
+  console.log(`  ${problems.length ? 'FAIL' : 'ok  '} ${`toolchain/${platform}`.padEnd(toolchainWidth + 10)}  ${problems.join('; ') || facts.join('; ')}`)
+}
+
+console.log(`\nverify-bundled-payloads: ${rows.length - (failed - officeFailed - toolchainFailed)}/${rows.length} plugin packs, ${officeRows.length - officeFailed}/${officeRows.length} office engine platform(s), ${toolchainRows.length - toolchainFailed}/${toolchainRows.length} node toolchain platform(s) (root: ${root})`)
 if (failed) {
   console.log('Packaging aborted: run the payload staging step (see AGENTS.md, "真随包") before building.')
 }

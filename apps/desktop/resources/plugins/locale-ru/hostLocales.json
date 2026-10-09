@@ -358,7 +358,7 @@
     "chat.projectPick": "Choose folder…",
     "chat.projectLocked": "Project folder cannot be changed now",
     "output.workspace.missingToolchain": "Рабочая область недоступна",
-    "output.workspace.missingToolchainBody": "Для рабочей области слайдов нужен Node.js (20.19+ или 22.12+). Просто попросите Agent установить его — подробное руководство есть в навыке. По завершении нажмите «Повторить».",
+    "output.workspace.missingToolchainBody": "Для рабочей области слайдов нужен Node.js (20.19+ или 22.12+). Просто попросите fatiao установить его — подробное руководство есть в навыке. По завершении нажмите «Повторить».",
     "output.workspace.docsLink": "Открыть документацию",
     "output.workspace.copyInstallCmd": "Скопировать команду установки",
     "output.workspace.title": "Рабочая область слайдов",

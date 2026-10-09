@@ -6,13 +6,16 @@
  * self-contained document on a fixed 640x360 design surface (the deck card uses
  * its own 1920x1080 builder; both live behind the same iframe).
  *
- * Two payload families are supported:
- *   document / word  → markdown, top-level blocks truncated BEFORE rendering
+ * Four payload families are supported:
+ *   document / word / pdf → markdown, top-level blocks truncated BEFORE rendering
  *   spreadsheet      → columns header + rows body
  *   sheet            → workbook's first tab through `tabToGrid`
+ *   doc              → DocModel through the shared renderer
+ *   file / office    → inline `previewHtml` when present, else text/code `previewText`
  *
- * Everything else (html/image/pdf/app/file/office/doc/deck) returns '' so the
- * card keeps its skeleton. The card fallback must never blow up, so the public
+ * Faces owned elsewhere (html/deck/image, pdf/image data) and content-free records
+ * (app, bare office/file) return '' so the card can paint its static fallback face.
+ * The card fallback must never blow up, so the public
  * entry points never throw on odd input.
  */
 // Explicit .ts extensions: this module is exercised by a plain-node selfcheck
@@ -142,16 +145,38 @@ export function deckCardThumbHtml(content: unknown): string {
   }
 }
 
-/** Pure: card payload → "document/table HTML", or '' when unsupported. */
+/**
+ * Pure: card payload → "document/table HTML", or '' when unsupported.
+ *
+ * Office shapes ride along: a hydrated `file` card may carry inline `previewHtml`
+ * (docx/doc/pptx engine preview) and a raw `office` record may too — either is
+ * returned as-is. `pdf` carries markdown and renders through the markdown path.
+ * '' is still returned for faces owned elsewhere (html/deck/image) and for
+ * content-free records (app, bare office/file): the card paints those as a static
+ * fallback, never a permanent shimmer.
+ */
 export function docCardThumbHtml(content: unknown): string {
   try {
     const c = toEditorContent(content)
     switch (c.type) {
       case 'document':
       case 'word':
+      case 'pdf':
         return markdownThumb(c.markdown)
-      case 'file':
+      case 'file': {
+        if (isRecord(content)) {
+          const preview = content['previewHtml']
+          if (typeof preview === 'string' && preview.trim() !== '') return preview
+        }
         return textCardThumbHtml(content)
+      }
+      case 'office': {
+        if (isRecord(content)) {
+          const preview = content['previewHtml']
+          if (typeof preview === 'string' && preview.trim() !== '') return preview
+        }
+        return ''
+      }
       case 'doc':
         return renderDoc(c.doc)
       case 'spreadsheet': {
@@ -175,6 +200,20 @@ export function docCardThumbHtml(content: unknown): string {
   } catch {
     return ''
   }
+}
+
+/** Doc-surface face decision, pure so a plain-node selfcheck can pin it. */
+export type DocCardFace = { kind: 'thumb'; html: string } | { kind: 'fallback' }
+
+/**
+ * Decide the 640x360 doc/table face: `thumb` when the builder produced HTML,
+ * `fallback` when the payload is known but has no doc-surface content (bare
+ * office/file records, app payloads, faces owned by the deck/image paths).
+ * The caller renders the fallback statically — never a shimmer.
+ */
+export function resolveDocCardFace(content: unknown): DocCardFace {
+  const html = docCardThumbHtml(content)
+  return html !== '' ? { kind: 'thumb', html } : { kind: 'fallback' }
 }
 
 const DOC_THUMB_CSS = [

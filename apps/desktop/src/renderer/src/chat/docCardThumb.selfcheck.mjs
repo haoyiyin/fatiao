@@ -81,11 +81,14 @@ assert('sheet returns a <table>', typeof sheet === 'string' && sheet.includes('<
 assert('sheet table contains a cell text', sheet.includes('SHEET-A'))
 assert('sheet table renders numeric cell text', sheet.includes('7'))
 
-// ---- unknown types → '' ----
+// ---- pdf (markdown fallback) → readable text face, not '' ----
+const pdfThumb = docCardThumbHtml({ format: 'pdf', markdown: '# PDFTITLE\n\nbody' })
+assert('pdf markdown renders through the markdown path', typeof pdfThumb === 'string' && pdfThumb.includes('PDFTITLE'))
+
+// ---- faces owned elsewhere / content-free records → '' ----
 assert('html content returns ""', docCardThumbHtml({ format: 'html', html: '<p>x</p>' }) === '')
 assert('deck content returns ""', docCardThumbHtml({ format: 'deck', deck: {} }) === '')
 assert('image content returns ""', docCardThumbHtml({ format: 'image', dataUrl: 'data:image/png;base64,AA' }) === '')
-assert('pdf content returns ""', docCardThumbHtml({ format: 'pdf', markdown: '# x' }) === '')
 assert('app content returns ""', docCardThumbHtml({ format: 'app', payload: {} }) === '')
 
 // ---- bad input → '' and never throws ----

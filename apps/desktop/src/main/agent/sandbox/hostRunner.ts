@@ -169,12 +169,20 @@ export function icaclsFailedCount(output: string): number {
  * flushed the transcript (#89). Treat a non-empty stderr or `Failed processing N`
  * (N > 0) as failure so the stamp is never poisoned by a lied-about success.
  */
-export function applyLowIntegrityLabel(dr: string, dir: string): Promise<boolean> {
+export function applyLowIntegrityLabel(
+  dr: string,
+  dir: string,
+  opts: { recursive?: boolean } = {},
+): Promise<boolean> {
   return new Promise((resolve) => {
     try {
+      // Recursive by default (a whole tree). Non-recursive is for roots whose
+      // inheritance ((OI)(CI)L) already covers everything created later — the
+      // shared sessions root — where a recursive pass over GB-scale user data
+      // would be slow and fragile (one locked file fails the pass).
       execFile(
         'icacls',
-        [dir, '/T', '/C', '/setintegritylevel', '(OI)(CI)L'],
+        [dir, ...(opts.recursive === false ? [] : ['/T']), '/C', '/setintegritylevel', '(OI)(CI)L'],
         { windowsHide: true },
         (err, stdout, stderr) => {
           const out = String(stdout ?? '')

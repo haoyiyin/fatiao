@@ -358,7 +358,7 @@
     "chat.projectPick": "Choose folder…",
     "chat.projectLocked": "Project folder cannot be changed now",
     "output.workspace.missingToolchain": "ワークスペースを利用できません",
-    "output.workspace.missingToolchainBody": "スライドのワークスペースには Node.js（20.19 以降または 22.12 以降）が必要です。Agent に頼めばインストールします（詳しい手順はスキルにあります）。完了したら「再試行」を押してください。",
+    "output.workspace.missingToolchainBody": "スライドのワークスペースには Node.js（20.19 以降または 22.12 以降）が必要です。fatiao に頼めばインストールします（詳しい手順はスキルにあります）。完了したら「再試行」を押してください。",
     "output.workspace.docsLink": "ドキュメントを見る",
     "output.workspace.copyInstallCmd": "インストールコマンドをコピー",
     "output.workspace.title": "スライドワークスペース",

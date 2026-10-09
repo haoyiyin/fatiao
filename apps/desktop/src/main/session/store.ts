@@ -921,6 +921,43 @@ export function resolveSessionCwd(sessionId: string, dataRoot: string): string {
   return legacy
 }
 
+/**
+ * Sandbox write roots for a session's worker (the fs-jail allowlist).
+ *
+ * - Default sessions share ONE sandbox rooted at `dataRoot/sessions`: every
+ *   default session can write every other default session's folder (the
+ *   shared-sandbox model; a per-session jail made "one sandbox per
+ *   conversation", which no mainstream local agent does).
+ * - Project-bound sessions keep the project folder as their sandbox (all
+ *   sessions of one project share it) plus their own store dir, because pi
+ *   transcripts and pack stores (todo/subagent snapshots) write there.
+ *
+ * Always ensures the returned roots exist.
+ */
+export function resolveSessionSandboxRoots(sessionId: string, dataRoot: string): string[] {
+  const entry = getSessionEntry(sessionId)
+  const roots: string[] = []
+  if (entry?.projectPath) {
+    roots.push(resolveSessionCwd(sessionId, dataRoot))
+    const store = resolveSessionAbsolutePath(sessionId)
+    // Legacy project entries can resolve the store dir to the project itself.
+    if (store && store !== roots[0]) roots.push(store)
+  } else {
+    // Shared default sandbox: one root for every default session.
+    const shared = join(dataRoot, 'sessions')
+    roots.push(shared)
+    // Legacy entries (no index entry / poisoned relativeDir) run in
+    // dataRoot/workspace — keep that shared cwd writable too.
+    const cwd = resolveSessionCwd(sessionId, dataRoot)
+    const rel = relative(shared, cwd)
+    if (rel.startsWith('..') || isAbsolute(rel)) roots.push(cwd)
+  }
+  for (const root of roots) {
+    if (!existsSync(root)) mkdirSync(root, { recursive: true })
+  }
+  return roots
+}
+
 /** Result of a delete: `dirLeftBehind` means an external holder blocked the rmdir. */
 export interface DeleteSessionResult {
   removed: boolean

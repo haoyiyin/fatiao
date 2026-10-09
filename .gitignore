@@ -48,6 +48,10 @@ apps/desktop/resources/officecli/
 # whose parent directory is excluded, and `office/` would have excluded them with it.
 apps/desktop/resources/office/*
 !apps/desktop/resources/office/bin/
+# Managed Node.js toolchain — materialised per platform by scripts/stage-node.mjs at
+# packaging time (extracted tree + receipt.json, ~95 MB/平台). Never committed; the
+# packaging gate (verify-bundled-payloads.mjs) re-verifies every staged byte.
+apps/desktop/resources/toolchain/
 apps/desktop/dist-electron/
 apps/desktop/dist/
 apps/desktop/.cache/

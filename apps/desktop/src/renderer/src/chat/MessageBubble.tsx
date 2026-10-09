@@ -11,8 +11,8 @@ import {
 import { App, Button } from 'antd'
 import { CopyOutlined, EditOutlined, PaperClipOutlined } from '@ant-design/icons'
 import ArtifactChatCard from './ArtifactChatCard'
-import type { Message, Session, KBTextSegment, RefSegment } from '../types/session'
-import { messageCardIds } from '../state/sessionHistory'
+import type { Artifact, Message, Session, KBTextSegment, RefSegment } from '../types/session'
+import { buildAttachmentPlan, shouldRenderAttachmentsOnly, type AttachmentPlanItem } from './attachmentCards'
 import { annotationItems, knowledgeAnnotationIds, type AnnotationMentionItem } from './messageAnnotations'
 import { useSettings } from '../state/SettingsContext'
 import { useSession } from '../state/SessionContext'
@@ -261,6 +261,33 @@ class MdSafe extends Component<{ text: string }, { failed: boolean }> {
     }
     return <Markdown>{this.props.text}</Markdown>
   }
+}
+
+/** Ordered attachment group: one row per attachment in original order.
+ * Card when the artifact object is present, file row otherwise. Never drops. */
+function AttachmentPlanGroup({ plan, label, onOpenCard }: { plan: AttachmentPlanItem<Artifact>[]; label: string; onOpenCard: (artifactId: string) => void }): ReactNode {
+  if (plan.length === 0) return null
+  return (
+    <div className="ft-attachment-card-group" aria-label={label}>
+      {plan.map((item) =>
+        item.kind === 'card' ? (
+          <ArtifactChatCard
+            key={item.attachment.id}
+            artifact={item.artifact}
+            onOpen={() => onOpenCard(item.artifact.id)}
+          />
+        ) : (
+          <div key={item.attachment.id} className="ft-attachment-card">
+            <PaperClipOutlined />
+            <span className="ft-attachment-name" title={item.attachment.name}>
+              {item.attachment.name}
+            </span>
+            <span className="ft-attachment-size">{formatBytes(item.attachment.size)}</span>
+          </div>
+        ),
+      )}
+    </div>
+  )
 }
 
 function AssistantAnswer({ text, animate }: { text: string; animate: boolean }): ReactNode {
@@ -559,107 +586,42 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
       >
-        <div className="ft-bubble-name">{name}</div>
-        {editing ? (
-          <div className="ft-bubble-edit">
-            <RefChipInput
-              ref={editChipRef}
-              initialText={body}
-              placeholder={body}
-              onSubmitKey={() => void confirmEdit()}
-              onEscapeKey={cancelEdit}
-            />
-            <div className="ft-bubble-edit-actions">
-              <Button size="small" type="primary" onClick={() => void confirmEdit()}>
-                {t(locale, 'chat.editAndRerun')}
-              </Button>
-            </div>
-            {(() => {
-              const atts = message.attachments ?? []
-              const linkedIds = messageCardIds(message)
-              const plain = atts.filter((a) => !a.artifactId)
-              const sess = store.sessions.find((s) => s.id === store.activeSessionId)
-              return (
+        {(() => {
+          const atts = message.attachments ?? []
+          const sess = store.sessions.find((s) => s.id === store.activeSessionId)
+          const attachPlan = buildAttachmentPlan(atts, sess?.artifacts)
+          const attachmentsOnly = shouldRenderAttachmentsOnly(message.role, hasContent, atts.length)
+          const openCard = (artifactId: string): void => {
+            const sid = store.activeSessionId
+            if (sid) dispatch({ type: 'ui/selectArtifact', sessionId: sid, artifactId })
+          }
+          const label = t(locale, 'attachment.label')
+          if (attachmentsOnly) {
+            return <AttachmentPlanGroup plan={attachPlan} label={label} onOpenCard={openCard} />
+          }
+          return (
+            <>
+              <div className="ft-bubble-name">{name}</div>
+              {editing ? (
+                <div className="ft-bubble-edit">
+                  <RefChipInput
+                    ref={editChipRef}
+                    initialText={body}
+                    placeholder={body}
+                    onSubmitKey={() => void confirmEdit()}
+                    onEscapeKey={cancelEdit}
+                  />
+                  <div className="ft-bubble-edit-actions">
+                    <Button size="small" type="primary" onClick={() => void confirmEdit()}>
+                      {t(locale, 'chat.editAndRerun')}
+                    </Button>
+                  </div>
+                  <AttachmentPlanGroup plan={attachPlan} label={label} onOpenCard={openCard} />
+                </div>
+              ) : (
                 <>
-                  {linkedIds.length > 0 && (
-                    <div className="ft-attachment-card-group" aria-label={t(locale, 'attachment.label')}>
-                      {linkedIds.map((artifactId) => {
-                        const art = sess?.artifacts.find((x) => x.id === artifactId)
-                        if (!art) return null
-                        return (
-                          <ArtifactChatCard
-                            key={art.id}
-                            artifact={art}
-                            onOpen={() => {
-                              const sid = store.activeSessionId
-                              if (sid) dispatch({ type: 'ui/selectArtifact', sessionId: sid, artifactId: art.id })
-                            }}
-                          />
-                        )
-                      })}
-                    </div>
-                  )}
-                  {plain.length > 0 && (
-                    <div className="ft-attachment-card-group" aria-label={t(locale, 'attachment.label')}>
-                      {plain.map((a) => (
-                        <div key={a.id} className="ft-attachment-card">
-                          <PaperClipOutlined />
-                          <span className="ft-attachment-name" title={a.name}>
-                            {a.name}
-                          </span>
-                          <span className="ft-attachment-size">{formatBytes(a.size)}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </>
-              )
-            })()}
-          </div>
-        ) : (
-          <>
-            {bodyBlock}
-            {(() => {
-              const atts = message.attachments ?? []
-              const linkedIds = messageCardIds(message)
-              const plain = atts.filter((a) => !a.artifactId)
-              const sess = store.sessions.find((s) => s.id === store.activeSessionId)
-              return (
-                <>
-                  {linkedIds.length > 0 && (
-                    <div className="ft-attachment-card-group" aria-label={t(locale, 'attachment.label')}>
-                      {linkedIds.map((artifactId) => {
-                        const art = sess?.artifacts.find((x) => x.id === artifactId)
-                        if (!art) return null
-                        return (
-                          <ArtifactChatCard
-                            key={art.id}
-                            artifact={art}
-                            onOpen={() => {
-                              const sid = store.activeSessionId
-                              if (sid) dispatch({ type: 'ui/selectArtifact', sessionId: sid, artifactId: art.id })
-                            }}
-                          />
-                        )
-                      })}
-                    </div>
-                  )}
-                  {plain.length > 0 && (
-                    <div className="ft-attachment-card-group" aria-label={t(locale, 'attachment.label')}>
-                      {plain.map((a) => (
-                        <div key={a.id} className="ft-attachment-card">
-                          <PaperClipOutlined />
-                          <span className="ft-attachment-name" title={a.name}>
-                            {a.name}
-                          </span>
-                          <span className="ft-attachment-size">{formatBytes(a.size)}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </>
-              )
-            })()}
+                  {bodyBlock}
+                  <AttachmentPlanGroup plan={attachPlan} label={label} onOpenCard={openCard} />
             <AnnotationMentionRow items={annotationMentions} />
             <div
               ref={actionsRef}
@@ -695,8 +657,11 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
                 </button>
               )}
             </div>
-          </>
-        )}
+                </>
+              )}
+            </>
+          )
+        })()}
       </div>
     )
   }

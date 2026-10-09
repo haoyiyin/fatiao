@@ -69,6 +69,47 @@ function logDiag(msg: string): void {
   if (process.env.FATIAO_DECK_THUMB_DEBUG === '1') console.warn(`[deckThumb:diag] ${msg}`)
 }
 
+/**
+ * Seed a thumbnail window with the same locale/theme the user sees in the tab,
+ * using the tab path's own apply closure (execute → reload-at-most-once →
+ * re-wait). The injected script reloads when stored values changed; the deck
+ * page only exists after the reload, so wait again when it did.
+ */
+async function seedThumbAppearance(
+  wc: { executeJavaScript: (code: string) => Promise<unknown> },
+): Promise<void> {
+  try {
+    const { getWorkspaceEditorAppearance } = (await import('../workspace/ipc')) as {
+      getWorkspaceEditorAppearance: () => { locale: string; theme: string }
+    }
+    const { buildWorkspaceLocaleScript } = await import('../workspace/locale')
+    const { locale, theme } = getWorkspaceEditorAppearance()
+    const before = await wc.executeJavaScript('String(location.href)')
+    await wc.executeJavaScript(
+      buildWorkspaceLocaleScript(
+        locale as 'zh-CN' | 'en',
+        theme as 'light' | 'dark',
+      ),
+    )
+    const after = await wc
+      .executeJavaScript('String(location.href)')
+      .catch(() => before)
+    // A reload keeps location.href: re-wait for the deck to mount.
+    if (after === before) {
+      try {
+        await waitForWorkspaceDeck(
+          wc as Parameters<typeof waitForWorkspaceDeck>[0],
+          { timeoutMs: 8_000 },
+        )
+      } catch {
+        /* deck may already be mounted — the caller re-waits anyway */
+      }
+    }
+  } catch {
+    /* appearance seed is cosmetic — never fail the capture */
+  }
+}
+
 /** Load `file://` dist or a dev-server URL in a throwaway window, then snapshot its deck HTML. */
 async function captureFromPage(page: { file?: string; url?: string }): Promise<WorkspaceDeckSource | null> {
   let win: BrowserWindow | null = null
@@ -91,6 +132,8 @@ async function captureFromPage(page: { file?: string; url?: string }): Promise<W
     if (page.file) await win.loadFile(page.file)
     else if (page.url) await win.loadURL(page.url)
     else return null
+    await waitForWorkspaceDeck(win.webContents, { timeoutMs: 8_000 })
+    await seedThumbAppearance(win.webContents)
     await waitForWorkspaceDeck(win.webContents, { timeoutMs: 8_000 })
     return await captureWorkspaceDeckHtml(win.webContents)
   } catch {

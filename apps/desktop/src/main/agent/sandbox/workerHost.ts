@@ -24,7 +24,7 @@ import { mapSandboxError } from './sandboxErrors'
 import { spawnSandboxedWorker, resolveWorkerScriptPath, type SandboxChild } from './spawnSandboxedWorker'
 import { stdinSupportsDrain } from './sandboxStdin'
 import { applyLowIntegrityLabel, cancelHostToolCall, cancelHostToolCallsForRun, ensureLowIlLabels, handleHostToolCall } from './hostRunner'
-import { resolveSessionCwd, resolveSessionAbsolutePath } from '../../session/store'
+import { resolveSessionCwd, resolveSessionAbsolutePath, resolveSessionSandboxRoots } from '../../session/store'
 import { getMainSettings } from '../../settings/store'
 import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
 import { listEnabledPluginMetas, pluginsRoot } from '../../pluginsStore'
@@ -1044,7 +1044,10 @@ function runOnEntry(
     const toolParametersHash = hashToolParameters(toolParameters)
     // The worker may write outside the cwd: its pi transcripts live in the
     // dataRoot session folder, and pack stores (todo/subagent snapshots) write
-    // there too. Both the project cwd and the session folder are sandbox roots.
+    // there too. Write roots come from resolveSessionSandboxRoots: default
+    // sessions share ONE sandbox rooted at dataRoot/sessions (any default
+    // session may write any other default session's folder); project sessions
+    // keep the project folder plus their own store dir.
     const sessionStoreDir = resolveSessionAbsolutePath(sessionId) ?? sessionCwd
     // Relocated artifacts (Windows sandbox fallback, #89): the worker writes its
     // transcripts AND its subagent work dirs there, so the jail needs the root.
@@ -1066,8 +1069,7 @@ function runOnEntry(
       agentSelfImprove: capabilityEnabled(dr, 'selfImprove'),
       transcriptDir,
       roots: [
-        sessionCwd,
-        sessionStoreDir,
+        ...resolveSessionSandboxRoots(sessionId, dr),
         transcriptDir,
         ...(relocatedRoot ? [relocatedRoot] : []),
         privateTmp,
@@ -1633,6 +1635,13 @@ async function spawnFreshWorker(args: {
     const piT0 = Date.now()
     await applyLowIntegrityLabel(dr, transcriptDir)
     appendDiag(dr, { phase: 'sandbox.icacls.transcriptDir.end', sessionId, runId, ms: Date.now() - piT0 })
+    // Shared-sandbox model: the sessions ROOT carries an inheritable (OI)(CI)L
+    // so session folders created later inherit it (cross-session writes target
+    // labeled folders). Non-recursive on purpose: user data can be GB-scale and
+    // one locked file would poison a recursive pass.
+    const srT0 = Date.now()
+    await applyLowIntegrityLabel(dr, join(dr, 'sessions'), { recursive: false })
+    appendDiag(dr, { phase: 'sandbox.icacls.sessionsRoot.end', sessionId, runId, ms: Date.now() - srT0 })
     const gT0 = Date.now()
     await ensureLowIlLabels(globalStampDirs, dr)
     appendDiag(dr, { phase: 'sandbox.icacls.global.end', sessionId, runId, ms: Date.now() - gT0, totalMs: Date.now() - icaclsT0 })

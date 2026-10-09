@@ -44,7 +44,10 @@ function checkSource(s) {
   const fails = []
   if (!s.includes('export function textCardThumbHtml')) fails.push('missing export function textCardThumbHtml')
   if (!s.includes("content['previewText']")) fails.push("textCardThumbHtml never reads content['previewText']")
-  if (!/case 'file':\s*\n\s*return textCardThumbHtml\(content\)/.test(s)) {
+  // The file branch may hydrate from `previewHtml` first; it must still end at
+  // textCardThumbHtml for the text/code face. Scan the whole branch, not just
+  // the next line.
+  if (!/case 'file':[\s\S]{0,500}?textCardThumbHtml\(content\)/.test(s)) {
     fails.push('docCardThumbHtml never routes the file family to textCardThumbHtml')
   }
   if (!s.includes(".replace(/&/g, '&amp;')")) fails.push('esc no longer escapes &')
@@ -136,7 +139,7 @@ assert(docCardThumbHtml({ format: 'file', path: 'notes.txt' }) === '', 'file pay
 assert(docCardThumbHtml({ format: 'file', path: 'notes.txt', previewText: '   ' }) === '', 'whitespace-only previewText must stay a skeleton')
 
 // ---- negative control #1: dropping the file branch must turn the guard red by name ----
-const noFileBranch = src.replace(/case 'file':\s*\n\s*return textCardThumbHtml\(content\)/, '')
+const noFileBranch = src.replace(/case 'file':[\s\S]{0,500}?textCardThumbHtml\(content\)/, '')
 assert(noFileBranch !== src, 'negative control #1 actually mutated the source')
 const nc1 = checkSource(noFileBranch)
 assert(nc1.some((f) => f.includes('file family')), `NC#1: dropped file branch must fail by name (got: ${nc1.join('; ')})`)

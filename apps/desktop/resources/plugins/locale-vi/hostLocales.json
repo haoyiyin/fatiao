@@ -358,7 +358,7 @@
     "chat.projectPick": "Choose folder…",
     "chat.projectLocked": "Project folder cannot be changed now",
     "output.workspace.missingToolchain": "Không gian làm việc không khả dụng",
-    "output.workspace.missingToolchainBody": "Không gian làm việc cho slide cần Node.js (20.19+ hoặc 22.12+). Chỉ cần nhờ Agent cài đặt — hướng dẫn đầy đủ có trong kỹ năng. Nhấn «Thử lại» khi xong.",
+    "output.workspace.missingToolchainBody": "Không gian làm việc cho slide cần Node.js (20.19+ hoặc 22.12+). Chỉ cần nhờ fatiao cài đặt — hướng dẫn đầy đủ có trong kỹ năng. Nhấn «Thử lại» khi xong.",
     "output.workspace.docsLink": "Xem tài liệu",
     "output.workspace.copyInstallCmd": "Sao chép lệnh cài đặt",
     "output.workspace.title": "Không gian làm việc trang chiếu",

@@ -193,6 +193,20 @@ record; every file is pinned by sha256 in vendor/manifest.json)
     users: https://ai.google.dev/gemma/terms . Selected only by the opt-in embedding profile in
     kb-node/embed/profiles/ (the default profile is optimised for size and load time).
 
+Node.js — managed runtime payload (slides workspace, copied from the installer)
+-------------------------------------------------------------------------------
+License: MIT (Node.js itself) + the bundled third-party notices inside dist's LICENSE file
+Source: https://nodejs.org/dist/v22.23.3/ (staged per platform by scripts/stage-node.mjs)
+
+What ships: `<resources>/toolchain/<platform>/node/` — the official extracted Node.js
+v22.23.3 dist tree (node binary + npm + node_modules), hash-verified against the pinned
+nodejs.org sha256 at staging time and re-verified by verify-bundled-payloads.mjs before
+packaging. The runtime copies it to `<userData>/toolchain` when the slides workspace
+opens on a machine without a usable system Node.js; no network, no archive tools.
+The dist tree carries the complete upstream LICENSE file verbatim (Node.js + its
+bundled OpenSSL/V8/libuv/etc. notices) at `node/LICENSE` — that file is the notice
+of record; it must never be stripped from the staged payload.
+
 open-slide — slides workspace engine (installed per project, never bundled)
 --------------------------------------------------------------------------
 License: MIT

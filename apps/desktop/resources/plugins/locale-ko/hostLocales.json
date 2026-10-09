@@ -358,7 +358,7 @@
     "chat.projectPick": "Choose folder…",
     "chat.projectLocked": "Project folder cannot be changed now",
     "output.workspace.missingToolchain": "워크스페이스를 사용할 수 없습니다",
-    "output.workspace.missingToolchainBody": "슬라이드 워크스페이스에는 Node.js(20.19 이상 또는 22.12 이상)가 필요합니다. Agent에게 설치를 요청하세요. 자세한 안내는 스킬에 있습니다. 완료되면 「다시 시도」를 누르세요.",
+    "output.workspace.missingToolchainBody": "슬라이드 워크스페이스에는 Node.js(20.19 이상 또는 22.12 이상)가 필요합니다. fatiao에게 설치를 요청하세요. 자세한 안내는 스킬에 있습니다. 완료되면 「다시 시도」를 누르세요.",
     "output.workspace.docsLink": "문서 보기",
     "output.workspace.copyInstallCmd": "설치 명령 복사",
     "output.workspace.title": "슬라이드 워크스페이스",

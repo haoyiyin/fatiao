@@ -8,7 +8,7 @@
  */
 import { registerHooks } from 'node:module'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, utimesSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const SHARED_INDEX = new URL('../../../../packages/shared/src/index.ts', import.meta.url).href
@@ -28,6 +28,7 @@ const {
   setSessionsDataRoot,
   ensureSessionDir,
   resolveSessionCwd,
+  resolveSessionSandboxRoots,
   deleteSessionDir,
   listIndexEntries,
   pruneEmptySessions,
@@ -153,7 +154,7 @@ try {
   const projectId = 'sess-project-1'
   const projectSession = ensureSessionDir(projectId, 'hello', projectPath)
   const projectEntry = entryOf(projectId)
-  check('project session folder lives under sessions/', projectSession.absolutePath.startsWith(sessionsDir + '/') && existsSync(projectSession.absolutePath))
+  check('project session folder lives under sessions/', projectSession.absolutePath.startsWith(sessionsDir + sep) && existsSync(projectSession.absolutePath))
   check('project session folder is grouped by project', /^[^/]+\/[^/]+$/.test(projectEntry?.relativeDir ?? ''), projectEntry?.relativeDir)
   check('project binding is recorded on the entry', projectEntry?.projectPath === projectPath)
   check('project cwd resolves to selected folder', resolveSessionCwd(projectId, dataRoot) === projectPath)
@@ -196,7 +197,7 @@ try {
   check('background read materializes a plain entry', Boolean(raceyEntryAfterRead) && !raceyEntryAfterRead.projectPath)
   const raceyBound = ensureSessionDir(raceyId, 'hello', raceyProjectPath)
   check('project promotes an entry created by a background read', entryOf(raceyId)?.projectPath === raceyProjectPath && raceyBound.absolutePath === raceyFirst.absolutePath)
-  check('promoted entry keeps its sessions folder', raceyBound.absolutePath.startsWith(sessionsDir + '/') && existsSync(raceyBound.absolutePath))
+  check('promoted entry keeps its sessions folder', raceyBound.absolutePath.startsWith(sessionsDir + sep) && existsSync(raceyBound.absolutePath))
   check('promoted entry cwd is the project folder', resolveSessionCwd(raceyId, dataRoot) === raceyProjectPath)
   ensureSessionDir(raceyId, 'again', otherPath)
   check('sent session never rebinds the project', entryOf(raceyId)?.projectPath === raceyProjectPath)
@@ -441,6 +442,35 @@ try {
   check('staged file moved into the session folder', existsSync(join(moveDir, 'uploads', 'keep.txt')))
   // (The one boundary main cannot see — send() clearing the box — is locked in
   // composerDraftRestore.selfcheck: the renderer must not call the drop then.)
+
+  // ── 11b. sandbox roots: default sessions share ONE root; projects keep theirs ──
+  {
+    const srId = 'sess-sandbox-default'
+    ensureSessionDir(srId, '共享沙箱')
+    const roots = resolveSessionSandboxRoots(srId, dataRoot)
+    check('default session sandbox root is the shared sessions dir', roots.length === 1 && roots[0] === sessionsDir, JSON.stringify(roots))
+    const prId = 'sess-sandbox-project'
+    const prPath = join(dataRoot, 'projects', 'sandbox-proj')
+    ensureSessionDir(prId, '项目沙箱', prPath)
+    const proots = resolveSessionSandboxRoots(prId, dataRoot)
+    check('project sandbox roots = the project folder first (+ store dir)', proots[0] === prPath && proots.length >= 2 && proots[1].startsWith(sessionsDir + sep), JSON.stringify(proots))
+    const lg = resolveSessionSandboxRoots('sess-sandbox-legacy-none', dataRoot)
+    check('legacy no-entry session: shared sessions dir + its workspace cwd', lg.includes(sessionsDir) && lg.includes(join(dataRoot, 'workspace')), JSON.stringify(lg))
+
+    // Wiring guard (source-level): the worker's jail roots must come from the
+    // shared-root resolver, and the Windows Low-IL pass must label the sessions
+    // ROOT (non-recursive) so later session folders inherit it.
+    const workerHostSrc = readFileSync(new URL('../agent/sandbox/workerHost.ts', import.meta.url), 'utf8')
+    check(
+      'workerHost jail roots ride resolveSessionSandboxRoots',
+      workerHostSrc.includes('...resolveSessionSandboxRoots(sessionId, dr)') &&
+        !workerHostSrc.includes('sessionCwd,\n        sessionStoreDir,'),
+    )
+    check(
+      'windows low-IL labels the sessions root non-recursively',
+      /applyLowIntegrityLabel\(dr, join\(dr, 'sessions'\), \{ recursive: false \}\)/.test(workerHostSrc),
+    )
+  }
 
 // ── 12. orphan folder hygiene (folder on disk, index does not know it) ──
   const past = new Date(Date.now() - 60 * 60 * 1000)

@@ -29,6 +29,7 @@
 import { existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { whereFirst as shellWhereFirst } from '../agent/shellLadder'
+import { managedNodePaths, resolveProvisionRoot } from './nodeProvision'
 import {
   NODE_ENGINE_RANGE,
   SLIDES_SKILL_SLUG,
@@ -164,6 +165,18 @@ export function probeToolchain(
         const hit = accept(joinDir(dir, WIN_EXE[kind]))
         if (hit) return hit
       }
+    }
+    // Host-managed provision (nodeProvision.ts): win32 `%APPDATA%\Fatiao\toolchain\node`,
+    // posix `~/.config/Fatiao/toolchain/node/bin`. Last resort before giving up — the host
+    // publishes FATIAO_NODE_PATH anyway, but the probe must also find a provisioned node
+    // from a fresh process that never saw the export.
+    try {
+      const root = resolveProvisionRoot({ platform, env })
+      const managed = managedNodePaths(root, platform)
+      const hit = accept(kind === 'node' ? managed.nodePath : managed.npmPath)
+      if (hit) return hit
+    } catch (e) {
+      diag(`managed provision lookup threw: ${errMsg(e)}`)
     }
     return null
   }

@@ -6,8 +6,11 @@
  * verifies the result. Pure Node, zero third-party dependencies.
  *
  * Steps (every step keeps its raw output in the --json result):
- *   1. run scripts/detect-toolchain.mjs; no node / too old -> STOP immediately
- *      with the user-visible guidance and exit 3/4. Never shell out to npx here.
+ *   1. probe the toolchain (embedded: version gate + npm/pnpm presence); no
+ *      node / too old / no pm -> STOP immediately with the user-visible
+ *      guidance and exit 3/4/5. Never shell out to npx here, and never run
+ *      an installer (a .mjs cannot run without node in the first place —
+ *      the agent installs node itself, see references/bootstrap.md).
  *   2. sanitise the directory name ([a-z0-9._/-], spaces -> "-"); print one line
  *      when it changed. Non-TTY init rejects names with spaces/quotes.
  *   3. npx --yes @open-slide/cli@2 init <dir> [--use-<pm>] [--no-install] [--no-git]
@@ -61,8 +64,8 @@ const NETWORK_CODES = new Set(['ETIMEDOUT', 'ECONNRESET', 'ENOTFOUND', 'EAI_AGAI
 const NETWORK_RE = /ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN|registry\.npmjs\.org|network|socket hang up/i;
 
 // ---------------------------------------------------------------------------
-// toolchain detection (delegates to detect-toolchain.mjs, owns an embedded
-// fallback so this lane and its self-check work even before L1 lands)
+// toolchain probe (embedded; the toolchain install itself is NOT scripted —
+// the agent installs node per references/bootstrap.md §2)
 // ---------------------------------------------------------------------------
 
 function satisfiesNodeGate(version) {
@@ -149,42 +152,6 @@ function embeddedDetect(simulate) {
 }
 
 function runDetect(simulate) {
-  const detectPath = join(SCRIPT_DIR, 'detect-toolchain.mjs');
-  if (existsSync(detectPath)) {
-    const args = [detectPath, '--json'];
-    if (simulate) args.push('--simulate', simulate);
-    const r = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 30000 });
-    const raw = (r.stdout || '').trim();
-    let parsed = null;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      const i = raw.indexOf('{');
-      const j = raw.lastIndexOf('}');
-      if (i >= 0 && j > i) {
-        try {
-          parsed = JSON.parse(raw.slice(i, j + 1));
-        } catch {
-          parsed = null;
-        }
-      }
-    }
-    if (parsed && typeof parsed === 'object') {
-      const exitCode = typeof r.status === 'number' ? r.status : parsed.exitCode;
-      return { ...parsed, exitCode, source: 'detect-toolchain.mjs' };
-    }
-    if (!simulate) {
-      return {
-        ok: r.status === EXIT.OK,
-        exitCode: typeof r.status === 'number' ? r.status : EXIT.NO_PM,
-        platform: process.platform,
-        source: 'detect-toolchain.mjs',
-        parseError: true,
-        stdoutTail: raw.slice(-2000),
-        stderrTail: (r.stderr || '').slice(-2000),
-      };
-    }
-  }
   return embeddedDetect(simulate);
 }
 
@@ -207,24 +174,22 @@ function probedLine(detect) {
   return { node, npm, git };
 }
 
-/** 缺工具链时的可见提示：不问用户、不给选项，直接按顺序自动安装并自验。 */
+/** 缺工具链时的可见提示：不问用户、不给选项，直接把「自己装好并自验」的指引打出来。 */
 export function userVisibleGuidance(detect) {
   const { node, npm, git } = probedLine(detect);
   const missing = !detect?.node?.found;
   const zh = [
     '⚠️ 这台机器上没有可用的 Node.js（本技能需要 ^20.19 或 >=22.12）。',
-    '   不要询问用户、不要给选项菜单：按顺序自动安装，直到可用。',
-    '   1) node scripts/toolchain-guide.mjs --install',
-    '   2) Windows winget → nvm-windows → 官方 zip；macOS brew → 官方 pkg/tar → nvm；Linux nvm → 官方 tar.xz → 发行版包管理。',
-    '   3) 每种装完立刻自验 node -v / npm -v / git --version；没到门限就换下一种。',
+    '   不要询问用户、不要给选项菜单：自己把 Node.js 装好（按本机系统 / 架构 / 网络判断方式），装完自验 node -v。',
+    '   参考思路：Windows winget → nvm-windows → 官方 zip；macOS brew → 官方 pkg/tar → nvm；Linux nvm → 官方 tar.xz → 发行版包管理。',
+    '   已装好的话确认 node -v 打出真实版本且过门，然后重跑本命令。',
     `   已验证：node=${node}  npm=${npm}  git=${git}`,
   ];
   const en = [
     '⚠️ No usable Node.js found (this skill needs ^20.19 or >=22.12).',
-    '   Do NOT ask the user or offer a menu: install automatically, in order, until usable.',
-    '   1) node scripts/toolchain-guide.mjs --install',
-    '   2) Windows winget -> nvm-windows -> official zip; macOS brew -> official pkg/tar -> nvm; Linux nvm -> official tar.xz -> distro package manager.',
-    '   3) Self-verify after each attempt: node -v / npm -v / git --version; move to the next method if the gate is not met.',
+    '   Do NOT ask the user or offer a menu: install Node.js yourself (pick the method that fits this machine: OS / arch / network), then self-verify with node -v.',
+    '   Reference: Windows winget -> nvm-windows -> official zip; macOS brew -> official pkg/tar -> nvm; Linux nvm -> official tar.xz -> distro package manager.',
+    '   Once installed, confirm `node -v` prints a real version that meets the gate, then re-run this command.',
     `   Probed: node=${node}  npm=${npm}  git=${git}`,
   ];
   const lines = [...zh, '', ...en];
@@ -483,29 +448,15 @@ export function main(argv = process.argv.slice(2)) {
   result.detect = detect;
   let gate = detectGate(detect);
   if (gate !== null) {
-    // R2: never ask the user — try to install the toolchain automatically, re-detect once,
-    // then continue. `--detect-simulate` is a deterministic seam for tests, so it skips the
-    // real install and reports the guidance directly.
-    if (!opts.detectSimulate) {
-      const guide = join(SCRIPT_DIR, 'toolchain-guide.mjs');
-      if (existsSync(guide)) {
-        result.notes.push('toolchain gate tripped — attempting automatic installation (no user prompt)');
-        spawnSync(process.execPath, [guide, '--install'], { stdio: 'inherit' });
-        const retry = runDetect(null);
-        if (detectGate(retry) === null) {
-          detect = retry;
-          result.detect = retry;
-          gate = null;
-        }
-      }
-    }
-    if (gate !== null) {
-      result.exitCode = gate;
-      result.guidance = guidanceFor(detect);
-      result.notes.push('toolchain gate tripped — npx was NOT invoked');
-      emit(result, opts.json, { human: result.guidance });
-      return gate;
-    }
+    // Toolchain gate tripped. A .mjs script cannot install node (it needs node
+    // to run at all), so this script does NOT attempt an install: it stops with
+    // the user-visible guidance telling the AGENT to install node itself and
+    // re-run. `--detect-simulate` is the deterministic seam for tests.
+    result.exitCode = gate;
+    result.guidance = guidanceFor(detect);
+    result.notes.push('toolchain gate tripped — npx was NOT invoked');
+    emit(result, opts.json, { human: result.guidance });
+    return gate;
   }
 
   // Step 2 — sanitise the directory name.
