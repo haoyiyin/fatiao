@@ -219,17 +219,37 @@ check(
 )
 resetLocaleOverlays()
 
-// ── approval-mode confirm copy: names the CONSEQUENCE (dangerous / unknown
-// commands), not "tool calls", and never lowers the Fatiao brand. ──
-const skipCopyZh = t('zh', 'chat.permissionSkipConfirmTitle') + t('zh', 'chat.permissionSkipConfirmDesc')
-const skipCopyEn = t('en', 'chat.permissionSkipConfirmTitle') + t('en', 'chat.permissionSkipConfirmDesc')
+// ── approval-mode option copy: the inline explanations + skip toast name the
+// CONSEQUENCE (risky / unknown commands), not "tool calls", and never lower
+// the Fatiao brand. References the new keys literally so deleting/renaming
+// them reddens this gate. ──
+const skipCopyZh =
+  t('zh', 'chat.permissionAutoDesc') + t('zh', 'chat.permissionSkipDesc') + t('zh', 'chat.permissionSkipDangerNote')
+const skipCopyEn =
+  t('en', 'chat.permissionAutoDesc') + t('en', 'chat.permissionSkipDesc') + t('en', 'chat.permissionSkipDangerNote')
 check(
-  'skip-confirm copy names commands (zh 命令 / en command)',
+  'permission option copy names commands (zh 命令 / en command)',
   /命令/.test(skipCopyZh) && /command/i.test(skipCopyEn),
 )
 check(
-  'skip-confirm copy no longer blames "tool calls"',
+  'permission option copy no longer blames "tool calls"',
   !/调用工具/.test(skipCopyZh) && !/tool calls?/i.test(skipCopyEn),
+)
+check(
+  "MESSAGE_KEYS carries 'chat.permissionAutoDesc'",
+  MESSAGE_KEYS.has('chat.permissionAutoDesc'),
+)
+check(
+  "MESSAGE_KEYS carries 'chat.permissionSkipDesc'",
+  MESSAGE_KEYS.has('chat.permissionSkipDesc'),
+)
+check(
+  "MESSAGE_KEYS carries 'chat.permissionSkipDangerNote'",
+  MESSAGE_KEYS.has('chat.permissionSkipDangerNote'),
+)
+check(
+  "MESSAGE_KEYS carries 'chat.openDangerousFile'",
+  MESSAGE_KEYS.has('chat.openDangerousFile'),
 )
 // 2026-10-09 product directive: the toolchain-missing notice says "ask fatiao"
 // (lowercase) on purpose; that key is the ONLY sanctioned lowercase site.

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react'
+import { App } from 'antd'
+import { t } from '../../i18n/i18n'
 import type { ArtifactContent, DocContent } from './useArtifactDraft'
 import { htmlToMarkdown, markdownToHtml, SINGLE_IMAGE_MAX, CARD_IMAGE_TOTAL_MAX } from './mdModel'
 
@@ -34,6 +36,7 @@ export default function MarkdownEditor({
 }: MarkdownEditorProps): JSX.Element {
   const ref = useRef<HTMLDivElement | null>(null)
   const seededRef = useRef<string | null>(null)
+  const { message } = App.useApp()
 
   const markdown = isDocContent(draft) ? draft.markdown : null
 
@@ -149,15 +152,17 @@ export default function MarkdownEditor({
       const file = input.files?.[0]
       if (!file) return
       if (file.size > SINGLE_IMAGE_MAX) {
-        // eslint-disable-next-line no-alert
-        alert(locale === 'zh' ? `单张图片不能超过 ${SINGLE_IMAGE_MAX / 1024 / 1024}MB` : `Single image must be <= ${SINGLE_IMAGE_MAX / 1024 / 1024}MB`)
+        message.warning(
+          t(locale, 'editor.imageTooLarge', { max: SINGLE_IMAGE_MAX / 1024 / 1024 }),
+        )
         return
       }
       const cur = ref.current?.innerHTML ?? ''
       const curTotal = totalImageBytes(cur)
       if (curTotal + file.size > CARD_IMAGE_TOTAL_MAX) {
-        // eslint-disable-next-line no-alert
-        alert(locale === 'zh' ? '图片总量已超过 24MB' : 'Total images exceed 24MB')
+        message.warning(
+          t(locale, 'editor.imageTotalTooLarge', { max: CARD_IMAGE_TOTAL_MAX / 1024 / 1024 }),
+        )
         return
       }
       const reader = new FileReader()
@@ -180,14 +185,16 @@ export default function MarkdownEditor({
         if (!file) continue
         e.preventDefault()
         if (file.size > SINGLE_IMAGE_MAX) {
-          // eslint-disable-next-line no-alert
-          alert(locale === 'zh' ? `单张图片不能超过 ${SINGLE_IMAGE_MAX / 1024 / 1024}MB` : `Single image must be <= ${SINGLE_IMAGE_MAX / 1024 / 1024}MB`)
+          message.warning(
+            t(locale, 'editor.imageTooLarge', { max: SINGLE_IMAGE_MAX / 1024 / 1024 }),
+          )
           return
         }
         const cur = ref.current?.innerHTML ?? ''
         if (totalImageBytes(cur) + file.size > CARD_IMAGE_TOTAL_MAX) {
-          // eslint-disable-next-line no-alert
-          alert(locale === 'zh' ? '图片总量已超过 24MB' : 'Total images exceed 24MB')
+          message.warning(
+            t(locale, 'editor.imageTotalTooLarge', { max: CARD_IMAGE_TOTAL_MAX / 1024 / 1024 }),
+          )
           return
         }
         const reader = new FileReader()

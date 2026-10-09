@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect } from 'react'
-import { Button, List, Empty, Typography, App, Segmented, Switch } from 'antd'
+import { Button, List, Empty, Typography, App, Popconfirm, Segmented, Switch } from 'antd'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -23,7 +23,7 @@ interface SkillRow {
 const api = (): Window['api'] => (window as unknown as Window).api
 
 export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX.Element {
-  const { modal, message: msg } = App.useApp()
+  const { message: msg } = App.useApp()
   const { settings } = useSettings()
   const { locale } = settings
   const [skills, setSkills] = useState<SkillRow[]>([])
@@ -97,35 +97,26 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
   )
 
   const handleUninstall = useCallback(
-    (row: SkillRow) => {
-      modal.confirm({
-        title: t(locale, 'skills.uninstallConfirm'),
-        content: row.name,
-        okText: t(locale, 'skills.uninstall'),
-        okType: 'danger',
-        cancelText: t(locale, 'common.cancel'),
-        onOk: async () => {
-          try {
-            const res = (await api().skillsRemove({ skillId: row.skillId })) as {
-              ok: boolean
-              value?: { removed: boolean; message?: string }
-              message?: string
-            }
-            if (res?.ok && res.value?.removed === true) {
-              msg.success(t(locale, 'skills.uninstallSuccess'))
-              await refresh()
-              return
-            }
-            msg.error(
-              res?.message || res?.value?.message || t(locale, 'skills.uninstallError'),
-            )
-          } catch {
-            msg.error(t(locale, 'skills.uninstallError'))
-          }
-        },
-      })
+    async (row: SkillRow) => {
+      try {
+        const res = (await api().skillsRemove({ skillId: row.skillId })) as {
+          ok: boolean
+          value?: { removed: boolean; message?: string }
+          message?: string
+        }
+        if (res?.ok && res.value?.removed === true) {
+          msg.success(t(locale, 'skills.uninstallSuccess'))
+          await refresh()
+          return
+        }
+        msg.error(
+          res?.message || res?.value?.message || t(locale, 'skills.uninstallError'),
+        )
+      } catch {
+        msg.error(t(locale, 'skills.uninstallError'))
+      }
     },
-    [locale, refresh, modal, msg],
+    [locale, refresh, msg],
   )
 
   return (
@@ -197,16 +188,24 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
                           title={t(locale, 'skills.toggle')}
                           onChange={(on) => void handleToggle(row, on)}
                         />,
-                        <Button
+                        <Popconfirm
                           key="uninstall"
-                          type="text"
-                          size="small"
-                          danger
-                          icon={<DeleteOutlined />}
-                          aria-label={`${t(locale, 'skills.uninstall')} ${row.name}`}
-                          title={t(locale, 'skills.uninstall')}
-                          onClick={() => handleUninstall(row)}
-                        />,
+                          title={t(locale, 'skills.uninstallConfirm')}
+                          description={row.name}
+                          okText={t(locale, 'skills.uninstall')}
+                          cancelText={t(locale, 'common.cancel')}
+                          okButtonProps={{ danger: true }}
+                          onConfirm={() => void handleUninstall(row)}
+                        >
+                          <Button
+                            type="text"
+                            size="small"
+                            danger
+                            icon={<DeleteOutlined />}
+                            aria-label={`${t(locale, 'skills.uninstall')} ${row.name}`}
+                            title={t(locale, 'skills.uninstall')}
+                          />
+                        </Popconfirm>,
                       ]}
                     >
                       <List.Item.Meta

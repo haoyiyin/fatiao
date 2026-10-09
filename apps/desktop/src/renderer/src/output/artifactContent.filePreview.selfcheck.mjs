@@ -83,8 +83,8 @@ function ok(cond, label) {
   ok(view.includes('artifactOpenFile') && view.includes('artifactSaveFile'), 'toolbar wires artifactOpenFile/artifactSaveFile')
   // file branch distinct from office branch
   ok(view.includes("case 'file'") && view.includes("case 'office'"), 'file and office branches are distinct')
-  // dangerous ext confirm guard present in file branch
-  ok(view.includes('DANGEROUS_EXTS') && view.includes('window.confirm'), 'dangerous extension confirm guard present')
+  // dangerous ext guard present in file branch — a Popconfirm bubble, never window.confirm
+  ok(view.includes('DANGEROUS_EXTS') && view.includes('Popconfirm') && !view.includes('window.confirm'), 'dangerous extension guard is a Popconfirm bubble (not window.confirm)')
 }
 
 // 7. artifactGetFilePreview IPC bridge + type exists (renderer env + preload)
