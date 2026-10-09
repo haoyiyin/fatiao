@@ -92,7 +92,13 @@ const ntpSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'NewTa
 const attachStart = ntpSrc.indexOf('const handleAttach')
 const attachEnd = ntpSrc.indexOf('const send = useCallback', attachStart)
 const attachBody = attachStart > -1 && attachEnd > attachStart ? ntpSrc.slice(attachStart, attachEnd) : ''
-const uploadIdx = attachBody.indexOf('await window.api.uploadFiles')
+const uploadIdx = (() => {
+  // Accept both call shapes: direct `await window.api.uploadFiles(...)` and the
+  // locale-threaded `const upload = window.api.uploadFiles as …; await upload({...})`.
+  const direct = attachBody.indexOf('await window.api.uploadFiles')
+  if (direct > -1) return direct
+  return attachBody.indexOf('await upload({')
+})()
 const createIdx = attachBody.indexOf("type: 'session/create'")
 assert.ok(
   uploadIdx > -1 && createIdx > uploadIdx,

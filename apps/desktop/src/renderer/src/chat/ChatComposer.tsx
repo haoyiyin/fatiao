@@ -34,6 +34,7 @@ import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
 import { withAddModelRow, isAddModelValue } from './composerModelOptions'
+import { uploadErrorText, UPLOAD_TOAST_DURATION_S } from './toast'
 import { openSettingsModelPage } from '../layout/settingsNav'
 
 export const ATTACHMENT_MAX = 10
@@ -444,6 +445,8 @@ export default function ChatComposer({
       ok: boolean
       value?: { name: string; relPath: string; size: number; artifactId?: string }[]
       message?: string
+      fatiaoCode?: string
+      vars?: Record<string, string | number>
     }
     // Sweep draft copies no live chip references BEFORE the picker scans the
     // directory: the picker renames on collision, so a stale copy makes the same
@@ -455,9 +458,10 @@ export default function ChatComposer({
         keep: chipInputRef.current?.getAttachments()?.map((a) => a.relPath) ?? [],
       })
       .catch(() => {})
-    const r = (await window.api.uploadFiles({ sessionId: store.activeSessionId })) as UploadResult
+    const upload = window.api.uploadFiles as (p: { sessionId: string | null; locale?: string }) => Promise<UploadResult>
+    const r = await upload({ sessionId: store.activeSessionId, locale })
     if (!r.ok) {
-      msg.error(r.message ?? t(locale, 'chat.failed'))
+      msg.error(uploadErrorText(locale, r), UPLOAD_TOAST_DURATION_S)
       return
     }
     if (!r.value?.length) return

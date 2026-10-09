@@ -177,6 +177,9 @@ export type MessageKey =
   | 'chat.err.E_DENIED'
   | 'chat.err.SESSION_BUSY'
   | 'chat.err.E_SESSION_IDLE'
+  | 'chat.err.E_UPLOAD_OVERSIZE'
+  | 'chat.err.E_UPLOAD_RESERVED_NAME'
+  | 'chat.err.E_UPLOAD_FAILED'
   | 'toolRow.command'
   | 'toolRow.preview'
   | 'toolRow.promptType'
@@ -580,6 +583,9 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_DENIED': '该操作已被拒绝。',
   'chat.err.SESSION_BUSY': '会话忙碌，请稍后再试。',
   'chat.err.E_SESSION_IDLE': '会话当前空闲，无法执行该操作。',
+  'chat.err.E_UPLOAD_OVERSIZE': '文件「{name}」超过 {limit} 大小限制，无法上传。',
+  'chat.err.E_UPLOAD_RESERVED_NAME': '文件「{name}」是 Windows 保留名称，无法上传。',
+  'chat.err.E_UPLOAD_FAILED': '文件上传失败：{reason}',
   'toolRow.command': '命令',
   'toolRow.preview': '预览',
   'toolRow.promptType': '提示词类型',
@@ -975,6 +981,9 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_DENIED': 'This action was denied.',
   'chat.err.SESSION_BUSY': 'The session is busy. Try again shortly.',
   'chat.err.E_SESSION_IDLE': 'The session is idle; this action cannot run right now.',
+  'chat.err.E_UPLOAD_OVERSIZE': 'File "{name}" exceeds the {limit} size limit and cannot be uploaded.',
+  'chat.err.E_UPLOAD_RESERVED_NAME': 'File "{name}" is a reserved name on Windows and cannot be uploaded.',
+  'chat.err.E_UPLOAD_FAILED': 'File upload failed: {reason}',
   'toolRow.command': 'Command',
   'toolRow.preview': 'Preview',
   'toolRow.promptType': 'Prompt type',

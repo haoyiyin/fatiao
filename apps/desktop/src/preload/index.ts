@@ -241,7 +241,7 @@ const api = {
     ipcRenderer.invoke('session:appendUiEvent', payload),
   sessionReadUiEvents: (payload: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:readUiEvents', payload),
-  uploadFiles: (payload: { sessionId: string }): Promise<unknown> =>
+  uploadFiles: (payload: { sessionId: string; locale?: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:uploadFiles', payload),
   dropStagedUpload: (payload: { sessionId: string; relPath: string; artifactId?: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:dropStagedUpload', payload),

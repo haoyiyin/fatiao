@@ -438,27 +438,36 @@ async function screenshot(args: unknown): Promise<Observation> {
 async function click(args: unknown): Promise<Observation> {
   const { selector } = args as { selector: string }
   const { tabId } = ensureBrowser()
-  const fresh = await assertRefUnchanged(tabId, selector)
-  if (!fresh.ok) return { ok: false, message: fresh.message }
-  await withDebugger(() => browserViewHost.cdpClick(selector))
+  // Ref-check + action share ONE withDebugger critical section: assertRefUnchanged
+  // issues cdpEval, so calling it outside the lock hits a detached debugger
+  // ("Debugger not attached").
+  const gated = await withDebugger(async () => {
+    const fresh = await assertRefUnchanged(tabId, selector)
+    if (!fresh.ok) return fresh
+    await browserViewHost.cdpClick(selector)
+    return { ok: true as const }
+  })
+  if (!gated.ok) return { ok: false, message: (gated as { message: string }).message }
   return { ok: true, value: browserViewHost.getState() }
 }
 
 async function typeText(args: unknown): Promise<Observation> {
   const { text, selector } = args as { text: string; selector?: string }
   const { tabId } = ensureBrowser()
-  if (selector) {
-    const fresh = await assertRefUnchanged(tabId, selector)
-    if (!fresh.ok) return { ok: false, message: fresh.message }
-  }
-  await withDebugger(async () => {
+  // Same single-lock rule as click: ref-check, focus eval, and typing all run
+  // inside one withDebugger section ending in detach.
+  const gated = await withDebugger(async () => {
     if (selector) {
+      const fresh = await assertRefUnchanged(tabId, selector)
+      if (!fresh.ok) return fresh
       await browserViewHost.cdpEval(
         `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (el && typeof el.focus === 'function') el.focus(); return !!el; })()`
       )
     }
     await browserViewHost.cdpType(text)
+    return { ok: true as const }
   })
+  if (!gated.ok) return { ok: false, message: (gated as { message: string }).message }
   return { ok: true, value: browserViewHost.getState() }
 }
 

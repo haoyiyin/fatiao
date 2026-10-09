@@ -12,7 +12,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname } from 'node:path'
 import { kbError, KB_ERROR, asKbError } from '../errors.mjs'
-import { SUPPORTED_EXTENSIONS, AUDIO_EXTENSIONS, PDF_SPARSE_PAGE_CHARS } from '../types.mjs'
+import { SUPPORTED_EXTENSIONS, AUDIO_EXTENSIONS } from '../types.mjs'
 import { readZip } from './zip.mjs'
 import { extractZipFormat } from './ooxml.mjs'
 import { decodeBytes, readCsv, readJson, readIpynb, readYaml, readRtf, readHtml } from './text.mjs'
@@ -60,12 +60,14 @@ async function handlePdf(absPath) {
   } catch (err) {
     throw asKbError(err, KB_ERROR.KB_PARSE_FAILED)
   }
-  if (res.total < PDF_SPARSE_PAGE_CHARS) {
-    // Scan (or otherwise text-less) PDF. Rasterising a page needs a PDF renderer
-    // (host pymupdf/pdfjs); the pure-Node runtime has none, so fail loudly.
+  if (!res.text.trim()) {
+    // No text layer at all (scan or otherwise text-less PDF). Rasterising a
+    // page needs a PDF renderer (host pymupdf/pdfjs); the pure-Node runtime
+    // has none, so fail loudly. Any non-whitespace extraction ingests — the
+    // per-page sparse constant must never gate the whole document.
     throw kbError(
       KB_ERROR.KB_PARSE_FAILED,
-      'pdf: little or no extractable text — looks like a scanned document, and OCR rasterisation is not available in the pure-Node runtime',
+      'pdf: no extractable text found — the document has no text layer (e.g. scanned pages), and OCR rasterisation is not available in the pure-Node runtime',
     )
   }
   return { text: res.text, sparsePages: res.sparsePages, pages: res.pages }

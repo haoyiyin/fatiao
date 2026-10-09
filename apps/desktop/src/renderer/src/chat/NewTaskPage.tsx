@@ -21,6 +21,7 @@ import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
 import { withAddModelRow, isAddModelValue } from './composerModelOptions'
+import { uploadErrorText, UPLOAD_TOAST_DURATION_S } from './toast'
 import { openSettingsModelPage } from '../layout/settingsNav'
 
 /**
@@ -195,13 +196,16 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         keep: chipInputRef.current?.getAttachments()?.map((a) => a.relPath) ?? [],
       })
       .catch(() => {})
-    const r = (await window.api.uploadFiles({ sessionId: sid })) as {
+    const upload = window.api.uploadFiles as (p: { sessionId: string; locale?: string }) => Promise<{
       ok: boolean
       value?: { name: string; relPath: string; size: number; artifactId?: string }[]
       message?: string
-    }
+      fatiaoCode?: string
+      vars?: Record<string, string | number>
+    }>
+    const r = await upload({ sessionId: sid, locale })
     if (!r.ok) {
-      msg.error(r.message ?? t(locale, 'chat.failed'))
+      msg.error(uploadErrorText(locale, r), UPLOAD_TOAST_DURATION_S)
       return
     }
     if (!r.value?.length) return

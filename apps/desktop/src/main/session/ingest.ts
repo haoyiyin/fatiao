@@ -4,6 +4,15 @@ import { basename, join } from 'node:path'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { importSessionCwdFile } from '../artifact/tools'
 import { ensureSessionDir } from './store'
+import {
+  uploadFailure,
+  formatUploadLimit,
+  UPLOAD_ERR_OVERSIZE,
+  UPLOAD_ERR_RESERVED_NAME,
+  UPLOAD_ERR_FAILED,
+  type UploadErrCode,
+  type UploadErrVars,
+} from './uploadErrorText'
 
 // Windows reserved device names — cannot be written to disk even with an extension.
 export const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
@@ -12,7 +21,7 @@ export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 export type UploadValue = { name: string; relPath: string; size: number; artifactId?: string }
 
 type Ok = { ok: true; value: unknown[] }
-type Err = { ok: false; message: string }
+type Err = { ok: false; message: string; fatiaoCode?: UploadErrCode; vars?: UploadErrVars }
 
 /**
  * Attach artifact cards to files a PLUGIN already wrote into the session (channel
@@ -71,11 +80,14 @@ export async function ingestSessionFiles(
       const dot = name.lastIndexOf('.')
       const stem = dot > 0 ? name.slice(0, dot) : name
       if (process.platform === 'win32' && WINDOWS_RESERVED_NAME.test(stem)) {
-        return { ok: false, message: `文件上传失败：「${name}」是 Windows 保留名称` }
+        return { ok: false, ...uploadFailure(UPLOAD_ERR_RESERVED_NAME, { name }) }
       }
       const size = f.bytes.length
       if (size > MAX_UPLOAD_BYTES) {
-        return { ok: false, message: `文件上传失败：「${name}」超过 50MB 大小限制` }
+        return {
+          ok: false,
+          ...uploadFailure(UPLOAD_ERR_OVERSIZE, { name, limit: formatUploadLimit(MAX_UPLOAD_BYTES) }),
+        }
       }
       const ext = dot > 0 ? name.slice(dot) : ''
       let finalName = name
@@ -103,6 +115,7 @@ export async function ingestSessionFiles(
     }
     return { ok: true, value: out }
   } catch (err) {
-    return { ok: false, message: `文件上传失败：${err instanceof Error ? err.message : String(err)}` }
+    const reason = err instanceof Error ? err.message : String(err)
+    return { ok: false, ...uploadFailure(UPLOAD_ERR_FAILED, { reason }) }
   }
 }

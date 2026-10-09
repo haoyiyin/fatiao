@@ -30,19 +30,28 @@ import {
   MAX_UPLOAD_BYTES,
   type UploadValue,
 } from './session/ingest'
+import {
+  uploadFailure,
+  formatUploadLimit,
+  resolveUploadLocale,
+  uploadDialogFilter,
+  UPLOAD_ERR_OVERSIZE,
+  UPLOAD_ERR_RESERVED_NAME,
+  UPLOAD_ERR_FAILED,
+} from './session/uploadErrorText'
 import { stripDisplayAttachmentSuffix } from './agent/attachmentContext'
 import { estimateContextTokens } from './agent/contextUsage'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
-type Err = { ok: false; message: string; fatiaoCode?: string }
+type Err = { ok: false; message: string; fatiaoCode?: string; vars?: Record<string, string | number> }
 type Result<T> = Ok<T> | Err
 
 function success<T>(value: T): Ok<T> {
   return { ok: true, value }
 }
-function failure(message: string, fatiaoCode?: string): Err {
-  return { ok: false, message, ...(fatiaoCode ? { fatiaoCode } : {}) }
+function failure(message: string, fatiaoCode?: string, vars?: Record<string, string | number>): Err {
+  return { ok: false, message, ...(fatiaoCode ? { fatiaoCode } : {}), ...(vars ? { vars } : {}) }
 }
 
 // ── Transcript message shape (main-side, never imports renderer types) ──
@@ -245,6 +254,10 @@ const ReconcileSchema = z.object({
 
 const UploadFilesSchema = z.object({
   sessionId: z.string().min(1),
+  // Renderer UI locale, threaded through so the picker filter row renders in
+  // the active language. Optional for backwards compat (old renderer omits
+  // it → fall back to the OS locale the way tray.ts does).
+  locale: z.string().min(1).max(16).optional(),
 })
 
 /** Deleting a chip drops its staged copy (main refuses once the session has a folder). */
@@ -469,7 +482,10 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const parsed = UploadFilesSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
 
-      const { sessionId } = parsed.data
+      const { sessionId, locale } = parsed.data
+      // Main has no locale plumbing; the renderer threads its UI locale through
+      // the payload (preferred) and the OS locale is the fallback (tray.ts rule).
+      const uiLocale = resolveUploadLocale(locale ?? null)
       // Attach before send: a session without an index entry has no folder yet,
       // so uploads stage in `sessions/.staging/<id>/uploads/`. The first send (or
       // the first attach of a draft, which materialises it) moves them into the
@@ -491,7 +507,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         undefined
       const openOpts = {
         properties: ['openFile' as const, 'multiSelections' as const],
-        filters: [{ name: '所有文件', extensions: ['*'] }],
+        filters: [uploadDialogFilter(uiLocale)],
       }
       const r = win
         ? await dialog.showOpenDialog(win, openOpts)
@@ -508,11 +524,13 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         const dot = name.lastIndexOf('.')
         const stem = dot > 0 ? name.slice(0, dot) : name
         if (process.platform === 'win32' && WINDOWS_RESERVED_NAME.test(stem)) {
-          return failure(`文件上传失败：「${name}」是 Windows 保留名称`)
+          const env = uploadFailure(UPLOAD_ERR_RESERVED_NAME, { name })
+          return failure(env.message, env.fatiaoCode, env.vars as Record<string, string>)
         }
         const size = statSync(p).size
         if (size > MAX_UPLOAD_BYTES) {
-          return failure(`文件上传失败：「${name}」超过 50MB 大小限制`)
+          const env = uploadFailure(UPLOAD_ERR_OVERSIZE, { name, limit: formatUploadLimit(MAX_UPLOAD_BYTES) })
+          return failure(env.message, env.fatiaoCode, env.vars as Record<string, string>)
         }
         const ext = dot > 0 ? name.slice(dot) : ''
         let finalName = name
@@ -540,7 +558,9 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       }
       return success(out)
     } catch (err) {
-      return failure(`文件上传失败：${err instanceof Error ? err.message : String(err)}`)
+      const reason = err instanceof Error ? err.message : String(err)
+      const env = uploadFailure(UPLOAD_ERR_FAILED, { reason })
+      return failure(env.message, env.fatiaoCode, env.vars as Record<string, string>)
     }
   })
 
@@ -596,7 +616,11 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
 
       const { sessionId, files } = parsed.data
       const result = await ingestSessionFiles(sessionId, files)
-      if (!result.ok) return failure(result.message)
+      if (!result.ok) {
+        // UploadErrVars is a closed interface (no index signature); widen at the
+        // boundary so the renderer can interpolate vars generically.
+        return failure(result.message, result.fatiaoCode, result.vars as Record<string, string | number> | undefined)
+      }
       return success(result.value)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))

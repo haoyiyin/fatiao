@@ -3901,3 +3901,20 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   margin-left: 0;
   margin-inline-start: auto;
 }
+
+/* QA8 R5: bound the error-toast hover target to the visible pill.
+ * rc-notification pauses auto-dismiss while the cursor hovers the Notice div,
+ * and antd's message Notice spans the full window width — a cursor parked
+ * anywhere in the top strip froze the toast forever. pointer-events:none on the
+ * wrappers (hover passes through) + auto on the pill (deliberate hover still
+ * pauses, and the text stays selectable). */
+.ant-message,
+.ant-message-notice,
+.rc-notification,
+.rc-notification-notice {
+  pointer-events: none !important;
+}
+.ant-message-notice-content,
+.rc-notification-notice-content {
+  pointer-events: auto;
+}

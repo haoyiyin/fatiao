@@ -199,8 +199,52 @@ writeFileSync(join(TMP, 'scan.pdf'), buildPdf([], { withText: false }))
   await expectKbCode('pdf with no text layer throws E_KB_PARSE_FAILED', () => parseFile(join(TMP, 'scan.pdf')), KB_ERROR.KB_PARSE_FAILED)
 }
 
-// CID/CJK PDF: /ToUnicode CMap + Identity-H, extracted via extractPdf (a short
-// doc is below the sparse threshold, so it never reaches parseFile's text path).
+// R2: a short but real text layer must ingest — the old 200-char document
+// floor rejected it as a "scanned document".
+function buildMultiPagePdf(pageTexts) {
+  const S = (s) => Buffer.from(s, 'latin1')
+  const parts = [S('%PDF-1.4\n')]
+  const kids = pageTexts.map((_, i) => `${3 + i} 0 R`).join(' ')
+  parts.push(S(`1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n`))
+  parts.push(S(`2 0 obj\n<< /Type /Pages /Kids [${kids}] /Count ${pageTexts.length} >>\nendobj\n`))
+  const fontNum = 3 + pageTexts.length * 2
+  pageTexts.forEach((line, i) => {
+    const pageNum = 3 + i
+    const streamNum = 3 + pageTexts.length + i
+    parts.push(S(`${pageNum} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${fontNum} 0 R >> >> /Contents ${streamNum} 0 R >>\nendobj\n`))
+  })
+  pageTexts.forEach((line, i) => {
+    const streamNum = 3 + pageTexts.length + i
+    const comp = deflateSync(Buffer.from(`BT /F1 12 Tf 72 700 Td (${line}) Tj ET`, 'latin1'))
+    parts.push(S(`${streamNum} 0 obj\n<< /Length ${comp.length} /Filter /FlateDecode >>\nstream\n`))
+    parts.push(comp)
+    parts.push(S('\nendstream\nendobj\n'))
+  })
+  parts.push(S(`${fontNum} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n`))
+  parts.push(S(`trailer\n<< /Root 1 0 R /Size ${fontNum + 1} >>\n%%EOF\n`))
+  return Buffer.concat(parts)
+}
+writeFileSync(join(TMP, 'short.pdf'), buildPdf(['QA8 sample PDF page one']))
+writeFileSync(join(TMP, 'sparse2.pdf'), buildMultiPagePdf(['QA8 sample PDF page one', 'page two short note']))
+{
+  // (1) 23-char text PDF parses and its text is returned (mutation: the old
+  // PDF_SPARSE_PAGE_CHARS floor must no longer reject a non-empty doc).
+  let threw = null
+  let short = null
+  try { short = await parseFile(join(TMP, 'short.pdf')) } catch (err) { threw = err }
+  check('23-char text pdf ingests (old floor must not reject)', threw === null && short.text.includes('QA8 sample PDF page one'), threw ? `${threw.code}: ${threw.message}` : short.text)
+  // truly-empty message no longer claims extracted text was "little"
+  try { await parseFile(join(TMP, 'scan.pdf')); check('empty pdf throw message names the missing text layer', false, 'did not throw') }
+  catch (err) {
+    check('empty pdf throw message names the missing text layer', err.code === KB_ERROR.KB_PARSE_FAILED && /no extractable text found/.test(err.message), err.message)
+  }
+  // (4) sparse-page warning still emitted for a multi-page sparse doc
+  const multi = await parseFile(join(TMP, 'sparse2.pdf'))
+  check('multi-page sparse pdf ingests both pages', multi.text.includes('page one') && multi.text.includes('page two'), multi.text)
+  check('multi-page sparse pdf keeps the scan warning', multi.warnings.some((w) => /look like scans/.test(w)), JSON.stringify(multi.warnings))
+}
+
+// CID/CJK PDF: /ToUnicode CMap + Identity-H, exercised via extractPdf directly.
 {
   const cmap = '1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n2 beginbfchar\n<0001> <4F60>\n<0002> <597D>\nendbfchar\n1 beginbfrange\n<0003> <0005> <4E00>\nendbfrange'
   const content = 'BT /F1 24 Tf 72 700 Td <000100020003> Tj 0 -30 Td <0004> Tj ET'

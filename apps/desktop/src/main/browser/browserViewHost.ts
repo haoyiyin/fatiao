@@ -116,15 +116,27 @@ async function cdpEval(expression: string): Promise<unknown> {
 }
 
 async function cdpClick(selector: string): Promise<void> {
+  // Scroll the target into view FIRST: getBoundingClientRect returns rects far
+  // outside the viewport for below-fold elements, and Input.dispatchMouseEvent at
+  // those coordinates silently hits nothing (measured: a link at y=1802 in a
+  // 495px-tall embedded view never navigated; same click after scrollIntoView
+  // navigated). scrollIntoView({block:'center'}) then re-measure, so the click
+  // always lands on the element the caller named.
   const pos = await cdpEval(
-    `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`
+    `(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return null;
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`
   )
   if (!pos || typeof pos !== 'object') {
     throw new Error(`No element matching selector: ${selector}`)
   }
   const { x, y } = pos as { x: number; y: number }
-  await cdpSend('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
-  await cdpSend('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+  await cdpSend('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 })
+  await cdpSend('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 })
 }
 
 async function cdpType(text: string): Promise<void> {
