@@ -1,0 +1,55 @@
+// tools/vcRuntime.ts — Windows VC++ runtime provisioning for the host's native loads.
+//
+// WHY: @ff-labs/fff-node (file.search/file.grep) loads fff_c.dll, which imports
+// VCRUNTIME140.dll. A machine without the VC++ 2015-2022 redistributable fails
+// that native load with an opaque "The specified module could not be found.
+// (os error 126)" — measured on win-arm64 2026-10-10 (the x64 box had the runtime
+// in System32, the ARM64 box did not; fff_c.dll itself was present with the
+// correct architecture, and prepending the staged dir produced {ok:true}).
+// The knowledge pack already stages the official 4 DLLs at
+// resources/plugins/knowledge/vendor/msvc/<platform>/ and prepends that dir
+// inside its own worker (kb-node/vendor.cjs); the host prepends the same staged
+// dir once at boot so its fff load no longer depends on System32.
+//
+// node-pure (no electron import) so a plain-node selfcheck can drive it.
+
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+
+/** The 4 DLLs the VC++ 2015-2022 redistributable provides (the set kb-node stages). */
+export const MSVC_RUNTIME_DLLS = [
+  'msvcp140.dll',
+  'msvcp140_1.dll',
+  'vcruntime140.dll',
+  'vcruntime140_1.dll',
+] as const
+
+/** Candidate dirs holding the staged runtime, packaged location first. */
+export function vcRuntimeDirs(i: { dirname: string; resourcesPath?: string | undefined }): string[] {
+  const rel = join('plugins', 'knowledge', 'vendor', 'msvc', `${process.platform}-${process.arch}`)
+  const dirs: string[] = []
+  if (i.resourcesPath) dirs.push(join(i.resourcesPath, rel)) // packaged: <install>/resources/...
+  dirs.push(join(i.dirname, '..', '..', 'resources', rel)) // dev: out/main → apps/desktop/resources/...
+  return dirs
+}
+
+/** First candidate that holds ALL 4 DLLs, else null. */
+export function findMsvcRuntimeDir(dirs: string[], exists: (p: string) => boolean = existsSync): string | null {
+  for (const dir of dirs) {
+    if (MSVC_RUNTIME_DLLS.every((f) => exists(join(dir, f)))) return dir
+  }
+  return null
+}
+
+/** Prepend the staged runtime dir to PATH once (win32 only; no-op elsewhere). */
+export function installVcRuntimePath(dirs: string[], platform: NodeJS.Platform = process.platform): string | null {
+  if (platform !== 'win32') return null
+  const dir = findMsvcRuntimeDir(dirs)
+  if (!dir) return null
+  const cur = process.env['PATH'] ?? ''
+  if (!cur.split(';').includes(dir)) {
+    process.env['PATH'] = cur ? `${dir};${cur}` : dir
+    console.log(`[vcRuntime] PATH prepend ${dir}`)
+  }
+  return dir
+}

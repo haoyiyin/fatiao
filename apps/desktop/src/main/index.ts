@@ -17,6 +17,7 @@ import {
   writeWinPresentationMarker,
 } from './winPresentation'
 import { installAsarNativePathRewrite } from './tools/asarNativePath'
+import { installVcRuntimePath, vcRuntimeDirs } from './tools/vcRuntime'
 import { registerAutomationIpc } from './automationIpc'
 import { invokePluginService, emitHostLifecycle } from './plugins/hostBridge'
 import { registerKnowledgeTools, registerSkillTools, registerPluginTools } from './tools'
@@ -295,6 +296,14 @@ if (process.platform === 'darwin') {
 // `file` pack lazily loads fff-node (which only dlopens on first tool use).
 // Provable no-op in dev: no path here contains app.asar.
 installAsarNativePathRewrite()
+
+// VC++ runtime for the host's native loads: fff_c.dll imports VCRUNTIME140.dll,
+// and a machine without the redistributable fails file.search/file.grep with an
+// opaque "os error 126" (measured on an ARM64 Windows box, 2026-10-10). The
+// kb pack stages the official 4 DLLs under its vendor/msvc/<platform>/ dir;
+// prepend that dir once, before the lazy fff load on first tool use.
+// No-op on non-win32 and when the staged dir is absent (dev tree intact).
+installVcRuntimePath(vcRuntimeDirs({ dirname: __dirname, resourcesPath: process.resourcesPath }))
 
 // Single-instance lock: quit second instance, enter no-op mode.
 //
