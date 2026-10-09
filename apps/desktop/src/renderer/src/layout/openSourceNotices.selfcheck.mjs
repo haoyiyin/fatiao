@@ -74,6 +74,63 @@ ok(notices.includes('licenses/'), 'THIRD_PARTY_NOTICES documents the bundled not
   ok(/@open-slide\/cli/.test(os.note) && /@open-slide\/core/.test(os.note), 'the About note names the installed open-slide packages')
 }
 
+// Plugin-owned components must never reappear on the About page.
+{
+  const FORBIDDEN_PLUGIN_OWNED = ['onnxruntime-node', 'tokenizers', 'Knowledge pack audio codecs (vendored)', 'Knowledge pack model files']
+  for (const name of FORBIDDEN_PLUGIN_OWNED) {
+    ok(!names.includes(name), `plugin-owned component is not listed (${name})`)
+  }
+}
+
+// Host-only guard: every About entry must have a host-side reference (host = src/**,
+// package.json, scripts/**, THIRD_PARTY_NOTICES, or a payload the installer ships).
+// Plugin-owned OSS is out of About scope.
+{
+  const repoRoot = join(here, '../../../../../../')
+  const HOST_EVIDENCE = [
+    ['@mozilla/readability', 'apps/desktop/src/main/tools/webTools.ts', '@mozilla/readability'],
+    ['pdfjs-dist (PDF.js)', 'apps/desktop/src/renderer/src/output/pdf/PdfViewer.tsx', 'pdfjs-dist'],
+    ['linkedom', 'apps/desktop/src/main/artifact/exportFormats.ts', "require('linkedom')"],
+    ['Electron', 'apps/desktop/package.json', '"electron"'],
+    ['React', 'apps/desktop/package.json', '"react":'],
+    ['Ant Design', 'apps/desktop/package.json', '"antd":'],
+    ['@ant-design/icons', 'apps/desktop/package.json', '@ant-design/icons'],
+    ['Zod', 'apps/desktop/package.json', '"zod":'],
+    ['better-sqlite3', 'apps/desktop/src/main/plugins/hostBridge.ts', "'better-sqlite3'"],
+    ['koffi', 'apps/desktop/src/main/agent/sandbox/winJob.ts', "from 'koffi'"],
+    ['steamworks.js', 'apps/desktop/src/main/workshop/steamClient.ts', "'steamworks.js'"],
+    ['@earendil-works/pi-coding-agent', 'apps/desktop/package.json', '@earendil-works/pi-coding-agent'],
+    ['typebox', 'apps/desktop/src/main/agent/toolTypebox.ts', "from 'typebox'"],
+    ['jszip', 'apps/desktop/src/main/artifact/export.ts', "import('jszip')"],
+    ['@ff-labs/fff-node', 'apps/desktop/src/main/tools/fileSearch.ts', "'@ff-labs/fff-node'"],
+    ['exceljs', 'apps/desktop/src/main/artifact/officeHtmlSanitize.ts', "import('exceljs')"],
+    ['turndown', 'apps/desktop/src/main/tools/webTools.ts', "import('turndown')"],
+    ['react-markdown', 'apps/desktop/src/renderer/src/chat/Markdown.tsx', "from 'react-markdown'"],
+    ['remark-gfm', 'apps/desktop/src/renderer/src/chat/Markdown.tsx', "from 'remark-gfm'"],
+    ['@electron-toolkit/utils', 'apps/desktop/src/main/index.ts', "from '@electron-toolkit/utils'"],
+    ['DeepSeek Harness ui-slots (vendored)', 'apps/desktop/src/renderer/src/slots/vendor/index.ts', 'Vendored from deepseek-harness'],
+    ['@deepseek-ai/libreoffice-kit', 'apps/desktop/src/main/artifact/officeEngine.ts', 'libreoffice-kit'],
+    ['LibreOffice (bundled engine payload)', 'apps/desktop/scripts/stage-office-engine.mjs', 'LibreOffice'],
+    ['fontkit', 'THIRD_PARTY_NOTICES', 'fontkit'],
+    ['saxes', 'THIRD_PARTY_NOTICES', 'saxes'],
+    ['@swc/helpers', 'THIRD_PARTY_NOTICES', '@swc/helpers'],
+    ['tslib', 'THIRD_PARTY_NOTICES', 'tslib'],
+    ['LibreOffice engine kit runtime closure', 'apps/desktop/scripts/stage-office-engine.mjs', 'collectRuntimeClosure'],
+    ['open-slide', 'apps/desktop/src/main/artifact/tools.ts', '@open-slide/core'],
+  ]
+  const evidenceNames = new Set(HOST_EVIDENCE.map(([name]) => name))
+  for (const name of names) {
+    ok(evidenceNames.has(name), `host evidence covers About entry (${name})`)
+  }
+  for (const [name] of HOST_EVIDENCE) {
+    ok(names.includes(name), `host evidence row is not stale (${name})`)
+  }
+  for (const [name, file, needle] of HOST_EVIDENCE) {
+    const content = readFileSync(join(repoRoot, file), 'utf8')
+    ok(content.includes(needle), `host references ${name} (${file} contains ${JSON.stringify(needle)})`)
+  }
+}
+
 // 上限守卫：关于页是一屏清单，条目失控增长会挤掉其他设置项
 ok(OPEN_SOURCE_NOTICES.length <= 40, `notice list stays bounded (${OPEN_SOURCE_NOTICES.length} <= 40)`)
 
