@@ -16,8 +16,8 @@
 // Fixtures are mkdtemp(<tmp>/fatiao-stage-node-…), removed in a finally (repo convention).
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { existsSync, readFileSync, symlinkSync } from 'node:fs'
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -27,6 +27,7 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const STAGE = join(HERE, 'stage-node.mjs')
 const PLATFORMS = ['win32-x64', 'win32-arm64', 'darwin-arm64', 'linux-x64']
 const WIN_X64_SHA = '2b0ff57b049cda1bbcea2240eec20467018713c1efe1f7360c2681859b90ed71'
+const LINUX_X64_SHA = 'df450af89261115ef9f9e3830c3eeb2cc9213b63c720b1af623cb5dcbe2e02de'
 
 let failures = 0
 const ok = (msg) => console.log(`  ok   ${msg}`)
@@ -36,8 +37,13 @@ const fail = (msg) => {
 }
 const assert = (cond, msg) => (cond ? ok(msg) : fail(msg))
 
-function run(args) {
-  return spawnSync(process.execPath, [STAGE, ...args], { encoding: 'utf8' })
+function run(args, env = {}) {
+  return spawnSync(process.execPath, [STAGE, ...args], {
+    encoding: 'utf8',
+    // Fabricated trees hold fake binaries; the exec smoke would fail on them. It is
+    // exercised separately by the real staging path / real-machine verification.
+    env: { ...process.env, FATIAO_STAGE_SKIP_EXEC_SMOKE: '1', ...env },
+  })
 }
 
 async function sha256File(file) {
@@ -57,15 +63,25 @@ async function walkFiles(root, rel = '', out = []) {
   return out
 }
 
-/** Fabricate a minimal but verify-clean win32-x64 staged tree under <out>/win32-x64. */
+/** Fabricate a minimal but verify-clean staged tree under <out>/<platform>. */
 async function fabricate(out, platform = 'win32-x64') {
   const dir = join(out, platform)
   const nodeDir = join(dir, 'node')
   await mkdir(nodeDir, { recursive: true })
-  await writeFile(join(nodeDir, 'node.exe'), 'MZ fake node binary\n')
-  await writeFile(join(nodeDir, 'npm.cmd'), '@echo off\n')
-  await mkdir(join(nodeDir, 'node_modules', 'npm'), { recursive: true })
-  await writeFile(join(nodeDir, 'node_modules', 'npm', 'package.json'), '{"name":"npm"}\n')
+  if (platform.startsWith('win32-')) {
+    await writeFile(join(nodeDir, 'node.exe'), 'MZ fake node binary\n')
+    await writeFile(join(nodeDir, 'npm.cmd'), '@echo off\n')
+    await mkdir(join(nodeDir, 'node_modules', 'npm'), { recursive: true })
+    await writeFile(join(nodeDir, 'node_modules', 'npm', 'package.json'), '{"name":"npm"}\n')
+  } else {
+    // posix shape: bin/node + a RELATIVE bin/npm symlink (the exact shape the
+    // 2026-10-09 darwin rewrite broke), with the target inside the tree.
+    await mkdir(join(nodeDir, 'bin'), { recursive: true })
+    await mkdir(join(nodeDir, 'lib', 'node_modules', 'npm', 'bin'), { recursive: true })
+    await writeFile(join(nodeDir, 'bin', 'node'), '#!/bin/sh\necho fake\n')
+    await writeFile(join(nodeDir, 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'), '// fake npm')
+    await symlink('../lib/node_modules/npm/bin/npm-cli.js', join(nodeDir, 'bin', 'npm'))
+  }
   const rels = (await walkFiles(nodeDir)).sort()
   const files = {}
   for (const rel of rels) {
@@ -73,15 +89,18 @@ async function fabricate(out, platform = 'win32-x64') {
     files[rel] = { bytes: readFileSync(p).length, sha256: await sha256File(p) }
   }
   const tag = platform.replace(/^win32-/, 'win-')
+  const ext = platform.startsWith('win32') ? 'zip' : platform === 'linux-x64' ? 'tar.xz' : 'tar.gz'
+  const pins = { 'win32-x64': WIN_X64_SHA, 'linux-x64': LINUX_X64_SHA }
   const receipt = {
     schemaVersion: 1,
     script: 'stage-node.mjs',
     scriptVersion: 'selfcheck-fixture',
     platform,
     version: '22.23.3',
-    distFile: `node-v22.23.3-${tag}.${platform.startsWith('win32') ? 'zip' : 'tar.xz'}`,
-    // The verifier pins distSha256 to the table; only win32-x64's real pin is needed here.
-    distSha256: platform === 'win32-x64' ? WIN_X64_SHA : undefined,
+    distFile: `node-v22.23.3-${tag}.${ext}`,
+    // The verifier pins distSha256 to the table; only platforms whose pin exists here
+    // (win32-x64 in 4a–4e; linux-x64 in the symlink-audit cases) carry it.
+    distSha256: pins[platform],
     source: { kind: 'fixture', url: 'https://example.invalid/fixture' },
     stagedAt: new Date().toISOString(),
     fileCount: rels.length,
@@ -171,6 +190,37 @@ try {
   {
     const r = run([])
     assert(r.status !== 0 && /--platform/.test(`${r.stdout}${r.stderr}`), 'bare invocation asks for --platform')
+  }
+
+  // 5. posix symlink audit (2026-10-09 darwin bug: cp rewrote bin/npm to an absolute
+  //    path into the deleted staging temp dir → runnable node + dangling npm).
+  {
+    // 5a. clean posix tree w/ RELATIVE bin/npm symlink verifies
+    {
+      const out = join(work, 'posix-clean')
+      await fabricate(out, 'linux-x64')
+      const r = run(['--verify', '--platform', 'linux-x64', '--out', out])
+      assert(r.status === 0, `posix tree with relative bin/npm symlink verifies (exit ${r.status}: ${(r.stdout + r.stderr).trim().split('\n').pop()})`)
+    }
+    // 5b. absolute link (the rewrite) → fail with the symlink reason
+    {
+      const out = join(work, 'posix-abs')
+      const { nodeDir } = await fabricate(out, 'linux-x64')
+      await rm(join(nodeDir, 'bin', 'npm'))
+      await symlink('/private/tmp/fatiao-node-stage-DEAD/unpack/node-v22.23.3-darwin-arm64/lib/node_modules/npm/bin/npm-cli.js', join(nodeDir, 'bin', 'npm'))
+      const r = run(['--verify', '--platform', 'linux-x64', '--out', out])
+      assert(r.status !== 0, 'absolute bin/npm symlink fails --verify')
+      assert(/symlink/i.test(`${r.stdout}${r.stderr}`), 'absolute symlink is reported as a bad symlink')
+    }
+    // 5c. relative-but-dangling link → fail
+    {
+      const out = join(work, 'posix-dangling')
+      const { nodeDir } = await fabricate(out, 'linux-x64')
+      await rm(join(nodeDir, 'bin', 'npm'))
+      await symlink('../lib/node_modules/npm/bin/GONE.js', join(nodeDir, 'bin', 'npm'))
+      const r = run(['--verify', '--platform', 'linux-x64', '--out', out])
+      assert(r.status !== 0, 'dangling relative bin/npm symlink fails --verify')
+    }
   }
 } finally {
   await rm(work, { recursive: true, force: true })

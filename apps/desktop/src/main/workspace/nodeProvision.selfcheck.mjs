@@ -126,10 +126,11 @@ const run = (d) => provisionNode(d.deps)
 // ── 3) already installed → skip, no download/extract ────────────────────────
 {
   const nodePath = managedNodePaths(ROOT, 'win32').nodePath
+  const npmPath = managedNodePaths(ROOT, 'win32').npmPath
   const { deps, calls } = okDeps({
     platform: 'win32',
     deps: { userData: undefined },
-    files: [nodePath],
+    files: [nodePath, npmPath],
   })
   // resolveProvisionRoot without userData uses APPDATA; force ROOT via env override
   deps.env = { FATIAO_NODE_PROVISION_DIR: ROOT }
@@ -252,8 +253,10 @@ const run = (d) => provisionNode(d.deps)
 {
   const winRoot = resolveProvisionRoot({ platform: 'win32', env: { APPDATA: 'C:\\Users\\u\\AppData\\Roaming' } })
   check('9 win32 root is %APPDATA%/Fatiao/toolchain', winRoot.replace(/\\/g, '/').endsWith('AppData/Roaming/Fatiao/toolchain'))
-  const posixRoot = resolveProvisionRoot({ platform: 'darwin', env: { HOME: '/Users/u' } })
-  check('9 posix root is ~/.config/Fatiao/toolchain', posixRoot === '/Users/u/.config/Fatiao/toolchain')
+  const darwinRoot = resolveProvisionRoot({ platform: 'darwin', env: { HOME: '/Users/u' } })
+  check('9 darwin root is ~/Library/Application Support/Fatiao/toolchain', darwinRoot === '/Users/u/Library/Application Support/Fatiao/toolchain')
+  neg('9 darwin must NOT use ~/.config', darwinRoot === '/Users/u/.config/Fatiao/toolchain')
+  check('9 linux root is ~/.config/Fatiao/toolchain', resolveProvisionRoot({ platform: 'linux', env: { HOME: '/home/u' } }) === '/home/u/.config/Fatiao/toolchain')
   const over = resolveProvisionRoot({ platform: 'win32', env: { FATIAO_NODE_PROVISION_DIR: 'D:\\np' } })
   check('9 env override wins', over === 'D:\\np')
   const ud = resolveProvisionRoot({ platform: 'win32', userData: 'C:\\UD' })
@@ -319,11 +322,13 @@ const run = (d) => provisionNode(d.deps)
   {
     const calls = { downloads: [], copies: [] }
     const nodePath = managedNodePaths(ROOT, 'win32').nodePath
+    const npmPath = managedNodePaths(ROOT, 'win32').npmPath
+    const present = new Set() // "not installed yet": the copy materialises the tree
     const deps = {
       platform: 'win32',
       arch: 'x64',
       env: { FATIAO_NODE_PROVISION_DIR: ROOT },
-      existsSync: (p) => p === nodePath, // "verify" is faked below; only nodePath existence matters to skip-check
+      existsSync: (p) => present.has(p),
       download: async (url) => {
         calls.downloads.push(url)
         return true
@@ -339,10 +344,10 @@ const run = (d) => provisionNode(d.deps)
       resolveBundledDir: () => '/stage/toolchain/win32-x64',
       copyTree: (src, dest) => {
         calls.copies.push([src, dest])
+        present.add(nodePath)
+        present.add(npmPath)
       },
     }
-    // force the "not installed yet" branch: existsSync says nodePath absent until copy
-    deps.existsSync = () => false
     const r = await provisionNode(deps)
     check('13a bundled → ok', r.ok === true)
     check('13a bundled → skipped=false (fresh copy, not a no-op)', r.ok && r.skipped === false)
@@ -437,7 +442,12 @@ const run = (d) => provisionNode(d.deps)
       env: {},
       cwd: '/repo/apps/desktop/out/main',
       moduleDir: '/repo/apps/desktop/out/main',
-      existsSync: (p) => norm(p) === norm(managedNodePaths('/repo/apps/desktop/resources/toolchain/linux-x64', 'linux').nodePath),
+      // posix stage views require BOTH binaries present (see 13g for the refusal case)
+      existsSync: (p) =>
+        [
+          norm(managedNodePaths('/repo/apps/desktop/resources/toolchain/linux-x64', 'linux').nodePath),
+          norm(managedNodePaths('/repo/apps/desktop/resources/toolchain/linux-x64', 'linux').npmPath),
+        ].includes(norm(p)),
     })
     check('13d repo walk finds apps/desktop/resources/toolchain/<id>', norm(viaWalk) === norm('/repo/apps/desktop/resources/toolchain/linux-x64'))
     check('13d bundledPlatformId maps arm64 through', bundledPlatformId('win32', 'arm64') === 'win32-arm64')
@@ -469,6 +479,64 @@ const run = (d) => provisionNode(d.deps)
       JSON.stringify(calls.copies[0]),
     )
     neg('13e posix must NOT copy the bin/ dir as top level', calls.copies[0]?.[1]?.endsWith('/node/bin'))
+  }
+
+  // 13f. node runs but npm dangles (rewritten absolute symlink — 2026-10-09 darwin-arm64):
+  //      the install is NOT skipped; tier [0] recopies and heals it.
+  {
+    const nodePath = managedNodePaths(ROOT, 'linux').nodePath
+    const npmPath = managedNodePaths(ROOT, 'linux').npmPath
+    const present = new Set([nodePath]) // node present; npm missing (its link died)
+    const calls = { copies: [], downloads: [] }
+    const deps = {
+      platform: 'linux',
+      arch: 'x64',
+      env: { FATIAO_NODE_PROVISION_DIR: ROOT },
+      existsSync: (p) => present.has(p),
+      download: async (url) => {
+        calls.downloads.push(url)
+        return true
+      },
+      extract: () => true,
+      verify: () => ({ ok: true, version: 'v22.23.3' }),
+      removePath: () => {},
+      moveDir: () => {},
+      mkdir: () => {},
+      resolveBundledDir: () => '/stage/toolchain/linux-x64',
+      copyTree: (src, dest) => {
+        calls.copies.push([src, dest])
+        present.add(npmPath) // the recopy restores the whole tree, npm included
+      },
+    }
+    const r = await provisionNode(deps)
+    check('13f npm-dangling install → NOT skipped (repaired)', r.ok === true && r.skipped === false)
+    check('13f npm-dangling install → tier[0] recopy ran', calls.copies.length === 1)
+    check('13f npm-dangling install → zero downloads (bundle heals it)', calls.downloads.length === 0)
+    neg('13f must NOT trust node-only presence', r.ok === true && r.skipped === true)
+  }
+
+  // 13g. resolveBundledToolchainDir refuses a posix stage whose npm link is dead — the
+  //      caller must fall through to download instead of publishing a half-broken tree.
+  {
+    const norm = (p) => (p || '').replace(/\\\\/g, '/')
+    const staged = '/rp/toolchain/linux-x64'
+    const nodeOnly = resolveBundledToolchainDir({
+      platform: 'linux',
+      arch: 'x64',
+      env: {},
+      resourcesPath: '/rp',
+      existsSync: (p) => norm(p) === norm(managedNodePaths(staged, 'linux').nodePath),
+    })
+    check('13g dead-npm posix stage → undefined (falls to download)', nodeOnly === undefined)
+    const both = resolveBundledToolchainDir({
+      platform: 'linux',
+      arch: 'x64',
+      env: {},
+      resourcesPath: '/rp',
+      existsSync: (p) => [norm(managedNodePaths(staged, 'linux').nodePath), norm(managedNodePaths(staged, 'linux').npmPath)].includes(norm(p)),
+    })
+    check('13g healthy posix stage still resolves', norm(both) === norm(staged))
+    neg('13g must NOT resolve a node-only posix stage', norm(nodeOnly) === norm(staged))
   }
 }
 

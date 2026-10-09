@@ -25,8 +25,8 @@
 // Exit 0 = every declared payload is present, 1 = something is missing.
 
 import { createHash } from 'node:crypto'
-import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, statSync } from 'node:fs'
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { checkEngineHelper } from './lib/payloadExecBits.mjs'
 
@@ -298,6 +298,39 @@ async function checkOffice(platform) {
 }
 
 /**
+ * Symlink audit for a staged tree: every link must be RELATIVE, inside the tree, and
+ * resolve. The 2026-10-09 darwin bug shipped bin/npm|npx|corepack rewritten to absolute
+ * paths into the (deleted) build temp dir — node ran, npm dangled, and the workspace probe
+ * said npm-missing forever. Windows payloads have no links; callers skip them.
+ */
+function badSymlinks(root, rel = '', out = []) {
+  for (const e of readdirSync(join(root, rel), { withFileTypes: true })) {
+    const r = rel ? `${rel}/${e.name}` : e.name
+    const p = join(root, r)
+    if (e.isSymbolicLink()) {
+      let target
+      try {
+        target = readlinkSync(p)
+      } catch {
+        out.push(`${r}: unreadable link`)
+        continue
+      }
+      if (isAbsolute(target)) {
+        out.push(`${r}: absolute → ${target}`)
+        continue
+      }
+      const resolved = resolve(dirname(p), target)
+      const inside = resolved === root || resolved.startsWith(root.endsWith(sep) ? root : root + sep)
+      if (!inside) out.push(`${r}: escapes tree → ${target}`)
+      else if (!existsSync(resolved)) out.push(`${r}: dangling → ${target}`)
+    } else if (e.isDirectory()) {
+      badSymlinks(root, r, out)
+    }
+  }
+  return out
+}
+
+/**
  * Managed-Node toolchain gate: `<resources>/toolchain/<platform>/` must hold a staged,
  * receipt-verified `node/` tree, or packaging stops. The runtime (nodeProvision.ts)
  * copies this tree into `<userData>/toolchain` when the slides workspace opens on a
@@ -332,6 +365,11 @@ async function checkToolchain(platform) {
     } else {
       if (!existsSync(join(nodeDir, 'bin', 'node'))) problems.push('payload missing node/bin/node')
       if (!existsSync(join(nodeDir, 'bin', 'npm'))) problems.push('payload missing node/bin/npm')
+      // Symlink audit (posix): the 2026-10-09 darwin bug shipped bin/npm|npx|corepack as
+      // ABSOLUTE links into the deleted build temp dir — node ran, npm dangled. A payload
+      // with a bad link must never ship.
+      const bad = badSymlinks(nodeDir)
+      if (bad.length) problems.push(`${bad.length} bad symlink(s): ${bad.slice(0, 3).join('; ')}`)
     }
   }
   if (receipt) {

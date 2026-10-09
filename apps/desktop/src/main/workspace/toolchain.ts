@@ -167,9 +167,10 @@ export function probeToolchain(
       }
     }
     // Host-managed provision (nodeProvision.ts): win32 `%APPDATA%\Fatiao\toolchain\node`,
-    // posix `~/.config/Fatiao/toolchain/node/bin`. Last resort before giving up — the host
-    // publishes FATIAO_NODE_PATH anyway, but the probe must also find a provisioned node
-    // from a fresh process that never saw the export.
+    // darwin `<home>/Library/Application Support/Fatiao/toolchain/node/bin` (the app's
+    // real userData; `~/.config` is NOT where mac writes), linux `~/.config/...`. Last
+    // resort before giving up — the host publishes FATIAO_NODE_PATH anyway, but the probe
+    // must also find a provisioned node from a fresh process that never saw the export.
     try {
       const root = resolveProvisionRoot({ platform, env })
       const managed = managedNodePaths(root, platform)

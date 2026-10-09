@@ -10,7 +10,9 @@
  * Fix: the host provisions its own node OUTSIDE the sandbox (user data dir), verifies it,
  * and exports FATIAO_NODE_PATH / FATIAO_NPM_PATH (+ PATH prepend) so both the probe and
  * the sandboxed worker see it. The workspace open path calls `ensureProvisionedNode()`
- * when the probe reports `node-missing` / `node-too-old`, then re-probes.
+ * when the probe reports `node-missing` / `node-too-old` / `npm-missing` (the last one
+ * heals installs whose node survived but whose `bin/npm` symlink was rewritten to a dead
+ * absolute path by the old stage copy — 2026-10-09 darwin-arm64), then re-probes.
  *
  * Structure: pure core (importable by a plain-node selfcheck — no static electron import)
  * + thin async shell (`ensureProvisionedNode`) that resolves `userData` via dynamic
@@ -94,14 +96,24 @@ export function resolveBundledToolchainDir(opts: {
   const platform = opts.platform ?? process.platform
   const arch = opts.arch ?? process.arch
   const id = bundledPlatformId(platform, arch)
+  // A staged payload whose `node` runs but whose `npm` is unreachable (its link was
+  // rewritten absolute into a deleted temp dir) is the 2026-10-09 darwin-arm64 failure:
+  // it must be refused here so the caller falls through to download/repair — never
+  // published as a working install.
+  const usableStage = (dir: string): boolean => {
+    const managed = managedNodePaths(dir, platform)
+    if (!exists(managed.nodePath)) return false
+    if (platform !== 'win32' && !exists(managed.npmPath)) return false
+    return true
+  }
   const stageView = (base: string | undefined): string | undefined => {
     if (!base) return undefined
     const dir = join(base, 'toolchain', id)
-    return exists(managedNodePaths(dir, platform).nodePath) ? dir : undefined
+    return usableStage(dir) ? dir : undefined
   }
 
   const override = env[BUNDLED_DIR_ENV]?.trim()
-  if (override) return exists(managedNodePaths(override, platform).nodePath) ? override : undefined
+  if (override) return usableStage(override) ? override : undefined
 
   const direct = stageView(
     opts.resourcesPath ?? (typeof process.resourcesPath === 'string' ? process.resourcesPath : undefined),
@@ -153,7 +165,8 @@ export function provisionTimeoutMs(env?: NodeJS.ProcessEnv): number {
 }
 
 /**
- * Provision root: `<userData>/toolchain` on win32, `~/.config/Fatiao/toolchain` on posix.
+ * Provision root: `<userData>/toolchain` on win32 AND darwin (Electron's appData is
+ * ~/Library/Application Support there), `~/.config/Fatiao/toolchain` on other posix.
  * `FATIAO_NODE_PROVISION_DIR` wins over everything. Pure/sync: pass `userData`
  * (the async shell resolves it from electron); without it fall back to
  * APPDATA/HOME-derived defaults so the probe stays testable.
@@ -192,6 +205,11 @@ export function resolveProvisionRoot(opts: {
     return joinFor(platform, homedir(), 'AppData', 'Roaming', 'Fatiao', 'toolchain')
   }
   const home = env.HOME?.trim() || homedir()
+  // darwin: Electron's appData is ~/Library/Application Support (NOT ~/.config), and the
+  // provision root is <userData>/toolchain there. A darwin fallback of ~/.config would point
+  // at a tree the provisioner never writes, so a fresh process could not see a provisioned
+  // node (2026-10-09 darwin-arm64 真机 — probe/keychain-free paths only get this fallback).
+  if (platform === 'darwin') return joinFor(platform, home, 'Library', 'Application Support', 'Fatiao', 'toolchain')
   return joinFor(platform, home, '.config', 'Fatiao', 'toolchain')
 }
 
@@ -314,6 +332,16 @@ export async function provisionNode(deps: ProvisionDeps = {}): Promise<Provision
   const { nodePath, npmPath, nodeDir } = managedNodePaths(provisionRoot, platform)
   const timeoutMs = provisionTimeoutMs(env)
 
+  // Both binaries must be reachable: a `node` that runs while `npm` dangles (a rewritten
+  // absolute symlink) is the exact broken state this gate must catch and repair, not skip.
+  const usable = (): boolean => {
+    try {
+      return exists(nodePath) && exists(npmPath)
+    } catch {
+      return false
+    }
+  }
+
   const currentOk = (() => {
     try {
       return exists(nodePath) ? verify(nodePath) : { ok: false as const }
@@ -321,7 +349,7 @@ export async function provisionNode(deps: ProvisionDeps = {}): Promise<Provision
       return { ok: false as const }
     }
   })()
-  if (currentOk.ok) {
+  if (currentOk.ok && usable()) {
     return {
       ok: true,
       nodePath,
@@ -344,7 +372,12 @@ export async function provisionNode(deps: ProvisionDeps = {}): Promise<Provision
   const copyTree =
     deps.copyTree ??
     ((src: string, dest: string) => {
-      cpSync(src, dest, { recursive: true, force: true })
+      // verbatimSymlinks: the posix dist's bin/npm|npx|corepack are RELATIVE symlinks into the
+      // same tree. cpSync's default rewrites them to absolute paths into the source (the app
+      // bundle — or, for a tree staged by an older stage-node.mjs, a deleted temp dir), so the
+      // copied npm dangles while node itself runs; the workspace then reports npm-missing on a
+      // machine whose node is fine. Keep the link text verbatim (2026-10-09 darwin-arm64 真机).
+      cpSync(src, dest, { recursive: true, force: true, verbatimSymlinks: true })
     })
   if (resolveBundledDir) {
     let bundledDir: string | undefined
@@ -362,7 +395,7 @@ export async function provisionNode(deps: ProvisionDeps = {}): Promise<Provision
         removePath(dstRoot)
         copyTree(srcRoot, dstRoot)
         const bundledVerified = verify(nodePath)
-        if (bundledVerified.ok) {
+        if (bundledVerified.ok && usable()) {
           return {
             ok: true,
             nodePath,

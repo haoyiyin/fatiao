@@ -19,7 +19,8 @@
 > - 缺 node 时技能里任何 `.mjs` 脚本（scaffold / doctor 等）都跑不起来——先把 node 装好，再谈脚本。
 >
 > **正确动作：提示用户点「重试」——宿主会自动把 node 装到它自己的工具链目录
-> （`%APPDATA%\Fatiao\toolchain` / `~/.config/Fatiao/toolchain`），装好后重跑探测即可继续。**
+> （`%APPDATA%\Fatiao\toolchain` / macOS `~/Library/Application Support/Fatiao/toolchain` / Linux `~/.config/Fatiao/toolchain`），
+> 装好后重跑探测即可继续。**
 > 如用户执意手动装：官方 zip 必须按 `%PROCESSOR_ARCHITECTURE%` 选 `arm64`/`x64`，
 > 解压到会话目录后**只能本会话用**（宿主探针搜不到会话目录，下次打开仍要重装）。
 

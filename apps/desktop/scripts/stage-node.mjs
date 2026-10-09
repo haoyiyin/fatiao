@@ -34,11 +34,11 @@
 // very end — a failed run never leaves a half-staged payload.
 
 import { createHash } from 'node:crypto'
-import { createReadStream, existsSync } from 'node:fs'
+import { createReadStream, existsSync, readlinkSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const SCRIPT_VERSION = '1.0.0'
@@ -127,6 +127,78 @@ function tarExtract(archive, dir) {
   throw new Error(`extract failed (${archive.split('/').pop()}): ${attempts.join(' | ')}`)
 }
 
+/**
+ * Symlink audit: every link in the staged tree must be RELATIVE, stay inside the tree, and
+ * resolve. The posix dist's bin/npm|npx|corepack are relative links; the 2026-10-09
+ * darwin-arm64 bug was exactly a rewritten absolute link into the build temp dir (dangling
+ * after staging) — the runtime probe then reported npm-missing forever. Absolute/escaping/
+ * dangling links fail here so a broken payload can never be published or shipped.
+ */
+async function findBadSymlinks(root, rel = '', out = []) {
+  for (const e of await readdir(join(root, rel), { withFileTypes: true })) {
+    const r = rel ? `${rel}/${e.name}` : e.name
+    const p = join(root, r)
+    if (e.isSymbolicLink()) {
+      let target
+      try {
+        target = readlinkSync(p)
+      } catch {
+        out.push(`${r}: unreadable link`)
+        continue
+      }
+      if (isAbsolute(target)) {
+        out.push(`${r}: absolute → ${target}`)
+        continue
+      }
+      const resolved = resolve(dirname(p), target)
+      if (relative(resolve(root), resolved).startsWith('..')) {
+        out.push(`${r}: escapes tree → ${target}`)
+        continue
+      }
+      if (!existsSync(resolved)) out.push(`${r}: dangling → ${target}`)
+    } else if (e.isDirectory()) {
+      await findBadSymlinks(root, r, out)
+    }
+  }
+  return out
+}
+
+/** Staged payload runs only where the host OS matches the target OS class. */
+function hostCanExec(platform) {
+  const host = process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux'
+  return host === platform.split('-')[0]
+}
+
+/** Exec smoke: prove the staged node — and, posix, npm THROUGH ITS SYMLINK — actually runs. */
+function execSmoke(platform, nodeDir, problems, facts) {
+  const nodeBin = isWin(platform) ? join(nodeDir, 'node.exe') : join(nodeDir, 'bin', 'node')
+  try {
+    const r = spawnSync(nodeBin, ['-v'], { encoding: 'utf8', timeout: 30_000 })
+    const v = (r.stdout || '').trim()
+    if (r.status !== 0 || !/^v\d+\./.test(v)) {
+      problems.push(`exec smoke: node did not run (status=${r.status}${r.error ? `, ${r.error.message}` : ''}, ${(r.stderr || '').trim().slice(0, 120)})`)
+      return
+    }
+    facts.push(`exec smoke: node ${v}`)
+    if (isWin(platform)) return
+    // The exact 2026-10-09 bug shape: node fine, npm a rewritten absolute link → dangles.
+    const npmBin = join(nodeDir, 'bin', 'npm')
+    const rr = spawnSync(npmBin, ['-v'], {
+      encoding: 'utf8',
+      timeout: 60_000,
+      env: { ...process.env, PATH: `${join(nodeDir, 'bin')}:${process.env.PATH ?? ''}` },
+    })
+    const nv = (rr.stdout || '').trim()
+    if (rr.status !== 0 || !/^\d+\.\d+\./.test(nv)) {
+      problems.push(`exec smoke: npm did not run through its symlink (status=${rr.status}${rr.error ? `, ${rr.error.message}` : ''}, ${(rr.stderr || '').trim().slice(0, 120)})`)
+    } else {
+      facts.push(`exec smoke: npm ${nv}`)
+    }
+  } catch (e) {
+    problems.push(`exec smoke threw: ${e.message}`)
+  }
+}
+
 async function verifyStaged(platform, dir) {
   const problems = []
   const facts = []
@@ -151,6 +223,17 @@ async function verifyStaged(platform, dir) {
     } else {
       if (!existsSync(join(nodeDir, 'bin', 'node'))) problems.push('payload missing node/bin/node')
       if (!existsSync(join(nodeDir, 'bin', 'npm'))) problems.push('payload missing node/bin/npm')
+    }
+    // Symlink audit: posix dists carry relative bin links; an absolute/escaping/dangling
+    // link is the rewritten-by-cp failure the 2026-10-09 darwin bug shipped. Windows zips
+    // have no links, so the audit is posix-only.
+    if (!isWin(platform)) {
+      const badLinks = await findBadSymlinks(nodeDir)
+      if (badLinks.length) problems.push(`${badLinks.length} bad symlink(s): ${badLinks.slice(0, 3).join('; ')}`)
+    }
+    // Exec smoke on host-platform payloads (skipped via env in portable selfchecks).
+    if (hostCanExec(platform) && process.env.FATIAO_STAGE_SKIP_EXEC_SMOKE !== '1') {
+      execSmoke(platform, nodeDir, problems, facts)
     }
   }
   if (receipt) {
@@ -242,7 +325,12 @@ async function stage({ platform, out, fresh }) {
     if (tops.length !== 1) throw new Error(`expected one node-v${NODE_VERSION}-* top dir, found ${tops.length}`)
     const nodeDst = join(buildDir, 'node')
     await mkdir(nodeDst, { recursive: true })
-    await cp(join(unpack, tops[0]), nodeDst, { recursive: true, force: true })
+    // verbatimSymlinks: posix dists carry bin/npm|npx|corepack as RELATIVE links into their own
+    // tree (bin/npm -> ../lib/node_modules/npm/bin/npm-cli.js). The default cp rewrites the link
+    // TEXT to an absolute path into the (soon deleted) staging temp dir — 2026-10-09 darwin-arm64:
+    // the shipped payload then had a runnable node and a dangling npm, so the workspace probe said
+    // npm-missing on a healthy machine. Keep link text verbatim; verifyStaged audits it below.
+    await cp(join(unpack, tops[0]), nodeDst, { recursive: true, force: true, verbatimSymlinks: true })
 
     const rels = await walkFiles(nodeDst)
     if (!rels.length) throw new Error('extracted payload is empty')

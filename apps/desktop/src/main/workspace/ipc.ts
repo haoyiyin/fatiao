@@ -448,12 +448,14 @@ export async function openWorkspace(
   }
 
   // (3) probe FIRST — never spawn on a missing toolchain. On a provisionable
-  //     platform with node-missing/node-too-old, try the host-managed install once
-  //     (nodeProvision.ts) and re-probe before failing. The panel copy stays brand-free.
+  //     platform with node-missing/node-too-old/npm-missing, try the host-managed
+  //     install once (nodeProvision.ts) and re-probe before failing. The last reason
+  //     heals installs where node runs but npm went dangling (a symlink rewritten to
+  //     a dead absolute path by the old stage copy). The panel copy stays brand-free.
   let probe = probeToolchain(defaultProbeDeps())
   if (
     !probe.ok &&
-    (probe.reason === 'node-missing' || probe.reason === 'node-too-old') &&
+    (probe.reason === 'node-missing' || probe.reason === 'node-too-old' || probe.reason === 'npm-missing') &&
     provisionSupported(process.platform)
   ) {
     sendState({ sessionId, root, status: 'starting', restarts: 0, ...(tabByKey.get(key) ? { tabId: tabByKey.get(key) as string } : {}) })
