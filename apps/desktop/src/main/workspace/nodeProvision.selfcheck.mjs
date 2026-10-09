@@ -518,7 +518,7 @@ const run = (d) => provisionNode(d.deps)
   // 13g. resolveBundledToolchainDir refuses a posix stage whose npm link is dead — the
   //      caller must fall through to download instead of publishing a half-broken tree.
   {
-    const norm = (p) => (p || '').replace(/\\\\/g, '/')
+    const norm = (p) => (p || '').replace(/\\/g, '/')
     const staged = '/rp/toolchain/linux-x64'
     const nodeOnly = resolveBundledToolchainDir({
       platform: 'linux',
