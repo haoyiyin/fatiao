@@ -17,6 +17,7 @@ import {
   goForwardTab,
   reload,
   reloadTab,
+  reassertTabVisibility,
   stop,
   stopTab,
   getState,
@@ -143,6 +144,21 @@ async function cdpType(text: string): Promise<void> {
   await cdpSend('Input.insertText', { text })
 }
 
+// QA9 R1 fail-loud probe: read document.visibilityState through the SAME CDP
+// session the click/type path already holds (caller must be inside
+// withDebuggerLock). Returns 'visible' | 'hidden' | 'unknown' (unknown = eval
+// failed; callers treat it as pass-through, never as a deny).
+async function pageVisibility(): Promise<'visible' | 'hidden' | 'unknown'> {
+  try {
+    const v = await cdpEval(`document.visibilityState`)
+    if (v === 'visible') return 'visible'
+    if (v === 'hidden') return 'hidden'
+    return 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+
 async function cdpScreenshot(filePath: string): Promise<void> {
   const res = await cdpSend<{ data?: string }>('Page.captureScreenshot', {
     format: 'png',
@@ -203,9 +219,11 @@ export const browserViewHost = {
   goForwardTab,
   reload,
   reloadTab,
+  reassertTabVisibility,
   stop,
   stopTab,
   getState,
+  pageVisibility,
   ensureDebugger,
   detachDebugger,
   cdpSend,

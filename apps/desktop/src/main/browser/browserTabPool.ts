@@ -34,6 +34,7 @@ type TabEntry = {
   title: string
   loading: boolean
   approvedUrls: Set<string> // cap 16 FIFO
+  lastBounds: BrowserBounds | null // last non-zero bounds, for post-reload re-assert
 }
 
 // ── Pool state ──
@@ -240,6 +241,7 @@ export function createTab(url?: string): { ok: true; tabId: string; state: Brows
     title: '',
     loading: false,
     approvedUrls: new Set<string>(),
+    lastBounds: null,
   }
 
   wireEvents(entry)
@@ -506,6 +508,7 @@ export function setBoundsTab(tabId: string, rect: BrowserBounds): BrowserState {
   }
   entry.view.setBounds(rect)
   entry.attached = true
+  entry.lastBounds = { ...rect }
   visibleTabId = tabId
   activeTabId = tabId // showing focuses
   broadcast(tabId)
@@ -565,9 +568,44 @@ export function goForwardTab(tabId: string): void {
   if (wc && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward()
 }
 
+// QA9 R1 heal: on some platforms (observed x64-win) the WebContentsView surface
+// stays marked hidden after reload and Input dispatch silently no-ops while CDP
+// eval still works. `reload()` alone never re-asserts visibility, and
+// Page.bringToFront / re-navigate do not recover it — only a fresh view does.
+// So after every reload, once the new page finishes loading, re-assert this
+// tab's attach + bounds (same tabId, history untouched — no view recreate, so
+// back/forward keep working). If the surface is a dead frame sink this cannot
+// revive, the click/type fail-loud guard (E_BROWSER_PAGE_NOT_VISIBLE) is the net.
+export function reassertTabVisibility(tabId: string): void {
+  const entry = tabs.get(tabId)
+  const w = getWindowFn?.() ?? win
+  if (!entry || !entry.attached || !entry.lastBounds || !w || w.isDestroyed()) return
+  try {
+    w.contentView.removeChildView(entry.view)
+  } catch {
+    // ignore — may already be detached
+  }
+  try {
+    w.contentView.addChildView(entry.view)
+    entry.view.setBounds(entry.lastBounds)
+  } catch {
+    // ignore — window may already be tearing down
+  }
+}
+
 export function reloadTab(tabId: string): void {
   const entry = tabs.get(tabId)
-  entry?.view.webContents.reload()
+  if (!entry) return
+  const wc = entry.view.webContents
+  // One-shot: re-assert attach + bounds after the reloaded page lands.
+  // `once` so repeated reloads never stack listeners; the guard inside
+  // reassertTabVisibility no-ops when the tab detached/died meanwhile.
+  try {
+    wc.once('did-finish-load', () => reassertTabVisibility(tabId))
+  } catch {
+    // ignore — reload proceeds regardless
+  }
+  wc.reload()
 }
 
 export function stopTab(tabId: string): void {

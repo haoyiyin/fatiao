@@ -435,6 +435,25 @@ async function screenshot(args: unknown): Promise<Observation> {
   return { ok: true, value: { path: png, relative: relative(cwd, png) } }
 }
 
+// QA9 R1 fail-loud: after a reload the page can be stuck hidden (visibilityState
+// 'hidden') while Input dispatch silently no-ops. Probe visibility inside the
+// same CDP lock; on 'hidden', retry the heal once (re-assert attach + bounds)
+// and re-probe. Still hidden → fail LOUD with a stable fatiaoCode instead of
+// returning ok:true for a click/type the page never receives. 'unknown' (eval
+// failed) passes through — never deny on a probe miss.
+async function ensurePageVisible(): Promise<{ ok: true } | { ok: false; message: string; fatiaoCode: string }> {
+  const first = await browserViewHost.pageVisibility()
+  if (first !== 'hidden') return { ok: true }
+  browserViewHost.reassertTabVisibility(browserViewHost.getActiveTabId() ?? '')
+  const second = await browserViewHost.pageVisibility()
+  if (second !== 'hidden') return { ok: true }
+  return {
+    ok: false,
+    message: 'Browser page is not visible (hidden after reload?) — re-open the page and retry',
+    fatiaoCode: 'E_BROWSER_PAGE_NOT_VISIBLE',
+  }
+}
+
 async function click(args: unknown): Promise<Observation> {
   const { selector } = args as { selector: string }
   const { tabId } = ensureBrowser()
@@ -442,12 +461,19 @@ async function click(args: unknown): Promise<Observation> {
   // issues cdpEval, so calling it outside the lock hits a detached debugger
   // ("Debugger not attached").
   const gated = await withDebugger(async () => {
+    const vis = await ensurePageVisible()
+    if (!vis.ok) return vis
     const fresh = await assertRefUnchanged(tabId, selector)
     if (!fresh.ok) return fresh
     await browserViewHost.cdpClick(selector)
     return { ok: true as const }
   })
-  if (!gated.ok) return { ok: false, message: (gated as { message: string }).message }
+  if (!gated.ok) {
+    const g = gated as { message: string; fatiaoCode?: string }
+    return g.fatiaoCode
+      ? { ok: false, message: g.message, fatiaoCode: g.fatiaoCode }
+      : { ok: false, message: g.message }
+  }
   return { ok: true, value: browserViewHost.getState() }
 }
 
@@ -457,6 +483,8 @@ async function typeText(args: unknown): Promise<Observation> {
   // Same single-lock rule as click: ref-check, focus eval, and typing all run
   // inside one withDebugger section ending in detach.
   const gated = await withDebugger(async () => {
+    const vis = await ensurePageVisible()
+    if (!vis.ok) return vis
     if (selector) {
       const fresh = await assertRefUnchanged(tabId, selector)
       if (!fresh.ok) return fresh
@@ -467,7 +495,12 @@ async function typeText(args: unknown): Promise<Observation> {
     await browserViewHost.cdpType(text)
     return { ok: true as const }
   })
-  if (!gated.ok) return { ok: false, message: (gated as { message: string }).message }
+  if (!gated.ok) {
+    const g = gated as { message: string; fatiaoCode?: string }
+    return g.fatiaoCode
+      ? { ok: false, message: g.message, fatiaoCode: g.fatiaoCode }
+      : { ok: false, message: g.message }
+  }
   return { ok: true, value: browserViewHost.getState() }
 }
 
