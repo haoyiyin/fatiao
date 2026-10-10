@@ -144,6 +144,8 @@
     "toolRow.completed": "Завершено",
     "toolRow.truncated": "Предпросмотр усечён — показано только начало",
     "toolRow.withheld": "Нет содержимого для предпросмотра",
+    "toolRow.approvalNeeded": "Нужно ваше подтверждение",
+    "toolRow.approvalDenied": "Автоподтверждение отклонено",
     "chat.toolFail": "Ошибка",
     "chat.permissionMode": "Режим подтверждения",
     "chat.permissionAuto": "Авто",

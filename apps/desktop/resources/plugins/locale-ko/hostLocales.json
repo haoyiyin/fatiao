@@ -144,6 +144,8 @@
     "toolRow.completed": "완료",
     "toolRow.truncated": "미리보기가 잘렸습니다. 시작 부분만 표시됩니다",
     "toolRow.withheld": "표시할 미리보기 내용이 없습니다",
+    "toolRow.approvalNeeded": "확인이 필요합니다",
+    "toolRow.approvalDenied": "자동 승인이 거부됨",
     "chat.toolFail": "실패",
     "chat.permissionMode": "승인 모드",
     "chat.permissionAuto": "자동",

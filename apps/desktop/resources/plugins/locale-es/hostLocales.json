@@ -144,6 +144,8 @@
     "toolRow.completed": "Completado",
     "toolRow.truncated": "Vista previa truncada: solo se muestra el principio",
     "toolRow.withheld": "Sin contenido de vista previa",
+    "toolRow.approvalNeeded": "Necesita tu confirmación",
+    "toolRow.approvalDenied": "Autorización automática denegada",
     "chat.toolFail": "Error",
     "chat.permissionMode": "Modo de aprobación",
     "chat.permissionAuto": "Automático",

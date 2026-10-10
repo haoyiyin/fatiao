@@ -144,6 +144,8 @@
     "toolRow.completed": "مكتمل",
     "toolRow.truncated": "المعاينة مقتطعة، يُعرض الجزء الأول فقط",
     "toolRow.withheld": "لا يوجد محتوى معاينة",
+    "toolRow.approvalNeeded": "يحتاج إلى تأكيدك",
+    "toolRow.approvalDenied": "تم رفض الموافقة التلقائية",
     "chat.toolFail": "فشل",
     "chat.permissionMode": "وضع الموافقة",
     "chat.permissionAuto": "تلقائي",

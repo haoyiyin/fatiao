@@ -144,6 +144,8 @@
     "toolRow.completed": "已完成",
     "toolRow.truncated": "預覽已截斷，僅顯示開頭部分",
     "toolRow.withheld": "無預覽內容",
+    "toolRow.approvalNeeded": "需要你的確認",
+    "toolRow.approvalDenied": "自動審批已拒絕",
     "chat.toolFail": "失敗",
     "chat.permissionMode": "審批模式",
     "chat.permissionAuto": "自動",

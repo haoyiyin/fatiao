@@ -15,6 +15,28 @@ function latestLine(text: string): string {
   return nl === -1 ? visible : visible.slice(nl + 1)
 }
 
+export const APPROVAL_NEEDED_PREFIX = 'auto-approval: user confirmation needed'
+export const APPROVAL_DENIED_PREFIX = 'auto-approval denied'
+
+/**
+ * Failed-row summary for auto-approval blocks: map the model-facing English
+ * prefix (assembled in main/agent/toolApproval.ts, must stay verbatim) to a
+ * localized headline + the original reason text. Pure function (no hooks).
+ */
+export function approvalSummaryOf(content: string, label: (key: string) => string): string | null {
+  const strip = (prefix: string): string =>
+    firstLine(content).slice(prefix.length).replace(/^:\s*/, '').slice(0, 60)
+  if (content.startsWith(APPROVAL_NEEDED_PREFIX)) {
+    const reason = strip(APPROVAL_NEEDED_PREFIX)
+    return reason ? `${label('toolRow.approvalNeeded')}：${reason}` : label('toolRow.approvalNeeded')
+  }
+  if (content.startsWith(APPROVAL_DENIED_PREFIX)) {
+    const reason = strip(APPROVAL_DENIED_PREFIX)
+    return reason ? `${label('toolRow.approvalDenied')}：${reason}` : label('toolRow.approvalDenied')
+  }
+  return null
+}
+
 // ── Trace row categories (Slice 4, renderer side) ─────────────────────────
 // Purely presentational: the producer already decided the category and shipped
 // it as `Message.traceCategory`. Absent/invalid values (pre-Slice-4 persisted
@@ -184,7 +206,7 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
           )
         ) : ok === false && message.content ? (
           <span className="ft-tool-row-summary" title={message.content}>
-            {(message.content.split('\n')[0] ?? message.content).slice(0, 60)}
+            {approvalSummaryOf(message.content, (key) => t(locale, key)) ?? (message.content.split('\n')[0] ?? message.content).slice(0, 60)}
           </span>
         ) : cat === 'terminal' && commandText ? (
           <span className="ft-tool-row-summary" title={commandText}>

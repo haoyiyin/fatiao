@@ -1,5 +1,6 @@
 :root,
 [data-theme="dark"] {
+  color-scheme: dark;
   --ft-bg-canvas: #0d0d0d;
   --ft-bg-elevated: #171717;
   --ft-bg-surface: #1a1a1a;
@@ -35,6 +36,7 @@
 }
 
 [data-theme="light"] {
+  color-scheme: light;
   --ft-bg-canvas: #fafafa;
   --ft-bg-elevated: #ffffff;
   --ft-bg-surface: #ffffff;

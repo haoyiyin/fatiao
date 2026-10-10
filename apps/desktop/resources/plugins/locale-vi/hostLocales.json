@@ -144,6 +144,8 @@
     "toolRow.completed": "Đã hoàn thành",
     "toolRow.truncated": "Bản xem trước bị cắt ngắn — chỉ hiển thị phần đầu",
     "toolRow.withheld": "Không có nội dung xem trước",
+    "toolRow.approvalNeeded": "Cần xác nhận của bạn",
+    "toolRow.approvalDenied": "Tự động phê duyệt bị từ chối",
     "chat.toolFail": "Thất bại",
     "chat.permissionMode": "Chế độ phê duyệt",
     "chat.permissionAuto": "Tự động",

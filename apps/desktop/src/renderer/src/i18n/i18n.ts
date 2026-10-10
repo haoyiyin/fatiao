@@ -187,6 +187,8 @@ export type MessageKey =
   | 'toolRow.completed'
   | 'toolRow.truncated'
   | 'toolRow.withheld'
+  | 'toolRow.approvalNeeded'
+  | 'toolRow.approvalDenied'
   | 'chat.toolFail'
   | 'chat.permissionMode'
   | 'chat.permissionAuto'
@@ -593,6 +595,8 @@ const zh: Record<MessageKey, string> = {
   'toolRow.completed': '已完成',
   'toolRow.truncated': '预览已截断，仅显示开头部分',
   'toolRow.withheld': '无预览内容',
+  'toolRow.approvalNeeded': '需要你的确认',
+  'toolRow.approvalDenied': '自动审批已拒绝',
   'chat.toolFail': '失败',
   'chat.permissionMode': '审批模式',
   'chat.permissionAuto': '自动',
@@ -991,6 +995,8 @@ const en: Record<MessageKey, string> = {
   'toolRow.completed': 'Completed',
   'toolRow.truncated': 'Preview truncated — showing the beginning only',
   'toolRow.withheld': 'No preview content',
+  'toolRow.approvalNeeded': 'Needs your confirmation',
+  'toolRow.approvalDenied': 'Auto-approval denied',
   'chat.toolFail': 'Failed',
   'chat.permissionMode': 'Approval mode',
   'chat.permissionAuto': 'Auto',
