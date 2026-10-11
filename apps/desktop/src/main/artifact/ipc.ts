@@ -30,6 +30,7 @@ import { isTrustedSender } from '../agentIpc'
 import { readMediaFile } from './pptxMedia'
 import { CURRENT_PIPELINE_VERSION } from './officeModel'
 import { findProjectRoot } from '../workspace/protocol'
+import { exportDialogTitle } from './exportDialogTitle'
 
 // ponytail: hydrate cache avoids re-parsing same bytes on re-hydrate/fail-open retries
 // ceiling: unbounded Map; upgrade to LRU+disk when process churn or large files dominate
@@ -873,7 +874,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         }
         const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
         const outcome = await runExportSaveDialog(win, {
-          title: '导出产物',
+          title: exportDialogTitle('export'),
           defaultPath: exportFileName(doc.title, sub),
           filters: [{ name: sub.toUpperCase(), extensions: [sub] }],
         }, {
@@ -898,7 +899,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
 
       const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
       const outcome = await runExportSaveDialog(win, {
-        title: '导出产物',
+        title: exportDialogTitle('export'),
         defaultPath: exportFileName(doc.title, format.ext),
         filters: [{ name: filterExt, extensions: [format.ext] }],
       }, {
@@ -1089,7 +1090,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         if (!win) return failure('No main window available for save dialog')
         const defaultName = exportFileName(doc.title, fmt.ext)
         const outcome = await runExportSaveDialog(win, {
-          title: '另存文件',
+          title: exportDialogTitle('saveAs'),
           defaultPath: defaultName,
           filters: [{ name: fmt.ext.toUpperCase(), extensions: [fmt.ext] }],
         }, {
@@ -1119,7 +1120,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       const win = getMainWindow?.()
       if (!win) return failure('No main window available for save dialog')
       const outcome = await runExportSaveDialog(win, {
-        title: '另存文件',
+        title: exportDialogTitle('saveAs'),
         defaultPath: defaultName,
         filters: [],
       }, {

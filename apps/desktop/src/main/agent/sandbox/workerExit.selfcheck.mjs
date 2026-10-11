@@ -161,5 +161,73 @@ check('agentWorker.ts wires the stderr fallback (no silent swallow)', () => {
   assert.match(src, /diagStderrMirrorActive/)
 })
 
+// ── 7. H28a: stdout-close must SETTLE the run, not just record evidence ────
+// Recording the close left the run in flight forever when the process-exit event
+// never arrived (the #89 Windows shape): the `agent:run` promise hung, so the
+// renderer stuck on `running` + a dead Stop button. A one-shot fallback timer,
+// cleared by finalize, closes that hole without touching the exit path.
+const hostSrc = readFileSync(WORKER_HOST, 'utf8')
+const closeIdx = hostSrc.indexOf("entry.rl.on('close'")
+const exitIdx = hostSrc.indexOf('child.onExit(')
+const finIdx = hostSrc.indexOf('const origFinalize')
+
+check('STDOUT_CLOSE_SETTLE_MS is exported and finite', () => {
+  const m = hostSrc.match(/export const STDOUT_CLOSE_SETTLE_MS = (\d+)/)
+  assert.ok(m, 'export const STDOUT_CLOSE_SETTLE_MS not found in workerHost.ts')
+  const ms = Number(m[1])
+  assert.ok(Number.isFinite(ms) && ms > 0, `bad grace value: ${m[1]}`)
+})
+
+check('fallback is armed ONLY in the close handler and ONLY while the run is unsettled', () => {
+  assert.ok(closeIdx >= 0, "entry.rl.on('close' handler not found")
+  // the close handler body (up to the next handler registration)
+  const closeBody = hostSrc.slice(closeIdx, hostSrc.indexOf("child.stdout.on('error'", closeIdx))
+  assert.match(closeBody, /if \(entry\.run && !entry\.run\.settled\)/, 'close handler does not gate on an unsettled run')
+  assert.match(closeBody, /setTimeout\(/, 'no timer armed in the close handler')
+  assert.match(closeBody, /STDOUT_CLOSE_SETTLE_MS\)/, 'timer does not use STDOUT_CLOSE_SETTLE_MS')
+  assert.match(closeBody, /if \(!closingRun\.stdoutCloseTimer\)/, 'fallback is not one-shot (no already-armed guard)')
+  // NOT armed anywhere else: exactly one setTimeout for this mechanism, and the
+  // exit handler must stay as it was (no new timer there).
+  const exitBody = hostSrc.slice(exitIdx, hostSrc.indexOf("entry.rl.on('line'", exitIdx))
+  assert.ok(!/stdoutCloseTimer/.test(exitBody), 'exit path must not arm the stdout-close fallback')
+  const arms = (hostSrc.match(/stdoutCloseTimer = setTimeout/g) || []).length
+  assert.equal(arms, 1, `expected exactly 1 arming site, got ${arms}`)
+})
+
+check('timer is cleared in origFinalize (settled run can never be re-terminalised)', () => {
+  assert.ok(finIdx >= 0, 'origFinalize not found')
+  const finBody = hostSrc.slice(finIdx, hostSrc.indexOf('const finalize = (ok: boolean', finIdx))
+  assert.match(finBody, /if \(ctx\.stdoutCloseTimer\)/, 'origFinalize does not check stdoutCloseTimer')
+  assert.match(finBody, /clearTimeout\(ctx\.stdoutCloseTimer\)/, 'origFinalize does not clearTimeout the fallback')
+  assert.match(finBody, /ctx\.stdoutCloseTimer = null/, 'origFinalize does not null the handle')
+  // guard also re-checks settled at fire time (double-safe)
+  assert.match(hostSrc, /stdoutCloseTimer = setTimeout\(\(\) => \{\s*\n?\s*closingRun\.stdoutCloseTimer = null\s*\n?\s*if \(closingRun\.settled\) return/)
+})
+
+check('fallback emits a terminal event + finalizes + disposes the entry', () => {
+  const closeBody = hostSrc.slice(closeIdx, hostSrc.indexOf("child.stdout.on('error'", closeIdx))
+  assert.match(closeBody, /kind: 'cancelled'/, 'no cancelled terminal emitted')
+  assert.match(closeBody, /kind: 'error'/, 'no error terminal emitted')
+  const emits = (closeBody.match(/closingRun\.onEvent\(/g) || []).length
+  assert.ok(emits >= 2, `expected >=2 onEvent emits (cancelled + error paths), got ${emits}`)
+  const finals = (closeBody.match(/closingRun\.finalize\(/g) || []).length
+  assert.ok(finals >= 2, `expected >=2 finalize calls, got ${finals}`)
+  assert.match(closeBody, /disposeEntry\(sessionId, true, 'stdout-close-fallback', entry\)/, 'fallback does not dispose the entry')
+})
+
+check('fallback mirrors the exit classification (aborted→cancelled; evidence-based early death)', () => {
+  const closeBody = hostSrc.slice(closeIdx, hostSrc.indexOf("child.stdout.on('error'", closeIdx))
+  assert.match(closeBody, /if \(closingRun\.signal\.aborted\)/, 'aborted branch missing')
+  assert.match(closeBody, /finalize\(false, 'cancelled'\)/, 'aborted branch does not settle as cancelled')
+  assert.match(closeBody, /const earlyDeath = !closingRun\.gotFirstFrame/, 'early-death evidence not derived from gotFirstFrame')
+  assert.match(closeBody, /sandboxDiedBeforeFirstFrame: true/, 'early death not classified with sandbox evidence')
+  assert.match(closeBody, /classifyAgentError\(\s*raw,\s*earlyDeath/, 'fallback does not classify via classifyAgentError(raw, earlyDeath)')
+  assert.match(closeBody, /mapSandboxError\(raw\)/, 'non-early-death branch not mapped through the sandbox copy')
+  // existing exit behavior untouched: the exit path still settles aborted runs
+  const exitBody = hostSrc.slice(exitIdx, hostSrc.indexOf("entry.rl.on('line'", exitIdx))
+  assert.match(exitBody, /if \(c\.signal\.aborted\)/, 'exit path aborted branch changed')
+  assert.match(exitBody, /disposeEntry\(sessionId, true, 'child-exit', entry\)/, 'exit path dispose changed')
+})
+
 console.log(failures === 0 ? '\nPASSED' : `\n${failures} failed`)
 if (failures) process.exit(1)

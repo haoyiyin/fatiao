@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { mergeMessageAnnotation, pickAnnotationTarget, sanitizeAnnotationList, type MessageAnnotation } from '@fatiao/shared'
 import { kbAnnotationFrom } from '../chat/messageAnnotations'
+import {
+  RECONCILE_INTERVAL_MS,
+  RECONCILE_MAX_TICKS,
+  shouldClearRunning,
+} from './runningReconcile'
 import { useSession } from '../state/SessionContext'
 import { shouldBindProjectPath } from '../state/sessionAdopt'
 import { dropCachedPage } from '../state/storage'
@@ -1014,24 +1019,45 @@ export function applyAgentEvent(
   }
 }
 
-/** Main busy = active run OR pending queue (agent:subscribe.busy / status+queueLength). */
+/** Main busy = active run OR pending queue (agent:subscribe.busy / status+queueLength).
+ *
+ * H28a: the READ is extracted out of `syncSessionBusy` into this pure probe (no
+ * dispatch) so the reconcile loop can re-ask main without the probe itself owning
+ * the flag. The `agentSubscribe` shape and the `isBusy` formula are unchanged.
+ * An unusable answer (IPC rejection OR `!ok`/missing `value`) THROWS instead of
+ * returning a guess, so both callers keep the old rule "a failed read never
+ * writes the running flag": `syncSessionBusy` swallows it (no dispatch — exactly
+ * the previous behavior) and the reconcile tick skips the clear and stays bounded. */
+async function probeSessionBusy(
+  sid: string,
+  dispatch: (a: SessionAction) => void,
+  localBusy = false,
+): Promise<boolean> {
+  // Read-only probe. `dispatch` is kept for signature parity so every existing
+  // (sid, dispatch, localBusy) call site passes the same triple.
+  void dispatch
+  const res = (await window.api.agentSubscribe({ sessionId: sid })) as {
+    ok?: boolean
+    value?: { status?: string; queueLength?: number; busy?: boolean }
+  }
+  if (!res?.ok || !res.value) throw new Error(`agentSubscribe unreadable: ${sid}`)
+  const { status, queueLength = 0, busy } = res.value
+  const isBusy =
+    localBusy ||
+    (typeof busy === 'boolean'
+      ? busy
+      : status === 'running' || queueLength > 0)
+  return isBusy
+}
+
+/** Probe main, then mirror the verdict into the local `running` flag. */
 async function syncSessionBusy(
   sid: string,
   dispatch: (a: SessionAction) => void,
   localBusy = false,
 ): Promise<void> {
   try {
-    const res = (await window.api.agentSubscribe({ sessionId: sid })) as {
-      ok?: boolean
-      value?: { status?: string; queueLength?: number; busy?: boolean }
-    }
-    if (!res?.ok || !res.value) return
-    const { status, queueLength = 0, busy } = res.value
-    const isBusy =
-      localBusy ||
-      (typeof busy === 'boolean'
-        ? busy
-        : status === 'running' || queueLength > 0)
+    const isBusy = await probeSessionBusy(sid, dispatch, localBusy)
     dispatch({ type: 'agent/setRunning', running: isBusy, sessionId: sid })
   } catch {
     // ignore
@@ -2157,6 +2183,75 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       cancelled = true
     }
   }, [store.activeSessionId, dispatch])
+
+  // ---- H28a: running-flag reconciliation ----
+  // The `running` flag was written only by events / the send path / reattach, and
+  // had NO reconciliation route: when a terminal (`done|error|cancelled`) was
+  // missed or dropped — measured on-device for Stop on a sandboxed run, where NO
+  // terminal ever reached the renderer while `agentSubscribe` already answered
+  // `{status:'done', busy:false, queueLength:0}` — the sidebar row kept `running`
+  // and the composer kept Stop for minutes; only the NEXT send cleared it.
+  // While the ACTIVE session shows running, re-read main every
+  // RECONCILE_INTERVAL_MS and drop the flag only when main AND the local kickoff
+  // both say idle (`shouldClearRunning`); re-check immediately on window `focus`
+  // (the moment the user actually sees the stuck spinner); stop at
+  // RECONCILE_MAX_TICKS so a legitimately long run is never spammed and never
+  // force-cleared (the loop bounds ITSELF — hitting the cap stops polling, it does
+  // not dispatch). Read-only by construction: it only ever calls `agentSubscribe`
+  // and dispatches `agent/setRunning` — it must never submit/drain anything, so
+  // the KEEP rule "停止 = 保留队列：不发，等下次发送" cannot regress here.
+  useEffect(() => {
+    const sid = store.activeSessionId
+    if (!sid || !running) return
+    let ticks = 0
+    let stopped = false
+    let inFlight = false
+    let timer: number | undefined
+
+    const stop = (): void => {
+      if (stopped) return
+      stopped = true
+      if (timer !== undefined) {
+        window.clearInterval(timer)
+        timer = undefined
+      }
+      window.removeEventListener('focus', tick)
+    }
+
+    const tick = (): void => {
+      if (stopped || inFlight) return
+      inFlight = true
+      ticks += 1
+      const lb = localBusy(sid)
+      void probeSessionBusy(sid, dispatch, lb)
+        .then((busy) => {
+          if (stopped) return
+          // Re-read the local side at verdict time: a send may have started
+          // while this probe was in flight.
+          const local = localBusy(sid)
+          if (shouldClearRunning({ busy, localBusy: local })) {
+            dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+            stop()
+          } else if (ticks >= RECONCILE_MAX_TICKS) {
+            stop()
+          }
+        })
+        .catch(() => {
+          // main unreadable → never clear on a guess; keep ticking until bounded.
+          if (!stopped && ticks >= RECONCILE_MAX_TICKS) stop()
+        })
+        .finally(() => {
+          inFlight = false
+        })
+    }
+
+    timer = window.setInterval(tick, RECONCILE_INTERVAL_MS)
+    window.addEventListener('focus', tick)
+    tick()
+    return () => {
+      stop()
+    }
+  }, [running, store.activeSessionId, dispatch])
 
   // ---- Queue helpers (mirror mode) ----
   // The renderer no longer owns a queue. Pi-native queue is the source of truth;

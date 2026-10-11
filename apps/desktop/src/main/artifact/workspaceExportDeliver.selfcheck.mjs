@@ -74,7 +74,7 @@ function makeDeps({ dialog, write, card } = {}) {
   return { deps, writes, cards, logs }
 }
 
-const OPTS = { buffer: BUF, sessionAbs: SESSION, defaultDir: '/home/u/Downloads', defaultName: 'proj-cover.pdf', format: 'pdf' }
+const OPTS = { title: 'Export file', buffer: BUF, sessionAbs: SESSION, defaultDir: '/home/u/Downloads', defaultName: 'proj-cover.pdf', format: 'pdf' }
 
 // (1) selected path → external write + session write + card
 {
@@ -93,6 +93,9 @@ const OPTS = { buffer: BUF, sessionAbs: SESSION, defaultDir: '/home/u/Downloads'
   check('selected: card posted for the session copy', cards.length === 1 && cards[0] === SESSION)
   check('selected: no dialogError/writeError', out.dialogError === undefined && out.writeError === undefined)
   check('selected: defaultPath joins downloads dir + name', seenOptions.defaultPath === join('/home/u/Downloads', 'proj-cover.pdf'))
+  check('H50: the caller-supplied title reaches showSaveDialog verbatim', seenOptions.title === OPTS.title)
+  check('H50: the dialog options are exactly title/defaultPath/filters',
+    Object.keys(seenOptions).sort().join(',') === 'defaultPath,filters,title')
   check('selected: filter carries the format', seenOptions.filters[0].extensions[0] === 'pdf')
   check('selected: no cancel log', logs.every((l) => !/canceled/.test(l)))
 }
@@ -135,6 +138,24 @@ const OPTS = { buffer: BUF, sessionAbs: SESSION, defaultDir: '/home/u/Downloads'
   const out = await deliverWorkspaceExport(OPTS, deps)
   check('card throw: no cardId, no throw', out.cardId === undefined)
   check('card throw: savedPath = session copy', out.savedPath === SESSION)
+}
+
+// (2) title is REQUIRED with NO fallback: the literal is gone from the module, so a caller that
+// omits it gets `undefined` through (a TS compile error in production), never a hidden zh caption.
+{
+  let seen
+  const { deps } = makeDeps({ dialog: { kind: 'ok', canceled: true } })
+  deps.showSaveDialog = async (o) => { seen = o; return { kind: 'ok', canceled: true } }
+  const noTitle = { ...OPTS }
+  delete noTitle.title
+  await deliverWorkspaceExport(noTitle, deps)
+  check('H50: no hardcoded fallback caption when the caller omits title', seen.title === undefined)
+
+  const src = readFileSync(join(here, 'workspaceExportDeliver.ts'), 'utf8')
+  check('H50 source: no 导出产物 literal left in the module', !src.includes('导出产物'))
+  check('H50 source: title declared as a required opts field', /\n[ ]{4}title: string\n/.test(src))
+  check('H50 source: title is not optional', !/title\s*\?\s*:/.test(src))
+  check('H50 source: no `opts.title ||` default', !/title:\s*opts\.title\s*\|\|/.test(src))
 }
 
 // ── source guard: the dialog is asked AFTER generation (caller parity) ──────

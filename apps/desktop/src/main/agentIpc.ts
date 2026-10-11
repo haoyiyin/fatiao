@@ -131,6 +131,25 @@ export function resolveRunPath(
 const skipDrain = new Set<string>()
 
 /**
+ * Single source of truth for "this session still has work in flight" as the
+ * renderer sees it via `agent:subscribe`. Pure + exported for the plain-node
+ * selfcheck (`agentIpc.busy.selfcheck.mjs`).
+ *
+ * A post-Stop HELD queue is NOT busy: Stop = hold the host FIFO until the next
+ * send (AGENTS.md KEEP 「Stop 保留队列：不发，等下次发送」). Reporting the held
+ * backlog as busy would pin the sidebar row/`running` flag + the composer Stop
+ * button forever (H28a), because nothing will drain it.
+ */
+export function computeSessionBusy(v: {
+  isRunning: boolean
+  draining: boolean
+  queueLength: number
+  skipDrainHeld: boolean
+}): boolean {
+  return v.isRunning || v.draining || (v.queueLength > 0 && !v.skipDrainHeld)
+}
+
+/**
  * Cancel the active run for a session — the SINGLE cancel implementation,
  * shared by the agent:cancel IPC handler and the generic `agentCancel` host
  * service (any channel/automation pack). Aborts the current run and marks the
@@ -632,6 +651,10 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     drainingSessions.add(sessionId)
     try {
       while (!runRegistry.isRunning(sessionId)) {
+        // Re-check the Stop hold INSIDE the loop: a Stop that lands while an
+        // item is settling must keep the REMAINING FIFO held, not fire it as
+        // fresh runs (KEEP 「Stop 保留队列：不发，等下次发送」; H28a).
+        if (skipDrain.has(sessionId)) return
         const item = runRegistry.peekQueue(sessionId)
         if (!item) return
         try {
@@ -1157,12 +1180,17 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         runId: run?.runId,
         mode: run?.mode,
         events: [...rehydrated, ...runRegistry.getEvents(sessionId)],
-        // busy = active run OR pending queue OR mid-drain (renderer keeps Stop/running chrome)
+        // busy = active run OR mid-drain OR a queue that WILL still drain.
+        // A post-Stop held queue (skipDrain) is NOT busy — Stop means "hold
+        // until the next send", so the renderer must be allowed to read idle
+        // (computeSessionBusy; H28a).
         queueLength: runRegistry.queueLength(sessionId),
-        busy:
-          runRegistry.isRunning(sessionId) ||
-          runRegistry.queueLength(sessionId) > 0 ||
-          drainingSessions.has(sessionId),
+        busy: computeSessionBusy({
+          isRunning: runRegistry.isRunning(sessionId),
+          draining: drainingSessions.has(sessionId),
+          queueLength: runRegistry.queueLength(sessionId),
+          skipDrainHeld: skipDrain.has(sessionId),
+        }),
       },
     }
   })

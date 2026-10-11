@@ -119,6 +119,12 @@ interface RunContext {
   sendStart: () => void
   finalize: (ok: boolean, message: string, fatiaoCode?: string) => void
   abortTimer: ReturnType<typeof setTimeout> | null
+  /**
+   * One-shot fallback armed by the stdout `close` handler when a run is still
+   * in flight (issue #89 shape: on Windows the child can close stdout and never
+   * deliver the process-exit event). Cleared in `origFinalize`.
+   */
+  stdoutCloseTimer: ReturnType<typeof setTimeout> | null
   resolve: (r: { ok: boolean; message: string; fatiaoCode?: string }) => void
 }
 
@@ -252,6 +258,18 @@ const POOL_IDLE_MS = (() => {
   const raw = Number(process.env['FATIAO_SANDBOX_POOL_IDLE_MS'])
   return Number.isFinite(raw) && raw > 0 ? raw : 8 * 60 * 1000
 })()
+
+/**
+ * H28a / issue #89: stdout-close grace period (ms). On Windows a sandboxed child
+ * can close its stdout stream WITHOUT the process-exit event ever arriving. The
+ * `close` handler already records the evidence, but a run in flight would
+ * otherwise NEVER settle — the `agent:run` promise stays pending, so the
+ * renderer's kickoff/localBusy state sticks on `running` with a dead Stop
+ * button. After this grace (long enough for a real exit to land and settle the
+ * run first) a still-unsettled run is settled with the SAME classification the
+ * exit path uses. Exported so `workerExit.selfcheck.mjs` can pin it.
+ */
+export const STDOUT_CLOSE_SETTLE_MS = 3000
 
 // ── Warmup ready budget ──────────────────────────────────────────────────────
 // Worker boot ('ready') time tracks machine speed: measured 18.3s on a
@@ -542,6 +560,70 @@ function makeEntry(
         { pid: child.pid, code: null, signal: null, source: 'stdout-close', stderrTail: entry.lastStderr.slice() },
         { settled: false, aborted: entry.run.signal.aborted, gotFirstFrame: entry.run.gotFirstFrame },
       ))
+      // ...and now ALSO settle it. Evidence alone was not enough: when the exit
+      // event never comes (the #89 shape), the run stayed in flight, the
+      // `agent:run` promise hung, and the renderer kept `running` + Stop up
+      // indefinitely (H28a). One-shot fallback, cleared by `origFinalize`, so a
+      // real exit that arrives first settles exactly as before.
+      const closingRun = entry.run
+      if (!closingRun.stdoutCloseTimer) {
+        closingRun.stdoutCloseTimer = setTimeout(() => {
+          closingRun.stdoutCloseTimer = null
+          if (closingRun.settled) return
+          const stderrTail = entry.lastStderr.slice()
+          const tail = stderrTail.length ? '\n' + stderrTail.slice(-3).join('\n') : ''
+          const raw = `agentWorker stdout closed without exit${tail}`
+          if (closingRun.signal.aborted) {
+            // Abort already in flight → cancelled (mirrors the exit path).
+            appendDiag(closingRun.dr, {
+              phase: 'sandbox.stdout-close-fallback',
+              outcome: 'cancelled',
+              code: null,
+              pid: entry.child.pid,
+            })
+            closingRun.onEvent({
+              sessionId: closingRun.sessionId,
+              runId: closingRun.runId,
+              kind: 'cancelled',
+              ts: Date.now(),
+            })
+            closingRun.finalize(false, 'cancelled')
+          } else {
+            // Same evidence-based classification as `child.onExit`: a worker
+            // that produced no frame for this run is a SANDBOX failure, never a
+            // model error (issue #89).
+            const earlyDeath = !closingRun.gotFirstFrame
+            const cc = classifyAgentError(
+              raw,
+              earlyDeath
+                ? {
+                    sandboxDiedBeforeFirstFrame: true,
+                    sandboxExit: { pid: entry.child.pid, code: null, signal: null, stderrTail },
+                  }
+                : undefined,
+            )
+            const zh = earlyDeath ? cc.message : mapSandboxError(raw)
+            appendDiag(closingRun.dr, {
+              phase: 'sandbox.stdout-close-fallback',
+              outcome: 'error',
+              earlyDeath,
+              code: cc.code,
+              pid: entry.child.pid,
+            })
+            closingRun.onEvent({
+              sessionId: closingRun.sessionId,
+              runId: closingRun.runId,
+              kind: 'error',
+              ts: Date.now(),
+              message: zh,
+              ...(earlyDeath ? { fatiaoCode: cc.code } : {}),
+            })
+            closingRun.finalize(false, zh, earlyDeath ? cc.code : undefined)
+          }
+          disposeEntry(sessionId, true, 'stdout-close-fallback', entry)
+        }, STDOUT_CLOSE_SETTLE_MS)
+        closingRun.stdoutCloseTimer.unref()
+      }
     }
     rejectReadyOnce(new Error('agentWorker stdout closed before ready'))
   })
@@ -1102,6 +1184,7 @@ function runOnEntry(
       sendStart: () => {},
       finalize: () => {},
       abortTimer: null,
+      stdoutCloseTimer: null,
       resolve,
     }
 
@@ -1132,6 +1215,12 @@ function runOnEntry(
       if (ctx.abortTimer) {
         clearTimeout(ctx.abortTimer)
         ctx.abortTimer = null
+      }
+      // The run is settled by the real exit / terminal frame path: retire the
+      // stdout-close fallback so it can never fire for a dead run (H28a).
+      if (ctx.stdoutCloseTimer) {
+        clearTimeout(ctx.stdoutCloseTimer)
+        ctx.stdoutCloseTimer = null
       }
       clearRun(sessionId, runId)
       // Forced teardown (session delete / worker dispose / settings change)

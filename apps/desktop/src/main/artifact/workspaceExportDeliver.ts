@@ -101,6 +101,12 @@ function errorMessage(err: unknown): string {
  */
 export async function deliverWorkspaceExport(
   opts: {
+    /**
+     * Save-dialog caption, resolved by the CALLER (`exportDialogTitle('export')` in
+     * `workspace/ipc.ts`). REQUIRED on purpose: a default here would re-introduce the H50 bug where
+     * an en UI still saw a zh caption.
+     */
+    title: string
     buffer: Buffer
     sessionAbs: string
     defaultDir: string
@@ -114,7 +120,7 @@ export async function deliverWorkspaceExport(
   let dialogError: string | undefined
   try {
     const outcome = await deps.showSaveDialog({
-      title: '导出产物',
+      title: opts.title,
       defaultPath: join(opts.defaultDir, opts.defaultName),
       filters: [{ name: opts.format.toUpperCase(), extensions: [opts.format] }],
     })

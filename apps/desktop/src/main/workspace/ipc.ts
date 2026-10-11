@@ -42,6 +42,7 @@ import {
   slideIdFromWorkspaceUrl,
 } from '../artifact/workspaceExportDeliver'
 import { runExportSaveDialog } from '../artifact/ipc'
+import { exportDialogTitle } from '../artifact/exportDialogTitle'
 import { appendDiag } from '../agent/agentDiag'
 import { resolveSessionCwd } from '../session/store'
 import {
@@ -776,7 +777,7 @@ async function performWorkspaceExport(
   const dataRoot = currentDataRoot()
 
   const delivered = await deliverWorkspaceExport(
-    { buffer, sessionAbs, defaultDir: defaultExportDir(), defaultName, format },
+    { title: exportDialogTitle('export'), buffer, sessionAbs, defaultDir: defaultExportDir(), defaultName, format },
     {
       showSaveDialog: (options) => {
         if (!win || win.isDestroyed()) {
