@@ -28,6 +28,14 @@ export type ShellLadderOptions = {
   cmdPath?: string | null
 }
 
+export type FloorLocale = 'zh' | 'en'
+
+/** Omitted/empty → zh so existing floor asserts stay green. Any non-zh UI → en. */
+export function resolveFloorLocale(raw?: string | null): FloorLocale {
+  if (raw == null || String(raw).trim() === '') return 'zh'
+  return /^zh/i.test(String(raw)) ? 'zh' : 'en'
+}
+
 export function shellLabel(kind: ShellKind): string {
   switch (kind) {
     case 'git-bash':
@@ -43,21 +51,31 @@ export function shellLabel(kind: ShellKind): string {
   }
 }
 
+const SHELL_NOTE: Record<FloorLocale, Record<'pwsh' | 'powershell' | 'cmd', string>> = {
+  zh: {
+    pwsh:
+      '⚠ 当前终端 shell = PowerShell 7（不是 bash）：ls/cat/rm/cp 是对应 cmdlet 的内置别名可用，但 POSIX 参数（ls -l）无效；管道与 && 可用。环境变量一律写 $env:VAR —— cmd 风格的 %VAR%（如 %SystemDrive%）在 PowerShell 里不会被展开，会被当字面目录名创建出来（issue #7 N7）。读文件与写文件宿主都已按 UTF-8 设置（PowerShell 7 本身默认就是 UTF-8，且不带 BOM）；若仍见乱码，显式加 -Encoding UTF8 再读一次。',
+    powershell:
+      '⚠ 当前终端 shell = Windows PowerShell 5.1（不是 bash）：ls/cat/rm/cp 是对应 cmdlet 的内置别名可用，但 POSIX 参数（ls -l）无效；&& 不支持，请用 ; 或分两条命令。环境变量一律写 $env:VAR —— cmd 风格的 %VAR%（如 %SystemDrive%）不会被展开，会被当字面目录名创建并写进会话目录（issue #7 N7）。读文件一律按 UTF-8：宿主已在每条命令前把 [Console]::OutputEncoding 与 Get-Content/Select-String 的默认编码置为 UTF-8（本机代码页常为 936）；若仍见乱码，显式加 -Encoding UTF8 再读一次。写文件同样已默认 UTF-8，但 5.1 的 utf8 一定带 BOM，且它不支持无 BOM 选项：需要无 BOM 的 UTF-8 就改用 cmd 重定向（cmd /c "<命令> > 文件"）或 [IO.File]::WriteAllText(路径,文本,[Text.UTF8Encoding]::new($false))；写产物优先用产物工具而不是 shell 重定向。',
+    cmd: '⚠ 当前终端 shell = cmd.exe（不是 bash）：命令请用 cmd 语法 (dir/type/echo/copy/findstr)，勿用 POSIX (ls/cat/grep)。环境变量用 %VAR%（如 %SystemDrive%）；$env:VAR 是 PowerShell 写法，cmd 里不生效。',
+  },
+  en: {
+    pwsh:
+      '⚠ Current shell = PowerShell 7 (not bash): ls/cat/rm/cp are aliases for the matching cmdlets, but POSIX flags (ls -l) do not work; pipelines and && work. Always write env vars as $env:VAR — cmd-style %VAR% (e.g. %SystemDrive%) is not expanded in PowerShell and will be created as a literal directory name (issue #7 N7). Read and write already default to UTF-8 (PowerShell 7 is UTF-8 with no BOM); if you still see mojibake, retry with -Encoding UTF8.',
+    powershell:
+      '⚠ Current shell = Windows PowerShell 5.1 (not bash): ls/cat/rm/cp are aliases for the matching cmdlets, but POSIX flags (ls -l) do not work; && is not supported — use ; or two separate commands. Always write env vars as $env:VAR — cmd-style %VAR% (e.g. %SystemDrive%) is not expanded and will be created as a literal directory name in the session folder (issue #7 N7). Reads are forced to UTF-8: the host sets [Console]::OutputEncoding and Get-Content/Select-String defaults to UTF-8 before every command (the box code page is often 936); if you still see mojibake, retry with -Encoding UTF8. Writes are also UTF-8 by default, but 5.1\'s utf8 always writes a BOM and has no BOM-free option: for UTF-8 without BOM use a cmd redirect (cmd /c "<command> > file") or [IO.File]::WriteAllText(path, text, [Text.UTF8Encoding]::new($false)); prefer artifact tools over shell redirects.',
+    cmd: '⚠ Current shell = cmd.exe (not bash): use cmd syntax (dir/type/echo/copy/findstr), not POSIX (ls/cat/grep). Env vars use %VAR% (e.g. %SystemDrive%); $env:VAR is PowerShell and does nothing in cmd.',
+  },
+}
+
 /**
  * One-time hint prepended to the first command result so the model stops
  * reaching for POSIX syntax the chosen shell cannot run. Empty for bash.
+ * locale defaults to zh so existing asserts that pin 字面目录名 stay green.
  */
-export function shellNote(kind: ShellKind): string {
-  switch (kind) {
-    case 'pwsh':
-      return '⚠ 当前终端 shell = PowerShell 7（不是 bash）：ls/cat/rm/cp 是对应 cmdlet 的内置别名可用，但 POSIX 参数（ls -l）无效；管道与 && 可用。环境变量一律写 $env:VAR —— cmd 风格的 %VAR%（如 %SystemDrive%）在 PowerShell 里不会被展开，会被当字面目录名创建出来（issue #7 N7）。读文件与写文件宿主都已按 UTF-8 设置（PowerShell 7 本身默认就是 UTF-8，且不带 BOM）；若仍见乱码，显式加 -Encoding UTF8 再读一次。'
-    case 'powershell':
-      return '⚠ 当前终端 shell = Windows PowerShell 5.1（不是 bash）：ls/cat/rm/cp 是对应 cmdlet 的内置别名可用，但 POSIX 参数（ls -l）无效；&& 不支持，请用 ; 或分两条命令。环境变量一律写 $env:VAR —— cmd 风格的 %VAR%（如 %SystemDrive%）不会被展开，会被当字面目录名创建并写进会话目录（issue #7 N7）。读文件一律按 UTF-8：宿主已在每条命令前把 [Console]::OutputEncoding 与 Get-Content/Select-String 的默认编码置为 UTF-8（本机代码页常为 936）；若仍见乱码，显式加 -Encoding UTF8 再读一次。写文件同样已默认 UTF-8，但 5.1 的 utf8 一定带 BOM，且它不支持无 BOM 选项：需要无 BOM 的 UTF-8 就改用 cmd 重定向（cmd /c "<命令> > 文件"）或 [IO.File]::WriteAllText(路径,文本,[Text.UTF8Encoding]::new($false))；写产物优先用产物工具而不是 shell 重定向。'
-    case 'cmd':
-      return '⚠ 当前终端 shell = cmd.exe（不是 bash）：命令请用 cmd 语法 (dir/type/echo/copy/findstr)，勿用 POSIX (ls/cat/grep)。环境变量用 %VAR%（如 %SystemDrive%）；$env:VAR 是 PowerShell 写法，cmd 里不生效。'
-    default:
-      return ''
-  }
+export function shellNote(kind: ShellKind, locale: string = 'zh'): string {
+  if (kind !== 'pwsh' && kind !== 'powershell' && kind !== 'cmd') return ''
+  return SHELL_NOTE[resolveFloorLocale(locale)][kind]
 }
 
 /**
@@ -194,15 +212,23 @@ export function buildShellCandidates(opts: ShellLadderOptions = {}): ShellCandid
 }
 
 /** First shell the machine has no bash for: the model must be told what it got. */
-export function buildShellFloorText(kind: ShellKind): string {
-  return `⚠ 本机没有 bash（未安装 Git Bash），终端命令由 ${shellLabel(kind)} 执行。${shellNote(kind)}`
+export function buildShellFloorText(kind: ShellKind, locale: string = 'zh'): string {
+  const loc = resolveFloorLocale(locale)
+  const note = shellNote(kind, loc)
+  return loc === 'en'
+    ? `⚠ No bash on this machine (Git Bash is not installed). Commands run in ${shellLabel(kind)}. ${note}`
+    : `⚠ 本机没有 bash（未安装 Git Bash），终端命令由 ${shellLabel(kind)} 执行。${note}`
 }
 
-export function buildShellSwitchText(from: ShellKind, to: ShellKind): string {
-  return `⚠ ${shellLabel(from)} 启动失败（进程崩溃/系统限制），已自动切换到 ${shellLabel(to)}。${shellNote(to)}`
+export function buildShellSwitchText(from: ShellKind, to: ShellKind, locale: string = 'zh'): string {
+  const loc = resolveFloorLocale(locale)
+  const note = shellNote(to, loc)
+  return loc === 'en'
+    ? `⚠ ${shellLabel(from)} failed to start (process crash / system limit); switched to ${shellLabel(to)}. ${note}`
+    : `⚠ ${shellLabel(from)} 启动失败（进程崩溃/系统限制），已自动切换到 ${shellLabel(to)}。${note}`
 }
 
 /** Model-facing bash tool description for a non-bash shell (undefined = leave pi's text). */
-export function shellToolDescriptionNote(kind: ShellKind): string | undefined {
-  return kind === 'git-bash' || kind === 'posix' ? undefined : shellNote(kind)
+export function shellToolDescriptionNote(kind: ShellKind, locale: string = 'zh'): string | undefined {
+  return kind === 'git-bash' || kind === 'posix' ? undefined : shellNote(kind, locale)
 }

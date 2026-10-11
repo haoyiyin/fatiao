@@ -228,6 +228,9 @@ export function buildWorkerEnv(extra: Record<string, string>): NodeJS.ProcessEnv
     // cannot run without node, so the host provisions it and forwards the paths.
     'FATIAO_NODE_PATH',
     'FATIAO_NPM_PATH',
+    // UI locale for shell-floor / switch / fail-stop text (W3-A). Worker cannot
+    // import tray.ts (electron); bashGuard reads this plus <dataRoot>/ui-locale.
+    'FATIAO_UI_LOCALE',
   ]
   const env: NodeJS.ProcessEnv = {}
   for (const k of pass) {

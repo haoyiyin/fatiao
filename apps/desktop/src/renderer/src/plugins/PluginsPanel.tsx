@@ -248,7 +248,7 @@ export default function PluginsPanel({
                               size="small"
                               checked={row.enabled}
                               loading={toggling === row.pluginId}
-                              aria-label={`${t(locale, 'plugins.toggle')} ${row.name}`}
+                              aria-label={`${t(locale, 'plugins.toggle')} ${pickLocalizedText(locale, row.name, row.nameEn) ?? row.slug}`}
                               title={t(locale, 'plugins.toggle')}
                               onChange={(on) => void handleToggle(row, on)}
                             />
@@ -258,7 +258,7 @@ export default function PluginsPanel({
                           <Popconfirm
                             key="uninstall"
                             title={t(locale, 'plugins.uninstallConfirm')}
-                            description={row.name}
+                            description={pickLocalizedText(locale, row.name, row.nameEn) ?? row.slug}
                             okText={t(locale, 'plugins.uninstall')}
                             cancelText={t(locale, 'common.cancel')}
                             okButtonProps={{ danger: true }}
@@ -269,7 +269,7 @@ export default function PluginsPanel({
                               size="small"
                               danger
                               icon={<DeleteOutlined />}
-                              aria-label={`${t(locale, 'plugins.uninstall')} ${row.name}`}
+                              aria-label={`${t(locale, 'plugins.uninstall')} ${pickLocalizedText(locale, row.name, row.nameEn) ?? row.slug}`}
                               title={t(locale, 'plugins.uninstall')}
                               onClick={(e) => {
                                 e.stopPropagation()

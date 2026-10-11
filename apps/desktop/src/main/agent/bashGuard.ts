@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
-import { accessSync, constants } from 'node:fs'
+import { accessSync, constants, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import type { BashOperations } from '@earendil-works/pi-coding-agent'
 import { createBashFailGate, BASH_MAX_FAILURES } from './bashFailGate'
@@ -9,6 +10,7 @@ import {
   buildShellSwitchText,
   isResolvableShellPath,
   resolveCmdExePath,
+  resolveFloorLocale,
   shellArgv,
   shellToolDescriptionNote,
   type ShellCandidate,
@@ -159,20 +161,52 @@ export function detectMsysSandboxCrash(output: string, exitCode: number | null |
   return output.trim() === ''
 }
 
-export function buildMsysFallbackText(): string {
-  return '⚠ Git bash 在当前沙箱不可用（进程崩溃/访问受限），已自动改用 cmd.exe；后续命令请用 cmd 语法 (dir/type/echo)，勿用 POSIX (ls/cat/grep)。'
+/**
+ * UI locale for floor / switch / fail-stop text.
+ *
+ * Worker is a separate process and cannot import tray.ts (electron). TitleBar
+ * already pushes locale via tray:setLocale; tray.ts mirrors it to
+ * FATIAO_UI_LOCALE and `<FATIAO_DATA_ROOT>/ui-locale`. File wins over a stale
+ * spawn-time env so a mid-session language switch reaches a resident worker.
+ * Default zh keeps existing asserts green.
+ */
+export function readUiLocale(): string {
+  const dr = process.env.FATIAO_DATA_ROOT
+  if (dr) {
+    try {
+      const fromFile = readFileSync(join(dr, 'ui-locale'), 'utf8').trim()
+      if (fromFile) return fromFile
+    } catch {
+      /* file missing / unreadable → env / default */
+    }
+  }
+  return process.env.FATIAO_UI_LOCALE || 'zh'
+}
+
+export function buildMsysFallbackText(locale: string = 'zh'): string {
+  return resolveFloorLocale(locale) === 'en'
+    ? '⚠ Git Bash is unavailable in this sandbox (process crash / access denied); switched to cmd.exe. Use cmd syntax (dir/type/echo) from here, not POSIX (ls/cat/grep).'
+    : '⚠ Git bash 在当前沙箱不可用（进程崩溃/访问受限），已自动改用 cmd.exe；后续命令请用 cmd 语法 (dir/type/echo)，勿用 POSIX (ls/cat/grep)。'
 }
 
 /**
  * cmd.exe fallback ALSO failed to initialise — the sandbox token blocks every
  * shell. Actionable guidance, not a fake "fallback worked" annotation.
  */
-export function buildMsysFallbackCrashText(): string {
-  return (
-    '⚠ cmd.exe 备用通道也返回崩溃特征：沙箱令牌下 Git Bash 与 cmd.exe 都无法启动（子进程初始化失败）。' +
-    '可选方案：安装 Git Bash；或将本次任务改为非沙箱运行（设置 → 沙箱）。' +
-    '注意以管理员身份运行本应用会让该问题更严重，请勿提权。'
-  )
+export function buildMsysFallbackCrashText(locale: string = 'zh'): string {
+  return resolveFloorLocale(locale) === 'en'
+    ? '⚠ cmd.exe fallback also returned a crash signature: neither Git Bash nor cmd.exe can start under the sandbox token (child-process init failed). Options: install Git Bash; or run this task unsandboxed (Settings → Sandbox). Running the app as Administrator makes this worse — do not elevate.'
+    : (
+      '⚠ cmd.exe 备用通道也返回崩溃特征：沙箱令牌下 Git Bash 与 cmd.exe 都无法启动（子进程初始化失败）。' +
+      '可选方案：安装 Git Bash；或将本次任务改为非沙箱运行（设置 → 沙箱）。' +
+      '注意以管理员身份运行本应用会让该问题更严重，请勿提权。'
+    )
+}
+
+export function buildFailStopText(locale: string = 'zh'): string {
+  return resolveFloorLocale(locale) === 'en'
+    ? `Command failed ${BASH_MAX_FAILURES} times in a row; the system stopped it. Change approach or report to the user — do not retry the same command.\n`
+    : `命令已连续失败 ${BASH_MAX_FAILURES} 次，系统强制停止。请换方案或向用户报告，勿重试同一命令。\n`
 }
 
 function fallbackEnabled(): boolean {
@@ -236,8 +270,11 @@ export function createBashWithHardTimeout(
   const memoApplies = (): boolean =>
     gitBashCrashed && fallbackEnabled() && preferred.kind === 'git-bash'
 
+  const loc = (): string => readUiLocale()
   const switchText = (from: ShellKind, to: ShellKind): string =>
-    from === 'git-bash' && to === 'cmd' ? buildMsysFallbackText() : buildShellSwitchText(from, to)
+    from === 'git-bash' && to === 'cmd'
+      ? buildMsysFallbackText(loc())
+      : buildShellSwitchText(from, to, loc())
 
   const operations: BashOperations = {
     async exec(command, c, opts) {
@@ -247,12 +284,7 @@ export function createBashWithHardTimeout(
           : Math.min(opts.timeout, BASH_HARD_TIMEOUT_SECONDS)
 
       if (!gate.allow(command)) {
-        opts.onData(
-          Buffer.from(
-            `命令已连续失败 ${BASH_MAX_FAILURES} 次，系统强制停止。请换方案或向用户报告，勿重试同一命令。\n`,
-            'utf-8',
-          ),
-        )
+        opts.onData(Buffer.from(buildFailStopText(readUiLocale()), 'utf-8'))
         return { exitCode: 1 }
       }
 
@@ -294,7 +326,7 @@ export function createBashWithHardTimeout(
           : i > 0
             ? switchText(preferred.kind, cand.kind)
             : floorHint
-              ? buildShellFloorText(cand.kind)
+              ? buildShellFloorText(cand.kind, loc())
               : null
         if (floorHint) floorNoted = true
 
@@ -329,7 +361,7 @@ export function createBashWithHardTimeout(
           gitBashCrashed = false
           if (isWin) {
             // Every shell we tried failed to start (memo start counts as tried).
-            say(buildMsysFallbackCrashText())
+            say(buildMsysFallbackCrashText(loc()))
             flush(res)
             return { exitCode: (first ?? res).exitCode }
           }
@@ -345,7 +377,7 @@ export function createBashWithHardTimeout(
   }
 
   const tool = createBashTool(cwd, { operations }) as { description?: string }
-  const descNote = shellToolDescriptionNote(preferred.kind)
+  const descNote = shellToolDescriptionNote(preferred.kind, loc())
   if (isWin && descNote && typeof tool?.description === 'string') {
     tool.description = `${tool.description}\n\n${descNote}`
   }

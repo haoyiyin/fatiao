@@ -172,6 +172,16 @@ else process.env.FATIAO_NPM_PATH = prevNpmPath
 if (prevPath === undefined) delete process.env.PATH
 else process.env.PATH = prevPath
 
+// ── UI locale forwarding (W3-A shell-floor). Worker cannot import tray.ts. ──
+const prevUiLocale = process.env.FATIAO_UI_LOCALE
+process.env.FATIAO_UI_LOCALE = 'en'
+check(buildWorkerEnv({}).FATIAO_UI_LOCALE === 'en', 'buildWorkerEnv forwards FATIAO_UI_LOCALE')
+delete process.env.FATIAO_UI_LOCALE
+check(buildWorkerEnv({}).FATIAO_UI_LOCALE === undefined, 'buildWorkerEnv does not invent FATIAO_UI_LOCALE when unset')
+check(buildWorkerEnv({ FATIAO_UI_LOCALE: 'zh-CN' }).FATIAO_UI_LOCALE === 'zh-CN', 'buildWorkerEnv lets envExtra override FATIAO_UI_LOCALE')
+if (prevUiLocale === undefined) delete process.env.FATIAO_UI_LOCALE
+else process.env.FATIAO_UI_LOCALE = prevUiLocale
+
 if (failed) {
   console.error(`spawnSandboxedWorker.args.selfcheck FAILED (${failed})`)
   process.exit(1)

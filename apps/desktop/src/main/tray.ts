@@ -1,7 +1,7 @@
 import { app, Menu, Tray, nativeImage } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { join } from 'path'
-import { existsSync } from 'fs'
+import { existsSync, writeFileSync } from 'fs'
 
 // Tray owns the native tray. Quit state is owned by index.ts and flows in via
 // requestQuit — the tray never imports index.ts (circular reference).
@@ -115,8 +115,30 @@ export function setupTray(opts: TrayOptions): void {
   tray.on('click', showMainWindow)
 }
 
+/** UI locale last pushed by TitleBar (`tray:setLocale`). Default zh. */
+export function getTrayLocale(): string {
+  return locale ?? process.env.FATIAO_UI_LOCALE ?? 'zh'
+}
+
+/**
+ * Mirror the UI locale for seats that cannot import this file (sandboxed
+ * agentWorker / plain-node selfchecks). bashGuard reads FATIAO_UI_LOCALE and
+ * `<dataRoot>/ui-locale` — do not import tray.ts from there (electron).
+ */
+function persistUiLocale(loc: string): void {
+  process.env.FATIAO_UI_LOCALE = loc
+  const dr = process.env.FATIAO_DATA_ROOT
+  if (!dr) return
+  try {
+    writeFileSync(join(dr, 'ui-locale'), loc, 'utf8')
+  } catch {
+    /* inproc still has the env; worker picks it up on the next file write */
+  }
+}
+
 export function setTrayLocale(loc: string): void {
   locale = loc
+  persistUiLocale(loc)
   rebuildMenu()
 }
 

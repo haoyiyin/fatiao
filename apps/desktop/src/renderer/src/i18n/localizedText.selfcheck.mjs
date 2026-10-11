@@ -47,4 +47,32 @@ for (const [label, path] of sites) {
 const panel = readFileSync(join(SRC, 'plugins', 'PluginsPanel.tsx'), 'utf8')
 ok(/p\.nameEn \?\? ''/.test(panel) && /p\.descriptionEn \?\? ''/.test(panel), 'the plugin search index covers both languages')
 
+// ── W3-C: the row controls' aria-labels must name the plugin in the READER's language ──
+// A screen reader (and the antd Tooltip-less switch) used to read out the raw manifest
+// field `row.name`, i.e. 「飞书渠道」 to an English reader, even though the visible title
+// two lines below already localizes it. Finding F-class (EN UI shows Chinese).
+const LOCALIZED_NAME_CALL = 'pickLocalizedText(locale, row.name, row.nameEn)'
+const ariaLines = panel.split('\n').filter((line) => line.includes('aria-label='))
+ok(ariaLines.length >= 3, `plugins-panel: aria-label sites found (${ariaLines.length})`)
+const toggleAria = ariaLines.find((l) => l.includes("'plugins.toggle'"))
+const uninstallAria = ariaLines.find((l) => l.includes("'plugins.uninstall'"))
+ok(!!toggleAria, 'plugins-panel-toggle-aria-label-present')
+ok(!!uninstallAria, 'plugins-panel-uninstall-aria-label-present')
+ok(!!toggleAria && toggleAria.includes(LOCALIZED_NAME_CALL), 'plugins-panel-toggle-aria-label-uses-pickLocalizedText')
+ok(!!uninstallAria && uninstallAria.includes(LOCALIZED_NAME_CALL), 'plugins-panel-uninstall-aria-label-uses-pickLocalizedText')
+// the exact broken forms, pinned verbatim so a re-introduction fails BY NAME
+const rawForms = [
+  "aria-label={`${t(locale, 'plugins.toggle')} ${row.name}`}",
+  "aria-label={`${t(locale, 'plugins.uninstall')} ${row.name}`}",
+]
+for (const raw of rawForms) ok(!panel.includes(raw), `plugins-panel: raw Chinese-name aria-label banned: ${raw}`)
+// and no aria-label may interpolate the unlocalized manifest field at all
+for (const line of ariaLines)
+  ok(!/\$\{row\.(name|description)\}/.test(line), `plugins-panel: no aria-label interpolates raw row.name/description -> ${line.trim()}`)
+ok(
+  panel.includes('description={pickLocalizedText(locale, row.name, row.nameEn) ?? row.slug}'),
+  'plugins-panel-uninstall-popconfirm-description-uses-pickLocalizedText',
+)
+ok(!panel.includes('description={row.name}'), 'plugins-panel: raw Chinese-name Popconfirm description banned')
+
 console.log(`localizedText.selfcheck: ${pass} passed`)

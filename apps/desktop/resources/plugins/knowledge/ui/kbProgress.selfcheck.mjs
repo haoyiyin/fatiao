@@ -11,9 +11,16 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { KB_PROGRESS_KEYS, kbStatusLine, progressTagFor } from './kbProgress.mjs'
+import { KB_ERROR_MESSAGE } from '../kb-node/errors.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const KB_NS = 'plugin.knowledge.'
+// CJK ranges a user-visible EN string must never contain (Han + extensions + CJK
+// punctuation + fullwidth forms).
+const CJK_RE = /[\u3000-\u303F\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/
+// QA9 W3-B: this code had no locale entry at all, so an EN UI rendered the frozen
+// zh fallback from kb-node/errors.mjs (「Error:嵌入模型未就绪」).
+const EMBED_NOT_READY = 'E_KB_EMBED_NOT_READY'
 
 let fails = 0
 function check(name, fn) {
@@ -152,6 +159,53 @@ check('status: missing E_KB_EMBED_SELFTEST translation falls back to the raw err
   assert.ok(line.includes('raw'), 'must fall back to the raw error text')
 })
 
+// ── QA9 W3-B: E_KB_EMBED_NOT_READY must localize like every other kb.err code ──
+const tEn = (k) => (en[bare(k)] !== undefined ? en[bare(k)] : k)
+
+check('locale: kb.err.E_KB_EMBED_NOT_READY exists in zh and en', () => {
+  const key = 'kb.err.' + EMBED_NOT_READY
+  assert.ok(typeof zh[key] === 'string' && zh[key].length > 0, 'zh missing ' + key)
+  assert.ok(typeof en[key] === 'string' && en[key].length > 0, 'en missing ' + key)
+})
+
+check('status: E_KB_EMBED_NOT_READY localizes through kbStatusLine', () => {
+  const code = EMBED_NOT_READY
+  const line = kbStatusLine({ state: 'failed', modelsReady: false, error: 'raw', errorCode: code }, tZh)
+  assert.ok(line && line.length > 0, 'localized line must be non-empty')
+  assert.notEqual(line, 'plugin.knowledge.kb.err.' + code, 'must not be the bare key')
+  assert.ok(!line.includes(code), 'must render the translation, not the code')
+  assert.ok(line.includes(zh['kb.err.' + code]), 'must include the zh translation')
+})
+
+check('status: E_KB_EMBED_NOT_READY in an en UI renders English with no CJK', () => {
+  const code = EMBED_NOT_READY
+  const key = 'kb.err.' + code
+  assert.ok(typeof en[key] === 'string' && en[key].length > 0, 'en locale value missing for ' + key)
+  const line = kbStatusLine({ state: 'failed', modelsReady: false, error: 'raw', errorCode: code }, tEn)
+  assert.notEqual(line, 'plugin.knowledge.' + key, 'must not be the bare key')
+  assert.ok(!line.includes(code), 'must render the translation, not the code')
+  assert.ok(line.includes(en[key]), 'must include the en translation ' + JSON.stringify(en[key]))
+  assert.ok(!CJK_RE.test(line), 'en UI status line must contain no CJK, got ' + JSON.stringify(line))
+  assert.equal(line, en['kb.status.errorLabel'] + en[key], 'en line must be errorLabel + translation')
+})
+
+check('locale: kb.err.E_KB_EMBED_NOT_READY en reuses the kb.models.notReady wording', () => {
+  assert.equal(en['kb.err.' + EMBED_NOT_READY], en['kb.models.notReady'], 'en value must match kb.models.notReady')
+})
+
+check('locale: kb.err.E_KB_EMBED_NOT_READY zh equals the frozen zh fallback', () => {
+  assert.equal(zh['kb.err.' + EMBED_NOT_READY], KB_ERROR_MESSAGE[EMBED_NOT_READY], 'zh value must match errors.mjs fallback')
+})
+
+check('status: missing E_KB_EMBED_NOT_READY translation falls back to the raw error', () => {
+  const code = EMBED_NOT_READY
+  const key = 'plugin.knowledge.kb.err.' + code
+  const line = kbStatusLine({ state: 'failed', modelsReady: false, error: 'raw', errorCode: code }, tMissing)
+  assert.ok(line && line.length > 0, 'fallback line must be non-empty')
+  assert.notEqual(line, key, 'must not be the bare key')
+  assert.ok(line.includes('raw'), 'must fall back to the raw error text')
+})
+
 check('locale: zh and en key sets are identical', () => {
   const zk = Object.keys(zh).sort()
   const ek = Object.keys(en).sort()
@@ -189,6 +243,8 @@ const PRE_EXISTING_KEYS = [
   'kb.embedding.cloud.hint', 'kb.embedding.error.cloud', 'kb.err.E_KB_SIDECAR_UNREACHABLE',
   'kb.err.E_KB_BOOTSTRAP_FAILED', 'kb.err.E_KB_PYTHON_NOT_FOUND', 'kb.err.E_KB_INGEST_FAILED',
   'kb.err.E_KB_AUDIO_UNAVAILABLE', 'kb.err.E_KB_NEEDS_REIMPORT', 'kb.needsReimport', 'kb.needsReimportShort',
+  // QA9 W3-B: the embed-not-ready code was missing entirely (rendered as zh in an EN UI).
+  'kb.err.E_KB_EMBED_NOT_READY',
 ]
 
 check('locale: every pre-existing key is retained in zh and en', () => {
