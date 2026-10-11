@@ -634,7 +634,7 @@ function unclassifiedTerminal(
       allow: false,
       source: 'ask-pending',
       reason:
-        "Unclassified action: no rule covers this call, so it needs the user's approval before it runs. Ask the user whether to proceed (plugin_ask_question, or just ask in your reply); once they agree, re-issue EXACTLY the same call — it will be allowed for 5 minutes, and this session will stop asking about the same action. Do not re-issue it before the user agrees: that is a policy bypass.",
+        "Unclassified action: no rule covers this call, so it needs the user's approval before it runs. Ask the user whether to proceed (plugin_ask_question, or just ask in your reply); once they agree, re-issue EXACTLY the same call — it will be allowed for 5 minutes, and this session will stop asking about the same action. Do not re-issue it before the user agrees. If they reply after those 5 minutes, the window has expired: ask them again, then re-issue the same call — this is not a refusal.",
     }
   }
 

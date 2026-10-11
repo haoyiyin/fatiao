@@ -402,6 +402,10 @@ check('跳过 writes one audit row per run', skipLogged)
     check('ask-pending: a permit is registered', __pendingPermitCount() === 1)
     check('ask-pending: reason tells the agent to ask and re-issue the EXACT call',
       pending.reason.includes('plugin_ask_question') && /re-issue EXACTLY the same call/i.test(pending.reason))
+    check('ask-pending: reason never says policy bypass (late reply must not look like a dead-end)',
+      !/policy bypass/i.test(pending.reason), pending.reason)
+    check('ask-pending: reason says ask again if the 5-minute window expired',
+      /ask them again/i.test(pending.reason) && /expired/i.test(pending.reason), pending.reason)
 
     const retry = await decideToolCall(safeCall)
     check('ask-allow: the exact re-issue within the permit is allowed', retry.allow === true && retry.source === 'ask-allow', JSON.stringify(retry))
@@ -426,6 +430,11 @@ check('跳过 writes one audit row per run', skipLogged)
     const t2 = await decideToolCall(safeCall)
     check('TTL: after expiry the same call is ask-pending again (permit gone)',
       t2.allow === false && t2.source === 'ask-pending', `source=${t2.source}`)
+    check('TTL: expired ask-pending does not say policy bypass',
+      !/policy bypass/i.test(t2.reason), t2.reason)
+    check('TTL: expired ask-pending tells the agent to ask again',
+      /ask them again/i.test(t2.reason), t2.reason)
+    check('TTL: 5-minute window is unchanged', APPROVAL_CACHE_TTL_MS === 5 * 60 * 1000)
     __setApprovalNowForTest(null)
   }
 
