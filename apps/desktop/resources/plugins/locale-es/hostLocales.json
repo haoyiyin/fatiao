@@ -173,6 +173,8 @@
     "queue.delete": "Quitar de la cola",
     "queue.full": "Máx. 8 en la cola",
     "chat.err.E_QUEUE_FULL": "Máx. 8 en la cola",
+    "chat.err.E_IPC_SENDER": "Rechazado: el remitente IPC no es la ventana principal",
+    "chat.err.E_MOUNT_UNKNOWN": "Tipo de montaje desconocido",
     "queue.emptyReject": "No se puede guardar un mensaje vacío",
     "queue.sendNow": "Enviar ahora",
     "queue.editHint": "Editar este mensaje en cola",

@@ -173,6 +173,8 @@
     "queue.delete": "Xóa khỏi hàng đợi",
     "queue.full": "Hàng đợi đầy (tối đa 8)",
     "chat.err.E_QUEUE_FULL": "Hàng đợi đầy (tối đa 8)",
+    "chat.err.E_IPC_SENDER": "Bị từ chối: bên gửi IPC không phải cửa sổ chính",
+    "chat.err.E_MOUNT_UNKNOWN": "Loại gắn kết không xác định",
     "queue.emptyReject": "Không thể lưu tin nhắn trống",
     "queue.sendNow": "Gửi ngay",
     "queue.editHint": "Sửa tin nhắn đang xếp hàng",

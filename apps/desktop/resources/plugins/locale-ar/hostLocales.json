@@ -173,6 +173,8 @@
     "queue.delete": "إزالة من القائمة",
     "queue.full": "القائمة ممتلئة (الحد الأقصى 8 رسائل)",
     "chat.err.E_QUEUE_FULL": "القائمة ممتلئة (الحد الأقصى 8 رسائل)",
+    "chat.err.E_IPC_SENDER": "تم الرفض: مرسل IPC ليس النافذة الرئيسية",
+    "chat.err.E_MOUNT_UNKNOWN": "نوع التركيب غير معروف",
     "queue.emptyReject": "لا يمكن حفظ رسالة فارغة",
     "queue.sendNow": "إرسال الآن",
     "queue.editHint": "عدّل هذه الرسالة في قائمة الانتظار",

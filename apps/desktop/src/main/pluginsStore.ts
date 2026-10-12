@@ -25,7 +25,7 @@ import {
   type PurgeKey,
 } from './pluginManifest'
 import { PLUGIN_ERR, PLUGIN_ERR_ZH } from './pluginHost/pluginErrors'
-import { isSafeSlug, validParamSchema, validatePluginToolSpec } from './pluginToolSpec'
+import { isSafeSlug, validParamSchema, validatePluginToolSpec, advertisedToolName } from './pluginToolSpec'
 import { LEGACY_SUBAGENTS_DIR, SUBAGENTS_DIR } from './session/sessionLayout'
 import { emitHostLifecycle } from './plugins/hostBridge'
 import { cancelAndDrainAll } from './pluginHost/packHooks'
@@ -266,7 +266,7 @@ export function toolLooksRunnable(tool: unknown): { ok: boolean; message?: strin
   return { ok: v.ok, message: v.message }
 }
 
-function readToolNames(pluginDir: string): string[] {
+function readToolNames(slug: string, pluginDir: string): string[] {
   const p = join(pluginDir, 'tools.json')
   if (!existsSync(p)) return []
   try {
@@ -276,7 +276,15 @@ function readToolNames(pluginDir: string): string[] {
     for (const t of raw.tools) {
       const v = toolLooksRunnable(t)
       if (!v.ok) continue
-      names.push((t as { name: string }).name)
+      const spec = t as { kind?: string; name: string }
+      // W3-A: desktop specs advertise their callable api name
+      // (file.search → file_search); every other kind keeps the
+      // plugin.<slug>.<tool> instance name.
+      if (spec.kind === 'desktop') {
+        names.push(advertisedToolName({ kind: 'desktop', name: spec.name }))
+      } else {
+        names.push(`plugin.${slug}.${spec.name}`)
+      }
     }
     return names
   } catch {
@@ -724,7 +732,7 @@ function readPluginRow(
     manifest = readUserPluginRow(pluginDir, slug)
   }
   if (!manifest) return null
-  const toolNames = readToolNames(pluginDir)
+  const toolNames = readToolNames(slug, pluginDir)
   return {
     pluginId: `plugin:${slug}`,
     slug,
@@ -735,7 +743,7 @@ function readPluginRow(
     version: manifest.version,
     enabled: !disabled.has(slug),
     toolsCount: toolNames.length,
-    toolNames: toolNames.map((t) => `plugin.${slug}.${t}`),
+    toolNames,
     capabilities: manifest.capabilities,
   }
 }

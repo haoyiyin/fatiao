@@ -173,6 +173,8 @@
     "queue.delete": "移出隊列",
     "queue.full": "隊列已滿（最多 8 條）",
     "chat.err.E_QUEUE_FULL": "隊列已滿（最多 8 條）",
+    "chat.err.E_IPC_SENDER": "拒絕：IPC 發送方不是主視窗",
+    "chat.err.E_MOUNT_UNKNOWN": "未知的掛載類型",
     "queue.emptyReject": "不能保存空消息",
     "queue.sendNow": "立即發送",
     "queue.editHint": "編輯佇列中的這則",

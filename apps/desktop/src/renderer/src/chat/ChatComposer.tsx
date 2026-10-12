@@ -27,6 +27,7 @@ import {
   composerApplyPushAttachment,
 } from './composerBridge'
 import { dropRemovedStaged } from './dropStagedUpload'
+import { isSendableText } from './sendableText'
 import { isAttachInFlight, withAttachLock } from './attachSingleFlight'
 import QueueStrip from './QueueStrip'
 import { ContextUsageRing } from './ContextUsageRing'
@@ -216,13 +217,13 @@ export default function ChatComposer({
   const stashNow = useCallback((text: string, atts: Attachment[]) => {
     const sid = storeRef.current.activeSessionId
     if (!sid) return
-    if (text.trim() || atts.length) composerStash.set(sid, { text, attachments: atts })
+    if (isSendableText(text) || atts.length) composerStash.set(sid, { text, attachments: atts })
     else composerStash.delete(sid)
   }, [])
 
   const handleTextChange = useCallback((v: string) => {
     textRef.current = v
-    setHasText(v.trim().length > 0)
+    setHasText(isSendableText(v))
     composerReportDraft(v)
     stashNow(v, attachmentsRef.current)
   }, [stashNow])
@@ -361,7 +362,7 @@ export default function ChatComposer({
       if (stash) {
         chipInputRef.current?.setText(stash.text)
         textRef.current = stash.text
-        setHasText(stash.text.trim().length > 0)
+        setHasText(isSendableText(stash.text))
         if (stash.attachments.length) {
           setPendingAttachments(stash.attachments)
           for (const a of stash.attachments) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
@@ -382,10 +383,10 @@ export default function ChatComposer({
     const chipInput = chipInputRef.current
     if (chipInput && ((draft && draft.length > 0) || draftText)) {
       // Text FIRST: setText -> rebuildDom would wipe chips inserted before it.
-      if (draftText && !textRef.current.trim()) {
+      if (draftText && !isSendableText(textRef.current)) {
         chipInput.setText(draftText)
         textRef.current = draftText
-        setHasText(draftText.trim().length > 0)
+        setHasText(isSendableText(draftText))
       }
       if (draft && draft.length > 0) {
         setPendingAttachments((prev) => [...prev, ...draft])
@@ -493,7 +494,7 @@ export default function ChatComposer({
     // undefined = input not mounted yet → fallback to state; [] = mounted but empty/deleted → respect it
     const domAtts = chipInputRef.current?.getAttachments()
     const atts: Attachment[] = domAtts !== undefined ? domAtts : pendingAttachments
-    if ((!trimmed && atts.length === 0) || !store.activeSessionId) return
+    if ((!isSendableText(textRef.current) && atts.length === 0) || !store.activeSessionId) return
     if (atts.length > ATTACHMENT_MAX) {
       msg.warning(t(locale, 'composer.attachLimit'))
       return

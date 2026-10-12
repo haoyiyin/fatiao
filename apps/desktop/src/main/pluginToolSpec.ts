@@ -16,6 +16,15 @@ export const PLUGIN_TOOL_KINDS = ['http', 'text', 'artifact', 'retrieval', 'desk
 
 export type PluginToolKind = (typeof PLUGIN_TOOL_KINDS)[number]
 
+/**
+ * W3-A: the name a user can hand the agent to call the tool. Desktop family
+ * tools are called by their api name (dots become underscores, matching
+ * piTools toApiToolName), not as `plugin.<slug>.<family.name>`.
+ */
+export function advertisedToolName(spec: { kind: PluginToolKind; name: string }): string {
+  return spec.kind === 'desktop' ? spec.name.replace(/\./g, '_') : spec.name
+}
+
 const ALLOWED_PARAM_TYPES = new Set(['string', 'number', 'integer', 'boolean'])
 
 // Flat JSON-Schema gate: a tool's parameters must be a flat object whose every

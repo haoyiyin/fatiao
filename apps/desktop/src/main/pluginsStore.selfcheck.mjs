@@ -2279,6 +2279,42 @@ check(badCapMsg.includes('plugin manifest invalid'), 'unknown capability error n
   rmSync(staleRoot, { recursive: true, force: true })
 }
 
+// ── W3-A: desktop specs advertise callable api names ──
+{
+  const w3aRoot = mkdtempSync(join(tmpdir(), 'pluginsStoreW3A-'))
+  const w3aRow = authorPlugin(w3aRoot, {
+    slug: 'w3a',
+    name: 'W3A',
+    description: 'w3a desktop naming',
+    tools: [
+      {
+        name: 'file.search',
+        description: 'Search files',
+        kind: 'desktop',
+        target: 'file.search',
+        risk: 'none',
+        parameters: { type: 'object', properties: {} },
+      },
+      {
+        name: 'hello',
+        description: 'Hello',
+        kind: 'text',
+        template: 'hi',
+        parameters: { type: 'object', properties: {} },
+      },
+    ],
+  })
+  check(w3aRow.toolsCount === 2, 'W3-A: toolsCount still 2')
+  check(w3aRow.toolNames.includes('file_search'), 'W3-A: desktop advertises file_search')
+  check(w3aRow.toolNames.includes('plugin.w3a.hello'), 'W3-A: text keeps plugin.<slug>.<name>')
+  check(!w3aRow.toolNames.includes('plugin.w3a.file.search'), 'W3-A: no phantom plugin.<slug>.file.search')
+  const w3aListed = listPlugins(w3aRoot).find((r) => r.slug === 'w3a')
+  check(w3aListed?.toolsCount === 2, 'W3-A: list toolsCount still 2')
+  check(w3aListed?.toolNames.includes('file_search') === true, 'W3-A: list advertises file_search')
+  check(w3aListed?.toolNames.includes('plugin.w3a.file.search') === false, 'W3-A: list has no phantom desktop name')
+  rmSync(w3aRoot, { recursive: true, force: true })
+}
+
 rmSync(dataRoot, { recursive: true, force: true })
 
 console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)

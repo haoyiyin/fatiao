@@ -79,6 +79,8 @@ const ERR_KEYS = new Set([
   'SESSION_BUSY',
   'E_SESSION_IDLE',
   'E_QUEUE_FULL',
+  'E_IPC_SENDER',
+  'E_MOUNT_UNKNOWN',
 ])
 
 function friendlyAgentError(locale: AppLocale, event: { message?: string; fatiaoCode?: string }): string {

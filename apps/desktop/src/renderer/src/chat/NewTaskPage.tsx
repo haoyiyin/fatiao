@@ -14,6 +14,7 @@ import {
 } from './composerFocus'
 import { composerRegister, composerApplySetDraft, composerApplyPushAttachment } from './composerBridge'
 import { dropRemovedStaged } from './dropStagedUpload'
+import { isSendableText } from './sendableText'
 import { isAttachInFlight, withAttachLock, DRAFT_ATTACH_KEY } from './attachSingleFlight'
 import { shuffleSuggestionKeys } from './suggestionChips'
 import { PermissionControls, ProjectSelect, ATTACHMENT_MAX } from './ChatComposer'
@@ -82,7 +83,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
 
   const handleTextChange = useCallback((v: string) => {
     textRef.current = v
-    setHasText(v.trim().length > 0)
+    setHasText(isSendableText(v))
   }, [store.activeSessionId, dispatch])
 
   // ── Plugin composer bridge (capability-gated: composer) ──
@@ -244,7 +245,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     const currentTrimmed = textRef.current.trim()
     const domAtts0 = chipInputRef.current?.getAttachments()
     const atts0: Attachment[] = domAtts0 !== undefined ? domAtts0 : pendingAttachments
-    if (!currentTrimmed && atts0.length === 0) return
+    if (!isSendableText(textRef.current) && atts0.length === 0) return
     if (atts0.length > ATTACHMENT_MAX) {
       msg.warning(t(locale, 'composer.attachLimit'))
       return
@@ -286,7 +287,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     const trimmed = chipText.trim()
     const domAtts0 = chipInputRef.current?.getAttachments()
     const atts0: Attachment[] = domAtts0 !== undefined ? domAtts0 : pendingAttachments
-    if (!trimmed && atts0.length === 0) return
+    if (!isSendableText(chipText) && atts0.length === 0) return
     if (atts0.length > ATTACHMENT_MAX) {
       msg.warning(t(locale, 'composer.attachLimit'))
       return

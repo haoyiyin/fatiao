@@ -224,6 +224,66 @@ const MUTANTS = [
     "const ERR_KEYS = new Set(['E_SESSION_IDLE', 'E_QUEUE_FULL'])\nconst k = 'chat.err'"],
 ]
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Rule 7 — W3-B: E_IPC_SENDER / E_MOUNT_UNKNOWN must localize in the EN UI.
+// Both codes carry a stable fatiaoCode from main but were missing from the
+// renderer's closed ERR_KEYS set, so friendlyAgentError fell through to the raw
+// zh event.message. Same shape as rules 3-4, walked per code.
+// ─────────────────────────────────────────────────────────────────────────────
+const W3B_CODES = {
+  E_IPC_SENDER: { zh: '拒绝：IPC 发送方不是主窗口', en: 'Rejected: IPC sender is not the main window' },
+  E_MOUNT_UNKNOWN: { zh: '未知的挂载类型', en: 'Unknown mount type' },
+}
+
+function assertSenderMountRule(bridgePath, bridgeText, i18nPath, i18nText, errKeys) {
+  assert.ok(
+    /chat\.err\.\$\{code\}/.test(bridgeText),
+    `${bridgePath}: friendlyAgentError must resolve the code as \`chat.err.${'{code}'}\` through t() — a set ` +
+      'entry whose key no dictionary ships would render the bare key.',
+  )
+  const i18nLines = linesOf(i18nText)
+  const zhDict = hitsOf(i18nText, 'const zh: Record<MessageKey, string> = {')
+  const enDict = hitsOf(i18nText, 'const en: Record<MessageKey, string> = {')
+  assert.equal(zhDict.length, 1, `${i18nPath}: expected exactly one zh base dictionary`)
+  assert.equal(enDict.length, 1, `${i18nPath}: expected exactly one en base dictionary`)
+  const checked = []
+  for (const [code, want] of Object.entries(W3B_CODES)) {
+    const key = `chat.err.${code}`
+    assert.ok(
+      errKeys.has(code),
+      `${bridgePath}: ERR_KEYS must contain '${code}'. friendlyAgentError localizes ONLY codes in this closed ` +
+        'set; an unknown code falls back to the raw main message.',
+    )
+    const union = hitsOf(i18nText, `| '${key}'`)
+    assert.equal(
+      union.length,
+      1,
+      `${i18nPath}: MessageKey union must declare \`| '${key}'\` exactly once (found ${union.length})` +
+        union.map((i) => `\n  ${ctx(i18nPath, i18nLines, i)}`).join(''),
+    )
+    const at = (from, to) => {
+      for (let i = from; i < to; i++) if (i18nLines[i].trim().startsWith(`'${key}':`)) return i
+      return -1
+    }
+    const zhLine = at(zhDict[0], enDict[0])
+    const enLine = at(enDict[0], i18nLines.length)
+    assert.ok(zhLine >= 0, `${i18nPath}: '${key}' missing from the zh base dictionary`)
+    assert.ok(enLine >= 0, `${i18nPath}: '${key}' missing from the en base dictionary`)
+    const quoted = (idx) => {
+      const after = i18nLines[idx].split(`'${key}':`)[1] ?? ''
+      return /'([^']*)'/.exec(after)?.[1] ?? ''
+    }
+    assert.equal(quoted(zhLine), want.zh, `${ctx(i18nPath, i18nLines, zhLine)}: zh entry drifted`)
+    assert.equal(quoted(enLine), want.en, `${ctx(i18nPath, i18nLines, enLine)}: en entry drifted`)
+    assert.ok(
+      !/[\u4e00-\u9fff]/.test(quoted(enLine)),
+      `${ctx(i18nPath, i18nLines, enLine)}: en entry must contain NO CJK — CJK here renders Chinese in the EN UI`,
+    )
+    checked.push(code)
+  }
+  return checked.join('+')
+}
+
 function main() {
   const agentIpc = read(PATHS.agentIpc)
   const runRegistry = read(PATHS.runRegistry)
@@ -279,6 +339,24 @@ function main() {
     }, `${name}: the guard accepted a broken copy`)
   }
   note(`6 mutants: ${MUTANTS.length + i18nMutants.length} broken copies all rejected`)
+
+  const w3b = assertSenderMountRule(PATHS.bridge, bridge, PATHS.i18n, i18nText, errKeys)
+  note(`7 W3-B sender/mount gate (${w3b}): ERR_KEYS + union + zh/en + no-CJK`)
+
+  // Rule-7 mutants run against the REAL file texts with one thing removed.
+  const w3bBridgeNoMount = bridge.replace(`  'E_MOUNT_UNKNOWN',\n`, '')
+  assert.notEqual(w3bBridgeNoMount, bridge, '7 mutant source was not produced (ERR_KEYS replace did not fire)')
+  assert.throws(() => assertSenderMountRule('mutant-bridge.ts', w3bBridgeNoMount, PATHS.i18n, i18nText, extractErrKeys('mutant-bridge.ts', w3bBridgeNoMount)), (e) => {
+    assert.ok(e instanceof Error, '7 ERR_KEYS mutant: threw a non-error')
+    return true
+  }, '7 ERR_KEYS mutant: the guard accepted ERR_KEYS without E_MOUNT_UNKNOWN')
+  const w3bI18nNoSenderEn = i18nText.replace(`  'chat.err.E_IPC_SENDER': 'Rejected: IPC sender is not the main window',\n`, '')
+  assert.notEqual(w3bI18nNoSenderEn, i18nText, '7 mutant source was not produced (en replace did not fire)')
+  assert.throws(() => assertSenderMountRule(PATHS.bridge, bridge, 'mutant-i18n.ts', w3bI18nNoSenderEn, errKeys), (e) => {
+    assert.ok(e instanceof Error, '7 en mutant: threw a non-error')
+    return true
+  }, '7 en mutant: the guard accepted a dictionary without the en E_IPC_SENDER entry')
+  note('7 mutants: ERR_KEYS-without-E_MOUNT_UNKNOWN + en-without-E_IPC_SENDER both rejected')
 
   console.log(`queueFullNotice.selfcheck: ALL PASS (${passed.length} groups)`)
   for (const p of passed) console.log(`  · ${p}`)

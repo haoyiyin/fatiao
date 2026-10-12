@@ -179,6 +179,8 @@ export type MessageKey =
   | 'chat.err.SESSION_BUSY'
   | 'chat.err.E_SESSION_IDLE'
   | 'chat.err.E_QUEUE_FULL'
+  | 'chat.err.E_IPC_SENDER'
+  | 'chat.err.E_MOUNT_UNKNOWN'
   | 'chat.err.E_UPLOAD_OVERSIZE'
   | 'chat.err.E_UPLOAD_RESERVED_NAME'
   | 'chat.err.E_UPLOAD_FAILED'
@@ -591,6 +593,8 @@ const zh: Record<MessageKey, string> = {
   // 队列上限通知（main 的 queue-full 三站点都带 `E_QUEUE_FULL` 码）：
   // 渲染层按码取本表，绝不再把 main 的中文原文当作用户可见文案贴出来。
   'chat.err.E_QUEUE_FULL': '队列已满（最多 8 条）',
+  'chat.err.E_IPC_SENDER': '拒绝：IPC 发送方不是主窗口',
+  'chat.err.E_MOUNT_UNKNOWN': '未知的挂载类型',
   'chat.err.E_UPLOAD_OVERSIZE': '文件「{name}」超过 {limit} 大小限制，无法上传。',
   'chat.err.E_UPLOAD_RESERVED_NAME': '文件「{name}」是 Windows 保留名称，无法上传。',
   'chat.err.E_UPLOAD_FAILED': '文件上传失败：{reason}',
@@ -993,6 +997,8 @@ const en: Record<MessageKey, string> = {
   'chat.err.SESSION_BUSY': 'The session is busy. Try again shortly.',
   'chat.err.E_SESSION_IDLE': 'The session is idle; this action cannot run right now.',
   'chat.err.E_QUEUE_FULL': 'Queue full (max 8)',
+  'chat.err.E_IPC_SENDER': 'Rejected: IPC sender is not the main window',
+  'chat.err.E_MOUNT_UNKNOWN': 'Unknown mount type',
   'chat.err.E_UPLOAD_OVERSIZE': 'File "{name}" exceeds the {limit} size limit and cannot be uploaded.',
   'chat.err.E_UPLOAD_RESERVED_NAME': 'File "{name}" is a reserved name on Windows and cannot be uploaded.',
   'chat.err.E_UPLOAD_FAILED': 'File upload failed: {reason}',
