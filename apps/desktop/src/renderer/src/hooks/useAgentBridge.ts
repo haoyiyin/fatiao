@@ -78,6 +78,7 @@ const ERR_KEYS = new Set([
   'E_DENIED',
   'SESSION_BUSY',
   'E_SESSION_IDLE',
+  'E_QUEUE_FULL',
 ])
 
 function friendlyAgentError(locale: AppLocale, event: { message?: string; fatiaoCode?: string }): string {

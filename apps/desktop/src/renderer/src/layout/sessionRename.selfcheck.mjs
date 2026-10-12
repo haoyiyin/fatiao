@@ -1,0 +1,148 @@
+#!/usr/bin/env node
+/**
+ * sessionRename selfcheck (W1-A) — plain node, NO React runtime.
+ * Run (CWD apps/desktop): node src/renderer/src/layout/sessionRename.selfcheck.mjs
+ *
+ * Imports the REAL `./sessionRename.ts` (pure TS, no react/electron) via the
+ * typeless-ESM resolve hook, so a behaviour mutation in the shipped module
+ * itself goes red — not just a text-level wiring drift. Wiring asserts on
+ * LeftSidebar.tsx / i18n.ts stay source-text based (those files need React).
+ * Blur COMMITS (Escape cancels) — the wiring assert pins that choice.
+ */
+import { registerHooks } from 'node:module'
+import { pathToFileURL } from 'node:url'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
+    ) {
+      return nextResolve(specifier + '.ts', context)
+    }
+    return nextResolve(specifier, context)
+  },
+})
+
+const { MAX_RENAME_TITLE, acceptRenameTitle, buildTitleUiEventPayload } = await import(
+  './sessionRename.ts'
+)
+
+let failed = 0
+function check(name, cond, extra) {
+  if (cond) {
+    console.log(`PASS  ${name}`)
+  } else {
+    failed++
+    console.log(`FAIL  ${name}${extra !== undefined ? ` — ${extra}` : ''}`)
+  }
+}
+
+const here = dirname(fileURLToPath(import.meta.url))
+const sidebar = readFileSync(join(here, 'LeftSidebar.tsx'), 'utf8')
+const i18n = readFileSync(join(here, '..', 'i18n', 'i18n.ts'), 'utf8')
+
+// ── 1. accept/trim rejects empty and whitespace-only ──
+check(
+  'accept/trim rejects empty and whitespace-only',
+  acceptRenameTitle('') === null &&
+    acceptRenameTitle('   ') === null &&
+    acceptRenameTitle('\t \n ') === null,
+)
+check('accept/trim trims a valid title', acceptRenameTitle('  重命名后的会话  ') === '重命名后的会话')
+
+// ── 2. cap at 60 (same bound the session-meta projection path uses, SessionContext.tsx:1219) ──
+check('cap constant is 60', MAX_RENAME_TITLE === 60, String(MAX_RENAME_TITLE))
+const t59 = 'a'.repeat(59)
+const t60 = 'b'.repeat(60)
+const t70 = 'c'.repeat(70)
+check(
+  'cap at 60',
+  acceptRenameTitle(t59).length === 59 &&
+    acceptRenameTitle(t60).length === 60 &&
+    acceptRenameTitle(t70).length === 60 &&
+    acceptRenameTitle(t70) === 'c'.repeat(60),
+  JSON.stringify({ l59: acceptRenameTitle(t59).length, l60: acceptRenameTitle(t60).length, l70: acceptRenameTitle(t70).length }),
+)
+check('cap counts characters after trim, not before', acceptRenameTitle('   ' + t70) === 'c'.repeat(60))
+
+// ── 3. payload builder ──
+const payload = buildTitleUiEventPayload('sess-abc', 'My renamed chat')
+check(
+  'payload builder yields {sessionId, kind:"title", id:sessionId, patch:{title}}',
+  payload.sessionId === 'sess-abc' &&
+    payload.kind === 'title' &&
+    payload.id === 'sess-abc' &&
+    payload.patch.title === 'My renamed chat' &&
+    JSON.stringify(Object.keys(payload).sort()) === JSON.stringify(['id', 'kind', 'patch', 'sessionId']),
+  JSON.stringify(payload),
+)
+
+// ── 4. source-level wiring of LeftSidebar.tsx (the mutation-proof assert) ──
+check(
+  'LeftSidebar wiring: rename commit dispatches session/rename AND persists sessionAppendUiEvent title event',
+  sidebar.includes("dispatch({ type: 'session/rename', sessionId, title })") &&
+    sidebar.includes('.sessionAppendUiEvent(buildTitleUiEventPayload(sessionId, title))'),
+)
+check(
+  'LeftSidebar wiring: helpers are imported from ./sessionRename (single source, not inlined)',
+  sidebar.includes("import { acceptRenameTitle, buildTitleUiEventPayload } from './sessionRename'") &&
+    !sidebar.includes('export function acceptRenameTitle'),
+)
+check(
+  'LeftSidebar wiring: commit normalizes via the imported helper (trim + cap live in sessionRename.ts)',
+  sidebar.includes('acceptRenameTitle(raw)'),
+)
+check(
+  'LeftSidebar wiring: dblclick starts rename, Enter commits, Escape cancels, blur commits',
+  sidebar.includes('onDoubleClick') &&
+    sidebar.includes('startRename(s.id, s.title)') &&
+    sidebar.includes('onPressEnter') &&
+    sidebar.includes("if (e.key === 'Escape')") &&
+    sidebar.includes('onBlur={() => commitRename(s.id, renameDraft)}'),
+)
+check(
+  'LeftSidebar wiring: delete Popconfirm behaviour untouched',
+  sidebar.includes('<Popconfirm') && sidebar.includes('onConfirm={() => void handleDeleteSession(s.id)}'),
+)
+// Real-machine regression pin (2026-10-12): the dblclick's own clicks start
+// ChatComposer's focus RETRY LOOP (scheduleComposerFocus); it kept ticking and
+// stole the caret ~8ms after the rename Input mounted → onBlur → silent instant
+// cancel (frame trace: focus in 199ms, steal 207ms, close 222ms). Per-dispatch
+// guards cannot stop an already-running loop, so the central suppression gate
+// in ../chat/composerFocus.ts is consulted by (a) requestComposerFocus, (b) the
+// retry loop's tick, and (c) LeftSidebar must arm/disarm it around the rename.
+// (Pure-helper tests can't see this — only real-machine CDP frame trace did.)
+const composerFocusSrc = readFileSync(join(here, '..', 'chat', 'composerFocus.ts'), 'utf8')
+check(
+  'composerFocus supplies the central suppression gate',
+  composerFocusSrc.includes('export function setComposerFocusSuppressed') &&
+    composerFocusSrc.includes('export function isComposerFocusSuppressed') &&
+    // requestComposerFocus must consult the gate sync AND in its rAF dispatch
+    /export function requestComposerFocus\(\)[\s\S]{0,300}if \(suppressed\) return[\s\S]{0,300}requestAnimationFrame[\s\S]{0,120}suppressed/.test(composerFocusSrc) &&
+    // the retry loop's tick must bail while suppressed
+    /const tick = \(\) => \{[\s\S]{0,200}if \(suppressed\) return/.test(composerFocusSrc),
+)
+check(
+  'LeftSidebar arms/disarms the composer-focus suppression around the rename',
+  sidebar.includes('setComposerFocusSuppressed') &&
+    // imported from the composerFocus module (single source, not re-implemented)
+    sidebar.includes("setComposerFocusSuppressed } from '../chat/composerFocus'") &&
+    // arm in startRename, disarm in BOTH cancel and commit
+    /startRename[\s\S]{0,700}setComposerFocusSuppressed\(true\)/.test(sidebar) &&
+    (sidebar.match(/setComposerFocusSuppressed\(false\)/g) || []).length >= 2,
+)
+
+// ── 5. i18n key wired exactly once per dictionary (W1-A adds ONLY nav.session.rename) ──
+check(
+  'i18n: nav.session.rename in Key union + zh(重命名) + en(Rename)',
+  i18n.includes("| 'nav.session.rename'") &&
+    i18n.includes("'nav.session.rename': '重命名'") &&
+    i18n.includes("'nav.session.rename': 'Rename'"),
+)
+
+console.log(failed === 0 ? 'OK  sessionRename.selfcheck: all assertions passed' : `ERR  sessionRename.selfcheck: ${failed} assertion(s) failed`)
+process.exit(failed === 0 ? 0 : 1)

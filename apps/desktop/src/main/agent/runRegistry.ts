@@ -174,14 +174,16 @@ class RunRegistry {
 
   // ── per-session queue ──
 
-  enqueue(sessionId: string, item: QueuedGoal): { ok: true; position: number } | { ok: false; message: string } {
+  enqueue(sessionId: string, item: QueuedGoal): { ok: true; position: number } | { ok: false; message: string; fatiaoCode?: string } {
     let q = this.queues.get(sessionId)
     if (!q) {
       q = []
       this.queues.set(sessionId, q)
     }
     if (q.length >= MAX_SESSION_QUEUE) {
-      return { ok: false, message: `会话排队已满（最多 ${MAX_SESSION_QUEUE} 条）` }
+      // `message` keeps the zh line for non-UI consumers (logs, plugin hosts);
+      // `fatiaoCode` is the locale-table key the renderer resolves (E_QUEUE_FULL).
+      return { ok: false, message: `会话排队已满（最多 ${MAX_SESSION_QUEUE} 条）`, fatiaoCode: 'E_QUEUE_FULL' }
     }
     q.push(item)
     return { ok: true, position: q.length }

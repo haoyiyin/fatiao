@@ -31,6 +31,12 @@ import { rememberRunContext, forgetRun } from './agent/toolApproval'
 import { pluginEvents } from './agent/pluginEvents'
 import { isAllowedPluginEvent } from './agent/bridgePolicy'
 import { answerAskUser, beginAskUserRunContext, endAskUserRunContext, setAskUserWindowGetter } from './agent/askUserUi'
+import {
+  KICKOFF_DEADLINE_MS,
+  shouldKeepWaitingKickoff,
+  kickoffBackoffMs,
+  classifyKickoffOutcome,
+} from './agent/kickoffHold'
 import { setAgentGoalRunner } from './agent/runAgentGoal'
 import type { EventAttachmentView } from './agent/types'
 import { setResidentEventSink, getResident, followUpResident, promoteResident, clearResidentQueue, removeResidentQueued, editResidentQueued, initialTurnId } from './agent/residentSessions'
@@ -710,7 +716,10 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           },
         })
         if (!enqResult.ok) {
-          resolve({ ok: false, message: enqResult.message })
+          // Forward the code, not only the zh message: without this the mirror-queue
+          // cap notice (runRegistry E_QUEUE_FULL) reaches the renderer as a bare
+          // system string and renders untranslated in non-zh UIs.
+          resolve({ ok: false, message: enqResult.message, fatiaoCode: enqResult.fatiaoCode })
         }
         // Otherwise pending until tryDrainQueue resolves this item
       })
@@ -762,33 +771,60 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     if (getMainSettings().agentSandbox && sandboxSupported()) {
       const { sandboxFollowUp } = await import('./agent/sandbox/workerHost')
       let sb = await sandboxFollowUp(sessionId, text)
-      // Kickoff window: the submit gate released at beginRun, but the worker's
-      // session.prompt has not started yet, so the first follow-up frame can
-      // beat the start frame and get 'no-session'. Retry briefly so the send
-      // lands in the NATIVE queue (visible in QueueStrip + consumed inside the
-      // live run) instead of falling through to the outer FIFO.
-      if (!sb.ok && sb.reason === 'no-session' && runRegistry.isRunning(sessionId)) {
-        for (let attempt = 0; attempt < 12; attempt++) {
-          await new Promise((r) => setTimeout(r, 250))
-          const again = await sandboxFollowUp(sessionId, text)
-          if (again.ok) {
-            sb = again
-            break
-          }
-          if (again.reason !== 'no-session' && again.reason !== 'no-worker') {
-            sb = again
-            break
-          }
-          sb = again
-        }
+      // Kickoff window: the submit gate releases at beginRun, but the worker's
+      // session.prompt starts seconds later on slow boxes, so a follow-up frame
+      // can beat the start frame and be rejected with 'no-session' (no
+      // activeSession yet) or 'idle' (session exists but session.isStreaming is
+      // still false — agentWorker.ts ~1532). Hold the send and keep polling
+      // until the worker can take it, so it lands in the NATIVE queue (visible
+      // in QueueStrip + consumed inside the live run) instead of falling
+      // through to the outer FIFO, where it executed as a SEPARATE follow-up
+      // run. Budget is wall-clock (not a fixed tick count); the moment the run
+      // is gone the FIFO is the correct path again, and on expiry we still fall
+      // through — a send must never hang forever.
+      const kickoffStart = Date.now()
+      const kickoffDeadlineMs = kickoffStart + KICKOFF_DEADLINE_MS
+      let kickoffAttempt = 0
+      while (
+        !sb.ok &&
+        shouldKeepWaitingKickoff({
+          now: Date.now(),
+          deadlineMs: kickoffDeadlineMs,
+          attempt: kickoffAttempt,
+          lastReason: sb.reason ?? 'unknown',
+          isRunning: runRegistry.isRunning(sessionId),
+        })
+      ) {
+        await new Promise((r) => setTimeout(r, kickoffBackoffMs(kickoffAttempt)))
+        kickoffAttempt++
+        sb = await sandboxFollowUp(sessionId, text)
       }
+      const kickoffWaitedMs = Date.now() - kickoffStart
       if (sb.ok) {
         return { ok: true, queued: true }
       }
       if (sb.reason === 'full') {
-        return { ok: false, message: `会话排队已满（最多 ${MAX_SESSION_QUEUE} 条）` }
+        // Localizable notice: the raw zh `message` stays for log/non-UI consumers,
+        // the code is what the renderer maps through its own locale table
+        // (`chat.err.E_QUEUE_FULL`), so an EN UI never prints this zh string.
+        return { ok: false, message: `会话排队已满（最多 ${MAX_SESSION_QUEUE} 条）`, fatiaoCode: 'E_QUEUE_FULL' }
       }
       // 'idle' | 'no-worker' | 'no-session' → fall through to mirror queue / executeGoal.
+      // The fall-through used to be silent. If we gave up while the run was
+      // still live and the worker only ever said "not reachable yet", this send
+      // is about to execute as a separate follow-up run — say so loudly.
+      const kickoffOutcome = classifyKickoffOutcome({
+        waitedMs: kickoffWaitedMs,
+        lastReason: sb.reason ?? 'unknown',
+        runEnded: !runRegistry.isRunning(sessionId),
+      })
+      if (kickoffOutcome === 'fallback-timeout') {
+        console.warn('[agentIpc] sandbox follow-up kickoff fallback', {
+          sessionId,
+          waitedMs: kickoffWaitedMs,
+          lastReason: sb.reason ?? 'unknown',
+        })
+      }
     }
 
     // Busy or non-empty queue → enqueue (FIFO). Kick drain if idle-but-queued

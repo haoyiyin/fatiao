@@ -1,5 +1,5 @@
 import { type MouseEvent as ReactMouseEvent, useEffect, useState } from 'react'
-import { Button, App, Popconfirm, Typography, Spin } from 'antd'
+import { Button, App, Input, Popconfirm, Typography, Spin } from 'antd'
 import { isBackgroundSessionId, MAX_BACKGROUND_SESSIONS } from '../state/sessionCap'
 import {
   PlusOutlined,
@@ -15,12 +15,14 @@ import {
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
-import { requestComposerFocus } from '../chat/composerFocus'
+import { requestComposerFocus, setComposerFocusSuppressed } from '../chat/composerFocus'
 import { isHistoryRow } from '../state/sessionAdopt'
 import logo from '../assets/logo.png'
 import { HostSlotOutlet } from '../slots/SlotHost'
 
 const { Text } = Typography
+
+import { acceptRenameTitle, buildTitleUiEventPayload } from './sessionRename'
 
 interface LeftSidebarProps {
   collapsed: boolean
@@ -118,6 +120,46 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
   const preventSidebarFocus = (e: ReactMouseEvent) => {
     if (e.button !== 0) return
     e.preventDefault()
+  }
+
+  // Inline rename (W1-A): double-click the row title → Input seeded with the
+  // current title. Enter commits, blur commits, Escape cancels.
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+
+  const startRename = (sessionId: string, currentTitle: string) => {
+    // While the rename Input is open the composer focus machinery must stand
+    // down: the dblclick's own clicks already started ChatComposer's focus
+    // retry loop; without suppression it keeps ticking and steals focus back
+    // after the Input mounts → onBlur → silent instant cancel (frame trace
+    // 2026-10-12: input focus t+199ms, composer steal t+207ms, close t+222ms).
+    setComposerFocusSuppressed(true)
+    setRenamingId(sessionId)
+    setRenameDraft(currentTitle)
+  }
+
+  const cancelRename = () => {
+    setComposerFocusSuppressed(false)
+    setRenamingId(null)
+  }
+
+  const commitRename = (sessionId: string, raw: string) => {
+    setComposerFocusSuppressed(false)
+    setRenamingId(null)
+    const title = acceptRenameTitle(raw)
+    if (title == null) return // empty / whitespace-only → cancel, keep old title
+    const current = store.sessions.find((s) => s.id === sessionId)?.title
+    if (title === current) return
+    dispatch({ type: 'session/rename', sessionId, title })
+    void window.api
+      .sessionAppendUiEvent(buildTitleUiEventPayload(sessionId, title))
+      .then((r: unknown) => {
+        const ok = (r as { ok?: boolean } | undefined)?.ok
+        if (ok === false) {
+          console.warn('[rename] title ui-event rejected', sessionId, (r as { message?: string }).message)
+        }
+      })
+      .catch((err) => console.warn('[rename] title ui-event append failed', err))
   }
 
   const handleDeleteSession = async (sessionId: string) => {
@@ -308,15 +350,46 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
                   onClick={() => {
                     dispatch({ type: 'session/select', sessionId: s.id })
                     onMainViewChange('chat')
+                    // Both calls consult the central suppression gate: when this
+                    // click is the first half of a rename double-click, the
+                    // rename handler has (or is about to) suppress composer
+                    // focus, so neither takes the caret from the rename Input.
                     requestComposerFocus()
                     window.setTimeout(() => requestComposerFocus(), 50)
                   }}
                 >
                   <MessageOutlined className="ft-session-icon" />
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <Text ellipsis className="ft-session-title">
-                      {s.title}
-                    </Text>
+                    {renamingId === s.id ? (
+                      <Input
+                        size="small"
+                        autoFocus
+                        value={renameDraft}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                        onPressEnter={() => commitRename(s.id, renameDraft)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.stopPropagation()
+                            cancelRename()
+                          }
+                        }}
+                        onBlur={() => commitRename(s.id, renameDraft)}
+                      />
+                    ) : (
+                      <Text
+                        ellipsis
+                        className="ft-session-title"
+                        title={t(locale, 'nav.session.rename')}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation()
+                          startRename(s.id, s.title)
+                        }}
+                      >
+                        {s.title}
+                      </Text>
+                    )}
                     <Text type="secondary" className="ft-session-meta">
                       {new Date(s.updatedAt).toLocaleString(locale ?? 'zh-CN')}
                     </Text>

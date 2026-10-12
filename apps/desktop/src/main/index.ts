@@ -269,6 +269,23 @@ if (process.platform === 'darwin') {
   app.commandLine.appendSwitch('disable-gpu-compositing')
 }
 
+// macOS source-run identity (QA10 W1-B). Electron's application name comes from
+// the app's package.json, preferring `productName` over `name`: in a PACKAGED
+// build electron-builder injects `productName: Fatiao`, but apps/desktop/
+// package.json only has `name: fatiao-desktop` and NO productName — so a source
+// run (`electron out/main/index.js`) presents as a foreign app: the menu-bar
+// items derived from the app name (About / Services / Hide / Quit) and the
+// default userData/sessionData directories say "fatiao-desktop"/"Electron".
+// setName() is the only in-process override. It MUST run before the userData
+// pin below: Electron derives the DEFAULT userData as `appData` + app.name, so
+// naming first keeps the intended ONE directory (<appData>/Fatiao) — the
+// explicit pin then re-asserts the identical path byte-for-byte.
+// Accept-and-note: the macOS dock label and the bold app-menu title are drawn
+// by the OS from the .app bundle (CFBundleName) — Electron documents that
+// setName "does not affect the name that the OS uses", so the stock Electron
+// binary keeps showing "Electron" there; that part is not fixable in repo code.
+app.setName('Fatiao')
+
 // One directory per user, always. Electron derives the default userData path
 // from package.json `name` ("fatiao-desktop"), so the Chromium profile (cookies
 // and localStorage backing the built-in browser) landed in a SECOND directory

@@ -130,15 +130,47 @@ function slugAndToolFromName(name: string): { slug: string; tool: string } | nul
 let packBackendLoadSeq = 0
 
 /**
+ * W2-C single-flight guard (mac R2-B12): one in-flight load per slug.
+ *
+ * The `activePackBackends.has(slug)` fast path below can only be honoured once
+ * a load FINISHED — the entry is created inside `createHostBridge`, which runs
+ * after `await import(...)`. Two loads for the same slug that start before the
+ * first one registers both pass the guard, both call `createHostBridge(slug)`
+ * (the second REUSES the first entry) and both run `register()`, so the second
+ * `registerTool('file.search')` throws `[hostBridge file] duplicate tool: …`,
+ * the catch then disposes the shared entry, and the pack is left half-dead until
+ * the next load. That is exactly what an enable transition (pluginsStore
+ * setPluginEnabled → loadPackBackend) racing the family-sync path
+ * (familyTools loadFamilyExecutors → loadPackBackend) produced on mac.
+ *
+ * The first caller owns the promise; every later caller for the same slug awaits
+ * that same promise and returns without importing again. The lock is released in
+ * a `finally`, so a failed load never wedges the slug — the next call retries.
+ * The lock deliberately covers import + register ONLY: `setDataRoot` and the
+ * app-ready replay stay outside it (post-resolve work for the owning caller).
+ * One asymmetry is repaired explicitly: if a dataRoot-less caller wins the race
+ * (familyTools.ts loadFamilyExecutors calls `loadPackBackend(dir, slug)` with no
+ * dataRoot), a joiner that DOES hold a dataRoot re-applies it through the same
+ * idempotent setDataRoot service, so the pack is never left un-rooted. Before
+ * this guard the same race threw + rolled the whole entry back, so the pack was
+ * left dead instead of merely un-rooted.
+ */
+const loadLocks = new Map<string, { promise: Promise<void>; dataRoot?: string }>()
+
+/**
  * Loads a pack's backend.js (if present) and runs its `register(bridge)` once.
  * Returns without throwing when the backend file is absent (backends optional).
  * Throws (pack-attributed) when the import fails or the module has no usable
  * register export — tool/service registration failures must surface, not be
  * swallowed (AGENTS.md rule).
  *
- * Resolution: manifest `backend` field overrides the filename; otherwise the
- * loader falls back to `backend.js`. `pathToFileURL` is MANDATORY on win32 so
- * the file: URL import resolves correctly.
+ * Single-flight (W2-C / mac R2-B12): the import + register half runs in
+ * `doLoadPackBackend` behind the per-slug `loadLocks` promise, so concurrent
+ * loads of one slug can never both call `register()` against the same
+ * hostBridge entry (duplicate tool → rolled-back, half-dead pack). The
+ * `setDataRoot` + app-ready replay below stay OUTSIDE the lock: they run after
+ * the promise resolves, exactly as before, and only for the caller that owned
+ * the load.
  */
 export async function loadPackBackend(
   packRoot: string,
@@ -148,6 +180,83 @@ export async function loadPackBackend(
   // Guard: load once per slug; skip if already active.
   if (activePackBackends.has(slug)) return
 
+  // Single-flight (W2-C / mac R2-B12): a load for this slug is already running
+  // and has not reached createHostBridge yet (so the fast path above cannot see
+  // it). Await that load instead of racing it into a duplicate-tool
+  // registration; the owner runs the post-load steps below.
+  const pending = loadLocks.get(slug)
+  if (pending) {
+    await pending.promise
+    // The owner may have been a caller WITHOUT a dataRoot (family-tools sync
+    // calls loadPackBackend(dir, slug) — no root). This caller often holds the
+    // root (enable transition / workshop reload); apply it en route, through
+    // the same idempotent setDataRoot service the owner path uses, so the pack
+    // is never left un-rooted just because the other racer won the lock.
+    if (dataRoot && !pending.dataRoot) {
+      const rootSvc = activePackBackends.get(slug)?.services.get('setDataRoot')
+      if (typeof rootSvc === 'function') {
+        try {
+          await rootSvc({ root: dataRoot })
+        } catch (err) {
+          console.error(`[pluginRuntime] setDataRoot for '${slug}' failed (joiner):`, err)
+        }
+      }
+    }
+    return
+  }
+
+  const lock = doLoadPackBackend(packRoot, slug, dataRoot)
+  loadLocks.set(slug, { promise: lock, dataRoot })
+  try {
+    await lock
+  } finally {
+    // Always released, also on failure: the next load must be able to retry.
+    loadLocks.delete(slug)
+  }
+
+  // Pack backends keep their data root in module state and expose it through a
+  // `setDataRoot` service (windows / automation / knowledge). Every load — boot
+  // and, critically, the workshop-install/sync reload — imports a FRESH module,
+  // so the root the pack received earlier is gone. Re-apply it (idempotent);
+  // without this a post-boot reload left KB/automation with an uninitialised
+  // store ("dataRoot not initialized" / "Load failed", 2026-09-25 ARM VM).
+  const setRoot = activePackBackends.get(slug)?.services.get('setDataRoot')
+  if (dataRoot && typeof setRoot === 'function') {
+    try {
+      await setRoot({ root: dataRoot })
+    } catch (err) {
+      console.error(`[pluginRuntime] setDataRoot for '${slug}' failed:`, err)
+    }
+  }
+
+  // A backend loaded after app-ready missed the event (boot raced a workshop
+  // import, or a later reload/enable): packs start host-dependent work there —
+  // knowledge calls kbInit() + starts its sidecar, automation starts its 15s
+  // tick. Replay it so a reload does not leave them half-initialised.
+  if (hasHostReadyEmitted()) {
+    for (const fn of activePackBackends.get(slug)?.lifecycle ?? []) {
+      try {
+        await fn({ type: 'app-ready' })
+      } catch (err) {
+        console.error(`[pluginRuntime] app-ready replay for '${slug}' failed:`, err)
+      }
+    }
+  }
+}
+
+/**
+ * The import + register half of a pack backend load. Never call this directly:
+ * it is NOT single-flight, it is the body `loadPackBackend` runs once per slug.
+ *
+ * Resolution: manifest `backend` field overrides the filename; otherwise the
+ * loader falls back to `backend.js`. `pathToFileURL` is MANDATORY on win32 so
+ * the file: URL import resolves correctly.
+ */
+async function doLoadPackBackend(
+  packRoot: string,
+  slug: string,
+  dataRoot?: string,
+): Promise<void> {
   // Data-layout migration (agent/memory → plugins/memory/data, …) runs the
   // moment the pack becomes able to read its own store — before its backend is
   // imported and before anything else in this load path. Inert until the pack
@@ -191,35 +300,6 @@ export async function loadPackBackend(
     throw new Error(
       `[pluginRuntime] backend register() failed for pack '${slug}': ${err instanceof Error ? err.message : String(err)}`,
     )
-  }
-
-  // Pack backends keep their data root in module state and expose it through a
-  // `setDataRoot` service (windows / automation / knowledge). Every load — boot
-  // and, critically, the workshop-install/sync reload — imports a FRESH module,
-  // so the root the pack received earlier is gone. Re-apply it (idempotent);
-  // without this a post-boot reload left KB/automation with an uninitialised
-  // store ("dataRoot not initialized" / "Load failed", 2026-09-25 ARM VM).
-  const setRoot = activePackBackends.get(slug)?.services.get('setDataRoot')
-  if (dataRoot && typeof setRoot === 'function') {
-    try {
-      await setRoot({ root: dataRoot })
-    } catch (err) {
-      console.error(`[pluginRuntime] setDataRoot for '${slug}' failed:`, err)
-    }
-  }
-
-  // A backend loaded after app-ready missed the event (boot raced a workshop
-  // import, or a later reload/enable): packs start host-dependent work there —
-  // knowledge calls kbInit() + starts its sidecar, automation starts its 15s
-  // tick. Replay it so a reload does not leave them half-initialised.
-  if (hasHostReadyEmitted()) {
-    for (const fn of activePackBackends.get(slug)?.lifecycle ?? []) {
-      try {
-        await fn({ type: 'app-ready' })
-      } catch (err) {
-        console.error(`[pluginRuntime] app-ready replay for '${slug}' failed:`, err)
-      }
-    }
   }
 }
 

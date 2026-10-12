@@ -4,11 +4,35 @@ export const FOCUS_COMPOSER_EVENT = 'fatiao:focus-composer'
 /** Fired to fill the composer text and focus (static suggestion chip click). */
 export const FILL_COMPOSER_EVENT = 'fatiao:fill-composer'
 
+/**
+ * Central suppression gate (W1-A real-machine fix, 2026-10-12).
+ *
+ * While a session rename Input is open, the composer must not grab focus:
+ * a double-click on a session row first fires the row's own clicks, whose
+ * requestComposerFocus dispatches start ChatComposer's retry loop
+ * (scheduleComposerFocus). The loop keeps ticking (its focus() fails while the
+ * view re-renders) and lands focus in the composer AFTER the dblclick mounted
+ * the autoFocus rename Input → focus steal → onBlur → silent instant cancel
+ * (frame trace: input focused t+199ms, composer stole t+207ms, input closed
+ * t+222ms). Gating dispatch sites one-by-one can't stop the already-running
+ * retry loop, so the gate lives HERE and every path consults it at fire time.
+ */
+let suppressed = false
+
+export function setComposerFocusSuppressed(v: boolean): void {
+  suppressed = v
+}
+
+export function isComposerFocusSuppressed(): boolean {
+  return suppressed
+}
+
 export function requestComposerFocus(): void {
+  if (suppressed) return
   // Sync dispatch first (listener already mounted), then again after paint.
   window.dispatchEvent(new Event(FOCUS_COMPOSER_EVENT))
   window.requestAnimationFrame(() => {
-    window.dispatchEvent(new Event(FOCUS_COMPOSER_EVENT))
+    if (!suppressed) window.dispatchEvent(new Event(FOCUS_COMPOSER_EVENT))
   })
 }
 
@@ -34,6 +58,7 @@ export function scheduleComposerFocus(
 
   const tick = () => {
     if (cancelled) return
+    if (suppressed) return // a rename Input owns focus — see setComposerFocusSuppressed
     if (focus()) return
     n += 1
     if (n >= max) return

@@ -53,10 +53,13 @@ const deleteIdx = src.indexOf('submitChains.delete(sessionId)', finallyIdx)
 const tailDrainIdx = src.indexOf('await tryDrainQueue(sessionId)', finallyIdx)
 assert(deleteIdx !== -1 && tailDrainIdx !== -1 && deleteIdx < tailDrainIdx, 'chain deleted before tail drain')
 
-// kickoff-window retry: no-session + isRunning must retry sandboxFollowUp so
-// burst sends land in the native queue instead of the outer FIFO
-assert(src.includes("sb.reason === 'no-session' && runRegistry.isRunning(sessionId)"), 'kickoff retry gated on no-session + isRunning')
-assert(src.includes('attempt < 12; attempt++'), 'kickoff retry bounded (12 attempts)')
+// kickoff-window hold: a follow-up landing before the worker's session.prompt
+// starts ('no-session' / 'idle' / 'no-worker' while the run is live) must be
+// held and retried on a wall-clock budget so it lands in the native queue
+// instead of the outer FIFO (QA10 W2-A; pure policy in agent/kickoffHold.ts).
+assert(src.includes('shouldKeepWaitingKickoff({'), 'kickoff retry gated on the pure hold policy (live run + retryable reason + deadline)')
+assert(src.includes('kickoffBackoffMs(kickoffAttempt)'), 'kickoff retry budget is wall-clock, not a fixed 12 ticks')
+assert(!src.includes('attempt < 12; attempt++'), 'the old fixed 12-attempt budget is gone')
 assert(src.includes('sandboxFollowUp(sessionId, text)'), 'sandboxFollowUp retried in kickoff window')
 
 // no duplicate middle drain (should have exactly one await tryDrainQueue in submitGoal's finally, plus maybe others in file)

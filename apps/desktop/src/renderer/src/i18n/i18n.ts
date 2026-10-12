@@ -44,6 +44,7 @@ export function applyDocumentDir(code: string): void {
 export type MessageKey =
   | 'nav.newTask'
   | 'nav.emptyTasks'
+  | 'nav.session.rename'
   | 'nav.skills'
   | 'nav.settings'
   | 'nav.sider.collapse'
@@ -177,6 +178,7 @@ export type MessageKey =
   | 'chat.err.E_DENIED'
   | 'chat.err.SESSION_BUSY'
   | 'chat.err.E_SESSION_IDLE'
+  | 'chat.err.E_QUEUE_FULL'
   | 'chat.err.E_UPLOAD_OVERSIZE'
   | 'chat.err.E_UPLOAD_RESERVED_NAME'
   | 'chat.err.E_UPLOAD_FAILED'
@@ -445,6 +447,7 @@ export const DEFAULT_LOCALE: AppLocale = 'zh'
 const zh: Record<MessageKey, string> = {
   'nav.newTask': '新建任务',
   'nav.emptyTasks': '暂无任务',
+  'nav.session.rename': '重命名',
   'nav.skills': '技能',
   'nav.settings': '设置',
   'nav.sider.collapse': '收起侧栏',
@@ -585,6 +588,9 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_DENIED': '该操作已被拒绝。',
   'chat.err.SESSION_BUSY': '会话忙碌，请稍后再试。',
   'chat.err.E_SESSION_IDLE': '会话当前空闲，无法执行该操作。',
+  // 队列上限通知（main 的 queue-full 三站点都带 `E_QUEUE_FULL` 码）：
+  // 渲染层按码取本表，绝不再把 main 的中文原文当作用户可见文案贴出来。
+  'chat.err.E_QUEUE_FULL': '队列已满（最多 8 条）',
   'chat.err.E_UPLOAD_OVERSIZE': '文件「{name}」超过 {limit} 大小限制，无法上传。',
   'chat.err.E_UPLOAD_RESERVED_NAME': '文件「{name}」是 Windows 保留名称，无法上传。',
   'chat.err.E_UPLOAD_FAILED': '文件上传失败：{reason}',
@@ -846,6 +852,7 @@ export const MESSAGE_KEYS: ReadonlySet<string> = new Set(Object.keys(zh))
 const en: Record<MessageKey, string> = {
   'nav.newTask': 'New Task',
   'nav.emptyTasks': 'No tasks',
+  'nav.session.rename': 'Rename',
   'nav.skills': 'Skills',
   'nav.settings': 'Settings',
   'nav.sider.collapse': 'Collapse sidebar',
@@ -985,6 +992,7 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_DENIED': 'This action was denied.',
   'chat.err.SESSION_BUSY': 'The session is busy. Try again shortly.',
   'chat.err.E_SESSION_IDLE': 'The session is idle; this action cannot run right now.',
+  'chat.err.E_QUEUE_FULL': 'Queue full (max 8)',
   'chat.err.E_UPLOAD_OVERSIZE': 'File "{name}" exceeds the {limit} size limit and cannot be uploaded.',
   'chat.err.E_UPLOAD_RESERVED_NAME': 'File "{name}" is a reserved name on Windows and cannot be uploaded.',
   'chat.err.E_UPLOAD_FAILED': 'File upload failed: {reason}',

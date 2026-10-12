@@ -307,7 +307,8 @@ export async function followUpResident(
       return { ok: false, fatiaoCode: 'E_SESSION_IDLE' }
     }
     if (resident.session.pendingMessageCount >= MAX_SESSION_QUEUE) {
-      return { ok: false, message: `会话排队已满（最多 ${MAX_SESSION_QUEUE} 条）` }
+      // zh line kept for non-UI consumers; the renderer localizes via `fatiaoCode`.
+      return { ok: false, message: `会话排队已满（最多 ${MAX_SESSION_QUEUE} 条）`, fatiaoCode: 'E_QUEUE_FULL' }
     }
     try {
       // Native queue is string-only: no attachments/KB mounts travel here; the
