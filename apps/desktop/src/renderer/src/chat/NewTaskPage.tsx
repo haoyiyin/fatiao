@@ -33,6 +33,11 @@ import { openSettingsModelPage } from '../layout/settingsNav'
  */
 let pendingDraftSid: string | null = null
 
+/** QA11 F1c — the hero page's unsent draft, persisted across a restart.
+ *  The hero page has no session row to carry text, so this dedicated key is its
+ *  restore carrier (written on text change, restored on mount, cleared on send). */
+const HERO_DRAFT_KEY = 'fatiao.draft.v1'
+
 interface NewTaskPageProps {
   onSubmit: (
     text: string,
@@ -84,7 +89,58 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const handleTextChange = useCallback((v: string) => {
     textRef.current = v
     setHasText(isSendableText(v))
-  }, [store.activeSessionId, dispatch])
+    // QA11 F1c hero-page draft: this page renders when there is NO active session
+    // (ChatPanel.tsx renders NewTaskPage only while activeSessionId === null), so the
+    // store path (a per-session draftText row, persisted by storage.ts) has nothing to
+    // key on — "type a draft on the hero, restart" lost the text (acceptance probe).
+    // A dedicated localStorage key carries exactly that one unsent draft across a
+    // restart. Written synchronously (the payload is one short string; the
+    // beforeunload handler does not run for a hard kill) and ONLY from this page:
+    // the session composer's own store draft (ChatComposer/persistDraft) is the
+    // carrier once a session exists, and this key is cleared on send so a sent
+    // draft can never resurrect on the hero.
+    try {
+      if (isSendableText(v)) localStorage.setItem(HERO_DRAFT_KEY, v)
+      else localStorage.removeItem(HERO_DRAFT_KEY)
+    } catch { /* quota/denied — draft restore is best-effort, never block typing */ }
+    // The store-path hand-off (below) is unchanged: it still writes the row draft
+    // when a session already exists to carry it (attach flow / session view switch).
+    const sid = store.activeSessionId ?? pendingDraftSid
+    if (!sid) return
+    const row = store.sessions.find((x) => x.id === sid)
+    if (!row || (row.draftText ?? '') === v) return
+    // draftAttachments is REQUIRED on this action and the reducer assigns it
+    // unconditionally (SessionContext.tsx:912) — echo the snapshot, never wipe it.
+    dispatch({
+      type: 'session/setDraftAttachments',
+      sessionId: sid,
+      draftAttachments: row.draftAttachments ?? [],
+      draftText: v,
+    })
+  }, [store, dispatch])
+
+  // QA11 F1c — restore the hero draft on mount (the page has no session row, so
+  // this localStorage key is the only carrier across a restart). Runs once; the
+  // chip input may still be mounting on the first frame, so it retries via the
+  // ref until the editable exists. Never overwrites text the user already typed.
+  useEffect(() => {
+    const restore = () => {
+      let saved: string | null = null
+      try { saved = localStorage.getItem(HERO_DRAFT_KEY) } catch { saved = null }
+      if (!saved || !isSendableText(saved)) return
+      if (isSendableText(textRef.current)) return // user already typing — do not clobber
+      const chipInput = chipInputRef.current
+      if (!chipInput) return false
+      chipInput.setText(saved)
+      textRef.current = saved
+      setHasText(true)
+      return true
+    }
+    if (restore()) return
+    const t = window.setTimeout(restore, 400)
+    return () => window.clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // ── Plugin composer bridge (capability-gated: composer) ──
   // NewTaskPage renders the conversation.input.left seat too (no active session
@@ -252,6 +308,10 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     }
     const atts = atts0
     if (atts.length > 0) setPendingAttachments([])
+    // QA11 F1c: drop the hero restart carrier the moment the send is admitted —
+    // onSubmit resolves only at turn end, so clearing after the await would
+    // resurrect the draft if the app is killed mid-turn.
+    try { localStorage.removeItem(HERO_DRAFT_KEY) } catch { /* best-effort */ }
     submittingRef.current = true
     setSubmitting(true)
     try {
@@ -294,6 +354,10 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     }
     const atts = atts0
     if (atts.length > 0) setPendingAttachments([])
+    // QA11 F1c: drop the hero restart carrier the moment the send is admitted —
+    // onSubmit resolves only at turn end, so clearing after the await would
+    // resurrect the draft if the app is killed mid-turn.
+    try { localStorage.removeItem(HERO_DRAFT_KEY) } catch { /* best-effort */ }
     submittingRef.current = true
     setSubmitting(true)
     try {

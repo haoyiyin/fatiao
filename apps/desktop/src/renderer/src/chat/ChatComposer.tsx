@@ -197,6 +197,12 @@ export default function ChatComposer({
   // update). Updated each render below.
   const storeRef = useRef(store)
   storeRef.current = store
+  // `dispatch` is a brand-new function on every SessionProvider render (see the
+  // restoredSidRef comment below), so the stable draft callbacks read it through a
+  // ref instead of depending on it — depending on it directly would rebuild
+  // handleTextChange on every keystroke and re-register the composer bridge.
+  const dispatchRef = useRef(dispatch)
+  dispatchRef.current = dispatch
   const { settings } = useSettings()
   const { locale, lastChatModel } = settings
   const { setLastPermissionMode } = useSettings()
@@ -214,12 +220,47 @@ export default function ChatComposer({
   const chipInputRef = useRef<RefChipInputHandle>(null)
   const { options, loading: modelsLoading } = useChatModelOptions()
 
+  // A11 (QA11 F1): composerStash above is an in-memory Map — it survives a session
+  // switch but dies with the renderer process, so an unsent draft vanished on
+  // restart (evidence: localStorage carried no draftText key at all). The store is
+  // the persistence carrier: storage.ts writes Session.draftText, and the existing
+  // 400 ms debounce + visibility/beforeunload flush already rate-limit the
+  // localStorage write, so dispatching immediately per change is cheap (plain
+  // reducer update) and means a kill right after typing still flushes.
+  // `atts` overrides the attachments snapshot (send: the just-sent chips leave the
+  // draft). Idempotent by design: when the store already matches, nothing is
+  // dispatched — otherwise the dispatch → re-render → effect-cleanup → stashNow
+  // cycle would re-dispatch forever.
+  const persistDraft = useCallback((text: string, atts?: Attachment[]) => {
+    const sid = storeRef.current.activeSessionId
+    if (!sid) return
+    const row = storeRef.current.sessions.find((x) => x.id === sid)
+    if (!row) return
+    const curAtts = row.draftAttachments
+    // draftAttachments is a REQUIRED field on this action and the reducer assigns it
+    // unconditionally (SessionContext.tsx:912 — only draftText is guarded by
+    // !== undefined), so a text-only write must echo the store snapshot: passing []
+    // would wipe a New Task hand-off that the composer has not consumed yet (issue #6).
+    const nextAtts = atts ?? curAtts ?? []
+    const attsChanged = atts !== undefined && atts !== curAtts
+    if (!attsChanged && (row.draftText ?? '') === text) return
+    dispatchRef.current({
+      type: 'session/setDraftAttachments',
+      sessionId: sid,
+      draftAttachments: nextAtts,
+      draftText: text,
+    })
+  }, [])
+
   const stashNow = useCallback((text: string, atts: Attachment[]) => {
     const sid = storeRef.current.activeSessionId
     if (!sid) return
     if (isSendableText(text) || atts.length) composerStash.set(sid, { text, attachments: atts })
     else composerStash.delete(sid)
-  }, [])
+    // Same sites (keystroke / unmount / session switch cleanup) also flush the
+    // persisted mirror, so a kill immediately after typing still persists.
+    persistDraft(text)
+  }, [persistDraft])
 
   const handleTextChange = useCallback((v: string) => {
     textRef.current = v
@@ -373,6 +414,10 @@ export default function ChatComposer({
     // once-per-session guard: handleAttach dispatches session/create first (that
     // is what mounts this composer) and writes the draft only after the upload
     // resolves, so a once-per-session restore always misses it.
+    // A11: this same block is now ALSO the plain-restart restore path — a draft
+    // read back from localStorage arrives as `draftText` with no live in-memory
+    // stash, and the `!isSendableText(textRef.current)` guard below is what keeps
+    // the stash path and this one from applying the text twice.
     const draftSession = store.sessions.find((x) => x.id === sid)
     const draft = draftSession?.draftAttachments
     const draftText = draftSession?.draftText ?? ''
@@ -388,11 +433,24 @@ export default function ChatComposer({
         textRef.current = draftText
         setHasText(isSendableText(draftText))
       }
-      if (draft && draft.length > 0) {
-        setPendingAttachments((prev) => [...prev, ...draft])
-        for (const a of draft) { try { chipInput.insertAttachment(a) } catch {} }
+      // Skip attachments the composer already holds: persistDraft echoes the store
+      // snapshot, so a live chip reappears here as "draft" on later runs and
+      // re-inserting it would duplicate the chip.
+      const missing = (draft ?? []).filter((a) => !attachmentsRef.current.some((cur) => cur.id === a.id))
+      if (missing.length > 0) {
+        setPendingAttachments((prev) => [...prev, ...missing])
+        for (const a of missing) { try { chipInput.insertAttachment(a) } catch {} }
       }
-      dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: [], draftText: '' })
+      // Clear ONLY the attachments hand-off; `draftText` is echoed back unchanged
+      // (it is passed through, never ''). A11: the store draft is the persistence
+      // carrier for the composer text now, and the old `draftText: ''` here deleted
+      // it at consumption time — so the text that had just been restored was dropped
+      // again and the NEXT restart lost it (the exact reported defect).
+      // The dispatch stays gated on there being attachments: an unconditional
+      // dispatch would re-run this effect (fresh `dispatch` identity) forever.
+      if (draft && draft.length > 0) {
+        dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: [], draftText })
+      }
     }
     return () => {
       stashNow(textRef.current, attachmentsRef.current)
@@ -528,7 +586,14 @@ export default function ChatComposer({
     // Optimistic: onSend Promise resolves only after full agent run (minutes) — clear chips now, rollback on queue-full
     // 乐观清空附件：onSend 直到整轮 run 结束才 resolve，不能等 then 再清，否则 chip 长时间挂着
     if (atts.length > 0) setPendingAttachments((prev) => prev.filter((p) => !atts.some((s) => s.id === p.id)))
-    if (store.activeSessionId) composerStash.delete(store.activeSessionId)
+    if (store.activeSessionId) {
+      composerStash.delete(store.activeSessionId)
+      // A11: the persisted mirror has to die with the stash, or the sent draft
+      // resurrects in the composer on the next restart. chipInput.clear() above
+      // already fired onTextChange(''); this is the deterministic store-side clear
+      // (attachment-only sends included) and it also drops the sent chips.
+      persistDraft('', [])
+    }
     void Promise.resolve(
       onSend(
         trimmed,
@@ -536,7 +601,7 @@ export default function ChatComposer({
         atts,
       ),
     ).catch(() => { /* send already left the box; no restore, no toast */ })
-  }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments, activeSession])
+  }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments, activeSession, persistDraft])
 
   const modelTaken = useSlotHasOccupant('conversation.input.model')
 

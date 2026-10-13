@@ -89,6 +89,12 @@ function toPersistedSession(s: Session): PersistedSession {
     permissionMode: migratePermissionMode(s.permissionMode),
     mounts: s.mounts ?? {},
     draftAttachments: s.draftAttachments ?? [],
+    // A11 (QA11 F1) draft-restore defect: the attachments above were persisted but
+    // the unsent composer TEXT was not — it lived only in the in-memory
+    // composerStash Map (ChatComposer.tsx), so killing the app silently dropped a
+    // draft the user could see on screen. Same collapse/trim shape as
+    // draftAttachments: explicit pick, missing → '' (never recorded = empty).
+    draftText: s.draftText ?? '',
     artifacts,
     messages: [],
     // PERSISTED: the slides-workspace mirror (root → tab/status/port/url). Unlike
@@ -257,6 +263,10 @@ export function loadSessions(): SessionsStore | null {
               permissionMode: migratePermissionMode((s as Session).permissionMode),
               mounts: (s as Session).mounts ?? {},
               draftAttachments: (s as Session).draftAttachments ?? [],
+              // A11: the shrink-migration reclaim write must carry the draft the
+              // same way toPersistedSession does — skipping it re-loses the unsent
+              // text on the first restart after a migrated store.
+              draftText: (s as Session).draftText ?? '',
               artifacts: cappedArts,
               messages: [],
             } as PersistedSession
@@ -289,6 +299,11 @@ export function loadSessions(): SessionsStore | null {
       if (!Array.isArray(s.artifacts)) (s as unknown as { artifacts: Session['artifacts'] }).artifacts = []
       if (s.mounts == null) (s as unknown as { mounts: Record<string, unknown> }).mounts = {}
       if (s.draftAttachments == null) (s as unknown as { draftAttachments: Session['draftAttachments'] }).draftAttachments = []
+      // A11: legacy dumps carry no draftText key at all. Normalise the missing key
+      // to '' (the same shape toPersistedSession writes) so every row that comes
+      // out of loadSessions has a string draft and an older dump still loads
+      // without throwing; a real persisted draft is left untouched.
+      if (s.draftText == null) (s as unknown as { draftText: string }).draftText = ''
     }
     return out
   } catch (err) {
