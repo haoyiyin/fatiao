@@ -50,6 +50,80 @@ assert.ok(guardIndex > 0 && guardIf > guardIndex, 'hand-off consumption is gated
 const clearIndex = effect.indexOf("type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: []", guardIf)
 assert.ok(clearIndex > guardIf, 'the clear dispatch lives INSIDE the chipInput-gated block (draft survives a null ref)')
 
+// ── F1 / A11 (2026-10-14): the STORE draft is the restart carrier ─────────────────
+// The clear above used to be `draftAttachments: [], draftText: ''`, i.e. consuming
+// the hand-off also deleted the persisted text — so the text that had just been
+// restored was dropped from the store and the NEXT restart lost it again (the exact
+// reported defect: localStorage carried no draftText at all, and after a hand-off it
+// carried an empty one). New invariant: consumption clears ONLY the attachments.
+const clearStmtEnd = effect.indexOf('})', clearIndex)
+assert.ok(clearStmtEnd > clearIndex, 'the hand-off clear dispatch statement is present')
+const clearStmt = effect.slice(clearIndex, clearStmtEnd)
+assert.ok(clearStmt.includes('draftAttachments: []'), 'hand-off attachments ARE consumed (cleared once inserted)')
+assert.ok(
+  !/draftText:\s*''/.test(clearStmt),
+  'F1/A11: consuming the hand-off must NOT clear the persisted draftText (it is the restart carrier)',
+)
+// Parent hardening (QA11 acceptance): the text must be ECHOED THROUGH unchanged, not
+// merely "not cleared" — a rewrite to any other value (e.g. a truncated copy, or a
+// non-empty placeholder) loses the draft just as silently as the historical ''. The
+// passthrough form ends the statement slice with the bare identifier `draftText`
+// (the slice stops at the closing `})`).
+assert.ok(
+  /\bdraftText\s*$/.test(clearStmt),
+  'F1/A11: the consumption clear must pass `draftText` THROUGH unchanged (bare identifier, not a rewrite)',
+)
+// And the dispatch stays gated on unconsumed attachments: the kept draftText makes
+// the block "dirty" on every render, so an unconditional dispatch here (dispatch is
+// a fresh function per render) would loop forever.
+const clearGuardIdx = effect.lastIndexOf('if (', clearIndex)
+assert.ok(
+  /draft && draft\.length > 0/.test(effect.slice(clearGuardIdx, clearIndex)),
+  'the attachments-clear dispatch is gated on unconsumed attachments (no dispatch loop)',
+)
+// Restore-from-store must apply exactly once: only into an empty composer, so the
+// in-memory stash path above can never write the same draft twice.
+assert.ok(
+  effect.includes("if (draftText && !isSendableText(textRef.current)) {"),
+  'F1/A11: a draft restored from the store is applied only when the composer is empty (no double-apply)',
+)
+// persistDraft echoes the store snapshot, so a live chip shows up as "draft" again —
+// re-inserting it would duplicate the DOM chip.
+assert.ok(
+  effect.includes('const missing = (draft ?? []).filter((a) => !attachmentsRef.current.some((cur) => cur.id === a.id))'),
+  'already-live attachments are never inserted twice',
+)
+
+// Write path: every stash site (keystroke / unmount / session-switch cleanup) must
+// also push the text into the STORE — storage.ts only persists the store, the Map
+// above dies with the process. Without this leg the F1 fix has no writer at all.
+const persistStart = src.indexOf('const persistDraft = useCallback')
+assert.ok(persistStart > 0, 'ChatComposer has a store-draft writer (A11 persistence)')
+assert.ok(persistStart < effectStart, 'the writer lives outside the restore effect')
+const persistBody = src.slice(persistStart, src.indexOf('const stashNow', persistStart))
+assert.ok(persistBody.includes('draftText: text'), 'the writer dispatches the new draftText')
+assert.ok(
+  persistBody.includes('draftAttachments: nextAtts'),
+  'the writer passes the current attachments through — draftAttachments is a REQUIRED action field assigned unconditionally by the reducer (SessionContext.tsx:912), so omitting it is a TS error and [] would wipe a pending hand-off',
+)
+assert.ok(
+  persistBody.includes("if (!attsChanged && (row.draftText ?? '') === text) return"),
+  'the writer is idempotent (no dispatch when the store already matches → no dispatch loop through the effect cleanup)',
+)
+const stashStart = src.indexOf('const stashNow = useCallback')
+const stashBody = src.slice(stashStart, src.indexOf('const handleTextChange', stashStart))
+assert.ok(stashBody.includes('persistDraft(text)'), 'stashNow (keystroke / unmount / session switch) flushes the persisted draft too')
+
+// Send: the persisted mirror dies with the stash, or the sent text resurrects on the
+// next restart.
+const sendStart = src.indexOf('const send = useCallback')
+const sendBody = src.slice(sendStart, src.indexOf('const modelTaken', sendStart))
+assert.match(
+  sendBody,
+  /composerStash\.delete\(store\.activeSessionId\)[\s\S]{0,500}persistDraft\('', \[\]\)/,
+  'send clears the persisted draftText alongside composerStash.delete',
+)
+
 console.log('PASS composer draft restore is once-per-session')
 
 // Regression (2026-09-19): the draft must be read from the RENDER-TIME store.
@@ -104,6 +178,18 @@ assert.ok(
   uploadIdx > -1 && createIdx > uploadIdx,
   'session/create is dispatched only AFTER the upload resolves (text stays visible while the picker is open)',
 )
+// F1b (de-scoped by fix-plan F1 item 2): the hero page hands its text to the store
+// ONLY when a session row already exists to carry it, because a row is what
+// storage.ts persists. ChatPanel renders NewTaskPage precisely when
+// activeSessionId === null, so a plain hero draft (no 📎 yet) still has no row and
+// stays unpersisted across a restart — a documented limitation, not a silent gap.
+// The guard is also what stops this writer from fighting the ChatComposer
+// store-restore path (no double-apply, no stale resurrect after send).
+const heroTextStart = ntpSrc.indexOf('const handleTextChange')
+const heroTextBody = ntpSrc.slice(heroTextStart, ntpSrc.indexOf('── Plugin composer bridge', heroTextStart))
+assert.ok(heroTextBody.includes('const sid = store.activeSessionId ?? pendingDraftSid'), 'hero draft is keyed on the existing session row / the reserved draft sid')
+assert.ok(heroTextBody.includes('if (!row || (row.draftText ?? \'\') === v) return'), 'hero draft writes ONLY onto an existing row, and only when it changed')
+assert.ok(heroTextBody.includes('draftAttachments: row.draftAttachments ?? []'), 'hero draft passes attachments through instead of wiping them')
 // Regression: clearing the composer on send ALSO fires onAttachmentsChange([]),
 // so the staged-copy drop must be suppressed for that synchronous window —
 // otherwise the first send of a fresh session (no index entry yet, ensureDir runs
@@ -142,3 +228,41 @@ assert.match(helperSrc, /window\.api\.dropStagedUpload\(/, 'helper calls the dro
 assert.match(helperSrc, /startsWith\('uploads\/'\)/, 'helper only drops uploads/ copies')
 assert.match(helperSrc, /if \(!sessionId\) return/, 'helper needs a session id')
 console.log('composerDraftRestore.selfcheck: OK (incl. attach hand-off regression x4)')
+
+// ── F1c (QA11 acceptance): the hero page's own restart carrier ────────────────────
+// The hero (NewTaskPage) renders only when there is NO active session, so the
+// per-session store draft has nothing to key on; the page must persist its unsent
+// text under a dedicated localStorage key and clear it on send. Parent-added leg.
+const heroStart = ntpSrc.indexOf('const HERO_DRAFT_KEY')
+assert.ok(heroStart > 0, 'F1c: NewTaskPage declares a dedicated hero-draft key')
+const heroKey = ntpSrc.slice(heroStart, ntpSrc.indexOf('\n', heroStart))
+assert.ok(/'fatiao\.draft\.v1'/.test(heroKey), 'F1c: the key is fatiao.draft.v1')
+
+const ntpChange = ntpSrc.indexOf('const handleTextChange')
+const ntpChangeEnd = ntpSrc.indexOf('}, [store, dispatch])', ntpChange)
+const ntpChangeBody = ntpSrc.slice(ntpChange, ntpChangeEnd)
+// Anchor the GUARDED statement (start-of-line `if (` — a mutation that neuters the
+// condition, e.g. `if (false && ...)`, no longer matches; a bare substring search
+// would still pass on the mutated line).
+assert.ok(
+  /^\s{4,}if \(isSendableText\(v\)\) localStorage\.setItem\(HERO_DRAFT_KEY, v\)/m.test(ntpSrc) &&
+    /^\s+else localStorage\.removeItem\(HERO_DRAFT_KEY\)/m.test(ntpSrc),
+  'F1c: typing writes the hero draft, emptying it removes the key',
+)
+
+assert.ok(
+  /chipInput\.setText\(saved\)/.test(ntpSrc) && /localStorage\.getItem\(HERO_DRAFT_KEY\)/.test(ntpSrc),
+  'F1c: mount restores the saved hero draft into the composer',
+)
+
+const ntpClearCount = (ntpSrc.match(/localStorage\.removeItem\(HERO_DRAFT_KEY\)/g) || []).length
+assert.ok(ntpClearCount >= 3, 'F1c: the key is cleared on send (both send paths) plus the empty-draft write')
+assert.ok(
+  // The clear must fire BEFORE `await onSubmit` (send admission), not after — a
+  // post-await clear resurrects the draft when the app is killed mid-turn.
+  /localStorage\.removeItem\(HERO_DRAFT_KEY\)[\s\S]{0,60}submittingRef\.current = true[\s\S]{0,500}await onSubmit/.test(ntpSrc) &&
+    !/await onSubmit[\s\S]{0,200}localStorage\.removeItem\(HERO_DRAFT_KEY\)/.test(ntpSrc),
+  'F1c: the send paths clear the key at send admission (pre-await), never post-turn',
+)
+
+console.log('PASS F1c hero draft carrier is wired (key + write + restore + send clear)')
