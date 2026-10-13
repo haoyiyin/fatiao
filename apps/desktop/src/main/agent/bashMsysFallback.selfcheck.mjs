@@ -44,6 +44,8 @@ const {
   __resetGitBashCrashedForTest,
   __setGitBashCrashedForTest,
   __isGitBashCrashedForTest,
+  __waitForShellExitForTest,
+  __killTreeForTest,
 } = await import('./bashGuard.ts')
 
 let failed = 0
@@ -450,6 +452,151 @@ if (process.platform === 'win32' && resolveCmdExePath()) {
   }
 } else {
   console.log('SKIP: P2 behavioral asserts (non-win32 or no cmd)')
+}
+
+// ── #124: detached grandchild must not wedge the bash channel ───────────────
+// Real-machine wedge (w11 E2E): `cmd /c start notepad` → the shell exits but
+// notepad holds the inherited stdout/stderr write handles; the old wait ('close'
+// only) never fired, and the timeout killed just the shell, so EVERY later bash
+// call timed out too. These asserts exercise the fix on the wait primitive with
+// a real process tree that holds the pipes without writing.
+{
+  const { spawn } = await import('node:child_process')
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+
+  // 'fatiao-' prefix required: the selfcheck runner sweeps that tmp namespace.
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-bashguard-'))
+  const holder = join(dir, 'grandchild-holder.mjs')
+  writeFileSync(
+    holder,
+    [
+      "import { spawn } from 'node:child_process'",
+      "const g = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: ['ignore', 'inherit', 'inherit'] })",
+      "g.unref()",
+      "console.log('HOLDER_GRANDCHILD_PID=' + g.pid)",
+      "console.log('DONE')",
+      // Exit immediately while the grandchild lives on (the cmd.exe-exits /
+      // notepad-survives shape). process.exit skips the child-handle wait.
+      'process.exit(0)',
+    ].join('\n') + '\n',
+  )
+
+  const timed = async (fn, ms) => {
+    let t
+    const r = await Promise.race([
+      fn(),
+      new Promise((res) => { t = setTimeout(() => res('TIMEOUT'), ms) }),
+    ])
+    clearTimeout(t)
+    return r
+  }
+
+  // 1. grandchild holds the pipes, shell exits immediately → resolves fast.
+  {
+    const child = spawn(process.execPath, [holder], { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+    let out = ''
+    child.stdout.on('data', (d) => { out += d.toString() })
+    const t0 = Date.now()
+    const code = await timed(() => __waitForShellExitForTest(child, { onTimeoutKill: () => {} }), 8000)
+    const dt = Date.now() - t0
+    check(code !== 'TIMEOUT', 'wedge: shell with pipe-holding grandchild resolves (no hang)')
+    check(typeof code === 'number' && code === 0, `wedge: exit code passthrough (got ${String(code)})`)
+    check(dt < 3000, `wedge: resolves on the idle grace, not the grandchild lifetime (${dt}ms)`)
+    check(out.includes('DONE'), 'wedge: output written before exit is captured')
+    // cleanup the grandchild by pid (detached → not in our kill tree)
+    const gp = /HOLDER_GRANDCHILD_PID=(\d+)/.exec(out)
+    if (gp) __killTreeForTest(Number(gp[1]))
+    __killTreeForTest(child.pid)
+  }
+
+  // 2. command deadline fires → onTimeoutKill runs, call still resolves.
+  {
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
+    })
+    let killed = false
+    const t0 = Date.now()
+    const code = await timed(
+      () => __waitForShellExitForTest(child, {
+        timeoutMs: 600,
+        // Production shape: the deadline callback kills the tree itself
+        // (bashGuard's `timeouts()` → killTree).
+        onTimeoutKill: () => { killed = true; __killTreeForTest(child.pid) },
+      }),
+      8000,
+    )
+    const dt = Date.now() - t0
+    check(killed === true, 'deadline: onTimeoutKill invoked at the deadline')
+    check(code !== 'TIMEOUT', 'deadline: call resolves instead of hanging')
+    check(dt < 5000, `deadline: kills and returns promptly (${dt}ms)`)
+    if (child.pid) {
+      // the tree kill must have reaped the shell itself — poll briefly: a
+      // just-killed process can linger as a zombie until Node reaps it.
+      let alive = true
+      for (let i = 0; i < 40 && alive; i++) {
+        try { process.kill(child.pid, 0) } catch { alive = false; break }
+        await new Promise((r) => setTimeout(r, 50))
+      }
+      check(!alive, 'deadline: shell process actually terminated')
+    }
+  }
+
+  // 3. abort fires → tree killed, call resolves.
+  {
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
+    })
+    const ac = new AbortController()
+    setTimeout(() => ac.abort(), 300)
+    const t0 = Date.now()
+    const code = await timed(
+      () => __waitForShellExitForTest(child, { signal: ac.signal, onTimeoutKill: () => {} }),
+      8000,
+    )
+    const dt = Date.now() - t0
+    check(code !== 'TIMEOUT', 'abort: call resolves instead of hanging')
+    check(dt < 5000, `abort: resolves promptly after the kill (${dt}ms)`)
+    try { __killTreeForTest(child.pid) } catch { /* best effort */ }
+  }
+
+  // 4. normal fast command: close path beats all timers.
+  {
+    const child = spawn(process.execPath, ['-e', 'console.log("QUICK")'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
+    })
+    const t0 = Date.now()
+    const code = await timed(() => __waitForShellExitForTest(child, { onTimeoutKill: () => {} }), 8000)
+    const dt = Date.now() - t0
+    check(code === 0, `normal: exit code 0 (got ${String(code)})`)
+    check(dt < 2000, `normal: resolves via close without waiting on any grace (${dt}ms)`)
+  }
+
+  rmSync(dir, { recursive: true, force: true })
+}
+
+// ── #124 source guard: exec must ride the pipe-safe wait + tree kill ─────────
+{
+  const { readFileSync: _rf } = await import('node:fs')
+  const src = _rf(new URL('./bashGuard.ts', import.meta.url), 'utf-8')
+  check(
+    /await waitForShellExit\(child, \{ timeoutMs, signal, onTimeoutKill: timeouts \}\)/.test(src),
+    'guard: createSpawnOperations waits via waitForShellExit (pipe-safe)',
+  )
+  check(
+    !/child\.on\('close', \(code\) => resolve\(code \?\? 1\)\)/.test(src),
+    'guard: the old close-only wait is gone',
+  )
+  check(/taskkill', \['\/F', '\/T', '\/PID'/.test(src), 'guard: kill path uses taskkill /T (whole tree)')
+  check(/process\.kill\(-pid, 'SIGKILL'\)/.test(src), 'guard: POSIX kill path uses the process group')
+  check(
+    /killTimer = setTimeout\(\(\) => \{\n\s+opts\.onTimeoutKill\(\)/.test(src),
+    'guard: deadline path invokes onTimeoutKill before settling',
+  )
 }
 
 console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)

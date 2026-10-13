@@ -99,6 +99,9 @@ function makeEmbedder({ vecs, delayMs = 0 } = {}) {
 }
 function makeParseFile(texts) {
   return async (absPath) => {
+    // #125: mimic the real parser's OCR-empty contract — parse/index.mjs throws
+    // E_KB_OCR_EMPTY for an image with no recognised text (never returns '').
+    if (absPath === 'ocr-empty') throw Object.assign(new Error('ocr: no text recognised'), { code: 'E_KB_OCR_EMPTY' })
     if (!(absPath in texts)) throw Object.assign(new Error('no such file'), { code: 'E_KB_UNSUPPORTED_FORMAT' })
     return { text: texts[absPath], warnings: [] }
   }
@@ -239,6 +242,20 @@ const wordChunk = (text) => String(text).split(/\s+/).filter(Boolean)
     emptyErr = e
   }
   check('empty text rejects with E_KB_PARSE_FAILED', emptyErr && emptyErr.code === 'E_KB_PARSE_FAILED', emptyErr && emptyErr.code)
+  // #125: an image whose OCR found nothing is not an "empty file" — the parser
+  // throws E_KB_OCR_EMPTY and enqueue must pass that code through untouched
+  // (previously it fell into the generic empty-text branch → 文件内容为空).
+  let ocrErr = null
+  try {
+    await svc.enqueue({ kbId: 'k4', fileId: 'fo', name: 'photo.png', absPath: 'ocr-empty' })
+  } catch (e) {
+    ocrErr = e
+  }
+  check(
+    'OCR-empty image rejects with E_KB_OCR_EMPTY, not E_KB_PARSE_FAILED',
+    ocrErr && ocrErr.code === 'E_KB_OCR_EMPTY',
+    ocrErr && ocrErr.code,
+  )
   check('failed parses never enqueue a job', svc.counts().queued === 0 && svc.counts().running === 0)
   svc.dispose()
 }

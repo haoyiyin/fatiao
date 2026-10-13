@@ -323,6 +323,28 @@ if (!canvas) {
   }
 }
 
+// #125 regression: a valid image with NO text (blank 2×2 PNG, exactly the
+// w11/mac repro bytes) must raise the dedicated E_KB_OCR_EMPTY — never fall
+// through as empty text and get misreported as E_KB_PARSE_FAILED 文件内容为空.
+// Fixture is hardcoded bytes: does NOT need @napi-rs/canvas. Still needs the
+// OCR payload — without it handleImage throws E_KB_TESSERACT_FAILED instead.
+{
+  const blankPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAADklEQVR4nGP4DwUMMAYAj4IP8TylVlEAAAAASUVORK5CYII=',
+    'base64',
+  )
+  writeFileSync(join(TMP, 'blank.png'), blankPng)
+  if (!ocr.ready) {
+    skip('valid image with no text throws E_KB_OCR_EMPTY (not PARSE_FAILED)', `payload missing: ${ocr.missing.join(', ')}`)
+  } else {
+    await expectKbCode(
+      'valid image with no text throws E_KB_OCR_EMPTY (not PARSE_FAILED)',
+      () => parseFile(join(TMP, 'blank.png')),
+      KB_ERROR.KB_OCR_EMPTY,
+    )
+  }
+}
+
 // ── audio (wav) ─────────────────────────────────────────────────────────────
 const whisper = whisperStatus()
 writeFileSync(join(TMP, 'tone.wav'), buildWav(2.0, 16000))

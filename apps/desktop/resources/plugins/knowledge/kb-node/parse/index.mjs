@@ -36,7 +36,16 @@ async function handleImage(absPath, ext, opts, warnings) {
   }
   const { imageToText } = await import('./ocr.mjs')
   const text = await imageToText(absPath, opts)
-  if (!text.trim()) warnings.push(`ocr: no text recognised in ${extname(absPath)}`)
+  // #125: a decoded image with no recognised text is a VALID file, not an empty
+  // one. Throw the dedicated code here so the generic empty-text branch in
+  // service/index.mjs can never misreport it as E_KB_PARSE_FAILED
+  // '文件内容为空' ("file content is empty").
+  if (!text.trim()) {
+    throw kbError(
+      KB_ERROR.KB_OCR_EMPTY,
+      `ocr: no text recognised in ${extname(absPath)} (image is valid but contains no recognisable text)`,
+    )
+  }
   return text
 }
 

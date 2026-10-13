@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { accessSync, constants, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
@@ -25,6 +25,159 @@ export function cmdExecArgv(command: string): string[] {
   return shellArgv('cmd', command)
 }
 
+/** Max wait for the stdout/stderr pipes to fall idle after the shell exits. */
+export const SPAWN_EXIT_STDIO_GRACE_MS = 400
+
+/**
+ * Kill the whole process tree of a shell spawn (not just the direct child).
+ * The wedged case is `cmd /c start notepad`: the shell (cmd.exe) exits, but the
+ * detached GRANDCHILD (notepad.exe) holds the inherited stdout/stderr write
+ * handles, so waiting for the pipes to close blocks forever and the whole bash
+ * channel looks dead. taskkill /T kills descendants; the sync form is
+ * deliberate: it must finish before we resolve the promise and stop reading.
+ */
+function killTree(pid: number | undefined): void {
+  if (!pid) return
+  try {
+    if (process.platform === 'win32') {
+      spawnSync('taskkill', ['/F', '/T', '/PID', String(pid)], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 5_000,
+      })
+    } else {
+      // own group (detached: true below) → negative pid kills the group
+      try {
+        process.kill(-pid, 'SIGKILL')
+      } catch {
+        process.kill(pid, 'SIGKILL')
+      }
+    }
+  } catch {
+    /* already dead */
+  }
+}
+
+/**
+ * Wait for the shell to terminate without hanging on inherited stdio.
+ *
+ * Mirrors pi's `waitForChildProcess` semantics (child-process.js, pi#5303):
+ * resolve when 'close' arrives, or after 'exit' once the pipes fall idle for
+ * the grace window (re-armed on every chunk). A detached grandchild that never
+ * writes (the #124 notepad case) therefore releases the call ~400ms after the
+ * shell exits, instead of wedging the channel forever.
+ *
+ * On top of pi's semantics this adds the missing kill paths: the command
+ * deadline and an abort both kill the whole TREE (pi's `child.kill()` only
+ * reaches the direct shell, leaving the grandchild and its inherited handles
+ * behind), and each arms a fallback finalize so the call still returns even if
+ * a foreign process keeps a pipe handle open.
+ */
+function waitForShellExit(
+  child: ChildProcess,
+  opts: {
+    timeoutMs?: number
+    signal?: AbortSignal
+    /** Called when the command deadline fires, before the tree kill. */
+    onTimeoutKill: () => void
+  },
+): Promise<number | null> {
+  return new Promise<number | null>((resolve, reject) => {
+    let settled = false
+    let exited = false
+    let exitCode: number | null = null
+    let postExitTimer: ReturnType<typeof setTimeout> | undefined
+    let killTimer: ReturnType<typeof setTimeout> | undefined
+    let killFallbackTimer: ReturnType<typeof setTimeout> | undefined
+    let stdoutEnded = child.stdout === null
+    let stderrEnded = child.stderr === null
+
+    const cleanup = () => {
+      if (postExitTimer) clearTimeout(postExitTimer)
+      if (killTimer) clearTimeout(killTimer)
+      if (killFallbackTimer) clearTimeout(killFallbackTimer)
+      child.removeListener('close', onClose)
+      child.removeListener('exit', onExit)
+      child.removeListener('error', onError)
+      child.stdout?.removeListener('data', onData)
+      child.stderr?.removeListener('data', onData)
+      child.stdout?.removeListener('end', onStdoutEnd)
+      child.stderr?.removeListener('end', onStderrEnd)
+      opts.signal?.removeEventListener('abort', onAbort)
+    }
+    const finalize = (code: number | null) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      // Release our read side so the fd cannot leak past the call; the write
+      // side in a surviving grandchild only sees EPIPE (pi does the same).
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+      resolve(code)
+    }
+    const maybeFinalizeAfterExit = () => {
+      if (!exited || settled) return
+      if (stdoutEnded && stderrEnded) finalize(exitCode)
+    }
+    const armIdle = () => {
+      if (postExitTimer) clearTimeout(postExitTimer)
+      postExitTimer = setTimeout(() => finalize(exitCode), SPAWN_EXIT_STDIO_GRACE_MS)
+    }
+    const onData = () => {
+      if (exited && !settled) armIdle() // still writing → keep reading, defer
+    }
+    const onStdoutEnd = () => {
+      stdoutEnded = true
+      maybeFinalizeAfterExit()
+    }
+    const onStderrEnd = () => {
+      stderrEnded = true
+      maybeFinalizeAfterExit()
+    }
+    const onExit = (code: number | null) => {
+      exited = true
+      exitCode = code
+      maybeFinalizeAfterExit()
+      if (!settled) armIdle()
+    }
+    const onError = (err: Error) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(err)
+    }
+    const onClose = (code: number | null) => finalize(code ?? exitCode ?? 1)
+    const onAbort = () => {
+      // Kill the whole tree; resolve after a short grace unless close already
+      // fired — a kill must never leave the call hanging on a held pipe.
+      killTree(child.pid)
+      killFallbackTimer = setTimeout(() => finalize(exitCode), SPAWN_EXIT_STDIO_GRACE_MS * 2)
+    }
+
+    child.once('close', onClose)
+    child.once('exit', onExit)
+    child.once('error', onError)
+    child.stdout?.on('data', onData)
+    child.stderr?.on('data', onData)
+    child.stdout?.once('end', onStdoutEnd)
+    child.stderr?.once('end', onStderrEnd)
+
+    // Command-level timeout: kill the TREE (not just the shell). If the kill
+    // still leaves the pipes held (some foreign process kept a handle), resolve
+    // anyway after a grace so the caller surfaces `timeout:` instead of hanging.
+    if (opts.timeoutMs !== undefined && opts.timeoutMs > 0) {
+      killTimer = setTimeout(() => {
+        opts.onTimeoutKill()
+        killFallbackTimer = setTimeout(() => finalize(exitCode), SPAWN_EXIT_STDIO_GRACE_MS * 2)
+      }, opts.timeoutMs)
+    }
+    if (opts.signal) {
+      if (opts.signal.aborted) onAbort()
+      else opts.signal.addEventListener('abort', onAbort, { once: true })
+    }
+  })
+}
+
 /**
  * Spawn a non-bash shell (cmd / PowerShell) with the argv its CLI expects.
  * Used both as the picked shell when the machine has no bash and as the
@@ -44,40 +197,26 @@ function createSpawnOperations(cand: ShellCandidate): BashOperations {
         env: env ?? process.env,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
+        // New process group on POSIX so killTree(-pid) can reap descendants.
+        detached: process.platform !== 'win32',
       })
       let timedOut = false
       const timeoutMs = timeout !== undefined ? timeout * 1000 : undefined
-      const onAbort = () => {
-        try {
-          child.kill()
-        } catch {
-          /* ignore */
-        }
-      }
-      let timeoutHandle: ReturnType<typeof setTimeout> | undefined
-      if (timeoutMs !== undefined) {
-        timeoutHandle = setTimeout(() => {
-          timedOut = true
-          onAbort()
-        }, timeoutMs)
-      }
-      if (signal) {
-        if (signal.aborted) onAbort()
-        else signal.addEventListener('abort', onAbort, { once: true })
+      const timeouts = () => {
+        timedOut = true
+        // Kill the TREE (not just the shell): a spawned console app holding the
+        // inherited pipes is what wedges the channel (issue #124).
+        killTree(child.pid)
       }
       child.stdout?.on('data', onData)
       child.stderr?.on('data', onData)
       try {
-        const exitCode = await new Promise<number>((resolve, reject) => {
-          child.on('error', reject)
-          child.on('close', (code) => resolve(code ?? 1))
-        })
+        const exitCode = await waitForShellExit(child, { timeoutMs, signal, onTimeoutKill: timeouts })
         if (signal?.aborted) throw new Error('aborted')
         if (timedOut) throw new Error(`timeout:${timeout}`)
         return { exitCode }
       } finally {
-        if (timeoutHandle) clearTimeout(timeoutHandle)
-        if (signal) signal.removeEventListener('abort', onAbort)
+        /* listeners are removed inside waitForShellExit's cleanup */
       }
     },
   }
@@ -230,6 +369,19 @@ export function __isGitBashCrashedForTest(): boolean {
 export type PiBashFns = {
   createBashTool: (cwd: string, opts: { operations: BashOperations }) => unknown
   createLocalBashOperations: (opts?: { shellPath?: string }) => BashOperations
+}
+
+// ── #124 test seams ─────────────────────────────────────────────────────────
+// The wedge (detached grandchild holding the inherited pipes) is exercised on
+// the primitives directly; createSpawnOperations' ladder walk stays private.
+export function __killTreeForTest(pid: number | undefined): void {
+  killTree(pid)
+}
+export function __waitForShellExitForTest(
+  child: ChildProcess,
+  opts: { timeoutMs?: number; signal?: AbortSignal; onTimeoutKill: () => void },
+): Promise<number | null> {
+  return waitForShellExit(child, opts)
 }
 
 export type ShellLadderOption = {

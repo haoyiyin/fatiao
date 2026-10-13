@@ -62,6 +62,17 @@ check(
   'tesseract code -> image string',
   userFacingKbError({ code: 'E_KB_TESSERACT_FAILED', error: 'tesseract init failed' }, 'x') === IMAGE_STR,
 )
+// ── #125: OCR-empty has its own code and its own wording (never the parse default) ──
+const OCR_EMPTY_STR = '图片中没有识别到文字'
+check(
+  'ocr-empty code -> dedicated wording',
+  userFacingKbError({ code: 'E_KB_OCR_EMPTY', error: 'ocr: no text recognised in .png' }, 'x') === OCR_EMPTY_STR,
+)
+check(
+  'ocr-empty is not the tesseract string and not the fallback',
+  userFacingKbError({ code: 'E_KB_OCR_EMPTY', error: 'raw' }, 'fb') !== IMAGE_STR &&
+    userFacingKbError({ code: 'E_KB_OCR_EMPTY', error: 'raw' }, 'fb') !== 'raw',
+)
 // ── real tesseract wording without a code still falls back to image string ──
 check(
   'tesseract wording, no code -> image string',

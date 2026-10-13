@@ -197,6 +197,34 @@ check('locale: kb.err.E_KB_EMBED_NOT_READY zh equals the frozen zh fallback', ()
   assert.equal(zh['kb.err.' + EMBED_NOT_READY], KB_ERROR_MESSAGE[EMBED_NOT_READY], 'zh value must match errors.mjs fallback')
 })
 
+// ── #125: blank-image OCR must localize, never show 文件解析失败/文件内容为空 ──
+const OCR_EMPTY = 'E_KB_OCR_EMPTY'
+check('locale: kb.err.E_KB_OCR_EMPTY exists in zh and en', () => {
+  const key = 'kb.err.' + OCR_EMPTY
+  assert.ok(typeof zh[key] === 'string' && zh[key].length > 0, 'zh missing ' + key)
+  assert.ok(typeof en[key] === 'string' && en[key].length > 0, 'en missing ' + key)
+})
+check('locale: kb.err.E_KB_OCR_EMPTY zh equals the frozen zh fallback', () => {
+  assert.equal(zh['kb.err.' + OCR_EMPTY], KB_ERROR_MESSAGE[OCR_EMPTY], 'zh value must match errors.mjs fallback')
+})
+check('locale: kb.err.E_KB_OCR_EMPTY zh never claims the file is empty', () => {
+  assert.ok(!zh['kb.err.' + OCR_EMPTY].includes('为空'), 'zh wording must not say empty: ' + zh['kb.err.' + OCR_EMPTY])
+})
+check('progress: E_KB_OCR_EMPTY row localizes (not the bare key, not the code)', () => {
+  const tag = progressTagFor({ phase: 'error', fileId: 'f1', code: OCR_EMPTY }, tZh)
+  assert.equal(tag.color, 'error')
+  assert.notEqual(tag.label, 'plugin.knowledge.kb.err.' + OCR_EMPTY, 'must not be the bare key')
+  assert.ok(!tag.label.includes(OCR_EMPTY), 'must render the translation, not the code')
+  assert.ok(tag.label.includes(zh['kb.err.' + OCR_EMPTY]), 'must include the zh translation')
+})
+check('status: E_KB_OCR_EMPTY en UI renders English with no CJK', () => {
+  const key = 'kb.err.' + OCR_EMPTY
+  const line = kbStatusLine({ state: 'failed', modelsReady: false, error: 'raw', errorCode: OCR_EMPTY }, tEn)
+  assert.ok(!line.includes(OCR_EMPTY), 'must render the translation, not the code')
+  assert.ok(line.includes(en[key]), 'must include the en translation ' + JSON.stringify(en[key]))
+  assert.ok(!CJK_RE.test(line), 'en UI status line must contain no CJK, got ' + JSON.stringify(line))
+})
+
 check('status: missing E_KB_EMBED_NOT_READY translation falls back to the raw error', () => {
   const code = EMBED_NOT_READY
   const key = 'plugin.knowledge.kb.err.' + code
