@@ -6,11 +6,34 @@
  * React components are intentionally not exercised here.
  */
 import assert from 'node:assert/strict'
-import {
+import { existsSync } from 'node:fs'
+import { registerHooks } from 'node:module'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+// `@fatiao/shared` must load the WORKTREE copy: npm links node_modules/@fatiao/shared
+// to a tree outside this worktree, so the runtime import in sheetModelView.ts would
+// miss F5's formatter. Same redirect as apps/desktop/src/renderer/src/i18n/i18n.selfcheck.mjs.
+const here = dirname(fileURLToPath(import.meta.url))
+const sharedIndex =
+  [
+    join(here, '../../../../../../../packages/shared/src/index.ts'),
+    join(process.cwd(), 'packages/shared/src/index.ts'),
+  ].find((p) => existsSync(p)) ?? ''
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === '@fatiao/shared' && sharedIndex) {
+      return nextResolve(pathToFileURL(sharedIndex).href, context)
+    }
+    return nextResolve(specifier, context)
+  },
+})
+
+const {
   colLetter, cellText, tabToGrid, gridToTab,
   tabNames, pickTab, replaceTab, clampTabIndex,
   previewTabs, SHEET_PREVIEW_ROWS, SHEET_PREVIEW_COLS,
-} from './sheetModelView.ts'
+} = await import('./sheetModelView.ts')
 
 let pass = 0
 function ok(label, fn) {

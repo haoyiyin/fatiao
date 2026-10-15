@@ -5,7 +5,7 @@
  *
  * Pure asserts on the host VC++ runtime provisioning (win32 fff load fix):
  *  - candidate dirs = packaged (resourcesPath) then dev (out/main → resources)
- *  - picks a dir only when ALL 4 DLLs exist (a partial dir must not win)
+ *  - picks a dir only when ALL 9 DLLs exist (a partial dir must not win)
  *  - PATH prepend on win32 is once-only (idempotent) and untouched elsewhere
  *  - index.ts wires the install at boot, before the single-instance lock
  * node-pure: vcRuntime.ts imports only node:fs/node:path.
@@ -33,8 +33,8 @@ function check(name, cond, detail) {
   }
 }
 
-// ---- the 4 staged DLLs are the kb-node set ----
-check('runtime set = the 4 VC++ 2015-2022 DLLs', MSVC_RUNTIME_DLLS.length === 4 && MSVC_RUNTIME_DLLS.includes('vcruntime140.dll'))
+// ---- the 9 staged DLLs are the kb-node set ----
+check('runtime set = the 9 VC++ 2015-2022 DLLs', MSVC_RUNTIME_DLLS.length === 9 && MSVC_RUNTIME_DLLS.includes('vcruntime140.dll') && MSVC_RUNTIME_DLLS.includes('concrt140.dll') && MSVC_RUNTIME_DLLS.includes('vccorlib140.dll'))
 
 // ---- candidate order: packaged first, dev fallback second ----
 {
@@ -47,7 +47,7 @@ check('runtime set = the 4 VC++ 2015-2022 DLLs', MSVC_RUNTIME_DLLS.length === 4 
   check('no resourcesPath → dev candidate only', dirsNoRes.length === 1)
 }
 
-// ---- all-4 requirement: a dir with 3 DLLs must not win ----
+// ---- all-9 requirement: a dir with 8 DLLs must not win ----
 {
   const full = '/stage/full'
   const partial = '/stage/partial'
@@ -59,7 +59,7 @@ check('runtime set = the 4 VC++ 2015-2022 DLLs', MSVC_RUNTIME_DLLS.length === 4 
     if (n.startsWith(partial)) return !n.endsWith('vcruntime140_1.dll')
     return false
   }
-  check('partial dir (3/4) is skipped, full dir wins', findMsvcRuntimeDir([partial, full], mk) === full)
+  check('partial dir (8/9) is skipped, full dir wins', findMsvcRuntimeDir([partial, full], mk) === full)
   check('no full dir → null', findMsvcRuntimeDir([partial], mk) === null)
 }
 

@@ -6,20 +6,27 @@
 // (os error 126)" — measured on win-arm64 2026-10-10 (the x64 box had the runtime
 // in System32, the ARM64 box did not; fff_c.dll itself was present with the
 // correct architecture, and prepending the staged dir produced {ok:true}).
-// The knowledge pack already stages the official 4 DLLs at
+// The knowledge pack already stages the official 9 DLLs at
 // resources/plugins/knowledge/vendor/msvc/<platform>/ and prepends that dir
 // inside its own worker (kb-node/vendor.cjs); the host prepends the same staged
-// dir once at boot so its fff load no longer depends on System32.
+// dir once at boot so its fff load no longer depends on System32. 9, not 4:
+// the office engine's native helper needs the wider CRT-adjacent set on a
+// redist-less machine (KB-original 4 insufficient, fresh-VM evidence).
 //
 // node-pure (no electron import) so a plain-node selfcheck can drive it.
 
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
-/** The 4 DLLs the VC++ 2015-2022 redistributable provides (the set kb-node stages). */
+/** The 9 DLLs the VC++ 2015-2022 redistributable provides (the set kb-node stages). */
 export const MSVC_RUNTIME_DLLS = [
+  'concrt140.dll',
   'msvcp140.dll',
   'msvcp140_1.dll',
+  'msvcp140_2.dll',
+  'msvcp140_atomic_wait.dll',
+  'msvcp140_codecvt_ids.dll',
+  'vccorlib140.dll',
   'vcruntime140.dll',
   'vcruntime140_1.dll',
 ] as const
@@ -33,7 +40,7 @@ export function vcRuntimeDirs(i: { dirname: string; resourcesPath?: string | und
   return dirs
 }
 
-/** First candidate that holds ALL 4 DLLs, else null. */
+/** First candidate that holds ALL 9 DLLs, else null. */
 export function findMsvcRuntimeDir(dirs: string[], exists: (p: string) => boolean = existsSync): string | null {
   for (const dir of dirs) {
     if (MSVC_RUNTIME_DLLS.every((f) => exists(join(dir, f)))) return dir

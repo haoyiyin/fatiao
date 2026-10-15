@@ -715,6 +715,26 @@ async function buildPaneXlsx(paneXml) {
   assert(m !== null, '31f malformed ySplit not null (no throw)')
   assert(m.sheets[0].frozenRows === undefined && m.sheets[0].frozenCols === undefined, '31f malformed ySplit -> both undefined')
 }
+{
+  // 31g. F6: rows-only freeze — openpyxl freeze_panes='A2' writes <pane ySplit="1" ... state="frozen"/> with
+  // NO xSplit attr. Missing attr must read as 0 for that axis, not undefined.
+  const p = await buildPaneXlsx(`<sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView>`)
+  const m = await parseSheet(p)
+  assert(m !== null, '31g ySplit-only not null')
+  assert(m.sheets[0].frozenRows === 1 && m.sheets[0].frozenCols === 0, `31g ySplit-only -> frozenRows=1 frozenCols=0 got ${JSON.stringify({ frozenRows: m.sheets[0].frozenRows, frozenCols: m.sheets[0].frozenCols })}`)
+}
+{
+  // 31h. F6: cols-only freeze — no ySplit attr -> frozenCols 1, frozenRows 0
+  const p = await buildPaneXlsx(`<sheetView workbookViewId="0"><pane xSplit="1" topLeftCell="B1" activePane="topRight" state="frozen"/></sheetView>`)
+  const m = await parseSheet(p)
+  assert(m.sheets[0].frozenCols === 1 && m.sheets[0].frozenRows === 0, `31h xSplit-only -> frozenCols=1 frozenRows=0 got ${JSON.stringify({ frozenRows: m.sheets[0].frozenRows, frozenCols: m.sheets[0].frozenCols })}`)
+}
+{
+  // 31i. NEGATIVE leg (both-0 rule kept): explicit xSplit="0" ySplit="0" is not a freeze -> no fields
+  const p = await buildPaneXlsx(`<sheetView workbookViewId="0"><pane xSplit="0" ySplit="0" topLeftCell="A1" state="frozen"/></sheetView>`)
+  const m = await parseSheet(p)
+  assert(m.sheets[0].frozenRows === undefined && m.sheets[0].frozenCols === undefined, `31i both-0 -> frozenCols/frozenRows undefined got ${JSON.stringify({ frozenRows: m.sheets[0].frozenRows, frozenCols: m.sheets[0].frozenCols })}`)
+}
 
 {
   // 32. error cells keep Excel's error text instead of collapsing to a bare t=e
@@ -769,6 +789,35 @@ async function buildPaneXlsx(paneXml) {
   assert(s2.C2?.t === 'n' && s2.C2?.v === 42, '34 sheet2 cell (not first sheet)')
   assert(m.sheets[1].maxRow === 1 && m.sheets[1].maxCol === 2, `34 sheet2 dims 1/2 (got ${m.sheets[1].maxRow}/${m.sheets[1].maxCol})`)
   assert(m.sheets[2].cells.length === 0 && m.sheets[2].name === '三', '34 empty sheet3 still present')
+}
+
+{
+  // 35. F7 hidden worksheets: workbook.xml <sheet state="hidden|veryHidden"> -> SheetTab.hidden; export writes
+  // state="hidden" back and a re-import keeps it. An absent state stays visible (not hidden:false).
+  const JSZip = (await import('jszip')).default
+  const zip = new JSZip()
+  zip.file('xl/workbook.xml', `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="vis" sheetId="1" r:id="rId1"/><sheet name="hid" sheetId="2" state="hidden" r:id="rId2"/><sheet name="vhid" sheetId="3" state="veryHidden" r:id="rId3"/></sheets></workbook>`)
+  zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/></Relationships>`)
+  for (let i = 1; i <= 3; i++) zip.file(`xl/worksheets/sheet${i}.xml`, `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>${i}</v></c></row></sheetData></worksheet>`)
+  const p = tmpFile('hidden-sheets.xlsx', await zip.generateAsync({ type: 'nodebuffer' }))
+  const m = await parseSheet(p)
+  assert(m !== null && m.sheets.length === 3, '35a hidden workbook parses 3 sheets')
+  assert(m.sheets[1].hidden === true && m.sheets[2].hidden === true, `35a hidden/veryHidden -> hidden=true got ${JSON.stringify(m.sheets.map(s => s.hidden))}`)
+  assert(!m.sheets[0].hidden, '35a visible sheet stays visible (hidden unset)')
+
+  const { sheetToXlsx } = await jiti.import('./xlsxOoxml.ts')
+  const buf = await sheetToXlsx(m)
+  const z2 = await JSZip.loadAsync(buf)
+  const wb2 = await z2.file('xl/workbook.xml').async('string')
+  assert((wb2.match(/state="hidden"/g) || []).length === 2, `35b export writes state="hidden" exactly twice got ${(wb2.match(/state="hidden"/g) || []).length}`)
+  const m2 = await parseSheet(tmpFile('hidden-rt.xlsx', buf))
+  assert(m2.sheets[1].hidden === true && m2.sheets[2].hidden === true && !m2.sheets[0].hidden, `35b round-trip keeps hidden flags got ${JSON.stringify(m2.sheets.map(s => s.hidden))}`)
+
+  // 35c. NEGATIVE (mutation): strip state="hidden" from the exported workbook.xml (as if the writer leg were
+  // absent) -> re-import must show the sheets visible again — that is what 35b's gate catches.
+  z2.file('xl/workbook.xml', wb2.replace(/ state="hidden"/g, ''))
+  const mMut = await parseSheet(tmpFile('hidden-mut.xlsx', Buffer.from(await z2.generateAsync({ type: 'nodebuffer' }))))
+  assert(mMut.sheets[1].hidden !== true && mMut.sheets[2].hidden !== true, '35c mutation (strip state) unhides on re-import -> proves 35b gate is live')
 }
 
 console.log('parseSheet.selfcheck: all passed')

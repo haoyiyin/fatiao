@@ -120,8 +120,10 @@ function mdInlineToRuns(text: string): DocRun[] {
   const runs: DocRun[] = []
   // strip image markers already handled upstream? leave them as alt text
   text = text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m, alt) => alt || '')
-  // tokenize **b** and *i*
-  const re = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g
+  // F4: tokenize links first (the label may itself contain **/*/` markers → recurse so the styled runs
+  // all carry the link), then **b** and *i*. A link with an empty destination degrades to its plain
+  // label text — never `[x](undefined)` (F4 req3).
+  const re = /(\[[^\]]+\]\([^)\s]*\)|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g
   let last = 0
   let m: RegExpExecArray | null
   while ((m = re.exec(text))) {
@@ -130,7 +132,16 @@ function mdInlineToRuns(text: string): DocRun[] {
       if (t) runs.push({ text: t })
     }
     const tok = m[0]
-    if (tok.startsWith('**')) runs.push({ text: tok.slice(2, -2), bold: true })
+    if (tok.startsWith('[')) {
+      const lm = /^\[([^\]]+)\]\(([^)\s]*)\)$/.exec(tok)
+      const label = lm ? lm[1] : ''
+      const href = lm ? lm[2] : ''
+      if (label && href) {
+        for (const r of mdInlineToRuns(label)) { r.link = href; runs.push(r) }
+      } else if (label) {
+        runs.push({ text: label })
+      }
+    } else if (tok.startsWith('**')) runs.push({ text: tok.slice(2, -2), bold: true })
     else if (tok.startsWith('*')) runs.push({ text: tok.slice(1, -1), italic: true })
     else if (tok.startsWith('`')) runs.push({ text: tok.slice(1, -1) })
     last = m.index + tok.length
@@ -1129,14 +1140,16 @@ function imageDrawingXml(rId: string, alt: string, cxEmu: number, cyEmu: number)
 export async function markdownToDocxBuffer(markdown: string): Promise<Buffer> {
   const model = markdownToDocModel(markdown)
   const { images } = collectDataUrlImages(markdown)
-  const { docToDocx } = await import('./docxOoxml')
-  // No images: straight through
+  const { docToDocx, collectLinkRels } = await import('./docxOoxml')
+  // No images: straight through (hyperlinks are handled inside docToDocx)
   if (images.length === 0) return docToDocx(model)
   // Deduplicate by sha, assign rIds sequentially
   const { createHash } = await import('crypto')
   const seen = new Map<string, { img: DecodedImage; sha: string; rId: string }>()
-  // preserve first occurrence order for dedup
-  let ridCounter = 3 // rId1=styles, rId2=numbering already used by docToDocx
+  // preserve first occurrence order for dedup. rId1=styles, rId2=numbering and then docToDocx's external
+  // hyperlink rels (rId3..rId3+links-1) are already taken — image rels start after them so link and image
+  // rIds can never collide (F4 req2).
+  let ridCounter = 3 + collectLinkRels(model).size
   for (const img of images) {
     const sha = createHash('sha1').update(img.bytes).digest('hex')
     const key = `${sha}.${img.ext}`

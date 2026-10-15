@@ -61,7 +61,7 @@ function UnsupportedArtifactPanel({ locale }: { locale: string }): JSX.Element {
 function looksLikeSlidesProjectPath(sourcePath: string | undefined): boolean {
   if (!sourcePath) return false
   const p = sourcePath.replace(/\\/g, '/')
-  return /(?:^|\/)open-slide\.config\.ts$/.test(p) || p.includes('/slides/')
+  return /(?:^|\/)open-slide\.config\.ts$/.test(p) || /(?:^|\/)slides\/[^/]+\/index\.tsx$/.test(p) || p.includes('/slides/')
 }
 
 /**
@@ -674,10 +674,19 @@ function EditorBody({
   void lastSaved
   void applyEpoch
   void onEngineHistory
-  // L4: an artifact whose source path lies inside a slides project shows the workbench shell
+  // L4: an artifact whose path lies inside a slides project shows the workbench shell
   // instead of a single-file editor (see `looksLikeSlidesProjectPath` for the fs-free caveat).
-  if (looksLikeSlidesProjectPath(sourcePath)) {
-    return <ProjectWorkspacePanel sourcePath={sourcePath as string} artifactId={artifactId} onEnsureOpen={onEnsureOpen} />
+  // F10b: an imported .pptx deck card keeps sourcePath="*.pptx" while the slides project entry
+  // lives at content.path (`sessions/<dir>/slides/<id>/index.tsx`) — probe BOTH (the same
+  // dual-field rule the card face uses). The entry-looking field is also what `workspace:open`
+  // needs, because `slideRouteUrl` reads `/slides/<id>/` off the path it is given.
+  const contentPath =
+    draft && typeof (draft as unknown as { path?: unknown }).path === 'string'
+      ? (draft as unknown as { path: string }).path
+      : undefined
+  const slidesProjectPath = [sourcePath, contentPath].find((p) => looksLikeSlidesProjectPath(p))
+  if (slidesProjectPath) {
+    return <ProjectWorkspacePanel sourcePath={slidesProjectPath} artifactId={artifactId} onEnsureOpen={onEnsureOpen} />
   }
   switch (format) {
     case 'document':

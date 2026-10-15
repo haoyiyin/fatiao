@@ -5,7 +5,7 @@ import { OFFICE_THEME_XML } from './ooxmlTheme'
 
 // ponytail: inlineStr + formulas (no cached <v>, fullCalcOnLoad), minimal OOXML. String-XML writer emits its own bytes (not scraping).
 // styles (fonts/fills/borders/numFmts/cellXfs + per-cell s=) are now written — see sheetStyles.ts for its ceilings. Upgrade to sharedStrings when needed.
-// ponytail: cols/rowHeights/mergedCells emitted; hidden/defaultColWidth/BestFit still ignored — upgrade when needed.
+// ponytail: cols/rowHeights/mergedCells/frozen panes/sheet visibility (state="hidden") emitted; defaultColWidth/BestFit still ignored — upgrade when needed.
 const COL_WIDTH_MAX = 255
 // Fixed W3CDTF stamp: the writers are pure (no clock, no model date) — mirrors the pptx writer's
 // DECK_TIMESTAMP. Upgrade when a real created/modified date is plumbed through SheetModel.
@@ -13,6 +13,7 @@ const XLSX_TIMESTAMP = '2000-01-01T00:00:00Z'
 const ROW_HEIGHT_MAX = 409
 function clampWidth(v: number): number | null { if (!Number.isFinite(v) || v <= 0) return null; if (v > COL_WIDTH_MAX) return COL_WIDTH_MAX; return v }
 function clampHeight(v: number): number | null { if (!Number.isFinite(v) || v <= 0) return null; if (v > ROW_HEIGHT_MAX) return ROW_HEIGHT_MAX; return v }
+function paneCount(v: number | undefined, max: number): number | null { if (v == null || !Number.isInteger(v) || v <= 0) return null; return Math.min(v, max - 1) }
 
 function xmlEscape(s: string): string {
   s = s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
@@ -171,6 +172,9 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
     colWidths: (s as { colWidths?: Record<number, number> }).colWidths,
     rowHeights: (s as { rowHeights?: Record<number, number> }).rowHeights,
     merges: (s as { merges?: SheetMerge[] }).merges,
+    frozenCols: (s as { frozenCols?: number }).frozenCols,
+    frozenRows: (s as { frozenRows?: number }).frozenRows,
+    hidden: (s as { hidden?: boolean }).hidden === true,
   }))
 
   const ctOverrides = sheets
@@ -188,7 +192,7 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
     noFolders,
   )
 
-  const workbookSheets = sheets.map((s, i) => `<sheet name="${xmlEscape(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')
+  const workbookSheets = sheets.map((s, i) => `<sheet name="${xmlEscape(s.name)}" sheetId="${i + 1}"${s.hidden ? ' state="hidden"' : ''} r:id="rId${i + 1}"/>`).join('')
   zip.file(
     'xl/workbook.xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${workbookSheets}</sheets><calcPr calcId="0" fullCalcOnLoad="1"/></workbook>`,
@@ -293,10 +297,25 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
     // detection reads <dimension> and, without it, showed only the header rows — round4 X1/X4 fix).
     // Element order follows CT_Worksheet: sheetPr, dimension, sheetViews, sheetFormatPr, cols, sheetData.
     const dimensionRef = minR === Infinity ? 'A1:A1' : `${colLetter(minC)}${minR + 1}:${colLetter(maxC)}${maxR + 1}`
+    // Frozen panes: split counts are 0-based (frozenCols columns / frozenRows rows) and either axis
+    // may be absent (=0). openpyxl/Excel shape for a rows-only freeze: <pane ySplit="1" ... state="frozen"/>
+    // with no xSplit. Without this pane the re-export silently unfreezes (F6).
+    const freezeCols = paneCount(sh.frozenCols, SHEET_MAX_COLS)
+    const freezeRows = paneCount(sh.frozenRows, SHEET_MAX_ROWS)
+    let viewInner = '<selection activeCell="A1" sqref="A1"/>'
+    if (freezeCols != null || freezeRows != null) {
+      const xc = freezeCols ?? 0
+      const yc = freezeRows ?? 0
+      const topLeft = `${colLetter(xc)}${yc + 1}`
+      const activePane = xc > 0 && yc > 0 ? 'bottomRight' : yc > 0 ? 'bottomLeft' : 'topRight'
+      viewInner =
+        `<pane${xc > 0 ? ` xSplit="${xc}"` : ''}${yc > 0 ? ` ySplit="${yc}"` : ''} topLeftCell="${topLeft}" activePane="${activePane}" state="frozen"/>` +
+        `<selection pane="${activePane}" activeCell="${topLeft}" sqref="${topLeft}"/>`
+    }
     const headerXml =
       '<sheetPr><outlinePr summaryBelow="1" summaryRight="1"/><pageSetUpPr/></sheetPr>' +
       `<dimension ref="${dimensionRef}"/>` +
-      '<sheetViews><sheetView workbookViewId="0"><selection activeCell="A1" sqref="A1"/></sheetView></sheetViews>' +
+      `<sheetViews><sheetView workbookViewId="0">${viewInner}</sheetView></sheetViews>` +
       '<sheetFormatPr baseColWidth="8" defaultRowHeight="15"/>'
     // cols: sorted by index, clamped, capped at SHEET_MAX_COLS
     let colsXml = ''

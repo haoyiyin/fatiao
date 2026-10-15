@@ -31,6 +31,7 @@ export type { CellValue, SheetCell, SheetMerge, SheetTab, SheetModel, DocRun, Do
 export type { SheetFont, SheetFill, SheetBorderSide, SheetBorder, SheetAlignment, SheetXf, SheetCellStyle, SheetStyles } from './office/model'
 export { CURRENT_PIPELINE_VERSION, normalizeDeck, deckBlockLines, pickFg } from './office/model'
 export { renderDoc, renderDocBlock, CJK_FALLBACK } from './office/renderDoc'
+export { formatCellForDisplay } from './office/displayFormat'
 export { renderDeck, renderSlide, renderPara, renderRun, renderBlockInner, buildSlideHtml, clampPct, esc, normHex } from './office/renderDeck'
 export type { RenderOpts } from './office/renderDeck'
 export {

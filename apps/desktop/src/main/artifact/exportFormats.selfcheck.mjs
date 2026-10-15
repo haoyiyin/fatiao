@@ -15,6 +15,8 @@ const ef = await jiti.import('./exportFormats.ts')
 const { parseDoc } = await jiti.import('./parseDoc.ts')
 const { parseSheet } = await jiti.import('./parseSheet.ts')
 const { parseDeck } = await jiti.import('./parseDeck.ts')
+const { convertDocxToMarkdown } = await jiti.import('./convertToMd.ts')
+const JSZip = require('jszip')
 
 let n=0
 function ok(c,l){ assert.ok(c,l); n++; console.log('PASS',l) }
@@ -651,6 +653,48 @@ section{background:var(--bg);color:var(--text-1)}
   ok(c8.latin === 'Segoe UI' && c8.ea === 'Microsoft YaHei', `empty stack → the default pair (got ${JSON.stringify(c8)})`)
   const c9 = p('Consolas,monospace')
   ok(c9.latin === 'Consolas' && c9.ea === 'Microsoft YaHei', `mono stack keeps Consolas (got ${JSON.stringify(c9)})`)
+}
+
+// 9. F4: md ordered list + links + image → numId 2 / hyperlink rels / image rId after link rIds
+{
+  const png1x1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const md = `1. First\n2. Second\n\nsee [site](https://example.com) and [again](https://example.com)\n\n![alt](data:image/png;base64,${png1x1})\n`
+  const buf = await ef.markdownToDocxBuffer(md)
+  const zip = await JSZip.loadAsync(buf)
+  const docXml = await zip.file('word/document.xml').async('string')
+  ok((docXml.match(/<w:numId w:val="2"\/>/g)||[]).length===2, 'F4 md ordered -> both items numId 2 (decimal)')
+  ok(!docXml.includes('<w:numId w:val="1"/>'), 'F4 md ordered -> no bullet numId')
+  ok((docXml.match(/<w:hyperlink r:id="rId3">/g)||[]).length===2, 'F4 md links -> both runs wrapped rId3 (deduped URL)')
+  ok(!docXml.includes('r:id="undefined"'), 'F4 md links -> no undefined r:id')
+  const rels = await zip.file('word/_rels/document.xml.rels').async('string')
+  ok(/Id="rId3" Type="[^"]*\/hyperlink" Target="https:\/\/example\.com" TargetMode="External"/.test(rels), 'F4 link rel rId3 external')
+  const embed = [...docXml.matchAll(/r:embed="([^"]+)"/g)].map(m=>m[1])
+  ok(embed.length===1 && embed[0]==='rId4', `F4 image rId starts after link rels (got ${embed.join(',')})`)
+  ok(rels.includes('Id="rId4"') && rels.includes('/image"'), 'F4 image rel rId4 present')
+  const ids = [...rels.matchAll(/Id="([^"]+)"/g)].map(m=>m[1])
+  ok(new Set(ids).size===ids.length, `F4 all rel ids unique (got ${ids.join(',')})`)
+  // re-import through the L3 converter: ordered "1." and markdown link survive
+  const p = tmpFile(buf,'md-ordered-link.docx')
+  const res = await convertDocxToMarkdown(p)
+  ok(res.ok && res.content.includes('1. First') && res.content.includes('2. Second'), `F4 re-import ordered got ${JSON.stringify(res.content)}`)
+  ok(res.content.includes('[site](https://example.com)'), `F4 re-import link got ${JSON.stringify(res.content)}`)
+}
+
+// 10. F4: empty destination degrades to plain text (never [x](undefined)); mdInlineToRuns carries link
+{
+  const runs = ef.markdownToDocModel('x [site](https://example.com) y [bad]() z').blocks[0].runs
+  const linked = runs.filter(r=>r.link)
+  ok(linked.length===1 && linked[0].text==='site' && linked[0].link==='https://example.com', `F4 markdownToDocModel carries link on run (got ${JSON.stringify(runs)})`)
+  ok(runs.some(r=>r.text.includes('bad') && !r.link), 'F4 empty destination => plain run (no link)')
+  const buf = await ef.markdownToDocxBuffer('click [bad]() here and [ok](https://example.com)\n')
+  const zip = await JSZip.loadAsync(buf)
+  const docXml = await zip.file('word/document.xml').async('string')
+  ok((docXml.match(/<w:hyperlink/g)||[]).length===1, 'F4 only the resolvable link is wrapped')
+  ok(!docXml.includes('r:id="undefined"'), 'F4 never emits r:id=undefined')
+  const p = tmpFile(buf,'md-degrade.docx')
+  const res = await convertDocxToMarkdown(p)
+  ok(res.content.includes('[ok](https://example.com)') && res.content.includes('bad'), `F4 degrade re-import got ${JSON.stringify(res.content)}`)
+  ok(!res.content.includes('[bad]('), 'F4 empty destination never becomes [bad](...)')
 }
 
 console.log(`\nALL PASS (${n} assertions)`)

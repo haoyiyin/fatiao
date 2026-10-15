@@ -85,6 +85,10 @@ function ok(cond, label) {
   ok(view.includes("case 'file'") && view.includes("case 'office'"), 'file and office branches are distinct')
   // dangerous ext guard present in file branch — a Popconfirm bubble, never window.confirm
   ok(view.includes('DANGEROUS_EXTS') && view.includes('Popconfirm') && !view.includes('window.confirm'), 'dangerous extension guard is a Popconfirm bubble (not window.confirm)')
+  // F10: openFile/saveFile failures must SURFACE (dev server down / toolchain missing / file gone).
+  // Fire-and-forget `void window.api.artifactOpenFile(...)` alone silently swallows the coded Result.
+  ok(view.includes('runFileAction') && /res\.ok === false/.test(view), 'F10: open/save failures surface via runFileAction (result checked, not discarded)')
+  ok(!/onClick=\{isDangerous \? undefined : \(\) => \{\s*void window\.api\.artifactOpenFile/.test(view), 'F10: no bare fire-and-forget artifactOpenFile onClick remains')
 }
 
 // 7. artifactGetFilePreview IPC bridge + type exists (renderer env + preload)

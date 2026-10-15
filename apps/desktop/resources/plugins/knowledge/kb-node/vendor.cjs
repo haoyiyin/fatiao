@@ -38,10 +38,17 @@ const ENTRY = Object.freeze({
   tokenizers: 'index.js',
 })
 
-/** VC++ 2015-2022 runtime DLLs staged next to the native bindings (win32 only). */
+/** VC++ 2015-2022 runtime DLLs staged next to the native bindings (win32 only).
+ * 9-file set: the KB-original 4 plus the CRT-adjacent DLLs the office engine's native
+ * helper needs on a redist-less machine (fresh-Win11-VM evidence: 4-DLL dir insufficient). */
 const MSVC_RUNTIME_FILES = Object.freeze([
+  'concrt140.dll',
   'msvcp140.dll',
   'msvcp140_1.dll',
+  'msvcp140_2.dll',
+  'msvcp140_atomic_wait.dll',
+  'msvcp140_codecvt_ids.dll',
+  'vccorlib140.dll',
   'vcruntime140.dll',
   'vcruntime140_1.dll',
 ])

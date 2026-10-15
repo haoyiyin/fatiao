@@ -5,7 +5,7 @@ import { parseStylesXml, resolveCellStyle } from './sheetStyles'
 import { decodeXmlCharRefs } from './xmlCharRefs'
 
 // ponytail: minimal OOXML sheet parser — jszip + regex for the sheet part, real XML DOM (linkedom) for xl/styles.xml, no exceljs.
-// Drawings/charts/defaultColWidth/hidden ignored. Merged cells are parsed (display-only, no authoring/unmerge; outer border beyond the merged area not specially rendered) via XML DOM on the sheet part; widths/heights via regex; styling via sheetStyles.ts.
+// Drawings/charts/defaultColWidth ignored; hidden sheets are carried as SheetTab.hidden (workbook.xml <sheet state>). Merged cells are parsed (display-only, no authoring/unmerge; outer border beyond the merged area not specially rendered) via XML DOM on the sheet part; widths/heights via regex; styling via sheetStyles.ts.
 // Upgrade when needing >64 cols or hidden/defaultColWidth handling.
 
 async function loadZip(abs: string, signal?: AbortSignal): Promise<import('jszip')> {
@@ -69,24 +69,29 @@ function normalizeTarget(t: string): string {
   return 'xl/' + s
 }
 
-function parseWorkbookSheets(xml: string): { name: string; rid: string }[] {
-  const out: { name: string; rid: string }[] = []
+function parseWorkbookSheets(xml: string): { name: string; rid: string; hidden: boolean }[] {
+  const out: { name: string; rid: string; hidden: boolean }[] = []
+  const readTag = (tag: string): { name: string; rid: string; hidden: boolean } | null => {
+    const name = /name="([^"]*)"/.exec(tag)?.[1]
+    const rid = /(?:r:id|id)="([^"]*)"/.exec(tag)?.[1]
+    if (name == null || !rid) return null
+    // state="veryHidden" is Excel's stronger level (not reachable from the UI); both render as a
+    // hidden tab, so both map to hidden:true (a bare state="visible" stays visible).
+    const state = /state="([^"]*)"/.exec(tag)?.[1]
+    return { name: xmlDecode(name), rid, hidden: state === 'hidden' || state === 'veryHidden' }
+  }
   const re = /<sheet\b[^>]*\/>/g
   let m: RegExpExecArray | null
   while ((m = re.exec(xml))) {
-    const tag = m[0]
-    const name = /name="([^"]*)"/.exec(tag)?.[1]
-    const rid = /(?:r:id|id)="([^"]*)"/.exec(tag)?.[1]
-    if (name != null && rid) out.push({ name: xmlDecode(name), rid })
+    const rec = readTag(m[0])
+    if (rec) out.push(rec)
   }
   // fallback for non-self-closing <sheet>...</sheet>
   if (out.length === 0) {
     const re2 = /<sheet\b[^>]*>/g
     while ((m = re2.exec(xml))) {
-      const tag = m[0]
-      const name = /name="([^"]*)"/.exec(tag)?.[1]
-      const rid = /(?:r:id|id)="([^"]*)"/.exec(tag)?.[1]
-      if (name != null && rid) out.push({ name: xmlDecode(name), rid })
+      const rec = readTag(m[0])
+      if (rec) out.push(rec)
     }
   }
   return out
@@ -183,7 +188,7 @@ function parseSplitCount(raw: string | null): number | undefined {
   return Number.isFinite(n) ? n : undefined
 }
 
-// ponytail: frozen panes are read as 0-based counts (frozenCols/frozenRows); only state="frozen"/"frozenSplit" (same meaning: the top-left pane is frozen, not a movable split) counts. state="split" panes, topLeftCell and other selection panes are not represented; missing/malformed attrs leave the fields absent. Upgrade when non-frozen split panes must round-trip.
+// ponytail: frozen panes are read as 0-based counts (frozenCols/frozenRows); only state="frozen"/"frozenSplit" (same meaning: the top-left pane is frozen, not a movable split) counts. state="split" panes, topLeftCell and other selection panes are not represented; a MALFORMED split attr leaves the fields absent. A MISSING xSplit/ySplit means 0 for that axis: Excel/openpyxl omit xSplit for rows-only freezes (and ySplit for cols-only), so the pane must still count. Upgrade when non-frozen split panes must round-trip.
 async function parseFrozenPanes(sheetXml: string): Promise<{ frozenCols: number; frozenRows: number } | undefined> {
   try {
     const { DOMParser } = await import('linkedom')
@@ -196,8 +201,10 @@ async function parseFrozenPanes(sheetXml: string): Promise<{ frozenCols: number;
       const pane = panes[0] as unknown as Element
       const state = pane.getAttribute?.('state') ?? null
       if (state !== 'frozen' && state !== 'frozenSplit') continue
-      const frozenCols = parseSplitCount(pane.getAttribute?.('xSplit') ?? null)
-      const frozenRows = parseSplitCount(pane.getAttribute?.('ySplit') ?? null)
+      const rawXSplit = pane.getAttribute?.('xSplit') ?? null
+      const rawYSplit = pane.getAttribute?.('ySplit') ?? null
+      const frozenCols = rawXSplit == null ? 0 : parseSplitCount(rawXSplit)
+      const frozenRows = rawYSplit == null ? 0 : parseSplitCount(rawYSplit)
       if (frozenCols === undefined || frozenRows === undefined) return undefined
       if (frozenCols === 0 && frozenRows === 0) return undefined
       return { frozenCols, frozenRows }
@@ -526,7 +533,7 @@ export async function parseSheet(abs: string, signal?: AbortSignal): Promise<She
       }
       if (sheetXml == null) {
         // empty sheet placeholder
-        tabs.push({ name: info.name, cells: [], maxRow: 0, maxCol: 0 })
+        tabs.push({ name: info.name, cells: [], maxRow: 0, maxCol: 0, ...(info.hidden ? { hidden: true } : {}) })
         continue
       }
       const { cells, maxRow, maxCol, colWidths, rowHeights } = parseSheetCells(sheetXml, sharedStrings, styles)
@@ -534,6 +541,9 @@ export async function parseSheet(abs: string, signal?: AbortSignal): Promise<She
       const frozen = await parseFrozenPanes(sheetXml)
       // cap already applied per-cell; maxRow/Col already within caps except need clamp
       const tab: SheetTab = { name: info.name, cells, maxRow: Math.min(maxRow, SHEET_MAX_ROWS - 1), maxCol: Math.min(maxCol, SHEET_MAX_COLS - 1) }
+      // Cast mirrors the merges pattern: worktree node_modules symlinks to the primary checkout,
+      // whose built-shared SheetTab predates the `hidden` field; intent is enforced by selfchecks.
+      if (info.hidden) (tab as SheetTab & { hidden?: boolean }).hidden = true
       if (colWidths) tab.colWidths = colWidths
       if (rowHeights) tab.rowHeights = rowHeights
       if (merges) (tab as SheetTab & { merges?: SheetMerge[] }).merges = merges

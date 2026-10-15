@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Button, Empty, Popconfirm, Spin, Typography } from 'antd'
+import { App, Button, Empty, Popconfirm, Spin, Typography } from 'antd'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import { Markdown } from '../chat/Markdown'
@@ -38,6 +38,7 @@ interface ArtifactViewProps {
 export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProps): JSX.Element {
   const { settings } = useSettings()
   const { locale } = settings
+  const { message: msg } = App.useApp()
 
   const [data, setData] = useState<ArtifactData | null>(null)
   const [loading, setLoading] = useState(true)
@@ -48,6 +49,20 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
   // file is a comparison aid, so it is a TOGGLE of the preview area — never the default view and never
   // editable (the md/sheet model stays the SoR).
   const [showFidelity, setShowFidelity] = useState(false)
+
+  // F10: `artifact:openFile` / `artifact:saveFile` resolve a coded failure (dev server down,
+  // toolchain missing, file gone, ...). Fire-and-forget swallowed it — the button looked dead
+  // while the real reason sat in a discarded Result. Surface message (and code, when present).
+  const runFileAction = useCallback(
+    async (invoke: () => Promise<unknown>) => {
+      const res = (await invoke()) as { ok?: boolean; message?: string; fatiaoCode?: string } | undefined
+      if (res && res.ok === false) {
+        const text = res.message || t(locale, 'chat.unknownError')
+        msg.error(res.fatiaoCode ? `${text}（${res.fatiaoCode}）` : text)
+      }
+    },
+    [msg, locale],
+  )
 
   const load = useCallback(async () => {
     try {
@@ -279,7 +294,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
           (c.name || c.path).toLowerCase().endsWith(ext)
         )
         const handleOpen = (): void => {
-          void window.api.artifactOpenFile({ id: artifactId })
+          void runFileAction(() => window.api.artifactOpenFile({ id: artifactId }))
         }
         const openBtn = (
           <Button type="primary" onClick={isDangerous ? undefined : handleOpen}>
@@ -304,7 +319,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
               )}
               <Button
                 onClick={() => {
-                  void window.api.artifactSaveFile({ id: artifactId })
+                  void runFileAction(() => window.api.artifactSaveFile({ id: artifactId }))
                 }}
               >
                 {locale === 'zh' ? '另存为' : 'Save as'}
@@ -323,7 +338,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
           (c.name || c.path).toLowerCase().endsWith(ext)
         )
         const handleOpen = (): void => {
-          void window.api.artifactOpenFile({ id: artifactId })
+          void runFileAction(() => window.api.artifactOpenFile({ id: artifactId }))
         }
         const fileOpenBtn = (
           <Button size="small" type="primary" onClick={isDangerous ? undefined : handleOpen}>
@@ -345,7 +360,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
             ) : (
               fileOpenBtn
             )}
-            <Button size="small" onClick={() => { void window.api.artifactSaveFile({ id: artifactId }) }}>
+            <Button size="small" onClick={() => { void runFileAction(() => window.api.artifactSaveFile({ id: artifactId })) }}>
               {locale === 'zh' ? '另存为' : 'Save as'}
             </Button>
           </div>

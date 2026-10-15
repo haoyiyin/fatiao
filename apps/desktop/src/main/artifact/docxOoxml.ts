@@ -1,13 +1,15 @@
 import type { DocBlock, DocModel, DocRun } from './officeModel'
 
-// ponytail: minimal OOXML doc writer — jszip + hardcoded styles/numbering. Upgrade when needing images/footnotes/sections.
+// ponytail: minimal OOXML doc writer — jszip + hardcoded styles/numbering (bullet numId 1 / ordered numId 2)
+// + external hyperlink rels. Upgrade when needing images/footnotes/sections (images are patched in by
+// markdownToDocxBuffer, which starts its rIds after the hyperlink rels allocated here — F4 req2).
 
 function xmlEscape(s: string): string {
   s = s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;')
 }
 
-function runXml(run: DocRun): string {
+function runXml(run: DocRun, linkRels?: Map<string, string>): string {
   const t = xmlEscape(run.text)
   // ponytail: rPr omits w:highlight, w:vertAlign, w:shd, theme colors. Upgrade when highlight/vertAlign needed.
   // canonical OOXML order inside w:rPr: rFonts, b, i, u, color, sz, szCs
@@ -28,25 +30,54 @@ function runXml(run: DocRun): string {
     rPr += `<w:sz w:val="${half}"/><w:szCs w:val="${half}"/>`
   }
   const rPrXml = rPr ? `<w:rPr>${rPr}</w:rPr>` : ''
-  return `<w:r>${rPrXml}<w:t xml:space="preserve">${t}</w:t></w:r>`
+  const runBody = `<w:r>${rPrXml}<w:t xml:space="preserve">${t}</w:t></w:r>`
+  // F4 req2/req3: a linked run is wrapped in w:hyperlink keyed to a resolved external rel. A link without
+  // a rel entry (empty/unresolvable destination) stays PLAIN TEXT — never emits r:id="undefined".
+  const rId = run.link ? linkRels?.get(run.link) : undefined
+  return rId ? `<w:hyperlink r:id="${rId}">${runBody}</w:hyperlink>` : runBody
 }
 
-function runsXml(runs: DocRun[]): string {
+function runsXml(runs: DocRun[], linkRels?: Map<string, string>): string {
   if (!runs || runs.length === 0) return '<w:r><w:t xml:space="preserve"></w:t></w:r>'
-  return runs.map(runXml).join('')
+  return runs.map((r) => runXml(r, linkRels)).join('')
 }
 
-function blockXml(block: DocBlock): string {
+/**
+ * rIds for external hyperlink relationships in document order, deduped by URL: rId1=styles,
+ * rId2=numbering, links from rId3. markdownToDocxBuffer MUST start its image rIds after this map's
+ * size so link and image rels can never collide (F4 req2).
+ */
+export function collectLinkRels(model: DocModel): Map<string, string> {
+  const map = new Map<string, string>()
+  const addRuns = (runs: DocRun[] | undefined) => {
+    for (const run of runs ?? []) {
+      if (run.link && !map.has(run.link)) map.set(run.link, `rId${3 + map.size}`)
+    }
+  }
+  for (const block of Array.isArray(model?.blocks) ? model.blocks : []) {
+    if (block.kind === 'table') {
+      for (const row of block.rows ?? []) for (const cell of row ?? []) addRuns(cell)
+    } else {
+      addRuns((block as { runs?: DocRun[] }).runs)
+    }
+  }
+  return map
+}
+
+function blockXml(block: DocBlock, linkRels?: Map<string, string>): string {
   switch (block.kind) {
     case 'paragraph':
-      return `<w:p>${runsXml(block.runs)}</w:p>`
+      return `<w:p>${runsXml(block.runs, linkRels)}</w:p>`
     case 'heading': {
       const lvl = block.level
-      return `<w:p><w:pPr><w:pStyle w:val="Heading${lvl}"/></w:pPr>${runsXml(block.runs)}</w:p>`
+      return `<w:p><w:pPr><w:pStyle w:val="Heading${lvl}"/></w:pPr>${runsXml(block.runs, linkRels)}</w:p>`
     }
     case 'listItem': {
-      // emits numPr + requires numbering.xml (see below); parseDoc detects list via w:numPr presence
-      return `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>${runsXml(block.runs)}</w:p>`
+      // F4 req1: ordered → numId 2 (decimal abstractNum 1, lvlText "%1.") / unordered → numId 1 (bullet).
+      // parseDoc detects a list by w:numPr presence only (no numFmt resolution) so it cannot tell them
+      // apart; convertDocxToMarkdown resolves decimal vs bullet — see docxOoxml.selfcheck 8.
+      const numId = block.ordered ? 2 : 1
+      return `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="${numId}"/></w:numPr></w:pPr>${runsXml(block.runs, linkRels)}</w:p>`
     }
     case 'table': {
       const rows = block.rows
@@ -59,7 +90,7 @@ function blockXml(block: DocBlock): string {
         .map((row) => {
           const tcs = row
             .map((cellRuns) => {
-              const cellContent = cellRuns && cellRuns.length > 0 ? runsXml(cellRuns as DocRun[]) : '<w:r><w:t xml:space="preserve"></w:t></w:r>'
+              const cellContent = cellRuns && cellRuns.length > 0 ? runsXml(cellRuns as DocRun[], linkRels) : '<w:r><w:t xml:space="preserve"></w:t></w:r>'
               return `<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/></w:tcPr><w:p>${cellContent}</w:p></w:tc>`
             })
             .join('')
@@ -69,7 +100,7 @@ function blockXml(block: DocBlock): string {
       return `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid>${gridCols}</w:tblGrid>${trs}</w:tbl>`
     }
     default:
-      return `<w:p>${runsXml((block as { runs: DocRun[] }).runs ?? [])}</w:p>`
+      return `<w:p>${runsXml((block as { runs: DocRun[] }).runs ?? [], linkRels)}</w:p>`
   }
 }
 
@@ -81,7 +112,8 @@ export async function docToDocx(model: DocModel): Promise<Buffer> {
   const noFolders = { createFolders: false }
 
   const blocks = Array.isArray(model?.blocks) ? model.blocks : []
-  const bodyInner = blocks.map(blockXml).join('')
+  const linkRels = collectLinkRels(model)
+  const bodyInner = blocks.map((b) => blockXml(b, linkRels)).join('')
 
   zip.file(
     '[Content_Types].xml',
@@ -93,9 +125,13 @@ export async function docToDocx(model: DocModel): Promise<Buffer> {
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>`,
     noFolders,
   )
+  // External hyperlink relationships for collected run links (rId3+; TargetMode="External" per F4 req2).
+  const linkRelXml = [...linkRels]
+    .map(([url, id]) => `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${xmlEscape(url)}" TargetMode="External"/>`)
+    .join('')
   zip.file(
     'word/_rels/document.xml.rels',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>${linkRelXml}</Relationships>`,
     noFolders,
   )
   zip.file(
@@ -105,7 +141,7 @@ export async function docToDocx(model: DocModel): Promise<Buffer> {
   )
   zip.file(
     'word/numbering.xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl><w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="○"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="1440" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl><w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="○"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="1440" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl><w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%2."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="1440" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>`,
     noFolders,
   )
   zip.file(
@@ -115,7 +151,7 @@ export async function docToDocx(model: DocModel): Promise<Buffer> {
   )
   zip.file(
     'word/document.xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${bodyInner}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>${bodyInner}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>`,
     noFolders,
   )
 

@@ -40,11 +40,12 @@ const assert = (cond, msg) => {
 function isSlidesEntryPath(p) {
   if (!p) return false
   const nrm = String(p).replace(/\\/g, '/')
-  return nrm.includes('/slides/') && nrm.endsWith('/index.tsx')
+  return /(?:^|\/)slides\/[^/]+\/index\.tsx$/.test(nrm)
 }
 
 assert(isSlidesEntryPath('coffee-shop/slides/coffee/index.tsx') === true, 'posix slides entry is a slides path')
 assert(isSlidesEntryPath('coffee-shop\\slides\\coffee\\index.tsx') === true, 'win32 slides entry is a slides path')
+assert(isSlidesEntryPath('slides/coffee/index.tsx') === true, 'cwd-rooted slides entry is a slides path')
 assert(isSlidesEntryPath('notes.txt') === false, 'plain text is not a slides path')
 assert(isSlidesEntryPath('Component.tsx') === false, 'bare tsx is not a slides path')
 assert(isSlidesEntryPath('proj/slides/x/main.tsx') === false, 'non-index tsx is not a slides path')
@@ -54,13 +55,13 @@ assert(isSlidesEntryPath(undefined) === false, 'missing path is not a slides pat
 function checkCard(s) {
   const fails = []
   if (!/export function isSlidesEntryPath/.test(s)) fails.push('missing export function isSlidesEntryPath')
-  if (!s.includes("n.includes('/slides/') && n.endsWith('/index.tsx')")) {
-    fails.push('isSlidesEntryPath lost /slides/ + /index.tsx shape')
+  if (!s.includes('slides\\/[^/]+\\/index\\.tsx')) {
+    fails.push('isSlidesEntryPath lost slides/<id>/index.tsx shape')
   }
-  if (!/if \(isSlidesEntryPath\(sourcePath\)\)/.test(s)) {
+  if (!/pathFields\.some\(\(p\) => isSlidesEntryPath\(p\)\)/.test(s)) {
     fails.push('card never gates slides entries before docCardThumbHtml')
   }
-  const gate = s.indexOf('if (isSlidesEntryPath(sourcePath))')
+  const gate = s.indexOf('pathFields.some((p) => isSlidesEntryPath(p))')
   const docCall = s.indexOf('docCardThumbHtml(v.content)')
   if (gate < 0 || docCall < 0 || gate > docCall) {
     fails.push('slides path gate is not before docCardThumbHtml(v.content) (code face still reachable)')
@@ -82,7 +83,7 @@ assert(cardFails.length === 0, `ArtifactChatCard.tsx guards: ${cardFails.join(';
 
 function checkIpc(s) {
   const fails = []
-  if (!s.includes("slidesPath.includes('/slides/') && slidesPath.endsWith('/index.tsx')")) {
+  if (!s.includes('slides\\/[^/]+\\/index\\.tsx')) {
     fails.push('artifact:get does not skip previewText for slides-project entries')
   }
   if (!/if \(!slidesEntry\)/.test(s)) {
@@ -246,7 +247,7 @@ mutateAndRestore(ipcFile, 'if (!slidesEntry) {', 'if (true) {', (mutated) => {
   )
 })
 
-mutateAndRestore(cardFile, 'if (isSlidesEntryPath(sourcePath)) {', 'if (false && isSlidesEntryPath(sourcePath)) {', (mutated) => {
+mutateAndRestore(cardFile, 'pathFields.some((p) => isSlidesEntryPath(p))', 'false /* no slides gate */', (mutated) => {
   const fails = checkCard(mutated)
   assert(
     fails.some((f) => f.includes('gates slides') || f.includes('code face')),

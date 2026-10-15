@@ -903,4 +903,53 @@ async function stylesOf(buf){
   assert(s2['A1'] && s2['A1'].style && s2['A1'].style.font && s2['A1'].style.font.color === '#0000FF', '27 sheet2 A1 keeps its blue font (no cross-sheet contamination)')
 }
 
+// 28. F6 frozen panes round-trip: writer emits <pane ... state="frozen"/> for frozenRows/frozenCols and
+// parseSheet reads it back; mutation (strip the pane) loses the freeze -> gate red.
+{
+  const JSZip = (await import('jszip')).default
+  const rowsOnly = { version: 1, sheets: [{ name: 'PF', cells: [mkCell('A1', 0, 0, { t: 's', v: 'x' })], maxRow: 0, maxCol: 0, frozenCols: 0, frozenRows: 1 }] }
+  const buf28a = await sheetToXlsx(rowsOnly)
+  const z28a = await JSZip.loadAsync(buf28a)
+  const sx28a = await z28a.file('xl/worksheets/sheet1.xml').async('string')
+  assert(/<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"\/>/.test(sx28a), '28a rows-only freeze written as ySplit pane without xSplit')
+  const m28a = await parseSheet(tmpXlsx(buf28a, 'pane-rows.xlsx'))
+  assert(m28a.sheets[0].frozenRows === 1 && m28a.sheets[0].frozenCols === 0, `28a rows-only freeze survives round-trip got ${JSON.stringify({ frozenRows: m28a.sheets[0].frozenRows, frozenCols: m28a.sheets[0].frozenCols })}`)
+
+  const both = { version: 1, sheets: [{ name: 'PB', cells: [mkCell('A1', 0, 0, { t: 's', v: 'x' })], maxRow: 0, maxCol: 0, frozenCols: 1, frozenRows: 2 }] }
+  const buf28b = await sheetToXlsx(both)
+  const z28b = await JSZip.loadAsync(buf28b)
+  const sx28b = await z28b.file('xl/worksheets/sheet1.xml').async('string')
+  assert(/<pane xSplit="1" ySplit="2" topLeftCell="B3" activePane="bottomRight" state="frozen"\/>/.test(sx28b), '28b both-axis freeze written with xSplit+ySplit')
+  const m28b = await parseSheet(tmpXlsx(buf28b, 'pane-both.xlsx'))
+  assert(m28b.sheets[0].frozenRows === 2 && m28b.sheets[0].frozenCols === 1, `28b both-axis freeze survives round-trip got ${JSON.stringify({ frozenRows: m28b.sheets[0].frozenRows, frozenCols: m28b.sheets[0].frozenCols })}`)
+
+  // mutation: strip the <pane .../> from the exported sheet (as if the writer leg were absent) -> re-import unfreezes
+  z28a.file('xl/worksheets/sheet1.xml', sx28a.replace(/<pane [^>]*\/>/, ''))
+  const m28aMut = await parseSheet(tmpXlsx(Buffer.from(await z28a.generateAsync({ type: 'nodebuffer' })), 'pane-mut.xlsx'))
+  assert(m28aMut.sheets[0].frozenRows === undefined && m28aMut.sheets[0].frozenCols === undefined, '28 mutation (strip pane) un-freezes on re-import -> proves 28a gate is live')
+}
+
+// 29. F7 hidden sheet round-trip: hidden:true -> workbook.xml state="hidden" -> parseSheet keeps it;
+// mutation (strip state) unhides -> gate red.
+{
+  const JSZip = (await import('jszip')).default
+  const model29 = { version: 1, sheets: [
+    { name: 'V', cells: [mkCell('A1', 0, 0, { t: 's', v: 'v' })], maxRow: 0, maxCol: 0 },
+    { name: 'H', cells: [mkCell('A1', 0, 0, { t: 's', v: 'h' })], maxRow: 0, maxCol: 0, hidden: true },
+  ] }
+  const buf29 = await sheetToXlsx(model29)
+  const z29 = await JSZip.loadAsync(buf29)
+  const wb29 = await z29.file('xl/workbook.xml').async('string')
+  assert(/<sheet name="H" sheetId="2" state="hidden" r:id="rId2"\/>/.test(wb29), `29 hidden sheet written with state="hidden" got ${wb29}`)
+  assert(/<sheet name="V" sheetId="1" r:id="rId1"\/>/.test(wb29), '29 visible sheet written without state attr')
+  const m29 = await parseSheet(tmpXlsx(buf29, 'hidden-rt.xlsx'))
+  assert(m29.sheets[1].hidden === true, '29 hidden flag survives round-trip')
+  assert(!m29.sheets[0].hidden, '29 visible sheet stays visible')
+
+  // mutation: drop state="hidden" from workbook.xml -> re-import shows it visible -> gate red
+  z29.file('xl/workbook.xml', wb29.replace(' state="hidden"', ''))
+  const mMut29 = await parseSheet(tmpXlsx(Buffer.from(await z29.generateAsync({ type: 'nodebuffer' })), 'hidden-mut.xlsx'))
+  assert(mMut29.sheets[1].hidden !== true, '29 mutation (strip state) unhides on re-import -> proves 29 gate is live')
+}
+
 console.log('xlsxOoxml.selfcheck: all passed')

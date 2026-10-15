@@ -322,6 +322,89 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
       return `data:${mime};base64,${entry.bytes.toString('base64')}`
     }
 
+    // F3: w:hyperlink / w:ins / w:del / w:sdt(w:sdtContent) / w:smartTag / w:fldSimple are
+    // transparent containers around runs — their descendant text must be read in document order.
+    // w:del is a tracked deletion whose payload (w:delText) is NOT visible, so it is skipped.
+    type InlineSink = { md: string[]; any: boolean }
+    const pushRunImages = (node: Element, sink: InlineSink) => {
+      const blips = node.getElementsByTagName('a:blip')
+      for (let bi = 0; bi < blips.length; bi++) {
+        const blip = blips[bi] as unknown as Element
+        const embed = getAttr(blip, 'embed') ?? blip.getAttribute('r:embed') ?? blip.getAttribute('embed')
+        if (!embed) continue
+        const uri = resolveImageDataUri(embed)
+        if (!uri) continue // skipped already warned
+        const altEl = node.getElementsByTagName('cNvPr')[0] as unknown as Element | undefined
+        const alt = altEl ? (getAttr(altEl, 'descr') ?? altEl.getAttribute('descr') ?? 'image') : 'image'
+        sink.md.push(`![${alt}](${uri})`)
+        sink.any = true
+      }
+    }
+    const walkRun = (node: Element, sink: InlineSink) => {
+      // images inside r: w:drawing -> a:blip
+      if (node.getElementsByTagName('a:blip').length > 0) pushRunImages(node, sink)
+      const rPr = node.getElementsByTagName('w:rPr')[0] as unknown as Element | undefined
+      const bold = !!(rPr?.getElementsByTagName('w:b')[0])
+      const italic = !!(rPr?.getElementsByTagName('w:i')[0])
+      const strike = !!(rPr?.getElementsByTagName('w:strike')[0] ?? rPr?.getElementsByTagName('w:dstrike')[0])
+      const codeRun = !!(rPr?.getElementsByTagName('w:vertAlign')[0]) // not accurate; treat rStyle Code?
+      // also check explicit val off
+      let boldOff = false, italicOff = false
+      if (rPr) {
+        const bEl = rPr.getElementsByTagName('w:b')[0] as unknown as Element | undefined
+        if (bEl) { const v = getAttr(bEl, 'val') ?? bEl.getAttribute('w:val') ?? bEl.getAttribute('val'); if (v && (v === '0' || v.toLowerCase() === 'false')) boldOff = true }
+        const iEl = rPr.getElementsByTagName('w:i')[0] as unknown as Element | undefined
+        if (iEl) { const v = getAttr(iEl, 'val') ?? iEl.getAttribute('w:val') ?? iEl.getAttribute('val'); if (v && (v === '0' || v.toLowerCase() === 'false')) italicOff = true }
+      }
+      const tEls = node.getElementsByTagName('w:t')
+      if (tEls.length === 0) return
+      for (let ti = 0; ti < tEls.length; ti++) {
+        const tEl = tEls[ti] as unknown as Element
+        const raw = tEl.textContent ?? ''
+        if (raw === '') continue
+        sink.any = true
+        const fmtBold = bold && !boldOff
+        const fmtItalic = italic && !italicOff
+        // code inline: check rStyle val contains CodeChar?
+        const rStyle = rPr?.getElementsByTagName('w:rStyle')[0] as unknown as Element | undefined
+        const rStyleVal = rStyle ? (getAttr(rStyle, 'val') ?? '') : ''
+        const isInlineCode = rStyleVal.toLowerCase().includes('code') || codeRun && raw.includes('`')
+        sink.md.push(formatRun(raw, fmtBold, fmtItalic, strike, isInlineCode, false))
+      }
+    }
+    const walkInline = (children: ArrayLike<Element>, sink: InlineSink) => {
+      for (const node of Array.from(children)) {
+        const ln = localName(node)
+        if (ln === 'r') { walkRun(node, sink); continue }
+        if (ln === 'drawing' || ln === 'pict') { pushRunImages(node, sink); continue }
+        if (ln === 'del') continue // tracked deletion: its text (w:delText) is not visible
+        if (ln === 'ins' || ln === 'smartTag' || ln === 'fldSimple') { walkInline(node.children as unknown as ArrayLike<Element>, sink); continue }
+        if (ln === 'sdt') {
+          // inline content control: only w:sdtContent holds runs (w:sdtPr is metadata)
+          const content = Array.from(node.children).find(c => localName(c as Element) === 'sdtContent') as Element | undefined
+          if (content) walkInline(content.children as unknown as ArrayLike<Element>, sink)
+          continue
+        }
+        if (ln === 'hyperlink') {
+          const inner: InlineSink = { md: [], any: false }
+          walkInline(node.children as unknown as ArrayLike<Element>, inner)
+          const rid = getAttr(node, 'id')
+          const target = rid ? relMap.get(rid) : null
+          const innerText = inner.md.join('')
+          // [text](url) only when an anchor with visible text resolves to a rel target; a
+          // missing/dangling rId or an anchor-only (w:anchor) link keeps the plain text
+          if (inner.any && innerText !== '' && target) {
+            sink.md.push(`[${innerText}](${target})`)
+            sink.any = true
+          } else {
+            sink.md.push(...inner.md)
+            if (inner.any) sink.any = true
+          }
+          continue
+        }
+      }
+    }
+
     const bodies = doc.getElementsByTagName('w:body')
     const body = bodies[0] as unknown as Element | undefined
     if (!body) return { ok: true, content: '', warnings, droppedCount, droppedSheets: [], imagesInlined, imagesSkipped }
@@ -408,8 +491,6 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
             if (hasBorder && !hasText) isHr = true
           }
         }
-        // collect runs
-        const runs: string[] = []
         // detect heading / list
         const pStyleEl = pPr?.getElementsByTagName('w:pStyle')[0] as unknown as Element | undefined
         const styleVal = pStyleEl ? (getAttr(pStyleEl, 'val') ?? pStyleEl.getAttribute('w:val') ?? pStyleEl.getAttribute('val') ?? '') : ''
@@ -424,75 +505,12 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
         // detect code block: style contains code?
         const isCodeBlock = styleVal.toLowerCase().includes('code')
 
-        // walk child nodes in order: w:r and w:drawing interleaved
-        let paraText = ''
-        let hasRuns = false
-        for (const node of Array.from(child.children) as Element[]) {
-          const ln = localName(node)
-          if (ln === 'r') {
-            // images inside r: w:drawing -> a:blip
-            const rBlips = node.getElementsByTagName('a:blip')
-            if (rBlips.length > 0) {
-              for (let bi = 0; bi < rBlips.length; bi++) {
-                const blip = rBlips[bi] as unknown as Element
-                const embed = getAttr(blip, 'embed') ?? blip.getAttribute('r:embed') ?? blip.getAttribute('embed')
-                if (!embed) continue
-                const uri = resolveImageDataUri(embed)
-                const altEl = node.getElementsByTagName('cNvPr')[0] as unknown as Element | undefined
-                const alt = altEl ? (getAttr(altEl, 'descr') ?? altEl.getAttribute('descr') ?? 'image') : 'image'
-                if (uri) { runs.push(`![${alt}](${uri})`); paraText += `![${alt}](${uri})`; hasRuns = true }
-              }
-            }
-            const rPr = node.getElementsByTagName('w:rPr')[0] as unknown as Element | undefined
-            const bold = !!(rPr?.getElementsByTagName('w:b')[0])
-            const italic = !!(rPr?.getElementsByTagName('w:i')[0])
-            const strike = !!(rPr?.getElementsByTagName('w:strike')[0] ?? rPr?.getElementsByTagName('w:dstrike')[0])
-            const codeRun = !!(rPr?.getElementsByTagName('w:vertAlign')[0]) // not accurate; treat rStyle Code?
-            // also check explicit val off
-            let boldOff = false, italicOff = false
-            if (rPr) {
-              const bEl = rPr.getElementsByTagName('w:b')[0] as unknown as Element | undefined
-              if (bEl) { const v = getAttr(bEl, 'val') ?? bEl.getAttribute('w:val') ?? bEl.getAttribute('val'); if (v && (v === '0' || v.toLowerCase() === 'false')) boldOff = true }
-              const iEl = rPr.getElementsByTagName('w:i')[0] as unknown as Element | undefined
-              if (iEl) { const v = getAttr(iEl, 'val') ?? iEl.getAttribute('w:val') ?? iEl.getAttribute('val'); if (v && (v === '0' || v.toLowerCase() === 'false')) italicOff = true }
-            }
-            const tEls = node.getElementsByTagName('w:t')
-            if (tEls.length === 0) continue
-            for (let ti = 0; ti < tEls.length; ti++) {
-              const tEl = tEls[ti] as unknown as Element
-              const raw = tEl.textContent ?? ''
-              if (raw === '') continue
-              hasRuns = true
-              const fmtBold = bold && !boldOff
-              const fmtItalic = italic && !italicOff
-              // code inline: check rStyle val contains CodeChar?
-              const rStyle = rPr?.getElementsByTagName('w:rStyle')[0] as unknown as Element | undefined
-              const rStyleVal = rStyle ? (getAttr(rStyle, 'val') ?? '') : ''
-              const isInlineCode = rStyleVal.toLowerCase().includes('code') || codeRun && raw.includes('`')
-              const formatted = formatRun(raw, fmtBold, fmtItalic, strike, isInlineCode, false)
-              runs.push(formatted)
-              paraText += formatted
-            }
-          } else if (ln === 'drawing' || ln === 'pict') {
-            // image
-            const blips = node.getElementsByTagName('a:blip')
-            for (let bi = 0; bi < blips.length; bi++) {
-              const blip = blips[bi] as unknown as Element
-              const embed = getAttr(blip, 'embed') ?? blip.getAttribute('r:embed') ?? blip.getAttribute('embed')
-              if (!embed) continue
-              const uri = resolveImageDataUri(embed)
-              const altEl = node.getElementsByTagName('cNvPr')[0] as unknown as Element | undefined
-              const alt = altEl ? (getAttr(altEl, 'descr') ?? altEl.getAttribute('descr') ?? 'image') : 'image'
-              if (uri) {
-                runs.push(`![${alt}](${uri})`)
-                paraText += `![${alt}](${uri})`
-                hasRuns = true
-              } else {
-                // skipped already warned
-              }
-            }
-          }
-        }
+        // walk child nodes in document order: w:r / w:drawing plus the transparent wrapper
+        // elements (w:hyperlink / w:ins / w:del / w:sdt / w:smartTag / w:fldSimple) — F3
+        const inline: InlineSink = { md: [], any: false }
+        walkInline(child.children as unknown as ArrayLike<Element>, inline)
+        const runs = inline.md
+        const hasRuns = inline.any
 
         if (isHr) {
           flushList()

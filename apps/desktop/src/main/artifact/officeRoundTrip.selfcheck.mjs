@@ -100,6 +100,19 @@ try {
   fail('deck round-trip infrastructure', e?.message ?? String(e))
 }
 
+// ── doc: link is content-level — diffDoc must surface a dropped link as FINDING (never ceiling) ──
+try {
+  const a = { version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'see ' }, { text: 'site', link: 'https://example.com' }] }] }
+  const b = { version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'see ' }, { text: 'site' }] }] }
+  const issues = diffDoc(a, b)
+  const linkIssues = issues.filter((i) => i.path.endsWith('.link'))
+  if (linkIssues.length !== 1) fail('doc link FINDING leg', `expected exactly one .link issue, got ${JSON.stringify(issues)}`)
+  if (linkIssues[0].ceilingRef) fail('doc link FINDING leg', 'link loss must never carry ceilingRef')
+  console.log('  PASS: doc link loss surfaces as FINDING (no ceiling)')
+} catch (e) {
+  fail('doc link FINDING leg infrastructure', e?.message ?? String(e))
+}
+
 console.log(`officeRoundTrip.selfcheck: complete (${findings} finding(s), ${ceilings} ceiling(s))`)
 
 // Findings are reported above and must be encoded as printed warnings + commented exclusions;

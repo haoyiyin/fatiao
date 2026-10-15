@@ -9,11 +9,19 @@ const require = createRequire(import.meta.url)
 const { createJiti } = require('jiti')
 import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
-import { mkdtempSync, writeFileSync, rmSync } from 'fs'
+import { mkdtempSync, writeFileSync, rmSync, existsSync } from 'fs'
 import { tmpdir } from 'os'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const jiti = createJiti(here)
+// `@fatiao/shared` must load the WORKTREE copy: npm links node_modules/@fatiao/shared
+// to a tree outside this worktree, so the runtime import in convertSpreadsheet.ts would
+// miss F5's formatter. Same redirect as apps/desktop/src/renderer/src/i18n/i18n.selfcheck.mjs.
+const sharedIndex =
+  [
+    join(here, '../../../../../packages/shared/src/index.ts'),
+    join(process.cwd(), 'packages/shared/src/index.ts'),
+  ].find((p) => existsSync(p)) ?? ''
+const jiti = createJiti(here, sharedIndex ? { alias: { '@fatiao/shared': sharedIndex } } : undefined)
 const {
   convertXlsxToCsv,
   convertXlsxToSheets,

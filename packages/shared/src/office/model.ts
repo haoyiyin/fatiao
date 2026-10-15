@@ -3,7 +3,7 @@
 // reference), NOT "a font that is installed on this machine". A declared family may be missing at
 // render time; the fallback table (office/fontFallback.ts) and an injected FontInventory are what
 // turn a declaration into an available face. Same contract as DeckRun.latin/ea/cs below.
-export type DocRun = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; color?: string /* #RRGGBB uppercase */; size?: number /* pt */; fontFamily?: string; fontFamilyEa?: string; fontFamilyCs?: string }
+export type DocRun = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; color?: string /* #RRGGBB uppercase */; size?: number /* pt */; fontFamily?: string; fontFamilyEa?: string; fontFamilyCs?: string; link?: string /* external URL (w:hyperlink target / markdown [text](url)); text stays in `text` */ }
 export type DocBlock =
   | { kind: 'paragraph'; runs: DocRun[] }
   | { kind: 'heading'; level: 1 | 2 | 3; runs: DocRun[] }
@@ -118,7 +118,7 @@ export type SheetMerge = { r1: number; c1: number; r2: number; c2: number }
 // colWidths: 0-based col index → width in character units (xlsx <col width> unit); rowHeights: 0-based row index → height in points (xlsx <row ht> unit).
 // Sparse records so a 2000-row sheet does not allocate a 2000-entry array.
 // frozenCols/frozenRows: 0-based counts from the worksheet's frozen <pane> (state="frozen"/"frozenSplit"); absent when no frozen pane, state="split", or malformed attrs. topLeftCell is not exposed (derivable from the counts).
-export type SheetTab = { name: string; cells: SheetCell[]; maxRow: number; maxCol: number; colWidths?: Record<number, number>; rowHeights?: Record<number, number>; merges?: SheetMerge[]; frozenCols?: number; frozenRows?: number }
+export type SheetTab = { name: string; cells: SheetCell[]; maxRow: number; maxCol: number; colWidths?: Record<number, number>; rowHeights?: Record<number, number>; merges?: SheetMerge[]; frozenCols?: number; frozenRows?: number; hidden?: boolean /* workbook-level visibility (xl/workbook.xml <sheet state>); absent = visible */ }
 // styles is workbook-wide (it comes from the single xl/styles.xml part).
 export type SheetModel = { version: 1; sheets: SheetTab[]; styles?: SheetStyles }
 

@@ -1,4 +1,5 @@
-import type { CellValue, SheetModel, SheetTab } from './officeModel'
+import { formatCellForDisplay } from '@fatiao/shared'
+import type { CellValue, SheetCellStyle, SheetModel, SheetTab } from './officeModel'
 import { colLetter as colLetterImported } from './officeHtmlSanitize'
 // ponytail: merges display-only (no authoring/unmerge). Outer border around merged area not specially rendered — Excel draws a border around the whole merged rect; we only collapse via colspan/rowspan and skip covered cells.
 
@@ -19,11 +20,8 @@ function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
-function cellValueToString(v: CellValue): string {
-  if (v.t === 's') return v.v
-  if (v.t === 'n') return String(v.v)
-  if (v.t === 'b') return v.v ? 'TRUE' : 'FALSE'
-  return '' // t:'e'
+function cellValueToString(v: CellValue, style?: SheetCellStyle): string {
+  return formatCellForDisplay(v, style)
 }
 
 export function renderSheetTab(tab: SheetTab): string {
@@ -62,10 +60,10 @@ export function renderSheetTab(tab: SheetTab): string {
     if (effCols > 64) effCols = 64
     if (effRows === 0 || effCols === 0) return '<table class="bp-sheet"></table>'
 
-    const map = new Map<string, CellValue>()
+    const map = new Map<string, { value: CellValue; style?: SheetCellStyle }>()
     for (const c of cells) {
       if (c.row < 0 || c.col < 0 || c.row >= effRows || c.col >= effCols) continue
-      map.set(`${c.row},${c.col}`, c.value)
+      map.set(`${c.row},${c.col}`, c)
     }
 
     // merges: normalize, clamp to eff bounds, skip malformed/overlapping/out-of-range
@@ -107,8 +105,8 @@ export function renderSheetTab(tab: SheetTab): string {
     if (effRows >= 1) {
       let allString = true
       for (let col = 0; col < effCols; col++) {
-        const v = map.get(`0,${col}`)
-        if (!v || v.t !== 's') { allString = false; break }
+        const cell = map.get(`0,${col}`)
+        if (!cell || cell.value.t !== 's') { allString = false; break }
       }
       headerFromFirstRow = allString
     }
@@ -123,7 +121,7 @@ export function renderSheetTab(tab: SheetTab): string {
         if (covered.has(`0,${col}`)) { col++; continue }
         const a = anchor.get(`0,${col}`)
         const v = map.get(`0,${col}`)
-        const text = v ? esc(cellValueToString(v)) : ''
+        const text = v ? esc(cellValueToString(v.value, v.style)) : ''
         const csAttr = a && a.cs > 1 ? ` colspan="${a.cs}"` : ''
         html += `<th${csAttr}>${text}</th>`
         col += a ? a.cs : 1
@@ -147,7 +145,7 @@ export function renderSheetTab(tab: SheetTab): string {
         if (covered.has(`${r},${c}`)) continue
         const a = anchor.get(`${r},${c}`)
         const v = map.get(`${r},${c}`)
-        const text = v ? esc(cellValueToString(v)) : ''
+        const text = v ? esc(cellValueToString(v.value, v.style)) : ''
         let attrs = ` data-bp-row="${r}" data-bp-col="${c}"`
         if (a) {
           if (a.cs > 1) attrs += ` colspan="${a.cs}"`

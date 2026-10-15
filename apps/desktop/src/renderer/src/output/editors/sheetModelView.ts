@@ -12,10 +12,13 @@
  *
  * Contract: every function is pure, never mutates its input, and never throws on
  * malformed/empty input (a half-written workbook must not crash the editor).
- * `import type` only — the bundle pulls no `@fatiao/shared` runtime code, and the
- * node selfcheck (esbuild/tsx strips type-only imports) resolves it fine.
+ * Cell display text comes from the shared `formatCellForDisplay` formatter
+ * (runtime import, same as `chat/docCardThumb.ts`), so the editor grid shows
+ * dates/percents/currency the way Excel does — and the same way the CSV export
+ * and the PDF/preview road do.
  */
-import type { CellValue, SheetCell, SheetModel, SheetTab } from '@fatiao/shared'
+import { formatCellForDisplay } from '@fatiao/shared'
+import type { CellValue, SheetCell, SheetCellStyle, SheetModel, SheetTab } from '@fatiao/shared'
 import type { CsvGrid } from './csvModel'
 
 /** The single, empty 1×1 grid an editor shows for an empty/unknown tab. */
@@ -37,24 +40,14 @@ export function colLetter(i: number): string {
 }
 
 /**
- * Cell → display text. Deliberately mirrors `convertSpreadsheet.ts` `cellString`
- * (sheetTabToCsv) so what the editor shows equals what the per-sheet CSV export
- * writes: booleans as TRUE/FALSE, errors as their text (or #ERR).
+ * Cell → display text, via the shared Excel formatter (F5). Deliberately
+ * mirrors `convertSpreadsheet.ts` `cellString` (sheetTabToCsv) so what the
+ * editor shows equals what the per-sheet CSV export writes: booleans as
+ * TRUE/FALSE, errors as their text (or #ERR), styled numbers as
+ * dates/percents/currency; `General`/absent stays a plain decimal string.
  */
-export function cellText(v: CellValue | null | undefined): string {
-  if (v == null || typeof v !== 'object') return ''
-  switch (v.t) {
-    case 's':
-      return typeof v.v === 'string' ? v.v : ''
-    case 'n':
-      return typeof v.v === 'number' ? String(v.v) : ''
-    case 'b':
-      return v.v ? 'TRUE' : 'FALSE'
-    case 'e':
-      return v.v ?? '#ERR'
-    default:
-      return ''
-  }
+export function cellText(v: CellValue | null | undefined, style?: SheetCellStyle | null): string {
+  return formatCellForDisplay(v, style)
 }
 
 /** Effective 0-based-inclusive bounds of a tab, widened to the actual cells (mirrors renderSheetTab/sheetTabToCsv). */
@@ -91,7 +84,7 @@ export function tabToGrid(tab: SheetTab | null | undefined): CsvGrid {
     const { row, col } = c
     if (!Number.isInteger(row) || !Number.isInteger(col)) continue
     if (row < 0 || col < 0 || row >= rows || col >= cols) continue
-    grid[row][col] = cellText(c.value)
+    grid[row][col] = cellText(c.value, c.style)
   }
   return grid
 }
@@ -128,7 +121,7 @@ export function gridToTab(tab: SheetTab | null | undefined, grid: CsvGrid): Shee
       const text = row[c] ?? ''
       if (text === '') continue // sparse model: empty cells are simply absent
       const orig = byPos.get(`${r}:${c}`)
-      if (orig && cellText(orig.value) === text) {
+      if (orig && cellText(orig.value, orig.style) === text) {
         cells.push(orig)
         continue
       }
@@ -147,6 +140,7 @@ export function gridToTab(tab: SheetTab | null | undefined, grid: CsvGrid): Shee
   if (base.merges !== undefined) out.merges = base.merges
   if (base.frozenCols !== undefined) out.frozenCols = base.frozenCols
   if (base.frozenRows !== undefined) out.frozenRows = base.frozenRows
+  if (base.hidden !== undefined) out.hidden = base.hidden
   return out
 }
 

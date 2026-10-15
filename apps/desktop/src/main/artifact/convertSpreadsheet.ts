@@ -1,4 +1,5 @@
-import type { CellValue, SheetModel, SheetTab } from './officeModel'
+import { formatCellForDisplay } from '@fatiao/shared'
+import type { CellValue, SheetCellStyle, SheetModel, SheetTab } from './officeModel'
 
 export type ConvertSpreadsheetResult = {
   ok: boolean
@@ -16,17 +17,16 @@ function csvEscape(cell: string): string {
   return cell
 }
 
-function cellString(v: CellValue): string {
-  if (v.t === 's') return v.v
-  if (v.t === 'n') return String(v.v)
-  if (v.t === 'b') return v.v ? 'TRUE' : 'FALSE'
-  if (v.t === 'e') return v.v ?? '#ERR'
-  return ''
+function cellString(v: CellValue, style?: SheetCellStyle): string {
+  return formatCellForDisplay(v, style)
 }
 
 // ── One worksheet → CSV ─────────────────────────────────────────────────────
 // Dense grid built from the sparse cells; trailing fully-empty rows/cols are trimmed
 // for compactness (the same shape convertXlsxToCsv has always produced for sheet 1).
+// Cell text goes through the shared display formatter (F5): a date/percent/currency
+// cell exports what the user sees. `General`/absent styles stay plain decimals
+// (`String(v.v)`, no separators) so downstream CSV parsing is unaffected.
 // maxRow/maxCol are widened to the actual cell extent, so a model whose stored
 // bounds lag its cells loses nothing (mirrors renderSheetTab's effective-dims rule).
 export function sheetTabToCsv(tab: SheetTab): string {
@@ -41,7 +41,7 @@ export function sheetTabToCsv(tab: SheetTab): string {
   const rows: string[][] = Array.from({ length: maxRow + 1 }, () => Array.from({ length: maxCol + 1 }, () => ''))
   for (const c of cells) {
     if (c.row < 0 || c.col < 0) continue
-    rows[c.row][c.col] = cellString(c.value)
+    rows[c.row][c.col] = cellString(c.value, c.style)
   }
   let lastRow = rows.length - 1
   while (lastRow >= 0 && rows[lastRow].every(v => v === '')) lastRow--

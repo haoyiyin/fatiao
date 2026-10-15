@@ -35,12 +35,13 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 /**
  * String-only slides-project entry shape (same as main `isSlidesProjectEntry` path,
- * minus fs). Renderer must not import main modules. `/slides/` + trailing `/index.tsx`.
+ * minus fs). Renderer must not import main modules. Cwd-rooted `slides/<id>/index.tsx`
+ * misses '/slides/' checks, so match `slides/<id>/index.tsx` at start-or-slash.
  */
 export function isSlidesEntryPath(p: string | undefined): boolean {
   if (!p) return false
   const n = p.replace(/\\/g, '/')
-  return n.includes('/slides/') && n.endsWith('/index.tsx')
+  return /(?:^|\/)slides\/[^/]+\/index\.tsx$/.test(n)
 }
 
 /**
@@ -133,15 +134,14 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
         return
       }
       const v = res.value
-      let sourcePath: string | undefined
-      if (typeof v.sourcePath === 'string') {
-        sourcePath = v.sourcePath
-      } else {
-        const c = v.content as { format?: string; path?: string } | undefined
-        if (c && (c.format === 'file' || c.format === 'office') && typeof c.path === 'string') {
-          sourcePath = c.path
-        }
-      }
+      // Cwd-rooted entries (`slides/<id>/index.tsx`); deck cards keep sourcePath="*.pptx"
+      // while content.path holds the entry — probe BOTH path fields.
+      const rawContentFirst = v.content as Record<string, unknown> | undefined
+      const pathFields = [
+        typeof v.sourcePath === 'string' ? v.sourcePath : undefined,
+        typeof rawContentFirst?.['path'] === 'string' ? (rawContentFirst['path'] as string) : undefined,
+      ]
+      const sourcePath = pathFields.find((p) => typeof p === 'string')
       const c = toEditorContent(v.content)
       // Slides-project thumbnail rides on a `file` content (the card still opens the workspace).
       const rawContent = v.content as Record<string, unknown> | undefined
@@ -155,8 +155,9 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
       }
       // B1: slides-project entries must never paint source as the card face. No thumb
       // yet → skeleton. `previewText` of index.tsx is TSX; feeding it to docCardThumbHtml
-      // is the code-on-card bug. Keep sourcePath for the title.
-      if (isSlidesEntryPath(sourcePath)) {
+      // is the code-on-card bug. Check BOTH path fields — deck cards keep a "*.pptx"
+      // sourcePath while content.path holds the entry. Keep sourcePath for the title.
+      if (pathFields.some((p) => isSlidesEntryPath(p))) {
         setHtmlSource({ html: '', kind: 'doc', sourcePath })
         return
       }

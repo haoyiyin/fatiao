@@ -509,10 +509,11 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       // card can render a preview. Read-path augmentation only — never persisted.
       // B1: slides-project entries (`…/slides/<id>/index.tsx`) skip previewText — a stale
       // renderer must still not paint TSX as the card face.
+      // Cwd-rooted entries (`slides/<id>/index.tsx`, no leading dir) miss '/slides/' checks;
+      // probe BOTH path fields — deck cards keep sourcePath="*.pptx" while content.path holds the entry.
       if (doc.format === 'file' && doc.content.format === 'file') {
         try {
-          const slidesPath = String(doc.sourcePath ?? doc.content.path ?? '').replace(/\\/g, '/')
-          const slidesEntry = slidesPath.includes('/slides/') && slidesPath.endsWith('/index.tsx')
+          const slidesEntry = [doc.sourcePath, doc.content.path].some((p) => typeof p === 'string' && /(?:^|\/)slides\/[^/]+\/index\.tsx$/.test(p.replace(/\\/g, '/')))
           if (!slidesEntry) {
             const abs = resolveFileArtifactAbs(doc)
             const previewText = readTextPreview(abs, extname(doc.content.path).toLowerCase())

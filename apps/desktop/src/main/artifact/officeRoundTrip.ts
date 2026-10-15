@@ -56,12 +56,14 @@ export type RoundTripIssue = {
 // ── documented ceilings (referenced by RoundTripIssue.ceilingRef) ──────────────
 // Each references the exact comment/file where the ceiling is declared so a future reader can reconcile.
 
-// ponytail: docxOoxml.ts writes every list item with a hardcoded <w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/>
-// ("hardcoded styles/numbering") and parseDoc.ts performs no numbering resolution, so listItem.ordered/level
-// always re-import as false/0. The list text itself round-trips. Upgrade when ordered/multi-level lists
-// need structured round-tripping.
+// F4: docxOoxml.ts now emits listItem.ordered as <w:numPr><w:numId w:val="2"/> (decimal abstractNum,
+// lvlText "%1.") and unordered as numId 1 (bullet), so ordered numbering survives export→Word and
+// export→convertDocxToMarkdown (docxOoxml.selfcheck 8+9 / exportFormats.selfcheck 9+10). This harness
+// re-imports with parseDoc.ts, which detects a list by w:numPr presence only (no numFmt resolution), so
+// ordered/level still come back false/0 HERE. The list text itself round-trips. Upgrade when parseDoc.ts
+// resolves numbering.
 const DOC_LIST_CEILING =
-  'docxOoxml.ts hardcoded numPr (ordered/level never emitted); parseDoc.ts no numbering resolution'
+  'parseDoc.ts has no numbering resolution (w:numPr presence only → ordered/level false/0); the writer now emits numId 2 decimal / numId 1 bullet and convertDocxToMarkdown re-imports ordered as "1."'
 
 // ponytail: xlsxOoxml.ts writes formulas with no cached <v> (fullCalcOnLoad) and parseSheet.ts maps a formula
 // cell with no cached value to an empty-string placeholder, so a formula cell's cached VALUE does not
@@ -119,8 +121,9 @@ export function buildDocFixture(): DocModel {
     { kind: 'heading', level: 1, runs: [{ text: '一级标题' }] },
     { kind: 'heading', level: 2, runs: [{ text: '二级标题' }] },
     { kind: 'heading', level: 3, runs: [{ text: '三级标题' }] },
-    // ordered/level are deliberately set to values that DO NOT survive (documented ceiling above);
-    // the list text (runs) is the claimed feature and must survive.
+    // ordered is a documented ceiling *for this parseDoc-based harness*: the writer now emits numId 2
+    // (decimal) for ordered and numId 1 (bullet) for unordered, but parseDoc resolves neither, so the
+    // re-import is still false/0. level is likewise never resolved by parseDoc.
     { kind: 'listItem', ordered: true, level: 2, runs: [{ text: '列表项一', bold: true }, { text: ' 中文列表' }] },
     {
       kind: 'table',
@@ -344,6 +347,13 @@ function diffRuns(a: DocRun[], b: DocRun[], path: string, issues: RoundTripIssue
       }
       issues.push({ format: 'doc', path: `${path}[${i}].${spec.key}`, expected, actual })
     }
+    // F4: link is content-level. parseDoc.ts never emits it (extractRuns descends only into direct w:r
+    // children, so w:hyperlink-wrapped runs are dropped) — that is a FINDING when a source run carries a
+    // link, never a ceiling (docx-importer gap reported as BLOCKER; writer side is pinned by
+    // docxOoxml.selfcheck 9 via convertDocxToMarkdown).
+    const linkA = x.link ?? null
+    const linkB = y.link ?? null
+    if (linkA !== linkB) issues.push({ format: 'doc', path: `${path}[${i}].link`, expected: linkA, actual: linkB })
   }
 }
 
@@ -367,7 +377,7 @@ function diffDocBlock(a: DocBlock, b: DocBlock, path: string, issues: RoundTripI
     case 'listItem': {
       const bb = b as Extract<DocBlock, { kind: 'listItem' }>
       diffRuns(a.runs, bb.runs, `${path}.runs`, issues)
-      // ordered/level are documented ceilings — never emitted by the writer, never resolved by the parser.
+      // ordered/level are documented ceilings for the parseDoc re-import — see DOC_LIST_CEILING above.
       if (a.ordered !== bb.ordered) {
         issues.push({ format: 'doc', path: `${path}.ordered`, expected: a.ordered, actual: bb.ordered, ceilingRef: DOC_LIST_CEILING })
       }

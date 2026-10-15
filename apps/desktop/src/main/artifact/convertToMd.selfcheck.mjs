@@ -470,4 +470,70 @@ const plainP = (text) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`
   assert(r.content === '1. a\n2. b\n3. c\n\ncut\n\n4. d\n5. e', '23c continuation number equals the cut list length + 1 (4., 5.)')
 }
 
+// ---- F3: text inside w:hyperlink / w:ins / w:del / w:sdt / w:smartTag / w:fldSimple ----------
+// hand-built package (no python-docx dependency); rId10 = external hyperlink
+const W_DOC_F3 = (bodyXml) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>${bodyXml}</w:body></w:document>`
+async function wrappersDocx(bodyXml) {
+  assertXmlValid(W_DOC_F3(bodyXml), 'F3 fixture document.xml valid against wml.xsd')
+  const zip = new JSZip()
+  zip.file('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`)
+  zip.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`)
+  zip.file('word/document.xml', W_DOC_F3(bodyXml))
+  zip.file('word/_rels/document.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com" TargetMode="External"/></Relationships>`)
+  const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-md-wrap-'))
+  const f = join(dir, 'wrappers.docx')
+  writeFileSync(f, buf)
+  return f
+}
+// 24. hyperlink mid-paragraph: anchor text + URL survive in document order
+{
+  const f = await wrappersDocx('<w:p><w:r><w:t xml:space="preserve">Before link </w:t></w:r><w:hyperlink r:id="rId10"><w:r><w:t>Example Site</w:t></w:r></w:hyperlink><w:r><w:t xml:space="preserve"> after link.</w:t></w:r></w:p>')
+  const r = await convertDocxToMarkdown(f)
+  assert(r.ok, '24 hyperlink ok')
+  assert(r.content === 'Before link [Example Site](https://example.com) after link.', '24 hyperlink text+URL survive mid-paragraph (F3)')
+}
+// 24b. a paragraph whose only content is a hyperlink must not be treated as an empty paragraph
+{
+  const f = await wrappersDocx('<w:p><w:hyperlink r:id="rId10"><w:r><w:t>Only Link</w:t></w:r></w:hyperlink></w:p>')
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === '[Only Link](https://example.com)', '24b hyperlink-only paragraph is kept (was dropped as empty)')
+}
+// 25. hyperlink around formatted runs keeps the emphasis inside the link
+{
+  const f = await wrappersDocx('<w:p><w:hyperlink r:id="rId10"><w:r><w:rPr><w:b/></w:rPr><w:t>Bold Link</w:t></w:r></w:hyperlink></w:p>')
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === '[**Bold Link**](https://example.com)', '25 formatted link text wraps as [**text**](url)')
+}
+// 25b. unresolved rId / anchor-only link -> text kept, no link marker
+{
+  const f = await wrappersDocx('<w:p><w:hyperlink r:id="rId99"><w:r><w:t>No Target</w:t></w:r></w:hyperlink><w:r><w:t xml:space="preserve"> </w:t></w:r><w:hyperlink w:anchor="top"><w:r><w:t>Jump</w:t></w:r></w:hyperlink></w:p>')
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === 'No Target Jump', '25b missing rel / anchor-only hyperlink keeps the text without a link')
+}
+// 26. w:ins text kept, w:delText dropped, w:fldSimple field result kept
+{
+  const f = await wrappersDocx('<w:p><w:r><w:t xml:space="preserve">Normal. </w:t></w:r><w:ins w:id="1" w:author="QA" w:date="2026-01-01T00:00:00Z"><w:r><w:t>INSERTED TEXT</w:t></w:r></w:ins><w:del w:id="2" w:author="QA" w:date="2026-01-01T00:00:00Z"><w:r><w:delText xml:space="preserve"> DELETED TEXT</w:delText></w:r></w:del><w:fldSimple w:instr=" PAGE "><w:r><w:t xml:space="preserve"> 7</w:t></w:r></w:fldSimple></w:p>')
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === 'Normal. INSERTED TEXT 7' && !r.content.includes('DELETED'), '26 w:ins kept / w:delText dropped / fldSimple kept (F3)')
+}
+// 26b. a w:del subtree carrying w:t (some producers) is still not visible
+{
+  const f = await wrappersDocx('<w:p><w:del w:id="3" w:author="QA" w:date="2026-01-01T00:00:00Z"><w:r><w:t>GONE</w:t></w:r></w:del><w:ins w:id="4" w:author="QA" w:date="2026-01-01T00:00:00Z"><w:r><w:t>KEPT</w:t></w:r></w:ins></w:p>')
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === 'KEPT' && !r.content.includes('GONE'), '26b deleted subtree skipped even with a w:t payload')
+}
+// 27. w:sdt(sdtContent) + w:smartTag text kept in document order
+{
+  const f = await wrappersDocx('<w:p><w:r><w:t xml:space="preserve">A: </w:t></w:r><w:sdt><w:sdtPr/><w:sdtContent><w:r><w:t>sdt text</w:t></w:r></w:sdtContent></w:sdt><w:smartTag w:uri="urn:qa" w:element="place"><w:r><w:t xml:space="preserve"> smart text</w:t></w:r></w:smartTag></w:p>')
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === 'A: sdt text smart text', '27 sdt/sdtContent + smartTag text kept (F3)')
+}
+// 27b. wrappers nest: hyperlink inside smartTag still resolves to a link
+{
+  const f = await wrappersDocx('<w:p><w:smartTag w:uri="urn:qa" w:element="place"><w:hyperlink r:id="rId10"><w:r><w:t>Nested Link</w:t></w:r></w:hyperlink></w:smartTag></w:p>')
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === '[Nested Link](https://example.com)', '27b hyperlink nested in smartTag resolved')
+}
+
 console.log('convertToMd.selfcheck PASS')

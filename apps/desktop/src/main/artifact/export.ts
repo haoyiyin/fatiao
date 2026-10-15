@@ -2,7 +2,7 @@ import type { ArtifactDocumentType } from './schema'
 import { FatiaoErrorCode, fatiaoCodedError } from '@fatiao/shared'
 import type { SheetCell, SheetModel } from './officeModel'
 import { deckPrintCss, injectHeadStyle, collectDegradations, recordDegradation, type Degradation } from './exportFormats'
-import { planPdfExport, type FidelityPdfExportOptions } from './officeIngest'
+import { planPdfExport, OFFICE_SOURCE_EXTS, type FidelityPdfExportOptions } from './officeIngest'
 import { resolveArtifactPath, resolveArtifactPathForSession } from './store'
 import { existsSync, readFileSync } from 'fs'
 import { extname } from 'path'
@@ -506,6 +506,23 @@ export function resolveExportFormat(
       return { ext: 'pdf', binary: true }
     case 'file': {
       const e = extname(doc.content.path).replace(/^\./, '').toLowerCase() || 'bin'
+      // F1: for an imported Office file, the working file at `content.path` is a conversion product,
+      // not the artifact — an explicitly requested ext different from the working file's own ext must
+      // resolve to THAT ext (the save dialog and the resulting header must agree with the click).
+      // pdf → engine road, pptx/docx/xlsx → preserved original; the switch rejects the rest with the
+      // same coded error (see `originalOfficeBytes`), never a silent downgrade to `.tsx`.
+      const office = officeSourceExt(doc)
+      if (office && ext && ext !== e) {
+        if (ext === 'pdf') return { ext: 'pdf', binary: true }
+        if (ext === 'pptx' || ext === 'docx' || ext === 'xlsx') {
+          if (ext === office.slice(1)) return { ext, binary: true }
+          throw fatiaoCodedError(
+            `原格式 ${office} 无法导出 ${ext} 原件（只有 .${ext} 源有这条导出路）`,
+            FatiaoErrorCode.ARTIFACT_UNSUPPORTED_FORMAT,
+          )
+        }
+        if (ext === 'md' || ext === 'csv') return { ext, binary: false }
+      }
       return { ext: e, binary: true }
     }
     case 'image': {
@@ -613,6 +630,52 @@ export async function exportImportedOfficePdf(
   return { ok: false, code: res.code, message: res.message }
 }
 
+// ── Imported-Office file cards (F1) ──
+
+/**
+ * The recorded 源格式 of an imported Office file, or `null` when the card is not one.
+ *
+ * Reads the same fact `planPdfExport` reads (`sourcePath`, written once by `importSessionCwdFile`) and
+ * reuses `OFFICE_SOURCE_EXTS` instead of keeping a second list that could drift from the engine road.
+ */
+function officeSourceExt(doc: ArtifactDocumentType): string | null {
+  const raw = typeof doc.sourcePath === 'string' ? doc.sourcePath : ''
+  const ext = raw ? extname(raw).toLowerCase() : ''
+  return OFFICE_SOURCE_EXTS.includes(ext) ? ext : null
+}
+
+/**
+ * F1: bytes for an Office target of an IMPORTED Office file card.
+ *
+ * The working file at `content.path` is a CONVERSION PRODUCT (the slides project entry `index.tsx`,
+ * a preview html) — never an export. The honest source is the copy of the ORIGINAL the importer kept
+ * under `<dataRoot>/artifacts/` (`originalRef`, written by `preserveOriginalFile`), and byte identity
+ * with what the user imported is the maximum fidelity there is: no re-render, no re-encode.
+ *
+ * Throws a coded error (never wrong bytes under a right-looking name) when there is no road: a source
+ * that is not this exact OOXML kind, or an original copy that is absent/unreadable.
+ */
+function originalOfficeBytes(doc: ArtifactDocumentType, outExt: string): Buffer {
+  const source = officeSourceExt(doc)
+  if (source !== `.${outExt}`) {
+    throw fatiaoCodedError(
+      `原格式 ${source ?? '未知'} 无法导出 ${outExt} 原件（只有 .${outExt} 源有这条导出路）`,
+      FatiaoErrorCode.ARTIFACT_UNSUPPORTED_FORMAT,
+    )
+  }
+  const ref = typeof doc.originalRef === 'string' ? doc.originalRef : ''
+  try {
+    const abs = ref ? resolveArtifactPath(ref) : ''
+    if (abs && existsSync(abs)) return readFileSync(abs)
+  } catch {
+    // fall through to the coded error below (e.g. a ref that escapes the data root)
+  }
+  throw fatiaoCodedError(
+    `原件副本不可读（originalRef=${ref || '缺失'}），无法导出 ${outExt} 原件`,
+    FatiaoErrorCode.ARTIFACT_UNSUPPORTED_FORMAT,
+  )
+}
+
 // ── Main export ──
 
 /**
@@ -638,11 +701,21 @@ async function exportArtifactFileInner(
   const safeName = sanitizeFilename(doc.title)
 
   if (doc.content.format === 'file') {
-    const abs = resolveArtifactPathForSession(doc.content.path, doc.sessionId)
-    if (!existsSync(abs)) throw new Error('File not found')
-    const buffer = readFileSync(abs)
-    const e = extname(abs).replace(/^\./, '') || 'bin'
-    return { filename: `${safeName}.${e}`, ext: e, buffer }
+    const e = extname(doc.content.path).replace(/^\./, '').toLowerCase() || 'bin'
+    // F1: passthrough is for a card whose bytes ARE the artifact — no requested ext, the card's own
+    // ext, or a non-Office file (a genuine binary passthrough, e.g. `.zip`). An imported Office file's
+    // working file is a conversion product instead, so an explicitly requested ext that differs from
+    // it falls through to the switch below: pdf → engine road, pptx/docx/xlsx → preserved original,
+    // anything else → the coded error there. The panel and the save dialog both parse this call, so
+    // the same guard is applied to `resolveExportFormat` above; `.tsx` is never the answer for an
+    // Office card (imported .pptx cards are `.pptx`-sourced even though `content.path` is `.tsx`).
+    if (!(officeSourceExt(doc) && ext && ext !== e)) {
+      const abs = resolveArtifactPathForSession(doc.content.path, doc.sessionId)
+      if (!existsSync(abs)) throw new Error('File not found')
+      const buffer = readFileSync(abs)
+      const eAbs = extname(abs).replace(/^\./, '') || 'bin'
+      return { filename: `${safeName}.${eAbs}`, ext: eAbs, buffer }
+    }
   }
 
   if (doc.content.format === 'image') {
@@ -666,6 +739,10 @@ async function exportArtifactFileInner(
   switch (format.ext) {
     // ── DOCX ──
     case 'docx': {
+      // F1: imported Office file card asked for its own ext → the preserved ORIGINAL bytes.
+      if (doc.content.format === 'file') {
+        return { filename: `${safeName}.docx`, ext: 'docx', buffer: originalOfficeBytes(doc, 'docx') }
+      }
       if ((doc.content as { format: string }).format === 'doc') {
         const { docToDocx } = await import('./docxOoxml')
         const m = (doc.content as { format: 'doc'; doc: import('./officeModel').DocModel }).doc
@@ -694,6 +771,10 @@ async function exportArtifactFileInner(
 
     // ── XLSX ──
     case 'xlsx': {
+      // F1: imported Office file card asked for its own ext → the preserved ORIGINAL bytes.
+      if (doc.content.format === 'file') {
+        return { filename: `${safeName}.xlsx`, ext: 'xlsx', buffer: originalOfficeBytes(doc, 'xlsx') }
+      }
       if (doc.content.format === 'sheet') {
         const { sheetToXlsx } = await import('./xlsxOoxml')
         const buf = await sheetToXlsx(doc.content.sheet)
@@ -769,6 +850,14 @@ async function exportArtifactFileInner(
 
     // ── PPTX (deck → pptxOoxml, html → htmlToPptxBuffer) ──
     case 'pptx': {
+      // F1: a file card whose recorded source is a `.pptx` exports the PRESERVED ORIGINAL — the file
+      // the user imported is a valid .pptx, so byte identity is the honest maximum fidelity (and the
+      // slides workbench's own `workspace:export` road is not a live dependency of this header menu).
+      // `originalOfficeBytes` throws a coded error when there is no preserved copy; never `.tsx`.
+      if (doc.content.format === 'file') {
+        const bytes = originalOfficeBytes(doc, 'pptx')
+        return { filename: `${safeName}.pptx`, ext: 'pptx', buffer: bytes, pptx: await inspectPptxSafe(bytes) }
+      }
       if ((doc.content as { format: string }).format === 'deck') {
         const { deckToPptx } = await import('./pptxOoxml')
         const deck = (doc.content as { format: 'deck'; deck: import('./officeModel').DeckModel }).deck
@@ -809,15 +898,20 @@ async function exportArtifactFileInner(
 
     // ── PDF ──
     case 'pdf': {
-      // P1-D1: an imported Office digest renders through the ENGINE (原件排版), and only that kind of
-      // digest does — self-produced md/deck stay on Chromium printToPDF. `planPdfExport` reads the
-      // recorded source name; see officeIngest.ts for why the split is by origin and not by taste.
+      // File-card PDF road is the engine, full stop: a file card holds no md/html SoR, so there
+      // is no honest Chromium fallback. Surface the engine failure with its own E_OFFICE_* code
+      // (already recorded as an `engine` degradation inside exportImportedOfficePdf — do not
+      // record twice). Non-file digests (sheet/document/word) keep the fall-through below to
+      // their own honest Chromium roads.
       if (planPdfExport(doc).road === 'engine') {
         const byEngine = await exportImportedOfficePdf(doc)
         if (byEngine.ok) return { filename: `${safeName}.pdf`, ext: 'pdf', buffer: byEngine.buffer }
-        // Fail-open: the 'engine' degradation is already recorded (and logged with its E_OFFICE_*
-        // code). Fall through to the Chromium road below so the user still gets a LABELLED PDF of the
-        // model we do hold, instead of an error dialog for a missing 145 MB payload.
+        if ((doc.content as { format: string }).format === 'file') {
+          throw fatiaoCodedError(byEngine.message, byEngine.code as FatiaoErrorCode)
+        }
+        // Non-file digest: the 'engine' degradation is already recorded (and logged with its
+        // E_OFFICE_* code). Fall through to the Chromium road below so the user still gets a
+        // LABELLED PDF of the model we do hold, instead of an error dialog for a missing payload.
       }
       // Deck/HTML -> PDF keeps the deck fonts: the deck CSS @imports remote families and the print
       // window (javascript:false) would fall back to the system stack. Inlining them as data: URLs is

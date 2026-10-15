@@ -26,6 +26,8 @@ const DocRunSchema = z.object({
   // 声明值（w:eastAsia / w:cs）。同 Deck 的教训：漏了就会被 zod 在落盘→读回时静默剥掉。
   fontFamilyEa: z.string().optional(),
   fontFamilyCs: z.string().optional(),
+  // 外部链接目标（w:hyperlink r:id→rels target / markdown [text](url)）。漏了会被 zod 在落盘→读回时静默剥掉。
+  link: z.string().optional(),
 })
 
 const DocBlockSchema = z.discriminatedUnion('kind', [
@@ -155,6 +157,8 @@ const SheetTabSchema = z.object({
   // 冻结窗格：漏了这两个字段会让「保存→重开」后冻结位置消失（且不报错）。
   frozenCols: z.number().int().min(0).optional(),
   frozenRows: z.number().int().min(0).optional(),
+  // 工作表可见性：hidden=用户在 Excel 里隐藏的表。漏了它会让导入→导出悄悄把隐藏表变可见。
+  hidden: z.boolean().optional(),
 })
 
 export const SheetModelSchema = z.object({

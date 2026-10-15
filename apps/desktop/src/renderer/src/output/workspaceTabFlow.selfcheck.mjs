@@ -120,7 +120,15 @@ check(
 check(
   'shell threads the AppShell reveal hook (onEnsureOpen) into ProjectWorkspacePanel',
   /onEnsureOpen\?: \(\) => void/.test(shell) &&
-    /<ProjectWorkspacePanel sourcePath=\{sourcePath as string\} artifactId=\{artifactId\} onEnsureOpen=\{onEnsureOpen\} \/>/.test(shell),
+    /<ProjectWorkspacePanel sourcePath=\{slidesProjectPath\} artifactId=\{artifactId\} onEnsureOpen=\{onEnsureOpen\} \/>/.test(shell),
+)
+// F10b: an imported .pptx deck card keeps sourcePath="*.pptx" while the slides entry lives at
+// content.path (`sessions/<dir>/slides/<id>/index.tsx`). The shell must probe BOTH fields or the
+// deck card renders a useless single-file view and never reaches the workbench.
+check(
+  'F10b: shell probes sourcePath AND content.path for the slides-project hint',
+  /const contentPath =[\s\S]{0,200}\.path/.test(shell) &&
+    /\[sourcePath, contentPath\]\.find\(\(p\) => looksLikeSlidesProjectPath\(p\)\)/.test(shell),
 )
 check(
   'dedupe path calls the reveal hook AFTER closeArtifact',
@@ -147,7 +155,7 @@ check(
 )
 check(
   'EditorBody threads artifactId into ProjectWorkspacePanel',
-  shell.includes('<ProjectWorkspacePanel sourcePath={sourcePath as string} artifactId={artifactId} onEnsureOpen={onEnsureOpen} />'),
+  shell.includes('<ProjectWorkspacePanel sourcePath={slidesProjectPath} artifactId={artifactId} onEnsureOpen={onEnsureOpen} />'),
 )
 check(
   'shell does not list `dispatch` in an effect dep array',

@@ -14,6 +14,7 @@ const { createJiti } = require('jiti')
 const jiti = createJiti(here)
 const { docToDocx } = await jiti.import('./docxOoxml.ts')
 const { parseDoc } = await jiti.import('./parseDoc.ts')
+const { convertDocxToMarkdown } = await jiti.import('./convertToMd.ts')
 
 function assert(cond, label) {
   if (!cond) { console.error('FAIL', label); process.exit(1) }
@@ -211,6 +212,68 @@ function blockText(b){
     ok = !!doc && !!doc.documentElement && doc.documentElement.nodeName==='Relationships'
   } catch { ok = rels.includes('<Relationships') }
   assert(ok, '7 package .rels parses as XML <Relationships>')
+}
+
+// 8. F4: ordered list writes numId 2 (decimal abstractNum) and re-imports as "1." via convertDocxToMarkdown
+{
+  const model={version:1,blocks:[
+    {kind:'listItem', ordered:true, runs:[{text:'First'}]},
+    {kind:'listItem', ordered:true, runs:[{text:'Second'}]},
+    {kind:'listItem', ordered:false, runs:[{text:'Third'}]},
+  ]}
+  const buf=await docToDocx(model)
+  const JSZip=(await import('jszip')).default
+  const zip=await JSZip.loadAsync(buf)
+  const xml=await zip.file('word/document.xml').async('string')
+  assert((xml.match(/<w:numId w:val="2"\/>/g)||[]).length===2, '8 ordered items → numId 2 (decimal) twice')
+  assert((xml.match(/<w:numId w:val="1"\/>/g)||[]).length===1, '8 unordered item → numId 1 (bullet) once')
+  const numbering=await zip.file('word/numbering.xml').async('string')
+  assert(/<w:abstractNum w:abstractNumId="1">[\s\S]*<w:numFmt w:val="decimal"\/>[\s\S]*<w:lvlText w:val="%1\."\/>/.test(numbering), '8 numbering.xml ordered abstractNum 1 is decimal "%1."')
+  assert(/<w:num w:numId="2"><w:abstractNumId w:val="1"\/><\/w:num>/.test(numbering), '8 numbering.xml numId 2 → abstractNum 1')
+  const p=tmpDocx(buf,'ordered.docx')
+  const res=await convertDocxToMarkdown(p)
+  assert(res.ok && /^1\. First\n2\. Second\n\n- Third$/.test(res.content), `8 re-import ordered "1."/"2." + bullet "-" got ${JSON.stringify(res.content)}`)
+}
+
+// 9. F4: run.link → w:hyperlink + external rel; unresolvable/empty link degrades to plain text
+{
+  const model={version:1,blocks:[{kind:'paragraph',runs:[
+    {text:'see '},
+    {text:'site', link:'https://example.com'},
+    {text:' and '},
+    {text:'site2', link:'https://example.com'},
+    {text:' / '},
+    {text:'bad', link:''},
+    {text:' end'},
+  ]}]}
+  const buf=await docToDocx(model)
+  const JSZip=(await import('jszip')).default
+  const zip=await JSZip.loadAsync(buf)
+  const xml=await zip.file('word/document.xml').async('string')
+  assert((xml.match(/<w:hyperlink r:id="rId3">/g)||[]).length===2, '9 both linked runs wrapped rId3 (same URL deduped)')
+  assert(!xml.includes('r:id="undefined"'), '9 never emits r:id="undefined"')
+  assert(!/<w:hyperlink r:id=""></.test(xml), '9 never emits an empty hyperlink r:id')
+  assert(xml.includes('>bad</w:t>'), '9 empty-destination run stays plain text')
+  assert(xml.includes('xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'), '9 document.xml declares xmlns:r')
+  const rels=await zip.file('word/_rels/document.xml.rels').async('string')
+  assert(/<Relationship Id="rId1" Type="[^"]*\/styles" Target="styles\.xml"\/>/.test(rels), '9 rId1 styles untouched')
+  assert(/<Relationship Id="rId2" Type="[^"]*\/numbering" Target="numbering\.xml"\/>/.test(rels), '9 rId2 numbering untouched')
+  assert(/<Relationship Id="rId3" Type="[^"]*\/hyperlink" Target="https:\/\/example\.com" TargetMode="External"\/>/.test(rels), '9 rId3 external hyperlink rel')
+  assert((rels.match(/Type="[^"]*\/hyperlink"/g)||[]).length===1, '9 duplicate URLs share one rel')
+  // both parts are well-formed XML
+  const { DOMParser } = await import('@xmldom/xmldom')
+  const errs=[]
+  const d=new DOMParser({ onError:(lvl,msg)=>{ errs.push(`${lvl}:${msg}`) } }).parseFromString(xml, 'application/xml')
+  assert(errs.length===0 && d.documentElement && d.documentElement.nodeName==='w:document', `9 document.xml parses as XML got ${errs.join(';')}`)
+  const errsN=[]
+  const dn=new DOMParser({ onError:(lvl,msg)=>{ errsN.push(`${lvl}:${msg}`) } }).parseFromString(await zip.file('word/numbering.xml').async('string'), 'application/xml')
+  assert(errsN.length===0 && dn.documentElement && dn.documentElement.nodeName==='w:numbering', `9 numbering.xml parses as XML got ${errsN.join(';')}`)
+  // re-import through the L3 converter: links survive as markdown, degraded text has no link syntax
+  const p=tmpDocx(buf,'links.docx')
+  const res=await convertDocxToMarkdown(p)
+  assert(res.ok, '9 re-import ok')
+  assert(res.content.includes('[site](https://example.com)') && res.content.includes('[site2](https://example.com)'), `9 re-import links got ${JSON.stringify(res.content)}`)
+  assert(res.content.includes('bad end') && !res.content.includes('[bad]('), `9 degraded run re-imports without link syntax got ${JSON.stringify(res.content)}`)
 }
 
 console.log('docxOoxml.selfcheck: all passed')

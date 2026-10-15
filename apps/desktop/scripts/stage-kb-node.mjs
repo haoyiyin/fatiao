@@ -85,8 +85,12 @@ const TOKENIZERS_NODE = {
 
 // ── pinned Windows native runtime (VC++ 2015-2022) ────────────────────────────────────────────
 // onnxruntime-node / tokenizers are MSVC-built and import msvcp140(.1)/vcruntime140(.1). A fresh
-// Windows machine without the redistributable cannot load them, so the 4 DLLs ship inside the pack
+// Windows machine without the redistributable cannot load them, so the 9 DLLs ship inside the pack
 // and `kb-node/vendor.cjs` prepends `vendor/msvc/<platform>/` to PATH before requiring anything.
+// The set grew from the KB-original 4 (msvcp140(.1)/vcruntime140(.1)) to 9: the office engine's
+// native helper (libreoffice-kit.exe) dies at spawn with 0xC0000135 on a fresh Win11 VM without the
+// redist, and bisecting showed the 4-DLL dir was insufficient while a 9-DLL dir lets it start —
+// so the pack stages the full CRT-adjacent set the redist cabinet carries for this arch.
 // The DLLs come out of the official burn-bundle redistributable (content-addressed URL, so the
 // exe sha256 is fixed by the URL); 7za is used ONLY here at staging time, never at runtime.
 // Extraction recipe (version-agnostic — never hardcode cab names like `a12`):
@@ -100,8 +104,13 @@ const NATIVE_RUNTIME = {
     sha256: 'cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b',
     suffix: 'amd64',
     files: {
+      'concrt140.dll': { bytes: 324208, sha256: '2405355f0a58067b258f8df33c327e3a3d716eaac5a3a5aebb757842d85bd376' },
       'msvcp140.dll': { bytes: 557728, sha256: '0f885b509a685d2bbfa652fed26b5fb31d88fbdab0a978c641d1c7b8aa460aa9' },
       'msvcp140_1.dll': { bytes: 35952, sha256: 'bfad5aef4c63a669e3c140655cdfdf395b6c979b400a447bd5dcb65ed8826c3d' },
+      'msvcp140_2.dll': { bytes: 280200, sha256: '3ea06f0ee098b4823cb79599df3780e7f23cce52c19aac31d2a0d47efe33a5e9' },
+      'msvcp140_atomic_wait.dll': { bytes: 50304, sha256: '640b2aefced484d0368eea5bdd06addd0658a3a70a49256e560d6923b404a479' },
+      'msvcp140_codecvt_ids.dll': { bytes: 31872, sha256: 'f2069a52880ec885ee7f0511186100eb7fada0411a2b4948fafea7735b878a18' },
+      'vccorlib140.dll': { bytes: 352384, sha256: '19839407c3fdbc824e5bce189bf68ddf8097f12ec28b757797ffa0415c144ddd' },
       'vcruntime140.dll': { bytes: 124544, sha256: 'd5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066' },
       'vcruntime140_1.dll': { bytes: 49792, sha256: '1f2d41c4aa5db0bc33ebf7b66d72943a817d7ce6cbe880502a9403823633093f' },
     },
@@ -112,14 +121,19 @@ const NATIVE_RUNTIME = {
     sha256: '5139e1440c3a20b92153a4db561c069a0175aaf76c276c3e5b6f56099edcf4b0',
     suffix: 'arm64',
     files: {
+      'concrt140.dll': { bytes: 722488, sha256: '599bc7eaec13274536cc3ec2d18e810e79bc9eb915237b4ee6d25081b6926214' },
       'msvcp140.dll': { bytes: 1372216, sha256: '045faeab0b5710816ae160ea20dae8495ffc11bb51feca15d22aaf7ff3752cb3' },
       'msvcp140_1.dll': { bytes: 50744, sha256: 'af9dd287c5e5d47186fec391099e140bf9e758245d39c78e94f8cb4ffaada1e5' },
+      'msvcp140_2.dll': { bytes: 520248, sha256: '17dd07ea186d419e1803a4b25785644b59d4346dd1a00df709fb6eb403baa11e' },
+      'msvcp140_atomic_wait.dll': { bytes: 86048, sha256: '4384e35592b7be1f0b80718eba2f779060d73c3e232eb1bfadf8a4cb9b14601f' },
+      'msvcp140_codecvt_ids.dll': { bytes: 41520, sha256: '6e075254adab66a80e1624b656fbe81043c23149e5045871b2eccc4c7ff589ce' },
+      'vccorlib140.dll': { bytes: 888352, sha256: '1b6511898e2d52815e059ecdf9635dd6bc86b487057cf3eb1bf4798d87855fb7' },
       'vcruntime140.dll': { bytes: 199200, sha256: 'd8a8513921544569837e400d37cc71302819967ae6defa932266a7ecb41dbaf9' },
       'vcruntime140_1.dll': { bytes: 53320, sha256: '42b5f76f1f0ae03c93fc4c107adf83c5f14e86032474860032cfe672d0836546' },
     },
   },
 }
-const MSVC_FILES = ['msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_1.dll']
+const MSVC_FILES = ['concrt140.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_atomic_wait.dll', 'msvcp140_codecvt_ids.dll', 'vccorlib140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll']
 
 // ── pinned npm packages ──────────────────────────────────────────────────────────────────────
 // `dest` is relative to <out>. Non-audio runtimes resolve through kb-node/vendor.cjs, so they

@@ -10,7 +10,15 @@ import { fileURLToPath } from 'url'
 import { existsSync } from 'fs'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const jiti = createJiti(here)
+// `@fatiao/shared` must load the WORKTREE copy: npm links node_modules/@fatiao/shared
+// to a tree outside this worktree, so the runtime import in renderSheet.ts would miss
+// F5's formatter. Same redirect as apps/desktop/src/renderer/src/i18n/i18n.selfcheck.mjs.
+const sharedIndex =
+  [
+    join(here, '../../../../../packages/shared/src/index.ts'),
+    join(process.cwd(), 'packages/shared/src/index.ts'),
+  ].find((p) => existsSync(p)) ?? ''
+const jiti = createJiti(here, sharedIndex ? { alias: { '@fatiao/shared': sharedIndex } } : undefined)
 const { renderSheet, renderSheetTab } = await jiti.import('./renderSheet.ts')
 
 let parseSheet = null
@@ -187,7 +195,11 @@ function countTag(html, tag) {
   const html = renderSheet(model)
   assert(html.includes('TRUE'), '7 TRUE')
   assert(html.includes('FALSE'), '7 FALSE')
-  assert(html.includes('data-bp-row="1" data-bp-col="2"></td>'), '7 e empty td')
+  // 2026-10-15 (F5): error cells now render the same text in every road — renderSheet used to emit
+  // '' here while the editor grid (sheetModelView.cellText) and the CSV export
+  // (convertSpreadsheet.cellString) both emitted '#ERR'. formatCellForDisplay unified them on '#ERR';
+  // this pin follows the unified contract (an error cell must not look empty in a PDF).
+  assert(html.includes('data-bp-row="1" data-bp-col="2">#ERR</td>'), '7 e renders #ERR')
   assert(html.includes('>1<') || html.includes('>1</td>'), '7 number raw')
 }
 
