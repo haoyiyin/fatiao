@@ -256,6 +256,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     const upload = window.api.uploadFiles as (p: { sessionId: string; locale?: string }) => Promise<{
       ok: boolean
       value?: { name: string; relPath: string; size: number; artifactId?: string }[]
+      warnings?: string[]
       message?: string
       fatiaoCode?: string
       vars?: Record<string, string | number>
@@ -265,6 +266,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       msg.error(uploadErrorText(locale, r), UPLOAD_TOAST_DURATION_S)
       return
     }
+    if (r.warnings?.length) msg.warning(r.warnings.join('；'), UPLOAD_TOAST_DURATION_S)
     if (!r.value?.length) return
     let rawFiles = r.value
     if (rawFiles.length > remaining) {

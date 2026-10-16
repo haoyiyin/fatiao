@@ -179,6 +179,14 @@ export function classifyAgentError(
   if (isSandboxWriteDenied(raw)) {
     return { code: 'E_SANDBOX_WRITE_DENIED', message: FRIENDLY_ZH.E_SANDBOX_WRITE_DENIED }
   }
+  // fsJail raw denial: `E_SANDBOX_DENIED: write outside sandbox roots: <path>`.
+  // The structured EPERM/EACCES form above misses it (its code is a custom
+  // string, not an errno), so without this branch a jail denial fell through to
+  // the catch-all E_MODEL_ERROR copy — the user saw "模型响应超时..." for what
+  // was really the sandbox blocking a write (MAC-AGENT-1).
+  if (/E_SANDBOX_DENIED/.test(msg)) {
+    return { code: 'E_SANDBOX_WRITE_DENIED', message: FRIENDLY_ZH.E_SANDBOX_WRITE_DENIED }
+  }
   if (!msg || msg === 'cancelled') {
     return { code: 'E_CANCELLED', message: FRIENDLY_ZH.E_CANCELLED }
   }

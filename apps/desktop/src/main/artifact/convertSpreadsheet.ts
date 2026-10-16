@@ -1,5 +1,7 @@
+import { readFileSync } from 'fs'
 import { formatCellForDisplay } from '@fatiao/shared'
 import type { CellValue, SheetCellStyle, SheetModel, SheetTab } from './officeModel'
+import { SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
 
 export type ConvertSpreadsheetResult = {
   ok: boolean
@@ -85,6 +87,112 @@ export async function convertXlsxToCsv(abs: string): Promise<ConvertSpreadsheetR
   }
 }
 
+// ── Silent-truncation detection (F-SHEET-CAP) ────────────────────────────────
+// parseSheet drops every cell/row beyond SHEET_MAX_ROWS/SHEET_MAX_COLS without a word,
+// so a 50000-row sheet imports as 10000 rows and `warnings: []`. Re-read the raw
+// worksheet XML and report what was dropped. Under-report rather than over-report:
+// only the real row/cell refs in the part count (a stale <dimension> is ignored).
+
+/** 1-based column count of an Excel column reference ('A' → 1, 'AA' → 27). */
+function colRefToCount(col: string): number {
+  let n = 0
+  for (let i = 0; i < col.length; i++) n = n * 26 + (col.charCodeAt(i) - 64)
+  return n
+}
+
+/** Rows/cols present in a worksheet part, as counts (1-based). 0 = nothing countable. */
+export function detectWorksheetOverflow(xml: string): { rows: number; cols: number } {
+  let maxRow = 0
+  let rowCount = 0
+  let sawRowAttr = false
+  const rowRe = /<row\b[^>]*>/g
+  let m: RegExpExecArray | null
+  while ((m = rowRe.exec(xml))) {
+    rowCount++
+    const r = /\br="(\d+)"/.exec(m[0])?.[1]
+    if (r != null) {
+      sawRowAttr = true
+      const n = parseInt(r, 10)
+      if (Number.isFinite(n) && n > maxRow) maxRow = n
+    }
+  }
+  // No r attr at all: the sequential row count is the extent parseSheet would walk.
+  if (!sawRowAttr && rowCount > maxRow) maxRow = rowCount
+  let maxCol = 0
+  const cellRe = /<c\b[^>]*\br="([A-Z]+)\d+"/g
+  while ((m = cellRe.exec(xml))) {
+    const n = colRefToCount(m[1])
+    if (n > maxCol) maxCol = n
+  }
+  return { rows: maxRow, cols: maxCol }
+}
+
+function normalizeWorksheetTarget(t: string): string {
+  let s = t.trim()
+  if (s.startsWith('/')) s = s.slice(1)
+  if (s.startsWith('xl/')) return s
+  return 'xl/' + s
+}
+
+/**
+ * Warnings for worksheets whose raw XML carries more rows/cols than the import cap keeps.
+ * Best-effort: any zip/shape surprise yields no warning (never a false alarm).
+ */
+async function collectTruncationWarnings(abs: string, signal?: AbortSignal): Promise<string[]> {
+  try {
+    signal?.throwIfAborted?.()
+    const buf = readFileSync(abs)
+    const { default: JSZipCtor } = await import('jszip')
+    const zip = await (JSZipCtor as unknown as { loadAsync(b: Buffer): Promise<import('jszip')> }).loadAsync(buf)
+
+    const wbFile = zip.file('xl/workbook.xml')
+    if (!wbFile) return []
+    const wbXml = await wbFile.async('string')
+    // <sheet name="..." r:id="..."/> in workbook order (same order as model.sheets).
+    const sheets: { name: string; rid: string }[] = []
+    const sheetTagRe = /<sheet\b[^>]*>/g
+    let m: RegExpExecArray | null
+    while ((m = sheetTagRe.exec(wbXml))) {
+      const name = /name="([^"]*)"/.exec(m[0])?.[1]
+      const rid = /(?:r:id|id)="([^"]*)"/.exec(m[0])?.[1]
+      if (name != null && rid) sheets.push({ name, rid })
+    }
+    if (sheets.length === 0) return []
+
+    const relMap = new Map<string, string>()
+    const relsFile = zip.file('xl/_rels/workbook.xml.rels')
+    if (relsFile) {
+      const relsXml = await relsFile.async('string')
+      const relRe = /<Relationship\b[^>]*>/g
+      while ((m = relRe.exec(relsXml))) {
+        const id = /Id="([^"]*)"/.exec(m[0])?.[1]
+        const target = /Target="([^"]*)"/.exec(m[0])?.[1]
+        if (id && target) relMap.set(id, target)
+      }
+    }
+
+    const out: string[] = []
+    for (let i = 0; i < sheets.length; i++) {
+      signal?.throwIfAborted?.()
+      const rel = relMap.get(sheets[i].rid)
+      const path = rel ? normalizeWorksheetTarget(rel) : `xl/worksheets/sheet${i + 1}.xml`
+      const f = zip.file(path) ?? zip.file(path.startsWith('xl/') ? path.slice(3) : 'xl/' + path)
+      if (!f) continue
+      const xml = await f.async('string')
+      const { rows, cols } = detectWorksheetOverflow(xml)
+      if (rows > SHEET_MAX_ROWS) {
+        out.push(`“${sheets[i].name}” 实际 ${rows} 行，超过上限 ${SHEET_MAX_ROWS} 行，已截断保留前 ${SHEET_MAX_ROWS} 行`)
+      }
+      if (cols > SHEET_MAX_COLS) {
+        out.push(`“${sheets[i].name}” 实际 ${cols} 列，超过上限 ${SHEET_MAX_COLS} 列，已截断保留前 ${SHEET_MAX_COLS} 列`)
+      }
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
 // ── .xlsx → full SheetModel (every worksheet kept) ──────────────────────────
 
 export type ConvertSheetsResult = {
@@ -112,6 +220,7 @@ export async function convertXlsxToSheets(abs: string, signal?: AbortSignal): Pr
     const warnings: string[] = sheetImportWarning(sheetNames)
     const empty = model.sheets.filter(s => !Array.isArray(s.cells) || s.cells.length === 0).map(s => s.name)
     if (empty.length) warnings.push(`有 ${empty.length} 张空工作表: ${empty.join('、')}`)
+    warnings.push(...(await collectTruncationWarnings(abs, signal)))
     return { ok: true, model, sheetNames, warnings }
   } catch (e) {
     if ((e as DOMException)?.name === 'AbortError' || (e as Error)?.name === 'AbortError') throw e

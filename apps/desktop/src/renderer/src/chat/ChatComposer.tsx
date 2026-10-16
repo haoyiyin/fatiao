@@ -503,6 +503,7 @@ export default function ChatComposer({
     type UploadResult = {
       ok: boolean
       value?: { name: string; relPath: string; size: number; artifactId?: string }[]
+      warnings?: string[]
       message?: string
       fatiaoCode?: string
       vars?: Record<string, string | number>
@@ -523,6 +524,7 @@ export default function ChatComposer({
       msg.error(uploadErrorText(locale, r), UPLOAD_TOAST_DURATION_S)
       return
     }
+    if (r.warnings?.length) msg.warning(r.warnings.join('；'), UPLOAD_TOAST_DURATION_S)
     if (!r.value?.length) return
     let files = r.value!
     if (files.length > remaining) {

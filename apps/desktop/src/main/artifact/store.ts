@@ -417,6 +417,10 @@ function loadDoc(id: string): ArtifactDocumentType | null {
       const ts = Date.now()
       const dst = `${fp}.corrupt.${ts}`
       renameSync(fp, dst)
+      // rename succeeded ⇒ corrupt doc is safely quarantined; drop its index row so the
+      // dead card ("产物不存在或已被删除") cannot survive as a ghost. If rename throws,
+      // the file is still on disk → leave the index alone (never delete a live row).
+      removeIndexEntry(id)
       console.warn(`[artifact store] quarantined corrupt artifact: ${id} → ${basename(dst)}`)
     } catch {
       // best-effort

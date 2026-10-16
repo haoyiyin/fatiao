@@ -31,8 +31,10 @@ const {
   safeSheetFileNamePart,
   csvFileNameForSheet,
   sheetModelCsvExports,
+  detectWorksheetOverflow,
 } = await jiti.import('./convertSpreadsheet.ts')
 const { sheetToXlsx } = await jiti.import('./xlsxOoxml.ts')
+const { SHEET_MAX_ROWS: MAX_ROWS, SHEET_MAX_COLS: MAX_COLS } = await jiti.import('./officeHtmlSanitize.ts')
 const { default: JSZip } = await import('jszip')
 
 function assert(cond, label) { if (!cond) { console.error('FAIL:', label); process.exit(1) } console.log('PASS:', label) }
@@ -45,6 +47,12 @@ function tmpDir() {
 }
 function cleanup() {
   for (const d of tmpDirs) { try { rmSync(d, { recursive: true, force: true }) } catch { /* best effort */ } }
+}
+
+function colLetter(index) {
+  let n = index, s = ''
+  do { s = String.fromCharCode(65 + (n % 26)) + s; n = Math.floor(n / 26) - 1 } while (n >= 0)
+  return s
 }
 
 async function tmpXlsxFromModel(model) {
@@ -220,6 +228,60 @@ try {
     assert(r.reason && r.warnings.length === 1, '10 unparsable reports a reason')
     assert(sheetImportWarning([]).length === 0 && sheetImportWarning(['a']).length === 0, '10 single/empty -> no multi-tab warning')
     assert(sheetImportWarning(['a','b'])[0].includes('2 张工作表'), '10 two tabs -> warning')
+  }
+
+  // 11. F-SHEET-CAP row side: a worksheet with more rows than the cap must warn, never stay silent.
+  // Fixture is generated in-process (raw OOXML, cap+123 rows) — no machine-local path.
+  {
+    const overRows = MAX_ROWS + 123
+    const rowsXml = Array.from({ length: overRows }, (_, i) => `<row r="${i + 1}"><c r="A${i + 1}"><v>${i}</v></c></row>`).join('')
+    const zip = new JSZip()
+    zip.file('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`)
+    zip.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+    zip.file('xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet" sheetId="1" r:id="rId1"/></sheets></workbook>`)
+    zip.file('xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+    zip.file('xl/worksheets/sheet1.xml', `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:A${overRows}"/><sheetData>${rowsXml}</sheetData></worksheet>`)
+    const p = join(tmpDir(), 'rowsover.xlsx')
+    writeFileSync(p, await zip.generateAsync({ type: 'nodebuffer' }))
+    const r = await convertXlsxToSheets(p)
+    assert(r.ok === true, '11 rowsover ok')
+    assert(r.model !== null && r.model.sheets.length === 1, '11 rowsover one sheet')
+    assert(r.model.sheets[0].cells.length === MAX_ROWS, `11 rowsover cells capped at ${MAX_ROWS} (got ${r.model.sheets[0].cells.length})`)
+    assert(
+      r.warnings.some(w => w.includes('截断') && w.includes(String(overRows)) && w.includes(String(MAX_ROWS))),
+      `11 rowsover emits truncation warning (got ${JSON.stringify(r.warnings)})`,
+    )
+  }
+
+  // 12. F-SHEET-CAP column side: a raw worksheet wider than the cap must warn about columns.
+  {
+    const width = MAX_COLS + 44
+    const cellsXml = Array.from({ length: width }, (_, c) => `<c r="${colLetter(c)}1"><v>${c}</v></c>`).join('')
+    const zip = new JSZip()
+    zip.file('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`)
+    zip.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+    zip.file('xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Wide" sheetId="1" r:id="rId1"/></sheets></workbook>`)
+    zip.file('xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+    zip.file('xl/worksheets/sheet1.xml', `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:${colLetter(width - 1)}1"/><sheetData><row r="1">${cellsXml}</row></sheetData></worksheet>`)
+    const p = join(tmpDir(), 'wide.xlsx')
+    writeFileSync(p, await zip.generateAsync({ type: 'nodebuffer' }))
+    const r = await convertXlsxToSheets(p)
+    assert(r.ok === true, '12 wide ok')
+    assert(r.model.sheets[0].cells.length === MAX_COLS, `12 wide cells capped at ${MAX_COLS} (got ${r.model.sheets[0].cells.length})`)
+    assert(r.warnings.some(w => w.includes('截断') && w.includes('列')), `12 wide emits column-truncation warning (got ${JSON.stringify(r.warnings)})`)
+    assert(!r.warnings.some(w => w.includes('截断') && w.includes('行')), '12 wide: no row-truncation warning')
+  }
+
+  // 13. detectWorksheetOverflow contract (no warnings for within-cap shapes).
+  {
+    const small = '<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>'
+    assert(detectWorksheetOverflow(small).rows === 1 && detectWorksheetOverflow(small).cols === 1, '13 small sheet within cap')
+    const over = MAX_ROWS + 5
+    const bigXml = '<worksheet><sheetData>' + Array.from({ length: over }, (_, i) => `<row r="${i + 1}"><c r="A${i + 1}"><v>${i}</v></c></row>`).join('') + '</sheetData></worksheet>'
+    assert(detectWorksheetOverflow(bigXml).rows === over, `13 overflow rows counted (got ${detectWorksheetOverflow(bigXml).rows})`)
+    assert(detectWorksheetOverflow(bigXml).cols === 1, '13 overflow cols counted')
+    assert(detectWorksheetOverflow('<worksheet><sheetData><row><c><v>1</v></c></row></sheetData></worksheet>').rows === 1, '13 missing-r fallback counts rows')
+    assert(detectWorksheetOverflow('<worksheet/>').rows === 0, '13 no rows -> 0')
   }
 
   console.log('convertSpreadsheet.selfcheck PASS')

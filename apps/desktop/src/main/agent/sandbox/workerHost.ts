@@ -1155,7 +1155,13 @@ function runOnEntry(
         transcriptDir,
         ...(relocatedRoot ? [relocatedRoot] : []),
         privateTmp,
-        ...(capabilityEnabled(dr, 'memory') ? [join(dr, 'agent')] : []),
+        // PI_CODING_AGENT_DIR (envExtra below) unconditionally points at
+        // <dataRoot>/agent, so the jail must unconditionally admit it. Gating
+        // this root on the memory pack left a memory-disabled install denied
+        // writes to the very dir it was told to use → E_SANDBOX_DENIED FATAL
+        // (MAC-AGENT-1), surfaced to the user only as a generic model timeout.
+        // win32 parity: the icacls global stamp below always labels agent/.
+        join(dr, 'agent'),
         join(dr, 'agent', 'skills'),
         join(dr, 'agent', 'skills', 'custom'),
         // Pack-owned runtime stores (memory, evolution, ...): agent/plugins/<slug>/data.

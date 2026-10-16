@@ -5,7 +5,7 @@ import {
   pdfPath,
   tryUnlinkPreviewFile,
 } from './store'
-import { ArtifactDocument, type ArtifactContent, type ArtifactFormatType, type ArtifactDocumentType, type ArtifactMetaType } from './schema'
+import { ArtifactContentSchema, ArtifactDocument, type ArtifactContent, type ArtifactFormatType, type ArtifactDocumentType, type ArtifactMetaType } from './schema'
 import { ingestOfficeHtml, OFFICE_SOURCE_EXTS, persistDeckMedia, preserveOriginalFile, type OfficeExt } from './officeIngest'
 import { parseCsvSheet, SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
 import { getImportRoute, isOfficeExt } from './importRouting'
@@ -59,6 +59,13 @@ function isUncOrDevicePath(p: string): boolean {
 function validateFileContent(
   content: { path: string; name?: string; mime?: string; size?: number },
   sessionId: string,
+  /**
+   * Caller-known session cwd. Product callers already derived it via
+   * `resolveSessionCwd(sessionId, dataRoot)`; passing it keeps the jail identical while letting a
+   * caller that resolved it (or a harness with no session index) skip a second index-dependent
+   * resolution. Omitted = the historical re-resolve (unchanged).
+   */
+  sessionCwdOverride?: string,
 ): { path: string; name?: string; mime?: string; size?: number } {
   const raw = content.path.trim()
   if (!raw) throw new Error('ARTIFACT_VALIDATION: path is required for format file')
@@ -67,7 +74,7 @@ function validateFileContent(
 
   const dataRoot = process.env['FATIAO_DATA_ROOT']
   if (!dataRoot) throw new Error('ARTIFACT_VALIDATION: data root not initialized')
-  const sessionCwd = resolveSessionCwd(sessionId, dataRoot)
+  const sessionCwd = sessionCwdOverride ?? resolveSessionCwd(sessionId, dataRoot)
   const abs = resolve(sessionCwd, raw)
   if (abs !== sessionCwd && !abs.startsWith(sessionCwd + sep)) {
     throw new Error('ARTIFACT_VALIDATION: path escapes session directory')
@@ -181,10 +188,11 @@ function pathHasIgnoredSegment(relFromCwd: string): boolean {
 function fileFallback(
   relFromCwd: string,
   sessionId: string,
+  sessionCwd?: string,
 ): { content: ArtifactContent; format: 'file' } | null {
   let stamped
   try {
-    stamped = validateFileContent({ path: relFromCwd }, sessionId)
+    stamped = validateFileContent({ path: relFromCwd }, sessionId, sessionCwd)
   } catch {
     return null
   }
@@ -202,10 +210,11 @@ function stampedFileCardOrNull(
   artifactId: string,
   html: string | null,
   signal?: AbortSignal,
+  sessionCwd?: string,
 ): { content: ArtifactContent; format: 'file' } | null {
   let stamped
   try {
-    stamped = validateFileContent({ path: relFromCwd }, sessionId)
+    stamped = validateFileContent({ path: relFromCwd }, sessionId, sessionCwd)
   } catch {
     return null
   }
@@ -479,16 +488,16 @@ async function buildImportedContent(
     try {
       text = readFileSync(abs, 'utf8')
     } catch {
-      return fileFallback(relFromCwd, sessionId)
+      return fileFallback(relFromCwd, sessionId, sessionCwd)
     }
-    if (text.length === 0 || text.length > MD_MAX) return fileFallback(relFromCwd, sessionId)
+    if (text.length === 0 || text.length > MD_MAX) return fileFallback(relFromCwd, sessionId, sessionCwd)
     return { content: { format: 'document', markdown: text }, format: 'document' }
   }
   if (ext === '.csv') {
     const parsed = await parseCsvSheet(abs)
-    if (!parsed) return fileFallback(relFromCwd, sessionId)
+    if (!parsed) return fileFallback(relFromCwd, sessionId, sessionCwd)
     if (parsed.colCount > SHEET_MAX_COLS || parsed.rowCount > SHEET_MAX_ROWS) {
-      return fileFallback(relFromCwd, sessionId)
+      return fileFallback(relFromCwd, sessionId, sessionCwd)
     }
     return {
       content: { format: 'spreadsheet', columns: parsed.columns, rows: parsed.rows },
@@ -502,7 +511,7 @@ async function buildImportedContent(
     // P1-D2 ①: Office-family formats the bundled engine cannot read (`.wps`). Say so WITH a code —
     // never a silent bare file card, and never a throw that would take the rest of the import down.
     if (route.unsupportedOffice) {
-      const card = stampedFileCardOrNull(relFromCwd, sessionId, artifactId, null, signal)
+      const card = stampedFileCardOrNull(relFromCwd, sessionId, artifactId, null, signal, sessionCwd)
       if (!card) return null
       return { ...card, warnings: [`[${FatiaoErrorCode.OFFICE_UNSUPPORTED}] ${WPS_NEEDS_ENGINE_MESSAGE}`] }
     }
@@ -519,13 +528,24 @@ async function buildImportedContent(
        */
       const parseOoxml = async (
         sourceAbs: string,
-      ): Promise<{ content: ArtifactContent; format: ArtifactFormatType; warnings: string[] } | null> => {
+      ): Promise<{ art: { content: ArtifactContent; format: ArtifactFormatType } | null; warnings: string[] }> => {
         let art: { content: ArtifactContent; format: ArtifactFormatType } | null = null
         let warns: string[] = []
         if (route.target === 'markdown') {
           const { convertDocxToMarkdown } = await import('./convertToMd')
           const r = await convertDocxToMarkdown(sourceAbs)
-          if (r.ok && r.content) art = { content: { format: 'document', markdown: r.content }, format: 'document' }
+          if (r.ok && r.content) {
+            // F-IMPORT-4: a converted markdown over schema.ts's document cap would be saved and then
+            // quarantined on the FIRST read (`.corrupt.<ts>` + a dead card). Keep the original as a
+            // FILE card and carry a readable reason instead — never emit the oversized document.
+            if (r.content.length > MD_MAX) {
+              warns = [
+                `[${FatiaoErrorCode.ARTIFACT_OUTPUT_TOO_LARGE}] 转换结果 ${r.content.length} 字符，超过上限 ${MD_MAX}，已降级为文件卡（原件已保留）`,
+              ]
+            } else {
+              art = { content: { format: 'document', markdown: r.content }, format: 'document' }
+            }
+          }
         } else if (route.target === 'sheet') {
           // Keep EVERY worksheet: the artifact carries the full SheetModel (name/cells/maxRow/maxCol per tab).
           const { convertXlsxToSheets } = await import('./convertSpreadsheet')
@@ -573,7 +593,7 @@ async function buildImportedContent(
             if (!relIndex || relIndex.startsWith('..') || isAbsolute(relIndex)) {
               throw new Error('workspace import escaped the session cwd')
             }
-            const card = stampedFileCardOrNull(relIndex, sessionId, artifactId, null, signal)
+            const card = stampedFileCardOrNull(relIndex, sessionId, artifactId, null, signal, sessionCwd)
             if (!card) throw new Error('workspace import produced no readable card')
             workspaceSlideIds.set(wsKey, slideId)
             art = { content: card.content, format: card.format }
@@ -582,14 +602,14 @@ async function buildImportedContent(
             if ((e as DOMException)?.name === 'AbortError' || signal?.aborted) throw e
             // fail-closed: never a silent null (the file must not vanish). Degrade to a file card of
             // the ORIGINAL and put a readable reason on the warning channel.
-            const fallback = stampedFileCardOrNull(relFromCwd, sessionId, artifactId, null, signal)
+            const fallback = stampedFileCardOrNull(relFromCwd, sessionId, artifactId, null, signal, sessionCwd)
             if (fallback) {
               art = { content: fallback.content, format: fallback.format }
               warns = [`[E_WORKSPACE_PPTX_IMPORT] ${e instanceof Error ? e.message : String(e)}`]
             }
           }
         }
-        return art ? { ...art, warnings: warns } : null
+        return { art, warnings: warns }
       }
       const previewOf = async (sourceAbs: string, sourceExt: string): Promise<string | null> => {
         try {
@@ -612,13 +632,15 @@ async function buildImportedContent(
         try {
           const res = await withNormalizedOoxml({ abs, ext, signal }, async (ooxmlAbs) => {
             const parsed = await parseOoxml(ooxmlAbs)
-            if (parsed) return { art: parsed, preview: null as string | null }
-            return { art: null, preview: await previewOf(ooxmlAbs, route.legacyTo as string) }
+            if (parsed.art) {
+              return { art: parsed.art, preview: null as string | null, warnings: parsed.warnings }
+            }
+            return { art: null, preview: await previewOf(ooxmlAbs, route.legacyTo as string), warnings: parsed.warnings }
           })
           if (res.ok) {
+            warnings = res.value.warnings
             if (res.value.art) {
               converted = res.value.art
-              warnings = res.value.art.warnings
             } else {
               preview = res.value.preview
             }
@@ -632,9 +654,9 @@ async function buildImportedContent(
       } else {
         try {
           const parsed = await parseOoxml(abs)
-          if (parsed) {
-            converted = parsed
-            warnings = parsed.warnings
+          warnings = parsed.warnings
+          if (parsed.art) {
+            converted = parsed.art
           } else {
             preview = await previewOf(abs, ext)
           }
@@ -646,16 +668,23 @@ async function buildImportedContent(
       // conversion failed → file card (with preview when one could be built). An engine-backed source
       // that never got normalized says WHY, with the code — an unexplained file card is the silent
       // degradation this whole item exists to remove.
-      const card = stampedFileCardOrNull(relFromCwd, sessionId, artifactId, preview, signal)
+      // F-IMPORT-5: parse failed AND no preview could be built → say so with a code. An unexplained
+      // file card is indistinguishable from a user's genuinely unreadable file. The legacy
+      // engine-failure road below keeps its own, more specific code.
+      if (!engineFailure && preview === null) {
+        warnings = [...warnings, `[${FatiaoErrorCode.OFFICE_UNSUPPORTED}] 无法解析该 Office 文件，已按原文件保留`]
+      }
+      const card = stampedFileCardOrNull(relFromCwd, sessionId, artifactId, preview, signal, sessionCwd)
       if (!card) return null
-      return engineFailure ? { ...card, warnings: [`[${engineFailure.code}] ${engineFailure.message}`] } : card
+      if (engineFailure) return { ...card, warnings: [`[${engineFailure.code}] ${engineFailure.message}`] }
+      return warnings.length ? { ...card, warnings } : card
     }
   }
   if (preferFile) {
     // Non-office preferFile: file card (preview only for office types above)
-    return fileFallback(relFromCwd, sessionId)
+    return fileFallback(relFromCwd, sessionId, sessionCwd)
   }
-  return fileFallback(relFromCwd, sessionId)
+  return fileFallback(relFromCwd, sessionId, sessionCwd)
 }
 
 /**
@@ -703,6 +732,9 @@ export async function importSessionCwdFile(opts: {
   chunkLoadMs?: number
   callId?: string
   preferFile?: boolean
+  /** QA13: collect user-facing degradation warnings (over-limit fallback, parse failure) so the
+   *  upload path can surface them in the UI. Absent = warnings keep their console/diag road only. */
+  onWarnings?: (warnings: string[]) => void
 }): Promise<ArtifactMetaType | null> {
   const t0 = performance.now()
   let t1Delta = opts.chunkLoadMs ?? 0
@@ -789,6 +821,7 @@ export async function importSessionCwdFile(opts: {
     if (built.warnings && built.warnings.length) {
       console.warn(`[importSessionCwdFile] ${relKey}: ${built.warnings.join(' | ')}`)
       emit({ warnings: built.warnings })
+      try { opts.onWarnings?.(built.warnings) } catch { /* fail-open */ }
     }
     opts.signal?.throwIfAborted?.()
     // previewRef 含 artifactId（指针），剔除以避免 probeId→新id 漂移导致爆卡；
@@ -903,7 +936,7 @@ export async function importSessionCwdFile(opts: {
 
     const now = Date.now()
     const { CURRENT_PIPELINE_VERSION: PV } = await import('./officeModel')
-    const doc: ArtifactDocumentType = {
+    let doc: ArtifactDocumentType = {
       id: artifactId,
       sessionId: opts.sessionId,
       format: built.format,
@@ -924,6 +957,27 @@ export async function importSessionCwdFile(opts: {
     if (reuse) {
       const hasNewPreviewRef = typeof (contentForSave as { previewRef?: unknown }).previewRef === 'string'
       if (!hasNewPreviewRef) tryUnlinkPreviewFile(artifactId)
+    }
+    // F-IMPORT-4 backstop (§2.2): never WRITE a content shape the schema rejects — such a doc is
+    // quarantined on the FIRST read (`.corrupt.<ts>` + a dead card + a ghost index row). One check
+    // covers every over-limit combination, not just the markdown road above. Degrade to a file card
+    // carrying the first zod issue; null (unjailable / >24MB source) = skip the import entirely.
+    const contentCheck = ArtifactContentSchema.safeParse(doc.content)
+    if (!contentCheck.success) {
+      const issue = contentCheck.error.issues[0]
+      const detail = issue ? `${issue.path.join('.') || 'content'}: ${issue.message}` : 'schema validation failed'
+      const fallbackCard = stampedFileCardOrNull(relKey, opts.sessionId, artifactId, null, opts.signal, opts.sessionCwd)
+      if (!fallbackCard) {
+        emit({ reason: 'schema_fallback_null' })
+        return null
+      }
+      const shrinkWarning = `[${FatiaoErrorCode.ARTIFACT_OUTPUT_TOO_LARGE}] 内容超出产物格式上限，已降级为文件卡（原件已保留）：${detail}`
+      console.warn(`[importSessionCwdFile] ${relKey}: ${shrinkWarning}`)
+      emit({ warnings: [shrinkWarning] })
+      try { opts.onWarnings?.([shrinkWarning]) } catch { /* fail-open */ }
+      tryUnlinkPreviewFile(artifactId)
+      format = fallbackCard.format
+      doc = { ...doc, format: fallbackCard.format, content: fallbackCard.content }
     }
     const meta = await saveArtifact(doc)
     tSaveDone = performance.now()
@@ -989,7 +1043,7 @@ export async function importSessionCwdFileAsFileCard(opts: {
   const relFromCwd = relative(cwd, abs)
   if (!relFromCwd || relFromCwd.startsWith('..') || isAbsolute(relFromCwd)) return null
   const artifactId = genArtifactId()
-  const card = stampedFileCardOrNull(relFromCwd, opts.sessionId, artifactId, null)
+  const card = stampedFileCardOrNull(relFromCwd, opts.sessionId, artifactId, null, undefined, opts.sessionCwd)
   if (!card) return null
   const now = Date.now()
   const doc: ArtifactDocumentType = {

@@ -28,6 +28,8 @@ import {
   ingestSessionFiles,
   WINDOWS_RESERVED_NAME,
   MAX_UPLOAD_BYTES,
+  emptyFileWarning,
+  skippedNamesWarning,
   type UploadValue,
 } from './session/ingest'
 import {
@@ -43,12 +45,12 @@ import { stripDisplayAttachmentSuffix } from './agent/attachmentContext'
 import { estimateContextTokens } from './agent/contextUsage'
 
 // ── Result types ──
-type Ok<T> = { ok: true; value: T }
+type Ok<T> = { ok: true; value: T; warnings?: string[] }
 type Err = { ok: false; message: string; fatiaoCode?: string; vars?: Record<string, string | number> }
 type Result<T> = Ok<T> | Err
 
-function success<T>(value: T): Ok<T> {
-  return { ok: true, value }
+function success<T>(value: T, warnings?: string[]): Ok<T> {
+  return { ok: true, value, ...(warnings && warnings.length ? { warnings } : {}) }
 }
 function failure(message: string, fatiaoCode?: string, vars?: Record<string, string | number>): Err {
   return { ok: false, message, ...(fatiaoCode ? { fatiaoCode } : {}), ...(vars ? { vars } : {}) }
@@ -517,9 +519,14 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const { cwdForUploads, uploadsDir } = resolveUploadsTarget(sessionId)
 
       const out: UploadValue[] = []
+      const warnings: string[] = []
+      let skipped = 0
       for (const p of r.filePaths) {
         const name = basename(p).replace(/[\u0000-\u001f\u007f]/g, '')
-        if (!name || name === '.' || name === '..') continue
+        if (!name || name === '.' || name === '..') {
+          skipped++
+          continue
+        }
 
         const dot = name.lastIndexOf('.')
         const stem = dot > 0 ? name.slice(0, dot) : name
@@ -528,6 +535,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
           return failure(env.message, env.fatiaoCode, env.vars as Record<string, string>)
         }
         const size = statSync(p).size
+        if (size === 0) warnings.push(emptyFileWarning(name))
         if (size > MAX_UPLOAD_BYTES) {
           const env = uploadFailure(UPLOAD_ERR_OVERSIZE, { name, limit: formatUploadLimit(MAX_UPLOAD_BYTES) })
           return failure(env.message, env.fatiaoCode, env.vars as Record<string, string>)
@@ -544,7 +552,15 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         copyFileSync(p, dest)
         let artifactId: string | undefined
         try {
-          const meta = await importSessionCwdFile({ absPath: dest, sessionCwd: cwdForUploads, sessionId })
+          const meta = await importSessionCwdFile({
+            absPath: dest,
+            sessionCwd: cwdForUploads,
+            sessionId,
+            // QA13: degradation reasons (over-limit fallback, unreadable Office file) must reach the
+            // composer instead of only the main-process log. Prefixed with the file name so a
+            // multi-file upload says WHICH file degraded.
+            onWarnings: (w) => warnings.push(...w.map((x) => `“${finalName}”：${x}`)),
+          })
           if (meta?.id) artifactId = meta.id
         } catch {
           // preview artifact is best-effort; upload still succeeds
@@ -556,7 +572,8 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
           ...(artifactId ? { artifactId } : {}),
         })
       }
-      return success(out)
+      if (skipped > 0) warnings.push(skippedNamesWarning(skipped))
+      return success(out, warnings)
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err)
       const env = uploadFailure(UPLOAD_ERR_FAILED, { reason })
@@ -621,7 +638,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         // boundary so the renderer can interpolate vars generically.
         return failure(result.message, result.fatiaoCode, result.vars as Record<string, string | number> | undefined)
       }
-      return success(result.value)
+      return success(result.value, result.warnings)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

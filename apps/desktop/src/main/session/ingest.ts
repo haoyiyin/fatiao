@@ -20,8 +20,16 @@ export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 export type UploadValue = { name: string; relPath: string; size: number; artifactId?: string }
 
-type Ok = { ok: true; value: unknown[] }
+type Ok = { ok: true; value: unknown[]; warnings?: string[] }
 type Err = { ok: false; message: string; fatiaoCode?: UploadErrCode; vars?: UploadErrVars }
+
+/** User-facing upload warnings (zh fallback, same renderer convention as uploadFailure). */
+export function emptyFileWarning(name: string): string {
+  return `“${name}” 是空文件（0 字节），无法生成预览卡片`
+}
+export function skippedNamesWarning(count: number): string {
+  return `${count} 个文件名不可用，已跳过`
+}
 
 /**
  * Attach artifact cards to files a PLUGIN already wrote into the session (channel
@@ -73,9 +81,14 @@ export async function ingestSessionFiles(
     mkdirSync(uploadsDir, { recursive: true })
 
     const out: UploadValue[] = []
+    const warnings: string[] = []
+    let skipped = 0
     for (const f of files) {
       const name = f.name.replace(/[\u0000-\u001f\u007f]/g, '')
-      if (!name || name === '.' || name === '..') continue
+      if (!name || name === '.' || name === '..') {
+        skipped++
+        continue
+      }
 
       const dot = name.lastIndexOf('.')
       const stem = dot > 0 ? name.slice(0, dot) : name
@@ -83,6 +96,7 @@ export async function ingestSessionFiles(
         return { ok: false, ...uploadFailure(UPLOAD_ERR_RESERVED_NAME, { name }) }
       }
       const size = f.bytes.length
+      if (size === 0) warnings.push(emptyFileWarning(name))
       if (size > MAX_UPLOAD_BYTES) {
         return {
           ok: false,
@@ -101,7 +115,14 @@ export async function ingestSessionFiles(
       writeFileSync(dest, f.bytes)
       let artifactId: string | undefined
       try {
-        const meta = await importSessionCwdFile({ absPath: dest, sessionCwd: abs, sessionId })
+        const meta = await importSessionCwdFile({
+          absPath: dest,
+          sessionCwd: abs,
+          sessionId,
+          // QA13: same channel as zero-byte/skipped-name — degradation reasons surface in the UI,
+          // prefixed with the file name so multi-file uploads say WHICH file degraded.
+          onWarnings: (w) => warnings.push(...w.map((x) => `“${finalName}”：${x}`)),
+        })
         if (meta?.id) artifactId = meta.id
       } catch {
         // preview artifact is best-effort; upload still succeeds
@@ -113,7 +134,8 @@ export async function ingestSessionFiles(
         ...(artifactId ? { artifactId } : {}),
       })
     }
-    return { ok: true, value: out }
+    if (skipped > 0) warnings.push(skippedNamesWarning(skipped))
+    return { ok: true, value: out, ...(warnings.length ? { warnings } : {}) }
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err)
     return { ok: false, ...uploadFailure(UPLOAD_ERR_FAILED, { reason }) }

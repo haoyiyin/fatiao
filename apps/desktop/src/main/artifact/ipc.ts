@@ -131,16 +131,23 @@ export async function runExportSaveDialog(
 
   diag({ phase: 'artifact.export_dialog_begin', defaultPath: options.defaultPath })
 
-  // Rule 2: at most one dialog per window — settle the previous invocation as a coded failure first.
+  // Rule 2: at most one dialog per window. A second request while a panel is
+  // still open fails FAST — on macOS the new panel would queue behind the
+  // still-open sheet, so the new invocation stayed pending for minutes and the
+  // late settle was indistinguishable from a real cancel (MAC-EXPORT-10).
+  // The first invocation keeps its panel; it settles normally and exports
+  // work again as soon as the user answers it.
   const previous = pendingExportDialogs.get(win)
   if (previous) {
     diag({ phase: 'artifact.export_dialog_rule2_superseded' })
-    previous({
+    const busy: ExportDialogOutcome = {
       kind: 'error',
       code: FatiaoErrorCode.ARTIFACT_EXPORT_FAILED,
       message: SUPERSEDED_MESSAGE,
       reason: 'superseded',
-    })
+    }
+    endDiag(busy)
+    return busy
   }
 
   // Rule 1 (pre-check): window already gone before we even ask for a dialog.

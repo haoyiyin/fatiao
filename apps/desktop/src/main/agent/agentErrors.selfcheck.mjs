@@ -266,6 +266,15 @@ check(
   isSandboxWriteDenied({ code: 'EROFS', syscall: 'appendFileSync' }) === true,
   '(b) isSandboxWriteDenied: structured EROFS/appendFileSync',
 )
+// (b2) fsJail raw denial string — the jail's own `E_SANDBOX_DENIED: write
+// outside sandbox roots:` message (MAC-AGENT-1: used to fall through to
+// E_MODEL_ERROR and surface as "model timed out").
+check(
+  classifyAgentError(
+    'E_SANDBOX_DENIED: write outside sandbox roots: /data/root/agent',
+  ).code === 'E_SANDBOX_WRITE_DENIED',
+  '(b2) raw E_SANDBOX_DENIED message → E_SANDBOX_WRITE_DENIED',
+)
 // (c) regression: existing model/credential/rate samples keep their codes.
 check(classifyAgentError('request timed out').code === 'E_MODEL_ERROR', '(c) model timeout unchanged → E_MODEL_ERROR')
 check(classifyAgentError('terminated').code === 'E_MODEL_ERROR', '(c) transport timeout unchanged → E_MODEL_ERROR')

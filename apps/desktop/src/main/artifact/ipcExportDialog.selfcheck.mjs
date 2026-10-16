@@ -125,7 +125,8 @@ const OPTIONS = { title: '导出产物', defaultPath: 'x.md', filters: [{ name: 
   assert(calls.length === 0, 'a2: dialog never opened for destroyed window')
 }
 
-// (b) second export on same window while first pending -> first settles coded, second opens + completes
+// (b) second export on same window while first pending -> SECOND fails FAST (no stacked sheet,
+// no queued panel). The first keeps its panel and completes normally when answered (MAC-EXPORT-10).
 {
   const win = new FakeWindow()
   const { deps, calls, resolvers } = makeDeps()
@@ -133,17 +134,17 @@ const OPTIONS = { title: '导出产物', defaultPath: 'x.md', filters: [{ name: 
   await tick()
   assert(calls.length === 1 && resolvers.length === 1, 'b: first dialog open')
   const second = runExportSaveDialog(win, OPTIONS, deps)
-  await tick()
-  const firstOut = await settleWithin(first, 2000)
-  assert(!firstOut.__hang, 'b: superseded first settles within 2000ms (no hang)')
-  assert(isError(firstOut), 'b: superseded first settles as error')
-  assert(isError(firstOut) && firstOut.code === 'E_ARTIFACT_EXPORT_FAILED', 'b: first carries error code')
-  assert(isError(firstOut) && firstOut.reason === 'superseded', 'b: first reason = superseded')
-  assert(calls.length === 2 && resolvers.length === 2, 'b: second dialog opened (never stacked — its own call)')
-  resolvers[1]({ canceled: false, filePath: '/tmp/second.md' })
   const secondOut = await settleWithin(second, 2000)
-  assert(secondOut.kind === 'ok' && secondOut.canceled === false, 'b: second completes')
-  assert(secondOut.kind === 'ok' && secondOut.filePath === '/tmp/second.md', 'b: second filePath preserved')
+  assert(!secondOut.__hang, 'b: second settles within 2000ms (no queued sheet behind the open panel)')
+  assert(isError(secondOut), 'b: second settles as error')
+  assert(isError(secondOut) && secondOut.code === 'E_ARTIFACT_EXPORT_FAILED', 'b: second carries error code')
+  assert(isError(secondOut) && secondOut.reason === 'superseded', 'b: second reason = superseded')
+  assert(calls.length === 1 && resolvers.length === 1, 'b: no second dialog stacked (only one sheet ever)')
+  // answering the one open panel completes the FIRST export
+  resolvers[0]({ canceled: false, filePath: '/tmp/first.md' })
+  const firstOut = await settleWithin(first, 2000)
+  assert(firstOut.kind === 'ok' && firstOut.canceled === false, 'b: first completes after its panel is answered')
+  assert(firstOut.kind === 'ok' && firstOut.filePath === '/tmp/first.md', 'b: first filePath preserved')
 }
 
 // (c) diagnostics: begin/end with real elapsed ms + canceled flag; rule1/rule2 lines emitted
@@ -167,11 +168,14 @@ const OPTIONS = { title: '导出产物', defaultPath: 'x.md', filters: [{ name: 
   const { deps, diag, resolvers } = makeDeps()
   const first = runExportSaveDialog(win, OPTIONS, deps)
   const second = runExportSaveDialog(win, OPTIONS, deps)
-  await settleWithin(first, 2000)
+  const secondOut = await settleWithin(second, 2000)
   assert(diag.some((d) => d.phase === 'artifact.export_dialog_rule2_superseded'), 'c2: rule2 (superseded) diag emitted')
-  // deliver the second so it does not leak an open promise
-  resolvers[1]({ canceled: true })
-  await settleWithin(second, 2000)
+  assert(isError(secondOut) && secondOut.reason === 'superseded', 'c2: second is the one that fails')
+  assert(diag.some((d) => d.phase === 'artifact.export_dialog_end' && d.outcome === 'error' && d.reason === 'superseded'),
+    'c2: superseded end diag emitted for the rejected call')
+  // deliver the first so it does not leak an open promise
+  resolvers[0]({ canceled: true })
+  await settleWithin(first, 2000)
 }
 
 // (d) degrade marker present only on an actual downgrade
