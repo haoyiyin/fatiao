@@ -1,11 +1,11 @@
 import type { ArtifactDocumentType } from './schema'
-import { FatiaoErrorCode, fatiaoCodedError } from '@fatiao/shared'
+import { FatiaoErrorCode, fatiaoCodeOf, fatiaoCodedError } from '@fatiao/shared'
 import type { SheetCell, SheetModel } from './officeModel'
 import { deckPrintCss, injectHeadStyle, collectDegradations, recordDegradation, type Degradation } from './exportFormats'
 import { planPdfExport, OFFICE_SOURCE_EXTS, type FidelityPdfExportOptions } from './officeIngest'
 import { resolveArtifactPath, resolveArtifactPathForSession } from './store'
-import { existsSync, readFileSync } from 'fs'
-import { extname } from 'path'
+import { existsSync, readFileSync, statSync } from 'fs'
+import { dirname, extname } from 'path'
 
 // ── Types ──
 
@@ -644,6 +644,136 @@ function officeSourceExt(doc: ArtifactDocumentType): string | null {
   return OFFICE_SOURCE_EXTS.includes(ext) ? ext : null
 }
 
+/** `officeSourceExt` guard: a slides-project deck card's payload is `slides/<id>/index.tsx`. */
+function isSlidesProjectDeck(doc: ArtifactDocumentType): boolean {
+  const p = (doc.content as { path?: unknown }).path
+  if (typeof p !== 'string' || !p) return false
+  return /(?:^|\/)slides\/[^/]+\/index\.tsx$/.test(p.replace(/\\/g, '/'))
+}
+
+/** 2s slack absorbs fs timestamp granularity (and one file being written ms after the other). */
+const DECK_EDIT_SLACK_MS = 2_000
+
+/**
+ * Did the user edit the project page after it was imported?
+ *
+ * Compares the page's mtime against the PRESERVED ORIGINAL's mtime — the one timestamp nothing
+ * rewrites after import. `doc.updatedAt` would be wrong: `artifactUpdate`/lazy hydrate bump it, which
+ * would hide a real edit behind a "not edited" verdict (that is the silent-rollback defect again).
+ * Unreadable/absent original → fall back to the card stamp (best available signal).
+ */
+function deckEditedSinceImport(entryAbs: string, doc: ArtifactDocumentType): boolean {
+  try {
+    const ref = typeof doc.originalRef === 'string' ? doc.originalRef : ''
+    // No preserved original ⇒ there is no wrong answer to suppress: `originalOfficeBytes` throws its
+    // own coded error, so nothing can be silently lost and this gate must stay out of the way.
+    if (!ref) return false
+    const abs = resolveArtifactPath(ref)
+    if (!abs || !existsSync(abs)) return false
+    return statSync(entryAbs).mtimeMs > statSync(abs).mtimeMs + DECK_EDIT_SLACK_MS
+  } catch {
+    return false
+  }
+}
+
+type WorkspaceDeckBytesFn = (doc: ArtifactDocumentType, format: 'pptx' | 'pdf') => Promise<Buffer | null>
+let workspaceDeckBytesSeam: WorkspaceDeckBytesFn | null = null
+
+/** Test seam: `null` restores the production road. */
+export function setWorkspaceDeckBytesForTest(fn: WorkspaceDeckBytesFn | null): void {
+  workspaceDeckBytesSeam = fn
+}
+
+/**
+ * QA14 wave4 (MAC-D5 / MAC-C7): bytes for a slides-project deck card — the LIVE project page, not
+ * the bytes the user imported.
+ *
+ * A `.pptx` import stores `content.path = <root>/slides/<id>/index.tsx` and keeps the source as
+ * `originalRef`. `originalOfficeBytes()` therefore exported the ORIGINAL, so editing the deck in
+ * the workbench and exporting from the card silently threw the edit away (measured: exported .pptx
+ * md5 identical to the fixture while the page said `EDITED-DECK-TITLE-XYZ`).
+ *
+ * Reuses the one live-page export implementation (`workspaceExport.ts`, the `workspace:export`
+ * road) — no second renderer.
+ *
+ * Three outcomes, and the split is the whole point:
+ *  · bytes  — the rendered project (edits included)
+ *  · null   — nothing rendered, and nothing was LOST: the unedited card keeps its documented
+ *             preserved-original road, byte-identical and instant
+ *  · THROW  — the page was EDITED but cannot be rendered here: refusing beats handing back the
+ *             pre-edit original under a success toast (`deckEditedUnrenderable`)
+ */
+async function workspaceDeckBytes(
+  doc: ArtifactDocumentType,
+  format: 'pptx' | 'pdf',
+): Promise<Buffer | null> {
+  if (!isSlidesProjectDeck(doc)) return null
+  let entryAbs = ''
+  let edited = false
+  try {
+    const rel = (doc.content as { path: string }).path
+    entryAbs = resolveArtifactPathForSession(rel, doc.sessionId)
+    edited = deckEditedSinceImport(entryAbs, doc)
+    if (workspaceDeckBytesSeam) {
+      const injected = await workspaceDeckBytesSeam(doc, format)
+      if (injected && injected.length > 0) return injected
+      if (edited) throw deckEditedUnrenderable()
+      return null
+    }
+    // `<root>/slides/<id>/index.tsx` — the importer always writes this three-deep shape.
+    const root = dirname(dirname(dirname(entryAbs)))
+    const wsm = (await import('../workspace/ipc')) as {
+      getWorkspaceWebContents?: (sessionId: string, root: string) => unknown
+      openWorkspace?: (
+        sessionId: string,
+        path: string,
+        opts?: { focus?: boolean },
+      ) => Promise<{ ok: boolean; value?: { status?: string } }>
+    }
+    let wc = wsm.getWorkspaceWebContents?.(doc.sessionId, root) as
+      | { executeJavaScript: (code: string) => Promise<unknown> }
+      | null
+      | undefined
+    // No live tab: only pay for a dev-server start when the page was actually EDITED after import
+    // (mtime newer than the card). An untouched deck keeps the instant byte-identical original —
+    // starting a 60s dev server to re-render an unedited import would be a latency regression.
+    if (!wc && wsm.openWorkspace && edited) {
+      // Read-only export: never steal focus from the card the user just clicked.
+      const opened = await wsm.openWorkspace(doc.sessionId, entryAbs, { focus: false })
+      if (opened.ok && opened.value?.status === 'ready') {
+        wc = wsm.getWorkspaceWebContents?.(doc.sessionId, root) as
+          | { executeJavaScript: (code: string) => Promise<unknown> }
+          | null
+          | undefined
+      }
+    }
+    if (!wc) {
+      if (edited) throw deckEditedUnrenderable()
+      return null
+    }
+    const { exportWorkspacePptx, exportWorkspacePdf } = await import('./workspaceExport')
+    return format === 'pptx' ? await exportWorkspacePptx(wc) : await exportWorkspacePdf(wc)
+  } catch (e) {
+    if (fatiaoCodeOf(e)) throw e
+    // An EDITED project we cannot render is not a fallback case: shipping the imported bytes there is
+    // the defect itself (the user's work vanishes behind a success toast). An unedited deck has
+    // nothing to lose, so the caller keeps its documented preserved-original road.
+    if (edited) throw deckEditedUnrenderable()
+    return null
+  }
+}
+
+/**
+ * Edited-but-unrenderable: refuse rather than hand back the pre-edit original. The copy names the
+ * road that DOES work (the workbench export button) instead of just failing.
+ */
+function deckEditedUnrenderable(): Error {
+  return fatiaoCodedError(
+    '这个幻灯片已经修改过，但项目页当前无法渲染（需要工作台或 Node 工具链），直接导出会得到导入时的旧原件，所以这次没有导出。请在工作台里用导出按钮。',
+    FatiaoErrorCode.ARTIFACT_EXPORT_FAILED,
+  )
+}
+
 /**
  * F1: bytes for an Office target of an IMPORTED Office file card.
  *
@@ -855,6 +985,12 @@ async function exportArtifactFileInner(
       // slides workbench's own `workspace:export` road is not a live dependency of this header menu).
       // `originalOfficeBytes` throws a coded error when there is no preserved copy; never `.tsx`.
       if (doc.content.format === 'file') {
+        // QA14 wave4: a slides-project card exports the PROJECT (the user may have edited it);
+        // only an unedited card falls back to the imported bytes.
+        const rendered = await workspaceDeckBytes(doc, 'pptx')
+        if (rendered && rendered.length > 0) {
+          return { filename: `${safeName}.pptx`, ext: 'pptx', buffer: rendered, pptx: await inspectPptxSafe(rendered) }
+        }
         const bytes = originalOfficeBytes(doc, 'pptx')
         return { filename: `${safeName}.pptx`, ext: 'pptx', buffer: bytes, pptx: await inspectPptxSafe(bytes) }
       }
@@ -903,6 +1039,12 @@ async function exportArtifactFileInner(
       // (already recorded as an `engine` degradation inside exportImportedOfficePdf — do not
       // record twice). Non-file digests (sheet/document/word) keep the fall-through below to
       // their own honest Chromium roads.
+      // QA14 wave4: same rule as the pptx case — a slides-project card's pdf is the live project
+      // (edits included). `null` keeps the documented engine road on the imported original.
+      if ((doc.content as { format: string }).format === 'file') {
+        const rendered = await workspaceDeckBytes(doc, 'pdf')
+        if (rendered && rendered.length > 0) return { filename: `${safeName}.pdf`, ext: 'pdf', buffer: rendered }
+      }
       if (planPdfExport(doc).road === 'engine') {
         const byEngine = await exportImportedOfficePdf(doc)
         if (byEngine.ok) return { filename: `${safeName}.pdf`, ext: 'pdf', buffer: byEngine.buffer }
