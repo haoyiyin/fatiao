@@ -78,6 +78,29 @@ try {
   check('skip: value is empty', skipped.ok === true && skipped.value.length === 0)
   check('skip: warnings mention skipped', skipped.ok === true && skipped.warnings?.some((w) => w.includes('跳过')))
 
+  // ── control chars + real extension: lands under a VISIBLE name, and says so ──
+  // Stripping alone left `.docx` ⇒ hidden dotfile, no card, no message (QA14 wave4).
+  const renamed = await ingestSessionFiles('sess-renamed', [
+    { name: '\u0001\u0002.docx', bytes: enc.encode('x') },
+  ])
+  check('renamed: ok:true', renamed.ok === true)
+  check('renamed: lands as file.docx', renamed.ok === true && renamed.value[0]?.name === 'file.docx')
+  check(
+    'renamed: relPath not a dotfile',
+    renamed.ok === true && renamed.value[0]?.relPath === 'uploads/file.docx',
+  )
+  check(
+    'renamed: warning names original + fallback',
+    renamed.ok === true && renamed.warnings?.some((w) => w.includes('file.docx') && w.includes('已改名')),
+  )
+
+  // ── a real dotfile (no control chars) keeps its name ──
+  const dotfile = await ingestSessionFiles('sess-dot', [
+    { name: '.gitignore', bytes: enc.encode('node_modules\n') },
+  ])
+  check('dotfile: keeps .gitignore', dotfile.ok === true && dotfile.value[0]?.name === '.gitignore')
+  check('dotfile: no warnings', dotfile.ok === true && dotfile.warnings === undefined)
+
   // ── normal file: no warnings (regression) ──
   const normal = await ingestSessionFiles('sess-ok', [
     { name: 'notes.md', bytes: enc.encode('# hello\n\nbody\n') },

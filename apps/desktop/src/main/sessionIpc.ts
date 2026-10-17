@@ -26,9 +26,11 @@ import { endAskUserRunContext } from './agent/askUserUi'
 import { resolveTranscriptDir } from './agent/piSessionStore'
 import {
   ingestSessionFiles,
+  sanitizeUploadName,
   WINDOWS_RESERVED_NAME,
   MAX_UPLOAD_BYTES,
   emptyFileWarning,
+  renamedNameWarning,
   skippedNamesWarning,
   type UploadValue,
 } from './session/ingest'
@@ -529,11 +531,13 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const warnings: string[] = []
       let skipped = 0
       for (const p of r.filePaths) {
-        const name = basename(p).replace(/[\u0000-\u001f\u007f]/g, '')
+        const cleaned = sanitizeUploadName(basename(p))
+        const name = cleaned.name
         if (!name || name === '.' || name === '..') {
           skipped++
           continue
         }
+        if (cleaned.renamed) warnings.push(renamedNameWarning(basename(p), name))
 
         const dot = name.lastIndexOf('.')
         const stem = dot > 0 ? name.slice(0, dot) : name

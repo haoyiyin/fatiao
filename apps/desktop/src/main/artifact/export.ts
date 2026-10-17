@@ -756,9 +756,14 @@ async function workspaceDeckBytes(
   } catch (e) {
     if (fatiaoCodeOf(e)) throw e
     // An EDITED project we cannot render is not a fallback case: shipping the imported bytes there is
-    // the defect itself (the user's work vanishes behind a success toast). An unedited deck has
-    // nothing to lose, so the caller keeps its documented preserved-original road.
-    if (edited) throw deckEditedUnrenderable()
+    // the defect itself (the user's work vanishes behind a success toast). Keep the specific wait /
+    // capture error when we have one (e.g. deckWaitTimeoutMessage) — the generic "go to the workbench"
+    // copy is only for unexpected throws. An unedited deck has nothing to lose, so the caller keeps
+    // its documented preserved-original road.
+    if (edited) {
+      if (e instanceof Error && e.message) throw e
+      throw deckEditedUnrenderable()
+    }
     return null
   }
 }

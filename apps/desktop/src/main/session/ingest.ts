@@ -18,6 +18,29 @@ import {
 export const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g
+
+/**
+ * Make an upload name writable AND visible.
+ *
+ * Stripping control characters can leave nothing in front of the extension
+ * (`"\u0001\u0002.docx"` → `".docx"`): that writes a hidden dotfile, so the picker
+ * shows no card and the user has no idea the file landed. Such a name gets the
+ * `file` stem instead and the caller reports it (`renamedNameWarning`). A name that
+ * was ALREADY a dotfile (`.gitignore`, no control chars) is left alone — only the
+ * degenerate-after-stripping case is rewritten.
+ */
+export function sanitizeUploadName(raw: string): { name: string; renamed: boolean } {
+  const name = raw.replace(CONTROL_CHARS, '')
+  if (name === raw) return { name, renamed: false }
+  const dot = name.lastIndexOf('.')
+  const stem = dot >= 0 ? name.slice(0, dot) : name
+  if (/[^.\s]/.test(stem)) return { name, renamed: false }
+  const ext = dot >= 0 && name.length - dot > 1 ? name.slice(dot) : ''
+  if (!ext) return { name: '', renamed: false }
+  return { name: `file${ext}`, renamed: true }
+}
+
 export type UploadValue = { name: string; relPath: string; size: number; artifactId?: string }
 
 type Ok = { ok: true; value: unknown[]; warnings?: string[] }
@@ -29,6 +52,10 @@ export function emptyFileWarning(name: string): string {
 }
 export function skippedNamesWarning(count: number): string {
   return `${count} 个文件名不可用，已跳过`
+}
+/** A name that only had control characters left was written under a fallback stem. */
+export function renamedNameWarning(from: string, to: string): string {
+  return `“${from}” 的文件名清洗后为空，已改名为“${to}”上传`
 }
 
 /**
@@ -84,11 +111,13 @@ export async function ingestSessionFiles(
     const warnings: string[] = []
     let skipped = 0
     for (const f of files) {
-      const name = f.name.replace(/[\u0000-\u001f\u007f]/g, '')
+      const cleaned = sanitizeUploadName(f.name)
+      const name = cleaned.name
       if (!name || name === '.' || name === '..') {
         skipped++
         continue
       }
+      if (cleaned.renamed) warnings.push(renamedNameWarning(f.name, name))
 
       const dot = name.lastIndexOf('.')
       const stem = dot > 0 ? name.slice(0, dot) : name
