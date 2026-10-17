@@ -66,8 +66,12 @@ function checkCard(s) {
   if (gate < 0 || docCall < 0 || gate > docCall) {
     fails.push('slides path gate is not before docCardThumbHtml(v.content) (code face still reachable)')
   }
-  if (!s.includes("setHtmlSource({ html: '', kind: 'doc', sourcePath })")) {
+  if (!s.includes("setHtmlSource({ html: '', kind: 'doc', sourcePath })") && !/setHtmlSource\(\{ html: isDeckArtifact \? htmlThumbText\(v\.content\) : '', kind: 'deck', sourcePath \}\)/.test(s)) {
     fails.push('slides miss-thumb path does not force empty html (skeleton)')
+  }
+  // Code-on-card stays unreachable: the branch may only reuse the payload's own html.
+  if (/textCardThumbHtml|previewText/.test(s.slice(gate >= 0 ? gate : 0, docCall >= 0 ? docCall : s.length))) {
+    fails.push('slides path gate can still reach a code/text face')
   }
   if (!s.includes('onArtifactChanged')) {
     fails.push('card does not re-read thumb on artifact:changed (B3 fill-in later)')
@@ -80,6 +84,40 @@ function checkCard(s) {
 
 const cardFails = checkCard(cardSrc)
 assert(cardFails.length === 0, `ArtifactChatCard.tsx guards: ${cardFails.join('; ')}`)
+
+/**
+ * Lane D (qa14 D3) — a `deck` artifact takes the slide surface, never the doc/file face.
+ *
+ * The pptx import stores a `file` payload (the workspace entry) under `format: 'deck'`, so the
+ * payload shape alone would pick `docCardThumbHtml` / the document skeleton. The format must win,
+ * and the slides-entry branch must feed the card's own first-slide preview html to it.
+ */
+function checkDeckFace(s) {
+  const fails = []
+  if (!/const isDeckArtifact = artifact\.format === 'deck'/.test(s)) {
+    fails.push('deck face is not driven by artifact.format')
+  }
+  if (!/const deckClass = isDeckArtifact \|\|/.test(s)) {
+    fails.push('deck surface ignores the artifact format (payload-shape only)')
+  }
+  const gate = s.indexOf('pathFields.some((p) => isSlidesEntryPath(p))')
+  if (gate < 0) {
+    fails.push('missing slides-entry gate')
+    return fails
+  }
+  const end = s.indexOf('return', gate)
+  const body = s.slice(gate, end < 0 ? s.length : end)
+  if (!/kind: 'deck'/.test(body)) {
+    fails.push('slides-entry face does not use the deck surface')
+  }
+  if (!/isDeckArtifact \? htmlThumbText\(v\.content\) : ''/.test(body)) {
+    fails.push('deck slides-entry card does not use its first-slide preview html')
+  }
+  return fails
+}
+
+const deckFails = checkDeckFace(cardSrc)
+assert(deckFails.length === 0, `ArtifactChatCard.tsx deck face: ${deckFails.join('; ')}`)
 
 function checkIpc(s) {
   const fails = []
@@ -266,6 +304,28 @@ mutateAndRestore(toolsFile, 'scheduleSlidesThumbFill({', 'void ({', (mutated) =>
   )
   console.log(
     `MUTATION C (no later fill) RED: ${fails.filter((f) => f.includes('later thumb fill')).join('; ')}`,
+  )
+})
+
+mutateAndRestore(cardFile, "html: isDeckArtifact ? htmlThumbText(v.content) : ''", "html: ''", (mutated) => {
+  const fails = checkDeckFace(mutated)
+  assert(
+    fails.some((f) => f.includes('first-slide preview html')),
+    `dropping the deck first-slide preview must red (got: ${fails.join('; ')})`,
+  )
+  console.log(
+    `MUTATION D (deck preview dropped) RED: ${fails.filter((f) => f.includes('preview html')).join('; ')}`,
+  )
+})
+
+mutateAndRestore(cardFile, 'const deckClass = isDeckArtifact || c.type', 'const deckClass = c.type', (mutated) => {
+  const fails = checkDeckFace(mutated)
+  assert(
+    fails.some((f) => f.includes('deck surface ignores the artifact format')),
+    `format-driven deck surface must red when dropped (got: ${fails.join('; ')})`,
+  )
+  console.log(
+    `MUTATION E (deck face format-blind) RED: ${fails.filter((f) => f.includes('format-blind') || f.includes('artifact format')).join('; ')}`,
   )
 })
 

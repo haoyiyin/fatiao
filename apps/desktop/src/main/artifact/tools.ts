@@ -133,6 +133,26 @@ const IGNORED_DIR_SEGMENTS = new Set([
 export const FILE_IMPORT_MAX = 24 * 1024 * 1024
 const MD_MAX = 524288
 const HTML_MAX = 1048576
+
+/**
+ * The ONE judgment for "content went past its artifact format cap", plus the one user-facing reason.
+ *
+ * Two roads reached this situation with two different texts (the converter's own length check and the
+ * schema backstop after the build), and a third (`.md`/`.html`/`.txt` sources) skipped the judgment
+ * entirely — so two files of the same size degraded differently or silently (QA14 M25). Callers never
+ * re-word the reason: same cap, same sentence, whatever produced the content.
+ */
+function overCapOf(content: unknown): number | null {
+  const c = content as Record<string, unknown> | null | undefined
+  if (!c) return null
+  if (typeof c['markdown'] === 'string' && c['markdown'].length > MD_MAX) return MD_MAX
+  if (typeof c['html'] === 'string' && c['html'].length > HTML_MAX) return HTML_MAX
+  return null
+}
+
+function overCapWarning(cap: number): string {
+  return `[${FatiaoErrorCode.ARTIFACT_OUTPUT_TOO_LARGE}] 转换结果超过上限 ${cap} 字符，已降级为文件卡（原件已保留）`
+}
 const AUTO_CARD_IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp'])
 const PREVIEW_INLINE_LIMIT = 512 * 1024
 
@@ -198,6 +218,30 @@ function fileFallback(
   }
   if (!stamped.size || stamped.size > FILE_IMPORT_MAX) return null
   return { content: { format: 'file', ...stamped }, format: 'file' }
+}
+
+/**
+ * Degrade an over-cap source to the file card the converters fall back to, carrying the ONE reason
+ * (`overCapWarning`). Used by every non-conversion road (.md/.html/.txt) so they behave exactly like
+ * an over-cap .docx conversion instead of returning null (invisible import) or a card with no reason.
+ */
+function overCapFileCard(
+  relFromCwd: string,
+  sessionId: string,
+  artifactId: string,
+  signal: AbortSignal | undefined,
+  sessionCwd: string,
+  cap: number,
+  onWarnings?: (warnings: string[]) => void,
+): { content: ArtifactContent; format: 'file'; warnings: string[] } | null {
+  const warnings = [overCapWarning(cap)]
+  const card = stampedFileCardOrNull(relFromCwd, sessionId, artifactId, null, signal, sessionCwd)
+  if (!card) {
+    // No card is possible (source over the file cap / unjailable) — the reason still has to travel.
+    onWarnings?.(warnings)
+    return null
+  }
+  return { ...card, warnings }
 }
 
 /**
@@ -364,6 +408,30 @@ async function buildSlidesEntryCard(
   }
 }
 
+/**
+ * First-slide HTML for a pptx → workspace card's face (`renderSlide` of the parsed deck).
+ *
+ * Best-effort by contract: a parse miss / oversized page returns null and the card simply ships
+ * without a preview (skeleton until the stacked PNG lands). Never throws, never fails the import.
+ */
+async function deckCardPreviewHtml(absPptx: string, signal?: AbortSignal): Promise<string | null> {
+  try {
+    const [{ parseDeck }, { renderSlide }] = await Promise.all([import('./parseDeck'), import('./renderDeck')])
+    const model = await parseDeck(absPptx, signal)
+    const first = model?.slides?.[0]
+    if (!first) return null
+    const html = renderSlide(first, 0)
+    return html && html.length <= PREVIEW_INLINE_LIMIT ? html : null
+  } catch {
+    return null
+  }
+}
+
+/** User-facing degradation text: drop the machine's absolute session path from a thrown message. */
+function reasonWithoutCwd(message: string, cwd: string): string {
+  return message.split(cwd + sep).join('').split(cwd + '/').join('')
+}
+
 /** After the card is saved, render the stacked PNG and patch `content.thumbDataUrl`. Never throws. */
 function scheduleSlidesThumbFill(opts: {
   artifactId: string
@@ -431,6 +499,8 @@ async function buildImportedContent(
   artifactId: string,
   signal?: AbortSignal,
   preferFile?: boolean,
+  /** Called when the build produced reasons but NO card (e.g. source over FILE_IMPORT_MAX). */
+  onWarnings?: (warnings: string[]) => void,
 ): Promise<{ content: ArtifactContent; format: ArtifactFormatType; warnings?: string[]; _slidesThumb?: { abs: string; projectRoot: string } } | null> {
   // Slides project entry: keep the file card (so clicking still routes to the workbench).
   // Thumbnail is filled AFTER save (B3) so import stays snappy; missing thumb = skeleton, never code.
@@ -448,7 +518,10 @@ async function buildImportedContent(
     } catch {
       return null
     }
-    if (markdown.length === 0 || markdown.length > MD_MAX) return null
+    if (markdown.length === 0) return null
+    // Same road as an over-cap .docx conversion: a file card plus the one reason, never a silent
+    // `null` (the upload succeeded, so the user must still see a card) and never an over-cap document.
+    if (markdown.length > MD_MAX) return overCapFileCard(relFromCwd, sessionId, artifactId, signal, sessionCwd, MD_MAX, onWarnings)
     return { content: { format: 'document', markdown }, format: 'document' }
   }
   if (ext === '.html' || ext === '.htm') {
@@ -458,7 +531,8 @@ async function buildImportedContent(
     } catch {
       return null
     }
-    if (html.length === 0 || html.length > HTML_MAX) return null
+    if (html.length === 0) return null
+    if (html.length > HTML_MAX) return overCapFileCard(relFromCwd, sessionId, artifactId, signal, sessionCwd, HTML_MAX, onWarnings)
     return { content: { format: 'html', html }, format: 'html' }
   }
   if (ext === '.pdf') {
@@ -490,7 +564,8 @@ async function buildImportedContent(
     } catch {
       return fileFallback(relFromCwd, sessionId, sessionCwd)
     }
-    if (text.length === 0 || text.length > MD_MAX) return fileFallback(relFromCwd, sessionId, sessionCwd)
+    if (text.length === 0) return fileFallback(relFromCwd, sessionId, sessionCwd)
+    if (text.length > MD_MAX) return overCapFileCard(relFromCwd, sessionId, artifactId, signal, sessionCwd, MD_MAX, onWarnings)
     return { content: { format: 'document', markdown: text }, format: 'document' }
   }
   if (ext === '.csv') {
@@ -539,9 +614,7 @@ async function buildImportedContent(
             // quarantined on the FIRST read (`.corrupt.<ts>` + a dead card). Keep the original as a
             // FILE card and carry a readable reason instead — never emit the oversized document.
             if (r.content.length > MD_MAX) {
-              warns = [
-                `[${FatiaoErrorCode.ARTIFACT_OUTPUT_TOO_LARGE}] 转换结果 ${r.content.length} 字符，超过上限 ${MD_MAX}，已降级为文件卡（原件已保留）`,
-              ]
+              warns = [overCapWarning(MD_MAX)]
             } else {
               art = { content: { format: 'document', markdown: r.content }, format: 'document' }
             }
@@ -596,17 +669,29 @@ async function buildImportedContent(
             const card = stampedFileCardOrNull(relIndex, sessionId, artifactId, null, signal, sessionCwd)
             if (!card) throw new Error('workspace import produced no readable card')
             workspaceSlideIds.set(wsKey, slideId)
-            art = { content: card.content, format: card.format }
+            // A `.pptx` import IS a slides artifact, so the card is a DECK card: the workspace
+            // entry stays the payload (`content.path` is what the workspace route and the card
+            // face key on), the name is the source file rather than `index.tsx`, and the first
+            // slide rides along as the card's preview html.
+            const previewHtml = await deckCardPreviewHtml(sourceAbs, signal)
+            const deckContent = {
+              ...(card.content as Record<string, unknown>),
+              name: basename(relFromCwd),
+              ...(previewHtml ? { previewHtml } : {}),
+            } as ArtifactContent
+            art = { content: deckContent, format: 'deck' }
             warns = res.warnings
           } catch (e) {
             if ((e as DOMException)?.name === 'AbortError' || signal?.aborted) throw e
-            // fail-closed: never a silent null (the file must not vanish). Degrade to a file card of
-            // the ORIGINAL and put a readable reason on the warning channel.
+            // The reason travels on the warning channel even when the degraded fallback card
+            // cannot be built either (>24MB source): a failed conversion must never look like
+            // "nothing happened".
+            const reason = reasonWithoutCwd(e instanceof Error ? e.message : String(e), sessionCwd)
+            warns = [`[E_WORKSPACE_PPTX_IMPORT] ${reason}`]
+            // fail-closed: never a silent null (the file must not vanish). Degrade to a file card
+            // of the ORIGINAL.
             const fallback = stampedFileCardOrNull(relFromCwd, sessionId, artifactId, null, signal, sessionCwd)
-            if (fallback) {
-              art = { content: fallback.content, format: fallback.format }
-              warns = [`[E_WORKSPACE_PPTX_IMPORT] ${e instanceof Error ? e.message : String(e)}`]
-            }
+            if (fallback) art = { content: fallback.content, format: fallback.format }
           }
         }
         return { art, warnings: warns }
@@ -671,11 +756,16 @@ async function buildImportedContent(
       // F-IMPORT-5: parse failed AND no preview could be built → say so with a code. An unexplained
       // file card is indistinguishable from a user's genuinely unreadable file. The legacy
       // engine-failure road below keeps its own, more specific code.
+      const card = stampedFileCardOrNull(relFromCwd, sessionId, artifactId, preview, signal, sessionCwd)
+      if (!card) {
+        // No card is possible (source over FILE_IMPORT_MAX / unjailable): hand the reasons to the
+        // caller's warning channel — an import that produces NOTHING must still say why.
+        if (warnings.length) onWarnings?.(warnings)
+        return null
+      }
       if (!engineFailure && preview === null) {
         warnings = [...warnings, `[${FatiaoErrorCode.OFFICE_UNSUPPORTED}] 无法解析该 Office 文件，已按原文件保留`]
       }
-      const card = stampedFileCardOrNull(relFromCwd, sessionId, artifactId, preview, signal, sessionCwd)
-      if (!card) return null
       if (engineFailure) return { ...card, warnings: [`[${engineFailure.code}] ${engineFailure.message}`] }
       return warnings.length ? { ...card, warnings } : card
     }
@@ -812,7 +902,20 @@ export async function importSessionCwdFile(opts: {
     opts.signal?.throwIfAborted?.()
     const isOffice = isOfficeExt(extLocal)
     if (isOffice) tOfficeStart = performance.now()
-    const built = await buildImportedContent(abs, extLocal, relKey, opts.sessionId, cwd, probeId, opts.signal, !!opts.preferFile)
+    const built = await buildImportedContent(
+      abs,
+      extLocal,
+      relKey,
+      opts.sessionId,
+      cwd,
+      probeId,
+      opts.signal,
+      !!opts.preferFile,
+      (w) => {
+        console.warn(`[importSessionCwdFile] ${relKey}: ${w.join(' | ')}`)
+        try { opts.onWarnings?.(w) } catch { /* fail-open */ }
+      },
+    )
     tParseDone = performance.now()
     if (!built) { emit({ reason: 'build_null' }); return null }
     format = built.format
@@ -971,7 +1074,10 @@ export async function importSessionCwdFile(opts: {
         emit({ reason: 'schema_fallback_null' })
         return null
       }
-      const shrinkWarning = `[${FatiaoErrorCode.ARTIFACT_OUTPUT_TOO_LARGE}] 内容超出产物格式上限，已降级为文件卡（原件已保留）：${detail}`
+      const overCap = overCapOf(doc.content)
+      const shrinkWarning = overCap !== null
+        ? overCapWarning(overCap)
+        : `[${FatiaoErrorCode.ARTIFACT_OUTPUT_TOO_LARGE}] 内容超出产物格式上限，已降级为文件卡（原件已保留）：${detail}`
       console.warn(`[importSessionCwdFile] ${relKey}: ${shrinkWarning}`)
       emit({ warnings: [shrinkWarning] })
       try { opts.onWarnings?.([shrinkWarning]) } catch { /* fail-open */ }

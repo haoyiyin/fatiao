@@ -5,8 +5,8 @@ import { parseStylesXml, resolveCellStyle } from './sheetStyles'
 import { decodeXmlCharRefs } from './xmlCharRefs'
 
 // ponytail: minimal OOXML sheet parser — jszip + regex for the sheet part, real XML DOM (linkedom) for xl/styles.xml, no exceljs.
-// Drawings/charts/defaultColWidth ignored; hidden sheets are carried as SheetTab.hidden (workbook.xml <sheet state>). Merged cells are parsed (display-only, no authoring/unmerge; outer border beyond the merged area not specially rendered) via XML DOM on the sheet part; widths/heights via regex; styling via sheetStyles.ts.
-// Upgrade when needing >64 cols or hidden/defaultColWidth handling.
+// Drawings/charts/defaultColWidth ignored; hidden sheets are carried as SheetTab.hidden (workbook.xml <sheet state>) and hidden rows/cols as SheetTab.hiddenRows/hiddenCols (<row|<col hidden>); classic cell comments (xl/comments*.xml) are read into SheetCell.comment. Merged cells are parsed (display-only, no authoring/unmerge; outer border beyond the merged area not specially rendered) via XML DOM on the sheet part; widths/heights via regex; styling via sheetStyles.ts.
+// Upgrade when needing defaultColWidth handling or threaded comments.
 
 async function loadZip(abs: string, signal?: AbortSignal): Promise<import('jszip')> {
   signal?.throwIfAborted?.()
@@ -32,11 +32,42 @@ async function loadZip(abs: string, signal?: AbortSignal): Promise<import('jszip
   })
 }
 
+// XML 1.0 forbids most C0 controls outright; producers still smuggle them in as numeric char refs
+// (`<t>ctrl&#1;chars</t>`), and a control char that reaches the model either kills the next
+// XML write or comes back shorter. Tab/LF/CR stay (they are legal and meaningful in a cell).
+const XML_INVALID_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g
+function stripXmlInvalid(s: string): string {
+  return s.replace(XML_INVALID_CHARS, '')
+}
+
 // ponytail: shared decoder — decodeXmlCharRefs (xmlCharRefs.ts) fixes non-BMP numeric char refs
 // (String.fromCharCode truncated &#128421; -> U+F5A5). Keep xmlDecode as a thin alias so the
-// many call sites below stay stable.
+// many call sites below stay stable. Every decoded string is also stripped of XML-illegal C0
+// controls, so the fix covers shared strings, inline strings, formulas, error text and sheet names
+// in one place (B7).
 function xmlDecode(s: string): string {
-  return decodeXmlCharRefs(s)
+  return stripXmlInvalid(decodeXmlCharRefs(s))
+}
+
+// Spreadsheet injection (CSV/DDE formula injection): a formula that makes Excel/Sheets launch a
+// program, phone home, or render an attacker URL. The cell is still imported (the formula text is
+// the user's data), but it is marked `dangerous` and the xlsx writer emits it as inert text.
+const DANGEROUS_FORMULA: RegExp[] = [
+  // classic DDE: =cmd|'/c calc'!A0 / =dde|… / =ddeauto|… / =exec|…
+  /(?:^|[^A-Za-z0-9_])(?:cmd|dde|ddeauto|exec)\s*\|/i,
+  // a pipe followed by a quoted argument — the DDE argument shape, even behind a spoofed name
+  /\|[\s\S]*["']/,
+  /^HYPERLINK\s*\(/i,
+  /^WEBSERVICE\s*\(/i,
+  /^IMPORT(?:DATA|XML|HTML|RANGE|FEED)\s*\(/i,
+  /^RTD\s*\(/i,
+]
+function isDangerousFormula(bare: string): boolean {
+  const f = bare.replace(/^=+/, '')
+  return DANGEROUS_FORMULA.some((re) => re.test(f))
+}
+function isHiddenAttr(attrs: string): boolean {
+  return /\shidden\s*=\s*"(?:1|true)"/.test(attrs)
 }
 
 function colToIndex(col: string): number {
@@ -215,8 +246,11 @@ async function parseFrozenPanes(sheetXml: string): Promise<{ frozenCols: number;
   }
 }
 
-function parseColWidths(sheetXml: string): Record<number, number> | undefined {
+// <col> carries BOTH width and visibility (`hidden="1"`), and a hidden column may have no width
+// attribute at all — so width is optional here (unlike the old width-only pass).
+function parseCols(sheetXml: string): { colWidths?: Record<number, number>; hiddenCols?: number[] } {
   const out: Record<number, number> = {}
+  const hidden: number[] = []
   const re = /<col\b[^>]*\/>/g
   let m: RegExpExecArray | null
   // also handle non-self-closing <col ...>
@@ -233,30 +267,96 @@ function parseColWidths(sheetXml: string): Record<number, number> | undefined {
     const minS = /min="([^"]*)"/.exec(tag)?.[1]
     const maxS = /max="([^"]*)"/.exec(tag)?.[1]
     const wS = /width="([^"]*)"/.exec(tag)?.[1]
-    if (minS == null || maxS == null || wS == null) continue
+    if (minS == null || maxS == null) continue
     const min = parseInt(minS, 10)
     const max = parseInt(maxS, 10)
-    const wRaw = parseFloat(wS)
-    if (!Number.isFinite(min) || !Number.isFinite(max) || Number.isNaN(wRaw)) continue
-    const w = clampWidth(wRaw)
-    if (w == null) continue
-    // ponytail: hidden/BestFit/customWidth ignored beyond width preservation; upgrade when column visibility needed.
+    if (!Number.isFinite(min) || !Number.isFinite(max)) continue
+    const w = wS != null ? clampWidth(parseFloat(wS)) : null
+    const isHidden = isHiddenAttr(tag)
+    if (w == null && !isHidden) continue
+    // ponytail: BestFit/customWidth are ignored beyond width preservation.
     for (let c = min; c <= max; c++) {
       const idx = c - 1 // 1-based inclusive -> 0-based
       if (idx < 0 || idx >= SHEET_MAX_COLS) continue // cap: SHEET_MAX_COLS
-      out[idx] = w
+      if (w != null) out[idx] = w
+      if (isHidden) hidden.push(idx)
     }
   }
-  return Object.keys(out).length > 0 ? out : undefined
+  return {
+    ...(Object.keys(out).length > 0 ? { colWidths: out } : {}),
+    ...(hidden.length > 0 ? { hiddenCols: hidden.sort((a, b) => a - b) } : {}),
+  }
 }
 
-function parseSheetCells(
-  sheetXml: string,
-  sharedStrings: string[],
-  styles?: SheetStyles,
-): { cells: SheetCell[]; maxRow: number; maxCol: number; colWidths?: Record<number, number>; rowHeights?: Record<number, number> } {
-  const colWidths = parseColWidths(sheetXml)
+// ── classic cell comments (xl/comments*.xml) ─────────────────────────────────────────────────
+// Shape: <comments><authors><author>…</author></authors><commentList><comment ref="A5"
+// authorId="0"><text><t>…</t></text></comment></commentList></comments>. Rich-text comments carry
+// several <t> — concatenated. Threaded comments (xl/threadedComments) are NOT read.
+// `<t>` and `<text>` both start with "<t" — the tag name must be exact (`<t>` / `<t xml:space=…>`).
+const COMMENT_T_RE = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g
+async function parseCommentsXml(xml: string): Promise<Map<string, { author?: string; text: string }>> {
+  const authors: string[] = []
+  {
+    const re = /<author\b[^>]*>([\s\S]*?)<\/author>/g
+    let m: RegExpExecArray | null
+    while ((m = re.exec(xml))) authors.push(xmlDecode(m[1]))
+  }
+  const out = new Map<string, { author?: string; text: string }>()
+  const re = /<comment\b([^>]*)>([\s\S]*?)<\/comment>/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(xml))) {
+    const attrs = m[1]
+    const ref = /\bref="([^"]*)"/.exec(attrs)?.[1]
+    if (!ref) continue
+    const authorIdS = /\bauthorId="([^"]*)"/.exec(attrs)?.[1]
+    const authorId = authorIdS != null ? parseInt(authorIdS, 10) : Number.NaN
+    const author = Number.isFinite(authorId) ? authors[authorId] : undefined
+    let text = ''
+    COMMENT_T_RE.lastIndex = 0
+    let tm: RegExpExecArray | null
+    while ((tm = COMMENT_T_RE.exec(m[2]))) text += xmlDecode(tm[1])
+    out.set(ref.trim().toUpperCase(), { ...(author ? { author } : {}), text })
+  }
+  return out
+}
+
+function relsPathForPart(part: string): string {
+  const slash = part.lastIndexOf('/')
+  const dir = slash >= 0 ? part.slice(0, slash) : ''
+  const base = slash >= 0 ? part.slice(slash + 1) : part
+  return `${dir ? dir + '/' : ''}_rels/${base}.rels`
+}
+
+/** Resolve a relationship Target against the part that declares it ('/xl/x' is package-absolute). */
+function resolveRelTarget(fromPart: string, target: string): string {
+  const t = target.trim()
+  if (t.startsWith('/')) return t.slice(1)
+  const slash = fromPart.lastIndexOf('/')
+  const dir = slash >= 0 ? fromPart.slice(0, slash) : ''
+  const segs = (dir ? dir.split('/') : []).concat(t.split('/'))
+  const out: string[] = []
+  for (const s of segs) {
+    if (s === '' || s === '.') continue
+    if (s === '..') out.pop()
+    else out.push(s)
+  }
+  return out.join('/')
+}
+
+type ParsedSheetCells = {
+  cells: SheetCell[]
+  maxRow: number
+  maxCol: number
+  colWidths?: Record<number, number>
+  rowHeights?: Record<number, number>
+  hiddenRows?: number[]
+  hiddenCols?: number[]
+}
+
+function parseSheetCells(sheetXml: string, sharedStrings: string[], styles?: SheetStyles): ParsedSheetCells {
+  const { colWidths, hiddenCols } = parseCols(sheetXml)
   const rowHeights: Record<number, number> = {}
+  const hiddenRows: number[] = []
   const cells: SheetCell[] = []
   let maxRow = 0
   let maxCol = 0
@@ -291,6 +391,7 @@ function parseSheetCells(
         const h = clampHeight(hRaw)
         if (h != null) rowHeights[rowNumber] = h
       }
+      if (isHiddenAttr(rowAttrs)) hiddenRows.push(rowNumber)
     }
 
     // parse cells inside row
@@ -441,6 +542,10 @@ function parseSheetCells(
       const ref = refAttr ?? `${colLetter(col)}${row + 1}`
       const cell: SheetCell = formula != null ? { ref, row, col, value, formula } : { ref, row, col, value }
       if (style) cell.style = style
+      if (formula != null && isDangerousFormula(formula)) {
+        cell.dangerous = true
+        console.warn(`[sheet] formula injection defused on export: ${ref} ${formula.slice(0, 80)}`)
+      }
       cells.push(cell)
       if (!hasAny) {
         hasAny = true
@@ -455,15 +560,11 @@ function parseSheetCells(
     // handle self-closing <c .../> inside row with no inner — no value, skip
   }
 
-  if (!hasAny) {
-    const empty: { cells: SheetCell[]; maxRow: number; maxCol: number; colWidths?: Record<number, number>; rowHeights?: Record<number, number> } = { cells: [], maxRow: 0, maxCol: 0 }
-    if (colWidths) empty.colWidths = colWidths
-    if (Object.keys(rowHeights).length) empty.rowHeights = rowHeights
-    return empty
-  }
-  const out: { cells: SheetCell[]; maxRow: number; maxCol: number; colWidths?: Record<number, number>; rowHeights?: Record<number, number> } = { cells, maxRow, maxCol }
+  const out: ParsedSheetCells = hasAny ? { cells, maxRow, maxCol } : { cells: [], maxRow: 0, maxCol: 0 }
   if (colWidths) out.colWidths = colWidths
   if (Object.keys(rowHeights).length) out.rowHeights = rowHeights
+  if (hiddenCols) out.hiddenCols = hiddenCols
+  if (hiddenRows.length) out.hiddenRows = hiddenRows.sort((a, b) => a - b)
   return out
 }
 
@@ -536,7 +637,33 @@ export async function parseSheet(abs: string, signal?: AbortSignal): Promise<She
         tabs.push({ name: info.name, cells: [], maxRow: 0, maxCol: 0, ...(info.hidden ? { hidden: true } : {}) })
         continue
       }
-      const { cells, maxRow, maxCol, colWidths, rowHeights } = parseSheetCells(sheetXml, sharedStrings, styles)
+      const { cells, maxRow, maxCol, colWidths, rowHeights, hiddenRows, hiddenCols } = parseSheetCells(sheetXml, sharedStrings, styles)
+      // classic comments: the sheet's own rels point at the comments part (targets may be
+      // package-absolute '/xl/…' or relative '../comments1.xml'); the conventional filename is the
+      // fallback for workbooks that omit the relationship (some producers do).
+      let comments: Map<string, { author?: string; text: string }> | null = null
+      {
+        let commentsPart: string | null = null
+        const relsFile = zip.file(relsPathForPart(sheetPath))
+        if (relsFile) {
+          const relsXml = await relsFile.async('string')
+          const re = /<Relationship\b[^>]*\/>/g
+          let rm: RegExpExecArray | null
+          while ((rm = re.exec(relsXml))) {
+            const tag = rm[0]
+            if (!/\/comments"/.test(tag)) continue
+            const target = /Target="([^"]*)"/.exec(tag)?.[1]
+            if (target) commentsPart = resolveRelTarget(sheetPath, target)
+            if (commentsPart) break
+          }
+        }
+        if (!commentsPart) {
+          const guess = `xl/comments${i + 1}.xml`
+          if (zip.file(guess)) commentsPart = guess
+        }
+        const cf = commentsPart ? zip.file(commentsPart) : null
+        if (cf) comments = await parseCommentsXml(await cf.async('string'))
+      }
       const merges = await parseMergeCells(sheetXml)
       const frozen = await parseFrozenPanes(sheetXml)
       // cap already applied per-cell; maxRow/Col already within caps except need clamp
@@ -547,6 +674,17 @@ export async function parseSheet(abs: string, signal?: AbortSignal): Promise<She
       if (colWidths) tab.colWidths = colWidths
       if (rowHeights) tab.rowHeights = rowHeights
       if (merges) (tab as SheetTab & { merges?: SheetMerge[] }).merges = merges
+      // ponytail: a comment on an EMPTY cell is dropped (the sheet part has no <c> for it, and
+      // inventing a cell would move this tab's maxRow/maxCol); upgrade when notes on blank cells
+      // matter more than the used-range shape.
+      if (comments && comments.size > 0) {
+        for (const c of cells) {
+          const note = comments.get(c.ref.toUpperCase())
+          if (note) c.comment = note
+        }
+      }
+      if (hiddenRows) (tab as SheetTab & { hiddenRows?: number[] }).hiddenRows = hiddenRows
+      if (hiddenCols) (tab as SheetTab & { hiddenCols?: number[] }).hiddenCols = hiddenCols
       if (frozen) {
         tab.frozenCols = frozen.frozenCols
         tab.frozenRows = frozen.frozenRows

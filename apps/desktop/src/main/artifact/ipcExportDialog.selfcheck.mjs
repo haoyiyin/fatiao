@@ -189,6 +189,80 @@ const OPTIONS = { title: '导出产物', defaultPath: 'x.md', filters: [{ name: 
   assert(none.degraded === undefined && none.requestedExt === undefined, 'd: no requested ext -> no marker')
 }
 
+// (e)/(f) M24: a dialog whose underlying `showSaveDialog` never settles (window still ALIVE) used to
+// pin its record in `pendingExportDialogs` forever -> every later export answered `superseded`
+// (`导出已取消：该窗口已有导出对话框。`) until the app was restarted. A record older than
+// EXPORT_DIALOG_STALE_MS is treated as leaked: dropped + diagnosed, and the new request proceeds.
+if (typeof mod.__testAgeExportDialog !== 'function' || typeof mod.resolveExportDialogStaleMs !== 'function') {
+  assert(false, 'e/f: stale-dialog seam missing from ipc.ts (__testAgeExportDialog / resolveExportDialogStaleMs)')
+} else {
+  const { __testAgeExportDialog, resolveExportDialogStaleMs, EXPORT_DIALOG_STALE_MS } = mod
+
+  // (e) leaked (never-settling) dialog must age out
+  {
+    const win = new FakeWindow()
+    const { deps, calls, diag, resolvers } = makeDeps()
+    const first = runExportSaveDialog(win, OPTIONS, deps)
+    await tick()
+    assert(resolvers.length === 1, 'e: first dialog opened')
+
+    // fresh record keeps rule 2 intact — the fix must not weaken one-per-window
+    const busyOut = await settleWithin(runExportSaveDialog(win, OPTIONS, deps), 2000)
+    assert(isError(busyOut) && busyOut.reason === 'superseded', 'e: fresh record still supersedes')
+
+    // leak: the panel never answers, the window stays alive -> age the record past the threshold
+    __testAgeExportDialog(win, EXPORT_DIALOG_STALE_MS + 1)
+    let firstSettled = false
+    first.then(() => { firstSettled = true })
+    const third = runExportSaveDialog(win, OPTIONS, deps)
+    await tick()
+    assert(resolvers.length === 2, 'e: stale record dropped -> a new panel is opened')
+    assert(calls.length === 2, 'e: stale drop re-enters the dialog path (no superseded)')
+    assert(diag.some((d) => d.phase === 'artifact.export_dialog_stale_dropped'), 'e: stale drop is diagnosed')
+    assert(diag.some((d) => d.phase === 'artifact.export_dialog_stale_dropped' && d.staleMs === EXPORT_DIALOG_STALE_MS),
+      'e: stale diag carries the threshold')
+    // the stale record must NOT cancel/answer the panel the user may still be looking at
+    assert(firstSettled === false, 'e: stale drop leaves the user-open first dialog untouched')
+
+    // the dropped record's own settle must not clobber the new record (identity-scoped clear)
+    const fourthOut = await settleWithin(runExportSaveDialog(win, OPTIONS, deps), 2000)
+    assert(isError(fourthOut) && fourthOut.reason === 'superseded', 'e: new record stays authoritative')
+
+    resolvers[0]({ canceled: true })
+    const firstOut = await settleWithin(first, 2000)
+    assert(firstOut.kind === 'ok' && firstOut.canceled === true, 'e: first dialog still settles normally when answered late')
+    resolvers[1]({ canceled: false, filePath: '/tmp/third.md' })
+    const thirdOut = await settleWithin(third, 2000)
+    assert(thirdOut.kind === 'ok' && thirdOut.filePath === '/tmp/third.md', 'e: third export gets its own answer')
+  }
+
+  // (f) underlying showSaveDialog rejects while the window lives -> record cleared, no leak
+  {
+    const win = new FakeWindow()
+    const calls = []
+    const diag = []
+    const deps = {
+      dataRoot: '/tmp/fatiao-test-dataroot',
+      appendDiag: (_dr, entry) => diag.push(entry),
+      showSaveDialog: (_w, options) => { calls.push(options); return Promise.reject(new Error('dialog boom')) },
+    }
+    const out = await settleWithin(runExportSaveDialog(win, OPTIONS, deps), 2000)
+    assert(isError(out) && out.reason === 'dialog-error', 'f: rejected dialog settles as dialog-error')
+    const second = await settleWithin(runExportSaveDialog(win, OPTIONS, deps), 2000)
+    assert(calls.length === 2, 'f: record cleared after rejection (second request opens its own dialog)')
+    assert(isError(second) && second.reason === 'dialog-error', 'f: second request is not superseded')
+  }
+
+  // (g) threshold resolution: default 120000, env override, garbage falls back
+  assert(EXPORT_DIALOG_STALE_MS === 120000, 'g: default stale threshold is 120000ms')
+  assert(resolveExportDialogStaleMs({}) === 120000, 'g: unset env -> default')
+  assert(resolveExportDialogStaleMs({ FATIAO_EXPORT_DIALOG_STALE_MS: '5000' }) === 5000, 'g: env override honoured')
+  assert(resolveExportDialogStaleMs({ FATIAO_EXPORT_DIALOG_STALE_MS: '5000.5' }) === 120000, 'g: fractional -> default')
+  assert(resolveExportDialogStaleMs({ FATIAO_EXPORT_DIALOG_STALE_MS: '-1' }) === 120000, 'g: negative -> default')
+  assert(resolveExportDialogStaleMs({ FATIAO_EXPORT_DIALOG_STALE_MS: '0' }) === 0, 'g: 0 disables the stale drop (old behaviour)')
+  assert(resolveExportDialogStaleMs({ FATIAO_EXPORT_DIALOG_STALE_MS: '1e12' }) === 2147483647, 'g: oversized clamped to MAX_TIMER_MS')
+}
+
 // source guards: both production call sites use the shared helper (logic not forked), and the
 // old unbounded `await dialog.showSaveDialog(win` call sites are gone.
 {

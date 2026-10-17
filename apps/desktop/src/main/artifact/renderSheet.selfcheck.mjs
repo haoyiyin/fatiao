@@ -20,6 +20,8 @@ const sharedIndex =
   ].find((p) => existsSync(p)) ?? ''
 const jiti = createJiti(here, sharedIndex ? { alias: { '@fatiao/shared': sharedIndex } } : undefined)
 const { renderSheet, renderSheetTab } = await jiti.import('./renderSheet.ts')
+const { collectDegradations } = await jiti.import('./exportFormats.ts')
+const { SHEET_MAX_COLS } = await jiti.import('./officeHtmlSanitize.ts')
 
 let parseSheet = null
 try {
@@ -230,6 +232,153 @@ function countTag(html, tag) {
 // extra: renderSheetTab exported
 {
   assert(typeof renderSheetTab === 'function', 'extra renderSheetTab exported')
+}
+
+// ══ Lane B (xlsx fidelity & safety) ═══════════════════════════════════════════════════════════════
+// The wave's fixtures live outside the repo (read-only); when absent the same SHAPES are built in
+// memory so these gates never silently skip.
+const QA_FX = '/home/user/ff-e2e/qa14/fx'
+const QA_FX2 = '/home/user/ff-e2e/qa14/fx2'
+
+function wideModel() {
+  const p = join(QA_FX2, 'wide80.xlsx')
+  if (existsSync(p) && parseSheet) {
+    const m = parseSheet(p)
+    // parseSheet is async-only — fall through to the built model for this sync helper.
+    void m
+  }
+  const cells = []
+  for (let c = 0; c < 80; c++) {
+    cells.push({ ref: `${colName(c)}1`, row: 0, col: c, value: { t: 's', v: `c${c + 1}` } })
+    cells.push({ ref: `${colName(c)}2`, row: 1, col: c, value: { t: 'n', v: c + 1 } })
+  }
+  return { version: 1, sheets: [{ name: 'Wide', cells, maxRow: 1, maxCol: 79 }] }
+}
+
+function colName(i) {
+  let n = i
+  let s = ''
+  do {
+    s = String.fromCharCode(65 + (n % 26)) + s
+    n = Math.floor(n / 26) - 1
+  } while (n >= 0)
+  return s
+}
+
+async function wideModelAsync() {
+  const p = join(QA_FX2, 'wide80.xlsx')
+  if (existsSync(p) && parseSheet) {
+    const m = await parseSheet(p)
+    if (m && m.sheets.length > 0) return m
+  }
+  return wideModel()
+}
+
+async function layoutModelAsync() {
+  const p = join(QA_FX, 'layout.xlsx')
+  if (existsSync(p) && parseSheet) {
+    const m = await parseSheet(p)
+    if (m && m.sheets.length >= 4) return m
+  }
+  return {
+    version: 1,
+    sheets: [
+      {
+        name: 'Layout',
+        maxRow: 6,
+        maxCol: 3,
+        colWidths: { 0: 30, 3: 13 },
+        hiddenCols: [3],
+        hiddenRows: [5],
+        merges: [{ r1: 0, c1: 0, r2: 0, c2: 2 }],
+        cells: [
+          { ref: 'A1', row: 0, col: 0, value: { t: 's', v: 'Merged title (A1:C1)' } },
+          { ref: 'D1', row: 0, col: 3, value: { t: 's', v: 'hidden column value' } },
+          { ref: 'A2', row: 1, col: 0, value: { t: 's', v: 'A2' } },
+          { ref: 'A6', row: 5, col: 0, value: { t: 's', v: 'hidden row value' } },
+          { ref: 'A7', row: 6, col: 0, value: { t: 's', v: 'after hidden row' } },
+        ],
+      },
+      { name: 'ColFreeze', maxRow: 4, maxCol: 0, cells: [{ ref: 'A5', row: 4, col: 0, value: { t: 's', v: 'comment target' } }] },
+      { name: 'Protected', maxRow: 0, maxCol: 0, cells: [{ ref: 'A1', row: 0, col: 0, value: { t: 's', v: 'protected cell value' } }] },
+      { name: 'VeryHidden', hidden: true, maxRow: 0, maxCol: 0, cells: [{ ref: 'A1', row: 0, col: 0, value: { t: 's', v: 'very hidden content' } }] },
+    ],
+  }
+}
+
+// B2r. Hide Rows/Columns are NOT printed (Excel's own print output): their cells never reach the grid.
+{
+  const model = {
+    version: 1,
+    sheets: [{
+      name: 'S1',
+      maxRow: 2, maxCol: 2,
+      hiddenRows: [1],
+      hiddenCols: [1],
+      cells: [
+        { ref: 'A1', row: 0, col: 0, value: { t: 's', v: 'keep-a' } },
+        { ref: 'B1', row: 0, col: 1, value: { t: 's', v: 'hidden col text' } },
+        { ref: 'C1', row: 0, col: 2, value: { t: 's', v: 'keep-c' } },
+        { ref: 'A2', row: 1, col: 0, value: { t: 's', v: 'hidden row text' } },
+        { ref: 'A3', row: 2, col: 0, value: { t: 's', v: 'keep-row3' } },
+      ],
+    }],
+  }
+  const html = renderSheet(model)
+  assert(!html.includes('hidden col text'), 'B2r hidden column cell not rendered')
+  assert(!html.includes('hidden row text'), 'B2r hidden row cell not rendered')
+  assert(html.includes('keep-a') && html.includes('keep-c') && html.includes('keep-row3'), 'B2r visible cells still rendered')
+  assert(!html.includes('data-bp-col="1"'), 'B2r hidden column produces no cell at that index')
+}
+
+// B2r (real workbook): layout.xlsx D column / row 6 are hidden in Excel.
+{
+  const model = await layoutModelAsync()
+  const html = renderSheet(model)
+  assert(!html.includes('hidden column value'), 'B2r layout.xlsx: hidden D column value absent from the print HTML')
+  assert(!html.includes('hidden row value'), 'B2r layout.xlsx: hidden row value absent from the print HTML')
+  assert(html.includes('after hidden row'), 'B2r layout.xlsx: visible row after the hidden one still printed')
+}
+
+// B3. A wide sheet keeps EVERY column (no 64-column truncation) and declares the auto-layout +
+// shrunk type that let it fit the page instead of running off the right edge.
+{
+  const model = await wideModelAsync()
+  assert(model.sheets[0].maxCol >= 79, `B3 fixture/model has 80 columns (got maxCol ${model.sheets[0].maxCol})`)
+  const html = renderSheet(model)
+  const cols = [...html.matchAll(/data-bp-col="(\d+)"/g)].map((m) => Number(m[1]))
+  assert(cols.length > 0, 'B3 body cells carry data-bp-col')
+  const maxCol = Math.max(...cols)
+  assert(maxCol === 79, `B3 all 80 columns rendered (max data-bp-col = ${maxCol})`)
+  assert(new Set(cols).size === 80, `B3 every column index present (got ${new Set(cols).size} distinct)`)
+  assert(html.includes('c80') && html.includes('>80<'), 'B3 first and last column values both printed')
+  assert(html.includes('table-layout:auto'), 'B3 table uses table-layout:auto (columns size to content, nothing clipped)')
+  assert(/<table class="bp-sheet" style="font-size:8px">/.test(html), 'B3 wide sheet shrinks the type')
+  // the cap tracks the parser (SHEET_MAX_COLS = 256), not the old preview-only 64
+  const over = { version: 1, sheets: [{ name: 'Wide', maxRow: 0, maxCol: SHEET_MAX_COLS + 44, cells: Array.from({ length: SHEET_MAX_COLS + 44 }, (_, c) => ({ ref: `${colName(c)}1`, row: 0, col: c, value: { t: 'n', v: c } })) }] }
+  const overCols = [...renderSheet(over).matchAll(/data-bp-col="(\d+)"/g)].map((m) => Number(m[1]))
+  assert(overCols.length === SHEET_MAX_COLS && Math.max(...overCols) === SHEET_MAX_COLS - 1, `B3 cap is ${SHEET_MAX_COLS} cols, not 64 (got ${overCols.length})`)
+}
+
+// B4. Every visible worksheet, each on its own page with its name; hidden sheets are skipped AND
+// reported as a render degradation (never a silent drop).
+{
+  const model = await layoutModelAsync()
+  const { result: html, degradations } = await collectDegradations(async () => renderSheet(model))
+  assert(html.includes('>Layout<') && html.includes('>ColFreeze<') && html.includes('>Protected<'), 'B4 all three visible sheet names printed')
+  assert(!html.includes('VeryHidden') && !html.includes('very hidden content'), 'B4 the veryHidden sheet is not printed')
+  assert(html.includes('Merged title (A1:C1)') && html.includes('comment target') && html.includes('protected cell value'), 'B4 every visible sheet\'s cells printed')
+  assert(countTag(html, 'h2') === 3, `B4 one heading per visible sheet (got ${countTag(html, 'h2')})`)
+  assert((html.match(/break-before:page/g) || []).length === 2, 'B4 each sheet after the first breaks onto a new page')
+  assert(html.includes('class="bp-sheet-name"'), 'B4 headings carry bp-sheet-name')
+  assert(
+    degradations.some((d) => d.kind === 'engine' && d.count === 1),
+    `B4 the skipped hidden sheet is counted as a degradation (got ${JSON.stringify(degradations)})`,
+  )
+
+  // single-sheet regression: byte-identical shape (no heading, no page rules)
+  const one = renderSheet({ version: 1, sheets: [{ name: 'Only', maxRow: 0, maxCol: 0, cells: [{ ref: 'A1', row: 0, col: 0, value: { t: 'n', v: 7 } }] }] })
+  assert(!one.includes('<h2 class="bp-sheet-name"') && !one.includes('break-before:page"'), 'B4 single sheet keeps the old output (no heading, no page break)')
 }
 
 console.log('renderSheet.selfcheck: all passed')

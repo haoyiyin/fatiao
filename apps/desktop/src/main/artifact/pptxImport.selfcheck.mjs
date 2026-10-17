@@ -133,6 +133,16 @@ const toolsSrc = readFileSync(join(here, 'tools.ts'), 'utf8')
   check('2 workspace branch text was located (non-empty slice)', parseOoxmlSrc.length > 200)
 }
 
+// ── QA14 real fixtures (read-only; absent on a clean machine → the synthesised cases still run) ──
+function fixturePath(name) {
+  for (const r of ['/home/user/ff-e2e/qa14/fx', '/tmp/qa14-fixfixtures']) {
+    const p = join(r, name)
+    if (existsSync(p)) return p
+  }
+  console.log('SKIP fixture: not found ' + name)
+  return null
+}
+
 // ── 3/4) real end-to-end through importSessionCwdFile ───────────────────────
 section('3) real end-to-end — .pptx import writes an open-slide page')
 
@@ -219,11 +229,17 @@ try {
   writeFileSync(src1, await makePptx('Hello Deck'))
   const meta1 = await importSessionCwdFile({ absPath: src1, sessionCwd, sessionId })
   check('3 import returns a card', meta1 !== null && !!meta1.id)
-  check('3 card format is file', meta1?.format === 'file', meta1?.format)
+  // QA14 M03/M20: a `.pptx` workspace import is a DECK card whose payload is the slides entry
+  // (`content.path`), and whose `name` is the user's file. The two assertions below used to pin the
+  // RETIRED behaviour (`format:'file'` + `name:'index.tsx'`) — i.e. they froze the very defect this
+  // wave removes (user sees a file card called index.tsx). Re-pointed, not weakened: same strength,
+  // now asserting the product contract.
+  check('3 card format is deck', meta1?.format === 'deck', meta1?.format)
 
   const art1 = meta1 ? await loadArtifact(meta1.id) : null
   check('3 artifact content is a file payload', art1?.content?.format === 'file', art1?.content?.format)
-  check('3 card path points at index.tsx', art1?.content?.name === 'index.tsx', art1?.content?.name)
+  check('3 card name is the source file, not index.tsx', art1?.content?.name === 'Synthesised Deck.pptx', art1?.content?.name)
+  check('3 card payload points at the slides entry', typeof art1?.content?.path === 'string' && /(^|\/)slides\/[^/]+\/index\.tsx$/.test(art1.content.path.replace(/\\/g, '/')), art1?.content?.path)
   check('3 card path is inside slides/', typeof art1?.content?.path === 'string' && art1.content.path.split(/[\\/]/).slice(-3, -2)[0] === 'slides', art1?.content?.path)
 
   const absIndex = art1 ? resolveArtifactPathForSession(art1.content.path, sessionId) : ''
@@ -312,6 +328,75 @@ try {
     // (chosen === sessionCwd) is exactly what rejects it.
     const wouldPickAncestor = outer
     neg('5 an always-hit root must be rejected by confinement', chosen === wouldPickAncestor)
+  }
+  // ── 6) lane C: speaker notes / chart degradation / 0-slide message ──────
+  section('6) C1 — speaker notes reach the generated page')
+  {
+    // Real QA14 fixture (read-only, may be absent on a clean machine); the synthesised deck below
+    // still covers the same code path.
+    const fixture = fixturePath('rich-deck.pptx')
+    if (fixture) {
+      const proj = join(root, 'c1-project')
+      mkdirSync(proj, { recursive: true })
+      await convertPptxToWorkspace(fixture, proj, { slideId: 'rich-deck' })
+      const tsx = readFileSync(join(proj, 'slides', 'rich-deck', 'index.tsx'), 'utf8')
+      const arr = /export const notes = (\[[^\n]*\])\n/.exec(tsx)
+      let notes = null
+      try { notes = arr ? JSON.parse(arr[1]) : null } catch { notes = null }
+      check('6 C1 rich-deck exports a notes array', Array.isArray(notes), tsx.slice(0, 200))
+      check('6 C1 notes has one entry per slide (6)', Array.isArray(notes) && notes.length === 6, JSON.stringify(notes))
+      check(
+        '6 C1 QA14 speaker note text is carried',
+        Array.isArray(notes) && notes.some((n) => typeof n === 'string' && n.includes('QA14 speaker notes: 讲者备注内容')),
+        JSON.stringify(notes),
+      )
+      check(
+        '6 C1 slides without a note stay empty strings (2 of 6 have notes)',
+        Array.isArray(notes) && notes.filter((n) => n === '').length === 4,
+        JSON.stringify(notes),
+      )
+    }
+  }
+
+  section('6b) C2 — chart downgrade is accounted as a degradation')
+  {
+    const { collectDegradations } = await import('../artifact/exportFormats.ts')
+    const fixture = fixturePath('rich-deck.pptx')
+    if (fixture) {
+      const proj = join(root, 'c2-chart')
+      mkdirSync(proj, { recursive: true })
+      const out = await collectDegradations(async () => convertPptxToWorkspace(fixture, proj, { slideId: 'chart-deck' }))
+      check('6b chart deck records a degradation', out.degradations.length > 0, JSON.stringify(out.degradations))
+      check(
+        '6b the chart degradation is classed (not a bogus kind)',
+        out.degradations.every((d) => ['fonts', 'media', 'raster', 'engine'].includes(d.kind)),
+        JSON.stringify(out.degradations),
+      )
+    }
+    // negative control so the assertion above is not vacuous: the chart-free synthesised deck records none
+    const plain = join(root, 'c2-plain')
+    mkdirSync(plain, { recursive: true })
+    const none = await collectDegradations(async () => convertPptxToWorkspace(src1, plain, { slideId: 'plain-deck' }))
+    check('6b chart-free deck records no degradation', none.degradations.length === 0, JSON.stringify(none.degradations))
+  }
+
+  section('6c) C3 — a 0-slide pptx says so instead of blaming a docx part')
+  {
+    const fixture = fixturePath('zero-slide.pptx')
+    if (fixture) {
+      let msg = ''
+      try {
+        await convertPptxToWorkspace(fixture, join(root, 'c3-zero'), { slideId: 'zero' })
+      } catch (e) {
+        msg = e instanceof Error ? e.message : String(e)
+      }
+      check('6c a 0-slide pptx is rejected', msg.length > 0, msg)
+      check('6c message names the real format (pptx)', /pptx/i.test(msg), msg)
+      // the defect: a 0-slide pptx reported a *docx* reason (`word/document.xml 缺失`). The message must
+      // say what is actually wrong (no readable slides), not merely "unreadable".
+      check('6c message says there are no readable slides', msg.includes('幻灯片'), msg)
+      check('6c message does not blame a word/ part', !/word\//.test(msg), msg)
+    }
   }
 } finally {
   rmSync(root, { recursive: true, force: true })

@@ -79,6 +79,9 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
   // When present it is the card face; it has no HTML/deck source of its own.
   const [thumbImgSrc, setThumbImgSrc] = useState<string | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
+  // A deck artifact (pptx → slides workspace) takes the 1920x1080 slide surface even though its
+  // payload is a `file` record pointing at the project entry — the format is the card's identity.
+  const isDeckArtifact = artifact.format === 'deck'
 
   useEffect(() => {
     let cancelled = false
@@ -153,19 +156,19 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
         setThumbImgSrc(inlineThumb)
         return
       }
-      // B1: slides-project entries must never paint source as the card face. No thumb
-      // yet → skeleton. `previewText` of index.tsx is TSX; feeding it to docCardThumbHtml
-      // is the code-on-card bug. Check BOTH path fields — deck cards keep a "*.pptx"
+      // B1: slides-project entries must never paint source as the card face. A deck card ships a
+      // first-slide preview html (import writes it) → that IS the face; without one the card stays
+      // a skeleton until the stacked PNG lands. Check BOTH path fields — deck cards keep a "*.pptx"
       // sourcePath while content.path holds the entry. Keep sourcePath for the title.
       if (pathFields.some((p) => isSlidesEntryPath(p))) {
-        setHtmlSource({ html: '', kind: 'doc', sourcePath })
+        setHtmlSource({ html: isDeckArtifact ? htmlThumbText(v.content) : '', kind: 'deck', sourcePath })
         return
       }
       // Face selection is driven by the payload's real shape, not "whichever builder
       // returns first": deck/HTML keep the 1920x1080 slide surface, every document-like
       // family (markdown, word, sheet, spreadsheet, DocModel, text/code) takes the
       // 640x360 readable surface via docCardThumbHtml.
-      const deckClass = c.type === 'html' || c.type === 'deck'
+      const deckClass = isDeckArtifact || c.type === 'html' || c.type === 'deck'
       const html = deckClass
         ? htmlThumbText(v.content) || deckCardThumbHtml(v.content)
         : docCardThumbHtml(v.content)

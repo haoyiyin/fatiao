@@ -58,28 +58,38 @@ function formatRun(text: string, bold: boolean, italic: boolean, strike: boolean
   let t = text
   // escape markdown special chars inside code?
   if (code) return `\`${t.replace(/`/g, '\\`')}\``
+  // A delimiter only opens/closes when it hugs the text, so boundary whitespace moves outside:
+  // `<w:t>Bold </w:t>` bold must render as `**Bold** `, never `**Bold **` (the latter prints the
+  // markers literally and stops emphasising the following runs as well).
+  const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(t)
+  const lead = m ? m[1] : ''
+  const core = m ? m[2] : t
+  const trail = m ? m[3] : ''
+  if (core === '') return t
+  t = core
   if (bold && italic) t = `***${t}***`
   else if (bold) t = `**${t}**`
   else if (italic) t = `*${t}*`
   if (strike) t = `~~${t}~~`
   // underline dropped intentionally (no md equiv)
   void underline
-  return t
+  return lead + t + trail
 }
 
 function mdTable(rows: string[][]): string {
   if (rows.length === 0) return ''
   // escape pipe and normalize
   const esc = (s: string) => s.replace(/\|/g, '\\|').replace(/\n/g, ' ')
-  const header = rows[0] ?? []
+  // gridSpan / short rows: markdown needs one cell per logical column, so the width is the widest
+  // row and every other row is padded with empty cells (never truncated to the first row)
+  const width = rows.reduce((w, r) => Math.max(w, r.length), 0)
+  const cell = (r: string[], idx: number) => esc(r[idx] ?? '')
   const lines: string[] = []
-  lines.push(`| ${header.map(esc).join(' | ')} |`)
-  lines.push(`| ${header.map(() => '---').join(' | ')} |`)
+  lines.push(`| ${Array.from({ length: width }, (_, i) => cell(rows[0], i)).join(' | ')} |`)
+  lines.push(`| ${Array.from({ length: width }, () => '---').join(' | ')} |`)
   for (let i = 1; i < rows.length; i++) {
     const r = rows[i]
-    // pad to header width
-    const padded = header.map((_, idx) => esc(r[idx] ?? ''))
-    lines.push(`| ${padded.join(' | ')} |`)
+    lines.push(`| ${Array.from({ length: width }, (_, idx) => cell(r, idx)).join(' | ')} |`)
   }
   return lines.join('\n')
 }
@@ -120,6 +130,8 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
 
     // rels for images
     const relMap = new Map<string, string>()
+    // header/footer parts are addressed only through the rels (their names are arbitrary)
+    const hfTargets: string[] = []
     const relsFile = (zip as unknown as { file: (n: string) => { async: (t: string) => Promise<string> } | null }).file('word/_rels/document.xml.rels')
     if (relsFile) {
       try {
@@ -131,6 +143,8 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
           const id = el.getAttribute('Id') ?? getAttr(el, 'Id')
           const target = el.getAttribute('Target') ?? getAttr(el, 'Target')
           if (id && target) relMap.set(id, target)
+          const type = el.getAttribute('Type') ?? getAttr(el, 'Type') ?? ''
+          if (target && /\/(?:header|footer)$/i.test(type)) hfTargets.push(target)
         }
       } catch {}
     }
@@ -267,6 +281,20 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
       return /number|ordered|编号/i.test(styleVal)
     }
 
+    // Depth of a list item: w:numPr/w:ilvl (level lives in w:val) or, for style-based lists, the
+    // trailing digit of ListBullet2 / ListNumber3. markdown nests by indentation, two spaces/level.
+    const listLevelFor = (numPr: Element | undefined, styleVal: string): number => {
+      const clampLvl = (n: number) => Math.min(8, Math.max(0, n))
+      if (numPr) {
+        const ilvlEl = numPr.getElementsByTagName('w:ilvl')[0] as unknown as Element | undefined
+        const raw = (ilvlEl ? getAttr(ilvlEl, 'val') ?? getAttr(ilvlEl, 'ilvl') : null) ?? '0'
+        const n = Number.parseInt(raw.trim(), 10)
+        return clampLvl(Number.isFinite(n) ? n : 0)
+      }
+      const m = /^(?:list\s*)?(?:bullet|number)\s*(\d)$/i.exec(styleVal.trim())
+      return m ? clampLvl(Number.parseInt(m[1], 10) - 1) : 0
+    }
+
     // collect word/media entries bytes map for inline
     const mediaBytes = new Map<string, { bytes: Buffer; ext: string }>()
     // enumerate files
@@ -290,6 +318,37 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
     let imagesSkipped = 0
     const warnings: string[] = []
     let droppedCount = 0
+
+    // A6: headers/footers live in their own parts, so the body walk never sees them and their loss
+    // would be silent. Report each non-empty part and count it as dropped.
+    {
+      const resolveWordTarget = (t: string): string => {
+        const out: string[] = []
+        for (const seg of ('word/' + t.replace(/\\/g, '/')).split('/')) {
+          if (seg === '' || seg === '.') continue
+          if (seg === '..') { out.pop(); continue }
+          out.push(seg)
+        }
+        return out.join('/')
+      }
+      let hfParts = 0
+      for (const target of hfTargets) {
+        const entry = (zip as unknown as { file: (n: string) => { async: (t: string) => Promise<string> } | null }).file(resolveWordTarget(target))
+        if (!entry) continue
+        try {
+          const partXml = await entry.async('string') as string
+          const partDoc = new DOMParser().parseFromString(partXml, 'text/xml') as unknown as Document
+          const tEls = partDoc.getElementsByTagName('w:t')
+          let text = ''
+          for (let i = 0; i < tEls.length; i++) text += (tEls[i] as unknown as Element).textContent ?? ''
+          if (text.trim() !== '') hfParts++
+        } catch {}
+      }
+      if (hfParts > 0) {
+        droppedCount += hfParts
+        warnings.push(`页眉/页脚 ${hfParts} 处未导入`)
+      }
+    }
 
     function resolveImageDataUri(embed: string): string | null {
       const target = relMap.get(embed)
@@ -356,20 +415,31 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
         const iEl = rPr.getElementsByTagName('w:i')[0] as unknown as Element | undefined
         if (iEl) { const v = getAttr(iEl, 'val') ?? iEl.getAttribute('w:val') ?? iEl.getAttribute('val'); if (v && (v === '0' || v.toLowerCase() === 'false')) italicOff = true }
       }
-      const tEls = node.getElementsByTagName('w:t')
-      if (tEls.length === 0) return
-      for (let ti = 0; ti < tEls.length; ti++) {
-        const tEl = tEls[ti] as unknown as Element
-        const raw = tEl.textContent ?? ''
-        if (raw === '') continue
-        sink.any = true
-        const fmtBold = bold && !boldOff
-        const fmtItalic = italic && !italicOff
-        // code inline: check rStyle val contains CodeChar?
-        const rStyle = rPr?.getElementsByTagName('w:rStyle')[0] as unknown as Element | undefined
-        const rStyleVal = rStyle ? (getAttr(rStyle, 'val') ?? '') : ''
-        const isInlineCode = rStyleVal.toLowerCase().includes('code') || codeRun && raw.includes('`')
-        sink.md.push(formatRun(raw, fmtBold, fmtItalic, strike, isInlineCode, false))
+      const fmtBold = bold && !boldOff
+      const fmtItalic = italic && !italicOff
+      // code inline: rStyle containing "code" (the vertAlign guess only counts when the text is
+      // backticked, otherwise sub/superscript runs would turn into code spans)
+      const rStyle = rPr?.getElementsByTagName('w:rStyle')[0] as unknown as Element | undefined
+      const rStyleVal = rStyle ? (getAttr(rStyle, 'val') ?? '') : ''
+      const codeStyle = rStyleVal.toLowerCase().includes('code')
+      // runs must be read child-by-child: w:br / w:tab are siblings of w:t and carry visible layout
+      for (const part of Array.from(node.children) as Element[]) {
+        const pn = localName(part)
+        if (pn === 't') {
+          const raw = part.textContent ?? ''
+          if (raw === '') continue
+          sink.any = true
+          sink.md.push(formatRun(raw, fmtBold, fmtItalic, strike, codeStyle || (codeRun && raw.includes('`')), false))
+          continue
+        }
+        // w:br = soft line break (w:type="page"/"column" are layout breaks, not text)
+        if (pn === 'br') {
+          const kind = (getAttr(part, 'type') ?? '').trim().toLowerCase()
+          if (kind === '' || kind === 'textwrapping') { sink.md.push('\n'); sink.any = true }
+          continue
+        }
+        // w:tab = literal tab; the table-cell path collapses it to a space
+        if (pn === 'tab') { sink.md.push('\t'); sink.any = true }
       }
     }
     const walkInline = (children: ArrayLike<Element>, sink: InlineSink) => {
@@ -410,7 +480,7 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
     if (!body) return { ok: true, content: '', warnings, droppedCount, droppedSheets: [], imagesInlined, imagesSkipped }
 
     const mdLines: string[] = []
-    let listBuffer: { ordered: boolean; lines: string[]; start: number; numId: string | null } | null = null
+    let listBuffer: { ordered: boolean; lines: Array<{ level: number; text: string }>; start: number; numId: string | null } | null = null
     // Set when a numbered run is cut by a w:numId="0" / w:numFmt="none" paragraph (Word keeps
     // counting through such paragraphs, so the next item of the SAME list shows 3., not 1.). The
     // next run of the matching numId resumes at `start`; any other content between drops it.
@@ -418,8 +488,9 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
     const flushList = (opts?: { keepContinuation?: boolean }) => {
       if (listBuffer) {
         for (let i = 0; i < listBuffer.lines.length; i++) {
+          const item = listBuffer.lines[i]
           const prefix = listBuffer.ordered ? `${listBuffer.start + i}. ` : '- '
-          mdLines.push(prefix + listBuffer.lines[i])
+          mdLines.push('  '.repeat(item.level) + prefix + item.text)
         }
         mdLines.push('') // blank line after list
         listBuffer = null
@@ -427,6 +498,54 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
       // Emitting anything other than the invisible interruption (a suppressed-numbering paragraph
       // or a blank one) ends the continuation for good.
       if (!opts?.keepContinuation) resumeNumbering = null
+    }
+
+    // A markdown table cannot contain another table, so a w:tbl nested inside a cell is emitted as
+    // its own table right after the outer one (recursively). Flattening it into the hosting cell
+    // instead would merge unrelated cells, and mdTable collapses newlines, so a flattened nested
+    // table would always collapse into a single cell anyway.
+    const renderTable = (tblEl: Element, out: string[]) => {
+      const rows: string[][] = []
+      const nestedTables: Element[] = []
+      for (const tr of Array.from(tblEl.children) as Element[]) {
+        if (localName(tr) !== 'tr') continue
+        const row: string[] = []
+        for (const tc of Array.from(tr.children) as Element[]) {
+          if (localName(tc) !== 'tc') continue
+          const tcPr = Array.from(tc.children).find(c => localName(c as Element) === 'tcPr') as Element | undefined
+          // w:gridSpan: this tc owns N logical columns (merged horizontally)
+          const gsEl = tcPr?.getElementsByTagName('w:gridSpan')[0] as unknown as Element | undefined
+          const spanRaw = gsEl ? getAttr(gsEl, 'val') : null
+          const span = Math.min(64, Math.max(1, Number.parseInt((spanRaw ?? '1').trim(), 10) || 1))
+          // w:vMerge without val (or val="continue") is the continuation of a vertical merge:
+          // the cell paints nothing, it only holds the row's grid slot
+          const vmEl = tcPr?.getElementsByTagName('w:vMerge')[0] as unknown as Element | undefined
+          const vmVal = (vmEl ? getAttr(vmEl, 'val') ?? '' : '').trim().toLowerCase()
+          const vMergeContinue = !!vmEl && vmVal !== 'restart'
+          // paragraphs are walked (not raw w:t) so w:tab / w:br inside a cell take the same inline
+          // path as body text; the whitespace collapse below turns them into one space. Nested
+          // tables are collected, never read through: their cells must not land in this cell.
+          const cellParts: string[] = []
+          for (const cellChild of Array.from(tc.children) as Element[]) {
+            const cln = localName(cellChild)
+            if (cln === 'tbl') { nestedTables.push(cellChild); continue }
+            if (cln !== 'p') continue
+            const cellSink: InlineSink = { md: [], any: false }
+            walkInline(cellChild.children as unknown as ArrayLike<Element>, cellSink)
+            if (cellSink.any) cellParts.push(cellSink.md.join(''))
+          }
+          const cellText = vMergeContinue ? '' : cellParts.join(' ').replace(/\s+/g, ' ').trim()
+          row.push(cellText)
+          // the merged-away columns still occupy a slot: keep the grid rectangular
+          for (let extra = 1; extra < span; extra++) row.push('')
+        }
+        if (row.length) rows.push(row)
+      }
+      if (rows.length) {
+        out.push(mdTable(rows))
+        out.push('')
+      }
+      for (const inner of nestedTables) renderTable(inner, out)
     }
 
     for (const child of Array.from(body.children) as Element[]) {
@@ -438,44 +557,7 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
       }
       if (tag === 'tbl') {
         flushList()
-        // parse table rows
-        const rows: string[][] = []
-        for (const tr of Array.from(child.children) as Element[]) {
-          if (localName(tr) !== 'tr') continue
-          const row: string[] = []
-          for (const tc of Array.from(tr.children) as Element[]) {
-            if (localName(tc) !== 'tc') continue
-            // collect all w:t inside tc
-            const texts: string[] = []
-            // images inside table cell?
-            const cellImages: string[] = []
-            // walk descendants for drawings
-            const drawings = tc.getElementsByTagName('w:drawing')
-            for (let di = 0; di < drawings.length; di++) {
-              const dEl = drawings[di] as unknown as Element
-              const blips = dEl.getElementsByTagName('a:blip')
-              for (let bi = 0; bi < blips.length; bi++) {
-                const blip = blips[bi] as unknown as Element
-                const embed = getAttr(blip, 'embed') ?? blip.getAttribute('r:embed') ?? blip.getAttribute('embed')
-                if (embed) {
-                  const uri = resolveImageDataUri(embed)
-                  if (uri) cellImages.push(`![image](${uri})`)
-                  else { /* already counted skip */ }
-                }
-              }
-            }
-            const tEls = tc.getElementsByTagName('w:t')
-            for (let ti = 0; ti < tEls.length; ti++) texts.push((tEls[ti] as unknown as Element).textContent ?? '')
-            let cellText = texts.join('').replace(/\s+/g, ' ').trim()
-            if (cellImages.length) cellText = [cellText, ...cellImages].filter(Boolean).join(' ')
-            row.push(cellText)
-          }
-          if (row.length) rows.push(row)
-        }
-        if (rows.length) {
-          mdLines.push(mdTable(rows))
-          mdLines.push('')
-        }
+        renderTable(child, mdLines)
         continue
       }
       if (tag === 'p') {
@@ -510,7 +592,9 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
         const inline: InlineSink = { md: [], any: false }
         walkInline(child.children as unknown as ArrayLike<Element>, inline)
         const runs = inline.md
-        const hasRuns = inline.any
+        const textJoined = runs.join('')
+        // a paragraph carrying only break/tab runs paints nothing
+        const hasRuns = inline.any && !/^[\n\t]*$/.test(textJoined)
 
         if (isHr) {
           flushList()
@@ -525,7 +609,6 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
           continue
         }
 
-        const textJoined = runs.join('')
         if (isCodeBlock) {
           flushList()
           mdLines.push('```')
@@ -567,7 +650,7 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
             resumeNumbering = null // a different list / any other content drops the continuation
             listBuffer = { ordered, lines: [], start: resumed, numId: runNumId }
           }
-          listBuffer.lines.push(textJoined)
+          listBuffer.lines.push({ level: listLevelFor(numPr, styleVal), text: textJoined })
           continue
         }
         flushList()

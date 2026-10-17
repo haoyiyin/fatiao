@@ -111,14 +111,19 @@ export type SheetStyles = {
   cellXfs?: SheetXf[]
 }
 
-export type SheetCell = { ref: string; row: number; col: number; value: CellValue; formula?: string; style?: SheetCellStyle }
+// A classic (xl/comments*.xml) cell note. `author` is the workbook's <author> for that comment.
+type SheetCellComment = { author?: string; text: string }
+// dangerous: the imported formula matched the spreadsheet-injection deny list (DDE `cmd|`, HYPERLINK,
+// WEBSERVICE, IMPORTDATA…). The writer emits such a cell as inert TEXT instead of a formula.
+export type SheetCell = { ref: string; row: number; col: number; value: CellValue; formula?: string; style?: SheetCellStyle; comment?: SheetCellComment; dangerous?: true }
 // ponytail: merges is display-only (no authoring/unmerge), outer border beyond the merged area not specially rendered — Excel draws a border around the whole merged rect.
 // Representation: numeric rects {r1,c1,r2,c2} (0-based inclusive) — consistent with SheetCell row/col and colWidths/rowHeights numeric indices; avoids reparsing A1 strings on every render.
 export type SheetMerge = { r1: number; c1: number; r2: number; c2: number }
 // colWidths: 0-based col index → width in character units (xlsx <col width> unit); rowHeights: 0-based row index → height in points (xlsx <row ht> unit).
 // Sparse records so a 2000-row sheet does not allocate a 2000-entry array.
 // frozenCols/frozenRows: 0-based counts from the worksheet's frozen <pane> (state="frozen"/"frozenSplit"); absent when no frozen pane, state="split", or malformed attrs. topLeftCell is not exposed (derivable from the counts).
-export type SheetTab = { name: string; cells: SheetCell[]; maxRow: number; maxCol: number; colWidths?: Record<number, number>; rowHeights?: Record<number, number>; merges?: SheetMerge[]; frozenCols?: number; frozenRows?: number; hidden?: boolean /* workbook-level visibility (xl/workbook.xml <sheet state>); absent = visible */ }
+// hiddenRows/hiddenCols: 0-based indices of <row hidden="1"> / <col hidden="1"> (Excel's Hide Rows/Columns). Sorted ascending; absent when nothing is hidden. The PDF/preview renderer skips them (Excel's print behaviour); the xlsx writer writes the hidden attribute back.
+export type SheetTab = { name: string; cells: SheetCell[]; maxRow: number; maxCol: number; colWidths?: Record<number, number>; rowHeights?: Record<number, number>; merges?: SheetMerge[]; frozenCols?: number; frozenRows?: number; hidden?: boolean /* workbook-level visibility (xl/workbook.xml <sheet state>); absent = visible */; hiddenRows?: number[]; hiddenCols?: number[] }
 // styles is workbook-wide (it comes from the single xl/styles.xml part).
 export type SheetModel = { version: 1; sheets: SheetTab[]; styles?: SheetStyles }
 
@@ -161,7 +166,11 @@ export type DeckBlock = {
 }
 // ponytail: slide bg picture (p:bg p:bgPr a:blipFill) wins over bg colour — PowerPoint paints the picture over the fill. Upgrade when tiling/stretch modes needed beyond cover.
 export type DeckSlide = { bg: string; fg: string; blocks: DeckBlock[]; bgMediaRef?: string }
-export type DeckModel = { version: 1 | 2; width: number; height: number; slides: DeckSlide[] }
+/**
+ * Speaker notes, one entry per slide in slide order (`''` = that slide has none). Absent entirely when
+ * no slide in the deck has notes, so a notes-less deck keeps its old model shape byte-for-byte.
+ */
+export type DeckModel = { version: 1 | 2; width: number; height: number; slides: DeckSlide[]; notes?: string[] }
 
 // pipeline changed materially twice: office blueprint rewrite, then formula/pptx-fidelity rewrite
 // ponytail: ceiling is single int marker; upgrade to semver/migration map when per-format versioning needed
@@ -294,7 +303,9 @@ export function normalizeDeck(model: DeckModel | unknown): DeckModel {
     const bgMediaRef = typeof rec['bgMediaRef'] === 'string' && rec['bgMediaRef'] ? (rec['bgMediaRef'] as string) : undefined
     return { bg, fg, blocks, ...(bgMediaRef ? { bgMediaRef } : {}) }
   })
-  return { version: 2, width, height, slides }
+  // speaker notes survive normalization (dropping them here is what silently emptied `export const notes`)
+  const notes = Array.isArray(raw['notes']) ? (raw['notes'] as unknown[]).map((v) => String(v ?? '')) : undefined
+  return { version: 2, width, height, slides, ...(notes && notes.length ? { notes } : {}) }
 }
 
 export function pickFg(bg: string): string {

@@ -230,14 +230,17 @@ function assertXmlValid(xml, label) {
   assert(r.content.includes('plain indented para') && !r.content.includes('- plain indented para'), '7 ListParagraph without numPr stays plain text')
 }
 // 8. nested numPr levels: ilvl>0 must resolve its own numFmt (lvl1 bullet is not level-0 decimal)
+// NOTE (QA14 A5): this block used to pin the *unindented* form, i.e. it encoded the bug where
+// listBuffer dropped the level. Indentation (two spaces per level) is now part of the expectation;
+// the assertion is strictly stronger, the marker/ordered-ness checks below are untouched.
 {
   const f = await docxWithNestedLevels()
   const r = await convertDocxToMarkdown(f)
   assert(r.ok, '8 nested lists ok')
   assert(r.content.includes('1. top one'), '8 lvl0 decimal ordered')
-  assert(r.content.includes('- sub bullet\n- sub bullet two'), '8 lvl1 bullet unordered')
+  assert(r.content.includes('  - sub bullet\n  - sub bullet two'), '8 lvl1 bullet unordered and indented one level')
   assert(!r.content.includes('2. sub bullet') && !r.content.includes('3. sub bullet two'), '8 lvl1 not rendered with level-0 marker')
-  assert(r.content.includes('1. top one\n\n- sub bullet\n- sub bullet two\n\n1. top two\n2. deep c'), '8 per-level groups and flush boundaries exact')
+  assert(r.content.includes('1. top one\n\n  - sub bullet\n  - sub bullet two\n\n1. top two\n    2. deep c'), '8 per-level groups, flush boundaries and indentation exact')
 }
 // 9. w:num > w:lvlOverride > w:lvl: override format wins over the abstract level
 {
@@ -473,13 +476,27 @@ const plainP = (text) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`
 // ---- F3: text inside w:hyperlink / w:ins / w:del / w:sdt / w:smartTag / w:fldSimple ----------
 // hand-built package (no python-docx dependency); rId10 = external hyperlink
 const W_DOC_F3 = (bodyXml) => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>${bodyXml}</w:body></w:document>`
-async function wrappersDocx(bodyXml) {
+async function wrappersDocx(bodyXml, extraParts = {}, extraRels = []) {
   assertXmlValid(W_DOC_F3(bodyXml), 'F3 fixture document.xml valid against wml.xsd')
   const zip = new JSZip()
-  zip.file('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`)
+  const overrides = Object.entries(extraParts)
+    .map(([path, xml]) => {
+      const ct = /<w:hdr[\s>]/.test(xml)
+        ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml'
+        : /<w:ftr[\s>]/.test(xml)
+          ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml'
+          : 'application/xml'
+      return `<Override PartName="/${path}" ContentType="${ct}"/>`
+    })
+    .join('')
+  zip.file('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>${overrides}</Types>`)
   zip.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`)
   zip.file('word/document.xml', W_DOC_F3(bodyXml))
-  zip.file('word/_rels/document.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com" TargetMode="External"/></Relationships>`)
+  for (const [path, xml] of Object.entries(extraParts)) zip.file(path, xml)
+  const relItems = [`<Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com" TargetMode="External"/>`]
+    .concat(extraRels.map((r) => `<Relationship Id="${r.id}" Type="${r.type}" Target="${r.target}"/>`))
+    .join('')
+  zip.file('word/_rels/document.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relItems}</Relationships>`)
   const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
   const dir = mkdtempSync(join(tmpdir(), 'fatiao-md-wrap-'))
   const f = join(dir, 'wrappers.docx')
@@ -534,6 +551,204 @@ async function wrappersDocx(bodyXml) {
   const f = await wrappersDocx('<w:p><w:smartTag w:uri="urn:qa" w:element="place"><w:hyperlink r:id="rId10"><w:r><w:t>Nested Link</w:t></w:r></w:hyperlink></w:smartTag></w:p>')
   const r = await convertDocxToMarkdown(f)
   assert(r.content === '[Nested Link](https://example.com)', '27b hyperlink nested in smartTag resolved')
+}
+
+// ---- A1: merged table cells (w:gridSpan / w:vMerge) -----------------------------------------
+// Real Word fixtures are read-only artifacts of the QA14 wave; they may be absent on a clean
+// machine, in which case the synthesised cases below still cover the same code paths.
+function fixturePath(name) {
+  for (const root of ['/home/user/ff-e2e/qa14/fx', '/tmp/qa14-fixfixtures']) {
+    const p = join(root, name)
+    if (existsSync(p)) return p
+  }
+  console.log('SKIP fixture: not found ' + name)
+  return null
+}
+{
+  const f = await wrappersDocx('<w:tbl><w:tblGrid><w:gridCol w:w="1200"/><w:gridCol w:w="1200"/><w:gridCol w:w="1200"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:gridSpan w:val="3"/></w:tcPr><w:p><w:r><w:t>SPANNED</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>c0</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>c1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>c2</w:t></w:r></w:p></w:tc></w:tr></w:tbl>')
+  const r = await convertDocxToMarkdown(f)
+  assert(r.ok, 'A1 gridSpan ok')
+  assert(r.content.includes('| SPANNED |  |  |'), 'A1 gridSpan=3 header occupies three logical columns')
+  assert(r.content.includes('| --- | --- | --- |'), 'A1 table separator follows the widest row (3 columns)')
+  assert(r.content.includes('| c0 | c1 | c2 |'), 'A1 following row keeps all three columns')
+}
+{
+  const f = await wrappersDocx('<w:tbl><w:tblGrid><w:gridCol w:w="1200"/><w:gridCol w:w="1200"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>MERGED-DOWN</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>r0c1</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:p><w:r><w:t>r1c1</w:t></w:r></w:p></w:tc></w:tr></w:tbl>')
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content.includes('| MERGED-DOWN | r0c1 |'), 'A1 vMerge restart keeps the merged cell text')
+  assert(r.content.includes('|  | r1c1 |'), 'A1 vMerge continue yields an empty placeholder cell')
+  assert((r.content.match(/MERGED-DOWN/g) ?? []).length === 1, 'A1 vMerge continue does not repeat the merged text')
+}
+{
+  const deep = fixturePath('deep-styles.docx')
+  if (deep) {
+    const r = await convertDocxToMarkdown(deep)
+    assert(r.content.includes('| col0 | col1 | col2 |'), 'A1 deep-styles body row keeps all three columns')
+    assert(r.content.includes('| val0 | val1 | val2 |'), 'A1 deep-styles second body row keeps all three columns')
+    assert((r.content.match(/---/g) ?? []).length === 3, 'A1 deep-styles table separator has three dashes')
+    assert(r.content.includes('| Merged header spanning three columns |  |  |'), 'A1 deep-styles gridSpan header spans the width')
+  }
+}
+
+// ---- A2: soft line breaks (w:br) and tabs (w:tab) -------------------------------------------
+{
+  const f = await wrappersDocx('<w:p><w:r><w:t>Line one</w:t></w:r><w:r><w:br/></w:r><w:r><w:t>Line two</w:t></w:r></w:p>')
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === 'Line one\nLine two', 'A2 w:br becomes a line break inside the paragraph')
+}
+{
+  const f = await wrappersDocx('<w:p><w:r><w:t>A</w:t></w:r><w:r><w:tab/><w:t>B</w:t></w:r><w:r><w:tab/><w:t>C</w:t></w:r></w:p>')
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === 'A\tB\tC', 'A2 w:tab becomes a tab character (three segments kept)')
+}
+{
+  const f = await wrappersDocx('<w:p><w:r><w:br w:type="page"/></w:r></w:p><w:p><w:r><w:t>after page break</w:t></w:r></w:p>')
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === 'after page break', 'A2 a page break alone is not turned into visible text')
+}
+{
+  const f = await wrappersDocx('<w:tbl><w:tblGrid><w:gridCol w:w="100"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r><w:r><w:tab/><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl>')
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content.includes('| A B |'), 'A2 a tab inside a table cell degrades to a space')
+}
+{
+  const deep = fixturePath('deep-styles.docx')
+  if (deep) {
+    const r = await convertDocxToMarkdown(deep)
+    assert(r.content.includes('before page break.\n\nLine one\nLine two after soft break'), 'A2 deep-styles soft break splits the line (no "Line oneLine two")')
+  }
+}
+
+// ---- A3: emphasis markers must not swallow the boundary whitespace ---------------------------
+{
+  const f = await wrappersDocx('<w:p><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">  Bold  </w:t></w:r><w:r><w:rPr><w:b/><w:i/></w:rPr><w:t xml:space="preserve">Both </w:t></w:r></w:p>')
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === '  **Bold**  ***Both*** ', `A3 boundary whitespace stays outside the markers (got ${JSON.stringify(r.content)})`)
+}
+{
+  const f = await wrappersDocx('<w:p><w:r><w:rPr><w:strike/></w:rPr><w:t xml:space="preserve">Struck </w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve">Italic </w:t></w:r></w:p>')
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === '~~Struck~~ *Italic* ', `A3 strike/italic boundary whitespace stays outside (got ${JSON.stringify(r.content)})`)
+}
+{
+  const { marked } = await import('marked')
+  const f = await wrappersDocx('<w:p><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">Bold </w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>Italic</w:t></w:r><w:r><w:rPr><w:strike/></w:rPr><w:t xml:space="preserve"> Strike </w:t></w:r></w:p>')
+  const r = await convertDocxToMarkdown(f)
+  const html = await marked.parse(r.content)
+  assert(!html.includes('**') && !html.includes('~~'), `A3 marked renders no literal ** or ~~ marker (got ${JSON.stringify(html)})`)
+  assert(html.includes('<strong>Bold</strong>') && html.includes('<em>Italic</em>') && html.includes('<del>Strike</del>'), `A3 marked renders strong/em/del (got ${JSON.stringify(html)})`)
+}
+{
+  const deep = fixturePath('deep-styles.docx')
+  if (deep) {
+    const { marked } = await import('marked')
+    const r = await convertDocxToMarkdown(deep)
+    const para = r.content.split('\n').find(l => l.includes('Bold')) ?? ''
+    const html = await marked.parse(para)
+    // "marker immediately followed by a space" cannot be told apart from a legal closing marker +
+    // space by plain string matching, so the assertion goes through the renderer: a stray marker
+    // (or a marker opening on a space, `**Bold **`) stays literal and the tag/text shape changes.
+    assert(html.includes('<strong>Bold</strong>'), `A3 deep-styles bold run renders as <strong>Bold</strong> (got ${JSON.stringify(html)})`)
+    assert(html.includes('<em>Italic</em>') && html.includes('<del>Strike</del>'), `A3 deep-styles italic/strike render as tags (got ${JSON.stringify(html)})`)
+    assert(!html.includes('**') && !html.includes('~~'), `A3 deep-styles emphasis line renders without literal markers (got ${JSON.stringify(html)})`)
+  }
+}
+
+// ---- A4: nested tables must not be concatenated into the outer cell --------------------------
+function tableCells(md) {
+  return md
+    .split('\n')
+    .filter((l) => l.trim().startsWith('|'))
+    .flatMap((l) => l.split('|').map((c) => c.trim()))
+}
+{
+  const f = await wrappersDocx('<w:tbl><w:tblGrid><w:gridCol w:w="100"/><w:gridCol w:w="100"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>OUTER</w:t></w:r></w:p><w:tbl><w:tblGrid><w:gridCol w:w="50"/><w:gridCol w:w="50"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>INNER-A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>INNER-B</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:tc><w:tc><w:p><w:r><w:t>SIDE</w:t></w:r></w:p></w:tc></w:tr></w:tbl>')
+  const r = await convertDocxToMarkdown(f)
+  const cells = tableCells(r.content)
+  const outer = cells.filter((c) => c.includes('OUTER'))
+  const a = cells.filter((c) => c.includes('INNER-A'))
+  const b = cells.filter((c) => c.includes('INNER-B'))
+  assert(outer.length === 1, `A4 outer cell kept once (got ${JSON.stringify(cells)})`)
+  assert(a.length === 1 && b.length === 1, `A4 both nested cells survive (got ${JSON.stringify(cells)})`)
+  assert(!outer[0].includes('INNER'), `A4 nested text is not concatenated into the outer cell (got ${JSON.stringify(outer[0])})`)
+  assert(!a[0].includes('INNER-B') && !b[0].includes('INNER-A'), `A4 nested cells stay separate (got ${JSON.stringify(cells)})`)
+}
+{
+  const nested = fixturePath('nested-table.docx')
+  if (nested) {
+    const r = await convertDocxToMarkdown(nested)
+    const cells = tableCells(r.content)
+    const l1 = cells.filter((c) => c.includes('NESTED-LEVEL1'))
+    const l2 = cells.filter((c) => c.includes('NESTED-LEVEL2'))
+    assert(l1.length >= 1 && l2.length >= 1, `A4 nested-table fixture keeps both levels (got ${JSON.stringify(cells)})`)
+    assert(!cells.some((c) => c.includes('NESTED-LEVEL1') && c.includes('NESTED-LEVEL2')), `A4 NESTED-LEVEL1 and NESTED-LEVEL2 are not in the same | cell (got ${JSON.stringify(cells)})`)
+  }
+}
+
+// ---- A5: list nesting level ----------------------------------------------------------------
+{
+  const f = await numberingDocx({
+    bodyXml: numP('1', '0', 'top item') + numP('1', '1', 'second level') + numP('1', '2', 'third level'),
+    numberingXml: W_NUM('<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="bullet"/></w:lvl><w:lvl w:ilvl="2"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'),
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === '1. top item\n\n  - second level\n    - third level', `A5 w:numPr ilvl indents nested items by two spaces per level (got ${JSON.stringify(r.content)})`)
+}
+{
+  const f = await numberingDocx({
+    bodyXml: numP('1', '0', 'num one') + numP('1', '0', 'num two'),
+    numberingXml: W_NUM('<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'),
+  })
+  const r = await convertDocxToMarkdown(f)
+  assert(r.content === '1. num one\n2. num two', 'A5 level 0 items keep no indentation')
+}
+{
+  const deep = fixturePath('deep-styles.docx')
+  if (deep) {
+    const r = await convertDocxToMarkdown(deep)
+    assert(r.content.includes('  - L2 item A.1'), `A5 deep-styles ListBullet2 is indented one level (got ${JSON.stringify(r.content)})`)
+    assert(r.content.includes('    - L3 item A.1.a'), `A5 deep-styles ListBullet3 is indented two levels (got ${JSON.stringify(r.content)})`)
+    assert(r.content.includes('  - L2 item A.2'), 'A5 deep-styles second level-2 item is indented as well')
+  }
+}
+
+// ---- A6: headers / footers are separate parts and must be reported as dropped ---------------
+const HF_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+function hdrXml(text) {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p>${text ? `<w:r><w:t>${text}</w:t></w:r>` : ''}</w:p></w:hdr>`
+}
+function ftrXml(text) {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p>${text ? `<w:r><w:t>${text}</w:t></w:r>` : ''}</w:p></w:ftr>`
+}
+{
+  const f = await wrappersDocx(
+    '<w:p><w:r><w:t>body para</w:t></w:r></w:p>',
+    { 'word/header1.xml': hdrXml('QA14 HEADER TEXT'), 'word/footer1.xml': ftrXml('QA14 FOOTER TEXT') },
+    [{ id: 'rId11', type: `${HF_REL}/header`, target: 'header1.xml' }, { id: 'rId12', type: `${HF_REL}/footer`, target: 'footer1.xml' }],
+  )
+  const r = await convertDocxToMarkdown(f)
+  assert(r.ok && r.content === 'body para', 'A6 header/footer text stays out of the body content')
+  assert(r.warnings.some((w) => /页眉|页脚/.test(w)), `A6 dropped header/footer is reported in warnings (got ${JSON.stringify(r.warnings)})`)
+  assert(r.warnings.some((w) => /页眉\/页脚 2 处/.test(w)), `A6 the warning counts both non-empty parts (got ${JSON.stringify(r.warnings)})`)
+  assert(r.droppedCount === 2, `A6 both parts are counted in droppedCount (got ${r.droppedCount})`)
+}
+{
+  const f = await wrappersDocx(
+    '<w:p><w:r><w:t>body para</w:t></w:r></w:p>',
+    { 'word/header1.xml': hdrXml(''), 'word/footer1.xml': ftrXml('') },
+    [{ id: 'rId11', type: `${HF_REL}/header`, target: 'header1.xml' }, { id: 'rId12', type: `${HF_REL}/footer`, target: 'footer1.xml' }],
+  )
+  const r = await convertDocxToMarkdown(f)
+  assert(!r.warnings.some((w) => /页眉|页脚/.test(w)), `A6 empty header/footer parts raise no warning (got ${JSON.stringify(r.warnings)})`)
+  assert(r.droppedCount === 0, `A6 empty header/footer parts are not counted (got ${r.droppedCount})`)
+}
+{
+  const hf = fixturePath('header-footer.docx')
+  if (hf) {
+    const r = await convertDocxToMarkdown(hf)
+    assert(r.warnings.some((w) => /页眉|页脚/.test(w)), `A6 header-footer fixture reports the dropped header/footer (got ${JSON.stringify(r.warnings)})`)
+    assert(r.content.trim() === 'body para', `A6 header-footer fixture body content unchanged (got ${JSON.stringify(r.content)})`)
+  }
 }
 
 console.log('convertToMd.selfcheck PASS')

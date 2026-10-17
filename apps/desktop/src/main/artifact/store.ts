@@ -16,7 +16,7 @@ import {
   type ArtifactDocumentType,
   type ArtifactMetaType,
 } from './schema'
-import { resolveSessionCwd, resolveSessionAbsolutePath, getSessionEntry } from '../session/store'
+import { resolveSessionCwd, resolveSessionAbsolutePath, getSessionEntry, type DeleteSessionResult } from '../session/store'
 import { writeFileAtomicSync } from './writeAtomic'
 
 // ── Slides → document migration (存量数据自动迁移) ──
@@ -511,4 +511,21 @@ export function deleteArtifactsBySession(sessionId: string): Promise<number> {
     }
   }
   return Promise.resolve(count)
+}
+
+/**
+ * Second half of `session:deleteDir`: drop every artifact card the session owned and fold the count
+ * into the folder-delete result.
+ *
+ * `deleteSessionDir` alone leaves the cards in the index: the folder (and the session row) go away
+ * while `artifact:list` keeps listing a draft card nothing can open or delete any more (QA14 M23).
+ * The cards are dropped even when `removed` is false — that is the aftermath of a folder an external
+ * holder (Defender, cloud sync) pinned on a previous pass, and the card must not outlive it.
+ */
+export async function deleteSessionAssets(
+  sessionId: string,
+  dir: DeleteSessionResult,
+): Promise<DeleteSessionResult & { artifactsRemoved: number }> {
+  const artifactsRemoved = await deleteArtifactsBySession(sessionId)
+  return { ...dir, artifactsRemoved }
 }

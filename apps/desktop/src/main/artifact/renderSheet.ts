@@ -1,6 +1,7 @@
 import { formatCellForDisplay } from '@fatiao/shared'
 import type { CellValue, SheetCellStyle, SheetModel, SheetTab } from './officeModel'
-import { colLetter as colLetterImported } from './officeHtmlSanitize'
+import { SHEET_MAX_COLS, colLetter as colLetterImported } from './officeHtmlSanitize'
+import { recordDegradation } from './exportFormats'
 // ponytail: merges display-only (no authoring/unmerge). Outer border around merged area not specially rendered — Excel draws a border around the whole merged rect; we only collapse via colspan/rowspan and skip covered cells.
 
 // local fallback if import fails (should not), but keep pure
@@ -24,10 +25,44 @@ function cellValueToString(v: CellValue, style?: SheetCellStyle): string {
   return formatCellForDisplay(v, style)
 }
 
+// ── wide-sheet print profile ─────────────────────────────────────────────────
+// `table-layout:auto` + wrapping + a per-column-count font size is what keeps a 80-column sheet
+// readable INSIDE the A4-landscape page the sheet print profile pins: a fixed layout with the
+// browser default font simply runs off the right edge, which is the silent half of "truncated".
+// The style block travels with the fragment (the sheet print path passes it straight to
+// wrapHtml), so it also applies to the card preview.
+const SHEET_CSS =
+  '<style>' +
+  '.bp-sheet{table-layout:auto;border-collapse:collapse;width:auto;min-width:100%;font-variant-numeric:tabular-nums}' +
+  '.bp-sheet th,.bp-sheet td{padding:1px 4px;vertical-align:top;text-align:left;border:1px solid #c8c8c8;overflow-wrap:anywhere}' +
+  '.bp-sheet th{font-weight:600}' +
+  '.bp-sheet-name{font-size:15px;font-weight:600;margin:0 0 6px}' +
+  '</style>'
+
+/** Shrink the type as columns grow. Absent = leave the page default. */
+function fontPxForCols(cols: number): number | null {
+  if (cols >= 64) return 8
+  if (cols >= 40) return 9
+  if (cols >= 24) return 10
+  if (cols >= 12) return 11
+  return null
+}
+
+function hiddenIndexSet(list: unknown): Set<number> {
+  const out = new Set<number>()
+  if (!Array.isArray(list)) return out
+  for (const v of list) if (typeof v === 'number' && Number.isInteger(v) && v >= 0) out.add(v)
+  return out
+}
+
 export function renderSheetTab(tab: SheetTab): string {
   try {
     if (!tab || typeof tab.maxRow !== 'number' || typeof tab.maxCol !== 'number') return ''
     const cells = Array.isArray(tab.cells) ? tab.cells : []
+    // Hide Rows/Columns are not printed (same as Excel's print output) — their cells never reach the
+    // grid, and the row/column itself is skipped below.
+    const hiddenRows = hiddenIndexSet((tab as { hiddenRows?: unknown }).hiddenRows)
+    const hiddenCols = hiddenIndexSet((tab as { hiddenCols?: unknown }).hiddenCols)
 
     // effective dimensions: support both count and index semantics
     let inferredMaxRow = -1
@@ -45,24 +80,23 @@ export function renderSheetTab(tab: SheetTab): string {
     // if inferred larger, use it (handles index vs count mismatch)
     if (inferredRows > effRows) effRows = inferredRows
     if (inferredCols > effCols) effCols = inferredCols
-    // also if stored looks like index (eff == inferredRows-1), inferred already larger
     // edge: no cells and 0 dims -> empty table
     if (effRows === 0 || effCols === 0) {
       // if no dims, return empty table (safe) unless both 0 with no cells -> still empty table
-      // For consistency with spec extreme 0, return minimal table
-      if (effRows === 0 || effCols === 0) {
-        // if truly 0, return empty table fragment
-        if (cells.length === 0) return '<table class="bp-sheet"></table>'
-      }
+      if (cells.length === 0) return '<table class="bp-sheet"></table>'
     }
-    // clamp to reasonable to avoid huge string on bad input
+    // clamp to the model ceiling (SHEET_MAX_*), never to a preview-only cap: silently dropping the
+    // 65th column produced a table that LOOKED complete and exported as a truncated PDF.
     if (effRows > 2000) effRows = 2000
-    if (effCols > 64) effCols = 64
+    if (effCols > SHEET_MAX_COLS) effCols = SHEET_MAX_COLS
     if (effRows === 0 || effCols === 0) return '<table class="bp-sheet"></table>'
+
+    const isHiddenCell = (r: number, c: number): boolean => hiddenRows.has(r) || hiddenCols.has(c)
 
     const map = new Map<string, { value: CellValue; style?: SheetCellStyle }>()
     for (const c of cells) {
       if (c.row < 0 || c.col < 0 || c.row >= effRows || c.col >= effCols) continue
+      if (isHiddenCell(c.row, c.col)) continue
       map.set(`${c.row},${c.col}`, c)
     }
 
@@ -100,25 +134,30 @@ export function renderSheetTab(tab: SheetTab): string {
       merges.push({ r1, c1, r2, c2 })
     }
 
-    // header detection: first row all string cells
+    // header detection: first row all (visible) cells are strings
     let headerFromFirstRow = false
     if (effRows >= 1) {
       let allString = true
+      let visibleCols = 0
       for (let col = 0; col < effCols; col++) {
+        if (hiddenCols.has(col)) continue
+        visibleCols++
         const cell = map.get(`0,${col}`)
         if (!cell || cell.value.t !== 's') { allString = false; break }
       }
-      headerFromFirstRow = allString
+      headerFromFirstRow = visibleCols > 0 && allString
     }
 
-    let html = '<table class="bp-sheet">'
+    const fs = fontPxForCols(effCols)
+    const tableTag = fs != null ? `<table class="bp-sheet" style="font-size:${fs}px">` : '<table class="bp-sheet">'
+    let html = tableTag
 
     // thead
     html += '<thead><tr>'
     if (headerFromFirstRow) {
       let col = 0
       while (col < effCols) {
-        if (covered.has(`0,${col}`)) { col++; continue }
+        if (hiddenCols.has(col) || covered.has(`0,${col}`)) { col++; continue }
         const a = anchor.get(`0,${col}`)
         const v = map.get(`0,${col}`)
         const text = v ? esc(cellValueToString(v.value, v.style)) : ''
@@ -128,6 +167,7 @@ export function renderSheetTab(tab: SheetTab): string {
       }
     } else {
       for (let col = 0; col < effCols; col++) {
+        if (hiddenCols.has(col)) continue
         if (covered.has(`0,${col}`)) continue
         const a = anchor.get(`0,${col}`)
         const attrs = a && a.cs > 1 ? ` colspan="${a.cs}"` : ''
@@ -140,8 +180,10 @@ export function renderSheetTab(tab: SheetTab): string {
     html += '<tbody>'
     const startRow = headerFromFirstRow ? 1 : 0
     for (let r = startRow; r < effRows; r++) {
+      if (hiddenRows.has(r)) continue
       html += '<tr>'
       for (let c = 0; c < effCols; c++) {
+        if (hiddenCols.has(c)) continue
         if (covered.has(`${r},${c}`)) continue
         const a = anchor.get(`${r},${c}`)
         const v = map.get(`${r},${c}`)
@@ -162,12 +204,32 @@ export function renderSheetTab(tab: SheetTab): string {
   }
 }
 
+/**
+ * Every VISIBLE worksheet, in workbook order, each on its own page (break-before:page on the name
+ * heading) — a 4-sheet workbook used to print as sheet 1 only, which is the silent loss the export
+ * claims to avoid. Hidden sheets (tab.hidden) are skipped like Excel's print output and counted as
+ * a render degradation, so the user is told something was left out.
+ * A single-sheet model keeps its old byte-for-byte output (no heading, no page rules).
+ */
 export function renderSheet(model: SheetModel): string {
   try {
     if (!model || !Array.isArray(model.sheets) || model.sheets.length === 0) return ''
-    const tab = model.sheets[0]
-    if (!tab) return ''
-    return renderSheetTab(tab)
+    const tabs = model.sheets.filter((t): t is SheetTab => !!t && typeof t === 'object')
+    const visible = tabs.filter((t) => (t as { hidden?: boolean }).hidden !== true)
+    if (visible.length === 0) return ''
+    const multi = tabs.length > 1
+    let html = SHEET_CSS
+    for (let i = 0; i < visible.length; i++) {
+      const tab = visible[i]
+      if (multi) {
+        const brk = i > 0 ? ' style="break-before:page"' : ''
+        html += `<h2 class="bp-sheet-name"${brk}>${esc(tab.name ?? '')}</h2>`
+      }
+      html += renderSheetTab(tab)
+    }
+    const hiddenCount = tabs.length - visible.length
+    if (hiddenCount > 0) recordDegradation('engine', hiddenCount)
+    return html
   } catch {
     return ''
   }

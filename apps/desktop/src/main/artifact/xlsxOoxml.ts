@@ -3,9 +3,9 @@ import { createStylesWriter } from './sheetStyles'
 import { SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
 import { OFFICE_THEME_XML } from './ooxmlTheme'
 
-// ponytail: inlineStr + formulas (no cached <v>, fullCalcOnLoad), minimal OOXML. String-XML writer emits its own bytes (not scraping).
+// ponytail: inlineStr + formulas with their cached <v> (plus fullCalcOnLoad), minimal OOXML. String-XML writer emits its own bytes (not scraping).
 // styles (fonts/fills/borders/numFmts/cellXfs + per-cell s=) are now written — see sheetStyles.ts for its ceilings. Upgrade to sharedStrings when needed.
-// ponytail: cols/rowHeights/mergedCells/frozen panes/sheet visibility (state="hidden") emitted; defaultColWidth/BestFit still ignored — upgrade when needed.
+// ponytail: cols/rowHeights/mergedCells/frozen panes/sheet visibility (state="hidden")/hidden rows+cols/classic comments emitted; defaultColWidth/BestFit still ignored — upgrade when needed. Comments are written WITHOUT the legacy VML drawing part (Excel shows the note text from comments.xml; the on-sheet red-triangle shape needs VML) — upgrade when the marker shape matters.
 const COL_WIDTH_MAX = 255
 // Fixed W3CDTF stamp: the writers are pure (no clock, no model date) — mirrors the pptx writer's
 // DECK_TIMESTAMP. Upgrade when a real created/modified date is plumbed through SheetModel.
@@ -94,7 +94,12 @@ function cellXml(ref: string, value: CellValue, formula?: string, sIdx?: number 
     // canonical is '=…'; OOXML <f> must not carry leading '='
     const bare = formula.startsWith('=') ? formula.slice(1) : formula
     if (bare !== '') {
-      return `<c r="${xmlEscape(ref)}"${sAttr}><f>${xmlEscape(bare)}</f></c>`
+      // Cached value beside the formula. Without it an imported workbook's every formula cell came
+      // back EMPTY: the <f> survived but nothing rendered in viewers that do not recalculate
+      // (previewers, headless LibreOffice) and the value was gone from our model after a round-trip.
+      // fullCalcOnLoad stays on, so Excel still recomputes on open — <v> is only the pre-calc display.
+      const v = cachedValueXml(value)
+      return `<c r="${xmlEscape(ref)}"${sAttr}${v.t}><f>${xmlEscape(bare)}</f>${v.inner}</c>`
     }
     // formula was bare '=' (or '==' collapsing to '=') -> never emit empty <f>
   }
@@ -113,6 +118,24 @@ function cellXml(ref: string, value: CellValue, formula?: string, sIdx?: number 
   // either way so parseSheet's <c>...</c> regex matches.
   const errText = typeof value.v === 'string' && value.v !== '' ? `<v>${xmlEscape(value.v)}</v>` : ''
   return `<c r="${xmlEscape(ref)}"${sAttr} t="e">${errText}</c>`
+}
+
+/** The cached-result half of a formula cell: `t` attribute + `<v>` body for the value's type. */
+function cachedValueXml(value: CellValue): { t: string; inner: string } {
+  if (value.t === 'n') return { t: '', inner: `<v>${Number.isFinite(value.v) ? String(value.v) : '0'}</v>` }
+  if (value.t === 'b') return { t: ' t="b"', inner: `<v>${value.v ? '1' : '0'}</v>` }
+  if (value.t === 'e') return { t: ' t="e"', inner: typeof value.v === 'string' && value.v !== '' ? `<v>${xmlEscape(value.v)}</v>` : '' }
+  // t="str" = the formula's STRING result. inlineStr is only for cells without a formula.
+  return { t: ' t="str"', inner: `<v>${xmlEscape(value.v)}</v>` }
+}
+
+/** Text of a cell whose formula was defused (injected as inert text instead of a live formula). */
+function defusedText(value: CellValue, formula?: string): string {
+  if (value.t === 's') return value.v !== '' ? value.v : (formula ?? '')
+  if (value.t === 'n') return String(value.v)
+  if (value.t === 'b') return value.v ? 'TRUE' : 'FALSE'
+  if (value.t === 'e') return value.v ?? ''
+  return formula ?? ''
 }
 
 
@@ -175,7 +198,28 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
     frozenCols: (s as { frozenCols?: number }).frozenCols,
     frozenRows: (s as { frozenRows?: number }).frozenRows,
     hidden: (s as { hidden?: boolean }).hidden === true,
+    hiddenRows: (s as { hiddenRows?: number[] }).hiddenRows ?? [],
+    hiddenCols: (s as { hiddenCols?: number[] }).hiddenCols ?? [],
   }))
+
+  // Classic comments (xl/comments*.xml) + the per-sheet rels part that points at it.
+  type CommentEntry = { ref: string; author?: string; text: string }
+  const sheetComments: CommentEntry[][] = sheets.map((sh) => {
+    const out: CommentEntry[] = []
+    for (const c of sh.cells) {
+      const note = (c as { comment?: { author?: string; text: string } }).comment
+      if (!note || typeof note.text !== 'string') continue
+      out.push({ ref: c.ref, ...(note.author ? { author: note.author } : {}), text: note.text })
+    }
+    return out
+  })
+  const commentOverrides = sheetComments
+    .map((list, i) =>
+      list.length > 0
+        ? `<Override PartName="/xl/comments${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"/>`
+        : '',
+    )
+    .join('')
 
   const ctOverrides = sheets
     .map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`)
@@ -183,7 +227,7 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
 
   zip.file(
     '[Content_Types].xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${ctOverrides}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${ctOverrides}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>${commentOverrides}<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`,
     noFolders,
   )
   zip.file(
@@ -277,7 +321,16 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
         // Error cells: still emit t=e (no value), but skip? emit to preserve but parseSheet maps to t=e
         // We emit them; parseSheet will roundtrip.
       }
-      const xml = cellXml(outRef, c.value, c.formula, styleIdxOf.get(`${si}:${effRow}:${effCol}`) ?? null)
+      const xml = (() => {
+        const sIdx = styleIdxOf.get(`${si}:${effRow}:${effCol}`) ?? null
+        // Spreadsheet injection: a formula that would make the viewer launch a program / phone home
+        // is written as INERT TEXT (apostrophe-prefixed, inlineStr) so the string survives as data
+        // but can never execute. It never comes back as a formula, so it is never re-armed.
+        if ((c as { dangerous?: boolean }).dangerous === true) {
+          return cellXml(outRef, { t: 's', v: `'${defusedText(c.value, c.formula)}` }, undefined, sIdx)
+        }
+        return cellXml(outRef, c.value, c.formula, sIdx)
+      })()
       const arr = byRow.get(effRow)
       if (arr) arr.push(xml)
       else byRow.set(effRow, [xml])
@@ -317,25 +370,39 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
       `<dimension ref="${dimensionRef}"/>` +
       `<sheetViews><sheetView workbookViewId="0">${viewInner}</sheetView></sheetViews>` +
       '<sheetFormatPr baseColWidth="8" defaultRowHeight="15"/>'
-    // cols: sorted by index, clamped, capped at SHEET_MAX_COLS
+    // cols: sorted by index, clamped, capped at SHEET_MAX_COLS. Widths and hidden flags share the
+    // <col> entry (Excel writes one <col> per range carrying both).
     let colsXml = ''
-    if (sh.colWidths) {
-      const entries = Object.entries(sh.colWidths)
-        .map(([k, v]) => [parseInt(k, 10), v] as const)
-        .filter(([idx, w]) => Number.isInteger(idx) && idx >= 0 && idx < SHEET_MAX_COLS && clampWidth(w as number) != null)
-        .sort((a, b) => a[0] - b[0])
-      if (entries.length) {
-        const cols = entries.map(([idx, w]) => {
-          const cw = clampWidth(w as number)!
+    {
+      const entries = new Map<number, { w?: number; hidden: boolean }>()
+      if (sh.colWidths) {
+        for (const [k, v] of Object.entries(sh.colWidths)) {
+          const idx = parseInt(k, 10)
+          if (!Number.isInteger(idx) || idx < 0 || idx >= SHEET_MAX_COLS) continue
+          const w = clampWidth(v as number)
+          if (w == null) continue
+          entries.set(idx, { w, hidden: false })
+        }
+      }
+      for (const idx of sh.hiddenCols) {
+        if (!Number.isInteger(idx) || idx < 0 || idx >= SHEET_MAX_COLS) continue
+        const prev = entries.get(idx)
+        entries.set(idx, { ...(prev?.w != null ? { w: prev.w } : {}), hidden: true })
+      }
+      const sorted = [...entries.entries()].sort((a, b) => a[0] - b[0])
+      if (sorted.length) {
+        const cols = sorted.map(([idx, e]) => {
           const n = idx + 1
-          return `<col min="${n}" max="${n}" width="${cw}" customWidth="1"/>`
+          const wAttr = e.w != null ? ` width="${e.w}" customWidth="1"` : ''
+          const hiddenAttr = e.hidden ? ' hidden="1"' : ''
+          return `<col min="${n}" max="${n}"${wAttr}${hiddenAttr}/>`
         }).join('')
         colsXml = `<cols>${cols}</cols>`
       }
     }
-    // rows: inject ht/customHeight where rowHeights present (clamped, capped)
+    // rows: inject ht/customHeight and hidden="1" where present (clamped, capped)
     const rowHeights = sh.rowHeights
-    // ensure rows that have a height but no cells still emit a <row> (otherwise height lost)
+    // ensure rows that carry a height or a hidden flag but no cells still emit a <row>
     if (rowHeights) {
       for (const k of Object.keys(rowHeights)) {
         const idx = parseInt(k, 10)
@@ -344,6 +411,11 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
         if (!byRow.has(idx)) byRow.set(idx, [])
       }
     }
+    for (const idx of sh.hiddenRows) {
+      if (!Number.isInteger(idx) || idx < 0 || idx >= SHEET_MAX_ROWS) continue
+      if (!byRow.has(idx)) byRow.set(idx, [])
+    }
+    const hiddenRowSet = new Set(sh.hiddenRows)
     const rows = [...byRow.entries()]
       .sort((a, b) => a[0] - b[0])
       .map(([rowIdx, cells]) => {
@@ -353,6 +425,7 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
           const h = hRaw != null ? clampHeight(hRaw as number) : null
           if (h != null) extra = ` ht="${h}" customHeight="1"`
         }
+        if (hiddenRowSet.has(rowIdx)) extra += ' hidden="1"'
         const sp = rowSpan.get(rowIdx)
         const spansAttr = sp ? ` spans="${sp.min + 1}:${sp.max + 1}"` : ' spans="1:1"'
         return `<row r="${rowIdx + 1}"${spansAttr}${extra}>${cells.join('')}</row>`
@@ -370,6 +443,30 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
       `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${headerXml}${colsXml}<sheetData>${rows}</sheetData>${mergeCellsXml}</worksheet>`,
       noFolders,
     )
+
+    // classic comments: authors are deduped workbook-wide within this sheet's part, one <comment>
+    // per annotated cell. A note may point at a cell the writer never emits (blank cell with a
+    // note) — the ref is kept as-is, Excel accepts it.
+    const notes = sheetComments[si]
+    if (notes.length > 0) {
+      const authors: string[] = []
+      const commentXml = notes.map((n) => {
+        const author = n.author && n.author !== '' ? n.author : 'Fatiao'
+        let ai = authors.indexOf(author)
+        if (ai < 0) { ai = authors.length; authors.push(author) }
+        return `<comment ref="${xmlEscape(n.ref)}" authorId="${ai}"><text><t xml:space="preserve">${xmlEscape(n.text)}</t></text></comment>`
+      }).join('')
+      zip.file(
+        `xl/comments${si + 1}.xml`,
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors>${authors.map((a) => `<author>${xmlEscape(a)}</author>`).join('')}</authors><commentList>${commentXml}</commentList></comments>`,
+        noFolders,
+      )
+      zip.file(
+        `xl/worksheets/_rels/sheet${si + 1}.xml.rels`,
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments${si + 1}.xml"/></Relationships>`,
+        noFolders,
+      )
+    }
   }
 
   const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })

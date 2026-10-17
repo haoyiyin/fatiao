@@ -177,8 +177,47 @@ function allElementsDom(root: ParentNode): Element[] {
   return out
 }
 
-type PicInfo = { el: Element; boxPct: { x: number; y: number; w: number; h: number } | null; embed: string | null; alt: string | null }
+// Speaker notes live in a SEPARATE part (`ppt/notesSlides/notesSlideN.xml`) reached through the
+// slide's own rels — never through `p:sldIdLst`. Only the notes body placeholder counts: the
+// slide-image / slide-number / header / footer / date placeholders are PowerPoint chrome and their
+// literal text (`a:fld` slide numbers) is not something the author wrote. Paragraphs join with \n.
+const NOTES_CHROME_PH = new Set(['sldImg', 'sldNum', 'hdr', 'ftr', 'dt'])
+function readNotesText(xml: string): string {
+  try {
+    const doc = loadSlideDom(xml) as unknown as Document
+    const out: string[] = []
+    for (const el of allElementsDom(doc as unknown as ParentNode)) {
+      if (localEl(el) !== 'sp') continue
+      let body = false
+      for (const c of Array.from(el.children)) if (localEl(c as Element) === 'txBody') { body = true; break }
+      if (!body) continue
+      // this shape's OWN ph type (p:nvSpPr > p:nvPr > p:ph@type)
+      let phType: string | null = null
+      for (const holder of Array.from(el.children)) {
+        if (localEl(holder as Element) !== 'nvSpPr') continue
+        for (const nvPr of Array.from((holder as Element).children)) {
+          if (localEl(nvPr as Element) !== 'nvPr') continue
+          for (const ph of Array.from((nvPr as Element).children)) {
+            if (localEl(ph as Element) === 'ph') phType = getAttrEl(ph as Element, 'type')
+          }
+        }
+      }
+      if (phType != null && NOTES_CHROME_PH.has(phType)) continue
+      const paras: string[] = []
+      let cur: string | null = null
+      for (const d of allElementsDom(el as unknown as ParentNode)) {
+        const ln = localEl(d)
+        if (ln === 'p') { if (cur != null) paras.push(cur); cur = '' }
+        else if (ln === 't' && cur != null) cur += d.textContent ?? ''
+      }
+      if (cur != null) paras.push(cur)
+      for (const p of paras) { const t = p.trim(); if (t) out.push(t) }
+    }
+    return out.join('\n')
+  } catch { return '' }
+}
 
+type PicInfo = { el: Element; boxPct: { x: number; y: number; w: number; h: number } | null; embed: string | null; alt: string | null }
 function collectPics(doc: Document, ctx: DeckCtx, relMap: Map<string, string>): PicInfo[] {
   const out: PicInfo[] = []
   const all = allElementsDom(doc as unknown as ParentNode)
@@ -329,9 +368,12 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
     if (slideTargets.length > MAX_SLIDES) { console.warn(`[parseDeck] truncated ${slideTargets.length - MAX_SLIDES} slides exceeding MAX_SLIDES=${MAX_SLIDES}`); slideTargets = slideTargets.slice(0, MAX_SLIDES) }
 
     const slides: DeckSlide[] = []
+    // one slot per slide, `''` when the slide has no notesSlide (keeps the array slide-aligned)
+    const notesList: string[] = []
     for (let idx = 0; idx < slideTargets.length; idx++) {
       signal?.throwIfAborted?.()
       const target = slideTargets[idx]
+      let slideNote = ''
       try {
         const file = zip.file(target)
         if (!file) continue
@@ -405,6 +447,7 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
           // ponytail: garbage slide XML skipped — slide becomes empty-content slide, never aborts deck.
           // Upgrade when needing diagnostics: surface per-slide error list.
           slides.push({ bg: bgHex, fg, blocks: [] })
+          notesList.push(slideNote)
           continue
         }
 
@@ -436,6 +479,19 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
         } catch { imgRelMap = new Map() }
         // attach rels to ctxSlide for blipFill picture fills (readShapeProps resolves embed->target)
         ;(ctxSlide as DeckCtx).rels = imgRelMap
+
+        // speaker notes: the slide's own rels are the only route to `ppt/notesSlides/notesSlideN.xml`
+        // (the notesSlide part is not in `p:sldIdLst`, which is why the slide-target loop skips it).
+        try {
+          const slideDir = target.slice(0, target.lastIndexOf('/'))
+          for (const [, tgt] of imgRelMap) {
+            if (!/notesSlide/i.test(tgt)) continue
+            const noteFile = zip.file(resolveZipTarget(tgt, slideDir))
+            if (!noteFile) continue
+            slideNote = readNotesText(await noteFile.async('string'))
+            break
+          }
+        } catch { slideNote = '' }
 
         // ── layout/master shape merge (z-order: master bottom, layout middle, slide top) ──
         {
@@ -931,18 +987,20 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
           if (fe) { try { const bytes = await fe.async('nodebuffer'); const buf = Buffer.isBuffer(bytes)?bytes:Buffer.from(bytes); const ref=refForBytes(buf, full); if (ref) bgMediaRef=ref; } catch {} }
         }
         slides.push({ bg: bgHex, fg, blocks, ...(bgMediaRef?{bgMediaRef}:{}) })
+        notesList.push(slideNote)
       } catch {
         // ponytail: per-slide failure skipped — slide becomes empty-content slide, deck continues.
         // Upgrade when diagnostics needed: collect per-slide error.
         try {
           const bg = 'FFFFFF'
           slides.push({ bg, fg: pickFg(bg), blocks: [] })
+          notesList.push('')
         } catch { /* ignore */ }
       }
     }
 
     if (slides.length === 0) return null
-    const rawModel: DeckModel = { version: 2, width, height, slides }
+    const rawModel: DeckModel = { version: 2, width, height, slides, ...(notesList.some((n) => n) ? { notes: notesList } : {}) }
     // use normalizeDeck to ensure v2 + line/para symmetry
     try { return normalizeDeck(rawModel) as DeckModel } catch { return rawModel }
   } catch (e) {

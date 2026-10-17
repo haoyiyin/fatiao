@@ -207,6 +207,45 @@ section('5) unsafe slide id')
   check('5 slideIdFromFilename slugifies', slideIdFromFilename('/x/Fatiao Intro.pptx') === 'fatiao-intro')
 }
 
+// ── 6) canvas follows the SOURCE aspect ratio (C4 / M16) ────────────────────
+// Product call (A): keep the source ratio — 1920 wide, height = source height scaled by
+// 1920/width. No crop, no letterbox, no stretch. 16:9 must be unchanged (regression).
+function canvasOf(tsx) {
+  const w = /width: (\d+)/.exec(tsx)
+  const h = /height: (\d+)/.exec(tsx)
+  return { w: w ? Number(w[1]) : null, h: h ? Number(h[1]) : null }
+}
+section('6) C4 canvas aspect ratio')
+{
+  const q43 = { ...model, width: 960, height: 720 }
+  const t43 = deckModelToTsx(q43, { slideId: 'q43', assetRefs: {} })
+  const c43 = canvasOf(t43)
+  check('6 C4 4:3 source keeps width 1920', c43.w === 1920, JSON.stringify(c43))
+  check('6 C4 4:3 source gets height 1440 (ratio preserved)', c43.h === 1440, JSON.stringify(c43))
+  neg('6 C4 4:3 source must NOT be letterboxed into 1080', c43.h === 1080)
+
+  const t169 = deckModelToTsx(model, { slideId: 'q169', assetRefs: {} })
+  const c169 = canvasOf(t169)
+  check('6 C4 16:9 source (1280x720) still renders 1920x1080', c169.w === 1920 && c169.h === 1080, JSON.stringify(c169))
+  const t169b = deckModelToTsx({ ...model, width: 12192000, height: 6858000 }, { slideId: 'q169b', assetRefs: {} })
+  const c169b = canvasOf(t169b)
+  check('6 C4 real 16:9 EMU size (12192000x6858000) still 1920x1080', c169b.w === 1920 && c169b.h === 1080, JSON.stringify(c169b))
+
+  const t1610 = deckModelToTsx({ ...model, width: 1000, height: 625 }, { slideId: 'q1610', assetRefs: {} })
+  const c1610 = canvasOf(t1610)
+  check('6 C4 16:10 source gets height 1200', c1610.w === 1920 && c1610.h === 1200, JSON.stringify(c1610))
+
+  // missing/garbage height must not emit NaN/0 — fall back to the 16:9 default canvas
+  const tBad = deckModelToTsx({ ...model, height: undefined }, { slideId: 'bad', assetRefs: {} })
+  const cBad = canvasOf(tBad)
+  check('6 C4 missing model height falls back to 1920x1080', cBad.w === 1920 && cBad.h === 1080, JSON.stringify(cBad))
+  check('6 C4 canvas never emits NaN/0', !/height: (NaN|0)\b/.test(tBad) && !/width: (NaN|0)\b/.test(tBad))
+
+  // every page component carries the same canvas (the value is deck-level, not per-slide)
+  const shapes = t43.match(/height: \d+/g) ?? []
+  check('6 C4 every page uses the derived height', shapes.length > 0 && shapes.every((s) => s === 'height: 1440'), shapes.join(','))
+}
+
 // ── 3) real file write from a synthesised pptx ──────────────────────────────
 section('3) convertPptxToWorkspace — real disk write')
 
@@ -295,6 +334,8 @@ function minimalPptxBuffer() {
     const assetFile = existsSync(assetsDir) ? readdirSyncSafe(assetsDir)[0] : ''
     check('3 asset bytes written', assetFile.length > 0 && existsSync(join(assetsDir, assetFile)))
     check('3 disk TSX references ./assets/', diskTsx.includes('./assets/'))
+    // C4 regression on the real path: the synthesised deck is 16:9 (12192000x6858000 EMU).
+    check('3 C4 16:9 synthesised deck keeps the 1920x1080 canvas', /width: 1920, height: 1080/.test(diskTsx), JSON.stringify(canvasOf(diskTsx)))
     check('3 written[] lists index.tsx', res.written.some((w) => w.endsWith('index.tsx')), JSON.stringify(res.written))
     check('3 written[] lists the asset', res.written.some((w) => w.includes('/assets/')), JSON.stringify(res.written))
     check('3 no warnings for a clean deck', res.warnings.length === 0, JSON.stringify(res.warnings))
@@ -307,6 +348,39 @@ function minimalPptxBuffer() {
     check('3 convert rejects "../evil"', await rejects(() => convertPptxToWorkspace(pptx, root, { slideId: '../evil' })))
     check('3 convert rejects "a/b"', await rejects(() => convertPptxToWorkspace(pptx, root, { slideId: 'a/b' })))
     check('3 no directory escaped the project root', !existsSync(join(tmpdir(), 'evil')))
+
+    // C2 — a chart frame degrades to its label text: that loss must be COUNTED (recordDegradation),
+    // not silently downgraded. Same source deck with one chart graphicFrame swapped in.
+    {
+      const { collectDegradations } = await import('../artifact/exportFormats.ts')
+      const z2 = await JSZip.loadAsync(readFileSync(pptx))
+      z2.file(
+        'ppt/slides/slide1.xml',
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+          '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+          '<p:cSld><p:spTree>' +
+          '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>' +
+          '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>' +
+          '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="10" name="Chart 1"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>' +
+          '<p:xfrm><a:off x="914400" y="1828800"/><a:ext cx="5486400" cy="3200400"/></p:xfrm>' +
+          '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">' +
+          '<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId9"/>' +
+          '</a:graphicData></a:graphic></p:graphicFrame>' +
+          '</p:spTree></p:cSld></p:sld>',
+      )
+      const chartPptx = join(root, 'Chart Deck.pptx')
+      writeFileSync(chartPptx, await z2.generateAsync({ type: 'nodebuffer' }))
+      const charted = await collectDegradations(async () => convertPptxToWorkspace(chartPptx, join(root, 'c2-chart'), { slideId: 'chart' }))
+      check('3 C2 chart deck records a degradation', charted.degradations.length > 0, JSON.stringify(charted.degradations))
+      check(
+        '3 C2 the degradation uses a known kind',
+        charted.degradations.every((d) => ['fonts', 'media', 'raster', 'engine'].includes(d.kind)),
+        JSON.stringify(charted.degradations),
+      )
+      // negative control: the chart-free deck above records nothing (so the check is not vacuous)
+      const plain = await collectDegradations(async () => convertPptxToWorkspace(pptx, join(root, 'c2-plain'), { slideId: 'plain' }))
+      check('3 C2 chart-free deck records no degradation', plain.degradations.length === 0, JSON.stringify(plain.degradations))
+    }
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

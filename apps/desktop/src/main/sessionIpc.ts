@@ -5,7 +5,7 @@ import { existsSync, statSync, copyFileSync } from 'node:fs'
 import { computeSessionPrune } from '@fatiao/shared'
 import { isTrustedSender } from './ipcSender'
 import { importSessionCwdFile } from './artifact/tools'
-import { deleteArtifact } from './artifact/store'
+import { deleteArtifact, deleteSessionAssets } from './artifact/store'
 import {
   ensureSessionDir,
   deleteSessionDir,
@@ -354,7 +354,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
     }
   })
 
-  ipcMain.handle('session:deleteDir', async (_e, params: unknown): Promise<Result<{ removed: boolean; relativeDir?: string }>> => {
+  ipcMain.handle('session:deleteDir', async (_e, params: unknown): Promise<Result<{ removed: boolean; relativeDir?: string; artifactsRemoved: number }>> => {
     try {
       const parsed = DeleteDirSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
@@ -388,7 +388,10 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       } catch {
         // resident cache miss — nothing to release
       }
-      const result = deleteSessionDir(sessionId, relativeDir)
+      // Folder first, then its artifact cards: dropping only the folder left ghost cards in
+      // `artifact:list` (a card that can neither open nor be deleted — QA14 M23). The cards half runs
+      // even when the rmdir was blocked (`dirLeftBehind`), which leaves the identical ghost state.
+      const result = await deleteSessionAssets(sessionId, deleteSessionDir(sessionId, relativeDir))
       if (result.removed) {
         broadcastSessionChanged(sessionId, true)
         if (result.dirLeftBehind) {
@@ -397,7 +400,11 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
           if (result.relativeDir) scheduleSessionDirCleanup(sessionId, result.relativeDir)
         }
       }
-      return success(result)
+      return success({
+        removed: result.removed,
+        ...(result.relativeDir ? { relativeDir: result.relativeDir } : {}),
+        artifactsRemoved: result.artifactsRemoved,
+      })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

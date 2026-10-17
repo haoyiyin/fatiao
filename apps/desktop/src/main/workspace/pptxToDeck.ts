@@ -22,8 +22,9 @@ import type { DeckBlock, DeckFill, DeckLine, DeckModel, DeckPara, DeckRun, DeckS
 // ── frozen output shape ─────────────────────────────────────────────────────
 export type ConvertPptxResult = { slideId: string; written: string[]; warnings: string[] }
 
-/** open-slide default canvas (PLAN / R3 recon). */
+/** open-slide default canvas (PLAN / R3 recon). Width is fixed; height follows the source ratio. */
 export const CANVAS_WIDTH = 1920
+/** 16:9 default canvas — used when the model carries no usable height. */
 export const CANVAS_HEIGHT = 1080
 /** Fixed createdAt so generated TSX is deterministic (no clock read). */
 export const DEFAULT_CREATED_AT = 0
@@ -285,6 +286,13 @@ export function deckModelToTsx(
   const slides = Array.isArray(model?.slides) ? model.slides : []
   const width = typeof model?.width === 'number' && model.width > 0 ? model.width : 1280
   const scale = CANVAS_WIDTH / width
+  // C4: keep the SOURCE aspect ratio (no crop / letterbox / stretch). 1920 wide, height scaled
+  // by the same factor as width, so blocks (percentage of slide) need only one uniform scale.
+  // 16:9 → 1920x1080 (unchanged); 4:3 (960x720) → 1920x1440. Missing/garbage height → 16:9 default.
+  const canvasHeight =
+    typeof model?.height === 'number' && Number.isFinite(model.height) && model.height > 0
+      ? Math.round(model.height * scale)
+      : CANVAS_HEIGHT
 
   const notes = Array.isArray(opts.notes) ? opts.notes : []
   const createdAt = typeof opts.createdAt === 'number' && Number.isFinite(opts.createdAt) ? opts.createdAt : DEFAULT_CREATED_AT
@@ -300,7 +308,7 @@ export function deckModelToTsx(
     const containerParts: StylePart[] = [
       ['position', 'relative'],
       ['width', CANVAS_WIDTH],
-      ['height', CANVAS_HEIGHT],
+      ['height', canvasHeight],
       ['overflow', 'hidden'],
       ['background', slideBackground(slide, assetRefs)],
       ['color', normHex(slide.fg, '#111111')],
@@ -349,7 +357,22 @@ export async function convertPptxToWorkspace(
 
   const { parseDeck } = await import('../artifact/parseDeck')
   const model = await parseDeck(absPptx, opts?.signal)
-  if (!model) throw new Error(`Not a readable pptx: ${absPptx}`)
+  // 0 readable slides is not "unreadable file": say what is actually wrong. The old text was the docx
+  // converter's (`word/document.xml 缺失`), which sent users looking for a Word part in a pptx.
+  if (!model) throw new Error(`pptx 中没有可读幻灯片：${basename(absPptx)}`)
+
+  // A chart frame degrades to its label text (no series/axes modelling, no raster capture here): the
+  // slide is visibly poorer than the source, so it must be COUNTED, not silently downgraded. 'engine'
+  // is the established kind for "a graphic could not be reproduced, the writer's placeholder took its
+  // place" (same class as an uncapturable SVG in exportFormats). No-op outside a collectDegradations scope.
+  {
+    let charts = 0
+    for (const s of model.slides ?? []) for (const b of s.blocks ?? []) if (b.kind === 'chart') charts++
+    if (charts > 0) {
+      const { recordDegradation } = await import('../artifact/exportFormats')
+      recordDegradation('engine', charts)
+    }
+  }
 
   // media: load the zip once, extract image entries, write only the used ones
   const { extractPptxMedia } = await import('../artifact/pptxMedia')
@@ -381,7 +404,7 @@ export async function convertPptxToWorkspace(
     written.push(`slides/${slideId}/assets/${ref}`)
   }
 
-  const tsx = deckModelToTsx(model, { slideId, assetRefs })
+  const tsx = deckModelToTsx(model, { slideId, assetRefs, ...(model.notes ? { notes: model.notes } : {}) })
   mkdirSync(slideDir, { recursive: true })
   writeFileAtomicSync(join(slideDir, 'index.tsx'), tsx)
   written.push(`slides/${slideId}/index.tsx`)

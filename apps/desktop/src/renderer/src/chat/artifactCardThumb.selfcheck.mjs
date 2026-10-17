@@ -126,7 +126,7 @@ function checkSource(s) {
   // 10. face selection is driven by the payload shape (lane L2): deck/HTML take the
   //     1920 surface through deckCardThumbHtml; everything document-like takes the 640
   //     surface through docCardThumbHtml. No "first builder that returns wins".
-  if (!/const deckClass\s*=\s*c\.type === 'html' \|\| c\.type === 'deck'/.test(s)) {
+  if (!/const deckClass\s*=\s*(?:isDeckArtifact \|\|\s*)?c\.type === 'html' \|\| c\.type === 'deck'/.test(s)) {
     fails.push('card does not decide the thumb kind from the payload type (html/deck → 1920, rest → 640)')
   }
   if (!s.includes('deckCardThumbHtml')) {
@@ -472,7 +472,9 @@ assert(
 console.log(`NEGCTL #6 --ft-card-thumb-w var dropped -> ${noThumbFails.join('; ')}`)
 
 // ---- seventh negative control: dropping the kind-by-format guard must fail by name ----
-const noKindGate = src.replace("const deckClass = c.type === 'html' || c.type === 'deck'", 'const deckClass = true')
+// QA14 D: the guard now also accepts the deck-format branch (isDeckArtifact || ...), so the
+// mutation targets the payload-type test itself instead of the whole assignment.
+const noKindGate = src.replace("c.type === 'html' || c.type === 'deck'", 'true')
 assert(noKindGate !== src, 'negative control #7 actually mutated the source')
 const noKindFails = checkSource(noKindGate)
 assert(

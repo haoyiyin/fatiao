@@ -188,7 +188,9 @@ async function parsesXml(str, rootName){
   assert(sxml.includes('<f>SUM(A1:A3)</f>'), '7 formula f present')
   const cMatch=sxml.match(/<c r="A1"[^>]*>.*?<\/c>/s)
   assert(cMatch!=null, '7 formula c found')
-  assert(!cMatch[0].includes('<v>'), '7 formula c no v')
+  // QA14 B1: a formula that already carries a cached value must keep it, otherwise Excel
+  // opens the sheet with a blank cell until it recalculates.
+  assert(/<v>0<\/v>/.test(cMatch[0]), '7 formula c carries its cached <v> (0)')
   const wb=await zip.file('xl/workbook.xml').async('string')
   assert(wb.includes('fullCalcOnLoad="1"'), '7 calcPr fullCalcOnLoad')
   const si=wb.indexOf('</sheets>')

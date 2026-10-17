@@ -561,4 +561,34 @@ function hexLum(hex) {
   assert(m3.slides[0].blocks[0].paras[0].runs[0].latin === undefined, `22l unknown +token not a family name got ${m3.slides[0].blocks[0].paras[0].runs[0].latin}`)
 }
 
+// ── 23. speaker notes: `ppt/notesSlides/notesSlideN.xml` reached through the SLIDE's own rels,
+// one entry per slide in slide order, chrome placeholders (sldImg/sldNum/…) excluded ──
+{
+  const notesXml = `<?xml version="1.0"?><p:notes xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr>
+<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg" idx="2"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>
+<p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="3"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>NOTE-ONE</a:t></a:r></a:p><a:p><a:r><a:t>NOTE-TWO</a:t></a:r></a:p></p:txBody></p:sp>
+<p:sp><p:nvSpPr><p:cNvPr id="4" name="Slide Number Placeholder 3"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldNum" idx="5"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:fld id="SLIDE_NUMBER" type="slidenum"><a:rPr/><a:t>SLIDENUMCHROME</a:t></a:fld></a:p></p:txBody></p:sp>
+</p:spTree></p:cSld></p:notes>`
+  const withNotesRels = `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>`
+  const p = await buildPptxAdvanced({
+    slides: [
+      slideXmlSimple({ texts: ['NO-NOTES-SLIDE'] }),
+      { xml: slideXmlSimple({ texts: ['HAS-NOTES-SLIDE'] }), rels: withNotesRels },
+    ],
+    extraMedia: [{ path: 'ppt/notesSlides/notesSlide1.xml', bytes: notesXml }],
+  })
+  const m = await parseDeck(p)
+  assert(m !== null && m.slides.length === 2, `23a two slides got ${m?.slides.length}`)
+  assert(Array.isArray(m.notes) && m.notes.length === 2, `23b notes aligned per slide got ${JSON.stringify(m.notes)}`)
+  assert(m.notes[0] === '', `23c slide without a notesSlide yields an empty slot got ${JSON.stringify(m.notes[0])}`)
+  assert(m.notes[1].includes('NOTE-ONE') && m.notes[1].includes('NOTE-TWO'), `23d both note paragraphs collected got ${JSON.stringify(m.notes[1])}`)
+  assert(!m.notes[1].includes('SLIDENUMCHROME'), `23e slide-number placeholder is chrome, not notes got ${JSON.stringify(m.notes[1])}`)
+  // notes are NOT slide content: nothing from the notes part may land in the slide's blocks
+  const slideText = m.slides.flatMap(s => s.blocks.flatMap(b => b.lines)).join('|')
+  assert(!slideText.includes('NOTE-ONE'), `23f notes never leak into slide blocks got ${JSON.stringify(slideText)}`)
+  // a deck with no notes at all stays undefined (no empty array noise in the model)
+  const bare = await parseDeck(await buildPptxAdvanced({ slides: [slideXmlSimple({ texts: ['BARE'] })] }))
+  assert(bare.notes === undefined, `23g notes absent when no notesSlide exists got ${JSON.stringify(bare.notes)}`)
+}
+
 console.log('ALL PASS')
