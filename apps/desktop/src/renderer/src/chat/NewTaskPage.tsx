@@ -24,6 +24,7 @@ import { warmupOnce } from './composerWarmup'
 import { withAddModelRow, isAddModelValue } from './composerModelOptions'
 import { uploadErrorText, UPLOAD_TOAST_DURATION_S } from './toast'
 import { openSettingsModelPage } from '../layout/settingsNav'
+import { TaskHeatmap } from './TaskHeatmap'
 
 /**
  * Session id reserved for the unsent draft the hero page is working on. Lives at
@@ -508,6 +509,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             )
           })}
         </div>
+        <TaskHeatmap locale={locale} />
       </div>
       <div className="ft-composer">
 

@@ -166,6 +166,7 @@ automationPing: () => Promise<unknown>
     onSessionsChanged: (cb: (payload: unknown) => void) => (() => void)
     sessionDeleteDir: (payload: { sessionId: string; relativeDir?: string }) => Promise<unknown>
     sessionReconcile: (payload: { sessionIds: string[] }) => Promise<unknown>
+    sessionListIndex: () => Promise<unknown>
     sessionGetDir: (payload: { sessionId: string }) => Promise<unknown>
     sessionLoadTranscript: (payload: { sessionId: string }) => Promise<unknown>
     sessionAppendUiEvent: (payload: { sessionId: string; kind: 'msg' | 'ask' | 'title' | 'meta'; id: string; patch: Record<string, unknown> }) => Promise<unknown>

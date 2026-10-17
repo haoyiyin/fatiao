@@ -386,6 +386,13 @@
     "output.workspace.unsupportedArtifact": "이전 슬라이드 산출물(단일 파일 HTML/deck)은 새 편집기에서 더 이상 지원되지 않습니다. 워크스페이스로 다시 생성하세요",
     "output.workspace.openInBrowser": "시스템 브라우저에서 열기",
     "output.workspace.exportPdf": "PDF 내보내기",
-    "output.workspace.exportPptx": "PPTX 내보내기"
+    "output.workspace.exportPptx": "PPTX 내보내기",
+    "hero.heatmap.day": "{date} · 작업 {n}개",
+    "hero.heatmap.none": "이 날짜에는 작업이 없습니다",
+    "hero.heatmap.summary": "최근 {weeks}주: 작업 {total}개 · 활동일 {active}일 · 최장 연속 {longest}일",
+    "hero.heatmap.empty": "아직 사용 기록이 없습니다",
+    "hero.heatmap.less": "적음",
+    "hero.heatmap.more": "많음",
+    "hero.heatmap.dayOne": "{date} · 작업 1개"
   }
 }

@@ -386,6 +386,13 @@
     "output.workspace.unsupportedArtifact": "舊的投影片產物（單一檔案 HTML/deck）在新的編輯器中不再支援，請用工作台重新產生",
     "output.workspace.openInBrowser": "在系統瀏覽器中開啟",
     "output.workspace.exportPdf": "匯出 PDF",
-    "output.workspace.exportPptx": "匯出 PPTX"
+    "output.workspace.exportPptx": "匯出 PPTX",
+    "hero.heatmap.day": "{date} · {n} 個任務",
+    "hero.heatmap.none": "當天沒有任務",
+    "hero.heatmap.summary": "過去 {weeks} 週共 {total} 個任務 · {active} 天有記錄 · 最長連續 {longest} 天",
+    "hero.heatmap.empty": "還沒有使用記錄",
+    "hero.heatmap.less": "少",
+    "hero.heatmap.more": "多",
+    "hero.heatmap.dayOne": "{date} · 1 個任務"
   }
 }

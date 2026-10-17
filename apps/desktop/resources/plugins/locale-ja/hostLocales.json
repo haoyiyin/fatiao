@@ -386,6 +386,13 @@
     "output.workspace.unsupportedArtifact": "旧形式のスライド成果物（単一ファイルの HTML/deck）は新しいエディタではサポートされません。ワークスペースで再生成してください",
     "output.workspace.openInBrowser": "システムのブラウザで開く",
     "output.workspace.exportPdf": "PDF を書き出す",
-    "output.workspace.exportPptx": "PPTX を書き出す"
+    "output.workspace.exportPptx": "PPTX を書き出す",
+    "hero.heatmap.day": "{date} · {n} 件のタスク",
+    "hero.heatmap.none": "この日のタスクはありません",
+    "hero.heatmap.summary": "過去 {weeks} 週間: {total} 件のタスク · {active} 日活動 · 最長連続 {longest} 日",
+    "hero.heatmap.empty": "まだ使用記録がありません",
+    "hero.heatmap.less": "少",
+    "hero.heatmap.more": "多",
+    "hero.heatmap.dayOne": "{date} · 1 件のタスク"
   }
 }

@@ -83,6 +83,13 @@ export type MessageKey =
   | 'hero.chips.2'
   | 'hero.chips.3'
   | 'hero.chips.4'
+  | 'hero.heatmap.day'
+  | 'hero.heatmap.dayOne'
+  | 'hero.heatmap.none'
+  | 'hero.heatmap.summary'
+  | 'hero.heatmap.empty'
+  | 'hero.heatmap.less'
+  | 'hero.heatmap.more'
   | 'output.empty'
   | 'output.expand'
   | 'output.collapse'
@@ -488,6 +495,13 @@ const zh: Record<MessageKey, string> = {
   'hero.chips.2': '把资料整理成一份带目录的 Word 文档',
   'hero.chips.3': '生成一份图文并茂的演示文稿',
   'hero.chips.4': '写一段脚本处理本地文件并运行验证',
+  'hero.heatmap.day': '{date} · {n} 个任务',
+  'hero.heatmap.dayOne': '{date} · 1 个任务',
+  'hero.heatmap.none': '当天没有任务',
+  'hero.heatmap.summary': '过去 {weeks} 周共 {total} 个任务 · {active} 天有记录 · 最长连续 {longest} 天',
+  'hero.heatmap.empty': '还没有使用记录',
+  'hero.heatmap.less': '少',
+  'hero.heatmap.more': '多',
   'output.empty': '暂无结果，执行任务后显示工具输出',
   'output.expand': '展开',
   'output.collapse': '收起',
@@ -894,6 +908,13 @@ const en: Record<MessageKey, string> = {
   'hero.chips.2': 'Organize materials into a Word document with a table of contents',
   'hero.chips.3': 'Create an illustrated presentation',
   'hero.chips.4': 'Write a script to process local files and run it',
+  'hero.heatmap.day': '{date} · {n} tasks',
+  'hero.heatmap.dayOne': '{date} · 1 task',
+  'hero.heatmap.none': 'No tasks on this day',
+  'hero.heatmap.summary': 'Last {weeks} weeks: {total} tasks · {active} active days · longest streak {longest} days',
+  'hero.heatmap.empty': 'No activity yet',
+  'hero.heatmap.less': 'Less',
+  'hero.heatmap.more': 'More',
   'hero.emptyTask.sub': 'Describe your goal — Fatiao gets it done: create documents, spreadsheets, presentations and other deliverables, or work with local files',
   'output.empty': 'No output yet. Run a task to see tool results.',
   'output.expand': 'Expand',

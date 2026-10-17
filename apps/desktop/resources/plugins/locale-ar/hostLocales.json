@@ -386,6 +386,13 @@
     "output.workspace.unsupportedArtifact": "لم تعد المنتجات القديمة للشرائح (ملف HTML/deck واحد) مدعومة في المحرر الجديد. أعد الإنشاء باستخدام مساحة العمل",
     "output.workspace.openInBrowser": "فتح في متصفح النظام",
     "output.workspace.exportPdf": "تصدير PDF",
-    "output.workspace.exportPptx": "تصدير PPTX"
+    "output.workspace.exportPptx": "تصدير PPTX",
+    "hero.heatmap.day": "{date} · {n} مهام",
+    "hero.heatmap.none": "لا مهام في هذا اليوم",
+    "hero.heatmap.summary": "آخر {weeks} أسبوعًا: {total} مهمة · {active} يوم نشط · أطول سلسلة {longest} يومًا",
+    "hero.heatmap.empty": "لا يوجد سجل استخدام بعد",
+    "hero.heatmap.less": "أقل",
+    "hero.heatmap.more": "أكثر",
+    "hero.heatmap.dayOne": "{date} · مهمة واحدة"
   }
 }

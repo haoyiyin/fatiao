@@ -386,6 +386,13 @@
     "output.workspace.unsupportedArtifact": "Los artefactos de diapositivas antiguos (HTML/deck de un solo archivo) ya no son compatibles con el nuevo editor. Vuelve a generarlos con el espacio de trabajo",
     "output.workspace.openInBrowser": "Abrir en el navegador del sistema",
     "output.workspace.exportPdf": "Exportar PDF",
-    "output.workspace.exportPptx": "Exportar PPTX"
+    "output.workspace.exportPptx": "Exportar PPTX",
+    "hero.heatmap.day": "{date} · {n} tareas",
+    "hero.heatmap.none": "Sin tareas este día",
+    "hero.heatmap.summary": "Últimas {weeks} semanas: {total} tareas · {active} días activos · racha más larga {longest} días",
+    "hero.heatmap.empty": "Aún no hay actividad",
+    "hero.heatmap.less": "Menos",
+    "hero.heatmap.more": "Más",
+    "hero.heatmap.dayOne": "{date} · 1 tarea"
   }
 }

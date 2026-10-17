@@ -3920,3 +3920,133 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .rc-notification-notice-content {
   pointer-events: auto;
 }
+
+/* ── New-Task page usage heatmap (GitHub-style) ── */
+.ft-heatmap {
+  --ft-hm-0: rgba(255, 255, 255, 0.1);
+  --ft-hm-1: rgba(255, 255, 255, 0.24);
+  --ft-hm-2: rgba(255, 255, 255, 0.42);
+  --ft-hm-3: rgba(255, 255, 255, 0.64);
+  --ft-hm-4: rgba(255, 255, 255, 0.9);
+  position: relative;
+  padding: 4px 0 0;
+  margin: 0 auto;
+  max-width: 100%;
+  font-size: 11px;
+  color: var(--ft-text-muted);
+}
+[data-theme="light"] .ft-heatmap {
+  --ft-hm-0: rgba(0, 0, 0, 0.06);
+  --ft-hm-1: rgba(0, 0, 0, 0.14);
+  --ft-hm-2: rgba(0, 0, 0, 0.3);
+  --ft-hm-3: rgba(0, 0, 0, 0.52);
+  --ft-hm-4: rgba(0, 0, 0, 0.82);
+}
+.ft-heatmap-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+}
+.ft-heatmap-months {
+  position: relative;
+  height: 14px;
+  margin-left: 22px;
+}
+/* Spacer keeps the gutter column in the contract; labels are absolute. */
+.ft-heatmap-month-spacer {
+  display: block;
+  height: 0;
+}
+/* Month labels are anti-collided in TaskHeatmap (>=3 weeks apart); the pitch
+   below must match .ft-heatmap-cell width + .ft-heatmap-columns gap. */
+.ft-heatmap-month {
+  position: absolute;
+  top: 0;
+  left: calc(var(--wk) * 11px);
+  white-space: nowrap;
+}
+.ft-heatmap-body {
+  display: flex;
+  align-items: flex-start;
+  width: max-content;
+}
+.ft-heatmap-weekdays {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-right: 6px;
+  width: 16px;
+  text-align: right;
+}
+.ft-heatmap-weekdays > span {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 9px;
+  font-size: 10px;
+}
+.ft-heatmap-columns {
+  display: flex;
+  gap: 2px;
+}
+.ft-heatmap-column {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ft-heatmap-cell {
+  display: block;
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border-radius: 2px;
+  background: var(--ft-hm-0);
+}
+.ft-heatmap-cell[data-level="1"] { background: var(--ft-hm-1); }
+.ft-heatmap-cell[data-level="2"] { background: var(--ft-hm-2); }
+.ft-heatmap-cell[data-level="3"] { background: var(--ft-hm-3); }
+.ft-heatmap-cell[data-level="4"] { background: var(--ft-hm-4); }
+.ft-heatmap-cell:hover {
+  outline: 1px solid var(--ft-text-secondary);
+}
+/* Hand-positioned tooltip: left/top are the hovered cell's centre, measured in
+   .ft-heatmap coordinates (the wrapper is position: relative). */
+.ft-heatmap-tip {
+  position: absolute;
+  z-index: 2;
+  transform: translate(-50%, calc(-100% - 6px));
+  padding: 3px 7px;
+  border-radius: 4px;
+  background: var(--ft-bg-surface, #1a1a1a);
+  border: 1px solid var(--ft-text-muted, rgba(255, 255, 255, 0.35));
+  color: var(--ft-text, rgba(255, 255, 255, 0.92));
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+}
+/* GitHub's own contribution tooltip has no caret; the bubble already sits 6px
+   above the hovered cell and the cell gets a hover outline. */
+.ft-heatmap-tip-below {
+  transform: translate(-50%, 6px);
+}
+.ft-heatmap-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-top: 6px;
+}
+.ft-heatmap-summary {
+  min-width: 0;
+}
+.ft-heatmap-legend {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+.ft-heatmap-legend-label {
+  font-size: 10px;
+}

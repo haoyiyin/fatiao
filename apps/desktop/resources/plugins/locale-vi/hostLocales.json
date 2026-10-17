@@ -386,6 +386,13 @@
     "output.workspace.unsupportedArtifact": "Sản phẩm trang chiếu cũ (HTML/deck một tệp) không còn được hỗ trợ trong trình biên tập mới. Hãy tạo lại bằng không gian làm việc",
     "output.workspace.openInBrowser": "Mở trong trình duyệt hệ thống",
     "output.workspace.exportPdf": "Xuất PDF",
-    "output.workspace.exportPptx": "Xuất PPTX"
+    "output.workspace.exportPptx": "Xuất PPTX",
+    "hero.heatmap.day": "{date} · {n} tác vụ",
+    "hero.heatmap.none": "Không có tác vụ trong ngày này",
+    "hero.heatmap.summary": "{weeks} tuần qua: {total} tác vụ · {active} ngày hoạt động · chuỗi dài nhất {longest} ngày",
+    "hero.heatmap.empty": "Chưa có lịch sử sử dụng",
+    "hero.heatmap.less": "Ít",
+    "hero.heatmap.more": "Nhiều",
+    "hero.heatmap.dayOne": "{date} · 1 tác vụ"
   }
 }
