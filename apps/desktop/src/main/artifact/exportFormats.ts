@@ -2,7 +2,7 @@
 // Reuses docxOoxml / xlsxOoxml / pptxOoxml + pdf pipeline; does not invent OOXML.
 // Image budget: single raw ≤4MB, card total ≤24MB (base64 data URL → bytes).
 
-import type { DocBlock, DocModel, DocRun, SheetCell, SheetModel, SheetTab, DeckBlock, DeckModel } from './officeModel'
+import type { DocBlock, DocModel, DocRun, DocTableCell, SheetCell, SheetModel, SheetTab, DeckBlock, DeckModel } from './officeModel'
 import { parseDeckStyles, styleFor } from './deckCss'
 import { WIN_LATIN_PREF, WIN_EA_SAFE, isCjkStackFamily } from '@fatiao/shared'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -219,13 +219,13 @@ export function markdownToDocModel(markdown: string): DocModel {
         while (j < lines.length && lines[j].includes('|') && lines[j].trim() !== '') { body.push(lines[j]); j++ }
         const parsed = parseGfmTable(line, sep, body)
         if (parsed) {
-          const allRows: DocRun[][][] = []
-          allRows.push(parsed.header.map(c => [{ text: c }]))
+          const allRows: DocTableCell[][] = []
+          allRows.push(parsed.header.map(c => ({ runs: [{ text: c }] })))
           for (const r of parsed.rows) {
             // pad/truncate to header width
             const w = parsed.header.length
-            const cells: DocRun[][] = []
-            for (let k = 0; k < w; k++) cells.push([{ text: r[k] ?? '' }])
+            const cells: DocTableCell[] = []
+            for (let k = 0; k < w; k++) cells.push({ runs: [{ text: r[k] ?? '' }] })
             allRows.push(cells)
           }
           blocks.push({ kind: 'table', rows: allRows })

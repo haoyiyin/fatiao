@@ -8,7 +8,12 @@ export type DocBlock =
   | { kind: 'paragraph'; runs: DocRun[] }
   | { kind: 'heading'; level: 1 | 2 | 3; runs: DocRun[] }
   | { kind: 'listItem'; ordered: boolean; level: number; runs: DocRun[] }
-  | { kind: 'table'; rows: DocRun[][][] }
+  | { kind: 'table'; rows: DocTableCell[][] }
+
+// A table cell is one entry of `rows`; text-only cells are the 99% case, and `blocks` carries
+// nested tables (and any other block that a cell holds) so a 3-level table round-trips instead of
+// being flattened into the outer cell's text.
+export type DocTableCell = { runs: DocRun[]; blocks?: DocBlock[] }
 
 export type DocModel = { version: 1; blocks: DocBlock[]; styles?: DocStyles }
 
@@ -115,7 +120,7 @@ export type SheetStyles = {
 type SheetCellComment = { author?: string; text: string }
 // dangerous: the imported formula matched the spreadsheet-injection deny list (DDE `cmd|`, HYPERLINK,
 // WEBSERVICE, IMPORTDATA…). The writer emits such a cell as inert TEXT instead of a formula.
-export type SheetCell = { ref: string; row: number; col: number; value: CellValue; formula?: string; style?: SheetCellStyle; comment?: SheetCellComment; dangerous?: true }
+export type SheetCell = { ref: string; row: number; col: number; value: CellValue; formula?: string; style?: SheetCellStyle; comment?: SheetCellComment; dangerous?: true; formulaType?: 'array' | 'shared'; formulaRef?: string /* array ref / shared master ref, verbatim from <f ref> */ }
 // ponytail: merges is display-only (no authoring/unmerge), outer border beyond the merged area not specially rendered — Excel draws a border around the whole merged rect.
 // Representation: numeric rects {r1,c1,r2,c2} (0-based inclusive) — consistent with SheetCell row/col and colWidths/rowHeights numeric indices; avoids reparsing A1 strings on every render.
 export type SheetMerge = { r1: number; c1: number; r2: number; c2: number }
@@ -124,7 +129,7 @@ export type SheetMerge = { r1: number; c1: number; r2: number; c2: number }
 // frozenCols/frozenRows: 0-based counts from the worksheet's frozen <pane> (state="frozen"/"frozenSplit"); absent when no frozen pane, state="split", or malformed attrs. topLeftCell is not exposed (derivable from the counts).
 // hiddenRows/hiddenCols: 0-based indices of <row hidden="1"> / <col hidden="1"> (Excel's Hide Rows/Columns). Sorted ascending; absent when nothing is hidden. The PDF/preview renderer skips them (Excel's print behaviour); the xlsx writer writes the hidden attribute back.
 // hiddenState: the exact xl/workbook.xml <sheet state> for the two hidden levels ('hidden' = user-hidden tab, 'veryHidden' = VBA/state-hidden). `hidden` above stays true for both for backward compatibility; absent hiddenState ⇒ visible.
-export type SheetTab = { name: string; cells: SheetCell[]; maxRow: number; maxCol: number; colWidths?: Record<number, number>; rowHeights?: Record<number, number>; merges?: SheetMerge[]; frozenCols?: number; frozenRows?: number; hidden?: boolean /* workbook-level visibility (xl/workbook.xml <sheet state>); absent = visible */; hiddenState?: 'hidden' | 'veryHidden'; hiddenRows?: number[]; hiddenCols?: number[] }
+export type SheetTab = { name: string; cells: SheetCell[]; maxRow: number; maxCol: number; colWidths?: Record<number, number>; rowHeights?: Record<number, number>; merges?: SheetMerge[]; frozenCols?: number; frozenRows?: number; hidden?: boolean /* workbook-level visibility (xl/workbook.xml <sheet state>); absent = visible */; hiddenState?: 'hidden' | 'veryHidden'; hiddenRows?: number[]; hiddenCols?: number[]; protected?: boolean /* xl/worksheets/sheetN.xml <sheetProtection sheet="1"> */ }
 // styles is workbook-wide (it comes from the single xl/styles.xml part).
 export type SheetModel = { version: 1; sheets: SheetTab[]; styles?: SheetStyles }
 

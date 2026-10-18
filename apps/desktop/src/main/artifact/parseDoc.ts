@@ -1,5 +1,5 @@
 import { readFileSync } from 'fs'
-import type { DocBlock, DocModel, DocRun } from './officeModel'
+import type { DocBlock, DocModel, DocRun, DocTableCell } from './officeModel'
 import { parseDocStyles, parseDocTheme, parseRunProperties, resolveStyleRuns } from './docxTheme'
 import type { DocRunDefaults, DocStyles, DocTheme, ParsedDocStyles } from './docxTheme'
 
@@ -159,30 +159,37 @@ function parseP(pEl: Element, parsedStyles?: ParsedDocStyles, theme?: DocTheme):
 }
 
 function parseTable(tblEl: Element, parsedStyles?: ParsedDocStyles, theme?: DocTheme): DocBlock | null {
-  const rows: DocRun[][][] = []
+  const rows: DocTableCell[][] = []
+  // Direct children only. The old walk used tc.getElementsByTagName('w:p'), which reached THROUGH a
+  // nested w:tbl and pasted the inner table's paragraphs into the outer cell's text ("A"+"B" glued
+  // together, the issue-#134 flatten). A nested table now lands in its own cell slot as `blocks`.
   for (const tr of Array.from(tblEl.children)) {
     if (tr.tagName !== 'w:tr') continue
-    const row: DocRun[][] = []
+    const row: DocTableCell[] = []
     for (const tc of Array.from(tr.children)) {
       if (tc.tagName !== 'w:tc') continue
-      // tc contains w:p blocks; flatten their runs joined with space? Spec: rows[row][cell]=DocRun[]
-      // Concatenate runs from all paragraphs inside cell
       const cellRuns: DocRun[] = []
-      for (const p of Array.from(tc.getElementsByTagName('w:p') as unknown as Element[])) {
-        // Only direct? tc.getElementsByTagName returns nested too but tc only has p children, flat.
-        // To avoid nested tables, filter: parent is tc or descendant p in tc — for minimal parser accept all.
-        const pStyle = pStyleVal(p)
-        const defaults = parsedStyles && pStyle ? resolveStyleRuns(parsedStyles, pStyle) : {}
-        const prs = extractRuns(p, defaults, theme)
-        if (prs.length === 0) continue
-        if (cellRuns.length > 0) {
-          // separate paragraphs in same cell with a space run? spec doesn't define; just concat runs
+      const cellBlocks: DocBlock[] = []
+      for (const child of Array.from(tc.children)) {
+        const tag = (child as Element).tagName
+        if (tag === 'w:tbl') {
+          const nested = parseTable(child as Element, parsedStyles, theme)
+          if (nested) cellBlocks.push(nested)
+          continue
         }
+        if (tag !== 'w:p') continue
+        const pStyle = pStyleVal(child as Element)
+        const defaults = parsedStyles && pStyle ? resolveStyleRuns(parsedStyles, pStyle) : {}
+        const prs = extractRuns(child as Element, defaults, theme)
+        if (prs.length === 0) continue
         cellRuns.push(...prs)
+        // 单元格里的文本框：文字并入该单元格（与 convertToMd 的“cell text”一致）
+        for (const tb of textboxBlocks(child as Element, parsedStyles, theme)) {
+          if (tb.kind === 'paragraph') cellRuns.push(...tb.runs)
+        }
       }
-      row.push(cellRuns)
+      row.push(cellBlocks.length > 0 ? { runs: cellRuns, blocks: cellBlocks } : { runs: cellRuns })
     }
-    // Include row even if all cells empty? Push row with whatever cells found
     if (row.length > 0) rows.push(row)
   }
   if (rows.length === 0) return null

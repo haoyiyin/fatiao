@@ -27,7 +27,7 @@ export type {
   FlatAnnotationItem,
   AnnotationTargetMessage,
 } from './messageAnnotations'
-export type { CellValue, SheetCell, SheetMerge, SheetTab, SheetModel, DocRun, DocBlock, DocModel, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckFill, DeckLine, DeckSlide, DeckModel } from './office/model'
+export type { CellValue, SheetCell, SheetMerge, SheetTab, SheetModel, DocRun, DocBlock, DocTableCell, DocModel, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckFill, DeckLine, DeckSlide, DeckModel } from './office/model'
 export type { SheetFont, SheetFill, SheetBorderSide, SheetBorder, SheetAlignment, SheetXf, SheetCellStyle, SheetStyles } from './office/model'
 export { CURRENT_PIPELINE_VERSION, normalizeDeck, deckBlockLines, pickFg } from './office/model'
 export { renderDoc, renderDocBlock, CJK_FALLBACK } from './office/renderDoc'

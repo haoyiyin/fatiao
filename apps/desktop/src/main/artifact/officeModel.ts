@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import type { DocRun, DocBlock, DocModel, CellValue, SheetCell, SheetTab, SheetModel, SheetMerge, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckFill, DeckLine, DeckSlide, DeckModel, SheetFont, SheetFill, SheetBorderSide, SheetBorder, SheetAlignment, SheetXf, SheetCellStyle, SheetStyles } from '@fatiao/shared'
-export type { DocRun, DocBlock, DocModel, CellValue, SheetCell, SheetTab, SheetModel, SheetMerge, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckFill, DeckLine, DeckSlide, DeckModel } from '@fatiao/shared'
+import type { DocRun, DocBlock, DocTableCell, DocModel, CellValue, SheetCell, SheetTab, SheetModel, SheetMerge, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckFill, DeckLine, DeckSlide, DeckModel, SheetFont, SheetFill, SheetBorderSide, SheetBorder, SheetAlignment, SheetXf, SheetCellStyle, SheetStyles } from '@fatiao/shared'
+export type { DocRun, DocBlock, DocTableCell, DocModel, CellValue, SheetCell, SheetTab, SheetModel, SheetMerge, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckFill, DeckLine, DeckSlide, DeckModel } from '@fatiao/shared'
 export type { SheetFont, SheetFill, SheetBorderSide, SheetBorder, SheetAlignment, SheetXf, SheetCellStyle, SheetStyles } from '@fatiao/shared'
 import { normalizeDeck as sharedNormalizeDeck, deckBlockLines as sharedDeckBlockLines } from '@fatiao/shared'
 
@@ -34,12 +34,24 @@ const DocRunSchema = z.object({
   link: z.string().optional(),
 })
 
-const DocBlockSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('paragraph'), runs: z.array(DocRunSchema) }),
-  z.object({ kind: z.literal('heading'), level: z.union([z.literal(1), z.literal(2), z.literal(3)]), runs: z.array(DocRunSchema) }),
-  z.object({ kind: z.literal('listItem'), ordered: z.boolean(), level: z.number().int().min(0), runs: z.array(DocRunSchema) }),
-  z.object({ kind: z.literal('table'), rows: z.array(z.array(z.array(DocRunSchema))) }),
-])
+type DocBlockSchemaType = DocBlock
+type DocTableCellSchemaType = DocTableCell
+
+// A table cell can hold a nested table (3 levels in the real fixtures), so this schema is recursive:
+// z.lazy on both sides is load-bearing — the explicit `z.ZodType` annotations are what keep tsc from
+// inferring `any` from the cycle. `blocks` stays absent for text-only cells, so an old model parses
+// byte-identically.
+const DocTableCellSchema: z.ZodType<DocTableCellSchemaType> = z.lazy(() =>
+  z.object({ runs: z.array(DocRunSchema), blocks: z.array(DocBlockSchema).optional() }),
+)
+const DocBlockSchema: z.ZodType<DocBlockSchemaType> = z.lazy(() =>
+  z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('paragraph'), runs: z.array(DocRunSchema) }),
+    z.object({ kind: z.literal('heading'), level: z.union([z.literal(1), z.literal(2), z.literal(3)]), runs: z.array(DocRunSchema) }),
+    z.object({ kind: z.literal('listItem'), ordered: z.boolean(), level: z.number().int().min(0), runs: z.array(DocRunSchema) }),
+    z.object({ kind: z.literal('table'), rows: z.array(z.array(DocTableCellSchema)) }),
+  ]),
+)
 
 export const DocModelSchema = z.object({
   version: z.literal(1),
@@ -145,6 +157,9 @@ const SheetCellSchema = z.object({
   comment: z.object({ author: z.string().optional(), text: z.string() }).optional(),
   // 公式命中注入 DENY 名单：写回时输出为惰性文本。只有 true 才存，false 不存。
   dangerous: z.literal(true).optional(),
+  // 数组公式 / 共享公式的原始标注（<f t="array|shared" ref=…>）。漏了写回会退化成普通公式。
+  formulaType: z.enum(['array', 'shared']).optional(),
+  formulaRef: z.string().optional(),
 })
 
 const SheetMergeSchema = z.object({
@@ -172,6 +187,8 @@ const SheetTabSchema = z.object({
   // 隐藏行列（0-based 索引，升序）。漏了会让导入→导出悄悄把隐藏行列变可见。
   hiddenRows: z.array(z.number().int().min(0)).optional(),
   hiddenCols: z.array(z.number().int().min(0)).optional(),
+  // <sheetProtection sheet="1">；漏了会让导入→导出悄悄把受保护表变可编辑。
+  protected: z.boolean().optional(),
 })
 
 export const SheetModelSchema = z.object({

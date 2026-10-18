@@ -66,13 +66,23 @@ export function collectLinkRels(model: DocModel): Map<string, string> {
       if (run.link && !map.has(run.link)) map.set(run.link, `rId${3 + map.size}`)
     }
   }
-  for (const block of Array.isArray(model?.blocks) ? model.blocks : []) {
-    if (block.kind === 'table') {
-      for (const row of block.rows ?? []) for (const cell of row ?? []) addRuns(cell)
-    } else {
-      addRuns((block as { runs?: DocRun[] }).runs)
+  // A cell can hold a nested table, so the walk has to recurse through `cell.blocks` — a link that
+  // only exists inside an inner table would otherwise be written with no rel and open as dead text.
+  const addBlocks = (blocks: DocBlock[] | undefined): void => {
+    for (const block of blocks ?? []) {
+      if (block.kind === 'table') {
+        for (const row of block.rows ?? []) {
+          for (const cell of row ?? []) {
+            addRuns(cell?.runs)
+            addBlocks(cell?.blocks)
+          }
+        }
+      } else {
+        addRuns((block as { runs?: DocRun[] }).runs)
+      }
     }
   }
+  addBlocks(Array.isArray(model?.blocks) ? model.blocks : [])
   return map
 }
 
@@ -101,9 +111,12 @@ function blockXml(block: DocBlock, linkRels?: Map<string, string>): string {
       const trs = rows
         .map((row) => {
           const tcs = row
-            .map((cellRuns) => {
-              const cellContent = cellRuns && cellRuns.length > 0 ? runsXml(cellRuns as DocRun[], linkRels) : '<w:r><w:t xml:space="preserve"></w:t></w:r>'
-              return `<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/></w:tcPr><w:p>${cellContent}</w:p></w:tc>`
+            .map((cell) => {
+              const cellRuns = cell?.runs ?? []
+              const cellContent = cellRuns.length > 0 ? runsXml(cellRuns, linkRels) : '<w:r><w:t xml:space="preserve"></w:t></w:r>'
+              // 嵌套表必须落在同一个 w:tc 里（Word 的合法形态），否则导出再导入就又拍平一次。
+              const nested = (cell?.blocks ?? []).filter((b) => b.kind === 'table').map((b) => blockXml(b, linkRels)).join('')
+              return `<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/></w:tcPr><w:p>${cellContent}</w:p>${nested}</w:tc>`
             })
             .join('')
           return `<w:tr>${tcs}</w:tr>`

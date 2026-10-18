@@ -77,10 +77,15 @@ export function renderDocBlock(block: DocBlock, index: number): string {
         for (const row of rows) {
           const cells = Array.isArray(row) ? row : []
           html += '<tr>'
-          for (const cellRuns of cells) {
-            const runs = Array.isArray(cellRuns) ? (cellRuns as DocRun[]) : []
+          for (const cell of cells) {
+            // a cell is `{runs, blocks?}` since the nested-table model; the bare runs array is the
+            // pre-migration shape and still renders (old saved artifacts are not rewritten)
+            const runs = Array.isArray(cell) ? (cell as DocRun[]) : ((cell as { runs?: DocRun[] })?.runs ?? [])
             const text = esc(runs.map((r) => String((r as DocRun)?.text ?? '')).join(''))
-            html += `<td>${text}</td>`
+            const nested = Array.isArray(cell) ? [] : ((cell as { blocks?: DocBlock[] })?.blocks ?? [])
+            let inner = text
+            for (const nb of nested) inner += renderDocBlock(nb, i)
+            html += `<td>${inner}</td>`
           }
           html += '</tr>'
         }

@@ -128,8 +128,8 @@ export function buildDocFixture(): DocModel {
     {
       kind: 'table',
       rows: [
-        [[{ text: 'A1' }], [{ text: 'B1' }]],
-        [[{ text: 'A2' }], []],
+        [{ runs: [{ text: 'A1' }] }, { runs: [{ text: 'B1' }] }],
+        [{ runs: [{ text: 'A2' }] }, { runs: [] }],
       ],
     },
   ]
@@ -399,7 +399,19 @@ function diffDocBlock(a: DocBlock, b: DocBlock, path: string, issues: RoundTripI
           issues.push({ format: 'doc', path: `${path}.rows[${ri}].length`, expected: ra.length, actual: rb.length })
           continue
         }
-        for (let ci = 0; ci < ra.length; ci++) diffRuns(ra[ci], rb[ci], `${path}.rows[${ri}][${ci}]`, issues)
+        for (let ci = 0; ci < ra.length; ci++) {
+          const ca = ra[ci]
+          const cb = rb[ci]
+          // a cell that carries a nested table is compared structurally, not as text
+          const ba = ca?.blocks ?? []
+          const bb2 = cb?.blocks ?? []
+          if (ba.length !== bb2.length) {
+            issues.push({ format: 'doc', path: `${path}.rows[${ri}][${ci}].blocks.length`, expected: ba.length, actual: bb2.length })
+          } else {
+            for (let bi = 0; bi < ba.length; bi++) diffDocBlock(ba[bi], bb2[bi], `${path}.rows[${ri}][${ci}].blocks[${bi}]`, issues)
+          }
+          diffRuns(ca?.runs ?? [], cb?.runs ?? [], `${path}.rows[${ri}][${ci}]`, issues)
+        }
       }
       return
     }
