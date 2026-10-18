@@ -394,6 +394,10 @@
     "hero.heatmap.empty": "まだ使用記録がありません",
     "hero.heatmap.less": "少",
     "hero.heatmap.more": "多",
+    "hero.heatmap.stat.total": "タスク合計",
+    "hero.heatmap.stat.active": "アクティブ日数",
+    "hero.heatmap.stat.streak": "現在の連続",
+    "hero.heatmap.stat.longest": "最長連続",
     "hero.heatmap.dayOne": "{date} · 1 件のタスク"
   }
 }

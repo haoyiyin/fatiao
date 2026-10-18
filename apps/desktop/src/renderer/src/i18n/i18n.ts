@@ -90,6 +90,10 @@ export type MessageKey =
   | 'hero.heatmap.empty'
   | 'hero.heatmap.less'
   | 'hero.heatmap.more'
+  | 'hero.heatmap.stat.total'
+  | 'hero.heatmap.stat.active'
+  | 'hero.heatmap.stat.streak'
+  | 'hero.heatmap.stat.longest'
   | 'output.empty'
   | 'output.expand'
   | 'output.collapse'
@@ -503,6 +507,10 @@ const zh: Record<MessageKey, string> = {
   'hero.heatmap.empty': '还没有使用记录',
   'hero.heatmap.less': '少',
   'hero.heatmap.more': '多',
+  'hero.heatmap.stat.total': '任务总数',
+  'hero.heatmap.stat.active': '活跃天数',
+  'hero.heatmap.stat.streak': '当前连续',
+  'hero.heatmap.stat.longest': '最长连续',
   'output.empty': '暂无结果，执行任务后显示工具输出',
   'output.expand': '展开',
   'output.collapse': '收起',
@@ -918,6 +926,10 @@ const en: Record<MessageKey, string> = {
   'hero.heatmap.empty': 'No activity yet',
   'hero.heatmap.less': 'Less',
   'hero.heatmap.more': 'More',
+  'hero.heatmap.stat.total': 'Total tasks',
+  'hero.heatmap.stat.active': 'Active days',
+  'hero.heatmap.stat.streak': 'Current streak',
+  'hero.heatmap.stat.longest': 'Longest streak',
   'hero.emptyTask.sub': 'Describe your goal — Fatiao gets it done: create documents, spreadsheets, presentations and other deliverables, or work with local files',
   'output.empty': 'No output yet. Run a task to see tool results.',
   'output.expand': 'Expand',

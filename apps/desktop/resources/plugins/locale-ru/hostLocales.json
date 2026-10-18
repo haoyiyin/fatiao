@@ -394,6 +394,10 @@
     "hero.heatmap.empty": "Пока нет истории использования",
     "hero.heatmap.less": "Меньше",
     "hero.heatmap.more": "Больше",
+    "hero.heatmap.stat.total": "Всего задач",
+    "hero.heatmap.stat.active": "Активных дней",
+    "hero.heatmap.stat.streak": "Текущая серия",
+    "hero.heatmap.stat.longest": "Самая длинная серия",
     "hero.heatmap.dayOne": "{date} · 1 задача"
   }
 }
