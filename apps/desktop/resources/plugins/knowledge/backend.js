@@ -314,6 +314,10 @@ async function kbEnsureReady() {
 // down and rebuilt once per cooldown. Fire-and-forget — the poll below answers with
 // the state it already has and never waits for the rebuild.
 const KB_STATUS_RETRY_COOLDOWN_MS = 30_000
+/** Upper bound on how long `knowledge:status` waits for the child's answer.
+ *  The panel polls every 2s; a longer wait would stack IPC handlers behind a
+ *  single-threaded child that is busy loading the model or ingesting. */
+const KB_STATUS_ANSWER_BUDGET_MS = 800
 // A deterministic config failure cannot succeed until the user edits the config, so
 // retrying it just burns a child process per poll. Retry everything else (native
 // runtime missing, a transient model-load failure, a dead child).
@@ -1193,9 +1197,37 @@ function registerKnowledgeIpc(bridge) {
   })
 
   bridge.registerIpcChannel(`${P}:status`, async () => {
-    const rt = await ensureRuntime()
-    if (!rt) return success({ state: 'failed', modelsReady: false, error: '知识库服务不可用', errorCode: E.KB_SIDECAR_UNREACHABLE })
-    const s = await rt.status()
+    // Never await ensureRuntime() here. The worker announces READY only after
+    // createKnowledge() has loaded the embedding model (main.mjs boot), so on a
+    // cold start the first poll would block for minutes — and the panel polls
+    // this channel every 2s precisely while it is not ready (D6). Answer with
+    // the state we already have and let the poll keep polling (QA15 w11 D3:
+    // kbStatus() never returned within 180s on a fresh data root).
+    const rt = runtime()
+    if (!rt) {
+      const entry = _dataRoot ? _runtimes.get(_dataRoot) : null
+      // A factory promise exists → the runtime is being built; otherwise the
+      // pack was never activated for this root.
+      return success(
+        entry
+          ? { state: 'initializing', modelsReady: false, error: null, errorCode: null }
+          : {
+              state: 'failed',
+              modelsReady: false,
+              error: '知识库服务不可用',
+              errorCode: E.KB_SIDECAR_UNREACHABLE,
+            },
+      )
+    }
+    // Even a live runtime can stall: the child is single-threaded, so status()
+    // queues behind a model load or an ingest. Bound the wait — the panel polls
+    // every 2s, so answering `initializing` is strictly better than blocking a
+    // IPC handler (QA15 w11 D3 measured a 10.7s answer on a cold root).
+    const s = await Promise.race([
+      rt.status(),
+      new Promise((resolve) => setTimeout(() => resolve(null), KB_STATUS_ANSWER_BUDGET_MS)),
+    ])
+    if (!s) return success({ state: 'initializing', modelsReady: false, error: null, errorCode: null })
     const errorCode = kbErrorCodeFor(s)
     // D6: a failed poll also kicks a fresh readiness attempt (fire-and-forget).
     if (s.state === 'failed') kickReadinessRetry(_dataRoot, errorCode)

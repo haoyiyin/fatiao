@@ -216,6 +216,65 @@ try {
   )
   mod.__resetKbStatusRetryForTest()
 
+  // ── 3. a SLOW factory must not block the poll (QA15 w11 D3) ───────────────
+  // Reproduction: the runtime factory resolves only after createKnowledge() has
+  // loaded the 316MB embedding model (worker main.mjs sends READY after boot).
+  // The old handler awaited ensureRuntime(), so the first poll blocked for the
+  // whole model load — and the panel polls every 2s precisely while non-ready
+  // (D6), so the KB page sat on a spinner that never resolved.
+  mod.dispose()
+  mod.__setKnowledgeFactoryForTest(null)
+  await delay(50)
+  let factorySettled = false
+  mod.__setKnowledgeFactoryForTest(async () => {
+    await delay(60_000) // never settles within this test
+    factorySettled = true
+    return failedRuntime()
+  })
+  mod.__resetKbStatusRetryForTest()
+  services.get('setDataRoot')({ root })
+  const slowT0 = Date.now()
+  const slow = await Promise.race([
+    status(),
+    delay(3000).then(() => ({ __timeout: true })),
+  ])
+  const slowElapsed = Date.now() - slowT0
+  check(
+    'a runtime still booting answers the poll instead of hanging (no await ensureRuntime)',
+    !slow.__timeout,
+    { slowElapsed },
+  )
+  check('a booting runtime reports state=initializing', slow?.value?.state === 'initializing', slow?.value)
+  check('a booting runtime reports modelsReady=false', slow?.value?.modelsReady === false, slow?.value)
+  check('the poll returned long before the factory settled', factorySettled === false, { factorySettled })
+  check('the booting answer stays well under the 2s panel interval', slowElapsed < 1500, { slowElapsed })
+
+  // ── 4. a STALLED child must not hold the handler either (QA15 w11 D3) ─────
+  // The child is single-threaded: status() queues behind a model load or an
+  // ingest. Measured 10.7s on a cold root after the ensureRuntime fix, which is
+  // still 5× the panel's poll interval. The handler must bound the wait.
+  mod.dispose()
+  mod.__setKnowledgeFactoryForTest(null)
+  await delay(50)
+  mod.__setKnowledgeFactoryForTest(() => ({
+    // never answers, like a child busy inside a 316MB model load
+    status: () => new Promise(() => {}),
+    dispose: () => {},
+    ensureReady: async () => ({ ok: true }),
+  }))
+  mod.__resetKbStatusRetryForTest()
+  services.get('setDataRoot')({ root })
+  const stallT0 = Date.now()
+  const stall = await Promise.race([status(), delay(5000).then(() => ({ __timeout: true }))])
+  const stallElapsed = Date.now() - stallT0
+  check('a stalled child does not hold the status handler', !stall.__timeout, { stallElapsed })
+  check('a stalled child answers state=initializing', stall?.value?.state === 'initializing', stall?.value)
+  check(
+    'a stalled child answers inside the 2s poll interval',
+    stallElapsed < 2000,
+    { stallElapsed },
+  )
+
   mod.dispose()
 } finally {
   try { mod.dispose() } catch { /* best effort */ }
