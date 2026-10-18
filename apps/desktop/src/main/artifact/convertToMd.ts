@@ -100,6 +100,17 @@ async function loadZip(abs: string): Promise<import('jszip')> {
   return (JSZipCtor as unknown as { loadAsync(b: Buffer): Promise<import('jszip')> }).loadAsync(buf) as unknown as Promise<import('jszip')>
 }
 
+/** Resolve a rel Target against word/ (rels targets are relative to the part's folder). */
+function resolveWordTarget(t: string): string {
+  const out: string[] = []
+  for (const seg of ('word/' + t.replace(/\\/g, '/').replace(/^\//, '')).split('/')) {
+    if (seg === '' || seg === '.') continue
+    if (seg === '..') { out.pop(); continue }
+    out.push(seg)
+  }
+  return out.join('/')
+}
+
 function localName(el: Element): string {
   const t = ((el as unknown as { localName?: string }).localName ?? (el as unknown as { tagName?: string }).tagName ?? '') as string
   const idx = t.indexOf(':')
@@ -132,6 +143,8 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
     const relMap = new Map<string, string>()
     // header/footer parts are addressed only through the rels (their names are arbitrary)
     const hfTargets: string[] = []
+    // footnotes/endnotes parts are addressed only through the rels as well
+    const noteTargets: { kind: 'footnotes' | 'endnotes'; target: string }[] = []
     const relsFile = (zip as unknown as { file: (n: string) => { async: (t: string) => Promise<string> } | null }).file('word/_rels/document.xml.rels')
     if (relsFile) {
       try {
@@ -145,6 +158,8 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
           if (id && target) relMap.set(id, target)
           const type = el.getAttribute('Type') ?? getAttr(el, 'Type') ?? ''
           if (target && /\/(?:header|footer)$/i.test(type)) hfTargets.push(target)
+          if (target && /\/footnotes$/i.test(type)) noteTargets.push({ kind: 'footnotes', target })
+          if (target && /\/endnotes$/i.test(type)) noteTargets.push({ kind: 'endnotes', target })
         }
       } catch {}
     }
@@ -322,15 +337,6 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
     // A6: headers/footers live in their own parts, so the body walk never sees them and their loss
     // would be silent. Report each non-empty part and count it as dropped.
     {
-      const resolveWordTarget = (t: string): string => {
-        const out: string[] = []
-        for (const seg of ('word/' + t.replace(/\\/g, '/')).split('/')) {
-          if (seg === '' || seg === '.') continue
-          if (seg === '..') { out.pop(); continue }
-          out.push(seg)
-        }
-        return out.join('/')
-      }
       let hfParts = 0
       for (const target of hfTargets) {
         const entry = (zip as unknown as { file: (n: string) => { async: (t: string) => Promise<string> } | null }).file(resolveWordTarget(target))
@@ -475,6 +481,20 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
       }
     }
 
+    // 文本框正文（w:pict / mc:AlternateContent / wps:txbx 都包在 w:txbxContent 里）。
+    // 宿主段落自身的 walkInline 看不到它们（pict 只当图片处理），所以单独搬文字。
+    const collectTextBoxTexts = (node: Element): string[] => {
+      const out: string[] = []
+      for (const content of Array.from(node.getElementsByTagName('w:txbxContent')) as Element[]) {
+        for (const p of Array.from(content.getElementsByTagName('w:p')) as Element[]) {
+          let text = ''
+          for (const t of Array.from(p.getElementsByTagName('w:t')) as Element[]) text += t.textContent ?? ''
+          if (text.trim() !== '') out.push(text.trim())
+        }
+      }
+      return out
+    }
+
     const bodies = doc.getElementsByTagName('w:body')
     const body = bodies[0] as unknown as Element | undefined
     if (!body) return { ok: true, content: '', warnings, droppedCount, droppedSheets: [], imagesInlined, imagesSkipped }
@@ -533,6 +553,8 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
             const cellSink: InlineSink = { md: [], any: false }
             walkInline(cellChild.children as unknown as ArrayLike<Element>, cellSink)
             if (cellSink.any) cellParts.push(cellSink.md.join(''))
+            // 单元格里的文本框：文字并入该单元格，不另开行（与 parseDoc 的“appended inside that cell”一致）
+            cellParts.push(...collectTextBoxTexts(cellChild))
           }
           const cellText = vMergeContinue ? '' : cellParts.join(' ').replace(/\s+/g, ' ').trim()
           row.push(cellText)
@@ -561,6 +583,15 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
         continue
       }
       if (tag === 'p') {
+        // 文本框正文跟在宿主段落之后输出；每一处 continue 前都要先落地。
+        const tbxTexts = collectTextBoxTexts(child)
+        const tbAfter = () => {
+          for (const tt of tbxTexts) {
+            flushList()
+            mdLines.push(`> 文本框：${tt}`)
+            mdLines.push('')
+          }
+        }
         // Check for horizontal rule: w:pBdr with w:bottom? treat as --- if paragraph empty with pBdr
         const pPr = Array.from(child.children).find(c => localName(c as Element) === 'pPr') as Element | undefined
         let isHr = false
@@ -600,12 +631,14 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
           flushList()
           mdLines.push('---')
           mdLines.push('')
+          tbAfter()
           continue
         }
         if (!hasRuns) {
           // empty paragraph -> blank line; it renders nothing, so it keeps a pending continuation
           flushList({ keepContinuation: true })
           // if pPr has spacing/indent but no text, count dropped? no
+          tbAfter()
           continue
         }
 
@@ -615,12 +648,14 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
           mdLines.push(textJoined)
           mdLines.push('```')
           mdLines.push('')
+          tbAfter()
           continue
         }
         if (lvl) {
           flushList()
           mdLines.push(`${'#'.repeat(lvl)} ${textJoined}`)
           mdLines.push('')
+          tbAfter()
           continue
         }
         if (isList) {
@@ -637,6 +672,7 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
             if (cut) resumeNumbering = cut
             mdLines.push(textJoined)
             mdLines.push('')
+            tbAfter()
             continue
           }
           if (!listBuffer || listBuffer.ordered !== ordered) {
@@ -651,6 +687,7 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
             listBuffer = { ordered, lines: [], start: resumed, numId: runNumId }
           }
           listBuffer.lines.push({ level: listLevelFor(numPr, styleVal), text: textJoined })
+          tbAfter()
           continue
         }
         flushList()
@@ -661,6 +698,7 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
           mdLines.push(textJoined)
           mdLines.push('')
         }
+        tbAfter()
         continue
       }
       // other tags: altContent, etc.
@@ -668,6 +706,42 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
       warnings.push(`丢弃 ${tag}`)
     }
     flushList()
+    // 脚注/尾注：只搬文字，追加在结尾；只取 id ≥ 1（-1/0 是分隔符），按正文引用顺序。
+    for (const nt of noteTargets) {
+      const entry = (zip as unknown as { file: (n: string) => { async: (t: string) => Promise<string> } | null }).file(resolveWordTarget(nt.target))
+      if (!entry) continue
+      try {
+        const partXml = await entry.async('string') as string
+        const partDoc = new DOMParser().parseFromString(partXml, 'text/xml') as unknown as Document
+        const elTag = nt.kind === 'footnotes' ? 'w:footnote' : 'w:endnote'
+        const refTag = nt.kind === 'footnotes' ? 'w:footnoteReference' : 'w:endnoteReference'
+        const label = nt.kind === 'footnotes' ? '脚注' : '尾注'
+        const byId = new Map<string, string>()
+        const els = partDoc.getElementsByTagName(elTag)
+        for (let i = 0; i < els.length; i++) {
+          const el = els[i] as unknown as Element
+          const id = (getAttr(el, 'id') ?? el.getAttribute('w:id') ?? '').trim()
+          if (!id || Number(id) < 1) continue
+          const ps = el.getElementsByTagName('w:p')
+          const parts: string[] = []
+          for (let pi = 0; pi < ps.length; pi++) {
+            const ts = (ps[pi] as unknown as Element).getElementsByTagName('w:t')
+            let text = ''
+            for (let ti = 0; ti < ts.length; ti++) text += (ts[ti] as unknown as Element).textContent ?? ''
+            if (text.trim() !== '') parts.push(text)
+          }
+          if (parts.length) byId.set(id, parts.join(' ').trim())
+        }
+        const refs = body.getElementsByTagName(refTag)
+        for (let i = 0; i < refs.length; i++) {
+          const id = (getAttr(refs[i] as unknown as Element, 'id') ?? '').trim()
+          const text = byId.get(id)
+          if (!text) continue
+          mdLines.push(`[${label} ${id}] ${text}`)
+          mdLines.push('')
+        }
+      } catch {}
+    }
     // trim trailing empty lines
     while (mdLines.length && mdLines[mdLines.length - 1] === '') mdLines.pop()
     const content = mdLines.join('\n')

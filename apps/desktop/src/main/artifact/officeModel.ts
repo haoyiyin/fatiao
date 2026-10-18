@@ -21,6 +21,10 @@ const DocRunSchema = z.object({
   italic: z.boolean().optional(),
   underline: z.boolean().optional(),
   color: z.string().optional(),
+  // 高亮底色（w:highlight → #RRGGBB 大写）。与 color 同规则：漏了会被 zod 在落盘→读回时静默剥掉。
+  highlight: z.string().regex(/^#[0-9A-F]{6}$/).optional(),
+  // 上下标（w:vertAlign）。漏了同样会在存取间被剥掉。
+  vertAlign: z.enum(['sub', 'sup']).optional(),
   size: z.number().optional(),
   fontFamily: z.string().optional(),
   // 声明值（w:eastAsia / w:cs）。同 Deck 的教训：漏了就会被 zod 在落盘→读回时静默剥掉。
@@ -137,6 +141,10 @@ const SheetCellSchema = z.object({
   value: CellValueSchema,
   formula: z.string().optional(),
   style: SheetCellStyleSchema.optional(),
+  // 单元格批注（xl/comments*.xml）。author 可选、text 必填。
+  comment: z.object({ author: z.string().optional(), text: z.string() }).optional(),
+  // 公式命中注入 DENY 名单：写回时输出为惰性文本。只有 true 才存，false 不存。
+  dangerous: z.literal(true).optional(),
 })
 
 const SheetMergeSchema = z.object({
@@ -159,6 +167,11 @@ const SheetTabSchema = z.object({
   frozenRows: z.number().int().min(0).optional(),
   // 工作表可见性：hidden=用户在 Excel 里隐藏的表。漏了它会让导入→导出悄悄把隐藏表变可见。
   hidden: z.boolean().optional(),
+  // 两级隐藏的准确形态（xl/workbook.xml <sheet state>）；hidden 保留供旧模型兼容，新导入两者并行写入。
+  hiddenState: z.enum(['hidden', 'veryHidden']).optional(),
+  // 隐藏行列（0-based 索引，升序）。漏了会让导入→导出悄悄把隐藏行列变可见。
+  hiddenRows: z.array(z.number().int().min(0)).optional(),
+  hiddenCols: z.array(z.number().int().min(0)).optional(),
 })
 
 export const SheetModelSchema = z.object({

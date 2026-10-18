@@ -365,11 +365,16 @@ return (ctx) => {
     }, [kb.files, draftRemoveIds])
 
     const pendingCount = (kb.files || []).filter(function(f){ return f.status === 'pending' }).length
+    const queueCounts = statusInfo && statusInfo.queue
+    // 队列数字只在有排队/进行中的文件时出现（旧后端没有这个键 -> 不显示）。
+    const queueText = queueCounts && (queueCounts.queued > 0 || queueCounts.running > 0)
+      ? ' \u00b7 ' + t('plugin.knowledge.kb.queue', { queued: queueCounts.queued, running: queueCounts.running })
+      : ''
     const statusText = kb.needsReimport
       ? t('plugin.knowledge.kb.needsReimportShort')
       : pendingCount > 0
-      ? (t('plugin.knowledge.kb.pending') || 'pending') + ' ' + pendingCount
-      : kbStatusLine(statusInfo, t) || (t('plugin.knowledge.kb.ready') || 'ready')
+      ? (t('plugin.knowledge.kb.pending') || 'pending') + ' ' + pendingCount + queueText
+      : (kbStatusLine(statusInfo, t) || (t('plugin.knowledge.kb.ready') || 'ready')) + queueText
     const statusFailed = !!(statusInfo && statusInfo.state === 'failed')
 
     // keep in sync with mergeDraftAndFiles.mjs

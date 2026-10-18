@@ -276,4 +276,52 @@ function blockText(b){
   assert(res.content.includes('bad end') && !res.content.includes('[bad]('), `9 degraded run re-imports without link syntax got ${JSON.stringify(res.content)}`)
 }
 
+// 10. highlight / vertAlign 写回→再解析；文本框/脚注正文不丢
+{
+  const model = { version: 1, blocks: [{ kind: 'paragraph', runs: [
+    { text: 'hot', highlight: '#FFFF00' },
+    { text: ' x2', vertAlign: 'sup' },
+    { text: '2', vertAlign: 'sub' },
+  ] }] }
+  const buf = await docToDocx(model)
+  const JSZip = (await import('jszip')).default
+  const xml = await (await JSZip.loadAsync(buf)).file('word/document.xml').async('string')
+  assert(/<w:highlight w:val="yellow"\/>/.test(xml), '10 highlight written as a named ST_HighlightColor')
+  assert(/<w:vertAlign w:val="superscript"\/>/.test(xml) && /<w:vertAlign w:val="subscript"\/>/.test(xml), '10 vertAlign sub/sup written')
+  assert(xml.indexOf('<w:highlight') < xml.indexOf('<w:u') || !xml.includes('<w:u'), '10 highlight precedes w:u in canonical rPr order')
+  const p = tmpDocx(buf, 'highlight.docx')
+  const parsed = await parseDoc(p)
+  const runs = parsed.blocks[0].runs
+  assert(runs[0].highlight === '#FFFF00', `10 highlight survives write→parse got ${JSON.stringify(runs[0])}`)
+  assert(runs[1].vertAlign === 'sup' && runs[2].vertAlign === 'sub', `10 vertAlign survives write→parse got ${JSON.stringify(runs)}`)
+}
+{
+  // 文本框正文 + 脚注/尾注：宿主段落不被文本框文字污染，文本框/脚注各自成为段落。
+  const base = await docToDocx({ version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'host' }] }] })
+  const JSZip = (await import('jszip')).default
+  const zip = await JSZip.loadAsync(base)
+  const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml"'
+  const docXml = await zip.file('word/document.xml').async('string')
+  zip.file('word/document.xml', docXml.replace('</w:body>',
+    `<w:p><w:r><w:t>host2</w:t></w:r><w:r><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>TEXTBOX-BODY</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:endnoteReference w:id="1"/></w:r></w:p></w:body>`))
+  zip.file('word/footnotes.xml', `<?xml version="1.0" encoding="UTF-8"?><w:footnotes ${NS}><w:footnote w:id="-1"><w:p><w:r><w:t>separator</w:t></w:r></w:p></w:footnote><w:footnote w:id="1"><w:p><w:r><w:t>FOOTNOTE-BODY</w:t></w:r></w:p></w:footnote></w:footnotes>`)
+  zip.file('word/endnotes.xml', `<?xml version="1.0" encoding="UTF-8"?><w:endnotes ${NS}><w:endnote w:id="-1"><w:p><w:r><w:t>separator</w:t></w:r></w:p></w:endnote><w:endnote w:id="1"><w:p><w:r><w:t>ENDNOTE-BODY</w:t></w:r></w:p></w:endnote></w:endnotes>`)
+  const rels = await zip.file('word/_rels/document.xml.rels').async('string')
+  zip.file('word/_rels/document.xml.rels', rels.replace('</Relationships>', '<Relationship Id="rId90" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/><Relationship Id="rId91" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes" Target="endnotes.xml"/></Relationships>'))
+  const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+  const p = tmpDocx(buf, 'notes.docx')
+  const parsed = await parseDoc(p)
+  const texts = parsed.blocks.map(blockText)
+  assert(texts.includes('host2'), `10 host paragraph keeps only its own text got ${JSON.stringify(texts)}`)
+  assert(texts.includes('TEXTBOX-BODY'), `10 textbox body becomes its own paragraph got ${JSON.stringify(texts)}`)
+  assert(texts.includes('[脚注 1] FOOTNOTE-BODY'), `10 footnote becomes a paragraph in reference order got ${JSON.stringify(texts)}`)
+  assert(texts.includes('[尾注 1] ENDNOTE-BODY'), `10 endnote becomes a paragraph got ${JSON.stringify(texts)}`)
+  assert(!texts.some((t) => /separator/.test(t)), '10 separator footnotes (id < 1) are skipped')
+  const res = await convertDocxToMarkdown(p)
+  assert(res.ok, '10 notes fixture re-imports')
+  assert(res.content.includes('host2') && !res.content.includes('host2TEXTBOX-BODY'), `10 host line not merged with the textbox got ${JSON.stringify(res.content)}`)
+  assert(res.content.includes('> 文本框：TEXTBOX-BODY'), `10 markdown keeps the textbox text got ${JSON.stringify(res.content)}`)
+  assert(res.content.includes('[脚注 1] FOOTNOTE-BODY') && res.content.includes('[尾注 1] ENDNOTE-BODY'), `10 markdown keeps footnote/endnote text got ${JSON.stringify(res.content)}`)
+}
+
 console.log('docxOoxml.selfcheck: all passed')

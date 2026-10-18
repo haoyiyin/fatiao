@@ -275,6 +275,45 @@ try {
     { stallElapsed },
   )
 
+  // ── 5. queue counts (issue #133) ─────────────────────────────────────────
+  // The frozen four keys stay byte-identical; queue is the one additive key.
+  mod.dispose()
+  mod.__setKnowledgeFactoryForTest(() => ({
+    status: () => ({ state: 'ready', modelsReady: true, error: null, errorCode: null }),
+    counts: () => ({ queued: 2, running: 1 }),
+    dispose: () => {},
+    ensureReady: async () => ({ ok: true }),
+  }))
+  mod.__resetKbStatusRetryForTest()
+  services.get('setDataRoot')({ root })
+  const withQueue = await status()
+  check('status carries queue {queued,running}', JSON.stringify(withQueue?.value?.queue) === JSON.stringify({ queued: 2, running: 1 }), withQueue?.value)
+  check(
+    'the frozen four keys are unchanged alongside queue',
+    withQueue.value.state === 'ready' && withQueue.value.modelsReady === true && withQueue.value.error === null && withQueue.value.errorCode === null,
+    withQueue?.value,
+  )
+
+  // A hung counts() must not delay status past the 800ms budget: queue is simply omitted.
+  mod.__setKnowledgeFactoryForTest(() => ({
+    status: () => ({ state: 'ready', modelsReady: true, error: null, errorCode: null }),
+    counts: () => new Promise(() => {}),
+    dispose: () => {},
+    ensureReady: async () => ({ ok: true }),
+  }))
+  mod.__resetKbStatusRetryForTest()
+  services.get('setDataRoot')({ root })
+  const hungT0 = Date.now()
+  const hung = await status()
+  const hungElapsed = Date.now() - hungT0
+  check('a hung counts() does not hold the status handler', hungElapsed < 1500, { hungElapsed })
+  check('a hung counts() omits queue instead of failing', hung?.ok === true && !('queue' in hung.value), hung?.value)
+  check(
+    'a hung counts() still returns the frozen four keys',
+    JSON.stringify(Object.keys(hung.value).sort()) === JSON.stringify(['error', 'errorCode', 'modelsReady', 'state']),
+    hung?.value,
+  )
+
   mod.dispose()
 } finally {
   try { mod.dispose() } catch { /* best effort */ }

@@ -309,6 +309,56 @@ const { toEditorContent, toDiskContent } = await jiti.import('../../renderer/src
   const parsedPlain = DeckModelSchema.parse(plain)
   assert('latin' in parsedPlain.slides[0].blocks[0] === false && 'ea' in parsedPlain.slides[0].blocks[0] === false, 'a deck without declared typefaces stays free of font fields')
   assert('latin' in parsedDeck.slides[0].blocks[0] === true, 'declared typefaces survive the schema (not stripped)')
+
+  // Doc / Sheet 同一条不变量：解析器已经产出、schema 没声明 = 存盘再读回就没了。
+  const maxDocRun = {
+    text: 'x', bold: true, italic: true, underline: true, color: '#112233', highlight: '#FFFF00', vertAlign: 'sup',
+    size: 11, fontFamily: 'Calibri', fontFamilyEa: '宋体', fontFamilyCs: 'Arial', link: 'https://example.com',
+  }
+  const maxDoc = {
+    version: 1,
+    blocks: [
+      { kind: 'paragraph', runs: [maxDocRun] },
+      { kind: 'heading', level: 3, runs: [{ text: 'h' }] },
+      { kind: 'listItem', ordered: true, level: 2, runs: [{ text: 'i' }] },
+      { kind: 'table', rows: [[[maxDocRun]]] },
+    ],
+  }
+  const parsedDoc = DocModelSchema.parse(maxDoc)
+  deepStrictEqual(parsedDoc, maxDoc, 'DocModelSchema round-trip keeps every declared field')
+  deepStrictEqual(ArtifactContentSchema.parse({ format: 'doc', doc: maxDoc }).doc, maxDoc, 'ArtifactContentSchema (store read path) keeps DocRun highlight/vertAlign')
+
+  const maxCell = {
+    ref: 'A1', row: 0, col: 0, value: { t: 's', v: 'x' }, formula: 'SUM(A2:A3)',
+    comment: { author: 'tester', text: 'a note' }, dangerous: true,
+    style: {
+      xf: 1, numFmtId: 2, fontId: 0, fillId: 0, borderId: 0, numFmt: '0.00',
+      font: { bold: true, italic: true, underline: true, strike: true, size: 12, name: 'Calibri', color: '#112233' },
+      fill: { pattern: 'solid', fgColor: '#EEEEEE', bgColor: '#FFFFFF' },
+      border: { top: { style: 'thin', color: '#000000' } },
+      alignment: { horizontal: 'center', vertical: 'middle', wrapText: true, textRotation: 45, indent: 1 },
+    },
+  }
+  const maxSheet = {
+    version: 1,
+    sheets: [{
+      name: 'S', cells: [maxCell], maxRow: 0, maxCol: 0,
+      colWidths: { 0: 12.5 }, rowHeights: { 0: 20 }, merges: [{ r1: 0, c1: 0, r2: 0, c2: 1 }],
+      frozenCols: 1, frozenRows: 1, hidden: true, hiddenState: 'veryHidden', hiddenRows: [5], hiddenCols: [3],
+    }],
+    styles: { numFmts: { 0: '0.00' }, fonts: [{ bold: true }], fills: [{ pattern: 'solid' }], borders: [{ top: { style: 'thin' } }], cellXfs: [{ numFmtId: 0 }] },
+  }
+  const parsedSheet = SheetModelSchema.parse(maxSheet)
+  deepStrictEqual(parsedSheet, maxSheet, 'SheetModelSchema round-trip keeps every declared field')
+  deepStrictEqual(ArtifactContentSchema.parse({ format: 'sheet', sheet: maxSheet }).sheet, maxSheet, 'ArtifactContentSchema keeps comment/dangerous/hiddenState/hidden rows+cols')
+
+  // 负向孪生：老模型没有这些字段时，schema 不得凭空补出来
+  const plainDoc = { version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'x' }] }] }
+  const pd = DocModelSchema.parse(plainDoc)
+  assert(!('highlight' in pd.blocks[0].runs[0]) && !('vertAlign' in pd.blocks[0].runs[0]), 'a doc without highlight/vertAlign stays free of them')
+  const plainSheet = { version: 1, sheets: [{ name: 'S', cells: [{ ref: 'A1', row: 0, col: 0, value: { t: 's', v: 'x' } }], maxRow: 0, maxCol: 0, hidden: true }] }
+  const ps = SheetModelSchema.parse(plainSheet)
+  assert(!('hiddenState' in ps.sheets[0]) && !('hiddenRows' in ps.sheets[0]) && !('hiddenCols' in ps.sheets[0]) && !('comment' in ps.sheets[0].cells[0]), 'a sheet without the new fields does not grow them')
 }
 
 

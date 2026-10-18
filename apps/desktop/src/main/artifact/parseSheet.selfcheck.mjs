@@ -804,18 +804,22 @@ async function buildPaneXlsx(paneXml) {
   assert(m !== null && m.sheets.length === 3, '35a hidden workbook parses 3 sheets')
   assert(m.sheets[1].hidden === true && m.sheets[2].hidden === true, `35a hidden/veryHidden -> hidden=true got ${JSON.stringify(m.sheets.map(s => s.hidden))}`)
   assert(!m.sheets[0].hidden, '35a visible sheet stays visible (hidden unset)')
+  assert(m.sheets[1].hiddenState === 'hidden' && m.sheets[2].hiddenState === 'veryHidden', `35a hiddenState keeps the exact level got ${JSON.stringify(m.sheets.map(s => s.hiddenState))}`)
+  assert(!('hiddenState' in m.sheets[0]), '35a visible sheet has no hiddenState field')
 
   const { sheetToXlsx } = await jiti.import('./xlsxOoxml.ts')
   const buf = await sheetToXlsx(m)
   const z2 = await JSZip.loadAsync(buf)
   const wb2 = await z2.file('xl/workbook.xml').async('string')
-  assert((wb2.match(/state="hidden"/g) || []).length === 2, `35b export writes state="hidden" exactly twice got ${(wb2.match(/state="hidden"/g) || []).length}`)
+  assert((wb2.match(/state="hidden"/g) || []).length === 1, `35b export writes state="hidden" exactly once got ${(wb2.match(/state="hidden"/g) || []).length}`)
+  assert((wb2.match(/state="veryHidden"/g) || []).length === 1, `35b export writes state="veryHidden" from hiddenState got ${(wb2.match(/state="veryHidden"/g) || []).length}`)
   const m2 = await parseSheet(tmpFile('hidden-rt.xlsx', buf))
   assert(m2.sheets[1].hidden === true && m2.sheets[2].hidden === true && !m2.sheets[0].hidden, `35b round-trip keeps hidden flags got ${JSON.stringify(m2.sheets.map(s => s.hidden))}`)
+  assert(m2.sheets[1].hiddenState === 'hidden' && m2.sheets[2].hiddenState === 'veryHidden', `35b round-trip keeps the visibility level got ${JSON.stringify(m2.sheets.map(s => s.hiddenState))}`)
 
-  // 35c. NEGATIVE (mutation): strip state="hidden" from the exported workbook.xml (as if the writer leg were
-  // absent) -> re-import must show the sheets visible again — that is what 35b's gate catches.
-  z2.file('xl/workbook.xml', wb2.replace(/ state="hidden"/g, ''))
+  // 35c. NEGATIVE (mutation): strip both state attributes from the exported workbook.xml (as if the writer
+  // leg were absent) -> re-import must show the sheets visible again — that is what 35b's gate catches.
+  z2.file('xl/workbook.xml', wb2.replace(/ state="(?:hidden|veryHidden)"/g, ''))
   const mMut = await parseSheet(tmpFile('hidden-mut.xlsx', Buffer.from(await z2.generateAsync({ type: 'nodebuffer' }))))
   assert(mMut.sheets[1].hidden !== true && mMut.sheets[2].hidden !== true, '35c mutation (strip state) unhides on re-import -> proves 35b gate is live')
 }

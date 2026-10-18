@@ -23,15 +23,20 @@ function renderRuns(runs: DocRun[]): string {
     const fontFamily = typeof (r as DocRun)?.fontFamily === 'string' ? String((r as DocRun).fontFamily) : ''
     const fontFamilyEa = typeof (r as DocRun)?.fontFamilyEa === 'string' ? String((r as DocRun).fontFamilyEa) : ''
     const fontFamilyCs = typeof (r as DocRun)?.fontFamilyCs === 'string' ? String((r as DocRun).fontFamilyCs) : ''
-    // ponytail: no w:highlight, w:vertAlign, theme colors. Upgrade when those land.
+    // 高亮底色 / 上下标：w:highlight → #RRGGBB，w:vertAlign → sub/sup
+    const highlight = typeof (r as DocRun)?.highlight === 'string' ? String((r as DocRun).highlight) : ''
+    const vertAlign = (r as DocRun)?.vertAlign === 'sub' || (r as DocRun)?.vertAlign === 'sup' ? (r as DocRun).vertAlign as 'sub' | 'sup' : undefined
     const styleParts: string[] = []
     if (/^#[0-9A-Fa-f]{6}$/.test(color)) styleParts.push(`color:${color}`)
+    if (/^#[0-9A-Fa-f]{6}$/.test(highlight)) styleParts.push(`background:${highlight}`)
     if (size != null) styleParts.push(`font-size:${size}pt`)
     // Declared families in script order (latin, east-asian, complex) so the stack covers the run's
     // scripts; un-styled runs keep emitting no font-family exactly as before.
     const declared = [fontFamily, fontFamilyEa, fontFamilyCs].filter((f) => f !== '')
     if (declared.length) styleParts.push(`font-family:${esc(composeStack(declared))}`)
     if (styleParts.length) text = `<span style="${styleParts.join(';')}">${text}</span>`
+    if (vertAlign === 'sub') text = `<sub>${text}</sub>`
+    if (vertAlign === 'sup') text = `<sup>${text}</sup>`
     if (underline) text = `<u>${text}</u>`
     if (bold && italic) {
       out += `<strong><em>${text}</em></strong>`

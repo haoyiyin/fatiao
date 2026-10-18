@@ -35,6 +35,7 @@ const {
 } = await jiti.import('./convertSpreadsheet.ts')
 const { sheetToXlsx } = await jiti.import('./xlsxOoxml.ts')
 const { parseSheet } = await jiti.import('./parseSheet.ts')
+const { SheetModelSchema } = await jiti.import('./officeModel.ts')
 const { SHEET_MAX_ROWS: MAX_ROWS, SHEET_MAX_COLS: MAX_COLS } = await jiti.import('./officeHtmlSanitize.ts')
 const { default: JSZip } = await import('jszip')
 
@@ -421,12 +422,22 @@ try {
     assert(s1.colWidths?.[3] === 13, `15 hidden col keeps its width (got ${s1.colWidths?.[3]})`)
     assert(s1.hiddenRows === undefined || s1.hiddenCols.length === 1, '15 hidden col list is deduped')
 
-    const buf = await sheetToXlsx(m1)
+    assert(m1.sheets[3].hiddenState === 'veryHidden' && m1.sheets[3].hidden === true, `15 veryHidden level parsed (got ${JSON.stringify(m1.sheets[3].hiddenState)})`)
+    assert(m1.sheets[0].hiddenState === undefined, '15 visible sheet has no hiddenState')
+    // schema 也是数据面：漏声明 = 写盘再读回时被剥掉（#134）
+    const m1s = SheetModelSchema.parse(m1)
+    assert(m1s.sheets[3].hiddenState === 'veryHidden', '15 hiddenState survives SheetModelSchema')
+    assert(JSON.stringify(m1s.sheets[0].hiddenCols) === '[3]' && JSON.stringify(m1s.sheets[0].hiddenRows) === '[5]', '15 hidden rows/cols survive SheetModelSchema')
+
+    const buf = await sheetToXlsx(m1s)
     const xml = await partString(buf, 'xl/worksheets/sheet1.xml')
     assert(/<col min="4" max="4"[^>]*hidden="1"/.test(xml), '15 writer: hidden column carries hidden="1"')
     assert(/<row r="6"[^>]*hidden="1"/.test(xml), '15 writer: hidden row carries hidden="1"')
     const m2 = await parseSheet(writeTmp('layout-rt.xlsx', buf))
     assert(JSON.stringify(m2.sheets[0].hiddenCols) === '[3]' && JSON.stringify(m2.sheets[0].hiddenRows) === '[5]', `15 round-trip keeps hidden row/col (got ${JSON.stringify(m2.sheets[0].hiddenCols)}/${JSON.stringify(m2.sheets[0].hiddenRows)})`)
+    assert(m2.sheets[3].hiddenState === 'veryHidden', `15 round-trip keeps veryHidden (got ${JSON.stringify(m2.sheets[3].hiddenState)})`)
+    const wb = await partString(buf, 'xl/workbook.xml')
+    assert(/state="veryHidden"/.test(wb), '15 writer emits state="veryHidden"')
   }
 
   // 16. B5 classic comments: xl/comments*.xml → SheetCell.comment, written back as a comments part
@@ -459,7 +470,11 @@ try {
     assert(b4?.dangerous === true, `17 B4 flagged dangerous (got ${JSON.stringify(b4)})`)
     assert(b4?.formula?.startsWith('=cmd|') === true, `17 formula preserved on import (got ${JSON.stringify(b4?.formula)})`)
 
-    const buf = await sheetToXlsx(m1)
+    // schema 也是数据面：漏声明 = 写盘时 dangerous 已被剥掉，注入防线静默失效（#134）
+    const m1s = SheetModelSchema.parse(m1)
+    assert(cellMap(m1s.sheets[0]).B4?.dangerous === true, '17 dangerous survives SheetModelSchema')
+
+    const buf = await sheetToXlsx(m1s)
     const xml = await partString(buf, 'xl/worksheets/sheet1.xml')
     const cell = /<c r="B4"[^>]*>[\s\S]*?<\/c>/.exec(xml)?.[0] ?? ''
     assert(cell.includes('t="inlineStr"'), `17 writer: B4 is inlineStr text (got ${cell})`)

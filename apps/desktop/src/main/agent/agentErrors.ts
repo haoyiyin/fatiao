@@ -248,10 +248,24 @@ export function classifyAgentError(
   ) {
     return { code: 'E_MODEL_AUTH', message: FRIENDLY_ZH.E_MODEL_AUTH }
   }
+  // Explicit connect/DNS failures outrank the idle-timeout family: a turn's
+  // errorMessage accumulates EVERY provider error, so the transcript can carry
+  // both a transport drop and a stream stall (issue #135: the three-line
+  // "Connection error.\nConnection error.\nterminated" used to match the timeout
+  // family first and report 「模型响应超时或调用失败」). Only phrases that name a
+  // connect/DNS failure move up here — a bare stall, `socket hang up` and the
+  // generic `fetch failed` stay with the timeout family below, because undici
+  // reports a stalled handshake as `fetch failed (cause: HeadersTimeoutError)`.
+  if (
+    /ENOTFOUND|ECONNREFUSED|ECONNRESET|ECONN|EAI_AGAIN|getaddr|Connection error|connection (failed|refused|reset|closed)|DNS|无法连接/i.test(
+      msg,
+    )
+  ) {
+    return { code: 'E_MODEL_NETWORK', message: FRIENDLY_ZH.E_MODEL_NETWORK }
+  }
   // Client/transport idle timeout — a slow or starved machine, NOT a bad key and
   // NOT a DNS/connect failure. undici surfaces a stalled stream as
-  // `terminated`/`BodyTimeoutError` and a stalled handshake as `fetch failed`
-  // with a `timeout` cause; pi-ai folds the first into the bare string
+  // `terminated`/`BodyTimeoutError`; pi-ai folds it into the bare string
   // `terminated`. None of these may fall through to the catch-all copy.
   if (
     /terminated|body timeout|headers timeout|request was aborted|socket hang up|other side closed|stream ended without finish_reason/i.test(msg) ||

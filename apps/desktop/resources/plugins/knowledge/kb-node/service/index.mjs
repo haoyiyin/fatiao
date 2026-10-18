@@ -92,20 +92,29 @@ export async function createIngestService({ dataRoot, store, embedder, parseFile
     settle(job)
   }
 
-  function makeJob({ kbId, fileId, name, texts }) {
+  // 先建 job 再解析：解析期间文件在 queue 里可见（status 'parsing'），
+  // counts() 的 running 把 parsing 与 running 一起算（冻结形状仍是 {queued,running} 两个键）。
+  function makeJob({ kbId, fileId, name, absPath }) {
     const job = {
       job_id: randomUUID().replace(/-/g, ''),
       kbId,
       fileId,
       file_name: name,
-      texts,
+      absPath,
+      texts: [],
       status: 'queued',
-      chunks: texts.length,
+      chunks: 0,
       done_chunks: 0,
       error: null,
       code: null,
       cancelled: false,
     }
+    // enqueue() 等解析完成（调用方可见形状不变：仍拿到真实 chunks）；reject 由 enqueue 接走。
+    job.parsed = new Promise((resolve, reject) => {
+      job.resolveParsed = resolve
+      job.rejectParsed = reject
+    })
+    job.parsed.catch(() => {})
     jobs.set(job.job_id, job)
     queue.push(job.job_id)
     return job
@@ -114,6 +123,35 @@ export async function createIngestService({ dataRoot, store, embedder, parseFile
   async function runJob(job) {
     const source = job.file_name
     if (job.cancelled) {
+      cleanup(job)
+      failJob(job, '已取消', 'cancelled', true)
+      job.rejectParsed(new KbError('cancelled', '已取消'))
+      return
+    }
+    // Parse inside the job so the queue (and counts()) sees the file while it parses.
+    job.status = 'parsing'
+    let texts
+    try {
+      const parsed = await parseFile(job.absPath, { dataRoot })
+      const text = parsed && typeof parsed.text === 'string' ? parsed.text : ''
+      if (!text.trim()) throw new KbError(KB_ERROR.KB_PARSE_FAILED, '文件内容为空')
+      try {
+        texts = split(text)
+      } catch (err) {
+        throw asKbError(err, KB_ERROR.KB_PARSE_FAILED)
+      }
+      if (!Array.isArray(texts) || texts.length === 0) throw new KbError(KB_ERROR.KB_PARSE_FAILED, '文件内容为空')
+    } catch (err) {
+      const e = toKbError(err, KB_ERROR.KB_PARSE_FAILED)
+      cleanup(job)
+      failJob(job, e.message, e.code || KB_ERROR.KB_PARSE_FAILED)
+      job.rejectParsed(e)
+      return
+    }
+    job.texts = texts
+    job.chunks = texts.length
+    job.resolveParsed()
+    if (job.cancelled || disposed) {
       cleanup(job)
       failJob(job, '已取消', 'cancelled', true)
       return
@@ -212,6 +250,7 @@ export async function createIngestService({ dataRoot, store, embedder, parseFile
         }
         progress({ kbId: job.kbId, fileId: job.fileId, name: job.file_name, phase: 'error', error: '已取消', code: 'cancelled' })
         settle(job)
+        job.rejectParsed?.(new KbError('cancelled', '已取消'))
       }
       count++
     }
@@ -221,23 +260,14 @@ export async function createIngestService({ dataRoot, store, embedder, parseFile
   /** @param {{kbId:string, fileId:string, name:string, absPath:string}} args */
   async function enqueue({ kbId, fileId, name, absPath }) {
     if (disposed) throw new KbError(KB_ERROR.KB_INGEST_FAILED, '知识库服务已关闭')
-    let parsed
+    const job = makeJob({ kbId, fileId, name, absPath })
+    kick()
+    // 解析在 runJob 里做；这里等它结束，所以调用方仍拿到真实 chunks，解析失败仍抛 E_KB_PARSE_FAILED。
     try {
-      parsed = await parseFile(absPath, { dataRoot })
+      await job.parsed
     } catch (err) {
       throw toKbError(err, KB_ERROR.KB_PARSE_FAILED)
     }
-    const text = parsed && typeof parsed.text === 'string' ? parsed.text : ''
-    if (!text.trim()) throw new KbError(KB_ERROR.KB_PARSE_FAILED, '文件内容为空')
-    let texts
-    try {
-      texts = split(text)
-    } catch (err) {
-      throw asKbError(err, KB_ERROR.KB_PARSE_FAILED)
-    }
-    if (!Array.isArray(texts) || texts.length === 0) throw new KbError(KB_ERROR.KB_PARSE_FAILED, '文件内容为空')
-    const job = makeJob({ kbId, fileId, name, texts })
-    kick()
     return { jobId: job.job_id, chunks: job.chunks }
   }
 
@@ -267,7 +297,7 @@ export async function createIngestService({ dataRoot, store, embedder, parseFile
       let active = 0
       for (const job of jobs.values()) {
         if (job.status === 'queued') queued++
-        else if (job.status === 'running') active++
+        else if (job.status === 'running' || job.status === 'parsing') active++
       }
       return { queued, running: active }
     },
@@ -291,6 +321,7 @@ export async function createIngestService({ dataRoot, store, embedder, parseFile
           job.code = 'cancelled'
           job.texts = []
           settle(job)
+          job.rejectParsed?.(new KbError('cancelled', '已取消'))
         }
       }
       queue.length = 0

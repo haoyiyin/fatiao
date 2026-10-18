@@ -9,10 +9,18 @@ function xmlEscape(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;')
 }
 
+// w:highlight 只接受 16 个命名色（ST_HighlightColor），不能写 #RRGGBB。
+const HIGHLIGHT_HEX_TO_NAME: Record<string, string> = {
+  '#000000': 'black', '#0000FF': 'blue', '#00FFFF': 'cyan', '#00FF00': 'green', '#FF00FF': 'magenta',
+  '#FF0000': 'red', '#FFFF00': 'yellow', '#FFFFFF': 'white', '#000080': 'darkBlue', '#008080': 'darkCyan',
+  '#008000': 'darkGreen', '#800080': 'darkMagenta', '#800000': 'darkRed', '#808000': 'darkYellow',
+  '#A0A0A0': 'darkGray', '#C0C0C0': 'lightGray',
+}
+
 function runXml(run: DocRun, linkRels?: Map<string, string>): string {
   const t = xmlEscape(run.text)
-  // ponytail: rPr omits w:highlight, w:vertAlign, w:shd, theme colors. Upgrade when highlight/vertAlign needed.
-  // canonical OOXML order inside w:rPr: rFonts, b, i, u, color, sz, szCs
+  // ponytail: rPr omits w:shd and theme colors. Upgrade when shading/theme colours are imported.
+  // canonical OOXML order inside w:rPr: rFonts, b, i, highlight, u, color, sz, szCs, vertAlign
   let rPr = ''
   if (run.fontFamily) {
     const ff = xmlEscape(run.fontFamily)
@@ -20,6 +28,8 @@ function runXml(run: DocRun, linkRels?: Map<string, string>): string {
   }
   if (run.bold) rPr += '<w:b/>'
   if (run.italic) rPr += '<w:i/>'
+  const highlightName = run.highlight ? HIGHLIGHT_HEX_TO_NAME[String(run.highlight).toUpperCase()] : undefined
+  if (highlightName) rPr += `<w:highlight w:val="${highlightName}"/>`
   if (run.underline) rPr += '<w:u w:val="single"/>'
   if (run.color) {
     const hex = String(run.color).replace(/^#/, '').toUpperCase()
@@ -29,6 +39,8 @@ function runXml(run: DocRun, linkRels?: Map<string, string>): string {
     const half = Math.max(1, Math.round(run.size * 2))
     rPr += `<w:sz w:val="${half}"/><w:szCs w:val="${half}"/>`
   }
+  if (run.vertAlign === 'sub') rPr += '<w:vertAlign w:val="subscript"/>'
+  else if (run.vertAlign === 'sup') rPr += '<w:vertAlign w:val="superscript"/>'
   const rPrXml = rPr ? `<w:rPr>${rPr}</w:rPr>` : ''
   const runBody = `<w:r>${rPrXml}<w:t xml:space="preserve">${t}</w:t></w:r>`
   // F4 req2/req3: a linked run is wrapped in w:hyperlink keyed to a resolved external rel. A link without

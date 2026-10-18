@@ -174,8 +174,19 @@ function resolveRPrFonts(rFonts: Element, theme?: DocTheme): { latin?: string; e
   return out
 }
 
-export function parseRunProperties(rPr: Element | null | undefined, theme?: DocTheme): DocRunDefaults {
-  const out: DocRunDefaults = {}
+// ── highlight / vertAlign (w:highlight 的 16 个命名色 + w:vertAlign) ──────────────────────────
+// OOXML 只允许命名色，不写 #RRGGBB；这里映射成模型里的十六进制，写回时再映射回名字。
+const HIGHLIGHT_NAMES: Record<string, string> = {
+  black: '#000000', blue: '#0000FF', cyan: '#00FFFF', green: '#00FF00', magenta: '#FF00FF', red: '#FF0000',
+  yellow: '#FFFF00', white: '#FFFFFF', darkBlue: '#000080', darkCyan: '#008080', darkGreen: '#008000',
+  darkMagenta: '#800080', darkRed: '#800000', darkYellow: '#808000', darkGray: '#A0A0A0', lightGray: '#C0C0C0',
+}
+
+/** Run-level props parsed from rPr; the two extras are not doc defaults. */
+export type ParsedRunProps = DocRunDefaults & { highlight?: string; vertAlign?: 'sub' | 'sup' }
+
+export function parseRunProperties(rPr: Element | null | undefined, theme?: DocTheme): ParsedRunProps {
+  const out: ParsedRunProps = {}
   if (!rPr) return out
   const b = findLocal(rPr, 'b')
   if (b && isOn(b)) out.bold = true
@@ -214,6 +225,18 @@ export function parseRunProperties(rPr: Element | null | undefined, theme?: DocT
     if (f.latin) out.fontFamily = f.latin
     if (f.ea) out.fontFamilyEa = f.ea
     if (f.cs) out.fontFamilyCs = f.cs
+  }
+  // w:highlight val="none" 是「无高亮」，不落模型；其余命名色映射成 #RRGGBB。
+  const hl = findLocal(rPr, 'highlight')
+  if (hl) {
+    const hex = HIGHLIGHT_NAMES[(attr(hl, 'val') ?? '').trim()]
+    if (hex) out.highlight = hex
+  }
+  const va = findLocal(rPr, 'vertAlign')
+  if (va) {
+    const v = (attr(va, 'val') ?? '').trim().toLowerCase()
+    if (v === 'subscript') out.vertAlign = 'sub'
+    else if (v === 'superscript') out.vertAlign = 'sup'
   }
   return out
 }

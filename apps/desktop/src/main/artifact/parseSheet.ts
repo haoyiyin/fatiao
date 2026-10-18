@@ -100,16 +100,17 @@ function normalizeTarget(t: string): string {
   return 'xl/' + s
 }
 
-function parseWorkbookSheets(xml: string): { name: string; rid: string; hidden: boolean }[] {
-  const out: { name: string; rid: string; hidden: boolean }[] = []
-  const readTag = (tag: string): { name: string; rid: string; hidden: boolean } | null => {
+function parseWorkbookSheets(xml: string): { name: string; rid: string; hidden: boolean; hiddenState?: 'hidden' | 'veryHidden' }[] {
+  const out: { name: string; rid: string; hidden: boolean; hiddenState?: 'hidden' | 'veryHidden' }[] = []
+  const readTag = (tag: string): { name: string; rid: string; hidden: boolean; hiddenState?: 'hidden' | 'veryHidden' } | null => {
     const name = /name="([^"]*)"/.exec(tag)?.[1]
     const rid = /(?:r:id|id)="([^"]*)"/.exec(tag)?.[1]
     if (name == null || !rid) return null
     // state="veryHidden" is Excel's stronger level (not reachable from the UI); both render as a
-    // hidden tab, so both map to hidden:true (a bare state="visible" stays visible).
+    // hidden tab. hidden:true is kept for backward compatibility; hiddenState carries the exact level.
     const state = /state="([^"]*)"/.exec(tag)?.[1]
-    return { name: xmlDecode(name), rid, hidden: state === 'hidden' || state === 'veryHidden' }
+    const hiddenState = state === 'veryHidden' ? 'veryHidden' : state === 'hidden' ? 'hidden' : undefined
+    return { name: xmlDecode(name), rid, hidden: hiddenState != null, ...(hiddenState ? { hiddenState } : {}) }
   }
   const re = /<sheet\b[^>]*\/>/g
   let m: RegExpExecArray | null
@@ -634,7 +635,7 @@ export async function parseSheet(abs: string, signal?: AbortSignal): Promise<She
       }
       if (sheetXml == null) {
         // empty sheet placeholder
-        tabs.push({ name: info.name, cells: [], maxRow: 0, maxCol: 0, ...(info.hidden ? { hidden: true } : {}) })
+        tabs.push({ name: info.name, cells: [], maxRow: 0, maxCol: 0, ...(info.hidden ? { hidden: true } : {}), ...(info.hiddenState ? { hiddenState: info.hiddenState } : {}) })
         continue
       }
       const { cells, maxRow, maxCol, colWidths, rowHeights, hiddenRows, hiddenCols } = parseSheetCells(sheetXml, sharedStrings, styles)
@@ -671,6 +672,7 @@ export async function parseSheet(abs: string, signal?: AbortSignal): Promise<She
       // Cast mirrors the merges pattern: worktree node_modules symlinks to the primary checkout,
       // whose built-shared SheetTab predates the `hidden` field; intent is enforced by selfchecks.
       if (info.hidden) (tab as SheetTab & { hidden?: boolean }).hidden = true
+      if (info.hiddenState) (tab as SheetTab & { hiddenState?: 'hidden' | 'veryHidden' }).hiddenState = info.hiddenState
       if (colWidths) tab.colWidths = colWidths
       if (rowHeights) tab.rowHeights = rowHeights
       if (merges) (tab as SheetTab & { merges?: SheetMerge[] }).merges = merges

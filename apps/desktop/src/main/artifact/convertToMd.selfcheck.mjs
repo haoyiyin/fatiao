@@ -751,4 +751,25 @@ function ftrXml(text) {
   }
 }
 
+// 文本框 / 脚注 / 尾注：整段文字不能丢，且不与宿主段落粘连
+{
+  const zip = await JSZip.loadAsync(await docToDocx({ version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'host' }] }] }))
+  const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml"'
+  const docXml = await zip.file('word/document.xml').async('string')
+  zip.file('word/document.xml', docXml.replace('</w:body>',
+    `<w:p><w:r><w:t>P1</w:t></w:r><w:r><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>TEXTBOX-BODY</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p></w:body>`))
+  zip.file('word/footnotes.xml', `<?xml version="1.0" encoding="UTF-8"?><w:footnotes ${NS}><w:footnote w:id="-1"><w:p><w:r><w:t>sep</w:t></w:r></w:p></w:footnote><w:footnote w:id="2"><w:p><w:r><w:t>NOTE-TEXT</w:t></w:r></w:p></w:footnote></w:footnotes>`)
+  const rels = await zip.file('word/_rels/document.xml.rels').async('string')
+  zip.file('word/_rels/document.xml.rels', rels.replace('</Relationships>', '<Relationship Id="rId90" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/></Relationships>'))
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-md-notes-'))
+  const f = join(dir, 'notes.docx')
+  writeFileSync(f, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }))
+  const r = await convertDocxToMarkdown(f)
+  assert(r.ok && r.content.includes('P1'), `textbox fixture body paragraph kept got ${JSON.stringify(r.content)}`)
+  assert(!r.content.includes('P1TEXTBOX-BODY'), 'textbox text is not glued onto the host paragraph')
+  assert(r.content.includes('> 文本框：TEXTBOX-BODY'), `textbox body emitted as its own paragraph got ${JSON.stringify(r.content)}`)
+  assert(r.content.includes('[脚注 2] NOTE-TEXT'), `footnote text emitted got ${JSON.stringify(r.content)}`)
+  assert(!r.content.includes('sep'), 'separator footnote (id < 1) skipped')
+}
+
 console.log('convertToMd.selfcheck PASS')

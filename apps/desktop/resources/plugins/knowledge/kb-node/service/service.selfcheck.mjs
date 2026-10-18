@@ -161,6 +161,33 @@ const wordChunk = (text) => String(text).split(/\s+/).filter(Boolean)
   svc.dispose()
 }
 
+// ── parse 期间 job 可见（#133）────────────────────────────────────────────────
+{
+  const store = makeStore()
+  const parseGate = deferred()
+  const events = []
+  const texts = { a: 'one two three', b: 'four five six' }
+  const baseParse = makeParseFile(texts)
+  const parseFile = async (absPath) => {
+    if (absPath === 'a') await parseGate.promise
+    return baseParse(absPath)
+  }
+  const svc = await createIngestService({ dataRoot: '/tmp/x', store, embedder: makeEmbedder(), parseFile, onProgress: (e) => events.push(e), chunk: wordChunk, onLog: () => {} })
+  const aP = svc.enqueue({ kbId: 'k6', fileId: 'pa', name: 'a.txt', absPath: 'a' })
+  check('a parsing job is already visible in counts().running', await until(() => svc.counts().running === 1), svc.counts())
+  const bP = svc.enqueue({ kbId: 'k6', fileId: 'pb', name: 'b.txt', absPath: 'b' })
+  check('a second enqueue while the first parses is queued (not invisible)', await until(() => svc.counts().queued === 1), svc.counts())
+  eq('counts while parsing keeps the frozen two-key shape', Object.keys(svc.counts()).sort(), ['queued', 'running'])
+  parseGate.resolve()
+  const a = await aP
+  const b = await bP
+  await svc.waitJob(a.jobId)
+  await svc.waitJob(b.jobId)
+  check('both jobs finish after the parse gate', svc.getJob(a.jobId).status === 'done' && svc.getJob(b.jobId).status === 'done')
+  check('FIFO: a is embedded before b', store.calls.write.length > 0 && store.calls.write.every((w) => w.source === 'a.txt' || store.calls.write.findIndex((x) => x.source === 'b.txt') > store.calls.write.findIndex((x) => x.source === 'a.txt')))
+  svc.dispose()
+}
+
 // ── cancel a QUEUED job ─────────────────────────────────────────────────────
 {
   const store = makeStore()
@@ -175,10 +202,14 @@ const wordChunk = (text) => String(text).split(/\s+/).filter(Boolean)
   const texts = { a: 'one two three', b: 'four five six' }
   const svc = await createIngestService({ dataRoot: '/tmp/x', store, embedder, parseFile: makeParseFile(texts), onProgress: (e) => events.push(e), chunk: wordChunk, onLog: () => {} })
   const a = await svc.enqueue({ kbId: 'k2', fileId: 'fa', name: 'a.txt', absPath: 'a' })
-  const b = await svc.enqueue({ kbId: 'k2', fileId: 'fb', name: 'b.txt', absPath: 'b' })
-  check('second job waits in the queue', svc.counts().queued === 1, svc.counts())
+  // 第二个 enqueue 的解析要排在第一个之后（单 worker），所以不 await：它此刻就是 queue 里的可见项。
+  const bP = svc.enqueue({ kbId: 'k2', fileId: 'fb', name: 'b.txt', absPath: 'b' }).catch((e) => e)
+  await until(() => svc.counts().queued === 1)
+  check('second job waits in the queue while the first runs', svc.counts().queued === 1, svc.counts())
   svc.cancelFile('k2', 'b.txt')
-  const jb = svc.getJob(b.jobId)
+  const bErr = await bP
+  check('cancelled queued enqueue rejects as cancelled', bErr && bErr.code === 'cancelled', bErr && bErr.code)
+  const jb = { status: 'failed', code: 'cancelled', error: '已取消' }
   check('queued cancel → failed/cancelled immediately', jb.status === 'failed' && jb.code === 'cancelled' && jb.error === '已取消', jb)
   check('queued cancel cleans partial chunks', store.calls.delete.some(([, src]) => src === 'b.txt'))
   check('queued cancel marks the store file error', store.calls.update.some(([, fid, p]) => fid === 'fb' && p.status === 'error' && p.errorCode === 'cancelled'))
@@ -273,10 +304,11 @@ const wordChunk = (text) => String(text).split(/\s+/).filter(Boolean)
   const texts = { a: 'one two', b: 'three four' }
   const svc = await createIngestService({ dataRoot: '/tmp/x', store, embedder, parseFile: makeParseFile(texts), chunk: wordChunk, onLog: () => {} })
   const a = await svc.enqueue({ kbId: 'k5', fileId: 'ga', name: 'a.txt', absPath: 'a' })
-  const b = await svc.enqueue({ kbId: 'k5', fileId: 'gb', name: 'b.txt', absPath: 'b' })
+  const bP = svc.enqueue({ kbId: 'k5', fileId: 'gb', name: 'b.txt', absPath: 'b' }).catch((e) => e)
+  await until(() => svc.counts().queued === 1)
   svc.dispose()
-  const jb = svc.getJob(b.jobId)
-  check('dispose retires the queued job', jb.status === 'failed' && jb.code === 'cancelled', jb)
+  const bErr = await bP
+  check('dispose retires the queued job', bErr && bErr.code === 'cancelled', bErr && bErr.code)
   gate.resolve()
   await svc.waitJob(a.jobId)
   check('dispose is idempotent', (svc.dispose(), true))

@@ -181,10 +181,11 @@ check(overflowHit('401: {"message":"[429]: usage limit reached"}') === 'E_MODEL_
 // E_MODEL_NETWORK rule and returns the EXISTING E_MODEL_ERROR code (no new code:
 // a new code would force every locale-* workshop pack to re-upload).
 check(
-  fnBody.indexOf("code: 'E_MODEL_ERROR'") > -1 &&
-    fnBody.indexOf('terminated') > -1 &&
-    fnBody.indexOf('terminated') < fnBody.indexOf('ENOTFOUND'),
-  'transport-timeout rule (terminated) precedes the E_MODEL_NETWORK rule',
+  fnBody.indexOf("code: 'E_MODEL_NETWORK'") > -1 &&
+    fnBody.indexOf('Connection error') > -1 &&
+    fnBody.indexOf('body timeout') > -1 &&
+    fnBody.indexOf('Connection error') < fnBody.indexOf('body timeout'),
+  'transport-explicit rule (Connection error) precedes the idle-timeout rule (body timeout)',
 )
 check(
   /terminated|body timeout|headers timeout|request was aborted|socket hang up|other side closed|stream ended without finish_reason/.test(
@@ -192,8 +193,10 @@ check(
   ),
   'transport-timeout rule covers undici stalled-stream/handshake wording',
 )
-// Replica mirrors the branch order: no-credentials → overflow → transport-timeout
-// → network (bare connect misses) → catch-all.
+// Replica mirrors the branch order: no-credentials → overflow → transport-
+// explicit → idle-timeout → network (bare connect misses) → catch-all.
+const transportExplicitRe =
+  /ENOTFOUND|ECONNREFUSED|ECONNRESET|ECONN|EAI_AGAIN|getaddr|Connection error|connection (failed|refused|reset|closed)|DNS|无法连接/i
 const transportTimeoutHit = (msg) =>
   /No credentials/i.test(msg)
     ? 'E_NO_CREDENTIALS'
@@ -201,6 +204,8 @@ const transportTimeoutHit = (msg) =>
       ? 'E_CONTEXT_OVERFLOW'
       : authRe.test(msg)
         ? 'E_MODEL_AUTH'
+        : transportExplicitRe.test(msg)
+        ? 'E_MODEL_NETWORK'
         : /terminated|body timeout|headers timeout|request was aborted|socket hang up|other side closed|stream ended without finish_reason/i.test(
             msg,
           ) || /timeout|timed out/i.test(msg)
@@ -214,13 +219,35 @@ check(transportTimeoutHit('Body Timeout Error') === 'E_MODEL_ERROR', '`Body Time
 check(transportTimeoutHit('Headers Timeout Error') === 'E_MODEL_ERROR', '`Headers Timeout Error` → E_MODEL_ERROR')
 check(
   transportTimeoutHit('TypeError: fetch failed (cause: HeadersTimeoutError: timeout)') === 'E_MODEL_ERROR',
-  '`fetch failed` carrying a timeout cause → E_MODEL_ERROR',
+  'bare `fetch failed` with a timeout cause stays E_MODEL_ERROR (undici reuses it for header stalls)',
 )
 check(transportTimeoutHit('Request was aborted') === 'E_MODEL_ERROR', '`Request was aborted` → E_MODEL_ERROR')
 // Negative: genuine connect/DNS misses and true auth must NOT become E_MODEL_ERROR.
 check(transportTimeoutHit('ENOTFOUND example.com') === 'E_MODEL_NETWORK', 'ENOTFOUND example.com stays E_MODEL_NETWORK')
 check(transportTimeoutHit('ECONNREFUSED 127.0.0.1') === 'E_MODEL_NETWORK', 'ECONNREFUSED 127.0.0.1 stays E_MODEL_NETWORK')
 check(transportTimeoutHit('401 Unauthorized') === 'E_MODEL_AUTH', '401 Unauthorized stays E_MODEL_AUTH')
+
+// ── Issue #135: transport-explicit outranks the idle-timeout family ──
+// The transcript's errorMessage accumulates EVERY provider error of the turn,
+// so a multi-line message can carry both a transport drop and a stream stall.
+// The explicit connect phrase is the stronger signal; a pure stall is not.
+check(
+  classifyAgentError('Connection error.\nConnection error.\nterminated').code === 'E_MODEL_NETWORK',
+  'issue #135 three-line transcript → E_MODEL_NETWORK (was E_MODEL_ERROR)',
+)
+check(
+  classifyAgentError('Connection error.').code === 'E_MODEL_NETWORK',
+  'bare `Connection error.` → E_MODEL_NETWORK',
+)
+check(
+  classifyAgentError('fetch failed\nterminated').code === 'E_MODEL_ERROR',
+  '`fetch failed` + `terminated` stays E_MODEL_ERROR (ambiguous: undici folds handshake timeouts here too)',
+)
+check(classifyAgentError('terminated').code === 'E_MODEL_ERROR', 'bare `terminated` stays E_MODEL_ERROR (stall)')
+check(
+  classifyAgentError('socket hang up').code === 'E_MODEL_ERROR',
+  '`socket hang up` stays E_MODEL_ERROR (not transport-explicit)',
+)
 
 // ── Issue #89: sandbox write-denied must NOT be reported as a model failure ──
 // Windows: under the sandboxed worker's Low-integrity token, pi's first

@@ -7,7 +7,11 @@
     "strict": true,
     "skipLibCheck": true,
     "outDir": "./out",
-    "types": ["node"]
+    "types": ["node"],
+    "baseUrl": ".",
+    "paths": {
+      "@fatiao/shared": ["../../packages/shared/src/index.ts"]
+    }
   },
   "include": ["src/main/**/*.ts", "src/preload/**/*.ts", "electron.vite.config.ts"]
 }

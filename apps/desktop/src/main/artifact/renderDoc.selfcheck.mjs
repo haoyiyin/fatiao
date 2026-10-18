@@ -10,7 +10,9 @@ import { readFileSync } from 'fs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const jiti = createJiti(here)
-const { renderDoc, renderDocBlock } = await jiti.import('./renderDoc.ts')
+// 直接跑 packages/shared 的源文件：worktree 的 node_modules 里 @fatiao/shared 是指向主树的软链，
+// 走包名会测到主树那份而不是本工作树的实现。
+const { renderDoc, renderDocBlock } = await jiti.import('../../../../../packages/shared/src/office/renderDoc.ts')
 
 // (retired) guard block for editor files that no longer exist
 // Guard: renderDoc.ts must be thin re-export, not re-implementation
@@ -234,6 +236,21 @@ function countTag(html, tag) {
   // unknown family reproduces the historical stack exactly (declared + shared CJK chain + generic)
   const m4 = { version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'x', fontFamily: 'Totally Unknown' }] }] }
   assert(renderDoc(m4).includes('&quot;Totally Unknown&quot;, &quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, &quot;Noto Sans SC&quot;, sans-serif'), `12 unknown family keeps the historical stack got ${renderDoc(m4)}`)
+}
+
+// 13 highlight → background, vertAlign → sub/sup (span/u/strong/em nesting kept)
+{
+  const m = { version: 1, blocks: [{ kind: 'paragraph', runs: [
+    { text: 'hi', highlight: '#FFFF00' },
+    { text: ' up', vertAlign: 'sup' },
+    { text: ' down', vertAlign: 'sub' },
+  ] }] }
+  const html = renderDoc(m)
+  assert(html.includes('background:#FFFF00'), `13 highlight rendered as background got ${html}`)
+  assert(html.includes('<sup>') && html.includes('<sub>'), `13 vertAlign rendered as sub/sup got ${html}`)
+  const m2 = { version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'x', bold: true, underline: true, vertAlign: 'sup' }] }] }
+  const h2 = renderDoc(m2)
+  assert(h2.includes('<strong><u><sup>x</sup></u></strong>'), `13 sub/sup nested inside strong/u got ${h2}`)
 }
 
 console.log('renderDoc.selfcheck: all passed')

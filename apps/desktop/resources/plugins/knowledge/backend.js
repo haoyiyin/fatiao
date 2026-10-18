@@ -84,6 +84,7 @@ const E = {
   PLUGIN_DISABLED: 'E_PLUGIN_DISABLED',
   KB_WORKER_CRASHED: 'E_KB_WORKER_CRASHED',
   KB_EMBED_SELFTEST: 'E_KB_EMBED_SELFTEST',
+  KB_INGEST_FAILED: 'E_KB_INGEST_FAILED',
 }
 const PLUGIN_DISABLED_ZH = '该能力所属出厂插件已关闭。'
 
@@ -868,24 +869,44 @@ async function ingestPickedFile(kbId, pick) {
   const fileId = randomUUID()
   await rt.addFile(kbId, { id: fileId, name, ext, size })
   push({ kbId, fileId, name, phase: 'uploading' })
+  // 后台块里每一次 updateFile 都 best-effort：旧的 catch 自己 await updateFile，
+  // 那一次再失败（worker 刚重建/管道已关）就会抛出 void async，行永远停在 pending。
+  const bestEffortUpdate = async (patch) => {
+    try {
+      await rt.updateFile(kbId, fileId, patch)
+      return true
+    } catch (err) {
+      console.warn('[knowledge] updateFile failed: ' + (err && err.message ? err.message : err))
+      return false
+    }
+  }
+  // reported = 本块已把结局交给索引（error 已写，或 jobId 已登记、由队列驱动 done/error）。
+  let reported = false
   void (async () => {
     try {
       const ensure = await kbEnsureReady()
       if (!ensure.ok) {
         const code = kbErrorCodeFor({ errorCode: ensure.fatiaoCode, error: ensure.message }) || E.KB_BOOTSTRAP_FAILED
         const msg = userFacingKbError({ code, error: ensure.message }, '知识库服务启动失败')
-        await rt.updateFile(kbId, fileId, { status: 'error', error: msg, errorCode: code })
+        reported = await bestEffortUpdate({ status: 'error', error: msg, errorCode: code })
         push({ kbId, fileId, name, phase: 'error', error: msg, code })
         return
       }
       const job = await rt.ingest({ kbId, fileId, name, absPath })
-      await rt.updateFile(kbId, fileId, { jobId: job.jobId, chunks: job.chunks })
+      reported = await bestEffortUpdate({ jobId: job.jobId, chunks: job.chunks })
     } catch (err) {
       const e = asKbErrorish(err)
-      const code = kbErrorCodeFor({ errorCode: e.code, error: e.message }) || 'E_KB_INGEST_FAILED'
+      const code = kbErrorCodeFor({ errorCode: e.code, error: e.message }) || E.KB_INGEST_FAILED
       const msg = userFacingKbError({ code, error: e.message }, '解析失败')
-      await rt.updateFile(kbId, fileId, { status: 'error', error: msg, errorCode: code })
+      reported = await bestEffortUpdate({ status: 'error', error: msg, errorCode: code })
       push({ kbId, fileId, name, phase: 'error', error: msg, code })
+    } finally {
+      // 兜底：索引行绝不能停在 pending 且无错误（D2-1 的静默卡住）。
+      if (!reported) {
+        const msg = userFacingKbError({ code: E.KB_INGEST_FAILED }, '入库失败，请重试')
+        await bestEffortUpdate({ status: 'error', error: msg, errorCode: E.KB_INGEST_FAILED })
+        push({ kbId, fileId, name, phase: 'error', error: msg, code: E.KB_INGEST_FAILED })
+      }
     }
   })()
   return { fileId, jobId: null, status: 'pending' }
@@ -1224,15 +1245,19 @@ function registerKnowledgeIpc(bridge) {
     // queues behind a model load or an ingest. Bound the wait — the panel polls
     // every 2s, so answering `initializing` is strictly better than blocking a
     // IPC handler (QA15 w11 D3 measured a 10.7s answer on a cold root).
-    const s = await Promise.race([
-      rt.status(),
-      new Promise((resolve) => setTimeout(() => resolve(null), KB_STATUS_ANSWER_BUDGET_MS)),
+    // counts() 走同一条 800ms 预算：队列数字是附加信息，拿不到就不给，绝不拖住状态轮询。
+    const timeout = new Promise((resolve) => setTimeout(() => resolve(null), KB_STATUS_ANSWER_BUDGET_MS))
+    const [s, q] = await Promise.all([
+      Promise.race([rt.status(), timeout]),
+      Promise.race([Promise.resolve().then(() => rt.counts()).catch(() => null), timeout]),
     ])
-    if (!s) return success({ state: 'initializing', modelsReady: false, error: null, errorCode: null })
+    // 冻结的四个键保持逐字不变；queue 是唯一的附加顶层键。
+    const queue = q && typeof q.queued === 'number' && typeof q.running === 'number' ? { queue: { queued: q.queued, running: q.running } } : {}
+    if (!s) return success({ state: 'initializing', modelsReady: false, error: null, errorCode: null, ...queue })
     const errorCode = kbErrorCodeFor(s)
     // D6: a failed poll also kicks a fresh readiness attempt (fire-and-forget).
     if (s.state === 'failed') kickReadinessRetry(_dataRoot, errorCode)
-    return success({ state: s.state, modelsReady: s.modelsReady, error: s.error, errorCode })
+    return success({ state: s.state, modelsReady: s.modelsReady, error: s.error, errorCode, ...queue })
   })
 }
 

@@ -5,7 +5,7 @@ import { OFFICE_THEME_XML } from './ooxmlTheme'
 
 // ponytail: inlineStr + formulas with their cached <v> (plus fullCalcOnLoad), minimal OOXML. String-XML writer emits its own bytes (not scraping).
 // styles (fonts/fills/borders/numFmts/cellXfs + per-cell s=) are now written — see sheetStyles.ts for its ceilings. Upgrade to sharedStrings when needed.
-// ponytail: cols/rowHeights/mergedCells/frozen panes/sheet visibility (state="hidden")/hidden rows+cols/classic comments emitted; defaultColWidth/BestFit still ignored — upgrade when needed. Comments are written WITHOUT the legacy VML drawing part (Excel shows the note text from comments.xml; the on-sheet red-triangle shape needs VML) — upgrade when the marker shape matters.
+// ponytail: cols/rowHeights/mergedCells/frozen panes/sheet visibility (state="hidden"|"veryHidden")/hidden rows+cols/classic comments emitted; defaultColWidth/BestFit still ignored — upgrade when needed. Comments are written WITHOUT the legacy VML drawing part (Excel shows the note text from comments.xml; the on-sheet red-triangle shape needs VML) — upgrade when the marker shape matters.
 const COL_WIDTH_MAX = 255
 // Fixed W3CDTF stamp: the writers are pure (no clock, no model date) — mirrors the pptx writer's
 // DECK_TIMESTAMP. Upgrade when a real created/modified date is plumbed through SheetModel.
@@ -198,6 +198,7 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
     frozenCols: (s as { frozenCols?: number }).frozenCols,
     frozenRows: (s as { frozenRows?: number }).frozenRows,
     hidden: (s as { hidden?: boolean }).hidden === true,
+    hiddenState: (s as { hiddenState?: 'hidden' | 'veryHidden' }).hiddenState,
     hiddenRows: (s as { hiddenRows?: number[] }).hiddenRows ?? [],
     hiddenCols: (s as { hiddenCols?: number[] }).hiddenCols ?? [],
   }))
@@ -236,7 +237,11 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
     noFolders,
   )
 
-  const workbookSheets = sheets.map((s, i) => `<sheet name="${xmlEscape(s.name)}" sheetId="${i + 1}"${s.hidden ? ' state="hidden"' : ''} r:id="rId${i + 1}"/>`).join('')
+  const workbookSheets = sheets.map((s, i) => {
+    // hiddenState 是准确级别（veryHidden 写回）；老模型只有 hidden → 仍写 hidden。
+    const stateAttr = s.hiddenState === 'veryHidden' ? ' state="veryHidden"' : s.hiddenState === 'hidden' || s.hidden ? ' state="hidden"' : ''
+    return `<sheet name="${xmlEscape(s.name)}" sheetId="${i + 1}"${stateAttr} r:id="rId${i + 1}"/>`
+  }).join('')
   zip.file(
     'xl/workbook.xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${workbookSheets}</sheets><calcPr calcId="0" fullCalcOnLoad="1"/></workbook>`,

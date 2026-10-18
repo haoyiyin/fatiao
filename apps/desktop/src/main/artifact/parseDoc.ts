@@ -3,10 +3,9 @@ import type { DocBlock, DocModel, DocRun } from './officeModel'
 import { parseDocStyles, parseDocTheme, parseRunProperties, resolveStyleRuns } from './docxTheme'
 import type { DocRunDefaults, DocStyles, DocTheme, ParsedDocStyles } from './docxTheme'
 
-// ponytail: minimal OOXML doc parser — jszip + DOMParser(text/xml). Reads w:p/w:tbl/w:tr/w:tc/w:r/w:t plus w:rPr {w:b,w:i,w:u,w:color,w:sz,w:rFonts}.
-// Ignores w:highlight, w:vertAlign, w:shd, w14/w15 extensions, images, footnotes, numbering resolution.
-// Style-based formatting: word/styles.xml docDefaults + paragraph style rPr (via pStyle) resolved onto runs; theme fonts/colours from word/theme/theme1.xml (docxTheme.ts).
-// Upgrade when needing highlight/vertAlign, full style inheritance for tables/lists, or non-latin theme fonts.
+// ponytail: minimal OOXML doc parser — jszip + DOMParser(text/xml). Reads w:p/w:tbl/w:tr/w:tc/w:r/w:t plus w:rPr {w:b,w:i,w:u,w:color,w:highlight,w:vertAlign,w:sz,w:rFonts}.
+// Ignores w:shd, w14/w15 extensions, images, numbering resolution. 文本框正文与脚注/尾注只搬文字（不做版式）。
+// Upgrade when needing full style inheritance for tables/lists, or non-latin theme fonts.
 
 async function loadZip(abs: string, signal?: AbortSignal): Promise<import('jszip')> {
   signal?.throwIfAborted?.()
@@ -72,6 +71,15 @@ function runOffOverrides(rPr: Element | undefined): { boldOff?: boolean; italicO
   return out
 }
 
+function closestRun(el: Element): Element | null {
+  let cur = el.parentNode as Element | null
+  while (cur) {
+    if (localTag(cur) === 'r') return cur
+    cur = cur.parentNode as Element | null
+  }
+  return null
+}
+
 function extractRuns(pEl: Element, defaults: DocRunDefaults, theme?: DocTheme): DocRun[] {
   const runs: DocRun[] = []
   for (const child of Array.from(pEl.children)) {
@@ -88,7 +96,9 @@ function extractRuns(pEl: Element, defaults: DocRunDefaults, theme?: DocTheme): 
     const fontFamily = parsed.fontFamily ?? defaults.fontFamily
     const fontFamilyEa = parsed.fontFamilyEa ?? defaults.fontFamilyEa
     const fontFamilyCs = parsed.fontFamilyCs ?? defaults.fontFamilyCs
-    const tEls = child.getElementsByTagName('w:t')
+    // 只取属于该 run 的 w:t：文本框（w:pict → w:txbxContent）里的 w:t 是后代，不能算进宿主 run（否则整段重复）；
+    // 文本框自己的段落由 textboxBlocks 单独解析。
+    const tEls = Array.from(child.getElementsByTagName('w:t')).filter((el) => closestRun(el as Element) === child)
     if (tEls.length === 0) {
       // No text: could be <w:br/> — skip (no text run)
       continue
@@ -105,6 +115,8 @@ function extractRuns(pEl: Element, defaults: DocRunDefaults, theme?: DocTheme): 
       if (fontFamily) run.fontFamily = fontFamily
       if (fontFamilyEa) run.fontFamilyEa = fontFamilyEa
       if (fontFamilyCs) run.fontFamilyCs = fontFamilyCs
+      if (parsed.highlight) run.highlight = parsed.highlight
+      if (parsed.vertAlign) run.vertAlign = parsed.vertAlign
       runs.push(run)
     }
   }
@@ -177,6 +189,101 @@ function parseTable(tblEl: Element, parsedStyles?: ParsedDocStyles, theme?: DocT
   return { kind: 'table', rows }
 }
 
+function localTag(el: Element): string {
+  const t = (el.tagName ?? '') as string
+  const i = t.indexOf(':')
+  return i >= 0 ? t.slice(i + 1) : t
+}
+
+// 文本框正文：w:pict / mc:AlternateContent / wps:txbx 都包在 w:txbxContent 里。只把里面的段落
+// 搬成独立 paragraph 块（数据不丢，不做版式）；嵌在表格单元格里的走 parseTable 的 getElementsByTagName('w:p')。
+function closestTxbxContent(el: Element): Element | null {
+  let cur = el.parentNode as Element | null
+  while (cur) {
+    if (localTag(cur) === 'txbxContent') return cur
+    cur = cur.parentNode as Element | null
+  }
+  return null
+}
+
+function textboxBlocks(pEl: Element, parsedStyles?: ParsedDocStyles, theme?: DocTheme): DocBlock[] {
+  const out: DocBlock[] = []
+  for (const content of Array.from(pEl.getElementsByTagName('w:txbxContent')) as Element[]) {
+    for (const p of Array.from(content.getElementsByTagName('w:p')) as Element[]) {
+      if (closestTxbxContent(p) !== content) continue
+      const styleId = pStyleVal(p)
+      const defaults = parsedStyles && styleId ? resolveStyleRuns(parsedStyles, styleId) : {}
+      const runs = extractRuns(p, defaults, theme)
+      if (runs.length > 0) out.push({ kind: 'paragraph', runs })
+    }
+  }
+  return out
+}
+
+/** Plain text of a note element (w:footnote / w:endnote), paragraphs joined with a space. */
+function noteText(el: Element): string {
+  const paras: string[] = []
+  for (const p of Array.from(el.getElementsByTagName('w:p')) as Element[]) {
+    let text = ''
+    for (const t of Array.from(p.getElementsByTagName('w:t')) as Element[]) text += t.textContent ?? ''
+    if (text.trim() !== '') paras.push(text)
+  }
+  return paras.join(' ').trim()
+}
+
+function normalizeWordTarget(target: string): string {
+  let s = target.trim().replace(/\\/g, '/')
+  if (s.startsWith('/')) s = s.slice(1)
+  else if (!s.startsWith('word/')) s = 'word/' + s
+  const out: string[] = []
+  for (const seg of s.split('/')) {
+    if (seg === '' || seg === '.') continue
+    if (seg === '..') { out.pop(); continue }
+    out.push(seg)
+  }
+  return out.join('/')
+}
+
+// 脚注/尾注：从文档 rels 找 part（名字不固定），按文档里引用出现的顺序输出一段 [脚注 N] 文字。
+// 只读 id ≥ 1（-1/0 是 separator / continuationSeparator），不声称版式。
+async function noteBlocks(
+  zip: import('jszip'),
+  doc: Document,
+  DOMParserCtor: typeof import('linkedom').DOMParser,
+  label: string,
+  refTag: string,
+  partSuffix: string,
+): Promise<DocBlock[]> {
+  const out: DocBlock[] = []
+  const relsFile = zip.file('word/_rels/document.xml.rels')
+  if (!relsFile) return out
+  const relsDoc = new DOMParserCtor().parseFromString(await relsFile.async('string'), 'text/xml') as unknown as Document
+  let partName: string | null = null
+  for (const rel of Array.from(relsDoc.getElementsByTagName('Relationship')) as Element[]) {
+    const type = rel.getAttribute('Type') ?? ''
+    const target = rel.getAttribute('Target') ?? ''
+    if (target && type.endsWith('/' + partSuffix)) { partName = normalizeWordTarget(target); break }
+  }
+  if (!partName) return out
+  const partFile = zip.file(partName)
+  if (!partFile) return out
+  const partDoc = new DOMParserCtor().parseFromString(await partFile.async('string'), 'text/xml') as unknown as Document
+  const noteEls = Array.from(partDoc.getElementsByTagName('w:' + partSuffix.replace(/s$/, ''))) as Element[]
+  const byId = new Map<string, string>()
+  for (const el of noteEls) {
+    const id = (el.getAttribute('w:id') ?? el.getAttribute('id') ?? '').trim()
+    if (!id || Number(id) < 1) continue
+    byId.set(id, noteText(el))
+  }
+  for (const ref of Array.from(doc.getElementsByTagName(refTag)) as Element[]) {
+    const id = (ref.getAttribute('w:id') ?? ref.getAttribute('id') ?? '').trim()
+    const text = byId.get(id)
+    if (!text) continue
+    out.push({ kind: 'paragraph', runs: [{ text: `[${label} ${id}] ${text}` }] })
+  }
+  return out
+}
+
 function buildDocStylesField(parsedStyles: ParsedDocStyles | undefined, theme: DocTheme | undefined): DocStyles | undefined {
   const hasDocDefaults = !!parsedStyles?.docDefaults
   const hasStyles = !!parsedStyles && parsedStyles.styles.length > 0
@@ -236,6 +343,8 @@ export async function parseDoc(abs: string, signal?: AbortSignal): Promise<DocMo
       if (tag === 'w:p') {
         const b = parseP(child as Element, parsedStyles, theme)
         if (b) blocks.push(b)
+        // 文本框正文跟在宿主段落之后，本身也是 paragraph（不丢字，不声称版式）
+        blocks.push(...textboxBlocks(child as Element, parsedStyles, theme))
         // empty paragraph (no runs) -> skip (explained below)
       } else if (tag === 'w:tbl') {
         const b = parseTable(child as Element, parsedStyles, theme)
@@ -243,6 +352,13 @@ export async function parseDoc(abs: string, signal?: AbortSignal): Promise<DocMo
       } else {
         // w:sectPr, w:bookmarkStart, w:sdt etc. -> ignore
       }
+    }
+    // 脚注/尾注追加在块列表末尾，按正文引用顺序。part 缺失或损坏时安静降级（与今天一致）。
+    try {
+      blocks.push(...(await noteBlocks(zip, doc as unknown as Document, DOMParser, '脚注', 'w:footnoteReference', 'footnotes')))
+      blocks.push(...(await noteBlocks(zip, doc as unknown as Document, DOMParser, '尾注', 'w:endnoteReference', 'endnotes')))
+    } catch {
+      /* additive only */
     }
     return { version: 1, blocks, ...(styles ? { styles } : {}) }
   } catch (e) {
