@@ -160,6 +160,16 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
         }
       })
       .catch((err) => console.warn('[rename] title ui-event append failed', err))
+    // The ui-event is display state; the index row is what survives a reload.
+    void window.api
+      .sessionSetTitle({ sessionId, title })
+      .then((r: unknown) => {
+        const ok = (r as { ok?: boolean } | undefined)?.ok
+        if (ok === false) {
+          console.warn('[rename] title not persisted', sessionId, (r as { message?: string }).message)
+        }
+      })
+      .catch((err) => console.warn('[rename] title persist failed', err))
   }
 
   const handleDeleteSession = async (sessionId: string) => {

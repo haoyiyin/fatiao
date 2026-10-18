@@ -189,5 +189,55 @@ check(
   JSON.stringify({ subStart, titleUse, renameUse }),
 )
 
+// ── 7. rename must PERSIST to sessions/index.json, not just the ui-event log (QA15 mac A3-1) ──
+// Real-machine repro: double-click → type → Enter updated the sidebar and wrote
+// a `k:'title'` line to ui-events.jsonl, but `sessions/index.json` kept the
+// first-message title, so the next boot's adopt path put the old name back.
+// `session:appendUiEvent` is a durable LOG, not the index; only
+// `setSessionTitle()` writes the row that survives a reload.
+const iPersist = commitBody.indexOf('.sessionSetTitle({ sessionId, title })')
+check(
+  'rename commit: persists the index row via sessionSetTitle (ui-event alone does not survive reload)',
+  iPersist !== -1,
+  JSON.stringify({ iPersist, commitBodyLen: commitBody.length }),
+)
+check(
+  'rename commit: index persist is issued alongside the ui-event append (both, not either)',
+  iDispatch !== -1 && iAppend !== -1 && iPersist !== -1,
+  JSON.stringify({ iDispatch, iAppend, iPersist }),
+)
+check(
+  'rename commit: a rejected persist is surfaced, not swallowed silently',
+  /sessionSetTitle[\s\S]{0,400}console\.warn\('\[rename\] title not persisted'/.test(commitBody),
+)
+
+const setTitleStart = sessionIpc.indexOf("ipcMain.handle('session:setTitle'")
+const setTitleEnd = sessionIpc.indexOf('ipcMain.handle(', setTitleStart + 10)
+const setTitleHandler =
+  setTitleStart === -1 ? '' : sessionIpc.slice(setTitleStart, setTitleEnd === -1 ? undefined : setTitleEnd)
+check(
+  'main: session:setTitle handler exists and calls store setSessionTitle',
+  setTitleHandler.length > 0 && /setSessionTitle\(parsed\.data\.sessionId, parsed\.data\.title\)/.test(setTitleHandler),
+)
+check(
+  'main: session:setTitle is sender-guarded like its siblings',
+  setTitleHandler.includes('isTrustedSender('),
+)
+check(
+  'main: session:setTitle validates the payload (no unbounded title into the index)',
+  /title: z\.string\(\)\.min\(1\)\.max\(200\)/.test(setTitleHandler),
+)
+
+const preloadSrc = readFileSync(join(here, '..', '..', '..', 'preload', 'index.ts'), 'utf8')
+check(
+  'preload: sessionSetTitle is exposed to the renderer',
+  /sessionSetTitle:[\s\S]{0,120}ipcRenderer\.invoke\('session:setTitle'/.test(preloadSrc),
+)
+const envSrc = readFileSync(join(here, '..', 'env.d.ts'), 'utf8')
+check(
+  'renderer types: window.api.sessionSetTitle is declared',
+  /sessionSetTitle: \(payload: \{ sessionId: string; title: string \}\) => Promise<unknown>/.test(envSrc),
+)
+
 console.log(failed === 0 ? 'OK  sessionRename.selfcheck: all assertions passed' : `ERR  sessionRename.selfcheck: ${failed} assertion(s) failed`)
 process.exit(failed === 0 ? 0 : 1)

@@ -17,6 +17,7 @@ import {
   dropStagedUpload,
   pruneStagedUploads,
   scheduleSessionDirCleanup,
+  setSessionTitle,
 } from './session/store'
 import { resolveUploadsTarget } from './session/uploadTarget'
 import { collectSupersededTexts } from './session/supersededTexts'
@@ -471,6 +472,26 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const existing = listExistingSessionIds()
       const { missingIds } = computeSessionPrune(sessionIds, null, existing)
       return success({ missingIds })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // Rename: write the index row. A renderer-side rename used to only dispatch
+  // into memory and append a `k:'title'` ui-event, so `sessions/index.json`
+  // kept the first-message title and the next boot's adopt overwrote the user's
+  // name with it (QA15 mac A3-1). The ui-event alone is not persistence.
+  ipcMain.handle('session:setTitle', async (e, params: unknown): Promise<Result<{ changed: boolean; title: string }>> => {
+    try {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindowFn?.()?.webContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_UNTRUSTED_SENDER')
+      }
+      const parsed = z
+        .object({ sessionId: z.string().min(1), title: z.string().min(1).max(200) })
+        .safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error), 'E_INVALID_PARAMS')
+      const res = setSessionTitle(parsed.data.sessionId, parsed.data.title)
+      return success({ changed: res.changed, title: res.title })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

@@ -233,6 +233,8 @@ const api = {
     ipcRenderer.invoke('session:reconcile', payload),
   sessionListIndex: (): Promise<unknown> =>
     ipcRenderer.invoke('session:listIndex'),
+  sessionSetTitle: (payload: { sessionId: string; title: string }): Promise<unknown> =>
+    ipcRenderer.invoke('session:setTitle', payload),
   sessionGetDir: (payload: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:getDir', payload),
   sessionLoadTranscript: (payload: { sessionId: string }): Promise<unknown> =>
