@@ -836,6 +836,7 @@ function userFacingKbError(body, fallback) {
   if (code === E.KB_EMBED_SELFTEST) return '嵌入模型自检未通过，请重试；仍失败请更新应用或在设置中反馈'
   if (code === 'E_KB_TESSERACT_FAILED') return '这张图片暂时无法识别'
   if (code === 'E_KB_OCR_EMPTY') return '图片中没有识别到文字'
+  if (code === 'E_KB_PDF_NO_TEXT') return '这份 PDF 是扫描件（没有文字层），当前版本还无法识别其中的文字；请上传可复制的 PDF 或图片'
   if (code === 'E_KB_AUDIO_UNAVAILABLE') return '这段音频暂时无法识别'
   if (code === 'E_KB_EMBED_CLOUD') return '云端入库失败，请检查接口地址和密钥'
   if (code === E.KB_NEEDS_REIMPORT) return '该知识库需要重新导入'

@@ -72,10 +72,12 @@ async function handlePdf(absPath) {
   if (!res.text.trim()) {
     // No text layer at all (scan or otherwise text-less PDF). Rasterising a
     // page needs a PDF renderer (host pymupdf/pdfjs); the pure-Node runtime
-    // has none, so fail loudly. Any non-whitespace extraction ingests — the
-    // per-page sparse constant must never gate the whole document.
+    // has none, so fail loudly with the dedicated code (the generic empty
+    // branch in service/index.mjs stays the fallback for every other format).
+    // Any non-whitespace extraction ingests — the per-page sparse constant
+    // must never gate the whole document.
     throw kbError(
-      KB_ERROR.KB_PARSE_FAILED,
+      KB_ERROR.KB_PDF_NO_TEXT,
       'pdf: no extractable text found — the document has no text layer (e.g. scanned pages), and OCR rasterisation is not available in the pure-Node runtime',
     )
   }

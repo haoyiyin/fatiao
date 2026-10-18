@@ -144,5 +144,50 @@ check(
     i18n.includes("'nav.session.rename': 'Rename'"),
 )
 
+// ── 6. live-vs-persist split (QA15 R5) ──
+// Verdict: the direct-IPC probe in the QA lane is a HARNESS ARTIFACT. The
+// sidebar title comes from the renderer reducer; `session:appendUiEvent` only
+// appends to ui-events.jsonl (reload projection) and never notifies the
+// renderer, so calling it alone cannot change any visible title. The UI's own
+// handler is the live path: dispatch FIRST (store → sidebar), persist after.
+const commitStart = sidebar.indexOf('const commitRename = ')
+const commitBody = commitStart === -1 ? '' : sidebar.slice(commitStart, commitStart + 1200)
+const iDispatch = commitBody.indexOf("dispatch({ type: 'session/rename', sessionId, title })")
+const iAppend = commitBody.indexOf('.sessionAppendUiEvent(buildTitleUiEventPayload(sessionId, title))')
+check(
+  'rename commit: live reducer dispatch happens (and before the persistence append)',
+  iDispatch !== -1 && iAppend !== -1 && iDispatch < iAppend,
+  JSON.stringify({ iDispatch, iAppend }),
+)
+
+const sessionIpc = readFileSync(join(here, '..', '..', '..', 'main', 'sessionIpc.ts'), 'utf8')
+const handlerStart = sessionIpc.indexOf("ipcMain.handle('session:appendUiEvent'")
+const handlerEnd = sessionIpc.indexOf('ipcMain.handle(', handlerStart + 10)
+const appendHandler = handlerStart === -1 ? '' : sessionIpc.slice(handlerStart, handlerEnd === -1 ? undefined : handlerEnd)
+check(
+  'session:appendUiEvent is durable-log only — no renderer broadcast (direct IPC cannot rename the sidebar live)',
+  appendHandler.length > 0 &&
+    !appendHandler.includes('broadcastSessionChanged') &&
+    !appendHandler.includes('webContents.send'),
+)
+
+const sessionTitleSrc = readFileSync(join(here, '..', '..', '..', 'main', 'session', 'sessionTitle.ts'), 'utf8')
+// strip comments first: the file's doc header quotes the same call, so a raw
+// regex would stay green after the real call was downgraded (mutation-tested).
+const sessionTitleCode = sessionTitleSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+check(
+  'host setSessionTitle service is the LIVE variant: broadcasts session:changed with { title }',
+  /broadcastSessionChanged\(sessionId, false, \{ title \}\)/.test(sessionTitleCode),
+)
+const ctxSrc = readFileSync(join(here, '..', 'state', 'SessionContext.tsx'), 'utf8')
+const subStart = ctxSrc.indexOf('onSessionsChanged')
+const titleUse = subStart === -1 ? -1 : ctxSrc.indexOf('p.title', subStart)
+const renameUse = subStart === -1 ? -1 : ctxSrc.indexOf("type: 'session/rename'", subStart)
+check(
+  'renderer applies a broadcast title through the same session/rename reducer action',
+  subStart !== -1 && titleUse !== -1 && renameUse !== -1 && renameUse - titleUse < 400,
+  JSON.stringify({ subStart, titleUse, renameUse }),
+)
+
 console.log(failed === 0 ? 'OK  sessionRename.selfcheck: all assertions passed' : `ERR  sessionRename.selfcheck: ${failed} assertion(s) failed`)
 process.exit(failed === 0 ? 0 : 1)

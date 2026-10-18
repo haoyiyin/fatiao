@@ -171,6 +171,7 @@ export type MessageKey =
   | 'chat.err.E_NO_RESPONSE'
   | 'chat.err.E_MODEL_AUTH'
   | 'chat.err.E_MODEL_RATE'
+  | 'chat.err.E_MODEL_BALANCE'
   | 'chat.err.E_MODEL_NETWORK'
   | 'chat.err.E_MODEL_ERROR'
   | 'chat.err.E_CONTEXT_OVERFLOW'
@@ -587,6 +588,8 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_NO_RESPONSE': '模型无响应。请检查网络与模型配置后重试。',
   'chat.err.E_MODEL_AUTH': '模型鉴权失败。请检查 API Key 是否有效，或重新登录提供商。',
   'chat.err.E_MODEL_RATE': '模型请求过于频繁。请稍后再试。',
+  // 上游额度耗尽（insufficient credits / 402 / 余额不足）：不是限流，也不是超时。
+  'chat.err.E_MODEL_BALANCE': '模型额度不足（上游返回余额不足）。请充值或更换模型。',
   'chat.err.E_MODEL_NETWORK': '无法连接模型服务。请检查网络后重试。',
   'chat.err.E_MODEL_ERROR': '模型响应超时或调用失败。请稍后重试；若持续失败，可在「设置 → 模型」更换模型。',
   'chat.err.E_SANDBOX_UNAVAILABLE':
@@ -1000,6 +1003,7 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_NO_RESPONSE': 'No response from the model. Check network and model settings, then retry.',
   'chat.err.E_MODEL_AUTH': 'Model authentication failed. Check your API key or sign in again.',
   'chat.err.E_MODEL_RATE': 'Rate limited by the model provider. Try again later.',
+  'chat.err.E_MODEL_BALANCE': 'The model account is out of credits. Top up or switch to a different model in Settings → Model.',
   'chat.err.E_MODEL_NETWORK': 'Cannot reach the model service. Check your network and retry.',
   'chat.err.E_MODEL_ERROR': 'Model response timed out or the call failed. Retry shortly; if it keeps failing, try a different model in Settings → Model.',
   'chat.err.E_SANDBOX_UNAVAILABLE':

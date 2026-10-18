@@ -76,5 +76,26 @@
     "msg.runStarted": "Run started",
     "errors.run": "Failed to start the run",
     "row.everyMinutes": "Every {n} min"
+  },
+  "ja": {
+    "nav.label": "自動化"
+  },
+  "ko": {
+    "nav.label": "자동화"
+  },
+  "ru": {
+    "nav.label": "Автоматизация"
+  },
+  "vi": {
+    "nav.label": "Tự động hóa"
+  },
+  "ar": {
+    "nav.label": "الأتمتة"
+  },
+  "es": {
+    "nav.label": "Automatización"
+  },
+  "zh-hant": {
+    "nav.label": "自動化"
   }
 }

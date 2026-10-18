@@ -120,6 +120,7 @@
     "chat.err.E_NO_RESPONSE": "模型無響應。請檢查網絡與模型配置後重試。",
     "chat.err.E_MODEL_AUTH": "模型鑑權失敗。請檢查 API Key 是否有效，或重新登錄提供商。",
     "chat.err.E_MODEL_RATE": "模型請求過於頻繁。請稍後再試。",
+    "chat.err.E_MODEL_BALANCE": "模型額度不足（上游回傳餘額不足）。請儲值或更換模型。",
     "chat.err.E_MODEL_NETWORK": "無法連接模型服務。請檢查網絡後重試。",
     "chat.err.E_MODEL_ERROR": "模型回應逾時或呼叫失敗。請稍後重試；若持續失敗，可在「設定 → 模型」更換模型。",
     "chat.err.E_SANDBOX_UNAVAILABLE": "沙箱啟動失敗，本輪已停止。可在「設定 → 一般 → 沙箱模式」關閉後重試。",

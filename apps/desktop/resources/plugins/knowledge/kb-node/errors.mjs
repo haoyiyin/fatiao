@@ -19,6 +19,7 @@ export const KB_ERROR = Object.freeze({
   KB_PARSE_FAILED: 'E_KB_PARSE_FAILED',
   KB_TESSERACT_FAILED: 'E_KB_TESSERACT_FAILED',
   KB_OCR_EMPTY: 'E_KB_OCR_EMPTY',
+  KB_PDF_NO_TEXT: 'E_KB_PDF_NO_TEXT',
   KB_AUDIO_UNAVAILABLE: 'E_KB_AUDIO_UNAVAILABLE',
   // embedding
   KB_EMBED_NOT_READY: 'E_KB_EMBED_NOT_READY',
@@ -47,6 +48,7 @@ export const KB_ERROR_MESSAGE = Object.freeze({
   E_KB_PARSE_FAILED: '文件解析失败',
   E_KB_TESSERACT_FAILED: '这张图片暂时无法识别',
   E_KB_OCR_EMPTY: '图片中没有识别到文字',
+  E_KB_PDF_NO_TEXT: '这份 PDF 是扫描件（没有文字层），当前版本还无法识别其中的文字；请上传可复制的 PDF 或图片',
   E_KB_AUDIO_UNAVAILABLE: '这段音频暂时无法识别',
   E_KB_EMBED_NOT_READY: '嵌入模型未就绪',
   E_KB_EMBED_CLOUD: '云端入库失败，请检查接口地址和密钥',

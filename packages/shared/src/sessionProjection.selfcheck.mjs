@@ -343,4 +343,32 @@ function ok(v, msg) { assert.ok(v, msg) }
   console.log('PASS superseded (edit-and-rerun) suppression')
 }
 
+// 17. `title` ui-event projection contract (QA15 R5): the fold applies a title
+// event to the SESSION view (its `id` is the session id, not a message id),
+// never patches a message row, and the LAST title wins. This is the RELOAD
+// path — SessionContext rehydrate feeds `projected.title` into
+// `session/rename`. The live sidebar does NOT read this fold: the IPC
+// `session:appendUiEvent` is a durable log only (main sessionIpc.ts), so a
+// probe that appends a title event changes nothing until a reload. Live
+// feedback comes from the reducer dispatch (LeftSidebar) or the
+// `session:changed` broadcast (sessionTitle.ts); see sessionRename.selfcheck.mjs.
+{
+  const transcript = [{ id: 'm1', role: 'user', content: 'hi', createdAt: 1 }]
+  const first = { v: 1, seq: 1, ts: 10, k: 'title', id: 'sess-abc', d: { title: 'first' } }
+  const second = { v: 1, seq: 2, ts: 11, k: 'title', id: 'sess-abc', d: { title: 'second' } }
+  const r = projectSessionView({ transcript, uiEvents: [first, second] })
+  eq(r.title, 'second', 'last title event wins')
+  eq(r.messages.length, 1, 'title events never synthesize a message')
+  eq(r.diagnostics.synthesized, 0, 'title events are not msg patches')
+  ok(!('title' in r.messages[0]), 'title event does not patch a message row')
+  // the shipped payload shape (buildTitleUiEventPayload → id === sessionId) is
+  // applied even though no message carries that id
+  eq(projectSessionView({ transcript, uiEvents: [first] }).title, 'first', 'session-id-keyed title applies')
+  // an earlier title still loses to a later one out of order (ts sort)
+  eq(projectSessionView({ transcript, uiEvents: [second, first] }).title, 'second', 'converges regardless of array order')
+  // no title event → no title key, so callers never clobber a stored title
+  ok(!('title' in projectSessionView({ transcript, uiEvents: [] })), 'no event → no title')
+  console.log('PASS title event projection (reload path)')
+}
+
 console.log('sessionProjection.selfcheck: all passed')

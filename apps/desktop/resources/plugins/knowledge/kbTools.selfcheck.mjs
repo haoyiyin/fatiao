@@ -151,6 +151,24 @@ try {
   check('promptAppendix no longer mentions @', !appendix.includes('@'))
   check('promptAppendix says kbIds is optional', appendix.includes('kbIds is optional'))
 
+  // ── R3: a scanned PDF has its own code + its own actionable sentence ───────
+  // (Reading backend.js source keeps this gate electron-free; reverting the
+  // mapping — or the locale keys — must turn it red.)
+  check(
+    'backend.js maps E_KB_PDF_NO_TEXT to the scan sentence',
+    /code === 'E_KB_PDF_NO_TEXT'\) return '这份 PDF 是扫描件/.test(SRC),
+  )
+  const locales = JSON.parse(readFileSync(join(HERE, 'locales.json'), 'utf8'))
+  check(
+    'locales carry kb.err.E_KB_PDF_NO_TEXT in zh and en',
+    ['zh', 'en'].every((l) => typeof locales[l]?.['kb.err.E_KB_PDF_NO_TEXT'] === 'string' && locales[l]['kb.err.E_KB_PDF_NO_TEXT'].length > 0),
+    ['zh', 'en'].filter((l) => !locales[l]?.['kb.err.E_KB_PDF_NO_TEXT']),
+  )
+  check(
+    'the scan sentence is not the generic parse-failure wording',
+    locales.zh['kb.err.E_KB_PDF_NO_TEXT'] !== locales.zh['kb.err.E_KB_PARSE_FAILED'],
+  )
+
   await services.get('initStore')({ dataRoot: root })
   await services.get('setDataRoot')({ root })
 

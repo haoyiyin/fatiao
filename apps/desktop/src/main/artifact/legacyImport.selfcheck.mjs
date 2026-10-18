@@ -303,9 +303,13 @@ try {
 
     // .ppt → engine → .pptx → convertPptxToWorkspace → editable open-slide page (RULING R1-A)
     const pptImport = await importFixture('src.ppt', '演示.ppt')
-    ok(pptImport.meta && pptImport.meta.format === 'file', `a .ppt imports as a workspace file card (${pptImport.meta?.format})`)
+    ok(pptImport.meta && pptImport.meta.format === 'deck', `a .ppt imports as a workspace DECK card (${pptImport.meta?.format})`)
     const pptArt = await loadArtifact(pptImport.meta.id)
     ok(pptArt.content.format === 'file' && typeof pptArt.content.path === 'string', 'the card content is a file payload')
+    ok(
+      /(^|\/)slides\/[^/]+\/index\.tsx$/.test(String(pptArt.content.path).replace(/\\/g, '/')),
+      `the payload path is the generated slides/<id>/index.tsx page (${pptArt.content.path})`,
+    )
     const pptPageAbs = join(dataRoot, pptArt.content.path)
     ok(
       existsSync(pptPageAbs) && pptPageAbs.split(/[\\/]/).includes('slides'),

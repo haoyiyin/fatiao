@@ -120,6 +120,7 @@
     "chat.err.E_NO_RESPONSE": "Sin respuesta del modelo. Comprueba la red y la configuración del modelo y vuelve a intentarlo.",
     "chat.err.E_MODEL_AUTH": "Error de autenticación del modelo. Comprueba tu API key o vuelve a iniciar sesión.",
     "chat.err.E_MODEL_RATE": "Límite de frecuencia del proveedor del modelo. Inténtalo más tarde.",
+    "chat.err.E_MODEL_BALANCE": "La cuenta del modelo no tiene créditos suficientes (el proveedor devolvió saldo insuficiente). Recarga o cambia a otro modelo.",
     "chat.err.E_MODEL_NETWORK": "No se puede conectar con el servicio del modelo. Comprueba tu red y vuelve a intentarlo.",
     "chat.err.E_MODEL_ERROR": "La respuesta del modelo agotó el tiempo de espera o la llamada falló. Reintenta en breve; si persiste, prueba otro modelo en Ajustes → Modelo.",
     "chat.err.E_SANDBOX_UNAVAILABLE": "No se pudo iniciar el entorno aislado; esta ejecución se detuvo. Desactiva el modo Sandbox en «Ajustes → General» y vuelve a intentarlo.",

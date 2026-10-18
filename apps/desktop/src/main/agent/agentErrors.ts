@@ -6,6 +6,7 @@ export type AgentErrorCode =
   | 'E_NO_RESPONSE'
   | 'E_MODEL_AUTH'
   | 'E_MODEL_RATE'
+  | 'E_MODEL_BALANCE'
   | 'E_MODEL_NETWORK'
   | 'E_MODEL_ERROR'
   | 'E_CONTEXT_OVERFLOW'
@@ -20,6 +21,10 @@ const FRIENDLY_ZH: Record<AgentErrorCode, string> = {
   E_NO_RESPONSE: '模型无响应。请检查网络与模型配置后重试。',
   E_MODEL_AUTH: '模型鉴权失败。请检查 API Key 是否有效，或重新登录提供商。',
   E_MODEL_RATE: '模型请求过于频繁。请稍后再试。',
+  // 上游额度耗尽（账号余额/credit 不够），不是限流、也不是超时：用户该做的是充值
+  // 或换模型。以前这类错误落到 E_MODEL_ERROR（「模型响应超时或调用失败」），把人
+  // 引向网络/模型方向（QA15 R2：`400 You have insufficient credits`）。
+  E_MODEL_BALANCE: '模型额度不足（上游返回余额不足）。请充值或更换模型。',
   E_MODEL_NETWORK: '无法连接模型服务。请检查网络后重试。',
   E_MODEL_ERROR: '模型响应超时或调用失败。请稍后重试；若持续失败，可在「设置 → 模型」更换模型。',
   // Sandboxed worker died before it produced a single frame for this run (see
@@ -220,15 +225,18 @@ export function classifyAgentError(
   // quota/upstream too — not the user's key. Matching auth first misreported
   // every wrapped limit as 模型鉴权失败.
   if (
-    /\b429\b|rate.?limit|too many requests|usage limit|quota|\b402\b|insufficient.{0,20}balance|余额不足|配额/i.test(
+    /\b429\b|rate.?limit|too many requests|usage limit|quota|\b402\b|insufficient.{0,20}balance|insufficient.{0,20}credit|余额不足|配额|credits? (have )?(been )?exhausted|out of credits/i.test(
       msg,
     )
   ) {
     // Distinguish upstream balance exhaustion from transient rate limiting.
-    if (/insufficient.{0,20}balance|\b402\b|余额不足/i.test(msg)) {
+    // `insufficient credits` (the bundled key's `400 … Please purchase more
+    // credits`) and `credits exhausted` / `out of credits` are the same account
+    // quota failure as 402 / 余额不足 — they must NOT borrow the timeout copy.
+    if (/insufficient.{0,20}balance|insufficient.{0,20}credit|\b402\b|余额不足|credits? (have )?(been )?exhausted|out of credits/i.test(msg)) {
       return {
-        code: 'E_MODEL_RATE',
-        message: '模型服务余额不足（上游返回 402）。请充值或更换模型。',
+        code: 'E_MODEL_BALANCE',
+        message: FRIENDLY_ZH.E_MODEL_BALANCE,
       }
     }
     return { code: 'E_MODEL_RATE', message: FRIENDLY_ZH.E_MODEL_RATE }

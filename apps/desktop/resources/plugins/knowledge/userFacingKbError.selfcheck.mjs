@@ -73,6 +73,43 @@ check(
   userFacingKbError({ code: 'E_KB_OCR_EMPTY', error: 'raw' }, 'fb') !== IMAGE_STR &&
     userFacingKbError({ code: 'E_KB_OCR_EMPTY', error: 'raw' }, 'fb') !== 'raw',
 )
+// ── R3: a scanned PDF (no text layer) has its OWN code and its OWN copy ──
+// The three families must stay separate: a text-less PDF → the scan sentence,
+// a text-less image → the image sentence, every other parse failure → its raw
+// reason. Merging any two turns these red.
+const PDF_NO_TEXT_STR =
+  '这份 PDF 是扫描件（没有文字层），当前版本还无法识别其中的文字；请上传可复制的 PDF 或图片'
+const pdfNoTextOut = userFacingKbError({ code: 'E_KB_PDF_NO_TEXT', error: pdfRaw }, '解析失败')
+check('pdf-no-text code -> scanned-PDF copy', pdfNoTextOut === PDF_NO_TEXT_STR, JSON.stringify(pdfNoTextOut))
+check(
+  'pdf-no-text copy names the scan and the next step, not the internal reason',
+  pdfNoTextOut.includes('扫描件') && pdfNoTextOut.includes('可复制的 PDF') && !pdfNoTextOut.includes('OCR rasterisation'),
+  JSON.stringify(pdfNoTextOut),
+)
+check(
+  'pdf-no-text copy never reuses the image, parse-default or fallback wording',
+  pdfNoTextOut !== IMAGE_STR &&
+    pdfNoTextOut !== OCR_EMPTY_STR &&
+    pdfNoTextOut !== pdfRaw &&
+    pdfNoTextOut !== '解析失败',
+  JSON.stringify(pdfNoTextOut),
+)
+// Code-first, like every other branch: the raw message alone must not map.
+check(
+  'pdf-no-text wording, no code -> NOT the scanned-PDF copy',
+  userFacingKbError({ error: 'pdf: no extractable text found (E_KB_PDF_NO_TEXT)' }, 'fb') !== PDF_NO_TEXT_STR,
+)
+// Mirror contrast: the two neighbouring families are unchanged by this fix.
+check(
+  'contrast: parse failure still returns its raw reason',
+  userFacingKbError({ code: 'E_KB_PARSE_FAILED', error: pdfRaw }, 'fb') === pdfRaw,
+)
+check(
+  'contrast: OCR-empty still maps to the image sentence, not the scan sentence',
+  userFacingKbError({ code: 'E_KB_OCR_EMPTY', error: 'ocr: no text recognised in .png' }, 'fb') === OCR_EMPTY_STR &&
+    OCR_EMPTY_STR !== PDF_NO_TEXT_STR,
+)
+
 // ── real tesseract wording without a code still falls back to image string ──
 check(
   'tesseract wording, no code -> image string',

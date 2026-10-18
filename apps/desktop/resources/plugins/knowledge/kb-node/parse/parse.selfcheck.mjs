@@ -196,7 +196,7 @@ writeFileSync(join(TMP, 'scan.pdf'), buildPdf([], { withText: false }))
 {
   const r = await parseFile(join(TMP, 'text.pdf'))
   check('pdf extracts text across lines', r.text.includes('quick brown fox') && r.text.includes('fifth line'), r.text)
-  await expectKbCode('pdf with no text layer throws E_KB_PARSE_FAILED', () => parseFile(join(TMP, 'scan.pdf')), KB_ERROR.KB_PARSE_FAILED)
+  await expectKbCode('pdf with no text layer throws E_KB_PDF_NO_TEXT', () => parseFile(join(TMP, 'scan.pdf')), KB_ERROR.KB_PDF_NO_TEXT)
 }
 
 // R2: a short but real text layer must ingest — the old 200-char document
@@ -236,7 +236,7 @@ writeFileSync(join(TMP, 'sparse2.pdf'), buildMultiPagePdf(['QA8 sample PDF page 
   // truly-empty message no longer claims extracted text was "little"
   try { await parseFile(join(TMP, 'scan.pdf')); check('empty pdf throw message names the missing text layer', false, 'did not throw') }
   catch (err) {
-    check('empty pdf throw message names the missing text layer', err.code === KB_ERROR.KB_PARSE_FAILED && /no extractable text found/.test(err.message), err.message)
+    check('empty pdf throw message names the missing text layer', err.code === KB_ERROR.KB_PDF_NO_TEXT && /no extractable text found/.test(err.message), err.message)
   }
   // (4) sparse-page warning still emitted for a multi-page sparse doc
   const multi = await parseFile(join(TMP, 'sparse2.pdf'))
@@ -343,6 +343,16 @@ if (!canvas) {
       KB_ERROR.KB_OCR_EMPTY,
     )
   }
+  // contrast (R3): the image family must never borrow the PDF code — a text-less
+  // image stays E_KB_OCR_EMPTY (or E_KB_TESSERACT_FAILED without the payload),
+  // never E_KB_PDF_NO_TEXT, so the two user-facing families cannot merge.
+  let imgCode = null
+  try { await parseFile(join(TMP, 'blank.png')) } catch (err) { imgCode = err && err.code }
+  check(
+    'text-less image never reports E_KB_PDF_NO_TEXT',
+    imgCode !== null && imgCode !== KB_ERROR.KB_PDF_NO_TEXT,
+    imgCode,
+  )
 }
 
 // ── audio (wav) ─────────────────────────────────────────────────────────────

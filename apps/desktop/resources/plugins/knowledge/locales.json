@@ -70,6 +70,7 @@
     "kb.err.E_KB_PARSE_FAILED": "文件解析失败",
     "kb.err.E_KB_TESSERACT_FAILED": "这张图片暂时无法识别",
     "kb.err.E_KB_OCR_EMPTY": "图片中没有识别到文字",
+    "kb.err.E_KB_PDF_NO_TEXT": "这份 PDF 是扫描件（没有文字层），当前版本还无法识别其中的文字；请上传可复制的 PDF 或图片",
     "kb.err.E_KB_AUDIO_UNAVAILABLE": "这段音频暂时无法识别",
     "kb.err.E_KB_NEEDS_REIMPORT": "该知识库需要重新导入",
     "kb.err.E_KB_WORKER_CRASHED": "知识库嵌入运行时在本机崩溃，请重试；仍失败请更新应用或在设置中反馈",
@@ -149,6 +150,7 @@
     "kb.err.E_KB_PARSE_FAILED": "Could not parse the file",
     "kb.err.E_KB_TESSERACT_FAILED": "This image could not be recognised",
     "kb.err.E_KB_OCR_EMPTY": "No text was found in this image",
+    "kb.err.E_KB_PDF_NO_TEXT": "This PDF is a scan without a text layer; the app cannot read its text yet. Upload a text-based PDF or an image instead.",
     "kb.err.E_KB_AUDIO_UNAVAILABLE": "This audio file could not be transcribed",
     "kb.err.E_KB_NEEDS_REIMPORT": "This knowledge base needs to be re-imported",
     "kb.err.E_KB_WORKER_CRASHED": "The knowledge embedding runtime crashed on this machine. Please retry; if it keeps failing, update the app or report it in Settings",
@@ -156,5 +158,26 @@
     "kb.err.E_KB_EMBED_NOT_READY": "embedding model not ready",
     "kb.needsReimport": "The embedding space changed — re-import this knowledge base",
     "kb.needsReimportShort": "Re-import needed"
+  },
+  "ja": {
+    "nav.label": "ナレッジ"
+  },
+  "ko": {
+    "nav.label": "지식 베이스"
+  },
+  "ru": {
+    "nav.label": "База знаний"
+  },
+  "vi": {
+    "nav.label": "Kho kiến thức"
+  },
+  "ar": {
+    "nav.label": "قاعدة المعرفة"
+  },
+  "es": {
+    "nav.label": "Base de conocimiento"
+  },
+  "zh-hant": {
+    "nav.label": "知識庫"
   }
 }
