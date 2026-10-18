@@ -1198,7 +1198,8 @@ function registerKnowledgeIpc(bridge) {
 
   bridge.registerIpcChannel(`${P}:status`, async () => {
     // Never await ensureRuntime() here. The worker announces READY only after
-    // createKnowledge() has loaded the embedding model (main.mjs boot), so on a
+    // the knowledge runtime has finished loading the embedding model (main.mjs
+    // boot announces READY only after that), so on a
     // cold start the first poll would block for minutes — and the panel polls
     // this channel every 2s precisely while it is not ready (D6). Answer with
     // the state we already have and let the poll keep polling (QA15 w11 D3:
