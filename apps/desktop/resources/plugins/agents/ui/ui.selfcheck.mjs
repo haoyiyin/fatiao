@@ -2145,5 +2145,42 @@ await check('the pack computes copy at render time: no memo, no state seed, no m
   assert.deepEqual(prefixCaptures, [], 'a module-scope declaration holds locale copy')
 })
 
+// The sidebar label's SOURCE is the host locale overlay (locales.json →
+// `plugin.<slug>.<key>`), with the inline table only as the fallback: `uiLang()`
+// collapses every non-zh locale to English, so without the overlay ja/ko/ru/… read
+// English next to localised neighbours. The host returns the key verbatim when
+// nothing is registered, which is the fallback signal.
+await check('nav label reads the host locale overlay, inline table is the fallback', async () => {
+  const mountWith = async (locale, overlay) => {
+    hookState.namespaces = new Map()
+    hookState.effects = []
+    const registered = []
+    const { ctx } = makeCtx(registered, locale)
+    ctx.t = (k) => (Object.prototype.hasOwnProperty.call(overlay, k) ? overlay[k] : k)
+    new Function('React', 'antd', source)(React, antd)(ctx)
+    const nav = registered.find((r) => r.meta.name === 'shell.nav.item')
+    if (!nav) throw new Error('no shell.nav.item seat')
+    return render(nav.comp, { mainView: 'chat', onMainViewChange: () => {}, collapsed: false })
+  }
+  const overlayTree = await mountWith('ja', { 'plugin.agents.nav.title': 'エージェント' })
+  assert.ok(hasText(overlayTree, 'エージェント'), `overlay label missing: ${textOf(overlayTree)}`)
+  assert.equal(hasText(overlayTree, 'Agents'), false, 'the inline English label must not win over the overlay')
+
+  // Key echoed back → no overlay registered → inline table (en for a non-zh locale).
+  const fallbackTree = await mountWith('ja', {})
+  assert.ok(hasText(fallbackTree, 'Agents'), `fallback label missing: ${textOf(fallbackTree)}`)
+
+  // locales.json must carry nav.title for every shipped UI locale, same key set.
+  const locales = JSON.parse(readFileSync(join(packRoot, 'locales.json'), 'utf8'))
+  const shipped = ['zh', 'en', 'ja', 'ko', 'ru', 'vi', 'ar', 'es', 'zh-hant']
+  assert.deepEqual(Object.keys(locales).sort(), [...shipped].sort(), 'locales.json locale set')
+  for (const l of shipped) {
+    const v = locales[l] && locales[l]['nav.title']
+    assert.equal(typeof v === 'string' && v.length > 0, true, `${l} nav.title missing`)
+  }
+  assert.equal(locales.en['nav.title'], 'Agents', 'en nav.title')
+  assert.equal(locales.zh['nav.title'], '养龙虾', 'zh nav.title')
+})
+
 console.log(`\nui.selfcheck: ${pass} passed, ${fail} failed`)
 process.exit(fail === 0 ? 0 : 1)

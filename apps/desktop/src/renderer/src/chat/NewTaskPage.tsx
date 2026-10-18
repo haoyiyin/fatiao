@@ -1,9 +1,9 @@
-import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { Button, Select, App } from 'antd'
 import { SendOutlined, PaperClipOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
-import { t, type MessageKey } from '../i18n/i18n'
+import { t } from '../i18n/i18n'
 import { useChatModelOptions, parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
 import { ContextUsageRing } from './ContextUsageRing'
 import type { ModelOverride, Attachment, SessionPermissionMode } from '../types/session'
@@ -16,7 +16,6 @@ import { composerRegister, composerApplySetDraft, composerApplyPushAttachment } 
 import { dropRemovedStaged } from './dropStagedUpload'
 import { isSendableText } from './sendableText'
 import { isAttachInFlight, withAttachLock, DRAFT_ATTACH_KEY } from './attachSingleFlight'
-import { shuffleSuggestionKeys } from './suggestionChips'
 import { PermissionControls, ProjectSelect, ATTACHMENT_MAX } from './ChatComposer'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
@@ -345,57 +344,9 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     }
   }, [modelVal, onSubmit, options, projectPath, pendingAttachments, locale, msg])
 
-  const handleChipSend = useCallback(async (chipText: string) => {
-    if (submittingRef.current) return
-    const trimmed = chipText.trim()
-    const domAtts0 = chipInputRef.current?.getAttachments()
-    const atts0: Attachment[] = domAtts0 !== undefined ? domAtts0 : pendingAttachments
-    if (!isSendableText(chipText) && atts0.length === 0) return
-    if (atts0.length > ATTACHMENT_MAX) {
-      msg.warning(t(locale, 'composer.attachLimit'))
-      return
-    }
-    const atts = atts0
-    if (atts.length > 0) setPendingAttachments([])
-    // QA11 F1c: drop the hero restart carrier the moment the send is admitted —
-    // onSubmit resolves only at turn end, so clearing after the await would
-    // resurrect the draft if the app is killed mid-turn.
-    try { localStorage.removeItem(HERO_DRAFT_KEY) } catch { /* best-effort */ }
-    submittingRef.current = true
-    setSubmitting(true)
-    try {
-      const resolved =
-        modelVal && options.some((o) => o.value === modelVal)
-          ? modelVal
-          : options.length >= 1
-            ? options[0].value
-            : undefined
-      const mo = resolved ? parseModelValue(resolved) : null
-      const ok = await onSubmit(trimmed, {
-        modelOverride: mo,
-        permissionMode,
-        attachments: atts,
-        projectPath,
-      })
-      clearingForSendRef.current = true
-      chipInputRef.current?.clear()
-      clearingForSendRef.current = false
-      if (ok) setPendingAttachments([])
-    } catch {
-      /* send already left the box; no restore, no toast */
-    } finally {
-      queueMicrotask(() => {
-        submittingRef.current = false
-        setSubmitting(false)
-      })
-    }
-  }, [modelVal, onSubmit, options, projectPath, pendingAttachments, locale, msg])
-
   // Send disabled: empty text + no attachments, submitting, or no model options.
   const sendDisabled = (!hasText && pendingAttachments.length === 0) || submitting || options.length === 0
 
-  // open-webui: shuffle suggestion order each mount
-  const chipKeys = useMemo(() => shuffleSuggestionKeys(), [])
   const modelTaken = useSlotHasOccupant('conversation.input.model')
 
   const card = (
@@ -494,21 +445,8 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       <div className="ft-hero">
         <h2 className="ft-hero-title">{t(locale, 'hero.noSelection.title')}</h2>
         <p className="ft-hero-sub">{t(locale, 'hero.noSelection.sub')}</p>
-        <div className="ft-hero-chips">
-          {chipKeys.map((key) => {
-            const label = t(locale, key as MessageKey)
-            return (
-              <button
-                key={key}
-                type="button"
-                className="ft-chip"
-                onClick={() => void handleChipSend(label)}
-              >
-                {label}
-              </button>
-            )
-          })}
-        </div>
+        {/* hero.chips.* keys are retained in the locale packs for parity; the
+            chip row itself was removed (it crowded the hero above the heatmap). */}
         <TaskHeatmap locale={locale} />
       </div>
       <div className="ft-composer">

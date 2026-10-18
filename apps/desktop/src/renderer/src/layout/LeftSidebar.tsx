@@ -8,7 +8,7 @@ import {
   SettingOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
-  BookOutlined,
+  ThunderboltOutlined,
   ClockCircleOutlined,
   ApiOutlined,
 } from '@ant-design/icons'
@@ -245,7 +245,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           <div style={{ marginTop: 4 }}>
             <Button
               type="text"
-              icon={<BookOutlined />}
+              icon={<ThunderboltOutlined />}
               onMouseDown={preventSidebarFocus}
               onClick={() => onMainViewChange('skills')}
               style={mainView === 'skills' ? { color: 'var(--ft-accent)' } : undefined}
@@ -319,7 +319,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
             onMouseDown={preventSidebarFocus}
             onClick={() => onMainViewChange('skills')}
           >
-            <BookOutlined className="ft-nav-icon" />
+            <ThunderboltOutlined className="ft-nav-icon" />
             <Text>{t(locale, 'nav.skills')}</Text>
           </div>
           <div className="ft-nav-items-scroll">

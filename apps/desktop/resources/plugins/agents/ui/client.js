@@ -76,7 +76,7 @@
 
 return (ctx) => {
   const h = React.createElement
-  const { slots, chrome, settings } = ctx
+  const { slots, t, chrome, settings } = ctx
   const host = ctx.host || null
 
   const Text = antd.Typography ? antd.Typography.Text : 'span'
@@ -319,6 +319,21 @@ return (ctx) => {
     const table = uiLang() === 'zh' ? COPY.zh : COPY.en
     if (Object.prototype.hasOwnProperty.call(table, key)) return table[key]
     return Object.prototype.hasOwnProperty.call(COPY.en, key) ? COPY.en[key] : key
+  }
+  // Sidebar entry label: the host locale overlay wins (locales.json ships
+  // plugin.agents.nav.title for every UI locale), the inline table is the
+  // fallback. The host returns the key verbatim when nothing is registered, so
+  // that is the "no overlay" signal (same idiom as knowledge's t(...) || '知识库').
+  const navTitle = () => {
+    const id = 'plugin.agents.nav.title'
+    let overlay
+    try {
+      overlay = typeof t === 'function' ? t(id) : undefined
+    } catch {
+      overlay = undefined
+    }
+    if (typeof overlay === 'string' && overlay !== '' && overlay !== id) return overlay
+    return tk('nav.title')
   }
   // A channel event carries a SHORT reason code; known codes are localized here
   // (the diagnostics line must never read like a bare machine token), unknown
@@ -3311,14 +3326,14 @@ return (ctx) => {
         className: 'ft-nav-item' + (active ? ' active' : ''),
         role: 'button',
         tabIndex: 0,
-        title: tk('nav.title'),
+        title: navTitle(),
         onClick: open,
         onKeyDown: (e) => {
           if (e.key === 'Enter' || e.key === ' ') open()
         },
       },
       h('span', { className: 'ft-nav-icon', style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center' } }, h(RobotIcon, null)),
-      collapsed ? null : h('span', { className: 'ft-nav-label' }, tk('nav.title')),
+      collapsed ? null : h('span', { className: 'ft-nav-label' }, navTitle()),
     )
   }
 

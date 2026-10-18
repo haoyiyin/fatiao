@@ -256,7 +256,9 @@ assert.ok(
 )
 
 const ntpClearCount = (ntpSrc.match(/localStorage\.removeItem\(HERO_DRAFT_KEY\)/g) || []).length
-assert.ok(ntpClearCount >= 3, 'F1c: the key is cleared on send (both send paths) plus the empty-draft write')
+// Two clears now: the empty-draft write and the ONE send path (the hero chip row
+// and with it handleChipSend were removed, so there is no second send path).
+assert.ok(ntpClearCount >= 2, 'F1c: the key is cleared on send plus the empty-draft write')
 assert.ok(
   // The clear must fire BEFORE `await onSubmit` (send admission), not after — a
   // post-await clear resurrects the draft when the app is killed mid-turn.

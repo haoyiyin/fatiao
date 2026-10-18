@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import React from 'react'
 import { Alert } from 'antd'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
-import { t, type MessageKey } from '../i18n/i18n'
-import { shuffleSuggestionKeys } from './suggestionChips'
+import { t } from '../i18n/i18n'
 import MessageBubble from './MessageBubble'
 import { isNearBottom } from './stickToBottom'
 import { ToolCallRow } from './StreamRows'
@@ -41,8 +40,6 @@ export default function MessageList({
   const listRef = useRef<HTMLDivElement>(null)
   // Follow-the-bottom flag: updated on every scroll, read by the bottom-pin effect.
   const stickRef = useRef(true)
-  // open-webui: shuffle suggestion order each empty-state mount
-  const chipKeys = useMemo(() => shuffleSuggestionKeys(), [])
 
   // Ephemeral plugin message stream (capability-gated messageStream, main→renderer).
   // Per-mount local state — never persisted to pi-sessions. Card model:
@@ -254,16 +251,8 @@ export default function MessageList({
         <div className="ft-hero">
           <h2 className="ft-hero-title">{t(locale, 'hero.noSelection.title')}</h2>
           <p className="ft-hero-sub">{t(locale, 'hero.noSelection.sub')}</p>
-          <div className="ft-hero-chips">
-            {chipKeys.map((key) => {
-              const label = t(locale, key as MessageKey)
-              return (
-                <button key={key} type="button" className="ft-chip" onClick={() => onSend?.(label)}>
-                  {label}
-                </button>
-              )
-            })}
-          </div>
+          {/* hero.chips.* keys are retained in the locale packs for parity; the
+              chip row itself was removed (it crowded the hero above the heatmap). */}
         </div>
       </div>
     )
