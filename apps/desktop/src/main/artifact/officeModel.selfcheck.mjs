@@ -29,7 +29,7 @@ const docSample = {
     { kind: 'paragraph', runs: [{ text: 'hello', bold: true }] },
     { kind: 'heading', level: 2, runs: [{ text: 'title' }] },
     { kind: 'listItem', ordered: false, level: 0, runs: [{ text: 'item' }] },
-    { kind: 'table', rows: [[[{ text: 'a' }], [{ text: 'b' }]]] },
+    { kind: 'table', rows: [[{ runs: [{ text: 'a' }], blocks: [] }, { runs: [{ text: 'b' }], blocks: [] }]] },
   ],
 }
 assert(DocModelSchema.safeParse(docSample).success, 'DocModel sample parse')
@@ -321,7 +321,7 @@ const { toEditorContent, toDiskContent } = await jiti.import('../../renderer/src
       { kind: 'paragraph', runs: [maxDocRun] },
       { kind: 'heading', level: 3, runs: [{ text: 'h' }] },
       { kind: 'listItem', ordered: true, level: 2, runs: [{ text: 'i' }] },
-      { kind: 'table', rows: [[[maxDocRun]]] },
+      { kind: 'table', rows: [[{ runs: [maxDocRun], blocks: [] }]] },
     ],
   }
   const parsedDoc = DocModelSchema.parse(maxDoc)

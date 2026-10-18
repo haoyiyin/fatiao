@@ -80,10 +80,23 @@ function closestRun(el: Element): Element | null {
   return null
 }
 
-function extractRuns(pEl: Element, defaults: DocRunDefaults, theme?: DocTheme): DocRun[] {
+function extractRuns(pEl: Element, defaults: DocRunDefaults, theme?: DocTheme, rels?: Map<string, string>): DocRun[] {
   const runs: DocRun[] = []
-  for (const child of Array.from(pEl.children)) {
-    if (child.tagName !== 'w:r') continue
+  const walk = (children: ArrayLike<Element>, link?: string): void => {
+  for (const child of Array.from(children)) {
+    const tag = localTag(child)
+    if (tag === 'del') continue
+    if (tag === 'ins' || tag === 'smartTag' || tag === 'sdtContent' || tag === 'fldSimple') {
+      walk(child.children as unknown as ArrayLike<Element>, link)
+      continue
+    }
+    if (tag === 'hyperlink') {
+      const rid = child.getAttribute('r:id') ?? child.getAttribute('id')
+      const target = rid ? rels?.get(rid) : undefined
+      walk(child.children as unknown as ArrayLike<Element>, target ?? link)
+      continue
+    }
+    if (tag !== 'r') continue
     // w:r may contain w:rPr, w:t, w:br, w:tab etc. Collect w:t texts
     const rPr = child.getElementsByTagName('w:rPr')[0] as Element | undefined
     const parsed = parseRunProperties(rPr, theme)
@@ -117,9 +130,12 @@ function extractRuns(pEl: Element, defaults: DocRunDefaults, theme?: DocTheme): 
       if (fontFamilyCs) run.fontFamilyCs = fontFamilyCs
       if (parsed.highlight) run.highlight = parsed.highlight
       if (parsed.vertAlign) run.vertAlign = parsed.vertAlign
+      if (link && /^https?:\/\//i.test(link)) run.link = link
       runs.push(run)
     }
   }
+  }
+  walk(pEl.children as unknown as ArrayLike<Element>)
   return runs
 }
 
@@ -130,11 +146,11 @@ function pStyleVal(pEl: Element): string | undefined {
   return v || undefined
 }
 
-function parseP(pEl: Element, parsedStyles?: ParsedDocStyles, theme?: DocTheme): DocBlock | null {
+function parseP(pEl: Element, parsedStyles?: ParsedDocStyles, theme?: DocTheme, rels?: Map<string, string>): DocBlock | null {
   const styleId = pStyleVal(pEl)
   // paragraphs referencing a style id resolve that style's run defaults (basedOn chain + docDefaults); un-styled paragraphs stay as today
   const defaults = parsedStyles && styleId ? resolveStyleRuns(parsedStyles, styleId) : {}
-  const runs = extractRuns(pEl, defaults, theme)
+  const runs = extractRuns(pEl, defaults, theme, rels)
   // Detect heading via pStyle
   if (styleId) {
     const lvl = headingLevel(styleId)
@@ -158,7 +174,7 @@ function parseP(pEl: Element, parsedStyles?: ParsedDocStyles, theme?: DocTheme):
   return { kind: 'paragraph', runs }
 }
 
-function parseTable(tblEl: Element, parsedStyles?: ParsedDocStyles, theme?: DocTheme): DocBlock | null {
+function parseTable(tblEl: Element, parsedStyles?: ParsedDocStyles, theme?: DocTheme, rels?: Map<string, string>): DocBlock | null {
   const rows: DocTableCell[][] = []
   // Direct children only. The old walk used tc.getElementsByTagName('w:p'), which reached THROUGH a
   // nested w:tbl and pasted the inner table's paragraphs into the outer cell's text ("A"+"B" glued
@@ -173,18 +189,18 @@ function parseTable(tblEl: Element, parsedStyles?: ParsedDocStyles, theme?: DocT
       for (const child of Array.from(tc.children)) {
         const tag = (child as Element).tagName
         if (tag === 'w:tbl') {
-          const nested = parseTable(child as Element, parsedStyles, theme)
+          const nested = parseTable(child as Element, parsedStyles, theme, rels)
           if (nested) cellBlocks.push(nested)
           continue
         }
         if (tag !== 'w:p') continue
         const pStyle = pStyleVal(child as Element)
         const defaults = parsedStyles && pStyle ? resolveStyleRuns(parsedStyles, pStyle) : {}
-        const prs = extractRuns(child as Element, defaults, theme)
+        const prs = extractRuns(child as Element, defaults, theme, rels)
         if (prs.length === 0) continue
         cellRuns.push(...prs)
         // 单元格里的文本框：文字并入该单元格（与 convertToMd 的“cell text”一致）
-        for (const tb of textboxBlocks(child as Element, parsedStyles, theme)) {
+        for (const tb of textboxBlocks(child as Element, parsedStyles, theme, rels)) {
           if (tb.kind === 'paragraph') cellRuns.push(...tb.runs)
         }
       }
@@ -213,14 +229,14 @@ function closestTxbxContent(el: Element): Element | null {
   return null
 }
 
-function textboxBlocks(pEl: Element, parsedStyles?: ParsedDocStyles, theme?: DocTheme): DocBlock[] {
+function textboxBlocks(pEl: Element, parsedStyles?: ParsedDocStyles, theme?: DocTheme, rels?: Map<string, string>): DocBlock[] {
   const out: DocBlock[] = []
   for (const content of Array.from(pEl.getElementsByTagName('w:txbxContent')) as Element[]) {
     for (const p of Array.from(content.getElementsByTagName('w:p')) as Element[]) {
       if (closestTxbxContent(p) !== content) continue
       const styleId = pStyleVal(p)
       const defaults = parsedStyles && styleId ? resolveStyleRuns(parsedStyles, styleId) : {}
-      const runs = extractRuns(p, defaults, theme)
+      const runs = extractRuns(p, defaults, theme, rels)
       if (runs.length > 0) out.push({ kind: 'paragraph', runs })
     }
   }
@@ -236,6 +252,20 @@ function noteText(el: Element): string {
     if (text.trim() !== '') paras.push(text)
   }
   return paras.join(' ').trim()
+}
+
+async function readDocRels(zip: import('jszip'), DOMParserCtor: typeof import('linkedom').DOMParser): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  const file = zip.file('word/_rels/document.xml.rels')
+  if (!file) return out
+  const doc = new DOMParserCtor().parseFromString(await file.async('string'), 'text/xml') as unknown as Document
+  for (const rel of Array.from(doc.getElementsByTagName('Relationship')) as Element[]) {
+    const id = rel.getAttribute('Id') ?? ''
+    const target = rel.getAttribute('Target') ?? ''
+    const mode = rel.getAttribute('TargetMode') ?? ''
+    if (id && target && mode.toLowerCase() === 'external' && /^https?:\/\//i.test(target)) out.set(id, target)
+  }
+  return out
 }
 
 function normalizeWordTarget(target: string): string {
@@ -316,6 +346,9 @@ export async function parseDoc(abs: string, signal?: AbortSignal): Promise<DocMo
     const doc = new DOMParser().parseFromString(xml, 'text/xml')
     signal?.throwIfAborted?.()
 
+    let docRels = new Map<string, string>()
+    try { docRels = await readDocRels(zip, DOMParser) } catch { /* optional relationships */ }
+
     // theme + styles (optional additive — absent parts degrade exactly as before)
     let theme: DocTheme | undefined
     let parsedStyles: ParsedDocStyles | undefined
@@ -348,13 +381,13 @@ export async function parseDoc(abs: string, signal?: AbortSignal): Promise<DocMo
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
       const tag = (child as Element).tagName
       if (tag === 'w:p') {
-        const b = parseP(child as Element, parsedStyles, theme)
+        const b = parseP(child as Element, parsedStyles, theme, docRels)
         if (b) blocks.push(b)
         // 文本框正文跟在宿主段落之后，本身也是 paragraph（不丢字，不声称版式）
-        blocks.push(...textboxBlocks(child as Element, parsedStyles, theme))
+        blocks.push(...textboxBlocks(child as Element, parsedStyles, theme, docRels))
         // empty paragraph (no runs) -> skip (explained below)
       } else if (tag === 'w:tbl') {
-        const b = parseTable(child as Element, parsedStyles, theme)
+        const b = parseTable(child as Element, parsedStyles, theme, docRels)
         if (b) blocks.push(b)
       } else {
         // w:sectPr, w:bookmarkStart, w:sdt etc. -> ignore

@@ -13,6 +13,7 @@ import type { AgentEvent } from '../types'
 import { emitContextUsage, readContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from '../contextUsage'
 import {
   classifyAgentError,
+  modelRetryDiagRow,
   shouldWarnContextStuck,
   contextStuckWarnBucket,
   CONTEXT_STUCK_DIAG_PHASE,
@@ -1038,7 +1039,18 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
         emitContextUsage(emit, sessionId, runId, session)
       }
     }
+    if (e.type === 'auto_retry_start') {
+      workerAppendDiag(modelRetryDiagRow(e, { sessionId, runId }))
+    }
     if (e.type === 'auto_retry_end') {
+      if (!e.success) {
+        workerAppendDiag({
+          phase: 'model.retry.end', sessionId, runId, ts: Date.now(),
+          attempt: e.attempt, attempts: e.attempt, success: false,
+          errorCode: e.finalError ? classifyAgentError(e.finalError).code : null,
+          errorMessageRaw: e.finalError ?? null,
+        })
+      }
       if (!e.success && e.finalError) {
         lastStopReason = 'error'
         lastErrorMessage = e.finalError

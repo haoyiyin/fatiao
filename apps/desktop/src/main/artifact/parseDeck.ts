@@ -160,6 +160,15 @@ function localEl(el: Element): string {
   return idx >= 0 ? t.slice(idx + 1) : t
 }
 function getAttrEl(el: Element, name: string): string | null { return el.getAttribute(name) }
+function wEmuForPic(ctx: DeckCtx): number {
+  const c = ctx as unknown as Record<string, number>
+  return c.slideWEmu ?? c.slideWidthEmu ?? c.widthEmu ?? c.cx ?? 12192000
+}
+function hEmuForPic(ctx: DeckCtx): number {
+  const c = ctx as unknown as Record<string, number>
+  const h = c.slideHEmu ?? c.slideHeightEmu ?? c.heightEmu ?? c.cy ?? 6858000
+  return h
+}
 
 function allElementsDom(root: ParentNode): Element[] {
   const out: Element[] = []
@@ -283,6 +292,36 @@ function collectPics(doc: Document, ctx: DeckCtx, relMap: Map<string, string>): 
               const hNum = typeof h === 'number' && h > 0 ? h : 6858000
               box = { x: (x / wNum) * 100, y: (y / hNum) * 100, w: (cx / wNum) * 100, h: (cy / hNum) * 100 }
             }
+          }
+        }
+      }
+      // ponytail: XDR cell-grid positions cannot map to EMU without worksheet dimensions; use ext for same-cell anchors only.
+      if (!box) {
+        let anchor: Element | null = el.parentElement
+        while (anchor && !['oneCellAnchor', 'twoCellAnchor'].includes(localEl(anchor))) anchor = anchor.parentElement
+        if (anchor) {
+          const from = Array.from(anchor.children).find((n) => localEl(n as Element) === 'from') as Element | undefined
+          const to = Array.from(anchor.children).find((n) => localEl(n as Element) === 'to') as Element | undefined
+          const ext = Array.from(anchor.children).find((n) => localEl(n as Element) === 'ext') as Element | undefined
+          let sameCell = true
+          if (localEl(anchor) === 'twoCellAnchor') {
+            const coord = (node?: Element) => node ? ['col', 'row'].map((tag) => Array.from(node.children).find((n) => localEl(n as Element) === tag)?.textContent?.trim() ?? '').join(':') : ''
+            sameCell = !!from && !!to && coord(from) === coord(to)
+          }
+          if (sameCell && ext) {
+            const cx = Number(getAttrEl(ext, 'cx')); const cy = Number(getAttrEl(ext, 'cy'))
+            const off = from?.children
+            const col = off ? Number(Array.from(off).find((n) => localEl(n as Element) === 'col')?.textContent) : NaN
+            const row = off ? Number(Array.from(off).find((n) => localEl(n as Element) === 'row')?.textContent) : NaN
+            const colOff = off ? Number(Array.from(off).find((n) => localEl(n as Element) === 'colOff')?.textContent ?? 0) : 0
+            const rowOff = off ? Number(Array.from(off).find((n) => localEl(n as Element) === 'rowOff')?.textContent ?? 0) : 0
+            const x = Number.isFinite(col) ? colOff : 0
+            const y = Number.isFinite(row) ? rowOff : 0
+            if (Number.isFinite(cx) && cx > 0 && Number.isFinite(cy) && cy > 0) {
+              box = { x: (x / wEmuForPic(ctx)) * 100, y: (y / hEmuForPic(ctx)) * 100, w: (cx / wEmuForPic(ctx)) * 100, h: (cy / hEmuForPic(ctx)) * 100 }
+            }
+          } else if (localEl(anchor) === 'twoCellAnchor') {
+            console.warn('[parseDeck] twoCellAnchor spans multiple cells; image geometry uses fallback')
           }
         }
       }
@@ -691,7 +730,12 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
           } catch { return doc.documentElement as Element }
         })()
 
-        const orderedChildren: Element[] = spTree ? Array.from(spTree.children) as Element[] : []
+        const orderedChildren: Element[] = spTree ? (Array.from(spTree.children) as Element[]).flatMap((child) => {
+          const name = localEl(child)
+          if (name !== 'oneCellAnchor' && name !== 'twoCellAnchor') return [child]
+          // XDR anchors wrap pictures instead of appearing as direct spTree pictures.
+          return allElementsDom(child).filter((el) => localEl(el) === 'pic')
+        }) : []
 
         type Pending = { order: number; blocks: DeckBlock[] }
         const pendings: Pending[] = []

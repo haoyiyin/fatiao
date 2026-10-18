@@ -101,7 +101,7 @@ async function writeOoxmlFixtures() {
       { kind: 'heading', level: 1, runs: [{ text: '季度经营报告' }] },
       { kind: 'paragraph', runs: [{ text: '本季度营收' }, { text: '增长显著', bold: true }] },
       { kind: 'listItem', ordered: false, level: 0, runs: [{ text: '第一项要点' }] },
-      { kind: 'table', rows: [[[{ text: '区域' }], [{ text: '金额' }]], [[{ text: '华东' }], [{ text: '128' }]]] },
+      { kind: 'table', rows: [[{ runs: [{ text: '区域' }], blocks: [] }, { runs: [{ text: '金额' }], blocks: [] }], [{ runs: [{ text: '华东' }], blocks: [] }, { runs: [{ text: '128' }], blocks: [] }]] },
     ],
   }
   writeFileSync(join(staging, 'src.docx'), await docToDocx(doc))

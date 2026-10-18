@@ -87,7 +87,7 @@ function parseRefA1(ref: string): { row: number; col: number } | null {
   return { row, col }
 }
 
-function cellXml(ref: string, value: CellValue, formula?: string, sIdx?: number | null): string {
+function cellXml(ref: string, value: CellValue, formula?: string, sIdx?: number | null, formulaType?: 'array' | 'shared', formulaRef?: string, sharedSi?: number): string {
   // `s` is the cellXfs index; omitted entirely when the cell carries no applied piece.
   const sAttr = sIdx != null ? ` s="${sIdx}"` : ''
   if (formula !== undefined && formula !== '') {
@@ -99,9 +99,18 @@ function cellXml(ref: string, value: CellValue, formula?: string, sIdx?: number 
       // (previewers, headless LibreOffice) and the value was gone from our model after a round-trip.
       // fullCalcOnLoad stays on, so Excel still recomputes on open — <v> is only the pre-calc display.
       const v = cachedValueXml(value)
-      return `<c r="${xmlEscape(ref)}"${sAttr}${v.t}><f>${xmlEscape(bare)}</f>${v.inner}</c>`
+      const fAttrs = formulaType === 'array'
+        ? ` t="array"${formulaRef ? ` ref="${xmlEscape(formulaRef)}"` : ''}`
+        : formulaType === 'shared'
+          ? ` t="shared" si="${sharedSi ?? 0}"${formulaRef ? ` ref="${xmlEscape(formulaRef)}"` : ''}`
+          : ''
+      return `<c r="${xmlEscape(ref)}"${sAttr}${v.t}><f${fAttrs}>${xmlEscape(bare)}</f>${v.inner}</c>`
     }
     // formula was bare '=' (or '==' collapsing to '=') -> never emit empty <f>
+  }
+  if (formulaType === 'shared') {
+    const v = cachedValueXml(value)
+    return `<c r="${xmlEscape(ref)}"${sAttr}${v.t}><f t="shared" si="${sharedSi ?? 0}"/>${v.inner}</c>`
   }
   if (value.t === 's') {
     const t = xmlEscape(value.v)
@@ -199,6 +208,7 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
     frozenRows: (s as { frozenRows?: number }).frozenRows,
     hidden: (s as { hidden?: boolean }).hidden === true,
     hiddenState: (s as { hiddenState?: 'hidden' | 'veryHidden' }).hiddenState,
+    protected: (s as { protected?: boolean }).protected === true,
     hiddenRows: (s as { hiddenRows?: number[] }).hiddenRows ?? [],
     hiddenCols: (s as { hiddenCols?: number[] }).hiddenCols ?? [],
   }))
@@ -307,7 +317,13 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
     let minC = Infinity
     let maxC = -Infinity
     const rowSpan = new Map<number, { min: number; max: number }>()
+    const sharedFormulaSi = new Map<string, number>()
     for (const c of sh.cells) {
+      if ((c as { formulaType?: string }).formulaType === 'shared') {
+        const formulaRef = (c as { formulaRef?: string }).formulaRef
+        const key = `${si}:${formulaRef ?? ''}`
+        if (!sharedFormulaSi.has(key)) sharedFormulaSi.set(key, sharedFormulaSi.size)
+      }
       // ponytail: parse ref as source of truth for row/col; fallback to c.row/c.col only when ref malformed. Upgrade when ref validation is strict at ingestion.
       const parsed = c.ref ? parseRefA1(c.ref) : null
       let effRow: number
@@ -334,7 +350,10 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
         if ((c as { dangerous?: boolean }).dangerous === true) {
           return cellXml(outRef, { t: 's', v: `'${defusedText(c.value, c.formula)}` }, undefined, sIdx)
         }
-        return cellXml(outRef, c.value, c.formula, sIdx)
+        const formulaType = (c as { formulaType?: 'array' | 'shared' }).formulaType
+        const formulaRef = (c as { formulaRef?: string }).formulaRef
+        const sharedSi = formulaType === 'shared' ? sharedFormulaSi.get(`${si}:${formulaRef ?? ''}`) : undefined
+        return cellXml(outRef, c.value, c.formula, sIdx, formulaType, formulaRef, sharedSi)
       })()
       const arr = byRow.get(effRow)
       if (arr) arr.push(xml)
@@ -445,7 +464,7 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
     }
     zip.file(
       `xl/worksheets/sheet${si + 1}.xml`,
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${headerXml}${colsXml}<sheetData>${rows}</sheetData>${mergeCellsXml}</worksheet>`,
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${headerXml}${colsXml}${sh.protected ? '<sheetProtection sheet="1" objects="1" scenarios="1"/>' : ''}<sheetData>${rows}</sheetData>${mergeCellsXml}</worksheet>`, 
       noFolders,
     )
 

@@ -305,6 +305,34 @@ export function classifyAgentError(
 /** 诊断日志里的 phase（内部排障用，绝不进入用户可见文案）。 */
 export const CONTEXT_STUCK_DIAG_PHASE = 'context.stuck'
 
+/** 传输层自动重试的诊断 phase（issue #135：重试发生过但外部看不见）。 */
+export const MODEL_RETRY_DIAG_PHASE = 'model.retry'
+
+/**
+ * 一次 `auto_retry_start` 的 diag 行。
+ *
+ * 这条行的**唯一**生产者，inproc（piSession）与沙箱（agentWorker）两个 seat 都调它，
+ * e2e harness 也用同一份实现断言「生产代码会不会写这条」——各自拼一份 JSON 的写法会
+ * 让断言只覆盖到 harness 自己（自证），生产分支改坏了也照样绿。
+ */
+export function modelRetryDiagRow(
+  event: { attempt: number; maxAttempts: number; delayMs: number; errorMessage?: string | null },
+  run: { sessionId: string; runId: string },
+): Record<string, unknown> {
+  const raw = event.errorMessage ?? ''
+  return {
+    phase: MODEL_RETRY_DIAG_PHASE,
+    sessionId: run.sessionId,
+    runId: run.runId,
+    ts: Date.now(),
+    attempt: event.attempt,
+    maxAttempts: event.maxAttempts,
+    delayMs: event.delayMs,
+    errorCode: classifyAgentError(raw).code,
+    errorMessageRaw: raw,
+  }
+}
+
 /** 这两个 seat 只用到 gauge 的这三个字段（Structural，避免反向 import contextUsage）。 */
 export interface ContextStuckUsage {
   tokens: number | null

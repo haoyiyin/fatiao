@@ -23,7 +23,7 @@ function allTextOf(model) {
   const parts = []
   for (const b of model.blocks) {
     if (b.kind === 'table') {
-      for (const row of b.rows) for (const cell of row) for (const r of cell) parts.push(r.text)
+      for (const row of b.rows) for (const cell of row) for (const r of (Array.isArray(cell) ? cell : cell.runs)) parts.push(r.text)
     } else {
       for (const r of b.runs) parts.push(r.text)
     }

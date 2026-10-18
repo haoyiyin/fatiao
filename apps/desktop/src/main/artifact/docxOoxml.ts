@@ -129,6 +129,37 @@ function blockXml(block: DocBlock, linkRels?: Map<string, string>): string {
   }
 }
 
+// parseDoc renders a footnote/endnote as a trailing paragraph `[脚注 N] text` (the shipped shape the
+// markdown card depends on). Writing that text back verbatim made the note a plain body line, so
+// export→import silently dropped the reference. Turn those paragraphs back into real
+// `w:footnoteReference` runs plus a `word/footnotes.xml` part, keeping the original numeric id.
+const NOTE_PARA_RE = /^\[(脚注|尾注) (\d+)\]\s*([\s\S]*)$/
+
+type DocNote = { kind: 'footnote' | 'endnote'; id: number; text: string }
+
+function noteFromBlock(block: DocBlock): DocNote | null {
+  if (block.kind !== 'paragraph') return null
+  const text = (block.runs ?? []).map((r) => r.text).join('')
+  const m = NOTE_PARA_RE.exec(text)
+  if (!m) return null
+  return { kind: m[1] === '脚注' ? 'footnote' : 'endnote', id: Number(m[2]), text: m[3] }
+}
+
+function noteRunsXml(note: DocNote): string {
+  const tag = note.kind === 'footnote' ? 'footnoteReference' : 'endnoteReference'
+  return `<w:p><w:r><w:rPr><w:rStyle w:val="NoteReference"/></w:rPr><w:${tag} w:id="${note.id}"/></w:r></w:p>`
+}
+
+function notePartXml(noteTag: 'footnote' | 'endnote', notes: DocNote[]): string {
+  const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+  const sep = (id: number, type: 'separator' | 'continuationSeparator') =>
+    `<w:${noteTag} w:type="${type}" w:id="${id}"><w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:${type === 'separator' ? 'separator' : 'continuationSeparator'}/></w:r></w:p></w:${noteTag}>`
+  const body = notes
+    .map((n) => `<w:${noteTag} w:id="${n.id}"><w:p><w:pPr><w:pStyle w:val="NoteText"/></w:pPr><w:r><w:rPr><w:rStyle w:val="NoteReference"/></w:rPr><w:${noteTag}Ref/></w:r><w:r><w:t xml:space="preserve"> ${xmlEscape(n.text)}</w:t></w:r></w:p></w:${noteTag}>`)
+    .join('')
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:${noteTag}s ${NS}>${sep(-1, 'separator')}${sep(0, 'continuationSeparator')}${body}</w:${noteTag}s>`
+}
+
 export async function docToDocx(model: DocModel): Promise<Buffer> {
   const { default: JSZip } = await import('jszip')
   const zip = new JSZip()
@@ -138,11 +169,20 @@ export async function docToDocx(model: DocModel): Promise<Buffer> {
 
   const blocks = Array.isArray(model?.blocks) ? model.blocks : []
   const linkRels = collectLinkRels(model)
-  const bodyInner = blocks.map((b) => blockXml(b, linkRels)).join('')
+  const footnotes: DocNote[] = []
+  const endnotes: DocNote[] = []
+  const bodyInner = blocks
+    .map((b) => {
+      const note = noteFromBlock(b)
+      if (!note) return blockXml(b, linkRels)
+      ;(note.kind === 'footnote' ? footnotes : endnotes).push(note)
+      return noteRunsXml(note)
+    })
+    .join('')
 
   zip.file(
     '[Content_Types].xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>${footnotes.length ? '<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>' : ''}${endnotes.length ? '<Override PartName="/word/endnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml"/>' : ''}</Types>`,
     noFolders,
   )
   zip.file(
@@ -156,7 +196,7 @@ export async function docToDocx(model: DocModel): Promise<Buffer> {
     .join('')
   zip.file(
     'word/_rels/document.xml.rels',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>${linkRelXml}</Relationships>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>${linkRelXml}${footnotes.length ? '<Relationship Id="rIdFn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>' : ''}${endnotes.length ? '<Relationship Id="rIdEn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes" Target="endnotes.xml"/>' : ''}</Relationships>`,
     noFolders,
   )
   zip.file(
@@ -174,12 +214,15 @@ export async function docToDocx(model: DocModel): Promise<Buffer> {
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:creator>Fatiao</dc:creator><cp:revision>1</cp:revision><dcterms:created xsi:type="dcterms:W3CDTF">2026-09-09T00:00:00Z</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">2026-09-09T00:00:00Z</dcterms:modified></cp:coreProperties>`,
     noFolders,
   )
+  if (footnotes.length) zip.file('word/footnotes.xml', notePartXml('footnote', footnotes), noFolders)
+  if (endnotes.length) zip.file('word/endnotes.xml', notePartXml('endnote', endnotes), noFolders)
   zip.file(
     'word/document.xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>${bodyInner}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>`,
     noFolders,
   )
 
+  void notePartXml
   const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
   return Buffer.from(buf)
 }

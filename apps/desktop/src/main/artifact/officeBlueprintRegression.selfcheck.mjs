@@ -32,7 +32,7 @@ function docText(model) {
   let out = ''
   for (const b of model.blocks) {
     if (b.kind === 'table') {
-      for (const row of b.rows) for (const cell of row) for (const r of cell) out += r.text ?? ''
+      for (const row of b.rows) for (const cell of row) for (const r of (Array.isArray(cell) ? cell : cell.runs)) out += r.text ?? ''
     } else { for (const r of b.runs || []) out += r.text ?? '' }
   }
   return out

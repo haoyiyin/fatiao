@@ -344,6 +344,11 @@ function resolveRelTarget(fromPart: string, target: string): string {
   return out.join('/')
 }
 
+function parseSheetProtection(sheetXml: string): boolean | undefined {
+  const tag = /<sheetProtection\b([^>]*)\/?\s*>/.exec(sheetXml)?.[1]
+  return tag && /\bsheet\s*=\s*"1"/.test(tag) ? true : undefined
+}
+
 type ParsedSheetCells = {
   cells: SheetCell[]
   maxRow: number
@@ -356,6 +361,13 @@ type ParsedSheetCells = {
 
 function parseSheetCells(sheetXml: string, sharedStrings: string[], styles?: SheetStyles): ParsedSheetCells {
   const { colWidths, hiddenCols } = parseCols(sheetXml)
+  const sharedRefs = new Map<string, string>()
+  for (const m of sheetXml.matchAll(/<f\b([^>]*)>([\s\S]*?)<\/f>/g)) {
+    const attrs = m[1] ?? ''
+    const si = /\bsi\s*=\s*"([^"]+)"/.exec(attrs)?.[1]
+    const ref = /\bref\s*=\s*"([^"]+)"/.exec(attrs)?.[1]
+    if (/\bt\s*=\s*"shared"/.test(attrs) && si != null && ref) sharedRefs.set(si, ref)
+  }
   const rowHeights: Record<number, number> = {}
   const hiddenRows: number[] = []
   const cells: SheetCell[] = []
@@ -433,6 +445,8 @@ function parseSheetCells(sheetXml: string, sharedStrings: string[], styles?: She
       // Order-agnostic: <f> may appear before or after <v>. Entity-decode via xmlDecode.
       // Captured independently of <v> so <c><f>..</f></c> with no cached value still emits a cell.
       let formula: string | undefined
+      let formulaType: 'array' | 'shared' | undefined
+      let formulaRef: string | undefined
       // self-closing <f/> has no body; paired <f> may be empty (shared). Scan paired first, then self-closing.
       // Use explicit parse to avoid matching an outer <f/> when a paired one exists.
       let fAttrs = ''
@@ -448,6 +462,11 @@ function parseSheetCells(sheetXml: string, sharedStrings: string[], styles?: She
           fBody = null
         }
         // If paired body is whitespace-only, treat as empty
+        const type = /\bt\s*=\s*"(array|shared)"/.exec(fAttrs)?.[1]
+        if (type === 'array' || type === 'shared') formulaType = type
+        const explicitRef = /\bref\s*=\s*"([^"]+)"/.exec(fAttrs)?.[1]
+        const sharedSi = /\bsi\s*=\s*"([^"]+)"/.exec(fAttrs)?.[1]
+        formulaRef = explicitRef ?? (type === 'shared' && sharedSi != null ? sharedRefs.get(sharedSi) : undefined)
         if (fBody != null && fBody.trim() === '' && paired) {
           // empty body — could be shared definition; keep as '' to signal empty
           fBody = ''
@@ -531,7 +550,7 @@ function parseSheetCells(sheetXml: string, sharedStrings: string[], styles?: She
       }
 
       if (!value) {
-        if (formula != null) {
+        if (formula != null || formulaType === 'shared') {
           // ponytail: formula cell with no cached value gets an empty-string placeholder; consumers that need a real value must evaluate the formula — upgrade when a headless evaluator exists on the main side.
           value = { t: 's', v: '' }
         } else {
@@ -541,7 +560,7 @@ function parseSheetCells(sheetXml: string, sharedStrings: string[], styles?: She
       // skip empty string cells? keep them if explicitly present but empty? sparse: skip empty s
       // But tasks says sparse: only cells with values — empty string is still a value? keep it; don't over-filter
       const ref = refAttr ?? `${colLetter(col)}${row + 1}`
-      const cell: SheetCell = formula != null ? { ref, row, col, value, formula } : { ref, row, col, value }
+      const cell: SheetCell = { ref, row, col, value, ...(formula != null ? { formula } : {}), ...(formulaType ? { formulaType } : {}), ...(formulaRef ? { formulaRef } : {}) }
       if (style) cell.style = style
       if (formula != null && isDangerousFormula(formula)) {
         cell.dangerous = true
@@ -639,6 +658,7 @@ export async function parseSheet(abs: string, signal?: AbortSignal): Promise<She
         continue
       }
       const { cells, maxRow, maxCol, colWidths, rowHeights, hiddenRows, hiddenCols } = parseSheetCells(sheetXml, sharedStrings, styles)
+      const protectedSheet = parseSheetProtection(sheetXml)
       // classic comments: the sheet's own rels point at the comments part (targets may be
       // package-absolute '/xl/…' or relative '../comments1.xml'); the conventional filename is the
       // fallback for workbooks that omit the relationship (some producers do).
@@ -672,6 +692,7 @@ export async function parseSheet(abs: string, signal?: AbortSignal): Promise<She
       // Cast mirrors the merges pattern: worktree node_modules symlinks to the primary checkout,
       // whose built-shared SheetTab predates the `hidden` field; intent is enforced by selfchecks.
       if (info.hidden) (tab as SheetTab & { hidden?: boolean }).hidden = true
+      if (protectedSheet) (tab as SheetTab & { protected?: boolean }).protected = true
       if (info.hiddenState) (tab as SheetTab & { hiddenState?: 'hidden' | 'veryHidden' }).hiddenState = info.hiddenState
       if (colWidths) tab.colWidths = colWidths
       if (rowHeights) tab.rowHeights = rowHeights

@@ -172,7 +172,7 @@ function assertXmlValid(xml, label) {
 // 3. table
 {
   const f = await tmpDocx({ version: 1, blocks: [
-    { kind: 'table', rows: [[[{ text: 'H1' }],[{ text: 'H2' }]], [[{ text: 'a' }],[{ text: 'b, \"x\"' }]]] },
+    { kind: 'table', rows: [[{runs:[{ text: 'H1' }],blocks:[]},{runs:[{ text: 'H2' }],blocks:[]}], [{runs:[{ text: 'a' }],blocks:[]},{runs:[{ text: 'b, \"x\"' }],blocks:[]}]] },
   ]})
   const r = await convertDocxToMarkdown(f)
   assert(r.content.includes('| H1 | H2 |'), '3 table header')

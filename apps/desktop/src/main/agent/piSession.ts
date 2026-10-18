@@ -68,6 +68,7 @@ import {
   isTimeoutSuspected,
   modelRequestSettings,
 } from './modelRequestPolicy'
+import { modelRetryDiagRow } from './agentErrors'
 import {
   attachResidentForwarder,
   computePromptInputsFingerprint,
@@ -787,8 +788,20 @@ export async function runPiGoal(
       }
     }
 
+    if (event.type === 'auto_retry_start') {
+      appendDiag(dataRoot, modelRetryDiagRow(event, { sessionId, runId }))
+    }
+
     // Capture auto-retry failure.
     if (event.type === 'auto_retry_end') {
+      if (!event.success) {
+        appendDiag(dataRoot, {
+          phase: 'model.retry.end', sessionId, runId, ts: Date.now(),
+          attempt: event.attempt, attempts: event.attempt, success: false,
+          errorCode: event.finalError ? classifyAgentError(event.finalError).code : null,
+          errorMessageRaw: event.finalError ?? null,
+        })
+      }
       if (!event.success && event.finalError) {
         lastStopReason = 'error'
         lastErrorMessage = event.finalError

@@ -526,7 +526,8 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
     // table would always collapse into a single cell anyway.
     const renderTable = (tblEl: Element, out: string[]) => {
       const rows: string[][] = []
-      const nestedTables: Element[] = []
+      const nestedTables: Array<{ table: Element; row: number; col: number }> = []
+      let rowIndex = 0
       for (const tr of Array.from(tblEl.children) as Element[]) {
         if (localName(tr) !== 'tr') continue
         const row: string[] = []
@@ -546,9 +547,10 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
           // path as body text; the whitespace collapse below turns them into one space. Nested
           // tables are collected, never read through: their cells must not land in this cell.
           const cellParts: string[] = []
+          let colIndex = row.length + 1
           for (const cellChild of Array.from(tc.children) as Element[]) {
             const cln = localName(cellChild)
-            if (cln === 'tbl') { nestedTables.push(cellChild); continue }
+            if (cln === 'tbl') { nestedTables.push({ table: cellChild, row: rowIndex + 1, col: colIndex }); continue }
             if (cln !== 'p') continue
             const cellSink: InlineSink = { md: [], any: false }
             walkInline(cellChild.children as unknown as ArrayLike<Element>, cellSink)
@@ -561,13 +563,17 @@ export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdRes
           // the merged-away columns still occupy a slot: keep the grid rectangular
           for (let extra = 1; extra < span; extra++) row.push('')
         }
-        if (row.length) rows.push(row)
+        if (row.length) { rows.push(row); rowIndex++ }
       }
       if (rows.length) {
         out.push(mdTable(rows))
         out.push('')
       }
-      for (const inner of nestedTables) renderTable(inner, out)
+      for (const inner of nestedTables) {
+        out.push(`> 嵌套表（外层表第 ${inner.row} 行第 ${inner.col} 列）：`)
+        out.push('')
+        renderTable(inner.table, out)
+      }
     }
 
     for (const child of Array.from(body.children) as Element[]) {

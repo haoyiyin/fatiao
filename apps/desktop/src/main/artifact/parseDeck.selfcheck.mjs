@@ -225,6 +225,24 @@ function hexLum(hex) {
   assert(Number.isFinite(img.x) && Number.isFinite(img.w), `7e geometry finite ${img.x}/${img.w}`)
 }
 
+// ── 7f. XDR oneCellAnchor uses ext dimensions and from offsets ──
+{
+  const imgBytes = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xAA, 0xBB])
+  const slide = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}" xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr><xdr:oneCellAnchor><xdr:from><xdr:col>2</xdr:col><xdr:colOff>1219200</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>685800</xdr:rowOff></xdr:from><xdr:ext cx="6096000" cy="1714500"/><p:pic><p:nvPicPr><p:cNvPr id="2" name="anchored" descr="XDR"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill></p:pic><xdr:clientData/></xdr:oneCellAnchor></p:spTree></p:cSld></p:sld>`
+  const rels = `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/></Relationships>`
+  const p = await buildPptxAdvanced({ slides: [{ xml: slide, rels }], extraMedia: [{ path: 'ppt/media/image1.png', bytes: imgBytes }] })
+  const m = await parseDeck(p)
+  const img = m.slides[0].blocks.find(b => b.kind === 'image')
+  assert(img && img.kind === 'image', '7f XDR image found')
+  assert(approx(img.x, 10) && approx(img.y, 10), `7f XDR from offsets map to percent got ${img.x}/${img.y}`)
+  assert(approx(img.w, 50) && approx(img.h, 25), `7f XDR ext controls dimensions got ${img.w}/${img.h}`)
+  const twoCell = slide.replace('oneCellAnchor', 'twoCellAnchor').replace('</xdr:from><xdr:ext', '</xdr:from><xdr:to><xdr:col>2</xdr:col><xdr:row>1</xdr:row></xdr:to><xdr:ext')
+  const twoPath = await buildPptxAdvanced({ slides: [{ xml: twoCell, rels }], extraMedia: [{ path: 'ppt/media/image1.png', bytes: imgBytes }] })
+  const twoModel = await parseDeck(twoPath)
+  const twoImg = twoModel.slides[0].blocks.find(b => b.kind === 'image')
+  assert(twoImg && approx(twoImg.w, 50) && approx(twoImg.h, 25), '7f same-cell twoCellAnchor uses ext dimensions')
+}
+
 // ── 8. garbage slide XML skipped without throwing ──
 {
   const good = slideXmlSimple({ bg: 'FFFFFF', texts: ['GoodSlide'] })

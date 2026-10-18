@@ -56,8 +56,8 @@ function blockText(b){
       {kind:'heading', level:2, runs:[{text:'标题 <test> & \"quote\"'}]},
       {kind:'listItem', ordered:false, level:0, runs:[{text:'item — bullet 中文'}]},
       {kind:'table', rows:[
-        [[{text:'a&b'}],[{text:'<c>'}]],
-        [[{text:'中文'}],[{text:'d\"e\"'}]],
+        [{runs:[{text:'a&b'}],blocks:[]},{runs:[{text:'<c>'}],blocks:[]}],
+        [{runs:[{text:'中文'}],blocks:[]},{runs:[{text:'d\"e\"'}],blocks:[]}],
       ]},
     ]
   }
@@ -78,10 +78,12 @@ function blockText(b){
   assert(m.blocks[3].rows.length===2 && m.blocks[3].rows[0].length===2, '2 b3 table shape 2x2')
   // table cell texts roundtrip
   const [r0,r1]=m.blocks[3].rows
-  assert(r0[0][0].text==='a&b', '2 table r0c0 a&b')
-  assert(r0[1][0].text==='<c>', '2 table r0c1 <c>')
-  assert(r1[0][0].text==='中文', '2 table r1c0 中文')
-  assert(r1[1][0].text==='d\"e\"', '2 table r1c1 d\"e\"')
+  // Cells are { runs, blocks } — nested tables live in blocks, so cell text is runs-based.
+  const cellText = (c) => c.runs.map(r=>r.text).join('')
+  assert(cellText(r0[0])==='a&b', '2 table r0c0 a&b')
+  assert(cellText(r0[1])==='<c>', '2 table r0c1 <c>')
+  assert(cellText(r1[0])==='中文', '2 table r1c0 中文')
+  assert(cellText(r1[1])==='d\"e\"', '2 table r1c1 d\"e\"')
 }
 
 // 3. XML escape: < & " roundtrip, raw XML escaped
@@ -322,6 +324,38 @@ function blockText(b){
   assert(res.content.includes('host2') && !res.content.includes('host2TEXTBOX-BODY'), `10 host line not merged with the textbox got ${JSON.stringify(res.content)}`)
   assert(res.content.includes('> 文本框：TEXTBOX-BODY'), `10 markdown keeps the textbox text got ${JSON.stringify(res.content)}`)
   assert(res.content.includes('[脚注 1] FOOTNOTE-BODY') && res.content.includes('[尾注 1] ENDNOTE-BODY'), `10 markdown keeps footnote/endnote text got ${JSON.stringify(res.content)}`)
+}
+
+// 11. 脚注/尾注写回：parseDoc 的 `[脚注 N] text` 段落导出时必须变回真实 reference + footnotes.xml
+{
+  const model = { version: 1, blocks: [
+    { kind: 'paragraph', runs: [{ text: 'body with note' }] },
+    { kind: 'paragraph', runs: [{ text: '[脚注 7] FN-BODY' }] },
+    { kind: 'paragraph', runs: [{ text: '[尾注 3] EN-BODY' }] },
+  ] }
+  const buf = await docToDocx(model)
+  const JSZip = (await import('jszip')).default
+  const zip = await JSZip.loadAsync(buf)
+  assert(zip.file('word/footnotes.xml') != null, '11 footnotes part written')
+  assert(zip.file('word/endnotes.xml') != null, '11 endnotes part written')
+  const ct = await zip.file('[Content_Types].xml').async('string')
+  assert(ct.includes('/word/footnotes.xml'), '11 content-types override for footnotes')
+  assert(ct.includes('/word/endnotes.xml'), '11 content-types override for endnotes')
+  const rels = await zip.file('word/_rels/document.xml.rels').async('string')
+  assert(/Type="[^"]*\/footnotes"/.test(rels) && /Target="footnotes\.xml"/.test(rels), '11 footnotes rel written')
+  const doc = await zip.file('word/document.xml').async('string')
+  assert(doc.includes('<w:footnoteReference w:id="7"/>'), '11 footnote reference keeps its id')
+  assert(doc.includes('<w:endnoteReference w:id="3"/>'), '11 endnote reference keeps its id')
+  assert(!doc.includes('FN-BODY'), '11 note body not left inline in the document part')
+  const p = tmpDocx(buf, 'notes-write.docx')
+  const back = await parseDoc(p)
+  const texts = back.blocks.map(blockText)
+  assert(texts.includes('[脚注 7] FN-BODY'), `11 footnote survives export→import got ${JSON.stringify(texts)}`)
+  assert(texts.includes('[尾注 3] EN-BODY'), `11 endnote survives export→import got ${JSON.stringify(texts)}`)
+  // 负向对照：把 reference 换成普通 run，重新导入必然丢，证明这条断言真的在门后。
+  const broken = { version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'body with note' }] }] }
+  const brokenBack = await parseDoc(tmpDocx(await docToDocx(broken), 'no-notes.docx'))
+  assert(!brokenBack.blocks.map(blockText).some((t) => t.includes('[脚注')), '11 negative: no note paragraph → no note text')
 }
 
 console.log('docxOoxml.selfcheck: all passed')

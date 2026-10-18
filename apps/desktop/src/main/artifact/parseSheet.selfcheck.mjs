@@ -295,9 +295,33 @@ const FULL_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   const a2 = m.sheets[0].cells.find(c=>c.ref==='A2')
   const a3 = m.sheets[0].cells.find(c=>c.ref==='A3')
   assert(a1?.formula === '=SUM(A1:A3)', '10 shared master keeps formula')
+  assert(a1?.formulaType === 'shared' && a1?.formulaRef === 'A1:A3', '10 shared master metadata')
+  assert(a2?.formulaType === 'shared' && a2?.formulaRef === 'A1:A3', '10 shared follower metadata from master ref')
   assert(a2?.formula === undefined, '10 shared empty self-closing no formula')
   assert(a2?.value.t === 'n' && a2?.value.v === 6, '10 shared empty keeps cached value')
   assert(a3?.formula === undefined, '10 shared empty paired no formula')
+}
+
+// 10b. array formula range metadata survives parsing
+{
+  const p = await buildRawXlsx(`<row r="2"><c r="A2"><f t="array" ref="A2:A3">A1:A3*2</f><v>2</v></c></row>`)
+  const m = await parseSheet(p)
+  const c = m.sheets[0].cells.find(x => x.ref === 'A2')
+  assert(c?.formula === '=A1:A3*2' && c.formulaType === 'array' && c.formulaRef === 'A2:A3', '10b array formula metadata')
+}
+
+// 10c. sheetProtection only marks explicit sheet="1".
+{
+  const p = await buildRawXlsx(`<row r="1"><c r="A1"><v>1</v></c></row>`)
+  const JSZip = (await import('jszip')).default
+  const zip = await JSZip.loadAsync(readFileSync(p))
+  const xml = await zip.file('xl/worksheets/sheet1.xml').async('string')
+  zip.file('xl/worksheets/sheet1.xml', xml.replace('<sheetData>', '<sheetProtection selectLockedCells="0" selectUnlockedCells="0" sheet="1"/><sheetData>'))
+  const protectedPath = tmpFile('protected.xlsx', Buffer.from(await zip.generateAsync({ type: 'nodebuffer' })))
+  const parsed = await parseSheet(protectedPath)
+  assert(parsed.sheets[0].protected === true, '10c sheetProtection parsed')
+  const unprotected = await parseSheet(p)
+  assert(unprotected.sheets[0].protected === undefined, '10c absent protection remains undefined')
 }
 
 // 11. normal cell with no <f> unchanged (regression)

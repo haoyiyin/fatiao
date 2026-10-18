@@ -954,4 +954,26 @@ async function stylesOf(buf){
   assert(mMut29.sheets[1].hidden !== true, '29 mutation (strip state) unhides on re-import -> proves 29 gate is live')
 }
 
+// 30. F8 protection and array/shared formula metadata round-trip.
+{
+  const model = { version: 1, sheets: [{ name: 'Protected', protected: true, cells: [
+    { ...mkCell('A2', 1, 0, { t: 'n', v: 2 }), formula: '=A1:A3*2', formulaType: 'array', formulaRef: 'A2:A3' },
+    { ...mkCell('B1', 0, 1, { t: 'n', v: 4 }), formula: '=SUM(A1:A3)', formulaType: 'shared', formulaRef: 'B1:B2' },
+    { ...mkCell('B2', 1, 1, { t: 'n', v: 4 }), formulaType: 'shared', formulaRef: 'B1:B2' },
+  ], maxRow: 1, maxCol: 1 }] }
+  const JSZip = (await import('jszip')).default
+  const buf = await sheetToXlsx(model)
+  const z = await JSZip.loadAsync(buf)
+  const xml = await z.file('xl/worksheets/sheet1.xml').async('string')
+  assert(xml.includes('<sheetProtection sheet="1" objects="1" scenarios="1"/>'), '30 protection emitted')
+  assert(xml.includes('<f t="array" ref="A2:A3">A1:A3*2</f>'), '30 array formula metadata emitted')
+  assert(xml.includes('<f t="shared" si="0" ref="B1:B2">SUM(A1:A3)</f>'), '30 shared master emitted')
+  assert(xml.includes('<f t="shared" si="0"/>'), '30 shared follower emitted')
+  const read = await parseSheet(tmpXlsx(buf, 'formula-protection-rt.xlsx'))
+  const cells = read.sheets[0].cells
+  assert(read.sheets[0].protected === true, '30 protected round-trip')
+  assert(cells.find(c => c.ref === 'A2')?.formulaType === 'array' && cells.find(c => c.ref === 'A2')?.formulaRef === 'A2:A3', '30 array round-trip')
+  assert(cells.find(c => c.ref === 'B2')?.formulaType === 'shared' && cells.find(c => c.ref === 'B2')?.formulaRef === 'B1:B2', `30 shared follower round-trip got ${JSON.stringify(cells.find(c => c.ref === 'B2'))}`)
+}
+
 console.log('xlsxOoxml.selfcheck: all passed')
