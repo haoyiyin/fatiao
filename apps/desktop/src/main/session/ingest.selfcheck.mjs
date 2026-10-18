@@ -92,6 +92,25 @@ try {
     console.log('SKIP  reserved-name ingest is win32-only')
   }
 
+  // ── a renderer-supplied name must never escape the session's uploads/ dir ──
+  // Measured before the fix: '../../evil.docx' landed at <dataRoot>/sessions/evil.docx.
+  {
+    const { existsSync: ex, readdirSync: rd } = await import('node:fs')
+    const trav = await ingestSessionFiles('selfcheck-sess-md', [
+      { name: '../../evil.docx', bytes: new TextEncoder().encode('x') },
+    ])
+    const nm = trav.ok === true ? trav.value[0]?.name : ''
+    check('traversal name reduced to a bare file name', nm === 'evil.docx')
+    check('traversal name does not escape uploads/', !String(nm).includes('..') && !String(nm).includes('/'))
+    const escaped = ex(join(dataRoot, 'sessions', 'evil.docx'))
+    check('traversal name wrote nothing outside uploads/', escaped === false)
+    // ensureSessionDir already ran above, so reuse ITS absolute dir rather than assuming the layout.
+    const { ensureSessionDir } = await import('./store.ts')
+    const uploads = join(ensureSessionDir('selfcheck-sess-md').absolutePath, 'uploads')
+    const names = ex(uploads) ? rd(uploads) : []
+    check('traversal upload landed inside uploads/', names.includes('evil.docx'))
+  }
+
   // sanity: uploads/ dir was created
   const { existsSync } = await import('node:fs')
   check('uploads/ dir created under dataRoot', existsSync(join(dataRoot, 'sessions')))

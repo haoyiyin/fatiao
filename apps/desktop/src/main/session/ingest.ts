@@ -21,23 +21,37 @@ export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g
 
 /**
- * Make an upload name writable AND visible.
+ * Make an upload name a BARE FILE NAME that is safe to `join()` with the uploads dir.
  *
- * Stripping control characters can leave nothing in front of the extension
- * (`"\u0001\u0002.docx"` → `".docx"`): that writes a hidden dotfile, so the picker
- * shows no card and the user has no idea the file landed. Such a name gets the
- * `file` stem instead and the caller reports it (`renamedNameWarning`). A name that
- * was ALREADY a dotfile (`.gitignore`, no control chars) is left alone — only the
- * degenerate-after-stripping case is rewritten.
+ * Two hazards, one function because the join site cannot double-check:
+ *   1. Path separators / drive letters / `..` in a renderer-supplied name escaped the session
+ *      dir (`../../evil.docx` was measured landing at `<root>/sessions/evil.docx`), so the name is
+ *      reduced to its last segment and any remaining traversal token is dropped.
+ *   2. Stripping control characters can leave nothing in front of the extension
+ *      (`"\u0001\u0002.docx"` → `".docx"`): that writes a hidden dotfile, so the picker shows no
+ *      card and the user has no idea the file landed. Such a name gets the `file` stem instead and
+ *      the caller reports it (`renamedNameWarning`). A name that was ALREADY a dotfile
+ *      (`.gitignore`) is left alone — only the degenerate-after-stripping case is rewritten.
  */
 export function sanitizeUploadName(raw: string): { name: string; renamed: boolean } {
-  const name = raw.replace(CONTROL_CHARS, '')
-  if (name === raw) return { name, renamed: false }
+  // Last segment only: `basename` handles both separators on win32 and strips a trailing `/`.
+  const segment = basename(raw.replace(/[\\/]+$/, '').replace(/\\/g, '/').split('/').filter((p) => p && p !== '.' && p !== '..').pop() ?? '')
+  const name = segment.replace(CONTROL_CHARS, '')
+  // `renamed` tells the UI the name it should display: true when any prefix/separator was removed.
+  return finishSegment(name, name !== raw)
+}
+
+/** Degenerate-stem rewrite (see sanitizeUploadName): `.docx` → `file.docx`, no stem → dropped. */
+function finishSegment(name: string, renamed: boolean): { name: string; renamed: boolean } {
+  if (!name) return { name: '', renamed }
+  // A name that was already a dotfile (`.gitignore`, untouched) is a legitimate hidden file the user
+  // chose — only the degenerate-after-stripping case gets a `file` stem.
+  if (!renamed) return { name, renamed }
   const dot = name.lastIndexOf('.')
   const stem = dot >= 0 ? name.slice(0, dot) : name
-  if (/[^.\s]/.test(stem)) return { name, renamed: false }
-  const ext = dot >= 0 && name.length - dot > 1 ? name.slice(dot) : ''
-  if (!ext) return { name: '', renamed: false }
+  if (dot < 0 || /[^.\s]/.test(stem)) return { name, renamed }
+  const ext = name.length - dot > 1 ? name.slice(dot) : ''
+  if (!ext) return { name: '', renamed }
   return { name: `file${ext}`, renamed: true }
 }
 
