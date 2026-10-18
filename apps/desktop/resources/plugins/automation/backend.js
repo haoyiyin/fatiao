@@ -787,6 +787,19 @@ function scheduleFromArgs(args, base) {
       },
     }
   }
+  // A past instant is not a schedule: it fires the moment it is created and then
+  // auto-disables, so the user sees a "saved" job that already ran and never runs
+  // again (QA15 w11 E2-1). Refuse it at create/update instead of running silently.
+  // `update` may carry an existing schedule forward, so compare only a value the
+  // caller actually supplied.
+  if (rawOnce !== undefined && Date.parse(onceAt) <= Date.now()) {
+    return {
+      error: {
+        ok: false,
+        message: `once-at 必须是将来时间（收到 "${onceAt}"，已经过去）。要立刻跑一次请用 action:"run"。`,
+      },
+    }
+  }
   return { schedule: { kind: 'once', at: onceAt } }
 }
 

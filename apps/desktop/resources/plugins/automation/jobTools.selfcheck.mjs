@@ -130,11 +130,33 @@ try {
     eq('daily at 25:00 → ok:false', badAt.ok, false)
     const badOnce = await job({ action: 'create', goal: 'x', 'schedule-kind': 'once' })
     eq('once without once-at → ok:false', badOnce.ok, false)
+    // QA15 w11 E2-1: a past instant fires on creation and auto-disables, so the
+    // user gets a job that already ran and never runs again. Refuse it.
+    const pastOnce = await job({
+      action: 'create',
+      goal: 'x',
+      'schedule-kind': 'once',
+      'once-at': '2020-01-01T09:00:00+08:00',
+    })
+    eq('once-at in the past → ok:false', pastOnce.ok, false)
+    check(
+      'a past once-at says the time already passed and points at action:"run"',
+      /已经过去/.test(String(pastOnce.message)) && /action:"run"/.test(String(pastOnce.message)),
+      pastOnce.message,
+    )
     const badPerm = await job({ action: 'create', goal: 'x', 'schedule-kind': 'daily', permission: 'never' })
     eq('permission "never" → ok:false', badPerm.ok, false)
     const badSkill = await job({ action: 'create', goal: 'x', 'schedule-kind': 'daily', skill: 'Bad Slug' })
     eq('non-slug skill → ok:false', badSkill.ok, false)
     check('nothing was written by the rejected creates', !existsSync(storePath))
+    const futureOnce = await job({
+      action: 'create',
+      goal: 'x',
+      'schedule-kind': 'once',
+      'once-at': new Date(Date.now() + 3600_000).toISOString(),
+    })
+    eq('once-at an hour ahead is still accepted', futureOnce.ok, true)
+    if (futureOnce.ok) await job({ action: 'delete', 'job-id': futureOnce.id })
   }
 
   // ── create: interval (floor clamp) ──
