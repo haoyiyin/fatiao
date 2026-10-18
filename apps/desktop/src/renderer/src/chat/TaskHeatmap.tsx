@@ -9,6 +9,8 @@ let cachedEntries: HeatmapEntry[] | null = null
 
 /** Cell pitch in px — MUST match .ft-heatmap-cell width + .ft-heatmap-columns gap. */
 const PITCH = 20
+/** Cell box in px — MUST match .ft-heatmap-cell width. */
+const CELL = 16
 
 function pad(n: number): string {
   return n < 10 ? `0${n}` : String(n)
@@ -142,7 +144,11 @@ export function TaskHeatmap({ locale }: { locale: string }): JSX.Element {
         ))}
       </div>
       <div className="ft-heatmap-scroll" role="img" aria-label={summary} onMouseLeave={() => setHovered(null)}>
-        <div className="ft-heatmap-months" aria-hidden="true">
+        <div
+          className="ft-heatmap-months"
+          aria-hidden="true"
+          style={{ width: grid.weeks * PITCH - (PITCH - CELL) } as CSSProperties}
+        >
           <span className="ft-heatmap-month-spacer" />
           {monthLabels.map((mark) => (
             <span

@@ -3973,6 +3973,8 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   padding: 0 0 14px;
   border-bottom: var(--ft-border);
 }
+/* Strip labels are absolute; the strip owns the grid's exact width (set inline by
+   TaskHeatmap) so its labels line up with their columns and the weekday gutter. */
 .ft-heatmap-stat {
   flex: 1 1 0;
   min-width: 0;
@@ -4005,6 +4007,12 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   --ft-hm-4: rgba(0, 0, 0, 0.82);
 }
 .ft-heatmap-scroll {
+  /* Column flex + safe centring keeps the month strip and the grid on one axis:
+     the strip is shrink-to-fit (labels are absolute) so it is given the grid's
+     width inline by TaskHeatmap. */
+  display: flex;
+  flex-direction: column;
+  align-items: safe center;
   overflow-x: auto;
   overflow-y: hidden;
   max-width: 100%;
@@ -4032,7 +4040,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   display: flex;
   align-items: flex-start;
   width: max-content;
-  margin: 0 auto;
 }
 .ft-heatmap-weekdays {
   display: flex;
