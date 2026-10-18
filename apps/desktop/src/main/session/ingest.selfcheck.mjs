@@ -111,6 +111,18 @@ try {
     check('traversal upload landed inside uploads/', names.includes('evil.docx'))
   }
 
+  // ── the size cap is enforced, not just declared ──
+  {
+    const big = new Uint8Array(MAX_UPLOAD_BYTES + 1)
+    const r = await ingestSessionFiles('selfcheck-sess-md', [{ name: 'toobig.docx', bytes: big }])
+    check('oversize upload is refused', r.ok === false)
+    check(
+      'oversize refusal carries a user-facing reason',
+      r.ok === false && typeof r.message === 'string' && r.message.length > 0,
+      r.ok === false ? String(r.message).slice(0, 60) : '',
+    )
+  }
+
   // sanity: uploads/ dir was created
   const { existsSync } = await import('node:fs')
   check('uploads/ dir created under dataRoot', existsSync(join(dataRoot, 'sessions')))
