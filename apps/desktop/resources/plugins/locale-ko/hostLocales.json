@@ -394,6 +394,10 @@
     "hero.heatmap.empty": "아직 사용 기록이 없습니다",
     "hero.heatmap.less": "적음",
     "hero.heatmap.more": "많음",
+    "hero.heatmap.stat.total": "전체 작업",
+    "hero.heatmap.stat.active": "활동 일수",
+    "hero.heatmap.stat.streak": "현재 연속",
+    "hero.heatmap.stat.longest": "최장 연속",
     "hero.heatmap.dayOne": "{date} · 작업 1개"
   }
 }

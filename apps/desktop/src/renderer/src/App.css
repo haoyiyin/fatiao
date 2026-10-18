@@ -8,6 +8,7 @@
   --ft-bg-active: rgba(255, 255, 255, 0.06);
   --ft-border: 1px solid rgba(255, 255, 255, 0.08);
   --ft-border-strong: 1px solid rgba(255, 255, 255, 0.12);
+  --ft-divider: rgba(255, 255, 255, 0.08);
   --ft-shadow-sm: none;
   --ft-shadow-md: none;
   --ft-shadow-bubble: none;
@@ -44,6 +45,7 @@
   --ft-bg-active: rgba(0, 0, 0, 0.05);
   --ft-border: 1px solid rgba(0, 0, 0, 0.08);
   --ft-border-strong: 1px solid rgba(0, 0, 0, 0.12);
+  --ft-divider: rgba(0, 0, 0, 0.08);
   --ft-shadow-sm: none;
   --ft-shadow-md: none;
   --ft-shadow-bubble: none;
@@ -670,6 +672,26 @@ body,
 .ft-sidebar--collapsed .ft-sidebar-footer .ft-sidebar-settings-btn {
   margin-left: 0;
   margin-right: 0;
+}
+.ft-sidebar--collapsed .ft-nav-items-scroll {
+  /* The scrollbar gutter (10px on this platform) narrowed the plugin rail's content box to 41px,
+     so plugin icons centred at x=20.5 while the host buttons centred at 25.5 — the pack rows read as
+     "shifted left". The collapsed rail is icon-only and 3 rows tall; drop the scrollbar there and keep
+     it in the expanded sidebar. */
+  scrollbar-width: none;
+  overflow-y: auto;
+}
+.ft-sidebar--collapsed .ft-nav-items-scroll::-webkit-scrollbar {
+  display: none;
+}
+/* One vertical line for every icon in the rail: host rows are 36px buttons inset 8px, so pack rows
+   match that box exactly instead of inheriting the expanded row's 12px side padding. */
+.ft-sidebar--collapsed .ft-nav-items-scroll .ft-nav-item {
+  width: 36px;
+  margin: 0 auto;
+  padding: 8px 0;
+  gap: 0;
+  justify-content: center;
 }
 .ft-sidebar--collapsed .ft-steam-account {
   margin-right: 0;
@@ -3928,12 +3950,52 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   --ft-hm-2: rgba(255, 255, 255, 0.42);
   --ft-hm-3: rgba(255, 255, 255, 0.64);
   --ft-hm-4: rgba(255, 255, 255, 0.9);
+  /* Cell pitch (cell + gap) — must match PITCH in TaskHeatmap.tsx and the month-label `left` calc. */
+  --ft-hm-pitch: 20px;
   position: relative;
-  padding: 4px 0 0;
-  margin: 0 auto;
+  width: 100%;
   max-width: 100%;
-  font-size: 11px;
+  margin: 4px auto 0;
+  padding: 22px 26px 18px;
+  background: var(--ft-bg-surface);
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-lg);
+  font-size: 12px;
   color: var(--ft-text-muted);
+}
+/* Stats row: the panel used to be a bare strip with the summary sentence squeezed under it, which read
+   as "小" on a 1200px-wide hero. Four figures give it the width it now occupies. */
+.ft-heatmap-stats {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  margin: 0 0 16px;
+  padding: 0 0 14px;
+  border-bottom: var(--ft-border);
+}
+.ft-heatmap-stat {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 16px;
+  border-left: 1px solid var(--ft-divider);
+}
+.ft-heatmap-stat:first-child {
+  padding-left: 0;
+  border-left: none;
+}
+.ft-heatmap-stat-label {
+  display: block;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ft-text-muted);
+}
+.ft-heatmap-stat-value {
+  display: block;
+  margin-top: 2px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ft-text-title);
 }
 [data-theme="light"] .ft-heatmap {
   --ft-hm-0: rgba(0, 0, 0, 0.06);
@@ -3949,57 +4011,59 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 }
 .ft-heatmap-months {
   position: relative;
-  height: 14px;
-  margin-left: 22px;
+  height: 16px;
+  /* Weekday gutter + its gap: 22px column text box + 8px gap. Must match .ft-heatmap-weekdays. */
+  margin-left: 30px;
 }
 /* Spacer keeps the gutter column in the contract; labels are absolute. */
 .ft-heatmap-month-spacer {
   display: block;
   height: 0;
 }
-/* Month labels are anti-collided in TaskHeatmap (>=3 weeks apart); the pitch
-   below must match .ft-heatmap-cell width + .ft-heatmap-columns gap. */
+/* Month labels are anti-collided in TaskHeatmap (>=2 weeks apart); the pitch
+   below must match --ft-hm-pitch (cell 14px + gap 4px) and PITCH in TaskHeatmap.tsx. */
 .ft-heatmap-month {
   position: absolute;
   top: 0;
-  left: calc(var(--wk) * 11px);
+  left: calc(var(--wk) * var(--ft-hm-pitch));
   white-space: nowrap;
 }
 .ft-heatmap-body {
   display: flex;
   align-items: flex-start;
   width: max-content;
+  margin: 0 auto;
 }
 .ft-heatmap-weekdays {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  margin-right: 6px;
-  width: 16px;
+  gap: 4px;
+  margin-right: 8px;
+  width: 22px;
   text-align: right;
 }
 .ft-heatmap-weekdays > span {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  height: 9px;
-  font-size: 10px;
+  height: 16px;
+  font-size: 11px;
 }
 .ft-heatmap-columns {
   display: flex;
-  gap: 2px;
+  gap: 4px;
 }
 .ft-heatmap-column {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
 }
 .ft-heatmap-cell {
   display: block;
-  width: 9px;
-  height: 9px;
+  width: 16px;
+  height: 16px;
   flex: none;
-  border-radius: 2px;
+  border-radius: 3px;
   background: var(--ft-hm-0);
 }
 .ft-heatmap-cell[data-level="1"] { background: var(--ft-hm-1); }
@@ -4036,7 +4100,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  margin-top: 6px;
+  margin-top: 14px;
 }
 .ft-heatmap-summary {
   min-width: 0;

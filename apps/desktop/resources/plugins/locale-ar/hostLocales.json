@@ -394,6 +394,10 @@
     "hero.heatmap.empty": "لا يوجد سجل استخدام بعد",
     "hero.heatmap.less": "أقل",
     "hero.heatmap.more": "أكثر",
+    "hero.heatmap.stat.total": "إجمالي المهام",
+    "hero.heatmap.stat.active": "أيام النشاط",
+    "hero.heatmap.stat.streak": "السلسلة الحالية",
+    "hero.heatmap.stat.longest": "أطول سلسلة",
     "hero.heatmap.dayOne": "{date} · مهمة واحدة"
   }
 }

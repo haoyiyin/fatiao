@@ -394,6 +394,10 @@
     "hero.heatmap.empty": "Aún no hay actividad",
     "hero.heatmap.less": "Menos",
     "hero.heatmap.more": "Más",
+    "hero.heatmap.stat.total": "Tareas totales",
+    "hero.heatmap.stat.active": "Días activos",
+    "hero.heatmap.stat.streak": "Racha actual",
+    "hero.heatmap.stat.longest": "Racha más larga",
     "hero.heatmap.dayOne": "{date} · 1 tarea"
   }
 }

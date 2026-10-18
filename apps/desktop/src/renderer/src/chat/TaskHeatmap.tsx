@@ -8,7 +8,7 @@ import type { HeatmapEntry } from './heatmapModel'
 let cachedEntries: HeatmapEntry[] | null = null
 
 /** Cell pitch in px — MUST match .ft-heatmap-cell width + .ft-heatmap-columns gap. */
-const PITCH = 11
+const PITCH = 20
 
 function pad(n: number): string {
   return n < 10 ? `0${n}` : String(n)
@@ -102,6 +102,13 @@ export function TaskHeatmap({ locale }: { locale: string }): JSX.Element {
 
   const weekdays = locale === 'zh' ? ['', '一', '', '三', '', '五', ''] : ['', 'M', '', 'W', '', 'F', '']
 
+  const stats = [
+    { label: t(locale, 'hero.heatmap.stat.total'), value: grid.total },
+    { label: t(locale, 'hero.heatmap.stat.active'), value: grid.activeDays },
+    { label: t(locale, 'hero.heatmap.stat.streak'), value: grid.currentStreak },
+    { label: t(locale, 'hero.heatmap.stat.longest'), value: grid.longestStreak },
+  ]
+
   // Month labels sit over the column holding day 1 and are nudged right (never
   // dropped) when a short month would collide with the previous label.
   const monthLabels = useMemo(
@@ -126,6 +133,14 @@ export function TaskHeatmap({ locale }: { locale: string }): JSX.Element {
 
   return (
     <div className="ft-heatmap" ref={rootRef}>
+      <div className="ft-heatmap-stats">
+        {stats.map((s) => (
+          <div className="ft-heatmap-stat" key={s.label}>
+            <span className="ft-heatmap-stat-value">{s.value}</span>
+            <span className="ft-heatmap-stat-label">{s.label}</span>
+          </div>
+        ))}
+      </div>
       <div className="ft-heatmap-scroll" role="img" aria-label={summary} onMouseLeave={() => setHovered(null)}>
         <div className="ft-heatmap-months" aria-hidden="true">
           <span className="ft-heatmap-month-spacer" />
@@ -172,7 +187,7 @@ export function TaskHeatmap({ locale }: { locale: string }): JSX.Element {
         return (
           <div
             className={flip ? 'ft-heatmap-tip ft-heatmap-tip-below' : 'ft-heatmap-tip'}
-            style={{ left, top: flip ? hovered.y + 15 : hovered.y } as CSSProperties}
+            style={{ left, top: flip ? hovered.y + 18 : hovered.y } as CSSProperties}
             role="tooltip"
           >
             {tipText}

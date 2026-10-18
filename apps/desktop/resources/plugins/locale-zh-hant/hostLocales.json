@@ -394,6 +394,10 @@
     "hero.heatmap.empty": "還沒有使用記錄",
     "hero.heatmap.less": "少",
     "hero.heatmap.more": "多",
+    "hero.heatmap.stat.total": "任務總數",
+    "hero.heatmap.stat.active": "活躍天數",
+    "hero.heatmap.stat.streak": "目前連續",
+    "hero.heatmap.stat.longest": "最長連續",
     "hero.heatmap.dayOne": "{date} · 1 個任務"
   }
 }
