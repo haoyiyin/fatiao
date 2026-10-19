@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { t } from '../i18n/i18n'
 import { buildHeatmap, monthLabelColumns } from './heatmapModel'
 import { heatmapWeekdayTicks } from './heatmapWeekdays'
+import { isAtNewest, maxScrollWidth, newestScrollLeft } from './heatmapPin'
 import type { HeatmapEntry } from './heatmapModel'
 
 /** Module-scope cache: remounting the hero renders immediately, no refetch. */
@@ -85,6 +86,38 @@ export function TaskHeatmap({ locale }: { locale: string }): JSX.Element {
 
   const grid = useMemo(() => buildHeatmap(entries, Date.now()), [entries])
 
+  // The newest week is what the page is opened for. Wide windows show all 53
+  // columns, but below ~1415px the grid overflows and the scroller's default
+  // scrollLeft of 0 parked the viewport on the OLDEST week — the current month
+  // sat off-screen with nothing pointing at it. Pin to the right end on mount
+  // and keep following it through resizes; a deliberate scroll left opts out so
+  // a later resize cannot yank the user back.
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const rtl = (): boolean => document.documentElement.dir === 'rtl'
+    const pin = (): void => {
+      el.scrollLeft = newestScrollLeft(maxScrollWidth(el.scrollWidth, el.clientWidth), rtl())
+    }
+    let pinned = true
+    pin()
+    const onScroll = (): void => {
+      pinned = isAtNewest(el.scrollLeft, maxScrollWidth(el.scrollWidth, el.clientWidth), rtl())
+    }
+    const onResize = (): void => {
+      if (pinned) pin()
+    }
+    el.addEventListener('scroll', onScroll, { passive: true })
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onResize)
+    ro?.observe(el)
+    return () => {
+      el.removeEventListener('scroll', onScroll)
+      ro?.disconnect()
+    }
+  }, [entries])
+
   const summary =
     grid.total === 0
       ? t(locale, 'hero.heatmap.empty')
@@ -144,7 +177,7 @@ export function TaskHeatmap({ locale }: { locale: string }): JSX.Element {
           </div>
         ))}
       </div>
-      <div className="ft-heatmap-scroll" role="img" aria-label={summary} onMouseLeave={() => setHovered(null)}>
+      <div className="ft-heatmap-scroll" ref={scrollRef} role="img" aria-label={summary} onMouseLeave={() => setHovered(null)}>
         <div
           className="ft-heatmap-months"
           aria-hidden="true"
