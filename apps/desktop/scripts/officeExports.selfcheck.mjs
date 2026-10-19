@@ -52,8 +52,8 @@ async function runWithWriters() {
       ]},
       { kind: 'listItem', ordered: false, level: 0, runs: [{ text: '\u5217\u8868\u9879 bullet CJK' }] },
       { kind: 'table', rows: [
-        [[{ text: 'a1' }], [{ text: 'b1' }]],
-        [[{ text: '\u4e2d\u6587' }], [{ text: 'd1' }]],
+        [{ runs: [{ text: 'a1' }] }, { runs: [{ text: 'b1' }] }],
+        [{ runs: [{ text: '\u4e2d\u6587' }] }, { runs: [{ text: 'd1' }] }],
       ]},
     ],
   };
