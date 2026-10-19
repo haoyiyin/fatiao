@@ -3577,6 +3577,10 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   word-break: break-word;
 }
 
+.ft-bubble-edit {
+  width: 100%;
+  min-width: min(100%, 320px);
+}
 .ft-bubble-edit .ft-composer-chip-input {
   border: 1px solid var(--ft-border, rgba(0,0,0,0.15));
   border-radius: 6px;

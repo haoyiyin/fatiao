@@ -1310,11 +1310,27 @@ export function registerLocaleStrings(locale: string, entries: Record<string, st
   bumpLocales()
 }
 
+const LOCALE_DISPLAY_NAMES: Record<string, { zh: string; en: string }> = {
+  zh: { zh: '中文', en: 'Chinese (Simplified)' },
+  'zh-hant': { zh: '中文（繁體）', en: 'Chinese (Traditional)' },
+  en: { zh: 'English', en: 'English' },
+  ja: { zh: '日本語', en: 'Japanese' },
+  ko: { zh: '한국어', en: 'Korean' },
+  ru: { zh: 'Русский', en: 'Russian' },
+  vi: { zh: 'Tiếng Việt', en: 'Vietnamese' },
+  ar: { zh: 'العربية', en: 'Arabic' },
+  es: { zh: 'Español', en: 'Spanish' },
+}
+
 export function localeDisplayName(code: string): string {
-  if (code === 'zh') return zh['settings.langZh']
-  if (code === 'en') return en['settings.langEn']
-  const o = overlay.get(code)?.get('settings.langZh')
-  return typeof o === 'string' && o ? o : code
+  // Pre-existing contract (i18n.selfcheck): known codes get their own name in
+  // the current UI language; unknown codes fall back to the raw code.
+  const names = LOCALE_DISPLAY_NAMES[code]
+  if (!names) {
+    const o = overlay.get(code)?.get('settings.langZh')
+    return typeof o === 'string' && o ? o : code
+  }
+  return getCurrentLocale().startsWith('zh') ? names.zh : names.en
 }
 
 export function resetLocaleOverlays(locales?: string[]): void {

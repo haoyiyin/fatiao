@@ -1345,6 +1345,13 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           if (decision.consumedBeforeRender) {
             markPendingPromoteEvent(pendingPromoteRef.current, sid, decision.messageId)
           }
+          // Attachments travel on the producer's user_message event (composer
+          // uploads and channel runs alike). This branch upgrades an existing
+          // row and used to forward ONLY the turn markers, so a row created
+          // optimistically without attachments never received them and the file
+          // card never rendered. Backfill whatever the event carries; never
+          // clear what the row already has.
+          const backfillAtts = Array.isArray(event.attachments) ? event.attachments : []
           // Forward turnId/runId ONLY when the producer shipped them: an
           // undefined marker must stay undefined (no '' / no synthesized id),
           // and clearPending promotes an optimistic row to real exactly once.
@@ -1352,6 +1359,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             type: 'message/update',
             sessionId: sid,
             messageId: decision.messageId,
+            ...(backfillAtts.length > 0 ? { attachments: backfillAtts } : {}),
             ...(decision.turnId !== undefined ? { turnId: decision.turnId } : {}),
             ...(decision.runId !== undefined ? { runId: decision.runId } : {}),
             ...(decision.clearPending ? { steeringPending: false } : {}),

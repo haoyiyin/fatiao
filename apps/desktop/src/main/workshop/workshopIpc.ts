@@ -26,6 +26,7 @@ import { publishWorkshopItem, type PublishResult } from './workshopPublish'
 import { notifyPluginsChanged } from '../pluginsIpc'
 import { syncPluginProviders } from '../agent/modelAuth'
 import { notifyProvidersChanged } from '../agent/modelAuthIpc'
+import { resolveSteamHelperPaths } from './steamHelper/resolveHelperPaths'
 
 // ── Result types (copied from skillsIpc.ts — do not extract a shared helper) ──
 type Ok<T> = { ok: true; value: T }
@@ -78,6 +79,10 @@ export function registerWorkshopIpc(dataRoot: string): void {
     'workshop:status',
     async (): Promise<Result<{ available: boolean; helperMode: boolean }>> => {
       try {
+        const helperPaths = resolveSteamHelperPaths()
+        if (helperPaths.reason) {
+          return failure(helperPaths.reason, E_STEAM_HELPER_MISSING)
+        }
         // Non-helper (x64 host / macOS / Linux). Retry a failed init first: the
         // attempt at startup can lose a race against the Steam client starting,
         // and the negative cache would otherwise keep the workshop dead until

@@ -233,7 +233,14 @@ export default function PluginConfigPage({
         {loadFailed && !detail && !loading ? (
           <Empty description={t(locale, 'plugins.configLoadError')} style={{ marginTop: 40 }} />
         ) : detail && detail.options.length === 0 && !hasConfigSeat && !hasManifestPins && !loading ? (
-          <Empty description={t(locale, 'plugins.configEmpty')} style={{ marginTop: 40 }} />
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            {pickLocalizedText(locale, detail.description, detail.descriptionEn) ? (
+              <Text type="secondary">
+                {pickLocalizedText(locale, detail.description, detail.descriptionEn)}
+              </Text>
+            ) : null}
+            <Empty description={t(locale, 'plugins.configEmpty')} style={{ marginTop: 8 }} />
+          </Space>
         ) : (
           <>
             <Space direction="vertical" size={16} style={{ width: '100%' }}>

@@ -216,6 +216,8 @@ export default function ChatComposer({
   // the first send of a fresh session has no index entry yet (ensureDir runs
   // afterwards). Suppress drops for that synchronous window.
   const clearingForSendRef = useRef(false)
+  const editRevisionRef = useRef(0)
+  const submittedRef = useRef<{ sessionId: string; text: string; revision: number; attachmentIds: Set<string> } | null>(null)
   attachmentsRef.current = pendingAttachments
   const chipInputRef = useRef<RefChipInputHandle>(null)
   const { options, loading: modelsLoading } = useChatModelOptions()
@@ -263,6 +265,7 @@ export default function ChatComposer({
   }, [persistDraft])
 
   const handleTextChange = useCallback((v: string) => {
+    editRevisionRef.current += 1
     textRef.current = v
     setHasText(isSendableText(v))
     composerReportDraft(v)
@@ -585,6 +588,12 @@ export default function ChatComposer({
     clearingForSendRef.current = true
     chipInputRef.current?.clear()
     clearingForSendRef.current = false
+    submittedRef.current = {
+      sessionId: store.activeSessionId,
+      text: trimmed,
+      revision: editRevisionRef.current,
+      attachmentIds: new Set(atts.map((a) => a.id)),
+    }
     // Optimistic: onSend Promise resolves only after full agent run (minutes) — clear chips now, rollback on queue-full
     // 乐观清空附件：onSend 直到整轮 run 结束才 resolve，不能等 then 再清，否则 chip 长时间挂着
     if (atts.length > 0) setPendingAttachments((prev) => prev.filter((p) => !atts.some((s) => s.id === p.id)))
@@ -604,6 +613,38 @@ export default function ChatComposer({
       ),
     ).catch(() => { /* send already left the box; no restore, no toast */ })
   }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments, activeSession, persistDraft])
+
+  useEffect(() => {
+    if (!running) submittedRef.current = null
+  }, [running])
+
+  const handleStop = useCallback(() => {
+    const submitted = submittedRef.current
+    const sid = store.activeSessionId
+    if (submitted && sid === submitted.sessionId) {
+      let text = textRef.current
+      if (editRevisionRef.current === submitted.revision && text === '') {
+        // No new draft was typed after send; sent text is already cleared from the live input.
+      } else if (editRevisionRef.current === submitted.revision) {
+        text = ''
+        textRef.current = ''
+        chipInputRef.current?.setText('')
+        setHasText(false)
+      }
+      const current = chipInputRef.current?.getAttachments() ?? attachmentsRef.current
+      const remaining = current.filter((a) => !submitted.attachmentIds.has(a.id))
+      for (const a of current) {
+        if (submitted.attachmentIds.has(a.id)) chipInputRef.current?.removeAttachment(a.id)
+      }
+      attachmentsRef.current = remaining
+      setPendingAttachments(remaining)
+      if (isSendableText(text) || remaining.length) composerStash.set(sid, { text, attachments: remaining })
+      else composerStash.delete(sid)
+      persistDraft(text, remaining)
+    }
+    submittedRef.current = null
+    onStop?.()
+  }, [store.activeSessionId, onStop, persistDraft])
 
   const modelTaken = useSlotHasOccupant('conversation.input.model')
 
@@ -718,7 +759,7 @@ export default function ChatComposer({
             type="text"
             className="ft-composer-send"
             icon={<BorderOutlined />}
-            onClick={() => onStop?.()}
+            onClick={handleStop}
             title={t(locale, 'chat.stop')}
             aria-label={t(locale, 'chat.stop')}
           />

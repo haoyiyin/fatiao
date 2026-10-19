@@ -6,6 +6,7 @@ import {
   type CSSProperties,
   type ErrorInfo,
   type FocusEvent,
+  type MouseEvent,
   type ReactNode
 } from 'react'
 import { App, Button } from 'antd'
@@ -17,6 +18,7 @@ import { annotationItems, knowledgeAnnotationIds, type AnnotationMentionItem } f
 import { useSettings } from '../state/SettingsContext'
 import { useSession } from '../state/SessionContext'
 import { t } from '../i18n/i18n'
+import { UPLOAD_TOAST_DURATION_S } from './toast'
 import { Markdown } from './Markdown'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import logo from '../assets/logo.png'
@@ -326,6 +328,10 @@ interface MessageBubbleProps {
   showAvatar?: boolean
 }
 
+export function editWidthAtLeastBody(bodyWidth: number): number {
+  return Math.max(320, bodyWidth)
+}
+
 export default function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId, nestedTools, showAvatar = true }: MessageBubbleProps): JSX.Element {
   const { settings } = useSettings()
   const { store, dispatch } = useSession()
@@ -339,6 +345,8 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
   const [focused, setFocused] = useState(false)
   const actionsRef = useRef<HTMLDivElement>(null)
   const editChipRef = useRef<RefChipInputHandle>(null)
+  const editContainerRef = useRef<HTMLDivElement>(null)
+  const [editWidth, setEditWidth] = useState<number | undefined>(undefined)
 
   // Focus the edit input once it mounts (contentEditable has no autoFocus).
   useEffect(() => {
@@ -371,7 +379,10 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
     typeof message.content === 'string' ? message.content : String(message.content ?? '')
   const hasContent = body.length > 0
 
-  const startEdit = (): void => {
+  const startEdit = (event: MouseEvent<HTMLButtonElement>): void => {
+    const wrap = event.currentTarget.closest('.ft-bubble-wrap')
+    const measuredWidth = wrap?.querySelector<HTMLElement>('.ft-bubble-user')?.getBoundingClientRect().width ?? 0
+    setEditWidth(editWidthAtLeastBody(measuredWidth))
     setDraft(body)
     setEditing(true)
   }
@@ -381,11 +392,21 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
     setDraft('')
   }
 
+  useEffect(() => {
+    if (!editing) return
+    const onPointerDown = (event: PointerEvent): void => {
+      if (!editContainerRef.current?.contains(event.target as Node)) cancelEdit()
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => document.removeEventListener('pointerdown', onPointerDown, true)
+  }, [editing])
+
   const confirmEdit = async (): Promise<void> => {
     const editText = editChipRef.current?.getText() ?? draft
     const trimmed = editText.trim()
     if (!trimmed) {
-      msg.error(t(locale, 'chat.editEmpty'))
+      msg.error(t(locale, 'chat.editEmpty'), UPLOAD_TOAST_DURATION_S)
+      editChipRef.current?.focus()
       return
     }
     // Read-only KB pass-through: the composer owns no KB (@) selector any more,
@@ -406,7 +427,8 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
     try {
       await onEditSave?.(message.id, trimmed, kbIds, kbSegments, message.knowledgeBases)
     } catch {
-      msg.error(t(locale, 'chat.err.E_SESSION_RUNNING'))
+      msg.error(t(locale, 'chat.err.E_SESSION_RUNNING'), UPLOAD_TOAST_DURATION_S)
+      cancelEdit()
       return
     }
     setEditing(false)
@@ -603,13 +625,13 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
             <>
               <div className="ft-bubble-name">{name}</div>
               {editing ? (
-                <div className="ft-bubble-edit">
+                <div ref={editContainerRef} className="ft-bubble-edit" style={editWidth ? { width: editWidth } : undefined}>
                   <RefChipInput
                     ref={editChipRef}
                     initialText={body}
                     placeholder={body}
                     onSubmitKey={() => void confirmEdit()}
-                    onEscapeKey={cancelEdit}
+                    onEscapeKey={() => cancelEdit()}
                   />
                   <div className="ft-bubble-edit-actions">
                     <Button size="small" type="primary" onClick={() => void confirmEdit()}>

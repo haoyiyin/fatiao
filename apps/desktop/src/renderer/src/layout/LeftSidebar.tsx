@@ -1,4 +1,4 @@
-import { type MouseEvent as ReactMouseEvent, useEffect, useState } from 'react'
+import { type MouseEvent as ReactMouseEvent, useEffect, useRef, useState } from 'react'
 import { Button, App, Input, Popconfirm, Typography, Spin } from 'antd'
 import { isBackgroundSessionId, MAX_BACKGROUND_SESSIONS } from '../state/sessionCap'
 import {
@@ -15,7 +15,7 @@ import {
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
-import { requestComposerFocus, setComposerFocusSuppressed } from '../chat/composerFocus'
+import { isComposerFocusSuppressed, requestComposerFocus, setComposerFocusSuppressed } from '../chat/composerFocus'
 import { isHistoryRow } from '../state/sessionAdopt'
 import logo from '../assets/logo.png'
 import { HostSlotOutlet } from '../slots/SlotHost'
@@ -126,8 +126,22 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
   // current title. Enter commits, blur commits, Escape cancels.
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
+  const sessionFocusTimer = useRef<number | null>(null)
+
+  const clearSessionFocusTimer = () => {
+    if (sessionFocusTimer.current !== null) {
+      window.clearTimeout(sessionFocusTimer.current)
+      sessionFocusTimer.current = null
+    }
+  }
+
+  useEffect(() => () => {
+    clearSessionFocusTimer()
+    setComposerFocusSuppressed(false)
+  }, [])
 
   const startRename = (sessionId: string, currentTitle: string) => {
+    clearSessionFocusTimer()
     // While the rename Input is open the composer focus machinery must stand
     // down: the dblclick's own clicks already started ChatComposer's focus
     // retry loop; without suppression it keeps ticking and steals focus back
@@ -139,11 +153,13 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
   }
 
   const cancelRename = () => {
+    clearSessionFocusTimer()
     setComposerFocusSuppressed(false)
     setRenamingId(null)
   }
 
   const commitRename = (sessionId: string, raw: string) => {
+    clearSessionFocusTimer()
     setComposerFocusSuppressed(false)
     setRenamingId(null)
     const title = acceptRenameTitle(raw)
@@ -360,12 +376,15 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
                   onClick={() => {
                     dispatch({ type: 'session/select', sessionId: s.id })
                     onMainViewChange('chat')
-                    // Both calls consult the central suppression gate: when this
-                    // click is the first half of a rename double-click, the
-                    // rename handler has (or is about to) suppress composer
-                    // focus, so neither takes the caret from the rename Input.
+                    // Row state owns focus suppression; do not schedule a retry
+                    // that can outlive this click and steal rename input focus.
+                    if (renamingId === s.id) return
                     requestComposerFocus()
-                    window.setTimeout(() => requestComposerFocus(), 50)
+                    clearSessionFocusTimer()
+                    sessionFocusTimer.current = window.setTimeout(() => {
+                      sessionFocusTimer.current = null
+                      if (!isComposerFocusSuppressed()) requestComposerFocus()
+                    }, 50)
                   }}
                 >
                   <MessageOutlined className="ft-session-icon" />

@@ -25,12 +25,15 @@ export interface SteamHelperPaths {
   electronExe: string | null
   dllOk: boolean
   appidOk: boolean
+  reason?: string
 }
 
 export interface ResolveHelperOpts {
   resourcesPath?: string
   execPath?: string
   env?: NodeJS.ProcessEnv
+  platform?: NodeJS.Platform
+  arch?: string
 }
 
 const HELPER_SCRIPT_NAME = 'steamHelper.js'
@@ -65,11 +68,12 @@ export function resolveSteamHelperPaths(opts: ResolveHelperOpts = {}): SteamHelp
   const env = opts.env ?? process.env
   const resourcesPath = opts.resourcesPath ?? process.resourcesPath
   const execPath = opts.execPath ?? process.execPath
-  const arch = process.arch
+  const arch = opts.arch ?? process.arch
+  const platform = opts.platform ?? process.platform
 
   // Non-Windows: caller uses local steamworks.js directly (later). Helper is
   // a Windows-arm64-only mechanism.
-  if (process.platform !== 'win32') {
+  if (platform !== 'win32') {
     return { mode: 'unsupported', helperScript: null, electronExe: null, dllOk: false, appidOk: false }
   }
 
@@ -93,6 +97,17 @@ export function resolveSteamHelperPaths(opts: ResolveHelperOpts = {}): SteamHelp
   const helperScript = resolveHelperScript(resourcesPath, env)
   const dllOk = existsSync(join(electronDir, 'steam_api64.dll'))
   const appidOk = existsSync(join(electronDir, 'steam_appid.txt'))
+
+  if (mode === 'packaged' && (!existsSync(electronExe) || !helperScript)) {
+    return {
+      mode: 'unsupported',
+      helperScript,
+      electronExe: existsSync(electronExe) ? electronExe : null,
+      dllOk,
+      appidOk,
+      reason: 'Steam workshop helper is unavailable on this build; reinstall or update the app.',
+    }
+  }
 
   return { mode, helperScript, electronExe, dllOk, appidOk }
 }

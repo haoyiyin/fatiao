@@ -101,10 +101,12 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
                 onChange={(v) => setLocale(v)}
                 listHeight={360}
                 style={{ width: 200 }}
-                options={listLocales().map((code) => ({
-                  value: code,
-                  label: localeDisplayName(code),
-                }))}
+                options={listLocales()
+                  .filter((code) => ['zh', 'zh-hant', 'en', 'ja', 'ko', 'ru', 'vi', 'ar', 'es'].includes(code))
+                  .map((code) => ({
+                    value: code,
+                    label: localeDisplayName(code),
+                  }))}
               />
             </div>
 

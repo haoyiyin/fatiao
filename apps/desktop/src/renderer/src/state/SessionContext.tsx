@@ -319,6 +319,10 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
       if (action.toolRunning !== undefined) patch.toolRunning = action.toolRunning
       if (action.toolValue !== undefined) patch.toolValue = action.toolValue
       if (action.turnId !== undefined) patch.turnId = action.turnId
+      // Backfill from the producer's user_message: the optimistic row exists
+      // before the upload resolves, so this is the only place its file cards
+      // can appear. Never shrink an existing list.
+      if (action.attachments !== undefined && action.attachments.length > 0) patch.attachments = action.attachments
       if (action.toolRequestId !== undefined) patch.toolRequestId = action.toolRequestId
       if (action.deltaSeq !== undefined) patch.deltaSeq = action.deltaSeq
       // Slice 3: the real `user_message` event upgrades an optimistic promote row
@@ -514,6 +518,15 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
         } else {
           if (action.turnId) targetMsgId = [...s.messages].reverse().find((m) => m.role === 'assistant' && m.turnId === action.turnId)?.id
           if (!targetMsgId && runId) targetMsgId = [...s.messages].reverse().find((m) => m.role === 'assistant' && m.runId === runId)?.id
+          if (!targetMsgId && a.title) {
+            const userMessage = [...s.messages].reverse().find((m) =>
+              m.role === 'user' && m.attachments?.some((attachment) => attachment.name === a.title),
+            )
+            if (userMessage) targetMsgId = userMessage.id
+          }
+          // Host-created artifacts without a matching uploaded attachment belong
+          // to latest assistant message so MessageList renders their cards.
+          if (!targetMsgId) targetMsgId = [...s.messages].reverse().find((m) => m.role === 'assistant')?.id
         }
         let nextMessages = s.messages
         let didBind = false
@@ -521,12 +534,38 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           didBind = true
           nextMessages = s.messages.map((m) => {
             if (m.id !== targetMsgId) return m
+            if (m.role === 'user' && a.title && m.attachments?.some((attachment) => attachment.name === a.title)) {
+              return {
+                ...m,
+                attachments: m.attachments.map((attachment) =>
+                  attachment.name === a.title ? { ...attachment, artifactId: a.id } : attachment,
+                ),
+              }
+            }
             const mids = m.artifactIds ?? []
             return mids.includes(a.id) ? m : { ...m, artifactIds: [...mids, a.id] }
           })
         }
         let nextPending = s.pendingArtifactBinds
         let didStash = false
+        if (!targetMsgId && !action.turnId && !runId) {
+          // Off-run create (renderer artifactCreate / plugin card with no run
+          // context). Without a run/turn key there is nothing for the pending
+          // drain to match, so the artifact stayed in the store unseen: the
+          // chat showed no card and a reload could not heal it either (the
+          // heuristic only runs on transcript load and needs a timestamped
+          // assistant row). Bind to the newest assistant row instead — that is
+          // the row a user reads the delivery in.
+          targetMsgId = [...s.messages].reverse().find((m) => m.role === 'assistant')?.id
+          if (targetMsgId) {
+            didBind = true
+            nextMessages = s.messages.map((m) => {
+              if (m.id !== targetMsgId) return m
+              const mids = m.artifactIds ?? []
+              return mids.includes(a.id) ? m : { ...m, artifactIds: [...mids, a.id] }
+            })
+          }
+        }
         if (!targetMsgId && (action.turnId || runId)) {
           const key = action.turnId ? { turnId: action.turnId, runId } : { runId }
           const binds = [...(s.pendingArtifactBinds ?? [])]
@@ -1221,6 +1260,40 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
       if (p.permissionMode) {
         rawDispatch({ type: 'session/setPermissionMode', sessionId: p.sessionId, permissionMode: p.permissionMode })
       }
+    })
+    return unsub
+  }, [])
+
+  // External/off-run artifact creates (renderer artifactCreate, a plugin card, a
+  // second window) only announce themselves on `artifact:changed`, which no
+  // renderer listener consumed — the artifact existed on disk while the chat
+  // stayed empty until a manual reload, and even then the transcript heuristic
+  // could not place it. Re-read the list for that session and append the ones we
+  // do not have yet; `artifact/append` owns the message binding.
+  useEffect(() => {
+    if (typeof window.api.onArtifactChanged !== 'function') return
+    const unsub = window.api.onArtifactChanged((payload: unknown) => {
+      const p = payload as { id?: string; artifactId?: string; sessionId?: string; deleted?: boolean }
+      const sid = p.sessionId
+      const id = p.artifactId ?? p.id
+      if (!sid || !id || p.deleted) return
+      const s = storeRef.current.sessions.find((x) => x.id === sid)
+      if (!s || s.artifacts.some((a) => a.id === id)) return
+      void (async () => {
+        try {
+          const res = (await window.api.artifactList({ sessionId: sid })) as
+            | { ok: true; value?: unknown }
+            | { ok: false }
+          if (!res?.ok) return
+          const list = (Array.isArray(res.value) ? res.value : (res.value as { artifacts?: unknown })?.artifacts) as
+            | Array<Record<string, unknown>>
+            | undefined
+          const hit = list?.find((a) => (a as { id?: string }).id === id) as never | undefined
+          if (hit) rawDispatch({ type: 'artifact/append', artifact: hit })
+        } catch (err) {
+          console.warn('[artifact:changed] refresh failed:', err)
+        }
+      })()
     })
     return unsub
   }, [])
