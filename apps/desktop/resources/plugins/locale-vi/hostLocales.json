@@ -367,7 +367,7 @@
     "browser.history.empty": "Chưa có lịch sử",
     "browser.history.clear": "Xóa",
     "chat.project": "Project folder",
-    "chat.projectNone": "None",
+    "chat.projectNone": "Không",
     "chat.projectPick": "Choose folder…",
     "chat.projectLocked": "Project folder cannot be changed now",
     "output.workspace.missingToolchain": "Không gian làm việc không khả dụng",

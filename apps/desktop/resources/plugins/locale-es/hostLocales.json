@@ -367,7 +367,7 @@
     "browser.history.empty": "Sin historial",
     "browser.history.clear": "Borrar",
     "chat.project": "Project folder",
-    "chat.projectNone": "None",
+    "chat.projectNone": "Ninguno",
     "chat.projectPick": "Choose folder…",
     "chat.projectLocked": "Project folder cannot be changed now",
     "output.workspace.missingToolchain": "Espacio de trabajo no disponible",

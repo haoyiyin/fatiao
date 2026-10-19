@@ -99,6 +99,7 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
               <Select
                 value={settings.locale}
                 onChange={(v) => setLocale(v)}
+                listHeight={360}
                 style={{ width: 200 }}
                 options={listLocales().map((code) => ({
                   value: code,

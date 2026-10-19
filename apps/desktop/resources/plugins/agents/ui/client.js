@@ -316,6 +316,10 @@ return (ctx) => {
 
   const uiLang = () => (/^zh/i.test(String((settings && settings.locale) || '')) ? 'zh' : 'en')
   const tk = (key) => {
+    const id = 'plugin.agents.' + key
+    let overlay
+    try { overlay = typeof t === 'function' ? t(id) : undefined } catch { overlay = undefined }
+    if (typeof overlay === 'string' && overlay !== '' && overlay !== id) return overlay
     const table = uiLang() === 'zh' ? COPY.zh : COPY.en
     if (Object.prototype.hasOwnProperty.call(table, key)) return table[key]
     return Object.prototype.hasOwnProperty.call(COPY.en, key) ? COPY.en[key] : key

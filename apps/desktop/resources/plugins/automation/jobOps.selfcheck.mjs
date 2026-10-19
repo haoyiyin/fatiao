@@ -73,6 +73,30 @@ try {
   check('plugin job accepted when the tool exists', !!pj && pj.kind === 'plugin' && pj.toolName === 'ping')
   check('invalid schedule rejected', !!(await reject('upsertJob', { kind: 'agent', goal: 'x', schedule: { kind: 'nonsense' } })))
 
+  // Once jobs must be future-dated on every write path; stored legacy rows remain readable.
+  {
+    const pastAt = '2020-01-01T00:00:00'
+    const message = await reject('upsertJob', { kind: 'agent', goal: 'x', schedule: { kind: 'once', at: pastAt } })
+    check('upsertJob once-at in the past is rejected', !!message && /已经过去|once-at/.test(message))
+    check('past once-at rejection does not persist a row', !(await call('listJobs', {})).some((j) => j.schedule?.kind === 'once' && j.schedule.at === pastAt))
+
+    const future = await call('upsertJob', {
+      kind: 'agent', goal: 'future once',
+      schedule: { kind: 'once', at: new Date(Date.now() + 3600_000).toISOString() },
+    })
+    check('upsertJob once-at an hour ahead is accepted', future.schedule?.kind === 'once')
+    await call('removeJob', { id: future.id })
+
+    const backendSource = readFileSync(new URL('./backend.js', import.meta.url), 'utf-8')
+    const upsertBody = backendSource.match(/function upsertPluginJob\([\s\S]*?(?=\nfunction )/)?.[0] ?? ''
+    const neuteredBody = upsertBody.replaceAll('Date.parse', 'Number.NaN')
+    check(
+      'NEG past once-at would persist without the write gate',
+      upsertBody.includes('Date.parse') && upsertBody.includes('Date.now()') &&
+        neuteredBody.includes('Number.NaN') && !neuteredBody.includes('Date.parse') && neuteredBody.includes('Date.now()'),
+    )
+  }
+
   // ── fire-time session identity: title + id shape (Lane A) ──
   // sessionTitleForJob is the pure helper feeding ensureSessionDir's
   // firstMessage, so the run is indexed with a real title at fire time.

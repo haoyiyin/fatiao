@@ -367,7 +367,7 @@
     "browser.history.empty": "履歴なし",
     "browser.history.clear": "クリア",
     "chat.project": "Project folder",
-    "chat.projectNone": "None",
+    "chat.projectNone": "なし",
     "chat.projectPick": "Choose folder…",
     "chat.projectLocked": "Project folder cannot be changed now",
     "output.workspace.missingToolchain": "ワークスペースを利用できません",

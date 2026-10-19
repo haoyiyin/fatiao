@@ -238,5 +238,28 @@ check('the bottom row styles lay the two groups out in one row', () => {
   if (!/margin-left:\s*auto/.test(rule('ft-composer-bottom-right'))) throw new Error('the right group must push itself to the end')
 })
 
+check('new-task hero shrinks so the composer stays in view', () => {
+  const heroRule = (cssText) => {
+    const m = /(?:^|\n)\.ft-new-task \.ft-hero\s*\{([^}]*)\}/m.exec(cssText)
+    if (!m) throw new Error('.ft-new-task .ft-hero rule not found')
+    const body = m[1]
+    if (!/min-height:\s*0\b/.test(body)) throw new Error('hero must have min-height: 0')
+    if (!/overflow-y:\s*(?:auto|scroll)\b|overflow:\s*auto\b/.test(body)) throw new Error('hero must scroll vertically')
+    const flex = /(?:^|[;\s])flex:\s*([^;]+)/.exec(body)?.[1]
+    if (!flex || !/(?:^|\s)1\s+1\s+0(?:px)?(?:\s|$)/.test(flex)) throw new Error('hero flex must shrink from zero basis')
+    return body
+  }
+  heroRule(css)
+  const damaged = css.replace(/(\.ft-new-task \.ft-hero\s*\{[^}]*min-height:)\s*0\b/, '$1 auto')
+  if (damaged === css) throw new Error('NEG mutation did not match hero min-height')
+  let rejected = false
+  try { heroRule(damaged) } catch { rejected = true }
+  if (!rejected) throw new Error('NEG hero without min-height was accepted')
+})
+
+check('composer does not shrink', () => {
+  if (!/flex-shrink:\s*0\b/.test(rule('ft-composer'))) throw new Error('.ft-composer must retain flex-shrink: 0')
+})
+
 console.log(`\nscrollSlots.selfcheck: ${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

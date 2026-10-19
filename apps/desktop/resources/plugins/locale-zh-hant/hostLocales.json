@@ -367,7 +367,7 @@
     "browser.history.empty": "暫無歷史",
     "browser.history.clear": "清空",
     "chat.project": "Project folder",
-    "chat.projectNone": "None",
+    "chat.projectNone": "無",
     "chat.projectPick": "Choose folder…",
     "chat.projectLocked": "Project folder cannot be changed now",
     "output.workspace.missingToolchain": "工作台無法使用",

@@ -313,6 +313,12 @@ function upsertPluginJob(input) {
       runs: input.runs ?? [],
     }
   }
+  if (input.schedule?.kind === 'once') {
+    const at = input.schedule.at
+    if (typeof at === 'string' && !Number.isNaN(Date.parse(at)) && Date.parse(at) <= Date.now()) {
+      throw new Error(`once-at 必须是将来时间（收到 "${at}"，已经过去）。要立刻跑一次请用 action:"run"。`)
+    }
+  }
   const job = validatePluginJob(candidate)
   if (!job) throw new Error('Invalid plugin job')
   const items = loadPluginJobs()

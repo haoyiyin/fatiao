@@ -367,7 +367,7 @@
     "browser.history.empty": "기록 없음",
     "browser.history.clear": "지우기",
     "chat.project": "Project folder",
-    "chat.projectNone": "None",
+    "chat.projectNone": "없음",
     "chat.projectPick": "Choose folder…",
     "chat.projectLocked": "Project folder cannot be changed now",
     "output.workspace.missingToolchain": "워크스페이스를 사용할 수 없습니다",

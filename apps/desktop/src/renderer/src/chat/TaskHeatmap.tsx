@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { t } from '../i18n/i18n'
 import { buildHeatmap, monthLabelColumns } from './heatmapModel'
+import { heatmapWeekdayTicks } from './heatmapWeekdays'
 import type { HeatmapEntry } from './heatmapModel'
 
 /** Module-scope cache: remounting the hero renders immediately, no refetch. */
@@ -102,7 +103,7 @@ export function TaskHeatmap({ locale }: { locale: string }): JSX.Element {
         : t(locale, 'hero.heatmap.day', { date: dateLabel(hovered.ts, locale), n: hovered.count })
     : ''
 
-  const weekdays = locale === 'zh' ? ['', '一', '', '三', '', '五', ''] : ['', 'M', '', 'W', '', 'F', '']
+  const weekdays = heatmapWeekdayTicks(locale)
 
   const stats = [
     { label: t(locale, 'hero.heatmap.stat.total'), value: grid.total },

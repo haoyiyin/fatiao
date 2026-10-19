@@ -1,29 +1,83 @@
 {
   "zh": {
-    "nav.title": "养龙虾"
+    "nav.title": "养龙虾",
+    "page.title": "养龙虾",
+    "page.subtitle": "创建一个本地智能体，让发条随处可达。",
+    "list.heading": "养龙虾",
+    "list.add": "创建智能体",
+    "list.none": "尚未绑定渠道",
+    "list.full": "已达上限，请先删除一个。"
   },
   "en": {
-    "nav.title": "Agents"
+    "nav.title": "Agents",
+    "page.title": "Agents",
+    "page.subtitle": "Create a local agent and reach Fatiao anywhere.",
+    "list.heading": "Agents",
+    "list.add": "Create agent",
+    "list.none": "No channel bound",
+    "list.full": "You have reached the limit — delete one first."
   },
   "ja": {
-    "nav.title": "エージェント"
+    "nav.title": "エージェント",
+    "page.title": "エージェント",
+    "page.subtitle": "ローカルのエージェントを作り、どこからでも Fatiao に届ける。",
+    "list.heading": "エージェント",
+    "list.add": "エージェントを作成",
+    "list.none": "チャネル未接続",
+    "list.full": "上限です。先に1つ削除してください。"
   },
   "ko": {
-    "nav.title": "에이전트"
+    "nav.title": "에이전트",
+    "page.title": "에이전트",
+    "page.subtitle": "로컬 에이전트를 만들어 어디서나 Fatiao에 연결하세요.",
+    "list.heading": "에이전트",
+    "list.add": "에이전트 만들기",
+    "list.none": "채널 없음",
+    "list.full": "한도에 도달했습니다. 먼저 하나 삭제하세요."
   },
   "ru": {
-    "nav.title": "Агенты"
+    "nav.title": "Агенты",
+    "page.title": "Агенты",
+    "page.subtitle": "Создайте локального агента и обращайтесь к Fatiao откуда угодно.",
+    "list.heading": "Агенты",
+    "list.add": "Создать агента",
+    "list.none": "Канал не привязан",
+    "list.full": "Достигнут лимит — сначала удалите одного."
   },
   "vi": {
-    "nav.title": "Tác nhân"
+    "nav.title": "Tác nhân",
+    "page.title": "Tác nhân",
+    "page.subtitle": "Tạo tác nhân cục bộ và dùng Fatiao ở mọi nơi.",
+    "list.heading": "Tác nhân",
+    "list.add": "Tạo tác nhân",
+    "list.none": "Chưa gắn kênh",
+    "list.full": "Đã đạt giới hạn — hãy xóa một cái trước."
   },
   "ar": {
-    "nav.title": "الوكلاء"
+    "nav.title": "الوكلاء",
+    "page.title": "الوكلاء",
+    "page.subtitle": "أنشئ وكيلاً محلياً وتصِل إلى Fatiao من أي مكان.",
+    "list.heading": "الوكلاء",
+    "list.add": "إنشاء وكيل",
+    "list.none": "لا قناة مربوطة",
+    "list.full": "وصلت إلى الحد — احذف واحداً أولاً."
   },
   "es": {
-    "nav.title": "Agentes"
+    "nav.title": "Agentes",
+    "page.title": "Agentes",
+    "page.subtitle": "Crea un agente local y llega a Fatiao desde cualquier sitio.",
+    "list.heading": "Agentes",
+    "list.add": "Crear agente",
+    "list.none": "Sin canal",
+    "list.full": "Has llegado al límite — elimina uno primero."
   },
   "zh-hant": {
-    "nav.title": "代理"
+    "nav.title": "代理",
+    "page.title": "代理",
+    "page.subtitle": "建立本機智能體，隨時連到 Fatiao。",
+    "list.heading": "代理",
+    "list.add": "建立代理",
+    "list.none": "尚未綁定管道",
+    "list.full": "已達上限，請先刪除一個。"
   }
 }

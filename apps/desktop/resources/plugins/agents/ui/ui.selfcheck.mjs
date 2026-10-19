@@ -2182,5 +2182,38 @@ await check('nav label reads the host locale overlay, inline table is the fallba
   assert.equal(locales.zh['nav.title'], '养龙虾', 'zh nav.title')
 })
 
+await check('page chrome reads the host locale overlay, inline table is the fallback', async () => {
+  const mountWith = async (locale, overlay) => {
+    hookState.namespaces = new Map()
+    hookState.effects = []
+    const registered = []
+    const { ctx } = makeCtx(registered, locale)
+    ctx.t = (k) => (Object.prototype.hasOwnProperty.call(overlay, k) ? overlay[k] : k)
+    new Function('React', 'antd', source)(React, antd)(ctx)
+    const page = registered.find((r) => r.meta.name === 'shell.main.plugin')
+    if (!page) throw new Error('no shell.main.plugin seat')
+    return render(page.comp, { mainView: 'plugin', onMainViewChange: () => {}, pluginPageId: 'agents' })
+  }
+  const overlayTree = await mountWith('ja', { 'plugin.agents.list.add': 'エージェントを作成' })
+  assert.ok(hasText(overlayTree, 'エージェントを作成'), `overlay copy missing: ${textOf(overlayTree)}`)
+  assert.equal(hasText(overlayTree, 'Create agent'), false, 'inline English copy must not win over overlay')
+  const fallbackTree = await mountWith('ja', {})
+  assert.ok(hasText(fallbackTree, 'Create agent'), `fallback copy missing: ${textOf(fallbackTree)}`)
+})
+
+await check('locales.json chrome keys exist for every shipped UI locale', async () => {
+  const locales = JSON.parse(readFileSync(join(packRoot, 'locales.json'), 'utf8'))
+  const navLocales = Object.keys(locales).filter((locale) => locales[locale] && locales[locale]['nav.title']).sort()
+  assert.deepEqual(navLocales, ['ar', 'en', 'es', 'ja', 'ko', 'ru', 'vi', 'zh', 'zh-hant'])
+  const keys = ['page.title', 'page.subtitle', 'list.heading', 'list.add', 'list.none', 'list.full']
+  for (const locale of navLocales) {
+    for (const key of keys) {
+      const value = locales[locale][key]
+      assert.equal(typeof value === 'string' && value.trim().length > 0, true, `${locale} ${key} missing`)
+      assert.equal(value.startsWith('plugin.agents.'), false, `${locale} ${key} is raw key`)
+    }
+  }
+})
+
 console.log(`\nui.selfcheck: ${pass} passed, ${fail} failed`)
 process.exit(fail === 0 ? 0 : 1)
