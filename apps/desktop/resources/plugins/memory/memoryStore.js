@@ -243,6 +243,26 @@ export function listMemoryEntries(dir) {
 
 // ── Remove ──
 
+/**
+ * Locate an entry from the text a caller has. UI/agent callers naturally pass
+ * the bare memory body, while the stored entry carries a trailing
+ * `<!-- created=… -->` marker. Match in increasing tolerance:
+ *   1. the exact stored entry (previous behaviour),
+ *   2. the same text with surrounding whitespace ignored,
+ *   3. the metadata-stripped body (a bare content string).
+ * Returns -1 when nothing matches so callers keep the explicit not-found error.
+ */
+export function findMemoryEntryIndex(entries, content) {
+  if (typeof content !== 'string' || content.length === 0) return -1
+  let idx = entries.indexOf(content)
+  if (idx !== -1) return idx
+  const trimmed = content.trim()
+  idx = entries.findIndex((e) => e.trim() === trimmed)
+  if (idx !== -1) return idx
+  const bare = stripMetadata(content).trim()
+  return entries.findIndex((e) => stripMetadata(e).trim() === bare)
+}
+
 export function removeMemoryEntry(dir, target, content) {
   if (!content || content.length < 1 || content.length > 64000) {
     throw new Error('Entry content must be 1–64000 characters')
@@ -255,10 +275,11 @@ export function removeMemoryEntry(dir, target, content) {
   }
 
   const entries = parseEntries(readFileSync(file, 'utf8'))
-  const idx = entries.indexOf(content)
+  const idx = findMemoryEntryIndex(entries, content)
   if (idx === -1) {
     throw new Error('Memory entry not found')
   }
+  const matched = entries[idx]
 
   const remaining = entries.filter((_, i) => i !== idx)
   const contentOut = remaining.length ? remaining.join(ENTRY_DELIMITER) : ''
@@ -276,7 +297,7 @@ export function removeMemoryEntry(dir, target, content) {
     try { unlinkSync(tmp) } catch { /* ok */ }
   }
 
-  const sqliteReconciled = _reconcileIndex(target, content)
+  const sqliteReconciled = _reconcileIndex(target, matched)
 
   return { removed: true, sqliteReconciled }
 }
@@ -308,7 +329,7 @@ export function replaceMemoryEntry(dir, target, content, newText) {
   }
 
   const entries = parseEntries(readFileSync(file, 'utf8'))
-  const idx = entries.indexOf(content)
+  const idx = findMemoryEntryIndex(entries, content)
   if (idx === -1) {
     throw new Error('Memory entry not found')
   }
@@ -332,7 +353,7 @@ export function replaceMemoryEntry(dir, target, content, newText) {
 
   atomicWriteTarget(file, target, remaining.join(ENTRY_DELIMITER))
 
-  const sqliteReconciled = _reconcileIndex(target, content)
+  const sqliteReconciled = _reconcileIndex(target, old)
 
   return { replaced: true, sqliteReconciled }
 }

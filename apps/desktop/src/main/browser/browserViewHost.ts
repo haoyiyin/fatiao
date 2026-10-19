@@ -31,6 +31,7 @@ import {
 export type { BrowserBounds, BrowserState } from './browserTabPool'
 
 let revealFn: ((tabId?: string) => void) | null = null
+let browserWindowGetter: (() => import('electron').BrowserWindow | null) | null = null
 
 function setReveal(fn: ((tabId?: string) => void) | null): void {
   revealFn = fn
@@ -46,6 +47,18 @@ function reveal(tabId?: string): void {
 // concurrent agent runs (attach→run→detach must not interleave).
 // Pin the WebContents at lock start so destroy/focus of another tab cannot
 // retarget in-flight click/read/screenshot onto a neighbor.
+export const CDP_TIMEOUT_MS = 15_000
+
+export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`Browser CDP timeout after ${ms}ms: ${label}`)), ms)
+  })
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
+  })
+}
+
 let cdpChain: Promise<unknown> = Promise.resolve()
 let cdpWc: WebContents | null = null
 
@@ -62,11 +75,23 @@ function withDebuggerLock<T>(fn: () => Promise<T>): Promise<T> {
   return run
 }
 
+function ensureVisibleTab(tabId: string): void {
+  if (getState(tabId).attached) return
+  const w = browserWindowGetter?.()
+  if (!w || w.isDestroyed()) return
+  const bounds = w.getContentBounds()
+  if (bounds.width > 0 && bounds.height > 0) {
+    setBoundsTab(tabId, { x: 0, y: 0, width: bounds.width, height: bounds.height })
+  }
+}
+
 async function runLocked<T>(fn: () => Promise<T>): Promise<T> {
   const wc = getWebContents(getActiveTabId())
   if (!wc) throw new Error('Browser not attached')
   cdpWc = wc
   try {
+    const tabId = getActiveTabId()
+    if (tabId) ensureVisibleTab(tabId)
     return await fn()
   } finally {
     cdpWc = null
@@ -98,7 +123,7 @@ async function cdpSend<T = unknown>(method: string, params?: Record<string, unkn
   const wc = debuggerWc()
   if (!wc) throw new Error('Browser not attached')
   if (!wc.debugger.isAttached()) throw new Error('Debugger not attached')
-  return (await wc.debugger.sendCommand(method, params)) as T
+  return (await withTimeout(wc.debugger.sendCommand(method, params), CDP_TIMEOUT_MS, method)) as T
 }
 
 async function cdpEval(expression: string): Promise<unknown> {
@@ -204,9 +229,13 @@ export function getTabIds(): string[] {
 }
 
 export const browserViewHost = {
-  setGetWindow,
+  setGetWindow(fn: (() => import('electron').BrowserWindow | null) | null) {
+    browserWindowGetter = fn
+    setGetWindow(fn)
+  },
   setReveal,
   ensureAttached,
+  ensureTabVisible: ensureVisibleTab,
   reveal,
   attachToWindow,
   setBounds: poolSetBounds,

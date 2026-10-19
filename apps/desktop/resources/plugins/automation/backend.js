@@ -481,6 +481,86 @@ function ownSlug() {
   return _bridge ? _bridge.slug : 'automation'
 }
 
+/**
+ * Tolerant input normalisation for the renderer/port `upsertJob` call.
+ *
+ * The agent-facing `job` tool documents flat action/every-minutes fields, while
+ * the port historically took a flat job row with `schedule.intervalMs`. Accept
+ * both documented shapes plus the nested `{job:{…}}` wrapper and the
+ * camelCase / kebab-case interval spellings, so one operation has one tolerant
+ * parser instead of two incompatible surfaces. Pure (no I/O) — the selfcheck
+ * exercises it directly.
+ */
+export function normalizeUpsertJobInput(input) {
+  const outer = input && typeof input === 'object' && !Array.isArray(input) ? input : {}
+  const src =
+    outer.job && typeof outer.job === 'object' && !Array.isArray(outer.job) ? outer.job : outer
+  const v = { ...src }
+
+  // Flat job-schema aliases (tools.json uses job-id / skill / permission).
+  if (v.id == null) v.id = v['job-id'] ?? v.jobId
+  if (v.skillSlug == null && v.skill !== undefined) v.skillSlug = v.skill
+  if (v.permissionMode == null && (v.permission === 'auto' || v.permission === 'skip')) {
+    v.permissionMode = { approvals: v.permission }
+  }
+
+  if (v.schedule == null) {
+    const kind = v['schedule-kind'] ?? v.scheduleKind
+    if (kind) v.schedule = scheduleFromFlatFields(kind, v)
+  } else {
+    v.schedule = normalizeScheduleInput(v.schedule, v)
+  }
+  return v
+}
+
+function scheduleFromFlatFields(kind, v) {
+  if (kind === 'interval') {
+    const mins = firstFinite(v['every-minutes'], v.everyMinutes, v.intervalMinutes, v.minutes)
+    return { kind, ...(mins !== null ? { intervalMs: mins * 60_000 } : {}) }
+  }
+  if (kind === 'daily') return { kind, dailyAt: typeof v.at === 'string' ? v.at : '09:00' }
+  if (kind === 'weekly') {
+    const raw = v.days
+    let days = []
+    if (Array.isArray(raw)) days = raw.filter((d) => typeof d === 'number')
+    else if (typeof raw === 'string') {
+      days = raw
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .map((s) => (/^[0-6]$/.test(s) ? Number(s) : WEEKDAY_ALIASES[s]))
+        .filter((d) => typeof d === 'number')
+    }
+    return { kind, days, at: typeof v.at === 'string' ? v.at : '09:00' }
+  }
+  if (kind === 'once') {
+    const at = v['once-at'] ?? v.onceAt ?? v.at
+    return { kind, ...(typeof at === 'string' ? { at } : {}) }
+  }
+  return { kind }
+}
+
+function firstFinite(...vals) {
+  for (const val of vals) if (typeof val === 'number' && Number.isFinite(val)) return val
+  return null
+}
+
+function normalizeScheduleInput(raw, flat) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
+  const schedule = { ...raw }
+  if (schedule.kind === 'interval' && typeof schedule.intervalMs !== 'number') {
+    const mins = firstFinite(
+      schedule.everyMinutes,
+      schedule.every_minutes,
+      schedule['every-minutes'],
+      schedule.intervalMinutes,
+      flat && flat['every-minutes'],
+      flat && flat.everyMinutes,
+    )
+    if (mins !== null) schedule.intervalMs = mins * 60_000
+  }
+  return schedule
+}
+
 function requireOwnedJob(id) {
   const job = getPluginJob(id)
   if (!job || job.pluginSlug !== ownSlug()) throw new Error('任务不存在或不属于该插件')
@@ -488,7 +568,7 @@ function requireOwnedJob(id) {
 }
 
 async function upsertJobOp(input) {
-  const v = input && typeof input === 'object' ? input : {}
+  const v = normalizeUpsertJobInput(input)
   const kind = v.kind === 'agent' ? 'agent' : 'plugin'
   if (kind === 'agent') {
     if (typeof v.goal !== 'string' || !v.goal.trim()) throw new Error('agent 任务需要 goal')

@@ -3,9 +3,10 @@
 //
 // WAV is decoded by the hand-rolled RIFF reader; mp3 / flac / ogg by the
 // pack-vendored permissively-licensed codecs (see containers.mjs); m4a/AAC has no
-// permissive decoder and raises E_KB_AUDIO_UNAVAILABLE. Both feed the same whisper
-// pipeline below. A missing/incomplete payload, or a container we cannot decode,
-// throws E_KB_AUDIO_UNAVAILABLE (never a silent empty string).
+// permissive decoder and raises E_KB_AUDIO_UNSUPPORTED (permanent + actionable).
+// Both feed the same whisper pipeline below. A missing/incomplete payload, or a
+// container we cannot decode, throws E_KB_AUDIO_UNAVAILABLE (never a silent empty
+// string).
 
 import { readFileSync, existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -216,8 +217,9 @@ export async function transcribeWav(absPath, opts = {}) {
 /**
  * Transcribe any supported audio container. WAV stays on the hand-rolled decoder;
  * everything else goes through the vendored permissive codecs (containers.mjs) and then
- * the same whisper pipeline. Never returns empty text: an undecodable container
- * raises E_KB_AUDIO_UNAVAILABLE naming the format and codec package.
+ * the same whisper pipeline. Never returns empty text: an unsupported codec raises
+ * E_KB_AUDIO_UNSUPPORTED, an undecodable container E_KB_AUDIO_UNAVAILABLE — both
+ * naming the format and codec package.
  * @param {string} absPath
  * @param {string} ext lower-case extension without the dot
  * @param {{ vendorDir?: string, onLog?: (m: string) => void }} [opts]

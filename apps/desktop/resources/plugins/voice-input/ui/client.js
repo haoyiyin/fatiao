@@ -502,10 +502,48 @@ return (ctx) => {
   // Memoized engine load — the pipeline singleton is built once, lazily, inside
   // an async handler. reset on failure so a retry can rebuild.
   let asrPromise = null
+
+  // A packaged install can ship the pack without its model payload. Build the
+  // engine only when a model is actually present (bundled pack files or a
+  // completed download), and say so once instead of failing on every mount /
+  // capture. The result is memoised for this client instance.
+  const modelPresence = new Map()
+  let modelNoticeShown = false
+  async function modelPayloadAvailable(key) {
+    if (key === 'cloud') return true
+    if (modelPresence.has(key)) return modelPresence.get(key)
+    let ready = false
+    try {
+      const marker = await assets.readCache(await dlMarker(key))
+      ready = !!(marker && marker.ok === true)
+    } catch (_) {}
+    if (!ready) {
+      try {
+        const manifest = await assets.read('models/' + key + '/files.json')
+        const config = await assets.read('models/' + key + '/config.json')
+        ready = !!(manifest && manifest.ok === true && config && config.ok === true)
+      } catch (_) {}
+    }
+    modelPresence.set(key, ready)
+    return ready
+  }
+  function showMissingModelNotice() {
+    if (modelNoticeShown) return
+    modelNoticeShown = true
+    if (antd && antd.message && typeof antd.message.warning === 'function') {
+      antd.message.warning(t('plugin.voice-input.config.modelMissing'))
+    }
+  }
+
   async function ensureEngine(quiet) {
     if (currentModel === null) currentModel = await loadModelSel()
     if (currentModel === 'cloud') return null
     const modelKey = currentModel && MODELS[currentModel] ? currentModel : 'base'
+    if (!(await modelPayloadAvailable(modelKey))) {
+      if (!quiet) showMissingModelNotice()
+      setPhaseRef('idle')
+      return null
+    }
     if (lastModelKey !== modelKey) {
       asrPromise = null
       lastModelKey = modelKey
@@ -595,12 +633,10 @@ return (ctx) => {
       prevSessionId.current = cur
     }, [props && (props.sessionId != null ? props.sessionId : props.owner && props.owner.sessionId)])
 
-    // Preheat: build the ASR pipeline as soon as the mic button mounts, so the
-    // per-session load hides behind idle time instead of the first click.
-    // quiet=true suppresses the failure toast on background load.
-    React.useEffect(() => {
-      void ensureEngine(true)
-    }, [])
+    // Engine build is intentionally lazy: the mic mount does NOT preheat. A
+    // retired preheat built the pipeline even on installs without model files;
+    // the first capture now builds it, and ensureEngine reports a missing model
+    // once instead of failing on every mount.
 
     const onClick = async () => {
       if (!hasMic) {
@@ -608,6 +644,14 @@ return (ctx) => {
         return
       }
       if (phase === 'transcribing') return
+      // Fail before opening the mic: a capture is pointless when the selected
+      // local model has no payload. ensureEngine() re-checks for programmatic paths.
+      if (currentModel === null) currentModel = await loadModelSel()
+      const requestedModel = currentModel && MODELS[currentModel] ? currentModel : 'base'
+      if (requestedModel !== 'cloud' && !(await modelPayloadAvailable(requestedModel))) {
+        showMissingModelNotice()
+        return
+      }
 
       if (phase === 'recording') {
         // stopAndTranscribe — switch to the spinner IMMEDIATELY on click so
@@ -880,6 +924,7 @@ return (ctx) => {
     const [downloaded, setDownloaded] = React.useState({})
     const [progress, setProgress] = React.useState({})
     const [sizes, setSizes] = React.useState({})
+    const [baseInstalled, setBaseInstalled] = React.useState(null)
     const [cloudCfg, setCloudCfg] = React.useState(() => ({
       baseUrl: (ctx.config && ctx.config.cloudBaseUrl) || 'https://api.openai.com',
       apiKey: (ctx.config && ctx.config.cloudApiKey) || '',
@@ -894,6 +939,7 @@ return (ctx) => {
         const m = await loadModelSel()
         currentModel = m
         setSel(m)
+        setBaseInstalled(await modelPayloadAvailable('base'))
       })()
     }, [])
 
@@ -942,6 +988,7 @@ return (ctx) => {
         }
         const marker = await dlMarker(key)
         await assets.writeCache(marker, new TextEncoder().encode('ok'))
+        modelPresence.delete(key)
         const d = await downloadedModelKeys()
         setDownloaded(d)
         setProgress((p) => { const n = { ...p }; delete n[key]; return n })
@@ -979,6 +1026,7 @@ return (ctx) => {
           }
         }
         await assets.deleteCache(await dlMarker(key))
+        modelPresence.delete(key)
         const d = await downloadedModelKeys()
         setDownloaded(d)
         if (sel === key) {
@@ -1047,6 +1095,13 @@ return (ctx) => {
     return React.createElement(
       'div',
       { style: { padding: '8px 0' } },
+      baseInstalled === false && sel !== 'cloud'
+        ? React.createElement(
+            'div',
+            { key: 'model-missing', style: { color: '#d46b08', marginBottom: 8 } },
+            t('plugin.voice-input.config.modelMissing'),
+          )
+        : null,
       rows.map((key) => {
         const running = !!(progress[key] && progress[key].running)
         const disabled = !downloaded[key] || running

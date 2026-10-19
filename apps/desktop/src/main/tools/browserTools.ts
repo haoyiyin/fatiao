@@ -37,6 +37,7 @@ async function guardUrl(raw: string): Promise<GuardResult> {
 function ensureBrowser(): { tabId: string; created: boolean } {
   const existing = browserViewHost.getActiveTabId()
   if (existing) {
+    browserViewHost.ensureTabVisible(existing)
     browserViewHost.reveal(existing)
     return { tabId: existing, created: false }
   }

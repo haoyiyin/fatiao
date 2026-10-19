@@ -307,6 +307,27 @@ async function main() {
     }
   }
 
+  // ── (h) seed never creates a pack dir without a manifest ────────────────
+  {
+    const dr = makeRoot()
+    try {
+      withSeedRoot(
+        {
+          'empty-husk': { 'README.txt': 'not a pack\n' },
+          good: {
+            'plugin.json': JSON.stringify({ id: 'good', name: 'good', api: 2 }, null, 2),
+            'backend.js': 'export function register() {}\n',
+          },
+        },
+        () => seedBundledPlugins(dr),
+      )
+      check('A(h) source without plugin.json is not seeded', !existsSync(join(dr, 'agent', 'plugins', 'empty-husk')))
+      check('A(h) manifest-bearing source still seeds', existsSync(join(dr, 'agent', 'plugins', 'good', 'plugin.json')))
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
   // ── Lane C: pack slug rename migration (prompt → soul) ──────────────────
   // The migration must move an old-install pack dir to its new slug, refresh
   // the pack body from the shipped copy, keep the user's edited config.json

@@ -135,7 +135,8 @@ console.log('\n── ④ wiring (agentIpc) ──')
 check('agentIpc calls the shared selector', ipcSrc.includes('pickRunModel([s.lastModel, settingsPair(s)], runnable, { invented: inventedHead ?? null })'))
 check('…and still falls back to the catalog head for the RUN itself', ipcSrc.includes('inventedHead = runnable.length > 0 ? runnable[0] : undefined'))
 check('the head is flagged as invented, not as a choice', ipcSrc.includes('inventedByUs = !!effectiveOverride && effectiveOverride === inventedHead'))
-check('persisting is gated on NOT having invented it', ipcSrc.includes('if (effectiveOverride && !inventedByUs) {'))
+check('explicit composer model persists even when it equals catalog head', ipcSrc.includes('if (effectiveOverride && (explicitOverride || !inventedByUs)) {'))
+check('caller-less catalog head remains protected from persistence', ipcSrc.includes('const explicitOverride = !!effectiveOverride') && ipcSrc.includes('(explicitOverride || !inventedByUs)'))
 check('the module is side-effect free (no I/O, clock or randomness)', !/\bawait\b|readFileSync|node:fs|Date\.now|Math\.random|new Date/.test(readFileSync(join(here, 'runModelPick.ts'), 'utf8')))
 
 console.log(

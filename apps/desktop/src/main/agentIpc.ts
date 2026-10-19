@@ -286,6 +286,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     if (effectiveOverride && !(await providerHasPiAuth(effectiveOverride.providerId))) {
       effectiveOverride = undefined
     }
+    const explicitOverride = !!effectiveOverride
     const envLocked = !!(process.env['FATIAO_LLM_PROVIDER']?.trim() && process.env['FATIAO_LLM_MODEL']?.trim())
     // The catalog head is what a caller-less run falls back to. It is an
     // INVENTION (nothing the user chose) — never a remembered choice.
@@ -306,7 +307,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     }
     // Only remember a choice the user actually holds. Persisting the invented
     // catalog head is what pinned installs to `auto` (see runModelPick.ts).
-    if (effectiveOverride && !inventedByUs) {
+    if (effectiveOverride && (explicitOverride || !inventedByUs)) {
       setMainSettings({ lastModel: effectiveOverride })
     }
     const mode = await pickMode(steps, effectiveOverride)
@@ -878,6 +879,9 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     }
 
     const { sessionId, goal, steps, modelOverride, permissionMode, editLastUser, attachments, mounts } = parsed.data
+    if ((goal ?? '').length > 100_000) {
+      return { ok: false, message: 'Message too long (limit 100,000 characters) — please split it.', fatiaoCode: 'E_MESSAGE_TOO_LONG' }
+    }
     // mounts: only the unknown-mount-type gate concerns the host — the `kb` mount
     // is pack-owned (and stateless since 2026-09-29), see agent/mounts.ts.
     const norm = normalizeMounts(mounts, resolveLlmDataRoot())

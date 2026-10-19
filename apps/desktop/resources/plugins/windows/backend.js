@@ -1112,6 +1112,14 @@ async function hVisionClickPic(a) {
 // ── Registration ──
 
 export function register(bridge) {
+  // Hard platform gate: koffi Win32 symbols cannot load elsewhere, and exposing
+  // 38 tools that fail per call is worse than exposing none. familyTools also
+  // filters the declarations off Windows; this keeps the pack backend itself
+  // honest for direct loaders/selfchecks.
+  if (!isWin) {
+    console.warn(`[windows] ${process.platform}: Windows-only pack; registering 0 tools`)
+    return
+  }
   hostRequire = bridge.require
   const reg = bridge.registerTool
   reg('mouse.moveTo', hMoveTo)

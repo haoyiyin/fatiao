@@ -49,6 +49,7 @@ export default function WorkshopList(props: {
   const [offline, setOffline] = useState(false)
   const [archUnsupported, setArchUnsupported] = useState(false)
   const [helperMissing, setHelperMissing] = useState(false)
+  const [helperMissingDev, setHelperMissingDev] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [localInstalled, setLocalInstalled] = useState<Record<string, boolean>>(() => ({ ...persistedInstalled }))
@@ -111,6 +112,7 @@ export default function WorkshopList(props: {
     setOffline(false)
     setArchUnsupported(false)
     setHelperMissing(false)
+    setHelperMissingDev(false)
     setLoadFailed(false)
     // Do not wipe localInstalled/localUnsubscribed here — they are optimistic
     // overrides that must survive refresh() after subscribe/unsubscribe. Only
@@ -122,8 +124,13 @@ export default function WorkshopList(props: {
       if (!status?.ok || !status.value?.available) {
         if (!cancelledRef.current) {
           setHasMore(false)
-          if (!status?.ok && status?.fatiaoCode === 'E_STEAM_HELPER_MISSING') {
+          if (
+            !status?.ok &&
+            (status?.fatiaoCode === 'E_STEAM_HELPER_MISSING' ||
+              status?.fatiaoCode === 'E_STEAM_HELPER_MISSING_DEV')
+          ) {
             setHelperMissing(true)
+            setHelperMissingDev(status.fatiaoCode === 'E_STEAM_HELPER_MISSING_DEV')
           } else if (
             !status?.ok &&
             (status?.fatiaoCode === 'E_STEAM_HELPER_CRASHED' ||
@@ -360,7 +367,9 @@ export default function WorkshopList(props: {
             t(
               locale,
               helperMissing
-                ? 'workshop.helperMissing'
+                ? helperMissingDev
+                  ? 'workshop.helperMissingDev'
+                  : 'workshop.helperMissing'
                 : archUnsupported
                   ? 'workshop.archUnsupported'
                   : 'workshop.steamOffline',

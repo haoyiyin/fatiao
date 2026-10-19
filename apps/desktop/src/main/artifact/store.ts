@@ -433,10 +433,7 @@ function saveDoc(doc: ArtifactDocumentType): void {
   const dir = artifactsDir()
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
   const fp = docPath(doc.id)
-  const tmp = `${fp}.tmp`
-  // tmp-then-rename for crash safety
-  writeFileSync(tmp, JSON.stringify(doc, null, 2), 'utf-8')
-  renameSync(tmp, fp)
+  writeFileAtomicSync(fp, JSON.stringify(doc, null, 2))
 }
 
 // ── Public API ──

@@ -107,6 +107,20 @@ return (ctx) => {
     return table[suffix] !== undefined ? table[suffix] : STRINGS.en[suffix] !== undefined ? STRINGS.en[suffix] : suffix
   }
 
+  // The shell owns the nav label. Prefer the host's localized `nav.tavern`
+  // (i18n.ts carries all nine languages); fall back to the pack copy when an
+  // older host does not know the key.
+  const navLabel = () => {
+    let v
+    try {
+      v = typeof t === 'function' ? t('nav.tavern') : undefined
+    } catch {
+      v = undefined
+    }
+    if (typeof v === 'string' && v !== '' && v !== 'nav.tavern') return v
+    return tk('nav.title')
+  }
+
   const call = (method, args) => {
     if (!host || typeof host.call !== 'function') {
       return Promise.reject(new Error('ctx.host.call is unavailable'))
@@ -363,7 +377,7 @@ return (ctx) => {
         className: 'ft-nav-item' + (active ? ' active' : ''),
         role: 'button',
         tabIndex: 0,
-        title: tk('nav.title'),
+        title: navLabel(),
         onClick: open,
         onKeyDown: (e) => {
           if (e.key === 'Enter' || e.key === ' ') open()
@@ -380,7 +394,7 @@ return (ctx) => {
           }),
         ),
       ),
-      collapsed ? null : h('span', { className: 'ft-nav-label' }, tk('nav.title')),
+      collapsed ? null : h('span', { className: 'ft-nav-label' }, navLabel()),
     )
   }
 

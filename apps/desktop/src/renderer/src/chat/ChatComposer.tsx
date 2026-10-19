@@ -37,8 +37,10 @@ import { warmupOnce } from './composerWarmup'
 import { withAddModelRow, isAddModelValue } from './composerModelOptions'
 import { uploadErrorText, UPLOAD_TOAST_DURATION_S } from './toast'
 import { openSettingsModelPage } from '../layout/settingsNav'
+import { collectDroppedFiles } from './composerDrop'
 
 export const ATTACHMENT_MAX = 10
+export const MAX_MESSAGE_CHARS = 100_000
 
 /** Unsent composer body, per session. Survives ChatComposer remount on session switch. */
 type ComposerStash = { text: string; attachments: Attachment[] }
@@ -210,6 +212,7 @@ export default function ChatComposer({
   const textRef = useRef('')
   const [hasText, setHasText] = useState(false)
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
+  const [draggingFiles, setDraggingFiles] = useState(false)
   const attachmentsRef = useRef<Attachment[]>([])
   // `clear()` (called on send) also fires onAttachmentsChange([]): dropping the
   // staged copies then would delete files the message is about to need, because
@@ -552,12 +555,17 @@ export default function ChatComposer({
   }, [store.activeSessionId, handleUploadUnlocked])
 
   const send = useCallback(() => {
-    const trimmed = textRef.current.trim()
+    const originalDraft = textRef.current
+    const trimmed = originalDraft.trim()
     // single source of truth: DOM chips — user × on chip must exclude it even if state still holds it
     // undefined = input not mounted yet → fallback to state; [] = mounted but empty/deleted → respect it
     const domAtts = chipInputRef.current?.getAttachments()
     const atts: Attachment[] = domAtts !== undefined ? domAtts : pendingAttachments
     if ((!isSendableText(textRef.current) && atts.length === 0) || !store.activeSessionId) return
+    if (textRef.current.length > MAX_MESSAGE_CHARS) {
+      msg.warning(t(locale, 'composer.tooLong'))
+      return
+    }
     if (atts.length > ATTACHMENT_MAX) {
       msg.warning(t(locale, 'composer.attachLimit'))
       return
@@ -588,12 +596,8 @@ export default function ChatComposer({
     clearingForSendRef.current = true
     chipInputRef.current?.clear()
     clearingForSendRef.current = false
-    submittedRef.current = {
-      sessionId: store.activeSessionId,
-      text: trimmed,
-      revision: editRevisionRef.current,
-      attachmentIds: new Set(atts.map((a) => a.id)),
-    }
+    const submittedRevision = editRevisionRef.current
+    submittedRef.current = { sessionId: store.activeSessionId, text: trimmed, revision: submittedRevision, attachmentIds: new Set(atts.map((a) => a.id)) }
     // Optimistic: onSend Promise resolves only after full agent run (minutes) — clear chips now, rollback on queue-full
     // 乐观清空附件：onSend 直到整轮 run 结束才 resolve，不能等 then 再清，否则 chip 长时间挂着
     if (atts.length > 0) setPendingAttachments((prev) => prev.filter((p) => !atts.some((s) => s.id === p.id)))
@@ -611,7 +615,23 @@ export default function ChatComposer({
         { modelOverride: mo, permissionMode: { approvals: permissionModeRef.current.approvals }, projectPath: activeSession?.projectPath ?? null },
         atts,
       ),
-    ).catch(() => { /* send already left the box; no restore, no toast */ })
+    ).then((ok) => {
+      if (ok !== false) return
+      // Restore only if user has not started a newer draft since submit.
+      if (textRef.current || editRevisionRef.current !== submittedRevision) return
+      chipInputRef.current?.setText(originalDraft)
+      persistDraft(originalDraft, atts)
+      setPendingAttachments(atts)
+      for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
+      msg.error(t(locale, 'composer.sendRejected'))
+    }).catch(() => {
+      if (textRef.current || editRevisionRef.current !== submittedRevision) return
+      chipInputRef.current?.setText(originalDraft)
+      persistDraft(originalDraft, atts)
+      setPendingAttachments(atts)
+      for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
+      msg.error(t(locale, 'composer.sendRejected'))
+    })
   }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments, activeSession, persistDraft])
 
   useEffect(() => {
@@ -647,6 +667,56 @@ export default function ChatComposer({
   }, [store.activeSessionId, onStop, persistDraft])
 
   const modelTaken = useSlotHasOccupant('conversation.input.model')
+
+  const handleDrop = useCallback(async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    setDraggingFiles(false)
+    const sid = store.activeSessionId
+    if (!sid) {
+      msg.warning(t(locale, 'composer.needTask'))
+      return
+    }
+    if (isAttachInFlight(sid)) return
+    await withAttachLock(sid, async () => {
+      const currentCount = chipInputRef.current?.getAttachments()?.length ?? attachmentsRef.current.length
+      const remaining = Math.max(0, ATTACHMENT_MAX - currentCount)
+      const dropped = collectDroppedFiles(e.dataTransfer, remaining)
+      if (dropped.rejectedOversize.length) {
+        for (const file of dropped.rejectedOversize) {
+          msg.warning(uploadErrorText(locale, {
+            fatiaoCode: 'E_UPLOAD_OVERSIZE',
+            vars: { name: file.name, limit: '50MB' },
+          }), UPLOAD_TOAST_DURATION_S)
+        }
+      }
+      if (dropped.rejectedCount || (remaining === 0 && e.dataTransfer.files.length)) {
+        msg.warning(t(locale, 'composer.attachLimit'))
+      }
+      if (!dropped.accepted.length) return
+      try {
+        const files = await Promise.all(dropped.accepted.map(async (file) => ({
+          name: file.name,
+          bytes: new Uint8Array(await file.arrayBuffer()),
+        })))
+        const result = await window.api.sessionIngestFiles({ sessionId: sid, files }) as {
+          ok: boolean; value?: { name: string; relPath: string; size: number; artifactId?: string }[]
+          warnings?: string[]; message?: string; fatiaoCode?: string; vars?: Record<string, string | number>
+        }
+        if (!result.ok) {
+          msg.error(uploadErrorText(locale, result), UPLOAD_TOAST_DURATION_S)
+          return
+        }
+        if (result.warnings?.length) msg.warning(result.warnings.join('；'), UPLOAD_TOAST_DURATION_S)
+        const atts = (result.value ?? []).map((file) => ({ id: crypto.randomUUID(), ...file }) as Attachment)
+        if (atts.length) {
+          setPendingAttachments((prev) => [...prev, ...atts])
+          for (const attachment of atts) { try { chipInputRef.current?.insertAttachment(attachment) } catch {} }
+        }
+      } catch (error) {
+        msg.error(error instanceof Error ? error.message : t(locale, 'chat.failed'), UPLOAD_TOAST_DURATION_S)
+      }
+    })
+  }, [store.activeSessionId, locale, msg])
 
   // Warmup the agent sandbox on focus or first printable key while empty.
   // Silent, throttled once-per-sessionId, fire-and-forget.
@@ -780,7 +850,16 @@ export default function ChatComposer({
   )
 
   return (
-    <div className="ft-composer" onFocus={warmup} onKeyDown={handleComposerKeyDown}>
+    <div
+      className={`ft-composer${draggingFiles ? ' ft-composer-dragging' : ''}`}
+      style={draggingFiles ? { outline: '2px dashed currentColor', outlineOffset: -4 } : undefined}
+      onFocus={warmup}
+      onKeyDown={handleComposerKeyDown}
+      onDragEnter={(e) => { e.preventDefault(); if (e.dataTransfer.types.includes('Files')) setDraggingFiles(true) }}
+      onDragOver={(e) => { e.preventDefault(); if (e.dataTransfer.types.includes('Files')) { e.dataTransfer.dropEffect = 'copy'; setDraggingFiles(true) } }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDraggingFiles(false) }}
+      onDrop={(e) => { void handleDrop(e) }}
+    >
       {messageQueue && messageQueue.length > 0 && onQueueUpdate && onQueueCancel && (
         <QueueStrip
           items={messageQueue}

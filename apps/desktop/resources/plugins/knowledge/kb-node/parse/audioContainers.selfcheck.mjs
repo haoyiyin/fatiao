@@ -8,12 +8,13 @@
 //   1. pack-locality: the codec resolver lands inside <pack>/vendor and the host's
 //      node_modules holds none of the codec packages (no silent host fallback);
 //   2. a hidden codec / undecodable container raises E_KB_AUDIO_UNAVAILABLE naming
-//      the format + package — never empty text;
+//      the format + package — never empty text; a deliberately unsupported codec
+//      (.m4a) raises the permanent E_KB_AUDIO_UNSUPPORTED instead;
 //   3. every AUDIO_EXTENSIONS extension is either mapped to a permissive decoder or
 //      deliberately unsupported (.m4a: no permissive AAC/ALAC decoder exists);
 //   4. (when ffmpeg and the whisper payload are present) mp3 / flac / ogg decode
 //      and transcribe to the same normalised text as the source WAV, while .m4a
-//      raises E_KB_AUDIO_UNAVAILABLE (PI-BRIEF-6 dropped the GPL-2.0 decoder).
+//      raises E_KB_AUDIO_UNSUPPORTED (PI-BRIEF-6 dropped the GPL-2.0 decoder).
 //
 // Plain node, no framework. Assertions 1–3 always run; 4 SKIPs without ffmpeg.
 
@@ -106,22 +107,24 @@ const under = (p, root) => {
     const f = join(TMP, `hidden.${ext}`)
     writeFileSync(f, Buffer.from(ext === 'wav' ? 'RIFF' : 'x'))
     const want = codecSpecsForExt(ext)[0]
+    const expectCode = want ? KB_ERROR.KB_AUDIO_UNAVAILABLE : KB_ERROR.KB_AUDIO_UNSUPPORTED
     const label = want
       ? `hidden codec .${ext} throws E_KB_AUDIO_UNAVAILABLE naming ${want}`
-      : `unsupported .${ext} throws E_KB_AUDIO_UNAVAILABLE naming .${ext}`
+      : `unsupported .${ext} throws E_KB_AUDIO_UNSUPPORTED naming .${ext}`
     try {
       const r = await decodeContainerToMono(f, ext, emptyVendor)
       check(label, false, `returned ${JSON.stringify(r).slice(0, 80)}`)
     } catch (err) {
       const names = want ? String(err.message).includes(want) : String(err.message).includes(`.${ext}`)
-      const ok = err && err.code === KB_ERROR.KB_AUDIO_UNAVAILABLE && names
+      const ok = err && err.code === expectCode && names
       check(label, ok, `${err && err.code}: ${err && err.message}`)
     }
   }
 
   // A real vendor but garbage bytes: the decoder may throw or yield nothing — both
-  // must surface as E_KB_AUDIO_UNAVAILABLE, never an empty success.
-  for (const ext of ['mp3', 'm4a', 'flac', 'ogg']) {
+  // must surface as E_KB_AUDIO_UNAVAILABLE, never an empty success. `.m4a` is
+  // rejected by format before any bytes are read (permanent, not transient).
+  for (const ext of ['mp3', 'flac', 'ogg']) {
     const f = join(TMP, `garbage.${ext}`)
     writeFileSync(f, Buffer.from([0xff, 0xfb, 0x90, 0x00, 0x00, 0x11, 0x22, 0x33]))
     try {
@@ -189,11 +192,11 @@ if (!hasFfmpeg) {
     if (ext === 'm4a') {
       try {
         await parseFile(out)
-        check('.m4a raises E_KB_AUDIO_UNAVAILABLE (GPL-2.0 decoder removed)', false, 'returned text')
+        check('.m4a raises E_KB_AUDIO_UNSUPPORTED (GPL-2.0 decoder removed)', false, 'returned text')
       } catch (err) {
         check(
-          '.m4a raises E_KB_AUDIO_UNAVAILABLE (GPL-2.0 decoder removed)',
-          err && err.code === KB_ERROR.KB_AUDIO_UNAVAILABLE && /\.m4a/.test(String(err.message)),
+          '.m4a raises E_KB_AUDIO_UNSUPPORTED (GPL-2.0 decoder removed)',
+          err && err.code === KB_ERROR.KB_AUDIO_UNSUPPORTED && /\.m4a/.test(String(err.message)),
           `${err && err.code}: ${err && err.message}`,
         )
       }

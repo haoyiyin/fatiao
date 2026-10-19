@@ -3,12 +3,14 @@
     "title": "Windows操作",
     "desc": "桌面自动化工具：鼠标、键盘、视觉、窗口控制与提示音。",
     "riskTitle": "风险提示",
-    "riskBody": "键鼠注入、窗口写入、截屏读取与提示音，启用即生效；禁用即全部关闭；process.kill 永拒。"
+    "riskBody": "键鼠注入、窗口写入、截屏读取与提示音，启用即生效；禁用即全部关闭；process.kill 永拒。",
+    "config.windowsOnly": "此插件仅支持 Windows，其他系统不会注册任何工具。"
   },
   "en": {
     "title": "Windows Ops",
     "desc": "Desktop automation tools: mouse, keyboard, vision, window control and sound alerts.",
     "riskTitle": "Risk notice",
-    "riskBody": "Key/mouse injection, window writes, screenshot reads and sound alerts take effect once enabled; disabling switches them all off; process.kill is always denied."
+    "riskBody": "Key/mouse injection, window writes, screenshot reads and sound alerts take effect once enabled; disabling switches them all off; process.kill is always denied.",
+    "config.windowsOnly": "This plugin is Windows-only; no tools are registered on other platforms."
   }
 }

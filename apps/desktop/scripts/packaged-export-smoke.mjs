@@ -61,6 +61,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { assertPeMachine, readPeHeader } from './lib/packagingGates.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url)) // apps/desktop/scripts
 const DESKTOP = resolve(HERE, '..') // apps/desktop
@@ -155,6 +156,10 @@ if (!existsSync(asar)) missing.push(`resources/app.asar`)
 if (!officeLauncher) missing.push(`resources/office/bin/dsoffice[.cmd] (the bundled office engine launcher)`)
 if (missing.length) {
   fail(`packaged dir ${packagedDir} is incomplete — missing ${missing.join('; ')}`, 1)
+}
+if (resolvedTarget.startsWith('win32-')) {
+  const archProblems = assertPeMachine(readPeHeader(exe), resolvedTarget)
+  if (archProblems.length) fail(archProblems.join('; '), 1)
 }
 if (allowSkip && !exeRunnable()) {
   say(`SKIP (本平台跳过): ${exe} cannot be executed on this host (wrong platform/arch for ${resolvedTarget})`)

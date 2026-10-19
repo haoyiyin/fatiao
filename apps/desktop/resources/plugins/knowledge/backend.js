@@ -85,6 +85,7 @@ const E = {
   KB_WORKER_CRASHED: 'E_KB_WORKER_CRASHED',
   KB_EMBED_SELFTEST: 'E_KB_EMBED_SELFTEST',
   KB_INGEST_FAILED: 'E_KB_INGEST_FAILED',
+  KB_AUDIO_UNSUPPORTED: 'E_KB_AUDIO_UNSUPPORTED',
 }
 const PLUGIN_DISABLED_ZH = '该能力所属出厂插件已关闭。'
 
@@ -211,8 +212,8 @@ async function ensureRuntime() {
   return null
 }
 
-function kbEnsureRuntime() {
-  const rt = runtime()
+async function kbEnsureRuntime() {
+  const rt = await ensureRuntime()
   if (!rt) throw new Error('Knowledge base dataRoot not initialized')
   return rt
 }
@@ -242,26 +243,26 @@ async function kbList() {
 async function kbCreate(name) {
   const trimmed = kbSanitizeName(name)
   if (!trimmed) throw new Error('知识库名称不能为空')
-  const rt = kbEnsureRuntime()
+  const rt = await kbEnsureRuntime()
   if ((await rt.list()).some((kb) => kb.name === trimmed)) throw kbErr('知识库名称已存在', E.KB_DUPLICATE_NAME)
   return rt.create(trimmed)
 }
 async function kbRename(id, name) {
   const trimmed = kbSanitizeName(name)
   if (!trimmed) throw new Error('知识库名称不能为空')
-  const rt = kbEnsureRuntime()
+  const rt = await kbEnsureRuntime()
   const kb = await rt.get(id)
   if (!kb) throw kbErr('知识库不存在', E.KB_NOT_FOUND)
   if ((await rt.list()).some((k) => k.id !== id && k.name === trimmed)) throw kbErr('知识库名称已存在', E.KB_DUPLICATE_NAME)
   return rt.rename(id, trimmed)
 }
 async function kbRemove(id) {
-  const rt = kbEnsureRuntime()
+  const rt = await kbEnsureRuntime()
   await rt.cancelKb(id)
   return rt.remove(id)
 }
 async function kbRemoveFile(kbId, fileId) {
-  const rt = kbEnsureRuntime()
+  const rt = await kbEnsureRuntime()
   return !!await rt.removeFile(kbId, fileId)
 }
 async function kbIsIngested(kbId) {
@@ -322,7 +323,7 @@ const KB_STATUS_ANSWER_BUDGET_MS = 800
 // A deterministic config failure cannot succeed until the user edits the config, so
 // retrying it just burns a child process per poll. Retry everything else (native
 // runtime missing, a transient model-load failure, a dead child).
-const KB_PERMANENT_FAILURE_CODES = new Set(['E_KB_EMBED_CLOUD'])
+const KB_PERMANENT_FAILURE_CODES = new Set(['E_KB_EMBED_CLOUD', 'E_KB_AUDIO_UNSUPPORTED'])
 let _kbRetryLastAt = 0
 let _kbRetryInFlight = false
 
@@ -843,6 +844,7 @@ function userFacingKbError(body, fallback) {
   if (code === 'E_KB_OCR_EMPTY') return '图片中没有识别到文字'
   if (code === 'E_KB_PDF_NO_TEXT') return '这份 PDF 是扫描件（没有文字层），当前版本还无法识别其中的文字；请上传可复制的 PDF 或图片'
   if (code === 'E_KB_AUDIO_UNAVAILABLE') return '这段音频暂时无法识别'
+  if (code === E.KB_AUDIO_UNSUPPORTED) return '暂不支持该音频编码（AAC/M4A），请转成 WAV/MP3 后再导入。'
   if (code === 'E_KB_EMBED_CLOUD') return '云端入库失败，请检查接口地址和密钥'
   if (code === E.KB_NEEDS_REIMPORT) return '该知识库需要重新导入'
   // Regex fallback only when no stable code: classify by code first. The
@@ -851,6 +853,7 @@ function userFacingKbError(body, fallback) {
   // not render as an image error).
   if (!code) {
     if (/E_KB_TESSERACT_FAILED|tesseract/i.test(String(raw))) return '这张图片暂时无法识别'
+    if (/E_KB_AUDIO_UNSUPPORTED/i.test(String(raw))) return '暂不支持该音频编码（AAC/M4A），请转成 WAV/MP3 后再导入。'
     if (/whisper|transcrib|E_KB_AUDIO/i.test(String(raw))) return '这段音频暂时无法识别'
     if (/E_KB_EMBED_CLOUD|云端|embeddings/i.test(String(raw))) return '云端入库失败，请检查接口地址和密钥'
   }

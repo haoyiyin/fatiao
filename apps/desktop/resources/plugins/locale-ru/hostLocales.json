@@ -398,6 +398,10 @@
     "hero.heatmap.stat.active": "Активных дней",
     "hero.heatmap.stat.streak": "Текущая серия",
     "hero.heatmap.stat.longest": "Самая длинная серия",
-    "hero.heatmap.dayOne": "{date} · 1 задача"
+    "hero.heatmap.dayOne": "{date} · 1 задача",
+    "workshop.helperMissingDev": "Для работы Маркета требуется установленная версия приложения.",
+    "composer.tooLong": "Сообщение слишком длинное (лимит — 100 000 символов). Разделите его перед отправкой.",
+    "sandbox.fallbackNotice": "Не удалось настроить песочницу — приложение работает в обычном режиме; инструменты доступны.",
+    "nav.tavern": "Таверна"
   }
 }

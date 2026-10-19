@@ -398,6 +398,10 @@
     "hero.heatmap.stat.active": "アクティブ日数",
     "hero.heatmap.stat.streak": "現在の連続",
     "hero.heatmap.stat.longest": "最長連続",
-    "hero.heatmap.dayOne": "{date} · 1 件のタスク"
+    "hero.heatmap.dayOne": "{date} · 1 件のタスク",
+    "workshop.helperMissingDev": "マーケットを利用するには、インストール版アプリが必要です。",
+    "composer.tooLong": "メッセージが長すぎます（上限 100,000 文字）。分割して送信してください。",
+    "sandbox.fallbackNotice": "サンドボックスの権限設定に失敗したため、通常モードで実行します。ツールは引き続き使用できます。",
+    "nav.tavern": "タバーン"
   }
 }

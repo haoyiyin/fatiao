@@ -15,7 +15,7 @@
 // capabilityEnabled(dataRoot,'memory') gate is reimplemented below over node:fs.
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 
 // Host require port (S2b). Captured at register() time from bridge.require so
 // lib imports resolve from the HOST app root (packaged packs have no node_modules
@@ -89,6 +89,15 @@ let initError = null
 const INDEX_READY_BUDGET_MS = 20_000
 let indexReady = null
 
+export function mapNativeLoadError(message) {
+  const text = String(message)
+  if (/os error 126|ERR_DLOPEN_FAILED/i.test(text)) {
+    const platform = process.platform === 'win32' ? 'win32-x64' : `${process.platform}-${process.arch}`
+    return `本地搜索的原生组件加载失败（缺 vcruntime140.dll / VC++ 运行库）。请确认 resources/plugins/knowledge/vendor/msvc/${platform}/ 已正确部署。原始错误：${text}`
+  }
+  return text
+}
+
 function ensureIndexReady(finder) {
   if (!indexReady) {
     indexReady = (async () => {
@@ -135,8 +144,28 @@ async function getFinder() {
 
 // ── file.search ──
 
+/**
+ * A caller-supplied `path` filter is resolved against the indexed data root.
+ * A missing path used to fall through to an empty result set (`total:0`), which
+ * is indistinguishable from a valid path with no matches. Return an actionable
+ * error naming the path; a valid path keeps the normal empty-result behaviour.
+ */
+export function searchPathError(rawPath) {
+  if (typeof rawPath !== 'string' || rawPath.trim() === '') return ''
+  const root = dataRoot()
+  const abs = isAbsolute(rawPath) ? rawPath : join(root, rawPath)
+  return existsSync(abs) ? '' : `路径不存在: ${rawPath}`
+}
+
 async function fileSearch(args) {
-  const finder = await getFinder()
+  const pathError = searchPathError(args.path)
+  if (pathError) return { ok: false, message: pathError }
+  let finder
+  try {
+    finder = await getFinder()
+  } catch (e) {
+    return { ok: false, message: mapNativeLoadError(e instanceof Error ? e.message : e) }
+  }
   await ensureIndexReady(finder)
   const r = await finder.fileSearch(args.query, { pageSize: args.limit ?? 20 })
   if (!r.ok) return { ok: false, message: `搜索失败: ${String(r.error).slice(0, 200)}` }
@@ -155,7 +184,14 @@ async function fileSearch(args) {
 // ── file.grep ──
 
 async function fileGrep(args) {
-  const finder = await getFinder()
+  const pathError = searchPathError(args.path)
+  if (pathError) return { ok: false, message: pathError }
+  let finder
+  try {
+    finder = await getFinder()
+  } catch (e) {
+    return { ok: false, message: mapNativeLoadError(e instanceof Error ? e.message : e) }
+  }
   await ensureIndexReady(finder)
   const r = await finder.grep(args.query, {
     mode: args.regex ? 'regex' : 'plain',

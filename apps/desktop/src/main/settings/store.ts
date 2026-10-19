@@ -1,5 +1,5 @@
 import { join } from 'path'
-import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, renameSync, statSync } from 'fs'
+import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, renameSync, unlinkSync, statSync } from 'fs'
 import { z } from 'zod'
 
 // ── Schema ──
@@ -93,11 +93,36 @@ function loadFromDisk(): MainSettings {
   }
 }
 
-/** crash-atomic: tmp + renameSync (same dir, pid suffix) */
-function atomicWriteFileSync(target: string, data: string): void {
-  const tmp = `${target}.tmp-${process.pid}`
+/** crash-atomic: unique same-dir tmp + bounded retry for Windows reader locks. */
+let atomicWriteCounter = 0
+const RENAME_BACKOFF_MS = [5, 10, 20, 40]
+
+export function atomicWriteFileSync(
+  target: string,
+  data: string,
+  deps: { rename?: typeof renameSync; unlink?: typeof unlinkSync; sleep?: (ms: number) => void } = {},
+): void {
+  const tmp = `${target}.tmp-${process.pid}-${++atomicWriteCounter}`
+  const commit = deps.rename ?? renameSync
+  const remove = deps.unlink ?? unlinkSync
   writeFileSync(tmp, data, 'utf-8')
-  renameSync(tmp, target)
+  try {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        commit(tmp, target)
+        return
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        const delay = RENAME_BACKOFF_MS[attempt]
+        if ((code !== 'EPERM' && code !== 'EBUSY') || delay === undefined) throw error
+        if (deps.sleep) deps.sleep(delay)
+        else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay)
+      }
+    }
+  } catch (error) {
+    try { remove(tmp) } catch { /* best-effort cleanup */ }
+    throw error
+  }
 }
 
 function saveToDisk(settings: MainSettings): void {

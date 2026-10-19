@@ -24,6 +24,25 @@ const { Text } = Typography
 
 import { acceptRenameTitle, buildTitleUiEventPayload } from './sessionRename'
 
+type DeleteConfirmEvent =
+  | { type: 'open'; sessionId: string }
+  | { type: 'close'; sessionId: string }
+  | { type: 'select'; sessionId: string }
+  | { type: 'active-change'; sessionId: string | null }
+  | { type: 'delete-start' }
+  | { type: 'delete-finished' }
+
+export function nextDeleteConfirmId(current: string | null, event: DeleteConfirmEvent): string | null {
+  switch (event.type) {
+    case 'open': return event.sessionId
+    case 'close': return current === event.sessionId ? null : current
+    case 'select': return null
+    case 'active-change': return null
+    case 'delete-start':
+    case 'delete-finished': return null
+  }
+}
+
 interface LeftSidebarProps {
   collapsed: boolean
   mainView: 'chat' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin'
@@ -126,6 +145,10 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
   // current title. Enter commits, blur commits, Escape cancels.
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
+  useEffect(() => {
+    setDeleteConfirmId((current) => nextDeleteConfirmId(current, { type: 'active-change', sessionId: store.activeSessionId }))
+  }, [store.activeSessionId])
   const sessionFocusTimer = useRef<number | null>(null)
 
   const clearSessionFocusTimer = () => {
@@ -189,6 +212,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
   }
 
   const handleDeleteSession = async (sessionId: string) => {
+    setDeleteConfirmId((current) => nextDeleteConfirmId(current, { type: 'delete-start' }))
     const target = store.sessions.find((s) => s.id === sessionId)
     if (target?.running) {
       message.error(t(locale, 'nav.err.running'))
@@ -376,6 +400,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
                   onClick={() => {
                     dispatch({ type: 'session/select', sessionId: s.id })
                     onMainViewChange('chat')
+                    setDeleteConfirmId((current) => nextDeleteConfirmId(current, { type: 'select', sessionId: s.id }))
                     // Row state owns focus suppression; do not schedule a retry
                     // that can outlive this click and steal rename input focus.
                     if (renamingId === s.id) return
@@ -434,6 +459,10 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
                     </span>
                   ) : (
                     <Popconfirm
+                      open={deleteConfirmId === s.id}
+                      onOpenChange={(open) => {
+                        setDeleteConfirmId((current) => nextDeleteConfirmId(current, { type: open ? 'open' : 'close', sessionId: s.id }))
+                      }}
                       title={t(locale, 'common.deleteConfirm')}
                       okText={t(locale, 'common.delete')}
                       cancelText={t(locale, 'common.cancel')}

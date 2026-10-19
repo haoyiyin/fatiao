@@ -398,6 +398,10 @@
     "hero.heatmap.stat.active": "활동 일수",
     "hero.heatmap.stat.streak": "현재 연속",
     "hero.heatmap.stat.longest": "최장 연속",
-    "hero.heatmap.dayOne": "{date} · 작업 1개"
+    "hero.heatmap.dayOne": "{date} · 작업 1개",
+    "workshop.helperMissingDev": "마켓을 사용하려면 설치된 앱이 필요합니다.",
+    "composer.tooLong": "메시지가 너무 깁니다(최대 100,000자). 나누어 보내세요.",
+    "sandbox.fallbackNotice": "샌드박스 권한 설정에 실패하여 일반 모드로 실행합니다. 도구는 계속 사용할 수 있습니다.",
+    "nav.tavern": "선술집"
   }
 }

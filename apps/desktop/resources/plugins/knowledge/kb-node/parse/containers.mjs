@@ -12,7 +12,8 @@
 //   ogg  -> stb-vorbis        (wrapper Apache-2.0; upstream stb_vorbis MIT / public domain)
 //   wav  -> @audio/decode-wav (MIT) — not on the product path: parseWav handles WAV
 //   m4a  -> intentionally unsupported: AAC has no permissive decoder, so the
-//           whole format raises E_KB_AUDIO_UNAVAILABLE naming `.m4a`.
+//           whole format raises E_KB_AUDIO_UNSUPPORTED naming `.m4a` (a
+//           permanent, actionable format rejection, not a transient failure).
 //   (The `.ogg` Opus fallback was dropped: the only demux+decode route needed
 //    the LGPL codec-parser. Opus-in-Ogg now fails with E_KB_AUDIO_UNAVAILABLE.)
 //
@@ -40,8 +41,9 @@ export const CODEC_BY_EXT = Object.freeze({
 
 /**
  * Extensions the agent must still recognise as audio, but which have no
- * permissively-licensed decoder. They raise E_KB_AUDIO_UNAVAILABLE naming the
- * format rather than silently failing or shipping copyleft bytes.
+ * permissively-licensed decoder. They raise E_KB_AUDIO_UNSUPPORTED naming the
+ * format (permanent + actionable) rather than a transient decode failure or a
+ * silent empty result, and never ship copyleft bytes.
  */
 export const UNSUPPORTED_EXT = Object.freeze({
   m4a: 'AAC',
@@ -257,8 +259,9 @@ async function loadDecoder(req, spec, ext) {
 
 /**
  * Decode a compressed audio container to `{ pcm, sampleRate }` (mono float32).
- * Throws E_KB_AUDIO_UNAVAILABLE (naming the format + codec package) for a missing
- * codec, an undecodable container, or a decoder that yields no samples — never a
+ * An intentionally unsupported codec/container raises E_KB_AUDIO_UNSUPPORTED;
+ * a missing codec, an undecodable container, or a decoder that yields no samples
+ * raises E_KB_AUDIO_UNAVAILABLE (naming the format + codec package) — never a
  * silent empty result.
  *
  * @param {string} absPath
@@ -269,14 +272,17 @@ async function loadDecoder(req, spec, ext) {
 export async function decodeContainerToMono(absPath, ext, vendorDir) {
   if (UNSUPPORTED_EXT[ext]) {
     throw kbError(
-      KB_ERROR.KB_AUDIO_UNAVAILABLE,
-      `audio: .${ext} (${UNSUPPORTED_EXT[ext]}) is not decodable — no permissively-licensed decoder is bundled`,
+      KB_ERROR.KB_AUDIO_UNSUPPORTED,
+      `audio: .${ext} (${UNSUPPORTED_EXT[ext]}) is not supported — convert it to WAV/MP3 and import again`,
     )
   }
   const primary = CODEC_BY_EXT[ext]
   const specs = primary ? [primary] : []
   if (!specs.length) {
-    throw kbError(KB_ERROR.KB_AUDIO_UNAVAILABLE, `audio: no vendored decoder is mapped for .${ext}`)
+    throw kbError(
+      KB_ERROR.KB_AUDIO_UNSUPPORTED,
+      `audio: no decoder is available for .${ext} — convert it to WAV/MP3 and import again`,
+    )
   }
 
   const req = requireAt(vendorDir)

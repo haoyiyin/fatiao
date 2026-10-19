@@ -71,6 +71,21 @@ export function uniqueArtifactIds(ids: readonly (string | null | undefined)[] | 
   return out
 }
 /** Artifact ids this message renders as cards: attachments are the user-bubble cards, artifactIds the assistant ones. Differs by role on purpose; the other field is never a second card. */
+export function mergeArtifactIntoSessions<T extends { id: string; artifacts: Artifact[] }>(
+  sessions: T[], sessionId: string, artifact: Artifact,
+): T[] {
+  const index = sessions.findIndex((session) => session.id === sessionId)
+  if (index < 0) return sessions
+  const session = sessions[index]
+  const artifactIndex = session.artifacts.findIndex((item) => item.id === artifact.id)
+  const artifacts = session.artifacts.slice()
+  if (artifactIndex < 0) artifacts.push(artifact)
+  else artifacts[artifactIndex] = artifact
+  const next = sessions.slice()
+  next[index] = { ...session, artifacts }
+  return next
+}
+
 export function messageCardIds(m: Message | undefined | null): string[] {
   if((m as any)?.role === 'user'){
     const atts = ((m as any).attachments ?? []) as { artifactId?: string | null }[]

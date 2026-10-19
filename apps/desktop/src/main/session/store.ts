@@ -188,11 +188,29 @@ function loadIndex(): SessionIndex {
   }
 }
 
-/** crash-atomic: write tmp then renameSync (same dir, pid suffix avoids cross-process clash) */
+/** crash-atomic: unique same-dir tmp + bounded retry for Windows reader locks. */
+let atomicWriteCounter = 0
+const RENAME_BACKOFF_MS = [5, 10, 20, 40]
+
 function atomicWriteFileSync(target: string, data: string): void {
-  const tmp = `${target}.tmp-${process.pid}`
+  const tmp = `${target}.tmp-${process.pid}-${++atomicWriteCounter}`
   writeFileSync(tmp, data, 'utf-8')
-  renameSync(tmp, target)
+  try {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        renameSync(tmp, target)
+        return
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        const delay = RENAME_BACKOFF_MS[attempt]
+        if ((code !== 'EPERM' && code !== 'EBUSY') || delay === undefined) throw error
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay)
+      }
+    }
+  } catch (error) {
+    try { unlinkSync(tmp) } catch { /* best-effort cleanup */ }
+    throw error
+  }
 }
 
 function saveIndex(idx: SessionIndex): void {

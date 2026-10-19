@@ -1,7 +1,7 @@
 // Node-pure file ingest — no electron import so it can be unit-selfchecked (S5).
 // Lifted from sessionIpc's session:uploadFiles loop, minus the open-dialog part.
 import { basename, join } from 'node:path'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { importSessionCwdFile } from '../artifact/tools'
 import { ensureSessionDir } from './store'
 import {
@@ -148,6 +148,21 @@ export async function ingestSessionFiles(
       }
       const ext = dot > 0 ? name.slice(dot) : ''
       let finalName = name
+      // Same-name duplicate: a second attach of an identical file must not become
+      // `x_1.txt` (FA6-1). Compare name+size+bytes; only a genuinely different
+      // file with the same name falls through to the `_1` suffix.
+      const samePath = join(uploadsDir, name)
+      if (existsSync(samePath)) {
+        try {
+          const prev = readFileSync(samePath)
+          if (prev.length === f.bytes.length && prev.equals(Buffer.from(f.bytes))) {
+            warnings.push(`“${name}” 已添加，已跳过重复文件`)
+            continue
+          }
+        } catch {
+          /* unreadable previous copy — fall through to the suffix path */
+        }
+      }
       let n = 1
       while (existsSync(join(uploadsDir, finalName))) {
         finalName = `${stem}_${n}${ext}`

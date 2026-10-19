@@ -1017,6 +1017,21 @@ export function importPluginDir(
 
 // ── API ──
 
+// An empty leftover pack dir (no plugin.json, no files) is not a plugin: it is
+// a partial install/seed husk and must not render forever as 「清单无效」. Warn
+// once per slug per process. A dir with a BROKEN manifest is still listed as
+// invalid below so the user can repair/uninstall it.
+const warnedEmptyPackDirs = new Set<string>()
+
+function isEmptyPackHusk(pluginDir: string): boolean {
+  if (existsSync(join(pluginDir, 'plugin.json'))) return false
+  try {
+    return readdirSync(pluginDir).filter((n) => !n.startsWith('.')).length === 0
+  } catch {
+    return false
+  }
+}
+
 export function listPlugins(dataRoot: string): PluginRow[] {
   const root = pluginsRoot(dataRoot)
   if (!existsSync(root)) return []
@@ -1028,6 +1043,13 @@ export function listPlugins(dataRoot: string): PluginRow[] {
     try {
       pluginDir = resolveUnder(root, ent.name)
     } catch {
+      continue
+    }
+    if (isEmptyPackHusk(pluginDir)) {
+      if (!warnedEmptyPackDirs.has(ent.name)) {
+        warnedEmptyPackDirs.add(ent.name)
+        console.warn(`[pluginsStore] skip empty pack dir without plugin.json: ${ent.name}`)
+      }
       continue
     }
     const row = readPluginRow(pluginDir, ent.name, disabled)

@@ -3,7 +3,7 @@ import type { SessionAction, SessionsStore, Session, Message, Artifact, ModelOve
 import { loadSessions, saveSessions, loadSettings, migratePermissionMode } from './storage'
 import { isBackgroundSessionId } from './sessionCap'
 import { projectSessionView } from '@fatiao/shared'
-import { attachArtifactsHeuristic, uniqueArtifactIds } from './sessionHistory'
+import { attachArtifactsHeuristic, uniqueArtifactIds, mergeArtifactIntoSessions } from './sessionHistory'
 import { dedupeSessionRows } from './sessionAdopt'
 import { applyWorkspaceState, mergeWorkspaceMirror } from './workspaceMirror'
 import { t } from '../i18n/i18n'
@@ -527,6 +527,7 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           // Host-created artifacts without a matching uploaded attachment belong
           // to latest assistant message so MessageList renders their cards.
           if (!targetMsgId) targetMsgId = [...s.messages].reverse().find((m) => m.role === 'assistant')?.id
+          if (!targetMsgId) targetMsgId = [...s.messages].reverse().find((m) => m.role === 'user')?.id
         }
         let nextMessages = s.messages
         let didBind = false
@@ -586,7 +587,8 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           console.warn('[artifact/append] deduped duplicate artifact', a.sessionId, a.id)
           return s
         }
-        const nextArtifacts = isDuplicate ? s.artifacts : [...s.artifacts, a]
+        const mergedSession = mergeArtifactIntoSessions([s], a.sessionId, a)[0]
+        const nextArtifacts = mergedSession.artifacts
         const updatedAt = isDuplicate && !didBind && !didStash ? s.updatedAt : action.silent ? s.updatedAt : now
         // no-op guard: duplicate with no bind/stash already returned; otherwise if nothing changed, keep ref
         if (isDuplicate && nextMessages === s.messages && nextPending === s.pendingArtifactBinds) {
@@ -1278,7 +1280,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
       const id = p.artifactId ?? p.id
       if (!sid || !id || p.deleted) return
       const s = storeRef.current.sessions.find((x) => x.id === sid)
-      if (!s || s.artifacts.some((a) => a.id === id)) return
+      if (!s) return
       void (async () => {
         try {
           const res = (await window.api.artifactList({ sessionId: sid })) as
@@ -1289,7 +1291,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
             | Array<Record<string, unknown>>
             | undefined
           const hit = list?.find((a) => (a as { id?: string }).id === id) as never | undefined
-          if (hit) rawDispatch({ type: 'artifact/append', artifact: hit })
+          if (hit) rawDispatch({ type: 'artifact/append', artifact: hit, silent: true })
         } catch (err) {
           console.warn('[artifact:changed] refresh failed:', err)
         }

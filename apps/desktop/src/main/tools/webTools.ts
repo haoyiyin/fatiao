@@ -45,6 +45,7 @@ async function htmlToMarkdown(html: string, baseUrl: string): Promise<{ markdown
   const TurndownService = (await import('turndown')).default
 
   const { document } = parseHTML(html)
+  if (!document?.documentElement || !document.body) return { markdown: '', title: '' }
 
   const title = document.title || ''
 
@@ -62,6 +63,7 @@ async function htmlToMarkdown(html: string, baseUrl: string): Promise<{ markdown
 
   // Re-parse extracted content into a fresh document for turndown
   const { document: doc2 } = parseHTML(`<html><body>${content}</body></html>`)
+  if (!doc2?.body && !doc2?.documentElement) return { markdown: '', title }
 
   const td = new TurndownService({
     headingStyle: 'atx',
@@ -84,6 +86,7 @@ interface FetchResult {
   body: Buffer
   finalUrl: string
   contentType: string
+  statusText: string
 }
 
 type FetchError = { message: string; fatiaoCode: string }
@@ -173,6 +176,7 @@ async function fetchWithRedirects(
       return {
         ok: resp.ok,
         status: resp.status,
+        statusText: resp.statusText,
         body: Buffer.alloc(0),
         finalUrl: currentUrl.href,
         contentType,
@@ -201,6 +205,7 @@ async function fetchWithRedirects(
     return {
       ok: resp.ok,
       status: resp.status,
+      statusText: resp.statusText,
       body: Buffer.concat(chunks),
       finalUrl: currentUrl.href,
       contentType,
@@ -291,6 +296,21 @@ function sleep(ms: number): Promise<void> {
 
 // ── Anti-bot detection (triggers the browser fallback) ──
 
+export function classifyFetchBodyError(
+  status: number,
+  statusText: string,
+  markdown: string,
+  isChallenge = false,
+): { message: string; fatiaoCode: string } | null {
+  if (status >= 400 && !isChallenge) {
+    return { message: `HTTP ${status} ${statusText}`.trim(), fatiaoCode: FatiaoErrorCode.FETCH_NETWORK }
+  }
+  if (contentIsEmpty(markdown)) {
+    return { message: EMPTY_CONTENT_MESSAGE, fatiaoCode: FatiaoErrorCode.FETCH_EMPTY }
+  }
+  return null
+}
+
 export function looksBlocked(html: string, status: number): boolean {
   if (status === 403 || status === 429 || status >= 500) return true
   const lower = html.toLowerCase()
@@ -362,7 +382,13 @@ export const WEB_FETCH_TOOL: ToolDef = {
         }
       }
 
-      // 5. Convert HTML to Markdown
+      // 5. HTTP errors are not page content. Challenge fallback above stays first.
+      if (result.status >= 400) {
+        const error = classifyFetchBodyError(result.status, result.statusText, '', true)!
+        return { ok: false, message: error.message, fatiaoCode: error.fatiaoCode }
+      }
+
+      // 6. Convert successful HTML to Markdown
       const html = rawHtml
       const { markdown, title } = await htmlToMarkdown(html, result.finalUrl)
       if (contentIsEmpty(markdown)) return emptyBody(result.finalUrl)

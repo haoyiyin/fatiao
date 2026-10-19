@@ -398,6 +398,10 @@
     "hero.heatmap.stat.active": "活躍天數",
     "hero.heatmap.stat.streak": "目前連續",
     "hero.heatmap.stat.longest": "最長連續",
-    "hero.heatmap.dayOne": "{date} · 1 個任務"
+    "hero.heatmap.dayOne": "{date} · 1 個任務",
+    "workshop.helperMissingDev": "工坊需要使用已安裝的應用程式版本。",
+    "composer.tooLong": "訊息過長（上限 100,000 字元），請拆分後傳送。",
+    "sandbox.fallbackNotice": "沙箱權限設定失敗，已改用一般模式執行；工具仍可用。",
+    "nav.tavern": "酒館"
   }
 }

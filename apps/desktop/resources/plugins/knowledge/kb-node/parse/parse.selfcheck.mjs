@@ -277,9 +277,14 @@ writeFileSync(join(TMP, 'mail.msg'), Buffer.from([0xd0, 0xcf, 0x11, 0xe0]))
 writeFileSync(join(TMP, 'mystery.xyz'), 'hello')
 {
   await expectKbCode('unknown extension throws E_KB_UNSUPPORTED_FORMAT', () => parseFile(join(TMP, 'mystery.xyz')), KB_ERROR.KB_UNSUPPORTED_FORMAT)
-  for (const f of ['clip.mp3', 'sound.flac', 'sound.ogg', 'sound.m4a']) {
+  for (const f of ['clip.mp3', 'sound.flac', 'sound.ogg']) {
     await expectKbCode(`${f} throws E_KB_AUDIO_UNAVAILABLE`, () => parseFile(join(TMP, f)), KB_ERROR.KB_AUDIO_UNAVAILABLE)
   }
+  await expectKbCode(
+    'sound.m4a throws E_KB_AUDIO_UNSUPPORTED',
+    () => parseFile(join(TMP, 'sound.m4a')),
+    KB_ERROR.KB_AUDIO_UNSUPPORTED,
+  )
   for (const f of ['photo.jpg', 'photo.tiff', 'photo.webp']) {
     await expectKbCode(`${f} throws E_KB_TESSERACT_FAILED`, () => parseFile(join(TMP, f)), KB_ERROR.KB_TESSERACT_FAILED)
   }

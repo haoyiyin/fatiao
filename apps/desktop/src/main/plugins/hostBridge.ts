@@ -210,10 +210,17 @@ function makeHostRequire(slug: string): (id: string) => Promise<any> {
       return (mod.default ?? mod) as any
     }
     // require.resolve('electron') in the Electron main process returns the
-    // builtin marker 'electron' (not a path); importing the bare specifier
-    // resolves Electron's builtin. Any other non-absolute/bare resolution is
-    // handled the same way so we never feed pathToFileURL a bogus relative URL.
-    if (resolved === id || !isAbsolute(resolved)) {
+    // builtin marker 'electron' (not a path). Resolve BUILTINS through
+    // createRequire, NEVER through dynamic import: `import('electron')` from an
+    // ESM main-process chunk goes through the ESM loader's context-aware
+    // builtin path and kills the main process on macOS (SIGTRAP inside
+    // v8::ValueSerializer during the module request) — measured as the
+    // DeepSeek Web "登录" crash. Any other non-absolute/bare resolution keeps
+    // the import path so relative specifiers never reach pathToFileURL.
+    if (resolved === id) {
+      return req(id)
+    }
+    if (!isAbsolute(resolved)) {
       return import(id)
     }
     return import(pathToFileURL(resolved).href)

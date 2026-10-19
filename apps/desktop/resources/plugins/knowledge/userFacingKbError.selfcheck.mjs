@@ -147,6 +147,11 @@ check(
   userFacingKbError({ code: 'E_KB_AUDIO_UNAVAILABLE', error: 'x' }, 'y') === '这段音频暂时无法识别',
 )
 check(
+  'unsupported audio code -> permanent actionable string',
+  userFacingKbError({ code: 'E_KB_AUDIO_UNSUPPORTED', error: 'x' }, 'y') ===
+    '暂不支持该音频编码（AAC/M4A），请转成 WAV/MP3 后再导入。',
+)
+check(
   'cloud code -> cloud string',
   userFacingKbError({ code: 'E_KB_EMBED_CLOUD', error: 'x' }, 'y') ===
     '云端入库失败，请检查接口地址和密钥',

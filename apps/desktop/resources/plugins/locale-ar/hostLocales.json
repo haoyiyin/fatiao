@@ -398,6 +398,10 @@
     "hero.heatmap.stat.active": "أيام النشاط",
     "hero.heatmap.stat.streak": "السلسلة الحالية",
     "hero.heatmap.stat.longest": "أطول سلسلة",
-    "hero.heatmap.dayOne": "{date} · مهمة واحدة"
+    "hero.heatmap.dayOne": "{date} · مهمة واحدة",
+    "workshop.helperMissingDev": "يتطلب السوق إصدارًا مثبتًا من التطبيق.",
+    "composer.tooLong": "الرسالة طويلة جدًا (الحد 100,000 حرف) — يرجى تقسيمها.",
+    "sandbox.fallbackNotice": "فشل إعداد العزل (sandbox) على هذا الجهاز — يتم التشغيل في الوضع العادي؛ الأدوات ما زالت تعمل.",
+    "nav.tavern": "الحانة"
   }
 }

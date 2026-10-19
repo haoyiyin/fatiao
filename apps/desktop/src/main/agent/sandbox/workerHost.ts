@@ -1326,6 +1326,12 @@ function runOnEntry(
  * when the worker identity matches. JSONL loop forwards bridged tool_call to
  * handleHostToolCall. Workers die on dispose / exit / 8min idle.
  */
+export function sandboxUsable(results: Array<{ ok: boolean }>): boolean {
+  return results.length === 0 || results.every((result) => result.ok)
+}
+
+let lowIlFallbackNoticeSent = false
+
 export async function runSandboxedWorker(
   goal: string,
   opts: RunSandboxedWorkerOpts,
@@ -1395,6 +1401,27 @@ export async function runSandboxedWorker(
     transcriptDir = await ensureWorkerWritableTranscriptDir(dr, sessionId, sessionCwd)
   }
   mkdirSync(sessionCwd, { recursive: true })
+
+  if (process.platform === 'win32') {
+    const privateTmp = join(tmpdir(), `fatiao-sandbox-${runId}`)
+    mkdirSync(privateTmp, { recursive: true })
+    const sessionsRoot = join(dr, 'sessions')
+    for (const dir of [sessionCwd, transcriptDir, sessionsRoot, privateTmp]) mkdirSync(dir, { recursive: true })
+    const labels = await Promise.all([
+      ...[sessionCwd, transcriptDir, privateTmp].map(async (dir) => ({ dir, ok: await applyLowIntegrityLabel(dr, dir) })),
+      applyLowIntegrityLabel(dr, sessionsRoot, { recursive: false }).then((ok) => ({ dir: sessionsRoot, ok })),
+    ])
+    const failed = labels.filter((result) => !result.ok).map((result) => result.dir)
+    if (!sandboxUsable(labels)) {
+      appendDiag(dr, { phase: 'sandbox.fallback', reason: 'low-il-label-denied', runId, failed })
+      if (!lowIlFallbackNoticeSent) {
+        lowIlFallbackNoticeSent = true
+        onEvent({ sessionId, runId, kind: 'assistant_text', text: '', noticeKey: 'sandbox.fallbackNotice', ts: Date.now() })
+      }
+      const { runPiGoal } = await import('../piSession')
+      return runPiGoal(goal, { ...opts, dataRoot: dr })
+    }
+  }
 
   // 1c. Warmup pool (P0): the first Send should reuse a pooled worker, not
   // cold-spawn. Join any in-flight warmup for this sessionId — the caller's

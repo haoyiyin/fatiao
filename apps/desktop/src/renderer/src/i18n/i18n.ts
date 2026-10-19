@@ -47,6 +47,7 @@ export type MessageKey =
   | 'nav.session.rename'
   | 'nav.skills'
   | 'nav.settings'
+  | 'nav.tavern'
   | 'nav.sider.collapse'
   | 'nav.sider.expand'
   | 'nav.err.running'
@@ -63,6 +64,7 @@ export type MessageKey =
   | 'composer.attachLimit'
   | 'composer.attachTruncated'
   | 'composer.sendRejected'
+  | 'composer.tooLong'
   | 'composer.model'
   | 'composer.model.default'
   | 'composer.model.custom'
@@ -170,6 +172,7 @@ export type MessageKey =
   | 'chat.failed'
   | 'chat.unknownError'
   | 'chat.notice.modelSwitched'
+  | 'sandbox.fallbackNotice'
   | 'chat.err.E_NO_CREDENTIALS'
   | 'chat.err.E_MODEL_NOT_FOUND'
   | 'chat.err.E_NO_RESPONSE'
@@ -296,6 +299,7 @@ export type MessageKey =
   | 'workshop.archUnsupported'
   | 'workshop.uploadArchUnsupported'
   | 'workshop.helperMissing'
+  | 'workshop.helperMissingDev'
   | 'workshop.helperCrashed'
   | 'workshop.empty'
   | 'workshop.subscribe'
@@ -464,6 +468,7 @@ const zh: Record<MessageKey, string> = {
   'nav.session.rename': '重命名',
   'nav.skills': '技能',
   'nav.settings': '设置',
+  'nav.tavern': '酒馆',
   'nav.sider.collapse': '收起侧栏',
   'nav.sider.expand': '展开侧栏',
   'nav.err.running': '会话运行中，请先停止后再删除。',
@@ -480,6 +485,7 @@ const zh: Record<MessageKey, string> = {
   'composer.attachLimit': '附件最多 10 个',
   'composer.attachTruncated': '已达 10 个上限，本次只添加了 {n} 个',
   'composer.sendRejected': '发送失败，内容已保留（详见会话提示）',
+  'composer.tooLong': '消息过长（上限 100,000 字符），请拆分后发送。',
   'composer.model': '模型',
   'composer.model.default': '默认',
   'composer.model.custom': '{name}',
@@ -590,6 +596,7 @@ const zh: Record<MessageKey, string> = {
   // hold even the smallest request). No model name, no window, no jargon —
   // `MODEL_SWITCHED_NOTICE_KEY` in main emits the KEY, the renderer resolves it.
   'chat.notice.modelSwitched': '本轮内容较多，已自动改用另一个模型完成。',
+  'sandbox.fallbackNotice': '沙箱权限设置失败，已改用普通模式运行；工具仍可用。',
   'chat.err.E_NO_CREDENTIALS':
     '未配置模型密钥。请在「设置 → 模型」登录，或在「自定义模型」插件配置页填写密钥后重试。',
   'chat.err.E_MODEL_NOT_FOUND': '找不到所选模型。请在设置中检查模型配置，或换一个模型。',
@@ -724,6 +731,7 @@ const zh: Record<MessageKey, string> = {
     '创意工坊组件不可用。请重启应用；若持续出现请重新安装Fatiao。',
   'workshop.uploadArchUnsupported': '创意工坊组件不可用，无法上传。请重启应用后重试。',
   'workshop.helperMissing': '创意工坊组件缺失，请重新安装Fatiao。',
+  'workshop.helperMissingDev': '创意工坊需要安装版应用才能使用。',
   'workshop.helperCrashed': '创意工坊组件启动失败，请重启应用后重试。',
   'workshop.empty': '暂无市场内容',
   'workshop.subscribe': '订阅',
@@ -884,6 +892,7 @@ const en: Record<MessageKey, string> = {
   'nav.session.rename': 'Rename',
   'nav.skills': 'Skills',
   'nav.settings': 'Settings',
+  'nav.tavern': 'Tavern',
   'nav.sider.collapse': 'Collapse sidebar',
   'nav.sider.expand': 'Expand sidebar',
   'nav.err.running': 'The session is running. Stop it before deleting.',
@@ -900,6 +909,7 @@ const en: Record<MessageKey, string> = {
   'composer.attachLimit': 'Attachments are limited to 10',
   'composer.attachTruncated': 'Limit of 10 reached — only {n} added this time',
   'composer.sendRejected': 'Send failed — your message was kept (see the session notice)',
+  'composer.tooLong': 'Message too long (limit 100,000 characters) — please split it.',
   'composer.model': 'Model',
   'composer.model.default': 'Default',
   'composer.model.custom': '{name}',
@@ -1009,6 +1019,7 @@ const en: Record<MessageKey, string> = {
   // One neutral line after a silent model fallback. No model name, no window,
   // no jargon (see MODEL_SWITCHED_NOTICE_KEY in main).
   'chat.notice.modelSwitched': 'This turn had a lot of content, so it was completed with a different model.',
+  'sandbox.fallbackNotice': 'Sandbox setup failed on this machine — running in normal mode; tools still work.',
   'chat.err.E_NO_CREDENTIALS':
     'Model credentials not configured. Sign in under Settings → Model, or set the key on the Custom Models plugin page.',
   'chat.err.E_MODEL_NOT_FOUND': 'Selected model not found. Check model settings or pick another model.',
@@ -1141,6 +1152,7 @@ const en: Record<MessageKey, string> = {
   'workshop.uploadArchUnsupported':
     'Workshop support component is unavailable — upload failed. Restart the app and try again.',
   'workshop.helperMissing': 'Workshop support component is missing — please reinstall Fatiao.',
+  'workshop.helperMissingDev': 'The Workshop requires an installed build of the app.',
   'workshop.helperCrashed':
     'Workshop support component failed to start — restart the app and try again.',
   'workshop.empty': 'No Market items',
@@ -1293,6 +1305,24 @@ const en: Record<MessageKey, string> = {
 
 const overlay = new Map<string, Map<string, string>>()
 let localeVersion = 0
+
+// Tavern's nav label is owned by the HOST shell (the pack renders the label
+// through shell.nav.item), so every supported UI locale needs a value even
+// when the Tavern pack itself only ships zh/en or a locale pack's
+// hostLocales.json predates this key. These are the nine `nav.tavern` base
+// values; an overlay value from a locale pack still wins in t().
+const TAVERN_NAV_LABELS: Record<string, string> = {
+  zh: '酒馆',
+  en: 'Tavern',
+  ja: 'タバーン',
+  ko: '선술집',
+  ru: 'Таверна',
+  vi: 'Quán rượu',
+  ar: 'الحانة',
+  es: 'Taberna',
+  'zh-hant': '酒館',
+}
+
 const localeListeners = new Set<() => void>()
 
 function bumpLocales(): void {
@@ -1371,6 +1401,13 @@ export function t(
   const base = (locale === 'zh' ? zh : en) as Record<string, string>
   if (str === undefined && key in base) str = base[key]
   if (str === undefined) str = overlay.get('en')?.get(key)
+  // The en base dict is the fallback for every non-zh locale, so resolve the
+  // Tavern label from its per-locale map unless a pack overlay supplied it.
+  if (key === 'nav.tavern' && !overlay.get(locale)?.has(key)) {
+    const code = String(locale || '').toLowerCase()
+    const localized = TAVERN_NAV_LABELS[code] ?? TAVERN_NAV_LABELS[code.split('-')[0]]
+    if (localized) str = localized
+  }
   if (str === undefined) return key
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {

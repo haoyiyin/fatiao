@@ -398,6 +398,10 @@
     "hero.heatmap.stat.active": "Số ngày hoạt động",
     "hero.heatmap.stat.streak": "Chuỗi hiện tại",
     "hero.heatmap.stat.longest": "Chuỗi dài nhất",
-    "hero.heatmap.dayOne": "{date} · 1 tác vụ"
+    "hero.heatmap.dayOne": "{date} · 1 tác vụ",
+    "workshop.helperMissingDev": "Chợ cần phiên bản ứng dụng đã cài đặt.",
+    "composer.tooLong": "Tin nhắn quá dài (giới hạn 100.000 ký tự). Hãy chia nhỏ trước khi gửi.",
+    "sandbox.fallbackNotice": "Thiết lập sandbox thất bại trên máy này — đang chạy ở chế độ thường; các công cụ vẫn dùng được.",
+    "nav.tavern": "Quán rượu"
   }
 }

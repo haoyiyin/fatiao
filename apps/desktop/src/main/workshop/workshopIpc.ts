@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import { z } from 'zod'
 import { isTrustedSender } from '../agentIpc'
 import {
@@ -81,7 +81,10 @@ export function registerWorkshopIpc(dataRoot: string): void {
       try {
         const helperPaths = resolveSteamHelperPaths()
         if (helperPaths.reason) {
-          return failure(helperPaths.reason, E_STEAM_HELPER_MISSING)
+          return failure(
+            helperPaths.reason,
+            !app.isPackaged ? 'E_STEAM_HELPER_MISSING_DEV' : E_STEAM_HELPER_MISSING,
+          )
         }
         // Non-helper (x64 host / macOS / Linux). Retry a failed init first: the
         // attempt at startup can lose a race against the Steam client starting,

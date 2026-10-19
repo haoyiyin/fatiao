@@ -480,13 +480,28 @@ export function seedBundledPlugins(dataRoot: string): void {
     if (slug === 'windows' || slug === 'desktop-pet' || slug === 'tavern') continue
     if (tombstoneSet.has(slug)) continue
     const src = join(seedRoot, slug)
+    // Never create a dest dir for a bundled entry that has no manifest: a
+    // partial/unreadable package used to leave an empty `<slug>/` that then
+    // listed forever as 「清单无效」.
+    if (!existsSync(join(src, 'plugin.json'))) continue
     const dest = join(pluginsRoot(dataRoot), slug)
     // A dir taken over from a renamed legacy slug still needs its body
     // refreshed from the bundled copy (copyTreeFiltered keeps the user's
     // root config.json). Everything else keeps the first-install-only rule.
     if (existsSync(join(dest, 'plugin.json')) && !migrated.has(slug)) continue
     mkdirSync(dest, { recursive: true })
-    copyTreeFiltered(src, dest)
+    try {
+      copyTreeFiltered(src, dest)
+    } finally {
+      // A copy that produced no files (unreadable/short package) used to leave
+      // an empty `<slug>/` behind, which then listed forever as 「清单无效」.
+      // Remove only a truly empty destination; a partial copy stays visible.
+      try {
+        if (!existsSync(join(dest, 'plugin.json')) && readdirSync(dest).length === 0) rmdirSync(dest)
+      } catch {
+        /* best-effort */
+      }
+    }
   }
 }
 

@@ -98,14 +98,16 @@ export function resolveSteamHelperPaths(opts: ResolveHelperOpts = {}): SteamHelp
   const dllOk = existsSync(join(electronDir, 'steam_api64.dll'))
   const appidOk = existsSync(join(electronDir, 'steam_appid.txt'))
 
-  if (mode === 'packaged' && (!existsSync(electronExe) || !helperScript)) {
+  if ((mode === 'packaged' || mode === 'dev') && (!existsSync(electronExe) || !helperScript)) {
     return {
       mode: 'unsupported',
       helperScript,
       electronExe: existsSync(electronExe) ? electronExe : null,
       dllOk,
       appidOk,
-      reason: 'Steam workshop helper is unavailable on this build; reinstall or update the app.',
+      reason: mode === 'dev'
+        ? 'Steam workshop helper is unavailable in this development environment.'
+        : 'Steam workshop helper is unavailable on this build; reinstall or update the app.',
     }
   }
 

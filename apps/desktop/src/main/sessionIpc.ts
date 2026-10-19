@@ -1,7 +1,7 @@
 import { ipcMain, dialog, BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { basename, join } from 'node:path'
-import { existsSync, statSync, copyFileSync } from 'node:fs'
+import { existsSync, statSync, copyFileSync, realpathSync } from 'node:fs'
 import { computeSessionPrune } from '@fatiao/shared'
 import { isTrustedSender } from './ipcSender'
 import { importSessionCwdFile } from './artifact/tools'
@@ -302,6 +302,7 @@ interface GetDirValue {
 }
 
 let getMainWindowFn: (() => BrowserWindow | null) | null = null
+const uploadedSources = new Map<string, Map<string, UploadValue>>()
 
 export function broadcastSessionChanged(
   sessionId: string,
@@ -551,7 +552,18 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const out: UploadValue[] = []
       const warnings: string[] = []
       let skipped = 0
+      const sourceMap = uploadedSources.get(sessionId) ?? new Map<string, UploadValue>()
+      uploadedSources.set(sessionId, sourceMap)
       for (const p of r.filePaths) {
+        let sourcePath: string
+        try { sourcePath = realpathSync(p) } catch { sourcePath = p }
+        const sourceSize = statSync(p).size
+        const sourceKey = `${basename(p)}\u0000${sourceSize}\u0000${sourcePath}`
+        const existingSource = sourceMap.get(sourceKey)
+        if (existingSource && existsSync(join(cwdForUploads, existingSource.relPath))) {
+          warnings.push(`“${basename(p)}” 已添加，已跳过重复文件`)
+          continue
+        }
         const cleaned = sanitizeUploadName(basename(p))
         const name = cleaned.name
         if (!name || name === '.' || name === '..') {
@@ -597,12 +609,14 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         } catch {
           // preview artifact is best-effort; upload still succeeds
         }
-        out.push({
+        const uploaded = {
           name: finalName,
           relPath: `uploads/${finalName}`,
           size,
           ...(artifactId ? { artifactId } : {}),
-        })
+        }
+        sourceMap.set(sourceKey, uploaded)
+        out.push(uploaded)
       }
       if (skipped > 0) warnings.push(skippedNamesWarning(skipped))
       return success(out, warnings)

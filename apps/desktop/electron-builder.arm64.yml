@@ -117,6 +117,9 @@ win:
   icon: build/icon.ico
   executableName: Fatiao
   target:
+    - target: dir
+      arch:
+        - arm64
     - target: nsis
       arch:
         - arm64

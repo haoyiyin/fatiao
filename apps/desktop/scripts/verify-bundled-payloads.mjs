@@ -29,6 +29,7 @@ import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSy
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { checkEngineHelper } from './lib/payloadExecBits.mjs'
+import { arm64OfficeProblems } from './lib/packagingGates.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = join(HERE, '..', '..', '..')
@@ -141,6 +142,9 @@ async function checkOffice(platform) {
   const engine = OFFICE_PLATFORMS[platform]
   const name = `${ENGINE_PREFIX}-${engine}`
   const facts = []
+  if (platform === 'win32-arm64' && existsSync(dir)) {
+    problems.push(...arm64OfficeProblems(walkFiles(dir)))
+  }
   if (!existsSync(dir)) {
     problems.push(`not staged — run: node apps/desktop/scripts/stage-office-engine.mjs --platform ${platform}`)
   } else {

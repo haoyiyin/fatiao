@@ -23,6 +23,7 @@ const FatiaoErrorCode = {
   FETCH_TIMEOUT: 'E_FETCH_TIMEOUT',
   FETCH_TOO_LARGE: 'E_FETCH_TOO_LARGE',
   FETCH_BAD_URL: 'E_FETCH_BAD_URL',
+  FETCH_EMPTY: 'E_FETCH_EMPTY',
   SEARCH_PROVIDER: 'E_SEARCH_PROVIDER',
   SEARCH_RATE_LIMIT: 'E_SEARCH_RATE_LIMIT',
 }
@@ -32,6 +33,17 @@ const DEFAULT_TIMEOUT_MS = 30_000 // 30 s
 const MAX_REDIRECTS = 10
 const MAX_CHUNK_WAIT_MS = 60_000 // 60 s total body read
 const MAX_ATTEMPTS = 3
+const EMPTY_CONTENT_MESSAGE = '抓取成功但正文为空：可能是反爬拦截、登录墙或纯 JS 页面。不要凭记忆补数字——换 URL、改用 web.search，或明确告诉用户数据未取到。'
+
+function contentIsEmpty(markdown) {
+  return typeof markdown !== 'string' || markdown.replace(/[\s\u00a0\u200b]+/g, '') === ''
+}
+
+export function classifyFetchBodyError(status, statusText, markdown, isChallenge = false) {
+  if (status >= 400 && !isChallenge) return { message: `HTTP ${status} ${statusText}`.trim(), fatiaoCode: FatiaoErrorCode.FETCH_NETWORK }
+  if (contentIsEmpty(markdown)) return { message: EMPTY_CONTENT_MESSAGE, fatiaoCode: FatiaoErrorCode.FETCH_EMPTY }
+  return null
+}
 
 // ── URL guard: SSRF + DNS-rebind (port of tools/urlGuard.ts) ──
 
@@ -273,6 +285,7 @@ async function htmlToMarkdown(html, baseUrl) {
   const TurndownService = turndownMod.default ?? turndownMod
 
   const { document } = parseHTML(html)
+  if (!document?.documentElement || !document.body) return { markdown: '', title: '' }
   const title = document.title || ''
   let content = ''
   if (isProbablyReaderable(document)) {
@@ -284,6 +297,7 @@ async function htmlToMarkdown(html, baseUrl) {
     content = document.body?.innerHTML ?? html
   }
   const { document: doc2 } = parseHTML(`<html><body>${content}</body></html>`)
+  if (!doc2?.body && !doc2?.documentElement) return { markdown: '', title }
   const td = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced' })
   let markdown = td.turndown(doc2.body ?? doc2.documentElement)
   markdown = markdown.replace(/\n{4,}/g, '\n\n\n').trim()
@@ -348,7 +362,7 @@ async function fetchWithRedirects(initialUrl, maxBytes, timeoutMs, signal, ua) {
     const contentType = resp.headers.get('content-type') ?? 'unknown'
     const reader = resp.body?.getReader()
     if (!reader) {
-      return { ok: resp.ok, status: resp.status, body: Buffer.alloc(0), finalUrl: currentUrl.href, contentType }
+      return { ok: resp.ok, status: resp.status, statusText: resp.statusText, body: Buffer.alloc(0), finalUrl: currentUrl.href, contentType }
     }
 
     const chunks = []
@@ -372,6 +386,7 @@ async function fetchWithRedirects(initialUrl, maxBytes, timeoutMs, signal, ua) {
     return {
       ok: resp.ok,
       status: resp.status,
+      statusText: resp.statusText,
       body: Buffer.concat(chunks),
       finalUrl: currentUrl.href,
       contentType,
@@ -556,9 +571,16 @@ const webFetchFn = async (args) => {
         return { ok: false, message: `Response body exceeds ${DEFAULT_MAX_BYTES} bytes`, fatiaoCode: FatiaoErrorCode.FETCH_TOO_LARGE }
       }
       const { markdown, title } = await htmlToMarkdown(b.html, b.finalUrl)
+      const bodyError = classifyFetchBodyError(200, 'OK', markdown)
+      if (bodyError) return { ok: false, ...bodyError }
       return { ok: true, value: { markdown, title, url: b.finalUrl, contentType: 'text/html' } }
     }
+    if (result.status >= 400) {
+      return { ok: false, ...classifyFetchBodyError(result.status, result.statusText, '', true) }
+    }
     const { markdown, title } = await htmlToMarkdown(rawHtml, result.finalUrl)
+    const bodyError = classifyFetchBodyError(result.status, result.statusText, markdown)
+    if (bodyError) return { ok: false, ...bodyError }
     return { ok: true, value: { markdown, title, url: result.finalUrl, contentType: result.contentType } }
   } catch (err) {
     if (err && typeof err === 'object' && 'fatiaoCode' in err) {

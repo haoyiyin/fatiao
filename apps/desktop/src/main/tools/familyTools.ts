@@ -207,6 +207,12 @@ export function readFamilyDecls(dataRoot: string): FamilyDecl[] {
   const out: FamilyDecl[] = []
   const owners = resolveFamilyOwners(dataRoot)
   for (const cap of FAMILY_ORDER) {
+    // Windows-only family: the pack's FFI layer is koffi Win32, so on
+    // macOS/Linux every mouse/key/vision/window tool would register and fail
+    // per call. The owner manifest and its config page remain, but ZERO tools
+    // are declared off Windows. The @test-only root reader stays unfiltered for
+    // E2E fixtures.
+    if (cap === 'windowsOps' && process.platform !== 'win32') continue
     const owner = owners[cap]
     // Owner present ⇒ an enabled pack declares the family capability; both the
     // capability gate and the owner-present+enabled gate collapse into this.

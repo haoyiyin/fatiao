@@ -51,9 +51,9 @@ async function handleImage(absPath, ext, opts, warnings) {
 
 async function handleAudio(absPath, ext, opts, warnings) {
   // WAV is decoded hand-rolled; mp3/flac/ogg by the pack-vendored permissive codecs;
-  // m4a (AAC) has no permissive decoder and raises E_KB_AUDIO_UNAVAILABLE.
-  // An undecodable container or a missing codec package throws
-  // E_KB_AUDIO_UNAVAILABLE (naming the format + package) — never empty text.
+  // m4a (AAC) has no permissive decoder and raises E_KB_AUDIO_UNSUPPORTED (a
+  // permanent, actionable format rejection). An undecodable container or a missing
+  // codec package throws E_KB_AUDIO_UNAVAILABLE (naming the format + package) — never empty text.
   const { transcribeAudio } = await import('./audio.mjs')
   const res = await transcribeAudio(absPath, ext, opts)
   for (const w of res.warnings) warnings.push(w)

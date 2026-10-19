@@ -647,7 +647,11 @@ console.log('PASS stale messageId fallback + message/update drain (9c-ext)')
   assert.ok(aaBlock.includes('didBind'), 'duplicate path must still compute didBind')
   assert.ok(aaBlock.includes('didStash'), 'duplicate path must still compute didStash')
   assert.ok(aaBlock.includes('isDuplicate && !didBind && !didStash'), 'duplicate warn only when no bind and no stash')
-  assert.ok(aaBlock.includes('nextArtifacts = isDuplicate ? s.artifacts'), 'duplicate must not push second copy onto artifacts')
+  assert.ok(
+    aaBlock.includes('nextArtifacts = isDuplicate ? s.artifacts') ||
+      aaBlock.includes("mergeArtifactIntoSessions([s], a.sessionId, a)"),
+    'duplicate must not push second copy onto artifacts',
+  )
   assert.ok(aaBlock.includes('if (!targetMsgId && (action.turnId || runId))'), 'duplicate with markers but no target must still stash pending')
   // no steal: ingest-style duplicate (no markers) must not attach to last assistant
   assert.ok(aaBlock.includes("m.role === 'assistant'"), 'bind must target an assistant row')

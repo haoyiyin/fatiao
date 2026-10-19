@@ -131,32 +131,48 @@ try {
     { name: 'file.grep', risk: 'none' },
   ])
 
+  // Windows-only family: koffi Win32 tools must not register off Windows, so the
+  // expectations flip with the host platform (see familyTools.readFamilyDecls).
+  const winHost = process.platform === 'win32'
   const names = familyToolNames(rootA)
-  for (const t of ['mouse.moveTo', 'browser.open', 'web.fetch', 'file.search']) {
+  for (const t of ['browser.open', 'web.fetch', 'file.search']) {
     check(names.has(t), `familyToolNames includes ${t} when all enabled`)
   }
-  check(names.has('key.sendText'), 'familyToolNames includes key.sendText (windowsOps)')
+  if (winHost) {
+    check(names.has('mouse.moveTo'), 'familyToolNames includes mouse.moveTo on Windows')
+    check(names.has('key.sendText'), 'familyToolNames includes key.sendText (windowsOps)')
+  } else {
+    check(!names.has('mouse.moveTo'), 'familyToolNames excludes mouse.moveTo off Windows')
+    check(!names.has('key.sendText'), 'familyToolNames excludes key.sendText off Windows')
+  }
   check(names.has('browser.click'), 'familyToolNames includes browser.click')
   check(names.has('web.search'), 'familyToolNames includes web.search')
   check(names.has('file.grep'), 'familyToolNames includes file.grep')
 
   // Risk map from owner tools.json (via setBridgeDataRoot → familyRiskMap).
   setBridgeDataRoot(rootA)
-  check(riskForTool('mouse.moveTo') === 'input', 'riskForTool(mouse.moveTo) → input')
   check(riskForTool('browser.open') === 'network', 'riskForTool(browser.open) → network')
   check(riskForTool('web.fetch') === 'network', 'riskForTool(web.fetch) → network')
   check(riskForTool('file.search') === 'none', 'riskForTool(file.search) → none')
 
   // Enabled family → allow.
-  check(evaluateTool('mouse.moveTo', rootA) === 'allow', 'windows enabled → family tool allow')
-  check(evaluateTool('key.sendText', rootA) === 'allow', 'windows enabled → key tool allow')
-  check(evaluateTool('window.setTitle', rootA) === 'allow', 'windows enabled → window tool allow')
   check(evaluateTool('browser.open', rootA) === 'allow', 'ask × browser.open (browser enabled) → allow')
   check(evaluateTool('web.fetch', rootA) === 'allow', 'ask × web.fetch (web enabled) → allow')
   check(evaluateTool('file.search', rootA) === 'allow', 'ask × file.search (file enabled) → allow')
+  if (winHost) {
+    check(riskForTool('mouse.moveTo') === 'input', 'riskForTool(mouse.moveTo) → input')
+    check(evaluateTool('mouse.moveTo', rootA) === 'allow', 'windows enabled → family tool allow')
+    check(evaluateTool('key.sendText', rootA) === 'allow', 'windows enabled → key tool allow')
+    check(evaluateTool('window.setTitle', rootA) === 'allow', 'windows enabled → window tool allow')
+  } else {
+    check(riskForTool('mouse.moveTo') === 'none', 'riskForTool(mouse.moveTo) → none off Windows (family not declared)')
+    check(evaluateTool('mouse.moveTo', rootA) === 'deny', 'windows family denied off Windows')
+    check(evaluateTool('key.sendText', rootA) === 'deny', 'key family denied off Windows')
+    check(evaluateTool('window.setTitle', rootA) === 'deny', 'window family denied off Windows')
+  }
 
   const bridged = allBridgedRegistryNames(rootA)
-  check(bridged.includes('mouse.moveTo'), 'allBridgedRegistryNames includes mouse.moveTo')
+  check(bridged.includes('mouse.moveTo') === winHost, 'allBridgedRegistryNames mouse.moveTo follows the host platform')
   check(bridged.includes('browser.open'), 'allBridgedRegistryNames includes browser.open')
   check(bridged.includes('web.fetch'), 'allBridgedRegistryNames includes web.fetch')
   check(bridged.includes('file.search'), 'allBridgedRegistryNames includes file.search')
