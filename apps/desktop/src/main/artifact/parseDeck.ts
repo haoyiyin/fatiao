@@ -226,10 +226,67 @@ function readNotesText(xml: string): string {
   } catch { return '' }
 }
 
+// A cell anchor (xdr:oneCellAnchor / xdr:twoCellAnchor) names a cell of the slide's own table, so the
+// cell's EMU origin comes from that table: the graphicFrame's own p:xfrm/a:off places the table on the
+// slide, a:tblGrid/a:gridCol/@w is each column's width and a:tr/@h each row's height, and the cumulative
+// sum of the preceding widths/heights is the cell's top-left *relative to the table*. Without a table
+// there is no grid to map a cell index into — such an anchor must not pretend to sit at (0,0).
+type TableGrid = { cols: number[]; rows: number[]; originX: number; originY: number }
+function readTableGrid(doc: Document): TableGrid | null {
+  try {
+    for (const el of allElementsDom(doc as unknown as ParentNode)) {
+      if (localEl(el) !== 'tbl') continue
+      // the grid only means something for a slide table, i.e. the a:tbl inside a p:graphicFrame
+      let frame: Element | null = el.parentElement
+      let inFrame = false
+      while (frame) { if (localEl(frame) === 'graphicFrame') { inFrame = true; break } frame = frame.parentElement }
+      if (!inFrame || !frame) continue
+      const tbl = el
+      const cols: number[] = []
+      const rows: number[] = []
+      const kids = Array.from(tbl.children) as Element[]
+      const grid = kids.find((c) => localEl(c) === 'tblGrid')
+      if (grid) {
+        for (const gc of Array.from(grid.children) as Element[]) {
+          if (localEl(gc) !== 'gridCol') continue
+          const w = Number(getAttrEl(gc, 'w'))
+          cols.push(Number.isFinite(w) && w > 0 ? w : 0)
+        }
+      }
+      if (cols.length === 0) continue
+      for (const tr of kids) {
+        if (localEl(tr) !== 'tr') continue
+        const h = Number(getAttrEl(tr, 'h'))
+        // a:tr/@h may be absent: OOXML then keeps the previous row's height (0 before the first row).
+        // Never NaN — a NaN would poison the percent math downstream.
+        rows.push(Number.isFinite(h) && h > 0 ? h : (rows.length > 0 ? rows[rows.length - 1] : 0))
+      }
+      // the table itself need not sit at the slide origin: p:xfrm/a:off holds its top-left in EMU.
+      // Cell anchors are relative to the table, so without this a table at (2cm,3cm) still puts every
+      // image at the slide's top-left corner.
+      let originX = 0
+      let originY = 0
+      const xfrm = Array.from(frame.children).find((c) => localEl(c as Element) === 'xfrm') as Element | undefined
+      const offEl = xfrm ? Array.from(xfrm.children).find((c) => localEl(c as Element) === 'off') as Element | undefined : undefined
+      if (offEl) {
+        const ox = Number(getAttrEl(offEl, 'x'))
+        const oy = Number(getAttrEl(offEl, 'y'))
+        if (Number.isFinite(ox)) originX = ox
+        if (Number.isFinite(oy)) originY = oy
+      }
+      return { cols, rows, originX, originY }
+    }
+    return null
+  } catch { return null }
+}
+
 type PicInfo = { el: Element; boxPct: { x: number; y: number; w: number; h: number } | null; embed: string | null; alt: string | null }
 function collectPics(doc: Document, ctx: DeckCtx, relMap: Map<string, string>): PicInfo[] {
   const out: PicInfo[] = []
   const all = allElementsDom(doc as unknown as ParentNode)
+  // the slide's table grid is fixed for the whole slide — resolve it once, lazily
+  let gridMemo: TableGrid | null | undefined
+  const gridForSlide = (): TableGrid | null => { if (gridMemo === undefined) gridMemo = readTableGrid(doc); return gridMemo }
   for (const el of all) {
     if (localEl(el) !== 'pic') continue
     // skip pics inside groups — handled via flattenGroups? flattenGroups includes pic. To avoid double, skip those inside grpSp.
@@ -295,7 +352,8 @@ function collectPics(doc: Document, ctx: DeckCtx, relMap: Map<string, string>): 
           }
         }
       }
-      // ponytail: XDR cell-grid positions cannot map to EMU without worksheet dimensions; use ext for same-cell anchors only.
+      // ponytail: cell-grid positions map to EMU through the slide's own a:tbl grid (see readTableGrid);
+      // a slide without a table has no grid, so the anchor stays unresolved and fallbackGeom applies.
       if (!box) {
         let anchor: Element | null = el.parentElement
         while (anchor && !['oneCellAnchor', 'twoCellAnchor'].includes(localEl(anchor))) anchor = anchor.parentElement
@@ -311,14 +369,29 @@ function collectPics(doc: Document, ctx: DeckCtx, relMap: Map<string, string>): 
           if (sameCell && ext) {
             const cx = Number(getAttrEl(ext, 'cx')); const cy = Number(getAttrEl(ext, 'cy'))
             const off = from?.children
-            const col = off ? Number(Array.from(off).find((n) => localEl(n as Element) === 'col')?.textContent) : NaN
-            const row = off ? Number(Array.from(off).find((n) => localEl(n as Element) === 'row')?.textContent) : NaN
-            const colOff = off ? Number(Array.from(off).find((n) => localEl(n as Element) === 'colOff')?.textContent ?? 0) : 0
-            const rowOff = off ? Number(Array.from(off).find((n) => localEl(n as Element) === 'rowOff')?.textContent ?? 0) : 0
-            const x = Number.isFinite(col) ? colOff : 0
-            const y = Number.isFinite(row) ? rowOff : 0
-            if (Number.isFinite(cx) && cx > 0 && Number.isFinite(cy) && cy > 0) {
-              box = { x: (x / wEmuForPic(ctx)) * 100, y: (y / hEmuForPic(ctx)) * 100, w: (cx / wEmuForPic(ctx)) * 100, h: (cy / hEmuForPic(ctx)) * 100 }
+            const pick = (tag: string): string | undefined => off ? Array.from(off).find((n) => localEl(n as Element) === tag)?.textContent ?? undefined : undefined
+            const col = Number(pick('col'))
+            const row = Number(pick('row'))
+            const colOffRaw = Number(pick('colOff') ?? 0)
+            const rowOffRaw = Number(pick('rowOff') ?? 0)
+            const colOff = Number.isFinite(colOffRaw) ? colOffRaw : 0
+            const rowOff = Number.isFinite(rowOffRaw) ? rowOffRaw : 0
+            const cellIdx = (v: number): number => Number.isFinite(v) ? Math.max(0, Math.trunc(v)) : 0
+            const sumBefore = (list: number[], idx: number): number => {
+              let s = 0
+              for (let i = 0; i < idx && i < list.length; i++) s += list[i]
+              return s
+            }
+            const grid = gridForSlide()
+            if (!grid) {
+              // no table on this slide: never invent (0,0) — leave box null so fallbackGeom places the image
+              console.warn('[parseDeck] cell anchor without a table grid; using fallback geometry')
+            } else if (Number.isFinite(cx) && cx > 0 && Number.isFinite(cy) && cy > 0) {
+              const x = grid.originX + sumBefore(grid.cols, cellIdx(col)) + colOff
+              const y = grid.originY + sumBefore(grid.rows, cellIdx(row)) + rowOff
+              if (Number.isFinite(x) && Number.isFinite(y)) {
+                box = { x: (x / wEmuForPic(ctx)) * 100, y: (y / hEmuForPic(ctx)) * 100, w: (cx / wEmuForPic(ctx)) * 100, h: (cy / hEmuForPic(ctx)) * 100 }
+              }
             }
           } else if (localEl(anchor) === 'twoCellAnchor') {
             console.warn('[parseDeck] twoCellAnchor spans multiple cells; image geometry uses fallback')

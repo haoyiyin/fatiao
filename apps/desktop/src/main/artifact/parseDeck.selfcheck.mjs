@@ -226,9 +226,14 @@ function hexLum(hex) {
 }
 
 // ── 7f. XDR oneCellAnchor uses ext dimensions and from offsets ──
+// Cell anchoring now resolves the cell ORIGIN from the slide's own table grid (7g), so the fixture
+// carries a grid; the anchor sits in cell (0,0) so the offsets below are still the whole position
+// and every assertion here stays exactly as it was (10% / 10%, ext 50% / 25%).
 {
   const imgBytes = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xAA, 0xBB])
-  const slide = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}" xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr><xdr:oneCellAnchor><xdr:from><xdr:col>2</xdr:col><xdr:colOff>1219200</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>685800</xdr:rowOff></xdr:from><xdr:ext cx="6096000" cy="1714500"/><p:pic><p:nvPicPr><p:cNvPr id="2" name="anchored" descr="XDR"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill></p:pic><xdr:clientData/></xdr:oneCellAnchor></p:spTree></p:cSld></p:sld>`
+  const cell7f = `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>c</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>`
+  const grid7f = `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="g"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="1219200" cy="685800"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="1000000"/><a:gridCol w="100000"/></a:tblGrid><a:tr h="600000">${cell7f}${cell7f}</a:tr><a:tr h="85800">${cell7f}${cell7f}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
+  const slide = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}" xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>${grid7f}<xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>1219200</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>685800</xdr:rowOff></xdr:from><xdr:ext cx="6096000" cy="1714500"/><p:pic><p:nvPicPr><p:cNvPr id="2" name="anchored" descr="XDR"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill></p:pic><xdr:clientData/></xdr:oneCellAnchor></p:spTree></p:cSld></p:sld>`
   const rels = `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/></Relationships>`
   const p = await buildPptxAdvanced({ slides: [{ xml: slide, rels }], extraMedia: [{ path: 'ppt/media/image1.png', bytes: imgBytes }] })
   const m = await parseDeck(p)
@@ -236,11 +241,92 @@ function hexLum(hex) {
   assert(img && img.kind === 'image', '7f XDR image found')
   assert(approx(img.x, 10) && approx(img.y, 10), `7f XDR from offsets map to percent got ${img.x}/${img.y}`)
   assert(approx(img.w, 50) && approx(img.h, 25), `7f XDR ext controls dimensions got ${img.w}/${img.h}`)
-  const twoCell = slide.replace('oneCellAnchor', 'twoCellAnchor').replace('</xdr:from><xdr:ext', '</xdr:from><xdr:to><xdr:col>2</xdr:col><xdr:row>1</xdr:row></xdr:to><xdr:ext')
+  const twoCell = slide.replace('oneCellAnchor', 'twoCellAnchor').replace('</xdr:from><xdr:ext', '</xdr:from><xdr:to><xdr:col>0</xdr:col><xdr:row>0</xdr:row></xdr:to><xdr:ext')
   const twoPath = await buildPptxAdvanced({ slides: [{ xml: twoCell, rels }], extraMedia: [{ path: 'ppt/media/image1.png', bytes: imgBytes }] })
   const twoModel = await parseDeck(twoPath)
   const twoImg = twoModel.slides[0].blocks.find(b => b.kind === 'image')
   assert(twoImg && approx(twoImg.w, 50) && approx(twoImg.h, 25), '7f same-cell twoCellAnchor uses ext dimensions')
+}
+
+// ── 7g. D1: a cell anchor's origin comes from the slide's own a:tbl grid ──
+// a:tblGrid/a:gridCol/@w is EMU per column and a:tr/@h EMU per row; the cumulative sum of the
+// preceding widths/heights is the anchored cell's top-left, so two files differing only in
+// <xdr:col> must NOT parse to the same x (the old code set x = colOff, i.e. 0 for both).
+{
+  const imgBytes = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xAA, 0xBB])
+  const rels7g = `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/></Relationships>`
+  // 6 columns x 3000000 EMU = 18000000 EMU table (== slide width); 3 rows: first declared,
+  // the next two have NO a:tr/@h -> they must inherit the previous resolved height, never NaN.
+  const COLS = 6
+  const COL_W = 3000000
+  const ROW_H = 500000
+  const SLIDE_W = COLS * COL_W
+  const SLIDE_H = 3 * ROW_H
+  const tc = `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>c</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>`
+  const grid = `<a:tblGrid>${`<a:gridCol w="${COL_W}"/>`.repeat(COLS)}</a:tblGrid>`
+  const trs = `<a:tr h="${ROW_H}">${tc.repeat(COLS)}</a:tr><a:tr>${tc.repeat(COLS)}</a:tr><a:tr>${tc.repeat(COLS)}</a:tr>`
+  const tblFrame = `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="g"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="${SLIDE_W}" cy="${SLIDE_H}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/>${grid}${trs}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
+  const anchorXml = ({ col, row, colOff = 0, rowOff = 0 }) => `<xdr:oneCellAnchor><xdr:from><xdr:col>${col}</xdr:col><xdr:colOff>${colOff}</xdr:colOff><xdr:row>${row}</xdr:row><xdr:rowOff>${rowOff}</xdr:rowOff></xdr:from><xdr:ext cx="609600" cy="250000"/><p:pic><p:nvPicPr><p:cNvPr id="2" name="anchored" descr="XDR"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill></p:pic><xdr:clientData/></xdr:oneCellAnchor>`
+  const slide7g = (anchor) => `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}" xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>${tblFrame}${anchor}</p:spTree></p:cSld></p:sld>`
+  const tblFrameAt = (ox, oy) => `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="g"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${ox}" y="${oy}"/><a:ext cx="${SLIDE_W}" cy="${SLIDE_H}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/>${grid}${trs}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
+  const slide7gAt = (anchor, ox, oy) => `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}" xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>${tblFrameAt(ox, oy)}${anchor}</p:spTree></p:cSld></p:sld>`
+  const parse7gAt = async (anchor, ox, oy) => {
+    const p = await buildPptxAdvanced({ slides: [{ xml: slide7gAt(anchor, ox, oy), rels: rels7g }], cx: SLIDE_W, cy: SLIDE_H, extraMedia: [{ path: 'ppt/media/image1.png', bytes: imgBytes }] })
+    const m = await parseDeck(p)
+    return m.slides[0].blocks.find(b => b.kind === 'image')
+  }
+
+  // EMU -> percent of the slide, the same arithmetic parseDeck uses. parseSlideSize round-trips
+  // sldSz through whole px (EMU_PER_PX = 914400/96 = 9525), so the denominator is the round-tripped
+  // slide width/height, not the raw table width — the cell origin itself is never rounded.
+  const EMU_PER_PX = 914400 / 96
+  const slideWEmu = Math.round(SLIDE_W / EMU_PER_PX) * EMU_PER_PX
+  const slideHEmu = Math.round(SLIDE_H / EMU_PER_PX) * EMU_PER_PX
+  const pctX = (emu) => (emu / slideWEmu) * 100
+  const pctY = (emu) => (emu / slideHEmu) * 100
+
+  // col=5, colOff=0 -> origin(5) = 5 * 3000000 EMU = 5/6 of the 18000000 EMU table width
+  const parse7g = (anchor) => parse7gAt(anchor, 0, 0)
+  const imgCol5 = await parse7g(anchorXml({ col: 5, row: 0 }))
+  const imgCol0 = await parse7g(anchorXml({ col: 0, row: 0 }))
+  assert(imgCol5 && approx(imgCol5.x, pctX(5 * COL_W), 0.01), `7g table-grid col=5 anchor x = 5/6 of table width got ${imgCol5?.x} want ${pctX(5 * COL_W)}`)
+  assert(imgCol5 && imgCol0 && imgCol5.x > 0 && imgCol5.x > imgCol0.x, `7g table-grid col=5 x exceeds col=0 x got col5=${imgCol5?.x} col0=${imgCol0?.x}`)
+  assert(imgCol0 && imgCol0.x === 0, `7g table-grid col=0 anchor x is only colOff got ${imgCol0?.x}`)
+
+  // exact arithmetic: x = (origin(5) + colOff) / slideW * 100 — not a range
+  const COL_OFF = 123456
+  const imgOff = await parse7g(anchorXml({ col: 5, row: 0, colOff: COL_OFF }))
+  const wantOff = pctX(5 * COL_W + COL_OFF)
+  assert(imgOff && imgOff.x === wantOff, `7g table-grid col=5 + colOff x is exact EMU->percent arithmetic got ${imgOff?.x} want ${wantOff}`)
+
+  // rows 1 and 2 have no a:tr/@h -> inherit the previous resolved row height (500000), never NaN
+  const imgRow2 = await parse7g(anchorXml({ col: 0, row: 2 }))
+  assert(imgRow2 && Number.isFinite(imgRow2.y) && approx(imgRow2.y, pctY(2 * ROW_H), 0.01), `7g missing a:tr/@h inherits previous row height got ${imgRow2?.y} want ${pctY(2 * ROW_H)}`)
+
+  // the table need not sit at the slide origin. p:xfrm/a:off moves the whole table, and a cell anchor is
+  // relative to the TABLE — so a table at (ox,oy) must shift the image by exactly (ox,oy). Without the frame
+  // origin the table-at-origin and table-inset fixtures parse identically (that is how this gap was found).
+  const OX = 2345678
+  const OY = 1234567
+  const imgInset = await parse7gAt(anchorXml({ col: 5, row: 0 }), OX, OY)
+  const imgInsetOrigin = await parse7gAt(anchorXml({ col: 0, row: 0 }), OX, OY)
+  assert(imgInset && imgInsetOrigin, `7g frame-offset fixtures parse to an image got ${JSON.stringify([imgInset, imgInsetOrigin])}`)
+  assert(imgInset && imgInset.x === pctX(OX + 5 * COL_W) && imgInset.y === pctY(OY), `7g table frame origin is added to the cell origin got (${imgInset?.x},${imgInset?.y}) want (${pctX(OX + 5 * COL_W)},${pctY(OY)})`)
+  // the frame offset must not silently re-enter through colOff: the delta between col0 and col5 stays one column
+  assert(imgInset && imgInsetOrigin && imgInset.x - imgInsetOrigin.x === pctX(5 * COL_W) - pctX(0), `7g frame offset shifts every cell equally got delta ${imgInset && imgInsetOrigin && (imgInset.x - imgInsetOrigin.x)} want ${pctX(5 * COL_W)}`)
+
+  // anchor on a slide with NO table: never invent (0,0) — box null so fallbackGeom places it
+  const slideNoTbl = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}" xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>${anchorXml({ col: 0, row: 0 })}</p:spTree></p:cSld></p:sld>`
+  const pNoTbl = await buildPptxAdvanced({ slides: [{ xml: slideNoTbl, rels: rels7g }], extraMedia: [{ path: 'ppt/media/image1.png', bytes: imgBytes }] })
+  let gridWarned = false
+  const origWarn7g = console.warn
+  console.warn = (...a) => { if (String(a[0]).includes('[parseDeck] cell anchor without a table grid; using fallback geometry')) gridWarned = true; origWarn7g(...a) }
+  let mNoTbl
+  try { mNoTbl = await parseDeck(pNoTbl) } finally { console.warn = origWarn7g }
+  const imgNoTbl = mNoTbl.slides[0].blocks.find(b => b.kind === 'image')
+  // fallbackGeom(0) = {x:8,y:6,w:84,h:8} — proof the anchor contributed no invented geometry
+  assert(imgNoTbl && imgNoTbl.x === 8 && imgNoTbl.y === 6 && imgNoTbl.w === 84 && imgNoTbl.h === 8, `7g anchor without table grid leaves box null (fallback geometry) got ${JSON.stringify(imgNoTbl && { x: imgNoTbl.x, y: imgNoTbl.y, w: imgNoTbl.w, h: imgNoTbl.h })}`)
+  assert(gridWarned === true, `7g anchor without table grid warns got ${gridWarned}`)
 }
 
 // ── 8. garbage slide XML skipped without throwing ──
