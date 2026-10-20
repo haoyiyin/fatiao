@@ -1230,6 +1230,18 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
+  /* Centring a taller-than-container flex child clips its TOP: the content starts above the box
+     (measured: title top 23px above the hero's top edge at 900x670) and, because the overflow is at
+     the start, `scrollTop` cannot go negative so the title is unreachable at 800x560 (clipped 98px).
+     `margin:auto` on the child centres it while it fits and falls back to top-aligned scrolling
+     once it does not — the safe centring idiom for a scroll container. */
+  justify-content: flex-start;
+}
+.ft-new-task .ft-hero > :first-child {
+  margin-top: auto;
+}
+.ft-new-task .ft-hero > :last-child {
+  margin-bottom: auto;
 }
 
 /* ── Step 5 — Floating Composer ── */
@@ -3935,6 +3947,24 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 [dir='rtl'] .ft-main,
 [dir='rtl'] .ft-sider {
   direction: rtl;
+}
+/* The heatmap's inner layout is a physical timeline: week columns advance by `--wk * pitch` in
+   `left` coordinates, while `margin-left` on the label strip and the flex column order flip under
+   rtl. Measured before this rule: under [dir=rtl] the column grid started at x=810 while the month
+   labels stayed at x=-200 — every label ~1000px away from its own column, 6 of 13 labels visible.
+   Pin the INNER boxes to ltr so labels and columns share one coordinate system. The scroller keeps
+   the document direction on purpose: heatmapPin.ts pins the newest week at `-max` under rtl and its
+   selfcheck asserts that, so forcing ltr here would break "open on the newest week". */
+[dir='rtl'] .ft-heatmap-body,
+[dir='rtl'] .ft-heatmap-months,
+[dir='rtl'] .ft-heatmap-weekdays,
+[dir='rtl'] .ft-heatmap-columns {
+  direction: ltr;
+}
+[dir='rtl'] .ft-heatmap-month,
+[dir='rtl'] .ft-heatmap-weekdays > span {
+  direction: rtl;
+  unicode-bidi: isolate;
 }
 [dir='rtl'] .ft-output-overlay {
   left: 0;
