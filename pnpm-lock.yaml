@@ -29,12 +29,6 @@ importers:
       '@ff-labs/fff-node':
         specifier: ^0.10.3
         version: 0.10.3
-      '@koromix/koffi-win32-arm64':
-        specifier: 3.1.2
-        version: 3.1.2
-      '@koromix/koffi-win32-x64':
-        specifier: 3.1.2
-        version: 3.1.2
       '@mozilla/readability':
         specifier: ^0.6.0
         version: 0.6.0
@@ -80,6 +74,13 @@ importers:
       zod:
         specifier: ^4.4.3
         version: 4.4.3
+    optionalDependencies:
+      '@koromix/koffi-win32-arm64':
+        specifier: 3.1.2
+        version: 3.1.2
+      '@koromix/koffi-win32-x64':
+        specifier: 3.1.2
+        version: 3.1.2
     devDependencies:
       '@electron/rebuild':
         specifier: ^4.2.0
@@ -5196,7 +5197,8 @@ snapshots:
   '@koromix/koffi-win32-arm64@3.1.1':
     optional: true
 
-  '@koromix/koffi-win32-arm64@3.1.2': {}
+  '@koromix/koffi-win32-arm64@3.1.2':
+    optional: true
 
   '@koromix/koffi-win32-ia32@3.1.1':
     optional: true
@@ -5207,7 +5209,8 @@ snapshots:
   '@koromix/koffi-win32-x64@3.1.1':
     optional: true
 
-  '@koromix/koffi-win32-x64@3.1.2': {}
+  '@koromix/koffi-win32-x64@3.1.2':
+    optional: true
 
   '@malept/cross-spawn-promise@2.0.0':
     dependencies:

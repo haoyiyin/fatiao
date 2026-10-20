@@ -77,8 +77,11 @@ const requireFromDesktop = createRequire(join(desktopRoot, 'package.json'))
 //                   node_modules/koffi/src/koffi/index.cjs:153-176 resolves
 //                   `@koromix/koffi-${platform}-${arch}/${platform}_${abi}/koffi.node`.
 //                   NOTE: apps/desktop/package.json pins @koromix/koffi-win32-x64
-//                   and -win32-arm64 as *direct* dependencies, which is why those
-//                   two are the only win packages present today.
+//                   and -win32-arm64 in *optionalDependencies* — as hard deps they
+//                   break `npm install` on the other arch with EBADPLATFORM. Either
+//                   way the one matching the host is what gets installed, which is
+//                   why those two are the only win packages present today. Pinned by
+//                   apps/desktop/src/main/agent/sandbox/koffiDeps.selfcheck.mjs.
 //   ffi-rs          optionalDependencies @yuuang/ffi-rs-* (node_modules/ffi-rs/package.json).
 //   fff-bin         optionalDependencies @ff-labs/fff-bin-* (node_modules/@ff-labs/fff-node/package.json);
 //                   filename from node_modules/@ff-labs/fff-node/dist/src/platform.js:70-109
