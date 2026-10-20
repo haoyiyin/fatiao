@@ -10,7 +10,7 @@
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { join as joinPath } from 'node:path'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -304,6 +304,34 @@ check(
   'i18n.ts source carries chat.err.E_SANDBOX_WRITE_DENIED twice (zh + en)',
   (i18nSrc.match(/'chat\.err\.E_SANDBOX_WRITE_DENIED':/g) || []).length === 2,
 )
+
+// ── The composer placeholder must not advertise syntax the app no longer has ──
+// The `@` knowledge-base picker is gone: the KB is reached through plain language
+// now, so a placeholder offering "@知识库" teaches a gesture that does nothing.
+check(
+  'composer.placeholder never advertises an @ mention',
+  !t('zh', 'composer.placeholder').includes('@') && !t('en', 'composer.placeholder').includes('@'),
+)
+check(
+  'composer.placeholder still tells the user attachments are possible',
+  /附件/.test(t('zh', 'composer.placeholder')) && /attach/i.test(t('en', 'composer.placeholder')),
+)
+// Read the shipped packs from disk: a pack that still says "@ 知識庫" would show the
+// dead gesture to that locale's users only, which no zh/en assertion would catch.
+for (const f of readdirSync(joinPath(process.cwd(), 'apps/desktop/resources/plugins')).filter((d) =>
+  d.startsWith('locale-'),
+)) {
+  const pack = JSON.parse(
+    readFileSync(joinPath(process.cwd(), 'apps/desktop/resources/plugins', f, 'hostLocales.json'), 'utf8'),
+  )
+  const body = Object.values(pack)[0] ?? {}
+  check(
+    `${f}: composer.placeholder has no @ mention and still mentions attachments`,
+    !String(body['composer.placeholder'] ?? '').includes('@') && 'composer.placeholder' in body,
+  )
+  check(`${f}: composer.kbLabel is gone`, !('composer.kbLabel' in body))
+}
+check('composer.kbLabel is gone from the key set', !MESSAGE_KEYS.has('composer.kbLabel'))
 
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)
 if (failed) process.exit(1)

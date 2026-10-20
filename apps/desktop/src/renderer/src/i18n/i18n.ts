@@ -76,7 +76,6 @@ export type MessageKey =
   | 'composer.context.unknown'
   | 'composer.context.over'
   | 'composer.context.compacting'
-  | 'composer.kbLabel'
   | 'hero.noSelection.title'
   | 'hero.noSelection.sub'
   | 'hero.emptyTask.title'
@@ -497,7 +496,6 @@ const zh: Record<MessageKey, string> = {
   'composer.context.unknown': '上下文用量未知（发送后显示）',
   'composer.context.over': '会话已满，将会自动压缩',
   'composer.context.compacting': '正在压缩上下文…',
-  'composer.kbLabel': '知识库',
   'hero.noSelection.title': '新建任务',
   'hero.noSelection.sub': '一句话描述你的目标，Fatiao直接动手——生成文档、表格、演示文稿等成果，或读写本地文件',
   'hero.emptyTask.title': '新建任务',
@@ -921,7 +919,6 @@ const en: Record<MessageKey, string> = {
   'composer.context.unknown': 'Context usage unknown (shown after you send)',
   'composer.context.over': "This session is full — it will be compressed automatically",
   'composer.context.compacting': 'Compacting context…',
-  'composer.kbLabel': 'KB',
   'hero.noSelection.title': 'New Task',
   'hero.noSelection.sub': 'Describe your goal — Fatiao gets it done: create documents, spreadsheets, presentations and other deliverables, or work with local files',
   'hero.emptyTask.title': 'New Task',
