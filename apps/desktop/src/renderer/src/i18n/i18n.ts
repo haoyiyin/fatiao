@@ -172,7 +172,6 @@ export type MessageKey =
   | 'chat.failed'
   | 'chat.unknownError'
   | 'chat.notice.modelSwitched'
-  | 'sandbox.fallbackNotice'
   | 'chat.err.E_NO_CREDENTIALS'
   | 'chat.err.E_MODEL_NOT_FOUND'
   | 'chat.err.E_NO_RESPONSE'
@@ -597,7 +596,6 @@ const zh: Record<MessageKey, string> = {
   // hold even the smallest request). No model name, no window, no jargon —
   // `MODEL_SWITCHED_NOTICE_KEY` in main emits the KEY, the renderer resolves it.
   'chat.notice.modelSwitched': '本轮内容较多，已自动改用另一个模型完成。',
-  'sandbox.fallbackNotice': '沙箱权限设置失败，已改用普通模式运行；工具仍可用。',
   'chat.err.E_NO_CREDENTIALS':
     '未配置模型密钥。请在「设置 → 模型」登录，或在「自定义模型」插件配置页填写密钥后重试。',
   'chat.err.E_MODEL_NOT_FOUND': '找不到所选模型。请在设置中检查模型配置，或换一个模型。',
@@ -609,7 +607,7 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_MODEL_NETWORK': '无法连接模型服务。请检查网络后重试。',
   'chat.err.E_MODEL_ERROR': '模型响应超时或调用失败。请稍后重试；若持续失败，可在「设置 → 模型」更换模型。',
   'chat.err.E_SANDBOX_UNAVAILABLE':
-    '沙箱启动失败，本轮已停止。可在「设置 → 通用 → 沙箱模式」关闭后重试。',
+    '沙箱模式已开启，但本轮无法在沙箱内运行，已停止（不会退回非沙箱执行）。可在「设置 → 通用 → 沙箱模式」关闭后重试。',
   'chat.err.E_SANDBOX_WRITE_DENIED':
     '沙箱无法写入会话目录，本轮已停止。可在「设置 → 通用 → 沙箱模式」关闭后重试。',
   'chat.err.E_CONTEXT_OVERFLOW':
@@ -1021,7 +1019,6 @@ const en: Record<MessageKey, string> = {
   // One neutral line after a silent model fallback. No model name, no window,
   // no jargon (see MODEL_SWITCHED_NOTICE_KEY in main).
   'chat.notice.modelSwitched': 'This turn had a lot of content, so it was completed with a different model.',
-  'sandbox.fallbackNotice': 'Sandbox setup failed on this machine — running in normal mode; tools still work.',
   'chat.err.E_NO_CREDENTIALS':
     'Model credentials not configured. Sign in under Settings → Model, or set the key on the Custom Models plugin page.',
   'chat.err.E_MODEL_NOT_FOUND': 'Selected model not found. Check model settings or pick another model.',
@@ -1032,7 +1029,7 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_MODEL_NETWORK': 'Cannot reach the model service. Check your network and retry.',
   'chat.err.E_MODEL_ERROR': 'Model response timed out or the call failed. Retry shortly; if it keeps failing, try a different model in Settings → Model.',
   'chat.err.E_SANDBOX_UNAVAILABLE':
-    'Sandbox failed to start, this run was stopped. Turn off Sandbox mode in Settings → General and retry.',
+    'Sandbox mode is on but this run could not execute inside the sandbox, so it was stopped — it will not fall back to running unsandboxed. Turn off Sandbox mode in Settings → General to retry.',
   'chat.err.E_SANDBOX_WRITE_DENIED':
     'The sandbox could not write to the session folder, so this run was stopped. Turn off Sandbox mode in Settings → General and retry.',
   'chat.err.E_CONTEXT_OVERFLOW':

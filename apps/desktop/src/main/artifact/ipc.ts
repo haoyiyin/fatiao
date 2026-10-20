@@ -98,34 +98,11 @@ export type ExportDialogOutcome =
   | { kind: 'ok'; canceled: boolean; filePath?: string }
   | { kind: 'error'; code: string; message: string; reason: 'window-closed' | 'superseded' | 'dialog-error' }
 
-// A record is only released when its own dialog settles. If the underlying `showSaveDialog`
-// never settles (Electron can drop a sheet without resolving it) while the window lives on, the
-// record leaks: every later export answers `superseded` forever (real machine: 5 fails in a row,
-// app restart needed). Age-based eviction is the safety valve — it never answers/cancels the panel
-// the user may still be looking at, it only stops treating it as the current dialog.
+// A record is only released when its own dialog settles. The panel itself has NO timeout:
+// a human decides, and an unattended dialog must wait forever (product decision). Only the
+// window dying releases it, which is what makes the one-per-window rule safe.
 type PendingExportDialog = (outcome: ExportDialogOutcome) => void
 const pendingExportDialogs = new WeakMap<object, PendingExportDialog>()
-// Timestamp lives in a sibling map so `pendingExportDialogs` keeps holding ONLY the finish callback
-// (pinned by exportDialogDefault.selfcheck: no per-window dialog state there).
-const pendingExportDialogStartedAt = new WeakMap<object, number>()
-
-export const EXPORT_DIALOG_STALE_MS = 120_000
-
-/** Leak threshold in ms: `FATIAO_EXPORT_DIALOG_STALE_MS` overrides it (`0` disables the drop). */
-export function resolveExportDialogStaleMs(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = (env.FATIAO_EXPORT_DIALOG_STALE_MS ?? '').trim()
-  if (raw === '') return EXPORT_DIALOG_STALE_MS
-  const n = Number(raw)
-  // Whole ms only, same rule as the export bounds: junk falls back, `0` is the documented off switch.
-  if (!Number.isInteger(n) || n < 0) return EXPORT_DIALOG_STALE_MS
-  return Math.min(n, MAX_TIMER_MS)
-}
-
-/** Test seam: make a pending record look older than it is (no clock injection in production paths). */
-export function __testAgeExportDialog(win: object, ageMs: number): void {
-  const startedAt = pendingExportDialogStartedAt.get(win)
-  if (startedAt !== undefined) pendingExportDialogStartedAt.set(win, startedAt - ageMs)
-}
 
 const CLOSED_MESSAGE = '导出已取消：窗口已关闭。'
 const SUPERSEDED_MESSAGE = '导出已取消：该窗口已有导出对话框。'
@@ -164,29 +141,16 @@ export async function runExportSaveDialog(
   // late settle was indistinguishable from a real cancel (MAC-EXPORT-10).
   // The first invocation keeps its panel; it settles normally and exports
   // work again as soon as the user answers it.
-  const previous = pendingExportDialogs.get(win)
-  if (previous) {
-    const staleMs = resolveExportDialogStaleMs()
-    const ageMs = startedAt - (pendingExportDialogStartedAt.get(win) ?? startedAt)
-    if (staleMs > 0 && ageMs >= staleMs) {
-      // Leaked panel: forget the record (identity-scoped, a newer record may already own the slot)
-      // but do NOT settle or cancel it — the user may still be deciding.
-      if (pendingExportDialogs.get(win) === previous) {
-        pendingExportDialogs.delete(win)
-        pendingExportDialogStartedAt.delete(win)
-      }
-      diag({ phase: 'artifact.export_dialog_stale_dropped', ageMs, staleMs })
-    } else {
-      diag({ phase: 'artifact.export_dialog_rule2_superseded' })
-      const busy: ExportDialogOutcome = {
-        kind: 'error',
-        code: FatiaoErrorCode.ARTIFACT_EXPORT_FAILED,
-        message: SUPERSEDED_MESSAGE,
-        reason: 'superseded',
-      }
-      endDiag(busy)
-      return busy
+  if (pendingExportDialogs.has(win)) {
+    diag({ phase: 'artifact.export_dialog_rule2_superseded' })
+    const busy: ExportDialogOutcome = {
+      kind: 'error',
+      code: FatiaoErrorCode.ARTIFACT_EXPORT_FAILED,
+      message: SUPERSEDED_MESSAGE,
+      reason: 'superseded',
     }
+    endDiag(busy)
+    return busy
   }
 
   // Rule 1 (pre-check): window already gone before we even ask for a dialog.
@@ -199,13 +163,10 @@ export async function runExportSaveDialog(
 
   return await new Promise<ExportDialogOutcome>((resolve) => {
     let settled = false
-    // Identity-scoped: a record that was evicted as stale (or replaced) must never delete the
-    // record that took its place — otherwise a late settle would reopen the leak for the new one.
+    // Identity-scoped: a record that was evicted must never delete the record that took its
+    // place — otherwise a late settle would reopen the leak for the new one.
     const clearPending = (): void => {
-      if (pendingExportDialogs.get(win) === finish) {
-        pendingExportDialogs.delete(win)
-        pendingExportDialogStartedAt.delete(win)
-      }
+      if (pendingExportDialogs.get(win) === finish) pendingExportDialogs.delete(win)
     }
     const finish = (o: ExportDialogOutcome): void => {
       if (settled) return
@@ -220,7 +181,6 @@ export async function runExportSaveDialog(
       finish(windowClosed())
     }
     pendingExportDialogs.set(win, finish)
-    pendingExportDialogStartedAt.set(win, startedAt)
     if (typeof win.once === 'function') win.once('closed', onClosed)
     Promise.resolve()
       .then(() => deps.showSaveDialog(win, options))

@@ -23,7 +23,7 @@ import { encode, parseLine } from './protocol'
 import { mapSandboxError } from './sandboxErrors'
 import { spawnSandboxedWorker, resolveWorkerScriptPath, type SandboxChild } from './spawnSandboxedWorker'
 import { stdinSupportsDrain } from './sandboxStdin'
-import { applyLowIntegrityLabel, cancelHostToolCall, cancelHostToolCallsForRun, ensureLowIlLabels, handleHostToolCall } from './hostRunner'
+import { applyLowIntegrityLabel, cancelHostToolCall, cancelHostToolCallsForRun, ensureLowIlLabels, ensureLowLabel, handleHostToolCall } from './hostRunner'
 import { resolveSessionCwd, resolveSessionAbsolutePath, resolveSessionSandboxRoots } from '../../session/store'
 import { getMainSettings } from '../../settings/store'
 import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
@@ -1330,8 +1330,6 @@ export function sandboxUsable(results: Array<{ ok: boolean }>): boolean {
   return results.length === 0 || results.every((result) => result.ok)
 }
 
-let lowIlFallbackNoticeSent = false
-
 export async function runSandboxedWorker(
   goal: string,
   opts: RunSandboxedWorkerOpts,
@@ -1408,18 +1406,18 @@ export async function runSandboxedWorker(
     const sessionsRoot = join(dr, 'sessions')
     for (const dir of [sessionCwd, transcriptDir, sessionsRoot, privateTmp]) mkdirSync(dir, { recursive: true })
     const labels = await Promise.all([
-      ...[sessionCwd, transcriptDir, privateTmp].map(async (dir) => ({ dir, ok: await applyLowIntegrityLabel(dr, dir) })),
-      applyLowIntegrityLabel(dr, sessionsRoot, { recursive: false }).then((ok) => ({ dir: sessionsRoot, ok })),
+      ...[sessionCwd, transcriptDir, privateTmp].map((dir) => ensureLowLabel(dr, dir)),
+      ensureLowLabel(dr, sessionsRoot, { recursive: false }),
     ])
-    const failed = labels.filter((result) => !result.ok).map((result) => result.dir)
     if (!sandboxUsable(labels)) {
-      appendDiag(dr, { phase: 'sandbox.fallback', reason: 'low-il-label-denied', runId, failed })
-      if (!lowIlFallbackNoticeSent) {
-        lowIlFallbackNoticeSent = true
-        onEvent({ sessionId, runId, kind: 'assistant_text', text: '', noticeKey: 'sandbox.fallbackNotice', ts: Date.now() })
-      }
-      const { runPiGoal } = await import('../piSession')
-      return runPiGoal(goal, { ...opts, dataRoot: dr })
+      const failed = labels.filter((result) => !result.ok).map((result) => result.dir)
+      appendDiag(dr, { phase: 'sandbox.unavailable', reason: 'low-il-label-missing', runId, failed })
+      // STRICT: sandbox mode never falls back to an unsandboxed process. If the OS
+      // will not give the worker a Low-integrity-writable root, the run stops.
+      const message =
+        '沙箱模式已开启，但系统拒绝为该会话目录设置低完整性标签，本轮已停止。可在「设置 → 通用 → 沙箱模式」关闭后重试。'
+      onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message, fatiaoCode: 'E_SANDBOX_UNAVAILABLE' })
+      return { ok: false, message, fatiaoCode: 'E_SANDBOX_UNAVAILABLE' }
     }
   }
 
@@ -1685,11 +1683,11 @@ async function ensureWorkerWritableTranscriptDir(
   if (!opts.relocate || process.platform !== 'win32' || !getSessionArtifactBase()) return classic
   // Already recorded (marker written by an earlier spawn): nothing to probe.
   if (readSessionArtifactRoot(sessionDir)) return classic
-  if (await applyLowIntegrityLabel(dr, classic)) return classic
+  if ((await ensureLowLabel(dr, classic)).ok) return classic
   const root = relocateSessionArtifacts(sessionDir)
   if (!root) return classic
   const relocated = ensureTranscriptDir(sessionDir)
-  await applyLowIntegrityLabel(dr, relocated)
+  await ensureLowLabel(dr, relocated)
   appendDiag(dr, {
     phase: 'sandbox.artifacts.relocated',
     sessionId,

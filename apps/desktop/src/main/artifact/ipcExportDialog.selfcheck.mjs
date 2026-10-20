@@ -189,16 +189,11 @@ const OPTIONS = { title: '导出产物', defaultPath: 'x.md', filters: [{ name: 
   assert(none.degraded === undefined && none.requestedExt === undefined, 'd: no requested ext -> no marker')
 }
 
-// (e)/(f) M24: a dialog whose underlying `showSaveDialog` never settles (window still ALIVE) used to
-// pin its record in `pendingExportDialogs` forever -> every later export answered `superseded`
-// (`导出已取消：该窗口已有导出对话框。`) until the app was restarted. A record older than
-// EXPORT_DIALOG_STALE_MS is treated as leaked: dropped + diagnosed, and the new request proceeds.
-if (typeof mod.__testAgeExportDialog !== 'function' || typeof mod.resolveExportDialogStaleMs !== 'function') {
-  assert(false, 'e/f: stale-dialog seam missing from ipc.ts (__testAgeExportDialog / resolveExportDialogStaleMs)')
-} else {
-  const { __testAgeExportDialog, resolveExportDialogStaleMs, EXPORT_DIALOG_STALE_MS } = mod
-
-  // (e) leaked (never-settling) dialog must age out
+// (e)/(f) M24 + product decision: the save panel itself has NO timeout. An unanswered panel
+// keeps its record for as long as the window lives (a human decides), so a later export is
+// superseded — that is correct, not a leak. Only the window dying releases the slot.
+{
+  // (e) an unanswered panel must wait indefinitely and keep the one-per-window rule
   {
     const win = new FakeWindow()
     const { deps, calls, diag, resolvers } = makeDeps()
@@ -206,34 +201,40 @@ if (typeof mod.__testAgeExportDialog !== 'function' || typeof mod.resolveExportD
     await tick()
     assert(resolvers.length === 1, 'e: first dialog opened')
 
-    // fresh record keeps rule 2 intact — the fix must not weaken one-per-window
-    const busyOut = await settleWithin(runExportSaveDialog(win, OPTIONS, deps), 2000)
-    assert(isError(busyOut) && busyOut.reason === 'superseded', 'e: fresh record still supersedes')
-
-    // leak: the panel never answers, the window stays alive -> age the record past the threshold
-    __testAgeExportDialog(win, EXPORT_DIALOG_STALE_MS + 1)
+    // no timer may settle it: still pending after a real wait
     let firstSettled = false
     first.then(() => { firstSettled = true })
-    const third = runExportSaveDialog(win, OPTIONS, deps)
-    await tick()
-    assert(resolvers.length === 2, 'e: stale record dropped -> a new panel is opened')
-    assert(calls.length === 2, 'e: stale drop re-enters the dialog path (no superseded)')
-    assert(diag.some((d) => d.phase === 'artifact.export_dialog_stale_dropped'), 'e: stale drop is diagnosed')
-    assert(diag.some((d) => d.phase === 'artifact.export_dialog_stale_dropped' && d.staleMs === EXPORT_DIALOG_STALE_MS),
-      'e: stale diag carries the threshold')
-    // the stale record must NOT cancel/answer the panel the user may still be looking at
-    assert(firstSettled === false, 'e: stale drop leaves the user-open first dialog untouched')
+    await new Promise((r) => setTimeout(r, 30))
+    assert(firstSettled === false, 'e: an unanswered panel never times out on its own')
 
-    // the dropped record's own settle must not clobber the new record (identity-scoped clear)
-    const fourthOut = await settleWithin(runExportSaveDialog(win, OPTIONS, deps), 2000)
-    assert(isError(fourthOut) && fourthOut.reason === 'superseded', 'e: new record stays authoritative')
+    // and the one-per-window rule still holds while it is open
+    const busyOut = await settleWithin(runExportSaveDialog(win, OPTIONS, deps), 2000)
+    assert(isError(busyOut) && busyOut.reason === 'superseded', 'e: a second request is superseded, not stacked')
+    assert(calls.length === 1, 'e: no second panel opened')
+    assert(!diag.some((d) => d.phase === 'artifact.export_dialog_stale_dropped'), 'e: no stale-drop path exists')
 
-    resolvers[0]({ canceled: true })
+    // the user answers it late -> the original export completes normally
+    resolvers[0]({ canceled: false, filePath: '/tmp/first.md' })
     const firstOut = await settleWithin(first, 2000)
-    assert(firstOut.kind === 'ok' && firstOut.canceled === true, 'e: first dialog still settles normally when answered late')
-    resolvers[1]({ canceled: false, filePath: '/tmp/third.md' })
-    const thirdOut = await settleWithin(third, 2000)
-    assert(thirdOut.kind === 'ok' && thirdOut.filePath === '/tmp/third.md', 'e: third export gets its own answer')
+    assert(firstOut.kind === 'ok' && firstOut.filePath === '/tmp/first.md', 'e: late answer completes the original export')
+
+    // slot released by that answer
+    const after = runExportSaveDialog(win, OPTIONS, deps)
+    await tick()
+    assert(resolvers.length === 2, 'e: the slot is released once the panel is answered')
+    resolvers[1]({ canceled: true })
+    await settleWithin(after, 2000)
+  }
+
+  // (e2) only the window dying releases an unanswered panel
+  {
+    const win = new FakeWindow()
+    const { deps } = makeDeps()
+    const pending = runExportSaveDialog(win, OPTIONS, deps)
+    await tick()
+    win.close()
+    const out = await settleWithin(pending, 2000)
+    assert(isError(out) && out.reason === 'window-closed', 'e2: window close is the only release for an open panel')
   }
 
   // (f) underlying showSaveDialog rejects while the window lives -> record cleared, no leak
@@ -252,15 +253,6 @@ if (typeof mod.__testAgeExportDialog !== 'function' || typeof mod.resolveExportD
     assert(calls.length === 2, 'f: record cleared after rejection (second request opens its own dialog)')
     assert(isError(second) && second.reason === 'dialog-error', 'f: second request is not superseded')
   }
-
-  // (g) threshold resolution: default 120000, env override, garbage falls back
-  assert(EXPORT_DIALOG_STALE_MS === 120000, 'g: default stale threshold is 120000ms')
-  assert(resolveExportDialogStaleMs({}) === 120000, 'g: unset env -> default')
-  assert(resolveExportDialogStaleMs({ FATIAO_EXPORT_DIALOG_STALE_MS: '5000' }) === 5000, 'g: env override honoured')
-  assert(resolveExportDialogStaleMs({ FATIAO_EXPORT_DIALOG_STALE_MS: '5000.5' }) === 120000, 'g: fractional -> default')
-  assert(resolveExportDialogStaleMs({ FATIAO_EXPORT_DIALOG_STALE_MS: '-1' }) === 120000, 'g: negative -> default')
-  assert(resolveExportDialogStaleMs({ FATIAO_EXPORT_DIALOG_STALE_MS: '0' }) === 0, 'g: 0 disables the stale drop (old behaviour)')
-  assert(resolveExportDialogStaleMs({ FATIAO_EXPORT_DIALOG_STALE_MS: '1e12' }) === 2147483647, 'g: oversized clamped to MAX_TIMER_MS')
 }
 
 // source guards: both production call sites use the shared helper (logic not forked), and the

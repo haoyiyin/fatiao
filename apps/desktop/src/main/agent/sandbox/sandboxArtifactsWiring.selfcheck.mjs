@@ -49,8 +49,8 @@ check(
     workerHost.includes("process.platform !== 'win32' || !getSessionArtifactBase()"),
 )
 check(
-  'a denied label is what triggers the relocation',
-  /if \(await applyLowIntegrityLabel\(dr, classic\)\) return classic/.test(workerHost) &&
+  'a root that is not Low-writable is what triggers the relocation',
+  /if \(\(await ensureLowLabel\(dr, classic\)\)\.ok\) return classic/.test(workerHost) &&
     workerHost.includes('relocateSessionArtifacts(sessionDir)'),
 )
 const helperStart = workerHost.indexOf('async function ensureWorkerWritableTranscriptDir(')

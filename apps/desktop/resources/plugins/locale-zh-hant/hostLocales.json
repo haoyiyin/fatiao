@@ -123,7 +123,7 @@
     "chat.err.E_MODEL_BALANCE": "模型額度不足（上游回傳餘額不足）。請儲值或更換模型。",
     "chat.err.E_MODEL_NETWORK": "無法連接模型服務。請檢查網絡後重試。",
     "chat.err.E_MODEL_ERROR": "模型回應逾時或呼叫失敗。請稍後重試；若持續失敗，可在「設定 → 模型」更換模型。",
-    "chat.err.E_SANDBOX_UNAVAILABLE": "沙箱啟動失敗，本輪已停止。可在「設定 → 一般 → 沙箱模式」關閉後重試。",
+    "chat.err.E_SANDBOX_UNAVAILABLE": "沙箱模式已開啟，但本輪無法在沙箱內執行，已停止（不會退回非沙箱執行）。可在「設定 → 一般 → 沙箱模式」關閉後重試。",
     "chat.err.E_SANDBOX_WRITE_DENIED": "沙箱無法寫入工作階段資料夾，本輪已停止。可在「設定 → 一般 → 沙箱模式」關閉後重試。",
     "chat.err.E_CONTEXT_OVERFLOW": "本輪內容較多，已自動精簡後重試，仍未成功。",
     "chat.notice.modelSwitched": "本輪內容較多，已自動改用另一個模型完成。",
@@ -401,7 +401,6 @@
     "hero.heatmap.dayOne": "{date} · 1 個任務",
     "workshop.helperMissingDev": "工坊需要使用已安裝的應用程式版本。",
     "composer.tooLong": "訊息過長（上限 100,000 字元），請拆分後傳送。",
-    "sandbox.fallbackNotice": "沙箱權限設定失敗，已改用一般模式執行；工具仍可用。",
     "nav.tavern": "酒館",
     "workshop.freeNotice": "外掛與技能市場僅正式版可用；免費版可上傳，不能訂閱。"
   }

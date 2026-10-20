@@ -123,7 +123,7 @@
     "chat.err.E_MODEL_BALANCE": "Mô hình đã hết hạn mức (nhà cung cấp báo không đủ số dư). Hãy nạp thêm hoặc chuyển sang mô hình khác.",
     "chat.err.E_MODEL_NETWORK": "Không thể kết nối dịch vụ mô hình. Kiểm tra mạng rồi thử lại.",
     "chat.err.E_MODEL_ERROR": "Phản hồi mô hình quá hạn hoặc gọi mô hình thất bại. Thử lại sau ít phút; nếu vẫn lỗi, hãy thử một mô hình khác trong Cài đặt → Mô hình.",
-    "chat.err.E_SANDBOX_UNAVAILABLE": "Khởi động hộp cát thất bại, lượt chạy này đã dừng. Hãy tắt chế độ hộp cát trong 「Cài đặt → Chung」 rồi thử lại.",
+    "chat.err.E_SANDBOX_UNAVAILABLE": "Chế độ hộp cát đang bật nhưng lượt chạy này không thể chạy trong hộp cát nên đã dừng (không chạy thay bằng chế độ thường). Hãy tắt hộp cát trong 「Cài đặt → Chung」 rồi thử lại.",
     "chat.err.E_SANDBOX_WRITE_DENIED": "Hộp cát không thể ghi vào thư mục phiên nên lượt chạy này đã dừng. Hãy tắt chế độ hộp cát trong 「Cài đặt → Chung」 rồi thử lại.",
     "chat.err.E_CONTEXT_OVERFLOW": "Lượt này có nhiều nội dung: đã tự động rút gọn và thử lại nhưng vẫn chưa thành công.",
     "chat.notice.modelSwitched": "Lượt này có nhiều nội dung nên đã tự động hoàn thành bằng một model khác.",
@@ -401,7 +401,6 @@
     "hero.heatmap.dayOne": "{date} · 1 tác vụ",
     "workshop.helperMissingDev": "Chợ cần phiên bản ứng dụng đã cài đặt.",
     "composer.tooLong": "Tin nhắn quá dài (giới hạn 100.000 ký tự). Hãy chia nhỏ trước khi gửi.",
-    "sandbox.fallbackNotice": "Thiết lập sandbox thất bại trên máy này — đang chạy ở chế độ thường; các công cụ vẫn dùng được.",
     "nav.tavern": "Quán rượu",
     "workshop.freeNotice": "Chợ plugin và kỹ năng chỉ có ở bản chính thức; bản miễn phí chỉ có thể tải lên, không thể đăng ký."
   }

@@ -562,7 +562,9 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
                 emit,
               })
             }
-            return result.ok ? { ok: true, value: result } : { ok: false, message: result.message }
+            return result.ok
+              ? { ok: true, value: result }
+              : { ok: false, message: result.message, ...(result.fatiaoCode ? { fatiaoCode: result.fatiaoCode } : {}) }
           } finally {
             // Subagent drain is pack-owned: each pack extension cancels +
             // drains its children in its `agent_settled` hook (normal, error

@@ -91,7 +91,7 @@ export async function ensureLowIlLabels(dirs: string[], dataRoot: string): Promi
     const results = await Promise.all(
       dirs.map(async (d) => {
         const dt = Date.now()
-        const ok = await applyLowIntegrityLabel(dataRoot, d)
+        const ok = (await ensureLowLabel(dataRoot, d)).ok
         return { dir: d, ok, ms: Date.now() - dt }
       }),
     )
@@ -155,6 +155,69 @@ export function icaclsFailedCount(output: string): number {
   const m =
     /Failed processing\s+([0-9]+)/i.exec(output) ?? /处理\s*([0-9]+)\s*个文件时失败/.exec(output)
   return m ? Number(m[1]) : 0
+}
+
+/**
+ * Does this `icacls <dir>` read-back prove the Low mandatory label is in effect?
+ *
+ * The label can arrive by INHERITANCE from a parent that was labelled once (e.g. the
+ * data root), in which case re-labelling the child fails with `Access is denied`
+ * (WRITE_OWNER is only on the owner) while the child is ALREADY Low-labelled and the
+ * Low-integrity worker can write there. Judging usability by "did my icacls succeed"
+ * therefore reported a working sandbox as broken. Judge by the effective label instead.
+ *
+ * Locale-tolerant: en `Mandatory Label\Low Mandatory Level`, zh `强制标签\低强制级别`.
+ */
+export function hasLowMandatoryLabel(icaclsOutput: string): boolean {
+  return (
+    /Mandatory Label\\+Low Mandatory Level/i.test(icaclsOutput) ||
+    /(?:强制标签|完整性标签)[^\r\n]*低(?:强制|完整性)/.test(icaclsOutput)
+  )
+}
+
+/**
+ * Read the effective mandatory label of `dir` (never applies one).
+ * `unknown` = icacls itself failed; the caller must treat that as not usable.
+ */
+export function readLowIntegrityLabel(dir: string): Promise<'low' | 'other' | 'unknown'> {
+  return new Promise((resolve) => {
+    try {
+      execFile('icacls', [dir], { windowsHide: true }, (err, stdout, stderr) => {
+        if (err) {
+          resolve('unknown')
+          return
+        }
+        const out = String(stdout ?? '') + String(stderr ?? '')
+        resolve(hasLowMandatoryLabel(out) ? 'low' : 'other')
+      })
+    } catch {
+      resolve('unknown')
+    }
+  })
+}
+
+/**
+ * Make `dir` usable by the Low-integrity worker, judged by the EFFECTIVE label.
+ *
+ * Two-step on purpose: apply the label, then — if applying was denied — read back
+ * what the directory actually carries. A child of an already-labelled parent
+ * inherits `(OI)(CI)L`, so re-labelling it fails with `Access is denied` while the
+ * worker can write there perfectly well. Only a read-back that does NOT show the
+ * Low label is a real failure (and then the run must stop; see workerHost).
+ */
+export async function ensureLowLabel(
+  dr: string,
+  dir: string,
+  opts: { recursive?: boolean } = {},
+): Promise<{ dir: string; ok: boolean }> {
+  if (await applyLowIntegrityLabel(dr, dir, opts)) return { dir, ok: true }
+  const effective = await readLowIntegrityLabel(dir)
+  if (effective === 'low') {
+    appendDiag(dr, { phase: 'sandbox.lowIl.inherited', path: dir, ok: true })
+    return { dir, ok: true }
+  }
+  appendDiag(dr, { phase: 'sandbox.lowIl.missing', path: dir, readBack: effective })
+  return { dir, ok: false }
 }
 
 /**

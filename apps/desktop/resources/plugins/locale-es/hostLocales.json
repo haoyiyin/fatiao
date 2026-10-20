@@ -123,7 +123,7 @@
     "chat.err.E_MODEL_BALANCE": "La cuenta del modelo no tiene créditos suficientes (el proveedor devolvió saldo insuficiente). Recarga o cambia a otro modelo.",
     "chat.err.E_MODEL_NETWORK": "No se puede conectar con el servicio del modelo. Comprueba tu red y vuelve a intentarlo.",
     "chat.err.E_MODEL_ERROR": "La respuesta del modelo agotó el tiempo de espera o la llamada falló. Reintenta en breve; si persiste, prueba otro modelo en Ajustes → Modelo.",
-    "chat.err.E_SANDBOX_UNAVAILABLE": "No se pudo iniciar el entorno aislado; esta ejecución se detuvo. Desactiva el modo Sandbox en «Ajustes → General» y vuelve a intentarlo.",
+    "chat.err.E_SANDBOX_UNAVAILABLE": "El modo sandbox está activo, pero esta ejecución no pudo realizarse dentro del sandbox y se detuvo (no se ejecutará fuera de él). Desactiva el modo sandbox en «Ajustes → General» y reinténtalo.",
     "chat.err.E_SANDBOX_WRITE_DENIED": "El entorno aislado no pudo escribir en la carpeta de sesión, así que esta ejecución se detuvo. Desactiva el modo Sandbox en «Ajustes → General» y vuelve a intentarlo.",
     "chat.err.E_CONTEXT_OVERFLOW": "Hubo mucho contenido en este turno: se recortó y se reintentó automáticamente, pero aún no se pudo completar.",
     "chat.notice.modelSwitched": "Hubo mucho contenido en este turno: se completó automáticamente con otro modelo.",
@@ -401,7 +401,6 @@
     "hero.heatmap.dayOne": "{date} · 1 tarea",
     "workshop.helperMissingDev": "El Mercado requiere una versión instalada de la aplicación.",
     "composer.tooLong": "El mensaje es demasiado largo (límite: 100.000 caracteres). Divídelo para enviarlo.",
-    "sandbox.fallbackNotice": "La configuración del entorno aislado falló en este equipo: se ejecuta en modo normal; las herramientas siguen funcionando.",
     "nav.tavern": "Taberna",
     "workshop.freeNotice": "El mercado de plugins y habilidades solo está disponible en la versión completa; la versión gratuita puede subir contenido pero no suscribirse."
   }
