@@ -31,9 +31,19 @@ const fontFix =
       ]
     : []
 
+// darwin: skip AppKit persistent-state restore. After a main-process crash macOS arms a
+// modal ("The last time you opened Electron, it unexpectedly quit while reopening windows")
+// inside -[NSApplication _reopenWindowsAsNecessary...] → promptToIgnorePersistentStateWithCrashHistory:
+// → NSAlert runModal. That modal blocks the run loop BEFORE app.whenReady(), so
+// createWindow() never runs and CDP /json/list stays [] with dev.log stopped at
+// "DevTools listening on ...". Must trail the app path: Electron otherwise eats "YES"
+// as the entry and boots the default app.
+const persistenceFix =
+  process.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : []
+
 // win32: never rely on shebang; if this file is used as ELECTRON_EXEC_PATH by mistake,
 // spawn electron.exe directly (fontFix is empty off-darwin anyway).
-const child = spawn(electronBin, [...fontFix, ...process.argv.slice(2)], {
+const child = spawn(electronBin, [...fontFix, ...process.argv.slice(2), ...persistenceFix], {
   stdio: 'inherit',
   env: process.env,
   windowsHide: false,
