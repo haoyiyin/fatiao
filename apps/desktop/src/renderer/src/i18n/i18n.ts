@@ -300,6 +300,7 @@ export type MessageKey =
   | 'workshop.uploadArchUnsupported'
   | 'workshop.helperMissing'
   | 'workshop.helperMissingDev'
+  | 'workshop.freeNotice'
   | 'workshop.helperCrashed'
   | 'workshop.empty'
   | 'workshop.subscribe'
@@ -732,6 +733,7 @@ const zh: Record<MessageKey, string> = {
   'workshop.uploadArchUnsupported': '创意工坊组件不可用，无法上传。请重启应用后重试。',
   'workshop.helperMissing': '创意工坊组件缺失，请重新安装Fatiao。',
   'workshop.helperMissingDev': '创意工坊需要安装版应用才能使用。',
+  'workshop.freeNotice': '插件与技能市场仅正式版可用；免费版可上传，不能订阅。',
   'workshop.helperCrashed': '创意工坊组件启动失败，请重启应用后重试。',
   'workshop.empty': '暂无市场内容',
   'workshop.subscribe': '订阅',
@@ -1153,6 +1155,7 @@ const en: Record<MessageKey, string> = {
     'Workshop support component is unavailable — upload failed. Restart the app and try again.',
   'workshop.helperMissing': 'Workshop support component is missing — please reinstall Fatiao.',
   'workshop.helperMissingDev': 'The Workshop requires an installed build of the app.',
+  'workshop.freeNotice': 'The plugin & skill market is available in the full version only — the free version can upload but cannot subscribe.',
   'workshop.helperCrashed':
     'Workshop support component failed to start — restart the app and try again.',
   'workshop.empty': 'No Market items',

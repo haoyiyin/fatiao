@@ -1460,6 +1460,26 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   align-self: flex-start;
   flex: 0 0 auto;
 }
+/* A9: icon-only controls were 24-27px, below the 28px comfortable hit target.
+   Grow the box, not the glyph — the icon keeps its 14-16px size. */
+.ft-sidebar .ant-btn.ant-btn-sm,
+.ft-composer-card .ft-composer-upload-corner.ant-btn,
+.ft-session-item .ft-session-delete.ant-btn {
+  min-width: 28px;
+  min-height: 28px;
+}
+/* A9: keyboard focus was invisible on the composer, the paperclip and Send
+   (antd sets outline: none). :focus-visible keeps mouse clicks quiet.
+   The composer body is a contenteditable chip-input div in chat and a
+   textarea in other surfaces — cover both by class, not by tag. */
+.ft-composer-card .ft-composer-input:focus-visible,
+.ft-composer-card .ft-composer-chip-input:focus-visible,
+.ft-composer-card .ft-composer-send.ant-btn:focus-visible,
+.ft-composer-card .ft-composer-upload-corner.ant-btn:focus-visible {
+  outline: 2px solid var(--ft-focus);
+  outline-offset: 2px;
+  border-radius: var(--ft-radius-sm);
+}
 .ft-composer-bottom-left-top {
   display: flex;
   align-items: center;

@@ -358,10 +358,17 @@ export default function WorkshopList(props: {
     />
   ) : null
 
+  // Product rule: the market is a full-version feature; the free build can only
+  // upload. One always-on line keeps that honest without entitlements plumbing.
+  const freeNotice = (
+    <Alert type="info" showIcon style={{ marginBottom: 12 }} message={t(locale, 'workshop.freeNotice')} />
+  )
+
   if (offline || archUnsupported || helperMissing) {
     return (
       <>
         {agreementAlert}
+        {freeNotice}
         <Empty
           description={
             t(
@@ -384,6 +391,7 @@ export default function WorkshopList(props: {
     return (
       <>
         {agreementAlert}
+        {freeNotice}
         <Empty description={t(locale, 'workshop.loadError')} style={{ marginTop: 12 }} />
       </>
     )
@@ -392,6 +400,7 @@ export default function WorkshopList(props: {
     return (
       <>
         {agreementAlert}
+        {freeNotice}
         <Empty description={t(locale, 'workshop.empty')} style={{ marginTop: 12 }} />
       </>
     )
@@ -399,6 +408,7 @@ export default function WorkshopList(props: {
   return (
     <>
       {agreementAlert}
+      {freeNotice}
       <ListSearch value={query} onChange={setQuery} locale={locale} />
       {filtered.length === 0 && items.length > 0 ? (
         <Empty description={t(locale, 'common.noResults')} style={{ marginTop: 12 }} />

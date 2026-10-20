@@ -402,6 +402,7 @@
     "workshop.helperMissingDev": "Chợ cần phiên bản ứng dụng đã cài đặt.",
     "composer.tooLong": "Tin nhắn quá dài (giới hạn 100.000 ký tự). Hãy chia nhỏ trước khi gửi.",
     "sandbox.fallbackNotice": "Thiết lập sandbox thất bại trên máy này — đang chạy ở chế độ thường; các công cụ vẫn dùng được.",
-    "nav.tavern": "Quán rượu"
+    "nav.tavern": "Quán rượu",
+    "workshop.freeNotice": "Chợ plugin và kỹ năng chỉ có ở bản chính thức; bản miễn phí chỉ có thể tải lên, không thể đăng ký."
   }
 }

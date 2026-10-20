@@ -402,6 +402,7 @@
     "workshop.helperMissingDev": "마켓을 사용하려면 설치된 앱이 필요합니다.",
     "composer.tooLong": "메시지가 너무 깁니다(최대 100,000자). 나누어 보내세요.",
     "sandbox.fallbackNotice": "샌드박스 권한 설정에 실패하여 일반 모드로 실행합니다. 도구는 계속 사용할 수 있습니다.",
-    "nav.tavern": "선술집"
+    "nav.tavern": "선술집",
+    "workshop.freeNotice": "플러그인 및 스킬 마켓은 정식 버전에서만 사용할 수 있습니다. 무료 버전은 업로드만 가능하며 구독할 수 없습니다."
   }
 }

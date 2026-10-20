@@ -17,10 +17,15 @@ const locales = JSON.parse(readFileSync(join(here, 'locales.json'), 'utf8'))
 
 assert.equal(code.includes('void ensureEngine(true)'), false, 'mount must not preheat the engine')
 const ensureIdx = code.indexOf('async function ensureEngine')
-const guardIdx = code.indexOf('await modelPayloadAvailable(modelKey)', ensureIdx)
+const guardIdx = code.indexOf('await resolveModelWithPayload(wanted)', ensureIdx)
 const buildIdx = code.indexOf('loadTransformersRuntime()', ensureIdx)
-assert.ok(ensureIdx > 0 && guardIdx > ensureIdx, 'ensureEngine checks modelPayloadAvailable')
+assert.ok(ensureIdx > 0 && guardIdx > ensureIdx, 'ensureEngine resolves a model that actually has a payload')
 assert.ok(buildIdx > guardIdx, 'runtime loads only after the payload check')
+assert.ok(
+  code.includes('async function resolveModelWithPayload') &&
+    code.includes("for (const candidate of ['base', 'small', 'medium', 'turbo'])"),
+  'a missing tier falls back to a bundled model instead of dead-ending',
+)
 assert.ok(
   code.includes("assets.read('models/' + key + '/files.json')") &&
     code.includes("assets.read('models/' + key + '/config.json')"),

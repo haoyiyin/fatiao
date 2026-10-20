@@ -402,6 +402,7 @@
     "workshop.helperMissingDev": "工坊需要使用已安裝的應用程式版本。",
     "composer.tooLong": "訊息過長（上限 100,000 字元），請拆分後傳送。",
     "sandbox.fallbackNotice": "沙箱權限設定失敗，已改用一般模式執行；工具仍可用。",
-    "nav.tavern": "酒館"
+    "nav.tavern": "酒館",
+    "workshop.freeNotice": "外掛與技能市場僅正式版可用；免費版可上傳，不能訂閱。"
   }
 }

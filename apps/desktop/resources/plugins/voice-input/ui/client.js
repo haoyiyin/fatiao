@@ -527,6 +527,18 @@ return (ctx) => {
     modelPresence.set(key, ready)
     return ready
   }
+  // The pack ships `base` by default (78 MB of q8 weights in models/base), so a
+  // selected-but-absent tier must degrade to a bundled one instead of dead-ending
+  // on「未安装语音模型」. Order: the user's pick, then base, then whatever ships.
+  async function resolveModelWithPayload(key) {
+    const wanted = key && MODELS[key] ? key : 'base'
+    if (wanted === 'cloud') return 'cloud'
+    if (await modelPayloadAvailable(wanted)) return wanted
+    for (const candidate of ['base', 'small', 'medium', 'turbo']) {
+      if (candidate !== wanted && (await modelPayloadAvailable(candidate))) return candidate
+    }
+    return null
+  }
   function showMissingModelNotice() {
     if (modelNoticeShown) return
     modelNoticeShown = true
@@ -538,12 +550,14 @@ return (ctx) => {
   async function ensureEngine(quiet) {
     if (currentModel === null) currentModel = await loadModelSel()
     if (currentModel === 'cloud') return null
-    const modelKey = currentModel && MODELS[currentModel] ? currentModel : 'base'
-    if (!(await modelPayloadAvailable(modelKey))) {
+    const wanted = currentModel && MODELS[currentModel] ? currentModel : 'base'
+    const modelKey = await resolveModelWithPayload(wanted)
+    if (modelKey === null) {
       if (!quiet) showMissingModelNotice()
       setPhaseRef('idle')
       return null
     }
+    if (modelKey !== wanted) console.warn('[voice-input] model', wanted, 'has no payload; using bundled', modelKey)
     if (lastModelKey !== modelKey) {
       asrPromise = null
       lastModelKey = modelKey
@@ -644,11 +658,12 @@ return (ctx) => {
         return
       }
       if (phase === 'transcribing') return
-      // Fail before opening the mic: a capture is pointless when the selected
-      // local model has no payload. ensureEngine() re-checks for programmatic paths.
+      // Fail before opening the mic only when NO bundled tier has weights. A
+      // selected-but-absent tier falls back (resolveModelWithPayload) so the
+      // shipped `base` model keeps voice input working out of the box.
       if (currentModel === null) currentModel = await loadModelSel()
       const requestedModel = currentModel && MODELS[currentModel] ? currentModel : 'base'
-      if (requestedModel !== 'cloud' && !(await modelPayloadAvailable(requestedModel))) {
+      if (requestedModel !== 'cloud' && (await resolveModelWithPayload(requestedModel)) === null) {
         showMissingModelNotice()
         return
       }

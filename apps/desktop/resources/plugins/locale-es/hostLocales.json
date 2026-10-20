@@ -402,6 +402,7 @@
     "workshop.helperMissingDev": "El Mercado requiere una versión instalada de la aplicación.",
     "composer.tooLong": "El mensaje es demasiado largo (límite: 100.000 caracteres). Divídelo para enviarlo.",
     "sandbox.fallbackNotice": "La configuración del entorno aislado falló en este equipo: se ejecuta en modo normal; las herramientas siguen funcionando.",
-    "nav.tavern": "Taberna"
+    "nav.tavern": "Taberna",
+    "workshop.freeNotice": "El mercado de plugins y habilidades solo está disponible en la versión completa; la versión gratuita puede subir contenido pero no suscribirse."
   }
 }
