@@ -20,13 +20,36 @@
  *   This script reads a newer pi-ai catalog dump and emits:
  *
  *     model-catalog-patch.mjs    export default { source, generatedAt, baseline,
- *                                   command, providers: { <providerId>: { models: [def…] } } }
- *       only for the providers the PINNED pi already knows, and only entries that
- *       are new ids or whose effective params changed vs the pinned catalog.
+ *                                   command,
+ *                                   providers:    { <providerId>: { models: [def…] } },
+ *                                   providersNew: { <providerId>: { name, baseUrl,
+ *                                                   api?, oauth?, models: [def…] } } }
+ *       `providers` only ever holds providers the PINNED pi already knows, and only
+ *       entries that are new ids or whose effective params changed vs the pinned
+ *       catalog. `providersNew` holds the hand-listed providers the pinned pi does
+ *       NOT ship but `models.json` can CREATE (see NEW_PROVIDERS) — a different key
+ *       on purpose: a name in `providers` would be a provider the pinned runtime
+ *       already has, and the app's overlays must not blur the two cases.
  *
  *     model-catalog-retired.mjs  export default { source, generatedAt, baseline,
  *                                   command, retired: { <providerId>: [<old id>…] } }
- *       ids present in the pinned catalog and gone from the newer one.
+ *       ids the app can still be holding but that must no longer be OFFERED:
+ *
+ *         retired(p) = ( pinned ids(p)
+ *                        ∪ ids of the previously committed patch file(p)
+ *                        ∪ ids of the previously committed retired file(p) )
+ *                      − ids in the new dump(p) with a chat/supported api
+ *
+ *       The two "previous file" terms are the GHOST RULE. models.json is
+ *       append/merge only (`applyModelsJson()` has no delete), so an id that an
+ *       earlier revision of the patch wrote into the user's models.json stays
+ *       there forever — even after a later dump drops it. Diffing against the
+ *       pinned catalog alone would therefore forget such an id: it would be in
+ *       neither the new patch nor the retired list, i.e. still offered in
+ *       设置 → 模型 with no upstream to back it. Reading the previous files turns
+ *       "was ever shipped" into "is retired". Absent previous files = empty
+ *       set, so a first run into an empty dir behaves exactly like a plain
+ *       pinned-vs-dump diff.
  *
  *   ESM modules, not .json: these are reached transitively by selfchecks run as
  *   plain `node <file>` (agentIpc → modelAuth), where a bare `import './x.json'`
@@ -45,8 +68,14 @@
  *               the `--new-dir` path when it embeds a version, else the explicit
  *               DEFAULT_SOURCE.
  *   --out-dir   destination directory. Default: ../src/main/agent/modelCatalog.
+ *               Its *current* `model-catalog-patch.mjs` / `model-catalog-retired.mjs`
+ *               are read (before anything is written) as the previous revision —
+ *               see the ghost rule above. An empty/missing dir means "no previous
+ *               revision".
  *   --check     do not write; exit 1 when the files on disk differ (CI / drift
- *               guard). Prints the byte delta.
+ *               guard). Prints the byte delta. It reads the on-disk pair as the
+ *               previous revision, exactly like a real run, so `--check` right
+ *               after a generation is guaranteed to agree with it.
  *   --quiet     suppress the per-provider table.
  *
  *   The pinned baseline is NOT a parameter: it is always the catalog of the
@@ -55,9 +84,12 @@
  *   overwrites. Bumping pi would require re-running this script.
  *
  * DETERMINISM
- *   Output depends only on (new catalog dir contents, pinned pi catalog). Keys
- *   are emitted in the source files' own order; `generatedAt` is the run date, so
- *   a same-day re-run is byte-identical (the selfcheck relies on that).
+ *   Output depends only on (new catalog dir contents, pinned pi catalog, the two
+ *   previous out-dir files). Keys are emitted in the source files' own order and
+ *   every retired id list is sorted, so the retired set is a fixpoint: run N+1
+ *   reads run N's files and reproduces them byte for byte. `generatedAt` is the
+ *   run date, so a same-day re-run is byte-identical (the selfcheck relies on
+ *   that).
  */
 
 import { createHash } from 'node:crypto'
@@ -76,8 +108,102 @@ const repoRoot = resolve(here, '../../..')
  * `--new-dir <dir>` 或 `FATIAO_PI_AI_CATALOG_DIR=<dir>`，两者都没有就报错退出。
  */
 const DEFAULT_NEW_DIR = process.env.FATIAO_PI_AI_CATALOG_DIR || ''
-const DEFAULT_SOURCE = '@earendil-works/pi-ai@0.99.1'
+const DEFAULT_SOURCE = '@earendil-works/pi-ai@1.3.0'
 const DEFAULT_OUT_DIR = resolve(here, '../src/main/agent/modelCatalog')
+
+/**
+ * Providers the pinned pi does NOT ship, but that `models.json` can CREATE.
+ *
+ * WHY A HAND-WRITTEN TABLE: for a provider pi has never heard of, models.json is not
+ * an overlay but a full definition — pi's `composeModelProvider()` falls back to
+ * `config.name ?? providerId` and `auth: { apiKey: composeApiKeyAuth(...) }`, so a
+ * provider-level entry with a name + baseUrl + models produces a runtime provider
+ * with an API-key login surface and no runtime code at all. Nothing in the dump says
+ * whether that works for a given provider, so the decision is a review artefact, not
+ * a derivation: the pinned 0.80.10 is asked at run time (`pinned.providers[id]`) and
+ * the run FAILS if a listed id turns out to be one the pinned pi already ships — then
+ * it belongs in `providers`, not here.
+ *
+ * `radius` is the one with a nuance: models.json is only allowed to create an
+ * OAuth-shaped provider when the provider layer exists in the pinned build. It does
+ * (`radiusProvider` + the `pi-messages` api), and `oauth: 'radius'` is what makes
+ * `ModelRuntime.configureRadiusProviders()` swap in `radiusProvider({ gateway })`;
+ * without `oauth` the provider still loads but with 0 models, and without a
+ * provider-level `baseUrl` pi throws `"baseUrl" is required when "oauth" is set`.
+ *
+ * DELIBERATELY EXCLUDED:
+ *   typesafe — classifier models only (`type: "classifier"`, api `typesafe-system-one`);
+ *              the pinned pi cannot stream them, so a chat entry would be a lie.
+ *   azure    — needs a user-supplied endpoint/deployment and the app has no such field.
+ *   azure-openai-responses — stays on the `providers` path, skipped exactly as before
+ *              (every model ships `baseUrl: ""`, so no model is expressible).
+ */
+const NEW_PROVIDERS = [
+  {
+    id: 'baseten',
+    name: 'Baseten',
+    api: 'openai-completions',
+    baseUrl: 'https://inference.baseten.co/v1',
+  },
+  {
+    id: 'meta',
+    name: 'Meta',
+    api: 'openai-responses',
+    baseUrl: 'https://api.meta.ai/v1',
+  },
+  {
+    id: 'qwen-token-plan',
+    name: 'Qwen Token Plan',
+    api: 'openai-completions',
+    baseUrl: 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
+  },
+  {
+    id: 'qwen-token-plan-cn',
+    name: 'Qwen Token Plan CN',
+    api: 'openai-completions',
+    baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+  },
+  {
+    id: 'qwen-token-plan-individual',
+    name: 'Qwen Token Plan Individual',
+    api: 'openai-completions',
+    baseUrl: 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
+  },
+  {
+    id: 'radius',
+    name: 'Radius',
+    api: 'pi-messages',
+    baseUrl: 'https://radius.pi.dev/v1',
+    oauth: 'radius',
+  },
+]
+
+/**
+ * The ONLY model fields a `providersNew` definition may carry.
+ *
+ * The pinned `ModelDefinitionSchema` is a `Type.Object` without
+ * `additionalProperties: false`, so it silently accepts anything — but pi's
+ * `modelFromJson()` reads exactly this list and ignores the rest. The dump carries
+ * extra keys we must NOT copy: `type` (always "chat" here — a selfcheck rejects any
+ * other value and it is not part of the schema), `provider` (a lie: pi sets it from
+ * the provider id at compose time), plus `inputLimits` / `lab` / `enabled` /
+ * `providers` / `thinkingLevelMap`-adjacent metadata that only the upstream reference
+ * implementation consumes. Shipping them would be dead weight in a 700 KB module and
+ * `provider` would actively mislead anyone reading models.json.
+ */
+const NEW_PROVIDER_DEF_FIELDS = [
+  'id',
+  'name',
+  'api',
+  'baseUrl',
+  'reasoning',
+  'thinkingLevelMap',
+  'input',
+  'cost',
+  'contextWindow',
+  'maxTokens',
+  'compat',
+]
 
 /** Model fields `modelFromJson()` actually reads — the only ones that can change behavior. */
 const COMPARED_FIELDS = [
@@ -217,6 +343,51 @@ function readManifest(dir, files) {
   return { generatedAt: manifest.generatedAt, verified: Object.keys(manifest.files ?? {}).length }
 }
 
+// ── previous revision (ghost rule) ───────────────────────────────────────────
+
+/**
+ * Read the revision currently sitting in `--out-dir` — BEFORE anything is written.
+ *
+ * WHY: models.json is merged, never rewritten (`applyModelsJson()` can add and
+ * override, it cannot delete). So every id an earlier revision of the patch put
+ * into the user's models.json is still there, and stays in 设置 → 模型 unless it is
+ * explicitly retired. An id that an older patch shipped and a later dump dropped
+ * is in neither the pinned catalog nor the new dump, so a plain pinned-vs-dump
+ * diff cannot see it — it lands in neither file and is offered forever with
+ * nothing upstream to back it. Unioning the previous files into the retired
+ * candidate set is what closes that hole.
+ *
+ * Missing directory or missing file → empty set, so a first run into an empty
+ * directory yields exactly the plain pinned-vs-dump result.
+ */
+async function loadPreviousData(outDir, fileName) {
+  const path = join(outDir, fileName)
+  if (!existsSync(path)) return {}
+  try {
+    const mod = await import(pathToFileURL(path).href)
+    return mod?.default ?? {}
+  } catch (err) {
+    // Silently ignoring an unreadable previous revision would resurrect exactly
+    // the ghosts this exists to retire — fail loudly instead of guessing.
+    console.error(`gen-model-catalog-patch: cannot read the previous revision ${path}: ${err.message}`)
+    process.exit(2)
+  }
+}
+
+/** Model ids the previous patch revision shipped for one provider. */
+function previousPatchIds(providerId) {
+  const models = previousPatch.providers?.[providerId]?.models
+  if (!Array.isArray(models)) return []
+  return models.map((m) => m?.id).filter((id) => typeof id === 'string' && id.length > 0)
+}
+
+/** Model ids the previous revision already had in its retired list for one provider. */
+function previousRetiredIds(providerId) {
+  const ids = previousRetired.retired?.[providerId]
+  if (!Array.isArray(ids)) return []
+  return ids.filter((id) => typeof id === 'string' && id.length > 0)
+}
+
 // ── diffing ──────────────────────────────────────────────────────────────────
 
 function stable(value) {
@@ -265,6 +436,24 @@ function sameParams(a, b) {
   return JSON.stringify(stable(effective(a))) === JSON.stringify(stable(effective(b)))
 }
 
+/**
+ * Whitelist a dump definition down to what the pinned `modelFromJson()` reads.
+ * Returns null when the entry cannot be a chat definition at all (no usable id,
+ * or an empty-string `name`/`api`/`baseUrl`, which the pinned schema's `minLength: 1`
+ * rejects — one rejected entry makes pi discard the user's whole models.json).
+ */
+function newProviderDef(def) {
+  if (typeof def?.id !== 'string' || def.id.length === 0) return null
+  const out = {}
+  for (const key of NEW_PROVIDER_DEF_FIELDS) {
+    const value = def[key]
+    if (value === undefined) continue
+    if (typeof value === 'string' && value.length === 0) continue
+    out[key] = value
+  }
+  return out
+}
+
 // ── main ─────────────────────────────────────────────────────────────────────
 
 const args = parseArgs(process.argv.slice(2))
@@ -282,6 +471,10 @@ if (!args.newDir) {
 }
 const pinned = await loadPinnedCatalog()
 const { providers: fresh, manifest } = loadNewCatalog(args.newDir)
+// The previous revision is read from --out-dir before any write: it is what the
+// GHOST RULE unions in (see the header comment and loadPreviousData()).
+const previousPatch = await loadPreviousData(args.outDir, 'model-catalog-patch.mjs')
+const previousRetired = await loadPreviousData(args.outDir, 'model-catalog-retired.mjs')
 const generatedAt = new Date().toISOString().slice(0, 10)
 const command = `node ${relative(repoRoot, process.argv[1]).replaceAll('\\', '/')}`
 
@@ -292,6 +485,9 @@ const droppedApis = new Set()
 const unbindableProviders = new Set()
 
 for (const providerId of Object.keys(pinned.providers)) {
+  // custom_* / plugin_* are user- or pack-owned: the retired file must never name
+  // them (index.ts skips them too, this keeps the generated data honest).
+  if (providerId.startsWith('custom_') || providerId.startsWith('plugin_')) continue
   const buckets = fresh[providerId]
   if (!buckets) continue // provider unknown to the pinned pi — handled separately (see README/report)
   const old = pinned.providers[providerId]
@@ -338,14 +534,125 @@ for (const providerId of Object.keys(pinned.providers)) {
     }
   }
   if (models.length) patchProviders[providerId] = { models }
-  const removed = Object.keys(old).filter((id) => !seen.has(id))
+
+  // GHOST RULE. The candidate set is everything the app may still be holding:
+  // the pinned ids, whatever the previous patch revision shipped, and whatever
+  // the previous retired file already hid. Anything in that union the new dump
+  // does not offer (as a `chat` model on an api the pinned pi can stream) is
+  // retired. Sorted so the list is a byte-stable fixpoint: run N+1 reads run N's
+  // files and reproduces them exactly, the set never grows on a re-run.
+  const candidates = new Set(Object.keys(old))
+  for (const id of previousPatchIds(providerId)) candidates.add(id)
+  for (const id of previousRetiredIds(providerId)) candidates.add(id)
+  const removed = [...candidates].filter((id) => !seen.has(id)).sort()
   if (removed.length) retired[providerId] = removed
   stats.push({
     providerId,
     added: models.filter((m) => !old[m.id]).length,
     changed: models.filter((m) => old[m.id]).length,
     retired: removed.length,
+    // ids `removed` only because a previous revision shipped them
+    ghosts: removed.filter((id) => !Object.hasOwn(old, id)).length,
   })
+}
+
+// ── providers the pinned pi does not ship (`providersNew`) ──────────────────
+//
+// Same dump, different destination. A provider in this table is not in the pinned
+// catalog at all, so there is nothing to diff against and no ghost to union in:
+// models.json creates the provider from scratch, every definition is required, and
+// the provider entry itself must carry `name` + `baseUrl` (pi's `applyModelsJson()`
+// requirement) plus `api` (so a definition that omits it still resolves).
+const patchProvidersNew = {}
+const newProviderStats = []
+/** Table entries the dump has no file for — printed, never silently dropped. */
+const missingNewProviders = new Set()
+for (const spec of NEW_PROVIDERS) {
+  if (Object.hasOwn(pinned.providers, spec.id)) {
+    // The table is hand-written; a pinned pi that starts shipping one of these calls
+    // for moving it to `providers`. Emitting it here would create a SECOND provider
+    // entry for an id the runtime already has, so fail instead of guessing.
+    console.error(
+      `gen-model-catalog-patch: ${spec.id} is listed in NEW_PROVIDERS but the pinned pi already ships it —\n` +
+        'move it to the `providers` path (and out of NEW_PROVIDERS) instead of creating it from models.json.',
+    )
+    process.exit(3)
+  }
+  if (spec.id.startsWith('custom_') || spec.id.startsWith('plugin_')) {
+    console.error(`gen-model-catalog-patch: ${spec.id} is a user-owned provider namespace and cannot be emitted`)
+    process.exit(3)
+  }
+  const buckets = fresh[spec.id]
+  if (!buckets) {
+    // The table names a provider this dump does not carry. That is legitimate for a
+    // partial dump (the generator selfcheck feeds two-provider fixture dumps), but
+    // it is also what a mis-typed id or a renamed upstream file looks like — so it
+    // is reported, never silent, and the per-provider line is printed below.
+    missingNewProviders.add(spec.id)
+    continue
+  }
+  const ids = new Set()
+  const models = []
+  const skippedApis = new Set()
+  for (const bucket of buckets) {
+    // `bucket.api` is the dump's own api for this file; the spec's api is the one
+    // models.json will use. They must agree — a provider whose dump moves to an api
+    // the pinned pi cannot stream (`typesafe-system-one`) would be unusable.
+    if (bucket.api !== spec.api) {
+      skippedApis.add(bucket.api)
+      continue
+    }
+    if (!pinned.apis.has(bucket.api)) {
+      skippedApis.add(bucket.api)
+      continue
+    }
+    for (const def of bucket.models) {
+      // Only streamable chat models: `typesafe` is classifier-only for exactly this
+      // reason and is excluded from the table above.
+      if (def.type !== 'chat') continue
+      if (def.api !== undefined && def.api !== spec.api) continue
+      const safe = newProviderDef(def)
+      if (!safe) continue
+      if (ids.has(safe.id)) continue
+      ids.add(safe.id)
+      models.push(safe)
+    }
+  }
+  if (skippedApis.size) {
+    console.error(
+      `gen-model-catalog-patch: ${spec.id} dump has buckets on unexpected api(s): ${[...skippedApis].sort().join(', ')}`,
+    )
+    process.exit(3)
+  }
+  if (models.length === 0) {
+    console.error(`gen-model-catalog-patch: ${spec.id} produced no chat model definitions — refusing to emit an empty provider`)
+    process.exit(3)
+  }
+  patchProvidersNew[spec.id] = {
+    name: spec.name,
+    baseUrl: spec.baseUrl,
+    api: spec.api,
+    ...(spec.oauth ? { oauth: spec.oauth } : {}),
+    models,
+  }
+  newProviderStats.push({ providerId: spec.id, models: models.length, oauth: spec.oauth ?? null })
+}
+
+// An id that is both patched and retired would be appended to models.json and
+// then hidden at every list exit. That is structurally impossible here (patch
+// ids are a subset of `seen`, `removed` excludes `seen`), but assert it rather
+// than trusting it — models.json is append-only, so a mistake is permanent.
+//
+// `providersNew` is checked against the retired file too: these providers are new,
+// so a retired id for one of them could only come from a future revision that
+// starts emitting them under `providers` — which is exactly the state to refuse.
+for (const [providerId, entry] of Object.entries({ ...patchProviders, ...patchProvidersNew })) {
+  const hidden = new Set(retired[providerId] ?? [])
+  const clash = entry.models.map((m) => m.id).filter((id) => hidden.has(id))
+  if (clash.length) {
+    console.error(`gen-model-catalog-patch: ${providerId} would both patch and retire: ${clash.join(', ')}`)
+    process.exit(3)
+  }
 }
 
 const provenance = {
@@ -355,7 +662,7 @@ const provenance = {
   ...(manifest?.generatedAt ? { catalogGeneratedAt: manifest.generatedAt } : {}),
   command,
 }
-const patchFile = { ...provenance, providers: patchProviders }
+const patchFile = { ...provenance, providers: patchProviders, providersNew: patchProvidersNew }
 const retiredFile = { ...provenance, retired }
 
 /**
@@ -394,8 +701,13 @@ const retiredPath = join(args.outDir, retiredModule.name)
  * pi rejects the whole file on any violation (`ModelConfig.load` → empty map), so
  * a single bad definition would silently disable every models.json entry,
  * including the user's custom_* models. Fail the generation instead.
+ *
+ * Both halves are validated in one file, in the shape `applyModelCatalogPatch()`
+ * writes: `providers` entries only gain a `models` array (the provider itself is a
+ * built-in), while `providersNew` entries are created whole — name/baseUrl/api/
+ * oauth plus the model list — exactly as index.ts emits them.
  */
-async function validateInjection(providers) {
+async function validateInjection(providers, providersNew) {
   const agentEntry = fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent'))
   const { ModelConfig } = await import(
     pathToFileURL(join(dirname(agentEntry), 'core', 'model-config.js')).href
@@ -408,10 +720,23 @@ async function validateInjection(providers) {
     for (const [providerId, entry] of Object.entries(providers)) {
       asWritten[providerId] = { models: entry.models }
     }
+    for (const [providerId, entry] of Object.entries(providersNew)) {
+      asWritten[providerId] = {
+        name: entry.name,
+        baseUrl: entry.baseUrl,
+        ...(entry.api ? { api: entry.api } : {}),
+        ...(entry.oauth ? { oauth: entry.oauth } : {}),
+        models: entry.models,
+      }
+    }
     writeFileSync(file, JSON.stringify({ providers: asWritten }))
     const config = await ModelConfig.load(file)
     if (config.error) {
       console.error(`gen-model-catalog-patch: generated patch is not loadable by the pinned pi:\n${config.error}`)
+      process.exit(3)
+    }
+    if (!Object.keys(providersNew).every((id) => config.getProvider(id) !== undefined)) {
+      console.error('gen-model-catalog-patch: a providersNew entry vanished from the validated config')
       process.exit(3)
     }
     return config.getProviderIds().length
@@ -420,11 +745,12 @@ async function validateInjection(providers) {
   }
 }
 
-const validatedProviders = await validateInjection(patchProviders)
+const validatedProviders = await validateInjection(patchProviders, patchProvidersNew)
 
 const totalAdded = stats.reduce((a, s) => a + s.added, 0)
 const totalChanged = stats.reduce((a, s) => a + s.changed, 0)
 const totalRetired = stats.reduce((a, s) => a + s.retired, 0)
+const totalGhosts = stats.reduce((a, s) => a + s.ghosts, 0)
 
 console.log(`baseline (pinned) : ${pinned.label} — ${Object.keys(pinned.providers).length} providers, ${pinned.total} models, ${pinned.apis.size} apis`)
 console.log(`source  (new)     : ${args.source}  ← ${args.newDir}`)
@@ -433,7 +759,24 @@ if (manifest) {
   console.log(`dump manifest     : ok, ${manifest.verified} file hashes verified, upstream generatedAt ${manifest.generatedAt}`)
 }
 console.log(`patch             : +${totalAdded} new ids, ~${totalChanged} changed ids → ${patchModule.text.length} bytes`)
+if (newProviderStats.length) {
+  const newDefs = newProviderStats.reduce((a, s) => a + s.models, 0)
+  console.log(
+    `providersNew      : ${newProviderStats.length} providers the pinned pi does not ship, ${newDefs} definitions — ` +
+      newProviderStats.map((s) => `${s.providerId}(${s.models}${s.oauth ? `, oauth:${s.oauth}` : ''})`).join(', '),
+  )
+}
+if (missingNewProviders.size) {
+  console.log(
+    `providersNew      : ${missingNewProviders.size} table entr${missingNewProviders.size === 1 ? 'y' : 'ies'} with NO dump file in --new-dir, skipped — ${[...missingNewProviders].sort().join(', ')}`,
+  )
+}
 console.log(`retired           : -${totalRetired} ids → ${retiredModule.text.length} bytes`)
+if (totalGhosts) {
+  console.log(
+    `  of which ghosts : ${totalGhosts} ids a previous revision shipped that are gone from both the new dump and the pinned catalog`,
+  )
+}
 console.log(`pinned pi schema  : injection validated (${validatedProviders} provider configs load)`)
 if (droppedApis.size) {
   console.log(`skipped apis not streamable by the pinned pi: ${[...droppedApis].sort().join(', ')}`)
@@ -442,8 +785,15 @@ if (unbindableProviders.size) {
   console.log(`providers whose pinned catalog has no baseUrl (models.json cannot express them, patch skipped): ${[...unbindableProviders].sort().join(', ')}`)
 }
 const skippedProviders = Object.keys(fresh).filter((id) => !pinned.providers[id]).sort()
+const emittedNew = new Set(Object.keys(patchProvidersNew))
 if (skippedProviders.length) {
-  console.log(`providers not in the pinned catalog (NOT emitted — needs provider-level auth/baseUrl): ${skippedProviders.join(', ')}`)
+  // Every dump provider the pinned pi does not ship is either CREATE-able (it must be
+  // in NEW_PROVIDERS, and then it was emitted above) or deliberately left out with a
+  // written reason. Printing both lists is what makes the exclusion reviewable.
+  console.log(
+    `providers not in the pinned catalog: emitted as providersNew → ${[...emittedNew].join(', ') || '(none)'}; ` +
+      `deliberately excluded → ${skippedProviders.filter((id) => !emittedNew.has(id)).join(', ') || '(none)'}`,
+  )
 }
 if (!args.quiet) {
   for (const s of stats) {

@@ -23,7 +23,19 @@
  *   d. FATIAO_MODEL_CATALOG_PATCH=0 injects nothing and filters nothing,
  *   e. retired ids disappear from listRunnableChatOptions()/listModels rows, but never
  *      the model the user currently has selected,
- *   f. custom_* / plugin_* entries and unrelated models.json fields survive.
+ *   f. custom_* / plugin_* entries and unrelated models.json fields survive,
+ *   g. pi-ai alignment: no gap (every patch id is live, every runtime id is pinned
+ *      or patched) and no ghost (runtime − pinned − patch − retired is empty at
+ *      both the provider walk and the list exit), retired ids really disappear
+ *      from the list exit for real providers, and a retired id that IS the current
+ *      selection still survives (all picked from the generated files at runtime).
+ *
+ * ── Part 3 ──
+ * A brand-new data root (no agent/models.json at all) gets the overlay BEFORE its
+ * first runtime is composed: ModelRuntime.create() reads models.json, so a sync that
+ * only ran after construction left the first launch without the patched providers
+ * (measured: 40 provider rows, 45 after a relaunch). Also a narrow source guard that
+ * the sync call precedes ModelRuntime.create inside both runtime factories.
  *
  * Determinism: PI_OFFLINE=1 is set BEFORE pi is imported, which disables pi's remote
  * catalog refresh. Without it a live remote catalog adds models of its own and every
@@ -435,6 +447,273 @@ check(
 setMainSettings({ llmProvider: 'deepseek', llmModel: 'deepseek-v4-pro', lastModel: { providerId: 'anthropic', modelId: 'claude-opus-4-1' } })
 options = await modelAuth.listRunnableChatOptions()
 check('lastModel selection also survives', options.some((o) => o.providerId === 'anthropic' && o.modelId === 'claude-opus-4-1'))
+
+// ── catalog completeness (pi-ai alignment) ───────────────────────────────────
+
+console.log('\n-- catalog completeness (pi-ai alignment) --')
+
+// Same overlay fixture shape as above, but with credentials for every provider in
+// the generated retired file: the list exit (listRunnableChatOptions) only walks
+// providers that HAVE auth, so without these the "hidden" assertions would pass
+// vacuously for every provider except deepseek/anthropic.
+const alignAuth = { deepseek: { type: 'api_key', key: KEY }, anthropic: { type: 'api_key', key: KEY } }
+for (const pid of retiredProviderIds) alignAuth[pid] = { type: 'api_key', key: KEY }
+// …and for the providers the overlay CREATES (`providersNew`): a configured one must
+// show up in the list exit, else the provider exists but the user can never pick it.
+for (const pid of Object.keys(patch.providersNew ?? {})) alignAuth[pid] = { type: 'api_key', key: KEY }
+const fxAlign = makeFixture('align', { auth: alignAuth, settings: { version: 2, customModels: [] } })
+setSettingsDataRoot(fxAlign.root)
+modelAuth.setModelAuthDataRoot(fxAlign.root)
+modelAuth.invalidateModelAuthRuntime()
+modelAuth.syncCustomModelsToModelsJson(fxAlign.root)
+// a live (never retired) selection, so "hidden" below cannot be explained by the
+// keep-the-current-selection exemption
+setMainSettings({ llmProvider: 'deepseek', llmModel: 'deepseek-v4-pro', lastModel: null })
+const alignRt = await modelAuth.getModelAuthRuntime()
+
+// The pinned catalog is the oracle and the dump is outside the repo, so the
+// self-contained equivalent of "no gap" is: patch ⊆ runtime ⊆ pinned ∪ patch.
+// `providersNew` is the other half of the overlay: providers the pinned pi does not
+// ship, created from scratch through models.json (an id that lands here is as
+// "explained" as a patched one — same merge, same list exits).
+const newProviderIds = Object.keys(patch.providersNew ?? {})
+const patchIdsByProvider = new Map(
+  [...new Set([...patchProviderIds, ...newProviderIds])].map((pid) => [
+    pid,
+    new Set([
+      ...(patch.providers?.[pid]?.models ?? []).map((m) => m.id),
+      ...(patch.providersNew?.[pid]?.models ?? []).map((m) => m.id),
+    ]),
+  ]),
+)
+const pinnedIds = (pid) => new Set(getBuiltinModels(pid).map((m) => m.id))
+
+// (1a) every patch id is live in the runtime, and no runtime id is missing from
+// pinned ∪ patch (the count assertion above only covers the patch side).
+const deadPatchIds = []
+const unexplainedRuntimeIds = []
+for (const [pid, ids] of patchIdsByProvider) {
+  const live = new Set(alignRt.getModels(pid).map((m) => m.id))
+  for (const id of ids) if (!live.has(id)) deadPatchIds.push(`${pid}/${id}`)
+}
+for (const p of alignRt.getProviders()) {
+  const pinned = pinnedIds(p.id)
+  const patched = patchIdsByProvider.get(p.id) ?? new Set()
+  for (const m of alignRt.getModels(p.id)) if (!pinned.has(m.id) && !patched.has(m.id)) unexplainedRuntimeIds.push(`${p.id}/${m.id}`)
+}
+check('every patch id is live in the runtime', deadPatchIds.length === 0, deadPatchIds.slice(0, 5).join(','))
+check(
+  'no runtime id is missing from pinned builtins ∪ patch',
+  unexplainedRuntimeIds.length === 0,
+  unexplainedRuntimeIds.slice(0, 5).join(','),
+)
+
+// (1c) NO GHOST — an offered id must be a pinned built-in, an aligned patch id or
+// explicitly retired; anything else is a dead model the settings list would offer
+// (models.json is merge-only, so an id dropped from the patch lingers forever).
+// This walks the runtime provider by provider on purpose: the auth-gated list exit
+// below only covers providers the fixture has credentials for.
+const ghostPairs = []
+for (const p of alignRt.getProviders()) {
+  const pinned = pinnedIds(p.id)
+  const patched = patchIdsByProvider.get(p.id) ?? new Set()
+  const retiredIds = new Set(retiredFile.retired?.[p.id] ?? [])
+  for (const m of alignRt.getModels(p.id)) {
+    if (!pinned.has(m.id) && !patched.has(m.id) && !retiredIds.has(m.id)) ghostPairs.push(`${p.id}/${m.id}`)
+  }
+}
+check(
+  'no ghost ids: runtime − pinned − patch − retired is empty (every provider)',
+  ghostPairs.length === 0,
+  `${ghostPairs.length} ghost id(s): ${ghostPairs.slice(0, 5).join(',')}`,
+)
+
+// (1b) `providersNew` — providers the pinned pi does not ship, created by the overlay.
+// They must reach the runtime with exactly the patch's model count, else settings would
+// list a provider that cannot be called.
+const newProviderProblems = []
+for (const [pid, entry] of Object.entries(patch.providersNew ?? {})) {
+  const live = alignRt.getModels(pid).length
+  const want = (entry.models ?? []).length
+  if (live !== want) newProviderProblems.push(`${pid}: ${live}!=${want}`)
+  if (alignRt.getModel(pid, entry.models?.[0]?.id) === undefined) newProviderProblems.push(`${pid}: first id unresolved`)
+}
+check(
+  `providersNew providers exist in the runtime with their full model list (${Object.keys(patch.providersNew ?? {}).length})`,
+  newProviderProblems.length === 0,
+  newProviderProblems.slice(0, 5).join(','),
+)
+
+const alignOptions = await modelAuth.listRunnableChatOptions()
+// a configured `providersNew` provider must be pickable, not just present
+const newNotPickable = Object.keys(patch.providersNew ?? {}).filter(
+  (pid) => !alignOptions.some((o) => o.providerId === pid),
+)
+check(
+  'every configured providersNew provider is offered at the list exit',
+  newNotPickable.length === 0,
+  newNotPickable.join(','),
+)
+
+const optionGhosts = alignOptions
+  .filter((o) => !pinnedIds(o.providerId).has(o.modelId) && !(patchIdsByProvider.get(o.providerId)?.has(o.modelId) ?? false))
+  .map((o) => `${o.providerId}/${o.modelId}`)
+check(
+  'listRunnableChatOptions offers no id outside pinned ∪ patch (second check)',
+  optionGhosts.length === 0,
+  optionGhosts.slice(0, 5).join(','),
+)
+
+// (2) retired ids are really hidden at the list exit — data-driven from the
+// generated retired file (never hardcoded, so it survives the next regeneration).
+// A retired id only proves anything when the pinned pi still ships it (otherwise it
+// was never listable at all), so the candidates are retired ∩ runtime.
+const retiredLeaks = []
+const hiddenProviders = []
+for (const [pid, ids] of Object.entries(retiredFile.retired ?? {})) {
+  if (ids.length === 0 || !alignRt.hasConfiguredAuth(pid)) continue
+  const listable = new Set(alignRt.getModels(pid).map((m) => m.id))
+  const candidates = ids.filter((id) => listable.has(id))
+  if (candidates.length === 0) continue
+  const offered = new Set(alignOptions.filter((o) => o.providerId === pid).map((o) => o.modelId))
+  const leaked = candidates.filter((id) => offered.has(id))
+  if (leaked.length > 0) retiredLeaks.push(...leaked.map((id) => `${pid}/${id}`))
+  else hiddenProviders.push(`${pid} (${candidates.length})`)
+}
+const [firstRetiredProvider, firstRetiredIds] = Object.entries(retiredFile.retired ?? {}).find(([, ids]) => ids.length > 0) ?? []
+const firstOffered = new Set(alignOptions.filter((o) => o.providerId === firstRetiredProvider).map((o) => o.modelId))
+const firstVisible = (firstRetiredIds ?? []).filter((id) => alignRt.getModel(firstRetiredProvider, id) !== undefined)
+check(
+  `retired ids of the first non-empty retired provider are hidden at the list exit (${firstRetiredProvider})`,
+  firstVisible.length > 0 && firstVisible.every((id) => !firstOffered.has(id)),
+  firstVisible.length === 0 ? `${firstRetiredProvider}: no retired id is still in the runtime` : firstVisible.filter((id) => firstOffered.has(id)).join(','),
+)
+check(
+  'retired ids are hidden at the list exit for at least three different providers',
+  retiredLeaks.length === 0 && hiddenProviders.length >= 3,
+  retiredLeaks.length > 0 ? `leaked ${retiredLeaks.slice(0, 5).join(',')}` : `only ${hiddenProviders.length} provider(s): ${hiddenProviders.join(',')}`,
+)
+
+// (3) selection safety: a retired id the user already has selected must survive the
+// list exit (else the Select falls back to options[0]). Picked from the retired file
+// so it keeps working after the next regeneration — the hardcoded case above does not.
+const [keepProvider, keepIds] = Object.entries(retiredFile.retired ?? {}).find(
+  ([pid, ids]) => alignRt.hasConfiguredAuth(pid) && ids.some((id) => alignRt.getModel(pid, id) !== undefined),
+) ?? []
+const keepModel = keepIds?.find((id) => alignRt.getModel(keepProvider, id) !== undefined)
+setMainSettings({ llmProvider: keepProvider, llmModel: keepModel, lastModel: null })
+const keptOptions = await modelAuth.listRunnableChatOptions()
+check(
+  'selection safety: a retired id set as the current selection survives listRunnableChatOptions',
+  !!keepModel && keptOptions.some((o) => o.providerId === keepProvider && o.modelId === keepModel),
+  `${keepProvider}/${keepModel}`,
+)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Part 3 — fresh data root: the overlay must hit disk BEFORE the runtime reads it
+// ─────────────────────────────────────────────────────────────────────────────
+
+console.log('\n-- fresh data root (write-before-create) --')
+
+// Measured on a real install: a brand-new data root has no agent/models.json yet.
+// ModelRuntime.create() READS that file, so the overlay has to be written before the
+// runtime is composed. When the sync ran only inside ensureCustomProvidersRegistered()
+// the FIRST runtime composed from the pre-overlay file (40 provider rows instead of 45)
+// and only a relaunch — the file now on disk — reached the full catalog.
+const fxFresh = makeFixture('fresh', { auth: {}, settings: { version: 2, customModels: [] } })
+setSettingsDataRoot(fxFresh.root)
+modelAuth.setModelAuthDataRoot(fxFresh.root)
+modelAuth.invalidateModelAuthRuntime()
+check('fresh root really has no agent/models.json before the first runtime', !existsSync(fxFresh.modelsFile))
+
+// No manual syncCustomModelsToModelsJson() here on purpose: the runtime factory must
+// do it itself, otherwise the gate would be testing the fixture, not the code.
+const freshRt = await modelAuth.getModelAuthRuntime()
+check('the first runtime for a fresh root wrote agent/models.json', existsSync(fxFresh.modelsFile))
+
+const freshNewProviderIds = Object.keys(patch.providersNew ?? {})
+check('patch.providersNew is non-empty (this gate is not vacuous)', freshNewProviderIds.length > 0, `${freshNewProviderIds.length}`)
+const freshLiveProviders = new Set(freshRt.getProviders().map((p) => p.id))
+const freshMissingProviders = freshNewProviderIds.filter((pid) => !freshLiveProviders.has(pid))
+const freshNewCountProblems = []
+for (const pid of freshNewProviderIds) {
+  if (!freshLiveProviders.has(pid)) continue
+  const live = freshRt.getModels(pid).length
+  const want = (patch.providersNew[pid].models ?? []).length
+  if (live !== want) freshNewCountProblems.push(`${pid}: ${live}!=${want}`)
+}
+check(
+  `first runtime of a fresh root lists every patch.providersNew provider (${freshNewProviderIds.join(', ')})`,
+  freshMissingProviders.length === 0,
+  `missing: ${freshMissingProviders.join(',')} (runtime has ${freshLiveProviders.size} providers)`,
+)
+check(
+  'first runtime of a fresh root carries the full patch model count for every providersNew provider',
+  freshNewCountProblems.length === 0,
+  freshNewCountProblems.join(','),
+)
+
+// …and one patched BUILT-IN provider: the overlay also appends/overrides ids of
+// providers the pinned pi already ships, so its patch model count must be live too.
+// Picked data-driven (first provider whose patch adds at least one new id).
+const freshBuiltin = Object.entries(patch.providers ?? {}).find(([pid, entry]) => {
+  const pinned = getBuiltinModels(pid)
+  if (pinned.length === 0) return false
+  const pinnedIds = new Set(pinned.map((m) => m.id))
+  return (entry.models ?? []).some((m) => !pinnedIds.has(m.id))
+})
+check('a patched built-in provider that adds ids exists (this gate is not vacuous)', !!freshBuiltin, Object.keys(patch.providers ?? {}).length + ' patched providers')
+if (freshBuiltin) {
+  const [freshBuiltinId, freshBuiltinEntry] = freshBuiltin
+  const pinnedIds = new Set(getBuiltinModels(freshBuiltinId).map((m) => m.id))
+  const added = (freshBuiltinEntry.models ?? []).filter((m) => !pinnedIds.has(m.id)).length
+  const expected = pinnedIds.size + added
+  const liveModels = freshRt.getModels(freshBuiltinId)
+  const liveIds = new Set(liveModels.map((m) => m.id))
+  const missingPatchIds = (freshBuiltinEntry.models ?? []).filter((m) => !liveIds.has(m.id)).map((m) => m.id)
+  check(
+    `first runtime of a fresh root has the patched built-in provider's full model count (${freshBuiltinId}: ${pinnedIds.size} pinned + ${added} patched)`,
+    liveModels.length === expected && missingPatchIds.length === 0,
+    `live ${liveModels.length}, expected ${expected}${missingPatchIds.length ? `, missing ${missingPatchIds.slice(0, 3).join(',')}` : ''}`,
+  )
+}
+
+// ── static guard: the write must precede the read in BOTH runtime factories ──
+// ModelRuntime.create() reads models.json, so a sync AFTER it is exactly the
+// regression above — and it is invisible to every runtime assertion that arrives
+// through a path which pre-syncs. Narrow on purpose: per factory body, one index
+// comparison, plus "the sync never calls back into a factory" (no recursion).
+{
+  const src = readFileSync(join(here, 'modelAuth.ts'), 'utf8')
+  const factoryBounds = [
+    ['getModelAuthRuntime', 'export function invalidateModelAuthRuntime'],
+    ['createRunModelRuntime', 'export function resolveLegacyRunOverride'],
+  ]
+  const orderProblems = []
+  for (const [fn, endMarker] of factoryBounds) {
+    const start = src.indexOf(`function ${fn}(`)
+    if (start < 0) {
+      orderProblems.push(`${fn}: factory not found`)
+      continue
+    }
+    const end = src.indexOf(endMarker, start)
+    const body = src.slice(start, end < 0 ? undefined : end)
+    const syncAt = body.indexOf('syncCustomModelsToModelsJson(root)')
+    const createAt = body.indexOf('ModelRuntime.create(')
+    if (syncAt < 0) orderProblems.push(`${fn}: no syncCustomModelsToModelsJson(root) call`)
+    else if (createAt < 0) orderProblems.push(`${fn}: no ModelRuntime.create() call`)
+    else if (syncAt > createAt) orderProblems.push(`${fn}: sync after ModelRuntime.create`)
+  }
+  check('syncCustomModelsToModelsJson(root) precedes ModelRuntime.create() in both runtime factories', orderProblems.length === 0, orderProblems.join(' | '))
+
+  const syncStart = src.indexOf('export function syncCustomModelsToModelsJson(')
+  const syncBody = syncStart < 0 ? '' : src.slice(syncStart, src.indexOf('export async function ensureCustomProvidersRegistered', syncStart))
+  check(
+    'syncCustomModelsToModelsJson never calls getModelAuthRuntime/createRunModelRuntime (no recursion)',
+    syncStart >= 0 && syncBody.length > 0 && !syncBody.includes('getModelAuthRuntime') && !syncBody.includes('createRunModelRuntime'),
+    syncStart < 0 ? 'sync function not found' : 'sync body references a runtime factory',
+  )
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 
