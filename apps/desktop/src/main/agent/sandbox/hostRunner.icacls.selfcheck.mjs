@@ -12,7 +12,7 @@
  * Parser only — no spawn, no electron.
  */
 import assert from 'node:assert/strict'
-import { icaclsFailedCount } from './hostRunner.ts'
+import { icaclsFailedCount, hasAnyMandatoryLabelLine, normalizeAcl } from './hostRunner.ts'
 
 let passed = 0
 function check(cond, label) {
@@ -45,6 +45,35 @@ check(icaclsFailedCount('Failed processing 12 files.') === 12, 'multi-digit coun
 check(
   icaclsFailedCount('Successfully processed 0 files; Failed processing 2 files.') > 0,
   'the exact box output is treated as FAILURE, not success',
+)
+
+
+// ── the mandatory-label read must not depend on the Windows display language ──────
+// `icacls` localises the integrity level ("Low Mandatory Level" / "低强制级别" / "Niedrige
+// Verbindliche Ebene" / "低整合性") and never prints the S-1-16-… SID, so matching the text
+// only worked for the two languages we happened to look at. The read now keys on the label
+// LINE's shape — the only entry carrying (NW) — and proves "low" by re-applying Low and
+// requiring the ACL to stay identical.
+const LABEL_SAMPLES = {
+  en: 'C:\\x NT AUTHORITY\\SYSTEM:(I)(OI)(CI)(F)\n                 Mandatory Label\\Low Mandatory Level:(OI)(CI)(NW)',
+  de: 'C:\\x NT AUTHORITY\\SYSTEM:(I)(OI)(CI)(F)\n                 Verbindliche Bezeichnung\\Niedrige Verbindliche Ebene:(OI)(CI)(NW)',
+  ja: 'C:\\x NT AUTHORITY\\SYSTEM:(I)(OI)(CI)(F)\n                 強制ラベル\\低整合性:(OI)(CI)(NW)',
+  'zh-hant': 'C:\\x NT AUTHORITY\\SYSTEM:(I)(OI)(CI)(F)\n                 強制標籤\\低強制層級:(OI)(CI)(NW)',
+  fr: 'C:\\x NT AUTHORITY\\SYSTEM:(I)(OI)(CI)(F)\n                 Étiquette obligatoire\\Niveau obligatoire faible:(OI)(CI)(NW)',
+}
+for (const [loc, sample] of Object.entries(LABEL_SAMPLES)) {
+  check(
+    hasAnyMandatoryLabelLine(sample),
+    `${loc}: a mandatory-label line is recognised without reading the level word`,
+  )
+}
+check(
+  !hasAnyMandatoryLabelLine('C:\\x NT AUTHORITY\\SYSTEM:(I)(OI)(CI)(F)\n                     BUILTIN\\Administrators:(I)(OI)(CI)(F)'),
+  'a plain ACL with no integrity label is NOT mistaken for a labelled dir',
+)
+check(
+  normalizeAcl('a:(F)\n     b:(NW)') === normalizeAcl('  a:(F)\n b:(NW)'),
+  'ACL comparison ignores per-line indentation (icacls wraps long entries)',
 )
 
 console.log(`\nhostRunner.icacls selfcheck: ${passed} passed`)

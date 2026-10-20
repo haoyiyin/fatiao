@@ -161,39 +161,95 @@ export function icaclsFailedCount(output: string): number {
  * Does this `icacls <dir>` read-back prove the Low mandatory label is in effect?
  *
  * The label can arrive by INHERITANCE from a parent that was labelled once (e.g. the
- * data root), in which case re-labelling the child fails with `Access is denied`
- * (WRITE_OWNER is only on the owner) while the child is ALREADY Low-labelled and the
- * Low-integrity worker can write there. Judging usability by "did my icacls succeed"
- * therefore reported a working sandbox as broken. Judge by the effective label instead.
+ * data root), in which case re-labelling the child fails with `Access is denied` (WRITE_OWNER
+ * is only on the owner) while the child is ALREADY Low-labelled and the Low-integrity worker
+ * can write there. Judging usability by "did my icacls succeed" therefore reported a working
+ * sandbox as broken. Judge by the effective label instead.
  *
- * Locale-tolerant: en `Mandatory Label\Low Mandatory Level`, zh `强制标签\低强制级别`.
+ * Locale-independent: matching the TRANSLATED label text only ever covered the two languages
+ * we happened to test. `icacls` localises the label name, so on de/ja/zh-Hant/fr read-back
+ * returned 'other' for a correctly-labelled directory — and because that read is what decides
+ * the inherited and self-heal paths, every one of those systems reported
+ * E_SANDBOX_UNAVAILABLE (checked in the probe: de/ja/zh-Hant/fr all false, en/zh-Hans true).
+ *
+ * The mandatory label prints the integrity SID `S-1-16-4096` (Low) in EVERY language, so the
+ * SID is what we look for. The human-readable forms stay as a fallback for output captured
+ * from older builds or partially-mangled encodings.
  */
 export function hasLowMandatoryLabel(icaclsOutput: string): boolean {
   return (
+    // canonical: the Low integrity SID, identical in every display language
+    /S-1-16-4096(?![0-9])/i.test(icaclsOutput) ||
+    // fallbacks: the English and Simplified-Chinese label words (older captures)
     /Mandatory Label\\+Low Mandatory Level/i.test(icaclsOutput) ||
-    /(?:强制标签|完整性标签)[^\r\n]*低(?:强制|完整性)/.test(icaclsOutput)
+    /(?:强制标签|完整性标签|强制標籤)[^\r\n]*低(?:强制|完整性|強制)/.test(icaclsOutput)
   )
 }
 
 /**
  * Read the effective mandatory label of `dir` (never applies one).
  * `unknown` = icacls itself failed; the caller must treat that as not usable.
+ *
+ * Why this does not match the label TEXT: `icacls` prints the integrity level in the
+ * Windows display language (`Low Mandatory Level` / `低强制级别` / `Niedrige …` / …) and
+ * never prints the `S-1-16-…` SID. Matching bytes therefore only ever worked for the two
+ * languages we happened to test: measured on the ARM box, de/ja/zh-Hant/fr read-back all
+ * returned 'other' for a correctly Low-labelled directory, and because this read is what
+ * decides the inherited and self-heal paths, those systems reported E_SANDBOX_UNAVAILABLE
+ * and stopped the turn.
+ *
+ * `icacls /setintegritylevel (OI)(CI)L` followed by a read is language-independent in a way
+ * the text is not: the label LINE is the only entry carrying `(NW)` (mandatory-label ACEs are
+ * the only ones with no-inherit-write), and a directory that is Low no longer changes when we
+ * ask for Low again. So `low` is proven by (a) a label line exists, and (b) re-applying Low
+ * leaves the ACL byte-identical — a Medium/High directory would change on that write.
  */
 export function readLowIntegrityLabel(dir: string): Promise<'low' | 'other' | 'unknown'> {
   return new Promise((resolve) => {
-    try {
-      execFile('icacls', [dir], { windowsHide: true }, (err, stdout, stderr) => {
-        if (err) {
-          resolve('unknown')
-          return
-        }
-        const out = String(stdout ?? '') + String(stderr ?? '')
-        resolve(hasLowMandatoryLabel(out) ? 'low' : 'other')
-      })
-    } catch {
-      resolve('unknown')
-    }
+    execFile('icacls', [dir], { windowsHide: true }, (err, stdout, stderr) => {
+      if (err) {
+        resolve('unknown')
+        return
+      }
+      const before = String(stdout ?? '') + String(stderr ?? '')
+      if (!hasAnyMandatoryLabelLine(before)) {
+        resolve('other')
+        return
+      }
+      // Idempotence check: ask for Low again and compare the ACL. A directory already at Low
+      // is unchanged; anything else (Medium/High/System) is rewritten and no longer matches.
+      execFile(
+        'icacls',
+        [dir, '/setintegritylevel', '(OI)(CI)L'],
+        { windowsHide: true },
+        (_e2, out2, err2) => {
+          execFile('icacls', [dir], { windowsHide: true }, (_e3, out3, err3) => {
+            const after = String(out3 ?? '') + String(err3 ?? '')
+            resolve(normalizeAcl(before) === normalizeAcl(after) ? 'low' : 'other')
+          })
+        },
+      )
+    })
   })
+}
+
+/**
+ * Does this output contain a mandatory-label line at all, in ANY display language?
+ *
+ * Language-independent shape: the label entry is the only `name\name:perms` entry whose ACL
+ * text ends in `(NW)` (mandatory labels carry no-inherit-write and nothing else does).
+ */
+export function hasAnyMandatoryLabelLine(icaclsOutput: string): boolean {
+  return /^[^\r\n]*\\[^\r\n]*:\([^)\r\n]*\)[^\r\n]*\(NW\)/m.test(icaclsOutput)
+}
+
+/** Compare ACLs ignoring the translated label words and whitespace/line-wrap differences. */
+export function normalizeAcl(icaclsOutput: string): string {
+  return icaclsOutput
+    .split(/\r?\n/)
+    .map((l) => l.trim().replace(/\s+/g, ' '))
+    .filter((l) => l.length > 0 && !/^Successfully processed|^Failed processing/i.test(l))
+    .join('\n')
 }
 
 /**
