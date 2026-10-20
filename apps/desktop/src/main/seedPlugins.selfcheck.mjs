@@ -480,6 +480,55 @@ async function main() {
     }
   }
 
+  // ── (e) a bundled pack refresh reaches an EXISTING install (version-aware) ──
+  // First-install-only seeding meant a fix shipped inside the app's own bundled
+  // pack never reached a machine that already had that pack on disk: fatiao-ai
+  // 1.1.3 wrote a plaintext apiKey into provider.json, 1.2.0 moved to the
+  // loopback proxy, and upgraders kept 1.1.3 with the key.
+  {
+    const dr = makeRoot()
+    try {
+      const inst = join(dr, 'agent', 'plugins', 'pack')
+      write(join(inst, 'plugin.json'), JSON.stringify({ id: 'pack', api: 2, version: '1.1.3' }, null, 2))
+      write(join(inst, 'backend.js'), 'old backend\n')
+      write(join(inst, 'provider.json'), '{"apiKey":"sk-plaintext"}\n')
+      write(join(inst, 'config.json'), '{"user":"KEEP ME"}\n')
+      write(join(inst, 'data', 'state.json'), '{"user data":true}\n')
+      const seed = { pack: {
+        'plugin.json': JSON.stringify({ id: 'pack', api: 2, version: '1.2.0' }, null, 2),
+        'backend.js': 'new backend\n',
+        'provider.json': '{"baseUrl":"http://127.0.0.1:17893/v1","auth":"public"}\n',
+        'config.json': '{"user":"BUNDLED DEFAULT"}\n',
+      } }
+      withSeedRoot(seed, () => seedBundledPlugins(dr))
+      check('E(e1) newer bundled pack refreshes the installed body', read(join(inst, 'backend.js')) === 'new backend\n', read(join(inst, 'backend.js')))
+      check('E(e2) the bundled manifest version lands', JSON.parse(read(join(inst, 'plugin.json'))).version === '1.2.0')
+      // the whole point: the plaintext key must be gone, replaced by the loopback baseUrl
+      check('E(e3) stale provider payload is replaced, not merged', read(join(inst, 'provider.json')) === '{"baseUrl":"http://127.0.0.1:17893/v1","auth":"public"}\n', read(join(inst, 'provider.json')))
+      check('E(e4) the user\'s config.json is never overwritten', read(join(inst, 'config.json')) === '{"user":"KEEP ME"}\n', read(join(inst, 'config.json')))
+      check('E(e5) in-pack user data survives the refresh', read(join(inst, 'data', 'state.json')) === '{"user data":true}\n')
+
+      // idempotent: the second pass sees equal versions and must not rewrite anything
+      const before = snapshot(join(dr, 'agent', 'plugins'))
+      withSeedRoot(seed, () => seedBundledPlugins(dr))
+      check('E(e6) equal versions are a no-op', JSON.stringify(snapshot(join(dr, 'agent', 'plugins'))) === JSON.stringify(before))
+
+      // a NEWER local install is never rolled back by an older bundle
+      write(join(inst, 'plugin.json'), JSON.stringify({ id: 'pack', api: 2, version: '1.9.0' }, null, 2))
+      write(join(inst, 'backend.js'), 'locally newer\n')
+      withSeedRoot(seed, () => seedBundledPlugins(dr))
+      check('E(e7) a newer installed pack is not downgraded', read(join(inst, 'backend.js')) === 'locally newer\n' && JSON.parse(read(join(inst, 'plugin.json'))).version === '1.9.0')
+
+      // an unparsable installed version keeps the installed copy (safe direction)
+      write(join(inst, 'plugin.json'), '{ not json')
+      write(join(inst, 'backend.js'), 'unparsable stays\n')
+      withSeedRoot(seed, () => seedBundledPlugins(dr))
+      check('E(e8) an unreadable installed manifest is left alone', read(join(inst, 'backend.js')) === 'unparsable stays\n')
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
   // ── Lane B: agent-bot → agents keeps the user's in-pack data ─────────────
   // The pack keeps its runtime store INSIDE its own dir (data/agents.json,
   // data/channels/<id>/bots.json secrets, config.json). A slug rename must

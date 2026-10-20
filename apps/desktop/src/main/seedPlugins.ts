@@ -66,6 +66,42 @@ export function findPluginSeedRoot(): string | null {
   return null
 }
 
+/**
+ * True when the bundled copy of a pack is a NEWER version than the installed one.
+ *
+ * Only the app's own bundled packs are ever refreshed this way, and only upward:
+ * a downgrade would roll back a user's newer build (workshop installs share the
+ * same directory). An unreadable or unparsable version on either side means "not
+ * newer", i.e. keep the installed copy — the safe direction.
+ */
+function bundledIsNewer(srcDir: string, destDir: string): boolean {
+  try {
+    const readVersion = (dir: string): number[] | null => {
+      const raw = JSON.parse(readFileSync(join(dir, 'plugin.json'), 'utf-8')) as { version?: unknown }
+      if (typeof raw.version !== 'string') return null
+      const parts = raw.version.trim().split('.')
+      const nums: number[] = []
+      for (const p of parts) {
+        const n = Number.parseInt(p, 10)
+        if (!Number.isFinite(n)) return null
+        nums.push(n)
+      }
+      return nums.length > 0 ? nums : null
+    }
+    const next = readVersion(srcDir)
+    const cur = readVersion(destDir)
+    if (!next || !cur) return false
+    for (let i = 0; i < Math.max(next.length, cur.length); i++) {
+      const a = next[i] ?? 0
+      const b = cur[i] ?? 0
+      if (a !== b) return a > b
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
 function listBundledSlugsAt(seedRoot: string): string[] {
   try {
     return readdirSync(seedRoot, { withFileTypes: true })
@@ -487,8 +523,16 @@ export function seedBundledPlugins(dataRoot: string): void {
     const dest = join(pluginsRoot(dataRoot), slug)
     // A dir taken over from a renamed legacy slug still needs its body
     // refreshed from the bundled copy (copyTreeFiltered keeps the user's
-    // root config.json). Everything else keeps the first-install-only rule.
-    if (existsSync(join(dest, 'plugin.json')) && !migrated.has(slug)) continue
+    // root config.json). Every OTHER already-installed pack keeps the
+    // first-install-only rule — except when the bundled copy is NEWER, see below.
+    if (existsSync(join(dest, 'plugin.json')) && !migrated.has(slug)) {
+      // First-install-only is wrong for packs the app itself ships: a fix that
+      // lands in the bundle (e.g. fatiao-ai 1.1.3 → 1.2.0 moving off a
+      // plaintext key to the loopback proxy) would never reach anyone who
+      // already had the pack on disk. Compare versions and refresh only when
+      // the bundle is strictly newer, so a user's own pack is never rolled back.
+      if (!bundledIsNewer(src, dest)) continue
+    }
     mkdirSync(dest, { recursive: true })
     try {
       copyTreeFiltered(src, dest)
