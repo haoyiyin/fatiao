@@ -1,7 +1,7 @@
 // Node-pure file ingest — no electron import so it can be unit-selfchecked (S5).
 // Lifted from sessionIpc's session:uploadFiles loop, minus the open-dialog part.
 import { basename, join } from 'node:path'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { importSessionCwdFile } from '../artifact/tools'
 import { ensureSessionDir } from './store'
 import {
@@ -116,6 +116,16 @@ export async function ingestSessionFiles(
   sessionId: string,
   files: { name: string; bytes: Uint8Array }[],
 ): Promise<Ok | Err> {
+  // All-or-nothing batch: a failure mid-batch (oversize / reserved name / a throw) must not
+  // leave files this batch already wrote behind — the renderer shows no card for them, so a
+  // retry would upload them again as `x_1`. Declared outside `try` so the catch can undo too.
+  const writtenThisBatch: string[] = []
+  const rollback = (): void => {
+    for (const dest of writtenThisBatch) {
+      try { rmSync(dest, { force: true }) } catch { /* best effort */ }
+    }
+    writtenThisBatch.length = 0
+  }
   try {
     const { absolutePath: abs } = ensureSessionDir(sessionId)
     const uploadsDir = join(abs, 'uploads')
@@ -136,11 +146,13 @@ export async function ingestSessionFiles(
       const dot = name.lastIndexOf('.')
       const stem = dot > 0 ? name.slice(0, dot) : name
       if (process.platform === 'win32' && WINDOWS_RESERVED_NAME.test(stem)) {
+        rollback()
         return { ok: false, ...uploadFailure(UPLOAD_ERR_RESERVED_NAME, { name }) }
       }
       const size = f.bytes.length
       if (size === 0) warnings.push(emptyFileWarning(name))
       if (size > MAX_UPLOAD_BYTES) {
+        rollback()
         return {
           ok: false,
           ...uploadFailure(UPLOAD_ERR_OVERSIZE, { name, limit: formatUploadLimit(MAX_UPLOAD_BYTES) }),
@@ -171,6 +183,7 @@ export async function ingestSessionFiles(
 
       const dest = join(uploadsDir, finalName)
       writeFileSync(dest, f.bytes)
+      writtenThisBatch.push(dest)
       let artifactId: string | undefined
       try {
         const meta = await importSessionCwdFile({
@@ -196,6 +209,9 @@ export async function ingestSessionFiles(
     return { ok: true, value: out, ...(warnings.length ? { warnings } : {}) }
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err)
+    // A throw mid-batch leaves the same orphan problem as an early return: nothing in the
+    // renderer references the files already written, so drop them too.
+    rollback()
     return { ok: false, ...uploadFailure(UPLOAD_ERR_FAILED, { reason }) }
   }
 }

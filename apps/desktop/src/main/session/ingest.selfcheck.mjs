@@ -123,6 +123,33 @@ try {
     )
   }
 
+  // ── a failure mid-batch must not leave earlier files orphaned (all-or-nothing) ──
+  // Measured before the fix: batch [ok, oversize] returned ok:false but "first.txt" stayed in
+  // uploads/ with no card, so the retry uploaded it again as "first_1.txt".
+  {
+    const { existsSync: ex2, readdirSync: rd2 } = await import('node:fs')
+    const { ensureSessionDir: esd } = await import('./store.ts')
+    const sess = 'selfcheck-sess-batch'
+    const uploads = join(esd(sess).absolutePath, 'uploads')
+    const before = ex2(uploads) ? rd2(uploads) : []
+    check('batch fixture starts empty', before.length === 0, JSON.stringify(before))
+    const batch = await ingestSessionFiles(sess, [
+      { name: 'first.txt', bytes: new TextEncoder().encode('keep me?') },
+      { name: 'second.txt', bytes: new Uint8Array(MAX_UPLOAD_BYTES + 1) },
+    ])
+    check('batch with an oversize member is refused', batch.ok === false)
+    const after = ex2(uploads) ? rd2(uploads) : []
+    check('batch failure leaves NO orphan file from this batch', after.length === 0, JSON.stringify(after))
+    // and a retry after shrinking the second file must not produce first_1.txt
+    const retry = await ingestSessionFiles(sess, [
+      { name: 'first.txt', bytes: new TextEncoder().encode('keep me?') },
+      { name: 'second.txt', bytes: new TextEncoder().encode('small now') },
+    ])
+    check('retry after a rolled-back batch succeeds', retry.ok === true)
+    const retryNames = (retry.ok ? retry.value : []).map((v) => v.name)
+    check('retry does not produce a _1 duplicate', retryNames.includes('first.txt') && !retryNames.some((n) => n.includes('_1')))
+  }
+
   // sanity: uploads/ dir was created
   const { existsSync } = await import('node:fs')
   check('uploads/ dir created under dataRoot', existsSync(join(dataRoot, 'sessions')))
