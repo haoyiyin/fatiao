@@ -30,9 +30,18 @@ import {
   applyModelCatalogPatch,
   filterRetiredModels,
   modelCatalogOverlayEnabled,
+  MODEL_CATALOG_ENDPOINT_PROVIDER_IDS,
+  MODEL_CATALOG_PATCH,
   MODEL_CATALOG_RETIRED,
   type ModelSelection,
 } from './modelCatalog/index'
+import {
+  AZURE_PROVIDER_ID,
+  applyAzureRequestEnv,
+  azureRuntimeSettings,
+  normalizeAzureEndpoint,
+  type AzureEndpointSettings,
+} from './modelCatalog/azureEndpoint'
 
 // ─── custom model helpers ────────────────────────────────────────────────────
 
@@ -129,11 +138,34 @@ export function syncCustomModelsToModelsJson(dataRootOverride?: string): void {
     nextProviders[entry.id] = toProviderConfig(entry)
   }
 
+  // The user-endpoint class (`providersUserEndpoint`: azure today) needs its
+  // baseUrl from settings.json — models.json rejects an empty one, so the
+  // provider only exists on disk while an endpoint is configured. Reading is
+  // tolerant on purpose: a corrupt/half-written settings.json means "not
+  // configured" here, never a thrown sync (the IPC validator already told the
+  // user about a bad endpoint).
+  let azureSettings: AzureEndpointSettings = { endpoint: '' }
+  try {
+    azureSettings = azureRuntimeSettings(root)
+  } catch {
+    /* unreadable settings — treat as not configured */
+  }
+  const azureEndpoint = normalizeAzureEndpoint(azureSettings.endpoint)
+  const endpointBaseUrls: Record<string, string> = {}
+  for (const providerId of MODEL_CATALOG_ENDPOINT_PROVIDER_IDS) {
+    // `azure` is the only id with a settings source today. Any future endpoint
+    // provider without one stays unconfigured ('' = not configured).
+    endpointBaseUrls[providerId] =
+      providerId === AZURE_PROVIDER_ID && azureEndpoint.ok ? azureEndpoint.url : ''
+  }
+
   // Overlay the generated catalog patch (new/updated built-in model ids) on top.
   // Additive by construction: only built-in provider entries gain a `models`
   // array; custom_*/plugin_* and every other models.json field are untouched.
   // No-op when FATIAO_MODEL_CATALOG_PATCH=0.
-  const patchedProviders = applyModelCatalogPatch(nextProviders)
+  const patchedProviders = applyModelCatalogPatch(nextProviders, process.env, {
+    endpointBaseUrls,
+  })
 
   const next = { ...existing, providers: patchedProviders }
   const nextStr = JSON.stringify(next, null, 2)
@@ -142,6 +174,17 @@ export function syncCustomModelsToModelsJson(dataRootOverride?: string): void {
     if (prev !== nextStr) writeFileSync(mp, nextStr, 'utf8')
   } catch {
     /* fail-open */
+  }
+
+  // AFTER the write: pi's azure api reads AZURE_OPENAI_* from process.env at
+  // REQUEST time (getProviderEnvValue → process.env), so the in-process seat
+  // needs the same endpoint models.json just received. Clearing must CLEAR too
+  // (applyAzureRequestEnv deletes the keys) — otherwise a removed endpoint
+  // would keep sending turns to the old resource.
+  try {
+    applyAzureRequestEnv(azureSettings)
+  } catch {
+    /* fail-open: env is a mirror of settings, never a reason to fail a sync */
   }
 }
 
@@ -331,6 +374,12 @@ export type ProviderAuthRow = {
   canLogout: boolean
   supportsApiKey: boolean
   supportsOauth: boolean
+  /** True for the `providersUserEndpoint` class: the provider needs a user endpoint before it can exist. */
+  endpointRequired?: boolean
+  /** True when a VALID endpoint is configured (settings.json `azureEndpoint`). */
+  endpointConfigured?: boolean
+  /** The normalized configured endpoint — never a secret. Absent until configured. */
+  endpoint?: string
 }
 
 export type ModelRow = {
@@ -538,6 +587,47 @@ function isEnvKeySet(): boolean {
   return !!(process.env['FATIAO_LLM_API_KEY']?.trim() || process.env['LLM_API_KEY']?.trim())
 }
 
+/** Secret-free endpoint fields for one provider, or undefined when it needs no endpoint. */
+export type EndpointProviderInfo = {
+  endpointRequired: true
+  endpointConfigured: boolean
+  endpoint?: string
+}
+
+/**
+ * Endpoint metadata for a `providersUserEndpoint` provider (azure today).
+ *
+ * `undefined` means "this provider does not need an endpoint" — the renderer uses
+ * that to keep every other row unchanged. The endpoint is re-normalized here so
+ * a hand-edited settings.json can never make `endpointConfigured:true` disagree
+ * with what actually reaches models.json (`syncCustomModelsToModelsJson` uses the
+ * same predicate). The kill switch silences the whole feature, like everywhere
+ * else in the catalog overlay.
+ */
+export function endpointProviderInfo(providerId: string): EndpointProviderInfo | undefined {
+  if (!modelCatalogOverlayEnabled()) return undefined
+  const entry = MODEL_CATALOG_PATCH.providersUserEndpoint?.[providerId]
+  if (!entry) return undefined
+  let settings: AzureEndpointSettings = { endpoint: '' }
+  try {
+    settings = azureRuntimeSettings()
+  } catch {
+    /* settings root not initialised — not configured */
+  }
+  const normalized = normalizeAzureEndpoint(settings.endpoint)
+  return {
+    endpointRequired: true,
+    endpointConfigured: normalized.ok,
+    ...(normalized.ok ? { endpoint: normalized.url } : {}),
+  }
+}
+
+/** Spread the endpoint fields onto a row when the provider has an endpoint class entry. */
+function withEndpointInfo(row: ProviderAuthRow): ProviderAuthRow {
+  const info = endpointProviderInfo(row.providerId)
+  return info ? { ...row, ...info } : row
+}
+
 export async function buildModelAuthStatus(): Promise<ModelAuthStatus> {
   const root = getModelAuthDataRoot()
   const llm = resolveLlmConfig({ dataRoot: root })
@@ -554,7 +644,7 @@ export async function buildModelAuthStatus(): Promise<ModelAuthStatus> {
   for (const ci of credInfos) {
     const provider = runtime.getProvider(ci.providerId)
     const status = runtime.getProviderAuthStatus(ci.providerId)
-    rows.push({
+    rows.push(withEndpointInfo({
       providerId: ci.providerId,
       name: provider?.name,
       configured: status.configured,
@@ -564,7 +654,7 @@ export async function buildModelAuthStatus(): Promise<ModelAuthStatus> {
       canLogout: status.source !== 'environment',
       supportsApiKey: !!provider?.auth?.apiKey,
       supportsOauth: !!provider?.auth?.oauth,
-    })
+    }))
   }
 
   // surface env-locked default-provider credential if not already listed
@@ -572,7 +662,7 @@ export async function buildModelAuthStatus(): Promise<ModelAuthStatus> {
     const already = rows.some(r => r.providerId === llm.provider && r.source === 'environment')
     if (!already) {
       const provider = runtime.getProvider(llm.provider)
-      rows.push({
+      rows.push(withEndpointInfo({
         providerId: llm.provider,
         name: provider?.name,
         configured: true,
@@ -582,7 +672,7 @@ export async function buildModelAuthStatus(): Promise<ModelAuthStatus> {
         canLogout: false,
         supportsApiKey: !!provider?.auth?.apiKey,
         supportsOauth: !!provider?.auth?.oauth,
-      })
+      }))
     }
   }
 
@@ -591,7 +681,7 @@ export async function buildModelAuthStatus(): Promise<ModelAuthStatus> {
     if (rows.some(r => r.providerId === p.id)) continue
     if (!runtime.hasConfiguredAuth(p.id)) continue
     const status = runtime.getProviderAuthStatus(p.id)
-    rows.push({
+    rows.push(withEndpointInfo({
       providerId: p.id,
       name: p.name,
       configured: status.configured,
@@ -601,7 +691,7 @@ export async function buildModelAuthStatus(): Promise<ModelAuthStatus> {
       canLogout: status.source !== 'environment',
       supportsApiKey: !!p.auth?.apiKey,
       supportsOauth: !!p.auth?.oauth,
-    })
+    }))
   }
 
   // ── canRunPi ──

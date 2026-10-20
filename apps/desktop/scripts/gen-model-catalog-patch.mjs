@@ -23,13 +23,20 @@
  *                                   command,
  *                                   providers:    { <providerId>: { models: [def…] } },
  *                                   providersNew: { <providerId>: { name, baseUrl,
- *                                                   api?, oauth?, models: [def…] } } }
+ *                                                   api?, oauth?, models: [def…] } },
+ *                                   providersUserEndpoint:
+ *                                                 { <providerId>: { name, api,
+ *                                                   models: [def…] } } }
  *       `providers` only ever holds providers the PINNED pi already knows, and only
  *       entries that are new ids or whose effective params changed vs the pinned
  *       catalog. `providersNew` holds the hand-listed providers the pinned pi does
  *       NOT ship but `models.json` can CREATE (see NEW_PROVIDERS) — a different key
  *       on purpose: a name in `providers` would be a provider the pinned runtime
  *       already has, and the app's overlays must not blur the two cases.
+ *       `providersUserEndpoint` holds the providers the pinned pi does not ship AND
+ *       whose endpoint only the USER can supply (see USER_ENDPOINT_PROVIDERS): the
+ *       definitions carry no `baseUrl`, so the app writes the provider into
+ *       models.json only once an endpoint is configured.
  *
  *     model-catalog-retired.mjs  export default { source, generatedAt, baseline,
  *                                   command, retired: { <providerId>: [<old id>…] } }
@@ -39,6 +46,11 @@
  *                        ∪ ids of the previously committed patch file(p)
  *                        ∪ ids of the previously committed retired file(p) )
  *                      − ids in the new dump(p) with a chat/supported api
+ *
+ *       A provider whose pinned models ALL lack a baseUrl is the one exception: no
+ *       model of it is expressible through models.json, so EVERY candidate id is
+ *       retired — including the ones the new dump still carries, and including a
+ *       provider whose dump file is missing entirely because upstream renamed it.
  *
  *       The two "previous file" terms are the GHOST RULE. models.json is
  *       append/merge only (`applyModelsJson()` has no delete), so an id that an
@@ -134,9 +146,11 @@ const DEFAULT_OUT_DIR = resolve(here, '../src/main/agent/modelCatalog')
  * DELIBERATELY EXCLUDED:
  *   typesafe — classifier models only (`type: "classifier"`, api `typesafe-system-one`);
  *              the pinned pi cannot stream them, so a chat entry would be a lie.
- *   azure    — needs a user-supplied endpoint/deployment and the app has no such field.
- *   azure-openai-responses — stays on the `providers` path, skipped exactly as before
- *              (every model ships `baseUrl: ""`, so no model is expressible).
+ *   azure    — NOT excluded any more: it moved to USER_ENDPOINT_PROVIDERS below, because
+ *              its endpoint/deployment come from the user, not from the catalog.
+ *   azure-openai-responses — the pinned provider id, not a dump file: upstream renamed the
+ *              file to `azure`, so this id has no dump bucket and is retired wholesale
+ *              (see the RETIRE-ALL branch in the pinned-provider loop).
  */
 const NEW_PROVIDERS = [
   {
@@ -190,6 +204,10 @@ const NEW_PROVIDERS = [
  * `providers` / `thinkingLevelMap`-adjacent metadata that only the upstream reference
  * implementation consumes. Shipping them would be dead weight in a 700 KB module and
  * `provider` would actively mislead anyone reading models.json.
+ *
+ * The same whitelist is reused verbatim for `providersUserEndpoint` definitions
+ * (`newProviderDef()`), which is why `baseUrl` can be dropped for both classes by one
+ * rule: an empty/absent string is skipped below, and the endpoint class never has one.
  */
 const NEW_PROVIDER_DEF_FIELDS = [
   'id',
@@ -204,6 +222,62 @@ const NEW_PROVIDER_DEF_FIELDS = [
   'maxTokens',
   'compat',
 ]
+
+// ── the two "pinned pi does not ship this" tables ───────────────────────────
+//
+//   NEW_PROVIDERS           — models.json creates it whole, including a baked-in
+//                             `baseUrl` (the upstream catalog knows the endpoint).
+//   USER_ENDPOINT_PROVIDERS — models.json creates it WITHOUT a `baseUrl`; the endpoint
+//                             comes from the user at run time and is stored separately.
+//
+// Kept apart on purpose: the emitted data has a different shape, the merge code has a
+// different guard (write only when the endpoint is configured) and one id must never
+// be in both.
+
+/**
+ * Providers the pinned pi does NOT ship and that also must NOT be created with a
+ * baked-in `baseUrl` — the endpoint is supplied by the USER at run time (设置 → 模型 →
+ * 端点) and lands in `providers.<id>.baseUrl` only once configured.
+ *
+ * WHY A HAND-WRITTEN TABLE (same reasoning as NEW_PROVIDERS): nothing in the dump
+ * says "this provider's base URL is per-tenant". Getting it wrong is not cosmetic —
+ * a baked-in guess would send the user's key and prompts to a URL they never chose.
+ * So the decision is a review artefact, checked by the run:
+ *   - an id the pinned pi already ships as a provider is refused (exit 3);
+ *   - an id that also appears in NEW_PROVIDERS is refused (exit 3) — the two tables
+ *     describe mutually exclusive lifecycle classes;
+ *   - an entry with no dump file, or with no `type: "chat"` model on its own api, is
+ *     refused (exit 3): an endpoint provider with zero models would be a dead menu row.
+ *
+ * `api` is the api the provider's models must be streamed through, and it ALSO selects
+ * the dump bucket: a file may carry buckets on several apis (`azure.json` ships both
+ * `azure-openai-responses` and `openai-completions`), and only the matching bucket may
+ * be emitted — a model streamed through a different api would be sent to the user's
+ * endpoint with the wrong wire protocol. Non-matching buckets are named in the run
+ * output but are NOT fatal (unlike NEW_PROVIDERS, where an unexpected api means the
+ * whole definition is suspect).
+ *
+ * The emitted definitions carry NO `baseUrl` on purpose (see NEW_PROVIDER_DEF_FIELDS
+ * and the note on validateInjection).
+ */
+const USER_ENDPOINT_PROVIDERS = [
+  {
+    id: 'azure',
+    name: 'Azure',
+    api: 'azure-openai-responses',
+  },
+]
+
+/**
+ * Schema-legal placeholder baseUrl per USER_ENDPOINT_PROVIDERS id, used ONLY to make
+ * the validation file loadable: pi's `ModelDefinitionSchema.baseUrl`/provider
+ * composition require a non-empty baseUrl, but the generated data must not carry one
+ * (the user supplies it). A new table entry without an entry here fails the run —
+ * "validate it with something plausible" is a decision, not a derivation.
+ */
+const USER_ENDPOINT_VALIDATION_BASE_URLS = {
+  azure: 'https://probe.openai.azure.com/openai/v1',
+}
 
 /** Model fields `modelFromJson()` actually reads — the only ones that can change behavior. */
 const COMPARED_FIELDS = [
@@ -483,54 +557,83 @@ const retired = {}
 const stats = []
 const droppedApis = new Set()
 const unbindableProviders = new Set()
+/** Pinned providers with no usable baseUrl AND no dump file — a renamed upstream file looks exactly like this. */
+const retireAllWithoutDump = new Set()
 
 for (const providerId of Object.keys(pinned.providers)) {
   // custom_* / plugin_* are user- or pack-owned: the retired file must never name
   // them (index.ts skips them too, this keeps the generated data honest).
   if (providerId.startsWith('custom_') || providerId.startsWith('plugin_')) continue
-  const buckets = fresh[providerId]
-  if (!buckets) continue // provider unknown to the pinned pi — handled separately (see README/report)
   const old = pinned.providers[providerId]
-  // pi's modelFromJson() throws `baseUrl is required when defining custom models`
+  // pi's `modelFromJson()` throws `baseUrl is required when defining custom models`
   // when the definition, the provider config AND the fallback model all lack a
   // baseUrl. azure-openai-responses ships `baseUrl: ""` on every one of its models
-  // (the real endpoint comes from the credential), so no azure model can be patched
-  // through models.json without inventing an endpoint — skip the provider entirely
-  // and leave its catalog to the pinned build. Retired filtering still applies.
+  // (the real endpoint comes from the credential), so not a single one of its models
+  // is expressible through models.json. That makes the whole provider un-patchable —
+  // and the decision is per PROVIDER, so it must be taken BEFORE looking at the dump
+  // (see the RETIRE-ALL branch below).
   const pinnedHasBaseUrl = Object.values(old).some(
     (m) => typeof m.baseUrl === 'string' && m.baseUrl.length > 0,
   )
+  const buckets = fresh[providerId]
+
+  // RETIRE-ALL. A pinned provider whose models ALL lack a baseUrl cannot be patched
+  // (models.json would need an invented endpoint), so nothing about it may be emitted
+  // and every id the app can still be holding must be retired. The candidate set is
+  // the GHOST RULE's (pinned ids ∪ previous patch ids ∪ previous retired ids) but,
+  // unlike the diff below, NOTHING is subtracted: the dump's ids are retired too,
+  // because "still upstream" does not make a model expressible when the provider has
+  // no endpoint. This branch must sit above the `if (!buckets) continue` guard: when
+  // upstream RENAMES a provider file (azure-openai-responses → azure), the pinned id
+  // has no bucket at all, and skipping early was exactly how its 46 ids used to land
+  // in neither the patch nor the retired list and stay offered forever.
+  //
+  // A pinned provider that is missing from the dump but DOES have real baseUrls keeps
+  // the historical behaviour: nothing (see the `if (!buckets)` guard below).
+  if (!pinnedHasBaseUrl) {
+    // Reported in the run output: "no dump file" is the shape a renamed upstream file
+    // takes, and a silent disappearance would be indistinguishable from a bug.
+    if (buckets) unbindableProviders.add(providerId)
+    else retireAllWithoutDump.add(providerId)
+    const candidates = new Set(Object.keys(old))
+    for (const id of previousPatchIds(providerId)) candidates.add(id)
+    for (const id of previousRetiredIds(providerId)) candidates.add(id)
+    const removed = [...candidates].sort()
+    if (removed.length) retired[providerId] = removed
+    stats.push({
+      providerId,
+      added: 0,
+      changed: 0,
+      retired: removed.length,
+      // ids `removed` only because a previous revision shipped them
+      ghosts: removed.filter((id) => !Object.hasOwn(old, id)).length,
+    })
+    continue
+  }
+
+  if (!buckets) continue // provider unknown to the pinned pi — handled separately (see README/report)
   const seen = new Set()
   const models = []
-  if (!pinnedHasBaseUrl) {
-    unbindableProviders.add(providerId)
-    for (const bucket of buckets) {
-      for (const def of bucket.models) {
-        if (def.type === 'chat' && typeof def.id === 'string') seen.add(def.id)
-      }
+  for (const bucket of buckets) {
+    if (!pinned.apis.has(bucket.api)) {
+      droppedApis.add(bucket.api)
+      continue
     }
-  } else {
-    for (const bucket of buckets) {
-      if (!pinned.apis.has(bucket.api)) {
-        droppedApis.add(bucket.api)
+    for (const def of bucket.models) {
+      // `type` is present on every entry of the dump; anything that is not a chat
+      // model (image / classifier / …) must not land in a chat provider.
+      if (def.type !== 'chat') continue
+      const safe = schemaSafeDef(def)
+      if (!safe) continue
+      if (!pinned.apis.has(safe.api)) {
+        droppedApis.add(safe.api)
         continue
       }
-      for (const def of bucket.models) {
-        // `type` is present on every entry of the dump; anything that is not a chat
-        // model (image / classifier / …) must not land in a chat provider.
-        if (def.type !== 'chat') continue
-        const safe = schemaSafeDef(def)
-        if (!safe) continue
-        if (!pinned.apis.has(safe.api)) {
-          droppedApis.add(safe.api)
-          continue
-        }
-        if (seen.has(safe.id)) continue // first bucket wins; ids are unique per dump in practice
-        seen.add(safe.id)
-        const prev = old[safe.id]
-        if (prev && sameParams(prev, safe)) continue // unchanged → the built-in entry already matches
-        models.push(safe)
-      }
+      if (seen.has(safe.id)) continue // first bucket wins; ids are unique per dump in practice
+      seen.add(safe.id)
+      const prev = old[safe.id]
+      if (prev && sameParams(prev, safe)) continue // unchanged → the built-in entry already matches
+      models.push(safe)
     }
   }
   if (models.length) patchProviders[providerId] = { models }
@@ -638,6 +741,91 @@ for (const spec of NEW_PROVIDERS) {
   newProviderStats.push({ providerId: spec.id, models: models.length, oauth: spec.oauth ?? null })
 }
 
+// ── providers whose endpoint the USER supplies (`providersUserEndpoint`) ─────
+//
+// A third lifecycle class, and a third destination key: the pinned pi does not ship
+// the id (like `providersNew`) but the provider entry must NOT carry a baseUrl (unlike
+// `providersNew`) — it is invalid without the user's endpoint, so `applyModelCatalogPatch()`
+// writes it only once one is configured. Until then the provider is only a menu row.
+//
+// The dump bucket is selected BY API, not by file name: `azure.json` ships both an
+// `azure-openai-responses` bucket (44 chat models) and an `openai-completions` bucket
+// (`deepseek-v4-pro`). Only the entry's own api may be emitted — the other bucket's
+// model would be streamed through a different wire protocol to the user's endpoint —
+// so a second bucket is skipped and NAMED in the run output (reviewable, not fatal:
+// upstream may add buckets we never emit, and failing the whole generation for that
+// would be hostage to upstream's layout).
+const patchProvidersUserEndpoint = {}
+const userEndpointStats = []
+/** `<providerId>: <api>(<n> models)` for every bucket skipped because its api is not the entry's. */
+const skippedUserEndpointBuckets = []
+const newProviderIds = new Set(NEW_PROVIDERS.map((spec) => spec.id))
+for (const spec of USER_ENDPOINT_PROVIDERS) {
+  if (Object.hasOwn(pinned.providers, spec.id)) {
+    console.error(
+      `gen-model-catalog-patch: ${spec.id} is listed in USER_ENDPOINT_PROVIDERS but the pinned pi already ships it —\n` +
+        'an endpoint provider is a provider models.json CREATES; move it to the `providers` path instead.',
+    )
+    process.exit(3)
+  }
+  if (newProviderIds.has(spec.id)) {
+    console.error(
+      `gen-model-catalog-patch: ${spec.id} is listed in BOTH NEW_PROVIDERS and USER_ENDPOINT_PROVIDERS —\n` +
+        'one id cannot be created once with a baked-in baseUrl and once without one.',
+    )
+    process.exit(3)
+  }
+  if (spec.id.startsWith('custom_') || spec.id.startsWith('plugin_')) {
+    console.error(`gen-model-catalog-patch: ${spec.id} is a user-owned provider namespace and cannot be emitted`)
+    process.exit(3)
+  }
+  if (typeof USER_ENDPOINT_VALIDATION_BASE_URLS[spec.id] !== 'string') {
+    console.error(
+      `gen-model-catalog-patch: ${spec.id} has no USER_ENDPOINT_VALIDATION_BASE_URLS entry — the patch cannot be\n` +
+        'schema-validated without a placeholder baseUrl (add one; it is never written to the data module).',
+    )
+    process.exit(3)
+  }
+  const buckets = fresh[spec.id]
+  if (!buckets) {
+    console.error(
+      `gen-model-catalog-patch: ${spec.id} is listed in USER_ENDPOINT_PROVIDERS but --new-dir has no ${spec.id}.json —\n` +
+        'an endpoint provider with no models would be a dead menu row; fix the dump or the table.',
+    )
+    process.exit(3)
+  }
+  const ids = new Set()
+  const models = []
+  for (const bucket of buckets) {
+    if (bucket.api !== spec.api) {
+      skippedUserEndpointBuckets.push(`${spec.id}: ${bucket.api} (${bucket.models.length} models)`)
+      continue
+    }
+    for (const def of bucket.models) {
+      // Only streamable chat models — same rule as providersNew (image /
+      // classifier entries must not land in a chat provider).
+      if (def.type !== 'chat') continue
+      if (def.api !== undefined && def.api !== spec.api) continue
+      // The EXISTING whitelister: same field list as providersNew, and it drops
+      // empty strings — which is how the dump's `baseUrl: ""` never reaches the
+      // emitted definition. No second whitelister on purpose.
+      const safe = newProviderDef(def)
+      if (!safe) continue
+      if (ids.has(safe.id)) continue
+      ids.add(safe.id)
+      models.push(safe)
+    }
+  }
+  if (models.length === 0) {
+    console.error(
+      `gen-model-catalog-patch: ${spec.id} produced no chat model definitions on api ${spec.api} — refusing to emit an empty endpoint provider`,
+    )
+    process.exit(3)
+  }
+  patchProvidersUserEndpoint[spec.id] = { name: spec.name, api: spec.api, models }
+  userEndpointStats.push({ providerId: spec.id, api: spec.api, models: models.length })
+}
+
 // An id that is both patched and retired would be appended to models.json and
 // then hidden at every list exit. That is structurally impossible here (patch
 // ids are a subset of `seen`, `removed` excludes `seen`), but assert it rather
@@ -646,7 +834,7 @@ for (const spec of NEW_PROVIDERS) {
 // `providersNew` is checked against the retired file too: these providers are new,
 // so a retired id for one of them could only come from a future revision that
 // starts emitting them under `providers` — which is exactly the state to refuse.
-for (const [providerId, entry] of Object.entries({ ...patchProviders, ...patchProvidersNew })) {
+for (const [providerId, entry] of Object.entries({ ...patchProviders, ...patchProvidersNew, ...patchProvidersUserEndpoint })) {
   const hidden = new Set(retired[providerId] ?? [])
   const clash = entry.models.map((m) => m.id).filter((id) => hidden.has(id))
   if (clash.length) {
@@ -662,7 +850,12 @@ const provenance = {
   ...(manifest?.generatedAt ? { catalogGeneratedAt: manifest.generatedAt } : {}),
   command,
 }
-const patchFile = { ...provenance, providers: patchProviders, providersNew: patchProvidersNew }
+const patchFile = {
+  ...provenance,
+  providers: patchProviders,
+  providersNew: patchProvidersNew,
+  providersUserEndpoint: patchProvidersUserEndpoint,
+}
 const retiredFile = { ...provenance, retired }
 
 /**
@@ -702,12 +895,17 @@ const retiredPath = join(args.outDir, retiredModule.name)
  * a single bad definition would silently disable every models.json entry,
  * including the user's custom_* models. Fail the generation instead.
  *
- * Both halves are validated in one file, in the shape `applyModelCatalogPatch()`
- * writes: `providers` entries only gain a `models` array (the provider itself is a
- * built-in), while `providersNew` entries are created whole — name/baseUrl/api/
- * oauth plus the model list — exactly as index.ts emits them.
+ * All three classes are validated in one file, in the shape that class produces:
+ * `providers` entries only gain a `models` array (the provider itself is a built-in),
+ * `providersNew` entries are created whole (name/baseUrl/api/oauth + models), and
+ * `providersUserEndpoint` entries are created whole EXCEPT for the baseUrl, which the
+ * user supplies at run time — so they are validated here with a fixed placeholder
+ * (`USER_ENDPOINT_VALIDATION_BASE_URLS`) that is never written into the data module
+ * and never reaches models.json. Without it pi's composition would throw
+ * `"baseUrl" is required`, which is precisely the constraint the real write path
+ * enforces by only writing once an endpoint is configured.
  */
-async function validateInjection(providers, providersNew) {
+async function validateInjection(providers, providersNew, providersUserEndpoint) {
   const agentEntry = fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent'))
   const { ModelConfig } = await import(
     pathToFileURL(join(dirname(agentEntry), 'core', 'model-config.js')).href
@@ -729,6 +927,16 @@ async function validateInjection(providers, providersNew) {
         models: entry.models,
       }
     }
+    // Endpoint providers: the ONE difference is the placeholder baseUrl. It is
+    // schema-legal on purpose (https, non-empty) and belongs to this temp file only.
+    for (const [providerId, entry] of Object.entries(providersUserEndpoint)) {
+      asWritten[providerId] = {
+        name: entry.name,
+        baseUrl: USER_ENDPOINT_VALIDATION_BASE_URLS[providerId],
+        ...(entry.api ? { api: entry.api } : {}),
+        models: entry.models,
+      }
+    }
     writeFileSync(file, JSON.stringify({ providers: asWritten }))
     const config = await ModelConfig.load(file)
     if (config.error) {
@@ -739,13 +947,20 @@ async function validateInjection(providers, providersNew) {
       console.error('gen-model-catalog-patch: a providersNew entry vanished from the validated config')
       process.exit(3)
     }
+    // The endpoint class is validated with a placeholder baseUrl, so the assertion is
+    // that the config RESOLVES the id at all (a provider pi drops would silently take
+    // all 44 endpoint models with it).
+    if (!Object.keys(providersUserEndpoint).every((id) => config.getProvider(id) !== undefined)) {
+      console.error('gen-model-catalog-patch: a providersUserEndpoint entry vanished from the validated config')
+      process.exit(3)
+    }
     return config.getProviderIds().length
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 }
 
-const validatedProviders = await validateInjection(patchProviders, patchProvidersNew)
+const validatedProviders = await validateInjection(patchProviders, patchProvidersNew, patchProvidersUserEndpoint)
 
 const totalAdded = stats.reduce((a, s) => a + s.added, 0)
 const totalChanged = stats.reduce((a, s) => a + s.changed, 0)
@@ -771,6 +986,19 @@ if (missingNewProviders.size) {
     `providersNew      : ${missingNewProviders.size} table entr${missingNewProviders.size === 1 ? 'y' : 'ies'} with NO dump file in --new-dir, skipped — ${[...missingNewProviders].sort().join(', ')}`,
   )
 }
+if (userEndpointStats.length) {
+  const endpointDefs = userEndpointStats.reduce((a, s) => a + s.models, 0)
+  console.log(
+    `providersUserEndpoint: ${userEndpointStats.length} provider${userEndpointStats.length === 1 ? '' : 's'} whose endpoint the user supplies, ` +
+      `${endpointDefs} definitions, NO baseUrl — ` +
+      userEndpointStats.map((s) => `${s.providerId}(${s.models}, api:${s.api})`).join(', '),
+  )
+}
+if (skippedUserEndpointBuckets.length) {
+  console.log(
+    `providersUserEndpoint: skipped dump bucket(s) whose api is not the entry's: ${[...skippedUserEndpointBuckets].sort().join(', ')}`,
+  )
+}
 console.log(`retired           : -${totalRetired} ids → ${retiredModule.text.length} bytes`)
 if (totalGhosts) {
   console.log(
@@ -784,15 +1012,24 @@ if (droppedApis.size) {
 if (unbindableProviders.size) {
   console.log(`providers whose pinned catalog has no baseUrl (models.json cannot express them, patch skipped): ${[...unbindableProviders].sort().join(', ')}`)
 }
+if (retireAllWithoutDump.size) {
+  console.log(
+    `providers retired wholesale with NO dump file (pinned catalog has no baseUrl and upstream renamed/removed the file): ${[...retireAllWithoutDump].sort().join(', ')}`,
+  )
+}
 const skippedProviders = Object.keys(fresh).filter((id) => !pinned.providers[id]).sort()
 const emittedNew = new Set(Object.keys(patchProvidersNew))
+const emittedUserEndpoint = new Set(Object.keys(patchProvidersUserEndpoint))
 if (skippedProviders.length) {
   // Every dump provider the pinned pi does not ship is either CREATE-able (it must be
-  // in NEW_PROVIDERS, and then it was emitted above) or deliberately left out with a
-  // written reason. Printing both lists is what makes the exclusion reviewable.
+  // in NEW_PROVIDERS or USER_ENDPOINT_PROVIDERS, and then it was emitted above) or
+  // deliberately left out with a written reason. Printing the three lists is what makes
+  // the exclusion reviewable.
+  const excluded = skippedProviders.filter((id) => !emittedNew.has(id) && !emittedUserEndpoint.has(id))
   console.log(
     `providers not in the pinned catalog: emitted as providersNew → ${[...emittedNew].join(', ') || '(none)'}; ` +
-      `deliberately excluded → ${skippedProviders.filter((id) => !emittedNew.has(id)).join(', ') || '(none)'}`,
+      `emitted as providersUserEndpoint → ${[...emittedUserEndpoint].join(', ') || '(none)'}; ` +
+      `deliberately excluded → ${excluded.join(', ') || '(none)'}`,
   )
 }
 if (!args.quiet) {

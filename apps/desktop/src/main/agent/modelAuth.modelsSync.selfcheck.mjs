@@ -461,7 +461,18 @@ for (const pid of retiredProviderIds) alignAuth[pid] = { type: 'api_key', key: K
 // …and for the providers the overlay CREATES (`providersNew`): a configured one must
 // show up in the list exit, else the provider exists but the user can never pick it.
 for (const pid of Object.keys(patch.providersNew ?? {})) alignAuth[pid] = { type: 'api_key', key: KEY }
-const fxAlign = makeFixture('align', { auth: alignAuth, settings: { version: 2, customModels: [] } })
+// …and for the THIRD class (`providersUserEndpoint`): those providers only exist in
+// models.json while the user's endpoint is configured, so the fixture must carry one
+// (settings.json) AND a credential — otherwise they are absent from the runtime and
+// the alignment suite below would be vacuous for them (a green run proving nothing).
+const endpointProviderIds = Object.keys(patch.providersUserEndpoint ?? {})
+for (const pid of endpointProviderIds) alignAuth[pid] = { type: 'api_key', key: KEY }
+const alignSettings = { version: 2, customModels: [] }
+for (const pid of endpointProviderIds) {
+  // 1.3.0 dumps a single endpoint provider; its probe URL is schema-legal and local.
+  alignSettings.azureEndpoint = { endpoint: `https://align-${pid}.openai.azure.com` }
+}
+const fxAlign = makeFixture('align', { auth: alignAuth, settings: alignSettings })
 setSettingsDataRoot(fxAlign.root)
 modelAuth.setModelAuthDataRoot(fxAlign.root)
 modelAuth.invalidateModelAuthRuntime()
@@ -475,14 +486,19 @@ const alignRt = await modelAuth.getModelAuthRuntime()
 // self-contained equivalent of "no gap" is: patch ⊆ runtime ⊆ pinned ∪ patch.
 // `providersNew` is the other half of the overlay: providers the pinned pi does not
 // ship, created from scratch through models.json (an id that lands here is as
-// "explained" as a patched one — same merge, same list exits).
+// "explained" as a patched one — same merge, same list exits). The THIRD class,
+// `providersUserEndpoint`, is explained the same way once its endpoint is
+// configured: its models DO reach models.json (and therefore the runtime), so it
+// must be part of the union or the two predicates below would flag 44 live ids as
+// unexplained/ghost.
 const newProviderIds = Object.keys(patch.providersNew ?? {})
 const patchIdsByProvider = new Map(
-  [...new Set([...patchProviderIds, ...newProviderIds])].map((pid) => [
+  [...new Set([...patchProviderIds, ...newProviderIds, ...endpointProviderIds])].map((pid) => [
     pid,
     new Set([
       ...(patch.providers?.[pid]?.models ?? []).map((m) => m.id),
       ...(patch.providersNew?.[pid]?.models ?? []).map((m) => m.id),
+      ...(patch.providersUserEndpoint?.[pid]?.models ?? []).map((m) => m.id),
     ]),
   ]),
 )
@@ -544,6 +560,25 @@ check(
   newProviderProblems.slice(0, 5).join(','),
 )
 
+// (1b') `providersUserEndpoint` — the third class, and the reason the two predicates
+// above union it in. A configured endpoint provider must really be IN the runtime
+// with its full model list (and offered at the list exit), else this fixture would
+// make the alignment suite vacuous for it while looking green.
+const endpointProviderProblems = []
+for (const [pid, entry] of Object.entries(patch.providersUserEndpoint ?? {})) {
+  const live = alignRt.getModels(pid).length
+  const want = (entry.models ?? []).length
+  if (live !== want) endpointProviderProblems.push(`${pid}: ${live}!=${want}`)
+  if (alignRt.getProvider(pid) === undefined) endpointProviderProblems.push(`${pid}: provider absent`)
+}
+check(
+  `providersUserEndpoint providers exist in the runtime with their full model list (${endpointProviderIds.length})`,
+  endpointProviderIds.length > 0 && endpointProviderProblems.length === 0,
+  endpointProviderIds.length === 0
+    ? 'patch.providersUserEndpoint is empty (fixture cannot exercise the union)'
+    : endpointProviderProblems.slice(0, 5).join(','),
+)
+
 const alignOptions = await modelAuth.listRunnableChatOptions()
 // a configured `providersNew` provider must be pickable, not just present
 const newNotPickable = Object.keys(patch.providersNew ?? {}).filter(
@@ -553,6 +588,17 @@ check(
   'every configured providersNew provider is offered at the list exit',
   newNotPickable.length === 0,
   newNotPickable.join(','),
+)
+
+// …same for the endpoint class: a configured endpoint provider that never reaches
+// the list exit is a provider the user can configure but not call.
+const endpointNotPickable = endpointProviderIds.filter(
+  (pid) => !alignOptions.some((o) => o.providerId === pid),
+)
+check(
+  'every configured providersUserEndpoint provider is offered at the list exit',
+  endpointProviderIds.length > 0 && endpointNotPickable.length === 0,
+  endpointProviderIds.length === 0 ? 'no endpoint provider in the patch' : endpointNotPickable.join(','),
 )
 
 const optionGhosts = alignOptions

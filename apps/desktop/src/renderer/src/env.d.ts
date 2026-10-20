@@ -155,6 +155,12 @@ automationPing: () => Promise<unknown>
     modelAuthLogout: (providerId: string) => Promise<unknown>
     modelAuthAnswer: (requestId: string, value: string) => Promise<unknown>
     modelAuthCancelLogin: () => Promise<unknown>
+    /** Endpoint-class provider (`providersUserEndpoint`, azure today). `endpoint: ''` clears. */
+    modelAuthSetAzureEndpoint: (params: {
+      endpoint: string
+      deploymentMap?: string
+      apiVersion?: string
+    }) => Promise<unknown>
     // Custom Models
     modelAuthListCustomModels: () => Promise<unknown>
     onModelAuthEvent: (cb: (payload: unknown) => void) => (() => void)

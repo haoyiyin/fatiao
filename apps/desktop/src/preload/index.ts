@@ -202,6 +202,12 @@ const api = {
     ipcRenderer.invoke('modelAuth:answer', { requestId, value }),
   modelAuthCancelLogin: (): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:cancelLogin'),
+  // Endpoint-class provider (`providersUserEndpoint`, azure today). `endpoint: ''` clears.
+  modelAuthSetAzureEndpoint: (params: {
+    endpoint: string
+    deploymentMap?: string
+    apiVersion?: string
+  }): Promise<unknown> => ipcRenderer.invoke('modelAuth:setAzureEndpoint', params),
   // Custom Models
   modelAuthListCustomModels: (): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:listCustomModels'),

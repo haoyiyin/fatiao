@@ -16,11 +16,25 @@ import {
   invalidateModelAuthRuntime,
   tryModelAuthDataRoot,
   currentModelSelections,
+  endpointProviderInfo,
+  syncCustomModelsToModelsJson,
   type ProviderAuthRow,
   type ModelRow,
   type ModelAuthStatus,
 } from './modelAuth'
-import { filterRetiredModelRows, type ModelSelection } from './modelCatalog/index'
+import {
+  filterRetiredModelRows,
+  modelCatalogOverlayEnabled,
+  MODEL_CATALOG_PATCH,
+  type ModelSelection,
+} from './modelCatalog/index'
+import {
+  applyAzureRequestEnv,
+  azureRuntimeSettings,
+  normalizeAzureEndpoint,
+  validateApiVersion,
+  validateDeploymentMap,
+} from './modelCatalog/azureEndpoint'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { customModelsAllowed } from '../pluginHost/modelPort'
 import { declaredDefaultModel } from '../pluginHost/capabilityRegistry'
@@ -60,6 +74,12 @@ function broadcastCustomModelsChanged(getMainWindow: () => BrowserWindow | null)
   if (win && !win.isDestroyed()) {
     win.webContents.send('modelAuth:event', { type: 'custom_models_changed' })
   }
+}
+
+/** Endpoint metadata for a row (no-op for every provider that needs no endpoint). */
+function withEndpointRow(row: ProviderAuthRow): ProviderAuthRow {
+  const info = endpointProviderInfo(row.providerId)
+  return info ? { ...row, ...info } : row
 }
 
 let notifyWindow: (() => BrowserWindow | null) | null = null
@@ -118,6 +138,20 @@ const AnswerSchema = z.object({
   requestId: z.string().min(1),
   value: z.string(),
 })
+
+/**
+ * `modelAuth:setAzureEndpoint` payload. The three fields are the ones
+ * `settings.json.azureEndpoint` carries; semantic validation (host whitelist,
+ * deployment-map pairs, api version charset) stays in azureEndpoint.ts so the
+ * user gets ITS message verbatim. `endpoint: ''` = clear.
+ */
+const SetAzureEndpointSchema = z.object({
+  endpoint: z.string().max(4096),
+  deploymentMap: z.string().max(8192).optional(),
+  apiVersion: z.string().max(64).optional(),
+})
+
+type SetAzureEndpointValue = { endpoint: string; deploymentMap?: string; apiVersion?: string }
 
 // ── Custom model schemas ──
 
@@ -295,7 +329,7 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
         const configured = runtime.hasConfiguredAuth(p.id)
         const authStatus = runtime.getProviderAuthStatus(p.id)
         const existing = status.credentials.find((c) => c.providerId === p.id)
-        return {
+        return withEndpointRow({
           providerId: p.id,
           name: p.name,
           configured,
@@ -305,13 +339,39 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
           canLogout: existing?.canLogout ?? (authStatus.source !== 'environment'),
           supportsApiKey: !!p.auth?.apiKey,
           supportsOauth: !!p.auth?.oauth,
-        }
+        })
       })
 
       // Add credentials that have no matching provider (e.g. env-locked entries)
       for (const cred of status.credentials) {
         if (!providers.some((p) => p.providerId === cred.providerId)) {
-          providers.push(cred)
+          providers.push(withEndpointRow(cred))
+        }
+      }
+
+      // Endpoint providers the runtime cannot list yet. Chicken-and-egg: pi's
+      // models.json schema requires a non-empty provider baseUrl, so `azure`
+      // only EXISTS in the runtime once an endpoint is configured — without this
+      // union the provider could never be picked in the first place, so the user
+      // could never reach the endpoint dialog. Kill switch off ⇒ no union (the
+      // whole overlay is off then, including the retire filter).
+      if (modelCatalogOverlayEnabled()) {
+        for (const [providerId, entry] of Object.entries(
+          MODEL_CATALOG_PATCH.providersUserEndpoint ?? {},
+        )) {
+          if (providers.some((p) => p.providerId === providerId)) continue
+          const info = endpointProviderInfo(providerId)
+          providers.push({
+            providerId,
+            name: entry.name,
+            configured: false,
+            supportsApiKey: true,
+            supportsOauth: false,
+            canLogout: false,
+            endpointRequired: true,
+            endpointConfigured: info?.endpointConfigured ?? false,
+            ...(info?.endpoint ? { endpoint: info.endpoint } : {}),
+          })
         }
       }
 
@@ -572,6 +632,59 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
         return success({ cancelled: true })
       }
       return success({ cancelled: false })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── setAzureEndpoint ──
+  // The user-endpoint provider's ONLY configuration surface. Order matters:
+  // validate (never persist a bad host) → persist settings.json → env for the
+  // in-process seat → drop the cached runtime (its models.json read is stale)
+  // → re-sync models.json (writes/removes `providers.azure`) → tell the UI.
+  // Clearing (`endpoint: ''`) removes the provider from models.json and from the
+  // recreated runtime, which is what makes "未配置" reachable again.
+  ipcMain.handle('modelAuth:setAzureEndpoint', async (_e, params: unknown): Promise<Result<SetAzureEndpointValue>> => {
+    try {
+      const parsed = SetAzureEndpointSchema.safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+
+      const raw = parsed.data
+      const endpointInput = (raw.endpoint ?? '').trim()
+      const deploymentInput = (raw.deploymentMap ?? '').trim()
+      const apiVersionInput = (raw.apiVersion ?? '').trim()
+
+      // Empty endpoint = clear. Only the endpoint decides existence; the
+      // deployment map / api version are dropped with it so a later re-enable
+      // cannot silently inherit a stale deployment name.
+      if (endpointInput.length === 0) {
+        setMainSettings({ azureEndpoint: { endpoint: '' } })
+        applyAzureRequestEnv(azureRuntimeSettings())
+        invalidateModelAuthRuntime()
+        syncCustomModelsToModelsJson(tryModelAuthDataRoot())
+        broadcastCustomModelsChanged(getMainWindow)
+        return success({ endpoint: '' })
+      }
+
+      const endpoint = normalizeAzureEndpoint(endpointInput)
+      if (!endpoint.ok) return failure(endpoint.error)
+      const deploymentMap = validateDeploymentMap(deploymentInput)
+      if (!deploymentMap.ok) return failure(deploymentMap.error)
+      const apiVersion = validateApiVersion(apiVersionInput)
+      if (!apiVersion.ok) return failure(apiVersion.error)
+
+      const value: SetAzureEndpointValue = {
+        endpoint: endpoint.url,
+        ...(deploymentMap.value.length > 0 ? { deploymentMap: deploymentMap.value } : {}),
+        ...(apiVersion.value.length > 0 ? { apiVersion: apiVersion.value } : {}),
+      }
+      setMainSettings({ azureEndpoint: value })
+      // pi reads AZURE_OPENAI_* from process.env at request time (in-process seat).
+      applyAzureRequestEnv(azureRuntimeSettings())
+      invalidateModelAuthRuntime()
+      syncCustomModelsToModelsJson(tryModelAuthDataRoot())
+      broadcastCustomModelsChanged(getMainWindow)
+      return success(value)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

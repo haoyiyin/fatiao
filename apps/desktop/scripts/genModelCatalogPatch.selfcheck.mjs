@@ -27,6 +27,21 @@
  *      byte for byte and the retired set does not grow on every run. Asserted here
  *      on two consecutive real runs, not argued in a comment.
  *
+ *   3. RETIRE-ALL. A pinned provider whose every model ships `baseUrl: ""` cannot be
+ *      expressed in models.json at all, so "the dump still has it" is NOT a reason to
+ *      keep offering it. The generator must retire every candidate id of such a
+ *      provider — and it must do that even when the dump has no file for it, which is
+ *      what an upstream RENAME looks like (`azure-openai-responses` → `azure`). Before
+ *      that branch moved above the `if (!buckets) continue` guard, the 46 pinned azure
+ *      ids landed in neither file and stayed offered. Asserted against the real pinned
+ *      catalog, on both shapes (file present / file missing).
+ *
+ *   4. providersUserEndpoint. The third destination key: providers the pinned pi does
+ *      not ship whose endpoint only the user can supply. Emitted definitions must have
+ *      NO `baseUrl`, only the bucket matching the entry's api may be emitted, and a
+ *      bucket on another api must be skipped WITHOUT failing the run (upstream's file
+ *      layout is not ours to police).
+ *
  * HOW (and what it will never do)
  *   Every scenario builds its own dump + out-dir inside `mkdtempSync(tmpdir())`;
  *   the repo is only READ (the generator is executed with an explicit `--out-dir`
@@ -69,6 +84,15 @@ const PREVIOUSLY_RETIRED_ID = 'deepseek-selfcheck-already-hidden-1' // already i
 const UNSUPPORTED_API_ID = 'cerebras-selfcheck-unsupported-api-1'
 const CUSTOM_PROVIDER_ID = 'custom_selfcheck_owner'
 const UNKNOWN_PROVIDER_ID = 'zzz-selfcheck-unknown-provider'
+// The pinned pi's own provider whose EVERY model ships `baseUrl: ""` — the whole
+// provider is un-expressible in models.json, so all of its ids must be retired.
+const UNBINDABLE_PINNED_ID = 'azure-openai-responses'
+// Two of its pinned ids that the fixture dump DOES carry: they must still be retired.
+const UNBINDABLE_LIVE_IN_DUMP = ['gpt-4', 'gpt-5']
+// The endpoint provider from USER_ENDPOINT_PROVIDERS (pinned pi does not ship the id).
+const USER_ENDPOINT_PROVIDER_ID = 'azure'
+const USER_ENDPOINT_KEPT = ['azure-selfcheck-chat-1', 'azure-selfcheck-chat-2']
+const USER_ENDPOINT_OTHER_API_ID = 'azure-selfcheck-openai-completions-1'
 
 const failures = []
 let assertions = 0
@@ -192,6 +216,16 @@ const pinnedEntry = fileURLToPath(import.meta.resolve('@earendil-works/pi-ai'))
 const pinnedVersion = JSON.parse(readFileSync(join(dirname(pinnedEntry), '..', 'package.json'), 'utf8')).version
 const PINNED_LABEL = `@earendil-works/pi-ai@${pinnedVersion}`
 
+// Pinned catalog as the selfcheck's own oracle — the generator's baseline is the same
+// installed package, so "is this retirable" is answered from the real catalog, never
+// from a hand-copied id list.
+const pinnedAll = await import('@earendil-works/pi-ai/providers/all')
+const pinnedCompat = await import('@earendil-works/pi-ai/compat')
+pinnedCompat.registerBuiltInApiProviders()
+const pinnedApis = new Set(pinnedCompat.getApiProviders().map((p) => p.api))
+const pinnedIdsFor = (providerId) =>
+  new Set(pinnedAll.getBuiltinProviders().includes(providerId) ? pinnedAll.getBuiltinModels(providerId).map((m) => m.id) : [])
+
 // Repo files this selfcheck must not disturb (evidence for "never writes into the repo").
 const repoBefore = {
   patch: sha256File(PATCH_FILE),
@@ -236,6 +270,46 @@ try {
         }),
       },
     },
+    // A pinned provider whose every model is `baseUrl: ""` (the real pinned
+    // azure-openai-responses). This fixture file proves the RETIRE-ALL branch when the
+    // dump DOES have buckets: its ids are in the dump AND must still be retired.
+    [`${UNBINDABLE_PINNED_ID}.json`]: {
+      'azure-openai-responses': Object.fromEntries(
+        UNBINDABLE_LIVE_IN_DUMP.map((id) => [
+          `chat:${id}`,
+          dumpDef({
+            id,
+            api: 'azure-openai-responses',
+            provider: UNBINDABLE_PINNED_ID,
+            baseUrl: '',
+          }),
+        ]),
+      ),
+    },
+    // The USER-ENDPOINT provider: two buckets, only the one matching the table entry's
+    // api may be emitted. Both buckets ship `baseUrl: ""` exactly like the real dump.
+    [`${USER_ENDPOINT_PROVIDER_ID}.json`]: {
+      'azure-openai-responses': Object.fromEntries(
+        USER_ENDPOINT_KEPT.map((id) => [
+          `chat:${id}`,
+          dumpDef({
+            id,
+            api: 'azure-openai-responses',
+            provider: USER_ENDPOINT_PROVIDER_ID,
+            baseUrl: '',
+          }),
+        ]),
+      ),
+      // A DIFFERENT api in the same file: must be skipped and named, never emitted.
+      'openai-completions': {
+        [`chat:${USER_ENDPOINT_OTHER_API_ID}`]: dumpDef({
+          id: USER_ENDPOINT_OTHER_API_ID,
+          api: 'openai-completions',
+          provider: USER_ENDPOINT_PROVIDER_ID,
+          baseUrl: '',
+        }),
+      },
+    },
     // Providers the pinned pi does not know must never be emitted (custom_*/plugin_* rule).
     [`${CUSTOM_PROVIDER_ID}.json`]: {
       'openai-completions': {
@@ -262,10 +336,12 @@ try {
 
   const manifestOnDisk = JSON.parse(readFileSync(join(dumpDir, '.manifest.json'), 'utf8'))
   check(
-    'fixture dump has two real provider dumps plus a .manifest.json with per-file sha256',
+    'fixture dump has the provider dumps + a .manifest.json with per-file sha256',
     existsSync(join(dumpDir, 'deepseek.json')) &&
       existsSync(join(dumpDir, 'cerebras.json')) &&
-      Object.keys(dumpHashes).length === 4 &&
+      existsSync(join(dumpDir, `${UNBINDABLE_PINNED_ID}.json`)) &&
+      existsSync(join(dumpDir, `${USER_ENDPOINT_PROVIDER_ID}.json`)) &&
+      Object.keys(dumpHashes).length === 6 &&
       Object.keys(manifestOnDisk.files).every((f) => /^[0-9a-f]{64}$/.test(manifestOnDisk.files[f])),
     `files=${readdirSync(dumpDir).join(',')}`,
   )
@@ -279,7 +355,7 @@ try {
   )
   check(
     'the manifest gate reports every fixture hash as verified',
-    /dump manifest\s*:\s*ok, 4 file hashes verified/.test(emptyRun.stdout),
+    /dump manifest\s*:\s*ok, 6 file hashes verified/.test(emptyRun.stdout),
     emptyRun.stdout.split('\n').find((l) => l.includes('dump manifest')) || '(no manifest line)',
   )
 
@@ -334,6 +410,154 @@ try {
       (p) => Object.hasOwn(patchA.providers ?? {}, p) || Object.hasOwn(retiredA.retired ?? {}, p),
     ),
     `providers=${allRetiredProviders(retiredA).join(',')}`,
+  )
+
+  // ── 2a-i. RETIRE-ALL: a pinned provider whose every model is `baseUrl: ""` ──
+  // The dump HAS a bucket for it (ids still upstream), which is exactly the shape that
+  // used to keep an un-expressible provider offered. Every pinned id must be retired,
+  // and nothing of it may be patched.
+  const unbindablePinnedIds = sorted(pinnedIdsFor(UNBINDABLE_PINNED_ID))
+  const unbindableRetired = retiredIdsOf(retiredA, UNBINDABLE_PINNED_ID)
+  check(
+    'RETIRE-ALL: the fixture really models an un-expressible pinned provider (every model baseUrl:"")',
+    unbindablePinnedIds.length > 0 &&
+      pinnedAll.getBuiltinModels(UNBINDABLE_PINNED_ID).every((m) => m.baseUrl === ''),
+    `pinned ids=${unbindablePinnedIds.join(',')}`,
+  )
+  check(
+    'RETIRE-ALL: EVERY pinned id of the unbindable provider is retired (including ids still in the dump)',
+    unbindablePinnedIds.length > 0 && unbindablePinnedIds.every((id) => unbindableRetired.includes(id)),
+    `missing=${unbindablePinnedIds.filter((id) => !unbindableRetired.includes(id)).join(',')}`,
+  )
+  check(
+    'RETIRE-ALL: an id still present in the dump IS retired for the unbindable provider',
+    UNBINDABLE_LIVE_IN_DUMP.every((id) => unbindableRetired.includes(id)),
+    `retired.${UNBINDABLE_PINNED_ID}=${JSON.stringify(unbindableRetired)}`,
+  )
+  check(
+    'RETIRE-ALL: no id of the unbindable provider appears in the patch',
+    UNBINDABLE_LIVE_IN_DUMP.every((id) => !idsA.has(id)) &&
+      !Object.hasOwn(patchA.providers ?? {}, UNBINDABLE_PINNED_ID),
+    `patch.${UNBINDABLE_PINNED_ID}=${JSON.stringify(patchA.providers?.[UNBINDABLE_PINNED_ID])}`,
+  )
+  check(
+    'RETIRE-ALL: the run names the unbindable provider as the one it cannot express in models.json',
+    new RegExp(
+      `providers whose pinned catalog has no baseUrl[^\\n]*: ${UNBINDABLE_PINNED_ID}`,
+    ).test(emptyRun.stdout),
+    emptyRun.stdout.split('\n').filter((l) => l.includes(UNBINDABLE_PINNED_ID)).join(' / ') || '(provider never named)',
+  )
+
+  // ── 2a-i-bis. RETIRE-ALL when the dump file is MISSING entirely ───────────
+  // This is the upstream RENAME shape (`azure-openai-responses` → `azure`): the pinned
+  // id has no bucket. Skipping before the retirement was computed left its ids in
+  // neither file and still offered — the bug this branch fixes.
+  const renamedDump = join(root, 'dump-renamed-pinned-provider')
+  writeDump(
+    renamedDump,
+    Object.fromEntries(Object.entries(dumpFiles).filter(([name]) => name !== `${UNBINDABLE_PINNED_ID}.json`)),
+  )
+  const renamedOutDir = join(root, 'out-renamed')
+  const renamedRun = runGen({ dump: renamedDump, out: renamedOutDir })
+  const patchRenamed = await loadDataModule(join(renamedOutDir, 'model-catalog-patch.mjs'), 'renamed')
+  const retiredRenamed = await loadDataModule(join(renamedOutDir, 'model-catalog-retired.mjs'), 'renamed')
+  const renamedRetiredIds = retiredIdsOf(retiredRenamed, UNBINDABLE_PINNED_ID)
+  check(
+    'RETIRE-ALL: with NO dump file for the unbindable provider the run still exits 0',
+    renamedRun.status === 0,
+    `exit=${renamedRun.status} stderr=${renamedRun.stderr.trim().split('\n').slice(-2).join(' / ') || '(none)'}`,
+  )
+  check(
+    'RETIRE-ALL: with NO dump file EVERY pinned id is retired (ids in neither file was the bug)',
+    unbindablePinnedIds.length > 0 && unbindablePinnedIds.every((id) => renamedRetiredIds.includes(id)),
+    `missing=${unbindablePinnedIds.filter((id) => !renamedRetiredIds.includes(id)).join(',')}`,
+  )
+  check(
+    'RETIRE-ALL: with NO dump file nothing of the provider is patched',
+    !Object.hasOwn(patchRenamed.providers ?? {}, UNBINDABLE_PINNED_ID) &&
+      UNBINDABLE_LIVE_IN_DUMP.every((id) => !patchIds(patchRenamed).has(id)),
+    `patch.providers keys include provider=${Object.hasOwn(patchRenamed.providers ?? {}, UNBINDABLE_PINNED_ID)}`,
+  )
+  check(
+    'RETIRE-ALL: with NO dump file the run names it as a renamed/removed provider file',
+    new RegExp(
+      `retired wholesale with NO dump file[^\\n]*: ${UNBINDABLE_PINNED_ID}`,
+    ).test(renamedRun.stdout),
+    renamedRun.stdout.split('\n').find((l) => l.includes('retired wholesale')) || '(no wholesale line)',
+  )
+  check(
+    'RETIRE-ALL: a pinned provider WITH real baseUrls and no dump file stays untouched (unchanged behaviour)',
+    !Object.hasOwn(retiredRenamed.retired ?? {}, 'openai') &&
+      renamedRetiredIds.length === unbindablePinnedIds.length,
+    `retired providers=${allRetiredProviders(retiredRenamed).join(',')}`,
+  )
+
+  // ── 2a-ii. providersUserEndpoint: the third destination key ──────────────────
+  const endpointEntry = patchA.providersUserEndpoint?.[USER_ENDPOINT_PROVIDER_ID]
+  const endpointIds = sorted((endpointEntry?.models ?? []).map((m) => m.id))
+  check(
+    'USER-ENDPOINT: the table provider is emitted under providersUserEndpoint with the dump chat ids',
+    endpointEntry !== undefined && JSON.stringify(endpointIds) === JSON.stringify(sorted(USER_ENDPOINT_KEPT)),
+    `emitted=${JSON.stringify(endpointIds)} expected=${JSON.stringify(sorted(USER_ENDPOINT_KEPT))}`,
+  )
+  check(
+    'USER-ENDPOINT: the provider entry carries name + api and NO baseUrl',
+    endpointEntry?.name === 'Azure' &&
+      endpointEntry?.api === 'azure-openai-responses' &&
+      !Object.hasOwn(endpointEntry ?? {}, 'baseUrl'),
+    `entry=${JSON.stringify({ name: endpointEntry?.name, api: endpointEntry?.api, keys: Object.keys(endpointEntry ?? {}) })}`,
+  )
+  check(
+    'USER-ENDPOINT: NO definition carries a baseUrl key (the endpoint comes from the user)',
+    (endpointEntry?.models ?? []).every((m) => !Object.hasOwn(m, 'baseUrl')),
+    `defs with baseUrl=${JSON.stringify((endpointEntry?.models ?? []).filter((m) => Object.hasOwn(m, 'baseUrl')).map((m) => m.id))}`,
+  )
+  check(
+    'USER-ENDPOINT: a bucket on a DIFFERENT api in the same dump file is NOT emitted',
+    !endpointIds.includes(USER_ENDPOINT_OTHER_API_ID) &&
+      !patchIds(patchA).has(USER_ENDPOINT_OTHER_API_ID),
+    `emitted=${JSON.stringify(endpointIds)}`,
+  )
+  check(
+    'USER-ENDPOINT: the skipped bucket is NAMED in the run output and the run still exits 0',
+    emptyRun.status === 0 &&
+      /providersUserEndpoint: skipped dump bucket\(s\)[^\n]*openai-completions/.test(emptyRun.stdout),
+    `exit=${emptyRun.status} ${emptyRun.stdout.split('\n').find((l) => l.includes('skipped dump bucket')) || '(no skip line)'}`,
+  )
+  check(
+    'USER-ENDPOINT: the endpoint provider is not also emitted under providers / providersNew',
+    !Object.hasOwn(patchA.providers ?? {}, USER_ENDPOINT_PROVIDER_ID) &&
+      !Object.hasOwn(patchA.providersNew ?? {}, USER_ENDPOINT_PROVIDER_ID) &&
+      !Object.hasOwn(retiredA.retired ?? {}, USER_ENDPOINT_PROVIDER_ID),
+    `providers=${Object.keys(patchA.providers ?? {}).includes(USER_ENDPOINT_PROVIDER_ID)} providersNew=${Object.keys(patchA.providersNew ?? {}).includes(USER_ENDPOINT_PROVIDER_ID)}`,
+  )
+  check(
+    'USER-ENDPOINT: the run reports 1 endpoint provider and its definition count',
+    /providersUserEndpoint: 1 provider whose endpoint the user supplies, 2 definitions, NO baseUrl — azure\(2, api:azure-openai-responses\)/.test(
+      emptyRun.stdout,
+    ),
+    emptyRun.stdout.split('\n').find((l) => l.includes('providersUserEndpoint: 1 provider')) || '(no endpoint line)',
+  )
+
+  check(
+    'USER-ENDPOINT: no emitted endpoint provider id is one the pinned pi already ships',
+    Object.keys(patchA.providersUserEndpoint ?? {}).every(
+      (id) => !pinnedAll.getBuiltinProviders().includes(id),
+    ),
+    `ids=${Object.keys(patchA.providersUserEndpoint ?? {}).join(',')}`,
+  )
+
+  // ── 2a-iii. an endpoint provider whose dump file is MISSING must fail, not vanish ─
+  const noEndpointDump = join(root, 'dump-no-endpoint-provider')
+  writeDump(
+    noEndpointDump,
+    Object.fromEntries(Object.entries(dumpFiles).filter(([name]) => name !== `${USER_ENDPOINT_PROVIDER_ID}.json`)),
+  )
+  const noEndpointRun = runGen({ dump: noEndpointDump, out: join(root, 'out-no-endpoint-provider') })
+  check(
+    'USER-ENDPOINT: a table entry with no dump file fails the run (a dead menu row is not shipped silently)',
+    noEndpointRun.status !== 0 && /USER_ENDPOINT_PROVIDERS but --new-dir has no azure\.json/.test(noEndpointRun.stderr),
+    `exit=${noEndpointRun.status} stderr=${noEndpointRun.stderr.trim().split('\n').slice(-2).join(' / ') || '(none)'}`,
   )
 
   // ── 2b. seeded PREVIOUS revision → the ghost-rule regression gate ──────────
@@ -466,10 +690,6 @@ try {
   // Independent oracle for the ghost rule, computed here rather than read from the
   // generator's own stdout: every retired id must be absent from the pinned catalog
   // AND from the dump, and every ghost the previous revision shipped must be in it.
-  const pinnedAll = await import('@earendil-works/pi-ai/providers/all')
-  const pinnedCompat = await import('@earendil-works/pi-ai/compat')
-  pinnedCompat.registerBuiltInApiProviders()
-  const pinnedApis = new Set(pinnedCompat.getApiProviders().map((p) => p.api))
   const dumpLiveIds = new Set()
   for (const body of Object.values(dumpFiles)) {
     for (const [api, models] of Object.entries(body)) {
@@ -478,8 +698,6 @@ try {
       }
     }
   }
-  const pinnedIdsFor = (providerId) =>
-    new Set(pinnedAll.getBuiltinProviders().includes(providerId) ? pinnedAll.getBuiltinModels(providerId).map((m) => m.id) : [])
   const retiredNotInDump = retiredIdsOf(retiredAfter, 'deepseek').every((id) => !dumpLiveIds.has(id))
   check(
     'GHOST RULE (oracle): every retired id is really absent from the dump',

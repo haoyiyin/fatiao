@@ -231,6 +231,13 @@ export function buildWorkerEnv(extra: Record<string, string>): NodeJS.ProcessEnv
     // UI locale for shell-floor / switch / fail-stop text (W3-A). Worker cannot
     // import tray.ts (electron); bashGuard reads this plus <dataRoot>/ui-locale.
     'FATIAO_UI_LOCALE',
+    // Azure OpenAI endpoint (settings.json `azureEndpoint` → AZURE_OPENAI_*).
+    // pi's azure api reads these from the CHILD's process.env at REQUEST time —
+    // a host-only env var never reaches the seat that runs the request, so they
+    // have to be on this pass list AND written into envExtra in workerHost.ts.
+    'AZURE_OPENAI_BASE_URL',
+    'AZURE_OPENAI_DEPLOYMENT_NAME_MAP',
+    'AZURE_OPENAI_API_VERSION',
   ]
   const env: NodeJS.ProcessEnv = {}
   for (const k of pass) {

@@ -8,13 +8,15 @@ fix the catalog without upgrading pi:
 
 | file | what it is |
 | --- | --- |
-| `model-catalog-patch.mjs` | the model definitions `agent/models.json` needs. Two halves: `providers` = ADD or OVERRIDE model ids for the pinned built-in providers (same id → overwrite, new id → append, via pi's `applyModelsJson()`; only ids whose effective parameters differ from the pinned catalog are listed), and `providersNew` = six providers the pinned pi does **not** ship, created from scratch through `models.json` (see *the six new providers*). |
+| `model-catalog-patch.mjs` | the model definitions `agent/models.json` needs, in three classes: `providers` = ADD or OVERRIDE model ids for the pinned built-in providers (same id → overwrite, new id → append, via pi's `applyModelsJson()`; only ids whose effective parameters differ from the pinned catalog are listed); `providersNew` = six providers the pinned pi does **not** ship, created from scratch through `models.json` with a baked-in `baseUrl` (see *the six new providers*); `providersUserEndpoint` = providers created the same way but with **no** `baseUrl` — the endpoint is the user's, written only once they configured one (see *the third class*). |
 | `model-catalog-retired.mjs` | ids that must no longer be **offered**: built-in ids the newer catalog dropped, plus every id an earlier revision of the patch shipped that the newer catalog does not contain (see *the ghost rule*). `models.json` has no delete/hide field, so these are hidden at the app's list exits (`modelAuth.ts`, `modelAuthIpc.ts`, `useChatModelOptions.ts`) instead. |
 
 `index.ts` is the hand-written half: the merge into `models.json`
 (`applyModelCatalogPatch`), the retired-id filter, and the
-`FATIAO_MODEL_CATALOG_PATCH=0` kill switch. `.d.mts` files carry the types for the two
-generated modules.
+`FATIAO_MODEL_CATALOG_PATCH=0` kill switch. `azureEndpoint.ts` is the other hand-written
+piece: endpoint validation/canonicalisation plus the `AZURE_OPENAI_*` request-time env
+contract (see *the third class*). `.d.mts` files carry the types for the two generated
+modules.
 
 **Why `.mjs` and not `.json`:** these modules are reached transitively by selfchecks that
 run as plain `node <file>` (`sandbox/tokenSelfTest`, `agentIpc.sender`,
@@ -30,19 +32,21 @@ under node, tsx and vite.
 | baseline (pinned pi) | `@earendil-works/pi-ai@0.80.10` — 35 providers / 1072 models / 10 apis |
 | `model-catalog-patch.mjs` — `providers` | 34 providers / 1388 definitions |
 | `model-catalog-patch.mjs` — `providersNew` | 6 providers / 106 definitions (baseten 22, meta 6, qwen-token-plan 20, qwen-token-plan-cn 20, qwen-token-plan-individual 9, radius 29) |
-| `model-catalog-patch.mjs` (whole file) | 831672 bytes (≈812 KB) |
-| `model-catalog-retired.mjs` | 29 providers / 253 ids — 232 diffed out of the pinned catalog + 21 ghosts — / 7390 bytes |
+| `model-catalog-patch.mjs` — `providersUserEndpoint` | 1 provider / 44 definitions (`azure`, api `azure-openai-responses`, **no** `baseUrl` on any definition — the endpoint comes from the user) |
+| `model-catalog-patch.mjs` (whole file) | 844083 bytes (≈824 KB) |
+| `model-catalog-retired.mjs` | 30 providers / 299 ids — 278 shipped by the pinned catalog (incl. the whole pinned `azure-openai-responses` catalog, 46 ids, retired wholesale after the upstream rename) + 21 ghosts — / 8088 bytes |
 
 Both modules carry their own `source` / `generatedAt` / `baseline` / `catalogGeneratedAt`
 / `command` fields; **read those from the files, not from this table**, which is only a
 snapshot. Counts for the current files:
 
 ```sh
-node -e "import('./apps/desktop/src/main/agent/modelCatalog/model-catalog-patch.mjs').then(async a=>{const r=await import('./apps/desktop/src/main/agent/modelCatalog/model-catalog-retired.mjs');const p=a.default;const n=v=>Object.values(v).reduce((s,e)=>s+e.models.length,0);console.log('patch.providers',Object.keys(p.providers).length,n(p.providers));console.log('patch.providersNew',Object.keys(p.providersNew??{}).length,n(p.providersNew??{}));console.log('retired',Object.keys(r.default.retired).length,Object.values(r.default.retired).reduce((s,v)=>s+v.length,0));console.log(p.source,p.catalogGeneratedAt)})"
+node --input-type=module -e "const d=(await import('./apps/desktop/src/main/agent/modelCatalog/model-catalog-patch.mjs')).default; const r=(await import('./apps/desktop/src/main/agent/modelCatalog/model-catalog-retired.mjs')).default.retired; const c=o=>Object.values(o||{}).reduce((s,v)=>s+(v.models?.length||0),0); console.log('providers',Object.keys(d.providers).length,c(d.providers)); console.log('providersNew',Object.keys(d.providersNew).length,c(d.providersNew)); console.log('providersUserEndpoint',Object.keys(d.providersUserEndpoint).length,c(d.providersUserEndpoint)); console.log('retired',Object.keys(r).length,Object.values(r).reduce((s,v)=>s+v.length,0)); console.log('azure-openai-responses',(r['azure-openai-responses']||[]).length); console.log('azure models',d.providersUserEndpoint.azure.models.length,'baseUrlKeys',d.providersUserEndpoint.azure.models.filter(m=>'baseUrl' in m).length)"
 ```
 
 Eight of the 42 dumps belong to providers the pinned pi does not know at all. Six of them
-are emitted under `providersNew`; two are deliberately left out — see the next section.
+are emitted under `providersNew`, one (`azure`) under `providersUserEndpoint`, and one
+(`typesafe`) is deliberately left out — see the next two sections.
 
 ## The six new providers (`providersNew`)
 
@@ -91,16 +95,87 @@ error (`"baseUrl" is required when "oauth" is set`), and an `oauth`-only entry w
 
 * `typesafe` — classifier models only (`type: "classifier"`, api `typesafe-system-one`);
   the pinned pi cannot stream them, so a chat entry would be a lie.
-* `azure` — **separate batch, tracked in issue #143**: pi-ai 1.3.0 renames the provider to
-  `azure` and ships all 44 models with `baseUrl: ""`, so the endpoint/deployment must come
-  from the user and 设置→模型 has no such field. Note the pinned 46 `azure-openai-responses`
-  ids are *already* broken options today (empty baseUrl); issue #143 covers hiding them
-  too.
 
-`azure-openai-responses` is a third, different case: it *is* a provider the pinned pi
-ships, and it stays skipped on the `providers` path exactly as before (every model carries
-`baseUrl: ""`, which the pinned schema's `minLength: 1` rejects, so no model is
-expressible without inventing an endpoint).
+That leaves `azure`, which is **not** excluded any more — it is the first member of the
+third class below.
+
+## The third class: providers whose endpoint is the user's (`providersUserEndpoint`)
+
+`model-catalog-patch.mjs` carries a third top-level key next to `providers` and
+`providersNew`: `providersUserEndpoint: { <providerId>: { name, api, models[] } }`. Today it
+holds exactly one entry, `azure` (44 definitions, api `azure-openai-responses`, **zero**
+`baseUrl` keys — verified on the module, not assumed).
+
+It is a third lifecycle class, not a variant of the other two:
+
+* unlike a `providers` entry, the pinned pi does not ship the provider id — `models.json`
+  has to **create** it;
+* unlike a `providersNew` entry, it must **not** carry a `baseUrl`: an Azure OpenAI base
+  URL is per-tenant (`https://<resource>.openai.azure.com/openai/v1`), so a baked-in
+  value would send the user's key and prompts at a resource they never chose. An empty
+  `baseUrl` is not an option either — pi's `ModelDefinitionSchema.baseUrl` is
+  `minLength: 1` and `modelFromJson()` throws when neither the definition nor the provider
+  config has one, and an `applyModelsJson()` throw discards the **whole** `models.json`
+  (the user's `custom_*` entries included).
+
+So the endpoint comes from the user, and `applyModelCatalogPatch()` writes the entry only
+while one is configured and valid:
+
+```
+settings.json.azureEndpoint.endpoint
+  → normalizeAzureEndpoint()                       (modelCatalog/azureEndpoint.ts)
+  → providers.azure.baseUrl in agent/models.json   (applyModelCatalogPatch's 3rd arg)
+  → AZURE_OPENAI_* on the request seat             (azureRequestEnv / applyAzureRequestEnv)
+```
+
+* **Endpoint / deployment map / api version source.** The three inputs live in
+  `settings.json` under `azureEndpoint` (shape-only zod schema in `src/main/settings/store.ts`
+  — a strict schema there would make one bad host reset every unrelated setting).
+  `azureRuntimeSettings()` reads them; the normalized endpoint becomes
+  `providers.azure.baseUrl`; and pi's `azure-openai-responses` api reads the same values
+  again at **request** time from `process.env`, so `azureRequestEnv()` mirrors them into
+  exactly three variables (only the ones that are set, so a cleared setting cannot leave a
+  stale value behind):
+  * `AZURE_OPENAI_BASE_URL` — the normalized endpoint;
+  * `AZURE_OPENAI_DEPLOYMENT_NAME_MAP` — `modelId=deploymentName,…`;
+  * `AZURE_OPENAI_API_VERSION` — defaults to `v1`.
+
+  Both seats need them: the in-process run gets `applyAzureRequestEnv()`, and the
+  sandboxed worker only sees env vars on the whitelist (`spawnSandboxedWorker.ts`
+  `buildWorkerEnv` + `workerHost.ts` `envExtra`) — a host-only env var never reaches the
+  seat that actually sends the request.
+
+* **Validation rules** (all in `azureEndpoint.ts`, every rejection has its own message
+  because the renderer prints it verbatim): https only; hostname must end with
+  `.openai.azure.com`, `.cognitiveservices.azure.com` or `.ai.azure.com`; a trailing `/`
+  is stripped; `/openai/v1` is appended when the path is empty or `/` (and `/openai` or
+  `/openai/v1/responses` are canonicalised the same way, idempotently — this mirrors pi's
+  own `normalizeAzureBaseUrl`); no query string and no fragment; ≤ 300 characters.
+  The deployment map is `modelId=deploymentName,…` (trimmed, no empty pair/half pair; empty
+  = unset = every model id is its own deployment name) and the api version defaults to
+  `v1`, rejecting whitespace and `/`.
+
+* **`azure-openai-responses` (the pinned 46 ids) is now FULLY retired.** Upstream renamed
+  the provider file to `azure`, so the pinned id has **no dump bucket** at all. The
+  generator's pinned-provider loop used to `continue` on a missing bucket before any
+  retirement was computed — which is exactly how 46 ids that are invalid by construction
+  (`baseUrl: ""` everywhere ⇒ `modelFromJson()` throws ⇒ never expressible through
+  `models.json`) stayed offered in 设置 → 模型. The loop now has a **retire-all** rule:
+  a pinned provider whose models all lack a `baseUrl` retires every candidate id
+  (pinned ∪ previous patch ∪ previous retired) when its dump bucket is missing, exactly
+  as it already did when the bucket exists. The rename therefore needs no name-specific
+  code and leaves no "dump bucket" under the pinned id to patch: `retired['azure-openai-responses']`
+  = 46 ids (38 of them still exist in the renamed `azure.json`, 8 were dropped upstream),
+  and nothing is emitted for that id.
+
+* **Deliberately skipped bucket: `deepseek-v4-pro`.** `azure.json` carries a second bucket
+  on `openai-completions` (1 model, the run prints
+  `azure: openai-completions (1 models)`). It is **not** emitted: a model is streamed
+  through its provider/model `api`, so it would be sent to the Azure endpoint through the
+  `openai-completions` wire protocol instead of `azure-openai-responses` — a silently
+  wrong request shape rather than a clean failure. The bucket selection is by **api**, not
+  by file name, and a non-matching bucket is named in the run output but is not fatal
+  (upstream may add buckets we never emit).
 
 ## The ghost rule (why the retired list is not just a diff)
 
@@ -132,7 +207,12 @@ append-only.
 The ghost rule is scoped to `providers`, i.e. to providers the pinned pi already knows. A
 `providersNew` provider has no pinned ids and no earlier revision (it did not exist before
 this file created it), so there is nothing to retire for it; the generator still checks
-that no `providersNew` id collides with the retired list of the same provider.
+that no `providersNew` id collides with the retired list of the same provider — and the
+same check covers `providersUserEndpoint`. The **retire-all** branch above the diff is the
+same candidate set with *nothing* subtracted: for a pinned provider that has no `baseUrl`
+anywhere, "still in the dump" does not make a model expressible, so the dump ids are
+retired too (that is what retires the 46 `azure-openai-responses` ids after the upstream
+rename).
 
 ## Regenerating
 
@@ -156,13 +236,15 @@ deterministic given (dump, pinned catalog, previous files): the retired set is a
 so run *N+1* reproduces run *N* byte for byte and the retired set never grows on a re-run.
 
 The generator refuses to write a patch that the pinned pi's own `ModelConfig` schema
-would reject — both halves are validated together, in the exact shape
+would reject — all three classes are validated together, in the exact shape
 `applyModelCatalogPatch()` writes (a rejected `models.json` is discarded wholesale, which
-would also break the user's `custom_*` models). It skips providers whose pinned models
-carry no `baseUrl` (e.g. `azure-openai-responses`), since pi's `modelFromJson()` then
-throws and silently drops the whole provider, and it refuses to emit a `providersNew`
-provider that the pinned pi already ships, has no dump file, has an unexpected api, or
-produces no chat definitions.
+would also break the user's `custom_*` models). A pinned provider whose models carry no
+`baseUrl` at all (e.g. `azure-openai-responses`) is never patched and is retired wholesale
+instead, since pi's `modelFromJson()` would throw and silently drop the whole provider.
+A `providersUserEndpoint` entry is validated with a placeholder baseUrl that is never
+written into the data module. The generator refuses to emit a `providersNew` or
+`providersUserEndpoint` provider that the pinned pi already ships, is listed in both
+tables, has no dump file, has an unexpected api, or produces no chat definitions.
 
 `modelAuth.modelsSync.selfcheck.mjs` asserts all of the above, plus injection
 idempotency, the kill switch and the "current selection is never hidden" rule.

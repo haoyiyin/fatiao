@@ -383,6 +383,15 @@ export type MessageKey =
   | 'settings.model.logoutConfirm'
   | 'settings.model.logoutDenyEnv'
   | 'settings.model.noModels'
+  | 'settings.model.endpoint'
+  | 'settings.model.endpoint.placeholder'
+  | 'settings.model.endpoint.required'
+  | 'settings.model.endpoint.save'
+  | 'settings.model.endpoint.saved'
+  | 'settings.model.endpoint.deployment'
+  | 'settings.model.endpoint.deploymentHint'
+  | 'settings.model.endpoint.apiVersion'
+  | 'settings.model.endpoint.notConfigured'
   | 'settings.tabGeneral'
   | 'settings.tabModel'
   | 'settings.tabAbout'
@@ -815,6 +824,15 @@ const zh: Record<MessageKey, string> = {
   'settings.model.logoutConfirm': '确定退出该提供商登录？',
   'settings.model.logoutDenyEnv': '环境来源不可退出',
   'settings.model.noModels': '暂无可用模型',
+  'settings.model.endpoint': '端点',
+  'settings.model.endpoint.placeholder': 'https://myres.openai.azure.com',
+  'settings.model.endpoint.required': '该提供商需要先配置端点才能登录',
+  'settings.model.endpoint.save': '保存',
+  'settings.model.endpoint.saved': '端点已保存',
+  'settings.model.endpoint.deployment': 'Deployment 映射',
+  'settings.model.endpoint.deploymentHint': '可选，模型id=deployment名，用逗号分隔',
+  'settings.model.endpoint.apiVersion': 'API 版本',
+  'settings.model.endpoint.notConfigured': '未配置',
   'settings.tabGeneral': '通用',
   'settings.tabModel': '模型',
   'settings.tabAbout': '关于',
@@ -1236,6 +1254,15 @@ const en: Record<MessageKey, string> = {
   'settings.model.logoutConfirm': 'Log out of this provider?',
   'settings.model.logoutDenyEnv': 'Cannot logout environment-sourced auth',
   'settings.model.noModels': 'No models available',
+  'settings.model.endpoint': 'Endpoint',
+  'settings.model.endpoint.placeholder': 'https://myres.openai.azure.com',
+  'settings.model.endpoint.required': 'Configure an endpoint before logging in to this provider',
+  'settings.model.endpoint.save': 'Save',
+  'settings.model.endpoint.saved': 'Endpoint saved',
+  'settings.model.endpoint.deployment': 'Deployment map',
+  'settings.model.endpoint.deploymentHint': 'Optional, model-id=deployment-name, comma separated',
+  'settings.model.endpoint.apiVersion': 'API version',
+  'settings.model.endpoint.notConfigured': 'Not configured',
   'settings.tabGeneral': 'General',
   'settings.tabModel': 'Model',
   'settings.tabAbout': 'About',

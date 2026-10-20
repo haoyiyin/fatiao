@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import {
   Button, Input, List, Modal, App, Popconfirm, Radio, Select, Space, Tag, Tooltip
 } from 'antd'
+import { SettingOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
 import type { AppLocale } from '../i18n/i18n'
 
@@ -17,6 +18,10 @@ interface Credential {
   canLogout: boolean
   supportsApiKey: boolean
   supportsOauth: boolean
+  /** provider whose endpoint the USER supplies (azure): no login until it is set */
+  endpointRequired?: boolean
+  endpointConfigured?: boolean
+  endpoint?: string
 }
 
 interface ModelItem {
@@ -40,6 +45,10 @@ interface ProviderRow {
   configured: boolean
   supportsApiKey: boolean
   supportsOauth: boolean
+  /** provider whose endpoint the USER supplies (azure): no login until it is set */
+  endpointRequired?: boolean
+  endpointConfigured?: boolean
+  endpoint?: string
   [key: string]: unknown
 }
 
@@ -51,6 +60,15 @@ interface AuthEventPayload {
   verificationUrl?: string
   verificationUri?: string
   message?: string
+}
+
+/** Rows (provider list + configured credentials) that can carry a user-supplied endpoint. */
+interface EndpointTarget {
+  providerId: string
+  name?: string
+  endpoint?: string
+  endpointConfigured?: boolean
+  endpointRequired?: boolean
 }
 
 // ---- helpers ----
@@ -80,6 +98,111 @@ function sourceLabel(source: string | undefined, locale: AppLocale): string {
   }
 }
 
+// ---- EndpointModal (user-supplied endpoint providers: azure) ----
+
+interface EndpointModalProps {
+  locale: AppLocale
+  open: boolean
+  initialEndpoint?: string
+  initialDeploymentMap?: string
+  initialApiVersion?: string
+  onClose: () => void
+  onSaved: (value: { endpoint: string; deploymentMap?: string; apiVersion?: string }) => void
+}
+
+/**
+ * Three fields: endpoint / deployment map / api version. Save goes through the
+ * `modelAuth:setAzureEndpoint` IPC; a rejected endpoint keeps the modal OPEN so
+ * the user can fix the host instead of losing what they typed.
+ */
+function EndpointModal({
+  locale, open, initialEndpoint, initialDeploymentMap, initialApiVersion, onClose, onSaved,
+}: EndpointModalProps): JSX.Element {
+  const { message: msg } = App.useApp()
+  const [endpoint, setEndpoint] = useState('')
+  const [deploymentMap, setDeploymentMap] = useState('')
+  const [apiVersion, setApiVersion] = useState('v1')
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    if (!open) return
+    setEndpoint(initialEndpoint ?? '')
+    setDeploymentMap(initialDeploymentMap ?? '')
+    setApiVersion(initialApiVersion || 'v1')
+    setSaving(false)
+  }, [open, initialEndpoint, initialDeploymentMap, initialApiVersion])
+
+  async function handleSave(): Promise<void> {
+    if (saving) return
+    setSaving(true)
+    const payload = {
+      endpoint: endpoint.trim(),
+      deploymentMap: deploymentMap.trim() || undefined,
+      apiVersion: apiVersion.trim() || undefined,
+    }
+    try {
+      const res = asResult<{ endpoint: string; deploymentMap?: string; apiVersion?: string }>(
+        await window.api.modelAuthSetAzureEndpoint(payload)
+      )
+      if (!res.ok) {
+        // keep the modal open — the validator's text names what to fix
+        msg.error(res.message)
+        return
+      }
+      msg.success(t(locale, 'settings.model.endpoint.saved'))
+      onSaved(payload)
+      onClose()
+    } catch (err) {
+      msg.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      title={t(locale, 'settings.model.endpoint')}
+      onOk={() => { void handleSave() }}
+      onCancel={onClose}
+      okText={t(locale, 'settings.model.endpoint.save')}
+      cancelText={t(locale, 'common.cancel')}
+      confirmLoading={saving}
+      destroyOnClose
+      width={480}
+    >
+      <div style={{ marginBottom: 12 }}>
+        <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.endpoint')}</div>
+        <Input
+          value={endpoint}
+          placeholder={t(locale, 'settings.model.endpoint.placeholder')}
+          onChange={(e) => setEndpoint(e.target.value)}
+          onPressEnter={() => { void handleSave() }}
+        />
+      </div>
+      <div style={{ marginBottom: 12 }}>
+        <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.endpoint.deployment')}</div>
+        <Input
+          value={deploymentMap}
+          placeholder="gpt-5.1=dep-a,gpt-5.2=dep-b"
+          onChange={(e) => setDeploymentMap(e.target.value)}
+        />
+        <div style={{ fontSize: 12, color: 'var(--ft-text-secondary)' }}>
+          {t(locale, 'settings.model.endpoint.deploymentHint')}
+        </div>
+      </div>
+      <div>
+        <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.endpoint.apiVersion')}</div>
+        <Input
+          value={apiVersion}
+          placeholder="v1"
+          onChange={(e) => setApiVersion(e.target.value)}
+        />
+      </div>
+    </Modal>
+  )
+}
+
 // ---- component ----
 
 interface Props {
@@ -106,6 +229,13 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
   const [promptValue, setPromptValue] = useState('')
 
   const [addProviderOpen, setAddProviderOpen] = useState(false)
+
+  // user-supplied-endpoint modal target (null = closed)
+  const [endpointTarget, setEndpointTarget] = useState<EndpointTarget | null>(null)
+  // last values saved from THIS window, keyed by providerId — the provider row
+  // only carries `endpoint`, so without this a re-open would silently reset the
+  // deployment map / api version (omitted fields mean "cleared" host-side).
+  const [endpointExtra, setEndpointExtra] = useState<Record<string, { deploymentMap?: string; apiVersion?: string }>>({})
 
   // ---- data loading ----
 
@@ -310,6 +440,12 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
     void loadProviders()
   }
 
+  const reloadAll = useCallback(async (query?: string) => {
+    await loadStatus()
+    await loadModels()
+    await loadProviders(query)
+  }, [loadStatus, loadModels, loadProviders])
+
   // ---- derived ----
 
   // built-in credentials only (exclude custom_ + plugin_)
@@ -334,33 +470,53 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
           <List
             size="small"
             dataSource={builtinCredentials}
-            renderItem={(cred) => (
-              <List.Item
-                actions={cred.canLogout ? [
-                  <Popconfirm
-                    key="logout"
-                    title={t(locale, 'settings.model.logoutConfirm')}
-                    onConfirm={() => handleLogout(cred.providerId)}
-                    okText={t(locale, 'settings.model.logout')}
-                    cancelText={t(locale, 'common.cancel')}
-                  >
-                    <Button size="small" danger type="link">
-                      {t(locale, 'settings.model.logout')}
-                    </Button>
-                  </Popconfirm>
-                ] : undefined}
-              >
-                <List.Item.Meta
-                  title={cred.name ?? cred.providerId}
-                  description={
-                    <Space size={4} wrap>
-                      {cred.type ? <Tag>{cred.type === 'api_key' ? t(locale, 'settings.model.apiKey') : t(locale, 'settings.model.oauth')}</Tag> : null}
-                      {cred.source ? <Tag color="default">{sourceLabel(cred.source, locale)}</Tag> : null}
-                    </Space>
-                  }
-                />
-              </List.Item>
-            )}
+            renderItem={(cred) => {
+              // endpoint-required row (azure): same modal as the add-provider flow
+              const endpointAction = cred.endpointRequired ? (
+                <Tooltip key="endpoint" title={t(locale, 'settings.model.endpoint')}>
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<SettingOutlined />}
+                    aria-label={t(locale, 'settings.model.endpoint')}
+                    title={t(locale, 'settings.model.endpoint')}
+                    onClick={() => setEndpointTarget(cred)}
+                  />
+                </Tooltip>
+              ) : null
+              const logoutAction = cred.canLogout ? (
+                <Popconfirm
+                  key="logout"
+                  title={t(locale, 'settings.model.logoutConfirm')}
+                  onConfirm={() => handleLogout(cred.providerId)}
+                  okText={t(locale, 'settings.model.logout')}
+                  cancelText={t(locale, 'common.cancel')}
+                >
+                  <Button size="small" danger type="link">
+                    {t(locale, 'settings.model.logout')}
+                  </Button>
+                </Popconfirm>
+              ) : null
+              const actions = [endpointAction, logoutAction].filter(Boolean)
+              return (
+                <List.Item actions={actions.length > 0 ? actions : undefined}>
+                  <List.Item.Meta
+                    title={cred.name ?? cred.providerId}
+                    description={
+                      <Space size={4} wrap>
+                        {cred.type ? <Tag>{cred.type === 'api_key' ? t(locale, 'settings.model.apiKey') : t(locale, 'settings.model.oauth')}</Tag> : null}
+                        {cred.source ? <Tag color="default">{sourceLabel(cred.source, locale)}</Tag> : null}
+                        {cred.endpointRequired ? (
+                          <Tag color={cred.endpointConfigured ? 'blue' : 'default'}>
+                            {t(locale, 'settings.model.endpoint')}: {cred.endpoint ?? t(locale, 'settings.model.endpoint.notConfigured')}
+                          </Tag>
+                        ) : null}
+                      </Space>
+                    }
+                  />
+                </List.Item>
+              )
+            }}
           />
         </>
       )}
@@ -437,6 +593,31 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
                   background: 'var(--ft-bg-elevated)',
                   borderRadius: 6,
                 }}>
+                  {selectedBuiltin.endpointRequired ? (
+                    <div style={{ marginBottom: 12 }}>
+                      <div style={{ marginBottom: 4, fontSize: 13, fontWeight: 500 }}>
+                        {t(locale, 'settings.model.endpoint')}
+                      </div>
+                      <Space size={8} wrap>
+                        <Button
+                          size="small"
+                          icon={<SettingOutlined />}
+                          onClick={() => setEndpointTarget(selectedBuiltin)}
+                        >
+                          {t(locale, 'settings.model.endpoint')}
+                        </Button>
+                        <span style={{ fontSize: 12, color: 'var(--ft-text-secondary)' }}>
+                          {selectedBuiltin.endpointConfigured && selectedBuiltin.endpoint
+                            ? selectedBuiltin.endpoint
+                            : t(locale, 'settings.model.endpoint.notConfigured')}
+                        </span>
+                      </Space>
+                      <div style={{ marginTop: 4, fontSize: 12, color: 'var(--ft-text-secondary)' }}>
+                        {t(locale, 'settings.model.endpoint.required')}
+                      </div>
+                    </div>
+                  ) : null}
+
                   <div style={{ marginBottom: 8, fontSize: 13, fontWeight: 500 }}>
                     {t(locale, 'settings.model.authType')}
                   </div>
@@ -475,6 +656,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
                     <Button
                       type="primary"
                       loading={loggingIn}
+                      disabled={selectedBuiltin.endpointRequired === true && selectedBuiltin.endpointConfigured !== true}
                       onClick={async () => {
                         const ok = await handleLogin(selectedBuiltin.providerId)
                         if (ok) setAddProviderOpen(false)
@@ -492,6 +674,25 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
           )
         })()}
       </Modal>
+
+      {/* endpoint modal (azure: endpoint / deployment map / api version) */}
+      <EndpointModal
+        locale={locale}
+        open={endpointTarget !== null}
+        initialEndpoint={endpointTarget?.endpoint}
+        initialDeploymentMap={endpointTarget ? endpointExtra[endpointTarget.providerId]?.deploymentMap : undefined}
+        initialApiVersion={endpointTarget ? endpointExtra[endpointTarget.providerId]?.apiVersion : undefined}
+        onClose={() => setEndpointTarget(null)}
+        onSaved={(value) => {
+          if (endpointTarget) {
+            setEndpointExtra((prev) => ({
+              ...prev,
+              [endpointTarget.providerId]: { deploymentMap: value.deploymentMap, apiVersion: value.apiVersion },
+            }))
+          }
+          void reloadAll(searchQuery || undefined)
+        }}
+      />
 
       {/* select-type prompt modal */}
       {promptModal && (

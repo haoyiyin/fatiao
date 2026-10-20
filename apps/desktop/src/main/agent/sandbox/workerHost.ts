@@ -7,6 +7,7 @@ import * as readline from 'readline'
 import { app } from 'electron'
 import { resolveLlmConfig } from '../llmConfig'
 import { ensureCustomProvidersRegistered, getModelAuthRuntime } from '../modelAuth'
+import { azureRequestEnv, azureRuntimeSettings } from '../modelCatalog/azureEndpoint'
 import { getTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames, toApiToolName } from '../piTools'
 import { isPluginInstanceTool } from '../bridgePolicy'
@@ -1777,6 +1778,15 @@ async function spawnFreshWorker(args: {
   if (llm.apiKey && !llm.provider.startsWith('custom_') && !llm.provider.startsWith('plugin_')) {
     envExtra['FATIAO_LLM_API_KEY'] = llm.apiKey
   }
+  // Azure OpenAI endpoint (settings.json `azureEndpoint` → AZURE_OPENAI_*).
+  // WHY it is computed HERE: pi's azure api reads these vars from the CHILD's
+  // process.env at REQUEST time, and buildWorkerEnv only forwards an explicit
+  // pass list — a host-only variable never reaches the seat that runs the
+  // request. So the host reads settings.json for THIS data root (not the process
+  // singleton: warmups may run for another root) and ships exactly the vars that
+  // are set. Bad settings yield {} — never a throw on the spawn path; the user
+  // already got the validator's message from the IPC handler.
+  Object.assign(envExtra, azureRequestEnv(azureRuntimeSettings(dr)))
 
   appendDiag(dr, { phase: 'sandbox.token.begin', sessionId, runId })
   const tokenT0 = Date.now()

@@ -19,6 +19,23 @@ const CustomModelMetaSchema = z.object({
 
 export type CustomModelMeta = z.infer<typeof CustomModelMetaSchema>
 
+/**
+ * Azure OpenAI endpoint settings. SHAPE ONLY on purpose: `endpoint` is a plain
+ * string here, because a strict schema would make `MainSettingsSchema.parse()`
+ * reject the whole settings.json and reset every unrelated setting (agentSandbox,
+ * customModels, …). Semantic validation lives in
+ * `src/main/agent/modelCatalog/azureEndpoint.ts`, where a bad host can be reported
+ * to the user as a message instead of nuking their file. `endpoint: ''` means
+ * "not configured".
+ */
+const AzureEndpointSchema = z.object({
+  endpoint: z.string().default(''),
+  deploymentMap: z.string().optional(),
+  apiVersion: z.string().optional(),
+})
+
+export type AzureEndpointSettings = z.infer<typeof AzureEndpointSchema>
+
 const MainSettingsSchema = z.object({
   version: z.number().default(2),
   agentSandbox: z.boolean().default(true),
@@ -33,6 +50,10 @@ const MainSettingsSchema = z.object({
     .nullable()
     .default(null),
   customModels: z.array(CustomModelMetaSchema).default([]),
+  /** User-supplied Azure endpoint (no secrets). Absent = not configured. */
+  azureEndpoint: AzureEndpointSchema.nullish()
+    .transform((v) => v ?? undefined)
+    .optional(),
 })
 
 export type MainSettings = z.infer<typeof MainSettingsSchema>
@@ -162,6 +183,7 @@ export function setMainSettings(partial: {
   llmModel?: string
   lastModel?: { providerId: string; modelId: string } | null
   customModels?: CustomModelMeta[]
+  azureEndpoint?: AzureEndpointSettings
 }): MainSettings {
   const current = getMainSettings()
   // Zod strips unknown keys on load; spreading a partial update is enough.
