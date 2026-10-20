@@ -237,18 +237,39 @@ export function azureRequestEnv(settings: AzureEndpointSettings): Record<string,
 }
 
 /**
+ * Keys this module wrote into `process.env`, plus the value that was there before we
+ * first overwrote it, so clearing an endpoint restores the user's environment instead of
+ * destroying it.
+ *
+ * Deleting unconditionally looked symmetric but was destructive: `sync` runs before
+ * every runtime compose, so a profile without a configured endpoint deleted a user's own
+ * `AZURE_OPENAI_BASE_URL` (measured: before=set, after=undefined), and with two profiles
+ * profile B's sync wiped profile A's endpoint. Overwriting without remembering was just
+ * as bad in the other direction: the user's original value never came back.
+ */
+const ENV_SAVED = new Map<string, string | undefined>()
+
+/**
  * Write/clear the three AZURE_OPENAI_* keys on `process.env`.
  *
- * Both directions matter: pi reads the env at request time, so a CLEARED endpoint
- * that only skips the write leaves the previous endpoint (or deployment map) in
- * place — the next turn would still call the old resource. Every key not present
- * in `azureRequestEnv()` is therefore deleted, not just skipped.
+ * Both directions matter: pi reads the env at request time, so a CLEARED endpoint that
+ * only skips the write leaves the previous endpoint (or deployment map) in place — the
+ * next turn would still call the old resource. But only values this module owns may be
+ * removed: the first time we touch a key we remember what was there, and clearing puts
+ * that back (or unsets the key when it was ours to begin with).
  */
 export function applyAzureRequestEnv(settings?: AzureEndpointSettings): void {
   const env = settings ? azureRequestEnv(settings) : {}
   for (const name of AZURE_REQUEST_ENV_NAMES) {
     const value = env[name]
-    if (typeof value === 'string' && value.length > 0) process.env[name] = value
-    else delete process.env[name]
+    if (typeof value === 'string' && value.length > 0) {
+      if (!ENV_SAVED.has(name)) ENV_SAVED.set(name, process.env[name])
+      process.env[name] = value
+    } else if (ENV_SAVED.has(name)) {
+      const before = ENV_SAVED.get(name)
+      ENV_SAVED.delete(name)
+      if (before === undefined) delete process.env[name]
+      else process.env[name] = before
+    }
   }
 }

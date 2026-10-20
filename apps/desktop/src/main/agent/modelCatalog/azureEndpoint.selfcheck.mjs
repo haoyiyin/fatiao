@@ -470,7 +470,10 @@ try {
     stable(azureRequestEnv({ endpoint: 'https://r.openai.azure.com', deploymentMap: 'gpt-4' })),
   )
 
-  // a stale value from a previous configuration must NOT survive a clear
+  // a stale value from a previous configuration must NOT survive a clear — when WE are the ones
+  // who wrote it. The pre-set value here is deliberately installed BEFORE our first write, so it
+  // counts as "the user's own" and is restored on clear (see g1b); what must vanish is the value
+  // we put there.
   process.env['AZURE_OPENAI_BASE_URL'] = 'https://stale.openai.azure.com/openai/v1'
   process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP'] = 'stale=stale'
   delete process.env['AZURE_OPENAI_API_VERSION']
@@ -484,19 +487,52 @@ try {
   )
   applyAzureRequestEnv({ endpoint: '' })
   check(
-    'clearing removes all three from process.env (the pre-set stale value included)',
-    process.env['AZURE_OPENAI_BASE_URL'] === undefined &&
-      process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP'] === undefined &&
+    'clearing removes the values WE wrote, and restores what was there before us',
+    process.env['AZURE_OPENAI_BASE_URL'] === 'https://stale.openai.azure.com/openai/v1' &&
+      process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP'] === 'stale=stale' &&
       process.env['AZURE_OPENAI_API_VERSION'] === undefined,
     `${process.env['AZURE_OPENAI_BASE_URL']} | ${process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP']} | ${process.env['AZURE_OPENAI_API_VERSION']}`,
   )
-  process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP'] = 'stale=stale'
+  // a key WE created (nothing was there before) must be gone after the clear, not left stale
+  delete process.env['AZURE_OPENAI_BASE_URL']
+  delete process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP']
+  applyAzureRequestEnv(fullSettings)
   applyAzureRequestEnv()
   check(
-    'applyAzureRequestEnv() with no argument also clears (stale map gone)',
-    process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP'] === undefined,
-    String(process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP']),
+    'a key we created ourselves is unset on clear (no stale endpoint survives)',
+    process.env['AZURE_OPENAI_BASE_URL'] === undefined &&
+      process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP'] === undefined,
+    `${process.env['AZURE_OPENAI_BASE_URL']} | ${process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP']}`,
   )
+
+  // ── (g1b) a value the USER exported is never destroyed by our sync ─────────
+  // sync runs before every runtime compose, so a profile with no configured endpoint used to
+  // delete a user's own AZURE_OPENAI_BASE_URL: with two profiles, B's sync wiped A's endpoint.
+  // Overwriting it and then clearing must also restore the original rather than unset it.
+  {
+    const BEFORE = 'https://user-own.openai.azure.com/openai/v1'
+    delete process.env['AZURE_OPENAI_BASE_URL']
+    process.env['AZURE_OPENAI_BASE_URL'] = BEFORE
+    applyAzureRequestEnv(undefined)
+    check(
+      'a sync with no endpoint leaves the user\'s own AZURE_OPENAI_BASE_URL alone',
+      process.env['AZURE_OPENAI_BASE_URL'] === BEFORE,
+      String(process.env['AZURE_OPENAI_BASE_URL']),
+    )
+    applyAzureRequestEnv({ endpoint: 'https://ui.openai.azure.com' })
+    check(
+      'our endpoint still wins while it is configured',
+      process.env['AZURE_OPENAI_BASE_URL'] === 'https://ui.openai.azure.com/openai/v1',
+      String(process.env['AZURE_OPENAI_BASE_URL']),
+    )
+    applyAzureRequestEnv({ endpoint: '' })
+    check(
+      'clearing restores the user\'s original value instead of deleting it',
+      process.env['AZURE_OPENAI_BASE_URL'] === BEFORE,
+      String(process.env['AZURE_OPENAI_BASE_URL']),
+    )
+    delete process.env['AZURE_OPENAI_BASE_URL']
+  }
 
   // ── (g2) azureRuntimeSettings + the loose settings schema ──────────────────
   console.log('\n-- (g2) azureRuntimeSettings / settings schema --')
