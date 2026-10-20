@@ -35,6 +35,24 @@ function ok(cond, label) {
 // ── the launcher ships in this repo (the Python resolver's second tier) ────────────────
 ok(existsSync(LAUNCHER), `the bundled launcher exists at ${LAUNCHER}`)
 
+// ── the Windows launcher puts the staged VC++ runtime on PATH (win-arm64-FD-2) ───────────
+// The engine helper imports MSVCP140/VCRUNTIME140; a box without the 2015-2022
+// redistributable died with 0xC0000135 even though the kb pack stages the 9 DLLs.
+// The main process only patches its own env, so the launcher has to do it for the
+// cmd.exe → node → engine tree a skill shells out through.
+{
+  // Text-level assertion on the Windows launcher, independent of the host we run on:
+  // the script is shipped as-is, so a regression is visible from Linux CI too.
+  const winLauncher = join(APP_RESOURCES, 'office', 'bin', 'dsoffice.cmd')
+  const launcherSrc = existsSync(winLauncher) ? readFileSync(winLauncher, 'utf8') : ''
+  ok(/set "MSVC_DIR=%RESOURCES%\\plugins\\knowledge\\vendor\\msvc\\%PLATFORM%"/.test(launcherSrc),
+    'dsoffice.cmd derives the staged MSVC dir from <resources> and the target platform')
+  ok(/if exist "%MSVC_DIR%\\vcruntime140\.dll" set "PATH=%MSVC_DIR%;%PATH%"/.test(launcherSrc),
+    'dsoffice.cmd prepends it to PATH only when the staged runtime is really there')
+  ok(launcherSrc.indexOf('set "MSVC_DIR=') > launcherSrc.indexOf('set "PLATFORM='),
+    'the PATH prepend runs after PLATFORM is derived (arm64 picks win32-arm64)')
+}
+
 // ── discovery ─────────────────────────────────────────────────────────────────────────
 const pinned = officeCli.resolveOfficeCliLauncher({ extraResourcesDirs: [APP_RESOURCES] })
 ok(pinned.cliPath === LAUNCHER, `an explicit <resources> dir resolves to the launcher (${pinned.cliPath})`)

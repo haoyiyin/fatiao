@@ -61,6 +61,15 @@ for %%I in ("%~dp0..\..") do set "RESOURCES=%%~fI"
 
 if /I "%PROCESSOR_ARCHITECTURE%"=="ARM64" (set "PLATFORM=win32-arm64") else (set "PLATFORM=win32-x64")
 
+rem -- VC++ runtime (win-arm64-FD-2). The engine helper imports MSVCP140/VCRUNTIME140;
+rem    a machine without the 2015-2022 redistributable fails it with 0xC0000135
+rem    (STATUS_DLL_NOT_FOUND). The kb pack stages the official 9 DLLs next to the
+rem    plugins, so put that dir first on PATH for this process tree: the host's own
+rem    installVcRuntimePath only patches the Electron process env, and this launcher
+rem    re-reads the machine PATH from a fresh cmd.exe when a skill shells out.
+set "MSVC_DIR=%RESOURCES%\plugins\knowledge\vendor\msvc\%PLATFORM%"
+if exist "%MSVC_DIR%\vcruntime140.dll" set "PATH=%MSVC_DIR%;%PATH%"
+
 rem -- the engine payload must be staged, or there is nothing to launch -------------
 set "STAGED_MODULES=%OFFICE_DIR%\%PLATFORM%\node_modules"
 if not exist "%STAGED_MODULES%\@deepseek-ai" goto :nopayload
