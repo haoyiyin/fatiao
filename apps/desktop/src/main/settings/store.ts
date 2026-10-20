@@ -36,6 +36,25 @@ const AzureEndpointSchema = z.object({
 
 export type AzureEndpointSettings = z.infer<typeof AzureEndpointSchema>
 
+/**
+ * A malformed `azureEndpoint` must not cost the user every other setting.
+ *
+ * `MainSettingsSchema.parse` is all-or-nothing: a hand-edited or partially-written
+ * `azureEndpoint` (a number instead of the endpoint string, `null`, an array, a
+ * deploymentMap that is a number) made it throw, and `loadFromDisk` fell back to
+ * DEFAULT_SETTINGS — measured: customModels 1 → 0 and agentSandbox false → true,
+ * i.e. one bad digit silently reset the whole profile and re-enabled the sandbox.
+ *
+ * Parsing the endpoint separately and downgrading just that field to "unset"
+ * keeps the strictness where it matters (the rest of the file still validates)
+ * while making a bad endpoint cost only the endpoint.
+ */
+const AzureEndpointField = z.unknown().transform((v): AzureEndpointSettings | undefined => {
+  if (v === undefined || v === null) return undefined
+  const parsed = AzureEndpointSchema.safeParse(v)
+  return parsed.success ? parsed.data : undefined
+})
+
 const MainSettingsSchema = z.object({
   version: z.number().default(2),
   agentSandbox: z.boolean().default(true),
@@ -51,9 +70,7 @@ const MainSettingsSchema = z.object({
     .default(null),
   customModels: z.array(CustomModelMetaSchema).default([]),
   /** User-supplied Azure endpoint (no secrets). Absent = not configured. */
-  azureEndpoint: AzureEndpointSchema.nullish()
-    .transform((v) => v ?? undefined)
-    .optional(),
+  azureEndpoint: AzureEndpointField.optional(),
 })
 
 export type MainSettings = z.infer<typeof MainSettingsSchema>
