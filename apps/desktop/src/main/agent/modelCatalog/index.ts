@@ -53,13 +53,33 @@ export type ModelCatalogModelDefinition = {
   [key: string]: unknown
 }
 
+/**
+ * A provider entry the pinned pi does NOT ship, created purely through
+ * `models.json` (pi's `applyModelsJson` accepts a provider-level name/baseUrl/api
+ * plus a model list, so a new provider needs no runtime code).
+ */
+export type ModelCatalogNewProvider = {
+  name: string
+  baseUrl: string
+  api?: string
+  /** `radius` is the one that needs it: the pinned pi ships radiusProvider + pi-messages. */
+  oauth?: 'radius'
+  models: ModelCatalogModelDefinition[]
+}
+
 export type ModelCatalogPatchFile = {
   source: string
   generatedAt: string
   baseline: string
   catalogGeneratedAt?: string
   command: string
+  /** Providers the pinned pi ALREADY knows — models are merged/overridden by id. */
   providers: Record<string, { models: ModelCatalogModelDefinition[] }>
+  /**
+   * Providers the pinned pi does NOT know, created from scratch through models.json.
+   * `<providerId> → { name, baseUrl, api?, oauth?, models[] }`.
+   */
+  providersNew?: Record<string, ModelCatalogNewProvider>
 }
 
 export type ModelCatalogRetiredFile = {
@@ -78,8 +98,8 @@ export type ModelSelection = { providerId: string; modelId: string }
  * The chat apis the pinned pi (0.80.10) registers streaming implementations for.
  * Kept in sync with `getApiProviders()` of the installed pi — the selfcheck
  * asserts every entry here is registered there, and that the generated patch
- * only references these. (`pi-messages` is also registered by pi but the catalog
- * dump has no chat models for it.)
+ * only references these. `pi-messages` is the api of the `radius` gateway
+ * provider, which the pinned pi ships as `radiusProvider`.
  */
 export const SUPPORTED_MODEL_APIS: readonly string[] = Object.freeze([
   'anthropic-messages',
@@ -91,6 +111,7 @@ export const SUPPORTED_MODEL_APIS: readonly string[] = Object.freeze([
   'openai-codex-responses',
   'openai-completions',
   'openai-responses',
+  'pi-messages',
 ])
 
 export const MODEL_CATALOG_PATCH_ENV = 'FATIAO_MODEL_CATALOG_PATCH'
@@ -235,6 +256,23 @@ export function applyModelCatalogPatch(
         : {}
     const existingModels = Array.isArray(currentObj.models) ? currentObj.models : []
     next[providerId] = { ...currentObj, models: mergeCatalogModels(existingModels, models) }
+  }
+  // Providers the pinned pi does not ship: created from scratch through models.json
+  // (pi's applyModelsJson needs a provider-level name + baseUrl; every other field
+  // here is a constant of the upstream catalog). A user entry for the same id wins —
+  // never rewrite a provider the user configured by hand.
+  for (const [providerId, entry] of Object.entries(MODEL_CATALOG_PATCH.providersNew ?? {})) {
+    if (isUserOwnedProvider(providerId)) continue
+    if (!entry || !Array.isArray(entry.models) || entry.models.length === 0) continue
+    const current = next[providerId]
+    if (current !== undefined) continue
+    next[providerId] = {
+      name: entry.name,
+      baseUrl: entry.baseUrl,
+      ...(entry.api ? { api: entry.api } : {}),
+      ...(entry.oauth ? { oauth: entry.oauth } : {}),
+      models: mergeCatalogModels([], entry.models),
+    }
   }
   return next
 }
