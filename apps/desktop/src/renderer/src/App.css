@@ -3535,12 +3535,18 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   outline: none;
   cursor: text;
 }
+/* A9: this blanket reset used to kill every focus ring with !important, which
+   also overrode the explicit :focus-visible ring below. Keep pointer focus
+   quiet; let the keyboard ring through. */
 .ft-composer-card:focus-within,
 .ft-composer-card :focus,
+[contenteditable]:focus {
+  outline: none;
+}
 .ft-composer-card :focus-visible,
-[contenteditable]:focus,
 [contenteditable]:focus-visible {
-  outline: none !important;
+  outline: 2px solid var(--ft-focus);
+  outline-offset: 2px;
 }
 .ft-composer-card .ft-composer-chip-input {
   min-height: 88px;
