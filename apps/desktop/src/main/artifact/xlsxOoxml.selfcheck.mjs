@@ -976,4 +976,38 @@ async function stylesOf(buf){
   assert(cells.find(c => c.ref === 'B2')?.formulaType === 'shared' && cells.find(c => c.ref === 'B2')?.formulaRef === 'B1:B2', `30 shared follower round-trip got ${JSON.stringify(cells.find(c => c.ref === 'B2'))}`)
 }
 
+// 31. CT_Worksheet ELEMENT ORDER (D2): header -> cols -> sheetData -> sheetProtection -> mergeCells.
+// Excel refuses a worksheet whose <sheetProtection> precedes <sheetData> (measured on the real export:
+// sheetFormatPr@341, sheetProtection@396, sheetData@450 before the fix).
+{
+  const JSZip = (await import('jszip')).default
+  const model = { version: 1, sheets: [{ name: 'Protected', protected: true, cells: [
+    mkCell('A1', 0, 0, { t: 's', v: 'x' }),
+    mkCell('B2', 1, 1, { t: 's', v: 'y' }),
+  ], maxRow: 1, maxCol: 1, colWidths: { 0: 11 }, merges: [{ r1: 0, c1: 0, r2: 0, c2: 1 }] }] }
+  const buf = await sheetToXlsx(model)
+  const xml = await (await JSZip.loadAsync(buf)).file('xl/worksheets/sheet1.xml').async('string')
+  const sdIdx = xml.indexOf('<sheetData')
+  const sdCloseIdx = xml.indexOf('</sheetData>')
+  const spIdx = xml.indexOf('<sheetProtection')
+  const colsIdx = xml.indexOf('<cols>')
+  const mcIdx = xml.indexOf('<mergeCells')
+  assert(sdIdx !== -1 && spIdx !== -1 && sdIdx < spIdx, `31a <sheetData> before <sheetProtection> (got sheetData@${sdIdx} sheetProtection@${spIdx})`)
+  assert(sdCloseIdx !== -1 && spIdx !== -1 && sdCloseIdx < spIdx, `31a </sheetData> before <sheetProtection> (got /sheetData@${sdCloseIdx} sheetProtection@${spIdx})`)
+  assert(spIdx < mcIdx, `31a sheetProtection before mergeCells (got sheetProtection@${spIdx} mergeCells@${mcIdx})`)
+  assert(colsIdx !== -1 && colsIdx < sdIdx, `31a cols before sheetData (got cols@${colsIdx} sheetData@${sdIdx})`)
+  assert((xml.match(/<sheetProtection/g) || []).length === 1, '31a exactly one sheetProtection element')
+  assert(xml.includes('<sheetProtection sheet="1" objects="1" scenarios="1"/>'), '31a protection attributes unchanged (sheet/objects/scenarios)')
+  assert(xml.includes('<mergeCell ref="A1:B1"/>'), '31a merged rect still emitted alongside protection')
+  assert(await parsesXml(xml, 'worksheet'), '31a protected worksheet still parses as <worksheet>')
+}
+// 31b. an UNPROTECTED sheet emits no sheetProtection at all
+{
+  const JSZip = (await import('jszip')).default
+  const model = { version: 1, sheets: [{ name: 'Open', cells: [mkCell('A1', 0, 0, { t: 's', v: 'x' })], maxRow: 0, maxCol: 0 }] }
+  const buf = await sheetToXlsx(model)
+  const xml = await (await JSZip.loadAsync(buf)).file('xl/worksheets/sheet1.xml').async('string')
+  assert(!xml.includes('<sheetProtection'), '31b unprotected sheet emits no sheetProtection')
+}
+
 console.log('xlsxOoxml.selfcheck: all passed')

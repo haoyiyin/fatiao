@@ -464,7 +464,9 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
     }
     zip.file(
       `xl/worksheets/sheet${si + 1}.xml`,
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${headerXml}${colsXml}${sh.protected ? '<sheetProtection sheet="1" objects="1" scenarios="1"/>' : ''}<sheetData>${rows}</sheetData>${mergeCellsXml}</worksheet>`, 
+      // CT_Worksheet element order: sheetPr/dimension/sheetViews/sheetFormatPr, cols, sheetData,
+      // sheetProtection, mergeCells. Excel rejects a worksheet with sheetProtection before sheetData.
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${headerXml}${colsXml}<sheetData>${rows}</sheetData>${sh.protected ? '<sheetProtection sheet="1" objects="1" scenarios="1"/>' : ''}${mergeCellsXml}</worksheet>`, 
       noFolders,
     )
 
