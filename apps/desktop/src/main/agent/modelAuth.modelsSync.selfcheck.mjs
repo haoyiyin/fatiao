@@ -30,6 +30,13 @@
  *      from the list exit for real providers, and a retired id that IS the current
  *      selection still survives (all picked from the generated files at runtime).
  *
+ * ── Part 3 ──
+ * A brand-new data root (no agent/models.json at all) gets the overlay BEFORE its
+ * first runtime is composed: ModelRuntime.create() reads models.json, so a sync that
+ * only ran after construction left the first launch without the patched providers
+ * (measured: 40 provider rows, 45 after a relaunch). Also a narrow source guard that
+ * the sync call precedes ModelRuntime.create inside both runtime factories.
+ *
  * Determinism: PI_OFFLINE=1 is set BEFORE pi is imported, which disables pi's remote
  * catalog refresh. Without it a live remote catalog adds models of its own and every
  * count below becomes machine/network dependent.
@@ -601,6 +608,112 @@ check(
   !!keepModel && keptOptions.some((o) => o.providerId === keepProvider && o.modelId === keepModel),
   `${keepProvider}/${keepModel}`,
 )
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Part 3 — fresh data root: the overlay must hit disk BEFORE the runtime reads it
+// ─────────────────────────────────────────────────────────────────────────────
+
+console.log('\n-- fresh data root (write-before-create) --')
+
+// Measured on a real install: a brand-new data root has no agent/models.json yet.
+// ModelRuntime.create() READS that file, so the overlay has to be written before the
+// runtime is composed. When the sync ran only inside ensureCustomProvidersRegistered()
+// the FIRST runtime composed from the pre-overlay file (40 provider rows instead of 45)
+// and only a relaunch — the file now on disk — reached the full catalog.
+const fxFresh = makeFixture('fresh', { auth: {}, settings: { version: 2, customModels: [] } })
+setSettingsDataRoot(fxFresh.root)
+modelAuth.setModelAuthDataRoot(fxFresh.root)
+modelAuth.invalidateModelAuthRuntime()
+check('fresh root really has no agent/models.json before the first runtime', !existsSync(fxFresh.modelsFile))
+
+// No manual syncCustomModelsToModelsJson() here on purpose: the runtime factory must
+// do it itself, otherwise the gate would be testing the fixture, not the code.
+const freshRt = await modelAuth.getModelAuthRuntime()
+check('the first runtime for a fresh root wrote agent/models.json', existsSync(fxFresh.modelsFile))
+
+const freshNewProviderIds = Object.keys(patch.providersNew ?? {})
+check('patch.providersNew is non-empty (this gate is not vacuous)', freshNewProviderIds.length > 0, `${freshNewProviderIds.length}`)
+const freshLiveProviders = new Set(freshRt.getProviders().map((p) => p.id))
+const freshMissingProviders = freshNewProviderIds.filter((pid) => !freshLiveProviders.has(pid))
+const freshNewCountProblems = []
+for (const pid of freshNewProviderIds) {
+  if (!freshLiveProviders.has(pid)) continue
+  const live = freshRt.getModels(pid).length
+  const want = (patch.providersNew[pid].models ?? []).length
+  if (live !== want) freshNewCountProblems.push(`${pid}: ${live}!=${want}`)
+}
+check(
+  `first runtime of a fresh root lists every patch.providersNew provider (${freshNewProviderIds.join(', ')})`,
+  freshMissingProviders.length === 0,
+  `missing: ${freshMissingProviders.join(',')} (runtime has ${freshLiveProviders.size} providers)`,
+)
+check(
+  'first runtime of a fresh root carries the full patch model count for every providersNew provider',
+  freshNewCountProblems.length === 0,
+  freshNewCountProblems.join(','),
+)
+
+// …and one patched BUILT-IN provider: the overlay also appends/overrides ids of
+// providers the pinned pi already ships, so its patch model count must be live too.
+// Picked data-driven (first provider whose patch adds at least one new id).
+const freshBuiltin = Object.entries(patch.providers ?? {}).find(([pid, entry]) => {
+  const pinned = getBuiltinModels(pid)
+  if (pinned.length === 0) return false
+  const pinnedIds = new Set(pinned.map((m) => m.id))
+  return (entry.models ?? []).some((m) => !pinnedIds.has(m.id))
+})
+check('a patched built-in provider that adds ids exists (this gate is not vacuous)', !!freshBuiltin, Object.keys(patch.providers ?? {}).length + ' patched providers')
+if (freshBuiltin) {
+  const [freshBuiltinId, freshBuiltinEntry] = freshBuiltin
+  const pinnedIds = new Set(getBuiltinModels(freshBuiltinId).map((m) => m.id))
+  const added = (freshBuiltinEntry.models ?? []).filter((m) => !pinnedIds.has(m.id)).length
+  const expected = pinnedIds.size + added
+  const liveModels = freshRt.getModels(freshBuiltinId)
+  const liveIds = new Set(liveModels.map((m) => m.id))
+  const missingPatchIds = (freshBuiltinEntry.models ?? []).filter((m) => !liveIds.has(m.id)).map((m) => m.id)
+  check(
+    `first runtime of a fresh root has the patched built-in provider's full model count (${freshBuiltinId}: ${pinnedIds.size} pinned + ${added} patched)`,
+    liveModels.length === expected && missingPatchIds.length === 0,
+    `live ${liveModels.length}, expected ${expected}${missingPatchIds.length ? `, missing ${missingPatchIds.slice(0, 3).join(',')}` : ''}`,
+  )
+}
+
+// ── static guard: the write must precede the read in BOTH runtime factories ──
+// ModelRuntime.create() reads models.json, so a sync AFTER it is exactly the
+// regression above — and it is invisible to every runtime assertion that arrives
+// through a path which pre-syncs. Narrow on purpose: per factory body, one index
+// comparison, plus "the sync never calls back into a factory" (no recursion).
+{
+  const src = readFileSync(join(here, 'modelAuth.ts'), 'utf8')
+  const factoryBounds = [
+    ['getModelAuthRuntime', 'export function invalidateModelAuthRuntime'],
+    ['createRunModelRuntime', 'export function resolveLegacyRunOverride'],
+  ]
+  const orderProblems = []
+  for (const [fn, endMarker] of factoryBounds) {
+    const start = src.indexOf(`function ${fn}(`)
+    if (start < 0) {
+      orderProblems.push(`${fn}: factory not found`)
+      continue
+    }
+    const end = src.indexOf(endMarker, start)
+    const body = src.slice(start, end < 0 ? undefined : end)
+    const syncAt = body.indexOf('syncCustomModelsToModelsJson(root)')
+    const createAt = body.indexOf('ModelRuntime.create(')
+    if (syncAt < 0) orderProblems.push(`${fn}: no syncCustomModelsToModelsJson(root) call`)
+    else if (createAt < 0) orderProblems.push(`${fn}: no ModelRuntime.create() call`)
+    else if (syncAt > createAt) orderProblems.push(`${fn}: sync after ModelRuntime.create`)
+  }
+  check('syncCustomModelsToModelsJson(root) precedes ModelRuntime.create() in both runtime factories', orderProblems.length === 0, orderProblems.join(' | '))
+
+  const syncStart = src.indexOf('export function syncCustomModelsToModelsJson(')
+  const syncBody = syncStart < 0 ? '' : src.slice(syncStart, src.indexOf('export async function ensureCustomProvidersRegistered', syncStart))
+  check(
+    'syncCustomModelsToModelsJson never calls getModelAuthRuntime/createRunModelRuntime (no recursion)',
+    syncStart >= 0 && syncBody.length > 0 && !syncBody.includes('getModelAuthRuntime') && !syncBody.includes('createRunModelRuntime'),
+    syncStart < 0 ? 'sync function not found' : 'sync body references a runtime factory',
+  )
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 

@@ -387,6 +387,13 @@ export function getModelAuthRuntime(): Promise<ModelRuntime> {
   mkdirSync(agentDir(root), { recursive: true })
   // Phase 1 peel: pi is ESM-only — dynamic import; require() would throw ERR_REQUIRE_ESM.
   runtimePromise = (async () => {
+    // Phase 2 peel: the runtime constructor READS agent/models.json, so the
+    // catalog overlay must be on disk BEFORE the runtime is composed. Writing
+    // it only in ensureCustomProvidersRegistered() (below) left a fresh data
+    // root — no models.json yet — with a runtime composed from the pre-overlay
+    // file: the first launch listed 40 provider rows, only a relaunch reached
+    // 45. Idempotent (no write when the bytes are unchanged); no recursion.
+    syncCustomModelsToModelsJson(root)
     const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
     const rt = await ModelRuntime.create({ authPath: authPath(root), modelsPath: modelsPath(root) })
     await ensureCustomProvidersRegistered(rt)
@@ -400,6 +407,9 @@ export function invalidateModelAuthRuntime(): void { runtimePromise = null }
 /** Per-run isolated runtime: fresh credentials/models from disk; no shared mutation. */
 export async function createRunModelRuntime(root: string): Promise<ModelRuntime> {
   mkdirSync(agentDir(root), { recursive: true })
+  // Same ordering rule as getModelAuthRuntime(): the overlay is written before the
+  // runtime constructor reads models.json. Idempotent; never calls back into here.
+  syncCustomModelsToModelsJson(root)
   // Phase 1 peel: pi is ESM-only — dynamic import; require() would throw ERR_REQUIRE_ESM.
   const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
   const rt = await ModelRuntime.create({
