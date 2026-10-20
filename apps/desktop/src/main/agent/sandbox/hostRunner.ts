@@ -197,13 +197,186 @@ export function readLowIntegrityLabel(dir: string): Promise<'low' | 'other' | 'u
 }
 
 /**
+ * The SID out of a `whoami /user /fo csv /nh` line — `"domain\user","S-1-5-…"` — or null.
+ *
+ * Kept as a separate parser so the shape is testable without a Windows box. The SID pattern is
+ * enforced because this value is pasted into `icacls *<value>`: measured on the ARM box, a target
+ * icacls cannot resolve (`WORKGROUP\<user>`) answers `No mapping between account names and
+ * security IDs was done. ... Failed processing 1 files` (RC=1332) and the label is never written,
+ * so any non-SID string here is a silently-failing heal rather than a loud error.
+ */
+export function parseWhoamiSid(output: string): string | null {
+  const line = output
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.length > 0)
+  if (!line) return null
+  const fields = line.match(/"[^"]*"|[^,]+/g)
+  if (!fields || fields.length < 2) return null
+  const sid = (fields[1] ?? '').trim().replace(/^"/, '').replace(/"$/, '')
+  return /^S-1-5-[0-9-]+$/.test(sid) ? sid : null
+}
+
+/**
+ * SID of the one principal the label self-heal may grant `WRITE_OWNER` to: the CURRENT
+ * account, never a group — read from the token (`whoami /user`), never from the environment.
+ *
+ * Measured on the ARM box: `%USERDOMAIN%` names a principal that need not exist. In a shell
+ * started by ssh it reads `WORKGROUP` while `whoami` prints the real account, so the grant
+ * target became `WORKGROUP\<user>` and icacls answered `No mapping between account names and
+ * security IDs was done. ... Failed processing 1 files` (RC=1332) — the self-heal never ran.
+ * Under a desktop launch the same `%USERDOMAIN%` happened to be right, which is exactly why the
+ * environment cannot be the source of truth: `DOMAIN\user` still has to be translated to a SID
+ * by the local LSA, and on a workgroup machine, a renamed account or a localized builtin that
+ * translation is the step that fails. `icacls` accepts the explicit-SID form `*<SID>`, which
+ * skips name translation entirely, so the SID is taken from the token and used verbatim.
+ *
+ * Returns null when whoami is missing or prints an unexpected shape. There is deliberately NO
+ * fallback to `%USERDOMAIN%`/`%USERNAME%`: a guessed principal reproduces the measured 1332, and
+ * a silently-wrong grant target is worse than "no self-heal" — the caller then reports the root
+ * missing (E_SANDBOX_UNAVAILABLE) instead of pretending to have healed it.
+ *
+ * `Everyone` / `BUILTIN\Administrators` are never granted: they would widen the ACL for
+ * principals the user is not, and would outlive the run if the removal ever failed.
+ */
+export function currentAccountSid(): Promise<string | null> {
+  return new Promise((resolve) => {
+    try {
+      execFile('whoami', ['/user', '/fo', 'csv', '/nh'], { windowsHide: true }, (err, stdout) => {
+        if (err) {
+          // whoami absent / refused: no account means no self-heal, never a guessed target.
+          resolve(null)
+          return
+        }
+        resolve(parseWhoamiSid(String(stdout ?? '')))
+      })
+    } catch {
+      resolve(null)
+    }
+  })
+}
+
+/**
+ * Success oracle for an icacls MUTATION — deliberately not the exit code.
+ *
+ * Measured on the ARM box: `icacls <dir> /T /C /setintegritylevel (OI)(CI)L` on a dir the
+ * token has no WRITE_OWNER for prints `Access is denied` + `Failed processing 1 files` and
+ * still exits 0, so exit-code success is a lie that would report an unlabelled root as
+ * healed. The tool's own report is the oracle: zero failures AND empty stderr.
+ * `couldNotLaunch` is only "icacls never ran" (ENOENT/EACCES on the binary, where there is
+ * no report at all to parse). It is NOT the exit status: a non-zero exit that still
+ * printed a clean report must not be turned into a failure here, or a successful heal
+ * would be reported missing — the exact false "sandbox cannot run" this change removes.
+ */
+export function icaclsMutationOk(stdout: string, stderr: string, couldNotLaunch: boolean): boolean {
+  return !couldNotLaunch && icaclsFailedCount(stdout) === 0 && stderr.trim() === ''
+}
+
+/**
+ * The single runner for every icacls MUTATION (grant / remove). Read-backs go through
+ * `readLowIntegrityLabel` instead: a read cannot fail the way a mutation lies.
+ */
+export function icaclsMutate(args: string[]): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    try {
+      execFile('icacls', args, { windowsHide: true }, (err, stdout, stderr) => {
+        const out = String(stdout ?? '')
+        const errOut = String(stderr ?? '')
+        // Spawn failures carry a STRING code ('ENOENT'); a non-zero exit carries a number.
+        // Only the former is "nothing ran", so the exit status never decides success.
+        const couldNotLaunch = typeof (err as NodeJS.ErrnoException | null)?.code === 'string'
+        resolve({ ok: icaclsMutationOk(out, errOut, couldNotLaunch), stdout: out, stderr: errOut })
+      })
+    } catch (err) {
+      resolve({ ok: false, stdout: '', stderr: err instanceof Error ? err.message : String(err) })
+    }
+  })
+}
+
+/**
+ * Verdict of the self-heal: the label is really there AND no grant was left behind.
+ *
+ * A leftover `(WO)` ACE the self-heal added for itself is permanent extra privilege on the
+ * user's own directory, so "the label is Low" alone is not a pass when the removal we
+ * issued did not land: report the root missing and keep the grant flags in the diag. The
+ * `!grantGranted` arm is what keeps the normal deny-path clean — when the grant itself was
+ * rejected there is no ACE to take back, so a no-op removal cannot fail the heal.
+ */
+export function healedOk(
+  readBack: 'low' | 'other' | 'unknown',
+  grantGranted: boolean,
+  grantRemoved: boolean,
+): boolean {
+  return readBack === 'low' && (grantRemoved || !grantGranted)
+}
+
+/**
+ * Step (c) of `ensureLowLabel`: temporarily grant WRITE_OWNER to the current account,
+ * apply the label, then take the grant back.
+ *
+ * Sequence measured end-to-end on the ARM box (all RC=0, label still present afterwards):
+ *   icacls <dir> /grant *<SID>:(WO)
+ *   icacls <dir> /T /C /setintegritylevel (OI)(CI)L
+ *   icacls <dir> /remove:g *<SID>             <- NO `:(WO)` suffix
+ * The `*<SID>` form is the fix for the measured `WORKGROUP\<user>` target: it names the
+ * principal by SID, so icacls never asks LSA to map a name to a SID (the step that answered
+ * `No mapping between account names and security IDs was done` / RC=1332).
+ * The removal is attempted on EVERY path, including when the grant or the label failed:
+ * a leftover `(WO)` ACE is silent extra privilege in the user's own tree. It also must not
+ * carry the `:(WO)` suffix — measured: with it icacls returns 1332 and removes nothing.
+ * The verdict is the read-back, not "did my icacls succeed".
+ *
+ * `account` in the result is the SID (null when the token could not be read), so a diag line
+ * distinguishes "no SID available" from "the grant itself was refused".
+ */
+export async function selfHealLowLabel(
+  dr: string,
+  dir: string,
+  opts: { recursive?: boolean } = {},
+): Promise<{
+  ok: boolean
+  account: string | null
+  readBack: 'low' | 'other' | 'unknown'
+  grantGranted: boolean
+  grantRemoved: boolean
+}> {
+  const account = await currentAccountSid()
+  if (!account) {
+    return { ok: false, account, readBack: 'unknown', grantGranted: false, grantRemoved: false }
+  }
+  const grant = await icaclsMutate([dir, '/grant', `*${account}:(WO)`])
+  // Apply unconditionally: this is the same real label write as stage (a) — the grant is what
+  // makes it succeed, and skipping the attempt when the grant was refused would only hide
+  // whether the root had been labelled in the meantime.
+  await applyLowIntegrityLabel(dr, dir, opts)
+  // Unconditional removal, on every path: a grant that was rejected, a label that failed and a
+  // spawn failure all still come through here, because a `(WO)` ACE left behind is silent extra
+  // privilege on the user's own directory.
+  const remove = await icaclsMutate([dir, '/remove:g', `*${account}`])
+  const readBack = await readLowIntegrityLabel(dir)
+  return {
+    ok: healedOk(readBack, grant.ok, remove.ok),
+    account,
+    readBack,
+    grantGranted: grant.ok,
+    grantRemoved: remove.ok,
+  }
+}
+
+/**
  * Make `dir` usable by the Low-integrity worker, judged by the EFFECTIVE label.
  *
- * Two-step on purpose: apply the label, then — if applying was denied — read back
- * what the directory actually carries. A child of an already-labelled parent
- * inherits `(OI)(CI)L`, so re-labelling it fails with `Access is denied` while the
- * worker can write there perfectly well. Only a read-back that does NOT show the
- * Low label is a real failure (and then the run must stop; see workerHost).
+ * Three stages, in this order:
+ *  (a) apply the label; success is the tool's own report (never the exit code);
+ *  (b) if applying was denied, read back what the directory actually carries — a child of
+ *      an already-labelled parent inherits `(OI)(CI)L`, so a denied re-label on such a
+ *      child is NOT a failure (diag `sandbox.lowIl.inherited`);
+ *  (c) otherwise self-heal: grant WRITE_OWNER to the current account, apply, remove the
+ *      grant, and require the read-back to show Low (diag `sandbox.lowIl.selfHealed`).
+ * Only when all three fail is the root unusable (diag `sandbox.lowIl.missing`), and then
+ * workerHost stops the run with E_SANDBOX_UNAVAILABLE. There is no in-process fallback:
+ * measured on the ARM box, (c) is what a session dir under an admin-owned parent needs —
+ * failing the whole turn there was a false "sandbox cannot run".
  */
 export async function ensureLowLabel(
   dr: string,
@@ -216,7 +389,30 @@ export async function ensureLowLabel(
     appendDiag(dr, { phase: 'sandbox.lowIl.inherited', path: dir, ok: true })
     return { dir, ok: true }
   }
-  appendDiag(dr, { phase: 'sandbox.lowIl.missing', path: dir, readBack: effective })
+  const healed = await selfHealLowLabel(dr, dir, opts)
+  if (healed.ok) {
+    appendDiag(dr, {
+      phase: 'sandbox.lowIl.selfHealed',
+      path: dir,
+      ok: true,
+      account: healed.account,
+      readBack: healed.readBack,
+      grantGranted: healed.grantGranted,
+      grantRemoved: healed.grantRemoved,
+    })
+    return { dir, ok: true }
+  }
+  appendDiag(dr, {
+    phase: 'sandbox.lowIl.missing',
+    path: dir,
+    readBack: healed.readBack,
+    grantGranted: healed.grantGranted,
+    grantRemoved: healed.grantRemoved,
+    // null = the token could not be read at all (`whoami` missing/odd shape); a string here with
+    // grantGranted:false means the SID was known and icacls REFUSED the grant. Without this field
+    // both cases read as three identical flags, and the measured 1332 above looked like a denial.
+    account: healed.account,
+  })
   return { dir, ok: false }
 }
 
