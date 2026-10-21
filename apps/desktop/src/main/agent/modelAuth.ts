@@ -178,9 +178,10 @@ export function syncCustomModelsToModelsJson(dataRootOverride?: string): void {
 
   // AFTER the write: pi's azure api reads AZURE_OPENAI_* from process.env at
   // REQUEST time (getProviderEnvValue → process.env), so the in-process seat
-  // needs the same endpoint models.json just received. Clearing must CLEAR too
-  // (applyAzureRequestEnv deletes the keys) — otherwise a removed endpoint
-  // would keep sending turns to the old resource.
+  // needs the same endpoint models.json just received. This call only INSTALLS:
+  // a config without an endpoint touches no key (another profile or the user's
+  // own export may own it). Removal is the endpoint IPC's explicit
+  // clearAzureRequestEnv(), which also restores whatever we shadowed.
   try {
     applyAzureRequestEnv(azureSettings)
   } catch {
