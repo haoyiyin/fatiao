@@ -12,7 +12,13 @@
  * "built project ⇒ zero invocations" and "install failure ⇒ no sync call"
  * assertions, so neutering the skip gate or the abort turns this file red.
  */
-import { buildDepsCommand, bootstrapWorkspaceDeps, depsTimeoutMs, hasBuiltBin } from './depsBootstrap.ts'
+import {
+  buildDepsCommand,
+  bootstrapWorkspaceDeps,
+  depsTimeoutMs,
+  hasBuiltBin,
+  withNodeOnPath,
+} from './depsBootstrap.ts'
 
 let failed = 0
 function check(cond, label) {
@@ -176,6 +182,29 @@ function mkDeps(over = {}) {
   check(hasBuiltBin(ROOT, hit) === true, 'hasBuiltBin accepts the win32 .cmd shim')
   check(hasBuiltBin(ROOT, () => false) === false, 'hasBuiltBin reports false with no bin')
   check(hasBuiltBin(ROOT, () => true) === true, 'hasBuiltBin reports true when a bin exists')
+}
+
+// (i) win32 PATH casing: the real env key is `Path`; a spread would otherwise
+//     add a second `PATH` (node dir only) and hide cmd.exe → spawn ENOENT.
+{
+  const env = withNodeOnPath(
+    { Path: 'C:\\Windows\\system32;C:\\Windows', PathX: 'keep' },
+    'C:\\node\\node.exe',
+    'win32',
+  )
+  check(!('PATH' in env), 'win32: no duplicate PATH key is invented')
+  check(env.Path === 'C:\\node;C:\\Windows\\system32;C:\\Windows', 'win32: node dir prepended to the EXISTING `Path`')
+  check(env.PathX === 'keep', 'win32: unrelated keys survive')
+  const dup = withNodeOnPath({ Path: 'C:\\Windows', PATH: 'C:\\Windows' }, 'C:\\node\\node.exe', 'win32')
+  check(
+    Object.keys(dup).filter((k) => k.toUpperCase() === 'PATH').length === 2 &&
+      (dup.Path === 'C:\\node;C:\\Windows') !== (dup.PATH === 'C:\\node;C:\\Windows'),
+    'win32: with both spellings present exactly one is extended and no third is added',
+  )
+  const posix = withNodeOnPath({ PATH: '/usr/bin', Path: '/wrong' }, '/opt/node/bin/node', 'linux')
+  check(posix.PATH.startsWith('/opt/node/bin:') && posix.Path === '/wrong', 'posix: only the case-sensitive PATH is touched')
+  const twice = withNodeOnPath({ Path: 'C:\\node;C:\\Windows' }, 'C:\\node\\node.exe', 'win32')
+  check(twice.Path === 'C:\\node;C:\\Windows', 'win32: an already-present node dir is not prepended twice')
 }
 
 console.log(`\n${failed === 0 ? 'OK' : 'FAILED'} — ${NEGCTL ? 'NEGCTL ' : ''}${failed} failed`)

@@ -27,6 +27,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { dirname as win32Dirname } from 'node:path/win32'
 
 export const DEPS_TIMEOUT_ENV = 'FATIAO_WORKSPACE_DEPS_TIMEOUT_MS'
 export const DEFAULT_DEPS_TIMEOUT_MS = 240_000
@@ -101,7 +102,16 @@ export function buildDepsCommand(
   return { command: npmPath, args: [...args] }
 }
 
-/** Probed node's own dir first, then the inherited PATH (both spellings). */
+/**
+ * Probed node's own dir first, then the inherited PATH.
+ *
+ * Windows env keys are case-INSENSITIVE but a spread `{...process.env}` makes
+ * them plain own props: the real key may be `Path`, so writing `PATH` adds a
+ * SECOND key with only the node dir — cmd.exe then disappears from the child's
+ * PATH and `spawn('cmd.exe')` dies with ENOENT (measured on win-x64: the whole
+ * `npm install` step failed while a hand-run npm worked). So: find whichever
+ * spelling exists, and prepend to THAT one.
+ */
 export function withNodeOnPath(
   base: NodeJS.ProcessEnv,
   nodePath: string | undefined,
@@ -109,15 +119,18 @@ export function withNodeOnPath(
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base, NO_COLOR: '1', CI: '1' }
   if (!nodePath) return env
-  const dir = dirname(nodePath)
+  // platform-aware so the win32 branch is exercisable from a posix CI host too.
+  const dir = platform === 'win32' ? win32Dirname(nodePath) : dirname(nodePath)
   const delim = platform === 'win32' ? ';' : ':'
-  for (const key of ['PATH', 'Path']) {
-    const cur = env[key]
-    if (typeof cur === 'string' && cur && !cur.split(delim).includes(dir)) {
-      env[key] = `${dir}${delim}${cur}`
-    } else if (key === 'PATH' && !cur) {
-      env[key] = dir
-    }
+  const caseInsensitive = platform === 'win32'
+  const key = caseInsensitive
+    ? Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH'
+    : 'PATH'
+  const cur = env[key]
+  if (typeof cur === 'string' && cur && !cur.split(delim).includes(dir)) {
+    env[key] = `${dir}${delim}${cur}`
+  } else if (!cur) {
+    env[key] = dir
   }
   return env
 }
