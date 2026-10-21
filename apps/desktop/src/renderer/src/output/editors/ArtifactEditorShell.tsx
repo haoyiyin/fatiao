@@ -11,7 +11,8 @@ import { useArtifactDraft } from './useArtifactDraft'
 import MarkdownEditor from './MarkdownEditor'
 import CsvEditor from './CsvEditor'
 import HtmlPageEditor from './HtmlPageEditor'
-import WorkspacePanel from '../WorkspacePanel'
+import WorkspacePanel, { restartCountLabel } from '../WorkspacePanel'
+import { workspaceMirrorOf } from '../../state/workspaceMirror'
 // Full-workbook (`type:'sheet'`) tab addressing is shared with CsvEditor so the
 // header's per-sheet CSV export names the worksheet the editor currently shows.
 import { tabNames, clampTabIndex } from './sheetModelView'
@@ -84,6 +85,27 @@ export function shouldDedupeArtifactTab(
 }
 
 /**
+ * D3 (lane F): does a failed `workspace:open` deserve a Retry control?
+ *
+ * A first-open failure used to be a dead end: `ProjectWorkspacePanel` rendered the raw message and
+ * stopped — `WorkspacePanel` (which owns the crash/retry surface) is never mounted without a
+ * resolved root. Any start/spawn/toolchain failure, or an unlabelled failure, is retryable; the
+ * toolchain case is caught by the guidance branch BEFORE this gate so it keeps its instructions.
+ */
+export function isWorkspaceStartFailure(
+  openCode: string | undefined,
+  openError: string | null | undefined,
+): boolean {
+  if (!openError) return false
+  return (
+    openCode === undefined ||
+    openCode === 'E_WORKSPACE_SPAWN_FAILED' ||
+    openCode === 'E_WORKSPACE_RESTART_EXHAUSTED' ||
+    openCode === 'E_WORKSPACE_TOOLCHAIN_MISSING'
+  )
+}
+
+/**
  * The workbench shell for an artifact whose path lies inside an open-slide project.
  *
  * The AUTHORITATIVE project criterion (`protocol.findProjectRoot` over the real filesystem) runs in
@@ -111,6 +133,13 @@ function ProjectWorkspacePanel({
   const [resolvedRoot, setResolvedRoot] = useState<string | null>(null)
   const [openError, setOpenError] = useState<string | null>(null)
   const [openCode, setOpenCode] = useState<string | undefined>(undefined)
+  // D3 (lane F): the failed `open` Result carries no `restarts`, so the crash surface asks
+  // `workspace:getState` for the live count. Unknown stays undefined — never render an invented 0.
+  const [failedRestarts, setFailedRestarts] = useState<number | undefined>(undefined)
+  const [retrying, setRetrying] = useState(false)
+  // Monotonic run id: a retry (or a path/session change) supersedes an in-flight `open`, so a
+  // late failure from the superseded attempt can never overwrite the newer state.
+  const runSeq = useRef(0)
   // Same reason as WorkspacePanel: `dispatch` is a new identity each render and
   // must not be an effect dep — here it would re-issue `workspace:open` (which
   // pushes a fresh `starting` state) on every push, closing an IPC-tight loop.
@@ -125,15 +154,18 @@ function ProjectWorkspacePanel({
   // Lane E (qa7-8): one project = one tab. Guard the post-open twin dispatch so a
   // re-render / re-push never re-issues it for the same root.
   const dedupedRef = useRef<string | null>(null)
-  useEffect(() => {
+  // The one `workspace:open` call site: mount effect + the Retry button both go through here, so
+  // a retry re-issues exactly the same request (`sessionId` + `sourcePath`) as the first attempt.
+  const openWorkspace = useCallback(async () => {
     if (!sessionId) return
-    let cancelled = false
-    setResolvedRoot(null)
+    const seq = ++runSeq.current
     setOpenError(null)
     setOpenCode(undefined)
-    dedupedRef.current = null
-    void window.api.workspace.open({ sessionId, path: sourcePath, focus: true }).then((res) => {
-      if (cancelled) return
+    setFailedRestarts(undefined)
+    setRetrying(true)
+    try {
+      const res = await window.api.workspace.open({ sessionId, path: sourcePath, focus: true })
+      if (seq !== runSeq.current) return
       if (res.ok && res.value?.root) {
         const root = res.value.root as string
         setResolvedRoot(root)
@@ -174,12 +206,36 @@ function ProjectWorkspacePanel({
       } else {
         setOpenError(res.message || t(localeRef.current, 'chat.unknownError'))
         setOpenCode(res.fatiaoCode)
+        // The failure Result has no counter; the live state does. A superseded attempt must not
+        // write into the newer surface, so re-check the run id after the await.
+        const snap = await window.api.workspace.getState({ sessionId })
+        if (seq !== runSeq.current) return
+        const n = snap.ok ? snap.value?.restarts : undefined
+        if (typeof n === 'number' && Number.isFinite(n) && n > 0) setFailedRestarts(n)
       }
-    })
-    return () => {
-      cancelled = true
+    } finally {
+      if (seq === runSeq.current) setRetrying(false)
     }
   }, [sessionId, sourcePath])
+  useEffect(() => {
+    if (!sessionId) return
+    setResolvedRoot(null)
+    dedupedRef.current = null
+    void openWorkspace()
+    return () => {
+      // Supersede the in-flight attempt on unmount / dep change (the next effect run issues a
+      // fresh one and bumps the sequence itself).
+      runSeq.current++
+    }
+  }, [sessionId, sourcePath, openWorkspace])
+  // Prefer the mirror (keyed by the resolved root) once a root exists; otherwise fall back to the
+  // count captured from `workspace:getState` on the failure branch. `restartCountLabel` returns
+  // undefined for a non-number, so an unknown count renders nothing (no `0`, no `NaN`).
+  const session = store.sessions.find((s) => s.id === sessionId)
+  const mirrorRestarts = resolvedRoot
+    ? workspaceMirrorOf(session?.workspaces, resolvedRoot)?.restarts
+    : undefined
+  const restartsLabel = restartCountLabel(locale, mirrorRestarts ?? failedRestarts, t)
   if (resolvedRoot) return <WorkspacePanel root={resolvedRoot} />
   const toolchainMissing = openCode === 'E_WORKSPACE_TOOLCHAIN_MISSING'
   return (
@@ -196,6 +252,14 @@ function ProjectWorkspacePanel({
         <>
           <div style={{ fontSize: 15, fontWeight: 600 }}>{t(locale, 'output.workspace.statusCrashed')}</div>
           <div>{openError}</div>
+          {restartsLabel ? <div style={{ opacity: 0.7 }}>{restartsLabel}</div> : null}
+          {isWorkspaceStartFailure(openCode, openError) ? (
+            <div>
+              <Button size="small" type="primary" disabled={retrying} onClick={() => void openWorkspace()}>
+                {t(locale, 'output.workspace.retry')}
+              </Button>
+            </div>
+          ) : null}
         </>
       ) : (
         <div style={{ fontSize: 15, fontWeight: 600 }}>{t(locale, 'output.workspace.statusStarting')}</div>
