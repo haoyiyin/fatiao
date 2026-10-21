@@ -2,7 +2,8 @@
 // Lifted from sessionIpc's session:uploadFiles loop, minus the open-dialog part.
 import { basename, join } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { importSessionCwdFile } from '../artifact/tools'
+import { importSessionCwdFile, forgetImportIndex } from '../artifact/tools'
+import { deleteArtifact } from '../artifact/store'
 import { ensureSessionDir } from './store'
 import {
   uploadFailure,
@@ -120,7 +121,21 @@ export async function ingestSessionFiles(
   // leave files this batch already wrote behind — the renderer shows no card for them, so a
   // retry would upload them again as `x_1`. Declared outside `try` so the catch can undo too.
   const writtenThisBatch: string[] = []
-  const rollback = (): void => {
+  // Cards this batch imported, so a rollback does not leave a GHOST CARD behind: the renderer
+  // shows nothing for a rolled-back file, yet the artifacts index kept a row (and the JSON on
+  // disk) pointing at an `uploads/x` that no longer exists — worse than the orphan file.
+  const importedThisBatch: { id: string; absPath: string }[] = []
+  // Session cwd for `forgetImportIndex` — filled once the dir is resolved (empty = skip the call).
+  let sessionCwdForRollback = ''
+  const rollback = async (): Promise<void> => {
+    // Artifact FIRST: the store's delete is idempotent and must be free to read the file.
+    for (const imp of importedThisBatch) {
+      try { await deleteArtifact(imp.id) } catch { /* best effort */ }
+      try {
+        forgetImportIndex({ absPath: imp.absPath, sessionCwd: sessionCwdForRollback, sessionId })
+      } catch { /* best effort */ }
+    }
+    importedThisBatch.length = 0
     for (const dest of writtenThisBatch) {
       try { rmSync(dest, { force: true }) } catch { /* best effort */ }
     }
@@ -128,6 +143,7 @@ export async function ingestSessionFiles(
   }
   try {
     const { absolutePath: abs } = ensureSessionDir(sessionId)
+    sessionCwdForRollback = abs
     const uploadsDir = join(abs, 'uploads')
     mkdirSync(uploadsDir, { recursive: true })
 
@@ -146,13 +162,13 @@ export async function ingestSessionFiles(
       const dot = name.lastIndexOf('.')
       const stem = dot > 0 ? name.slice(0, dot) : name
       if (process.platform === 'win32' && WINDOWS_RESERVED_NAME.test(stem)) {
-        rollback()
+        await rollback()
         return { ok: false, ...uploadFailure(UPLOAD_ERR_RESERVED_NAME, { name }) }
       }
       const size = f.bytes.length
       if (size === 0) warnings.push(emptyFileWarning(name))
       if (size > MAX_UPLOAD_BYTES) {
-        rollback()
+        await rollback()
         return {
           ok: false,
           ...uploadFailure(UPLOAD_ERR_OVERSIZE, { name, limit: formatUploadLimit(MAX_UPLOAD_BYTES) }),
@@ -194,7 +210,10 @@ export async function ingestSessionFiles(
           // prefixed with the file name so multi-file uploads say WHICH file degraded.
           onWarnings: (w) => warnings.push(...w.map((x) => `“${finalName}”：${x}`)),
         })
-        if (meta?.id) artifactId = meta.id
+        if (meta?.id) {
+          artifactId = meta.id
+          importedThisBatch.push({ id: meta.id, absPath: dest })
+        }
       } catch {
         // preview artifact is best-effort; upload still succeeds
       }
@@ -211,7 +230,7 @@ export async function ingestSessionFiles(
     const reason = err instanceof Error ? err.message : String(err)
     // A throw mid-batch leaves the same orphan problem as an early return: nothing in the
     // renderer references the files already written, so drop them too.
-    rollback()
+    await rollback()
     return { ok: false, ...uploadFailure(UPLOAD_ERR_FAILED, { reason }) }
   }
 }

@@ -237,39 +237,68 @@ export function azureRequestEnv(settings: AzureEndpointSettings): Record<string,
 }
 
 /**
- * Keys this module wrote into `process.env`, plus the value that was there before we
- * first overwrote it, so clearing an endpoint restores the user's environment instead of
- * destroying it.
+ * Keys this module currently OWNS on `process.env`: the value we installed and the value
+ * that was there before our first write, so removing our endpoint restores the user's
+ * environment instead of destroying it.
  *
- * Deleting unconditionally looked symmetric but was destructive: `sync` runs before
- * every runtime compose, so a profile without a configured endpoint deleted a user's own
- * `AZURE_OPENAI_BASE_URL` (measured: before=set, after=undefined), and with two profiles
- * profile B's sync wiped profile A's endpoint. Overwriting without remembering was just
- * as bad in the other direction: the user's original value never came back.
+ * `applied` is what makes ownership provable: if `process.env[name]` no longer equals it,
+ * someone else (another module, the user's own code) took the key over in the meantime and
+ * we must not touch it on the way out.
  */
-const ENV_SAVED = new Map<string, string | undefined>()
+const ENV_OWNED = new Map<string, { applied: string; prior: string | undefined }>()
 
 /**
- * Write/clear the three AZURE_OPENAI_* keys on `process.env`.
+ * Hand a key back: restore what was there before our first write (unset when it was ours
+ * to begin with). No-op when we do not own it, or when the current value is no longer the
+ * one we installed.
+ */
+function releaseEnvKey(name: string): void {
+  const owned = ENV_OWNED.get(name)
+  if (!owned) return
+  ENV_OWNED.delete(name)
+  if (process.env[name] !== owned.applied) return
+  if (owned.prior === undefined) delete process.env[name]
+  else process.env[name] = owned.prior
+}
+
+/**
+ * Install the three AZURE_OPENAI_* keys for a configured endpoint (pi reads them from
+ * `process.env` at REQUEST time, so the in-process seat needs them too).
  *
- * Both directions matter: pi reads the env at request time, so a CLEARED endpoint that
- * only skips the write leaves the previous endpoint (or deployment map) in place — the
- * next turn would still call the old resource. But only values this module owns may be
- * removed: the first time we touch a key we remember what was there, and clearing puts
- * that back (or unsets the key when it was ours to begin with).
+ * A call WITHOUT a usable endpoint installs nothing — and removes nothing. That asymmetry
+ * is the point: `syncCustomModelsToModelsJson` runs before every runtime compose, from
+ * every seat, for whatever data root that seat reads, so "no endpoint in MY settings"
+ * says nothing about who owns the keys already in `process.env`. Measured before this
+ * rule: profile B's sync wiped profile A's live endpoint, and a profile with no endpoint
+ * deleted the user's own exported `AZURE_OPENAI_BASE_URL` (before=set, after=undefined).
+ * Removal is therefore explicit: `clearAzureRequestEnv()`, called by the endpoint IPC when
+ * the user actually clears their endpoint.
  */
 export function applyAzureRequestEnv(settings?: AzureEndpointSettings): void {
   const env = settings ? azureRequestEnv(settings) : {}
+  const endpoint = env['AZURE_OPENAI_BASE_URL']
+  if (typeof endpoint !== 'string' || endpoint.length === 0) return
   for (const name of AZURE_REQUEST_ENV_NAMES) {
     const value = env[name]
     if (typeof value === 'string' && value.length > 0) {
-      if (!ENV_SAVED.has(name)) ENV_SAVED.set(name, process.env[name])
+      const owned = ENV_OWNED.get(name)
+      if (owned) owned.applied = value
+      else ENV_OWNED.set(name, { applied: value, prior: process.env[name] })
       process.env[name] = value
-    } else if (ENV_SAVED.has(name)) {
-      const before = ENV_SAVED.get(name)
-      ENV_SAVED.delete(name)
-      if (before === undefined) delete process.env[name]
-      else process.env[name] = before
+    } else {
+      // The endpoint no longer emits this key (e.g. the deployment map was emptied): drop
+      // the value WE put there, keep anything that was there before us.
+      releaseEnvKey(name)
     }
   }
+}
+
+/**
+ * Remove the keys this module installed (restoring the user's own values), for a real
+ * "the user cleared the endpoint" event. Only what we own is touched — a stale endpoint
+ * must not keep sending turns to the old resource, but neither may we delete an env var
+ * that was never ours.
+ */
+export function clearAzureRequestEnv(): void {
+  for (const name of [...ENV_OWNED.keys()]) releaseEnvKey(name)
 }

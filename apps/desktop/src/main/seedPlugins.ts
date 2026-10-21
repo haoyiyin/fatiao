@@ -1,4 +1,19 @@
-import { existsSync, mkdirSync, copyFileSync, readFileSync, readdirSync, lstatSync, renameSync, rmdirSync, writeFileSync } from 'fs'
+import {
+  existsSync,
+  mkdirSync,
+  copyFileSync,
+  readFileSync,
+  readdirSync,
+  lstatSync,
+  renameSync,
+  rmdirSync,
+  writeFileSync,
+  openSync,
+  readSync,
+  closeSync,
+  statSync,
+} from 'fs'
+import { crc32 } from 'node:zlib'
 import { join, resolve, dirname } from 'path'
 import { fileURLToPath } from 'node:url'
 import { pluginsRoot } from './pluginsStore'
@@ -67,14 +82,12 @@ export function findPluginSeedRoot(): string | null {
 }
 
 /**
- * True when the bundled copy of a pack is a NEWER version than the installed one.
+ * Version comparison between the bundled copy of a pack and the installed one.
  *
- * Only the app's own bundled packs are ever refreshed this way, and only upward:
- * a downgrade would roll back a user's newer build (workshop installs share the
- * same directory). An unreadable or unparsable version on either side means "not
- * newer", i.e. keep the installed copy — the safe direction.
+ * `1` = bundled newer, `0` = equal, `-1` = installed newer, `null` = either
+ * version is unreadable/unparsable (caller keeps the installed copy — safe).
  */
-function bundledIsNewer(srcDir: string, destDir: string): boolean {
+function comparePackVersions(srcDir: string, destDir: string): number | null {
   try {
     const readVersion = (dir: string): number[] | null => {
       const raw = JSON.parse(readFileSync(join(dir, 'plugin.json'), 'utf-8')) as { version?: unknown }
@@ -90,16 +103,127 @@ function bundledIsNewer(srcDir: string, destDir: string): boolean {
     }
     const next = readVersion(srcDir)
     const cur = readVersion(destDir)
-    if (!next || !cur) return false
+    if (!next || !cur) return null
     for (let i = 0; i < Math.max(next.length, cur.length); i++) {
       const a = next[i] ?? 0
       const b = cur[i] ?? 0
-      if (a !== b) return a > b
+      if (a !== b) return a > b ? 1 : -1
     }
-    return false
+    return 0
   } catch {
-    return false
+    return null
   }
+}
+
+/** Reused 1 MiB read buffer — one allocation for the whole scan (256 KiB was
+ * 2.2x slower on a 465 MB pack: 205 ms vs 451 ms). */
+const SCAN_BUF = Buffer.allocUnsafe(1 << 20)
+
+/** `length:crc32` of a file's bytes. Null when the size changed under us. */
+function fileDigest(path: string, size: number): string | null {
+  let fd = -1
+  try {
+    fd = openSync(path, 'r')
+    let crc = 0
+    let seen = 0
+    for (;;) {
+      const n = readSync(fd, SCAN_BUF, 0, SCAN_BUF.length, null)
+      if (n <= 0) break
+      seen += n
+      crc = crc32(SCAN_BUF.subarray(0, n), crc)
+    }
+    if (seen !== size) return null
+    return `${size}:${crc.toString(16)}`
+  } catch {
+    return null
+  } finally {
+    if (fd >= 0) {
+      try {
+        closeSync(fd)
+      } catch {
+        /* best-effort */
+      }
+    }
+  }
+}
+
+/**
+ * Relative paths of the files `copyTreeFiltered` would write, i.e. the pack
+ * BODY. Pack-root `config.json` (user config) and pack-root `data/` (the pack's
+ * own runtime store) are user assets, not shipped bytes — including them would
+ * make every install look "changed" on every boot.
+ */
+function listPackBodyFiles(root: string): string[] | null {
+  const out: string[] = []
+  const stack: string[] = ['']
+  try {
+    while (stack.length > 0) {
+      const rel = stack.pop()!
+      const dir = rel ? join(root, rel) : root
+      for (const ent of readdirSync(dir, { withFileTypes: true })) {
+        const childRel = rel ? join(rel, ent.name) : ent.name
+        if (childRel === 'config.json') continue
+        if (ent.isSymbolicLink()) continue
+        if (ent.isDirectory() && (ent.name === '__pycache__' || (rel === '' && ent.name === 'data'))) continue
+        if (ent.isFile() && ent.name.endsWith('.pyc')) continue
+        if (ent.isDirectory()) stack.push(childRel)
+        else if (ent.isFile()) out.push(childRel)
+      }
+    }
+  } catch {
+    return null
+  }
+  return out.sort()
+}
+
+/**
+ * Does the installed body match the bundled one?
+ *
+ * Cheap-by-construction: walk the bundled files only (extra files in the
+ * install are ignored — `copyTreeFiltered` never deletes, so they cannot be
+ * part of a refresh either), compare byte LENGTH first and only then stream a
+ * CRC32 of both sides. CRC32 is mtime-independent (a re-copied identical file
+ * still matches) and one pass per file. `null` = could not tell.
+ */
+function packBodyMatches(srcDir: string, destDir: string): boolean | null {
+  const files = listPackBodyFiles(srcDir)
+  if (!files) return null
+  for (const rel of files) {
+    const srcPath = join(srcDir, rel)
+    const destPath = join(destDir, rel)
+    let srcSize: number
+    let destSize: number
+    try {
+      srcSize = statSync(srcPath).size
+      destSize = statSync(destPath).size
+    } catch {
+      return null
+    }
+    if (srcSize !== destSize) return false
+    const a = fileDigest(srcPath, srcSize)
+    const b = fileDigest(destPath, destSize)
+    if (a === null || b === null) return null
+    if (a !== b) return false
+  }
+  return true
+}
+
+/**
+ * True when the bundled copy must overwrite the installed one.
+ *
+ * `13c29219` refreshed only on a strictly newer bundled VERSION, so the very
+ * next fix (`f00cf4f5`, fatiao-ai's loopback bind) shipped under an unchanged
+ * `version: "1.2.0"` and never reached a machine that already had the pack on
+ * disk — the exact defect class that commit exists to close. So: newer version
+ * ⇒ refresh; EQUAL version ⇒ refresh only when the body actually differs (same
+ * bytes ⇒ not one file is touched, no per-boot churn); older bundled version ⇒
+ * never (a workshop install can be newer); unreadable on either side ⇒ never.
+ */
+function bundledShouldRefresh(srcDir: string, destDir: string): boolean {
+  const cmp = comparePackVersions(srcDir, destDir)
+  if (cmp === null || cmp < 0) return false
+  if (cmp > 0) return true
+  return packBodyMatches(srcDir, destDir) === false
 }
 
 function listBundledSlugsAt(seedRoot: string): string[] {
@@ -529,9 +653,10 @@ export function seedBundledPlugins(dataRoot: string): void {
       // First-install-only is wrong for packs the app itself ships: a fix that
       // lands in the bundle (e.g. fatiao-ai 1.1.3 → 1.2.0 moving off a
       // plaintext key to the loopback proxy) would never reach anyone who
-      // already had the pack on disk. Compare versions and refresh only when
-      // the bundle is strictly newer, so a user's own pack is never rolled back.
-      if (!bundledIsNewer(src, dest)) continue
+      // already had the pack on disk. Refresh when the bundle is newer OR when
+      // the version is equal and the body changed (a fix shipped without a
+      // version bump); a newer local build is never rolled back.
+      if (!bundledShouldRefresh(src, dest)) continue
     }
     mkdirSync(dest, { recursive: true })
     try {

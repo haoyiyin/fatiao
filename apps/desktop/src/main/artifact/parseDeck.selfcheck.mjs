@@ -329,6 +329,57 @@ function hexLum(hex) {
   assert(gridWarned === true, `7g anchor without table grid warns got ${gridWarned}`)
 }
 
+// ── 7h. two tables on ONE slide: an anchor maps against the CLOSEST PRECEDING table ──
+// PowerPoint serialises an Excel paste as p:graphicFrame(table) followed by the xdr anchor carrying the
+// pasted pictures, so one slide can hold two table+anchor runs. Resolving the grid once per slide (the old
+// behaviour) mapped EVERY anchor against the first table: table B's col=1 landed on table A's column 1.
+{
+  const imgBytes = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x11, 0x22])
+  const rels7h = `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/></Relationships>`
+  // 12192000 x 6858000 EMU == 1280 x 720 px, so parseSlideSize round-trips sldSz unchanged and the
+  // percent denominator below is the raw slide EMU (unlike 7g's deliberately odd sizes).
+  const SLIDE_W = 12192000
+  const SLIDE_H = 6858000
+  const COL_W = 1000000
+  const ROW_H = 500000
+  const A_OX = 0
+  const B_OX = 5000000
+  const tc = `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>c</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>`
+  const tblAt = (ox) => `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="g"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${ox}" y="0"/><a:ext cx="${2 * COL_W}" cy="${2 * ROW_H}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="${COL_W}"/><a:gridCol w="${COL_W}"/></a:tblGrid><a:tr h="${ROW_H}">${tc}${tc}</a:tr><a:tr h="${ROW_H}">${tc}${tc}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
+  const anchor7h = `<xdr:oneCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="500000" cy="250000"/><p:pic><p:nvPicPr><p:cNvPr id="2" name="anch" descr="TWOTABLE"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill></p:pic><xdr:clientData/></xdr:oneCellAnchor>`
+  const slide7h = (...parts) => `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}" xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>${parts.join('')}</p:spTree></p:cSld></p:sld>`
+  const parse7h = async (...parts) => {
+    const p = await buildPptxAdvanced({ slides: [{ xml: slide7h(...parts), rels: rels7h }], cx: SLIDE_W, cy: SLIDE_H, extraMedia: [{ path: 'ppt/media/image1.png', bytes: imgBytes }] })
+    const m = await parseDeck(p)
+    return m.slides[0].blocks.find(b => b.kind === 'image')
+  }
+  const pctX = (emu) => (emu / SLIDE_W) * 100
+  const pct6 = (v) => Math.round(v * 1e6) / 1e6
+  const wantA = pctX(A_OX + COL_W) // table A column 1 = 8.202099...%
+  const wantB = pctX(B_OX + COL_W) // table B column 1 = 49.212598...%
+
+  const single = await parse7h(tblAt(A_OX), anchor7h)
+  assert(single && pct6(single.x) === pct6(wantA), `7h single-table col=1 baseline got ${single?.x} want ${wantA}`)
+
+  const afterB = await parse7h(tblAt(A_OX), tblAt(B_OX), anchor7h)
+  assert(afterB && pct6(afterB.x) === pct6(wantB), `7h two tables, anchor after table B resolves table B column 1 got ${afterB?.x} want ${wantB}`)
+  assert(afterB && pct6(afterB.x) !== pct6(wantA), `7h anchor after table B is NOT table A column 1 got ${afterB?.x} (table A = ${wantA})`)
+  assert(afterB && single && single.x !== afterB.x, `7h two-table anchor differs from the single-table anchor got ${afterB?.x} vs ${single?.x}`)
+
+  // guard against "always take the LAST table": the anchor between the two tables still belongs to A
+  const afterA = await parse7h(tblAt(A_OX), anchor7h, tblAt(B_OX))
+  assert(afterA && pct6(afterA.x) === pct6(wantA), `7h two tables, anchor after table A resolves table A column 1 got ${afterA?.x} want ${wantA}`)
+
+  // anchor BEFORE every table: no grid to map into — warn and stay on fallback geometry (fallbackGeom(0))
+  let warned7h = false
+  const origWarn7h = console.warn
+  let imgBefore
+  console.warn = (...a) => { if (String(a[0]).includes('[parseDeck] cell anchor without a table grid; using fallback geometry')) warned7h = true; origWarn7h(...a) }
+  try { imgBefore = await parse7h(anchor7h, tblAt(A_OX), tblAt(B_OX)) } finally { console.warn = origWarn7h }
+  assert(imgBefore && imgBefore.x === 8 && imgBefore.y === 6 && imgBefore.w === 84 && imgBefore.h === 8, `7h anchor before every table leaves box null (fallback geometry) got ${JSON.stringify(imgBefore && { x: imgBefore.x, y: imgBefore.y, w: imgBefore.w, h: imgBefore.h })}`)
+  assert(warned7h === true, `7h anchor before every table warns got ${warned7h}`)
+}
+
 // ── 8. garbage slide XML skipped without throwing ──
 {
   const good = slideXmlSimple({ bg: 'FFFFFF', texts: ['GoodSlide'] })

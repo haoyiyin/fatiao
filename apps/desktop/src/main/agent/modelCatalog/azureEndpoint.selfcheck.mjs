@@ -65,6 +65,7 @@ try {
     azureRuntimeSettings,
     azureRequestEnv,
     applyAzureRequestEnv,
+    clearAzureRequestEnv,
   } = await import('./azureEndpoint.ts')
   const { applyModelCatalogPatch, MODEL_CATALOG_PATCH } = await import('./index.ts')
   const settingsStore = await import('../../settings/store.ts')
@@ -485,7 +486,7 @@ try {
       process.env['AZURE_OPENAI_API_VERSION'] === '2025-01-01-preview',
     `${process.env['AZURE_OPENAI_BASE_URL']} | ${process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP']} | ${process.env['AZURE_OPENAI_API_VERSION']}`,
   )
-  applyAzureRequestEnv({ endpoint: '' })
+  clearAzureRequestEnv()
   check(
     'clearing removes the values WE wrote, and restores what was there before us',
     process.env['AZURE_OPENAI_BASE_URL'] === 'https://stale.openai.azure.com/openai/v1' &&
@@ -493,17 +494,42 @@ try {
       process.env['AZURE_OPENAI_API_VERSION'] === undefined,
     `${process.env['AZURE_OPENAI_BASE_URL']} | ${process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP']} | ${process.env['AZURE_OPENAI_API_VERSION']}`,
   )
+  // TWIN (opposite direction): a sync with NO endpoint is not a clear — our keys must survive.
+  applyAzureRequestEnv(fullSettings)
+  const ownedBeforeNoEndpoint = `${process.env['AZURE_OPENAI_BASE_URL']} | ${process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP']} | ${process.env['AZURE_OPENAI_API_VERSION']}`
+  applyAzureRequestEnv(undefined)
+  check(
+    'KEEP-twins: a no-endpoint sync leaves OUR installed values exactly as they were (no clear)',
+    ownedBeforeNoEndpoint ===
+      `${process.env['AZURE_OPENAI_BASE_URL']} | ${process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP']} | ${process.env['AZURE_OPENAI_API_VERSION']}` &&
+      process.env['AZURE_OPENAI_BASE_URL'] === NORMALIZED,
+    `${process.env['AZURE_OPENAI_BASE_URL']} | ${process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP']} | ${process.env['AZURE_OPENAI_API_VERSION']}`,
+  )
+  clearAzureRequestEnv()
   // a key WE created (nothing was there before) must be gone after the clear, not left stale
   delete process.env['AZURE_OPENAI_BASE_URL']
   delete process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP']
   applyAzureRequestEnv(fullSettings)
-  applyAzureRequestEnv()
+  clearAzureRequestEnv()
   check(
     'a key we created ourselves is unset on clear (no stale endpoint survives)',
     process.env['AZURE_OPENAI_BASE_URL'] === undefined &&
       process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP'] === undefined,
     `${process.env['AZURE_OPENAI_BASE_URL']} | ${process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP']}`,
   )
+  // TWIN (opposite direction): a no-endpoint sync must NOT unset a key we created ourselves.
+  applyAzureRequestEnv(fullSettings)
+  applyAzureRequestEnv(undefined)
+  check(
+    'KEEP-twins: a no-endpoint sync leaves a key WE created still set (it is not unset)',
+    process.env['AZURE_OPENAI_BASE_URL'] === NORMALIZED &&
+      process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP'] === 'gpt-4=dep-a,gpt-5=dep-b',
+    `${process.env['AZURE_OPENAI_BASE_URL']} | ${process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP']}`,
+  )
+  clearAzureRequestEnv()
+  delete process.env['AZURE_OPENAI_BASE_URL']
+  delete process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP']
+  delete process.env['AZURE_OPENAI_API_VERSION']
 
   // ── (g1b) a value the USER exported is never destroyed by our sync ─────────
   // sync runs before every runtime compose, so a profile with no configured endpoint used to
@@ -525,13 +551,54 @@ try {
       process.env['AZURE_OPENAI_BASE_URL'] === 'https://ui.openai.azure.com/openai/v1',
       String(process.env['AZURE_OPENAI_BASE_URL']),
     )
-    applyAzureRequestEnv({ endpoint: '' })
+    clearAzureRequestEnv()
     check(
       'clearing restores the user\'s original value instead of deleting it',
       process.env['AZURE_OPENAI_BASE_URL'] === BEFORE,
       String(process.env['AZURE_OPENAI_BASE_URL']),
     )
+    // TWIN (opposite direction): a no-endpoint sync over a user-exported value leaves it
+    // byte-identical — both before our write and after we handed it back.
+    const userBytes = process.env['AZURE_OPENAI_BASE_URL']
+    applyAzureRequestEnv(undefined)
+    check(
+      'KEEP-twins: a no-endpoint sync over a user-exported value leaves it byte-identical',
+      process.env['AZURE_OPENAI_BASE_URL'] === userBytes && userBytes === BEFORE,
+      String(process.env['AZURE_OPENAI_BASE_URL']),
+    )
+    process.env['AZURE_OPENAI_BASE_URL'] = BEFORE
+    applyAzureRequestEnv({ endpoint: 'https://ui.openai.azure.com' })
+    applyAzureRequestEnv(undefined)
+    check(
+      'KEEP-twins: a no-endpoint sync does not release the user value our write shadowed',
+      process.env['AZURE_OPENAI_BASE_URL'] === 'https://ui.openai.azure.com/openai/v1',
+      String(process.env['AZURE_OPENAI_BASE_URL']),
+    )
+    clearAzureRequestEnv()
+    check(
+      'KEEP-twins: the user value is still byte-identical once we hand it back',
+      process.env['AZURE_OPENAI_BASE_URL'] === BEFORE,
+      String(process.env['AZURE_OPENAI_BASE_URL']),
+    )
     delete process.env['AZURE_OPENAI_BASE_URL']
+  }
+
+  // ── (g1c) two profiles: B's no-endpoint sync never wipes A's endpoint ──────
+  {
+    delete process.env['AZURE_OPENAI_BASE_URL']
+    delete process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP']
+    delete process.env['AZURE_OPENAI_API_VERSION']
+    applyAzureRequestEnv({ endpoint: 'https://a.openai.azure.com' })
+    applyAzureRequestEnv(undefined)
+    check(
+      'two profiles: A applies then B\'s no-endpoint sync keeps A\'s endpoint',
+      process.env['AZURE_OPENAI_BASE_URL'] === 'https://a.openai.azure.com/openai/v1',
+      String(process.env['AZURE_OPENAI_BASE_URL']),
+    )
+    clearAzureRequestEnv()
+    delete process.env['AZURE_OPENAI_BASE_URL']
+    delete process.env['AZURE_OPENAI_DEPLOYMENT_NAME_MAP']
+    delete process.env['AZURE_OPENAI_API_VERSION']
   }
 
   // ── (g2) azureRuntimeSettings + the loose settings schema ──────────────────

@@ -4,7 +4,7 @@
   "nameEn": "File Search",
   "description": "在Fatiao数据目录内按文件名/内容快速搜索（file.search 按名、file.grep 查内容，fff 原生索引）",
   "descriptionEn": "Search inside the Fatiao data directory by filename or content (file.search by name, file.grep by content, backed by the native fff index).",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api": 2,
   "bricks": ["i18n", "tools"],
   "capabilities": { "file": true }

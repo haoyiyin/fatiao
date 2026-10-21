@@ -160,6 +160,27 @@ const PREVIEW_INLINE_LIMIT = 512 * 1024
 // ponytail: 进程内去重；跨重启同路径再写看指纹。新卡不删旧卡资源；复用时才清理孤儿 preview。需持久时把 sourcePath 索引落盘。
 const importIndex = new Map<string, { id: string; hash: string }>()
 
+/** Dedupe key for one import — the ONE place the read site and `forgetImportIndex` agree on it. */
+function importKeyOf(opts: { absPath: string; sessionCwd: string; sessionId: string }): string {
+  const relKey = relative(resolve(opts.sessionCwd), resolve(opts.absPath)).replace(/\\/g, '/')
+  return `${opts.sessionId}|${relKey}`
+}
+
+/**
+ * Drop the dedupe entry for one import. A caller that UNDID the import (an upload batch rolling
+ * back) must call this or the retry finds `existing` and reuses the id of a card it just deleted.
+ */
+export function forgetImportIndex(opts: { absPath: string; sessionCwd: string; sessionId: string }): void {
+  importIndex.delete(importKeyOf(opts))
+}
+
+/** Read-only probe for `forgetImportIndex` (selfcheck observability, no product caller). */
+export function importIndexEntry(
+  opts: { absPath: string; sessionCwd: string; sessionId: string },
+): { id: string; hash: string } | undefined {
+  return importIndex.get(importKeyOf(opts))
+}
+
 // `${sessionId}|${sourceRelPath}` → generated slide id. Re-importing the SAME source regenerates
 // its own page instead of spawning a `-2` sibling — the content-dedup invariant in
 // `importSessionCwdFile` compares the built card (which embeds the generated path), so an unstable
@@ -895,7 +916,7 @@ export async function importSessionCwdFile(opts: {
     fileSize = st.size
 
     const relKey = relFromCwd.replace(/\\/g, '/')
-    const key = `${opts.sessionId}|${relKey}`
+    const key = importKeyOf({ absPath: abs, sessionCwd: cwd, sessionId: opts.sessionId })
     const existing = importIndex.get(key)
     // probeId 恒新：spill 永远写新路径，绝不覆盖旧卡预览（fix 覆盖旧 preview 丢历史）。existing 仅用于指纹复用判定。
     const probeId = genArtifactId()

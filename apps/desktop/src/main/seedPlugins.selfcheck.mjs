@@ -26,7 +26,7 @@ import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, renameSync, readdirSync } from 'node:fs'
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, renameSync, readdirSync, statSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
 // Resolve extensionless relative specifiers (seedPlugins imports './pluginsStore')
@@ -524,6 +524,31 @@ async function main() {
       write(join(inst, 'backend.js'), 'unparsable stays\n')
       withSeedRoot(seed, () => seedBundledPlugins(dr))
       check('E(e8) an unreadable installed manifest is left alone', read(join(inst, 'backend.js')) === 'unparsable stays\n')
+
+      // f00cf4f5 (fatiao-ai loopback bind) landed in backend.js while
+      // plugin.json stayed at 1.2.0 → version-only refresh never shipped it.
+      // EQUAL version + different body must refresh.
+      write(join(inst, 'plugin.json'), JSON.stringify({ id: 'pack', api: 2, version: '1.2.0' }, null, 2))
+      write(join(inst, 'backend.js'), 'pre-fix backend\n')
+      withSeedRoot(seed, () => seedBundledPlugins(dr))
+      check('E(e9) equal version + different body refreshes', read(join(inst, 'backend.js')) === 'new backend\n', read(join(inst, 'backend.js')))
+      check('E(e9) equal version + different body keeps the user\'s config.json', read(join(inst, 'config.json')) === '{"user":"KEEP ME"}\n')
+
+      // EQUAL version + identical body ⇒ not a single write (no boot churn).
+      // A sentinel mtime only survives if copyFileSync never ran.
+      const sentinel = new Date('2001-02-03T04:05:06.000Z')
+      utimesSync(join(inst, 'backend.js'), sentinel, sentinel)
+      const beforeIdem = snapshot(join(dr, 'agent', 'plugins'))
+      withSeedRoot(seed, () => seedBundledPlugins(dr))
+      check(
+        'E(e10) equal version + identical body is not rewritten',
+        statSync(join(inst, 'backend.js')).mtimeMs === sentinel.getTime(),
+        `mtime ${statSync(join(inst, 'backend.js')).mtimeMs} != ${sentinel.getTime()}`,
+      )
+      check(
+        'E(e10) equal version + identical body leaves the tree byte-identical',
+        JSON.stringify(snapshot(join(dr, 'agent', 'plugins'))) === JSON.stringify(beforeIdem),
+      )
     } finally {
       rmSync(dr, { recursive: true, force: true })
     }

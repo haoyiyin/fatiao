@@ -202,7 +202,11 @@ export function hasLowMandatoryLabel(icaclsOutput: string): boolean {
  * the text is not: the label LINE is the only entry carrying `(NW)` (mandatory-label ACEs are
  * the only ones with no-inherit-write), and a directory that is Low no longer changes when we
  * ask for Low again. So `low` is proven by (a) a label line exists, and (b) re-applying Low
- * leaves the ACL byte-identical — a Medium/High directory would change on that write.
+ * leaves the ACL (`normalizeAcl`) identical — a Medium/High directory would change on that write.
+ *
+ * The write stays: an explicit Medium label and an explicit Low label print the SAME `(NW)` ace
+ * and neither carries the `S-1-16-…` SID, so there is no read-only way to tell them apart. The
+ * write is idempotent on an already-Low dir, which is what makes it a safe probe.
  */
 export function readLowIntegrityLabel(dir: string): Promise<'low' | 'other' | 'unknown'> {
   return new Promise((resolve) => {
@@ -225,7 +229,7 @@ export function readLowIntegrityLabel(dir: string): Promise<'low' | 'other' | 'u
         (_e2, out2, err2) => {
           execFile('icacls', [dir], { windowsHide: true }, (_e3, out3, err3) => {
             const after = String(out3 ?? '') + String(err3 ?? '')
-            resolve(normalizeAcl(before) === normalizeAcl(after) ? 'low' : 'other')
+            resolve(classifyIntegrityRead(before, after))
           })
         },
       )
@@ -243,13 +247,43 @@ export function hasAnyMandatoryLabelLine(icaclsOutput: string): boolean {
   return /^[^\r\n]*\\[^\r\n]*:\([^)\r\n]*\)[^\r\n]*\(NW\)/m.test(icaclsOutput)
 }
 
-/** Compare ACLs ignoring the translated label words and whitespace/line-wrap differences. */
+/**
+ * Compare ACLs ignoring whitespace/line-wrap differences and the ACE marker flags that do not
+ * change any effective right.
+ *
+ * An INHERITED ace is printed with extra markers — `(I)` inherited, `(IO)` inherit-only,
+ * `(ID)` inherited-no-propagate — and re-applying the label turns
+ * `Low Mandatory Level:(I)(OI)(CI)(NW)` into `Low Mandatory Level:(OI)(CI)(NW)`. Comparing the
+ * raw text therefore said "differs" for a directory that was already Low, so the inherited fast
+ * path (`sandbox.lowIl.inherited`) could never fire and every such dir paid the WRITE_OWNER
+ * self-heal churn instead (measured on win-arm64 Win11 ARM64 + win-x64 Win11 x64: child after
+ * re-apply `SAME=false`). Flag ORDER inside one run is cosmetic for the same reason.
+ */
 export function normalizeAcl(icaclsOutput: string): string {
   return icaclsOutput
     .split(/\r?\n/)
     .map((l) => l.trim().replace(/\s+/g, ' '))
     .filter((l) => l.length > 0 && !/^Successfully processed|^Failed processing/i.test(l))
+    .map((l) =>
+      l.replace(/(?:\([A-Z]+\))+/g, (run) =>
+        [...new Set(run.match(/[A-Z]+/g) ?? [])]
+          .filter((f) => f !== 'I' && f !== 'IO' && f !== 'ID')
+          .sort()
+          .map((f) => `(${f})`)
+          .join(''),
+      ),
+    )
     .join('\n')
+}
+
+/**
+ * The whole verdict of `readLowIntegrityLabel`, as a pure function so it can be proven without a
+ * Windows box: no mandatory-label line at all (a default Medium directory prints none) is never
+ * `low` — that negative control is the entire safety of proving Low by re-applying it.
+ */
+export function classifyIntegrityRead(before: string, after: string): 'low' | 'other' {
+  if (!hasAnyMandatoryLabelLine(before)) return 'other'
+  return normalizeAcl(before) === normalizeAcl(after) ? 'low' : 'other'
 }
 
 /**

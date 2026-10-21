@@ -4,7 +4,7 @@
   "nameEn": "Computer Use",
   "description": "桌面截图、可访问性树与键鼠操作：单一工具完成屏幕捕获、界面结构识别与自动化交互。",
   "descriptionEn": "Desktop screenshot, accessibility tree and mouse/keyboard automation in a single tool.",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "api": 2,
   "bricks": ["tools"],
   "capabilities": {

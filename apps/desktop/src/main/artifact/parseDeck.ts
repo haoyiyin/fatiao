@@ -231,17 +231,17 @@ function readNotesText(xml: string): string {
 // slide, a:tblGrid/a:gridCol/@w is each column's width and a:tr/@h each row's height, and the cumulative
 // sum of the preceding widths/heights is the cell's top-left *relative to the table*. Without a table
 // there is no grid to map a cell index into — such an anchor must not pretend to sit at (0,0).
+// A slide may carry SEVERAL tables (two Excel pastes), so the frame is chosen by the caller — the one
+// closest before the anchor — and only the arithmetic lives here.
 type TableGrid = { cols: number[]; rows: number[]; originX: number; originY: number }
-function readTableGrid(doc: Document): TableGrid | null {
+function readTableGrid(frame: Element): TableGrid | null {
   try {
-    for (const el of allElementsDom(doc as unknown as ParentNode)) {
-      if (localEl(el) !== 'tbl') continue
-      // the grid only means something for a slide table, i.e. the a:tbl inside a p:graphicFrame
-      let frame: Element | null = el.parentElement
-      let inFrame = false
-      while (frame) { if (localEl(frame) === 'graphicFrame') { inFrame = true; break } frame = frame.parentElement }
-      if (!inFrame || !frame) continue
-      const tbl = el
+    let tbl: Element | null = null
+    // the table this frame owns: its a:tbl descendant (never a table from another frame)
+    for (const el of allElementsDom(frame as unknown as ParentNode)) {
+      if (localEl(el) === 'tbl') { tbl = el; break }
+    }
+    if (tbl) {
       const cols: number[] = []
       const rows: number[] = []
       const kids = Array.from(tbl.children) as Element[]
@@ -253,7 +253,7 @@ function readTableGrid(doc: Document): TableGrid | null {
           cols.push(Number.isFinite(w) && w > 0 ? w : 0)
         }
       }
-      if (cols.length === 0) continue
+      if (cols.length === 0) return null
       for (const tr of kids) {
         if (localEl(tr) !== 'tr') continue
         const h = Number(getAttrEl(tr, 'h'))
@@ -284,10 +284,25 @@ type PicInfo = { el: Element; boxPct: { x: number; y: number; w: number; h: numb
 function collectPics(doc: Document, ctx: DeckCtx, relMap: Map<string, string>): PicInfo[] {
   const out: PicInfo[] = []
   const all = allElementsDom(doc as unknown as ParentNode)
-  // the slide's table grid is fixed for the whole slide — resolve it once, lazily
-  let gridMemo: TableGrid | null | undefined
-  const gridForSlide = (): TableGrid | null => { if (gridMemo === undefined) gridMemo = readTableGrid(doc); return gridMemo }
+  // A cell anchor maps against the CLOSEST PRECEDING p:graphicFrame that owns an a:tbl: PowerPoint emits
+  // an Excel paste's xdr anchor right after the graphicFrame carrying the table, so document order is the
+  // disambiguator when a slide holds more than one table. One walk records the last table frame seen (a
+  // frame's a:tbl is a descendant, hence reached before any anchor the frame owns); the grid arithmetic
+  // runs lazily, once per table frame actually consulted.
+  let lastTableFrame: Element | null = null
+  const gridCache = new Map<Element, TableGrid | null>()
+  const gridForFrame = (frame: Element | null): TableGrid | null => {
+    if (!frame) return null
+    let g = gridCache.get(frame)
+    if (g === undefined) { g = readTableGrid(frame); gridCache.set(frame, g) }
+    return g
+  }
   for (const el of all) {
+    if (localEl(el) === 'tbl') {
+      let f: Element | null = el.parentElement
+      while (f && localEl(f) !== 'graphicFrame') f = f.parentElement
+      if (f) lastTableFrame = f
+    }
     if (localEl(el) !== 'pic') continue
     // skip pics inside groups — handled via flattenGroups? flattenGroups includes pic. To avoid double, skip those inside grpSp.
     let anc: Element | null = el.parentElement
@@ -382,9 +397,9 @@ function collectPics(doc: Document, ctx: DeckCtx, relMap: Map<string, string>): 
               for (let i = 0; i < idx && i < list.length; i++) s += list[i]
               return s
             }
-            const grid = gridForSlide()
+            const grid = gridForFrame(lastTableFrame)
             if (!grid) {
-              // no table on this slide: never invent (0,0) — leave box null so fallbackGeom places the image
+              // no table before this anchor: never invent (0,0) — leave box null so fallbackGeom places it
               console.warn('[parseDeck] cell anchor without a table grid; using fallback geometry')
             } else if (Number.isFinite(cx) && cx > 0 && Number.isFinite(cy) && cy > 0) {
               const x = grid.originX + sumBefore(grid.cols, cellIdx(col)) + colOff

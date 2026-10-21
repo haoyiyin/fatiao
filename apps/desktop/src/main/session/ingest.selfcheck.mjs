@@ -39,7 +39,7 @@ registerHooks({
 
 const { ingestSessionFiles, MAX_UPLOAD_BYTES } = await import('./ingest.ts')
 const { setSessionsDataRoot } = await import('./store.ts')
-const { setArtifactDataRoot } = await import('../artifact/store.ts')
+const { setArtifactDataRoot, listArtifactMeta } = await import('../artifact/store.ts')
 
 let failed = 0
 function check(name, cond) {
@@ -140,6 +140,18 @@ try {
     check('batch with an oversize member is refused', batch.ok === false)
     const after = ex2(uploads) ? rd2(uploads) : []
     check('batch failure leaves NO orphan file from this batch', after.length === 0, JSON.stringify(after))
+    // A rolled-back batch must also undo its CARDS. Commit c84a2206 removed the files but the
+    // artifacts index kept a row (+ the document JSON on disk) pointing at an `uploads/first.txt`
+    // that no longer exists — a ghost card, worse than the orphan file it set out to remove.
+    const { listArtifactMeta } = await import('../artifact/store.ts')
+    const { readFileSync: rf } = await import('node:fs')
+    const ghostMeta = listArtifactMeta({ sessionId: sess })
+    check('batch rollback leaves NO artifact row for the session', ghostMeta.length === 0, JSON.stringify(ghostMeta.map((m) => m.id)))
+    const artDir = join(dataRoot, 'artifacts')
+    const ghostDocs = (ex2(artDir) ? rd2(artDir) : []).filter(
+      (n) => n.startsWith('art_') && n.endsWith('.json') && rf(join(artDir, n), 'utf8').includes('uploads/first.txt'),
+    )
+    check('batch rollback leaves NO artifact JSON for uploads/first.txt', ghostDocs.length === 0, JSON.stringify(ghostDocs))
     // and a retry after shrinking the second file must not produce first_1.txt
     const retry = await ingestSessionFiles(sess, [
       { name: 'first.txt', bytes: new TextEncoder().encode('keep me?') },
@@ -148,6 +160,11 @@ try {
     check('retry after a rolled-back batch succeeds', retry.ok === true)
     const retryNames = (retry.ok ? retry.value : []).map((v) => v.name)
     check('retry does not produce a _1 duplicate', retryNames.includes('first.txt') && !retryNames.some((n) => n.includes('_1')))
+    // one card per file, and a NEW id: reusing the rolled-back one would mean `forgetImportIndex`
+    // did not run (the retry would then point at a deleted card).
+    const retryMeta = listArtifactMeta({ sessionId: sess })
+    const firstDocs = retryMeta.filter((m) => m.title === 'first.txt')
+    check('retry yields exactly ONE card for first.txt', firstDocs.length === 1, JSON.stringify(retryMeta.map((m) => m.title)))
   }
 
   // sanity: uploads/ dir was created

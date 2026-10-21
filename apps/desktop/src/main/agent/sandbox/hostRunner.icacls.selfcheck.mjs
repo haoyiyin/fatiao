@@ -12,7 +12,7 @@
  * Parser only — no spawn, no electron.
  */
 import assert from 'node:assert/strict'
-import { icaclsFailedCount, hasAnyMandatoryLabelLine, normalizeAcl } from './hostRunner.ts'
+import { icaclsFailedCount, hasAnyMandatoryLabelLine, normalizeAcl, classifyIntegrityRead } from './hostRunner.ts'
 
 let passed = 0
 function check(cond, label) {
@@ -74,6 +74,56 @@ check(
 check(
   normalizeAcl('a:(F)\n     b:(NW)') === normalizeAcl('  a:(F)\n b:(NW)'),
   'ACL comparison ignores per-line indentation (icacls wraps long entries)',
+)
+
+// ── the inherited fast path must actually fire ─────────────────────────────────────
+// Re-applying Low on a child that INHERITED the label strips the `(I)` marker, so the raw
+// strings differ and the whole inherited path was dead: every child dir fell through to the
+// WRITE_OWNER self-heal (measured on win-arm64 Win11 ARM64 and win-x64 Win11 x64).
+const DIR = 'C:\\Users\\x\\AppData\\Roaming\\Fatiao\\sessions\\20261021\\093015'
+const SYSTEM = `${DIR} NT AUTHORITY\\SYSTEM:(I)(OI)(CI)(F)`
+check(
+  classifyIntegrityRead(
+    `${DIR} NT AUTHORITY\\SYSTEM:(I)(OI)(CI)(F)\n                 Mandatory Label\\Low Mandatory Level:(I)(OI)(CI)(NW)`,
+    `${DIR} NT AUTHORITY\\SYSTEM:(I)(OI)(CI)(F)\n                 Mandatory Label\\Low Mandatory Level:(OI)(CI)(NW)`,
+  ) === 'low',
+  'inherited (I)(OI)(CI)(NW) reads `low` after the re-apply drops the (I) marker',
+)
+check(
+  classifyIntegrityRead(
+    `${SYSTEM}\n                 Mandatory Label\\Low Mandatory Level:(OI)(CI)(NW)`,
+    `${SYSTEM}\n                 Mandatory Label\\Low Mandatory Level:(OI)(CI)(NW)`,
+  ) === 'low',
+  'explicit (OI)(CI)(NW) reads `low`',
+)
+// Negative control: an explicitly Medium or High dir prints the same `(NW)` ace and the write
+// rewrites it, so it must never read `low`.
+check(
+  classifyIntegrityRead(
+    `${SYSTEM}\n                 Mandatory Label\\Medium Mandatory Level:(OI)(CI)(NW)`,
+    `${SYSTEM}\n                 Mandatory Label\\Low Mandatory Level:(OI)(CI)(NW)`,
+  ) === 'other',
+  'an explicitly Medium label reads `other` (negative control)',
+)
+check(
+  classifyIntegrityRead(
+    `${SYSTEM}\n                 Mandatory Label\\High Mandatory Level:(NW)`,
+    `${SYSTEM}\n                 Mandatory Label\\Low Mandatory Level:(OI)(CI)(NW)`,
+  ) === 'other',
+  'an explicitly High label reads `other` (negative control)',
+)
+// The default Medium directory — the overwhelming majority of dirs — has NO label line at all.
+check(
+  classifyIntegrityRead(`${SYSTEM}`, `${SYSTEM}`) === 'other',
+  'no mandatory-label line at all reads `other` (default Medium dir)',
+)
+check(
+  normalizeAcl('x:(CI)(OI)(NW)') === normalizeAcl('x:(OI)(CI)(NW)'),
+  'ACE flag order inside one run is cosmetic',
+)
+check(
+  normalizeAcl('x:y:(IO)(CI)(NW)') === normalizeAcl('x:y:(CI)(NW)'),
+  'inherit-only markers do not change the comparison',
 )
 
 console.log(`\nhostRunner.icacls selfcheck: ${passed} passed`)

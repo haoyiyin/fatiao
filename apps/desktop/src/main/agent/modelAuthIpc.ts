@@ -31,6 +31,7 @@ import {
 import {
   applyAzureRequestEnv,
   azureRuntimeSettings,
+  clearAzureRequestEnv,
   normalizeAzureEndpoint,
   validateApiVersion,
   validateDeploymentMap,
@@ -659,7 +660,10 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
       // cannot silently inherit a stale deployment name.
       if (endpointInput.length === 0) {
         setMainSettings({ azureEndpoint: { endpoint: '' } })
-        applyAzureRequestEnv(azureRuntimeSettings())
+        // Explicit clear: the settings wipe alone is a no-op on process.env (an empty
+        // endpoint must not remove keys another profile/the user installed), so the
+        // user-driven clear is the one place that hands our keys back.
+        clearAzureRequestEnv()
         invalidateModelAuthRuntime()
         syncCustomModelsToModelsJson(tryModelAuthDataRoot())
         broadcastCustomModelsChanged(getMainWindow)
