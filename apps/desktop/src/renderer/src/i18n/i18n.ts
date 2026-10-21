@@ -465,6 +465,8 @@ export type MessageKey =
   | 'output.workspace.unsupportedArtifact'
   | 'output.workspace.exportPdf'
   | 'output.workspace.exportPptx'
+  | 'output.workspace.restarts'
+  | 'output.workspace.details'
   | 'editor.imageTooLarge'
   | 'editor.imageTotalTooLarge'
 
@@ -893,6 +895,8 @@ const zh: Record<MessageKey, string> = {
   'output.workspace.unsupportedArtifact': '旧的幻灯片产物（单文件 HTML/deck）在新编辑器下不再支持，请用工作台重新生成',
   'output.workspace.exportPdf': '导出 PDF',
   'output.workspace.exportPptx': '导出 PPTX',
+  'output.workspace.restarts': '已自动重启 {n} 次',
+  'output.workspace.details': '失败原因',
   'editor.imageTooLarge': '单张图片不能超过 {max}MB',
   'editor.imageTotalTooLarge': '图片总量已超过 {max}MB',
 }
@@ -1323,6 +1327,8 @@ const en: Record<MessageKey, string> = {
   'output.workspace.unsupportedArtifact': 'Legacy slide artifacts (single-file HTML/deck) are no longer supported by the new editor. Regenerate with the workspace.',
   'output.workspace.exportPdf': 'Export PDF',
   'output.workspace.exportPptx': 'Export PPTX',
+  'output.workspace.restarts': 'Auto-restarted {n} time(s)',
+  'output.workspace.details': 'Failure details',
   'editor.imageTooLarge': 'Single image must be <= {max}MB',
   'editor.imageTotalTooLarge': 'Total images exceed {max}MB',
 }

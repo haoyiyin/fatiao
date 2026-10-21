@@ -396,6 +396,8 @@
     "output.workspace.openInBrowser": "Mở trong trình duyệt hệ thống",
     "output.workspace.exportPdf": "Xuất PDF",
     "output.workspace.exportPptx": "Xuất PPTX",
+    "output.workspace.restarts": "Tự động khởi động lại {n} lần",
+    "output.workspace.details": "Chi tiết lỗi",
     "hero.heatmap.day": "{date} · {n} tác vụ",
     "hero.heatmap.none": "Không có tác vụ trong ngày này",
     "hero.heatmap.summary": "{weeks} tuần qua: {total} tác vụ · {active} ngày hoạt động · chuỗi dài nhất {longest} ngày",

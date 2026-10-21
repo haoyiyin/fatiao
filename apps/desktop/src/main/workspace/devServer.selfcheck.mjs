@@ -33,6 +33,9 @@
  *   12 slide-scan (F5): slide SET change → exactly one deliberate restart, no crash budget
  *   13 slide-scan merge: changes during start / mid-refresh collapse into ONE follow-up restart
  *   14 dispose() closes the slide watcher (registry drop)
+ *   15 slow failing spawn still exhausts the budget (CONSECUTIVE counter, not a
+ *      wall-clock window — the D2 defect)
+ *   16 'ready' resets the consecutive counter (and the backoff with it)
  */
 import { registerHooks } from 'node:module'
 import { EventEmitter } from 'node:events'
@@ -62,6 +65,8 @@ const {
   IPV6_ABSENT_CODES,
   DEFAULT_START_TIMEOUT_MS,
   DEFAULT_RESTART_BACKOFF_MS,
+  RESTART_WINDOW_MS,
+  MAX_RESTARTS_PER_WINDOW,
   STOP_GRACE_MS,
 } = await import('./devServer.ts')
 const { WorkspaceErrorCode, DEFAULT_DEV_PORT } = await import('./protocol.ts')
@@ -290,6 +295,30 @@ function falsify(rule, h) {
         const ch = s(c, a, o)
         if (n++ === 0) h.spawns.push({ cmd: c, args: [...a], opts: o, child: new FakeChild(888888) })
         return ch
+      }
+      break
+    }
+    case 'r15': {
+      // Neuter the D2 fix by restoring the PRE-FIX gate verbatim (prune the window,
+      // then compare ITS length with the cap — the exact bug). A slow failing spawn
+      // then never exhausts, so r15's 'crashed' assertion goes red by name.
+      WorkspaceDevServer.prototype.handleCrash = function () {
+        const now = this.deps.now()
+        this.restartTimes = this.restartTimes.filter((t) => now - t < RESTART_WINDOW_MS)
+        const max = this.deps.maxRestarts ?? MAX_RESTARTS_PER_WINDOW
+        if (this.restartTimes.length >= max) {
+          this.fail(WorkspaceErrorCode.RESTART_EXHAUSTED, 'dev server kept crashing')
+          return
+        }
+        const base = this.deps.restartBackoffMs ?? DEFAULT_RESTART_BACKOFF_MS
+        const delay = base * 2 ** this.restartTimes.length
+        this.restartTimes.push(now)
+        this.restarts += 1
+        this.setStatus('starting')
+        this.restartTimer = this.deps.setTimer(() => {
+          this.restartTimer = null
+          void this.beginStart(this.root)
+        }, delay)
       }
       break
     }
@@ -639,6 +668,118 @@ function emitLocal(child, port) {
   assert(typeof listeners['before-quit'] === 'function', 'rr: before-quit listener installed')
   listeners['before-quit']()
   eq('rr', reg2.size, 0)
+}
+
+// ── Rule 15: SLOW failing spawn still exhausts the budget (D2 defect) ───────
+// Measured on the box: a 20 s failing `npm run dev` produced 27 restarts in 10
+// virtual minutes and stayed 'starting' forever. The old gate pruned
+// restartTimes to the last RESTART_WINDOW_MS BEFORE comparing its length with
+// MAX_RESTARTS_PER_WINDOW; once a cycle costs more than window/(cap+1) the
+// earlier stamps slide out before the next crash is counted, so the gate can
+// never fire and the exponential backoff never grows. This case injects a spawn
+// that dies after a virtual delay strictly greater than window/cap.
+  rule('r15')
+{
+  const SLOW_FAIL_MS = 25_000 // > RESTART_WINDOW_MS / MAX_RESTARTS_PER_WINDOW (20 000)
+  assert(
+    SLOW_FAIL_MS > RESTART_WINDOW_MS / MAX_RESTARTS_PER_WINDOW,
+    'r15: precondition — a failing spawn slower than RESTART_WINDOW_MS/MAX_RESTARTS_PER_WINDOW',
+  )
+  const h = harness()
+  // Every spawned child dies after a slow virtual delay (the real win-x64 cost).
+  const baseSpawn = h.deps.spawn
+  h.deps.spawn = (cmd, args, opts) => {
+    const child = baseSpawn(cmd, args, opts)
+    h.clock.setTimer(() => child.emit('exit', 1), SLOW_FAIL_MS)
+    return child
+  }
+  // Record every timer the manager asks for so the backoff schedule is assertable.
+  const timerMs = []
+  const baseSetTimer = h.deps.setTimer
+  h.deps.setTimer = (fn, ms) => {
+    timerMs.push(ms)
+    return baseSetTimer(fn, ms)
+  }
+  const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 's15' })
+  const p = srv.start('/proj')
+  await flush()
+  // Drive the virtual clock until the budget trips (or the guard gives up → red).
+  for (let i = 0; i < 40 && srv.getState().status !== 'crashed'; i++) {
+    const due = h.clock.pending()[0]
+    if (!due) break
+    h.clock.advance(Math.max(1, due.at - h.clock.now))
+    await flush(8)
+  }
+  void p.catch(() => {})
+  const st = srv.getState()
+  eq('r15', st.status, 'crashed')
+  eq('r15', st.lastError && st.lastError.fatiaoCode, WorkspaceErrorCode.RESTART_EXHAUSTED)
+  eq('r15', st.restarts, MAX_RESTARTS_PER_WINDOW)
+  eq('r15', h.spawns.length, MAX_RESTARTS_PER_WINDOW + 1)
+  eq('r15', h.clock.pending().length, 0)
+  // Backoff is driven by the SAME consecutive counter → monotonic 500/1000/2000.
+  const backoff = timerMs.filter((ms) => ms !== SLOW_FAIL_MS && ms !== DEFAULT_START_TIMEOUT_MS)
+  deepEq('r15', backoff, [500, 1000, 2000])
+  // "restarts stops climbing": 10 more virtual minutes change nothing.
+  const spawnsAtCrash = h.spawns.length
+  for (let i = 0; i < 10; i++) {
+    h.clock.advance(60_000)
+    await flush(8)
+  }
+  eq('r15', srv.getState().status, 'crashed')
+  eq('r15', srv.getState().restarts, st.restarts)
+  eq('r15', h.spawns.length, spawnsAtCrash)
+  // A deliberate retry() clears the consecutive count (the counter's second reset).
+  const rp = srv.retry()
+  await flush()
+  eq('r15', srv.getState().restarts, 0)
+  eq('r15', srv.getState().status, 'starting')
+  emitLocal(h.spawns[h.spawns.length - 1].child, 5173)
+  const rr = await rp
+  eq('r15', rr.ok, true)
+  eq('r15', srv.getState().status, 'ready')
+}
+
+// ── Rule 16: 'ready' resets the consecutive counter (and the backoff) ──────
+  rule('r16')
+{
+  const h = harness()
+  const timerMs = []
+  const baseSetTimer = h.deps.setTimer
+  h.deps.setTimer = (fn, ms) => {
+    timerMs.push(ms)
+    return baseSetTimer(fn, ms)
+  }
+  const srv = new WorkspaceDevServer({ deps: h.deps, sessionId: 's16' })
+  const p = srv.start('/proj')
+  await flush()
+  emitLocal(h.spawns[0].child, 5173)
+  await p
+  // crash → 500, then a SUCCESSFUL ready, then crash again → 500 again (not 1000).
+  h.spawns[0].child.emit('exit', 1)
+  h.clock.advance(h.clock.pending()[0].ms)
+  await flush()
+  emitLocal(h.spawns[1].child, 5173)
+  await flush()
+  eq('r16', srv.getState().status, 'ready')
+  h.spawns[1].child.emit('exit', 1)
+  h.clock.advance(h.clock.pending()[0].ms)
+  await flush()
+  // 500 → success reset → 500, 1000, 2000, then the 4th consecutive crash trips.
+  for (let i = 0; i < 2; i++) {
+    h.spawns[i + 2].child.emit('exit', 1)
+    h.clock.advance(h.clock.pending()[0].ms)
+    await flush()
+  }
+  h.spawns[4].child.emit('exit', 1)
+  await flush()
+  const backoff = timerMs.filter((ms) => ms !== DEFAULT_START_TIMEOUT_MS)
+  deepEq('r16', backoff, [500, 500, 1000, 2000])
+  const st = srv.getState()
+  eq('r16', st.status, 'crashed')
+  eq('r16', st.lastError && st.lastError.fatiaoCode, WorkspaceErrorCode.RESTART_EXHAUSTED)
+  eq('r16', st.restarts, 4) // one before the success + three after it
+  eq('r16', h.spawns.length, 5)
 }
 
 // ── defaultDevServerDeps shape ──────────────────────────────────────────────

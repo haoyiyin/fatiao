@@ -396,6 +396,8 @@
     "output.workspace.openInBrowser": "فتح في متصفح النظام",
     "output.workspace.exportPdf": "تصدير PDF",
     "output.workspace.exportPptx": "تصدير PPTX",
+    "output.workspace.restarts": "إعادة تشغيل تلقائية {n}",
+    "output.workspace.details": "تفاصيل الفشل",
     "hero.heatmap.day": "{date} · {n} مهام",
     "hero.heatmap.none": "لا مهام في هذا اليوم",
     "hero.heatmap.summary": "آخر {weeks} أسبوعًا: {total} مهمة · {active} يوم نشط · أطول سلسلة {longest} يومًا",

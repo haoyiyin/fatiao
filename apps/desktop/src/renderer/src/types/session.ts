@@ -178,7 +178,7 @@ export interface Session {
   workspaceTabOrder?: { kind: 'artifact' | 'browser' | 'workspace'; id: string }[]
   /** PERSISTED mirror of the slides-workspace tab per project root. Rebuilt from
    *  `workspace:state` pushes; `root` is the open-slide project abs path. */
-  workspaces?: Record<string, { tabId?: string; status: 'probing' | 'starting' | 'ready' | 'crashed' | 'stopped' | 'unavailable'; port?: number; url?: string }>
+  workspaces?: Record<string, { tabId?: string; status: 'probing' | 'starting' | 'ready' | 'crashed' | 'stopped' | 'unavailable'; port?: number; url?: string; lastError?: { message: string; fatiaoCode?: string }; restarts?: number }>
   /** ephemeral, never persisted: which workspace tab is showing. */
   activeWorkspaceRoot?: string | null
 }
@@ -280,7 +280,7 @@ export type SessionAction =
   | { type: 'ui/openWorkspaceTab'; sessionId: string; root: string; tabId?: string; status?: 'probing' | 'starting' | 'ready' | 'crashed' | 'stopped' | 'unavailable'; port?: number; url?: string }
   | { type: 'ui/selectWorkspaceTab'; sessionId: string; root: string }
   | { type: 'ui/closeWorkspaceTab'; sessionId: string; root: string }
-  | { type: 'ui/updateWorkspaceState'; sessionId: string; root: string; status?: 'probing' | 'starting' | 'ready' | 'crashed' | 'stopped' | 'unavailable'; port?: number; url?: string; tabId?: string }
+  | { type: 'ui/updateWorkspaceState'; sessionId: string; root: string; status?: 'probing' | 'starting' | 'ready' | 'crashed' | 'stopped' | 'unavailable'; port?: number; url?: string; tabId?: string; lastError?: { message: string; fatiaoCode?: string }; restarts?: number }
   | { type: 'session/clearActive' }
   | { type: 'message/prependOlder'; sessionId: string; messages: Message[] }
   | { type: 'hydrate'; store: SessionsStore }

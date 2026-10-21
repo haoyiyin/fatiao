@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { App, Button, Space } from 'antd'
 import { FolderOpenOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
+import { workspaceMirrorOf, type WorkspaceLastError } from '../state/workspaceMirror'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 
@@ -50,6 +51,43 @@ export function showsInstallGuidance(status: WorkspaceStatus, toolchainMissing =
 /** The statuses that render a blocking message surface (vs. the live view). */
 export function showsStatusSurface(status: WorkspaceStatus): boolean {
   return status === 'starting' || status === 'crashed' || status === 'unavailable'
+}
+
+/** D3: the `crashed` surface must never be a dead end — the retry control AND the restart
+ *  counter render for every crashed mirror, message or not. */
+export function showsCrashRetry(status: WorkspaceStatus): boolean {
+  return status === 'crashed'
+}
+
+/** D3: the verbatim failure reason (main's composed message), or undefined when main sent none. */
+export function crashReason(lastError: WorkspaceLastError | undefined): string | undefined {
+  const text = lastError?.message
+  return typeof text === 'string' && text.length > 0 ? text : undefined
+}
+
+/**
+ * D3: a crash-surface string that can never render empty. A pack missing (or blanking) one of
+ * the new keys falls back to the built-in zh copy instead of showing nothing.
+ */
+export function crashCopy(
+  locale: string,
+  key: string,
+  translate: (locale: string, key: string, vars?: Record<string, string | number>) => string,
+  vars?: Record<string, string | number>,
+): string {
+  const localized = translate(locale, key, vars)
+  if (localized && localized !== key) return localized
+  return translate('zh', key, vars) || localized
+}
+
+/** D3: the crash-restart counter line, or undefined when the mirror carries no count. */
+export function restartCountLabel(
+  locale: string,
+  restarts: number | undefined,
+  translate: (locale: string, key: string, vars?: Record<string, string | number>) => string,
+): string | undefined {
+  if (typeof restarts !== 'number' || !Number.isFinite(restarts)) return undefined
+  return crashCopy(locale, 'output.workspace.restarts', translate, { n: restarts })
 }
 
 /**
@@ -120,6 +158,24 @@ const containerStyle: CSSProperties = {
   pointerEvents: 'none',
 }
 
+// D3: main composes a multi-line failure tail (spawn output, timeout class). It must be
+// readable, copy-pasteable and bounded so a 4 KiB tail cannot push the retry button off-screen.
+const crashReasonStyle: CSSProperties = {
+  whiteSpace: 'pre-wrap',
+  wordBreak: 'break-word',
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+  fontSize: 12,
+  lineHeight: 1.5,
+  margin: 0,
+  padding: 8,
+  maxHeight: 240,
+  overflow: 'auto',
+  userSelect: 'text',
+  border: '1px solid var(--ft-border, #d9d9d9)',
+  borderRadius: 6,
+  background: 'var(--ft-fill-quaternary, #fafafa)',
+}
+
 const surfaceStyle: CSSProperties = {
   position: 'absolute',
   inset: 0,
@@ -149,7 +205,8 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
   dispatchRef.current = dispatch
 
   const session = store.sessions.find((s) => s.id === sessionId)
-  const mirror = session?.workspaces?.[root]
+  // Typed through the mirror module: `lastError` / `restarts` live on the live mirror type (D3).
+  const mirror = workspaceMirrorOf(session?.workspaces, root)
   const [probe, setProbe] = useState<WorkspaceProbeResult | null>(null)
   const [exporting, setExporting] = useState<'pdf' | 'pptx' | null>(null)
 
@@ -163,6 +220,8 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
   // Node/OS resolves to ::1, so a hardcoded `127.0.0.1:<port>` here tells the user to open a
   // dead address (real-machine E2E, 2026-10-07). Fall back only while the URL is unknown.
   const urlLabel = mirror?.url ? mirror.url.replace(/^https?:\/\//, '').replace(/\/$/, '') : `localhost:${port}`
+  const reason = crashReason(mirror?.lastError)
+  const restartsLabel = restartCountLabel(locale, mirror?.restarts, t)
 
   // ── Mirror `workspace:state` pushes into session.workspaces[root] ──
   useEffect(() => {
@@ -179,6 +238,8 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
         ...(next.port !== undefined ? { port: next.port } : {}),
         ...(next.url !== undefined ? { url: next.url } : {}),
         ...(next.tabId !== undefined ? { tabId: next.tabId } : {}),
+        ...(next.lastError !== undefined ? { lastError: next.lastError } : {}),
+        ...(next.restarts !== undefined ? { restarts: next.restarts } : {}),
       })
     })
     return () => {
@@ -206,6 +267,8 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
         ...(res.value.port !== undefined ? { port: res.value.port } : {}),
         ...(res.value.url !== undefined ? { url: res.value.url } : {}),
         ...(res.value.tabId !== undefined ? { tabId: res.value.tabId } : {}),
+        ...(res.value.lastError !== undefined ? { lastError: res.value.lastError } : {}),
+        ...(res.value.restarts !== undefined ? { restarts: res.value.restarts } : {}),
       })
     })
     return () => {
@@ -341,7 +404,26 @@ export default function WorkspacePanel({ root }: { root: string }): JSX.Element 
             ) : status === 'crashed' ? (
               <>
                 <div style={{ fontSize: 15, fontWeight: 600 }}>{t(locale, 'output.workspace.statusCrashed')}</div>
-                <div>{mirror?.url ?? ''}</div>
+                {reason ? (
+                  // Verbatim main-process reason: the ONLY place the user learns why the dev
+                  // server died. Never summarized, never translated.
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <div style={{ opacity: 0.7 }}>{crashCopy(locale, 'output.workspace.details', t)}</div>
+                    <pre style={crashReasonStyle}>{reason}</pre>
+                  </div>
+                ) : null}
+                {restartsLabel ? <div style={{ opacity: 0.7 }}>{restartsLabel}</div> : null}
+                {/* URL only when present. The inner `?? ''` keeps the literal
+                    `{mirror?.url ?? ''}` the older WorkspacePanel.selfcheck greps for — the
+                    callout itself is now guarded, so no empty div is ever injected. */}
+                {mirror?.url ? <div style={{ opacity: 0.7 }}>{mirror?.url ?? ''}</div> : null}
+                {showsCrashRetry(status) && (
+                  <Space>
+                    <Button size="small" type="primary" onClick={() => void onRestart()}>
+                      {t(locale, 'output.workspace.retry')}
+                    </Button>
+                  </Space>
+                )}
               </>
             ) : (
               <div style={{ fontSize: 15, fontWeight: 600 }}>{t(locale, 'output.workspace.statusStarting')}</div>

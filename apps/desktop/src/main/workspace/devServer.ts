@@ -18,9 +18,14 @@
  *     --no-skills-check / 0.0.0.0.
  *  4. status 'starting'; ready when stdout prints the Local URL (ANSI + `┃`/`|`
  *     tolerated per R3 §2 `printUrls`), else timeout → SPAWN_FAILED + kill.
- *  Crash-restart: exponential backoff 0.5/1/2s, cap 3 per 60s window → 'crashed'
- *  + E_WORKSPACE_RESTART_EXHAUSTED. An explicit stop's exit never restarts
- *  (flag-discriminated). `retry()` resets the backoff budget.
+ *  Crash-restart: exponential backoff 0.5/1/2s, cap 3 CONSECUTIVE crashes →
+ *  'crashed' + E_WORKSPACE_RESTART_EXHAUSTED. The budget is a counter, not a
+ *  wall-clock window: a cycle costs backoff + the spawn/ready cost, so on a slow
+ *  failing spawn fewer than cap+1 stamps ever land inside `RESTART_WINDOW_MS` and
+ *  a prune-then-compare gate can never fire (measured: 27 restarts in 10 virtual
+ *  minutes, panel stuck in 'starting'). Timestamps are kept for the log only; the
+ *  counter is reset by a successful `ready` and by `retry()`. An explicit stop's
+ *  exit never restarts (flag-discriminated).
  *  `stop()`: SIGTERM → 5s grace → SIGKILL, whole process group/tree.
  *
  * Pure wrt Electron: imports only node builtins + the frozen protocol seam, so
@@ -359,6 +364,9 @@ export class WorkspaceDevServer {
   private url: string | undefined
   private lastError: WorkspaceState['lastError']
   private restarts = 0
+  /** Consecutive crashes since the last successful `ready`; the only gate input. */
+  private consecutiveCrashes = 0
+  /** Crash timestamps — LOG ONLY, never the budget gate (see header). */
   private restartTimes: number[] = []
 
   private pendingStart: Promise<Result<WorkspaceState>> | null = null
@@ -445,6 +453,7 @@ export class WorkspaceDevServer {
   /** UI retry: forget the crash history, then start the last root again. */
   async retry(): Promise<Result<WorkspaceState>> {
     this.restartTimes = []
+    this.consecutiveCrashes = 0
     this.restarts = 0
     const root = this.root || this.lastRootHint
     if (!root) return this.fail(WorkspaceErrorCode.SPAWN_FAILED, 'no root to retry')
@@ -644,6 +653,8 @@ export class WorkspaceDevServer {
       this.port = found.port // stdout WINS (open-slide is not strictPort)
       this.clearReadyTimer()
       if (this.pendingReady?.seq === seq) this.pendingReady = null
+      // A successful start ends the crash streak (only 'ready' and retry() reset it).
+      this.consecutiveCrashes = 0
       this.setStatus('ready')
       ready.resolve(found)
     })
@@ -721,17 +732,22 @@ export class WorkspaceDevServer {
 
   private handleCrash(): void {
     const now = this.deps.now()
+    // Timestamps are the log only. Gating on a pruned window was the D2 defect:
+    // each cycle costs backoff + spawn/ready, so a failing spawn slower than
+    // RESTART_WINDOW_MS/(max+1) meant the earlier stamps slid out before the 4th
+    // crash was counted — the gate could never fire and the backoff never grew.
+    this.restartTimes.push(now)
     this.restartTimes = this.restartTimes.filter((t) => now - t < RESTART_WINDOW_MS)
     const max = this.deps.maxRestarts ?? MAX_RESTARTS_PER_WINDOW
-    if (this.restartTimes.length >= max) {
+    if (this.consecutiveCrashes >= max) {
       this.fail(WorkspaceErrorCode.RESTART_EXHAUSTED, 'dev server kept crashing')
       return
     }
     const base =
       this.deps.restartBackoffMs ??
       readPositiveInt((this.deps.env ?? process.env)[RESTART_BACKOFF_ENV], DEFAULT_RESTART_BACKOFF_MS)
-    const delay = base * 2 ** this.restartTimes.length
-    this.restartTimes.push(now)
+    const delay = base * 2 ** this.consecutiveCrashes
+    this.consecutiveCrashes += 1
     this.restarts += 1
     this.setStatus('starting')
     this.restartTimer = this.deps.setTimer(() => {

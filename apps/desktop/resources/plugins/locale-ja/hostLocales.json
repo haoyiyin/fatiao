@@ -396,6 +396,8 @@
     "output.workspace.openInBrowser": "システムのブラウザで開く",
     "output.workspace.exportPdf": "PDF を書き出す",
     "output.workspace.exportPptx": "PPTX を書き出す",
+    "output.workspace.restarts": "自動再起動 {n} 回",
+    "output.workspace.details": "失敗の詳細",
     "hero.heatmap.day": "{date} · {n} 件のタスク",
     "hero.heatmap.none": "この日のタスクはありません",
     "hero.heatmap.summary": "過去 {weeks} 週間: {total} 件のタスク · {active} 日活動 · 最長連続 {longest} 日",

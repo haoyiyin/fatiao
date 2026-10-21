@@ -396,6 +396,8 @@
     "output.workspace.openInBrowser": "Abrir en el navegador del sistema",
     "output.workspace.exportPdf": "Exportar PDF",
     "output.workspace.exportPptx": "Exportar PPTX",
+    "output.workspace.restarts": "Reinicios automáticos: {n}",
+    "output.workspace.details": "Detalles del fallo",
     "hero.heatmap.day": "{date} · {n} tareas",
     "hero.heatmap.none": "Sin tareas este día",
     "hero.heatmap.summary": "Últimas {weeks} semanas: {total} tareas · {active} días activos · racha más larga {longest} días",

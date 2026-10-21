@@ -396,6 +396,8 @@
     "output.workspace.openInBrowser": "Открыть в системном браузере",
     "output.workspace.exportPdf": "Экспорт PDF",
     "output.workspace.exportPptx": "Экспорт PPTX",
+    "output.workspace.restarts": "Автоперезапусков: {n}",
+    "output.workspace.details": "Причина сбоя",
     "hero.heatmap.day": "{date} · задач: {n}",
     "hero.heatmap.none": "В этот день задач нет",
     "hero.heatmap.summary": "За {weeks} недель: задач {total} · активных дней {active} · лучшая серия {longest} дн.",

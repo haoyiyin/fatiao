@@ -68,6 +68,7 @@ import {
   type WorkspaceTheme,
 } from './locale'
 import { defaultProbeDeps, probeToolchain } from './toolchain'
+import { bootstrapWorkspaceDeps } from './depsBootstrap'
 import { ensureProvisionedNode, provisionSupported } from './nodeProvision'
 import { bundledOnboardingDir, upgradeOnboardingDeck } from './onboardingUpgrade'
 import { registerWorkspaceQuitCleanup, workspaceRegistry, registryKey } from './registry'
@@ -480,6 +481,41 @@ export async function openWorkspace(
     }
     sendState(unavailable)
     return failure(message, WorkspaceErrorCode.TOOLCHAIN_MISSING)
+  }
+
+  // (3b) make the project RUNNABLE. The probe only HINTS at `npm install`; nothing
+  //      ever ran it, so a freshly imported deck died with `'open-slide' is not
+  //      recognized` and — after a hand install — with `Built-in skills are out of
+  //      date`. `depsBootstrap` skips a built project (bin present), installs
+  //      otherwise, then syncs the bundled skills. Its failure message ENDS with the
+  //      captured npm tail, so the panel shows the real reason.
+  const pushed = tabByKey.get(key)
+  const boot = await bootstrapWorkspaceDeps(
+    root,
+    { npmPath: probe.npm.path, nodePath: probe.node.path },
+    {
+      onStarting: () =>
+        sendState({
+          sessionId,
+          root,
+          status: 'starting',
+          restarts: 0,
+          ...(pushed ? { tabId: pushed } : {}),
+        }),
+      warn: (message) => console.warn('[workspace]', message),
+    },
+  )
+  if (!boot.ok) {
+    const depsFailed: WorkspaceState = {
+      sessionId,
+      root,
+      status: 'crashed',
+      lastError: { message: boot.message, fatiaoCode: WorkspaceErrorCode.SPAWN_FAILED },
+      ...(pushed ? { tabId: pushed } : {}),
+      restarts: 0,
+    }
+    sendState(depsFailed)
+    return failure(boot.message, WorkspaceErrorCode.SPAWN_FAILED)
   }
 
   // (4) get-or-create + ensure the dev server. Pass deps explicitly so
