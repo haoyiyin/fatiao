@@ -15,22 +15,47 @@
  *   2. `<npm> install --no-audit --no-fund` in `<root>`, the probe's node dir
  *      prepended to PATH (a provisioned node is not on the inherited PATH);
  *   3. `<npm> run sync:skills` — idempotent, a non-zero exit is NOT fatal.
- * Every command is bounded (`FATIAO_WORKSPACE_DEPS_TIMEOUT_MS`, default 240 s)
- * and killed on timeout; only the last 4 KiB of output is kept and — on an
- * install failure — that tail ENDS the returned message, so the crashed panel
- * shows the real reason instead of "dev server exited during start".
+ *
+ * Budget: a COLD install is the expensive step. #149 measured
+ * `added 390 packages in 13m` on a packaged win-x64 box, so the old 240 s
+ * default reported a false failure on every first import (the install then kept
+ * running and finished at 13 min). Default is now 1 800 000 ms (30 min, >2×
+ * that measurement); `FATIAO_WORKSPACE_DEPS_TIMEOUT_MS` still overrides it and
+ * `depsTimeoutMs()` stays junk-tolerant. Documented here because the number is
+ * the fix: raising it in the selfcheck without touching this header repeats #149.
+ *
+ * Kill: a timeout kills the WHOLE process tree — win32 `taskkill /F /T /PID`
+ * (spawnSync, 5 s cap, `windowsHide`), posix `kill(-pid, SIGKILL)` on a
+ * `detached: true` child with the direct-kill fallback. Mirrors
+ * `agent/bashGuard.ts:killTree` semantics but does NOT import it (that module
+ * pulls electron-side deps); the injected `run` seam stays pure. The kill is
+ * issued before the call settles, so when the caller gets a failure the install
+ * really is dead: a Retry cannot race an orphan that is still writing
+ * `node_modules`.
+ *
+ * Report: only the last 4 KiB of output is kept and — on any install failure,
+ * timeout included — that tail ENDS the returned message, so the crashed panel
+ * shows the real reason instead of "dev server exited during start". A
+ * `timedOut` install is a hard failure: no `sync:skills` follows it.
  *
  * Pure module: node builtins + injected `run`/`exists`, never imports electron.
  * The project root only ever travels as `cwd` — it is never interpolated into a
  * shell string (the win32 line embeds the probe's already-verified npm path).
  */
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { dirname as win32Dirname } from 'node:path/win32'
 
 export const DEPS_TIMEOUT_ENV = 'FATIAO_WORKSPACE_DEPS_TIMEOUT_MS'
-export const DEFAULT_DEPS_TIMEOUT_MS = 240_000
+/**
+ * Cold `npm install` budget. #149 measured 13 min (390 packages) on a packaged
+ * win-x64 box; 30 min leaves headroom for a slow registry without pretending a
+ * stuck install is progress. Override: `FATIAO_WORKSPACE_DEPS_TIMEOUT_MS`.
+ */
+export const DEFAULT_DEPS_TIMEOUT_MS = 1_800_000
+/** After a kill, wait at most this long for `close` before settling anyway. */
+export const DEPS_KILL_SETTLE_MS = 2_000
 /** Only the tail is kept — a full npm log is megabytes and nobody reads it. */
 export const DEPS_TAIL_MAX_CHARS = 4096
 
@@ -43,6 +68,8 @@ export type DepsRunOpts = {
   cwd: string
   env: NodeJS.ProcessEnv
   timeoutMs: number
+  /** Drives the kill FORM (taskkill vs process group); defaults to process.platform. */
+  platform?: NodeJS.Platform
   /** win32: hand the pre-built cmd.exe line to the child verbatim (never re-quoted). */
   windowsVerbatimArguments?: boolean
 }
@@ -55,6 +82,61 @@ export type DepsRunResult = {
 }
 
 export type DepsRun = (command: string, args: string[], opts: DepsRunOpts) => Promise<DepsRunResult>
+
+// ── Injected kill seams (so the tree kill is provable without a real npm) ────
+export type DepsKillIo = {
+  kill: (pid: number, signal: NodeJS.Signals) => unknown
+  spawnSync: (
+    command: string,
+    args: string[],
+    opts: { stdio: 'ignore'; windowsHide: boolean; timeout: number },
+  ) => unknown
+}
+
+export type DepsRunIo = {
+  spawn: typeof spawn
+  killTree: (pid: number | undefined, platform: NodeJS.Platform) => void
+}
+
+export const defaultKillIo: DepsKillIo = {
+  kill: (pid, signal) => process.kill(pid, signal),
+  spawnSync: (command, args, opts) => spawnSync(command, args, opts),
+}
+
+/**
+ * Kill the whole process tree of an npm spawn (not just the direct child).
+ *
+ * win32: `taskkill /F /T /PID <pid>` — sync on purpose, it must complete before
+ * we settle (a `cmd.exe /c npm.cmd` install is a GRANDCHILD, so `child.kill()`
+ * would leave npm running to completion after we already reported failure — the
+ * #149 `WS_OPEN ok:false` + `WS_FINAL ready` pair).
+ * posix: the child is spawned `detached: true`, so `kill(-pid)` nukes the group;
+ * the direct kill is the fallback when the group is already gone.
+ */
+export function killDepsTree(
+  pid: number | undefined,
+  platform: NodeJS.Platform,
+  io: DepsKillIo = defaultKillIo,
+): void {
+  if (!pid) return
+  try {
+    if (platform === 'win32') {
+      io.spawnSync('taskkill', ['/F', '/T', '/PID', String(pid)], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 5_000,
+      })
+      return
+    }
+    try {
+      io.kill(-pid, 'SIGKILL')
+    } catch {
+      io.kill(pid, 'SIGKILL')
+    }
+  } catch {
+    /* already dead */
+  }
+}
 
 export type DepsBootstrapDeps = {
   exists: (absPath: string) => boolean
@@ -136,17 +218,25 @@ export function withNodeOnPath(
 }
 
 // ── Real run (bounded, tail-capturing) ──────────────────────────────────────
-export function defaultDepsRun(): DepsRun {
+export const defaultDepsRunIo: DepsRunIo = {
+  spawn,
+  killTree: (pid, platform) => killDepsTree(pid, platform),
+}
+
+export function defaultDepsRun(io: DepsRunIo = defaultDepsRunIo): DepsRun {
   return (command, args, opts) =>
     new Promise<DepsRunResult>((settle) => {
+      const platform = opts.platform ?? process.platform
       let output = ''
       let timedOut = false
       let done = false
       let timer: ReturnType<typeof setTimeout> | undefined
+      let settleTimer: ReturnType<typeof setTimeout> | undefined
       const finish = (r: Omit<DepsRunResult, 'output'>): void => {
         if (done) return
         done = true
         if (timer) clearTimeout(timer)
+        if (settleTimer) clearTimeout(settleTimer)
         settle({ ...r, output })
       }
       const collect = (chunk: unknown): void => {
@@ -154,11 +244,13 @@ export function defaultDepsRun(): DepsRun {
       }
       let child: ReturnType<typeof spawn>
       try {
-        child = spawn(command, args, {
+        child = io.spawn(command, args, {
           cwd: opts.cwd,
           env: opts.env,
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,
+          // Own process group on posix so `kill(-pid)` reaches npm's tree.
+          detached: platform !== 'win32',
           ...(opts.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
         })
       } catch (err) {
@@ -167,14 +259,12 @@ export function defaultDepsRun(): DepsRun {
       }
       timer = setTimeout(() => {
         timedOut = true
-        // ponytail: kill the direct child only. npm's own grandchild can outlive
-        // this on win32; upgrade to `taskkill /pid <pid> /T /F` if an orphan npm
-        // is ever measured (devServer.ts already does that for the dev server).
-        try {
-          child.kill('SIGKILL')
-        } catch {
-          /* already gone */
-        }
+        // Whole tree, not the direct child: on win32 the install is a grandchild
+        // of cmd.exe, on posix it sits in the child's own group. Errors are the
+        // kill seam's problem (it swallows "already dead").
+        io.killTree(child.pid, platform)
+        // A foreign process may still hold the pipes; never hang the caller.
+        settleTimer = setTimeout(() => finish({ status: null, timedOut }), DEPS_KILL_SETTLE_MS)
       }, opts.timeoutMs)
       child.stdout?.on('data', collect)
       child.stderr?.on('data', collect)
@@ -237,6 +327,7 @@ export async function bootstrapWorkspaceDeps(
       cwd: root,
       env,
       timeoutMs,
+      platform: deps.platform,
       ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     })
   }
@@ -245,8 +336,10 @@ export async function bootstrapWorkspaceDeps(
   deps.onStarting?.()
   const install = await runStep(INSTALL_ARGS)
   if (install.timedOut || install.error || install.status !== 0) {
+    // Truthful on timeout: the tree was killed, so say it was stopped and how
+    // long it ran — never let this read like npm exited by itself.
     const why = install.timedOut
-      ? `timed out after ${timeoutMs}ms`
+      ? `timed out after ${timeoutMs}ms; install was stopped and its process tree was killed`
       : install.error
         ? install.error
         : `exit ${install.status === null ? 'null' : install.status}`

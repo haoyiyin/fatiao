@@ -42,6 +42,11 @@ export const ArtifactContentSchema = z.discriminatedUnion('format', [
   }),
   z.object({
     format: z.literal('pdf'),
+    /**
+     * The PDF's extracted text layer, filled at import time so the agent can read the file.
+     * Empty string means "no text layer (a scan) or extraction skipped (over a cap / unreadable /
+     * timeout)" — NOT "the import failed": an extraction failure never fails the import.
+     */
     markdown: z.string().max(524288),
     pdfFile: z.string().max(2048).optional(),
     text: z.string().max(2097152).optional(),

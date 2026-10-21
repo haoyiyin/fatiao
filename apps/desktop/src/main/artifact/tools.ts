@@ -18,6 +18,7 @@ import { extname, basename, dirname, resolve, relative, isAbsolute, sep, join } 
 import { resolveSessionCwd } from '../session/store'
 import { findProjectRoot, PROJECT_CONFIG_FILE, PROJECT_SLIDES_DIR } from '../workspace/protocol'
 import { deckCardTitle, isSlidesProjectEntry } from './deckThumb'
+import { extractText, pdfImportContent } from './pdf/extractText'
 import {
   LEGACY_SUBAGENTS_DIR,
   LEGACY_TRANSCRIPTS_DIR,
@@ -564,8 +565,12 @@ async function buildImportedContent(
     } catch {
       return null
     }
+    // Text layer at import time so the agent can read the PDF (QA-149). `extractText` is
+    // fail-open by contract: empty text (scan / over cap / unreadable / timeout) never fails the
+    // import — only the bytes copy above can skip the card.
+    const extracted = await extractText(abs, signal)
     return {
-      content: { format: 'pdf', markdown: '', pdfFile: `artifacts/${artifactId}.pdf` },
+      content: pdfImportContent(extracted.text, extracted.pageCount, artifactId),
       format: 'pdf',
     }
   }

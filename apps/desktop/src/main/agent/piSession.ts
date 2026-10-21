@@ -7,6 +7,7 @@ import { buildSystemPrompt } from './systemPrompt'
 import { detectShellRuntime } from './shellDetect'
 import { traceCategoryField, safeSystemPromptPreview } from './traceEvents'
 import { toolResultText } from './toolResultText'
+import { NudgeGuard, parseUnknownToolName, unknownToolNudge } from './unknownToolNudge'
 import { reportSkillDiagnostics } from './skillDiagnostics'
 import { resolveRunSkillPaths } from './skillPaths'
 import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
@@ -761,6 +762,12 @@ export async function runPiGoal(
     timeoutSuspected: isTimeoutSuspected(raw),
   })
 
+  // #149 lane D: per-run rate limit for the unknown-tool steer. Declared here
+  // (in runPiGoal scope, next to the other per-run accumulators) rather than at
+  // module level so a resident session that survives many runs starts clean on
+  // every runId instead of carrying the mute forward.
+  const unknownToolNudgeGuard = new NudgeGuard()
+
   const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
     eventTypeCounts[event.type] = (eventTypeCounts[event.type] || 0) + 1
 
@@ -867,6 +874,36 @@ export async function runPiGoal(
       return
     }
     if (event.type === 'tool_execution_end') {
+      // #149 lane D (T1): pi refuses an invented tool name inside pi-agent-core
+      // (`dist/agent-loop.js:393-401` prepareToolCall → 'Tool <name> not found'),
+      // BEFORE beforeToolCall and before tools/registry.ts ever see it — so the
+      // registry's suggestion-bearing `Unknown tool: …` text cannot reach the
+      // model and it gets a bare sentence with no candidates. That is what made
+      // #149's run declare the tools placeholders. Steer the corrective line into
+      // the live stream (the same `session.steer` seam the runRegistry handle uses
+      // above), once per (runId, name). Best-effort only: it never throws, never
+      // aborts, and does not change any other event or this branch's emit.
+      if (event.isError) {
+        const ghostName = parseUnknownToolName(toolResultText(event.result))
+        if (ghostName !== null && unknownToolNudgeGuard.shouldFire(runId, ghostName)) {
+          try {
+            const nudgeText = unknownToolNudge(ghostName)
+            appendDiag(dataRoot, {
+              phase: 'tool.unknown_name.nudge',
+              sessionId,
+              runId,
+              ts: Date.now(),
+              apiToolName: event.toolName,
+              parsedToolName: ghostName,
+              nudge: nudgeText,
+              ...toolCallIdField(event),
+            })
+            void session.steer(nudgeText).catch(() => {})
+          } catch {
+            // a recovery hint must never be the reason a run fails
+          }
+        }
+      }
       const name = fromApiToolName(event.toolName)
       if (silentAgentToolNames.has(event.toolName) || silentAgentToolNames.has(name)) return
       emit({

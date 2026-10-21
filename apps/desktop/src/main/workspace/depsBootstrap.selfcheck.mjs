@@ -6,7 +6,10 @@
  *    builtins, so plain node's type stripping is enough)
  *
  * Locks the D1 contract: an imported deck's project must be made runnable
- * BEFORE the dev server is created, and a failure must carry npm's real tail.
+ * BEFORE the dev server is created, a failure must carry npm's real tail, and a
+ * timeout must (i) use a budget a cold install fits in, (ii) kill the WHOLE
+ * process tree, (iii) say so and never continue to `sync:skills` — that is the
+ * #149 pair `WS_OPEN ok:false (timed out after 240000ms)` + `WS_FINAL ready`.
  *
  * Negative control (mutation leg): `FATIAO_DEPSBOOTSTRAP_NEGCTL=1` inverts the
  * "built project ⇒ zero invocations" and "install failure ⇒ no sync call"
@@ -17,8 +20,13 @@ import {
   bootstrapWorkspaceDeps,
   depsTimeoutMs,
   hasBuiltBin,
+  killDepsTree,
+  defaultDepsRun,
+  DEFAULT_DEPS_TIMEOUT_MS,
   withNodeOnPath,
 } from './depsBootstrap.ts'
+import { spawn } from 'node:child_process'
+import { tmpdir } from 'node:os'
 
 let failed = 0
 function check(cond, label) {
@@ -119,10 +127,16 @@ function mkDeps(over = {}) {
   const { run, calls } = fakeRun({ install: { status: null, output: 'still going…', timedOut: true } })
   const { deps } = mkDeps({ run })
   const res = await bootstrapWorkspaceDeps(ROOT, { npmPath: '/opt/node/bin/npm' }, deps)
+  const msg = typeof res.message === 'string' ? res.message : ''
   check(res.ok === false, 'install timeout ⇒ failed result')
-  check(res.message.includes('timed out after 1000ms'), 'install timeout message names the bound')
-  check(res.message.endsWith('still going…'), 'install timeout message ENDS with the captured tail')
-  check(calls.length === 1, 'install timeout ⇒ sync is NOT invoked')
+  check(msg.includes('timed out after 1000ms'), 'install timeout message names the bound (how long it ran)')
+  check(
+    msg.includes('install was stopped') && msg.includes('process tree was killed'),
+    'install timeout message says the install was STOPPED (whole tree), not that npm exited',
+  )
+  check(msg.endsWith('still going…'), 'install timeout message ENDS with the captured tail')
+  check((calls.length === 1) !== NEGCTL, 'install timeout ⇒ sync:skills is NOT invoked (exactly 1 call)')
+  check(deps.timeoutMs === 1000 && calls[0].opts.timeoutMs === 1000, 'install timeout ⇒ the injected bound travels to the runner')
 }
 
 // (c3) install spawn error → failure, no sync.
@@ -168,12 +182,19 @@ function mkDeps(over = {}) {
   check(posix.windowsVerbatimArguments === undefined, 'posix ⇒ no windowsVerbatimArguments')
 }
 
-// (g) timeout env: default 240 s, positive override wins, junk falls back.
+// (g) timeout env: default is the cold-install budget, positive override wins,
+//     junk falls back. #149: the old 240 s default was shorter than a real
+//     first install (13 min), so every cold import reported a false failure.
 {
-  check(depsTimeoutMs({}) === 240_000, 'timeout default is 240 000 ms')
-  check(depsTimeoutMs({ FATIAO_WORKSPACE_DEPS_TIMEOUT_MS: '1500' }) === 1500, 'timeout env override wins')
-  check(depsTimeoutMs({ FATIAO_WORKSPACE_DEPS_TIMEOUT_MS: 'nope' }) === 240_000, 'junk timeout falls back to the default')
-  check(depsTimeoutMs({ FATIAO_WORKSPACE_DEPS_TIMEOUT_MS: '0' }) === 240_000, 'zero timeout is not a valid bound (falls back)')
+  check(
+    DEFAULT_DEPS_TIMEOUT_MS > 240_000,
+    'cold-install default budget is strictly greater than the old 240 000 ms',
+  )
+  check(DEFAULT_DEPS_TIMEOUT_MS >= 780_000, 'cold-install default clears the measured 13 min install (>2x)')
+  check(depsTimeoutMs({}) === DEFAULT_DEPS_TIMEOUT_MS, 'timeout default comes from DEFAULT_DEPS_TIMEOUT_MS')
+  check(depsTimeoutMs({ FATIAO_WORKSPACE_DEPS_TIMEOUT_MS: '1500' }) === 1500, 'timeout env override wins over the new default')
+  check(depsTimeoutMs({ FATIAO_WORKSPACE_DEPS_TIMEOUT_MS: 'nope' }) === DEFAULT_DEPS_TIMEOUT_MS, 'junk timeout falls back to the default')
+  check(depsTimeoutMs({ FATIAO_WORKSPACE_DEPS_TIMEOUT_MS: '0' }) === DEFAULT_DEPS_TIMEOUT_MS, 'zero timeout is not a valid bound (falls back)')
 }
 
 // (h) hasBuiltBin sees both spellings, nothing else.
@@ -205,6 +226,103 @@ function mkDeps(over = {}) {
   check(posix.PATH.startsWith('/opt/node/bin:') && posix.Path === '/wrong', 'posix: only the case-sensitive PATH is touched')
   const twice = withNodeOnPath({ Path: 'C:\\node;C:\\Windows' }, 'C:\\node\\node.exe', 'win32')
   check(twice.Path === 'C:\\node;C:\\Windows', 'win32: an already-present node dir is not prepended twice')
+}
+
+// (j) whole-tree kill FORM per platform (injected io, no real process):
+//     win32 → taskkill /F /T /PID, posix → negative pid (own group) then the
+//     direct kill as fallback.
+{
+  const calls = []
+  killDepsTree(4242, 'win32', {
+    kill: () => calls.push(['kill']),
+    spawnSync: (command, args, opts) => calls.push(['spawnSync', command, args, opts]),
+  })
+  const win = calls.find((c) => c[0] === 'spawnSync')
+  check(win !== undefined, 'win32 timeout ⇒ taskkill is invoked (kill path, not just child.kill)')
+  check(win && win[1] === 'taskkill', 'win32 timeout ⇒ the whole-tree kill uses taskkill')
+  check(
+    win && win[2].includes('/T') && win[2].includes('/F') && win[2].includes('4242') && win[2].includes('/PID'),
+    'win32 timeout ⇒ taskkill /F /T /PID <pid> (descendants included)',
+  )
+  check(win && win[3].windowsHide === true && win[3].timeout === 5_000 && win[3].stdio === 'ignore', 'win32 timeout ⇒ 5 s cap, windowsHide, no stdio')
+  check(
+    !calls.some((c) => c[0] === 'kill'),
+    'win32 timeout ⇒ no direct-only / posix kill is used (would leave the npm grandchild)',
+  )
+
+  const posixCalls = []
+  killDepsTree(4242, 'linux', {
+    kill: (pid, signal) => posixCalls.push([pid, signal]),
+    spawnSync: () => posixCalls.push(['spawnSync']),
+  })
+  check(posixCalls.length === 1 && posixCalls[0][0] === -4242, 'posix timeout ⇒ kill(-pid, SIGKILL) — process GROUP, not just the child')
+  check(posixCalls[0][1] === 'SIGKILL', 'posix timeout ⇒ SIGKILL (no graceful window for an npm tree)')
+
+  const fallback = []
+  killDepsTree(4242, 'linux', {
+    kill: (pid) => {
+      fallback.push(pid)
+      if (pid < 0) throw new Error('ESRCH')
+    },
+    spawnSync: () => fallback.push('spawnSync'),
+  })
+  check(
+    fallback.length === 2 && fallback[0] === -4242 && fallback[1] === 4242,
+    'posix: group kill throwing ⇒ direct kill fallback still fires',
+  )
+
+  const none = []
+  killDepsTree(undefined, 'linux', { kill: (p) => none.push(p), spawnSync: () => none.push('s') })
+  check(none.length === 0, 'no pid ⇒ nothing is killed')
+}
+
+// (k) the kill is really INVOKED on timeout, and it really reaches the tree:
+//     real (non-npm) node child + grandchild, injected killTree recorder.
+{
+  const killed = []
+  const io = {
+    spawn,
+    killTree: (pid, platform) => {
+      killed.push({ pid, platform })
+      killDepsTree(pid, platform)
+    },
+  }
+  const script =
+    "const {spawn}=require('node:child_process');" +
+    "const g=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});" +
+    "console.log('grandchild:'+g.pid);setInterval(()=>{},1000)"
+  const started = Date.now()
+  const res = await defaultDepsRun(io)(process.execPath, ['-e', script], {
+    cwd: tmpdir(),
+    env: process.env,
+    timeoutMs: 1_200,
+    platform: 'linux',
+  })
+  const elapsed = Date.now() - started
+  const gpid = Number(/grandchild:(\d+)/.exec(res.output)?.[1] ?? NaN)
+  check(res.timedOut === true, 'real child + timeout ⇒ runner reports timedOut')
+  check(killed.length === 1, 'real timeout ⇒ killTree is invoked exactly once')
+  check(killed[0]?.platform === 'linux', 'real timeout ⇒ kill uses the platform from run opts')
+  check(Number.isInteger(killed[0]?.pid) && killed[0].pid > 0, 'real timeout ⇒ killTree receives the child pid')
+  check(Number.isInteger(gpid) && gpid > 0, 'real child spawned a grandchild (tree fixture is real)')
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const gone = async (pid) => {
+    for (let i = 0; i < 60; i++) {
+      if (!alive(pid)) return true
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    return false
+  }
+  check(await gone(killed[0]?.pid ?? 0), 'real timeout ⇒ the direct child is dead when the call returns')
+  check(await gone(gpid), 'real timeout ⇒ the GRANDCHILD is dead too (whole tree, not child.kill)')
+  check(elapsed < 10_000, 'real timeout ⇒ the call settles instead of hanging on held pipes')
 }
 
 console.log(`\n${failed === 0 ? 'OK' : 'FAILED'} — ${NEGCTL ? 'NEGCTL ' : ''}${failed} failed`)

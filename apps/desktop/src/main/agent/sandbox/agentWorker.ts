@@ -9,6 +9,10 @@ import { buildSystemPrompt } from '../systemPrompt'
 import { detectShellRuntime } from '../shellDetect'
 import { traceCategoryField, safeSystemPromptPreview } from '../traceEvents'
 import { toolResultText } from '../toolResultText'
+// #149 lane E (worker seat = the DEFAULT product path): pi's in-loop unknown-tool
+// recovery hint. Shared with piSession.ts — this seat must not re-implement the
+// parse, the wording or the rate limit, or the two seats drift apart.
+import { NudgeGuard, parseUnknownToolName, unknownToolNudge } from '../unknownToolNudge'
 import type { AgentEvent } from '../types'
 import { emitContextUsage, readContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from '../contextUsage'
 import {
@@ -1005,6 +1009,13 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // Issue #13 ③ (mirrors runPiGoal): did THIS run actually compact? Stays false
   // when the cut point finds nothing to drop (one huge message).
   let compactedThisRun = false
+  // #149 lane E: per-run state, deliberately NOT module-level. The worker session
+  // is resident across runs (`activeSession`, reused whenever the tools hash and
+  // model match), so a module-global guard would keep refusing to nudge a name that
+  // was already corrected during an earlier run of this process. One instance per
+  // runGoal() call, next to the other per-run accumulators, where `runId` is in
+  // scope — same placement rule as the guard in piSession.ts.
+  const unknownToolNudgeGuard = new NudgeGuard()
 
   const unsubscribe = session.subscribe((e: AgentSessionEvent) => {
     // Slice 2: pi's documented turn_start is the turn boundary, but the counter
@@ -1101,6 +1112,35 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       }
     }
     if (e.type === 'tool_execution_end') {
+      // #149 lane E (worker seat — the DEFAULT product path: `resolveRunPath` in
+      // agentIpc.ts returns 'sandboxed-worker' as soon as `agentSandbox` is true,
+      // and DEFAULT_SETTINGS.agentSandbox is true, so wiring only piSession.ts left
+      // the symptom live on a stock install). pi refuses an invented tool name
+      // inside pi-agent-core (`prepareToolCall` → 'Tool <name> not found') BEFORE
+      // beforeToolCall and before tools/registry.ts ever sees the name, so the
+      // registry's suggestion-bearing not-found text cannot reach the model here
+      // either — same gap, same fix, same pure module as piSession.ts. Steer the
+      // corrective line once per (runId, name). Additive only: it never throws, never
+      // awaits, never aborts, and does not change the emit below.
+      if (e.isError) {
+        const ghostName = parseUnknownToolName(toolResultText(e.result))
+        if (ghostName !== null && unknownToolNudgeGuard.shouldFire(runId, ghostName)) {
+          try {
+            const nudgeText = unknownToolNudge(ghostName)
+            // The worker's diag seam is the sandbox-gated stderr helper, NOT the
+            // host's `appendDiag(dataRoot, …)`: the file that append writes is the
+            // one the Low-integrity token denies (issue #89), and adding another
+            // append site here would be a new file write from inside the jail. At
+            // most one line, and only when the sandbox allows it.
+            sandboxDebug(
+              `tool.unknown_name.nudge run=${runId} session=${sessionId} apiTool=${e.toolName} parsed=${ghostName} nudge=${nudgeText}`,
+            )
+            void session.steer(nudgeText).catch(() => {})
+          } catch {
+            // a recovery hint must never be the reason a run fails
+          }
+        }
+      }
       if (!toolNames.includes(e.toolName) || loudAgentToolNames.has(e.toolName)) {
         emit({
           sessionId,
