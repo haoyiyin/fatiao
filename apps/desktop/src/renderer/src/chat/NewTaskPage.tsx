@@ -24,6 +24,7 @@ import { withAddModelRow, isAddModelValue } from './composerModelOptions'
 import { uploadErrorText, localizeUploadWarnings, uploadWarningSeparator, UPLOAD_TOAST_DURATION_S } from './toast'
 import { openSettingsModelPage } from '../layout/settingsNav'
 import { TaskHeatmap } from './TaskHeatmap'
+import { loadHeroDraft, saveHeroDraft } from '../state/storage'
 
 /**
  * Session id reserved for the unsent draft the hero page is working on. Lives at
@@ -33,10 +34,27 @@ import { TaskHeatmap } from './TaskHeatmap'
  */
 let pendingDraftSid: string | null = null
 
-/** QA11 F1c — the hero page's unsent draft, persisted across a restart.
- *  The hero page has no session row to carry text, so this dedicated key is its
- *  restore carrier (written on text change, restored on mount, cleared on send). */
-const HERO_DRAFT_KEY = 'fatiao.draft.v1'
+/**
+ * host-qa-1023 §2 — the hero page's unsent draft, persisted across a restart.
+ * The hero renders only when there is no session row (ChatPanel renders this page
+ * while activeSessionId === null), so nothing in the session store can carry the
+ * text: toPersistedStore() drops rows without disk identity and inventing a row
+ * for a never-sent draft resurrects the ghost sessions the codebase removed.
+ * The carrier therefore lives in state/storage.ts:
+ *   loadHeroDraft() / saveHeroDraft() over STORAGE_KEY_HERO_DRAFT,
+ *   'fatiao.newtask.draft.v1' — ONE key, ONE writer, cleared when a send consumes
+ *   the draft. (It replaces the page-local QA11 F1c key 'fatiao.draft.v1', which
+ *   loadHeroDraft() still reads once and retires so an in-flight draft survives
+ *   the upgrade — there is never a second live key.)
+ *
+ * Write cadence: trailing debounce with a hard max wait, same as the session-store
+ * persist (§1). A plain debounce re-armed on every keystroke never fires while the
+ * user keeps typing; the max wait bounds how much typing a kill -9 can cost.
+ * Duplicated here on purpose (tiny, two constants) instead of importing the
+ * SessionContext helper — that file belongs to another lane this round.
+ */
+const HERO_DRAFT_DEBOUNCE_MS = 400
+const HERO_DRAFT_MAX_WAIT_MS = 5000
 
 interface NewTaskPageProps {
   onSubmit: (
@@ -86,23 +104,64 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const { message: msg } = App.useApp()
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
 
+  // ── Hero draft carrier: trailing debounce + max wait (§2) ─────────────────────
+  // `pending` holds the newest text; the save at fire time writes THAT, never the
+  // value captured when the timer was armed. `lastSaveAt` bounds the wait.
+  const heroDraftPendingRef = useRef<string | null>(null)
+  const heroDraftTimerRef = useRef<number | null>(null)
+  const heroDraftLastSaveAtRef = useRef<number>(Date.now())
+
+  const flushHeroDraft = useCallback(() => {
+    if (heroDraftTimerRef.current != null) {
+      window.clearTimeout(heroDraftTimerRef.current)
+      heroDraftTimerRef.current = null
+    }
+    const pending = heroDraftPendingRef.current
+    if (pending === null) return
+    heroDraftPendingRef.current = null
+    saveHeroDraft(pending)
+    heroDraftLastSaveAtRef.current = Date.now()
+  }, [])
+
+  const scheduleHeroDraft = useCallback(
+    (v: string) => {
+      heroDraftPendingRef.current = v
+      // §1 cadence: the debounce below is re-armed by every keystroke, so a stream
+      // that never pauses would never fire. Past the max wait, land the write now.
+      if (Date.now() - heroDraftLastSaveAtRef.current >= HERO_DRAFT_MAX_WAIT_MS) {
+        flushHeroDraft()
+        return
+      }
+      if (heroDraftTimerRef.current != null) window.clearTimeout(heroDraftTimerRef.current)
+      heroDraftTimerRef.current = window.setTimeout(() => {
+        heroDraftTimerRef.current = null
+        flushHeroDraft()
+      }, HERO_DRAFT_DEBOUNCE_MS)
+    },
+    [flushHeroDraft],
+  )
+
+  /** Send path: the draft is consumed, so the key must be gone (removeItem, never ''). */
+  const clearHeroDraft = useCallback(() => {
+    if (heroDraftTimerRef.current != null) {
+      window.clearTimeout(heroDraftTimerRef.current)
+      heroDraftTimerRef.current = null
+    }
+    heroDraftPendingRef.current = null
+    saveHeroDraft('')
+    heroDraftLastSaveAtRef.current = Date.now()
+  }, [])
+
+  // Leaving the page (view switch) must not swallow the last <400 ms of typing.
+  useEffect(() => () => flushHeroDraft(), [flushHeroDraft])
+
   const handleTextChange = useCallback((v: string) => {
     textRef.current = v
     setHasText(isSendableText(v))
-    // QA11 F1c hero-page draft: this page renders when there is NO active session
-    // (ChatPanel.tsx renders NewTaskPage only while activeSessionId === null), so the
-    // store path (a per-session draftText row, persisted by storage.ts) has nothing to
-    // key on — "type a draft on the hero, restart" lost the text (acceptance probe).
-    // A dedicated localStorage key carries exactly that one unsent draft across a
-    // restart. Written synchronously (the payload is one short string; the
-    // beforeunload handler does not run for a hard kill) and ONLY from this page:
-    // the session composer's own store draft (ChatComposer/persistDraft) is the
-    // carrier once a session exists, and this key is cleared on send so a sent
-    // draft can never resurrect on the hero.
-    try {
-      if (isSendableText(v)) localStorage.setItem(HERO_DRAFT_KEY, v)
-      else localStorage.removeItem(HERO_DRAFT_KEY)
-    } catch { /* quota/denied — draft restore is best-effort, never block typing */ }
+    // host-qa-1023 §2: persist the hero draft on change through the storage helper
+    // (debounced + max wait, see scheduleHeroDraft). Empty/whitespace text makes
+    // saveHeroDraft() removeItem, so a cleared or sent draft leaves NO key behind.
+    scheduleHeroDraft(v)
     // The store-path hand-off (below) is unchanged: it still writes the row draft
     // when a session already exists to carry it (attach flow / session view switch).
     const sid = store.activeSessionId ?? pendingDraftSid
@@ -117,28 +176,37 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       draftAttachments: row.draftAttachments ?? [],
       draftText: v,
     })
-  }, [store, dispatch])
+  }, [store, dispatch, scheduleHeroDraft])
 
-  // QA11 F1c — restore the hero draft on mount (the page has no session row, so
-  // this localStorage key is the only carrier across a restart). Runs once; the
-  // chip input may still be mounting on the first frame, so it retries via the
-  // ref until the editable exists. Never overwrites text the user already typed.
+  // §2 — restore the hero draft on mount (the page has no session row, so this key
+  // is the only carrier across a restart). The chip input may still be mounting on
+  // the first frame, so retry briefly until the editable exists. Never overwrites
+  // text the user already typed.
   useEffect(() => {
+    let timer: number | null = null
+    let attempts = 0
+    let done = false
     const restore = () => {
-      let saved: string | null = null
-      try { saved = localStorage.getItem(HERO_DRAFT_KEY) } catch { saved = null }
-      if (!saved || !isSendableText(saved)) return
-      if (isSendableText(textRef.current)) return // user already typing — do not clobber
+      timer = null
+      if (done) return
+      const saved = loadHeroDraft()
+      if (!saved || !isSendableText(saved)) { done = true; return }
+      if (isSendableText(textRef.current)) { done = true; return } // user already typing — do not clobber
       const chipInput = chipInputRef.current
-      if (!chipInput) return false
+      if (!chipInput) {
+        if (attempts++ < 10) timer = window.setTimeout(restore, 200)
+        return
+      }
       chipInput.setText(saved)
       textRef.current = saved
       setHasText(true)
-      return true
+      done = true
     }
-    if (restore()) return
-    const t = window.setTimeout(restore, 400)
-    return () => window.clearTimeout(t)
+    restore()
+    return () => {
+      done = true
+      if (timer != null) window.clearTimeout(timer)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -322,10 +390,11 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     }
     const atts = atts0
     if (atts.length > 0) setPendingAttachments([])
-    // QA11 F1c: drop the hero restart carrier the moment the send is admitted —
-    // onSubmit resolves only at turn end, so clearing after the await would
-    // resurrect the draft if the app is killed mid-turn.
-    try { localStorage.removeItem(HERO_DRAFT_KEY) } catch { /* best-effort */ }
+    // host-qa-1023 §2: drop the hero restart carrier the moment the send is
+    // admitted — onSubmit resolves only at turn end, so clearing after the await
+    // would resurrect the draft if the app is killed mid-turn. saveHeroDraft('')
+    // removes the key outright (never an empty-string value).
+    clearHeroDraft()
     submittingRef.current = true
     setSubmitting(true)
     try {
@@ -354,7 +423,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         setSubmitting(false)
       })
     }
-  }, [modelVal, onSubmit, options, projectPath, pendingAttachments, locale, msg])
+  }, [modelVal, onSubmit, options, projectPath, pendingAttachments, locale, msg, clearHeroDraft])
 
   // Send disabled: empty text + no attachments, submitting, or no model options.
   const sendDisabled = (!hasText && pendingAttachments.length === 0) || submitting || options.length === 0

@@ -1,4 +1,4 @@
-import { ipcMain, BrowserWindow, dialog, shell } from 'electron'
+import { app, ipcMain, BrowserWindow, dialog, shell } from 'electron'
 import { z } from 'zod'
 import { FatiaoErrorCode, FatiaoErrorMessageZh, fatiaoCodeOf } from '@fatiao/shared'
 import {
@@ -23,7 +23,7 @@ import { exportArtifactFile, exportFileName, resolveExportFormat, withExportTime
 import { ingestOffice, officeFileContent, persistDeckMedia, type OfficeExt } from './officeIngest'
 import { ensurePdfGenerated } from './pdf/generate'
 import { readFileSync, statSync, existsSync } from 'fs'
-import { extname, basename } from 'path'
+import { basename, extname, isAbsolute, join } from 'path'
 import { writeFileAtomicSync, copyFileAtomicSync } from './writeAtomic'
 import { readTextPreview } from './textPreview'
 import { isTrustedSender } from '../agentIpc'
@@ -104,6 +104,61 @@ export type ExportDialogOutcome =
 // window dying releases it, which is what makes the one-per-window rule safe.
 type PendingExportDialog = (outcome: ExportDialogOutcome) => void
 const pendingExportDialogs = new WeakMap<object, PendingExportDialog>()
+
+// ── Export dialog default directory (macOS: a BARE defaultPath opens at the volume root) ──
+// `dialog.showSaveDialog({ defaultPath: 'qa-report.md' })` made the macOS panel open at
+// "Macintosh HD" (the volume root); answering it wrote `/qa-report.md.<n>.tmp` → EROFS. Windows and
+// Linux fall back to the last-used directory, which is why only mac reproduced it. Every default
+// path is therefore anchored to a writable, predictable folder, resolved FRESH per call: `getPath`
+// is never cached and nothing path-shaped lives at module scope (see exportDialogDefault.selfcheck.mjs).
+export type ExportDefaultDirGetPath = (name: 'downloads' | 'documents' | 'home') => string
+
+/** Fallback order for the dialog's base directory. A LIST, never a resolved value. */
+const EXPORT_DIALOG_DIR_ORDER: readonly ('downloads' | 'documents' | 'home')[] = ['downloads', 'documents', 'home']
+
+/**
+ * First usable writable base directory: `downloads` → `documents` → `home`.
+ * `getPath` may THROW (a platform/machine without a Downloads folder) or answer '' — both just move
+ * on to the next candidate. A non-absolute answer is rejected too (joining it would leave the panel
+ * unanchored), and so is the VOLUME ROOT: `join('/', name)` is literally the EROFS failure this
+ * exists to prevent. Returns '' only when every candidate failed; the caller then keeps the bare
+ * name rather than inventing a directory.
+ */
+export function resolveExportDefaultDir(getPath: ExportDefaultDirGetPath): string {
+  for (const name of EXPORT_DIALOG_DIR_ORDER) {
+    try {
+      const dir = getPath(name)
+      if (typeof dir !== 'string' || dir === '' || !isAbsolute(dir)) continue
+      const trimmed = dir.replace(/[\\/]+$/, '')
+      if (trimmed === '' || /^[A-Za-z]:$/i.test(trimmed)) continue
+      return dir
+    } catch {
+      // no such folder on this platform — try the next candidate
+    }
+  }
+  return ''
+}
+
+/**
+ * `defaultPath` for the export / save-as panel: `<base>/<file name>`, never a bare name.
+ * The name is reduced to its LEAF on either separator (dropping ''/'.'/'..' segments) so even a
+ * caller that hands over a raw title cannot escape the base — `exportFileName` (export.ts) already
+ * does this and stays untouched; this is the belt-and-braces second layer, exercised directly by
+ * `exportDefaultDir.selfcheck.mjs`. When no writable base dir could be resolved the bare name is
+ * kept (pre-fix behaviour) rather than inventing a directory.
+ */
+export function exportDialogDefaultPath(fileName: string, getPath: ExportDefaultDirGetPath): string {
+  const base = resolveExportDefaultDir(getPath)
+  const name = fileName.split(/[\\/]/).filter((s) => s !== '' && s !== '.' && s !== '..').pop() ?? ''
+  if (name === '') return base
+  if (base === '') return name
+  return join(base, name)
+}
+
+/** The real thing: the live `app.getPath` chain, re-resolved on every dialog call (no caching). */
+function systemExportDefaultPath(fileName: string): string {
+  return exportDialogDefaultPath(fileName, (name) => app.getPath(name))
+}
 
 // Copy is resolved per call (not once at module load) so a mid-session language switch reaches
 // the very next refusal — same lifecycle as `exportDialogTitle(...)` at the dialog call sites.
@@ -1009,7 +1064,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         dialogWin = win
         const outcome = await runExportSaveDialog(win, {
           title: exportDialogTitle('export'),
-          defaultPath: exportFileName(doc.title, sub),
+          defaultPath: systemExportDefaultPath(exportFileName(doc.title, sub)),
           filters: [{ name: sub.toUpperCase(), extensions: [sub] }],
         }, {
           showSaveDialog: (w, o) => dialog.showSaveDialog(w as BrowserWindow, o),
@@ -1038,7 +1093,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       dialogWin = win
       const outcome = await runExportSaveDialog(win, {
         title: exportDialogTitle('export'),
-        defaultPath: exportFileName(doc.title, format.ext),
+        defaultPath: systemExportDefaultPath(exportFileName(doc.title, format.ext)),
         filters: [{ name: filterExt, extensions: [format.ext] }],
       }, {
         showSaveDialog: (w, o) => dialog.showSaveDialog(w as BrowserWindow, o),
@@ -1244,7 +1299,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         const defaultName = exportFileName(doc.title, fmt.ext)
         const outcome = await runExportSaveDialog(win, {
           title: exportDialogTitle('saveAs'),
-          defaultPath: defaultName,
+          defaultPath: systemExportDefaultPath(defaultName),
           filters: [{ name: fmt.ext.toUpperCase(), extensions: [fmt.ext] }],
         }, {
           showSaveDialog: (w, o) => dialog.showSaveDialog(w as BrowserWindow, o),
@@ -1274,7 +1329,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       if (!win) return failure('No main window available for save dialog')
       const outcome = await runExportSaveDialog(win, {
         title: exportDialogTitle('saveAs'),
-        defaultPath: defaultName,
+        defaultPath: systemExportDefaultPath(defaultName),
         filters: [],
       }, {
         showSaveDialog: (w, o) => dialog.showSaveDialog(w as BrowserWindow, o),

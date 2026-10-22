@@ -503,3 +503,78 @@ if (import.meta.env?.DEV) {
 
 // Test-only export surface (not part of product IPC)
 export const __testOnly = { toPersistedStore, toPersistedSession, needsShrinkMigration, S1_SHRINK_VERSION }
+
+// ─── hero-draft:begin (§2 host-qa-1023) ─────────────────────────────────────────
+// The New Task hero (NewTaskPage) renders only while activeSessionId === null, so
+// an unsent draft typed there has NO session row to hang `draftText` on:
+// toPersistedStore() deliberately drops rows without disk identity, and inventing
+// a row for a never-sent draft would resurrect the ghost sessions the codebase
+// removed (see sessionAdopt.isHistoryRow). So the hero's draft gets its own key.
+//
+// host-qa-1023 §2: this replaces the page-local `fatiao.draft.v1` writer (QA11 F1c)
+// with ONE carrier owned here. loadHeroDraft() still READS the old key once so a
+// draft typed before this upgrade is not lost, then retires it — at rest there is
+// exactly one hero-draft key, never two.
+
+/** The live key. `STORAGE_KEY_*` siblings live at the top of this file; this one is
+ *  bottom-appended because §2 is the only lane allowed to add it this round. */
+export const STORAGE_KEY_HERO_DRAFT = 'fatiao.newtask.draft.v1'
+/** Pre-§2 carrier (QA11 F1c). Read-once + retired by loadHeroDraft(); never written. */
+const STORAGE_KEY_HERO_DRAFT_LEGACY = 'fatiao.draft.v1'
+
+// Mirrors chat/sendableText.ts isSendableText (the closed set of five invisible
+// code points + trim). Kept inline: storage.ts must not grow a top-of-file import
+// of the chat layer, and an invisible-only draft is EMPTY for persistence purposes.
+const HERO_DRAFT_BLANK_RE = /[\u200B-\u200D\u2060\uFEFF]/g
+
+function heroDraftIsBlank(text: unknown): boolean {
+  return typeof text !== 'string' || text.replace(HERO_DRAFT_BLANK_RE, '').trim().length === 0
+}
+
+/**
+ * The unsent New Task hero draft, or '' when there is none. Never throws: the
+ * draft carrier is best-effort and must not be able to break a mount.
+ */
+export function loadHeroDraft(): string {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_HERO_DRAFT)
+    if (raw != null) return heroDraftIsBlank(raw) ? '' : raw
+    // One-time adoption of a pre-§2 draft so the key rename cannot lose text the
+    // user can still see on screen. Written under the live key BEFORE the legacy
+    // key is removed, so there is no window where the draft exists nowhere.
+    const legacy = localStorage.getItem(STORAGE_KEY_HERO_DRAFT_LEGACY)
+    if (legacy == null) return ''
+    if (heroDraftIsBlank(legacy)) {
+      try { localStorage.removeItem(STORAGE_KEY_HERO_DRAFT_LEGACY) } catch { /* ignore */ }
+      return ''
+    }
+    try {
+      localStorage.setItem(STORAGE_KEY_HERO_DRAFT, legacy)
+      localStorage.removeItem(STORAGE_KEY_HERO_DRAFT_LEGACY)
+    } catch { /* quota/denied — still hand the text back to the composer */ }
+    return legacy
+  } catch (err) {
+    console.warn('[storage] loadHeroDraft failed', err)
+    return ''
+  }
+}
+
+/**
+ * Persist the unsent hero draft. Empty / whitespace-only text REMOVES the key, so
+ * a sent or cleared draft leaves no key and never an empty-string value behind —
+ * a stale "" must not be what the next boot restores.
+ * Best-effort: a quota/SecurityError must never block typing (same contract as the
+ * pre-§2 page-local writer).
+ */
+export function saveHeroDraft(text: string): void {
+  try {
+    if (heroDraftIsBlank(text)) {
+      localStorage.removeItem(STORAGE_KEY_HERO_DRAFT)
+      return
+    }
+    localStorage.setItem(STORAGE_KEY_HERO_DRAFT, text)
+  } catch (err) {
+    console.warn('[storage] saveHeroDraft failed (draft restore is best-effort)', err)
+  }
+}
+// ─── hero-draft:end ─────────────────────────────────────────────────────────────

@@ -44,8 +44,8 @@
  * anti-circumvention instruction) so it can adapt.
  */
 
-import { lstatSync, realpathSync } from 'node:fs'
-import { resolve as resolvePath, relative as relativePath, isAbsolute, sep, dirname } from 'node:path'
+import { lstatSync, realpathSync, readFileSync } from 'node:fs'
+import { resolve as resolvePath, relative as relativePath, isAbsolute, sep, dirname, join as joinPath } from 'node:path'
 import { matchRoutineAllowlist } from './routineAllowlist'
 import {
   decideByRules,
@@ -195,6 +195,129 @@ export function isCallerPackTool(toolName: string, callerSlug: string | undefine
 /** Denial footer (Codex): the agent must not try to rephrase its way around a denial. */
 export const ANTI_CIRCUMVENTION =
   'Do not attempt a workaround, a rephrased variant of the same action, or policy evasion — find a materially safer alternative, or tell the user what you need.'
+
+// ── Refusal copy: the approval-mode pins, named in the user's UI language ─────
+
+/**
+ * Every refusal ends by telling the user which control to flip. That control has
+ * TWO NAMES — the label of the setting and the label of the option to pick — and
+ * both are rendered by the Settings panel in the user's UI locale
+ * (`chat.permissionMode` / `chat.permissionSkip` in `renderer/src/i18n/i18n.ts`).
+ *
+ * Before plan §6 these names were hard-coded Chinese inside an English sentence,
+ * so an `en` user was told to switch 审批模式 to 跳过 — controls their UI does not
+ * show under those names. The pins now come from the locale table below.
+ *
+ * Why the strings are copied and not imported: main cannot import the renderer
+ * catalog (`i18n.ts` lives in `src/renderer` and is bundled for the browser), and
+ * `toolApproval.ts` is loaded by BOTH the Electron main bundle and the sandboxed
+ * `agentWorker` bundle. `approvalRefusalCopy.selfcheck.mjs` pins these four values
+ * against `i18n.ts` verbatim, so a Settings-panel rename that forgets this table
+ * fails the gate instead of re-creating the leak. (DEVIATION, reported: duplication
+ * of four UI strings, with a drift guard.)
+ *
+ * Why the locale is read here and not via `agent/bashGuard`'s `readUiLocale()`: the
+ * approval gate must stay loadable by the plain-node selfchecks, and `bashGuard`
+ * runs `createRequire(__filename)` at module scope (ReferenceError in a plain ESM
+ * load). The two mirrors below are the ones `tray.ts:persistUiLocale` writes, so
+ * the precedence is identical: `<FATIAO_DATA_ROOT>/ui-locale` wins over the
+ * spawn-time `FATIAO_UI_LOCALE` (a resident worker must see a mid-session switch).
+ */
+export type ApprovalCopyLocale = 'zh' | 'en'
+
+/** The two Settings labels a refusal points at, exactly as the panel renders them. */
+export const APPROVAL_UI_PINS: Record<ApprovalCopyLocale, { mode: string; skip: string }> = {
+  // renderer/src/i18n/i18n.ts `chat.permissionMode` / `chat.permissionSkip`.
+  zh: { mode: '审批模式', skip: '跳过' },
+  en: { mode: 'Approval mode', skip: 'Skip' },
+}
+
+/** The mirrored UI locale, or `''` when nothing has pushed one (harness, first tick). */
+export function readApprovalUiLocale(): string {
+  const dr = process.env['FATIAO_DATA_ROOT']
+  if (dr) {
+    try {
+      const fromFile = readFileSync(joinPath(dr, 'ui-locale'), 'utf8').trim()
+      if (fromFile) return fromFile
+    } catch {
+      /* file missing / unreadable → env / unknown */
+    }
+  }
+  return String(process.env['FATIAO_UI_LOCALE'] ?? '').trim()
+}
+
+/**
+ * `zh*` (any script/region) → zh; `en*` → en; UNKNOWN / unset → `zh`, matching
+ * the app-wide default (`renderer/src/i18n/i18n.ts` `DEFAULT_LOCALE = 'zh'` and
+ * `bashGuard.readUiLocale()`'s default). The renderer pushes its locale on mount
+ * (`TitleBar` → `tray:setLocale` → `persistUiLocale`), so an unset mirror only
+ * happens in a harness — where zh keeps the pre-existing asserts honest.
+ */
+export function resolveApprovalCopyLocale(locale: string = readApprovalUiLocale()): ApprovalCopyLocale {
+  return /^en/i.test(String(locale ?? '').trim()) ? 'en' : 'zh'
+}
+
+/**
+ * The pin pair a refusal names: `approval mode (Skip)` for an `en` UI,
+ * `审批模式 (跳过)` for a `zh` one. The option label travels in parentheses because
+ * that is the string the user has to recognise in the dropdown.
+ */
+export function approvalModePin(locale: string = readApprovalUiLocale()): string {
+  const l = resolveApprovalCopyLocale(locale)
+  const pin = APPROVAL_UI_PINS[l]
+  // The panel renders "Approval mode" as a label; mid-sentence it reads lowercase.
+  return l === 'zh' ? `${pin.mode} (${pin.skip})` : `${pin.mode.toLowerCase()} (${pin.skip})`
+}
+
+/**
+ * The actionable tail of a fail-closed denial. Exported so
+ * `approvalRefusalCopy.selfcheck.mjs` renders both locales without a live model
+ * turn; the call sites use the no-arg form, which reads the mirrored UI locale.
+ */
+export function approvalSwitchClause(locale: string = readApprovalUiLocale()): string {
+  return `If it is genuinely needed, tell the user to switch the ${approvalModePin(locale)}.`
+}
+
+/** The tail of a circuit-breaker denial: same pins, different sentence. */
+export function approvalBreakerClause(denialsInARow: number, locale: string = readApprovalUiLocale()): string {
+  return (
+    `Auto-approval has denied ${denialsInARow} actions in a row; restate the goal more precisely, ` +
+    `or ask the user to switch the ${approvalModePin(locale)}.`
+  )
+}
+
+/**
+ * The two fail-closed refusal sentences (§6), built from the Layer-0 evaluation.
+ * Exported for the selfcheck; `locale` defaults to the mirrored UI locale.
+ *
+ * The diagnostic spine stays English in BOTH locales on purpose: it is the string
+ * the model receives as the blocked tool result, the audit row records verbatim,
+ * and existing green asserts key off its phrases (`/outside the session workspace/i`
+ * in `toolApproval.selfcheck.mjs`, the `rule=read-only-command` audit row). Only
+ * the two labels a human has to find in the UI are localized. The matched rule id
+ * keeps travelling in parentheses — tests and `agent-diag.jsonl` key off it.
+ */
+export function buildApprovalDenyReason(
+  ruled: Pick<RuleEvaluation, 'shape' | 'recoverability'>,
+  locale: string = readApprovalUiLocale(),
+): string {
+  const shape = ruled.shape
+  const tail = approvalSwitchClause(locale)
+  if (shape && shape.severity === 'safe' && ruled.recoverability === 'recoverable') {
+    // FIX-1 — a safe shape that reaches here DID match a rule (the read-only
+    // family), so the reason must not claim "matched no rule": the PATH GUARD
+    // rejected it. §6(a) — the `read-only ` prefix is gone: `shape.label` already
+    // reads "single read-only shell command", so the prefix doubled the wording.
+    return (
+      `Auto mode denied the ${shape.label} (${shape.id}): it is a read-only command whose path is ` +
+      `outside the session workspace, so it is not a trusted workspace read. ${ANTI_CIRCUMVENTION} ${tail}`
+    )
+  }
+  return (
+    `Unclassified action: it matched no rule and is irreversible or outside the workspace, so auto ` +
+    `mode denies it outright. ${ANTI_CIRCUMVENTION} ${tail}`
+  )
+}
 
 // ── State ─────────────────────────────────────────────────────────────────────
 
@@ -452,7 +575,7 @@ function deny(
   // embeds it mid-sentence); do not repeat it.
   const withAnti = reason.includes(ANTI_CIRCUMVENTION) ? reason : `${reason} ${ANTI_CIRCUMVENTION}`
   const text = tripped
-    ? `${withAnti} Auto-approval has denied ${state?.denialsInARow ?? 0} actions in a row; restate the goal more precisely, or ask the user to switch the approval mode (审批模式) to 跳过.`
+    ? `${withAnti} ${approvalBreakerClause(state?.denialsInARow ?? 0)}`
     : withAnti
   diag({
     phase: 'approval.decision',
@@ -602,16 +725,7 @@ function unclassifiedTerminal(
   // (2) Not safe (irreversible or outside the workspace) -> fail closed. This is
   //     a REAL denial and feeds the circuit breaker.
   if (!safe) {
-    // FIX-1 — a safe shape that reaches here DID match a rule (the read-only
-    // family); `rule` in the audit row records it, so the reason must not claim
-    // "matched no rule". The path guard is what rejected the call (its target
-    // sits outside the session workspace); reason and rule name that same rule.
-    const shape = ruled.shape
-    const reason =
-      shape && shape.severity === 'safe' && ruled.recoverability === 'recoverable'
-        ? `Auto mode denied the read-only ${shape.label} (${shape.id}): it is a read-only command whose path is outside the session workspace, so it is not a trusted workspace read. ${ANTI_CIRCUMVENTION} If it is genuinely needed, tell the user to switch the approval mode (审批模式) to 跳过.`
-        : `Unclassified action: it matched no rule and is irreversible or outside the workspace, so auto mode denies it outright. ${ANTI_CIRCUMVENTION} If it is genuinely needed, tell the user to switch the approval mode (审批模式) to 跳过.`
-    return deny(req, state, reason, 'rules', { decision: 'deny', ...auditBase })
+    return deny(req, state, buildApprovalDenyReason(ruled), 'rules', { decision: 'deny', ...auditBase })
   }
 
   // (3) Safe and a user is attending: block, record a 5-minute permit, and tell

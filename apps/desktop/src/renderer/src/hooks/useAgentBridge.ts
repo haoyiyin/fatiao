@@ -1094,6 +1094,26 @@ function sessionStampTitle(now = new Date()): string {
   return `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`
 }
 
+/** The ONE title cap, shared with the host's index-title writer
+ *  (`main/session/store.ts` `sessionTitleFrom` / `setSessionTitle`). Both used to
+ *  disagree: the row sliced to 24 while sessions/index.json stored 60, so the
+ *  sidebar showed a string the index could never round-trip — and after a reload
+ *  (or a rehydrate from the index) the same session was labelled differently.
+ *  The row already ellipsizes in CSS (`<Text ellipsis>` + `.ft-session-title`), so
+ *  the numeric row cap bought nothing: keep the host cap as the single source of
+ *  truth and let CSS truncate whatever does not fit.
+ *  `titleCapConsistency.selfcheck.mjs` evals this constant against the host cap. */
+export const MAX_SESSION_TITLE = 60
+
+/** Sidebar-row title for a first user message — the SAME value the index stores:
+ *  identical trim / whitespace-collapse / cap as `sessionTitleFrom` (the renderer
+ *  does not import main, so the shape is mirrored here; the selfcheck evaluates
+ *  both functions over one sample battery and fails on any divergence). */
+export function sessionRowTitle(text: unknown): string {
+  if (typeof text !== 'string') return ''
+  return text.replace(/\s+/g, ' ').trim().slice(0, MAX_SESSION_TITLE)
+}
+
 export function useAgentBridge() {
   const { store, dispatch } = useSession()
   const { settings, setLastChatModel } = useSettings()
@@ -1458,7 +1478,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             '新会话', // legacy persisted title matching, not UI copy
           ])
           if (defaultTitles.has(cur.title)) {
-            dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
+            // Same cap + normalization as the index title: the row must show
+            // exactly what sessions/index.json stores (this path used to cap at 24).
+            dispatch({ type: 'session/rename', sessionId: sid, title: sessionRowTitle(trimmed) })
           }
         }
         return
@@ -2993,7 +3015,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         dispatch({ type: 'session/setPermissionMode', sessionId: sid, permissionMode: opts.permissionMode })
       }
 
-      const rowTitle = (trimmed || (atts?.length ? sessionStampTitle() : '')).slice(0, 24)
+      const rowTitle = sessionRowTitle(trimmed || (atts?.length ? sessionStampTitle() : ''))
       if (justCreated) {
         dispatch({ type: 'session/rename', sessionId: sid, title: rowTitle })
       } else {

@@ -995,6 +995,73 @@ interface SessionContextValue {
   dispatch: Dispatch<SessionAction>
 }
 
+// ── §1 P1: display-cache write cadence ─────────────────────────────────────────
+// The persist effect used to be a bare trailing-edge debounce: every `store` change
+// cancelled the pending 400ms timer and re-armed it. During a live turn the store
+// changes many times per second (stream deltas, tool rows, agent/setRunning, queue
+// updates), so the timer was always cancelled before it could fire — `saveSessions`
+// ran once at boot and then only from the F3 visibilitychange/beforeunload flush.
+// A crash (kill -9 / OOM / power loss) therefore lost the whole turn's UI state.
+//
+// The debounce stays (it exists so a token stream does not JSON.stringify the store
+// on every delta), but it is now **trailing-edge WITH A MAXIMUM WAIT**: at most
+// SAVE_MAX_INTERVAL_MS may elapse between two writes. A change that arrives after
+// that deadline writes immediately instead of pushing the write further away, and
+// while a change stream is running the pending timer is re-armed with a deadline
+// clamp (`min(SAVE_DEBOUNCE_MS, deadline - now)`), so it can never be cancelled and
+// recreated forever without ever firing.
+//
+// The write always reads the live state through `read` (SessionProvider passes
+// storeRef.current), never a snapshot captured when the timer was armed.
+//
+// Pure + exported so apps/desktop/scripts/persistCadence.selfcheck.mjs can pin the
+// cadence under fake timers. One module constant — no per-call interval, no options.
+export const SAVE_DEBOUNCE_MS = 400
+export const SAVE_MAX_INTERVAL_MS = 5000
+
+export interface PersistCadence {
+  /** Record one `store` change. Returns true when it wrote synchronously. */
+  touch: () => boolean
+  /** Drop the pending timer. Only for unmount — the F3 flush never calls it. */
+  cancel: () => void
+  /** ms epoch of the last write this cadence issued (0 = never). Test/diag only. */
+  lastSaveAt: () => number
+}
+
+export function createPersistCadence(read: () => SessionsStore, write: (store: SessionsStore) => void): PersistCadence {
+  let timer: number | null = null
+  let lastSave = Date.now()
+  const fire = (): void => {
+    timer = null
+    lastSave = Date.now()
+    write(read())
+  }
+  const touch = (): boolean => {
+    const now = Date.now()
+    const deadline = lastSave + SAVE_MAX_INTERVAL_MS
+    if (now >= deadline) {
+      // Overdue by the max wait: write now, never reschedule.
+      if (timer !== null) window.clearTimeout(timer)
+      fire()
+      return true
+    }
+    // Otherwise trailing-edge debounce, clamped so it cannot slip past the deadline.
+    if (timer !== null) window.clearTimeout(timer)
+    timer = window.setTimeout(fire, Math.min(SAVE_DEBOUNCE_MS, deadline - now))
+    return false
+  }
+  return {
+    touch,
+    cancel: () => {
+      if (timer !== null) {
+        window.clearTimeout(timer)
+        timer = null
+      }
+    },
+    lastSaveAt: () => lastSave,
+  }
+}
+
 const SessionContext = createContext<SessionContextValue | null>(null)
 
 export function SessionProvider({ children }: { children: ReactNode }): JSX.Element {
@@ -1147,10 +1214,19 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
   }
 
   // Debounce persist — stream tokens would otherwise JSON.stringify+localStorage every delta (jank).
+  // §1: trailing-edge WITH a max wait (SAVE_MAX_INTERVAL_MS) — a bare 400ms debounce was
+  // cancelled by every stream delta and never fired, so a crash lost the turn. The cadence
+  // owns its timer: cancelling it here on each `store` change is exactly the bug being fixed,
+  // so this effect has no cleanup; only unmount does (below).
+  const persistCadenceRef = useRef<PersistCadence | null>(null)
+  if (persistCadenceRef.current === null) {
+    persistCadenceRef.current = createPersistCadence(() => storeRef.current, (s) => saveSessions(s))
+  }
   useEffect(() => {
-    const id = window.setTimeout(() => saveSessions(store), 400)
-    return () => window.clearTimeout(id)
+    persistCadenceRef.current?.touch()
   }, [store])
+
+  useEffect(() => () => persistCadenceRef.current?.cancel(), [])
 
   // F3: immediate flush on hide/close —堵 400ms 尾丢 (visibilitychange + beforeunload)
   useEffect(() => {

@@ -5,10 +5,13 @@
  * export #2 (xlsx) prefill showed `fruit.xlsx` but the panel saved `from-sheet.pdf.xlsx`.
  *
  * What this file asserts (all source-level, plain node — never imports electron):
- *  1. ipc.ts carries NO module-level mutable path state (no lastPath/lastDefault/…).
+ *  1. ipc.ts carries NO module-level mutable path state (no lastPath/lastDefault/…), and the
+ *     default directory is NOT cached either (no module-level base-dir constant / memo).
  *  2. Every `defaultPath:` passed to runExportSaveDialog is freshly derived per call
  *     (exportFileName(...) inline, or a handler-local `defaultName` assigned from
- *     exportFileName/basename in the same handler).
+ *     exportFileName/basename in the same handler), anchored by `systemExportDefaultPath(<that
+ *     fresh name>)` so the panel can never open at the volume root (host-qa-1023 §3). The anchor
+ *     must WRAP a fresh name — an anchored call over carried state would be the same leak.
  *  3. runExportSaveDialog forwards `options` to deps.showSaveDialog verbatim
  *     (no caching, no rewrite of defaultPath between calls).
  *  4. pendingExportDialogs stores only finish callbacks (no path), and hydrateCache
@@ -18,6 +21,9 @@
  *  6. exportFileName REPLACES the trailing extension (extracted + eval'd from
  *     export.ts source) — so `from-sheet.pdf` + xlsx can only yield
  *     `from-sheet.xlsx`, never `from-sheet.pdf.xlsx`, from app code.
+ *
+ * Base-dir resolution / absolute-path / fallback assertions live in the sibling
+ * `exportDefaultDir.selfcheck.mjs` (they need the real helper, not a source regex).
  *
  * Run: node apps/desktop/src/main/artifact/exportDialogDefault.selfcheck.mjs
  */
@@ -51,6 +57,9 @@ for (const id of LEAK_IDS) {
 assert(!/[ \t]defaultPath\s*=/.test(ipcSrc), 'no `defaultPath =` assignment anywhere in ipc.ts')
 
 // ── 2. every defaultPath is freshly derived ──
+// host-qa-1023 §3: a BARE name makes the macOS panel open at the volume root, so each site now
+// passes `systemExportDefaultPath(<fresh name>)`. The anchor is a pure formatter — what this check
+// still guards is that the NAME inside it is derived fresh at that call, never carried state.
 const defaultPathUses = [...ipcSrc.matchAll(/defaultPath:\s*([A-Za-z_$][\w$]*(?:\([^)]*\))?)/g)]
 // Non-dialog uses: the ExportDialogOptions type decl (`defaultPath: string`) and the
 // begin-phase diag (`defaultPath: options.defaultPath` — read-only, captured as `options`).
@@ -58,11 +67,42 @@ const nonDialog = defaultPathUses.filter((m) => m[1] === 'string' || m[1] === 'o
 assert(nonDialog.length === 2, `exactly 2 non-dialog defaultPath mentions (got ${nonDialog.length})`)
 const dialogSites = defaultPathUses.filter((m) => m[1] !== 'string' && m[1] !== 'options')
 assert(dialogSites.length === 4, `exactly 4 defaultPath call sites (got ${dialogSites.length})`)
-for (const m of dialogSites) {
-  const rhs = m[1]
-  const fresh = rhs.startsWith('exportFileName(') || rhs === 'defaultName'
-  assert(fresh, `defaultPath RHS is freshly derived (got \`${rhs}\`)`)
+/**
+ * Full RHS of one site: from `defaultPath:` to the end of that line, minus the trailing comma.
+ * (The capture group above stops at the first `)`, which would hide a nested call.)
+ */
+function fullRhs(m) {
+  const from = m.index + m[0].indexOf('defaultPath:')
+  const line = ipcSrc.slice(from, ipcSrc.indexOf('\n', from))
+  return line.replace(/^defaultPath:\s*/, '').replace(/,\s*$/, '').trim()
 }
+/** Inner name of `systemExportDefaultPath(<name>)`, balanced-paren aware; '' if not anchored. */
+function anchoredName(rhs) {
+  const PREFIX = 'systemExportDefaultPath('
+  if (!rhs.startsWith(PREFIX) || !rhs.endsWith(')')) return ''
+  const inner = rhs.slice(PREFIX.length, -1)
+  let depth = 0
+  for (const ch of inner) {
+    if (ch === '(') depth++
+    else if (ch === ')') {
+      depth--
+      if (depth < 0) return ''
+    }
+  }
+  return depth === 0 ? inner.trim() : ''
+}
+for (const m of dialogSites) {
+  const rhs = fullRhs(m)
+  const name = anchoredName(rhs)
+  assert(name !== '', `defaultPath RHS is anchored to a writable base dir (got \`${rhs}\`)`)
+  assert(name.startsWith('exportFileName(') || name === 'defaultName',
+    `… and the anchored value is a freshly derived name, not carried state (got \`${name}\`)`)
+}
+// The anchor itself must be a pure function of the name: no module-level base dir, no memo.
+assert(!/^\s*(const|let|var)\s+\w*(DEFAULT_DIR|defaultDir|exportBaseDir|baseDir)\w*\s*=/m.test(ipcSrc),
+  'no module-/function-level cached default base dir in ipc.ts')
+assert(/function systemExportDefaultPath\(fileName: string\): string \{\s*\n\s*return exportDialogDefaultPath\(fileName, \(name\) => app\.getPath\(name\)\)/.test(ipcSrc),
+  'systemExportDefaultPath re-resolves app.getPath on every call (no cached base dir)')
 // `defaultName` must be handler-local, assigned from exportFileName/basename only.
 assert(/const defaultName = exportFileName\(doc\.title, fmt\.ext\)/.test(ipcSrc),
   'saveFile hydrated branch: local `const defaultName = exportFileName(...)`')
@@ -74,11 +114,13 @@ for (const rhs of rawAssigns) {
   assert(/^exportFileName\(/.test(rhs) || /basename\(/.test(rhs),
     `raw-branch defaultName RHS is fresh (got \`${rhs.slice(0, 60)}\`)`)
 }
-// Office/export branches pass exportFileName inline.
-assert(ipcSrc.includes('defaultPath: exportFileName(doc.title, sub)'),
-  'export office branch passes exportFileName(doc.title, sub) inline')
-assert(ipcSrc.includes('defaultPath: exportFileName(doc.title, format.ext)'),
-  'export normal branch passes exportFileName(doc.title, format.ext) inline')
+// Office/export branches pass exportFileName inline, inside the anchor.
+assert(ipcSrc.includes('defaultPath: systemExportDefaultPath(exportFileName(doc.title, sub))'),
+  'export office branch passes systemExportDefaultPath(exportFileName(doc.title, sub))')
+assert(ipcSrc.includes('defaultPath: systemExportDefaultPath(exportFileName(doc.title, format.ext))'),
+  'export normal branch passes systemExportDefaultPath(exportFileName(doc.title, format.ext))')
+assert(!/defaultPath:\s*exportFileName\(/.test(ipcSrc) && !/defaultPath:\s*defaultName,/.test(ipcSrc),
+  'no defaultPath site passes a BARE file name (the §3 macOS volume-root bug)')
 
 // ── 3. runExportSaveDialog forwards options verbatim ──
 assert(ipcSrc.includes('.then(() => deps.showSaveDialog(win, options))'),
@@ -121,4 +163,4 @@ assert(freshFn('from-sheet.pdf', 'pdf') === 'from-sheet.pdf',
 assert(!freshFn('from-sheet.pdf', 'xlsx').includes('.pdf.xlsx'),
   'app code cannot produce the observed `from-sheet.pdf.xlsx` double extension')
 
-console.log(`\nRESULT: ok (${n} assertions) — no app-side dialog-name state; leak attribution stays appkit/unverified`)
+console.log(`\nRESULT: ok (${n} assertions) — no app-side dialog-name state; every defaultPath anchored + fresh; leak attribution stays appkit/unverified`)

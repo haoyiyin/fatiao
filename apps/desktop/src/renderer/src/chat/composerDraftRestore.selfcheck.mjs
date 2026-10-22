@@ -240,38 +240,45 @@ console.log('composerDraftRestore.selfcheck: OK (incl. attach hand-off regressio
 // The hero (NewTaskPage) renders only when there is NO active session, so the
 // per-session store draft has nothing to key on; the page must persist its unsent
 // text under a dedicated localStorage key and clear it on send. Parent-added leg.
-const heroStart = ntpSrc.indexOf('const HERO_DRAFT_KEY')
-assert.ok(heroStart > 0, 'F1c: NewTaskPage declares a dedicated hero-draft key')
-const heroKey = ntpSrc.slice(heroStart, ntpSrc.indexOf('\n', heroStart))
-assert.ok(/'fatiao\.draft\.v1'/.test(heroKey), 'F1c: the key is fatiao.draft.v1')
-
-const ntpChange = ntpSrc.indexOf('const handleTextChange')
-const ntpChangeEnd = ntpSrc.indexOf('}, [store, dispatch])', ntpChange)
-const ntpChangeBody = ntpSrc.slice(ntpChange, ntpChangeEnd)
-// Anchor the GUARDED statement (start-of-line `if (` — a mutation that neuters the
-// condition, e.g. `if (false && ...)`, no longer matches; a bare substring search
-// would still pass on the mutated line).
-assert.ok(
-  /^\s{4,}if \(isSendableText\(v\)\) localStorage\.setItem\(HERO_DRAFT_KEY, v\)/m.test(ntpSrc) &&
-    /^\s+else localStorage\.removeItem\(HERO_DRAFT_KEY\)/m.test(ntpSrc),
-  'F1c: typing writes the hero draft, emptying it removes the key',
+// F1c, re-pinned for host-qa-1023 §2. The hero carrier MOVED out of NewTaskPage into
+// state/storage.ts (loadHeroDraft/saveHeroDraft over STORAGE_KEY_HERO_DRAFT =
+// 'fatiao.newtask.draft.v1') with the §1 trailing-edge + max-wait cadence, so the page no
+// longer declares a key or touches localStorage. The four invariants this leg existed to
+// protect are unchanged — key exists, typing writes it, emptying REMOVES it, mount restores
+// it, send clears it pre-await — they are now asserted against the file that owns them.
+const storageSrc = readFileSync(
+  join(dirname(fileURLToPath(import.meta.url)), '../state/storage.ts'),
+  'utf8',
 )
 
+// 1. one key, one owner.
 assert.ok(
-  /chipInput\.setText\(saved\)/.test(ntpSrc) && /localStorage\.getItem\(HERO_DRAFT_KEY\)/.test(ntpSrc),
-  'F1c: mount restores the saved hero draft into the composer',
+  /export const STORAGE_KEY_HERO_DRAFT = 'fatiao\.newtask\.draft\.v1'/.test(storageSrc),
+  'F1c(§2): storage.ts declares the dedicated hero-draft key',
+)
+assert.equal(
+  /const HERO_DRAFT_KEY|'fatiao\.draft\.v1'/.test(
+    ntpSrc.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n'),
+  ),
+  false,
+  'F1c(§2): the page declares no key of its own (no second carrier)',
 )
 
-const ntpClearCount = (ntpSrc.match(/localStorage\.removeItem\(HERO_DRAFT_KEY\)/g) || []).length
-// Two clears now: the empty-draft write and the ONE send path (the hero chip row
-// and with it handleChipSend were removed, so there is no second send path).
-assert.ok(ntpClearCount >= 2, 'F1c: the key is cleared on send plus the empty-draft write')
-assert.ok(
-  // The clear must fire BEFORE `await onSubmit` (send admission), not after — a
-  // post-await clear resurrects the draft when the app is killed mid-turn.
-  /localStorage\.removeItem\(HERO_DRAFT_KEY\)[\s\S]{0,60}submittingRef\.current = true[\s\S]{0,500}await onSubmit/.test(ntpSrc) &&
-    !/await onSubmit[\s\S]{0,200}localStorage\.removeItem\(HERO_DRAFT_KEY\)/.test(ntpSrc),
-  'F1c: the send paths clear the key at send admission (pre-await), never post-turn',
-)
+// 2+3. typing writes it; emptying REMOVES it (removeItem, never a "" left behind).
+assert.match(storageSrc, /heroDraftIsBlank\(text\)[\s\S]{0,120}removeItem\(STORAGE_KEY_HERO_DRAFT\)/, 'F1c(§2): an empty draft removes the key')
+assert.match(ntpSrc, /scheduleHeroDraft\(v\)/, 'F1c(§2): handleTextChange writes the draft')
+assert.match(ntpSrc, /import \{ loadHeroDraft, saveHeroDraft \} from '\.\.\/state\/storage'/, 'F1c(§2): the page goes through the storage helpers')
 
-console.log('PASS F1c hero draft carrier is wired (key + write + restore + send clear)')
+// 4. mount restores it into the composer.
+assert.match(ntpSrc, /const saved = loadHeroDraft\(\)[\s\S]{0,900}chipInput\.setText\(saved\)/, 'F1c(§2): mount restores the saved hero draft into the composer')
+
+// 5. the send path consumes the draft at ADMISSION, never post-turn.
+assert.match(ntpSrc, /clearHeroDraft\(\)[\s\S]{0,400}submittingRef\.current = true[\s\S]{0,600}await onSubmit/, 'F1c(§2): send clears at admission (pre-await)')
+assert.equal(
+  /await onSubmit[\s\S]{0,300}clearHeroDraft\(\)/.test(ntpSrc),
+  false,
+  'F1c(§2): never cleared after the turn resolves (a mid-turn kill would resurrect it)',
+)
+assert.match(ntpSrc, /saveHeroDraft\(''\)/, 'F1c(§2): the clear routes to removeItem, not an empty string')
+
+console.log('PASS F1c hero draft carrier is wired (§2: owned by state/storage.ts, cleared pre-await)')
