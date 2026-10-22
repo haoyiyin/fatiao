@@ -5,7 +5,6 @@ import {
   PlusOutlined,
   MessageOutlined,
   DeleteOutlined,
-  BorderOutlined,
   SettingOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
@@ -210,35 +209,6 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
         }
       })
       .catch((err) => console.warn('[rename] title persist failed', err))
-  }
-
-  /**
-   * Host QA 1023 §4 — row-level Stop.
-   *
-   * While a session runs, its row used to swap the delete Popconfirm for the
-   * spinner, so the row had NO control at all and the only way to kill a
-   * runaway run was the composer's Stop — which is not even on screen once the
-   * user is browsing history. This issues the SAME stop action the composer's
-   * Stop issues: `window.api.agentCancel` → `agent:cancel` → `cancelAgentRun`
-   * (abort the run, hold the queue). No new IPC and no second cancel path.
-   *
-   * Nothing is cleared optimistically here on purpose. Main maps the aborted
-   * controller to a `cancelled` terminal event, and the bridge's terminal
-   * handler is what writes `running:false` for this session (`syncSessionBusy`,
-   * per-session — so it works for a background row too) and appends the
-   * localized `chat.cancelled` notice. That is exactly the path the composer's
-   * Stop relies on; clearing the flag here would also hide the composer's own
-   * Stop button before main had actually stopped, i.e. it would remove the
-   * user's second attempt at exactly the moment the first might not have landed.
-   *
-   * The row is a click-to-select surface, so the click must not bubble: stopping
-   * a run should not also switch the active session out from under the user.
-   */
-  const handleStopSession = (e: ReactMouseEvent, sessionId: string): void => {
-    e.stopPropagation()
-    void window.api
-      .agentCancel({ sessionId })
-      .catch((err: unknown) => console.warn('[sidebar] stop session failed', sessionId, err))
   }
 
   const handleDeleteSession = async (sessionId: string) => {
@@ -487,16 +457,6 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
                       {new Date(s.updatedAt).toLocaleString(locale ?? 'zh-CN')}
                     </Text>
                   </div>
-                  {/* Host QA 1023 §4: the spinner, the stop control and the
-                      delete control are THREE INDEPENDENT children now. The old
-                      `isRunning ? spinner : delete` swap meant a running row
-                      exposed no button at all (h07 probe: no <button> child), so
-                      a user browsing history had to hunt for the composer to
-                      kill a runaway run, and could not even delete the row.
-                      The spinner stays unconditional-when-running: it is the
-                      only "this row is live" signal. Delete keeps its guard —
-                      it still refuses while running (nav.err.running /
-                      E_SESSION_RUNNING) rather than being hidden. */}
                   {isRunning ? (
                     <span
                       className="ft-session-spinner"
@@ -506,51 +466,36 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
                     >
                       <Spin size="small" />
                     </span>
-                  ) : null}
-                  {isRunning ? (
-                    <Button
-                      type="text"
-                      size="small"
-                      className="ft-session-stop"
-                      icon={<BorderOutlined />}
-                      aria-label={t(locale, 'chat.stop')}
-                      title={t(locale, 'chat.stop')}
-                      onMouseDown={(e) => {
-                        e.stopPropagation()
-                        preventSidebarFocus(e)
+                  ) : (
+                    <Popconfirm
+                      open={deleteConfirmId === s.id}
+                      onOpenChange={(open) => {
+                        setDeleteConfirmId((current) => nextDeleteConfirmId(current, { type: open ? 'open' : 'close', sessionId: s.id }))
                       }}
-                      onClick={(e) => handleStopSession(e, s.id)}
-                      style={{ marginLeft: 4 }}
-                    />
-                  ) : null}
-                  <Popconfirm
-                    open={deleteConfirmId === s.id}
-                    onOpenChange={(open) => {
-                      setDeleteConfirmId((current) => nextDeleteConfirmId(current, { type: open ? 'open' : 'close', sessionId: s.id }))
-                    }}
-                    title={t(locale, 'common.deleteConfirm')}
-                    okText={t(locale, 'common.delete')}
-                    cancelText={t(locale, 'common.cancel')}
-                    okButtonProps={{ danger: true }}
-                    onConfirm={() => void handleDeleteSession(s.id)}
-                  >
-                    <Button
-                      type="text"
-                      size="small"
-                      className="ft-session-delete"
-                      icon={<DeleteOutlined />}
-                      aria-label={t(locale, 'common.delete')}
-                      title={t(locale, 'common.delete')}
-                      onMouseDown={(e) => {
-                        e.stopPropagation()
-                        preventSidebarFocus(e)
-                      }}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                      }}
-                      style={{ marginLeft: 4 }}
-                    />
-                  </Popconfirm>
+                      title={t(locale, 'common.deleteConfirm')}
+                      okText={t(locale, 'common.delete')}
+                      cancelText={t(locale, 'common.cancel')}
+                      okButtonProps={{ danger: true }}
+                      onConfirm={() => void handleDeleteSession(s.id)}
+                    >
+                      <Button
+                        type="text"
+                        size="small"
+                        className="ft-session-delete"
+                        icon={<DeleteOutlined />}
+                        aria-label={t(locale, 'common.delete')}
+                        title={t(locale, 'common.delete')}
+                        onMouseDown={(e) => {
+                          e.stopPropagation()
+                          preventSidebarFocus(e)
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                        }}
+                        style={{ marginLeft: 4 }}
+                      />
+                    </Popconfirm>
+                  )}
                 </div>
               )
             })

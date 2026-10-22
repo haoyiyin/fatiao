@@ -583,35 +583,6 @@ body,
   transition: opacity var(--ft-ease);
   pointer-events: none;
 }
-
-/* Host QA 1023 §4: the running row measured 75px against 57px idle, so the sidebar jumped
-   every time a run started or ended. The cause was NOT button height (the stop control is a
-   28px AntD text button, same as the delete control that already lived in this row) — it was
-   the TEXT column: with the stop button added, the row had four trailing children, the
-   flex:1 text div lost width until the title and the timestamp each wrapped onto two lines
-   (measured: text column 95px wide, title 20px + meta 35px = 57px of text inside a 59px
-   content box). Pinning the column's min-width and forcing both lines to stay single-line
-   keeps the row height a function of its padding, not of how many controls are showing. */
-.ft-session-item > div[style] {
-  min-width: 0;
-}
-
-.ft-session-item .ft-session-title,
-.ft-session-item .ft-session-meta {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ft-session-item .ft-session-stop {
-  flex-shrink: 0;
-  height: 20px;
-  min-height: 20px;
-  line-height: 20px;
-  padding: 0 4px;
-  opacity: 1;
-  pointer-events: auto;
-}
 .ft-session-item:hover .ft-session-delete,
 .ft-session-item .ft-session-delete:focus-visible {
   opacity: 1;
