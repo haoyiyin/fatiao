@@ -497,6 +497,47 @@ await checkAsync('E1 clicking the row stop calls agentCancel(row.id) once and do
   container.remove()
 })
 
+// ── E2: the running row must not change height (sidebar jump) ──────────────────
+// Measured on a real run before this leg existed: idle row 57px, running row 75px. The cause
+// was the TEXT column, not button height: adding the stop control gave the row four trailing
+// children, the flex:1 text div lost width, and the title + timestamp each wrapped to two
+// lines (95px wide, 20px + 35px = 57px of text inside a 59px content box). The geometry is
+// therefore asserted at source level on the two rules that actually keep it stable, plus the
+// one that keeps the stop control compact and visible.
+{
+  const cssSrc = readFileSync(join(here, '../src/renderer/src/App.css'), 'utf8')
+  const legs = [
+    [
+      'the text column can shrink (min-width: 0) instead of squeezing the title into wrapping',
+      /\.ft-session-item > div\[style\]\s*\{[^}]*min-width:\s*0/,
+    ],
+    [
+      'title and timestamp are single-line (nowrap + ellipsis), so row height ignores control count',
+      /\.ft-session-item \.ft-session-title,\s*\.ft-session-item \.ft-session-meta\s*\{[^}]*white-space:\s*nowrap/,
+    ],
+    [
+      'the stop control is compact and visible without hovering',
+      /\.ft-session-item \.ft-session-stop\s*\{[^}]*(flex-shrink:\s*0)[^}]*(height:\s*\d+px)/,
+    ],
+  ]
+  for (const [label, re] of legs) {
+    if (re.test(cssSrc)) {
+      passed++
+      console.log(`  ok  E2 ${label}`)
+    } else {
+      failed++
+      console.log(`  FAIL E2 missing: ${label} — the running row would outgrow the idle row (measured 75px vs 57px)`)
+    }
+  }
+  if (/\.ft-session-item \.ft-session-stop\s*\{[^}]*(opacity:\s*0(?!\.)|pointer-events:\s*none)/.test(cssSrc)) {
+    failed++
+    console.log('  FAIL E2 .ft-session-stop is hidden until hover; a running row must expose stop directly')
+  } else {
+    passed++
+    console.log('  ok  E2 stop stays visible while running (discoverable without hover)')
+  }
+}
+
 console.log(
   `sidebarRunningRow.selfcheck: ${passed} passed, ${failed} failed, ${passed + failed} checks`,
 )
