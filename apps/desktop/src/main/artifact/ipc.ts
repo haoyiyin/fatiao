@@ -19,7 +19,7 @@ import {
   resolveArtifactPath,
   resolveArtifactPathForSession,
 } from './store'
-import { exportArtifactFile, exportFileName, resolveExportFormat, withExportTimeout, ExportTimeoutError, resolveExportTotalTimeoutMs, resolveExportTimeoutMs, MAX_TIMER_MS } from './export'
+import { exportArtifactFile, exportFileName, resolveExportFormat, withExportTimeout, ExportTimeoutError, ExportCanceledError, resolveExportTotalTimeoutMs, resolveExportTimeoutMs, MAX_TIMER_MS } from './export'
 import { ingestOffice, officeFileContent, persistDeckMedia, type OfficeExt } from './officeIngest'
 import { ensurePdfGenerated } from './pdf/generate'
 import { readFileSync, statSync, existsSync } from 'fs'
@@ -31,6 +31,7 @@ import { readMediaFile } from './pptxMedia'
 import { CURRENT_PIPELINE_VERSION } from './officeModel'
 import { findProjectRoot } from '../workspace/protocol'
 import { exportDialogTitle } from './exportDialogTitle'
+import { exportDialogMessage } from './exportDialogMessage'
 
 // ponytail: hydrate cache avoids re-parsing same bytes on re-hydrate/fail-open retries
 // ceiling: unbounded Map; upgrade to LRU+disk when process churn or large files dominate
@@ -104,8 +105,8 @@ export type ExportDialogOutcome =
 type PendingExportDialog = (outcome: ExportDialogOutcome) => void
 const pendingExportDialogs = new WeakMap<object, PendingExportDialog>()
 
-const CLOSED_MESSAGE = '导出已取消：窗口已关闭。'
-const SUPERSEDED_MESSAGE = '导出已取消：该窗口已有导出对话框。'
+// Copy is resolved per call (not once at module load) so a mid-session language switch reaches
+// the very next refusal — same lifecycle as `exportDialogTitle(...)` at the dialog call sites.
 
 export async function runExportSaveDialog(
   win: ExportDialogWindow,
@@ -129,7 +130,7 @@ export async function runExportSaveDialog(
   const windowClosed = (): ExportDialogOutcome => ({
     kind: 'error',
     code: FatiaoErrorCode.ARTIFACT_EXPORT_FAILED,
-    message: CLOSED_MESSAGE,
+    message: exportDialogMessage('windowClosed'),
     reason: 'window-closed',
   })
 
@@ -141,12 +142,17 @@ export async function runExportSaveDialog(
   // late settle was indistinguishable from a real cancel (MAC-EXPORT-10).
   // The first invocation keeps its panel; it settles normally and exports
   // work again as soon as the user answers it.
+  //
+  // issue #154 (b): the refusal is NOT a cancel — the second export never started. It used to answer
+  // `E_ARTIFACT_EXPORT_FAILED` + zh `导出已取消：该窗口已有导出对话框。`, i.e. it both lied about
+  // cancelling something and ignored the UI locale. Now: E_ARTIFACT_EXPORT_BUSY + localized copy that
+  // names the open dialog. The `reason: 'superseded'` string stays (diag + selfcheck key off it).
   if (pendingExportDialogs.has(win)) {
     diag({ phase: 'artifact.export_dialog_rule2_superseded' })
     const busy: ExportDialogOutcome = {
       kind: 'error',
-      code: FatiaoErrorCode.ARTIFACT_EXPORT_FAILED,
-      message: SUPERSEDED_MESSAGE,
+      code: FatiaoErrorCode.ARTIFACT_EXPORT_BUSY,
+      message: exportDialogMessage('busy'),
       reason: 'superseded',
     }
     endDiag(busy)
@@ -195,6 +201,105 @@ export async function runExportSaveDialog(
       // even if `finish` already short-circuited (settled) or was superseded by a newer record.
       .finally(clearPending)
   })
+}
+
+// ── Export cancel registry (issue #154 c) ──
+// In-flight exports keyed by renderer (webContents id). `artifact:export:cancel` only ever touches the
+// CALLING sender's entries, so another window can never cancel this window's export.
+// The registry is a small exported unit on purpose: `exportCancel.selfcheck.mjs` drives it directly
+// (headless, no electron, no whole handler) instead of re-implementing the wiring.
+//
+// One sender can briefly own two entries: a second export that rule 2 refuses fails fast but registers
+// its gate first (the spec's "register before the dialog"). A plain single-slot map would let that
+// short-lived gate steal the still-running export's cancellability when it disposes, so this is a SET
+// per sender. Deviation from the spec's `Map<number, () => void>` — same public behaviour, no theft.
+const exportCancellers = new Map<number, Set<() => void>>()
+
+export interface ExportCancelGate {
+  /** True once a cancel request landed. Checked before EVERY write. */
+  canceled(): boolean
+  /**
+   * Await `work` but reject with `ExportCanceledError` as soon as a cancel lands, so the caller can
+   * answer `{canceled:true}` without waiting for a render that may take minutes.
+   */
+  race<T>(work: Promise<T>): Promise<T>
+  /** Drop this export's canceller (identity-scoped: never disturbs another export's). */
+  dispose(): void
+}
+
+/**
+ * Begin one cancelable export for `webContentsId`.
+ *
+ * `onCancel` runs synchronously when the cancel request arrives — `artifact:export` uses it to settle
+ * a still-open save-dialog record, because Electron cannot dismiss a native panel programmatically
+ * (so cancel during the dialog phase takes effect when the panel is answered).
+ */
+export function createExportCancelGate(webContentsId: number, onCancel?: () => void): ExportCancelGate {
+  let canceled = false
+  let rejectGate: ((err: unknown) => void) | null = null
+  const gate = new Promise<never>((_resolve, reject) => {
+    rejectGate = reject
+  })
+  // A cancel that lands while the caller is NOT racing the gate (e.g. during the save dialog) must
+  // not surface as an unhandled rejection — its only consumer is `race()`.
+  gate.catch(() => {})
+
+  const cancel = (): void => {
+    if (canceled) return
+    canceled = true
+    try {
+      onCancel?.()
+    } catch {
+      /* the flag must still flip even if settling the dialog record throws */
+    }
+    rejectGate?.(new ExportCanceledError())
+  }
+  const set = exportCancellers.get(webContentsId) ?? new Set<() => void>()
+  set.add(cancel)
+  exportCancellers.set(webContentsId, set)
+
+  return {
+    canceled: () => canceled,
+    race<T>(work: Promise<T>): Promise<T> {
+      if (canceled) return Promise.reject(new ExportCanceledError())
+      // The loser of the race is abandoned, not observed: swallow its later rejection so a render
+      // that fails AFTER the user cancelled cannot crash the process as an unhandled rejection.
+      work.catch(() => {})
+      return Promise.race([work, gate]) as Promise<T>
+    },
+    dispose(): void {
+      const live = exportCancellers.get(webContentsId)
+      if (!live) return
+      live.delete(cancel)
+      if (live.size === 0) exportCancellers.delete(webContentsId)
+    },
+  }
+}
+
+/**
+ * Cancel every in-flight export of `webContentsId` (the `artifact:export:cancel` handler's whole body).
+ * Returns true when something was in flight, false when there was nothing to cancel — the renderer
+ * treats both as "no export is running anymore", so pressing Cancel twice is harmless.
+ */
+export function requestExportCancel(webContentsId: number): boolean {
+  const set = exportCancellers.get(webContentsId)
+  if (!set || set.size === 0) return false
+  // Clear first: one cancel request cancels the exports it found, and the next export in this window
+  // must register its own canceller (and stay cancellable on its own).
+  exportCancellers.delete(webContentsId)
+  for (const cancel of set) cancel()
+  return true
+}
+
+/**
+ * Settle the window's still-open save-dialog record as "canceled" so the awaiting `artifact:export`
+ * stops without writing a file. Returns whether a record was pending.
+ */
+export function cancelPendingExportDialog(win: ExportDialogWindow): boolean {
+  const finish = pendingExportDialogs.get(win)
+  if (!finish) return false
+  finish({ kind: 'ok', canceled: true })
+  return true
 }
 
 // Rule 5: surface a format downgrade (requested xlsx but resolved to md) on the success payload.
@@ -860,7 +965,16 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
     sheetName: z.string().min(1).optional(),
   })
 
-  ipcMain.handle('artifact:export', async (_e, params: unknown): Promise<Result<unknown>> => {
+  ipcMain.handle('artifact:export', async (e, params: unknown): Promise<Result<unknown>> => {
+    // issue #154 (c): every export call registers a canceller keyed by ITS renderer id, before the
+    // save dialog, and disposes it in the `finally`. A cancel request rejects the raced render promise
+    // and settles a still-open save-dialog record, so this call returns `{canceled:true}` BEFORE any
+    // `writeFileAtomicSync` — no file is written for a cancelled export.
+    let dialogWin: ExportDialogWindow | null = null
+    const gate = createExportCancelGate(e.sender.id, () => {
+      if (dialogWin) cancelPendingExportDialog(dialogWin)
+    })
+
     try {
       const parsed = ExportParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
@@ -892,6 +1006,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
           return failure('No main window available for save dialog', FatiaoErrorCode.ARTIFACT_EXPORT_FAILED)
         }
         const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
+        dialogWin = win
         const outcome = await runExportSaveDialog(win, {
           title: exportDialogTitle('export'),
           defaultPath: exportFileName(doc.title, sub),
@@ -901,10 +1016,13 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
           appendDiag,
           dataRoot: dr,
         })
+        dialogWin = null
         if (outcome.kind === 'error') return failure(outcome.message, outcome.code)
         if (outcome.canceled || !outcome.filePath) {
           return success({ canceled: true })
         }
+        // Cancel landed while the panel was open (or right after it was answered): still no write.
+        if (gate.canceled()) return success({ canceled: true })
         writeFileAtomicSync(outcome.filePath, readFileSync(abs))
         return success({ path: outcome.filePath, ext: sub })
       }
@@ -917,6 +1035,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       }
 
       const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
+      dialogWin = win
       const outcome = await runExportSaveDialog(win, {
         title: exportDialogTitle('export'),
         defaultPath: exportFileName(doc.title, format.ext),
@@ -926,6 +1045,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         appendDiag,
         dataRoot: dr,
       })
+      dialogWin = null
       if (outcome.kind === 'error') return failure(outcome.message, outcome.code)
       if (outcome.canceled || !outcome.filePath) {
         return success({ canceled: true })
@@ -935,7 +1055,10 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       // 总墙上限只适用于走渲染队列的 PDF（队列内部同时施加 run-deadline 与总上限）；
       // 其它格式没有队列，必须继续用「单项 deadline」，否则单个卡死的导出会从 300s 放宽到总上限。
       const boundMs = format.ext === 'pdf' ? resolveExportTotalTimeoutMs() : resolveExportTimeoutMs()
-      const result = await withExportTimeout(exportArtifactFile(doc, { binary, ext, sheetName }), boundMs)
+      // issue #154 (c): cancel stops the WAITING here, not the render (printToPDF exposes no abort —
+      // see the `ponytail:` ceiling in export.ts). The render may still finish; its bytes are dropped.
+      const result = await gate.race(withExportTimeout(exportArtifactFile(doc, { binary, ext, sheetName }), boundMs))
+      if (gate.canceled()) return success({ canceled: true })
       writeFileAtomicSync(filePath, result.buffer)
 
       return success({
@@ -950,12 +1073,23 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         ...(result.pptx ? { imageOnly: result.pptx.imageOnly, pptxCounts: result.pptx } : {}),
       })
     } catch (err) {
+      // A cancel is a SUCCESS (the user asked for no file), never an error surfaced to the UI.
+      if (err instanceof ExportCanceledError) return success({ canceled: true })
       const msg = err instanceof Error ? err.message : String(err)
       // 语义分码：超时 / 抛错自带的码（格式不支持等）/ 其余保持旧码兼容。
       if (err instanceof ExportTimeoutError) return failure(msg, FatiaoErrorCode.ARTIFACT_TIMEOUT)
       return failure(msg, fatiaoCodeOf(err) ?? FatiaoErrorCode.ARTIFACT_EXPORT_FAILED)
+    } finally {
+      gate.dispose()
     }
   })
+
+  // issue #154 (c): cancel the CALLING renderer's in-flight export. Idempotent by contract —
+  // `canceled:false` means "nothing was running", which the renderer treats the same as success.
+  ipcMain.handle('artifact:export:cancel', (e): Result<{ canceled: boolean }> => {
+    return success({ canceled: requestExportCancel(e.sender.id) })
+  })
+
 
   const FileIdParams = z.object({ id: z.string().min(1) })
 

@@ -126,6 +126,23 @@
       }
     },
     {
+      "name": "browser.close",
+      "description": "Close a browser tab this agent opened (defaults to the active tab). Idempotent: an unknown or already-closed tab is a no-op success, never an error, and this tool can never close the app window or any tab you did not open. 当需要关闭 agent 打开的浏览器标签页时使用（未知/已关闭的标签页是幂等成功，不报错；永远不会关闭应用窗口）/ Use when you need to close a browser tab the agent opened. An unknown or already-closed tab is an idempotent no-op, and the app window is never closed.",
+      "kind": "desktop",
+      "target": "browser.close",
+      "risk": "input",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "tabId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "browser.click",
       "description": "Click an element in the browser page by CSS selector. 当需要在页面上点击某个元素（如按钮、链接）时使用 / Use when you need to click an element (e.g. button, link) on the page.",
       "kind": "desktop",

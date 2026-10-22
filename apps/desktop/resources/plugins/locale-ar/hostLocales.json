@@ -69,6 +69,7 @@
     "output.saving": "جارٍ الحفظ…",
     "output.download": "تصدير",
     "output.exporting": "جارٍ التصدير…",
+    "output.exportCancel": "إلغاء التصدير",
     "output.exportDone": "تم التصدير",
     "output.exportHtml": "تصدير HTML",
     "output.exportPdf": "تصدير PDF",

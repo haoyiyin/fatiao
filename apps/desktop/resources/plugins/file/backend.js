@@ -78,6 +78,65 @@ function memoryHiddenFilter() {
   return (p) => !p.toLowerCase().replace(/\\/g, '/').startsWith(marker)
 }
 
+// ── Pack copy: the UI locale decides the language of user-visible strings ──
+//
+// Every string this backend returns is read by the model and then repeated to
+// the user verbatim, so a Chinese-only literal answers an English UI in
+// Chinese. The backend half of a pack runs in the Electron main process, where
+// no locale is injected into service args (see pluginRuntime/hostBridge), so the
+// pack resolves the UI locale the same way the host does: `<dataRoot>/ui-locale`
+// first (the file the tray writes on a language switch), then FATIAO_UI_LOCALE,
+// then zh. This mirrors web/backend.js; there is no second convention.
+
+let packCopyTable = null
+function packCopy() {
+  if (packCopyTable) return packCopyTable
+  try {
+    packCopyTable = JSON.parse(readFileSync(new URL('./locales.json', import.meta.url), 'utf-8'))
+  } catch {
+    // An unreadable catalogue must not take the whole pack down: every lookup
+    // then falls through to the key, which callers never see because the zh
+    // table is tried first.
+    packCopyTable = {}
+  }
+  return packCopyTable
+}
+
+/** Map any locale tag onto the two tables this pack ships (zh*, else en). */
+export function normalizePackLocale(locale) {
+  const s = String(locale ?? '').trim()
+  if (!s) return null
+  return /^zh/i.test(s) ? 'zh' : 'en'
+}
+
+/** The UI locale in force, resolved the way the host resolves it. */
+export function resolvePackLocale() {
+  const root = (process.env.FATIAO_DATA_ROOT || '').trim()
+  if (root) {
+    try {
+      const fromFile = readFileSync(join(root, 'ui-locale'), 'utf-8').trim()
+      if (fromFile) return normalizePackLocale(fromFile) ?? 'zh'
+    } catch {
+      /* file missing / unreadable → env → default */
+    }
+  }
+  return normalizePackLocale(process.env.FATIAO_UI_LOCALE) ?? 'zh'
+}
+
+/**
+ * One catalogue entry, with `{name}` placeholders substituted. Falls back to the
+ * zh table (both ship the key), then to the key itself.
+ */
+export function packCopyText(key, params, locale) {
+  const lang = normalizePackLocale(locale) ?? 'zh'
+  const table = packCopy()
+  let s = table[lang]?.[key] ?? table.zh?.[key] ?? table.en?.[key] ?? key
+  if (params) {
+    for (const name of Object.keys(params)) s = s.split('{' + name + '}').join(String(params[name]))
+  }
+  return s
+}
+
 // ── Lazy native finder singleton ──
 
 let finderPromise = null
@@ -96,7 +155,7 @@ export function mapNativeLoadError(message) {
     // `win32-arm64`); hardcoding x64 sent Windows-on-ARM users to a directory that
     // never exists on their device (ARM-B-file-01).
     const platform = process.platform === 'win32' ? `win32-${process.arch}` : `${process.platform}-${process.arch}`
-    return `本地搜索的原生组件加载失败（缺 vcruntime140.dll / VC++ 运行库）。请确认 resources/plugins/knowledge/vendor/msvc/${platform}/ 已正确部署。原始错误：${text}`
+    return packCopyText('nativeLoadFailed', { platform, error: text }, resolvePackLocale())
   }
   return text
 }
@@ -124,7 +183,7 @@ async function getFinder() {
   if (!finderPromise) {
     finderPromise = (async () => {
       const root = dataRoot()
-      if (!root) throw new Error('FATIAO_DATA_ROOT 未设置，无法初始化本地搜索')
+      if (!root) throw new Error(packCopyText('dataRootMissing', undefined, resolvePackLocale()))
       // Resolves from the HOST app root (S2b bridge.require). fff-node's loader
       // locates its native DLL relative to its own node_modules entry, so the
       // host-path resolution is what makes the native load work in both dev and
@@ -132,7 +191,7 @@ async function getFinder() {
       const mod = await hostRequire('@ff-labs/fff-node')
       const r = await mod.FileFinder.create({ basePath: root, aiMode: true })
       if (!r.ok) {
-        initError = `本地搜索索引初始化失败: ${String(r.error).slice(0, 200)}`
+        initError = packCopyText('indexInitFailed', { error: String(r.error).slice(0, 200) }, resolvePackLocale())
         throw new Error(initError)
       }
       return r.value
@@ -157,7 +216,7 @@ export function searchPathError(rawPath) {
   if (typeof rawPath !== 'string' || rawPath.trim() === '') return ''
   const root = dataRoot()
   const abs = isAbsolute(rawPath) ? rawPath : join(root, rawPath)
-  return existsSync(abs) ? '' : `路径不存在: ${rawPath}`
+  return existsSync(abs) ? '' : packCopyText('pathMissing', { path: rawPath }, resolvePackLocale())
 }
 
 async function fileSearch(args) {
@@ -171,7 +230,7 @@ async function fileSearch(args) {
   }
   await ensureIndexReady(finder)
   const r = await finder.fileSearch(args.query, { pageSize: args.limit ?? 20 })
-  if (!r.ok) return { ok: false, message: `搜索失败: ${String(r.error).slice(0, 200)}` }
+  if (!r.ok) return { ok: false, message: packCopyText('searchFailed', { error: String(r.error).slice(0, 200) }, resolvePackLocale()) }
   const pathFilter = args.path ? (p) => p.startsWith(args.path) : () => true
   const memFilter = memoryHiddenFilter()
   const items = r.value.items
@@ -205,7 +264,7 @@ async function fileGrep(args) {
     maxMatchesPerFile: 20,
     timeBudgetMs: 8000,
   })
-  if (!r.ok) return { ok: false, message: `搜索失败: ${String(r.error).slice(0, 200)}` }
+  if (!r.ok) return { ok: false, message: packCopyText('searchFailed', { error: String(r.error).slice(0, 200) }, resolvePackLocale()) }
   const pathFilter = args.path ? (p) => p.startsWith(args.path) : () => true
   const memFilter = memoryHiddenFilter()
   const items = r.value.items

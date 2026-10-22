@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "file.search",
-      "description": "在本地数据目录中按文件名/路径模糊搜索文件（sessions/agent/skills/workspace 等）。查文件在不在、路径是什么时用这个，比 find / 快。",
+      "description": "在本地数据目录中按文件名/路径模糊搜索文件（sessions/agent/skills/workspace 等）。查文件在不在、路径是什么时用这个，比 find / 快。 / Fuzzy-search file names and paths inside the local data directory (sessions/agent/skills/workspace …). Use this to check whether a file exists or what its path is — faster than find.",
       "parameters": { "type": "object", "properties": { "query": { "type": "string" }, "path": { "type": "string" }, "limit": { "type": "number" } }, "required": ["query"] },
       "kind": "desktop",
       "target": "file.search",
@@ -10,7 +10,7 @@
     },
     {
       "name": "file.grep",
-      "description": "在本地数据目录中搜索文件内容（纯文本或正则）。想确认某段内容出现在哪个文件时用这个，比 bash grep 快。",
+      "description": "在本地数据目录中搜索文件内容（纯文本或正则）。想确认某段内容出现在哪个文件时用这个，比 bash grep 快。 / Search file contents inside the local data directory (plain text or regex). Use this to find which file a piece of text appears in — faster than bash grep.",
       "parameters": { "type": "object", "properties": { "query": { "type": "string" }, "path": { "type": "string" }, "regex": { "type": "boolean" }, "context": { "type": "number" }, "limit": { "type": "number" } }, "required": ["query"] },
       "kind": "desktop",
       "target": "file.grep",

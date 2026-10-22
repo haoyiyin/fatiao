@@ -21,6 +21,7 @@ export const FatiaoErrorCode = {
   ARTIFACT_TIMEOUT: 'E_ARTIFACT_TIMEOUT',
   ARTIFACT_UNAVAILABLE: 'E_ARTIFACT_UNAVAILABLE',
   ARTIFACT_SHEET_SELECTION_REQUIRED: 'E_ARTIFACT_SHEET_SELECTION_REQUIRED',
+  ARTIFACT_EXPORT_BUSY: 'E_ARTIFACT_EXPORT_BUSY',
   // 死码：当前无引用，下一批 Office 引擎会真正发出，勿删。
   OFFICE_ENGINE: 'E_OFFICE_ENGINE',
   OFFICE_BINARY_MISSING: 'E_OFFICE_BINARY_MISSING',
@@ -82,6 +83,9 @@ export const FatiaoErrorMessageZh: Record<FatiaoErrorCode, string> = {
   E_ARTIFACT_TIMEOUT: '导出超时，请重试或改用其他格式。',
   E_ARTIFACT_UNAVAILABLE: '产物功能暂不可用。',
   E_ARTIFACT_SHEET_SELECTION_REQUIRED: '该表格含多张工作表，请先选择要导出的一张。',
+  // 忙 = 本次导出根本没开始（另一个导出对话框还开着），所以这句里**不能**出现「取消」：
+  // 旧文案「导出已取消：该窗口已有导出对话框。」把拒绝说成了取消，正是 issue #154 报的 bug。
+  E_ARTIFACT_EXPORT_BUSY: '该窗口已有导出对话框，请先完成或关闭它。',
   E_OFFICE_ENGINE: 'Office 引擎执行失败。',
   E_OFFICE_BINARY_MISSING: 'Office 引擎未安装。',
   E_OFFICE_UNSUPPORTED: '不支持的 Office 文件。',

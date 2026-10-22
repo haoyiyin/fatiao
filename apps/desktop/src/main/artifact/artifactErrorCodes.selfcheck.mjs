@@ -42,6 +42,9 @@ const NEW_CODES = [
   'ARTIFACT_TIMEOUT',
   'ARTIFACT_UNAVAILABLE',
   'ARTIFACT_SHEET_SELECTION_REQUIRED',
+  // issue #154 (b): a second export while a dialog is open is a REFUSAL, not a cancel. Its own code
+  // keeps the renderer from reporting "导出已取消" for an export that never started.
+  'ARTIFACT_EXPORT_BUSY',
 ]
 for (const key of NEW_CODES) {
   const v = FatiaoErrorCode[key]

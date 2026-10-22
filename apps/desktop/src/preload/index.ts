@@ -420,8 +420,12 @@ const api = {
     ipcRenderer.invoke('artifact:create', params),
   artifactDelete: (params: { id: string }): Promise<unknown> =>
     ipcRenderer.invoke('artifact:delete', params),
-  artifactExport: (params: { id: string; binary?: boolean; ext?: 'pdf' | 'pptx' | 'docx' | 'md' | 'csv' | 'xlsx' }): Promise<unknown> =>
+  artifactExport: (params: { id: string; binary?: boolean; ext?: 'pdf' | 'pptx' | 'docx' | 'md' | 'csv' | 'xlsx'; sheetName?: string }): Promise<unknown> =>
     ipcRenderer.invoke('artifact:export', params),
+  // issue #154: stop waiting for the in-flight export (no file written). Idempotent: with nothing in
+  // flight main answers { canceled: false }, which the editor treats exactly like a real cancel.
+  artifactExportCancel: (params?: { id?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('artifact:export:cancel', params ?? {}),
   artifactGetImage: (params: { id: string }): Promise<unknown> =>
     ipcRenderer.invoke('artifact:getImage', params),
   artifactGetPdf: (params: { id: string }): Promise<unknown> =>

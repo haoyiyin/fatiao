@@ -269,6 +269,7 @@ automationPing: () => Promise<unknown>
     }) => Promise<unknown>
     artifactDelete: (params: { id: string }) => Promise<unknown>
     artifactExport: (params: { id: string; binary?: boolean; ext?: 'pdf' | 'pptx' | 'docx' | 'md' | 'csv' | 'xlsx'; sheetName?: string }) => Promise<unknown>
+    artifactExportCancel: (params?: { id?: string }) => Promise<unknown>
     artifactGetImage: (params: { id: string }) => Promise<unknown>
     artifactGetPdf: (params: { id: string }) => Promise<unknown>
     artifactOpenFile: (params: { id: string }) => Promise<unknown>

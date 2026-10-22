@@ -2,9 +2,9 @@
   "id": "browser",
   "name": "内置浏览器控制",
   "nameEn": "Browser Control",
-  "description": "内置浏览器 12 工具：打开/阅读/截图/状态/后退/前进/刷新/点击/输入/列出站点工具(listSiteTools)/调用站点工具(callSiteTool)——agent 浏览与操作网页的完整面。",
-  "descriptionEn": "Built-in browser 12 tools: open/read/screenshot/status/back/forward/refresh/click/type/list-site-tools (listSiteTools)/call-site-tool (callSiteTool) — the full surface for the agent to browse and operate pages.",
-  "version": "1.0.1",
+  "description": "内置浏览器 13 工具：打开/阅读/DOM/截图/状态/后退/前进/刷新/关闭/点击/输入/列出站点工具(listSiteTools)/调用站点工具(callSiteTool)——agent 浏览与操作网页的完整面。",
+  "descriptionEn": "Built-in browser 13 tools: open/read/dom/screenshot/status/back/forward/refresh/close/click/type/list-site-tools (listSiteTools)/call-site-tool (callSiteTool) — the full surface for the agent to browse and operate pages.",
+  "version": "1.1.0",
   "api": 2,
   "bricks": ["i18n", "tools"],
   "capabilities": {

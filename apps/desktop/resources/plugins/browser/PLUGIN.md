@@ -1,7 +1,7 @@
 # browser — 内置浏览器控制 / Browser Control
 
-Built-in browser, 12 tools: **open / read / dom / screenshot / status / back / forward /
-refresh / click / type / listSiteTools / callSiteTool** — the full surface for the
+Built-in browser, 13 tools: **open / read / dom / screenshot / status / back / forward /
+refresh / close / click / type / listSiteTools / callSiteTool** — the full surface for the
 agent to browse and operate web pages. These are bridged into the agent only while
 this plugin's `browser` capability is enabled.
 
@@ -23,9 +23,18 @@ this plugin's `browser` capability is enabled.
 - **禁用即全部关闭**：禁用该 capability 后，整个浏览器工具族 fail-closed 拒绝；相关工具不再桥接进
   agent 的 tools 列表（模型不可见、不可调），且 `promptAppendix` 一并消失——不再提示任何站点工具策略。不存在部分启用。
 
+## 关闭标签页 / Closing a tab
+
+- `close` 关掉的是 **agent 自己打开的标签页**（不传 `tabId` 时关当前活动页）。它只走标签池的
+  `destroyTab`：**不会新建标签页**（不调用 `ensureBrowser`），也**永远关不掉应用主窗口**——
+  主窗口不在标签池里，从构造上就够不到。
+- **幂等**：未知或已关闭的 `tabId` 返回成功且 `closed: false`（`reason: "unknown-tab"`），
+  无标签页时返回 `closed: false`（`reason: "no-tab"`），二者都不报错。
+- `close` 只关标签页、退出不了应用；禁用本包后该工具与其余 12 个一起消失。
+
 ## 开关语义 / Enable/disable semantics
 
-- 启用（capability `browser` ON）→ 12 个工具全家族可用。
+- 启用（capability `browser` ON）→ 13 个工具全家族可用。
 - 禁用 → 全家族 fail-closed 拒绝；agent 无法调用任何内置浏览器工具。
 
 ## 等价包重亮 / Re-enabling

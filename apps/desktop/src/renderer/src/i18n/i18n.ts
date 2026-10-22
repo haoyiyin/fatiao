@@ -125,6 +125,7 @@ export type MessageKey =
   | 'output.saving'
   | 'output.download'
   | 'output.exporting'
+  | 'output.exportCancel'
   | 'output.exportDone'
   | 'output.exportHtml'
   | 'output.exportPdf'
@@ -560,6 +561,7 @@ const zh: Record<MessageKey, string> = {
   'output.saving': '保存中…',
   'output.download': '导出',
   'output.exporting': '导出中…',
+  'output.exportCancel': '取消导出',
   'output.exportDone': '已导出',
   'output.exportHtml': '导出 HTML',
   'output.exportPdf': '导出 PDF',
@@ -1000,6 +1002,7 @@ const en: Record<MessageKey, string> = {
   'output.saving': 'Saving…',
   'output.download': 'Export',
   'output.exporting': 'Exporting…',
+  'output.exportCancel': 'Cancel export',
   'output.exportDone': 'Exported',
   'output.exportHtml': 'Export HTML',
   'output.exportPdf': 'Export PDF',

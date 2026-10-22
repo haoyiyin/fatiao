@@ -127,6 +127,12 @@ const TypeSchema = z.object({
   selector: z.string().optional(),
 })
 
+// browser.close — no extra properties; `tabId` is optional (defaults to the active tab).
+const CloseSchema = z.object({
+  tabId: z.string().min(1).optional(),
+})
+
+
 // ── Tool defs ──
 
 async function open(args: unknown): Promise<Observation> {
@@ -505,6 +511,37 @@ async function typeText(args: unknown): Promise<Observation> {
   return { ok: true, value: browserViewHost.getState() }
 }
 
+// ── Tab close ──
+// Closes a tab THIS agent opened in the embedded browser. Strictly a pool
+// operation: it never touches the ensureBrowser helper, so closing can never
+// CREATE a tab, and the only close path it uses is browserViewHost.destroyTab,
+// which reaches just the pool's own WebContentsViews — the app's BrowserWindow
+// is not in that map, so it cannot be closed by construction.
+//
+// Idempotence is the pool's property, not ours: destroyTab(unknown) is a no-op
+// success (browserTabPool.ts). "Already gone" is therefore reported as a
+// success with closed:false — never an error, which is what the issue asks for.
+// lastDomRefs entries for the closed tab are dropped here so the ref map cannot
+// leak for the process lifetime.
+async function closeTab(args: unknown): Promise<Observation> {
+  const { tabId } = (args ?? {}) as { tabId?: string }
+  const target = tabId ?? browserViewHost.getActiveTabId()
+  if (!target) return { ok: true, value: { closed: false, reason: 'no-tab' } }
+  // Existence check + destroyTab below run synchronously in one tick, so a
+  // concurrent close cannot slip between them.
+  if (!browserViewHost.getTabIds().includes(target)) {
+    // Unknown / already closed: drop any stale ref snapshot, report no-op success.
+    lastDomRefs.delete(target)
+    return { ok: true, value: { closed: false, reason: 'unknown-tab', tabId: target } }
+  }
+  browserViewHost.destroyTab(target)
+  lastDomRefs.delete(target)
+  return {
+    ok: true,
+    value: { closed: true, tabId: target, remaining: browserViewHost.getTabIds().length },
+  }
+}
+
 // exported for the E2E that exercises this script against a real page
 export { DOM_HELPERS_JS }
 
@@ -570,6 +607,13 @@ export const BROWSER_TOOLS: ToolDef[] = [
       browserViewHost.reload()
       return { ok: true, value: browserViewHost.getState() }
     },
+  },
+  {
+    name: 'browser.close',
+    description:
+      'Close a browser tab this agent opened (defaults to the active tab). Idempotent: an unknown or already-closed tab is a no-op success, never an error, and this tool can never close the app window or any tab you did not open. 当需要关闭 agent 打开的浏览器标签页时使用（未知/已关闭的标签页是幂等成功，不报错；永远不会关闭应用窗口）/ Use when you need to close a browser tab the agent opened. An unknown or already-closed tab is an idempotent no-op, and the app window is never closed.',
+    schema: CloseSchema,
+    fn: closeTab,
   },
   {
     name: 'browser.click',

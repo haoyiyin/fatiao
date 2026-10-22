@@ -69,6 +69,7 @@
     "output.saving": "保存中…",
     "output.download": "エクスポート",
     "output.exporting": "エクスポート中…",
+    "output.exportCancel": "エクスポートをキャンセル",
     "output.exportDone": "エクスポートしました",
     "output.exportHtml": "HTMLをエクスポート",
     "output.exportPdf": "PDFをエクスポート",

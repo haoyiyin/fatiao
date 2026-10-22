@@ -69,6 +69,7 @@
     "output.saving": "Guardando…",
     "output.download": "Exportar",
     "output.exporting": "Exportando…",
+    "output.exportCancel": "Cancelar exportación",
     "output.exportDone": "Exportado",
     "output.exportHtml": "Exportar HTML",
     "output.exportPdf": "Exportar PDF",

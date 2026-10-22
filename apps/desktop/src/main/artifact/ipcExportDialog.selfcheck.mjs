@@ -10,11 +10,13 @@ import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 // ipc.ts imports electron at the top; stub it so the module can be imported headless.
 // The repo-wide `_electronStub.mjs` omits `app.on`, which the artifact/pdf graph calls at
 // module load (`if (app) app.on('will-quit', …)`), so write a complete stub to a temp file.
+const hereDir = dirname(fileURLToPath(import.meta.url))
 const stubDir = mkdtempSync(join(tmpdir(), 'fatiao-exportdialog-stub-'))
 const STUB = join(stubDir, 'electronStub.mjs')
 writeFileSync(STUB, `
@@ -28,9 +30,15 @@ export const session={defaultSession:{}};
 export default {app,ipcMain,dialog,shell,BrowserWindow,session};
 `, 'utf8')
 
+// `@fatiao/shared` must load THIS worktree: node_modules/@fatiao/shared is a symlink into a different
+// checkout (/home/user/fatiao), so a package import would silently read a stale `errors.ts` and the new
+// E_ARTIFACT_EXPORT_BUSY code would be `undefined`. Same redirect as convertSpreadsheet.selfcheck.mjs.
+const WORKTREE_SHARED = join(hereDir, '../../../../../packages/shared/src/index.ts')
+
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === 'electron') return nextResolve(pathToFileURL(STUB).href, context)
+    if (specifier === '@fatiao/shared') return nextResolve(pathToFileURL(WORKTREE_SHARED).href, context)
     return nextResolve(specifier, context)
   },
 })
@@ -137,7 +145,7 @@ const OPTIONS = { title: '导出产物', defaultPath: 'x.md', filters: [{ name: 
   const secondOut = await settleWithin(second, 2000)
   assert(!secondOut.__hang, 'b: second settles within 2000ms (no queued sheet behind the open panel)')
   assert(isError(secondOut), 'b: second settles as error')
-  assert(isError(secondOut) && secondOut.code === 'E_ARTIFACT_EXPORT_FAILED', 'b: second carries error code')
+  assert(isError(secondOut) && secondOut.code === 'E_ARTIFACT_EXPORT_BUSY', 'b: second carries E_ARTIFACT_EXPORT_BUSY (not EXPORT_FAILED)')
   assert(isError(secondOut) && secondOut.reason === 'superseded', 'b: second reason = superseded')
   assert(calls.length === 1 && resolvers.length === 1, 'b: no second dialog stacked (only one sheet ever)')
   // answering the one open panel completes the FIRST export
@@ -145,6 +153,55 @@ const OPTIONS = { title: '导出产物', defaultPath: 'x.md', filters: [{ name: 
   const firstOut = await settleWithin(first, 2000)
   assert(firstOut.kind === 'ok' && firstOut.canceled === false, 'b: first completes after its panel is answered')
   assert(firstOut.kind === 'ok' && firstOut.filePath === '/tmp/first.md', 'b: first filePath preserved')
+}
+
+// (b2) issue #154 (b): the refusal must NOT claim to have cancelled anything, must say WHY, and must
+// follow the UI locale. The helper is plain-node safe, so it is driven directly (no electron).
+{
+  const { exportDialogMessage } = await import('./exportDialogMessage.ts')
+  assert(typeof exportDialogMessage === 'function', 'b2: exportDialogMessage is importable without electron')
+  // rule 2 below resolves its copy with the DEFAULT locale, so pin it: the <dataRoot>/ui-locale file
+  // wins over env, therefore point BOTH at zh for this block (restored in the finally).
+  const prevDr = process.env.FATIAO_DATA_ROOT
+  const prevLoc = process.env.FATIAO_UI_LOCALE
+  delete process.env.FATIAO_DATA_ROOT
+  process.env.FATIAO_UI_LOCALE = 'zh'
+  try {
+    const busyZh = exportDialogMessage('busy', 'zh')
+    const busyEn = exportDialogMessage('busy', 'en')
+    assert(!/取消/.test(busyZh), `b2: zh busy copy does not claim a cancel (got ${busyZh})`)
+    assert(!/cancel/i.test(busyEn), `b2: en busy copy does not claim a cancel (got ${busyEn})`)
+    assert(/导出对话框/.test(busyZh), `b2: zh busy copy names the already-open dialog (got ${busyZh})`)
+    assert(/already open/i.test(busyEn) && /export dialog/i.test(busyEn), `b2: en busy copy names the already-open dialog (got ${busyEn})`)
+    assert(!/[\u4e00-\u9fff]/.test(busyEn), `b2: en busy copy carries no CJK (got ${busyEn})`)
+    assert(/^zh/i.test('zh-Hant') && exportDialogMessage('busy', 'zh-Hant-TW') === busyZh, 'b2: zh-Hant resolves to the zh copy')
+    assert(exportDialogMessage('busy', 'ja') === busyEn, 'b2: any non-zh locale falls back to en')
+
+    // the genuine cancel (window died mid-panel) keeps its historical zh bytes and gains an en twin
+    assert(exportDialogMessage('windowClosed', 'zh') === '导出已取消：窗口已关闭。',
+      `b2: window-closed zh copy is byte-identical to the historical literal (got ${exportDialogMessage('windowClosed', 'zh')})`)
+    assert(/cancel/i.test(exportDialogMessage('windowClosed', 'en')), 'b2: window-closed en copy says canceled')
+
+    // the two kinds must not be the same string, and a bad kind throws rather than rendering blank
+    assert(busyZh !== exportDialogMessage('windowClosed', 'zh'), 'b2: busy and window-closed are distinct copy')
+    assert((() => { try { exportDialogMessage('nope', 'en'); return false } catch { return true } })(),
+      'b2: unknown kind throws instead of a blank message')
+
+    // and the refusal the helper produced is the one rule 2 actually emits
+    const win = new FakeWindow()
+    const { deps, resolvers } = makeDeps()
+    const first = runExportSaveDialog(win, OPTIONS, deps)
+    const out = await settleWithin(runExportSaveDialog(win, OPTIONS, deps), 2000)
+    assert(isError(out) && out.message === busyZh,
+      `b2: rule 2's message IS exportDialogMessage('busy') (got ${isError(out) ? out.message : out})`)
+    resolvers[0]({ canceled: true })
+    await settleWithin(first, 2000)
+  } finally {
+    if (prevDr === undefined) delete process.env.FATIAO_DATA_ROOT
+    else process.env.FATIAO_DATA_ROOT = prevDr
+    if (prevLoc === undefined) delete process.env.FATIAO_UI_LOCALE
+    else process.env.FATIAO_UI_LOCALE = prevLoc
+  }
 }
 
 // (c) diagnostics: begin/end with real elapsed ms + canceled flag; rule1/rule2 lines emitted

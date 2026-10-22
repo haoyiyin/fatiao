@@ -69,6 +69,7 @@
     "output.saving": "保存中…",
     "output.download": "導出",
     "output.exporting": "導出中…",
+    "output.exportCancel": "取消導出",
     "output.exportDone": "已導出",
     "output.exportHtml": "導出 HTML",
     "output.exportPdf": "導出 PDF",

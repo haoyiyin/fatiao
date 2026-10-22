@@ -1,13 +1,13 @@
 {
   "zh": {
     "title": "内置浏览器控制",
-    "desc": "内置浏览器 12 工具：打开/阅读/截图/状态/后退/前进/刷新/点击/输入/列出站点工具/调用站点工具——agent 浏览与操作网页的完整面。",
+    "desc": "内置浏览器 13 工具：打开/阅读/DOM/截图/状态/后退/前进/刷新/关闭/点击/输入/列出站点工具/调用站点工具——agent 浏览与操作网页的完整面。",
     "riskTitle": "风险提示",
     "riskBody": "启用即生效，含点击/输入/调用站点工具等写类操作，用户安装即接受；禁用即全部关闭。"
   },
   "en": {
     "title": "Browser Control",
-    "desc": "Built-in browser 12 tools: open/read/screenshot/status/back/forward/refresh/click/type/list-site-tools/call-site-tool — the full surface for the agent to browse and operate pages.",
+    "desc": "Built-in browser 13 tools: open/read/dom/screenshot/status/back/forward/refresh/close/click/type/list-site-tools/call-site-tool — the full surface for the agent to browse and operate pages.",
     "riskTitle": "Risk notice",
     "riskBody": "The whole family takes effect immediately, including write-type actions like click/type/call-site-tool, accepted at install time; disabling switches them all off."
   }

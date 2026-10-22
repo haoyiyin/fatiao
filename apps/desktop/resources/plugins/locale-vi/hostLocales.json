@@ -69,6 +69,7 @@
     "output.saving": "Đang lưu…",
     "output.download": "Xuất",
     "output.exporting": "Đang xuất…",
+    "output.exportCancel": "Hủy xuất",
     "output.exportDone": "Đã xuất",
     "output.exportHtml": "Xuất HTML",
     "output.exportPdf": "Xuất PDF",

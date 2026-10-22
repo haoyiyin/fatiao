@@ -512,6 +512,17 @@ function EditableEditor({
     }
   }
 
+  const handleExportCancel = async (): Promise<void> => {
+    // issue #154 (c): main answers { canceled: true } (or { canceled: false } when nothing is in
+    // flight); either way the awaiting handleExport sees `value.canceled` and falls back to 'idle'.
+    // A failed cancel request must not strand the UI in 'exporting' — the export itself still settles.
+    try {
+      await window.api.artifactExportCancel({ id: artifactId })
+    } catch {
+      /* the in-flight export settles on its own (timeout / dialog answer) */
+    }
+  }
+
   const exportLabel = (kind: ExportItemKind): string => {
     switch (kind) {
       case 'md':
@@ -615,6 +626,20 @@ function EditableEditor({
               <Text type="secondary" style={{ fontSize: 11 }}>
                 {t(locale, 'output.exporting')}
               </Text>
+            )}
+            {/* issue #154 (c): a long render used to leave nothing to do but wait for the 300s bound.
+                Present ONLY while the export is in flight — no second export state is introduced;
+                the awaiting handleExport turns `value.canceled` into 'idle'. */}
+            {exportState === 'exporting' && (
+              <Button
+                size="small"
+                type="text"
+                onClick={() => { void handleExportCancel() }}
+                title={t(locale, 'output.exportCancel')}
+                aria-label={t(locale, 'output.exportCancel')}
+              >
+                {t(locale, 'output.exportCancel')}
+              </Button>
             )}
             {typeof exportState === 'object' && 'done' in exportState && (
               <Text type="success" style={{ fontSize: 11 }}>

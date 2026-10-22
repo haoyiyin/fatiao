@@ -69,6 +69,7 @@
     "output.saving": "Сохранение…",
     "output.download": "Экспорт",
     "output.exporting": "Экспорт…",
+    "output.exportCancel": "Отменить экспорт",
     "output.exportDone": "Экспортировано",
     "output.exportHtml": "Экспорт в HTML",
     "output.exportPdf": "Экспорт в PDF",

@@ -53,7 +53,7 @@ const PACKS = [
     slug: 'browser',
     expected: [
       'browser.open', 'browser.read', 'browser.dom', 'browser.screenshot', 'browser.getState',
-      'browser.back', 'browser.forward', 'browser.reload', 'browser.click',
+      'browser.back', 'browser.forward', 'browser.reload', 'browser.close', 'browser.click',
       'browser.type', 'browser.listSiteTools', 'browser.callSiteTool',
     ],
   },
@@ -169,9 +169,24 @@ check('host executor clipboardNotifyTools.ts is deleted',
 check('browser: open/read/screenshot/getState/listSiteTools risk network',
   ['browser.open', 'browser.read', 'browser.dom', 'browser.screenshot', 'browser.getState', 'browser.listSiteTools']
     .every((n) => riskOf('browser', n) === 'network'))
-check('browser: back/forward/reload/click/type/callSiteTool risk input',
-  ['browser.back', 'browser.forward', 'browser.reload', 'browser.click', 'browser.type', 'browser.callSiteTool']
+check('browser: back/forward/reload/close/click/type/callSiteTool risk input',
+  ['browser.back', 'browser.forward', 'browser.reload', 'browser.close', 'browser.click', 'browser.type', 'browser.callSiteTool']
     .every((n) => riskOf('browser', n) === 'input'))
+// browser.close (issue #152) is the pack's only close capability: it must stay a
+// risk:input desktop declaration with an optional tabId and no extra properties,
+// and the host executor for it must be declared as browser.close.
+{
+  const closeDecl = loaded.browser && loaded.browser.get('browser.close')
+  check('browser.close declared as desktop target=browser.close risk input',
+    !!closeDecl && closeDecl.kind === 'desktop' && closeDecl.target === 'browser.close' && closeDecl.risk === 'input')
+  const props = closeDecl && closeDecl.parameters && closeDecl.parameters.properties
+  check('browser.close parameters: only optional tabId, no additional properties',
+    !!props
+    && Array.isArray(closeDecl.parameters.required) === false
+    && Object.keys(props).join(',') === 'tabId'
+    && props.tabId.type === 'string'
+    && closeDecl.parameters.additionalProperties === false)
+}
 
 // web
 check('web: both risk network',

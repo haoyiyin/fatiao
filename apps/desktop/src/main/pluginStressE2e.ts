@@ -341,20 +341,20 @@ async function main(): Promise<number> {
           results.push({ name: 'browser.open', pass: false, expect: 'open example.com', observation: navObs, ms: 0 })
           console.log(`FAIL browser.open | ${(navObs as Observation & { message?: string }).message}`)
           // still mark downstream blocked rather than fail
-          for (const n of ['browser.read', 'browser.screenshot', 'browser.back', 'browser.forward', 'browser.reload', 'browser.type', 'browser.click', 'browser.listSiteTools', 'browser.callSiteTool']) {
+          for (const n of ['browser.read', 'browser.screenshot', 'browser.back', 'browser.forward', 'browser.reload', 'browser.close', 'browser.type', 'browser.click', 'browser.listSiteTools', 'browser.callSiteTool']) {
             markBlocked(n, 'browser.open failed — downstream blocked', 'blocked after open fail')
           }
         }
       } else {
         // getState itself failed → browser not available headless
         const reason = `browser.getState failed: ${(probe as Observation & { message?: string }).message ?? 'unknown'} — WebContentsView likely requires visible window in headless harness`
-        for (const n of ['browser.getState', 'browser.open', 'browser.read', 'browser.screenshot', 'browser.back', 'browser.forward', 'browser.reload', 'browser.type', 'browser.click', 'browser.listSiteTools', 'browser.callSiteTool', 'browser.getState.probe']) {
+        for (const n of ['browser.getState', 'browser.open', 'browser.read', 'browser.screenshot', 'browser.back', 'browser.forward', 'browser.reload', 'browser.close', 'browser.type', 'browser.click', 'browser.listSiteTools', 'browser.callSiteTool', 'browser.getState.probe']) {
           markBlocked(n, reason, 'browser family headless blocked')
         }
       }
     } catch (e) {
       const reason = `browser probe threw: ${e instanceof Error ? e.message : String(e)} — headless WebContentsView not available`
-      for (const n of ['browser.getState', 'browser.open', 'browser.read', 'browser.screenshot', 'browser.back', 'browser.forward', 'browser.reload', 'browser.type', 'browser.click', 'browser.listSiteTools', 'browser.callSiteTool']) {
+      for (const n of ['browser.getState', 'browser.open', 'browser.read', 'browser.screenshot', 'browser.back', 'browser.forward', 'browser.reload', 'browser.close', 'browser.type', 'browser.click', 'browser.listSiteTools', 'browser.callSiteTool']) {
         markBlocked(n, reason, 'browser family headless blocked')
       }
     }

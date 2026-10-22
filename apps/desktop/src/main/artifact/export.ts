@@ -121,6 +121,26 @@ export class ExportTimeoutError extends Error {
   }
 }
 
+/**
+ * Thrown into a canceled export call so the IPC handler answers `{canceled:true}` instead of writing
+ * a file. Never shown to the user: a cancel is a SUCCESS (no file produced), not a failure.
+ */
+export class ExportCanceledError extends Error {
+  constructor() {
+    super('导出已取消。')
+    this.name = 'ExportCanceledError'
+  }
+}
+
+// issue #154 (c): "cancel" stops the WAITING, not the RENDER.
+// ponytail: cancel = stop waiting + never write the file; the render keeps running.
+// ceiling: Chromium's printToPDF / deck raster capture expose no abort from Electron, and
+// `pdf/generate.ts`'s serialized queue only advances when its item SETTLES — so cutting the chain
+// on cancel would start the next item in parallel with the still-running render. A canceled export
+// therefore keeps its queue slot (and may keep burning CPU) until the render finishes or the
+// per-render bound fires; only the file write is prevented. This is the honest limit issue #154
+// names. Upgrade path: thread a per-run AbortSignal through `exportArtifactFile` once Electron
+// exposes an abort for printToPDF / raster capture, then cut the queue chain on cancel.
 export async function withExportTimeout<T>(
   work: Promise<T>,
   ms: number = resolveExportTimeoutMs(),

@@ -12,6 +12,20 @@ capability is enabled.
 
 搜索范围限定在 **dataRoot 域内**，不越界访问 dataRoot 之外的位置。
 
+## 语言 / Language
+
+运行时返回文案跟随界面语言：后端读 `<dataRoot>/ui-locale`，其次 `FATIAO_UI_LOCALE`，默认 `zh`；
+四个失败/提示串（`pathMissing` / `nativeLoadFailed` / `indexInitFailed` / `searchFailed`）来自本包
+`locales.json` 的 `zh` / `en` 两份表。工具描述本身是「中文 / English」单串双语（宿主没有按语言分发的
+描述表，家族包统一如此）。
+Runtime copy follows the UI locale: the backend reads `<dataRoot>/ui-locale`, then
+`FATIAO_UI_LOCALE`, defaulting to `zh`; the four failure strings come from this pack's
+`locales.json` (`zh` / `en`). Tool descriptions are bilingual in one string.
+
+<!-- ponytail: 本包 tools.json 的描述是给宿主「声明/列表」面看的；file 族的模型可见描述副本仍在
+     apps/desktop/src/main/tools/fileSearch.ts（familyTools 只覆盖 fn，不覆盖 description）。
+     改描述时必须两处一起改，升级路径 = 让 familyTools 也用 spec.description 覆盖 host ToolDef。 -->
+
 ## 风险告知 / Risk notice
 
 - **搜索启用即生效**：`file.search` / `file.grep` 在启用时即生效。

@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { existsSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
 import type { ToolDef, Observation } from './types'
 import { capabilityEnabled } from '../pluginHost/capabilityRegistry'
 import type { FileFinder } from '@ff-labs/fff-node'
@@ -75,25 +77,69 @@ async function getFinder(): Promise<FileFinder> {
   return finderPromise
 }
 
-const searchSchema = z.object({
-  query: z.string().min(1).describe('文件名/路径搜索词，支持模糊与空格分隔'),
-  path: z.string().optional().describe('仅返回相对路径以此开头的文件（如 src/main）'),
-  limit: z.number().int().min(1).max(100).optional().describe('返回条数，默认 20'),
+// Bilingual tool copy (#153). The model reads these strings at REGISTRATION, not
+// from the renderer: familyTools.ts keeps the host ToolDef's description and only
+// overlays the pack's fn, and piTools.ts registers def.description from the host
+// registry. So a Chinese-only host string stayed Chinese on an English UI even
+// after the pack's own tools.json went bilingual. #151 settled the shape for the
+// host registry: ONE string, Chinese first, ` / `, then English — no locale
+// branch and no resolver, because nothing renders this in a chrome element and
+// the model reads both halves fine. The Chinese half is frozen byte-for-byte
+// (fileSearchLocale.selfcheck.mjs pins it).
+//
+// Exported for that selfcheck: the .describe() text is what becomes the JSON
+// schema's property descriptions the model sees.
+export const searchSchema = z.object({
+  query: z.string().min(1).describe('文件名/路径搜索词，支持模糊与空格分隔 / File name/path search terms; fuzzy matching, space-separated terms allowed'),
+  path: z.string().optional().describe('仅返回相对路径以此开头的文件（如 src/main） / Only return files whose relative path starts with this prefix (e.g. src/main)'),
+  limit: z.number().int().min(1).max(100).optional().describe('返回条数，默认 20 / Number of results to return, default 20'),
 })
 
-const grepSchema = z.object({
-  query: z.string().min(1).describe('内容搜索词（纯文本或正则）'),
-  path: z.string().optional().describe('仅搜索相对路径以此开头的文件'),
-  regex: z.boolean().optional().describe('query 按正则匹配，默认 false'),
-  context: z.number().int().min(0).max(10).optional().describe('匹配行前后上下文行数，默认 0'),
-  limit: z.number().int().min(1).max(100).optional().describe('返回匹配条数，默认 20'),
+export const grepSchema = z.object({
+  query: z.string().min(1).describe('内容搜索词（纯文本或正则） / Content search term (plain text or regex)'),
+  path: z.string().optional().describe('仅搜索相对路径以此开头的文件 / Only search files whose relative path starts with this prefix'),
+  regex: z.boolean().optional().describe('query 按正则匹配，默认 false / Treat query as a regex, default false'),
+  context: z.number().int().min(0).max(10).optional().describe('匹配行前后上下文行数，默认 0 / Lines of context before and after each match, default 0'),
+  limit: z.number().int().min(1).max(100).optional().describe('返回匹配条数，默认 20 / Number of matches to return, default 20'),
 })
+
+/**
+ * Bilingual failure observation for file.search / file.grep. The host executor
+ * keeps running when the file pack backend is NOT loaded (pack disabled, backend
+ * import failed), so this path cannot borrow the pack's locale resolver — and the
+ * model echoes the message to the user verbatim. One bilingual line, the same
+ * shape as the descriptions above, with the original 200-char error slice (native
+ * errors can carry a whole stack). Both call sites go through here so the message
+ * cannot drift from what the selfcheck pins.
+ */
+export function searchFailureMessage(err: unknown): string {
+  const detail = String(err).slice(0, 200)
+  return `搜索失败: ${detail} / Search failed: ${detail}`
+}
+
+/**
+ * Same guard the pack backend runs (`searchPathError` in
+ * resources/plugins/file/backend.js): a `path` that does not exist must be a
+ * refusal, not an empty result set. The host executor is the fallback when the
+ * pack backend is not loaded, so it needs the check itself — without it a missing
+ * path silently answered `{ok:true, items:[]}`, which reads as "no such file
+ * anywhere" to the model (issue #153: the message was the only half that was
+ * localized; the detection half was missing on this path).
+ */
+export function pathMissingMessage(rawPath: string): string {
+  if (typeof rawPath !== 'string' || rawPath.trim() === '') return ''
+  const root = dataRoot()
+  const abs = isAbsolute(rawPath) ? rawPath : join(root, rawPath)
+  return existsSync(abs) ? '' : `路径不存在: ${rawPath} / Path not found: ${rawPath}`
+}
 
 async function fileSearch(args: z.infer<typeof searchSchema>): Promise<Observation> {
+  const pathError = pathMissingMessage(args.path ?? '')
+  if (pathError) return { ok: false, message: pathError }
   const finder = await getFinder()
   await ensureIndexReady(finder)
   const r = await finder.fileSearch(args.query, { pageSize: args.limit ?? 20 })
-  if (!r.ok) return { ok: false, message: `搜索失败: ${String(r.error).slice(0, 200)}` }
+  if (!r.ok) return { ok: false, message: searchFailureMessage(r.error) }
   const pathFilter = args.path ? (p: string) => p.startsWith(args.path!) : () => true
   const memFilter = memoryHiddenFilter()
   const items = r.value.items
@@ -107,6 +153,8 @@ async function fileSearch(args: z.infer<typeof searchSchema>): Promise<Observati
 }
 
 async function fileGrep(args: z.infer<typeof grepSchema>): Promise<Observation> {
+  const pathError = pathMissingMessage(args.path ?? '')
+  if (pathError) return { ok: false, message: pathError }
   const finder = await getFinder()
   await ensureIndexReady(finder)
   const r = await finder.grep(args.query, {
@@ -118,7 +166,7 @@ async function fileGrep(args: z.infer<typeof grepSchema>): Promise<Observation> 
     maxMatchesPerFile: 20,
     timeBudgetMs: 8000,
   })
-  if (!r.ok) return { ok: false, message: `搜索失败: ${String(r.error).slice(0, 200)}` }
+  if (!r.ok) return { ok: false, message: searchFailureMessage(r.error) }
   const pathFilter = args.path ? (p: string) => p.startsWith(args.path!) : () => true
   const memFilter = memoryHiddenFilter()
   const items = r.value.items
@@ -135,14 +183,14 @@ export const FILE_SEARCH_TOOLS: ToolDef[] = [
   {
     name: 'file.search',
     description:
-      '在本地数据目录中按文件名/路径模糊搜索文件（sessions/agent/skills/workspace 等）。查文件在不在、路径是什么时用这个，比 find / 快。',
+      '在本地数据目录中按文件名/路径模糊搜索文件（sessions/agent/skills/workspace 等）。查文件在不在、路径是什么时用这个，比 find / 快。 / Fuzzy-search file names and paths inside the local data directory (sessions/agent/skills/workspace …). Use this to check whether a file exists or what its path is — faster than find.',
     schema: searchSchema,
     fn: (args) => fileSearch(args as z.infer<typeof searchSchema>),
   },
   {
     name: 'file.grep',
     description:
-      '在本地数据目录中搜索文件内容（纯文本或正则）。想确认某段内容出现在哪个文件时用这个，比 bash grep 快。',
+      '在本地数据目录中搜索文件内容（纯文本或正则）。想确认某段内容出现在哪个文件时用这个，比 bash grep 快。 / Search file contents inside the local data directory (plain text or regex). Use this to find which file a piece of text appears in — faster than bash grep.',
     schema: grepSchema,
     fn: (args) => fileGrep(args as z.infer<typeof grepSchema>),
   },

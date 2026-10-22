@@ -69,6 +69,7 @@
     "output.saving": "저장 중…",
     "output.download": "내보내기",
     "output.exporting": "내보내는 중…",
+    "output.exportCancel": "내보내기 취소",
     "output.exportDone": "내보냄",
     "output.exportHtml": "HTML 내보내기",
     "output.exportPdf": "PDF 내보내기",
