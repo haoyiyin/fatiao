@@ -412,6 +412,10 @@
     "workshop.helperMissingDev": "Chợ cần phiên bản ứng dụng đã cài đặt.",
     "composer.tooLong": "Tin nhắn quá dài (giới hạn 100.000 ký tự). Hãy chia nhỏ trước khi gửi.",
     "nav.tavern": "Quán rượu",
-    "workshop.freeNotice": "Chợ plugin và kỹ năng chỉ có ở bản chính thức; bản miễn phí chỉ có thể tải lên, không thể đăng ký."
+    "workshop.freeNotice": "Chợ plugin và kỹ năng chỉ có ở bản chính thức; bản miễn phí chỉ có thể tải lên, không thể đăng ký.",
+    "chat.warn.E_UPLOAD_WARN_DUPLICATE": "Tệp \"{name}\" đã được thêm trước đó — bỏ qua bản trùng",
+    "chat.warn.E_UPLOAD_WARN_EMPTY": "Tệp \"{name}\" rỗng (0 byte) nên không có thẻ xem trước",
+    "chat.warn.E_UPLOAD_WARN_RENAMED": "Tệp \"{from}\" không còn ký tự dùng được sau khi làm sạch, đã tải lên với tên \"{to}\"",
+    "chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES": "{count} tên tệp không dùng được và đã bị bỏ qua"
   }
 }

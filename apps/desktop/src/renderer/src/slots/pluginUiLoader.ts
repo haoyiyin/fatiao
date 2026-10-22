@@ -9,6 +9,7 @@ import * as antd from 'antd'
 import { evaluateClientHalf, PluginStyles, type EvaluatedHalf } from './evaluator'
 import { getCurrentLocale, registerLocaleStrings, resetLocaleOverlays, t, MESSAGE_KEYS } from '../i18n/i18n.ts'
 import { notePluginCrash, clearPluginCrash } from './pluginCrashRegistry'
+import { clearPluginLocaleTables, setPluginLocaleTables } from '../plugins/pluginLocaleText'
 import type { SlotCore } from './vendor/index.ts'
 
 export const PLUGIN_UI_RELOAD_EVENT = 'fatiao:plugin-ui-reload'
@@ -425,6 +426,19 @@ export async function reconcilePluginUi(core: SlotCore): Promise<void> {
 // targeted reset is possible without wiping the whole overlay.
 const registeredLocaleSlugs = new Set<string>()
 
+// The same fetch also feeds the plugin list / config page (pluginLocaleText):
+// those panels render the pack's own translated name/description for a locale
+// the pack declares, which the manifest's bilingual name/nameEn pair cannot
+// express. One IPC, two consumers — the panels never fetch locales themselves.
+function publishPluginLocaleTables(rows: { slug?: string; locales?: Record<string, Record<string, string>> }[]): void {
+  const tables: Record<string, Record<string, Record<string, string>>> = {}
+  for (const row of rows) {
+    if (!row?.slug || !row.locales) continue
+    tables[row.slug] = row.locales
+  }
+  setPluginLocaleTables(tables)
+}
+
 async function applyPluginLocales(): Promise<void> {
   const api = (window as unknown as Window).api
   if (typeof api?.pluginsListLocales !== 'function') return
@@ -437,7 +451,13 @@ async function applyPluginLocales(): Promise<void> {
         hostLocales?: Record<string, Record<string, string>>
       }[]
     }
-    if (!res?.ok || !Array.isArray(res.value)) return
+    if (!res?.ok || !Array.isArray(res.value)) {
+      // Same fail-open rule as the catch below: never leave the panels rendering
+      // copy from a previous fetch when this one came back unusable.
+      clearPluginLocaleTables()
+      return
+    }
+    publishPluginLocaleTables(res.value)
     resetLocaleOverlays()
     registeredLocaleSlugs.clear()
     for (const row of res.value) {
@@ -471,8 +491,11 @@ async function applyPluginLocales(): Promise<void> {
       }
     }
   } catch (err) {
-    // fail-open: locale overlay is cosmetic, never block plugin UI.
+    // fail-open: locale overlay is cosmetic, never block plugin UI. Drop the
+    // tables too so the panels fall back to the manifest pair instead of
+    // rendering stale copy from a previous fetch.
     console.error('[plugin-ui] pluginsListLocales sync failed', err)
+    clearPluginLocaleTables()
   }
 }
 

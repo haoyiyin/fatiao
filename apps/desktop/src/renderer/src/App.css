@@ -556,6 +556,16 @@ body,
 .ft-session-title {
   font-size: 13px;
   display: block;
+  /* Session titles are user content, so they must resolve their own base direction
+     instead of inheriting the UI's. Under an RTL locale this row measured
+     scrollWidth 153 > clientWidth 147 with computed direction:rtl and
+     unicode-bidi:normal, which ellipsizes a Latin title on its LEFT side and hides
+     its first characters. plaintext re-derives the paragraph direction from the
+     title's first strong character (dir="auto" on the node does the same at the
+     markup level), so an English title keeps its head and only loses its tail.
+     .ft-session-meta is deliberately untouched: its timestamp is localized and
+     must keep following the UI direction. */
+  unicode-bidi: plaintext;
   color: var(--ft-text) !important;
 }
 .ft-session-item.active .ft-session-title {
@@ -1479,6 +1489,21 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .ft-session-item .ft-session-delete.ant-btn {
   min-width: 28px;
   min-height: 28px;
+}
+/* A9: the sweep above missed the two controls that are plain <button>s rather than
+   antd buttons. Per-bubble Copy/Edit (.ft-bubble-action) measured 17x17 and the
+   assistant thinking expand/collapse toggle measured 39x16 — both far under the
+   28px floor and hard to hit on a trackpad. Grow the box and center the glyph
+   inside it; the glyph itself keeps its own size. The selectors are qualified by
+   their parent on purpose: both classes also match single-class rules further down
+   this file that re-declare padding, and a single-class selector here would lose
+   that tie on source order. */
+.ft-bubble-actions .ft-bubble-action,
+.ft-assistant-thinking .ft-assistant-thinking-toggle {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  justify-content: center;
 }
 /* A9: keyboard focus was invisible on the composer, the paperclip and Send
    (antd sets outline: none). :focus-visible keeps mouse clicks quiet.
@@ -3583,6 +3608,9 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   line-height: 20px;
   user-select: none;
   cursor: default;
+  /* Keeps the chip its own positioning context for its children. The remove glyph
+     anchors its own expanded hit area, so this is not what makes that area work. */
+  position: relative;
 }
 
 .ft-composer-ref-chip-x {
@@ -3596,6 +3624,19 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   line-height: 1;
   color: var(--ft-text-muted, #888);
   cursor: pointer;
+  /* The expanded hit area below is positioned against THIS box. Without it the
+     nearest positioned ancestor is the chip, so inset:-7px would grow the whole
+     chip instead of the glyph and make the chip label itself delete the chip. */
+  position: relative;
+}
+/* A9: the remove glyph measures 14x14, under the 28px hit-target floor, but it sits
+   inside a 20px-tall chip in an 88px composer — growing the visible box to 28px
+   would turn every chip into a 28px pill. Extend only the pointer target with a
+   transparent overlay so the glyph and the chip keep their pixel size. */
+.ft-composer-ref-chip-x::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
 }
 
 .ft-composer-ref-chip-x:hover {

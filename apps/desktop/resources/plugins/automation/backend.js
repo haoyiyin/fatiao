@@ -571,7 +571,7 @@ async function upsertJobOp(input) {
   const v = normalizeUpsertJobInput(input)
   const kind = v.kind === 'agent' ? 'agent' : 'plugin'
   if (kind === 'agent') {
-    if (typeof v.goal !== 'string' || !v.goal.trim()) throw new Error('agent 任务需要 goal')
+    if (typeof v.goal !== 'string' || !v.goal.trim()) throw new Error('agent jobs need a goal; agent 任务需要 goal')
   } else {
     if (typeof v.toolName !== 'string' || !v.toolName) throw new Error('plugin 任务需要 toolName')
     const fullName = 'plugin.' + ownSlug() + '.' + v.toolName
@@ -946,7 +946,11 @@ async function jobToolCreate(args) {
   if (!goal) {
     return {
       ok: false,
-      message: 'create 需要 goal（非空的任务描述，≤8000 字符）：写清要做什么、产出什么，定时任务无人值守运行。',
+      // Agent-facing: the model echoes this back to the user, and packs have no
+      // locale plumbing, so both languages ship in one string (MAC-B-automation-03).
+      message:
+        'create needs a goal (a non-empty task description, ≤8000 chars): say what to do and what to produce — scheduled jobs run unattended. ' +
+        'create 需要 goal（非空的任务描述，≤8000 字符）：写清要做什么、产出什么，定时任务无人值守运行。',
     }
   }
   if (goal.length > MAX_GOAL_CHARS) {

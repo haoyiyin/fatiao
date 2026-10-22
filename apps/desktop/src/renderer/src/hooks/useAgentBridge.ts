@@ -2,6 +2,16 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { mergeMessageAnnotation, pickAnnotationTarget, sanitizeAnnotationList, type MessageAnnotation } from '@fatiao/shared'
 import { kbAnnotationFrom } from '../chat/messageAnnotations'
 import {
+  addOptimistic,
+  createOptimisticQueue,
+  dropOptimistic,
+  dropSessionOptimistic,
+  gcOptimistic,
+  isOptimisticId,
+  mergeQueueView,
+  reconcileOptimistic,
+} from '../chat/optimisticQueue'
+import {
   RECONCILE_INTERVAL_MS,
   RECONCILE_MAX_TICKS,
   shouldClearRunning,
@@ -12,6 +22,7 @@ import { dropCachedPage } from '../state/storage'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { AppLocale, MessageKey } from '../i18n/i18n'
+import { transientErrorText } from '../chat/errorRetry'
 import type { AgentEvent, SubagentAgentView } from '../../../main/agent/types'
 import {
   getKbIds,
@@ -89,6 +100,14 @@ function friendlyAgentError(locale: AppLocale, event: { message?: string; fatiao
   if (code && ERR_KEYS.has(code)) {
     return t(locale, `chat.err.${code}` as MessageKey)
   }
+  // A transient network failure whose code is missing or unknown must still
+  // render localized copy: the raw upstream string measured in this row was
+  // `TypeError: fetch failed` followed by a stack, which tells the user nothing
+  // and cannot be translated. chat/errorRetry.ts owns that decision; it returns
+  // null for a message that is already a friendly sentence (main's own copy),
+  // so the pass-through below still covers every non-transient failure.
+  const transient = transientErrorText(locale, event, t)
+  if (transient) return transient
   // Prefer already-friendly main message; never show empty
   const msg = event.message?.trim()
   if (msg) return msg
@@ -1119,6 +1138,16 @@ export function useAgentBridge() {
   // 'queue_update' events (steering + followUp). The renderer never holds the
   // queue body — main is the source of truth and drains it.
   const queueMirrorRef = useRef(new Map<string, { steering: string[]; followUp: string[] }>())
+  /**
+   * Rows for sends that main has accepted but whose `queue_update` snapshot has
+   * not arrived yet. Measured defect: Enter during a run cleared the composer at
+   * once, yet the queue strip stayed empty for three to four seconds because the
+   * mirror is the only other source, so the user had no acknowledgement. Written
+   * at exactly one place (the busy branch of runOne) and retired by the same
+   * snapshot that the mirror itself applies, so the strip never shows a row main
+   * does not own for longer than one snapshot.
+   */
+  const optimisticQueueRef = useRef(createOptimisticQueue())
   /** Cancellation observed while successful promote still awaits user_message. */
   const abortedPromoteRef = useRef(new Set<string>())
   /** Stable id for one mirror occurrence. Queue has no native occurrence id, so
@@ -1134,8 +1163,20 @@ export function useAgentBridge() {
   const [queueVersion, setQueueVersion] = useState(0)
   const bumpQueue = () => setQueueVersion((t) => t + 1)
   const applyQueueUpdate = (sid: string, steering: string[], followUp: string[]): void => {
+    // Retire optimistic rows first: the arriving snapshot is the authoritative
+    // statement of what main holds, and reconciliation is count-aware by text so
+    // two identical sends give up one row per queued occurrence rather than both
+    // at the first snapshot.
+    reconcileOptimistic(optimisticQueueRef.current, sid, steering, followUp)
     queueMirrorRef.current.set(sid, { steering, followUp })
     bumpQueue()
+  }
+  /** Drop this session's optimistic rows: a terminal state means nothing can
+   * still be waiting for a first snapshot there. Rows the mirror already
+   * explained are gone, and any entry that survives a cancelled run comes back
+   * through the next `queue_update` exactly as before. */
+  const retireSessionOptimistic = (sid: string): void => {
+    if (dropSessionOptimistic(optimisticQueueRef.current, sid)) bumpQueue()
   }
   const mirrorEntryById = (
     sid: string,
@@ -1247,6 +1288,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         queueGc = true
       }
     }
+    // Same rule for optimistic rows: a deleted session must not keep a
+    // renderer-side list alive, because no snapshot will ever arrive to retire it.
+    if (gcOptimistic(optimisticQueueRef.current, ids) > 0) queueGc = true
     if (queueGc) bumpQueue()
     if (changed) setTodoTick((t) => t + 1)
     if (subChanged) setSubagentTick((t) => t + 1)
@@ -1571,6 +1615,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           terminalSyncRef.current.delete(event.sessionId)
           cancelIntentRef.current.delete(event.sessionId)
           terminalLiveRef.current.add(event.sessionId)
+          retireSessionOptimistic(event.sessionId)
           const ap1 = askUserBySessionRef.current.get(event.sessionId)
           if (ap1 && ap1.runId === event.runId) {
             askUserBySessionRef.current.delete(event.sessionId)
@@ -1621,6 +1666,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         sealedRunRef.current.add(runKey)
         cancelIntentRef.current.delete(mapped.sessionId)
         terminalLiveRef.current.add(mapped.sessionId)
+        retireSessionOptimistic(mapped.sessionId)
         if (liveRunRef.current.get(event.sessionId) === event.runId) {
           liveRunRef.current.delete(event.sessionId)
         }
@@ -1757,6 +1803,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           }
           if (runId) liveRunRef.current.set(sid, runId)
         } else if (status === 'done' || status === 'error' || status === 'cancelled') {
+          // Reattach saw a terminal status while the session is idle: any
+          // renderer-side row still waiting for a snapshot is stale by definition.
+          retireSessionOptimistic(sid)
           if (status === 'cancelled') abortedPromoteRef.current.add(sid)
           if (!kickoffRef.current.has(sid)) {
             dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
@@ -2304,6 +2353,14 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     // (instant bubble for a queued message) is the bug we are fixing here.
     const sess0 = storeRef.current.sessions.find((s) => s.id === sid)
     const busy = (sess0?.running ?? false) || kickoffRef.current.has(sid)
+    /** The row this call added, so a rejection can remove exactly it. */
+    let optimisticEntry: ReturnType<typeof addOptimistic> = undefined
+    /** Drop this call's optimistic row, if any. Safe to call more than once. */
+    const retireOptimistic = (): void => {
+      if (!optimisticEntry) return
+      if (dropOptimistic(optimisticQueueRef.current, sid, optimisticEntry.id)) bumpQueue()
+      optimisticEntry = undefined
+    }
     // Host composer KB selection → a canonical knowledge annotation (the first
     // producer of the generic message-annotation channel).
     const sendKbAnnotation = kbAnnotationFrom(knowledgeBases)
@@ -2338,6 +2395,14 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           ...(sendKbAnnotation ? { annotations: [sendKbAnnotation] } : {}),
         },
       })
+    } else {
+      // Optimistic queue row: the busy split above shows NOTHING for this send
+      // until main's `queue_update` snapshot arrives, and that gap was measured
+      // at three to four seconds of a silently empty strip. This is the single
+      // push site (ChatComposer stays untouched); a rejected send removes exactly
+      // this row again below, so no ghost survives a failure.
+      optimisticEntry = addOptimistic(optimisticQueueRef.current, sid, text)
+      if (optimisticEntry) bumpQueue()
     }
 
     // Clear followUps on all assistant messages in this session (new turn started)
@@ -2424,6 +2489,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           })
           kickoffRef.current.delete(sid)
           dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+          retireOptimistic()
           return false
         }
       }
@@ -2443,6 +2509,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         })
         kickoffRef.current.delete(sid)
         dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+        retireOptimistic()
         return false
       }
     }
@@ -2502,6 +2569,12 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       const res = await runPromise
       const stale = runGenRef.current.get(sid) !== runGen
       if (res && res.ok === false) runFailed = true
+      if (res && res.ok === false) {
+        // Queue full / rejected: the goal never entered the run and never entered
+        // the native queue, so the optimistic row this call placed is a ghost and
+        // must go now — main will never send the snapshot that would retire it.
+        retireOptimistic()
+      }
       if (stale) return cancelledGenRef.current.get(sid) === runGen || !runFailed
       if (res && res.ok === false) {
         // Queue full / rejected: the goal never entered the run and never entered
@@ -2539,6 +2612,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       }
     } catch (err) {
       runFailed = true
+      // IPC threw: main never acknowledged the goal, so no snapshot will arrive
+      // to retire the optimistic row this call placed.
+      retireOptimistic()
       if (runGenRef.current.get(sid) !== runGen) return cancelledGenRef.current.get(sid) === runGen || !runFailed
       if (cancelIntentRef.current.has(sid)) {
         if (!terminalLiveRef.current.has(sid)) {
@@ -2574,6 +2650,11 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         liveRunRef.current.delete(sid)
         void syncSessionBusy(sid, dispatch, localBusy(sid))
       }
+      // A row still unreconciled here means main accepted the goal (accepted
+      // sends are exactly the ones that keep runFailed false) and the snapshot is
+      // merely in flight, so it is deliberately NOT dropped: reconcileOptimistic
+      // retires it on arrival and the entry keeps the strip populated until then.
+      if (runFailed) retireOptimistic()
     }
     return cancelledGenRef.current.get(sid) === runGen || !runFailed
     } finally {
@@ -3021,6 +3102,13 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
   const cancelQueuedMessage = useCallback((id: string): void => {
     const sid = storeRef.current.activeSessionId
     if (!sid) return
+    // An optimistic row has no mirror entry and therefore no native call to make;
+    // dropping exactly this client id is the whole cancel. Without it the delete
+    // button on a just-added row did nothing until the snapshot arrived.
+    if (isOptimisticId(id)) {
+      if (dropOptimistic(optimisticQueueRef.current, sid, id)) bumpQueue()
+      return
+    }
     const entry = mirrorEntryById(sid, id)
     if (!entry) return
     void window.api.agentQueueRemove({
@@ -3114,8 +3202,11 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
 
   // Derive the display queue from the mirror (stable ids, no uuid jitter). Order:
   // steering first, then followUp — matches the pi-native queue snapshot order.
+  // Derive the display queue from the mirror (stable ids, no uuid jitter) and
+  // then append rows still waiting for their snapshot, so a send taken during a
+  // run is visible at once instead of three to four seconds later.
   const mirror = activeId ? queueMirrorRef.current.get(activeId) : undefined
-  const messageQueue: QueuedMessage[] = activeId && mirror
+  const mirrorRows: QueuedMessage[] = activeId && mirror
     ? hideReservedQueueItems(
         [
           ...mirror.steering.map((text, index) => ({ id: queueHash(activeId, text, 'steering', index), text, createdAt: 0 })),
@@ -3124,6 +3215,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         pendingPromoteRef.current.get(activeId),
       )
     : []
+  const messageQueue: QueuedMessage[] = mergeQueueView(mirrorRows, optimisticQueueRef.current, activeId)
 
   return {
     onSend,

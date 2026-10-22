@@ -326,13 +326,20 @@ interface MessageBubbleProps {
   sessionId?: string
   nestedTools?: Message[]
   showAvatar?: boolean
+  /**
+   * Optional retry affordance for a terminal-failure system row: the label to
+   * render and the callback that re-sends the last user message. MessageList
+   * withholds it while a run is in flight (and when there is nothing to resend),
+   * so the button can never submit a second goal into the same session.
+   */
+  retry?: { label: string; onRetry: () => void }
 }
 
 export function editWidthAtLeastBody(bodyWidth: number): number {
   return Math.max(320, bodyWidth)
 }
 
-export default function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId, nestedTools, showAvatar = true }: MessageBubbleProps): JSX.Element {
+export default function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId, nestedTools, showAvatar = true, retry }: MessageBubbleProps): JSX.Element {
   const { settings } = useSettings()
   const { store, dispatch } = useSession()
   const { message: msg } = App.useApp()
@@ -684,6 +691,32 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
             </>
           )
         })()}
+      </div>
+    )
+  }
+
+  // A transient failure is the row the user is staring at when the run dies, so
+  // that is where the retry belongs — no separate banner component. Only a
+  // role:'system' row can carry it, and only when the caller supplied a target
+  // (see MessageList: it withholds one while running or when the session has no
+  // user message left to resend).
+  //
+  // The button sits inside the shared .ft-bubble-actions row so it lines up with
+  // the copy / edit affordances, but deliberately does NOT carry .ft-bubble-action:
+  // that class is the 28x28 icon-only box the copy pencil uses, and it would
+  // squeeze a word label to nothing. A plain small antd Button keeps its own
+  // padding.
+  if (message.role === 'system' && retry) {
+    return (
+      <div className={roleClass(message.role)}>
+        {message.content}
+        <div className="ft-bubble-actions" style={{ marginTop: 6 }}>
+          {/* .ft-bubble-system is italic 12px muted; a control inside it must not
+              inherit that, or the label reads as part of the failure sentence. */}
+          <Button size="small" style={{ fontStyle: 'normal' }} onClick={() => retry.onRetry()}>
+            {retry.label}
+          </Button>
+        </div>
       </div>
     )
   }

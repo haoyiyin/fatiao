@@ -96,18 +96,49 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
               <div style={{ marginBottom: 8, fontWeight: 500 }}>
                 <GlobalOutlined /> {t(locale, 'settings.language')}
               </div>
-              <Select
-                value={settings.locale}
-                onChange={(v) => setLocale(v)}
-                listHeight={360}
-                style={{ width: 200 }}
-                options={listLocales()
-                  .filter((code) => ['zh', 'zh-hant', 'en', 'ja', 'ko', 'ru', 'vi', 'ar', 'es'].includes(code))
-                  .map((code) => ({
-                    value: code,
-                    label: localeDisplayName(code),
-                  }))}
-              />
+              {/* Single-source row. A Windows run recorded the language select's
+                  innerText as `Arabic|Arabic` while the select held exactly one
+                  `.ant-select-selection-item`; the second copy was rc-select's
+                  own `aria-live="polite"` span, which the component renders
+                  INSIDE `.ant-select` only while the control holds focus, so
+                  innerText joined both. Blanking the built-in label with
+                  labelRender and drawing the name once in a sibling label keeps
+                  every reading of this row at exactly one name in both states,
+                  and the label stays the control's accessible name. The select
+                  keeps its 200px width and fixed height, so the row does not
+                  move; only the text node that carries the name changed. */}
+              <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+                <Select
+                  id="ft-settings-locale"
+                  value={settings.locale}
+                  onChange={(v) => setLocale(v)}
+                  listHeight={360}
+                  style={{ width: 200 }}
+                  labelRender={() => ''}
+                  options={listLocales()
+                    .filter((code) => ['zh', 'zh-hant', 'en', 'ja', 'ko', 'ru', 'vi', 'ar', 'es'].includes(code))
+                    .map((code) => ({
+                      value: code,
+                      label: localeDisplayName(code),
+                    }))}
+                />
+                <label
+                  htmlFor="ft-settings-locale"
+                  style={{
+                    position: 'absolute',
+                    insetInlineStart: 11,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    pointerEvents: 'none',
+                    maxWidth: 160,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {localeDisplayName(settings.locale)}
+                </label>
+              </div>
             </div>
 
             <div style={{ marginBottom: 24 }}>

@@ -1,5 +1,10 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { pickLocalizedText } from '../i18n/localizedText'
+import {
+  getPluginLocaleVersion,
+  hydratePluginCopy,
+  subscribePluginLocaleTables,
+} from './pluginLocaleText'
 import { Button, Empty, Input, InputNumber, Select, Space, Switch, Typography, App } from 'antd'
 import { ArrowLeftOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
@@ -203,6 +208,16 @@ export default function PluginConfigPage({
   }
 
   const slug = detail?.slug
+  // Pack-declared copy for a locale the pack itself translates (ja/ko/ru/vi/ar/
+  // es/zh-hant). The tables come from the plugin UI loader's existing
+  // plugins:listLocales fetch, which may resolve after this page mounted.
+  useSyncExternalStore(subscribePluginLocaleTables, getPluginLocaleVersion)
+  // Pack-declared header copy: a pack that translates its own name in
+  // <pack>/locales.json (agents ships "nav.title": "エージェント" for ja) supplies
+  // both language slots here, so the pickLocalizedText calls below return the
+  // pack string rather than the manifest's English name. A pack with no table
+  // for this locale leaves the detail object untouched — today's behaviour.
+  const shown = detail ? hydratePluginCopy(detail, locale) : detail
   const hasConfigSeat = !!slug && configSeats.some((e) => e.id === slug)
   const hasManifestPins = !!slug && Object.keys(chrome.defaults[slug] ?? {}).length > 0
 
@@ -219,7 +234,7 @@ export default function PluginConfigPage({
             title={t(locale, 'plugins.configBack')}
           />
           <Text strong style={{ fontSize: 14, color: 'var(--ft-text-title)' }}>
-            {pickLocalizedText(locale, detail?.name, detail?.nameEn) ||
+            {pickLocalizedText(locale, shown?.name, shown?.nameEn) ||
               t(locale, 'plugins.configTitle')}
           </Text>
         </Space>
@@ -234,9 +249,9 @@ export default function PluginConfigPage({
           <Empty description={t(locale, 'plugins.configLoadError')} style={{ marginTop: 40 }} />
         ) : detail && detail.options.length === 0 && !hasConfigSeat && !hasManifestPins && !loading ? (
           <Space direction="vertical" size={12} style={{ width: '100%' }}>
-            {pickLocalizedText(locale, detail.description, detail.descriptionEn) ? (
+            {pickLocalizedText(locale, shown?.description, shown?.descriptionEn) ? (
               <Text type="secondary">
-                {pickLocalizedText(locale, detail.description, detail.descriptionEn)}
+                {pickLocalizedText(locale, shown?.description, shown?.descriptionEn)}
               </Text>
             ) : null}
             <Empty description={t(locale, 'plugins.configEmpty')} style={{ marginTop: 8 }} />
@@ -244,9 +259,9 @@ export default function PluginConfigPage({
         ) : (
           <>
             <Space direction="vertical" size={16} style={{ width: '100%' }}>
-            {detail && pickLocalizedText(locale, detail.description, detail.descriptionEn) ? (
+            {shown && pickLocalizedText(locale, shown.description, shown.descriptionEn) ? (
               <Text type="secondary">
-                {pickLocalizedText(locale, detail.description, detail.descriptionEn)}
+                {pickLocalizedText(locale, shown.description, shown.descriptionEn)}
               </Text>
             ) : null}
             {slug && Object.keys(chrome.defaults[slug] ?? {}).length > 0 ? (

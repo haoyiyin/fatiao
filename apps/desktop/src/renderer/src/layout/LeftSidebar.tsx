@@ -432,8 +432,17 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
                         onBlur={() => commitRename(s.id, renameDraft)}
                       />
                     ) : (
+                      // Session titles are user data, not UI chrome: under an RTL locale the row
+                      // inherits direction:rtl and, with unicode-bidi:normal, a long LTR title
+                      // ellipsizes at its left edge, so its first characters disappear (measured
+                      // on ar: scrollWidth 153 > clientWidth 147 with computed direction:rtl,
+                      // "Write a 600 word essay a" rendered as "...ite a 600 word essay a").
+                      // dir="auto" lets each title pick its own base direction from its first
+                      // strong character, so Arabic titles stay right-aligned and Latin titles
+                      // keep their head and lose only the tail.
                       <Text
                         ellipsis
+                        dir="auto"
                         className="ft-session-title"
                         title={t(locale, 'nav.session.rename')}
                         onDoubleClick={(e) => {

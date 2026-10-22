@@ -197,6 +197,10 @@ export type MessageKey =
   | 'chat.err.E_UPLOAD_OVERSIZE'
   | 'chat.err.E_UPLOAD_RESERVED_NAME'
   | 'chat.err.E_UPLOAD_FAILED'
+  | 'chat.warn.E_UPLOAD_WARN_DUPLICATE'
+  | 'chat.warn.E_UPLOAD_WARN_EMPTY'
+  | 'chat.warn.E_UPLOAD_WARN_RENAMED'
+  | 'chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES'
   | 'toolRow.command'
   | 'toolRow.preview'
   | 'toolRow.promptType'
@@ -638,6 +642,12 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_UPLOAD_OVERSIZE': '文件「{name}」超过 {limit} 大小限制，无法上传。',
   'chat.err.E_UPLOAD_RESERVED_NAME': '文件「{name}」是 Windows 保留名称，无法上传。',
   'chat.err.E_UPLOAD_FAILED': '文件上传失败：{reason}',
+  // 上传「警告」通道（非致命）：main 发 {码 + vars} 信封，渲染层按码取本表。
+  // zh 文案与 uploadWarning() 里的 message 逐字节一致，作为兜底必须保持同步。
+  'chat.warn.E_UPLOAD_WARN_DUPLICATE': '“{name}” 已添加，已跳过重复文件',
+  'chat.warn.E_UPLOAD_WARN_EMPTY': '“{name}” 是空文件（0 字节），无法生成预览卡片',
+  'chat.warn.E_UPLOAD_WARN_RENAMED': '“{from}” 的文件名清洗后为空，已改名为“{to}”上传',
+  'chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES': '{count} 个文件名不可用，已跳过',
   'toolRow.command': '命令',
   'toolRow.preview': '预览',
   'toolRow.promptType': '提示词类型',
@@ -1068,6 +1078,11 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_UPLOAD_OVERSIZE': 'File "{name}" exceeds the {limit} size limit and cannot be uploaded.',
   'chat.err.E_UPLOAD_RESERVED_NAME': 'File "{name}" is a reserved name on Windows and cannot be uploaded.',
   'chat.err.E_UPLOAD_FAILED': 'File upload failed: {reason}',
+  'chat.warn.E_UPLOAD_WARN_DUPLICATE': 'File "{name}" was already added — duplicate skipped',
+  'chat.warn.E_UPLOAD_WARN_EMPTY': 'File "{name}" is empty (0 bytes) so it has no preview card',
+  'chat.warn.E_UPLOAD_WARN_RENAMED':
+    'File "{from}" had no usable characters after cleaning, uploaded as "{to}"',
+  'chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES': '{count} file name(s) were unusable and were skipped',
   'toolRow.command': 'Command',
   'toolRow.preview': 'Preview',
   'toolRow.promptType': 'Prompt type',
@@ -1370,16 +1385,133 @@ export function registerLocaleStrings(locale: string, entries: Record<string, st
   bumpLocales()
 }
 
-const LOCALE_DISPLAY_NAMES: Record<string, { zh: string; en: string }> = {
-  zh: { zh: '中文', en: 'Chinese (Simplified)' },
-  'zh-hant': { zh: '中文（繁體）', en: 'Chinese (Traditional)' },
-  en: { zh: 'English', en: 'English' },
-  ja: { zh: '日本語', en: 'Japanese' },
-  ko: { zh: '한국어', en: 'Korean' },
-  ru: { zh: 'Русский', en: 'Russian' },
-  vi: { zh: 'Tiếng Việt', en: 'Vietnamese' },
-  ar: { zh: 'العربية', en: 'Arabic' },
-  es: { zh: 'Español', en: 'Spanish' },
+// Display name of every shipped UI language, keyed by the language being NAMED,
+// with one name per UI locale. The old table held only a `zh` and an `en` cell and
+// `localeDisplayName()` picked `zh` for a zh UI and `en` for EVERYTHING else, so a
+// ja/ko/ru/vi/es/ar/zh-hant UI listed every language in English (MAC-A8-02
+// measured "Chinese (Simplified) / English / Japanese" on the ar UI).
+//
+// The `zh` column deliberately keeps SELF-names (中文, 日本語, Русский, العربية …)
+// rather than translated ones: a language picker is how users find their own
+// language, and the zh column is what a zh UI has always shown — keeping it also
+// keeps `localeDisplayName('ja') === '日本語'` under the default zh locale, which
+// i18n.selfcheck pins. Every other column is a real translation of the name.
+const LOCALE_DISPLAY_NAMES: Record<string, Record<string, string>> = {
+  zh: {
+    zh: '中文',
+    'zh-hant': '中文（繁體）',
+    en: 'English',
+    ja: '日本語',
+    ko: '한국어',
+    ru: 'Русский',
+    vi: 'Tiếng Việt',
+    ar: 'العربية',
+    es: 'Español',
+  },
+  'zh-hant': {
+    zh: '中文（簡體）',
+    'zh-hant': '中文（繁體）',
+    en: 'English',
+    ja: '日文',
+    ko: '韓文',
+    ru: '俄文',
+    vi: '越南文',
+    ar: '阿拉伯文',
+    es: '西班牙文',
+  },
+  en: {
+    zh: 'Chinese (Simplified)',
+    'zh-hant': 'Chinese (Traditional)',
+    en: 'English',
+    ja: 'Japanese',
+    ko: 'Korean',
+    ru: 'Russian',
+    vi: 'Vietnamese',
+    ar: 'Arabic',
+    es: 'Spanish',
+  },
+  ja: {
+    zh: '中国語（簡体字）',
+    'zh-hant': '中国語（繁体字）',
+    en: '英語',
+    ja: '日本語',
+    ko: '韓国語',
+    ru: 'ロシア語',
+    vi: 'ベトナム語',
+    ar: 'アラビア語',
+    es: 'スペイン語',
+  },
+  ko: {
+    zh: '중국어(간체)',
+    'zh-hant': '중국어(번체)',
+    en: '영어',
+    ja: '일본어',
+    ko: '한국어',
+    ru: '러시아어',
+    vi: '베트남어',
+    ar: '아랍어',
+    es: '스페인어',
+  },
+  ru: {
+    zh: 'Китайский (упрощённый)',
+    'zh-hant': 'Китайский (традиционный)',
+    en: 'Английский',
+    ja: 'Японский',
+    ko: 'Корейский',
+    ru: 'Русский',
+    vi: 'Вьетнамский',
+    ar: 'Арабский',
+    es: 'Испанский',
+  },
+  vi: {
+    zh: 'Tiếng Trung (Giản thể)',
+    'zh-hant': 'Tiếng Trung (Phồn thể)',
+    en: 'Tiếng Anh',
+    ja: 'Tiếng Nhật',
+    ko: 'Tiếng Hàn',
+    ru: 'Tiếng Nga',
+    vi: 'Tiếng Việt',
+    ar: 'Tiếng Ả Rập',
+    es: 'Tiếng Tây Ban Nha',
+  },
+  ar: {
+    zh: 'الصينية (المبسطة)',
+    'zh-hant': 'الصينية (التقليدية)',
+    en: 'الإنجليزية',
+    ja: 'اليابانية',
+    ko: 'الكورية',
+    ru: 'الروسية',
+    vi: 'الفيتنامية',
+    ar: 'العربية',
+    es: 'الإسبانية',
+  },
+  es: {
+    zh: 'Chino (simplificado)',
+    'zh-hant': 'Chino (tradicional)',
+    en: 'Inglés',
+    ja: 'Japonés',
+    ko: 'Coreano',
+    ru: 'Ruso',
+    vi: 'Vietnamita',
+    ar: 'Árabe',
+    es: 'Español',
+  },
+}
+
+/**
+ * Name column for a live UI locale: exact code first, then the tag family. The
+ * family step matters because the setting stores tags like `zh-TW` / `ja-JP`, and
+ * a bare `startsWith('zh')` test would show a Traditional UI the Simplified names.
+ */
+function displayNamesFor(current: string): Record<string, string> | undefined {
+  const c = String(current || '').trim().toLowerCase()
+  if (LOCALE_DISPLAY_NAMES[c]) return LOCALE_DISPLAY_NAMES[c]
+  if (c === 'zh' || c.startsWith('zh-')) {
+    return /(^|-)hant(-|$)|^zh-(tw|hk|mo)(-|$)/.test(c)
+      ? LOCALE_DISPLAY_NAMES['zh-hant']
+      : LOCALE_DISPLAY_NAMES.zh
+  }
+  return LOCALE_DISPLAY_NAMES[c.split('-')[0]]
 }
 
 export function localeDisplayName(code: string): string {
@@ -1390,7 +1522,7 @@ export function localeDisplayName(code: string): string {
     const o = overlay.get(code)?.get('settings.langZh')
     return typeof o === 'string' && o ? o : code
   }
-  return getCurrentLocale().startsWith('zh') ? names.zh : names.en
+  return displayNamesFor(getCurrentLocale())?.[code] ?? names.en ?? code
 }
 
 export function resetLocaleOverlays(locales?: string[]): void {

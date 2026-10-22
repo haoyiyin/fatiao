@@ -1465,6 +1465,114 @@ async function resolveTarget(args) {
   return { pid: null, window_id: null, error: lwError }
 }
 
+// ── Pointer bounds guard ──────────────────────────────────────────────────
+// move/drag used to forward whatever x/y the model produced straight to the
+// driver. An out-of-box point is not rejected by the driver — it simply never
+// answers, so the tool loop sat on the transport timeout and the user saw the
+// raw error `mcp timeout: tools/call` about 30 s later (measured on macOS with
+// `{x:-99999,y:-99999}` while a screenshot of the same box returned
+// 2880x1800 in 0.4 s). Refusing the point against the real display box BEFORE
+// the call turns that hang into an immediate, actionable message.
+//
+// The box is learned from any driver read that already reports dimensions
+// (screenshot / tree / som) and is cached for the rest of the session, so the
+// common screenshot-then-move flow costs no extra round trip.
+const COORD_CEILING = 32767
+let _displayBounds = null
+
+// The driver reports the captured surface size under a couple of names
+// depending on the tool; accept every spelling it is known to use.
+function boundsFromState(res) {
+  const sc = res && res.structuredContent ? res.structuredContent : {}
+  const w = sc.screenshot_width ?? sc.screen_width ?? null
+  const h = sc.screenshot_height ?? sc.screen_height ?? null
+  return typeof w === 'number' && w > 0 && typeof h === 'number' && h > 0 ? { w, h } : null
+}
+
+function rememberBounds(sc) {
+  const b = boundsFromState(sc ? { structuredContent: sc } : null)
+  if (b) _displayBounds = b
+  return b
+}
+
+// Resolve the display box. Cached after the first successful read; otherwise
+// one short round trip. A failed read is not fatal — the caller degrades to the
+// coordinate ceiling rather than blocking the turn.
+async function resolveDisplayBounds() {
+  if (_displayBounds) return _displayBounds
+  try {
+    const res = await mcpCallTool('get_desktop_state', {}, 6000)
+    const b = boundsFromState(res)
+    if (b) _displayBounds = b
+    return b
+  } catch {
+    return null
+  }
+}
+
+// `label` names the endpoint for drag ('from' / 'to') and is empty for a
+// single-point move, so a move reads exactly `x must be within 0..W, y within
+// 0..H` while a drag says which endpoint was wrong.
+function boundsMessage(kind, p, w, h) {
+  const where = p.label ? p.label + ': ' : ''
+  return kind + ' rejected: ' + where + 'x must be within 0..' + w + ', y within 0..' + h + ' (got ' + p.x + ', ' + p.y + ')'
+}
+
+// Pure rejection for points that cannot be valid on ANY display. Runs before
+// any I/O so an obviously impossible coordinate is refused in well under a
+// millisecond even on the very first call of a session.
+function rejectImpossiblePoint(kind, p) {
+  const { x, y } = p
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    return { ok: false, message: kind + ' requires finite numbers for x/y (got ' + String(x) + ', ' + String(y) + ')' }
+  }
+  if (x < 0 || x >= COORD_CEILING || y < 0 || y >= COORD_CEILING) {
+    return { ok: false, message: boundsMessage(kind, p, COORD_CEILING, COORD_CEILING) + ' — read action=screenshot to learn the real display size.' }
+  }
+  return null
+}
+
+// Reject a point outside the display box. `bounds` may be null (driver never
+// reported a size) — the ceiling verdict above is then the final answer.
+function rejectOutsideBounds(kind, p, bounds) {
+  if (!bounds) return null
+  const { x, y } = p
+  if (x < 0 || x >= bounds.w || y < 0 || y >= bounds.h) return { ok: false, message: boundsMessage(kind, p, bounds.w, bounds.h) }
+  return null
+}
+
+// Full guard for a pointer action. `points` is a list of {label, x, y} so drag
+// can check both endpoints and name the offending one.
+//
+// Order matters. With the box already cached (the usual case — a screenshot
+// precedes most pointer work) the verdict is the REAL display box and still
+// costs no I/O. Before the box is known, the coordinate ceiling is applied
+// first: that keeps the very first call of a session fast and only spends the
+// one-time bounds read on points that are plausible enough to matter.
+async function guardPointerPoints(kind, points) {
+  for (const p of points) {
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return rejectImpossiblePoint(kind, p)
+  }
+  if (_displayBounds) {
+    for (const p of points) {
+      const bad = rejectOutsideBounds(kind, p, _displayBounds)
+      if (bad) return bad
+    }
+    return null
+  }
+  for (const p of points) {
+    const bad = rejectImpossiblePoint(kind, p)
+    if (bad) return bad
+  }
+  const bounds = await resolveDisplayBounds()
+  if (!bounds) return null
+  for (const p of points) {
+    const bad = rejectOutsideBounds(kind, p, bounds)
+    if (bad) return bad
+  }
+  return null
+}
+
 // Helpers for parsing result message
 function pickResultMessage(res) {
   if (!res) return ''
@@ -1614,8 +1722,11 @@ async function dispatcherInner(args) {
       if (!images.length) return { ok: false, message: 'screenshot: no image from driver' }
       const sc = res.structuredContent || {}
       const p = writeBase64Image(images[0].data, 'png', 'screen')
-      const w = sc.screenshot_width ?? sc.screen_width ?? null
-      const h = sc.screenshot_height ?? sc.screen_height ?? null
+      // Cache the display box for the pointer guard: the model almost always
+      // takes a screenshot before it moves or drags, so this read is free.
+      const b = rememberBounds(sc)
+      const w = sc.screenshot_width ?? sc.screen_width ?? (b ? b.w : null)
+      const h = sc.screenshot_height ?? sc.screen_height ?? (b ? b.h : null)
       return { ok: true, value: { path: p, width: w, height: h, source: 'desktop' } }
     }
 
@@ -1665,6 +1776,7 @@ async function dispatcherInner(args) {
         return { ok: false, message: texts.join('\n') || 'get_window_state failed' }
       }
       const sc = res.structuredContent || {}
+      rememberBounds(sc)
       const els = Array.isArray(sc.elements) ? sc.elements : []
       // Always cache the FULL snapshot: ax_click / ax_type / ax_subtree address
       // nodes by element_index even when this render is shallow.
@@ -1781,6 +1893,7 @@ async function dispatcherInner(args) {
       const { images } = extractContent(res)
       if (!images.length) return { ok: false, message: 'som: no image from driver' }
       const p = writeBase64Image(images[0].data, 'png', 'som')
+      rememberBounds(sc)
       return { ok: true, value: { path: p, width: sc.screenshot_width ?? null, height: sc.screenshot_height ?? null, count: els.length, elements: els } }
     }
 
@@ -2011,6 +2124,13 @@ async function dispatcherInner(args) {
       if (typeof x !== 'number' || typeof y !== 'number') return { ok: false, message: 'drag requires x/y' }
       const dx = typeof args.dx === 'number' ? args.dx : 0
       const dy = typeof args.dy === 'number' ? args.dy : 0
+      // Both endpoints are checked: a valid origin with an out-of-box target
+      // hangs the driver exactly like a bad origin would.
+      const dragBad = await guardPointerPoints('drag', [
+        { label: 'from', x, y },
+        { label: 'to', x: x + dx, y: y + dy },
+      ])
+      if (dragBad) return dragBad
       const t = await resolveTarget(args)
       if (t.error) return { ok: false, message: t.error }
       const cuaArgs = { from_x: x, from_y: y, to_x: x + dx, to_y: y + dy }
@@ -2029,6 +2149,8 @@ async function dispatcherInner(args) {
     if (action === 'move') {
       const x = args.x, y = args.y
       if (typeof x !== 'number' || typeof y !== 'number') return { ok: false, message: 'move requires x/y' }
+      const moveBad = await guardPointerPoints('move', [{ label: '', x, y }])
+      if (moveBad) return moveBad
       const res = await mcpCallTool('move_cursor', { x, y }, 15000)
       if (res?.isError) {
         const { texts } = extractContent(res)

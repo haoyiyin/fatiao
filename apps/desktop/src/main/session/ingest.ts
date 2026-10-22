@@ -8,11 +8,18 @@ import { ensureSessionDir } from './store'
 import {
   uploadFailure,
   formatUploadLimit,
+  uploadWarning,
   UPLOAD_ERR_OVERSIZE,
   UPLOAD_ERR_RESERVED_NAME,
   UPLOAD_ERR_FAILED,
+  UPLOAD_WARN_DUPLICATE,
+  UPLOAD_WARN_EMPTY,
+  UPLOAD_WARN_RENAMED,
+  UPLOAD_WARN_SKIPPED_NAMES,
   type UploadErrCode,
   type UploadErrVars,
+  type UploadWarning,
+  type UploadWarningEnvelope,
 } from './uploadErrorText'
 
 // Windows reserved device names — cannot be written to disk even with an extension.
@@ -58,19 +65,28 @@ function finishSegment(name: string, renamed: boolean): { name: string; renamed:
 
 export type UploadValue = { name: string; relPath: string; size: number; artifactId?: string }
 
-type Ok = { ok: true; value: unknown[]; warnings?: string[] }
+type Ok = { ok: true; value: unknown[]; warnings?: UploadWarning[] }
 type Err = { ok: false; message: string; fatiaoCode?: UploadErrCode; vars?: UploadErrVars }
 
-/** User-facing upload warnings (zh fallback, same renderer convention as uploadFailure). */
-export function emptyFileWarning(name: string): string {
-  return `“${name}” 是空文件（0 字节），无法生成预览卡片`
+/**
+ * User-facing upload warnings. Each carries a stable `fatiaoCode` + `vars` so the
+ * renderer can localize it via `chat.warn.<code>` — the same contract the failure
+ * path already had. The zh `message` stays the fallback (and byte-identical to the
+ * literals these replaced), because main has no UI locale.
+ */
+export function emptyFileWarning(name: string): UploadWarningEnvelope {
+  return uploadWarning(UPLOAD_WARN_EMPTY, { name })
 }
-export function skippedNamesWarning(count: number): string {
-  return `${count} 个文件名不可用，已跳过`
+export function skippedNamesWarning(count: number): UploadWarningEnvelope {
+  return uploadWarning(UPLOAD_WARN_SKIPPED_NAMES, { count })
 }
 /** A name that only had control characters left was written under a fallback stem. */
-export function renamedNameWarning(from: string, to: string): string {
-  return `“${from}” 的文件名清洗后为空，已改名为“${to}”上传`
+export function renamedNameWarning(from: string, to: string): UploadWarningEnvelope {
+  return uploadWarning(UPLOAD_WARN_RENAMED, { from, to })
+}
+/** Same file attached twice — deduplicated instead of written as `name_1`. */
+export function duplicateFileWarning(name: string): UploadWarningEnvelope {
+  return uploadWarning(UPLOAD_WARN_DUPLICATE, { name })
 }
 
 /**
@@ -148,7 +164,7 @@ export async function ingestSessionFiles(
     mkdirSync(uploadsDir, { recursive: true })
 
     const out: UploadValue[] = []
-    const warnings: string[] = []
+    const warnings: UploadWarning[] = []
     let skipped = 0
     for (const f of files) {
       const cleaned = sanitizeUploadName(f.name)
@@ -184,7 +200,7 @@ export async function ingestSessionFiles(
         try {
           const prev = readFileSync(samePath)
           if (prev.length === f.bytes.length && prev.equals(Buffer.from(f.bytes))) {
-            warnings.push(`“${name}” 已添加，已跳过重复文件`)
+            warnings.push(duplicateFileWarning(name))
             continue
           }
         } catch {

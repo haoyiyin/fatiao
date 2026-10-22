@@ -33,6 +33,7 @@ import {
   emptyFileWarning,
   renamedNameWarning,
   skippedNamesWarning,
+  duplicateFileWarning,
   type UploadValue,
 } from './session/ingest'
 import {
@@ -43,16 +44,20 @@ import {
   UPLOAD_ERR_OVERSIZE,
   UPLOAD_ERR_RESERVED_NAME,
   UPLOAD_ERR_FAILED,
+  type UploadWarning,
 } from './session/uploadErrorText'
 import { stripDisplayAttachmentSuffix } from './agent/attachmentContext'
 import { estimateContextTokens } from './agent/contextUsage'
 
 // ── Result types ──
-type Ok<T> = { ok: true; value: T; warnings?: string[] }
+// `warnings` is the upload composer's non-fatal channel: coded envelopes so the
+// renderer can localize them (see uploadErrorText.ts), with plain strings still
+// allowed for the artifact importer's degradation reasons.
+type Ok<T> = { ok: true; value: T; warnings?: UploadWarning[] }
 type Err = { ok: false; message: string; fatiaoCode?: string; vars?: Record<string, string | number> }
 type Result<T> = Ok<T> | Err
 
-function success<T>(value: T, warnings?: string[]): Ok<T> {
+function success<T>(value: T, warnings?: UploadWarning[]): Ok<T> {
   return { ok: true, value, ...(warnings && warnings.length ? { warnings } : {}) }
 }
 function failure(message: string, fatiaoCode?: string, vars?: Record<string, string | number>): Err {
@@ -134,9 +139,13 @@ export function mapAgentMessages(messages: unknown[]): TranscriptMessage[] {
       const thinking = Array.isArray(m.content) ? joinThinkingBlocks(contentArr) : undefined
       // Emit assistant row if it has visible text/thinking (avoid blank bubble when only toolCalls)
       const hasVisible = (text && text.trim().length > 0) || (thinking && thinking.length > 0)
-      // If assistant has no visible text/thinking but has toolCalls, skip empty bubble — tool rows carry the turn.
-      const hasToolCalls = Array.isArray(m.content) && (m.content as Record<string, unknown>[]).some((b) => b.type === 'toolCall')
-      if (hasVisible || !hasToolCalls) {
+      // If assistant has no visible text/thinking (tool-call-only, or a turn that died
+      // before any block arrived), skip the bubble — tool rows carry the turn.
+      // Emit ONLY when the turn has something to show. The old `|| !hasToolCalls`
+      // arm also emitted a content-less assistant row for a turn that died before
+      // any block arrived (stopReason 'error', content []), which rehydrated as a
+      // bare avatar + empty bubble with no explanation (MAC-C5-01).
+      if (hasVisible) {
         out.push({
           id,
           role: 'assistant',
@@ -550,7 +559,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const { cwdForUploads, uploadsDir } = resolveUploadsTarget(sessionId)
 
       const out: UploadValue[] = []
-      const warnings: string[] = []
+      const warnings: UploadWarning[] = []
       let skipped = 0
       const sourceMap = uploadedSources.get(sessionId) ?? new Map<string, UploadValue>()
       uploadedSources.set(sessionId, sourceMap)
@@ -561,7 +570,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         const sourceKey = `${basename(p)}\u0000${sourceSize}\u0000${sourcePath}`
         const existingSource = sourceMap.get(sourceKey)
         if (existingSource && existsSync(join(cwdForUploads, existingSource.relPath))) {
-          warnings.push(`“${basename(p)}” 已添加，已跳过重复文件`)
+          warnings.push(duplicateFileWarning(basename(p)))
           continue
         }
         const cleaned = sanitizeUploadName(basename(p))

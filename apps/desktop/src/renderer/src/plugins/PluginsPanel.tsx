@@ -1,5 +1,10 @@
 import { useState, useCallback, useEffect, useSyncExternalStore } from 'react'
 import { pickLocalizedText } from '../i18n/localizedText'
+import {
+  getPluginLocaleVersion,
+  hydratePluginCopy,
+  subscribePluginLocaleTables,
+} from './pluginLocaleText'
 import { Button, List, Empty, Typography, App, Popconfirm, Switch, Segmented, Tooltip, Tag } from 'antd'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
@@ -52,6 +57,12 @@ export default function PluginsPanel({
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [workshopRefreshKey, setWorkshopRefreshKey] = useState(0)
 
+  // Pack-declared copy (ja/ko/ru/vi/ar/es/zh-hant …) arrives from the same
+  // plugins:listLocales fetch the plugin UI loader already performs, which can
+  // land after this panel mounted — subscribe so a late table re-renders the
+  // rows instead of leaving them in the manifest's zh/en pair.
+  useSyncExternalStore(subscribePluginLocaleTables, getPluginLocaleVersion)
+
   // Apply the parent's jump target once per mount (parent remounts via key).
   useEffect(() => {
     if (initialSelectedId) setSelectedId(initialSelectedId)
@@ -71,6 +82,15 @@ export default function PluginsPanel({
     // name even while the UI is Chinese (and the other way round).
     (p) => [p.name, p.nameEn ?? '', p.description ?? '', p.descriptionEn ?? ''],
   )
+
+  // Rows rendered for this locale: a pack that translates its own name in
+  // <pack>/locales.json (ja/ko/ru/vi/ar/es/zh-hant — e.g. agents ships
+  // "nav.title": "エージェント" for ja) supplies both language slots here, so the
+  // existing pickLocalizedText call below returns the pack string instead of the
+  // manifest's English name. A pack with no table for this locale yields the row
+  // untouched, i.e. exactly today's zh-vs-en behaviour. The search index keeps
+  // reading the RAW rows so a plugin stays findable by its English name.
+  const displayedRows = pageItems.map((row) => hydratePluginCopy(row, locale))
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -227,7 +247,7 @@ export default function PluginsPanel({
               <>
                 <List
                   loading={loading}
-                  dataSource={pageItems}
+                  dataSource={displayedRows}
                   renderItem={(row) => (
                     <List.Item
                       style={{ cursor: 'pointer' }}

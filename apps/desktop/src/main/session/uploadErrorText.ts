@@ -60,6 +60,89 @@ export function uploadFailure(code: UploadErrCode, vars: UploadErrVars = {}): Up
   }
 }
 
+// ── Upload WARNINGS — the same envelope shape as the failures above ──
+// Why this exists: `warnings` reaches the composer as a toast, but unlike
+// `message`/`fatiaoCode` on the failure path it was a bare `string[]` holding
+// Chinese literals, so an English UI could not localize it (WIN-A6-01 /
+// MAC-A6-01: re-attaching the same file on an en UI printed
+// 「“notes.md” 已添加，已跳过重复文件」). Carrying a code + vars makes the
+// warning localizable through `chat.warn.<code>` exactly like `chat.err.<code>`.
+export const UPLOAD_WARN_DUPLICATE = 'E_UPLOAD_WARN_DUPLICATE'
+export const UPLOAD_WARN_EMPTY = 'E_UPLOAD_WARN_EMPTY'
+export const UPLOAD_WARN_RENAMED = 'E_UPLOAD_WARN_RENAMED'
+export const UPLOAD_WARN_SKIPPED_NAMES = 'E_UPLOAD_WARN_SKIPPED_NAMES'
+
+export type UploadWarnCode =
+  | typeof UPLOAD_WARN_DUPLICATE
+  | typeof UPLOAD_WARN_EMPTY
+  | typeof UPLOAD_WARN_RENAMED
+  | typeof UPLOAD_WARN_SKIPPED_NAMES
+
+export const UPLOAD_WARN_CODES: ReadonlySet<string> = new Set([
+  UPLOAD_WARN_DUPLICATE,
+  UPLOAD_WARN_EMPTY,
+  UPLOAD_WARN_RENAMED,
+  UPLOAD_WARN_SKIPPED_NAMES,
+])
+
+export interface UploadWarnVars {
+  name?: string
+  from?: string
+  to?: string
+  count?: number | string
+}
+
+export interface UploadWarningEnvelope {
+  message: string
+  fatiaoCode: UploadWarnCode
+  vars: UploadWarnVars
+}
+
+/**
+ * One entry on the upload result's `warnings` channel. The four coded warnings
+ * above are envelopes; the artifact importer's degradation reasons (over-limit
+ * fallback, unreadable Office file) travel as plain prefixed text because their
+ * codes live in `artifact/*` and several non-owned gates call `.includes()` on
+ * the raw string — `localizeUploadWarnings()` passes those through unchanged.
+ */
+export type UploadWarning = UploadWarningEnvelope | string
+
+/** zh `message` stays byte-identical to the literals this replaced (i18n parity). */
+export function uploadWarning(code: UploadWarnCode, vars: UploadWarnVars = {}): UploadWarningEnvelope {
+  switch (code) {
+    case UPLOAD_WARN_DUPLICATE: {
+      const name = vars.name ?? ''
+      return { message: `“${name}” 已添加，已跳过重复文件`, fatiaoCode: code, vars: { ...vars, name } }
+    }
+    case UPLOAD_WARN_EMPTY: {
+      const name = vars.name ?? ''
+      return {
+        message: `“${name}” 是空文件（0 字节），无法生成预览卡片`,
+        fatiaoCode: code,
+        vars: { ...vars, name },
+      }
+    }
+    case UPLOAD_WARN_RENAMED: {
+      const from = vars.from ?? ''
+      const to = vars.to ?? ''
+      return {
+        message: `“${from}” 的文件名清洗后为空，已改名为“${to}”上传`,
+        fatiaoCode: code,
+        vars: { ...vars, from, to },
+      }
+    }
+    case UPLOAD_WARN_SKIPPED_NAMES:
+    default: {
+      const count = vars.count ?? ''
+      return {
+        message: `${count} 个文件名不可用，已跳过`,
+        fatiaoCode: UPLOAD_WARN_SKIPPED_NAMES,
+        vars: { ...vars, count },
+      }
+    }
+  }
+}
+
 /** Main has no locale plumbing; derive from the OS locale the way tray.ts does. */
 export function resolveUploadLocale(appLocale: string | undefined | null): 'zh' | 'en' {
   return (appLocale ?? 'zh').toLowerCase().startsWith('zh') ? 'zh' : 'en'

@@ -470,7 +470,9 @@ async function searchKnowledge(_sessionId, args) {
     return { ok: false, message: '知识库索引不可用（数据目录未初始化）', fatiaoCode: E.KB_NOT_FOUND }
   }
   if (kbs.length === 0) {
-    return { ok: false, message: '还没有任何知识库', fatiaoCode: E.KB_NOT_FOUND }
+    // Agent-facing (the model echoes it back), and packs get no locale plumbing, so
+    // both languages ship in one string (MAC-B-knowledge-02).
+    return { ok: false, message: 'No knowledge bases yet. 还没有任何知识库', fatiaoCode: E.KB_NOT_FOUND }
   }
   const resolved = resolveAskKbIds(args.kbIds, kbs)
   if (!resolved.ok) return resolved
@@ -532,7 +534,9 @@ function kbSplitRefs(raw) {
 }
 async function kbNameHint() {
   const kbs = (await kbTryList()) ?? []
-  if (kbs.length === 0) return '还没有任何知识库（用 plugin.knowledge.kb action=create name=… 创建）'
+  // Bilingual in one string for the same reason as the duplicate-name message below.
+  if (kbs.length === 0)
+    return 'No knowledge bases yet (create one with plugin.knowledge.kb action=create name=…). 还没有任何知识库（用 plugin.knowledge.kb action=create name=… 创建）'
   return '可用：' + kbNameList(kbs)
 }
 async function kbResolveRef(ref) {
@@ -622,7 +626,14 @@ async function kbActionCreate(args) {
   const name = kbSanitizeName(kbFirstString(args, ['name', 'kb']))
   if (!name) return { ok: false, message: '需要 name（新知识库的名称）' }
   const existing = ((await kbTryList()) ?? []).find((kb) => kb.name === name)
-  if (existing) return { ok: false, message: `知识库 "${name}" 已存在（id ${existing.id}）` }
+  if (existing)
+    return {
+      ok: false,
+      // Agent-facing, model-echoed, and the pack has no locale plumbing — both
+      // languages in one string (MAC-B-knowledge-02: an en-US UI got 「知识库
+      // "QA KB" 已存在（id …）」).
+      message: `A knowledge base named "${name}" already exists (id ${existing.id}). 知识库 "${name}" 已存在（id ${existing.id}）`,
+    }
   const kb = await kbCreate(name)
   return {
     ok: true,
@@ -637,7 +648,11 @@ async function kbActionRename(args) {
   const name = kbSanitizeName(kbFirstString(args, ['name']))
   if (!name) return { ok: false, message: '需要 name（新名称）' }
   const clash = ((await kbTryList()) ?? []).find((kb) => kb.id !== target.kb.id && kb.name === name)
-  if (clash) return { ok: false, message: `已存在同名知识库 "${name}"（id ${clash.id}）` }
+  if (clash)
+    return {
+      ok: false,
+      message: `A knowledge base named "${name}" already exists (id ${clash.id}). 已存在同名知识库 "${name}"（id ${clash.id}）`,
+    }
   const renamed = await kbRename(target.kb.id, name)
   return { ok: true, kb: { id: renamed.id, name: renamed.name }, renamedFrom: target.kb.name }
 }

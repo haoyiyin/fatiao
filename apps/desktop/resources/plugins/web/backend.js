@@ -11,6 +11,8 @@
 // browser fallback) are inlined. Error codes mirror @fatiao/shared exactly.
 
 import * as dns from 'node:dns'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 // Host require port (S2b). Captured at register() time from bridge.require so
 // lib imports resolve from the HOST app root (packaged packs have no node_modules
@@ -37,6 +39,119 @@ const EMPTY_CONTENT_MESSAGE = '抓取成功但正文为空：可能是反爬拦�
 
 function contentIsEmpty(markdown) {
   return typeof markdown !== 'string' || markdown.replace(/[\s\u00a0\u200b]+/g, '') === ''
+}
+
+// ── Network-failure copy ──
+//
+// A dropped connection used to reach the tool result as the bare transport
+// string — measured: `fetch failed` (undici's wrapper, with the real reason in
+// `cause.code`), `terminated`, `net::ERR_INTERNET_DISCONNECTED`. The model then
+// reported that literal to the user, which names neither the host that failed nor
+// anything to act on. So the envelope below always carries the request host plus
+// the cause code, and the sentence itself lives in the pack's locales.json (the
+// host validates that file and the UI already reads it).
+//
+// The backend half of a pack is loaded in the Electron main process, where no
+// locale is injected into service args (see pluginRuntime/hostBridge), so the
+// pack resolves the UI locale the same way the host does: `<dataRoot>/ui-locale`
+// first, then FATIAO_UI_LOCALE, then zh. This mirrors agent-phone/i18n.js.
+
+let packCopyTable = null
+function packCopy() {
+  if (packCopyTable) return packCopyTable
+  try {
+    packCopyTable = JSON.parse(readFileSync(new URL('./locales.json', import.meta.url), 'utf-8'))
+  } catch {
+    // Unreadable catalogue must not take the whole pack down; the caller falls
+    // back to the key, which is never shown because lookup() is tried first.
+    packCopyTable = {}
+  }
+  return packCopyTable
+}
+
+/** Map any locale tag onto the two tables this pack ships (zh*, else en). */
+export function normalizePackLocale(locale) {
+  const s = String(locale ?? '').trim()
+  if (!s) return null
+  return /^zh/i.test(s) ? 'zh' : 'en'
+}
+
+/** The UI locale in force, resolved the way the host resolves it. */
+export function resolvePackLocale() {
+  const root = (process.env.FATIAO_DATA_ROOT || '').trim()
+  if (root) {
+    try {
+      const fromFile = readFileSync(join(root, 'ui-locale'), 'utf-8').trim()
+      if (fromFile) return normalizePackLocale(fromFile) ?? 'zh'
+    } catch {
+      /* file missing / unreadable → env → default */
+    }
+  }
+  return normalizePackLocale(process.env.FATIAO_UI_LOCALE) ?? 'zh'
+}
+
+/**
+ * One catalogue entry, with `{name}` placeholders substituted. Falls back to the
+ * zh table (both ship the key), then to the key itself.
+ */
+export function packCopyText(key, params, locale) {
+  const lang = normalizePackLocale(locale) ?? 'zh'
+  const table = packCopy()
+  let s = table[lang]?.[key] ?? table.zh?.[key] ?? table.en?.[key] ?? key
+  if (params) {
+    for (const name of Object.keys(params)) s = s.split('{' + name + '}').join(String(params[name]))
+  }
+  return s
+}
+
+/** Request host, for the failure sentence. Never throws. */
+export function requestHost(url) {
+  try {
+    const u = typeof url === 'string' ? new URL(url) : url
+    if (u && typeof u.host === 'string' && u.host) return u.host
+  } catch {
+    /* fall through */
+  }
+  return typeof url === 'string' && url ? url : 'unknown host'
+}
+
+/**
+ * The short token that names the cause: undici/net code, else the error name.
+ *
+ * undici wraps every connection error in `TypeError: fetch failed` and puts the
+ * real reason one level down in `cause.code` (measured: ECONNREFUSED, ENOTFOUND,
+ * UND_ERR_CONNECT_TIMEOUT), so `err.message` alone is always the least useful
+ * field. Only a short identifier is accepted — an arbitrary string here would
+ * smuggle raw upstream text back into the sentence.
+ */
+export function causeCodeOf(err) {
+  const pick = (v) => {
+    const s = typeof v === 'string' ? v.trim() : ''
+    return s && /^[A-Za-z0-9_.-]{1,40}$/.test(s) ? s : ''
+  }
+  const fromCause = pick(err?.cause?.code) || pick(err?.cause?.name)
+  if (fromCause) return fromCause
+  const fromErr = pick(err?.code) || pick(err?.name)
+  if (fromErr) return fromErr
+  return 'UNKNOWN'
+}
+
+/**
+ * The `{ok:false, message, fatiaoCode}` envelope body for a failed web.fetch.
+ *
+ * `kind` separates the two codes the caller already distinguishes: a request we
+ * aborted ourselves on our own timeout is E_FETCH_TIMEOUT, anything else that
+ * never got a response is E_FETCH_NETWORK. Both keep the host and cause code in
+ * the sentence so the model can tell the user which site failed and why.
+ */
+export function describeFetchFailure(err, url, { locale = resolvePackLocale(), kind = 'network' } = {}) {
+  const host = requestHost(url)
+  const code = causeCodeOf(err)
+  const timeout = kind === 'timeout'
+  return {
+    message: packCopyText(timeout ? 'fetchTimeout' : 'fetchFailed', { host, code }, locale),
+    fatiaoCode: timeout ? FatiaoErrorCode.FETCH_TIMEOUT : FatiaoErrorCode.FETCH_NETWORK,
+  }
 }
 
 export function classifyFetchBodyError(status, statusText, markdown, isChallenge = false) {
@@ -324,12 +439,11 @@ async function fetchWithRedirects(initialUrl, maxBytes, timeoutMs, signal, ua) {
       resp = await fetch(currentUrl.href, { signal: linkedSignal, redirect: 'manual', headers })
     } catch (err) {
       clearTimeout(timeout)
-      const msg = err instanceof Error ? err.message : String(err)
-      const code =
-        linkedSignal.aborted && !signal.aborted
-          ? FatiaoErrorCode.FETCH_TIMEOUT
-          : FatiaoErrorCode.FETCH_NETWORK
-      throw { message: msg, fatiaoCode: code }
+      // Our own timeout is the only case worth naming differently: everything
+      // else never got a response at all, and the envelope carries the host plus
+      // the cause code so the message is actionable instead of `fetch failed`.
+      const kind = linkedSignal.aborted && !signal.aborted ? 'timeout' : 'network'
+      throw describeFetchFailure(err, currentUrl.href, { kind })
     }
     clearTimeout(timeout)
 
@@ -434,7 +548,7 @@ async function fetchWithRetry(url, maxBytes, timeoutMs, signal) {
   }
   if (lastResult) return lastResult
   if (lastErr) throw lastErr
-  throw { message: 'Fetch failed', fatiaoCode: FatiaoErrorCode.FETCH_NETWORK }
+  throw describeFetchFailure(null, url.href, { kind: 'network' })
 }
 
 function looksBlocked(html, status) {
@@ -587,8 +701,10 @@ const webFetchFn = async (args) => {
       const e = err
       return { ok: false, message: e.message, fatiaoCode: e.fatiaoCode }
     }
-    const msg = err instanceof Error ? err.message : String(err)
-    return { ok: false, message: msg, fatiaoCode: FatiaoErrorCode.FETCH_NETWORK }
+    // Anything that escaped the layers above without a code is by definition a
+    // failure to talk to the host, so it gets the same host + cause sentence
+    // rather than a bare `err.message` (measured: `fetch failed`).
+    return { ok: false, ...describeFetchFailure(err, safe.url.href, { kind: 'network' }) }
   } finally {
     controller.abort()
   }
@@ -647,11 +763,8 @@ async function fetchHtml(url, ua) {
   try {
     resp = await fetch(url, { signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS), headers })
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    const code = err instanceof DOMException && err.name === 'TimeoutError'
-      ? FatiaoErrorCode.FETCH_TIMEOUT
-      : FatiaoErrorCode.FETCH_NETWORK
-    throw { message: msg, fatiaoCode: code }
+    const kind = err instanceof DOMException && err.name === 'TimeoutError' ? 'timeout' : 'network'
+    throw describeFetchFailure(err, url, { kind })
   }
   webCookieJar.store(resp.headers, u)
   const html = await readCapped(resp)

@@ -82,10 +82,17 @@ assert.ok(
   'the attachments-clear dispatch is gated on unconsumed attachments (no dispatch loop)',
 )
 // Restore-from-store must apply exactly once: only into an empty composer, so the
-// in-memory stash path above can never write the same draft twice.
+// in-memory stash path above can never write the same draft twice. The busy-send
+// echo guard (MAC-A4-02) is the second half of the same predicate: a draft that is
+// byte-identical to the message just submitted must not be re-applied, or the
+// composer looks un-sent and the next Enter enqueues a duplicate.
 assert.ok(
-  effect.includes("if (draftText && !isSendableText(textRef.current)) {"),
+  /if \(draftText && !echoOfJustSent && !isSendableText\(textRef\.current\)\) \{/.test(effect),
   'F1/A11: a draft restored from the store is applied only when the composer is empty (no double-apply)',
+)
+assert.ok(
+  /draftText === sent\.text/.test(effect),
+  'MAC-A4-02: the just-sent echo is matched by text, so a stale draft cannot repaint the composer',
 )
 // persistDraft echoes the store snapshot, so a live chip shows up as "draft" again —
 // re-inserting it would duplicate the DOM chip.

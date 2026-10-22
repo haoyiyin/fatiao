@@ -69,6 +69,31 @@ const SHELL_NOTE: Record<FloorLocale, Record<'pwsh' | 'powershell' | 'cmd', stri
 }
 
 /**
+ * True for the WSL launcher stub: a `bash.exe` that lives in a Windows
+ * System32 / Sysnative directory.
+ *
+ * Measured on stock Windows 11: `where bash.exe` answers
+ * `C:\Windows\System32\bash.exe`. That file EXISTS, but it is the WSL entry
+ * point, not Git Bash. Before this predicate the probe accepted it, labelled it
+ * git-bash (the kind was derived only from `/cmd\.exe$/`), and
+ * buildShellCandidates pinned it as candidate 0 — so the ladder never advanced:
+ * WSL exits non-zero without throwing, so neither the throw path nor
+ * detectMsysSandboxCrash() fired, and the run ended claiming Git Bash was
+ * missing. Real bash always sits inside a Git install
+ * (`Git\bin\bash.exe`, `Git\usr\bin\bash.exe`,
+ * `Program Files\Git\bin\bash.exe`).
+ *
+ * Pure on purpose: the same predicate is applied by shellDetect's Windows probe
+ * and by buildShellCandidates, so a stub can be rejected at both ends.
+ */
+export function isWslBashStub(p: string | null | undefined): boolean {
+  const s = String(p ?? '').trim()
+  if (!s) return false
+  if (!/(?:^|[\\/])bash(?:\.exe)?$/i.test(s)) return false
+  return /(?:^|[\\/])System32[\\/]/i.test(s) || /(?:^|[\\/])Sysnative[\\/]/i.test(s)
+}
+
+/**
  * One-time hint prepended to the first command result so the model stops
  * reaching for POSIX syntax the chosen shell cannot run. Empty for bash.
  * locale defaults to zh so existing asserts that pin 字面目录名 stay green.
@@ -105,6 +130,33 @@ export function shellNote(kind: ShellKind, locale: string = 'zh'): string {
  *   and writes CRLF); the win here is correct characters plus a stable encoding,
  *   not byte-equality.
  */
+/**
+ * "How do I read a file in THIS shell" — one short line, the second thing the
+ * floor notice has to say after naming the shell it picked.
+ *
+ * Why: the notice used to lead with what was MISSING ("no bash on this
+ * machine"), which reads as "the terminal is broken" and left the model with no
+ * next step. Leading with the shell it actually got plus the one idiom that
+ * reads a file keeps the first tool result actionable. Empty for bash hosts —
+ * they need no hint (see shellNote).
+ */
+export function shellReadHint(kind: ShellKind, locale: string = 'zh'): string {
+  const loc = resolveFloorLocale(locale)
+  switch (kind) {
+    case 'pwsh':
+    case 'powershell':
+      return loc === 'en'
+        ? 'Read a file with Get-Content -Encoding UTF8 <path>; list a folder with Get-ChildItem.'
+        : '读文件用 Get-Content -Encoding UTF8 <路径>，列目录用 Get-ChildItem。'
+    case 'cmd':
+      return loc === 'en'
+        ? 'Read a file with type <path>; list a folder with dir.'
+        : '读文件用 type <路径>，列目录用 dir。'
+    default:
+      return ''
+  }
+}
+
 export const PS_UTF8_PREAMBLE = [
   'try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}',
   '$OutputEncoding = [Text.Encoding]::UTF8',
@@ -198,8 +250,14 @@ export function buildShellCandidates(opts: ShellLadderOptions = {}): ShellCandid
   }
 
   // A caller-supplied shell is trusted as-is (shellDetect already verified it;
-  // a stale path simply fails at exec and the ladder advances past it).
-  if (preferred) {
+  // a stale path simply fails at exec and the ladder advances past it) — with
+  // one exception: the WSL stub. Stock Win11's `where bash.exe` answers
+  // `C:\Windows\System32\bash.exe`; pinning that as candidate 0 makes the walk
+  // stop there, because WSL exits non-zero WITHOUT throwing and prints nothing
+  // detectMsysSandboxCrash() recognises. Dropping it here keeps the ladder
+  // advancing even if a caller still hands us the stub (shellDetect rejects it
+  // too — both ends, because either alone can be bypassed).
+  if (preferred && !isWslBashStub(preferred)) {
     push(/(?:^|[\\/])cmd\.exe$/i.test(preferred) ? 'cmd' : 'git-bash', preferred)
   }
   push('pwsh', opts.pwshPath !== undefined ? opts.pwshPath : findPwshPath())
@@ -211,21 +269,30 @@ export function buildShellCandidates(opts: ShellLadderOptions = {}): ShellCandid
   return out
 }
 
-/** First shell the machine has no bash for: the model must be told what it got. */
+/**
+ * First shell the machine has no bash for: the model must be told what it got.
+ *
+ * The notice LEADS with the shell that is available and with how to read a file
+ * in it; the missing bash is a parenthesis, not the headline — a model that only
+ * reads the first clause must still know how to open a file. The shell note
+ * (syntax traps, encodings) follows unchanged.
+ */
 export function buildShellFloorText(kind: ShellKind, locale: string = 'zh'): string {
   const loc = resolveFloorLocale(locale)
   const note = shellNote(kind, loc)
+  const read = shellReadHint(kind, loc)
   return loc === 'en'
-    ? `⚠ No bash on this machine (Git Bash is not installed). Commands run in ${shellLabel(kind)}. ${note}`
-    : `⚠ 本机没有 bash（未安装 Git Bash），终端命令由 ${shellLabel(kind)} 执行。${note}`
+    ? `⚠ Commands run in ${shellLabel(kind)} (this machine has no bash — Git Bash is not installed). ${read} ${note}`
+    : `⚠ 终端命令由 ${shellLabel(kind)} 执行（本机没有 bash，也未安装 Git Bash）。${read}${note}`
 }
 
 export function buildShellSwitchText(from: ShellKind, to: ShellKind, locale: string = 'zh'): string {
   const loc = resolveFloorLocale(locale)
   const note = shellNote(to, loc)
+  const read = shellReadHint(to, loc)
   return loc === 'en'
-    ? `⚠ ${shellLabel(from)} failed to start (process crash / system limit); switched to ${shellLabel(to)}. ${note}`
-    : `⚠ ${shellLabel(from)} 启动失败（进程崩溃/系统限制），已自动切换到 ${shellLabel(to)}。${note}`
+    ? `⚠ ${shellLabel(from)} failed to start (process crash / system limit); switched to ${shellLabel(to)}. ${read} ${note}`
+    : `⚠ ${shellLabel(from)} 启动失败（进程崩溃/系统限制），已自动切换到 ${shellLabel(to)}。${read}${note}`
 }
 
 /** Model-facing bash tool description for a non-bash shell (undefined = leave pi's text). */

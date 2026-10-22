@@ -412,6 +412,10 @@
     "workshop.helperMissingDev": "マーケットを利用するには、インストール版アプリが必要です。",
     "composer.tooLong": "メッセージが長すぎます（上限 100,000 文字）。分割して送信してください。",
     "nav.tavern": "タバーン",
-    "workshop.freeNotice": "プラグインとスキルのマーケットは正式版のみ利用できます。無料版はアップロードのみ可能で、購読はできません。"
+    "workshop.freeNotice": "プラグインとスキルのマーケットは正式版のみ利用できます。無料版はアップロードのみ可能で、購読はできません。",
+    "chat.warn.E_UPLOAD_WARN_DUPLICATE": "「{name}」はすでに追加されています — 重複のためスキップしました",
+    "chat.warn.E_UPLOAD_WARN_EMPTY": "「{name}」は空のファイル（0 バイト）のため、プレビューカードを作成できません",
+    "chat.warn.E_UPLOAD_WARN_RENAMED": "「{from}」は名前を整形すると使える文字が残らないため、「{to}」としてアップロードしました",
+    "chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES": "{count} 件のファイル名が使用できないためスキップしました"
   }
 }

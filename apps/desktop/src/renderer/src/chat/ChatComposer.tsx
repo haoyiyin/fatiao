@@ -35,7 +35,12 @@ import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
 import { withAddModelRow, isAddModelValue } from './composerModelOptions'
-import { uploadErrorText, UPLOAD_TOAST_DURATION_S } from './toast'
+import {
+  uploadErrorText,
+  localizeUploadWarnings,
+  uploadWarningSeparator,
+  UPLOAD_TOAST_DURATION_S,
+} from './toast'
 import { openSettingsModelPage } from '../layout/settingsNav'
 import { collectDroppedFiles } from './composerDrop'
 
@@ -433,8 +438,20 @@ export default function ChatComposer({
     // effect re-runs on the next store dispatch, so a null ref just retries.
     const chipInput = chipInputRef.current
     if (chipInput && ((draft && draft.length > 0) || draftText)) {
+      // Busy-send echo (QA-1023 MAC-A4-02): send() clears the box and dispatches
+      // draftText='', but this effect can still run against the pre-clear store
+      // snapshot in the same tick and rebuild the DOM with the text that was just
+      // submitted — so the composer looks un-sent and the next Enter enqueues a
+      // duplicate. Ignore a draft that is byte-identical to the message we just
+      // sent, as long as the user has not typed since (revision unchanged).
+      const sent = submittedRef.current
+      const echoOfJustSent =
+        !!sent &&
+        sent.sessionId === sid &&
+        draftText === sent.text &&
+        editRevisionRef.current === sent.revision
       // Text FIRST: setText -> rebuildDom would wipe chips inserted before it.
-      if (draftText && !isSendableText(textRef.current)) {
+      if (draftText && !echoOfJustSent && !isSendableText(textRef.current)) {
         chipInput.setText(draftText)
         textRef.current = draftText
         setHasText(isSendableText(draftText))
@@ -509,7 +526,9 @@ export default function ChatComposer({
     type UploadResult = {
       ok: boolean
       value?: { name: string; relPath: string; size: number; artifactId?: string }[]
-      warnings?: string[]
+      // Coded warning envelopes (see main/session/uploadErrorText.ts) so an en/ja/ar
+      // UI localizes them; the artifact importer's plain-text reasons pass through.
+      warnings?: (string | { message?: string; fatiaoCode?: string; vars?: Record<string, string | number> })[]
       message?: string
       fatiaoCode?: string
       vars?: Record<string, string | number>
@@ -530,7 +549,11 @@ export default function ChatComposer({
       msg.error(uploadErrorText(locale, r), UPLOAD_TOAST_DURATION_S)
       return
     }
-    if (r.warnings?.length) msg.warning(r.warnings.join('；'), UPLOAD_TOAST_DURATION_S)
+    if (r.warnings?.length)
+      msg.warning(
+        localizeUploadWarnings(r.warnings, locale).join(uploadWarningSeparator(locale)),
+        UPLOAD_TOAST_DURATION_S,
+      )
     if (!r.value?.length) return
     let files = r.value!
     if (files.length > remaining) {
@@ -700,13 +723,18 @@ export default function ChatComposer({
         })))
         const result = await window.api.sessionIngestFiles({ sessionId: sid, files }) as {
           ok: boolean; value?: { name: string; relPath: string; size: number; artifactId?: string }[]
-          warnings?: string[]; message?: string; fatiaoCode?: string; vars?: Record<string, string | number>
+          warnings?: (string | { message?: string; fatiaoCode?: string; vars?: Record<string, string | number> })[]
+          message?: string; fatiaoCode?: string; vars?: Record<string, string | number>
         }
         if (!result.ok) {
           msg.error(uploadErrorText(locale, result), UPLOAD_TOAST_DURATION_S)
           return
         }
-        if (result.warnings?.length) msg.warning(result.warnings.join('；'), UPLOAD_TOAST_DURATION_S)
+        if (result.warnings?.length)
+          msg.warning(
+            localizeUploadWarnings(result.warnings, locale).join(uploadWarningSeparator(locale)),
+            UPLOAD_TOAST_DURATION_S,
+          )
         const atts = (result.value ?? []).map((file) => ({ id: crypto.randomUUID(), ...file }) as Attachment)
         if (atts.length) {
           setPendingAttachments((prev) => [...prev, ...atts])

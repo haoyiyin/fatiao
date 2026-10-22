@@ -11,8 +11,26 @@
  *
  * Most assertions are pure (no spawn); the behavioral ones use /bin/echo as a
  * stand-in shell so the whole ladder is provable on any host.
+ *
+ * WIN-B-tools-01 (added): stock Windows 11 answers `where bash.exe` with
+ * `C:\Windows\System32\bash.exe`, the WSL launcher. shellDetect took the first
+ * line, labelled it git-bash (the kind came only from `/cmd\.exe$/`) and
+ * buildShellCandidates pinned it as candidate 0, so the ladder never advanced —
+ * WSL exits non-zero WITHOUT throwing, so neither the throw path nor
+ * detectMsysSandboxCrash() fired and the run ended claiming Git Bash was
+ * missing. Section 1b pins both ends of the fix: the ladder drops the stub, and
+ * the pure `where`-output selector skips it while keeping real Git Bash.
  */
-import { buildShellCandidates, shellToolDescriptionNote, shellArgv, shellNote, PS_UTF8_PREAMBLE } from './shellLadder.ts'
+import {
+  buildShellCandidates,
+  isWslBashStub,
+  shellToolDescriptionNote,
+  shellArgv,
+  shellNote,
+  buildShellFloorText,
+  PS_UTF8_PREAMBLE,
+} from './shellLadder.ts'
+import { pickBashFromWhereOutput } from './shellDetect.ts'
 import { createBashWithHardTimeout } from './bashGuard.ts'
 
 let failed = 0
@@ -91,6 +109,109 @@ const PS = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
   check(unix.length === 1 && unix[0].kind === 'posix', 'darwin: single posix rung, ladder untouched')
   const unixSh = buildShellCandidates({ platform: 'linux', preferredShell: 'sh' })
   check(unixSh[0].path === 'sh', 'linux bare sh kept as-is (bashGuard drops it for pi)')
+}
+
+const WSL_STUB = 'C:\\Windows\\System32\\bash.exe'
+const GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe'
+
+// ── 1b. WIN-B-tools-01: the WSL stub is never a candidate ──
+{
+  // The exact call shellDetect used to make on stock Win11: the PATH probe
+  // answered the System32 stub and handed it over as `preferredShell`.
+  const stubPin = buildShellCandidates({
+    platform: 'win32',
+    preferredShell: WSL_STUB,
+    pwshPath: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe',
+    windowsPowerShellPath: PS,
+    cmdPath: CMD,
+  })
+  check(
+    stubPin[0].kind === 'pwsh',
+    'no-bash PATH: the System32 WSL stub is not rung 0 — PowerShell 7 leads',
+  )
+  check(
+    !stubPin.some((c) => c.path.toLowerCase() === WSL_STUB.toLowerCase()),
+    'no-bash PATH: the WSL stub is absent from the candidate list',
+  )
+  check(
+    stubPin.map((c) => c.kind).join('>') === 'pwsh>powershell>cmd',
+    'no-bash PATH: ladder is pwsh>powershell>cmd',
+  )
+
+  // A REAL Git Bash is untouched — the rejection must be narrow.
+  const realBash = buildShellCandidates({
+    platform: 'win32',
+    preferredShell: GIT_BASH,
+    pwshPath: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe',
+    windowsPowerShellPath: PS,
+    cmdPath: CMD,
+  })
+  check(realBash[0].kind === 'git-bash' && realBash[0].path === GIT_BASH, 'real Git Bash still leads the ladder')
+
+  // isWslBashStub — the predicate itself.
+  check(isWslBashStub(WSL_STUB), 'isWslBashStub: System32\\bash.exe is the WSL launcher')
+  check(
+    isWslBashStub('C:\\Windows\\Sysnative\\bash.exe'),
+    'isWslBashStub: Sysnative\\bash.exe is the WSL launcher (32-bit view)',
+  )
+  check(isWslBashStub('c:\\windows\\system32\\BASH.EXE'), 'isWslBashStub: case-insensitive')
+  check(!isWslBashStub(GIT_BASH), 'isWslBashStub: Program Files\\Git\\bin\\bash.exe is real')
+  check(
+    !isWslBashStub('C:\\Program Files\\Git\\usr\\bin\\bash.exe'),
+    'isWslBashStub: Git usr\\bin\\bash.exe is real',
+  )
+  check(
+    !isWslBashStub('C:\\Users\\qa\\AppData\\Local\\Programs\\Git\\bin\\bash.exe'),
+    'isWslBashStub: a user-scope Git install is real',
+  )
+  check(!isWslBashStub(CMD), 'isWslBashStub: cmd.exe is never a bash stub')
+  check(!isWslBashStub('/bin/bash'), 'isWslBashStub: a POSIX /bin/bash is not a stub')
+  check(!isWslBashStub(''), 'isWslBashStub: empty path is not a stub')
+  check(!isWslBashStub(null), 'isWslBashStub: null is not a stub')
+
+  // pickBashFromWhereOutput — the pure seam over `where bash.exe` (no spawn).
+  const allExist = () => true
+  check(
+    pickBashFromWhereOutput(`${WSL_STUB}\r\n${GIT_BASH}\r\n`, allExist) === GIT_BASH,
+    'where probe: the stub line is skipped and the real Git Bash is chosen',
+  )
+  check(
+    pickBashFromWhereOutput(WSL_STUB, allExist) === null,
+    'where probe: a stub-only answer selects nothing (shellSource none, not git-bash)',
+  )
+  check(
+    pickBashFromWhereOutput(`  ${GIT_BASH}  \n${WSL_STUB}\n`, allExist) === GIT_BASH,
+    'where probe: surrounding whitespace does not defeat the match',
+  )
+  check(
+    pickBashFromWhereOutput(`${WSL_STUB}\n${GIT_BASH}\n`, (p) => p === GIT_BASH) === GIT_BASH,
+    'where probe: a nonexistent match is skipped in favour of a real file',
+  )
+  check(
+    pickBashFromWhereOutput(`${WSL_STUB}\r\nC:\\gone\\bash.exe\r\n`, (p) => p === GIT_BASH) === null,
+    'where probe: a nonexistent match alone selects nothing',
+  )
+  check(pickBashFromWhereOutput('', allExist) === null, 'where probe: empty output selects nothing')
+  check(pickBashFromWhereOutput(null, allExist) === null, 'where probe: null output selects nothing')
+
+  // The floor notice must LEAD with what IS available — a model that reads only
+  // the first clause still learns the shell and how to read a file.
+  const zhFloor = buildShellFloorText('cmd')
+  check(
+    zhFloor.indexOf('cmd.exe') < zhFloor.indexOf('本机没有 bash'),
+    'floor notice: the chosen shell is named before the missing bash',
+  )
+  check(zhFloor.includes('type <路径>'), 'floor notice: zh says how to read a file (type)')
+  check(
+    buildShellFloorText('powershell').includes('Get-Content -Encoding UTF8'),
+    'floor notice: 5.1 says how to read a file (Get-Content -Encoding UTF8)',
+  )
+  const enFloor = buildShellFloorText('pwsh', 'en')
+  check(
+    enFloor.indexOf('PowerShell 7') < enFloor.indexOf('no bash'),
+    'floor notice (en): the chosen shell is named before the missing bash',
+  )
+  check(enFloor.includes('Get-Content -Encoding UTF8'), 'floor notice (en): says how to read a file')
 }
 
 // ── 2. hints ──

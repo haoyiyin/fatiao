@@ -289,7 +289,13 @@ export function loadSessions(): SessionsStore | null {
       sessions: base.sessions.map((s) => {
         const cached = lastPages?.[s.id] as CachedPage | undefined
         const msgs = cached && Array.isArray(cached.messages) && cached.messages.length <= LAST_PAGE_CAP ? (cached.messages as Message[]) : []
-        return { ...s, messages: msgs }
+        // A cached assistant row with no text and no thinking renders as a bare
+        // avatar + empty bubble. These came from runs whose turn died before any
+        // content block arrived; the projection no longer emits them (MAC-C5-01),
+        // but rehydrateAction() keeps a cache that is LONGER than the projection,
+        // so a stale row would survive every restart. Drop them at the read seam.
+        const cleaned = msgs.filter((m) => !(m && m.role === 'assistant' && !String(m.content ?? '').trim() && !String(m.thinking ?? '').trim()))
+        return { ...s, messages: cleaned }
       }),
     }
     // Defensive: old dump missing fields -> fill required ones so session list

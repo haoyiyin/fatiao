@@ -448,10 +448,17 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
 
   // ---- derived ----
 
-  // built-in credentials only (exclude custom_ + plugin_)
-  const builtinCredentials = (status?.credentials ?? []).filter(c => !c.providerId.startsWith('custom_') && !c.providerId.startsWith('plugin_'))
-  const hasBuiltinCredentials = builtinCredentials.length > 0
-  const noModelsConfigured = !hasBuiltinCredentials
+  // Render EVERY credential the host reports, plugin-backed rows included. The filter
+  // that used to live here dropped `custom_*` / `plugin_*`, so on a box seeded by the
+  // fatiao-ai + freeai packs `modelAuthStatus()` answered with 2 credentials
+  // (plugin_fatiao-ai "Fatiao-AI", plugin_freeai "免费 AI") and this list still rendered
+  // 0 rows — the tab said "Add a model, then pick it in chat" while the composer was
+  // running real turns on Fatiao-AI/auto off the same provider registry. This is the one
+  // place that names which providers the app uses, so the row stays and the affordances
+  // keep their own gates: the endpoint button on `endpointRequired`, logout on `canLogout`
+  // (false for plugin rows), and the add-provider modal still filters its own catalog.
+  const credentials = status?.credentials ?? []
+  const noModelsConfigured = credentials.length === 0
 
   return (
     <div>
@@ -461,15 +468,15 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
         </div>
       )}
 
-      {/* configured credentials (built-in only) */}
-      {hasBuiltinCredentials && (
+      {/* configured credentials (every provider the host reports, plugin-backed included) */}
+      {credentials.length > 0 && (
         <>
           <div style={{ marginBottom: 4, fontSize: 13, fontWeight: 500 }}>
             {t(locale, 'settings.model.configured')}
           </div>
           <List
             size="small"
-            dataSource={builtinCredentials}
+            dataSource={credentials}
             renderItem={(cred) => {
               // endpoint-required row (azure): same modal as the add-provider flow
               const endpointAction = cred.endpointRequired ? (

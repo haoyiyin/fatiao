@@ -1,5 +1,10 @@
 import { t } from '../i18n/i18n'
 
+/** One entry on the upload result's `warnings` channel (see main/session/uploadErrorText.ts). */
+type UploadWarningWire =
+  | { message?: string; fatiaoCode?: string; vars?: Record<string, string | number> }
+  | string
+
 /**
  * Upload-error toast text: prefer the code-based localized key when the main
  * side sent a stable `fatiaoCode`, else fall back to the raw message (main
@@ -16,6 +21,48 @@ export function uploadErrorText(
   }
   if (typeof r.message === 'string' && r.message) return r.message
   return t(locale, 'chat.failed')
+}
+
+/**
+ * Upload-warning toast text. Main sends coded envelopes on `warnings` precisely so
+ * this lookup can exist: `chat.warn.<code>` when the code is a real key, otherwise
+ * the raw `message` (older main builds, or the artifact importer's plain-text
+ * degradation reasons, which carry no code). Without it an English UI printed the
+ * Chinese literal even though the same file already localized `chat.err.*`.
+ */
+export function localizeUploadWarnings(
+  list: readonly UploadWarningWire[] | undefined | null,
+  locale: string,
+): string[] {
+  const out: string[] = []
+  for (const w of list ?? []) {
+    if (typeof w === 'string') {
+      if (w) out.push(w)
+      continue
+    }
+    const code = typeof w.fatiaoCode === 'string' ? w.fatiaoCode : ''
+    if (code) {
+      const key = `chat.warn.${code}`
+      const text = t(locale, key, w.vars)
+      // t() returns the key itself for an unknown code — keep the zh fallback then.
+      if (text && text !== key) {
+        out.push(text)
+        continue
+      }
+    }
+    if (typeof w.message === 'string' && w.message) out.push(w.message)
+  }
+  return out
+}
+
+/**
+ * Joiner for the warning channel. Coded warnings can arrive several at a time
+ * (a batch with an empty file, a renamed one and a skipped one), and stacking N
+ * toasts hides the earlier ones — but '；' is CJK punctuation, so an English
+ * toast of English sentences must not be glued with it.
+ */
+export function uploadWarningSeparator(locale: string): string {
+  return String(locale || '').toLowerCase().startsWith('zh') ? '；' : ', '
 }
 
 /** Bounded error-toast duration (seconds) so a parked cursor cannot freeze it. */

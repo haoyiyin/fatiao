@@ -127,6 +127,55 @@ export function resolveArtifactPath(userPath: string): string {
 }
 
 /**
+ * Split a stored dataRoot-relative staging path (`sessions/.staging/<sid>/<suffix>`).
+ * Returns null for anything that is not such a path. Relative paths only: an
+ * absolute path never came from `storedArtifactPath`.
+ */
+export function parseStagedArtifactPath(
+  userPath: string,
+): { stagedSessionId: string; suffix: string } | null {
+  if (!userPath || isAbsolute(userPath)) return null
+  const parts = userPath.replace(/\\/g, '/').split('/').filter((p) => p !== '' && p !== '.')
+  if (parts.length < 4) return null
+  if (parts[0] !== 'sessions' || parts[1] !== '.staging') return null
+  return { stagedSessionId: parts[2], suffix: parts.slice(3).join('/') }
+}
+
+/**
+ * Rewrite a pre-first-send staged upload path onto the session's own storage dir.
+ *
+ * Uploads attached before the first message are stored as
+ * `sessions/.staging/<sessionId>/uploads/<name>` (the only dataRoot-relative form
+ * `storedArtifactPath` can produce at that point). The first send moves them into
+ * the real session folder and deletes the staging root
+ * (`session/store.ts#moveStagedUploads`), so the stored path stops existing and the
+ * card would die with "Artifact not found" without this rewrite. The move keeps the
+ * suffix (`uploads/<name>`) verbatim, so only the prefix is replaced.
+ *
+ * A staged path owned by ANOTHER session never resolves onto this session (that
+ * would silently serve a foreign file), and a suffix that leaves the session's
+ * storage dir is refused by the same jail rule as every other path.
+ *
+ * Returns null when `userPath` is not a staged path.
+ */
+export function rewriteStagedArtifactPath(
+  userPath: string,
+  sessionId: string,
+  storageDir: string | null,
+): string | null {
+  const staged = parseStagedArtifactPath(userPath)
+  if (!staged) return null
+  if (!storageDir || staged.stagedSessionId !== sessionId) {
+    throw new Error('Path escapes session directory')
+  }
+  const abs = normalize(join(storageDir, staged.suffix))
+  if (abs !== storageDir && !abs.startsWith(normalize(storageDir) + sep)) {
+    throw new Error('Path escapes session directory')
+  }
+  return abs
+}
+
+/**
  * Jail-resolve an artifact file path for its owning session.
  *
  * Project-bound sessions live OUTSIDE dataRoot and store their file paths
@@ -170,6 +219,11 @@ export function resolveArtifactPathForSession(userPath: string, sessionId: strin
   if (isAbsolute(userPath)) {
     candidates.push(normalize(userPath))
   } else {
+    // A staged upload path is the one form that cannot be served as stored after the
+    // first send: try the moved copy in the session folder first, then the staging
+    // file itself (still there while the session has not been sent yet).
+    const rewritten = rewriteStagedArtifactPath(userPath, sessionId, storageDir)
+    if (rewritten) candidates.push(rewritten)
     candidates.push(normalize(join(dataRoot, userPath)))
     for (const r of roots) candidates.push(normalize(join(r, userPath)))
   }

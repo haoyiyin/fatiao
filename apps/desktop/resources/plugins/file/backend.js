@@ -92,7 +92,10 @@ let indexReady = null
 export function mapNativeLoadError(message) {
   const text = String(message)
   if (/os error 126|ERR_DLOPEN_FAILED/i.test(text)) {
-    const platform = process.platform === 'win32' ? 'win32-x64' : `${process.platform}-${process.arch}`
+    // The VC++ payload stage-kb-node.mjs ships is per-arch (`win32-x64` /
+    // `win32-arm64`); hardcoding x64 sent Windows-on-ARM users to a directory that
+    // never exists on their device (ARM-B-file-01).
+    const platform = process.platform === 'win32' ? `win32-${process.arch}` : `${process.platform}-${process.arch}`
     return `本地搜索的原生组件加载失败（缺 vcruntime140.dll / VC++ 运行库）。请确认 resources/plugins/knowledge/vendor/msvc/${platform}/ 已正确部署。原始错误：${text}`
   }
   return text

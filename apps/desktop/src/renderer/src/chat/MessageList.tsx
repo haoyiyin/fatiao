@@ -5,6 +5,7 @@ import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import MessageBubble from './MessageBubble'
+import { isRetryableErrorRow, retryTargetText } from './errorRetry'
 import { isNearBottom } from './stickToBottom'
 import { ToolCallRow } from './StreamRows'
 import ArtifactChatCard from './ArtifactChatCard'
@@ -110,6 +111,28 @@ export default function MessageList({
   })()
 
   const lastMsg = transcript[transcript.length - 1]
+
+  // Retry affordance for a transient failure: a network death ends the run as a
+  // bare italic system row with no way out, so that row (and only the LAST one —
+  // older failures would resend against a transcript that has moved on) gets a
+  // small retry button. The target is the last user message of THIS session and
+  // is withheld while a run is in flight, so a click can never enqueue a second
+  // goal. The label is the existing 'output.workspace.retry' key (zh 重试 / en
+  // Retry); no new copy is introduced here.
+  const retryText = isRunning ? null : retryTargetText(transcript, { running: isRunning })
+  const lastSystemErrorId = (() => {
+    // Only the row the run died on: if the transcript has moved on past the
+    // failure, an old error row must not offer to resend against a transcript
+    // it no longer describes.
+    const last = transcript[transcript.length - 1]
+    if (!last || last.role !== 'system') return null
+    return isRetryableErrorRow(last.content, locale, t) ? last.id : null
+  })()
+  const buildRetry = (m: { id: string; role: string }): { label: string; onRetry: () => void } | undefined => {
+    if (!onSend || !retryText || isPreview) return undefined
+    if (m.role !== 'system' || m.id !== lastSystemErrorId) return undefined
+    return { label: t(locale, 'output.workspace.retry'), onRetry: () => onSend(retryText) }
+  }
   const lastContentLen = lastMsg?.content?.length ?? 0
   // Thinking-only stream never bumps content length — pin must track thinking growth too.
   const lastThinkingLen = lastMsg?.thinking?.length ?? 0
@@ -297,6 +320,7 @@ export default function MessageList({
             sessionId={active?.id}
             nestedTools={m.role === 'assistant' ? toolsByAssistantId.get(m.id) : undefined}
             showAvatar={!isConsecutiveAssistant}
+            retry={buildRetry(m)}
             onEditSave={
               onEditSave && active
                 ? (messageId, content, kbIds, kbSegments, knowledgeBases) =>
