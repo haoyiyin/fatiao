@@ -24,7 +24,6 @@ import { withAddModelRow, isAddModelValue } from './composerModelOptions'
 import { uploadErrorText, localizeUploadWarnings, uploadWarningSeparator, UPLOAD_TOAST_DURATION_S } from './toast'
 import { openSettingsModelPage } from '../layout/settingsNav'
 import { TaskHeatmap } from './TaskHeatmap'
-import { planHeroDrop } from './heroDrop'
 
 /**
  * Session id reserved for the unsent draft the hero page is working on. Lives at
@@ -66,9 +65,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   )
   const submittingRef = useRef(false)
   const chipInputRef = useRef<RefChipInputHandle>(null)
-  // Drag affordance mirroring ChatComposer's: the drop target has to show that a
-  // drop will land here, otherwise the hero looks inert while the pointer is over it.
-  const [draggingFiles, setDraggingFiles] = useState(false)
   // `clear()` (called on send) also fires onAttachmentsChange([]): dropping the
   // staged copies then would delete files the message is about to need, because
   // the first send of a fresh session has no index entry yet (ensureDir runs
@@ -306,84 +302,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     await withAttachLock(DRAFT_ATTACH_KEY, handleAttachUnlocked)
   }, [handleAttachUnlocked])
 
-  /**
-   * Stage dropped bytes through the SAME path the paperclip uses.
-   *
-   * Measured defect (ARM-A6-01): the hero card had no drag handlers at all, so a
-   * file dropped on the New Task screen did nothing and reported nothing — the
-   * session composer had them, this page never did. The staging machinery was
-   * already here (`handleAttachUnlocked` reserves a draft session id and uploads
-   * into `sessions/.staging/<id>/uploads/`), so a drop only has to resolve the
-   * draft id the same way and hand the bytes to `session:ingestFiles`, which is
-   * the dialog-free twin of the picker's `session:uploadFiles`. Reports reuse
-   * `uploadErrorText` / `localizeUploadWarnings` so a drop warning is localized
-   * exactly like a picker warning instead of a second, untranslated channel.
-   */
-  const handleDropFiles = useCallback(async (fileList: ArrayLike<File> | null | undefined) => {
-    const currentCount = chipInputRef.current?.getAttachments()?.length ?? pendingAttachments.length
-    const plan = planHeroDrop(fileList, currentCount, ATTACHMENT_MAX)
-    if (!plan.accepted.length && !plan.oversize.length && !plan.overLimit) return
-    for (const file of plan.oversize) {
-      msg.warning(uploadErrorText(locale, {
-        fatiaoCode: 'E_UPLOAD_OVERSIZE',
-        vars: { name: file.name, limit: '50MB' },
-      }), UPLOAD_TOAST_DURATION_S)
-    }
-    if (plan.overLimit) msg.warning(t(locale, 'composer.attachLimit'))
-    if (!plan.accepted.length) return
-    // Same one-at-a-time rule as the picker: a second drop must not race the first
-    // upload's staging-dir sweep (issue #21).
-    if (isAttachInFlight(DRAFT_ATTACH_KEY)) return
-    await withAttachLock(DRAFT_ATTACH_KEY, async () => {
-      const existingSid = store.activeSessionId
-      let sid = existingSid ?? pendingDraftSid
-      if (!sid) {
-        sid = crypto.randomUUID()
-        pendingDraftSid = sid
-      }
-      try {
-        const files = await Promise.all(plan.accepted.map(async (file) => ({
-          name: file.name,
-          bytes: new Uint8Array(await file.arrayBuffer()),
-        })))
-        const result = (await window.api.sessionIngestFiles({ sessionId: sid, files })) as {
-          ok: boolean
-          value?: { name: string; relPath: string; size: number; artifactId?: string }[]
-          warnings?: (string | { message?: string; fatiaoCode?: string; vars?: Record<string, string | number> })[]
-          message?: string
-          fatiaoCode?: string
-          vars?: Record<string, string | number>
-        }
-        if (!result.ok) {
-          msg.error(uploadErrorText(locale, result), UPLOAD_TOAST_DURATION_S)
-          return
-        }
-        if (result.warnings?.length)
-          msg.warning(
-            localizeUploadWarnings(result.warnings, locale).join(uploadWarningSeparator(locale)),
-            UPLOAD_TOAST_DURATION_S,
-          )
-        const staged = (result.value ?? []).map((f) => ({ id: crypto.randomUUID(), ...f })) as Attachment[]
-        if (!staged.length) return
-        if (!existingSid) {
-          // Same atomic hand-off as the picker: create the draft session now that
-          // the bytes are staged, and pass text + chips over in one dispatch so
-          // the composer never paints an empty hand-off state.
-          dispatch({ type: 'session/create', sessionId: sid, modelOverride: null })
-          dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath })
-          dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: staged, draftText: textRef.current })
-          pendingDraftSid = null
-          requestComposerFocus()
-        } else {
-          setPendingAttachments((prev) => [...prev, ...staged])
-          for (const a of staged) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
-        }
-      } catch (error) {
-        msg.error(error instanceof Error ? error.message : t(locale, 'chat.failed'), UPLOAD_TOAST_DURATION_S)
-      }
-    })
-  }, [store.activeSessionId, dispatch, locale, msg, pendingAttachments, projectPath])
-
   const send = useCallback(async () => {
     if (submittingRef.current) return
     const currentTrimmed = textRef.current.trim()
@@ -444,18 +362,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const modelTaken = useSlotHasOccupant('conversation.input.model')
 
   const card = (
-        <div
-          className={`ft-composer-card${draggingFiles ? ' ft-composer-dragging' : ''}`}
-          // ARM-A6-01: the hero card had NO drag handlers, so a drop on the New Task
-          // screen was a silent no-op while the same file dropped one screen later
-          // on the session composer worked. Same four handlers, same visual cue
-          // (outline) as ChatComposer so the two composers behave identically.
-          style={draggingFiles ? { outline: '2px dashed currentColor', outlineOffset: -4 } : undefined}
-          onDragEnter={(e) => { e.preventDefault(); if (e.dataTransfer.types.includes('Files')) setDraggingFiles(true) }}
-          onDragOver={(e) => { e.preventDefault(); if (e.dataTransfer.types.includes('Files')) { e.dataTransfer.dropEffect = 'copy'; setDraggingFiles(true) } }}
-          onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDraggingFiles(false) }}
-          onDrop={(e) => { e.preventDefault(); setDraggingFiles(false); void handleDropFiles(e.dataTransfer.files) }}
-        >
+        <div className="ft-composer-card">
         <div className="ft-composer-top">
         <div className="ft-composer-left-rail">
             <div className="ft-composer-left-rail-slot">
