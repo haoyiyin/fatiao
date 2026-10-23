@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
   parseCsv, serializeCsv, csvEscapeCell, detectLineEnding,
   parseTsv, serializeTsv, getRegion, setRegion,
   insertRowAt, deleteRowAt, insertColAt, deleteColAt,
-  moveRowAt, moveColAt,
+  moveRowAt, moveColAt, editSeedFromKey, shouldTakeGridFocus,
   gridFromDraft, draftFromGrid, normalizeGrid,
 } from './csvModel.ts'
 
@@ -163,6 +164,81 @@ ok('mutation: doubled quote required',()=>{
   assert.ok(s.includes('""'), 'must double quotes')
   const g = parseCsv(s)
   assert.equal(g[0][0], 'a"b')
+})
+
+// ── BOM (qa-1024 #10) ──
+// Symptom: a cell whose text genuinely starts with U+FEFF lost that character on save/reopen
+// (csv-roundtrip-5) — the writer emitted it bare, so parseCsv's file-level BOM strip ate it.
+// The file-level strip is correct and must stay; the fix is to quote a cell that starts with it.
+ok('csv BOM: cell text starting with U+FEFF survives serialize->parse',()=>{
+  const grid = [['\ufeffx','y']]
+  const g2 = parseCsv(serializeCsv(grid))
+  assert.equal(g2[0][0], '\ufeffx')
+  assert.equal(g2[0][1], 'y')
+})
+ok('csv BOM: such a cell is quoted (a bare leading U+FEFF is indistinguishable from a file BOM)',()=>{
+  assert.equal(csvEscapeCell('\ufeffx'), '"\ufeffx"')
+})
+ok('csv BOM: file-level BOM still stripped',()=>{
+  assert.deepEqual(parseCsv('\ufeffa,b\n'), [['a','b']])
+})
+ok('csv BOM: mid-file cell U+FEFF untouched',()=>{
+  assert.equal(parseCsv('a,\ufeffb\n')[0][1], '\ufeffb')
+})
+ok('csv BOM: fixed point over repeated cycles (no growth, no second deletion)',()=>{
+  const grid = [['\ufeffx','\ufeff']]
+  const s1 = serializeCsv(grid)
+  const g2 = parseCsv(s1)
+  assert.deepEqual(g2, grid)
+  assert.equal(serializeCsv(g2), s1)
+})
+
+// ── edit gesture (qa-1024 #9) ──
+// Symptom: clicking a cell and typing a character did nothing; only Enter / double-click opened
+// the editor. CsvEditor wires this helper to keydown, so the rule is pinned here without a DOM.
+ok('editSeedFromKey: printable char seeds the editor',()=>{
+  assert.equal(editSeedFromKey('a'), 'a')
+  assert.equal(editSeedFromKey(' '), ' ')
+  assert.equal(editSeedFromKey('中'), '中')
+})
+ok('editSeedFromKey: navigation/control keys do not',()=>{
+  for (const k of ['Enter','Tab','Escape','Delete','Backspace','ArrowLeft','Shift','Dead','Process','']) {
+    assert.equal(editSeedFromKey(k), null, `${k} must not seed an edit`)
+  }
+})
+ok('editSeedFromKey: ctrl/meta/alt/composing do not (shortcut, not text)',()=>{
+  for (const mods of [{ctrlKey:true},{metaKey:true},{altKey:true},{isComposing:true}]) {
+    assert.equal(editSeedFromKey('a', mods), null, `${JSON.stringify(mods)} must not seed an edit`)
+  }
+  assert.equal(editSeedFromKey('a', {shiftKey:true}), 'a') // Shift+letter is still text
+})
+
+ok('shouldTakeGridFocus: focus stolen when nothing/a container holds it',()=>{
+  assert.equal(shouldTakeGridFocus({}), true)
+  assert.equal(shouldTakeGridFocus({ tagName: 'DIV' }), true)
+  assert.equal(shouldTakeGridFocus({ tagName: 'BUTTON' }), true)
+})
+ok('shouldTakeGridFocus: never steals from a dialog',()=>{
+  assert.equal(shouldTakeGridFocus({ inDialog: true }), false)
+  assert.equal(shouldTakeGridFocus({ inDialog: true, tagName: 'DIV' }), false)
+})
+ok('shouldTakeGridFocus: never steals from a field being typed in',()=>{
+  assert.equal(shouldTakeGridFocus({ tagName: 'input' }), false)
+  assert.equal(shouldTakeGridFocus({ tagName: 'TEXTAREA' }), false)
+  assert.equal(shouldTakeGridFocus({ tagName: 'DIV', isContentEditable: true }), false)
+})
+
+// The two rules above are pure; these two pins cover the wiring in CsvEditor.tsx that the node
+// gate cannot render (no DOM). They fail if the call is removed, not if it merely moves.
+const csvEditorSrc = readFileSync(new URL('./CsvEditor.tsx', import.meta.url), 'utf8')
+ok('CsvEditor wiring: printable key seeds the cell edit (not a no-op branch)',()=>{
+  assert.ok(/const seed = editSeedFromKey\(e\.key/.test(csvEditorSrc), 'keydown must derive the seed from the event')
+  assert.ok(/startEdit\(sel\.r, sel\.c, seed\)/.test(csvEditorSrc), 'the seed must be passed to startEdit')
+  assert.ok(/setEditVal\(initial \?\?/.test(csvEditorSrc), 'startEdit must accept an initial value')
+})
+ok('CsvEditor wiring: grid focused on mount through shouldTakeGridFocus',()=>{
+  assert.ok(/if \(!shouldTakeGridFocus\(\{/.test(csvEditorSrc), 'mount focus must be guarded by the dialog/typing rule')
+  assert.ok(/gridRef\.current\?\.focus\(\)/.test(csvEditorSrc), 'the grid container must actually be focused')
 })
 
 console.log(`\n${pass} pass, ${fail} fail`)

@@ -7,7 +7,16 @@ export function detectLineEnding(text: string): '\r\n' | '\n' {
 
 /* ── RFC4180 escape ── */
 export function csvEscapeCell(value: string): string {
-  if (value.includes(',') || value.includes('"') || value.includes('\n') || value.includes('\r')) {
+  // A value that STARTS with U+FEFF must be quoted: written bare it is byte-identical to a
+  // file-level BOM followed by the rest of the cell, so parseCsv's BOM strip would eat a real
+  // character of the user's text (qa-1024 #10, csv-roundtrip-5). The file-level strip stays.
+  if (
+    value.includes(',') ||
+    value.includes('"') ||
+    value.includes('\n') ||
+    value.includes('\r') ||
+    value.charCodeAt(0) === 0xfeff
+  ) {
     return `"${value.replace(/"/g, '""')}"`
   }
   return value
@@ -277,4 +286,32 @@ export function draftFromGrid(grid: CsvGrid): { columns: string[]; rows: string[
   const w = maxCols(grid)
   const padded = grid.map(r => padRow([...r], w))
   return { columns: padded[0], rows: padded.slice(1) }
+}
+
+/* ── edit gesture ── */
+// Replace-on-type like Excel: a printable key on a selected cell opens the editor seeded with
+// that character. Pure so the rule is unit-tested without a DOM (CsvEditor.tsx only wires it to
+// the event). Returns null when the key must NOT seed an edit (Enter/Tab/arrows/Delete are nav
+// or clear; a modifier means a browser/app shortcut, never text).
+export function editSeedFromKey(
+  key: string,
+  mods: { ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; isComposing?: boolean } = {},
+): string | null {
+  if (mods.ctrlKey || mods.metaKey || mods.altKey || mods.isComposing) return null
+  if (typeof key !== 'string' || key.length !== 1) return null
+  return key
+}
+
+// The grid takes focus on mount so arrows/Tab work before the first click — but never by stealing
+// it from a dialog opened over the editor or from a field the user is already typing in.
+// Takes the three facts CsvEditor reads off `document.activeElement` (plain predicate, no DOM).
+export function shouldTakeGridFocus(target: {
+  inDialog?: boolean
+  tagName?: string
+  isContentEditable?: boolean
+}): boolean {
+  if (target.inDialog) return false
+  if ((target.tagName ?? '').toUpperCase() === 'INPUT' || (target.tagName ?? '').toUpperCase() === 'TEXTAREA') return false
+  if (target.isContentEditable) return false
+  return true
 }

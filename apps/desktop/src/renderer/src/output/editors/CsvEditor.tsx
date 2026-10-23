@@ -12,6 +12,8 @@ import {
   deleteColAt,
   moveRowAt,
   moveColAt,
+  editSeedFromKey,
+  shouldTakeGridFocus,
   gridFromDraft,
   draftFromGrid,
   type CsvGrid,
@@ -69,6 +71,10 @@ export default function CsvEditor({ draft, setDraft, locale, activeSheetIndex, o
   const [editVal, setEditVal] = useState('')
   const gridRef = useRef<HTMLDivElement|null>(null)
   const inputRef = useRef<HTMLInputElement|null>(null)
+  // true while the edit was seeded by a printable key: caret goes to the end (typing continues
+  // the cell), not select-all (which would replace the seeded char on the next keystroke).
+  const seedAtEndRef = useRef(false)
+  const refocusOnEditEndRef = useRef(false)
   const dragRowRef = useRef<number|null>(null)
   const dragColRef = useRef<number|null>(null)
   const [dragRow, setDragRow] = useState<number|null>(null)
@@ -87,7 +93,30 @@ export default function CsvEditor({ draft, setDraft, locale, activeSheetIndex, o
     setSel({ r: 0, c: 0, r1: 0, c1: 0 })
   }, [idx])
 
-  useEffect(() => { if (editing && inputRef.current) { inputRef.current.focus(); inputRef.current.select() } }, [editing])
+  useEffect(() => { if (editing && inputRef.current) { const el = inputRef.current; el.focus(); if (seedAtEndRef.current) el.setSelectionRange(el.value.length, el.value.length); else el.select() } }, [editing])
+
+  // Keyboard commit/cancel (Enter/Tab/Escape in the cell input) hands the caret back to the grid
+  // so the next arrow key moves the selection; a mouse-driven blur leaves focus where the user
+  // clicked (e.g. a worksheet tab).
+  useEffect(() => {
+    if (!editing && refocusOnEditEndRef.current) {
+      refocusOnEditEndRef.current = false
+      gridRef.current?.focus()
+    }
+  }, [editing])
+
+  // Focus the grid on mount so arrows/Tab work without a click first (qa-1024 #9). Never steal
+  // focus from a dialog opened over the editor, or from a control the user is already typing in.
+  useEffect(() => {
+    const el = gridRef.current
+    if (!el) return
+    const active = document.activeElement as HTMLElement | null
+    if (active && active !== document.body) {
+      const inDialog = typeof active.closest === 'function' && active.closest('[role="dialog"], .ant-modal') != null
+      if (!shouldTakeGridFocus({ inDialog, tagName: active.tagName, isContentEditable: active.isContentEditable === true })) return
+    }
+    el.focus()
+  }, [])
 
   const pushGrid = useCallback((next: CsvGrid) => {
     // `type:'sheet'` — the edit lands in ONE worksheet; every other tab, and the
@@ -131,9 +160,10 @@ export default function CsvEditor({ draft, setDraft, locale, activeSheetIndex, o
     setSel({ r, c, r1: r, c1: c })
   }, [])
 
-  const startEdit = useCallback((r:number,c:number) => {
+  const startEdit = useCallback((r:number,c:number,initial?:string) => {
+    seedAtEndRef.current = initial != null
     setEditing({ r, c })
-    setEditVal(grid[r]?.[c] ?? '')
+    setEditVal(initial ?? grid[r]?.[c] ?? '')
     setSel({ r,c,r1:r,c1:c })
   }, [grid])
 
@@ -176,9 +206,17 @@ export default function CsvEditor({ draft, setDraft, locale, activeSheetIndex, o
       return
     }
     if (e.key === 'Enter') { e.preventDefault(); startEdit(sel.r, sel.c); return }
-    // printable -> start edit
-    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) {
-      // handled via input? just start edit with that char
+    // printable -> start edit seeded with that character (Excel replace-on-type)
+    const seed = editSeedFromKey(e.key, {
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      altKey: e.altKey,
+      isComposing: e.nativeEvent.isComposing,
+    })
+    if (seed !== null) {
+      e.preventDefault()
+      startEdit(sel.r, sel.c, seed)
+      return
     }
     if (isNavKey(e.key)) {
       e.preventDefault()
@@ -270,9 +308,9 @@ export default function CsvEditor({ draft, setDraft, locale, activeSheetIndex, o
                     <td key={ci} className={'ft-editor-sheet-cell'+(inSel?' ft-editor-sheet-cell-sel':'')} onClick={()=> focusCell(ri,ci)} onDoubleClick={()=> startEdit(ri,ci)} style={{ padding:0 }}>
                       {isEditing ? (
                         <input ref={inputRef} className="ft-editor-sheet-input" value={editVal} onChange={e=> setEditVal(e.target.value)} onBlur={commitEdit} onKeyDown={e=> {
-                          if(e.key==='Enter'){ e.preventDefault(); e.stopPropagation(); commitEdit(); const n = nextCell(ri,ci,{rows,cols},'Enter' as never); focusCell(n.row,n.col) }
-                          else if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation(); cancelEdit() }
-                          else if(e.key==='Tab'){ e.preventDefault(); e.stopPropagation(); commitEdit(); const n = nextCell(ri,ci,{rows,cols},'Tab' as never, e.shiftKey); focusCell(n.row,n.col) }
+                          if(e.key==='Enter'){ e.preventDefault(); e.stopPropagation(); refocusOnEditEndRef.current = true; commitEdit(); const n = nextCell(ri,ci,{rows,cols},'Enter' as never); focusCell(n.row,n.col) }
+                          else if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation(); refocusOnEditEndRef.current = true; cancelEdit() }
+                          else if(e.key==='Tab'){ e.preventDefault(); e.stopPropagation(); refocusOnEditEndRef.current = true; commitEdit(); const n = nextCell(ri,ci,{rows,cols},'Tab' as never, e.shiftKey); focusCell(n.row,n.col) }
                         }} />
                       ) : (
                         <div className="ft-editor-sheet-cell-read" style={{ padding:'4px 6px', minHeight:22, whiteSpace:'pre-wrap', wordBreak:'break-word' }}>{cell}</div>

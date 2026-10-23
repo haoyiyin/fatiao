@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef } from 'react'
-import { App } from 'antd'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { App, Input, Modal } from 'antd'
 import { t } from '../../i18n/i18n'
 import type { ArtifactContent, DocContent } from './useArtifactDraft'
 import { htmlToMarkdown, markdownToHtml, SINGLE_IMAGE_MAX, CARD_IMAGE_TOTAL_MAX } from './mdModel'
+import { escapeHtmlAttr, escapeHtmlText, inlineCodeHtml, normalizeMarkdownHtml } from './mdSanitize'
 
 interface MarkdownEditorProps {
   draft: ArtifactContent | null
@@ -14,6 +15,44 @@ interface MarkdownEditorProps {
 
 function isDocContent(c: ArtifactContent | null): c is DocContent {
   return c != null && c.type === 'document' && typeof (c as DocContent).markdown === 'string'
+}
+
+const BLOCK_TAGS = /^(P|H[1-6]|LI|BLOCKQUOTE|DIV|PRE|TABLE)$/
+
+// Nearest block element between the caret and the canvas (null when the caret is
+// loose in the canvas itself).
+function blockAtNode(root: HTMLElement, node: Node | null): HTMLElement | null {
+  let cur: Node | null = node
+  while (cur && cur !== root) {
+    if (cur.nodeType === 1 && BLOCK_TAGS.test((cur as HTMLElement).tagName)) return cur as HTMLElement
+    cur = cur.parentNode
+  }
+  return null
+}
+
+function placeCaret(node: Node, atStart: boolean): void {
+  const sel = window.getSelection()
+  if (!sel) return
+  const r = document.createRange()
+  r.selectNodeContents(node)
+  r.collapse(atStart)
+  sel.removeAllRanges()
+  sel.addRange(r)
+}
+
+// Insert a block element AFTER the block holding the caret, never inside it, so
+// a paragraph/heading keeps its text.
+function insertBlockAfterCaret(root: HTMLElement, html: string): HTMLElement | null {
+  const sel = window.getSelection()
+  const anchor = sel && sel.rangeCount > 0 ? sel.getRangeAt(0).startContainer : null
+  const block = blockAtNode(root, anchor)
+  const holder = document.createElement('div')
+  holder.innerHTML = html
+  const el = holder.firstElementChild as HTMLElement | null
+  if (!el) return null
+  if (block && block !== root && block.parentNode) block.parentNode.insertBefore(el, block.nextSibling)
+  else root.appendChild(el)
+  return el
 }
 
 function totalImageBytes(html: string): number {
@@ -36,6 +75,9 @@ export default function MarkdownEditor({
 }: MarkdownEditorProps): JSX.Element {
   const ref = useRef<HTMLDivElement | null>(null)
   const seededRef = useRef<string | null>(null)
+  const savedRangeRef = useRef<Range | null>(null)
+  const [linkOpen, setLinkOpen] = useState(false)
+  const [linkUrl, setLinkUrl] = useState('https://')
   const { message } = App.useApp()
 
   const markdown = isDocContent(draft) ? draft.markdown : null
@@ -82,12 +124,29 @@ export default function MarkdownEditor({
     commit()
   }, [commit])
 
+  // execCommand leaves invalid nesting behind for block commands
+  // (`<h1><ul>…</ul></h1>`, `<p><ul>…</ul></p>`). Normalise the canvas HTML
+  // afterwards; only touch the DOM when the normaliser actually changed it so the
+  // caret survives the common case.
+  const normaliseCanvas = useCallback(() => {
+    const root = ref.current
+    if (!root) return
+    const before = root.innerHTML
+    const after = normalizeMarkdownHtml(before)
+    if (after === before) return
+    root.innerHTML = after
+    const landed = root.querySelector<HTMLElement>('ul, ol, table, pre, blockquote') ??
+      root.querySelector<HTMLElement>('p, h1, h2, h3, h4, h5, h6')
+    if (landed) placeCaret(landed, false)
+  }, [])
+
   const exec = useCallback((cmd: string, value?: string) => {
     ref.current?.focus()
     // @ts-ignore deprecated but still present in Chromium 152
     document.execCommand(cmd, false, value as string)
+    normaliseCanvas()
     commit()
-  }, [commit])
+  }, [commit, normaliseCanvas])
 
   const insertHtml = useCallback((html: string) => {
     ref.current?.focus()
@@ -95,6 +154,69 @@ export default function MarkdownEditor({
     document.execCommand('insertHTML', false, html)
     commit()
   }, [commit])
+
+  // Block-level inserters (task list / table / hr / empty code block) go after
+  // the current block and caret inside the new block — never over a selection.
+  const insertBlock = useCallback((html: string) => {
+    const root = ref.current
+    if (!root) return
+    root.focus()
+    const el = insertBlockAfterCaret(root, html)
+    if (el) placeCaret(el.querySelector('li, td, code, p') ?? el, true)
+    normaliseCanvas()
+    commit()
+  }, [commit, normaliseCanvas])
+
+  // Inline code wraps the selection; the caret stays after it. Empty selection
+  // gets an empty <code> with the caret inside.
+  const handleInlineCode = useCallback(() => {
+    const root = ref.current
+    if (!root) return
+    root.focus()
+    const sel = window.getSelection()
+    const text = sel?.toString() ?? ''
+    if (text !== '') {
+      // @ts-ignore
+      document.execCommand('insertHTML', false, inlineCodeHtml(text))
+    } else {
+      const code = document.createElement('code')
+      const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null
+      if (sel && range && root.contains(range.startContainer)) {
+        range.deleteContents()
+        range.insertNode(code)
+        range.setStart(code, 0)
+        range.collapse(true)
+        sel.removeAllRanges()
+        sel.addRange(range)
+      } else {
+        root.appendChild(code)
+      }
+    }
+    commit()
+  }, [commit])
+
+  // Code block: convert the paragraph/heading the caret sits in (text kept) to
+  // <pre><code>; otherwise insert an empty one after the current block.
+  const handleCodeBlock = useCallback(() => {
+    const root = ref.current
+    if (!root) return
+    root.focus()
+    const sel = window.getSelection()
+    const anchor = sel && sel.rangeCount > 0 ? sel.getRangeAt(0).startContainer : null
+    const block = blockAtNode(root, anchor)
+    const text = block && /^(P|H[1-6])$/.test(block.tagName) ? (block.textContent ?? '') : ''
+    if (block && text.trim() !== '') {
+      const pre = document.createElement('pre')
+      const code = document.createElement('code')
+      code.textContent = text
+      pre.appendChild(code)
+      block.replaceWith(pre)
+      placeCaret(code, false)
+      commit()
+      return
+    }
+    insertBlock('<pre><code></code></pre>')
+  }, [commit, insertBlock])
 
   const handlePlainChange = useCallback(
     (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -208,15 +330,41 @@ export default function MarkdownEditor({
     }
   }, [insertHtml, locale])
 
+  // window.prompt does not exist in Electron — ask in an antd Modal instead and
+  // apply with execCommand('createLink') on the remembered range.
   const handleLink = useCallback(() => {
     const sel = window.getSelection()
-    const text = sel?.toString() ?? ''
-    // eslint-disable-next-line no-alert
-    const url = prompt(locale === 'zh' ? '输入链接地址' : 'Enter URL', 'https://')
-    if (!url) return
-    if (text) insertHtml(`<a href="${url.replace(/"/g, '&quot;')}">${text.replace(/</g, '&lt;')}</a>`)
-    else insertHtml(`<a href="${url.replace(/"/g, '&quot;')}">${url.replace(/</g, '&lt;')}</a>`)
-  }, [insertHtml, locale])
+    const root = ref.current
+    savedRangeRef.current =
+      sel && sel.rangeCount > 0 && root && root.contains(sel.getRangeAt(0).startContainer)
+        ? sel.getRangeAt(0).cloneRange()
+        : null
+    setLinkUrl('https://')
+    setLinkOpen(true)
+  }, [])
+
+  const applyLink = useCallback(() => {
+    setLinkOpen(false)
+    const url = linkUrl.trim()
+    const root = ref.current
+    if (url === '' || !root) return
+    root.focus()
+    const sel = window.getSelection()
+    if (sel && savedRangeRef.current) {
+      sel.removeAllRanges()
+      sel.addRange(savedRangeRef.current)
+    }
+    const selected = sel?.toString() ?? ''
+    if (selected !== '') {
+      // @ts-ignore
+      document.execCommand('createLink', false, url)
+    } else {
+      // @ts-ignore
+      document.execCommand('insertHTML', false, `<a href="${escapeHtmlAttr(url)}">${escapeHtmlText(url)}</a>`)
+    }
+    normaliseCanvas()
+    commit()
+  }, [commit, linkUrl, normaliseCanvas])
 
   return (
     <div className="ft-word-editor">
@@ -231,18 +379,18 @@ export default function MarkdownEditor({
         {btn('B', locale === 'zh' ? '加粗' : 'Bold', () => exec('bold'))}
         {btn('I', locale === 'zh' ? '斜体' : 'Italic', () => exec('italic'))}
         {btn('S', locale === 'zh' ? '删除线' : 'Strikethrough', () => exec('strikeThrough'))}
-        {btn('`', locale === 'zh' ? '行内代码' : 'Inline code', () => insertHtml('<code>code</code>'))}
+        {btn('`', locale === 'zh' ? '行内代码' : 'Inline code', handleInlineCode)}
         <span className="ft-word-toolbar-sep" />
         {btn('•', locale === 'zh' ? '无序列表' : 'Bullet list', () => exec('insertUnorderedList'))}
         {btn('1.', locale === 'zh' ? '有序列表' : 'Numbered list', () => exec('insertOrderedList'))}
-        {btn('☐', locale === 'zh' ? '任务列表' : 'Task list', () => insertHtml('<ul><li><input type="checkbox" disabled /> task</li></ul>'))}
+        {btn('☐', locale === 'zh' ? '任务列表' : 'Task list', () => insertBlock('<ul><li><input type="checkbox" disabled /> task</li></ul>'))}
         {btn('❝', locale === 'zh' ? '引用' : 'Quote', () => exec('formatBlock', '<blockquote>'))}
-        {btn('▭', locale === 'zh' ? '代码块' : 'Code block', () => insertHtml('<pre><code>code</code></pre>'))}
+        {btn('▭', locale === 'zh' ? '代码块' : 'Code block', handleCodeBlock)}
         <span className="ft-word-toolbar-sep" />
-        {btn('⊞', locale === 'zh' ? '表格' : 'Table', () => insertHtml('<table><thead><tr><td>Header</td><td>Header</td></tr></thead><tbody><tr><td></td><td></td></tr><tr><td></td><td></td></tr></tbody></table>'))}
+        {btn('⊞', locale === 'zh' ? '表格' : 'Table', () => insertBlock('<table><thead><tr><td>Header</td><td>Header</td></tr></thead><tbody><tr><td></td><td></td></tr><tr><td></td><td></td></tr></tbody></table>'))}
         {btn('🔗', locale === 'zh' ? '链接' : 'Link', handleLink)}
         {btn('🖼', locale === 'zh' ? '图片' : 'Image', handleImageInsert)}
-        {btn('―', locale === 'zh' ? '分割线' : 'Horizontal rule', () => insertHtml('<hr />'))}
+        {btn('―', locale === 'zh' ? '分割线' : 'Horizontal rule', () => insertBlock('<hr />'))}
       </div>
       <div
         ref={ref}
@@ -254,6 +402,24 @@ export default function MarkdownEditor({
         onBlur={() => commit()}
         data-placeholder={locale === 'zh' ? '在此输入文档内容…' : 'Type document content here…'}
       />
+      <Modal
+        open={linkOpen}
+        title={locale === 'zh' ? '插入链接' : 'Insert link'}
+        okText={locale === 'zh' ? '确定' : 'OK'}
+        cancelText={locale === 'zh' ? '取消' : 'Cancel'}
+        onOk={applyLink}
+        onCancel={() => setLinkOpen(false)}
+        destroyOnClose
+      >
+        <Input
+          autoFocus
+          value={linkUrl}
+          onChange={(e) => setLinkUrl(e.target.value)}
+          onPressEnter={applyLink}
+          placeholder="https://"
+          aria-label={locale === 'zh' ? '链接地址' : 'Link URL'}
+        />
+      </Modal>
     </div>
   )
 }

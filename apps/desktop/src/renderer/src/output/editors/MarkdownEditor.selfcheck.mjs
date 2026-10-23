@@ -133,4 +133,74 @@ const code = src.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').map(l => l.replace
   ok(!code.includes('if (!showCode)') && !code.includes('if (showCode)'), 'no showCode branching')
 }
 
+// 12. Inline code wraps the selection (plan Lane B1). Must go RED if the toolbar
+// goes back to insertHtml('<code>code</code>'): the literal word replaced the
+// user's text.
+{
+  const { inlineCodeHtml } = await import('./mdSanitize.ts')
+  ok(inlineCodeHtml('alpha beta gamma') === '<code>alpha beta gamma</code>', 'inline code wraps the selection text')
+  ok(inlineCodeHtml('') === '<code></code>', 'inline code with empty selection emits empty code')
+  ok(inlineCodeHtml('a<b & c') === '<code>a&lt;b &amp; c</code>', 'inline code escapes the selection')
+  ok(!src.includes('<code>code</code>'), 'toolbar never writes the literal word code')
+  ok(code.includes('handleInlineCode'), 'inline-code button uses handleInlineCode')
+  ok(code.includes('document.createElement(\'code\')'), 'empty selection creates a real <code> for the caret')
+}
+// 13. Link must not use window.prompt (throws in Electron) and must always show a dialog
+{
+  ok(!/\bwindow\.prompt\b/.test(code), 'link handler does not call window.prompt')
+  ok(!/[^\w.]prompt\(/.test(code), 'no bare prompt() call in the editor')
+  ok(/from 'antd'/.test(src) && /\bInput\b/.test(src) && /\bModal\b/.test(src), 'link dialog uses antd Modal + Input')
+  ok(code.includes('createLink'), 'link applies with execCommand(createLink)')
+  ok(code.includes('setLinkOpen(true)'), 'link click opens the dialog (never a silent no-op)')
+}
+// 14. Normaliser: invalid nesting from execCommand is repaired (plan Lane B4)
+{
+  const { normalizeMarkdownHtml } = await import('./mdSanitize.ts')
+  ok(
+    normalizeMarkdownHtml('<h1><ul><li>x</li></ul></h1>') === '<h1>x</h1><ul><li>x</li></ul>',
+    'heading that received a list splits into heading + list, heading text preserved',
+  )
+  ok(
+    normalizeMarkdownHtml('<p><ul><li>a</li></ul></p>') === '<ul><li>a</li></ul>',
+    'list inside a paragraph is moved out',
+  )
+  ok(
+    normalizeMarkdownHtml('<blockquote><ul><li>item one</li></ul></blockquote>') === '<ul><li>item one</li></ul>',
+    'quote around a list is unwrapped (saves as list, not quote)',
+  )
+  ok(
+    normalizeMarkdownHtml('<p>before<ul><li>l</li></ul>after</p>') === '<p>before</p><ul><li>l</li></ul><p>after</p>',
+    'document order kept around a moved block',
+  )
+  ok(
+    normalizeMarkdownHtml('<p><pre><code>x</code></pre></p>') === '<pre><code>x</code></pre>',
+    'pre inside a paragraph is moved out',
+  )
+  ok(normalizeMarkdownHtml('<p>para</p>') === '<p>para</p>', 'valid html untouched')
+  {
+    const once = normalizeMarkdownHtml('<h1><ul><li>x</li></ul></h1>')
+    ok(normalizeMarkdownHtml(once) === once, 'normaliser is idempotent')
+  }
+  // no text lost: every character of the input survives (whitespace aside)
+  {
+    const inp = '<h1><ul><li>x</li></ul>tail</h1>'
+    const strip = (h) => h.replace(/<[^>]*>/g, '').replace(/\s+/g, '')
+    ok(strip(normalizeMarkdownHtml(inp)).includes(strip(inp)), 'normaliser loses no text')
+  }
+  // the repaired shape saves as a list, not as invalid nesting
+  {
+    const { htmlToMarkdown } = await import('./mdModel.ts')
+    const md = htmlToMarkdown(normalizeMarkdownHtml('<h1><ul><li>Heading text</li></ul></h1>'))
+    ok(md.includes('# Heading text'), 'repaired heading saves as a heading')
+    ok(md.includes('-   Heading text') || md.includes('- Heading text'), 'repaired list saves as a list')
+  }
+  ok(code.includes('normalizeMarkdownHtml'), 'editor normalises the canvas')
+}
+// 15. Block inserters insert after the current block (never over the selection)
+{
+  ok(code.includes('insertBlockAfterCaret'), 'block inserters go after the caret block')
+  ok((code.match(/insertBlock\(/g) || []).length >= 4, 'task list / table / hr / empty code block all use insertBlock')
+  ok(!/insertHtml\('<table/.test(code) && !/insertHtml\('<hr/.test(code), 'table and hr no longer overwrite the selection')
+}
+
 console.log('MarkdownEditor.selfcheck: all passed')
