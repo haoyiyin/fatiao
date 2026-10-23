@@ -1,5 +1,5 @@
-import { Typography, Button, Dropdown, App, Popconfirm } from 'antd'
-import { DownloadOutlined, ArrowLeftOutlined, ArrowRightOutlined, DeleteOutlined } from '@ant-design/icons'
+import { Typography, Button, Dropdown } from 'antd'
+import { DownloadOutlined, ArrowLeftOutlined, ArrowRightOutlined } from '@ant-design/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSession } from '../../state/SessionContext'
 import { useSettings } from '../../state/SettingsContext'
@@ -404,22 +404,6 @@ export default function ArtifactEditorShell({
   )
 }
 
-/**
- * #157 — the panel's delete control.
- *
- * `artifact:delete` was unreachable from the UI: the shell had no delete affordance at all, so
- * the only way to remove a card was the ghost-card defect. This is a NEW control on a surface
- * that previously had none — the ghost-card fix (broadcast flag + store reconciliation) must
- * work without it, so nothing else may depend on this button existing.
- *
- * On confirm: delete in main, then close the tab through the SAME `ui/closeArtifact` the tab
- * strip uses. A failed delete surfaces (`App.useApp().message.error`) and LEAVES THE TAB OPEN —
- * silently closing would claim a deletion that did not happen.
- */
-export function artifactDeleteAriaLabel(t: (locale: string, key: string) => string, locale: string): string {
-  return t(locale, 'common.delete')
-}
-
 function EditableEditor({
   artifactId,
   locale,
@@ -431,32 +415,6 @@ function EditableEditor({
 }): JSX.Element {
   const { draft, lastSaved, title, format, sourcePath, fidelityPdfRef, originalRef, dirty, saving, saveError, setDraft, canUndo, canRedo, undo, redo, applyEpoch } =
     useArtifactDraft(artifactId)
-
-  const { store, dispatch } = useSession()
-  const { message: msg } = App.useApp()
-  // `dispatch` gets a fresh identity on every render, so it must never appear in an effect/
-  // callback dep array (see the shipped `workspaceTabFlow` assertion for the same rule). Refs
-  // keep the handle stable while still reading the live session at click time.
-  const deleteCtxRef = useRef({ dispatch, sessionId: store.activeSessionId ?? '' })
-  deleteCtxRef.current = { dispatch, sessionId: store.activeSessionId ?? '' }
-
-  const handleDelete = useCallback(async () => {
-    try {
-      const res = (await window.api.artifactDelete({ id: artifactId })) as
-        | { ok?: boolean; message?: string; error?: { message?: string } }
-        | undefined
-      if (res && res.ok === false) {
-        // Failed delete: report it and keep the tab open.
-        msg.error(res.message || res.error?.message || t(locale, 'chat.unknownError'))
-        return
-      }
-    } catch (err) {
-      msg.error(err instanceof Error ? err.message : t(locale, 'chat.unknownError'))
-      return
-    }
-    const { dispatch: send, sessionId } = deleteCtxRef.current
-    send({ type: 'ui/closeArtifact', sessionId, artifactId })
-  }, [artifactId, locale, msg])
 
   // Engine history of the *active* editor, registered via `onEngineHistory`.
   // null => the shell's draft-store undo/redo is authoritative.
@@ -783,25 +741,6 @@ function EditableEditor({
             )}
           </span>
           )}
-          {/* #157: the panel had NO delete control at all — `artifact:delete` was unreachable
-              from the UI. Icon-only, same Popconfirm pattern as the sidebar session row. */}
-          <Popconfirm
-            title={t(locale, 'common.deleteConfirm')}
-            okText={t(locale, 'common.confirm')}
-            cancelText={t(locale, 'common.cancel')}
-            okButtonProps={{ danger: true }}
-            onConfirm={() => { void handleDelete() }}
-          >
-            <Button
-              size="small"
-              type="text"
-              danger
-              className="ft-artifact-editor-delete"
-              icon={<DeleteOutlined />}
-              title={artifactDeleteAriaLabel(t, locale)}
-              aria-label={artifactDeleteAriaLabel(t, locale)}
-            />
-          </Popconfirm>
         </span>
       </div>
       <div className="ft-artifact-editor-body" ref={editorAreaRef}>

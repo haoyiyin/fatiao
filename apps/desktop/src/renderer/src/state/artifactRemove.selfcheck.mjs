@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * artifactRemove.selfcheck.mjs — issue #157: deleting an artifact must remove the card and close
- * its tab, and the panel must have a delete control at all.
+ * its tab. The panel deliberately gains NO delete control (see check (f)).
  *
  * Measured defect (linux x64, real UI over CDP): `artifact:delete` succeeded
  * (`{deleted:true}`) and broadcast `artifact:changed`, but the payload carried NO `deleted`
@@ -16,7 +16,7 @@
  *     so the emitted broadcast payload is what is asserted — removing `deleted: true` from
  *     ipc.ts turns (a) red;
  *   - the REAL pure decision helper `artifactEventAction` + the REAL reducer `artifact/remove`;
- *   - the REAL shell source for the panel control.
+ *   - the REAL shell source, to pin the RULING that the panel has no delete control at all.
  *
  * Run from the repo root:
  *   node --import tsx apps/desktop/src/renderer/src/state/artifactRemove.selfcheck.mjs
@@ -24,7 +24,7 @@
  * Mutation knobs (each must turn the named check RED; repo never touched):
  *   FATIAO_ARTMUT=no-ipc-flag   strip `deleted: true` from the delete broadcast ⇒ (a)
  *   FATIAO_ARTMUT=no-reducer    reduce `artifact/remove` to a no-op ⇒ (b)/(c)
- *   FATIAO_ARTMUT=no-button     delete the panel delete control ⇒ (f)
+ *   FATIAO_ARTMUT=add-button    inject a panel delete control ⇒ (f)
  */
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
@@ -237,40 +237,29 @@ await check('(e) create/update payload shapes still map to append/update', () =>
 })
 
 // ── (f) the panel delete control is wired ─────────────────────────────────────────────────
-await check('(f) ArtifactEditorShell has an icon-only, Popconfirm-wrapped delete wired to artifactDelete', async () => {
+await check('(f) the panel deliberately has NO per-artifact delete control (removal is session-level)', async () => {
   const shellPath = join(here, '../output/editors/ArtifactEditorShell.tsx')
   let src = readFileSync(shellPath, 'utf8')
-  if (MUT === 'no-button') {
-    src = src.replace(/<Popconfirm[\s\S]*?<\/Popconfirm>/, '')
+  if (MUT === 'add-button') {
+    src += "\n<Popconfirm onConfirm={() => { void window.api.artifactDelete({ id: artifactId }) }}><Button icon={<DeleteOutlined />} /></Popconfirm>\n"
   }
-  assert.match(src, /import\s*\{[^}]*DeleteOutlined[^}]*\}\s*from\s*'@ant-design\/icons'/, 'DeleteOutlined is imported')
-  assert.match(src, /window\.api\.artifactDelete\(\{ id: artifactId \}\)/, 'the confirm path calls artifact:delete')
-  // The control lives inside the header actions row, wrapped in a Popconfirm.
-  const actionsIdx = src.indexOf('className="ft-artifact-editor-actions"')
-  assert.ok(actionsIdx > -1, 'the header actions row exists')
-  const popIdx = src.indexOf('<Popconfirm', actionsIdx)
-  const popEnd = popIdx > -1 ? src.indexOf('</Popconfirm>', popIdx) : -1
-  assert.ok(popIdx > actionsIdx && popEnd > popIdx, 'a Popconfirm wraps the delete button inside the actions row')
-  const block = src.slice(popIdx, popEnd)
-  assert.match(block, /icon=\{<DeleteOutlined \/>\}/, 'the button is icon-only (DeleteOutlined)')
-  assert.match(block, /title=\{t\(locale, 'common\.delete'\)\}|title=\{artifactDeleteAriaLabel\(t, locale\)\}/,
-    'the title comes from the existing i18n key common.delete')
-  assert.match(block, /aria-label=\{t\(locale, 'common\.delete'\)\}|aria-label=\{artifactDeleteAriaLabel\(t, locale\)\}/,
-    'the aria-label comes from the existing i18n key common.delete')
-  assert.match(src, /title=\{t\(locale, 'common\.deleteConfirm'\)\}/, 'the Popconfirm body is common.deleteConfirm')
-  assert.match(src, /okText=\{t\(locale, 'common\.confirm'\)\}/, 'the confirm button is common.confirm')
-  assert.match(src, /cancelText=\{t\(locale, 'common\.cancel'\)\}/, 'the cancel button is common.cancel')
-  assert.ok(!/[\u4e00-\u9fff]/.test(block), 'no hardcoded zh literal in the delete control')
-  // Ordering: delete in main FIRST, then close the tab; a failure must return before the close.
-  const delIdx = block.indexOf('onConfirm')
-  const handlerStart = src.indexOf('const handleDelete')
-  const handler = src.slice(handlerStart, src.indexOf('}, [', handlerStart))
-  assert.ok(handler.includes('artifactDelete'), 'handleDelete performs the delete')
-  assert.ok(handler.indexOf('msg.error') < handler.indexOf("type: 'ui/closeArtifact'"),
-    'a failed delete surfaces (msg.error) and returns before closing the tab')
-  assert.match(handler, /\{ type: 'ui\/closeArtifact', sessionId[^}]*artifactId \}/,
-    'the tab is closed through the existing ui/closeArtifact action')
-  assert.ok(delIdx > -1, 'the Popconfirm is wired to onConfirm')
+  // RULING (user, 2026-10-23): removing ONE artifact from the panel is NOT a product affordance.
+  // The panel is a viewer/editor; deletion is session-level (LeftSidebar → session:deleteDir →
+  // `deleteSessionAssets`). An earlier pass shipped a trash button here and the user reverted it:
+  // the only path that produced a ghost card was `window.api.artifactDelete` called from a QA
+  // script, so the fix is the consistency net (a)/(b)/(g)/(h) — never a new button.
+  assert.doesNotMatch(src, /<Popconfirm/, 'no Popconfirm delete affordance in the panel')
+  assert.doesNotMatch(src, /icon=\{<DeleteOutlined \/>\}/, 'no trash icon in the panel')
+  assert.doesNotMatch(src, /DeleteOutlined/, 'DeleteOutlined is not even imported')
+  assert.doesNotMatch(src, /window\.api\.artifactDelete/, 'the panel never calls artifact:delete')
+  assert.doesNotMatch(src, /ft-artifact-editor-delete/, 'the (removed) delete-button class stays out of the tree')
+  // The IPC bridge itself stays: internal paths still delete (session delete, staged-upload drop,
+  // batch rollback), and the consistency net must work for whatever they emit.
+  const preload = readFileSync(join(here, '../../../preload/index.ts'), 'utf8')
+  assert.match(preload, /artifactDelete: \(params: \{ id: string \}\)/, 'the preload bridge is kept for internal callers')
+  // The header actions row must still exist — this assertion is about NOT having a delete, not
+  // about having stripped the toolbar.
+  assert.match(src, /className="ft-artifact-editor-actions"/, 'the header actions row still exists')
 })
 
 // ── (g) load-time reconciliation: a persisted card whose artifact does not resolve is dropped ──
