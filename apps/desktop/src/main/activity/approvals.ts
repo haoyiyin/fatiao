@@ -1,0 +1,193 @@
+/**
+ * approvals.ts — 审批审计落盘 + 回读（lane B1，spec §2.5 / §4 B1.1）。
+ *
+ * 为什么需要它：审批结论发生在主进程的 `agent/toolApproval.ts` 网关里，活动页要
+ * 展示「审批记录」（§0.4）就必须把它留在磁盘上。本模块只做一件事：把每一次决策
+ * 落成 `<dataRoot>/logs/approvals.jsonl` 的一行 JSON，再原样读回来。
+ *
+ * 三条硬约束（§2.5，逐条都有自检盯着）：
+ *  1. **字段严格白名单**（pick 写法）：只落 ts / toolName / allow / source /
+ *     reason / sessionId? / runId?。args、goal、密钥一概不落 —— args 里可能带
+ *     绝对路径和 token，落盘等于把它们写进用户目录的明文。
+ *  2. **写盘失败/目录不可写一律吞掉**：审计是旁路，绝不允许影响一次工具调用。
+ *  3. **体积有上限**：追加前若文件 > 4 MiB，先把最后 1000 行重写回去，再追加；
+ *     读取侧只读最后 200 行（最新在前，坏行跳过）。
+ *
+ * 只依赖 node 的 fs/path（不 import electron）：`approvals.selfcheck.mjs` 要能在
+ * 纯 node 里直接跑。
+ */
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
+import { join } from 'node:path'
+
+/** 一行审批审计（§2.3 的 ApprovalRow；落盘与回读共用同一个形状）。 */
+export interface ApprovalAuditRow {
+  ts: number
+  toolName: string
+  allow: boolean
+  source: string
+  reason: string
+  sessionId?: string
+  runId?: string
+}
+
+/** §2.3：回读最多 200 条，最新在前。 */
+export const APPROVALS_MAX_ROWS = 200
+/** §4 B1.1：reason 截到 400 字符。 */
+export const APPROVALS_REASON_MAX_CHARS = 400
+
+const LOGS_DIR = 'logs'
+const LOGS_FILE = 'approvals.jsonl'
+/** §2.5 体积上限：超过它先截到 KEEP_LINES 行再追加。 */
+const MAX_FILE_BYTES = 4 * 1024 * 1024
+const KEEP_LINES = 1000
+/** 尾读窗口起点：一行 ≤ ~0.5KB，200 行远小于这个窗口；不够会自动扩窗重读。 */
+const TAIL_WINDOW_BYTES = 256 * 1024
+
+/** 审计文件的绝对路径（<dataRoot>/logs/approvals.jsonl，与 agentDiag 同目录）。 */
+export function approvalsFilePath(dataRoot: string): string {
+  return join(dataRoot, LOGS_DIR, LOGS_FILE)
+}
+
+/**
+ * `pick` 的入参写成 `unknown`：调用侧给的对象可能比白名单多一堆键（args / goal /
+ * apiKey / 顺手传的对象字面量），逐键筛之前不想跟「有没有索引签名」较劲。
+ */
+
+function asText(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+/** 截断（按码元数，不是字节数；400 字符是文案长度约定）。 */
+function clip(value: string, max: number): string {
+  return value.length > max ? value.slice(0, max) : value
+}
+
+/**
+ * 严格白名单：只有这些键能落盘，其它（args / goal / apiKey / token / 任意顺手字段）
+ * 一概丢弃。读取侧也过一遍 pick，所以手工往 jsonl 里塞 args 也不会被读出来。
+ */
+function pick(input: unknown): ApprovalAuditRow {
+  const row = (input ?? {}) as Partial<ApprovalAuditRow>
+  const out: ApprovalAuditRow = {
+    ts: typeof row.ts === 'number' && Number.isFinite(row.ts) ? row.ts : Date.now(),
+    toolName: asText(row.toolName),
+    allow: row.allow === true,
+    source: asText(row.source),
+    reason: clip(asText(row.reason), APPROVALS_REASON_MAX_CHARS),
+  }
+  const sessionId = asText(row.sessionId)
+  if (sessionId) out.sessionId = sessionId
+  const runId = asText(row.runId)
+  if (runId) out.runId = runId
+  return out
+}
+
+/**
+ * 追加一行审批审计。**永不抛**：目录不可写、磁盘满、权限问题全部吞掉（§2.5）。
+ * 先截断再追加，保证「截断后总行数 ≤ 1000 + 本次这一行」。
+ */
+export function appendApprovalAudit(dataRoot: string, row: ApprovalAuditRow): void {
+  try {
+    const dir = join(dataRoot, LOGS_DIR)
+    const file = approvalsFilePath(dataRoot)
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    truncateIfNeeded(file)
+    appendFileSync(file, JSON.stringify(pick(row)) + '\n', 'utf8')
+  } catch {
+    // 审计写盘失败不许冒泡到工具调用：这里刻意什么都不做。
+  }
+}
+
+/** 文件 > 4 MiB ⇒ 只留最后 KEEP_LINES 行，重写回去。坏行原样保留（读取侧会跳）。 */
+function truncateIfNeeded(file: string): void {
+  let size = 0
+  try {
+    size = statSync(file).size
+  } catch {
+    return // 文件还不存在：没必要截断
+  }
+  if (size <= MAX_FILE_BYTES) return
+  const lines = readFileSync(file, 'utf8').split('\n')
+  // 末尾换行会多出一个空元素，先去掉，保证写回的是整齐的 JSONL。
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+  const kept = lines.slice(Math.max(0, lines.length - KEEP_LINES))
+  writeFileSync(file, kept.length > 0 ? kept.join('\n') + '\n' : '', 'utf8')
+}
+
+/**
+ * 读回最近的审批记录：**最新在前**，最多 `limit` 条（默认 200）。
+ * 缺文件 / 读不了 ⇒ 空数组，绝不 throw（活动页读不到就显示空态）。
+ *
+ * 只尾读，不整文件读入：先读最后 TAIL_WINDOW_BYTES，扫出来的好行不够 `limit` 条
+ * 再按 4 倍扩窗，直到读到文件头 —— 4 MiB 上限下最多两轮就够。
+ */
+export function readRecentApprovals(dataRoot: string, limit = APPROVALS_MAX_ROWS): ApprovalAuditRow[] {
+  const want = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : APPROVALS_MAX_ROWS
+  const file = approvalsFilePath(dataRoot)
+  const rows: ApprovalAuditRow[] = []
+  try {
+    const size = statSync(file).size
+    let window = Math.min(size, Math.max(TAIL_WINDOW_BYTES, want * 512))
+    for (;;) {
+      const tail = tailLines(file, window)
+      rows.length = 0
+      // 从窗口末尾往前扫 = 最新在前；坏行 parse 不出来就跳过。
+      for (let i = tail.lines.length - 1; i >= 0 && rows.length < want; i--) {
+        const row = parseLine(tail.lines[i])
+        if (row) rows.push(row)
+      }
+      if (tail.fromStart || rows.length >= want) return rows
+      window = window * 4 >= size ? size : window * 4
+    }
+  } catch {
+    return []
+  }
+}
+
+/** 尾读：返回 [是否读到了文件头, 行数组]。窗口切出来的半行不算一条记录。 */
+function tailLines(file: string, bytes: number): { fromStart: boolean; lines: string[] } {
+  const fd = openSync(file, 'r')
+  try {
+    const size = fstatSync(fd).size
+    const len = Math.max(0, Math.min(size, bytes))
+    const buf = Buffer.alloc(len)
+    if (len > 0) readSync(fd, buf, 0, len, size - len)
+    const fromStart = len >= size
+    const lines = buf.toString('utf8').split('\n')
+    if (!fromStart && lines.length > 0) lines.shift()
+    return { fromStart, lines }
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/**
+ * 一行 → 一条记录。坏行（空行 / 不是 JSON / 不是对象 / 没有可用的 ts+toolName）
+ * ⇒ null，调用侧跳过 —— 半条被截断的 JSON 不能让整页读失败。
+ */
+function parseLine(line: string): ApprovalAuditRow | null {
+  const text = line.trim()
+  if (!text) return null
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  if (typeof o.ts !== 'number' || !Number.isFinite(o.ts)) return null
+  if (typeof o.toolName !== 'string' || o.toolName === '') return null
+  return pick(o)
+}

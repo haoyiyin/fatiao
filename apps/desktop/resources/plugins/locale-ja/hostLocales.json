@@ -8,6 +8,10 @@
     "nav.sider.expand": "サイドバーを展開",
     "nav.err.running": "セッションは実行中です。先に停止してから削除してください。",
     "nav.session.rename": "名前を変更",
+    "nav.mainChat": "Fatiao",
+    "nav.activity": "アクティビティ",
+    "nav.sessions": "チャット",
+    "nav.newSession": "新規チャット",
     "task.defaultTitle": "新規タスク",
     "composer.placeholder": "やりたいことを一言で説明…（ファイル添付可）",
     "composer.needTask": "まずタスクを新規作成または選択してください",
@@ -32,7 +36,7 @@
     "composer.context.unknown": "コンテキスト使用量は不明（送信後に表示）",
     "composer.context.over": "セッションがいっぱいのため、自動で圧縮されます",
     "composer.context.compacting": "コンテキストを圧縮中…",
-    "hero.noSelection.title": "新規タスク",
+    "hero.noSelection.title": "Fatiao",
     "hero.noSelection.sub": "目標を一文で説明するだけ——あとはFatiaoが引き受けます。デスクトップやブラウザを操作し、Officeの読み書き、ナレッジの検索を行って、納品可能な成果物を出力します。",
     "hero.emptyTask.title": "新規タスク",
     "hero.emptyTask.sub": "目標を一文で説明するだけ——あとはFatiaoが引き受けます。デスクトップやブラウザを操作し、Officeの読み書き、ナレッジの検索を行って、納品可能な成果物を出力します。",
@@ -420,6 +424,16 @@
     "chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES": "{count} 件のファイル名が使用できないためスキップしました",
     "output.pdfNoTextLayer": "この PDF にはテキストレイヤーがありません（スキャン）。文字の選択・コピー・書き出しはできませんが、ページは表示できます。",
     "chat.err.E_UPLOAD_NAME_UNUSABLE": "ファイル「{name}」を保存できません：{reason}。名前を変更してから再試行してください。",
-    "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "「{name}」は見出しを含めて {rows} 行あり、上限 {limit} 行を超えています — 元のファイルのまま保持しました"
+    "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "「{name}」は見出しを含めて {rows} 行あり、上限 {limit} 行を超えています — 元のファイルのまま保持しました",
+    "activity.timeline": "タイムライン",
+    "activity.empty": "まだ記録がありません",
+    "activity.kind.session": "チャット",
+    "activity.kind.automation": "自動化",
+    "activity.kind.approval": "承認",
+    "activity.approved": "許可",
+    "activity.denied": "拒否",
+    "activity.usageTitle": "使用状況",
+    "activity.loadError": "アクティビティの読み込みに失敗しました",
+    "activity.all": "すべて"
   }
 }

@@ -8,6 +8,10 @@
     "nav.sider.expand": "توسيع الشريط الجانبي",
     "nav.err.running": "الجلسة قيد التشغيل. أوقفها قبل الحذف.",
     "nav.session.rename": "إعادة تسمية",
+    "nav.mainChat": "Fatiao",
+    "nav.activity": "النشاط",
+    "nav.sessions": "المحادثات",
+    "nav.newSession": "محادثة جديدة",
     "task.defaultTitle": "مهمة جديدة",
     "composer.placeholder": "صِف ما تريد إنجازه… (إرفاق ملفات)",
     "composer.needTask": "أنشئ مهمة أو اختر واحدة أولاً",
@@ -32,7 +36,7 @@
     "composer.context.unknown": "استخدام السياق غير معروف (يظهر بعد الإرسال)",
     "composer.context.over": "الجلسة ممتلئة؛ سيتم ضغطها تلقائيًا",
     "composer.context.compacting": "جارٍ ضغط السياق…",
-    "hero.noSelection.title": "مهمة جديدة",
+    "hero.noSelection.title": "Fatiao",
     "hero.noSelection.sub": "صِف هدفك بجملة واحدة وسيتولى Fatiao التنفيذ — إنشاء مستندات وجداول وعروض تقديمية وغيرها، أو العمل مع الملفات المحلية",
     "hero.emptyTask.title": "مهمة جديدة",
     "hero.emptyTask.sub": "صِف هدفك بجملة واحدة وسيتولى Fatiao التنفيذ — إنشاء مستندات وجداول وعروض تقديمية وغيرها، أو العمل مع الملفات المحلية",
@@ -420,6 +424,16 @@
     "chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES": "تم تخطي {count} من أسماء الملفات غير الصالحة",
     "output.pdfNoTextLayer": "ملف PDF هذا بلا طبقة نصية (نسخة ممسوحة ضوئيًا) — لا يمكن تحديد النص أو نسخه أو تصديره، لكن الصفحات ما زالت قابلة للعرض.",
     "chat.err.E_UPLOAD_NAME_UNUSABLE": "لا يمكن تخزين الملف «{name}»: {reason}. أعد تسميته ثم حاول مرة أخرى.",
-    "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "يحتوي «{name}» على {rows} صفًا مع صف العنوان، وهو يتجاوز حد {limit} صفًا — تم الاحتفاظ بالملف الأصلي"
+    "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "يحتوي «{name}» على {rows} صفًا مع صف العنوان، وهو يتجاوز حد {limit} صفًا — تم الاحتفاظ بالملف الأصلي",
+    "activity.timeline": "الخط الزمني",
+    "activity.empty": "لا يوجد شيء بعد",
+    "activity.kind.session": "محادثة",
+    "activity.kind.automation": "أتمتة",
+    "activity.kind.approval": "موافقة",
+    "activity.approved": "مسموح",
+    "activity.denied": "مرفوض",
+    "activity.usageTitle": "الاستخدام",
+    "activity.loadError": "فشل تحميل النشاط",
+    "activity.all": "الكل"
   }
 }

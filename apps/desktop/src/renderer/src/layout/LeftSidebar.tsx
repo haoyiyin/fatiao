@@ -1,9 +1,10 @@
 import { type MouseEvent as ReactMouseEvent, useEffect, useRef, useState } from 'react'
 import { Button, App, Input, Popconfirm, Typography, Spin } from 'antd'
-import { isBackgroundSessionId, MAX_BACKGROUND_SESSIONS } from '../state/sessionCap'
+import { isBackgroundSessionId } from '../state/sessionCap'
 import {
   PlusOutlined,
   MessageOutlined,
+  LineChartOutlined,
   DeleteOutlined,
   SettingOutlined,
   MenuFoldOutlined,
@@ -14,9 +15,10 @@ import {
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
+import { MAIN_CHAT_ID, newSessionId } from '../state/mainChat'
+import { buildSidebarRows } from '../state/sidebarRows'
 import { t } from '../i18n/i18n'
 import { isComposerFocusSuppressed, requestComposerFocus, setComposerFocusSuppressed } from '../chat/composerFocus'
-import { isHistoryRow } from '../state/sessionAdopt'
 import logo from '../assets/logo.png'
 import { HostSlotOutlet } from '../slots/SlotHost'
 
@@ -45,11 +47,11 @@ export function nextDeleteConfirmId(current: string | null, event: DeleteConfirm
 
 interface LeftSidebarProps {
   collapsed: boolean
-  mainView: 'chat' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin'
+  mainView: 'chat' | 'activity' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin'
   /** Which plugin page is on screen (several packs register one) — nav items use
    *  it to highlight only themselves. */
   pluginPageId?: string
-  onMainViewChange: (v: 'chat' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin') => void
+  onMainViewChange: (v: 'chat' | 'activity' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin') => void
   onToggleCollapse: () => void
 }
 
@@ -104,32 +106,42 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
       ) : null}
     </div>
   ) : null
-  // Automation history sessions live under automation→history, not task list.
-  // Never-sent drafts (no disk identity, no messages) are not history either:
-  // attaching a file must not add a "新建任务" row. Automation plugin runs
-  // (plugin_sess_*) DO show, but only the newest MAX_BACKGROUND_SESSIONS so the
-  // list stays bounded; disk keeps every run.
-  const ordered = store.sessions
-    .filter((s) => !s.id.startsWith('auto_sess_') && isHistoryRow(s))
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-  const backgroundRows = ordered.filter((s) => isBackgroundSessionId(s.id)).slice(0, MAX_BACKGROUND_SESSIONS)
-  const sessions = [...ordered.filter((s) => !isBackgroundSessionId(s.id)), ...backgroundRows].sort(
-    (a, b) => b.updatedAt - a.updatedAt,
-  )
+  // 侧栏会话列表的筛选/排序全部交给纯函数 state/sidebarRows（spec §3 A6）：主 chat 单独
+  // 返回、不进列表；auto_sess_* 与未发送草稿不进列表；plugin_sess_* 截断后排在最后。
+  // 可见集合与原内联实现一致，只是行内渲染仍拿 Session。
+  const { rows: sessions } = buildSidebarRows(store.sessions, { activeSessionId: store.activeSessionId })
 
-  const handleNewTask = () => {
-    // Nav click leaves activeElement on the sidebar control. Blur + explicit
-    // composer request so TextArea gets a live caret (paste-only = focus not on textarea).
+  /**
+   * Composer 聚焦序列：点击后焦点会留在侧栏控件上，必须先 blur 再显式要求 composer
+   * 拿光标（粘贴型 composer：focus 不在 textarea 上就没法直接贴）。
+   * 原 `handleNewTask` 的序列，现在主 chat / 新建会话两条路径共用。
+   */
+  const focusComposerSoon = () => {
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur()
     }
-    dispatch({ type: 'session/clearActive' })
-    onMainViewChange('chat')
-    // Already on hero: NewTaskPage does not remount — must re-request focus.
     requestComposerFocus()
     window.setTimeout(() => requestComposerFocus(), 0)
     window.setTimeout(() => requestComposerFocus(), 50)
     window.setTimeout(() => requestComposerFocus(), 150)
+  }
+
+  /** 侧栏第一项「Fatiao」＝主 chat：选中那个固定会话，回到聊天面。 */
+  const handleMainChat = () => {
+    // 主 chat 行由开机状态保证存在（SessionContext.createInitialState），所以选中即可。
+    dispatch({ type: 'session/select', sessionId: MAIN_CHAT_ID })
+    onMainViewChange('chat')
+    focusComposerSoon()
+  }
+
+  /**
+   * 会话区右侧的 `+`（spec §0.3）：新建一个独立上下文的会话（等同 Muse 的 side chat），
+   * 进库即选中 — 不再回到 hero，hero 那条路径交给「Fatiao」主 chat。
+   */
+  const handleNewSession = () => {
+    onMainViewChange('chat')
+    dispatch({ type: 'session/create', sessionId: newSessionId() })
+    focusComposerSoon()
   }
 
   /**
@@ -272,13 +284,27 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           </div>
           {window.api.platform === 'darwin' ? collapsedUnfoldBtn : null}
           <div style={{ marginTop: 16 }}>
+            {/* 收起态的主 chat 按钮（取代旧的「新建任务」+ 号）：与展开态顶部第一项同一条路径。 */}
             <Button
               type="text"
-              icon={<PlusOutlined />}
+              icon={<MessageOutlined />}
               onMouseDown={preventSidebarFocus}
-              onClick={handleNewTask}
-              title={t(locale, 'nav.newTask')}
-              aria-label={t(locale, 'nav.newTask')}
+              onClick={handleMainChat}
+              style={mainView === 'chat' && store.activeSessionId === MAIN_CHAT_ID ? { color: 'var(--ft-accent)' } : undefined}
+              title={t(locale, 'nav.mainChat')}
+              aria-label={t(locale, 'nav.mainChat')}
+            />
+          </div>
+          <div style={{ marginTop: 4 }}>
+            {/* 活动页（热力图 + 统计 + 动态时间线）。 */}
+            <Button
+              type="text"
+              icon={<LineChartOutlined />}
+              onMouseDown={preventSidebarFocus}
+              onClick={() => onMainViewChange('activity')}
+              style={mainView === 'activity' ? { color: 'var(--ft-accent)' } : undefined}
+              title={t(locale, 'nav.activity')}
+              aria-label={t(locale, 'nav.activity')}
             />
           </div>
           <div style={{ marginTop: 4 }}>
@@ -349,12 +375,21 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
         </div>
         <div className="ft-sidebar-nav">
           <div
-            className={`ft-nav-item${mainView === 'chat' && !store.activeSessionId ? ' active' : ''}`}
+            className={`ft-nav-item${mainView === 'chat' && store.activeSessionId === MAIN_CHAT_ID ? ' active' : ''}`}
             onMouseDown={preventSidebarFocus}
-            onClick={handleNewTask}
+            onClick={handleMainChat}
           >
-            <PlusOutlined className="ft-nav-icon" />
-            <Text>{t(locale, 'nav.newTask')}</Text>
+            <MessageOutlined className="ft-nav-icon" />
+            {/* 主 chat 就叫 Fatiao（zh/en 同写，产品决定 §0.1）：固定会话、上下文永久累加。 */}
+            <Text>{t(locale, 'nav.mainChat')}</Text>
+          </div>
+          <div
+            className={`ft-nav-item${mainView === 'activity' ? ' active' : ''}`}
+            onMouseDown={preventSidebarFocus}
+            onClick={() => onMainViewChange('activity')}
+          >
+            <LineChartOutlined className="ft-nav-icon" />
+            <Text>{t(locale, 'nav.activity')}</Text>
           </div>
           <div
             className={`ft-nav-item${mainView === 'plugins' ? ' active' : ''}`}
@@ -375,6 +410,30 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           <div className="ft-nav-items-scroll">
             <HostSlotOutlet name="shell.nav.item" owner={{ onMainViewChange, mainView, collapsed, preventSidebarFocus, pluginPageId }} />
           </div>
+        </div>
+        {/* 会话区标题行（spec §0.3 / §3 A7）：左「会话」，右侧一个 `+` = 新建独立上下文的会话。 */}
+        <div
+          className="ft-sidebar-list-header"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            padding: '8px 12px 2px',
+          }}
+        >
+          <Text type="secondary" style={{ fontSize: 13 }}>
+            {t(locale, 'nav.sessions')}
+          </Text>
+          <Button
+            size="small"
+            type="text"
+            icon={<PlusOutlined />}
+            onMouseDown={preventSidebarFocus}
+            onClick={handleNewSession}
+            title={t(locale, 'nav.newSession')}
+            aria-label={t(locale, 'nav.newSession')}
+          />
         </div>
         <div className="ft-sidebar-list">
           {sessions.length === 0 ? (

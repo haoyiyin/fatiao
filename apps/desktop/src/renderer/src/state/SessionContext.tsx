@@ -2,16 +2,12 @@ import { createContext, useContext, useReducer, useEffect, useRef, type Dispatch
 import type { SessionAction, SessionsStore, Session, Message, Artifact, ModelOverride, ContextUsage as SessionContextUsage } from '../types/session'
 import { loadSessions, saveSessions, loadSettings, migratePermissionMode } from './storage'
 import { isBackgroundSessionId } from './sessionCap'
+import { MAIN_CHAT_ID, MAIN_CHAT_TITLE, isMainChat, newSessionId } from './mainChat'
 import { projectSessionView } from '@fatiao/shared'
 import { attachArtifactsHeuristic, uniqueArtifactIds, mergeArtifactIntoSessions } from './sessionHistory'
 import { dedupeSessionRows } from './sessionAdopt'
 import { applyWorkspaceState, mergeWorkspaceMirror } from './workspaceMirror'
 import { t } from '../i18n/i18n'
-
-const uuid = (): string => {
-  if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
-  return `${Date.now()}-${Math.random()}`
-}
 
 /**
  * Durable per-message UI metadata mirrored into ui-events on append. These are
@@ -248,8 +244,10 @@ function ensureOrder(s: Session): TabEntry[] {
 }
 
 const makeSession = (id?: string, modelOverride?: ModelOverride | null): Session => ({
-  id: id ?? uuid(),
-  title: t(loadSettings().locale, 'task.defaultTitle'),
+  id: id ?? newSessionId(),
+  // Pending row title = 「新建会话」/「New chat」. `task.defaultTitle` was 「新任务」,
+  // which put the retired "新建任务" wording in the sidebar for every unsent row.
+  title: t(loadSettings().locale, 'nav.newSession'),
   createdAt: Date.now(),
   updatedAt: Date.now(),
   modelOverride: modelOverride ?? null,
@@ -267,20 +265,40 @@ const defaultState: SessionsStore = {
   sessions: []
 }
 
-function createInitialState(): SessionsStore {
+/**
+ * 主 chat 行（Fatiao）。除了标题是产品写死的（zh/en 都叫 `Fatiao`，见 §0.1），其余
+ * 默认字段与普通会话新建时一致：权限走 `makeSession` 的 skip 默认，正文/成果为空。
+ * id 固定 ⇒ 它的上下文永久累积（Muse 式），是开机唯一会落上的会话。
+ */
+const makeMainChatRow = (): Session => ({
+  ...makeSession(MAIN_CHAT_ID),
+  title: MAIN_CHAT_TITLE,
+})
+
+/**
+ * 开机状态（spec §3 A2）。两条语义换掉了旧的「开机落 hero、只清选中」：
+ *  · 永远有一个 `MAIN_CHAT_ID` 行（空存储就新建；旧缓存没有就插到最前）；
+ *  · `activeSessionId` 永远 = `MAIN_CHAT_ID` —— 这保留了「不恢复上次打开的会话」那层
+ *    意思：重启后回到的不是上次那个 chat，而是主 chat。
+ * Exported so `state/mainChatBoot.selfcheck.mjs` drives the REAL boot path.
+ */
+export function createInitialState(): SessionsStore {
   const loaded = loadSessions()
-  if (!loaded) return defaultState
+  if (!loaded) {
+    return { ...defaultState, activeSessionId: MAIN_CHAT_ID, sessions: [makeMainChatRow()] }
+  }
+  const sessions = dedupeSessionRows(loaded.sessions).map((s) => {
+    return drainPendingToExistingAssistants({
+      ...s,
+      permissionMode: migratePermissionMode(s.permissionMode),
+    })
+  })
+  // 老缓存里没有主 chat 行（升级前的存储）⇒ 补一条插到最前；已有就原样保留，
+  // 它承载的正是那份永久累积的上下文，绝不重复插入。
   return {
     ...loaded,
-    // Boot always lands on the "new task" hero — never on whatever session was
-    // last open. The list keeps the history; only the selection is cleared.
-    activeSessionId: null,
-    sessions: dedupeSessionRows(loaded.sessions).map((s) => {
-      return drainPendingToExistingAssistants({
-        ...s,
-        permissionMode: migratePermissionMode(s.permissionMode),
-      })
-    }),
+    activeSessionId: MAIN_CHAT_ID,
+    sessions: sessions.some((s) => isMainChat(s.id)) ? sessions : [makeMainChatRow(), ...sessions],
   }
 }
 
@@ -302,7 +320,7 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
       const s = makeSession(action.sessionId, action.modelOverride)
       // A background create (session:changed broadcast / artifact self-heal)
       // must not steal focus: keep the current active session untouched
-      // (including null while the user sits on the new-task hero).
+      // （开机后选中永远是主 chat，绝不能被后台广播抢走）。
       const activeSessionId = action.activate === false ? state.activeSessionId : s.id
       return { ...state, activeSessionId, sessions: [s, ...state.sessions] }
     }
@@ -312,7 +330,7 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
       const now = Date.now()
       const idx = state.sessions.findIndex((s) => s.id === action.sessionId)
       // `activate: false` (boot adopt of background/plugin runs) must not steal
-      // the active session: the app is meant to land on the new-task hero.
+      // the active session：开机落在主 chat，后台跑的任务只是进历史列表。
       const activate = action.activate !== false
       if (idx >= 0) {
         return {
@@ -357,6 +375,9 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
       }
     }
     case 'session/delete': {
+      // 主 chat 不可删除（spec §0.2 / §3 A3）：命中 MAIN_CHAT_ID 原样返回同一个 state
+      // 引用 —— 列表不动、选中不动，也不给「删完自动挑一条」的机会。
+      if (isMainChat(action.sessionId)) return state
       const filtered = state.sessions.filter((s) => s.id !== action.sessionId)
       let nextActive = state.activeSessionId
       if (state.activeSessionId === action.sessionId) {
@@ -1603,6 +1624,12 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
           type: 'session/open',
           sessionId: entry.sessionId,
           title: typeof entry.title === 'string' ? entry.title : undefined,
+          // Reconcile of an entry the renderer ALREADY has: refresh metadata only.
+          // Without `activate: false` this stole the boot selection for every known
+          // session (the loop runs once per local id, so the last one won) and the
+          // app booted on a random old chat instead of the main chat (main-chat
+          // boot spec §3 A2). Same reasoning as the adopt loop below.
+          activate: false,
           ...(typeof entry.projectPath === 'string' ? { projectPath: entry.projectPath } : {}),
           ...(typeof entry.firstMessageAt === 'number' ? { firstMessageAt: entry.firstMessageAt } : {}),
         } as import('../types/session').SessionAction)
@@ -1617,7 +1644,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
           title: opened.title,
           messages: [],
           artifacts: [],
-          // Boot adopt must not steal focus (the app lands on the new-task hero).
+          // Boot adopt must not steal focus (the app lands on the main chat).
           activate: false,
           ...(opened.createdAt !== undefined ? { createdAt: opened.createdAt } : {}),
           ...(typeof e.firstMessageAt === 'number' ? { firstMessageAt: e.firstMessageAt } : {}),
@@ -1739,7 +1766,8 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
             if (patched.length) {
               const { rehydrateAction } = await import('./sessionAdopt')
               const act = rehydrateAction(curMsgs0.map((m) => String(m.id)), patched.map((m) => String(m.id)))
-              if (act === 'replace') rawDispatch({ type: 'session/open', sessionId: sid, messages: patched })
+              if (act === 'replace')
+                rawDispatch({ type: 'session/open', sessionId: sid, messages: patched, activate: false })
             }
           }
           return
@@ -1761,7 +1789,8 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         const action = rehydrateAction(curMsgs.map((m) => String(m.id)), msgs.map((m) => String((m as Message).id)), {
           superseded: Array.isArray(tSuperseded) && tSuperseded.length > 0,
         })
-        if (action === 'replace') rawDispatch({ type: 'session/open', sessionId: sid, messages: msgs as Message[] })
+        if (action === 'replace')
+          rawDispatch({ type: 'session/open', sessionId: sid, messages: msgs as Message[], activate: false })
       } catch {}
     })()
   }, [store.activeSessionId])

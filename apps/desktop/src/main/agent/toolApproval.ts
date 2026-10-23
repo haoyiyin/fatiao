@@ -774,7 +774,53 @@ function unclassifiedTerminal(
   }
 }
 
+/**
+ * 审批结论落盘（lane B1，spec §4 B1.4 / §2.5）：把真正的决策逻辑改名成 inner，
+ * 外面这层只多干一件事 —— 把结论追写到 <dataRoot>/logs/approvals.jsonl。
+ *
+ * 三个约束全部在这里兜住（§2.5）：
+ *  1. **只能落白名单字段**：ts / toolName / allow / source / reason / sessionId? /
+ *     runId?。`req.args` 里可能有绝对路径、token、用户文件内容，一律不落盘 ——
+ *     筛字段在 `activity/approvals.ts` 的 `pick()` 里再做一重。
+ *  2. **写盘失败不许影响工具调用**：append 本身不抛，这里再套一层 fire-and-forget
+ *     的 async IIFE（照本文件 `diag()` 的写法），连动态 import 失败也吞掉。
+ *  3. **体积有上限**：单行 ≤4KiB、文件 >4MiB 先截到最后 1000 行（同在 approvals.ts）。
+ *
+ * 调用方（piSession / childSession / agentWorker / 各自检）名字不用改。
+ */
 export async function decideToolCall(req: ApprovalRequest): Promise<ApprovalDecision> {
+  const decision = await decideToolCallInner(req)
+  auditApprovalDecision(req, decision)
+  return decision
+}
+
+/**
+ * 旁路落盘：不 await、不抛、不改返回值。没注册 dataRoot 的进程（worker 子进程 /
+ * 未初始化的自检）也走这条路：import 失败或 resolveLlmDataRoot 抛都被吞掉。
+ */
+function auditApprovalDecision(req: ApprovalRequest, decision: ApprovalDecision): void {
+  void (async () => {
+    try {
+      const { appendApprovalAudit } = await import('../activity/approvals')
+      const { resolveLlmDataRoot } = await import('./llmConfig')
+      appendApprovalAudit(resolveLlmDataRoot(), {
+        ts: Date.now(),
+        toolName: req.toolName,
+        allow: decision.allow,
+        source: String(decision.source ?? 'unknown'),
+        reason: decision.reason ?? '',
+        ...(req.sessionId ? { sessionId: req.sessionId } : {}),
+        ...(req.runId ? { runId: req.runId } : {}),
+      })
+    } catch {
+      /* 审计是旁路：写不进去也不能影响这一次工具调用 */
+    }
+  })()
+}
+
+/** 原来的 decideToolCall（Layer 0 规则 / memory / routine allowlist / 终端层）。
+ *  对外一律走上面那个带审计的包装，这里不再导出。 */
+async function decideToolCallInner(req: ApprovalRequest): Promise<ApprovalDecision> {
   const state = stateFor(req.runId)
   const ctx = req.runId ? runCtx.get(req.runId) : undefined
 

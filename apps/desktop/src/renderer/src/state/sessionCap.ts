@@ -1,4 +1,5 @@
 import type { Session, SessionsStore } from '../types/session'
+import { isMainChat } from './mainChat'
 
 /**
  * Display-layer cap for the session-list sidebar.
@@ -31,8 +32,10 @@ export interface SessionCapOptions {
  *   when its `updatedAt` ranks below the cap (an old session the user has open
  *   right now). It is moved to the front of the kept list — a harmless display
  *   reorder, since the active session is what the user is looking at.
- * - When `normals.length <= maxSessions` nothing is trimmed and the original
- *   store is returned by identity.
+ * - 主 chat（`MAIN_CHAT_ID`）与 active 同一层含义，但更强：它先摘出来、裁完放回
+ *   kept 首位，而且**不占** maxSessions 名额，所以永远不会被列表裁剪掉。
+ * - When the (main-exempt) `normals.length <= maxSessions` nothing is trimmed
+ *   and the original store is returned by identity.
  */
 /** Background (automation/plugin) history never competes for the user cap. */
 export const MAX_BACKGROUND_SESSIONS = 50
@@ -58,7 +61,13 @@ export function capSessions(store: SessionsStore, opts: SessionCapOptions = {}):
     .filter((s) => isBackgroundSessionId(s.id))
     .sort((a, b) => b.updatedAt - a.updatedAt)
   const autos = background.slice(0, MAX_BACKGROUND_SESSIONS)
-  const normals = store.sessions.filter((s) => !isBackgroundSessionId(s.id))
+  const allNormals = store.sessions.filter((s) => !isBackgroundSessionId(s.id))
+
+  // 主 chat 永远保留，而且**不占** maxSessions 的用户名额（spec §3 A4）。做法与下面
+  // 「active session pinned」完全一致：先摘出来，裁完再放回 kept 首位，所以就算
+  // 用户会话涨到 50 条以外，`MAIN_CHAT_ID` 也绝不会从列表／持久化里消失。
+  const mainChat = allNormals.find((s) => isMainChat(s.id)) ?? null
+  const normals = mainChat ? allNormals.filter((s) => !isMainChat(s.id)) : allNormals
   if (normals.length <= maxSessions && autos.length === background.length) return store
 
   const sorted = [...normals].sort((a, b) => b.updatedAt - a.updatedAt)
@@ -73,6 +82,8 @@ export function capSessions(store: SessionsStore, opts: SessionCapOptions = {}):
   } else {
     keptNormals = sorted.slice(0, maxSessions)
   }
+  // 主 chat 放回 kept 首位（active 的 pinning 仍排在它之后的用户会话里）。
+  if (mainChat) keptNormals = [mainChat, ...keptNormals]
 
   const keptIds = new Set([...keptNormals, ...autos].map((s) => s.id))
   return {
@@ -81,6 +92,6 @@ export function capSessions(store: SessionsStore, opts: SessionCapOptions = {}):
     activeSessionId:
       store.activeSessionId && keptIds.has(store.activeSessionId)
         ? store.activeSessionId
-        : keptNormals[0]?.id ?? null,
+        : keptNormals.find((s) => !isMainChat(s.id))?.id ?? keptNormals[0]?.id ?? null,
   }
 }

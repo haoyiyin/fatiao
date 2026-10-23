@@ -8,6 +8,10 @@
     "nav.sider.expand": "Expandir barra lateral",
     "nav.err.running": "La sesión está en ejecución. Detenla antes de eliminarla.",
     "nav.session.rename": "Cambiar nombre",
+    "nav.mainChat": "Fatiao",
+    "nav.activity": "Actividad",
+    "nav.sessions": "Conversaciones",
+    "nav.newSession": "Nueva conversación",
     "task.defaultTitle": "Nueva tarea",
     "composer.placeholder": "Describe lo que quieres hacer… (adjuntar archivos)",
     "composer.needTask": "Crea o selecciona una tarea primero",
@@ -32,7 +36,7 @@
     "composer.context.unknown": "Uso de contexto desconocido (se muestra al enviar)",
     "composer.context.over": "La sesión está llena: se comprimirá automáticamente",
     "composer.context.compacting": "Comprimiendo contexto…",
-    "hero.noSelection.title": "Nueva tarea",
+    "hero.noSelection.title": "Fatiao",
     "hero.noSelection.sub": "Describe tu objetivo en una frase; Fatiao controlará el escritorio y el navegador, leerá/escribirá Office, buscará en tus bases de conocimiento y entregará artefactos",
     "hero.emptyTask.title": "Nueva tarea",
     "hero.emptyTask.sub": "Describe tu objetivo en una frase; Fatiao controlará el escritorio y el navegador, leerá/escribirá Office, buscará en tus bases de conocimiento y entregará artefactos",
@@ -420,6 +424,16 @@
     "chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES": "{count} nombre(s) de archivo no eran utilizables y se omitieron",
     "output.pdfNoTextLayer": "Este PDF no tiene capa de texto (es un escaneo): el texto no se puede seleccionar, copiar ni exportar; las páginas siguen siendo visibles.",
     "chat.err.E_UPLOAD_NAME_UNUSABLE": "No se puede guardar el archivo «{name}»: {reason}. Cámbiale el nombre e inténtalo de nuevo.",
-    "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "«{name}» tiene {rows} filas contando la cabecera, por encima del límite de {limit} filas — se conserva como archivo original"
+    "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "«{name}» tiene {rows} filas contando la cabecera, por encima del límite de {limit} filas — se conserva como archivo original",
+    "activity.timeline": "Cronología",
+    "activity.empty": "Aún no hay nada",
+    "activity.kind.session": "Conversación",
+    "activity.kind.automation": "Automatización",
+    "activity.kind.approval": "Aprobación",
+    "activity.approved": "Permitido",
+    "activity.denied": "Denegado",
+    "activity.usageTitle": "Uso",
+    "activity.loadError": "No se pudo cargar la actividad",
+    "activity.all": "Todo"
   }
 }

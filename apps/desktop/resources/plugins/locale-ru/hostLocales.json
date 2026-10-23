@@ -8,6 +8,10 @@
     "nav.sider.expand": "Развернуть боковую панель",
     "nav.err.running": "Сессия выполняется. Сначала остановите её, затем удалите.",
     "nav.session.rename": "Переименовать",
+    "nav.mainChat": "Fatiao",
+    "nav.activity": "Активность",
+    "nav.sessions": "Чаты",
+    "nav.newSession": "Новый чат",
     "task.defaultTitle": "Новая задача",
     "composer.placeholder": "Опишите, что нужно сделать… (прикрепите файлы)",
     "composer.needTask": "Сначала создайте или выберите задачу",
@@ -32,7 +36,7 @@
     "composer.context.unknown": "Использование контекста неизвестно (появится после отправки)",
     "composer.context.over": "Сессия заполнена: она будет автоматически сжата",
     "composer.context.compacting": "Сжатие контекста…",
-    "hero.noSelection.title": "Новая задача",
+    "hero.noSelection.title": "Fatiao",
     "hero.noSelection.sub": "Опишите цель одним предложением — Fatiao управит рабочим столом и браузером, читает и пишет Office, ищет по базам знаний и выдаёт артефакты",
     "hero.emptyTask.title": "Новая задача",
     "hero.emptyTask.sub": "Опишите цель одним предложением — Fatiao управит рабочим столом и браузером, читает и пишет Office, ищет по базам знаний и выдаёт артефакты",
@@ -420,6 +424,16 @@
     "chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES": "Имён файлов, которые нельзя использовать: {count} — они пропущены",
     "output.pdfNoTextLayer": "В этом PDF нет текстового слоя (скан) — текст нельзя выделить, скопировать или экспортировать, но страницы по-прежнему видны.",
     "chat.err.E_UPLOAD_NAME_UNUSABLE": "Не удаётся сохранить файл «{name}»: {reason}. Переименуйте его и повторите попытку.",
-    "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "В файле «{name}» {rows} строк вместе с заголовком — больше предела в {limit} строк, файл сохранён как исходный"
+    "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "В файле «{name}» {rows} строк вместе с заголовком — больше предела в {limit} строк, файл сохранён как исходный",
+    "activity.timeline": "Хронология",
+    "activity.empty": "Пока записей нет",
+    "activity.kind.session": "Чат",
+    "activity.kind.automation": "Автоматизация",
+    "activity.kind.approval": "Одобрение",
+    "activity.approved": "Разрешено",
+    "activity.denied": "Отклонено",
+    "activity.usageTitle": "Использование",
+    "activity.loadError": "Не удалось загрузить активность",
+    "activity.all": "Все"
   }
 }

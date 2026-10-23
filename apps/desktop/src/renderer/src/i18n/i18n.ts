@@ -51,6 +51,12 @@ export type MessageKey =
   | 'nav.sider.collapse'
   | 'nav.sider.expand'
   | 'nav.err.running'
+  // 侧栏顶部导航与「会话」区（2026-10-23 产品决定）：主 chat 永远叫 Fatiao，
+  // 下面一项是活动页；列表区标题是「会话」，右侧 + 号新建独立上下文的会话。
+  | 'nav.mainChat'
+  | 'nav.activity'
+  | 'nav.sessions'
+  | 'nav.newSession'
   | 'task.defaultTitle'
   | 'composer.placeholder'
   | 'composer.needTask'
@@ -95,6 +101,17 @@ export type MessageKey =
   | 'hero.heatmap.stat.active'
   | 'hero.heatmap.stat.streak'
   | 'hero.heatmap.stat.longest'
+  // 活动页文案：热力图沿用上面的 hero.heatmap.*，这里只补「动态」时间线一组键。
+  | 'activity.timeline'
+  | 'activity.empty'
+  | 'activity.kind.session'
+  | 'activity.kind.automation'
+  | 'activity.kind.approval'
+  | 'activity.approved'
+  | 'activity.denied'
+  | 'activity.usageTitle'
+  | 'activity.loadError'
+  | 'activity.all'
   | 'output.empty'
   | 'output.expand'
   | 'output.collapse'
@@ -490,6 +507,11 @@ const zh: Record<MessageKey, string> = {
   'nav.sider.collapse': '收起侧栏',
   'nav.sider.expand': '展开侧栏',
   'nav.err.running': '会话运行中，请先停止后再删除。',
+  // 主 chat 就是侧栏第一项，永远只有「Fatiao」这一个写法（zh/en 都一样，产品决定）。
+  'nav.mainChat': 'Fatiao',
+  'nav.activity': '活动',
+  'nav.sessions': '会话',
+  'nav.newSession': '新建会话',
   'task.defaultTitle': '新任务',
   'composer.placeholder': '一句话描述你想做的事…（上传附件）',
   'composer.needTask': '请先新建或选择任务',
@@ -515,7 +537,7 @@ const zh: Record<MessageKey, string> = {
   'composer.context.unknown': '上下文用量未知（发送后显示）',
   'composer.context.over': '会话已满，将会自动压缩',
   'composer.context.compacting': '正在压缩上下文…',
-  'hero.noSelection.title': '新建任务',
+  'hero.noSelection.title': 'Fatiao',
   'hero.noSelection.sub': '一句话描述你的目标，Fatiao直接动手——生成文档、表格、演示文稿等成果，或读写本地文件',
   'hero.emptyTask.title': '新建任务',
   'hero.emptyTask.sub': '一句话描述你的目标，Fatiao直接动手——生成文档、表格、演示文稿等成果，或读写本地文件',
@@ -534,6 +556,17 @@ const zh: Record<MessageKey, string> = {
   'hero.heatmap.stat.active': '活跃天数',
   'hero.heatmap.stat.streak': '当前连续',
   'hero.heatmap.stat.longest': '最长连续',
+  // 活动页：热力图 + 统计从首页搬到这里，再加一条「动态」时间线。
+  'activity.timeline': '动态',
+  'activity.empty': '还没有记录',
+  'activity.kind.session': '会话',
+  'activity.kind.automation': '自动化',
+  'activity.kind.approval': '审批',
+  'activity.approved': '允许',
+  'activity.denied': '拒绝',
+  'activity.usageTitle': '使用记录',
+  'activity.loadError': '读取活动失败',
+  'activity.all': '全部',
   'output.empty': '暂无结果，执行任务后显示工具输出',
   'output.expand': '展开',
   'output.collapse': '收起',
@@ -934,6 +967,11 @@ const en: Record<MessageKey, string> = {
   'nav.sider.collapse': 'Collapse sidebar',
   'nav.sider.expand': 'Expand sidebar',
   'nav.err.running': 'The session is running. Stop it before deleting.',
+  // The main chat is the first sidebar entry and is always spelled `Fatiao`.
+  'nav.mainChat': 'Fatiao',
+  'nav.activity': 'Activity',
+  'nav.sessions': 'Chats',
+  'nav.newSession': 'New chat',
   'task.defaultTitle': 'New Task',
   'composer.placeholder': 'Describe what you want done… (attach files)',
   'composer.needTask': 'Create or select a task first',
@@ -959,7 +997,7 @@ const en: Record<MessageKey, string> = {
   'composer.context.unknown': 'Context usage unknown (shown after you send)',
   'composer.context.over': "This session is full — it will be compressed automatically",
   'composer.context.compacting': 'Compacting context…',
-  'hero.noSelection.title': 'New Task',
+  'hero.noSelection.title': 'Fatiao',
   'hero.noSelection.sub': 'Describe your goal — Fatiao gets it done: create documents, spreadsheets, presentations and other deliverables, or work with local files',
   'hero.emptyTask.title': 'New Task',
   'hero.chips.1': 'Batch-process files in a folder into a sheet',
@@ -977,6 +1015,17 @@ const en: Record<MessageKey, string> = {
   'hero.heatmap.stat.active': 'Active days',
   'hero.heatmap.stat.streak': 'Current streak',
   'hero.heatmap.stat.longest': 'Longest streak',
+  // Activity page: the heatmap moved here, plus a new "Timeline" feed below it.
+  'activity.timeline': 'Timeline',
+  'activity.empty': 'Nothing here yet',
+  'activity.kind.session': 'Chat',
+  'activity.kind.automation': 'Automation',
+  'activity.kind.approval': 'Approval',
+  'activity.approved': 'Allowed',
+  'activity.denied': 'Denied',
+  'activity.usageTitle': 'Usage',
+  'activity.loadError': 'Failed to load activity',
+  'activity.all': 'All',
   'hero.emptyTask.sub': 'Describe your goal — Fatiao gets it done: create documents, spreadsheets, presentations and other deliverables, or work with local files',
   'output.empty': 'No output yet. Run a task to see tool results.',
   'output.expand': 'Expand',

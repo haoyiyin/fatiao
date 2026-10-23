@@ -182,6 +182,9 @@ automationPing: () => Promise<unknown>
     dropStagedUpload: (payload: { sessionId: string; relPath: string; artifactId?: string }) => Promise<unknown>
     pruneStagedUploads: (payload: { sessionId: string; keep: string[] }) => Promise<unknown>
     sessionIngestFiles: (payload: { sessionId: string; files: { name: string; bytes: Uint8Array }[] }) => Promise<unknown>
+    // Activity（主聊天活动页，lane B1）：只读，返回 `{ok:true, value:{items:[]}}`。
+    activityApprovals: (payload?: { limit?: number }) => Promise<unknown>
+    activityAutomation: (payload?: { limit?: number }) => Promise<unknown>
     // Skills
     skillsList: () => Promise<unknown>
     skillsRemove: (args: { skillId: string }) => Promise<unknown>

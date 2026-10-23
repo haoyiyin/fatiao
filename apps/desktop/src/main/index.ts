@@ -37,6 +37,7 @@ import { registerArtifactIpc } from './artifact/ipc'
 import { setSessionsDataRoot } from './session/store'
 import { setSessionArtifactBase, pickSessionArtifactBase } from './session/sessionLayout'
 import { registerSessionIpc, broadcastReconciledDeletions, broadcastSessionChanged } from './sessionIpc'
+import { registerActivityIpc } from './activityIpc'
 import { startResidentSessionReaper } from './agent/residentSessions'
 import { registerSkillsIpc } from './skillsIpc'
 import { seedDefaultSkills } from './skillsStore'
@@ -781,6 +782,9 @@ function bootstrap(): void {
     registerModelAuthIpc(() => mainWindow)
     registerArtifactIpc(() => mainWindow)
     registerSessionIpc(() => mainWindow)
+    // 活动页取数（lane B1）：两个只读 handle（审批审计 + 自动化运行），同样拿主
+    // 窗口做发送方闸门，dataRoot 跟 sessionIpc 用同一个。
+    registerActivityIpc(() => mainWindow, () => dataRoot)
     // Pack-created sessions (automation plugin jobs) broadcast through the same
     // session:changed channel as agent runs, with relativeDir/title so the
     // renderer can show + label them live.

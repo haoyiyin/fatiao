@@ -258,6 +258,13 @@ const api = {
   sessionIngestFiles: (payload: { sessionId: string; files: { name: string; bytes: Uint8Array }[] }): Promise<unknown> =>
     ipcRenderer.invoke('session:ingestFiles', payload),
 
+  // ── Activity（主聊天活动页，lane B1）──
+  // 两个都是只读取数：{ok, value:{items}} 信封，坏数据/读不到一律空数组。
+  activityApprovals: (payload?: { limit?: number }): Promise<unknown> =>
+    ipcRenderer.invoke('activity:approvals', payload),
+  activityAutomation: (payload?: { limit?: number }): Promise<unknown> =>
+    ipcRenderer.invoke('activity:automation', payload),
+
   // ── Skills ──
   skillsList: (): Promise<unknown> => ipcRenderer.invoke('skills:list'),
   skillsRemove: (args: { skillId: string }): Promise<unknown> =>

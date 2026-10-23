@@ -8,6 +8,10 @@
     "nav.sider.expand": "展開側欄",
     "nav.err.running": "會話執行中，請先停止後再刪除。",
     "nav.session.rename": "重新命名",
+    "nav.mainChat": "Fatiao",
+    "nav.activity": "活動",
+    "nav.sessions": "會話",
+    "nav.newSession": "新建會話",
     "task.defaultTitle": "新任務",
     "composer.placeholder": "一句話描述你想做的事…（上傳附件）",
     "composer.needTask": "請先新建或選擇任務",
@@ -32,7 +36,7 @@
     "composer.context.unknown": "上下文用量未知（傳送後顯示）",
     "composer.context.over": "會話已滿，將會自動壓縮",
     "composer.context.compacting": "正在壓縮上下文…",
-    "hero.noSelection.title": "新建任務",
+    "hero.noSelection.title": "Fatiao",
     "hero.noSelection.sub": "一句話描述目標，剩下的交給Fatiao——操作桌面與瀏覽器、讀寫 Office、檢索知識庫併產出可交付產物",
     "hero.emptyTask.title": "新建任務",
     "hero.emptyTask.sub": "一句話描述目標，剩下的交給Fatiao——操作桌面與瀏覽器、讀寫 Office、檢索知識庫併產出可交付產物",
@@ -420,6 +424,16 @@
     "chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES": "{count} 個檔名無法使用，已略過",
     "output.pdfNoTextLayer": "這份 PDF 沒有文字層（掃描件）—— 文字無法選取、複製或匯出，頁面仍可檢視。",
     "chat.err.E_UPLOAD_NAME_UNUSABLE": "檔案「{name}」的檔名不可用：{reason}。請改名後重試。",
-    "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "「{name}」有 {rows} 列（含表頭），超過上限 {limit} 列，已按原檔案保留"
+    "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "「{name}」有 {rows} 列（含表頭），超過上限 {limit} 列，已按原檔案保留",
+    "activity.timeline": "動態",
+    "activity.empty": "還沒有記錄",
+    "activity.kind.session": "會話",
+    "activity.kind.automation": "自動化",
+    "activity.kind.approval": "審批",
+    "activity.approved": "允許",
+    "activity.denied": "拒絕",
+    "activity.usageTitle": "使用記錄",
+    "activity.loadError": "讀取活動失敗",
+    "activity.all": "全部"
   }
 }

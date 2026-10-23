@@ -1473,6 +1473,8 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         const trimmed = String(event.text || '').trim()
         if (trimmed && cur) {
           const defaultTitles = new Set([
+            t('zh', 'nav.newSession'),
+            t('en', 'nav.newSession'),
             t('zh', 'task.defaultTitle'),
             t('en', 'task.defaultTitle'),
             '新会话', // legacy persisted title matching, not UI copy
@@ -3021,6 +3023,8 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       } else {
         const session = cur.sessions.find((s) => s.id === sid)
         const defaultTitles = new Set([
+          t('zh', 'nav.newSession'),
+          t('en', 'nav.newSession'),
           t('zh', 'task.defaultTitle'),
           t('en', 'task.defaultTitle'),
           '新会话', // legacy persisted title matching, not UI copy

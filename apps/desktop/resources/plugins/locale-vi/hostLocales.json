@@ -8,6 +8,10 @@
     "nav.sider.expand": "Mở rộng thanh bên",
     "nav.err.running": "Phiên đang chạy. Hãy dừng trước khi xóa.",
     "nav.session.rename": "Đổi tên",
+    "nav.mainChat": "Fatiao",
+    "nav.activity": "Hoạt động",
+    "nav.sessions": "Trò chuyện",
+    "nav.newSession": "Cuộc trò chuyện mới",
     "task.defaultTitle": "Tác vụ mới",
     "composer.placeholder": "Mô tả việc bạn muốn làm… (đính kèm tệp)",
     "composer.needTask": "Hãy tạo hoặc chọn một tác vụ trước",
@@ -32,7 +36,7 @@
     "composer.context.unknown": "Chưa rõ mức dùng ngữ cảnh (hiện sau khi gửi)",
     "composer.context.over": "Phiên đã đầy: sẽ được tự động nén",
     "composer.context.compacting": "Đang nén ngữ cảnh…",
-    "hero.noSelection.title": "Tác vụ mới",
+    "hero.noSelection.title": "Fatiao",
     "hero.noSelection.sub": "Mô tả mục tiêu bằng một câu — Fatiao sẽ điều khiển máy tính & trình duyệt, đọc/ghi Office, tìm kiếm kho kiến thức và tạo ra sản phẩm",
     "hero.emptyTask.title": "Tác vụ mới",
     "hero.emptyTask.sub": "Mô tả mục tiêu bằng một câu — Fatiao sẽ điều khiển máy tính & trình duyệt, đọc/ghi Office, tìm kiếm kho kiến thức và tạo ra sản phẩm",
@@ -420,6 +424,16 @@
     "chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES": "{count} tên tệp không dùng được và đã bị bỏ qua",
     "output.pdfNoTextLayer": "PDF này không có lớp văn bản (bản quét) — không thể chọn, sao chép hay xuất văn bản, nhưng vẫn xem được các trang.",
     "chat.err.E_UPLOAD_NAME_UNUSABLE": "Không thể lưu tệp “{name}”: {reason}. Hãy đổi tên rồi thử lại.",
-    "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "“{name}” có {rows} dòng kể cả dòng tiêu đề, vượt giới hạn {limit} dòng — đã giữ nguyên tệp gốc"
+    "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "“{name}” có {rows} dòng kể cả dòng tiêu đề, vượt giới hạn {limit} dòng — đã giữ nguyên tệp gốc",
+    "activity.timeline": "Dòng thời gian",
+    "activity.empty": "Chưa có gì ở đây",
+    "activity.kind.session": "Trò chuyện",
+    "activity.kind.automation": "Tự động hóa",
+    "activity.kind.approval": "Phê duyệt",
+    "activity.approved": "Được phép",
+    "activity.denied": "Từ chối",
+    "activity.usageTitle": "Mức sử dụng",
+    "activity.loadError": "Không đọc được hoạt động",
+    "activity.all": "Tất cả"
   }
 }

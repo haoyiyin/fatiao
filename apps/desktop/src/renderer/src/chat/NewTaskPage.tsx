@@ -23,7 +23,6 @@ import { warmupOnce } from './composerWarmup'
 import { withAddModelRow, isAddModelValue } from './composerModelOptions'
 import { uploadErrorText, localizeUploadWarnings, uploadWarningSeparator, UPLOAD_TOAST_DURATION_S } from './toast'
 import { openSettingsModelPage } from '../layout/settingsNav'
-import { TaskHeatmap } from './TaskHeatmap'
 import { loadHeroDraft, saveHeroDraft } from '../state/storage'
 
 /**
@@ -526,9 +525,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       <div className="ft-hero">
         <h2 className="ft-hero-title">{t(locale, 'hero.noSelection.title')}</h2>
         <p className="ft-hero-sub">{t(locale, 'hero.noSelection.sub')}</p>
-        {/* hero.chips.* keys are retained in the locale packs for parity; the
-            chip row itself was removed (it crowded the hero above the heatmap). */}
-        <TaskHeatmap locale={locale} />
       </div>
       <div className="ft-composer">
 

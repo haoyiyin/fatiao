@@ -3,6 +3,7 @@ import { Layout, Empty } from 'antd'
 import LeftSidebar from './LeftSidebar'
 import ChatPanel from '../chat/ChatPanel'
 import SkillsPanel from '../skills/SkillsPanel'
+import ActivityPage from '../activity/ActivityPage'
 import PluginsPanel from '../plugins/PluginsPanel'
 import SettingsPanel from './SettingsPanel'
 import TitleBar from './TitleBar'
@@ -17,7 +18,8 @@ import { requestComposerFill } from '../chat/composerFocus'
 import { t } from '../i18n/i18n'
 import { HostSlotOutlet, useSlotEntries, useSlotHasOccupant } from '../slots/SlotHost'
 
-type MainView = 'chat' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin'
+// 'activity' = 活动页（侧栏「Fatiao」下方那一项）：热力图 + 动态时间线。
+type MainView = 'chat' | 'activity' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin'
 
 const { Sider } = Layout
 
@@ -310,7 +312,14 @@ export default function AppShell(): JSX.Element {
       </Sider>
       <Layout className="ft-main">
         <TitleBar />
-        {mainView === 'skills' ? (
+        {mainView === 'activity' ? (
+          <ActivityPage
+            onOpenSession={(sessionId) => {
+              dispatch({ type: 'session/select', sessionId })
+              setMainView('chat')
+            }}
+          />
+        ) : mainView === 'skills' ? (
           <SkillsPanel onCreate={handleCreateSkill} />
         ) : mainView === 'plugins' ? (
           <PluginsPanel
