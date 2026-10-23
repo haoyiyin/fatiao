@@ -5,16 +5,22 @@
 // renderer localizes by code).
 export const UPLOAD_ERR_OVERSIZE = 'E_UPLOAD_OVERSIZE'
 export const UPLOAD_ERR_RESERVED_NAME = 'E_UPLOAD_RESERVED_NAME'
+// #161: the name itself cannot be written (too long for the path budget, nothing
+// left after the Windows-illegal pass, or the write failed for a name/path reason).
+// Separate from OVERSIZE (bytes) and from the generic FAILED (unexpected throw).
+export const UPLOAD_ERR_NAME_UNUSABLE = 'E_UPLOAD_NAME_UNUSABLE'
 export const UPLOAD_ERR_FAILED = 'E_UPLOAD_FAILED'
 
 export type UploadErrCode =
   | typeof UPLOAD_ERR_OVERSIZE
   | typeof UPLOAD_ERR_RESERVED_NAME
+  | typeof UPLOAD_ERR_NAME_UNUSABLE
   | typeof UPLOAD_ERR_FAILED
 
 export const UPLOAD_ERR_CODES: ReadonlySet<string> = new Set([
   UPLOAD_ERR_OVERSIZE,
   UPLOAD_ERR_RESERVED_NAME,
+  UPLOAD_ERR_NAME_UNUSABLE,
   UPLOAD_ERR_FAILED,
 ])
 
@@ -28,6 +34,32 @@ export interface UploadFailureEnvelope {
   message: string
   fatiaoCode: UploadErrCode
   vars: UploadErrVars
+}
+
+/**
+ * `reason` answers "why is this name unusable?". It is a SHORT, locale-neutral
+ * token on purpose. Note the shipped `chat.err.E_UPLOAD_NAME_UNUSABLE` copy
+ * interpolates `{reason}` into the sentence in every locale, so the token is
+ * visible; the plan asked for "a token the renderer doesn't show raw", but the
+ * parent owns those keys and this lane must not edit them, so the tokens below
+ * are kept short and readable in both zh and en rather than being machine jargon.
+ * It NEVER contains a path, an errno string, or any part of the rejected name.
+ */
+export const UPLOAD_NAME_REASON_TOO_LONG = 'too long'
+export const UPLOAD_NAME_REASON_EMPTY = 'empty name'
+export const UPLOAD_NAME_REASON_WRITE_FAILED = 'cannot be written'
+
+/**
+ * Longest rejected-name echo we put in a user-facing string. A 500-char name is
+ * the exact defect (#161) — the toast printed it plus the absolute path.
+ */
+export const UPLOAD_NAME_ECHO_MAX = 48
+
+/** Clip a rejected name for display: never the whole wall, never mid-surrogate. */
+export function clipUploadName(name: string, max = UPLOAD_NAME_ECHO_MAX): string {
+  const s = String(name ?? '')
+  if (s.length <= max) return s
+  return `${s.slice(0, Math.max(0, max - 1))}…`
 }
 
 export function formatUploadLimit(maxBytes: number): string {
@@ -52,6 +84,19 @@ export function uploadFailure(code: UploadErrCode, vars: UploadErrVars = {}): Up
         fatiaoCode: code,
         vars: { ...vars },
       }
+    case UPLOAD_ERR_NAME_UNUSABLE: {
+      // #161: the copy must NEVER carry the absolute data-root path, the raw errno
+      // text or a 500-char wall of the rejected name. `reason` is one of the three
+      // short phrases above; the name is clipped. The renderer shows
+      // `chat.err.E_UPLOAD_NAME_UNUSABLE` with these same vars.
+      const shown = clipUploadName(name)
+      const reason = vars.reason ?? ''
+      return {
+        message: `文件上传失败：「${shown}」的文件名不可用：${reason}。请改名后重试。`,
+        fatiaoCode: code,
+        vars: { ...vars, name: shown, reason },
+      }
+    }
     case UPLOAD_ERR_FAILED:
     default: {
       const reason = vars.reason ?? ''
@@ -71,18 +116,25 @@ export const UPLOAD_WARN_DUPLICATE = 'E_UPLOAD_WARN_DUPLICATE'
 export const UPLOAD_WARN_EMPTY = 'E_UPLOAD_WARN_EMPTY'
 export const UPLOAD_WARN_RENAMED = 'E_UPLOAD_WARN_RENAMED'
 export const UPLOAD_WARN_SKIPPED_NAMES = 'E_UPLOAD_WARN_SKIPPED_NAMES'
+// #158: a .csv over the `spreadsheet` row cap keeps the original file as a `file` card.
+// The reason has to name ROWS (2000, header included) — the generic char-cap string
+// (`… 超过上限 524288 字符`) described a 54 KB CSV as a 512K-character document.
+// Renderer key: `chat.warn.E_UPLOAD_WARN_CSV_ROWS`.
+export const UPLOAD_WARN_CSV_ROWS = 'E_UPLOAD_WARN_CSV_ROWS'
 
 export type UploadWarnCode =
   | typeof UPLOAD_WARN_DUPLICATE
   | typeof UPLOAD_WARN_EMPTY
   | typeof UPLOAD_WARN_RENAMED
   | typeof UPLOAD_WARN_SKIPPED_NAMES
+  | typeof UPLOAD_WARN_CSV_ROWS
 
 export const UPLOAD_WARN_CODES: ReadonlySet<string> = new Set([
   UPLOAD_WARN_DUPLICATE,
   UPLOAD_WARN_EMPTY,
   UPLOAD_WARN_RENAMED,
   UPLOAD_WARN_SKIPPED_NAMES,
+  UPLOAD_WARN_CSV_ROWS,
 ])
 
 export interface UploadWarnVars {
@@ -90,6 +142,9 @@ export interface UploadWarnVars {
   from?: string
   to?: string
   count?: number | string
+  /** #158: rows found in the CSV (header included) / the row cap it broke. */
+  rows?: number | string
+  limit?: number | string
 }
 
 export interface UploadWarningEnvelope {
@@ -129,6 +184,19 @@ export function uploadWarning(code: UploadWarnCode, vars: UploadWarnVars = {}): 
         message: `“${from}” 的文件名清洗后为空，已改名为“${to}”上传`,
         fatiaoCode: code,
         vars: { ...vars, from, to },
+      }
+    }
+    case UPLOAD_WARN_CSV_ROWS: {
+      // Byte-identical to the shipped `chat.warn.E_UPLOAD_WARN_CSV_ROWS` zh copy. The
+      // sentence names ROWS (header included) and the row cap; it must never mention
+      // characters, because the file here is a normal-sized CSV that is merely tall.
+      const name = vars.name ?? ''
+      const rows = vars.rows ?? ''
+      const limit = vars.limit ?? ''
+      return {
+        message: `“${name}” 有 ${rows} 行（含表头），超过上限 ${limit} 行，已按原文件保留`,
+        fatiaoCode: code,
+        vars: { ...vars, name, rows, limit },
       }
     }
     case UPLOAD_WARN_SKIPPED_NAMES:

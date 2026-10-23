@@ -417,6 +417,9 @@
     "chat.warn.E_UPLOAD_WARN_DUPLICATE": "「{name}」はすでに追加されています — 重複のためスキップしました",
     "chat.warn.E_UPLOAD_WARN_EMPTY": "「{name}」は空のファイル（0 バイト）のため、プレビューカードを作成できません",
     "chat.warn.E_UPLOAD_WARN_RENAMED": "「{from}」は名前を整形すると使える文字が残らないため、「{to}」としてアップロードしました",
-    "chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES": "{count} 件のファイル名が使用できないためスキップしました"
+    "chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES": "{count} 件のファイル名が使用できないためスキップしました",
+    "output.pdfNoTextLayer": "この PDF にはテキストレイヤーがありません（スキャン）。文字の選択・コピー・書き出しはできませんが、ページは表示できます。",
+    "chat.err.E_UPLOAD_NAME_UNUSABLE": "ファイル「{name}」を保存できません：{reason}。名前を変更してから再試行してください。",
+    "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "「{name}」は見出しを含めて {rows} 行あり、上限 {limit} 行を超えています — 元のファイルのまま保持しました"
   }
 }

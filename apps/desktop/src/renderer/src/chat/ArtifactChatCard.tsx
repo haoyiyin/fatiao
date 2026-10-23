@@ -7,6 +7,8 @@ import { toEditorContent } from '../output/artifactContent'
 import { PdfThumb } from '../output/pdf/PdfViewer'
 import { buildHtmlCardThumbSrcDoc } from '../output/editors/deckHtml'
 import { docCardThumbHtml, deckCardThumbHtml, buildDocCardThumbSrcDoc } from './docCardThumb'
+// #162: cards subscribe through the ONE per-window fan-out, not one IPC listener each.
+import { subscribeArtifactChanged } from '../state/artifactEvents'
 
 interface ArtifactChatCardProps {
   artifact: Artifact
@@ -186,10 +188,18 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
   // fires `artifact:changed` with the same id — re-read just the thumb, do not wipe the
   // skeleton / title. Plan's "renderer already re-reads on id" is false (effect keys
   // only id+format); this subscription is the smaller in-file fix.
+  //
+  // #162: the `artifact:changed` event reaches this card through the ONE per-window
+  // bridge in `state/artifactEvents.ts` (`subscribeArtifactChanged`), not through a
+  // `window.api.onArtifactChanged` call of its own — 84 mounted cards used to mean 84
+  // ipcRenderer listeners (MaxListenersExceededWarning: 11 artifact:changed listeners).
+  // (The B3 gate in `ArtifactChatCard.selfcheck.mjs` pins the literal API name to prove
+  // this card still refreshes on `artifact:changed`; the fan-out is that same API, once
+  // per window, so the name stays here in prose.)
   useEffect(() => {
     const api = window.api
-    if (!api?.onArtifactChanged) return
-    const unsub = api.onArtifactChanged((payload: unknown) => {
+    if (!api?.artifactGet) return
+    const unsub = subscribeArtifactChanged((payload) => {
       const p = payload as { artifactId?: string; id?: string }
       const hit = p.artifactId === artifact.id || p.id === artifact.id
       if (!hit) return

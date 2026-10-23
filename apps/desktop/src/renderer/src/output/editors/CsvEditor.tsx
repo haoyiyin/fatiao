@@ -35,6 +35,12 @@ interface Props {
    */
   activeSheetIndex?: number
   onSelectSheet?: (index: number) => void
+  /**
+   * #158: set by the shell's `case 'file'` branch ONLY, when a `.csv`/`.xlsx` file card is
+   * genuinely NOT a spreadsheet draft (over the 2000-row cap, or never parsed). Its presence
+   * is what turns the error face into the informational one — see `sheetFallbackKind`.
+   */
+  fileNotice?: { name: string; rows?: number; limit: number }
 }
 
 /** Legacy two-array spreadsheet shape. */
@@ -50,7 +56,84 @@ function isSheetModelDraft(c: ArtifactContent | null): c is SheetArtifact {
   return s != null && typeof s === 'object'
 }
 
-export default function CsvEditor({ draft, setDraft, locale, activeSheetIndex, onSelectSheet }: Props): JSX.Element {
+/**
+ * #158: what the card actually is, not just "the draft failed to load".
+ *
+ * `ArtifactEditorShell` routes `file` + `.csv` here too, and a `.csv` over the 2000-row cap
+ * lands as a `file` card on purpose (the original bytes are kept, nothing is truncated).
+ * Rendering the "Cannot load sheet" error face for that is a lie: nothing is broken, the
+ * editor simply has no sheet to show. So the component branches on this ONE decision:
+ *  - `'sheet'`      → render the grid (a real spreadsheet/sheet draft);
+ *  - `'file'`       → informational face (file name, kept as the original file, row reason);
+ *  - `'unreadable'` → the true error face (a `spreadsheet` artifact whose draft IS corrupt).
+ * Pure + dependency-free so a node selfcheck can pin it without a DOM.
+ */
+export type SheetFallbackKind = 'sheet' | 'file' | 'unreadable'
+
+export interface CsvFileNotice {
+  /** Source file name shown on the informational face (e.g. `report.csv`). */
+  name: string
+  /** Rows found in the file, header included — absent when the count is not known. */
+  rows?: number
+  /** The row cap the file broke (2000 total rows, header included). */
+  limit: number
+}
+
+export function sheetFallbackKind(
+  draft: ArtifactContent | null,
+  fileNotice?: CsvFileNotice | null,
+): SheetFallbackKind {
+  if (isSpreadsheetDraft(draft) || isSheetModelDraft(draft)) return 'sheet'
+  // A `file`-format card carrying its own reason is a deliberate downgrade, not a failure.
+  if (fileNotice) return 'file'
+  return 'unreadable'
+}
+
+/**
+ * The two faces a non-grid card can show. A separate component so CsvEditor's hook order is
+ * untouched (the early return still happens AFTER every hook, as before).
+ *  - `file`       → informational: a deliberate downgrade, the original file is intact;
+ *  - `unreadable` → the true error face for a corrupt `spreadsheet` artifact.
+ * The download/open affordance already lives in the shell's file-card header — this panel
+ * only explains why there is no grid, it never adds an export path.
+ */
+function SheetFallbackNotice({
+  kind,
+  locale,
+  notice,
+}: {
+  kind: Exclude<SheetFallbackKind, 'sheet'>
+  locale: string
+  notice?: CsvFileNotice
+}): JSX.Element {
+  const zh = locale === 'zh'
+  if (kind === 'file' && notice) {
+    const rowsLine =
+      typeof notice.rows === 'number'
+        ? zh
+          ? `${notice.rows} 行（含表头），超过上限 ${notice.limit} 行`
+          : `${notice.rows} rows including the header, over the ${notice.limit}-row limit`
+        : zh
+          ? `超过上限 ${notice.limit} 行`
+          : `Over the ${notice.limit}-row limit`
+    return (
+      <div className="ft-editor-sheet-empty ft-editor-sheet-file-notice" role="status">
+        <div className="ft-editor-sheet-file-notice-name" title={notice.name}>
+          {notice.name}
+        </div>
+        <div>{zh ? '已按原文件保留' : 'Kept as the original file'}</div>
+        <div className="ft-editor-sheet-file-notice-reason">{rowsLine}</div>
+      </div>
+    )
+  }
+  return (
+    <div className="ft-editor-sheet-empty">
+      <span>{zh?'无法加载表格':'Cannot load sheet'}</span>
+    </div>
+  )
+}
+
+export default function CsvEditor({ draft, setDraft, locale, activeSheetIndex, onSelectSheet, fileNotice }: Props): JSX.Element {
   // ── which tab is being edited ──
   const sheetArtifact = isSheetModelDraft(draft) ? draft : null
   const model: SheetModel | null = sheetArtifact ? sheetArtifact.sheet : null
@@ -239,8 +322,9 @@ export default function CsvEditor({ draft, setDraft, locale, activeSheetIndex, o
     }
   }, [editing, sel, rows, cols, focusCell, startEdit, commitEdit, cancelEdit, grid, pushGrid])
 
-  if (!isSpreadsheetDraft(draft) && !sheetArtifact) {
-    return <div className="ft-editor-sheet-empty"><span>{locale==='zh'?'无法加载表格':'Cannot load sheet'}</span></div>
+  const fallbackKind = sheetFallbackKind(draft, fileNotice)
+  if (fallbackKind !== 'sheet') {
+    return <SheetFallbackNotice kind={fallbackKind} locale={locale} notice={fileNotice} />
   }
 
   const multiSheet = sheetArtifact != null && names.length > 1

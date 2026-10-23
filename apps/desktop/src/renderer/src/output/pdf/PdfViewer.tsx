@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button } from 'antd'
+import { Alert, Button } from 'antd'
 import {
   ArrowLeftOutlined,
   ArrowRightOutlined,
@@ -83,6 +83,34 @@ async function writeTextBack(artifactId: string, text: string, pageCount: number
   }
 }
 
+// ── Text-layer classification (issue #160) ──
+
+export type PdfTextLayerKind = 'text' | 'scan' | 'unknown'
+
+/**
+ * What the artifact's own content says about its text layer.
+ *
+ * The artifact schema documents `markdown: ''` as "no text layer (a scan) or extraction
+ * skipped", and the import path fails open (`extractText` returns `{ text: '', pageCount: 0 }`
+ * on any failure) — so an empty body alone cannot distinguish a scan from a skipped/failed
+ * extraction. `pageCount` can: the importer records the REAL page count as soon as pdf.js
+ * opened the file, even when zero characters came out of it. Hence:
+ *   - any non-whitespace markdown  ⇒ 'text'    (a normal PDF; no notice)
+ *   - empty + at least one page    ⇒ 'scan'    (raster-only PDF — say so)
+ *   - empty + no page count        ⇒ 'unknown' (nothing to say; stay silent)
+ * Whitespace-only markdown is trimmed first: a PDF whose extraction returned `"   "` is still
+ * a scan. Pure + exported so the gate can call the shipped decision, not a copy of it.
+ */
+export function pdfTextLayerKind(
+  content: { markdown?: unknown; pageCount?: unknown } | null | undefined,
+): PdfTextLayerKind {
+  const markdown = typeof content?.markdown === 'string' ? content.markdown.trim() : ''
+  if (markdown.length > 0) return 'text'
+  const pageCount =
+    typeof content?.pageCount === 'number' && Number.isFinite(content.pageCount) ? content.pageCount : 0
+  return pageCount >= 1 ? 'scan' : 'unknown'
+}
+
 // ── PdfViewer ──
 
 interface PdfViewerProps {
@@ -98,6 +126,9 @@ export function PdfViewer({ artifactId }: PdfViewerProps): JSX.Element {
   const [scale, setScale] = useState(1.0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  // #160: what the artifact's content says about its text layer. 'unknown' renders nothing, so
+  // a document with text — and any PDF we could not classify — looks exactly as it did before.
+  const [textLayerKind, setTextLayerKind] = useState<PdfTextLayerKind>('unknown')
 
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const textLayerRef = useRef<HTMLDivElement>(null)
@@ -129,6 +160,30 @@ export function PdfViewer({ artifactId }: PdfViewerProps): JSX.Element {
         if (!cancelled) setError('Failed to load PDF')
       } finally {
         if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [artifactId])
+
+  // #160: ONE `artifact:get` per artifact (never per page-turn) for the text-layer facts.
+  // `artifactGetPdf` only hands over the bytes; `markdown`/`pageCount` live on the artifact.
+  // An empty `markdown` is NOT a load failure — the canvas path below is untouched by this.
+  useEffect(() => {
+    let cancelled = false
+    setTextLayerKind('unknown')
+    void (async () => {
+      try {
+        const res = (await window.api.artifactGet({ id: artifactId })) as {
+          ok?: boolean
+          value?: { content?: Record<string, unknown> }
+        }
+        if (cancelled) return
+        const content = res?.ok && res.value?.content ? res.value.content : null
+        setTextLayerKind(pdfTextLayerKind(content))
+      } catch {
+        if (!cancelled) setTextLayerKind('unknown')
       }
     })()
     return () => {
@@ -318,6 +373,14 @@ export function PdfViewer({ artifactId }: PdfViewerProps): JSX.Element {
           aria-label={t(locale, 'output.pdfNextPage')}
         />
       </div>
+      {textLayerKind === 'scan' ? (
+        <Alert
+          className="ft-pdf-no-text-layer"
+          type="info"
+          showIcon
+          message={t(locale, 'output.pdfNoTextLayer')}
+        />
+      ) : null}
       <div className="ft-pdf-page-wrap">
         <div className="ft-pdf-canvas-wrap">
           <canvas ref={canvasRef} className="ft-pdf-canvas" />

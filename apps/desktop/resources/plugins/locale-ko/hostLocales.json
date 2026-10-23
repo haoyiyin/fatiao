@@ -417,6 +417,9 @@
     "chat.warn.E_UPLOAD_WARN_DUPLICATE": "\"{name}\" 파일은 이미 추가되었으므로 중복을 건너뛰었습니다",
     "chat.warn.E_UPLOAD_WARN_EMPTY": "\"{name}\" 파일은 비어 있어(0바이트) 미리보기 카드를 만들 수 없습니다",
     "chat.warn.E_UPLOAD_WARN_RENAMED": "\"{from}\" 파일은 이름 정리 후 사용할 수 있는 문자가 없어 \"{to}\"(으)로 업로드했습니다",
-    "chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES": "파일 이름 {count}개를 사용할 수 없어 건너뛰었습니다"
+    "chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES": "파일 이름 {count}개를 사용할 수 없어 건너뛰었습니다",
+    "output.pdfNoTextLayer": "이 PDF에는 텍스트 레이어가 없습니다(스캔본). 텍스트를 선택·복사·내보낼 수 없지만 페이지는 볼 수 있습니다.",
+    "chat.err.E_UPLOAD_NAME_UNUSABLE": "파일 \"{name}\"을(를) 저장할 수 없습니다: {reason}. 이름을 바꾼 뒤 다시 시도하세요.",
+    "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "\"{name}\"의 행이 머리글을 포함해 {rows}개로 상한 {limit}개를 넘습니다 — 원본 파일로 보관했습니다"
   }
 }

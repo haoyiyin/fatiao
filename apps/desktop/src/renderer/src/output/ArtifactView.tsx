@@ -7,6 +7,10 @@ import type { ArtifactFormat } from '../types/session'
 import { toEditorContent, type EditorContent } from './artifactContent'
 import { previewTabs, SHEET_PREVIEW_COLS, SHEET_PREVIEW_ROWS } from './editors/sheetModelView'
 import { PdfViewer } from './pdf/PdfViewer'
+// #162: the panel subscribes through the ONE per-window fan-out, not one IPC listener each.
+import { subscribeArtifactChanged } from '../state/artifactEvents'
+// #157: the ONE deleted-payload predicate — a deleted id must not be re-fetched/re-rendered.
+import { isArtifactGone } from '../state/SessionContext'
 
 const { Text } = Typography
 
@@ -146,13 +150,21 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
     return () => { cancelled = true }
   }, [artifactId, data])
 
-  // Subscribe artifact changes
+  // Subscribe artifact changes (#162: through the one per-window bridge)
   useEffect(() => {
-    const unsub = window.api.onArtifactChanged((payload: unknown) => {
-      const p = payload as { artifactId?: string }
-      if (p.artifactId === artifactId) {
-        load()
+    const unsub = subscribeArtifactChanged((payload) => {
+      const p = payload as { artifactId?: string; id?: string; deleted?: boolean }
+      if ((p.artifactId ?? p.id) !== artifactId) return
+      // #157: the document was deleted. Re-running `load()` re-fetched nothing (the file is
+      // gone), so the panel kept showing the stale document AND the viewer kept polling
+      // (`artifactGetPdf`/preview). Stop here; the store drops the card and closes the tab.
+      if (isArtifactGone(payload, artifactId)) {
+        setData(null)
+        setError('notFound')
+        setLoading(false)
+        return
       }
+      load()
     })
     return () => {
       unsub()

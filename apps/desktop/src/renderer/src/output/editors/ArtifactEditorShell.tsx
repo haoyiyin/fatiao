@@ -1,5 +1,5 @@
-import { Typography, Button, Dropdown } from 'antd'
-import { DownloadOutlined, ArrowLeftOutlined, ArrowRightOutlined } from '@ant-design/icons'
+import { Typography, Button, Dropdown, App, Popconfirm } from 'antd'
+import { DownloadOutlined, ArrowLeftOutlined, ArrowRightOutlined, DeleteOutlined } from '@ant-design/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSession } from '../../state/SessionContext'
 import { useSettings } from '../../state/SettingsContext'
@@ -24,6 +24,44 @@ const { Text } = Typography
 
 function isPlainTextSource(sourcePath: string | undefined): boolean {
   return /\.(txt|json|js)$/i.test(sourcePath ?? '')
+}
+
+/**
+ * The `spreadsheet` row cap, TOTAL rows including the header (#158). Mirrors the main-side
+ * `CSV_SPREADSHEET_MAX_ROWS` / schema.ts `rows: z.array(...).max(2000)`; duplicated here
+ * because the renderer must not import a main-process module (exceljs).
+ */
+const CSV_ROW_CAP = 2000
+
+/**
+ * #158: WHY a sheet-shaped file card has no grid — the one fact `CsvEditor` cannot derive.
+ *
+ * Returns a notice ONLY when the card really is a non-sheet `file` card (the shell's
+ * `case 'file'` .csv/.xlsx branch); a `spreadsheet`/`sheet` draft keeps the grid, and a
+ * `file` card with no usable path stays `null` so the editor keeps its true error face
+ * (something IS wrong if we can't even name the file). `rows` is omitted: the row count
+ * is known by the main process at import time, not stored on the card, so the panel states
+ * the limit instead of inventing a number.
+ */
+export function fileNoticeFor(
+  sourcePath: string | undefined,
+  draft: ArtifactContent | null,
+): { name: string; rows?: number; limit: number } | null {
+  const type = (draft as { type?: string } | null)?.type
+  if (type === 'spreadsheet' || type === 'sheet') return null
+  const draftPath =
+    draft && typeof (draft as unknown as { path?: unknown }).path === 'string'
+      ? (draft as unknown as { path: string }).path
+      : undefined
+  const shownName = (() => {
+    const n = draft && typeof (draft as unknown as { name?: unknown }).name === 'string' ? (draft as unknown as { name: string }).name : ''
+    if (n) return n
+    const p = sourcePath || draftPath || ''
+    if (!p) return ''
+    return p.split(/[\\/]/).pop() ?? ''
+  })()
+  if (!shownName) return null
+  return { name: shownName, limit: CSV_ROW_CAP }
 }
 
 /**
@@ -366,6 +404,22 @@ export default function ArtifactEditorShell({
   )
 }
 
+/**
+ * #157 — the panel's delete control.
+ *
+ * `artifact:delete` was unreachable from the UI: the shell had no delete affordance at all, so
+ * the only way to remove a card was the ghost-card defect. This is a NEW control on a surface
+ * that previously had none — the ghost-card fix (broadcast flag + store reconciliation) must
+ * work without it, so nothing else may depend on this button existing.
+ *
+ * On confirm: delete in main, then close the tab through the SAME `ui/closeArtifact` the tab
+ * strip uses. A failed delete surfaces (`App.useApp().message.error`) and LEAVES THE TAB OPEN —
+ * silently closing would claim a deletion that did not happen.
+ */
+export function artifactDeleteAriaLabel(t: (locale: string, key: string) => string, locale: string): string {
+  return t(locale, 'common.delete')
+}
+
 function EditableEditor({
   artifactId,
   locale,
@@ -377,6 +431,32 @@ function EditableEditor({
 }): JSX.Element {
   const { draft, lastSaved, title, format, sourcePath, fidelityPdfRef, originalRef, dirty, saving, saveError, setDraft, canUndo, canRedo, undo, redo, applyEpoch } =
     useArtifactDraft(artifactId)
+
+  const { store, dispatch } = useSession()
+  const { message: msg } = App.useApp()
+  // `dispatch` gets a fresh identity on every render, so it must never appear in an effect/
+  // callback dep array (see the shipped `workspaceTabFlow` assertion for the same rule). Refs
+  // keep the handle stable while still reading the live session at click time.
+  const deleteCtxRef = useRef({ dispatch, sessionId: store.activeSessionId ?? '' })
+  deleteCtxRef.current = { dispatch, sessionId: store.activeSessionId ?? '' }
+
+  const handleDelete = useCallback(async () => {
+    try {
+      const res = (await window.api.artifactDelete({ id: artifactId })) as
+        | { ok?: boolean; message?: string; error?: { message?: string } }
+        | undefined
+      if (res && res.ok === false) {
+        // Failed delete: report it and keep the tab open.
+        msg.error(res.message || res.error?.message || t(locale, 'chat.unknownError'))
+        return
+      }
+    } catch (err) {
+      msg.error(err instanceof Error ? err.message : t(locale, 'chat.unknownError'))
+      return
+    }
+    const { dispatch: send, sessionId } = deleteCtxRef.current
+    send({ type: 'ui/closeArtifact', sessionId, artifactId })
+  }, [artifactId, locale, msg])
 
   // Engine history of the *active* editor, registered via `onEngineHistory`.
   // null => the shell's draft-store undo/redo is authoritative.
@@ -703,6 +783,25 @@ function EditableEditor({
             )}
           </span>
           )}
+          {/* #157: the panel had NO delete control at all — `artifact:delete` was unreachable
+              from the UI. Icon-only, same Popconfirm pattern as the sidebar session row. */}
+          <Popconfirm
+            title={t(locale, 'common.deleteConfirm')}
+            okText={t(locale, 'common.confirm')}
+            cancelText={t(locale, 'common.cancel')}
+            okButtonProps={{ danger: true }}
+            onConfirm={() => { void handleDelete() }}
+          >
+            <Button
+              size="small"
+              type="text"
+              danger
+              className="ft-artifact-editor-delete"
+              icon={<DeleteOutlined />}
+              title={artifactDeleteAriaLabel(t, locale)}
+              aria-label={artifactDeleteAriaLabel(t, locale)}
+            />
+          </Popconfirm>
         </span>
       </div>
       <div className="ft-artifact-editor-body" ref={editorAreaRef}>
@@ -822,6 +921,11 @@ function EditorBody({
         )
       }
       if (/\.xlsx$/i.test(extPath) || /\.csv$/i.test(extPath)) {
+        // #158: this branch is reached BOTH by a parsible sheet whose draft hydrated and by a
+        // `file` card that was kept on purpose (a .csv over the 2000-row cap). The editor is
+        // handed the reason so it can show the informational face instead of "Cannot load
+        // sheet" — the true error face stays for a `spreadsheet` draft that is corrupt.
+        const notice = fileNoticeFor(sourcePath || extPath, draft)
         return (
           <CsvEditor
             draft={draft}
@@ -829,6 +933,7 @@ function EditorBody({
             locale={locale}
             activeSheetIndex={activeSheetIndex}
             onSelectSheet={onSelectSheet}
+            {...(notice ? { fileNotice: notice } : {})}
           />
         )
       }

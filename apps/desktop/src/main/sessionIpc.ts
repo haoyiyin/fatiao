@@ -27,8 +27,9 @@ import { endAskUserRunContext } from './agent/askUserUi'
 import { resolveTranscriptDir } from './agent/piSessionStore'
 import {
   ingestSessionFiles,
-  sanitizeUploadName,
-  WINDOWS_RESERVED_NAME,
+  resolveUploadName,
+  isUploadPathError,
+  pathFreeUploadReason,
   MAX_UPLOAD_BYTES,
   emptyFileWarning,
   renamedNameWarning,
@@ -41,8 +42,10 @@ import {
   formatUploadLimit,
   resolveUploadLocale,
   uploadDialogFilter,
+  clipUploadName,
+  UPLOAD_NAME_REASON_WRITE_FAILED,
   UPLOAD_ERR_OVERSIZE,
-  UPLOAD_ERR_RESERVED_NAME,
+  UPLOAD_ERR_NAME_UNUSABLE,
   UPLOAD_ERR_FAILED,
   type UploadWarning,
 } from './session/uploadErrorText'
@@ -573,20 +576,23 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
           warnings.push(duplicateFileWarning(basename(p)))
           continue
         }
-        const cleaned = sanitizeUploadName(basename(p))
-        const name = cleaned.name
-        if (!name || name === '.' || name === '..') {
+        // #161: the SAME name gate the drag-drop path uses (session/ingest.ts) —
+        // Windows-illegal chars, trailing dot/space, reserved names, path budget.
+        // One shared function, two call sites: hardcoded rules here drifted before.
+        const verdict = resolveUploadName(basename(p))
+        if (verdict.kind === 'skip') {
           skipped++
           continue
         }
-        if (cleaned.renamed) warnings.push(renamedNameWarning(basename(p), name))
+        if (verdict.kind === 'refuse') {
+          const env = verdict.envelope
+          return failure(env.message, env.fatiaoCode, env.vars as Record<string, string>)
+        }
+        const name = verdict.name
+        if (verdict.renamed) warnings.push(renamedNameWarning(basename(p), name))
 
         const dot = name.lastIndexOf('.')
         const stem = dot > 0 ? name.slice(0, dot) : name
-        if (process.platform === 'win32' && WINDOWS_RESERVED_NAME.test(stem)) {
-          const env = uploadFailure(UPLOAD_ERR_RESERVED_NAME, { name })
-          return failure(env.message, env.fatiaoCode, env.vars as Record<string, string>)
-        }
         const size = statSync(p).size
         if (size === 0) warnings.push(emptyFileWarning(name))
         if (size > MAX_UPLOAD_BYTES) {
@@ -602,7 +608,20 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         }
 
         const dest = join(uploadsDir, finalName)
-        copyFileSync(p, dest)
+        try {
+          copyFileSync(p, dest)
+        } catch (err) {
+          // #161: never let a raw errno (with the absolute data-root path in it) reach
+          // the user. A name/path problem is the name's fault → rename + retry.
+          const nameProblem = isUploadPathError(err)
+          const env = uploadFailure(
+            nameProblem ? UPLOAD_ERR_NAME_UNUSABLE : UPLOAD_ERR_FAILED,
+            nameProblem
+              ? { name: clipUploadName(finalName), reason: UPLOAD_NAME_REASON_WRITE_FAILED }
+              : { reason: pathFreeUploadReason(err) },
+          )
+          return failure(env.message, env.fatiaoCode, env.vars as Record<string, string>)
+        }
         let artifactId: string | undefined
         try {
           const meta = await importSessionCwdFile({
@@ -630,8 +649,13 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       if (skipped > 0) warnings.push(skippedNamesWarning(skipped))
       return success(out, warnings)
     } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err)
-      const env = uploadFailure(UPLOAD_ERR_FAILED, { reason })
+      // #161: same rule as the per-file catch above — a path-shaped errno maps to the
+      // name-unusable code, anything else keeps the generic code with a path-free reason.
+      if (isUploadPathError(err)) {
+        const env = uploadFailure(UPLOAD_ERR_NAME_UNUSABLE, { name: '', reason: UPLOAD_NAME_REASON_WRITE_FAILED })
+        return failure(env.message, env.fatiaoCode, env.vars as Record<string, string>)
+      }
+      const env = uploadFailure(UPLOAD_ERR_FAILED, { reason: pathFreeUploadReason(err) })
       return failure(env.message, env.fatiaoCode, env.vars as Record<string, string>)
     }
   })

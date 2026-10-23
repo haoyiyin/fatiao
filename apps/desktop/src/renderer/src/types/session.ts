@@ -261,6 +261,11 @@ export type SessionAction =
   | { type: 'message/removePending'; sessionId: string; messageId: string }
   | { type: 'artifact/append'; artifact: Artifact; messageId?: string; runId?: string; turnId?: string; silent?: boolean }
   | { type: 'artifact/update'; sessionId: string; artifactId: string; status?: 'draft' | 'final'; title?: string; format?: ArtifactFormat; editable?: boolean; downloadable?: boolean; silent?: boolean }
+  /** #157: an artifact was DELETED in main (the `artifact:changed` payload carried
+   *  `deleted:true`). Drops it from `s.artifacts` and, when it was the open tab,
+   *  selects the neighbour exactly like `ui/closeArtifact` does. `silent` keeps
+   *  `updatedAt` untouched for the boot-time reconciliation pass. */
+  | { type: 'artifact/remove'; sessionId: string; artifactId: string; silent?: boolean }
   | { type: 'artifact/clear'; sessionId: string }
   | { type: 'agent/setRunning'; running: boolean; sessionId?: string | null }
   | { type: 'session/rename'; sessionId: string; title: string }

@@ -1,8 +1,13 @@
 /**
- * Run: node apps/desktop/src/main/artifact/officeIngest.selfcheck.mjs
+ * Run: node --import tsx apps/desktop/src/main/artifact/officeIngest.selfcheck.mjs
  * Pure sanitize + exceljs parse. No electron / officecli.
+ *
+ * (`--import tsx` is required, not optional: the product modules this drives use
+ * extensionless relative imports, which plain node ESM cannot resolve. The CSV row-cap
+ * cases below additionally load `../session/uploadErrorText` and the renderer's
+ * `sheetFallbackKind` helper, both TS.)
  */
-import { mkdtempSync, writeFileSync, rmSync } from 'fs'
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import ExcelJS from 'exceljs'
@@ -11,9 +16,14 @@ import {
   ensurePptxDeck,
   parseXlsxFirstSheet,
   parseCsvSheet,
+  CSV_SPREADSHEET_MAX_ROWS,
 } from './officeHtmlSanitize.ts'
 import { ingestOfficeHtml } from './officeIngest.ts'
 import { parseSheet } from './parseSheet.ts'
+import { csvRowCapWarning } from './tools.ts'
+import { UPLOAD_WARN_CSV_ROWS, UPLOAD_WARN_CODES, uploadWarning } from '../session/uploadErrorText.ts'
+import { localizeUploadWarnings } from '../../renderer/src/chat/toast.ts'
+import { sheetFallbackKind } from '../../renderer/src/output/editors/CsvEditor.tsx'
 
 function assert(cond, label) {
   if (!cond) {
@@ -99,16 +109,24 @@ try {
     const corner = tab.cells.find((c) => c.row === 2499 && c.col === 79)
     assert(corner && corner.value && corner.value.v === 'r2499c79', `P4-S8 model far corner cell survives (got ${JSON.stringify(corner)})`)
 
-    // CSV fail-open: over the 64×2000 `spreadsheet` schema ceiling → null (caller → file card)
+    // CSV fail-open: over the 64×2000 `spreadsheet` schema ceiling → `{ok:false}` (caller → file
+    // card). #158: the verdict now says WHY (`reason`) and how far over (`rows`/`cols`) instead
+    // of a bare `null`, because the caller has to report ROWS to the user, not a char count.
     writeFileSync(bigCsv, [
       Array.from({ length: 80 }, (_, c) => `H${c}`).join(','),
       ...Array.from({ length: 2499 }, (_, r) => Array.from({ length: 80 }, (_, c) => `r${r + 1}c${c}`).join(',')),
     ].join('\n'))
-    assert((await parseCsvSheet(bigCsv)) === null, 'P4-S8 oversized CSV fail-opens to null (no silent truncation)')
+    const bigVerdict = await parseCsvSheet(bigCsv)
+    assert(bigVerdict.ok === false, `P4-S8 oversized CSV fail-opens, no silent truncation (got ${JSON.stringify({ ok: bigVerdict.ok })})`)
+    assert(bigVerdict.reason === 'cols', `P4-S8 oversized CSV says WHY it failed: reason 'cols' (got ${bigVerdict.reason})`)
+    assert(bigVerdict.rows === 2500 && bigVerdict.cols === 80, `P4-S8 fail verdict carries raw dims rows=2500 cols=80 (got ${bigVerdict.rows}x${bigVerdict.cols})`)
     const smallCsv = join(dir, 'small.csv')
     writeFileSync(smallCsv, 'Name,Qty\nwidget,3\n')
     const small = await parseCsvSheet(smallCsv)
-    assert(small && small.columns[0] === 'Name' && small.rows[0][1] === '3', `P4-S8 small CSV still parses (got ${JSON.stringify(small)})`)
+    assert(
+      small.ok === true && small.sheet.columns[0] === 'Name' && small.sheet.rows[0][1] === '3',
+      `P4-S8 small CSV still parses (got ${JSON.stringify(small)})`,
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -146,6 +164,107 @@ try {
     assert(html.includes('<img'), 'wiring preview has img tag')
   } finally {
     rmSync(wdir, { recursive: true, force: true })
+  }
+}
+
+// ── #158 (lane B): the CSV row-cap boundary, its warning, and the card face ──
+// The cap is 2000 TOTAL rows INCLUDING the header: 1999 data rows (2000 lines) still fit a
+// `spreadsheet` card; 2000 data rows (2001 lines) degrade to a `file` card. The fault this
+// pins: that downgrade used to be reported as `[E_ARTIFACT_OUTPUT_TOO_LARGE] … 524288 字符`,
+// a CHARACTER cap that has nothing to do with a 54 KB, 2001-line CSV.
+{
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-csvcap-'))
+  /**
+   * Normalize a verdict so a regressed `parseCsvSheet` that returns a bare `null`/`undefined`
+   * (or the pre-#158 shape) yields FAIL lines instead of crashing the process on `.ok`. The
+   * `bare-null` marker is what the "reason is reported" assertions name in their message.
+   */
+  const verdictOf = async (p) => {
+    const v = await parseCsvSheet(p)
+    if (v == null || typeof v !== 'object') return { ok: false, reason: 'bare-null', rows: 0, cols: 0 }
+    if (v.ok === true) return { ok: true, sheet: v.sheet ?? { columns: [], rows: [] }, rowCount: v.rowCount }
+    return { ok: false, reason: v.reason ?? 'no-reason', rows: v.rows ?? 0, cols: v.cols ?? 0 }
+  }
+  /** Header + `dataRows` body lines. Returns the 2-column fixture path. */
+  const writeRows = (name, dataRows) => {
+    const p = join(dir, name)
+    writeFileSync(
+      p,
+      [
+        'Name,Qty',
+        ...Array.from({ length: dataRows }, (_, r) => `widget${r},${r}`),
+      ].join('\n'),
+    )
+    return p
+  }
+  try {
+    // (a) 1999 data rows ⇒ spreadsheet, sheet carries 1999 data rows
+    const at1999 = await verdictOf(writeRows('rows-1999.csv', 1999))
+    assert(at1999.ok === true, `#158 1999 data rows stays a spreadsheet card (got ${JSON.stringify({ ok: at1999.ok, reason: at1999.reason })})`)
+    assert(at1999.sheet.rows.length === 1999, `#158 1999 data rows ⇒ sheet.rows 1999 (got ${at1999.sheet && at1999.sheet.rows.length})`)
+    assert(at1999.rowCount === 2000, `#158 1999 data rows ⇒ rowCount 2000 incl. header (got ${at1999.rowCount})`)
+
+    // (b) 2000 data rows ⇒ NOT a sheet: reason 'rows', raw 2001 lines
+    const at2000 = await verdictOf(writeRows('rows-2000.csv', 2000))
+    assert(at2000.ok === false, `#158 2000 data rows is NOT a spreadsheet card (got ${JSON.stringify({ ok: at2000.ok })})`)
+    assert(at2000.reason === 'rows', `#158 2000 data rows ⇒ reason 'rows' (got ${at2000.reason})`)
+    assert(at2000.rows === 2001, `#158 2000 data rows ⇒ rows 2001 incl. header (got ${at2000.rows})`)
+
+    // (c) the emitted warning names ROWS — and never the 524288 char cap
+    const warn = csvRowCapWarning('rows-2000.csv', at2000.rows, CSV_SPREADSHEET_MAX_ROWS)
+    assert(warn.includes('2000'), `#158 row-cap warning names the 2000-row limit (got ${warn})`)
+    assert(!warn.includes('524288'), `#158 row-cap warning never names the 524288 CHAR cap (got ${warn})`)
+    assert(!warn.includes('字符'), `#158 row-cap warning never says 字符/character (got ${warn})`)
+    assert(warn.includes(`[${UPLOAD_WARN_CSV_ROWS}]`), `#158 row-cap warning carries the E_UPLOAD_WARN_CSV_ROWS code (got ${warn})`)
+    assert(UPLOAD_WARN_CODES.has(UPLOAD_WARN_CSV_ROWS), '#158 E_UPLOAD_WARN_CSV_ROWS is a wired UPLOAD_WARN_* code')
+
+    // (c2) the WIRING, not just the emitter: the `.csv` row-cap branch in tools.ts must call
+    // the row emitter. Pointing it back at `overCapWarning` is the exact #158 defect, and it is
+    // invisible to (c) because the emitter would still be right.
+    const toolsSrc = readFileSync(new URL('./tools.ts', import.meta.url), 'utf8')
+    const csvBranch = toolsSrc.match(/if \(ext === '\.csv'\)[\s\S]*?\n  \}/)?.[0] ?? ''
+    assert(csvBranch.includes('csvRowCapWarning('), `#158 the .csv row-cap branch emits csvRowCapWarning (branch ${csvBranch.length} chars)`)
+    assert(!csvBranch.includes('overCapWarning('), '#158 the .csv row-cap branch never falls back to the CHAR-cap warning')
+    assert(csvBranch.includes("parsed.reason === 'rows'"), "#158 the row reason is what selects the row-cap warning")
+
+    // (d) the renderer copy for that code: both locales quote 2000 rows, neither says char
+    const env = uploadWarning(UPLOAD_WARN_CSV_ROWS, { name: 'rows-2000.csv', rows: 2001, limit: 2000 })
+    const [zhLine] = localizeUploadWarnings([env], 'zh')
+    const [enLine] = localizeUploadWarnings([env], 'en')
+    assert(zhLine.includes('2000') && !zhLine.includes('字符'), `#158 zh toast names rows, not characters (got ${zhLine})`)
+    assert(enLine.includes('2000') && !/char/i.test(enLine), `#158 en toast names rows, not characters (got ${enLine})`)
+
+    // (e) the card face: a `file` card WITH its notice is informational; a corrupt
+    // `spreadsheet` draft (no notice) keeps the true error face.
+    const notice = { name: 'rows-2000.csv', rows: 2001, limit: CSV_SPREADSHEET_MAX_ROWS }
+    assert(sheetFallbackKind(null, notice) === 'file', `#158 file card + notice ⇒ informational face (got ${sheetFallbackKind(null, notice)})`)
+    assert(sheetFallbackKind({ type: 'file', path: 'uploads/rows-2000.csv' }, notice) === 'file', '#158 a type:file draft + notice ⇒ informational face')
+    assert(sheetFallbackKind(null, null) === 'unreadable', `#158 no notice ⇒ the true error face (got ${sheetFallbackKind(null, null)})`)
+    assert(sheetFallbackKind({ type: 'spreadsheet', columns: [], rows: [] }) === 'sheet', '#158 a spreadsheet draft still renders the grid')
+
+    // (e2) the shell's `case 'file'` branch is what HANDS the notice over. Without this the
+    // helper above is dead code and the card shows the error face again. Asserted on source
+    // shape because ArtifactEditorShell.tsx pulls in pdfjs CSS and cannot be imported here.
+    const shellSrc = readFileSync(
+      new URL('../../renderer/src/output/editors/ArtifactEditorShell.tsx', import.meta.url),
+      'utf8',
+    )
+    assert(/const notice = fileNoticeFor\(/.test(shellSrc), '#158 shell derives the notice via fileNoticeFor(...)')
+    assert(/\{\.\.\.\(notice \? \{ fileNotice: notice \} : \{\}\)\}/.test(shellSrc), '#158 shell passes fileNotice to CsvEditor when present')
+    const csvEditorSrc = readFileSync(
+      new URL('../../renderer/src/output/editors/CsvEditor.tsx', import.meta.url),
+      'utf8',
+    )
+    assert(/fileNotice\?:\s*\{\s*name:\s*string;\s*rows\?:\s*number;\s*limit:\s*number\s*\}/.test(csvEditorSrc), '#158 CsvEditor takes exactly ONE optional fileNotice prop object')
+    // ONE prop object, not one prop per fact: the Props interface declares `fileNotice` and no
+    // sibling `fileName`/`rowCount`/`limit` props.
+    const propsBlock = csvEditorSrc.match(/interface Props \{[\s\S]*?\n\}/)?.[0] ?? ''
+    assert((propsBlock.match(/fileNotice\?:/g) ?? []).length === 1, '#158 Props declares fileNotice exactly once')
+    assert(!/^\s*(fileName|rowCount|csvRows|limit)\??:/m.test(propsBlock), '#158 no per-fact sibling props on CsvEditor')
+    assert(csvEditorSrc.includes('已按原文件保留') && csvEditorSrc.includes('Kept as the original file'), '#158 informational face says the original file is kept')
+    assert(/sheetFallbackKind\(draft, fileNotice\)/.test(csvEditorSrc), '#158 the component branches on sheetFallbackKind')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 }
 

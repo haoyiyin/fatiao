@@ -7,7 +7,13 @@ import {
 } from './store'
 import { ArtifactContentSchema, ArtifactDocument, type ArtifactContent, type ArtifactFormatType, type ArtifactDocumentType, type ArtifactMetaType } from './schema'
 import { ingestOfficeHtml, OFFICE_SOURCE_EXTS, persistDeckMedia, preserveOriginalFile, type OfficeExt } from './officeIngest'
-import { parseCsvSheet, SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
+import {
+  parseCsvSheet,
+  CSV_SPREADSHEET_MAX_ROWS,
+  SHEET_MAX_COLS,
+  SHEET_MAX_ROWS,
+} from './officeHtmlSanitize'
+import { UPLOAD_WARN_CSV_ROWS, uploadWarning } from '../session/uploadErrorText'
 import { getImportRoute, isOfficeExt } from './importRouting'
 import { legacyNeedsEngineMessage, WPS_NEEDS_ENGINE_MESSAGE, withNormalizedOoxml } from './legacyConvert'
 import { FatiaoErrorCode } from '@fatiao/shared'
@@ -153,6 +159,24 @@ function overCapOf(content: unknown): number | null {
 
 function overCapWarning(cap: number): string {
   return `[${FatiaoErrorCode.ARTIFACT_OUTPUT_TOO_LARGE}] 转换结果超过上限 ${cap} 字符，已降级为文件卡（原件已保留）`
+}
+
+/**
+ * #158: the ONE reason for "this CSV is too tall for a spreadsheet card". Names ROWS (header
+ * included) and the row cap — never a character count, because a 54 KB / 2000-data-row CSV has
+ * nothing to do with the 524288-`字符` document ceiling it used to be blamed for.
+ *
+ * Emitted in the same `[CODE] message` shape every other artifact degradation uses on this
+ * channel (`onWarnings` is `string[]` in the upload path), so the code is machine-readable and
+ * the sentence comes from the ONE zh copy in `uploadWarning()` — the copy the renderer's
+ * `chat.warn.E_UPLOAD_WARN_CSV_ROWS` key mirrors.
+ */
+export function csvRowCapWarning(
+  name: string,
+  rows: number,
+  limit: number = CSV_SPREADSHEET_MAX_ROWS,
+): string {
+  return `[${UPLOAD_WARN_CSV_ROWS}] ${uploadWarning(UPLOAD_WARN_CSV_ROWS, { name, rows, limit }).message}`
 }
 const AUTO_CARD_IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp'])
 const PREVIEW_INLINE_LIMIT = 512 * 1024
@@ -596,12 +620,31 @@ async function buildImportedContent(
   }
   if (ext === '.csv') {
     const parsed = await parseCsvSheet(abs)
-    if (!parsed) return fileFallback(relFromCwd, sessionId, sessionCwd)
+    if (!parsed.ok) {
+      // #158: a CSV over the row cap (2000 TOTAL rows, header included) keeps the original as a
+      // `file` card, but it must say WHY it is not a spreadsheet card. The generic char-cap reason
+      // (`… 超过上限 524288 字符`) described a 54 KB file as a 512K-character document, so the row
+      // path gets its own coded reason that names ROWS. 'cols'/'unreadable' keep the old silent
+      // fail-open (a really wide/garbled CSV is not the defect this fixes).
+      if (parsed.reason === 'rows') {
+        const warnings = [csvRowCapWarning(basename(abs), parsed.rows, CSV_SPREADSHEET_MAX_ROWS)]
+        const card = fileFallback(relFromCwd, sessionId, sessionCwd)
+        if (!card) {
+          // No card is possible (source over FILE_IMPORT_MAX / unjailable) — the reason still has
+          // to travel, exactly like `overCapFileCard` does.
+          onWarnings?.(warnings)
+          return null
+        }
+        return { ...card, warnings }
+      }
+      return fileFallback(relFromCwd, sessionId, sessionCwd)
+    }
+    // Defensive: parseCsvSheet already rejects over-cap dims against the same schema ceilings.
     if (parsed.colCount > SHEET_MAX_COLS || parsed.rowCount > SHEET_MAX_ROWS) {
       return fileFallback(relFromCwd, sessionId, sessionCwd)
     }
     return {
-      content: { format: 'spreadsheet', columns: parsed.columns, rows: parsed.rows },
+      content: { format: 'spreadsheet', columns: parsed.sheet.columns, rows: parsed.sheet.rows },
       format: 'spreadsheet',
     }
   }

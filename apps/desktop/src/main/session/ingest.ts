@@ -9,8 +9,13 @@ import {
   uploadFailure,
   formatUploadLimit,
   uploadWarning,
+  clipUploadName,
+  UPLOAD_NAME_REASON_TOO_LONG,
+  UPLOAD_NAME_REASON_EMPTY,
+  UPLOAD_NAME_REASON_WRITE_FAILED,
   UPLOAD_ERR_OVERSIZE,
   UPLOAD_ERR_RESERVED_NAME,
+  UPLOAD_ERR_NAME_UNUSABLE,
   UPLOAD_ERR_FAILED,
   UPLOAD_WARN_DUPLICATE,
   UPLOAD_WARN_EMPTY,
@@ -18,6 +23,7 @@ import {
   UPLOAD_WARN_SKIPPED_NAMES,
   type UploadErrCode,
   type UploadErrVars,
+  type UploadFailureEnvelope,
   type UploadWarning,
   type UploadWarningEnvelope,
 } from './uploadErrorText'
@@ -26,7 +32,31 @@ import {
 export const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
+/**
+ * Win32 `MAX_PATH` is 260 including the terminating NUL, so a relative path gets
+ * 259 usable characters. This is the number the name budget below is derived from.
+ */
+export const MAX_UPLOAD_PATH_CHARS = 259
+/**
+ * Longest bare upload name we accept, derived from the Win32 path budget: the name
+ * is always consumed as `uploads/<name>` (that is the `relPath` the card shows), so
+ * 259 minus the 8-char `uploads/` prefix. One exported constant, used by BOTH entry
+ * points — a name that fits this budget fits `join(uploadsDir, name)` at any sane
+ * data root, and refusing above it is what stops the raw `ENOENT` (#161: a 500-char
+ * name reached the user as `ENOENT: no such file or directory, open 'C:\Users\…'`).
+ */
+export const MAX_UPLOAD_NAME_CHARS = MAX_UPLOAD_PATH_CHARS - 'uploads/'.length
+
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g
+/**
+ * Windows-illegal characters. `:` is the nasty one — Win32 opens `k2-colon:name.txt`
+ * as an NTFS alternate data stream, so the bytes on disk are not the file the card
+ * names. `*?"<>|` are simply rejected by every Win32 API. Same class as the control
+ * chars above, so they are replaced the same way (and reported as `renamed`).
+ */
+const WINDOWS_ILLEGAL_CHARS = /[:*?"<>|]/g
+/** Win32 strips a trailing dot/space at open time: `k2-trailingdot.` lands as `k2-trailingdot`. */
+const WINDOWS_TRAILING_JUNK = /[. ]+$/
 
 /**
  * Make an upload name a BARE FILE NAME that is safe to `join()` with the uploads dir.
@@ -64,6 +94,115 @@ function finishSegment(name: string, renamed: boolean): { name: string; renamed:
 }
 
 export type UploadValue = { name: string; relPath: string; size: number; artifactId?: string }
+
+// ── #161: the ONE name gate both upload entry points share ──────────────────────
+// `session:uploadFiles` (sessionIpc.ts, picker → copyFileSync) and
+// `session:ingestFiles` (ingest.ts, drag-drop bytes → writeFileSync) used to carry
+// their own copies of "sanitize, reserved-name check"; the Windows-illegal rules and
+// the length precheck live here so the two paths cannot drift apart again.
+
+/**
+ * `sanitizeUploadName` PLUS the Windows-illegal pass. Kept separate so the existing
+ * `sanitizeUploadName` contract (its current tests / callers) stays untouched.
+ *
+ * Applied on EVERY platform on purpose: the upload name is written once and re-read
+ * on whichever machine the session is opened on, and Windows is the platform we ship
+ * most. Refusing consistently beats "works on my mac, silent rename on win32".
+ */
+export function sanitizeWindowsIllegalName(raw: string): { name: string; renamed: boolean } {
+  const base = sanitizeUploadName(raw)
+  if (!base.name) return base
+  const substituted = base.name.replace(WINDOWS_ILLEGAL_CHARS, '_')
+  const name = substituted.replace(WINDOWS_TRAILING_JUNK, '')
+  return { name, renamed: base.renamed || name !== base.name }
+}
+
+/** `CON`, `aux.txt`, `nul.tar.gz` — the stem decides (`dot > 0`, so `.aux` is fine). */
+export function isReservedUploadName(name: string): boolean {
+  const dot = name.lastIndexOf('.')
+  return WINDOWS_RESERVED_NAME.test(dot > 0 ? name.slice(0, dot) : name)
+}
+
+/** errno values that mean "this NAME/PATH cannot be written", not "the disk broke". */
+const UPLOAD_PATH_ERRNOS = new Set(['ENOENT', 'ENAMETOOLONG', 'EINVAL', 'ENOTDIR'])
+
+/** True when a write threw because of the name/path rather than the volume. */
+export function isUploadPathError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code
+  return typeof code === 'string' && UPLOAD_PATH_ERRNOS.has(code)
+}
+
+/**
+ * Generic-failure `reason` with NO path in it. The generic branch used to forward
+ * `err.message` verbatim, which is how an absolute data-root path
+ * (`…\sessions\…\uploads\x`) ended up in a toast. Keep the human half of the message
+ * ("no space left on device") and scrub the path-shaped runs, so the copy stays
+ * diagnosable without leaking where the data root lives.
+ */
+export function pathFreeUploadReason(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '')
+  const scrubbed = raw
+    // quoted path tails: `open 'C:\Users\example\qa1024\…\uploads\x.txt'`
+    .replace(/'[^']*[\\/][^']*'/g, '')
+    // bare path-shaped runs (`C:\a\b`, `/home/x/sessions/y`)
+    .replace(/(?:[A-Za-z]:)?(?:[\\/][^\s,;:'"]+){2,}/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/[,\s]+$/, '')
+    .trim()
+  if (scrubbed) return scrubbed
+  const code = (err as NodeJS.ErrnoException | undefined)?.code
+  return typeof code === 'string' && code ? `write ${code}` : 'write failed'
+}
+
+/**
+ * Verdict for one renderer-supplied upload name.
+ *  - `ok`     — write this bare name (and report `renamed` when it changed);
+ *  - `skip`   — nothing usable BEFORE any rewriting (the long-standing, warned-about
+ *               "control-char-only name" case) — counted as skipped, not an error;
+ *  - `refuse` — the name is unusable and the batch must fail with this envelope.
+ */
+export type UploadNameVerdict =
+  | { kind: 'ok'; name: string; renamed: boolean }
+  | { kind: 'skip' }
+  | { kind: 'refuse'; envelope: UploadFailureEnvelope }
+
+/**
+ * The name gate: Windows-illegal pass → reserved-name refusal → length precheck.
+ * Pure (no fs, no globals beyond its argument), so it is the single seam the
+ * selfcheck drives for BOTH upload entry points and can exercise the win32 branch
+ * from any host.
+ *
+ * `platform` defaults to the running platform, so product behaviour is unchanged:
+ * the reserved-name refusal stays win32-only exactly as it was, while the
+ * Windows-illegal pass and the length precheck apply everywhere.
+ */
+export function resolveUploadName(raw: string, platform: string = process.platform): UploadNameVerdict {
+  const cleaned = sanitizeWindowsIllegalName(raw)
+  const name = cleaned.name
+  if (!name || name === '.' || name === '..') {
+    // Degenerate before any rewriting (`\u0001\u0002`, `..`) keeps the old "skipped"
+    // behaviour; a name the Windows pass emptied is a refusal — the user asked for a
+    // name that cannot be stored, and silently dropping it hid the reason.
+    if (!sanitizeUploadName(raw).name) return { kind: 'skip' }
+    return {
+      kind: 'refuse',
+      envelope: uploadFailure(UPLOAD_ERR_NAME_UNUSABLE, { name: clipUploadName(raw), reason: UPLOAD_NAME_REASON_EMPTY }),
+    }
+  }
+  if (isReservedUploadName(name) && platform === 'win32') {
+    return { kind: 'refuse', envelope: uploadFailure(UPLOAD_ERR_RESERVED_NAME, { name }) }
+  }
+  if (name.length > MAX_UPLOAD_NAME_CHARS) {
+    return {
+      kind: 'refuse',
+      envelope: uploadFailure(UPLOAD_ERR_NAME_UNUSABLE, {
+        name: clipUploadName(name),
+        reason: UPLOAD_NAME_REASON_TOO_LONG,
+      }),
+    }
+  }
+  return { kind: 'ok', name, renamed: cleaned.renamed }
+}
 
 type Ok = { ok: true; value: unknown[]; warnings?: UploadWarning[] }
 type Err = { ok: false; message: string; fatiaoCode?: UploadErrCode; vars?: UploadErrVars }
@@ -167,20 +306,20 @@ export async function ingestSessionFiles(
     const warnings: UploadWarning[] = []
     let skipped = 0
     for (const f of files) {
-      const cleaned = sanitizeUploadName(f.name)
-      const name = cleaned.name
-      if (!name || name === '.' || name === '..') {
+      const verdict = resolveUploadName(f.name)
+      if (verdict.kind === 'skip') {
         skipped++
         continue
       }
-      if (cleaned.renamed) warnings.push(renamedNameWarning(f.name, name))
+      if (verdict.kind === 'refuse') {
+        await rollback()
+        return { ok: false, ...verdict.envelope }
+      }
+      const name = verdict.name
+      if (verdict.renamed) warnings.push(renamedNameWarning(f.name, name))
 
       const dot = name.lastIndexOf('.')
       const stem = dot > 0 ? name.slice(0, dot) : name
-      if (process.platform === 'win32' && WINDOWS_RESERVED_NAME.test(stem)) {
-        await rollback()
-        return { ok: false, ...uploadFailure(UPLOAD_ERR_RESERVED_NAME, { name }) }
-      }
       const size = f.bytes.length
       if (size === 0) warnings.push(emptyFileWarning(name))
       if (size > MAX_UPLOAD_BYTES) {
@@ -214,7 +353,24 @@ export async function ingestSessionFiles(
       }
 
       const dest = join(uploadsDir, finalName)
-      writeFileSync(dest, f.bytes)
+      try {
+        writeFileSync(dest, f.bytes)
+      } catch (err) {
+        // #161: the write must never surface a raw errno with the absolute data-root
+        // path in it. A name/path failure is the name's fault (rename + retry), any
+        // other errno keeps the generic code but drops the path from the reason.
+        await rollback()
+        const nameProblem = isUploadPathError(err)
+        return {
+          ok: false,
+          ...uploadFailure(
+            nameProblem ? UPLOAD_ERR_NAME_UNUSABLE : UPLOAD_ERR_FAILED,
+            nameProblem
+              ? { name: clipUploadName(finalName), reason: UPLOAD_NAME_REASON_WRITE_FAILED }
+              : { reason: pathFreeUploadReason(err) },
+          ),
+        }
+      }
       writtenThisBatch.push(dest)
       let artifactId: string | undefined
       try {
@@ -243,10 +399,18 @@ export async function ingestSessionFiles(
     if (skipped > 0) warnings.push(skippedNamesWarning(skipped))
     return { ok: true, value: out, ...(warnings.length ? { warnings } : {}) }
   } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err)
     // A throw mid-batch leaves the same orphan problem as an early return: nothing in the
     // renderer references the files already written, so drop them too.
     await rollback()
-    return { ok: false, ...uploadFailure(UPLOAD_ERR_FAILED, { reason }) }
+    // #161: `err.message` can contain the absolute data-root path. A name/path errno is
+    // mapped to the name-unusable code (rename + retry is the actual fix); everything
+    // else keeps the generic code with a path-free reason.
+    if (isUploadPathError(err)) {
+      return {
+        ok: false,
+        ...uploadFailure(UPLOAD_ERR_NAME_UNUSABLE, { name: '', reason: UPLOAD_NAME_REASON_WRITE_FAILED }),
+      }
+    }
+    return { ok: false, ...uploadFailure(UPLOAD_ERR_FAILED, { reason: pathFreeUploadReason(err) }) }
   }
 }

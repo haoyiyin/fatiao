@@ -417,6 +417,9 @@
     "chat.warn.E_UPLOAD_WARN_DUPLICATE": "Tệp \"{name}\" đã được thêm trước đó — bỏ qua bản trùng",
     "chat.warn.E_UPLOAD_WARN_EMPTY": "Tệp \"{name}\" rỗng (0 byte) nên không có thẻ xem trước",
     "chat.warn.E_UPLOAD_WARN_RENAMED": "Tệp \"{from}\" không còn ký tự dùng được sau khi làm sạch, đã tải lên với tên \"{to}\"",
-    "chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES": "{count} tên tệp không dùng được và đã bị bỏ qua"
+    "chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES": "{count} tên tệp không dùng được và đã bị bỏ qua",
+    "output.pdfNoTextLayer": "PDF này không có lớp văn bản (bản quét) — không thể chọn, sao chép hay xuất văn bản, nhưng vẫn xem được các trang.",
+    "chat.err.E_UPLOAD_NAME_UNUSABLE": "Không thể lưu tệp “{name}”: {reason}. Hãy đổi tên rồi thử lại.",
+    "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "“{name}” có {rows} dòng kể cả dòng tiêu đề, vượt giới hạn {limit} dòng — đã giữ nguyên tệp gốc"
   }
 }

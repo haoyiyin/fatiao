@@ -417,6 +417,9 @@
     "chat.warn.E_UPLOAD_WARN_DUPLICATE": "El archivo \"{name}\" ya se había añadido — duplicado omitido",
     "chat.warn.E_UPLOAD_WARN_EMPTY": "El archivo \"{name}\" está vacío (0 bytes), así que no tiene tarjeta de vista previa",
     "chat.warn.E_UPLOAD_WARN_RENAMED": "El archivo \"{from}\" no tenía caracteres utilizables tras limpiarlo, se subió como \"{to}\"",
-    "chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES": "{count} nombre(s) de archivo no eran utilizables y se omitieron"
+    "chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES": "{count} nombre(s) de archivo no eran utilizables y se omitieron",
+    "output.pdfNoTextLayer": "Este PDF no tiene capa de texto (es un escaneo): el texto no se puede seleccionar, copiar ni exportar; las páginas siguen siendo visibles.",
+    "chat.err.E_UPLOAD_NAME_UNUSABLE": "No se puede guardar el archivo «{name}»: {reason}. Cámbiale el nombre e inténtalo de nuevo.",
+    "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "«{name}» tiene {rows} filas contando la cabecera, por encima del límite de {limit} filas — se conserva como archivo original"
   }
 }

@@ -16,8 +16,14 @@ export function uploadErrorText(
   r: { message?: string; fatiaoCode?: string; vars?: Record<string, string | number> },
 ): string {
   const code = typeof r.fatiaoCode === 'string' ? r.fatiaoCode : ''
-  if (code === 'E_UPLOAD_OVERSIZE' || code === 'E_UPLOAD_RESERVED_NAME' || code === 'E_UPLOAD_FAILED') {
-    return t(locale, `chat.err.${code}`, r.vars as Record<string, string | number> | undefined)
+  // #161: every UPLOAD_ERR_* code has a `chat.err.<code>` key. The initial three-code
+  // allowlist silently dropped a NEW code back to the zh main-process message, which is
+  // exactly the "English UI shows Chinese" defect class — so the lookup is keyed on the
+  // code prefix and guarded by whether the key actually resolves.
+  if (code.startsWith('E_UPLOAD_')) {
+    const key = `chat.err.${code}`
+    const text = t(locale, key, r.vars as Record<string, string | number> | undefined)
+    if (text && text !== key) return text
   }
   if (typeof r.message === 'string' && r.message) return r.message
   return t(locale, 'chat.failed')

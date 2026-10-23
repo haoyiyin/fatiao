@@ -372,13 +372,25 @@ export function exportDegradeMarker(
 
 let getMainWindow: (() => BrowserWindow | null) | null = null
 
+/**
+ * #157: one shape for every `artifact:changed` broadcast. `deleted` is OPTIONAL and only the
+ * `artifact:delete` handler sets it — create/update payloads stay byte-identical (the field is
+ * absent, not `false`), so the renderer's append/update branches keep matching them.
+ *
+ * Without this marker the renderer saw a delete as "an existing id got new meta" and kept the
+ * card (ghost card, survives reload because the session store is persisted); clicking it opened
+ * a panel reading `Artifact not found`.
+ */
+type ArtifactChangedPayload = {
+  id: string
+  artifactId: string
+  sessionId: string
+  meta: ArtifactMetaType
+  deleted?: true
+}
+
 function broadcastArtifactChanged(
-  payload: {
-    id: string
-    artifactId: string
-    sessionId: string
-    meta: ArtifactMetaType
-  },
+  payload: ArtifactChangedPayload,
   attempt = 1,
 ): void {
   const wnd = getMainWindow?.()
@@ -417,7 +429,7 @@ function broadcastArtifactChanged(
 }
 // test-only: allow selfcheck to drive broadcast without electron window
 export function __testBroadcastArtifactChanged(
-  payload: { id: string; artifactId: string; sessionId: string; meta: ArtifactMetaType },
+  payload: ArtifactChangedPayload,
   attempt = 1,
 ): void {
   broadcastArtifactChanged(payload, attempt)
@@ -871,10 +883,14 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
 
       // Always broadcast delete so renderer removes stale views.
       // Use existing meta if load succeeded, otherwise minimal payload.
+      // #157: `deleted: true` is what tells the renderer this is a REMOVAL, not a meta refresh —
+      // without it the card survived every broadcast (and every reload). Keep the ordering: the
+      // delete has already happened when this fires.
       broadcastArtifactChanged({
         id,
         artifactId: id,
         sessionId: existing?.sessionId ?? '',
+        deleted: true,
         meta: existing
           ? {
               id,

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import React from 'react'
 import { Alert } from 'antd'
-import { useSession } from '../state/SessionContext'
+// #157: load-time ghost-card reconciliation (one `artifact:list` per session, never per card).
+import { useSession, artifactListIds, staleArtifactIds } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import MessageBubble from './MessageBubble'
@@ -73,6 +74,38 @@ export default function MessageList({
     })
     return () => off?.()
   }, [])
+
+  // #157 — load-time ghost-card reconciliation. `artifact:changed` is a push; a renderer that
+  // reloads (or a delete that landed while it was not mounted) never sees it, yet the session
+  // store is PERSISTED — so the card came back forever and clicking it opened a panel reading
+  // `Artifact not found`. The disk list is the truth: ONE `artifact:list` per session (never one
+  // per card), then `artifact/remove` for every stored id the list does not have. A failed or
+  // unreadable list removes nothing (fail-open — never prune a live artifact on a bad read).
+  // `store` changes on every token; the live store is read through a ref so this effect runs
+  // once per session, not once per render.
+  const storeRef = useRef(store)
+  storeRef.current = store
+  const reconciledRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    if (isPreview) return
+    const sid = active?.id
+    if (!sid) return
+    if (reconciledRef.current.has(sid)) return
+    reconciledRef.current.add(sid)
+    void (async () => {
+      try {
+        const res = (await window.api.artifactList({ sessionId: sid })) as unknown
+        const listedIds = artifactListIds(res)
+        if (!listedIds) return
+        const stored = storeRef.current.sessions.find((s) => s.id === sid)?.artifacts ?? []
+        for (const id of staleArtifactIds(stored, listedIds)) {
+          dispatch({ type: 'artifact/remove', sessionId: sid, artifactId: id, silent: true })
+        }
+      } catch {
+        // best-effort reconciliation — never break the transcript
+      }
+    })()
+  }, [active?.id, isPreview, dispatch])
 
   const visible = active
     ? active.messages.filter(

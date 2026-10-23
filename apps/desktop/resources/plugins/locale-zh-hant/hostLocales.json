@@ -417,6 +417,9 @@
     "chat.warn.E_UPLOAD_WARN_DUPLICATE": "「{name}」已加入，已略過重複檔案",
     "chat.warn.E_UPLOAD_WARN_EMPTY": "「{name}」是空檔案（0 位元組），無法產生預覽卡片",
     "chat.warn.E_UPLOAD_WARN_RENAMED": "「{from}」的檔名清理後為空，已改名為「{to}」上傳",
-    "chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES": "{count} 個檔名無法使用，已略過"
+    "chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES": "{count} 個檔名無法使用，已略過",
+    "output.pdfNoTextLayer": "這份 PDF 沒有文字層（掃描件）—— 文字無法選取、複製或匯出，頁面仍可檢視。",
+    "chat.err.E_UPLOAD_NAME_UNUSABLE": "檔案「{name}」的檔名不可用：{reason}。請改名後重試。",
+    "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "「{name}」有 {rows} 列（含表頭），超過上限 {limit} 列，已按原檔案保留"
   }
 }

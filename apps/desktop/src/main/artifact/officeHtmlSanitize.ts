@@ -21,10 +21,12 @@ const PREVIEW_SHEET_MAX_COLS = 64
 const PREVIEW_SHEET_MAX_ROWS = 2000
 
 // CSV `spreadsheet` content is zod-capped in schema.ts (columns .max(64), rows .max(2000)).
-// parseCsvSheet fail-opens to a generic file card (returns null) above this, so a CSV is
-// never silently truncated and never exceeds the schema. Keep in sync with schema.ts.
-const CSV_SPREADSHEET_MAX_COLS = 64
-const CSV_SPREADSHEET_MAX_ROWS = 2000
+// parseCsvSheet fail-opens to a generic file card above this, so a CSV is never silently
+// truncated and never exceeds the schema. Keep in sync with schema.ts.
+// The row cap counts TOTAL rows including the header (#158): 1999 data rows (2000 lines)
+// still fits a spreadsheet card; 2000 data rows (2001 lines) degrades to a `file` card.
+export const CSV_SPREADSHEET_MAX_COLS = 64
+export const CSV_SPREADSHEET_MAX_ROWS = 2000
 
 const DROP_TAGS = new Set(['script', 'noscript', 'iframe', 'object', 'embed', 'applet'])
 
@@ -259,27 +261,42 @@ export async function parseXlsxFirstSheet(
   return capSheet({ columns, rows }, PREVIEW_SHEET_MAX_COLS, PREVIEW_SHEET_MAX_ROWS)
 }
 
+export interface CsvSheet {
+  columns: string[]
+  rows: string[][]
+}
+
 /**
- * CSV via exceljs. Null = unreadable OR raw dims exceed the `spreadsheet` schema ceiling
- * (64×2000, mirrors schema.ts) — caller fail-opens to a generic file card, so CSV data is
- * never silently truncated.
+ * `parseCsvSheet` verdict. A bare `null` could not say WHY a CSV stayed a file card, so the
+ * 2000-data-row path ended up reporting the DOCUMENT character cap (`524288 字符`) for a
+ * 54 KB file (#158). `rows`/`cols` are the RAW dims (rows = total lines INCLUDING the header).
  */
-export async function parseCsvSheet(
-  abs: string,
-): Promise<{ columns: string[]; rows: string[][]; colCount: number; rowCount: number } | null> {
+export type CsvSheetParseResult =
+  | { ok: true; sheet: CsvSheet; colCount: number; rowCount: number }
+  | { ok: false; reason: 'rows' | 'cols' | 'unreadable'; rows: number; cols: number }
+
+/**
+ * CSV via exceljs. `{ok:false}` = unreadable OR raw dims over the `spreadsheet` schema
+ * ceiling (64×2000, mirrors schema.ts) — the caller fail-opens to a file card, so CSV data
+ * is never silently truncated. `reason` says which ceiling and `rows`/`cols` how far over.
+ */
+export async function parseCsvSheet(abs: string): Promise<CsvSheetParseResult> {
   const { default: ExcelJS } = await import('exceljs')
   const wb = new ExcelJS.Workbook()
   try {
     await wb.csv.readFile(abs)
   } catch {
-    return null
+    return { ok: false, reason: 'unreadable', rows: 0, cols: 0 }
   }
   const ws = wb.worksheets[0]
-  if (!ws) return { columns: ['A'], rows: [['']], colCount: 1, rowCount: 1 }
+  if (!ws) return { ok: true, sheet: { columns: ['A'], rows: [['']] }, colCount: 1, rowCount: 1 }
   const colCount = Math.max(ws.columnCount || 0, 1)
   const rowCount = Math.max(ws.rowCount || 0, 1)
-  if (colCount > CSV_SPREADSHEET_MAX_COLS || rowCount > CSV_SPREADSHEET_MAX_ROWS) {
-    return null
+  if (colCount > CSV_SPREADSHEET_MAX_COLS) {
+    return { ok: false, reason: 'cols', rows: rowCount, cols: colCount }
+  }
+  if (rowCount > CSV_SPREADSHEET_MAX_ROWS) {
+    return { ok: false, reason: 'rows', rows: rowCount, cols: colCount }
   }
   const maxCol = Math.min(colCount, SHEET_MAX_COLS)
   const maxRow = Math.min(rowCount, SHEET_MAX_ROWS)
@@ -299,7 +316,7 @@ export async function parseCsvSheet(
     rows.push(arr)
   }
   const sheet = capSheet({ columns, rows })
-  return { ...sheet, colCount, rowCount }
+  return { ok: true, sheet, colCount, rowCount }
 }
 
 

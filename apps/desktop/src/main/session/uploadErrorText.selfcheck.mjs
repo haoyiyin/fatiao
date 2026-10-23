@@ -14,9 +14,13 @@ import {
   uploadDialogFilter,
   UPLOAD_ERR_OVERSIZE,
   UPLOAD_ERR_RESERVED_NAME,
+  UPLOAD_ERR_NAME_UNUSABLE,
   UPLOAD_ERR_FAILED,
   UPLOAD_ERR_CODES,
+  UPLOAD_NAME_REASON_TOO_LONG,
+  UPLOAD_NAME_ECHO_MAX,
 } from './uploadErrorText.ts'
+import { uploadErrorText } from '../../renderer/src/chat/toast.ts'
 
 let failed = 0
 let passed = 0
@@ -49,14 +53,31 @@ const gen = uploadFailure(UPLOAD_ERR_FAILED, { reason: 'ENOENT oops' })
 check('generic fatiaoCode stable', gen.fatiaoCode === 'E_UPLOAD_FAILED')
 check('generic message carries reason', gen.message.includes('ENOENT oops'))
 
-// ---- code set is exactly the three renderer keys ----
+// ---- code set is exactly the renderer keys (one per UPLOAD_ERR_* constant) ----
 check(
   'code set exact',
-  UPLOAD_ERR_CODES.size === 3 &&
+  UPLOAD_ERR_CODES.size === 4 &&
     UPLOAD_ERR_CODES.has(UPLOAD_ERR_OVERSIZE) &&
     UPLOAD_ERR_CODES.has(UPLOAD_ERR_RESERVED_NAME) &&
+    UPLOAD_ERR_CODES.has(UPLOAD_ERR_NAME_UNUSABLE) &&
     UPLOAD_ERR_CODES.has(UPLOAD_ERR_FAILED),
 )
+
+// #161: the new code must resolve to its own copy in both shipped locales, and
+// must never leak the absolute path / errno that the bug report showed.
+{
+  const longName = 'i5-' + 'n'.repeat(470) + '.txt'
+  const env = uploadFailure(UPLOAD_ERR_NAME_UNUSABLE, { name: longName, reason: UPLOAD_NAME_REASON_TOO_LONG })
+  check('name-unusable fatiaoCode stable', env.fatiaoCode === 'E_UPLOAD_NAME_UNUSABLE')
+  check('name-unusable copy carries the reason', env.message.includes(UPLOAD_NAME_REASON_TOO_LONG))
+  check('name-unusable copy does not leak the full 500-char name', !env.message.includes(longName))
+  check('name-unusable vars.name is clipped for display', String(env.vars.name).length <= UPLOAD_NAME_ECHO_MAX)
+  check('name-unusable copy has no path separator', !/[\\/]/.test(env.message))
+  const zhMsg = uploadErrorText('zh', env)
+  const enMsg = uploadErrorText('en', env)
+  check('zh name-unusable resolves to the zh key copy', zhMsg !== 'chat.err.E_UPLOAD_NAME_UNUSABLE' && /文件名不可用/.test(zhMsg))
+  check('en name-unusable resolves to the en key copy', /cannot be stored/.test(enMsg))
+}
 
 // ---- locale resolve (tray.ts rule) ----
 check('zh locale resolves zh', resolveUploadLocale('zh-CN') === 'zh')

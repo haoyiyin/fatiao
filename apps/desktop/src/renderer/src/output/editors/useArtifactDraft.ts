@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ArtifactFormat } from '../../types/session'
+// #157: the ONE deleted-payload predicate — a delete must stop this hook from reloading a
+// document main no longer has (the reload fetched nothing and left the stale draft alive).
+import { isArtifactGone } from '../../state/SessionContext'
 import { toEditorContent, toDiskContent, type EditorContent, type DocContent, type SheetContent, type AppContent } from '../artifactContent'
 import { createDraftStore, type DraftKind, type DraftStore, type DraftStoreView } from './draftStore'
+// #162: one per-window fan-out instead of a per-editor IPC listener.
+import { subscribeArtifactChanged } from '../../state/artifactEvents'
 
 // ── Renderer-local content type mirror (re-exported for editor compatibility) ──
 export type { EditorContent as ArtifactContent, DocContent, WordContent, SheetContent, AppContent, ImageContent, HtmlContent, PdfContent } from '../artifactContent'
@@ -160,9 +165,12 @@ export function useArtifactDraft(artifactId: string): DraftState {
     mountedRef.current = true
     void load()
 
-    const unsub = window.api.onArtifactChanged((payload: unknown) => {
-      const p = payload as { artifactId?: string }
-      if (p.artifactId !== artifactId) return
+    const unsub = subscribeArtifactChanged((payload) => {
+      const p = payload as { artifactId?: string; id?: string; deleted?: boolean }
+      if ((p.artifactId ?? p.id) !== artifactId) return
+      // #157: the document is gone. Reloading here re-fetched nothing and kept the
+      // stale draft alive; the store's `artifact/remove` closes the tab. Just stop.
+      if (isArtifactGone(payload, artifactId)) return
       // If not dirty, reload from source; if dirty, local wins
       if (!storeRef.current?.getState().dirty) {
         void load()

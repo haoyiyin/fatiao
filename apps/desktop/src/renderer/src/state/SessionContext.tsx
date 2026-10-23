@@ -58,6 +58,40 @@ function neighborAfterRemove(
   return next[idx - 1] ?? next[0] ?? null
 }
 
+/**
+ * #157 — the ONE "this artifact tab is gone" rule, shared by `ui/closeArtifact` (user closes
+ * the tab) and `artifact/remove` (main deleted the document). Drops the id from
+ * `openedArtifactIds` + `workspaceTabOrder` and, when it was the active tab, moves activation to
+ * the neighbour through `neighborAfterRemove` — the neighbour rule is NOT re-implemented.
+ */
+function closeArtifactTab(s: Session, artifactId: string): Session {
+  const ids = s.openedArtifactIds ?? []
+  const next = ids.filter((id) => id !== artifactId)
+  const wasActive = s.activeArtifactId === artifactId
+  const before = ensureOrder(s)
+  const neighbor = wasActive ? neighborAfterRemove(before, 'artifact', artifactId) : null
+  const order = removeTab(before, 'artifact', artifactId)
+  let activeArtifactId = s.activeArtifactId
+  let activeBrowserTabId = s.activeBrowserTabId
+  let activeWorkspaceRoot = s.activeWorkspaceRoot
+  if (wasActive) {
+    if (neighbor && neighbor.kind === 'artifact') {
+      activeArtifactId = neighbor.id
+      activeBrowserTabId = null
+    } else if (neighbor && neighbor.kind === 'browser') {
+      activeArtifactId = null
+      activeBrowserTabId = neighbor.id
+    } else if (neighbor && neighbor.kind === 'workspace') {
+      activeArtifactId = null
+      activeWorkspaceRoot = neighbor.id
+    } else {
+      activeArtifactId = null
+      activeBrowserTabId = null
+    }
+  }
+  return { ...s, openedArtifactIds: next, activeArtifactId, activeBrowserTabId, activeWorkspaceRoot, workspaceTabOrder: order }
+}
+
 function drainPendingToExistingAssistants(s: Session): Session {
   const pending = s.pendingArtifactBinds
   if (!pending?.length) return s
@@ -88,6 +122,116 @@ function drainPendingToExistingAssistants(s: Session): Session {
   }
   if (!changed && remaining.length === pending.length) return s
   return { ...s, messages, pendingArtifactBinds: remaining.length ? remaining : undefined }
+}
+
+/**
+ * #157 — "main deleted this document": the shared deleted-payload flag.
+ *
+ * `ArtifactView` and `useArtifactDraft` both reloaded on ANY `artifact:changed` for their id.
+ * After a delete that reload fetched nothing, so the stale data/draft stayed on screen and the
+ * panel kept painting a document that no longer existed. Both now route the decision through
+ * this one helper instead of each testing `payload.deleted` on its own.
+ */
+export function isArtifactGone(payload: unknown, artifactId: string): boolean {
+  const p = payload as { id?: string; artifactId?: string; deleted?: boolean } | null
+  if (!p || typeof p !== 'object' || p.deleted !== true) return false
+  return (p.artifactId ?? p.id) === artifactId
+}
+
+/**
+ * #157 — load-time reconciliation. A persisted session keeps whatever cards it was saved with;
+ * if the document behind a card no longer resolves on disk (deleted in another window, a crashed
+ * delete, a purged data root) that card must not render as an openable card — clicking it opened
+ * a panel reading `Artifact not found` and reloading did not help.
+ *
+ * `artifact:list` is the disk truth. These two helpers are pure so the selfcheck can drive them;
+ * `MessageList` issues ONE list call per session (never one per card) and dispatches
+ * `artifact/remove` for the difference.
+ */
+
+/** Ids present in an `artifact:list` Result (or bare array). `null` = unreadable ⇒ remove NOTHING. */
+export function artifactListIds(res: unknown): string[] | null {
+  if (Array.isArray(res)) return idsOf(res)
+  const r = res as { ok?: boolean; value?: unknown } | null
+  if (!r || typeof r !== 'object' || r.ok !== true) return null
+  const v = r.value
+  if (Array.isArray(v)) return idsOf(v)
+  const nested = (v as { artifacts?: unknown } | null)?.artifacts
+  if (Array.isArray(nested)) return idsOf(nested)
+  // A successful empty result may also arrive as `undefined`/`{}` — that is not "unknown".
+  return v === undefined || v === null ? [] : null
+}
+
+function idsOf(list: unknown[]): string[] {
+  const out: string[] = []
+  for (const item of list) {
+    const id = (item as { id?: unknown } | null)?.id
+    if (typeof id === 'string' && id) out.push(id)
+  }
+  return out
+}
+
+/** Card ids the store has and the disk list does not. */
+export function staleArtifactIds(
+  stored: { id: string }[],
+  listedIds: Iterable<string>,
+): string[] {
+  const alive = new Set(listedIds)
+  return stored.map((a) => a.id).filter((id) => !alive.has(id))
+}
+
+/**
+ * #157 — the ONE decision behind the `artifact:changed` push.
+ *
+ * The old listener only had two branches: "id exists ⇒ artifact/update" and "id absent ⇒
+ * artifact/append". A delete broadcast carried no marker, so a deleted artifact looked exactly
+ * like a meta refresh for a live one and the card survived (a ghost card that persisted across
+ * reloads, because the renderer session store is persisted; clicking it opened a panel reading
+ * `Artifact not found`).
+ *
+ * Pure so the selfcheck can drive the shipped decision instead of a re-implementation.
+ * Returns `null` for a payload that must not touch the store at all: an unknown/missing id, a
+ * malformed payload, or a `deleted` remove for a session/id the store does not know (the
+ * reducer is idempotent too — this is the cheap pre-check, not the correctness boundary).
+ */
+export type ArtifactChangedDecision =
+  | { type: 'artifact/update'; sessionId: string; artifactId: string; format?: Artifact['format']; title?: string }
+  | { type: 'artifact/append'; sessionId: string; artifactId: string; format?: Artifact['format']; title?: string }
+  | { type: 'artifact/remove'; sessionId: string; artifactId: string }
+
+export function artifactEventAction(
+  payload: unknown,
+  sessions: Pick<Session, 'id' | 'artifacts'>[],
+): ArtifactChangedDecision | null {
+  const p = payload as {
+    id?: string
+    artifactId?: string
+    sessionId?: string
+    deleted?: boolean
+    meta?: { format?: Artifact['format']; title?: string }
+  } | null
+  if (!p || typeof p !== 'object') return null
+  const sessionId = p.sessionId
+  const artifactId = p.artifactId ?? p.id
+  if (!sessionId || !artifactId) return null
+  // A remove is decided BEFORE the meta check: the delete payload may carry a minimal meta
+  // (or none when the doc could not be re-loaded), and it must never be turned into an update.
+  if (p.deleted === true) {
+    const s = sessions.find((x) => x.id === sessionId)
+    if (!s || !s.artifacts.some((a) => a.id === artifactId)) return null
+    return { type: 'artifact/remove', sessionId, artifactId }
+  }
+  if (!p.meta?.format) return null
+  const exists = sessions
+    .find((x) => x.id === sessionId)
+    ?.artifacts.some((a) => a.id === artifactId)
+  return {
+    type: exists ? 'artifact/update' : 'artifact/append',
+    sessionId,
+    artifactId,
+    format: p.meta.format,
+    ...(p.meta.title ? { title: p.meta.title } : {}),
+  }
 }
 
 // Reconstruct artifacts-then-browsers-then-workspaces from membership/metadata SoR (legacy mid-run state).
@@ -140,7 +284,9 @@ function createInitialState(): SessionsStore {
   }
 }
 
-function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
+/** Exported so `state/artifactRemove.selfcheck.mjs` can drive the REAL reducer
+ *  (`artifact/remove` tab/neighbour semantics) instead of a re-implementation. */
+export function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
   switch (action.type) {
     case 'session/create': {
       // Same-id creates race: a `session:changed` / `artifact:changed` self-heal
@@ -864,39 +1010,34 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
         ...state,
         sessions: state.sessions.map((s) => {
           if (s.id !== action.sessionId) return s
-          const ids = s.openedArtifactIds ?? []
           if (!action.artifactId) {
             // legacy：无 artifactId → 仅清激活
             return { ...s, activeArtifactId: null }
           }
-          const next = ids.filter((id) => id !== action.artifactId)
-          const wasActive = s.activeArtifactId === action.artifactId
-          const before = ensureOrder(s)
-          const neighbor = wasActive
-            ? neighborAfterRemove(before, 'artifact', action.artifactId)
-            : null
-          const order = removeTab(before, 'artifact', action.artifactId)
-          let activeArtifactId = s.activeArtifactId
-          let activeBrowserTabId = s.activeBrowserTabId
-          let activeWorkspaceRoot = s.activeWorkspaceRoot
-          if (wasActive) {
-            if (neighbor && neighbor.kind === 'artifact') {
-              activeArtifactId = neighbor.id
-              activeBrowserTabId = null
-            } else if (neighbor && neighbor.kind === 'browser') {
-              activeArtifactId = null
-              activeBrowserTabId = neighbor.id
-            } else if (neighbor && neighbor.kind === 'workspace') {
-              activeArtifactId = null
-              activeWorkspaceRoot = neighbor.id
-            } else {
-              activeArtifactId = null
-              activeBrowserTabId = null
-            }
-          }
-          return { ...s, openedArtifactIds: next, activeArtifactId, activeBrowserTabId, activeWorkspaceRoot, workspaceTabOrder: order }
+          return closeArtifactTab(s, action.artifactId)
         }),
       }
+    }
+    case 'artifact/remove': {
+      // #157: main deleted the document (`artifact:changed` carried `deleted:true`). Drop the
+      // card from the store — a persisted session keeps it forever otherwise, which is exactly
+      // the ghost card that survived reloads — and close its tab through the ONE shared rule.
+      // Idempotent: an id this session does not have is an exact state no-op (no throw).
+      const idx = state.sessions.findIndex((s) => s.id === action.sessionId)
+      if (idx < 0) return state
+      const target = state.sessions[idx]
+      if (!target.artifacts.some((a) => a.id === action.artifactId)) return state
+      const next = closeArtifactTab(
+        {
+          ...target,
+          updatedAt: action.silent ? target.updatedAt : Date.now(),
+          artifacts: target.artifacts.filter((a) => a.id !== action.artifactId),
+        },
+        action.artifactId,
+      )
+      const sessions = [...state.sessions]
+      sessions[idx] = next
+      return { ...state, sessions }
     }
     case 'session/clearActive':
       return { ...state, activeSessionId: null }
@@ -1247,26 +1388,36 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
       const p = payload as {
         sessionId?: string
         artifactId?: string
+        id?: string
+        deleted?: boolean
         meta?: { format?: Artifact['format']; title?: string }
       }
-      if (!p.sessionId || !p.artifactId || !p.meta?.format) return
-      console.debug('[artifact] renderer_received', p.sessionId, p.artifactId)
-      const session = storeRef.current.sessions.find((s) => s.id === p.sessionId)
+      if (!p.sessionId || !(p.artifactId || p.id)) return
+      console.debug('[artifact] renderer_received', p.sessionId, p.artifactId ?? p.id, p.deleted ? 'deleted' : '')
+      // #157: ONE decision function for all three shapes (remove / update / append), so the
+      // delete branch cannot drift away from what the selfcheck drives. A remove for an id this
+      // store does not have returns null — no state change, no throw.
+      const decision = artifactEventAction(p, storeRef.current.sessions)
+      if (!decision) return
+      if (decision.type === 'artifact/remove') {
+        rawDispatch({ type: 'artifact/remove', sessionId: decision.sessionId, artifactId: decision.artifactId, silent: true })
+        return
+      }
+      const artifactId = decision.artifactId
+      const session = storeRef.current.sessions.find((s) => s.id === decision.sessionId)
       // A: if no container, ensure stub before append (reducer also heals, but
       // dispatch ordering here guarantees session exists before artifact/append).
       if (!session) {
-        console.warn('[artifact:changed] missing session container, creating stub', p.sessionId)
-        rawDispatch({ type: 'session/create', sessionId: p.sessionId, activate: false })
+        console.warn('[artifact:changed] missing session container, creating stub', decision.sessionId)
+        rawDispatch({ type: 'session/create', sessionId: decision.sessionId, activate: false })
       }
-      const fresh = storeRef.current.sessions.find((s) => s.id === p.sessionId)
-      const exists = fresh?.artifacts.some((a) => a.id === p.artifactId)
-      if (exists) {
+      if (decision.type === 'artifact/update') {
         rawDispatch({
           type: 'artifact/update',
-          sessionId: p.sessionId,
-          artifactId: p.artifactId,
-          format: p.meta.format,
-          ...(p.meta.title ? { title: p.meta.title } : {}),
+          sessionId: decision.sessionId,
+          artifactId,
+          ...(decision.format ? { format: decision.format } : {}),
+          ...(decision.title ? { title: decision.title } : {}),
           silent: true,
         })
       } else {
@@ -1276,13 +1427,13 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         rawDispatch({
           type: 'artifact/append',
           artifact: {
-            id: p.artifactId,
-            sessionId: p.sessionId,
+            id: artifactId,
+            sessionId: decision.sessionId,
             createdAt: Date.now(),
             kind: 'tool-result',
-            title: p.meta.title || '',
+            title: decision.title || '',
             summary: '',
-            format: p.meta.format,
+            format: decision.format,
           },
           silent: true,
         })

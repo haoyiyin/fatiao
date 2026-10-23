@@ -107,6 +107,7 @@ export type MessageKey =
   | 'output.pdfZoomOut'
   | 'output.pdfZoomIn'
   | 'output.pdfPageOf'
+  | 'output.pdfNoTextLayer'
   | 'output.browserTab'
   | 'output.browserTabCap'
   | 'output.browserNewTab'
@@ -198,10 +199,12 @@ export type MessageKey =
   | 'chat.err.E_UPLOAD_OVERSIZE'
   | 'chat.err.E_UPLOAD_RESERVED_NAME'
   | 'chat.err.E_UPLOAD_FAILED'
+  | 'chat.err.E_UPLOAD_NAME_UNUSABLE'
   | 'chat.warn.E_UPLOAD_WARN_DUPLICATE'
   | 'chat.warn.E_UPLOAD_WARN_EMPTY'
   | 'chat.warn.E_UPLOAD_WARN_RENAMED'
   | 'chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES'
+  | 'chat.warn.E_UPLOAD_WARN_CSV_ROWS'
   | 'toolRow.command'
   | 'toolRow.preview'
   | 'toolRow.promptType'
@@ -543,6 +546,7 @@ const zh: Record<MessageKey, string> = {
   'output.pdfZoomOut': '缩小',
   'output.pdfZoomIn': '放大',
   'output.pdfPageOf': '第 {cur} / {total} 页',
+  'output.pdfNoTextLayer': '这份 PDF 没有文本层（扫描件）—— 文字无法选择、复制或导出，页面仍可查看。',
   'output.browserTab': '浏览器',
   'output.browserTabCap': '最多 8 个浏览器标签',
   'output.browserNewTab': '新建浏览器标签',
@@ -644,12 +648,14 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_UPLOAD_OVERSIZE': '文件「{name}」超过 {limit} 大小限制，无法上传。',
   'chat.err.E_UPLOAD_RESERVED_NAME': '文件「{name}」是 Windows 保留名称，无法上传。',
   'chat.err.E_UPLOAD_FAILED': '文件上传失败：{reason}',
+  'chat.err.E_UPLOAD_NAME_UNUSABLE': '文件「{name}」的文件名不可用：{reason}。请改名后重试。',
   // 上传「警告」通道（非致命）：main 发 {码 + vars} 信封，渲染层按码取本表。
   // zh 文案与 uploadWarning() 里的 message 逐字节一致，作为兜底必须保持同步。
   'chat.warn.E_UPLOAD_WARN_DUPLICATE': '“{name}” 已添加，已跳过重复文件',
   'chat.warn.E_UPLOAD_WARN_EMPTY': '“{name}” 是空文件（0 字节），无法生成预览卡片',
   'chat.warn.E_UPLOAD_WARN_RENAMED': '“{from}” 的文件名清洗后为空，已改名为“{to}”上传',
   'chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES': '{count} 个文件名不可用，已跳过',
+  'chat.warn.E_UPLOAD_WARN_CSV_ROWS': '“{name}” 有 {rows} 行（含表头），超过上限 {limit} 行，已按原文件保留',
   'toolRow.command': '命令',
   'toolRow.preview': '预览',
   'toolRow.promptType': '提示词类型',
@@ -984,6 +990,7 @@ const en: Record<MessageKey, string> = {
   'output.pdfZoomOut': 'Zoom out',
   'output.pdfZoomIn': 'Zoom in',
   'output.pdfPageOf': 'Page {cur} / {total}',
+  'output.pdfNoTextLayer': 'This PDF has no text layer (a scan) — the text cannot be selected, copied or exported; the pages are still viewable.',
   'output.browserTab': 'Browser',
   'output.browserTabCap': 'Maximum 8 browser tabs',
   'output.browserNewTab': 'New browser tab',
@@ -1081,11 +1088,13 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_UPLOAD_OVERSIZE': 'File "{name}" exceeds the {limit} size limit and cannot be uploaded.',
   'chat.err.E_UPLOAD_RESERVED_NAME': 'File "{name}" is a reserved name on Windows and cannot be uploaded.',
   'chat.err.E_UPLOAD_FAILED': 'File upload failed: {reason}',
+  'chat.err.E_UPLOAD_NAME_UNUSABLE': 'File "{name}" cannot be stored: {reason}. Rename it and try again.',
   'chat.warn.E_UPLOAD_WARN_DUPLICATE': 'File "{name}" was already added — duplicate skipped',
   'chat.warn.E_UPLOAD_WARN_EMPTY': 'File "{name}" is empty (0 bytes) so it has no preview card',
   'chat.warn.E_UPLOAD_WARN_RENAMED':
     'File "{from}" had no usable characters after cleaning, uploaded as "{to}"',
   'chat.warn.E_UPLOAD_WARN_SKIPPED_NAMES': '{count} file name(s) were unusable and were skipped',
+  'chat.warn.E_UPLOAD_WARN_CSV_ROWS': '"{name}" has {rows} rows including the header, over the {limit}-row limit — kept as the original file',
   'toolRow.command': 'Command',
   'toolRow.preview': 'Preview',
   'toolRow.promptType': 'Prompt type',

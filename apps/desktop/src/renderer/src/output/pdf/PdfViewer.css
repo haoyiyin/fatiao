@@ -44,6 +44,20 @@
   user-select: none;
 }
 
+/* ── No-text-layer notice (issue #160) ── */
+
+/* A scan must SAY it is a scan. Banner above the page, never over it: the canvas path is
+   identical for a scanned and a text PDF, so this only adds a line of copy. */
+.ft-pdf-viewer .ft-pdf-no-text-layer {
+  flex-shrink: 0;
+  align-self: stretch;
+  margin: 8px 8px 0;
+  /* the viewer is a centred flex column: stretch to the pane, do not hug the text */
+  max-width: none;
+  font-size: 12px;
+  text-align: start;
+}
+
 /* ── Page wrap ── */
 
 .ft-pdf-page-wrap {

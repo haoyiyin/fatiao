@@ -28,27 +28,56 @@ function entryReactKey(entry: StoredEntry): string {
   )
 }
 
+/** The one a-priori slot (see vendored `SlotCore`): the app's root hole. */
+const ROOT_SLOT = 'root'
+
 class EntryBoundary extends Component<
   {
     slotKey: string
     entry: StoredEntry
     abdicate: boolean
+    /**
+     * Escalate a crash of THIS entry to the boundary above the outlet instead of
+     * rendering `null` (root slot only, #159). Rendering `null` for the root
+     * entry unmounts the whole `AppShell` subtree (the root frame renders
+     * `children`), which is a white window: `GlobalErrorBoundary` at
+     * `main.tsx:148` never sees the error, so no nav and no `.ant-result`.
+     *
+     * When set, the crash is not `abdicate`d either: abdication retires the
+     * entry, the outlet re-projects onto an empty cell, this boundary unmounts,
+     * and the escalation pass below never runs.
+     */
+    escalate: boolean
     onError: (slotKey: string, entry: StoredEntry, error: unknown, abdicate: boolean) => void
     children: ReactNode
   },
-  { crashed: boolean }
+  { crashed: boolean; error: unknown; escalating: boolean }
 > {
-  override state = { crashed: false }
+  override state: { crashed: boolean; error: unknown; escalating: boolean } = {
+    crashed: false,
+    error: null,
+    escalating: false,
+  }
 
-  static getDerivedStateFromError(): { crashed: boolean } {
-    return { crashed: true }
+  static getDerivedStateFromError(error: unknown): { crashed: boolean; error: unknown } {
+    return { crashed: true, error }
   }
 
   override componentDidCatch(error: Error, _info: ErrorInfo): void {
+    // Report FIRST, always: React does not invoke componentDidCatch for a
+    // fallback whose own render throws, so escalating from render() before this
+    // report would silently drop notePluginCrash + core.reportEntryError —
+    // exactly the supervision signal a crashing plugin must keep producing.
     this.props.onError(this.props.slotKey, this.props.entry, error, this.props.abdicate)
+    // Escalation is therefore a SECOND pass: this setState re-renders the
+    // boundary and render() re-throws the plugin's OWN error, which the boundary
+    // above catches. A synchronous `throw` from here is not an option — React
+    // rejects it ("Should not already be working").
+    if (this.props.escalate) this.setState({ escalating: true })
   }
 
   override render(): ReactNode {
+    if (this.state.escalating) throw this.state.error
     if (this.state.crashed) return null
     return this.props.children
   }
@@ -80,6 +109,10 @@ export function SlotOutlet(props: {
     core.reportEntryError(slotKey, entry, error, { abdicate })
   }
 
+  // Root crashes escalate to the boundary above the outlet; every other slot
+  // keeps the "report + render null" containment (plugin isolation).
+  const escalate = name === ROOT_SLOT
+
   const renderOne = (entry: StoredEntry, extra?: object): ReactNode => {
     const Cmp = entry.component as ((p: Record<string, unknown>) => ReactNode) | undefined
     if (typeof Cmp !== 'function') return null
@@ -98,7 +131,8 @@ export function SlotOutlet(props: {
         key={entryReactKey(entry)}
         slotKey={name}
         entry={entry}
-        abdicate={spec.kind !== 'chain'}
+        abdicate={spec.kind !== 'chain' && !escalate}
+        escalate={escalate}
         onError={report}
       >
         {node}

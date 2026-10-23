@@ -46,6 +46,7 @@ const {
   UPLOAD_WARN_EMPTY,
   UPLOAD_WARN_RENAMED,
   UPLOAD_WARN_SKIPPED_NAMES,
+  UPLOAD_WARN_CSV_ROWS,
   UPLOAD_WARN_CODES,
 } = await import('./uploadErrorText.ts')
 const { localizeUploadWarnings, uploadWarningSeparator } = await import('../../renderer/src/chat/toast.ts')
@@ -90,6 +91,9 @@ try {
     [UPLOAD_WARN_EMPTY, { name: 'empty.md' }],
     [UPLOAD_WARN_RENAMED, { from: '\u0001.docx', to: 'file.docx' }],
     [UPLOAD_WARN_SKIPPED_NAMES, { count: 3 }],
+    // #158: the CSV row-cap degradation has its own code — the file is small, the ROW count is
+    // what exceeded the limit, so it must never reuse the 524288-character code.
+    [UPLOAD_WARN_CSV_ROWS, { name: 'big.csv', rows: 2001, limit: 2000 }],
   ]
   for (const [code, vars] of CODE_CASES) {
     const env = uploadWarning(code, vars)
@@ -97,7 +101,7 @@ try {
     check(`${code}: message is a non-empty zh fallback`, typeof env.message === 'string' && /[\u4e00-\u9fff]/.test(env.message))
     check(`${code}: code ∈ UPLOAD_WARN_CODES`, UPLOAD_WARN_CODES.has(code))
   }
-  check('four warn codes, no extras', UPLOAD_WARN_CODES.size === 4)
+  check('five warn codes, no extras', UPLOAD_WARN_CODES.size === 5)
   // Placeholders and vars must agree: the zh fallback and the en dict are
   // interpolated from the same key set, so a var the envelope drops renders '{x}'.
   check('renamed envelope keeps from+to', uploadWarning(UPLOAD_WARN_RENAMED, { from: 'a', to: 'b' }).vars.to === 'b')
@@ -108,7 +112,7 @@ try {
   const allCoded = CODE_CASES.map(([code, vars]) => uploadWarning(code, vars))
   const enLines = localizeUploadWarnings(allCoded, 'en')
   const zhLines = localizeUploadWarnings(allCoded, 'zh')
-  check('localize: one line per warning, none dropped', enLines.length === 4 && zhLines.length === 4)
+  check('localize: one line per warning, none dropped', enLines.length === CODE_CASES.length && zhLines.length === CODE_CASES.length)
   // Diagnostic surface: this is the assertion the ticket turns on — an English UI
   // must not get Chinese text out of the warning channel.
   for (const line of enLines) {

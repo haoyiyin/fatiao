@@ -133,7 +133,12 @@ function ok(cond, label) {
 // 9. EditorBody file branch dispatches retired→new mapping (A3: CsvEditor/MarkdownEditor/HtmlPageEditor)
 {
   const shell = readFileSync(join(here, 'editors', 'ArtifactEditorShell.tsx'), 'utf8')
-  const fileBlock = shell.slice(shell.indexOf("case 'file'"), shell.indexOf("case 'file'") + 4000)
+  // Slice to the NEXT case arm rather than a fixed 4000 chars: the file branch grew (#158's
+  // informational face) and a byte-count window silently truncated CsvEditor out of it.
+  // `case 'file'` also appears in a doc comment near the top; anchor on the ARM itself.
+  const fileStart = shell.indexOf("case 'file': {")
+  const nextArm = shell.indexOf("case 'office'", fileStart)
+  const fileBlock = shell.slice(fileStart, nextArm > fileStart ? nextArm : shell.length)
   // A3 routes by extension/sourcePath, not legacy draft.type doc/sheet/deck
   ok(fileBlock.includes('CsvEditor') || fileBlock.includes('MarkdownEditor'), "file branch routes to CsvEditor/MarkdownEditor (retired doc/sheet replaced)")
   ok(fileBlock.includes('HtmlPageEditor'), "file branch routes to HtmlPageEditor for html")
