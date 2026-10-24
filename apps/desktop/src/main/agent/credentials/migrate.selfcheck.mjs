@@ -34,11 +34,13 @@ import { join } from 'node:path'
 // specifier here would inject the test backend into an instance production code
 // never touches, so every gate below would silently exercise the plaintext
 // fallback path and still pass.
-import { setSecretBackendForTest } from './secretBox'
-import { deleteCredentialSync, readCredentialSync, credentialsFileExists, invalidateEncryptedStoreCache } from './encryptedStore.ts'
+import { setSecretBackendForTest, encodeEnvelope, decodeEnvelope, isPlaintextFallbackBlob, TAG_PLAINTEXT, TAG_SEALED } from './secretBox'
+import { deleteCredentialSync, readCredentialSync, readCredentialsFile, credentialsFileExists, invalidateEncryptedStoreCache } from './encryptedStore.ts'
 import { createCredentialStore } from './credentialStore.ts'
 import {
   migrateAuthJsonToEncrypted,
+  migrateAuthJsonToEncryptedSafe,
+  resealFallbackCredentials,
   setMigrationWriteFailureForTest,
   setMigrationReadBackMangleForTest,
   setMigrationAuthRewriteFailureForTest,
@@ -335,28 +337,30 @@ try {
   rmSync(root, { recursive: true, force: true })
 }
 
+// Deterministic "sealed" backend, reused by gates 10 and 11.
+const sealedBackend = {
+  available: () => true,
+  encrypt: (plain) => {
+    const b = Buffer.from(plain, 'utf8')
+    const out = Buffer.alloc(b.length)
+    for (let i = 0; i < b.length; i++) out[i] = b[i] ^ KEY
+    return Buffer.concat([Buffer.from('MAGIC01'), out])
+  },
+  decrypt: (sealed) => {
+    if (sealed.subarray(0, 7).toString('utf8') !== 'MAGIC01') throw new Error('bad magic')
+    const body = sealed.subarray(7)
+    const out = Buffer.alloc(body.length)
+    for (let i = 0; i < body.length; i++) out[i] = body[i] ^ KEY
+    return out.toString('utf8')
+  },
+}
+
 // ── 10. No OS keyring → refuse to migrate (NEG: silent plaintext-into-.enc) ──
 // A plaintext-fallback blob is base64 of the same secret, so scrubbing auth.json
 // around it would leave just as much plaintext on disk while claiming the key is
 // sealed. The migration must abort and touch NEITHER file.
 {
   const root = mkdtempSync(join(tmpdir(), 'fatiao-mig-nokeyring-'))
-  const sealedBackend = {
-    available: () => true,
-    encrypt: (plain) => {
-      const b = Buffer.from(plain, 'utf8')
-      const out = Buffer.alloc(b.length)
-      for (let i = 0; i < b.length; i++) out[i] = b[i] ^ KEY
-      return Buffer.concat([Buffer.from('MAGIC01'), out])
-    },
-    decrypt: (sealed) => {
-      if (sealed.subarray(0, 7).toString('utf8') !== 'MAGIC01') throw new Error('bad magic')
-      const body = sealed.subarray(7)
-      const out = Buffer.alloc(body.length)
-      for (let i = 0; i < body.length; i++) out[i] = body[i] ^ KEY
-      return out.toString('utf8')
-    },
-  }
   try {
     mkdirSync(join(root, 'agent'), { recursive: true })
     const PLAIN = 'sk-LIVE-FALLBACK-MUST-NOT-MOVE-2f19'
@@ -395,6 +399,50 @@ try {
   }
 }
 
+// ── 11. Heal a data root an OLDER build already damaged ──────────────────────
+// Such a build scrubbed auth.json and left the secret in credentials.enc as a
+// plaintext-fallback blob. The migration never revisits those entries, so the
+// re-seal pass is the only path back to "no plaintext on disk".
+{
+  const root = mkdtempSync(join(tmpdir(), 'fatiao-mig-heal-'))
+  try {
+    mkdirSync(join(root, 'agent'), { recursive: true })
+    const PLAIN = 'sk-OLD-BUILD-LEFT-THIS-6b04'
+    // Legacy state: auth.json already scrubbed, .enc holds the base64 plaintext.
+    writeFileSync(join(root, 'agent', 'auth.json'), JSON.stringify({ p1: { type: 'api_key', key: null, migrated: true } }, null, 2), 'utf-8')
+    const fallbackBlob = encodeEnvelope(Buffer.from(JSON.stringify({ type: 'api_key', key: PLAIN }), 'utf8'), TAG_PLAINTEXT)
+    writeFileSync(join(root, 'agent', 'credentials.enc'), JSON.stringify({ v: 1, items: { p1: { type: 'api_key', blob: fallbackBlob } } }, null, 2), 'utf-8')
+    invalidateEncryptedStoreCache()
+    check(
+      '11. the damaged state really does hold the plaintext',
+      Buffer.from(fallbackBlob.slice(3), 'base64').subarray(1).toString('utf8').includes(PLAIN),
+    )
+
+    // 11a. with no keyring, the heal pass must leave the file byte-identical.
+    setSecretBackendForTest({ available: () => false, encrypt: () => Buffer.from('x'), decrypt: (b) => b.toString('utf8') })
+    invalidateEncryptedStoreCache()
+    const before = sha256(join(root, 'agent', 'credentials.enc'))
+    const none = resealFallbackCredentials(root)
+    check('11. no keyring → nothing re-sealed', none.length === 0, JSON.stringify(none))
+    check('11. no keyring → file byte-identical', sha256(join(root, 'agent', 'credentials.enc')) === before)
+
+    // 11b. once a keyring exists the entry is upgraded and still readable.
+    setSecretBackendForTest(sealedBackend)
+    invalidateEncryptedStoreCache()
+    const healed = resealFallbackCredentials(root)
+    check('11. keyring → the damaged entry is re-sealed', healed.includes('p1'), JSON.stringify(healed))
+    const blob = readCredentialsFile(root).items.p1.blob
+    check('11. the stored blob is now sealed', !isPlaintextFallbackBlob(blob) && decodeEnvelope(blob).tag === TAG_SEALED)
+    check('11. credentials.enc holds no plaintext any more', !readFileSync(join(root, 'agent', 'credentials.enc'), 'utf-8').includes(PLAIN))
+    check('11. the key still reads back', readCredentialSync(root, 'p1').key === PLAIN)
+    check('11. auth.json is untouched by the heal pass', JSON.parse(readFileSync(join(root, 'agent', 'auth.json'), 'utf-8')).p1.key === null)
+    check('11. healing is idempotent', resealFallbackCredentials(root).length === 0)
+    check('11. the host wrapper does not throw', typeof migrateAuthJsonToEncryptedSafe(root) === 'object')
+  } finally {
+    setSecretBackendForTest(null)
+    rmSync(root, { recursive: true, force: true })
+  }
+}
 
 function readdirHasTmp(dir) {
   try {

@@ -40,6 +40,7 @@ import {
   writeCredentialSync,
   ensureCredentialsDir,
 } from './encryptedStore'
+import { decryptString, isPlaintextFallbackBlob } from './secretBox'
 
 /** Marker written onto a scrubbed entry so the state is self-describing. */
 export const MIGRATED_MARKER = true
@@ -329,12 +330,57 @@ export function migrateAuthJsonToEncrypted(root: string): MigrationResult {
 }
 
 /**
+ * Re-seal entries that a previous run left in the plaintext-fallback shape.
+ *
+ * Reachable state: an older build (before the fallback guard above) could run
+ * the migration with no keyring, scrub auth.json and leave the secret in
+ * credentials.enc as a base64 of the plaintext. The migration itself will never
+ * look at those entries again (auth.json no longer has a plaintext key), so this
+ * pass is the only thing that can upgrade them once a keyring exists.
+ *
+ * Never throws; returns the provider ids that were actually re-sealed.
+ */
+export function resealFallbackCredentials(root: string): string[] {
+  const resealed: string[] = []
+  if (!root) return resealed
+  let items: Record<string, { type: Credential['type']; blob: string }>
+  try {
+    items = readCredentialsFile(root).items
+  } catch {
+    return resealed
+  }
+  for (const [providerId, entry] of Object.entries(items)) {
+    if (!isPlaintextFallbackBlob(entry.blob)) continue
+    try {
+      const plain = decryptString(entry.blob)
+      if (!plain) continue
+      const credential = JSON.parse(plain) as Credential
+      if (credential.type !== 'api_key' && credential.type !== 'oauth') continue
+      const sealed = writeCredentialSync(root, providerId, credential)
+      if (sealed.fallback) continue
+      if (!sameCredential(readCredentialSync(root, providerId), credential)) continue
+      resealed.push(providerId)
+    } catch {
+      /* leave the entry as it is: an unusable one must not break boot */
+    }
+  }
+  return resealed
+}
+
+/**
  * Host boot call: migrate + report. Wrapped so a throw can never abort startup
  * (the underlying function already promises not to throw; this is belt+braces).
  */
 export function migrateAuthJsonToEncryptedSafe(root: string): MigrationResult {
   try {
     const res = migrateAuthJsonToEncrypted(root)
+    // Upgrade anything an older build left behind as plaintext-in-.enc. Runs even
+    // when auth.json has nothing left to migrate — that is exactly the state such
+    // a build produced. No keyring → no-op (every write reports fallback).
+    const resealed = resealFallbackCredentials(root)
+    if (resealed.length > 0) {
+      console.log(`[credentials] re-sealed ${resealed.length} plaintext credential(s) left by an older build`)
+    }
     if (res.migrated.length > 0) {
       console.log(`[credentials] migrated ${res.migrated.length} plaintext credential(s) into credentials.enc`)
     }
