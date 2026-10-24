@@ -50,8 +50,8 @@ import {
   type DeliverReport,
 } from './deliver'
 
-/** plan §3.6：两次裁判的最小间隔 = 30 分钟。 */
-export const MIN_JUDGE_GAP_MS = 30 * 60 * 1000
+/** plan §3.6：两次裁判的最小间隔 = 60 分钟。 */
+export const MIN_JUDGE_GAP_MS = 60 * 60 * 1000
 
 /** 一次 tick 的结局。`status` 只有这五种，没有第六种（异常也折成 'error'）。 */
 export type ProactiveTickStatus = 'disabled' | 'throttled' | 'silent' | 'sent' | 'error'

@@ -1,5 +1,6 @@
 /**
- * ipc.ts — #169 灵感页的唯一通道 `ideas:cards`（只读 + 5 分钟内存缓存）。
+ * ipc.ts — #169 灵感页的两个通道：`ideas:cards`（只读 + 5 分钟内存缓存）与
+ * `ideas:dismiss`（写一条 dismissed 记录；写盘实现在 ./dismissed.ts）。
  *
  * 照 activityIpc.ts / sessionIpc.ts 的既有约定：async handle + `Result` 信封 +
  * `isTrustedSender` 闸门 + try/catch 兜底 —— 渲染端**永远**拿到一个可判定的信封，
@@ -19,6 +20,7 @@ import { getDataRoot as settingsDataRoot } from '../settings/store'
 import { collectIdeaSources, readUiLocale, type IdeasSources } from './sources'
 import { deriveIdeas, type IdeaCard, type RawIdea } from './rules'
 import { rewriteIdeas, type RewriteCompleteSimple } from './rewrite'
+import { dismissIdea, filterDismissed, listDismissed } from './dismissed'
 
 // ── Result 信封（照 activityIpc.ts 的形状） ────────────────────────────────
 type Ok<T> = { ok: true; value: T }
@@ -63,6 +65,8 @@ export interface IdeasServiceDeps {
     completeSimple: RewriteCompleteSimple | null,
     opts: { locale: string },
   ) => Promise<IdeaCard[]>
+  /** 已经删掉的卡片 id（`<dataRoot>/ideas/dismissed.json`；坏文件 ⇒ []，不抛）。 */
+  listDismissed: (dataRoot: string) => string[]
   /** 当前模型的一次性 completion（没配模型 ⇒ null，不抛）。 */
   completeSimple: () => Promise<RewriteCompleteSimple | null>
   now: () => number
@@ -110,15 +114,20 @@ export function createIdeasCardsService(deps: IdeasServiceDeps, cache: IdeasCach
       }
       const items = await deps.rewrite(raw, complete, { locale })
 
+      // 「删掉这条灵感」= 生成卡片这一步就把 dismissed 里的 id 过滤掉（不是渲染端藏）。
+      // 缓存槽存的是**过滤后**的 items，所以删完再命中缓存也不会把删掉的卡吐回来。
+      // 读 dismissed 失败 ⇒ safeDismissed() 返回 []（多显示一张卡，不会白屏）。
+      const visible = filterDismissed(items, safeDismissed(deps, dataRoot))
+
       // 空结果不该被缓存成 5 分钟的空屏：只有非空才写缓存槽。
-      if (items.length > 0) {
+      if (visible.length > 0) {
         cache.at = now
-        cache.items = items
+        cache.items = visible
       } else {
         cache.at = 0
         cache.items = []
       }
-      return success({ items })
+      return success({ items: visible })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err), 'E_IDEAS_FAILED')
     }
@@ -139,6 +148,64 @@ function safeLocale(deps: IdeasServiceDeps, dataRoot: string): string {
     return deps.getLocale(dataRoot) || 'zh'
   } catch {
     return 'zh'
+  }
+}
+
+/** 读已删除 id：注入实现抛 / 返回脏值 ⇒ []（不抛，最多多显示一张卡）。 */
+function safeDismissed(deps: IdeasServiceDeps, dataRoot: string): string[] {
+  try {
+    const ids = deps.listDismissed(dataRoot)
+    return Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string' && x.length > 0) : []
+  } catch {
+    return []
+  }
+}
+
+// ── `ideas:dismiss`（写一条 dismissed 记录） ─────────────────────────────
+
+export interface IdeasDismissPayload {
+  ok: true
+}
+
+/** 入参：只认 `{ id: <非空字符串> }`。 */
+function parseDismissId(params: unknown): string | null {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return null
+  const raw = (params as { id?: unknown }).id
+  if (typeof raw !== 'string') return null
+  const id = raw.trim()
+  return id.length > 0 ? id : null
+}
+
+export interface IdeasDismissDeps {
+  isTrusted: (event: unknown) => boolean
+  getDataRoot: () => string
+  dismiss: (dataRoot: string, id: string) => void
+}
+
+/**
+ * 纯函数层：一次 `ideas:dismiss` 调用的完整语义。
+ * 顺序：闸门 → 入参 → dataRoot → 写盘。写盘抛 ⇒ ok:false（渲染端据此回滚乐观更新）。
+ * 写盘后**不清内存缓存**：`ideas:cards` 的过滤发生在生成那一步，下一次 refresh 自然
+ * 就不含这张卡了（缓存里存的是过滤后的 items，不会把删掉的卡吐回来）。
+ */
+export function createIdeasDismissService(deps: IdeasDismissDeps) {
+  return async function ideasDismiss(event: unknown, params: unknown): Promise<Result<IdeasDismissPayload>> {
+    try {
+      if (!deps.isTrusted(event)) return failure('拒绝：IPC 发送方不是主窗口', 'E_UNTRUSTED_SENDER')
+      const id = parseDismissId(params)
+      if (!id) return failure('拒绝：id 不合法（必须是非空字符串）', 'E_INVALID_PARAMS')
+      let dataRoot = ''
+      try {
+        dataRoot = deps.getDataRoot()
+      } catch {
+        dataRoot = ''
+      }
+      if (typeof dataRoot !== 'string' || !dataRoot) return failure('灵感数据根目录不可用', 'E_NO_DATAROOT')
+      deps.dismiss(dataRoot, id)
+      return success({ ok: true })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err), 'E_IDEAS_DISMISS_FAILED')
+    }
   }
 }
 
@@ -183,13 +250,24 @@ export function registerIdeasIpc(
       collect: (dataRoot) => collectIdeaSources(dataRoot),
       derive: (sources, opts) => deriveIdeas(sources, opts),
       rewrite: (raw, complete, opts) => rewriteIdeas(raw, complete, opts),
+      listDismissed: (dataRoot) => listDismissed(dataRoot),
       completeSimple: realCompleteSimple,
       now: () => Date.now(),
     },
     createIdeasCache(),
   )
 
+  const dismissService = createIdeasDismissService({
+    isTrusted: (event) => {
+      const e = (event ?? {}) as { senderFrame?: unknown; sender?: unknown }
+      return isTrustedSender(e.senderFrame ?? e.sender, getMainWindowFn?.()?.webContents)
+    },
+    getDataRoot: () => getDataRootOverride?.() ?? defaultDataRoot(),
+    dismiss: (dataRoot, id) => dismissIdea(dataRoot, id),
+  })
+
   ipcMain.handle('ideas:cards', service)
+  ipcMain.handle('ideas:dismiss', dismissService)
 }
 
 /** settings/store 的 dataRoot（取不到/抛 ⇒ 空串，调用侧回 E_NO_DATAROOT）。 */

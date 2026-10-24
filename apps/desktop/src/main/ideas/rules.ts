@@ -47,6 +47,8 @@ export interface IdeaEvidence {
 /** §1 的交付形状：一条灵感卡。 */
 export interface IdeaCard {
   id: string
+  /** 标题前的 emoji（本地字段，来自 `ICON_BY_SOURCE`；模型改写不到它）。 */
+  icon: string
   /** 一句建议。 */
   title: string
   /** 一句「为什么给你」。 */
@@ -55,6 +57,26 @@ export interface IdeaCard {
   /** 「试试」直接发出的那句。 */
   prompt: string
   source: IdeaSource
+}
+
+/**
+ * 来源类别 → 标题前的 emoji。**六类全覆盖**（`Record<IdeaSource, string>` 让 tsc 兜住
+ * 漏配），且每个值都非空。这是**纯本地视觉字段**：不进 rewrite 的 prompt / 输入
+ * （rewrite.ts 的 RewriteInputCard 没有 icon，模型没机会改它）。
+ */
+export const ICON_BY_SOURCE: Record<IdeaSource, string> = {
+  session: '💬',
+  artifact: '📄',
+  plugin: '🧩',
+  automation: '⚙️',
+  kb: '📚',
+  generic: '✨',
+}
+
+/** 某个来源的 emoji（未知来源退回 generic 的 ✨，绝不返回空串）。 */
+export function iconForSource(source: unknown): string {
+  const key = typeof source === 'string' ? source : ''
+  return ICON_BY_SOURCE[key as IdeaSource] || ICON_BY_SOURCE.generic
 }
 
 /** 规则产物 = 卡片 + 排序键（排序键不进 IPC，Rewrite 只吃卡片字段）。 */
@@ -301,6 +323,7 @@ function card(
     ideaCopy(ctx.locale, `${args.templateId}.${field}`, args.vars)
   return {
     id: `${args.templateId}:${safeKey(args.key)}`,
+    icon: iconForSource(args.source),
     title: t('title'),
     why: t('why'),
     evidence: args.evidence,
@@ -571,6 +594,7 @@ export function genericStarters(locale: string): RawIdea[] {
     // 固定的 plugin 类目证据 —— 它永远存在、永远可读，且渲染端把它当不可点。
     out.push({
       id: `generic.starter:${i}`,
+      icon: iconForSource('generic'),
       title: ideaCopy(locale, `${prefix}.title`),
       why: ideaCopy(locale, `${prefix}.why`),
       evidence: [{ kind: 'plugin', id: 'plugin:ideas', label: 'ideas' }],

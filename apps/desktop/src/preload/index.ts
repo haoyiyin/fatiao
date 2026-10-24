@@ -258,12 +258,16 @@ const api = {
   sessionIngestFiles: (payload: { sessionId: string; files: { name: string; bytes: Uint8Array }[] }): Promise<unknown> =>
     ipcRenderer.invoke('session:ingestFiles', payload),
 
-  // ── Activity（主聊天活动页，lane B1）──
-  // 两个都是只读取数：{ok, value:{items}} 信封，坏数据/读不到一律空数组。
-  activityApprovals: (payload?: { limit?: number }): Promise<unknown> =>
+  // ── Activity（主聊天活动页，lane B1 / B2-b）──
+  // 三个都是只读取数：{ok, value:{items}} 信封，坏数据/读不到一律空数组。
+  // approvals 额外带 locale（title/detail 由主进程出人话，见 activity/approvalCopy.ts）；
+  // usage 是「记录」那一栏（只有会话 + 产物，automation/审批不进）。
+  activityApprovals: (payload?: { limit?: number; locale?: string }): Promise<unknown> =>
     ipcRenderer.invoke('activity:approvals', payload),
   activityAutomation: (payload?: { limit?: number }): Promise<unknown> =>
     ipcRenderer.invoke('activity:automation', payload),
+  activityUsage: (payload?: { limit?: number }): Promise<unknown> =>
+    ipcRenderer.invoke('activity:usage', payload),
 
   // ── #169 灵感页 ──
   // 只读取数，`Result<{items: IdeaCard[]}>` 信封；`refresh:true` 跳过 5 分钟缓存。

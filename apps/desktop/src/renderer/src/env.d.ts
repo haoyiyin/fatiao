@@ -188,9 +188,11 @@ automationPing: () => Promise<unknown>
     dropStagedUpload: (payload: { sessionId: string; relPath: string; artifactId?: string }) => Promise<unknown>
     pruneStagedUploads: (payload: { sessionId: string; keep: string[] }) => Promise<unknown>
     sessionIngestFiles: (payload: { sessionId: string; files: { name: string; bytes: Uint8Array }[] }) => Promise<unknown>
-    // Activity（主聊天活动页，lane B1）：只读，返回 `{ok:true, value:{items:[]}}`。
-    activityApprovals: (payload?: { limit?: number }) => Promise<unknown>
+    // Activity（主聊天活动页，lane B1 / B2-b）：只读，返回 `{ok:true, value:{items:[]}}`。
+    // approvals 的每行自带人话化的 title/detail（可能还有 risk）；usage 是记录栏。
+    activityApprovals: (payload?: { limit?: number; locale?: string }) => Promise<unknown>
     activityAutomation: (payload?: { limit?: number }) => Promise<unknown>
+    activityUsage: (payload?: { limit?: number }) => Promise<unknown>
     ideasCards: (payload?: { refresh?: boolean }) => Promise<unknown>
     onProactive: (cb: (payload: unknown) => void) => () => void
     onProactiveOpen: (cb: (payload: unknown) => void) => () => void

@@ -305,16 +305,17 @@ function AssistantAnswer({ text, animate }: { text: string; animate: boolean }):
 }
 
 /**
- * #165 主动消息卡片：气泡上方的 `t(locale,'proactive.cardLabel')` 小标签 + 可点证据。
+ * #165 主动消息卡片：标题 + 可点证据，**不带任何「主动消息」标记**。
  *
- * 只在 `message.proactive === true` 时渲染（judge 判「值得打扰」的那条）。样式全部
- * 走现有变量（`--ft-accent` / `--ft-border` / `--ft-text-secondary` / `--ft-radius-*`），
- * 不新建 css；证据 kind 不能跳的（run / kb / plugin）渲染成纯文本标签，**不做假按钮**。
+ * 用户定稿：主动消息要跟普通 assistant 消息长得一样，不需要特意说明。所以这里没有
+ * 「主动提醒」小标签 —— 只剩 judge 给的标题和可点证据（点得动的 session / artifact
+ * 才渲染成按钮）。气泡本身与普通回复无异，`proactive: true` 只留给未读红点等内部
+ * 状态用，界面上不体现。样式全部走现有变量（`--ft-accent` / `--ft-border` /
+ * `--ft-text-secondary` / `--ft-radius-*`），不新建 css；证据 kind 不能跳的
+ * （run / kb / plugin）渲染成纯文本标签，**不做假按钮**。
  */
 function ProactiveCardHeader({ message }: { message: Message }): JSX.Element | null {
-  const { settings } = useSettings()
   const { dispatch } = useSession()
-  const { locale } = settings
   if (!isProactiveMessage(message)) return null
   const meta = proactiveMeta(message)
   const pill = {
@@ -328,14 +329,9 @@ function ProactiveCardHeader({ message }: { message: Message }): JSX.Element | n
   } as const
   return (
     <div className="ft-proactive-card-header" style={{ marginBottom: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-        <span style={pill} data-testid="proactive-card-label">
-          {t(locale, 'proactive.cardLabel')}
-        </span>
-        {meta.title ? (
-          <span style={{ fontSize: 12, color: 'var(--ft-text-secondary)' }}>{meta.title}</span>
-        ) : null}
-      </div>
+      {meta.title ? (
+        <div style={{ fontSize: 12, color: 'var(--ft-text-secondary)' }}>{meta.title}</div>
+      ) : null}
       {meta.evidence.length > 0 ? (
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', fontSize: 11 }}>
           {meta.evidence.map((e) => {
@@ -653,7 +649,7 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
             <div className="ft-assistant-col">
               {/* Grouped rows (same run / consecutive assistants) show neither avatar nor name. */}
               {showAvatar && <div className="ft-bubble-name">{name}</div>}
-              {/* #165 主动消息：值得打扰的那一条，气泡上方带一张卡片头（标签 + 可点证据）。 */}
+              {/* #165 主动消息：值得打扰的那一条，气泡上方带标题 + 可点证据（没有任何标签）。 */}
               <ProactiveCardHeader message={message} />
               {thinkingBlock}
               {nestedTools && nestedTools.length > 0 && (

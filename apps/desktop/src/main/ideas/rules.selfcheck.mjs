@@ -31,7 +31,7 @@
 
 import assert from 'node:assert/strict'
 
-const { deriveIdeas, genericStarters, IDEA_RULE_IDS, MAX_IDEAS, GENERIC_STARTER_COUNT, ideaCopy } = await import('./rules.ts')
+const { deriveIdeas, genericStarters, IDEA_RULE_IDS, MAX_IDEAS, GENERIC_STARTER_COUNT, ideaCopy, ICON_BY_SOURCE, iconForSource } = await import('./rules.ts')
 
 /** 空素材（与 sources.ts#emptyIdeaSources 同形状；这里内联，避免把 store 依赖拉进来，
  *  好让本门在**普通 node** 下也能跑 —— §0 规则 5）。 */
@@ -288,6 +288,9 @@ try {
       assert.ok(c.prompt.trim().length > 0)
       assert.ok(Array.isArray(c.evidence) && c.evidence.length > 0)
       assert.ok(LEGAL_SOURCES.has(c.source), `source 非法: ${c.source}`)
+      // batch2 §4 C3：icon 是本地字段，每张卡都必须带一个非空 emoji。
+      assert.equal(typeof c.icon, 'string', `icon 不是字符串: ${c.id}`)
+      assert.ok(c.icon.trim().length > 0, `icon 是空串: ${c.id}`)
     }
     assert.equal(new Set(ids(cards)).size, cards.length, 'id 有重复')
   })
@@ -354,6 +357,56 @@ try {
     }
     const cards = deriveIdeas(many, { locale: 'zh' })
     assert.ok(cards.length <= MAX_IDEAS, `超过上限: ${cards.length}`)
+  })
+
+  // ── ⑩ emoji 图标：六个 source 全覆盖、都非空、且随来源正确（batch2 §4 C3） ──
+  check('⑩ ICON_BY_SOURCE 覆盖全部 6 个 source（一个不漏）', () => {
+    const expected = ['session', 'artifact', 'plugin', 'automation', 'kb', 'generic']
+    assert.equal(expected.length, 6)
+    for (const s of expected) {
+      assert.ok(s in ICON_BY_SOURCE, `缺 ${s} 的 icon`)
+      assert.equal(typeof ICON_BY_SOURCE[s], 'string', `${s}.icon 不是字符串`)
+      assert.ok(ICON_BY_SOURCE[s].trim().length > 0, `${s}.icon 是空串`)
+    }
+    assert.equal(Object.keys(ICON_BY_SOURCE).length, 6, `多配了未知 source: ${Object.keys(ICON_BY_SOURCE).join(',')}`)
+  })
+
+  check('⑩ 六个 icon 两两不同（不是同一个 emoji 凑数）', () => {
+    const values = Object.values(ICON_BY_SOURCE)
+    assert.equal(new Set(values).size, values.length, `icon 有重复: ${values.join(' ')}`)
+  })
+
+  check('⑩ 指定的六个 emoji 一字不差（session 💬 / artifact 📄 / plugin 🧩 / automation ⚙️ / kb 📚 / generic ✨）', () => {
+    assert.equal(ICON_BY_SOURCE.session, '💬')
+    assert.equal(ICON_BY_SOURCE.artifact, '📄')
+    assert.equal(ICON_BY_SOURCE.plugin, '🧩')
+    assert.equal(ICON_BY_SOURCE.automation, '⚙️')
+    assert.equal(ICON_BY_SOURCE.kb, '📚')
+    assert.equal(ICON_BY_SOURCE.generic, '✨')
+  })
+
+  check('⑩ iconForSource 未知/脏输入 ⇒ 退回 generic 的 icon（绝不返回空串）', () => {
+    for (const junk of [undefined, null, '', 'nope', 42, {}, []]) {
+      const got = iconForSource(junk)
+      assert.equal(typeof got, 'string')
+      assert.ok(got.length > 0, `iconForSource(${JSON.stringify(junk)}) 返回空串`)
+      assert.equal(got, ICON_BY_SOURCE.generic)
+    }
+    assert.equal(iconForSource('kb'), ICON_BY_SOURCE.kb)
+  })
+
+  check('⑩ 富素材里**每一类**来源真的都有 icon 出现在结果中', () => {
+    const cards = deriveIdeas(richSources(), { locale: 'zh' })
+    for (const c of cards) {
+      assert.equal(c.icon, ICON_BY_SOURCE[c.source], `${c.id} 的 icon 与 source 不匹配: ${c.icon} vs ${ICON_BY_SOURCE[c.source]}`)
+    }
+    const seen = new Set(cards.map((c) => c.source))
+    assert.ok(seen.size >= 5, `富素材只覆盖了 ${[...seen].join(',')}`)
+  })
+
+  check('⑩ 空库 3 条通用起点用 generic 的 ✨', () => {
+    const cards = deriveIdeas(emptyIdeaSources(), { locale: 'zh' })
+    for (const c of cards) assert.equal(c.icon, ICON_BY_SOURCE.generic, `${c.id} icon=${c.icon}`)
   })
 
   // ── 模板文案表自身 ─────────────────────────────────────────────────────

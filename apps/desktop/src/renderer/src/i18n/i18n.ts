@@ -106,14 +106,15 @@ export type MessageKey =
   | 'activity.timeline'
   | 'activity.empty'
   | 'ideas.empty'
-  | 'activity.kind.session'
-  | 'activity.kind.automation'
+  | 'activity.kind.usage'
   | 'activity.kind.approval'
   | 'activity.approved'
   | 'activity.denied'
   | 'activity.usageTitle'
   | 'activity.loadError'
   | 'activity.all'
+  | 'activity.usage.artifacts'
+  | 'activity.usage.browsed'
   | 'output.empty'
   | 'output.expand'
   | 'output.collapse'
@@ -247,6 +248,8 @@ export type MessageKey =
   | 'chat.project'
   | 'chat.projectNone'
   | 'chat.projectPick'
+  | 'chat.projectNoneHint'
+  | 'chat.projectPickHint'
   | 'chat.projectLocked'
   | 'chat.followUps.label'
   | 'chat.copy'
@@ -519,7 +522,7 @@ const zh: Record<MessageKey, string> = {
   'nav.err.running': '会话运行中，请先停止后再删除。',
   // 主 chat 就是侧栏第一项，永远只有「Fatiao」这一个写法（zh/en 都一样，产品决定）。
   'nav.mainChat': 'Fatiao',
-  'nav.activity': '活动',
+  'nav.activity': '动态',
   'nav.ideas': '灵感',
   'nav.sessions': '会话',
   'nav.newSession': '新建会话',
@@ -571,14 +574,15 @@ const zh: Record<MessageKey, string> = {
   'activity.timeline': '动态',
   'activity.empty': '还没有记录',
   'ideas.empty': '还没有灵感',
-  'activity.kind.session': '会话',
-  'activity.kind.automation': '自动化',
+  'activity.kind.usage': '记录',
   'activity.kind.approval': '审批',
-  'activity.approved': '允许',
-  'activity.denied': '拒绝',
-  'activity.usageTitle': '使用记录',
+  'activity.approved': '已允许',
+  'activity.denied': '已拒绝',
+  'activity.usageTitle': '热力图',
   'activity.loadError': '读取活动失败',
   'activity.all': '全部',
+  'activity.usage.artifacts': '做了 {n} 份产物',
+  'activity.usage.browsed': '浏览过这个会话',
   'output.empty': '暂无结果，执行任务后显示工具输出',
   'output.expand': '展开',
   'output.collapse': '收起',
@@ -724,6 +728,8 @@ const zh: Record<MessageKey, string> = {
   'chat.project': '项目文件夹',
   'chat.projectNone': '无',
   'chat.projectPick': '选择文件夹…',
+  'chat.projectNoneHint': '不绑定目录：Agent 在你给的工作区里自由读写',
+  'chat.projectPickHint': '选一个文件夹作为这个会话的根目录',
   'chat.projectLocked': '当前不可更改项目文件夹',
   'chat.followUps.label': '追问建议',
   'chat.copy': '复制',
@@ -990,7 +996,7 @@ const en: Record<MessageKey, string> = {
   'nav.err.running': 'The session is running. Stop it before deleting.',
   // The main chat is the first sidebar entry and is always spelled `Fatiao`.
   'nav.mainChat': 'Fatiao',
-  'nav.activity': 'Activity',
+  'nav.activity': 'Dynamic',
   'nav.ideas': 'Ideas',
   'nav.sessions': 'Chats',
   'nav.newSession': 'New chat',
@@ -1041,14 +1047,15 @@ const en: Record<MessageKey, string> = {
   'activity.timeline': 'Timeline',
   'activity.empty': 'Nothing here yet',
   'ideas.empty': 'No ideas yet',
-  'activity.kind.session': 'Chat',
-  'activity.kind.automation': 'Automation',
-  'activity.kind.approval': 'Approval',
+  'activity.kind.usage': 'Records',
+  'activity.kind.approval': 'Approvals',
   'activity.approved': 'Allowed',
   'activity.denied': 'Denied',
-  'activity.usageTitle': 'Usage',
+  'activity.usageTitle': 'Heatmap',
   'activity.loadError': 'Failed to load activity',
   'activity.all': 'All',
+  'activity.usage.artifacts': '{n} deliverables',
+  'activity.usage.browsed': 'Browsed this chat',
   'hero.emptyTask.sub': 'Describe your goal — Fatiao gets it done: create documents, spreadsheets, presentations and other deliverables, or work with local files',
   'output.empty': 'No output yet. Run a task to see tool results.',
   'output.expand': 'Expand',
@@ -1190,6 +1197,8 @@ const en: Record<MessageKey, string> = {
   'chat.project': 'Project folder',
   'chat.projectNone': 'None',
   'chat.projectPick': 'Choose folder…',
+  'chat.projectNoneHint': 'No folder: the agent works anywhere in your workspace',
+  'chat.projectPickHint': 'Pick a folder to scope this chat',
   'chat.projectLocked': 'Project folder cannot be changed now',
   'chat.followUps.label': 'Follow-ups',
   'chat.copy': 'Copy',

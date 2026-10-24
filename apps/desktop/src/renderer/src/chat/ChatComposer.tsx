@@ -130,10 +130,22 @@ export function ProjectSelect({
   const { message } = App.useApp()
   const path = projectSelectValue(value)
   const basename = path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
+  // Every row is two lines (label + one-line explanation): a bare "无" / "选择文件夹…"
+  // told the user nothing about what either option actually does. The bound folder's
+  // hint is its FULL path — it used to live in the box tooltip, where it only showed
+  // after the basename had already been ellipsized.
   const options = [
-    { value: '', label: t(locale, 'chat.projectNone') },
-    ...(path ? [{ value: path, label: basename }] : []),
-    { value: PICK_PROJECT, label: t(locale, 'chat.projectPick') },
+    {
+      value: '',
+      label: t(locale, 'chat.projectNone'),
+      desc: t(locale, 'chat.projectNoneHint'),
+    },
+    ...(path ? [{ value: path, label: basename, desc: path }] : []),
+    {
+      value: PICK_PROJECT,
+      label: t(locale, 'chat.projectPick'),
+      desc: t(locale, 'chat.projectPickHint'),
+    },
   ]
 
   const handleChange = async (next: string) => {
@@ -156,11 +168,17 @@ export function ProjectSelect({
       disabled={disabled}
       onChange={(next: string) => void handleChange(next)}
       options={options}
-      // The visible label is the folder's basename (and the box caps its width),
-      // so the tooltip carries the full path for anything that got ellipsized.
+      // The visible label is the folder's basename (and the box caps its width), so the
+      // tooltip still carries the full path for anything that got ellipsized — the
+      // dropdown row shows it too, but the closed box has to stay readable at 180px.
       title={path ? `${t(locale, 'chat.project')}: ${path}` : t(locale, 'chat.project')}
       aria-label={path ? `${t(locale, 'chat.project')}: ${path}` : t(locale, 'chat.project')}
-      optionRender={(option) => option.data.value === PICK_PROJECT ? <span className="ft-composer-project-pick">{option.label}</span> : option.label}
+      optionRender={(option) => (
+        <div>
+          <div>{option.data.label}</div>
+          <div className="ft-composer-project-desc">{option.data.desc}</div>
+        </div>
+      )}
     />
   )
   return disabled ? <Tooltip title={t(locale, 'chat.projectLocked')}><span style={{ display: 'inline-flex' }}>{select}</span></Tooltip> : select

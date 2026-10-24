@@ -237,6 +237,7 @@ const apiStub = {
   // ── activity（lane B1）：harness 里没有主进程，给空集让活动页走空态不白屏 ──
   activityApprovals: async () => ({ ok: true, value: { items: [] } }),
   activityAutomation: async () => ({ ok: true, value: { items: [] } }),
+  activityUsage: async () => ({ ok: true, value: { items: [] } }),
 }
 ;(window as unknown as { api: unknown }).api = apiStub
 

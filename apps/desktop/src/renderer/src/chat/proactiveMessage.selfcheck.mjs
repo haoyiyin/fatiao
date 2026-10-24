@@ -10,7 +10,7 @@
  *   B. reason 白名单：五类之外的东西一律降级成 'changed'（不认识的值不能让气泡炸）。
  *   C. evidence：非法 kind / 空 id / 重复 ⇒ 丢掉；最多 5 条。
  *   D. `toProactiveChatMessage`：role assistant + `proactive:true` + 标题/理由/证据都在
- *      （卡片标签 `t(locale,'proactive.cardLabel')` 就靠 proactive:true）。
+ *      （`proactive:true` 只给未读红点等内部状态用；界面上不带任何标签，见 H）。
  *   E. `evidenceTarget`：session → open-session；artifact → open-artifact；
  *      run / kb / plugin / 未知 kind → 不可点（**不渲染假按钮**）；空 id ⇒ 不可点，不抛。
  *   F. `proactiveMeta`：非主动消息 / 字段缺失都给出安全默认值（不抛）。
@@ -19,8 +19,9 @@
  *      断言 `proactive/proactiveTitle/proactiveReason/evidence` 四个字段原样活下来 ——
  *      否则重启之后消息还在、卡片头却没了（静默退化，最难发现的那种 bug）。
  *   H. 源码级接线：SessionContext 订阅 `onProactive` 且 dispatch `message/append` 到
- *      主 chat；LeftSidebar 有未读点；MessageBubble 用 proactive.cardLabel —— 这是
- *      plan §3「渲染端」的三段，漏一段产品就断。
+ *      主 chat；LeftSidebar 有未读点；MessageBubble **不**渲染 proactive.cardLabel（用户
+ *      定稿：主动消息跟普通 assistant 消息长得一样，不特意说明），但正文与可点证据
+ *      `ft-proactive-evidence` 必须还在 —— 漏一段产品就断。
  *      **设置页不再有 proactive 开关**（用户定稿：控制面是 Agent 工具
  *      `proactive.prefs`，不是 UI Switch），这里反向钉住：SettingsPanel 里
  *      不许再出现 proactive 键 / settingsSet({proactiveEnabled})。
@@ -138,7 +139,7 @@ check('a non-array evidence field yields an empty list', normalize({ ...GOOD, ev
 const message = toProactiveChatMessage(good)
 check('the chat row is an assistant message', message.role === 'assistant', message.role)
 check('the chat row carries the body as content', message.content === GOOD.body, message.content)
-check('the chat row is flagged proactive (drives the card label)', isProactiveMessage(message) === true, JSON.stringify(message))
+check('the chat row is flagged proactive (drives unread / internal state, not UI copy)', isProactiveMessage(message) === true, JSON.stringify(message))
 check('the chat row keeps the payload id', message.id === GOOD.id, message.id)
 check('the chat row keeps the payload timestamp', message.createdAt === GOOD.at, message.createdAt)
 check('the chat row carries the title for the card', proactiveMeta(message).title === GOOD.title, proactiveMeta(message).title)
@@ -181,7 +182,7 @@ check('evidenceTarget("x") does not throw', evidenceTarget('x').clickable === fa
   })
   check('a restart re-materialises the proactive row from its ui-event', projected.messages.length === 1, JSON.stringify(projected.diagnostics))
   const row = projected.messages[0]
-  check('the reloaded row is still proactive (card label survives a restart)', row?.proactive === true, JSON.stringify(row))
+  check('the reloaded row is still proactive (the flag survives a restart)', row?.proactive === true, JSON.stringify(row))
   check('the reloaded row keeps its title', row?.proactiveTitle === GOOD.title, row?.proactiveTitle)
   check('the reloaded row keeps its reason', row?.proactiveReason === 'changed', row?.proactiveReason)
   check('the reloaded row keeps its evidence', (row?.evidence ?? []).length === 2, JSON.stringify(row?.evidence))
@@ -220,8 +221,12 @@ check(
 )
 
 const bubbleSrc = readFileSync(join(rendererRoot, 'chat', 'MessageBubble.tsx'), 'utf8')
-check("MessageBubble renders the proactive card label through t()", /t\(locale, 'proactive\.cardLabel'\)/.test(bubbleSrc))
-check('MessageBubble only shows it for proactive rows', /isProactiveMessage\(message\)/.test(bubbleSrc))
+// #165 用户定稿：主动消息在界面上**不带「主动消息」标记**。反向钉死：标签渲染
+// 不许回来（加回来就是产品回退），但正文和可点证据必须还在。
+check('MessageBubble renders NO proactive card label (no "heads-up" marker)', !/proactive\.cardLabel/.test(bubbleSrc))
+check('MessageBubble renders no proactive label testid either', !/proactive-card-label/.test(bubbleSrc))
+check('MessageBubble still keeps the clickable evidence row', /ft-proactive-evidence/.test(bubbleSrc))
+check('MessageBubble only decorates proactive rows', /isProactiveMessage\(message\)/.test(bubbleSrc))
 check('MessageBubble makes evidence clickable through evidenceTarget', /evidenceTarget\(e\)/.test(bubbleSrc))
 check('MessageBubble handles both evidence actions', /open-session/.test(bubbleSrc) && /open-artifact/.test(bubbleSrc))
 check(

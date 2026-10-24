@@ -142,10 +142,23 @@ function parseRewriteOutput(text: string, expected: number): ParsedCard[] | null
   return out.length === expected ? out : null
 }
 
+/** 坏输入的兜底图标（= rules.ts 的 `ICON_BY_SOURCE.generic`；正常路径用不到）。 */
+const FALLBACK_ICON = '✨'
+
 /** RawIdea → IdeaCard（**丢掉**排序用的内部字段；evidence 深拷贝一份防止共享引用）。 */
 export function toIdeaCard(raw: RawIdea): IdeaCard {
   return {
     id: raw.id,
+    // icon 是**本地字段**：规则（rules.ts）已经把它填进 RawIdea，这里原样透传。
+    // 模型改写不到它 —— ParsedCard 里根本没有这个字段，合并时只覆盖
+    // title/why/prompt（见文件头 4.）。
+    //
+    // 为什么不在这里 `iconForSource(raw.source)`：那个映射住在 rules.ts，而本模块
+    // 对 rules 只有 **type-only** import（擦除后无运行时依赖）—— 这个文件要能
+    // 在普通 node 里被 selfcheck 直接 import。所以这里只做「坏输入的兜底」：
+    // 正常路径上 rules 的每张卡都带非空 icon。兜底值与 rules.ICON_BY_SOURCE.generic
+    // 同值（✨），保证渲染端永远不会拿到空串。
+    icon: typeof raw.icon === 'string' && raw.icon.length > 0 ? raw.icon : FALLBACK_ICON,
     title: raw.title,
     why: raw.why,
     evidence: raw.evidence.map((e) => ({ kind: e.kind, id: e.id, label: e.label }) as IdeaEvidence),

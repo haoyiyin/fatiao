@@ -17,6 +17,7 @@ import { dropRemovedStaged } from './dropStagedUpload'
 import { isSendableText } from './sendableText'
 import { isAttachInFlight, withAttachLock, DRAFT_ATTACH_KEY } from './attachSingleFlight'
 import { PermissionControls, ProjectSelect, ATTACHMENT_MAX, MAX_MESSAGE_CHARS } from './ChatComposer'
+import { TaskHeatmap } from './TaskHeatmap'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
@@ -573,6 +574,13 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             }}
           />
         </div>
+      </div>
+      {/* Same heatmap the Activity page renders (one component, two mounts), scaled
+          down and dimmed: on the hero it is context, not the headline. It keeps its
+          own hover tooltips, but stays inert here — the click-through into the
+          activity page lives on the Activity page's copy only. */}
+      <div style={{ width: '100%', maxWidth: 720, margin: '24px auto 0', opacity: 0.85, transform: 'scale(.8)', transformOrigin: 'top center' }}>
+        <TaskHeatmap locale={locale} />
       </div>
     </div>
   )

@@ -322,6 +322,62 @@ try {
     assert.ok(buildRewritePrompt('en').includes('English'), 'en 请求应要求英文输出')
   })
 
+  await check('⑩ rewrite prompt / 送模型输入里都**没有** icon（C3：icon 是本地字段）', () => {
+    const prompt = buildRewritePrompt('zh') + '\n' + buildRewritePrompt('en')
+    assert.ok(!/icon/i.test(prompt), 'rewrite prompt 里出现了 icon')
+    assert.ok(!/emoji/i.test(prompt), 'rewrite prompt 里出现了 emoji')
+    const { text } = buildRewriteInput(rawIdeas(5))
+    assert.ok(!/icon/i.test(text), '送模型的 user 文本里出现了 icon')
+    assert.ok(!/emoji/i.test(text), '送模型的 user 文本里出现了 emoji')
+    // 反向对照：文本里确实有 title/why/prompt（证明上面不是"空字符串当然没有"）
+    assert.ok(/"title"/.test(text) && /"why"/.test(text) && /"prompt"/.test(text))
+    // 每个输入项只有这 5 个键，一个都不多（模型无从得知 emoji）
+    const parsed = JSON.parse(text)
+    assert.ok(Array.isArray(parsed) && parsed.length > 0)
+    const allowed = new Set(['index', 'title', 'why', 'prompt', 'evidence'])
+    for (const item of parsed) {
+      for (const k of Object.keys(item)) assert.ok(allowed.has(k), `送模型的卡多了未知字段: ${k}`)
+      assert.ok(!('icon' in item), '送模型的卡带了 icon')
+    }
+  })
+
+  await check('⑩ 模型改写后 icon 保留本地值（模型改不到），文字却真的被改了', async () => {
+    const raw = rawIdeas(4)
+    const before = raw.map((r) => r.icon)
+    const cards = await rewriteIdeas(
+      raw,
+      async (_sys, msgs) => {
+        const input = JSON.parse(String(msgs?.[0]?.content ?? '[]'))
+        return {
+          text: JSON.stringify(
+            input.map((it) => ({ index: it.index, title: `改写标题${it.index}`, why: `改写理由${it.index}`, prompt: `改写指令${it.index}` })),
+          ),
+        }
+      },
+      { locale: 'zh' },
+    )
+    assert.equal(cards.length, raw.length)
+    for (let i = 0; i < cards.length; i++) {
+      assert.equal(typeof cards[i].icon, 'string', `card ${i} 没有 icon`)
+      assert.ok(cards[i].icon.length > 0, `card ${i} icon 是空串`)
+      assert.equal(cards[i].icon, before[i], `card ${i} 的 icon 被改写了: ${before[i]} → ${cards[i].icon}`)
+    }
+    assert.ok(cards.every((c) => c.title.startsWith('改写标题')), '对照组失败：文字没被改写')
+    // 模型就算**主动**塞一个 icon 字段也进不来（parseRewriteOutput 只认三个文字字段）
+    const sneaky = await rewriteIdeas(
+      raw,
+      async (_sys, msgs) => {
+        const input = JSON.parse(String(msgs?.[0]?.content ?? '[]'))
+        return {
+          text: JSON.stringify(input.map((it) => ({ index: it.index, title: 'T', why: 'W', prompt: 'P', icon: '🔥' }))),
+        }
+      },
+      { locale: 'zh' },
+    )
+    assert.ok(sneaky.every((c, i) => c.icon === before[i]), '模型塞的 icon 居然生效了')
+    assert.ok(!sneaky.some((c) => c.icon === '🔥'))
+  })
+
   await check('⑦ toIdeaCard 深拷贝 evidence（不与 RawIdea 共享引用）', () => {
     const raw = rawIdeas(1)
     const card = toIdeaCard(raw[0])

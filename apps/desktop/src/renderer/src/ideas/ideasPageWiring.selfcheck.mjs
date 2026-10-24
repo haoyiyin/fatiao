@@ -126,7 +126,12 @@ const evidence = read('./ideasEvidence.ts')
   check('⑥ 有 loading 态', /<Spin/.test(page))
   check('⑥ 有失败态（ideas.loadFailed）', /t\(locale,\s*'ideas\.loadFailed'\)/.test(page))
   check('⑥ 有空态（ideas.empty）', /t\(locale,\s*'ideas\.empty'\)/.test(page))
-  check("⑥ 「试试」用 ideas.try / 「为什么给你」用 ideas.why / 刷新用 ideas.refresh", /'ideas\.try'/.test(page) && /'ideas\.why'/.test(page) && /'ideas\.refresh'/.test(page))
+  check(
+    "⑥ 「试试」用 ideas.try / 「为什么给你」用 ideas.why / 删除用 ideas.dismiss",
+    /'ideas\.try'/.test(page) && /'ideas\.why'/.test(page) && /'ideas\.dismiss'/.test(page),
+  )
+  // batch2 §4：手动「换一批」按钮已删 —— ideas.refresh 在页面里出现 0 次。
+  check('⑥ 手动刷新已删（ideas.refresh 出现 0 次）', (page.match(/ideas\.refresh/g) ?? []).length === 0)
   check('⑥ 结构用 ft-auto-panel + ft-auto-body（不新建 css）', /className="ft-auto-panel"/.test(page) && /className="ft-auto-body"/.test(page))
   check('⑥ 没有 import 任何 .css / .less', !/\.(css|less|scss)['"]/.test(page))
   check('⑥ 证据行走 ideasEvidence 的纯函数', /from '\.\/ideasEvidence'/.test(page) && /mapIdeasEvidence\(/.test(page))
@@ -139,6 +144,74 @@ const evidence = read('./ideasEvidence.ts')
 {
   check('⑦ 未知 kind 的兜底返回 clickable:false', /return \{ key, kind, id, label, clickable: false \}/.test(evidence))
   check('⑦ session/artifact 之外没有别的分支给出 onOpenSession', (evidence.match(/onOpenSession/g) ?? []).length >= 1)
+}
+
+// ── ⑧ batch2 §4 C1：自动刷新（手动「换一批」已删） ────────────────────────
+{
+  // 门 1：ideas.refresh 在页面里出现 0 次（包括 i18n key / aria-label / 注释）。
+  const refreshHits = page.match(/ideas\.refresh/g) ?? []
+  check('⑧ 门1：ideas.refresh 出现 0 次', refreshHits.length === 0, `出现 ${refreshHits.length} 次`)
+
+  // 门 2：setInterval 存在，且 cleanup 里 clearInterval。
+  check('⑧ 门2：有 setInterval 自动刷新', /setInterval\(/.test(page))
+  check('⑧ 门2：cleanup 里有 clearInterval', /return\s*\(\)\s*=>\s*\{[\s\S]{0,400}?clearInterval\(/.test(page), '没在 useEffect 的 cleanup 里看到 clearInterval')
+
+  // 周期必须是 5 分钟（不是随手的 ms 常量），且这个常量被 setInterval 用上。
+  const periodAt = page.indexOf('IDEAS_AUTO_REFRESH_MS')
+  check('⑧ 刷新周期常量存在（IDEAS_AUTO_REFRESH_MS）', periodAt >= 0)
+  check('⑧ 周期 = 5 * 60 * 1000', /IDEAS_AUTO_REFRESH_MS\s*=\s*5\s*\*\s*60\s*\*\s*1000/.test(page), page.slice(Math.max(0, periodAt), periodAt + 120))
+  check('⑧ setInterval 用的就是这个周期', /setInterval\([\s\S]{0,120}?IDEAS_AUTO_REFRESH_MS/.test(page), page.match(/.{0,40}setInterval.{0,120}/)?.[0])
+
+  // mount 读缓存：load(false)。
+  check('⑧ mount 时 load(false)（读缓存）', /load\(false\)/.test(page))
+  // 自动刷新走 load(true)。
+  check('⑧ 自动刷新走 load(true)', /load\(true\)/.test(page))
+
+  // 焦点 / 可见性：两个监听都要有，且都要判 visible + 5 分钟阈值。
+  check('⑧ 监听 visibilitychange', /addEventListener\('visibilitychange'/.test(page))
+  check('⑧ 监听 window focus', /addEventListener\('focus'/.test(page))
+  check("⑧ visible 判定（document.visibilityState === 'visible'）", /visibilityState\s*===\s*'visible'/.test(page))
+  check('⑧ 距上次刷新 > 5 分钟才刷（lastLoadedAtRef + 阈值比较）', /lastLoadedAtRef/.test(page) && /Date\.now\(\)\s*-\s*lastLoadedAtRef\.current\s*<\s*IDEAS_AUTO_REFRESH_MS/.test(page))
+  check('⑧ lastLoadedAt 的类型是 useRef<number>', /useRef<number>\(/.test(page))
+  check('⑧ 两个监听都在 cleanup 里摘掉（不泄漏）', /removeEventListener\('visibilitychange'/.test(page) && /removeEventListener\('focus'/.test(page))
+
+  // 刷新时**不显示 spinner**：只有首屏（非 refresh）才 setLoading(true)。
+  check('⑧ 只有非 refresh 才 setLoading(true)（刷新静默替换，不闪 spinner）', /if\s*\(!refresh\)\s*setLoading\(true\)/.test(page), page.match(/.{0,80}setLoading\(true\).{0,80}/)?.[0])
+  check('⑧ 没有 refreshing 态（已彻底删掉刷新 spinner）', !/refreshing/.test(page))
+  // 失败态仍然显示 ideas.loadFailed。
+  check('⑧ 失败仍然显示 ideas.loadFailed', /t\(locale,\s*'ideas\.loadFailed'\)/.test(page))
+}
+
+// ── ⑨ batch2 §4 C2：可删除（乐观更新 + 回滚） ─────────────────────────────
+{
+  // 门 3：删除按钮存在且调用 ideasDismiss。
+  check('⑨ 门3：调用了 preload 的 ideasDismiss', /api\??\.ideasDismiss|\.ideasDismiss\(/.test(page), page.match(/.{0,80}ideasDismiss.{0,80}/)?.[0])
+  check('⑨ 删除按钮有 aria-label（走 i18n ideas.dismiss）', /aria-label=\{t\(locale,\s*'ideas\.dismiss'\)\}/.test(page))
+  check('⑨ 删除按钮是 × 图标', /CloseOutlined/.test(page))
+  check('⑨ 删除按钮绝对定位在右上角', /position:\s*'absolute'/.test(page) && /top:\s*6/.test(page))
+
+  // hover 才显示：opacity 由 hover 状态驱动（不是恒定 1）。
+  check('⑨ 删除按钮 hover 才显示（opacity 跟 hovered）', /opacity:\s*hovered\s*\?\s*1\s*:\s*0/.test(page), page.match(/.{0,60}opacity:.{0,80}/)?.[0])
+  check('⑨ 卡片维护 hover 状态（onMouseEnter / onMouseLeave）', /onMouseEnter/.test(page) && /onMouseLeave/.test(page))
+
+  // 点击后**乐观更新**：先本地移除再调 IPC。
+  const dismissAt = page.indexOf('const dismiss = useCallback')
+  check('⑨ 有一个 dismiss handler', dismissAt >= 0)
+  const body = dismissAt >= 0 ? page.slice(dismissAt, page.indexOf('const handlers', dismissAt)) : ''
+  const removeAt = body.indexOf('setCards(after)')
+  const ipcAt = body.indexOf('ideasDismiss(id)')
+  check('⑨ 先本地移除（setCards(after)）再调 IPC（乐观更新）', removeAt >= 0 && ipcAt > removeAt, `remove=${removeAt} ipc=${ipcAt}`)
+  check('⑨ IPC 失败回滚（把卡片放回去）', /restored\.splice|setCards\(restored\)/.test(body), body.slice(0, 400))
+  check('⑨ 失败弹 message.error', /message\.error\(/.test(body))
+  // 失败文案复用既有的 automation.deleteFail（「删除失败」）——不新增键，7 个语言包不需要补词。
+  check('⑨ 失败文案走 i18n（automation.deleteFail）', /t\(locale,\s*'automation\.deleteFail'\)/.test(body))
+  check('⑨ 没有稳定 id 就不删（不猜）', /if\s*\(!id\)\s*return/.test(body))
+}
+
+// ── ⑩ batch2 §4 C3：emoji 图标渲染 ────────────────────────────────────────
+{
+  check('⑩ IdeaCardView 带 icon 字段', /icon\?:\s*unknown/.test(page))
+  check('⑩ 标题前渲染 <span aria-hidden>{icon}</span>', /<span[^>]*aria-hidden[^>]*>\s*\{icon\}/.test(page), page.match(/.{0,80}aria-hidden.{0,120}/)?.[0])
 }
 
 console.log(`\nideas/ideasPageWiring.selfcheck: ${passed} ok, ${failed} failed`)

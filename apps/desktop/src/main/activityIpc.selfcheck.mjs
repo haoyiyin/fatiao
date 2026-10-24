@@ -12,10 +12,13 @@
  * activity/automationRuns）全是真的。
  *
  * 覆盖：
- *   ⓪ 注册的通道名就是 activity:approvals / activity:automation（渲染端 preload
- *      按这两个名字调，写错一个字母就是静默失效）。
+ *   ⓪ 注册的通道名就是 activity:approvals / activity:automation / activity:usage
+ *      （渲染端 preload 按这三个名字调，写错一个字母就是静默失效）。lane B2-b 加了
+ *      usage 那一路（= 「动态」页的记录，只有会话 + 产物）。
  *   ① 可信 sender + 真有数据 ⇒ ok:true，值形状是 {items:[…]}，审批最新在前、
  *      自动化最新在前（端到端穿过 handler 读临时 dataRoot 里的真文件）。
+ *   ①b 审批行自带人话：title/detail 是主进程 approvalCopy() 出的成品（B2-b），
+ *      默认 zh，payload.locale=en 出英文 —— 渲染端不重复实现这份文案。
  *   ② 不可信 sender ⇒ ok:false + E_UNTRUSTED_SENDER，两个通道都要拦（null sender、
  *      别人家的 webContents id、别人家的 frame top、主窗口还没建好）。被拦时
  *      dataRoot getter 一次都不调用 —— 闸门确实在读盘之前。
@@ -64,9 +67,14 @@ export default { ipcMain, dialog, BrowserWindow }
   'utf8',
 )
 
+// `@fatiao/shared` 是 workspace 包（activity/usage.ts → artifact/store.ts →
+// artifact/schema.ts → officeModel.ts 这条链会拉进来），普通 node 解析不到。
+const SHARED_INDEX = new URL('../../../../packages/shared/src/index.ts', import.meta.url).href
+
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === 'electron') return nextResolve(pathToFileURL(ELECTRON_STUB).href, context)
+    if (specifier === '@fatiao/shared') return { url: SHARED_INDEX, shortCircuit: true }
     if (
       (specifier.startsWith('./') || specifier.startsWith('../')) &&
       !/\.(ts|mts|mjs|cjs|js|json)$/.test(specifier) &&
@@ -127,8 +135,17 @@ try {
   {
     const h = reRegister(() => newRoot())
     const names = [...h.keys()].sort()
-    check('⓪ 只注册两个通道，名字精确', names.join(',') === 'activity:approvals,activity:automation', names.join(','))
-    check('⓪ 两个 handler 都是函数', typeof h.get('activity:approvals') === 'function' && typeof h.get('activity:automation') === 'function')
+    check(
+      '⓪ 只注册三个通道，名字精确',
+      names.join(',') === 'activity:approvals,activity:automation,activity:usage',
+      names.join(','),
+    )
+    check(
+      '⓪ 三个 handler 都是函数',
+      typeof h.get('activity:approvals') === 'function' &&
+        typeof h.get('activity:automation') === 'function' &&
+        typeof h.get('activity:usage') === 'function',
+    )
   }
 
   // ── ① 可信 sender + 真有数据 ⇒ {items:[…]} 最新在前 ──────────────────────
@@ -157,6 +174,40 @@ try {
     check('① approvals 端到端两条，最新在前（ts=2000 先）', callA?.value?.items?.length === 2 && callA.value.items[0].ts === 2000 && callA.value.items[1].ts === 1000, JSON.stringify(callA?.value?.items))
     check('① approvals 的 sessionId 透传（渲染端靠它回跳）', callA?.value?.items?.every((r) => typeof r.sessionId === 'string' && r.sessionId.startsWith('sess-')) === true, JSON.stringify(callA?.value?.items))
     check('① approvals 不落 args/密钥（白名单端到端）', callA?.value?.items?.every((r) => !('args' in r) && !('apiKey' in r)) === true, JSON.stringify(callA?.value?.items[0]))
+
+    // lane B2-b：审批行自带人话 title/detail（主进程出一份，渲染端不复刻）
+    check(
+      '①b 审批行带非空 title（人话，不含 plugin_）',
+      callA?.value?.items?.every((r) => typeof r.title === 'string' && r.title.length > 0 && !r.title.includes('plugin_')) === true,
+      JSON.stringify(callA?.value?.items?.map((r) => r.title)),
+    )
+    check(
+      '①b 审批行带 detail（模式 / 模式 · 原因）',
+      callA?.value?.items?.every((r) => typeof r.detail === 'string' && r.detail.length > 0) === true,
+      JSON.stringify(callA?.value?.items?.map((r) => r.detail)),
+    )
+    check(
+      "①b 默认 locale=zh（source 'rules' 原样透出）",
+      callA?.value?.items?.[1]?.detail?.startsWith('rules') === true,
+      JSON.stringify(callA?.value?.items?.[1]?.detail),
+    )
+    const enCall = await h.get('activity:approvals')(trustedEvent, { locale: 'en' })
+    check(
+      '①b payload.locale=en ⇒ 英文 title（allow 那条是 Allowed …，拒的那条是 Denied …）',
+      enCall?.ok === true &&
+        enCall.value.items?.[0]?.title === 'Denied File access' &&
+        enCall.value.items?.[1]?.title === 'Allowed Run a command',
+      JSON.stringify(enCall?.value?.items?.map((r) => r.title)),
+    )
+
+    // lane B2-b：记录通道（只有会话 + 产物；automation/审批都不在里面）
+    const usageCall = await h.get('activity:usage')(trustedEvent, undefined)
+    check('①b usage ok:true 且形状 {items:[…]}', usageCall?.ok === true && Array.isArray(usageCall.value?.items), JSON.stringify(usageCall))
+    check(
+      '①b usage 里没有 automation 的 jobId / 审批的 toolName',
+      usageCall?.value?.items?.every((r) => !('jobId' in r) && !('toolName' in r)) === true,
+      JSON.stringify(usageCall?.value?.items?.[0]),
+    )
 
     const callB = await h.get('activity:automation')(trustedEvent, {})
     check('① automation ok:true 且形状 {items:[…]}', callB?.ok === true && Array.isArray(callB.value?.items), JSON.stringify(callB))
@@ -194,8 +245,10 @@ try {
       const h = reRegister(() => root)
       const a = await h.get('activity:approvals')(event, undefined)
       const b = await h.get('activity:automation')(event, undefined)
+      const c = await h.get('activity:usage')(event, undefined)
       check(`② ${name} ⇒ approvals 被拦`, a?.ok === false && a?.fatiaoCode === 'E_UNTRUSTED_SENDER' && a?.value === undefined, JSON.stringify(a))
       check(`② ${name} ⇒ automation 被拦`, b?.ok === false && b?.fatiaoCode === 'E_UNTRUSTED_SENDER' && b?.value === undefined, JSON.stringify(b))
+      check(`② ${name} ⇒ usage 被拦`, c?.ok === false && c?.fatiaoCode === 'E_UNTRUSTED_SENDER' && c?.value === undefined, JSON.stringify(c))
     }
     const h2 = reRegister(() => root, () => null)
     const noWin = await h2.get('activity:approvals')(trustedEvent, undefined)
@@ -222,7 +275,12 @@ try {
       const h = reRegister(() => root)
       const a = await h.get('activity:approvals')(trustedEvent, bad)
       const b = await h.get('activity:automation')(trustedEvent, bad)
-      check(`③ ${JSON.stringify(bad)} ⇒ ok:false + E_INVALID_PARAMS`, a?.ok === false && a?.fatiaoCode === 'E_INVALID_PARAMS' && b?.ok === false && b?.fatiaoCode === 'E_INVALID_PARAMS', JSON.stringify([a, b]))
+      const c = await h.get('activity:usage')(trustedEvent, bad)
+      check(
+        `③ ${JSON.stringify(bad)} ⇒ ok:false + E_INVALID_PARAMS`,
+        a?.ok === false && a?.fatiaoCode === 'E_INVALID_PARAMS' && b?.ok === false && b?.fatiaoCode === 'E_INVALID_PARAMS' && c?.ok === false && c?.fatiaoCode === 'E_INVALID_PARAMS',
+        JSON.stringify([a, b, c]),
+      )
     }
     const h = reRegister(() => root)
     for (const good of [undefined, {}, null, { limit: 200 }, { limit: 1 }]) {
@@ -271,7 +329,12 @@ try {
     const h2 = reRegister(() => missingRoot)
     const c = await h2.get('activity:approvals')(trustedEvent, undefined)
     const d = await h2.get('activity:automation')(trustedEvent, undefined)
-    check('⑤ 两个文件都不存在 ⇒ ok:true + items:[]（活动页显空态）', c?.ok === true && c.value.items.length === 0 && d?.ok === true && d.value.items.length === 0, JSON.stringify([c, d]))
+    const e = await h2.get('activity:usage')(trustedEvent, undefined)
+    check(
+      '⑤ 文件都不存在 ⇒ ok:true + items:[]（活动页显空态）',
+      c?.ok === true && c.value.items.length === 0 && d?.ok === true && d.value.items.length === 0 && e?.ok === true && e.value.items.length === 0,
+      JSON.stringify([c, d, e]),
+    )
   }
 } finally {
   rmSync(stubDir, { recursive: true, force: true, maxRetries: 3 })

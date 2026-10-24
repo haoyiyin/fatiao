@@ -17,10 +17,10 @@
  *
  * 另外钉住 plan §3.6 的每一条：
  *   · 开关关着 ⇒ 不投递、**不调模型**、不写 state；
- *   · 节流闸先于模型（30 分钟内第二次 tick 不调模型）；
+ *   · 节流闸先于模型（60 分钟内第二次 tick 不调模型）；
  *   · 不发（没调工具 / send:false）**也**推进 `lastJudgeAt`（否则 15s 一跳会每跳问模型）；
  *   · 模型抛错 / 没有模型 / digest 失败 / 通知不可用 / state 写失败 —— 全部不抛；
- *   · `MIN_JUDGE_GAP_MS` 是 30 分钟；
+ *   · `MIN_JUDGE_GAP_MS` 是 60 分钟；
  *   · 投递的 payload 是 §1 的形状（sessionId='main'、uuid id、reason 在五类里）。
  *
  * Mutation knobs（只影响本文件的 spy 装配，绝不写回仓库）：
@@ -180,7 +180,7 @@ function makeHarness(opts = {}) {
   check('no tool call → does not consume the daily quota', h.getState().sentCount === 0, h.getState().sentCount)
   check('no tool call → writes state exactly once', h.spies.stateWrites.length === 1, h.spies.stateWrites.length)
 
-  // 30 分钟内的第二次 tick：闸挡住，**模型都不问**
+  // 60 分钟内的第二次 tick：闸挡住，**模型都不问**
   h.advance(5 * MINUTE)
   const second = await proactiveTick(h.deps)
   check('a second tick inside MIN_JUDGE_GAP_MS is throttled', second.status === 'throttled', JSON.stringify(second))
@@ -276,9 +276,10 @@ function makeHarness(opts = {}) {
   check('sending consumes one daily slot', h.getState().sentCount === 1, h.getState().sentCount)
   check('sending records the id', h.getState().sentIds.includes(msg.id), JSON.stringify(h.getState().sentIds))
 
-  // ★ 负向对照靶子：发满 dailyMax 之后，30 分钟以外再来一次 tick，**不能再发**。
+  // ★ 负向对照靶子：发满 dailyMax 之后，60 分钟以外再来一次 tick，**不能再发**。
   //   把 tick.ts 的 canSend 短路成 true，这里就会出现第二条 ⇒ 下面两条断言变红。
-  h.advance(31 * MINUTE)
+  //   61 分钟 > MIN_JUDGE_GAP_MS（60 分钟）⇒ 间隔闸放行，唯一挡住第二次的是日配额。
+  h.advance(61 * MINUTE)
   const afterQuota = await proactiveTick(h.deps)
   check('after the daily quota is spent the next tick is throttled', afterQuota.status === 'throttled', JSON.stringify(afterQuota))
   check('after the daily quota is spent there is STILL exactly ONE message (dailyMax=1)', h.spies.uiEvents.length === 1 && h.spies.ipcSends.filter((s) => s.channel === 'agent:proactive').length === 1 && h.spies.notifications.length === 1, `ui=${h.spies.uiEvents.length} ipc=${h.spies.ipcSends.length} notif=${h.spies.notifications.length}`)
@@ -378,7 +379,25 @@ function makeHarness(opts = {}) {
 // ════════════════════════════════════════════════════════════════════════════
 // ⑤ 常量 + 父侧接线面
 // ════════════════════════════════════════════════════════════════════════════
-check('MIN_JUDGE_GAP_MS is 30 minutes (§3.6)', MIN_JUDGE_GAP_MS === 30 * 60 * 1000, MIN_JUDGE_GAP_MS)
+check('MIN_JUDGE_GAP_MS is 60 minutes (§3.6)', MIN_JUDGE_GAP_MS === 60 * 60 * 1000, MIN_JUDGE_GAP_MS)
+// Literal form as well: the 30 → 60 change must be visible as a plain number, not only
+// as an expression that a lazy refactor could "fix" back to a different spelling.
+check('MIN_JUDGE_GAP_MS is literally 3600000 ms', MIN_JUDGE_GAP_MS === 3_600_000, MIN_JUDGE_GAP_MS)
+check('MIN_JUDGE_GAP_MS is no longer the old 30-minute value', MIN_JUDGE_GAP_MS !== 1_800_000, MIN_JUDGE_GAP_MS)
+{
+  // 边界行为：59 分钟仍在间隔闸内（不调模型），61 分钟才放行。这条与上面的常量断言
+  // 互补 —— 常量改了但 tick 没把 MIN_JUDGE_GAP_MS 传给 canSend 的话，这条会红。
+  const h = makeHarness({})
+  const first = await proactiveTick(h.deps) // 不发，但推进 lastJudgeAt
+  check('the 60-minute gap case: first tick is silent', first.status === 'silent', JSON.stringify(first))
+  h.advance(59 * MINUTE)
+  const inside = await proactiveTick(h.deps)
+  check('a tick 59 minutes later is still throttled (gap gate = 60 min)', inside.status === 'throttled' && inside.detail === 'gap', JSON.stringify(inside))
+  check('the 59-minute tick did not ask the model', h.spies.modelCalls === 1, h.spies.modelCalls)
+  h.advance(2 * MINUTE) // 累计 61 分钟 > 60 分钟
+  const outside = await proactiveTick(h.deps)
+  check('a tick 61 minutes later clears the gap gate (asks the model again)', outside.status === 'silent' && h.spies.modelCalls === 2, `${JSON.stringify(outside)} modelCalls=${h.spies.modelCalls}`)
+}
 {
   const h = makeHarness({})
   const tick = createProactiveTick(h.deps)

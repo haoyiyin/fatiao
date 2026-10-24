@@ -94,7 +94,8 @@ const check = (name, cond, detail) => {
 }
 
 try {
-  const { createIdeasCardsService, createIdeasCache, registerIdeasIpc, IDEAS_CACHE_TTL_MS } = await import('./ipc.ts')
+  const { createIdeasCardsService, createIdeasCache, registerIdeasIpc, IDEAS_CACHE_TTL_MS, createIdeasDismissService } =
+    await import('./ipc.ts')
 
   const DATA_ROOT = '/tmp/fatiao-ideas-ipc-fixture'
 
@@ -129,6 +130,8 @@ try {
     const calls = { collect: 0, derive: 0, rewrite: 0, complete: 0 }
     let clock = 1_000_000
     let tag = 0
+    /** 「已删除」的 id；测试可改（`h.setDismissed([...])`）。 */
+    let dismissed = []
     const deps = {
       isTrusted: () => true,
       getDataRoot: () => DATA_ROOT,
@@ -157,6 +160,7 @@ try {
         calls.complete++
         return async () => ({ text: '[]' })
       },
+      listDismissed: () => dismissed,
       now: () => clock,
       ...overrides,
     }
@@ -167,6 +171,10 @@ try {
       deps,
       cache,
       service,
+      setDismissed: (ids) => {
+        dismissed = Array.isArray(ids) ? ids : []
+      },
+      getDismissed: () => dismissed,
       advance: (ms) => {
         clock += ms
       },
@@ -182,7 +190,9 @@ try {
     registerIdeasIpc(() => ({ webContents: { id: 7 } }), () => DATA_ROOT)
     const h = globalThis.__ipcHandlers
     check('⓪ 注册的通道名精确是 ideas:cards', h.has('ideas:cards'), [...h.keys()].join(','))
-    check('⓪ 只注册这一个通道', h.size === 1, [...h.keys()].join(','))
+    // batch2 §4（C2）：第二个通道是「删掉这条灵感」。
+    check('⓪ 注册了 ideas:dismiss', h.has('ideas:dismiss'), [...h.keys()].join(','))
+    check('⓪ 只注册这两个通道（不许偷偷多开）', h.size === 2, [...h.keys()].join(','))
     check('⓪ handler 是函数', typeof h.get('ideas:cards') === 'function')
     // 不可信 sender 走真 handler：必须被闸门挡住（不会去 import 模型链路）。
     const denied = await h.get('ideas:cards')({ sender: { id: 999 } }, undefined)
@@ -371,6 +381,106 @@ try {
     const res = await h.service(trusted, undefined)
     const cloned = JSON.parse(JSON.stringify(res))
     check('⑩ 返回值能过 structured clone（JSON 往返相等）', JSON.stringify(cloned) === JSON.stringify(res), JSON.stringify(cloned).slice(0, 200))
+  }
+
+  // ── ⑪ dismissed 过滤：卡片生成那一步就把删掉的 id 滤掉（C2） ───────────
+  {
+    // 注意：harness 每次 collect 都换 tag（id 会变），所以这里先刷新拿到**本次**的 id 再删，
+    // 否则断言会因为"id 本来就不在"而假绿。
+    const h = harness({ derive: (sources, opts) => [rawCard(1), rawCard(2), rawCard(3)] })
+    const first = await h.service(trusted, undefined)
+    const all = first.value.items
+    check('⑪ 未删除时 3 张卡都在', all.length === 3, JSON.stringify(all.map((c) => c.id)))
+    check('⑪ 未删除时 items 里有 session.resume:s1', all.some((c) => c.id === 'session.resume:s1'), JSON.stringify(all.map((c) => c.id)))
+
+    h.setDismissed(['session.resume:s1'])
+    await h.service(trusted, { refresh: true })
+    const visible = h.cache.items
+    check('⑪ 删掉之后该 id 不在结果里', !visible.some((c) => c.id === 'session.resume:s1'), JSON.stringify(visible.map((c) => c.id)))
+    check('⑪ 其它卡还在（3 张 → 2 张，不是整页空）', visible.length === 2, JSON.stringify(visible.map((c) => c.id)))
+    check('⑪ 缓存槽里存的也是过滤后的（命中缓存不会把删掉的卡吐回来）', !h.cache.items.some((c) => c.id === 'session.resume:s1'))
+    const cached = await h.service(trusted, undefined)
+    check('⑪ 紧接着命中缓存 ⇒ 仍然看不到已删的卡', !cached.value.items.some((c) => c.id === 'session.resume:s1'), JSON.stringify(cached.value.items.map((c) => c.id)))
+
+    // 读 dismissed 抛 ⇒ 当成空（多显示一张卡，不整页失败）
+    const throwing = harness({
+      listDismissed: () => {
+        throw new Error('dismissed.json 坏了')
+      },
+    })
+    const r = await throwing.service(trusted, undefined)
+    check('⑪ listDismissed 抛 ⇒ 仍然 ok:true（卡片照常出，不白屏）', r?.ok === true && r.value.items.length > 0, JSON.stringify(r))
+  }
+
+  // ── ⑫ `ideas:dismiss`：闸门 / 入参 / dataRoot / 写盘失败 ────────────────
+  {
+    const makeDismiss = (overrides = {}) => {
+      const writes = []
+      const svc = createIdeasDismissService({
+        isTrusted: () => true,
+        getDataRoot: () => DATA_ROOT,
+        dismiss: (root, id) => {
+          writes.push({ root, id })
+        },
+        ...overrides,
+      })
+      return { svc, writes }
+    }
+
+    const ok = makeDismiss()
+    const res = await ok.svc(trusted, { id: 'session.resume:s1' })
+    check('⑫ 可信 + 合法 id ⇒ ok:true + {ok:true}', res?.ok === true && res.value.ok === true, JSON.stringify(res))
+    check('⑫ 只写了一枪，id 原样传下去', ok.writes.length === 1 && ok.writes[0].id === 'session.resume:s1', JSON.stringify(ok.writes))
+    check('⑫ 写进的是注入的 dataRoot', ok.writes[0].root === DATA_ROOT, JSON.stringify(ok.writes))
+
+    const trimmed = makeDismiss()
+    await trimmed.svc(trusted, { id: '  padded  ' })
+    check('⑫ id 两侧空白被 trim（不会写出两个"不一样"的 id）', trimmed.writes[0]?.id === 'padded', JSON.stringify(trimmed.writes))
+
+    for (const bad of [undefined, null, {}, [], 'x', 42, { id: '' }, { id: '   ' }, { id: 1 }, { id: null }]) {
+      const g = makeDismiss()
+      const r = await g.svc(trusted, bad)
+      check(`⑫ 坏入参 ${JSON.stringify(bad) ?? 'undefined'} ⇒ E_INVALID_PARAMS`, r?.ok === false && r?.fatiaoCode === 'E_INVALID_PARAMS', JSON.stringify(r))
+      check(`⑫ 坏入参 ${JSON.stringify(bad) ?? 'undefined'} ⇒ 一次盘都没写`, g.writes.length === 0)
+    }
+
+    const untrusted = makeDismiss({ isTrusted: () => false })
+    const denied = await untrusted.svc({ sender: { id: 999 } }, { id: 'a' })
+    check('⑫ 不可信 sender ⇒ E_UNTRUSTED_SENDER + 不写盘', denied?.ok === false && denied?.fatiaoCode === 'E_UNTRUSTED_SENDER' && untrusted.writes.length === 0, JSON.stringify(denied))
+
+    const noRoot = makeDismiss({ getDataRoot: () => '' })
+    const r2 = await noRoot.svc(trusted, { id: 'a' })
+    check('⑫ dataRoot 空串 ⇒ E_NO_DATAROOT + 不写盘', r2?.ok === false && r2?.fatiaoCode === 'E_NO_DATAROOT' && noRoot.writes.length === 0, JSON.stringify(r2))
+
+    const rootThrows = makeDismiss({
+      getDataRoot: () => {
+        throw new Error('没初始化')
+      },
+    })
+    let threw = null
+    let r3
+    try {
+      r3 = await rootThrows.svc(trusted, { id: 'a' })
+    } catch (err) {
+      threw = err
+    }
+    check('⑫ getDataRoot 抛 ⇒ handler 不抛（回 E_NO_DATAROOT 信封）', threw === null && r3?.ok === false && r3?.fatiaoCode === 'E_NO_DATAROOT', threw ? String(threw) : JSON.stringify(r3))
+
+    const writeThrows = makeDismiss({
+      dismiss: () => {
+        throw new Error('磁盘满了')
+      },
+    })
+    let threw2 = null
+    let r4
+    try {
+      r4 = await writeThrows.svc(trusted, { id: 'a' })
+    } catch (err) {
+      threw2 = err
+    }
+    check('⑫ 写盘抛 ⇒ 不抛给渲染端（ok:false，渲染端据此回滚）', threw2 === null && r4?.ok === false, threw2 ? String(threw2) : JSON.stringify(r4))
+    check('⑫ 写盘抛 ⇒ 错误信息透传', typeof r4?.message === 'string' && r4.message.includes('磁盘满了'), JSON.stringify(r4))
+    check('⑫ 写盘抛 ⇒ fatiaoCode = E_IDEAS_DISMISS_FAILED', r4?.fatiaoCode === 'E_IDEAS_DISMISS_FAILED', JSON.stringify(r4))
   }
 } finally {
   rmSync(stubDir, { recursive: true, force: true, maxRetries: 3 })
