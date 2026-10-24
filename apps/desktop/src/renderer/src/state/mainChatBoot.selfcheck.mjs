@@ -351,6 +351,32 @@ check('8b reducer honors activate:false (open of a known session keeps the main 
   assert.equal(stolen.activeSessionId, 'old-chat', '不带 activate:false 的 open 会抢选中（负向对照的语义前提）')
 })
 
+// 主 chat 不挂项目文件夹（用户决定 2026-10-24）：选择器整块不渲染，send 时也回
+// null，reducer 命中主 chat 直接返回同一 state 引用——三处齐备才算数，漏一处
+// 就会出现「选择器没了但历史 projectPath 还在绑」或者「灰掉的框还能被插件改写」。
+check('9 reducer drops session/setProjectPath for the main chat (identity, not a copy)', () => {
+  const state = {
+    version: 1,
+    activeSessionId: MAIN_CHAT_ID,
+    sessions: [mkRow(MAIN_CHAT_ID, 3000, { title: MAIN_CHAT_TITLE }), mkRow('old-chat', 2000)],
+  }
+  const next = reducer(state, { type: 'session/setProjectPath', sessionId: MAIN_CHAT_ID, projectPath: '/tmp/proj' })
+  assert.equal(next, state, '主 chat 的 setProjectPath 必须原样返回同一个引用')
+  const normal = reducer(state, { type: 'session/setProjectPath', sessionId: 'old-chat', projectPath: '/tmp/proj' })
+  assert.equal(normal.sessions.find((s) => s.id === 'old-chat').projectPath, '/tmp/proj', '普通会话仍可绑项目（负向对照）')
+  assert.equal(normal.sessions.find((s) => s.id === MAIN_CHAT_ID).projectPath, undefined, '顺手不许污染主 chat 行')
+})
+
+check('9b ChatComposer hides ProjectSelect for the main chat and sends projectPath null', () => {
+  const src = readFileSync(join(here, '../chat/ChatComposer.tsx'), 'utf8')
+  const code = src.replace(/^\s*\/\/.*$/gm, '').replace(/<\!--[\s\S]*?-->/g, '')
+  assert.match(code, /import \{[^}]*isMainChat[^}]*\} from '\.\.\/state\/mainChat'/, '必须从 state/mainChat import isMainChat')
+  // 选择器必须被 `!isMainChat(...)` 条件包住，不能只是 disabled。
+  assert.match(code, /!isMainChat\(store\.activeSessionId\)\s*&&\s*\(?\s*<ProjectSelect/, '主 chat 不许渲染 ProjectSelect（disabled 不够）')
+  // send 时也必须是 null，否则历史残留能继续绑。
+  assert.match(code, /projectPath:\s*isMainChat\(store\.activeSessionId\)\s*\?\s*null\s*:/, '主 chat send 的 projectPath 必须强制 null')
+})
+
 console.log(MUT ? `\nmainChatBoot.selfcheck: knob FATIAO_MAINBOOT_MUT=${MUT}` : '\nmainChatBoot.selfcheck: no knob (green run)')
 if (failures > 0) {
   console.error(`${failures} assertion(s) failed`)

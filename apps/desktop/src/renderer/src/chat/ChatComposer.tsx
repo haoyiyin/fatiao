@@ -7,6 +7,7 @@ import {
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { isProjectSelectionLocked, projectSelectValue } from '../state/sessionAdopt'
+import { isMainChat } from '../state/mainChat'
 import { useSettings } from '../state/SettingsContext'
 import { t, type AppLocale } from '../i18n/i18n'
 import {
@@ -635,7 +636,13 @@ export default function ChatComposer({
     void Promise.resolve(
       onSend(
         trimmed,
-        { modelOverride: mo, permissionMode: { approvals: permissionModeRef.current.approvals }, projectPath: activeSession?.projectPath ?? null },
+        {
+          modelOverride: mo,
+          permissionMode: { approvals: permissionModeRef.current.approvals },
+          // 主 chat 不绑定项目：选择器整块不渲染，这里也必须回 null，
+          // 否则历史里残留的 projectPath 会继续被 ensureDir 绑上。
+          projectPath: isMainChat(store.activeSessionId) ? null : activeSession?.projectPath ?? null,
+        },
         atts,
       ),
     ).then((ok) => {
@@ -808,15 +815,18 @@ export default function ChatComposer({
                 setLastPermissionMode(cfg)
               }}
             />
-            <ProjectSelect
-              value={activeSession?.projectPath}
-              locale={locale}
-              disabled={isProjectSelectionLocked(activeSession)}
-              onChange={(projectPath) => {
-                if (!store.activeSessionId) return
-                dispatch({ type: 'session/setProjectPath', sessionId: store.activeSessionId, projectPath })
-              }}
-            />
+            {/* 主 chat 是常驻主线程，不挂项目文件夹：选择器整块不渲染（spec 后续决定）。 */}
+            {!isMainChat(store.activeSessionId) && (
+              <ProjectSelect
+                value={activeSession?.projectPath}
+                locale={locale}
+                disabled={isProjectSelectionLocked(activeSession)}
+                onChange={(projectPath) => {
+                  if (!store.activeSessionId) return
+                  dispatch({ type: 'session/setProjectPath', sessionId: store.activeSessionId, projectPath })
+                }}
+              />
+            )}
         </div>
         <div className="ft-composer-bottom-right">
         <ContextUsageRing

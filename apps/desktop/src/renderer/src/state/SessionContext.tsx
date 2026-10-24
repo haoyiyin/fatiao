@@ -1091,6 +1091,9 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
         )
       }
     case 'session/setProjectPath':
+      // 主 chat 不挂项目文件夹（设计）：选择器不渲染之外，reducer 也直接吞掉，
+      // 免得历史残留或插件直派的 projectPath 又能绑上。
+      if (isMainChat(action.sessionId)) return state
       return {
         ...state,
         sessions: state.sessions.map((s) =>
