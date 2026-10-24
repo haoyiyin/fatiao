@@ -273,6 +273,11 @@ const api = {
   // 只读取数，`Result<{items: IdeaCard[]}>` 信封；`refresh:true` 跳过 5 分钟缓存。
   ideasCards: (payload?: { refresh?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('ideas:cards', payload),
+  // 删除一张灵感卡：main 的 `parseDismissId`（src/main/ideas/ipc.ts）只认 `{ id }`，
+  // 裸字符串会被判成 E_INVALID_PARAMS。所以这里把渲染端传过来的字符串包一层再 invoke。
+  // 返回值原样透传 main 的 `Result<{ok:true}>` 信封，preload 不做二次包装。
+  ideasDismiss: (id: string): Promise<unknown> =>
+    ipcRenderer.invoke('ideas:dismiss', { id }),
 
   // ── #165 主动消息（main → renderer 单向）──
   // 主进程判完才发；没有值得说的事就一个字节都不发（静默是默认路径）。

@@ -16,14 +16,127 @@
  * `handleTryIdea` 的函数体 / `<IdeasPage …>` 的属性列表里断言，避免"别处碰巧
  * 也有这个词"造成的假绿。
  *
- * 负向对照（§0 规则 3）见报告 §3。
+ * QA-1024 L11（spec §5 Lane B）：⑨ 里再加三条**读 preload** 的断言 —— 原来 ⑨ 只
+ * grep 了 IdeasPage 源码里有没有 `ideasDismiss(`，preload 漏挂 `ideasDismiss` 时这一
+ * 条照样绿、真机删不掉卡。三条新断言把「页面调了但宿主没接线」这个洞堵上。
+ *
+ * 负向对照（§0 规则 3）见报告 §3。跑法：
+ *   node apps/desktop/src/renderer/src/ideas/ideasPageWiring.selfcheck.mjs
+ *   FATIAO_IDEAS_DISMISS_MUT=drop-preload node apps/desktop/src/renderer/src/ideas/ideasPageWiring.selfcheck.mjs
+ * 后者只读一份 mkdtemp 副本（真实 preload 归 Lane A，本闸不改别人的文件）。
  */
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const read = (rel) => readFileSync(join(here, rel), 'utf8')
+
+/**
+ * 按行找 `key:` 形式的对象键（跳过整行注释），返回它在行数组里的区间；找不到返回 null。
+ * 只认「行首缩进 + 键名 + 冒号」的形态，所以被注释掉的键自然找不到 —— 负向对照
+ * （把整键注释掉）正是靠这一点变红。
+ * 值区间 = 键行 + 后续所有缩进更深的行（多行箭头函数 / 续行都能覆盖）。
+ */
+function findEntryRange(lines, key) {
+  // 注意：这里用字符串拼接而不是模板字面量 —— 模板字面量里 `\s` 会被当成未知转义
+  // 退化成 `s`，正则就对不上缩进了。
+  const keyRe = new RegExp('^(\\s*)' + key + '\\s*:')
+  let start = -1
+  let indent = 0
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim()
+    if (t.startsWith('//') || t.startsWith('*') || t.startsWith('/*')) continue
+    const m = keyRe.exec(lines[i])
+    if (m) {
+      start = i
+      indent = m[1].length
+      break
+    }
+  }
+  if (start < 0) return null
+  let end = start
+  for (let j = start + 1; j < lines.length; j++) {
+    const line = lines[j]
+    if (line.trim() === '') continue
+    const ind = line.length - line.trimStart().length
+    if (ind <= indent) break
+    end = j
+  }
+  return { start, end, indent }
+}
+
+/**
+ * 取 `ipcRenderer.invoke(…)` 的实参列表（按顶层逗号切，括号 / 花括号 / 引号都配平），
+ * 返回字符串数组。找不到调用返回 []。用切片而不是全文 grep，避免「别处碰巧也有
+ * `ideas:dismiss`」造成假绿。
+ */
+function invokeArgs(src) {
+  const marker = 'ipcRenderer.invoke('
+  const at = src.indexOf(marker)
+  if (at < 0) return []
+  const parts = []
+  let i = at + marker.length
+  let start = i
+  let depth = 1
+  let quote = ''
+  while (i < src.length) {
+    const ch = src[i]
+    if (quote) {
+      if (ch === '\\') i++
+      else if (ch === quote) quote = ''
+    } else if (ch === "'" || ch === '"' || ch === '`') quote = ch
+    else if (ch === '(' || ch === '[' || ch === '{') depth++
+    else if (ch === ')' || ch === ']' || ch === '}') {
+      depth--
+      if (depth === 0) {
+        parts.push(src.slice(start, i))
+        break
+      }
+    } else if (ch === ',' && depth === 1) {
+      parts.push(src.slice(start, i))
+      start = i + 1
+    }
+    i++
+  }
+  return parts.map((p) => p.trim())
+}
+
+/**
+ * 负向对照夹具（spec §5.4）：`FATIAO_IDEAS_DISMISS_MUT=drop-preload` 时，把真实 preload
+ * 拷进 mkdtemp、删掉 `ideasDismiss` 整个键，本闸改读这份副本；退出时删掉临时目录。
+ * 默认（无 MUT）读仓库里真实的 preload —— preload 不是本 lane 的文件，绝不就地改它。
+ */
+const PRELOAD_REL = '../../../preload/index.ts'
+const MUT = (process.env.FATIAO_IDEAS_DISMISS_MUT ?? '').trim()
+function loadPreload() {
+  const realPath = join(here, PRELOAD_REL)
+  let realSrc = ''
+  try {
+    realSrc = readFileSync(realPath, 'utf8')
+  } catch (e) {
+    return { src: '', label: `${PRELOAD_REL}（读不到：${String(e).slice(0, 80)}）` }
+  }
+  if (MUT !== 'drop-preload') {
+    const suffix = MUT ? `（未识别的 MUT=${MUT}，按默认路径读真实文件）` : ''
+    return { src: realSrc, label: `apps/desktop/src/preload/index.ts${suffix}` }
+  }
+  const lines = realSrc.split('\n')
+  const range = findEntryRange(lines, 'ideasDismiss')
+  const stripped = range ? [...lines.slice(0, range.start), ...lines.slice(range.end + 1)].join('\n') : realSrc
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-ideas-dismiss-mut-'))
+  const fixture = join(dir, 'preload.index.ts')
+  writeFileSync(fixture, stripped, 'utf8')
+  process.on('exit', () => {
+    try {
+      rmSync(dir, { recursive: true, force: true })
+    } catch {
+      /* 临时目录清不掉也不影响判定 */
+    }
+  })
+  return { src: stripped, label: `${fixture}（MUT=drop-preload 夹具：已剥掉 ideasDismiss 键）` }
+}
 
 let passed = 0
 let failed = 0
@@ -206,6 +319,50 @@ const evidence = read('./ideasEvidence.ts')
   // 失败文案复用既有的 automation.deleteFail（「删除失败」）——不新增键，7 个语言包不需要补词。
   check('⑨ 失败文案走 i18n（automation.deleteFail）', /t\(locale,\s*'automation\.deleteFail'\)/.test(body))
   check('⑨ 没有稳定 id 就不删（不猜）', /if\s*\(!id\)\s*return/.test(body))
+}
+
+// ── ⑨ preload：页面调了没用，preload 必须真把 ideasDismiss 挂到 window.api ────
+//
+// QA-1024 L11 真机红的根因：`IdeasPage.tsx` 调 `window.api.ideasDismiss(id)`，但
+// preload 只挂了 `ideasCards` —— 函数不存在 ⇒ `res === undefined` ⇒ `ok === false`
+// ⇒ 乐观更新回滚，卡片删不掉。上面那条 ⑨ 只 grep 了 IdeasPage 源码，所以闸门全绿、
+// 真机红。这里补三条**读 preload** 的结构断言，让「preload 漏挂」再也绿不了：
+//   1. preload 挂了 `ideasDismiss` 键（注释里提一句不算）；
+//   2. invoke 的 channel 是字面量 `'ideas:dismiss'`（打错 channel 一样收不到结果）；
+//   3. 第二个实参是 `{ id }` 对象 —— main 的 `parseDismissId`（src/main/ideas/ipc.ts）
+//      只认对象上的 id，裸传字符串会 E_INVALID_PARAMS。
+// 负向对照：`FATIAO_IDEAS_DISMISS_MUT=drop-preload` 读一份剥掉该键的 mkdtemp 副本
+// （preload 归 Lane A 所有，本闸绝不就地改它）。
+{
+  const preloadInfo = loadPreload()
+  console.log(`         （⑨ preload 断言读自：${preloadInfo.label}）`)
+  const lines = preloadInfo.src.split('\n')
+  const range = findEntryRange(lines, 'ideasDismiss')
+  const entry = range ? lines.slice(range.start, range.end + 1).join('\n') : ''
+  const shown = entry.replace(/\s+/g, ' ').trim().slice(0, 200)
+
+  check(
+    '⑨ preload 暴露 ideasDismiss',
+    range !== null,
+    'preload 里没有未注释的 `ideasDismiss:` 键 —— 页面 window.api.ideasDismiss 是 undefined，ok 恒 false，乐观更新必然回滚',
+  )
+
+  const args = invokeArgs(entry)
+  const channelArg = args[0] ?? ''
+  const payloadArg = args[1] ?? ''
+  check(
+    "⑨ preload ideasDismiss invoke 的 channel 是 ideas:dismiss",
+    /^['"]ideas:dismiss['"]$/.test(channelArg),
+    `channel 实参=${channelArg || '(缺)'}`,
+  )
+  // 必须把字符串包成对象再 invoke；`invoke('ideas:dismiss', id)` 这种裸传直接判红。
+  const wrapped = /^\{\s*id\s*(:|})/.test(payloadArg)
+  const bareString = /^id$/.test(payloadArg)
+  check(
+    '⑨ preload 把 id 包成 { id } 再 invoke',
+    wrapped && !bareString,
+    `第二个实参=${payloadArg || '(缺)'}｜源码片段：${shown || '(无 ideasDismiss 定义)'}`,
+  )
 }
 
 // ── ⑩ batch2 §4 C3：emoji 图标渲染 ────────────────────────────────────────

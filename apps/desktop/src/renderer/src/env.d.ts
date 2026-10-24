@@ -194,6 +194,8 @@ automationPing: () => Promise<unknown>
     activityAutomation: (payload?: { limit?: number }) => Promise<unknown>
     activityUsage: (payload?: { limit?: number }) => Promise<unknown>
     ideasCards: (payload?: { refresh?: boolean }) => Promise<unknown>
+    /** 删一张灵感卡：传 id 字符串，preload 包成 `{ id }` 后走 `ideas:dismiss`。 */
+    ideasDismiss: (id: string) => Promise<unknown>
     onProactive: (cb: (payload: unknown) => void) => () => void
     onProactiveOpen: (cb: (payload: unknown) => void) => () => void
     // Skills
