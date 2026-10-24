@@ -339,7 +339,13 @@ export function migrateAuthJsonToEncryptedSafe(root: string): MigrationResult {
       console.log(`[credentials] migrated ${res.migrated.length} plaintext credential(s) into credentials.enc`)
     }
     if (res.aborted) {
-      console.warn(`[credentials] migration incomplete: ${res.aborted}`)
+      // Distinguish "this machine has no OS keyring" (nothing is broken, the key
+      // simply stays where it was until a keyring is available) from a genuine
+      // write/verify failure, so the log tells the user which one it is.
+      const why = res.failed.some((f) => f.reason.includes('OS encryption unavailable'))
+        ? 'OS keyring unavailable — key left in auth.json, will retry when a keyring is available'
+        : res.aborted
+      console.warn(`[credentials] migration incomplete: ${why}`)
     }
     return res
   } catch (err) {
