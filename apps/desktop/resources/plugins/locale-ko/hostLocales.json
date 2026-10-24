@@ -427,8 +427,6 @@
     "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "\"{name}\"의 행이 머리글을 포함해 {rows}개로 상한 {limit}개를 넘습니다 — 원본 파일로 보관했습니다",
     "activity.timeline": "타임라인",
     "activity.empty": "기록이 없습니다",
-    "activity.kind.session": "채팅",
-    "activity.kind.automation": "자동화",
     "activity.kind.approval": "승인",
     "activity.approved": "허용",
     "activity.denied": "거부",
@@ -444,6 +442,11 @@
     "ideas.refresh": "换一批",
     "ideas.loadFailed": "灵感读取失败，稍后再试。",
     "proactive.cardLabel": "主动提醒",
-    "proactive.notifTitle": "Fatiao"
+    "proactive.notifTitle": "Fatiao",
+    "activity.kind.usage": "기록",
+    "activity.usage.artifacts": "산출물 {n}개 생성",
+    "activity.usage.browsed": "이 대화를 살펴봄",
+    "chat.projectNoneHint": "폴더 없음: 에이전트가 작업 공간 어디서나 읽고 씁니다",
+    "chat.projectPickHint": "이 대화의 루트로 쓸 폴더를 선택"
   }
 }

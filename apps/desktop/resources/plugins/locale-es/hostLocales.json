@@ -427,8 +427,6 @@
     "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "«{name}» tiene {rows} filas contando la cabecera, por encima del límite de {limit} filas — se conserva como archivo original",
     "activity.timeline": "Cronología",
     "activity.empty": "Aún no hay nada",
-    "activity.kind.session": "Conversación",
-    "activity.kind.automation": "Automatización",
     "activity.kind.approval": "Aprobación",
     "activity.approved": "Permitido",
     "activity.denied": "Denegado",
@@ -444,6 +442,11 @@
     "ideas.refresh": "换一批",
     "ideas.loadFailed": "灵感读取失败，稍后再试。",
     "proactive.cardLabel": "主动提醒",
-    "proactive.notifTitle": "Fatiao"
+    "proactive.notifTitle": "Fatiao",
+    "activity.kind.usage": "Registros",
+    "activity.usage.artifacts": "Hizo {n} artefacto(s)",
+    "activity.usage.browsed": "Visitó esta conversación",
+    "chat.projectNoneHint": "Sin carpeta: el agente trabaja en cualquier parte de tu espacio",
+    "chat.projectPickHint": "Elige una carpeta como raíz de esta conversación"
   }
 }

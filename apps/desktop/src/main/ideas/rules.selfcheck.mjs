@@ -40,9 +40,7 @@ const emptyIdeaSources = () => ({
   artifacts: [],
   plugins: [],
   skills: [],
-  runs: [],
-  approvals: [],
-  knowledgeBases: [],
+  records: [],
 })
 
 let failures = 0
@@ -59,8 +57,8 @@ function check(name, fn) {
 }
 
 const ID_RE = /^[A-Za-z0-9._:-]+$/
-const LEGAL_KINDS = new Set(['session', 'artifact', 'run', 'kb', 'plugin'])
-const LEGAL_SOURCES = new Set(['session', 'artifact', 'plugin', 'automation', 'kb', 'generic'])
+const LEGAL_KINDS = new Set(['session', 'artifact', 'record', 'plugin'])
+const LEGAL_SOURCES = new Set(['session', 'artifact', 'record', 'plugin', 'generic'])
 
 /** 一份「什么都有」的素材（每类来源至少一条真实数据）。 */
 function richSources() {
@@ -81,15 +79,11 @@ function richSources() {
       { slug: 'fatiao-slides', name: '演示文稿', enabled: true },
       { slug: 'disabled-skill', name: '没启用', enabled: false },
     ],
-    runs: [
-      { jobId: 'job-ok', ts: 4000, status: 'ok', tool: 'bash' },
-      { jobId: 'job-fail', ts: 5000, status: 'fail', tool: 'bash', message: 'exit 1' },
+    records: [
+      // 有产出 ⇒ record.recap；会话 id 不在 sessions 里且没产出 ⇒ record.revisit
+      { id: 'usage:r-idle', sessionId: 'r-idle', sessionTitle: '周末计划', kind: 'chat', ts: 6000, artifactCount: 0 },
+      { id: 'usage:r-done', sessionId: 'r-done', sessionTitle: '年度总结', kind: 'artifact', ts: 5500, artifactCount: 4 },
     ],
-    approvals: [
-      { ts: 6000, toolName: 'write', allow: false, source: 'ask' },
-      { ts: 5500, toolName: 'read', allow: true, source: 'rules' },
-    ],
-    knowledgeBases: [{ id: 'kb-1', name: '产品资料', fileCount: 7 }],
   }
 }
 
@@ -205,40 +199,23 @@ try {
     assert.ok(!cards.some((c) => c.evidence.some((e) => e.id === 'skill:disabled-skill')))
   })
 
-  check('③ 自动化规则命中（失败的 run → troubleshoot，evidence.kind=run）', () => {
+  check('③ 记录规则命中（聊过没产出 → record.revisit，evidence.kind=record）', () => {
     const cards = deriveIdeas(richSources(), { locale: 'zh' })
-    const tt = cards.find((c) => c.templateId === 'automation.troubleshoot')
-    assert.ok(tt, '没有 automation.troubleshoot 卡')
-    assert.equal(tt.source, 'automation')
-    assert.equal(tt.evidence[0].kind, 'run')
-    assert.ok(tt.evidence[0].id.startsWith('job-fail'))
-    assert.ok(tt.why.includes('job-fail') || tt.prompt.includes('job-fail'))
+    const rv = cards.find((c) => c.templateId === 'record.revisit')
+    assert.ok(rv, '没有 record.revisit 卡')
+    assert.equal(rv.source, 'record')
+    assert.equal(rv.evidence[0].kind, 'record')
+    assert.equal(rv.evidence[0].id, 'r-idle', 'evidence 应指向那个会话')
+    assert.equal(rv.evidence[0].label, '周末计划', 'evidence.label 用真实会话标题')
+    assert.ok(rv.prompt.includes('周末计划'))
   })
 
-  check('③ 自动化规则命中（成功的 run → schedule）', () => {
+  check('③ 记录规则命中（有产出 → record.recap，why 带计数）', () => {
     const cards = deriveIdeas(richSources(), { locale: 'zh' })
-    const sc = cards.find((c) => c.templateId === 'automation.schedule')
-    assert.ok(sc, '没有 automation.schedule 卡')
-    assert.ok(sc.evidence[0].id.startsWith('job-ok'))
-  })
-
-  check('③ 审批规则命中（被拒的审批 → rethink）', () => {
-    const cards = deriveIdeas(richSources(), { locale: 'zh' })
-    const r = cards.find((c) => c.templateId === 'approval.rethink')
-    assert.ok(r, '没有 approval.rethink 卡')
-    assert.ok(r.prompt.includes('write'), `prompt 里应带工具名：${r.prompt}`)
-    assert.ok(r.evidence[0].id.startsWith('approval:'))
-  })
-
-  check('③ 知识库规则命中（kb.ask + kb.review，evidence.kind=kb）', () => {
-    const cards = deriveIdeas(richSources(), { locale: 'zh' })
-    const ask = cards.find((c) => c.templateId === 'kb.ask')
-    const review = cards.find((c) => c.templateId === 'kb.review')
-    assert.ok(ask, '没有 kb.ask 卡')
-    assert.ok(review, '没有 kb.review 卡')
-    assert.equal(ask.evidence[0].kind, 'kb')
-    assert.equal(ask.evidence[0].id, 'kb-1')
-    assert.ok(ask.why.includes('7'), `why 里应带文件数：${ask.why}`)
+    const rc = cards.find((c) => c.templateId === 'record.recap')
+    assert.ok(rc, '没有 record.recap 卡')
+    assert.equal(rc.evidence[0].id, 'r-done')
+    assert.ok(rc.why.includes('4'), `why 里应带产物计数：${rc.why}`)
   })
 
   // ── ④ 确定性 ────────────────────────────────────────────────────────────
@@ -255,9 +232,7 @@ try {
       artifacts: [...forward.artifacts].reverse(),
       plugins: [...forward.plugins].reverse(),
       skills: [...forward.skills].reverse(),
-      runs: [...forward.runs].reverse(),
-      approvals: [...forward.approvals].reverse(),
-      knowledgeBases: [...forward.knowledgeBases].reverse(),
+      records: [...forward.records].reverse(),
     }
     assert.deepEqual(ids(deriveIdeas(forward, { locale: 'zh' })), ids(deriveIdeas(reversed, { locale: 'zh' })))
   })
@@ -300,19 +275,19 @@ try {
     assert.ok(IDEA_RULE_IDS.length >= 8, `规则只有 ${IDEA_RULE_IDS.length} 条`)
   })
 
-  check('⑦ 规则表覆盖五类来源（session/artifact/plugin/automation/kb）', () => {
+  check('⑦ 规则表覆盖四类来源（session/artifact/record/plugin）', () => {
     const joined = IDEA_RULE_IDS.join(' ')
     assert.ok(/session\./.test(joined), '缺 session 规则')
     assert.ok(/artifact\./.test(joined), '缺 artifact 规则')
+    assert.ok(/record\./.test(joined), '缺 record 规则')
     assert.ok(/plugin\.|skill\./.test(joined), '缺 plugin 规则')
-    assert.ok(/automation\.|approval\./.test(joined), '缺 automation 规则')
-    assert.ok(/kb\./.test(joined), '缺 kb 规则')
+    assert.ok(!/automation\.|approval\.|kb\./.test(joined), '外部插件来源应已删除')
   })
 
   check('⑦ 每条规则在 richSources 上真的能命中（不是死代码）', () => {
     const cards = deriveIdeas(richSources(), { locale: 'zh' })
     const hits = new Set(cards.map((c) => c.templateId))
-    for (const id of ['session.resume', 'session.organize', 'artifact.finalize', 'artifact.transform', 'plugin.try', 'skill.try', 'automation.troubleshoot', 'automation.schedule', 'approval.rethink', 'kb.ask', 'kb.review']) {
+    for (const id of ['session.resume', 'session.organize', 'artifact.finalize', 'artifact.transform', 'record.revisit', 'record.recap', 'plugin.try', 'skill.try']) {
       assert.ok(hits.has(id), `规则 ${id} 在富素材上没命中`)
     }
   })
@@ -324,9 +299,7 @@ try {
       artifacts: [null, 42, 'x'],
       plugins: [{ slug: 12 }],
       skills: [{}],
-      runs: [{ jobId: 'j', ts: 'x' }],
-      approvals: [{}],
-      knowledgeBases: [{ id: null }],
+      records: [{ id: 'r', sessionId: null, ts: 'x' }],
     }
     const cards = deriveIdeas(junk, { locale: 'zh' })
     assert.equal(cards.length, 3)
@@ -360,28 +333,27 @@ try {
   })
 
   // ── ⑩ emoji 图标：六个 source 全覆盖、都非空、且随来源正确（batch2 §4 C3） ──
-  check('⑩ ICON_BY_SOURCE 覆盖全部 6 个 source（一个不漏）', () => {
-    const expected = ['session', 'artifact', 'plugin', 'automation', 'kb', 'generic']
-    assert.equal(expected.length, 6)
+  check('⑩ ICON_BY_SOURCE 覆盖全部 5 个 source（一个不漏）', () => {
+    const expected = ['session', 'artifact', 'record', 'plugin', 'generic']
+    assert.equal(expected.length, 5)
     for (const s of expected) {
       assert.ok(s in ICON_BY_SOURCE, `缺 ${s} 的 icon`)
       assert.equal(typeof ICON_BY_SOURCE[s], 'string', `${s}.icon 不是字符串`)
       assert.ok(ICON_BY_SOURCE[s].trim().length > 0, `${s}.icon 是空串`)
     }
-    assert.equal(Object.keys(ICON_BY_SOURCE).length, 6, `多配了未知 source: ${Object.keys(ICON_BY_SOURCE).join(',')}`)
+    assert.equal(Object.keys(ICON_BY_SOURCE).length, 5, `多配了未知 source: ${Object.keys(ICON_BY_SOURCE).join(',')}`)
   })
 
-  check('⑩ 六个 icon 两两不同（不是同一个 emoji 凑数）', () => {
+  check('⑩ 五个 icon 两两不同（不是同一个 emoji 凑数）', () => {
     const values = Object.values(ICON_BY_SOURCE)
     assert.equal(new Set(values).size, values.length, `icon 有重复: ${values.join(' ')}`)
   })
 
-  check('⑩ 指定的六个 emoji 一字不差（session 💬 / artifact 📄 / plugin 🧩 / automation ⚙️ / kb 📚 / generic ✨）', () => {
+  check('⑩ 指定的五个 emoji 一字不差（session 💬 / artifact 📄 / record 🕘 / plugin 🧩 / generic ✨）', () => {
     assert.equal(ICON_BY_SOURCE.session, '💬')
     assert.equal(ICON_BY_SOURCE.artifact, '📄')
+    assert.equal(ICON_BY_SOURCE.record, '🕘')
     assert.equal(ICON_BY_SOURCE.plugin, '🧩')
-    assert.equal(ICON_BY_SOURCE.automation, '⚙️')
-    assert.equal(ICON_BY_SOURCE.kb, '📚')
     assert.equal(ICON_BY_SOURCE.generic, '✨')
   })
 
@@ -392,7 +364,7 @@ try {
       assert.ok(got.length > 0, `iconForSource(${JSON.stringify(junk)}) 返回空串`)
       assert.equal(got, ICON_BY_SOURCE.generic)
     }
-    assert.equal(iconForSource('kb'), ICON_BY_SOURCE.kb)
+    assert.equal(iconForSource('record'), ICON_BY_SOURCE.record)
   })
 
   check('⑩ 富素材里**每一类**来源真的都有 icon 出现在结果中', () => {
@@ -401,7 +373,7 @@ try {
       assert.equal(c.icon, ICON_BY_SOURCE[c.source], `${c.id} 的 icon 与 source 不匹配: ${c.icon} vs ${ICON_BY_SOURCE[c.source]}`)
     }
     const seen = new Set(cards.map((c) => c.source))
-    assert.ok(seen.size >= 5, `富素材只覆盖了 ${[...seen].join(',')}`)
+    assert.ok(seen.size >= 4, `富素材只覆盖了 ${[...seen].join(',')}`)
   })
 
   check('⑩ 空库 3 条通用起点用 generic 的 ✨', () => {

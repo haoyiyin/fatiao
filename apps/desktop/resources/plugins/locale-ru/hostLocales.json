@@ -427,8 +427,6 @@
     "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "В файле «{name}» {rows} строк вместе с заголовком — больше предела в {limit} строк, файл сохранён как исходный",
     "activity.timeline": "Хронология",
     "activity.empty": "Пока записей нет",
-    "activity.kind.session": "Чат",
-    "activity.kind.automation": "Автоматизация",
     "activity.kind.approval": "Одобрение",
     "activity.approved": "Разрешено",
     "activity.denied": "Отклонено",
@@ -444,6 +442,11 @@
     "ideas.refresh": "换一批",
     "ideas.loadFailed": "灵感读取失败，稍后再试。",
     "proactive.cardLabel": "主动提醒",
-    "proactive.notifTitle": "Fatiao"
+    "proactive.notifTitle": "Fatiao",
+    "activity.kind.usage": "Записи",
+    "activity.usage.artifacts": "Создано материалов: {n}",
+    "activity.usage.browsed": "Просмотр этого чата",
+    "chat.projectNoneHint": "Без папки: агент работает в любом месте рабочей области",
+    "chat.projectPickHint": "Выберите папку как корень этого чата"
   }
 }

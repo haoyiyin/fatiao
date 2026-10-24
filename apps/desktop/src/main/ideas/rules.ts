@@ -6,7 +6,7 @@
  * 改写失败时也直接当卡片用（不会空屏）。
  *
  * 三条产品硬约束（§4 Lane C）：
- *  1. **≥8 条模板规则**，覆盖五类来源（session / artifact / plugin / automation / kb）。
+ *  1. **≥8 条模板规则**，覆盖四类来源（session / artifact / record / plugin）。
  *  2. **空库 → 恰好 3 条通用起点**（对应 Muse 的 onboarding tips）。判断标准是
  *     「一条真实数据规则都没命中」，不是「某一类为空」——所以只要用户有任何一个
  *     真实素材，就不会混进通用起点（空库断言是 `=== 3`）。
@@ -25,18 +25,16 @@
 import type {
   IdeasSources,
   IdeaArtifactSource,
-  IdeaApprovalSource,
-  IdeaKbSource,
   IdeaPluginSource,
-  IdeaRunSource,
+  IdeaRecordSource,
   IdeaSessionSource,
   IdeaSkillSource,
 } from './sources'
 
 // ── 形状（§1 的 IdeaCard + 排序用的内部字段）────────────────────────────────
 
-export type IdeaSource = 'session' | 'artifact' | 'plugin' | 'automation' | 'kb' | 'generic'
-export type IdeaEvidenceKind = 'session' | 'artifact' | 'run' | 'kb' | 'plugin'
+export type IdeaSource = 'session' | 'artifact' | 'record' | 'plugin' | 'generic'
+export type IdeaEvidenceKind = 'session' | 'artifact' | 'record' | 'plugin'
 
 export interface IdeaEvidence {
   kind: IdeaEvidenceKind
@@ -67,9 +65,8 @@ export interface IdeaCard {
 export const ICON_BY_SOURCE: Record<IdeaSource, string> = {
   session: '💬',
   artifact: '📄',
+  record: '🕘',
   plugin: '🧩',
-  automation: '⚙️',
-  kb: '📚',
   generic: '✨',
 }
 
@@ -108,16 +105,12 @@ export const IDEA_RULE_IDS = [
   // artifact
   'artifact.finalize',
   'artifact.transform',
+  // record（「动态」页的记录：最近聊过什么、产出过什么）
+  'record.revisit',
+  'record.recap',
   // plugin（已装插件 + 已启用技能）
   'plugin.try',
   'skill.try',
-  // automation（自动化 run + 审批）
-  'automation.troubleshoot',
-  'automation.schedule',
-  'approval.rethink',
-  // kb
-  'kb.ask',
-  'kb.review',
   // 空库兜底（不算「真实数据规则」，由 §4 单独规定恰好 3 条）
   'generic.starter',
 ] as const
@@ -126,10 +119,9 @@ export const IDEA_RULE_IDS = [
 const PRIORITY: Record<IdeaSource, number> = {
   session: 0,
   artifact: 1,
-  plugin: 2,
-  automation: 3,
-  kb: 4,
-  generic: 5,
+  record: 2,
+  plugin: 3,
+  generic: 4,
 }
 
 // ── 文案表（zh/en；见文件头注释） ───────────────────────────────────────────
@@ -176,37 +168,18 @@ const COPY: CopyTable = {
     zh: '用技能 {slug} 帮我完成一件具体的小事，做完说明你用了它的哪些步骤。',
     en: 'Use skill {slug} to complete one concrete small task, then explain which of its steps you used.',
   },
-  // automation / approval
-  'automation.troubleshoot.title': { zh: '查一下「{job}」为什么失败', en: 'Find out why "{job}" failed' },
-  'automation.troubleshoot.why': { zh: '最近一次自动化在 {date} 失败了', en: 'The latest automation run failed on {date}' },
-  'automation.troubleshoot.prompt': {
-    zh: '自动化任务 {job} 最近一次运行失败了（{detail}）。帮我定位原因，给出改法，然后按改法重跑一次。',
-    en: 'Automation job {job} failed on its latest run ({detail}). Find the cause, propose a fix, then re-run it that way.',
+  // record（「动态」页的记录）
+  'record.revisit.title': { zh: '回到「{title}」接着聊', en: 'Return to "{title}"' },
+  'record.revisit.why': { zh: '你 {date} 在这里聊过', en: 'You were here on {date}' },
+  'record.revisit.prompt': {
+    zh: '我们 {date} 聊过「{title}」，现在接着说：先把上次的结论复述一遍，再给我下一步。',
+    en: 'We talked about "{title}" on {date}. Pick it up: restate the conclusions first, then give me the next step.',
   },
-  'automation.schedule.title': { zh: '把「{job}」变成定时任务', en: 'Turn "{job}" into a scheduled job' },
-  'automation.schedule.why': { zh: '它在 {date} 跑成功过', en: 'It ran successfully on {date}' },
-  'automation.schedule.prompt': {
-    zh: '自动化任务 {job} 上次跑成功了。帮我把它改成每天定时运行，并告诉我它在什么时间跑最合适。',
-    en: 'Automation job {job} succeeded last time. Turn it into a daily scheduled run and tell me what time of day fits best.',
-  },
-  'approval.rethink.title': { zh: '换个做法，别再用「{tool}」', en: 'Do it another way, without "{tool}"' },
-  'approval.rethink.why': { zh: '你在 {date} 拒绝过这个工具', en: 'You denied this tool on {date}' },
-  'approval.rethink.prompt': {
-    zh: '上次用 {tool} 被我拒了。这次换成不需要它的做法，做完告诉我你避开了哪些风险。',
-    en: 'I denied {tool} last time. Do it another way that does not need it, and tell me which risks you avoided.',
-  },
-  // kb
-  'kb.ask.title': { zh: '问「{name}」一个问题', en: 'Ask "{name}" a question' },
-  'kb.ask.why': { zh: '知识库「{name}」里有 {files} 份资料', en: 'Knowledge base "{name}" holds {files} files' },
-  'kb.ask.prompt': {
-    zh: '在我的知识库「{name}」里查一下最常见的三个问题，并给出带出处的答案。',
-    en: 'Search my knowledge base "{name}" for the three most common questions and answer them with sources.',
-  },
-  'kb.review.title': { zh: '让「{name}」出一份综述', en: 'Have "{name}" write a review' },
-  'kb.review.why': { zh: '这个知识库已经收了 {files} 份文件', en: 'This knowledge base already holds {files} files' },
-  'kb.review.prompt': {
-    zh: '通读知识库「{name}」，写一份两页以内的综述：主要结论、彼此矛盾的地方、还缺什么材料。',
-    en: 'Read knowledge base "{name}" and write a review of at most two pages: main findings, contradictions, and what material is missing.',
+  'record.recap.title': { zh: '把「{title}」的经过写成小结', en: 'Write up what happened in "{title}"' },
+  'record.recap.why': { zh: '这个会话产出了 {count} 份东西', en: 'This chat produced {count} deliverable(s)' },
+  'record.recap.prompt': {
+    zh: '把我们关于「{title}」的经过写成一份小结：做了什么、结论是什么、还差什么，存成产物。',
+    en: 'Summarize what we did about "{title}": what got done, what the conclusion was, what is still missing. Save it as an artifact.',
   },
   // generic onboarding starters（空库，固定 3 条）
   'generic.starter.1.title': { zh: '让它把一堆文件批量处理成表格', en: 'Batch-process files into a sheet' },
@@ -353,8 +326,9 @@ function skillEvidence(s: IdeaSkillSource): IdeaEvidence {
   return { kind: 'plugin', id: `skill:${s.slug}`, label: text(s.name) || s.slug }
 }
 
-function kbEvidence(k: IdeaKbSource): IdeaEvidence {
-  return { kind: 'kb', id: k.id, label: text(k.name) || k.id }
+function recordEvidence(r: IdeaRecordSource): IdeaEvidence {
+  // 记录指的就是那个会话（渲染端只对 session/artifact 出跳转，记录按会话跳）。
+  return { kind: 'record', id: r.sessionId, label: text(r.sessionTitle) || r.sessionId }
 }
 
 /** 会话题材的两条规则。 */
@@ -480,105 +454,47 @@ function pluginRules(ctx: RuleCtx): RawIdea[] {
   return out
 }
 
-/** 自动化（run + 审批）的三条规则。 */
-function automationRules(ctx: RuleCtx): RawIdea[] {
+/**
+ * 「动态」页记录的两条规则（用户口径：灵感来源里要有动态页的记录类目）。
+ *
+ * 记录 = 会话 + 产物计数的复盘视图（`activity/usage.ts`）。这里只挑两种最值得
+ * 提醒的：最近聊过但没产出的（回去继续），产出过东西的（写小结）。
+ */
+function recordRules(ctx: RuleCtx): RawIdea[] {
   const out: RawIdea[] = []
+  const records = [...ctx.sources.records].sort((a, b) => b.ts - a.ts || cmpStr(a.id, b.id))
+  const sessionIds = new Set(ctx.sources.sessions.map((s) => s.id))
 
-  // 规则 7：最近失败的 run → 排障。
-  const failed = newestBy(
-    ctx.sources.runs.filter((r) => r.status !== 'ok'),
-    (r) => r.ts,
-    (r) => `${r.jobId}@${r.ts}`,
-  )
-  if (failed) {
+  // 规则 7：最近聊过、但什么都没产出 ⇒ 回去接着做。
+  const idle = records.find((r) => r.artifactCount === 0 && !sessionIds.has(r.sessionId))
+  if (idle && text(idle.sessionTitle).length > 0) {
     out.push(
       card(ctx, {
-        templateId: 'automation.troubleshoot',
-        source: 'automation',
-        key: `${failed.jobId}@${failed.ts}`,
+        templateId: 'record.revisit',
+        source: 'record',
+        key: idle.id,
+        vars: { title: text(idle.sessionTitle), date: localDateStamp(idle.ts) },
+        evidence: [recordEvidence(idle)],
+        sortTs: idle.ts,
+      }),
+    )
+  }
+
+  // 规则 8：产出过东西的会话 ⇒ 把经过写成小结。
+  const productive = records.find((r) => r.artifactCount > 0 && text(r.sessionTitle).length > 0)
+  if (productive) {
+    out.push(
+      card(ctx, {
+        templateId: 'record.recap',
+        source: 'record',
+        key: productive.id,
         vars: {
-          job: failed.jobId,
-          date: localDateStamp(failed.ts),
-          detail: text(failed.message) || text(failed.tool) || failed.status,
+          title: text(productive.sessionTitle),
+          count: String(productive.artifactCount),
+          date: localDateStamp(productive.ts),
         },
-        evidence: [{ kind: 'run', id: `${failed.jobId}@${failed.ts}`, label: text(failed.tool) || failed.jobId }],
-        sortTs: failed.ts,
-      }),
-    )
-  }
-
-  // 规则 8：最近成功的 run → 变成定时任务。
-  const ok = newestBy(
-    ctx.sources.runs.filter((r) => r.status === 'ok'),
-    (r) => r.ts,
-    (r) => `${r.jobId}@${r.ts}`,
-  )
-  if (ok && ok !== failed) {
-    out.push(
-      card(ctx, {
-        templateId: 'automation.schedule',
-        source: 'automation',
-        key: `${ok.jobId}@${ok.ts}`,
-        vars: { job: ok.jobId, date: localDateStamp(ok.ts) },
-        evidence: [{ kind: 'run', id: `${ok.jobId}@${ok.ts}`, label: text(ok.tool) || ok.jobId }],
-        sortTs: ok.ts,
-      }),
-    )
-  }
-
-  // 规则 9：被拒过的审批 → 换个做法（审批没有 runId，evidence 用 run 这一类，
-  // id 带 `approval:` 前缀，和真 run id 区分得开）。
-  const denied = newestBy(
-    ctx.sources.approvals.filter((a) => !a.allow),
-    (a) => a.ts,
-    (a) => `${a.toolName}@${a.ts}`,
-  )
-  if (denied) {
-    out.push(
-      card(ctx, {
-        templateId: 'approval.rethink',
-        source: 'automation',
-        key: `${denied.toolName}@${denied.ts}`,
-        vars: { tool: denied.toolName, date: localDateStamp(denied.ts) },
-        evidence: [
-          { kind: 'run', id: `approval:${denied.ts}:${denied.toolName}`, label: denied.toolName },
-        ],
-        sortTs: denied.ts,
-      }),
-    )
-  }
-  return out
-}
-
-/** 知识库的两条规则。 */
-function kbRules(ctx: RuleCtx): RawIdea[] {
-  const out: RawIdea[] = []
-  const kbs = [...ctx.sources.knowledgeBases].sort((a, b) => cmpStr(a.id, b.id))
-  const first = kbs[0]
-  if (first) {
-    out.push(
-      card(ctx, {
-        templateId: 'kb.ask',
-        source: 'kb',
-        key: first.id,
-        vars: { name: text(first.name) || first.id, files: first.fileCount },
-        evidence: [kbEvidence(first)],
-        sortTs: 0,
-      }),
-    )
-  }
-  // 规则 11：有文件的知识库 → 出一份综述。选题与上面不同，所以同一个库也可以再出
-  // 一条（id 前缀是模板 id，两张卡不会撞）。
-  const stocked = kbs.find((k) => k.fileCount > 0)
-  if (stocked) {
-    out.push(
-      card(ctx, {
-        templateId: 'kb.review',
-        source: 'kb',
-        key: stocked.id,
-        vars: { name: text(stocked.name) || stocked.id, files: stocked.fileCount },
-        evidence: [kbEvidence(stocked)],
-        sortTs: 0,
+        evidence: [recordEvidence(productive)],
+        sortTs: productive.ts,
       }),
     )
   }
@@ -672,37 +588,22 @@ function normalizeSources(input: unknown): IdeasSources {
     if (d) row.description = d
     skills.push(row)
   }
-  const runs: IdeaRunSource[] = []
-  for (const r of list(box['runs'])) {
-    const jobId = s(r['jobId'])
-    const ts = n(r['ts'])
-    if (!jobId || !(ts > 0)) continue
-    const row: IdeaRunSource = { jobId, ts, status: s(r['status']) || 'fail' }
-    const tool = opt(r['tool'])
-    if (tool) row.tool = tool
-    const sid = opt(r['sessionId'])
-    if (sid) row.sessionId = sid
-    const msg = opt(r['message'])
-    if (msg) row.message = msg
-    runs.push(row)
-  }
-  const approvals: IdeaApprovalSource[] = []
-  for (const r of list(box['approvals'])) {
-    const toolName = s(r['toolName'])
-    const ts = n(r['ts'])
-    if (!toolName || !(ts > 0)) continue
-    const row: IdeaApprovalSource = { ts, toolName, allow: r['allow'] === true, source: s(r['source']) }
-    const sid = opt(r['sessionId'])
-    if (sid) row.sessionId = sid
-    approvals.push(row)
-  }
-  const knowledgeBases: IdeaKbSource[] = []
-  for (const r of list(box['knowledgeBases'])) {
+  const records: IdeaRecordSource[] = []
+  for (const r of list(box['records'])) {
     const id = s(r['id'])
-    if (!id) continue
-    knowledgeBases.push({ id, name: s(r['name']) || id, fileCount: n(r['fileCount']) })
+    const sessionId = s(r['sessionId'])
+    const ts = n(r['ts'])
+    if (!id || !sessionId || !(ts > 0)) continue
+    records.push({
+      id,
+      sessionId,
+      sessionTitle: s(r['sessionTitle']),
+      kind: s(r['kind']) || 'chat',
+      ts,
+      artifactCount: n(r['artifactCount']),
+    })
   }
-  return { sessions, artifacts, plugins, skills, runs, approvals, knowledgeBases }
+  return { sessions, artifacts, plugins, skills, records }
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -722,9 +623,8 @@ export function deriveIdeas(sources: IdeasSources, opts: DeriveIdeasOptions = {}
   const all: RawIdea[] = [
     ...sessionRules(ctx),
     ...artifactRules(ctx),
+    ...recordRules(ctx),
     ...pluginRules(ctx),
-    ...automationRules(ctx),
-    ...kbRules(ctx),
   ]
 
   // 归一化闸：prompt / evidence 空的卡一律丢掉（宁可少一条，不许出空卡）。

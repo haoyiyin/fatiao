@@ -1,29 +1,23 @@
 /**
  * sources.ts — #169 灵感页的素材采集（只读、绝不抛）。
  *
- * 灵感卡不是凭空造的：每一条都要能指向一个真实的「东西」（会话 / 产物 /
- * 插件技能 / 自动化 run / 审批 / 知识库）。本模块只做一件事 —— 把这些**既有**
- * SoR（source of truth）摊平成 rules.ts 能吃的普通对象，一个字段都不写回。
+ * 灵感卡不是凭空造的：每一条都要能指向一个真实的「东西」。素材只有三类，
+ * 全部是宿主的**第一方**数据：
+ *
+ *  1. 会话（session/store.ts#listIndexEntries）
+ *  2. 产物（artifact/store.ts#listArtifactMeta）
+ *  3. 「动态」页的记录（activity/usage.ts#buildUsageRows —— 会话 + 产物计数的
+ *     复盘视图，用户口径：「新增动态页面下的记录类目的内容」）
+ *
+ * 知识库 / 审批 / 自动化**故意不读**：它们的数据由外部插件写（knowledge 包的
+ * index.json、automation 的 pluginJobs.json、审批的 logs/approvals.jsonl），
+ * 插件没装或没开时这些文件不该参与灵感生成。
  *
  * 硬约束（§0 规则 4/5）：
  *  1. **只读**：不写任何文件、不改任何 store、不注册 IPC。
  *  2. **绝不抛**：任何一路取不到（dataRoot 没初始化、文件不在、坏 JSON、目录
  *     权限）都退化成空数组 —— 灵感页宁可少一条建议，也不能白屏。
  *  3. **不 import electron**：纯 node，selfcheck / 单测能在普通 node 里跑。
- *
- * 每一路的出处（都是既有模块，本 lane 一行不改）：
- *  - session/store.ts#listIndexEntries（会话索引；`title` 可能缺 → 空串）
- *  - artifact/store.ts#listArtifactMeta（产物元数据；无内容、只有 head）
- *  - pluginsStore.ts#listPlugins（已装插件；`enabled` 由 disabled.json 决定）
- *  - skillsStore.ts#listSkills（已装技能；`enabled` 同上）
- *  - activity/automationRuns.ts#readAutomationRuns（`<dataRoot>/pluginJobs.json`）
- *  - activity/approvals.ts#readRecentApprovals（`<dataRoot>/logs/approvals.jsonl`）
- *  - 知识库：`<dataRoot>/knowledge/index.json`（knowledge 包 store 的 SoR，
- *    形状 `{version, kbs:[{id,name,createdAt,files}]}`，见
- *    resources/plugins/knowledge/kb-node/store/index.mjs:90-117 与 types.mjs:158-168）。
- *    这里刻意**不**走 hostBridge 的 `knowledge:list` 通道：knowledgeShell.ts 只导出
- *    `registerKnowledgeIpc`（且 import electron），纯模块不能引它；而 index.json
- *    本来就是那份列表的正本，只读它等于读同一个 SoR。
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -31,8 +25,7 @@ import { listIndexEntries } from '../session/store'
 import { listArtifactMeta } from '../artifact/store'
 import { listPlugins } from '../pluginsStore'
 import { listSkills } from '../skillsStore'
-import { readAutomationRuns } from '../activity/automationRuns'
-import { readRecentApprovals } from '../activity/approvals'
+import { buildUsageRows } from '../activity/usage'
 
 // ── 输出形状（全部是「已经在磁盘上的事实」，没有一个派生猜测） ──────────────
 
@@ -72,27 +65,15 @@ export interface IdeaSkillSource {
   description?: string
 }
 
-export interface IdeaRunSource {
-  jobId: string
-  ts: number
-  status: string
-  tool?: string
-  sessionId?: string
-  message?: string
-}
-
-export interface IdeaApprovalSource {
-  ts: number
-  toolName: string
-  allow: boolean
-  source: string
-  sessionId?: string
-}
-
-export interface IdeaKbSource {
+/** 「动态」页的一条记录（usage.ts#UsageRow 的只读投影）。 */
+export interface IdeaRecordSource {
   id: string
-  name: string
-  fileCount: number
+  sessionId: string
+  sessionTitle: string
+  /** 'chat' = 只是聊过；'artifact' = 这个会话产出过东西。 */
+  kind: string
+  ts: number
+  artifactCount: number
 }
 
 /** rules.ts 的唯一入参。任何一路为空都合法（空数组 = 这一路没有素材）。 */
@@ -101,9 +82,7 @@ export interface IdeasSources {
   artifacts: IdeaArtifactSource[]
   plugins: IdeaPluginSource[]
   skills: IdeaSkillSource[]
-  runs: IdeaRunSource[]
-  approvals: IdeaApprovalSource[]
-  knowledgeBases: IdeaKbSource[]
+  records: IdeaRecordSource[]
 }
 
 /** 每一路最多读多少条（再多的素材也会在 rules 里被裁到个位数）。 */
@@ -116,10 +95,8 @@ export interface IdeaSourceDeps {
   listArtifactMeta: () => unknown
   listPlugins: (dataRoot: string) => unknown
   listSkills: (dataRoot: string) => unknown
-  readAutomationRuns: (dataRoot: string, limit: number) => unknown
-  readRecentApprovals: (dataRoot: string, limit: number) => unknown
-  /** 知识库列表（读 index.json，返回 {kbs:[{id,name,files}]} 形状）。 */
-  readKnowledgeIndex: (dataRoot: string) => unknown
+  /** 「动态」记录（usage.ts#buildUsageRows 的形状）。 */
+  buildUsageRows: (dataRoot: string, limit: number) => unknown
 }
 
 const DEFAULT_DEPS: IdeaSourceDeps = {
@@ -127,9 +104,7 @@ const DEFAULT_DEPS: IdeaSourceDeps = {
   listArtifactMeta: () => listArtifactMeta(),
   listPlugins: (dataRoot) => listPlugins(dataRoot),
   listSkills: (dataRoot) => listSkills(dataRoot),
-  readAutomationRuns: (dataRoot, limit) => readAutomationRuns(dataRoot, limit),
-  readRecentApprovals: (dataRoot, limit) => readRecentApprovals(dataRoot, limit),
-  readKnowledgeIndex: (dataRoot) => readKnowledgeIndexFile(dataRoot),
+  buildUsageRows: (dataRoot, limit) => buildUsageRows(dataRoot, limit),
 }
 
 // ── 小工具（全部防御式：类型不对就当没有） ────────────────────────────────
@@ -241,64 +216,23 @@ function toSkills(raw: Record<string, unknown>[]): IdeaSkillSource[] {
   return out
 }
 
-function toRuns(raw: Record<string, unknown>[]): IdeaRunSource[] {
-  const out: IdeaRunSource[] = []
-  for (const r of raw) {
-    const jobId = str(r.jobId)
-    const ts = num(r.ts)
-    if (!jobId || !(ts > 0)) continue
-    const row: IdeaRunSource = { jobId, ts, status: str(r.status) || 'fail' }
-    const tool = optStr(r.tool)
-    if (tool) row.tool = tool
-    const sid = optStr(r.sessionId)
-    if (sid) row.sessionId = sid
-    const msg = optStr(r.message)
-    if (msg) row.message = msg
-    out.push(row)
-  }
-  return out
-}
-
-function toApprovals(raw: Record<string, unknown>[]): IdeaApprovalSource[] {
-  const out: IdeaApprovalSource[] = []
-  for (const r of raw) {
-    const toolName = str(r.toolName)
-    const ts = num(r.ts)
-    if (!toolName || !(ts > 0)) continue
-    const row: IdeaApprovalSource = { ts, toolName, allow: r.allow === true, source: str(r.source) }
-    const sid = optStr(r.sessionId)
-    if (sid) row.sessionId = sid
-    out.push(row)
-  }
-  return out
-}
-
-function toKbs(raw: Record<string, unknown>[]): IdeaKbSource[] {
-  const out: IdeaKbSource[] = []
+function toRecords(raw: Record<string, unknown>[]): IdeaRecordSource[] {
+  const out: IdeaRecordSource[] = []
   for (const r of raw) {
     const id = str(r.id)
-    if (!id) continue
-    out.push({ id, name: str(r.name) || id, fileCount: Array.isArray(r.files) ? r.files.length : 0 })
+    const sessionId = str(r.sessionId)
+    const ts = num(r.ts)
+    if (!id || !sessionId || !(ts > 0)) continue
+    out.push({
+      id,
+      sessionId,
+      sessionTitle: str(r.sessionTitle),
+      kind: str(r.kind) || 'chat',
+      ts,
+      artifactCount: num(r.artifactCount),
+    })
   }
   return out
-}
-
-/**
- * `<dataRoot>/knowledge/index.json` → `{kbs:[…]}`。缺文件 / 坏 JSON / 顶层形状不对
- * ⇒ 空数组（和 knowledge 包自己的 `loadIndex()` 同一套容错）。
- *
- * 只读：本函数绝不 rename 坏文件（包那边会 `.bak` 归档，那是它的 SoR，不归我们）。
- */
-export function readKnowledgeIndexFile(dataRoot: string): { kbs: Record<string, unknown>[] } {
-  try {
-    const fp = join(dataRoot, 'knowledge', 'index.json')
-    if (!existsSync(fp)) return { kbs: [] }
-    const raw = JSON.parse(readFileSync(fp, 'utf8')) as unknown
-    if (!isObj(raw) || !Array.isArray(raw.kbs)) return { kbs: [] }
-    return { kbs: rows(raw.kbs) }
-  } catch {
-    return { kbs: [] }
-  }
 }
 
 // ── 入口 ──────────────────────────────────────────────────────────────────
@@ -346,9 +280,7 @@ export function collectIdeaSources(
 
   const plugins = root ? toPlugins(safeRows(() => d.listPlugins(root))) : []
   const skills = root ? toSkills(safeRows(() => d.listSkills(root))) : []
-  const runs = root ? toRuns(safeRows(() => d.readAutomationRuns(root, SOURCE_ROW_LIMIT))) : []
-  const approvals = root ? toApprovals(safeRows(() => d.readRecentApprovals(root, SOURCE_ROW_LIMIT))) : []
-  const kbIndex = root ? safeKnowledge(d, root) : []
+  const records = root ? toRecords(safeRows(() => d.buildUsageRows(root, SOURCE_ROW_LIMIT))) : []
 
   // 每一路都裁到上限：rules 只吃最近的那几条，读再多也没用。
   return {
@@ -356,23 +288,11 @@ export function collectIdeaSources(
     artifacts: artifacts.slice(0, SOURCE_ROW_LIMIT),
     plugins: plugins.slice(0, SOURCE_ROW_LIMIT),
     skills: skills.slice(0, SOURCE_ROW_LIMIT),
-    runs: runs.slice(0, SOURCE_ROW_LIMIT),
-    approvals: approvals.slice(0, SOURCE_ROW_LIMIT),
-    knowledgeBases: kbIndex.slice(0, SOURCE_ROW_LIMIT),
-  }
-}
-
-function safeKnowledge(d: IdeaSourceDeps, root: string): IdeaKbSource[] {
-  try {
-    const raw = d.readKnowledgeIndex(root)
-    if (!isObj(raw)) return []
-    return toKbs(rows(raw.kbs))
-  } catch {
-    return []
+    records: records.slice(0, SOURCE_ROW_LIMIT),
   }
 }
 
 /** 空素材（selfcheck / 兜底用）。 */
 export function emptyIdeaSources(): IdeasSources {
-  return { sessions: [], artifacts: [], plugins: [], skills: [], runs: [], approvals: [], knowledgeBases: [] }
+  return { sessions: [], artifacts: [], plugins: [], skills: [], records: [] }
 }

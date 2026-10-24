@@ -427,8 +427,6 @@
     "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "“{name}” có {rows} dòng kể cả dòng tiêu đề, vượt giới hạn {limit} dòng — đã giữ nguyên tệp gốc",
     "activity.timeline": "Dòng thời gian",
     "activity.empty": "Chưa có gì ở đây",
-    "activity.kind.session": "Trò chuyện",
-    "activity.kind.automation": "Tự động hóa",
     "activity.kind.approval": "Phê duyệt",
     "activity.approved": "Được phép",
     "activity.denied": "Từ chối",
@@ -444,6 +442,11 @@
     "ideas.refresh": "换一批",
     "ideas.loadFailed": "灵感读取失败，稍后再试。",
     "proactive.cardLabel": "主动提醒",
-    "proactive.notifTitle": "Fatiao"
+    "proactive.notifTitle": "Fatiao",
+    "activity.kind.usage": "Bản ghi",
+    "activity.usage.artifacts": "Đã tạo {n} sản phẩm",
+    "activity.usage.browsed": "Đã xem cuộc trò chuyện này",
+    "chat.projectNoneHint": "Không có thư mục: agent làm việc ở bất kỳ đâu trong không gian của bạn",
+    "chat.projectPickHint": "Chọn một thư mục làm gốc cho cuộc trò chuyện này"
   }
 }

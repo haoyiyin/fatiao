@@ -427,8 +427,6 @@
     "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "「{name}」は見出しを含めて {rows} 行あり、上限 {limit} 行を超えています — 元のファイルのまま保持しました",
     "activity.timeline": "タイムライン",
     "activity.empty": "まだ記録がありません",
-    "activity.kind.session": "チャット",
-    "activity.kind.automation": "自動化",
     "activity.kind.approval": "承認",
     "activity.approved": "許可",
     "activity.denied": "拒否",
@@ -444,6 +442,11 @@
     "ideas.refresh": "换一批",
     "ideas.loadFailed": "灵感读取失败，稍后再试。",
     "proactive.cardLabel": "主动提醒",
-    "proactive.notifTitle": "Fatiao"
+    "proactive.notifTitle": "Fatiao",
+    "activity.kind.usage": "記録",
+    "activity.usage.artifacts": "成果物を{n}件作成",
+    "activity.usage.browsed": "この会話を閲覧",
+    "chat.projectNoneHint": "フォルダ未指定：エージェントはワークスペース内のどこでも読み書きします",
+    "chat.projectPickHint": "この会話のルートにするフォルダを選択"
   }
 }

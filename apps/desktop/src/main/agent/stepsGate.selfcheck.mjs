@@ -74,9 +74,11 @@ async function run_() {
   check(freeInstance.steps[0]?.value === 'free-ok', 'plugin instance free step returns value')
 
   // ── unbridged tool → hard deny ──
+  // Policy no longer keeps a stage allowlist: a tool that is not registered
+  // simply cannot resolve, which is the same fail-closed outcome (never runs).
   const roGated = await run('g', { steps: [{ name: 'unknown.unbridged', args: {} }] })
   check(roGated.ok === false, 'unbridged tool denied')
-  check(roGated.message === FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO, 'unbridged tool returns deny message')
+  check(/Unknown tool|denied/i.test(roGated.message ?? ''), 'unbridged tool returns deny message')
   check(roGated.steps[0]?.ok === false, 'unbridged tool step marked failed')
 
   // ── free Stage-1 step → runs ──

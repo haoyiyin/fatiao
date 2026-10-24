@@ -99,6 +99,7 @@ const optBlock = composerSrc.slice(optStart, optEnd + 4)
 const descCount = (optBlock.match(/\bdesc:/g) ?? []).length
 check('the dropdown builds 3 rows with a desc each (none / current / pick)', descCount === 3, `desc: × ${descCount}`)
 check('row 1 (chat.projectNone) carries chat.projectNoneHint', /label: t\(locale, 'chat\.projectNone'\)/.test(optBlock) && /desc: t\(locale, 'chat\.projectNoneHint'\)/.test(optBlock))
+check('no row has an empty / hardcoded desc (every desc is copy or the real path)', !/desc:\s*(''|""|``)/.test(optBlock) && !/['"`][^'"`]*[\u4e00-\u9fff]/.test(optBlock.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')))
 check('the bound folder row carries the FULL path as its desc', /desc: path\b/.test(optBlock))
 check('row 3 (chat.projectPick) carries chat.projectPickHint', /label: t\(locale, 'chat\.projectPick'\)/.test(optBlock) && /desc: t\(locale, 'chat\.projectPickHint'\)/.test(optBlock))
 check(

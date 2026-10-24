@@ -427,8 +427,6 @@
     "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "「{name}」有 {rows} 列（含表頭），超過上限 {limit} 列，已按原檔案保留",
     "activity.timeline": "動態",
     "activity.empty": "還沒有記錄",
-    "activity.kind.session": "會話",
-    "activity.kind.automation": "自動化",
     "activity.kind.approval": "審批",
     "activity.approved": "允許",
     "activity.denied": "拒絕",
@@ -444,6 +442,11 @@
     "ideas.refresh": "换一批",
     "ideas.loadFailed": "灵感读取失败，稍后再试。",
     "proactive.cardLabel": "主动提醒",
-    "proactive.notifTitle": "Fatiao"
+    "proactive.notifTitle": "Fatiao",
+    "activity.kind.usage": "記錄",
+    "activity.usage.artifacts": "做了 {n} 份產物",
+    "activity.usage.browsed": "瀏覽過這個對話",
+    "chat.projectNoneHint": "不綁定目錄：Agent 在你給的工作區裡自由讀寫",
+    "chat.projectPickHint": "選一個資料夾作為這個對話的根目錄"
   }
 }

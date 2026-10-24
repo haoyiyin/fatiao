@@ -68,18 +68,25 @@ export default { ipcMain, dialog, BrowserWindow }
 )
 
 // `@fatiao/shared` 是 workspace 包（activity/usage.ts → artifact/store.ts →
-// artifact/schema.ts → officeModel.ts 这条链会拉进来），普通 node 解析不到。
+// artifact/schema.ts → officeModel.ts 这条链会拉进来），普通 node 解析不到包名；
+// 而且它**自己**的源码也用无扩展名相对 import（`./paths`），所以下面的 .ts 补全
+// 规则须同时覆盖 packages/shared/src —— 只覆盖 apps/desktop 的话，plain node 跑法
+// 会在 shared 那层 ERR_MODULE_NOT_FOUND（tsx 跑法能吃下，两种跑法必须都绿）。
 const SHARED_INDEX = new URL('../../../../packages/shared/src/index.ts', import.meta.url).href
+
+/** 需要补 .ts 的两片源码（node_modules 里的包必须原样解析，不能补）。 */
+const REWRITE_ROOTS = ['/apps/desktop/', '/packages/shared/src/']
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === 'electron') return nextResolve(pathToFileURL(ELECTRON_STUB).href, context)
     if (specifier === '@fatiao/shared') return { url: SHARED_INDEX, shortCircuit: true }
+    const parent = context.parentURL ?? ''
     if (
       (specifier.startsWith('./') || specifier.startsWith('../')) &&
       !/\.(ts|mts|mjs|cjs|js|json)$/.test(specifier) &&
-      !context.parentURL?.includes('/node_modules/') &&
-      context.parentURL?.includes('/apps/desktop/')
+      !parent.includes('/node_modules/') &&
+      REWRITE_ROOTS.some((root) => parent.includes(root))
     ) {
       return nextResolve(specifier + '.ts', context)
     }

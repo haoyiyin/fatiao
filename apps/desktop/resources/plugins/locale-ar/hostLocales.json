@@ -427,8 +427,6 @@
     "chat.warn.E_UPLOAD_WARN_CSV_ROWS": "يحتوي «{name}» على {rows} صفًا مع صف العنوان، وهو يتجاوز حد {limit} صفًا — تم الاحتفاظ بالملف الأصلي",
     "activity.timeline": "الخط الزمني",
     "activity.empty": "لا يوجد شيء بعد",
-    "activity.kind.session": "محادثة",
-    "activity.kind.automation": "أتمتة",
     "activity.kind.approval": "موافقة",
     "activity.approved": "مسموح",
     "activity.denied": "مرفوض",
@@ -444,6 +442,11 @@
     "ideas.refresh": "换一批",
     "ideas.loadFailed": "灵感读取失败，稍后再试。",
     "proactive.cardLabel": "主动提醒",
-    "proactive.notifTitle": "Fatiao"
+    "proactive.notifTitle": "Fatiao",
+    "activity.kind.usage": "السجلات",
+    "activity.usage.artifacts": "أنتج {n} مخرجات",
+    "activity.usage.browsed": "تصفّح هذه المحادثة",
+    "chat.projectNoneHint": "بدون مجلد: يعمل الوكيل في أي مكان بمساحة عملك",
+    "chat.projectPickHint": "اختر مجلدًا ليكون جذر هذه المحادثة"
   }
 }

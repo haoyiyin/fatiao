@@ -16,8 +16,8 @@
  *   ③ 真会话索引 + 真产物索引 ⇒ sessions/artifacts 被读出来，且 session.artifactCount
  *      是按 sessionId 真统计出来的。
  *   ④ 真插件目录 + 真技能目录 ⇒ plugins/skills 读出来（enabled 透传）。
- *   ⑤ 真 pluginJobs.json / approvals.jsonl ⇒ runs/approvals 读出来（坏行跳过）。
- *   ⑥ 真 knowledge/index.json ⇒ knowledgeBases 读出来（name/fileCount）。
+ *   ⑤ 「动态」记录（真 activity/usage.ts）⇒ records 读出来（kind/计数/sessionTitle）。
+ *   ⑥ 知识库 / 审批 / 自动化的 SoR 文件都在，也**不进**灵感素材（用户口径）。
  *   ⑦ 坏 JSON / 形状不对 / 目录是文件 ⇒ 那一路空，其它路不受影响，不抛。
  *   ⑧ dataRoot 整个不存在 ⇒ 全空，不抛。
  *   ⑨ 每路上的限 SOURCE_ROW_LIMIT 生效。
@@ -72,7 +72,7 @@ const newRoot = () => {
 }
 
 try {
-  const { collectIdeaSources, emptyIdeaSources, readKnowledgeIndexFile, SOURCE_ROW_LIMIT, readUiLocale } = await import('./sources.ts')
+  const { collectIdeaSources, emptyIdeaSources, SOURCE_ROW_LIMIT, readUiLocale } = await import('./sources.ts')
   const { setSessionsDataRoot } = await import('../session/store.ts')
   const { setArtifactDataRoot } = await import('../artifact/store.ts')
   const { authorPlugin, setPluginEnabled } = await import('../pluginsStore.ts')
@@ -96,25 +96,23 @@ try {
     }
     check('① 空 dataRoot 不抛', threw === null, threw && String(threw))
     check(
-      '① 空 dataRoot ⇒ 七路全空数组',
+      '① 空 dataRoot ⇒ 五路全空数组',
       out &&
         Array.isArray(out.sessions) &&
         out.sessions.length === 0 &&
         out.artifacts.length === 0 &&
         out.plugins.length === 0 &&
         out.skills.length === 0 &&
-        out.runs.length === 0 &&
-        out.approvals.length === 0 &&
-        out.knowledgeBases.length === 0,
+        out.records.length === 0,
       JSON.stringify(out),
     )
-    check('① 七路键都存在（渲染端不用 optional chain 猜）', out && ['sessions', 'artifacts', 'plugins', 'skills', 'runs', 'approvals', 'knowledgeBases'].every((k) => k in out))
+    check('① 五路键都存在（渲染端不用 optional chain 猜）', out && ['sessions', 'artifacts', 'plugins', 'skills', 'records'].every((k) => k in out))
   }
 
   // ── ② dataRoot 空串 ⇒ 不抛 ──────────────────────────────────────────────
   {
     const out = collectIdeaSources('')
-    check('② dataRoot 是空串 ⇒ 不抛，需要磁盘的几路全空', Array.isArray(out.sessions) && out.sessions.length === 0 && out.plugins.length === 0 && out.knowledgeBases.length === 0, JSON.stringify(out))
+    check('② dataRoot 是空串 ⇒ 不抛，需要磁盘的几路全空', Array.isArray(out.sessions) && out.sessions.length === 0 && out.plugins.length === 0 && out.records.length === 0, JSON.stringify(out))
   }
 
   // ── ③ 真会话索引 + 真产物索引 ──────────────────────────────────────────
@@ -203,62 +201,53 @@ try {
     check('④ 技能读出来 2 条，enabled 透传', out.skills.length === 2 && out.skills.find((s) => s.slug === 'pdf')?.enabled === true && out.skills.find((s) => s.slug === 'fatiao-slides')?.enabled === false, JSON.stringify(out.skills))
     check('④ 技能 description 读出来（技能没有就是 undefined，不是空串）', out.skills.find((s) => s.slug === 'pdf')?.description === 'pdf things', JSON.stringify(out.skills))
   }
-
-  // ── ⑤ 真 pluginJobs.json / approvals.jsonl ──────────────────────────────
+  // ── ⑤ 「动态」记录（activity/usage.ts#buildUsageRows 真实现）──────────────
   {
     const root = newRoot()
     useRoot(root)
+    mkdirSync(join(root, 'sessions'), { recursive: true })
     writeFileSync(
-      join(root, 'pluginJobs.json'),
+      join(root, 'sessions', 'index.json'),
       JSON.stringify({
         version: 1,
         items: [
-          { id: 'job-1', runs: [{ at: 1000, status: 'ok', tool: 'bash' }, { at: 2000, status: 'fail', message: 'exit 1', sessionId: 'sess-a' }] },
-          { id: 'job-2', runs: [{ at: 1500, status: 'ok' }] },
+          { sessionId: 'sess-x', relativeDir: '20260101/120000', createdDate: '20260101', folderName: '120000', createdAt: 1000, title: '写周报', firstMessageAt: 4000 },
+          { sessionId: 'sess-y', relativeDir: '20260102/120000', createdDate: '20260102', folderName: '120000', createdAt: 2000, title: '看报表' },
         ],
+        deleted: [],
       }),
       'utf8',
     )
-    mkdirSync(join(root, 'logs'), { recursive: true })
+    mkdirSync(join(root, 'artifacts'), { recursive: true })
     writeFileSync(
-      join(root, 'logs', 'approvals.jsonl'),
-      [
-        JSON.stringify({ ts: 3000, toolName: 'write', allow: false, source: 'ask', reason: 'no' }),
-        'not json',
-        JSON.stringify({ ts: 3500, toolName: 'read', allow: true, source: 'rules', reason: 'ok' }),
-        '',
-      ].join('\n'),
+      join(root, 'artifacts', 'index.json'),
+      JSON.stringify({ version: 1, items: [{ id: 'a1', sessionId: 'sess-y', format: 'doc', title: '报表', status: 'final', updatedAt: 3000, sizeHint: 1 }] }),
       'utf8',
     )
     const out = collectIdeaSources(root)
-    check('⑤ runs 拍平 3 条（跨 job 合并）', out.runs.length === 3, JSON.stringify(out.runs))
-    check('⑤ runs 带 jobId/ts/status，最新在前', out.runs[0].jobId === 'job-1' && out.runs[0].ts === 2000 && out.runs[0].status === 'fail', JSON.stringify(out.runs))
-    check('⑤ runs 的 tool/message/sessionId 有则透传', out.runs[0].tool === undefined && out.runs[0].message === 'exit 1' && out.runs[0].sessionId === 'sess-a', JSON.stringify(out.runs[0]))
-    check('⑤ approvals 坏行被跳过，剩 2 条', out.approvals.length === 2, JSON.stringify(out.approvals))
-    check('⑤ approvals 最新在前且 allow/source 透传', out.approvals[0].ts === 3500 && out.approvals[0].allow === true && out.approvals[1].allow === false, JSON.stringify(out.approvals))
+    check('⑤ 记录读出来 2 条（真 usage.ts）', out.records.length === 2, JSON.stringify(out.records))
+    check('⑤ 记录最新在前（ts 倒序）', out.records[0].ts === 4000 && out.records[1].ts === 2000, JSON.stringify(out.records.map((r) => r.ts)))
+    check('⑤ 记录 kind 按产物推导（无产物=chat，有产物=artifact）', out.records.find((r) => r.sessionId === 'sess-x')?.kind === 'chat' && out.records.find((r) => r.sessionId === 'sess-y')?.kind === 'artifact', JSON.stringify(out.records))
+    check('⑤ 记录带 sessionTitle/artifactCount', out.records[0].sessionTitle === '写周报' && out.records[0].artifactCount === 0 && out.records[1].artifactCount === 1, JSON.stringify(out.records))
   }
 
-  // ── ⑥ 真 knowledge/index.json ────────────────────────────────────────────
+  // ── ⑥ 知识库 / 审批 / 自动化**不再**是灵感来源（用户口径）──────────────
   {
     const root = newRoot()
     useRoot(root)
+    // 把这些外部插件的 SoR 全部造出来，再断言它们一个都不进 IdeasSources。
     mkdirSync(join(root, 'knowledge'), { recursive: true })
-    writeFileSync(
-      join(root, 'knowledge', 'index.json'),
-      JSON.stringify({
-        version: 1,
-        kbs: [
-          { id: 'kb-1', name: '产品资料', createdAt: '2026-01-01T00:00:00.000Z', files: [{ id: 'f1' }, { id: 'f2' }] },
-          { id: 'kb-2', name: '合同', createdAt: '2026-01-02T00:00:00.000Z', files: [] },
-        ],
-      }),
-      'utf8',
-    )
+    writeFileSync(join(root, 'knowledge', 'index.json'), JSON.stringify({ version: 1, kbs: [{ id: 'kb-1', name: '产品资料', files: [{ id: 'f1' }] }] }), 'utf8')
+    mkdirSync(join(root, 'logs'), { recursive: true })
+    writeFileSync(join(root, 'logs', 'approvals.jsonl'), JSON.stringify({ ts: 3000, toolName: 'write', allow: false, source: 'ask' }) + '\n', 'utf8')
+    writeFileSync(join(root, 'pluginJobs.json'), JSON.stringify({ version: 1, items: [{ id: 'job-1', runs: [{ at: 2000, status: 'fail' }] }] }), 'utf8')
+
     const out = collectIdeaSources(root)
-    check('⑥ 知识库读出来 2 条', out.knowledgeBases.length === 2, JSON.stringify(out.knowledgeBases))
-    check('⑥ 知识库 name/fileCount 正确', out.knowledgeBases[0].name === '产品资料' && out.knowledgeBases[0].fileCount === 2 && out.knowledgeBases[1].fileCount === 0, JSON.stringify(out.knowledgeBases))
-    check('⑥ readKnowledgeIndexFile 本身也容错（坏 JSON ⇒ kbs:[]）', readKnowledgeIndexFile(join(root, 'no-such-dir')).kbs.length === 0)
+    check('⑥ IdeasSources 只有五路（没有 runs/approvals/knowledgeBases）', ['runs', 'approvals', 'knowledgeBases'].every((k) => !(k in out)), JSON.stringify(Object.keys(out)))
+    check('⑥ 知识库/审批/自动化文件存在也不进灵感素材', out.records.length === 0 && out.sessions.length === 0, JSON.stringify(out))
   }
+
+
 
   // ── ⑦ 坏 JSON / 形状不对 ⇒ 那一路空，其它不受影响 ─────────────────────────
   {
@@ -268,11 +257,6 @@ try {
     writeFileSync(join(root, 'sessions', 'index.json'), '{"version":1,"items":[{"sessionId":', 'utf8')
     mkdirSync(join(root, 'artifacts'), { recursive: true })
     writeFileSync(join(root, 'artifacts', 'index.json'), 'null', 'utf8')
-    writeFileSync(join(root, 'pluginJobs.json'), '[]', 'utf8') // 顶层是数组 ⇒ 不是 {items:[…]}
-    mkdirSync(join(root, 'logs'), { recursive: true })
-    writeFileSync(join(root, 'logs', 'approvals.jsonl'), '\u0000\u0001binary', 'utf8')
-    mkdirSync(join(root, 'knowledge'), { recursive: true })
-    writeFileSync(join(root, 'knowledge', 'index.json'), '"a string"', 'utf8')
     // 插件目录名不是目录（是个文件）→ listPlugins 得跳过而不是炸。
     mkdirSync(join(root, 'agent', 'plugins'), { recursive: true })
     writeFileSync(join(root, 'agent', 'plugins', 'notadir'), 'x', 'utf8')
@@ -287,7 +271,7 @@ try {
     check('⑦ 全是坏数据也不抛', threw === null, threw && String(threw))
     check(
       '⑦ 坏数据的几路都退化成空数组',
-      out && out.sessions.length === 0 && out.artifacts.length === 0 && out.runs.length === 0 && out.approvals.length === 0 && out.knowledgeBases.length === 0,
+      out && out.sessions.length === 0 && out.artifacts.length === 0 && out.records.length === 0,
       JSON.stringify(out),
     )
     check('⑦ 插件目录里混了个文件 ⇒ 只是读不到插件，不炸', out && Array.isArray(out.plugins))
@@ -305,7 +289,7 @@ try {
       threw = err
     }
     check('⑧ dataRoot 不存在 ⇒ 不抛', threw === null, threw && String(threw))
-    check('⑧ 全空', out && out.sessions.length === 0 && out.plugins.length === 0 && out.knowledgeBases.length === 0, JSON.stringify(out))
+    check('⑧ 全空', out && out.sessions.length === 0 && out.plugins.length === 0 && out.records.length === 0, JSON.stringify(out))
   }
 
   // ── ⑨ 上限 ─────────────────────────────────────────────────────────────
@@ -322,11 +306,9 @@ try {
       title: `标题 ${i}`,
     }))
     writeFileSync(join(root, 'sessions', 'index.json'), JSON.stringify({ version: 1, items, deleted: [] }), 'utf8')
-    mkdirSync(join(root, 'knowledge'), { recursive: true })
-    writeFileSync(join(root, 'knowledge', 'index.json'), JSON.stringify({ version: 1, kbs: Array.from({ length: SOURCE_ROW_LIMIT + 10 }, (_, i) => ({ id: `kb-${i}`, name: `库${i}`, files: [] })) }), 'utf8')
     const out = collectIdeaSources(root)
     check(`⑨ 会话截到 ${SOURCE_ROW_LIMIT} 条`, out.sessions.length === SOURCE_ROW_LIMIT, `sessions=${out.sessions.length}`)
-    check(`⑨ 知识库截到 ${SOURCE_ROW_LIMIT} 条`, out.knowledgeBases.length === SOURCE_ROW_LIMIT, `kbs=${out.knowledgeBases.length}`)
+    check(`⑨ 记录也截到 ${SOURCE_ROW_LIMIT} 条`, out.records.length === SOURCE_ROW_LIMIT, `records=${out.records.length}`)
   }
 
   // ── ⑩ 注入缝：deps 抛 ⇒ 空数组（护栏本身被钉住）────────────────────────
@@ -343,16 +325,14 @@ try {
         listArtifactMeta: boom,
         listPlugins: boom,
         listSkills: boom,
-        readAutomationRuns: boom,
-        readRecentApprovals: boom,
-        readKnowledgeIndex: boom,
+        buildUsageRows: boom,
       })
     } catch (err) {
       threw = err
     }
-    check('⑩ 六路 deps 全抛 ⇒ 不抛', threw === null, threw && String(threw))
+    check('⑩ 五路 deps 全抛 ⇒ 不抛', threw === null, threw && String(threw))
     check(
-      '⑩ 六路 deps 全抛 ⇒ 七路全空（「取不到就空，绝不抛」）',
+      '⑩ 五路 deps 全抛 ⇒ 五路全空（「取不到就空，绝不抛」）',
       out && Object.values(out).every((v) => Array.isArray(v) && v.length === 0),
       JSON.stringify(out),
     )
@@ -360,11 +340,11 @@ try {
 
   // ── 附：其它小件 ────────────────────────────────────────────────────────
   {
-    check('emptyIdeaSources() 七路全空且是独立对象', () => {
+    check('emptyIdeaSources() 五路全空且是独立对象', () => {
       const a = emptyIdeaSources()
       const b = emptyIdeaSources()
       a.sessions.push({ id: 'x', title: 't', updatedAt: 1, artifactCount: 0 })
-      return Object.keys(a).length === 7 && b.sessions.length === 0
+      return Object.keys(a).length === 5 && b.sessions.length === 0
     })
 
     const env = process.env['FATIAO_UI_LOCALE']
