@@ -198,6 +198,17 @@ check('8 LeftSidebar.tsx 真的换成调用它（旧内联 filter/sort 整段搬
   assert.match(src, /import \{ buildSidebarRows \} from '\.\.\/state\/sidebarRows'/, '从 state/sidebarRows import')
 })
 
+check('9 导航顺序：Fatiao → 活动 → 灵感 → 插件 → 技能（灵感紧贴活动下方）', () => {
+  const src = readFileSync(join(here, '../layout/LeftSidebar.tsx'), 'utf8')
+  // 展开态与收起态各有一份导航，顺序必须一致；这里按源码里首次出现的顺序核对。
+  const order = [...src.matchAll(/onMainViewChange\('(activity|ideas|plugins|skills)'\)/g)].map((m) => m[1])
+  assert.ok(order.length >= 4, `导航项太少（${order.length}）`)
+  const first = order.slice(0, 4)
+  assert.deepEqual(first, ['activity', 'ideas', 'plugins', 'skills'], `导航顺序错了：${first.join(' → ')}`)
+  // 两态都要有灵感项：收起态是 title+aria-label（同一处两个引用），展开态是 <Text>。
+  assert.equal((src.match(/'nav\.ideas'/g) || []).length, 3, 'nav.ideas 必须被收起态（title + aria-label）与展开态各引用')
+})
+
 console.log(MUT ? `\nsidebarRows.selfcheck: knob FATIAO_SIDEBAR_MUT=${MUT}` : '\nsidebarRows.selfcheck: no knob (green run)')
 if (failures > 0) {
   console.error(`${failures} assertion(s) failed`)

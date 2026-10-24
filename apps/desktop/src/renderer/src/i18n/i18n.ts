@@ -55,6 +55,7 @@ export type MessageKey =
   // 下面一项是活动页；列表区标题是「会话」，右侧 + 号新建独立上下文的会话。
   | 'nav.mainChat'
   | 'nav.activity'
+  | 'nav.ideas'
   | 'nav.sessions'
   | 'nav.newSession'
   | 'task.defaultTitle'
@@ -104,6 +105,7 @@ export type MessageKey =
   // 活动页文案：热力图沿用上面的 hero.heatmap.*，这里只补「动态」时间线一组键。
   | 'activity.timeline'
   | 'activity.empty'
+  | 'ideas.empty'
   | 'activity.kind.session'
   | 'activity.kind.automation'
   | 'activity.kind.approval'
@@ -499,7 +501,7 @@ export const DEFAULT_LOCALE: AppLocale = 'zh'
 
 const zh: Record<MessageKey, string> = {
   'nav.newTask': '新建任务',
-  'nav.emptyTasks': '暂无任务',
+  'nav.emptyTasks': '暂无会话',
   'nav.session.rename': '重命名',
   'nav.skills': '技能',
   'nav.settings': '设置',
@@ -510,6 +512,7 @@ const zh: Record<MessageKey, string> = {
   // 主 chat 就是侧栏第一项，永远只有「Fatiao」这一个写法（zh/en 都一样，产品决定）。
   'nav.mainChat': 'Fatiao',
   'nav.activity': '活动',
+  'nav.ideas': '灵感',
   'nav.sessions': '会话',
   'nav.newSession': '新建会话',
   'task.defaultTitle': '新任务',
@@ -559,6 +562,7 @@ const zh: Record<MessageKey, string> = {
   // 活动页：热力图 + 统计从首页搬到这里，再加一条「动态」时间线。
   'activity.timeline': '动态',
   'activity.empty': '还没有记录',
+  'ideas.empty': '还没有灵感',
   'activity.kind.session': '会话',
   'activity.kind.automation': '自动化',
   'activity.kind.approval': '审批',
@@ -959,7 +963,7 @@ export const MESSAGE_KEYS: ReadonlySet<string> = new Set(Object.keys(zh))
 
 const en: Record<MessageKey, string> = {
   'nav.newTask': 'New Task',
-  'nav.emptyTasks': 'No tasks',
+  'nav.emptyTasks': 'No chats',
   'nav.session.rename': 'Rename',
   'nav.skills': 'Skills',
   'nav.settings': 'Settings',
@@ -970,6 +974,7 @@ const en: Record<MessageKey, string> = {
   // The main chat is the first sidebar entry and is always spelled `Fatiao`.
   'nav.mainChat': 'Fatiao',
   'nav.activity': 'Activity',
+  'nav.ideas': 'Ideas',
   'nav.sessions': 'Chats',
   'nav.newSession': 'New chat',
   'task.defaultTitle': 'New Task',
@@ -1018,6 +1023,7 @@ const en: Record<MessageKey, string> = {
   // Activity page: the heatmap moved here, plus a new "Timeline" feed below it.
   'activity.timeline': 'Timeline',
   'activity.empty': 'Nothing here yet',
+  'ideas.empty': 'No ideas yet',
   'activity.kind.session': 'Chat',
   'activity.kind.automation': 'Automation',
   'activity.kind.approval': 'Approval',

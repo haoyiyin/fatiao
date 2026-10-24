@@ -1,7 +1,7 @@
 {
   "ru": {
     "nav.newTask": "Новая задача",
-    "nav.emptyTasks": "Нет задач",
+    "nav.emptyTasks": "Нет чатов",
     "nav.skills": "Навыки",
     "nav.settings": "Настройки",
     "nav.sider.collapse": "Свернуть боковую панель",
@@ -434,6 +434,8 @@
     "activity.denied": "Отклонено",
     "activity.usageTitle": "Использование",
     "activity.loadError": "Не удалось загрузить активность",
-    "activity.all": "Все"
+    "activity.all": "Все",
+    "nav.ideas": "Идеи",
+    "ideas.empty": "Идей пока нет"
   }
 }

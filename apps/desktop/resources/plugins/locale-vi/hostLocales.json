@@ -1,7 +1,7 @@
 {
   "vi": {
     "nav.newTask": "Tác vụ mới",
-    "nav.emptyTasks": "Chưa có tác vụ",
+    "nav.emptyTasks": "Chưa có cuộc trò chuyện",
     "nav.skills": "Kỹ năng",
     "nav.settings": "Cài đặt",
     "nav.sider.collapse": "Thu gọn thanh bên",
@@ -434,6 +434,8 @@
     "activity.denied": "Từ chối",
     "activity.usageTitle": "Mức sử dụng",
     "activity.loadError": "Không đọc được hoạt động",
-    "activity.all": "Tất cả"
+    "activity.all": "Tất cả",
+    "nav.ideas": "Ý tưởng",
+    "ideas.empty": "Chưa có ý tưởng nào"
   }
 }

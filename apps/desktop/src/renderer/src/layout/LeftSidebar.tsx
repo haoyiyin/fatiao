@@ -12,6 +12,7 @@ import {
   ThunderboltOutlined,
   ClockCircleOutlined,
   ApiOutlined,
+  BulbOutlined,
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -47,11 +48,11 @@ export function nextDeleteConfirmId(current: string | null, event: DeleteConfirm
 
 interface LeftSidebarProps {
   collapsed: boolean
-  mainView: 'chat' | 'activity' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin'
+  mainView: 'chat' | 'activity' | 'ideas' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin'
   /** Which plugin page is on screen (several packs register one) — nav items use
    *  it to highlight only themselves. */
   pluginPageId?: string
-  onMainViewChange: (v: 'chat' | 'activity' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin') => void
+  onMainViewChange: (v: 'chat' | 'activity' | 'ideas' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin') => void
   onToggleCollapse: () => void
 }
 
@@ -308,6 +309,18 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
             />
           </div>
           <div style={{ marginTop: 4 }}>
+            {/* 灵感页（本轮只有占位）。 */}
+            <Button
+              type="text"
+              icon={<BulbOutlined />}
+              onMouseDown={preventSidebarFocus}
+              onClick={() => onMainViewChange('ideas')}
+              style={mainView === 'ideas' ? { color: 'var(--ft-accent)' } : undefined}
+              title={t(locale, 'nav.ideas')}
+              aria-label={t(locale, 'nav.ideas')}
+            />
+          </div>
+          <div style={{ marginTop: 4 }}>
             <Button
               type="text"
               icon={<ApiOutlined />}
@@ -390,6 +403,14 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           >
             <LineChartOutlined className="ft-nav-icon" />
             <Text>{t(locale, 'nav.activity')}</Text>
+          </div>
+          <div
+            className={`ft-nav-item${mainView === 'ideas' ? ' active' : ''}`}
+            onMouseDown={preventSidebarFocus}
+            onClick={() => onMainViewChange('ideas')}
+          >
+            <BulbOutlined className="ft-nav-icon" />
+            <Text>{t(locale, 'nav.ideas')}</Text>
           </div>
           <div
             className={`ft-nav-item${mainView === 'plugins' ? ' active' : ''}`}

@@ -1,7 +1,7 @@
 {
   "zh-hant": {
     "nav.newTask": "新建任務",
-    "nav.emptyTasks": "暫無任務",
+    "nav.emptyTasks": "暫無會話",
     "nav.skills": "技能",
     "nav.settings": "設置",
     "nav.sider.collapse": "收起側欄",
@@ -434,6 +434,8 @@
     "activity.denied": "拒絕",
     "activity.usageTitle": "使用記錄",
     "activity.loadError": "讀取活動失敗",
-    "activity.all": "全部"
+    "activity.all": "全部",
+    "nav.ideas": "靈感",
+    "ideas.empty": "還沒有靈感"
   }
 }

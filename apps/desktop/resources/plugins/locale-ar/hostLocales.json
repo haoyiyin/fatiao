@@ -1,7 +1,7 @@
 {
   "ar": {
     "nav.newTask": "مهمة جديدة",
-    "nav.emptyTasks": "لا توجد مهام",
+    "nav.emptyTasks": "لا محادثات",
     "nav.skills": "المهارات",
     "nav.settings": "الإعدادات",
     "nav.sider.collapse": "طي الشريط الجانبي",
@@ -434,6 +434,8 @@
     "activity.denied": "مرفوض",
     "activity.usageTitle": "الاستخدام",
     "activity.loadError": "فشل تحميل النشاط",
-    "activity.all": "الكل"
+    "activity.all": "الكل",
+    "nav.ideas": "أفكار",
+    "ideas.empty": "لا توجد أفكار بعد"
   }
 }

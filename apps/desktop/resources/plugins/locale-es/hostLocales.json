@@ -1,7 +1,7 @@
 {
   "es": {
     "nav.newTask": "Nueva tarea",
-    "nav.emptyTasks": "Sin tareas",
+    "nav.emptyTasks": "Sin conversaciones",
     "nav.skills": "Habilidades",
     "nav.settings": "Ajustes",
     "nav.sider.collapse": "Contraer barra lateral",
@@ -434,6 +434,8 @@
     "activity.denied": "Denegado",
     "activity.usageTitle": "Uso",
     "activity.loadError": "No se pudo cargar la actividad",
-    "activity.all": "Todo"
+    "activity.all": "Todo",
+    "nav.ideas": "Ideas",
+    "ideas.empty": "Aún no hay ideas"
   }
 }

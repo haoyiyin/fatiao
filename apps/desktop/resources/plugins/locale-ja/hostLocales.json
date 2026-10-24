@@ -1,7 +1,7 @@
 {
   "ja": {
     "nav.newTask": "新規タスク",
-    "nav.emptyTasks": "タスクはありません",
+    "nav.emptyTasks": "チャットはありません",
     "nav.skills": "スキル",
     "nav.settings": "設定",
     "nav.sider.collapse": "サイドバーを折りたたむ",
@@ -434,6 +434,8 @@
     "activity.denied": "拒否",
     "activity.usageTitle": "使用状況",
     "activity.loadError": "アクティビティの読み込みに失敗しました",
-    "activity.all": "すべて"
+    "activity.all": "すべて",
+    "nav.ideas": "アイデア",
+    "ideas.empty": "まだアイデアはありません"
   }
 }

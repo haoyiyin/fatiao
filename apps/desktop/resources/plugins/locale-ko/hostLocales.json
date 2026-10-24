@@ -1,7 +1,7 @@
 {
   "ko": {
     "nav.newTask": "새 작업",
-    "nav.emptyTasks": "작업 없음",
+    "nav.emptyTasks": "채팅 없음",
     "nav.skills": "스킬",
     "nav.settings": "설정",
     "nav.sider.collapse": "사이드바 접기",
@@ -434,6 +434,8 @@
     "activity.denied": "거부",
     "activity.usageTitle": "사용량",
     "activity.loadError": "활동을 불러오지 못했습니다",
-    "activity.all": "전체"
+    "activity.all": "전체",
+    "nav.ideas": "아이디어",
+    "ideas.empty": "아직 아이디어가 없습니다"
   }
 }

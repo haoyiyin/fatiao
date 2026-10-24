@@ -4,6 +4,7 @@ import LeftSidebar from './LeftSidebar'
 import ChatPanel from '../chat/ChatPanel'
 import SkillsPanel from '../skills/SkillsPanel'
 import ActivityPage from '../activity/ActivityPage'
+import IdeasPage from '../ideas/IdeasPage'
 import PluginsPanel from '../plugins/PluginsPanel'
 import SettingsPanel from './SettingsPanel'
 import TitleBar from './TitleBar'
@@ -19,7 +20,7 @@ import { t } from '../i18n/i18n'
 import { HostSlotOutlet, useSlotEntries, useSlotHasOccupant } from '../slots/SlotHost'
 
 // 'activity' = 活动页（侧栏「Fatiao」下方那一项）：热力图 + 动态时间线。
-type MainView = 'chat' | 'activity' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin'
+type MainView = 'chat' | 'activity' | 'ideas' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge' | 'plugin'
 
 const { Sider } = Layout
 
@@ -319,6 +320,8 @@ export default function AppShell(): JSX.Element {
               setMainView('chat')
             }}
           />
+        ) : mainView === 'ideas' ? (
+          <IdeasPage />
         ) : mainView === 'skills' ? (
           <SkillsPanel onCreate={handleCreateSkill} />
         ) : mainView === 'plugins' ? (
