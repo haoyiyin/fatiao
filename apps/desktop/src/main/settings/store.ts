@@ -71,13 +71,40 @@ const MainSettingsSchema = z.object({
   customModels: z.array(CustomModelMetaSchema).default([]),
   /** User-supplied Azure endpoint (no secrets). Absent = not configured. */
   azureEndpoint: AzureEndpointField.optional(),
+  /**
+   * #165 主动消息 master switch. Default ON (user decision): the judge is
+   * rate-limited to `proactiveDailyMax` per day and stays silent unless it has
+   * something genuinely worth interrupting for, so "on" is not the same as
+   * "chatty".
+   *
+   * There is deliberately **no Settings-page toggle**: the control surface is the
+   * agent tool `proactive.prefs` (agent/proactive/tool.ts), so the user turns this
+   * off by telling the agent ("别老打扰我"). The field stays because the tool
+   * writes it and tick.ts reads it.
+   */
+  proactiveEnabled: z.boolean().default(true),
+  /** #165 hard ceiling per calendar day (local time). User decision: 1. */
+  proactiveDailyMax: z.number().int().min(1).max(10).default(1),
+  /**
+   * #165 用户对主动消息的自由文本要求（≤500 字符），由 Agent 工具
+   * `proactive.prefs` 写入，注入裁判 prompt。用户原话示例：「别在周末打扰我」
+   * 「只告诉我 deadline 的事」「少发点，一周一次就够」。
+   *
+   * 为什么是 setting 而不是 prompt：它是**用户数据**，必须跨会话/跨 run 存活；
+   * 裁判每次 tick 都在新进程里读 settings，所以这里就是 SoR。
+   */
+  proactiveGuidance: z.string().max(500).default(''),
 })
 
 export type MainSettings = z.infer<typeof MainSettingsSchema>
 
 // ── Default ──
 
-const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox: true, agentSelfImprove: true, sandboxHardening: true, customModels: [], lastModel: null })
+/** #165 defaults, exported so the agent tool's gate can assert against them. */
+export const DEFAULT_PROACTIVE_ENABLED = true
+export const DEFAULT_PROACTIVE_DAILY_MAX = 1
+
+const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox: true, agentSelfImprove: true, sandboxHardening: true, customModels: [], lastModel: null, proactiveEnabled: DEFAULT_PROACTIVE_ENABLED, proactiveDailyMax: DEFAULT_PROACTIVE_DAILY_MAX, proactiveGuidance: '' })
 
 // ── Internal state ──
 
@@ -201,6 +228,9 @@ export function setMainSettings(partial: {
   lastModel?: { providerId: string; modelId: string } | null
   customModels?: CustomModelMeta[]
   azureEndpoint?: AzureEndpointSettings
+  proactiveEnabled?: boolean
+  proactiveDailyMax?: number
+  proactiveGuidance?: string
 }): MainSettings {
   const current = getMainSettings()
   // Zod strips unknown keys on load; spreading a partial update is enough.

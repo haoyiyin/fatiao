@@ -117,7 +117,8 @@ Keep worker-reachable code free of renderer/IPC assumptions.
 
 `agentRun`, `invokePluginTool`, `getPluginToolDef`, `ensureSessionDir`, `setPluginConfig`,
 `getPluginConfig`, `askRaise`, `memoryOps`, `refineOnce`, `completeOnce`, `modelStoreChanged`,
-`annotateMessage`, `agentCancel`, `toolApproval`, `setSessionTitle`.
+`annotateMessage`, `agentCancel`, `toolApproval`, `setSessionTitle`, `saveProviderKey`,
+`providerKeyStatus`, `proactiveTick`.
 
 Notes that save a debugging session:
 

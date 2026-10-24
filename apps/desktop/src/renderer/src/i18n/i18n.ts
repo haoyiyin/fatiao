@@ -377,6 +377,14 @@ export type MessageKey =
   | 'workshop.agreementOpenFailed'
   | 'settings.sandbox'
   | 'settings.sandboxDesc'
+  | 'settings.proactive'
+  | 'settings.proactiveDesc'
+  | 'ideas.try'
+  | 'ideas.why'
+  | 'ideas.refresh'
+  | 'ideas.loadFailed'
+  | 'proactive.cardLabel'
+  | 'proactive.notifTitle'
   | 'settings.sandboxUnavailable'
   | 'settings.model'
   | 'settings.model.current'
@@ -848,6 +856,15 @@ const zh: Record<MessageKey, string> = {
   'workshop.agreementOpenFailed': '打开协议页失败，请手动访问',
   'settings.sandbox': '沙箱模式',
   'settings.sandboxDesc': '让 Fatiao 运行在隔离的沙箱环境中，避免触碰真实的操作系统、重要文件。',
+  'settings.proactive': '主动消息',
+  'settings.proactiveDesc':
+    'Fatiao 在后台判断有没有真正值得告诉你的进展，一天最多一条；没有就完全安静。',
+  'ideas.try': '试试',
+  'ideas.why': '为什么给你',
+  'ideas.refresh': '换一批',
+  'ideas.loadFailed': '灵感读取失败，稍后再试。',
+  'proactive.cardLabel': '主动提醒',
+  'proactive.notifTitle': 'Fatiao',
   'settings.sandboxUnavailable': '当前系统不支持',
   'settings.model': '模型',
   'settings.model.current': '当前模型',
@@ -1307,6 +1324,15 @@ const en: Record<MessageKey, string> = {
   'workshop.agreementOpenFailed': 'Failed to open the agreement page',
   'settings.sandbox': 'Sandbox mode',
   'settings.sandboxDesc': 'Run Fatiao in an isolated sandbox so it stays away from the real OS and important files.',
+  'settings.proactive': 'Proactive messages',
+  'settings.proactiveDesc':
+    'Fatiao decides in the background whether something is genuinely worth telling you — at most one message a day, silence otherwise.',
+  'ideas.try': 'Try it',
+  'ideas.why': 'Why this one',
+  'ideas.refresh': 'Shuffle',
+  'ideas.loadFailed': 'Could not load ideas. Try again later.',
+  'proactive.cardLabel': 'Heads-up',
+  'proactive.notifTitle': 'Fatiao',
   'settings.sandboxUnavailable': 'Not available on this OS',
   'settings.model': 'Model',
   'settings.model.current': 'Current model',

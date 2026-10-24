@@ -1007,6 +1007,19 @@ export const APPROVAL_SHAPE_RULES: readonly ShapeRule[] = [
   },
   // ── Safe shapes ────────────────────────────────────────────────────────────
   {
+    // #165：主动消息的偏好工具。按行为判，不按工具名豁免 —— 它没有 command /
+    // path / url 参数，只改用户自己的偏好（开关 / 每天上限 / 内容方向），
+    // 撤销就是改回来，所以是 recoverable；匹配面只有工具本身（无 triggers），
+    // 因此任何别的工具都拿不到这条规则。
+    id: 'proactive-prefs-control',
+    label: 'proactive message preference (no file, no network)',
+    match: { tools: ['proactive.prefs', 'proactive_prefs'], commandRegex: [], pathScopes: [], hosts: [] },
+    severity: 'safe',
+    rationale:
+      '主动消息偏好工具不碰文件、不碰网络、不执行命令，只写用户自己的设置；改错可以再改回来，' +
+      '所以 auto 模式不该为它弹卡，也不该拒。',
+  },
+  {
     id: 'read-only-tool',
     label: 'read-only inspection tool',
     match: { tools: READ_TOOLS, commandRegex: [], pathScopes: [], hosts: [] },
@@ -1184,6 +1197,8 @@ export const RECOVERABILITY_BY_RULE: Readonly<Record<string, Recoverability>> = 
   'publish-release': 'irreversible',
   'download-and-execute': 'irreversible',
   'read-only-tool': 'recoverable',
+  // #165: 改偏好随时可改回，recoverable 是它被 auto 放行的依据。
+  'proactive-prefs-control': 'recoverable',
   'read-only-command': 'recoverable',
   'workspace-write-mutation': 'recoverable',
   'build-test-lint': 'recoverable',
@@ -2454,7 +2469,14 @@ export function composeRuleDecision(
      * `destructive-delete` can ride it — and only the destructive-delete id is
      * consulted below.
      */
-    workspaceDelete?: boolean
+    /**
+   * The shape itself proves the call cannot touch a path or a host (#165
+   * `proactive-prefs-control`): there is nothing for workspace containment to
+   * say about it, so containment must not be required. Never set this on a shape
+   * whose args can carry a path/url/command.
+   */
+  noWorkspaceRequired?: boolean
+  workspaceDelete?: boolean
   },
 ): RuleDecision {
   const recoverable = opts.recoverability === 'recoverable'
@@ -2499,7 +2521,9 @@ export function composeRuleDecision(
   if (
     shape?.severity === 'safe' &&
     recoverable &&
-    (opts.strictRead === true || (opts.inWorkspace && opts.requireStrictRead !== true))
+    (opts.strictRead === true ||
+      opts.noWorkspaceRequired === true ||
+      (opts.inWorkspace && opts.requireStrictRead !== true))
   ) {
     return 'allow'
   }
@@ -2573,6 +2597,10 @@ export function decideByRules(call: ShapeCall, ctx: RuleContext = {}): RuleEvalu
       strictRead,
       requireStrictRead,
       workspaceDelete,
+      // #165: 偏好工具的形状本身就是「无路径、无 host、无 command」，
+      // 工作区包含性对它没有意义；这个标记只对这条 shape 硬编码，
+      // 不是按名字豁免。
+      noWorkspaceRequired: shape?.id === 'proactive-prefs-control',
     }),
     shape,
     recoverability: rec,

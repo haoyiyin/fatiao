@@ -1,10 +1,21 @@
 /**
- * Agent bridge policy: tool allowlist stages, risk classification, and gating.
+ * Agent bridge policy: 谁算「可调用工具」+ 插件事件允许面。
  *
- * Stage-1 (free):     static tools allowed.
- * Stage-2 (mutators): empty — hook point, no tool currently gated.
- * Stage-3 (injectors): empty — hook point, no tool currently gated.
- * Deny:              process.kill must NEVER be bridged.
+ * 历史包袱已删（用户决定，2026-10-24）：STAGE1/2/3 免批白名单、`evaluateTool`
+ * 的 allow/deny 判定、按工具的静态 risk 表，全部移除。
+ *
+ * 为什么删：审批归审批（`toolApproval.ts` 的「自动 / 跳过」按**行为**判 shape），
+ * 可见性归插件/技能开关（UI 上逐项开关，禁用即不声明/不注册）。同一件事两张表
+ * 各说一遍迟早互相矛盾 —— STAGE2/STAGE3 空置、`evaluateTool` 的 deny 分支在真实
+ * 路径上不可达（可见 ⇒ 在名单里 ⇒ 必回 allow），就是证据。
+ *
+ * 留下三件仍然必要的事：
+ *   1. `isDeniedTool` —— 永不桥接的名字。**插件 desktopBridge 也用它**
+ *      （`pluginRuntime.ts` Gate 3），那是另一条链路的安全边界，与 agent 可见性
+ *      无关，所以保留。
+ *   2. `toolCapability` / family 声明 —— 域工具归哪个 pack 的哪个 capability，
+ *      由插件开关决定是否声明（familyTools 的声明式路径）。
+ *   3. `PLUGIN_EVENT_ALLOWLIST` —— 插件能往宿主订阅哪些事件。
  */
 
 import { join, isAbsolute } from 'path'
@@ -12,7 +23,7 @@ import { resolveSessionCwd } from '../session/store'
 import type { CapabilityKey } from '../pluginHost/capabilityRegistry'
 import type { ToolRisk } from './types'
 import { familyToolNames, familyRiskMap, readFamilyDecls } from '../tools/familyTools'
-import { getTool } from '../tools/registry'
+import { getTool, listToolDefs } from '../tools/registry'
 
 export type { ToolRisk }
 
@@ -39,41 +50,23 @@ export function resolveSessionCaptureFile(
   }
 }
 
-/** Hard deny — must never appear in any bridged list. */
-export const AGENT_BRIDGE_DENY = DENIED_TOOL_NAMES
+/** Hard deny — 永不桥接（agent 与插件 desktopBridge 共用同一份）。 */
+const denySet = new Set<string>(DENIED_TOOL_NAMES)
 
-/** Stage-1: free tools (read-only / safe desktop open). */
-export const STAGE1_FREE_TOOLS = [
-  'skill.list',
-  'skill.setEnabled',
-  'plugin.list',
-  'plugin.author',
-  'plugin.setEnabled',
-  'plugin.remove',
-  'artifact.import',
-] as const
-
-/** Stage-2: empty — hook point, no tool currently gated. */
-export const STAGE2_GATED_TOOLS = [] as const
-
-/** Stage-3: empty — hook point, no tool currently gated. */
-export const STAGE3_GATED_TOOLS = [] as const
+export function isDeniedTool(name: string): boolean {
+  return denySet.has(name)
+}
 
 // ── Capability-gated desktop families (declared via familyTools) ──
 //
-// The desktop tool families are no longer statically staged. Their names come
-// from familyTools.readFamilyDecls(dataRoot) — each owner pack's tools.json
-// (kind 'desktop', target === name) plus its capability gate. A name exists in
-// the family set only when the owner pack is enabled, so gating is fail-closed:
-// disabled → name absent → deny.
+// Desktop tool families are NOT statically staged: their names come from
+// familyTools.readFamilyDecls(dataRoot) — each owner pack's tools.json
+// (kind 'desktop', target === name) plus its capability gate. A name exists only
+// when the owner pack is enabled, so the gate is fail-closed: disabled → absent.
 
 let currentDataRoot: string | undefined = process.env.FATIAO_DATA_ROOT ?? undefined
 
-/**
- * Set the module-level dataRoot used by toolCapability/riskForTool. Wired from
- * piSession/agentIpc in a later slice; until then it reads FATIAO_DATA_ROOT.
- * ponytail: wiring lands in the session/IPC slice.
- */
+/** Set the module-level dataRoot used by toolCapability/riskForTool. */
 export function setBridgeDataRoot(dataRoot: string | undefined): void {
   currentDataRoot = dataRoot ?? process.env.FATIAO_DATA_ROOT ?? undefined
 }
@@ -122,31 +115,12 @@ export function evaluatePluginEvent(name: string): PluginEventDecision {
   return isAllowedPluginEvent(name) ? 'allow' : 'deny'
 }
 
-// ── Helpers ──
-
-const denySet = new Set<string>(AGENT_BRIDGE_DENY)
-
-const stage1Set = new Set<string>(STAGE1_FREE_TOOLS)
-const stage2Set = new Set<string>(STAGE2_GATED_TOOLS)
-const stage3Set = new Set<string>(STAGE3_GATED_TOOLS)
-
-const staticBridged = new Set<string>([...stage1Set, ...stage2Set, ...stage3Set])
-
-/** Risk map for non-family Stage-1/2/3 tools only; family risk comes from familyRiskMap(dataRoot). */
-const riskMap: Record<string, ToolRisk> = {}
-
-for (const t of STAGE1_FREE_TOOLS) riskMap[t] = 'none'
-for (const t of STAGE2_GATED_TOOLS) riskMap[t] = 'mutate'
-for (const t of STAGE3_GATED_TOOLS) riskMap[t] = 'input'
-
-export function isDeniedTool(name: string): boolean {
-  return denySet.has(name)
-}
+// ── Visibility ──
 
 /**
- * Runtime instance tools (always Stage-1 免批): plugin.<slug>.<tool> where slug and tool are
- * safe slugs. Management tools (plugin.list / author / setEnabled / remove)
- * are static Stage-1 names and must NOT match this.
+ * Runtime instance tools: plugin.<slug>.<tool> where both parts are safe slugs.
+ * Management tools (plugin.list / author / setEnabled / remove) are host tools
+ * and must NOT match this.
  */
 export function isPluginInstanceTool(name: string): boolean {
   if (
@@ -156,51 +130,44 @@ export function isPluginInstanceTool(name: string): boolean {
     name === 'plugin.remove'
   )
     return false
-  return /^plugin\.[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)
-}
-
-export function isAgentBridgedTool(name: string, dataRoot: string | undefined = process.env.FATIAO_DATA_ROOT ?? undefined): boolean {
-  // Family tools are bridged only when their name is declared (cap + owner
-  // pack both enabled) — fail-closed otherwise.
-  if (familySet(dataRoot).has(name)) {
-    return !denySet.has(name)
-  }
-  return (staticBridged.has(name) || isPluginInstanceTool(name)) && !denySet.has(name)
+  return /^plugin\.[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9][a-z0-9._-]*$/.test(name)
 }
 
 /**
- * Gate decision. denyList is intentionally NOT consulted here — callers check isDeniedTool first.
+ * True when `name` may be handed to the agent. This is **visibility**, not
+ * approval: approval lives in `toolApproval.ts` and decides by behaviour. The
+ * only exclusion here is the hard deny list (a name that must never be callable
+ * through any path).
  */
-export type ToolGateDecision = 'allow' | 'deny'
-
-// Future ask decisions will route through a subagent auto-approver.
-export function evaluateTool(name: string, dataRoot: string | undefined = process.env.FATIAO_DATA_ROOT ?? undefined): ToolGateDecision {
-  if (familySet(dataRoot).has(name)) return 'allow'
-  const instance = isPluginInstanceTool(name)
-  // ponytail: plugin instance tools are always allowed. Plugin
-  // enablement is the sole trust gate. Static lists remain empty.
-  const known = stage1Set.has(name) || stage2Set.has(name) || stage3Set.has(name) || instance
-  return known ? 'allow' : 'deny'
+export function isAgentBridgedTool(name: string, dataRoot?: string): boolean {
+  void dataRoot
+  return !denySet.has(name)
 }
 
+/**
+ * Registry names the agent may call, in registry-name form: everything the host
+ * registered, plus the family names the enabled owner packs declare.
+ * Plugin-INSTANCE tools (`plugin.<slug>.<tool>`) are enumerated separately by
+ * `listEnabledPluginToolDefs` and are not part of this list.
+ */
+export function allBridgedRegistryNames(
+  dataRoot: string | undefined = process.env.FATIAO_DATA_ROOT ?? undefined,
+): string[] {
+  const names = [...listToolDefs().map((d) => d.name), ...familySet(dataRoot)]
+  return [...new Set(names)].filter((n) => !denySet.has(n))
+}
+
+// ── Risk ──
+
+/** Risk metadata for display only — no gating impact. */
 export function riskForTool(name: string, dataRoot?: string): ToolRisk {
   if (isPluginInstanceTool(name)) return 'network'
-  const staticRisk = riskMap[name]
-  if (staticRisk !== undefined) return staticRisk
-  // Family tool risk from the owner pack's tools.json when a dataRoot is known;
-  // otherwise 'none' (risk is display metadata — no gating impact).
   const dr = dataRoot ?? currentDataRoot
   if (dr) {
     const r = familyRiskMap(dr).get(name)
     if (r !== undefined) return r
   }
   return 'none'
-}
-
-export function allBridgedRegistryNames(dataRoot: string | undefined = process.env.FATIAO_DATA_ROOT ?? undefined): string[] {
-  const base = [...staticBridged].filter((n) => !denySet.has(n))
-  const extra = [...familySet(dataRoot)].filter((n) => !denySet.has(n))
-  return extra.length > 0 ? [...base, ...extra] : base
 }
 
 /** Boot fail-fast: every bridged registry name must have a ToolDef. */

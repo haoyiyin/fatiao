@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { invokeTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames } from '../piTools'
 import { checkCircuit, recordResult, argsKeyOf } from '../toolCircuitBreaker'
-import { evaluateTool, resolveSessionCaptureFile, isPluginInstanceTool } from '../bridgePolicy'
+import { resolveSessionCaptureFile, isPluginInstanceTool } from '../bridgePolicy'
 import { FatiaoErrorMessageZh } from '@fatiao/shared'
 import { appendDiag } from '../agentDiag'
 import type { AgentEvent } from '../types'
@@ -692,15 +692,6 @@ export function handleHostToolCall(opts: {
           message: abortMsg,
         })
         safeReply({ ok: false, message: abortMsg })
-        return
-      }
-      // Unknown bridged tools fail closed.
-      const gate = evaluateTool(registryName)
-      if (gate === 'deny') {
-        if (opts.settled()) return
-        const denyMsg = FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO
-        onEvent({ sessionId, runId, kind: 'tool_end', ts: Date.now(), call: { name: registryName, ...idField, ...catField }, ok: false, message: denyMsg })
-        safeReply({ ok: false, message: denyMsg })
         return
       }
 

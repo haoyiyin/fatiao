@@ -9,6 +9,20 @@
  * via ../session/store and denyList; no
  * electron is loaded. familyToolNames is imported from familyTools.ts to assert
  * the declaration-driven family set directly.
+ *
+ * 历史（用户决定，2026-10-24）：整套 agent 侧「免批白名单」已删 ——
+ * STAGE1/2/3、HOST_AGENT_TOOLS、`evaluateTool()`、按工具名的静态 risk 表都不存在了。
+ * 审批只由 toolApproval.ts 按**行为**（shape 规则）判；可见性由「注册表里有没有 +
+ * family 声明」决定。所以本门不再断言任何 stage 名单或 allow/deny 判定，只钉还活着的
+ * 行为：
+ *
+ *   1. `isDeniedTool` / `isAgentBridgedTool` —— 硬拒绝名单是**唯一**的排除项；
+ *   2. `allBridgedRegistryNames` —— 注册表全部名字 + family 声明，再减掉硬拒绝名单；
+ *   3. family 声明路径 —— 名字来自 owner pack 的 tools.json；没有 dataRoot 就是空集
+ *      （fail-closed），`riskForTool` / `toolCapability` 都跟着声明走；
+ *   4. `PLUGIN_EVENT_ALLOWLIST` / `evaluatePluginEvent` —— 插件事件允许面（未删）；
+ *   5. `riskForTool` —— 仅用于展示：instance 工具恒为 network，其余读 family 声明，
+ *      不认识的工具是 none。
  */
 import { registerHooks } from 'node:module'
 
@@ -25,19 +39,20 @@ registerHooks({
 })
 
 const {
-  evaluateTool,
   isDeniedTool,
+  isAgentBridgedTool,
   allBridgedRegistryNames,
-  STAGE1_FREE_TOOLS,
-  STAGE2_GATED_TOOLS,
-  STAGE3_GATED_TOOLS,
+  riskForTool,
+  toolCapability,
+  isPluginInstanceTool,
   PLUGIN_EVENT_ALLOWLIST,
   evaluatePluginEvent,
-  riskForTool,
   setBridgeDataRoot,
 } = await import('./bridgePolicy.ts')
 const { familyToolNames } = await import('../tools/familyTools.ts')
 const { setPluginDisabledKey } = await import('../pluginsStore.ts')
+const { register, unregister, listToolDefs } = await import('../tools/registry.ts')
+const { registerSkillTools, SKILL_TOOL_NAMES } = await import('../tools/skillTools.ts')
 
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -53,6 +68,80 @@ function check(cond, label) {
     console.error('FAIL:', label)
   }
 }
+
+// Deterministic: never let an ambient FATIAO_DATA_ROOT leak into the "no
+// dataRoot" assertions below.
+setBridgeDataRoot('')
+
+// ── 1. Hard deny list = the only exclusion ──
+check(isDeniedTool('process.kill') === true, 'isDeniedTool(process.kill) → true (hard deny)')
+check(isDeniedTool('proactive.prefs') === false, 'isDeniedTool(proactive.prefs) → false')
+check(isAgentBridgedTool('proactive.prefs') === true, 'isAgentBridgedTool(proactive.prefs) → true (no whitelist needed anymore)')
+check(isAgentBridgedTool('process.kill') === false, 'isAgentBridgedTool(process.kill) → false (hard deny still bites)')
+check(isAgentBridgedTool('skill.list') === true, 'isAgentBridgedTool(skill.list) → true')
+// IMPORTANT: an unregistered random name also answers true. Visibility is now
+// 「注册表里有没有」— see allBridgedRegistryNames — and this function only
+// excludes the hard deny list. Do NOT "tighten" this into a whitelist; the
+// registry is the source of truth.
+check(
+  isAgentBridgedTool('totally.made.up.tool') === true,
+  'isAgentBridgedTool(totally.made.up.tool) → true (registry is the truth; this fn only filters the deny list)',
+)
+
+// ── 2. Empty registry + no dataRoot → nothing bridged ──
+// Fail-closed: with no registered tools and no family declarations there is
+// nothing to bridge. (Also proves no domain tool name is hardcoded in the host.)
+check(allBridgedRegistryNames('').length === 0, 'allBridgedRegistryNames(\'\') is empty before any registration')
+check(riskForTool('plugin.knowledge.ask') === 'network', 'riskForTool(plugin.knowledge.ask) → network (plugin instance tool)')
+check(riskForTool('proactive.prefs') === 'none', 'riskForTool(proactive.prefs) → none (no family declaration, no static table)')
+check(riskForTool('totally.made.up.tool') === 'none', 'riskForTool(unknown name) → none')
+
+// ── 3. Registry-driven visibility ──
+// Register the real static host defs (production boot path) plus a synthetic
+// `process.kill` def: the deny list must strip it even though it IS registered.
+registerSkillTools()
+register({
+  name: 'process.kill',
+  description: 'synthetic def — proves the deny list filters registered names',
+  schema: null,
+  fn: () => ({ ok: true }),
+})
+
+const bridgedEmptyRoot = allBridgedRegistryNames('')
+const registryNames = listToolDefs().map((d) => d.name)
+check(
+  registryNames.includes('process.kill'),
+  'the synthetic process.kill def really is in the shared registry',
+)
+check(
+  SKILL_TOOL_NAMES.every((n) => bridgedEmptyRoot.includes(n)),
+  `allBridgedRegistryNames('') carries every registered skill tool (${SKILL_TOOL_NAMES.join(', ')})`,
+)
+check(
+  bridgedEmptyRoot.includes('process.kill') === false,
+  'allBridgedRegistryNames(\'\') excludes process.kill even though it is registered',
+)
+check(
+  bridgedEmptyRoot.length === registryNames.length - 1,
+  `allBridgedRegistryNames('') = registry names minus the deny list (${bridgedEmptyRoot.length} of ${registryNames.length})`,
+)
+
+// ── 4. Plugin events (always callable by the host) ──
+check(evaluatePluginEvent('tool:call') === 'allow', 'plugin event: tool:call allow (allowlist)')
+check(evaluatePluginEvent('agent:done') === 'allow', 'plugin event: agent:done allow')
+check(evaluatePluginEvent('session:switched') === 'allow', 'plugin event: session:switched allow')
+check(evaluatePluginEvent('artifact:created') === 'allow', 'plugin event: artifact:created allow')
+check(evaluatePluginEvent('plugin:enabled') === 'allow', 'plugin event: plugin:enabled allow')
+check(evaluatePluginEvent('agent:secret') === 'deny', 'plugin event: unlisted name deny (fail-closed)')
+check(
+  PLUGIN_EVENT_ALLOWLIST.length === 10,
+  'PLUGIN_EVENT_ALLOWLIST has 10 events',
+)
+
+// ── 5. Plugin instance tool shape (host tools must not match) ──
+check(isPluginInstanceTool('plugin.knowledge.ask') === true, 'isPluginInstanceTool(plugin.knowledge.ask) → true')
+check(isPluginInstanceTool('plugin.list') === false, 'isPluginInstanceTool(plugin.list) → false (host management tool)')
+check(isPluginInstanceTool('plugin.author') === false, 'isPluginInstanceTool(plugin.author) → false (host management tool)')
 
 // Seed one family owner pack (plugin.json capability + tools.json desktop decls)
 // into root/agent/plugins/<slug>/. readFamilyDecls peers at the disk: pack is
@@ -88,29 +177,9 @@ function seedFamily(root, slug, cap, tools) {
   )
 }
 
-const stage1 = STAGE1_FREE_TOOLS[0]
-
-// ── Stage matrix ──
-check(evaluateTool(stage1) === 'allow', 'stage1 → allow')
-check(STAGE1_FREE_TOOLS.length === 7, 'STAGE1_FREE_TOOLS has 7 static free tools (skill/plugin/artifact; desktop families come from declarations)')
-check(STAGE2_GATED_TOOLS.length === 0, 'STAGE2_GATED_TOOLS is empty (families moved to capability gates)')
-check(STAGE3_GATED_TOOLS.length === 0, 'STAGE3_GATED_TOOLS is empty (families moved to capability gates)')
-check(
-  ![...STAGE1_FREE_TOOLS, ...STAGE2_GATED_TOOLS, ...STAGE3_GATED_TOOLS].some((n) => n.startsWith('deck.')),
-  'no retired deck.* tool in the static stage lists',
-)
-
-// ── No dataRoot → family set closed → fail-closed deny ──
-// A missing dataRoot never opens a capability; family names only exist when the
-// owning pack + capability are enabled on disk, so absent → deny.
-check(evaluateTool('mouse.moveTo') === 'deny', 'undeclared family tool without dataRoot → deny')
-check(evaluateTool('mouse.moveTo') === 'deny', 'family tool without dataRoot → deny')
-check(evaluateTool('process.kill') === 'deny', 'process.kill deny with no dataRoot')
-check(isDeniedTool('process.kill') === true, 'denyList process.kill handled by isDeniedTool')
-
-// ── Declared family gate (dataRoot-aware disk packs) ──
+// ── 6. Declared family gate (dataRoot-aware disk packs) ──
 // Root A: all families enabled → familyToolNames carries the names; risk and
-// evaluateTool gate them Stage-1 free.
+// capability reverse-lookup follow the owner pack's tools.json.
 const rootA = mkdtempSync(join(tmpdir(), 'fatiao-family-a-'))
 try {
   seedFamily(rootA, 'windows', 'windowsOps', [
@@ -154,21 +223,24 @@ try {
   check(riskForTool('browser.open') === 'network', 'riskForTool(browser.open) → network')
   check(riskForTool('web.fetch') === 'network', 'riskForTool(web.fetch) → network')
   check(riskForTool('file.search') === 'none', 'riskForTool(file.search) → none')
-
-  // Enabled family → allow.
-  check(evaluateTool('browser.open', rootA) === 'allow', 'ask × browser.open (browser enabled) → allow')
-  check(evaluateTool('web.fetch', rootA) === 'allow', 'ask × web.fetch (web enabled) → allow')
-  check(evaluateTool('file.search', rootA) === 'allow', 'ask × file.search (file enabled) → allow')
   if (winHost) {
     check(riskForTool('mouse.moveTo') === 'input', 'riskForTool(mouse.moveTo) → input')
-    check(evaluateTool('mouse.moveTo', rootA) === 'allow', 'windows enabled → family tool allow')
-    check(evaluateTool('key.sendText', rootA) === 'allow', 'windows enabled → key tool allow')
-    check(evaluateTool('window.setTitle', rootA) === 'allow', 'windows enabled → window tool allow')
   } else {
     check(riskForTool('mouse.moveTo') === 'none', 'riskForTool(mouse.moveTo) → none off Windows (family not declared)')
-    check(evaluateTool('mouse.moveTo', rootA) === 'deny', 'windows family denied off Windows')
-    check(evaluateTool('key.sendText', rootA) === 'deny', 'key family denied off Windows')
-    check(evaluateTool('window.setTitle', rootA) === 'deny', 'window family denied off Windows')
+  }
+
+  // Capability reverse lookup — which capability gates this declared name?
+  check(toolCapability('browser.open', rootA) === 'browser', 'toolCapability(browser.open) → browser')
+  check(toolCapability('file.search', rootA) === 'file', 'toolCapability(file.search) → file')
+  check(toolCapability('web.fetch', rootA) === 'web', 'toolCapability(web.fetch) → web')
+  check(toolCapability('totally.made.up.tool', rootA) === null, 'toolCapability(unknown name) → null')
+  if (winHost) {
+    check(toolCapability('mouse.moveTo', rootA) === 'windowsOps', 'toolCapability(mouse.moveTo) → windowsOps')
+  } else {
+    check(
+      toolCapability('mouse.moveTo', rootA) === null,
+      'toolCapability(mouse.moveTo) → null off Windows (family not declared)',
+    )
   }
 
   const bridged = allBridgedRegistryNames(rootA)
@@ -176,9 +248,10 @@ try {
   check(bridged.includes('browser.open'), 'allBridgedRegistryNames includes browser.open')
   check(bridged.includes('web.fetch'), 'allBridgedRegistryNames includes web.fetch')
   check(bridged.includes('file.search'), 'allBridgedRegistryNames includes file.search')
-  check(bridged.includes('plugin.list'), 'allBridgedRegistryNames includes plugin.list (static)')
+  check(bridged.includes('skill.list'), 'allBridgedRegistryNames includes skill.list (registered)')
+  check(!bridged.includes('process.kill'), 'allBridgedRegistryNames(rootA) still excludes process.kill')
 
-  setBridgeDataRoot(undefined)
+  setBridgeDataRoot('')
 } finally {
   rmSync(rootA, { recursive: true, force: true })
 }
@@ -210,30 +283,16 @@ try {
 
   check(!familyToolNames(rootB).has('mouse.moveTo'), 'familyToolNames omits mouse.moveTo when windows pack disabled')
   check(familyToolNames(rootB).has('file.search'), 'familyToolNames still includes file.search when windows pack disabled')
-  check(evaluateTool('mouse.moveTo', rootB) === 'deny', 'disabled windows pack → mouse.moveTo deny')
-  check(evaluateTool('file.search', rootB) === 'allow', 'file.search still allow when windows pack disabled')
   check(!allBridgedRegistryNames(rootB).includes('mouse.moveTo'), 'allBridgedRegistryNames omits mouse.moveTo when windows pack disabled')
+  check(allBridgedRegistryNames(rootB).includes('file.search'), 'allBridgedRegistryNames keeps file.search when windows pack disabled')
+  check(toolCapability('mouse.moveTo', rootB) === null, 'toolCapability(mouse.moveTo) → null when windows pack disabled')
 } finally {
   rmSync(rootB, { recursive: true, force: true })
 }
 
-// ── Static + deny list ──
-// denyList is consulted by callers via isDeniedTool, not inside evaluateTool.
-check(evaluateTool('plugin.list') === 'allow', 'plugin.list (static) → allow')
-check(evaluateTool('plugin.weather.get-forecast') === 'allow', 'plugin instance tool → allow')
-check(evaluateTool('plugin.ghost.evil') === 'allow', 'bridge allows by NAME SHAPE only; invoke-side enforcement is fail-closed (plugin not found/disabled)')
-check(evaluateTool('process.kill') === 'deny', 'process.kill deny')
-
-// ── Plugin events (always callable by the host) ──
-check(evaluatePluginEvent('tool:call') === 'allow', 'plugin event: tool:call allow (allowlist)')
-check(evaluatePluginEvent('agent:done') === 'allow', 'plugin event: agent:done allow')
-check(evaluatePluginEvent('session:switched') === 'allow', 'plugin event: session:switched allow')
-check(evaluatePluginEvent('artifact:created') === 'allow', 'plugin event: artifact:created allow')
-check(evaluatePluginEvent('plugin:enabled') === 'allow', 'plugin event: plugin:enabled allow')
-check(
-  PLUGIN_EVENT_ALLOWLIST.length === 10,
-  'PLUGIN_EVENT_ALLOWLIST has 10 events',
-)
+// registry cleanup (this process only; keeps the harness honest if it is ever
+// imported into a longer-lived runner).
+for (const n of [...SKILL_TOOL_NAMES, 'process.kill']) unregister(n)
 
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAIL`)
 process.exit(failed === 0 ? 0 : 1)

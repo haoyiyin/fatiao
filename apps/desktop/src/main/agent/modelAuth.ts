@@ -2,6 +2,9 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
 import { join } from 'path'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { agentDir, authPath, modelsPath } from './agentPaths'
+import { createCredentialStore, type FatiaoCredentialStore } from './credentials/credentialStore'
+import { migrateAuthJsonToEncryptedSafe } from './credentials/migrate'
+import { writeCredentialSync, readCredentialSync } from './credentials/encryptedStore'
 import type { CredentialInfo } from '@earendil-works/pi-ai'
 import { resolveLlmConfig, resolveLlmDataRoot } from './llmConfig'
 import { getMainSettings, setMainSettings, type CustomModelMeta } from '../settings/store'
@@ -431,6 +434,29 @@ export function tryModelAuthDataRoot(): string | undefined {
 
 let runtimePromise: Promise<ModelRuntime> | null = null
 
+/**
+ * Credential store for one data root (#166).
+ *
+ * The OS-encrypted `agent/credentials.enc` is the SoR. `authPath` is still passed
+ * to `ModelRuntime.create` as the legacy fallback layer: pi's own AuthStorage
+ * reads it, and `encryptedPersistence()` only serves NON-SECRET `$…`/`!…`
+ * references out of it, so a profile with a stored env-reference keeps working
+ * while a stored literal key stops being readable.
+ *
+ * Memoized per root: pi's `CredentialStore.modify` serializes per provider via an
+ * in-process promise chain, so handing out a fresh store per runtime would defeat
+ * that serialization (two runtimes → two chains → double OAuth refresh).
+ */
+const credentialStores = new Map<string, FatiaoCredentialStore>()
+
+export function getCredentialStore(root: string): FatiaoCredentialStore {
+  const existing = credentialStores.get(root)
+  if (existing) return existing
+  const store = createCredentialStore(root)
+  credentialStores.set(root, store)
+  return store
+}
+
 export function getModelAuthRuntime(): Promise<ModelRuntime> {
   if (runtimePromise) return runtimePromise
   const root = getModelAuthDataRoot()
@@ -444,8 +470,18 @@ export function getModelAuthRuntime(): Promise<ModelRuntime> {
     // file: the first launch listed 40 provider rows, only a relaunch reached
     // 45. Idempotent (no write when the bytes are unchanged); no recursion.
     syncCustomModelsToModelsJson(root)
+    // #166: move any plaintext auth.json secret into the sealed store BEFORE a
+    // runtime can read it. Idempotent + non-throwing (verified by
+    // credentials/migrate.selfcheck.mjs).
+    migrateAuthJsonToEncryptedSafe(root)
     const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
-    const rt = await ModelRuntime.create({ authPath: authPath(root), modelsPath: modelsPath(root) })
+    const rt = await ModelRuntime.create({
+      credentials: getCredentialStore(root),
+      // Legacy fallback: pi's AuthStorage still reads this file for
+      // non-secret `$…`/`!…` references (see encryptedPersistence).
+      authPath: authPath(root),
+      modelsPath: modelsPath(root),
+    })
     await ensureCustomProvidersRegistered(rt)
     return rt
   })()
@@ -460,9 +496,13 @@ export async function createRunModelRuntime(root: string): Promise<ModelRuntime>
   // Same ordering rule as getModelAuthRuntime(): the overlay is written before the
   // runtime constructor reads models.json. Idempotent; never calls back into here.
   syncCustomModelsToModelsJson(root)
+  // #166: same pre-flight as the singleton — a run must never be the first
+  // reader of a half-migrated profile.
+  migrateAuthJsonToEncryptedSafe(root)
   // Phase 1 peel: pi is ESM-only — dynamic import; require() would throw ERR_REQUIRE_ESM.
   const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
   const rt = await ModelRuntime.create({
+    credentials: getCredentialStore(root),
     authPath: authPath(root),
     modelsPath: modelsPath(root),
   })
@@ -489,40 +529,45 @@ export function resolveLegacyRunOverride(root: string, provider: string): string
   return base && provider === base ? legacy.key : undefined
 }
 
-/** Write api_key credential directly to auth.json. Used as durable fallback when runtime.login fails. */
+/**
+ * Write an api_key credential to the OS-encrypted store (#166).
+ *
+ * Used as the durable fallback when `runtime.login` fails or hangs, and by the
+ * `saveProviderKey` host channel the models pack now calls. NOTHING is written to
+ * auth.json as plaintext: the previous implementation did exactly that, which is
+ * the leak this issue is about. auth.json may still be rewritten by the MIGRATION
+ * (to scrub a legacy secret), never by this function.
+ */
 export async function persistApiKey(providerId: string, apiKey: string): Promise<void> {
   if (providerId.startsWith('plugin_')) throw new Error('plugin providers cannot persist API keys')
+  if (!providerId) throw new Error('persistApiKey: providerId required')
+  if (typeof apiKey !== 'string' || apiKey.length === 0) throw new Error('persistApiKey: apiKey required')
 
   const root = getModelAuthDataRoot()
-  const authFile = authPath(root)
+  mkdirSync(agentDir(root), { recursive: true })
+  // Preserve the non-secret env block a previous credential carried (Cloudflare
+  // account/gateway ids etc.) — replacing a key must not drop provider config.
+  const existing = readCredentialSync(root, providerId)
+  const env = existing && existing.type === 'api_key' ? existing.env : undefined
+  writeCredentialSync(root, providerId, { type: 'api_key', key: apiKey, ...(env ? { env } : {}) })
 
-  if (!existsSync(authFile)) {
-    mkdirSync(agentDir(root), { recursive: true })
+  // Verify by re-reading through the store the runtimes use. A keyring that
+  // silently drops the write must surface here, not as a mysterious
+  // "no credentials" on the next run.
+  const back = getCredentialStore(root).resolveApiKey(providerId)
+  if (back !== apiKey) {
+    throw new Error(`persistApiKey: credential for ${providerId} not readable after write`)
   }
-
-  let data: Record<string, unknown> = {}
-  if (existsSync(authFile)) {
-    try {
-      data = JSON.parse(readFileSync(authFile, 'utf-8'))
-    } catch {
-      // corrupt file, start fresh
-    }
-  }
-
-  data[providerId] = { type: 'api_key', key: apiKey }
-  writeFileSync(authFile, JSON.stringify(data, null, 2), { encoding: 'utf-8', mode: 0o600 })
 }
 
-/** True if auth.json already has an api_key for this provider. Snapshot-independent. */
+/**
+ * True when this provider has a usable api_key credential. Snapshot-independent:
+ * reads the sealed store (plus the in-memory runtime overlay) — NOT auth.json.
+ */
 export function hasStoredApiKey(providerId: string): boolean {
   try {
-    const authFile = authPath(getModelAuthDataRoot())
-    if (!existsSync(authFile)) return false
-    const data = JSON.parse(readFileSync(authFile, 'utf-8')) as Record<string, unknown>
-    const rec = data[providerId]
-    if (!rec || typeof rec !== 'object') return false
-    const key = (rec as { key?: unknown }).key
-    return typeof key === 'string' && key.length > 0
+    const root = getModelAuthDataRoot()
+    return getCredentialStore(root).resolveApiKey(providerId) !== undefined
   } catch {
     return false
   }

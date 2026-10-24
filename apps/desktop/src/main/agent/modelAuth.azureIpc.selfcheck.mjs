@@ -135,6 +135,7 @@ async function invoke(channel, params) {
 
 try {
   const { setSettingsDataRoot, setMainSettings } = await import('../settings/store.ts')
+  const { invalidateEncryptedStoreCache } = await import('./credentials/encryptedStore.ts')
   const modelAuth = await import('./modelAuth.ts')
   const { registerModelAuthIpc } = await import('./modelAuthIpc.ts')
   const catalog = await import('./modelCatalog/index.ts')
@@ -162,8 +163,14 @@ try {
   // actually walk its 46 ids, so "not offered" below is a real filter assertion and
   // not an artefact of an unauthenticated provider.
   const authFile = join(fx.root, 'agent', 'auth.json')
+  // #166: the credential SoR is now the sealed agent/credentials.enc, so
+  // "replace the whole auth set" has to mean BOTH files — auth.json alone would
+  // leave an earlier section's sealed entry alive (the migration only ever adds).
+  const encFile = join(fx.root, 'agent', 'credentials.enc')
   const setAuth = (records) => {
+    rmSync(encFile, { force: true })
     writeFileSync(authFile, JSON.stringify(records, null, 2))
+    invalidateEncryptedStoreCache()
     modelAuth.invalidateModelAuthRuntime()
   }
   setSettingsDataRoot(fx.root)

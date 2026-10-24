@@ -6,7 +6,6 @@ import { getCurrentAgentSessionId, getCurrentAgentRunId } from "./runContext";
 import {
   isDeniedTool,
   isAgentBridgedTool,
-  evaluateTool,
   allBridgedRegistryNames,
   resolveSessionCaptureFile,
 } from "./bridgePolicy";
@@ -85,10 +84,6 @@ function bridgePluginTool(def: {
         }
       }
 
-      // Phase 2: mode-aware gate — denyList already filtered at registration.
-      const gate = evaluateTool(def.name, dataRoot);
-      if (gate === "deny") throw new Error(FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO);
-
       const session = sid ? { id: sid, runId: rid ?? undefined, ...(signal ? { signal } : {}) } : undefined
       const observation = await invokePluginTool(dataRoot ?? '', def.name, params, session);
       const failMsg = observation.ok ? undefined : observation.message
@@ -141,10 +136,6 @@ function bridgeTool(def: { name: string; description: string }) {
           throw new Error(check.message!);
         }
       }
-
-      // Phase 2: mode-aware gate — denyList already filtered at registration.
-      const gate = evaluateTool(def.name, dataRoot);
-      if (gate === "deny") throw new Error(FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO);
 
       // vision.capture writes under dataRoot; rewrite relative file to the
       // session cwd so the agent can read it back with its builtin read/bash.

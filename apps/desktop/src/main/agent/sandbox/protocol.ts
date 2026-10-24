@@ -36,6 +36,19 @@ export type HostToWorker =
       toolTimeouts?: Record<string, number>
       provider: string
       model: string
+      /**
+       * #166: the ONE provider key this run needs, resolved by the host for the
+       * requested provider. The worker is bare node (ELECTRON_RUN_AS_NODE) and
+       * has no safeStorage, so it can never open credentials.enc itself; it must
+       * NOT receive `credentials` either. This frame field is the entire
+       * hand-off: in-memory only, JSONL pipe, never written to disk.
+       *
+       * Absent when the host could not resolve a key (env-only auth, a `$…`
+       * env reference pi resolves itself, or a credential sealed on another
+       * machine) — the worker then reports `No credentials` exactly as before.
+       * Always guarded: a `plugin_*` or mismatched providerId is dropped host-side.
+       */
+      credential?: { providerId: string; type: 'api_key'; key: string }
       agentMemory: boolean
       agentSelfImprove: boolean
       transcriptDir: string

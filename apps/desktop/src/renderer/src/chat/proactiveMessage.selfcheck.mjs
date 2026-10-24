@@ -1,0 +1,256 @@
+#!/usr/bin/env node
+/**
+ * chat/proactiveMessage.selfcheck.mjs — #165 主动消息在渲染端的**纯映射**门。
+ *
+ * run（仓库根）：node apps/desktop/src/renderer/src/chat/proactiveMessage.selfcheck.mjs
+ *
+ * 打的是真函数（`./proactiveMessage.ts`，不 import React/electron，所以 plain node 可跑）：
+ *   A. `normalizeProactivePayload`：合法 payload 原样通过；坏 payload（缺 id / 缺 body /
+ *      缺 title / 非对象 / 数组）⇒ null（fail-closed，绝不塞垃圾进 chat）。
+ *   B. reason 白名单：五类之外的东西一律降级成 'changed'（不认识的值不能让气泡炸）。
+ *   C. evidence：非法 kind / 空 id / 重复 ⇒ 丢掉；最多 5 条。
+ *   D. `toProactiveChatMessage`：role assistant + `proactive:true` + 标题/理由/证据都在
+ *      （卡片标签 `t(locale,'proactive.cardLabel')` 就靠 proactive:true）。
+ *   E. `evidenceTarget`：session → open-session；artifact → open-artifact；
+ *      run / kb / plugin / 未知 kind → 不可点（**不渲染假按钮**）；空 id ⇒ 不可点，不抛。
+ *   F. `proactiveMeta`：非主动消息 / 字段缺失都给出安全默认值（不抛）。
+ *   G. 重启不丢卡片：主动消息是靠 main 侧 `appendUiEvent` 落 uievent 的，重启后由
+ *      `packages/shared/src/sessionProjection.ts` 折叠成消息。这里**真跑那个纯函数**
+ *      断言 `proactive/proactiveTitle/proactiveReason/evidence` 四个字段原样活下来 ——
+ *      否则重启之后消息还在、卡片头却没了（静默退化，最难发现的那种 bug）。
+ *   H. 源码级接线：SessionContext 订阅 `onProactive` 且 dispatch `message/append` 到
+ *      主 chat；LeftSidebar 有未读点；MessageBubble 用 proactive.cardLabel —— 这是
+ *      plan §3「渲染端」的三段，漏一段产品就断。
+ *      **设置页不再有 proactive 开关**（用户定稿：控制面是 Agent 工具
+ *      `proactive.prefs`，不是 UI Switch），这里反向钉住：SettingsPanel 里
+ *      不许再出现 proactive 键 / settingsSet({proactiveEnabled})。
+ *      工具侧的门是 `main/agent/proactive/tool.selfcheck.mjs`。
+ *   I. 负向对照（MUT）：`FATIAO_PROACTIVE_MUT=leak-bad` 让 normalize 放行坏 payload ⇒ A 红。
+ *
+ * 无临时夹具（纯函数 + 源码读），所以没有 mkdtemp。
+ */
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { registerHooks } from 'node:module'
+
+const MUT = process.env.FATIAO_PROACTIVE_MUT || ''
+const here = dirname(fileURLToPath(import.meta.url))
+const rendererRoot = join(here, '..')
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      !/\.(ts|mts|mjs|cjs|js|json)$/.test(specifier) &&
+      !context.parentURL?.includes('/node_modules/')
+    ) {
+      return nextResolve(specifier + '.ts', context)
+    }
+    return nextResolve(specifier, context)
+  },
+})
+
+let failures = 0
+const check = (name, cond, detail) => {
+  if (cond) {
+    console.log(`PASS ${name}`)
+  } else {
+    failures += 1
+    console.error(`FAIL ${name}${detail === undefined ? '' : ` — ${String(detail).slice(0, 300)}`}`)
+  }
+}
+
+const mod = await import('./proactiveMessage.ts')
+const { normalizeProactivePayload, toProactiveChatMessage, proactiveMeta, evidenceTarget, isProactiveMessage } =
+  mod
+
+/** MUT：leak-bad 让坏 payload 也返回一个「能渲染」的对象。 */
+function normalize(raw) {
+  if (MUT === 'leak-bad') {
+    const out = normalizeProactivePayload(raw)
+    if (out === null) {
+      return { id: 'x', sessionId: 'main', title: 'x', body: 'x', reason: 'changed', evidence: [], at: Date.now() }
+    }
+    return out
+  }
+  return normalizeProactivePayload(raw)
+}
+
+const GOOD = {
+  id: '11111111-2222-3333-4444-555555555555',
+  sessionId: 'main',
+  title: 'Launch deck is ready',
+  body: 'Your 12-slide deck finished exporting.',
+  reason: 'changed',
+  evidence: [
+    { kind: 'artifact', id: 'art-1', label: 'Launch deck' },
+    { kind: 'session', id: 'sess-1', label: 'Launch email' },
+  ],
+  at: 1_760_000_000_000,
+}
+
+// ── A. normalize ────────────────────────────────────────────────────────────
+const good = normalize(GOOD)
+check('a well-formed payload passes normalization', good !== null, JSON.stringify(good))
+check('normalize keeps the id', good?.id === GOOD.id, good?.id)
+check('normalize keeps the body', good?.body === GOOD.body, good?.body)
+check('normalize keeps the title', good?.title === GOOD.title, good?.title)
+check('normalize keeps `at`', good?.at === GOOD.at, good?.at)
+check('normalize keeps both evidence rows', good?.evidence.length === 2, good?.evidence?.length)
+
+for (const bad of [null, undefined, 42, 'str', [], {}, { id: '', body: 'b', title: 't' }, { id: 'x', body: '', title: 't' }, { id: 'x', body: 'b', title: '  ' }]) {
+  check(`malformed payload ${JSON.stringify(bad)} → null (dropped, never rendered)`, normalize(bad) === null, JSON.stringify(normalize(bad)))
+}
+
+// sessionId 缺省 ⇒ 主 chat（唯一合法落点）
+check('a missing sessionId defaults to the main chat', normalize({ id: 'x', body: 'b', title: 't' })?.sessionId === 'main')
+
+// ── B. reason 白名单 ────────────────────────────────────────────────────────
+for (const reason of ['time_sensitive', 'changed', 'requested', 'ready_for_decision', 'new_opportunity']) {
+  check(`reason '${reason}' is accepted verbatim`, normalize({ ...GOOD, reason })?.reason === reason)
+}
+check('an unknown reason degrades to changed (never crashes the bubble)', normalize({ ...GOOD, reason: 'because-i-said-so' })?.reason === 'changed')
+check('a missing reason degrades to changed', normalize({ ...GOOD, reason: undefined })?.reason === 'changed')
+
+// ── C. evidence 清洗 ────────────────────────────────────────────────────────
+const dirty = normalize({
+  ...GOOD,
+  evidence: [
+    { kind: 'session', id: 's1', label: 'ok' },
+    { kind: 'nope', id: 's2', label: 'bad kind' },
+    { kind: 'artifact', id: '', label: 'bad id' },
+    { kind: 'session', id: 's1', label: 'duplicate' },
+    null,
+    'string',
+    { kind: 'run', id: 'j1' },
+    ...Array.from({ length: 10 }, (_, i) => ({ kind: 'artifact', id: `a-${i}`, label: `a${i}` })),
+  ],
+})
+check('bad kinds are dropped', !dirty?.evidence.some((e) => e.kind === 'nope'), JSON.stringify(dirty?.evidence))
+check('empty ids are dropped', !dirty?.evidence.some((e) => e.id === ''))
+check('duplicates are dropped', dirty?.evidence.filter((e) => e.kind === 'session' && e.id === 's1').length === 1)
+check('evidence is capped at 5', (dirty?.evidence.length ?? 0) <= 5, dirty?.evidence.length)
+check('a missing label falls back to the id', dirty?.evidence.find((e) => e.kind === 'run')?.label === 'j1', JSON.stringify(dirty?.evidence))
+check('a non-array evidence field yields an empty list', normalize({ ...GOOD, evidence: 'nope' })?.evidence.length === 0)
+
+// ── D. toProactiveChatMessage ───────────────────────────────────────────────
+const message = toProactiveChatMessage(good)
+check('the chat row is an assistant message', message.role === 'assistant', message.role)
+check('the chat row carries the body as content', message.content === GOOD.body, message.content)
+check('the chat row is flagged proactive (drives the card label)', isProactiveMessage(message) === true, JSON.stringify(message))
+check('the chat row keeps the payload id', message.id === GOOD.id, message.id)
+check('the chat row keeps the payload timestamp', message.createdAt === GOOD.at, message.createdAt)
+check('the chat row carries the title for the card', proactiveMeta(message).title === GOOD.title, proactiveMeta(message).title)
+check('the chat row carries the reason', proactiveMeta(message).reason === 'changed', proactiveMeta(message).reason)
+check('the chat row carries clickable evidence', proactiveMeta(message).evidence.length === 2, proactiveMeta(message).evidence.length)
+
+check('an ordinary message is not proactive', isProactiveMessage({ id: 'm', role: 'assistant', content: 'hi', createdAt: 1 }) === false)
+check('isProactiveMessage(null) is false, not a throw', isProactiveMessage(null) === false)
+check('proactiveMeta on an ordinary message is safe', proactiveMeta({ id: 'm', role: 'assistant', content: 'hi' }).evidence.length === 0)
+
+// ── E. evidenceTarget ──────────────────────────────────────────────────────
+const tSession = evidenceTarget({ kind: 'session', id: 'sess-9', label: 'S' })
+check('session evidence opens that session', tSession.clickable === true && tSession.action === 'open-session' && tSession.sessionId === 'sess-9', JSON.stringify(tSession))
+const tArtifact = evidenceTarget({ kind: 'artifact', id: 'art-9', label: 'A' })
+check('artifact evidence opens that artifact', tArtifact.clickable === true && tArtifact.action === 'open-artifact' && tArtifact.artifactId === 'art-9', JSON.stringify(tArtifact))
+for (const kind of ['run', 'kb', 'plugin', 'mystery']) {
+  check(`${kind} evidence is NOT clickable (no fake buttons)`, evidenceTarget({ kind, id: 'x', label: 'x' }).clickable === false)
+}
+check('evidence without an id is not clickable', evidenceTarget({ kind: 'session', id: '' }).clickable === false)
+check('evidenceTarget(null) does not throw', evidenceTarget(null).clickable === false)
+check('evidenceTarget("x") does not throw', evidenceTarget('x').clickable === false)
+
+// ── G. 重启不丢卡片：真跑共享投影，断言四个字段活下来 ─────────────────────
+{
+  const { projectSessionView } = await import('../../../../../../packages/shared/src/sessionProjection.ts')
+  const live = toProactiveChatMessage(good)
+  // main 侧真正落盘的 patch 形状（deliver.ts#buildUiEventPatch）
+  const patch = {
+    role: 'assistant',
+    content: live.content,
+    proactive: true,
+    proactiveTitle: live.proactiveTitle,
+    proactiveReason: live.proactiveReason,
+    evidence: live.evidence,
+    createdAt: live.createdAt,
+  }
+  const projected = projectSessionView({
+    transcript: [],
+    uiEvents: [{ v: 1, seq: 1, ts: live.createdAt, k: 'msg', id: live.id, d: patch }],
+  })
+  check('a restart re-materialises the proactive row from its ui-event', projected.messages.length === 1, JSON.stringify(projected.diagnostics))
+  const row = projected.messages[0]
+  check('the reloaded row is still proactive (card label survives a restart)', row?.proactive === true, JSON.stringify(row))
+  check('the reloaded row keeps its title', row?.proactiveTitle === GOOD.title, row?.proactiveTitle)
+  check('the reloaded row keeps its reason', row?.proactiveReason === 'changed', row?.proactiveReason)
+  check('the reloaded row keeps its evidence', (row?.evidence ?? []).length === 2, JSON.stringify(row?.evidence))
+  check('the reloaded row goes through the same card path', isProactiveMessage(row) === true)
+  check('the reloaded row renders the same title in the card', proactiveMeta(row).title === GOOD.title)
+}
+
+// ── H. 源码级接线（plan §3「渲染端」四段，一段都不能少）───────────────────
+const ctxSrc = readFileSync(join(rendererRoot, 'state', 'SessionContext.tsx'), 'utf8')
+check('SessionContext subscribes to onProactive', /window\.api\.onProactive\(/.test(ctxSrc))
+check('SessionContext subscribes to onProactiveOpen (notification click)', /window\.api\.onProactiveOpen\(/.test(ctxSrc))
+check("SessionContext dispatches message/append for the proactive row", /type: 'message\/append'[\s\S]{0,300}toProactiveChatMessage/.test(ctxSrc))
+check('SessionContext surfaces proactiveUnread', /proactiveUnread/.test(ctxSrc))
+check('SessionContext clears unread when the main chat is active', /activeSessionId === MAIN_CHAT_ID\) setProactiveUnread\(false\)/.test(ctxSrc))
+check('SessionContext falls back safely when the preload lacks onProactive (older build)', /typeof window\.api\.onProactive !== 'function'/.test(ctxSrc))
+
+const sidebarSrc = readFileSync(join(rendererRoot, 'layout', 'LeftSidebar.tsx'), 'utf8')
+check('LeftSidebar renders the main-chat unread dot', /proactive-unread-dot/.test(sidebarSrc))
+check('LeftSidebar only paints the dot when unread', /proactiveUnread && \(/.test(sidebarSrc))
+check('LeftSidebar clears the dot on entering the main chat', /markProactiveRead\(\)/.test(sidebarSrc))
+check('the unread dot reuses existing css vars (no new stylesheet)', /var\(--ft-accent\)/.test(sidebarSrc) && !/ft-proactive-dot/.test(sidebarSrc))
+
+const panelSrc = readFileSync(join(rendererRoot, 'layout', 'SettingsPanel.tsx'), 'utf8')
+// #165 用户定稿：主动消息**不要 UI 开关**。控制面是 Agent 工具 `proactive.prefs`
+// （main/agent/proactive/tool.ts，它自己的门在 tool.selfcheck.mjs）。所以这里
+// 反向断言：设置页不许再把开关加回来 —— 加回来就是产品回退。
+check('SettingsPanel has no proactive switch (control lives in the agent tool)', !/settings\.proactive/.test(panelSrc))
+check('SettingsPanel does not write proactiveEnabled through settingsSet', !/settingsSet\(\{\s*proactiveEnabled/.test(panelSrc))
+check(
+  'SettingsPanel carries no proactive toggle testid / hook',
+  !/proactive-settings-toggle/.test(panelSrc) && !/useProactiveSetting/.test(panelSrc),
+)
+check(
+  'the agent tool is the documented control surface',
+  readFileSync(join(rendererRoot, '..', '..', 'main', 'agent', 'proactive', 'tool.ts'), 'utf8').includes("'proactive.prefs'"),
+)
+
+const bubbleSrc = readFileSync(join(rendererRoot, 'chat', 'MessageBubble.tsx'), 'utf8')
+check("MessageBubble renders the proactive card label through t()", /t\(locale, 'proactive\.cardLabel'\)/.test(bubbleSrc))
+check('MessageBubble only shows it for proactive rows', /isProactiveMessage\(message\)/.test(bubbleSrc))
+check('MessageBubble makes evidence clickable through evidenceTarget', /evidenceTarget\(e\)/.test(bubbleSrc))
+check('MessageBubble handles both evidence actions', /open-session/.test(bubbleSrc) && /open-artifact/.test(bubbleSrc))
+check(
+  'MessageBubble resolves an artifact to its OWNING session (never guesses the main chat)',
+  /artifactGet\(\{ id: target\.artifactId \}\)/.test(bubbleSrc) && /sessionId: owner/.test(bubbleSrc),
+)
+check(
+  'MessageBubble gives up quietly when the artifact owner is unknown',
+  /if \(!owner\) return/.test(bubbleSrc),
+)
+
+// i18n keys must exist in the landed catalogue (parent-owned; we only consume them).
+// `settings.proactive` / `settings.proactiveDesc` stay in the catalogue (parent-owned,
+// unused now that the UI switch is gone) — they are not asserted here.
+const i18nSrc = readFileSync(join(rendererRoot, 'i18n', 'i18n.ts'), 'utf8')
+for (const key of ['proactive.cardLabel']) {
+  check(`i18n catalogue carries '${key}' (parent-owned key we consume)`, i18nSrc.includes(`'${key}'`))
+}
+// §0 规则 8：用户可见文案必须走 t(locale, key)。注释里的中文是仓库惯例，不算文案；
+// 这里钉的是「被引号包住的中文字面量」（= 真正会被渲染出去的那种）。
+check(
+  'no hardcoded proactive copy strings in the renderer files we touched',
+  !/['"`][^'"`]*[\u4e00-\u9fff][^'"`]*['"`]/.test(bubbleSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')) &&
+    !/['"`][^'"`]*[\u4e00-\u9fff][^'"`]*['"`]/.test(panelSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')),
+)
+
+// ── 结果 ───────────────────────────────────────────────────────────────────
+if (failures > 0) {
+  console.error(`\n${failures} FAILED`)
+  process.exit(1)
+}
+console.log('\nall good')

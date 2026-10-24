@@ -15,6 +15,7 @@ import ArtifactChatCard from './ArtifactChatCard'
 import type { Artifact, Message, Session, KBTextSegment, RefSegment } from '../types/session'
 import { buildAttachmentPlan, shouldRenderAttachmentsOnly, type AttachmentPlanItem } from './attachmentCards'
 import { annotationItems, knowledgeAnnotationIds, type AnnotationMentionItem } from './messageAnnotations'
+import { evidenceTarget, isProactiveMessage, proactiveMeta } from './proactiveMessage'
 import { useSettings } from '../state/SettingsContext'
 import { useSession } from '../state/SessionContext'
 import { t } from '../i18n/i18n'
@@ -303,6 +304,91 @@ function AssistantAnswer({ text, animate }: { text: string; animate: boolean }):
   )
 }
 
+/**
+ * #165 主动消息卡片：气泡上方的 `t(locale,'proactive.cardLabel')` 小标签 + 可点证据。
+ *
+ * 只在 `message.proactive === true` 时渲染（judge 判「值得打扰」的那条）。样式全部
+ * 走现有变量（`--ft-accent` / `--ft-border` / `--ft-text-secondary` / `--ft-radius-*`），
+ * 不新建 css；证据 kind 不能跳的（run / kb / plugin）渲染成纯文本标签，**不做假按钮**。
+ */
+function ProactiveCardHeader({ message }: { message: Message }): JSX.Element | null {
+  const { settings } = useSettings()
+  const { dispatch } = useSession()
+  const { locale } = settings
+  if (!isProactiveMessage(message)) return null
+  const meta = proactiveMeta(message)
+  const pill = {
+    display: 'inline-block',
+    padding: '0 6px',
+    fontSize: 11,
+    lineHeight: '18px',
+    borderRadius: 'var(--ft-radius-sm, 4px)',
+    border: '1px solid var(--ft-border-strong, rgba(127,127,127,0.35))',
+    color: 'var(--ft-text-secondary)',
+  } as const
+  return (
+    <div className="ft-proactive-card-header" style={{ marginBottom: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        <span style={pill} data-testid="proactive-card-label">
+          {t(locale, 'proactive.cardLabel')}
+        </span>
+        {meta.title ? (
+          <span style={{ fontSize: 12, color: 'var(--ft-text-secondary)' }}>{meta.title}</span>
+        ) : null}
+      </div>
+      {meta.evidence.length > 0 ? (
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', fontSize: 11 }}>
+          {meta.evidence.map((e) => {
+            const target = evidenceTarget(e)
+            if (!target.clickable) {
+              return (
+                <span key={`${e.kind}:${e.id}`} style={{ ...pill, cursor: 'default' }}>
+                  {e.label}
+                </span>
+              )
+            }
+            return (
+              <button
+                key={`${e.kind}:${e.id}`}
+                type="button"
+                className="ft-proactive-evidence"
+                style={{ ...pill, cursor: 'pointer', background: 'transparent', font: 'inherit' }}
+                onClick={() => {
+                  if (target.action === 'open-session') {
+                    dispatch({ type: 'session/select', sessionId: target.sessionId })
+                    return
+                  }
+                  if (target.action === 'open-artifact') {
+                    // 产物挂在**它自己的会话**上，不一定挂在主 chat：先问主进程要
+                    // sessionId（与 AppShell#openArtifact 同一条路），拿到才切过去。
+                    // 查不到就什么都不做 —— 不猜一个会话，免得把用户送到错的上下文。
+                    void (async () => {
+                      try {
+                        const res = (await window.api.artifactGet({ id: target.artifactId })) as {
+                          ok?: boolean
+                          value?: { sessionId?: unknown }
+                        } | null
+                        const owner = res?.ok === true && typeof res.value?.sessionId === 'string' ? res.value.sessionId : ''
+                        if (!owner) return
+                        dispatch({ type: 'session/select', sessionId: owner })
+                        dispatch({ type: 'ui/selectArtifact', sessionId: owner, artifactId: target.artifactId })
+                      } catch (err) {
+                        console.warn('[proactive] artifact evidence lookup failed', err)
+                      }
+                    })()
+                  }
+                }}
+              >
+                {e.label}
+              </button>
+            )
+          })}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 function isNewestAssistant(active: Session | null | undefined, messageId: string): boolean {
   if (!active) return false
   for (let i = active.messages.length - 1; i >= 0; i--) {
@@ -567,6 +653,8 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
             <div className="ft-assistant-col">
               {/* Grouped rows (same run / consecutive assistants) show neither avatar nor name. */}
               {showAvatar && <div className="ft-bubble-name">{name}</div>}
+              {/* #165 主动消息：值得打扰的那一条，气泡上方带一张卡片头（标签 + 可点证据）。 */}
+              <ProactiveCardHeader message={message} />
               {thinkingBlock}
               {nestedTools && nestedTools.length > 0 && (
                 <div className="ft-nested-tools">

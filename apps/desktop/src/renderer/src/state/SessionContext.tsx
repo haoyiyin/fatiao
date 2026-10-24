@@ -1,4 +1,4 @@
-import { createContext, useContext, useReducer, useEffect, useRef, type Dispatch, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useReducer, useEffect, useRef, useState, type Dispatch, type ReactNode } from 'react'
 import type { SessionAction, SessionsStore, Session, Message, Artifact, ModelOverride, ContextUsage as SessionContextUsage } from '../types/session'
 import { loadSessions, saveSessions, loadSettings, migratePermissionMode } from './storage'
 import { isBackgroundSessionId } from './sessionCap'
@@ -8,6 +8,7 @@ import { attachArtifactsHeuristic, uniqueArtifactIds, mergeArtifactIntoSessions 
 import { dedupeSessionRows } from './sessionAdopt'
 import { applyWorkspaceState, mergeWorkspaceMirror } from './workspaceMirror'
 import { t } from '../i18n/i18n'
+import { normalizeProactivePayload, toProactiveChatMessage } from '../chat/proactiveMessage'
 
 /**
  * Durable per-message UI metadata mirrored into ui-events on append. These are
@@ -1158,6 +1159,15 @@ export function reducer(state: SessionsStore, action: SessionAction): SessionsSt
 interface SessionContextValue {
   store: SessionsStore
   dispatch: Dispatch<SessionAction>
+  /**
+   * #165 主动消息：主 chat 收到一条主动消息、而用户当时不在主 chat 上 ⇒ true。
+   * 侧栏在「Fatiao」那行点一个小圆点（复用现有样式变量，不新建 css）；用户进主
+   * chat 时由 `markProactiveRead()` 清掉。只活在渲染进程内存里：未读不是持久状态，
+   * 重启后消息本身还在主 chat 里（顺序、内容都在），「没看过」这件事不值得落盘。
+   */
+  proactiveUnread: boolean
+  /** 用户已经看到主 chat 了（切过去 / 点侧栏那一项）⇒ 清掉未读点。 */
+  markProactiveRead: () => void
 }
 
 // ── §1 P1: display-cache write cadence ─────────────────────────────────────────
@@ -1517,6 +1527,55 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     return unsub
   }, [])
 
+  // #165 主动消息（main → renderer）。主进程判完才发；「不值得」一个字节都不发，
+  // 所以这里没有「空消息」分支要处理 —— 收到就一定是值得打扰的那一条。
+  //
+  // 三件事：
+  //   1. 落进**主 chat**：`message/append` 一条 assistant 行，带 `proactive:true`
+  //      （MessageBubble 靠它渲染 `t(locale,'proactive.cardLabel')` 小标签 + 可点证据）；
+  //   2. 用户当时**不在**主 chat ⇒ 置 `proactiveUnread`，侧栏 Fatiao 行点一个小圆点；
+  //   3. 通知被点（`agent:proactive:open`）⇒ 切回主 chat 并清掉未读点。`at` 用
+  //      payload 的时间戳而不是 Date.now()，重启/延迟投递时排序不会被现在时间带偏。
+  const [proactiveUnread, setProactiveUnread] = useState(false)
+  /** 主 chat 是否正被用户看着 —— 订阅回调里要读最新值，所以放 ref。 */
+  const activeSessionRef = useRef(store.activeSessionId)
+  activeSessionRef.current = store.activeSessionId
+  useEffect(() => {
+    if (typeof window.api.onProactive !== 'function') return
+    const unsub = window.api.onProactive((payload: unknown) => {
+      const msg = normalizeProactivePayload(payload)
+      // 形状不对 ⇒ 丢弃（fail-closed：绝不往 chat 里塞一条看不懂的泡泡）。
+      if (!msg) {
+        console.warn('[proactive] dropped malformed payload')
+        return
+      }
+      if (!storeRef.current.sessions.some((s) => s.id === msg.sessionId)) {
+        // 主 chat 行由开机状态保证存在；真缺了就补一条，否则 message/append 无处可落。
+        rawDispatch({ type: 'session/create', sessionId: msg.sessionId, activate: false })
+      }
+      rawDispatch({ type: 'message/append', sessionId: msg.sessionId, message: toProactiveChatMessage(msg) })
+      if (activeSessionRef.current !== msg.sessionId) setProactiveUnread(true)
+    })
+    return unsub
+  }, [])
+
+  useEffect(() => {
+    if (typeof window.api.onProactiveOpen !== 'function') return
+    const unsub = window.api.onProactiveOpen(() => {
+      // 通知被点：回到主 chat（用户想看那条消息本身，切过去就是这个意思）。
+      rawDispatch({ type: 'session/select', sessionId: MAIN_CHAT_ID })
+      setProactiveUnread(false)
+    })
+    return unsub
+  }, [])
+
+  /** 用户在主 chat 页面上 ⇒ 未读点没有意义。进入主 chat 的任何路径都会清。 */
+  useEffect(() => {
+    if (store.activeSessionId === MAIN_CHAT_ID) setProactiveUnread(false)
+  }, [store.activeSessionId])
+
+  const markProactiveRead = useCallback(() => setProactiveUnread(false), [])
+
   // External/off-run artifact creates (renderer artifactCreate, a plugin card, a
   // second window) only announce themselves on `artifact:changed`, which no
   // renderer listener consumed — the artifact existed on disk while the chat
@@ -1857,7 +1916,11 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     })()
   }, [])
 
-  return <SessionContext.Provider value={{ store, dispatch }}>{children}</SessionContext.Provider>
+  return (
+    <SessionContext.Provider value={{ store, dispatch, proactiveUnread, markProactiveRead }}>
+      {children}
+    </SessionContext.Provider>
+  )
 }
 
 export function useSession(): SessionContextValue {

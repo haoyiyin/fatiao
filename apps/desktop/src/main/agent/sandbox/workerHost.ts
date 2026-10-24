@@ -6,7 +6,8 @@ import { randomUUID } from 'crypto'
 import * as readline from 'readline'
 import { app } from 'electron'
 import { resolveLlmConfig } from '../llmConfig'
-import { ensureCustomProvidersRegistered, getModelAuthRuntime } from '../modelAuth'
+import { ensureCustomProvidersRegistered, getCredentialStore, getModelAuthRuntime } from '../modelAuth'
+import { workerCredentialFor } from '../credentials/workerCredential'
 import { azureRequestEnv, azureRuntimeSettings } from '../modelCatalog/azureEndpoint'
 import { getTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames, toApiToolName } from '../piTools'
@@ -1148,6 +1149,14 @@ function runOnEntry(
       toolDescriptions,
       provider: llm.provider,
       model: llm.model,
+      // #166: resolve THIS run's provider key once, here, and hand it to the
+      // worker in the frame (in-memory only; the worker has no safeStorage).
+      // Nothing is sent when the key cannot be resolved — the worker then fails
+      // with its existing `No credentials` copy instead of a start-payload error.
+      ...(() => {
+        const credential = workerCredentialFor(llm.provider, (id) => getCredentialStore(dr).resolveApiKey(id))
+        return credential ? { credential } : {}
+      })(),
       agentMemory: capabilityEnabled(dr, 'memory'),
       agentSelfImprove: capabilityEnabled(dr, 'selfImprove'),
       transcriptDir,

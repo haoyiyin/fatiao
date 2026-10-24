@@ -13,6 +13,19 @@ export function modelsPath(dataRoot: string): string {
   return join(agentDir(dataRoot), 'models.json')
 }
 
+/**
+ * OS-encrypted provider credentials (#166) — the durable SoR for API keys.
+ *
+ * `agent/auth.json` remains on disk as the *legacy* shape pi still reads (and
+ * as a migration source), but every secret that lands there is written through
+ * `credentials/encryptedStore.ts`, which seals it here. Until the migration has
+ * run, this file may not exist at all: readers must treat "missing" as
+ * "no encrypted credential yet", never as an error.
+ */
+export function credentialsPath(dataRoot: string): string {
+  return join(agentDir(dataRoot), 'credentials.enc')
+}
+
 export function memoryDir(dataRoot: string): string {
   return resolve(join(agentDir(dataRoot), 'memory'))
 }

@@ -436,6 +436,14 @@
     "activity.loadError": "アクティビティの読み込みに失敗しました",
     "activity.all": "すべて",
     "nav.ideas": "アイデア",
-    "ideas.empty": "まだアイデアはありません"
+    "ideas.empty": "まだアイデアはありません",
+    "settings.proactive": "主动消息",
+    "settings.proactiveDesc": "Fatiao 在后台判断有没有真正值得告诉你的进展，一天最多一条；没有就完全安静。",
+    "ideas.try": "试试",
+    "ideas.why": "为什么给你",
+    "ideas.refresh": "换一批",
+    "ideas.loadFailed": "灵感读取失败，稍后再试。",
+    "proactive.cardLabel": "主动提醒",
+    "proactive.notifTitle": "Fatiao"
   }
 }

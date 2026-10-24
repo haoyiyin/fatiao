@@ -1116,6 +1116,21 @@
       "rationale": "An awk-family program that runs commands, writes files or reads files out of band is not inspection any more; the read-only shape must not cover it."
     },
     {
+      "id": "proactive-prefs-control",
+      "label": "proactive message preference (no file, no network)",
+      "match": {
+        "tools": [
+          "proactive.prefs",
+          "proactive_prefs"
+        ],
+        "commandRegex": [],
+        "pathScopes": [],
+        "hosts": []
+      },
+      "severity": "safe",
+      "rationale": "主动消息偏好工具不碰文件、不碰网络、不执行命令，只写用户自己的设置；改错可以再改回来，所以 auto 模式不该为它弹卡，也不该拒。"
+    },
+    {
       "id": "read-only-tool",
       "label": "read-only inspection tool",
       "match": {

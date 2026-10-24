@@ -12,7 +12,7 @@ import { createBashWithHardTimeout } from './bashGuard'
 import { wrapFileToolDefinitions } from './sandboxToolGuards'
 import { withAgentSessionId, getCurrentAgentRunId } from './runContext'
 import { createToolApprovalExtension, decideToolCall } from './toolApproval'
-import { ensureCustomProvidersRegistered } from './modelAuth'
+import { ensureCustomProvidersRegistered, getCredentialStore } from './modelAuth'
 import { resolveLlmConfig } from './llmConfig'
 import { resolveModel } from './resolveModel'
 import { CHILD_SYSTEM_PROMPT } from './childPrompt'
@@ -68,7 +68,11 @@ async function createChildModelRuntime(opts: {
   // Phase 1 peel: pi is ESM-only (require() throws ERR_REQUIRE_ESM) — load
   // lazily inside the async fn.
   const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
+  // #166: credentials come from the OS-encrypted store (per-root, so the child
+  // shares the parent's per-provider serialization chain). `authPath` stays as
+  // the legacy fallback layer for non-secret `$…`/`!…` references only.
   const rt = await ModelRuntime.create({
+    credentials: getCredentialStore(dataRoot),
     authPath: authPath(dataRoot),
     modelsPath: modelsPath(dataRoot),
   })

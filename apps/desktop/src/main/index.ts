@@ -21,6 +21,7 @@ import { installVcRuntimePath, vcRuntimeDirs } from './tools/vcRuntime'
 import { registerAutomationIpc } from './automationIpc'
 import { invokePluginService, emitHostLifecycle } from './plugins/hostBridge'
 import { registerKnowledgeTools, registerSkillTools, registerPluginTools } from './tools'
+import { registerProactiveTools } from './agent/proactive/tool'
 import { registerArtifactImportTools } from './tools/artifactImportTools'
 import { syncFamilyRegistrations } from './tools/familyTools'
 import { setBridgeDataRoot, assertBridgedRegistryComplete } from './agent/bridgePolicy'
@@ -38,6 +39,8 @@ import { setSessionsDataRoot } from './session/store'
 import { setSessionArtifactBase, pickSessionArtifactBase } from './session/sessionLayout'
 import { registerSessionIpc, broadcastReconciledDeletions, broadcastSessionChanged } from './sessionIpc'
 import { registerActivityIpc } from './activityIpc'
+import { registerIdeasIpc } from './ideas/ipc'
+import { migrateAuthJsonToEncryptedSafe } from './agent/credentials/migrate'
 import { startResidentSessionReaper } from './agent/residentSessions'
 import { registerSkillsIpc } from './skillsIpc'
 import { seedDefaultSkills } from './skillsStore'
@@ -692,6 +695,10 @@ function bootstrap(): void {
     const dataRoot = resolveDataRoot(process.env, process.platform, homedir(), electronAppDataPath())
     process.env['FATIAO_DATA_ROOT'] = dataRoot
     migrateAgentLayoutIfNeeded(dataRoot)
+    // #166 凭据隔离：把 agent/auth.json 里的明文 provider key 封进 OS 级存储
+    // （Win=DPAPI / mac=Keychain），并校验读回成功后才抹掉明文。幂等；失败只
+    // 记诊断、绝不阻断启动，也绝不丢 key（失败时 auth.json 原样不动）。
+    migrateAuthJsonToEncryptedSafe(dataRoot)
     setSettingsDataRoot(dataRoot)
     setArtifactDataRoot(dataRoot)
     const droppedGhostIds = setSessionsDataRoot(dataRoot)
@@ -742,6 +749,8 @@ function bootstrap(): void {
     registerSkillTools()
     registerPluginTools()
     registerArtifactImportTools()
+    // #165: 主动消息的偏好工具（唯一控制面，没有 UI 开关）
+    registerProactiveTools()
     // Desktop family tools register from the enabled owner packs (idempotent
     // diff, async). Fail-fast AFTER the sync resolves so the assert never races
     // the family registration.
@@ -785,11 +794,15 @@ function bootstrap(): void {
     // 活动页取数（lane B1）：两个只读 handle（审批审计 + 自动化运行），同样拿主
     // 窗口做发送方闸门，dataRoot 跟 sessionIpc 用同一个。
     registerActivityIpc(() => mainWindow, () => dataRoot)
+    // #169 灵感页：只读卡片流（本地素材 → LLM 改写），5 分钟缓存。
+    registerIdeasIpc(() => mainWindow)
     // Pack-created sessions (automation plugin jobs) broadcast through the same
     // session:changed channel as agent runs, with relativeDir/title so the
     // renderer can show + label them live.
     setHostRuntimeHooks({
       broadcastSessionChanged: (sessionId, extra) => broadcastSessionChanged(sessionId, false, extra),
+      // #165 主动消息投递需要主窗（系统通知点击后聚焦 + 推 renderer）。
+      getMainWindow: () => mainWindow,
     })
     // Phase 1.3: idle/cap LRU reaper for the resident session cache.
     startResidentSessionReaper()

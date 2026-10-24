@@ -5,6 +5,7 @@ import { resolveModel } from '../resolveModel'
 import { resolveLlmConfig } from '../llmConfig'
 import { setSettingsDataRoot } from '../../settings/store'
 import { ensureCustomProvidersRegistered } from '../modelAuth'
+import { applyWorkerCredential } from '../credentials/workerCredential'
 import { buildSystemPrompt } from '../systemPrompt'
 import { detectShellRuntime } from '../shellDetect'
 import { traceCategoryField, safeSystemPromptPreview } from '../traceEvents'
@@ -438,6 +439,11 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
 
   const agentMemoryWanted = start.agentMemory === true
 
+  // #166: the worker is bare node — it has NO Electron safeStorage, so it must
+  // never be handed a `credentials` store and can never open credentials.enc.
+  // authPath stays purely as pi's legacy fallback for non-secret `$…`/`!…`
+  // references (migrate.ts leaves those in place for exactly this reason).
+  // The durable credential for THIS run arrives in the start frame below.
   const modelRuntime = await ModelRuntime.create({
     authPath: authPath(dataRoot),
     modelsPath: modelsPath(dataRoot),
@@ -496,6 +502,14 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   } catch {
     // settings not initialized; custom models unavailable in sandbox
   }
+
+  // #166: the durable credential for THIS run arrives in the start frame (the
+  // host resolved it once; memory only — the worker has no safeStorage and was
+  // deliberately NOT given a `credentials` store). Applied here, after provider
+  // registration and before any auth/model resolution, so `hasConfiguredAuth`
+  // and the request itself see it. Absent → unchanged `No credentials` path.
+  const appliedCredential = await applyWorkerCredential(start.credential, modelRuntime)
+  if (appliedCredential) sandboxDebug(`runGoal:credential:${appliedCredential.providerId}`)
 
   if (llm.apiKey) {
     await modelRuntime.setRuntimeApiKey(provider || llm.provider, llm.apiKey)

@@ -265,6 +265,25 @@ const api = {
   activityAutomation: (payload?: { limit?: number }): Promise<unknown> =>
     ipcRenderer.invoke('activity:automation', payload),
 
+  // ── #169 灵感页 ──
+  // 只读取数，`Result<{items: IdeaCard[]}>` 信封；`refresh:true` 跳过 5 分钟缓存。
+  ideasCards: (payload?: { refresh?: boolean }): Promise<unknown> =>
+    ipcRenderer.invoke('ideas:cards', payload),
+
+  // ── #165 主动消息（main → renderer 单向）──
+  // 主进程判完才发；没有值得说的事就一个字节都不发（静默是默认路径）。
+  onProactive: (cb: (payload: unknown) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown) => cb(payload)
+    ipcRenderer.on('agent:proactive', handler)
+    return () => { ipcRenderer.removeListener('agent:proactive', handler) }
+  },
+  /** 通知被点了 / 用户想跳到那条消息：渲染端只负责切主 chat。 */
+  onProactiveOpen: (cb: (payload: unknown) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown) => cb(payload)
+    ipcRenderer.on('agent:proactive:open', handler)
+    return () => { ipcRenderer.removeListener('agent:proactive:open', handler) }
+  },
+
   // ── Skills ──
   skillsList: (): Promise<unknown> => ipcRenderer.invoke('skills:list'),
   skillsRemove: (args: { skillId: string }): Promise<unknown> =>

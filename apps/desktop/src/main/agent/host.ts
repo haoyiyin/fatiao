@@ -2,7 +2,7 @@ import { invokeTool } from '../tools/registry'
 import type { ToolCall, AgentStepResult, AgentResult } from './types'
 import type { Planner } from './planner'
 import { MockPlanner } from './planner'
-import { isDeniedTool, evaluateTool } from './bridgePolicy'
+import { isDeniedTool } from './bridgePolicy'
 import { FatiaoErrorMessageZh } from '@fatiao/shared'
 
 export interface RunOpts {
@@ -26,15 +26,6 @@ export async function run(goal: string, opts?: RunOpts): Promise<AgentResult> {
     // P0.2: denyList — never invoke, hard reject.
     if (isDeniedTool(call.name)) {
       throw new Error(`Denied tool: ${call.name}`)
-    }
-
-    // Bridge gate: unknown tools fail closed.
-    const gate = evaluateTool(call.name)
-    if (gate === 'deny') {
-      const step: AgentStepResult = { call, ok: false, message: FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO }
-      results.push(step)
-      opts?.onLog?.(step)
-      return { ok: false, goal, steps: results, message: FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO }
     }
 
     const obs = await invokeTool(

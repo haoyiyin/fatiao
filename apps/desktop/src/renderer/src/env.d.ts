@@ -133,7 +133,13 @@ automationPing: () => Promise<unknown>
     onKbProgress: (cb: (payload: unknown) => void) => (() => void)
     // Settings
     settingsGet: () => Promise<unknown>
-    settingsSet: (patch: { agentSandbox?: boolean; sandboxHardening?: boolean }) => Promise<unknown>
+    settingsSet: (patch: {
+      agentSandbox?: boolean
+      sandboxHardening?: boolean
+      agentSelfImprove?: boolean
+      proactiveEnabled?: boolean
+      proactiveDailyMax?: number
+    }) => Promise<unknown>
     themeSet: (mode: 'light' | 'dark' | 'system') => void
     traySetLocale: (locale: string) => Promise<{ ok: boolean; message?: string }>
     // Window
@@ -185,6 +191,9 @@ automationPing: () => Promise<unknown>
     // Activity（主聊天活动页，lane B1）：只读，返回 `{ok:true, value:{items:[]}}`。
     activityApprovals: (payload?: { limit?: number }) => Promise<unknown>
     activityAutomation: (payload?: { limit?: number }) => Promise<unknown>
+    ideasCards: (payload?: { refresh?: boolean }) => Promise<unknown>
+    onProactive: (cb: (payload: unknown) => void) => () => void
+    onProactiveOpen: (cb: (payload: unknown) => void) => () => void
     // Skills
     skillsList: () => Promise<unknown>
     skillsRemove: (args: { skillId: string }) => Promise<unknown>

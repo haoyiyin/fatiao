@@ -28,6 +28,11 @@ interface SettingsValue {
   sandboxAvailable: boolean
   // macOS TCC microphone state (permissions.ts). 'unknown' everywhere off darwin.
   microphoneAccess: MediaAccessState
+  /** #165 主动消息：开关、每日上限与用户口头要求（默认 true / 1 / ''）。 */
+  proactiveEnabled: boolean
+  proactiveDailyMax: number
+  /** 用户对主动消息的自由文本要求（≤500）。空串 = 无额外要求。 */
+  proactiveGuidance: string
 }
 
 function buildSettingsValue(): SettingsValue {
@@ -40,6 +45,9 @@ function buildSettingsValue(): SettingsValue {
     platform: process.platform,
     sandboxAvailable: sandboxSupported(),
     microphoneAccess: getMicrophoneAccessState(),
+    proactiveEnabled: s.proactiveEnabled,
+    proactiveDailyMax: s.proactiveDailyMax,
+    proactiveGuidance: s.proactiveGuidance,
   }
 }
 
@@ -48,6 +56,13 @@ const SetSettingsSchema = z.object({
   agentSandbox: z.boolean().optional(),
   agentSelfImprove: z.boolean().optional(),
   sandboxHardening: z.boolean().optional(),
+  /** #165 主动消息 master switch + 每日上限 + 用户口头要求。These are host-owned
+   *  security-ish knobs, so they go through the same strict schema as the sandbox
+   *  switches. `proactiveGuidance` is written by the agent tool `proactive.prefs`
+   *  (natural language), not by a settings-page control. */
+  proactiveEnabled: z.boolean().optional(),
+  proactiveDailyMax: z.number().int().min(1).max(10).optional(),
+  proactiveGuidance: z.string().max(500).optional(),
 })
 
 // ── Format Zod errors ──

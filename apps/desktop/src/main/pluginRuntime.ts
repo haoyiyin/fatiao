@@ -843,6 +843,14 @@ let hostRuntimeHooks: {
     sessionId: string,
     extra?: { relativeDir?: string; title?: string; permissionMode?: { approvals: 'auto' | 'skip' } },
   ) => void
+  /**
+   * #165: the main window, injected by the app bootstrap. `pluginRuntime` cannot
+   * import electron's BrowserWindow graph (it is also loaded by plain-node
+   * selfchecks), so the proactive deliverer needs this getter rather than a
+   * direct `mainWindow` reference. Absent (selfcheck / headless) ⇒ delivery
+   * degrades to ui-event + state only, never throws.
+   */
+  getMainWindow?: () => unknown
 } = {}
 
 /** Wire renderer-facing notifications from the app bootstrap (index.ts). */
@@ -1059,6 +1067,59 @@ export async function provideHostServices(): Promise<void> {
       console.warn('[hostBridge] modelStoreChanged: notify failed:', err instanceof Error ? err.message : String(err))
     }
     return { ok: true }
+  })
+  // #166 凭据隔离：models pack 不再自己写 agent/auth.json 明文，key 的读/写都
+  // 走宿主。pack 只能动自己的 providerId —— 这里没有「列出所有 key」的通道，
+  // 也不返回 key 本身（providerKeyStatus 只回 hasKey）。实现见
+  // agent/credentials/providerKeyHost.ts。
+  provideHostService('saveProviderKey', async (args) => {
+    const { saveProviderKey } = await import('./agent/credentials/providerKeyHost')
+    return saveProviderKey(args)
+  })
+  provideHostService('providerKeyStatus', async (args) => {
+    const { providerKeyStatus } = await import('./agent/credentials/providerKeyHost')
+    return providerKeyStatus(args)
+  })
+  // #165 主动消息：automation pack 的 15s tick 每 30 分钟问一次「现在值不值得
+  // 打扰」。判与发都在宿主（多轮工具循环 + fail-closed 解析 + 每天上限，判决前
+  // 可联网查证），pack 只提供节拍，因此调度里没有第二份策略、也拿不到凭据。没有
+  // 值得说的事就一个字节都不发。
+  provideHostService('proactiveTick', async () => {
+    const [
+      { createProactiveTick },
+      { getMainSettings, getDataRoot },
+      { makeConverse },
+      { createElectronDeliverDeps },
+      { makeProactiveWebTools },
+    ] = await Promise.all([
+      import('./agent/proactive/tick'),
+      import('./settings/store'),
+      import('./agent/refineOnceLlm'),
+      import('./agent/proactive/deliver'),
+      import('./agent/proactive/webTools'),
+    ])
+    // 每次 tick 现取依赖（不是模块初始化时抓一次）：模型/窗口/设置都会在运行期
+    // 变，缓存住的 getter 会把用户刚关掉的开关又打开。
+    return createProactiveTick({
+      getSettings: () => {
+        const s = getMainSettings()
+        return {
+          proactiveEnabled: s.proactiveEnabled,
+          proactiveDailyMax: s.proactiveDailyMax,
+          proactiveGuidance: s.proactiveGuidance,
+        }
+      },
+      getDataRoot: () => getDataRoot() ?? '',
+      getConverse: () => makeConverse(),
+      /** #165：裁判的联网查证走 ddgs 包（未安装 / 被禁 ⇒ 返回空端口，纯本地判）。 */
+      getWebTools: () =>
+        makeProactiveWebTools({
+          dataRoot: getAutomationsDataRoot(),
+          invoke: (name, args) => invokePluginTool(getAutomationsDataRoot(), name, args),
+        }),
+      getDeliverDeps: () =>
+        createElectronDeliverDeps(() => (hostRuntimeHooks.getMainWindow?.() ?? null) as never),
+    })()
   })
 }
 

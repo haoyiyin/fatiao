@@ -58,7 +58,7 @@ interface LeftSidebarProps {
 
 export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onToggleCollapse, pluginPageId }: LeftSidebarProps): JSX.Element {
   const { message } = App.useApp()
-  const { store, dispatch } = useSession()
+  const { store, dispatch, proactiveUnread, markProactiveRead } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
 
@@ -132,6 +132,8 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
     // 主 chat 行由开机状态保证存在（SessionContext.createInitialState），所以选中即可。
     dispatch({ type: 'session/select', sessionId: MAIN_CHAT_ID })
     onMainViewChange('chat')
+    // #165：进来了，未读小圆点就该消失（消息本身已经在主 chat 里）。
+    markProactiveRead()
     focusComposerSoon()
   }
 
@@ -395,6 +397,25 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
             <MessageOutlined className="ft-nav-icon" />
             {/* 主 chat 就叫 Fatiao（zh/en 同写，产品决定 §0.1）：固定会话、上下文永久累加。 */}
             <Text>{t(locale, 'nav.mainChat')}</Text>
+            {/* #165 主动消息：用户不在主 chat 时收到一条，就在这行点一个小圆点。
+                只用现有样式变量（--ft-accent / --ft-radius-*），不新建 css；
+                aria-label 用主 chat 的名字，屏幕阅读器不会读到一个无名小点。 */}
+            {proactiveUnread && (
+              <span
+                data-testid="proactive-unread-dot"
+                aria-label={t(locale, 'nav.mainChat')}
+                title={t(locale, 'nav.mainChat')}
+                style={{
+                  marginLeft: 'auto',
+                  width: 6,
+                  height: 6,
+                  flexShrink: 0,
+                  borderRadius: '50%',
+                  background: 'var(--ft-accent)',
+                  boxShadow: '0 0 0 2px var(--ft-accent-muted)',
+                }}
+              />
+            )}
           </div>
           <div
             className={`ft-nav-item${mainView === 'activity' ? ' active' : ''}`}
