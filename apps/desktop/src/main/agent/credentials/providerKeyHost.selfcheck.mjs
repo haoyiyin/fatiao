@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { MAX_PROVIDER_KEY_CHARS, providerKeyStatus, saveProviderKey } from './providerKeyHost.ts'
-import { setSecretBackendForTest } from './secretBox.ts'
+import { setSecretBackendForTest } from './secretBox'
 import { invalidateEncryptedStoreCache, readCredentialSync } from './encryptedStore.ts'
 import { migrateAuthJsonToEncryptedSafe } from './migrate.ts'
 

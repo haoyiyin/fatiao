@@ -28,7 +28,13 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { setSecretBackendForTest } from './secretBox.ts'
+// NOTE: extensionless on purpose — `encryptedStore.ts`/`migrate.ts` import
+// `'./secretBox'`, and under `node --import tsx` `'./secretBox'` and
+// `'./secretBox.ts'` resolve to DIFFERENT module instances. Importing the `.ts`
+// specifier here would inject the test backend into an instance production code
+// never touches, so every gate below would silently exercise the plaintext
+// fallback path and still pass.
+import { setSecretBackendForTest } from './secretBox'
 import { deleteCredentialSync, readCredentialSync, credentialsFileExists, invalidateEncryptedStoreCache } from './encryptedStore.ts'
 import { createCredentialStore } from './credentialStore.ts'
 import {
@@ -328,6 +334,67 @@ try {
   setSecretBackendForTest(null)
   rmSync(root, { recursive: true, force: true })
 }
+
+// ── 10. No OS keyring → refuse to migrate (NEG: silent plaintext-into-.enc) ──
+// A plaintext-fallback blob is base64 of the same secret, so scrubbing auth.json
+// around it would leave just as much plaintext on disk while claiming the key is
+// sealed. The migration must abort and touch NEITHER file.
+{
+  const root = mkdtempSync(join(tmpdir(), 'fatiao-mig-nokeyring-'))
+  const sealedBackend = {
+    available: () => true,
+    encrypt: (plain) => {
+      const b = Buffer.from(plain, 'utf8')
+      const out = Buffer.alloc(b.length)
+      for (let i = 0; i < b.length; i++) out[i] = b[i] ^ KEY
+      return Buffer.concat([Buffer.from('MAGIC01'), out])
+    },
+    decrypt: (sealed) => {
+      if (sealed.subarray(0, 7).toString('utf8') !== 'MAGIC01') throw new Error('bad magic')
+      const body = sealed.subarray(7)
+      const out = Buffer.alloc(body.length)
+      for (let i = 0; i < body.length; i++) out[i] = body[i] ^ KEY
+      return out.toString('utf8')
+    },
+  }
+  try {
+    mkdirSync(join(root, 'agent'), { recursive: true })
+    const PLAIN = 'sk-LIVE-FALLBACK-MUST-NOT-MOVE-2f19'
+    writeFileSync(join(root, 'agent', 'auth.json'), JSON.stringify({ p1: { type: 'api_key', key: PLAIN } }, null, 2), 'utf-8')
+    const authBefore = sha256(join(root, 'agent', 'auth.json'))
+
+    setSecretBackendForTest({
+      available: () => false,
+      encrypt: () => {
+        throw new Error('must not be called when available() is false')
+      },
+      decrypt: () => {
+        throw new Error('must not be called when available() is false')
+      },
+    })
+    invalidateEncryptedStoreCache()
+
+    const r = migrateAuthJsonToEncrypted(root)
+    check('10. no keyring → migration aborts', typeof r.aborted === 'string' && r.aborted.length > 0, r.aborted)
+    check('10. nothing reported as migrated', r.migrated.length === 0)
+    check('10. auth.json left BYTE-IDENTICAL (key still usable)', sha256(join(root, 'agent', 'auth.json')) === authBefore)
+    check('10. auth.json still holds the plaintext key', readFileSync(join(root, 'agent', 'auth.json'), 'utf-8').includes(PLAIN))
+    check('10. credentials.enc holds no copy of it', !readFileSync(join(root, 'agent', 'credentials.enc'), 'utf-8').includes(PLAIN))
+    check('10. no .tmp- files left in agent/', !readdirHasTmp(join(root, 'agent')))
+
+    // A later boot with a working keyring must still migrate (the retry path).
+    setSecretBackendForTest(sealedBackend)
+    invalidateEncryptedStoreCache()
+    const r2 = migrateAuthJsonToEncrypted(root)
+    check('10. with a keyring the retry DOES migrate', r2.migrated.includes('p1'), JSON.stringify(r2))
+    check('10. and only then is auth.json scrubbed', JSON.parse(readFileSync(join(root, 'agent', 'auth.json'), 'utf-8')).p1.key === null)
+    check('10. the sealed copy reads back', readCredentialSync(root, 'p1').key === PLAIN)
+  } finally {
+    setSecretBackendForTest(null)
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
 
 function readdirHasTmp(dir) {
   try {

@@ -90,16 +90,28 @@ export function decodeEnvelope(blob: unknown): { tag: number; bytes: Buffer } | 
 
 /** ── backend resolution ─────────────────────────────────────────────────── */
 
-let testBackend: SecretBackend | null = null
 let cachedBackend: SecretBackend | null | undefined
 
 /**
  * Install a deterministic backend for selfchecks. `null` restores the real
  * (lazily resolved) electron backend.
+ *
+ * The override lives on `globalThis` (not in module scope) on purpose: under
+ * `node --import tsx` a specifier with an extension (`'./secretBox.ts'`) and
+ * without one (`'./secretBox'`) can resolve to two module instances. A module-
+ * scoped override would only reach the instance the test imported, while
+ * production code (`encryptedStore.ts`) keeps using the un-overridden one — every
+ * gate would then silently run on the plaintext fallback path and still pass.
  */
+const GLOBAL_BACKEND_KEY = Symbol.for('fatiao.credentials.testBackend')
 export function setSecretBackendForTest(backend: SecretBackend | null): void {
-  testBackend = backend
+  ;(globalThis as Record<symbol, unknown>)[GLOBAL_BACKEND_KEY] = backend ?? undefined
   cachedBackend = undefined
+}
+
+function testBackendOverride(): SecretBackend | null {
+  const installed = (globalThis as Record<symbol, unknown>)[GLOBAL_BACKEND_KEY]
+  return (installed as SecretBackend | undefined) ?? null
 }
 
 function electronBackend(): SecretBackend | undefined {
@@ -137,7 +149,8 @@ function electronBackend(): SecretBackend | undefined {
 
 /** The backend in use, or undefined when the platform has no safeStorage. */
 export function resolveSecretBackend(): SecretBackend | undefined {
-  if (testBackend) return testBackend
+  const override = testBackendOverride()
+  if (override) return override
   if (cachedBackend === undefined) cachedBackend = electronBackend() ?? null
   return cachedBackend ?? undefined
 }

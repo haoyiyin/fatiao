@@ -30,7 +30,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { setSecretBackendForTest } from './secretBox.ts'
+import { setSecretBackendForTest } from './secretBox'
 import { invalidateEncryptedStoreCache, readCredentialSync } from './encryptedStore.ts'
 import { createCredentialStore, createCredentialStoreWith, encryptedPersistence } from './credentialStore.ts'
 

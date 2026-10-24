@@ -34,6 +34,7 @@ import { dirname } from 'path'
 import { agentDir, authPath } from '../agentPaths'
 import type { Credential } from '@earendil-works/pi-ai'
 import {
+  deleteCredentialSync,
   readCredentialSync,
   readCredentialsFile,
   writeCredentialSync,
@@ -257,7 +258,24 @@ export function migrateAuthJsonToEncrypted(root: string): MigrationResult {
     try {
       if (writeFailing) throw new Error('simulated encrypted write failure (test seam)')
       // 1) seal
-      writeCredentialSync(root, providerId, credential)
+      const sealed = writeCredentialSync(root, providerId, credential)
+      // A plaintext-fallback blob is NOT encryption: it is the same secret in the
+      // clear, base64-wrapped. Scrubbing auth.json on top of it would move the
+      // secret without protecting it (and would tell the user it is sealed when
+      // it is not), so treat it as a failed write and abort the whole run —
+      // auth.json keeps the original bytes and the key stays usable.
+      if (sealed.fallback) {
+        // Roll the unencrypted entry back out of the store so credentials.enc
+        // does not keep a plaintext copy either.
+        try {
+          deleteCredentialSync(root, providerId)
+        } catch {
+          /* best-effort: the call site below still aborts the migration */
+        }
+        throw new Error(
+          'OS encryption unavailable (safeStorage/Keychain/DPAPI) — refusing to move the key into an unencrypted store',
+        )
+      }
       if (readBackMangling) {
         // Simulated keyring mangle: the write "succeeded" but what comes back is
         // not what went in. Only the read-back check below can catch this.
