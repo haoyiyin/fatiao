@@ -135,10 +135,10 @@ try {
 
     check('② 参数不落盘（没有 args 键）', !raw.includes('"args"'), raw.trim())
     check('② 调用侧塞进来的密钥不落盘', !raw.includes(SECRET), raw.trim())
-    check('② 命令 / 文件路径的原文也不落盘', !raw.includes('id_rsa') && !raw.includes('Remove-Item') && !raw.includes('notes/a.txt'), raw.trim())
+    check('② 命令 / 文件路径的原文也不落盘', !raw.includes('id_rsa') && !raw.includes('-Recurse') && !raw.includes('notes/a.txt'), raw.trim())
     check('② 没有 goal 键', !raw.includes('"goal"'))
     const keys = [...new Set(rows.flatMap((x) => Object.keys(x)))].sort().join(',')
-    check('② 出现过的键 ⊆ 白名单', keys.split(',').every((k) => ['allow', 'reason', 'runId', 'sessionId', 'source', 'toolName', 'ts'].includes(k)), keys)
+    check('② 出现过的键 ⊆ 白名单', keys.split(',').every((k) => ['allow', 'reason', 'runId', 'sessionId', 'source', 'target', 'toolName', 'ts'].includes(k)), keys)
     check('③ 每行的 reason 都不超过 400 字符', rows.every((x) => String(x.reason ?? '').length <= 400), JSON.stringify(rows.map((x) => String(x.reason ?? '').length)))
     check('③ 每行的 ts 是像样的毫秒时间戳', rows.every((x) => Number.isFinite(x.ts) && x.ts > 1_700_000_000_000), JSON.stringify(rows.map((x) => x.ts)))
 

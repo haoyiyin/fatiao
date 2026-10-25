@@ -7,8 +7,12 @@
  *
  * 三条硬约束（§2.5，逐条都有自检盯着）：
  *  1. **字段严格白名单**（pick 写法）：只落 ts / toolName / allow / source /
- *     reason / sessionId? / runId?。args、goal、密钥一概不落 —— args 里可能带
- *     绝对路径和 token，落盘等于把它们写进用户目录的明文。
+ *     reason / target? / sessionId? / runId?。args、goal、密钥一概不落 —— args
+ *     里可能带绝对路径和 token，落盘等于把它们写进用户目录的明文。
+ *     `target` 是 lane D 加的唯一新字段：**派生**出来的人话目标（toolApproval.ts
+ *     的 deriveApprovalTarget），不是原始 args。这里读写两侧都再过一遍
+ *     `sanitizeAuditTarget`（脱敏 / 只留 basename / ≤80 字符），手工往 jsonl 里
+ *     塞一条带绝对路径的 target 也读不出来。
  *  2. **写盘失败/目录不可写一律吞掉**：审计是旁路，绝不允许影响一次工具调用。
  *  3. **体积有上限**：追加前若文件 > 4 MiB，先把最后 1000 行重写回去，再追加；
  *     读取侧只读最后 200 行（最新在前，坏行跳过）。
@@ -37,6 +41,11 @@ export interface ApprovalAuditRow {
   allow: boolean
   source: string
   reason: string
+  /**
+   * §4 Lane D：派生的人话目标（basename / 命令首 token / host / 工具名），
+   * 已脱敏、已去掉路径、≤80 字符。拿不到就**不写这个键**（不落空串占位）。
+   */
+  target?: string
   sessionId?: string
   runId?: string
 }
@@ -45,6 +54,10 @@ export interface ApprovalAuditRow {
 export const APPROVALS_MAX_ROWS = 200
 /** §4 B1.1：reason 截到 400 字符。 */
 export const APPROVALS_REASON_MAX_CHARS = 400
+/** §4 Lane D：target 截到 80 字符（人话目标，一行放得下）。 */
+export const APPROVALS_TARGET_MAX_CHARS = 80
+/** §4 Lane D：命中即整段脱敏成 `***`（token / key / secret / password / bearer）。 */
+const SECRET_TARGET_RE = /(token|key|secret|password|bearer)/i
 
 const LOGS_DIR = 'logs'
 const LOGS_FILE = 'approvals.jsonl'
@@ -74,6 +87,26 @@ function clip(value: string, max: number): string {
 }
 
 /**
+ * target 的唯一净化点（写侧 + 读侧都过）：
+ *  1. 只接受字符串；压平空白（一行一条 JSONL）；
+ *  2. **只留 basename** —— 绝对路径 / 相对路径的目录部分一律丢掉；
+ *  3. 命中 SECRET_TARGET_RE ⇒ 整段 `***`；
+ *  4. 截到 80 字符。
+ * 空串表示「没有可用目标」，调用侧不写这个键。
+ */
+export function sanitizeAuditTarget(input: unknown): string {
+  if (typeof input !== 'string') return ''
+  const flat = input.replace(/\s+/g, ' ').trim()
+  if (!flat) return ''
+  // 全是分隔符（`/`、`\\`）⇒ 没有 basename，当作「没有可用目标」。
+  const parts = flat.split(/[\\/]/).filter((p) => p !== '')
+  const leaf = parts.length > 0 ? parts[parts.length - 1] : ''
+  if (!leaf) return ''
+  if (SECRET_TARGET_RE.test(leaf)) return '***'
+  return clip(leaf, APPROVALS_TARGET_MAX_CHARS)
+}
+
+/**
  * 严格白名单：只有这些键能落盘，其它（args / goal / apiKey / token / 任意顺手字段）
  * 一概丢弃。读取侧也过一遍 pick，所以手工往 jsonl 里塞 args 也不会被读出来。
  */
@@ -86,6 +119,10 @@ function pick(input: unknown): ApprovalAuditRow {
     source: asText(row.source),
     reason: clip(asText(row.reason), APPROVALS_REASON_MAX_CHARS),
   }
+  // target 走派生字段的净化（不是原始 args）：读侧也要过，手工塞进盘里的
+  // `/Users/x/.ssh/id_rsa` 不会被当成 target 读出来。
+  const target = sanitizeAuditTarget((row as { target?: unknown }).target)
+  if (target) out.target = target
   const sessionId = asText(row.sessionId)
   if (sessionId) out.sessionId = sessionId
   const runId = asText(row.runId)

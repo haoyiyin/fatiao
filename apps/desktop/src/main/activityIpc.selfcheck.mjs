@@ -12,9 +12,9 @@
  * activity/automationRuns）全是真的。
  *
  * 覆盖：
- *   ⓪ 注册的通道名就是 activity:approvals / activity:automation / activity:usage
- *      （渲染端 preload 按这三个名字调，写错一个字母就是静默失效）。lane B2-b 加了
- *      usage 那一路（= 「动态」页的记录，只有会话 + 产物）。
+ *   ⓪ 注册的通道名就是 activity:approvals / activity:automation / activity:usage /
+ *      activity:artifacts（渲染端 preload 按这四个名字调，写错一个字母就是静默失效）。
+ *      lane D 把 usage 改成了**事件级**记录，并新增了产物通道 activity:artifacts。
  *   ① 可信 sender + 真有数据 ⇒ ok:true，值形状是 {items:[…]}，审批最新在前、
  *      自动化最新在前（端到端穿过 handler 读临时 dataRoot 里的真文件）。
  *   ①b 审批行自带人话：title/detail 是主进程 approvalCopy() 出的成品（B2-b），
@@ -28,6 +28,10 @@
  *   ⑤ 坏数据端到端：approvals.jsonl 塞垃圾行、pluginJobs.json 是坏 JSON ⇒
  *      ok:true + items:[]（活动页显空态，不许把错误甩给渲染端）。
  *   ⑥ 返回值能过 structured clone（IPC 的硬要求）：JSON 往返后完全相等。
+ *   ⑦ lane D：activity:usage 返回事件行（kind='event' + summary/messageCount/
+ *      artifactCount，没有 sessionTitle / kind:'chat'）；activity:artifacts 返回产物行
+ *      （artifactId/sessionId/format/status/exists 布尔）。两条通道同样过
+ *      isTrustedSender + zod + Result。
  *
  * 负向对照（硬规则：新增自检必须带；「改坏什么 → 哪条断言红」）：
  *   - 把两个 handler 里的 `if (!guard(e)) return guardFailure()` 删掉
@@ -96,6 +100,8 @@ registerHooks({
 
 const { registerActivityIpc } = await import('./activityIpc.ts')
 const { appendApprovalAudit, approvalsFilePath } = await import('./activity/approvals.ts')
+const { setSessionsDataRoot } = await import('./session/store.ts')
+const { setArtifactDataRoot } = await import('./artifact/store.ts')
 
 let passed = 0
 let failed = 0
@@ -143,15 +149,16 @@ try {
     const h = reRegister(() => newRoot())
     const names = [...h.keys()].sort()
     check(
-      '⓪ 只注册三个通道，名字精确',
-      names.join(',') === 'activity:approvals,activity:automation,activity:usage',
+      '⓪ 只注册四个通道，名字精确',
+      names.join(',') === 'activity:approvals,activity:artifacts,activity:automation,activity:usage',
       names.join(','),
     )
     check(
-      '⓪ 三个 handler 都是函数',
+      '⓪ 四个 handler 都是函数',
       typeof h.get('activity:approvals') === 'function' &&
         typeof h.get('activity:automation') === 'function' &&
-        typeof h.get('activity:usage') === 'function',
+        typeof h.get('activity:usage') === 'function' &&
+        typeof h.get('activity:artifacts') === 'function',
     )
   }
 
@@ -199,11 +206,14 @@ try {
       JSON.stringify(callA?.value?.items?.[1]?.detail),
     )
     const enCall = await h.get('activity:approvals')(trustedEvent, { locale: 'en' })
+    // lane D：title 现在是一句自然语句（「Ran the bash command」/「Blocked writing to a file」），
+    // 不再是「Allowed File access」。断言改成「成句 + 英文 + 拒绝行以 Blocked 开头」。
     check(
-      '①b payload.locale=en ⇒ 英文 title（allow 那条是 Allowed …，拒的那条是 Denied …）',
+      '①b payload.locale=en ⇒ 英文句子 title（allow 成句，deny 以 Blocked 开头）',
       enCall?.ok === true &&
-        enCall.value.items?.[0]?.title === 'Denied File access' &&
-        enCall.value.items?.[1]?.title === 'Allowed Run a command',
+        typeof enCall.value.items?.[0]?.title === 'string' &&
+        enCall.value.items[0].title.startsWith('Blocked') &&
+        enCall.value.items?.[1]?.title === 'Ran the bash command',
       JSON.stringify(enCall?.value?.items?.map((r) => r.title)),
     )
 
@@ -353,6 +363,154 @@ try {
     }
   }
 }
+
+  // ── ⑦ lane D：usage = 事件行、artifacts = 产物行 ────────────────────────────
+  {
+    const root = newRoot()
+    // 真会话索引 + 真 transcript（两条用户消息，间隔 1 分钟、同主题 ⇒ 一个事件）
+    const relDir = '2026/0001'
+    mkdirSync(join(root, 'sessions', ...relDir.split('/'), 'transcripts'), { recursive: true })
+    writeFileSync(
+      join(root, 'sessions', 'index.json'),
+      JSON.stringify({
+        version: 1,
+        items: [
+          {
+            sessionId: 'sess-events',
+            relativeDir: relDir,
+            createdDate: '2026',
+            folderName: '0001',
+            createdAt: 1000,
+            title: '做幻灯片',
+            firstMessageAt: 1000,
+          },
+        ],
+        deleted: [],
+      }),
+      'utf8',
+    )
+    const t0 = Date.parse('2026-01-01T00:00:00.000Z')
+    const lines = [
+      { type: 'session', version: 3, id: 'sess-events', timestamp: new Date(t0).toISOString(), cwd: root },
+      {
+        type: 'message',
+        id: 'u1',
+        timestamp: new Date(t0).toISOString(),
+        message: { role: 'user', content: [{ type: 'text', text: '做一套 3 页的幻灯片' }] },
+      },
+      {
+        type: 'message',
+        id: 'u2',
+        timestamp: new Date(t0 + 60_000).toISOString(),
+        message: { role: 'user', content: [{ type: 'text', text: '把幻灯片的第 2 页改一下' }] },
+      },
+      { type: 'message', id: 'a1', timestamp: new Date(t0 + 61_000).toISOString(), message: { role: 'assistant', content: [] } },
+    ]
+    writeFileSync(
+      join(root, 'sessions', ...relDir.split('/'), 'transcripts', '2026-01-01T00-00-00Z_x.jsonl'),
+      lines.map((l) => JSON.stringify(l)).join('\n') + '\n',
+      'utf8',
+    )
+    // 真产物索引 + 真产物文档（exists=true）；再加一条文件已被删掉的（exists=false）
+    const artMeta = (id, updatedAt) => ({
+      id,
+      sessionId: 'sess-events',
+      format: 'document',
+      title: `产物 ${id}`,
+      status: 'final',
+      updatedAt,
+      sizeHint: 10,
+    })
+    mkdirSync(join(root, 'artifacts'), { recursive: true })
+    writeFileSync(
+      join(root, 'artifacts', 'index.json'),
+      JSON.stringify({ version: 1, items: [artMeta('art-live', t0 + 90_000), artMeta('art-gone', t0 + 80_000)] }),
+      'utf8',
+    )
+    const doc = {
+      id: 'art-live',
+      sessionId: 'sess-events',
+      format: 'document',
+      title: '产物 art-live',
+      status: 'final',
+      createdAt: t0 + 85_000,
+      updatedAt: t0 + 90_000,
+      content: { format: 'document', markdown: '# hi' },
+    }
+    writeFileSync(join(root, 'artifacts', 'art-live.json'), JSON.stringify(doc), 'utf8')
+    setSessionsDataRoot(root)
+    setArtifactDataRoot(root)
+
+    const h = reRegister(() => root)
+    const usage = await h.get('activity:usage')(trustedEvent, undefined)
+    check('⑦ usage ok:true 且是 {items:[…]}', usage?.ok === true && Array.isArray(usage.value?.items), JSON.stringify(usage))
+    check('⑦ usage 返回事件行（kind=event）', usage?.value?.items?.length === 1 && usage.value.items[0].kind === 'event', JSON.stringify(usage?.value?.items))
+    check(
+      '⑦ 事件行的字段齐全（id/ts/sessionId/title/summary/messageCount/artifactCount）',
+      (() => {
+        const r = usage?.value?.items?.[0]
+        return (
+          r &&
+          typeof r.id === 'string' &&
+          typeof r.ts === 'number' &&
+          r.sessionId === 'sess-events' &&
+          typeof r.title === 'string' &&
+          typeof r.summary === 'string' &&
+          r.summary.length > 0 &&
+          r.messageCount === 2 &&
+          typeof r.artifactCount === 'number'
+        )
+      })(),
+      JSON.stringify(usage?.value?.items?.[0]),
+    )
+    check(
+      '⑦ 事件行没有会话列的旧字段（sessionTitle / kind:chat）',
+      usage?.value?.items?.every((r) => !('sessionTitle' in r) && r.kind !== 'chat') === true,
+      JSON.stringify(usage?.value?.items?.[0]),
+    )
+    const usageEn = await h.get('activity:usage')(trustedEvent, { locale: 'en' })
+    check(
+      '⑦ usage 收 locale（en 侧 summary 是英文句子）',
+      usageEn?.ok === true && /Asked Fatiao|request/i.test(usageEn.value.items?.[0]?.summary ?? ''),
+      JSON.stringify(usageEn?.value?.items?.[0]?.summary),
+    )
+
+    const arts = await h.get('activity:artifacts')(trustedEvent, undefined)
+    check('⑦ artifacts ok:true 且是 {items:[…]}', arts?.ok === true && Array.isArray(arts.value?.items), JSON.stringify(arts))
+    check('⑦ artifacts 两条，最新在前（ts 倒序）', arts?.value?.items?.length === 2 && arts.value.items[0].ts > arts.value.items[1].ts, JSON.stringify(arts?.value?.items?.map((r) => r.ts)))
+    const byId = new Map((arts?.value?.items ?? []).map((r) => [r.artifactId, r]))
+    check(
+      '⑦ 产物行的字段齐全（id/artifactId/sessionId/title/format/status/ts/exists）',
+      (() => {
+        const r = byId.get('art-live')
+        return (
+          r &&
+          typeof r.id === 'string' &&
+          r.sessionId === 'sess-events' &&
+          typeof r.title === 'string' &&
+          r.format === 'document' &&
+          r.status === 'final' &&
+          typeof r.ts === 'number' &&
+          r.exists === true
+        )
+      })(),
+      JSON.stringify(byId.get('art-live')),
+    )
+    check('⑦ 文档已被删掉的产物 ⇒ exists=false（渲染端据此渲染死文本）', byId.get('art-gone')?.exists === false, JSON.stringify(byId.get('art-gone')))
+
+    // 闸门 / 校验对两条新通道同样生效
+    const blockedUsage = await reRegister(() => root).get('activity:usage')({ sender: { id: 999 } }, undefined)
+    const blockedArts = await reRegister(() => root).get('activity:artifacts')({ sender: { id: 999 } }, undefined)
+    check('⑦ 不可信 sender ⇒ usage/artifacts 都被拦', blockedUsage?.fatiaoCode === 'E_UNTRUSTED_SENDER' && blockedArts?.fatiaoCode === 'E_UNTRUSTED_SENDER', JSON.stringify([blockedUsage, blockedArts]))
+    const h2 = reRegister(() => root)
+    const badUsage = await h2.get('activity:usage')(trustedEvent, { limit: 0 })
+    const badArts = await h2.get('activity:artifacts')(trustedEvent, { limit: 999 })
+    check('⑦ 坏 limit ⇒ usage/artifacts 都 E_INVALID_PARAMS', badUsage?.fatiaoCode === 'E_INVALID_PARAMS' && badArts?.fatiaoCode === 'E_INVALID_PARAMS', JSON.stringify([badUsage, badArts]))
+    const noRoot = reRegister(() => '')
+    const nrUsage = await noRoot.get('activity:usage')(trustedEvent, undefined)
+    const nrArts = await noRoot.get('activity:artifacts')(trustedEvent, undefined)
+    check('⑦ 空 dataRoot ⇒ usage/artifacts 都 E_NO_DATAROOT', nrUsage?.fatiaoCode === 'E_NO_DATAROOT' && nrArts?.fatiaoCode === 'E_NO_DATAROOT', JSON.stringify([nrUsage, nrArts]))
+  }
 
 console.log(`\nactivityIpc.selfcheck: ${passed} ok, ${failed} failed`)
 if (failed > 0) process.exit(1)

@@ -5,6 +5,13 @@
  * run: node --import tsx apps/desktop/src/main/activity/usage.selfcheck.mjs
  * （纯 node；本模块不 import electron，dataRoot 全用 os.tmpdir() 下的临时目录）
  *
+ * lane D 定稿（spec §4 Lane D-5）：活动页的「记录」改成了**事件级**
+ * （`activity/events.ts`，一个事件一行；事件抽取的完整覆盖在 `events.selfcheck.mjs`），
+ * 本模块**只因为 lane 外消费者还在用**才保留 —— `main/ideas/sources.ts`
+ * （`IdeaSourceDeps.buildUsageRows` → `rules.ts` 的「空闲会话 / 有产出会话」两条规则）
+ * 按 `{ id, sessionId, sessionTitle, kind, ts, artifactCount }` 读它。所以下面的
+ * ①..⑤ 断言**一条没删**（语义原样保留），另加 ⑥ 钉住「谁还在用、谁不再用」。
+ *
  * 覆盖：
  *   ① 只读两路真 SoR：临时 dataRoot 里造 sessions/index.json + artifacts/index.json
  *      （走 store 自己的 setSessionsDataRoot / setArtifactDataRoot 接线，和主进程
@@ -15,6 +22,8 @@
  *      断言它一行都没出现在结果里（没有 jobId 字段、没有那种 tool/status 形状）。
  *   ④ 空 dataRoot ⇒ []，不抛；坏 index.json / 目录不存在同样不抛。
  *   ⑤ limit 生效，截的是最新的（不是最旧的）；limit 非正/NaN 退回默认。
+ *   ⑥ lane D：活动页/IPC **不再**消费本模块（activityIpc.ts 走 buildEventRows，
+ *      页面没有 UsageRow），而 lane 外的 ideas/sources.ts 仍在消费（保留的依据）。
  *
  * 负向对照（硬规则：新增自检必须带；「改坏什么 → 哪条断言红」）：
  *   A. 把 `rows.sort((a, b) => b.ts - a.ts || a.id.localeCompare(b.id))` 换成
@@ -25,11 +34,16 @@
  *      → ②「有产物 ⇒ kind=artifact」变红。
  *   D. 把 artifactCount 的 Map 换成「会话总数」→ ①「产物计数 = 2」变红。
  *   E. 把 readAutomationRuns 也塞进结果 → ③「pluginJobs 里的一行都不出现」变红。
+ *   F. 把 activityIpc.ts 里的 `buildEventRows` 换回 `buildUsageRows` → ⑥
+ *      「activityIpc 不再 import buildUsageRows」变红（记录会退回会话级）。
+ *   G. 把 ideas/sources.ts 的 `buildUsageRows` 依赖删掉 → ⑥「lane 外消费者还在」
+ *      变红（那就该按 spec 删模块，可消费者确实在）。
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { registerHooks } from 'node:module'
+import { fileURLToPath } from 'node:url'
 
 // store.ts 里用的是无扩展名相对 import（`./paths`、`./sessionLayout`），
 // 普通 node ESM 解析不了 → 用同一套 resolve hook（照 sessionTitle.selfcheck.mjs）。
@@ -281,6 +295,24 @@ try {
       }
       check(`⑤ limit=${String(bad)} 退回默认（不抛、全给）`, threw === null && rows.length === 6, threw ? String(threw) : JSON.stringify(rows?.length))
     }
+  }
+
+  // ── ⑥ lane D：谁还在用、谁不再用（保留本模块的依据）──────────────────────
+  {
+    const HERE = fileURLToPath(new URL('.', import.meta.url))
+    const ipcSrc = readFileSync(join(HERE, '..', 'activityIpc.ts'), 'utf8')
+    const ideasSrc = readFileSync(join(HERE, '..', 'ideas', 'sources.ts'), 'utf8')
+    const pageSrc = readFileSync(join(HERE, '..', '..', 'renderer', 'src', 'activity', 'ActivityPage.tsx'), 'utf8')
+
+    check('⑥ 活动页 IPC 不再 import buildUsageRows（记录改走事件）', !/buildUsageRows/.test(ipcSrc), ipcSrc.match(/.{0,60}buildUsageRows.{0,60}/)?.[0])
+    check('⑥ 活动页 IPC 走 buildEventRows（事件级）', /buildEventRows/.test(ipcSrc), ipcSrc.match(/.{0,60}buildEventRows.{0,60}/)?.[0])
+    check('⑥ 活动页 IPC 有独立的产物通道 buildArtifactRows', /buildArtifactRows/.test(ipcSrc), ipcSrc.match(/.{0,60}buildArtifactRows.{0,60}/)?.[0])
+    check('⑥ 渲染页没有 UsageRow（记录行是 EventRow）', !/UsageRow/.test(pageSrc), pageSrc.match(/.{0,60}UsageRow.{0,60}/)?.[0])
+    check(
+      '⑥ lane 外消费者（ideas/sources.ts）仍在消费 buildUsageRows —— 保留本模块的依据',
+      /from '\.\.\/activity\/usage'/.test(ideasSrc) && /buildUsageRows/.test(ideasSrc),
+      ideasSrc.match(/.{0,60}activity\/usage.{0,60}/)?.[0],
+    )
   }
 } finally {
   for (const root of roots) {

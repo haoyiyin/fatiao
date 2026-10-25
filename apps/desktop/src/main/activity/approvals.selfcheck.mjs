@@ -17,18 +17,40 @@
  *   ④ 目录不可写 ⇒ 不抛（`logs` 被同名普通文件占位 + POSIX chmod 500 两种）。
  *   ⑤ 坏行被跳过（半条 JSON、非 JSON、缺 ts/toolName、数组、null），好行照常读回。
  *   ⑥ 尾读翻窗：文件末尾全是坏行时，仍要扩窗翻到文件头把最新的好行找回来。
+ *   ⑦ lane D：审计行新增的派生字段 `target`（spec §4 Lane D-1）—— 只留 basename
+ *      （绝对/相对路径的目录部分丢掉）、命中密钥词整段 `***`、截到 80 字符、空值不落键；
+ *      写侧和读侧都过同一个 `sanitizeAuditTarget`（手工塞进盘里的路径原文也读不出来）。
+ *   ⑧ wave2 / lane R1 端到端：打包后量到的两行（edit+report.docx / bash+npm）落盘、读回、
+ *      再过一遍 approvalCopy() —— 最终 zh 句子必须是「修改了 report.docx 文件的内容」/
+ *      「需要你确认 · 你拒绝了」和「执行了 npm 命令」/「需要你确认 · 允许」。这一条把
+ *      「盘上的字段」和「用户看到的人话」连起来钉住（只改单侧会红）。
  *
  * 负向对照（硬规则要求；「改坏什么 → 哪条断言红」，原文见 lane 报告）：
  *   - 把 approvals.ts 的 `MAX_FILE_BYTES` 改成极大（＝退回「不截断」的旧行为）
  *     → ②「截断后总行数 ≤ 1000+1」变红。
  *   - 把 `pick()` 换成原样返回入参（不筛字段）→ ③「密钥不落盘（apiKey）」变红。
  *   - 把 `readRecentApprovals` 的倒序扫描换成从窗口头部正序 → ①「最新在前」变红。
+ *   - 把 `sanitizeAuditTarget` 的 `SECRET_TARGET_RE` 判定删掉 → ⑦「密钥样 target 脱敏成 ***」变红。
+ *   - 把 `clip(leaf, APPROVALS_TARGET_MAX_CHARS)` 换成 `leaf`（不截）→ ⑦「80 字符截断」变红。
+ *   - 把 `split(/[\\/]/)` 的 basename 取值换成整串 `flat` → ⑦「只留 basename」两条变红。
+ *   - 把 `pick()` 里 `if (target) out.target = target` 改成无条件赋值 → ⑦「没有 target 不落键」变红。
+ *   - ⑧ 的负向对照：把 approvalCopy 文件家族的 `{file}` 占位符删掉 → 「修改了 report.docx
+ *     文件的内容」红；把 `SOURCE_LABELS.ask` 删掉 → 「需要你确认 · 你拒绝了」红
+ *     （变成 title-case 的 'Ask · …'）；把 `REASON_LABELS['userdenied']` 删掉 → 同上红；
+ *     把 `sanitizeAuditTarget` 的 basename 取值改回整串 → ⑧ 的「盘上没有目录」+ 句子断言红。
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { appendApprovalAudit, approvalsFilePath, readRecentApprovals } from './approvals.ts'
+import { approvalCopy } from './approvalCopy.ts'
+import {
+  APPROVALS_TARGET_MAX_CHARS,
+  appendApprovalAudit,
+  approvalsFilePath,
+  readRecentApprovals,
+  sanitizeAuditTarget,
+} from './approvals.ts'
 
 let passed = 0
 let failed = 0
@@ -280,6 +302,172 @@ try {
     check('⑥ 翻窗后只返回 2 条', items.length === 2, JSON.stringify(items))
     check('⑥ 最新的好行在前：先 3 再 2（坏行不占条数）', items[0]?.ts === 3 && items[1]?.ts === 2, JSON.stringify(items.map((r) => r.ts)))
   }
+  // ── ⑦ lane D：派生字段 target（basename / 脱敏 / 80 字符）───────────────────
+  {
+    // 常量本身先钉死（spec 写的是 ≤80 字符）。
+    check('⑦ APPROVALS_TARGET_MAX_CHARS = 80', APPROVALS_TARGET_MAX_CHARS === 80, APPROVALS_TARGET_MAX_CHARS)
+
+    // 纯函数：绝对路径 / 相对路径只留 basename
+    check('⑦ POSIX 绝对路径只留 basename', sanitizeAuditTarget('/Users/victim/.ssh/id_rsa') === 'id_rsa', sanitizeAuditTarget('/Users/victim/.ssh/id_rsa'))
+    check('⑦ Windows 路径只留 basename', sanitizeAuditTarget('C:\\Users\\a\\report.docx') === 'report.docx', sanitizeAuditTarget('C:\\Users\\a\\report.docx'))
+    check('⑦ 相对路径也只留文件名', sanitizeAuditTarget('notes/sub/a.txt') === 'a.txt', sanitizeAuditTarget('notes/sub/a.txt'))
+    // 密钥样 target 整段打码（哪怕 basename 本身没露路径）
+    check('⑦ 密钥样 target ⇒ ***', sanitizeAuditTarget('sk-live-token') === '***', sanitizeAuditTarget('sk-live-token'))
+    check('⑦ 名字里带 key/secret/password 也 ⇒ ***', ['api-key.txt', 'client-secret.json', 'server.password']
+      .every((v) => sanitizeAuditTarget(v) === '***'), ['api-key.txt', 'client-secret.json', 'server.password'].map((v) => sanitizeAuditTarget(v)))
+    // 80 字符截断 + 空白压平 + 空值
+    check('⑦ 超长 target 截到 80 字符', sanitizeAuditTarget('a'.repeat(300)).length === 80, sanitizeAuditTarget('a'.repeat(300)).length)
+    check('⑦ 空白/换行压平成一行', sanitizeAuditTarget('  a\n\tb  ') === 'a b', JSON.stringify(sanitizeAuditTarget('  a\n\tb  ')))
+    check('⑦ 非字符串 / 空串 ⇒ 空串（调用侧据此不落键）',
+      sanitizeAuditTarget(undefined) === '' && sanitizeAuditTarget(null) === '' && sanitizeAuditTarget(42) === '' && sanitizeAuditTarget({}) === '' && sanitizeAuditTarget('   ') === '',
+      JSON.stringify([sanitizeAuditTarget(undefined), sanitizeAuditTarget(null), sanitizeAuditTarget(42), sanitizeAuditTarget('   ')]))
+
+    // 写侧：带 target 的决策行落盘后仍是 basename，且能读回
+    const root = newRoot('target')
+    appendApprovalAudit(root, { ...bareRow(9001), target: '/Users/victim/Documents/Q3 report.docx' })
+    const raw = readFileSync(approvalsFilePath(root), 'utf8')
+    check('⑦ 落盘的是 basename（目录原文不在盘上）',
+      raw.includes('"target":"Q3 report.docx"') && !raw.includes('/Users/victim') && !raw.includes('Documents'),
+      raw.trim())
+    check('⑦ 读回 target = basename', readRecentApprovals(root)[0]?.target === 'Q3 report.docx', JSON.stringify(readRecentApprovals(root)[0]))
+
+    // 写侧：密钥样 target 落盘即 ***
+    const secretRoot = newRoot('target-secret')
+    appendApprovalAudit(secretRoot, { ...bareRow(9002), target: '/home/u/.config/bearer-token' })
+    const secretRaw = readFileSync(approvalsFilePath(secretRoot), 'utf8')
+    check('⑦ 密钥样 target 落盘就是 ***', secretRaw.includes('"target":"***"') && !secretRaw.includes('bearer-token'), secretRaw.trim())
+
+    // 写侧：没有 target 就不落这个键（白名单里的五列不受影响）
+    const plainRoot = newRoot('target-absent')
+    appendApprovalAudit(plainRoot, bareRow(9003))
+    const plainRaw = readFileSync(approvalsFilePath(plainRoot), 'utf8')
+    check('⑦ 没有 target 时不落 target 键', !plainRaw.includes('target'), plainRaw.trim())
+
+    // 读侧：手工塞进盘里的路径原文必须被净化（不能原样读出来）
+    const dirtyRoot = newRoot('target-dirty')
+    mkdirSync(join(dirtyRoot, 'logs'), { recursive: true })
+    writeFileSync(
+      approvalsFilePath(dirtyRoot),
+      [
+        // 注意文件名别带 token/key/secret/password/bearer —— 那种会被打码成 ***，
+        // 这一条要钉的是「路径目录被丢掉」，所以用一个干净的文件名。
+        JSON.stringify({ ...bareRow(9100), target: 'C:\\Users\\victim\\private\\quarterly.docx' }),
+        JSON.stringify({ ...bareRow(9200), target: 'x'.repeat(500) }),
+        JSON.stringify({ ...bareRow(9300), target: '   ' }),
+        JSON.stringify({ ...bareRow(9400), target: { nested: '/etc/passwd' } }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+    const reread = readRecentApprovals(dirtyRoot)
+    // readRecentApprovals 最新在前：ts 9400 → 9300 → 9200 → 9100
+    const byTs = new Map(reread.map((r) => [r.ts, r]))
+    check('⑦ 读侧也净化：盘上写 Windows 全路径，读回只剩 basename',
+      byTs.get(9100)?.target === 'quarterly.docx' && !JSON.stringify(byTs.get(9100)).includes('Users'),
+      JSON.stringify(byTs.get(9100)))
+    check('⑦ 读侧也截断：盘上 500 字符，读回 80', byTs.get(9200)?.target?.length === 80, byTs.get(9200)?.target?.length)
+    check('⑦ 读侧：空白 target 不落键', !('target' in byTs.get(9300)), JSON.stringify(byTs.get(9300)))
+    check('⑦ 读侧：非字符串 target 不落键、也不炸（对象不会被当成字符串读出来）',
+      !('target' in byTs.get(9400)), JSON.stringify(byTs.get(9400)))
+    check('⑦ 读侧：四条脏行一条都不许抛', reread.length === 4, JSON.stringify(reread.map((r) => r.ts)))
+
+    // ⑦ 不污染白名单：带 target 的行键集 = 五列 + target
+    const targetRow = readRecentApprovals(root)[0]
+    const keys = Object.keys(targetRow).sort().join(',')
+    check('⑦ 带 target 的行键集 = 白名单五列 + target', keys === 'allow,reason,source,target,toolName,ts', keys)
+  }
+
+  // ── ⑧ wave2 / lane R1：盘上的真实两行 ⇒ 用户看到的人话（端到端）───────────────
+  {
+    const root = newRoot('copy-e2e')
+    // ts 小的是先写的（旧行）；readRecentApprovals 最新在前。
+    appendApprovalAudit(root, {
+      ...bareRow(9701),
+      toolName: 'edit',
+      allow: false,
+      source: 'ask',
+      reason: 'user denied',
+      target: 'C:\\Users\\a\\Documents\\report.docx',
+    })
+    appendApprovalAudit(root, {
+      ...bareRow(9702),
+      toolName: 'bash',
+      allow: true,
+      source: 'ask',
+      reason: 'run permission 允许 (allow)',
+      target: 'npm',
+    })
+    appendApprovalAudit(root, {
+      ...bareRow(9703),
+      toolName: 'edit',
+      allow: true,
+      source: 'ask',
+      reason: '',
+      target: 'report.docx',
+    })
+
+    const raw = readFileSync(approvalsFilePath(root), 'utf8')
+    check(
+      '⑧ 盘上只留 basename（report.docx 的目录不进 jsonl）',
+      raw.includes('"target":"report.docx"') && !raw.includes('Users') && !raw.includes('Documents'),
+      raw.trim(),
+    )
+
+    const rows = readRecentApprovals(root)
+    check(
+      '⑧ 读回三行（最新在前：9703 → 9702 → 9701）',
+      rows.length === 3 && rows[0]?.ts === 9703 && rows[1]?.ts === 9702 && rows[2]?.ts === 9701,
+      JSON.stringify(rows.map((r) => r.ts)),
+    )
+
+    // 与 activityIpc 的映射方式一致：只把白名单字段交给 approvalCopy。
+    const copy = (row, locale) =>
+      approvalCopy(
+        {
+          toolName: row.toolName,
+          allow: row.allow,
+          source: row.source,
+          reason: row.reason,
+          ...(row.target ? { target: row.target } : {}),
+        },
+        locale,
+      )
+
+    const zhBash = copy(rows[1], 'zh')
+    const zhEditAllowed = copy(rows[0], 'zh')
+    const zhEditDenied = copy(rows[2], 'zh')
+    check('⑧ zh「执行了 npm 命令」+「需要你确认 · 允许」', zhBash.title === '执行了 npm 命令' && zhBash.detail === '需要你确认 · 允许', JSON.stringify(zhBash))
+    check(
+      '⑧ zh「修改了 report.docx 文件的内容」（允许行；文件名带「文件」名词）',
+      zhEditAllowed.title === '修改了 report.docx 文件的内容',
+      JSON.stringify(zhEditAllowed),
+    )
+    check(
+      '⑧ zh「阻止了修改 report.docx 文件的内容」+「需要你确认 · 你拒绝了」（打包时量到的那一行）',
+      zhEditDenied.title === '阻止了修改 report.docx 文件的内容' && zhEditDenied.detail === '需要你确认 · 你拒绝了',
+      JSON.stringify(zhEditDenied),
+    )
+
+    const enBash = copy(rows[1], 'en')
+    const enEditAllowed = copy(rows[0], 'en')
+    const enEditDenied = copy(rows[2], 'en')
+    check(
+      '⑧ en「Ran the npm command」/「Edited report.docx」/「Blocked editing report.docx」',
+      enBash.title === 'Ran the npm command' &&
+        enEditAllowed.title === 'Edited report.docx' &&
+        enEditDenied.title === 'Blocked editing report.docx',
+      JSON.stringify([enBash, enEditAllowed, enEditDenied]),
+    )
+
+    const human = [zhBash, zhEditAllowed, zhEditDenied, enBash, enEditAllowed, enEditDenied]
+      .map((c) => `${c.title} · ${c.detail}`)
+      .join(' | ')
+    check(
+      '⑧ 人话里没有裸 ask / user denied / 允许 (allow) 原文',
+      !/\bask\b/i.test(human) && !human.includes('user denied') && !human.includes('允许 (allow)') && !human.includes('repor t'),
+      human,
+    )
+  }
+
 } finally {
   for (const root of roots) {
     try {

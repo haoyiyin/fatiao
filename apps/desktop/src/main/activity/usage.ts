@@ -1,13 +1,17 @@
 /**
- * usage.ts — 「动态」页的记录数据源（lane B2-b，spec §B2）。
+ * usage.ts — 「动态」页旧记录数据源（lane B2-b），lane D 之后**只留给本 lane 之外的
+ * 消费者**（`main/ideas/sources.ts#collectIdeaSources` 的 `records` 一路 + `rules.ts`
+ * 的「空闲会话 / 有产出的会话」两条规则）。
  *
- * 用户口径（定稿）：**记录 = 只显示会话和产物**。自动化和审批是插件/审批通道的事，
- * 不属于记录，所以本模块只读两路，且都是既有 SoR：
+ * 为什么活动页不再用它：lane D 把「记录」改成了**事件级**（`activity/events.ts`，
+ * 一个事件一行），产物也单列成 `activity/artifacts.ts`。活动页与 `activityIpc.ts`
+ * 都不再 import 本模块；spec §4 Lane D-5 的「keep the module only if a lane-external
+ * consumer needs it」正好命中 —— `ideas/sources.ts` 的 `IdeaSourceDeps.buildUsageRows`
+ * 就是这个消费者，它的 `IdeaRecordSource` 按 `{ id, sessionId, sessionTitle, kind,
+ * ts, artifactCount }` 读，删掉产物计数会让灵感规则丢掉「哪些会话产出过东西」这条
+ * 唯一信号。因此本模块**保留原语义**（会话一行 + 产物计数），一行行为没改。
  *
- *   - `session/store.ts#listIndexEntries`  → 会话（id / 标题 / 时间）
- *   - `artifact/store.ts#listArtifactMeta` → 产物元数据（只按 sessionId 计数）
- *
- * 硬约束：
+ * 硬约束（不变）：
  *  1. **只读**：不写任何文件、不改两个 store、不注册 IPC。
  *  2. **绝不抛**：dataRoot 为空 / store 没初始化 / 索引坏掉 ⇒ `[]`。动态页宁可
  *     少一行，也不能白屏。
@@ -107,7 +111,8 @@ function readArtifacts(): ArtifactRow[] {
  * 会话 + 产物 ⇒ 记录行，按 ts 倒序（最新在前），最多 `limit` 条。
  *
  * 行的来源**只有会话索引**：产物只用来给会话计数，不单独出行（一份产物没有自己的
- * 「会话」上下文，单列一行会让用户点不到任何东西）。
+ * 「会话」上下文，单列一行会让用户点不到任何东西）。活动页已改用事件行
+ * （`activity/events.ts`）；本函数现在的唯一消费者是 `main/ideas/sources.ts`。
  *
  * `dataRoot` 为空串（主进程还没初始化）⇒ `[]`，一个文件都不读。
  */

@@ -803,12 +803,16 @@ function auditApprovalDecision(req: ApprovalRequest, decision: ApprovalDecision)
     try {
       const { appendApprovalAudit } = await import('../activity/approvals')
       const { resolveLlmDataRoot } = await import('./llmConfig')
+      const target = deriveApprovalTarget(req.toolName, req.args)
       appendApprovalAudit(resolveLlmDataRoot(), {
         ts: Date.now(),
         toolName: req.toolName,
         allow: decision.allow,
         source: String(decision.source ?? 'unknown'),
         reason: decision.reason ?? '',
+        // lane D：派生的人话目标（basename / 命令首 token / host / 工具名），
+        // 不是原始 args；拿不到就不写这个键。
+        ...(target ? { target } : {}),
         ...(req.sessionId ? { sessionId: req.sessionId } : {}),
         ...(req.runId ? { runId: req.runId } : {}),
       })
@@ -816,6 +820,90 @@ function auditApprovalDecision(req: ApprovalRequest, decision: ApprovalDecision)
       /* 审计是旁路：写不进去也不能影响这一次工具调用 */
     }
   })()
+}
+
+/** `deriveApprovalTarget` 的长度上限（relay 给 approvals.ts#sanitizeAuditTarget 再截一次）。 */
+export const APPROVAL_TARGET_MAX_CHARS = 80
+
+/** 命中即整段脱敏（token / key / secret / password / bearer）。 */
+const TARGET_SECRET_RE = /(token|key|secret|password|bearer)/i
+/** 写/读/编辑类工具的参数键（pi 用 `path`，其它调用方可能带别的写法）。 */
+const PATH_ARG_KEYS = ['path', 'file_path', 'filePath', 'filepath', 'filename', 'name']
+/** shell 类工具的参数键。 */
+const COMMAND_ARG_KEYS = ['command', 'cmd', 'script']
+/** 联网类工具的参数键。 */
+const URL_ARG_KEYS = ['url', 'uri', 'href']
+
+function argText(args: unknown, keys: readonly string[]): string {
+  if (!args || typeof args !== 'object') return ''
+  const o = args as Record<string, unknown>
+  for (const key of keys) {
+    const v = o[key]
+    if (typeof v === 'string' && v.trim()) return v
+  }
+  return ''
+}
+
+/** 压平空白 + 只看 basename（绝不留绝对路径）+ 命中密钥词整段 `***` + 截 80。 */
+function cleanTarget(raw: string): string {
+  const flat = String(raw ?? '').replace(/\s+/g, ' ').trim()
+  if (!flat) return ''
+  // 全是分隔符（`/`、`\\`）⇒ 没有 basename，当作「拿不到目标」。
+  const parts = flat.split(/[\\/]/).filter((p) => p !== '')
+  const leaf = parts.length > 0 ? parts[parts.length - 1] : ''
+  if (!leaf) return ''
+  if (TARGET_SECRET_RE.test(leaf)) return '***'
+  return leaf.length > APPROVAL_TARGET_MAX_CHARS ? leaf.slice(0, APPROVAL_TARGET_MAX_CHARS) : leaf
+}
+
+/**
+ * lane D（spec §4 Lane D-1）：从**调用参数**派生一个可读、已脱敏、≤80 字符的
+ * 人话目标，供审批记录第二行显示。绝不回原始 args：
+ *   · read / write / edit 类 ⇒ 路径的 basename（`report.docx`）；
+ *   · bash / shell 类      ⇒ 命令的首个 token（`npm`）；
+ *   · web.* / 联网类        ⇒ host（`example.com`）；
+ *   · 其余                  ⇒ 工具名。
+ * 任何一步失败（脏 args / URL 解析抛 / 非字符串）都退到工具名；**永不抛**。
+ */
+export function deriveApprovalTarget(toolName: string, args: unknown): string {
+  const tool = String(toolName ?? '').trim()
+  try {
+    if (!args || typeof args !== 'object') return cleanTarget(tool)
+    const base = tool.toLowerCase()
+    if (base.startsWith('web.') || /(?:^|_)(?:fetch|http|browse|crawl|search_web)/.test(base)) {
+      const rawUrl = argText(args, URL_ARG_KEYS) || argText(args, COMMAND_ARG_KEYS)
+      let host = ''
+      if (rawUrl) {
+        try {
+          host = new URL(rawUrl).hostname
+        } catch {
+          // 不是完整 URL：裸 host（`example.com/x`）取第一个段，否则交给 cleanTarget。
+          const guess = /^([a-z0-9][a-z0-9.-]*\.[a-z]{2,})(?:[/?#:]|$)/i.exec(rawUrl.trim())
+          host = guess ? guess[1] : ''
+        }
+      }
+      // 只要 host；URL 解析不出来（`not a url at all`）就退到工具名 ——
+      // 宁可在记录里显示「联网访问 web.fetch」，也不把一坨脏字符串当目标印出去。
+      return cleanTarget(host) || cleanTarget(tool)
+    }
+    if (/(?:^|_)(?:bash|shell|sh|cmd|powershell|pwsh|exec|terminal|run_command|run_terminal_cmd)$/.test(base) || base === 'bash') {
+      const cmd = argText(args, COMMAND_ARG_KEYS)
+      if (cmd) {
+        const first = cmd.trim().split(/\s+/)[0] ?? ''
+        return cleanTarget(first) || cleanTarget(tool)
+      }
+      return cleanTarget(tool)
+    }
+    const pathArg = argText(args, PATH_ARG_KEYS)
+    if (pathArg) return cleanTarget(pathArg) || cleanTarget(tool)
+    return cleanTarget(tool)
+  } catch {
+    try {
+      return cleanTarget(tool)
+    } catch {
+      return ''
+    }
+  }
 }
 
 /** 原来的 decideToolCall（Layer 0 规则 / memory / routine allowlist / 终端层）。

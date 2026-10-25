@@ -8,7 +8,8 @@
  *   activity:automation → 自动化运行（<dataRoot>/pluginJobs.json，见 activity/automationRuns.ts）
  *                         lane B2-b：「动态」页的记录**不再**展示这一路（用户口径：
  *                         记录只放会话和产物），通道保留给别处消费，行为一行没改。
- *   activity:usage      → 记录行（会话 + 产物计数，见 activity/usage.ts，lane B2-b）
+ *   activity:usage      → 记录行（lane D：**事件级**，一个事件一行，见 activity/events.ts）
+ *   activity:artifacts  → 产物行（lane D：从记录里单独拆出来的一类，见 activity/artifacts.ts）
  *
  * 照 sessionIpc.ts 的既有约定：async handle + `Result` 信封 + `isTrustedSender`
  * 闸门 + zod 校参 + try/catch 兜底。读取本身不抛（那两个模块已经吞掉了 IO 错误），
@@ -22,7 +23,8 @@ import { z } from 'zod'
 import { isTrustedSender } from './ipcSender'
 import { readRecentApprovals, type ApprovalAuditRow } from './activity/approvals'
 import { readAutomationRuns, type AutomationRow } from './activity/automationRuns'
-import { buildUsageRows, type UsageRow } from './activity/usage'
+import { buildEventRows, type ActivityEventRow } from './activity/events'
+import { buildArtifactRows, type ActivityArtifactRow } from './activity/artifacts'
 import { approvalCopy, type ApprovalCopy } from './activity/approvalCopy'
 
 // ── Result types ──
@@ -45,13 +47,15 @@ const ActivityParamsSchema = z.object({
 })
 
 /**
- * 审批通道额外收一个 locale（B2-b）：title/detail 是主进程出的成品句子，所以
- * 语言必须跟渲染端的 UI 语言一致。只收 zh/en（其余语言走 en —— 与 i18n.ts 的
- * 「非 zh 一律读 en 底表」同一条规则）。
+ * 审批 / 记录两个通道额外收一个 locale（B2-b / lane D）：title/detail/summary 都是
+ * 主进程出的成品句子，所以语言必须跟渲染端的 UI 语言一致。只收 zh/en（其余语言走
+ * en —— 与 i18n.ts 的「非 zh 一律读 en 底表」同一条规则）。
  */
 const ApprovalsParamsSchema = ActivityParamsSchema.extend({
   locale: z.string().max(16).optional(),
 })
+/** 事件行也带成品句子（「让 Fatiao …（12 次请求）」），同样收 locale。 */
+const UsageParamsSchema = ApprovalsParamsSchema
 
 /** 一行审批审计 = 审计原字段 + 人话化的三段（title 一定有，detail 一定有）。 */
 type ApprovalRowWithCopy = ApprovalAuditRow & ApprovalCopy
@@ -83,9 +87,14 @@ export function registerActivityIpc(getMainWindow: () => BrowserWindow | null, g
       // 文案在主进程出（B2-b）：「run permission 跳过 (skip)」这类原始字符串对用户
       // 完全不可读，渲染端也不该有一份自己的实现。
       const locale = copyLocale(parsed.data.locale)
+      // lane D：目标的派生与净化在 toolApproval.ts（写侧）+ approvals.ts#pick（读侧），
+      // 这里只把它原样交给 approvalCopy 拼句子 —— 通道形状仍是「审计字段 + title/detail(/risk)」。
       const items: ApprovalRowWithCopy[] = readRecentApprovals(dataRoot, parsed.data.limit).map((row) => ({
         ...row,
-        ...approvalCopy({ toolName: row.toolName, allow: row.allow, source: row.source, reason: row.reason }, locale),
+        ...approvalCopy(
+          { toolName: row.toolName, allow: row.allow, source: row.source, reason: row.reason, ...(row.target ? { target: row.target } : {}) },
+          locale,
+        ),
       }))
       return success({ items })
     } catch (err) {
@@ -106,15 +115,30 @@ export function registerActivityIpc(getMainWindow: () => BrowserWindow | null, g
     }
   })
 
-  ipcMain.handle('activity:usage', async (e, params: unknown): Promise<Result<{ items: UsageRow[] }>> => {
+  // lane D：「记录」= **事件**行（一个事件一行，不再是「会话一行」）。产物不在这一路，
+  // 它有自己的 activity:artifacts 通道；automation/审批也都不在这里。
+  ipcMain.handle('activity:usage', async (e, params: unknown): Promise<Result<{ items: ActivityEventRow[] }>> => {
+    try {
+      if (!guard(e)) return guardFailure()
+      const parsed = UsageParamsSchema.safeParse(params ?? {})
+      if (!parsed.success) return invalidParams(parsed.error.issues[0])
+      const dataRoot = currentDataRoot()
+      if (!dataRoot) return failure('活动数据根目录不可用', 'E_NO_DATAROOT')
+      return success({ items: buildEventRows(dataRoot, parsed.data.limit, copyLocale(parsed.data.locale)) })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err), 'E_ACTIVITY_READ_FAILED')
+    }
+  })
+
+  // lane D：产物单独一类。`exists` 由主进程判（meta 可加载 + 会话未删），渲染端只认它。
+  ipcMain.handle('activity:artifacts', async (e, params: unknown): Promise<Result<{ items: ActivityArtifactRow[] }>> => {
     try {
       if (!guard(e)) return guardFailure()
       const parsed = ActivityParamsSchema.safeParse(params ?? {})
       if (!parsed.success) return invalidParams(parsed.error.issues[0])
       const dataRoot = currentDataRoot()
       if (!dataRoot) return failure('活动数据根目录不可用', 'E_NO_DATAROOT')
-      // 「记录」只有会话和产物两路（用户口径），automation/审批都不在这里。
-      return success({ items: buildUsageRows(dataRoot, parsed.data.limit) })
+      return success({ items: await buildArtifactRows(dataRoot, parsed.data.limit) })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err), 'E_ACTIVITY_READ_FAILED')
     }
