@@ -436,7 +436,7 @@
     "nav.ideas": "Ideas",
     "ideas.empty": "Aún no hay ideas",
     "settings.proactive": "主动消息",
-    "settings.proactiveDesc": "Fatiao 在后台判断有没有真正值得告诉你的进展，一天最多一条；没有就完全安静。",
+    "settings.proactiveDesc": "Fatiao 在后台判断有没有真正值得告诉你的进展，每条之间至少隔一小时；没有就完全安静。",
     "ideas.try": "试试",
     "ideas.why": "为什么给你",
     "ideas.refresh": "换一批",
@@ -447,6 +447,23 @@
     "activity.usage.artifacts": "Hizo {n} artefacto(s)",
     "activity.usage.browsed": "Visitó esta conversación",
     "chat.projectNoneHint": "Sin carpeta: el agente trabaja en cualquier parte de tu espacio",
-    "chat.projectPickHint": "Elige una carpeta como raíz de esta conversación"
+    "chat.projectPickHint": "Elige una carpeta como raíz de esta conversación",
+    "activity.kind.event": "Evento",
+    "activity.kind.artifact": "Entregables",
+    "activity.event.requests": "{n} solicitudes",
+    "activity.event.artifacts": "{n} entregables",
+    "activity.artifact.missing": "No disponible (el archivo o la conversación ya no existe)",
+    "activity.artifact.format.file": "Archivo",
+    "activity.artifact.format.html": "Página web",
+    "activity.artifact.format.image": "Imagen",
+    "activity.artifact.format.pdf": "PDF",
+    "activity.artifact.format.doc": "Documento",
+    "activity.artifact.format.sheet": "Hoja de cálculo",
+    "activity.artifact.format.deck": "Presentación",
+    "activity.artifact.format.app": "Aplicación",
+    "activity.artifact.status.draft": "Borrador",
+    "activity.artifact.status.final": "Final",
+    "activity.noTarget": "un archivo",
+    "activity.openArtifact": "Abrir entregable"
   }
 }

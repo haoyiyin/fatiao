@@ -2,12 +2,15 @@
  * state.ts — #165 主动消息的**节流状态**（`<dataRoot>/proactive/state.json`）。
  *
  * 只有一件事：记住「上次什么时候问过模型」「今天已经发了几条」，让
- * `canSend()` 能在**不调模型**的前提下挡住第二次打扰。产品约束就两条
- * （plan §3.4 + 用户决定）：
- *   1. **每天最多 `proactiveDailyMax` 条**（默认 1），日期按**本地时区**算 ——
- *      用户眼里的「今天」是本地的今天，不是 UTC 的今天。
- *   2. **两次裁判至少隔 `minGapMs`**（tick.ts 的 `MIN_JUDGE_GAP_MS` = 30 分钟）。
+ * `canSend()` 能在**不调模型**的前提下挡住第二次打扰。产品约束只有一条
+ * （plan §3.4 + 用户决定 + QA-1026 §5）：
+ *   1. **两次裁判至少隔 `minGapMs`**（tick.ts 的 `MIN_JUDGE_GAP_MS` = 60 分钟）。
  *      「不发」也要更新 `lastJudgeAt`（见 tick.ts），否则每 15 秒问一次模型。
+ *
+ * QA-1026 §5：原先的「每天最多 `proactiveDailyMax` 条」硬闸**已删除**（用户：删掉
+ * 每日上限，保留 60 分钟间隔）。`sentDate/sentCount/sentIds` 保留下来**只作诊断**
+ * （仍然由 `withSent` 写入，仍然喂给裁判 prompt 当「今天已经打扰过几次」），
+ * `canSend` 不再看它们。日期仍按**本地时区**算 —— 用户眼里的「今天」是本地的今天。
  *
  * 存储形状（plan §3.4 原样）：
  *   { lastJudgeAt: number, sentDate: 'YYYY-MM-DD', sentCount: number, sentIds: string[] }
@@ -50,7 +53,7 @@ export function proactiveStatePath(dataRoot: string): string {
 
 /**
  * 本地日历日 `YYYY-MM-DD`。**不用 `toISOString()`** —— 那是 UTC，东八区凌晨
- * 0-8 点会被算成昨天，用户会看到「每天最多 1 条」在一天里发两次。
+ * 0-8 点会被算成昨天，用户会看到「今天发了几条」按 UTC 天统计（跨天归零的时机不对）。
  */
 export function localDateKey(now: number | Date): string {
   const d = now instanceof Date ? now : new Date(Number.isFinite(now) ? now : Date.now())
@@ -95,9 +98,10 @@ export function writeState(dataRoot: string, state: ProactiveState): void {
 }
 
 /**
- * 今天已经发了几条（按**本地**日期）。跨天自动归零 —— 不用显式重置，也就没有
- * 「忘了重置」这个 bug 面。「不发」不写 sentDate，所以 `sentDate` 保持旧值
- * 也无所谓：日期对不上就是 0 条。
+ * 今天已经发了几条（按**本地**日期）。**诊断用**：`canSend` 不再拿它当闸
+ * （QA-1026 §5 删除了每日上限），它只喂给裁判 prompt / 报告，让模型知道
+ * 「今天已经打扰过」。跨天自动归零 —— 不用显式重置。「不发」不写 sentDate，
+ * 所以 `sentDate` 保持旧值也无所谓：日期对不上就是 0 条。
  */
 export function sentCountToday(state: ProactiveState, now: number | Date = Date.now()): number {
   if (!state || state.sentDate !== localDateKey(now)) return 0
@@ -106,9 +110,7 @@ export function sentCountToday(state: ProactiveState, now: number | Date = Date.
 }
 
 export interface CanSendOptions {
-  /** 每日上限（settings.proactiveDailyMax）。非法值按 1 处理。 */
-  dailyMax: number
-  /** 两次裁判的最小间隔（tick.ts: MIN_JUDGE_GAP_MS）。 */
+  /** 两次裁判的最小间隔（tick.ts: MIN_JUDGE_GAP_MS = 60 分钟）。 */
   minGapMs: number
   /** 现在（epoch ms）；自检注入固定值。 */
   now?: number
@@ -117,25 +119,25 @@ export interface CanSendOptions {
 export interface CanSendVerdict {
   ok: boolean
   /** 拒绝原因（诊断/自检用；不直接给用户看）。 */
-  reason: 'ok' | 'daily-max' | 'gap'
+  reason: 'ok' | 'gap'
 }
 
 /**
- * 纯函数：现在能不能发。plan §3.4 的两条判定，顺序固定（先看每日上限，再看间隔）：
- *   · 同一个本地日历日 `sentCount >= dailyMax` ⇒ 不能发；
+ * 纯函数：现在能不能发。plan §3.4 的**唯一**判定（QA-1026 §5 之后只剩这一条）：
  *   · 距 `lastJudgeAt` 不足 `minGapMs` ⇒ 不能发。
+ *
+ * 曾经的「同一个本地日历日 `sentCount >= dailyMax` ⇒ 不能发」已经删除（用户：删掉
+ * 每日上限，保留 60 分钟间隔）。`sentDate/sentCount` 仍然被 `withSent` 写入，但只
+ * 用于诊断和裁判 prompt —— 它们**不是**闸，所以也不会再产出 `'daily-max'` 原因。
  *
  * 注意它**不**看 `proactiveEnabled` —— 那是 tick 的第一步（用户关开关时根本不进
  * 这个函数），把两个原因混在一个返回值里会让自检分不清是哪条闸在挡。
  */
 export function canSend(
   state: ProactiveState,
-  dailyMax: number,
   now: number,
   minGapMs: number,
 ): CanSendVerdict {
-  const cap = Number.isFinite(dailyMax) && dailyMax >= 1 ? Math.floor(dailyMax) : 1
-  if (sentCountToday(state ?? emptyState(), now) >= cap) return { ok: false, reason: 'daily-max' }
   const last = state && Number.isFinite(state.lastJudgeAt) ? state.lastJudgeAt : 0
   const gap = Number.isFinite(minGapMs) && minGapMs > 0 ? minGapMs : 0
   if (last > 0 && now - last < gap) return { ok: false, reason: 'gap' }

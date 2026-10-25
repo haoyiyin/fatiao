@@ -5,8 +5,9 @@
  *
  *   1. `proactiveEnabled === false` ⇒ 立刻返回 `{status:'disabled'}`，**一个字节都不发**，
  *      也**不调用模型**（用户关开关就不能再花他的 token）。
- *   2. `state.canSend(...)` 拒绝（今天发满了 / 离上次裁判不到 `MIN_JUDGE_GAP_MS`）⇒ 返回
- *      `{status:'throttled'}`，同样不问模型。
+ *   2. `state.canSend(...)` 拒绝（离上次裁判不到 `MIN_JUDGE_GAP_MS` = 60 分钟）⇒ 返回
+ *      `{status:'throttled'}`，同样不问模型。QA-1026 §5：**每日上限已删除**，现在
+ *      唯一的时间砸闸就是这个 60 分钟间隔。
  *   3. 从既有 SoR 收一圈本地事实（会话索引 / 产物索引 / 自动化运行 / 审批 / 记忆摘要），
  *      交给 `buildDigest` 压成有界文本。
  *   4. **多轮**工具循环裁判（`judge`：只有 `proactive_decide` 是终点，`web_search`
@@ -73,7 +74,6 @@ export interface ProactiveTickReport {
 /** 环境事实：设置 + dataRoot。注入是为了自检不碰 settings store。 */
 export interface ProactiveSettings {
   proactiveEnabled: boolean
-  proactiveDailyMax: number
   /**
    * #165 用户对主动消息的额外要求（自由文本，≤500）。由 Agent 工具
    * `proactive.prefs` 写进 settings，这里只读它并原样注入裁判 prompt。
@@ -237,8 +237,8 @@ export async function proactiveTick(deps: ProactiveTickDeps): Promise<ProactiveT
     state = emptyState()
   }
 
-  // ── 2. 节流闸（每日上限 + 最小间隔），**在调模型之前**。 ──
-  const verdict = canSend(state, settings.proactiveDailyMax, now, MIN_JUDGE_GAP_MS)
+  // ── 2. 节流闸（最小间隔），**在调模型之前**。QA-1026 §5：没有每日上限了。 ──
+  const verdict = canSend(state, now, MIN_JUDGE_GAP_MS)
   if (!verdict.ok) return { status: 'throttled', detail: verdict.reason, state }
 
   const report: ProactiveTickReport = { status: 'silent' }

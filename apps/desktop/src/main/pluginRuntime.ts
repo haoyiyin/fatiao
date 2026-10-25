@@ -864,7 +864,11 @@ export async function provideHostServices(): Promise<void> {
   const { getAutomationsDataRoot } = await import('./pluginHost/purgeJobs')
   provideHostService('agentRun', (args, callerSlug) =>
     // The caller slug rides into the run so the approval gate can recognise the
-    // pack running its own tools (self-config) without a model verdict.
+    // pack running its own tools (self-config) without a model verdict, AND so a
+    // background run-completion notice (QA-1026 §6, agentIpc's terminal-event
+    // hook) can tell an unattended `automation` job from a composer turn. That
+    // second reader is the reason this passthrough is load-bearing: it is pinned
+    // by notify/backgroundNotice.selfcheck.mjs, so dropping it reds that gate.
     runAgentGoal(
       callerSlug
         ? ({ ...(args as object), callerSlug } as Parameters<typeof runAgentGoal>[0])
@@ -1105,7 +1109,6 @@ export async function provideHostServices(): Promise<void> {
         const s = getMainSettings()
         return {
           proactiveEnabled: s.proactiveEnabled,
-          proactiveDailyMax: s.proactiveDailyMax,
           proactiveGuidance: s.proactiveGuidance,
         }
       },

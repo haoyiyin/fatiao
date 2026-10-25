@@ -436,7 +436,7 @@
     "nav.ideas": "Ý tưởng",
     "ideas.empty": "Chưa có ý tưởng nào",
     "settings.proactive": "主动消息",
-    "settings.proactiveDesc": "Fatiao 在后台判断有没有真正值得告诉你的进展，一天最多一条；没有就完全安静。",
+    "settings.proactiveDesc": "Fatiao 在后台判断有没有真正值得告诉你的进展，每条之间至少隔一小时；没有就完全安静。",
     "ideas.try": "试试",
     "ideas.why": "为什么给你",
     "ideas.refresh": "换一批",
@@ -447,6 +447,23 @@
     "activity.usage.artifacts": "Đã tạo {n} sản phẩm",
     "activity.usage.browsed": "Đã xem cuộc trò chuyện này",
     "chat.projectNoneHint": "Không có thư mục: agent làm việc ở bất kỳ đâu trong không gian của bạn",
-    "chat.projectPickHint": "Chọn một thư mục làm gốc cho cuộc trò chuyện này"
+    "chat.projectPickHint": "Chọn một thư mục làm gốc cho cuộc trò chuyện này",
+    "activity.kind.event": "Sự kiện",
+    "activity.kind.artifact": "Sản phẩm",
+    "activity.event.requests": "{n} yêu cầu",
+    "activity.event.artifacts": "{n} sản phẩm",
+    "activity.artifact.missing": "Không dùng được (tệp hoặc cuộc trò chuyện đã mất)",
+    "activity.artifact.format.file": "Tệp",
+    "activity.artifact.format.html": "Trang web",
+    "activity.artifact.format.image": "Hình ảnh",
+    "activity.artifact.format.pdf": "PDF",
+    "activity.artifact.format.doc": "Tài liệu",
+    "activity.artifact.format.sheet": "Bảng tính",
+    "activity.artifact.format.deck": "Bản trình chiếu",
+    "activity.artifact.format.app": "Ứng dụng",
+    "activity.artifact.status.draft": "Bản nháp",
+    "activity.artifact.status.final": "Bản cuối",
+    "activity.noTarget": "một tệp",
+    "activity.openArtifact": "Mở sản phẩm"
   }
 }

@@ -291,9 +291,10 @@ export const GUIDANCE_HEADER =
  * 纯函数：system + user 两段 prompt。**永不抛**，digest 空也返回可用的 prompt
  * （空 digest 时 user 段写 "(empty)"，模型自己会 `send:false`）。
  *
- * `sentToday` 是「今天已经发了几条」（state.ts 的 sentCount）。它进 prompt 是因为
- * 上限由宿主硬保证（state.ts#canSend），模型只需要知道「今天已经打扰过」，
- * 不要在同一天重复挑同一条。
+ * `sentToday` 是「今天已经发了几条」（state.ts 的 sentCount，**诊断值**）。它进 prompt
+ * 是因为模型应该知道「今天已经打扰过」—— QA-1026 §5 删掉了每日上限之后，宿主只硬保证
+ * 「两次裁判至少隔 `MIN_JUDGE_GAP_MS`」（state.ts#canSend），发几条本身不再是顶，
+ * 所以这里只陈述事实 + 让模型自己抬高标准，不要在同一天重复挑同一条。
  *
  * `guidance` 非空时才追加用户要求段（见文件头）。空/非字符串 ⇒ 该段一个字节都不加。
  */

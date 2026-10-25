@@ -9,11 +9,16 @@
  * 文本约定已删除）。plan §3 的门要求写死了三件事，这一条门全打：
  *
  *   ① 模型**不调工具**（或调了 `send:false`）⇒ **零 ui-event、零 IPC、零通知**
- *      （三个 spy 计数器全是 0），且 lastJudgeAt 推进、配额不消耗；
+ *      （三个 spy 计数器全是 0），且 lastJudgeAt 推进、sentCount 不动；
  *   ② 模型调工具且 `send:true` ⇒ **恰好 1 条**（三个计数器全是 1）；
- *   ③ **负向对照**：把 `canSend` 短路成 `true` ⇒ 发满每日上限之后**第二条**必须
- *      出现 ⇒ 本门变红。这个变异是**真的做过**的（报告 §3 有 revert 命令 + 原始
- *      红输出 + 恢复后的 sha256），不是嘴上说说。
+ *   ③ **负向对照**：把 `canSend` 短路成 `true` ⇒ 60 分钟间隔内的第二次 tick 必须
+ *      真的发出去 ⇒ 本门变红。这个变异是**真的做过**的（报告 §3 有 revert 命令 +
+ *      原始红输出 + 恢复后的 sha256），不是嘴上说说。
+ *
+ * QA-1026 §5（用户：删掉「每天最多一条」，保留 60 分钟间隔）之后本门新增：
+ *   ④ **同一天的第二条**在间隔之外必须真的走到投递（三个 spy 各 +1，state 的
+ *      sentCount 涨到 2）—— 旧断言 `after the daily quota is spent ... throttled`
+ *      钉的是已删除的每日上限，按 §0 规则 3 迁移成反方向，并保留「间隔闸仍挡人」。
  *
  * 另外钉住 plan §3.6 的每一条：
  *   · 开关关着 ⇒ 不投递、**不调模型**、不写 state；
@@ -23,8 +28,10 @@
  *   · `MIN_JUDGE_GAP_MS` 是 60 分钟；
  *   · 投递的 payload 是 §1 的形状（sessionId='main'、uuid id、reason 在五类里）。
  *
- * Mutation knobs（只影响本文件的 spy 装配，绝不写回仓库）：
- *   真实变异请改 tick.ts 里的 `canSend` 调用（见本文件末尾注释与报告 §3）。
+ * Mutation：本文件没有夹具层开关（每日上限已不在 tick 里，无法从夹具短路）。
+ *   报告 §3 的证明是**改源码**版本：在 tick.ts 的 canSend 之后插回
+ *   `if (sentCountToday(state, now) >= 1) return {status:'throttled',...}` ⇒ ④ 组
+ *   的 5 条断言 + I 组的源码契约一起变红（原始输出 + 还原后的 sha256 见报告）。
  */
 import { registerHooks } from 'node:module'
 import { dirname, join } from 'node:path'
@@ -67,7 +74,7 @@ const NOW0 = new Date(2026, 4, 20, 14, 30, 0).getTime()
 /**
  * 一个完整的 spy 装配：投递三件套各记一次数，state 走内存（不碰磁盘），
  * 模型走可注入的假函数。`advance(ms)` 让同一套 state 跑第二次 tick ——
- * 「每日上限」这条断言就靠它。
+ * 「同一天第二条被放行 / 间隔闸仍然挡人」（QA-1026 §5）这两组断言就靠它。
  */
 function makeHarness(opts = {}) {
   const spies = {
@@ -86,7 +93,8 @@ function makeHarness(opts = {}) {
   // 默认：模型什么都没调（= 不发）。这是最常见的结局，也是 fail-closed 的默认。
   const judgeReply = opts.judgeReply ?? { text: '', toolCalls: [] }
   const completeThrows = opts.completeThrows ?? false
-  const settings = opts.settings ?? { proactiveEnabled: true, proactiveDailyMax: 1 }
+  // QA-1026 §5：设置投影里已经没有 proactiveDailyMax 了（每日上限已删除）。
+  const settings = opts.settings ?? { proactiveEnabled: true }
   const noModel = opts.noModel ?? false
   const collectThrows = opts.collectThrows ?? false
   const notifyThrows = opts.notifyThrows ?? false
@@ -177,7 +185,7 @@ function makeHarness(opts = {}) {
   check('no tool call → ZERO notifications (no interruption at all)', h.spies.notifications.length === 0, h.spies.notifications.length)
   check('no tool call → the model WAS asked exactly once', h.spies.modelCalls === 1, h.spies.modelCalls)
   check('no tool call → still advances lastJudgeAt (else 15s ticks would spam the model)', h.getState().lastJudgeAt === NOW0, JSON.stringify(h.getState()))
-  check('no tool call → does not consume the daily quota', h.getState().sentCount === 0, h.getState().sentCount)
+  check('no tool call → sentCount stays 0 (only a real send writes it)', h.getState().sentCount === 0, h.getState().sentCount)
   check('no tool call → writes state exactly once', h.spies.stateWrites.length === 1, h.spies.stateWrites.length)
 
   // 60 分钟内的第二次 tick：闸挡住，**模型都不问**
@@ -218,7 +226,7 @@ function makeHarness(opts = {}) {
   check('send:false tool call → status=silent', report.status === 'silent', JSON.stringify(report))
   check('send:false tool call → why is send-false', report.judgeWhy === 'send-false', report.judgeWhy)
   check('send:false tool call → zero side effects even with a title/body present', h.spies.uiEvents.length + h.spies.ipcSends.length + h.spies.notifications.length === 0, `ui=${h.spies.uiEvents.length} ipc=${h.spies.ipcSends.length} notif=${h.spies.notifications.length}`)
-  check('send:false tool call → quota untouched', h.getState().sentCount === 0, h.getState().sentCount)
+  check('send:false tool call → sentCount untouched', h.getState().sentCount === 0, h.getState().sentCount)
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -273,17 +281,30 @@ function makeHarness(opts = {}) {
   check('clicking the notification sends agent:proactive:open', !!open, JSON.stringify(h.spies.ipcSends.map((s) => s.channel)))
   check('the open payload carries the message id', open?.payload?.id === msg.id, JSON.stringify(open?.payload))
 
-  check('sending consumes one daily slot', h.getState().sentCount === 1, h.getState().sentCount)
   check('sending records the id', h.getState().sentIds.includes(msg.id), JSON.stringify(h.getState().sentIds))
+  // QA-1026 §5 迁移：旧的 `sending consumes one daily slot` 断言把 sentCount 当成
+  // 配额；现在它只是诊断值，所以断言改成「sentCount 仍然被写」（tick 的 sentCountToday
+  // 要喂裁判 prompt），而不是「消耗了今天的额度」。
+  check('sending still records sentCount (diagnostics: the judge prompt reads it)', h.getState().sentCount === 1, h.getState().sentCount)
 
-  // ★ 负向对照靶子：发满 dailyMax 之后，60 分钟以外再来一次 tick，**不能再发**。
-  //   把 tick.ts 的 canSend 短路成 true，这里就会出现第二条 ⇒ 下面两条断言变红。
-  //   61 分钟 > MIN_JUDGE_GAP_MS（60 分钟）⇒ 间隔闸放行，唯一挡住第二次的是日配额。
+  // ★ ④ 同一天的第二条（QA-1026 §5 的核心行为）：61 分钟 > MIN_JUDGE_GAP_MS（60
+  //   分钟）⇒ 间隔闸放行；每日上限已删除 ⇒ 第二条**必须真的投递**。
+  //   旧断言（`after the daily quota is spent the next tick is throttled` +
+  //   `STILL exactly ONE message`）钉的是被删掉的产品行为，按 §0 规则 3 迁移成反方向。
   h.advance(61 * MINUTE)
-  const afterQuota = await proactiveTick(h.deps)
-  check('after the daily quota is spent the next tick is throttled', afterQuota.status === 'throttled', JSON.stringify(afterQuota))
-  check('after the daily quota is spent there is STILL exactly ONE message (dailyMax=1)', h.spies.uiEvents.length === 1 && h.spies.ipcSends.filter((s) => s.channel === 'agent:proactive').length === 1 && h.spies.notifications.length === 1, `ui=${h.spies.uiEvents.length} ipc=${h.spies.ipcSends.length} notif=${h.spies.notifications.length}`)
-  check('the throttled tick did not call the model', h.spies.modelCalls === 1, h.spies.modelCalls)
+  const second = await proactiveTick(h.deps)
+  check('a same-day second send 61 min later is NOT throttled (daily cap is gone)', second.status === 'sent', JSON.stringify(second))
+  check('the same-day second send really reaches delivery (2 ui-events / 2 IPC / 2 notifications)', h.spies.uiEvents.length === 2 && h.spies.ipcSends.filter((s) => s.channel === 'agent:proactive').length === 2 && h.spies.notifications.length === 2, `ui=${h.spies.uiEvents.length} ipc=${h.spies.ipcSends.length} notif=${h.spies.notifications.length}`)
+  check('the same-day second send asked the model again', h.spies.modelCalls === 2, h.spies.modelCalls)
+  check('the same-day second send grew sentCount to 2 (diagnostics still written)', h.getState().sentCount === 2, h.getState().sentCount)
+  check('the same-day second send recorded a second id', h.getState().sentIds.length === 2, JSON.stringify(h.getState().sentIds))
+
+  // ★ 间隔闸必须仍然在（60 分钟是唯一的硬闸）：再推进 5 分钟（= 距上次 5 分钟）⇒ throttled。
+  h.advance(5 * MINUTE)
+  const inside = await proactiveTick(h.deps)
+  check('the 60-minute gap still throttles a same-day third tick', inside.status === 'throttled' && inside.detail === 'gap', JSON.stringify(inside))
+  check('the gapped tick did not call the model', h.spies.modelCalls === 2, h.spies.modelCalls)
+  check('the gapped tick did not deliver anything extra', h.spies.uiEvents.length === 2 && h.spies.notifications.length === 2, `ui=${h.spies.uiEvents.length} notif=${h.spies.notifications.length}`)
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -291,7 +312,7 @@ function makeHarness(opts = {}) {
 // ════════════════════════════════════════════════════════════════════════════
 {
   const h = makeHarness({
-    settings: { proactiveEnabled: false, proactiveDailyMax: 1 },
+    settings: { proactiveEnabled: false },
     judgeReply: { text: '', toolCalls: [{ name: 'proactive_decide', input: { send: true, title: 'Title', body: 'Body.', reason: 'changed' } }] },
   })
   const report = await proactiveTick(h.deps)
@@ -334,7 +355,7 @@ function makeHarness(opts = {}) {
   check('notification unavailable → still delivers the chat + IPC (silent degrade)', h.spies.uiEvents.length === 1 && h.spies.ipcSends.length === 1, `ui=${h.spies.uiEvents.length} ipc=${h.spies.ipcSends.length}`)
   check('notification unavailable → status is still sent', report.status === 'sent', JSON.stringify(report))
   check('notification unavailable → the failure is warned, not thrown', h.spies.warns.some((w) => /notification unavailable/.test(w)), JSON.stringify(h.spies.warns))
-  check('notification unavailable → daily quota is still consumed', h.getState().sentCount === 1, h.getState().sentCount)
+  check('notification unavailable → sentCount is still recorded (diagnostics)', h.getState().sentCount === 1, h.getState().sentCount)
 }
 {
   const h = makeHarness({
@@ -373,7 +394,7 @@ function makeHarness(opts = {}) {
     },
   })
   check('a failing deliver-deps getter does not throw', report.status === 'sent', JSON.stringify(report))
-  check('a failing deliver-deps getter still consumes the quota', h.getState().sentCount === 1, h.getState().sentCount)
+  check('a failing deliver-deps getter still records sentCount', h.getState().sentCount === 1, h.getState().sentCount)
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -413,6 +434,30 @@ check('MIN_JUDGE_GAP_MS is no longer the old 30-minute value', MIN_JUDGE_GAP_MS 
   check('tick.ts calls canSend before it can deliver', canSendAt > 0 && deliverAt > 0 && canSendAt < deliverAt, `canSend@${canSendAt} deliver@${deliverAt}`)
   check('tick.ts reads the master switch before throttling', src.indexOf('proactiveEnabled') < canSendAt)
   check('tick.ts never awaits a second model call', (src.match(/await judge\(/g) ?? []).length === 1)
+}
+
+// ── I. 每日上限真的从 tick 里消失了（QA-1026 §5 变异靶子）──────────────────
+// ④ 组证明的是行为；这组证明的是**源码形状** —— 有人把 `dailyMax` 参数 / 一个
+// sentCount 闸重新加回 tick.ts 时，上面那些行为断言可能被一个「顺手也改了夹具」
+// 的人救回来，但这组会立刻红。报告 §3 的 mutation 就是打这里的。
+{
+  const { readFileSync } = await import('node:fs')
+  const src = readFileSync(join(here, 'tick.ts'), 'utf8')
+  const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+  check('tick.ts has no dailyMax left in code', !/dailyMax/.test(codeOnly), (codeOnly.match(/.*dailyMax.*/) ?? [''])[0].slice(0, 200))
+  const canSendCalls = codeOnly.match(/canSend\([^)]*\)/g) ?? []
+  check(
+    'tick.ts calls canSend with exactly (state, now, MIN_JUDGE_GAP_MS)',
+    canSendCalls.length === 1 && /^canSend\(\s*state,\s*now,\s*MIN_JUDGE_GAP_MS\s*\)$/.test(canSendCalls[0]),
+    JSON.stringify(canSendCalls),
+  )
+  // 每日上限的输入（sentCount）不许参与闸判定：它只允许出现在裁判 prompt 那一行。
+  const lines = codeOnly.split('\n')
+  // 只忽略 `import { sentCountToday }` 那一行（多行 import 的末尾逗号行）。
+  const sentCountLines = lines.filter((l) => /sentCount/.test(l) && !/^\s*sentCountToday,$/.test(l))
+  check('tick.ts only reads sentCount for the judge prompt, never for a gate', sentCountLines.length === 1 && /sentToday: sentCountToday\(state, now\)/.test(sentCountLines[0]), JSON.stringify(sentCountLines))
+  check('tick.ts never returns a daily-max throttle reason', !/daily-max/.test(codeOnly))
+  check('the ProactiveSettings projection has no daily cap field', !/proactiveDailyMax/.test(codeOnly))
 }
 
 // ── 生产 SoR 采集：collectLocalDigestInputs 打真模块（唯一一条 selfcheck 之外

@@ -436,7 +436,7 @@
     "nav.ideas": "アイデア",
     "ideas.empty": "まだアイデアはありません",
     "settings.proactive": "主动消息",
-    "settings.proactiveDesc": "Fatiao 在后台判断有没有真正值得告诉你的进展，一天最多一条；没有就完全安静。",
+    "settings.proactiveDesc": "Fatiao 在后台判断有没有真正值得告诉你的进展，每条之间至少隔一小时；没有就完全安静。",
     "ideas.try": "试试",
     "ideas.why": "为什么给你",
     "ideas.refresh": "换一批",
@@ -447,6 +447,23 @@
     "activity.usage.artifacts": "成果物を{n}件作成",
     "activity.usage.browsed": "この会話を閲覧",
     "chat.projectNoneHint": "フォルダ未指定：エージェントはワークスペース内のどこでも読み書きします",
-    "chat.projectPickHint": "この会話のルートにするフォルダを選択"
+    "chat.projectPickHint": "この会話のルートにするフォルダを選択",
+    "activity.kind.event": "イベント",
+    "activity.kind.artifact": "成果物",
+    "activity.event.requests": "{n} 回のリクエスト",
+    "activity.event.artifacts": "成果物 {n} 件",
+    "activity.artifact.missing": "無効（ファイルまたは会話が存在しません）",
+    "activity.artifact.format.file": "ファイル",
+    "activity.artifact.format.html": "Web ページ",
+    "activity.artifact.format.image": "画像",
+    "activity.artifact.format.pdf": "PDF",
+    "activity.artifact.format.doc": "ドキュメント",
+    "activity.artifact.format.sheet": "シート",
+    "activity.artifact.format.deck": "プレゼンテーション",
+    "activity.artifact.format.app": "アプリ",
+    "activity.artifact.status.draft": "下書き",
+    "activity.artifact.status.final": "確定",
+    "activity.noTarget": "あるファイル",
+    "activity.openArtifact": "成果物を開く"
   }
 }

@@ -436,7 +436,7 @@
     "nav.ideas": "Идеи",
     "ideas.empty": "Идей пока нет",
     "settings.proactive": "主动消息",
-    "settings.proactiveDesc": "Fatiao 在后台判断有没有真正值得告诉你的进展，一天最多一条；没有就完全安静。",
+    "settings.proactiveDesc": "Fatiao 在后台判断有没有真正值得告诉你的进展，每条之间至少隔一小时；没有就完全安静。",
     "ideas.try": "试试",
     "ideas.why": "为什么给你",
     "ideas.refresh": "换一批",
@@ -447,6 +447,23 @@
     "activity.usage.artifacts": "Создано материалов: {n}",
     "activity.usage.browsed": "Просмотр этого чата",
     "chat.projectNoneHint": "Без папки: агент работает в любом месте рабочей области",
-    "chat.projectPickHint": "Выберите папку как корень этого чата"
+    "chat.projectPickHint": "Выберите папку как корень этого чата",
+    "activity.kind.event": "Событие",
+    "activity.kind.artifact": "Результаты",
+    "activity.event.requests": "Запросов: {n}",
+    "activity.event.artifacts": "Результатов: {n}",
+    "activity.artifact.missing": "Недоступно (файл или чат удалён)",
+    "activity.artifact.format.file": "Файл",
+    "activity.artifact.format.html": "Веб-страница",
+    "activity.artifact.format.image": "Изображение",
+    "activity.artifact.format.pdf": "PDF",
+    "activity.artifact.format.doc": "Документ",
+    "activity.artifact.format.sheet": "Таблица",
+    "activity.artifact.format.deck": "Презентация",
+    "activity.artifact.format.app": "Приложение",
+    "activity.artifact.status.draft": "Черновик",
+    "activity.artifact.status.final": "Готово",
+    "activity.noTarget": "некоторый файл",
+    "activity.openArtifact": "Открыть результат"
   }
 }

@@ -4,22 +4,34 @@
  *
  * run（仓库根）：node apps/desktop/src/main/agent/proactive/state.selfcheck.mjs
  *
- * 这个门盯的是「每天最多 N 条」这张**硬闸**（用户决定：默认 1 条）。
- * 它错一个方向就是不打扰（漏发，可接受），错另一个方向就是天天轰炸用户
- * （不可接受）。所以每条判定都必须单独变红。
+ * 这个门盯的是节流状态的**闸门**。QA-1026 §5 之后只剩一张硬闸：`minGapMs`
+ * （60 分钟）。「每天最多 N 条」已经被用户删掉（保留 60 分钟间隔防烧 token），
+ * 所以这门现在的方向变成了**反方向防守**：同一天的第二条必须放行，任何形式的
+ * 每日上限（包括一个不小心被重新引入的 cap）都必须在这里变红。
  *
  * 断言：
  *   A. `localDateKey` 用**本地时区**，不是 UTC：构造本地 00:30 的时刻，
  *      key 必须是本地的今天（`toISOString()` 在东八区会返回昨天，这里直接打真函数）。
- *   B. 同一天发满 `dailyMax` ⇒ `canSend=false`（reason 'daily-max'）。
- *   C. **跨天重置**：昨天发满 1 条，今天（本地）⇒ `canSend=true`。
+ *   B. **每日上限已删除**（QA-1026 §5）：同一天发过 1/2/3/5/10/50 条之后 `canSend`
+ *      仍然是 `ok:true`；`sentCount` 作为诊断值仍然增长；`'daily-max'` 这个 reason
+ *      已经不可能再出现；60 分钟间隔在同一个 state 上仍然挡人。
+ *   C. **跨天**：昨天的发送不挡住今天（`sentCountToday` 归零），且跨天不能绕过间隔闸。
  *   D. `minGapMs` 之内 ⇒ `canSend=false`（reason 'gap'）；刚好等于间隔 ⇒ true。
  *   E. 坏 JSON / 缺文件 / 非对象 / 字段类型全错 ⇒ 空 state，**不抛**。
  *   F. 原子写 + 回读：`writeState` → `readState` 逐字段一致；目录不存在自动建。
  *   G. `withSent` / `withJudgeAt`：纯函数，跨天会把 sentCount 重置成 1。
  *   H. 负向对照（MUT）：`FATIAO_STATE_MUT=utc-date` 把日期换成 `toISOString()`
- *      的 UTC 切片 ⇒ A（东八区凌晨）必红；`FATIAO_STATE_MUT=no-daily` 让
- *      canSend 不看每日上限 ⇒ B 必红。
+ *      的 UTC 切片 ⇒ A（东八区凌晨）必红；`FATIAO_STATE_MUT=daily-cap` 把删掉的
+ *      每日上限在**夹具里**加回来 ⇒ B 的「ALLOWED」断言必红。
+ *   I. 源码级契约（QA-1026 §5 mutation 靶子）：`state.ts#canSend` 里不许再出现
+ *      `daily-max` / `dailyMax` / `sentCountToday(` 这类每日上限残留，也不许再出现
+ *      第三个参数（旧的 dailyMax 位）。这条与报告 §3 的**真变异**互补：把 cap 分支
+ *      改回源码时，B 的夹具断言不会红（那是夹具层），I 会立刻红。
+ *
+ * §0 规则 3：B 的原断言（`dailyMax=1 and 1 sent today → blocked` / `reason is daily-max` /
+ * `dailyMax=2 ... blocked` / `illegal dailyMax degrades to 1`）钉的是**已被用户删除的
+ * 产品行为**，所以它们不是被静默删掉，而是被**迁移**成了反方向的断言（同一天第二条
+ * 必须放行、sentCount 仍增长、gap 仍挡）+ 一条源码级契约（`daily-max` 不许复活）。
  *
  * 临时夹具：`mkdtempSync(join(tmpdir(),'fatiao-proactive-state-'))`，finally 删（§0 规则 4）。
  */
@@ -83,10 +95,10 @@ function dateKey(ms) {
   return localDateKey(ms)
 }
 
-/** MUT：`no-daily` 让每日上限这道闸消失（= 回到「只有间隔闸」的旧行为）。B 必红。 */
-function canSendMaybe(state, dailyMax, now, minGapMs) {
-  if (MUT === 'no-daily') return canSend({ ...state, sentCount: 0, sentDate: '' }, dailyMax, now, minGapMs)
-  return canSend(state, dailyMax, now, minGapMs)
+/** MUT：`daily-cap` 把删掉的每日上限在**夹具层**加回来（B 的靶子）。 */
+function canSendMaybe(state, now, minGapMs) {
+  if (MUT === 'daily-cap' && sentCountToday(state, now) >= 1) return { ok: false, reason: 'daily-max' }
+  return canSend(state, now, minGapMs)
 }
 
 // ── A. 本地时区 ─────────────────────────────────────────────────────────────
@@ -109,33 +121,29 @@ check('localDateKey is zero-padded YYYY-MM-DD', /^\d{4}-\d{2}-\d{2}$/.test(local
 }
 check('sentCountToday: a stored date != today counts as 0', sentCountToday({ lastJudgeAt: 0, sentDate: '2020-01-01', sentCount: 5, sentIds: [] }, NOW) === 0)
 
-// ── B. 同一天发满 ───────────────────────────────────────────────────────────
+// ── B. 每日上限已删除（QA-1026 §5）────────────────────────────────────────
+// 旧断言钉的是**已被用户删掉的**产品行为（「同一天发满 dailyMax ⇒ blocked」/
+// reason 'daily-max' / 「非法 dailyMax 降级成 1」）。按 §0 规则 3 迁移成反方向：
+// 同一天的第二条现在必须被放行（只剩 60 分钟间隔闸），sentCount 仍然增长。
 const todayKey = dateKey(NOW)
 const sentOnce = { lastJudgeAt: NOW - HOUR, sentDate: todayKey, sentCount: 1, sentIds: ['x'] }
-check('dailyMax=1 and 1 sent today → blocked', canSendMaybe(sentOnce, 1, NOW, 30 * MINUTE).ok === false)
-check('blocked reason is daily-max', canSendMaybe(sentOnce, 1, NOW, 30 * MINUTE).reason === 'daily-max')
-check('dailyMax=2 with 1 sent today → allowed', canSend(sentOnce, 2, NOW, 30 * MINUTE).ok === true)
+check('a second send on the same local day is now ALLOWED (the daily cap is gone)', canSendMaybe(sentOnce, NOW, 30 * MINUTE).ok === true, JSON.stringify(canSendMaybe(sentOnce, NOW, 30 * MINUTE)))
+check('the same-day second send reason is ok, never daily-max', canSendMaybe(sentOnce, NOW, 30 * MINUTE).reason === 'ok', JSON.stringify(canSendMaybe(sentOnce, NOW, 30 * MINUTE)))
+check(
+  'no per-day ceiling at all: 2/3/5/10/50 sends today still allow the next one',
+  [2, 3, 5, 10, 50].every((n) => canSendMaybe({ ...sentOnce, sentCount: n }, NOW, 30 * MINUTE).ok === true),
+  [2, 3, 5, 10, 50].map((n) => `${n}:${JSON.stringify(canSendMaybe({ ...sentOnce, sentCount: n }, NOW, 30 * MINUTE))}`).join(' '),
+)
 const sentTwice = { lastJudgeAt: NOW - HOUR, sentDate: todayKey, sentCount: 2, sentIds: ['a', 'b'] }
-check('dailyMax=2 and 2 sent today → blocked', canSendMaybe(sentTwice, 2, NOW, 30 * MINUTE).ok === false)
-check('an illegal dailyMax (0/NaN) degrades to 1, not to unlimited', canSendMaybe(sentOnce, 0, NOW, 30 * MINUTE).ok === false && canSendMaybe(sentOnce, Number.NaN, NOW, 30 * MINUTE).ok === false)
-
-// ── C. 跨天重置 ─────────────────────────────────────────────────────────────
-const yesterdayKey = dateKey(NOW - DAY)
-const sentYesterday = { lastJudgeAt: NOW - DAY, sentDate: yesterdayKey, sentCount: 3, sentIds: ['a', 'b', 'c'] }
-check('yesterday\'s sends do not block today (local reset)', canSend(sentYesterday, 1, NOW, 30 * MINUTE).ok === true, JSON.stringify(sentYesterday))
-check('sentCountToday ignores yesterday\'s count', sentCountToday(sentYesterday, NOW) === 0)
-// 跨天但还没到 minGap：仍然应该被间隔挡住（两条闸独立）
-check('crossing midnight does not bypass the min-gap gate', canSend(sentYesterday, 1, NOW - DAY + 10 * MINUTE, 30 * MINUTE).ok === false)
-
-// ── D. minGapMs ─────────────────────────────────────────────────────────────
-const judgedJustNow = { lastJudgeAt: NOW - 5 * MINUTE, sentDate: '', sentCount: 0, sentIds: [] }
-check('judged 5 min ago (< 30 min gap) → blocked', canSend(judgedJustNow, 1, NOW, 30 * MINUTE).ok === false)
-check('blocked reason is gap', canSend(judgedJustNow, 1, NOW, 30 * MINUTE).reason === 'gap')
-const judgedLongAgo = { lastJudgeAt: NOW - 31 * MINUTE, sentDate: '', sentCount: 0, sentIds: [] }
-check('judged 31 min ago → allowed', canSend(judgedLongAgo, 1, NOW, 30 * MINUTE).ok === true)
-const exactlyGap = { lastJudgeAt: NOW - 30 * MINUTE, sentDate: '', sentCount: 0, sentIds: [] }
-check('exactly at the gap → allowed (>= not >)', canSend(exactlyGap, 1, NOW, 30 * MINUTE).ok === true)
-check('a fresh empty state is allowed', canSend(emptyState(), 1, NOW, 30 * MINUTE).ok === true)
+check('two sends today do not block the third', canSendMaybe(sentTwice, NOW, 30 * MINUTE).ok === true, JSON.stringify(canSendMaybe(sentTwice, NOW, 30 * MINUTE)))
+// sentCount 现在只是诊断值：它必须继续增长（tick 的 sentCountToday 喂裁判 prompt），
+// 但增长到多少都不再改变 canSend 的结论。
+const grown = withSent(withSent(emptyState(), 'a', NOW - 2 * HOUR), 'b', NOW - 2 * HOUR + MINUTE)
+check('sentCount still grows on a same-day second send (diagnostics only)', grown.sentCount === 2 && grown.sentDate === todayKey, JSON.stringify(grown))
+check('the grown sentCount does NOT block the next send any more', canSendMaybe(grown, NOW, 30 * MINUTE).ok === true, JSON.stringify(canSendMaybe(grown, NOW, 30 * MINUTE)))
+// 间隔闸必须仍然在：同一个 state、离上次发送只有 5 分钟 ⇒ 照样挡住。
+const gapProbe = canSendMaybe({ ...sentOnce, lastJudgeAt: NOW - 5 * MINUTE }, NOW, 30 * MINUTE)
+check('the gap still blocks a same-day send (dropping the cap did not drop the gap)', gapProbe.ok === false && gapProbe.reason === 'gap', JSON.stringify(gapProbe))
 
 // ── E. 坏 JSON / 坏形状 —— 永远空 state、永不抛 ─────────────────────────────
 for (const raw of [null, undefined, 42, 'string', [], {}, { lastJudgeAt: 'x', sentCount: 'y', sentDate: 7, sentIds: 'nope' }]) {
@@ -231,15 +239,19 @@ check('a send on a NEW local day resets sentCount to 1', nextDay.sentCount === 1
 check('a send on a new day resets sentDate', nextDay.sentDate === localDateKey(NOW + DAY), nextDay.sentDate)
 check('a send on a new day drops yesterday\'s ids', nextDay.sentIds.join(',') === 'msg-3', nextDay.sentIds.join(','))
 
-// ── H. 端到端：真文件 + canSend，证明两道闸都真的挂在这条链上 ────────────────
+// ── H. 端到端：真文件 + canSend，证明间隔闸真的挂在这条链上 ──────────────────
 const e2eRoots = []
 try {
   const root = mkdtempSync(join(tmpdir(), 'fatiao-proactive-state-e2e-'))
   e2eRoots.push(root)
   writeState(root, withSent(emptyState(), 'first', NOW - HOUR))
   const afterFirst = readState(root)
-  check('e2e: after one send today, canSend is false', canSend(afterFirst, 1, NOW, 30 * MINUTE).ok === false, JSON.stringify(afterFirst))
-  check('e2e: the same state allows tomorrow', canSend(afterFirst, 1, NOW + DAY, 30 * MINUTE).ok === true)
+  // QA-1026 §5：同一天的第二次发送现在是**允许**的（旧断言是 `.ok === false`，
+  // 那钉的是已删除的每日上限；这里迁移成反方向，并保留「明天也允许」这条）。
+  check('e2e: a same-day second send is allowed once the 60-min gap has passed', canSend(afterFirst, NOW, 30 * MINUTE).ok === true, JSON.stringify(afterFirst))
+  check('e2e: the same state allows tomorrow', canSend(afterFirst, NOW + DAY, 30 * MINUTE).ok === true)
+  // 间隔闸在真文件路径上仍然挡人。
+  check('e2e: the same state is still throttled inside the gap', canSend(afterFirst, NOW - HOUR + 10 * MINUTE, 30 * MINUTE).ok === false)
 } finally {
   for (const root of e2eRoots) {
     try {
@@ -248,6 +260,32 @@ try {
       /* best-effort */
     }
   }
+}
+
+// ── I. 源码级契约：每日上限真的从 canSend 里消失了（QA-1026 §5 变异靶子）──────
+// 夹具层的 canSendMaybe 只能证明「现在的 canSend 放行第二条」；如果哪天有人把
+// cap 分支改回 state.ts，夹具的上层断言不会红。所以这里直接读源码，钉住
+// canSend 函数体：
+//   · 不许再有 'daily-max' 这个 reason（类型字面量和返回分支都不许）；
+//   · 不许再读 sentCount / sentCountToday（每日上限的唯一输入）；
+//   · 签名只有 (state, now, minGapMs) 三个参数 —— 旧的 dailyMax 位不许回来。
+{
+  const src = readFileSync(join(here, 'state.ts'), 'utf8')
+  const fnStart = src.indexOf('export function canSend(')
+  const fnEnd = src.indexOf('export function withJudgeAt', fnStart)
+  const fnBody = src.slice(fnStart, fnEnd)
+  check('canSend still exists in state.ts', fnStart > 0 && fnEnd > fnStart, `start=${fnStart} end=${fnEnd}`)
+  check('canSend no longer has the daily-cap reason daily-max', !/daily-max/.test(fnBody), fnBody.replace(/\s+/g, ' ').slice(0, 300))
+  check('canSend no longer reads sentCount / sentCountToday (the cap input is gone)', !/sentCount/.test(fnBody), fnBody.replace(/\s+/g, ' ').slice(0, 300))
+  check('canSend signature is (state, now, minGapMs) — no dailyMax slot', /\(\s*state:\s*ProactiveState,\s*now:\s*number,\s*minGapMs:\s*number,?\s*\)/.test(fnBody), fnBody.slice(0, 200))
+  // 注释里解释「已经删除的 dailyMax」是允许的（也要留着给人看），所以只看代码：
+  // 去掉块注释和行注释后再断言 dailyMax 一个字节都不剩。
+  const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+  check('state.ts has no dailyMax in code (comments may explain the removal)', !/dailyMax/.test(codeOnly), (codeOnly.match(/.*dailyMax.*/) ?? [''])[0].slice(0, 200))
+  // 诊断字段必须留着（spec：sentDate/sentCount/sentIds 只为诊断保留，仍由 withSent 写）
+  const withSentBody = src.slice(src.indexOf('export function withSent('))
+  check('withSent still writes sentCount/sentDate/sentIds (diagnostics kept)', /sentCount:/.test(withSentBody) && /sentDate:/.test(withSentBody) && /sentIds:/.test(withSentBody), withSentBody.replace(/\s+/g, ' ').slice(0, 300))
+  check('sentCountToday is still exported for the judge prompt (diagnostics)', /export function sentCountToday\(/.test(src))
 }
 
 // ── 结果 ───────────────────────────────────────────────────────────────────

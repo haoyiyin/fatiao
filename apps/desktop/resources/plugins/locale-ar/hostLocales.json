@@ -436,7 +436,7 @@
     "nav.ideas": "أفكار",
     "ideas.empty": "لا توجد أفكار بعد",
     "settings.proactive": "主动消息",
-    "settings.proactiveDesc": "Fatiao 在后台判断有没有真正值得告诉你的进展，一天最多一条；没有就完全安静。",
+    "settings.proactiveDesc": "Fatiao 在后台判断有没有真正值得告诉你的进展，每条之间至少隔一小时；没有就完全安静。",
     "ideas.try": "试试",
     "ideas.why": "为什么给你",
     "ideas.refresh": "换一批",
@@ -447,6 +447,23 @@
     "activity.usage.artifacts": "أنتج {n} مخرجات",
     "activity.usage.browsed": "تصفّح هذه المحادثة",
     "chat.projectNoneHint": "بدون مجلد: يعمل الوكيل في أي مكان بمساحة عملك",
-    "chat.projectPickHint": "اختر مجلدًا ليكون جذر هذه المحادثة"
+    "chat.projectPickHint": "اختر مجلدًا ليكون جذر هذه المحادثة",
+    "activity.kind.event": "حدث",
+    "activity.kind.artifact": "المخرجات",
+    "activity.event.requests": "{n} طلبات",
+    "activity.event.artifacts": "{n} مخرجات",
+    "activity.artifact.missing": "غير متاح (الملف أو المحادثة لم تعد موجودة)",
+    "activity.artifact.format.file": "ملف",
+    "activity.artifact.format.html": "صفحة ويب",
+    "activity.artifact.format.image": "صورة",
+    "activity.artifact.format.pdf": "PDF",
+    "activity.artifact.format.doc": "مستند",
+    "activity.artifact.format.sheet": "جدول",
+    "activity.artifact.format.deck": "عرض تقديمي",
+    "activity.artifact.format.app": "تطبيق",
+    "activity.artifact.status.draft": "مسودة",
+    "activity.artifact.status.final": "نهائي",
+    "activity.noTarget": "ملف ما",
+    "activity.openArtifact": "فتح المخرج"
   }
 }

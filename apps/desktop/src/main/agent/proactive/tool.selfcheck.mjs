@@ -9,18 +9,24 @@
  * 下一 tick 的裁判读到的还是旧值 —— 那就等于用户的指令根本没生效。所以这里一条
  * 条钉住：
  *
- *   A. `get` 返回当前三项（默认 enabled=true / dailyMax=1 / guidance=''）。
+ *   A. `get` 返回当前两项（默认 enabled=true / guidance=''）；**没有 dailyMax**
+ *      （QA-1026 §5：每日上限已删除，工具面只剩开关 + 用户原话）。
  *   B. `set {enabled:false}` **落盘**，并被后续 `get` 读回（不是只改了返回值）。
- *   C. `set {dailyMax:3}` 落盘；越界 0 / 11 / 1.5 被 schema 拒绝（ok:false 且不落盘）。
+ *   C. **每日上限已删除**（QA-1026 §5）：schema 不再暴露 dailyMax；老调用
+ *      `set {dailyMax:3}` 被忽略且**绝不**在 settings.json 里写出 `proactiveDailyMax`
+ *      （旧字段可以被读入并丢掉，但不许复活）。
  *   D. `set {guidance}` 落盘；501 字符被拒。
  *   E. `set` 空对象（只带 action）= 合法 no-op：不报错、不改任何字段。
  *   F. 坏 JSON 的 settings.json 不让工具抛异常（store 兜 DEFAULT_SETTINGS）。
  *   G. `set` 的返回值 = 落盘后的真值（模型据此回答用户，不能撒谎）。
  *   H. `guidance` 非空 ⇒ `buildJudgePrompt` 的输出**包含**它；空 ⇒ **不包含**，
  *      且与旧的两参调用逐字节相同（那是 46 条旧断言的立足点）。
- *   I. schema/description 契约：三个字段都能被模型从 description 认出来
- *      （发现入口只有 description，不另写系统提示词段落）。
+ *   I. schema/description 契约：两个字段都能被模型从 description 认出来
+ *      （发现入口只有 description，不另写系统提示词段落），且 description 明确
+ *      告诉模型「没有每天最多几条这个旋钮」。
  *   J. 源码级契约：`set` 真的走 `setMainSettings`（防「工具写了个内存变量」）。
+ *   N. 源码级契约（QA-1026 §5 变异靶子）：`tool.ts` / `settings/store.ts` 的
+ *      代码里不许再出现 `proactiveDailyMax` / `DAILY_MAX` / 一个 `dailyMax` 字段。
  *
  * 负向对照（MUT，**真的改过源码**，报告 §3 有原始红输出 + 还原后的 sha256）：
  *   把 `writePrefs` 里的 `setMainSettings(patch)` 换成不落盘 ⇒ B/C/D/G 一起变红。
@@ -28,7 +34,7 @@
  * 无 electron、无网络：settings 走 `settings/store.ts` 的真实实现 + mkdtemp 夹具。
  */
 import { registerHooks } from 'node:module'
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -60,8 +66,8 @@ const check = (name, cond, detail) => {
 
 // 真模块：注册表 + settings store + 工具本身 + 裁判 prompt 构造。
 const { register, unregister, invokeTool } = await import('../../tools/registry.ts')
-const { setSettingsDataRoot, getMainSettings, DEFAULT_PROACTIVE_DAILY_MAX, DEFAULT_PROACTIVE_ENABLED } =
-  await import('../../settings/store.ts')
+const storeMod = await import('../../settings/store.ts')
+const { setSettingsDataRoot, getMainSettings, DEFAULT_PROACTIVE_ENABLED } = storeMod
 const toolMod = await import('./tool.ts')
 const { PROACTIVE_TOOLS, PROACTIVE_TOOL_NAMES, registerProactiveTools, PROACTIVE_GUIDANCE_MAX } = toolMod
 const { buildJudgePrompt, GUIDANCE_HEADER, MAX_GUIDANCE_CHARS } = await import('./judgePrompt.ts')
@@ -107,15 +113,19 @@ try {
     check('the tool list has exactly one proactive tool', PROACTIVE_TOOLS.length === 1, PROACTIVE_TOOLS.length)
     const res = await get()
     check('get → ok:true', res.ok === true, JSON.stringify(res))
-    check('get returns all three fields', ['enabled', 'dailyMax', 'guidance'].every((k) => k in (res.value ?? {})), JSON.stringify(res.value))
+    check('get returns exactly the two surviving fields', ['enabled', 'guidance'].every((k) => k in (res.value ?? {})), JSON.stringify(res.value))
     check('get: default enabled is true (user decision)', res.value?.enabled === true, JSON.stringify(res.value))
-    check('get: default dailyMax is 1 (user decision)', res.value?.dailyMax === 1, JSON.stringify(res.value))
+    // QA-1026 §5 迁移：旧断言是 `get: default dailyMax is 1`（已删除的每日上限）。
+    check('get NO LONGER returns a dailyMax field (daily cap dropped)', !('dailyMax' in (res.value ?? {})), JSON.stringify(res.value))
     check('get: default guidance is the empty string', res.value?.guidance === '', JSON.stringify(res.value))
     check(
       'the store defaults agree with what get reported',
-      DEFAULT_PROACTIVE_ENABLED === true && DEFAULT_PROACTIVE_DAILY_MAX === 1,
-      `${DEFAULT_PROACTIVE_ENABLED} / ${DEFAULT_PROACTIVE_DAILY_MAX}`,
+      DEFAULT_PROACTIVE_ENABLED === true,
+      `${DEFAULT_PROACTIVE_ENABLED}`,
     )
+    // QA-1026 §5：store 的导出也删干净了（旧断言是 `DEFAULT_PROACTIVE_DAILY_MAX === 1`）。
+    check('settings/store no longer exports a daily-max default', !('DEFAULT_PROACTIVE_DAILY_MAX' in storeMod), Object.keys(storeMod).filter((k) => /DAILY/i.test(k)).join(','))
+    check('getMainSettings() no longer carries proactiveDailyMax', !('proactiveDailyMax' in getMainSettings()), Object.keys(getMainSettings()).join(','))
   }
 
   // ── B. set {enabled:false} 落盘 + get 读回 ──────────────────────────────
@@ -129,36 +139,28 @@ try {
     check('a later get reads enabled=false back from disk/file', back.value?.enabled === false, JSON.stringify(back.value))
     check('the store itself agrees (not just the tool projection)', getMainSettings().proactiveEnabled === false)
     // 其他字段不能被顺手改掉
-    check('turning the switch off leaves dailyMax alone', back.value?.dailyMax === 1, JSON.stringify(back.value))
+    // QA-1026 §5 迁移：旧断言是 `turning the switch off leaves dailyMax alone`。
+    check('turning the switch off never resurrects a dailyMax field', !('dailyMax' in (back.value ?? {})), JSON.stringify(back.value))
     check('turning the switch off leaves guidance alone', back.value?.guidance === '', JSON.stringify(back.value))
     // 重新打开
     const on = await set({ enabled: true })
     check('set{enabled:true} persists too', on.value?.enabled === true && diskField(root, 'proactiveEnabled') === true, JSON.stringify(on))
   }
 
-  // ── C. set {dailyMax:3} 落盘；越界被拒 ─────────────────────────────────
+  // ── C. 每日上限已删除（QA-1026 §5）：schema 不再暴露，老调用被忽略 ────────
+  // 旧断言（set{dailyMax:3} 落盘 / 0 / 11 / 1.5 被拒 / 读回 3）钉的是已被用户
+  // 删掉的每日上限。按 §0 规则 3 迁移成反方向：字段不存在，传了也不落盘。
   {
     const root = freshRoot('dailymax')
-    const res = await set({ dailyMax: 3 })
-    check('set{dailyMax:3} → ok:true', res.ok === true, JSON.stringify(res))
-    check('set{dailyMax:3} returns 3', res.value?.dailyMax === 3, JSON.stringify(res.value))
-    check('set{dailyMax:3} really wrote settings.json', diskField(root, 'proactiveDailyMax') === 3, JSON.stringify(readSettingsFile(root)))
-    check('a later get reads dailyMax=3 back', (await get()).value?.dailyMax === 3)
-
-    for (const [bad, label] of [
-      [0, '0 (below min 1)'],
-      [11, '11 (above max 10)'],
-      [1.5, '1.5 (not an integer)'],
-    ]) {
-      const rejected = await set({ dailyMax: bad })
-      check(`set{dailyMax:${label}} is rejected`, rejected.ok === false, JSON.stringify(rejected))
-      check(
-        `the rejected dailyMax=${bad} did not touch settings.json`,
-        diskField(root, 'proactiveDailyMax') === 3,
-        JSON.stringify(readSettingsFile(root)),
-      )
-    }
-    check('a rejected write still leaves the previous value readable', (await get()).value?.dailyMax === 3)
+    const legacy = await set({ dailyMax: 3 })
+    // 老模型/老 prompt 还可能带这个参数：zod 默认 strip 未知键 ⇒ 变成空 patch
+    // = 合法 no-op（不报错、不落盘），这样老调用不会把用户的指令变成错误。
+    check('a legacy set{dailyMax:3} does not write a proactiveDailyMax to settings.json', diskField(root, 'proactiveDailyMax') !== 3, JSON.stringify(readSettingsFile(root)))
+    check('a legacy set{dailyMax:3} is ignored, never an error the model must recover from', legacy.ok === true, JSON.stringify(legacy))
+    check('a legacy set{dailyMax:3} never comes back in the get projection', !('dailyMax' in (legacy.value ?? {})) && !('dailyMax' in ((await get()).value ?? {})), JSON.stringify(legacy.value))
+    check('a legacy set{dailyMax:3} cannot be read back', (await get()).value?.dailyMax === undefined, JSON.stringify((await get()).value))
+    // 关键：被 ignore 的 key 不能顺带把已存的其它设置写坏（空 patch ⇒ no-op）。
+    check('a legacy dailyMax arg leaves the rest of settings untouched', getMainSettings().proactiveEnabled === true && getMainSettings().proactiveGuidance === '', JSON.stringify(getMainSettings()))
   }
 
   // ── D. set {guidance} 落盘；501 字符被拒 ───────────────────────────────
@@ -191,14 +193,15 @@ try {
   {
     const root = freshRoot('noop')
     // 先造一个非默认状态，再证明空 set 不动它
-    await set({ enabled: false, dailyMax: 5, guidance: 'only deadlines' })
+    await set({ enabled: false, guidance: 'only deadlines' })
     const before = readSettingsFile(root)
     const res = await invokeTool('proactive.prefs', { action: 'set' })
     check('set with no fields → ok:true (no error)', res.ok === true, JSON.stringify(res))
     const after = readSettingsFile(root)
     check('set with no fields changes nothing on disk', before != null && JSON.stringify(before) === JSON.stringify(after), `${JSON.stringify(before)} vs ${JSON.stringify(after)}`)
-    check('set with no fields reports the unchanged values', res.value?.enabled === false && res.value?.dailyMax === 5 && res.value?.guidance === 'only deadlines', JSON.stringify(res.value))
-    check('set with no fields writes no new file mtime churn', diskField(root, 'proactiveDailyMax') === 5)
+    check('set with no fields reports the unchanged values', res.value?.enabled === false && res.value?.guidance === 'only deadlines', JSON.stringify(res.value))
+    // QA-1026 §5 迁移：旧断言读回过 dailyMax=5；现在只能验证 enabled 没被空 set 动。
+    check('set with no fields writes no new file mtime churn', diskField(root, 'proactiveEnabled') === false)
   }
 
   // ── F. 坏 JSON 的 settings.json 不让工具抛 ──────────────────────────────
@@ -215,7 +218,8 @@ try {
       threw = err
     }
     check('a corrupt settings.json does not make get throw', threw === null, threw)
-    check('a corrupt settings.json degrades to the defaults', res?.ok === true && res.value?.enabled === true && res.value?.dailyMax === 1 && res.value?.guidance === '', JSON.stringify(res))
+    // QA-1026 §5 迁移：默认投影里不再有 dailyMax。
+    check('a corrupt settings.json degrades to the defaults', res?.ok === true && res.value?.enabled === true && !('dailyMax' in (res.value ?? {})) && res.value?.guidance === '', JSON.stringify(res))
     // set 也不能抛
     let threw2 = null
     let res2
@@ -268,18 +272,24 @@ try {
     const def = PROACTIVE_TOOLS[0]
     const d = def.description
     check('the tool is named proactive.prefs', def.name === 'proactive.prefs')
-    for (const phrase of ['别老打扰我', '少发主动消息', '一天最多一条', 'guidance']) {
+    for (const phrase of ['别老打扰我', '少发主动消息', 'guidance']) {
       check(`description names the user phrasing '${phrase}'`, d.includes(phrase), d.slice(0, 200))
     }
     check('description tells the model to use set directly (not get-then-ask)', /直接用 set/.test(d) && /不要先 get 再问用户确认/.test(d), d.slice(0, 300))
     check('action field documents both actions', /get/.test(d) && /set/.test(d))
     // schema 的字段说明也要能单独读懂（模型有时只看 JSON Schema）
     const json = JSON.stringify((await import('zod')).z.toJSONSchema(def.schema))
-    for (const field of ['action', 'enabled', 'dailyMax', 'guidance']) {
+    for (const field of ['action', 'enabled', 'guidance']) {
       check(`schema exposes '${field}' with a description`, json.includes(`"${field}"`) && /description/.test(json), json.slice(0, 200))
     }
-    check('schema restricts dailyMax to 1..10 integers', /"minimum":1/.test(json) && /"maximum":10/.test(json), json.slice(0, 400))
+    // QA-1026 §5 迁移：旧断言是 `schema restricts dailyMax to 1..10`。现在是反方向：
+    // schema 里**不许**再有这个字段（模型看得见的旋钮只剩开关和 guidance）。
+    check('the tool schema no longer exposes dailyMax (daily cap dropped)', !json.includes('dailyMax'), json.slice(0, 400))
+    check('the tool schema has no minimum/maximum numeric cap left', !/"minimum":/.test(json) && !/"maximum":/.test(json), json.slice(0, 400))
     check('schema restricts guidance to 500 chars', /"maxLength":500/.test(json), json.slice(0, 400))
+    // description 必须主动告诉模型「没有每天几条这个旋钮」，否则模型会去编一个。
+    check('description says there is no per-day message ceiling', /没有「每天最多几条」这个设置/.test(d), d.slice(0, 300))
+    check('description routes a "send fewer" request into guidance, not a daily count', /写进 guidance/.test(d) && !/每日上限 1-10/.test(d), d.slice(0, 400))
   }
 
   // ── K. 端到端：tick 把 settings 里的 guidance 真的送进裁判 prompt ──────
@@ -299,7 +309,6 @@ try {
         const s = getMainSettings()
         return {
           proactiveEnabled: s.proactiveEnabled,
-          proactiveDailyMax: s.proactiveDailyMax,
           proactiveGuidance: s.proactiveGuidance,
         }
       },
@@ -325,7 +334,7 @@ try {
     const report2 = await proactiveTick({
       getSettings: () => {
         const s = getMainSettings()
-        return { proactiveEnabled: s.proactiveEnabled, proactiveDailyMax: s.proactiveDailyMax, proactiveGuidance: s.proactiveGuidance }
+        return { proactiveEnabled: s.proactiveEnabled, proactiveGuidance: s.proactiveGuidance }
       },
       getDataRoot: () => getDataRoot() ?? '',
       getConverse: async () => async ({ systemPrompt, messages }) => {
@@ -370,6 +379,54 @@ try {
     check('tick.ts forwards proactiveGuidance to the judge', /guidance: typeof settings\.proactiveGuidance/.test(tickSrc), 'no guidance wiring in tick.ts')
     const runtimeSrc = readFileSync(join(here, '..', '..', 'pluginRuntime.ts'), 'utf8')
     check('pluginRuntime getSettings projects proactiveGuidance', /proactiveGuidance: s\.proactiveGuidance/.test(runtimeSrc), 'getter not aligned')
+  }
+  // ── N. 每日上限删干净：源码契约 + 老 settings.json 后向兼容（QA-1026 §5）──
+  {
+    // (1) 老 settings.json（带到被删的 proactiveDailyMax）必须**加载成功**，
+    //     而不是让 zod 抛错、loadFromDisk 落回 DEFAULT_SETTINGS 把用户其它设置全丢。
+    //     判定方式：别的字段必须原样存活 + loadFromDisk 的 catch 分支没有跑
+    //     （它会把坏文件复制成 settings.json.bak）。
+    const root = freshRoot('legacy-backcompat')
+    mkdirSync(root, { recursive: true })
+    const legacyFile = {
+      version: 2,
+      agentSandbox: false,
+      sandboxHardening: false,
+      proactiveEnabled: false,
+      proactiveDailyMax: 7,
+      proactiveGuidance: 'only failed builds',
+      customModels: [{ id: 'm1', name: 'Local', baseUrl: 'http://127.0.0.1:1234', modelId: 'qwen' }],
+    }
+    writeFileSync(settingsFile(root), JSON.stringify(legacyFile), 'utf8')
+    setSettingsDataRoot(root)
+    let loadThrew = null
+    let loaded = null
+    try {
+      loaded = getMainSettings()
+    } catch (err) {
+      loadThrew = err
+    }
+    check('a settings.json persisting the removed proactiveDailyMax still loads (no throw)', loadThrew === null, loadThrew)
+    check('the legacy dailyMax did not reset the rest of the profile (parse really succeeded)', loaded?.agentSandbox === false && loaded?.sandboxHardening === false && loaded?.proactiveEnabled === false && loaded?.proactiveGuidance === 'only failed builds' && loaded?.customModels?.length === 1, JSON.stringify(loaded))
+    check('loading a legacy file did not fall back (no settings.json.bak side effect)', existsSync(settingsFile(root) + '.bak') === false)
+    check('the persisted legacy dailyMax is dropped on load, not resurrected in the shape', !('proactiveDailyMax' in (loaded ?? {})), Object.keys(loaded ?? {}).join(','))
+    // tick 的设置投影也不再带它（旧投影带 proactiveDailyMax ⇒ TS 报错，这里钉行为）。
+    check('the tick settings projection has no proactiveDailyMax', !('proactiveDailyMax' in { proactiveEnabled: loaded?.proactiveEnabled, proactiveGuidance: loaded?.proactiveGuidance }))
+    // (2) 写回一次（正常 set）也不会把老字段带回来。
+    await set({ guidance: 'deadline items only' })
+    const rewritten = JSON.parse(readFileSync(settingsFile(root), 'utf8'))
+    check('a later set never re-writes the removed proactiveDailyMax', !('proactiveDailyMax' in rewritten), JSON.stringify(rewritten))
+    // (3) 源码级契约：被删的旋钮在代码里一个字节都不剩（注释解释可以留）。
+    const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+    const toolCode = stripComments(readFileSync(join(here, 'tool.ts'), 'utf8'))
+    check('tool.ts has no dailyMax left in code', !/dailyMax/.test(toolCode), (toolCode.match(/.*dailyMax.*/) ?? [''])[0].slice(0, 200))
+    check('tool.ts no longer exports DAILY_MAX bounds', !/PROACTIVE_DAILY_MAX/.test(toolCode), (toolCode.match(/.*DAILY_MAX.*/) ?? [''])[0].slice(0, 200))
+    const storePath = join(here, '..', '..', 'settings', 'store.ts')
+    const storeCode = stripComments(readFileSync(storePath, 'utf8'))
+    check('settings/store.ts schema has no proactiveDailyMax left', !/proactiveDailyMax/.test(storeCode), (storeCode.match(/.*proactiveDailyMax.*/) ?? [''])[0].slice(0, 200))
+    check('settings/store.ts no longer exports DEFAULT_PROACTIVE_DAILY_MAX', !/DEFAULT_PROACTIVE_DAILY_MAX/.test(storeCode), (storeCode.match(/.*DAILY_MAX.*/) ?? [''])[0].slice(0, 200))
+    // CAREFUL（Lane C 依赖）：atomicWriteFileSync 必须原样存在、签名不变。
+    check('settings/store.ts still exports atomicWriteFileSync(target, data, deps) unchanged', /export function atomicWriteFileSync\(/.test(readFileSync(storePath, 'utf8')))
   }
 } finally {
   // registry 清理 + 夹具删除

@@ -436,7 +436,7 @@
     "nav.ideas": "아이디어",
     "ideas.empty": "아직 아이디어가 없습니다",
     "settings.proactive": "主动消息",
-    "settings.proactiveDesc": "Fatiao 在后台判断有没有真正值得告诉你的进展，一天最多一条；没有就完全安静。",
+    "settings.proactiveDesc": "Fatiao 在后台判断有没有真正值得告诉你的进展，每条之间至少隔一小时；没有就完全安静。",
     "ideas.try": "试试",
     "ideas.why": "为什么给你",
     "ideas.refresh": "换一批",
@@ -447,6 +447,23 @@
     "activity.usage.artifacts": "산출물 {n}개 생성",
     "activity.usage.browsed": "이 대화를 살펴봄",
     "chat.projectNoneHint": "폴더 없음: 에이전트가 작업 공간 어디서나 읽고 씁니다",
-    "chat.projectPickHint": "이 대화의 루트로 쓸 폴더를 선택"
+    "chat.projectPickHint": "이 대화의 루트로 쓸 폴더를 선택",
+    "activity.kind.event": "이벤트",
+    "activity.kind.artifact": "산출물",
+    "activity.event.requests": "{n}회 요청",
+    "activity.event.artifacts": "산출물 {n}개",
+    "activity.artifact.missing": "사용할 수 없음 (파일 또는 대화가 없음)",
+    "activity.artifact.format.file": "파일",
+    "activity.artifact.format.html": "웹 페이지",
+    "activity.artifact.format.image": "이미지",
+    "activity.artifact.format.pdf": "PDF",
+    "activity.artifact.format.doc": "문서",
+    "activity.artifact.format.sheet": "표",
+    "activity.artifact.format.deck": "프레젠테이션",
+    "activity.artifact.format.app": "앱",
+    "activity.artifact.status.draft": "초안",
+    "activity.artifact.status.final": "최종본",
+    "activity.noTarget": "어떤 파일",
+    "activity.openArtifact": "산출물 열기"
   }
 }
